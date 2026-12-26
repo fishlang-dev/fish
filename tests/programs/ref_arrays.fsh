@@ -251,15 +251,17 @@ function main() {
     }
     let g = ms.values();
     const first = g.next();
+    if (first.done === false) console.log(first.value.s);
     const second = g.next();
-    if (first.done === false && second.done === false) console.log(first.value.s, second.value.s);
+    if (second.done === false) console.log(second.value.s);
     console.log(ms.length, ms[0].s);
   }
   console.log(b1.s, b2.s);
 }
 // expect: 0 a!0
 // expect: 1 b!1
-// expect: a!0 b!1
+// expect: a!0
+// expect: b!1
 // expect: 2 a!0
 // expect: a!0 b!1
 // case: ref_arrays_mut_values_keep_array

@@ -461,7 +461,27 @@ export class Builtins<C extends Context> {
     const replaced = this.ctx
       .tables()
       .rewrites.replace(e, withIdExpr(made, madeId, 0, [e.start, e.end]));
-    return this.receivers().callMade(replaced);
+    const given = this.receivers().callMade(replaced);
+    this.collects(replaced, given.type, e);
+    return given;
+  }
+
+  // Refuses a call of std's that gathers the mutable references a generator gives into an array.
+  /** @throws {CompileError} */
+  private collects(
+    this: Ref<this>,
+    call: Ref<Expr>,
+    given: Type,
+    at: Ref<Expr>,
+  ): void {
+    if (
+      call.kind === "call" &&
+      call.callee.kind === "ident" &&
+      (call.callee.name === "array collect" ||
+        call.callee.name === "array from iterable") &&
+      this.typing().holdsMut(given)
+    )
+      throw catalogued("E0203", "moves.collectsMut", [], at.start, at.end);
   }
 
   // `Array.fromAsync(xs)`: an async generator collected in order by the prelude's helper, or an
@@ -1922,6 +1942,7 @@ export class Builtins<C extends Context> {
     if (isRefType(this.typing(), array))
       this.ctx.coercions().set(x.value, lowered);
     const element = this.typing().rec(lowered).element;
+    this.collects(x.value, element, x.value);
     this.receivers().clonable(
       element,
       { start: x.start, end: x.end },
