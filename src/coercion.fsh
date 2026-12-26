@@ -4526,6 +4526,20 @@ export class Coercion<C extends Context> {
     return r.to;
   }
 
+  // `loaded` of a value kept past the read, which one that is only moved can't be copied for. One
+  // holding a `Cell` may still be read where it lives, so codegen refuses its copies.
+  /** @throws {CompileError} */
+  copiedOut(this: Mut<this>, e: Ref<Expr>, type: Type): Type {
+    const r = recOf(this.typing(), type);
+    if (
+      r?.kind === "ref" &&
+      this.ctx.tables().typing.holdsMoveOnly(r.to) &&
+      !this.ctx.tables().typing.changesApart(r.to)
+    )
+      throw catalogued("E0202", "expr.moveOutOfReference", [], e.start, e.end);
+    return this.loaded(e, type);
+  }
+
   // An operand of an enum, a union of integer literals, works as an i64 too.
   widen(this: Mut<this>, e: Ref<Expr>, type: Type): Type {
     // A pattern's value is a string, as is a union of patterns and string literals.
