@@ -6,7 +6,8 @@
 // `for` loops and an `i64[]` it pushes to and indexes. Every loop is counted and nothing recurses,
 // so every program ends; overflow, division by zero and indexing out of bounds make some of them
 // panic, which both sides must agree on. Some integers pass through an `i64 | null`, by `held`, and
-// some meet a float or an integer in an `unknown`, by `same`.
+// some meet a float or an integer in an `unknown`, by `same`; `PARTS` compares one value held under
+// two types.
 
 const BIG = [
   "9223372036854775807",
@@ -54,6 +55,21 @@ const KEYS =
   "  m.set(new Right(a), 4);\n" +
   "  return (m.size as i64) * 100 + (m.get(new Left(b)) ?? 0) * 10 + (m.get(new Right(b)) ?? 0);\n" +
   "}\n";
+// Objects, tuples and members of unions holding one value under two types.
+const PARTS =
+  'function word(n: i64): "a" | "b" { return n % 2 === 0 ? "a" : "b"; }\n' +
+  'function worded(a: i64, b: i64): boolean { return { q: word(a), n: b } === { q: "a", n: a }; }\n' +
+  "function paired(a: i64, b: i64): boolean {\n" +
+  '  const x: ["a" | "b", i64] = [word(a), a];\n' +
+  "  const y: [string, i64] = [word(b), b];\n" +
+  "  return x !== y;\n" +
+  "}\n" +
+  "function numbered(a: i64, b: i64): boolean {\n" +
+  "  const x: { q: i64[] } | null = a % 3 === 0 ? null : { q: [a] };\n" +
+  "  const y: { q: f64[]; r?: i64 } | null = b % 3 === 0 ? null : { q: [b as f64] };\n" +
+  "  return x === y;\n" +
+  "}\n";
+const PARTED = ["worded", "paired", "numbered"];
 const EQUALS = ["same", "alike", "left", "right"];
 const COMPARE = ["<", "<=", ">", ">=", "===", "!=="];
 
@@ -144,7 +160,7 @@ export class Writer {
   }
 
   bool(this: Mut<this>, depth: i64): string {
-    const k = depth <= 0 ? this.roll(2) : this.roll(7);
+    const k = depth <= 0 ? this.roll(2) : this.roll(8);
     if (k === 0) return this.roll(2) === 0 ? "true" : "false";
     if (k === 3 || k === 4) {
       const a = this.bool(depth - 1);
@@ -153,6 +169,11 @@ export class Writer {
     if (k === 5) return `(!${this.bool(depth - 1)})`;
     if (k === 6)
       return `${EQUALS[this.roll(4) as usize]!}(${this.pair(depth - 1)})`;
+    if (k === 7) {
+      const a = this.int(depth - 1);
+      const b = this.roll(2) === 0 ? a : this.int(depth - 1);
+      return `${PARTED[this.roll(3) as usize]!}(${a}, ${b})`;
+    }
     const a = this.int(depth);
     const op = COMPARE[this.roll(COMPARE.length as i64) as usize]!;
     return `(${a} ${op} ${this.int(depth)})`;
@@ -244,7 +265,7 @@ export class Writer {
 // `comptime` in the comptime interpreter while compiling.
 export function program(seed: i64, comptime: boolean): string {
   let g = new Writer(seed);
-  let out = `// seed: ${seed}\n${SHARED}${LENT}${KEYS}${ENUMS}`;
+  let out = `// seed: ${seed}\n${SHARED}${LENT}${KEYS}${ENUMS}${PARTS}`;
   const helpers = g.roll(4);
   for (let i = 0; i < helpers; i++) out += g.helper();
   out += g.run();

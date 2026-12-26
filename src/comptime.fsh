@@ -1152,7 +1152,13 @@ class Interpreter<H extends ComptimeHost> {
   }
 
   private typeOf(f: usize, e: Ref<Expr>): Type {
-    return this.inst(f).coercions.get(e) ?? this.inst(f).types.get(e)!;
+    return this.metType(f, e)!;
+  }
+
+  // The type `expr` gives an expression's value as: the one it meets, or its own where it meets
+  // none.
+  private metType(f: usize, e: Ref<Expr>): Type | undefined {
+    return this.inst(f).coercions.get(e) ?? this.inst(f).types.get(e);
   }
 
   // The type an expression has where it is written, whatever type it then meets: what an operator
@@ -1221,24 +1227,33 @@ class Interpreter<H extends ComptimeHost> {
       const pa = this.host.tables.typing.plainOf(ma);
       const pb = this.host.tables.typing.plainOf(mb);
       // Numbers of the different kinds Fish has are equal by value, as JavaScript's one kind is.
-      if (pa !== pb)
-        return (
-          isNumeric(pa) &&
-          isNumeric(pb) &&
-          sameNumber(this.unwrap(a), this.unwrap(b), floats)
-        );
+      if (pa !== pb && isNumeric(pa) && isNumeric(pb))
+        return sameNumber(this.unwrap(a), this.unwrap(b), floats);
+      // Two types of objects or arrays may hold equal values; any others are never equal.
+      if (pa !== pb && !(this.structural(pa) && this.structural(pb)))
+        return false;
     }
-    return this.same(a, b, ma ?? mb, at, floats);
+    return this.same(a, ma ?? mb, b, mb ?? ma, at, floats);
   }
 
-  // Two values of one type, no longer in a union: primitives by value, and variants, objects and
-  // arrays part by part, each part as the type it is declared.
+  // Whether a type is an object's, a tuple's or an array's, told by its parts and not its name.
+  private structural(this: Mut<this>, t: Type): boolean {
+    const kind = kindOf(
+      this.host.tables.typing,
+      this.host.tables.typing.unfold(t),
+    );
+    return kind === "object" || kind === "array" || kind === "fixed";
+  }
+
+  // Two values no longer in a union: primitives by value, and variants, objects and arrays part
+  // by part, each part as the type it is declared.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private same<S extends Span>(
     this: Mut<this>,
     x: Value,
+    tx: Type | undefined,
     y: Value,
-    type: Type | undefined,
+    ty: Type | undefined,
     at: Ref<S> | undefined,
     floats: FloatEquality,
   ): boolean {
@@ -1257,31 +1272,27 @@ class Interpreter<H extends ComptimeHost> {
       }
       return true;
     }
-    const whole =
-      type === undefined ? undefined : this.host.tables.typing.unfold(type);
     if (isRecord(a) && isRecord(b)) {
       const written = at === undefined ? undefined : this.equals(a, b, at);
       if (written !== undefined) return written;
-      if (a.fields.size !== b.fields.size) return false;
-      const held =
-        whole === undefined || typeof whole === "string" ? a.type : whole;
-      for (const [k, v] of a.fields) {
-        if (!b.fields.has(k)) return false;
-        const field = this.host.tables.typing.field(held, k);
-        const t = field === undefined ? undefined : field.type;
-        const p = copyValue(v);
-        const q = copyValue(b.fields.get(k));
-        if (!this.equal(p, t, q, t, at, floats)) return false;
+      let names: string[] = [];
+      for (const [k] of a.fields) names.push(k);
+      for (const [k] of b.fields) if (!a.fields.has(k)) names.push(k);
+      for (const k of names) {
+        const [p, t] = this.fieldAs(a, tx, k);
+        const [q, u] = this.fieldAs(b, ty, k);
+        if (!this.equal(p, t, q, u, at, floats)) return false;
       }
       return true;
     }
     if (isItems(a) && isItems(b)) {
       if (a.items.length !== b.items.length) return false;
-      const t = elementOf(this.host.tables.typing, whole);
+      const t = this.elementAs(tx);
+      const u = this.elementAs(ty);
       for (let i: usize = 0; i < a.items.length; i++) {
         const p = copyValue(a.items[i]);
         const q = copyValue(b.items[i]);
-        if (!this.equal(p, t, q, t, at, floats)) return false;
+        if (!this.equal(p, t, q, u, at, floats)) return false;
       }
       return true;
     }
@@ -1289,6 +1300,37 @@ class Interpreter<H extends ComptimeHost> {
     if (typeof a === "number" && typeof b === "number")
       return equalFloats(a, b, floats);
     return samePrimitive(a, b);
+  }
+
+  // A record's field and its type as `type` declares it, empty where that object type has none.
+  private fieldAs(
+    this: Mut<this>,
+    v: Ref<Record>,
+    type: Type | undefined,
+    name: string,
+  ): [Value, Type | undefined] {
+    const whole =
+      type === undefined ? undefined : this.host.tables.typing.unfold(type);
+    const held =
+      whole === undefined || typeof whole === "string" ? v.type : whole;
+    const field = this.host.tables.typing.field(held, name);
+    if (
+      field === undefined &&
+      kindOf(this.host.tables.typing, held) === "object"
+    )
+      return [null, "null"];
+    if (!v.fields.has(name)) return [null, "null"];
+    return [
+      copyValue(v.fields.get(name)),
+      field === undefined ? undefined : field.type,
+    ];
+  }
+
+  private elementAs(this: Mut<this>, type: Type | undefined): Type | undefined {
+    return elementOf(
+      this.host.tables.typing,
+      type === undefined ? undefined : this.host.tables.typing.unfold(type),
+    );
   }
 
   /** @throws {CompileError | Jump | Stop | Thrown} */
@@ -1545,7 +1587,7 @@ class Interpreter<H extends ComptimeHost> {
       }
       case "switch": {
         const v = this.expr(f, s.discriminant);
-        const subject = this.inst(f).types.get(s.discriminant);
+        const subject = this.metType(f, s.discriminant);
         let at: usize = s.cases.length;
         for (
           let i: usize = 0;
@@ -1554,7 +1596,7 @@ class Interpreter<H extends ComptimeHost> {
         ) {
           if (s.cases[i]!.test === undefined) continue;
           const tested = this.expr(f, s.cases[i]!.test!);
-          const testType = this.inst(f).types.get(s.cases[i]!.test!);
+          const testType = this.metType(f, s.cases[i]!.test!);
           if (
             this.equal<Span>(
               copyValue(v),
@@ -2890,23 +2932,17 @@ class Interpreter<H extends ComptimeHost> {
     const b = this.expr(f, e.right);
     switch (e.op) {
       case "===":
-        return this.equal(
+      case "!==": {
+        const same = this.equal(
           a,
-          this.inst(f).types.get(e.left),
+          this.metType(f, e.left),
           b,
-          this.inst(f).types.get(e.right),
+          this.metType(f, e.right),
           e,
           floatEquality(this.host.tables, e),
         );
-      case "!==":
-        return !this.equal(
-          a,
-          this.inst(f).types.get(e.left),
-          b,
-          this.inst(f).types.get(e.right),
-          e,
-          floatEquality(this.host.tables, e),
-        );
+        return same === (e.op === "===");
+      }
       case "<":
       case "<=":
       case ">":
@@ -3441,7 +3477,7 @@ class Interpreter<H extends ComptimeHost> {
         }
         if (p.kind !== "literal") return false;
         const written = this.expr(f, p.value);
-        const own = this.inst(f).types.get(p.value);
+        const own = this.metType(f, p.value);
         return this.equal<Span>(v, tag ?? t, written, own, undefined, "eq");
       }
       case "none":

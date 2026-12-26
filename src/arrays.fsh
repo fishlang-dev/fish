@@ -1744,17 +1744,14 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`${v} = load ${t}, ptr ${slot}`);
     if (searching) {
       const hit = this.host.label();
-      // `includes` finds NaN, as JavaScript's SameValueZero does; `indexOf` never does. Either may
-      // be an operand of `Object.is`, whose own comparison isn't this one.
-      const saved = this.host.floats;
-      this.host.floats = method === "includes" ? "zero" : "eq";
-      const same = new Conversions(this.host).equals(
+      // `includes` finds NaN, as JavaScript's SameValueZero does; `indexOf` never does.
+      const same = new Conversions(this.host).equalsAs(
+        method === "includes" ? "zero" : "eq",
         v,
         element,
         args[0]!,
         this.host.valueType(e.args[0]!),
       );
-      this.host.floats = saved;
       this.host.emit(`br i1 ${same}, label %${hit}, label %${next}`);
       this.host.startBlock(hit);
       this.host.emit(

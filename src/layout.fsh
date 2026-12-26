@@ -6,7 +6,13 @@ import { rustClassOf } from "./rust.fsh";
 import { byteSize, placedParts, pointsAt, sizeOf, words } from "./sizes.fsh";
 import { handsBlock } from "./places.fsh";
 import { isWasm } from "./target.fsh";
-import type { FloatEquality, Tables, Kind, Verdict } from "./compilation.fsh";
+import {
+  floatEquality,
+  type FloatEquality,
+  type Tables,
+  type Kind,
+  type Verdict,
+} from "./compilation.fsh";
 import {
   idOf,
   integerInfo,
@@ -962,7 +968,7 @@ export interface Slots extends Builder {
   // Set while a conversion's result is only lent, so nothing will drop it.
   lending: boolean;
   text(this: Mut<this>, value: string): string;
-  deep(this: Mut<this>, a: string, b: string, type: Type): string;
+  deep(this: Mut<this>, a: string, aType: Type, b: string, bType: Type): string;
   inspect(this: Mut<this>, v: string, type: Type): string;
   operandOf(
     this: Mut<this>,
@@ -1333,7 +1339,8 @@ export class Conversions<H extends Slots> {
       if (!this.isUnion(left) && !this.isUnion(right)) return undefined;
       const u = this.host.operandOf(e.left, e, guarded);
       const o = this.host.operandOf(e.right, e, guarded);
-      result = this.equals(u, left, o, right);
+      const floats = floatEquality(this.host.tables, e);
+      result = this.equalsAs(floats, u, left, o, right);
     }
     if (e.op === "===") return result;
     const negated = this.host.temp();
@@ -1380,6 +1387,21 @@ export class Conversions<H extends Slots> {
     return this.holdsWhere(read, field, { by: "present" });
   }
 
+  // `equals`, taking floats as `floats` says.
+  equalsAs(
+    this: Mut<this>,
+    floats: FloatEquality,
+    a: string,
+    aType: Type,
+    b: string,
+    bType: Type,
+  ): string {
+    this.host.floats = floats;
+    const same = this.equals(a, aType, b, bType);
+    this.host.floats = "eq";
+    return same;
+  }
+
   // Whether two values are equal, as JavaScript's `===` would find them. A union is compared
   // by the member it holds, so only that member's payload is read; literals compare by value,
   // so two enum members that share a value are equal.
@@ -1407,7 +1429,12 @@ export class Conversions<H extends Slots> {
       const unknown =
         this.host.tables.typing.rec(aType as UnionType).unknown === true;
       // Two values of one union are equal when they hold the same member, equal as that member.
-      if (!unknown && aType === bType && this.apart(aType as UnionType))
+      if (
+        !unknown &&
+        aType === bType &&
+        this.apart(aType as UnionType) &&
+        !this.membersMeet(aType as UnionType)
+      )
         return this.sameMember(a, b, aType as UnionType);
       const byTag = unknown
         ? undefined
@@ -1457,7 +1484,9 @@ export class Conversions<H extends Slots> {
     if (aBase !== bBase && isNumeric(aBase) && isNumeric(bBase))
       return this.sameNumber(aLiteral ?? a, aBase, bLiteral ?? b, bBase);
     if (aBase === bBase && compound(this.host.tables.typing, aType))
-      return this.host.deep(a, b, aType);
+      return this.host.deep(a, aType, b, bType);
+    if (aBase !== bBase && this.meets(aBase, bBase))
+      return this.host.deep(a, aBase, b, bBase);
     if (aBase !== bBase || typeof aBase !== "string") return "false";
     if (aBase === "null") return "true";
     if (aBase === "bigint") {
@@ -1525,6 +1554,63 @@ export class Conversions<H extends Slots> {
     this.host.emit(`${same} = icmp eq ${bits} ${x}, ${y}`);
     this.host.emit(`${result} = or i1 ${both}, ${same}`);
     return result;
+  }
+
+  // Whether two types of objects, tuples or arrays may hold equal values: they have the same
+  // fields, but for ones that may be empty, each of types that may.
+  meets(this: Mut<this>, a: Type, b: Type): boolean {
+    if (typeof a === "string" || typeof b === "string") return false;
+    const ra = this.host.tables.typing.rec(a);
+    const rb = this.host.tables.typing.rec(b);
+    const listed = ra.kind === "array" || ra.kind === "fixed";
+    if (listed) return rb.kind === "array" || rb.kind === "fixed";
+    if (ra.kind !== "object" || rb.kind !== "object") return false;
+    if ((ra.tuple === true) !== (rb.tuple === true)) return false;
+    for (const f of ra.fields) {
+      const other = this.host.tables.typing.field(b, f.name);
+      const against = other === undefined ? "null" : other.type;
+      if (!this.mayEqual(f.type, against)) return false;
+    }
+    for (const f of rb.fields) {
+      if (this.host.tables.typing.field(a, f.name) !== undefined) continue;
+      if (!this.mayEqual(f.type, "null")) return false;
+    }
+    return true;
+  }
+
+  private mayEqual(this: Mut<this>, a: Type, b: Type): boolean {
+    if (a === b) return true;
+    // What holds itself is left to the comparison, as looking into it might not end.
+    if (this.blockOf(a) !== undefined || this.blockOf(b) !== undefined)
+      return true;
+    const [to, from] = [this.refTo(a), this.refTo(b)];
+    if (to !== undefined || from !== undefined)
+      return this.mayEqual(to ?? a, from ?? b);
+    if (this.isUnion(a))
+      return this.membersOf(a).some((m) => this.mayEqual(m, b));
+    if (this.isUnion(b)) return this.mayEqual(b, a);
+    const x = this.host.tables.typing.plainOf(a);
+    const y = this.host.tables.typing.plainOf(b);
+    if (isNumeric(x) && isNumeric(y)) return true;
+    if (x !== y) return this.meets(x, y);
+    return (
+      literalOf(this.host.tables.typing, a) === undefined ||
+      literalOf(this.host.tables.typing, b) === undefined ||
+      this.sameLiteral(a, b)
+    );
+  }
+
+  // Whether a value of one member of `union` may equal one of another, both holding parts.
+  private membersMeet(this: Mut<this>, union: UnionType): boolean {
+    const members = this.membersOf(union);
+    for (let i: usize = 0; i < members.length; i++) {
+      const a = this.blockOf(members[i]!) ?? members[i]!;
+      for (let j = i + 1; j < members.length; j++) {
+        const b = this.blockOf(members[j]!) ?? members[j]!;
+        if (this.meets(a, b)) return true;
+      }
+    }
+    return false;
   }
 
   // Whether no value of one member of `union` can equal a value of another: no two literals hold

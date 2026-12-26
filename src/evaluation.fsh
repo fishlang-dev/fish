@@ -1031,20 +1031,16 @@ export class Evaluation<H extends CodegenHost> {
           x.id === e.left.id
             ? new Transfers(cg).operandBefore(x, e.right)
             : cg.value(x, false);
-        const saved = this.host.floats;
-        this.host.floats = floatEquality(this.host.tables, e);
         const tested = new Conversions(this.host).test(e, true);
-        if (tested !== undefined && tested !== "") {
-          this.host.floats = saved;
-          return tested;
-        }
+        if (tested !== undefined && tested !== "") return tested;
         const condition = COMPARISON.get(e.op);
         const [a, b] = [
           first(this.host, e.left),
           this.host.value(e.right, false),
         ];
+        this.host.floats = floatEquality(this.host.tables, e);
         const same = this.glueCode().compareOperands(e, condition, a, b);
-        this.host.floats = saved;
+        this.host.floats = "eq";
         return same;
       }
       // A quote is made only while compiling; one reached when the program runs panics.
