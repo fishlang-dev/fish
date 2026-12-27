@@ -4034,6 +4034,14 @@ export const ENGLISH: Record<string, string> = {
   "jsgen.using": "'using' declarations are not supported on the js target yet",
   "jsgen.wideIntegers":
     "integers beyond 2^53 - 1 held as numbers are not supported on the js target yet",
+  "jsgen.capacity":
+    "an array's 'capacity' is not supported on the js target, where JavaScript doesn't say it; read its 'length', or leave this out",
+  "jsgen.recordPrints":
+    "printing this value is not supported on the js target yet: it holds a 'Record', which is a Map there; print the 'Record' itself, or 'JSON.stringify' of the value",
+  "jsgen.typedPrints":
+    "printing this value is not supported on the js target yet: it holds a typed array, which is an ordinary array there; print that array's elements on their own, as in 'console.log([...bytes])'",
+  "jsgen.chainedHelpers":
+    "'await' and 'yield' in the arguments of '{0}' after '?.' are not supported on the js target yet; give the value a name first",
   "jsgen.bits":
     "std:math's bit operations are not supported on the js target yet",
   "css.closesUnopened":
