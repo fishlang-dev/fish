@@ -370,7 +370,13 @@ async function main(): Promise<void> throws IoError {
     await client.write(
       new TextEncoder().encode("GET / HTTP/1.1\r\nhost: a\r\n\r\n"),
     );
-    await client.read(4096);
+    // The head may come by itself, before the source has begun.
+    let got: usize = 0;
+    while (got < 1000) {
+      const part = await client.read(4096);
+      if (part.length === 0) break;
+      got += part.length;
+    }
   }
   for (let i = 0; i < 5000 && made.ended.load() < 5; i++) await sleep(1);
   console.log("cleaned up", made.ended.load());
@@ -379,6 +385,62 @@ async function main(): Promise<void> throws IoError {
   console.log("made since", made.chunks.load() - before);
   server.stop();
   await server.finished;
+}
+// case: transform_streams_chain_dropped_in_step
+// expect: 4000 pipes ended
+// Dropping the end of a chain stops its pipes from the reader's task and from the pipes' own, so two
+// may cancel the stream between them at the same moment. Whichever is first, the pipe that feeds it
+// ends too.
+async function* endless(): AsyncGenerator<string> {
+  while (true) yield "abcd";
+}
+async function pumped(
+  from: ReadableStream<string>,
+  to: WritableStream<string>,
+): Promise<boolean> {
+  try {
+    await from.pipeTo(to);
+    return false;
+  } catch (_e) {
+    return true;
+  }
+}
+async function readOne(
+  readable: ReadableStream<u8[]>,
+): Promise<void> throws Error | TypeError {
+  const reader = readable.getReader();
+  await reader.read();
+}
+async function stopped(count: i64): Promise<i64> {
+  let ended: i64 = 0;
+  for (let i = 0; i < count; i++) {
+    const encoder = new TextEncoderStream();
+    const pipe = spawn(
+      pumped(ReadableStream.from(endless()), encoder.writable),
+    );
+    try {
+      await readOne(
+        encoder.readable
+          .pipeThrough(new TextDecoderStream())
+          .pipeThrough(new TextEncoderStream()),
+      );
+      if (await pipe) ended++;
+    } catch (_e) {}
+  }
+  return ended;
+}
+async function late(): Promise<void> {
+  await sleep(20000);
+  console.log("a pipe never ended");
+  process.exit(1);
+}
+async function main(): Promise<void> throws TaskPanic {
+  spawn(late());
+  let tasks: JoinHandle<i64>[] = [];
+  for (let i = 0; i < 8; i++) tasks.push(spawn(stopped(500)));
+  let ended: i64 = 0;
+  while (tasks.length > 0) ended += await tasks.pop()!;
+  console.log(ended, "pipes ended");
 }
 // case: transform_streams_hand_piped_and_dropped
 // expect: loop left: ended true, pipe the loop over the stream ended before it did

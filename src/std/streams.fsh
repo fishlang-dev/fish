@@ -1209,7 +1209,10 @@ class ReadableStreamDefaultController<T> {
     const open =
       this.state.closed.compareExchange(0, 4) === 0 ||
       this.state.closed.compareExchange(1, 4) === 1;
-    const cancel = this.state.cancel.update((c) => c.pop());
+    // Left to whoever cancelled it, when another did at the same moment: taken here it would never
+    // run, and a pipe that feeds this stream would wait for ever.
+    const mine = open || this.state.closed.load() !== 4;
+    const cancel = mine ? this.state.cancel.update((c) => c.pop()) : null;
     if (open && cancel !== null) cancel(reason);
     const _source = this.state.source.update((s) => s.pop());
     this.__wake(false);
