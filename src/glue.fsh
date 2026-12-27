@@ -152,30 +152,18 @@ export class Glue<H extends CodegenHost> {
     if (made !== undefined && made !== "") return made;
     const described2 = this.host.tables.typing.described(type);
     const t = this.host.llvm(type);
-    // Types described alike and laid out alike are dropped and copied alike, so they share one
-    // helper, named by what they are rather than by which of them came first. A drop that runs
-    // disposers is told apart by which it runs.
-    // A drop that closes a generator first is told apart by the generator it resumes.
+    // A drop that closes a generator first resumes that generator.
     const closes =
       kind === "drop" &&
       r.kind === "generator" &&
       r.async !== true &&
       r.finalizes === true;
-    const resumed = closes
-      ? ` ${this.host.symbol(this.host.generatorOf.get(type as GeneratorType)!)}`
-      : "";
     const held = this.host.tables.typing.heldFrame(type)
       ? ` ${this.host.frameType(type)}`
       : "";
-    const shape = `${kind} ${described2} ${t}${held}${kind === "drop" && r.kind === "class" ? this.statements().disposerNames(type as ClassType) : ""}${resumed}`;
-    const shared = this.host.glueByShape.get(shape);
-    if (shared !== undefined) {
-      if (kind === "copy") this.host.glue.copy.set(type, shared);
-      else this.host.glue.drop.set(type, shared);
-      return shared;
-    }
-    const name = `@fsh.${kind}.${this.host.stableId(kind, described2, shape)}`;
-    this.host.glueByShape.set(shape, name);
+    // Named by what the type is, but made for the type itself: a program's `Json` and std's read
+    // alike, and arrays of either are laid out alike, though what they hold isn't.
+    const name = `@fsh.${kind}.${this.host.stableId(kind, described2, typeOwner(type))}`;
     if (kind === "copy") this.host.glue.copy.set(type, name);
     else this.host.glue.drop.set(type, name);
     // A copy keeps the parts it has made pending, so a panic part way drops them.

@@ -4029,18 +4029,6 @@ export class Statements<H extends CodegenHost> {
     this.host.pending = all;
   }
 
-  // The disposers a drop of an instance runs, the class's own first, then each base's.
-  disposerNames(this: Mut<this>, type: ClassType): string {
-    let out = "";
-    let c: ClassType | undefined = type;
-    while (c !== undefined) {
-      const own = this.host.tables.disposers.get(c);
-      if (own !== undefined) out += ` ${this.host.valueSymbol(own)}`;
-      c = this.host.tables.typing.rec(c).base;
-    }
-    return out;
-  }
-
   // In a drop's helper, runs the disposers of the instance `%v`, when `new` finished making it and
   // nothing has disposed it: its class's own, then each base's, each on the part it belongs to.
   // Gives the instance as they left it, whose fields the drop goes on to free. The marker is
