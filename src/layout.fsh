@@ -2395,6 +2395,17 @@ export class Conversions<H extends Slots> {
     return this.membersOf(u).includes(t);
   }
 
+  // Whether a union takes the block a `from` points to as it is, for a member or inside one's own
+  // block. `opened`, which says what blocks a conversion leaves to be freed, counts on it.
+  private takesBlock(this: Mut<this>, from: Type, to: Type): boolean {
+    if (this.within(from, to)) return true;
+    if (!this.isUnion(to)) return false;
+    const typing: Mut<Typing> = this.host.tables.typing;
+    return typing
+      .membersFor(from, to as UnionType)
+      .some((m) => typing.sameBlock(from, m) || handsBlock(typing, from, m));
+  }
+
   // Whether a union holding `to` holds another member a `to` is read from, as an object with more
   // fields: the payload is laid out as `to` only where the tag says so.
   othersGive(this: Mut<this>, from: UnionType, to: Type): boolean {
@@ -2483,7 +2494,7 @@ export class Conversions<H extends Slots> {
       return v;
     // So does a union in a block of its own.
     const handed = handsBlock(this.host.tables.typing, from, to);
-    if (fromBlock !== undefined && !handed && !this.within(from, to)) {
+    if (fromBlock !== undefined && !handed && !this.takesBlock(from, to)) {
       const loaded = this.host.temp();
       this.host.emit(`${loaded} = load ${this.ll(fromBlock)}, ptr ${v}`);
       return this.convert(loaded, fromBlock, to);
