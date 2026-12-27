@@ -1020,3 +1020,177 @@ function main(): void {
   let h = new Holder();
   h.go();
 }
+// case: field_of_its_own_nullable_type_checked_for_null
+type Link = { v: string; next: Link } | null;
+
+function chain(n: i64): Link {
+  if (n === 0) return null;
+  return { v: `n${n}`, next: chain(n - 1) };
+}
+
+function early(t: Ref<Link>): string {
+  if (t === null) return "-";
+  if (t.next === null) return t.v;
+  return `${t.v} ${early(t.next)}`;
+}
+
+function chosen(t: Ref<Link>): string {
+  if (t === null) return "-";
+  return `(${t.v} ${t.next === null ? "end" : chosen(t.next)})`;
+}
+
+function switched(t: Ref<Link>): i64 {
+  if (t === null) return 0;
+  switch (t.next) {
+    case null:
+      return 1;
+    default:
+      return 1 + switched(t.next);
+  }
+}
+
+function negated(t: Ref<Link>): i64 {
+  if (t !== null && t.next !== null) return 1 + negated(t.next);
+  return t === null ? 0 : 10;
+}
+
+function extend(t: Mut<Link>): void {
+  if (t === null) return;
+  if (t.next === null) t.next = { v: "added", next: null };
+}
+
+class Holder {
+  link: Link;
+  constructor(link: Link) {
+    this.link = link;
+  }
+  rest(): string {
+    if (this.link === null) return "none";
+    if (this.link.next === null) return "one";
+    return early(this.link.next);
+  }
+}
+
+async function later(t: Link): Promise<string> {
+  await Promise.resolve(1);
+  if (t === null) return "-";
+  if (t.next === null) return "last";
+  return t.next.v;
+}
+
+async function main() {
+  const three = chain(3);
+  console.log(early(three), chosen(three), switched(three), negated(three));
+  let one = chain(1);
+  const last = (): string =>
+    one !== null && one.next === null ? "last" : "more";
+  console.log(last(), new Holder(chain(1)).rest(), new Holder(chain(3)).rest());
+  extend(one);
+  console.log(early(one));
+  console.log(await later(chain(1)), await later(chain(2)));
+  let count = 0;
+  let at = chain(4);
+  while (at !== null) {
+    count += 1;
+    if (at.next === null) break;
+    at = at.next;
+  }
+  console.log(count);
+}
+// expect: n3 n2 n1 (n3 (n2 (n1 end))) 3 12
+// expect: last one n2 n1
+// expect: n1 added
+// expect: last n1
+// expect: 4
+
+// case: recursive_field_with_null_among_its_members
+type Tree = { l: Tree; r: Tree; op: string } | string | null;
+type Left = { right: Right; n: string } | null;
+type Right = { left: Left; m: string } | null;
+type Mixed = { next: Mixed | string; v: i64 } | null;
+type Cons<T> = { v: T; next: Cons<T> } | null;
+
+function text(t: Ref<Tree>): string {
+  if (t === null) return "?";
+  if (typeof t === "string") return t;
+  if (t.l === null && t.r === null) return t.op;
+  if (t.l === null) return t.op + text(t.r);
+  return text(t.l) + t.op + text(t.r);
+}
+
+function lefts(t: Ref<Left>): string {
+  if (t === null) return ".";
+  if (t.right === null) return `${t.n}|`;
+  return t.n + rights(t.right);
+}
+
+function rights(t: Ref<Right>): string {
+  if (t === null) return ".";
+  if (t.left === null) return `${t.m}|`;
+  return t.m + lefts(t.left);
+}
+
+function mixed(t: Ref<Mixed>): i64 {
+  if (t === null) return 0;
+  if (t.next === null) return t.v;
+  if (typeof t.next === "string") return 100;
+  return t.v + mixed(t.next);
+}
+
+function size<T>(t: Ref<Cons<T>>): i64 {
+  if (t === null) return 0;
+  if (t.next === null) return 1;
+  return 1 + size(t.next);
+}
+
+function main() {
+  const op: Tree = { l: null, r: null, op: "nop" };
+  console.log(text({ l: "a", r: { l: null, r: "b", op: "-" }, op: "+" }));
+  console.log(text(op));
+  console.log(
+    lefts({ n: "a", right: { m: "b", left: { n: "c", right: null } } }),
+  );
+  console.log(lefts({ n: "a", right: { m: "b", left: null } }));
+  console.log(mixed({ v: 1, next: { v: 2, next: null } }));
+  console.log(mixed({ v: 1, next: "s" }));
+  const words: Cons<string> = { v: "a", next: { v: "b", next: null } };
+  const numbers: Cons<i64> = { v: 1, next: null };
+  console.log(size(words), size(numbers));
+}
+// expect: a+-b
+// expect: nop
+// expect: abc|
+// expect: ab|
+// expect: 3
+// expect: 100
+// expect: 2 1
+
+// case: null_field_whose_type_is_a_parameter_or_a_string
+type X<T> = { k: 1; f: T | string } | { k: 2; f: null };
+
+function g<T>(x: Ref<X<T>>): string {
+  if (x.f === null) return x.k === 1 ? "one" : "two";
+  return "some";
+}
+
+function main() {
+  const a: X<i64 | null> = { k: 1, f: null };
+  const b: X<i64 | null> = { k: 2, f: null };
+  const c: X<i64 | null> = { k: 1, f: 3 };
+  console.log(g<i64 | null>(a), g<i64 | null>(b), g<i64 | null>(c));
+}
+// expect: one two some
+
+// case: null_field_whose_type_is_a_parameter_or_a_string_keeps_both_members
+type X<T> = { k: 1; f: T | string; a: i64 } | { k: 2; f: null; other: i64 };
+
+function g<T>(x: Ref<X<T>>): i64 {
+  if (x.f === null) return x.other;
+  return -1;
+}
+
+function main() {
+  const a: X<i64 | null> = { k: 1, f: null, a: 4096 };
+  console.log(g<i64 | null>(a));
+}
+// error: other

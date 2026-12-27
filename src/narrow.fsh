@@ -1980,8 +1980,18 @@ function verdict(typing: Mut<Typing>, test: Ref<Test>, m: Type): Verdict {
       // A nullable field may be either, and so may a JsValue or a field whose type isn't known yet.
       if (typing.holdsPlainJs(found.type)) return "both";
       if (typeof found.type === "string") return "no";
-      const r = typing.recRef(found.type);
-      if (r.kind === "union") return r.members.includes("null") ? "both" : "no";
+      // A field holding the union again holds what that union does, `null` among it.
+      const whole = typing.unfolded(found.type);
+      if (typeof whole === "string") return "no";
+      const r = typing.rec(whole);
+      if (r.kind === "union") {
+        // A type parameter among the members may stand for a nullable type.
+        const open = r.members.some((x) => {
+          const kind = typeof x === "string" ? x : typing.kindOf(x);
+          return kind === "null" || kind === "param" || kind === "unknown";
+        });
+        return open ? "both" : "no";
+      }
       return r.kind === "param" || r.kind === "unknown" || r.kind === "ref"
         ? "both"
         : "no";
