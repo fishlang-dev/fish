@@ -255,3 +255,142 @@ function main() {
 }
 // expect: [ 1, 2 ]
 // expect: caught: bad item
+// case: error_passed_on_with_fewer_fields
+// An error handed on as a type with fewer fields drops the others, one a union, a `finally` or a
+// callback hands on too, and one with a disposer runs it.
+// expect: m1 m2 text0 m4
+// expect: disposed m5
+// expect: m5
+// expect: left
+// expect: m6
+// expect: inner7 none
+type Few = { message: string };
+type Many = { message: string; detail: string; list: string[] };
+class Held {
+  message: string;
+  note: string;
+  constructor(message: string) {
+    this.message = message;
+    this.note = `note on ${message}`;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("disposed", this.message);
+  }
+}
+type Outer = { message: string; in: { a: string; b: string } | null };
+function many(n: i64): i64 throws Many {
+  throw { message: `m${n}`, detail: `detail ${n}`, list: [`item ${n}`] };
+}
+function passed(n: i64): i64 throws Few {
+  return many(n);
+}
+function called(f: (n: i64) => i64 throws Few, n: i64): i64 throws Few {
+  return f(n);
+}
+function either(n: i64): i64 throws Many | string {
+  if (n === 0) throw `text${n}`;
+  return many(n);
+}
+function eitherPassed(n: i64): i64 throws Few | string {
+  return either(n);
+}
+function held(n: i64): i64 throws Held {
+  throw new Held(`m${n}`);
+}
+function heldPassed(n: i64): i64 throws Few {
+  return held(n);
+}
+function finished(n: i64): i64 throws Few {
+  try {
+    return many(n);
+  } finally {
+    console.log("left");
+  }
+}
+function nested(n: i64): i64 throws Outer {
+  throw {
+    message: `m${n}`,
+    in: n === 7 ? { a: `inner${n}`, b: `dropped ${n}` } : null,
+  };
+}
+function nestedPassed(n: i64): i64 throws { in: { a: string } | null } {
+  return nested(n);
+}
+function fewOf(f: () => i64 throws Few): string {
+  try {
+    f();
+  } catch (e) {
+    return e.message.clone();
+  }
+  return "";
+}
+function eitherOf(n: i64): string {
+  try {
+    eitherPassed(n);
+  } catch (e) {
+    return typeof e === "string" ? e : e.message;
+  }
+  return "";
+}
+function innerOf(n: i64): string {
+  try {
+    nestedPassed(n);
+  } catch (e) {
+    return e.in?.a ?? "none";
+  }
+  return "";
+}
+function main() {
+  console.log(
+    fewOf(() => passed(1)),
+    fewOf(() => called((n: i64): i64 throws Many => many(n), 2)),
+    eitherOf(0),
+    eitherOf(4),
+  );
+  console.log(fewOf(() => heldPassed(5)));
+  console.log(fewOf(() => finished(6)));
+  console.log(innerOf(7), innerOf(8));
+}
+// case: awaited_error_passed_on_with_fewer_fields
+// expect: m1
+// expect: m2
+// expect: m3
+type Few = { message: string };
+type Many = { message: string; detail: string };
+async function many(n: i64): Promise<i64> throws Many {
+  await sleep(1);
+  throw { message: `m${n}`, detail: `detail ${n}` };
+}
+async function passed(n: i64): Promise<i64> throws Few {
+  return await many(n);
+}
+async function* counted(n: i64): AsyncGenerator<i64> throws Many {
+  yield n;
+  throw { message: `m${n}`, detail: `detail ${n}` };
+}
+async function summed(n: i64): Promise<i64> throws Few {
+  let total = 0;
+  for await (const x of counted(n)) total += x;
+  return total;
+}
+async function all(n: i64): Promise<i64> throws Few {
+  const given = await Promise.all([many(n), many(n)]);
+  return given[0]!;
+}
+async function main() {
+  try {
+    await passed(1);
+  } catch (e) {
+    console.log(e.message);
+  }
+  try {
+    await summed(2);
+  } catch (e) {
+    console.log(e.message);
+  }
+  try {
+    await all(3);
+  } catch (e) {
+    console.log(e.message);
+  }
+}

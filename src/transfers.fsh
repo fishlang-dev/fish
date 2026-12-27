@@ -724,10 +724,14 @@ export class Transfers<H extends CodegenHost> {
     at: Ref<Span>,
   ): string {
     const kind = this.host.kindOf(from);
+    // A union going into a wider one that holds its members as they are leaves nothing behind.
     if (
       !this.host.needsDrop(from) ||
       this.host.tables.typing.lower(from) ===
         this.host.tables.typing.lower(to) ||
+      (typeof from !== "string" &&
+        typeof to !== "string" &&
+        this.host.tables.typing.takesWhole(from, to)) ||
       (kind !== "object" &&
         kind !== "class" &&
         kind !== "union" &&

@@ -350,18 +350,19 @@ export class Futures<H extends CodegenHost> {
   raised(this: Mut<this>, at: Ref<Expr | Stmt>, error: string): void {
     const raise = this.host.cur().raises.get(at)!;
     const { from, to, wrapper, param, via } = raise;
+    const site = { start: at.start, end: at.end };
     if (via === undefined) {
-      const convert2 = this.host.convert(error, from, to);
-      this.route(convert2, to, { start: at.start, end: at.end });
+      const kept = this.transfers().resultAs(error, from, to, site);
+      this.route(kept, to, site);
       return;
     }
     // Wrapped by the error class's static `from` first.
     const list = [
-      `${this.host.llvm(param!)} ${this.host.convert(error, from, param!)}`,
+      `${this.host.llvm(param!)} ${this.transfers().resultAs(error, from, param!, site)}`,
     ];
     const wrapped = this.transfers().invoke(via, undefined, list)!;
     const convert3 = this.host.convert(wrapped, wrapper!, to);
-    this.route(convert3, to, { start: at.start, end: at.end });
+    this.route(convert3, to, site);
   }
 
   // Sends an error of type `to` to the innermost catch, through any `finally` in between, or
@@ -1053,7 +1054,13 @@ export class Futures<H extends CodegenHost> {
 
   // The glue a task of a group is spawned with: the error in its output moves into the group's
   // room for one, as the type the group's await throws.
-  groupFail(this: Mut<this>, future: FutureType, from: Type, to: Type): string {
+  groupFail(
+    this: Mut<this>,
+    future: FutureType,
+    from: Type,
+    to: Type,
+    at: Ref<Span>,
+  ): string {
     const key = `${typeOwner(future)} ${typeOwner(to)}`;
     const made = this.host.groupFails.get(key);
     if (made !== undefined && made !== "") return made;
@@ -1066,7 +1073,7 @@ export class Futures<H extends CodegenHost> {
     this.host.emit(
       `${error} = extractvalue ${this.host.pollType(future)} ${result}, 2`,
     );
-    const line2 = `store ${this.host.llvm(to)} ${this.host.convert(error, from, to)}, ptr %into`;
+    const line2 = `store ${this.host.llvm(to)} ${this.transfers().resultAs(error, from, to, at)}, ptr %into`;
     this.host.emit(line2);
     this.host.emit("ret void");
     this.host.out.push(

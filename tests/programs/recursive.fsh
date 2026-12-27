@@ -1034,3 +1034,93 @@ function main(): void {
   const t: U = { v: "r" + 5, w: "w" + 5, next: { v: "r" + 4, w: "w" + 4, next: { v: "r" + 3, w: "w" + 3 } } };
   console.log(show(t));
 }
+
+// case: large_member_returned_into_its_tree
+// What a function returns goes into a wider field in the block it came in.
+// expect: {"v":"v2","a":2,"b":2,"c":2,"d":2,"note":"n2","next":{"v":"v1","a":1,"b":1,"c":1,"d":1,"note":"n1"}}
+// expect: x2 x1 end
+// expect: y3 y2 y1 -
+type Opt = {
+  v: string;
+  a: i64;
+  b: i64;
+  c: i64;
+  d: i64;
+  note?: string;
+  next?: Opt;
+} | null;
+type Text =
+  | {
+      v: string;
+      a: i64;
+      b: i64;
+      c: i64;
+      d: i64;
+      note?: string;
+      next: Text | string;
+    }
+  | { end: string };
+type Listed =
+  | {
+      v: string;
+      a: i64;
+      b: i64;
+      c: i64;
+      d: i64;
+      note?: string;
+      next: { of: Listed | string }[];
+    }
+  | { end: string };
+function opt(n: i64): Opt {
+  if (n === 0) return null;
+  return {
+    v: `v${n}`,
+    a: n,
+    b: n,
+    c: n,
+    d: n,
+    note: `n${n}`,
+    next: opt(n - 1),
+  };
+}
+function text(n: i64): Text {
+  if (n === 0) return { end: "end" };
+  return {
+    v: `x${n}`,
+    a: n,
+    b: n,
+    c: n,
+    d: n,
+    note: `n${n}`,
+    next: text(n - 1),
+  };
+}
+function listed(n: i64): Listed {
+  if (n === 0) return { end: "-" };
+  const rest = listed(n - 1);
+  return {
+    v: `y${n}`,
+    a: n,
+    b: n,
+    c: n,
+    d: n,
+    note: `n${n}`,
+    next: [{ of: rest }],
+  };
+}
+function textOf(t: Ref<Text>): string {
+  if ("end" in t) return t.end;
+  return `${t.v} ${typeof t.next === "string" ? t.next : textOf(t.next)}`;
+}
+function listedOf(t: Ref<Listed>): string {
+  if ("end" in t) return t.end;
+  let out = t.v;
+  for (const one of t.next)
+    out += ` ${typeof one.of === "string" ? one.of : listedOf(one.of)}`;
+  return out;
+}
+function main(): void {
+  console.log(JSON.stringify(opt(2)));
+  console.log(textOf(text(2)));
+  console.log(listedOf(listed(3)));
+}
