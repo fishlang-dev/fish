@@ -3584,7 +3584,7 @@ export class Expecting<C extends Context> {
       throw catalogued(
         "E0208",
         "expr.readOnlyProperty",
-        [target.name],
+        [shownName(target.name)],
         target.start,
         target.end,
       );

@@ -262,7 +262,7 @@ export function declareClass(
       throw catalogued(
         "E0104",
         "resolve.propertyImplicitAny",
-        [m.name],
+        [shownName(m.name)],
         m.start,
         m.end,
       );
@@ -766,7 +766,7 @@ function staticField(
     throw catalogued(
       "E0706",
       "classes.staticReadonlyNeedsValue",
-      [field],
+      [shownName(field)],
       m.start,
       m.end,
     );
@@ -1069,7 +1069,7 @@ function accessor(
     throw catalogued(
       "E0705",
       m.kind === "get" ? "classes.duplicateGetter" : "classes.duplicateSetter",
-      [name],
+      [shownName(name)],
       m.start,
       m.end,
     );
@@ -1159,7 +1159,7 @@ function method(
     throw catalogued(
       "E0410",
       "classes.noImplementation",
-      [name],
+      [shownName(name)],
       m.start,
       m.end,
     );
@@ -1169,7 +1169,7 @@ function method(
     throw catalogued(
       "E0402",
       "classes.duplicateMethod",
-      [name],
+      [shownName(name)],
       m.start,
       m.end,
     );
@@ -1380,14 +1380,14 @@ function classParamIn(node: Ref<ClassNode>, m: Ref<ClassMember>, name: string) {
     throw catalogued(
       "E0706",
       "classes.staticMemberTypeParam",
-      [used.name, name],
+      [used.name, shownName(name)],
       used.start,
       used.end,
     );
   throw catalogued(
     "E0706",
     "classes.staticMethodTypeParam",
-    [used.name, name],
+    [used.name, shownName(name)],
     used.start,
     used.end,
   );
@@ -1490,7 +1490,7 @@ function add(d: Mut<Declaring>, f: FieldDecl): void {
     throw catalogued(
       "E0402",
       "expr.duplicateProperty",
-      [f.name],
+      [shownName(f.name)],
       f.start,
       f.end,
     );
@@ -1525,9 +1525,10 @@ export function separatePrivateNames(program: Mut<Stmt[]>): void {
       b = bases.get(at);
     }
     const own = declared.get(s.name)!;
+    let renamed = new Map<string, string>();
     for (const name of own)
-      if (inherited.has(name))
-        renamePrivate(rewrites, s.members, name, `${name}@${s.name}`);
+      if (inherited.has(name)) renamed.set(name, `${name}@${s.name}`);
+    if (renamed.size > 0) renamePrivate(rewrites, s.members, renamed);
   }
   rebuiltStmts(program, rewrites);
 }
@@ -1554,29 +1555,38 @@ function privateNames(members: Ref<ClassMember[]>): string[] {
   return names;
 }
 
-// Any name spelled `from` is the private member's: a member's, or one reached through `.`.
+// Any name `renamed` holds is the private member's: a member's, one an implementation lists its
+// overload signatures by, or one reached through `.`.
 function renamePrivate(
   rewrites: Mut<Rewrites>,
   members: Ref<ClassMember[]>,
-  from: string,
-  to: string,
+  renamed: Ref<Map<string, string>>,
 ): void {
   for (const m of members) {
     walk({ of: "classMember", node: m }, (n) => {
       if (n.of === "classMember") {
         const c = n.node;
-        if (c.kind === "field" && c.name === from)
+        const name = plainName(c);
+        const to = name !== undefined ? renamed.get(name) : undefined;
+        if (to === undefined) return;
+        if (c.kind === "method") {
+          let method = { ...c, name: to };
+          if (c.overloadNames !== undefined)
+            method.overloadNames = c.overloadNames.map(
+              (o) => renamed.get(o) ?? o,
+            );
+          rewrites.replaceClassMember(c, method);
+        } else if (c.kind === "field")
           rewrites.replaceClassMember(c, { ...c, name: to });
-        else if (c.kind === "method" && c.name === from)
-          rewrites.replaceClassMember(c, { ...c, name: to });
-        else if ((c.kind === "get" || c.kind === "set") && c.name === from)
+        else if (c.kind === "get" || c.kind === "set")
           rewrites.replaceClassMember(c, { ...c, name: to });
       } else if (n.of === "expr") {
         const e = n.node;
-        if (e.kind === "member" && e.name === from)
-          rewrites.replace(e, { ...e, name: to });
-        else if (e.kind === "privateName" && e.name === from)
-          rewrites.replace(e, { ...e, name: to });
+        if (e.kind !== "member" && e.kind !== "privateName") return;
+        const to = renamed.get(e.name);
+        if (to === undefined) return;
+        if (e.kind === "member") rewrites.replace(e, { ...e, name: to });
+        else rewrites.replace(e, { ...e, name: to });
       }
     });
   }
@@ -3200,7 +3210,7 @@ export function staticBlocks(
       throw catalogued(
         "E0706",
         "classes.staticReadonlyUnassigned",
-        [f.name],
+        [shownName(f.name)],
         f.start,
         f.end,
       );

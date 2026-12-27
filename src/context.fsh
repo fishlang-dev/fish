@@ -2308,11 +2308,11 @@ export function socketNamed(
 }
 
 // A function lifted out of the body around it is named `<body>.<name>+<offset>`; a message names
-// it as written.
+// it as written, and a private member without the class a subclass's own is renamed for.
 export function writtenAs(symbol: string): string {
   const plus = symbol.lastIndexOf("+");
   return plus < 0
-    ? symbol
+    ? symbol.replace(/(#[^@]*)@.*$/, "$1")
     : symbol.slice(symbol.lastIndexOf(".", plus) + 1, plus);
 }
 

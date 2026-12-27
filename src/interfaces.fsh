@@ -411,10 +411,7 @@ function check(
       continue;
     }
     const arenas = members.arenas();
-    const method =
-      c !== undefined
-        ? inheritedId(arenas, arenas.classOf(c), "methods", m.name)
-        : undefined;
+    const method = c !== undefined ? methodFor(arenas, c, m.name) : undefined;
     const access =
       method !== undefined ? members.arenas().bodyOf(method).access : undefined;
     // An optional method may be left out, but not stood in for by a field.
@@ -637,6 +634,32 @@ function returnsFit(
     ? unsatisfied(actual, expected as InterfaceType, members, at) === undefined
     : members.typing().resultFits(actual, expected);
 }
+
+// The method of class `c` an interface's `name` stands for. A class declaring a method again hides
+// its base's overload signatures of it, which would run the base's.
+function methodFor(
+  arenas: Ref<Arenas>,
+  c: ClassId,
+  name: string,
+): BodyId | undefined {
+  const found = inheritedId(arenas, arenas.classOf(c), "methods", name);
+  const at = name.indexOf(" overload ");
+  if (found === undefined || at < 0) return found;
+  const runs = inheritedId(
+    arenas,
+    arenas.classOf(c),
+    "methods",
+    name.slice(0, at),
+  );
+  return runs !== undefined &&
+    writtenIn(arenas, runs) === writtenIn(arenas, found)
+    ? found
+    : undefined;
+}
+
+// The class a method is written in, a copy of it in a subclass included.
+const writtenIn = (arenas: Ref<Arenas>, id: BodyId): ClassType | undefined =>
+  arenas.bodyOf(arenas.bodyOf(id).copyOf ?? id).owner;
 
 // The catalog's message `key`: the member `name` of `trait` is missing in `type`.
 // An overload, named `<name> overload <n>`, is named as written with its place.
