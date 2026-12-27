@@ -1,6 +1,7 @@
 import {
   abstractIn,
   cloneSignature,
+  accessorId,
   inherited,
   insideClass,
   instantiated,
@@ -479,6 +480,10 @@ export class Expecting<C extends Context> {
     name: string,
   ): Ref<Body> | undefined {
     const tb = this.ctx.tables();
+    if (table === "getters" || table === "setters") {
+      const found = accessorId(tb.arenas, tb.arenas.classOf(id), table, name);
+      return found !== undefined ? tb.arenas.bodyOf(found) : undefined;
+    }
     return inherited(tb.arenas, tb.arenas.classOf(id), table, name);
   }
 

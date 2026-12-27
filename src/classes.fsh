@@ -2167,6 +2167,27 @@ export function inheritedId(
   return undefined;
 }
 
+// The getter or the setter a class gives `name`. As in JavaScript, a class declaring one of the two
+// hides both of its bases'. A copy of a base's member declares nothing.
+export function accessorId(
+  arenas: Ref<Arenas>,
+  c: Ref<ClassInfo>,
+  table: "getters" | "setters",
+  name: string,
+): BodyId | undefined {
+  for (const at of chainFrom(arenas, c.classId)) {
+    const b = arenas.classOf(at);
+    const found = tableOf(b, table).get(name);
+    if (found !== undefined) return found;
+    const other = tableOf(b, table === "getters" ? "setters" : "getters").get(
+      name,
+    );
+    if (other !== undefined && arenas.bodyOf(other).copyOf === undefined)
+      return undefined;
+  }
+  return undefined;
+}
+
 // With embedding, a base's own use of `this.m` keeps reaching the base's `m`, where
 // TypeScript would reach an override. Overriding such a member is an error rather than a
 // silent change in meaning; overriding one the base never reaches through `this` is fine.
@@ -2215,9 +2236,11 @@ export function checkOverrides(
       const accessor = info.getters.get(name) ?? info.setters.get(name);
       if (
         (kind === "method") !== info.methods.has(name) ||
+        // An Error's 'stack' is a field in TypeScript, and only a getter here.
         (kind === "field" &&
           accessor !== undefined &&
-          arenas.bodyOf(accessor).abstract !== true)
+          arenas.bodyOf(accessor).abstract !== true &&
+          (name !== "stack" || arenas.bodyOf(accessor).start < STD_BASE))
       )
         throw otherKind(
           name,
@@ -2229,6 +2252,11 @@ export function checkOverrides(
           base,
           kind,
           m,
+          arenas
+            .classNodeOf(info.classId)
+            .members.some((x) =>
+              usesOnThisIn({ of: "classMember", node: x }, name, false),
+            ),
         );
       // A template reaches the override, through the copy this class gets. A base's own code
       // calling one reaches its own copy, and through it the base's member.
@@ -2297,10 +2325,12 @@ function otherKind(
   base: string,
   ours: string,
   at: Ref<Span>,
+  reached: boolean,
 ): CompileError {
+  // One the base names through `this` can't be overridden by its own kind either.
   return catalogued(
     "E0704",
-    "classes.otherKind",
+    reached ? "classes.otherKindReached" : "classes.otherKind",
     [shownName(name), theirs, base, ours],
     at.start,
     at.end,
@@ -2327,7 +2357,7 @@ function checkStaticKinds(
     const theirs = staticKind(base, name);
     if (ours === undefined || theirs === undefined) continue;
     if ((ours === "static method") !== (theirs === "static method"))
-      throw otherKind(name, theirs, baseName, ours, at);
+      throw otherKind(name, theirs, baseName, ours, at, false);
   }
 }
 

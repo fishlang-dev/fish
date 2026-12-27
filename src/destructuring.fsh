@@ -56,7 +56,7 @@ import {
   type BodyId,
   type LocalId,
 } from "./arenas.fsh";
-import { inheritedId } from "./classes.fsh";
+import { accessorId, inheritedId } from "./classes.fsh";
 import {
   assignedWith,
   isRefType,
@@ -1742,7 +1742,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
   ): Type | undefined {
     if (kindOf(this.host.cx.tables.typing, t) !== "class") return undefined;
     const classId = this.host.classOf(t as ClassType);
-    const getter = inheritedId(
+    const getter = accessorId(
       this.host.cx.tables.arenas,
       this.host.cx.tables.arenas.classOf(classId),
       "getters",

@@ -2680,6 +2680,7 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' is already a field of '{1}'; with 'extends' as embedding it would be a second, separate field, so set it in the constructor after 'super(...)' instead, as in 'this.{0} = ...'",
   "classes.implementsProtected":
     "'{0}' implements a protected abstract member of '{1}', so it must be public or protected",
+  "classes.handedOnHere": "'this' is handed on here",
   "classes.implementsPublic":
     "'{0}' implements a public abstract member of '{1}', so it must be public",
   "classes.methodConstructor": "'constructor' can't be the name of a method",
@@ -2691,6 +2692,10 @@ export const ENGLISH: Record<string, string> = {
   "classes.oneConstructor": "a class can have only one constructor",
   "classes.otherKind":
     "'{0}' is already a {1} of '{2}', which a {3} can't replace: '{2}.{0}' would still be used in places; declare '{0}' as a {1} here too, or give the {3} another name",
+  "classes.otherKindReached":
+    "'{0}' is already a {1} of '{2}', which a {3} can't replace: '{2}' reaches '{2}.{0}' through 'this'; give the {3} another name",
+  "classes.overrideHandedOn":
+    "overriding '{0}' is an error here: '{1}' hands on its 'this', and with 'extends' as embedding what gets it would still run '{2}.{0}'; extract an interface instead",
   "classes.overrideNoBase":
     "'{0}' can't be marked 'override': class '{1}' doesn't extend another class",
   "classes.overrideNoMember":
