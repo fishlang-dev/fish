@@ -274,3 +274,60 @@ function main(): void {
   const g = swapped({ v: new Loud(6), n: 7 }, new Loud(8));
   console.log(g.v.k, g.n);
 }
+// case: spread_choice_of_refined_arrays
+// expect: [ 'x' ] [ 'q' ]
+// expect: [ 'q', 'z' ] [ 'x', 'z' ]
+// expect: 3 2
+// expect: [ 'x', 'y' ] [ 'q' ]
+// expect: x q
+// expect: [ 'k1' ] [ 'k1', 'k1' ]
+// expect: [ 'q' ] [ 'w' ]
+type Short = string & MaxLength<60>;
+type Id = Brand<string, "Id">;
+function made(c: boolean, v: Short): string[] {
+  return [...(c ? ["x"] : [v])];
+}
+function mixed(c: boolean, v: Short): string[] {
+  const r = [...(c ? [v] : ["x"]), "z"];
+  return r;
+}
+function count(...xs: string[]): usize {
+  return xs.length;
+}
+function passed(c: boolean, v: Short): usize {
+  return count("a", ...(c ? ["x", "y"] : [v]));
+}
+function pushed(c: boolean, v: Short): string[] {
+  const some = c ? ["x", "y"] : [v];
+  let r: string[] = [];
+  r.push(...some);
+  return r;
+}
+function twice(xs: Ref<string[] | Short[]>): string[] {
+  return [...xs, ...xs];
+}
+function whole(xs: string[] | Short[]): string[] {
+  return [...xs];
+}
+function branded(c: boolean, v: Short, w: Id): string[] {
+  return [...(c ? [v] : [w])];
+}
+function main() {
+  const v = "q" as Short;
+  console.log(made(true, v), made(false, v));
+  console.log(mixed(true, v), mixed(false, v));
+  console.log(passed(true, v), passed(false, v));
+  console.log(pushed(true, v), pushed(false, v));
+  console.log(...(true ? ["x"] : [v]), ...(false ? ["x"] : [v]));
+  console.log(whole(["k" + 1]), twice(["k" + 1]));
+  console.log(branded(true, v, "w" as Id), branded(false, v, "w" as Id));
+}
+// case: spread_choice_into_refined
+// error: type 'string | string & MaxLength<60>' is not assignable to type 'string & MaxLength<60>'
+type Short = string & MaxLength<60>;
+function made(c: boolean, xs: string[], v: Short): Short[] {
+  return [...(c ? xs : [v])];
+}
+function main() {
+  console.log(made(true, ["x"], "q" as Short));
+}
