@@ -4007,7 +4007,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   // Where a method's receiver lives. A temporary, such as a call's or a getter's result,
   // gets a slot. A method that `owns` its object drops it: one in place is left empty, and one
-  // in a slot is a copy of its own.
+  // in a slot is a copy of its own, as one whose type copies always is.
   receiver(this: Mut<this>, object: Ref<Expr>, owns: boolean): string {
     return this.receiverOf(object, owns, false);
   }
@@ -4021,7 +4021,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   ): string {
     if (object.kind === "super") {
       const get2 = this.typeAt(object) as ClassType;
-      return this.upcast("%this", this.self!, get2);
+      const base = this.upcast("%this", this.self!, get2);
+      if (!owns || !this.tables.typing.isCopy(get2)) return base;
+      const whole = this.llvm(get2);
+      const read = this.loaded(base, whole);
+      return this.ownCopy(read, get2);
     }
     // A reference already points where the receiver lives, or at the block it lives in.
     const get4 = this.typeAt(object)!;
@@ -4042,10 +4046,16 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       if (lent !== undefined) {
         const raw = this.known.get(object) ?? this.evaluate(object);
         const pointer = this.convert(raw, option, lent);
-        return this.transfers().blockOf(
-          pointer,
-          this.tables.typing.rec(lent).to,
-        );
+        const part = this.tables.typing.rec(lent).to;
+        const block = this.transfers().blockOf(pointer, part);
+        if (!owns || !this.tables.typing.isCopy(part)) return block;
+        const whole = this.llvm(part);
+        const read = this.loaded(block, whole);
+        return this.ownCopy(read, part);
+      }
+      if (owns && this.tables.typing.isCopy(held)) {
+        const read = this.value(object, false);
+        return this.ownCopy(read, held);
       }
       const home = this.homes.get(object.id);
       if (home !== undefined && this.evaluation().holdsMember(home[1], held))
@@ -4115,11 +4125,15 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         return this.evaluation().narrowedPlace(slot, option, held);
       }
       this.sharesCopy(object, held);
-      const copy = this.alloca(this.llvm(held));
       const read = this.value(object, false);
-      const v = owns ? this.transfers().spill(copy, held, read) : read;
-      this.emit(`store ${this.llvm(held)} ${v}, ptr ${copy}`);
+      if (owns) return this.ownCopy(read, held);
+      const copy = this.alloca(this.llvm(held));
+      this.emit(`store ${this.llvm(held)} ${read}, ptr ${copy}`);
       return copy;
+    }
+    if (owns && this.tables.typing.isCopy(get4)) {
+      const read = this.value(object, false);
+      return this.ownCopy(read, get4);
     }
     if (this.evaluation().lendable(object, true)) {
       const address2 = this.evaluation().address(object);
@@ -4162,6 +4176,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.pending[at]!.home = true;
     }
     return spilled;
+  }
+
+  // A receiver copied into a slot for a method that owns it, which the call takes.
+  ownCopy(this: Mut<this>, read: string, held: Type): string {
+    const slot = this.alloca(this.llvm(held));
+    const v = this.transfers().spill(slot, held, read);
+    this.emit(`store ${this.llvm(held)} ${v}, ptr ${slot}`);
+    return slot;
   }
 
   // A closure made for its call, as in `(() => f(xs))()`, moves into the slot the call runs on.

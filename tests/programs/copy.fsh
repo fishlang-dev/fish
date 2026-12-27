@@ -199,3 +199,210 @@ enum Color {
 function main() {
   console.log(Color.Red === Color.Green);
 }
+
+// case: copy_own_method_leaves_place
+// expect: 2v1! 1 v1
+// expect: 6v5! 5 v5 6v5! 5v5 8v7! v7
+// expect: 11v10! v10 11v10! v10
+// expect: 21v20! v20
+// expect: 21v20! v20
+// expect: 3v2! v2 2v1! v1
+// expect: 2v1! v1
+// expect: 2v1! v1
+// expect: 3v2! v2
+// expect: 4v3! 4v3! v3
+// expect: 31v30! v30
+// expect: 3 1 9v8!
+// expect: 2v1! v1 2v1! v1
+// expect: 2v1! 1
+// A method taking `this: Own<this>` works on a copy of an object whose class copies, as a parameter
+// does, so the place it is called on keeps its value.
+@derive(Copy)
+class V {
+  n: i64;
+  s: string;
+  constructor(n: i64) {
+    this.n = n;
+    this.s = `v${n}`;
+  }
+  spent(this: Own<this>): string {
+    this.n += 1;
+    this.s += "!";
+    return `${this.n}${this.s}`;
+  }
+  next(this: Own<this>): V {
+    this.n += 1;
+    return this;
+  }
+}
+interface Spends {
+  spent(this: Own<this>): string;
+}
+class Holder {
+  v: V = new V(10);
+  kept: V | null = new V(20);
+  get shown(): V {
+    return this.v;
+  }
+}
+const top = new V(7);
+function given(v: V): string {
+  return `${v.spent()} ${v.n}${v.s}`;
+}
+function generic<T extends Spends>(x: T): string {
+  return x.spent();
+}
+function first(xs: Ref<V[]>): Ref<V> | null {
+  return xs.length > 0 ? xs[0]! : null;
+}
+function main() {
+  let v = new V(1);
+  console.log(v.spent(), v.n, v.s);
+  const c = new V(5);
+  console.log(c.spent(), c.n, c.s, given(c), top.spent(), top.s);
+  const h = new Holder();
+  console.log(h.v.spent(), h.v.s, h.shown.spent(), h.shown.s);
+  if (h.kept !== null) console.log(h.kept.spent(), h.kept.s);
+  console.log(h.kept?.spent(), h.kept?.s);
+  const xs = [new V(1), new V(2)];
+  console.log(xs[1]!.spent(), xs[1]!.s, xs.at(0)?.spent(), xs[0]!.s);
+  console.log(first(xs)?.spent(), xs[0]!.s);
+  for (const x of xs) console.log(x.spent(), x.s);
+  const m = new Map<string, V>([["a", new V(3)]]);
+  console.log(m.get("a")?.spent(), m.get("a")!.spent(), m.get("a")?.s);
+  let u: V | string = xs.length > 1 ? new V(30) : "none";
+  if (typeof u !== "string") console.log(u.spent(), u.s);
+  console.log(v.next().next().n, v.n, new V(8).spent());
+  const call = () => `${v.spent()} ${v.s}`;
+  console.log(call(), generic(v), v.s);
+  const d: Dyn<Spends> = v;
+  console.log(d.spent(), v.n);
+}
+
+// case: copy_own_method_bases_and_errors
+// expect: b a1
+// expect: 2v1! 1 v1 t1
+// expect: 2v1! 1v1 t1? 1 v1 t1
+// expect: 4v1! 3
+// expect: v1! 3 v1
+@derive(Copy)
+class V {
+  n: i64;
+  s: string;
+  constructor(n: i64) {
+    this.n = n;
+    this.s = `v${n}`;
+  }
+  spent(this: Own<this>, by: i64): string throws Error {
+    this.n += by;
+    this.s += "!";
+    if (this.n > 5) throw new Error(this.s);
+    return `${this.n}${this.s}`;
+  }
+}
+@derive(Copy)
+class W extends V {
+  t: string;
+  constructor(n: i64) {
+    super(n);
+    this.t = `t${n}`;
+  }
+  own(this: Own<this>): string throws Error {
+    const base = super.spent(1);
+    this.t += "?";
+    return `${base} ${this.n}${this.s} ${this.t}`;
+  }
+}
+@derive(Copy)
+class Box<T> {
+  v: T;
+  constructor(v: T) {
+    this.v = v;
+  }
+  put(this: Own<this>, v: T): T {
+    this.v = v;
+    return this.v;
+  }
+}
+function main() {
+  const w = new W(1);
+  let v = new V(1);
+  const b = new Box<string>(`a${v.n}`);
+  console.log(b.put("b"), b.v);
+  try {
+    console.log(w.spent(1), w.n, w.s, w.t);
+    console.log(w.own(), w.n, w.s, w.t);
+    console.log(v.spent((v.n = 3)), v.n);
+    console.log(v.spent(9));
+  } catch (e) {
+    console.log(e.message, v.n, v.s);
+  }
+}
+
+// case: copy_own_method_async_and_generator
+// expect: 1 2v1! 1 v1
+// expect: 2v1! 2v1! 1 2,3 1
+@derive(Copy)
+class V {
+  n: i64;
+  s: string;
+  constructor(n: i64) {
+    this.n = n;
+    this.s = `v${n}`;
+  }
+  async later(this: Own<this>): Promise<string> {
+    this.n += 1;
+    await sleep(1);
+    this.s += "!";
+    return `${this.n}${this.s}`;
+  }
+  *steps(this: Own<this>): Generator<i64> {
+    this.n += 1;
+    yield this.n;
+    this.n += 1;
+    yield this.n;
+  }
+}
+async function main(): Promise<void> {
+  const v = new V(1);
+  const started = v.later();
+  console.log(v.n, await started, v.n, v.s);
+  const [a, b] = await Promise.all([v.later(), v.later()]);
+  console.log(a, b, v.n, [...v.steps()].join(), v.n);
+}
+
+// case: copy_own_method_comptime
+// expect: 6 5 605 2 1
+// expect: 6 5 605 2 1
+// Run while compiling, it works on a copy too.
+@derive(Copy)
+class Base {
+  n: i64;
+  constructor(n: i64) {
+    this.n = n;
+  }
+  spent(this: Own<this>): i64 {
+    this.n += 1;
+    return this.n;
+  }
+}
+@derive(Copy)
+class Sub extends Base {
+  constructor(n: i64) {
+    super(n);
+  }
+  own(this: Own<this>): i64 {
+    const base = super.spent();
+    return base * 100 + this.n;
+  }
+}
+function run(): string {
+  const c = new Sub(5);
+  const xs = [new Base(1)];
+  return `${c.spent()} ${c.n} ${c.own()} ${xs[0]!.spent()} ${xs[0]!.n}`;
+}
+const early = comptime run();
+function main() {
+  console.log(early);
+  console.log(run());
+}

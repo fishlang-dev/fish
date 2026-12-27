@@ -2637,7 +2637,7 @@ class Interpreter<H extends ComptimeHost> {
       const self =
         this.frames[f]!.self === undefined
           ? undefined
-          : copyPlace(this.frames[f]!.self!);
+          : this.taken(f, target, copyPlace(this.frames[f]!.self!));
       return this.call(target, args, self, e);
     }
     if (
@@ -2649,8 +2649,9 @@ class Interpreter<H extends ComptimeHost> {
       if (isShort(self)) return short();
       if ((callee.optional || e.optional) && this.readValue(self) === null)
         return short();
+      const own = this.taken(f, target, self);
       const args = this.args(f, target, e.args);
-      return this.call(target, args, self, e);
+      return this.call(target, args, own, e);
     }
     if (target !== undefined) {
       const args = this.args(f, target, e.args);
@@ -3508,6 +3509,21 @@ class Interpreter<H extends ComptimeHost> {
     const v = this.link(f, e, true);
     if (isShort(v)) return short();
     return isPlace(v) ? v : this.temp(f, v);
+  }
+
+  // The object a method works on: a copy of its own for one that takes over a value that copies.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private taken(
+    this: Mut<this>,
+    f: usize,
+    target: InstanceId,
+    self: Place,
+  ): Place {
+    const own = this.body(target).self;
+    if (own?.owned !== true || !this.host.tables.typing.isCopy(own.type))
+      return self;
+    const v = copyValue(this.readValue(self));
+    return this.temp(f, v);
   }
 
   // Where the value a member or an index is read from lives.
