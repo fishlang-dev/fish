@@ -1,6 +1,6 @@
 import type { Arenas, Instance } from "./arenas.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
-import { armReturns } from "./context.fsh";
+import { armReturns } from "./flow.fsh";
 import { bindings } from "./match.fsh";
 import { walkWhile, type AnyNode } from "./nodes.fsh";
 import type { Expr, MatchArm, Stmt } from "./parser.fsh";

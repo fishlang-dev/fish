@@ -4,7 +4,6 @@ import { cloneSignature, shownName, isLifetime } from "./classes.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { catalogued, CompileError, noted } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
-import { Coercion } from "./coercion.fsh";
 import type {
   Expr,
   Interface,
@@ -115,6 +114,8 @@ import {
   routerState,
   voidStands,
   writtenAs,
+  basePart,
+  isNamed,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
@@ -156,10 +157,6 @@ export class Interop<C extends Context> {
 
   expecting(this: Mut<this>): Expecting<C> {
     return new Expecting(this.ctx);
-  }
-
-  coercion(this: Mut<this>): Coercion<C> {
-    return new Coercion(this.ctx);
   }
 
   receivers(this: Mut<this>): Receivers<C> {
@@ -4776,9 +4773,18 @@ export class Interop<C extends Context> {
   ): boolean {
     if (a.kind === "arrow") return this.arrowPasses(a, to);
     const lent = recOf(this.typing(), to);
+    const owner = this.ctx.st.owner;
+    const self = this.ctx.st.self?.type;
     if (
       lent?.kind === "ref" &&
-      this.coercion().basePart(a, given, lent.to) !== undefined
+      basePart(
+        this.ctx.tables().typing,
+        owner,
+        self,
+        isNamed(a),
+        given,
+        lent.to,
+      ) !== undefined
     )
       return true;
     if (given === undefined) return true;

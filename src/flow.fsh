@@ -6,6 +6,27 @@ import {
   walkWhile,
   type AnyNode,
 } from "./nodes.fsh";
+import { cloneExpr } from "./rebuild.fsh";
+
+// The values a match arm's block gives, through its own `return`s, not those of functions in it.
+export function armReturns(block: Ref<Stmt>): Expr[] {
+  let found: Expr[] = [];
+  walkWhile({ of: "stmt", node: block }, (n) => {
+    if (
+      (n.of === "expr" && n.node.kind === "arrow") ||
+      (n.of === "stmt" && n.node.kind === "function")
+    )
+      return false;
+    if (
+      n.of === "stmt" &&
+      n.node.kind === "return" &&
+      n.node.value !== undefined
+    )
+      found.push(cloneExpr(n.node.value));
+    return true;
+  });
+  return found;
+}
 
 // Whether control never reaches the end of these statements. A loop whose condition is
 // always true never finishes unless a `break` leaves it, and an exhaustive switch always runs a case.

@@ -1,3 +1,4 @@
+import { armReturns } from "./flow.fsh";
 import {
   abstractIn,
   cloneSignature,
@@ -100,7 +101,6 @@ import {
   type PlaceRoot,
   type PlaceStep,
   type Static,
-  armReturns,
   assignedWith,
   callNode,
   cloneTypeNodes,

@@ -2706,24 +2706,29 @@ export function isJsValueType(typing: Ref<Typing>, t: Type): boolean {
   return r !== undefined && r.kind === "block" && r.which === "JsValue";
 }
 
-// The values a match arm's block gives, through its own `return`s, not those of functions in it.
-export function armReturns(block: Ref<Stmt>): Expr[] {
-  let found: Expr[] = [];
-  walkWhile({ of: "stmt", node: block }, (n) => {
-    if (
-      (n.of === "expr" && n.node.kind === "arrow") ||
-      (n.of === "stmt" && n.node.kind === "function")
-    )
-      return false;
-    if (
-      n.of === "stmt" &&
-      n.node.kind === "return" &&
-      n.node.value !== undefined
-    )
-      found.push(cloneExpr(n.node.value));
-    return true;
-  });
-  return found;
+// Whether `e` is written as a name, as `this` or a variable it moved to is.
+export function isNamed(e: Ref<Expr>): boolean {
+  return e.kind === "this" || e.kind === "ident";
+}
+
+// The base a class's own copy of a base's method lends `to` from what is `named`, `this` or a
+// variable it moved to: the class embeds it where the object starts, so it is lent as the base's own is.
+export function basePart(
+  typing: Mut<Typing>,
+  owner: ClassType | undefined,
+  self: ClassType | undefined,
+  named: boolean,
+  type: Type | undefined,
+  to: Type,
+): Type | undefined {
+  return named &&
+    owner !== undefined &&
+    self !== undefined &&
+    type === self &&
+    typing.derives(self, owner) &&
+    typing.sameLowered(owner, to)
+    ? owner
+    : undefined;
 }
 
 // Whether a type parameter stands for a plain value, as one bounded by a union or primitive
