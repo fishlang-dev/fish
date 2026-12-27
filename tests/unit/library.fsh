@@ -313,6 +313,18 @@ test("what a library can't export to C, and why", () => {
       "a library can't export a generic function to C",
     ],
     [
+      "type P = { x: i64 };\nexport function f(p: P): i64 { return p.x; }\nexport function g(n: i64): i64 { return n; }",
+      "an exported function's parameter can't be a '{ x: i64 }' in a library",
+    ],
+    [
+      "export function f(g: (n: i64) => i64): i64 { return g(1); }",
+      "an exported function's parameter can't be a '(n: i64) => i64' in a library",
+    ],
+    [
+      "interface S { area(): i64 }\nexport function f(s: S): i64 { return s.area(); }",
+      "an exported function's parameter can't be a 'S' in a library",
+    ],
+    [
       "export function f(): i64 throws string { return 1; }",
       "a library can't export a function that throws to C",
     ],

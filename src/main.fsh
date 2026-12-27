@@ -1099,7 +1099,7 @@ function generated(
 }
 
 // Builds `file` as a JavaScript module at `out`, `<name>.js` when it isn't given, with the `.d.ts`
-// typing its exports beside it. A library has no `main` and exports its classes too. Gives the
+// typing its exports beside it. A library has no `main`. Gives the
 // warnings.
 /** @throws {CompileError | Error | IoError} */
 function buildJs(

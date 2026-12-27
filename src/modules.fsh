@@ -15,6 +15,7 @@ import {
   scriptSettings,
   type BuildInfo,
   type Compilation,
+  type ModuleExport,
   type ReadsAt,
 } from "./compilation.fsh";
 import {
@@ -2881,6 +2882,8 @@ export type Linked = {
   imports: Map<string, Import>;
   // What each exported name is: a name in the file, or another file's export.
   exports: Map<string, { local: string } | { from: usize; name: string }>;
+  // Where each is written, and whether as a type alone.
+  exportedAt: Map<string, { at: Span; typeOnly: boolean }>;
   stars: usize[];
   used: Set<string>;
   // The files it imports or re-exports from, in the order it names them.
@@ -2908,8 +2911,16 @@ export function flatten(
   for (let i: usize = 0; i < loaded.modules.length; i++)
     indexOf.set(loaded.modules[i]!.path, i);
   let all: Linked[] = [];
+  // JavaScript takes every kind of export, so C's rules for a library's are native's alone.
+  const js = compilation.session.build?.triple === "js";
   for (let i: usize = 0; i < loaded.modules.length; i++) {
-    const l = linkOf(compilation.ids, loaded.modules, i, indexOf, library);
+    const l = linkOf(
+      compilation.ids,
+      loaded.modules,
+      i,
+      indexOf,
+      library && !js,
+    );
     all.push(l);
   }
   const modules: Ref<Module[]> = loaded.modules;
@@ -2999,6 +3010,7 @@ export function flatten(
   }
   if (!lenient) compilation.importWarnings = unusedImports(all);
   const taken = settledUniques(all);
+  if (js && !lenient) compilation.moduleExports = moduleExports(all);
   let names = new Map<usize, Map<string, string>>();
   for (const l of all) {
     let written = new Map<string, string>();
@@ -3086,6 +3098,31 @@ function unusedImports(all: Ref<Linked[]>): CompileError[] {
 function isMacro(s: Ref<Stmt>, name: string): boolean {
   const d: Ref<Stmt> = s.kind === "export" ? s.body : s;
   return d.kind === "function" && d.macro && d.name === name;
+}
+
+// Every name the entry file exports, its own and those its `export *`s pass on, which leave out
+// the default and what std keeps to itself.
+function moduleExports(all: Ref<Linked[]>): ModuleExport[] {
+  let out: ModuleExport[] = [];
+  let seen = new Set<string>();
+  let files: usize[] = [0];
+  for (let i: usize = 0; i < files.length; i++) {
+    const l: Ref<Linked> = all[files[i]!]!;
+    for (const [name, { at, typeOnly }] of l.exportedAt) {
+      if (seen.has(name) || (i > 0 && name === "default")) continue;
+      if (keptByStd(all, files[i]!, name, new Set<string>()) !== undefined)
+        continue;
+      seen.add(name);
+      out.push({
+        name,
+        unique: exported(all, 0, name, new Set<string>())?.unique,
+        typeOnly,
+        at: { start: at.start, end: at.end },
+      });
+    }
+    for (const star of l.stars) if (!files.includes(star)) files.push(star);
+  }
+  return out;
 }
 
 // The program-wide names of what each Fish package's lib exports, which other packages may call.
@@ -3619,6 +3656,7 @@ function linkOf(
       string,
       { local: string } | { from: usize; name: string }
     >(),
+    exportedAt: new Map<string, { at: Span; typeOnly: boolean }>(),
     stars: [],
     used: new Set<string>(),
     deps: [],
@@ -3745,10 +3783,15 @@ function linkOf(
           !module.path.startsWith("std:")
         )
           throw stdInternal(sp.name, modules[to]!.file, sp);
+        const as = sp.alias !== undefined ? sp.alias : sp.name;
         l.exports.set(
-          sp.alias !== undefined ? sp.alias : sp.name,
+          as,
           from !== undefined ? { from, name: sp.name } : { local: sp.name },
         );
+        l.exportedAt.set(as, {
+          at: { start: sp.start, end: sp.end },
+          typeOnly: s.typeOnly || sp.typeOnly,
+        });
       }
       if (entry && library)
         for (const sp of s.specifiers)
@@ -3762,11 +3805,19 @@ function linkOf(
           });
     } else if (s.kind === "export") {
       const names = exportedNames(s);
+      const at: Span = { start: s.start, end: s.end };
       if (entry && s.body.kind === "function") declareIn(l, s, entry, library);
       else declareIn(l, s.body, entry, library);
-      for (const name of names) l.exports.set(name, { local: name });
+      for (const name of names) {
+        l.exports.set(name, { local: name });
+        l.exportedAt.set(name, { at: { ...at }, typeOnly: false });
+      }
     } else if (s.kind === "exportDefault") {
       const value = s.value;
+      l.exportedAt.set("default", {
+        at: { start: s.start, end: s.end },
+        typeOnly: false,
+      });
       if (value !== undefined && value.kind === "ident") {
         l.exports.set("default", { local: value.name });
         continue;

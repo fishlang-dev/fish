@@ -34,7 +34,13 @@ import type {
   Stmt,
 } from "./parser.fsh";
 import { STD_BASE } from "./std.fsh";
-import { floatEquality, type Tables } from "./compilation.fsh";
+import {
+  floatEquality,
+  leftOutOf,
+  type ExportedStatic,
+  type ModuleValue,
+  type Tables,
+} from "./compilation.fsh";
 import {
   idOf,
   isFloat,
@@ -47,6 +53,7 @@ import {
   type Refinement,
   type ClassType,
   type Field,
+  type Method,
   isNumeric,
   type Integer,
   type ObjectType,
@@ -64,7 +71,7 @@ import { brief, jsonFieldsOf } from "./emit.fsh";
 import { jsonReadAs, keyWants, membersRead } from "./rendering.fsh";
 import { category } from "./narrow.fsh";
 import { lowerInstance, type Hir } from "./hir.fsh";
-import { START_UP, awaitsAtTop, madeConst } from "./startup.fsh";
+import { START_UP, awaitsAtTop, awaitsUnder, madeConst } from "./startup.fsh";
 import { statementsOf } from "./arenas.fsh";
 import { walkWhile } from "./nodes.fsh";
 import type { AnyNode } from "./walk.fsh";
@@ -82,9 +89,28 @@ export type JsModule = { js: string; dts: string; warnings: CompileError[] };
 // The checked program as a module and its declarations.
 /** @throws {CompileError} */
 export function jsModule(checked: Checked, options: JsOptions): JsModule {
-  let emitter = new JsEmitter(checked, options);
-  return emitter.module();
+  let held: Checked = checked;
+  let left: LeftOut[] = [];
+  for (;;) {
+    let emitter = new JsEmitter(held, options, left);
+    try {
+      return emitter.module();
+    } catch (e) {
+      const name = emitter.trying;
+      if (options.library || name === undefined || e.code !== "E0803") throw e;
+      left.push({ name: name!, warning: leftOutOf(name!, e) });
+      held = checkedOf(emitter);
+    }
+  }
 }
+
+function checkedOf(emitter: JsEmitter): Checked {
+  return emitter.checked;
+}
+
+// An export only whose own code the js target refuses, which a program with a `main` is written
+// without.
+type LeftOut = { name: string; warning: CompileError };
 
 // How an integer type is held in JavaScript: a number, or a BigInt.
 type Held = "number" | "big";
@@ -231,6 +257,62 @@ function patternShape(quasis: Ref<string[]>, holes: Ref<Hole[]>): string {
   });
   return `["pat", ${JSON.stringify(quasis)}, [${read.join(", ")}]]`;
 }
+
+// A name exported, or a namespace of them, whose own names are in `inner`.
+type ExportNode = {
+  value: ModuleValue | undefined;
+  inner: Map<string, ExportNode>;
+};
+
+function exportTree(values: Ref<ModuleValue[]>): Map<string, ExportNode> {
+  let out = new Map<string, ExportNode>();
+  for (const v of values) placed(out, v.name.split("::"), 0, v);
+  return out;
+}
+
+function placed(
+  tree: Mut<Map<string, ExportNode>>,
+  path: Ref<string[]>,
+  at: usize,
+  v: Ref<ModuleValue>,
+): void {
+  const name = path[at]!;
+  const last = at + 1 === path.length;
+  let node = tree.get(name) ?? {
+    value: undefined,
+    inner: new Map<string, ExportNode>(),
+  };
+  if (last) node.value = structuredClone(v);
+  else placed(node.inner, path, at + 1, v);
+  tree.set(name, node);
+}
+
+// Words JavaScript keeps from a declaration, which an export may still be named.
+const RESERVED = new Set<string>(
+  "arguments await break case catch class const continue debugger default delete do else enum eval export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield".split(
+    " ",
+  ),
+);
+
+// The name a declaration gives an export named `name`, which JavaScript may keep for itself.
+const declarable = (name: string): string =>
+  IDENTIFIER.test(name) && !RESERVED.has(name)
+    ? name
+    : `$${name.replace(/[^\w$]/g, "_")}`;
+
+// What the `.d.ts` calls each class and named type, the names it uses, and those it has yet to
+// declare.
+type Declared = {
+  names: Map<string, string>;
+  taken: Set<string>;
+  queue: Type[];
+};
+
+// A member's name as a type writes it.
+const memberKey = (name: string): string =>
+  IDENTIFIER.test(name) || name.startsWith("[Symbol.")
+    ? name
+    : JSON.stringify(name);
 
 const typeKey = (t: Type): string => (typeof t === "string" ? t : `${idOf(t)}`);
 
@@ -388,7 +470,7 @@ class JsEmitter {
   // Each function's and class's module-level name, and every name taken.
   names = new Map<InstanceId, string>();
   classNames = new Map<usize, string>();
-  taken = new Set<string>(["$fsh"]);
+  taken = new Set<string>(["$fsh", ...RESERVED]);
   // The classes reached, bases first, and the members of each, by class.
   classOrder: ClassType[] = [];
   members = new Map<usize, InstanceId[]>();
@@ -397,8 +479,12 @@ class JsEmitter {
   constructors = new Map<InstanceId, usize>();
   // The private members code outside their class's body reads, by class.
   lentPrivates = new Map<usize, Set<string>>();
-  // Each method's name in its class: its member name, or one made for a generic method's later instances.
+  // Each method's name in its class: its member name, or one made for a generic method's later
+  // instances, which an override of the same instance takes from its base. `methodKeys` has each by its
+  // class and instance, and `methodCounts` how many names each member has.
   methodNames = new Map<InstanceId, string>();
+  methodKeys = new Map<string, string>();
+  methodCounts = new Map<string, usize>();
   queue: InstanceId[] = [];
   reached = new Set<InstanceId>();
   texts = new Map<InstanceId, string>();
@@ -418,6 +504,8 @@ class JsEmitter {
   told = false;
   readsJson = false;
   mixed: boolean | undefined = undefined;
+  // The static members given to their classes so far.
+  attached = new Set<InstanceId>();
   writesJson = false;
   // Whether a helper of `jsValues` is called, whether a Map or Set is keyed by what it holds, and
   // whether anything is copied.
@@ -430,6 +518,10 @@ class JsEmitter {
   hides = false;
   // Whether JavaScript calls what the module exports, giving values it made.
   open = false;
+  // Whether a function it gets from there is one it may call, and the types looked into for one,
+  // going out to it or coming in.
+  leaks = false;
+  opened = new Set<string>();
   // What each copy written is of. One of what the program never changes can't be told from what it
   // copies, so it is taken out once every change is known: the fields assigned, and the types
   // changed in another way.
@@ -450,7 +542,7 @@ class JsEmitter {
   // The functions of std's that leave others running, and the program's calls of std's functions.
   leaving = new Set<InstanceId>();
   stdCalls: { id: InstanceId; start: usize; end: usize }[] = [];
-  warnings: CompileError[] = [];
+  warnings: CompileError[];
   // Each generator with a `finally` that `next` is called on in the functions being emitted.
   stepped: Stepped[] = [];
   // The names the function being emitted declares.
@@ -469,7 +561,16 @@ class JsEmitter {
   // Whether what is being written runs inside one whose error `from` converts, which leaves its own be.
   within = false;
 
-  constructor(checked: Checked, options: JsOptions) {
+  // The exports left out, and the one whose code is being emitted, after all that `main` runs.
+  without: string[];
+  trying: string | undefined = undefined;
+
+  constructor(checked: Checked, options: Ref<JsOptions>, left: Ref<LeftOut[]>) {
+    this.without = left.map((l) => l.name);
+    this.warnings = [
+      ...checked.tables.leftOut,
+      ...left.map((l) => l.warning.clone()),
+    ];
     this.checked = checked;
     this.src = options.src;
     this.file = options.file;
@@ -1031,6 +1132,8 @@ class JsEmitter {
   emitting(id: InstanceId): boolean {
     let at = this.current;
     while (at !== id) {
+      // An export is looked at before any instance is emitted.
+      if ((at as usize) === 0) return false;
       const parent = this.bodyAt(at).closure?.parent;
       if (parent === undefined) return false;
       at = parent!;
@@ -1076,6 +1179,14 @@ class JsEmitter {
   // program couldn't tell.
   /** @throws {CompileError} */
   disposes(this: Mut<this>, c: ClassType, at: Ref<Span>): string | undefined {
+    const named = this.disposing(c);
+    return named === undefined
+      ? undefined
+      : this.unmeant("disposers", at, [named!]);
+  }
+
+  // The class whose disposer an instance would miss running, or undefined for one that wouldn't.
+  disposing(c: ClassType): string | undefined {
     let of: ClassType | undefined = c;
     while (of !== undefined) {
       const r = this.checked.tables.typing.rec(of!);
@@ -1090,7 +1201,7 @@ class JsEmitter {
           // Setting one lent to it changes what it was lent.
           r.fields.some((f) => this.lent(f.type)))
       )
-        return this.unmeant("disposers", at, [named]);
+        return named;
       of = base;
     }
     return undefined;
@@ -1555,17 +1666,43 @@ class JsEmitter {
       if (self === undefined || idOf(self) !== key) continue;
       own.push(id);
     }
-    let seen = new Map<string, usize>();
+    // What an exported class's members are called by from JavaScript takes the plain names.
+    const lent = own.filter((id) =>
+      this.checked.tables.exportedMembers.has(id),
+    );
+    const rest = own.filter((id) => !lent.includes(id));
+    // A base's method copied for `super` to call shares its name with the override it is kept beside.
+    own = [
+      ...lent,
+      ...rest.filter((id) => this.bodyAt(id).copyOf === undefined),
+      ...rest.filter((id) => this.bodyAt(id).copyOf !== undefined),
+    ];
     for (const id of own) {
       const m = memberOf(this.bodyAt(id).name);
       if (this.bodyAt(id).self!.constructor || m === undefined) continue;
       const slot = `${m.static ? "static " : ""}${m.accessor !== undefined ? m.accessor! : ""} ${m.name}`;
-      const count = seen.get(slot) ?? 0;
-      seen.set(slot, count + 1);
-      this.methodNames.set(
-        id,
-        count === 0 ? m.name : `${m.name.replace(/[^\w$]/g, "_")}$${count + 1}`,
+      const instance = `${slot} ${this.instanceKey(id)}`;
+      let known: string | undefined = undefined;
+      let count = this.methodCounts.get(`${key} ${slot}`) ?? 0;
+      const overridden = this.methodKeys.has(`${key} ${instance}`);
+      let above = overridden ? undefined : base;
+      while (above !== undefined) {
+        known = known ?? this.methodKeys.get(`${idOf(above)} ${instance}`);
+        if (count === 0)
+          count = this.methodCounts.get(`${idOf(above)} ${slot}`) ?? 0;
+        above = this.checked.tables.typing.rec(above).base;
+      }
+      const named =
+        known ??
+        (count === 0
+          ? m.name
+          : `${m.name.replace(/[^\w$]/g, "_")}$${count + 1}`);
+      this.methodCounts.set(
+        `${key} ${slot}`,
+        known === undefined ? count + 1 : count,
       );
+      if (!overridden) this.methodKeys.set(`${key} ${instance}`, named);
+      this.methodNames.set(id, named);
     }
     const made = own.filter((id) => this.bodyAt(id).self!.constructor);
     if (made.length > 1)
@@ -1582,12 +1719,21 @@ class JsEmitter {
     return name;
   }
 
+  // Which of a method's instances one is: what its own type parameters stand for in it.
+  instanceKey(id: InstanceId): string {
+    let own = new Set<string>();
+    for (const p of this.bodyAt(id).typeParams ?? []) own.add(p.name);
+    let out: string[] = [];
+    for (const [name, t] of this.inst(id).bindings)
+      if (name.startsWith("#") || own.has(name)) out.push(typeKey(t));
+    return out.join(",");
+  }
+
   /** @throws {CompileError} */
   module(this: Mut<this>): JsModule {
     const none: Span = { start: 0, end: 0 };
     const all = [...this.checked.instances];
     let main: InstanceId | undefined = undefined;
-    let exports: [string, InstanceId][] = [];
     for (const id of all) {
       const owner = this.bodyAt(id).self?.type;
       if (owner !== undefined) {
@@ -1605,45 +1751,47 @@ class JsEmitter {
         this.bodyAt(id).closure === undefined
       )
         main = id;
-      if (this.exportable(id))
-        exports.push([shownAs(this.bodyAt(id).name), id]);
     }
+    let values: ModuleValue[] = [];
+    for (const v of this.checked.tables.moduleValues)
+      if (
+        !this.without.some((n) => v.name === n || v.name.startsWith(`${n}::`))
+      )
+        values.push(structuredClone(v));
+    // What JavaScript may change is told first, as what `main` runs is written by it too.
+    for (const v of values) this.opensExport(v);
+    this.open = values.length > 0;
     const mainName =
       main !== undefined && !this.library
         ? this.functionName(main!, none)
         : undefined;
-    this.open = exports.length > 0;
-    const inner = exports.map(([, id]) => this.functionName(id, none));
     this.drain();
-    let exported: string[] = [];
-    let entries: string[] = [];
-    for (const [i, [name, id]] of exports.entries()) {
-      this.enter(id);
-      // What JavaScript gives and gets, it may change.
-      const count = this.bodyAt(id).params.length;
-      for (let k: usize = 0; k < count; k++) {
-        const local = this.hir(id).localOf(this.bodyAt(id).params[k]!.id);
-        if (local === undefined) continue;
-        const t = this.checked.tables.arenas.localOf(local!)!.type;
-        this.changesAll(t);
-      }
-      const returns = this.inst(id).returns;
-      this.changesAll(returns);
-      const notes = this.notes(id);
-      let shown = inner[i as usize]!;
-      // JavaScript calls an async function to start it.
-      const starts = this.bodyAt(id).async === true;
-      if (notes !== "" || starts) {
-        const entry = this.fresh(name);
-        const run = `${shown}(...$v)`;
-        entries.push(
-          `function ${entry}(...$v) {\n${notes}  return ${starts ? `$fsh.go(${run})` : run};\n}`,
-        );
-        shown = entry;
-      }
-      exported.push(`${shown} as ${name}`);
+    for (const v of values) {
+      this.trying = v.name;
+      this.reachExport(v);
+      this.drain();
     }
-    const written = this.settled([...this.texts.values()].join("\n"));
+    const exports = exportTree(values);
+    let entries: string[] = [];
+    let made: string[] = [];
+    let exported: string[] = [];
+    for (const [name, node] of exports) {
+      this.trying = name;
+      let shown = this.exportText(name, node, entries, "");
+      if (shown === undefined) continue;
+      if (!IDENTIFIER.test(shown!)) {
+        const held = this.fresh(name);
+        made.push(`const ${held} = ${shown!};`);
+        shown = held;
+      }
+      exported.push(
+        `${shown!} as ${IDENTIFIER.test(name) ? name : JSON.stringify(name)}`,
+      );
+    }
+    this.trying = undefined;
+    const written = this.settled(
+      [...this.texts.values(), ...entries, ...made].join("\n"),
+    );
     this.clones = this.valued || written.includes("$fsh.clone(");
     let shapes: string[] = [];
     // Writing a shape may add the shapes of its parts.
@@ -1670,11 +1818,10 @@ class JsEmitter {
     for (const [id, text] of this.texts)
       if (this.bodyAt(id).self === undefined) out.push(text);
     out.push(...entries);
-    if (this.library)
-      for (const c of order)
-        if (this.isUser(c)) exported.push(this.classNames.get(idOf(c))!);
     if (exported.length > 0) out.push(`export { ${exported.join(", ")} };`);
     if (mainName !== undefined) out.push(`$fsh.main(${mainName});`);
+    // Consts are made in the order starting up makes them, so those only exported come after it.
+    out.push(...made);
     const js = this.settled(`${out.join("\n")}\n`);
     const looks =
       this.looks.length > 0 ? `\n$fsh.looks = [${this.looks.join(", ")}];` : "";
@@ -1690,9 +1837,307 @@ class JsEmitter {
     };
   }
 
+  opensExport(this: Mut<this>, v: Ref<ModuleValue>): void {
+    if (v.kind === "function" || v.kind === "const") this.opensAll(v.id);
+    if (v.kind !== "class") return;
+    this.opens(v.type, true);
+    for (const s of this.staticsOf(v.type)) this.opensAll(s.id);
+  }
+
+  /** @throws {CompileError} */
+  reachExport(this: Mut<this>, v: Ref<ModuleValue>): void {
+    const written = (this.checked.tables.moduleExports ?? []).find(
+      (e) => e.name === v.name,
+    );
+    const at: Span =
+      written !== undefined
+        ? { start: written.at.start, end: written.at.end }
+        : { start: 0, end: 0 };
+    if (v.kind === "function" || v.kind === "const") {
+      if (v.kind === "const" && !this.library && this.late(v.id))
+        throw this.refused("exportAwaited", at);
+      this.functionName(v.id, at);
+    }
+    if (v.kind === "function") for (const id of v.signatures) this.enter(id);
+    if (v.kind !== "class") return;
+    this.reachClass(v.type, at);
+    // JavaScript drops one it makes without running its disposer too.
+    const disposing =
+      this.exportedConstructor(v.type) !== undefined
+        ? this.disposing(v.type)
+        : undefined;
+    if (disposing !== undefined)
+      throw this.refused("disposers", at, [disposing!]);
+    for (const s of this.staticsOf(v.type))
+      if (!s.signature) this.functionName(s.id, at);
+  }
+
+  // Whether start-up waits before it makes a const, which then has no value as the module loads.
+  late(id: InstanceId): boolean {
+    const run = this.checked.instances.find(
+      (i) => this.bodyAt(i).name === START_UP,
+    );
+    if (run === undefined) return false;
+    const name = this.bodyAt(id).name;
+    let waits = false;
+    for (const s of statementsOf(this.checked.tables.arenas, this.inst(run!))) {
+      if (awaitsUnder({ of: "stmt", node: s })) waits = true;
+      if (madeConst(s) === name) return waits;
+    }
+    return false;
+  }
+
+  opensAll(this: Mut<this>, id: InstanceId): void {
+    this.enter(id);
+    const count = this.bodyAt(id).params.length;
+    for (let k: usize = 0; k < count; k++) {
+      const local = this.hir(id).localOf(this.bodyAt(id).params[k]!.id);
+      if (local === undefined) continue;
+      const t = this.checked.tables.arenas.localOf(local!)!.type;
+      this.opens(t, false);
+    }
+    const returns = this.inst(id).returns;
+    this.opens(returns, true);
+  }
+
+  // Notes what JavaScript gives and gets as changed, since it may change it, and whether it gets a
+  // function. `out` is whether the value goes out to it.
+  opens(this: Mut<this>, given: Type, out: boolean): void {
+    let left: [Type, boolean][] = [[given, out]];
+    while (left.length > 0) {
+      const [t, way] = left.pop()!;
+      const key = `${way ? "out" : "in"} ${typeKey(t)}`;
+      if (this.opened.has(key)) continue;
+      this.opened.add(key);
+      const parts = this.checked.tables.typing.partsOf(t, true);
+      for (const u of parts) {
+        if (this.holds(u)) this.changesOf(u);
+        const r = this.checked.tables.typing.recOf(u);
+        if (r === undefined) continue;
+        if (r.kind === "closure" || r.kind === "function") {
+          if (way) this.leaks = true;
+          for (const p of r.params) left.push([p, !way]);
+          left.push([r.returns, way]);
+        } else if (r.kind === "interface")
+          for (const m of r.methods) {
+            if (way) this.leaks = true;
+            for (const p of m.params) left.push([p, !way]);
+            left.push([m.returns, way]);
+          }
+        else if (r.kind === "dyn") left.push([r.of, way]);
+        else if (r.kind === "future") left.push([r.gives, way]);
+        else if (r.kind === "generator") left.push([r.yields, way]);
+      }
+    }
+  }
+
+  // The JavaScript for what a name exports, or undefined for a type, which is only declared. A
+  // function whose tuples need noting gets an entry of its own that notes them first.
+  /** @throws {CompileError} */
+  exportText(
+    this: Mut<this>,
+    name: string,
+    node: Ref<ExportNode>,
+    entries: Mut<string[]>,
+    pad: string,
+  ): string | undefined {
+    const v: Ref<ModuleValue | undefined> = node.value;
+    if (v === undefined) {
+      let parts: string[] = [];
+      for (const [inner, held] of node.inner) {
+        const text = this.exportText(inner, held, entries, `${pad}  `);
+        if (text !== undefined)
+          parts.push(`${pad}  ${JSON.stringify(inner)}: ${text!},\n`);
+      }
+      return parts.length > 0 ? `{\n${parts.join("")}${pad}}` : undefined;
+    }
+    switch (v.kind) {
+      case "function": {
+        const inner = this.names.get(v.id)!;
+        const body = this.entry(v.id, inner);
+        if (body === undefined) return inner;
+        const entry = this.fresh(name);
+        entries.push(`function ${entry}(...$v) ${body!}`);
+        return entry;
+      }
+      case "const": {
+        // The program's own never changes, so JavaScript gets one it may change.
+        const type = this.inst(v.id).returns;
+        return this.copy(`${this.names.get(v.id)!}()`, [type]);
+      }
+      case "enum": {
+        let parts: string[] = [];
+        for (const [m, t] of v.members) {
+          const value = this.literal(t)!;
+          parts.push(`${JSON.stringify(m)}: ${value}`);
+          // TypeScript's enums name their numbers too.
+          if (/^-?\d+$/.test(value))
+            parts.push(`${JSON.stringify(value)}: ${JSON.stringify(m)}`);
+        }
+        return `{ ${parts.join(", ")} }`;
+      }
+      case "class": {
+        const own = this.classNames.get(idOf(v.type))!;
+        // A static member is a function of its own, which only JavaScript reaches through the class.
+        const statics = this.staticsOf(v.type);
+        for (const s of statics) {
+          if (s.signature || this.attached.has(s.id)) continue;
+          this.attached.add(s.id);
+          const owner = this.classNames.get(idOf(s.owner))!;
+          const given = this.attachedText(s);
+          const other = statics.find(
+            (o) =>
+              s.of === "get" &&
+              o.of === "set" &&
+              o.name === s.name &&
+              idOf(o.owner) === idOf(s.owner),
+          );
+          const as =
+            s.of === "const" || s.of === "get"
+              ? `get: ${given}${other !== undefined ? `, set: ${this.attachedText(other)}` : ""}`
+              : s.of === "set"
+                ? `set: ${given}`
+                : `value: ${given}`;
+          if (other !== undefined) this.attached.add(other.id);
+          entries.push(
+            `Object.defineProperty(${owner}, ${JSON.stringify(s.name)}, { ${as} });`,
+          );
+        }
+        const given = this.exportedConstructor(v.type);
+        const which =
+          given !== undefined ? this.constructors.get(given!) : undefined;
+        // The class takes which of its constructors to run first, which JavaScript's `new` leaves out.
+        return which === undefined
+          ? own
+          : `new Proxy(${own}, { construct: ($c, $v, $n) => Reflect.construct($c, [${which}, ...$v], $n) })`;
+      }
+      case "type":
+        return undefined;
+    }
+  }
+
+  // A static member as JavaScript calls it.
+  attachedText(this: Mut<this>, s: Ref<ExportedStatic>): string {
+    const text = this.names.get(s.id)!;
+    if (s.of === "const") {
+      const type = this.inst(s.id).returns;
+      const own = this.copy(`${text}()`, [type]);
+      return own === `${text}()` ? text : `() => ${own}`;
+    }
+    const body = this.entry(s.id, text);
+    return body === undefined ? text : `(...$v) => ${body!}`;
+  }
+
+  // The public static members of an exported class and its bases.
+  staticsOf(c: ClassType): ExportedStatic[] {
+    return this.checked.tables.exportedStatics
+      .filter((s) => this.checked.tables.typing.isSubclass(c, s.owner))
+      .map((s) => ({ ...s }));
+  }
+
+  exportedConstructor(c: ClassType): InstanceId | undefined {
+    for (const id of this.members.get(idOf(c)) ?? [])
+      if (
+        this.bodyAt(id).self!.constructor &&
+        this.checked.tables.exportedMembers.has(id)
+      )
+        return id;
+    return undefined;
+  }
+
+  // The body of what JavaScript calls for an exported function, `inner`, given its arguments as
+  // `$v`, or undefined where it can call the function itself.
+  entry(this: Mut<this>, id: InstanceId, inner: string): string | undefined {
+    this.enter(id);
+    const first = `${this.takes(id, false)}${this.notes(id, false)}`;
+    // JavaScript calls an async function to start it.
+    const starts =
+      this.bodyAt(id).async === true && this.bodyAt(id).generator !== true;
+    if (first === "" && !starts) return undefined;
+    const run = `${inner}(...$v)`;
+    return `{\n${first}  return ${starts ? `$fsh.go(${run})` : run};\n}`;
+  }
+
+  // The type of each parameter, undefined for one that is a pattern.
+  paramTypes(id: InstanceId): (Type | undefined)[] {
+    return this.bodyAt(id).params.map((p) => {
+      const local = this.hir(id).localOf(p.id);
+      return local === undefined
+        ? undefined
+        : this.checked.tables.arenas.localOf(local!)!.type;
+    });
+  }
+
+  // What comes first in a member of the program's own or a closure that an export may hand to
+  // JavaScript.
+  leaked(this: Mut<this>, id: InstanceId): string {
+    const body = this.bodyAt(id);
+    const own =
+      body.start < STD_BASE &&
+      !/\.(static )?((get|set) )?#/.test(body.name) &&
+      this.checked.tables.moduleValues.some((v) => v.kind !== "type");
+    if (!own) return "";
+    const called =
+      this.checked.tables.exportedMembers.has(id) ||
+      (this.leaks && this.bodyAt(id).closure !== undefined);
+    return `${called ? this.takes(id, true) : ""}${this.notes(id, true)}`;
+  }
+
+  // What gives a function its own copy of each value handed over to it, which JavaScript still holds
+  // where Fish would have moved it, and of what each function it is given gives back. A value it is
+  // lent is shared. `named` is as in `notes`.
+  // ponytail: one it only reads is copied too; leave those out if calls with large arrays are slow.
+  takes(this: Mut<this>, id: InstanceId, named: boolean): string {
+    let out = "";
+    const pad = named ? "    " : "  ";
+    const rests = this.bodyAt(id).params.map((p) => p.rest);
+    const locals = this.bodyAt(id).params.map((p) =>
+      this.hir(id).localOf(p.id),
+    );
+    const types = this.paramTypes(id);
+    for (const [i, t] of types.entries()) {
+      if (t === undefined || this.lent(t)) continue;
+      const rest = !named && rests[i as usize]!;
+      const at = named
+        ? this.localName(locals[i as usize]!)
+        : rest
+          ? "$v[$i]"
+          : `$v[${i}]`;
+      const given = this.inside(t);
+      const gives = this.givesBack(given);
+      const text =
+        gives !== undefined
+          ? this.copy("$f(...$a)", [gives!])
+          : this.copy(at, [t!]);
+      if (text === at || text === "$f(...$a)") continue;
+      const own =
+        gives !== undefined
+          ? `(($f) => $f && ((...$a) => ${text}))(${at})`
+          : text;
+      out += rest
+        ? `${pad}for (let $i = ${i}; $i < $v.length; $i++) $v[$i] = ${own};\n`
+        : `${pad}${at} = ${own};\n`;
+    }
+    return out;
+  }
+
+  // What a function of the type gives, undefined where it isn't one.
+  givesBack(t: Type | undefined): Type | undefined {
+    if (t === undefined) return undefined;
+    const typing: Ref<Typing> = this.checked.tables.typing;
+    const r = typing.recOf(t);
+    if (r === undefined) return undefined;
+    if (r.kind === "closure" || r.kind === "function") return r.returns;
+    if (r.kind !== "dyn") return undefined;
+    const face = typing.rec(r.of);
+    return face.methods.length === 1 && face.methods[0]!.name === "call"
+      ? face.methods[0]!.returns
+      : undefined;
+  }
+
   // What notes the tuples a JavaScript caller gives an exported function, where the program tells
-  // them from arrays.
-  notes(this: Mut<this>, id: InstanceId): string {
+  // them from arrays: read from its arguments, or in a class's member, `named`, by their names.
+  notes(this: Mut<this>, id: InstanceId, named: boolean): string {
     if (!this.tells()) return "";
     let out = "";
     const params: Ref<Param[]> = this.bodyAt(id).params;
@@ -1704,8 +2149,12 @@ class JsEmitter {
       const typing: Ref<Typing> = this.checked.tables.typing;
       if (!typing.holdsPart(t, (u) => this.isTuple(u), true)) continue;
       this.told = true;
-      const given = rests[i as usize]! ? `$v.slice(${i})` : `$v[${i}]`;
-      out += `  $fsh.note(${given}, ${this.shape(t, t)});\n`;
+      const given = named
+        ? this.localName(local!)
+        : rests[i as usize]!
+          ? `$v.slice(${i})`
+          : `$v[${i}]`;
+      out += `${named ? "    " : "  "}$fsh.note(${given}, ${this.shape(t, t)});\n`;
     }
     return out;
   }
@@ -1720,31 +2169,6 @@ class JsEmitter {
       return m !== undefined && !m.static && m.name.startsWith("#");
     });
     return found || (r.base !== undefined && this.keepsPrivate(r.base!));
-  }
-
-  // An entry file's exported function, with no type parameters, which the module exports.
-  exportable(id: InstanceId): boolean {
-    const body = this.bodyAt(id);
-    if (
-      body.exported !== true ||
-      !IDENTIFIER.test(shownAs(body.name)) ||
-      body.closure !== undefined ||
-      !this.inst(id).concrete ||
-      body.start >= STD_BASE
-    )
-      return false;
-    if (body.typeParams !== undefined && body.typeParams!.length > 0)
-      return false;
-    return (
-      sourceOf(this.src, this.file, body.start, this.sources).file === this.file
-    );
-  }
-
-  isUser(c: ClassType): boolean {
-    const own = this.members.get(idOf(c));
-    if (own === undefined) return false;
-    for (const id of own!) if (this.bodyAt(id).start < STD_BASE) return true;
-    return false;
   }
 
   // Every function reached, emitted in turn. One of std's that is refused is reported where the
@@ -1895,16 +2319,17 @@ class JsEmitter {
       } finally {
         this.putBody(id, statements);
       }
+      const lead = member ? this.leaked(id) : "";
       this.endsSteps(id);
       const pad = member ? "  " : "";
       if (this.constructors.has(id))
-        return `${pad}${header}\n${text}    }\n    return;\n  }`;
+        return `${pad}${header}\n${lead}${text}    }\n    return;\n  }`;
       const body = this.bodyAt(id);
       if (body.name === START_UP && body.closure === undefined)
         text = `  try {\n${text}  } catch (e) {\n    $fsh.starts(e, ${this.place(body)});\n  }\n`;
       if (body.async === true && body.generator !== true && !constant)
-        return `${pad}${header} {\n${pad}  return $fsh.lazy(async () => {\n${text}${pad}  });\n${pad}}`;
-      return `${pad}${header} {\n${text}${pad}}${constant ? ");" : ""}`;
+        return `${pad}${header} {\n${lead}${pad}  return $fsh.lazy(async () => {\n${text}${pad}  });\n${pad}}`;
+      return `${pad}${header} {\n${lead}${text}${pad}}${constant ? ");" : ""}`;
     } finally {
       this.current = outer;
       this.within = within;
@@ -3978,6 +4403,7 @@ class JsEmitter {
       }
       this.endsSteps(id!);
       if (lazy) text = `  return $fsh.lazy(async () => {\n${text}  });\n`;
+      text = `${this.leaked(id!)}${text}`;
       const made =
         e.kind === "function"
           ? `(function ${e.name !== undefined ? this.ownName(e.name!) : ""}(${params}) {\n${text}  })`
@@ -4286,7 +4712,8 @@ class JsEmitter {
       const own = this.methodNames.get(target!) ?? m?.name ?? "";
       const name = memberText(
         own.startsWith("#") ? this.privately(own, selfType!, e) : own,
-        false,
+        (callee.kind === "member" || callee.kind === "index") &&
+          (callee.optional || this.chained(callee.object)),
       );
       // The base's method as this class has it, a copy of its own, or what an overload's
       // signature stands for, which is its own class's whatever a subclass declares.
@@ -4313,7 +4740,7 @@ class JsEmitter {
         // The base's own method, on a copy of `this`.
         if (object === "super" && on !== "this")
           return `super${name}.call(${on}${args === "" ? "" : `, ${args}`})`;
-        const text = `${dotted(object === "super" ? object : on)}${callee.optional || this.chained(callee.object) ? "?" : ""}${name}${open}${args})`;
+        const text = `${dotted(object === "super" ? object : on)}${name}${open}${args})`;
         return callee.optional || e.optional || this.chained(callee.object)
           ? this.nulled(e, text)
           : text;
@@ -4332,19 +4759,7 @@ class JsEmitter {
       return `${this.expr(callee)}${open}${args})`;
     if (this.generic(this.typeOf(callee)))
       return `${this.functionName(target!, e)}${open}${args})`;
-    // A method of a built-in type that std writes as a function takes its receiver first.
-    const receiver =
-      callee.kind === "member" &&
-      this.bodyAt(target!).params.length === e.args.length + 1
-        ? this.value(callee.object)
-        : undefined;
-    const given =
-      receiver !== undefined
-        ? args === ""
-          ? receiver!
-          : `${receiver!}, ${args}`
-        : args;
-    return `${this.functionName(target!, e)}${open}${given})`;
+    return `${this.functionName(target!, e)}${open}${args})`;
   }
 
   // The object a method is called on: a copy of its own for one that takes over a value that
@@ -5143,54 +5558,285 @@ class JsEmitter {
     return `(${left} ${op} ${value})`;
   }
 
-  // The `.d.ts` for the exports: each function's parameters and result, and each class a
-  // signature names, by its public fields.
-  declarations(exports: Ref<[string, InstanceId][]>): string {
-    let lines: string[] = [];
-    let named = new Map<usize, ClassType>();
-    for (const [name, id] of exports) {
-      let params: string[] = [];
-      const count = this.bodyAt(id).params.length;
-      for (let i: usize = 0; i < count; i++) {
-        const p: Ref<Param> = this.bodyAt(id).params[i]!;
-        const local = this.hir(id).localOf(p.id);
-        const t =
-          local !== undefined
-            ? this.checked.tables.arenas.localOf(local!)!.type
-            : "never";
-        const shown = local !== undefined ? this.localName(local!) : `arg${i}`;
-        params.push(`${p.rest ? "..." : ""}${shown}: ${this.tsType(t, named)}`);
+  // The `.d.ts` for the exports, and each class or recursive type they name without exporting it.
+  /** @throws {CompileError} */
+  declarations(exports: Ref<Map<string, ExportNode>>): string {
+    let out: Declared = {
+      names: new Map<string, string>(),
+      taken: new Set<string>(),
+      queue: [],
+    };
+    this.nameExports(exports, "", out);
+    let lines = this.declared(exports, "", out);
+    let apart: string[] = [];
+    for (let i: usize = 0; i < out.queue.length; i++) {
+      const t = out.queue[i]!;
+      const name = out.names.get(typeKey(t))!;
+      const r = this.checked.tables.typing.recOf(t);
+      if (r?.kind === "class")
+        apart.push(
+          ...this.declaredClass(name, "declare ", t as ClassType, false, out),
+        );
+      else apart.push(`type ${name} = ${this.tsType(t, out, true)};`);
+    }
+    // Without a list of its own, a declaration file exports all it declares.
+    if (
+      lines.length === 0 ||
+      (apart.length > 0 && !lines.some((l) => l.startsWith("export {")))
+    )
+      lines.push("export {};");
+    return `${[...apart, ...lines].join("\n")}\n`;
+  }
+
+  // Names the classes and types exported, as the declarations say them.
+  nameExports(
+    tree: Ref<Map<string, ExportNode>>,
+    path: string,
+    out: Mut<Declared>,
+  ): void {
+    for (const [name, node] of tree) {
+      const shown = `${path}${declarable(name)}`;
+      out.taken.add(shown);
+      const v: Ref<ModuleValue | undefined> = node.value;
+      if (v === undefined) this.nameExports(node.inner, `${shown}.`, out);
+      else if (v.kind === "class" || v.kind === "type") {
+        const key = typeKey(v.type);
+        const held = this.checked.tables.typing.recOf(v.type)?.kind;
+        const named =
+          held === "class" ? v.kind === "class" : typeof v.type !== "string";
+        if (named && !out.names.has(key)) out.names.set(key, shown);
       }
-      const returns = this.inst(id).returns;
-      const shown = this.tsType(returns, named);
-      const result =
-        this.bodyAt(id).async === true && this.kind(returns) !== "future"
-          ? `Promise<${shown}>`
-          : shown;
+    }
+  }
+
+  // The name a declaration gives a class or recursive type no export does.
+  dtsName(t: Type, wanted: string, out: Mut<Declared>): string {
+    const known = out.names.get(typeKey(t));
+    if (known !== undefined) return known;
+    let name = declarable(wanted.replace(/[^\w$]/g, "_"));
+    while (out.taken.has(name)) name = `${name}$`;
+    out.taken.add(name);
+    out.names.set(typeKey(t), name);
+    out.queue.push(t);
+    return name;
+  }
+
+  /** @throws {CompileError} */
+  declared(
+    tree: Ref<Map<string, ExportNode>>,
+    path: string,
+    out: Mut<Declared>,
+  ): string[] {
+    let lines: string[] = [];
+    let renamed: string[] = [];
+    for (const [name, node] of tree) {
+      const own = declarable(name);
+      const word = own === name ? "export " : "";
+      const start = `${word}${path === "" ? "declare " : ""}`;
+      if (own !== name)
+        renamed.push(
+          `${own} as ${IDENTIFIER.test(name) ? name : JSON.stringify(name)}`,
+        );
+      const v: Ref<ModuleValue | undefined> = node.value;
+      if (v === undefined) {
+        lines.push(`${start}namespace ${own} {`);
+        for (const l of this.declared(node.inner, `${path}${own}.`, out))
+          lines.push(`  ${l}`);
+        lines.push("}");
+        continue;
+      }
+      switch (v.kind) {
+        case "function":
+          for (const id of v.signatures.length > 0 ? v.signatures : [v.id])
+            lines.push(`${start}function ${own}${this.signature(id, out)};`);
+          break;
+        case "const":
+          lines.push(
+            `${start}const ${own}: ${this.tsType(this.inst(v.id).returns, out)};`,
+          );
+          break;
+        case "enum":
+          lines.push(
+            `${start}enum ${own} { ${v.members.map(([m, t]) => `${memberKey(m)} = ${this.literal(t)!}`).join(", ")} }`,
+          );
+          break;
+        case "class": {
+          const first = out.names.get(typeKey(v.type))!;
+          if (first === `${path}${own}`)
+            lines.push(...this.declaredClass(own, start, v.type, true, out));
+          else lines.push(`${start}const ${own}: typeof ${first};`);
+          break;
+        }
+        case "type":
+          lines.push(`${word}type ${own} = ${this.tsType(v.type, out, true)};`);
+          break;
+      }
+    }
+    if (renamed.length > 0) lines.push(`export { ${renamed.join(", ")} };`);
+    return lines;
+  }
+
+  // A function's parameters and result.
+  signature(id: InstanceId, out: Mut<Declared>, constructs = false): string {
+    let params: string[] = [];
+    const count = this.bodyAt(id).params.length;
+    let taken = new Set<string>();
+    for (let i: usize = 0; i < count; i++) {
+      const p: Ref<Param> = this.bodyAt(id).params[i]!;
+      const rest = p.rest;
+      const optional = p.optional || this.checked.tables.defaulted.has(p);
+      const local = this.hir(id).localOf(p.id);
+      const held =
+        local !== undefined
+          ? this.checked.tables.arenas.localOf(local!)
+          : undefined;
+      // A parameter with a default is held under a name of its own until it is known to be given.
+      const written = (held?.name ?? "").replace(/ given$/, "");
+      const usable =
+        IDENTIFIER.test(written) &&
+        !RESERVED.has(written) &&
+        !taken.has(written);
+      const shown = usable ? written : `arg${i}`;
+      taken.add(shown);
+      const type = held !== undefined ? this.tsType(held!.type, out) : "never";
+      params.push(
+        `${rest ? "..." : ""}${shown}${optional && !rest ? "?" : ""}: ${type}`,
+      );
+    }
+    if (constructs) return `(${params.join(", ")})`;
+    const returns = this.inst(id).returns;
+    const shown = this.tsType(returns, out);
+    const held = this.kind(returns);
+    const result =
+      this.bodyAt(id).async === true &&
+      held !== "future" &&
+      held !== "generator"
+        ? `Promise<${shown}>`
+        : shown;
+    return `(${params.join(", ")}): ${result}`;
+  }
+
+  // A class by its public fields, and, where an export gives it, the members JavaScript may call.
+  /** @throws {CompileError} */
+  declaredClass(
+    name: string,
+    start: string,
+    c: ClassType,
+    exported: boolean,
+    out: Mut<Declared>,
+  ): string[] {
+    const r = this.checked.tables.typing.rec(c);
+    const base = r.base;
+    const own = this.members.get(idOf(c)) ?? [];
+    const members: InstanceId[] = [...own].filter((id) =>
+      this.checked.tables.exportedMembers.has(id),
+    );
+    let inherited = new Set<string>();
+    if (base !== undefined) {
+      const above = this.checked.tables.typing.rec(base!);
+      for (const f of above.fields) inherited.add(f.name);
+    }
+    const over =
+      base !== undefined ? ` extends ${this.tsType(base!, out)}` : "";
+    let lines: string[] = [`${start}class ${name}${over} {`];
+    for (const f of r.fields)
+      if (
+        !f.name.startsWith("#") &&
+        !inherited.has(f.name) &&
+        (f.access === undefined || f.access === "public")
+      )
+        lines.push(`  ${this.tsField(f, out)};`);
+    for (const x of this.checked.tables.exportedStatics) {
+      if (idOf(x.owner) !== idOf(c)) continue;
+      const shown = memberKey(x.name);
+      if (x.of === "const")
+        lines.push(
+          `  static readonly ${shown}: ${this.tsType(this.inst(x.id).returns, out)};`,
+        );
+      else if (x.of !== "function" || !x.overloaded)
+        lines.push(
+          `  static ${this.memberText(x.of, shown, this.signature(x.id, out))};`,
+        );
+    }
+    const made = exported ? this.exportedConstructor(c) : undefined;
+    // A class extending this one is declared too, which a private constructor would refuse.
+    if (made === undefined)
       lines.push(
-        `export declare function ${name}(${params.join(", ")}): ${result};`,
+        `  ${members.length > 0 ? "protected" : "private"} constructor();`,
+      );
+    else {
+      const several = [...(this.bodyAt(made!).overloads ?? [])];
+      const ids = own.filter((id) => several.includes(this.inst(id).body));
+      for (const id of ids.length > 0 ? ids : [made!])
+        lines.push(`  constructor${this.signature(id, out, true)};`);
+    }
+    for (const id of members) {
+      const m = memberOf(this.bodyAt(id).name);
+      if (
+        m === undefined ||
+        this.bodyAt(id).self?.constructor === true ||
+        (this.bodyAt(id).overloads ?? []).length > 0 ||
+        m.name.startsWith("__")
+      )
+        continue;
+      const shown = memberKey(m.name.replace(/ overload \d+$/, ""));
+      lines.push(
+        `  ${this.memberText(m.accessor ?? "function", shown, this.signature(id, out))};`,
       );
     }
-    for (const [key, c] of named) {
-      const r = this.checked.tables.typing.rec(c);
-      let fields: string[] = [];
-      let none = new Map<usize, ClassType>();
-      for (const f of r.fields)
-        if (!f.name.startsWith("#") && f.access === undefined)
-          fields.push(`  ${f.name}: ${this.tsType(f.type, none)};`);
-      const name = this.classNames.get(key) ?? r.name;
-      lines.unshift(
-        `export declare class ${name} {\n${fields.join("\n")}${fields.length > 0 ? "\n" : ""}  private constructor();\n}`,
-      );
-    }
-    if (lines.length === 0) lines.push("export {};");
-    return `${lines.join("\n")}\n`;
+    lines.push("}");
+    return lines;
+  }
+
+  // A method's or accessor's declaration, of which TypeScript's setters give no result.
+  memberText(
+    of: ExportedStatic["of"],
+    name: string,
+    signature: string,
+  ): string {
+    if (of === "function") return `${name}${signature}`;
+    return `${of} ${name}${of === "set" ? signature.slice(0, signature.lastIndexOf("): ") + 1) : signature}`;
+  }
+
+  // A field as a type writes it: one that may be empty may be left out, as reading it gives the same.
+  tsField(f: Ref<Field>, out: Mut<Declared>): string {
+    const r = this.checked.tables.typing.recOf(f.type);
+    const empty =
+      r !== undefined && r.kind === "union" && r.members.includes("null");
+    return `${memberKey(f.name)}${empty ? "?" : ""}: ${this.tsType(f.type, out)}`;
   }
 
   // How TypeScript names a type a declaration gives: sized numbers as `number`, or `bigint` for
-  // those held as BigInts, and the rest structurally. A class is named, and kept in `named`.
-  tsType(t: Type, named: Mut<Map<usize, ClassType>>): string {
+  // those held as BigInts, and the rest structurally, save a class, and a type that is exported or
+  // holds itself, which are named. `whole`: the type itself, though it has a name.
+  tsType(t: Type, out: Mut<Declared>, whole = false): string {
     const typing: Ref<Typing> = this.checked.tables.typing;
+    const written = typing.recOf(t);
+    if (written !== undefined) {
+      if (written.kind === "ref") return this.tsType(written.to, out, whole);
+      if (!whole && out.names.has(typeKey(t)))
+        return out.names.get(typeKey(t))!;
+      if (written.kind === "recursive")
+        return typing.recOf(written.of)?.kind === "class"
+          ? this.tsType(written.of, out)
+          : this.dtsName(written.of, written.name, out);
+      const itself = typing.recOf(typing.tiedBy(t) ?? "never");
+      if (!whole && itself?.kind === "recursive")
+        return this.dtsName(t, itself.name, out);
+      if (typing.isUnknown(t)) return "unknown";
+      if (written.kind === "brand") return this.tsType(written.base, out);
+      if (written.kind === "literal" && written.owner === undefined)
+        return this.literal(t)!;
+      if (
+        written.kind === "union" &&
+        this.plain(t) !== "boolean" &&
+        written.members.every((m) => {
+          const l = typing.recOf(m);
+          return l?.kind === "literal" && l.owner === undefined;
+        })
+      )
+        return written.members.map((m) => this.literal(m)!).join(" | ");
+    }
     const p = this.plain(t) ?? "never";
     if (typeof p === "string") {
       if (isFloat(p)) return "number";
@@ -5202,7 +5848,7 @@ class JsEmitter {
     switch (r.kind) {
       case "array":
       case "fixed":
-        return `${this.wrapped(this.tsType(r.element, named))}[]`;
+        return `${this.wrapped(this.tsType(r.element, out))}[]`;
       case "object": {
         if (r.tuple === true) {
           const tuple = p as ObjectType;
@@ -5210,50 +5856,96 @@ class JsEmitter {
           const required = r.required ?? elements.length;
           let parts: string[] = [];
           for (const [i, x] of elements.entries()) {
-            const text = this.tsType(x, named);
+            const text = this.tsType(x, out);
             parts.push(
               (i as usize) < required ? text : `${this.wrapped(text)}?`,
             );
           }
           if (r.rest !== undefined)
-            parts.push(`...${this.wrapped(this.tsType(r.rest!, named))}[]`);
-          for (const x of typing.tailOf(tuple))
-            parts.push(this.tsType(x, named));
+            parts.push(`...${this.wrapped(this.tsType(r.rest!, out))}[]`);
+          for (const x of typing.tailOf(tuple)) parts.push(this.tsType(x, out));
           return `[${parts.join(", ")}]`;
         }
-        let parts: string[] = [];
-        for (const f of r.fields)
-          parts.push(
-            `${IDENTIFIER.test(f.name) ? f.name : JSON.stringify(f.name)}: ${this.tsType(f.type, named)}`,
-          );
+        const parts = r.fields.map((f) => this.tsField(f, out));
         return `{ ${parts.join("; ")} }`;
       }
       case "union": {
         let parts: string[] = [];
-        for (const m of r.members)
-          parts.push(m === "null" ? "null | undefined" : this.tsType(m, named));
+        for (const m of r.members) {
+          const text = m === "null" ? "null | undefined" : this.tsType(m, out);
+          if (!parts.includes(text)) parts.push(text);
+        }
         return parts.join(" | ");
       }
       case "map":
         return r.set
-          ? `Set<${this.tsType(r.key, named)}>`
-          : `Map<${this.tsType(r.key, named)}, ${this.tsType(r.value, named)}>`;
-      case "class": {
-        named.set(idOf(p), p as ClassType);
-        return this.classNames.get(idOf(p)) ?? r.name;
-      }
+          ? `Set<${this.tsType(r.key, out)}>`
+          : `Map<${this.tsType(r.key, out)}, ${this.tsType(r.value, out)}>`;
+      case "class":
+        return this.dtsName(p, this.classNames.get(idOf(p)) ?? r.name, out);
       case "closure":
-      case "function": {
-        let parts: string[] = [];
-        for (let i: usize = 0; i < r.params.length; i++)
-          parts.push(`arg${i}: ${this.tsType(r.params[i]!, named)}`);
-        return `((${parts.join(", ")}) => ${this.tsType(r.returns, named)})`;
+      case "function":
+        return this.tsFunction(r.params, r.returns, r.rest === true, out);
+      case "dyn": {
+        const promised = typing.promiseElement(r.of);
+        if (promised !== undefined)
+          return `Promise<${this.tsType(promised!, out)}>`;
+        const face = typing.rec(r.of);
+        if (face.methods.length === 1 && face.methods[0]!.name === "call") {
+          const call: Ref<Method> = face.methods[0]!;
+          return this.tsFunction(
+            call.params,
+            call.returns,
+            call.rest === true,
+            out,
+          );
+        }
+        return this.tsType(r.of, out);
+      }
+      case "interface": {
+        const promised = typing.promiseElement(p);
+        if (promised !== undefined)
+          return `Promise<${this.tsType(promised!, out)}>`;
+        let parts = r.fields.map((f) => this.tsField(f, out));
+        for (const m of r.methods) {
+          const text = this.tsFunction(
+            m.params,
+            m.returns,
+            m.rest === true,
+            out,
+          );
+          parts.push(`${memberKey(m.name)}: ${text}`);
+        }
+        return `{ ${parts.join("; ")} }`;
       }
       case "future":
-        return `Promise<${this.tsType(r.gives, named)}>`;
+        return `Promise<${this.tsType(r.gives, out)}>`;
+      case "generator": {
+        const ends =
+          r.returns !== undefined ? this.tsType(r.returns!, out) : "void";
+        const sent =
+          r.sends !== undefined ? this.tsType(r.sends!, out) : "unknown";
+        return `${r.async === true ? "Async" : ""}Generator<${this.tsType(r.yields, out)}, ${ends}, ${sent}>`;
+      }
       default:
         return "unknown";
     }
+  }
+
+  tsFunction(
+    params: Ref<Type[]>,
+    returns: Type,
+    rest: boolean,
+    out: Mut<Declared>,
+  ): string {
+    let parts: string[] = [];
+    for (let i: usize = 0; i < params.length; i++) {
+      const spread = rest && i + 1 === params.length;
+      parts.push(
+        `${spread ? "..." : ""}arg${i}: ${this.tsType(params[i]!, out)}`,
+      );
+    }
+    return `((${parts.join(", ")}) => ${this.tsType(returns, out)})`;
   }
 
   wrapped(text: string): string {

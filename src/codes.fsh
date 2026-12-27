@@ -1538,6 +1538,19 @@ async function main() throws IoError {
     },
   },
   W0021: { title: "a message one locale's catalog has and another lacks" },
+  // Given by a js build alone, as W0023 is.
+  W0024: {
+    title: "an export the js target leaves out of the module",
+    long: {
+      text: `A module '--target js' writes for a program with a 'main' gives JavaScript the names the program
+exports. One it can't give, such as a generic function, whose every type of argument has an instance
+of its own, or a function using what only the native runtime has, is left out, and the program itself
+still runs. The message says why. It is a warning, so the module is still written; turn it off as
+'js-export'. A library, built with '--lib', is refused instead, since its exports are all it is for.
+
+To give JavaScript the name, export what the message suggests, as one function for each type.`,
+    },
+  },
   W0020: {
     title: "a database query inside a loop over query results",
     long: {

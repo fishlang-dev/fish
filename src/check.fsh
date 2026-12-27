@@ -19,6 +19,7 @@ import { crossingOf, rustClassOf, rustInstanceSymbol } from "./rust.fsh";
 import {
   fileEnd,
   fileStart,
+  leftOutOf,
   newDeclarations,
   newTables,
   stopAfter,
@@ -28,6 +29,8 @@ import {
   type CloneSite,
   type Compilation,
   type Declarations,
+  type ModuleExport,
+  type ModuleValue,
   type Tables,
   type Value,
 } from "./compilation.fsh";
@@ -2872,6 +2875,7 @@ class Checker
   perInstanceSeen: boolean;
   // A generic definition's placeholder for each comptime argument, one per argument.
   placeholders: NodeMap<Expr, Type>;
+  // The exports a js build leaves out, each warned of.
   // The targets some `break` leaves, and the loops some `continue` repeats.
   broken: NodeSet<Stmt>;
   continued: NodeSet<Stmt>;
@@ -4465,10 +4469,292 @@ class Checker
         this.recover(e);
       }
     }
+    if (this.errors.length === 0) this.moduleValues();
     this.drain();
+    if (this.tables.moduleValues.length > 0) this.handedMembers();
     stopAfter(this.tables.session, "moves");
     // What follows reads every body's results.
     return this.finish();
+  }
+
+  // What each name a js module exports gives JavaScript, whose calls the checker never sees: the
+  // instance taking exactly the types written is made here.
+  /** @throws {CompileError} */
+  private moduleValues(this: Mut<this>): void {
+    let written: ModuleExport[] = [];
+    for (const e of this.tables.moduleExports ?? [])
+      written.push({ ...e, at: { start: e.at.start, end: e.at.end } });
+    let classes: ClassId[] = [];
+    for (const e of written) {
+      try {
+        const found = this.moduleValue(e);
+        if (found === undefined) continue;
+        if (found.kind === "class")
+          classes.push(this.registryState.infoOf.get(found.type)!);
+        this.tables.moduleValues.push(found);
+      } catch (x) {
+        if (!(x instanceof CompileError)) throw x;
+        this.leftOut(e.name, x);
+      }
+    }
+    if (classes.length > 0) this.exportedMembers(classes, false);
+    if (
+      this.library &&
+      this.errors.length === 0 &&
+      this.tables.moduleExports !== undefined &&
+      this.tables.moduleValues.length === 0
+    )
+      throw catalogued("E0803", "jsgen.exportNothing", [], 0, 0);
+  }
+
+  // A name the js target can't export: a library's is refused, as JavaScript would import it, and a
+  // program's own `main` runs without it, so that one is only warned of.
+  private leftOut(this: Mut<this>, name: string, e: CompileError): void {
+    if (this.library || e.code !== "E0803") {
+      this.recover(e);
+      return;
+    }
+    this.tables.leftOut.push(leftOutOf(name, e));
+  }
+
+  // What an exported name gives, or undefined for a macro or a type with type parameters, neither
+  // of which a module holds.
+  /** @throws {CompileError} */
+  private moduleValue(
+    this: Mut<this>,
+    e: Ref<ModuleExport>,
+  ): ModuleValue | undefined throws CompileError {
+    const name = e.name;
+    const at: Span = { start: e.at.start, end: e.at.end };
+    const refused = (why: string) =>
+      catalogued("E0803", `jsgen.${why}`, [name], at.start, at.end);
+    const unique = e.unique;
+    if (unique === undefined) throw refused("exportValue");
+    const alias = this.decls.aliases.get(unique);
+    const face = this.decls.interfaces.get(unique);
+    if (alias !== undefined || face !== undefined) {
+      const params =
+        alias !== undefined
+          ? alias.typeParams.length
+          : face !== undefined
+            ? face.typeParams.length
+            : 0;
+      if (params > 0) return undefined;
+      const id = nextId(this.tables.ids);
+      const type = this.resolveType({
+        id,
+        kind: "ref",
+        name: unique,
+        args: [],
+        ...at,
+      });
+      return { kind: "type", name, type };
+    }
+    if (e.typeOnly) return undefined;
+    const members = this.enums.get(unique);
+    if (members !== undefined) {
+      if (members.data !== undefined) throw refused("dataVariants");
+      let out: [string, Type][] = [];
+      for (const [m, t] of members.members) out.push([m, t]);
+      return { kind: "enum", name, members: out };
+    }
+    if (this.templates.has(unique)) throw refused("exportGenericClass");
+    const c = this.classes.get(unique);
+    if (c !== undefined) {
+      if (this.tables.arenas.classNodeOf(c).abstract)
+        throw refused("exportAbstract");
+      const type = this.tables.arenas.classOf(c).type;
+      return { kind: "class", name, type };
+    }
+    const held = this.byName.get(`const ${unique}`);
+    if (held !== undefined)
+      return { kind: "const", name, id: this.definition(held) };
+    if (this.byName.has(`lazy ${unique}`)) throw refused("exportLazy");
+    const f = this.byName.get(unique);
+    if (f === undefined) throw refused("exportValue");
+    if (this.macroBodies.has(f)) return undefined;
+    const id = this.exportedInstance(f, at);
+    let signatures: InstanceId[] = [];
+    for (const s of [...(this.tables.arenas.bodyOf(f).overloads ?? [])])
+      signatures.push(this.exportedInstance(s, at));
+    return { kind: "function", name, id, signatures };
+  }
+
+  // The instance of a body for the types its parameters name: an object type stands for itself, and
+  // a function type for any function of it. An interface or a type parameter stands for many types,
+  // so nothing says which instance a JavaScript caller means.
+  /** @throws {CompileError} */
+  private exportedInstance(
+    this: Mut<this>,
+    id: BodyId,
+    at: Ref<Span>,
+  ): InstanceId throws CompileError {
+    const f = cloneSignature(this.tables.arenas.bodyOf(id));
+    const implicit = [...this.instancing().implicitOf(id)];
+    const ofStd = this.inStd(f.start);
+    const refused = (why: string, args: string[], own: Ref<Span>) =>
+      ofStd
+        ? catalogued("E0803", `jsgen.${why}`, args, at.start, at.end)
+        : catalogued("E0803", `jsgen.${why}`, args, own.start, own.end);
+    if (typeParamsOf(f).some((p) => !isLifetime(p)))
+      throw refused("exportGeneric", [], f);
+    for (const p of f.params)
+      if (p.comptime) throw refused("comptimeParams", [], p);
+    let given = f.scope !== undefined ? copyScope(f.scope!) : undefined;
+    if (implicit.length === 0) return this.definition(id);
+    let bindings = given ?? new Map<string, Type>();
+    for (const [i, bound] of implicit) {
+      const r = this.tables.typing.rec(bound);
+      if (r.kind === "interface" || r.kind === "regex")
+        throw refused(
+          r.kind === "regex"
+            ? "exportRegex"
+            : this.tables.typing.promiseElement(bound) !== undefined
+              ? "exportPromise"
+              : "exportInterface",
+          [this.tables.typing.show(bound)],
+          f.params[i]!,
+        );
+      bindings.set(`#${i}`, this.tables.typing.heldArgument(bound));
+    }
+    const made = this.instancing().instanceOf(f, bindings);
+    if (!made.concrete) throw refused("exportGeneric", [], f);
+    return made.id;
+  }
+
+  // Makes the instances JavaScript calls the public members of the exported `classes` by, those of
+  // their bases, which they inherit, and those of the classes extending them, whose overrides a call
+  // through one may reach.
+  /** @throws {CompileError} */
+  private exportedMembers(
+    this: Mut<this>,
+    classes: Ref<ClassId[]>,
+    handed: boolean,
+  ): void {
+    const types = classes.map((c) => this.tables.arenas.classOf(c).type);
+    for (const [type, c] of [...this.registryState.infoOf]) {
+      const own = types.some((t) => this.tables.typing.isSubclass(t, type));
+      if (!own && !types.some((t) => this.tables.typing.isSubclass(type, t)))
+        continue;
+      let fields: string[] = [];
+      for (const f of this.tables.arenas.classOf(c).staticFields.values())
+        if (own && !handed && f.access === "public") fields.push(f.name);
+      const shown = this.tables.typing.rec(type).name;
+      for (const name of fields) {
+        const held = this.byName.get(`const ${shown}.${name}`);
+        if (held === undefined) continue;
+        const id = this.definition(held);
+        this.tables.exportedStatics.push({
+          owner: type,
+          name,
+          of: "const",
+          id,
+          signature: false,
+          overloaded: false,
+        });
+      }
+      const info = this.tables.arenas.classOf(c);
+      const named = [
+        ...info.methods.values(),
+        ...info.getters.values(),
+        ...info.setters.values(),
+      ];
+      // A base's method an override hides is copied only for `super` to call.
+      const hidden = [...info.copies.values()].filter(
+        (id) => !named.includes(id),
+      );
+      for (const id of this.registry().bodiesOf(c)) {
+        if (hidden.includes(id)) continue;
+        const f = cloneSignature(this.tables.arenas.bodyOf(id));
+        if (
+          (f.access !== undefined && f.access !== "public") ||
+          f.abstract === true ||
+          f.template === true ||
+          /\.(static )?((get|set) )?#/.test(f.name) ||
+          (handed && f.self?.constructor !== false)
+        )
+          continue;
+        const at: Span = { start: f.start, end: f.end };
+        try {
+          const member = /^(?:.*\.)static ((?:get|set) )?(.*)$/.exec(f.name);
+          if (member === null) {
+            const made = this.exportedInstance(id, at);
+            this.tables.exportedMembers.add(made);
+          } else if (own) {
+            const written = member[2]!;
+            const name = written.replace(/ overload \d+$/, "");
+            const of: "get" | "set" | "function" =
+              member[1] === "get "
+                ? "get"
+                : member[1] === "set "
+                  ? "set"
+                  : "function";
+            const overloaded = (f.overloads ?? []).length > 0;
+            const made = this.exportedInstance(id, at);
+            this.tables.exportedStatics.push({
+              owner: type,
+              name,
+              of,
+              id: made,
+              signature: name !== written,
+              overloaded,
+            });
+          }
+        } catch (e) {
+          if (!(e instanceof CompileError)) throw e;
+          if (own && !handed) this.leftOut(f.name.replace(/-fsh\d+$/, ""), e);
+        }
+      }
+    }
+  }
+
+  // Makes the instances of the public methods of the classes no export names, whose values an
+  // export hands to JavaScript: one it can't call has no line in the declarations.
+  /** @throws {CompileError} */
+  private handedMembers(this: Mut<this>): void {
+    let seen = new TypeSet<Type>();
+    for (const v of this.tables.moduleValues)
+      if (v.kind === "class") seen.add(v.type);
+    let read = new Set<InstanceId>();
+    while (this.errors.length === 0) {
+      let ids: InstanceId[] = [];
+      for (const v of this.tables.moduleValues)
+        if (v.kind === "function") ids.push(v.id, ...v.signatures);
+        else if (v.kind === "const") ids.push(v.id);
+      ids.push(...this.tables.exportedMembers);
+      for (const s of this.tables.exportedStatics) ids.push(s.id);
+      let left: Type[] = [];
+      for (const id of ids) {
+        if (read.has(id)) continue;
+        read.add(id);
+        const made = this.tables.arenas.instanceOf(id);
+        left.push(made.returns, ...made.bindings.values());
+      }
+      let classes: ClassId[] = [];
+      while (left.length > 0) {
+        const t = left.pop()!;
+        if (typeof t === "string" || seen.has(t)) continue;
+        seen.add(t);
+        const r = this.tables.typing.rec(t);
+        if (r.kind === "future") left.push(r.gives);
+        else if (r.kind === "generator") left.push(r.yields);
+        else if (r.kind === "dyn") left.push(r.of);
+        else if (r.kind === "function") left.push(r.returns, ...r.params);
+        else if (r.kind === "interface")
+          for (const m of r.methods) left.push(m.returns, ...m.params);
+        else left.push(...this.tables.typing.partsOf(t, true));
+        if (r.kind !== "class") continue;
+        const c = this.registryState.infoOf.get(t as ClassType);
+        if (
+          c !== undefined &&
+          !this.inStd(this.tables.arenas.classNodeOf(c).start)
+        )
+          classes.push(c);
+      }
+      if (classes.length === 0) return;
+      this.exportedMembers(classes, true);
+      this.drain();
+    }
   }
 
   // Checks what checking bodies asked for: classes to settle and instances made, until none is left.
@@ -4810,7 +5096,7 @@ class Checker
           main.end,
         );
     }
-    if (this.library) {
+    if (this.library && this.tables.moduleExports === undefined) {
       let exported: BodyId[] = [];
       for (const id of this.funcs)
         if (this.tables.arenas.bodyOf(id).exported === true) exported.push(id);
@@ -4821,6 +5107,7 @@ class Checker
     }
     if (
       this.library &&
+      this.tables.moduleExports === undefined &&
       !this.funcs.some((id) => this.tables.arenas.bodyOf(id).exported === true)
     )
       throw catalogued("E1003", "check.libraryNoExports", [], 0, 0);

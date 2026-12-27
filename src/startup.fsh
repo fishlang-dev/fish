@@ -864,7 +864,8 @@ export function awaitsAtTop(body: Ref<Stmt[]>): boolean {
   return awaitsUnder({ of: "stmts", node: body });
 }
 
-function awaitsUnder(root: AnyNode): boolean {
+// Whether a node awaits outside any function or class it holds.
+export function awaitsUnder(root: AnyNode): boolean {
   let hit = false;
   walkWhile(root, (n) => {
     if (hit || n.of === "classNode" || n.of === "func") return false;

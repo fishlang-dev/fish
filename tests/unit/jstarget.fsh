@@ -3290,3 +3290,477 @@ function main() {
   same(ran.out, "9 4\nown\n0 5\n", `node's output, with stderr ${ran.err}`);
   removed(dir);
 });
+
+// `source` built as a library, with what `use` prints of it, imported as `m`, under Node, and the
+// `.d.ts` lines `lines` among its declarations.
+function exportsAs(
+  source: string,
+  lines: string[],
+  use: string,
+  out: string,
+): void {
+  const dir = builtJs(source, ["--lib"]);
+  const dts = contents(join(dir, "main.d.ts"));
+  for (const line of lines)
+    assert(dts.includes(line), `'${line}' in the declarations:\n${dts}`);
+  if (nodeReady()) {
+    write(join(dir, "package.json"), '{ "type": "module" }\n');
+    write(join(dir, "use.js"), `import * as m from "./main.js";\n${use}\n`);
+    const ran = node(dir, "use.js");
+    same(ran.err, "", "node's stderr");
+    same(ran.out, out, "what the module's exports give");
+  }
+  removed(dir);
+}
+
+test("a js module exports functions taking objects and callbacks, typed in its .d.ts", () => {
+  exportsAs(
+    `type P = { x: i64; y: i64 };
+type Options = { name: string; loud?: boolean };
+export function sum(p: P): i64 { return p.x + p.y; }
+export function twice(n: i64): i64 { return n * 2; }
+export function greet(o: Options): string { return o.name + (o.loud ?? false ? "!" : "."); }
+export function move(p: Mut<P>, by: i64 = 1): void { p.x += by; }
+export function area({ x, y }: P): i64 { return x * y; }
+export function each(p: Ref<P>, f: (n: i64) => i64): i64[] { return [f(p.x), f(p.y)]; }
+export async function later(p: P): Promise<i64> { return p.x; }
+export function* parts(p: P): Generator<i64> { yield p.x; yield p.y; }
+export function wide(): i64 {
+  const w = { x: 1, y: 2, z: 3 };
+  return sum(w) + sum({ x: 1, y: 1 });
+}
+`,
+    [
+      "export declare function sum(p: { x: number; y: number }): number;",
+      "export declare function greet(o: { loud?: ",
+      "export declare function move(p: { x: number; y: number }, by?: ",
+      "export declare function area(arg0: { x: number; y: number }): number;",
+      "f: ((arg0: number) => number)): number[];",
+      "export declare function later(p: { x: number; y: number }): Promise<number>;",
+      "): Generator<number, void, unknown>;",
+    ],
+    `const p = { x: 3, y: 4 };
+m.move(p);
+m.move(p, 2);
+console.log(m.sum(p), m.twice(2), m.greet({ name: "a" }), m.greet({ name: "b", loud: true }), m.area(p));
+console.log(m.each(p, (n) => n + 1), await m.later(p), [...m.parts(p)], m.wide());`,
+    "10 4 a. b! 24\n[ 7, 5 ] 6 [ 6, 4 ] 5\n",
+  );
+});
+
+test("a js module exports classes, with their static members and the overrides below them", () => {
+  exportsAs(
+    `type P = { x: i64; y: i64 };
+type W = { x: i64; y: i64; z: i64 };
+export class A {
+  base: i64;
+  static readonly LIMIT: i64 = 7;
+  constructor(p: P) { this.base = p.x; }
+  static of(n: i64, by?: i64): A { return new A({ x: n * (by ?? 1), y: 0 }); }
+  name(p: P): string { return "a" + p.x; }
+  get double(): i64 { return this.base * 2; }
+  set double(v: i64) { this.base = v / 2; }
+}
+class B extends A {
+  constructor(p: P) { super(p); }
+  override name(p: P): string { return "b" + p.x; }
+  only(p: P): i64 { return p.x + this.base; }
+}
+export function made(): B { return new B({ x: 4, y: 1 }); }
+export function wide(b: Ref<B>): i64 {
+  const w: W = { x: 5, y: 1, z: 2 };
+  return b.only(w);
+}
+export function named(a: Ref<A>): string {
+  const p: P = { x: 5, y: 1 };
+  return a.name(p);
+}
+`,
+    [
+      "export declare class A {",
+      "  base: number;",
+      "  static readonly LIMIT: number;",
+      "  constructor(p: { x: number; y: number });",
+      "  static of(n: number, by?: ",
+      "  name(p: { x: number; y: number }): string;",
+      "  get double(): number;",
+      "  set double(v: number);",
+      "declare class B extends A {",
+      "  only(p: { x: number; y: number }): number;",
+    ],
+    `const a = new m.A({ x: 3, y: 1 });
+a.double = 10;
+console.log(a.base, a.double, a.name({ x: 1, y: 2 }), m.A.LIMIT, m.A.of(3).base, m.A.of(3, 2).base);
+class Mine extends m.A {}
+const p = { x: 2, y: 0 };
+console.log(m.made().name(p), m.named(m.made()), m.named(a), m.made().only(p), m.wide(m.made()), m.made() instanceof m.A, new Mine(p).base);`,
+    "5 10 a1 7 3 6\nb2 b5 a5 6 9 true 2\n",
+  );
+});
+
+test("a js module exports consts, enums, namespaces, defaults and renamed exports", () => {
+  exportsAs(
+    `export type Tree = { v: i64; kids: Tree[] };
+type Loop = { n: i64; next: Loop | null; all: Loop[] };
+type Deep = { v: i64; under: Deep[] };
+export const LIMIT: i64 = 3;
+export const add = (a: i64, b: i64): i64 => a + b;
+export enum Color { Red, Green }
+export enum Mode { Fast = "fast" }
+export namespace Geo {
+  export const ORIGIN: i64 = 0;
+  export namespace Deep { export function up(t: { n: i64 }): i64 { return t.n + 1; } }
+}
+export function total(t: Tree): i64 {
+  return t.v + t.kids.map((k) => total(k.clone())).reduce((a, b) => a + b, 0);
+}
+export function deep(d: Ref<Deep>): i64 {
+  return d.v + d.under.map((k) => deep(k)).reduce((a, b) => a + b, 0);
+}
+export function loop(l: Loop): i64 { return l.n + (l.next?.n ?? 0); }
+function plain(n: i64): i64 { return n; }
+export { plain as delete };
+export default function (n: i64): i64 { return n + LIMIT; }
+`,
+    [
+      "export declare const LIMIT: number;",
+      "export declare function add(a: number, b: number): number;",
+      "export declare enum Color { Red = 0, Green = 1 }",
+      'export declare enum Mode { Fast = "fast" }',
+      "export declare namespace Geo {",
+      "export type Tree = { kids: Tree[]; v: number };",
+      "export declare function total(t: Tree): number;",
+      "type Deep = { under: Deep[]; v: number };",
+      "type Loop = { all: Loop[]; n: number; next?: ",
+      " as delete",
+      " as default",
+    ],
+    `console.log(m.LIMIT, m.add(1, 2), m.Color.Green, m.Color[0], m.Mode.Fast, m.Geo.ORIGIN, m.Geo.Deep.up({ n: 1 }));
+console.log(m.total({ v: 1, kids: [{ v: 2, kids: [] }] }), m.delete(4), m.default(1), m.deep({ v: 1, under: [{ v: 1, under: [] }] }), m.loop({ n: 1, next: null, all: [] }));`,
+    "3 3 1 Red fast 0 2\n3 4 4 2 1\n",
+  );
+});
+
+test("an export no JavaScript caller could use is refused where it is written", () => {
+  const cases: [string, string][] = [
+    ["export function f<T>(x: T): T { return x; }", "a generic function can't"],
+    [
+      "interface S { area(): i64 }\nexport function f(s: S): i64 { return s.area(); }",
+      "can't take a 'S'",
+    ],
+    [
+      'export function f(r: RegExp): boolean { return r.test("a"); }',
+      "can't take a 'RegExp'",
+    ],
+    [
+      "export async function f(p: Promise<i64>): Promise<i64> { return await p; }",
+      "awaited before the call",
+    ],
+    [
+      "export class C<T> { v: T; constructor(v: T) { this.v = v; } }",
+      "a generic class can't",
+    ],
+    [
+      "export abstract class C { abstract f(): i64; }",
+      "an abstract class can't",
+    ],
+    ["export const n = lazy(() => 3);", "a lazy const can't"],
+    [
+      "async function two(): Promise<i64> { return 2; }\nexport const n: i64 = await two();",
+      "a const that awaits is not supported in a js library",
+    ],
+    ["export enum E { A(i64), B }", "data-carrying enum variants"],
+    ["function f(): i64 { return 1; }", "nothing for JavaScript to import"],
+    [
+      "export class C { [Symbol.dispose](this: Mut<this>) { console.log(1); } }",
+      "'C' instances are not supported",
+    ],
+    [
+      "export async function f(): Promise<i64> { return 1; }\nconst n = await f();\nexport function g(): i64 { return n; }",
+      "a const that awaits is not supported in a js library",
+    ],
+  ];
+  for (const [source, said] of cases) {
+    const dir = scratch("fish-js-refused-");
+    write(join(dir, "main.fsh"), `${source}\n`);
+    const run = fishc(dir, ["build", "main.fsh", "--target", "js", "--lib"]);
+    assert(run.code === 1, `exited with ${run.code} for:\n${source}`);
+    assert(
+      run.err.includes("error[E0803]") && run.err.includes(said),
+      `stderr for:\n${source}\n${run.err}`,
+    );
+    removed(dir);
+  }
+});
+
+test("a base's method that an override calls through super keeps to itself, inside the program and out", () => {
+  exportsAs(
+    `export class Base {
+  n: i64 = 0;
+  bump(this: Mut<this>): Mut<this> { this.n += 1; return this; }
+}
+export class Leaf extends Base {
+  bump(this: Mut<this>): Mut<this> { this.n += 10; return super.bump(); }
+}
+export function twice(): i64 {
+  let t = new Leaf();
+  t.bump().bump();
+  return t.n;
+}
+`,
+    [
+      "export declare class Leaf extends Base {\n  constructor();\n  bump(): Leaf;\n}",
+    ],
+    "console.log(m.twice(), new m.Leaf().bump().bump().n, new m.Base().bump().n);",
+    "22 22 1\n",
+  );
+});
+
+test("a call leaving out a static method's last argument, and optional calls of overloaded and private methods, run under Node", () => {
+  runs(
+    `class P {
+  n: i64;
+  constructor(n: i64) { this.n = n; }
+  static of(n: i64, by?: i64): P { return new P(n * (by ?? 1)); }
+  #own(x: i64): i64 { return x + this.n; }
+  static on(p: P | null): i64 { return p?.#own(3) ?? 0; }
+  f(x: i64): i64;
+  f(x: string): i64;
+  f(x: i64 | string): i64 { return typeof x === "string" ? 1 : 2; }
+}
+function some(n: i64): P | null { return n > 0 ? new P(n) : null; }
+function main() {
+  console.log(P.of(5, 2).n, P.of(5).n, P.on(some(1)), P.on(null));
+  console.log(some(1)?.f("s") ?? 0, some(0)?.f(4) ?? 9);
+}
+`,
+    "10 5 4 0\n1 9\n",
+    "the calls",
+  );
+});
+
+test("a tuple given to an exported class's members or to a returned closure is told from an array", () => {
+  exportsAs(
+    `type U = [i64, i64] | i64[];
+function told(u: U): string { return Array.isArray(u) ? "array" : "tuple"; }
+export class Box {
+  first: string;
+  constructor(q: [i64, i64]) { this.first = told(q); }
+  give(q: [i64, i64]): string { return told(q); }
+  static give(q: [i64, i64]): string { return told(q); }
+}
+class Inner {
+  n: i64 = 0;
+  give(q: [i64, i64]): string { return told(q); }
+}
+export function inner(): Inner { return new Inner(); }
+export function giver(): (q: [i64, i64]) => string { return (q) => told(q); }
+`,
+    ["  constructor(q: [number, number]);"],
+    `console.log(new m.Box([1, 2]).first, new m.Box([1, 2]).give([1, 2]), m.Box.give([1, 2]), m.inner().give([1, 2]), m.giver()([1, 2]));`,
+    "tuple tuple tuple tuple tuple\n",
+  );
+});
+
+test("a program's own main runs without an export the js target can't give, which a warning names", () => {
+  const cases: [string, string, string][] = [
+    [
+      "export function f<T>(x: T): T { return x; }",
+      "f(1)",
+      "'f' isn't exported to JavaScript: a generic function",
+    ],
+    [
+      "interface S { area(): i64 }\nclass Q { area(): i64 { return 1; } }\nexport function f(s: S): i64 { return s.area(); }",
+      "f(new Q())",
+      "'f' isn't exported to JavaScript: an exported function can't take a 'S'",
+    ],
+    [
+      "export class C<T> { v: T; constructor(v: T) { this.v = v; } }",
+      "new C(1).v",
+      "'C' isn't exported to JavaScript: a generic class",
+    ],
+    [
+      "export abstract class C { abstract f(): i64; }\nclass D extends C { override f(): i64 { return 1; } }",
+      "new D().f()",
+      "'C' isn't exported to JavaScript: an abstract class",
+    ],
+    [
+      "export class C { n: i64 = 1; pick<T>(x: T): T { return x; } }",
+      "new C().pick(1)",
+      "'C.pick' isn't exported to JavaScript: a generic function",
+    ],
+    [
+      "type Made<T = {}> = new (...args: any[]) => T;\nexport function Named<B extends Made>(Base: B) { return class extends Base { n(): i64 { return 1; } }; }\nclass Thing {}\nexport class Item extends Named(Thing) {}",
+      "new Item().n()",
+      "'Named' isn't exported to JavaScript: ",
+    ],
+    [
+      `class Held { [Symbol.dispose](this: Mut<this>) { console.log("gone"); } }
+export class Named extends Held {}
+export namespace N { export function pick(): i64 { const h = new Held(); return 1; } }`,
+      "1",
+      "'Named' isn't exported to JavaScript: 'Held' instances are not",
+    ],
+    [
+      `class Held { [Symbol.dispose](this: Mut<this>) { console.log("gone"); } }
+function make(): i64 { const h = new Held(); return 1; }
+export namespace N { export const n = 3; export function pick(): i64 { return make(); } }`,
+      "N.n - 2",
+      "'N.pick' isn't exported to JavaScript: 'Held' instances are not",
+    ],
+    [
+      "export function pick(): i64 { const m = new Atomic(1); return m.load(); }",
+      "1",
+      "'pick' isn't exported to JavaScript: ",
+    ],
+    [
+      `async function one(): Promise<i64> { await sleep(1); return 1; }
+export const early = 5;
+const pick = await one();
+export const pickAfter = pick + 1;`,
+      "pick",
+      "'pickAfter' isn't exported to JavaScript: start-up waits",
+    ],
+  ];
+  for (const [source, use, said] of cases) {
+    const dir = scratch("fish-js-left-");
+    write(
+      join(dir, "main.fsh"),
+      `${source}\nexport function kept(): i64 { return 2; }\nfunction main() { console.log(${use}); }\n`,
+    );
+    const run = fishc(dir, ["build", "main.fsh", "--target", "js"]);
+    assert(
+      run.code === 0 && run.err.includes(`warning[W0024]: ${said}`),
+      `exited with ${run.code} for:\n${source}\n${run.err}`,
+    );
+    const dts = contents(join(dir, "main.d.ts"));
+    assert(
+      dts.includes("export declare function kept(): number;") &&
+        !dts.includes("Named(") &&
+        !dts.includes("class Named ") &&
+        !dts.includes("pick"),
+      `the declarations for:\n${source}\n${dts}`,
+    );
+    if (nodeReady()) {
+      write(join(dir, "package.json"), '{ "type": "module" }\n');
+      write(
+        join(dir, "use.js"),
+        'import { kept } from "./main.js";\nawait new Promise((done) => setTimeout(done, 50));\nconsole.log(kept());\n',
+      );
+      const ran = node(dir, "use.js");
+      same(ran.err, "", "node's stderr");
+      same(ran.out, "1\n2\n", `what main and an import print for:\n${source}`);
+    }
+    removed(dir);
+  }
+});
+
+test("a comment turns off the warning of an export left out, and one turning off nothing is warned of", () => {
+  const dir = scratch("fish-js-off-");
+  const write1 = (above: string) =>
+    write(
+      join(dir, "main.fsh"),
+      `class Held { [Symbol.dispose](this: Mut<this>) { console.log("gone"); } }
+${above}
+export function id<T>(x: T): T { return x; }
+export function f(): i64 {
+${above}
+  const _h = new Held();
+  return 1;
+}
+${above}
+function main() { console.log(id(1)); }
+`,
+    );
+  write1("");
+  const loud = fishc(dir, ["build", "main.fsh", "--target", "js"]);
+  same(`${loud.err.split("W0024").length - 1}`, "2", loud.err);
+  write1("// fish-ignore-next-line js-export");
+  const off = fishc(dir, ["build", "main.fsh", "--target", "js"]);
+  assert(
+    off.code === 0 &&
+      !off.err.includes("W0024") &&
+      off.err.split("W0009").length === 2 &&
+      off.err.includes("main.fsh:9:"),
+    off.err,
+  );
+  const native = fishc(dir, ["check", "main.fsh"]);
+  same(native.err, "", "a native check");
+  removed(dir);
+});
+
+test("an exported async function starts when JavaScript calls it, its arguments copied then", () => {
+  exportsAs(
+    `async function tick(): Promise<void> { await sleep(1); }
+export async function size(xs: i64[]): Promise<usize> { console.log("in"); await tick(); return xs.length; }
+export function later(xs: i64[]): Promise<usize> { return size(xs); }
+export async function fails(): Promise<i64> throws Error { await tick(); throw new Error("no"); }
+export async function* each(n: i64): AsyncGenerator<i64> { for (let i = 0; i < n; i++) { await tick(); yield i; } }
+export class Box {
+  n: i64 = 2;
+  static async all(): Promise<i64> { console.log("all"); await tick(); return 7; }
+  async size(xs: i64[]): Promise<usize> { await tick(); return xs.length; }
+}
+export function sizer(): (xs: i64[]) => Promise<usize> { return async (xs) => { await tick(); return xs.length; }; }
+`,
+    [
+      "export declare function size(xs: number[]): Promise<number>;",
+      "  static all(): Promise<number>;",
+    ],
+    `const xs = [1];
+const all = [m.size(xs), m.later(xs), m.Box.all(), new m.Box().size(xs), m.sizer()(xs)];
+console.log("called");
+xs.push(2);
+console.log((await Promise.all(all)).join());
+await m.fails().catch((e) => console.log(e.message));
+for await (const x of m.each(2)) console.log(x);`,
+    "in\nall\ncalled\nin\n1,1,7,1,1\nno\n0\n1\n",
+  );
+});
+
+test("what JavaScript passes to an export and gets from it is copied as a Fish call copies or moves it", () => {
+  exportsAs(
+    `type P = { xs: i64[] };
+export const XS: i64[] = [1, 2];
+const PAIR: [i64, i64] = [1, 2];
+export namespace N { export const M = new Map<string, i64[]>([["a", [1]]]); }
+export function held(): string { return XS.join() + "/" + PAIR[0] + "/" + N.M.get("a")!.length; }
+export function pair(): [i64, i64] { return PAIR; }
+export function first(ps: Ref<P[]>): Ref<P> { return ps[0]!; }
+export class Box {
+  #n: usize = 1;
+  xs: i64[];
+  static readonly ALL: i64[] = [7];
+  static all(): usize { return Box.ALL.length; }
+  constructor(xs: i64[]) { this.xs = xs; }
+  set(this: Mut<this>, xs: i64[]): void { this.xs = xs; }
+  bump(this: Mut<this>): void { this.#n += 1; }
+  count(): usize { return this.xs.length * 10 + this.#n; }
+}
+export function keep(p: P): () => usize { return () => p.xs.length; }
+export function inner({ xs }: P): () => usize { return () => xs.length; }
+export function rest(...ps: P[]): () => usize { return () => ps[0]!.xs.length; }
+export function box(b: Box): () => usize { return () => b.count(); }
+export function grow(xs: Mut<i64[]>): void { xs.push(9); }
+export function own(xs: i64[]): usize { let ys = xs; ys.push(9); return ys.length; }
+export function made(f: () => i64[]): () => usize { const xs = f(); return () => xs.length; }
+export function taker(): (xs: i64[]) => () => usize { return (xs) => () => xs.length; }
+export function later(xs: i64[]): Promise<usize> { return wait(xs); }
+async function wait(xs: i64[]): Promise<usize> { await tick(); return xs.length; }
+async function tick(): Promise<void> {}
+`,
+    ["export declare const XS: number[];"],
+    `m.XS.push(3); m.pair()[0] = 9; m.N.M.get("a").push(2); m.Box.ALL.push(8);
+console.log(m.held(), m.XS.length, m.Box.all());
+const xs = [1], p = { xs }, b = new m.Box(xs);
+const kept = [m.keep(p), m.inner(p), m.rest(p), m.box(b), m.made(() => xs), m.taker()(xs)];
+const later = m.later(xs);
+xs.push(2); b.bump(); b.xs.push(3);
+console.log(kept.map((f) => f()).join(), b.count(), await later);
+b.set(xs); xs.push(3);
+console.log(b.count(), m.own(xs), xs.length);
+m.grow(xs); m.first([p]).xs.push(5);
+console.log(xs.length, m.first([p]) === p);`,
+    "1,2/1/1 3 1\n1,1,1,11,1,1 22 1\n22 4 3\n5 true\n",
+  );
+});
