@@ -6386,9 +6386,13 @@ export class Typing {
       return this.objectType(ordered);
     }
     if (r.kind === "class" && r.generic !== undefined) {
-      if (!r.generic.args.some((a) => this.lowerKeepingBrands(a) !== a))
+      if (
+        !r.generic.args.some((a) => this.lowerKeepingBrands(a, patterns) !== a)
+      )
         return t;
-      const keptArgs = r.generic.args.map((a) => this.lowerKeepingBrands(a));
+      const keptArgs = r.generic.args.map((a) =>
+        this.lowerKeepingBrands(a, patterns),
+      );
       return this.instanceClass(t as ClassType, keptArgs);
     }
     if (r.kind === "block") {
@@ -7187,6 +7191,45 @@ export class Typing {
       this.fits(from, to) &&
       (!mutable || this.fits(to, from))
     );
+  }
+
+  // Whether what a place holds, `own`, is laid out as it is read, yet isn't any value of the type
+  // it is read as: a refinement, a brand or a pattern read as its base.
+  heldApart(this: Mut<this>, own: Type, read: Type): boolean {
+    return (
+      (this.holdsBrand(own) || this.holdsPattern(own)) &&
+      this.lower(own) === this.lower(read) &&
+      !this.fits(read, own)
+    );
+  }
+
+  private apart = new TypeMap<ParamType, boolean>();
+
+  // Whether a type parameter's argument holds a field with a refinement, a brand or a pattern the
+  // parameter's bound reads without it.
+  keepsApart(this: Mut<this>, t: Type): boolean {
+    const r = this.recOf(t);
+    if (r?.kind !== "param" || r.concrete === undefined) return false;
+    const known = this.apart.get(t as ParamType);
+    if (known !== undefined) return known;
+    const own = this.unfold(r.concrete);
+    const keeps = this.holdsBrand(own) || this.holdsPattern(own);
+    const bound = r.bound === undefined ? undefined : this.recOf(r.bound);
+    const found =
+      typeof own === "string"
+        ? false
+        : bound?.kind !== "object" && bound?.kind !== "interface"
+          ? keeps
+          : bound.fields.some((f) => {
+              const held = this.field(own, f.name)?.type;
+              return (
+                held !== undefined &&
+                (this.holdsBrand(held) || this.holdsPattern(held)) &&
+                !this.fits(f.type, held)
+              );
+            });
+    this.apart.set(t as ParamType, found);
+    return found;
   }
 
   // What a type parameter in an instance stands for, or any other type itself.
