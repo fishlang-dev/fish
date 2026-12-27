@@ -3953,6 +3953,61 @@ function main(): void {
   console.log(CT.join(" "));
 }
 
+// case: guard_leaves_none_held_release
+// mode: release
+// The type inferred for `f` is `string`, which 5 can't be read as: folding the call stops at the
+// predicate, as a run does.
+function isNS(v: Ref<unknown>): v is number | string {
+  return typeof v === "number" || typeof v === "string";
+}
+function f(v: i64 | string) {
+  if (isNS(v)) return v;
+  return "no";
+}
+function main(): void {
+  // expect: a
+  console.log(f("a"));
+  // panic: the type predicate 'isNS' said 'v' is 'number | string', but it holds a 'i64'
+  console.log(f(5));
+}
+
+// case: guard_leaves_none_held_comptime
+function isNS(v: Ref<unknown>): v is number | string {
+  return typeof v === "number" || typeof v === "string";
+}
+function f(v: i64 | string) {
+  if (isNS(v)) return v;
+  return "no";
+}
+function main(): void {
+  // error: the type predicate 'isNS' said 'v' is 'number | string', but it holds a 'i64'
+  console.log(comptime f(5));
+}
+
+// case: guard_number_enters_union_comptime
+// A guarded integer goes into a union as the kind it is read as.
+type Pct = i64 & Range<0, 100>;
+function isF32(v: Ref<unknown>): v is f32 {
+  return typeof v === "number";
+}
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function single(v: i64): f32 | string {
+  return isF32(v) ? v : "no";
+}
+function both(v: u128): (number | string)[] {
+  return isNum(v) ? [v, "x"] : [];
+}
+function kept(v: Pct): { a?: number | string } {
+  return isNum(v) ? { a: v } : {};
+}
+const FIXED = both(8 as u128);
+function main(): void {
+  // expect: 7 [ 7, 'x' ] { a: 50 } [ 8, 'x' ]
+  console.log(comptime single(7), comptime both(7), comptime kept(50 as Pct), FIXED);
+}
+
 // case: guard_read_as_two_kinds
 function isNum(v: Ref<unknown>): v is number {
   return typeof v === "number";

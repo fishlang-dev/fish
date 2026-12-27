@@ -1989,19 +1989,13 @@ class Interpreter<H extends ComptimeHost> {
     const target = this.inst(f).coercions.get(e) ?? own;
     if (isPlace(value) && mutable(this.host.tables.typing, target))
       return value;
-    const v = isPlace(value) ? this.read(value) : value;
+    const held = isPlace(value) ? this.read(value) : value;
     const to = deref(this.host.tables.typing, target);
-    // An unknown narrowed to a number may hold an integer, converted on its way out.
-    if (to !== undefined && isFloat(to)) {
-      const n = this.unwrap(copyValue(v));
-      if (typeof n === "bigint") return fit(toFloat(n), to);
-    }
-    // So is a float a type predicate said is an integer, which was told to be whole.
-    if (to !== undefined && isInteger(to)) {
-      const n = this.unwrap(copyValue(v));
-      if (typeof n === "number") return bigOf(n);
-    }
+    const given = turned(this.host.tables.typing, held, to);
+    if (given !== undefined) return given;
     const from = deref(this.host.tables.typing, own);
+    // It enters a union as the kind it is read as.
+    const v = turned(this.host.tables.typing, held, from) ?? held;
     const x = floatIn(v);
     if (x !== undefined && to !== undefined && !isFloat(to)) {
       const literal = literalOfFloat(this.host.tables.typing, x, to);
@@ -5042,6 +5036,22 @@ function retag(
   return v;
 }
 
+// The number `v` as a `t` where it is held as the other sort: an unknown narrowed to a number may hold
+// an integer, and a float a type predicate said is an integer was told to be whole.
+function turned(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  t: Type | undefined,
+): Value {
+  if (isMember(v)) return turned(typing, payload(v), t);
+  if (typeof v !== "bigint" && typeof v !== "number") return undefined;
+  if (t === undefined || kindOf(typing, t) === "literal") return undefined;
+  const kind = typing.lower(t);
+  if (typeof v === "bigint")
+    return isFloat(kind) ? fit(toFloat(v), kind) : undefined;
+  return isInteger(kind) ? bigOf(v) : undefined;
+}
+
 // A number held as `tag` as the member of another kind it enters `union` as, or undefined for any
 // other value and where a member takes it as it is.
 function numberFor(
@@ -5509,8 +5519,14 @@ function misjudged(
   const named = typing.lower(n.type);
   const type = pointedAt(typing, named);
   let wrong: boolean;
-  // The value is read as the type whatever it is held as, so only a lie is wrong.
-  if (answer) wrong = !isAmong(typing, v, held, type, true);
+  // The value is read as the type whatever it is held as, so only a lie is wrong, or a yes that
+  // leaves the code after it nothing the value can be read as.
+  if (answer)
+    wrong =
+      !isAmong(typing, v, held, type, true) ||
+      (n.found !== undefined &&
+        !leaves(typing, v, held, n.found) &&
+        !leaves(typing, v, held, n.also));
   else if (
     n.left !== undefined &&
     (unknown || !union || n.forgets === true || n.converted === true)
@@ -5523,6 +5539,20 @@ function misjudged(
       !(n.converted === true && hasExactly(typing, v, held, left));
   } else wrong = union && isAmong(typing, v, held, type, unknown);
   return wrong ? typing.show(held) : undefined;
+}
+
+// Whether what a type predicate's yes leaves, `left`, has a kind that `v`, held as a `held`, can be
+// read as.
+function leaves(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  held: Type,
+  left: Type | undefined,
+): boolean {
+  if (left === undefined) return false;
+  const lowered = typing.lower(left);
+  const type = pointedAt(typing, lowered);
+  return isAmong(typing, v, held, type, true);
 }
 
 // Whether `v`, held as a `held`, is one of `t`: by its type, or by equalling a literal, which no
