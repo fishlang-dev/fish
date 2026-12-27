@@ -752,7 +752,7 @@ function shout(comptime mode: Mode): string { return mode === Mode.Loud ? "LOUD"
 function outer(comptime m: Mode): string { return shout(m); }
 function main() { console.log(shout(Mode.Loud), outer(Mode.Loud), shout(comptime Mode.Loud)); }
 // case: comptime_param_export
-// error: an exported function can't take a comptime parameter, since C calls it with run-time values
+// error: an exported function can't take a comptime parameter, since its caller gives it run-time values
 // An exported function is called from C, with run-time values.
 export function lib(comptime n: i64): i64 { return n; }
 function main() { console.log(lib(1)); }

@@ -11,6 +11,7 @@ import {
   type Marks,
 } from "./arenas.fsh";
 import {
+  catalogued,
   copyMade,
   copyNames,
   type BorrowEvent,
@@ -68,6 +69,48 @@ export const WORKER_STACK: usize = 64 << 20;
 export const WASM_NESTING: usize = WASM_STACK / 4;
 export const WORKER_NESTING: usize = (WORKER_STACK / 16) * 13;
 
+// A public static member of an exported class or a base of one: `signature` for one of an overloaded
+// method's, whose own is `overloaded`.
+export type ExportedStatic = {
+  owner: ClassType;
+  name: string;
+  of: "const" | "function" | "get" | "set";
+  id: InstanceId;
+  signature: boolean;
+  overloaded: boolean;
+};
+// A name a js module exports: the program-wide name of the declaration it reaches, when one is
+// found, and where the export is written. One in a namespace is written `N::f`.
+export type ModuleExport = {
+  name: string;
+  unique: string | undefined;
+  typeOnly: boolean;
+  at: Span;
+};
+// What an exported name gives JavaScript. A function's `signatures` are its overloads'.
+export type ModuleValue =
+  | {
+      kind: "function";
+      name: string;
+      id: InstanceId;
+      signatures: InstanceId[];
+    }
+  | { kind: "const"; name: string; id: InstanceId }
+  | { kind: "class"; name: string; type: ClassType }
+  | { kind: "enum"; name: string; members: [string, Type][] }
+  | { kind: "type"; name: string; type: Type };
+
+// The warning for an export the js target refuses with `e`, which the module is written without.
+export function leftOutOf(name: string, e: Ref<CompileError>): CompileError {
+  return catalogued(
+    "W0024",
+    "jsgen.leftOut",
+    [name.replaceAll("::", "."), e.message],
+    e.start,
+    e.end,
+  );
+}
+
 // One compilation of a program. Its front end, which keeps no state of its own, is handed the
 // counter node ids come from, the names its messages show as written, and the tables regexes are
 // compiled with; every check of the program shares its types, interned in `typing`, its instances,
@@ -105,6 +148,7 @@ export const WORKER_NESTING: usize = (WORKER_STACK / 16) * 13;
 // the same way. `topology`: the topology file saying which services are linked into the binary
 // and which are reached over HTTP.
 // `tests`: the program is compiled with its tests, so its test files may import dev-dependencies.
+// `moduleExports`: in a js build, every name the entry file exports, through its re-exports.
 export type SqlSchemaFile = { written: string; path: string; text?: string };
 export type Compilation = {
   session: Session;
@@ -126,6 +170,7 @@ export type Compilation = {
   editionWarnings?: CompileError[];
   syntax?: CompileError[];
   importWarnings?: CompileError[];
+  moduleExports?: ModuleExport[];
   reads?: Reads;
   readsAt?: ReadsAt;
   sql?: SqlSchemaFile;
@@ -502,6 +547,13 @@ export type Tables = {
   importWarnings?: Compilation["importWarnings"];
   // What turns warnings off, for those a js build finds once the program is checked.
   suppressions?: Suppression[];
+  moduleExports?: Compilation["moduleExports"];
+  // What those names give, and the instances of the exported classes' public members.
+  moduleValues: ModuleValue[];
+  // A warning for each name a program with a `main` runs without exporting.
+  leftOut: CompileError[];
+  exportedMembers: Set<InstanceId>;
+  exportedStatics: ExportedStatic[];
   // What comptime code printed, as notes, until the check or codegen that ran it reports them.
   comptimeNotes: CompileError[];
   // The address the stack may not grow past while comptime code runs.
@@ -951,6 +1003,7 @@ export function newTables({
   editionWarnings,
   syntax,
   importWarnings,
+  moduleExports,
   looked,
   reads,
   readsAt,
@@ -979,6 +1032,11 @@ export function newTables({
     editionWarnings,
     syntax,
     importWarnings,
+    moduleExports,
+    moduleValues: [],
+    leftOut: [],
+    exportedMembers: new Set<InstanceId>(),
+    exportedStatics: [],
     looked,
     reads,
     readsAt,

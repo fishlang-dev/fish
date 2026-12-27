@@ -301,6 +301,24 @@ js build, `W0023`. If what one of them does later mustn't happen, have it check 
 `await`, or await them one at a time. `// fish-ignore-next-line unstopped` above the call, or
 `@allow("unstopped")` on the function it is in, turns the warning off.
 
+The module exports what the program does: functions, consts, classes, enums, namespaces, a default
+and re-exports, each typed in the `.d.ts`. With `--lib` it needs no `main`. A generic function or
+class, or a parameter typed as an interface, can't be exported, since each type it is used with
+compiles to a function of its own. `--lib` refuses one of those, and any export the js target can't
+run, at its line. A program with a `main` is built without it, with a `W0024` warning, which
+`// fish-ignore-next-line js-export` or `@allow("js-export")` turns off. A const that start-up awaits
+is left out too, since a module gives its consts as it loads.
+
+An exported async function starts when JavaScript calls it. An async method, or an async function an
+export hands over, starts when its promise is awaited.
+
+An export treats what JavaScript passes as a Fish call does. A parameter typed `T` gets a copy of its
+own, so changing the array afterwards on either side doesn't reach the other. A `Ref<T>` or `Mut<T>`
+shares the caller's, which also saves the copy of a large one. An exported const is a copy too.
+Objects from JavaScript are otherwise taken as they are, unchecked, so read ones you don't trust with
+`JSON.parse<T>`. For a `Ref<A>`, pass an `A` itself: Fish refuses an instance of a class extending
+`A` there, and the module doesn't check, so which of its overrides run isn't settled.
+
 ## Where to go next
 
 - The [language reference](reference/README.md) shows each feature as a test program and the

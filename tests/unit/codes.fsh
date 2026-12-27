@@ -335,8 +335,8 @@ test(
       explained++;
       // It takes a dependency to show, which one file can't have.
       if (code === "E0910") continue;
-      // Only a js build gives it, which tests/unit/jstarget.fsh covers.
-      if (code === "W0023") continue;
+      // Only a js build gives them, which tests/unit/jstarget.fsh covers.
+      if (code === "W0023" || code === "W0024") continue;
       const example = codesOf(dir, `${code}-example`, long.example ?? "");
       const fixed = codesOf(dir, `${code}-fixed`, long.fixed ?? "");
       const failed = code.startsWith("W")

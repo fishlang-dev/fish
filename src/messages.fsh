@@ -1989,7 +1989,7 @@ export const ENGLISH: Record<string, string> = {
   "check.continueLabel": "'continue' can only jump to a label on a loop",
   "check.continueOutside": "'continue' can only be used inside a loop",
   "check.exportComptimeParam":
-    "an exported function can't take a comptime parameter, since C calls it with run-time values",
+    "an exported function can't take a comptime parameter, since its caller gives it run-time values",
   "check.exportDefault":
     "an exported function's parameter can't have a default in a library, since C callers pass every argument",
   "check.exportGenerator":
@@ -3999,6 +3999,27 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' instances are not supported on the js target: JavaScript wouldn't run their '[Symbol.dispose]' when one goes out of scope; leave '[Symbol.dispose]' out, and call a method that cleans up",
   "jsgen.droppedGenerators":
     "generators with a 'finally' that are stepped with 'next()' and may be left unfinished are not supported on the js target: JavaScript wouldn't run the 'finally' when one goes out of scope; loop over it with 'for...of', or step it in a 'try' whose 'finally' calls its 'return()'",
+  "jsgen.exportAbstract":
+    "an abstract class can't be exported on the js target yet; export a class extending it",
+  "jsgen.exportAwaited":
+    "start-up waits before it makes this const, and a module's consts are given as it loads; export a function that gives it",
+  "jsgen.exportGeneric":
+    "a generic function can't be exported on the js target, since each type it is called with has an instance of its own; export one for each type",
+  "jsgen.exportGenericClass":
+    "a generic class can't be exported on the js target, since each type it is made with has a class of its own; export a class extending one, as in 'class Names extends Box<string> {}'",
+  "jsgen.exportInterface":
+    "an exported function can't take a '{0}' on the js target, since each type satisfying it has an instance of its own; name an object type or a class instead",
+  "jsgen.exportLazy":
+    "a lazy const can't be exported on the js target, since a module's consts are made as it loads; export a function giving it",
+  "jsgen.exportNothing":
+    "a library has nothing for JavaScript to import; mark what it gives with 'export'",
+  "jsgen.exportPromise":
+    "an exported function can't take a '{0}' on the js target yet; take what it gives, awaited before the call",
+  "jsgen.exportRegex":
+    "an exported function can't take a '{0}' on the js target, since each regex has an instance of its own; name the regex in the function instead",
+  "jsgen.exportValue":
+    "'{0}' can't be exported on the js target yet; export a function, const, class or enum that isn't made anew for each use",
+  "jsgen.leftOut": "'{0}' isn't exported to JavaScript: {1}",
   "jsgen.expressionKind":
     "'{0}' expressions are not supported on the js target yet",
   "jsgen.files": "file reads and writes are not supported on the js target yet",
