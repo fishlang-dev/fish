@@ -2177,10 +2177,15 @@ export function checkOverrides(
   c: Ref<ClassInfo>,
 ): void {
   // A copied template is this class's only because a base declared it; the user wrote none of it.
-  let own: [string, BodyId][] = [];
+  let own: [string, string, Span][] = [];
+  for (const f of c.fields)
+    own.push([f.name, "field", { start: f.start, end: f.end }]);
   for (const table of TABLES)
-    for (const [name, m] of tableOf(c, table))
-      if (arenas.bodyOf(m).copyOf === undefined) own.push([name, m]);
+    for (const [name, id] of tableOf(c, table)) {
+      const m = arenas.bodyOf(id);
+      if (m.copyOf === undefined)
+        own.push([name, memberKind(table), { start: m.start, end: m.end }]);
+    }
   let templates: [string, BodyId][] = [];
   for (const b of chainFrom(arenas, c.base)) {
     const info = arenas.classOf(b);
@@ -2191,9 +2196,8 @@ export function checkOverrides(
   for (const b of chainFrom(arenas, c.base)) {
     const info = arenas.classOf(b);
     const base = typing.rec(info.type).name;
-    for (const entry of own) {
-      const name = entry[0];
-      const m = arenas.bodyOf(entry[1]);
+    checkStaticKinds(arenas, c, info, base);
+    for (const [name, kind, m] of own) {
       if (info.fields.some((f) => f.name === name))
         throw catalogued(
           "E0704",
@@ -2208,6 +2212,24 @@ export function checkOverrides(
         !info.setters.has(name)
       )
         continue;
+      const accessor = info.getters.get(name) ?? info.setters.get(name);
+      if (
+        (kind === "method") !== info.methods.has(name) ||
+        (kind === "field" &&
+          accessor !== undefined &&
+          arenas.bodyOf(accessor).abstract !== true)
+      )
+        throw otherKind(
+          name,
+          info.methods.has(name)
+            ? "method"
+            : info.getters.has(name)
+              ? "getter"
+              : "setter",
+          base,
+          kind,
+          m,
+        );
       // A template reaches the override, through the copy this class gets. A base's own code
       // calling one reaches its own copy, and through it the base's member.
       let through = new Set<string>([name]);
@@ -2264,6 +2286,56 @@ export function checkOverrides(
       }
     }
   }
+}
+
+// A method stands apart from fields and accessors, and a field from accessors that have a body, so
+// one of another kind in a subclass would leave the base's in use: a call would run it, or a read
+// in the base would give it.
+function otherKind(
+  name: string,
+  theirs: string,
+  base: string,
+  ours: string,
+  at: Ref<Span>,
+): CompileError {
+  return catalogued(
+    "E0704",
+    "classes.otherKind",
+    [shownName(name), theirs, base, ours],
+    at.start,
+    at.end,
+  );
+}
+
+// The static members of `c` against those of `base`, as `checkOverrides` checks an instance's.
+/** @throws {CompileError} */
+function checkStaticKinds(
+  arenas: Ref<Arenas>,
+  c: Ref<ClassInfo>,
+  base: Ref<ClassInfo>,
+  baseName: string,
+): void {
+  let own: [string, Span][] = [];
+  for (const f of c.staticFields.values())
+    own.push([f.name, { start: f.start, end: f.end }]);
+  for (const [name, id] of c.statics) {
+    const m = arenas.bodyOf(id);
+    own.push([name.replace(/^[gs]et /, ""), { start: m.start, end: m.end }]);
+  }
+  for (const [name, at] of own) {
+    const ours = staticKind(c, name);
+    const theirs = staticKind(base, name);
+    if (ours === undefined || theirs === undefined) continue;
+    if ((ours === "static method") !== (theirs === "static method"))
+      throw otherKind(name, theirs, baseName, ours, at);
+  }
+}
+
+function staticKind(c: Ref<ClassInfo>, name: string): string | undefined {
+  if (c.statics.has(name)) return "static method";
+  if (c.statics.has(`get ${name}`)) return "static getter";
+  if (c.statics.has(`set ${name}`)) return "static setter";
+  return c.staticFields.has(name) ? "static field" : undefined;
 }
 
 // TypeScript's rule: a member written `override` must replace one of its bases'.

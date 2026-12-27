@@ -2685,6 +2685,8 @@ export const ENGLISH: Record<string, string> = {
   "classes.oneAccessibility":
     "a member can have only one accessibility modifier",
   "classes.oneConstructor": "a class can have only one constructor",
+  "classes.otherKind":
+    "'{0}' is already a {1} of '{2}', which a {3} can't replace: '{2}.{0}' would still be used in places; declare '{0}' as a {1} here too, or give the {3} another name",
   "classes.overrideNoBase":
     "'{0}' can't be marked 'override': class '{1}' doesn't extend another class",
   "classes.overrideNoMember":

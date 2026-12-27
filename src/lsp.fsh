@@ -11,6 +11,7 @@ import {
 import { basename, dirname, join, relative, resolve } from "std:path";
 import { fileURLToPath, pathToFileURL } from "std:url";
 import type { Checked } from "./check.fsh";
+import { shownName } from "./classes.fsh";
 import { newCompilation, type Session } from "./compilation.fsh";
 import {
   explainBorrows,
@@ -1003,7 +1004,7 @@ export function hover(
   const t = named(checked, typed!.type);
   let value =
     "```fsh\n" +
-    (typed!.name === undefined ? t : `${typed!.name!}: ${t}`) +
+    (typed!.name === undefined ? t : `${shownName(typed!.name!)}: ${t}`) +
     "\n```" +
     doc;
   if (decl !== undefined) {
@@ -1277,7 +1278,7 @@ export function typedText(
   const typed = index.typedAt(offset);
   if (typed === undefined) return undefined;
   const t = named(checked, typed!.type);
-  return typed!.name === undefined ? t : `${typed!.name!}: ${t}`;
+  return typed!.name === undefined ? t : `${shownName(typed!.name!)}: ${t}`;
 }
 
 // The start of the expression a `.` at `end` follows: names, `.`, `?.` and bracketed calls and
