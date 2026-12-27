@@ -8131,3 +8131,566 @@ function main() {
   let s = new Store();
   console.log(s.first(), s.count.depth);
 }
+
+// case: dispose_inherited_own_method
+// expect: drop q1 a1
+// expect: a1
+// expect: drop q2 a2!
+// expect: a2!
+// expect: drop q3 a3
+// expect: a3 a3
+// expect: drop q4 a4!
+// expect: a4!
+// expect: drop q5 a5
+// expect: a5
+// expect: drop q6 a6
+// expect: drop q7 a7?
+// expect: a7?
+// expect: drop q8 a8
+// expect: a8
+// expect: drop q9 a9!
+// expect: a9!
+// expect: end
+// expect: drop q0 a0
+// A method of a base that takes its object over takes the whole of an instance whose class has a
+// disposer, which runs once, with every field still there, when the method lets go of it.
+class Base {
+  a: string;
+  xs: i64[];
+  constructor(k: i64) {
+    this.a = `a${k}`;
+    this.xs = [k];
+  }
+  now(this: Own<this>): string {
+    return this.a;
+  }
+  changed(this: Own<this>): string {
+    this.a += "!";
+    return this.a;
+  }
+  twice(this: Own<this>): string {
+    const f = () => this.a;
+    return `${f()} ${f()}`;
+  }
+  chain(this: Own<this>): string {
+    return this.changed();
+  }
+  failing(this: Own<this>): string throws Error {
+    this.a += "?";
+    if (this.xs.length > 0) throw new Error(this.a);
+    return this.a;
+  }
+  // Never called, so its move doesn't refuse 'Held'.
+  take(this: Own<this>): i64[] {
+    return this.xs;
+  }
+}
+class Held extends Base {
+  q: string;
+  constructor(k: i64) {
+    super(k);
+    this.q = `q${k}`;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.q} ${this.a}`);
+  }
+  up(this: Own<this>): string {
+    return super.changed();
+  }
+}
+class Kept extends Held {
+  zs: string[] = ["z"];
+}
+interface Now {
+  now(this: Own<this>): string;
+}
+function generic<T extends Now>(x: T): string {
+  return x.now();
+}
+function maybe(k: i64): Held | null {
+  return k > 0 ? new Held(k) : null;
+}
+function main() {
+  const last = new Held(0);
+  const e = new Held(1);
+  shown(e.now());
+  shown(new Held(2).changed());
+  shown(new Held(3).twice());
+  shown(new Held(4).chain());
+  shown(new Kept(5).now());
+  {
+    const _unused = new Held(6);
+  }
+  try {
+    console.log(new Held(7).failing());
+  } catch (error) {
+    console.log(error.message);
+  }
+  shown(generic(new Held(8)));
+  const m = maybe(9);
+  if (m !== null) shown(m.up());
+  console.log("end");
+}
+function shown(s: string): void {
+  console.log(s);
+}
+
+// case: dispose_inherited_own_async
+// expect: a1w
+// expect: a1w end
+// expect: drop a1w end
+// expect: got a1w
+// expect: a2
+// expect: drop a2
+// expect: made
+// expect: drop a3
+// expect: drop a4
+// expect: caught
+// expect: drop a5
+// expect: got a5
+// expect: end
+// An async method or a generator of a base takes the whole instance over too, run to its end,
+// left part way or never started, and a call whose argument throws drops the instance made for it.
+class Base {
+  a: string;
+  constructor(k: i64) {
+    this.a = `a${k}`;
+  }
+  async later(this: Own<this>): Promise<string> {
+    this.a += "w";
+    await sleep(1);
+    console.log(this.a);
+    const a = this.a;
+    this.a += " end";
+    console.log(this.a);
+    return a;
+  }
+  *each(this: Own<this>): Generator<string> {
+    yield this.a;
+    this.a += " more";
+    yield this.a;
+  }
+  plus(this: Own<this>, n: i64): string {
+    return `${this.a}${n}`;
+  }
+  now(this: Own<this>): string {
+    return this.a;
+  }
+}
+class Held extends Base {
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.a}`);
+  }
+}
+function failing(k: i64): i64 throws Error {
+  if (k > 0) throw new Error("no");
+  return k;
+}
+function maybe(k: i64): Held | null {
+  return k > 0 ? new Held(k) : null;
+}
+async function main(): Promise<void> {
+  const e = new Held(1);
+  const s = await e.later();
+  console.log(`got ${s}`);
+  for (const x of new Held(2).each()) {
+    console.log(x);
+    break;
+  }
+  {
+    const _unused = new Held(3).each();
+    console.log("made");
+  }
+  try {
+    console.log(new Held(4).plus(failing(process.argv.length as i64)));
+  } catch (error) {
+    console.log("caught");
+  }
+  const got = maybe(5)?.now();
+  console.log(`got ${got ?? "none"}`);
+  console.log("end");
+}
+
+// case: dispose_inherited_own_moves
+// error: 'this.xs' can't be moved out of 'this': 'Held' has a '[Symbol.dispose]' method, which runs on the whole value when it is dropped
+class Base {
+  xs: i64[] = [1];
+  take(this: Own<this>): i64[] {
+    return this.xs;
+  }
+}
+class Held extends Base {
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.xs.length}`);
+  }
+}
+function main() {
+  const e = new Held();
+  console.log(e.take().length);
+}
+
+// case: dispose_inherited_own_returned
+// error: 'Held' extends 'Base' by embedding one, so its 'this' can't be returned as 'Base'; write the return type as 'this'
+class Base {
+  xs: i64[] = [1];
+  same(this: Own<this>): Base {
+    return this;
+  }
+}
+class Held extends Base {
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.xs.length}`);
+  }
+}
+function main() {
+  const e = new Held();
+  console.log(e.same().xs.length);
+}
+
+// case: dispose_inherited_own_generic
+// expect: drop 1 a
+// expect: a
+// expect: drop 1 ap
+// expect: ap
+// expect: drop 1 a
+// expect: a
+// expect: drop 1 abstract!
+// expect: abstract!
+// expect: drop 1 aup
+// expect: aup
+// expect: drop 1 abstract by 2
+// expect: abstract by 2
+// expect: end
+// A generic class, one extending it and one extending an abstract class each take the whole
+// instance over through the base's method, `super.` calls too.
+class Base<T> {
+  a: string = "a";
+  v: T;
+  constructor(v: T) {
+    this.v = v;
+  }
+  plus(this: Own<this>, p: string): string {
+    this.a += p;
+    return this.a;
+  }
+  now(this: Own<this>): string {
+    return this.a;
+  }
+}
+class Held<T> extends Base<T> {
+  all: T[];
+  constructor(v: T, w: T) {
+    super(v);
+    this.all = [w];
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.all.length} ${this.a}`);
+  }
+  now(this: Own<this>): string {
+    return super.now();
+  }
+}
+class Kept<T> extends Held<T> {
+  up(this: Own<this>): string {
+    return super.plus("up");
+  }
+}
+abstract class Shape {
+  a: string = "abstract";
+  loud(this: Own<this>): string {
+    this.a += "!";
+    return this.a;
+  }
+  by(this: Own<this>, k: i64): string;
+  by(this: Own<this>, k: string): string;
+  by(this: Own<this>, k: i64 | string): string {
+    this.a += typeof k === "string" ? k : ` by ${k}`;
+    return this.a;
+  }
+}
+class Square extends Shape {
+  sides: i64[] = [1];
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.sides.length} ${this.a}`);
+  }
+}
+function main() {
+  const one = new Held<i64>(1, 2);
+  shown(one.now());
+  shown(new Held("x", "y").plus("p"));
+  shown(new Kept<string[]>(["x"], ["y"]).now());
+  shown(new Square().loud());
+  shown(new Kept(1, 2).up());
+  shown(new Square().by(2));
+  console.log("end");
+}
+function shown(s: string): void {
+  console.log(s);
+}
+
+// case: dispose_inherited_own_lends
+// expect: a1 lent
+// expect: true a1! a1!
+// expect: a1!? cb
+// expect: closed q1 a1!?. 1
+// expect: got a1!?.
+// expect: later a2~
+// expect: closed q2 a2~ 1
+// expect: a2~
+// expect: each a3
+// expect: a3+
+// expect: closed q3 a3+ 1
+// expect: closed q4 a4 1
+// expect: 2 a4 a4
+// expect: 5
+// expect: closed q5 new 1
+// expect: new
+// expect: closed q6 a6 1
+// expect: a6 lent
+// expect: end
+// A base's method that takes its object over may lend it as the base, in a class with a disposer
+// too: what is lent is the base's part, so what a `Mut` changes there the disposer sees.
+class Base {
+  a: string;
+  xs: i64[] = [1];
+  constructor(a: string) {
+    this.a = a;
+  }
+  same(o: Ref<Base>): boolean {
+    return this.a === o.a;
+  }
+  static shown(o: Ref<Base>): string {
+    return o.a;
+  }
+  run(this: Own<this>, f: (b: Mut<Base>) => string): string {
+    console.log(lent(this));
+    marked(this, "!");
+    const b: Ref<Base> = this;
+    console.log(`${this.same(this)} ${Base.shown(this)} ${b.a}`);
+    console.log(f(this));
+    const add = () => marked(this, ".");
+    add();
+    return `got ${this.a}`;
+  }
+  async later(this: Own<this>): Promise<string> {
+    const b: Mut<Base> = this;
+    await sleep(1);
+    marked(b, "~");
+    console.log(await waited(this));
+    return this.a;
+  }
+  *each(this: Own<this>): Generator<string> {
+    yield `each ${lent(this).slice(0, 2)}`;
+    marked(this, "+");
+    yield Base.shown(this);
+  }
+  picked(this: Own<this>): string {
+    const all: Ref<Base>[] = [this, this];
+    return `${all.length} ${chosen(this)} ${chosen(this, 1)}`;
+  }
+  inferred(this: Own<this>): string {
+    return applied(this, lent);
+  }
+  replaced(this: Own<this>): string {
+    let me = this;
+    renewed(me);
+    return me.a;
+  }
+}
+function applied<T>(b: Ref<T>, f: (b: Ref<T>) => string): string {
+  return f(b);
+}
+function lent(b: Ref<Base>): string {
+  return `${b.a} lent`;
+}
+function marked(b: Mut<Base>, by: string): void {
+  b.a += by;
+}
+function renewed(b: Mut<Base>): void {
+  console.log(b.xs.length + 4);
+  b.a = "new";
+}
+async function waited(b: Ref<Base>): Promise<string> {
+  await sleep(1);
+  return `later ${b.a}`;
+}
+function chosen(b: Ref<Base>): string;
+function chosen(b: Ref<Base>, n: i64): string;
+function chosen(b: Ref<Base>, n: i64 = 0): string {
+  return n > 1 ? "" : b.a;
+}
+class Middle extends Base {
+  q: string;
+  constructor(k: i64) {
+    super(`a${k}`);
+    this.q = `q${k}`;
+  }
+}
+class Held extends Middle {
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`closed ${this.q} ${this.a} ${this.xs.length}`);
+  }
+}
+async function main(): Promise<void> {
+  const e = new Held(1);
+  const got = e.run((b) => {
+    b.a += "?";
+    return `${b.a} cb`;
+  });
+  console.log(got);
+  const s = await new Held(2).later();
+  console.log(s);
+  for (const x of new Held(3).each()) console.log(x);
+  const picked = new Held(4).picked();
+  console.log(picked);
+  const r = new Held(5).replaced();
+  console.log(r);
+  const i = new Held(6).inferred();
+  console.log(i);
+  console.log("end");
+}
+
+// case: dispose_inherited_own_stores
+// error: 'Held' extends 'Base' by embedding one, so it can't be used as 'Base'
+class Base {
+  xs: i64[] = [1];
+  into(this: Own<this>, all: Mut<Base[]>): void {
+    all.push(this);
+  }
+}
+class Held extends Base {
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.xs.length}`);
+  }
+}
+function main() {
+  let all: Base[] = [];
+  new Held().into(all);
+  console.log(all.length);
+}
+
+// case: dispose_inherited_own_outlives
+// error: cannot move 'this' while 'last' borrows 'this' and is used later
+class Base {
+  xs: i64[] = [1];
+  kept(this: Own<this>): i64 {
+    let last: Ref<Base> = this;
+    this.gone();
+    return last.xs[0]!;
+  }
+  gone(this: Own<this>): void {}
+}
+class Held extends Base {
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.xs.length}`);
+  }
+}
+function main() {
+  console.log(new Held().kept());
+}
+
+// case: dispose_inherited_own_lends_generic
+// expect: closed 2
+// expect: 2 2
+// A generic function's type argument is read from the base's part too.
+class Box<T> {
+  all: T[];
+  constructor(one: T) {
+    this.all = [one];
+  }
+  counted(this: Own<this>, by: T): string {
+    this.all.push(by);
+    return `${held(this)} ${new View<T>(this).count()}`;
+  }
+}
+class View<A extends Lifetime, T> {
+  of: Ref<Box<T>, A>;
+  constructor(of: Ref<Box<T>, A>) {
+    this.of = of;
+  }
+  count(): usize {
+    return this.of.all.length;
+  }
+}
+function held<T>(b: Ref<Box<T>>): usize {
+  return b.all.length;
+}
+class Held extends Box<string> {
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`closed ${this.all.length}`);
+  }
+}
+function main() {
+  const s = new Held("a").counted("b");
+  console.log(s);
+}
+// case: dispose_inherited_own_generic_super
+// expect: closed 1
+// expect: ab
+// expect: closed 2
+// expect: abc
+// expect: closed 3
+// expect: [ 'a', 'b' ]
+// expect: closed 4
+// expect: a!b
+// expect: closed 5
+// expect: ad
+class Base<T> {
+  constructor(public id: T) {}
+  take(this: Own<this>): string {
+    return "a";
+  }
+  shown(): string {
+    return "a";
+  }
+  async wait(this: Own<this>): Promise<string> {
+    return "a";
+  }
+  *each(this: Own<this>): Generator<string> {
+    yield "a";
+  }
+}
+class Middle<U> extends Base<U> {
+  take(this: Own<this>): string {
+    return super.take() + "b";
+  }
+  later(this: Own<this>): string {
+    const f = (): string => super.shown() + "d";
+    return f();
+  }
+  shown(): string {
+    return "wrong";
+  }
+  async wait(this: Own<this>): Promise<string> {
+    return `${await super.wait()}!b`;
+  }
+  *each(this: Own<this>): Generator<string> {
+    for (const s of super.each()) yield s;
+    yield "b";
+  }
+}
+class Plain<T> extends Middle<T> {
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("closed", this.id);
+  }
+}
+class Over<T> extends Middle<T> {
+  take(this: Own<this>): string {
+    return super.take() + "c";
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("closed", this.id);
+  }
+}
+async function main(): Promise<void> {
+  const plain = new Plain(1).take();
+  console.log(plain);
+  const over = new Over("2").take();
+  console.log(over);
+  const each = [...new Plain("3").each()];
+  console.log(each);
+  const waited = await new Plain(4).wait();
+  console.log(waited);
+  const later = new Plain(5).later();
+  console.log(later);
+}

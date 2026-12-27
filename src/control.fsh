@@ -60,7 +60,7 @@ import {
 import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
 import { numberKey } from "./keys.fsh";
 import { Expressions } from "./values.fsh";
-import { type BodyId, type LocalId } from "./arenas.fsh";
+import { type Arenas, type BodyId, type LocalId } from "./arenas.fsh";
 import {
   actsOnPlace,
   holdsWrapper,
@@ -68,6 +68,7 @@ import {
   notIterable,
   kindOf,
   recOf,
+  isClassType,
   isRefType,
   type Standing,
 } from "./context.fsh";
@@ -682,7 +683,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       r?.kind !== "map" ||
       r.set ||
       r.dict !== undefined ||
-      !this.exprs().place(object)
+      !this.exprs().place(object) ||
+      this.copyTaken(e, entry.id, r.value)
     )
       return undefined;
     const at = { start: entry.start, end: entry.end };
@@ -756,6 +758,30 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       start: s.start,
       end: s.end,
     });
+  }
+
+  // Whether `e` calls a method that takes its object over on the entry `at` of a type that copies:
+  // the method works on a copy, so the entry stays as it is.
+  /** @throws {CompileError} */
+  private copyTaken(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    at: usize,
+    held: Type,
+  ): boolean {
+    if (
+      e.kind !== "call" ||
+      e.callee.kind !== "member" ||
+      e.callee.object.id !== at ||
+      !isClassType(this.host.cx.tables.typing, held) ||
+      !this.host.cx.tables.typing.isCopy(held)
+    )
+      return false;
+    const { name } = e.callee;
+    const classId = this.host.classOf(held);
+    const arenas: Ref<Arenas> = this.host.cx.tables.arenas;
+    const method = inherited(arenas, arenas.classOf(classId), "methods", name);
+    return method?.self?.owned === true;
   }
 
   // `x ??= y` as a statement is `if (x === null) x = y;`, so `y` runs only when `x` is empty and
@@ -2651,6 +2677,23 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const ownType = this.host.f().self?.type;
         const inherits =
           this.host.f().copyOf !== undefined && selfTyped(this.host.f());
+        if (
+          s.value?.kind === "this" &&
+          expected !== undefined &&
+          isClassType(this.host.cx.tables.typing, expected) &&
+          isClassType(this.host.cx.tables.typing, type) &&
+          this.host.cx.tables.typing.derives(type, expected)
+        )
+          throw catalogued(
+            "E0704",
+            "control.thisAsBase",
+            [
+              this.host.cx.tables.typing.show(type),
+              this.host.cx.tables.typing.show(expected),
+            ],
+            s.value.start,
+            s.value.end,
+          );
         if (expected !== undefined && s.value !== undefined) {
           if (!inherits)
             this.exprs().coerceAs(

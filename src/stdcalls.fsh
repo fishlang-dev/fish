@@ -1732,7 +1732,7 @@ export class StdCalls<H extends CodegenHost> {
         );
       if (!this.host.typed(e))
         this.host.pending.push({ v: frame, type: machine });
-      return frame;
+      return this.transfers().chained(e, frame, machine);
     }
     // The call takes the copy; what it leaves, the parts of a derived instance its base's
     // method doesn't drop, is dropped once it returns or raises.

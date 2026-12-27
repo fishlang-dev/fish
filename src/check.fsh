@@ -2,6 +2,7 @@ import { memberKey, type Replaced } from "./edits.fsh";
 import { didYouMean } from "./suggest.fsh";
 import {
   cloneSignature,
+  copyFor,
   declareClass,
   inherited,
   inheritedId,
@@ -6514,13 +6515,30 @@ class Checker
     const written = this.tables.arenas.instanceOf(target).body;
     const toClass = this.registry().classOf(to).classId;
     const ownClass = this.registry().classOf(owner).classId;
-    const theirs = this.registry().bodiesOf(toClass);
-    const mine = this.registry().bodiesOf(ownClass);
-    // An instance checked on a copy of its own is found by the body it copied.
-    const listed = mine.includes(written)
-      ? written
-      : (this.tables.arenas.bodyOf(written).copyOf ?? written);
-    const bodyId = theirs[mine.indexOf(listed) as usize]!;
+    const { copyOf } = this.tables.arenas.bodyOf(written);
+    let bodyId: BodyId;
+    if (
+      copyOf !== undefined &&
+      this.tables.arenas.classOf(ownClass).copies.get(copyOf) === written
+    ) {
+      // A copy of a base's member is made for a class as it is asked for, so the other class may
+      // have none yet, or have made its copies in another order.
+      let from = ownClass;
+      let base = toClass;
+      while (!this.registry().bodiesOf(from).includes(copyOf)) {
+        from = this.tables.arenas.classOf(from).base!;
+        base = this.tables.arenas.classOf(base).base!;
+      }
+      const at = this.registry().bodiesOf(from).indexOf(copyOf) as usize;
+      const source = this.registry().bodiesOf(base)[at]!;
+      bodyId = copyFor(this.tables, toClass, source);
+    } else {
+      const theirs = this.registry().bodiesOf(toClass);
+      const mine = this.registry().bodiesOf(ownClass);
+      // An instance checked on a copy of its own is found by the body it copied.
+      const listed = mine.includes(written) ? written : (copyOf ?? written);
+      bodyId = theirs[mine.indexOf(listed) as usize]!;
+    }
     const body = cloneSignature(this.tables.arenas.bodyOf(bodyId));
     let implicit: string[] = [];
     for (const i of this.instancing().implicitOf(bodyId).keys())
@@ -8933,7 +8951,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.st.owner =
       this.f().closure !== undefined
         ? this.closureOwner(this.f())
-        : (this.f().declared ??
+        : (this.declaredIn(selfType, viewed) ??
           (this.f().owner !== undefined &&
           this.f().owner === this.f().self?.type
             ? this.st.self!.type
@@ -9429,8 +9447,29 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     at: Ref<Span & Id>,
   ): InstanceId {
     const sig = cloneSignature(this.cx.tables.arenas.bodyOf(f));
-    return this.cx.instancing().instantiate(sig, typeArgs, args, argTypes, at)
-      .id;
+    const owner = this.st.owner;
+    let based: Type[] | undefined = undefined;
+    if (owner !== undefined && owner !== this.st.self?.type)
+      for (let i: usize = 0; i < args.length && i < argTypes.length; i++)
+        if (
+          this.exprs().coercion().basePart(args[i]!, argTypes[i], owner) !==
+          undefined
+        ) {
+          based ??= argTypes.slice();
+          based![i] = owner;
+        }
+    if (based === undefined)
+      return this.cx.instancing().instantiate(sig, typeArgs, args, argTypes, at)
+        .id;
+    try {
+      return this.cx.instancing().instantiate(sig, typeArgs, args, argTypes, at)
+        .id;
+    } catch (err) {
+      // What a class's own copy of a base's method lends may be known only as the base.
+      if (!(err instanceof CompileError) || err.code !== "E0104") throw err;
+      return this.cx.instancing().instantiate(sig, typeArgs, args, based, at)
+        .id;
+    }
   }
 
   /** @throws {CompileError} */
@@ -13698,6 +13737,24 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (inst.captureUses !== undefined)
       inst.captureUses.set(alias, cloneExpr(e));
     if (this.state.outer !== undefined) this.outerChecker().noteThis(e);
+  }
+
+  // The class this copy of a base's member was written in, as `viewed`, the class `self` is seen
+  // as here, embeds it, so `super` and what lends `this` as that class find it above `this`.
+  private declaredIn(
+    self: ClassType | undefined,
+    viewed: ClassType | undefined,
+  ): ClassType | undefined {
+    const declared = this.f().declared;
+    if (declared === undefined || viewed === undefined) return declared;
+    const typing: Ref<Typing> = this.cx.tables.typing;
+    let from = self;
+    let seen: ClassType | undefined = viewed;
+    while (from !== undefined && seen !== undefined && from !== declared) {
+      from = typing.recClass(from!).base;
+      seen = typing.recClass(seen!).base;
+    }
+    return from === declared ? seen : declared;
   }
 
   // Who a closure's body counts as for access to private members: its function's class.

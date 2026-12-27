@@ -6,6 +6,7 @@ import {
   insideClass,
   instantiated,
   shownName,
+  wholeOf,
 } from "./classes.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
@@ -487,7 +488,7 @@ export class Expecting<C extends Context> {
     return inherited(tb.arenas, tb.arenas.classOf(id), table, name);
   }
 
-  // The body a class or a base it embeds declares under `name` in one of its tables.
+  // The body a class runs for `name` in one of its tables, declared there or in a base it embeds.
   /** @throws {CompileError} */
   inheritedOf(
     this: Mut<this>,
@@ -496,7 +497,10 @@ export class Expecting<C extends Context> {
     name: string,
   ): Ref<Body> | undefined {
     const id = this.ctx.classOf(t);
-    return this.inheritedIn(id, table, name);
+    const found = this.inheritedIn(id, table, name)?.bodyId;
+    if (found === undefined) return undefined;
+    const runs = wholeOf(this.ctx.tables(), id, found);
+    return this.ctx.view().arenas.bodyOf(runs);
   }
 
   // Whether a class's values order through a `compare` method, as '@derive(Ord)' writes.

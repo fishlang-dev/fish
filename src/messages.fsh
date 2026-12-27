@@ -2559,6 +2559,8 @@ export const ENGLISH: Record<string, string> = {
   "control.returnOutOfComptime":
     "'return' can't leave a comptime block, which runs while compiling; give a value with a 'comptime' expression instead",
   "control.switchDefaults": "a 'switch' can have only one 'default'",
+  "control.thisAsBase":
+    "'{0}' extends '{1}' by embedding one, so its 'this' can't be returned as '{1}'; write the return type as 'this', the class of the object the method is called on",
   "control.var": "'var' is not supported; use 'let' or 'const'",
   "control.yieldAssign":
     "'yield' can only be assigned with '=' to a variable or a field for now; yield into a 'const' first, then use it",
