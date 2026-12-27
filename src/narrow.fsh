@@ -760,6 +760,10 @@ function split<H extends GuardHost>(
     readOut === undefined
   )
     into = convertedBy(host.tables().typing, members, test.type);
+  const asHeld =
+    test.kind === "fits" && into.length > 0
+      ? heldAsOne(host.tables().typing, members, test.type, into)
+      : undefined;
   // What a brand turned into another kind of number is read as where that kind doesn't do.
   let literal: Facts = new Map();
   // A brand may equal a literal of its base where no member checks before left is one. It is still
@@ -881,6 +885,7 @@ function split<H extends GuardHost>(
         into.slice(),
         turned,
         ref?.mutable,
+        asHeld?.slice(),
       );
     // An answer the value's own type rules out leaves it read as before.
     const wrong: Facts = new Map([
@@ -915,6 +920,7 @@ function split<H extends GuardHost>(
           into.slice(),
           turned,
           ref?.mutable,
+          asHeld?.slice(),
         );
       else if (fewer && !host.needsAnswer(asGiven))
         left = converted(
@@ -923,6 +929,7 @@ function split<H extends GuardHost>(
           given.slice(),
           asGiven,
           ref?.mutable,
+          undefined,
         );
       else if (literal.size > 0) left = literal;
     }
@@ -1094,19 +1101,45 @@ function turnedInto(
   );
 }
 
-// What a yes leaves read as `into`, doubted as `side` says. A number turned into one is a value of
-// its own, so no mutable reference points at it.
+// The members a yes leaves as they are held, for code that takes the number held and not the one it
+// is turned into. None where they have several kinds of number, as one may not be exactly the other.
+function heldAsOne(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  type: Type,
+  into: Ref<Type[]>,
+): Type[] | undefined {
+  const held = members.filter(
+    (m) => typing.fits(m, type) || turnedInto(typing, m, type) !== undefined,
+  );
+  const numbers = held.filter((m) => category(typing, m) === "number");
+  return numbers.length === 1 &&
+    isNumeric(numbers[0]!) &&
+    held.length === into.length
+    ? held
+    : undefined;
+}
+
+// What a yes leaves read as `into`, or as `held` where that doesn't do, doubted as `side` says. A
+// number turned into one is a value of its own, so no mutable reference points at it.
 function converted(
   typing: Mut<Typing>,
   key: string,
   into: Type[],
   side: string,
   mutable: boolean | undefined,
+  held: Type[] | undefined,
 ): Facts {
-  return new Map([
-    [key, readAs(typing, into, mutable === undefined ? undefined : false)],
+  const lent = mutable === undefined ? undefined : false;
+  let left: Facts = new Map([
+    [key, readAs(typing, into, lent)],
     [suspectKey(key, side), "void"],
   ]);
+  if (held !== undefined) {
+    typing.readsOthers = true;
+    left.set(beforeKey(key), readAs(typing, held, lent));
+  }
+  return left;
 }
 
 // The brands among `members` that may equal a literal of `type`, and those literals.
@@ -2092,10 +2125,22 @@ function both(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
   return out;
 }
 
-// Drops what `x` said a value may also be read as where `y` narrowed it again.
+// Drops what `x` said a value may also be read as where `y` narrowed it again. A number `x` turned
+// into another kind is still held as it was.
 function dropOthers(out: Mut<Facts>, x: Ref<Facts>, y: Ref<Facts>): void {
-  for (const key of x.keys())
-    if (isOther(key) && y.has(key.slice(0, -2)) && !y.has(key)) out.delete(key);
+  for (const key of x.keys()) {
+    const about = key.slice(0, -2);
+    if (!isOther(key) || !y.has(about) || y.has(key)) continue;
+    if (key === beforeKey(about) && turnsNumber(x, about)) continue;
+    out.delete(key);
+  }
+}
+
+// Whether an answer in `facts` turned the number under `key` into another kind.
+export function turnsNumber(facts: Ref<Facts>, key: string): boolean {
+  return [...facts.keys()].some(
+    (k) => suspectOf(k)?.endsWith(CONVERTED) === true && doubtedIn(k) === key,
+  );
 }
 
 // Whether a predicate's answer about the value under `key` is in doubt.

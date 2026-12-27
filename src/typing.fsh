@@ -5168,7 +5168,7 @@ export class Typing {
     read: Type | undefined,
   ): boolean {
     if (t === undefined || read === undefined || t === read) return false;
-    if (this.isUnknown(t)) return read === "f64";
+    if (this.isUnknown(t)) return isNumeric(read);
     const to = this.lower(read);
     if (!isNumeric(to)) return false;
     const from = this.lower(t);

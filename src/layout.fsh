@@ -1951,12 +1951,14 @@ export class Conversions<H extends Slots> {
   // A value of `to` read from an unknown that narrowing has shown holds a member giving one. A
   // number read as JavaScript's `number` is converted to an f64.
   fromUnknown(this: Mut<this>, v: string, from: UnionType, to: Type): string {
+    if (isNumeric(to)) return this.numberFrom(v, from, to);
     const members = this.membersOf(from);
     let held: Type[] = [];
     for (const m of members)
       if (
         this.host.tables.typing.unknownGives(m, to) ||
-        this.literalsFor(m, to).length > 0
+        this.literalsFor(m, to).length > 0 ||
+        this.host.tables.typing.numberInto(m, to) !== undefined
       )
         held.push(m);
     if (held.length === 1 && held[0] === to) return this.payload(v, from, to);
@@ -1978,12 +1980,19 @@ export class Conversions<H extends Slots> {
         this.host.tables.typing.membersFor(member, to as UnionType).length > 0;
       const plain = this.host.tables.typing.plainOf(member);
       let literals: Type[] = [];
-      if (!this.host.tables.typing.unknownGives(member, to))
+      let kind: Type | undefined = undefined;
+      if (!this.host.tables.typing.unknownGives(member, to)) {
         literals = this.literalsFor(member, to);
+        kind = this.host.tables.typing.numberInto(member, to);
+      }
       let made: string;
       if (literals.length > 0)
         made = this.asLiteral(part, member, literals, to);
-      else if (isNumeric(plain) && plain !== "f64" && !kept) {
+      else if (kind !== undefined && isNumeric(kind) && isNumeric(plain)) {
+        const held = this.convert(part, member, plain);
+        const number = this.cast(held, plain, kind);
+        made = this.convert(number, kind, to);
+      } else if (isNumeric(plain) && plain !== "f64" && !kept) {
         const held = this.convert(part, member, plain);
         const double = this.asDouble(held, plain);
         made = this.convert(double, "f64", to);
@@ -2080,6 +2089,9 @@ export class Conversions<H extends Slots> {
     wanted: Ref<Wanted>,
   ): Type | undefined {
     if (wanted.by !== "gives" || wanted.converts === undefined)
+      return undefined;
+    // One out of an `unknown` is read as a literal of the type or as its kind of number, not either.
+    if (wanted.unknown && this.literalsFor(m, wanted.type).length > 0)
       return undefined;
     return this.host.tables.typing.numberInto(m, wanted.type);
   }
@@ -2620,7 +2632,7 @@ export class Conversions<H extends Slots> {
     // An unknown narrowed to a number may hold another kind of number, converted on its way out.
     if (
       this.within(to, from) &&
-      !this.host.tables.typing.isUnknown(from) &&
+      (to !== "f64" || !this.host.tables.typing.isUnknown(from)) &&
       this.convertsInto(from, to)
     )
       return this.lendNumber(v, from as UnionType, to as Numeric);
@@ -2724,6 +2736,8 @@ export class Conversions<H extends Slots> {
     }
     if (!holds) return false;
     if (!unknown) return true;
+    if (isNumeric(to))
+      return !members.some((m) => m !== to && isNumeric(typing.plainOf(m)));
     // An instance starts with the class it extends.
     for (const m of members)
       if (
