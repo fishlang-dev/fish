@@ -45,6 +45,7 @@ import {
   redundantBang,
   type ClassType,
   type Field,
+  type GeneratorType,
   type LateReads,
   type ObjectType,
   type RefType,
@@ -105,6 +106,9 @@ type Move = {
   // Whether another way here left the place where it was.
   maybe?: boolean;
   fix?: MoveFix;
+  // Where the `finally` of a generator may throw as a loop over it is left, when only that leads
+  // from the move to here.
+  late?: Span;
 };
 
 /** @throws {CompileError} */
@@ -364,6 +368,17 @@ type Frame = {
 };
 type Site = { id: usize; start: usize; end: usize };
 
+// A loop over a generator whose `return()` may throw, at `late`, whether it owns that, and how many
+// frames enclose it.
+type Closing = {
+  id: usize;
+  start: usize;
+  end: usize;
+  owns: boolean;
+  frames: usize;
+  late: Span;
+};
+
 // What the checker logs is declared beside the error that carries a failed check's log out.
 export type { BorrowEvent } from "./diag.fsh";
 
@@ -580,6 +595,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   relocating: boolean | undefined = undefined;
   // Each `for...of` loop being checked, whose temporary iterable is dropped as control leaves it.
   loopTemps: LoopTemp[] = [];
+  // The loops around the statement being checked over a generator whose `return()` may throw, which a
+  // `break` runs, and any other way out of a loop that owns it.
+  closing: Closing[] = [];
   // Where each loan a closure takes by borrowing a variable starts: its environment points at the
   // variable itself, even one holding a reference.
   slotLoans = new Set<usize>();
@@ -2487,14 +2505,20 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         // Ways out that reach the finally in the same state share one check of it, which keeps
         // nested finallies from multiplying the work.
         let ends: [State, State][] = [];
-        for (const exit of fin.exits) {
-          if (exit.kind === "cancel") continue;
-          this.state = this.finish(cx, s, exit.acc, ends);
-          if (exit.kind === "raise") this.raising(cx);
-          else if (exit.kind === "return") this.returning(cx);
-          else this.jumping(cx, exit.target!, exit.which!);
+        let after: State = null;
+        // What only a generator's `finally` throwing leads to is checked after the ordinary ways out,
+        // whose errors don't blame it.
+        for (const late of [false, true]) {
+          for (const exit of fin.exits) {
+            if (exit.kind === "cancel" || holdsLate(exit.acc) !== late)
+              continue;
+            this.state = this.finish(cx, s, exit.acc, ends);
+            if (exit.kind === "raise") this.raising(cx);
+            else if (exit.kind === "return") this.returning(cx);
+            else this.jumping(cx, exit.target!, exit.which!);
+          }
+          if (!late) after = this.finish(cx, s, normal, ends);
         }
-        const after = this.finish(cx, s, normal, ends);
         // A cancel is checked last: an error another way out has too is told without it.
         for (const exit of fin.exits) {
           if (exit.kind !== "cancel") continue;
@@ -2930,6 +2954,50 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // given its new value (`revived`, when it owns that value), the body and a `for` loop's update.
   /** @throws {CompileError} */
   loop(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    s: Ref<Stmt>,
+    revived?: string,
+  ): void {
+    const closing = this.closingLoop(cx, s);
+    if (closing === undefined) {
+      this.looped(cx, s, revived);
+      return;
+    }
+    this.closing.push(closing);
+    try {
+      this.looped(cx, s, revived);
+    } finally {
+      this.closing.pop();
+    }
+  }
+
+  // A `for...of` loop over a generator whose `return()` may throw, or undefined for any other.
+  private closingLoop(
+    this: Ref<this>,
+    cx: Ref<MoveCx<T, B, I>>,
+    s: Ref<Stmt>,
+  ): Closing | undefined {
+    if (s.kind !== "forOf") return undefined;
+    const via = cx.instance.iterators?.get(s);
+    const over = cx.instance.types.get(via ?? s.right);
+    if (over === undefined) return undefined;
+    const generator = this.deref(cx, over);
+    if (cx.tables.typing.kindOf(generator) !== "generator") return undefined;
+    const late = cx.tables.typing.throwsWhenClosed(generator as GeneratorType);
+    if (late === undefined) return undefined;
+    return {
+      id: s.id,
+      start: s.start,
+      end: s.end,
+      owns: !this.isRef(cx, over),
+      frames: this.frames.length,
+      late,
+    };
+  }
+
+  /** @throws {CompileError} */
+  private looped(
     this: Mut<this>,
     cx: Mut<MoveCx<T, B, I>>,
     s: Ref<Stmt>,
@@ -6393,12 +6461,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       move.fix !== undefined ? this.fixesForMove(cx, move.fix!) : [];
     let out = catalogued(
       "E0201",
-      key + earlier,
-      moved === place ? [use.shown] : [use.shown, this.pathOf(cx, moved)],
+      move.late !== undefined ? "moves.usedAfterLate" : key + earlier,
+      moved === place && move.late === undefined
+        ? [use.shown]
+        : [use.shown, this.pathOf(cx, moved)],
       use.start,
       use.end,
     );
     out.notes.push(note);
+    if (move.late !== undefined) out.notes.push(lateNote(move.late!));
     throw withFixes(out, fixes);
   }
 
@@ -10413,6 +10484,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             );
       out.notes.push(note);
       if (move.unassigned === true) throw out;
+      if (move.late !== undefined) out.notes.push(lateNote(move.late!));
       const fixes: Fix[] =
         move.fix !== undefined ? this.fixesForMove(cx, move.fix!) : [];
       throw withFixes(out, fixes);
@@ -10432,7 +10504,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     ends: Mut<[State, State][]>,
   ): State {
     for (const [start, end] of ends)
-      if (same(start, from)) return join(end, null);
+      if (same(start, from) && lateAlike(start, from)) return join(end, null);
     if (s.kind !== "try") return join(from, null);
     this.state = join(from, null);
     let gone = this.scopedList(cx, s.block);
@@ -10617,9 +10689,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // An error raised here goes to the innermost catch, which runs from this state too, and any
   // `finally` it leaves through.
+  // From inside the outermost `within` frames alone, when it is raised on the way out of the others.
   /** @throws {CompileError} */
-  raising(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>): void {
-    if (this.frames.length === 0) {
+  raising(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    within: usize = this.frames.length,
+  ): void {
+    if (within === 0) {
       const end = cx.f.end;
       this.disposed(cx, undefined, end);
       return;
@@ -10627,7 +10704,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // A literal being built, a call, an assignment or a `for...of` loop inside the `try` is
     // abandoned by the error, so what it borrowed is free where the error is caught. One the
     // `try` sits inside is still running.
-    const i = this.frames.length - 1;
+    const i = within - 1;
     const from = this.frames[i]!.start;
     const to = this.frames[i]!.end;
     for (let m = this.matchTemps.length; m > 0; m--) {
@@ -10680,7 +10757,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (this.state === null) return;
     let i = this.frames.length;
     if (cx.f.async === true && cx.f.generator === true) i = 0;
-    while (i > 0 && this.frames[i - 1]!.kind !== "finally") i--;
+    // What a `yield` leaves for ends each generator a loop around it owns, which may throw to a
+    // `catch` in between.
+    const ends = pause.what === "yield" && i > 0;
+    while (i > 0 && this.frames[i - 1]!.kind !== "finally") {
+      if (ends) this.closed(cx, i);
+      i--;
+    }
+    if (ends && i > 0) this.closed(cx, i);
     if (i === 0) {
       try {
         this.disposed(cx, undefined, pause.end);
@@ -10897,6 +10981,39 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     });
   }
 
+  // A way out ends the generator of each loop it leaves, which may throw there. Raises that for the
+  // loops just inside the outermost `within` frames, those a jump to `target` leaves when it is one.
+  /** @throws {CompileError} */
+  private closed(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    within: usize,
+    target?: Site,
+    which?: "break" | "continue",
+  ): void {
+    const left = this.closing.find(
+      (c) =>
+        c.frames === within &&
+        (c.id === target?.id
+          ? which === "break"
+          : c.owns &&
+            (target === undefined ||
+              (c.start >= target.start && c.end <= target.end))),
+    );
+    if (left === undefined || this.state === null) return;
+    const goesOn = join(this.state, null);
+    let thrown = copyState(this.state);
+    for (const [k, v] of this.state.moves) {
+      if (v.late !== undefined) continue;
+      let moved = copyMove(v);
+      moved.late = { start: left.late.start, end: left.late.end };
+      thrown.moves.set(k, moved);
+    }
+    this.state = thrown;
+    this.raising(cx, within);
+    this.state = goesOn;
+  }
+
   // A `break` or `continue` reaches its target, or first the innermost finally between them.
   /** @throws {CompileError} */
   jumping(
@@ -10916,7 +11033,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     for (const t of this.loopTemps)
       if (target.start < t.start || target.end > t.end)
         this.loopTempKept(cx, t);
+    const to: Site = { id: target.id, start: target.start, end: target.end };
     for (let i = this.frames.length; i > 0; i--) {
+      this.closed(cx, i, { ...to }, which);
       const frame: Ref<Frame> = this.frames[i - 1]!;
       if (frame.kind === "catch") continue;
       if (target.start >= frame.start && target.end <= frame.end) break;
@@ -10928,6 +11047,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       });
       return;
     }
+    this.closed(cx, 0, { ...to }, which);
     if (which === "break")
       this.exits.set(
         target.id,
@@ -10944,10 +11064,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   /** @throws {CompileError} */
   returning(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>): void {
     for (let i = this.frames.length; i > 0; i--) {
+      this.closed(cx, i);
       if (this.frames[i - 1]!.kind !== "finally") continue;
       this.note(cx, i - 1, { kind: "return", acc: null });
       return;
     }
+    this.closed(cx, 0);
     const end = cx.f.end;
     this.disposed(cx, undefined, end);
   }
@@ -12450,9 +12572,11 @@ function join(a: Ref<State>, b: Ref<State>): State {
     }
   for (const [k, v] of b.moves) {
     const mine = joined.moves.get(k);
-    if (mine !== undefined && v.maybe !== true) continue;
-    let moved = copyMove(mine ?? v);
-    moved.maybe = true;
+    const late = mine?.late !== undefined && v.late === undefined;
+    if (mine !== undefined && v.maybe !== true && !late) continue;
+    let moved = copyMove(late ? v : (mine ?? v));
+    if (mine === undefined || mine.maybe === true || v.maybe === true)
+      moved.maybe = true;
     joined.moves.set(k, moved);
   }
   for (const [k, v] of b.loans) {
@@ -12496,12 +12620,18 @@ function moveNote(note: string, start: usize, end: usize): Note {
   return noted(parts[0]!, parts.slice(1), start, end);
 }
 
+function lateNote(at: Ref<Span>): Note {
+  return noted("moves.finallyThrows", [], at.start, at.end);
+}
+
 function copyMove(m: Ref<Move>): Move {
   let passes = new Map<usize, usize>();
   for (const [loop, pass] of m.passes) passes.set(loop, pass);
   let out: Move = { start: m.start, end: m.end, note: m.note, passes };
   if (m.unassigned !== undefined) out.unassigned = m.unassigned;
   if (m.maybe !== undefined) out.maybe = m.maybe;
+  if (m.late !== undefined)
+    out.late = { start: m.late!.start, end: m.late!.end };
   if (m.fix !== undefined) {
     const f: Ref<MoveFix> = m.fix!;
     let copied: MoveFix = {
@@ -12618,6 +12748,19 @@ function same(a: Ref<State>, b: Ref<State>): boolean {
   if (a.moves.size !== b.moves.size) return false;
   for (const k of a.moves.keys()) if (!b.moves.has(k)) return false;
   return loansKey(a) === loansKey(b);
+}
+
+function holdsLate(s: Ref<State>): boolean {
+  return s !== null && [...s.moves.values()].some((m) => m.late !== undefined);
+}
+
+// Whether what leads from each move to here, in two states with the same moves, is alike.
+function lateAlike(a: Ref<State>, b: Ref<State>): boolean {
+  if (a === null || b === null) return true;
+  for (const [k, v] of a.moves)
+    if ((v.late === undefined) !== (b.moves.get(k)?.late === undefined))
+      return false;
+  return true;
 }
 
 function loansKey(s: Ref<NonNullable<State>>): string {

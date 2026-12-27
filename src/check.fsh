@@ -295,6 +295,7 @@ import {
 import {
   type BodyHost,
   BodyState,
+  Finalizer,
   type OwnChange,
   type CheckerHost,
   Func,
@@ -3344,6 +3345,7 @@ class Checker
           ...r,
           finalizes: undefined,
           readsLate: undefined,
+          throwsLate: undefined,
         });
     }
     for (const i of again) {
@@ -3604,7 +3606,7 @@ class Checker
     if (r?.kind === "future")
       gives = `${key(r.gives)}|${key(r.throws)}|${r.finalizes === true}`;
     if (r?.kind === "generator")
-      gives = `${key(r.yields)}|${key(r.returns)}|${key(r.sends)}|${key(r.throws)}|${r.finalizes === true}|${r.readsLate ?? ""}`;
+      gives = `${key(r.yields)}|${key(r.returns)}|${key(r.sends)}|${key(r.throws)}|${r.finalizes === true}|${r.readsLate ?? ""}|${r.throwsLate !== undefined}`;
     let known = new Map<string, Uses>();
     const called = callbacksOnlyCalled(
       this.tables.arenas,
@@ -8479,7 +8481,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.st.awaitable = new NodeSet<Expr>();
     this.st.yieldable = new NodeSet<Expr>();
     this.state.finalizing = 0;
-    this.state.finalizers = 0;
+    this.state.finalizers = [];
+    this.state.yields = 0;
     this.state.awaited = [];
     const outerSight =
       this.state.outer !== undefined ? this.state.outer.sight : undefined;
@@ -9929,7 +9932,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       matching: this.st.matching.length,
       scopes: this.scopeList().length,
       finalizing: this.state.finalizing,
-      finalizers: this.state.finalizers,
+      finalizers: this.state.finalizers.length,
       comptimeDepth: this.state.comptimeDepth,
       unsafeDepth: this.exprsState.unsafeDepth,
     };
@@ -9974,7 +9977,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.st.matching.splice(from.matching as i64);
     while (this.scopeList().length > from.scopes) this.popScope();
     this.state.finalizing = from.finalizing;
-    this.state.finalizers = from.finalizers;
+    this.state.finalizers.splice(from.finalizers as i64);
     this.state.comptimeDepth = from.comptimeDepth;
     this.state.whole = undefined;
     this.state.exempt = undefined;
@@ -11977,8 +11980,27 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     }
   }
 
+  // Marks the generator being checked as one whose `return()` may throw, when `at` leaves the
+  // outermost `finally` around it: a jump to the `target`th place open or an error to the `handler`th,
+  // counted from 1, 0 for neither. `return()` runs only a `finally` whose `try` a `yield` stops in.
+  private throwsLate(
+    this: Mut<this>,
+    at: Span,
+    target: usize,
+    handler: usize,
+  ): void {
+    const generator = this.state.generatorType;
+    if (generator === undefined || this.state.finalizers.length === 0) return;
+    const left: Ref<Finalizer> = this.state.finalizers[0]!;
+    if (!left.yields || target > left.targets || handler > left.handlers)
+      return;
+    const r = this.cx.tables.typing.rec(generator);
+    if (r.kind === "generator" && r.throwsLate === undefined)
+      this.cx.tables.typing.setRec(generator, { ...r, throwsLate: at });
+  }
+
   /** @throws {CompileError} */
-  jumpTarget(s: Ref<Jump>): Stmt {
+  jumpTarget(this: Mut<this>, s: Ref<Jump>): Stmt {
     const fits = (t: Ref<Target>) =>
       s.label === undefined
         ? t.kind === "loop" || (s.kind === "break" && t.kind === "switch")
@@ -11992,6 +12014,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       )
     )
       at--;
+    this.throwsLate({ start: s.start, end: s.end }, at, 0);
     const found: Ref<Target> | undefined =
       at > 0 ? this.state.targets[at - 1] : undefined;
     // A match arm is a body of its own, as an arrow's is.
@@ -12965,6 +12988,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   ): void {
     if (this.cx.tables.typing.holdsRef(type))
       throw unsupported("unsupported.errorsHoldingReferences", span);
+    this.throwsLate(
+      { start: span.start, end: span.end },
+      0,
+      this.state.handlers.length,
+    );
     if (this.state.handlers.length > 0) {
       this.state.handlers[this.state.handlers.length - 1]!.push([at, type]);
       return;

@@ -3021,6 +3021,8 @@ export const ENGLISH: Record<string, string> = {
     "indexing this isn't supported in comptime code yet",
   "comptime.unsupportedLoopingOverThis":
     "looping over this isn't supported in comptime code yet",
+  "comptime.unsupportedKeptGenerator":
+    "keeping a generator that throws or changes what it was lent, rather than calling it where it is looped over, isn't supported in comptime code yet",
   "comptime.unsupportedMapMethod":
     "calling '{0}' on a Map isn't supported in comptime code yet",
   "comptime.unsupportedOperator": "'{0}' isn't supported in comptime code yet",
@@ -3377,6 +3379,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' is disposed at the end of its block, and its '[Symbol.asyncDispose]' may still read '{1}'; make the change after that",
   "moves.disposerReads":
     "'{0}' is dropped at the end of its block, and its '[Symbol.dispose]' may still read '{1}'; make the change after that",
+  "moves.finallyThrows":
+    "this is where the generator's 'finally' can throw, or jump to code that can, as the loop is left",
   "moves.finallyReads":
     "'{0}' is dropped at the end of its block, and a 'finally' in a generator it holds may still read '{1}'; make the change after that",
   "moves.temporaryDisposerReads":
@@ -3463,6 +3467,8 @@ export const ENGLISH: Record<string, string> = {
     "'this' can't be moved, since it is only borrowed here; use 'this.clone()' to hand over a copy",
   "moves.thisBorrowedBare":
     "'this' can't be moved, since it is only borrowed here",
+  "moves.usedAfterLate":
+    "'{0}' can't be used here: '{1}' was moved, and the generator's 'finally' can throw as the loop is left, which leads here; clone '{1}' where it is moved, or read what you need from it before that",
   "moves.usedAfterMove": "'{0}' was moved, so it can't be used here",
   "moves.usedAfterMoveEarlier":
     "'{0}' was moved, so it can't be used here (in an earlier pass through this loop)",

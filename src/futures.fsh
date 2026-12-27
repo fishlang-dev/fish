@@ -150,9 +150,9 @@ export class Futures<H extends CodegenHost> {
   resumeExit(this: Mut<this>, r: Ref<Resume>): void {
     if (r.how === "branch") this.host.emit(`br label %${r.to}`);
     else if (r.how === "jump") this.jump(r.to, r.depth);
-    else if (r.how === "return") {
+    else if (r.how === "return" || r.how === "cancel") {
       const kept = r.slot !== "" ? this.unstash(r.slot, r.type) : undefined;
-      this.leave(kept);
+      this.leave(kept, r.how === "cancel");
     } else {
       const error = this.unstash(r.slot, r.type);
       this.route(error, r.type);
@@ -245,8 +245,13 @@ export class Futures<H extends CodegenHost> {
     this.host.startBlock(ok);
   }
 
-  // Leaves the function being emitted with a value, or with none, through any `finally`.
-  leave(this: Mut<this>, v: string | undefined): void {
+  // Leaves the function being emitted with a value, or with none, through any `finally`; or when
+  // `cancelled`, as its cancel does, which drops the generator of each loop it leaves.
+  leave(
+    this: Mut<this>,
+    v: string | undefined,
+    cancelled: boolean = false,
+  ): void {
     const asserted = this.host.bodyAt(this.host.current).returnType;
     if (
       asserted?.kind === "predicate" &&
@@ -264,8 +269,9 @@ export class Futures<H extends CodegenHost> {
     if (v !== undefined) this.host.letGo(v, held);
     if (inner) {
       const kept = v === undefined ? undefined : this.stash("return", gives, v);
-      this.exit("return", {
-        how: "return",
+      const how: Resume["how"] = cancelled ? "cancel" : "return";
+      this.exit(how, {
+        how,
         to: "",
         depth: 0,
         slot: kept !== undefined ? kept : "",
@@ -514,6 +520,7 @@ export class Futures<H extends CodegenHost> {
     const gives = this.gives();
     this.leave(
       gives === "void" || gives === "never" ? undefined : "zeroinitializer",
+      true,
     );
   }
 

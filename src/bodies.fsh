@@ -300,7 +300,7 @@ export interface BodyHost<X extends CheckerHost> extends Context {
     stmts: Ref<Stmt[]>,
   ): Facts;
   /** @throws {CompileError} */
-  jumpTarget(s: Ref<Jump>): Stmt;
+  jumpTarget(this: Mut<this>, s: Ref<Jump>): Stmt;
   // Whether control never reaches the end of these statements, leaving by `return`, `break`
   // or `continue`.
   // Whether a check made here rules out what a variable or field holds, which the narrowing
@@ -438,10 +438,12 @@ export class BodyState {
   // A function returning a generic function type returns the one generic function it gives.
   family: FunctionType | undefined;
   inferred: Type | undefined;
-  // How many statements with a `finally` enclose the code being checked, and how many of their
-  // `finally` blocks.
+  // How many statements with a `finally` enclose the code being checked, and those whose `finally`
+  // blocks do, innermost last.
   finalizing: usize;
-  finalizers: usize;
+  finalizers: Finalizer[];
+  // How many `yield`s have been checked so far.
+  yields: usize;
   // The `await using` bindings whose scopes enclose the code being checked, innermost last.
   awaited: Awaited[];
   // This body's sight in the resolver's state, which holds the scopes its bindings are declared in.
@@ -545,7 +547,8 @@ export class BodyState {
     this.family = undefined;
     this.inferred = undefined;
     this.finalizing = 0;
-    this.finalizers = 0;
+    this.finalizers = [];
+    this.yields = 0;
     this.awaited = [];
     this.sight = 0;
     this.targets = [];
@@ -606,7 +609,13 @@ export type Target = {
   facts?: usize;
   wanted?: boolean;
   gives?: [Expr, Type][];
+  // A loop in a `try` with a `catch`, which takes what its generator throws as it ends.
+  ends?: boolean;
 };
+
+// A `finally` block: how many targets and handlers were open where it starts, which say what a jump or
+// an error in it leaves, and whether a `yield` stops inside its `try`.
+export type Finalizer = { targets: usize; handlers: usize; yields: boolean };
 
 // The statements a destructuring assignment becomes: every part read, then every target written.
 // Where the assignment ends, which each part's read is in use until.

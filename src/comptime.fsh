@@ -12,9 +12,10 @@ import {
 import { catalogued, CompileError, NOTE, noted, type Note } from "./diag.fsh";
 import { message as messageOf } from "./messages.fsh";
 import { nextId } from "./ids.fsh";
-import { clonePattern, cloneStmts } from "./rebuild.fsh";
+import { clonePattern, cloneStmt, cloneStmts } from "./rebuild.fsh";
 import { target } from "std:build";
 import { readFileSync } from "std:fs";
+import { replace } from "std:mem";
 import { fileAt, stdModuleAt } from "./program.fsh";
 import { traceAt, traceEnter, traceExit, traceOn } from "./comptrace.fsh";
 import { readable } from "./reads.fsh";
@@ -179,9 +180,15 @@ class Return {
 class Jump {
   target: usize;
   again: boolean;
-  constructor(target: usize, again: boolean) {
+  // The serial of the generator's call it ends, which no statement stops, or 0.
+  closes: usize;
+  // What the loop's body left that generator's loop by, a `break` aside. A closing jump that is
+  // `again` comes from a later `yield`, which ends the generator with no more `finally` blocks run.
+  left: Failure[] = [];
+  constructor(target: usize, again: boolean, closes: usize = 0) {
     this.target = target;
     this.again = again;
+    this.closes = closes;
   }
 }
 
@@ -208,14 +215,29 @@ function span<S extends Span>(at: Ref<S>): Span {
   return { start: at.start, end: at.end };
 }
 
+// The `for...of` loop a generator's call runs the body of at each value it yields: the frame it is
+// in, and the local each value goes to.
+type Loop = {
+  frame: usize;
+  loop: Extract<Stmt, { kind: "forIn" | "forOf" }>;
+  local: LocalId;
+};
+
+// The generator's call at `start` to `end` is read to its end where it is made: by a loop, or
+// into an array.
+type Reading = { start: usize; end: usize; by: Loop[] };
+
 // A call's locals, the temporaries its places name, and the place of its `this`; a generator's
-// call, what it has yielded so far. `serial` tells this call from a later one given its index.
+// call, the loop reading it, or what it has yielded so far, and the jump that ends it once that loop
+// has left. `serial` tells this call from a later one given its index.
 type Frame = {
   instance: InstanceId;
   locals: Map<LocalId, Value>;
   temps: Map<usize, Value>;
   self: Place | undefined;
   generator: boolean;
+  by: Loop[];
+  ended: Jump[];
   yields: Value[];
   serial: usize;
 };
@@ -613,6 +635,8 @@ function seeded(tables: Ref<Tables>, instance: InstanceId): Frame {
     temps: new Map<usize, Value>(),
     self: undefined,
     generator: false,
+    by: [],
+    ended: [],
     yields: [],
     serial: 0,
   };
@@ -830,6 +854,8 @@ class Interpreter<H extends ComptimeHost> {
   // The calls the panic or the thrown error now unwinding has left, innermost first.
   unwound: Called[] = [];
   private serials: usize = 0;
+  // The generator calls being made that are read to their end where they are, innermost last.
+  private readings: Reading[] = [];
   // When set, as `fishc test --check-unsafe` runs a test, `unsafe` code runs with every raw pointer
   // checked; `storages` stamps the arrays pointers are taken into, and `exposed` holds the
   // pointers cast to integers, an address naming one by its place here.
@@ -1115,6 +1141,16 @@ class Interpreter<H extends ComptimeHost> {
   // What a place holds, an accessor's read through its getter.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private read(this: Mut<this>, p: Ref<Place>): Value {
+    return this.readAs(p, false);
+  }
+
+  // What a place holds, or its outline.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private readAs(this: Mut<this>, p: Ref<Place>, brief: boolean): Value {
+    if (brief && (p.of === "accessor" || p.of === "char")) {
+      const whole = this.readAs(p, false);
+      return outline(whole);
+    }
     if (p.of === "accessor") {
       if (p.getter !== undefined)
         return this.call(p.getter, [], copyPlace(p.self), p.at);
@@ -1122,19 +1158,35 @@ class Interpreter<H extends ComptimeHost> {
       return isRecord(self) ? self.fields.get(p.name) : undefined;
     }
     if (p.of === "char") return p.text[toIndex(p.index)];
-    const root = this.root(p);
-    const followed = follow(root, p.path, 0);
+    const followed = this.reached(p, brief);
     if (followed.kind === "value") return followed.value;
     let at = followed.place;
     for (const step of followed.rest) at = this.extend(at, copyStep(step));
-    return this.read(at);
+    return this.readAs(at, brief);
   }
 
-  // What a local's or a temporary's place starts from.
-  private root(p: Ref<Place>): Value {
-    if (p.of === "local") return this.frames[p.frame]!.locals.get(p.local);
-    if (p.of === "temp") return this.frames[p.frame]!.temps.get(p.index);
-    return undefined;
+  // The outline of what a place holds, without its union's tag.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private outlined(this: Mut<this>, p: Ref<Place>): Value {
+    let v = this.readAs(p, true);
+    while (isPlace(v) || isMember(v))
+      v = isPlace(v) ? this.readAs(v, true) : v.value;
+    return v;
+  }
+
+  // Follows a local's or a temporary's place from what its frame holds, lent where it is: a Map's
+  // `get` would copy it whole.
+  private reached(this: Mut<this>, p: Ref<Place>, brief: boolean): Followed {
+    let found: Followed = { kind: "value", value: undefined };
+    if (p.of === "local")
+      this.frames[p.frame]!.locals.update(p.local, (v: Mut<Value>) => {
+        found = follow(v, p.path, 0, brief);
+      });
+    if (p.of === "temp")
+      this.frames[p.frame]!.temps.update(p.index, (v: Mut<Value>) => {
+        found = follow(v, p.path, 0, brief);
+      });
+    return found;
   }
 
   // Writes `v` where a place is, an accessor's through its setter; `inner` keeps a union's tag
@@ -1150,16 +1202,16 @@ class Interpreter<H extends ComptimeHost> {
         "comptime.unsupportedChangingStringCharacter",
         p.at,
       );
-    const followed = follow(this.root(p), p.path, 0);
+    const followed = this.reached(p, true);
     if (followed.kind === "through" && followed.rest.length > 0) {
       let at = followed.place;
       for (const step of followed.rest) at = this.extend(at, copyStep(step));
       this.write(at, v, inner);
       return;
     }
-    const next = placed(this.root(p), p.path, 0, v, inner);
-    if (p.of === "local") this.frames[p.frame]!.locals.set(p.local, next);
-    else this.frames[p.frame]!.temps.set(p.index, next);
+    if (p.of === "local")
+      putIn(this.frames[p.frame]!.locals, p.local, p.path, 0, v, inner);
+    else putIn(this.frames[p.frame]!.temps, p.index, p.path, 0, v, inner);
   }
 
   // Writes what an operator made of what a place held, in the union's member `tag` it was held as.
@@ -1498,6 +1550,7 @@ class Interpreter<H extends ComptimeHost> {
       if (!this.host.ensureChecked(callee))
         throw stopped("comptime.stillChecking", [name], span(at));
       this.host.tables.ranWhileCompiling.add(callee);
+      const by: Loop[] = generator ? this.reader(callee, at) : [];
       this.serials++;
       let frame: Frame = {
         instance: callee,
@@ -1505,6 +1558,8 @@ class Interpreter<H extends ComptimeHost> {
         temps: new Map<usize, Value>(),
         self,
         generator,
+        by,
+        ended: [],
         yields: [],
         serial: this.serials,
       };
@@ -1524,17 +1579,30 @@ class Interpreter<H extends ComptimeHost> {
         ),
       );
       const f = this.enter(frame);
-      // ponytail: a generator runs to its end, and its call gives every value it yielded, before
-      // anything iterates it; a lazy one, resumed per value, if comptime needs endless generators.
+      // ponytail: a generator no loop reads where it is called runs to its end, and its call gives
+      // every value it yielded; a lazy one, resumed per value, if comptime needs endless ones kept.
       let items: Value[] = [];
       try {
         try {
           this.statements(f, code);
         } catch (e) {
+          // A loop that has left goes by what its body left by, however the `finally` blocks end, but
+          // for an error they throw where the body threw none.
+          const out: Ref<Jump[]> = this.frames[f]!.ended;
+          const left =
+            out.length > 0 &&
+            !(e instanceof Stop) &&
+            !(e instanceof CompileError) &&
+            !(
+              e instanceof Thrown &&
+              !out[0]!.left.some((x) => x instanceof Thrown)
+            );
           // A generator's `return` ends what it yields.
-          if (!(e instanceof Return)) throw e;
+          if (!left && !(e instanceof Return)) throw e;
           if (!generator && broken === undefined) throw e;
         }
+        const ends = this.frames[f]!.ended.pop();
+        if (ends !== undefined) throw ends;
         for (const x of this.frames[f]!.yields) items.push(copyValue(x));
       } finally {
         this.frames.pop();
@@ -1576,7 +1644,12 @@ class Interpreter<H extends ComptimeHost> {
     callee: InstanceId,
     list: Ref<Expr[]>,
   ): Value[] {
-    return list.map((a) => this.expr(f, a));
+    // What gathers a generator's values into an array reads it to its end at once.
+    const body = this.body(callee);
+    const whole = body.name === "array collect";
+    return list.map((a) =>
+      whole ? this.readWhole(f, a, []) : this.expr(f, a),
+    );
   }
 
   /** @throws {CompileError | Jump | Return | Stop | Thrown} */
@@ -1689,8 +1762,16 @@ class Interpreter<H extends ComptimeHost> {
         }
         return;
       case "forOf": {
-        const over = this.valueOf(f, s.right);
         const local = this.inst(f).locals.getById(s.left.id)!;
+        if (s.mutable === true) {
+          this.eachLent(f, s, local);
+          return;
+        }
+        if (this.generates(f, s.right)) {
+          this.eachYielded(f, s, s.right, local);
+          return;
+        }
+        const over = this.valueOf(f, s.right);
         // The items may be the very array a constant holds, so each is copied, not taken.
         const items = this.iterated(over, s.right);
         for (let i: usize = 0; i < items.length; i++) {
@@ -1789,8 +1870,140 @@ class Interpreter<H extends ComptimeHost> {
     }
     // A panic skips the `finally`, as it does at run time, and so does an error compiling.
     if (left instanceof Stop || left instanceof CompileError) throw left;
-    if (s.finalizer !== undefined) this.statements(f, s.finalizer);
+    const over = left instanceof Jump && left.closes > 0 && left.again;
+    if (s.finalizer !== undefined && !over) this.statements(f, s.finalizer);
     if (left !== undefined) throw left;
+  }
+
+  // `for (const x of mut xs)`: `x` is each element's place, which the body changes the array through.
+  /** @throws {CompileError | Jump | Return | Stop | Thrown} */
+  private eachLent(
+    this: Mut<this>,
+    f: usize,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    local: LocalId,
+  ): void {
+    const array = this.holder(f, s.right);
+    const length = this.outlined(array);
+    if (typeof length !== "bigint")
+      return this.unsupported("comptime.unsupportedLoopingOverThis", s.right);
+    // The array is borrowed while the loop runs, so its length stays.
+    for (let i = 0n; i < length; i++) {
+      const at = this.extend(array, { kind: "element", index: i });
+      this.frames[f]!.locals.set(local, at);
+      if (!this.loopBody(f, s, s.body)) break;
+    }
+  }
+
+  // Whether an expression calls a generator, whichever way a conditional in it goes.
+  private generates(f: usize, e: Ref<Expr>): boolean {
+    if (e.kind === "conditional")
+      return this.generates(f, e.then) && this.generates(f, e.else);
+    const made = e.kind === "call" ? this.calledAt(f, e) : undefined;
+    return made !== undefined && this.body(made).generator === true;
+  }
+
+  // `for (const x of g())`: the generator runs, and each value it yields runs the loop's body, so
+  // what either changes or throws comes in the order it does at run time.
+  /** @throws {CompileError | Jump | Return | Stop | Thrown} */
+  private eachYielded(
+    this: Mut<this>,
+    f: usize,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    right: Ref<Expr>,
+    local: LocalId,
+  ): void {
+    if (right.kind === "conditional") {
+      if (this.valueOf(f, right.cond) === true)
+        this.eachYielded(f, s, right.then, local);
+      else this.eachYielded(f, s, right.else, local);
+      return;
+    }
+    const loop = cloneStmt(s);
+    if (loop.kind !== "forOf") return;
+    const next = this.serials;
+    try {
+      this.readWhole(f, right, [{ frame: f, loop, local }]);
+    } catch (e) {
+      if (!(e instanceof Jump) || e.closes <= next) throw e;
+      const left = e.left.pop();
+      if (left !== undefined) throw left;
+    }
+  }
+
+  // The value of an expression that is read to its end where it is, by a loop when `by` holds one.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private readWhole(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Expr>,
+    by: Loop[],
+  ): Value {
+    const outer = this.readings.length;
+    this.readings.push({ start: e.start, end: e.end, by });
+    try {
+      return this.valueOf(f, e);
+    } finally {
+      while (this.readings.length > outer) this.readings.pop();
+    }
+  }
+
+  // The loop reading a generator's call, if one does. One kept to be read later has run by then,
+  // so it is refused if that could show: if it changes what it was lent, or throws.
+  /** @throws {Stop} */
+  private reader<S extends Span>(
+    this: Mut<this>,
+    callee: InstanceId,
+    at: Ref<S>,
+  ): Loop[] {
+    const last = this.readings.length;
+    if (
+      last > 0 &&
+      this.readings[last - 1]!.start === at.start &&
+      this.readings[last - 1]!.end === at.end
+    )
+      return this.readings.pop()!.by;
+    const body = this.body(callee);
+    const instance = this.host.tables.arenas.instanceOf(callee);
+    const shows =
+      this.host.tables.typing.generatorThrows(instance.returns) !== undefined ||
+      body.self?.mutable === true ||
+      body.params.some((p) => {
+        const local = instance.locals.get(p)!;
+        return this.host.tables.typing.holdsMut(
+          this.host.tables.arenas.localOf(local).type,
+        );
+      });
+    if (shows) return this.unsupported("comptime.unsupportedKeptGenerator", at);
+    return [];
+  }
+
+  // Gives a generator's value to the loop reading it, or keeps it.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private yielded(this: Mut<this>, f: usize, v: Value): void {
+    const serial = this.frames[f]!.serial;
+    if (this.frames[f]!.ended.length > 0) throw new Jump(0, true, serial);
+    const by = this.frames[f]!.by.pop();
+    if (by === undefined) {
+      this.frames[f]!.yields.push(v);
+      return;
+    }
+    this.frames[by.frame]!.locals.set(by.local, copyValue(v));
+    let on = false;
+    let failed: Failure | undefined = undefined;
+    try {
+      on = this.loopBody(by.frame, by.loop, by.loop.body);
+    } catch (e) {
+      failed = e as Failure;
+    }
+    this.frames[f]!.by.push(by);
+    if (failed instanceof Stop || failed instanceof CompileError) throw failed;
+    if (on) return;
+    // The generator ends where it is, its `finally` blocks run, as its `return()` ends it.
+    let ends = new Jump(0, false, serial);
+    if (failed !== undefined) ends.left.push(failed);
+    this.frames[f]!.ended.push(ends);
+    throw new Jump(0, false, serial);
   }
 
   // Runs a loop's body once: false when a `break` leaves the loop.
@@ -2217,11 +2430,11 @@ class Interpreter<H extends ComptimeHost> {
           return this.unsupported("comptime.unsupportedYieldHere", e);
         const v = e.value === undefined ? undefined : this.expr(f, e.value);
         if (!e.delegate) {
-          this.frames[f]!.yields.push(v);
+          this.yielded(f, v);
           return undefined;
         }
         const items = this.iterated(v, e);
-        for (const x of items) this.frames[f]!.yields.push(copyValue(x));
+        for (const x of items) this.yielded(f, copyValue(x));
         return undefined;
       }
       // A pipe over a place was rewritten to its body; any other binds its value to `%`, a
@@ -2409,8 +2622,13 @@ class Interpreter<H extends ComptimeHost> {
     const object = this.link(f, of, false, true);
     if (isShort(object)) return short();
     if (optional && this.isNull(object)) return short();
+    const made = !isPlace(object);
     const at = this.place(f, e, object);
-    return this.read(at);
+    const v = this.read(at);
+    // The temporary holding the whole object is done with, though its frame keeps its place.
+    if (made && at.of === "temp")
+      this.frames[at.frame]!.temps.set(at.index, null);
+    return v;
   }
 
   /** @throws {CompileError | Jump | Stop | Thrown} */
@@ -3426,9 +3644,16 @@ class Interpreter<H extends ComptimeHost> {
       const local = this.inst(f).locals.get(target);
       if (local === undefined || !this.frames[f]!.locals.has(local))
         throw stopped("comptime.runtimeTarget", [target.name], span(target));
-      const held = this.frames[f]!.locals.get(local);
-      if (isPlace(held) && !whole) return held;
-      return { kind: "place", of: "local", frame: f, local, path: [] };
+      const own: Place = {
+        kind: "place",
+        of: "local",
+        frame: f,
+        local,
+        path: [],
+      };
+      if (whole) return own;
+      const held = this.readAs(own, true);
+      return isPlace(held) ? held : own;
     }
     if (target.kind === "member" && this.inst(f).setters.has(target)) {
       const self = this.holder(f, target.object);
@@ -3445,12 +3670,13 @@ class Interpreter<H extends ComptimeHost> {
     }
     if (target.kind === "member") {
       const base = this.holder(f, target.object);
-      const holder = this.readValue(base);
-      if (isRecord(holder)) {
-        const held = holder.fields.get(target.name);
+      const brief = this.outlined(base);
+      if (isRecord(brief)) {
+        const held = brief.fields.get(target.name);
         if (isPlace(held) && !whole) return held;
         return this.extend(base, { kind: "field", name: target.name });
       }
+      const holder = this.readValue(base);
       // A part of a value that isn't an object's, like an array's length, which is only read.
       if (typeof holder === "string" || isItems(holder) || isTable(holder)) {
         const part = this.memberValue(target, holder);
@@ -3464,27 +3690,27 @@ class Interpreter<H extends ComptimeHost> {
           : isPlace(object)
             ? object
             : this.temp(f, object);
-      const held = this.readValue(base);
+      const held = this.outlined(base);
       const i = bigOfValue(this.valueOf(f, target.index));
       const length =
         typeof held === "string"
-          ? held.length
-          : isItems(held)
-            ? held.items.length
+          ? BigInt(held.length)
+          : typeof held === "bigint"
+            ? held
             : this.unsupported("comptime.unsupportedIndexingThis", target);
       // A rest tuple's array is named as the tuple, its fixed elements counted in.
       const before = BigInt(
         this.host.tables.restStarts.get(target.object) ?? 0,
       );
       // The bounds are checked where the place is taken, as a borrow of an element checks them.
-      checkedIndex(i, BigInt(length), before, target);
+      checkedIndex(i, length, before, target);
       if (typeof held === "string")
         return {
           kind: "place",
           of: "char",
           text: held,
           index: i,
-          length: BigInt(length),
+          length,
           before,
           at: span(target),
         };
@@ -4601,32 +4827,49 @@ function integerKey(k: Ref<Value>): f64 | undefined {
   return n < 4294967295 ? n : undefined;
 }
 
-// What is at the end of `path` in `v`, or a `Mut` met on the way with the steps left after it.
+// A value without its parts, for what asks where one is rather than what it holds: an array as its
+// length, an object with the `Mut`s among its fields alone.
+function outline(v: Ref<Value>): Value {
+  if (isItems(v)) return BigInt(v.items.length);
+  if (isMember(v))
+    return { kind: "member", type: v.type, value: outline(v.value) };
+  if (!isRecord(v)) return copyValue(v);
+  let fields = new Map<string, Value>();
+  for (const [k, x] of v.fields) if (isPlace(x)) fields.set(k, copyPlace(x));
+  return { kind: "record", type: v.type, fields };
+}
+
+// What is at the end of `path` in `v`, or its outline when `brief`, or a `Mut` met on the way with
+// the steps left after it.
 type Followed =
   | { kind: "value"; value: Value }
   | { kind: "through"; place: Place; rest: Step[] };
 
-function follow(v: Value, path: Ref<Step[]>, i: usize): Followed {
-  if (i === path.length) return { kind: "value", value: v };
+function follow(
+  v: Ref<Value>,
+  path: Ref<Step[]>,
+  i: usize,
+  brief: boolean,
+): Followed {
+  if (i === path.length)
+    return { kind: "value", value: brief ? outline(v) : copyValue(v) };
   if (isPlace(v)) {
     let rest: Step[] = [];
     for (let j = i; j < path.length; j++) rest.push(copyStep(path[j]!));
-    return { kind: "through", place: v, rest };
+    return { kind: "through", place: copyPlace(v), rest };
   }
-  if (isMember(v)) return follow(v.value, path, i);
+  if (isMember(v)) return follow(v.value, path, i, brief);
   const step = copyStep(path[i]!);
-  if (step.kind === "field")
-    return follow(
-      isRecord(v) ? v.fields.get(step.name) : undefined,
-      path,
-      i + 1,
-    );
-  const at = toIndex(step.index);
-  return follow(
-    isItems(v) && at < v.items.length ? copyValue(v.items[at]) : undefined,
-    path,
-    i + 1,
-  );
+  if (step.kind === "field" && isRecord(v)) {
+    // Looked for in turn, as `get` would copy the field whole.
+    for (const [name, x] of v.fields)
+      if (name === step.name) return follow(x, path, i + 1, brief);
+  }
+  if (step.kind === "element" && isItems(v)) {
+    const at = toIndex(step.index);
+    if (at < v.items.length) return follow(v.items[at], path, i + 1, brief);
+  }
+  return { kind: "value", value: undefined };
 }
 
 // `held` with `v` put at the end of `path`. A union's tag is kept on the way, and at the end
@@ -4646,24 +4889,37 @@ function placed(
     };
   if (i === path.length) return v;
   const step = copyStep(path[i]!);
-  const last = i + 1 === path.length && !inner;
   if (step.kind === "field" && isRecord(held)) {
-    if (last) held.fields.set(step.name, v);
-    else
-      held.fields.set(
-        step.name,
-        placed(held.fields.get(step.name), path, i + 1, v, inner),
-      );
+    putIn(held.fields, step.name, path, i + 1, v, inner);
     return held;
   }
   if (step.kind === "element" && isItems(held)) {
     const at = toIndex(step.index);
-    if (last) held.items[at] = v;
-    else
-      held.items[at] = placed(copyValue(held.items[at]), path, i + 1, v, inner);
+    // Taken out while it changes, so nothing is copied.
+    const [old] = held.items.splice(at as i64, 1, null);
+    held.items[at] = placed(old, path, i + 1, v, inner);
     return held;
   }
   return held;
+}
+
+// Puts `v` at the end of `path` in what `held` has for `key`, changed where the Map holds it.
+function putIn<K>(
+  held: Mut<Map<K, Value>>,
+  key: K,
+  path: Ref<Step[]>,
+  i: usize,
+  v: Value,
+  inner: boolean,
+): void {
+  if (!held.has(key.clone())) {
+    held.set(key, placed(undefined, path, i, v, inner));
+    return;
+  }
+  let given: Value[] = [v];
+  held.update(key, (x: Mut<Value>) => {
+    x = placed(replace<Value>(x, null), path, i, given.pop(), inner);
+  });
 }
 
 function copyStep(s: Ref<Step>): Step {

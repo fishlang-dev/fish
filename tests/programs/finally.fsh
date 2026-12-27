@@ -277,6 +277,126 @@ async function main() {
   await Promise.race([outer(), tick()]);
   console.log("done");
 }
+// case: finally_cancelled_in_a_loop_whose_generator_throws
+// expect: a
+// expect: fin
+// expect: closed
+// expect: -1
+// expect: a
+// expect: fin
+// expect: closed
+// expect: timeout
+import { withTimeout } from "std:async";
+function* rows(): Generator<string> throws Error {
+  try {
+    yield "a";
+    yield "b";
+  } finally {
+    console.log("fin");
+    throw new Error("late");
+  }
+}
+class Job { constructor(public id: string) {} }
+async function run(): Promise<i64> {
+  let jobs: Job[] = [];
+  let job = new Job("a job named with well over thirty characters");
+  try {
+    for (const x of rows()) {
+      jobs.push(job);
+      console.log(x);
+      await sleep(10000);
+      job = new Job(x);
+    }
+  } catch (e) {
+    console.log("failed at", job.id);
+  } finally {
+    console.log("closed");
+  }
+  return jobs.length as i64;
+}
+async function late(): Promise<i64> {
+  await sleep(10);
+  return -1;
+}
+async function main() {
+  console.log(await Promise.race([run(), late()]));
+  try {
+    console.log(await withTimeout(run(), 10));
+  } catch (e) {
+    console.log("timeout");
+  }
+}
+// case: finally_cancelled_in_a_loop_whose_generator_throws_goes_no_further
+// expect: fin 1
+// expect: inner fin 1
+// expect: around 1
+// expect: done
+// expect: fin 1
+// expect: fin 2
+// expect: caught late 2
+// expect: around 2
+// expect: done
+function* rows(n: i64, kept: Mut<string[]>): Generator<string> throws Error {
+  try {
+    yield "a";
+    yield "b";
+  } finally {
+    kept.push("closed");
+    console.log("fin", n);
+    throw new Error(`late ${n}`);
+  }
+}
+async function poll(): Promise<void> {
+  let n = 0;
+  while (true) {
+    n++;
+    try {
+      let kept: string[] = [];
+      try {
+        try {
+          for (const _x of rows(n, kept)) await sleep(10000);
+        } finally {
+          console.log("inner fin", n);
+        }
+      } catch (e) {
+        console.log("caught", e.message);
+      }
+      console.log("after", n);
+    } finally {
+      console.log("around", n);
+    }
+  }
+}
+async function left(): Promise<void> {
+  let n = 1;
+  let one: string[] = [];
+  let two: string[] = [];
+  try {
+    try {
+      for (const _x of rows(2, two)) {
+        try {
+          for (const _y of rows(1, one)) await sleep(10000);
+        } finally {
+          n++;
+          break;
+        }
+      }
+    } catch (e) {
+      console.log("caught", e.message);
+    }
+  } finally {
+    console.log("around", n);
+  }
+}
+async function tick(): Promise<void> {
+  await sleep(10);
+}
+async function main() {
+  await Promise.race([poll(), tick()]);
+  console.log("done");
+  await Promise.race([left(), tick()]);
+  console.log("done");
+}
 // case: finally_await_in_finally
 async function one(): Promise<i64> {
   return 1;
