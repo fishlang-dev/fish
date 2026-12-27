@@ -56,7 +56,7 @@ import {
   undigested,
   takenFrom,
 } from "./typing.fsh";
-import { jsRuntime, jsValues } from "./jsruntime.fsh";
+import { SHOW, jsMethods, jsRuntime, jsValues } from "./jsruntime.fsh";
 import { printStream } from "./context.fsh";
 import { placeName } from "./comptime.fsh";
 import { brief, jsonFieldsOf } from "./emit.fsh";
@@ -323,7 +323,7 @@ const GLOBALS = new Map<string, Set<string>>([
   ],
 ]);
 
-// The methods of a built-in type that JavaScript has too, by how the emitter names the type.
+// The methods of a built-in type that JavaScript has too, or `helped` runs, by how the emitter names the type.
 const METHODS = new Map<string, Set<string>>([
   [
     "string",
@@ -336,10 +336,15 @@ const METHODS = new Map<string, Set<string>>([
   [
     "Array",
     words(
-      "at concat copyWithin entries every fill filter find findIndex findLast findLastIndex flat flatMap forEach includes indexOf join keys lastIndexOf map pop push reduce reduceRight reverse shift slice some sort splice toReversed toSorted toSpliced toString unshift values with",
+      "at concat copyWithin entries every fill filter find findIndex findLast findLastIndex flat flatMap forEach includes indexOf join keys lastIndexOf map pop push reduce reduceRight reserve reverse shift shrinkToFit slice some sort splice toReversed toSorted toSpliced toString unshift values with",
     ),
   ],
-  ["Map", words("clear delete entries forEach get has keys set values")],
+  [
+    "Map",
+    words(
+      "clear delete entries forEach get getOrInsert getOrInsertComputed has keys set update values",
+    ),
+  ],
   [
     "Set",
     words(
@@ -397,6 +402,8 @@ class JsEmitter {
   valued = false;
   keyed = false;
   clones = false;
+  // Whether an object is printed.
+  shows = false;
   // Whether a class has private members, which only an instance its constructor made has.
   hides = false;
   // Whether JavaScript calls what the module exports, giving values it made.
@@ -558,11 +565,16 @@ class JsEmitter {
   }
 
   // `text` copied, if anything of the types is changed anywhere in the program.
-  copy(this: Mut<this>, text: string, types: Type[]): string {
+  copy(
+    this: Mut<this>,
+    text: string,
+    types: Type[],
+    printed: boolean = false,
+  ): string {
     const kept = types.filter((t) => !this.lent(t) && this.shared(t));
     if (kept.length === 0) return text;
     this.copied.push(kept);
-    return `${this.copyMark}${this.copied.length - 1}(${text})`;
+    return `${this.copyMark}${this.copied.length - 1}${printed ? "p" : ""}(${text})`;
   }
 
   // The copies of `text` that could be told from what they copy, as calls, and the others gone.
@@ -575,7 +587,10 @@ class JsEmitter {
       const types =
         this.copied[parseInt(part.slice(0, end))! as usize]!.slice();
       const changes = types.some((t) => this.changes(t));
-      out += `${changes ? "$fsh.clone" : ""}${part.slice(end)}`;
+      const copies = part.slice(0, end).endsWith("p")
+        ? "$fsh.kept"
+        : "$fsh.clone";
+      out += `${changes ? copies : ""}${part.slice(end)}`;
     }
     return out;
   }
@@ -1517,7 +1532,7 @@ class JsEmitter {
     if (exported.length > 0) out.push(`export { ${exported.join(", ")} };`);
     if (mainName !== undefined) out.push(`$fsh.main(${mainName});`);
     const js = this.settled(`${out.join("\n")}\n`);
-    const helpers = this.valued ? jsValues(this.keyed) : "";
+    const helpers = `${this.valued ? jsValues(this.keyed) : ""}${this.shows || js.includes("$fsh.kept(") ? SHOW : ""}${jsMethods(js)}`;
     const start = out[0]!.length;
     this.leavingCalls();
     return {
@@ -2187,6 +2202,100 @@ class JsEmitter {
     if (p === undefined || typeof p === "string") return false;
     const r = this.checked.tables.typing.rec(p);
     return r.kind === "object" && r.tuple === true;
+  }
+
+  // Whether what is printed holds an object, whose fields print in the order of their names.
+  printsObjects(this: Mut<this>, t: Type): boolean {
+    const typing: Ref<Typing> = this.checked.tables.typing;
+    const found = typing.holdsPart(
+      t,
+      (u) => this.kind(u) === "object" && !this.isTuple(u),
+      true,
+    );
+    if (found) this.shows = true;
+    return found;
+  }
+
+  isDict(t: Type | undefined): boolean {
+    const r = this.checked.tables.typing.recOf(this.plain(t) ?? "void");
+    return r !== undefined && r.kind === "map" && r.dict === true;
+  }
+
+  // Whether `t` holds a dictionary, an object with an index signature, held as a Map.
+  holdsDict(t: Type): boolean {
+    const typing: Ref<Typing> = this.checked.tables.typing;
+    return typing.holdsPart(t, (u) => this.isDict(u), true);
+  }
+
+  // What tells `$fsh.show` to take the whole of the print's argument at `i`, where Node doesn't print
+  // the start of it alone: 1 for a table, or one `dir` is told how to print, `true` for one written
+  // as JSON, whose fields keep their order, or a question for a format known when it runs.
+  wholly(
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    i: usize,
+    format: string,
+  ): string {
+    const name = e.callee.kind === "member" ? e.callee.name : "log";
+    if (name === "table" || (name === "dir" && e.args.length > 1)) return "1";
+    const first: Ref<Expr> = e.args[0]!;
+    if (i === 0) return "";
+    if (
+      first.kind === "string" &&
+      !e.args.some((a) => this.checked.tables.spreadArgs.has(a))
+    ) {
+      const codes = (first.value.match(/%[sdifjoOc%]/g) ?? []).filter(
+        (c) => c !== "%%",
+      );
+      return i <= codes.length && codes[i - 1]! === "%j" ? "true" : "";
+    }
+    return first.kind === "ident" && this.plain(this.typeOf(first)) === "string"
+      ? `${format}.includes("%j")`
+      : format.includes("%j")
+        ? "true"
+        : "";
+  }
+
+  // A dictionary as the object it prints as, its values that are dictionaries too, or `undefined` for
+  // any other value and for one that holds a dictionary deeper in. With `held`, one that what is
+  // printed after it may change.
+  dictText(
+    this: Mut<this>,
+    text: string,
+    t: Type,
+    held: boolean,
+    all: string,
+  ): string | undefined {
+    const some = this.present(t);
+    if (this.empties(t) && some !== undefined && !this.empties(some)) {
+      const inner = this.dictText("$fshX", some, held, all);
+      return inner === undefined
+        ? undefined
+        : `(($fshX) => ($fshX == null ? null : ${inner!}))(${text})`;
+    }
+    const at = this.plain(t);
+    const r = this.checked.tables.typing.recOf(at ?? "void");
+    if (r === undefined || r.kind !== "map" || r.dict !== true)
+      return undefined;
+    const value = r.value;
+    if (!this.holdsDict(value)) {
+      const shown = this.printsObjects(value)
+        ? `$fsh.show(${text}, ${held}${all !== "" ? `, ${all}` : ""})`
+        : held
+          ? this.copy(text, [value], all === "")
+          : text;
+      return `globalThis.Object.fromEntries(${shown})`;
+    }
+    const inner = this.dictText("$fshX", value, held, all);
+    return inner === undefined
+      ? undefined
+      : `globalThis.Object.fromEntries([...${text}].map(([$fshK, $fshX]) => [$fshK, ${inner!}]))`;
+  }
+
+  // The typed array `t` is, which JavaScript has as an array of its elements.
+  typedName(t: Type | undefined): string | undefined {
+    if (t === undefined || typeof t === "string") return undefined;
+    const r = this.checked.tables.typing.rec(t);
+    return r.kind === "array" ? r.typed : undefined;
   }
 
   // Whether a union of the program holds both a tuple and an array, which JavaScript has as arrays
@@ -3042,10 +3151,6 @@ class JsEmitter {
     const on = this.builtIn(held);
     if (on === undefined) return undefined;
     const name = callee.name;
-    if (on === "Array" && (name === "reserve" || name === "shrinkToFit"))
-      return name === "reserve"
-        ? `(${this.expr(callee.object)}, $fsh.count(${args}, "capacity overflow", ${this.place(e)}), undefined)`
-        : `(${this.expr(callee.object)}, undefined)`;
     if (!METHODS.get(on)!.has(name))
       return this.unmeant("native", e, [`${on}.${name}`]);
     return undefined;
@@ -3084,6 +3189,9 @@ class JsEmitter {
     if (element !== undefined) return element;
     const text = this.field(e);
     const object = this.typeOf(e.object);
+    const holder = this.inside(object);
+    if (e.name === "capacity" && this.kind(holder) === "array")
+      throw this.refused("capacity", e);
     const held = this.present(object);
     const left = this.leavesOut(object, e.name);
     return e.optional ||
@@ -3268,11 +3376,34 @@ class JsEmitter {
         const copies = !this.lent(t) && this.checked.tables.typing.isCopy(t);
         return `${this.key(p.name)}: ${copies ? this.copy(text, [t]) : text}`;
       }
-      case "spread":
-        return `...${this.gathered(p.value)}`;
+      case "spread": {
+        const text = this.gathered(p.value);
+        const type = this.typeOf(p.value);
+        return `...${this.publicPart(text, type)}`;
+      }
       default:
         throw this.refused("objectMethods", { start: p.start, end: p.end });
     }
+  }
+
+  // What a spread takes of a value: of an instance, the fields marked neither private nor protected.
+  /** @throws {CompileError} */
+  publicPart(this: Mut<this>, text: string, type: Type | undefined): string {
+    const held = this.present(type);
+    const at = this.plain(held);
+    const fields: Field[] =
+      this.kind(at) === "class"
+        ? this.checked.tables.typing.allFields(at as ClassType)
+        : [];
+    let left: string[] = [];
+    for (const f of fields)
+      if ((f.access ?? "public") !== "public" && !f.name.startsWith("#")) {
+        const name = this.key(f.name);
+        left.push(`${name}: $fsh${left.length}`);
+      }
+    return left.length === 0
+      ? text
+      : `(({ ${left.join(", ")}, ...$fshX }) => $fshX)(${text} ?? {})`;
   }
 
   // An arrow or function expression, written in place from its closure's instance.
@@ -3378,15 +3509,49 @@ class JsEmitter {
       }
       for (let i: usize = 0; i < e.args.length; i++) {
         const a: Ref<Expr> = e.args[i]!;
-        // Printed as it is before what comes after it runs.
         const type = this.typeOf(a) ?? "void";
-        const text = texts.slice((i + 1) as i64).some((x) => /[(=]/.test(x))
-          ? this.copy(texts[i]!, [this.plain(type) ?? type])
-          : texts[i]!;
+        const written = this.inst(this.current).spelled?.getById(a.id) ?? type;
+        const inside = this.checked.tables.typing.holdsPart(
+          written,
+          (u) => this.typedName(u) !== undefined,
+          true,
+        );
+        // Only where the value itself is one is it told from an array.
+        const itself = this.typedName(this.plain(written));
+        if (
+          inside &&
+          (itself === undefined ||
+            itself === "Buffer" ||
+            itself === "ArrayBuffer")
+        )
+          throw this.refused("typedPrints", { start: a.start, end: a.end });
+        // Printed as it is before what comes after it runs.
+        const held = texts.slice((i + 1) as i64).some((x) => /[(=]/.test(x));
+        const all = this.wholly(e, i, texts[0]!);
+        const dict = this.dictText(texts[i]!, written, held, all);
+        if (dict === undefined && this.holdsDict(written))
+          throw this.refused("recordPrints", { start: a.start, end: a.end });
+        const flags = all !== "" ? `, ${held}, ${all}` : held ? ", true" : "";
         if (this.checked.tables.spreadArgs.has(a)) {
-          parts.push(`...${text}`);
+          const copies = held && this.shared(type);
+          if (copies) this.shows = true;
+          parts.push(
+            this.printsObjects(type) || copies
+              ? `...[...${texts[i]!}].map(($v) => $fsh.show($v${flags}))`
+              : `...${texts[i]!}`,
+          );
           continue;
         }
+        const text =
+          dict !== undefined
+            ? dict!
+            : this.printsObjects(type)
+              ? `$fsh.show(${texts[i]!}${flags})`
+              : itself !== undefined
+                ? `globalThis.${itself}.from(${texts[i]!})`
+                : held
+                  ? this.copy(texts[i]!, [this.plain(type) ?? type], all === "")
+                  : texts[i]!;
         const t = this.integer(this.typeOf(a));
         const big = t !== undefined && t !== "bigint" && heldAs(t!) === "big";
         wide.push(big);
@@ -3568,16 +3733,27 @@ class JsEmitter {
           (callee.object.kind === "this" &&
             / overload \d+$/.test(this.bodyAt(this.current).name)))
       )
-        return `${owner}.prototype${name}.call(this${args === "" ? "" : `, ${args}`})`;
+        return `${owner}.prototype${name}.call(${this.receiver(callee.object, target!, "this")}${args === "" ? "" : `, ${args}`})`;
       if (m !== undefined && m.static) return `${owner}${name}${open}${args})`;
       if (callee.kind === "member") {
-        const text = `${dotted(this.either(callee.object))}${callee.optional || this.chained(callee.object) ? "?" : ""}${name}${open}${args})`;
+        const object = this.either(callee.object);
+        const on = this.receiver(
+          callee.object,
+          target!,
+          object === "super" ? "this" : object,
+        );
+        // The base's own method, on a copy of `this`.
+        if (object === "super" && on !== "this")
+          return `super${name}.call(${on}${args === "" ? "" : `, ${args}`})`;
+        const text = `${dotted(object === "super" ? object : on)}${callee.optional || this.chained(callee.object) ? "?" : ""}${name}${open}${args})`;
         return callee.optional || e.optional || this.chained(callee.object)
           ? this.nulled(e, text)
           : text;
       }
-      if (callee.kind === "index")
-        return `${this.expr(callee.object)}${name}${open}${args})`;
+      if (callee.kind === "index") {
+        const object = this.expr(callee.object);
+        return `${this.receiver(callee.object, target!, object)}${name}${open}${args})`;
+      }
       throw this.refused("methodCalls", e);
     }
     if (
@@ -3601,6 +3777,23 @@ class JsEmitter {
           : `${receiver!}, ${args}`
         : args;
     return `${this.functionName(target!, e)}${open}${given})`;
+  }
+
+  // The object a method is called on: a copy of its own for one that takes over a value that
+  // copies, unless the value was only just made.
+  receiver(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    run: InstanceId,
+    text: string,
+  ): string {
+    const self = this.bodyAt(run).self!;
+    if (self.owned !== true || !this.checked.tables.typing.isCopy(self.type))
+      return text;
+    const at = under(e);
+    const made = at.kind === "new" || at.kind === "call";
+    const given = this.present(this.typeOf(at));
+    return made && !this.lent(given) ? text : this.copy(text, [self.type]);
   }
 
   sortsNumbers(array: Type | undefined): boolean {
@@ -3831,7 +4024,9 @@ class JsEmitter {
       callee.object.kind === "ident" &&
       this.hir(this.current).localOf(callee.object.id) === undefined &&
       (callee.object.name === "Object" || callee.object.name === "Array");
-    const text = `${dotted(this.either(callee.object))}${memberText(this.memberName(callee), callee.optional || this.chained(callee.object))}${given}`;
+    const text =
+      this.helped(e, callee, on, given) ??
+      `${dotted(this.either(callee.object))}${memberText(this.memberName(callee), callee.optional || this.chained(callee.object))}${given}`;
     if (name === "fill" || name === "copyWithin") {
       const parts = this.partsOf(this.typeOf(callee.object));
       if (!parts.some((t) => this.shared(t))) return text;
@@ -3853,6 +4048,58 @@ class JsEmitter {
     const parts = whole ? [result] : this.partsOf(result);
     const copied = this.copy(all, parts);
     return this.nulled(e, copied);
+  }
+
+  // A Map's or an array's method that JavaScript lacks, or ends in an error of its own where Fish
+  // panics, as a call of a helper that takes the object first.
+  /** @throws {CompileError} */
+  helped(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+    on: string | undefined,
+    given: string,
+  ): string | undefined {
+    const name = callee.name;
+    const listed = on === "array" || on === "fixed";
+    const folds = name === "reduce" || name === "reduceRight";
+    const map =
+      name === "update" ||
+      name === "getOrInsert" ||
+      name === "getOrInsertComputed";
+    const listing =
+      (name === "keys" || name === "values" || name === "entries") &&
+      this.isDict(this.typeOf(callee.object)) &&
+      !callee.optional &&
+      !this.chained(callee.object);
+    if (listing) return `$fsh.ordered(${this.either(callee.object)}).${name}()`;
+    if (
+      !(on === "map" && map) &&
+      !(
+        listed &&
+        (name === "reserve" ||
+          name === "shrinkToFit" ||
+          name === "with" ||
+          (folds && e.args.length === 1))
+      )
+    )
+      return undefined;
+    const object = this.either(callee.object);
+    const args = given.slice((given.indexOf("(") + 1) as i64, -1);
+    if (name === "shrinkToFit") return `(void ${object})`;
+    const chained = callee.optional || this.chained(callee.object);
+    if (chained && /\b(?:await|yield)\b/.test(args))
+      throw this.refused("chainedHelpers", e, [name]);
+    const place = this.place(e);
+    const held = chained ? "$fshO" : object;
+    const text = folds
+      ? `$fsh.full(${held}, ${place}).${name}(${args})`
+      : name === "with" || name === "reserve"
+        ? `$fsh.${name}(${held}, ${args}, ${place})`
+        : `$fsh.${name}(${held}, ${args}${this.checked.tables.entryUpdates.has(e) ? `, ${place}` : ""})`;
+    return chained
+      ? `(($fshO) => ($fshO == null ? null : ${text}))(${object})`
+      : text;
   }
 
   // The calls only the native runtime can make.

@@ -370,6 +370,12 @@ function copying(tuples: boolean): string[] {
     "  function clone(v) {",
     '    if (typeof v !== "object" || v === null) return v;',
     `    if (G.Array.isArray(v)) return ${tuples ? "alike(v, v.map(clone))" : "v.map(clone)"};`,
+    "    const from = G.Object.getPrototypeOf(v);",
+    "    if (from === G.Object.prototype) {",
+    "      const o = { ...v };",
+    '      for (const k in o) if (typeof o[k] === "object") o[k] = clone(o[k]);',
+    "      return o;",
+    "    }",
     "    if (v instanceof G.Map) return new v.constructor([...v].map(([k, x]) => [clone(k), clone(x)]));",
     "    if (v instanceof G.Set) return new v.constructor([...v].map(clone));",
     // A copy of an async function's promise runs it again, as native code's does.
@@ -381,7 +387,6 @@ function copying(tuples: boolean): string[] {
     "      return p;",
     "    }",
     "    if (v instanceof G.RegExp || v[G.Symbol.toStringTag] !== undefined) return v;",
-    "    const from = G.Object.getPrototypeOf(v);",
     "    const o = v.$fsh_copy !== undefined ? new from.constructor(BLANK) : G.Object.create(from);",
     "    for (const k of G.Object.keys(v)) own(o, k, clone(v[k]));",
     "    if (v.$fsh_copy !== undefined) o.$fsh_copy(v, clone);",
@@ -400,6 +405,74 @@ const TUPLES: string[] = [
   "    for (const x of v) yield tag(x);",
   "  }",
 ];
+
+// What a program that prints objects passes them through: each lists its fields by name, as
+// natively. An instance keeps the order its fields were set in. With `held`, instances are copied too,
+// as they are before what is printed after them changes them. Only what Node looks at is, 101
+// elements and as deep as `%o` goes, unless it prints `all`, which is `true` for JSON, whose
+// fields keep the order they were written in.
+export const SHOW = `
+$fsh.show = (v, held, all, depth = 0) => {
+  const G = globalThis;
+  if (typeof v !== "object" || v === null || (!all && depth > 4)) return v;
+  const inner = (x) => $fsh.show(x, held, all, depth + 1);
+  const most = all ? Infinity : 101;
+  if (G.Array.isArray(v)) {
+    const to = v.slice(0, most).map(inner);
+    to.length = v.length;
+    return to;
+  }
+  let n = 0;
+  if (v instanceof G.Map) return new G.Map([...v].map((e) => (n++ < most ? e.map(inner) : e)));
+  if (v instanceof G.Set) return new G.Set([...v].map((x) => (n++ < most ? inner(x) : x)));
+  const from = G.Object.getPrototypeOf(v);
+  const names = G.Object.keys(v);
+  if (from === G.Object.prototype) return G.Object.fromEntries((all === true ? names : names.sort()).map((k) => [k, inner(v[k])]));
+  // One that JavaScript prints by more than its fields, or that holds no object, is printed as it is.
+  if (v instanceof G.Error || v[G.Symbol.toStringTag] !== undefined || !(held ? names.length > 0 : names.some((k) => typeof v[k] === "object"))) return v;
+  const o = G.Object.create(from);
+  for (const k of names) o[k] = inner(v[k]);
+  return o;
+};
+$fsh.kept = (v) => $fsh.show(v, true);`;
+
+// The helpers standing in for methods JavaScript lacks, or that end in an error of its own there, of
+// which a module has those it calls.
+const METHODS: [string, string][] = [
+  [
+    "update",
+    "(m, k, f, at) => { const there = m.has(k); if (there) f(m.get(k)); else if (at !== undefined) $fsh.some(null, 'called `Option::unwrap()` on a `None` value', at); return there; }",
+  ],
+  [
+    "getOrInsert",
+    "(m, k, v) => { if (!m.has(k)) m.set(k, v); return m.get(k); }",
+  ],
+  [
+    "getOrInsertComputed",
+    "(m, k, f) => { if (!m.has(k)) m.set(k, f(k)); return m.get(k); }",
+  ],
+  [
+    "reserve",
+    '(xs, n, at) => { if (n < 0) $fsh.panic("capacity overflow", at); }',
+  ],
+  [
+    "ordered",
+    "(m) => new globalThis.Map(globalThis.Object.entries(globalThis.Object.fromEntries(m)))",
+  ],
+  [
+    "with",
+    '(xs, i, v, at) => { const k = i < 0 ? i + xs.length : i; return k < 0 || k >= xs.length ? $fsh.panic("index out of bounds: the len is " + xs.length + " but the index is " + i, at) : xs.with(k, v); }',
+  ],
+  [
+    "full",
+    '(xs, at) => (xs.length === 0 ? $fsh.panic("reduce of empty array with no initial value", at) : xs)',
+  ],
+];
+export function jsMethods(js: string): string {
+  return METHODS.filter(([name]) => js.includes(`$fsh.${name}(`))
+    .map(([name, text]) => `\n$fsh.${name} = ${text};`)
+    .join("");
+}
 
 // The helpers of a program that compares, replaces or keys by what an object holds, added to `$fsh`:
 // `equal` compares by it, `become` makes one all that another is, where a `Mut` points, and `apart`

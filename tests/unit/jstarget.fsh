@@ -355,6 +355,23 @@ test("division by zero, an index past the end and an empty unwrap panic under No
       'const m = new Map<string, i64>();\n  console.log(m.get("a")!);',
       "called `Option::unwrap()` on a `None` value",
     ],
+    [
+      'let m = new Map<string, i64[]>();\n  m.get("a")!.push(1);',
+      "called `Option::unwrap()` on a `None` value",
+    ],
+    [
+      "console.log([1, 2].with(-3, 0).join());",
+      "index out of bounds: the len is 2 but the index is -3",
+    ],
+    [
+      "const xs: i64[] = [];\n  console.log(xs.reduce((a, b) => a + b));",
+      "reduce of empty array with no initial value",
+    ],
+    ["let xs = [1];\n  xs.reserve(-1);", "capacity overflow"],
+    [
+      "const n = -1;\n  console.log(new Array<i64>(n).fill(0).length);",
+      "invalid array length",
+    ],
   ];
   const helpers =
     "export function div(a: i64, b: i64): i64 {\n  return a / b;\n}\n\nexport function pick(xs: i64[], i: usize): i64 {\n  return xs[i];\n}\n\n";
@@ -1891,6 +1908,281 @@ function main() {
   );
 });
 
+test("a method that takes over a value that copies leaves its place as it was under Node", () => {
+  runs(
+    `@derive(Copy)
+class V {
+  n: i64;
+  #p: i64;
+  constructor(n: i64) { this.n = n; this.#p = n; }
+  spent(this: Own<this>): i64 { this.n += 1; this.#p += 1; return this.n * 100 + this.#p; }
+  #hid(this: Own<this>): i64 { this.#p += 5; return this.#p; }
+  both(this: Own<this>): string { const a = this.#hid(); const b = this.spent(); return \`\${a} \${b} \${this.#p} \${this.n}\`; }
+  twice(this: Own<this>): i64 { const a = this.spent(); return a + this.spent(); }
+  self(this: Own<this>): V { return this; }
+  size(this: Own<this>, k: i64 = this.n): i64 { this.n += k; return this.n; }
+}
+class H { v: V = new V(3); at(): Ref<V> { return this.v; } mut(this: Mut<this>): Mut<V> { return this.v; } }
+function ix(): i64 { console.log("ix"); return 0; }
+function pick(a: V, b: V, c: boolean): i64 { return (c ? a : b).spent(); }
+function main() {
+  let v = new V(1);
+  const w = new V(2);
+  console.log(v.both(), v.twice(), v.n);
+  let h = new H();
+  console.log(h.v.spent(), h.v.n, h.at().clone().spent(), h["v"].spent(), h.v["spent"](), h.v.n);
+  console.log(pick(v, w, false), v.n, w.n);
+  let xs = [v, w];
+  console.log(xs[ix() as usize]!.spent(), xs[0]!.n);
+  xs[0]!.n += 1; for (const x of xs) console.log(x.spent(), x.n);
+  let s = v.self(); s.n = 50; console.log(v.n, s.n);
+  console.log(v.size(), v.size(4), v.n);
+  let o: V | null = v; console.log(o?.spent(), o?.n, (o ?? w).spent(), o?.n);
+  console.log((v |> %.spent()), v.n);
+  const g = [v, w].map((x) => x.spent()); console.log(g.join(), v.n);
+  xs.forEach((x) => { x.spent(); }); console.log(xs[0]!.n);
+  const f = () => v.spent(); console.log(f(), f(), v.n);
+  const t: [V, i64] = [v, 1]; console.log(t[0].spent(), t[0].n);
+  const { v: dv } = { v }; console.log(dv.spent(), dv.n);
+  console.log((v = w).spent(), v.n, w.n);
+}
+`,
+    "6 202 1 1 404 1\n404 3 404 404 404 3\n303 1 2\nix\n202 1\n302 2\n303 2\n1 50\n2 5 1\n202 1 202 1\n202 1\n202,303 1\n2\n202 202 1\n202 1\n202 1\n303 2 2\n",
+    "each receiver",
+  );
+});
+
+test("a base's and an inherited method that take over a copy, and one that throws, under Node", () => {
+  runs(
+    `@derive(Copy)
+class V {
+  n: i64;
+  s: string;
+  constructor(n: i64) {
+    this.n = n;
+    this.s = \`v\${n}\`;
+  }
+  spent(this: Own<this>, by: i64): string throws Error {
+    this.n += by;
+    this.s += "!";
+    if (this.n > 5) throw new Error(this.s);
+    return \`\${this.n}\${this.s}\`;
+  }
+}
+@derive(Copy)
+class W extends V {
+  t: string;
+  constructor(n: i64) {
+    super(n);
+    this.t = \`t\${n}\`;
+  }
+  own(this: Own<this>): string throws Error {
+    const base = super.spent(1);
+    this.t += "?";
+    return \`\${base} \${this.n}\${this.s} \${this.t}\`;
+  }
+}
+@derive(Copy)
+class Box<T> {
+  v: T;
+  constructor(v: T) {
+    this.v = v;
+  }
+  put(this: Own<this>, v: T): T {
+    this.v = v;
+    return this.v;
+  }
+}
+function main() {
+  const w = new W(1);
+  let v = new V(1);
+  const b = new Box<string>(\`a\${v.n}\`);
+  console.log(b.put("b"), b.v);
+  try {
+    console.log(w.spent(1), w.n, w.s, w.t);
+    console.log(w.own(), w.n, w.s, w.t);
+    console.log(v.spent((v.n = 3)), v.n);
+    console.log(v.spent(9));
+  } catch (e) {
+    console.log(e.message, v.n, v.s);
+  }
+}
+`,
+    "b a1\n2v1! 1 v1 t1\n2v1! 1v1 t1? 1 v1 t1\n4v1! 3\nv1! 3 v1\n",
+    "bases and errors",
+  );
+});
+
+test("async and generator methods take over a copy under Node", () => {
+  runs(
+    `@derive(Copy)
+class V { n: i64; constructor(n: i64) { this.n = n; }
+  async up(this: Own<this>): Promise<i64> { this.n += 1; return this.n; }
+  async *steps(this: Own<this>): AsyncGenerator<i64> { this.n += 1; yield this.n; } }
+async function mk(): Promise<V> { return new V(9); }
+async function main(): Promise<void> { const v = new V(1); console.log(await v.up(), v.n, await (await mk()).up()); for await (const x of v.steps()) console.log(x, v.n);
+  const p = v.up(); console.log(v.n, await p, v.n); }
+`,
+    "2 1 10\n2 1\n1 2 1\n",
+    "later runs",
+  );
+});
+
+test("objects print their fields by name under Node", () => {
+  runs(
+    `type Q = { v: i64; up: Q | null };
+type In = { z: string; a: i64; opt?: i64 };
+type S = { kind: "sq"; side: f64 } | { kind: "c"; r: f64; b: boolean };
+class C { zed: i64 = 1; at: In = { z: "q", a: 1 }; }
+function main() {
+  const q: Q = { v: 1, up: { v: 2, up: null } };
+  console.log(q, [q.clone()], q.up);
+  const i: In = { z: "x", a: 5 };
+  console.log(i, [i.clone(), { a: 2, z: "b", opt: 3 }], { z: i.clone(), b: [i.clone()] });
+  const m = new Map<string, In>([["k", i.clone()]]);
+  console.log(m, new Set(["b", "a"]), new C());
+  const s: S[] = [{ kind: "sq", side: 1.5 }, { r: 2.5, kind: "c", b: true }];
+  console.log(s, s[0]!);
+  const t: [In, i64] = [i.clone(), 1];
+  console.log(t, "text", i);
+  let o: In | null = i.clone(); console.log(o); o = null; console.log(o);
+}
+`,
+    "{ up: { up: null, v: 2 }, v: 1 } [ { up: { up: null, v: 2 }, v: 1 } ] { up: null, v: 2 }\n{ a: 5, z: 'x' } [ { a: 5, z: 'x' }, { a: 2, opt: 3, z: 'b' } ] { b: [ { a: 5, z: 'x' } ], z: { a: 5, z: 'x' } }\nMap(1) { 'k' => { a: 5, z: 'x' } } Set(2) { 'b', 'a' } C { zed: 1, at: { a: 1, z: 'q' } }\n[ { kind: 'sq', side: 1.5 }, { b: true, kind: 'c', r: 2.5 } ] { kind: 'sq', side: 1.5 }\n[ { a: 5, z: 'x' }, 1 ] text { a: 5, z: 'x' }\n{ a: 5, z: 'x' }\nnull\n",
+    "each object",
+  );
+});
+
+test("a Map's entries change in place and group under Node", () => {
+  runs(
+    `type Item = { n: i64 };
+
+function main() {
+  let m = new Map<string, Item>([["a", { n: 1 }]]);
+  const before = m.get("a")!;
+  m.get("a")!.n = 4;
+  m.update("a", (v) => {
+    v.n += 1;
+  });
+  console.log(before.n, m.get("a")!.n, m.update("b", (v) => {
+    v.n = 0;
+  }));
+  let lists = new Map<[i64, i64], i64[]>();
+  lists.getOrInsert([1, 2], []).push(3);
+  lists.getOrInsert([1, 2], [9]).push(4);
+  lists.getOrInsertComputed([0, 0], (k) => [k[0] + 7]).push(8);
+  console.log(lists.get([1, 2])!.join(), lists.get([0, 0])!.join(), lists.size);
+  const groups = Map.groupBy([1, 2, 3, 4], (x) => (x % 2 === 0 ? "even" : "odd"));
+  console.log(groups.get("even")!.join(), [...groups.keys()].join());
+  console.log(Object.groupBy([1, 2, 3], (x) => (x > 1 ? "big" : "small"))["big"]!.join());
+}
+`,
+    "1 5 false\n3,4 7,8 2\n2,4 odd,even\n2,3\n",
+    "a Map's own methods",
+  );
+});
+
+test("arrays and typed arrays are made with a length under Node", () => {
+  runs(
+    `function main() {
+  const n = 3;
+  let bytes = new Uint8Array(n);
+  bytes[1] = 255;
+  console.log(bytes, bytes.length, bytes.byteLength);
+  console.log(new Float64Array(2).join(), new Int16Array([-1, 2]));
+  console.log(Array.from({ length: 2 }, (_, i) => i * 2).join());
+  console.log(Array.from({ length: -1 }, (_, i) => i).length);
+  console.log(new Array<string>(n).fill("ab").join());
+  let xs = [1];
+  xs.reserve(10);
+  xs.push(2);
+  xs.shrinkToFit();
+  console.log(xs.with(-1, 5).join(), xs.reduce((a, b) => a + b));
+  const none: i64[] | undefined = undefined;
+  console.log(none?.with(0, 1)?.length ?? 0, none?.reduce((a, b) => a + b) ?? 0);
+}
+`,
+    "Uint8Array(3) [ 0, 255, 0 ] 3 3\n0,0 Int16Array(2) [ -1, 2 ]\n0,2\n0\nab,ab,ab\n1,5 3\n0 0\n",
+    "arrays by length",
+  );
+});
+
+test("a Record prints and lists its keys as an object does under Node", () => {
+  runs(
+    `type O = { b: i64; a: i64 };
+
+class Duck {
+  name = "duck";
+  quack(): string {
+    return "quack";
+  }
+}
+
+function main() {
+  let d: Record<string, O> = { z: { b: 1, a: 2 } };
+  d["7"] = { b: 3, a: 4 };
+  console.log(d, Object.keys(d).join(), Object.entries(d).length);
+  for (const [k, v] of Object.entries(d)) console.log(k, v.a);
+  for (const k in d) console.log(k);
+  const e: Record<string, Record<string, i64>> = { q: { w: 1, "3": 2 } };
+  console.log(e, Object.keys(e["q"]!).join());
+  console.log(Object.groupBy([1, 2, 3], (x) => (x > 1 ? "big" : "small")));
+  const s: Record<string, i64> = { a: 1, ...e["q"]! };
+  console.log(s, Object.hasOwn(s, "w"));
+  const duck = new Duck();
+  console.log(Object.hasOwn(duck, "name"), Object.hasOwn(duck, "quack"));
+}
+`,
+    "{ '7': { a: 4, b: 3 }, z: { a: 2, b: 1 } } 7,z 2\n7 4\nz 2\n7\nz\n{ q: { '3': 2, w: 1 } } 3,w\n{ small: [ 1 ], big: [ 2, 3 ] }\n{ '3': 2, a: 1, w: 1 } true\ntrue false\n",
+    "a Record",
+  );
+});
+
+test("a spread of an instance leaves out its private fields under Node", () => {
+  runs(
+    `class B { private z: i64 = 9; w: i64 = 8; zed(): i64 { return this.z; } }
+class C extends B { private x: i64 = 42; y: i64 = 2; sum(): i64 { return this.x; } }
+class D { #p: i64 = 1; protected q: i64 = 5; r: i64 = 3; sum(): i64 { return this.#p + this.q; } }
+function pick(o: { x: i64; y: i64 }): string { return \`\${o.x} \${o.y}\`; }
+function main() {
+  const r = { x: 1, z: 2, ...new C() };
+  console.log(r.x, r.y, r.z, pick(r));
+  console.log({ ...new C() }, JSON.stringify({ ...new C() }));
+  const c = new C();
+  const { y, ...rest } = c;
+  console.log(y, rest);
+  console.log({ ...new D() });
+}
+`,
+    '1 2 2 1 2\n{ w: 8, y: 2 } {"w":8,"y":2}\n2 { w: 8 }\n{ r: 3 }\n',
+    "a spread of an instance",
+  );
+});
+
+test("what a js module can't say of an array is refused", () => {
+  const cases: [string, string][] = [
+    [
+      "const xs = [1]; console.log(xs.capacity);",
+      "'capacity' is not supported",
+    ],
+    [
+      "const r: Record<string, i64> = { a: 1 }; console.log([r]);",
+      "it holds a 'Record', which is a Map there",
+    ],
+    [
+      "console.log([new Uint8Array([1])]);",
+      "it holds a typed array, which is an ordinary array there",
+    ],
+  ];
+  for (const [body, reason] of cases) {
+    const dir = scratch("fish-js-refused-");
+    write(join(dir, "main.fsh"), `function main() { ${body} }\n`);
+    const run = fishc(dir, ["build", "main.fsh", "--target", "js"]);
+    assert(run.code === 1 && run.err.includes(reason), `stderr:\n${run.err}`);
+    removed(dir);
+  }
+});
+
 test("a Map keyed by a class of private fields finds each key quickly under Node", () => {
   if (!nodeReady()) {
     skip("running js modules needs FISH_TEST_NODE=1 and node");
@@ -2195,14 +2487,6 @@ async function main() {
 `,
       "error[E0803]: uses of 'shared'",
     ],
-    [
-      `function main() {
-  let m = new Map([["a", 1]]);
-  console.log(m.getOrInsert("b", 2));
-}
-`,
-      "main.fsh:3:15: error[E0803]: uses of 'Map.getOrInsert'",
-    ],
   ];
   for (const [source, wanted] of cases) {
     const said = refusal(source);
@@ -2428,5 +2712,96 @@ function main() {
     ran.code === 101 && ran.err.includes("'Math.max' of no numbers"),
     `an empty maximum: ${ran.code} ${ran.err}`,
   );
+  removed(dir);
+});
+
+test("a js module prints each argument as it is before the next one runs under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const dir = builtJs(
+    `class C { n: i64; constructor(n: i64) { this.n = n; } }
+type O = { c: C };
+type U = { u: C | null };
+function one(o: Mut<O>): i64 { o.c.n = 50; return 0; }
+function many(o: Mut<{ cs: C[] }>): i64 { o.cs[0]!.n = 50; return 0; }
+function maybe(o: Mut<U>): i64 { if (o.u !== null) o.u.n = 50; return 0; }
+function keyed(m: Mut<Map<string, O>>): i64 { m.update("a", (o) => { o.c.n = 50; }); return 0; }
+function listed(xs: Mut<C[]>): i64 { xs[0]!.n = 50; return 0; }
+function named(r: Mut<Record<string, C>>): i64 { r["a"] = new C(50); return 0; }
+class Log { n: i64 = 1; next(this: Mut<this>): i64 { this.n++; return this.n; } }
+class S { log: Log = new Log(); n: i64 = 1; }
+function main() {
+  let o: O = { c: new C(1) };
+  console.log(o, one(o), o);
+  let cs = { cs: [new C(1)] };
+  console.log(cs, many(cs), cs);
+  let u: U = { u: new C(1) };
+  console.log(u, maybe(u), u);
+  let m = new Map<string, O>([["a", { c: new C(1) }]]);
+  console.log(m, keyed(m), m);
+  let xs = [new C(1)];
+  console.log(...xs, xs, listed(xs), xs);
+  let r: Record<string, C> = { a: new C(1) };
+  console.log(r, named(r), r);
+  let s = new S();
+  console.log(s, s.log.next(), s);
+  const long = { xs: Array.from({ length: 103 }, (_, i) => i) };
+  console.log(long);
+  const json = "%j";
+  type Unsorted = { z: i64; a: i64 };
+  const unsorted: Unsorted = { z: 1, a: 2 };
+  const record: Record<string, Unsorted> = { b: { z: 3, a: 4 } };
+  console.log("%s %j %d", "x", [unsorted.clone()], 3);
+  console.log("%j", record);
+  console.log(json, unsorted);
+  console.log(json, long);
+}
+`,
+    [],
+  );
+  const ran = node(dir, "main.js");
+  const [before, after] = ["C { n: 1 }", "C { n: 50 }"];
+  const lines = [
+    `{ c: ${before} } 0 { c: ${after} }`,
+    `{ cs: [ ${before} ] } 0 { cs: [ ${after} ] }`,
+    `{ u: ${before} } 0 { u: ${after} }`,
+    `Map(1) { 'a' => { c: ${before} } } 0 Map(1) { 'a' => { c: ${after} } }`,
+    `${before} [ ${before} ] 0 [ ${after} ]`,
+    `{ a: ${before} } 0 { a: ${after} }`,
+    "S { log: Log { n: 1 }, n: 1 } 2 S { log: Log { n: 2 }, n: 1 }",
+  ];
+  assert(
+    ran.out.startsWith(`${lines.join("\n")}\n`),
+    `each value as it was: ${ran.out}${ran.err}`,
+  );
+  assert(ran.out.includes("\n     0,  1,  2,"), `numbers lined up: ${ran.out}`);
+  assert(ran.out.includes("... 3 more items"), `the end of ${ran.out}`);
+  assert(
+    ran.out.includes(
+      '\nx [{"z":1,"a":2}] 3\n{"b":{"z":3,"a":4}}\n{"z":1,"a":2}\n',
+    ),
+    `JSON in the order written: ${ran.out}`,
+  );
+  assert(ran.out.endsWith(",101,102]}\n"), `the JSON at the end of ${ran.out}`);
+  removed(dir);
+});
+
+test("a js module prints a 'Record' that may be missing under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const dir = builtJs(
+    `function main() {
+  const m = new Map<string, Record<string, i64>>([["a", { x: 1 }]]);
+  console.log(m.get("a"), m.get("b"));
+  const none: Record<string, i64> | null = null;
+  console.log(none);
+}
+`,
+    [],
+  );
+  const ran = node(dir, "main.js");
+  same(ran.out, "{ x: 1 } null\nnull\n", `node's output, with ${ran.err}`);
   removed(dir);
 });
