@@ -174,6 +174,7 @@ export class Arrays<H extends CodegenHost> {
       held.kind !== "handle" &&
       held.kind !== "interior" &&
       held.kind !== "pattern" &&
+      held.kind !== "brand" &&
       this.host.needsDrop(element);
     this.elements(element, data, length, (cg, at, i) => {
       const [v, to] = [cg.temp(), cg.temp()];

@@ -178,6 +178,8 @@ export function needsDrop(
   const r = typing.recRef(type);
   // A pattern is a string, owned as one.
   if (r.kind === "handle" || r.kind === "pattern") return true;
+  // A brand or a refinement is held as its base.
+  if (r.kind === "brand") return needsDrop(typing, r.base);
   // A member kept behind a pointer owns the block that points to.
   if (r.kind === "union")
     return r.members.some(
@@ -297,6 +299,20 @@ function writtenMembers(typing: Ref<Typing>, t: Type): Type[] {
   return membersOf(typing, t).map((m) => typing.unboxed(m));
 }
 
+// Puts each brand's base in its place, giving whether there was one.
+function unbrand(typing: Ref<Typing>, members: Mut<Type[]>): boolean {
+  let found = false;
+  for (let i: usize = 0; i < members.length; i++) {
+    const m = members[i]!;
+    if (typeof m === "string") continue;
+    const r = typing.recRef(m);
+    if (r.kind !== "brand") continue;
+    members[i] = r.base;
+    found = true;
+  }
+  return found;
+}
+
 // Whether converting a value from one type to another keeps all it owns: putting it in a
 // union, taking a union's member out, or moving it to a union holding all its members.
 export function keepsAll(typing: Mut<Typing>, from: Type, to: Type): boolean {
@@ -306,7 +322,7 @@ export function keepsAll(typing: Mut<Typing>, from: Type, to: Type): boolean {
     typing.lower(from) === typing.lower(to)
   )
     return true;
-  const fromAll = writtenMembers(typing, from);
+  let fromAll = writtenMembers(typing, from);
   // Until every body is checked an `unknown` has no members to look among. It will hold each
   // type stored in it as it is, but a literal as its base type and an enum's member as its enum.
   if (typing.kindOf(to) === "unknown") {
@@ -317,17 +333,23 @@ export function keepsAll(typing: Mut<Typing>, from: Type, to: Type): boolean {
       );
     });
   }
-  const toAll = writtenMembers(typing, to);
+  let toAll = writtenMembers(typing, to);
   if (fromAll.every((m) => toAll.includes(m))) return true;
+  // A brand is held as its base, so it is looked for among the members as that.
+  unbrand(typing, fromAll);
+  const whole =
+    unbrand(typing, toAll) && toAll.every((t) => t === toAll[0])
+      ? toAll[0]!
+      : to;
   // A union read as its member is another member too, where that has the member's fields and more.
-  if (fromAll.includes(to))
+  if (fromAll.includes(whole))
     return !fromAll.some(
       (m) =>
-        m !== to &&
+        m !== whole &&
         typeof m !== "string" &&
         needsDrop(typing, m) &&
-        typing.fits(m, to) &&
-        !keepsPart(typing, m, to),
+        typing.fits(m, whole) &&
+        !keepsPart(typing, m, whole),
     );
   for (const m of fromAll) {
     // A member both hold stays as it is, as `string[]` does from an unfolded `E | string[]` into

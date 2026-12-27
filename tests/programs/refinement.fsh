@@ -1906,3 +1906,111 @@ function main(): void throws JsonError {
   console.log(ids.v, ids.v[1]);
   console.log(read<Low>('{"v":9}').v);
 }
+// case: refinement_failed_reads_free
+// expect: fields kept nothing
+// expect: a union kept nothing
+// expect: brands kept nothing
+// expect: a fixed array kept nothing
+// expect: a tuple kept nothing
+// expect: a class kept nothing
+// expect: a query kept nothing
+// A read that fails, or finds a key twice, frees the refined and branded strings it had read, and
+// the text they are parts of.
+import process from "node:process";
+type Name = string & MaxLength<5000>;
+type Two = string & MinLength<2>;
+type Id = Brand<string, "Id">;
+@derive(Json)
+class C {
+  v: Name;
+  w: i64;
+  constructor(v: Name) {
+    this.v = v;
+    this.w = 0;
+  }
+}
+function grown(what: string, read: () => void): void {
+  let before: i64 = 0;
+  for (let i = 0; i < 1100; i++) {
+    if (i === 100) before = process.memoryUsage().heapUsed;
+    read();
+  }
+  const grew = process.memoryUsage().heapUsed - before;
+  console.log(what, grew < 1000000 ? "kept nothing" : `kept ${grew} bytes`);
+}
+function bad<T>(text: string): void {
+  try {
+    JSON.parse<T>(text);
+    console.log("read", text.length);
+  } catch (e) {
+    return;
+  }
+}
+function long(): string {
+  return "x".repeat(4000);
+}
+function cut(): string {
+  return `{"v":"${long()}","w":`;
+}
+function twice(): string {
+  return `{"v":"${long()}","v":"${long()}","w":"no"}`;
+}
+function main(): void {
+  grown("fields", () => {
+    bad<{ v: Name; w: i64 }>(cut());
+    bad<{ v: Name; w: i64 }>(twice());
+  });
+  grown("a union", () => {
+    bad<{ v: Name | Two | null; w: i64 }>(cut());
+    bad<{ v: Name | i64; w: i64 }>(twice());
+  });
+  grown("brands", () => {
+    bad<{ v: Id; w: i64 }>(cut());
+    bad<{ v: Name | Id; w: i64 }>(twice());
+  });
+  grown("a fixed array", () => bad<FixedArray<Name, 2>>(`["${long()}",5]`));
+  grown("a tuple", () => bad<[Name, i64]>(`["${long()}","no"]`));
+  grown("a class", () => {
+    bad<C>(cut());
+    bad<C>(twice());
+  });
+  grown("a query", () => {
+    try {
+      const q = new Request(`http://h/?v=${long()}&w=300`).query<{ v: Name; w: u8 }>();
+      console.log("read", q.w);
+    } catch (e) {
+      return;
+    }
+  });
+}
+// case: refinement_converted_and_kept
+// expect: name 1 name 1
+// expect: 2 2
+// expect: [ 'name 3', 'id 3' ] name 3
+// expect: { n: 'name 4', t: 'id 4' }
+// expect: { n: 'name 1', t: 'id 1' }
+// A refined or branded string goes into a union of plain types, and out again, with one owner.
+type Name = string & MaxLength<60>;
+type Id = Brand<string, "Id">;
+type Plain = { n: string | i64; t: string | i64 };
+function name(i: i64): Name | i64 {
+  return i === 2 ? i : (`name ${i}` as Name);
+}
+function shown(i: i64): void {
+  const held = name(i);
+  const wide: string | i64 = held;
+  const again: string | i64 | null = name(i);
+  console.log(wide, again);
+}
+function main(): void {
+  shown(1);
+  shown(2);
+  let all: (string | i64)[] = [];
+  all.push(name(3));
+  all.push("id 3" as Id);
+  console.log(all, all[0]);
+  let plain: Plain = { n: name(4), t: "id 4" as Id };
+  console.log(plain);
+  plain = { n: name(1), t: "id 1" as Id };
+  console.log(plain);
+}

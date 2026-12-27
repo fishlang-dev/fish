@@ -963,7 +963,8 @@ export class Cells<H extends CodegenHost> {
         held !== undefined &&
         held.kind !== "handle" &&
         held.kind !== "interior" &&
-        held.kind !== "pattern"
+        held.kind !== "pattern" &&
+        held.kind !== "brand"
       ) {
         const value = this.host.tables.typing.rec(t).value;
         const made = this.statements().copiedWhole(
