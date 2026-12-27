@@ -1341,7 +1341,8 @@ export class Coercion<C extends Context> {
     if (
       to === undefined ||
       this.ctx.tables().typing.lower(held) !==
-        this.ctx.tables().typing.lower(to)
+        this.ctx.tables().typing.lower(to) ||
+      !this.ctx.tables().typing.fits(held, to)
     ) {
       throw catalogued(
         "E0101",
@@ -2743,6 +2744,18 @@ export class Coercion<C extends Context> {
     if (this.typing().promiseElement(this.typing().rec(to).of) !== undefined) {
       const lowered = this.ctx.tables().typing.lower(type);
       this.boxingFuture(e, lowered, to, message);
+      // Lowering forgets a refinement or a brand in what the promise gives.
+      const r = recOf(this.typing(), type);
+      if (
+        r?.kind === "future" &&
+        !this.ctx
+          .tables()
+          .typing.fits(
+            r.gives,
+            this.typing().promiseElement(this.typing().rec(to).of)!,
+          )
+      )
+        throw new CompileError("E0101", message, e.start, e.end);
       return;
     }
     const low = this.ctx.tables().typing.lower(type);
@@ -4379,7 +4392,22 @@ export class Coercion<C extends Context> {
         ),
         this.cloneExprFix(e.expr, lowFrom),
       );
-    if (this.skipsRefinement(from, to))
+    if (this.skipsRefinement(from, to)) {
+      const one = this.refinementIn(to);
+      if (one !== undefined)
+        throw catalogued(
+          "E0111",
+          "expr.asOneRefinement",
+          [
+            this.typing().show(from),
+            this.typing().show(to),
+            membersOf(this.typing(), to).includes("null")
+              ? `x === null ? null : x as ${this.typing().show(one)}`
+              : `x as ${this.typing().show(one)}`,
+          ],
+          e.start,
+          e.end,
+        );
       throw catalogued(
         "E0111",
         this.ctx.tables().typing.fits(to, from)
@@ -4389,6 +4417,7 @@ export class Coercion<C extends Context> {
         e.start,
         e.end,
       );
+    }
     // A brand is made and taken apart with 'as', between its base and what converts to it.
     const fb = this.typing().unbranded(from);
     const tb = this.typing().unbranded(to);
@@ -4558,6 +4587,14 @@ export class Coercion<C extends Context> {
         return true;
     }
     return false;
+  }
+
+  // The first refinement a union names, which a cast to it alone would check.
+  private refinementIn(to: Type): Type | undefined {
+    return membersOf(this.typing(), to).find((m) => {
+      const r = recOf(this.typing(), m);
+      return r?.kind === "brand" && r.refine !== undefined;
+    });
   }
 
   // Whether a value is written `as const`, as checking has it so far.

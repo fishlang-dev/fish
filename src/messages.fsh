@@ -173,6 +173,8 @@ export const ENGLISH: Record<string, string> = {
     "'as' can't narrow '{0}' to '{1}', since nothing would check it while the program runs; narrow it with a check, like 'typeof', 'instanceof' or '!== null'",
   "expr.asNeither":
     "'{0}' can't be converted to '{1}' with 'as', since neither fits the other",
+  "expr.asOneRefinement":
+    "'as' can't narrow '{0}' to '{1}', since nothing would tell what it refines while the program runs; check for its other members first, then cast to one refinement, which is checked, as in '{2}'",
   "expr.assertArgs":
     "'assert' takes a condition and an optional message, as in 'assert(n > 0, \"n is positive\")'",
   "expr.assertMessage": "an assertion's message is a string, not '{0}'",

@@ -2716,6 +2716,14 @@ export class Typing {
       const classArgs: Type[] =
         r.kind === "class" && r.generic !== undefined ? r.generic.args : [];
       let dynParts: Type[] = [];
+      const carrier = this.carrierOf(t);
+      if (carrier !== undefined) {
+        dynParts.push(this.carries(carrier)!);
+        const last = this.returned.get(carrier);
+        if (last !== undefined) dynParts.push(last);
+        const sent = this.sent.get(carrier);
+        if (sent !== undefined) dynParts.push(sent);
+      }
       if (r.kind === "dyn") {
         const iface = this.rec(r.of);
         for (const m of iface.methods) {
@@ -2752,7 +2760,7 @@ export class Typing {
                                 ? [r.gives]
                                 : r.kind === "generator"
                                   ? [r.yields]
-                                  : r.kind === "dyn"
+                                  : r.kind === "dyn" || r.kind === "interface"
                                     ? dynParts
                                     : [];
       found = r.kind === kind || parts.some((p) => this.holdsKind(p, kind));
@@ -2767,16 +2775,83 @@ export class Typing {
   // would make a plain string: then fitting decides, part by part.
   sameLowered(this: Mut<this>, from: Type, to: Type): boolean {
     if (this.lower(from) !== this.lower(to)) return false;
+    const carried = this.carriesAs(from, to);
+    if (carried !== undefined) return carried;
     if (this.holdsPattern(to))
       return (
         this.holdsPattern(from) && this.shapeKey(from) === this.shapeKey(to)
       );
-    if (!this.holdsBrand(to)) return true;
+    // What goes in through `to` is read through `from`, so neither is a type written there one to
+    // its base: `fits` compares those where they are.
+    if (!this.holdsBrand(to)) return !this.writesKept(from);
     // Brands compare once type parameters stand for what they are, where that keeps them.
     const target = this.lowerKeepingBrands(to);
     if (this.holdsBrand(target))
       return this.lowerKeepingBrands(from) === target;
     return this.holdsBrand(from) && this.shapeKey(from) === this.shapeKey(to);
+  }
+
+  // Whether a value of `t` has a brand or a pattern where another holder of it can write: behind a
+  // mutable reference, in an Atomic, a Lock or a Cell, or in what its clones share.
+  private writesKept(this: Mut<this>, t: Type): boolean {
+    if (!this.holdsBrand(t) && !this.holdsPattern(t)) return false;
+    return this.partsOf(t, true).some((u) => {
+      const r = this.recOf(u);
+      const into =
+        r?.kind === "ref" && r.mutable
+          ? r.to
+          : r?.kind === "interior" ||
+              r?.kind === "shared" ||
+              (r?.kind === "block" && r.which === "Channel")
+            ? r.of
+            : undefined;
+      return (
+        into !== undefined && (this.holdsBrand(into) || this.holdsPattern(into))
+      );
+    });
+  }
+
+  // Whether a boxed promise or generator of one type is one of another laid out alike: what it
+  // gives fits what the other gives, and what the other is sent fits what it is. Undefined when
+  // either is neither.
+  private carriesAs(
+    this: Mut<this>,
+    from: Type,
+    to: Type,
+  ): boolean | undefined {
+    const a = this.carrierOf(from);
+    const b = this.carrierOf(to);
+    if (a === undefined || b === undefined) return undefined;
+    const last = this.returned.get(a);
+    const lastTo = this.returned.get(b);
+    const sent = this.sent.get(a);
+    const sentTo = this.sent.get(b);
+    return (
+      this.fits(this.carries(a)!, this.carries(b)!) &&
+      (last === undefined || lastTo === undefined || this.fits(last, lastTo)) &&
+      (sent === undefined || sentTo === undefined || this.fits(sentTo, sent))
+    );
+  }
+
+  // The `Promise<T>` or generator interface `t` is, or is a Dyn of.
+  private carrierOf(t: Type): InterfaceType | undefined {
+    const r = this.recOf(t);
+    const of =
+      r?.kind === "dyn"
+        ? r.of
+        : r?.kind === "interface"
+          ? (t as InterfaceType)
+          : undefined;
+    return of !== undefined && this.carries(of) !== undefined ? of : undefined;
+  }
+
+  // What a `Promise<T>` or a generator interface gives.
+  private carries(of: InterfaceType): Type | undefined {
+    return (
+      this.promised.get(of) ??
+      this.elements.get(of) ??
+      this.asyncElements.get(of)
+    );
   }
 
   private interiors = new Map<string, InteriorType>();
@@ -4470,19 +4545,32 @@ export class Typing {
     return t === undefined || this.lower(t) === "void" ? undefined : t;
   }
 
+  private loweredAs(
+    this: Mut<this>,
+    t: Type,
+    keep: boolean,
+    patterns: boolean,
+  ): Type {
+    return keep ? this.lowerKeepingBrands(t, patterns) : this.lower(t);
+  }
+
   // The generator or promise interface `of` stands for with what it yields or gives lowered, or
   // undefined when `of` is neither or lowering changes nothing. These are made from what they
   // carry rather than from type arguments, so lowering a generic one's arguments can't reach them.
   private generatorLowered(
     this: Mut<this>,
     of: InterfaceType,
+    keep = false,
+    patterns = false,
   ): InterfaceType | undefined {
     const gives = this.promised.get(of);
     if (gives !== undefined) {
-      const lowered = this.lower(gives);
+      const lowered = this.loweredAs(gives, keep, patterns);
       const thrown = this.promiseErrors.get(of);
       const loweredThrown =
-        thrown === undefined ? undefined : this.lower(thrown);
+        thrown === undefined
+          ? undefined
+          : this.loweredAs(thrown, keep, patterns);
       if (lowered === gives && loweredThrown === thrown) return undefined;
       if (!this.borrowing.has(of))
         return this.promiseInterface(lowered, loweredThrown);
@@ -4490,24 +4578,27 @@ export class Typing {
       return this.rec(lent).of;
     }
     const sends = this.sent.get(of);
-    const sendsLowered = sends === undefined ? undefined : this.lower(sends);
+    const sendsLowered =
+      sends === undefined ? undefined : this.loweredAs(sends, keep, patterns);
     const sending: Type | undefined = this.unsent.has(of)
       ? "void"
       : sendsLowered;
     const none = this.yieldsNone.has(of);
     const yieldsAsync = this.asyncElements.get(of);
     if (yieldsAsync !== undefined) {
-      const lowered = this.lower(yieldsAsync);
+      const lowered = this.loweredAs(yieldsAsync, keep, patterns);
       return lowered === yieldsAsync && sendsLowered === sends
         ? undefined
         : this.asyncGeneratorInterface(none ? "void" : lowered, sending);
     }
     const yields = this.elements.get(of);
     if (yields === undefined) return undefined;
-    const lowered = this.lower(yields);
+    const lowered = this.loweredAs(yields, keep, patterns);
     const returned = this.returned.get(of);
     const returnedLowered =
-      returned === undefined ? undefined : this.lower(returned);
+      returned === undefined
+        ? undefined
+        : this.loweredAs(returned, keep, patterns);
     if (
       lowered === yields &&
       sendsLowered === sends &&
@@ -4649,10 +4740,11 @@ export class Typing {
 
   // What `t` gives as an `Iterable<T>` without a method of its own: a generator's values, an array's
   // or a Set's members, a Map's `[key, value]` pairs, or a string's one-character strings.
-  iteratedBy(this: Mut<this>, t: Type): Type | undefined {
+  iteratedBy(this: Mut<this>, t: Type, keep = false): Type | undefined {
     const bounded = this.iterableElement(t);
     if (bounded !== undefined) return bounded;
-    const held = this.lower(t);
+    const kept = this.loweredAs(t, keep, true);
+    const held = this.unbranded(kept);
     if (held === "string") return "string";
     const r = this.recOf(held);
     if (
@@ -6199,6 +6291,11 @@ export class Typing {
       const of = this.lowerKeepingBrands(r.of, patterns);
       return this.sharedType(of, r.which);
     }
+    const carrier = this.carrierOf(t);
+    if (carrier !== undefined) {
+      const of = this.generatorLowered(carrier, true, patterns) ?? carrier;
+      return r.kind === "dyn" ? this.dynType(of) : of;
+    }
     return this.lower(t);
   }
 
@@ -6968,6 +7065,18 @@ export class Typing {
   // instance with at least the fields of the object type `to`, each fitting in turn.
   private assumed = new Set<string>();
 
+  // Whether what points at a `from`, or gives one, may point at a `to` or give one: both are
+  // stored alike, and each value of the first is one of the second, so an `i64` isn't read as a
+  // refinement of one. A mutable one takes the reverse too, since what is written through it goes
+  // back to the first.
+  pointsAs(this: Mut<this>, from: Type, to: Type, mutable = false): boolean {
+    return (
+      this.lower(from) === this.lower(to) &&
+      this.fits(from, to) &&
+      (!mutable || this.fits(to, from))
+    );
+  }
+
   // What a type parameter in an instance stands for, or any other type itself.
   private paramTarget(t: Type): Type {
     if (typeof t === "string") return t;
@@ -7029,8 +7138,7 @@ export class Typing {
       return (
         (fr.throws === undefined ||
           (thrown !== undefined && this.fits(fr.throws, thrown))) &&
-        this.lower(fr.gives) ===
-          this.lower(this.promised.get(to as InterfaceType)!)
+        this.pointsAs(fr.gives, this.promised.get(to as InterfaceType)!)
       );
     }
     // A reference reads the value where it lives, so it fits only a reference to the same type;
@@ -7042,7 +7150,7 @@ export class Typing {
       const tr = this.rec(to as RefType);
       return (
         (fr.mutable || !tr.mutable) &&
-        this.lower(this.unfold(fr.to)) === this.lower(tr.to)
+        this.pointsAs(this.unfold(fr.to), tr.to, tr.mutable)
       );
     }
     // Any regex is a `RegExp`; all of them are the same pointer to a program.
@@ -7058,7 +7166,7 @@ export class Typing {
       const fr = this.rec(from as PointerType);
       const tr = this.rec(to as PointerType);
       return (
-        (fr.mutable || !tr.mutable) && this.lower(fr.to) === this.lower(tr.to)
+        (fr.mutable || !tr.mutable) && this.pointsAs(fr.to, tr.to, tr.mutable)
       );
     }
     // A recursive type is the type it stands for. Its type holds it again, so a pair being

@@ -220,15 +220,14 @@ function check(
   // over it reads; a class is one through its `[Symbol.iterator]` method, checked as any method.
   const iterable = members.typingView().iterableElement(trait);
   const gives =
-    iterable === undefined ? undefined : members.typing().iteratedBy(type);
+    iterable === undefined
+      ? undefined
+      : members.typing().iteratedBy(type, true);
   // A pair is the `readonly [K, V]` a table's entries are written as, whether or not it is readonly.
   if (gives !== undefined && iterable !== undefined) {
     const givesWritable = members.typing().writable(gives);
     const wantsWritable = members.typing().writable(iterable);
-    if (
-      members.typing().lower(givesWritable) ===
-      members.typing().lower(wantsWritable)
-    )
+    if (members.typing().pointsAs(givesWritable, wantsWritable))
       return undefined;
     const loweredGives = members.typing().lower(gives);
     if (
@@ -258,7 +257,7 @@ function check(
     const element = members.typingView().promiseElement(trait);
     if (element === undefined)
       return `a promise has no members, which type '${members.typingView().rec(trait).name}' expects`;
-    return members.typing().lower(t.gives) === members.typing().lower(element)
+    return members.typing().pointsAs(t.gives, element)
       ? undefined
       : `it gives '${members.typingView().show(t.gives)}', not '${members.typingView().show(element)}'`;
   }
@@ -275,8 +274,7 @@ function check(
     const sends = members.typingView().generatorSends(trait);
     if (
       sends !== undefined &&
-      (t.sends === undefined ||
-        members.typing().lower(t.sends) !== members.typing().lower(sends))
+      (t.sends === undefined || !members.typing().pointsAs(sends, t.sends))
     )
       return `its 'next' takes ${t.sends === undefined ? "nothing" : `'${members.typingView().show(t.sends)}'`}, not '${members.typingView().show(sends)}'`;
     // One sent `void` is resumed with nothing, so it takes only one that allows it.
@@ -288,8 +286,6 @@ function check(
       return `its 'next' takes '${members.typingView().show(t.sends)}', not 'void'`;
     // What the last `next()` gives is part of its result's layout, so it must match exactly.
     const returned = members.typingView().generatorReturns(trait);
-    const returnedNow =
-      t.returns === undefined ? undefined : members.typing().lower(t.returns);
     const returnsIt =
       t.returns !== undefined &&
       describes(members, returned) &&
@@ -298,9 +294,9 @@ function check(
         returnsFit(members, at.clone(), t.returns, returned!));
     if (
       !returnsIt &&
-      (returned === undefined
-        ? undefined
-        : members.typing().lower(returned)) !== returnedNow
+      (returned === undefined || t.returns === undefined
+        ? returned !== t.returns
+        : !members.typing().pointsAs(t.returns, returned))
     )
       return `it returns ${t.returns === undefined ? "nothing" : `'${members.typingView().show(t.returns)}'`}, not ${returned === undefined ? "nothing" : `'${members.typingView().show(returned)}'`}`;
     // One yielding generators, or values an interface describes, yields a type satisfying it.
@@ -309,7 +305,7 @@ function check(
       returnsFit(members, at.clone(), t.yields, element)
     )
       return undefined;
-    return members.typing().lower(t.yields) === members.typing().lower(element)
+    return members.typing().pointsAs(t.yields, element)
       ? undefined
       : `it yields '${members.typingView().show(t.yields)}', not '${members.typingView().yieldsVoid(trait) ? "void" : members.typingView().show(element)}'`;
   }
