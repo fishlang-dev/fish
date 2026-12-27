@@ -4379,6 +4379,16 @@ export class Coercion<C extends Context> {
         ),
         this.cloneExprFix(e.expr, lowFrom),
       );
+    if (this.skipsRefinement(from, to))
+      throw catalogued(
+        "E0111",
+        this.ctx.tables().typing.fits(to, from)
+          ? "expr.asNarrow"
+          : "expr.asNeither",
+        [this.typing().show(from), this.typing().show(to)],
+        e.start,
+        e.end,
+      );
     // A brand is made and taken apart with 'as', between its base and what converts to it.
     const fb = this.typing().unbranded(from);
     const tb = this.typing().unbranded(to);
@@ -4508,6 +4518,46 @@ export class Coercion<C extends Context> {
       if (!held) return false;
     }
     return true;
+  }
+
+  // Whether `as` would take a value for a refinement or a pattern it may not hold to. A cast to
+  // one refinement is checked as the program runs; any other checks a union's tag at most, which
+  // two members told apart only by what they hold to share.
+  private skipsRefinement(this: Mut<this>, from: Type, to: Type): boolean {
+    const typing: Mut<Typing> = this.ctx.tables().typing;
+    if (!typing.holdsBrand(to) && !typing.holdsPattern(to)) return false;
+    const into = typing.lowerKeepingBrands(to, true);
+    if (kindOf(typing, into) === "brand") return false;
+    let refined: Type[] = [];
+    for (const t of membersOf(typing, into))
+      if (
+        typing.holdsPattern(t) ||
+        typing.holdsPart(
+          t,
+          (u) => {
+            const r = recOf(typing, u);
+            return r?.kind === "brand" && r.refine !== undefined;
+          },
+          true,
+        )
+      )
+        refined.push(typing.lower(typing.unfold(t)));
+    if (refined.length === 0) return false;
+    const converts = isNumeric(typing.unbranded(into));
+    const whole = typing.lowerKeepingBrands(from, true);
+    for (const m of membersOf(typing, whole)) {
+      const low = typing.lower(typing.unfold(m));
+      const stored =
+        kindOf(typing, low) === "literal"
+          ? typing.baseOf(low as LiteralType)
+          : low;
+      if (
+        (refined.includes(stored) || (converts && isNumeric(stored))) &&
+        !typing.fits(m, into)
+      )
+        return true;
+    }
+    return false;
   }
 
   // Whether a value is written `as const`, as checking has it so far.

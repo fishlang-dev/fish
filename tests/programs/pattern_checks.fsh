@@ -92,3 +92,27 @@ function main() {
 function main() {
   console.log(parsePattern("1px"));
 }
+// case: pattern_as_drops_another_pattern
+type Tag = `a-${string}`
+type Mark = `b-${string}`
+
+function made(n: i64): Tag | Mark | i64 {
+  return n > 1 ? "b-1" : "a-1"
+}
+
+function main() {
+  console.log(made(2) as Tag | i64)
+}
+// error: 'as' can't narrow
+// case: pattern_as_drops_another_pattern_for_one
+type Tag = `a-${string}`
+type Mark = `b-${string}`
+
+function made(n: i64): Tag | Mark | i64 {
+  return n > 1 ? "b-1" : "a-1"
+}
+
+function main() {
+  console.log(made(2) as Tag)
+}
+// error: 'as' can't narrow
