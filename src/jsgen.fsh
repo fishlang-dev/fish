@@ -45,6 +45,7 @@ import {
   isNumeric,
   type Integer,
   type ObjectType,
+  type UnionType,
   type ArrayType,
   type Type,
   type Typing,
@@ -56,7 +57,7 @@ import { jsRuntime } from "./jsruntime.fsh";
 import { printStream } from "./context.fsh";
 import { placeName } from "./comptime.fsh";
 import { brief, jsonFieldsOf } from "./emit.fsh";
-import { jsonReadAs } from "./rendering.fsh";
+import { jsonReadAs, keyWants, membersRead } from "./rendering.fsh";
 import { category } from "./narrow.fsh";
 import { lowerInstance, type Hir } from "./hir.fsh";
 import { madeConst } from "./startup.fsh";
@@ -174,13 +175,14 @@ class JsEmitter {
   // place in `hirs` by instance.
   hirs: Hir[] = [];
   hirAt = new Map<InstanceId, usize>();
-  // The types values are tested against and JSON is read as, by their places in the module's table,
-  // and whether anything is tested and anything read.
+  // The types values are tested against and JSON is read and written as, by their places in the
+  // module's table, and whether anything is tested, read and written.
   shapes: Shape[] = [];
   shapeAt = new Map<string, usize>();
   told = false;
   readsJson = false;
   mixed: boolean | undefined = undefined;
+  writesJson = false;
 
   constructor(checked: Checked, options: JsOptions) {
     this.checked = checked;
@@ -468,7 +470,13 @@ class JsEmitter {
     for (let i: usize = 0; i < this.shapes.length; i++)
       shapes.push(this.shapeText({ ...this.shapes[i]! }));
     let out: string[] = [
-      jsRuntime(this.release, shapes.length > 0, this.told, this.readsJson),
+      jsRuntime(
+        this.release,
+        shapes.length > 0,
+        this.told,
+        this.readsJson,
+        this.writesJson,
+      ),
     ];
     if (shapes.length > 0) out.push(`$fsh.types([${shapes.join(", ")}]);`);
     const order = [...this.classOrder];
@@ -1134,8 +1142,9 @@ class JsEmitter {
     leaves: boolean = false,
   ): usize {
     let t = type;
-    // A recursive type's block is read as JSON as a type of its own.
-    for (;;) {
+    // A recursive type's block is read as JSON as a type of its own. A union's leaves are counted as
+    // it is held.
+    while (!leaves) {
       const read = jsonReadAs(this.checked.tables.typing, t);
       const next = this.stripped(read);
       if (next === t) break;
@@ -1190,12 +1199,24 @@ class JsEmitter {
         return `["ref", ${this.shape(r.base, r.base)}, ${lo}, ${hi}, ${JSON.stringify(what)}]`;
       }
       case "union": {
-        const [members, all] = [r.members.slice(), this.membersOf(s.written)];
+        const typing: Mut<Typing> = this.checked.tables.typing;
+        const members = membersRead(typing, t as UnionType);
+        const all = this.membersOf(s.written);
         let at: usize[] = [];
+        // Written as JSON, a value held as one of several objects, or as an f32 or another number,
+        // is asked which it is.
+        let several: usize = 0;
         for (const m of members) {
-          const as = all.find((x) => this.checked.tables.typing.lower(x) === m);
+          const low = this.checked.tables.typing.lower(m);
+          const as = all.find(
+            (x) => this.checked.tables.typing.lower(x) === low,
+          );
           at.push(this.shape(m, as ?? m));
+          const held = this.plain(m);
+          if (typeof held !== "string") several++;
+          else if (held === "f32") several = 2;
         }
+        if (this.writesJson && several > 1) this.told = true;
         return `["or", [${at.join(", ")}], ${JSON.stringify(this.checked.tables.typing.show(t))}]`;
       }
       case "array": {
@@ -1205,8 +1226,13 @@ class JsEmitter {
             : r.element;
         return `["arr", ${this.shape(r.element, as)}]`;
       }
-      case "fixed":
-        return `["fix", ${this.shape(r.element, r.element)}, ${r.size}]`;
+      case "fixed": {
+        const as =
+          spelled !== undefined && spelled.kind === "fixed"
+            ? spelled.element
+            : r.element;
+        return `["fix", ${this.shape(r.element, as)}, ${r.size}]`;
+      }
       case "map": {
         const as =
           spelled !== undefined && spelled.kind === "map"
@@ -1215,15 +1241,21 @@ class JsEmitter {
         const key = this.shape(r.key, r.key);
         return r.set
           ? `["set", ${key}]`
-          : `["map", ${key}, ${this.shape(r.value, as)}]`;
+          : `["map", ${key}, ${this.shape(r.value, as)}, ${JSON.stringify(keyWants(this.checked.tables.typing, r.key))}${r.dict === true ? ", true" : ""}]`;
       }
       case "object": {
-        const fields = r.fields.slice();
+        const fields = this.checked.tables.typing.fieldsAsWritten(
+          t as Exclude<Type, string> as ObjectType,
+        );
+        // The fields as the type was spelled there, which says which empty ones are left off.
+        const spelt =
+          spelled !== undefined && spelled.kind === "object"
+            ? this.checked.tables.typing.fieldsAsWritten(
+                s.written as Exclude<Type, string> as ObjectType,
+              )
+            : fields.slice();
         if (r.tuple !== true) {
-          let as =
-            spelled !== undefined && spelled.kind === "object"
-              ? spelled.fields.slice()
-              : fields.slice();
+          let as = spelt.slice();
           const typing: Ref<Typing> = this.checked.tables.typing;
           const order =
             typing.declaredOrder(s.written) ?? typing.declaredOrder(t);
@@ -1232,16 +1264,23 @@ class JsEmitter {
           return `["obj", [${this.objectFields(fields, as)}]]`;
         }
         const required = r.required;
+        let as = new Map<string, Type>();
+        for (const f of spelt) as.set(f.name, f.type);
         const rest = fields.find((f) => f.name === "...")?.type;
+        const restAs = as.get("...") ?? rest;
         let fixed = fields.filter((f) => /^\d/.test(f.name));
         fixed.sort((a, b) => parseInt(a.name)! - parseInt(b.name)!);
-        const at = fixed.map((f) => this.shape(f.type, f.type));
+        const at = fixed.map((f) =>
+          this.shape(f.type, as.get(f.name) ?? f.type),
+        );
         let last = fields.filter((f) => f.name.startsWith("-"));
         last.sort((a, b) => parseInt(a.name)! - parseInt(b.name)!);
-        const after = last.map((f) => this.shape(f.type, f.type));
+        const after = last.map((f) =>
+          this.shape(f.type, as.get(f.name) ?? f.type),
+        );
         const tail =
           rest !== undefined
-            ? `, ${this.shape(this.elementOf(rest!), this.elementOf(rest!))}${after.length > 0 ? `, [${after.join(", ")}]` : ""}`
+            ? `, ${this.shape(this.elementOf(rest!), this.elementOf(restAs!))}${after.length > 0 ? `, [${after.join(", ")}]` : ""}`
             : "";
         return `["tup", [${at.join(", ")}], ${required ?? fixed.length}${tail}]`;
       }
@@ -1249,8 +1288,13 @@ class JsEmitter {
         const c = t as Exclude<Type, string> as ClassType;
         const name = this.classNames.get(idOf(c));
         const held = name !== undefined ? `, () => ${name}` : "";
-        if (!this.readsJson) return `["cls", []${held}]`;
-        const fields = jsonFieldsOf(this.checked.tables.typing, c, true, true);
+        if (!this.readsJson && !this.writesJson) return `["cls", []${held}]`;
+        if (r.raw === true) return `["cls", []${held}, true]`;
+        const as =
+          spelled !== undefined && spelled.kind === "class"
+            ? (s.written as Exclude<Type, string> as ClassType)
+            : c;
+        const fields = jsonFieldsOf(this.checked.tables.typing, as, true, true);
         let parts: string[] = [];
         for (const f of fields) {
           const flags =
@@ -1861,11 +1905,23 @@ class JsEmitter {
     }
     const json = this.checked.tables.jsonCalls.get(e);
     if (json === "parse") return this.parsedJson(e);
+    if (json === "stringify") return this.writtenJson(e);
+    if (this.checked.tables.kindTests.get(e) === "RawJSON") {
+      const members = this.leaves(this.givenBy(e.args[0]!)!);
+      const raw = members.find((m) => {
+        const r = this.checked.tables.typing.recOf(m.held);
+        return r !== undefined && r.kind === "class" && r.raw === true;
+      });
+      const x = this.value(e.args[0]!);
+      return raw === undefined
+        ? `(${x}, false)`
+        : `(${x} instanceof ${this.reachClass(raw.held as Exclude<Type, string> as ClassType, e)})`;
+    }
+    const big = this.checked.tables.maths.has(e) ? this.bigMath(e) : undefined;
+    if (big !== undefined) return big;
     const args = this.args(e.args);
     const open = e.optional ? "?.(" : "(";
     if (target === undefined) {
-      if (json === "stringify" && this.writesMaps(e))
-        return `JSON.stringify(${this.value(e.args[0]!)}, ($k, $v) => ($v instanceof globalThis.Map ? globalThis.Object.fromEntries($v) : $v)${e.args.length > 2 ? `, ${this.value(e.args[2]!)}` : ""})`;
       const on =
         callee.kind === "member"
           ? this.present(this.typeOf(callee.object))
@@ -1932,18 +1988,41 @@ class JsEmitter {
     return `${this.functionName(target!, e)}${open}${given})`;
   }
 
-  // Whether `JSON.stringify` is given a type holding a Map, which JavaScript's writes as `{}`.
-  writesMaps(e: Ref<Extract<Expr, { kind: "call" }>>): boolean {
-    const t = this.typeOf(e.args[0]!);
-    return (
-      t !== undefined &&
-      (e.args.length < 2 || e.args[1]!.kind === "null") &&
-      this.checked.tables.typing.holdsPart(
-        t!,
-        (u) => this.kind(u) === "map",
-        true,
-      )
-    );
+  // `JSON.stringify(x, keys, indent)`: x written by its type, as native code writes it. JavaScript's
+  // own writes the names, the empty fields and the Maps as it holds them, and no BigInt.
+  /** @throws {CompileError} */
+  writtenJson(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+  ): string {
+    const x: Ref<Expr> = e.args[0]!;
+    const type = this.inst(this.current).spelled?.get(x) ?? this.givenBy(x)!;
+    const held = this.plain(type);
+    if (e.args.length === 1 && (held === "string" || held === "boolean"))
+      return `JSON.stringify(${this.args(e.args)})`;
+    this.writesJson = true;
+    const rest = e.args.slice(1).map((a) => this.value(a));
+    return `$fsh.stringify(${this.value(x)}, ${[`${this.shape(type, type)}`, ...rest].join(", ")})`;
+  }
+
+  // `Math.min`, `max`, `abs` or `sign` of what JavaScript holds as BigInts, which its own refuse.
+  /** @throws {CompileError} */
+  bigMath(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+  ): string | undefined {
+    const t = this.integer(this.typeOf(e));
+    if (t === undefined || heldAs(t) !== "big" || e.callee.kind !== "member")
+      return undefined;
+    const name = e.callee.name;
+    const args = this.args(e.args);
+    if (name === "min" || name === "max")
+      return `[${args}].reduce(($a, $b) => ($b ${name === "max" ? ">" : "<"} $a ? $b : $a))`;
+    if (name === "sign")
+      return `(($v) => ($v > 0n ? 1n : $v < 0n ? -1n : 0n))(${args})`;
+    if (name === "abs")
+      return `(($v) => ($v < 0n ? $fsh.ar("-", 0n, $v, ${JSON.stringify(t)}, ${this.place(e)}, "negate") : $v))(${args})`;
+    return undefined;
   }
 
   // The calls only the native runtime can make.

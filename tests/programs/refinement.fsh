@@ -1237,3 +1237,60 @@ function told(b: boolean): i64 {
 function main() {
   console.log(told(true), told(false))
 }
+
+// case: refinement_read_from_json_where_it_is_held
+// expect: 5 null
+// expect: expected null | i64 & Range<0, 150> at $.age
+// expect: expected an integer from 0 to 150 at $.ages.b
+// expect: expected a key that is a string of 2 to 5 characters at $.names.x
+// expect: expected an integer from 0 to 150 at $.pair[0]
+// expect: expected an integer from 0 to 150 at $.kids[0].v
+// expect: expected an integer from 0 to 150 at $.kept[0].Of
+// expect: expected null | i64 & Range<0, 150> at $.c.age
+// expect: 900 expected i64 & Range<0, 150> | i64 & Range<200, 300> at $
+// JSON checks a refinement wherever the type holds it: in an optional, a Map's value or key, a
+// tuple, a recursive type, an enum's variant and a class. A union takes what any member takes, so
+// one with the refinement's base beside it takes any number.
+type Age = i64 & Range<0, 150>
+type Score = i64 & Range<200, 300>
+type Name = string & MinLength<2> & MaxLength<5>
+type Tree = { v: Age; kids: Tree[] }
+@derive(Json)
+enum Kept { Of(Age), None }
+@derive(Json)
+class C {
+  age: Age | null
+  constructor(age: Age | null) { this.age = age }
+}
+type All = {
+  age: Age | null
+  ages?: Map<string, Age>
+  names?: Map<Name, i64>
+  pair?: [Age, string]
+  kids?: Tree[]
+  kept?: Kept[]
+  c?: C
+}
+function read<T>(text: string): string {
+  try {
+    const v = JSON.parse<T>(text)
+    return JSON.stringify(v)
+  } catch (e) {
+    return e.message
+  }
+}
+function main() throws JsonError {
+  const all = JSON.parse<All>('{"age":5,"ages":{"a":1},"names":{"abc":1},"pair":[1,"a"],"kids":[{"v":1,"kids":[]}],"kept":["None",{"Of":3}],"c":{"age":7}}')
+  console.log(all.age, JSON.parse<All>("{}").age)
+  for (const text of [
+    '{"age":900}',
+    '{"ages":{"a":1,"b":900}}',
+    '{"names":{"x":1}}',
+    '{"pair":[900,"a"]}',
+    '{"kids":[{"v":900,"kids":[]}]}',
+    '{"kept":[{"Of":900}]}',
+    '{"c":{"age":900}}',
+  ])
+    console.log(read<All>(text))
+  console.log(read<Age | i64>("900"), read<Age | Score>("170"))
+}

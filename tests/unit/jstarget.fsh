@@ -936,3 +936,89 @@ function main() {
     removed(dir);
   }
 });
+
+test("a js module checks a refinement wherever JSON holds one, and writes JSON as native code does under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const source = `type Age = i64 & Range<0, 150>;
+type Name = string & MinLength<2>;
+type Tree = { v: Age; kids: Tree[] };
+type All = { age: Age | null; ages?: Map<string, Age>; names?: Map<Name, i64>; pair?: [Age, string]; tree?: Tree };
+
+@derive(Json)
+class P {
+  @json.rename("user id") id: u64 = 18446744073709551615;
+  @json.skip @json.default("x") secret: string = "s";
+  note?: string;
+}
+
+@derive(Json)
+class Q extends P {
+  @json.rename("list") tags: string[] = ["a"];
+  m: Map<string, i64> = new Map<string, i64>([["z", 1], ["1", 2]]);
+}
+
+type U = { k: "a"; v: i128 } | { k: "b"; v: Q | null };
+
+function of(i: i64): P | Q {
+  return i === 0 ? new P() : new Q();
+}
+
+function read(text: string) {
+  try {
+    const v = JSON.parse<All>(text);
+    console.log(JSON.stringify(v));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+
+function main(): void throws JsonError {
+  read('{"age":5,"ages":{"a":1},"names":{"abc":1},"pair":[1,"a"],"tree":{"v":1,"kids":[]}}');
+  read('{"age":900}');
+  read('{"ages":{"a":900}}');
+  read('{"names":{"a":1}}');
+  read('{"pair":[900,"a"]}');
+  read('{"tree":{"v":1,"kids":[{"v":900,"kids":[]}]}}');
+  console.log(JSON.stringify(of(0)), JSON.stringify(of(1)));
+  const u: U[] = [{ k: "a", v: -5 }, { k: "b", v: null }];
+  console.log(JSON.stringify(u, null, 1));
+  const counts: Record<string, u64> = { b: 1, "10": 2, "2": 3 };
+  console.log(JSON.stringify(counts), JSON.stringify(counts, ["b", "2"]));
+  const single: f32 = 0.1;
+  console.log(JSON.stringify({ single, nan: 0.0 / 0.0, raw: JSON.rawJSON("1e1000") }), JSON.isRawJSON(JSON.rawJSON("1")));
+  const big: u64 = 9;
+  const less: i128 = -7;
+  console.log(\`\${Math.max(big, 3)} \${Math.min(big, 3)} \${Math.abs(less)} \${Math.sign(less)}\`);
+}
+`;
+  const wanted = `{"age":5,"ages":{"a":1},"names":{"abc":1},"pair":[1,"a"],"tree":{"v":1,"kids":[]}}
+expected null | i64 & Range<0, 150> at $.age
+expected an integer from 0 to 150 at $.ages.a
+expected a key that is a string of at least 2 characters at $.names.a
+expected an integer from 0 to 150 at $.pair[0]
+expected an integer from 0 to 150 at $.tree.kids[0].v
+{"user id":18446744073709551615} {"user id":18446744073709551615,"list":["a"],"m":{"z":1,"1":2}}
+[
+ {
+  "k": "a",
+  "v": -5
+ },
+ {
+  "k": "b",
+  "v": null
+ }
+]
+{"2":3,"10":2,"b":1} {"b":1,"2":3}
+{"single":0.1,"nan":null,"raw":1e1000} true
+9 3 7 -1
+`;
+  for (const release of [false, true]) {
+    const dir = builtJs(source, release ? ["--release"] : []);
+    const ran = node(dir, "main.js");
+    same(ran.err, "", "node's stderr");
+    same(ran.out, wanted, "each line as the native build prints it");
+    removed(dir);
+  }
+});

@@ -1402,3 +1402,32 @@ function main() {
   read<Keyed>('{"v":[true,],"kind":1}');
   read<Keyed>('{"v":7,"kind":"no"}');
 }
+
+// case: json_optional_spelling_beside_refinements
+// expect: {"a":{"z":1},"as":[{"z":1}]} {"a":{"z":1}}
+// An empty optional field is left out of a class's field that holds a refinement too.
+type Age = i64 & Range<0, 150>;
+type A = { z: Age; o?: i64 };
+@derive(Json)
+class C {
+  a: A;
+  as: A[];
+  constructor(a: A, as: A[]) {
+    this.a = a;
+    this.as = as;
+  }
+}
+@derive(Json)
+class Held<T> {
+  a: T;
+  constructor(a: T) {
+    this.a = a;
+  }
+}
+function main() {
+  const z = 1 as Age;
+  console.log(
+    JSON.stringify(new C({ z }, [{ z }])),
+    JSON.stringify(new Held<A>({ z })),
+  );
+}
