@@ -1923,12 +1923,20 @@ export class Builtins<C extends Context> {
     const held = isRefType(this.typing(), array)
       ? this.typing().rec(array).to
       : array;
-    const lowered = this.ctx
-      .tables()
-      .typing.lowerKeepingBrands(held) as ArrayType;
+    const lowered = this.ctx.tables().typing.lowerKeepingBrands(held);
     if (isRefType(this.typing(), array))
       this.ctx.coercions().set(x.value, lowered);
-    const element = this.typing().rec(lowered).element;
+    // Arrays differing only in their elements' brands, as `string[] | Id[]`, lower to one array but
+    // are still a union with the brands kept: its elements are any of theirs.
+    const r = this.typing().rec(lowered as ArrayType | UnionType);
+    const element =
+      r.kind === "array"
+        ? r.element
+        : this.ctx
+            .tables()
+            .typing.unionType(
+              r.members.map((m) => this.typing().rec(m as ArrayType).element),
+            );
     this.collects(x.value, element, x.value);
     this.receivers().clonable(
       element,
