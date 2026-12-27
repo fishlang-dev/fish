@@ -4228,12 +4228,12 @@ export class Expressions<C extends Context> implements Union<C> {
       }
       return;
     }
-    // A widening `as` or a `satisfies` around a `?:` lends the place either side chooses, as the
-    // `?:` alone does; lent as a whole, it would lend a copy no borrow keeps track of.
+    // A widening `as`, a `satisfies` or a needless `!` around a `?:` lends the place either side
+    // chooses, as the `?:` alone does; lent as a whole, it would lend a copy no borrow keeps track of.
     if (
       (tk === "ref" || this.typing().optionRef(to) !== undefined) &&
       this.coercion().handsOnChoice(e) &&
-      (e.kind === "as" || e.kind === "satisfies")
+      (e.kind === "as" || e.kind === "satisfies" || e.kind === "nonNull")
     ) {
       const inner = this.ctx.tables().rewrites.current(cloneExpr(e.expr));
       this.ctx.coercions().delete(e);

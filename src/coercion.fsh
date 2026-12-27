@@ -31,6 +31,7 @@ import {
   typedSize,
   type TypedName,
   type Typing,
+  redundantBang,
 } from "./typing.fsh";
 import type {
   ArrayType,
@@ -752,8 +753,19 @@ export class Coercion<C extends Context> {
       }
       this.ctx.changeable(e, "mutably borrow", false);
       this.changesUnknown(e, this.typing().rec(to).to);
-    } else if (this.typing().rec(to).mutable)
+    } else if (this.typing().rec(to).mutable) {
+      // What an assignment stored, or a part of a value made here, is lent where it is too, so
+      // only as the type held there.
+      if (!exact && !part && this.receivers().assigned(e, true))
+        throw catalogued(
+          "E0101",
+          "expr.lendExactPlace",
+          [message, this.typing().show(this.typing().rec(to).to)],
+          e.start,
+          e.end,
+        );
       this.receivers().changesUnder(e, "mutably borrow");
+    }
     this.ctx.coercions().set(e, to);
   }
 
@@ -813,16 +825,18 @@ export class Coercion<C extends Context> {
       );
   }
 
-  // Whether an `as` that only widens, or a `satisfies`, hands on a `?:` its operand chooses, through
-  // any further such wrappers or `unsafe { }`.
+  // Whether an `as` that only widens, a `satisfies` or a needless `!` hands on a `?:` its operand
+  // chooses, through any further such wrappers or `unsafe { }`.
   handsOnChoice(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind === "nonNull")
+      return redundantBang(e) && this.choiceUnder(e.expr);
     if (e.kind === "as" && (constAssertion(e) || !this.widening(e)))
       return false;
     if (e.kind !== "as" && e.kind !== "satisfies") return false;
     return this.choiceUnder(e.expr);
   }
 
-  // Whether a `?:` is under any widening `as`, `satisfies` or `unsafe { }` wrappers.
+  // Whether a `?:` is under any widening `as`, `satisfies`, `unsafe { }` or needless `!` wrappers.
   private choiceUnder(this: Mut<this>, given: Ref<Expr>): boolean {
     const now = this.ctx.tables().rewrites.rewritten(given);
     return now !== undefined
@@ -833,6 +847,8 @@ export class Coercion<C extends Context> {
   private choiceUnderNow(this: Mut<this>, inner: Ref<Expr>): boolean {
     if (inner.kind === "unsafe" || inner.kind === "satisfies")
       return this.choiceUnder(inner.expr);
+    if (inner.kind === "nonNull")
+      return redundantBang(inner) && this.choiceUnder(inner.expr);
     if (inner.kind === "as" && !constAssertion(inner) && this.widening(inner))
       return this.choiceUnder(inner.expr);
     return inner.kind === "conditional";

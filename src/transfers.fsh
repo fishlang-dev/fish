@@ -42,6 +42,7 @@ import {
   keepsPart,
   opened,
   unboxes,
+  wrapped,
 } from "./places.fsh";
 import { isDyn } from "./context.fsh";
 import {
@@ -287,20 +288,34 @@ export class Transfers<H extends CodegenHost> {
       this.checkAlong(e, handed.id, v);
       return v;
     }
-    // A redundant `!` converted where it stands owns that, then a move-only one converted as the
-    // `!` is when the conversion keeps all of it.
-    if (redundantBang(e)) {
-      const to = this.host.coercionAt(e)!;
+    // An assignment's value that is never copied is taken out of the place it was stored in, whole.
+    const met = this.host.coercionAt(e);
+    if (met !== undefined && this.host.moveOnly(this.host.typeAt(e)!)) {
       const type = this.host.typeAt(e)!;
       if (
-        this.host.moveOnly(type) &&
-        !this.host.isRef(to) &&
-        !isDyn(this.host.tables.typing, to) &&
-        this.host.cur().boxedMembers?.has(e) !== true &&
-        !this.host.boxes(type, to) &&
-        this.keepsAll(type, to)
+        this.assignedTo(e) !== undefined &&
+        !this.host.isRef(met) &&
+        !this.convertsWhole(e, type, met)
       ) {
-        const inner = this.owned(bare(e));
+        this.host.deferred(
+          catalogued(
+            "E0801",
+            "transfers.assignedConverted",
+            [this.host.tables.typing.show(met)],
+            e.start,
+            e.end,
+          ),
+        );
+        return "zeroinitializer";
+      }
+    }
+    // A wrapper converted where it stands owns its operand, then a move-only one converted as the
+    // wrapper is when the conversion keeps all of it.
+    if (this.host.places().givesOperand(e)) {
+      const to = this.host.coercionAt(e)!;
+      const type = this.host.typeAt(e)!;
+      if (this.host.moveOnly(type) && this.convertsWhole(e, type, to)) {
+        const inner = this.owned(readsFrom(e));
         return this.host.convert(inner, type, to);
       }
     }
@@ -555,6 +570,22 @@ export class Transfers<H extends CodegenHost> {
       !whole &&
       this.allocatesBlock(from, to, new Set<string>()) &&
       this.canCopyInto(from, to, new Set<string>())
+    );
+  }
+
+  // Whether converting `e`, a `type`, to `to` keeps all of it as it is, with nothing put in a block.
+  private convertsWhole(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    type: Type,
+    to: Type,
+  ): boolean {
+    return (
+      !this.host.isRef(to) &&
+      !isDyn(this.host.tables.typing, to) &&
+      this.host.cur().boxedMembers?.has(e) !== true &&
+      !this.host.boxes(type, to) &&
+      this.keepsAll(type, to)
     );
   }
 
@@ -1031,9 +1062,24 @@ export class Transfers<H extends CodegenHost> {
     }
   }
 
+  // The place an assignment under `e`'s wrappers stored its value in, when the move check recorded
+  // that the value moved out of it.
+  private assignedTo<A extends Lifetime>(
+    this: Mut<this>,
+    given: Ref<Expr, A>,
+  ): Ref<Expr, A> | undefined {
+    const inner = wrapped(given);
+    if (inner.id !== given.id) return this.assignedTo(inner);
+    if (given.kind !== "assign") return undefined;
+    const target = bare(given.target);
+    return this.host.cur().consumes.has(target.id) ? target : undefined;
+  }
+
   // Empties a place a move-only value was moved out of, if the move is recorded on it; whether
   // it did. A variable narrowed to part of its union is emptied at the type it is declared with.
   emptied(this: Mut<this>, e: Ref<Expr>, read: Type): boolean {
+    const stored = this.assignedTo(e);
+    if (stored !== undefined) return this.emptied(stored, read);
     if (!this.host.cur().consumes.has(e.id)) return false;
     if (this.host.lendable(e, false)) {
       this.take(e, read);

@@ -817,7 +817,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     e: Ref<Expr>,
   ): boolean {
     if (
-      unwraps(cx.tables.typing, cx.instance, this.coercions, e) &&
+      this.unwraps(cx, e) &&
       (e.kind === "nonNull" ||
         e.kind === "as" ||
         e.kind === "satisfies" ||
@@ -857,7 +857,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     e: Ref<Expr>,
   ): void {
     if (
-      unwraps(cx.tables.typing, cx.instance, this.coercions, e) &&
+      this.unwraps(cx, e) &&
       (e.kind === "nonNull" ||
         e.kind === "as" ||
         e.kind === "satisfies" ||
@@ -887,7 +887,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     out: Mut<Part[]>,
   ): void {
     if (
-      unwraps(cx.tables.typing, cx.instance, this.coercions, e) &&
+      this.unwraps(cx, e) &&
       (e.kind === "nonNull" ||
         e.kind === "as" ||
         e.kind === "satisfies" ||
@@ -3419,8 +3419,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const called = this.fromCallProjected(cx, subject);
     if (called) this.holdProjected(cx, gathering, subject);
     else this.hold(cx, gathering, subject);
-    if (this.state === null) return;
     const type = this.coercionOf(cx, subject) ?? cx.instance.types.get(subject);
+    if (this.state === null) return;
     const moved = shifts && type !== undefined && this.refsInFields(cx, type);
     let inside: LocalId[] = [];
     let copied: LocalId[] = [];
@@ -3801,6 +3801,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     consume?: Consumer,
     discarded = false,
   ): void {
+    this.lendsMut(cx, e);
     // A value lent to a reference stays where it is.
     const lentAs = this.coercions.get(e.id);
     if (
@@ -4905,7 +4906,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     out: Mut<Part[]>,
   ): void {
     if (
-      unwraps(cx.tables.typing, cx.instance, this.coercions, e) &&
+      this.unwraps(cx, e) &&
       (e.kind === "nonNull" ||
         e.kind === "as" ||
         e.kind === "satisfies" ||
@@ -5179,7 +5180,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // Whether `e` is a mutable reference met as itself.
-  mutableRef(cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+  mutableRef(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
     const t = cx.instance.types.get(e);
     return (
       t !== undefined &&
@@ -7102,7 +7103,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     heldAs: Type | undefined,
   ): void {
     if (
-      unwraps(cx.tables.typing, cx.instance, this.coercions, e) &&
+      this.unwraps(cx, e) &&
       (e.kind === "nonNull" ||
         e.kind === "as" ||
         e.kind === "satisfies" ||
@@ -7121,7 +7122,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         this.hold(cx, holder, e.value);
       return;
     }
-    if (e.kind === "conditional") {
+    if (e.kind === "conditional" && this.choiceLent(cx, e, heldAs)) {
       if (cx.instance.types.has(e.then)) this.hold(cx, holder, e.then);
       if (cx.instance.types.has(e.else)) this.hold(cx, holder, e.else);
       const mutable = this.refMutability(cx, heldAs);
@@ -7701,6 +7702,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     e: Ref<Expr>,
     kept = false,
   ): void {
+    // An `unsafe` is lent as its operand is, which holds the coercion.
+    if (e.kind === "unsafe") {
+      this.holdArray(cx, holder, e.expr, kept);
+      return;
+    }
     if (this.key(cx, e) !== undefined) this.inherit(cx, holder, e);
     else if (this.pops(cx, e)) this.holdGiven(cx, holder, e);
     else {
@@ -7922,16 +7928,20 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Whether an argument lends a value made for the statement, rather than a place or a
   // reference it already is.
   // `x!` is lent where `x` holds it. A string literal lives for the whole program, so only a
-  // body that can stop, losing the slot its pointer is kept in, can't hold one.
+  // body that can stop, losing the slot its pointer is kept in, can't hold one. One lent mutably
+  // is in a slot of the statement's own, for the string that may replace it.
   lentTemporary(
     this: Mut<this>,
     cx: Mut<MoveCx<T, B, I>>,
     s: Ref<Expr>,
     across = false,
   ): boolean {
+    // What an `unsafe` gives is lent as its operand is, which holds the coercion.
+    if (s.kind === "unsafe") return this.lentTemporary(cx, s.expr, across);
     const lent = this.coercionOf(cx, s);
     if (
       s.kind === "string" &&
+      this.refMutability(cx, lent) !== true &&
       !across &&
       cx.f.generator !== true &&
       cx.f.async !== true
@@ -8077,6 +8087,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (nested && this.awaitedValue(cx, s)) return;
     if (this.sourceTemporary(cx, e, s, true))
       throw this.outlived(cx, s, undefined);
+    // Under a wrapper, each side of a choice may be what is lent.
+    const inner = wrapped(s);
+    if (inner.id !== s.id && this.unwraps(cx, s)) {
+      this.awaitedSource(cx, e, inner, nested);
+      return;
+    }
     if (s.kind === "conditional") {
       if (cx.instance.types.has(s.then))
         this.awaitedSource(cx, e, s.then, nested);
@@ -9164,7 +9180,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     pointsAs: Type | undefined,
   ): string[] {
     if (
-      unwraps(cx.tables.typing, cx.instance, this.coercions, e) &&
+      this.unwraps(cx, e) &&
       (e.kind === "nonNull" ||
         e.kind === "as" ||
         e.kind === "satisfies" ||
@@ -9181,7 +9197,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return out;
     }
     if (e.kind === "conditional") {
-      let out: string[] = [];
+      let out: string[] = this.choiceLent(cx, e, pointsAs) ? [] : [TEMPORARY];
       if (cx.instance.types.has(e.then))
         for (const p of this.pointsInto(cx, e.then)) out.push(p);
       if (cx.instance.types.has(e.else))
@@ -11473,7 +11489,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): boolean {
     const e = given;
     if (
-      unwraps(cx.tables.typing, cx.instance, this.coercions, e) &&
+      this.unwraps(cx, e) &&
       (e.kind === "nonNull" ||
         e.kind === "as" ||
         e.kind === "satisfies" ||
@@ -11494,13 +11510,91 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     return cx.instance.borrowsFrom.has(e);
   }
 
+  // Whether a wrapper is taken off a value to read it: one whose operand gives the value where it
+  // is, `x!` when `x` is an Option holding a reference, an `as` narrowing a union to a member
+  // holding references, or one converting a number.
+  private unwraps(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): boolean {
+    if (wrapped(e).id === e.id) return false;
+    if (this.places(cx).givesOperand(e)) return true;
+    if (e.kind === "nonNull")
+      return (
+        cx.tables.typing.optionRef(cx.instance.types.get(e.expr)) !== undefined
+      );
+    return (
+      e.kind === "as" &&
+      (!narrowsUnion(cx.tables.typing, cx.instance, this.coercions, e) ||
+        cx.tables.typing.holdsRef(cx.instance.types.get(e)!))
+    );
+  }
+
+  // Refuses to lend `e` mutably when it is neither a place nor a value made for the statement.
+  /** @throws {CompileError} */
+  private lendsMut(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): void {
+    const type = cx.instance.types.get(e);
+    const lentAs = this.coercions.get(e.id);
+    // A `?:` lent as a reference has the reference's type, its sides being lent one by one.
+    const chooses = e.kind === "conditional";
+    const met = chooses ? (lentAs ?? type) : lentAs;
+    if (
+      type === undefined ||
+      type === "null" ||
+      this.refMutability(cx, met) !== true ||
+      (!chooses && this.refMutability(cx, type) !== undefined)
+    )
+      return;
+    if (this.places(cx).lentMut(e, met) !== "none") return;
+    const at = this.unwrapped(e).kind;
+    const choice = at === "conditional" || at === "binary" || at === "match";
+    throw catalogued(
+      "E0206",
+      choice ? "expr.lendUnnamedChoice" : "expr.lendUnnamed",
+      [],
+      e.start,
+      e.end,
+    );
+  }
+
+  // Whether what the `?:` `e` chooses is lent, as `lentAs`, where it is. Any other is copied for the
+  // statement, so a borrower would keep the copy.
+  private choiceLent(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    lentAs: Type | undefined,
+  ): boolean {
+    const type = cx.instance.types.get(e);
+    if (
+      lentAs === undefined ||
+      type === undefined ||
+      this.refMutability(cx, type) !== undefined
+    )
+      return true;
+    const to = cx.tables.typing.optionRef(lentAs) ?? lentAs;
+    if (!this.isRef(cx, to)) return true;
+    return cx.tables.typing.rec(to).mutable
+      ? this.places(cx).lentMut(e, lentAs) === "place"
+      : cx.tables.typing.changesApart(type);
+  }
+
   // The coercion a value meets, which the checker records on the outermost of its wrappers, so
   // it is read before its wrappers are taken off.
-  coercionOf(cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): Type | undefined {
+  coercionOf(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): Type | undefined {
     const c = this.coercions.get(e.id);
     if (c !== undefined) return c;
     if (
-      unwraps(cx.tables.typing, cx.instance, this.coercions, e) &&
+      this.unwraps(cx, e) &&
       (e.kind === "nonNull" ||
         e.kind === "as" ||
         e.kind === "satisfies" ||
@@ -12004,24 +12098,6 @@ function projection(
   return (
     e.kind === "nonNull" ||
     e.kind === "as" ||
-    transparent(typing, instance, coercions, e)
-  );
-}
-
-// Whether a wrapper is taken off a value to read it: `x!` when `x` is an Option holding a
-// reference, an `as` narrowing a union to a member holding references, or a transparent form.
-function unwraps(
-  typing: Mut<Typing>,
-  instance: Ref<Instance>,
-  coercions: Ref<Coercions>,
-  e: Ref<Expr>,
-): boolean {
-  return (
-    (e.kind === "nonNull" &&
-      typing.optionRef(instance.types.get(e.expr)) !== undefined) ||
-    (e.kind === "as" &&
-      narrowsUnion(typing, instance, coercions, e) &&
-      typing.holdsRef(instance.types.get(e)!)) ||
     transparent(typing, instance, coercions, e)
   );
 }

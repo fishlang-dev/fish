@@ -2525,8 +2525,7 @@ export class Arrays<H extends CodegenHost> {
       case "nonNull":
         if (e.narrows !== undefined) return this.madeFresh(e.expr);
         return (
-          !redundantBang(e) &&
-          this.host.valueType(e.expr) !== "null" &&
+          (redundantBang(e) || this.host.valueType(e.expr) !== "null") &&
           this.madeFresh(e.expr)
         );
       // Narrowing a union made here takes the member it holds.

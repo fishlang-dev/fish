@@ -1,7 +1,9 @@
 import type { Arenas, Instance } from "./arenas.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
+import { armReturns } from "./context.fsh";
 import { bindings } from "./match.fsh";
-import type { Expr, MatchArm } from "./parser.fsh";
+import { walkWhile, type AnyNode } from "./nodes.fsh";
+import type { Expr, MatchArm, Stmt } from "./parser.fsh";
 import { rustClassOf } from "./rust.fsh";
 import {
   bare,
@@ -110,6 +112,43 @@ export function splitsDisposer(
 export function hasFields(typing: Ref<Typing>, t: Type): boolean {
   const kind = typing.kindOf(t);
   return kind === "object" || kind === "class";
+}
+
+// How a choice is lent: as one of these only when all it may give are lent alike.
+function alikeMut(ways: (LentMut | undefined)[]): LentMut {
+  let way: LentMut | undefined = undefined;
+  for (const w of ways) {
+    if (w === undefined) continue;
+    if (way !== undefined && way !== w) return "none";
+    way = w;
+  }
+  return way ?? "made";
+}
+
+function makesFunction(n: Ref<AnyNode>): boolean {
+  return (
+    (n.of === "expr" && n.node.kind === "arrow") ||
+    (n.of === "stmt" && n.node.kind === "function")
+  );
+}
+
+// Adds the names a block's own declarations bind.
+export function declaredIn(block: Ref<Stmt>, names: Mut<string[]>): void {
+  walkWhile({ of: "stmt", node: block }, (n) => {
+    if (makesFunction(n)) return false;
+    if (n.of === "stmt" && n.node.kind === "let")
+      for (const d of n.node.declarations)
+        for (const b of bindings(d.target)) names.push(b.name);
+    return true;
+  });
+}
+
+// Whether `e` is one of `names`, or a field or an element of one.
+function partOfOne(e: Ref<Expr>, names: Ref<string[]>): boolean {
+  if (e.kind === "ident") return names.includes(e.name);
+  if (e.kind === "member" || e.kind === "index")
+    return partOfOne(e.object, names);
+  return false;
 }
 
 // What `as`, `satisfies` or `unsafe` wraps.
@@ -493,6 +532,11 @@ export type Given = {
   made: { id: usize; type: Type }[];
 };
 
+// How a value is lent to a `Mut`: as the place it is, as a value made for the statement, which owns
+// it in a slot and drops it once, or not at all, since a change to it could be lost or meet a value
+// already dropped.
+export type LentMut = "place" | "made" | "none";
+
 function joined(a: Given, b: Given): Given {
   return {
     place: a.place || b.place,
@@ -515,6 +559,8 @@ export class Places<I extends Instance> {
   // once its body is checked. The move check runs before that, and reads each type lowered.
   concrete: boolean;
   faults: Mut<PlaceFaults>;
+  // Whether what `lentMut` was asked about is lent as a `Mut<T> | null`.
+  optional: boolean = false;
 
   constructor(
     typing: Mut<Typing>,
@@ -573,8 +619,8 @@ export class Places<I extends Instance> {
     );
   }
 
-  // Whether an `as` widens to a type that isn't a number, rather than converting a number or
-  // checking a union's tag.
+  // Whether an `as` gives its operand as it is, or widens it to a type that isn't a number, rather
+  // than converting a number or checking a union's tag.
   widens(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
@@ -590,7 +636,10 @@ export class Places<I extends Instance> {
     )
       return false;
     return (
-      !isNumeric(to) && to !== "bigint" && this.typing.kindOf(to) !== "pointer"
+      from === to ||
+      (!isNumeric(to) &&
+        to !== "bigint" &&
+        this.typing.kindOf(to) !== "pointer")
     );
   }
 
@@ -600,6 +649,168 @@ export class Places<I extends Instance> {
       e.kind === "satisfies" ||
       e.kind === "unsafe" ||
       (e.kind === "as" && this.widens(e))
+    );
+  }
+
+  // Whether what `e` gives is where its operand is: a wrapper that converts nothing, or a `!` the
+  // types made redundant. The move check and codegen both take these off a value to find its place.
+  givesOperand(this: Mut<this>, e: Ref<Expr>): boolean {
+    return redundantBang(e) || this.wraps(e);
+  }
+
+  // How `e` is lent to a `Mut`. Both lists are closed, and what is on neither is refused: the move
+  // check refuses it, and codegen lends a place where it is and gives a value made here a slot.
+  // `met` is the type `e` is lent as.
+  lentMut(this: Mut<this>, e: Ref<Expr>, met: Type | undefined): LentMut {
+    const own: string[] = [];
+    this.optional = this.typing.optionRef(met) !== undefined;
+    return this.lentMutIn(e, own);
+  }
+
+  // `lentMut` where `own` names what an arm or its block binds of a value made here, which moves
+  // out with what the choice gives.
+  private lentMutIn(
+    this: Mut<this>,
+    given: Ref<Expr>,
+    own: Ref<string[]>,
+  ): LentMut {
+    const e = bare(given);
+    const type = this.instance.types.get(e);
+    if (type === undefined || type === "never") return "made";
+    const whole = this.typing.kindOf(type) !== "ref";
+    if (e.kind === "conditional") {
+      const one = this.sideMut(e.then, own, whole);
+      return alikeMut([one, this.sideMut(e.else, own, whole)]);
+    }
+    if (e.kind === "binary" && e.op === "??") {
+      const one = this.sideMut(e.left, own, whole);
+      return alikeMut([one, this.sideMut(e.right, own, whole)]);
+    }
+    if (e.kind === "match") return this.armsMut(e, own, whole);
+    if (partOfOne(e, own)) return "made";
+    if (this.typing.kindOf(type) === "ref") return "place";
+    switch (e.kind) {
+      case "this":
+      case "super":
+        return "place";
+      case "ident":
+        if (this.instance.copiesOut.has(e)) return "made";
+        return this.instance.locals.has(e) ? "place" : "none";
+      case "member":
+        if (this.instance.calls.has(e) || this.instance.copiesOut.has(e))
+          return "made";
+        return this.partMut(e.object, e.optional, own);
+      case "index":
+        const held = this.valueType(e.object);
+        if (!this.indexes(held)) return "made";
+        return this.partMut(e.object, e.optional, own);
+      case "nonNull":
+        return this.lentMutIn(e.expr, own);
+      case "as":
+      case "satisfies":
+      case "unsafe": {
+        const inner = this.lentMutIn(innerOf(e), own);
+        return inner !== "place" || this.givesPlace(e) ? inner : "none";
+      }
+      // What an assignment gives is in the place it stored to.
+      case "assign":
+        return this.lentMutIn(e.target, own);
+      case "update":
+        return e.prefix ? "none" : "made";
+      case "int":
+      case "float":
+      case "bigint":
+      case "string":
+      case "bool":
+      case "null":
+      case "regex":
+      case "template":
+      case "tagged":
+      case "array":
+      case "object":
+      case "arrow":
+      case "function":
+      case "class":
+      case "call":
+      case "new":
+      case "instantiation":
+      case "unary":
+      case "binary":
+      case "matches":
+      case "matchesPattern":
+      case "pipe":
+      case "topic":
+      case "comptime":
+      case "yield":
+        return "made";
+      default:
+        return "none";
+    }
+  }
+
+  // How what a choice may give is lent, or undefined for one that never gives. A choice read as a
+  // `whole` value copies what an assignment in it stored, so a change would miss the place.
+  private sideMut(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    own: Ref<string[]>,
+    whole: boolean,
+  ): LentMut | undefined {
+    const type = this.instance.types.get(e);
+    if (type === undefined || type === "never") return undefined;
+    let at: Ref<Expr> = e;
+    while (wrapped(at).id !== at.id) at = wrapped(at);
+    // The `null` of a `Mut<T> | null` is no value a change could be made to.
+    if (this.optional && at.kind === "null") return undefined;
+    return whole && at.kind === "assign" ? "none" : this.lentMutIn(e, own);
+  }
+
+  // How a field or an element of `object` is lent. Read with `?.`, it is a copy.
+  private partMut(
+    this: Mut<this>,
+    object: Ref<Expr>,
+    optional: boolean,
+    own: Ref<string[]>,
+  ): LentMut {
+    const way = this.lentMutIn(object, own);
+    return optional && way === "place" ? "none" : way;
+  }
+
+  private armsMut(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "match" }>>,
+    own: Ref<string[]>,
+    whole: boolean,
+  ): LentMut {
+    const made = this.lentMutIn(e.subject, own) === "made";
+    let ways: (LentMut | undefined)[] = [];
+    for (const arm of e.arms) {
+      let names: string[] = [...own];
+      if (made) for (const b of bindings(arm.pattern)) names.push(b.name);
+      if (arm.body.kind !== "block") {
+        ways.push(this.sideMut(arm.body, names, whole));
+        continue;
+      }
+      declaredIn(arm.body, names);
+      for (const x of armReturns(arm.body))
+        ways.push(this.sideMut(x, names, whole));
+    }
+    return alikeMut(ways);
+  }
+
+  // Whether a wrapper around a place is that place still: the same type, with nothing converted or
+  // checked, or the member read through a reference to its union.
+  private givesPlace(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (this.instance.refinedAs?.has(e) === true) return false;
+    if (this.readThrough(e) !== undefined) return true;
+    const inner = innerOf(e);
+    const from = this.instance.types.get(inner);
+    const to = this.instance.types.get(e);
+    return (
+      from !== undefined &&
+      to !== undefined &&
+      !this.instance.coercions.has(inner) &&
+      this.typing.lower(this.referent(from)) === this.typing.lower(to)
     );
   }
 
@@ -621,14 +832,9 @@ export class Places<I extends Instance> {
     given: Ref<Expr, A>,
   ): Ref<Expr, A> {
     let e: Ref<Expr, A> = given;
-    while (true) {
-      if (redundantBang(e) && !this.instance.coercions.has(e)) {
-        e = bare(e);
-        continue;
-      }
-      if (!this.wraps(e) || this.instance.coercions.has(e)) return e;
-      e = innerOf(e);
-    }
+    while (this.givesOperand(e) && !this.instance.coercions.has(e))
+      e = readsFrom(e);
+    return e;
   }
 
   // The place handing over a value that may be copied leaves empty, once the move check has
