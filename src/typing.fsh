@@ -1058,6 +1058,12 @@ export class TypeMap<K extends Type, V> {
     this.held = [];
   }
 
+  // Takes out every entry but the first `count`.
+  keep(this: Mut<this>, count: usize): void {
+    this.keyed.keep(count);
+    this.held.splice(count as i64);
+  }
+
   *keys(): IterableIterator<K> {
     for (let i: usize = 0; i < this.held.length; i++)
       yield typeAt(this.keyed.at(i + 1)) as K;
@@ -6285,6 +6291,12 @@ export class Typing {
   private writtenMembers = new TypeMap<UnionType, Type[]>();
 
   layOutForCodegen(this: Mut<this>): void {
+    this.answered = [
+      this.branded.size,
+      this.patterned.size,
+      this.shapeKeys.size,
+      this.apart.size,
+    ];
     for (let at: usize = 0; at < this.arena.length; at++) {
       let r = copyRecord(this.arena[at]!);
       if (r.kind === "future") {
@@ -6292,7 +6304,7 @@ export class Typing {
         const throws = r.throws;
         if (throws !== undefined) r.throws = this.lower(throws);
         r.frame = r.frame.map((f) => this.fieldForCodegen(f));
-        this.arena[at] = r;
+        this.layAs(at, r);
       } else if (r.kind === "generator") {
         r.yields = this.lower(r.yields);
         const sends = r.sends;
@@ -6302,7 +6314,7 @@ export class Typing {
         const throws = r.throws;
         if (throws !== undefined) r.throws = this.lower(throws);
         r.frame = r.frame.map((f) => this.fieldForCodegen(f));
-        this.arena[at] = r;
+        this.layAs(at, r);
       } else if (r.kind === "class") {
         // A class's fields holding brands or patterns too, so a union of them with one base is laid
         // out as that base, as the values written to it are. The others keep their optional markers,
@@ -6313,7 +6325,7 @@ export class Typing {
             r.fields.map(copyField),
           );
         r.fields = r.fields.map((f) => this.fieldForCodegen(f));
-        this.arena[at] = r;
+        this.layAs(at, r);
       } else if (r.kind === "interface") {
         // A Dyn's table is read and called by its interface's members, and filled from a class's
         // or a closure's, which are laid out here too.
@@ -6326,14 +6338,14 @@ export class Typing {
           if (throws !== undefined) laid.throws = this.lower(throws);
           return laid;
         });
-        this.arena[at] = r;
+        this.layAs(at, r);
       } else if (r.kind === "closure" && r.generic === undefined) {
         // So do a closure's parameters and result, which its body was compiled with lowered.
         r.params = r.params.map((t) => this.lower(t));
         r.returns = this.lower(r.returns);
         const throws = r.throws;
         if (throws !== undefined) r.throws = this.lower(throws);
-        this.arena[at] = r;
+        this.layAs(at, r);
       }
     }
     // What a combined future awaits: a stored Promise gives what the future boxed in it does.
@@ -6343,11 +6355,13 @@ export class Typing {
       );
       const array =
         c.array === undefined ? undefined : (this.lower(c.array) as ArrayType);
+      this.combinedChecked.set(t, c.clone());
       this.combinedOf.set(t, { ...c, futures, array });
     }
     // What a channel's `receive` reads out of it.
     for (const [t, l] of [...this.leafOf.entries()]) {
       const of = this.lower(l.of);
+      this.leafChecked.set(t, l.clone());
       this.leafOf.set(t, { ...l, of });
     }
     this.recordsChanged();
@@ -6381,14 +6395,14 @@ export class Typing {
         const rest = r.rest;
         if (rest !== undefined) r.rest = this.lower(rest);
         const shape = r.shape;
-        this.setRec(t, r);
+        this.layAs((t as usize) - FIRST_ID, r);
         if (shape !== undefined) {
           let s = this.rec(shape);
           s.fields = s.fields.map((f): Field => ({
             ...f,
             type: this.lower(f.type),
           }));
-          this.setRec(shape, s);
+          this.layAs((shape as usize) - FIRST_ID, s);
         }
       } else if (r.kind === "union" && r.unknown !== true) {
         // Objects and tuples stay the records they are. Two brands of one base become one
@@ -6407,7 +6421,7 @@ export class Typing {
             this.rec(m).kind !== "literal" ||
             !members.includes(this.baseOf(m as LiteralType)!),
         );
-        this.setRec(t, r);
+        this.layAs((t as usize) - FIRST_ID, r);
       }
     }
   }
@@ -6421,6 +6435,54 @@ export class Typing {
   private fieldForCodegen(this: Mut<this>, f: Ref<Field>): Field {
     const type = this.losesLowered(f.type) ? this.lower(f.type) : f.type;
     return { ...f, type };
+  }
+
+  // The records `layOutForCodegen` changed, as the checker had them.
+  private checked = new TypeMap<Exclude<Type, string>, TypeRecord>();
+  // How many answers `branded`, `patterned`, `shapeKeys` and `apart` held before it, which are of
+  // the records as they were.
+  private answered: usize[] = [];
+
+  // What `combinedOf` and `leafOf` held before it.
+  private combinedChecked = new TypeMap<FutureType, Combined>();
+  private leafChecked = new TypeMap<
+    FutureType,
+    { method: Leaf; of: Type; signal: boolean }
+  >();
+
+  // Lays the record at `at` out as `laid`, keeping the one it replaces if they differ: the only
+  // way `layOutForCodegen` changes a record, so `asChecked` can undo each.
+  private layAs(this: Mut<this>, at: usize, laid: TypeRecord): void {
+    const t = (at + FIRST_ID) as ObjectType;
+    const now = laidParts(laid);
+    const held = laidParts(this.arena[at]!);
+    if (held.every((p, i) => p === now[i as usize])) return;
+    if (!this.checked.has(t)) this.checked.set(t, copyRecord(this.arena[at]!));
+    this.arena[at] = laid;
+    this.settled.clear();
+    this.recordsChanged();
+  }
+
+  // Undoes `layOutForCodegen`, for some bodies to be checked again: a check tells a brand from its
+  // base, which the laid out records no longer do.
+  asChecked(this: Mut<this>): void {
+    for (const [t, r] of this.checked) this.arena[(t as usize) - FIRST_ID] = r;
+    this.checked.clear();
+    for (const [t, c] of this.combinedChecked)
+      this.combinedOf.set(t, c.clone());
+    this.combinedChecked.clear();
+    for (const [t, l] of this.leafChecked) this.leafOf.set(t, l.clone());
+    this.leafChecked.clear();
+    this.writtenFields.clear();
+    this.writtenMembers.clear();
+    if (this.answered.length > 0) {
+      this.branded.keep(this.answered[0]!);
+      this.patterned.keep(this.answered[1]!);
+      this.shapeKeys.keep(this.answered[2]!);
+      this.apart.keep(this.answered[3]!);
+    }
+    this.settled.clear();
+    this.recordsChanged();
   }
 
   // A type lowered as `lower` does, except that its brands stay, through the forms that hold a
@@ -8112,6 +8174,37 @@ function plainName(n: string): boolean {
     if (!letter && !(i > 0 && c >= "0" && c <= "9")) return false;
   }
   return true;
+}
+
+// The types a record holds that `layOutForCodegen` may lower, in one order.
+function laidParts(r: Ref<TypeRecord>): Type[] {
+  let out: Type[] = [];
+  if (r.kind === "future") {
+    out.push(r.gives);
+    if (r.throws !== undefined) out.push(r.throws);
+    for (const f of r.frame) out.push(f.type);
+  } else if (r.kind === "generator") {
+    out.push(r.yields);
+    if (r.sends !== undefined) out.push(r.sends);
+    if (r.returns !== undefined) out.push(r.returns);
+    if (r.throws !== undefined) out.push(r.throws);
+    for (const f of r.frame) out.push(f.type);
+  } else if (r.kind === "closure") {
+    out.push(r.returns, ...r.params);
+    if (r.throws !== undefined) out.push(r.throws);
+  } else if (r.kind === "class") {
+    for (const f of r.fields) out.push(f.type);
+  } else if (r.kind === "object") {
+    for (const f of r.fields) out.push(f.type);
+    if (r.rest !== undefined) out.push(r.rest);
+  } else if (r.kind === "interface") {
+    for (const f of r.fields) out.push(f.type);
+    for (const m of r.methods) {
+      out.push(m.returns, ...m.params);
+      if (m.throws !== undefined) out.push(m.throws);
+    }
+  } else if (r.kind === "union") out.push(...r.members);
+  return out;
 }
 
 // An owned copy of a record lent from the arena. A record can only be spread once its kind is

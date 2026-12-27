@@ -3156,6 +3156,7 @@ class Checker
     given: Replaced[],
     frameOf: FrameOf,
   ): string | undefined {
+    this.tables.typing.asChecked();
     let replaced = given;
     let targets: BodyId[][] = [];
     for (const r of replaced) {

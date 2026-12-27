@@ -92,6 +92,15 @@ export class IdSet {
     return place;
   }
 
+  // Takes out every id but the first `count`.
+  keep(this: Mut<this>, count: usize): void {
+    if (count >= this.count) return;
+    const slots = this.words.length - this.count;
+    this.words.splice((slots + count) as i64);
+    this.count = count;
+    this.index(slots);
+  }
+
   at(place: usize): usize {
     return this.words[this.words.length - this.count + place - 1]! as usize;
   }

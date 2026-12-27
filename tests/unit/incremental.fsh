@@ -1650,3 +1650,151 @@ test(
   },
   { timeout: 300_000 },
 );
+
+const TOLD = `import { shown } from "./lib.fsh";
+
+function main() {
+  shown(3);
+}
+`;
+
+// Each `// n` is where an edit puts a body's fault.
+const APART = `type Age = i64 & Range<0, 150>;
+type Id = Brand<string, "id">;
+type Path = \`/\${string}\`;
+type Tree = Age | { kids: Tree[] };
+type Hi = i64 & Range<200, 300>;
+
+interface Keeper {
+  kept: Age | Hi;
+  keep(v: Age | Hi): Age | Hi;
+}
+
+class Box implements Keeper {
+  kept: Age | Hi = 1 as Age;
+  keep(v: Age | Hi): Age | Hi {
+    return v;
+  }
+}
+
+function* either(): Generator<Age | Hi, Age | Hi, Age | Hi> {
+  return yield 1 as Age;
+}
+
+async function soon(): Promise<Age | Hi> {
+  return 250 as Hi;
+}
+
+class Person {
+  age: Age = 1 as Age;
+  id: Id = "a" as Id;
+  path: Path = "/a";
+  ages: Age[] = [];
+  of: Map<string, Age> = new Map<string, Age>();
+  either: Age | string = "none";
+  tree: Tree = 1 as Age;
+}
+
+class Holder<T> {
+  held: T;
+  constructor(held: T) {
+    this.held = held;
+  }
+}
+
+function* counted(): Generator<Age, void, Age> {
+  yield 1 as Age;
+}
+
+async function aged(): Promise<Age> {
+  return 2 as Age;
+}
+
+function applied(f: (a: Age) => Age): Age {
+  return f(1 as Age);
+}
+
+function plain(p: Mut<Person>, x: i64, s: string): void {
+  p.age = 2 as Age; // 1
+  console.log(p.age, x, s);
+}
+
+function held(h: Mut<Holder<Age>>, p: Mut<Person>, x: i64): void {
+  h.held = 3 as Age; // 2
+  console.log(h.held, p.ages.length, x);
+}
+
+function called(x: i64): Age {
+  const f = (a: Age): Age => a;
+  return applied(f); // 3
+}
+
+function drawn(x: i64): void {
+  let g = counted();
+  console.log(g.next(1 as Age).done, x); // 4
+}
+
+async function awaited(x: i64): Promise<void> {
+  const a: Age = await aged();
+  console.log(a, x); // 5
+}
+
+async function carried(x: i64): Promise<void> {
+  const c = new Channel<Age | Hi>(2);
+  await c.send(250 as Hi);
+  let got = await c.receive();
+  let all = await Promise.all([soon(), soon()]);
+  let k: Dyn<Keeper> = new Box();
+  let g = either();
+  g.next(1 as Age);
+  console.log(got, all[0], k.keep(1 as Age), g.next(250 as Hi).done, x); // 6
+}
+
+export function shown(x: i64): void {
+  const _carried = carried(x);
+  let p = new Person();
+  let h = new Holder<Age>(1 as Age);
+  plain(p, x, "/s");
+  held(h, p, x);
+  console.log(called(x));
+  drawn(x);
+  const _waits = awaited(x);
+}
+`;
+
+test(
+  "an edit that stores a plain value where a refinement, a brand or a pattern goes is refused as a clean build refuses it",
+  () => {
+    const faults: [string, string][] = [
+      ["; // 1", "; p.age = x; // 1"],
+      ["; // 1", "; p.id = s; // 1"],
+      ["; // 1", "; p.path = s; // 1"],
+      ["; // 1", "; p.ages.push(x); // 1"],
+      ["; // 1", '; p.of.set("a", x); // 1'],
+      ["; // 1", "; p.either = x; // 1"],
+      ["; // 1", "; p.tree = x; // 1"],
+      ["; // 2", "; h.held = x; // 2"],
+      ["return applied(f); // 3", "return f(x); // 3"],
+      ["g.next(1 as Age)", "g.next(x)"],
+      ["; // 5", "; const b: Age = await aged(); let c = b; c = x; // 5"],
+      ["; // 6", "; await c.send(x); // 6"],
+      ["; // 6", "; got = x; // 6"],
+      ["; // 6", "; all[0] = x; // 6"],
+      ["k.keep(1 as Age)", "k.keep(x)"],
+      ["; // 6", "; let kept = [k.kept]; kept.push(x); // 6"],
+      ["g.next(250 as Hi)", "g.next(x)"],
+    ];
+    // An edit with no fault first, so the check each fault meets is one codegen has laid out twice.
+    const said = faults.map(([from, to]) =>
+      editedIn(TOLD, APART, [
+        ["console.log(p.age, x, s);", "console.log(p.age, s, x);"],
+        [from, to],
+      ]).join("; "),
+    );
+    assert(
+      said.every((each) => each === "kept same; error same"),
+      said.join("\n"),
+    );
+  },
+  { timeout: 600_000 },
+);
