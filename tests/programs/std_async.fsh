@@ -611,3 +611,93 @@ async function main(): Promise<void> {
   console.log(ages, eithers, maybes);
   console.log(people.length, people[1]);
 }
+// case: std_async_stage_left_early
+// expect: buffered 0 0 0 0 0
+// expect: mapStream 0 0 0 0 0
+// A stage left by break, by return, by an error, by a cancelled task or by dropping it stops its
+// source where it waits, and what was read ahead is dropped, once each.
+import { buffered, mapStream } from "std:async";
+const live = new Atomic<i64>(0);
+class Item {
+  id: i64;
+  constructor(id: i64) {
+    live.add(1);
+    this.id = id;
+  }
+  [Symbol.dispose](): void {
+    live.add(-1);
+  }
+}
+async function* source(): AsyncGenerator<Item> {
+  const _open = new Item(-1);
+  for (let i = 0; ; i++) {
+    await yieldNow();
+    yield new Item(i);
+  }
+}
+async function same(x: Item): Promise<Item> {
+  await yieldNow();
+  return x;
+}
+function stage(mapped: boolean): Dyn<AsyncGenerator<Item>> {
+  if (mapped) return mapStream(source(), 3, same);
+  return buffered(source(), 5);
+}
+async function breaks(mapped: boolean): Promise<void> {
+  for await (const x of stage(mapped)) if (x.id === 9) break;
+}
+async function returns(mapped: boolean): Promise<i64> {
+  for await (const x of stage(mapped)) if (x.id === 9) return x.id;
+  return 0;
+}
+async function fails(mapped: boolean): Promise<void> throws Error {
+  for await (const x of stage(mapped)) if (x.id === 9) throw new Error("left");
+}
+async function stays(mapped: boolean): Promise<void> {
+  for await (const _x of stage(mapped)) await sleep(100000);
+}
+async function steps(mapped: boolean): Promise<void> {
+  let s = stage(mapped);
+  await s.next();
+}
+async function leave(way: i64, mapped: boolean): Promise<void> {
+  if (way === 0) await breaks(mapped);
+  else if (way === 1) await returns(mapped);
+  else if (way === 2) {
+    try {
+      await fails(mapped);
+    } catch (_e) {}
+  } else if (way === 3) {
+    const h = spawn(stays(mapped));
+    await sleep(5);
+    h.abort();
+  } else await steps(mapped);
+}
+async function main() {
+  for (const mapped of [false, true]) {
+    let left: i64[] = [];
+    for (let way = 0; way < 5; way++) {
+      for (let i = 0; i < 5; i++) await leave(way, mapped);
+      for (let i = 0; i < 400 && live.load() !== 0; i++) await sleep(5);
+      left.push(live.exchange(0));
+    }
+    console.log(mapped ? "mapStream" : "buffered", left[0], left[1], left[2], left[3], left[4]);
+  }
+}
+// case: std_async_stage_left_early_memory
+// expect: true
+// Leaving a stage over and over holds no more memory than leaving it a few times.
+import { buffered } from "std:async";
+async function* source(): AsyncGenerator<string> {
+  for (let i = 0; ; i++) yield `item ${i} with a text of its own on the heap`;
+}
+async function leave(times: i64): Promise<i64> {
+  for (let i = 0; i < times; i++) for await (const _x of buffered(source(), 16)) break;
+  await sleep(50);
+  return process.memoryUsage().rss as i64;
+}
+async function main() {
+  const before = await leave(500);
+  const after = await leave(5000);
+  console.log(after - before < 4000000);
+}

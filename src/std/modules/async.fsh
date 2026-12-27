@@ -119,6 +119,24 @@ class Closing<T> {
   }
 }
 
+// The task that feeds a stage, stopped where it waits when the stage's consumer leaves before the
+// end: with nobody left to receive, a send would wait for ever.
+class Feeding {
+  #task: JoinHandle<void>[];
+  constructor(task: JoinHandle<void>) {
+    this.#task = [task];
+  }
+  // Waits for the task to end, passing its panic on.
+  async done(this: Mut<this>): Promise<void> {
+    const task = this.#task.pop();
+    if (task !== null) await task;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    const task = this.#task.pop();
+    if (task !== null) task.abort();
+  }
+}
+
 async function bufferFill<T>(
   source: AsyncGenerator<T>,
   ch: Channel<{ value: T }>,
@@ -137,13 +155,13 @@ export async function* buffered<T>(
   assert(capacity >= 1, "buffered's capacity must be at least 1");
   // Each item wrapped, as a Channel can't carry one that is null.
   const ch = new Channel<{ value: T }>(capacity);
-  const producer = spawn(bufferFill<T>(source, ch.clone()));
+  using producer = new Feeding(spawn(bufferFill<T>(source, ch.clone())));
   while (true) {
     const v = await ch.receive();
     if (v === null) break;
     yield v.value;
   }
-  await producer;
+  await producer.done();
 }
 
 // Hands the source's items to the workers, each only once the consumer has made room for it.
@@ -205,8 +223,16 @@ export async function* mapStream<T, R>(
   const output = new Channel<StreamSlot<R>>(concurrency);
   const credits = new Channel<boolean>(concurrency);
   for (let i = 0; i < concurrency; i++) await credits.send(true);
-  const running = spawn(
-    streamPool<T, R>(source, concurrency, fn, output.clone(), credits.clone()),
+  using running = new Feeding(
+    spawn(
+      streamPool<T, R>(
+        source,
+        concurrency,
+        fn,
+        output.clone(),
+        credits.clone(),
+      ),
+    ),
   );
   // Results that came back before the one next in order.
   let waiting: StreamSlot<R>[] = [];
@@ -231,7 +257,7 @@ export async function* mapStream<T, R>(
     }
   }
   credits.close();
-  await running;
+  await running.done();
 }
 
 // The source's items in arrays of size, the last holding what is left.
