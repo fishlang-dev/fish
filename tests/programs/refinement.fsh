@@ -18,6 +18,7 @@ function main() {
 }
 // expect: 30 31 32 ann 3 ANN
 // expect: bob 0.5
+
 // case: refinement_as_checks
 type Percent = u8 & Range<0, 100>
 
@@ -31,6 +32,7 @@ function main() {
 }
 // expect: 42
 // panic: 'as u8 & Range<0, 100>' failed: the value is not an integer from 0 to 100
+
 // case: refinement_as_checks_folded
 // A release build runs a call with literal arguments while compiling. One whose check fails is
 // left to the run, which panics where the `as` is written.
@@ -52,6 +54,7 @@ function main() {
 // expect: 42 0.5
 // panic: refinement_as_checks_folded.fsh:8:10:
 // panic: 'as u8 & Range<0, 100>' failed: the value is not an integer from 0 to 100
+
 // case: refinement_as_string_checks_folded
 // mode: release
 type Code = string & MinLength<1> & MaxLength<3>
@@ -66,6 +69,7 @@ function main() {
 }
 // expect: 3 3
 // panic: 'as string & MinLength<1> & MaxLength<3>' failed: the value is not a string of 1 to 3 characters
+
 // case: refinement_as_checks_comptime
 type Percent = u8 & Range<0, 100>
 
@@ -80,6 +84,7 @@ function main() {
   console.log(HALF, comptime percent(100), comptime percent(300))
 }
 // expect: 50 100 44
+
 // case: refinement_as_fails_in_comptime
 // error: 'as u8 & Range<0, 100>' failed: the value is not an integer from 0 to 100
 type Percent = u8 & Range<0, 100>
@@ -91,6 +96,7 @@ function percent(n: i64): Percent {
 function main() {
   console.log(comptime percent(101))
 }
+
 // case: refinement_as_fails_in_a_const
 // error: 'as i64 & Range<0, 9>' failed: the value is not an integer from 0 to 9
 type Digit = i64 & Range<0, 9>
@@ -104,6 +110,7 @@ const D = digit(12)
 function main() {
   console.log(D)
 }
+
 // case: refinement_as_string_checks
 type Code = string & MaxLength<3>
 
@@ -115,6 +122,7 @@ function main() {
 }
 // expect: abc
 // panic: 'as string & MaxLength<3>' failed: the value is not a string of at most 3 characters
+
 // case: refinement_as_checks_a_returned_string
 type Code = string & MaxLength<3>
 
@@ -128,6 +136,7 @@ function main() {
 }
 // expect: abc
 // panic: 'as string & MaxLength<3>' failed: the value is not a string of at most 3 characters
+
 // case: refinement_as_checks_wherever_the_string_goes
 type Code = string & MaxLength<3>
 type Some = string & MinLength<1>
@@ -197,6 +206,7 @@ async function main(): Promise<void> {
   console.log(kept, panicked)
 }
 // expect: 23 23
+
 // case: refinement_as_takes_the_member_out_of_a_union
 type Percent = i64 & Range<0, 100>
 type Low = i64 & Range<0, 10>
@@ -275,6 +285,7 @@ async function main(): Promise<void> {
 // expect: 13 a 'as string & MaxLength<1>' failed: the value is not a string of at most 1 character
 // expect: 14 <a> 'as string & MaxLength<1>' failed: the value is not a string of at most 1 character
 // expect: 15 2 'as string & MaxLength<3>' failed: union held another member
+
 // case: refinement_as_keeps_part_of_a_union
 type Low = i64 & Range<0, 100>
 type High = i64 & Range<200, 300>
@@ -321,6 +332,7 @@ function main() {
 // expect: a-1 a-1
 // expect: 50 7
 // expect: 5 5
+
 // case: refinement_as_drops_another_refinement
 type Low = i64 & Range<0, 100>
 type High = i64 & Range<200, 300>
@@ -333,6 +345,7 @@ function main() {
   console.log(made(250) as Low | boolean)
 }
 // error: 'as' can't narrow 'boolean | i64 & Range<0, 100> | i64 & Range<200, 300>' to 'boolean | i64 & Range<0, 100>'
+
 // case: refinement_as_drops_another_refinement_beside_null
 type Code = string & MaxLength<3>
 type Name = string & MaxLength<30>
@@ -345,6 +358,7 @@ function main() {
   console.log(made(250) as Code | null)
 }
 // error: 'as' can't narrow
+
 // case: refinement_as_drops_its_base
 type Low = i64 & Range<0, 100>
 
@@ -356,6 +370,7 @@ function main() {
   console.log(made(250) as Low | null)
 }
 // error: 'as' can't narrow
+
 // case: refinement_as_drops_a_literal
 type Low = i64 & Range<0, 100>
 
@@ -367,6 +382,7 @@ function main() {
   console.log(made(250) as Low | null)
 }
 // error: 'as' can't narrow
+
 // case: refinement_as_drops_a_brand
 type Low = i64 & Range<0, 100>
 type Id = Brand<i64, "Id">
@@ -379,6 +395,7 @@ function main() {
   console.log(made(250) as Low | null)
 }
 // error: 'as' can't narrow
+
 // case: refinement_as_drops_an_array_of_another
 type Low = i64 & Range<0, 100>
 type High = i64 & Range<200, 300>
@@ -391,6 +408,7 @@ function main() {
   console.log(made(250) as Low[])
 }
 // error: 'as' can't narrow
+
 // case: refinement_as_drops_an_object_of_another
 type Low = i64 & Range<0, 100>
 type High = i64 & Range<200, 300>
@@ -403,6 +421,7 @@ function main() {
   console.log(made(250) as { at: Low })
 }
 // error: 'as' can't narrow
+
 // case: refinement_as_drops_another_through_a_type_parameter
 type Low = i64 & Range<0, 100>
 type High = i64 & Range<200, 300>
@@ -416,6 +435,7 @@ function main() {
   console.log(kept<Low>(x))
 }
 // error: 'as' can't narrow
+
 // case: refinement_as_either_of_two_from_their_base
 type Low = i64 & Range<0, 100>
 type High = i64 & Range<200, 300>
@@ -428,6 +448,7 @@ function main() {
   console.log(made(150) as Low | High)
 }
 // error: 'as' can't narrow 'i64' to 'i64 & Range<0, 100> | i64 & Range<200, 300>'
+
 // case: refinement_as_either_of_two_from_another_number
 type Low = i64 & Range<0, 100>
 type High = i64 & Range<200, 300>
@@ -440,6 +461,7 @@ function main() {
   console.log(made(150) as Low | High)
 }
 // error: 'as' can't narrow 'u8' to 'i64 & Range<0, 100> | i64 & Range<200, 300>'
+
 // case: refinement_as_either_of_two_from_a_string
 type Code = string & MaxLength<3>
 type Text = string & MinLength<30>
@@ -452,6 +474,7 @@ function main() {
   console.log(made(150) as Code | Text)
 }
 // error: 'as' can't narrow 'string'
+
 // case: refinement_references_that_fit
 type Low = i64 & Range<0, 100>
 type High = i64 & Range<200, 300>
@@ -556,6 +579,7 @@ function main() {
 // expect: low 9
 // expect: plain 9
 // expect: 9
+
 // case: refinement_reference_from_its_base
 type Low = i64 & Range<0, 100>
 
@@ -571,6 +595,7 @@ function main() {
   via(250)
 }
 // error: argument of type 'Ref<i64>' is not assignable to parameter of type 'Ref<i64 & Range<0, 100>>'
+
 // case: refinement_reference_from_another
 type Low = i64 & Range<0, 100>
 type High = i64 & Range<200, 300>
@@ -587,6 +612,7 @@ function main() {
   via(250 as High)
 }
 // error: argument of type 'Ref<i64 & Range<200, 300>>' is not assignable to parameter of type 'Ref<i64 & Range<0, 100>>'
+
 // case: refinement_reference_narrowed
 type Low = i64 & Range<0, 100>
 
@@ -602,6 +628,7 @@ function main() {
   via(250)
 }
 // error: argument of type 'Ref<i64>' is not assignable to parameter of type 'Ref<i64 & Range<0, 100>>'
+
 // case: refinement_reference_of_an_array
 type Low = i64 & Range<0, 100>
 
@@ -617,6 +644,7 @@ function main() {
   via([250])
 }
 // error: argument of type 'Ref<i64[]>' is not assignable to parameter of type 'Ref<i64 & Range<0, 100>[]>'
+
 // case: refinement_reference_of_a_string
 type Name = string & MaxLength<3>
 
@@ -632,6 +660,7 @@ function main() {
   via("abcdef")
 }
 // error: argument of type 'Ref<string>' is not assignable to parameter of type 'Ref<string & MaxLength<3>>'
+
 // case: refinement_reference_of_a_brand
 type Id = Brand<i64, "Id">
 type Key = Brand<i64, "Key">
@@ -648,6 +677,7 @@ function main() {
   via(250 as Key)
 }
 // error: argument of type 'Ref<Brand<i64, "Key">>' is not assignable to parameter of type 'Ref<Brand<i64, "Id">>'
+
 // case: refinement_reference_of_a_template_type
 type Tag = `a-${string}`
 
@@ -663,6 +693,7 @@ function main() {
   via("zz")
 }
 // error: argument of type 'Ref<string>' is not assignable
+
 // case: refinement_reference_assigned
 type Low = i64 & Range<0, 100>
 
@@ -675,6 +706,7 @@ function main() {
   via(250)
 }
 // error: type 'Ref<i64>' is not assignable to type 'Ref<i64 & Range<0, 100>>'
+
 // case: refinement_reference_returned
 type Low = i64 & Range<0, 100>
 
@@ -687,6 +719,7 @@ function main() {
   console.log(got(n))
 }
 // error: is not assignable to return type
+
 // case: refinement_reference_in_a_field
 type Low = i64 & Range<0, 100>
 
@@ -702,6 +735,7 @@ function main() {
   via(250)
 }
 // error: is not assignable
+
 // case: refinement_reference_in_a_shorthand_field
 type Low = i64 & Range<0, 100>
 
@@ -714,6 +748,7 @@ function main() {
   show({ p })
 }
 // error: write 'p: p' to lend 'p' here
+
 // case: refinement_reference_made_mutable
 type Low = i64 & Range<0, 100>
 
@@ -731,6 +766,7 @@ function main() {
   console.log(n)
 }
 // error: argument of type 'Mut<i64 & Range<0, 100>>' is not assignable to parameter of type 'Mut<i64>'
+
 // case: refinement_promises_and_holders_that_fit
 // expect: 50
 // expect: 60
@@ -952,6 +988,7 @@ function main() {
 // expect: error: expected a string of at most 3 characters at $.tags[0]
 // expect: 3
 // expect: error: expected an integer from 1 to 5 at $
+
 // case: refinement_literal_out_of_range
 type Age = i64 & Range<0, 150>
 
@@ -959,16 +996,19 @@ function main() {
   const a: Age = 200
 }
 // error: 200 is not an integer from 0 to 150, which 'i64 & Range<0, 150>' holds
+
 // case: refinement_literal_as_out_of_range
 function main() {
   const a = -1 as i64 & Range<0, 150>
 }
 // error: -1 is not an integer from 0 to 150, which 'i64 & Range<0, 150>' holds
+
 // case: refinement_string_literal_too_long
 function main() {
   const s: string & MaxLength<2> = "abc"
 }
 // error: "abc" is not a string of at most 2 characters, which 'string & MaxLength<2>' holds
+
 // case: refinement_from_base
 type Age = i64 & Range<0, 150>
 
@@ -977,26 +1017,31 @@ function main() {
   const a: Age = n
 }
 // error: make one with 'as i64 & Range<0, 150>'
+
 // case: refinement_alone
 function main() {
   const a: Range<0, 1> = 1
 }
 // error: 'Range' refines the type it is intersected with, like 'i64 & Range<1, 100>'
+
 // case: refinement_wrong_base
 function main() {
   const a: string & Range<0, 1> = "a"
 }
 // error: 'Range' refines a number type, not 'string'
+
 // case: refinement_bounds_reversed
 function main() {
   const a: i64 & Range<5, 1> = 3
 }
 // error: 'Range' takes its least and greatest values as integers, the least first
+
 // case: refinement_does_not_fit
 function main() {
   const a: u8 & Range<0, 300> = 3
 }
 // error: 'Range<0, 300>' doesn't fit in 'u8', which holds 0 to 255
+
 // case: refinement_other_refinement
 type Small = i64 & Range<0, 10>
 type Big = i64 & Range<0, 100>
@@ -1006,6 +1051,7 @@ function main() {
   const b: Big = s
 }
 // error: type 'i64 & Range<0, 10>' is not assignable to type 'i64 & Range<0, 100>'
+
 // case: refinement_and_its_base_as_class_arguments
 type Age = i64 & Range<0, 150>;
 type Name = string & MinLength<1>;
@@ -1036,6 +1082,7 @@ async function main(): Promise<void> {
 // expect: [ Se { v: 5 }, 1 ] [ Se { v: 6 }, 1 ]
 // expect: 7 8
 // expect: { g: 1, s: Se { v: 'p' } } { g: 1, s: Se { v: 'q' } }
+
 // case: refinement_as_a_class_argument_is_checked_apart_from_its_base
 type Age = i64 & Range<0, 150>;
 @derive(Json)
@@ -1064,6 +1111,7 @@ function main(): void {
 // expect: 900
 // expect: refused
 // expect: 90
+
 // case: refinement_as_from_a_union_comptime
 // An `as` from a union to a refinement takes the member of its base, then checks it.
 // expect: 7 8 9
@@ -1078,6 +1126,7 @@ function whole(x: Percent | i64): i64 { return x as Percent }
 function main() {
   console.log(comptime small(7 as Percent), comptime id(8 as Id), comptime whole(9))
 }
+
 // case: refinement_as_from_a_mixed_union_comptime
 // mode: llvm
 // ir: (i64 71)
@@ -1101,6 +1150,7 @@ function main() {
   show(comptime big(74 as Percent))
   show(comptime some(75 as Percent))
 }
+
 // case: refinement_as_from_a_union_string
 // error: 'as i64 & Range<0, 100>' failed: union held another member
 type Percent = i64 & Range<0, 100>
@@ -1112,6 +1162,7 @@ function taken(x: Percent | string): i64 {
 function main() {
   console.log(comptime taken("7"))
 }
+
 // case: refinement_as_from_a_union_boolean
 // error: 'as i64 & Range<0, 100>' failed: union held another member
 type Percent = i64 & Range<0, 100>
@@ -1123,6 +1174,7 @@ function taken(x: Percent | boolean): i64 {
 function main() {
   console.log(comptime taken(true))
 }
+
 // case: refinement_as_from_a_union_float
 // error: 'as i64 & Range<0, 100>' failed: union held another member
 type Percent = i64 & Range<0, 100>
@@ -1134,6 +1186,7 @@ function taken(x: Percent | f64): i64 {
 function main() {
   console.log(comptime taken(0.5))
 }
+
 // case: refinement_as_from_a_union_unit
 // error: 'as i64 & Range<0, 100>' failed: union held another member
 type Percent = i64 & Range<0, 100>
@@ -1146,6 +1199,7 @@ function taken(x: Percent | Unit): i64 {
 function main() {
   console.log(comptime taken(0.5 as Unit))
 }
+
 // case: refinement_as_from_a_union_bigint
 // error: 'as i64 & Range<0, 100>' failed: union held another member
 type Percent = i64 & Range<0, 100>
@@ -1157,6 +1211,7 @@ function taken(x: Percent | bigint): i64 {
 function main() {
   console.log(comptime taken(7n))
 }
+
 // case: refinement_as_from_a_union_whole
 // error: 'as number & Range<0, 1>' failed: union held another member
 type Unit = f64 & Range<0, 1>
@@ -1168,6 +1223,7 @@ function taken(x: Unit | i64): f64 {
 function main() {
   console.log(comptime taken(1))
 }
+
 // case: refinement_as_from_a_union_null
 // error: 'as i64 & Range<0, 100>' failed: union held another member
 type Percent = i64 & Range<0, 100>
@@ -1179,6 +1235,7 @@ function taken(x: Percent | null): i64 {
 function main() {
   console.log(comptime taken(null))
 }
+
 // case: refinement_as_from_a_union_number_as_text
 // error: 'as string & MaxLength<3>' failed: union held another member
 type Code = string & MaxLength<3>
@@ -1190,6 +1247,7 @@ function taken(x: Code | i64): string {
 function main() {
   console.log(comptime taken(3))
 }
+
 // case: refinement_as_from_a_union_refined_number_as_text
 // error: 'as string & MaxLength<3>' failed: union held another member
 type Percent = i64 & Range<0, 100>
@@ -1202,6 +1260,7 @@ function taken(x: Code | Percent): string {
 function main() {
   console.log(comptime taken(3 as Percent))
 }
+
 // case: refinement_as_from_a_union_null_as_text
 // error: 'as string & MaxLength<3>' failed: union held another member
 type Code = string & MaxLength<3>
@@ -1213,6 +1272,7 @@ function taken(x: Code | null): string {
 function main() {
   console.log(comptime taken(null))
 }
+
 // case: refinement_as_from_a_union_out_of_range
 // error: 'as i64 & Range<0, 100>' failed: the value is not an integer from 0 to 100
 type Percent = i64 & Range<0, 100>
@@ -1224,6 +1284,7 @@ function taken(x: Percent | i64): i64 {
 function main() {
   console.log(comptime taken(101))
 }
+
 // case: brand_of_boolean_folded
 // mode: release
 // expect: 1 0
@@ -1294,6 +1355,7 @@ function main() throws JsonError {
     console.log(read<All>(text))
   console.log(read<Age | i64>("900"), read<Age | Score>("170"))
 }
+
 // case: refinement_compound_literal
 // error: 5:3: error[E0103]: operator '+=' gives a 'i64', which a 'i64 & Range<0, 100>' is made from only with 'as'; write it as an assignment, like 'a = (a + 1) as i64 & Range<0, 100>'
 type Low = i64 & Range<0, 100>;
@@ -1906,6 +1968,7 @@ function main(): void throws JsonError {
   console.log(ids.v, ids.v[1]);
   console.log(read<Low>('{"v":9}').v);
 }
+
 // case: refinement_failed_reads_free
 // expect: fields kept nothing
 // expect: a union kept nothing
@@ -1983,6 +2046,7 @@ function main(): void {
     }
   });
 }
+
 // case: refinement_converted_and_kept
 // expect: name 1 name 1
 // expect: 2 2
@@ -2013,4 +2077,230 @@ function main(): void {
   console.log(plain);
   plain = { n: name(1), t: "id 1" as Id };
   console.log(plain);
+}
+
+// case: refined_choice_cast_and_lent
+// Strings join as a 'string', but a side of each choice here already holds to the refinement.
+// expect: ab
+// expect: zz
+// expect: ab
+// expect: cd
+// expect: zz [ 'cd' ] 7
+type Name = string & MinLength<1>;
+type Low = i64 & Range<1, 100>;
+function show(x: Ref<Name>): void {
+  console.log(x);
+}
+function f(a: Name, b: Name, n: Low, k: i64): void {
+  show((k > 0 ? a : ("zz" as Name)) as Name);
+  show((k > 1 ? a : ("zz" as Name)) as Name);
+  show(((k > 0 ? a : b) as Name) as Name);
+  show((k > 1 ? a : k > 2 ? a : b) as Name);
+  const z: Name = (k > 1 ? a : ("zz" as Name)) as Name;
+  const m: Low = (k > 0 ? n : (3 as Low)) as Low;
+  console.log(z, [(k > 1 ? a : b) as Name], m);
+}
+function main(): void {
+  f("ab" as Name, "cd" as Name, 7 as Low, process.argv.length > 90 ? 2 : 1);
+}
+
+// case: refined_choice_checked_and_lent
+// A side that may not hold to the refinement is checked, and what is lent is the checked value.
+// expect: ab
+// expect: s1
+// expect: yy
+// panic: 'as string & MinLength<1>' failed
+type Name = string & MinLength<1>;
+function show(x: Ref<Name>): void {
+  console.log(x);
+}
+function f(a: Name, c: string, empty: string, k: i64): void {
+  show((k > 0 ? a : c) as Name);
+  show((k > 1 ? a : c) as Name);
+  show((k > 1 ? "zz" : "yy") as Name);
+  show((k > 0 ? empty : c) as Name);
+}
+function main(): void {
+  f("ab" as Name, "s1", "", process.argv.length > 90 ? 2 : 1);
+}
+
+// case: refined_choice_checked_and_kept
+// error: 'z' would keep borrowing this temporary, which is gone once its statement ends
+type Name = string & MinLength<1>;
+function f(a: string, b: string, k: i64): void {
+  const z: Ref<Name> = (k > 0 ? a : b) as Name;
+  console.log(z);
+}
+function main(): void {
+  f("a", "b", process.argv.length as i64);
+}
+
+// case: refined_statement_cast_checked
+// A cast nothing takes the value of is checked too, whatever it is written under.
+// expect: before
+// panic: 'as string & MinLength<1>' failed
+type Name = string & MinLength<1>;
+function check(s: string, k: i64): void {
+  match (k) {
+    case 9 => "none",
+    case _ => s,
+  } as Name;
+}
+function main(): void {
+  console.log("before");
+  check("", process.argv.length > 90 ? 9 : 1);
+}
+
+// case: refined_statement_cast_checked_under_satisfies
+// expect: before
+// panic: 'as string & MinLength<1>' failed
+type Name = string & MinLength<1>;
+function check(s: string, k: i64): void {
+  match (k) {
+    case 9 => "none",
+    case _ => s,
+  } as Name satisfies string;
+}
+function main(): void {
+  console.log("before");
+  check("", process.argv.length > 90 ? 9 : 1);
+}
+
+// case: refined_statement_cast_checked_under_void
+// expect: before
+// panic: 'as string & MinLength<1>' failed
+type Name = string & MinLength<1>;
+function check(s: string, k: i64): void {
+  void (match (k) {
+    case 9 => "none",
+    case _ => s,
+  } as Name);
+}
+function main(): void {
+  console.log("before");
+  check("", process.argv.length > 90 ? 9 : 1);
+}
+
+// case: refined_statement_cast_checked_in_unsafe
+// expect: before
+// panic: 'as string & MinLength<1>' failed
+type Name = string & MinLength<1>;
+function check(s: string, k: i64): void {
+  unsafe {
+    match (k) {
+      case 9 => "none",
+      case _ => s,
+    } as Name;
+  }
+}
+function main(): void {
+  console.log("before");
+  check("", process.argv.length > 90 ? 9 : 1);
+}
+
+// case: refined_statement_cast_checked_under_another
+// expect: before
+// panic: 'as string & MinLength<1>' failed
+type Name = string & MinLength<1>;
+function check(s: string, k: i64): void {
+  match (k) {
+    case 9 => "none",
+    case _ => s,
+  } as Name as string;
+}
+function main(): void {
+  console.log("before");
+  check("", process.argv.length > 90 ? 9 : 1);
+}
+
+// case: refined_literal_beside_a_refinement
+// A literal is the type the cast makes it, beside a refinement of a type that isn't an i64.
+// expect: 100 5
+// expect: 100 5
+// expect: 100 5
+// expect: 60000 7
+// expect: 9.5 2.5
+// expect: 3 2.5
+// expect: -4 6
+// expect: none ab
+// expect: 100 7
+// expect: 100
+type Low = u8 & Range<1, 100>;
+type Wide = u32 & Range<1, 100000>;
+type Ratio = f32 & Range<1, 10>;
+type Near = i8 & Range<-5, 100>;
+type Name = string & MinLength<1>;
+type Id = Brand<u64, "Id">;
+function nullish(u: Low | null): Low {
+  return (u ?? 100) as Low;
+}
+function matched(k: i64, v: Low): Low {
+  return match (k) {
+    case 1 => 100,
+    case _ => v,
+  } as Low;
+}
+function either(k: i64, u: Low | null): Low {
+  return (k > 1 ? u : 100) as Low;
+}
+function product(u: Wide | null): Wide {
+  return (u ?? 60 * 1000) as Wide;
+}
+function ratio(u: Ratio | null): Ratio {
+  return (u ?? 9.5) as Ratio;
+}
+function whole(u: Ratio | null): Ratio {
+  return (u ?? 3) as Ratio;
+}
+function near(u: Near | null): Near {
+  return (u ?? -4) as Near;
+}
+function name(u: Name | null, k: i64): Name {
+  return (k > 1 ? u : "none") as Name;
+}
+function id(u: Id | null): Id {
+  return (u ?? 100) as Id;
+}
+function show(x: Ref<Low>): void {
+  console.log(x);
+}
+function run(k: i64, none: Low | null): void {
+  console.log(nullish(none), nullish(5 as Low));
+  console.log(matched(k, 5 as Low), matched(k + 1, 5 as Low));
+  console.log(either(k, none), either(k + 1, 5 as Low));
+  console.log(product(null), product(7 as Wide));
+  console.log(ratio(null), ratio(2.5 as Ratio));
+  console.log(whole(null), whole(2.5 as Ratio));
+  console.log(near(null), near(6 as Near));
+  console.log(name(null, k), name("ab" as Name, k + 1));
+  console.log(id(null), id(7 as Id));
+  show((none ?? 100) as Low);
+}
+function main(): void {
+  run(process.argv.length > 90 ? 2 : 1, null);
+}
+
+// case: refined_literal_beside_a_refinement_checked
+// expect: 100
+// panic: 'as u8 & Range<1, 100>' failed: the value is not an integer from 1 to 100
+type Low = u8 & Range<1, 100>;
+function f(u: Low | null, k: i64): Low {
+  return (u ?? (k > 1 ? 100 : 101)) as Low;
+}
+function g(u: Low | null): Low {
+  return (u ?? 101) as Low;
+}
+function main(): void {
+  console.log(f(null, process.argv.length > 90 ? 1 : 2));
+  console.log(g(null));
+}
+
+// case: refined_literal_never_fits
+// error: '300' doesn't fit in 'u8', which holds 0 to 255
+type Low = u8 & Range<1, 100>;
+function f(u: Low | null): Low {
+  return (u ?? 300) as Low;
+}
+function main(): void {
+  console.log(f(null));
 }

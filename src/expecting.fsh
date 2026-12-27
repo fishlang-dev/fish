@@ -98,6 +98,7 @@ import {
   type PlaceRoot,
   type PlaceStep,
   type Static,
+  armReturns,
   assignedWith,
   callNode,
   cloneTypeNodes,
@@ -116,6 +117,7 @@ import {
   kindOf,
   literalKey,
   makesPromise,
+  membersOf,
   newNode,
   placeRoot,
   propName,
@@ -1117,6 +1119,49 @@ export class Expecting<C extends Context> {
     }
   }
 
+  // Notes that a cast makes each value `e` chooses from a `to`, for `asCast`.
+  choicesCast(this: Mut<this>, e: Ref<Expr>, to: Numeric): void {
+    this.ctx.exprsState.castAs.set(e.id, to);
+    if (e.kind === "conditional") {
+      this.choicesCast(e.then, to);
+      this.choicesCast(e.else, to);
+    }
+    if (e.kind === "binary" && e.op === "??") {
+      this.choicesCast(e.left, to);
+      this.choicesCast(e.right, to);
+    }
+    if (e.kind === "nonNull" || e.kind === "unsafe")
+      this.choicesCast(e.expr, to);
+    if (e.kind === "match")
+      for (const arm of e.arms) {
+        if (arm.body.kind !== "block") this.choicesCast(arm.body, to);
+        else for (const x of armReturns(arm.body)) this.choicesCast(x, to);
+      }
+  }
+
+  // The type of `e`, one of several values a cast chooses from: a number literal takes the type it is
+  // cast to, since as an i64 or an f64 it would be another member of their union, which the cast
+  // refuses as the program runs. Not when nothing `beside` it is of that type, which the cast
+  // refuses while compiling.
+  /** @throws {CompileError} */
+  asCast(this: Mut<this>, e: Ref<Expr>, type: Type, beside: Ref<Type[]>): Type {
+    const to = this.ctx.exprsState.castAs.get(e.id);
+    if (to === undefined || to === type) return type;
+    let held: Type[] = [];
+    for (const t of beside) {
+      const read = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+      const lowered = this.ctx.tables().typing.lower(read);
+      for (const m of membersOf(this.typing(), lowered))
+        if (m !== "null") held.push(m);
+    }
+    if (held.length > 0 && !held.includes(to)) return type;
+    const whole = e.kind === "conditional" || e.kind === "match";
+    return (whole || this.ctx.literalOnly(e, isFloat(to))) &&
+      this.ctx.adapt(e, to)
+      ? to
+      : type;
+  }
+
   // Each value a match arm gives is expected to be `t`: its body, or each `return` in its block,
   // leaving out those of the functions and arrows inside it.
   /** @throws {CompileError} */
@@ -1541,9 +1586,17 @@ export class Expecting<C extends Context> {
         if (given[i]![1] !== numeric && this.ctx.adapt(given[i]![0], numeric))
           types[i] = numeric;
     }
-    for (let i = 0; i < given.length; i++) given[i]![1] = types[i]!;
     let same = true;
     for (const t of types) if (t !== types[0]) same = false;
+    if (!same) {
+      for (let i = 0; i < given.length; i++) {
+        const own = types[i]!;
+        const beside = types.filter((t) => t !== own);
+        types[i] = this.asCast(given[i]![0], own, beside);
+      }
+      same = types.every((t) => t === types[0]);
+    }
+    for (let i = 0; i < given.length; i++) given[i]![1] = types[i]!;
     const type = same
       ? types[0]!
       : this.ctx.tables().typing.unionType([...types]);
