@@ -1014,3 +1014,23 @@ function main() {
   const a: A = { tag: "a", kids: [{ tag: "a", kids: [] }] };
   console.log(a.kids[0]!.kids.length);
 }
+
+// case: large_option_lent_from_its_block
+// An optional field of a recursive union is lent from the block it points to.
+// expect: (r5 w5 (r4 w4 (r3 w3 -)))
+class D {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+  [Symbol.dispose](this: Mut<this>): void {}
+}
+type U = { v: string; d?: D; next?: U; w?: string } | null;
+function show(t: Ref<U>): string {
+  if (t === null) return "-";
+  return `(${t.v} ${t.w ?? "."} ${t.next === undefined ? "-" : show(t.next)})`;
+}
+function main(): void {
+  const t: U = { v: "r" + 5, w: "w" + 5, next: { v: "r" + 4, w: "w" + 4, next: { v: "r" + 3, w: "w" + 3 } } };
+  console.log(show(t));
+}

@@ -2978,6 +2978,26 @@ export class Conversions<H extends Slots> {
     return same;
   }
 
+  // Whether a place holding an `a` is one holding a `b`: they lower to one type, or to records of
+  // one shape.
+  laidAlike(this: Mut<this>, a: Type, b: Type): boolean {
+    const typing: Mut<Typing> = this.host.tables.typing;
+    return (
+      a === b ||
+      typing.lower(a) === typing.lower(b) ||
+      this.alike(a, b, new Map<string, boolean>())
+    );
+  }
+
+  // Whether an optional field's value `v` is there. One whose type is `null` never is.
+  present(this: Mut<this>, v: string, type: Type): string {
+    const held = this.host.tables.typing.lower(type);
+    if (held === "null") return "false";
+    const option = held as UnionType;
+    const some = this.membersOf(option).filter((m) => m !== "null");
+    return this.holds(v, option, some);
+  }
+
   // Sets the tag of the member `from` goes into, and stores its value as the payload.
   inject(this: Mut<this>, v: string, from: Type, to: UnionType): string {
     const found = this.host.tables.typing.membersFor(from, to);

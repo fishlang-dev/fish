@@ -1828,3 +1828,16 @@ function main(): void throws JsonError {
     console.log(e.message);
   }
 }
+
+// case: optional_null_field_left_out
+// A field written `v?: null` never holds anything, so it is never written.
+// expect: {"w":1}
+// expect: { w: 1 }
+// expect: null
+type T = { q?: i64 } | { w: i64; x?: string; v?: null } | null;
+function main(): void throws JsonError {
+  const t = JSON.parse<T>(`{"w":1,"v":null}`);
+  console.log(JSON.stringify(t));
+  console.log(t);
+  console.log(JSON.stringify(JSON.parse<T>("null")));
+}
