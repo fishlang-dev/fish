@@ -5939,10 +5939,10 @@ class Checker
     // arguments, since an instance's types keep only each expression's site.
     const typed = this.tables.arenas.instanceOf(id);
     for (const [e, which] of this.tables.jsonCalls.entries()) {
-      // `JSON.parse<T>` checks the refinements T holds as it reads.
+      // `JSON.parse<T>` checks the refinements T holds as it reads, and a JS build makes objects
+      // with their fields in the order T writes them.
       const read = which === "parse" ? typed.types.get(e) : undefined;
-      if (read !== undefined && this.tables.typing.holdsBrand(read))
-        spelled.push([e.id, this.tables.typing.lowerKeepingBrands(read)]);
+      if (read !== undefined) spelled.push([e.id, read]);
       if (
         which !== "stringify" ||
         !typed.types.has(e) ||

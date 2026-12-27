@@ -41,14 +41,23 @@ import {
   type BrandType,
   type Refinement,
   type ClassType,
+  type Field,
+  isNumeric,
   type Integer,
+  type ObjectType,
+  type ArrayType,
   type Type,
   type Typing,
+  shortened,
   undigested,
   takenFrom,
 } from "./typing.fsh";
 import { jsRuntime } from "./jsruntime.fsh";
 import { printStream } from "./context.fsh";
+import { placeName } from "./comptime.fsh";
+import { brief, jsonFieldsOf } from "./emit.fsh";
+import { jsonReadAs } from "./rendering.fsh";
+import { category } from "./narrow.fsh";
 import { lowerInstance, type Hir } from "./hir.fsh";
 import { madeConst } from "./startup.fsh";
 
@@ -123,6 +132,16 @@ export function memberOf(
   return { name: m[3]!, static: m[1] !== undefined, accessor };
 }
 
+// A member of a union as a check at run time tells it from the others: the union's own member, and
+// the type it is held as, which is one of its own members where it is a union that holds itself.
+type Leaf = { member: Type; held: Type };
+
+// A type the module's code tests a value against or reads JSON as, with the type as written, whose
+// order an object's fields keep; or, `leaves`, the members of the union it is.
+type Shape = { type: Type; written: Type; leaves: boolean };
+
+const typeKey = (t: Type): string => (typeof t === "string" ? t : `${idOf(t)}`);
+
 // The JavaScript operators an integer operator becomes, by the `$fsh` helper it goes through.
 const ARITHMETIC = new Set<string>(["+", "-", "*", "/", "%", "**"]);
 const BITWISE = new Set<string>(["&", "|", "^"]);
@@ -155,6 +174,13 @@ class JsEmitter {
   // place in `hirs` by instance.
   hirs: Hir[] = [];
   hirAt = new Map<InstanceId, usize>();
+  // The types values are tested against and JSON is read as, by their places in the module's table,
+  // and whether anything is tested and anything read.
+  shapes: Shape[] = [];
+  shapeAt = new Map<string, usize>();
+  told = false;
+  readsJson = false;
+  mixed: boolean | undefined = undefined;
 
   constructor(checked: Checked, options: JsOptions) {
     this.checked = checked;
@@ -193,7 +219,7 @@ class JsEmitter {
   }
 
   // A type with what JavaScript holds the same way taken off: references, brands, literals and
-  // recursive aliases.
+  // recursive aliases, and a union of what is held as one primitive, as numeric literals are.
   plain(t: Type | undefined): Type | undefined {
     let at = t;
     for (let i = 0; i < 16; i++) {
@@ -209,6 +235,13 @@ class JsEmitter {
           : typeof v === "boolean"
             ? "boolean"
             : "i64";
+      } else if (r.kind === "union") {
+        const first = this.plain(r.members[0]);
+        return typeof first === "string" &&
+          first !== "null" &&
+          r.members.every((m) => this.plain(m) === first)
+          ? first
+          : at;
       } else return at;
     }
     return at;
@@ -228,12 +261,17 @@ class JsEmitter {
       : this.checked.tables.typing.kindOf(p);
   }
 
-  // A tuple or fixed array, which copies where Fish copies it.
+  // A tuple or fixed array, or a union that may hold one, which copies where Fish copies it.
   copies(t: Type | undefined): boolean {
     const p = this.plain(t);
     if (p === undefined || typeof p === "string") return false;
-    const r = this.checked.tables.typing.rec(p);
-    return r.kind === "fixed" || (r.kind === "object" && r.tuple === true);
+    return this.leaves(p).some((l) => {
+      const r = this.checked.tables.typing.recOf(l.held);
+      return (
+        r !== undefined &&
+        (r.kind === "fixed" || (r.kind === "object" && r.tuple === true))
+      );
+    });
   }
 
   place(at: Ref<Span>): string {
@@ -425,7 +463,14 @@ class JsEmitter {
       exported.push(`${this.functionName(id, none)} as ${name}`);
     this.drain();
     for (const [, id] of exports) this.enter(id);
-    let out: string[] = [jsRuntime(this.release)];
+    let shapes: string[] = [];
+    // Writing a shape may add the shapes of its parts.
+    for (let i: usize = 0; i < this.shapes.length; i++)
+      shapes.push(this.shapeText({ ...this.shapes[i]! }));
+    let out: string[] = [
+      jsRuntime(this.release, shapes.length > 0, this.told, this.readsJson),
+    ];
+    if (shapes.length > 0) out.push(`$fsh.types([${shapes.join(", ")}]);`);
     const order = [...this.classOrder];
     for (const c of order) out.push(this.classText(c));
     for (const [id, text] of this.texts)
@@ -663,7 +708,7 @@ class JsEmitter {
           head = `const ${this.declarator(left, left.declarations[0]!)}`;
         else if (left.kind === "ident") head = jsName(left.name, "$_");
         else throw this.refused("patternLoops", { start: s.start, end: s.end });
-        return `${pad}for ${s.await ? "await " : ""}(${head} ${s.kind === "forOf" ? "of" : "in"} ${this.expr(s.right)}) {\n${this.block(s.body, inner)}${pad}}\n`;
+        return `${pad}for ${s.await ? "await " : ""}(${head} ${s.kind === "forOf" ? `of ${this.iterated(s.right)}` : `in ${this.expr(s.right)}`}) {\n${this.block(s.body, inner)}${pad}}\n`;
       }
       case "switch": {
         let text = `${pad}switch (${this.expr(s.discriminant)}) {\n`;
@@ -752,7 +797,7 @@ class JsEmitter {
       case "default":
         return `${this.pattern(p.target)} = ${this.value(p.value)}`;
       case "expr":
-        return this.expr(p.expr);
+        return this.target(p.expr);
       default:
         throw this.refused("matchPatterns", { start: p.start, end: p.end });
     }
@@ -760,19 +805,22 @@ class JsEmitter {
 
   /** @throws {CompileError} */
   key(this: Mut<this>, k: Ref<PropertyName>): string {
+    // `__proto__: x` would set the object's prototype.
+    if (k === "__proto__") return `["__proto__"]`;
     if (typeof k === "string")
       return IDENTIFIER.test(k) ? k : JSON.stringify(k);
     return `[${this.expr(k)}]`;
   }
 
   // An expression read as a value that goes somewhere: a tuple or fixed array read from where it
-  // lives is copied, as Fish copies one.
+  // lives is copied, as Fish copies one, unless it is lent.
   /** @throws {CompileError} */
   value(this: Mut<this>, e: Ref<Expr>): string {
     const text = this.expr(e);
     if (
       (e.kind === "ident" || e.kind === "member" || e.kind === "index") &&
-      this.copies(this.typeOf(e))
+      this.copies(this.typeOf(e)) &&
+      this.checked.tables.typing.recOf(this.givenBy(e)!)?.kind !== "ref"
     )
       return `$fsh.copy(${text})`;
     return text;
@@ -784,7 +832,7 @@ class JsEmitter {
     for (const a of list)
       out.push(
         a.kind === "spread"
-          ? `...${this.expr(a.value)}`
+          ? `...${this.iterated(a.value)}`
           : this.checked.tables.spreadArgs.has(a)
             ? `...${this.expr(a)}`
             : this.value(a),
@@ -794,6 +842,87 @@ class JsEmitter {
 
   /** @throws {CompileError} */
   expr(this: Mut<this>, e: Ref<Expr>): string {
+    const text = this.written(e);
+    if (!this.tells()) return text;
+    if (
+      e.kind === "call" &&
+      e.callee.kind === "member" &&
+      e.callee.name === "entries" &&
+      this.givesPairs(e.callee.object)
+    )
+      return this.kind(this.typeOf(e)) === "array"
+        ? `[...$fsh.pairs(${text})]`
+        : `$fsh.pairs(${text})`;
+    // What `Promise.all` gives.
+    return e.kind === "unary" &&
+      e.op === "await" &&
+      this.isTuple(this.typeOf(e))
+      ? `$fsh.tag(${text})`
+      : text;
+  }
+
+  // Whether `entries` read from it is JavaScript's own, whose pairs are tuples.
+  givesPairs(this: Mut<this>, e: Ref<Expr>): boolean {
+    const held = this.present(this.typeOf(e));
+    const kind = this.kind(held);
+    return (
+      kind === "map" ||
+      kind === "array" ||
+      kind === "fixed" ||
+      (e.kind === "ident" &&
+        e.name === "Object" &&
+        this.hir(this.current).localOf(e.id) === undefined)
+    );
+  }
+
+  // A value looped over or spread, a Map giving its pairs as tuples.
+  /** @throws {CompileError} */
+  iterated(this: Mut<this>, e: Ref<Expr>): string {
+    const text = this.expr(e);
+    const p = this.plain(this.typeOf(e));
+    if (!this.tells() || p === undefined || typeof p === "string") return text;
+    const r = this.checked.tables.typing.rec(p);
+    return r.kind === "map" && !r.set ? `$fsh.pairs(${text})` : text;
+  }
+
+  isTuple(t: Type | undefined): boolean {
+    const p = this.plain(t);
+    if (p === undefined || typeof p === "string") return false;
+    const r = this.checked.tables.typing.rec(p);
+    return r.kind === "object" && r.tuple === true;
+  }
+
+  // Whether a union of the program holds both a tuple and an array, which JavaScript has as arrays
+  // alike, so each tuple is noted as it is made.
+  tells(this: Mut<this>): boolean {
+    if (this.mixed === undefined) {
+      const typing: Ref<Typing> = this.checked.tables.typing;
+      this.mixed = typing.typeIds().some((t) => {
+        if (typing.kindOf(t) !== "union") return false;
+        const leaves = this.leaves(t);
+        return (
+          leaves.some((l) => this.kind(l.held) === "array") &&
+          leaves.some((l) => this.isTuple(l.held))
+        );
+      });
+    }
+    return this.mixed === true;
+  }
+
+  // `Array.isArray(v)`, which only a `T[]` is in Fish.
+  /** @throws {CompileError} */
+  arrayTest(this: Mut<this>, v: Ref<Expr>): string {
+    const text = this.expr(v);
+    const leaves = this.leaves(this.typeOf(v)!);
+    if (!leaves.some((l) => this.kind(l.held) === "array"))
+      return `(${text}, false)`;
+    return leaves.some((l) => this.isTuple(l.held))
+      ? `$fsh.array(${text})`
+      : `Array.isArray(${text})`;
+  }
+
+  /** @throws {CompileError} */
+  written(this: Mut<this>, e: Ref<Expr>): string {
     switch (e.kind) {
       case "int": {
         const t = this.integer(this.typeOf(e));
@@ -840,7 +969,7 @@ class JsEmitter {
           const element: Ref<Expr> = x!;
           parts.push(
             element.kind === "spread"
-              ? `...${this.expr(element.value)}`
+              ? `...${this.iterated(element.value)}`
               : this.value(element),
           );
         }
@@ -854,11 +983,13 @@ class JsEmitter {
       case "member":
         return this.member(e);
       case "index": {
-        const object = this.expr(e.object);
-        const held = this.kind(this.typeOf(e.object));
-        if ((held === "array" || held === "fixed") && !e.optional)
-          return `$fsh.at(${object}, ${this.expr(e.index)}, ${this.place(e)})`;
-        return `${object}${e.optional ? "?." : ""}[${this.expr(e.index)}]`;
+        const [object, index] = this.indexing(e);
+        const given = this.present(this.typeOf(e.object));
+        const held = this.kind(given);
+        const checked = held === "array" || held === "fixed";
+        if (checked || this.plain(given) === "string")
+          return this.indexed(e.object, object, index, e);
+        return `${object}${e.optional ? "?." : ""}[${index}]`;
       }
       case "call":
         return this.call(e);
@@ -868,6 +999,12 @@ class JsEmitter {
         return this.expr(e.expr);
       case "nonNull": {
         const inner = this.expr(e.expr);
+        if (e.narrows !== undefined)
+          return this.narrowed(
+            e,
+            e.expr,
+            "the implementation returned a value this overload signature doesn't declare",
+          );
         const array = takenFrom(e);
         if (array !== undefined)
           return `(${this.expr(array)}.length === 0 ? $fsh.some(null, ${JSON.stringify(e.reason!)}, ${this.place(e)}) : ${inner})`;
@@ -910,6 +1047,12 @@ class JsEmitter {
       case "assertion":
         if (this.inst(this.current).refinedAs?.has(e) === true)
           return this.refined(e, e.expr);
+        if (e.kind !== "satisfies" && this.narrowsAs(e, e.expr))
+          return this.narrowed(
+            e,
+            e.expr,
+            `'as ${this.checked.tables.typing.show(this.typeOf(e)!)}' failed: union held another member`,
+          );
         return this.converted(e.expr, this.typeOf(e), {
           start: e.start,
           end: e.end,
@@ -931,6 +1074,477 @@ class JsEmitter {
     }
   }
 
+  // A type without the null an optional chain reads through.
+  present(this: Mut<this>, t: Type | undefined): Type | undefined {
+    if (t === undefined || !this.checked.tables.typing.isOption(t!)) return t;
+    const rest = this.membersOf(t!).filter((m) => m !== "null");
+    return this.checked.tables.typing.unionType(rest);
+  }
+
+  // Whether an expression may give nothing because a link of the optional chain it ends was null.
+  chained(e: Ref<Expr>): boolean {
+    const t = this.typeOf(e);
+    return t !== undefined && this.checked.tables.typing.isOption(t!);
+  }
+
+  // `xs[i]`, or a string's unit at i, checked against the length. In an optional chain the index
+  // runs only where there is something to index; one that pauses can't, so it is left unchecked.
+  indexed(of: Ref<Expr>, object: string, index: string, at: Ref<Expr>): string {
+    const place = this.place({ start: at.start, end: at.end });
+    if (!this.chained(of)) return `$fsh.at(${object}, ${index}, ${place})`;
+    if (/\b(?:await|yield)\b/.test(index)) return `${object}?.[${index}]`;
+    return `(($fshO) => ($fshO == null ? undefined : $fsh.at($fshO, ${index}, ${place})))(${object})`;
+  }
+
+  // What a type is held as: references, recursive types and brands that check nothing taken off.
+  stripped(t: Type): Type {
+    const typing: Ref<Typing> = this.checked.tables.typing;
+    let at = t;
+    while (typeof at !== "string") {
+      const r = typing.rec(at);
+      if (r.kind === "ref") at = r.to;
+      else if (r.kind === "recursive") at = r.of;
+      else if (r.kind === "brand" && r.refine === undefined) at = r.base;
+      else if (r.kind === "param" && r.concrete !== undefined) at = r.concrete;
+      else break;
+    }
+    return at;
+  }
+
+  // A union's members, or the type itself.
+  membersOf(t: Type): Type[] {
+    const r = this.checked.tables.typing.recOf(t);
+    return r !== undefined && r.kind === "union" ? r.members.slice() : [t];
+  }
+
+  leaves(type: Type): Leaf[] {
+    let out: Leaf[] = [];
+    const members = this.membersOf(this.stripped(type));
+    for (const member of members)
+      for (const held of this.membersOf(this.stripped(member)))
+        out.push({ member, held: this.stripped(held) });
+    return out;
+  }
+
+  // The place of a type's shape in the module's table.
+  shape(
+    this: Mut<this>,
+    type: Type,
+    written: Type,
+    leaves: boolean = false,
+  ): usize {
+    let t = type;
+    // A recursive type's block is read as JSON as a type of its own.
+    for (;;) {
+      const read = jsonReadAs(this.checked.tables.typing, t);
+      const next = this.stripped(read);
+      if (next === t) break;
+      t = next;
+    }
+    const w = this.stripped(written);
+    const key = `${typeKey(t)} ${typeKey(w)} ${leaves ? "leaves" : ""}`;
+    const known = this.shapeAt.get(key);
+    if (known !== undefined) return known;
+    const at = this.shapes.length;
+    this.shapeAt.set(key, at);
+    this.shapes.push({ type: t, written: w, leaves });
+    return at;
+  }
+
+  // A shape as the helpers in `src/jsruntime.fsh` read one.
+  shapeText(this: Mut<this>, s: Shape): string {
+    const t = s.type;
+    if (s.leaves) {
+      const found = this.leaves(t);
+      let [at, names]: [usize[], string[]] = [[], []];
+      for (const l of found) {
+        at.push(this.shape(l.held, l.held));
+        names.push(brief(this.checked.tables.typing.show(l.member)));
+      }
+      return `[[${at.join(", ")}], ${JSON.stringify(names)}]`;
+    }
+    if (typeof t === "string") return JSON.stringify(t);
+    const r = this.checked.tables.typing.rec(t);
+    const spelled = this.checked.tables.typing.recOf(s.written);
+    switch (r.kind) {
+      case "literal": {
+        const value = this.literal(t)!;
+        return `["lit", ${value}, ${JSON.stringify(value)}]`;
+      }
+      case "brand": {
+        const refine: Ref<Refinement> = r.refine!;
+        const what = refinementWants(refine, r.base);
+        const float = isFloat(r.base);
+        const bound = (n: bigint | undefined) =>
+          n === undefined
+            ? "undefined"
+            : r.base === "f32"
+              ? `$fsh.cast(${n}n, "bigint", "f32", "")`
+              : float
+                ? `${n}`
+                : `${n}n`;
+        const [lo, hi] = [
+          bound(refine.range?.min ?? refine.minLength),
+          bound(refine.range?.max ?? refine.maxLength),
+        ];
+        return `["ref", ${this.shape(r.base, r.base)}, ${lo}, ${hi}, ${JSON.stringify(what)}]`;
+      }
+      case "union": {
+        const [members, all] = [r.members.slice(), this.membersOf(s.written)];
+        let at: usize[] = [];
+        for (const m of members) {
+          const as = all.find((x) => this.checked.tables.typing.lower(x) === m);
+          at.push(this.shape(m, as ?? m));
+        }
+        return `["or", [${at.join(", ")}], ${JSON.stringify(this.checked.tables.typing.show(t))}]`;
+      }
+      case "array": {
+        const as =
+          spelled !== undefined && spelled.kind === "array"
+            ? spelled.element
+            : r.element;
+        return `["arr", ${this.shape(r.element, as)}]`;
+      }
+      case "fixed":
+        return `["fix", ${this.shape(r.element, r.element)}, ${r.size}]`;
+      case "map": {
+        const as =
+          spelled !== undefined && spelled.kind === "map"
+            ? spelled.value
+            : r.value;
+        const key = this.shape(r.key, r.key);
+        return r.set
+          ? `["set", ${key}]`
+          : `["map", ${key}, ${this.shape(r.value, as)}]`;
+      }
+      case "object": {
+        const fields = r.fields.slice();
+        if (r.tuple !== true) {
+          let as =
+            spelled !== undefined && spelled.kind === "object"
+              ? spelled.fields.slice()
+              : fields.slice();
+          const typing: Ref<Typing> = this.checked.tables.typing;
+          const order =
+            typing.declaredOrder(s.written) ?? typing.declaredOrder(t);
+          if (order !== undefined)
+            as.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
+          return `["obj", [${this.objectFields(fields, as)}]]`;
+        }
+        const required = r.required;
+        const rest = fields.find((f) => f.name === "...")?.type;
+        let fixed = fields.filter((f) => /^\d/.test(f.name));
+        fixed.sort((a, b) => parseInt(a.name)! - parseInt(b.name)!);
+        const at = fixed.map((f) => this.shape(f.type, f.type));
+        let last = fields.filter((f) => f.name.startsWith("-"));
+        last.sort((a, b) => parseInt(a.name)! - parseInt(b.name)!);
+        const after = last.map((f) => this.shape(f.type, f.type));
+        const tail =
+          rest !== undefined
+            ? `, ${this.shape(this.elementOf(rest!), this.elementOf(rest!))}${after.length > 0 ? `, [${after.join(", ")}]` : ""}`
+            : "";
+        return `["tup", [${at.join(", ")}], ${required ?? fixed.length}${tail}]`;
+      }
+      case "class": {
+        const c = t as Exclude<Type, string> as ClassType;
+        const name = this.classNames.get(idOf(c));
+        const held = name !== undefined ? `, () => ${name}` : "";
+        if (!this.readsJson) return `["cls", []${held}]`;
+        const fields = jsonFieldsOf(this.checked.tables.typing, c, true, true);
+        let parts: string[] = [];
+        for (const f of fields) {
+          const flags =
+            this.fieldFlags(f.type, f.omit === true) +
+            (f.skip === true ? 4 : 0);
+          const fallback =
+            f.fallback !== undefined ? `, ${JSON.stringify(f.fallback!)}` : "";
+          parts.push(
+            `[${JSON.stringify(f.name)}, ${this.shape(f.type, f.type)}, ${flags}, ${JSON.stringify(f.prop!)}${fallback}]`,
+          );
+        }
+        return `["cls", [${parts.join(", ")}]${held}]`;
+      }
+      case "regex":
+        return `["in", "RegExp"]`;
+      case "future":
+        return `["in", "Promise"]`;
+      case "closure":
+      case "function":
+        return `"function"`;
+      default:
+        return `"any"`;
+    }
+  }
+
+  elementOf(t: Type): Type {
+    const r = this.checked.tables.typing.recOf(t);
+    return r !== undefined && r.kind === "array" ? r.element : t;
+  }
+
+  // An object's fields, in the order they were written.
+  objectFields(
+    this: Mut<this>,
+    fields: Ref<Field[]>,
+    written: Ref<Field[]>,
+  ): string {
+    const as = written.length === fields.length ? written : fields;
+    let parts: string[] = [];
+    for (const w of as) {
+      const f = fields.find((x) => x.name === w.name);
+      if (f === undefined) continue;
+      const flags = this.fieldFlags(f.type, w.optional !== undefined);
+      parts.push(
+        `[${JSON.stringify(f.name)}, ${this.shape(f.type, w.type)}, ${flags}]`,
+      );
+    }
+    return parts.join(", ");
+  }
+
+  // 1 for a field JSON must have, 2 for one written `f?`, which is left off when it is empty.
+  fieldFlags(this: Mut<this>, t: Type, optional: boolean): usize {
+    const typing: Mut<Typing> = this.checked.tables.typing;
+    const low = typing.lower(t);
+    const needed: usize = typing.isOption(low) ? 0 : 1;
+    return optional ? needed + 2 : needed;
+  }
+
+  // Which of a type's leaves are one of `type`, as `are` says of each, with the literals of `type` a
+  // value held as another may equal. Undefined where every leaf is.
+  asked(
+    this: Mut<this>,
+    whole: Type,
+    are: Ref<boolean[]>,
+    type: Type,
+  ): string | undefined {
+    const leaves = this.leaves(whole);
+    let flags = "";
+    let open = new Set<string>();
+    for (const [i, l] of leaves.entries()) {
+      const yes = are[i as usize]!;
+      flags += yes ? "1" : "0";
+      if (!yes) open.add(category(this.checked.tables.typing, l.held));
+    }
+    if (open.size === 0) return undefined;
+    let equal: usize[] = [];
+    for (const l of this.leaves(type))
+      if (
+        this.checked.tables.typing.kindOf(l.held) === "literal" &&
+        open.has(category(this.checked.tables.typing, l.held))
+      )
+        equal.push(this.shape(l.held, l.held));
+    return `["${flags}", [${equal.join(", ")}]]`;
+  }
+
+  // The same, for a type predicate's type.
+  /** @throws {CompileError} */
+  gives(
+    this: Mut<this>,
+    whole: Type,
+    type: Type,
+    unknown: boolean,
+  ): string | undefined {
+    const held = this.leaves(type).map((l) => l.held);
+    const pointed = this.checked.tables.typing.unionType(held);
+    let are: boolean[] = [];
+    for (const l of this.leaves(whole)) {
+      const typing: Mut<Typing> = this.checked.tables.typing;
+      are.push(
+        typing.fits(l.held, pointed) ||
+          typing.fits(l.member, type) ||
+          (unknown && typing.unknownGives(l.held, pointed)),
+      );
+    }
+    return this.asked(whole, are, type);
+  }
+
+  // The union, or the base of a brand, an `as` reads a member out of, unless it only widens.
+  narrowsAs(this: Mut<this>, e: Ref<Expr>, inner: Ref<Expr>): boolean {
+    const [from, to] = [this.givenBy(inner), this.typeOf(e)];
+    if (from === undefined || to === undefined) return false;
+    const whole = this.stripped(from!);
+    if (this.checked.tables.typing.kindOf(whole) !== "union")
+      return (
+        (whole === "string" || isNumeric(whole)) &&
+        this.membersOf(this.stripped(to!)).some(
+          (m) => this.checked.tables.typing.kindOf(m) === "literal",
+        )
+      );
+    return !this.checked.tables.typing.fits(whole, to!);
+  }
+
+  // The type an operand reaches its cast as.
+  givenBy(e: Ref<Expr>): Type | undefined {
+    return this.hir(this.current).coercionOf(e.id) ?? this.typeOf(e);
+  }
+
+  // A union's value read as some of its members, checked to be one. A union of numbers cast to a
+  // number is converted from whichever it holds.
+  /** @throws {CompileError} */
+  narrowed(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    inner: Ref<Expr>,
+    reason: string,
+  ): string {
+    const text = this.expr(inner);
+    const from = this.givenBy(inner)!;
+    const to = this.typeOf(e)!;
+    const place = this.place({ start: e.start, end: e.end });
+    if (this.checked.tables.numericAs.has(e)) {
+      const held = this.leaves(from).map((l) => this.plain(l.held)!);
+      const kind = held.every((t) => isFloat(t))
+        ? "f64"
+        : held.some((t) => isFloat(t))
+          ? ""
+          : "i128";
+      this.told = true;
+      return `$fsh.num(${text}, "${kind}", ${JSON.stringify(this.plain(to))}, ${place})`;
+    }
+    const kept = this.membersOf(to);
+    const inside = this.membersOf(this.stripped(to));
+    let are: boolean[] = [];
+    for (const l of this.leaves(from)) {
+      const unfolded = this.checked.tables.typing.unfold(l.member);
+      are.push(
+        kept.includes(l.member) ||
+          inside.includes(l.member) ||
+          inside.includes(l.held) ||
+          kept.includes(unfolded),
+      );
+    }
+    const asked = this.asked(from, are, to);
+    if (asked === undefined) return text;
+    this.told = true;
+    return `$fsh.narrow(${text}, ${this.shape(from, from, true)}, ${asked}, ${JSON.stringify(reason)}, ${place})`;
+  }
+
+  // A type predicate's call, its answer checked against the argument it narrows, as native code
+  // checks one: a wrong answer would have what follows read the value as a type it isn't.
+  /** @throws {CompileError} */
+  predicated(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    text: string,
+  ): string {
+    const n = this.inst(this.current).predicates?.get(e);
+    if (n === undefined) return text;
+    const { index, type, yes, no, receiver, left, forgets, said: written } = n!;
+    const typing: Ref<Typing> = this.checked.tables.typing;
+    const target = this.hir(this.current).callOf(e.id)!;
+    const about = `the type predicate '${shortened(this.bodyAt(target).name)}' said `;
+    const named = `'${brief(written ?? typing.show(type))}'`;
+    const place = this.place(e);
+    if (receiver !== undefined) {
+      const { holds, place: of, held } = receiver!;
+      if (holds ? !no : !yes) return text;
+      const reason = `${about}'${of}' ${holds ? "is not" : "is"} ${named}, but it holds a '${brief(held)}'`;
+      const said = this.typeOf(e) !== "boolean" ? `(${text}, true)` : text;
+      return `(${said} === ${holds} ? ${holds} : $fsh.panic(${JSON.stringify(reason)}, ${place}))`;
+    }
+    const arg: Ref<Expr> | undefined =
+      index < e.args.length ? e.args[index]! : undefined;
+    if (arg === undefined || (arg.kind !== "ident" && arg.kind !== "member"))
+      return text;
+    if (
+      arg.kind === "member" &&
+      this.inst(this.current).consumes.has(arg.id) === true
+    )
+      return text;
+    const local =
+      arg.kind === "ident" ? this.hir(this.current).localOf(arg.id) : undefined;
+    const own =
+      local !== undefined
+        ? this.checked.tables.arenas.localOf(local!)!.type
+        : this.typeOf(arg);
+    if (own === undefined) return text;
+    const whole = this.stripped(own!);
+    const union = typing.kindOf(whole) === "union";
+    // Any other type is one narrowing changes nothing of.
+    if (!union && !isNumeric(whole) && whole !== "string") return text;
+    const unknown = typing.isUnknown(whole);
+    const gives = yes ? this.gives(whole, type, true) : undefined;
+    const remains =
+      no && left !== undefined && (unknown || !union || forgets === true);
+    const leaves = remains ? this.gives(whole, left!, unknown) : undefined;
+    const lost =
+      no && !remains && union
+        ? (this.gives(whole, type, unknown) ?? this.every(whole))
+        : undefined;
+    if (gives === undefined && leaves === undefined && lost === undefined)
+      return text;
+    this.told = true;
+    const asserts = this.typeOf(e) !== "boolean";
+    const answer = asserts ? `(${text}, true)` : text;
+    const said = JSON.stringify(`${about}'${placeName(arg)}'`);
+    return `$fsh.said(${answer}, ${this.expr(arg)}, ${this.shape(whole, whole, true)}, ${gives ?? "undefined"}, ${lost ?? "undefined"}, ${leaves ?? "undefined"}, ${said}, ${JSON.stringify(named)}, ${place})`;
+  }
+
+  // A question every leaf answers yes.
+  every(whole: Type): string {
+    return `["${"1".repeat(this.leaves(whole).length)}", []]`;
+  }
+
+  // The callback of a `filter` or `find` that keeps some of a union's members, its answers checked
+  // against the elements it keeps.
+  /** @throws {CompileError} */
+  keeping(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    callback: string,
+  ): string {
+    const callee: Ref<Expr> = e.callee;
+    if (callee.kind !== "member" || e.args.length !== 1) return callback;
+    const method = callee.name;
+    if (method !== "filter" && method !== "find" && method !== "findLast")
+      return callback;
+    const array = this.plain(this.typeOf(callee.object));
+    const result = this.plain(this.typeOf(e));
+    if (this.kind(array) !== "array" || result === undefined) return callback;
+    const element = this.elementOf(array!);
+    const kept = method === "filter" ? this.elementOf(result!) : result!;
+    let keeps: Type[] = [];
+    for (const m of this.membersOf(kept))
+      keeps.push(this.checked.tables.typing.unboxed(m));
+    let are: boolean[] = [];
+    for (const l of this.leaves(element)) {
+      const own = this.checked.tables.typing.unboxed(l.member);
+      are.push(keeps.includes(own) || keeps.includes(l.held));
+    }
+    const asked = this.asked(element, are, kept);
+    const union =
+      this.checked.tables.typing.kindOf(this.stripped(element)) === "union";
+    if (asked === undefined || (!union && asked.endsWith("[]]")))
+      return callback;
+    const named =
+      method === "filter"
+        ? kept
+        : this.checked.tables.typing.unionType(
+            keeps.filter((m) => m !== "null"),
+          );
+    const about = `the type predicate given to '${method}' said an element is a '${this.checked.tables.typing.show(named)}', but it is a`;
+    this.told = true;
+    return `$fsh.sure(${callback}, ${this.shape(element, element, true)}, ${asked}, ${JSON.stringify(about)}, ${this.place(e)})`;
+  }
+
+  // `JSON.parse<T>(s)`: the text read as a T by the helpers, which throw the JsonError native code
+  // does. Reading builds a class's instance, so the classes T holds are reached here.
+  /** @throws {CompileError} */
+  parsedJson(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    const type = this.inst(this.current).spelled?.get(e) ?? this.typeOf(e)!;
+    let classes: ClassType[] = [];
+    const variant = this.checked.tables.typing.holdsPart(type, (u) => {
+      const kind = this.checked.tables.typing.kindOf(u);
+      if (kind === "class") classes.push(u as ClassType);
+      return kind === "variant";
+    });
+    if (variant) throw this.refused("dataVariants", e);
+    for (const c of classes) this.reachClass(c, e);
+    const failure = this.inst(this.current).raises.get(e)!.from;
+    const failed = this.reachClass(failure as ClassType, e);
+    this.readsJson = true;
+    return `$fsh.json(${this.args(e.args)}, ${this.shape(type, type)}, ${failed})`;
+  }
+
   // `x as T`: a number converted to another numeric type, or the value as it is.
   /** @throws {CompileError} */
   converted(
@@ -945,6 +1559,11 @@ class JsEmitter {
     if (from === undefined || target === undefined || from === target)
       return text;
     const numeric = (t: Type) => isInteger(t) || isFloat(t) || t === "bigint";
+    if (from === "boolean" && numeric(target!))
+      return this.integer(target) !== undefined &&
+        heldAs(target as Integer | "bigint") === "big"
+        ? `(${text} ? 1n : 0n)`
+        : `(${text} ? 1 : 0)`;
     if (!numeric(from!) || !numeric(target!)) return text;
     const same = (t: Type): string =>
       isFloat(t) ? "float" : heldAs(t as Integer | "bigint");
@@ -1010,7 +1629,105 @@ class JsEmitter {
           : false;
       if (literal !== undefined && owner) return literal!;
     }
-    return `${this.expr(e.object)}${memberText(e.name, e.optional)}`;
+    return this.element(e) ?? this.field(e);
+  }
+
+  // `o.f`, which reads a member and can be assigned to.
+  /** @throws {CompileError} */
+  field(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): string {
+    return `${this.expr(e.object)}${memberText(e.name, e.optional || this.chained(e.object))}`;
+  }
+
+  // An expression something is assigned to.
+  /** @throws {CompileError} */
+  target(this: Mut<this>, e: Ref<Expr>): string {
+    return e.kind === "member" ? this.field(e) : this.expr(e);
+  }
+
+  // The tuple a value of the type is, which the module holds as an array.
+  tuple(this: Mut<this>, t: Type | undefined): ObjectType | undefined {
+    const held = this.present(t);
+    const p = this.plain(held);
+    if (p === undefined || typeof p === "string") return undefined;
+    const r = this.checked.tables.typing.rec(p);
+    return r.kind === "object" && r.tuple === true
+      ? (p as ObjectType)
+      : undefined;
+  }
+
+  // How many elements a tuple always has first, and how many it may, where some can be left out.
+  optionals(t: ObjectType): [usize, usize] | undefined {
+    const typing: Ref<Typing> = this.checked.tables.typing;
+    const count = typing.elementsOf(t).length;
+    const required = typing.rec(t).required ?? count;
+    return required < count ? [required, count] : undefined;
+  }
+
+  // A tuple's part read where its name isn't the element's place: the rest, one after the rest, an
+  // element that may be left out, and the length where one may be.
+  /** @throws {CompileError} */
+  element(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "member" }>>,
+  ): string | undefined {
+    const t = this.tuple(this.typeOf(e.object));
+    if (t === undefined) return undefined;
+    const name = e.name;
+    if (name === "...") {
+      const typing: Ref<Typing> = this.checked.tables.typing;
+      const [first, last] = [
+        typing.elementsOf(t).length,
+        typing.tailOf(t).length,
+      ];
+      return `$fsh.rest(${this.expr(e.object)}, ${first}, ${last})`;
+    }
+    const chain = e.optional || this.chained(e.object) ? "?." : ".";
+    if (/^-\d+$/.test(name)) return `${this.expr(e.object)}${chain}at(${name})`;
+    const may = this.optionals(t);
+    if (may === undefined) return undefined;
+    const [required, count] = may;
+    if (name === "length")
+      return `$fsh.tup(${this.expr(e.object)}, ${required}, ${count})${chain}length`;
+    if (!/^\d+$/.test(name) || !this.chained(e)) return undefined;
+    return `(${this.field(e)} ?? null)`;
+  }
+
+  // What `xs[i]` reads, and at which index: past a tuple's first elements, the tuple itself.
+  /** @throws {CompileError} */
+  indexing(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "index" }>>,
+  ): [string, string] {
+    const of: Ref<Expr> = e.object;
+    const index = this.expr(e.index);
+    const t =
+      of.kind === "member" && of.name === "..."
+        ? this.tuple(this.typeOf(of.object))
+        : undefined;
+    if (t === undefined || of.kind !== "member") return [this.expr(of), index];
+    const first = this.checked.tables.typing.elementsOf(t).length;
+    return [this.expr(of.object), `${first} + ${index}`];
+  }
+
+  // A tuple written out, as the array it is.
+  /** @throws {CompileError} */
+  tupleText(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "object" }>>,
+    t: ObjectType,
+  ): string {
+    let parts: string[] = [];
+    for (const p of e.props) {
+      if (p.kind !== "property") continue;
+      const text = this.value(p.value);
+      if (p.key !== "...") parts.push(text);
+      else if (p.value.kind !== "array") parts.push(`...${text}`);
+      else if (text !== "[]") parts.push(text.slice(1, -1));
+    }
+    const list = `[${parts.join(", ")}]`;
+    const text = this.tells() ? `$fsh.tag(${list})` : list;
+    const may = this.optionals(t);
+    return may === undefined ? text : `$fsh.tup(${text}, ${may[0]}, ${may[1]})`;
   }
 
   enumOwned(t: Type | undefined): boolean {
@@ -1021,6 +1738,8 @@ class JsEmitter {
 
   /** @throws {CompileError} */
   object(this: Mut<this>, e: Ref<Extract<Expr, { kind: "object" }>>): string {
+    const t = this.tuple(this.typeOf(e));
+    if (t !== undefined) return this.tupleText(e, t);
     let parts: string[] = [];
     for (const p of e.props) parts.push(this.property(p));
     const text = `{ ${parts.join(", ")} }`;
@@ -1079,6 +1798,12 @@ class JsEmitter {
 
   /** @throws {CompileError} */
   call(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    const text = this.called(e);
+    return this.predicated(e, text);
+  }
+
+  /** @throws {CompileError} */
+  called(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
     const callee: Ref<Expr> = e.callee;
     if (callee.kind === "super") return `super(${this.args(e.args)})`;
     if (this.checked.tables.printCalls.has(e)) {
@@ -1120,6 +1845,8 @@ class JsEmitter {
     if (this.checked.tables.stringBuilds.has(e))
       return `${this.expr(callee)}(...${this.expr(e.args[0]!)})`;
     this.refuseNative(e);
+    if (this.checked.tables.kindTests.get(e) === "Array")
+      return this.arrayTest(e.args[0]!);
     const target = this.hir(this.current).callOf(e.id);
     // An Error's frames are the native runtime's, so a js build records none and its stack is the
     // header alone.
@@ -1132,9 +1859,26 @@ class JsEmitter {
         return `(${message} === "" ? ${name} : ${name} + ": " + ${message})`;
       }
     }
+    const json = this.checked.tables.jsonCalls.get(e);
+    if (json === "parse") return this.parsedJson(e);
     const args = this.args(e.args);
     const open = e.optional ? "?.(" : "(";
     if (target === undefined) {
+      if (json === "stringify" && this.writesMaps(e))
+        return `JSON.stringify(${this.value(e.args[0]!)}, ($k, $v) => ($v instanceof globalThis.Map ? globalThis.Object.fromEntries($v) : $v)${e.args.length > 2 ? `, ${this.value(e.args[2]!)}` : ""})`;
+      const on =
+        callee.kind === "member"
+          ? this.present(this.typeOf(callee.object))
+          : undefined;
+      if (
+        callee.kind === "member" &&
+        callee.name === "charCodeAt" &&
+        this.plain(on) === "string"
+      ) {
+        const text = this.expr(callee.object);
+        const unit = this.indexed(callee.object, text, args, e);
+        return `${unit}${this.chained(callee.object) ? "?." : "."}charCodeAt(0)`;
+      }
       if (
         callee.kind === "member" &&
         callee.name === "clone" &&
@@ -1143,7 +1887,7 @@ class JsEmitter {
         return `$fsh.clone(${this.expr(callee.object)})`;
       if (this.kind(this.typeOf(callee)) === "variant")
         throw this.refused("dataVariants", e);
-      return `${this.expr(callee)}${open}${args})`;
+      return `${this.expr(callee)}${open}${this.keeping(e, args)})`;
     }
     if (
       this.bodyAt(target!).closure !== undefined ||
@@ -1163,7 +1907,7 @@ class JsEmitter {
       );
       if (m !== undefined && m.static) return `${owner}${name}${open}${args})`;
       if (callee.kind === "member")
-        return `${this.expr(callee.object)}${callee.optional ? "?" : ""}${name}${open}${args})`;
+        return `${this.expr(callee.object)}${callee.optional || this.chained(callee.object) ? "?" : ""}${name}${open}${args})`;
       if (callee.kind === "index")
         return `${this.expr(callee.object)}${name}${open}${args})`;
       throw this.refused("methodCalls", e);
@@ -1186,6 +1930,20 @@ class JsEmitter {
           : `${receiver!}, ${args}`
         : args;
     return `${this.functionName(target!, e)}${open}${given})`;
+  }
+
+  // Whether `JSON.stringify` is given a type holding a Map, which JavaScript's writes as `{}`.
+  writesMaps(e: Ref<Extract<Expr, { kind: "call" }>>): boolean {
+    const t = this.typeOf(e.args[0]!);
+    return (
+      t !== undefined &&
+      (e.args.length < 2 || e.args[1]!.kind === "null") &&
+      this.checked.tables.typing.holdsPart(
+        t!,
+        (u) => this.kind(u) === "map",
+        true,
+      )
+    );
   }
 
   // The calls only the native runtime can make.
@@ -1275,8 +2033,8 @@ class JsEmitter {
       );
     if (t === undefined)
       return e.prefix
-        ? `(${e.op}${this.expr(e.operand)})`
-        : `(${this.expr(e.operand)}${e.op})`;
+        ? `(${e.op}${this.target(e.operand)})`
+        : `(${this.target(e.operand)}${e.op})`;
     const one = heldAs(t!) === "big" ? "1n" : "1";
     const op = e.op === "++" ? "+" : "-";
     const named = JSON.stringify(t);
@@ -1300,8 +2058,7 @@ class JsEmitter {
       return `$fsh.upd(${this.expr(target.object)}, ${JSON.stringify(target.name.replace(/@.*$/, ""))}, ($fshOld) => ${step("$fshOld")}, ${post ? "true" : "false"})`;
     if (target.kind === "index") {
       const held = this.kind(this.typeOf(target.object));
-      const object = this.expr(target.object);
-      const index = this.expr(target.index);
+      const [object, index] = this.indexing(target);
       if (held === "array" || held === "fixed")
         return `(($fshO, $fshK) => $fsh.upd($fshO, $fsh.ix($fshO, $fshK, ${this.place(target)}), ($fshOld) => ${step("$fshOld")}, ${post ? "true" : "false"}))(${object}, ${index})`;
       return `$fsh.upd(${object}, ${index}, ($fshOld) => ${step("$fshOld")}, ${post ? "true" : "false"})`;
@@ -1420,8 +2177,7 @@ class JsEmitter {
     let left = "";
     if (target.kind === "index") {
       const held = this.kind(this.typeOf(target.object));
-      const object = this.expr(target.object);
-      const index = this.expr(target.index);
+      const [object, index] = this.indexing(target);
       if (held === "array" || held === "fixed") {
         const place = this.place(target);
         // The value runs outside any function made here, where an `await` in it may pause.
@@ -1430,7 +2186,16 @@ class JsEmitter {
         return `(($fshO, $fshK) => ($fshO[$fsh.ix($fshO, $fshK, ${place})] ${op} ${this.value(e.value)}))(${object}, ${index})`;
       }
       left = `${object}[${index}]`;
-    } else left = this.expr(target);
+    } else {
+      const t =
+        target.kind === "member"
+          ? this.tuple(this.typeOf(target.object))
+          : undefined;
+      const may = t !== undefined ? this.optionals(t!) : undefined;
+      if (may !== undefined && target.kind === "member" && op === "=")
+        return `$fsh.set(${this.expr(target.object)}, ${target.name}, ${this.value(e.value)}, ${may[0]}, ${may[1]})`;
+      left = this.target(target);
+    }
     return `(${left} ${op} ${this.value(e.value)})`;
   }
 
@@ -1496,8 +2261,20 @@ class JsEmitter {
         return `${this.wrapped(this.tsType(r.element, named))}[]`;
       case "object": {
         if (r.tuple === true) {
+          const tuple = p as ObjectType;
+          const elements = typing.elementsOf(tuple);
+          const required = r.required ?? elements.length;
           let parts: string[] = [];
-          for (const f of r.fields) parts.push(this.tsType(f.type, named));
+          for (const [i, x] of elements.entries()) {
+            const text = this.tsType(x, named);
+            parts.push(
+              (i as usize) < required ? text : `${this.wrapped(text)}?`,
+            );
+          }
+          if (r.rest !== undefined)
+            parts.push(`...${this.wrapped(this.tsType(r.rest!, named))}[]`);
+          for (const x of typing.tailOf(tuple))
+            parts.push(this.tsType(x, named));
           return `[${parts.join(", ")}]`;
         }
         let parts: string[] = [];

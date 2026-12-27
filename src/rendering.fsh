@@ -26,6 +26,7 @@ import {
   type Refinement,
   refinementWants,
   type Type,
+  type Typing,
   shortened,
 } from "./typing.fsh";
 import {
@@ -1322,12 +1323,7 @@ export class Rendering<H extends CodegenHost> {
   // Reads a value of a type through the function made for it, which reports whether it could.
   jsonRead(this: Mut<this>, r: string, type: Type): [ok: string, v: string] {
     const low = this.host.tables.typing.lower(type);
-    // A type holding refinements is read as written, so each is checked; it is laid out lowered.
-    const kept = this.host.tables.typing.holdsBrand(type)
-      ? this.host.tables.typing.lowerKeepingBrands(type)
-      : low;
-    const t =
-      kept !== low && this.readsRefined(kept, new TypeSet<Type>()) ? kept : low;
+    const t = jsonReadAs(this.host.tables.typing, type);
     let name = this.host.jsonReaders.get(t);
     if (name === undefined || name === "") {
       const described2 = this.host.tables.typing.described(t);
@@ -1353,19 +1349,6 @@ export class Rendering<H extends CodegenHost> {
     this.host.emit(`${ok} = call i1 ${name}(ptr ${r}, ptr ${slot})`);
     this.host.emit(`${v} = load ${this.host.llvm(low)}, ptr ${slot}`);
     return [ok, v];
-  }
-
-  // Whether reading `t` checks a refinement: one it is, or one its fields or elements hold.
-  readsRefined(this: Mut<this>, t: Type, seen: Mut<TypeSet<Type>>): boolean {
-    if (typeof t === "string" || seen.has(t)) return false;
-    seen.add(t);
-    const r = this.host.tables.typing.rec(t);
-    if (r.kind === "brand") return r.refine !== undefined;
-    if (r.kind === "array" && r.typed === undefined)
-      return this.readsRefined(r.element, seen);
-    if (r.kind === "object" && r.tuple !== true && r.match !== true)
-      return r.fields.some((f) => this.readsRefined(f.type, seen));
-    return false;
   }
 
   // A refinement's value: its base, read, then checked; the error names what it holds, where the
@@ -2727,4 +2710,31 @@ function inStd(
     offset >= STD_BASE ||
     BUILT_IN.test(sourceOf(src, file, offset, sources).file)
   );
+}
+
+// The type JSON is read as for a `type`: a type holding refinements as written, so each is checked,
+// though it is laid out lowered.
+export function jsonReadAs(typing: Mut<Typing>, type: Type): Type {
+  const low = typing.lower(type);
+  const kept = typing.holdsBrand(type) ? typing.lowerKeepingBrands(type) : low;
+  return kept !== low && readsRefined(typing, kept, new TypeSet<Type>())
+    ? kept
+    : low;
+}
+
+// Whether reading `t` checks a refinement: one it is, or one its fields or elements hold.
+function readsRefined(
+  typing: Ref<Typing>,
+  t: Type,
+  seen: Mut<TypeSet<Type>>,
+): boolean {
+  if (typeof t === "string" || seen.has(t)) return false;
+  seen.add(t);
+  const r = typing.rec(t);
+  if (r.kind === "brand") return r.refine !== undefined;
+  if (r.kind === "array" && r.typed === undefined)
+    return readsRefined(typing, r.element, seen);
+  if (r.kind === "object" && r.tuple !== true && r.match !== true)
+    return r.fields.some((f) => readsRefined(typing, f.type, seen));
+  return false;
 }

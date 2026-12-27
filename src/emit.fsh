@@ -30,6 +30,7 @@ import { ARRAY, atNamesIn, llvmOf, nameAt, returnOf } from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
   idOf,
+  jsonAttributes,
   type ArrayType,
   type RecordOf,
   type Typing,
@@ -1124,15 +1125,55 @@ export const symbolIn = (
 
 // A field as JSON reads and writes it: where it sits, and whether an empty one is left out.
 // `skip`: read as `fallback`, or empty, whatever the JSON holds. `fallback`: the JSON text a
-// missing field reads as.
+// missing field reads as. `prop`: a class's field by its own name, where `name` is its key.
 export type JsonField = {
   name: string;
+  prop?: string;
   type: Type;
   path: usize[];
   omit?: boolean;
   skip?: boolean;
   fallback?: string;
 };
+
+// A class's fields as JSON has them, a base's first, each with where it sits in the instance. Read,
+// a field keeps the refinements it was written with, so each is checked. `codec` applies the class's
+// `@json` attributes, as JSON writes and reads it but printing doesn't: a renamed field under its
+// key, a skipped one left out of what is written and only defaulted when read.
+export function jsonFieldsOf(
+  typing: Ref<Typing>,
+  c: ClassType,
+  read: boolean,
+  codec: boolean,
+): JsonField[] {
+  const base = typing.rec(c).base;
+  let out: JsonField[] = [];
+  if (base !== undefined)
+    for (const f of jsonFieldsOf(typing, base, read, codec))
+      out.push({ ...f, path: [0, ...f.path] });
+  const offset: usize = base !== undefined ? 1 : 0;
+  const fields = read ? typing.fieldsAsWritten(c) : typing.rec(c).fields;
+  for (let i: usize = 0; i < fields.length; i++) {
+    const f: Ref<Field> = fields[i]!;
+    if (f.name.startsWith("#")) continue;
+    let field: JsonField = {
+      name: f.name,
+      prop: f.name,
+      type: f.type,
+      path: [offset + i],
+      omit: f.optional !== undefined,
+    };
+    const a = codec ? jsonAttributes(typing.rec(c), f.name) : undefined;
+    if (a !== undefined) {
+      if (a.skip === true && !read) continue;
+      if (a.key !== undefined) field.name = a.key;
+      if (a.skip === true) field.skip = true;
+      if (a.fallback !== undefined) field.fallback = a.fallback;
+    }
+    out.push(field);
+  }
+  return out;
+}
 
 // A node standing for another as a key of a table, which reads only its id.
 

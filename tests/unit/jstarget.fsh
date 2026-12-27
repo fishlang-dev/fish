@@ -512,3 +512,427 @@ function main() {
     }
   }
 });
+
+test("a js module holds the checks of what a value is held as only where it asks", () => {
+  const plain = builtJs('function main() {\n  console.log("hi");\n}\n', []);
+  const small = contents(join(plain, "main.js"));
+  for (const part of ["$fsh.types(", "function holds(", "function json("])
+    assert(!small.includes(part), `no '${part}' in:\n${small}`);
+  removed(plain);
+  const dir = builtJs(
+    'function pick(v: string | i64): string {\n  return v as string;\n}\n\nfunction main() {\n  console.log(pick("a"));\n}\n',
+    [],
+  );
+  const js = contents(join(dir, "main.js"));
+  assert(
+    js.includes(
+      `return $fsh.narrow(v, 0, ["01", []], "'as string' failed: union held another member", "main.fsh:2:10");`,
+    ),
+    `the union's check in:\n${js}`,
+  );
+  assert(!js.includes("function json("), "nothing reads JSON");
+  removed(dir);
+});
+
+const HELD = `type Pair = { f: string | i64 };
+
+export function text(v: Ref<unknown>): v is string {
+  return typeof v !== "boolean";
+}
+
+export function never(_v: Ref<string | i64>): _v is string {
+  return false;
+}
+
+export function sure(_v: Ref<string | i64>): asserts _v is string {}
+
+export function either(n: i64): string | i64 {
+  return n > 0 ? n : "s";
+}
+
+export function pair(n: i64): Pair {
+  return { f: either(n) };
+}
+
+export function maybe(s: string): string | null {
+  return s === "" ? null : s;
+}
+`;
+
+test("a wrong predicate, a cast to a member not held and an index past a string's end panic under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const good = builtJs(
+    `${HELD}
+function main() {
+  const v = either(0);
+  if (text(v)) console.log(v, v as string);
+  const n = either(4);
+  if (!never(n)) console.log(n, n as i64);
+  console.log("abc"[2], "abc".charCodeAt(0), maybe("")?.[9] ?? "none", maybe("ab")?.[1] ?? "none");
+  console.log([either(0), either(1)].filter((x): x is string => typeof x === "string"));
+}
+`,
+    [],
+  );
+  const fine = node(good, "main.js");
+  same(fine.err, "", "node's stderr");
+  same(fine.out, "s s\n4 4\nc 97 none b\n[ 's' ]\n", "answers that hold");
+  removed(good);
+  const cases: [string, string, string][] = [
+    [
+      "const v = either(1); if (text(v)) console.log(v);",
+      "29:28",
+      "the type predicate 'text' said 'v' is 'string', but it holds a 'i64'",
+    ],
+    [
+      "const v = either(0); if (!never(v)) console.log(v);",
+      "29:29",
+      "the type predicate 'never' said 'v' is not 'string', but it holds a 'string'",
+    ],
+    [
+      "const p = pair(1); if (text(p.f)) console.log(p.f);",
+      "29:26",
+      "the type predicate 'text' said 'p.f' is 'string', but it holds a 'i64'",
+    ],
+    [
+      "const v = either(1); sure(v); console.log(v);",
+      "29:24",
+      "the type predicate 'sure' said 'v' is 'string', but it holds a 'i64'",
+    ],
+    [
+      "console.log([either(1)].filter((_x): _x is string => true));",
+      "29:15",
+      "the type predicate given to 'filter' said an element is a 'string', but it is a 'i64'",
+    ],
+    [
+      "console.log(either(1) as string);",
+      "29:15",
+      "'as string' failed: union held another member",
+    ],
+    [
+      'console.log(maybe("") as string);',
+      "29:15",
+      "'as string' failed: union held another member",
+    ],
+    [
+      'console.log("abc"[5]);',
+      "29:15",
+      "index out of bounds: the len is 3 but the index is 5",
+    ],
+    [
+      'console.log(maybe("ab")?.[5] ?? "none");',
+      "29:15",
+      "index out of bounds: the len is 2 but the index is 5",
+    ],
+    [
+      'console.log("abc".charCodeAt(3));',
+      "29:15",
+      "index out of bounds: the len is 3 but the index is 3",
+    ],
+  ];
+  for (const release of [false, true]) {
+    for (const [code, at, reason] of cases) {
+      const dir = builtJs(
+        `${HELD}\n\n\n\nfunction main() {\n  ${code}\n}\n`,
+        release ? ["--release"] : [],
+      );
+      const ran = node(dir, "main.js");
+      same(ran.out, "", `${code} prints nothing`);
+      same(
+        ran.err,
+        `panicked at main.fsh:${at}:\n${reason}\n`,
+        `${code}'s panic`,
+      );
+      assert(ran.code === 101, `${code} exited with ${ran.code}`);
+      removed(dir);
+    }
+  }
+});
+
+test("what holds is told apart whatever the program names and however a tuple is made, under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const source = `class A {
+  x: i64 = 1;
+}
+class B {
+  y: string = "bee";
+}
+@derive(Json)
+class T {
+  n: i64 = 3;
+}
+class G {
+  n: i64 = 4;
+}
+class Panic {
+  n: i64 = 5;
+}
+type Pair = [i64, string];
+type Some = [i64, string?];
+type Many = [i64, ...string[]];
+type Ends = [string, ...i64[], boolean];
+
+function isA(v: Ref<A | B>): v is A {
+  return v instanceof A;
+}
+
+function seen(v: Ref<A | B>): string {
+  if (v instanceof A || isA(v)) return \`\${v.x}\`;
+  return v.y.clone();
+}
+
+function own(i: i64): T | G | Panic | string {
+  return i === 0 ? new T() : i === 1 ? new G() : i === 2 ? new Panic() : "s";
+}
+
+function pair(i: i64): Pair | null {
+  return i === 0 ? [1, "a"] : null;
+}
+
+function mixed(i: i64): Pair | string {
+  return i === 0 ? [2, "b"] : "s";
+}
+
+function bump(p: Mut<Pair>): void {
+  p[0] += 1;
+}
+
+function wide(text: string): string {
+  try {
+    const v = JSON.parse<i64[] | string[]>(text);
+    return JSON.stringify(v);
+  } catch (e) {
+    return e.message;
+  }
+}
+
+function main() {
+  console.log(seen(new A()), seen(new B()));
+  console.log((own(0) as T).n, (own(1) as G).n, (own(2) as Panic).n);
+  const p = pair(0);
+  if (p !== null) console.log(JSON.stringify(p), p.length, p[1]);
+  console.log((mixed(0) as Pair)[1], (pair(0) as Pair).length);
+  const [a, b]: [Some, Some] = [[1], [1, "b"]];
+  console.log(JSON.stringify(a), a.length, a[1] === null, JSON.stringify(b), b.length);
+  const more = ["x", "y"];
+  const m: Many = [1, ...more];
+  console.log(JSON.stringify(m), m.length, m[2]);
+  const e: Ends = ["s", 1, 2, true];
+  console.log(JSON.stringify(e), e.length, e.at(-1));
+  let c: Pair = [1, "c"];
+  const d = c;
+  c[0] = 9;
+  bump(c);
+  console.log(c[0], d[0]);
+  try {
+    console.log(JSON.parse<T>('{"n":6}').n);
+    const o = JSON.parse<{ __proto__: { evil: i64 }; a: i64 }>('{"__proto__":{"evil":1},"a":2}');
+    console.log(JSON.stringify(o.clone()));
+  } catch (x) {
+    console.log(x.message);
+  }
+  console.log(wide("[1]"), wide('["a"]'), wide("[9007199254740993]"));
+}
+`;
+  for (const release of [false, true]) {
+    const dir = builtJs(source, release ? ["--release"] : []);
+    const ran = node(dir, "main.js");
+    same(ran.err, "", "node's stderr");
+    same(
+      ran.out,
+      `1 bee
+3 4 5
+[1,"a"] 2 a
+b 2
+[1] 1 true [1,"b"] 2
+[1,"x","y"] 3 y
+["s",1,2,true] 4 true
+10 1
+6
+{"__proto__":{"evil":1},"a":2}
+[1] ["a"] 9007199254740993 doesn't fit i64 at $[0]
+`,
+      "what each holds",
+    );
+    removed(dir);
+  }
+});
+
+test("a js module reads JSON as the type it is given under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const cases: [string, string, string][] = [
+    ["P", '{"b":"x","a":1,"z":[{}]}', '{"a":1,"b":"x"}'],
+    ["P", '{"a":1,"b":"x","c":["y"]}', '{"a":1,"b":"x","c":["y"]}'],
+    ["P", '{"a":"1","b":"x"}', "expected i64 at $.a"],
+    ["P", '{"a":1}', "missing field 'b' at $"],
+    ["P", '{"a":1,"b":"x","c":[1]}', "expected string at $.c[0]"],
+    ["P", "[]", "expected object at $"],
+    ["P", '{"a":1,', "Unexpected end of JSON input"],
+    ["P", '{"a":1 2}', "Unexpected token 2 in JSON at position 7"],
+    ["{ b: string; a: i64 }", "{}", "missing field 'a' at $"],
+    ["u8", "300", "300 doesn't fit u8 at $"],
+    ["i64", "1.5", "1.5 doesn't fit i64 at $"],
+    [
+      "i64",
+      "1 2",
+      "Unexpected non-whitespace character after JSON at position 2",
+    ],
+    ["i64 | string", "true", "expected i64 | string at $"],
+    ["S[]", '[{"k":"sq","s":2},{"k":"ci"}]', "missing field 'r' at $[1]"],
+    ["S", '{"k":"sq","s":2}', '{"k":"sq","s":2}'],
+    ["E", "2", "2"],
+    ["E", "1", "expected E at $"],
+    ["[string, i64]", '["a"]', "expected an array of 2 at $"],
+    ["Map<string, i64>", '{"a":1}', '{"a":1}'],
+    ["Map<string, i64>", '{"a":null}', "expected i64 at $.a"],
+    ["Digit", "9", "expected an integer from 0 to 5 at $"],
+    ["Q", '{"full":"x"}', "x 7"],
+    ["Q", '{"name":"x"}', "missing field 'full' at $"],
+  ];
+  let calls = "";
+  let wanted = "";
+  for (const [type, text, out] of cases) {
+    const shown = type === "Q" ? "`${v.name} ${v.n}`" : "JSON.stringify(v)";
+    calls += `  try {\n    const v = JSON.parse<${type}>(${JSON.stringify(text)});\n    console.log(${shown});\n  } catch (e) {\n    console.log(e.message);\n  }\n`;
+    wanted += `${out}\n`;
+  }
+  const source = `type P = { a: i64; b: string; c?: string[] };
+type S = { k: "sq"; s: i64 } | { k: "ci"; r: f64 };
+type Digit = i64 & Range<0, 5>;
+enum E {
+  A,
+  B = 2,
+}
+
+@derive(Json)
+class Q {
+  @json.rename("full") name: string;
+  @json.default(7) n: i64;
+  constructor(name: string, n: i64) {
+    this.name = name;
+    this.n = n;
+  }
+}
+
+function main() {
+${calls}}
+`;
+  for (const release of [false, true]) {
+    const dir = builtJs(source, release ? ["--release"] : []);
+    const ran = node(dir, "main.js");
+    same(ran.err, "", "node's stderr");
+    same(ran.out, wanted, "each text as its type reads it");
+    removed(dir);
+  }
+});
+
+test("a numeric literal or enum member converts to the kind it is cast to under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const dir = builtJs(
+    `type D = 1 | 2 | 9;
+type Unit = f32 & Range<0, 1>;
+enum E {
+  A = 1,
+  B = 2,
+}
+
+function wide(d: D): u64 {
+  return d as u64;
+}
+
+function unit(n: f32): Unit {
+  return n as Unit;
+}
+
+function main() {
+  const d: D = wide(1) === 1 ? 2 : 9;
+  const e: E = wide(1) === 1 ? E.B : E.A;
+  console.log(wide(d) === 2, (d as i128) + 1, (e as u128) === 2, e as u64);
+  console.log(unit(1.00000001));
+}
+`,
+    [],
+  );
+  const ran = node(dir, "main.js");
+  same(ran.err, "", "node's stderr");
+  same(ran.out, "true 3 true 2\n1\n", "each cast");
+  removed(dir);
+});
+
+test("a tuple is told from an array it shares a union with under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const source = `type U = [i64, i64] | i64[] | string;
+type T = [i64, string?];
+
+function pair(): [i64, i64] {
+  return [1, 2];
+}
+
+function tuple(): U {
+  return pair();
+}
+
+function array(): U {
+  const xs: i64[] = [1, 2];
+  return xs;
+}
+
+function isList(u: Ref<U>): u is i64[] {
+  return Array.isArray(u);
+}
+
+function kinds(us: Ref<U[]>): string {
+  return us.map((u) => kind(u)).join(" ");
+}
+
+function kind(u: Ref<U>): string {
+  if (Array.isArray(u)) return "array";
+  return typeof u === "string" ? "string" : "tuple";
+}
+
+function main() {
+  console.log(kind(tuple()), kind(array()), kind("s"), kind(tuple().clone()));
+  console.log([tuple(), array()].filter(isList).length);
+  const pairs: [i64, i64][] = [[3, 4]];
+  let all: U[] = [];
+  for (const p of pairs) all.push(p);
+  const copied = all[0]!.clone();
+  console.log(kind(copied), all, JSON.stringify(all));
+  try {
+    console.log(kind(JSON.parse<U>("[1,2]")), kind(JSON.parse<U>("[1]")));
+  } catch (e) {
+    console.log(e.message);
+  }
+  const made: () => U = pair;
+  const m = new Map<i64, i64>([[5, 6]]);
+  console.log(kinds([...pairs, ...m]), kinds([tuple(), array()]), kind(made()));
+  for (const n of new Set<i64>([3])) console.log(n);
+  const plain: [i64, i64] = [1, 2];
+  console.log(Array.isArray(plain));
+  let t: T = [1, "a"];
+  t[1] = null;
+  console.log(t, t.length);
+}
+`;
+  for (const release of [false, true]) {
+    const dir = builtJs(source, release ? ["--release"] : []);
+    const ran = node(dir, "main.js");
+    same(ran.err, "", "node's stderr");
+    same(
+      ran.out,
+      "tuple array string tuple\n1\ntuple [ [ 3, 4 ] ] [[3,4]]\narray array\ntuple tuple tuple array tuple\n3\nfalse\n[ 1 ] 1\n",
+      "each value by what it is",
+    );
+    removed(dir);
+  }
+});

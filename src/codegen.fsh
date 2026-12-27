@@ -81,7 +81,6 @@ import {
   type UnionType,
   type LiteralType,
   isNumeric,
-  jsonAttributes,
   type Refinement,
   type Type,
   type TypeRecord,
@@ -131,6 +130,7 @@ import {
   Emitted,
   FRAME,
   Item,
+  jsonFieldsOf,
   JsonField,
   Made,
   Options,
@@ -3475,7 +3475,6 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       : undefined;
   }
 
-  // A class's fields JSON writes, a base's first, each with where it sits in the instance.
   // An object's fields as JSON writes them, typed and marked optional as the object was written.
   objectJsonFields(object: ObjectType, as: Ref<Field[]>): JsonField[] {
     let out: JsonField[] = [];
@@ -3491,51 +3490,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return out;
   }
 
-  // Read, a field keeps the refinements it was written with, so each is checked. `codec` applies
-  // the class's `@json` attributes, as JSON writes and reads it but printing doesn't: a renamed
-  // field under its key, a skipped one left out of what is written and only defaulted when read.
   jsonFields(c: ClassType, read: boolean, codec: boolean): JsonField[] {
-    const base = this.tables.typing.rec(c).base;
-    let out: JsonField[] = [];
-    if (base !== undefined)
-      for (const f of this.jsonFields(base, read, codec))
-        out.push({ ...f, path: [0, ...f.path] });
-    const own = this.ownJsonFields(c, base !== undefined ? 1 : 0, read, codec);
-    for (const f of own) out.push({ ...f, path: [...f.path] });
-    return out;
-  }
-
-  ownJsonFields(
-    c: ClassType,
-    offset: usize,
-    read: boolean,
-    codec: boolean,
-  ): JsonField[] {
-    let out: JsonField[] = [];
-    const fields = read
-      ? this.tables.typing.fieldsAsWritten(c)
-      : this.tables.typing.rec(c).fields;
-    for (let i: usize = 0; i < fields.length; i++) {
-      const f: Ref<Field> = fields[i]!;
-      if (f.name.startsWith("#")) continue;
-      let field: JsonField = {
-        name: f.name,
-        type: f.type,
-        path: [offset + i],
-        omit: f.optional !== undefined,
-      };
-      const a = codec
-        ? jsonAttributes(this.tables.typing.rec(c), f.name)
-        : undefined;
-      if (a !== undefined) {
-        if (a.skip === true && !read) continue;
-        if (a.key !== undefined) field.name = a.key;
-        if (a.skip === true) field.skip = true;
-        if (a.fallback !== undefined) field.fallback = a.fallback;
-      }
-      out.push(field);
-    }
-    return out;
+    return jsonFieldsOf(this.tables.typing, c, read, codec);
   }
 
   printedType(a: Ref<Expr>): Type {

@@ -257,6 +257,16 @@ part 1
 failed: the disk went
 ```
 
+## Building for JavaScript
+
+`fishc build --target js` writes a program as a JavaScript module and its `.d.ts`. An `i64` there is
+a number, and a number holds whole values exactly only up to 9007199254740991 (2^53 - 1). A bigger
+one is never rounded:
+
+- `JSON.parse<T>` throws a `JsonError`, as in "9007199254740993 doesn't fit i64 at $.id". Ids such as
+  Snowflake's are that big, so read them as a `string`, or as a `u64`, which is a BigInt there.
+- Arithmetic whose result is past it panics as an overflow.
+
 ## Where to go next
 
 - The [language reference](reference/README.md) shows each feature as a test program and the
