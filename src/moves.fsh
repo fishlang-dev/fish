@@ -7102,7 +7102,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     e: Ref<Expr>,
     heldAs: Type | undefined,
   ): void {
+    // An `as` that checks a refinement gives a value of its own, unless what it checks is a place.
+    const checked =
+      cx.instance.refinedAs?.has(e) === true && this.key(cx, e) === undefined;
     if (
+      !checked &&
       this.unwraps(cx, e) &&
       (e.kind === "nonNull" ||
         e.kind === "as" ||

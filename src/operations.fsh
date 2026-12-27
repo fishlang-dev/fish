@@ -2075,7 +2075,12 @@ export class Operations<C extends Context> {
       this.ctx.coerceAs(e.right, fallback, to, "expr.defaultNotAssignable", []);
       return to;
     }
-    const fallback = this.ctx.value(e.right);
+    let fallback = this.ctx.value(e.right);
+    if (
+      !this.ctx.tables().typing.fits(fallback, inner) &&
+      !this.adaptable(e.right, inner)
+    )
+      fallback = this.expecting().asCast(e.right, fallback, [inner]);
     // An Option of a reference takes a place to lend as its fallback, and an array or object
     // literal, `[]` among them, takes the shape of what the Option holds.
     if (this.meetsApart(e, this.pointee(inner), this.pointee(fallback))) {

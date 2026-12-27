@@ -3962,8 +3962,12 @@ export class Statements<H extends CodegenHost> {
 
   // An expression run for its effect, dropping any value it makes.
   effect(this: Mut<this>, e: Ref<Expr>) {
-    if (e.kind === "match") {
-      this.lowerMatch(e, false);
+    // Under a wrapper that only hands it on, a match gives nothing either, so an arm that reads a
+    // value that is only moved copies none.
+    // One a cast checks is made, or the check would never run.
+    const bare = this.host.places().handedOver(e);
+    if (bare.kind === "match" && !this.transfers().checksAlong(e, bare.id)) {
+      this.lowerMatch(bare, false);
       return;
     }
     if (e.kind === "pipe") {

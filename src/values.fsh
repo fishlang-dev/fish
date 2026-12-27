@@ -3420,6 +3420,9 @@ export class Expressions<C extends Context> implements Union<C> {
       otherwise,
     );
     if (then === otherwise) return then;
+    then = this.expecting().asCast(e.then, then, [otherwise]);
+    otherwise = this.expecting().asCast(e.else, otherwise, [then]);
+    if (then === otherwise) return then;
     // Two references lend shared what both point to, or a type both fit; otherwise a side
     // that borrows gives its value.
     if (isRefType(this.typing(), then) && isRefType(this.typing(), otherwise)) {

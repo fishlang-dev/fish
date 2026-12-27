@@ -38,6 +38,7 @@ import {
   isFloat,
   isInteger,
   isNumeric,
+  type Numeric,
   type DynType,
   type HandleType,
   type InterfaceType,
@@ -1280,6 +1281,8 @@ export class ExpressionsState {
   keepsHeld = new Set<usize>();
   // The type each literal written where one is wanted meets, by the literal's id.
   meets = new Map<usize, Type>();
+  // The number type a cast makes each of the values its operand chooses from, by the value's id.
+  castAs = new Map<usize, Numeric>();
   // A typed array's `subarray` calls, each by the place it copies, which a write can't reach.
   subarrays = new NodeMap<Expr, string>();
   // Reads of a `Mut` through a shared reference, which give a `Ref`.

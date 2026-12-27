@@ -529,6 +529,14 @@ export class Transfers<H extends CodegenHost> {
     if (refined !== undefined) this.checkRefined(e, refined, v, true);
   }
 
+  // Whether an `as` between `e` and the operand `handed` checks a refinement as the program runs.
+  checksAlong(this: Mut<this>, e: Ref<Expr>, handed: usize): boolean {
+    if (e.id === handed) return false;
+    return (
+      this.refinedAt(e) !== undefined || this.checksAlong(readsFrom(e), handed)
+    );
+  }
+
   // The refinement an `as` checks as the program runs, or undefined for any other expression.
   refinedAt(this: Mut<this>, e: Ref<Expr>): Type | undefined {
     return this.host.cur().refinedAs?.has(e) === true

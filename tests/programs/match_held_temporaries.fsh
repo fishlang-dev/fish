@@ -60,6 +60,7 @@ async function main(): Promise<void> {
 // expect: owned ef
 // expect: released ef
 // expect: released e
+
 // case: match_subject_temporaries_on_every_way_out
 class Guard {
   constructor(public name: string) {}
@@ -128,6 +129,7 @@ async function main(): Promise<void> throws Error {
 // expect: 2
 // expect: released aborted
 // expect: done
+
 // case: match_subject_temporaries_across_a_yield
 class Guard {
   constructor(public name: string) {}
@@ -194,6 +196,7 @@ async function main(): Promise<void> {
 // expect: released ab
 // expect: released a
 // expect: done
+
 // case: match_subject_temporaries_read_a_moved_generator
 class Note {
   constructor(
@@ -249,6 +252,7 @@ function main() {
 // expect: dropping
 // expect: closed subject ccc
 // expect: done
+
 // case: pipe_into_a_match_that_waits
 class Guard {
   constructor(public name: string) {}
@@ -659,4 +663,36 @@ async function main(): Promise<void> {
     },
     case _ => {},
   };
+}
+
+// case: discarded_match_under_a_wrapper
+// expect: read
+// expect: - 3
+// expect: field
+// expect: - 5
+// expect: bare
+// expect: end
+// expect: - 1
+class D {
+  constructor(public n: i64) {}
+  [Symbol.dispose](): void {
+    console.log("-", this.n);
+  }
+}
+function pair(n: i64): { d: D; k: i64 } {
+  return { d: new D(n), k: n };
+}
+function run(k: i64): void {
+  let x = new D(1);
+  match (k) { case 90 => new D(2), case _ => x }!;
+  console.log("read");
+  (match (k) { case 90 => x, case _ => new D(3) }) satisfies D;
+  console.log("field");
+  (match (pair(5)) { case { d } => d })!;
+  console.log("bare");
+  match (k) { case 90 => new D(6), case _ => x };
+  console.log("end");
+}
+function main(): void {
+  run(process.argv.length > 90 ? 90 : 1);
 }

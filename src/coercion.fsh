@@ -854,12 +854,28 @@ export class Coercion<C extends Context> {
     return inner.kind === "conditional";
   }
 
-  // Whether an `as` widens, rather than converting a number, a bigint or a pointer or checking
-  // a union's tag.
+  // Whether both sides of a `?:` already hold to the refinement `to`, though strings join as a
+  // 'string', so an `as` gives it back with nothing to check.
+  private choosesHeld(this: Mut<this>, given: Ref<Expr>, to: Type): boolean {
+    const e = this.ctx.tables().rewrites.current(cloneExpr(given));
+    return (
+      e.kind === "conditional" &&
+      this.sideHolds(e.then, to) &&
+      this.sideHolds(e.else, to)
+    );
+  }
+
+  private sideHolds(this: Mut<this>, e: Ref<Expr>, to: Type): boolean {
+    return this.ctx.held().types.get(e) === to || this.choosesHeld(e, to);
+  }
+
+  // Whether an `as` widens, rather than converting a number, a bigint or a pointer, or checking
+  // a union's tag or a refinement.
   private widening(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
   ): boolean {
+    if (this.ctx.held().refinedAs?.has(e) === true) return false;
     const [from, to] = [
       this.ctx.held().coercions.get(e.expr) ??
         this.ctx.held().types.get(e.expr),
@@ -4515,6 +4531,9 @@ export class Coercion<C extends Context> {
     // A function type or a `Promise<T>` makes the value a stored one, as a declared variable's does.
     const to = this.ctx.tables().typing.stored(written);
     if (to !== written) this.ctx.expect(e.expr, to);
+    const base = this.typing().unbranded(to);
+    if (base !== to && isNumeric(base))
+      this.expecting().choicesCast(e.expr, base);
     const from = this.ctx.operand(e.expr);
     // A conversion the compiler wrote for a function taking a number checks nothing at run time:
     // a union that can be absent, or anything but a number, is refused here rather than failing as
@@ -4612,7 +4631,8 @@ export class Coercion<C extends Context> {
       if (
         refined?.kind === "brand" &&
         refined.refine !== undefined &&
-        from !== to
+        from !== to &&
+        !this.choosesHeld(e.expr, to)
       ) {
         if (!this.refinedLiteral(e.expr, to)) {
           let instance = this.ctx.instance();
