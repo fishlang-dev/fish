@@ -407,38 +407,78 @@ const TUPLES: string[] = [
 ];
 
 // What a program that prints objects passes them through: each lists its fields by name, as
-// natively. An instance keeps the order its fields were set in. With `held`, instances are copied too,
-// as they are before what is printed after them changes them. Only what Node looks at is, 101
-// elements and as deep as `%o` goes, unless it prints `all`, which is `true` for JSON, whose
-// fields keep the order they were written in.
+// natively, and an instance keeps the order its class declares. An error is one of JavaScript's
+// own, which prints as such. `i` is the place in `$fsh.looks` of what the value's type says of
+// printing it: `n` is 1 for an f32, 2 for a BigInt that is an integer of a fixed width and 3 for
+// either, `f` and `e` the places of its fields' and its elements', `k` a Map's keys', `o` its
+// fields left out empty and `z` the others that may be empty, which print `null`. With `held`,
+// instances are copied too, as they are before what is printed after them changes them. Only what
+// Node looks at is, 101 elements and as deep as `%o` goes, unless it prints `all`, which is `true`
+// for JSON, whose fields keep the order they were written in.
 export const SHOW = `
-$fsh.show = (v, held, all, depth = 0) => {
+$fsh.show = (v, i, held, all, depth = 0) => {
   const G = globalThis;
+  const l = i > 0 ? $fsh.looks[i - 1] : {};
+  if (typeof v === "number") return l.n & 1 ? $fsh.short(v) : v;
+  if (typeof v === "bigint" && l.n & 2) {
+    const n = G.Number(v);
+    const digits = G.String(v);
+    return G.String(n) === digits ? n : { [G.Symbol.for("nodejs.util.inspect.custom")]: () => digits, toJSON: () => G.JSON.rawJSON(digits) };
+  }
   if (typeof v !== "object" || v === null || (!all && depth > 4)) return v;
-  const inner = (x) => $fsh.show(x, held, all, depth + 1);
+  const inner = (x, look) => $fsh.show(x, look, held, all, depth + 1);
   const most = all ? Infinity : 101;
   if (G.Array.isArray(v)) {
-    const to = v.slice(0, most).map(inner);
+    const to = v.slice(0, most).map((x, k) => inner(x, l.f?.[k] ?? l.e));
     to.length = v.length;
     return to;
   }
   let n = 0;
-  if (v instanceof G.Map) return new G.Map([...v].map((e) => (n++ < most ? e.map(inner) : e)));
-  if (v instanceof G.Set) return new G.Set([...v].map((x) => (n++ < most ? inner(x) : x)));
+  if (v instanceof G.Map) return new G.Map([...v].map(([k, x]) => (n++ < most ? [inner(k, l.k), inner(x, l.e)] : [k, x])));
+  if (v instanceof G.Set) return new G.Set([...v].map((x) => (n++ < most ? inner(x, l.k) : x)));
   const from = G.Object.getPrototypeOf(v);
-  const names = G.Object.keys(v);
-  if (from === G.Object.prototype) return G.Object.fromEntries((all === true ? names : names.sort()).map((k) => [k, inner(v[k])]));
-  // One that JavaScript prints by more than its fields, or that holds no object, is printed as it is.
-  if (v instanceof G.Error || v[G.Symbol.toStringTag] !== undefined || !(held ? names.length > 0 : names.some((k) => typeof v[k] === "object"))) return v;
+  const names = G.Object.keys(v).filter((k) => v[k] !== undefined && !(v[k] === null && l.o?.includes(k)));
+  names.push(...(l.z ?? []).filter((k) => v[k] === undefined));
+  const part = (k) => inner(v[k] ?? null, l.f?.[k]);
+  if (from === G.Object.prototype) return G.Object.fromEntries((all === true ? names : names.sort()).map((k) => [k, part(k)]));
+  // One that JavaScript prints by more than its fields is printed as it is.
+  if (v instanceof G.Error || v[G.Symbol.toStringTag] !== undefined) return v;
+  const name = from.constructor?.name;
+  if (name === "Date" && v.getTime !== undefined) return new G.Date(v.getTime());
+  if (names.includes("message") && typeof v.stack === "string") {
+    const e = G.Object.setPrototypeOf(new G.Error(), from);
+    const put = (k, value, enumerable) => G.Object.defineProperty(e, k, { value, enumerable });
+    put("stack", v.stack, false);
+    for (const k of names)
+      if (k !== "cause" || v.cause !== null) put(k, part(k), !["name", "message", "cause"].includes(k) && !(k === "errors" && name === "AggregateError"));
+    return e;
+  }
+  // So is one with nothing to say more of.
+  if (names.length === 0 || (!held && !(i > 0) && !names.some((k) => typeof v[k] === "object"))) return v;
   const o = G.Object.create(from);
-  for (const k of names) o[k] = inner(v[k]);
+  for (const k of names) o[k] = part(k);
   return o;
 };
-$fsh.kept = (v) => $fsh.show(v, true);`;
+$fsh.kept = (v) => $fsh.show(v, 0, true);`;
 
 // The helpers standing in for methods JavaScript lacks, or that end in an error of its own there, of
 // which a module has those it calls.
 const METHODS: [string, string][] = [
+  ["f32", "globalThis.Math.fround"],
+  // An f32, or an array of them, as the number written with the fewest digits that read back as it.
+  [
+    "short",
+    '(v) => { const G = globalThis; if (G.Array.isArray(v)) return v.map((x) => $fsh.short(x)); if (typeof v !== "number" || v === 0 || G.Math.fround(v) !== v) return v; for (let p = 1; p < 9; p++) if (G.Math.fround(v.toPrecision(p)) === v) return G.Number(v.toPrecision(p)); return G.Number(v.toPrecision(9)); }',
+  ],
+  [
+    "inOrder",
+    "(o, names) => { const to = {}; for (const k of names) if (k in o) to[k] = o[k]; return to; }",
+  ],
+  // The merge sort native code runs, so a comparator is called with the same pairs in the same order.
+  [
+    "sorted",
+    "(xs, f) => { const n = xs.length; for (let lo = 0; lo < n; lo += 16) for (let i = lo + 1; i < n && i < lo + 16; i++) for (let j = i; j > lo && f(xs[j], xs[j - 1]) < 0; j--) [xs[j - 1], xs[j]] = [xs[j], xs[j - 1]]; for (let w = 16; w < n; w *= 2) for (let lo = 0; lo + w < n; lo += 2 * w) { const mid = lo + w; if (!(f(xs[mid], xs[mid - 1]) < 0)) continue; const out = []; let [a, b] = [lo, mid]; while (a < mid && b < n && b < mid + w) out.push(f(xs[b], xs[a]) < 0 ? xs[b++] : xs[a++]); while (a < mid) out.push(xs[a++]); for (const [k, x] of out.entries()) xs[lo + k] = x; } return xs; }",
+  ],
   [
     "update",
     "(m, k, f, at) => { const there = m.has(k); if (there) f(m.get(k)); else if (at !== undefined) $fsh.some(null, 'called `Option::unwrap()` on a `None` value', at); return there; }",
@@ -660,7 +700,8 @@ const TOLD: string[] = [
   "  }",
   // Whether a value held as member k answers a question about a type: `ask` has a digit for each
   // member, 1 for one of the type, and the type's literals, which a value may equal.
-  '  const among = (v, k, ask) => ask[0][k] === "1" || ask[1].some((l) => is(v, l, false));',
+  '  const either = (v, l) => is(v, l, false) || (typeof v === "bigint" ? is(G.Number(v), l, false) : G.Number.isInteger(v) && is(G.BigInt(v), l, false));',
+  '  const among = (v, k, ask) => ask[0][k] === "1" || ask[1].some((l) => either(v, l));',
   "  function said(answer, v, i, yes, no, left, about, type, at) {",
   "    const ks = holds(v, i);",
   "    const wrong = answer ? yes !== undefined && !ks.some((k) => among(v, k, yes)) : left !== undefined ? !ks.some((k) => among(v, k, left)) : no !== undefined && ks.every((k) => among(v, k, no));",

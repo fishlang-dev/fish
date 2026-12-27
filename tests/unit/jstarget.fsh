@@ -2487,6 +2487,14 @@ async function main() {
 `,
       "error[E0803]: uses of 'shared'",
     ],
+    [
+      `import { format } from "std:util";
+function main() {
+  console.log(format("%s is %d", "a", 3));
+}
+`,
+      "main.fsh:3:15: error[E0803]: uses of 'format'",
+    ],
   ];
   for (const [source, wanted] of cases) {
     const said = refusal(source);
@@ -2803,5 +2811,206 @@ test("a js module prints a 'Record' that may be missing under Node", () => {
   );
   const ran = node(dir, "main.js");
   same(ran.out, "{ x: 1 } null\nnull\n", `node's output, with ${ran.err}`);
+  removed(dir);
+});
+
+test("a js module names, makes and prints values as the native build does under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const dir = builtJs(
+    `class Lead { id: i64 = 0; label(): string { return \`lead \${this.id}\`; } }
+class Team { size: i64 = 0; lead: Lead = new Lead(); }
+class Coded extends Error { code: i64; constructor(m: string, code: i64) { super(m); this.code = code; } }
+class Box<T> { v: T; constructor(v: T) { this.v = v; } }
+class Item { id: i64; count: i64 = 0; hint?: string; constructor(id: i64) { this.id = id; } }
+type Part = { a?: i64; b: i64 | null };
+class Held { a: { k: \`a\${string}\`; o?: i64 } = { k: "abc" }; }
+class Kept extends Held { b: { r: string & MinLength<2>; o?: i64 } = { r: "de" as string & MinLength<2> }; }
+function hides(k: i64): void {
+  function Item(n: i64): i64 { return n <= 0 ? 0 : Item(n - 1) + 1; }
+  function Lead(n: i64): i64 { return n + k; }
+  console.log(Item(4), [1, 2].map((x) => Item(x)), Lead(1));
+}
+interface Named { label(): string; }
+class Tag { n: string; constructor(n: string) { this.n = n; } label(): string { return this.n; } clone(): Tag { return new Tag(\`copy of \${this.n}\`); } }
+function small(v: u8 | u64): v is u8 { return typeof v === "number"; }
+function sized(v: u8 | u64): string { return small(v) ? \`small \${v + 1}\` : "big"; }
+function later(f?: () => void): void { f?.(); }
+function coded(): void throws Coded { throw new Coded("no", 404); }
+async function main() {
+  const team: Team = { lead: { id: 9 }, size: 2 };
+  console.log(team.lead.label(), team);
+  const teams: Team[] = [{ size: 1, lead: { id: 3 } }];
+  console.log(teams[0]!.lead.label());
+  try { coded(); } catch ({ message, code }) { console.log(message, code); }
+  const x = [5, 6];
+  for (const [i, x] of x.entries()) console.log(i, x);
+  { const x = [7].map((x) => x + 1); console.log(x); }
+  const Map = 3; const Object = "o";
+  console.log(Map, Object, Array.from([1, 2]));
+  try { throw new Error("w"); } catch (Error) { console.log(Error.message); }
+  console.log(new Error(""), { e: new Coded("m", 1) });
+  console.log(new Error("w", { cause: new Coded("root", 2) }));
+  console.log(new Box(1), new Box("a"), new Item(1));
+  const part: Part = { b: null };
+  const most: u64 = 18446744073709551615;
+  const wide: { w: u64 | string; n: bigint } = { w: most, n: 5n };
+  console.log(part, wide);
+  console.log(sized(2 as u64), sized(2 as u8));
+  const t: Dyn<Named> = new Tag("a");
+  console.log(t.clone().label());
+  console.log(new Held(), new Kept());
+  hides(3);
+  later(async () => { console.log("started"); });
+  later();
+  await sleep(1);
+  const sorted = [3, 1, 2].sort((a, b) => { console.log(a, b); return a - b; });
+  console.log(sorted);
+}
+`,
+    [],
+  );
+  const ran = node(dir, "main.js");
+  const lines = [
+    "lead 9 Team { size: 2, lead: Lead { id: 9 } }",
+    "lead 3",
+    "no 404",
+    "0 5",
+    "1 6",
+    "[ 8 ]",
+    "3 o [ 1, 2 ]",
+    "w",
+    "[Error] { e: [Coded [Error]: m] { code: 1 } }",
+    "[Error: w] { [cause]: [Coded [Error]: root] { code: 2 } }",
+    "Box { v: 1 } Box { v: 'a' } Item { id: 1, count: 0 }",
+    "{ b: null } { n: 5n, w: 18446744073709551615 }",
+    "small 3 small 3",
+    "copy of a",
+    "Held { a: { k: 'abc' } } Kept { a: { k: 'abc' }, b: { r: 'de' } }",
+    "4 [ 1, 2 ] 4",
+    "started",
+    "1 3",
+    "2 3",
+    "2 1",
+    "[ 1, 2, 3 ]",
+  ];
+  same(
+    ran.out,
+    `${lines.join("\n")}\n`,
+    `node's output, with stderr ${ran.err}`,
+  );
+  removed(dir);
+});
+
+test("a js module rounds and prints an f32 as one under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const dir = builtJs(
+    `function third(x: f32): f32 { return x / 3; }
+function main() {
+  let s: f32 = 0;
+  for (let i = 0; i < 10; i++) { s += 0.1; }
+  console.log(s, \`\${s}\`, "s" + third(2), String(third(1)), third(1).toString());
+  let xs: f32[] = [0.1, 0.7];
+  xs[0]! += 0.2;
+  let o: { f: f32; g: f64 } = { f: 0.1, g: 0.1 };
+  o.f *= 3; o.f++; o.g *= 3;
+  console.log(xs, xs.join("|"), o, new Map<f32, f32[]>([[0.1, [0.2]]]));
+  const big: f32 = 16777216;
+  console.log(big + 1, (0.1 as f32) === 0.1, s as f64);
+}
+`,
+    [],
+  );
+  const ran = node(dir, "main.js");
+  const lines = [
+    "1.0000001 1.0000001 s0.6666667 0.33333334 0.33333334",
+    "[ 0.3, 0.7 ] 0.3|0.7 { f: 1.3, g: 0.30000000000000004 } Map(1) { 0.1 => [ 0.2 ] }",
+    "16777216 true 1.0000001192092896",
+  ];
+  same(
+    ran.out,
+    `${lines.join("\n")}\n`,
+    `node's output, with stderr ${ran.err}`,
+  );
+  removed(dir);
+});
+
+test("a js module tells a u64 from a bigint with typeof as the native build does under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const cases: [string, string][] = [
+    [
+      `function isNum(v: Ref<unknown>): v is number { return typeof v === "number"; }
+function kind(v: u64 | string): string { return typeof v === "number" ? \`number \${v}\` : "string"; }
+function told(v: u64 | string): string { return isNum(v) ? \`\${v} \${v / 2}\` : "no"; }
+function main() {
+  console.log(kind(5 as u64), kind("a"), told(5 as u64), told("a"));
+  const x: unknown = 7 as u64;
+  console.log(typeof x);
+}
+`,
+      "number 5 string 5 2 no\nnumber\n",
+    ],
+    [
+      `function kind(v: bigint | string): string { return typeof v; }
+function main() { console.log(kind(5n), kind("a")); }
+`,
+      "bigint string\n",
+    ],
+  ];
+  for (const [source, wanted] of cases) {
+    const dir = builtJs(source, []);
+    const ran = node(dir, "main.js");
+    same(ran.out, wanted, `node's output, with stderr ${ran.err}`);
+    removed(dir);
+  }
+  const both =
+    refusal(`function kind(v: Ref<unknown>): string { return typeof v; }
+function main() { console.log(kind(5n), kind(5 as u64)); }
+`);
+  assert(both.includes("may be a 'bigint' or an integer"), both);
+  const dir = builtJs(
+    `function known(v: Ref<unknown>): v is number | string { return typeof v === "number" || typeof v === "string"; }
+function over(v: i64 | string, m: i64) { if (known(v)) return () => typeof v === "number" && v > m; return () => false; }
+function main() { console.log(over(3, 4)()); }
+`,
+    [],
+  );
+  const ran = node(dir, "main.js");
+  assert(
+    ran.out === "false\n" ||
+      (ran.code === 101 && ran.err.includes("it holds a 'i64'")),
+    `3 > 4 under Node: ${ran.out}${ran.err}`,
+  );
+  removed(dir);
+});
+
+test("a js build clones an optional closure or Dyn that is null", () => {
+  const dir = builtJs(
+    `interface Sized { size(): i64; }
+class Text {
+  n: i64;
+  constructor(n: i64) { this.n = n; }
+  size(): i64 { return this.n; }
+  clone(): Text { console.log("own"); return new Text(this.n); }
+}
+function made(n: i64): () => i64 { return () => n; }
+function add(n: i64): (() => i64) | null { return n > 0 ? made(n) : null; }
+function text(n: i64): Dyn<Sized> | null { return n > 0 ? new Text(n) : null; }
+function main() {
+  const f = add(0)?.clone() ?? made(9);
+  const g = add(4)?.clone() ?? made(9);
+  console.log(f(), g());
+  console.log(text(0)?.clone()?.size() ?? 0, text(5)?.clone()?.size() ?? 0);
+}
+`,
+    [],
+  );
+  const ran = node(dir, "main.js");
+  same(ran.out, "9 4\nown\n0 5\n", `node's output, with stderr ${ran.err}`);
   removed(dir);
 });

@@ -4046,6 +4046,8 @@ export const ENGLISH: Record<string, string> = {
     "integers beyond 2^53 - 1 held as numbers are not supported on the js target yet",
   "jsgen.capacity":
     "an array's 'capacity' is not supported on the js target, where JavaScript doesn't say it; read its 'length', or leave this out",
+  "jsgen.bigTypeof":
+    "'typeof' of a value that may be a 'bigint' or an integer such as a 'u64' is not supported on the js target, where both are a BigInt; store the integer as a 'number' or a 'bigint' first, as in 'x as number'",
   "jsgen.recordPrints":
     "printing this value is not supported on the js target yet: it holds a 'Record', which is a Map there; print the 'Record' itself, or 'JSON.stringify' of the value",
   "jsgen.typedPrints":
