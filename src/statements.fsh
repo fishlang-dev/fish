@@ -16,6 +16,9 @@ import {
   type Field,
   HELD_TEMPORARIES,
   KEPT_SUBJECT,
+  LEFT_BY,
+  LEFT_ERROR,
+  LEFT_RETURN,
   isLock,
   integerInfo,
   bare,
@@ -453,7 +456,10 @@ export class Statements<H extends CodegenHost> {
     const g = this.host.tables.typing.rec(generator);
     const throws =
       !this.host.isRef(iterated) &&
-      this.host.tables.typing.throwsWhenClosed(generator) !== undefined;
+      this.host.tables.typing.throwsWhenClosed(generator, {
+        start: s.start,
+        end: s.end,
+      }) !== undefined;
     const closes = !throws && g.async !== true && g.returns === undefined;
     const broken = closes ? this.host.label() : end;
     if (throws) this.futures().enter();
@@ -722,21 +728,8 @@ export class Statements<H extends CodegenHost> {
       source = this.host.temp();
       this.host.emit(`${source} = load ptr, ptr ${held}`);
     }
-    if (boxed !== undefined) {
-      // A boxed generator's `next()` is its vtable's first slot after drop, copy and clone.
-      const [dyn, data, table] = [
-        this.host.temp(),
-        this.host.temp(),
-        this.host.temp(),
-      ];
-      this.host.emit(`${dyn} = load ${DYN}, ptr ${source}`);
-      this.host.emit(`${data} = extractvalue ${DYN} ${dyn}, 0`);
-      this.host.emit(`${table} = extractvalue ${DYN} ${dyn}, 1`);
-      const made = this.host.temp();
-      const line5 = `call ${DYN} ${this.dynamic().vslot(table, 0)}(ptr ${data})`;
-      this.transfers().unwinding(line5, made);
-      this.host.emit(`store ${DYN} ${made}, ptr ${at}`);
-    } else {
+    if (boxed !== undefined) this.boxedNext(source, at);
+    else {
       const [of, frame] = [this.host.temp(), this.host.temp()];
       if (channel === undefined)
         this.host.emit(`${of} = load ptr, ptr ${source}`);
@@ -772,9 +765,15 @@ export class Statements<H extends CodegenHost> {
       this.host.emit(line9);
       this.transfers().freeBlocks(result, gives, more);
     }
+    // Leaving the loop early ends a generator with a `finally` to run, and waits for it: the body is
+    // a region that does so on every way out.
+    const ends = this.leftSlots(base + 3);
+    if (ends !== undefined)
+      this.futures().enter(`%loop${base + 3}`, ends.clone());
+    const next = ends !== undefined ? this.host.label() : test;
     this.host.exits.set(stmtKey(s), {
       exit: end,
-      next: test,
+      next,
       depth: this.host.scopes.length,
     });
     this.host.scopes.push({ transient: false, held: [] });
@@ -788,10 +787,131 @@ export class Statements<H extends CodegenHost> {
     for (const each of s.body) this.host.statement(each);
     this.transfers().drop(this.host.scopes.length - 1);
     this.host.scopes.pop();
-    this.host.emit(`br label %${test}`);
+    this.host.emit(`br label %${next}`);
+    if (ends !== undefined) {
+      this.host.startBlock(next);
+      this.host.emit(`br label %${test}`);
+      const region = this.host.finallies.pop()!;
+      if (region.exits.length > 0) {
+        this.host.startBlock(region.label);
+        this.host.scopes.push({ transient: false, held: [] });
+        for (const { slot, type } of region.slots.values())
+          this.transfers().own(slot, type);
+        const thrown = region.exits.findIndex((e) => e.resume.how === "error");
+        const chosen = region.chosen;
+        this.endAwaited(chosen, thrown, awaited, [held, at], base + 2, s.right);
+        this.leftBy(region);
+        this.host.scopes.pop();
+      }
+    }
     this.host.startBlock(end);
     this.transfers().drop(this.host.scopes.length - 1);
     this.host.scopes.pop();
+  }
+
+  // The frame's slots for the value or the error a `for await` loop is left with, those after its
+  // field `at`, or undefined for one with nothing to wait for as it is left.
+  private leftSlots(
+    this: Mut<this>,
+    at: usize,
+  ): Map<string, { slot: string; type: Type }> | undefined {
+    const fields = this.host.tables.typing.rec(this.host.resuming!.type).frame;
+    if (at >= fields.length || fields[at]!.name !== LEFT_BY) return undefined;
+    let slots = new Map<string, { slot: string; type: Type }>();
+    for (let i = at + 1; i < fields.length; i++) {
+      const name = fields[i]!.name;
+      if (name !== LEFT_RETURN && name !== LEFT_ERROR) break;
+      slots.set(name === LEFT_RETURN ? "return" : "error", {
+        slot: `%loop${i}`,
+        type: fields[i]!.type,
+      });
+    }
+    return slots;
+  }
+
+  // Ends the generator of a `for await` loop that was left, through `return()`, awaiting it in the
+  // loop's own await slot. What that gives is dropped, and so is an error it throws where the way out
+  // in `chosen` is `thrown`, the one an error left the loop by. A task being cancelled goes no
+  // further, so it ends none.
+  private endAwaited(
+    this: Mut<this>,
+    chosen: string,
+    thrown: i64,
+    awaited: FutureType | DynType,
+    [held, at]: [string, string],
+    field: usize,
+    raising: Ref<Expr>,
+  ): void {
+    const go = this.host.label();
+    if (this.futures().closesAtAwaits()) {
+      const end = this.host.label();
+      this.host.emit(`br i1 %closing, label %${go}, label %${end}`);
+      this.host.startBlock(end);
+    }
+    const kept = this.host.tables.typing.rec(this.host.resuming!.type).frame[
+      field - 2
+    ]!.type;
+    let source = held;
+    if (this.host.isRef(kept)) {
+      source = this.host.temp();
+      this.host.emit(`${source} = load ptr, ptr ${held}`);
+    }
+    const boxed = this.host.tables.typing.kindOf(awaited) === "dyn";
+    if (boxed) {
+      const { data, table } = this.boxedParts(source);
+      const ends = this.dynamic().vslot(table, 1);
+      const [none, some] = [this.host.temp(), this.host.label()];
+      this.host.emit(`${none} = icmp eq ptr ${ends}, null`);
+      this.host.emit(`br i1 ${none}, label %${go}, label %${some}`);
+      this.host.startBlock(some);
+      this.host.emit(`call void ${ends}(ptr ${data})`);
+      this.boxedNext(source, at);
+    } else {
+      const [of, future] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${of} = load ptr, ptr ${source}`);
+      this.futures().closing(of);
+      const t = this.host.llvm(awaited);
+      this.host.emit(
+        `${future} = insertvalue ${t} zeroinitializer, ptr ${of}, 1`,
+      );
+      this.host.emit(`store ${t} ${future}, ptr ${at}`);
+    }
+    const gave = this.futures().suspend(awaited, at, field, raising, {
+      chosen,
+      thrown,
+      go,
+    });
+    const shape = this.futures().boxedShape(awaited);
+    const gives = this.host.tables.typing.rec(shape).gives;
+    if (gave !== undefined && this.host.needsDrop(gives))
+      this.host.dispose(gave, gives);
+    this.host.emit(`br label %${go}`);
+    this.host.startBlock(go);
+  }
+
+  private boxedParts(
+    this: Mut<this>,
+    source: string,
+  ): { data: string; table: string } {
+    const [dyn, data, table] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(`${dyn} = load ${DYN}, ptr ${source}`);
+    this.host.emit(`${data} = extractvalue ${DYN} ${dyn}, 0`);
+    this.host.emit(`${table} = extractvalue ${DYN} ${dyn}, 1`);
+    return { data, table };
+  }
+
+  // Puts in `at` what the `next()` of the boxed generator at `source` gives, its vtable's first slot
+  // after drop, copy and clone.
+  private boxedNext(this: Mut<this>, source: string, at: string): void {
+    const { data, table } = this.boxedParts(source);
+    const made = this.host.temp();
+    const line = `call ${DYN} ${this.dynamic().vslot(table, 0)}(ptr ${data})`;
+    this.transfers().unwinding(line, made);
+    this.host.emit(`store ${DYN} ${made}, ptr ${at}`);
   }
 
   // The two shapes `next()` gives: finished, and holding a value.
@@ -961,18 +1081,21 @@ export class Statements<H extends CodegenHost> {
     return sent;
   }
 
-  // Whether the generator being emitted can be ended early by `return()`: a synchronous one.
+  // Whether the generator being emitted can be ended early by `return()`: a synchronous one, or an
+  // async one with a `finally` to run, whose `for await` loop ends it when it is left.
   closable(this: Mut<this>): boolean {
     const g = this.host.cur().generator;
     if (this.host.resuming === undefined || g === undefined) return false;
-    return this.host.tables.typing.rec(g).async !== true;
+    const r = this.host.tables.typing.rec(g);
+    return r.async !== true || r.finalizes === true;
   }
 
   // Whether `throw()` can raise an error in it: a synchronous one declaring what it throws.
   throwable(this: Mut<this>): boolean {
     if (!this.closable()) return false;
     const g = this.host.cur().generator!;
-    return this.host.tables.typing.rec(g).throws !== undefined;
+    const r = this.host.tables.typing.rec(g);
+    return r.async !== true && r.throws !== undefined;
   }
 
   // Where a generator goes on, `return()` leaves instead, as a `return` there would: through

@@ -453,6 +453,12 @@ export const HELD_TEMPORARIES = "held temporaries";
 // loop's come after its position, in the order `Places.given` finds them.
 export const LOOP_OWN = "loop own";
 
+// The frame fields of a `for await` loop that ends its generator when it is left early: which way
+// it was left, and the value returned or the error raised there, kept while that is awaited.
+export const LEFT_BY = "left by";
+export const LEFT_RETURN = "left with";
+export const LEFT_ERROR = "left throwing";
+
 export const INTEGERS: Record<Integer, { bits: usize; signed: boolean }> = {
   i8: { bits: 8, signed: true },
   i16: { bits: 16, signed: true },
@@ -1341,7 +1347,8 @@ export type RecursiveType = Brand<usize, "recursive">;
 // empty. One per generator instance, so `===` is nominal identity. An async one's `next()` gives
 // a future, and its body may await between yields. `throws` is what advancing it may throw, and
 // `sends` what `next(x)` gives the `yield` it resumes at. `finalizes` marks one that can stop
-// inside a `try` with a `finally`, which a drop there, or a cancel at an `await`, runs, and
+// inside a `try` with a `finally`, which a drop there, or a cancel at an `await`, runs (for an async
+// one, leaving a `for await` loop over it does and a drop doesn't), and
 // `readsLate` one whose drop then reads what the generator borrows, and whether `return()` ends it.
 // `throwsLate` is where a `finally` that `return()` runs may throw, or jump out to code that may.
 export type GeneratorRecord = {
@@ -2088,42 +2095,72 @@ export class Typing {
     );
   }
 
-  // Where a synchronous generator's `return()` may throw, in a `finally` of its own or of a generator
-  // it holds.
-  throwsWhenClosed(t: GeneratorType): Span | undefined {
+  // Where a generator's `return()` may throw: in a `finally` of its own or of a generator it holds. An
+  // async one whose body isn't checked yet may, said to at `loop`, which leaves it.
+  throwsWhenClosed(t: GeneratorType, loop: Ref<Span>): Span | undefined {
     const r = this.recRef(t);
-    if (r.kind !== "generator" || r.async === true || r.throws === undefined)
-      return undefined;
+    if (r.kind !== "generator" || r.throws === undefined) return undefined;
     let at: Span | undefined = undefined;
     this.holdsPart(t, (u) => {
       if (typeof u === "string") return false;
       const r = this.recRef(u);
-      if (r.kind === "generator" && r.throwsLate !== undefined)
+      if (r.kind !== "generator") return false;
+      if (r.throwsLate !== undefined)
         at = { start: r.throwsLate!.start, end: r.throwsLate!.end };
+      else if (this.unchecked(r)) at = { start: loop.start, end: loop.end };
       return at !== undefined;
     });
     return at;
+  }
+
+  // Whether a `for await` loop over a value of the type, left early, has something to run: an async
+  // generator that can stop inside a `try` with a `finally`, one whose body isn't checked yet, or a
+  // boxed one, which may hold either.
+  endsWhenLeft(t: Type): boolean {
+    if (typeof t === "string") return false;
+    const r = this.recRef(t);
+    return (
+      r.kind === "dyn" ||
+      (r.kind === "generator" &&
+        r.async === true &&
+        (r.finalizes === true || this.unchecked(r)))
+    );
+  }
+
+  // Whether it is an async generator whose body isn't checked yet: a checked one's frame has a field.
+  private unchecked(r: Ref<GeneratorRecord>): boolean {
+    return r.async === true && r.frame.length === 0;
   }
 
   // Whether dropping a value of the type, or awaiting its async disposer, runs code that may change
   // what a `Mut` it holds refers to.
   changesWhenDropped(t: Type): boolean {
     if (typeof t === "string") return false;
-    return this.changeKnown.of(t, () =>
-      this.holdsPart(t, (u) => {
-        if (typeof u === "string") return false;
-        const r = this.recRef(u);
-        let changes = r.kind === "generator" && r.readsLate !== undefined;
-        let c: ClassType | undefined =
-          r.kind === "class" ? (u as ClassType) : undefined;
-        while (c !== undefined) {
-          const own = this.recClass(c);
-          if (own.changesLate === true) changes = true;
-          c = own.base;
-        }
-        return changes && this.holdsMut(u);
-      }),
-    );
+    return this.changeKnown.of(t, () => this.changesLate(t, false));
+  }
+
+  // Whether leaving a `for await` loop over it does, which runs the `finally` a drop leaves alone.
+  changesWhenLeft(t: Type): boolean {
+    return typeof t !== "string" && this.changesLate(t, true);
+  }
+
+  private changesLate(t: Exclude<Type, string>, left: boolean): boolean {
+    return this.holdsPart(t, (u) => {
+      if (typeof u === "string") return false;
+      const r = this.recRef(u);
+      let changes =
+        r.kind === "generator" &&
+        (left || r.async !== true) &&
+        r.readsLate !== undefined;
+      let c: ClassType | undefined =
+        r.kind === "class" ? (u as ClassType) : undefined;
+      while (c !== undefined) {
+        const own = this.recClass(c);
+        if (own.changesLate === true) changes = true;
+        c = own.base;
+      }
+      return changes && this.holdsMut(u);
+    });
   }
 
   // Whether such a reference may point into the frame of a future the value holds, so that is

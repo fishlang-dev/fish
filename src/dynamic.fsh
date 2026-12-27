@@ -655,6 +655,16 @@ export class Dynamic<H extends CodegenHost> {
     }
     const more = this.dynSlots(type, n, to, table);
     for (const pushed of more) slots.push(pushed);
+    // After an async generator's `next()`, what has it end instead, or null when it has no `finally`
+    // to run.
+    const of = this.host.tables.typing.rec(to).of;
+    const held = this.host.recOf(type);
+    if (this.host.tables.typing.generatorElement(of, true) !== undefined)
+      slots.push(
+        held?.kind === "generator" && held.finalizes === true
+          ? this.generatorEnd(n)
+          : "null",
+      );
     // An error-like value boxed as a cause keeps how it prints, so an Error prints its cause
     // chain as Node does.
     if (
@@ -1097,6 +1107,18 @@ export class Dynamic<H extends CodegenHost> {
       const lentPromise2 = cg.tables.typing.lentPromise(nextResult2);
       const line = `ret ${DYN} ${cg.box(made, future, lentPromise2)}`;
       cg.emit(line);
+    });
+    return name;
+  }
+
+  // Has the next resume of a boxed async generator end it.
+  private generatorEnd(this: Mut<this>, n: string): string {
+    const name = `@"fsh.dyn.${n}.end"`;
+    this.thunk(name, "void", (cg) => {
+      const frame = cg.temp();
+      cg.emit(`${frame} = load ptr, ptr %p`);
+      new Futures(cg).closing(frame);
+      cg.emit("ret void");
     });
     return name;
   }

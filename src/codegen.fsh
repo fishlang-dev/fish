@@ -60,6 +60,9 @@ import {
   FRAME_AT,
   HELD_TEMPORARIES,
   KEPT_SUBJECT,
+  LEFT_BY,
+  LEFT_ERROR,
+  LEFT_RETURN,
   LOOP_OWN,
   LIVE,
   type RecordOf,
@@ -1093,7 +1096,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           }
           const frameFields = this.tables.typing.rec(machine!).frame;
           for (let i: usize = 0; i < frameFields.length; i++)
-            if (frameFields[i]!.name === LOOP_OWN) field(this, `%loop${i}`, i);
+            if (
+              [LOOP_OWN, LEFT_BY, LEFT_RETURN, LEFT_ERROR].includes(
+                frameFields[i]!.name,
+              )
+            )
+              field(this, `%loop${i}`, i);
           // A `for await` loop's third field is the future it awaits.
           const loops2 = this.inst(instance).frame!.loops;
           for (const [s, i] of loops2) {
