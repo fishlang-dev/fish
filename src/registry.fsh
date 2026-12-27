@@ -955,7 +955,7 @@ export class Registry<H extends RegistryHost> {
           g.params[0]!.end,
         );
       let info = this.host.tables.arenas.classMut(c);
-      info.wraps.push([x, from, param]);
+      info.wraps.push([x, from]);
     }
     return this.wraps(c);
   }
@@ -963,7 +963,7 @@ export class Registry<H extends RegistryHost> {
   private wraps(c: ClassId): ClassInfo["wraps"] {
     let out: ClassInfo["wraps"] = [];
     for (const w of this.host.tables.arenas.classOf(c).wraps)
-      out.push([w[0], w[1], w[2]]);
+      out.push([w[0], w[1]]);
     return out;
   }
 

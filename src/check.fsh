@@ -13580,11 +13580,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     let wrappers: { wrapper: ClassType; param: Type; via: InstanceId }[] = [];
     for (const c of classes) {
       const id = this.cx.registry().classIdOf(c);
-      let taking: [BodyId, Type][] = [];
-      for (const [x, body, param] of this.cx.registry().wrapsOf(id))
-        if (this.cx.tables.typing.fits(type, x)) taking.push([body, param]);
-      for (const [body, param] of taking)
-        wrappers.push({ wrapper: c, param, via: this.cx.instanceOf(body) });
+      let taking: BodyId[] = [];
+      for (const [x, body] of this.cx.registry().wrapsOf(id))
+        if (this.cx.tables.typing.fits(type, x)) taking.push(body);
+      for (const body of taking) {
+        const made = this.cx.instancing().wrapping(body, type, span);
+        if (made !== undefined) wrappers.push({ wrapper: c, ...made });
+      }
     }
     const shown = this.cx.tables.typing.show(type);
     if (wrappers.length === 0) {

@@ -1786,6 +1786,42 @@ export class Instancing<H extends InstancingHost> {
     return found;
   }
 
+  // The instance of a static `from` that wraps a raised error of type `error`, and the type it takes
+  // the error as: the error's own where the parameter is an implicit type parameter, as in a call.
+  // Undefined for an async function where one giving nothing is wanted, which only a call boxes.
+  /** @throws {CompileError} */
+  wrapping(
+    this: Mut<this>,
+    from: BodyId,
+    error: Type,
+    at: Ref<Span>,
+  ): { param: Type; via: InstanceId } | undefined {
+    const f = cloneSignature(this.host.tables.arenas.bodyOf(from));
+    let bindings = scopeCopy(f);
+    const bound = this.implicitOf(from).get(0);
+    if (bound !== undefined) {
+      const own = this.host.tables.typing.unfold(error);
+      if (startedAtCalls(this.host.tables.typing, own, bound) !== own)
+        return undefined;
+      // One leaving out an optional field is copied into the parameter's type, as an argument is.
+      const held = this.host.tables.typing.lower(own);
+      const missing = lacks(this.host.tables.typing, held, bound);
+      const stands = missing !== undefined && missing !== "" ? bound : own;
+      bindings.set(
+        "#0",
+        this.host.instancingState.concreteness.concrete(
+          this.host.tables.typing,
+          stands,
+        )
+          ? stands
+          : this.host.tables.typing.lowerKeepingBrands(stands, true),
+      );
+    }
+    const via = this.instanceOf(f, bindings).id;
+    this.ends(f, via, at);
+    return { param: this.paramTypes(via)[0]!, via };
+  }
+
   // The instance a call runs: a generic function's type arguments come from the call, or are
   // inferred from its arguments, and must satisfy their bounds.
   /** @throws {CompileError} */
@@ -2146,6 +2182,18 @@ export class Instancing<H extends InstancingHost> {
       );
     else this.host.instancingState.sites.delete(at);
     const id = this.instanceOf(f, merged(scopeCopy(f), lowered)).id;
+    this.ends(f, id, at);
+    return this.host.tables.arenas.instanceOf(id);
+  }
+
+  // Notes what asked for an instance, and refuses one that instances of itself led to without end.
+  /** @throws {CompileError} */
+  private ends(
+    this: Mut<this>,
+    f: Ref<Body>,
+    id: InstanceId,
+    at: Ref<Span>,
+  ): void {
     const checking = this.host.checking();
     if (
       checking !== undefined &&
@@ -2174,7 +2222,6 @@ export class Instancing<H extends InstancingHost> {
       error.notes = error.notes.concat(instanceChain(this.host, id));
       throw error;
     }
-    return this.host.tables.arenas.instanceOf(id);
   }
 
   // The parameter types an instance's callers pass, or with `scopeOf(instance)`, the ones its
