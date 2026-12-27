@@ -1664,6 +1664,12 @@ export class StdCalls<H extends CodegenHost> {
         if (owns === true) {
           const part6 = this.host.bodyAt(target).self!.type;
           self = this.futures().unstash(pointer!, part6);
+          // A base's method leaves the fields a class extending it adds.
+          for (const { slot, type } of mine) {
+            if (type === part6) continue;
+            const rest = this.futures().unstash(slot, type);
+            this.host.dispose(rest, type);
+          }
         } else {
           self = pointer!;
         }
