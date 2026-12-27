@@ -57,7 +57,6 @@ import {
   takenFrom,
 } from "./typing.fsh";
 import { SHOW, jsMethods, jsRuntime, jsValues } from "./jsruntime.fsh";
-import { printStream } from "./context.fsh";
 import { placeName } from "./comptime.fsh";
 import { brief, jsonFieldsOf } from "./emit.fsh";
 import { jsonReadAs, keyWants, membersRead } from "./rendering.fsh";
@@ -433,6 +432,17 @@ class JsEmitter {
   stepped: Stepped[] = [];
   // The names the function being emitted declares.
   scope = new Set<string>();
+  // The names that mean something else in the module, and the locals named apart from what the value
+  // they are given reads: a local of either is named by its number.
+  meant = new Set<string>();
+  renamed = new Set<LocalId>();
+  // The type each part of an object or array written out goes into, where the whole goes into one.
+  wanted = new Map<usize, Type>();
+  // Each `typeof` compared with the name of a type that is no number's.
+  apartFrom = new Set<usize>();
+  // How each type whose values print by more than JavaScript knows of them is printed, by its place.
+  looks: string[] = [];
+  lookAt = new Map<string, usize>();
 
   constructor(checked: Checked, options: JsOptions) {
     this.checked = checked;
@@ -448,6 +458,8 @@ class JsEmitter {
     )
       mark = `${mark}@`;
     this.copyMark = mark;
+    for (const name of GLOBALS.keys()) this.meant.add(name);
+    this.meant.add("globalThis");
   }
 
   inst(id: InstanceId): Ref<Instance> {
@@ -537,6 +549,16 @@ class JsEmitter {
       kind === "array" ||
       kind === "fixed" ||
       kind === "map"
+    );
+  }
+
+  // Whether a value may be an integer JavaScript holds as a BigInt, and is no `bigint`.
+  wide(t: Type | undefined): boolean {
+    if (t === undefined) return false;
+    const all = this.membersOf(this.stripped(t));
+    return (
+      all.some((m) => this.numbered(m) === 2) &&
+      !all.some((m) => this.plain(m) === "bigint")
     );
   }
 
@@ -1322,7 +1344,44 @@ class JsEmitter {
       holder = parent!;
     }
     const name = this.checked.tables.arenas.localOf(at)!.name;
-    return jsName(name === "%" ? "$topic" : name, `$v${at}`);
+    return this.renamed.has(at)
+      ? `$v${at}`
+      : this.meant.has(name)
+        ? this.ownName(name)
+        : jsName(name === "%" ? "$topic" : name, `$v${at}`);
+  }
+
+  // The name of a binding of the program's that hides what the module means by it. It goes by the name
+  // alone, since a call of a nested function that captures nothing holds no local.
+  ownName(name: string): string {
+    return this.meant.has(name) ? `$v_${name}` : name;
+  }
+
+  // Names a local apart where the value it is given reads another of its name, which JavaScript's own
+  // `let` hides from there on.
+  apart(this: Mut<this>, local: LocalId, given: Ref<Expr>): void {
+    const name = this.checked.tables.arenas.localOf(local)!.name;
+    const other = (id: LocalId | "this" | undefined) =>
+      id !== undefined &&
+      id !== "this" &&
+      id !== local &&
+      this.checked.tables.arenas.localOf(id as LocalId)!.name === name;
+    const hir = this.hir(this.current);
+    let hit = false;
+    walkWhile({ of: "expr", node: given }, (n) => {
+      if (n.of === "objectProp" && n.node.kind === "shorthand")
+        hit = hit || other(hir.localOf(n.node.id));
+      if (n.of !== "expr") return !hit;
+      const x = n.node;
+      if (x.kind === "ident") hit = hit || other(hir.localOf(x.id));
+      if (x.kind !== "arrow" && x.kind !== "function") return !hit;
+      const run = hir.callOf(x.id);
+      const captures = run !== undefined ? this.inst(run).captures : undefined;
+      if (captures !== undefined)
+        for (const from of captures.values()) hit = hit || other(from);
+      return false;
+    });
+    if (hit) this.renamed.add(local);
   }
 
   // Whether the instance being emitted is the program's own, or undefined before any is.
@@ -1457,8 +1516,13 @@ class JsEmitter {
       if (owner !== undefined) {
         const named = this.checked.tables.typing.rec(owner!).name;
         this.classesByName.set(named, owner!);
+        this.meant.add(
+          this.checked.tables.typing.rec(owner!).generic?.name ?? named,
+        );
         continue;
       }
+      if (this.ofStd(id) && this.bodyAt(id).closure === undefined)
+        this.meant.add(undigested(this.inst(id).symbol));
       if (
         this.inst(id).symbol === "main" &&
         this.bodyAt(id).closure === undefined
@@ -1532,7 +1596,10 @@ class JsEmitter {
     if (exported.length > 0) out.push(`export { ${exported.join(", ")} };`);
     if (mainName !== undefined) out.push(`$fsh.main(${mainName});`);
     const js = this.settled(`${out.join("\n")}\n`);
-    const helpers = `${this.valued ? jsValues(this.keyed) : ""}${this.shows || js.includes("$fsh.kept(") ? SHOW : ""}${jsMethods(js)}`;
+    const looks =
+      this.looks.length > 0 ? `\n$fsh.looks = [${this.looks.join(", ")}];` : "";
+    const shown = `${this.valued ? jsValues(this.keyed) : ""}${this.shows || js.includes("$fsh.kept(") ? SHOW : ""}${looks}`;
+    const helpers = `${shown}${jsMethods(js + shown)}`;
     const start = out[0]!.length;
     this.leavingCalls();
     return {
@@ -1639,9 +1706,19 @@ class JsEmitter {
       const base = this.checked.tables.typing.rec(r.base!);
       for (const f of base.fields) inherited.add(f.name);
     }
+    // The name it prints by, where the module's is another.
+    const shown = this.shownName(c);
+    if (
+      name !== shown &&
+      !(this.members.get(idOf(c)) ?? []).some((id) =>
+        /^static.* name$/.test(this.bodyAt(id).name.replace(/^.*\./, "")),
+      )
+    )
+      lines.push(`  static name = ${JSON.stringify(shown)};`);
     for (const f of r.fields)
       if (f.name.startsWith("#") && !inherited.has(f.name))
         lines.push(`  ${privateName(f.name)};`);
+    lines.push(...this.fieldOrder(c, inherited));
     for (const lent of this.lentPrivates.get(idOf(c)) ?? new Set<string>()) {
       const own = privateName(lent);
       const shown = JSON.stringify(lentName(name, lent));
@@ -1680,6 +1757,33 @@ class JsEmitter {
       /^  constructor\(.*\) \{\n/m,
       (head) => `${head}${blank}`,
     );
+  }
+
+  // The name instances of a class print by, as native code writes it.
+  shownName(c: ClassType): string {
+    const r = this.checked.tables.typing.rec(c);
+    return shownAs(r.generic?.name ?? r.name).replace(/[@<].*$/, "");
+  }
+
+  // The declarations that give a class's instances their fields in the order they are written, which
+  // is how they print, where its constructor sets them in another.
+  fieldOrder(c: ClassType, inherited: Ref<Set<string>>): string[] {
+    const names = this.checked.tables.typing
+      .rec(c)
+      .fields.map((f) => f.name)
+      .filter((n) => IDENTIFIER.test(n) && !inherited.has(n));
+    for (const id of this.members.get(idOf(c)) ?? []) {
+      if (!this.bodyAt(id).self!.constructor) continue;
+      let set: string[] = [];
+      for (const m of (this.texts.get(id) ?? "").matchAll(
+        /\bthis\.([\w$]+) = /g,
+      ))
+        if (names.includes(m[1]!) && !set.includes(m[1]!)) set.push(m[1]!);
+      const written = names.filter((n) => set.includes(n));
+      if (set.some((n, i) => n !== written[i as usize]!))
+        return names.map((n) => `  ${n};`);
+    }
+    return [];
   }
 
   // One instance's function, or its class member, as JavaScript.
@@ -1873,8 +1977,10 @@ class JsEmitter {
           only.expr.value?.kind === "ident" &&
           only.expr.value.name === "%";
         if (left.kind === "let") {
+          const named = this.hir(this.current).localOf(left.id);
+          if (named !== undefined) this.apart(named, s.right);
           head = `${left.keyword === "let" ? "let" : "const"} ${this.declarator(left, left.declarations[0]!)}`;
-        } else if (left.kind === "ident") head = jsName(left.name, "$_");
+        } else if (left.kind === "ident") head = this.pattern(left);
         else throw this.refused("patternLoops", { start: s.start, end: s.end });
         const local =
           left.kind === "let"
@@ -1921,9 +2027,12 @@ class JsEmitter {
         let text = `${pad}try {\n${this.block(s.block, inner)}${pad}}`;
         if (s.handler !== undefined) {
           const param: Ref<Pattern | undefined> = s.param;
+          const caught = this.hir(this.current).localOf(s.id);
           const named =
             param !== undefined && param.kind === "ident"
-              ? jsName(param.name, "$e")
+              ? caught !== undefined
+                ? this.localName(caught)
+                : jsName(param.name, "$e")
               : "$e";
           let head = `${inner}$fsh.pass(${named});\n`;
           if (param !== undefined && param.kind !== "ident")
@@ -1957,6 +2066,7 @@ class JsEmitter {
   /** @throws {CompileError} */
   declarator(this: Mut<this>, s: Ref<Stmt>, d: Ref<Declarator>): string {
     const local = this.hir(this.current).localOf(s.id);
+    if (local !== undefined && d.init !== undefined) this.apart(local, d.init!);
     const target =
       d.target.kind === "ident" && local !== undefined
         ? this.localName(local!)
@@ -2001,8 +2111,12 @@ class JsEmitter {
   /** @throws {CompileError} */
   pattern(this: Mut<this>, p: Ref<Pattern>): string {
     switch (p.kind) {
-      case "ident":
-        return jsName(p.name, "$_");
+      case "ident": {
+        const local = this.hir(this.current).localOf(p.id);
+        return local !== undefined
+          ? this.localName(local)
+          : jsName(p.name, "$_");
+      }
       case "object": {
         let parts: string[] = [];
         for (const prop of p.props)
@@ -2204,16 +2318,161 @@ class JsEmitter {
     return r.kind === "object" && r.tuple === true;
   }
 
-  // Whether what is printed holds an object, whose fields print in the order of their names.
-  printsObjects(this: Mut<this>, t: Type): boolean {
+  // What is printed as `$fsh.show` has it, where that isn't as JavaScript prints it: an object, whose
+  // fields print in the order of their names, an error, and what `look` says more of. With `held`,
+  // what is printed after it may change it, and with `all`, no part of it is left out.
+  printed(
+    this: Mut<this>,
+    text: string,
+    t: Type,
+    held: boolean,
+    all: string,
+  ): string | undefined {
+    const look = this.look(t);
     const typing: Ref<Typing> = this.checked.tables.typing;
     const found = typing.holdsPart(
       t,
-      (u) => this.kind(u) === "object" && !this.isTuple(u),
+      (u) => {
+        const kind = this.kind(u);
+        return (
+          (kind === "object" && !this.isTuple(u)) ||
+          kind === "dyn" ||
+          (kind === "class" && this.prints(this.plain(u) as ClassType))
+        );
+      },
       true,
     );
-    if (found) this.shows = true;
-    return found;
+    if (!found && look === 0) return undefined;
+    this.shows = true;
+    const flags =
+      all !== ""
+        ? `, ${look}, ${held}, ${all}`
+        : held
+          ? `, ${look}, true`
+          : look > 0
+            ? `, ${look}`
+            : "";
+    return `$fsh.show(${text}${flags})`;
+  }
+
+  // Whether a class is one of std's errors, a subclass of one, or std's Date, which print as
+  // JavaScript's own.
+  prints(c: ClassType): boolean {
+    const name = this.shownName(c);
+    if (
+      name === "Error" ||
+      name === "TypeError" ||
+      name === "AggregateError" ||
+      name === "Date"
+    )
+      return true;
+    const base = this.checked.tables.typing.rec(c).base;
+    return base !== undefined && this.prints(base);
+  }
+
+  // The place, from 1, of what printing a type needs to know that its value doesn't say: which
+  // numbers are f32s, which BigInts are integers of a fixed width, and which fields are left out
+  // where they are empty. 0 where it holds none of them.
+  look(this: Mut<this>, type: Type): usize {
+    const t = this.plain(type);
+    if (t === undefined) return 0;
+    const key = typeKey(t);
+    const known = this.lookAt.get(key);
+    if (known !== undefined) return known;
+    const typing: Ref<Typing> = this.checked.tables.typing;
+    const says = typing.holdsPart(
+      t,
+      (u) =>
+        this.numbered(u) > 0 ||
+        this.fieldsLeft(u).some(
+          (f) => f.optional !== undefined || this.empties(f.type),
+        ),
+      true,
+    );
+    if (!says) return 0;
+    this.looks.push("");
+    const at = this.looks.length;
+    this.lookAt.set(key, at);
+    let numbers: usize = 0;
+    let [element, name]: [usize, usize] = [0, 0];
+    let fields = new Map<string, usize>();
+    let left = new Set<string>();
+    let kept = new Set<string>();
+    // A union prints as whichever member it holds, told by what JavaScript has it as.
+    const members = this.membersOf(t);
+    const whole =
+      members.filter((m) => this.fieldsLeft(m).length > 0).length === 1;
+    for (const m of members) {
+      const held = this.plain(m)!;
+      const n = this.numbered(held);
+      if (n > 0) numbers = n === numbers || numbers === 0 ? n : 3;
+      const kind = this.kind(held);
+      const inner = this.partsOf(held);
+      if (kind === "map") {
+        name = Math.max(name, this.look(inner[0]!));
+        element = Math.max(element, this.look(inner[1]!));
+      } else if (kind === "array" || kind === "fixed")
+        element = Math.max(element, this.look(inner[0]!));
+      for (const f of this.fieldsLeft(held)) {
+        if (f.optional !== undefined) left.add(f.name);
+        else if (whole && this.empties(f.type)) kept.add(f.name);
+        const inner = this.look(f.type);
+        if (inner > 0) fields.set(f.name, inner);
+      }
+    }
+    let parts: string[] = [];
+    if (numbers > 0) parts.push(`n: ${numbers}`);
+    if (element > 0) parts.push(`e: ${element}`);
+    if (name > 0) parts.push(`k: ${name}`);
+    if (fields.size > 0)
+      parts.push(
+        `f: { ${[...fields].map(([f, i]) => `[${JSON.stringify(f)}]: ${i}`).join(", ")} }`,
+      );
+    if (left.size > 0) parts.push(`o: ${JSON.stringify([...left])}`);
+    if (kept.size > 0) parts.push(`z: ${JSON.stringify([...kept])}`);
+    this.looks[at - 1] = `{ ${parts.join(", ")} }`;
+    return at;
+  }
+
+  // 1 for an f32, 2 for an integer JavaScript holds as a BigInt, and 0 for any other type.
+  numbered(t: Type): usize {
+    const p = this.plain(t);
+    if (p === "f32") return 1;
+    const n = this.integer(p);
+    return n !== undefined && n !== "bigint" && heldAs(n) === "big" ? 2 : 0;
+  }
+
+  // The fields of an object or an instance as they were written, which says which may be left out.
+  fieldsLeft(t: Type): Field[] {
+    const p = this.plain(t);
+    const kind = this.kind(p);
+    if (kind === "object")
+      return this.checked.tables.typing.fieldsAsWritten(p as ObjectType);
+    if (kind !== "class") return [];
+    const base = this.checked.tables.typing.rec(p as ClassType).base;
+    const inherited: Field[] = base !== undefined ? this.fieldsLeft(base) : [];
+    const own = this.checked.tables.typing.fieldsAsWritten(p as ClassType);
+    return [...inherited, ...own];
+  }
+
+  // Text of a value JavaScript would write an f32 in as the double it is.
+  spelled(e: Ref<Expr>, text: string): string {
+    return this.floats(this.typeOf(e)) ? `$fsh.short(${text})` : text;
+  }
+
+  // Whether a value may be an f32, or an array of them.
+  floats(t: Type | undefined): boolean {
+    if (t === undefined) return false;
+    return this.membersOf(this.stripped(t)).some((m) => {
+      const p = this.plain(m)!;
+      if (p === "f32") return true;
+      const r = this.checked.tables.typing.recOf(p);
+      return (
+        r !== undefined &&
+        (r.kind === "array" || r.kind === "fixed") &&
+        this.floats(r.element)
+      );
+    });
   }
 
   isDict(t: Type | undefined): boolean {
@@ -2278,11 +2537,9 @@ class JsEmitter {
       return undefined;
     const value = r.value;
     if (!this.holdsDict(value)) {
-      const shown = this.printsObjects(value)
-        ? `$fsh.show(${text}, ${held}${all !== "" ? `, ${all}` : ""})`
-        : held
-          ? this.copy(text, [value], all === "")
-          : text;
+      const shown =
+        this.printed(text, at!, held, all) ??
+        (held ? this.copy(text, [value], all === "") : text);
       return `globalThis.Object.fromEntries(${shown})`;
     }
     const inner = this.dictText("$fshX", value, held, all);
@@ -2333,12 +2590,14 @@ class JsEmitter {
       case "int": {
         const t = this.integer(this.typeOf(e));
         if (t !== undefined && heldAs(t!) === "big") return `${e.value}n`;
-        if (isFloat(this.plain(this.typeOf(e)) ?? "i64")) return `${e.value}`;
+        const float = this.plain(this.typeOf(e));
+        if (float === "f32") return `${Math.fround(e.value as f64)}`;
+        if (isFloat(float ?? "i64")) return `${e.value}`;
         if (e.value > 9007199254740991n) throw this.refused("wideIntegers", e);
         return `${e.value}`;
       }
       case "float":
-        return `${e.value}`;
+        return `${this.single(e) ? Math.fround(e.value) : e.value}`;
       case "bigint":
         return `${e.value}n`;
       case "null":
@@ -2361,16 +2620,38 @@ class JsEmitter {
             e.raw[i]! === e.quasis[i]!
               ? e.quasis[i]!.replace(/\\|`|\$\{/g, (c) => `\\${c}`)
               : e.raw[i]!;
-          if (i < e.exprs.length) text += `\${${this.expr(e.exprs[i]!)}}`;
+          if (i < e.exprs.length) {
+            const part = this.expr(e.exprs[i]!);
+            text += `\${${this.spelled(e.exprs[i]!, part)}}`;
+          }
         }
         return `${text}\``;
       }
-      case "ident":
-        return this.ident(e);
+      case "ident": {
+        const text = this.ident(e);
+        // One narrowed to a number JavaScript holds another way than what it was given, by its value.
+        const type = this.plain(this.typeOf(e)) ?? "void";
+        const held = this.numbered(type);
+        const local = this.heldBy(e.id);
+        if (local === undefined || !isNumeric(type)) return text;
+        const all = this.membersOf(this.stripped(local));
+        const other = all.some(
+          (m) =>
+            isNumeric(this.plain(m) ?? "void") &&
+            (this.numbered(m) === 2) !== (held === 2),
+        );
+        if (!other || type === "bigint") return text;
+        return `globalThis.${held === 2 ? "BigInt" : "Number"}(${text})`;
+      }
       case "spread":
         return `...${this.expr(e.value)}`;
       case "array": {
         let parts: string[] = [];
+        const whole = this.givenBy(e);
+        const list = this.inside(whole);
+        const element = list !== undefined ? this.elementOf(list) : undefined;
+        for (const x of e.elements)
+          if (x !== undefined && element !== list) this.hand(x!, element);
         for (const x of e.elements) {
           if (x === undefined) {
             parts.push("");
@@ -2487,6 +2768,11 @@ class JsEmitter {
           e.kind,
         ]);
     }
+  }
+
+  // Whether an expression gives an f32, which JavaScript holds as a double rounded to one.
+  single(e: Ref<Expr>): boolean {
+    return this.plain(this.typeOf(e)) === "f32";
   }
 
   // A type without the null an optional chain reads through.
@@ -2829,7 +3115,21 @@ class JsEmitter {
 
   // The type an operand reaches its cast as.
   givenBy(e: Ref<Expr>): Type | undefined {
-    return this.hir(this.current).coercionOf(e.id) ?? this.typeOf(e);
+    return (
+      this.hir(this.current).coercionOf(e.id) ??
+      this.wanted.get(e.id) ??
+      this.typeOf(e)
+    );
+  }
+
+  // Notes the type a part of a value written out goes into, which makes an object an instance.
+  hand(this: Mut<this>, e: Ref<Expr>, t: Type | undefined): void {
+    if (t === undefined) return;
+    if (e.kind === "object" || e.kind === "array") this.wanted.set(e.id, t);
+    else if (e.kind === "conditional") {
+      this.hand(e.then, t);
+      this.hand(e.else, t);
+    }
   }
 
   // A union's value read as some of its members, checked to be one. A union of numbers cast to a
@@ -2893,6 +3193,7 @@ class JsEmitter {
       forgets,
       converts,
       converted,
+      wider,
       said: written,
     } = n!;
     const typing: Ref<Typing> = this.checked.tables.typing;
@@ -2929,7 +3230,12 @@ class JsEmitter {
     if (!union && !isNumeric(whole) && whole !== "string") return text;
     const unknown = typing.isUnknown(whole);
     const gives = yes
-      ? this.gives(whole, type, true, converts === true)
+      ? this.gives(
+          whole,
+          type,
+          unknown || converts === true || wider === true,
+          converts === true,
+        )
       : undefined;
     const remains =
       no &&
@@ -3089,7 +3395,7 @@ class JsEmitter {
     const literal = this.literal(this.typeOf(e));
     if (literal !== undefined) return literal!;
     // A nested function, or a name in code a generic body's type arguments never run.
-    if (this.scope.has(e.name)) return e.name;
+    if (this.scope.has(e.name)) return this.ownName(e.name);
     // A generic function named as a value, whose every call names the instance it runs.
     if (this.generic(this.typeOf(e))) return "undefined";
     // A function nothing compiled is named only where a type argument leaves nothing to run.
@@ -3235,6 +3541,7 @@ class JsEmitter {
           start: e.start,
           end: e.end,
         });
+      return this.ident(e);
     }
     return this.expr(e);
   }
@@ -3337,7 +3644,17 @@ class JsEmitter {
     if (t !== undefined) return this.tupleText(e, t);
     let parts: string[] = [];
     let spread = false;
+    const whole = this.givenBy(e);
+    const made = this.inside(whole);
+    const kind = this.kind(made);
+    const held = this.partsOf(made);
+    const fields: Field[] = made !== undefined ? this.fieldsLeft(made!) : [];
     for (const p of e.props) {
+      if (p.kind === "property")
+        this.hand(
+          p.value,
+          kind === "map" ? held[1] : fields.find((f) => f.name === p.key)?.type,
+        );
       spread = spread || p.kind === "spread";
       // A field given `undefined` is one left out, unless it takes the place of another's.
       if (p.kind === "property" && !spread && this.isUndefined(p.value))
@@ -3345,10 +3662,27 @@ class JsEmitter {
       parts.push(this.property(p));
     }
     const text = `{ ${parts.join(", ")} }`;
-    const made = this.plain(this.givenBy(e));
-    if (this.kind(made) === "class")
-      return `globalThis.Object.setPrototypeOf(${text}, ${this.reachClass(made as ClassType, { start: e.start, end: e.end })}.prototype)`;
-    return this.kind(this.typeOf(e)) === "map"
+    if (kind === "class") {
+      const c = this.reachClass(made as ClassType, e);
+      // An instance's fields print in the order the class declares them.
+      const names = fields.map((f) => f.name);
+      const order = e.props.map((p) =>
+        p.kind === "spread"
+          ? -1
+          : names.indexOf(
+              p.kind === "shorthand"
+                ? p.name
+                : typeof p.key === "string"
+                  ? p.key.clone()
+                  : "",
+            ),
+      );
+      const ordered = order.every(
+        (n, i) => n >= 0 && (i === 0 || n > order[(i - 1) as usize]!),
+      );
+      return `globalThis.Object.setPrototypeOf(${ordered ? text : `$fsh.inOrder(${text}, ${JSON.stringify(names)})`}, ${c}.prototype)`;
+    }
+    return kind === "map" || this.kind(this.typeOf(e)) === "map"
       ? `$fsh.dict(${text})`
       : `(${text})`;
   }
@@ -3439,7 +3773,7 @@ class JsEmitter {
       if (lazy) text = `  return $fsh.lazy(async () => {\n${text}  });\n`;
       const made =
         e.kind === "function"
-          ? `(function ${e.name ?? ""}(${params}) {\n${text}  })`
+          ? `(function ${e.name !== undefined ? this.ownName(e.name!) : ""}(${params}) {\n${text}  })`
           : `((${params}) => {\n${text}  })`;
       return kept.length === 0
         ? made
@@ -3531,22 +3865,37 @@ class JsEmitter {
         const dict = this.dictText(texts[i]!, written, held, all);
         if (dict === undefined && this.holdsDict(written))
           throw this.refused("recordPrints", { start: a.start, end: a.end });
-        const flags = all !== "" ? `, ${held}, ${all}` : held ? ", true" : "";
         if (this.checked.tables.spreadArgs.has(a)) {
-          const copies = held && this.shared(type);
-          if (copies) this.shows = true;
+          const listed = this.plain(written) ?? type;
+          const element = this.elementOf(listed);
+          const each =
+            element === listed
+              ? held
+                ? "$fsh.show($v, 0, true)"
+                : "$v"
+              : this.numbered(element) === 2
+                ? "$fsh.text($v)"
+                : (this.printed("$v", element, held, all) ??
+                  (held ? this.copy("$v", [element], true) : "$v"));
+          if (each.startsWith("$fsh.show(")) this.shows = true;
           parts.push(
-            this.printsObjects(type) || copies
-              ? `...[...${texts[i]!}].map(($v) => $fsh.show($v${flags}))`
-              : `...${texts[i]!}`,
+            each === "$v"
+              ? `...${texts[i]!}`
+              : `...[...${texts[i]!}].map(($v) => ${each})`,
           );
           continue;
         }
+        const shown =
+          this.numbered(type) === 2
+            ? undefined
+            : this.plain(type) === "f32"
+              ? `$fsh.short(${texts[i]!})`
+              : this.printed(texts[i]!, written, held, all);
         const text =
           dict !== undefined
             ? dict!
-            : this.printsObjects(type)
-              ? `$fsh.show(${texts[i]!}${flags})`
+            : shown !== undefined
+              ? shown
               : itself !== undefined
                 ? `globalThis.${itself}.from(${texts[i]!})`
                 : held
@@ -3652,7 +4001,14 @@ class JsEmitter {
       )
         this.peek(callee.object);
     }
-    const args = this.args(e.args, this.packs(e, target));
+    const listed = this.args(e.args, this.packs(e, target));
+    const args =
+      callee.kind === "ident" &&
+      callee.name === "String" &&
+      target === undefined &&
+      e.args.length === 1
+        ? this.spelled(e.args[0]!, listed)
+        : listed;
     const open = e.optional ? "?.(" : "(";
     if (target === undefined) {
       const on =
@@ -3673,7 +4029,11 @@ class JsEmitter {
         callee.name === "clone" &&
         e.args.length === 0
       ) {
-        return `$fsh.clone(${this.expr(callee.object)})`;
+        const text = this.expr(callee.object);
+        // What a Dyn holds may have a `clone` of its own.
+        return this.kind(on) === "dyn"
+          ? `(($v) => ($v?.clone !== undefined ? $v.clone() : $fsh.clone($v)))(${text})`
+          : `$fsh.clone(${text})`;
       }
       if (this.kind(this.typeOf(callee)) === "variant")
         throw this.refused("dataVariants", e);
@@ -3697,7 +4057,8 @@ class JsEmitter {
         ? `${open}($a, $b) => ($a < $b ? -1 : $a > $b ? 1 : 0))`
         : `${open}${this.keeping(e, args)})`;
       const plain = this.builtin(e, given);
-      return this.kind(on) === "dyn" || this.kind(this.typeOf(callee)) === "dyn"
+      const called = this.present(this.typeOf(callee));
+      return this.kind(on) === "dyn" || this.kind(called) === "dyn"
         ? this.startedBy(e, plain)
         : plain;
     }
@@ -3884,7 +4245,9 @@ class JsEmitter {
   // A call of a value typed as giving nothing, which starts an async function given as one.
   startedBy(e: Ref<Expr>, text: string): string {
     const t = this.typeOf(e);
-    return t === undefined || t === "void" ? `$fsh.start(${text})` : text;
+    return t === undefined || t === "void" || t === "null"
+      ? `$fsh.start(${text})`
+      : text;
   }
 
   // `Promise.all` and the others, which start what they are given when awaited. Native code ends one as
@@ -4073,11 +4436,21 @@ class JsEmitter {
       !callee.optional &&
       !this.chained(callee.object);
     if (listing) return `$fsh.ordered(${this.either(callee.object)}).${name}()`;
+    const chained = callee.optional || this.chained(callee.object);
+    // An f32's text, or an array's of them.
+    const writes =
+      !chained &&
+      (name === "join" || (name === "toString" && e.args.length === 0)) &&
+      this.floats(this.typeOf(callee.object));
+    const sorts =
+      (name === "sort" || name === "toSorted") && e.args.length === 1;
     if (
+      !writes &&
       !(on === "map" && map) &&
       !(
         listed &&
-        (name === "reserve" ||
+        (sorts ||
+          name === "reserve" ||
           name === "shrinkToFit" ||
           name === "with" ||
           (folds && e.args.length === 1))
@@ -4085,18 +4458,20 @@ class JsEmitter {
     )
       return undefined;
     const object = this.either(callee.object);
+    if (writes) return `${this.spelled(callee.object, object)}.${name}${given}`;
     const args = given.slice((given.indexOf("(") + 1) as i64, -1);
     if (name === "shrinkToFit") return `(void ${object})`;
-    const chained = callee.optional || this.chained(callee.object);
     if (chained && /\b(?:await|yield)\b/.test(args))
       throw this.refused("chainedHelpers", e, [name]);
     const place = this.place(e);
     const held = chained ? "$fshO" : object;
-    const text = folds
-      ? `$fsh.full(${held}, ${place}).${name}(${args})`
-      : name === "with" || name === "reserve"
-        ? `$fsh.${name}(${held}, ${args}, ${place})`
-        : `$fsh.${name}(${held}, ${args}${this.checked.tables.entryUpdates.has(e) ? `, ${place}` : ""})`;
+    const text = sorts
+      ? `$fsh.sorted(${held}${name === "sort" ? "" : ".slice()"}, ${args})`
+      : folds
+        ? `$fsh.full(${held}, ${place}).${name}(${args})`
+        : name === "with" || name === "reserve"
+          ? `$fsh.${name}(${held}, ${args}, ${place})`
+          : `$fsh.${name}(${held}, ${args}${this.checked.tables.entryUpdates.has(e) ? `, ${place}` : ""})`;
     return chained
       ? `(($fshO) => ($fshO == null ? null : ${text}))(${object})`
       : text;
@@ -4124,6 +4499,7 @@ class JsEmitter {
     )
       throw this.refused("threads", at);
     if (t.inspectCalls.has(e)) throw this.refused("inspect", at);
+    if (t.formatCalls.has(e)) throw this.refused("native", at, ["format"]);
     if (t.dbgTexts.has(e)) throw this.refused("dbg", at);
     if (t.sameValues.has(e)) throw this.refused("sameValue", at);
   }
@@ -4187,8 +4563,23 @@ class JsEmitter {
       const held = this.integer(this.typeOf(e.operand));
       if (held !== undefined && held !== "bigint" && heldAs(held!) === "big")
         return `"number"`;
-      if (this.empties(this.typeOf(e.operand)))
-        return `(($v) => ($v === null ? "undefined" : typeof $v))(${operand})`;
+      const all = this.membersOf(
+        this.stripped(this.typeOf(e.operand) ?? "void"),
+      );
+      if (
+        !this.apartFrom.has(e.id) &&
+        all.some((m) => this.numbered(m) === 2) &&
+        all.some((m) => this.plain(m) === "bigint")
+      )
+        throw this.refused("bigTypeof", e);
+      const empty = this.empties(this.typeOf(e.operand))
+        ? '$v === null ? "undefined" : '
+        : "";
+      const wide = this.wide(this.typeOf(e.operand))
+        ? 'typeof $v === "bigint" ? "number" : '
+        : "";
+      if (empty !== "" || wide !== "")
+        return `(($v) => (${empty}${wide}typeof $v))(${operand})`;
       return `(typeof ${operand})`;
     }
     if (e.op === "await")
@@ -4202,10 +4593,14 @@ class JsEmitter {
   update(this: Mut<this>, e: Ref<Extract<Expr, { kind: "update" }>>): string {
     const t = this.integer(this.typeOf(e.operand));
     // An element is read through a call, which '++' can't take.
-    if (t === undefined && unmarked(e.operand).kind === "index")
+    const single = this.single(e.operand);
+    if (t === undefined && (single || unmarked(e.operand).kind === "index"))
       return this.changed(
         e.operand,
-        (old: string) => `${e.op}${old}`,
+        (old: string) =>
+          single
+            ? `$fsh.f32(${old} ${e.op === "++" ? "+" : "-"} 1)`
+            : `${e.op}${old}`,
         !e.prefix,
       );
     if (t === undefined)
@@ -4290,6 +4685,10 @@ class JsEmitter {
       return `$fsh.sh("${op}", ${left}, ${right}, ${JSON.stringify(operand)}, ${this.place(e)})`;
     if (BITWISE.has(op) && this.plain(this.typeOf(e)) === "boolean")
       return `((${left} ${op} ${right}) !== 0)`;
+    if (ARITHMETIC.has(op) && this.single(e))
+      return `$fsh.f32(${left} ${op} ${right})`;
+    if (op === "+")
+      return `(${this.spelled(e.left, left)} + ${this.spelled(e.right, right)})`;
     return `(${left} ${op} ${right})`;
   }
 
@@ -4323,6 +4722,12 @@ class JsEmitter {
   /** @throws {CompileError} */
   equality(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): string {
     const negated = e.op === "!==" || e.op === "!=";
+    if (
+      e.right.kind === "string" &&
+      e.right.value !== "number" &&
+      e.right.value !== "bigint"
+    )
+      this.apartFrom.add(e.left.id);
     const empty = (x: Ref<Expr>) =>
       x.kind === "null" || this.isUndefined(x) || this.typeOf(x) === "null";
     if (empty(e.left) || empty(e.right))
@@ -4481,6 +4886,14 @@ class JsEmitter {
         false,
       );
     }
+    if (this.single(target) && ARITHMETIC.has(op.slice(0, -1))) {
+      const value = this.value(e.value);
+      return this.changed(
+        target,
+        (old: string) => `$fsh.f32(${old} ${op.slice(0, -1)} ${value})`,
+        false,
+      );
+    }
     let left = "";
     if (target.kind === "index") {
       this.writes(target);
@@ -4491,7 +4904,8 @@ class JsEmitter {
         // The value runs outside any function made here, where an `await` in it may pause.
         if (op === "=")
           return `$fsh.put(${object}, ${index}, ${this.value(e.value)}, ${place})`;
-        return `(($fshO, $fshK) => ($fshO[$fsh.ix($fshO, $fshK, ${place})] ${op} ${this.value(e.value)}))(${object}, ${index})`;
+        const given = this.value(e.value);
+        return `(($fshO, $fshK) => ($fshO[$fsh.ix($fshO, $fshK, ${place})] ${op} ${op === "+=" ? this.spelled(e.value, given) : given}))(${object}, ${index})`;
       }
       left = `${object}[${index}]`;
     } else {
@@ -4507,6 +4921,8 @@ class JsEmitter {
       left = this.target(target);
     }
     let value = this.value(e.value);
+    if (op === "+=" && !this.single(target))
+      value = this.spelled(e.value, value);
     // A field left out is `undefined`, as JSON and printing leave that out and write `null`.
     if (target.kind === "member" && op === "=") {
       const object = this.typeOf(target.object);
