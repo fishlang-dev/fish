@@ -209,7 +209,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         after = this.checked(s, top, standing);
       } catch (e) {
         if (!(e instanceof CompileError)) throw e;
-        this.host.doubts(e, s);
+        this.host.doubts(e, s, { of: "stmt", node: s });
         if (!this.host.goesOn(s, e, standing)) throw e;
         stopped = true;
       } finally {

@@ -174,7 +174,11 @@ import {
   saidKey,
   beforeKey,
   sideAt,
+  settled,
   suspectOf,
+  doubtedIn,
+  triedOf,
+  CONVERTED,
   WIDER,
 } from "./narrow.fsh";
 import {
@@ -7401,9 +7405,14 @@ class Checker
   // that says it is something else. The next pass checks what is under that answer as the
   // definition was, and has the answer panic instead of running it.
   private needsDoubted(this: Mut<this>, e: Ref<CompileError>): boolean {
-    const sides = this.blames(e)
+    let sides = this.blames(e)
       ? this.blamed.sides.slice()
-      : this.doubted.slice();
+      : leastTried(this.doubted);
+    // Before an answer panics for good, any other in the body with a reading left is tried.
+    if (sides.every((x) => triedOf(x) === 2)) {
+      const others = leastTried(this.doubted);
+      if (others.some((x) => triedOf(x) < 2)) sides = others;
+    }
     for (const side of sides) this.needed.add(side);
     return sides.length > 0;
   }
@@ -8150,6 +8159,13 @@ class ClassMembers implements Members {
       for (const p of params) if (!isLifetime(p)) out.push(scope.get(p.name)!);
     return out;
   }
+}
+
+// Of the answers in doubt, those with the most readings left.
+function leastTried(sides: Ref<string[]>): string[] {
+  let least: usize = 2;
+  for (const x of sides) if (triedOf(x) < least) least = triedOf(x);
+  return sides.filter((x) => triedOf(x) === least);
 }
 
 class BodyChecker implements BodyHost<Checker>, GuardHost {
@@ -10507,9 +10523,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     left: Type | undefined,
     wider: boolean,
     also: Type | undefined,
+    converts: boolean,
   ): void {
     if (!yes && !no) return;
     if (holds === undefined) {
+      const converted = this.readsConverted(call.args[index]!);
       // Brands of one base, and patterns, are one value at run time, so a "no" about one is tested
       // only by what it leaves.
       const forgets =
@@ -10526,6 +10544,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         forgets,
         wider,
         also,
+        converts: converts || converted,
+        converted,
       });
       return;
     }
@@ -11194,24 +11214,60 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // caller was given as that type, so the body is checked again with only that left.
   private givesNarrowed(this: Mut<this>, gives: Type): void {
     if (typeof gives === "string") return;
-    const wider = this.cx.doubted.filter((x) => x.endsWith(WIDER));
+    const wider = this.cx.doubted.filter(
+      (x) => x.endsWith(WIDER) || x.endsWith(`${WIDER}${CONVERTED}`),
+    );
     if (wider.length === 0) return;
     for (const side of wider) this.cx.needed.add(side);
     this.cx.demanded++;
     this.cx.misled = true;
   }
 
-  // The answers asked for within `at`, or else the innermost one it is under.
-  doubts(this: Mut<this>, e: Ref<CompileError>, at: Ref<Span>): void {
+  // The answers an error in `node` may be due to: those in force about a value the error's own code
+  // reads, or else those asked for within `node`, or else every one in force. Of these, the ones with
+  // the most readings left are to be read another way, so one already read rightly stays as it is.
+  doubts(
+    this: Mut<this>,
+    e: Ref<CompileError>,
+    at: Ref<Span>,
+    node: AnyNode,
+  ): void {
     if (this.cx.doubted.length === 0 || this.cx.blames(e)) return;
-    let sides = this.cx.doubted.filter(
+    // Of several answers about one value, the last given says what it is read as.
+    let within: [string, string][] = [];
+    for (const facts of this.state.facts)
+      for (const k of facts.keys()) {
+        const side = suspectOf(k);
+        if (side === undefined) continue;
+        const about = doubtedIn(k);
+        const before = within.findIndex(([x]) => x === about);
+        if (before >= 0) within.splice(before, 1);
+        within.push([about, side]);
+      }
+    let read: string[] = [];
+    if (within.length > 0)
+      holdsNode(node, (n) => {
+        if (n.of !== "expr" || n.node.start < e.start || n.node.end > e.end)
+          return false;
+        const key = this.writtenKey(n.node);
+        if (key !== undefined) read.push(key);
+        return false;
+      });
+    const asked = this.cx.doubted.filter(
       (x) => sideAt(x) >= at.start && sideAt(x) < at.end,
     );
-    for (let i = this.state.facts.length; i > 0 && sides.length === 0; i--)
-      for (const k of this.state.facts[i - 1]!.keys()) {
-        const side = suspectOf(k);
-        if (side !== undefined) sides = [side];
-      }
+    const pools: string[][] = [
+      within.filter(([k]) => read.includes(k)).map(([_, side]) => side),
+      asked,
+      within.map(([_, side]) => side),
+    ];
+    let sides: string[] = [];
+    for (const pool of pools) {
+      const least = leastTried(pool);
+      if (least.length === 0) continue;
+      if (sides.length === 0 || triedOf(sides[0]!) === 2) sides = least;
+      if (triedOf(sides[0]!) < 2) break;
+    }
     if (sides.length > 0)
       this.cx.blamed = { sides, message: e.message, start: e.start };
   }
@@ -13295,6 +13351,28 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (e.kind !== "ident") return [];
     const l = this.locals().get(e);
     return l === undefined ? [] : this.alsoReadLocal(l);
+  }
+
+  // Whether an answer before already has `e` read as another kind of number than it may be held as.
+  private readsConverted(this: Mut<this>, e: Ref<Expr>): boolean {
+    const key = this.writtenKey(e);
+    if (key === undefined) return false;
+    for (const facts of this.state.facts)
+      for (const k of facts.keys())
+        if (suspectOf(k)?.endsWith(CONVERTED) === true && doubtedIn(k) === key)
+          return true;
+    return (
+      this.state.outer !== undefined && this.outerChecker().readsConverted(e)
+    );
+  }
+
+  unchecked(this: Mut<this>): boolean {
+    for (const facts of this.state.facts)
+      for (const k of facts.keys()) {
+        const side = suspectOf(k);
+        if (side !== undefined && !settled(side)) return true;
+      }
+    return this.state.outer !== undefined && this.outerChecker().unchecked();
   }
 
   private alsoReadLocal(this: Mut<this>, l: LocalId): Type[] {

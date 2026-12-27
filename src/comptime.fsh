@@ -71,6 +71,7 @@ import {
 } from "./typing.fsh";
 import { bindings, templateBounds } from "./match.fsh";
 import { integerMethod } from "./context.fsh";
+import { category } from "./narrow.fsh";
 
 // Comptime: Fish code run while compiling, by interpreting the checked program. What it computes
 // is baked into the binary. It is pure computation: anything that would reach outside the
@@ -1258,6 +1259,16 @@ class Interpreter<H extends ComptimeHost> {
     return own;
   }
 
+  // A value of type `t` as a string, written as the member of its union it is.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private shown(this: Mut<this>, v: Value, t: Type): string {
+    const own = this.memberType(v, t);
+    return display(
+      this.unwrap(v),
+      own !== undefined ? this.host.tables.typing.lower(own) : undefined,
+    );
+  }
+
   // Whether a value of type `from` is one of a union's members `kept`, a literal among them by its tag.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private among(
@@ -1919,10 +1930,8 @@ class Interpreter<H extends ComptimeHost> {
     if (answer ? !n.yes : !n.no) return;
     if (n.receiver !== undefined) {
       if (n.receiver.holds === answer) return;
-      // Known from the types alone, which a value read as the predicate's type may still be of.
-      const says = this.body(this.calledAt(f, e)!).returnType;
-      if (!answer || says?.kind !== "predicate" || says.name === "this")
-        this.lied(f, e, n, n.receiver.place, n.receiver.held, answer);
+      // Known from the types alone, and the code after it was checked as code that never runs.
+      this.lied(f, e, n, n.receiver.place, n.receiver.held, answer);
     }
     const arg: Ref<Expr> | undefined =
       n.index < e.args.length ? e.args[n.index]! : undefined;
@@ -1941,6 +1950,15 @@ class Interpreter<H extends ComptimeHost> {
     const v = isPlace(read) ? this.read(read) : read;
     const held = misjudged(this.host.tables.typing, v, own, n, answer);
     if (held !== undefined) this.lied(f, e, n, placeName(arg), held, answer);
+    if (!answer || n.converts !== true) return;
+    const kind = inexact(this.host.tables.typing, v, own, n);
+    if (kind === undefined) return;
+    const name = this.body(this.calledAt(f, e)!).name.clone();
+    const shown = this.host.tables.typing.show(n.type);
+    this.panic(
+      `the type predicate '${name}' said '${placeName(arg)}' is '${shown}', but the number it holds has no exact '${shown}', as it is a '${kind}'`,
+      e,
+    );
   }
 
   /** @throws {Stop} */
@@ -1978,6 +1996,11 @@ class Interpreter<H extends ComptimeHost> {
       const n = this.unwrap(copyValue(v));
       if (typeof n === "bigint") return fit(toFloat(n), to);
     }
+    // So is a float a type predicate said is an integer, which was told to be whole.
+    if (to !== undefined && isInteger(to)) {
+      const n = this.unwrap(copyValue(v));
+      if (typeof n === "number") return bigOf(n);
+    }
     const from = deref(this.host.tables.typing, own);
     const x = floatIn(v);
     if (x !== undefined && to !== undefined && !isFloat(to)) {
@@ -2007,8 +2030,17 @@ class Interpreter<H extends ComptimeHost> {
       this.host.tables.typing.optionRef(from) === undefined
     ) {
       const member = soleMember(this.host.tables.typing, v, from as UnionType);
-      if (member === undefined)
+      if (member === undefined) {
+        // A number whose place needs no tag may be read, after a type predicate, as another kind.
+        const n = numberFor(
+          this.host.tables.typing,
+          v,
+          typeof v === "bigint" ? "i64" : "f64",
+          from as UnionType,
+        );
+        if (n !== undefined) return retag(this.host.tables.typing, n, from, to);
         return this.unsupported("comptime.unsupportedExpression", e, [e.kind]);
+      }
       const held: Value = {
         kind: "member",
         type: member,
@@ -2307,11 +2339,8 @@ class Interpreter<H extends ComptimeHost> {
     for (let i: usize = 0; i < e.exprs.length; i++) {
       const shown = this.expr(f, e.exprs[i]!);
       const after = i + 1 < e.quasis.length ? e.quasis[i + 1]! : "";
-      text = this.joined(
-        text,
-        display(shown, this.typeOf(f, e.exprs[i]!)) + after,
-        e,
-      );
+      const part = this.shown(shown, this.typeOf(f, e.exprs[i]!));
+      text = this.joined(text, part + after, e);
     }
     return text;
   }
@@ -2684,8 +2713,10 @@ class Interpreter<H extends ComptimeHost> {
       callee.kind === "ident" &&
       callee.name === "String" &&
       e.args.length === 1
-    )
-      return display(this.expr(f, e.args[0]!), this.typeOf(f, e.args[0]!));
+    ) {
+      const given = this.expr(f, e.args[0]!);
+      return this.shown(given, this.typeOf(f, e.args[0]!));
+    }
     // `String.fromCharCode` and `String.fromCodePoint`, their arguments gathered into one array.
     const built = this.host.tables.stringBuilds.get(e);
     if (built !== undefined) {
@@ -3290,14 +3321,16 @@ class Interpreter<H extends ComptimeHost> {
         return compared(e.op, x, y);
       }
     }
+    if (
+      e.op === "+" &&
+      category(this.host.tables.typing, this.ownType(f, e)) === "string"
+    ) {
+      const left = this.shown(a, this.typeOf(f, e.left));
+      const right = this.shown(b, this.typeOf(f, e.right));
+      return this.joined(left, right, e);
+    }
     const x = this.unwrap(a);
     const y = this.unwrap(b);
-    if (e.op === "+" && (typeof x === "string" || typeof y === "string"))
-      return this.joined(
-        display(x, this.typeOf(f, e.left)),
-        display(y, this.typeOf(f, e.right)),
-        e,
-      );
     return this.numeric(e.op, numberOf(x), numberOf(y), this.ownType(f, e), e);
   }
 
@@ -3354,17 +3387,15 @@ class Interpreter<H extends ComptimeHost> {
     }
     const tag = isMember(old) ? old.type : undefined;
     const x = this.unwrap(old);
-    const y = this.valueOf(f, e.value);
-    const v =
-      op === "+" && typeof x === "string"
-        ? this.joined(x, display(y, this.typeOf(f, e.value)), e)
-        : this.numeric(
-            op,
-            numberOf(x),
-            numberOf(y),
-            this.ownType(f, e.target),
-            e,
-          );
+    const y = this.expr(f, e.value);
+    let v: Value;
+    if (op === "+" && typeof x === "string") {
+      const added = this.shown(y, this.typeOf(f, e.value));
+      v = this.joined(x, added, e);
+    } else {
+      const by = numberOf(this.unwrap(y));
+      v = this.numeric(op, numberOf(x), by, this.ownType(f, e.target), e);
+    }
     this.rewrite(at, copyValue(v), tag);
     return [at, v];
   }
@@ -4956,9 +4987,9 @@ function retag(
   const toKind = kindOf(typing, to);
   const tag = isMember(value) ? value.type : undefined;
   // An unknown narrowed to a union with a number in it may hold an integer, which goes in as that.
-  if (tag !== undefined && toKind === "union") {
-    const n = numberFor(typing, value, tag, to as UnionType);
-    if (n !== undefined) return { kind: "member", type: "f64", value: n };
+  if (toKind === "union") {
+    const n = numberFor(typing, value, tag ?? from, to as UnionType);
+    if (n !== undefined) return n;
   }
   if (to === undefined || from === to)
     return toKind === "union" ? value : unwrapped(value);
@@ -5011,19 +5042,33 @@ function retag(
   return v;
 }
 
-// An integer held as `tag` as the f64 it enters `union` as, or undefined for any other value and
-// where a member takes it as it is.
+// A number held as `tag` as the member of another kind it enters `union` as, or undefined for any
+// other value and where a member takes it as it is.
 function numberFor(
   typing: Mut<Typing>,
   v: Ref<Value>,
-  tag: Type,
+  tag: Type | undefined,
   union: UnionType,
-): f64 | undefined {
+): Value {
   if (isMember(v)) return numberFor(typing, v.value, tag, union);
-  if (typeof v !== "bigint" || !isInteger(typing.plainOf(tag)))
+  if (tag === undefined || typing.membersFor(tag, union).length > 0)
     return undefined;
-  if (typing.membersFor(tag, union).length > 0) return undefined;
-  return membersOf(typing, union).includes("f64") ? toFloat(v) : undefined;
+  const into = typing.numberInto(tag, union);
+  if (into === undefined) return undefined;
+  // One the kind doesn't have is a literal beside it.
+  if (isInteger(into) && !isWhole(v, into)) return undefined;
+  if (typeof v === "bigint")
+    return {
+      kind: "member",
+      type: into,
+      value: isInteger(into) ? v : fit(toFloat(v), into),
+    };
+  if (typeof v !== "number") return undefined;
+  return {
+    kind: "member",
+    type: into,
+    value: isInteger(into) ? bigOf(v) : fit(v, into),
+  };
 }
 
 // An array's or fixed array's element.
@@ -5395,6 +5440,56 @@ export function placeName(x: Ref<Expr>): string {
   return x.kind === "ident" ? x.name : "this";
 }
 
+// The type `v`, of a `whole`, is held as.
+function heldAs(typing: Mut<Typing>, v: Ref<Value>, whole: Type): Type {
+  let tagged = whole;
+  if (isMember(v)) tagged = v.type;
+  else if (kindOf(typing, whole) === "union")
+    tagged = memberOf(typing, v, whole as UnionType);
+  return typing.lower(tagged);
+}
+
+// What the number `v`, declared `own`, is held as where a predicate's yes turns it into a kind that
+// has no such number, decided as running code does.
+function inexact(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  own: Type,
+  n: Ref<Narrowing>,
+): string | undefined {
+  const declared = typing.lower(own);
+  const whole = pointedAt(typing, declared);
+  const held = heldAs(typing, v, whole);
+  const named = typing.lower(n.type);
+  return typing.numberInto(held, named) === undefined ||
+    hasExactly(typing, v, held, named)
+    ? undefined
+    : typing.show(held);
+}
+
+// Whether the number `v`, held as a `held`, is turned into a kind of `named` that has exactly it.
+function hasExactly(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  held: Type,
+  named: Type,
+): boolean {
+  const into = typing.numberInto(held, named);
+  if (into === undefined) return false;
+  const x = unwrapped(copyValue(v));
+  let exact = true;
+  // A literal beside the kind may be the number it doesn't have.
+  if (isInteger(into))
+    exact = isWhole(x, into) || literalOfValue(typing, x, named) !== undefined;
+  else if (typeof x === "bigint") {
+    // The largest u128 is infinity as an f32, which is no integer.
+    const near = into === "f32" ? toF32(x) : toFloat(x);
+    exact = near - near === 0 && bigOf(near) === x;
+  } else if (typeof x === "number" && into === "f32")
+    exact = x !== x || fround(x) === x;
+  return exact;
+}
+
 // What `v`, declared `own`, is held as where a type predicate's `answer` about it is wrong, decided
 // as running code does.
 function misjudged(
@@ -5408,29 +5503,31 @@ function misjudged(
   const whole = pointedAt(typing, declared);
   const union = kindOf(typing, whole) === "union";
   // A brand beside literals of its base is held as that base, told from them by its value.
-  if (!union && !isNumeric(whole) && whole !== "string")
-    return n.receiver !== undefined ? n.receiver.held.clone() : undefined;
+  if (!union && !isNumeric(whole) && whole !== "string") return undefined;
   const unknown = typing.isUnknown(whole);
-  let tagged = whole;
-  if (isMember(v)) tagged = v.type;
-  else if (union) tagged = memberOf(typing, v, whole as UnionType);
-  const held = typing.lower(tagged);
+  const held = heldAs(typing, v, whole);
   const named = typing.lower(n.type);
   const type = pointedAt(typing, named);
   let wrong: boolean;
   // The value is read as the type whatever it is held as, so only a lie is wrong.
   if (answer) wrong = !isAmong(typing, v, held, type, true);
-  else if (n.left !== undefined && (unknown || !union || n.forgets === true)) {
+  else if (
+    n.left !== undefined &&
+    (unknown || !union || n.forgets === true || n.converted === true)
+  ) {
     // As running code does, only what the answer leaves tells of these.
     const lowered = typing.lower(n.left!);
     const left = pointedAt(typing, lowered);
-    wrong = !isAmong(typing, v, held, left, unknown);
+    wrong =
+      !isAmong(typing, v, held, left, unknown) &&
+      !(n.converted === true && hasExactly(typing, v, held, left));
   } else wrong = union && isAmong(typing, v, held, type, unknown);
   return wrong ? typing.show(held) : undefined;
 }
 
-// Whether `v`, held as a `held`, is one of `t`: by its type, or by equalling a literal. An unknown
-// gives any number as JavaScript's `number`, and a whole one as an integer.
+// Whether `v`, held as a `held`, is one of `t`: by its type, or by equalling a literal, which no
+// `bigint` does. An unknown gives any number as JavaScript's `number`, a whole one as an integer and
+// one it has exactly as an `f32`.
 function isAmong(
   typing: Mut<Typing>,
   v: Ref<Value>,
@@ -5441,26 +5538,39 @@ function isAmong(
   if (typing.fits(held, t) || (unknown && typing.unknownGives(held, t)))
     return true;
   if (isMember(v)) return isAmong(typing, payload(v), held, t, unknown);
+  if (held === "bigint") return false;
+  // Only a value held as a plain number or string is told by its value to be another type's literal.
+  const valued = unknown || isNumeric(held) || held === "string";
   let members = membersOf(typing, t);
   if (members.length === 0) members.push(t);
   for (const m of members) {
     const r = typing.recOf(m);
     if (r?.kind === "literal") {
+      if (!valued) continue;
       if (typeof v === "number" && typeof r.value === "bigint") {
         if (toFloat(r.value) === v) return true;
       } else if (r.value === v) return true;
     } else if (
       unknown &&
-      held !== "bigint" &&
       (m === "f64"
         ? typeof v === "bigint" || typeof v === "number"
-        : m === "string"
-          ? typeof v === "string"
-          : isInteger(m) && isWhole(v, m))
+        : m === "f32"
+          ? isSingle(v)
+          : m === "string"
+            ? typeof v === "string"
+            : isInteger(m) && isWhole(v, m))
     )
       return true;
   }
   return false;
+}
+
+// Whether an `f32` has exactly the number `v`.
+function isSingle(v: Ref<Value>): boolean {
+  if (typeof v === "number") return v !== v || fround(v) === v;
+  const near = typeof v === "bigint" ? toF32(v) : 1.0 / 0.0;
+  // The largest `u128` is nearest infinity.
+  return near - near === 0 && bigOf(near) === bigOfValue(v);
 }
 
 // Whether the number `v` is a whole one in the range of `to`.

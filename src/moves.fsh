@@ -40,6 +40,7 @@ import {
   ASYNC_DISPOSE,
   EMBEDDED,
   bare,
+  isNumeric,
   readsFrom,
   redundantBang,
   type ClassType,
@@ -8506,15 +8507,16 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     return this.sameOpened(cx, typeAs, targetAs);
   }
 
-  // Whether `e`, under any wrappers, is a place declared `unknown`, or a reference to one, lent as
-  // the number `to` it is read as, which is then a converted copy.
+  // Whether `e`, under any wrappers, is a place declared `unknown` or a union of numbers, or a
+  // reference to one, lent as the number `to` it is read as, which is then a converted copy.
   private readsNumber(
     this: Mut<this>,
     cx: Mut<MoveCx<T, B, I>>,
     e: Ref<Expr>,
     to: Type,
   ): boolean {
-    if (cx.tables.typing.lower(to) !== "f64") return false;
+    const read = cx.tables.typing.lower(to);
+    if (!isNumeric(read)) return false;
     if (
       e.kind === "nonNull" ||
       e.kind === "as" ||
@@ -8531,7 +8533,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           : undefined;
     if (declared === undefined) return false;
     const ref = cx.tables.typing.optionRef(declared) ?? declared;
-    return cx.tables.typing.readsNumber(this.deref(cx, ref), "f64");
+    return cx.tables.typing.readsNumber(this.deref(cx, ref), read);
   }
 
   // Whether a union read as `to` keeps a member in a block that `to` holds in itself, as a field

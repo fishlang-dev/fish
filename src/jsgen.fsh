@@ -1931,6 +1931,7 @@ class JsEmitter {
     whole: Type,
     are: Ref<boolean[]>,
     type: Type,
+    numbers: boolean = false,
   ): string | undefined {
     const leaves = this.leaves(whole);
     let flags = "";
@@ -1944,20 +1945,22 @@ class JsEmitter {
     let equal: usize[] = [];
     for (const l of this.leaves(type))
       if (
-        this.checked.tables.typing.kindOf(l.held) === "literal" &&
+        (this.checked.tables.typing.kindOf(l.held) === "literal" ||
+          (numbers && isInteger(l.held))) &&
         open.has(category(this.checked.tables.typing, l.held))
       )
         equal.push(this.shape(l.held, l.held));
     return `["${flags}", [${equal.join(", ")}]]`;
   }
 
-  // The same, for a type predicate's type.
+  // The same, for a type predicate's type. With `numbers`, so does a number one of its integers has.
   /** @throws {CompileError} */
   gives(
     this: Mut<this>,
     whole: Type,
     type: Type,
     unknown: boolean,
+    numbers: boolean = false,
   ): string | undefined {
     const held = this.leaves(type).map((l) => l.held);
     const pointed = this.checked.tables.typing.unionType(held);
@@ -1970,7 +1973,7 @@ class JsEmitter {
           (unknown && typing.unknownGives(l.held, pointed)),
       );
     }
-    return this.asked(whole, are, type);
+    return this.asked(whole, are, type, numbers);
   }
 
   // The union, or the base of a brand, an `as` reads a member out of, unless it only widens.
@@ -2044,7 +2047,18 @@ class JsEmitter {
   ): string {
     const n = this.inst(this.current).predicates?.get(e);
     if (n === undefined) return text;
-    const { index, type, yes, no, receiver, left, forgets, said: written } = n!;
+    const {
+      index,
+      type,
+      yes,
+      no,
+      receiver,
+      left,
+      forgets,
+      converts,
+      converted,
+      said: written,
+    } = n!;
     const typing: Ref<Typing> = this.checked.tables.typing;
     const target = this.hir(this.current).callOf(e.id)!;
     const about = `the type predicate '${shortened(this.bodyAt(target).name)}' said `;
@@ -2078,10 +2092,21 @@ class JsEmitter {
     // Any other type is one narrowing changes nothing of.
     if (!union && !isNumeric(whole) && whole !== "string") return text;
     const unknown = typing.isUnknown(whole);
-    const gives = yes ? this.gives(whole, type, true) : undefined;
+    const gives = yes
+      ? this.gives(whole, type, true, converts === true)
+      : undefined;
     const remains =
-      no && left !== undefined && (unknown || !union || forgets === true);
-    const leaves = remains ? this.gives(whole, left!, unknown) : undefined;
+      no &&
+      left !== undefined &&
+      (unknown || !union || forgets === true || converted === true);
+    const leaves = remains
+      ? this.gives(
+          whole,
+          left!,
+          unknown || converted === true,
+          converted === true,
+        )
+      : undefined;
     const lost =
       no && !remains && union
         ? (this.gives(whole, type, unknown) ?? this.every(whole))

@@ -405,6 +405,10 @@ export type Narrowing = {
   wider?: boolean;
   // What a true answer leaves a declared value read as where `found` doesn't do.
   also?: Type;
+  // Whether a number of another kind than a true answer leaves is read as one, if it is one exactly.
+  converts?: boolean;
+  // Whether an answer before already reads one so, which a false answer is then judged by.
+  converted?: boolean;
   // The type as written, for a panic to name a brand lowering forgets.
   said?: string;
   receiver?: { holds: boolean; place: string; held: string };

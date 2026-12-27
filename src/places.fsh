@@ -913,7 +913,7 @@ export class Places<I extends Instance> {
     );
   }
 
-  // Whether a variable is an `unknown` read as a number, as `readsNumber` says.
+  // Whether a variable is read as a number it may hold as another kind, as `readsNumber` says.
   unknownNumber(this: Mut<this>, e: Ref<Expr>): boolean {
     const local = e.kind === "ident" ? this.instance.locals.get(e) : undefined;
     if (local === undefined) return false;
@@ -1036,6 +1036,8 @@ export class Places<I extends Instance> {
     if (held === undefined || to?.kind !== "ref") return undefined;
     const pointee = this.pointeeIn(held);
     if (pointee === undefined) return undefined;
+    // A number turned into another kind is a copy, never lent to be changed.
+    if (!to.mutable && this.typing.readsNumber(pointee, to.to)) return false;
     // Pointing at the union the check saw, it points at the very member the check left.
     const declared = this.instance.narrowedFields?.get(e);
     const seen = declared !== undefined ? this.pointeeIn(declared) : undefined;
@@ -1094,7 +1096,8 @@ export class Places<I extends Instance> {
     const read = this.typeOf(e);
     if (this.typing.kindOf(read) === "union") return false;
     const held = this.heldAs(e);
-    return held !== undefined && inUnion(this.typing, held, read);
+    if (held === undefined || this.typing.readsNumber(held, read)) return false;
+    return inUnion(this.typing, held, read);
   }
 
   // Whether a check found in a field what its storage never holds, as an instance's caller may
@@ -1214,7 +1217,12 @@ export class Places<I extends Instance> {
         return this.typing.rec(this.referent(object) as ArrayType | FixedType)
           .element;
     }
-    return this.unknownNumber(e) ? this.typing.unknownType() : this.typeOf(e);
+    if (!this.unknownNumber(e)) return this.typeOf(e);
+    const local = this.instance.locals.get(e)!;
+    const declared = this.seen(this.arenas.localOf(local).type);
+    return this.typing.isUnknown(declared)
+      ? this.typing.unknownType()
+      : declared;
   }
 
   // The type a place is stored as. Read through a type parameter's bound, a field may have a

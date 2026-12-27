@@ -484,6 +484,8 @@ const INTEGER_MAP = new Map<string, { bits: usize; signed: boolean }>([
 export const integerInfo = (t: Integer): { bits: usize; signed: boolean } =>
   INTEGER_MAP.get(t)!;
 
+const reach = (t: Type): usize => (isInteger(t) ? integerInfo(t).bits : 0);
+
 // JavaScript's typed arrays, by the element each holds; an ArrayBuffer is its bytes, and Node's
 // Buffer bytes with methods of its own.
 export const TYPED_ARRAYS = {
@@ -5158,10 +5160,21 @@ export class Typing {
     return this.unknownId!;
   }
 
-  // Whether a place declared `t` read as `read` is an `unknown` read as a number, which it may hold
-  // as another kind: what is read, and lent, is then a converted copy.
-  readsNumber(t: Type | undefined, read: Type | undefined): boolean {
-    return read === "f64" && this.isUnknown(t);
+  // Whether a place declared `t` read as `read` is read as a number it may hold as another kind, as
+  // an `unknown` or a union of numbers may: what is read, and lent, is then a converted copy.
+  readsNumber(
+    this: Mut<this>,
+    t: Type | undefined,
+    read: Type | undefined,
+  ): boolean {
+    if (t === undefined || read === undefined || t === read) return false;
+    if (this.isUnknown(t)) return read === "f64";
+    const to = this.lower(read);
+    if (!isNumeric(to)) return false;
+    const from = this.lower(t);
+    const r = this.recOf(from);
+    const members = r?.kind === "union" ? r.members.slice() : [from];
+    return members.some((m) => this.numberInto(m, to) !== undefined);
   }
 
   isUnknown(t: Type | undefined): boolean {
@@ -5289,6 +5302,25 @@ export class Typing {
     const kind = this.kindOf(t);
     if (kind === "pattern") return "string";
     return kind === "literal" ? this.baseOf(t as LiteralType) : t;
+  }
+
+  // The kind of number of `to` a number held as `from` is converted to where a type predicate said
+  // it is one, or undefined where `to` takes it as it is or has none.
+  numberInto(this: Mut<this>, from: Type, to: Type): Type | undefined {
+    const plain = this.plainOf(from);
+    if (!isNumeric(plain)) return undefined;
+    const r = this.recOf(to);
+    const members = r?.kind === "union" ? r.members.slice() : [to];
+    if (members.some((m) => m === plain || this.fits(from, m)))
+      return undefined;
+    const kinds = members.filter((m) => isNumeric(m));
+    if (kinds.includes("f64")) return "f64";
+    // Of several, the one with the most of its numbers: the widest that is an integer as it is.
+    const alike = kinds.filter((m) => isInteger(m) === isInteger(plain));
+    let into: Type | undefined = undefined;
+    for (const m of alike.length > 0 ? alike : kinds)
+      if (into === undefined || reach(m) > reach(into)) into = m;
+    return into;
   }
 
   // Whether an `unknown` holding a `member` gives it where a `to` is read, after narrowing: as

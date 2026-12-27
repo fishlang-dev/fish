@@ -3,7 +3,9 @@ import type { CompileError } from "./diag.fsh";
 import type { Expr } from "./parser.fsh";
 import type { Tables, Kind, Verdict } from "./compilation.fsh";
 import {
+  isInteger,
   isNumeric,
+  range,
   type LiteralType,
   type ParamRecord,
   type ParamType,
@@ -219,6 +221,7 @@ export interface GuardHost {
     left: Type | undefined,
     wider: boolean,
     also: Type | undefined,
+    converts: boolean,
   ): void;
   // The same for a `this is T` method called on a union of classes, noted on each arm's call.
   /** @throws {CompileError} */
@@ -270,6 +273,9 @@ export function guard<H extends GuardHost>(
       narrows(facts.yes) &&
         [...facts.yes.keys()].some((k) => suspectOf(k) !== undefined),
       saidBy(facts.yes),
+      [...facts.yes.keys()].some(
+        (k) => suspectOf(k)?.endsWith(CONVERTED) === true,
+      ),
     );
     return proved.asserts ? { yes: facts.yes, no: new Map() } : facts;
   }
@@ -744,6 +750,18 @@ function split<H extends GuardHost>(
           ])
         : new Map([[suspectKey(key, sideOf(at, "yes")), "void"]]);
   }
+  let into: Type[] = [];
+  if (
+    test.kind === "fits" &&
+    at !== undefined &&
+    p?.kind !== "param" &&
+    source === undefined &&
+    option === undefined &&
+    readOut === undefined
+  )
+    into = convertedBy(host.tables().typing, members, test.type);
+  // What a brand turned into another kind of number is read as where that kind doesn't do.
+  let literal: Facts = new Map();
   // A brand may equal a literal of its base where no member checks before left is one. It is still
   // the brand, and a literal where one is wanted, so the answer is checked only then.
   if (
@@ -768,13 +786,14 @@ function split<H extends GuardHost>(
         brands.length === members.length
           ? type
           : readAs(host.tables().typing, brands, lent);
-      left = host.needsAnswer(sideOf(at, "yes"))
-        ? new Map([
-            [key, defined ? said : brand],
-            [saidKey(key), said],
-            [beforeKey(key), brand],
-          ])
-        : new Map([[suspectKey(key, sideOf(at, "yes")), "void"]]);
+      const equals: Facts = new Map([
+        [key, defined ? said : brand],
+        [saidKey(key), said],
+        [beforeKey(key), brand],
+      ]);
+      if (into.length > 0) literal = equals;
+      else if (host.needsAnswer(sideOf(at, "yes"))) left = equals;
+      else left = new Map([[suspectKey(key, sideOf(at, "yes")), "void"]]);
     }
   }
   if (test.kind === "fits" && at !== undefined) {
@@ -786,13 +805,57 @@ function split<H extends GuardHost>(
         ? []
         : takenBy(host.tables().typing, members, test.type);
     const fitting: Type[] =
-      taken.length > 0
+      taken.length > 0 || into.length > 0
         ? members.filter((m) => host.tables().typing.fits(m, test.type))
         : [];
+    const adds =
+      fitting.length > 0 && into.some((m) => !fitting.includes(m)) ? WIDER : "";
+    // Beside a number of a brand's own base, which a yes leaves, one of another kind is turned
+    // into the brand.
+    const branded =
+      into.length > 0 &&
+      taken.length > 0 &&
+      taken.every((m) => {
+        const made = turnedInto(host.tables().typing, m, test.type);
+        return (
+          made !== undefined &&
+          host.tables().typing.lower(made) === host.tables().typing.lower(m)
+        );
+      });
+    // Code that can't take the kind named may take the kinds held, as `-v` can't take a `u8`.
+    const given: Type[] =
+      into.length > 0 && fitting.length === 0 && !branded
+        ? members.filter(
+            (m) =>
+              taken.includes(m) ||
+              turnedInto(host.tables().typing, m, test.type) !== undefined,
+          )
+        : [];
+    const fewer = given.length > taken.length && given.length < members.length;
+    const turned = `${sideOf(at, "yes")}${fewer ? "" : LAST}${adds}${CONVERTED}`;
+    const asGiven = `${sideOf(at, "yes")}${LAST}!${CONVERTED}`;
+    const last = into.length > 0 ? "" : LAST;
+    // Reading only what the type takes would leave out a number the answer turns into another kind.
+    // `number` takes any as itself, where another type taking one by a literal doesn't.
+    const whole = !members.some((m) => {
+      if (fitting.includes(m)) return false;
+      const made = turnedInto(host.tables().typing, m, test.type);
+      if (made === undefined) return false;
+      return (
+        !taken.includes(m) ||
+        (made !== "f64" &&
+          host.tables().typing.lower(made) !== host.tables().typing.lower(m))
+      );
+    });
     // One the type takes beside others that are of it is read with them, unless some code needs
     // only those: then the answer panics for it.
-    const beside = `${sideOf(at, "yes")}${WIDER}`;
-    if (taken.length > 0 && fitting.length > 0 && !host.needsAnswer(beside)) {
+    const beside = `${sideOf(at, "yes")}${last}${WIDER}`;
+    if (
+      whole &&
+      taken.length > 0 &&
+      fitting.length > 0 &&
+      !host.needsAnswer(beside)
+    ) {
       const read = members.filter(
         (m) => fitting.includes(m) || taken.includes(m),
       );
@@ -806,6 +869,19 @@ function split<H extends GuardHost>(
         ref?.mutable,
       );
     }
+    // Where some code needs only what is of the type, a number of another kind is turned into one.
+    else if (
+      (fitting.length > 0 || branded) &&
+      !host.needsAnswer(turned) &&
+      into.length > 0
+    )
+      left = converted(
+        host.tables().typing,
+        key,
+        into.slice(),
+        turned,
+        ref?.mutable,
+      );
     // An answer the value's own type rules out leaves it read as before.
     const wrong: Facts = new Map([
       [key, type],
@@ -818,15 +894,11 @@ function split<H extends GuardHost>(
         rest = new Map([...wrong]);
     }
     if (left.has(goneKey(key))) {
-      const own = `${sideOf(at, "yes")}!`;
+      const own = `${sideOf(at, "yes")}${last}!`;
       if (!host.needsAnswer(sideOf(at, "yes")))
         left = new Map([[suspectKey(key, sideOf(at, "yes")), "void"]]);
       // Some code needs less than the whole, which may be only what the type takes.
-      else if (
-        taken.length > 0 &&
-        taken.length < members.length &&
-        !host.needsAnswer(own)
-      )
+      else if (whole && taken.length > 0 && !host.needsAnswer(own))
         left = widened(
           host.tables().typing,
           key,
@@ -836,6 +908,23 @@ function split<H extends GuardHost>(
           own,
           ref?.mutable,
         );
+      else if (into.length > 0 && !host.needsAnswer(turned))
+        left = converted(
+          host.tables().typing,
+          key,
+          into.slice(),
+          turned,
+          ref?.mutable,
+        );
+      else if (fewer && !host.needsAnswer(asGiven))
+        left = converted(
+          host.tables().typing,
+          key,
+          given.slice(),
+          asGiven,
+          ref?.mutable,
+        );
+      else if (literal.size > 0) left = literal;
     }
     if (rest.has(goneKey(key)) && !host.needsAnswer(sideOf(at, "no")))
       rest = new Map([[suspectKey(key, sideOf(at, "no")), "void"]]);
@@ -855,10 +944,25 @@ function widened(
   side: string,
   mutable: boolean | undefined,
 ): Facts {
-  // By its value one can only be told to be a literal, or what holds its own numbers or strings.
+  let left: Facts = new Map([
+    [key, readAs(typing, read, mutable)],
+    [suspectKey(key, side), "void"],
+  ]);
+  if (untold(typing, taken, type)) return left;
+  typing.readsOthers = true;
+  left.set(
+    saidKey(key),
+    mutable === undefined ? type : typing.refType(type, false),
+  );
+  return left;
+}
+
+// Whether some of `taken` isn't told to be of `type` by its value: one can only be told to be a
+// literal, or what holds its own numbers or strings.
+function untold(typing: Mut<Typing>, taken: Ref<Type[]>, type: Type): boolean {
   const low = typing.lower(type);
   const lowered = membersOf(typing, low);
-  const untold = taken.some((m) => {
+  return taken.some((m) => {
     const kind = category(typing, m);
     return (
       (kind === "number" && lowered.includes("f64")) ||
@@ -869,17 +973,6 @@ function widened(
       )
     );
   });
-  let left: Facts = new Map([
-    [key, readAs(typing, read, mutable)],
-    [suspectKey(key, side), "void"],
-  ]);
-  if (untold) return left;
-  typing.readsOthers = true;
-  left.set(
-    saidKey(key),
-    mutable === undefined ? type : typing.refType(type, false),
-  );
-  return left;
 }
 
 // Whether `found` is only number literals, for a predicate whose type has any number: a value equal to
@@ -934,6 +1027,86 @@ function takenBy(
     });
     return takes && !typing.fits(m, type);
   });
+}
+
+// What a yes reads a value as where a number it holds is turned into the kind the predicate's type
+// has: the members of the type, those kinds, and the string literals one it holds may equal. None
+// where it holds no such number.
+function convertedBy(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  type: Type,
+): Type[] {
+  let read: Type[] = [];
+  let turns = false;
+  for (const m of members) {
+    if (typing.fits(m, type)) {
+      read.push(m);
+      continue;
+    }
+    const into = turnedInto(typing, m, type);
+    if (into !== undefined) {
+      if (typing.lower(into) !== typing.lower(m)) turns = true;
+      if (!read.includes(into)) read.push(into);
+      for (const w of literalsPast(typing, type, into))
+        if (!read.includes(w)) read.push(w);
+    } else if (m === "string")
+      for (const w of membersOf(typing, type))
+        if (typing.kindOf(w) === "literal" && category(typing, w) === m)
+          read.push(w);
+  }
+  // A brand of the kind another member is turned into is read as that kind, for arithmetic on both.
+  return turns
+    ? read.filter(
+        (m) => typing.kindOf(m) !== "brand" || !read.includes(typing.lower(m)),
+      )
+    : [];
+}
+
+// The literals of `type` that a number turned into an `into` can't equal, as 300 beside a `u8`.
+function literalsPast(typing: Mut<Typing>, type: Type, into: Type): Type[] {
+  const kind = typing.lower(into);
+  if (!isInteger(kind)) return [];
+  const [min, max] = range(kind);
+  return membersOf(typing, type).filter((w) => {
+    if (typing.kindOf(w) !== "literal") return false;
+    const value = typing.rec(w as LiteralType).value;
+    return typeof value === "bigint" && (value < min || value > max);
+  });
+}
+
+// The kind of number of `type` that one held as `m` is turned into, a brand of that kind where the
+// type has only the brand.
+function turnedInto(
+  typing: Mut<Typing>,
+  m: Type,
+  type: Type,
+): Type | undefined {
+  const held = typing.lower(m);
+  const into = typing.numberInto(held, type);
+  if (into !== undefined || !isNumeric(held)) return into;
+  const low = typing.lower(type);
+  const base = membersOf(typing, low).includes(held)
+    ? held
+    : typing.numberInto(held, low);
+  return membersOf(typing, type).find(
+    (w) => typing.kindOf(w) === "brand" && typing.lower(w) === base,
+  );
+}
+
+// What a yes leaves read as `into`, doubted as `side` says. A number turned into one is a value of
+// its own, so no mutable reference points at it.
+function converted(
+  typing: Mut<Typing>,
+  key: string,
+  into: Type[],
+  side: string,
+  mutable: boolean | undefined,
+): Facts {
+  return new Map([
+    [key, readAs(typing, into, mutable === undefined ? undefined : false)],
+    [suspectKey(key, side), "void"],
+  ]);
 }
 
 // The brands among `members` that may equal a literal of `type`, and those literals.
@@ -1205,9 +1378,24 @@ const isOther = (key: string): boolean =>
 // Ends the side of an answer that leaves more than is of the predicate's type.
 export const WIDER = "+";
 
+// Ends the side of an answer that reads numbers of other kinds as the predicate's type.
+export const CONVERTED = "*";
+
+// Before either ending, says no other reading of the answer is left to try.
+const LAST = "=";
+
+// How far through its readings the answer `side` says is: 0 before it is checked, 2 at the last one,
+// after which a yes panics for every value that isn't of the predicate's type as it is held.
+export const triedOf = (side: string): usize =>
+  side.includes(LAST) ? 2 : settled(side) ? 1 : 0;
+
 // One answer of the type predicate called at `at`.
 export const sideOf = (at: usize, answer: "yes" | "no"): string =>
   `${at}:${answer}`;
+
+// Whether an answer in doubt is checked where it is given.
+export const settled = (side: string): boolean =>
+  !side.endsWith(":yes") && !side.endsWith(":no");
 
 // Where the call `side` names an answer of is written.
 export const sideAt = (side: string): usize =>
@@ -1218,6 +1406,10 @@ export function suspectOf(key: string): string | undefined {
   const at = key.indexOf(".?");
   return at < 0 ? undefined : key.slice(at + 2);
 }
+
+// The place a key that says an answer is in doubt is about.
+export const doubtedIn = (key: string): string =>
+  key.slice(0, key.indexOf(".?") as i64);
 
 // The type a predicate's answer reads its argument as.
 function leftBy(facts: Ref<Facts>): Type | undefined {

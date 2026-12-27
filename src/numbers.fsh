@@ -2,6 +2,7 @@ import assert from "std:assert";
 import { Lowering } from "./arithmetic.fsh";
 import { CompileError } from "./diag.fsh";
 import type { BinaryOp, Expr, Span } from "./parser.fsh";
+import { Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
   integerInfo,
@@ -56,34 +57,7 @@ export class Numbers<H extends CodegenHost> {
   // Rust's `as`: integers truncate or extend by the source's signedness, floats round toward
   // zero into integers, saturating with NaN as 0, and widen or narrow between themselves.
   cast(this: Mut<this>, v: string, from: Type, to: Numeric): string {
-    if (
-      from === to ||
-      (this.host.llvm(from) === this.host.llvm(to) &&
-        isInteger(from) &&
-        isInteger(to))
-    )
-      return v;
-    const result = this.host.temp();
-    const [a, b] = [this.host.llvm(from), this.host.llvm(to)];
-    if (from === "boolean") this.host.emit(`${result} = zext i1 ${v} to ${b}`);
-    else if (isInteger(from) && isInteger(to)) {
-      const [wide, narrow] = [integerInfo(from).bits, integerInfo(to).bits];
-      this.host.emit(
-        `${result} = ${narrow < wide ? "trunc" : integerInfo(from).signed ? "sext" : "zext"} ${a} ${v} to ${b}`,
-      );
-    } else if (isInteger(from))
-      this.host.emit(
-        `${result} = ${integerInfo(from).signed ? "sitofp" : "uitofp"} ${a} ${v} to ${b}`,
-      );
-    else if (isInteger(to)) {
-      const intrinsic = `@llvm.fpto${integerInfo(to).signed ? "s" : "u"}i.sat.${b}.${a === "double" ? "f64" : "f32"}`;
-      this.host.intrinsics.add(`declare ${b} ${intrinsic}(${a})`);
-      this.host.emit(`${result} = call ${b} ${intrinsic}(${a} ${v})`);
-    } else
-      this.host.emit(
-        `${result} = ${to === "f64" ? "fpext" : "fptrunc"} ${a} ${v} to ${b}`,
-      );
-    return result;
+    return new Conversions(this.host).cast(v, from, to);
   }
 
   // A binary operator on numbers: floats never overflow, and integers are checked as Rust's are.
