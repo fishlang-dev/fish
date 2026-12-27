@@ -2070,6 +2070,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.glueCode().deepEquals(a, b, aType, bType);
   }
 
+  insideHolds(this: Mut<this>, v: string, held: Type, part: Type): string {
+    return this.glueCode().insideHolds(v, held, part);
+  }
+
   inspect(this: Mut<this>, v: string, type: Type): string {
     return this.glueCode().inspected(v, type);
   }

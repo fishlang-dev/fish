@@ -48,7 +48,6 @@ import {
   type Numeric,
   type ObjectType,
   type UnionType,
-  type Refinement,
   type Type,
   type TypeRecord,
   type LiteralType,
@@ -588,13 +587,6 @@ export interface CodegenHost extends PrintHost {
   // has parts. The type as written is kept beside the lowered one, for how fields were spelled.
   // `depth` is how deep in the printed value this one sits, as Node counts it.
   inspectTree(this: Mut<this>, v: string, type: Type, depth: string): string;
-  // An i1 telling whether `v`, of a refinement's base, holds to it.
-  refinementHolds(
-    this: Mut<this>,
-    v: string,
-    base: Type,
-    refine: Ref<Refinement>,
-  ): string;
   // A string-keyed Map's live entries, in the order they went in, as an object's fields.
   jsonEntries(
     this: Mut<this>,

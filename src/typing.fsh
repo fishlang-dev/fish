@@ -69,6 +69,15 @@ export function refinementWants(r: Ref<Refinement>, base: Type): string {
   return `a string of at least ${units(r.minLength!)}`;
 }
 
+// What a value held as its base is asked to tell whether it is one member of a type: a refinement, a
+// template literal type or a literal.
+export type Trait =
+  | { kind: "refine"; refine: Refinement }
+  | { kind: "pattern"; quasis: string[]; holes: Hole[] }
+  | { kind: "literal"; type: LiteralType }
+  // Every element, entry and field being of this array, Map, Set, tuple or object type.
+  | { kind: "inside"; type: Type };
+
 // Whether a value known while compiling, a number or a string, holds to a refinement.
 export function refinementHolds(
   r: Ref<Refinement>,
@@ -1685,14 +1694,17 @@ export class Typing {
       return r.owner === undefined && literalText(r.value) === text;
     if (r.kind === "union")
       return r.members.some((m) => this.textFits(text, m));
-    if (r.kind === "pattern") {
-      const parts = splitTemplate(text, r.quasis);
-      return (
-        parts !== undefined &&
-        parts.every((p, i) => this.textFits(p, r.holes[i as usize]!))
-      );
-    }
+    if (r.kind === "pattern") return this.holesFit(text, r.quasis, r.holes);
     return false;
+  }
+
+  // Whether text is of the template literal type with these pieces and holes.
+  holesFit(text: string, quasis: Ref<string[]>, holes: Ref<Hole[]>): boolean {
+    const parts = splitTemplate(text, quasis);
+    return (
+      parts !== undefined &&
+      parts.every((p, i) => this.textFits(p, holes[i as usize]!))
+    );
   }
 
   // Whether a type is an Option: a union one of whose members is the empty value.
@@ -2772,6 +2784,175 @@ export class Typing {
   // Whether a pattern is anywhere in `t`, where lowering it to `string` would lose what it asks.
   holdsPattern(this: Mut<this>, t: Type): boolean {
     return this.holdsKind(t, "pattern");
+  }
+
+  // The members of `t`, each read through what refers to it, holds it or names it.
+  heldParts(t: Type): Type[] {
+    let out: Type[] = [];
+    let seen: Type[] = [t];
+    for (let at: usize = 0; at < seen.length; at++) {
+      const r = this.recOf(seen[at]!);
+      let inside: Type[] = [];
+      if (r?.kind === "union") inside = r.members.slice();
+      else if (r?.kind === "ref") inside.push(r.to);
+      else if (r?.kind === "recursive") inside.push(r.of);
+      else if (r?.kind === "param" && r.concrete !== undefined)
+        inside.push(r.concrete);
+      else out.push(seen[at]!);
+      for (const m of inside) if (!seen.includes(m)) seen.push(m);
+    }
+    return out;
+  }
+
+  // What an array, a Map, a Set, a tuple or an object holds, for a type predicate asking about it.
+  private insidesOf(t: Type): Type[] {
+    const r = this.recOf(t);
+    if (r?.kind === "array" || r?.kind === "fixed") return [r.element];
+    if (r?.kind === "map") return [r.key, r.value];
+    return r?.kind === "object" ? r.fields.map((f) => f.type) : [];
+  }
+
+  // Whether only its value, or that of something in it, tells whether a value is a `t`: by a
+  // refinement or a template literal type.
+  toldByValue(t: Type): boolean {
+    let seen = this.heldParts(t);
+    for (let at: usize = 0; at < seen.length; at++) {
+      const r = this.recOf(seen[at]!);
+      if (r?.kind === "pattern") return true;
+      if (r?.kind === "brand" && r.refine !== undefined) return true;
+      for (const inside of this.insidesOf(seen[at]!))
+        for (const p of this.heldParts(inside))
+          if (!seen.includes(p)) seen.push(p);
+    }
+    return false;
+  }
+
+  // Whether a literal, or an enum's member, is by its value one of a type's refinements or template
+  // literal types.
+  literalHolds(this: Mut<this>, m: Type, type: Type): boolean {
+    const r = this.recOf(m);
+    if (r?.kind !== "literal" || typeof r.value === "boolean") return false;
+    const value = r.value;
+    const plain = this.plainOf(m);
+    return this.heldParts(type).some((p) => {
+      const t = this.recOf(p);
+      if (t?.kind === "pattern")
+        return (
+          typeof value === "string" && this.holesFit(value, t.quasis, t.holes)
+        );
+      return (
+        t?.kind === "brand" &&
+        t.refine !== undefined &&
+        t.base === plain &&
+        refinementHolds(t.refine, value)
+      );
+    });
+  }
+
+  // Whether one number or string may be both a refinement, brand or pattern `m` and one of `type`.
+  mayBeBoth(this: Mut<this>, m: Type, type: Type): boolean {
+    const a = this.recOf(m);
+    if (a?.kind !== "brand" && a?.kind !== "pattern") return false;
+    const base = this.lower(m);
+    const refine = a.kind === "brand" ? a.refine : undefined;
+    for (const p of this.heldParts(type)) {
+      const low = this.lower(p);
+      if (this.plainOf(low) !== base) continue;
+      const b = this.recOf(p);
+      if (b?.kind === "literal") {
+        if (!this.toldByValue(m) || this.literalHolds(p, m)) return true;
+        continue;
+      }
+      if (refine === undefined || b?.kind !== "brand" || b.refine === undefined)
+        return true;
+      const [one, other]: [Refinement, Refinement] = [
+        { ...refine },
+        { ...b.refine },
+      ];
+      const [from, to] = [one.minLength ?? 0n, other.minLength ?? 0n];
+      if (
+        one.range !== undefined && other.range !== undefined
+          ? one.range.min <= other.range.max && other.range.min <= one.range.max
+          : (one.maxLength === undefined || to <= one.maxLength) &&
+            (other.maxLength === undefined || from <= other.maxLength)
+      )
+        return true;
+    }
+    return false;
+  }
+
+  // What tells whether a value held as `held` is one of a type's `parts`, written with their brands
+  // and patterns: any of these. None where the type takes every such value, or has none held so.
+  traitsOf(this: Mut<this>, held: Type, parts: Ref<Type[]>): Trait[] {
+    const plain = this.plainOf(held);
+    if (parts.includes(held)) return [];
+    if (!isNumeric(plain) && plain !== "string") {
+      if (this.insidesOf(held).length === 0) return [];
+      let inside: Trait[] = [];
+      for (const m of parts) {
+        const low = this.lower(m);
+        // An object may have more fields than its type asks for.
+        const wider =
+          this.kindOf(m) === "object" &&
+          !this.isTuple(m) &&
+          this.fits(held, low);
+        if (low !== this.lower(held) && !wider) continue;
+        if (!this.toldByValue(m)) return [];
+        inside.push({ kind: "inside", type: m });
+      }
+      return inside;
+    }
+    let literals: Type[] = [];
+    let alike: Type[] = [];
+    let others: Type[] = [];
+    for (const m of parts) {
+      const low = this.lower(m);
+      const base = this.plainOf(low);
+      if (this.kindOf(m) === "literal") {
+        if (base === plain || (isNumeric(base) && isNumeric(plain)))
+          literals.push(m);
+      } else if (low === plain) alike.push(m);
+      else if (isNumeric(low) && isNumeric(plain)) others.push(m);
+    }
+    // A number of a kind the type hasn't is converted to one it has.
+    if (alike.length === 0) alike = others;
+    if (alike.length === 0) return [];
+    let out: Trait[] = [];
+    for (const m of alike) {
+      const r = this.recOf(m);
+      if (r?.kind === "pattern")
+        out.push({
+          kind: "pattern",
+          quasis: r.quasis.slice(),
+          holes: r.holes.slice(),
+        });
+      else if (r?.kind === "brand" && r.refine !== undefined)
+        out.push({ kind: "refine", refine: { ...r.refine } });
+      else return [];
+    }
+    for (const m of literals)
+      out.push({ kind: "literal", type: m as LiteralType });
+    return out;
+  }
+
+  // The parts of `type` with their brands and patterns, where a value read as `given` may be held as
+  // one without being one, which `traitsOf` then tells; undefined where none may.
+  toldApart(this: Mut<this>, given: Type, type: Type): Type[] | undefined {
+    if (!this.holdsBrand(type) && !this.holdsPattern(type)) return undefined;
+    if (!this.toldByValue(type)) return undefined;
+    const wanted = this.lowerKeepingBrands(type, true);
+    const parts = this.heldParts(wanted);
+    const from = this.lowerKeepingBrands(given, true);
+    for (const m of this.heldParts(from)) {
+      if (parts.includes(m)) continue;
+      if (this.insidesOf(m).length > 0 && parts.some((p) => this.fits(m, p)))
+        continue;
+      // An `unknown` may hold any of them as its base.
+      const low = this.lower(m);
+      const all = this.isUnknown(low) ? parts.map((p) => this.lower(p)) : [low];
+      for (const x of all) if (this.traitsOf(x, parts).length > 0) return parts;
+    }
+    return undefined;
   }
 
   // Whether a brand is anywhere in `t`, which lowering would make its base.

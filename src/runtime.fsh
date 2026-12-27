@@ -35,6 +35,7 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_str_next(ptr, ptr)",
   "declare void @fsh_rt_str_print(i32, ptr)",
   "declare i64 @fsh_rt_str_units(ptr)",
+  "declare i32 @fsh_rt_str_fits(ptr, ptr)",
   "declare i16 @fsh_rt_str_unit(ptr, i64)",
   "declare ptr @fsh_rt_str_at(ptr, i64)",
   "declare i64 @fsh_rt_str_index_of(ptr, ptr, i64)",

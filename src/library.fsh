@@ -41,7 +41,7 @@ import {
   JSON_VALUE_NAME,
   STD_BASE,
 } from "./std.fsh";
-import { nextId, respanExpr } from "./nodes.fsh";
+import { nextId, NodeMap, respanExpr } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
 import { simdTypeNamed } from "./typing.fsh";
 import {
@@ -103,7 +103,7 @@ import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 import { Coercion } from "./coercion.fsh";
 import { lookedAt } from "./unions.fsh";
-import type { Arenas, InstanceId } from "./arenas.fsh";
+import type { Arenas, InstanceId, Narrowing } from "./arenas.fsh";
 
 // What each explicit panic says before its message.
 export const PANICS: Record<string, string> = {
@@ -1316,6 +1316,22 @@ export class Library<C extends Context> {
         this.ctx.tables().typing.fits(whole, expected)
       )
         kept = element0;
+    }
+    if (kept !== element0) {
+      const parts = this.ctx.tables().typing.toldApart(element0, kept);
+      if (parts !== undefined) {
+        const narrowing: Narrowing = {
+          index: 0,
+          type: kept,
+          yes: true,
+          no: false,
+          proves: [parts],
+        };
+        let instance = this.ctx.instance();
+        if (instance.keptBy === undefined)
+          instance.keptBy = new NodeMap<Expr, Narrowing>();
+        instance.keptBy?.setId(e.id, narrowing);
+      }
     }
     const type =
       name === "map"

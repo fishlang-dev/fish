@@ -316,6 +316,14 @@ export class Arrays<H extends CodegenHost> {
     element: Type,
     kept: Type,
   ): void {
+    const told = this.host.cur().keptBy?.get(e);
+    if (told !== undefined) {
+      const is = new Conversions(this.host).holdsWhere(v, element, {
+        by: "traits",
+        parts: told.proves![0]!.slice(),
+      });
+      this.keptOnly(e, method, v, element, told.type, is);
+    }
     const typing: Ref<Typing> = this.host.tables.typing;
     const union = this.host.kindOf(element) === "union";
     const keeps = membersOf(typing, kept).map((m) => typing.unboxed(m));
@@ -323,7 +331,11 @@ export class Arrays<H extends CodegenHost> {
       union ? membersOf(typing, element) : [typing.unboxed(element)]
     ).filter((m) => !keeps.includes(typing.unboxed(m)));
     if (lost.length === 0) return;
-    const [fail, ok] = [this.host.label(), this.host.label()];
+    // `find` keeps what the predicate names, or null.
+    const named =
+      method === "filter"
+        ? kept
+        : this.host.tables.typing.unionType(keeps.filter((m) => m !== "null"));
     // A brand beside literals of its base may hold one of them, told by its value.
     if (new Conversions(this.host).toldByValue(element, kept)) {
       const held = new Conversions(this.host).holdsWhere(v, element, {
@@ -331,21 +343,33 @@ export class Arrays<H extends CodegenHost> {
         type: kept,
         unknown: false,
       });
-      this.host.emit(`br i1 ${held}, label %${ok}, label %${fail}`);
+      this.keptOnly(e, method, v, element, named, held);
     } else if (union) {
       const bad = new Conversions(this.host).holds(
         v,
         element as UnionType,
         lost,
       );
-      this.host.emit(`br i1 ${bad}, label %${fail}, label %${ok}`);
-    } else return;
+      const held = this.host.temp();
+      this.host.emit(`${held} = xor i1 ${bad}, true`);
+      this.keptOnly(e, method, v, element, named, held);
+    }
+  }
+
+  // Panics where `held` says that `v`, an element the callback's type predicate said is a `named`,
+  // isn't one.
+  private keptOnly(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    method: string,
+    v: string,
+    element: Type,
+    named: Type,
+    held: string,
+  ): void {
+    const [fail, ok] = [this.host.label(), this.host.label()];
+    this.host.emit(`br i1 ${held}, label %${ok}, label %${fail}`);
     this.host.startBlock(fail);
-    // `find` keeps what the predicate names, or null.
-    const named =
-      method === "filter"
-        ? kept
-        : this.host.tables.typing.unionType(keeps.filter((m) => m !== "null"));
     const shown = this.host.tables.typing.show(named);
     this.panicHeld(
       v,

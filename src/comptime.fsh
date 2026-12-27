@@ -5806,8 +5806,16 @@ function misjudged(
   const declared = typing.lower(own);
   const whole = pointedAt(typing, declared);
   const union = kindOf(typing, whole) === "union";
-  // A brand beside literals of its base is held as that base, told from them by its value.
-  if (!union && !isNumeric(whole) && whole !== "string") return undefined;
+  // A brand beside literals of its base is held as that base, told from them by its value, and what
+  // an array or an object holds may tell of it.
+  if (
+    !union &&
+    !isNumeric(whole) &&
+    whole !== "string" &&
+    (n.proves ?? []).length === 0 &&
+    n.leaves === undefined
+  )
+    return undefined;
   const unknown = typing.isUnknown(whole);
   const held = heldAs(typing, v, whole);
   const named = typing.lower(n.type);
@@ -5832,6 +5840,12 @@ function misjudged(
       !isAmong(typing, v, held, left, unknown) &&
       !(n.converted === true && hasExactly(typing, v, held, left));
   } else wrong = union && isAmong(typing, v, held, type, unknown);
+  const x = unwrapped(copyValue(v));
+  if (answer) {
+    for (const parts of n.proves ?? [])
+      if (!hasTrait(typing, x, held, parts)) wrong = true;
+  } else if (n.leaves !== undefined && !hasTrait(typing, x, held, n.leaves))
+    wrong = true;
   return wrong ? typing.show(held) : undefined;
 }
 
@@ -5847,6 +5861,82 @@ function leaves(
   const lowered = typing.lower(left);
   const type = pointedAt(typing, lowered);
   return isAmong(typing, v, held, type, true);
+}
+
+// Whether `v`, held as a `held`, is one of a type's `parts`, by its value where only that tells.
+function hasTrait(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  held: Type,
+  parts: Ref<Type[]>,
+): boolean {
+  if (isMember(v)) return hasTrait(typing, payload(v), held, parts);
+  const traits = typing.traitsOf(held, parts);
+  if (traits.length === 0) return true;
+  for (const t of traits) {
+    if (t.kind === "inside") {
+      if (insideHolds(typing, v, held, t.type)) return true;
+    } else if (
+      typeof v !== "bigint" &&
+      typeof v !== "number" &&
+      typeof v !== "string"
+    )
+      return true;
+    else if (t.kind === "refine") {
+      if (refinementHolds(t.refine, v)) return true;
+    } else if (t.kind === "pattern") {
+      if (typeof v === "string" && typing.holesFit(v, t.quasis, t.holes))
+        return true;
+    } else if (literalOfValue(typing, v, t.type) !== undefined) return true;
+  }
+  return false;
+}
+
+// Whether everything in `v`, an array, a Map, a Set, a tuple or an object held as `held`, is what a
+// `part` holds, by its value.
+function insideHolds(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  held: Type,
+  part: Type,
+): boolean {
+  if (v === null || typeof v !== "object") return true;
+  if (isMember(v)) return insideHolds(typing, payload(v), held, part);
+  const h = typing.recOf(held);
+  const p = typing.recOf(part);
+  if (v.kind === "array" && (h?.kind === "array" || h?.kind === "fixed")) {
+    if (p?.kind !== "array" && p?.kind !== "fixed") return true;
+    for (const x of v.items)
+      if (!partHolds(typing, x, h.element, p.element)) return false;
+  } else if (v.kind === "map" && h?.kind === "map" && p?.kind === "map") {
+    for (const [k, x] of v.entries.values())
+      if (
+        !partHolds(typing, k, h.key, p.key) ||
+        (!h.set && !partHolds(typing, x, h.value, p.value))
+      )
+        return false;
+  } else if (v.kind === "record" && p?.kind === "object")
+    for (const f of p.fields) {
+      const own = typing.field(held as ObjectType, f.name);
+      const x = v.fields.get(f.name);
+      if (own === undefined || x === undefined) continue;
+      if (!partHolds(typing, x, own.type, f.type)) return false;
+    }
+  return true;
+}
+
+// The same of one such part, declared an `own`, which a `part` holds as a `wants`.
+function partHolds(
+  typing: Mut<Typing>,
+  x: Ref<Value>,
+  own: Type,
+  wants: Type,
+): boolean {
+  const low = typing.lower(own);
+  const whole = pointedAt(typing, low);
+  const held = heldAs(typing, x, whole);
+  const parts = typing.heldParts(wants);
+  return hasTrait(typing, x, held, parts);
 }
 
 // Whether `v`, held as a `held`, is one of `t`: by its type, or by equalling a literal, which no

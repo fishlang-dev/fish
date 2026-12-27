@@ -23,6 +23,7 @@ function main(): void {
 // expect: fish with 4 fins bird with 2 wings
 // expect: 3
 // expect: 3
+
 // case: predicates_primitives
 function isText(x: string | i64 | null): x is string {
   return typeof x === "string";
@@ -37,6 +38,7 @@ function main(): void {
 // expect: FIN
 // expect: not text
 // expect: not text
+
 // case: predicates_method
 class Shelf {
   isBook(item: string | i64): item is string {
@@ -49,18 +51,21 @@ function main(): void {
   if (shelf.isBook(item)) console.log(item.length);
 }
 // expect: 4
+
 // case: predicates_not_a_parameter
 function bad(x: string | i64): y is string {
   return true;
 }
 function main(): void {}
 // error: a type predicate names one of the function's parameters, and 'y' isn't one
+
 // case: predicates_unassignable
 function bad(x: string | i64): x is boolean {
   return true;
 }
 function main(): void {}
 // error: a type predicate's type must be assignable to its parameter's type, and 'boolean' isn't a 'i64 | string'
+
 // case: predicates_asserts_is
 function assertText(x: string | i64): asserts x is string {
   if (typeof x !== "string") panic("not text");
@@ -71,6 +76,7 @@ function main(): void {
   console.log(x.toUpperCase());
 }
 // expect: DUNE
+
 // case: predicates_asserts_condition
 function check(cond: boolean, message: string): asserts cond {
   if (!cond) panic(message);
@@ -81,6 +87,7 @@ function main(): void {
   console.log(v + 1);
 }
 // expect: 8
+
 // case: predicates_asserts_method
 class Guard {
   present(x: string | null): asserts x is string {
@@ -94,6 +101,7 @@ function main(): void {
   console.log(name.length);
 }
 // expect: 3
+
 // case: predicates_asserts_failing
 function check(cond: boolean, message: string): asserts cond {
   if (!cond) panic(message);
@@ -104,6 +112,7 @@ function main(): void {
   console.log(v + 1);
 }
 // panic: not a number
+
 // case: predicates_asserts_lying_is
 function assertText(x: string | i64): asserts x is string {}
 function main(): void {
@@ -112,6 +121,7 @@ function main(): void {
   console.log(x.length);
 }
 // panic: the type predicate 'assertText' said 'x' is 'string', but it holds a 'i64'
+
 // case: predicates_asserts_lying_condition
 function holds(c: boolean): asserts c {}
 function main(): void {
@@ -120,14 +130,17 @@ function main(): void {
   console.log(x.length);
 }
 // panic: the assertion function 'holds' returned, but 'c' is false
+
 // case: predicates_asserts_not_boolean
 function present(x: string | null): asserts x {}
 function main(): void {}
 // error: 'asserts x' needs 'x' to be a 'boolean', as a condition is; write 'asserts x is T' to say what type it holds
+
 // case: predicates_asserts_async
 async function ready(x: boolean): asserts x {}
 function main(): void {}
 // error: an assertion function can't be async or a generator
+
 // case: predicates_lying_true
 class Fish {
   fins: i64;
@@ -141,6 +154,7 @@ function main(): void {
   if (isFish(p)) console.log(p.fins);
 }
 // panic: the type predicate 'isFish' said 'p' is 'Fish', but it holds a 'string'
+
 // case: predicates_lying_false
 function isText(x: string | i64): x is string {
   return false;
@@ -150,6 +164,7 @@ function main(): void {
   if (!isText(x)) console.log(x + 1);
 }
 // panic: the type predicate 'isText' said 'x' is not 'string', but it holds a 'string'
+
 // case: predicates_lying_about_a_long_type
 type Wide = { alpha: i64; bravo: i64; charlie: i64; delta: i64; echo: i64; foxtrot: i64; golf: i64; hotel: i64; india: i64; juliet: i64; kilo: i64; lima: i64; mike: i64; november: i64; oscar: i64; papa: i64; quebec: i64; romeo: i64; sierra: i64; tango: i64; uniform: i64; victor: i64; whiskey: i64; xray: i64; yankee: i64; zulu: i64 };
 function isText(_x: Ref<string | Wide>): _x is string {
@@ -161,6 +176,7 @@ function main(): void {
 }
 // panic: but it holds a '{ alpha: i64; bravo: i64; charlie: i64;
 // panic: xray: i64; yankee: i64; zulu: i64...'
+
 // case: predicates_lying_null_release
 // mode: release
 class Item {
@@ -175,6 +191,7 @@ function main(): void {
   if (present(r)) console.log(r.id);
 }
 // panic: the type predicate 'present' said 'r' is 'Ref<Item>', but it holds a 'null'
+
 // case: predicates_lying_number
 function isNum(x: i128 | bigint | u128): x is i128 {
   return typeof x === "number";
@@ -188,6 +205,7 @@ function main(): void {
 }
 // expect: num 6
 // panic: the type predicate 'isNum' said 'v' is 'i128', but the number it holds has no exact 'i128', as it is a 'u128'
+
 // case: predicates_honest_both_ways
 function isText(x: string | i64 | boolean): x is string {
   return typeof x === "string";
@@ -210,6 +228,7 @@ function main(): void {
 // expect: other 3
 // expect: other true
 // expect: false no
+
 // case: predicates_on_fields_and_literals
 function isText(x: string | i64): x is string {
   return typeof x === "string";
@@ -279,6 +298,7 @@ function main() {
   console.log(go({ kind: "export", body: { kind: "function", macro: true, body: [1] } }))
 }
 // expect: 2
+
 // case: predicates_filter_arrow
 function main(): void {
   const names: (string | null)[] = ["ada", null, "grace", null];
@@ -289,6 +309,7 @@ function main(): void {
 }
 // expect: ADA,GRACE
 // expect: 2
+
 // case: predicates_filter_named
 function isCount(x: i64 | string | null): x is i64 {
   return typeof x === "number";
@@ -301,6 +322,7 @@ function main(): void {
   console.log(total);
 }
 // expect: 8
+
 // case: predicates_filter_keeps_a_union
 function main(): void {
   const mixed: (i64 | string | boolean)[] = [1, "two", true, 3];
@@ -308,6 +330,7 @@ function main(): void {
   console.log(kept.length);
 }
 // expect: 3
+
 // case: predicates_find_arrow
 function main(): void {
   const values: (string | i64)[] = [4, "fin", 9];
@@ -318,6 +341,7 @@ function main(): void {
 }
 // expect: 3
 // expect: 10
+
 // case: predicates_every_and_some_take_predicates
 function main(): void {
   const values: (string | null)[] = ["a", "b"];
@@ -326,6 +350,7 @@ function main(): void {
 }
 // expect: true
 // expect: false
+
 // case: predicates_callback_unassignable
 function main(): void {
   const values: (string | null)[] = ["a"];
@@ -333,6 +358,7 @@ function main(): void {
   console.log(bad.length);
 }
 // error: a type predicate's type must be assignable to its parameter's type, and 'i64' isn't a 'null | string'
+
 // case: predicates_callback_not_a_parameter
 function main(): void {
   const values: (string | null)[] = ["a"];
@@ -340,6 +366,7 @@ function main(): void {
   console.log(bad.length);
 }
 // error: a type predicate names one of the function's parameters, and 'y' isn't one
+
 // case: predicates_filter_lying
 function main(): void {
   const values: (string | null)[] = ["a", null];
@@ -347,6 +374,7 @@ function main(): void {
   console.log(kept.length);
 }
 // panic: the type predicate given to 'filter' said an element is a 'string', but it is a 'null'
+
 // case: predicates_find_lying
 function main(): void {
   const values: (string | i64)[] = [7];
@@ -354,6 +382,7 @@ function main(): void {
   console.log(found === null);
 }
 // panic: the type predicate given to 'find' said an element is a 'string', but it is a 'i64'
+
 // case: predicates_stored_arrow_narrows
 function main(): void {
   const isText = (x: string | i64): x is string => typeof x === "string";
@@ -361,6 +390,7 @@ function main(): void {
   if (isText(v)) console.log(v.length);
 }
 // expect: 4
+
 // case: predicates_this_on_a_union
 class Fish {
   fins: i64;
@@ -388,6 +418,7 @@ function main(): void {
 // expect: 3
 // expect: 3
 // expect: no fins
+
 // case: predicates_this_on_a_field
 class Fish {
   fins: i64;
@@ -408,6 +439,7 @@ function main(): void {
   if (tank.pet.isFish()) console.log(tank.pet.fins);
 }
 // expect: 6
+
 // case: predicates_this_lying_true
 class Fish {
   fins: i64;
@@ -424,6 +456,7 @@ function main(): void {
   if (pet.isFish()) console.log(pet.fins);
 }
 // panic: the type predicate 'Bird.isFish' said 'pet' is 'Fish', but it holds a 'Bird'
+
 // case: predicates_this_lying_false
 class Fish {
   fins: i64;
@@ -440,6 +473,7 @@ function main(): void {
   if (!pet.isFish()) console.log(pet.wings);
 }
 // panic: the type predicate 'Fish.isFish' said 'pet' is not 'Fish', but it holds a 'Fish'
+
 // case: predicates_this_disagreeing
 // Members that don't all say `this is T` give a plain boolean.
 class Fish {
@@ -453,6 +487,7 @@ function main(): void {
   console.log(pet.isFish());
 }
 // expect: false
+
 // case: predicates_this_on_a_function
 function bad(x: i64): this is string {
   return x > 0;
@@ -461,6 +496,7 @@ function main(): void {
   console.log(bad(1));
 }
 // error: a 'this' type predicate is written on a method, which has a 'this'
+
 // case: predicates_asserts_this
 class Fish {
   check(): asserts this is Fish {}
@@ -469,6 +505,7 @@ function main(): void {
   new Fish().check();
 }
 // error: 'asserts this' type predicates are not supported yet
+
 // case: predicates_filter_returned_wider
 function isText(x: string | i64 | null): x is string {
   return typeof x === "string";
@@ -936,6 +973,7 @@ function main(): void {
   // panic: the type predicate 'isShort' said 'v' is not 'string', but it holds a 'string'
   console.log(next("abcdef"));
 }
+
 // case: predicates_beside_a_check
 // A predicate asked what a check has already answered takes nothing away from it, in either order.
 class A {
@@ -1013,6 +1051,7 @@ function main(): void {
     either<string | boolean>(true),
   );
 }
+
 // case: predicates_after_a_check_answering_wrongly
 class A {
   x: i64 = 1;
@@ -1033,6 +1072,7 @@ function main(): void {
   // panic: the type predicate 'isA' said 'v' is 'A', but it holds a 'B'
   console.log(f(new B()));
 }
+
 // case: predicates_true_of_a_member_of_a_type_argument
 // A type argument that is a union may hold what the predicate says, beside `null`.
 function isStr(v: Ref<unknown>): v is string {
@@ -1062,6 +1102,7 @@ function main(): void {
   // expect: sa o
   console.log(f(held<"a" | i64>("a", 9)), f(held<"a" | i64>(4, 9)));
 }
+
 // case: predicates_wrong_between_brands_read_as_another_base
 // A false answer about brands is checked by the member the value holds, as one without brands is.
 type P = string & { readonly __p: "P" };
@@ -1078,6 +1119,7 @@ function main(): void {
   console.log(text(true as S));
 }
 // panic: the type predicate 'isQS' said 'v' is not 'boolean & { __s: "S" } | i64 & { __q: "Q" }', but it holds a 'boolean'
+
 // case: predicates_wrong_twice_between_brands
 type P = string & { readonly __p: "P" };
 type Q = i64 & { readonly __q: "Q" };
@@ -1092,6 +1134,7 @@ function main(): void {
   console.log(either(true as S));
 }
 // panic: the type predicate 'isQS' said 'v' is not 'boolean & { __s: "S" } | i64 & { __q: "Q" }', but it holds a 'boolean'
+
 // case: predicates_wrong_about_a_brand_beside_null
 type Id = string & { readonly __id: "Id" };
 function isId(v: Id | i64 | null): v is Id {
@@ -1106,6 +1149,7 @@ function main(): void {
   console.log(f("abc" as Id));
 }
 // panic: the type predicate 'isId' said 'v' is not 'string & { __id: "Id" }', but it holds a 'string'
+
 // case: predicates_between_brands_of_one_base
 // Two brands of a string are one value as the program runs, so only the predicate tells them apart.
 type Id = string & { readonly __id: "Id" };
@@ -1126,6 +1170,7 @@ function main(): void {
   // expect: email a@b id x7 age 31
   console.log(kind("a@b" as Email), kind("x7" as Id), kind(30 as Age));
 }
+
 // case: predicates_between_patterns
 // Two patterns are one string as the program runs.
 type Get = `GET ${string}`;
@@ -1141,6 +1186,7 @@ function main(): void {
   // expect: get POST /a 4
   console.log(f("GET /a"), f("POST /a"), f(3));
 }
+
 // case: predicates_through_an_optional_reference
 class A {
   x: i64 = 1;
@@ -1166,6 +1212,7 @@ function main(): void {
   // expect: null bee 1 none 1
   console.log(f(null), f(new B()), f(new A()), g(null), g(new A()));
 }
+
 // case: predicates_wrong_through_an_optional_reference
 class A {
   x: i64 = 1;
@@ -1184,6 +1231,7 @@ function main(): void {
   console.log(f(new A()));
 }
 // panic: the type predicate 'isA' said 'v' is not 'A', but it holds a
+
 // case: predicates_wrong_about_a_field_of_a_brand
 type Id = string & { readonly __id: "Id" };
 type Age = i64 & { readonly __age: "Age" };
@@ -1200,6 +1248,7 @@ function main(): void {
   console.log(f({ key: "abc" as Id }));
 }
 // panic: the type predicate 'isNamed' said 'v' is not '{ key: string & { __id: "Id" } }', but it holds a '{ key: string }'
+
 // case: predicates_joined_to_a_typeof_check
 class A {
   x: i64 = 1;
@@ -1246,6 +1295,7 @@ function main(): void {
   // expect: a1 other
   console.log(h<A | i64>(new A()), h<A | i64>(4));
 }
+
 // case: predicates_then_a_check_for_null
 class A {
   x: i64 = 1;
@@ -1280,6 +1330,7 @@ function main(): void {
   // expect: other number null
   console.log(h<string | i64 | A>("s"), h<string | i64 | A>(4), h<i64>(null));
 }
+
 // case: predicates_joined_to_an_instanceof_check
 class A {
   x: i64 = 1;
@@ -1319,6 +1370,7 @@ function main(): void {
     g<i64>(null, 5),
   );
 }
+
 // case: brand_beside_enum_unknown
 // A number brand's guard that says no about an enum's member, which an unknown holds as a number
 // where the program also asks it for the literal 1.
@@ -1373,6 +1425,7 @@ function main(): void {
 // expect: port 8080 port
 // expect: bad port 8080
 // expect: true
+
 // case: brand_beside_literals_unknown
 // The same beside number literals, one or several, and beside another brand.
 type Port = number & { readonly __b: "Port" };
@@ -1425,6 +1478,7 @@ function main(): void {
 // expect: five five
 // expect: port 8080 port 8080
 // expect: pin 7 port 8080
+
 // case: brand_beside_enum_neither
 // A value the answer leaves no member for: not a Port, says the guard, and no Code either.
 // panic: the type predicate 'isPort' said 'v' is not 'number & { __b: "Port" }', but it holds a 'number'
@@ -1446,6 +1500,7 @@ function name(v: Ref<Port | Code>): string {
 function main(): void {
   console.log(name(500 as Port));
 }
+
 // case: brand_guard_after_typeof_unknown
 // An unknown found to be a number or a string is still that when a brand's guard says no, however
 // the unknown holds it.
@@ -1487,6 +1542,7 @@ function main(): void {
 // expect: string s
 // expect: path /a
 // expect: other
+
 // case: enum_beside_integer_brand
 // A brand of i64 beside a number enum is held as an i64, so an enum's member is told by its value.
 enum Code {
@@ -1572,6 +1628,7 @@ function main(): void {
 // expect: port 8080
 // expect: port 8080 port 8080 other other port
 // expect: null
+
 // case: enum_beside_string_brand
 // A brand of string beside a string enum, or beside string literals, is held as a string.
 enum Level {
@@ -1634,6 +1691,7 @@ function main(): void {
 // expect: path /x null
 // expect: L R path /x
 // expect: L R other other
+
 // case: enum_beside_brand_lies
 // A guard that says yes to a value that is none of the enum's members stops the program.
 enum Code {
@@ -1656,6 +1714,7 @@ function main(): void {
 }
 // expect: bad
 // panic: the type predicate 'isCode' said 'v' is 'Code', but it holds a 'i64'
+
 // case: string_brand_left_lies
 // A guard for a brand that says no to a value of neither type stops the program too.
 type Path = string & { readonly __brand: "Path" };
@@ -1674,6 +1733,7 @@ function main(): void {
 }
 // expect: R
 // panic: the type predicate 'isPath' said 'v' is not 'string & { __brand: "Path" }', but it holds a 'string'
+
 // case: number_brand_equal_to_member
 // A brand of another kind of number equals the enum's member or literal of the same value, in a
 // comparison, a switch and a match, while compiling as when running.
@@ -1732,6 +1792,7 @@ function main(): void {
 }
 // expect: bad ok port, one two slot null, bad ok port, true false
 // expect: bad ok port, one two slot null, bad ok port, true false
+
 // case: comptime_brand_read_as_member
 // A brand's value a guard finds to be an enum's member or a literal is one while compiling too.
 enum Code {
@@ -1785,6 +1846,7 @@ function main(): void {
   console.log(a === Code.Bad, b === Code.Bad, show(c), d, e);
 }
 // expect: true true two one two
+
 // case: comptime_brand_guard_lies
 // A guard that answers wrongly while compiling is reported at its call.
 type Port = number & { readonly __b: "Port" };
@@ -1803,6 +1865,7 @@ function main(): void {
   console.log(a);
 }
 // error: this comptime code panicked: the type predicate 'isBit' said 'v' is '1 | 2', but it holds a 'number'
+
 // case: filter_brand_beside_enum
 // A callback's guard finds an enum's member where a brand's value equals one, tagged or not.
 enum Code {
@@ -1847,6 +1910,7 @@ function main(): void {
 // expect: lo,hi
 // expect: lo,hi
 // expect: lo
+
 // case: filter_brand_beside_enum_lies
 enum Code {
   Ok = 1,
@@ -1863,6 +1927,7 @@ function main(): void {
   console.log(ports.filter((p) => isCode(p)));
 }
 // panic: the type predicate given to 'filter' said an element is a 'Code', but it is a 'i64'
+
 // case: find_string_brand_lies
 type Path = string & { readonly __b: "Path" };
 
@@ -1875,6 +1940,7 @@ function main(): void {
   console.log(paths.find((p) => isSide(p)) === null);
 }
 // panic: the type predicate given to 'find' said an element is a '"left" | "right"', but it is a 'string'
+
 // case: cast_brand_to_enum
 // `as` reads a brand's value as the enum's member or literal it equals.
 enum Code {
@@ -1925,6 +1991,7 @@ function main(): void {
 // expect: ok false, bad true, bad, ok
 // expect: lo lo lo
 // expect: lo hi
+
 // case: cast_brand_to_enum_neither
 enum Code {
   Ok = 1,
@@ -1940,6 +2007,7 @@ function main(): void {
   console.log(code(7 as Port) === Code.Ok);
 }
 // panic: 'as Code' failed: union held another member
+
 // case: guard_after_brand_assigned
 // A guard still finds the member a brand's value equals where only the brand is left.
 enum Code {
@@ -1998,6 +2066,7 @@ function main(): void {
 // expect: bad port ok ratio
 // expect: hi path
 // expect: ok ratio bad
+
 // case: brand_after_enum_guard
 // A brand a guard finds equal to an enum's member is still the brand, and the member where one is
 // wanted.
@@ -2073,6 +2142,7 @@ function main(): void {
 // expect: path lo LO true other
 // expect: port 1 other
 // expect: port 1 other other
+
 // case: guard_takes_more_than_its_type
 // A guard may say yes to a member that isn't of its type: any number is a `number`, and a string or a
 // number may equal an enum's member. Each is read as itself, or as the member it equals.
@@ -2136,6 +2206,7 @@ function main(): void {
   console.log(all());
 }
 // expect: num 1234567890123456789, text a, 1234567890123456789, some, some, none, Low, High, flag true, other, Lost, other, flag false, ABC
+
 // case: guard_takes_more_than_its_type_release
 // mode: release
 enum Level {
@@ -2198,6 +2269,7 @@ function main(): void {
   console.log(all());
 }
 // expect: num 1234567890123456789, text a, 1234567890123456789, some, some, none, Low, High, flag true, other, Lost, other, flag false, ABC
+
 // case: guard_takes_more_than_its_type_comptime
 enum Level {
   Low = "low",
@@ -2260,6 +2332,7 @@ function main(): void {
   console.log(folded);
 }
 // expect: num 1234567890123456789, text a, 1234567890123456789, some, some, none, Low, High, flag true, other, Lost, other, flag false, ABC
+
 // case: guard_number_beside_enum
 // A number no member equals is never read as one of the members.
 enum Code {
@@ -2281,6 +2354,7 @@ function main(): void {
   console.log(take(n as Port));
 }
 // expect: 9
+
 // case: guard_number_beside_enum_release
 // mode: release
 enum Code {
@@ -2302,6 +2376,7 @@ function main(): void {
   console.log(take(n as Port));
 }
 // expect: 9
+
 // case: guard_lies_folded_release
 // mode: release
 // A call run while compiling has its guards checked as running code does.
@@ -2316,6 +2391,7 @@ function main(): void {
   console.log(f(3));
 }
 // panic: the type predicate 'isText' said 'v' is 'string', but it holds a 'i64'
+
 // case: guard_lies_comptime
 function isText(v: Ref<unknown>): v is string {
   return true;
@@ -2329,6 +2405,7 @@ function main(): void {
   console.log(a);
 }
 // error: this comptime code panicked: the type predicate 'isText' said 'v' is 'string', but it holds a 'i64'
+
 // case: assertion_lies_comptime
 function check(c: boolean): asserts c {}
 function f(v: i64 | null): i64 {
@@ -2340,6 +2417,7 @@ function main(): void {
   console.log(a);
 }
 // error: this comptime code panicked: the assertion function 'check' returned, but 'c' is false
+
 // case: predicate_lies_no_folded_release
 // mode: release
 function isShort(s: string | i64): s is string {
@@ -2360,6 +2438,7 @@ function main(): void {
   // panic: the type predicate 'isShort' said 'v' is not 'string', but it holds a 'string'
   console.log(next("abcdef"));
 }
+
 // case: assertion_lies_folded_release
 // mode: release
 function mustBeNumber(_v: string | i64): asserts _v is i64 {}
@@ -2373,6 +2452,7 @@ function main(): void {
   // panic: the type predicate 'mustBeNumber' said 'v' is 'i64', but it holds a 'string'
   console.log(next<string>("a"));
 }
+
 // case: predicate_number_converts
 type W = i64 | string;
 type B = i64 | number | string;
@@ -2451,6 +2531,7 @@ function main(): void {
   // expect: 2.5 -1 2.5 1.25 -1 5 0.5 | 7.25 0.25 3.5 4.5 1.5 1.5 0.75 | <9007199254740993> 90071992547409939007199254740993 <a> aa null 1 5.5 8 -1
   console.log(all());
 }
+
 // case: predicate_number_converts_release
 // mode: release
 type W = i64 | string;
@@ -2530,6 +2611,7 @@ function main(): void {
   // expect: 2.5 -1 2.5 1.25 -1 5 0.5 | 7.25 0.25 3.5 4.5 1.5 1.5 0.75 | <9007199254740993> 90071992547409939007199254740993 <a> aa null 1 5.5 8 -1
   console.log(all());
 }
+
 // case: predicate_number_converts_comptime
 type W = i64 | string;
 type B = i64 | number | string;
@@ -2604,6 +2686,7 @@ function main(): void {
   // expect: 2.5 -1 2.5 1.25 -1 5 0.5 | 7.25 0.25 3.5 4.5 1.5 1.5 0.75 | <9007199254740993> 90071992547409939007199254740993 <a> aa null 1 8 -1
   console.log(ALL);
 }
+
 // case: predicate_number_inexact
 type W = i64 | string;
 function isNum(v: Ref<unknown>): v is number {
@@ -2621,6 +2704,7 @@ function main(): void {
   // panic: the type predicate 'isNum' said 'v' is 'number', but the number it holds has no exact 'number', as it is a 'i64'
   console.log(f(9007199254740993));
 }
+
 // case: predicate_number_inexact_release
 // mode: release
 type W = i64 | string;
@@ -2639,6 +2723,7 @@ function main(): void {
   // panic: the type predicate 'isNum' said 'v' is 'number', but the number it holds has no exact 'number', as it is a 'i64'
   console.log(f(9007199254740993));
 }
+
 // case: predicate_number_inexact_comptime
 type W = i64 | string;
 function isNum(v: Ref<unknown>): v is number {
@@ -2655,6 +2740,7 @@ function main(): void {
   console.log(A);
 }
 // error: this comptime code panicked: the type predicate 'isNum' said 'v' is 'number', but the number it holds has no exact 'number', as it is a 'i64'
+
 // case: predicate_integer_fraction
 function isInt(v: Ref<unknown>): v is i64 {
   return typeof v === "number";
@@ -2671,6 +2757,7 @@ function main(): void {
   // panic: the type predicate 'isInt' said 'v' is 'i64', but the number it holds has no exact 'i64', as it is a 'number'
   console.log(f(4.5));
 }
+
 // case: predicate_enum_of_number
 enum Level {
   Lo = 1,
@@ -2702,6 +2789,7 @@ function main(): void {
     nested("a"),
   );
 }
+
 // case: predicate_enum_of_number_release
 // mode: release
 enum Level {
@@ -2734,6 +2822,7 @@ function main(): void {
     nested("a"),
   );
 }
+
 // case: predicate_enum_of_number_comptime
 enum Level {
   Lo = 1,
@@ -2765,6 +2854,7 @@ function main(): void {
     comptime nested("a"),
   );
 }
+
 // case: predicate_lies_union_in_template
 function isNum(v: Ref<unknown>): v is number {
   return true;
@@ -2781,6 +2871,7 @@ function main(): void {
   // panic: the type predicate 'isNum' said 'v' is 'number', but it holds a 'string'
   console.log(f("a"));
 }
+
 // case: predicate_number_beside_brand
 type Metres = number & { readonly __brand: "Metres" };
 class G {
@@ -2797,6 +2888,7 @@ function main(): void {
   // panic: the type predicate 'G.static is' said 'o.v' is 'number', but the number it holds has no exact 'number', as it is a 'u64'
   console.log(twice({ v: 9007199254740993 as u64 }));
 }
+
 // case: predicate_string_is_no_number
 type Slug = string & { readonly __brand: "Slug" };
 function isPart(v: Ref<unknown>): v is i64 | Slug {
@@ -2816,6 +2908,7 @@ function main(): void {
   const p = part("x");
   console.log(typeof p === "number");
 }
+
 // case: predicate_two_values
 // Each value is read as its own guard said, whichever of them is used first.
 function isNum(v: Ref<unknown>): v is number {
@@ -2866,6 +2959,7 @@ function main(): void {
   console.log(all());
 }
 // expect: 2.5 3.5, no, 12 true, 5.5, -1, -2, 4.5, 4, 2.5, 7.5, 0, 5
+
 // case: predicate_two_values_release
 // mode: release
 function isNum(v: Ref<unknown>): v is number {
@@ -2916,6 +3010,7 @@ function main(): void {
   console.log(all());
 }
 // expect: 2.5 3.5, no, 12 true, 5.5, -1, -2, 4.5, 4, 2.5, 7.5, 0, 5
+
 // case: predicate_two_values_comptime
 function isNum(v: Ref<unknown>): v is number {
   return typeof v === "number";
@@ -2966,6 +3061,7 @@ function main(): void {
   console.log(made);
 }
 // expect: 2.5 3.5, no, 12 true, 5.5, -1, -2, 4.5, 4, 2.5, 7.5, 0, 5
+
 // case: predicate_number_beside_literal
 // A number beside a literal of its own kind stays itself.
 type Id = i64 & { readonly __brand: "Id" };
@@ -3014,6 +3110,7 @@ function main(): void {
   console.log(all());
 }
 // expect: 9 9, 0 0, 9, 7, no, 9, -3, 9, 8
+
 // case: predicate_number_beside_literal_release
 // mode: release
 type Id = i64 & { readonly __brand: "Id" };
@@ -3062,6 +3159,7 @@ function main(): void {
   console.log(all());
 }
 // expect: 9 9, 0 0, 9, 7, no, 9, -3, 9, 8
+
 // case: predicate_number_beside_literal_comptime
 type Id = i64 & { readonly __brand: "Id" };
 function isZero(v: Ref<unknown>): v is 0 | number {
@@ -3110,6 +3208,7 @@ function main(): void {
   console.log(made);
 }
 // expect: 9 9, 0 0, 9, 7, no, 9, -3, 9, 8
+
 // case: predicate_number_no_room_to_write
 function isNum(v: Ref<unknown>): v is number {
   return typeof v === "number";
@@ -3128,6 +3227,7 @@ function f(given: i64 | string): number {
 function main(): void {
   console.log(f(5));
 }
+
 // case: predicate_number_no_room_in_field
 function isNum(v: Ref<unknown>): v is number {
   return typeof v === "number";
@@ -3146,6 +3246,7 @@ function main(): void {
   let o: { v: i64 | string } = { v: 5 };
   console.log(f(o));
 }
+
 // case: predicate_twice_reads_the_last
 // An enum's member stays one under a second yes, though the first said no more than `number`.
 enum Num {
@@ -3166,6 +3267,7 @@ function main(): void {
   console.log(total(Num.Two), total(true));
 }
 // expect: 2 0
+
 // case: predicate_brand_equals_enum
 enum Code {
   Ok = 1,
@@ -3182,6 +3284,7 @@ function main(): void {
   console.log(isOk(1 as u8 as Small), isOk(2 as u8 as Small), isOk(null));
 }
 // expect: true false no
+
 // case: predicate_brand_equals_enum_release
 // mode: release
 enum Code {
@@ -3199,6 +3302,7 @@ function main(): void {
   console.log(isOk(1 as u8 as Small), isOk(2 as u8 as Small), isOk(null));
 }
 // expect: true false no
+
 // case: predicate_largest_u128_as_single
 function isSingle(v: Ref<unknown>): v is f32 {
   return typeof v === "number";
@@ -3210,6 +3314,7 @@ function main(): void {
   console.log(text(340282366920938463463374607431768211455));
 }
 // panic: the type predicate 'isSingle' said 'v' is 'f32', but the number it holds has no exact 'f32', as it is a 'u128'
+
 // case: predicate_largest_u128_as_single_release
 // mode: release
 function isSingle(v: Ref<unknown>): v is f32 {
@@ -3222,6 +3327,7 @@ function main(): void {
   console.log(text(340282366920938463463374607431768211455));
 }
 // panic: the type predicate 'isSingle' said 'v' is 'f32', but the number it holds has no exact 'f32', as it is a 'u128'
+
 // case: predicate_largest_u128_as_single_comptime
 function isSingle(v: Ref<unknown>): v is f32 {
   return typeof v === "number";
@@ -3234,6 +3340,7 @@ function main(): void {
   console.log(shown);
 }
 // error: this comptime code panicked: the type predicate 'isSingle' said 'v' is 'f32', but
+
 // case: predicate_small_integer_negated
 // A `u8` has no `-v`, but the number it was told to be has.
 function isWhole(v: Ref<unknown>): v is u8 {
@@ -3247,6 +3354,7 @@ function main(): void {
   console.log(flipped(2.0), flipped(0.5), flipped(null));
 }
 // expect: -2 none none
+
 // case: predicate_small_integer_negated_release
 // mode: release
 function isWhole(v: Ref<unknown>): v is u8 {
@@ -3260,6 +3368,7 @@ function main(): void {
   console.log(flipped(2.0), flipped(0.5), flipped(null));
 }
 // expect: -2 none none
+
 // case: predicate_small_integer_beside_enum
 enum Level {
   Low = "low",
@@ -3278,6 +3387,7 @@ function main(): void {
   console.log(flipped(7), flipped(null), kind(2 as u64), kind(3 as u8));
 }
 // expect: -7 none true 2 false 3
+
 // case: predicate_small_integer_beside_enum_release
 // mode: release
 enum Level {
@@ -3297,6 +3407,7 @@ function main(): void {
   console.log(flipped(7), flipped(null), kind(2 as u64), kind(3 as u8));
 }
 // expect: -7 none true 2 false 3
+
 // case: predicate_number_as_brand
 type Count = Brand<i64, "Count">;
 type Small = Brand<u8, "Small">;
@@ -3321,6 +3432,7 @@ function main(): void {
 }
 // expect: 8 -7 9 -8 10 -9 none
 // expect: 2 true 3 false
+
 // case: predicate_number_as_brand_release
 // mode: release
 type Count = Brand<i64, "Count">;
@@ -3346,6 +3458,7 @@ function main(): void {
 }
 // expect: 8 -7 9 -8 10 -9 none
 // expect: 2 true 3 false
+
 // case: predicate_number_past_brand
 type Count = Brand<i64, "Count">;
 type Small = Brand<u8, "Small">;
@@ -3368,6 +3481,7 @@ function main(): void {
   console.log(count(1), small(300 as u64));
 }
 // panic: the type predicate 'isSmall' said 'v' is
+
 // case: predicate_number_past_brand_release
 // mode: release
 type Count = Brand<i64, "Count">;
@@ -3391,6 +3505,7 @@ function main(): void {
   console.log(count(1), small(300 as u64));
 }
 // panic: the type predicate 'isSmall' said 'v' is
+
 // case: predicate_number_beside_strings
 type Es = "lo" | "hi";
 function isByte(v: Ref<unknown>): v is u8 | Es {
@@ -3418,6 +3533,7 @@ function main(): void {
 }
 // expect: num 5 lo other <5> <hi>
 // expect: num 5 lo <5>
+
 // case: comptime_union_f32_text
 function plus(v: f32 | string): string {
   return "" + v;
@@ -3444,6 +3560,7 @@ function main(): void {
 }
 // expect: 0.1 <0.10.1 0.1 0.1! x
 // expect: 0.1 <0.10.1 0.1 0.1! x
+
 // case: predicate_number_beside_literal_past
 type Size = u8 | 300 | "lo";
 function isSize(v: Ref<unknown>): v is Size {
@@ -4247,4 +4364,548 @@ function main(): void {
   console.log(f(5)(), f("a")(), f(null)());
   // expect: 2.5 a null
   console.log(g(5)(), g("a")(), g(null)());
+}
+
+// case: refinement_guard_right
+type Low = i64 & Range<0, 100>;
+type High = i64 & Range<200, 300>;
+type Short = string & MaxLength<3>;
+type Long = string & MinLength<5>;
+type Pixels = `${number}px`;
+type Pair = `${string}-${i64}`;
+type Named = `a${string}${string}z`;
+function isLow(x: Low | High): x is Low {
+  return x <= 100;
+}
+function isShort(s: Short | Long): s is Short {
+  return s.length <= 3;
+}
+function isPixels(s: Pixels | Pair | Named): s is Pixels {
+  return s.endsWith("px");
+}
+function isPair(s: Pair | Named): s is Pair {
+  return s.includes("-");
+}
+function low(p: Low): string {
+  return `low ${p}`;
+}
+function high(h: High): string {
+  return `high ${h}`;
+}
+function which(x: Low | High): string {
+  if (isLow(x)) return low(x);
+  return high(x);
+}
+function size(s: Short | Long): string {
+  return isShort(s) ? `short ${s}` : `long ${s}`;
+}
+function shape(s: Pixels | Pair | Named): string {
+  if (isPixels(s)) return `pixels ${s}`;
+  return isPair(s) ? `pair ${s}` : `named ${s}`;
+}
+function made(n: i64): i64 {
+  return n;
+}
+function text(s: string): string {
+  return s;
+}
+function atTop(): string {
+  return which(made(100) as Low);
+}
+const early = comptime atTop();
+function main(): void {
+  // expect: low 0
+  // expect: low 100
+  // expect: high 200
+  // expect: low 100
+  console.log(which(made(0) as Low));
+  console.log(which(made(100) as Low));
+  console.log(which(made(200) as High));
+  console.log(early);
+  // expect: short abc
+  // expect: short
+  // expect: long abcde
+  console.log(size(text("abc") as Short));
+  console.log(size(text("") as Short).trim());
+  console.log(size(text("abcde") as Long));
+  // expect: pixels -1.5e3px
+  // expect: pair --9223372036854775808
+  // expect: pair -0
+  // expect: named a😀z
+  // expect: named abcz
+  console.log(shape("-1.5e3px"));
+  console.log(shape("--9223372036854775808"));
+  console.log(shape("-0"));
+  console.log(shape("a😀z"));
+  console.log(shape("abcz"));
+  // expect: [ 1, 2 ]
+  const both: (Low | High)[] = [
+    made(1) as Low,
+    made(250) as High,
+    made(2) as Low,
+  ];
+  console.log(both.filter(isLow));
+}
+
+// case: refinement_guard_lies
+type Low = i64 & Range<0, 100>;
+type High = i64 & Range<200, 300>;
+function isLow(_x: Low | High): _x is Low {
+  return true;
+}
+function f(x: Low | High): void {
+  if (isLow(x)) console.log(x);
+}
+function made(n: i64): i64 {
+  return n;
+}
+function main(): void {
+  // expect: 5
+  f(made(5) as Low);
+  f(made(250) as High);
+}
+// panic: the type predicate 'isLow' said 'x' is 'i64 & Range<0, 100>', but it holds a 'i64'
+
+// case: refinement_guard_lies_release
+// mode: release
+type Low = i64 & Range<0, 100>;
+type High = i64 & Range<200, 300>;
+function isLow(_x: Low | High): _x is Low {
+  return true;
+}
+function f(x: Low | High): void {
+  if (isLow(x)) console.log(x);
+}
+function made(n: i64): i64 {
+  return n;
+}
+function main(): void {
+  f(made(250) as High);
+}
+// panic: the type predicate 'isLow' said 'x' is 'i64 & Range<0, 100>', but it holds a 'i64'
+
+// case: refinement_guard_no_lies
+type Low = i64 & Range<0, 100>;
+type High = i64 & Range<200, 300>;
+function isLow(_x: Low | High): _x is Low {
+  return false;
+}
+function f(x: Low | High): void {
+  if (!isLow(x)) console.log(x);
+}
+function made(n: i64): i64 {
+  return n;
+}
+function main(): void {
+  // expect: 250
+  f(made(250) as High);
+  f(made(50) as Low);
+}
+// panic: the type predicate 'isLow' said 'x' is not 'i64 & Range<0, 100>', but it holds a 'i64'
+
+// case: refinement_guard_length_lies
+type Short = string & MaxLength<3>;
+type Long = string & MinLength<5>;
+function isShort(_s: Short | Long): _s is Short {
+  return true;
+}
+function f(s: Short | Long): void {
+  if (isShort(s)) console.log(s);
+}
+function text(s: string): string {
+  return s;
+}
+function main(): void {
+  // expect: abc
+  f(text("abc") as Short);
+  f(text("abcde") as Long);
+}
+// panic: the type predicate 'isShort' said 's' is 'string & MaxLength<3>', but it holds a 'string'
+
+// case: template_guard_lies
+type Pixels = `${i64}px`;
+type Ems = `${i64}em`;
+function isPixels(_s: Pixels | Ems): _s is Pixels {
+  return true;
+}
+function f(s: Pixels | Ems): void {
+  if (isPixels(s)) console.log(s);
+}
+function main(): void {
+  // expect: 12px
+  f("12px");
+  f("12em");
+}
+// panic: the type predicate 'isPixels' said 's' is '`${i64}px`', but it holds a 'string'
+
+// case: refinement_guard_of_unknown_lies
+type Low = i64 & Range<0, 100>;
+function isLow(_x: Ref<unknown>): _x is Low {
+  return true;
+}
+function f(x: Ref<unknown>): void {
+  if (isLow(x)) console.log(x);
+}
+function main(): void {
+  // expect: 5
+  f(5);
+  f(250);
+}
+// panic: the type predicate 'isLow' said 'x' is 'i64 & Range<0, 100>', but it holds a 'i64'
+
+// case: refinement_asserts_lies
+type Low = i64 & Range<0, 100>;
+type High = i64 & Range<200, 300>;
+function sure(_x: Low | High): asserts _x is Low {}
+function f(x: Low | High): Low {
+  sure(x);
+  return x;
+}
+function made(n: i64): i64 {
+  return n;
+}
+function main(): void {
+  // expect: 5
+  console.log(f(made(5) as Low));
+  console.log(f(made(250) as High));
+}
+// panic: the type predicate 'sure' said 'x' is 'i64 & Range<0, 100>', but it holds a 'i64'
+
+// case: refinement_filter_lies
+type Low = i64 & Range<0, 100>;
+type High = i64 & Range<200, 300>;
+function made(n: i64): i64 {
+  return n;
+}
+function main(): void {
+  const both: (Low | High)[] = [made(1) as Low, made(250) as High];
+  // expect: 1
+  console.log(both.find((_x): _x is Low => true) ?? "none");
+  console.log(both.filter((_x): _x is Low => true));
+}
+// panic: the type predicate given to 'filter' said an element is a 'i64 & Range<0, 100>', but it is a 'i64'
+
+// case: refinement_guard_lies_comptime
+type Low = i64 & Range<0, 100>;
+type High = i64 & Range<200, 300>;
+function isLow(_x: Low | High): _x is Low {
+  return true;
+}
+function f(n: i64): i64 {
+  const x: Low | High = n as High;
+  return isLow(x) ? x : 0;
+}
+const a = comptime f(250);
+function main(): void {
+  console.log(a);
+}
+// error: this comptime code panicked: the type predicate 'isLow' said 'x' is 'i64 & Range<0, 100>', but it holds a 'i64'
+
+// case: predicate_keeps_literals_that_fit
+type Low = i64 & Range<0, 10>;
+type Mid = i64 & Range<0, 100>;
+type High = i64 & Range<200, 300>;
+type Wide = i64 & Range<50, 300>;
+type Short = string & MaxLength<3>;
+type Pixels = `${i64}px`;
+type Long = string & MinLength<20>;
+enum Level {
+  Quiet = 5,
+  Loud = 250,
+}
+function small(x: i64): x is Low | Mid {
+  return x >= 0 && x <= 100;
+}
+function smallOrNull(x: i64 | null): x is Low | Mid | null {
+  return x === null || (x >= 0 && x <= 100);
+}
+function brief(s: string): s is Short | Pixels {
+  return s.length <= 3 || s.endsWith("px");
+}
+function wantSmall(x: i64): asserts x is Low | Mid {
+  if (x > 100) panic("too large");
+}
+function five(n: 5): string {
+  return `five ${n}`;
+}
+function high(n: High): string {
+  return `high ${n}`;
+}
+function a(x: 5 | High): string {
+  return small(x) ? five(x) : high(x);
+}
+function b(x: 5 | 500 | null): string {
+  if (!smallOrNull(x)) return `no ${x === 500}`;
+  return `yes ${x ?? "none"}`;
+}
+function c(x: 5 | Wide): string {
+  return small(x) ? `yes ${x}` : `no ${x}`;
+}
+function d(x: Level | High): string {
+  return small(x) ? `yes ${x === Level.Quiet}` : `no ${x}`;
+}
+function e(s: "off" | "auto" | Long): string {
+  return brief(s) ? `yes ${s}` : `no ${s}`;
+}
+function g(x: 5 | High): string {
+  wantSmall(x);
+  return five(x);
+}
+function made(n: i64): i64 {
+  return n;
+}
+const early = comptime a(5);
+function main(): void {
+  // expect: five 5 high 250 five 5
+  console.log(a(5), a(made(250) as High), early);
+  // expect: yes 5 no true yes none
+  console.log(b(5), b(500), b(null));
+  // expect: yes 5 yes 75 no 250
+  console.log(c(5), c(made(75) as Wide), c(made(250) as Wide));
+  // expect: yes true no 250 no 251
+  console.log(d(Level.Quiet), d(Level.Loud), d(made(251) as High));
+  // expect: yes off no auto
+  console.log(e("off"), e("auto"));
+  // expect: five 5
+  console.log(g(5));
+}
+
+// case: predicate_drops_refinement_beside_literal
+type Low = i64 & Range<0, 10>;
+type Mid = i64 & Range<0, 100>;
+type High = i64 & Range<200, 300>;
+function small(x: i64): x is Low | Mid {
+  return x <= 100;
+}
+function high(h: High): i64 {
+  return h;
+}
+function f(x: 5 | High): i64 {
+  return small(x) ? high(x) : 0;
+}
+function main(): void {
+  console.log(f(5));
+}
+// error: argument of type '5' is not assignable to parameter of type 'i64 & Range<200, 300>'
+
+// case: refinement_guard_bounds
+type Least = i64 & Range<-9223372036854775808, 0>;
+type Most = i64 & Range<1, 9223372036854775807>;
+type Near = u64 & Range<0, 9223372036854775807>;
+type Far = Brand<u64, "Far">;
+type Inner = i128 & Range<-9223372036854775808, 9223372036854775807>;
+type Outer = Brand<i128, "Outer">;
+type Unit = f64 & Range<0, 1>;
+type Plain = Brand<f64, "Plain">;
+function least(x: Least | Most): x is Least {
+  return x <= 0;
+}
+function near(x: Near | Far): x is Near {
+  return x <= 9223372036854775807;
+}
+function inner(x: Inner | Outer): x is Inner {
+  return x >= -9223372036854775808 && x <= 9223372036854775807;
+}
+function unit(x: Unit | Plain): x is Unit {
+  return x >= 0 && x <= 1;
+}
+function anyUnit(_x: Unit | Plain): _x is Unit {
+  return true;
+}
+function i(x: Least | Most): string {
+  return least(x) ? `least ${x}` : `most ${x}`;
+}
+function u(x: Near | Far): string {
+  return near(x) ? `near ${x}` : `far ${x}`;
+}
+function w(x: Inner | Outer): string {
+  return inner(x) ? `inner ${x}` : `outer ${x}`;
+}
+function v(x: Unit | Plain): string {
+  return unit(x) ? `unit ${1 / x}` : `plain ${x}`;
+}
+async function wrong(x: Unit | Plain): Promise<string> {
+  return anyUnit(x) ? `unit ${x}` : "plain";
+}
+function made(n: i64): i64 {
+  return n;
+}
+function real(n: f64): f64 {
+  return n;
+}
+async function main(): Promise<void> {
+  // expect: least -9223372036854775808 least 0 most 1 most 9223372036854775807
+  console.log(
+    i((made(-9223372036854775807) - 1) as Least),
+    i(made(0) as Least),
+    i(made(1) as Most),
+    i(made(9223372036854775807) as Most),
+  );
+  const top: u64 = 18446744073709551615;
+  // expect: near 0 near 9223372036854775807 far 9223372036854775808 far 18446744073709551615
+  console.log(
+    u((top - top) as Near),
+    u((top / 2) as Near),
+    u((top / 2 + 1) as Far),
+    u(top as Far),
+  );
+  const past: i128 = (made(9223372036854775807) as i128) + 1;
+  // expect: inner 9223372036854775807 outer 9223372036854775808
+  // expect: inner -9223372036854775808 outer -9223372036854775809
+  console.log(w((past - 1) as Inner), w(past as Outer));
+  console.log(w(-past as Inner), w((-past - 1) as Outer));
+  // expect: unit -Infinity unit 1 plain NaN plain -Infinity
+  console.log(
+    v(real(-0.0) as Unit),
+    v(real(1) as Unit),
+    v((real(0) / 0) as Plain),
+    v((real(-1) / 0) as Plain),
+  );
+  for (const x of [real(0) / 0, real(-1) / 0, real(1.5), real(-0.0)])
+    try {
+      console.log(await spawn(wrong(x as Plain)).join());
+    } catch (e) {
+      console.log(e.message.includes("said 'x'"));
+    }
+  // expect: true
+  // expect: true
+  // expect: true
+  // expect: unit 0
+}
+
+// case: predicate_reads_what_a_container_holds
+type Low = i64 & Range<0, 100>;
+type High = i64 & Range<50, 300>;
+type Pixels = `${i64}px`;
+type Ems = `${i64}em`;
+type Row<T> = { v?: T; next: [string, ...T[]] };
+type Lows = Low[] | High[];
+type Rows = Row<Low>[] | Row<High>[];
+function lows(x: Ref<i64[]>): x is Low[] {
+  return x.every((n) => n <= 100);
+}
+function rows(x: Ref<Row<i64>[]>): x is Row<Low>[] {
+  return x.every((r) => (r.v ?? 0) <= 100);
+}
+function pixels(x: Ref<string[]>): x is Pixels[] {
+  return x.length === 0 || x[0].endsWith("px");
+}
+function made(n: i64): i64 {
+  return n;
+}
+function a(x: Lows): string {
+  if (lows(x)) return `low ${x.length}`;
+  return `high ${x.length}`;
+}
+function r(x: Rows): string {
+  return rows(x) ? `low ${x.length}` : `high ${x.length}`;
+}
+function p(x: Pixels[] | Ems[]): string {
+  return pixels(x) ? `px ${x.length}` : `em ${x.length}`;
+}
+async function run(n: i64): Promise<string> {
+  const none: High[] = [];
+  const near = made(60) as High;
+  const far = made(250) as High;
+  const one: Row<High> = { next: ["x", near] };
+  const two: Row<High> = { next: ["x", far] };
+  switch (n) {
+    case 0:
+      return a(none);
+    case 1:
+      return a([near, made(99) as High] as High[]);
+    case 2:
+      return a([near, far] as High[]);
+    case 3:
+      return r([one]);
+    case 4:
+      return r([one, two]);
+    case 5:
+      return p(["1px", "-2px"]);
+    default:
+      return p(["1em"]);
+  }
+}
+async function main(): Promise<void> {
+  // expect: low 0
+  // expect: low 2
+  // expect: high 2
+  // expect: low 1
+  // expect: wrong
+  // expect: px 2
+  // expect: em 1
+  for (let n = 0; n < 7; n++)
+    try {
+      console.log(await spawn(run(n)).join());
+    } catch (e) {
+      console.log(
+        e.message.includes("the type predicate") ? "wrong" : e.message,
+      );
+    }
+}
+
+// case: array_predicate_lies
+type Low = i64 & Range<0, 100>;
+type High = i64 & Range<200, 300>;
+function lows(_x: Ref<Low[] | High[]>): _x is Low[] {
+  return true;
+}
+function need(p: Low): string {
+  return `need ${p}`;
+}
+function f(x: Ref<Low[] | High[]>): string {
+  return lows(x) ? need(x[0]) : "high";
+}
+function made(n: i64): i64 {
+  return n;
+}
+function main(): void {
+  const few: Low[] = [made(5) as Low];
+  // expect: need 5
+  console.log(f(few));
+  const many: High[] = [made(250) as High];
+  console.log(f(many));
+}
+// panic: the type predicate 'lows' said 'x' is 'i64 & Range<0, 100>[]', but it holds a 'i64[]'
+
+// case: array_predicate_lies_comptime
+type Low = i64 & Range<0, 100>;
+type High = i64 & Range<200, 300>;
+function lows(_x: Ref<Low[] | High[]>): _x is Low[] {
+  return true;
+}
+function f(n: i64): i64 {
+  const x: Low[] | High[] = [n as High];
+  return lows(x) ? x[0] : 0;
+}
+const early = comptime f(250);
+function main(): void {
+  console.log(early);
+}
+// error: the type predicate 'lows' said 'x' is 'i64 & Range<0, 100>[]', but it holds a 'i64[]'
+
+// case: map_and_set_predicates_lie
+// What a Map or a Set holds is checked too, entries taken out left aside.
+type Low = i64 & Range<0, 9>;
+type High = i64 & Range<100, 200>;
+type Lows = Map<string, Low>;
+type Highs = Map<string, High>;
+function isLows(v: Ref<Lows | Highs>, says: boolean): v is Lows {
+  return says;
+}
+function first(v: Ref<Lows | Highs>, says: boolean): i64 {
+  if (isLows(v, says)) return v.get("a") ?? 0;
+  return -1;
+}
+function main(): void {
+  let lows: Lows = new Map([
+    ["z", 5 as Low],
+    ["a", 3 as Low],
+  ]);
+  lows.delete("z");
+  const highs: Highs = new Map([["a", 150 as High]]);
+  // expect: 3 -1
+  console.log(first(lows, true), first(highs, false));
+  // panic: the type predicate 'isLows' said 'v' is
+  console.log(first(highs, true));
 }
