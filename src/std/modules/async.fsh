@@ -55,8 +55,9 @@ async function mapWorker<T, R>(
   let done: { index: i64; value: R }[] = [];
   while (true) {
     const next = work.queue.update((q): { index: i64; item: T } | null => {
-      const item = q.left.pop();
-      if (item === undefined) return null;
+      if (q.left.length === 0) return null;
+      // Not '!', which would panic on an item that is null.
+      const item = q.left.pop() as T;
       const index = q.taken;
       q.taken += 1;
       return { index, item };
@@ -120,11 +121,11 @@ class Closing<T> {
 
 async function bufferFill<T>(
   source: AsyncGenerator<T>,
-  ch: Channel<T>,
+  ch: Channel<{ value: T }>,
 ): Promise<void> {
-  using _closing = new Closing<T>(ch.clone());
+  using _closing = new Closing<{ value: T }>(ch.clone());
   let s = source;
-  for await (const v of s) await ch.send(v);
+  for await (const value of s) await ch.send({ value });
 }
 
 // The source's items, read ahead by a task of their own while the consumer works, up to capacity
@@ -134,12 +135,13 @@ export async function* buffered<T>(
   capacity: i64,
 ): AsyncGenerator<T> {
   assert(capacity >= 1, "buffered's capacity must be at least 1");
-  const ch = new Channel<T>(capacity);
+  // Each item wrapped, as a Channel can't carry one that is null.
+  const ch = new Channel<{ value: T }>(capacity);
   const producer = spawn(bufferFill<T>(source, ch.clone()));
   while (true) {
     const v = await ch.receive();
     if (v === null) break;
-    yield v;
+    yield v.value;
   }
   await producer;
 }
@@ -334,12 +336,13 @@ function throttleEnter<A>(
   });
 }
 
-// The call queued when the window ends, which opens the next window.
-function throttleLeave<A>(window: Ref<Window<A>>, ms: i64): A | undefined {
-  return window.held.update((w): A | undefined => {
+// The call queued when the window ends, in an array as its argument may be null, which opens the
+// next window.
+function throttleLeave<A>(window: Ref<Window<A>>, ms: i64): A[] {
+  return window.held.update((w): A[] => {
     w.armed = false;
-    const q = w.queued.pop();
-    if (q !== undefined) w.until = Date.now() + ms;
+    const q = w.queued.splice(0);
+    if (q.length > 0) w.until = Date.now() + ms;
     return q;
   });
 }
@@ -352,14 +355,13 @@ export function throttle<A>(fn: (arg: A) => void, ms: i64): (arg: A) => void {
   const call: (arg: A) => void = fn;
   return (arg: A) => {
     let go = throttleEnter<A>(window, ms, arg);
-    const first = go.lead.pop();
-    if (first !== undefined) call(first);
+    if (go.lead.length > 0) call(go.lead.pop() as A);
     if (go.wait <= 0) return;
     const s = window.clone();
     const run = call.clone();
     setTimeout(() => {
-      const last = throttleLeave<A>(s, ms);
-      if (last !== undefined) run(last);
+      let last = throttleLeave<A>(s, ms);
+      if (last.length > 0) run(last.pop() as A);
     }, go.wait);
   };
 }
@@ -373,8 +375,8 @@ export function throttleAsync<A>(
   const window = newWindow<A>();
   return (arg: A) => {
     let go = throttleEnter<A>(window, ms, arg);
-    const first = go.lead.pop();
-    if (first !== undefined) {
+    if (go.lead.length > 0) {
+      const first = go.lead.pop() as A;
       const run = fn.clone();
       setTimeout((v: A) => runAsync<A>(run.clone(), v), 0, first);
     }
@@ -390,8 +392,8 @@ async function throttleTrail<A>(
   ms: i64,
   run: (arg: A) => Promise<void>,
 ): Promise<void> {
-  const last = throttleLeave<A>(window, ms);
-  if (last !== undefined) await run(last);
+  let last = throttleLeave<A>(window, ms);
+  if (last.length > 0) await run(last.pop() as A);
 }
 
 async function runAsync<A>(

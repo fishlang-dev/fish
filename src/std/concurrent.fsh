@@ -3,7 +3,8 @@
 // another. Nothing is lent out past a shard's lock: 'get' gives a clone, and 'with' and 'update'
 // run a callback on the value while the lock is held, which can't 'await'.
 class ConcurrentMap<K, V> {
-  private shards: RwLock<Map<K, V>>[] = [];
+  // Each value wrapped, so one that is itself null isn't taken for a missing key.
+  private shards: RwLock<Map<K, { value: V }>>[] = [];
   constructor(options?: { shards?: i64 }) {
     const n =
       options === undefined || options.shards === undefined
@@ -11,7 +12,7 @@ class ConcurrentMap<K, V> {
         : options.shards;
     // Fewer than one shard is one.
     for (let i = 0; i < n || i === 0; i++)
-      this.shards.push(new RwLock(new Map<K, V>()));
+      this.shards.push(new RwLock(new Map<K, { value: V }>()));
   }
   private shardOf(k: Ref<K>): usize {
     return (__keyHash(k.clone()) % (this.shards.length as u64)) as usize;
@@ -20,7 +21,7 @@ class ConcurrentMap<K, V> {
     return this.shards[this.shardOf(k)].read((m): V | undefined => {
       const found = m.get(k);
       if (found === undefined) return undefined;
-      return found.clone();
+      return found.value.clone();
     });
   }
   has(k: K): boolean {
@@ -28,7 +29,7 @@ class ConcurrentMap<K, V> {
   }
   set(k: K, v: V): void {
     this.shards[this.shardOf(k)].update((m) => {
-      m.set(k, v);
+      m.set(k, { value: v });
     });
   }
   delete(k: K): boolean {
@@ -45,19 +46,19 @@ class ConcurrentMap<K, V> {
     return this.shards[this.shardOf(k)].read((m): R | undefined => {
       const found = m.get(k);
       if (found === undefined) return undefined;
-      return fn(found);
+      return fn(found.value);
     });
   }
   // Changes the key's value in place; false when the key is absent.
   update(k: K, fn: (v: Mut<V>) => void): boolean {
     return this.shards[this.shardOf(k)].update((m) =>
-      m.update(k, (v) => fn(v)),
+      m.update(k, (kept) => fn(kept.value)),
     );
   }
   // Changes the key's value in place, or adds 'value' when the key is absent, in one hold of the lock.
   upsert(k: K, value: V, fn: (v: Mut<V>) => void): void {
     this.shards[this.shardOf(k)].update((m) => {
-      if (!m.update(k.clone(), (v) => fn(v))) m.set(k, value);
+      if (!m.update(k.clone(), (kept) => fn(kept.value))) m.set(k, { value });
     });
   }
 }

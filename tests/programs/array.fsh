@@ -1989,3 +1989,14 @@ function main(): void {
     entries.lastIndexOf({ name: "c", size: 1 }),
   );
 }
+// case: flat_keeps_refinements
+// expect: 3 [ 1, 2, 3 ]
+type Age = i64 & Range<0, 150>;
+function count(ages: Ref<Age[]>): usize {
+  return ages.length;
+}
+function main() {
+  const families: Age[][] = [[1, 2], [3]];
+  const all = families.flat();
+  console.log(count(all), all);
+}

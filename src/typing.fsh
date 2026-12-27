@@ -1275,6 +1275,8 @@ export type Combined = {
   kind: "all" | "race" | "allSettled" | "any" | "select";
   futures: (FutureType | HandleType | DynType)[];
   array?: ArrayType;
+  // What each of the array's futures gives as written, whose refinements `array` has lost.
+  given?: Type;
   aggregate?: ClassType;
   signals?: boolean[];
   at: { start: usize; end: usize };
@@ -3656,7 +3658,7 @@ export class Typing {
   combinedOf = new TypeMap<FutureType, Combined>();
 
   // What a future in a combined one gives, null for nothing, and what it throws.
-  private givenBy(f: FutureType | HandleType | DynType): Type {
+  givenBy(f: FutureType | HandleType | DynType): Type {
     const r = this.rec(f);
     const gives = r.kind === "dyn" ? this.promiseElement(r.of)! : r.gives;
     return gives === "void" ? "null" : gives;
@@ -3753,17 +3755,18 @@ export class Typing {
   combinedFuture(this: Mut<this>, combined: Combined): FutureType {
     const { kind, aggregate } = combined;
     if (combined.array !== undefined) {
-      const given = this.givenBy(this.rec(combined.array).element as DynType);
-      const kept =
-        kind === "allSettled" ? this.settledType(given, undefined) : given;
+      const stored = this.givenBy(this.rec(combined.array).element as DynType);
+      const settled = kind === "allSettled";
+      const kept = settled ? this.settledType(stored, undefined) : stored;
+      const written = combined.given ?? stored;
+      const given = settled ? this.settledType(written, undefined) : written;
       const frame: Field[] = [
         { name: "state", type: "i32" },
         { name: "futures", type: combined.array },
         { name: "values", type: this.arrayType(kept) },
         { name: "flags", type: this.arrayType("u8") },
       ];
-      const gives =
-        kind === "all" || kind === "allSettled" ? this.arrayType(kept) : given;
+      const gives = kind === "all" || settled ? this.arrayType(given) : given;
       return this.makeCombinedFuture(
         combined,
         gives,
@@ -6598,12 +6601,17 @@ export class Typing {
         combined.array === undefined
           ? undefined
           : (this.replaced(combined.array, swap) as ArrayType);
+      const given =
+        combined.given === undefined
+          ? undefined
+          : this.replaced(combined.given, swap);
       if (
         !futures.some((f, i) => f !== combined.futures[i as usize]) &&
-        array === combined.array
+        array === combined.array &&
+        given === combined.given
       )
         return t;
-      return this.combinedFuture({ ...combined, futures, array });
+      return this.combinedFuture({ ...combined, futures, array, given });
     }
     const leaf = this.leafOf.get(t as FutureType);
     if (leaf !== undefined && leaf.method === "next") {

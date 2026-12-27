@@ -688,9 +688,11 @@ function __streamCancelsLast<T>(
 function __streamTaken<T>(
   tee: Ref<shared<{ left: Lock<T[]>; right: Lock<T[]>; gate: Semaphore }>>,
   side: i64,
-): T | null {
-  if (side === 0) return tee.left.update((q) => q.shift());
-  return tee.right.update((q) => q.shift());
+): { value: T } | null {
+  const next = (q: Mut<T[]>): { value: T } | null =>
+    q.length === 0 ? null : { value: q.shift() as T };
+  if (side === 0) return tee.left.update((q) => next(q));
+  return tee.right.update((q) => next(q));
 }
 
 // A tee branch's next value, read from the source by one branch at a time: what the other branch
@@ -702,7 +704,7 @@ async function __streamTeeRead<T>(
 ): Promise<ReadableStreamReadResult<T>> throws Error {
   const _turn = await tee.gate.acquire();
   const queued = __streamTaken<T>(tee, side);
-  if (queued !== null) return { done: false, value: queued };
+  if (queued !== null) return { done: false, value: queued.value };
   const r = await __streamRead<T>(source);
   if (r.done === true) return r;
   const copy = r.value.clone();
@@ -757,7 +759,7 @@ async function* __streamBranch<T>(
   while (true) {
     const queued = __streamTaken<T>(tee, side);
     if (queued !== null) {
-      yield queued;
+      yield queued.value;
       continue;
     }
     try {
@@ -817,10 +819,9 @@ class __StreamPiping<T> {
   [Symbol.dispose](this: Mut<this>) {
     this.to.__flowing().unpiped();
     const reason = __streamPanic();
-    const chunk = this.chunk.pop();
     if (reason !== null) this.to.__abort(reason);
-    else if (chunk !== null && this.to.__flowing().why() === null)
-      this.to.__write(chunk);
+    else if (this.chunk.length > 0 && this.to.__flowing().why() === null)
+      this.to.__write(this.chunk.pop() as T);
     this.to.__unlock();
     this.from.__unlock();
   }
@@ -855,7 +856,7 @@ async function __streamPipe<T>(
         await waiter.receive();
       }
       to.__open();
-      to.__write(pipe.chunk.pop()!);
+      to.__write(pipe.chunk.pop() as T);
     }
     to.__open();
     flow.unpiped();
@@ -1243,7 +1244,7 @@ class ReadableStreamDefaultController<T> {
   __drain(): T[] {
     return this.state.items.update((xs) => {
       let out: T[] = [];
-      while (xs.length > 0) out.push(xs.pop()!);
+      while (xs.length > 0) out.push(xs.pop() as T);
       return out;
     });
   }
@@ -1310,7 +1311,7 @@ async function* __streamPulled<T>(
       }
       given = false;
       controller.__took();
-      yield queued.pop()!;
+      yield queued.pop() as T;
       continue;
     }
     if (closed !== 0) {

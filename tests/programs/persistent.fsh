@@ -51,3 +51,24 @@ function main() {
   seen.sort();
   console.log(seen.join(","));
 }
+// case: persistent_null_values
+// expect: 3 [ null, 'a', null ] [ null, null, null ]
+// expect: 2 true false
+// expect: 1 false
+import { PersistentList, PersistentMap } from "std:collections";
+function main() {
+  let l = new PersistentList<string | null>();
+  l = l.push(null);
+  l = l.push("a");
+  l = l.push(null);
+  let all: (string | null)[] = [];
+  for (const x of l) all.push(x);
+  console.log(l.length, all, l.set(1, null).toArray());
+  let m = new PersistentMap<string, string | null>();
+  m = m.set("a", null);
+  m = m.set("b", "1");
+  m = m.set("a", null);
+  console.log(m.size, m.has("a"), m.has("c"));
+  m = m.delete("a");
+  console.log(m.size, m.has("a"));
+}

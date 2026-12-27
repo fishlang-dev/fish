@@ -2304,7 +2304,10 @@ export class Builtins<C extends Context> {
     let levels: bigint = 0n;
     while (depth < 0n || levels < depth) {
       const element = this.typing().rec(result).element;
-      const inner = this.ctx.tables().typing.lower(element);
+      // Lowering an array would lose the refinements of what it holds.
+      const inner = isArray(this.typing(), element)
+        ? element
+        : this.ctx.tables().typing.lower(element);
       if (isArray(this.typing(), inner)) {
         result = inner as ArrayType;
         levels += 1n;

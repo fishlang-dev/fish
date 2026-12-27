@@ -84,6 +84,8 @@ export class AsyncLocalStorage<T> {
       while (id !== 0) {
         const v = s.stores.get(id);
         if (v !== null) return v.clone();
+        // A run whose store is null hides the one around it.
+        if (s.stores.has(id)) return undefined;
         id = unsafe { fsh_rt_context_parent(id) };
       }
       return undefined;

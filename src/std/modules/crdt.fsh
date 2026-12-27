@@ -182,7 +182,8 @@ export class LWWMap<V> {
       if (mine !== undefined && !later(stamp, mine)) continue;
       this.#stamps.set(k.clone(), stamp.clone());
       const value = other.#values.get(k);
-      if (value !== undefined) this.#values.set(k.clone(), value);
+      if (value !== undefined || other.#values.has(k))
+        this.#values.set(k.clone(), value as V);
       else this.#values.delete(k);
     }
   }
@@ -192,8 +193,12 @@ export class LWWMap<V> {
     let removed: LWWRemoval[] = [];
     for (const [k, stamp] of this.#stamps) {
       const value = this.#values.get(k);
-      if (value !== undefined)
-        entries.push({ key: k.clone(), stamp: stamp.clone(), value });
+      if (value !== undefined || this.#values.has(k))
+        entries.push({
+          key: k.clone(),
+          stamp: stamp.clone(),
+          value: value as V,
+        });
       else removed.push({ key: k.clone(), stamp: stamp.clone() });
     }
     return { clock: this.#clock, entries, removed };

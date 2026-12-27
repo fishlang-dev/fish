@@ -12,8 +12,10 @@ type CacheState<K, V> = {
   gen: i64;
   sweepAt: usize;
 };
+// A value the cache held, wrapped so one that is itself null isn't taken for a miss.
+type CacheHit<V> = { value: V };
 // What a getOrSetAsync caller found: the value, or the load to wait for, or neither, when it loads.
-type CacheLook<V> = { value: V | undefined; wait: CacheLoad | null };
+type CacheLook<V> = { hit: CacheHit<V> | undefined; wait: CacheLoad | null };
 
 // Closes a load's channel when the load ends, finished or dropped, so its waiters wake.
 class CacheLoadDone {
@@ -51,7 +53,10 @@ export class Cache<K, V> {
   // The key's value, now the most recently used, or undefined when it is absent or expired.
   get(key: K): V | undefined {
     const now = Date.now();
-    return this.state.update((s): V | undefined => Cache.read(s, key, now));
+    const had = this.state.update((s): CacheHit<V> | undefined =>
+      Cache.read(s, key, now),
+    );
+    return had === undefined ? undefined : had.value;
   }
 
   // Whether the key holds a live value; it doesn't count as a use.
@@ -100,7 +105,7 @@ export class Cache<K, V> {
     const now = Date.now();
     return this.state.update((s): V => {
       const had = Cache.read(s, key.clone(), now);
-      if (had !== undefined) return had;
+      if (had !== undefined) return had.value;
       const value = loader();
       Cache.store(s, key, value.clone(), ttl, max, now);
       return value;
@@ -116,18 +121,19 @@ export class Cache<K, V> {
       const now = Date.now();
       const look = this.state.update((s): CacheLook<V> => {
         const had = Cache.read(s, key.clone(), now);
-        if (had !== undefined) return { value: had, wait: null };
+        if (had !== undefined) return { hit: had, wait: null };
         const load = s.loads.get(key.clone());
         if (load !== undefined)
           return {
-            value: undefined,
+            hit: undefined,
             wait: { gen: load.gen, done: load.done.clone() },
           };
         s.gen += 1;
         s.loads.set(key.clone(), { gen: s.gen, done: new Channel<boolean>(1) });
-        return { value: undefined, wait: null };
+        return { hit: undefined, wait: null };
       });
-      if (look.value !== undefined) return look.value;
+      const hit = look.hit;
+      if (hit !== undefined) return hit.value;
       const wait = look.wait;
       if (wait === null) break;
       await wait.done.receive();
@@ -158,7 +164,7 @@ export class Cache<K, V> {
     s: Mut<CacheState<K, V>>,
     key: K,
     now: i64,
-  ): V | undefined {
+  ): CacheHit<V> | undefined {
     const e = s.entries.get(key.clone());
     if (e === undefined) return undefined;
     if (e.expires !== 0 && e.expires <= now) {
@@ -170,7 +176,7 @@ export class Cache<K, V> {
     s.entries.delete(key.clone());
     const value = entry.value.clone();
     s.entries.set(key, entry);
-    return value;
+    return { value };
   }
 
   private static store<K, V>(

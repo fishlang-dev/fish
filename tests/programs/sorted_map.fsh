@@ -129,3 +129,54 @@ function main(): void {
   s.clear();
   console.log(`${s.size} ${s.first() === undefined}`);
 }
+// case: sorted_map_null_values
+// expect: 200 67 200 false
+// expect: 200 0
+// Enough keys to split, borrow from and merge the tree's nodes, a third of the values null.
+import { SortedMap } from "std:collections";
+function main() {
+  let m = new SortedMap<i64, string | null>((a, b) => a - b);
+  for (let i = 0; i < 200; i++) m.set((i * 37) % 200, i % 3 === 0 ? null : String(i));
+  let nulls = 0;
+  m.forEach((v, _k) => {
+    if (v === null) nulls++;
+  });
+  let held = 0;
+  for (let i = 0; i < 200; i++) if (m.has(i)) held++;
+  console.log(m.size, nulls, held, m.has(200));
+  let gone = 0;
+  for (let i = 0; i < 200; i++) if (m.delete((i * 91) % 200)) gone++;
+  console.log(gone, m.size);
+}
+// case: sorted_map_null_keys
+// expect: true [ 'a', 'b', null ] [ 'b' ] 0
+// expect: [ '0', null ] true 1
+// A null bound is a key like any other, not the lack of a bound.
+import { SortedMap, SortedSet } from "std:collections";
+function order(a: Ref<string | null>, b: Ref<string | null>): i64 {
+  const x = a.clone() ?? "~";
+  const y = b.clone() ?? "~";
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+function main() {
+  let m = new SortedMap<string | null, i64>(order);
+  m.set("b", 1);
+  m.set(null, 2);
+  m.set("a", 3);
+  let below: (string | null)[] = [];
+  m.forRange("b", null, (_v, k) => {
+    below.push(k.clone());
+  });
+  let none = 0;
+  m.forRange(null, "b", (_v, _k) => {
+    none++;
+  });
+  console.log(m.has(null), m.keys(), below, none);
+  let s = new SortedSet<string | null>(order);
+  for (let i = 0; i < 100; i++) s.add(String(i));
+  s.add(null);
+  for (let i = 1; i < 100; i++) s.delete(String(i));
+  let all: (string | null)[] = [];
+  for (const x of s) all.push(x);
+  console.log(all, s.delete(null), s.size);
+}

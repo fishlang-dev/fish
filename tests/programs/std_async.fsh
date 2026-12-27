@@ -534,3 +534,80 @@ async function main(): Promise<void> {
   await same(sleep(40));
   console.log(performance.now() - began >= 40);
 }
+// case: std_async_map_concurrent_null_items
+// expect: [ null, 'a', 'b' ]
+// expect: [ 'a', null, 'b' ]
+// expect: [ 'a', 'b', null ]
+import { mapConcurrent } from "std:async";
+async function same(x: string | null): Promise<string | null> {
+  await yieldNow();
+  return x;
+}
+async function main() {
+  const orders: (string | null)[][] = [[null, "a", "b"], ["a", null, "b"], ["a", "b", null]];
+  for (const order of orders) console.log(await mapConcurrent(order.clone(), 2, same));
+}
+// case: std_async_throttle_null_argument
+// expect: 2 2
+// A call given null runs, first in its window and last in it.
+import { throttle, throttleAsync } from "std:async";
+async function main() {
+  const runs = shared({ plain: new Atomic(0), later: new Atomic(0) });
+  const a = runs.clone();
+  const save = throttle<null>(() => {
+    a.plain.add(1);
+  }, 200);
+  const b = runs.clone();
+  const send = throttleAsync<null>(async (): Promise<void> => {
+    b.later.add(1);
+  }, 200);
+  for (let i = 0; i < 3; i++) {
+    save(null);
+    send(null);
+  }
+  await sleep(700);
+  console.log(runs.plain.load(), runs.later.load());
+}
+// case: std_async_buffered_null_items
+// expect: null
+// expect: a
+// expect: null
+import { buffered } from "std:async";
+async function* source(): AsyncGenerator<string | null> {
+  yield null;
+  yield "a";
+  yield null;
+}
+async function main() {
+  for await (const x of buffered(source(), 2)) console.log(x);
+}
+// case: std_async_map_concurrent_refined
+// expect: [ 5, 120, 7 ] [ 5, 220, 7 ] [ 5, null, 7 ]
+// expect: 3 { age: 120, tags: [ 't120' ] }
+// A result's refinement is kept through the queue, a union of two and one inside an object too.
+import { mapConcurrent } from "std:async";
+type Age = i64 & Range<0, 150>;
+type Hi = i64 & Range<200, 300>;
+type Person = { age: Age; tags: Brand<string, "Tag">[] };
+async function age(i: i64): Promise<Age> {
+  return i as Age;
+}
+async function either(i: i64): Promise<Age | Hi> {
+  if (i > 100) return (i + 100) as Hi;
+  return i as Age;
+}
+async function maybe(i: i64): Promise<Age | null> {
+  return i > 100 ? null : (i as Age);
+}
+async function person(i: i64): Promise<Person> {
+  return { age: i as Age, tags: [`t${i}` as Brand<string, "Tag">] };
+}
+async function main(): Promise<void> {
+  const xs = [5, 120, 7];
+  const ages: Age[] = await mapConcurrent(xs.clone(), 2, age);
+  const eithers: (Age | Hi)[] = await mapConcurrent(xs.clone(), 2, either);
+  const maybes: (Age | null)[] = await mapConcurrent(xs.clone(), 2, maybe);
+  const people: Person[] = await mapConcurrent(xs, 2, person);
+  console.log(ages, eithers, maybes);
+  console.log(people.length, people[1]);
+}

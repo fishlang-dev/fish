@@ -5950,12 +5950,20 @@ export class Interop<C extends Context> {
       // with no errors, typed as null.
       const aggregate =
         kind === "any" ? this.aggregateOf("null", e) : undefined;
+      const rr = recOf(this.typing(), read);
+      const written =
+        rr !== undefined && rr.kind === "array" ? rr.element : undefined;
+      const given =
+        kindOf(this.typing(), written) === "dyn"
+          ? this.typing().givenBy(written as DynType)
+          : undefined;
       const tables = this.ctx.tables();
       return {
         type: tables.typing.combinedFuture({
           kind,
           futures: [],
           array: t,
+          given,
           aggregate,
           at,
         }),

@@ -1334,3 +1334,20 @@ async function main() {
     x = null;
   });
 }
+// case: graphql_loader_null_outside_a_request
+// expect: [ null, 'two', null ] null
+// A batch may give null for a key, as for one it didn't find.
+import { DataLoader } from "std:graphql";
+class NameBatch {
+  async batch(ids: i64[]): Promise<(string | null | Error)[]> {
+    return ids.map((id): string | null | Error => (id === 2 ? "two" : null));
+  }
+}
+async function main() {
+  const names = new DataLoader<i64, string | null>(new NameBatch());
+  try {
+    console.log(await names.loadMany([1, 2, 3]), await names.load(1));
+  } catch (e) {
+    console.log(e.message);
+  }
+}

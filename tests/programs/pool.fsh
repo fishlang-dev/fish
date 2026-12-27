@@ -186,3 +186,27 @@ async function main(): Promise<void> {
   }
   console.log(pool.idle, pool.available);
 }
+// case: pool_null_value
+// expect: null
+// expect: null
+// expect: null
+// expect: 1 1
+import { Pool } from "std:pool";
+class Factory {
+  made: shared<{ n: Atomic<i64> }> = shared({ n: new Atomic(0) });
+  async create(): Promise<string | null> {
+    this.made.n.add(1);
+    return null;
+  }
+}
+async function main(): Promise<void> {
+  const made = shared({ n: new Atomic(0) });
+  let factory = new Factory();
+  factory.made = made.clone();
+  const pool = new Pool<string | null>(factory);
+  for (let i = 0; i < 3; i++) {
+    using held = await pool.acquire();
+    console.log(held.get());
+  }
+  console.log(made.n.load(), pool.idle);
+}

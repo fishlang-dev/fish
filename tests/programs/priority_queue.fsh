@@ -91,3 +91,29 @@ function main(): void {
   q.push(2);
   console.log(`${q.pop()!} ${q.pop()!}`);
 }
+// case: priority_queue_null_elements
+// expect: 6 a
+// expect: [ 'a', 'b', 'c', 'd', null, null ]
+// expect: 6 null
+// expect: [ null, null, 'd', 'c', 'b', 'a' ]
+import { PriorityQueue } from "std:collections";
+function order(a: string | null): string {
+  return a ?? "~";
+}
+function drain(sign: i64): (string | null)[] {
+  let q = new PriorityQueue<string | null>(move (a, b) => {
+    const x = order(a.clone());
+    const y = order(b.clone());
+    return x < y ? -sign : x > y ? sign : 0;
+  });
+  const all: (string | null)[] = ["d", null, "a", null, "c", "b"];
+  for (const x of all) q.push(x.clone());
+  console.log(q.length, q.peek());
+  let out: (string | null)[] = [];
+  while (q.length > 0) out.push(q.pop());
+  return out;
+}
+function main() {
+  console.log(drain(1));
+  console.log(drain(-1));
+}
