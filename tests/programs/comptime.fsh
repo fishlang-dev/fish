@@ -2352,3 +2352,153 @@ function main(): void {
   console.log(comptime all(1));
   console.log(all(1 + now()));
 }
+// case: comptime_dyn_accessors
+// expect: 18 38 78
+// expect: 18 9 18
+// expect: 109 18 2
+// expect: 18
+interface Box {
+  v: i64;
+}
+class Doubles implements Box {
+  #n: i64 = 0;
+  get v(): i64 {
+    return this.#n;
+  }
+  set v(x: i64) {
+    this.#n = x * 2;
+  }
+}
+class Plain implements Box {
+  v: i64 = 1;
+  clone(): Plain {
+    let p = new Plain();
+    p.v = this.v + 100;
+    return p;
+  }
+}
+function set(k: i64): string {
+  let b: Dyn<Box> = new Doubles();
+  b.v = k;
+  const first = b.v;
+  b.v += 1;
+  const second = b.v;
+  b.v++;
+  return `${first} ${second} ${b.v}`;
+}
+function held(k: i64): string {
+  let bs: Dyn<Box>[] = [new Doubles(), new Plain()];
+  for (let i = 0; i < 2; i++) bs[i].v = k;
+  let h: { b: Dyn<Box> } = { b: new Doubles() };
+  h.b.v = k;
+  return `${bs[0].v} ${bs[1].v} ${h.b.v}`;
+}
+function copied(k: i64): string {
+  let a: Dyn<Box> = new Plain();
+  a.v = k;
+  let d: Dyn<Box> = new Doubles();
+  d.v = k;
+  let e = d.clone();
+  e.v = 1;
+  return `${a.clone().v} ${d.v} ${e.v}`;
+}
+function maybe(k: i64): string {
+  let b: Dyn<Box> | null = k > 0 ? new Doubles() : null;
+  if (b === null) return "none";
+  b.v = k;
+  return `${b.v}`;
+}
+const A = comptime set(9);
+const B = comptime held(9);
+const C = comptime copied(9);
+const D = comptime maybe(9);
+function main() {
+  console.log(A);
+  console.log(B);
+  console.log(C);
+  console.log(D);
+}
+
+// case: folded_dyn_accessors
+// mode: release
+// expect: 18 38 78
+// expect: 18 9 18
+// expect: 109 18 2
+// expect: 18
+interface Box {
+  v: i64;
+}
+class Doubles implements Box {
+  #n: i64 = 0;
+  get v(): i64 {
+    return this.#n;
+  }
+  set v(x: i64) {
+    this.#n = x * 2;
+  }
+}
+class Plain implements Box {
+  v: i64 = 1;
+  clone(): Plain {
+    let p = new Plain();
+    p.v = this.v + 100;
+    return p;
+  }
+}
+function set(k: i64): string {
+  let b: Dyn<Box> = new Doubles();
+  b.v = k;
+  const first = b.v;
+  b.v += 1;
+  const second = b.v;
+  b.v++;
+  return `${first} ${second} ${b.v}`;
+}
+function held(k: i64): string {
+  let bs: Dyn<Box>[] = [new Doubles(), new Plain()];
+  for (let i = 0; i < 2; i++) bs[i].v = k;
+  let h: { b: Dyn<Box> } = { b: new Doubles() };
+  h.b.v = k;
+  return `${bs[0].v} ${bs[1].v} ${h.b.v}`;
+}
+function copied(k: i64): string {
+  let a: Dyn<Box> = new Plain();
+  a.v = k;
+  let d: Dyn<Box> = new Doubles();
+  d.v = k;
+  let e = d.clone();
+  e.v = 1;
+  return `${a.clone().v} ${d.v} ${e.v}`;
+}
+function maybe(k: i64): string {
+  let b: Dyn<Box> | null = k > 0 ? new Doubles() : null;
+  if (b === null) return "none";
+  b.v = k;
+  return `${b.v}`;
+}
+function main() {
+  console.log(set(9));
+  console.log(held(9));
+  console.log(copied(9));
+  console.log(maybe(9));
+}
+
+// case: comptime_dyn_getter_alone
+// error: cannot set 'v' through a Dyn
+interface Box {
+  v: i64;
+}
+class Fixed implements Box {
+  get v(): i64 {
+    return 3;
+  }
+}
+function set(k: i64): i64 {
+  let b: Dyn<Box> = new Fixed();
+  b.v = k;
+  return b.v;
+}
+const A = comptime set(9);
+function main() {
+  console.log(A);
+}

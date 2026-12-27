@@ -3,6 +3,7 @@ import {
   bodyOf,
   statementsOf,
   type Arenas,
+  type DynTable,
   type InstanceId,
   type LocalId,
   type Instance,
@@ -60,6 +61,7 @@ import {
   type ArrayType,
   type BrandType,
   type ClassType,
+  type DynType,
   type Integer,
   type MapType,
   type ObjectType,
@@ -71,7 +73,7 @@ import {
   undigested,
 } from "./typing.fsh";
 import { bindings, templateBounds } from "./match.fsh";
-import { integerMethod } from "./context.fsh";
+import { integerMethod, isDyn } from "./context.fsh";
 import { category } from "./narrow.fsh";
 
 // Comptime: Fish code run while compiling, by interpreting the checked program. What it computes
@@ -1152,6 +1154,7 @@ class Interpreter<H extends ComptimeHost> {
       return outline(whole);
     }
     if (p.of === "accessor") {
+      if (p.through !== undefined) return this.readThrough(copyPlace(p));
       if (p.getter !== undefined)
         return this.call(p.getter, [], copyPlace(p.self), p.at);
       const self = this.readValue(p.self);
@@ -1194,7 +1197,8 @@ class Interpreter<H extends ComptimeHost> {
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private write(this: Mut<this>, p: Ref<Place>, v: Value, inner = false): void {
     if (p.of === "accessor") {
-      this.call(p.setter, [v], copyPlace(p.self), p.at);
+      if (p.through !== undefined) this.writeThrough(copyPlace(p), v);
+      else this.call(p.setter!, [v], copyPlace(p.self), p.at);
       return;
     }
     if (p.of === "char")
@@ -1212,6 +1216,102 @@ class Interpreter<H extends ComptimeHost> {
     if (p.of === "local")
       putIn(this.frames[p.frame]!.locals, p.local, p.path, 0, v, inner);
     else putIn(this.frames[p.frame]!.temps, p.index, p.path, 0, v, inner);
+  }
+
+  // The Dyn an expression gives, whose fields the value it holds may give by accessors.
+  private dynAt(f: usize, e: Ref<Expr>): DynType | undefined {
+    const t = deref(this.host.tables.typing, this.inst(f).types.get(e));
+    return t !== undefined && isDyn(this.host.tables.typing, t) ? t : undefined;
+  }
+
+  // What the value a Dyn holds runs for each of the interface's members.
+  private dynTable(
+    this: Mut<this>,
+    held: Ref<Value>,
+    dyn: DynType,
+  ): DynTable | undefined {
+    if (!isRecord(held)) return undefined;
+    const key = dynKey(this.host.tables.typing, held.type, dyn);
+    const table = this.host.tables.comptimeDyns.get(key);
+    return table === undefined ? undefined : table.clone();
+  }
+
+  // Where a field named through a Dyn lives: in the value it holds, or behind its accessors.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private dynField(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "member" }>>,
+    dyn: DynType,
+  ): Place {
+    const self = this.holder(f, e.object);
+    const held = this.readValue(self);
+    const table = this.dynTable(held, dyn);
+    const of = this.host.tables.typing.rec(dyn).of;
+    const fields = this.host.tables.typing.rec(of).fields;
+    const i = fields.findIndex((x) => x.name === e.name);
+    if (table === undefined || i < 0)
+      return this.unsupported("comptime.unsupportedReading", e, [e.name]);
+    return {
+      kind: "place",
+      of: "accessor",
+      self,
+      name: e.name,
+      getter: table.fields[i as usize],
+      setter: table.setters?.[i as usize],
+      through: fields[i as usize]!.type,
+      at: span(e),
+    };
+  }
+
+  // A field read through a Dyn, as the type its interface declares.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private readThrough(this: Mut<this>, p: Place): Value {
+    if (p.of !== "accessor") return undefined;
+    if (p.getter !== undefined) {
+      const v = this.call(p.getter, [], copyPlace(p.self), p.at);
+      const gives = this.host.tables.arenas.instanceOf(p.getter).returns;
+      return retag(this.host.tables.typing, v, gives, p.through);
+    }
+    const self = this.readValue(p.self);
+    if (!isRecord(self)) return undefined;
+    const keeps = this.host.tables.typing.field(self.type, p.name)?.type;
+    const v = copyValue(self.fields.get(p.name));
+    return retag(this.host.tables.typing, v, keeps, p.through);
+  }
+
+  // A field written through a Dyn: as the type its setter takes, or the one the value keeps. One
+  // given by a getter alone can't be, which is only known once the Dyn holds the value.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private writeThrough(this: Mut<this>, p: Place, v: Value): void {
+    if (p.of !== "accessor") return;
+    if (p.setter !== undefined) {
+      if (!this.host.ensureChecked(p.setter))
+        throw stopped(
+          "comptime.stillChecking",
+          [this.body(p.setter).name],
+          span(p.at),
+        );
+      const params = this.body(p.setter).params.slice(0, 1);
+      const local = this.host.tables.arenas
+        .instanceOf(p.setter)
+        .locals.get(params[0]!)!;
+      const takes = this.host.tables.arenas.localOf(local).type;
+      const given = retag(this.host.tables.typing, v, p.through, takes);
+      this.call(p.setter, [given], copyPlace(p.self), p.at);
+      return;
+    }
+    const self = this.readValue(p.self);
+    if (!isRecord(self)) return;
+    if (p.getter !== undefined)
+      this.panic(
+        `cannot set '${p.name}' through a Dyn: '${this.host.tables.typing.show(self.type)}' gives it with a getter alone`,
+        p.at,
+      );
+    const keeps = this.host.tables.typing.field(self.type, p.name)?.type;
+    const given = retag(this.host.tables.typing, v, p.through, keeps);
+    const at = this.extend(p.self, { kind: "field", name: p.name });
+    this.write(at, given);
   }
 
   // Writes what an operator made of what a place held, in the union's member `tag` it was held as.
@@ -2200,7 +2300,9 @@ class Interpreter<H extends ComptimeHost> {
     const target = this.inst(f).coercions.get(e) ?? own;
     if (isPlace(value) && mutable(this.host.tables.typing, target))
       return value;
-    const held = isPlace(value) ? this.read(value) : value;
+    const read = isPlace(value) ? this.read(value) : value;
+    const held =
+      this.inst(f).dyns?.has(e) === true ? this.boxed(f, e, read) : read;
     const to = deref(this.host.tables.typing, target);
     const given = turned(this.host.tables.typing, held, to);
     if (given !== undefined) return given;
@@ -2254,6 +2356,27 @@ class Interpreter<H extends ComptimeHost> {
       return retag(this.host.tables.typing, held, from, to);
     }
     return retag(this.host.tables.typing, v, from, to);
+  }
+
+  // A value put in a Dyn at `e`: held as the type it is boxed as, whose table is kept to run the
+  // accessors the Dyn reaches.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private boxed(this: Mut<this>, f: usize, e: Ref<Expr>, value: Value): Value {
+    const found = this.inst(f).dyns?.get(e);
+    const table = found === undefined ? undefined : found.clone();
+    const into =
+      this.inst(f).boxedMembers?.get(e) ?? this.inst(f).coercions.get(e);
+    const own = deref(this.host.tables.typing, this.inst(f).types.get(e));
+    let v = this.unwrap(value);
+    if (table === undefined || into === undefined || !isRecord(v)) return v;
+    if (own === undefined || !isDyn(this.host.tables.typing, into)) return v;
+    const held = this.host.tables.typing.lower(own);
+    const kind = this.host.tables.typing.kindOf(held);
+    if (kind === "object" || kind === "class")
+      v.type = held as ObjectType | ClassType;
+    const key = dynKey(this.host.tables.typing, v.type, into);
+    this.host.tables.comptimeDyns.set(key, table);
+    return v;
   }
 
   /** @throws {CompileError | Jump | Stop | Thrown} */
@@ -2711,6 +2834,11 @@ class Interpreter<H extends ComptimeHost> {
       if (e.optional && this.readValue(self) === null) return short();
       return this.call(getter, [], self, e);
     }
+    const dyn = this.dynAt(f, e.object);
+    if (dyn !== undefined) {
+      const at = this.dynField(f, e, dyn);
+      return this.read(at);
+    }
     const linked = this.link(f, e.object, false, true);
     if (isShort(linked)) return short();
     const object = this.unwrap(linked);
@@ -2966,6 +3094,22 @@ class Interpreter<H extends ComptimeHost> {
           type,
           e,
         );
+      }
+      const dyn = this.dynAt(f, callee.object);
+      if (dyn !== undefined && this.host.tables.dynCalls.has(e))
+        return this.unsupported("comptime.unsupportedCalling", e, [
+          callee.name,
+        ]);
+      if (dyn !== undefined && callee.name === "clone") {
+        const table = this.dynTable(held, dyn);
+        if (table === undefined)
+          return this.unsupported("comptime.unsupportedCalling", e, ["clone"]);
+        if (table.clone === undefined)
+          this.panic(
+            "this Dyn's value can't be cloned: its type holds an Atomic, a Lock, a JoinHandle or something else changed or awaited in one place",
+            e,
+          );
+        if (table.clone !== "copy") return this.call(table.clone, [], self, e);
       }
       if (callee.name === "clone") {
         let whole = this.read(self);
@@ -3666,6 +3810,10 @@ class Interpreter<H extends ComptimeHost> {
         at: span(target),
       };
     }
+    const dyn =
+      target.kind === "member" ? this.dynAt(f, target.object) : undefined;
+    if (target.kind === "member" && dyn !== undefined)
+      return this.dynField(f, target, dyn);
     if (target.kind === "member") {
       const base = this.holder(f, target.object);
       const brief = this.outlined(base);
@@ -4734,6 +4882,7 @@ function copyPlace(p: Ref<Place>): Place {
         name: p.name,
         getter: p.getter,
         setter: p.setter,
+        through: p.through,
         at: { start: p.at.start, end: p.at.end },
       };
     case "char":
@@ -5039,6 +5188,12 @@ function deref(typing: Ref<Typing>, t: Type | undefined): Type | undefined {
   if (t === undefined || typeof t === "string") return t;
   const r = typing.rec(t);
   return r.kind === "ref" ? r.to : t;
+}
+
+// Names what a value of type `held` runs in a Dyn, as the checker's `dynMembers` does.
+function dynKey(typing: Mut<Typing>, held: Type, dyn: Type): string {
+  const to = typing.lower(dyn);
+  return `${typing.keyId(held)} ${typing.keyId(to)}`;
 }
 
 // How std's req.query<T>() reads a field of the type: as "string", "integer", "float" or "boolean"

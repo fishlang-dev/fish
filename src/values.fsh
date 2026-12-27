@@ -4338,7 +4338,10 @@ export class Expressions<C extends Context> implements Union<C> {
     if (
       type === to ||
       this.ctx.tables().typing.sameLowered(type, to) ||
-      this.ctx.tables().typing.sameCallable(type, to)
+      this.ctx.tables().typing.sameCallable(type, to) ||
+      (from !== undefined &&
+        isRefType(this.typing(), to) &&
+        this.coercion().lendsWider(e, from, to))
     )
       return;
     // An array literal takes the array of JS values it meets element by element, as any does.

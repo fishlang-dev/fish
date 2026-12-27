@@ -25,6 +25,7 @@ import type {
   FunctionType,
   FutureType,
   GeneratorType,
+  InterfaceType,
   Type,
   UnionType,
 } from "./typing.fsh";
@@ -812,6 +813,10 @@ export type ClassInfo = {
 export type Told = {
   // The Dyns it stores values in, by their keys in the program's `dynMembers`.
   stores: Map<string, DynTable>;
+  // The fields it writes through a Dyn.
+  dynSets: DynSet[];
+  // The fields of the values it stores in Dyns that take less than the interface's.
+  dynNarrower: DynNarrower[];
   // The types of the values it may put in an `unknown`.
   holds: Type[];
   // The values it gives `JSON.stringify` holding an `unknown`.
@@ -822,10 +827,32 @@ export type Told = {
   groups: boolean;
 };
 
+// A field `name` written through a Dyn of `of`, which takes any `takes`.
+export type DynSet = {
+  of: InterfaceType;
+  name: string;
+  takes: Type;
+  start: usize;
+  end: usize;
+};
+
+// A field `name` holding `keeps` in a `from` stored in a Dyn of `of`, which gives it as `takes`.
+export type DynNarrower = {
+  of: InterfaceType;
+  name: string;
+  from: Type;
+  keeps: Type;
+  takes: Type;
+  start: usize;
+  end: usize;
+};
+
 // What a body not checked yet says.
 export function untold(): Told {
   return {
     stores: new Map<string, DynTable>(),
+    dynSets: [],
+    dynNarrower: [],
     holds: [],
     writes: [],
     shadows: [],

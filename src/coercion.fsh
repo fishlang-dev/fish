@@ -36,6 +36,7 @@ import {
   isTypedName,
   typedSize,
   type TypedName,
+  copyField,
   type Typing,
   redundantBang,
 } from "./typing.fsh";
@@ -687,9 +688,9 @@ export class Coercion<C extends Context> {
       this.ctx.types().set(e, base);
       type = base;
     }
-    const exact = this.ctx
-      .tables()
-      .typing.sameLowered(type, this.typing().rec(to).to);
+    const exact =
+      this.ctx.tables().typing.sameLowered(type, this.typing().rec(to).to) ||
+      this.lendsWider(e, type, to);
     // A type that holds itself may lend a part of a parameter's value as the parameter's type,
     // which each instance checks against the type it is made for.
     const part = this.ctx
@@ -2323,6 +2324,18 @@ export class Coercion<C extends Context> {
           through && target.kind === "member" ? declared?.type : undefined;
         if (writes !== undefined) {
           this.ctx.changeable(target, "assign to", true);
+          const within = holder!;
+          const to = isRefType(this.typing(), within)
+            ? this.typing().rec(within).to
+            : within;
+          const set = {
+            of: this.ctx.tables().typing.dynInterface(to as DynType),
+            name: declared!.name,
+            takes: writes,
+            start: target.start,
+            end: target.end,
+          };
+          this.ctx.told().dynSets.push(set);
           this.ctx.types().set(target, writes);
           return writes;
         }
@@ -2913,7 +2926,7 @@ export class Coercion<C extends Context> {
       throw catalogued(
         "E0801",
         "expr.dynFromDyn",
-        [this.typing().show(held), this.typing().show(to)],
+        [this.typing().show(type), this.typing().show(to)],
         e.start,
         e.end,
       );
@@ -2944,6 +2957,8 @@ export class Coercion<C extends Context> {
         e.start,
         e.end,
       );
+    if (!this.typing().callableOf.has(this.typing().rec(to).of))
+      this.narrower(e, type, to);
     const blocker = weakHook(this.typing(), held, e)
       ? undefined
       : this.interop().unsent(held);
@@ -3233,6 +3248,67 @@ export class Coercion<C extends Context> {
         e.start,
         e.end,
       );
+  }
+
+  // Whether a `from` is lent to `to` as a Dyn that reads what it holds as something wider, as a
+  // `Dyn<I<Low>>` is to a `Ref<Dyn<I<i64>>>`. Nothing is written through the reference, but a clone
+  // of what it points at is a Dyn of its own, so the narrower fields are noted.
+  lendsWider(this: Mut<this>, e: Ref<Expr>, from: Type, to: RefType): boolean {
+    const wider = this.typing().rec(to).to;
+    if (
+      this.typing().rec(to).mutable ||
+      kindOf(this.typing(), from) !== "dyn" ||
+      kindOf(this.typing(), wider) !== "dyn" ||
+      !this.ctx.tables().typing.readsWider(from as DynType, wider as DynType)
+    )
+      return false;
+    this.narrower(e, from, wider as DynType);
+    return true;
+  }
+
+  // A write through a Dyn knows only the interface, so the fields that take less than the
+  // interface's are noted, and refused once the whole program is known if one is written.
+  private narrower(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    type: Type,
+    to: DynType,
+  ): void {
+    const of = this.ctx.tables().typing.dynInterface(to);
+    const wanted = this.typing()
+      .rec(of)
+      .fields.filter((f) => f.readonly !== true)
+      .map((f) => copyField(f));
+    if (wanted.length === 0) return;
+    const kept = this.ctx.tables().typing.lowerKeepingBrands(type, true);
+    // An object has no methods to read its fields as what it was made with.
+    const kind = kindOf(this.typing(), kept);
+    const holder =
+      kind === "dyn"
+        ? this.typing().rec(kept as DynType).of
+        : kind === "class"
+          ? kept
+          : this.ctx.tables().typing.lower(type);
+    if (typeof holder === "string") return;
+    for (const f of wanted) {
+      const keeps = this.typing().field(holder, f.name)?.type;
+      if (
+        keeps === undefined ||
+        keeps === f.type ||
+        this.ctx.tables().typing.fits(f.type, keeps)
+      )
+        continue;
+      const found = {
+        of,
+        name: f.name,
+        from: kept,
+        keeps,
+        takes: f.type,
+        start: e.start,
+        end: e.end,
+      };
+      this.ctx.told().dynNarrower.push(found);
+    }
   }
 
   // What a Dyn of this type runs for each interface member. A method may not need more of its

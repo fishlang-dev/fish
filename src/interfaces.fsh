@@ -3,6 +3,7 @@ import { accessorId, inheritedId, isLifetime } from "./classes.fsh";
 import type { CompileError } from "./diag.fsh";
 import { message } from "./messages.fsh";
 import type { Span } from "./parser.fsh";
+import { openParam } from "./typefns.fsh";
 import {
   TypeMap,
   TypeSet,
@@ -183,6 +184,16 @@ function implicitBound(typing: Ref<Typing>, t: Type): Type {
     : t;
 }
 
+// Whether a type parameter that stands for no type yet is anywhere in `t`, one bounded by values
+// among them.
+function undecided(typing: Mut<Typing>, t: Type): boolean {
+  const outer = typing.openWithin;
+  typing.openWithin = true;
+  const open = openParam(typing, t, true) !== undefined;
+  typing.openWithin = outer;
+  return open;
+}
+
 // Whether two types are the same, function types compared by their parts.
 export function same(typing: Mut<Typing>, a: Type, b: Type): boolean {
   const left = implicitBound(typing, a);
@@ -341,6 +352,20 @@ function check(
       const gets = members.returnOf(getter, { start: at.start, end: at.end });
       if (!members.typing().fits(gets, f.type))
         return `types of property '${f.name}' are incompatible`;
+      if (setter === undefined) continue;
+      // What is written there may be anything the interface's type allows. A type parameter
+      // standing for no type yet is left to each instance.
+      const written = members.paramTypesOf(setter)[0]!;
+      const declared = implicitBound(members.typingView(), written);
+      if (
+        !undecided(members.typing(), declared) &&
+        !undecided(members.typing(), f.type) &&
+        !members.typing().fits(f.type, declared)
+      ) {
+        const takes = members.typing().lowerKeepingBrands(declared, true);
+        const given = members.typing().lowerKeepingBrands(f.type, true);
+        return `the setter of '${f.name}' takes only '${members.typingView().show(takes)}', where '${members.typingView().show(trait)}' may be given any '${members.typingView().show(given)}'; let the setter take that, or make '${f.name}' readonly in '${members.typingView().show(trait)}'`;
+      }
       continue;
     }
     if (own === undefined || (own.access ?? "public") !== "public")

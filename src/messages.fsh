@@ -1988,6 +1988,12 @@ export const ENGLISH: Record<string, string> = {
     "a constructor can only throw before it assigns its first field, so a failed 'new' leaves nothing half built; field initializers count as assigned first, so check and throw before assigning, then assign the fields",
   "check.continueLabel": "'continue' can only jump to a label on a loop",
   "check.continueOutside": "'continue' can only be used inside a loop",
+  "check.dynFieldNarrower":
+    "cannot assign to '{0}' through a '{1}', which may hold a '{2}': its '{0}' takes only '{3}', and this may be any '{4}'; {5}, or change it through a method",
+  "check.dynFieldDeclare":
+    "its type there comes from the value it starts as, so declare it as '{0}'",
+  "check.dynFieldSame": "give '{0}' the same type in both",
+  "check.dynHeldHere": "a '{0}' goes in a '{1}' here",
   "check.exportComptimeParam":
     "an exported function can't take a comptime parameter, since its caller gives it run-time values",
   "check.exportDefault":
