@@ -851,3 +851,83 @@ class B extends A {
 function main() {
   console.log(new B().total())
 }
+
+// case: extends_this_taken_apart_in_a_closure
+// error: overriding 'p' is an error here: 'A' hands on its 'this', and with 'extends' as embedding what gets it would still run 'A.p'; extract an interface instead
+// error: 'this' is handed on here
+class A {
+  get p(): i64 { return 1 }
+  go(): i64 {
+    const f = () => {
+      const { p } = this
+      return p
+    }
+    return f()
+  }
+}
+class B extends A {
+  get p(): i64 { return 2 }
+}
+function main() {
+  console.log(new B().go())
+}
+
+// case: extends_this_looped_over_in_a_closure
+// error: overriding '[Symbol.iterator]' is an error here: 'A' hands on its 'this'
+class A {
+  *[Symbol.iterator](): Generator<i64> { yield 1 }
+  total(): i64 {
+    const add = () => {
+      const all = () => {
+        let sum: i64 = 0
+        for (const x of this) sum += x
+        return sum
+      }
+      return all()
+    }
+    return add()
+  }
+}
+class B extends A {
+  *[Symbol.iterator](): Generator<i64> { yield 5 }
+}
+function main() {
+  console.log(new B().total())
+}
+
+// case: extends_this_in_a_template_in_a_closure
+// error: overriding 'toString' is an error here: 'A' hands on its 'this'
+class A {
+  toString(): string { return "A" }
+  shown(): string {
+    const f = () => `${this}`
+    return f()
+  }
+}
+class B extends A {
+  toString(): string { return "B" }
+}
+function main() {
+  console.log(new B().shown())
+}
+
+// case: extends_overrides_what_a_closure_leaves_alone
+// expect: 1 B
+class A {
+  get p(): i64 { return 1 }
+  name(): string { return "A" }
+  go(): i64 {
+    const f = () => {
+      const { p } = this
+      return p
+    }
+    return f()
+  }
+}
+class B extends A {
+  name(): string { return "B" }
+}
+function main() {
+  const b = new B()
+  console.log(b.go(), b.name())
+}
