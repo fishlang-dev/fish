@@ -149,5 +149,5 @@ function main(): void throws JsonError {
   console.log(JSON.stringify(v));
   console.log(JSON.stringify(v.clone()));
 }
-// expect: {"kind":2,"v":{"kind":0.5,"v":{"id":1,"nx":null,"m":"y"},"a":null},"a":{"l":false,"v":true}}
-// expect: {"kind":2,"v":{"kind":0.5,"v":{"id":1,"nx":null,"m":"y"},"a":null},"a":{"l":false,"v":true}}
+// expect: {"kind":2,"v":{"kind":0.5,"v":{"id":1,"nx":null,"m":"y"}},"a":{"l":false,"v":true}}
+// expect: {"kind":2,"v":{"kind":0.5,"v":{"id":1,"nx":null,"m":"y"}},"a":{"l":false,"v":true}}

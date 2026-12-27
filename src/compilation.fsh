@@ -795,6 +795,8 @@ export type Tables = {
   tupleLiterals: NodeSet<Expr>;
   // A rest tuple's array, read as its field `...`, and how many fixed elements come before it.
   restStarts: NodeMap<Expr, usize>;
+  // The reads of the fields an object pattern's rest takes that their type spells `f?`.
+  restOptional: NodeSet<Expr>;
   // Member reads the runtime computes, like `c.signal` and `signal.aborted`, and fields read
   // through a Dyn: values, not places.
   computed: NodeSet<Expr>;
@@ -1116,6 +1118,7 @@ export function newTables({
     quotes: new NodeMap<Expr, Categories>(),
     tupleLiterals: new NodeSet<Expr>(),
     restStarts: new NodeMap<Expr, usize>(),
+    restOptional: new NodeSet<Expr>(),
     computed: new NodeSet<Expr>(),
     dynMembers: new Map<string, DynTable>(),
     promiseVariants: new NodeMap<

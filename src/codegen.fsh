@@ -3515,11 +3515,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       ObjectType | undefined;
     // Any record with fields may be printed this way, not only an object's.
     const fields = this.recOf<Type>(object)!.fields;
-    return (
-      this.recOf<Type>(spelled)?.fields.length === fields.length
-        ? this.recOf<Type>(spelled)!.fields
-        : fields
-    ).slice();
+    // A recursive type's own record is laid out in place, so its fields are read as written.
+    const as = this.tables.typing.fieldsAsWritten(spelled ?? object);
+    return as.length === fields.length ? as : fields.slice();
   }
 
   // Whether converting a value moves some of it into a recursive type's block.

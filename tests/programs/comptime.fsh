@@ -2267,3 +2267,88 @@ function checked(k: i64): i64 {
 function main(): void {
   console.log(`${written(1)} ${reached(1)} ${checked(1)}`);
 }
+// case: comptime_match_on_large_recursive_member
+// A large member of a recursive union is matched the same while compiling as at run time.
+// expect: d2 d2 d2 d2 d2 d2 d2
+// expect: d2 d2 d2 d2 d2 d2 d2
+// expect: aa aa aa aa aa aa aa
+// expect: aa aa aa aa aa aa aa
+type A = { v: string; k: "a"; next: U | null };
+type D = {
+  v: string;
+  k: "d";
+  d1: i64;
+  d2: i64;
+  d3: i64;
+  d4: i64;
+  d5: i64;
+  d6: i64;
+  next: U | null;
+};
+type U = A | D;
+function made(i: i64): U {
+  if (i === 1) return { v: "a", k: "a", next: null };
+  return {
+    v: "d",
+    k: "d",
+    d1: 2,
+    d2: 0,
+    d3: 0,
+    d4: 0,
+    d5: 0,
+    d6: 0,
+    next: made(1),
+  };
+}
+function isD(t: Ref<U>): t is D {
+  return t.k === "d";
+}
+function named(t: Ref<U>): string {
+  return match (t) {
+    case { k: "d", d1 } => `d${d1}`,
+    case _ => `a${t.v}`,
+  };
+}
+function whole(t: Ref<U | null>): string {
+  return match (t) {
+    case null => "none",
+    case { k: "a", v } => `a${v}`,
+    case { d1 } => `d${d1}`,
+  };
+}
+function owned(t: U): string {
+  return match (t) {
+    case { k: "d", d1: 2, d3 } => `d${d3 + 2}`,
+    case { v } => `a${v}`,
+  };
+}
+function either(t: Ref<U>): string {
+  if (t matches { k: "d", d1: 2 | 3 }) return "d2";
+  return "aa";
+}
+function typed(t: Ref<U>): string {
+  return match (t) {
+    case d: D => `d${d.d1}`,
+    case a: A => `a${a.v}`,
+  };
+}
+function told(t: Ref<U>): string {
+  return isD(t) ? `d${t.d1}` : `a${t.v}`;
+}
+function keyed(t: Ref<U>): string {
+  return "d1" in t ? `d${t.d1}` : `a${t.v}`;
+}
+function all(i: i64): string {
+  const u = made(i);
+  const read = `${named(u)} ${whole(u)} ${either(u)} ${told(u)}`;
+  return `${read} ${keyed(u)} ${typed(u)} ${owned(u)}`;
+}
+function now(): i64 {
+  return (process.argv.length as i64) - (process.argv.length as i64);
+}
+function main(): void {
+  console.log(comptime all(2));
+  console.log(all(2 + now()));
+  console.log(comptime all(1));
+  console.log(all(1 + now()));
+}

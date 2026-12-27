@@ -2691,3 +2691,77 @@ function f(o: { undefined: i64 }): i64 {
 function main() {
   console.log(f({ undefined: 1 }));
 }
+// case: nested_patterns_over_a_large_recursive_union
+// A pattern inside a pattern looks among a recursive union's members wherever its shapes keep it,
+// while compiling as at run time.
+// expect: none leaf4 deep5 in3 none
+// expect: none leaf4 deep5 in3 none
+type Big = { a: i64; b: i64; c: i64; d: i64; e: i64; next: Shape | null };
+type Flat = { a: i64; b: i64; c: i64; d: i64 };
+type Link = { a: i64; c: i64; next: Shape | null };
+type Shape = Big | Flat | Link;
+function flat(): Shape {
+  return { a: 1, b: 2, c: 6, d: 4 };
+}
+function big(next: Shape | null): Shape {
+  return { a: 1, b: 2, c: 6, d: 4, e: 5, next };
+}
+function made(i: i64): Shape {
+  if (i === 0) return flat();
+  if (i === 1) return { a: 1, c: 3, next: flat() };
+  if (i === 2) return big({ a: 7, c: 5, next: null });
+  if (i === 3) return { a: 1, c: 3, next: big(flat()) };
+  const link: Link = { a: 1, c: 3, next: null };
+  return link;
+}
+function told(s: Ref<Shape>): string {
+  return match (s) {
+    case { c: 6, next: { next: null, c } } => `deep${c}`,
+    case { c, next: { e: 5 } } => `in${c}`,
+    case { next: { d } } => `leaf${d}`,
+    case _ => "none",
+  };
+}
+function all(from: i64): string {
+  let out = "";
+  for (let i = from; i < 5; i++) out += `${told(made(i))} `;
+  return out.trimEnd();
+}
+function main(): void {
+  console.log(comptime all(0));
+  console.log(all((process.argv.length as i64) - (process.argv.length as i64)));
+}
+
+// case: nested_tag_of_a_boxed_member_matched
+// A tag inside a nested pattern picks among all of the members, whichever are stored in a block.
+// expect: hit5 none
+// expect: hit5 none
+type Wide = {
+  k: "wide";
+  a: i64;
+  b: i64;
+  c: i64;
+  d: i64;
+  e: i64;
+  next: Pair | null;
+};
+type Slim = { k: "slim"; a: i64; next: Pair | null };
+type Pair = Wide | Slim;
+function made(next: Pair | null): Pair {
+  return { k: "slim", a: 1, next };
+}
+function told(p: Ref<Pair>): string {
+  return match (p) {
+    case { k: "slim", next: { k: "wide", e } } => `hit${e}`,
+    case _ => "none",
+  };
+}
+function all(): string {
+  const hit = made({ k: "wide", a: 1, b: 2, c: 3, d: 4, e: 5, next: null });
+  const miss = made(made(null));
+  return `${told(hit)} ${told(miss)}`;
+}
+function main(): void {
+  console.log(comptime all());
+  console.log(all());
+}

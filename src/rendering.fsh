@@ -613,7 +613,11 @@ export class Rendering<H extends CodegenHost> {
       const part =
         this.glueCode().writtenPart(written, t, (cg, x) => {
           const held = cg.tables.typing.rec(x);
-          return held.kind === "ref" ? held.to : undefined;
+          return held.kind === "ref"
+            ? held.to
+            : held.kind === "recursive"
+              ? held.of
+              : undefined;
         }) ?? to;
       return this.inspectTree(held, part, "%d");
     }
@@ -1589,6 +1593,7 @@ export class Rendering<H extends CodegenHost> {
           name: written[i]!.name,
           type: written[i]!.type,
           path: [i],
+          omit: written[i]!.optional !== undefined,
         });
     }
     return this.readObject(r, t as Exclude<Type, string>, fields);
@@ -2112,6 +2117,8 @@ export class Rendering<H extends CodegenHost> {
         this.host.emit(`br label %${after}`);
         this.host.startBlock(after);
       }
+      if (f.omit === true)
+        this.host.emit(`call void @fsh_rt_json_empty(ptr ${r}, i32 0)`);
       const [ok, v] = this.jsonRead(r, f.type);
       this.jsonGuard(ok, "i1", undo);
       this.host.emit(`call void @fsh_rt_json_back(ptr ${r}, i64 ${mark})`);
@@ -2144,6 +2151,8 @@ export class Rendering<H extends CodegenHost> {
       this.host.startBlock(absent);
       const lower6 = this.host.tables.typing.lower(f.type);
       const empty = this.host.tables.typing.isOption(lower6);
+      if (f.skip !== true && (f.fallback !== undefined || f.omit !== true))
+        this.host.emit(`call void @fsh_rt_json_empty(ptr ${r}, i32 1)`);
       if (f.fallback !== undefined) this.readFallback(r, f, f.slot, undo);
       else if (empty) {
         const lower7 = this.host.tables.typing.lower(f.type);
@@ -2272,8 +2281,9 @@ export class Rendering<H extends CodegenHost> {
     return fields;
   }
 
-  // A union's value: each member that could be the one tried in turn from the same place, the
-  // first that reads winning; when none does, the error kept is from the one that read furthest.
+  // A union's value: each member that could be the one tried in turn from the same place, the one
+  // that loses the least of the text winning, or of those that lose the same the first in the
+  // order `membersRead` gives; when none reads, the error kept is from the one that read furthest.
   // The runtime picks the member to try, `next`. An enum's members are read together, tagged as
   // the enum is.
   readMember(this: Mut<this>, r: string, t: UnionType): string {
@@ -2306,8 +2316,8 @@ export class Rendering<H extends CodegenHost> {
     const parted = this.unionParts(members, id);
     const of = this.host.cString(parted);
     const what = this.host.cString(this.host.tables.typing.show(t));
-    // The runtime's fsh_json_union: 88 bytes, then one for each member.
-    const state = this.host.alloca(`[${11 + (members.length + 7) / 8} x i64]`);
+    // The runtime's fsh_json_union: 120 bytes, then 8 for each member.
+    const state = this.host.alloca(`[${15 + members.length} x i64]`);
     const next = this.host.alloca("i32");
     const [first, head, passed, lost, failed, done] = [
       this.host.temp(),
@@ -2791,17 +2801,17 @@ function inStd(
   );
 }
 
-// The type JSON is read as for a `type`: as written where reading it checks a refinement, though the
-// value is laid out lowered, and otherwise lowered.
+// The type JSON is read as for a `type`: as written where reading it checks a refinement, or tells an
+// optional field from one that may be null, though the value is laid out lowered, and otherwise lowered.
 export function jsonReadAs(typing: Mut<Typing>, type: Type): Type {
-  return readsRefined(typing, type, new TypeSet<Type>())
+  return readsAsWritten(typing, type, new TypeSet<Type>())
     ? type
     : typing.lower(type);
 }
 
-// Whether reading `t` checks a refinement: one it is, or one a value of it holds. A class's own
-// fields are read as written however it is reached.
-function readsRefined(
+// Whether reading `t` checks a refinement or an optional field: one it is, or one a value of it
+// holds. A class's own fields are read as written however it is reached.
+function readsAsWritten(
   typing: Ref<Typing>,
   t: Type,
   seen: Mut<TypeSet<Type>>,
@@ -2822,9 +2832,12 @@ function readsRefined(
   else if (r.kind === "variant") parts = r.fields.map((f) => f.type);
   else if (r.kind === "class")
     parts = r.generic !== undefined ? r.generic.args.slice() : [];
-  else if (r.kind === "object" && r.match !== true)
-    parts = typing.fieldsAsWritten(t as ObjectType).map((f) => f.type);
-  return parts.some((p) => readsRefined(typing, p, seen));
+  else if (r.kind === "object" && r.match !== true) {
+    const fields = typing.fieldsAsWritten(t as ObjectType);
+    if (fields.some((f) => f.optional !== undefined)) return true;
+    parts = fields.map((f) => f.type);
+  }
+  return parts.some((p) => readsAsWritten(typing, p, seen));
 }
 
 // A union's members in the order JSON tries them, the one its lowered type's members have, so a

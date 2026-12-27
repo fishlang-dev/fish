@@ -559,3 +559,24 @@ function main() {
 }
 // expect: 3 0 3
 // expect: 3
+// case: nullish_literal_choices
+// A `?:` or match of only literals takes the number type the Option holds, as one literal does.
+// expect: 2 1.5 7 4
+// expect: 5 2 5 5
+function n(k: i64): i32 | null {
+  return k > 0 ? 5 : null;
+}
+function main(): void {
+  for (const k of [0, 1]) {
+    const one: i32 = n(k) ?? (k > 5 ? 1 : 2);
+    const two: f64 = (k > 0 ? null : 1.5) ?? (k > 5 ? 1 : 2);
+    const three: i32 | string = n(k) ?? (k > 0 ? 6 : 7);
+    const four: i32 =
+      n(k) ??
+      match (k) {
+        case 0 => 4,
+        case _ => 3,
+      };
+    console.log(one, two, three, four);
+  }
+}

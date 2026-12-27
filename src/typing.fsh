@@ -2671,6 +2671,21 @@ export class Typing {
     return [...base, ...r.fields];
   }
 
+  // How the object type or class `written` spells its field `name` optional, which lowering an
+  // object type forgets.
+  optionalMark(written: Type, name: string): Field["optional"] {
+    const r = this.recOf(written);
+    if (r?.kind === "ref") return this.optionalMark(r.to, name);
+    if (r?.kind === "param" && r.concrete !== undefined)
+      return this.optionalMark(r.concrete, name);
+    if (r?.kind === "class")
+      return this.allFields(written as ClassType).find((f) => f.name === name)
+        ?.optional;
+    return r?.kind === "object"
+      ? r.fields.find((f) => f.name === name)?.optional
+      : undefined;
+  }
+
   // Whether `t` embeds `base`, directly or through another base.
   derives(t: ClassType, base: ClassType): boolean {
     const r = this.rec(t);
@@ -6335,6 +6350,13 @@ export class Typing {
     return this.writtenFields.get(t) ?? this.recRef(t).fields.map(copyField);
   }
   private writtenFields = new TypeMap<Exclude<Type, string>, Field[]>();
+
+  // The type of what a tuple's rest holds, as written.
+  restAsWritten(t: ObjectType): Type | undefined {
+    const held = this.fieldsAsWritten(t).find((f) => f.name === "...");
+    const r = held === undefined ? undefined : this.recOf(held.type);
+    return r?.kind === "array" ? r.element : undefined;
+  }
 
   // A union's members as written, whatever its layout made of them.
   membersAsWritten(t: UnionType): Type[] {

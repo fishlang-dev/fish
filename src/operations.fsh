@@ -2168,8 +2168,22 @@ export class Operations<C extends Context> {
       : this.adaptableNow(given, to);
   }
 
+  // A `?:` or match of only literals takes it too, as `adaptNow` gives it.
   private adaptableNow(this: Mut<this>, e: Ref<Expr>, to: Type): boolean {
-    return isNumeric(to) && this.ctx.literalOnly(e, isFloat(to));
+    if (!isNumeric(to)) return false;
+    const floats = isFloat(to);
+    if (e.kind === "conditional")
+      return (
+        this.ctx.literalOnly(e.then, floats) &&
+        this.ctx.literalOnly(e.else, floats)
+      );
+    if (e.kind === "match") {
+      for (const a of e.arms)
+        if (a.body.kind === "block" || !this.ctx.literalOnly(a.body, floats))
+          return false;
+      return true;
+    }
+    return this.ctx.literalOnly(e, floats);
   }
 
   // Whether a literal takes the shape of this type, as `[]` does any array's.
