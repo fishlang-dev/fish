@@ -642,6 +642,7 @@ export function structNames(typing: Ref<Typing>): {
   );
   let names = new TypeMap<Type, string>();
   for (const t of ids) {
+    if (typing.collapsed.has(t as UnionType)) continue;
     const n = nameFrom(typing, t, colors);
     if (n !== undefined) names.set(t, n);
   }
@@ -852,6 +853,7 @@ export function typeDefinitions(
   let byName = new Map<string, Type>();
   let again: [string, Type][] = [];
   for (const t of typing.typeIds()) {
+    if (typing.collapsed.has(t as UnionType)) continue;
     const n = typing.structNames.get(t) ?? typeName(typing, t);
     if (n === undefined) continue;
     if (byName.has(n)) again.push([n, t]);
@@ -894,9 +896,16 @@ export function llvmOf(typing: Ref<Typing>, t: Type): string {
 export function frameOf(typing: Ref<Typing>, t: Type): string {
   // Spelling a type walks all of it, so the names are made once, before codegen; a type codegen
   // makes is spelled when it is first asked for.
-  const named = typing.structNames.get(t) ?? typeName(typing, t);
-  if (named !== undefined) return named;
-  return layoutOf(typing, t);
+  const known = typing.structNames.get(t);
+  if (known !== undefined) return known;
+  // A union no value is held as has no name, so asking for its layout ends here rather than reading
+  // a tag its value doesn't have.
+  if (typing.collapsed.has(t as UnionType))
+    assert(
+      false,
+      `internal error: '${typing.show(t)}' is laid out as it is written, not as its values are held`,
+    );
+  return typeName(typing, t) ?? layoutOf(typing, t);
 }
 
 // The LLVM type a function giving a `t` returns.

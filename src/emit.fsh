@@ -1136,11 +1136,11 @@ export type JsonField = {
   fallback?: string;
 };
 
-// A class's fields as JSON has them, a base's first, each with where it sits in the instance. `codec`
-// has them as JSON writes and reads them but printing doesn't: each keeps the type it was written
-// with, so its refinements are checked and its empty optional fields left off, and the class's
-// `@json` attributes apply, a renamed field under its key, a skipped one left out of what is written
-// and only defaulted when read.
+// A class's fields as JSON has them, a base's first, each with where it sits in the instance. Each
+// keeps the type it was written with, so its refinements are checked and its empty optional fields
+// left off. `codec` has them as JSON writes and reads them but printing doesn't: the class's `@json`
+// attributes apply, a renamed field under its key, a skipped one left out of what is written and
+// only defaulted when read.
 export function jsonFieldsOf(
   typing: Ref<Typing>,
   c: ClassType,
@@ -1153,7 +1153,7 @@ export function jsonFieldsOf(
     for (const f of jsonFieldsOf(typing, base, read, codec))
       out.push({ ...f, path: [0, ...f.path] });
   const offset: usize = base !== undefined ? 1 : 0;
-  const fields = codec ? typing.fieldsAsWritten(c) : typing.rec(c).fields;
+  const fields = typing.fieldsAsWritten(c);
   for (let i: usize = 0; i < fields.length; i++) {
     const f: Ref<Field> = fields[i]!;
     if (f.name.startsWith("#")) continue;

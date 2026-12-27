@@ -3197,7 +3197,8 @@ export class Coercion<C extends Context> {
         .tables()
         .typing.leafFuture("next", type as GeneratorType);
       const result = this.ctx.tables().typing.nextResult(r.yields);
-      const lent = this.ctx.tables().typing.lentPromise(result);
+      const written = this.ctx.tables().typing.lentPromise(result);
+      const lent = this.ctx.tables().typing.lower(written);
       const arg10148_1 = `${this.typing().keyId(next)} ${this.typing().keyId(lent)}`;
       this.ctx.told().stores.set(arg10148_1, {
         methods: [],
@@ -3774,9 +3775,11 @@ export class Coercion<C extends Context> {
         at.end,
       );
     }
-    const boxed = lent
+    const written = lent
       ? this.ctx.tables().typing.lentPromise(gives)
       : this.ctx.tables().typing.stored(returns);
+    // Codegen asks for the table of the lowered type, as it lays the slot out.
+    const boxed = this.ctx.tables().typing.lower(written);
     const arg10341_1 = `${this.typing().keyId(made)} ${this.typing().keyId(boxed)}`;
     this.ctx.told().stores.set(arg10341_1, {
       methods: [],

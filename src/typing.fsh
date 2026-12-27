@@ -5421,7 +5421,10 @@ export class Typing {
   // next check of a program kept between builds.
   orderAsRead(this: Mut<this>, t: UnionType): void {
     const low = this.lower(t);
-    if (this.kindOf(low) !== "union") return;
+    if (this.kindOf(low) !== "union") {
+      this.collapsed.add(t);
+      return;
+    }
     let r = this.rec(t);
     if (r.unknown === true) return;
     const opened = this.unfolded(low);
@@ -5465,6 +5468,9 @@ export class Typing {
     return this.lower(this.unfold(low));
   }
 
+  // The unions codegen holds as something else, as `A | B`, two brands of one base, is held as that
+  // base. A value of one has no tag, so laying one out as written is a fault in the compiler.
+  collapsed = new TypeSet<UnionType>();
   // The members, as written, of each union `orderAsRead` changed.
   private reordered = new TypeMap<UnionType, Type[]>();
 
@@ -6280,6 +6286,9 @@ export class Typing {
       let r = copyRecord(this.arena[at]!);
       if (r.kind === "future") {
         r.gives = this.lower(r.gives);
+        const throws = r.throws;
+        if (throws !== undefined) r.throws = this.lower(throws);
+        r.frame = r.frame.map((f) => this.fieldForCodegen(f));
         this.arena[at] = r;
       } else if (r.kind === "generator") {
         r.yields = this.lower(r.yields);
@@ -6287,20 +6296,33 @@ export class Typing {
         if (sends !== undefined) r.sends = this.lower(sends);
         const returns = r.returns;
         if (returns !== undefined) r.returns = this.lower(returns);
+        const throws = r.throws;
+        if (throws !== undefined) r.throws = this.lower(throws);
+        r.frame = r.frame.map((f) => this.fieldForCodegen(f));
         this.arena[at] = r;
       } else if (r.kind === "class") {
-        // A class's fields holding brands too, so a union of brands of one base is laid out as
-        // that base, as the values written to it are. The others keep their optional markers,
+        // A class's fields holding brands or patterns too, so a union of them with one base is laid
+        // out as that base, as the values written to it are. The others keep their optional markers,
         // which printing reads.
-        if (r.fields.some((f) => this.holdsBrand(f.type)))
+        if (r.fields.some((f) => this.losesLowered(f.type)))
           this.writtenFields.set(
             (at + FIRST_ID) as ClassType,
             r.fields.map(copyField),
           );
-        r.fields = r.fields.map((f): Field => ({
-          ...f,
-          type: this.holdsBrand(f.type) ? this.lower(f.type) : f.type,
-        }));
+        r.fields = r.fields.map((f) => this.fieldForCodegen(f));
+        this.arena[at] = r;
+      } else if (r.kind === "interface") {
+        // A Dyn's table is read and called by its interface's members, and filled from a class's
+        // or a closure's, which are laid out here too.
+        r.fields = r.fields.map((f) => this.fieldForCodegen(f));
+        r.methods = r.methods.map((m): Method => {
+          const params = m.params.map((t) => this.lower(t));
+          const returns = this.lower(m.returns);
+          let laid: Method = { ...m, params, returns };
+          const throws = m.throws;
+          if (throws !== undefined) laid.throws = this.lower(throws);
+          return laid;
+        });
         this.arena[at] = r;
       } else if (r.kind === "closure" && r.generic === undefined) {
         // So do a closure's parameters and result, which its body was compiled with lowered.
@@ -6310,6 +6332,20 @@ export class Typing {
         if (throws !== undefined) r.throws = this.lower(throws);
         this.arena[at] = r;
       }
+    }
+    // What a combined future awaits: a stored Promise gives what the future boxed in it does.
+    for (const [t, c] of [...this.combinedOf.entries()]) {
+      const futures = c.futures.map(
+        (f) => this.lower(f) as FutureType | HandleType | DynType,
+      );
+      const array =
+        c.array === undefined ? undefined : (this.lower(c.array) as ArrayType);
+      this.combinedOf.set(t, { ...c, futures, array });
+    }
+    // What a channel's `receive` reads out of it.
+    for (const [t, l] of [...this.leafOf.entries()]) {
+      const of = this.lower(l.of);
+      this.leafOf.set(t, { ...l, of });
     }
     this.recordsChanged();
     // A type holding itself keeps its records, since `lower` gives it back as it is: its objects'
@@ -6371,6 +6407,17 @@ export class Typing {
         this.setRec(t, r);
       }
     }
+  }
+
+  // Whether lowering makes a brand or a pattern in `t` its base.
+  private losesLowered(this: Mut<this>, t: Type): boolean {
+    return this.holdsBrand(t) || this.holdsPattern(t);
+  }
+
+  // A field as codegen lays it out: lowered where its type holds a brand or a pattern.
+  private fieldForCodegen(this: Mut<this>, f: Ref<Field>): Field {
+    const type = this.losesLowered(f.type) ? this.lower(f.type) : f.type;
+    return { ...f, type };
   }
 
   // A type lowered as `lower` does, except that its brands stay, through the forms that hold a

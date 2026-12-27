@@ -288,3 +288,41 @@ function main(): void {
   g.next("id-1");
   g.next(`id-7`);
 }
+
+// case: pattern_union_carried
+// expect: C { v: 'abc' }
+// expect: Held { a: { k: 'abc' }, b: { r: 'abc' } }
+// expect: abc
+// expect: abc abc
+// expect: [ 'abc', 'abc' ]
+type Key = `a${string}` | `b${string}`
+interface Keyed {
+  v: Key
+  same(v: Key): Key
+}
+class C implements Keyed {
+  v: Key
+  constructor(v: Key) { this.v = v }
+  same(v: Key): Key { return v }
+}
+class Held {
+  a: { k: Key; o?: i64 }
+  b: { r: string & MinLength<2>; o?: i64 }
+  constructor() {
+    this.a = { k: "abc" }
+    this.b = { r: "abc" as string & MinLength<2> }
+  }
+}
+async function get(ms: i64): Promise<Key> {
+  await sleep(ms)
+  return "abc"
+}
+async function main() {
+  console.log(new C("abc"))
+  console.log(new Held())
+  const calls: ((v: Key) => Key)[] = [(v) => v]
+  for (const call of calls) console.log(call("abc"))
+  const keyed: Dyn<Keyed>[] = [new C("abc")]
+  for (const k of keyed) console.log(k.v, k.same("abc"))
+  console.log(await Promise.all([get(1), get(2)]))
+}

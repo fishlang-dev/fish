@@ -1742,3 +1742,167 @@ function main(): void {
   const b: { v: Low } = { v: 5 as Low };
   console.log(f(b));
 }
+
+// case: refinement_union_beside_owned
+// expect: 1 250
+// expect: abc 1
+// expect: abc [ 1 ] 250
+// expect: [ { m: [ 1 ], q: 250 }, 5 ]
+// expect: Unexpected token } in JSON at position 18
+// expect: expected i64 & Range<0, 150> | i64 & Range<200, 300> at $[1].q
+type Age = i64 & Range<0, 150>
+type Hi = i64 & Range<200, 300>
+type Name = string & MinLength<2>
+type Q = { m: i64[]; q: Age | Hi }
+function failure<T>(text: string): string {
+  try {
+    const v = JSON.parse<T>(text)
+    return JSON.stringify(v)
+  } catch (e) {
+    return e.message
+  }
+}
+function main() throws JsonError {
+  const v = JSON.parse<{ z: { k: Age | Hi }; a: Q }>('{"a":{"m":[2],"q":1},"z":{"k":5},"a":{"m":[1],"q":250}}')
+  console.log(v.a.m.length, v.a.q)
+  const n = JSON.parse<{ a: { m: i64; q: Name | string } }>('{"a":{"m":1,"q":"abc"}}')
+  console.log(n.a.q, n.a.m)
+  const f = JSON.parse<{ f: FixedArray<Q, 1>; o?: Q; s: Name | string }>('{"f":[{"m":[1],"q":250}],"s":"abc"}')
+  console.log(f.s, f.f[0].m, f.f[0].q)
+  console.log(JSON.parse<[Q, (Age | Hi)?]>('[{"m":[1],"q":250},5]'))
+  console.log(failure<{ a: Q }>('{"a":{"m":[1],"q":}}'))
+  console.log(failure<Q[]>('[{"m":[1],"q":1},{"m":[1],"q":170}]'))
+}
+
+// case: refinement_union_carried
+// expect: { m: [ 1 ], q: 25 } 250
+// expect: { m: [ 1 ], q: 25 } 25
+// expect: { m: [ 1 ], q: 25 }
+// expect: [ { m: [ 1 ], q: 25 }, { m: [ 1 ], q: 25 } ]
+// expect: { m: [ 1 ], q: 25 }
+// expect: { m: [ 1 ], q: 25 }
+// expect: { m: [ 1 ], q: 25 } 25
+// expect: { m: [ 1 ], q: 25 }
+type Age = i64 & Range<0, 150>
+type Hi = i64 & Range<200, 300>
+type Q = { m: i64[]; q: Age | Hi }
+interface Holder {
+  held: Q
+  swap(v: Q): Q
+  later(v: Age | Hi): Promise<Age | Hi>
+}
+class One implements Holder {
+  held: Q
+  constructor(held: Q) { this.held = held }
+  swap(v: Q): Q { return v }
+  async later(v: Age | Hi): Promise<Age | Hi> { await sleep(1); return v }
+}
+function made(): Q {
+  const q: Age = 25
+  return { m: [1], q }
+}
+async function get(ms: i64): Promise<Q> {
+  await sleep(ms)
+  return made()
+}
+async function* each(): AsyncGenerator<Q> {
+  yield made()
+}
+async function main() {
+  const calls: ((v: Q, n: Age | Hi) => Age | Hi)[] = [(v, n) => { console.log(v, n); return v.q }]
+  for (const call of calls) {
+    const high: Hi = 250
+    const got = call(made(), high)
+    console.log(made(), got)
+  }
+  const holders: Dyn<Holder>[] = [new One(made())]
+  for (const holder of holders) console.log(holder.swap(made()))
+  console.log(await Promise.all([get(1), get(2)]))
+  const [first, second]: [Promise<Q>, Promise<Q>] = [get(1), get(50)]
+  console.log(await Promise.race([first, second]))
+  for (const o of await Promise.allSettled([get(1)])) if (o.status === "fulfilled") console.log(o.value)
+  for (const holder of holders) {
+    const q: Age = 25
+    console.log(holder.held, await holder.later(q))
+  }
+  let stored: Dyn<AsyncGenerator<Q>> = each()
+  for await (const v of stored) console.log(v)
+}
+
+// case: refinement_union_received
+// expect: 250 3
+// expect: { value: 250 }
+// expect: [ 25, 'x' ]
+// expect: 250 250 null
+// A union of refinements is read out of a channel, and settles a promise, as the base it is held as.
+type Age = i64 & Range<0, 150>;
+type Hi = i64 & Range<200, 300>;
+async function main(): Promise<void> throws Error {
+  const c = new Channel<Age | Hi>(2);
+  await c.send(250 as Hi);
+  await c.send(3 as Age);
+  const [a, b] = await Promise.all([c.receive(), c.receive()]);
+  console.log(a, b);
+  const held = new Channel<{ value: Age | Hi }>(1);
+  await held.send({ value: 250 as Hi });
+  console.log(await held.receive());
+  const pair = new Channel<[Age | Hi, string]>(1);
+  await pair.send([25 as Age, "x"]);
+  console.log(await pair.receive());
+  const made = await new Promise<Age | Hi>((ok) => { ok(250 as Hi); });
+  const d = Promise.withResolvers<Age | Hi>();
+  d.resolve(250 as Hi);
+  c.close();
+  console.log(made, await d.promise, await c.receive());
+}
+
+// case: refinement_union_generator_result
+// expect: { done: false, value: 25 }
+// expect: in 250
+// expect: { done: true, value: 250 }
+// expect: { done: true, value: 7 }
+// What a generator returns, and what `return(v)` hands it, is held in its frame as its base too.
+type Age = i64 & Range<0, 150>;
+type Hi = i64 & Range<200, 300>;
+function* ages(): Generator<Age | Hi, Age | Hi, Age | Hi> {
+  const sent = yield 25 as Age;
+  console.log("in", sent);
+  return sent;
+}
+function main(): void {
+  let g = ages();
+  console.log(g.next(3 as Age));
+  console.log(g.next(250 as Hi));
+  let stopped = ages();
+  stopped.next(3 as Age);
+  console.log(stopped.return(7 as Age));
+}
+
+// case: refinement_generic_json_class
+// expect: [ 1, 2 ] 2
+// expect: Map(1) { 'a' => 7 } 7
+// expect: [ 'x', 'y' ] y
+// expect: 9
+// A generic function reading JSON into a generic class of its own type parameter lays the class out
+// as each caller's type is held.
+type Low = i64 & Range<0, 9>;
+type Id = Brand<string, "Id">;
+@derive(Json)
+class C<T> {
+  v: T;
+  constructor(v: T) {
+    this.v = v;
+  }
+}
+function read<T>(s: string): C<T> throws JsonError {
+  return JSON.parse<C<T>>(s);
+}
+function main(): void throws JsonError {
+  const lows = read<Low[]>('{"v":[1,2]}');
+  console.log(lows.v, lows.v[1]);
+  const byName = read<Map<string, Low>>('{"v":{"a":7}}');
+  console.log(byName.v, byName.v.get("a"));
+  const ids = read<Id[]>('{"v":["x","y"]}');
+  console.log(ids.v, ids.v[1]);
+  console.log(read<Low>('{"v":9}').v);
+}

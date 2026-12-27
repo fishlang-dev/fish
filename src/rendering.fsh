@@ -1303,7 +1303,7 @@ export class Rendering<H extends CodegenHost> {
     this.host.emit(`${whole} = icmp ne i32 ${ended}, 0`);
     this.host.emit(`br i1 ${whole}, label %${good}, label %${extra}`);
     this.host.startBlock(extra);
-    this.host.dispose(v, type);
+    this.dropRead(v, type);
     this.host.emit(`br label %${bad}`);
     this.host.startBlock(bad);
     const [message, error] = [this.host.temp(), this.host.temp()];
@@ -1318,6 +1318,12 @@ export class Rendering<H extends CodegenHost> {
     this.host.emit(`${none} = call ptr @fsh_rt_json_close(ptr ${r})`);
     this.host.emit(`call void @fsh_rt_str_release(ptr ${none})`);
     return v;
+  }
+
+  // Drops a value read as `type`, which is held as its lowered type is laid out.
+  dropRead(this: Mut<this>, v: string, type: Type): void {
+    const low = this.host.tables.typing.lower(type);
+    this.host.dispose(v, low);
   }
 
   // Reads a value of a type through the function made for it, which reports whether it could.
@@ -1753,7 +1759,7 @@ export class Rendering<H extends CodegenHost> {
       const llvm2 = this.host.llvm(lower2);
       const slot = this.host.alloca(llvm2);
       const lower3 = this.host.tables.typing.lower(f.type);
-      const line2 = `store ${this.host.llvm(lower3)} ${this.host.convert("zeroinitializer", "null", f.type)}, ptr ${slot}`;
+      const line2 = `store ${this.host.llvm(lower3)} ${this.host.convert("zeroinitializer", "null", lower3)}, ptr ${slot}`;
       this.host.emit(line2);
       return { slot, type: f.type, i };
     });
@@ -1871,7 +1877,7 @@ export class Rendering<H extends CodegenHost> {
       cg.startBlock(body);
       cg.emit(`${at} = getelementptr ${whole}, ptr ${slot}, i64 0, i64 ${i}`);
       cg.emit(`${v} = load ${item}, ptr ${at}`);
-      cg.dispose(v, element);
+      new Rendering(cg).dropRead(v, element);
       cg.emit(`${next} = add i64 ${i}, 1`);
       cg.emit(`store i64 ${next}, ptr ${index}`);
       cg.emit(`br label %${head}`);
@@ -1959,10 +1965,10 @@ export class Rendering<H extends CodegenHost> {
     read: Ref<{ v: string; type: Type; i: usize }[]>,
     slots: Ref<{ slot: string; type: Type; i: usize }[]>,
   ): void {
-    for (const x of read) this.host.dispose(x.v, x.type);
+    for (const x of read) this.dropRead(x.v, x.type);
     for (const x of slots) {
       const loaded2 = this.loadedSlot(x.slot, x.type);
-      this.host.dispose(loaded2, x.type);
+      this.dropRead(loaded2, x.type);
     }
   }
 
@@ -2024,7 +2030,7 @@ export class Rendering<H extends CodegenHost> {
         const lower3 = cg.tables.typing.lower(f.type);
         const line = `${v} = load ${cg.llvm(lower3)}, ptr ${f.slot}`;
         cg.emit(line);
-        cg.dispose(v, f.type);
+        new Rendering(cg).dropRead(v, f.type);
         cg.emit(`br label %${after}`);
         cg.startBlock(after);
       }
@@ -2102,7 +2108,7 @@ export class Rendering<H extends CodegenHost> {
         const lower4 = this.host.tables.typing.lower(f.type);
         const line4 = `${old} = load ${this.host.llvm(lower4)}, ptr ${f.slot}`;
         this.host.emit(line4);
-        this.host.dispose(old, f.type);
+        this.dropRead(old, f.type);
         this.host.emit(`br label %${after}`);
         this.host.startBlock(after);
       }
@@ -2341,7 +2347,7 @@ export class Rendering<H extends CodegenHost> {
       this.host.emit(`${kept} = icmp slt i32 ${again}, 0`);
       this.host.emit(`br i1 ${kept}, label %${keep}, label %${drop}`);
       this.host.startBlock(drop);
-      this.host.dispose(v, m);
+      this.dropRead(v, m);
       this.host.emit(`store i32 ${again}, ptr ${next}`);
       this.host.emit(`br label %${head}`);
       this.host.startBlock(keep);
