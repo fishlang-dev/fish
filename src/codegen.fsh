@@ -2520,6 +2520,22 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.writtenFrameName(i).replace(/(?<=[\w$])-fsh\d+\b/g, "");
   }
 
+  // An instance's symbol, a class's copy of a base's member named as the member copied is.
+  private writtenSymbol(i: InstanceId): string {
+    const { symbol } = this.inst(i);
+    const { name, copyOf } = this.bodyAt(i);
+    let from = copyOf;
+    let written = name;
+    while (from !== undefined) {
+      const body = this.tables.arenas.bodyOf(from);
+      written = body.name;
+      from = body.copyOf;
+    }
+    return symbol.startsWith(name)
+      ? `${written}${symbol.slice(name.length as i64)}`
+      : symbol;
+  }
+
   private writtenFrameName(i: InstanceId): string {
     const closure = this.bodyAt(i).closure;
     if (closure !== undefined) {
@@ -2530,7 +2546,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     // A generic instance ends in `#<id>`, or `#<id>.<n>` when others are described alike, which no
     // frame shows; a private name is `#name` after a dot or space, renamed `#name@Class` when a base
     // declares one too.
-    return shortened(this.inst(i).symbol)
+    return shortened(this.writtenSymbol(i))
       .replace(/(?<![.\s])#\w+(\.\d+)?$/, "")
       .replace(/(#\w+)@[^.#\s]+/g, "$1");
   }
@@ -4119,10 +4135,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         const at = this.statements().slot(local);
         return this.evaluation().narrowedPlace(at, whole, held);
       }
-      // A temporary Option moves into a slot, where a `Mut<this>` method changes it and it is
-      // released from.
+      // A temporary Option moves into a slot, where a method changes it or takes it over and what
+      // is left is released from.
       const given = this.known.get(object);
-      const made = owns ? -1 : this.pending.findLastIndex((p) => p.v === given);
+      const made = this.pending.findLastIndex((p) => p.v === given);
       if (made >= 0 && this.evaluation().holdsMember(option, held)) {
         const at = made as usize;
         const slot = this.alloca(this.llvm(option));
@@ -4156,29 +4172,22 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.sharesCopy(object, get5);
     const type = this.llvm(get5);
     const spilled = this.alloca(type);
-    // A Rust handle made for the call moves into it, the call taking it over.
-    if (owns && this.moveOnly(this.typeAt(object)!)) {
-      if (!this.arrays().fresh(object))
-        assert(
-          false,
-          "internal error: a Rust handle taken over by a method is read from a place nothing empties",
-        );
-      const line3 = `store ${type} ${this.value(object, true)}, ptr ${spilled}`;
-      this.emit(line3);
-      return spilled;
-    }
+    // One only ever moved, a Rust handle or an instance with a disposer, is made for the call.
+    const moves = owns && this.moveOnly(get5);
+    if (moves && !this.arrays().fresh(object))
+      assert(
+        false,
+        "internal error: a Rust handle taken over by a method is read from a place nothing empties",
+      );
     const read = this.value(object, false);
-    let v: string;
-    if (owns) {
-      const get3 = this.typeAt(object)!;
-      v = this.transfers().spill(spilled, get3, read);
-    } else {
-      v = read;
-    }
+    const v =
+      owns && !moves ? this.transfers().spill(spilled, get5, read) : read;
     this.emit(`store ${type} ${v}, ptr ${spilled}`);
     // A temporary borrowed for the call lives on in its slot, where a `Mut<this>` method changes
-    // it, so it is released from there rather than as it was read.
-    const made = owns ? -1 : this.pending.findLastIndex((p) => p.v === read);
+    // it, so it is released from there rather than as it was read. One that moves into the call is
+    // too: the call leaves the slot empty, or never runs when an argument throws.
+    const made =
+      owns && !moves ? -1 : this.pending.findLastIndex((p) => p.v === read);
     if (made >= 0) {
       const at = made as usize;
       this.allocas.push(`  store ${type} zeroinitializer, ptr ${spilled}`);

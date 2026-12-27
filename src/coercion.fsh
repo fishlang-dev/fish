@@ -1,5 +1,11 @@
 import { rustClassOf } from "./rust.fsh";
-import { accessorId, inheritedId, shownName, isLifetime } from "./classes.fsh";
+import {
+  accessorId,
+  inheritedId,
+  shownName,
+  isLifetime,
+  wholeOf,
+} from "./classes.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { catalogued, CompileError, withFixes, type Fix } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
@@ -676,6 +682,11 @@ export class Coercion<C extends Context> {
       this.ctx.types().set(e, whole);
       type = whole;
     }
+    const base = this.basePart(e, type, this.typing().rec(to).to);
+    if (base !== undefined) {
+      this.ctx.types().set(e, base);
+      type = base;
+    }
     const exact = this.ctx
       .tables()
       .typing.sameLowered(type, this.typing().rec(to).to);
@@ -767,6 +778,26 @@ export class Coercion<C extends Context> {
       this.receivers().changesUnder(e, "mutably borrow");
     }
     this.ctx.coercions().set(e, to);
+  }
+
+  // The base a class's own copy of a base's method lends `to` from `e`, `this` or a variable it
+  // moved to: the class embeds it where the object starts, so it is lent as the base's own is.
+  basePart(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    type: Type | undefined,
+    to: Type,
+  ): Type | undefined {
+    const owner = this.ctx.st.owner;
+    const self = this.ctx.st.self?.type;
+    return (e.kind === "this" || e.kind === "ident") &&
+      owner !== undefined &&
+      self !== undefined &&
+      type === self &&
+      this.typing().derives(self, owner) &&
+      this.ctx.tables().typing.sameLowered(owner, to)
+      ? owner
+      : undefined;
   }
 
   // Whether `e` is a `Mut<unknown>` a check found to hold one of a union's members, `read`, each
@@ -3324,7 +3355,8 @@ export class Coercion<C extends Context> {
         : undefined;
     if (found === undefined) return undefined;
     if (m.generic !== undefined) return undefined;
-    const body = this.ctx.view().arenas.bodyOf(found);
+    const runs = wholeOf(this.ctx.tables(), classId!, found);
+    const body = this.ctx.view().arenas.bodyOf(runs);
     if (
       body.typeParams !== undefined &&
       body.typeParams.some((p) => !isLifetime(p))
@@ -3367,7 +3399,7 @@ export class Coercion<C extends Context> {
       for (const [k, v] of body.scope) scope.set(k, v);
     // An object-typed parameter takes exactly its own type through a Dyn; an interface or a
     // function has a version per argument type, and no one to call.
-    const implicit = this.ctx.implicitOf(found);
+    const implicit = this.ctx.implicitOf(runs);
     for (const b of implicit.values())
       if (this.typing().kindOf(b) !== "object")
         throw catalogued(
@@ -3378,7 +3410,7 @@ export class Coercion<C extends Context> {
           e.end,
         );
     for (const [i, b] of implicit) scope.set(`#${i}`, b);
-    const instance = this.ctx.instanceOf(found, scope);
+    const instance = this.ctx.instanceOf(runs, scope);
     this.futureTable(instance, m.returns, true, e);
     return instance;
   }

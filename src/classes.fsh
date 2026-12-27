@@ -2588,9 +2588,14 @@ export function copyFor(
   classId: ClassId,
   bodyId: BodyId,
 ): BodyId {
-  const c = tables.arenas.classOf(classId);
-  const made = c.copies.get(bodyId);
+  const made = tables.arenas.classOf(classId).copies.get(bodyId);
   if (made !== undefined) return made;
+  // A call runs the signature it picks, which calls the implementation in turn.
+  const { overloads: signatures } = tables.arenas.bodyOf(bodyId);
+  const written: BodyId[] = signatures !== undefined ? signatures.slice() : [];
+  let overloads: BodyId[] = [];
+  for (const o of written) overloads.push(copyFor(tables, classId, o));
+  const c = tables.arenas.classOf(classId);
   const f = tables.arenas.bodyOf(bodyId);
   assert(
     f.owner !== undefined && f.self !== undefined,
@@ -2631,6 +2636,7 @@ export function copyFor(
   copy.template = undefined;
   copy.copyOf = bodyId;
   copy.id = nextId(tables.ids);
+  if (overloads.length > 0) copy.overloads = overloads;
   // Whether a `!` can fail is marked on its node, and one subclass's type arguments may answer
   // otherwise than another's. So may what is read before a pause be settled otherwise.
   const marked =
@@ -2645,6 +2651,25 @@ export function copyFor(
   let info = tables.arenas.classMut(classId);
   info.copies.set(bodyId, added);
   return added;
+}
+
+// What a class runs for a method, its own or a base's: a base's that takes its object over drops the
+// base's part alone, so where a class extending that base has a disposer, which runs on the whole
+// of the object, the class gets its own copy, which takes over and drops the whole.
+export function wholeOf(
+  tables: Mut<Tables>,
+  classId: ClassId,
+  bodyId: BodyId,
+): BodyId {
+  const { self, owner } = tables.arenas.bodyOf(bodyId);
+  if (self === undefined || self.owned !== true) return bodyId;
+  for (const at of chainFrom(tables.arenas, classId)) {
+    const type = tables.arenas.classOf(at).type;
+    if (type === owner) return bodyId;
+    if (tables.typing.rec(type).disposes === true)
+      return copyFor(tables, classId, bodyId);
+  }
+  return bodyId;
 }
 
 // Gives `copy` its own nodes, made from `f`'s with fresh ids and each type `names` maps renamed,

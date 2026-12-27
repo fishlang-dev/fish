@@ -1,5 +1,11 @@
 import { rustClassOf } from "./rust.fsh";
-import { copyFor, inheritedId, selfTyped, shownName } from "./classes.fsh";
+import {
+  copyFor,
+  inheritedId,
+  selfTyped,
+  shownName,
+  wholeOf,
+} from "./classes.fsh";
 import { same as sameType, unsatisfied } from "./interfaces.fsh";
 import { catalogued, CompileError, withFixes, type Fix } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
@@ -2371,12 +2377,16 @@ export class Receivers<C extends Context> {
     // A template runs as this class's own copy of it, on this class's `this`.
     const original = copyOf !== undefined ? copyOf : found;
     const written = this.ctx.view().arenas.bodyOf(original);
-    const copied =
-      (written.template === true || selfTyped(written)) &&
+    const concrete =
       this.typing().rec(this.ctx.st.self!.type).abstract !== true;
-    if (copied) {
-      const classId = this.expecting().cls(this.ctx.st.self!.type).classId;
-      found = copyFor(this.ctx.tables(), classId, original);
+    let copied = (written.template === true || selfTyped(written)) && concrete;
+    const classId = this.expecting().cls(this.ctx.st.self!.type).classId;
+    if (copied) found = copyFor(this.ctx.tables(), classId, original);
+    else if (concrete) {
+      // So does one that takes over an object a disposer runs on the whole of.
+      const whole = wholeOf(this.ctx.tables(), classId, original);
+      copied = whole !== original;
+      if (copied) found = whole;
     }
     this.bodyVisible(found, callee.name, callee);
     const flags = this.ctx.view().arenas.bodyOf(found).self!;

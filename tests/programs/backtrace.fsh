@@ -547,3 +547,24 @@ async function main() {
 // stderr: a task this awaited panicked: index out of bounds: the len is 2 but the index is 7
 // stderr: await 'handle.join()' to catch it as a TaskPanic instead
 // stderr: panicked at backtrace_off.fsh:18:13:
+
+// case: copied_base_method
+class Base {
+  xs: i64[] = [1];
+  at(this: Own<this>, i: usize): i64 {
+    return this.xs[i];
+  }
+}
+class Held extends Base {
+  [Symbol.dispose](this: Mut<this>): void {
+    console.error("closed");
+  }
+}
+
+function main() {
+  console.log(new Held().at(4));
+}
+// panic: index out of bounds: the len is 1 but the index is 4
+// stderr: stack backtrace:
+// stderr:    0: Base.at at copied_base_method.fsh:4:12
+// stderr:    1: main at copied_base_method.fsh:14:15

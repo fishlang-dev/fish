@@ -406,3 +406,48 @@ function main() {
   console.log(early);
   console.log(run());
 }
+
+// case: copy_own_method_optional_generator
+// expect: a
+// expect: a!
+// expect: none
+// expect: a!
+// expect: 1 a
+// An `Own<this>` generator called through `?.` runs over a copy, as does an `Own<this>` method
+// called on a constant Map's entry.
+@derive(Copy)
+class Name {
+  s: string;
+  constructor(s: string) {
+    this.s = s;
+  }
+  *each(this: Own<this>): Generator<string> {
+    yield this.s;
+    this.s += "!";
+    yield this.s;
+  }
+  loud(this: Own<this>): string {
+    this.s += "!";
+    return this.s;
+  }
+}
+function named(k: i64): Name | null {
+  return k > 9 ? null : new Name("a");
+}
+function show(v: Name | null): void {
+  const all = v?.each();
+  if (all === undefined) {
+    console.log("none");
+    return;
+  }
+  for (const s of all) console.log(s);
+}
+function main(): void {
+  const k = process.argv.length as i64;
+  show(named(k));
+  show(named(k + 9));
+  const m = new Map<string, Name>([["x", new Name("a")]]);
+  console.log(m.get("x")!.loud());
+  m.get("x")!.loud();
+  console.log(`${m.size} ${m.get("x")!.s}`);
+}
