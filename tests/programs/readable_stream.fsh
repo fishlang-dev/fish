@@ -1175,3 +1175,54 @@ async function main(): Promise<void> throws Error | TypeError {
   console.log("lost", a + b);
   console.log("grew little", (process.memoryUsage().rss as i64) - before < 60000000);
 }
+// case: readable_stream_null_chunks
+// expect: [ null, 'a', null ]
+// expect: null
+// expect: a
+// expect: null
+// expect: [ null, 'a', null ]
+// expect: [ null, 'a', null ]
+// expect: [ null, 'a', null ]
+// A null chunk is read, looped over, given to both branches of a tee, and piped.
+function source(): ReadableStream<string | null> {
+  return new ReadableStream<string | null>({
+    start: (c: ReadableStreamDefaultController<string | null>) => {
+      c.enqueue(null);
+      c.enqueue("a");
+      c.enqueue(null);
+      c.close();
+    },
+  });
+}
+async function drain(s: ReadableStream<string | null>): Promise<(string | null)[]> throws Error | TypeError {
+  const reader = s.getReader();
+  let out: (string | null)[] = [];
+  while (true) {
+    const step = await reader.read();
+    if (step.done === true) return out;
+    out.push(step.value);
+  }
+}
+async function main() {
+  try {
+    console.log(await drain(source()));
+    for await (const x of source()) console.log(x);
+    const [left, right] = source().tee();
+    console.log(await drain(left));
+    console.log(await drain(right));
+    const got = shared({ chunks: new Lock<(string | null)[]>([]) });
+    const into = got.clone();
+    const sink = new WritableStream<string | null>({
+      write: (chunk: string | null) => {
+        into.chunks.update((all) => {
+          all.push(chunk);
+        });
+      },
+    });
+    const from = source();
+    await from.pipeTo(sink);
+    console.log(got.chunks.update((all) => all.clone()));
+  } catch (e) {
+    console.log(e.message);
+  }
+}

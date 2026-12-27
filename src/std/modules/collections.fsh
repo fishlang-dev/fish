@@ -1,14 +1,20 @@
-// Takes the element at i out of a, putting value in its place: a splice that replaces one element
-// moves no other.
-function exchange<T>(a: Mut<T[]>, i: usize, value: T): T {
-  let out = a.splice(i as i64, 1, value);
-  return out.pop()!;
+import { replace } from "std:mem";
+
+// In this file an element known to be there is taken with 'as T' and never with '!', which would
+// panic on one that is null, as a T may be.
+
+// A place in a ring or a heap, undefined while empty. The element is wrapped, so one that is itself
+// null is told apart from an empty place.
+type Slot<T> = { value: T };
+
+function takeSlot<T>(slots: Mut<(Slot<T> | undefined)[]>, at: usize): Slot<T> {
+  return replace<Slot<T> | undefined>(slots[at], undefined)!;
 }
 
 // A double-ended queue: a ring buffer whose slots wrap around, so a push or pop at either end
 // moves no other element.
 export class Deque<T> {
-  #slots: (T | undefined)[] = [];
+  #slots: (Slot<T> | undefined)[] = [];
   #head: usize = 0;
   #length: usize = 0;
 
@@ -18,21 +24,24 @@ export class Deque<T> {
 
   push(this: Mut<this>, value: T): void {
     if (this.#length === this.#slots.length) this.#grow();
-    this.#slots[(this.#head + this.#length) % this.#slots.length] = value;
+    this.#slots[(this.#head + this.#length) % this.#slots.length] = {
+      value,
+    };
     this.#length += 1;
   }
 
   unshift(this: Mut<this>, value: T): void {
     if (this.#length === this.#slots.length) this.#grow();
     this.#head = (this.#head + this.#slots.length - 1) % this.#slots.length;
-    this.#slots[this.#head] = value;
+    this.#slots[this.#head] = { value };
     this.#length += 1;
   }
 
   pop(this: Mut<this>): T | undefined {
     if (this.#length === 0) return undefined;
     this.#length -= 1;
-    return this.#take((this.#head + this.#length) % this.#slots.length);
+    const at = (this.#head + this.#length) % this.#slots.length;
+    return takeSlot<T>(this.#slots, at).value;
   }
 
   shift(this: Mut<this>): T | undefined {
@@ -40,7 +49,7 @@ export class Deque<T> {
     const at = this.#head;
     this.#head = (this.#head + 1) % this.#slots.length;
     this.#length -= 1;
-    return this.#take(at);
+    return takeSlot<T>(this.#slots, at).value;
   }
 
   // The element at index i from the front, or from the back when i is negative, as Array's at.
@@ -48,26 +57,26 @@ export class Deque<T> {
     const n = this.#length as i64;
     const k = i < 0 ? i + n : i;
     if (k < 0 || k >= n) return undefined;
-    const slot: Ref<T | undefined> =
+    const slot: Ref<Slot<T> | undefined> =
       this.#slots[(this.#head + (k as usize)) % this.#slots.length];
     if (slot === undefined) return undefined;
-    return slot;
+    return slot.value;
   }
 
   forEach(f: (value: Ref<T>, index: usize) => void): void {
     for (let i: usize = 0; i < this.#length; i++) {
-      const slot: Ref<T | undefined> =
+      const slot: Ref<Slot<T> | undefined> =
         this.#slots[(this.#head + i) % this.#slots.length];
-      if (slot !== undefined) f(slot, i);
+      if (slot !== undefined) f(slot.value, i);
     }
   }
 
   // Each element's clone, front to back: a generator can't lend them yet, which forEach does.
   *[Symbol.iterator](): Generator<T> {
     for (let i: usize = 0; i < this.#length; i++) {
-      const slot: Ref<T | undefined> =
+      const slot: Ref<Slot<T> | undefined> =
         this.#slots[(this.#head + i) % this.#slots.length];
-      if (slot !== undefined) yield slot.clone();
+      if (slot !== undefined) yield slot.value.clone();
     }
   }
 
@@ -77,17 +86,15 @@ export class Deque<T> {
     this.#length = 0;
   }
 
-  #take(this: Mut<this>, at: usize): T | undefined {
-    return exchange<T | undefined>(this.#slots, at, undefined);
-  }
-
   // Doubles the room, laying the elements out from slot 0.
   #grow(this: Mut<this>): void {
     const room = this.#slots.length === 0 ? 4 : this.#slots.length * 2;
-    let bigger: (T | undefined)[] = [];
+    let bigger: (Slot<T> | undefined)[] = [];
     bigger.reserve(room as i64);
-    for (let i: usize = 0; i < this.#length; i++)
-      bigger.push(this.#take((this.#head + i) % this.#slots.length));
+    for (let i: usize = 0; i < this.#length; i++) {
+      const at = (this.#head + i) % this.#slots.length;
+      bigger.push(takeSlot<T>(this.#slots, at));
+    }
     while (bigger.length < room) bigger.push(undefined);
     this.#slots = bigger;
     this.#head = 0;
@@ -98,7 +105,7 @@ export class Deque<T> {
 // put first, so `(a, b) => a - b` gives the smallest. push and pop are O(log n). A moving element
 // is taken out of its slot once and the others shift into the hole it leaves.
 export class PriorityQueue<T> {
-  #slots: (T | undefined)[] = [];
+  #slots: (Slot<T> | undefined)[] = [];
   #compare: (a: Ref<T>, b: Ref<T>) => i64;
 
   constructor(compare: (a: Ref<T>, b: Ref<T>) => i64) {
@@ -114,17 +121,18 @@ export class PriorityQueue<T> {
     let i = this.#slots.length - 1;
     while (i > 0) {
       const parent = (i - 1) / 2;
-      if (this.#compare(value, this.#slots[parent]!) >= 0) break;
-      this.#slots[i] = this.#take(parent);
+      if (this.#compare(value, this.#slots[parent]!.value) >= 0) break;
+      this.#slots[i] = takeSlot<T>(this.#slots, parent);
       i = parent;
     }
-    this.#slots[i] = value;
+    this.#slots[i] = { value };
   }
 
   pop(this: Mut<this>): T | undefined {
-    if (this.#slots.length <= 1) return this.#slots.pop();
-    const top = this.#take(0);
+    if (this.#slots.length === 0) return undefined;
     const last = this.#slots.pop()!;
+    if (this.#slots.length === 0) return last.value;
+    const top = takeSlot<T>(this.#slots, 0);
     const n = this.#slots.length;
     let i: usize = 0;
     while (true) {
@@ -132,29 +140,26 @@ export class PriorityQueue<T> {
       if (left >= n) break;
       const right = left + 1;
       const child =
-        right < n && this.#compare(this.#slots[right]!, this.#slots[left]!) < 0
+        right < n &&
+        this.#compare(this.#slots[right]!.value, this.#slots[left]!.value) < 0
           ? right
           : left;
-      if (this.#compare(this.#slots[child]!, last) >= 0) break;
-      this.#slots[i] = this.#take(child);
+      if (this.#compare(this.#slots[child]!.value, last.value) >= 0) break;
+      this.#slots[i] = takeSlot<T>(this.#slots, child);
       i = child;
     }
     this.#slots[i] = last;
-    return top;
+    return top.value;
   }
 
   // The element pop would give, left in place.
   peek(): Ref<T> | undefined {
     if (this.#slots.length === 0) return undefined;
-    return this.#slots[0]!;
+    return this.#slots[0]!.value;
   }
 
   clear(this: Mut<this>): void {
     this.#slots = [];
-  }
-
-  #take(this: Mut<this>, at: usize): T | undefined {
-    return exchange<T | undefined>(this.#slots, at, undefined);
   }
 }
 
@@ -173,12 +178,12 @@ const DEGREE: usize = 16;
 function appendAll<T>(to: Mut<T[]>, from: T[]): void {
   let rest = from;
   rest.reverse();
-  while (rest.length > 0) to.push(rest.pop()!);
+  while (rest.length > 0) to.push(rest.pop() as T);
 }
 
 function removeAt<T>(a: Mut<T[]>, i: usize): T {
   let out = a.splice(i as i64, 1);
-  return out.pop()!;
+  return out.pop() as T;
 }
 
 // A map whose keys are kept in the order compare gives, in a B-tree: get, set and delete are
@@ -214,7 +219,14 @@ export class SortedMap<K, V> {
   }
 
   has(key: Ref<K>): boolean {
-    return this.get(key) !== undefined;
+    return this.#holds(this.#root[0], key);
+  }
+
+  #holds(node: Ref<BTreeNode<K, V>>, key: Ref<K>): boolean {
+    const i = this.#lowerBound(node, key);
+    if (i < node.keys.length && this.#compare(node.keys[i], key) === 0)
+      return true;
+    return node.children.length > 0 && this.#holds(node.children[i], key);
   }
 
   set(this: Mut<this>, key: K, value: V): void {
@@ -282,7 +294,7 @@ export class SortedMap<K, V> {
 
   // Each entry in key order.
   forEach(f: (value: Ref<V>, key: Ref<K>) => void): void {
-    this.#walk(this.#root[0], undefined, undefined, f);
+    this.#walk(this.#root[0], undefined, f);
   }
 
   // Each entry whose key is at least low and below high, in key order.
@@ -291,14 +303,13 @@ export class SortedMap<K, V> {
     high: Ref<K>,
     f: (value: Ref<V>, key: Ref<K>) => void,
   ): void {
-    this.#walk(this.#root[0], low, high, f);
+    this.#walk(this.#root[0], { low, high }, f);
   }
 
   // In order, with a stack of the nodes above and the index of the key each is at.
   #walk(
     root: Ref<BTreeNode<K, V>>,
-    low: Ref<K> | undefined,
-    high: Ref<K> | undefined,
+    range: { low: Ref<K>; high: Ref<K> } | undefined,
     f: (value: Ref<V>, key: Ref<K>) => void,
   ): void {
     let nodes: Ref<BTreeNode<K, V>>[] = [];
@@ -306,7 +317,7 @@ export class SortedMap<K, V> {
     nodes.push(root);
     while (true) {
       const n = nodes[nodes.length - 1];
-      const i = low === undefined ? 0 : this.#lowerBound(n, low);
+      const i = range === undefined ? 0 : this.#lowerBound(n, range.low);
       at.push(i);
       if (n.children.length === 0) break;
       nodes.push(n.children[i]);
@@ -320,7 +331,8 @@ export class SortedMap<K, V> {
         at.pop();
         continue;
       }
-      if (high !== undefined && this.#compare(n.keys[i], high) >= 0) return;
+      if (range !== undefined && this.#compare(n.keys[i], range.high) >= 0)
+        return;
       f(n.values[i], n.keys[i]);
       at[top] = i + 1;
       if (n.children.length === 0) continue;
@@ -387,14 +399,14 @@ export class SortedMap<K, V> {
     if (found) {
       if (node.children[i].keys.length >= DEGREE) {
         const [k, v] = takeLast(node.children[i]);
-        exchange(node.keys, i, k);
-        exchange(node.values, i, v);
+        node.keys[i] = k;
+        node.values[i] = v;
         return true;
       }
       if (node.children[i + 1].keys.length >= DEGREE) {
         const [k, v] = takeFirst(node.children[i + 1]);
-        exchange(node.keys, i, k);
-        exchange(node.values, i, v);
+        node.keys[i] = k;
+        node.values[i] = v;
         return true;
       }
       merge(node, i);
@@ -412,8 +424,8 @@ function splitChild<K, V>(node: Mut<BTreeNode<K, V>>, i: usize): void {
   right.values = node.children[i].values.splice(DEGREE as i64);
   if (node.children[i].children.length > 0)
     right.children = node.children[i].children.splice(DEGREE as i64);
-  const k = node.children[i].keys.pop()!;
-  const v = node.children[i].values.pop()!;
+  const k = node.children[i].keys.pop() as K;
+  const v = node.children[i].values.pop() as V;
   node.keys.splice(i as i64, 0, k);
   node.values.splice(i as i64, 0, v);
   node.children.splice((i + 1) as i64, 0, right);
@@ -434,8 +446,10 @@ function merge<K, V>(node: Mut<BTreeNode<K, V>>, i: usize): void {
 function topUp<K, V>(node: Mut<BTreeNode<K, V>>, i: usize): usize {
   if (node.children[i].keys.length >= DEGREE) return i;
   if (i > 0 && node.children[i - 1].keys.length >= DEGREE) {
-    const k = exchange(node.keys, i - 1, node.children[i - 1].keys.pop()!);
-    const v = exchange(node.values, i - 1, node.children[i - 1].values.pop()!);
+    const lastKey = node.children[i - 1].keys.pop() as K;
+    const lastValue = node.children[i - 1].values.pop() as V;
+    const k = replace<K>(node.keys[i - 1], lastKey);
+    const v = replace<V>(node.values[i - 1], lastValue);
     node.children[i].keys.unshift(k);
     node.children[i].values.unshift(v);
     if (node.children[i - 1].children.length > 0) {
@@ -448,8 +462,10 @@ function topUp<K, V>(node: Mut<BTreeNode<K, V>>, i: usize): usize {
     i + 1 < node.children.length &&
     node.children[i + 1].keys.length >= DEGREE
   ) {
-    const k = exchange(node.keys, i, node.children[i + 1].keys.shift()!);
-    const v = exchange(node.values, i, node.children[i + 1].values.shift()!);
+    const firstKey = node.children[i + 1].keys.shift() as K;
+    const firstValue = node.children[i + 1].values.shift() as V;
+    const k = replace<K>(node.keys[i], firstKey);
+    const v = replace<V>(node.values[i], firstValue);
     node.children[i].keys.push(k);
     node.children[i].values.push(v);
     if (node.children[i + 1].children.length > 0) {
@@ -468,7 +484,8 @@ function topUp<K, V>(node: Mut<BTreeNode<K, V>>, i: usize): usize {
 
 // Takes the last entry out of node's subtree, which has at least DEGREE keys.
 function takeLast<K, V>(node: Mut<BTreeNode<K, V>>): [K, V] {
-  if (node.children.length === 0) return [node.keys.pop()!, node.values.pop()!];
+  if (node.children.length === 0)
+    return [node.keys.pop() as K, node.values.pop() as V];
   const last = node.children.length - 1;
   const i = topUp(node, last);
   return takeLast(node.children[i]);
@@ -477,7 +494,7 @@ function takeLast<K, V>(node: Mut<BTreeNode<K, V>>): [K, V] {
 // Takes the first entry out of node's subtree, which has at least DEGREE keys.
 function takeFirst<K, V>(node: Mut<BTreeNode<K, V>>): [K, V] {
   if (node.children.length === 0)
-    return [node.keys.shift()!, node.values.shift()!];
+    return [node.keys.shift() as K, node.values.shift() as V];
   topUp(node, 0);
   return takeFirst(node.children[0]);
 }
@@ -545,7 +562,7 @@ export class SortedSet<T> {
   *[Symbol.iterator](): Generator<T> {
     let all = this.#map.keys();
     all.reverse();
-    while (all.length > 0) yield all.pop()!;
+    while (all.length > 0) yield all.pop() as T;
   }
 }
 
@@ -745,7 +762,7 @@ export class PersistentList<T> {
   *[Symbol.iterator](): Generator<T> {
     let all = this.toArray();
     all.reverse();
-    while (all.length > 0) yield all.pop()!;
+    while (all.length > 0) yield all.pop() as T;
   }
 }
 
@@ -784,6 +801,22 @@ function mapGet<K, V>(
   const found = node.entries.get(key.clone());
   if (found === undefined) return undefined;
   return found.clone();
+}
+
+function mapHas<K, V>(
+  node: Ref<Rc<PersistentMapNode<K, V>>>,
+  hash: u64,
+  shift: usize,
+  key: Ref<K>,
+): boolean {
+  if (node.children.length > 0)
+    return mapHas<K, V>(
+      node.children[mapSlot(hash, shift)],
+      hash,
+      shift + TRIE_BITS,
+      key,
+    );
+  return node.entries.has(key.clone());
 }
 
 // A copy of node with key holding value, a full leaf split 32 ways.
@@ -866,16 +899,15 @@ export class PersistentMap<K, V> {
   }
 
   has(key: K): boolean {
-    return mapGet<K, V>(this.#root, mapHash<K>(key), 0, key) !== undefined;
+    return mapHas<K, V>(this.#root, mapHash<K>(key), 0, key);
   }
 
   set(key: K, value: V): PersistentMap<K, V> {
     const hash = mapHash<K>(key);
     let out = new PersistentMap<K, V>();
-    out.#size =
-      mapGet<K, V>(this.#root, hash, 0, key) === undefined
-        ? this.#size + 1
-        : this.#size;
+    out.#size = mapHas<K, V>(this.#root, hash, 0, key)
+      ? this.#size
+      : this.#size + 1;
     out.#root = new Rc(mapPut<K, V>(this.#root, hash, 0, key, value));
     return out;
   }
@@ -883,7 +915,7 @@ export class PersistentMap<K, V> {
   delete(key: K): PersistentMap<K, V> {
     const hash = mapHash<K>(key);
     let out = new PersistentMap<K, V>();
-    if (mapGet<K, V>(this.#root, hash, 0, key) === undefined) {
+    if (!mapHas<K, V>(this.#root, hash, 0, key)) {
       out.#root = this.#root.clone();
       out.#size = this.#size;
       return out;

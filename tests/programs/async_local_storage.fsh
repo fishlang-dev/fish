@@ -183,3 +183,15 @@ async function main(): Promise<void> {
   const n = await als.run("a", () => work());
   console.log(n);
 }
+// case: als_null_store
+// expect: null
+// expect: a
+// A run whose store is null hides the store of the run around it.
+import { AsyncLocalStorage } from "node:async_hooks";
+const user = new AsyncLocalStorage<string | null>();
+function main() {
+  user.run("a", () => {
+    user.run(null, () => console.log(user.getStore()));
+    console.log(user.getStore());
+  });
+}

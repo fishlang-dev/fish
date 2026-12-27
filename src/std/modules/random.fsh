@@ -34,13 +34,13 @@ export class Random {
     let placed: T[] = [];
     while (items.length > 0) {
       const j = this.randomInt(0, items.length as i64);
-      const last = items.pop()!;
+      const last = items.pop() as T;
       if (j === (items.length as i64)) placed.push(last);
       else {
         let taken = items.splice(j, 1, last);
-        placed.push(taken.pop()!);
+        placed.push(taken.pop() as T);
       }
     }
-    while (placed.length > 0) items.push(placed.pop()!);
+    while (placed.length > 0) items.push(placed.pop() as T);
   }
 }

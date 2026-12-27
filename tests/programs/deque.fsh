@@ -123,3 +123,37 @@ function main(): void {
   console.log(d.length);
   console.log(d.pop()!.list.join(" "));
 }
+// case: deque_null_elements
+// expect: 6 [ null, null, 'a', 'b', 'c', 'd' ] 6
+// expect: [ 'd', null, 'c', null, 'b', 'a' ]
+// expect: 6 [ null, 'a', null, 'b', 'c', null ] 6
+// expect: [ null, null, 'c', 'a', 'b', null ]
+// expect: 6 [ null, null, null, null, null, null ] 6
+// expect: [ null, null, null, null, null, null ]
+// A null element is an element: counted, walked, and given back by either end.
+import { Deque } from "std:collections";
+function main() {
+  const orders: (string | null)[][] = [
+    [null, "a", "b", "c", "d"],
+    ["a", null, "b", "c", null],
+    [null, null, null, null, null],
+  ];
+  for (const order of orders) {
+    let d = new Deque<string | null>();
+    for (const x of order) d.push(x.clone());
+    d.unshift(null);
+    let seen: (string | null)[] = [];
+    d.forEach((x) => {
+      seen.push(x.clone());
+    });
+    let looped = 0;
+    for (const _x of d) looped++;
+    console.log(d.length, seen, looped);
+    let out: (string | null)[] = [];
+    while (d.length > 0) {
+      out.push(d.pop());
+      if (d.length > 0) out.push(d.shift());
+    }
+    console.log(out);
+  }
+}

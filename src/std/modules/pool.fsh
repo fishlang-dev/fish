@@ -55,8 +55,8 @@ export class PoolGuard<T> {
   }
 
   [Symbol.dispose](this: Mut<this>): void {
-    const value = this.held.pop();
-    if (value === null) return;
+    if (this.held.length === 0) return;
+    const value = this.held.pop() as T;
     const now = Date.now();
     const _stale = this.state.update((s): PoolIdle<T>[] => {
       s.idle.push({ value: value, since: now });

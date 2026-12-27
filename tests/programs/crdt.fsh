@@ -103,3 +103,17 @@ function main(): void throws CrdtError {
   t.delete(3, 2);
   console.log(t.toString());
 }
+// case: crdt_lww_map_null_value
+// expect: true 2 2 0 true
+// A key set to null is held, not deleted, by a merge and in a state sent on.
+import { LWWMap } from "std:crdt";
+function main() {
+  let a = new LWWMap<string | null>("a");
+  a.set("x", null);
+  a.set("y", "1");
+  let b = new LWWMap<string | null>("b");
+  b.merge(a);
+  const sent = a.state();
+  const c = LWWMap.from<string | null>("c", sent);
+  console.log(b.has("x"), b.size, sent.entries.length, sent.removed.length, c.has("x"));
+}

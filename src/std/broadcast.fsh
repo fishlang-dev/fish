@@ -133,7 +133,7 @@ class BroadcastReceiver<T> {
       });
       this.seq = got.seq;
       if (got.skipped > 0) throw new LaggedError(got.skipped);
-      if (got.values.length > 0) return got.values.pop()!;
+      if (got.values.length > 0) return got.values.pop() as T;
       if (got.closed) return null;
       await waiter.receive();
     }

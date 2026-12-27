@@ -235,7 +235,7 @@ function gqlLoaded<V>(got: (V | Error)[]): V[] throws Error {
   let xs = got;
   xs.reverse();
   while (xs.length > 0) {
-    const v = xs.pop()!;
+    const v = xs.pop() as V | Error;
     if (v instanceof Error) throw v;
     out.push(v);
   }
