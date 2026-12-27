@@ -1895,3 +1895,196 @@ function main() {
   console.log(answers(), answers() === made)
 }
 // expect: true true true false, true false true false, false false true false, false false false true, text true
+// case: comptime_changes_what_a_mut_parameter_is_lent
+// mode: release
+// expect: 21 101 2 3 11 11101 21 21 21 1101 1120 1120 31 3101 31 7 21 21 1122 11 10
+// expect: 21 101 2 3 11 11101 21 21 21 1101 1120 1120 31 3101 31 7 21 21 1122 11 10
+// expect: 21 101 2 3 11 11101 21 21 21 1101 1120 1120 31 3101 31 7 21 21 1122 11 10
+class Count {
+  constructor(public v: i64) {}
+  add(this: Mut<this>, k: i64): void {
+    this.v += k;
+  }
+}
+class Pair {
+  one: Count = new Count(10);
+  all: Count[] = [new Count(10), new Count(20)];
+  both(this: Mut<this>, k: i64): void {
+    bump(this.one!, k);
+    put(this.all[1]!, k);
+  }
+}
+class Taken {
+  constructor(c: Mut<Count>, k: i64) {
+    c.v += k;
+  }
+}
+
+function bump(c: Mut<Count>, k: i64): void {
+  c.v += k;
+}
+function put(c: Mut<Count>, k: i64): void {
+  c = new Count(100 + k);
+}
+function push(xs: Mut<i64[]>, k: i64): void {
+  xs.push(k);
+}
+function add(n: Mut<i64>, k: i64): void {
+  n += k;
+}
+function second(p: Mut<Pair>): Mut<Count> {
+  return p.all[1]!;
+}
+function itself(p: Mut<Pair>): Mut<Pair> {
+  return p;
+}
+function onward(cs: Mut<Count[]>, k: i64): void {
+  bump(cs[1]!, k);
+}
+function maybe(c: Mut<Count> | null, k: i64): void {
+  if (c !== null) c.v += k;
+}
+function made(k: i64): Count {
+  return new Count(k);
+}
+
+// Each change is made through a `Mut` parameter given a place written another way.
+function change(n: i64, k: i64): i64 {
+  let c = new Count(10);
+  let d = new Count(20);
+  let cs = [new Count(10), new Count(20)];
+  let p = new Pair();
+  let i: usize = 0;
+  if (n === 0) {
+    bump(cs[1]!, k);
+    return cs[1].v;
+  }
+  if (n === 1) {
+    put(cs[1]!, k);
+    return cs[1].v;
+  }
+  if (n === 2) {
+    let xs = [[1], [2]];
+    push(xs[1]!, k);
+    return xs[1].length as i64;
+  }
+  if (n === 3) {
+    let ns: i64[] = [1, 2];
+    add(ns[1]!, k);
+    return ns[1];
+  }
+  if (n === 4) {
+    bump(c!, k);
+    return c.v;
+  }
+  if (n === 5) {
+    p.both(k);
+    return p.one.v * 1000 + p.all[1].v;
+  }
+  if (n === 6) {
+    bump(second(p), k);
+    return p.all[1].v;
+  }
+  if (n === 7) {
+    onward(cs, k);
+    return cs[1].v;
+  }
+  if (n === 8) {
+    const m: Mut<Count> = cs[1]!;
+    m.v += k;
+    return cs[1].v;
+  }
+  if (n === 9) {
+    bump(cs[i++]!, k);
+    return cs[0].v * 100 + (i as i64);
+  }
+  if (n === 10) {
+    bump(k > 0 ? c! : d!, k);
+    return c.v * 100 + d.v;
+  }
+  if (n === 11) {
+    bump((k > 0 ? c : d) as Count, k);
+    return c.v * 100 + d.v;
+  }
+  if (n === 12) {
+    bump((c = new Count(30)), k);
+    return c.v;
+  }
+  if (n === 13) {
+    bump((cs[i++] = new Count(30)), k);
+    return cs[0].v * 100 + (i as i64);
+  }
+  if (n === 14) {
+    (c = new Count(30)).add(k);
+    return c.v;
+  }
+  if (n === 15) {
+    let x: i64 = 1;
+    add((x += 5), k);
+    return x;
+  }
+  if (n === 16) {
+    const _t = new Taken(cs[1]!, k);
+    return cs[1].v;
+  }
+  if (n === 17) {
+    maybe(cs[1]!, k);
+    return cs[1].v;
+  }
+  if (n === 18) {
+    second(p).add(k);
+    itself(p).one.add(k);
+    itself(p).all[1]!.v += k;
+    return p.one.v * 100 + p.all[1].v;
+  }
+  if (n === 19) {
+    (p = new Pair()).one.add(k);
+    return p.one.v;
+  }
+  bump(made(k)!, k);
+  return c.v;
+}
+
+function all(k: i64): string {
+  let seen = "";
+  for (let n = 0; n <= 20; n++) seen += `${change(n, k)} `;
+  return seen.trim();
+}
+
+function main(): void {
+  console.log(all(process.argv.length > 90 ? 2 : 1));
+  console.log(all(1));
+  console.log(comptime all(1));
+}
+// case: comptime_leaves_a_lent_cast_to_run_time
+// mode: release
+// expect: 31 11 11
+// A cast lent to a `Mut` whose place isn't known while compiling is lent as the program runs.
+class Count {
+  constructor(public v: i64) {}
+}
+type Held = { one: Count };
+function bump(c: Mut<Count>, k: i64): void {
+  c.v += k;
+}
+function itself(h: Mut<Held>): Mut<Held> {
+  return h;
+}
+function written(k: i64): i64 {
+  let c = new Count(10);
+  bump((c = new Count(30)) as Count, k);
+  return c.v;
+}
+function reached(k: i64): i64 {
+  let h: Held = { one: new Count(10) };
+  bump(itself(h).one as Count, k);
+  return h.one.v;
+}
+function checked(k: i64): i64 {
+  let h: Held = { one: new Count(10) };
+  bump(itself(h).one satisfies Count, k);
+  return h.one.v;
+}
+function main(): void {
+  console.log(`${written(1)} ${reached(1)} ${checked(1)}`);
+}

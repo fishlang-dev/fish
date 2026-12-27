@@ -1821,15 +1821,8 @@ class Interpreter<H extends ComptimeHost> {
       this.inst(f).types.get(e),
       this.inst(f).coercions.get(e) ?? this.inst(f).types.get(e),
     ];
-    if (
-      mutable(this.host.tables.typing, target) &&
-      !mutable(this.host.tables.typing, own) &&
-      own !== "null" &&
-      (e.kind === "ident" ||
-        e.kind === "member" ||
-        e.kind === "index" ||
-        e.kind === "this")
-    )
+    const lends = mutable(this.host.tables.typing, target) && own !== "null";
+    if (lends && !mutable(this.host.tables.typing, own) && namesPlace(e))
       return this.place(f, e);
     // A call skips `raw`, whose frame is large, for the same reason as in `statements`.
     const v =
@@ -1839,6 +1832,9 @@ class Interpreter<H extends ComptimeHost> {
     if (e.kind === "call" && this.inst(f).predicates?.has(e) === true)
       this.guarded(f, e, isShort(v) ? undefined : typeof v !== "boolean" || v);
     if (isShort(v) || (keep && isPlace(v))) return v;
+    // Changing the copy a cast gave here would lose what may reach a place at run time.
+    if (lends && !isPlace(v) && castsPlace(e))
+      return this.unsupported("comptime.unsupportedChangingThis", e);
     // A fixed array is copied where it is read, as it is at run time, so writing the copy leaves
     // the place it came from as it was. One only read from, by an index or its length, isn't.
     const held = deref(this.host.tables.typing, own);
@@ -2353,6 +2349,9 @@ class Interpreter<H extends ComptimeHost> {
       return retag(this.host.tables.typing, held, from, type);
     }
     const held = this.expr(f, e.expr);
+    // Lent to a `Mut`, a choice between places gives the one it chose.
+    const target = this.inst(f).coercions.get(e) ?? written;
+    if (isPlace(held) && mutable(this.host.tables.typing, target)) return held;
     if (
       kindOf(this.host.tables.typing, type) === "union" &&
       (isMember(held) || this.host.tables.typing.fits(from, type))
@@ -3319,6 +3318,16 @@ class Interpreter<H extends ComptimeHost> {
     f: usize,
     e: Ref<Extract<Expr, { kind: "assign" }>>,
   ): Value {
+    return this.assigned(f, e)[1];
+  }
+
+  // Where an assignment writes, and the value it gives.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private assigned(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "assign" }>>,
+  ): [Place, Value] {
     // An assignment to an Option of a `Mut` replaces it, where one a check narrowed is through it.
     const whole =
       e.op === "=" &&
@@ -3328,7 +3337,7 @@ class Interpreter<H extends ComptimeHost> {
     if (e.op === "=") {
       const v = this.expr(f, e.value);
       this.write(at, copyValue(v));
-      return v;
+      return [at, v];
     }
     const op = e.op.slice(0, -1);
     const old = this.read(at);
@@ -3337,10 +3346,10 @@ class Interpreter<H extends ComptimeHost> {
         op === "??"
           ? !this.isNull(old)
           : (this.unwrap(copyValue(old)) === true) === (op === "||");
-      if (keep) return old;
+      if (keep) return [at, old];
       const v = this.expr(f, e.value);
       this.write(at, copyValue(v));
-      return v;
+      return [at, v];
     }
     const tag = isMember(old) ? old.type : undefined;
     const x = this.unwrap(old);
@@ -3356,7 +3365,7 @@ class Interpreter<H extends ComptimeHost> {
             e,
           );
     this.rewrite(at, copyValue(v), tag);
-    return v;
+    return [at, v];
   }
 
   // Where an expression's value lives: a variable, a `Mut` parameter's place, an object's field,
@@ -3372,6 +3381,16 @@ class Interpreter<H extends ComptimeHost> {
   ): Place {
     if (target.kind === "nonNull" && redundantBang(target))
       return this.place(f, target.expr, object);
+    // The place written, or a temporary holding the value a setter took.
+    if (target.kind === "assign") {
+      const [at, v] = this.assigned(f, target);
+      return at.of === "accessor" ? this.temp(f, copyValue(v)) : at;
+    }
+    // The place a call's `Mut` points to.
+    if (target.kind === "call") {
+      const v = this.link(f, target, true);
+      if (isPlace(v)) return v;
+    }
     if (target.kind === "this") {
       if (this.frames[f]!.self === undefined)
         return this.unsupported("comptime.unsupportedThis", target);
@@ -3454,6 +3473,15 @@ class Interpreter<H extends ComptimeHost> {
     switch (e.kind) {
       case "nonNull":
         return redundantBang(e) && this.placeable(f, e.expr);
+      case "assign":
+        return true;
+      case "call": {
+        const type = this.inst(f).types.get(e);
+        return (
+          mutable(this.host.tables.typing, type) &&
+          kindOf(this.host.tables.typing, type!) === "ref"
+        );
+      }
       case "this":
         return this.frames[f]!.self !== undefined;
       case "ident": {
@@ -4830,6 +4858,32 @@ function mutable(typing: Ref<Typing>, t: Type | undefined): boolean {
   if (lent !== undefined) return typing.rec(lent).mutable;
   const r = typing.rec(t);
   return r.kind === "ref" && r.mutable;
+}
+
+// Whether an expression casts what may name a place.
+function castsPlace(e: Ref<Expr>): boolean {
+  if (e.kind !== "as" && e.kind !== "satisfies") return false;
+  const under = e.expr.kind;
+  return (
+    castsPlace(e.expr) ||
+    namesPlace(e.expr) ||
+    under === "conditional" ||
+    under === "binary"
+  );
+}
+
+// Whether an expression lent to a `Mut` names the place lent, rather than making a value or handing
+// on what it wraps lends. A `!` the types make redundant says nothing of its operand's being lent.
+function namesPlace(e: Ref<Expr>): boolean {
+  if (e.kind === "nonNull" && redundantBang(e))
+    return e.expr.kind !== "call" && e.expr.kind !== "new";
+  return (
+    e.kind === "ident" ||
+    e.kind === "member" ||
+    e.kind === "index" ||
+    e.kind === "this" ||
+    e.kind === "assign"
+  );
 }
 
 // Whether a value is an empty Option, through any union tag it is in.
