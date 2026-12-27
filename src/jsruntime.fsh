@@ -4,19 +4,22 @@
 // BigInts, checked against their width. A panic writes Fish's `panicked at` lines and leaves with
 // 101, and only a `catch` the program didn't write stops it. The helpers reach JavaScript's own
 // names through `globalThis`, so a class the program declares as `Error` or `Map` hides nothing
-// they use. A program that asks what a value is held as, or reads JSON, gets the helpers that go by
-// its types, given as data by the `$fsh.types` call after it, where a class's name is the program's.
+// they use. A program that asks what a value is held as, or reads or writes JSON, gets the helpers
+// that go by its types, given as data by the `$fsh.types` call after it, where a class's name is the
+// program's.
 export function jsRuntime(
   release: boolean,
   shapes: boolean,
   told: boolean,
   read: boolean,
+  written: boolean,
 ): string {
   let extra: string[] = [];
   if (shapes) extra.push(...SHAPES);
   if (told) extra.push(...TOLD);
   if (read) extra.push(...READ);
-  const names = `${shapes ? "types, " : ""}${told ? "said, narrow, sure, num, " : ""}${read ? "json, " : ""}`;
+  if (written) extra.push(...WRITE);
+  const names = `${shapes ? "types, " : ""}${told ? "said, narrow, sure, num, " : ""}${read ? "json, " : ""}${written ? "stringify, " : ""}`;
   return [
     "const $fsh = (() => {",
     "  const G = globalThis;",
@@ -290,9 +293,8 @@ const TOLD: string[] = [
   "  }",
   // The members of a union, by their places in T[i], that a value may be held as: several where
   // JavaScript holds them alike.
-  "  function holds(v, i) {",
+  "  function holds(v, i, ms = T[i][0]) {",
   '    const exact = (s) => (s[0] === "cls" ? v.constructor === s[2]() : s[0] !== "obj" || G.Object.keys(v).every((k) => s[1].some(([key, , , prop = key]) => prop === k)));',
-  "    const ms = T[i][0];",
   "    const all = [...ms.keys()];",
   "    let left = all.filter((k) => is(v, ms[k], false));",
   "    if (left.length > 1)",
@@ -503,6 +505,11 @@ const READ: string[] = [
   '    for (const w of ["true", "false", "null"]) if (word(r, w, w) !== NO) return w;',
   "    return syntax(r);",
   "  }",
+  // Whether a Map's key type takes a key.
+  "  function takes(k, i) {",
+  "    const s = T[i];",
+  '    return s === "string" || (s[0] === "lit" ? k === s[1] : s[0] === "ref" ? within(k.length, s) : s[1].some((m) => takes(k, m)));',
+  "  }",
   "  function read(r, i) {",
   "    const s = T[i];",
   '    if (s === "null") return peek(r) === "n" && word(r, s, true) !== NO ? null : wrong(r, s);',
@@ -528,7 +535,7 @@ const READ: string[] = [
   '      case "map": {',
   "        const out = new G.Map();",
   "        const done = entries(r, (k) => {",
-  '          const v = inside(r, "." + k, s[2]);',
+  '          const v = takes(k, s[1]) ? inside(r, "." + k, s[2]) : (G.Object.assign(r, { path: r.path + "." + k }), expected(r, s[3]));',
   "          if (v !== NO) out.set(k, v);",
   "          return v;",
   "        });",
@@ -637,5 +644,52 @@ const READ: string[] = [
   '    if (v !== NO && peek(r) === "" && r.lost === undefined) return v;',
   '    if (v !== NO && r.at < r.s.length) fail(r, () => "Unexpected non-whitespace character after JSON at position " + bytes(r));',
   "    throw G.Object.assign(G.Object.create(Failed.prototype), { message: r.error ?? r.lost });",
+  "  }",
+];
+
+const WRITE: string[] = [
+  // A value written as JSON by its shape, as the native runtime writes it, with only the keys a list
+  // names, in its order, and indented by `gap`.
+  "  function stringify(v, i, keys, indent) {",
+  '    const most = typeof indent === "string" ? indent : " ".repeat(indent >= 1 ? G.Math.min(10, G.Math.trunc(G.Number(indent))) : 0);',
+  '    const gap = most.slice(0, 10).replace(/[\\uD800-\\uDBFF]$/, "");',
+  '    return write(v, i, keys === null || keys === undefined ? undefined : [...new G.Set(keys)], gap, "");',
+  "  }",
+  // An f32's fewest digits that read back as it.
+  "  function single(v) {",
+  "    for (let p = 1; p < 9; p++) if (G.Math.fround(v.toPrecision(p)) === v) return G.Number(v.toPrecision(p));",
+  "    return v;",
+  "  }",
+  '  const shorter = (s, v) => G.Number.isFinite(v) && (s === "f32" || (s[0] === "ref" && T[s[1]] === "f32") || (s[0] === "or" && s[1].some((m) => shorter(T[m], v)) && s[1].every((m) => shorter(T[m], v) || !is(v, m))));',
+  "  function write(v, i, keys, gap, pad) {",
+  "    const s = T[i];",
+  '    if (v === null || v === undefined) return "null";',
+  '    if (typeof v !== "object") return typeof v === "bigint" ? G.String(v) : G.JSON.stringify(shorter(s, v) ? single(v) : v);',
+  "    const deeper = pad + gap;",
+  "    const put = (x, t) => write(x, t, keys, gap, deeper);",
+  "    const wrap = (open, parts, close) => {",
+  '      if (gap === "" || parts.length === 0) return open + parts.join(",") + close;',
+  '      return open + "\\n" + deeper + parts.join(",\\n" + deeper) + "\\n" + pad + close;',
+  "    };",
+  "    const object = (entries) => {",
+  "      const kept = keys === undefined ? entries : keys.flatMap((k) => entries.filter((e) => e[0] === k).slice(0, 1));",
+  '      return wrap("{", kept.map(([k, x, t]) => G.JSON.stringify(k) + (gap === "" ? ":" : ": ") + put(x, t)), "}");',
+  "    };",
+  "    if (s[3] === true) return v.rawJSON;",
+  "    switch (s[0]) {",
+  '      case "or": {',
+  '        const held = s[1].filter((m) => G.Array.isArray(T[m]) && T[m][0] !== "lit" && T[m][0] !== "ref");',
+  "        return write(v, held[held.length > 1 ? holds(v, i, held)[0] : 0], keys, gap, pad);",
+  "      }",
+  '      case "arr":',
+  '      case "fix":',
+  '        return wrap("[", G.Array.from(v, (x) => put(x, s[1])), "]");',
+  '      case "tup":',
+  '        return wrap("[", v.map((x, k) => put(x, element(s, k, v.length))), "]");',
+  '      case "map":',
+  // A dictionary's keys come in the order an object has them.
+  "        return object((s[4] ? G.Object.entries(G.Object.fromEntries(v)) : [...v]).map(([k, x]) => [k, x, s[2]]));",
+  "    }",
+  "    return object(s[1].filter(([k, , flags, prop = k]) => !(flags & 4) && (!(flags & 2) || (v[prop] !== null && v[prop] !== undefined))).map(([k, t, , prop = k]) => [k, v[prop], t]));",
   "  }",
 ];

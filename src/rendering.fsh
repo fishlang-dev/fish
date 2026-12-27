@@ -1534,12 +1534,18 @@ export class Rendering<H extends CodegenHost> {
       return narrow;
     }
     const c = this.host.tables.typing.rec(t as Exclude<Type, string>);
+    if (c.kind === "param" && c.concrete !== undefined)
+      return this.readParts(r, c.concrete);
     if (c.kind === "brand")
       return this.readRefined(r, t as Exclude<Type, string> as BrandType);
     if (c.kind === "recursive") {
       const [ok, v] = this.jsonRead(r, c.of);
       this.jsonGuard(ok, "i1", (_cg: Mut<H>) => {});
-      return this.host.convert(v, c.of, t);
+      const [of, low] = [
+        this.host.tables.typing.lower(c.of),
+        this.host.tables.typing.lower(t),
+      ];
+      return this.host.convert(v, of, low);
     }
     if (c.kind === "array")
       return this.readElements(
@@ -1568,13 +1574,17 @@ export class Rendering<H extends CodegenHost> {
         true,
         true,
       );
-    else
-      for (let i: usize = 0; i < c.fields.length; i++)
+    else {
+      const written = this.host.tables.typing.fieldsAsWritten(
+        t as Exclude<Type, string> as ObjectType,
+      );
+      for (let i: usize = 0; i < written.length; i++)
         fields.push({
-          name: c.fields[i]!.name,
-          type: c.fields[i]!.type,
+          name: written[i]!.name,
+          type: written[i]!.type,
           path: [i],
         });
+    }
     return this.readObject(r, t as Exclude<Type, string>, fields);
   }
 
@@ -1724,7 +1734,13 @@ export class Rendering<H extends CodegenHost> {
 
   // A tuple's elements, exactly as many as it has, in order.
   readTuple(this: Mut<this>, r: string, t: ObjectType): string {
-    const [order, rest] = this.host.tupleOrder(t);
+    let [order, rest] = this.host.tupleOrder(t);
+    const written = this.host.tables.typing.fieldsAsWritten(t);
+    for (let k: usize = 0; k < order.length; k++)
+      order[k]!.f.type = written[order[k]!.i]!.type;
+    if (rest !== undefined) rest.f.type = written[rest.i]!.type;
+    const low = this.host.tables.typing.lower(t);
+    const whole = this.host.llvm(low);
     const opened = this.host.temp();
     const line = `${opened} = call i32 @fsh_rt_json_open(ptr ${r}, i32 91, ptr ${this.host.cString("array")})`;
     this.host.emit(line);
@@ -1815,7 +1831,7 @@ export class Rendering<H extends CodegenHost> {
     for (const x of parts) {
       const next = this.host.temp();
       const lower6 = this.host.tables.typing.lower(x.type);
-      const line5 = `${next} = insertvalue ${this.host.llvm(t)} ${agg}, ${this.host.llvm(lower6)} ${x.v}, ${x.i}`;
+      const line5 = `${next} = insertvalue ${whole} ${agg}, ${this.host.llvm(lower6)} ${x.v}, ${x.i}`;
       this.host.emit(line5);
       agg = next;
     }
@@ -1827,7 +1843,8 @@ export class Rendering<H extends CodegenHost> {
     const element = this.host.tables.typing.rec(t).element;
     const size = this.host.tables.typing.rec(t).size;
     const lowered = this.host.tables.typing.lower(element);
-    const [whole, item] = [this.host.llvm(t), this.host.llvm(lowered)];
+    const low = this.host.tables.typing.lower(t);
+    const [whole, item] = [this.host.llvm(low), this.host.llvm(lowered)];
     const [slot, count] = [this.host.alloca(whole), this.host.alloca("i64")];
     this.host.emit(`store i64 0, ptr ${count}`);
     const what = `an array of ${size}`;
@@ -2254,13 +2271,13 @@ export class Rendering<H extends CodegenHost> {
   // The runtime picks the member to try, `next`. An enum's members are read together, tagged as
   // the enum is.
   readMember(this: Mut<this>, r: string, t: UnionType): string {
-    const result = this.host.alloca(this.host.llvm(t));
+    const low = this.host.tables.typing.lower(t);
+    const held = this.host.llvm(low);
+    const result = this.host.alloca(held);
     // Each member in order, an enum's members together where its first one is.
     let groups = new Map<string, Type[]>();
     let parts: { member: Type; group: string }[] = [];
-    const members2 = this.host.tables.typing
-      .rec(t)
-      .members.map((m) => this.host.tables.typing.unboxed(m));
+    const members2 = membersRead(this.host.tables.typing, t);
     for (const m of members2) {
       const variant = this.host.recOf(m);
       if (variant === undefined || variant.kind !== "variant") {
@@ -2328,14 +2345,17 @@ export class Rendering<H extends CodegenHost> {
       this.host.emit(`store i32 ${again}, ptr ${next}`);
       this.host.emit(`br label %${head}`);
       this.host.startBlock(keep);
-      const line = `store ${this.host.llvm(t)} ${this.host.convert(v, m, t)}, ptr ${result}`;
+      const lowered = this.host.tables.typing.lower(m);
+      const line = `store ${held} ${this.host.convert(v, lowered, low)}, ptr ${result}`;
       this.host.emit(line);
       this.host.emit(`br label %${done}`);
     }
-    // A value a dry run passed over stands as a union holding no member, which dropping leaves alone.
+    // A value a dry run passed over stands as a union holding no member, which dropping leaves
+    // alone, or as an empty value where refinements of one base are laid out as that base.
     this.host.startBlock(passed);
-    this.host.emit(`store ${this.host.llvm(t)} zeroinitializer, ptr ${result}`);
-    this.host.emit(`store i32 -1, ptr ${result}`);
+    this.host.emit(`store ${held} zeroinitializer, ptr ${result}`);
+    if (this.host.kindOf(low) === "union")
+      this.host.emit(`store i32 -1, ptr ${result}`);
     this.host.emit(`br label %${done}`);
     this.host.startBlock(lost);
     const another = this.host.temp();
@@ -2348,7 +2368,7 @@ export class Rendering<H extends CodegenHost> {
     this.host.emit("ret i1 false");
     this.host.startBlock(done);
     const v = this.host.temp();
-    this.host.emit(`${v} = load ${this.host.llvm(t)}, ptr ${result}`);
+    this.host.emit(`${v} = load ${held}, ptr ${result}`);
     return v;
   }
 
@@ -2357,11 +2377,13 @@ export class Rendering<H extends CodegenHost> {
   readVariant(this: Mut<this>, r: string, t: UnionType | VariantType): string {
     const variants =
       this.host.tables.typing.kindOf(t) === "union"
-        ? this.host.tables.typing
-            .rec(t as UnionType)
-            .members.map((m) => m as VariantType)
+        ? membersRead(this.host.tables.typing, t as UnionType).map(
+            (m) => m as VariantType,
+          )
         : [t as VariantType];
-    const result = this.host.alloca(this.host.llvm(t));
+    const low = this.host.tables.typing.lower(t);
+    const held = this.host.llvm(low);
+    const result = this.host.alloca(held);
     const [named, keyed, done] = [
       this.host.label(),
       this.host.label(),
@@ -2410,7 +2432,8 @@ export class Rendering<H extends CodegenHost> {
     this.host.startBlock(named);
     const name = this.readParts(r, "string");
     pick(this.host, name, true, (cg, v) => {
-      const line2 = `store ${cg.llvm(t)} ${cg.convert("zeroinitializer", v, t)}, ptr ${result}`;
+      const member = cg.tables.typing.lower(v);
+      const line2 = `store ${held} ${cg.convert("zeroinitializer", member, low)}, ptr ${result}`;
       cg.emit(line2);
     });
     this.host.startBlock(keyed);
@@ -2444,12 +2467,12 @@ export class Rendering<H extends CodegenHost> {
       `${path} = call i64 @fsh_rt_json_field_path(ptr ${r}, ptr ${key})`,
     );
     pick(this.host, key, false, (cg, v) => {
+      const member = cg.tables.typing.lower(v);
       let payload: string;
       if (cg.tables.typing.rec(v).fields.length === 1) {
-        const lower4 = cg.tables.typing.lower(
-          cg.tables.typing.rec(v).fields[0]!.type,
-        );
-        payload = new Rendering(cg).readParts(r, lower4);
+        const only = cg.tables.typing.rec(v).fields[0]!.type;
+        const read = jsonReadAs(cg.tables.typing, only);
+        payload = new Rendering(cg).readParts(r, read);
       } else {
         const tupleType2 = cg.tables.typing.tupleType(
           cg.tables.typing.rec(v).fields.map((f) => f.type),
@@ -2463,7 +2486,7 @@ export class Rendering<H extends CodegenHost> {
               const lower2 = cg.tables.typing.lower(
                 cg.tables.typing.rec(v).fields[0]!.type,
               );
-              const line5 = `${one} = insertvalue ${cg.llvm(v)} undef, ${cg.llvm(lower2)} ${payload}, 0`;
+              const line5 = `${one} = insertvalue ${cg.llvm(member)} undef, ${cg.llvm(lower2)} ${payload}, 0`;
               cg.emit(line5);
               return one;
             })()
@@ -2472,11 +2495,12 @@ export class Rendering<H extends CodegenHost> {
               const tuple = cg.tables.typing.tupleType(
                 cg.tables.typing.rec(v).fields.map((f) => f.type),
               );
+              const laid = cg.tables.typing.lower(tuple);
               cg.emit(
-                `${part} = extractvalue ${cg.llvm(tuple)} ${payload}, ${cg.tables.typing.rec(tuple).fields.findIndex((g) => g.name === String(i))}`,
+                `${part} = extractvalue ${cg.llvm(laid)} ${payload}, ${cg.tables.typing.rec(tuple).fields.findIndex((g) => g.name === String(i))}`,
               );
               const lower3 = cg.tables.typing.lower(f.type);
-              const line6 = `${next} = insertvalue ${cg.llvm(v)} ${agg}, ${cg.llvm(lower3)} ${part}, ${i}`;
+              const line6 = `${next} = insertvalue ${cg.llvm(member)} ${agg}, ${cg.llvm(lower3)} ${part}, ${i}`;
               cg.emit(line6);
               return next;
             }, "undef");
@@ -2486,25 +2510,61 @@ export class Rendering<H extends CodegenHost> {
       );
       cg.emit(`${closed} = icmp eq i32 ${closing}, 0`);
       new Rendering(cg).jsonGuard(closed, "i1", (cg) => {
-        cg.dispose(made, v);
+        cg.dispose(made, member);
         const ignored = cg.temp();
         const line7 = `${ignored} = call i32 @fsh_rt_json_expected(ptr ${r}, ptr ${cg.cString("an object of one key")})`;
         cg.emit(line7);
       });
       cg.emit(`call void @fsh_rt_json_back(ptr ${r}, i64 ${path})`);
-      const line8 = `store ${cg.llvm(t)} ${cg.convert(made, v, t)}, ptr ${result}`;
+      const line8 = `store ${held} ${cg.convert(made, member, low)}, ptr ${result}`;
       cg.emit(line8);
     });
     this.host.startBlock(done);
     const v = this.host.temp();
-    this.host.emit(`${v} = load ${this.host.llvm(t)}, ptr ${result}`);
+    this.host.emit(`${v} = load ${held}, ptr ${result}`);
     return v;
+  }
+
+  // An i1 telling whether a string is one a Map's key type takes, or undefined where any is.
+  keyHolds(this: Mut<this>, key: string, type: Type): string | undefined {
+    const r = this.host.recOf(type);
+    if (r === undefined) return undefined;
+    if (r.kind === "param" && r.concrete !== undefined)
+      return this.keyHolds(key, r.concrete);
+    if (r.kind === "brand")
+      return r.refine === undefined
+        ? this.keyHolds(key, r.base)
+        : this.refinementHolds(key, "string", r.refine);
+    if (r.kind === "literal") {
+      const [found, same] = [this.host.temp(), this.host.temp()];
+      const text =
+        typeof r.value === "string" ? `${r.value}` : literalText(r.value);
+      const line = `${found} = call i32 @fsh_rt_json_same(ptr ${key}, ptr ${this.host.cString(text)}, i64 ${new TextEncoder().encode(text).length})`;
+      this.host.emit(line);
+      this.host.emit(`${same} = icmp ne i32 ${found}, 0`);
+      return same;
+    }
+    if (r.kind !== "union") return undefined;
+    let holds: string | undefined = undefined;
+    const members = this.host.tables.typing.membersAsWritten(type as UnionType);
+    for (const m of members) {
+      const one = this.keyHolds(key, m);
+      if (one === undefined) return undefined;
+      if (holds === undefined) holds = one;
+      else {
+        const either = this.host.temp();
+        this.host.emit(`${either} = or i1 ${holds}, ${one}`);
+        holds = either;
+      }
+    }
+    return holds;
   }
 
   // A string-keyed Map's entries, each key's last value kept.
   readEntries(this: Mut<this>, r: string, t: MapType): string {
-    const map = this.cells().mapNew(t, undefined);
-    const undo = (cg: Mut<H>) => cg.dispose(map, t);
+    const low = this.host.tables.typing.lower(t) as MapType;
+    const map = this.cells().mapNew(low, undefined);
+    const undo = (cg: Mut<H>) => cg.dispose(map, low);
     const opened = this.host.temp();
     const line = `${opened} = call i32 @fsh_rt_json_open(ptr ${r}, i32 123, ptr ${this.host.cString("object")})`;
     this.host.emit(line);
@@ -2548,13 +2608,26 @@ export class Rendering<H extends CodegenHost> {
     this.host.emit(
       `${mark} = call i64 @fsh_rt_json_field_path(ptr ${r}, ptr ${key})`,
     );
+    const keys = this.host.tables.typing.rec(t).key;
+    const right = this.keyHolds(key, keys);
+    if (right !== undefined) {
+      const what = keyWants(this.host.tables.typing, keys);
+      this.jsonGuard(right, "i1", (cg) => {
+        cg.emit(`call void @fsh_rt_str_release(ptr ${key})`);
+        const [ignored, text] = [cg.temp(), cg.cString(what)];
+        cg.emit(
+          `${ignored} = call i32 @fsh_rt_json_expected(ptr ${r}, ptr ${text})`,
+        );
+        undo(cg);
+      });
+    }
     const [ok, v] = this.jsonRead(r, this.host.tables.typing.rec(t).value);
     this.jsonGuard(ok, "i1", (cg) => {
       cg.emit(`call void @fsh_rt_str_release(ptr ${key})`);
       undo(cg);
     });
     this.host.emit(`call void @fsh_rt_json_back(ptr ${r}, i64 ${mark})`);
-    this.cells().inserted(t, map, key, v);
+    this.cells().inserted(low, map, key, v);
     this.host.emit(`br label %${head}`);
     this.host.startBlock(done);
     return map;
@@ -2712,17 +2785,16 @@ function inStd(
   );
 }
 
-// The type JSON is read as for a `type`: a type holding refinements as written, so each is checked,
-// though it is laid out lowered.
+// The type JSON is read as for a `type`: as written where reading it checks a refinement, though the
+// value is laid out lowered, and otherwise lowered.
 export function jsonReadAs(typing: Mut<Typing>, type: Type): Type {
-  const low = typing.lower(type);
-  const kept = typing.holdsBrand(type) ? typing.lowerKeepingBrands(type) : low;
-  return kept !== low && readsRefined(typing, kept, new TypeSet<Type>())
-    ? kept
-    : low;
+  return readsRefined(typing, type, new TypeSet<Type>())
+    ? type
+    : typing.lower(type);
 }
 
-// Whether reading `t` checks a refinement: one it is, or one its fields or elements hold.
+// Whether reading `t` checks a refinement: one it is, or one a value of it holds. A class's own
+// fields are read as written however it is reached.
 function readsRefined(
   typing: Ref<Typing>,
   t: Type,
@@ -2731,10 +2803,56 @@ function readsRefined(
   if (typeof t === "string" || seen.has(t)) return false;
   seen.add(t);
   const r = typing.rec(t);
-  if (r.kind === "brand") return r.refine !== undefined;
-  if (r.kind === "array" && r.typed === undefined)
-    return readsRefined(typing, r.element, seen);
-  if (r.kind === "object" && r.tuple !== true && r.match !== true)
-    return r.fields.some((f) => readsRefined(typing, f.type, seen));
-  return false;
+  let parts: Type[] = [];
+  if (r.kind === "brand") {
+    if (r.refine !== undefined) return true;
+    parts = [r.base];
+  } else if (r.kind === "param") {
+    if (r.concrete !== undefined) parts = [r.concrete];
+  } else if (r.kind === "recursive") parts = [r.of];
+  else if (r.kind === "array" || r.kind === "fixed") parts = [r.element];
+  else if (r.kind === "map") parts = [r.key, r.value];
+  else if (r.kind === "union") parts = typing.membersAsWritten(t as UnionType);
+  else if (r.kind === "variant") parts = r.fields.map((f) => f.type);
+  else if (r.kind === "class")
+    parts = r.generic !== undefined ? r.generic.args.slice() : [];
+  else if (r.kind === "object" && r.match !== true)
+    parts = typing.fieldsAsWritten(t as ObjectType).map((f) => f.type);
+  return parts.some((p) => readsRefined(typing, p, seen));
+}
+
+// A union's members in the order JSON tries them, the one its lowered type's members have, so a
+// refinement changes only which values a member takes.
+export function membersRead(typing: Mut<Typing>, t: UnionType): Type[] {
+  const members = typing.membersAsWritten(t);
+  const low = typing.lower(t);
+  const into =
+    typing.kindOf(low) === "union"
+      ? typing
+          .rec(low as UnionType)
+          .members.map((m) => typing.lower(typing.unboxed(m)))
+      : [low];
+  const placed = members.map((m) => {
+    const as = typing.lower(m);
+    const at = into.indexOf(as);
+    return at < 0 && typing.kindOf(as) === "literal"
+      ? into.indexOf(typing.baseOf(as as LiteralType))
+      : at;
+  });
+  let out: Type[] = [];
+  for (let k: i64 = -1; k < (into.length as i64); k++)
+    for (const [i, m] of members.entries())
+      if (placed[i as usize]! === k) out.push(m);
+  return out;
+}
+
+// What a Map's key must be, as an error names it.
+export function keyWants(typing: Ref<Typing>, key: Type): string {
+  const r = typing.recOf(key);
+  if (r?.kind === "brand" && r.refine !== undefined)
+    return `a key that is ${refinementWants(r.refine, r.base)}`;
+  if (r?.kind === "brand") return keyWants(typing, r.base);
+  if (r?.kind === "param" && r.concrete !== undefined)
+    return keyWants(typing, r.concrete);
+  return `a key that is ${typing.show(key)}`;
 }

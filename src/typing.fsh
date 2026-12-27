@@ -6096,11 +6096,21 @@ export class Typing {
     return out;
   }
 
-  // A class's fields as written, brands kept, for those whose layout lowered a brand.
-  fieldsAsWritten(c: ClassType): Field[] {
-    return this.writtenFields.get(c) ?? this.rec(c).fields;
+  // A class's or an object's fields as written, brands kept, for those whose layout lowered a brand.
+  fieldsAsWritten(t: ClassType | ObjectType): Field[] {
+    return this.writtenFields.get(t) ?? this.recRef(t).fields.map(copyField);
   }
-  private writtenFields = new TypeMap<ClassType, Field[]>();
+  private writtenFields = new TypeMap<Exclude<Type, string>, Field[]>();
+
+  // A union's members as written, whatever its layout made of them.
+  membersAsWritten(t: UnionType): Type[] {
+    const members =
+      this.writtenMembers.get(t) ??
+      this.reordered.get(t) ??
+      this.recUnion(t).members.slice();
+    return members.map((m) => this.unboxed(m));
+  }
+  private writtenMembers = new TypeMap<UnionType, Type[]>();
 
   layOutForCodegen(this: Mut<this>): void {
     for (let at: usize = 0; at < this.arena.length; at++) {
@@ -6157,10 +6167,13 @@ export class Typing {
     for (const t of group) {
       let r = this.rec(t);
       if (r.kind === "object" && r.match !== true) {
-        r.fields = r.fields.map((f): Field => ({
+        const fields = r.fields.map((f): Field => ({
           ...f,
           type: this.lower(f.type),
         }));
+        if (fields.some((f, i) => f.type !== r.fields[i as usize]!.type))
+          this.writtenFields.set(t, r.fields.map(copyField));
+        r.fields = fields;
         // A tuple's elements are its fields; its rest, and the object of its fields, are lowered
         // with them, so a tuple held in the group stays the record its values are written as.
         const rest = r.rest;
@@ -6179,6 +6192,8 @@ export class Typing {
         // Objects and tuples stay the records they are. Two brands of one base become one
         // member, and a literal whose base is a member is that member, as `unionType` has it.
         let members: Type[] = [];
+        if (r.members.some((m) => this.lower(m) !== m))
+          this.writtenMembers.set(t as UnionType, r.members.slice());
         for (const m of r.members) {
           const b = this.recOf(m);
           const low = b?.kind === "object" ? m : this.lower(m);
@@ -7699,7 +7714,12 @@ export class Typing {
       return `\`${r.quasis.map((q, i) => (i === 0 ? text(q) : `\${${this.show(r.holes[(i - 1) as usize]!)}}${text(q)}`)).join("")}\``;
     }
     if (r.kind === "union")
-      return r.name ?? r.members.map((t) => this.show(t)).join(" | ");
+      return (
+        r.name ??
+        (this.reordered.get(t as UnionType) ?? r.members)
+          .map((t) => this.show(t))
+          .join(" | ")
+      );
     if (r.kind === "brand" && r.refine !== undefined)
       return `${this.show(r.base)} & ${refinementText(r.refine)}`;
     if (r.kind === "brand")
