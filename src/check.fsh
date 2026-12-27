@@ -8364,7 +8364,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const generatorType = this.state.generatorType;
     if (generatorType !== undefined && declaredSends !== undefined) {
       const sends = this.instance().concrete
-        ? this.cx.tables.typing.lowerKeepingBrands(declaredSends)
+        ? this.cx.tables.typing.lowerKeepingBrands(declaredSends, true)
         : declaredSends;
       const r = { ...this.cx.tables.typing.rec(generatorType), sends };
       this.cx.tables.typing.setRec(generatorType, r);

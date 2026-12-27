@@ -2383,8 +2383,10 @@ export class Coercion<C extends Context> {
         ? this.typing().field(object, target.name)?.type
         : undefined;
     // A pattern or brand the field was declared with is what a write must match, though lowering
-    // made it a string or the brand's base.
-    const declared = this.ctx.held().types.get(target)!;
+    // made it a string or the brand's base, and whatever a check narrowed the field to.
+    const declared =
+      this.ctx.instance().narrowedFields?.get(target) ??
+      this.ctx.held().types.get(target)!;
     if (
       found !== undefined &&
       (this.ctx.tables().typing.holdsPattern(declared) ||

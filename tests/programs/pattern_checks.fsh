@@ -244,3 +244,47 @@ function main() {
   const ids: Id[] = ["id-1"];
   console.log(each(ids, (_x) => "zz"));
 }
+
+// case: pattern_field_checked_empty
+// error: is not assignable to type 'null | `id-${string}`'
+// error: is not assignable to type 'null | `id-${string}`'
+type Id = `id-${string}`;
+
+function main(): void {
+  const s: string = process.argv.length > 90 ? "id-1" : "x";
+  let h: { v: Id | null; w: Id | null } = { v: null, w: null };
+  if (h.v === null) h.v = s;
+  h.w ??= "abc";
+  console.log(h);
+}
+
+// case: pattern_sent_to_generator
+// error: is not assignable
+type Id = `id-${string}`;
+
+function* asked(): Generator<i64, void, Id> {
+  const id: Id = yield 1;
+  console.log(id);
+}
+
+function main(): void {
+  const s: string = process.argv.length > 90 ? "id-1" : "x";
+  let g = asked();
+  g.next("id-1");
+  g.next(s);
+}
+
+// case: pattern_sent_to_generator_fits
+// expect: id-7
+type Id = `id-${string}`;
+
+function* asked(): Generator<i64, void, Id> {
+  const id: Id = yield 1;
+  console.log(id);
+}
+
+function main(): void {
+  let g = asked();
+  g.next("id-1");
+  g.next(`id-7`);
+}
