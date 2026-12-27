@@ -9728,14 +9728,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return undefined;
     }
     if (target === "union") {
-      const members: Type[] = [
-        ...cx.tables.typing.rec(to as UnionType).members,
-      ];
-      if (members.includes(from)) return undefined;
-      for (const t of members) {
-        const found = cx.tables.typing.fits(from, t)
-          ? this.apart(cx, from, t)
-          : undefined;
+      const into = cx.tables.typing.membersFor(from, to as UnionType);
+      for (const t of into) {
+        const found = this.apart(cx, from, t);
         if (found !== undefined) return found;
       }
       return undefined;
@@ -9896,12 +9891,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return undefined;
     }
     if (target?.kind === "union") {
-      const members: Type[] = [...target.members];
-      if (members.includes(from)) return undefined;
-      for (const t of members) {
-        if (cx.tables.typing.fits(from, t)) return this.leftBehind(cx, from, t);
-      }
-      return undefined;
+      const into = cx.tables.typing.membersFor(from, to as UnionType);
+      return into.length > 0 ? this.leftBehind(cx, from, into[0]!) : undefined;
     }
     if (
       target?.kind !== "object" ||

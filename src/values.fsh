@@ -3448,7 +3448,9 @@ export class Expressions<C extends Context> implements Union<C> {
         paramBound(this.typing(), a),
         paramBound(this.typing(), b),
       ];
-      let common: Type | undefined = undefined;
+      let common: Type | undefined = this.operations().meetsApart(e, a, b)
+        ? this.ctx.tables().typing.unionType([a, b])
+        : undefined;
       for (const t of candidates)
         if (
           common === undefined &&
@@ -3488,6 +3490,8 @@ export class Expressions<C extends Context> implements Union<C> {
       otherwise = this.coercion().copiedOut(e.else, otherwise);
     }
     if (then === otherwise) return then;
+    if (this.operations().meetsApart(e, then, otherwise))
+      return bothSides<C, Expressions<C>>(this, e, then, otherwise);
     // A tuple of literals, as `as const` writes one, beside a tuple it fits is that tuple, since a
     // union of tuples can't be destructured.
     if (this.typing().isTuple(then) && this.typing().isTuple(otherwise)) {

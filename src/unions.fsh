@@ -866,19 +866,20 @@ function unionMembers(typing: Ref<Typing>, t: Type): Type[] {
   return r !== undefined && r.kind === "union" ? r.members : [t];
 }
 
-// What a source member goes into a union as: itself, or, for a type parameter no member takes, the
-// members of what it stands for.
+// What a source member goes into a union as: itself, or, for a type parameter or a name standing
+// for a union that no member takes, the members of what it stands for.
 function sourceParts(typing: Mut<Typing>, s: Type, to: UnionType): Type[] {
   const r = typeof s === "string" ? undefined : typing.rec(s);
-  if (
-    r === undefined ||
-    r.kind !== "param" ||
-    r.concrete === undefined ||
-    typing.membersFor(s, to).length > 0
-  )
+  const held =
+    r?.kind === "param"
+      ? r.concrete
+      : r?.kind === "recursive" && kindOf(typing, r.of) === "union"
+        ? r.of
+        : undefined;
+  if (held === undefined || typing.membersFor(s, to).length > 0)
     return unionMembers(typing, s);
   let out: Type[] = [];
-  for (const m of unionMembers(typing, r.concrete))
+  for (const m of unionMembers(typing, held))
     for (const p of sourceParts(typing, m, to)) out.push(p);
   return out;
 }
