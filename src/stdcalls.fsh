@@ -2279,6 +2279,7 @@ export class StdCalls<H extends CodegenHost> {
       return;
     if (arg.kind === "member" && this.host.cur().consumes.has(arg.id)) return;
     let v: string, whole: Type;
+    let changed = false;
     // Read as it is held, not as the `unknown` the call was lent, nor as what a check before left.
     if (
       arg.kind === "member" &&
@@ -2301,6 +2302,7 @@ export class StdCalls<H extends CodegenHost> {
       this.host.kindOf(whole) === "recursive"
     ) {
       const held = this.host.recOf(whole)!;
+      if (held.kind === "ref" && held.mutable) changed = true;
       const inner = this.host.temp();
       const next =
         held.kind === "ref"
@@ -2317,8 +2319,12 @@ export class StdCalls<H extends CodegenHost> {
     if (union === undefined && !isNumeric(whole) && whole !== "string") return;
     const unknown = union?.unknown === true;
     const wanted = new Conversions(this.host).pointedAt(type);
-    // An `unknown` holding any number holds JavaScript's `number`, read as an f64.
-    const converts = predicate.converts === true ? "exact" : undefined;
+    // An `unknown` holding any number holds JavaScript's `number`, read as an f64, and each other
+    // kind that has exactly that number. One behind a `Mut` is changed where it is, as it is held.
+    const converts =
+      predicate.converts === true || (unknown && !changed)
+        ? "exact"
+        : undefined;
     const held = new Conversions(this.host).holdsWhere(v, whole, {
       by: "gives",
       type: wanted,
@@ -2427,7 +2433,7 @@ export class StdCalls<H extends CodegenHost> {
       const at = ats[k]!;
       const is = iss[k]!;
       this.host.startBlock(at);
-      if (k === 0 && converts !== undefined)
+      if (k === 0 && predicate.converts === true)
         this.inexact(v, whole, wanted, held, name, placeName(arg), e);
       this.arrays().panicHeld(
         v,

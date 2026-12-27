@@ -178,6 +178,7 @@ import {
   settled,
   suspectOf,
   doubtedIn,
+  turnsNumber,
   triedOf,
   CONVERTED,
   WIDER,
@@ -11216,13 +11217,32 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // caller was given as that type, so the body is checked again with only that left.
   private givesNarrowed(this: Mut<this>, gives: Type): void {
     if (typeof gives === "string") return;
-    const wider = this.cx.doubted.filter(
-      (x) => x.endsWith(WIDER) || x.endsWith(`${WIDER}${CONVERTED}`),
-    );
+    // Nothing a predicate leaves is read as a literal some code wrote.
+    const known = this.cx.recOf(gives);
+    const members: Type[] =
+      known?.kind === "union" ? known.members.slice() : [gives];
+    if (members.every((m) => this.cx.recOf(m)?.kind === "literal")) return;
+    // A closure gives only what it reads, under its own predicates or those it is written under.
+    const f = this.f();
+    const closure = f.closure !== undefined;
+    const [start, end] = [f.start, f.end];
+    let wider: string[] = [];
+    for (const x of this.cx.doubted.slice()) {
+      if (!x.endsWith(WIDER) && !x.endsWith(`${WIDER}${CONVERTED}`)) continue;
+      const within = sideAt(x) >= start && sideAt(x) < end;
+      if (!closure || within || this.inForce(x)) wider.push(x);
+    }
     if (wider.length === 0) return;
     for (const side of wider) this.cx.needed.add(side);
     this.cx.demanded++;
     this.cx.misled = true;
+  }
+
+  // Whether the code being checked is written under the answer `side` says.
+  private inForce(this: Mut<this>, side: string): boolean {
+    for (const facts of this.state.facts)
+      for (const k of facts.keys()) if (suspectOf(k) === side) return true;
+    return this.state.outer !== undefined && this.outerChecker().inForce(side);
   }
 
   // The answers an error in `node` may be due to: those in force about a value the error's own code
@@ -13384,7 +13404,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     return this.outerChecker().alsoReadLocal(this.outsideOf(l) as LocalId);
   }
 
-  private othersOf(key: string): Type[] {
+  private othersOf(this: Mut<this>, key: string): Type[] {
     let others: Type[] = [];
     for (let i = this.state.facts.length; i > 0; i--) {
       if (!this.state.facts[i - 1]!.has(key)) continue;
@@ -13392,9 +13412,42 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       const before = this.state.facts[i - 1]!.get(beforeKey(key));
       if (said !== undefined) others.push(said);
       if (before !== undefined) others.push(before);
+      const now = this.pointedTo(this.state.facts[i - 1]!.get(key)!);
+      if (isNumeric(now)) {
+        const held = this.numberHeld(key, i);
+        if (held !== undefined) others.push(held);
+      }
       return others;
     }
     return others;
+  }
+
+  private pointedTo(t: Type): Type {
+    const r = this.cx.recOf(t);
+    return r?.kind === "ref" ? r.to : t;
+  }
+
+  // The kind of number a value that is a number is held as, where an answer in the first `levels`
+  // of what is known turned it into another.
+  private numberHeld(
+    this: Mut<this>,
+    key: string,
+    levels: usize,
+  ): Type | undefined {
+    for (let i = levels; i > 0; i--) {
+      const known: Ref<Facts> = this.state.facts[i - 1]!;
+      const before = known.get(beforeKey(key));
+      if (before === undefined) continue;
+      if (!turnsNumber(known, key)) return undefined;
+      const whole = this.pointedTo(before);
+      const r = this.cx.recOf(whole);
+      const held =
+        r?.kind === "union" ? r.members.find((m) => isNumeric(m)) : undefined;
+      return held === undefined || whole === before
+        ? held
+        : this.cx.tables.typing.refType(held, false);
+    }
+    return undefined;
   }
 
   // Where a closure gives a variable it captures another member, which a check outside it doesn't

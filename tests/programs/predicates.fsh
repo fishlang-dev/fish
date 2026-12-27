@@ -3952,3 +3952,244 @@ function main(): void {
   // expect: w5 c300 3.5
   console.log(CT.join(" "));
 }
+
+// case: guard_read_as_two_kinds
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function isText(v: Ref<unknown>): v is number | string {
+  return typeof v === "number" || typeof v === "string";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function next(n: i64): i64 {
+  return n + 1;
+}
+function capped(v: i64 | string, max: i64): number {
+  if (!isNum(v) || v > max) return -1;
+  return half(v);
+}
+function dots(v: i64 | string): string {
+  if (!isNum(v)) return "no";
+  let out = `${half(v)}`;
+  for (let i = 0; i < v; i++) out += ".";
+  return out;
+}
+function both(v: { n: i64 | string }): string {
+  return isNum(v.n) ? `${half(v.n)} ${next(v.n)} ${v.n === 5}` : "no";
+}
+function kinds(v: i64 | string | null, max: i64): string {
+  if (!isText(v)) return "null";
+  if (typeof v === "number" && v > max) return `over ${next(v)}`;
+  const kept: number | string = v;
+  return `${kept}`;
+}
+function over(v: i64 | string, max: i64): string {
+  if (isText(v) && typeof v === "number" && v > max)
+    return `${half(v)} ${next(v)}`;
+  return "under";
+}
+const CT = [comptime dots(3), comptime both({ n: 5 }), comptime kinds(5, 4)];
+function main(): void {
+  // expect: 2.5 -1 -1
+  console.log(capped(5, 9), capped(5, 4), capped("a", 9));
+  // expect: 1.5... no 2.5 6 true no
+  console.log(dots(3), dots("a"), both({ n: 5 }), both({ n: "a" }));
+  // expect: over 6 5 a null
+  console.log(kinds(5, 4), kinds(5, 9), kinds("a", 1), kinds(null, 1));
+  // expect: 2.5 6 under under
+  console.log(over(5, 4), over(3, 4), over("a", 4));
+  // expect: 1.5... 2.5 6 true over 6
+  console.log(CT.join(" "));
+}
+
+// case: guard_read_as_two_kinds_release
+// mode: release
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function isText(v: Ref<unknown>): v is number | string {
+  return typeof v === "number" || typeof v === "string";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function next(n: i64): i64 {
+  return n + 1;
+}
+function capped(v: i64 | string, max: i64): number {
+  if (!isNum(v) || v > max) return -1;
+  return half(v);
+}
+function dots(v: i64 | string): string {
+  if (!isNum(v)) return "no";
+  let out = `${half(v)}`;
+  for (let i = 0; i < v; i++) out += ".";
+  return out;
+}
+function both(v: { n: i64 | string }): string {
+  return isNum(v.n) ? `${half(v.n)} ${next(v.n)} ${v.n === 5}` : "no";
+}
+function kinds(v: i64 | string | null, max: i64): string {
+  if (!isText(v)) return "null";
+  if (typeof v === "number" && v > max) return `over ${next(v)}`;
+  const kept: number | string = v;
+  return `${kept}`;
+}
+function over(v: i64 | string, max: i64): string {
+  if (isText(v) && typeof v === "number" && v > max)
+    return `${half(v)} ${next(v)}`;
+  return "under";
+}
+const CT = [comptime dots(3), comptime both({ n: 5 }), comptime kinds(5, 4)];
+function main(): void {
+  // expect: 2.5 -1 -1
+  console.log(capped(5, 9), capped(5, 4), capped("a", 9));
+  // expect: 1.5... no 2.5 6 true no
+  console.log(dots(3), dots("a"), both({ n: 5 }), both({ n: "a" }));
+  // expect: over 6 5 a null
+  console.log(kinds(5, 4), kinds(5, 9), kinds("a", 1), kinds(null, 1));
+  // expect: 2.5 6 under under
+  console.log(over(5, 4), over(3, 4), over("a", 4));
+  // expect: 1.5... 2.5 6 true over 6
+  console.log(CT.join(" "));
+}
+
+// case: guard_unknown_as_integer
+function isInt(v: Ref<unknown>): v is i64 {
+  return typeof v === "number";
+}
+function isId(v: Ref<unknown>): v is i64 | string {
+  return typeof v === "number" || typeof v === "string";
+}
+function next(n: i64): i64 {
+  return n + 1;
+}
+function f(v: unknown): string {
+  return isInt(v) ? `${next(v)}` : "no";
+}
+function g(v: unknown): string {
+  if (!isId(v)) return "no";
+  return typeof v === "string" ? v : `${next(v)}`;
+}
+function grow(v: unknown): i64 {
+  let kept = v;
+  if (isInt(kept)) {
+    kept += 1;
+    return kept;
+  }
+  return 0;
+}
+const CT = [comptime f(4.0), comptime g(4.0)];
+function main(): void {
+  // expect: 5 10
+  console.log(grow(4.0), grow(9));
+  // expect: 5 5 8 no
+  console.log(f(4.0), f(4), f(7 as u8), f("a"));
+  // expect: 5 5 a no
+  console.log(g(4.0), g(4), g("a"), g(true));
+  // expect: 5 5
+  console.log(CT.join(" "));
+}
+
+// case: guard_unknown_as_integer_release
+// mode: release
+function isInt(v: Ref<unknown>): v is i64 {
+  return typeof v === "number";
+}
+function isId(v: Ref<unknown>): v is i64 | string {
+  return typeof v === "number" || typeof v === "string";
+}
+function next(n: i64): i64 {
+  return n + 1;
+}
+function f(v: unknown): string {
+  return isInt(v) ? `${next(v)}` : "no";
+}
+function g(v: unknown): string {
+  if (!isId(v)) return "no";
+  return typeof v === "string" ? v : `${next(v)}`;
+}
+function grow(v: unknown): i64 {
+  let kept = v;
+  if (isInt(kept)) {
+    kept += 1;
+    return kept;
+  }
+  return 0;
+}
+const CT = [comptime f(4.0), comptime g(4.0)];
+function main(): void {
+  // expect: 5 10
+  console.log(grow(4.0), grow(9));
+  // expect: 5 5 8 no
+  console.log(f(4.0), f(4), f(7 as u8), f("a"));
+  // expect: 5 5 a no
+  console.log(g(4.0), g(4), g("a"), g(true));
+  // expect: 5 5
+  console.log(CT.join(" "));
+}
+
+// case: guard_unknown_not_that_integer
+function isInt(v: Ref<unknown>): v is i64 {
+  return typeof v === "number";
+}
+function f(v: unknown): i64 {
+  return isInt(v) ? v : 0;
+}
+// panic: the type predicate 'isInt' said 'v' is 'i64', but it holds a 'number'
+function main(): void {
+  console.log(f(4.5));
+}
+
+// case: guard_kept_by_closure
+function isText(v: Ref<unknown>): v is number | string {
+  return typeof v === "number" || typeof v === "string";
+}
+function wide(n: number | string): string {
+  return typeof n === "string" ? n : `${n / 2}`;
+}
+function f(v: i64 | string | null): () => string {
+  if (!isText(v)) return () => "null";
+  return () => wide(v);
+}
+function g(v: i64 | string | null): () => string {
+  if (isText(v)) {
+    const w: number | string = v;
+    return () => wide(w);
+  }
+  return () => "null";
+}
+function main(): void {
+  // expect: 2.5 a null
+  console.log(f(5)(), f("a")(), f(null)());
+  // expect: 2.5 a null
+  console.log(g(5)(), g("a")(), g(null)());
+}
+
+// case: guard_kept_by_closure_release
+// mode: release
+function isText(v: Ref<unknown>): v is number | string {
+  return typeof v === "number" || typeof v === "string";
+}
+function wide(n: number | string): string {
+  return typeof n === "string" ? n : `${n / 2}`;
+}
+function f(v: i64 | string | null): () => string {
+  if (!isText(v)) return () => "null";
+  return () => wide(v);
+}
+function g(v: i64 | string | null): () => string {
+  if (isText(v)) {
+    const w: number | string = v;
+    return () => wide(w);
+  }
+  return () => "null";
+}
+function main(): void {
+  // expect: 2.5 a null
+  console.log(f(5)(), f("a")(), f(null)());
+  // expect: 2.5 a null
+  console.log(g(5)(), g("a")(), g(null)());
+}

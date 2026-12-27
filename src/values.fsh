@@ -3662,7 +3662,10 @@ export class Expressions<C extends Context> implements Union<C> {
       right,
       false,
     );
-    return binaryType(this.ctx.tables().typing, e.op, a, b, {
+    const compares =
+      e.op === "<" || e.op === "<=" || e.op === ">" || e.op === ">=";
+    const sides: [Type, Type] = compares ? this.besideNumber(e, a, b) : [a, b];
+    return binaryType(this.ctx.tables().typing, e.op, sides[0], sides[1], {
       start: e.start,
       end: e.end,
     });
@@ -4037,6 +4040,34 @@ export class Expressions<C extends Context> implements Union<C> {
     if (other === undefined) return type;
     this.ctx.types().set(e, other);
     return this.coercion().loaded(e, other);
+  }
+
+  // The two sides of a comparison, a number a guard turned into another kind read as it is held
+  // beside a number of that kind.
+  private besideNumber(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "binary" }>>,
+    left: Type,
+    right: Type,
+  ): [Type, Type] {
+    if (left === right || !isNumeric(left) || !isNumeric(right))
+      return [left, right];
+    const l = this.numberBeside(e.left, right);
+    if (l !== undefined) return [l, right];
+    return [left, this.numberBeside(e.right, left) ?? right];
+  }
+
+  private numberBeside(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    beside: Type,
+  ): Type | undefined {
+    if (!this.typing().readsOthers) return undefined;
+    if (e.kind !== "ident" && e.kind !== "member") return undefined;
+    const held = this.ctx.alsoRead(e).find((t) => this.pointee(t) === beside);
+    if (held === undefined) return undefined;
+    this.ctx.types().set(e, held);
+    return this.coercion().loaded(e, held);
   }
 
   private pointee(t: Type): Type {
@@ -4708,7 +4739,8 @@ export class Expressions<C extends Context> implements Union<C> {
       right,
       true,
     );
-    return binaryType(this.ctx.tables().typing, e.op, a, b, {
+    const [c, d] = this.besideNumber(e, a, b);
+    return binaryType(this.ctx.tables().typing, e.op, c, d, {
       start: e.start,
       end: e.end,
     });
