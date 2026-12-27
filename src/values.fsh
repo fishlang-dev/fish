@@ -3199,18 +3199,7 @@ export class Expressions<C extends Context> implements Union<C> {
         const brand = recOf(this.typing(), target);
         if (brand?.kind === "brand" && isNumeric(brand.base)) {
           if (brand.loose === true) return target;
-          throw catalogued(
-            "E0103",
-            "expr.updateBrand",
-            [
-              e.op,
-              this.typing().show(brand.base),
-              this.typing().show(target),
-              e.op[0],
-            ],
-            e.start,
-            e.end,
-          );
+          throw this.operations().madeWithAs(e, brand.base, target);
         }
         if (!isNumeric(target) && target !== "bigint")
           throw catalogued(

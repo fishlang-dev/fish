@@ -1712,7 +1712,7 @@ export const ENGLISH: Record<string, string> = {
   "expr.unwrapNull":
     "'!' takes the value out of an Option, and this is a 'null', which is always empty",
   "expr.updateBrand":
-    "operator '{0}' gives a '{1}', which a '{2}' is made from only with 'as'; write it as an assignment, like 'x = (x {3} 1) as {2}'",
+    "operator '{0}' gives a '{1}', which a '{2}' is made from only with 'as'; write it as an assignment, like '{3} as {2}'",
   "expr.usedHere": "'{0}' is used here",
   "expr.versionChanged":
     "the route for '{0}' answers a '{3}', which doesn't fit the '{4}' the version '{1}' answers: {2}; pass a converter, a function like '(n: {3}): {4} => ...', in an array as the third argument",

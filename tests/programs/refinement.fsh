@@ -1294,3 +1294,172 @@ function main() throws JsonError {
     console.log(read<All>(text))
   console.log(read<Age | i64>("900"), read<Age | Score>("170"))
 }
+// case: refinement_compound_literal
+// error: 5:3: error[E0103]: operator '+=' gives a 'i64', which a 'i64 & Range<0, 100>' is made from only with 'as'; write it as an assignment, like 'a = (a + 1) as i64 & Range<0, 100>'
+type Low = i64 & Range<0, 100>;
+function main(): void {
+  let a: Low = 100 as Low;
+  a += 1;
+  console.log(a);
+}
+
+// case: refinement_compound_every_place
+// errors: 6
+// error: like 'h.v = (h.v * 2) as i64 & Range<0, 100>'
+// error: like 'xs[0]! = (xs[0]! - 7) as i64 & Range<0, 100>'
+// error: like 'x = (x << 3) as i64 & Range<0, 100>'
+// error: like 'this.v = (this.v + 1) as i64 & Range<0, 100>'
+// error: like 'a = (a + 1) as number & Range<0, 1>'
+// error: like 's = (s + "d") as string & MaxLength<3>'
+type Low = i64 & Range<0, 100>;
+type Part = f64 & Range<0, 1>;
+type Name = string & MaxLength<3>;
+
+function field(h: Mut<{ v: Low }>): void {
+  h.v *= 2;
+}
+
+function element(xs: Mut<Low[]>): void {
+  xs[0]! -= 7;
+}
+
+function whole(x: Mut<Low>): void {
+  x <<= 3;
+}
+
+class Held {
+  v: Low = 100 as Low;
+
+  up(this: Mut<this>): void {
+    this.v++;
+  }
+}
+
+function float(): Part {
+  let a = 0.5 as Part;
+  a += 1;
+  return a;
+}
+
+function text(): Name {
+  let s = "abc" as Name;
+  s += "d";
+  return s;
+}
+
+function main(): void {
+  let h = { v: 100 as Low };
+  field(h);
+  let xs: Low[] = [5 as Low];
+  element(xs);
+  let x = 60 as Low;
+  whole(x);
+  let held = new Held();
+  held.up();
+  console.log(h, xs, x, held.v, float(), text());
+}
+
+// case: refinement_compound_with_as
+// expect: 41 [ 30 ] 7
+type Low = i64 & Range<0, 100>;
+
+function main(): void {
+  let a = 40 as Low;
+  a = (a + 1) as Low;
+  let xs: Low[] = [60 as Low];
+  xs[0]! = (xs[0]! / 2) as Low;
+  let plain: i64 = 5;
+  plain += 2;
+  console.log(a, xs, plain);
+}
+
+// case: refinement_field_checked_empty
+// errors: 3
+// error: 9:27: error[E0101]: type 'i64' is not assignable to type 'null | i64 & Range<0, 100>'
+// error: 15:11: error[E0101]: type 'i64' is not assignable to type 'null | i64 & Range<0, 100>'
+// error: 25:27: error[E0101]: type 'i64' is not assignable to type 'null | i64 & Range<0, 100>'
+type Low = i64 & Range<0, 100>;
+
+function checked(n: i64): void {
+  let h: { v: Low | null } = { v: null };
+  if (h.v === null) h.v = n;
+  console.log(h);
+}
+
+function empty(n: i64): void {
+  let h: { v: Low | null } = { v: null };
+  h.v ??= n;
+  console.log(h);
+}
+
+class Box {
+  v: Low | null = null;
+}
+
+function instance(n: i64): void {
+  let b = new Box();
+  if (b.v === null) b.v = n;
+  console.log(b.v);
+}
+
+function main(): void {
+  checked(500);
+  empty(500);
+  instance(500);
+}
+
+// case: refinement_field_checked_other_member
+// errors: 4
+// error: type 'i64' is not assignable to type 'string | i64 & Range<0, 100>'
+// error: type 'i64' is not assignable to type 'null | i64 & Range<0, 100>'
+// error: type 'i64' is not assignable to type 'i64 & Range<0, 100>'
+// error: type '{ low: i64 }' is not assignable to type 'null | { low: i64 & Range<0, 100> }'
+type Low = i64 & Range<0, 100>;
+
+function mixed(n: i64): void {
+  let h: { v: Low | string } = { v: "a" };
+  if (typeof h.v === "string") h.v = n;
+  console.log(h);
+}
+
+function deep(n: i64): void {
+  let h: { p: { v: Low | null } } = { p: { v: 5 as Low } };
+  if (h.p.v !== null) h.p.v = n;
+  console.log(h);
+}
+
+function lists(n: i64): void {
+  let h: { v: Low[] | null } = { v: null };
+  h.v ??= [n];
+  console.log(h);
+}
+
+function objects(n: i64): void {
+  let h: { v: { low: Low } | null } = { v: null };
+  const made = { low: n };
+  h.v ??= made;
+  console.log(h);
+}
+
+function main(): void {
+  mixed(500);
+  deep(500);
+  lists(500);
+  objects(500);
+}
+
+// case: refinement_field_checked_then_filled
+// expect: { v: 7, w: 8 } { v: [ 9 ] } 3
+type Low = i64 & Range<0, 100>;
+
+function main(): void {
+  const n: i64 = 7;
+  let h: { v: Low | null; w: Low | null } = { v: null, w: null };
+  if (h.v === null) h.v = n as Low;
+  h.w ??= 8 as Low;
+  let l: { v: Low[] | null } = { v: null };
+  l.v ??= [9 as Low];
+  let plain: { v: i64 | null } = { v: 2 };
+  if (plain.v !== null) plain.v += 1;
+  console.log(h, l, plain.v ?? 0);
+}

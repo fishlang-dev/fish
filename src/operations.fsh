@@ -53,6 +53,7 @@ import {
   enumText,
   genericIn,
   holdsWrapper,
+  indexText,
   integerNamed,
   isArray,
   isFixed,
@@ -82,6 +83,12 @@ import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 import { Coercion } from "./coercion.fsh";
 import { Library } from "./library.fsh";
+
+// A compound assignment's right side, as an error writes it out in full.
+function operandText(e: Ref<Expr>): string {
+  if (e.kind === "string") return JSON.stringify(e.value);
+  return e.kind === "float" ? String(e.value) : indexText(e);
+}
 
 // Operations on values: arguments, member and element reads, assignments, `?:`, binary
 // operators, equality, string joining and power.
@@ -1490,6 +1497,15 @@ export class Operations<C extends Context> {
         end: e.end,
       });
     }
+    // What a compound operator stores is its result, which only a check makes a brand's value,
+    // however small the literal on its right is.
+    const brand = op === "=" ? undefined : recOf(this.typing(), target);
+    if (
+      brand?.kind === "brand" &&
+      brand.loose !== true &&
+      !this.ctx.tables().typing.fits(type, target)
+    )
+      throw this.madeWithAs(e, type, target);
     // A parameter typed by an object type or interface takes any value with its members, so
     // what it holds may have more fields than any value written here.
     const param =
@@ -1582,6 +1598,32 @@ export class Operations<C extends Context> {
       this.ctx.rewritten(local.localId, e);
     if (local !== undefined && op === "=") this.ctx.forget(local.localId, e);
     return target;
+  }
+
+  // `x += y` or `x++` on a brand, whose result `gives` is one only through `as`, with the
+  // assignment to write in its place.
+  madeWithAs(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "assign" | "update" }>>,
+    gives: Type,
+    brand: Type,
+  ): CompileError {
+    const to = this.receivers().placeText(
+      e.kind === "update" ? e.operand : e.target,
+    );
+    const by = e.kind === "update" ? "1" : operandText(e.value);
+    return catalogued(
+      "E0103",
+      "expr.updateBrand",
+      [
+        e.op,
+        this.typing().show(gives),
+        this.typing().show(brand),
+        `${to} = (${to} ${e.op.slice(0, e.kind === "update" ? 1 : -1)} ${by})`,
+      ],
+      e.start,
+      e.end,
+    );
   }
 
   // Refuses a place found through a check of a union that `ran`, evaluated since, may have ended:
