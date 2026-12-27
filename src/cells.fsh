@@ -22,7 +22,14 @@ import {
   type UnionType,
 } from "./typing.fsh";
 import { simpleKey } from "./typefns.fsh";
-import { type CodegenHost, Hooks, exprKey, keyAt, stmtKey } from "./emit.fsh";
+import {
+  type CodegenHost,
+  Hooks,
+  exprKey,
+  keyAt,
+  stmtKey,
+  typeOwner,
+} from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
@@ -674,7 +681,7 @@ export class Cells<H extends CodegenHost> {
   keyFunctions(this: Mut<this>, key: Type): [string, string] {
     const t = this.host.llvm(key);
     const described = this.host.tables.typing.described(key);
-    const shape = `key.hash ${described} ${t}`;
+    const shape = `key.hash ${typeOwner(key)}`;
     const known = this.host.glueByShape.get(shape);
     const id = known ?? this.host.stableId("key.hash", described, shape);
     const [hash, same] = [`@fsh.key.hash.${id}`, `@fsh.key.same.${id}`];
@@ -758,7 +765,7 @@ export class Cells<H extends CodegenHost> {
       return;
     const ll = this.host.llvm(t);
     const described = this.host.tables.typing.described(t);
-    const shape = `hash${loose ? " loose" : ""} ${described} ${ll}`;
+    const shape = `hash${loose ? " loose" : ""} ${typeOwner(t)}`;
     let name = this.host.glueByShape.get(shape);
     if (name === undefined) {
       const made = `@fsh.hash.${this.host.stableId("hash", described, shape)}`;

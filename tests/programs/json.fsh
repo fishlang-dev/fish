@@ -1431,3 +1431,76 @@ function main() {
     JSON.stringify(new Held<A>({ z })),
   );
 }
+
+// case: json_own_type_named_json
+// expect: [ 1234568, 7, 'a', [ 100 ] ] [ 1234568, 7, 'a', [ 100 ] ]
+// expect: [1,"b",[2,null],{"k":"c"}] [1,"b",[2,null],{"k":"c"}]
+// A program's own `Json` of other members than std's, beside values JSON.parse gives untyped.
+type Json = null | boolean | i64 | i32 | string | Json[];
+function main() {
+  const mine: Json = [1234568, 7 as i32, "a", [100]];
+  const copy = mine.clone();
+  console.log(mine, copy);
+  try {
+    const theirs = JSON.parse('[1,"b",[2,null],{"k":"c"}]');
+    const again = theirs.clone();
+    console.log(JSON.stringify(theirs), JSON.stringify(again));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+
+// case: json_own_type_named_json_freed
+// expect: a list kept nothing
+// expect: a Map kept nothing
+// expect: a copy kept nothing
+// A program's own `Json` frees the strings it holds, as a type of any other name does.
+import process from "node:process";
+type Json = string | Json[] | null;
+function made(i: i64): Json {
+  return ["x".repeat(2000) + i, ["y".repeat(2000) + i], null];
+}
+function grown(what: string, make: (i: i64) => void): void {
+  let before: i64 = 0;
+  for (let i: i64 = 0; i < 1100; i++) {
+    if (i === 100) before = process.memoryUsage().heapUsed;
+    make(i);
+  }
+  const grew = process.memoryUsage().heapUsed - before;
+  console.log(what, grew < 1000000 ? "kept nothing" : `kept ${grew} bytes`);
+}
+function main() {
+  grown("a list", (i) => {
+    if (JSON.stringify(made(i)).length < 4000) console.log("short");
+  });
+  grown("a Map", (i) => {
+    const m = new Map<string, Json[]>([["k", [made(i)]]]);
+    if (m.size !== 1) console.log("lost");
+  });
+  grown("a copy", (i) => {
+    const one = made(i);
+    const two = [one.clone(), one];
+    if (JSON.stringify(two).length < 8000) console.log("short");
+  });
+}
+
+// case: json_own_type_named_json_in_a_class
+// expect: [ Box { v: [ 1234568, 7, 'a' ] } ] [ Box { v: [ 1, 'b', [Array] ] } ]
+// One class holding the program's own `Json`, and one holding what JSON.parse gives.
+type Json = null | boolean | i64 | i32 | string | Json[];
+class Box<T> {
+  v: T;
+  constructor(v: T) {
+    this.v = v;
+  }
+}
+function main() {
+  const mine: Json = [1234568, 7 as i32, "a"];
+  const one = [new Box<Json>(mine)];
+  try {
+    const two = [new Box(JSON.parse('[1,"b",[2]]'))];
+    console.log(one, two);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
