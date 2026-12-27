@@ -2203,3 +2203,70 @@ function main(): void {
     if (word.length > 0) seen++;
   console.log(seen);
 }
+// case: unused_result_of_an_optional_call_dropped
+// expect: drop a+
+// expect: drop a
+// expect: --
+// expect: drop own
+// expect: --
+// expect: drop b++
+// expect: drop b+
+// expect: drop b
+// expect: --
+// expect: drop dyn
+// expect: --
+// expect: drop q+
+// expect: drop l+
+// expect: drop l
+// expect: end
+// expect: drop q
+class Res {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+  next(): Res {
+    return new Res(this.name + "+");
+  }
+  self(this: Own<this>): this {
+    return this;
+  }
+  names(): string[] {
+    return [this.name];
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("drop " + this.name);
+  }
+}
+interface Maker {
+  make(): Res;
+}
+class Dynamic implements Maker {
+  make(): Res {
+    return new Res("dyn");
+  }
+}
+function res(k: i64, name: string): Res | null {
+  return k > 0 ? new Res(name) : null;
+}
+function maker(k: i64): Dyn<Maker> | null {
+  return k > 0 ? new Dynamic() : null;
+}
+function main(): void {
+  res(1, "a")?.next();
+  res(0, "a")?.next();
+  console.log("--");
+  res(1, "own")?.self();
+  console.log("--");
+  res(1, "b")?.next().next();
+  console.log("--");
+  maker(1)?.make();
+  console.log("--");
+  const q = res(1, "q");
+  q?.next();
+  q?.names();
+  [1].forEach((k) => {
+    res(k, "l")?.next();
+  });
+  console.log("end");
+}
