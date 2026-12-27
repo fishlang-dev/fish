@@ -439,7 +439,7 @@ function made(n: i64): u8 {
 function main() {
   console.log(made(150) as Low | High)
 }
-// error: 'u8' can't be converted to 'i64 & Range<0, 100> | i64 & Range<200, 300>' with 'as'
+// error: 'as' can't narrow 'u8' to 'i64 & Range<0, 100> | i64 & Range<200, 300>'
 // case: refinement_as_either_of_two_from_a_string
 type Code = string & MaxLength<3>
 type Text = string & MinLength<30>
@@ -452,6 +452,456 @@ function main() {
   console.log(made(150) as Code | Text)
 }
 // error: 'as' can't narrow 'string'
+// case: refinement_references_that_fit
+type Low = i64 & Range<0, 100>
+type High = i64 & Range<200, 300>
+type Name = string & MaxLength<8>
+type Id = Brand<i64, "Id">
+type Tag = `a-${string}`
+
+class Box<T> {
+  constructor(public v: T) {}
+  get(): Ref<T> {
+    return this.v
+  }
+}
+
+function low(p: Ref<Low>): void {
+  console.log("low", p)
+}
+
+function plain(p: Ref<i64>): void {
+  console.log("plain", p)
+}
+
+function either(p: Ref<Low | High>): void {
+  console.log("either", p)
+}
+
+function text(p: Ref<string>): void {
+  console.log("text", p)
+}
+
+function total(p: Ref<i64[]>): i64 {
+  return p.reduce((a, b) => a + b, 0)
+}
+
+function sizes(p: Ref<Map<string, i64>>): usize {
+  return p.size
+}
+
+function field(o: { p: Ref<i64> }): void {
+  console.log("field", o.p)
+}
+
+function pick<A extends Lifetime>(o: Ref<{ p: Ref<Low, A> }>): Ref<Low, A> {
+  return o.p
+}
+
+function lent(l: Ref<Low>, n: Ref<Name>, i: Ref<Id>, t: Ref<Tag>, o: Ref<Low | null>): void {
+  low(l)
+  plain(l)
+  either(l)
+  text(n)
+  plain(i)
+  text(t)
+  if (o !== null) low(o)
+  const p: Ref<i64> = l
+  field({ p })
+  field({ p: l })
+  low(pick({ p: l }))
+}
+
+function lists(xs: Ref<Low[]>, m: Ref<Map<string, Low>>, b: Ref<Box<Low>>): void {
+  console.log(total(xs), sizes(m))
+  for (const x of xs) low(x)
+  low(b.v)
+  low(b.get())
+  plain(b.get())
+}
+
+function raise(p: Mut<Low>): void {
+  p = 9 as Low
+}
+
+function through(p: Mut<Low>): void {
+  raise(p)
+  low(p)
+  plain(p)
+}
+
+function main() {
+  lent(5 as Low, "ann" as Name, 7 as Id, "a-1", 6 as Low)
+  lists([1 as Low, 2 as Low], new Map<string, Low>([["a", 3 as Low]]), new Box<Low>(4 as Low))
+  let n = 1 as Low
+  through(n)
+  console.log(n)
+}
+// expect: low 5
+// expect: plain 5
+// expect: either 5
+// expect: text ann
+// expect: plain 7
+// expect: text a-1
+// expect: low 6
+// expect: field 5
+// expect: field 5
+// expect: low 5
+// expect: 3 1
+// expect: low 1
+// expect: low 2
+// expect: low 4
+// expect: low 4
+// expect: plain 4
+// expect: low 9
+// expect: plain 9
+// expect: 9
+// case: refinement_reference_from_its_base
+type Low = i64 & Range<0, 100>
+
+function need(p: Ref<Low>): void {
+  console.log(p)
+}
+
+function via(h: Ref<i64>): void {
+  need(h)
+}
+
+function main() {
+  via(250)
+}
+// error: argument of type 'Ref<i64>' is not assignable to parameter of type 'Ref<i64 & Range<0, 100>>'
+// case: refinement_reference_from_another
+type Low = i64 & Range<0, 100>
+type High = i64 & Range<200, 300>
+
+function need(p: Ref<Low>): void {
+  console.log(p)
+}
+
+function via(h: Ref<High>): void {
+  need(h)
+}
+
+function main() {
+  via(250 as High)
+}
+// error: argument of type 'Ref<i64 & Range<200, 300>>' is not assignable to parameter of type 'Ref<i64 & Range<0, 100>>'
+// case: refinement_reference_narrowed
+type Low = i64 & Range<0, 100>
+
+function need(p: Ref<Low>): void {
+  console.log(p)
+}
+
+function via(h: Ref<i64 | null>): void {
+  if (h !== null) need(h)
+}
+
+function main() {
+  via(250)
+}
+// error: argument of type 'Ref<i64>' is not assignable to parameter of type 'Ref<i64 & Range<0, 100>>'
+// case: refinement_reference_of_an_array
+type Low = i64 & Range<0, 100>
+
+function need(p: Ref<Low[]>): void {
+  console.log(p)
+}
+
+function via(h: Ref<i64[]>): void {
+  need(h)
+}
+
+function main() {
+  via([250])
+}
+// error: argument of type 'Ref<i64[]>' is not assignable to parameter of type 'Ref<i64 & Range<0, 100>[]>'
+// case: refinement_reference_of_a_string
+type Name = string & MaxLength<3>
+
+function need(p: Ref<Name>): void {
+  console.log(p)
+}
+
+function via(h: Ref<string>): void {
+  need(h)
+}
+
+function main() {
+  via("abcdef")
+}
+// error: argument of type 'Ref<string>' is not assignable to parameter of type 'Ref<string & MaxLength<3>>'
+// case: refinement_reference_of_a_brand
+type Id = Brand<i64, "Id">
+type Key = Brand<i64, "Key">
+
+function need(p: Ref<Id>): void {
+  console.log(p)
+}
+
+function via(h: Ref<Key>): void {
+  need(h)
+}
+
+function main() {
+  via(250 as Key)
+}
+// error: argument of type 'Ref<Brand<i64, "Key">>' is not assignable to parameter of type 'Ref<Brand<i64, "Id">>'
+// case: refinement_reference_of_a_template_type
+type Tag = `a-${string}`
+
+function need(p: Ref<Tag>): void {
+  console.log(p)
+}
+
+function via(h: Ref<string>): void {
+  need(h)
+}
+
+function main() {
+  via("zz")
+}
+// error: argument of type 'Ref<string>' is not assignable
+// case: refinement_reference_assigned
+type Low = i64 & Range<0, 100>
+
+function via(h: Ref<i64>): void {
+  const p: Ref<Low> = h
+  console.log(p)
+}
+
+function main() {
+  via(250)
+}
+// error: type 'Ref<i64>' is not assignable to type 'Ref<i64 & Range<0, 100>>'
+// case: refinement_reference_returned
+type Low = i64 & Range<0, 100>
+
+function got<A extends Lifetime>(h: Ref<i64, A>): Ref<Low, A> {
+  return h
+}
+
+function main() {
+  const n: i64 = 250
+  console.log(got(n))
+}
+// error: is not assignable to return type
+// case: refinement_reference_in_a_field
+type Low = i64 & Range<0, 100>
+
+function show(o: { p: Ref<Low> }): void {
+  console.log(o.p)
+}
+
+function via(h: Ref<i64>): void {
+  show({ p: h })
+}
+
+function main() {
+  via(250)
+}
+// error: is not assignable
+// case: refinement_reference_in_a_shorthand_field
+type Low = i64 & Range<0, 100>
+
+function show(o: { p: Ref<Low> }): void {
+  console.log(o.p)
+}
+
+function main() {
+  const p: i64 = 250
+  show({ p })
+}
+// error: write 'p: p' to lend 'p' here
+// case: refinement_reference_made_mutable
+type Low = i64 & Range<0, 100>
+
+function set(p: Mut<i64>): void {
+  p = 500
+}
+
+function via(p: Mut<Low>): void {
+  set(p)
+}
+
+function main() {
+  let n = 5 as Low
+  via(n)
+  console.log(n)
+}
+// error: argument of type 'Mut<i64 & Range<0, 100>>' is not assignable to parameter of type 'Mut<i64>'
+// case: refinement_promises_and_holders_that_fit
+// expect: 50
+// expect: 60
+// expect: 70
+// expect: 80
+// expect: 5
+// expect: a-b
+type Low = i64 & Range<0, 100>;
+type High = i64 & Range<200, 300>;
+type Tag = `a-${string}`;
+
+async function low(n: i64): Promise<Low> {
+  return n as Low;
+}
+
+async function wait<T>(p: Promise<T>): Promise<T> {
+  return await p;
+}
+
+function* lows(): Generator<Low> {
+  yield 80 as Low;
+}
+
+function each(xs: Iterable<i64>): void {
+  for (const x of xs) console.log(x);
+}
+
+function tags(xs: Iterable<Tag>): void {
+  for (const x of xs) console.log(x);
+}
+
+function shown(c: Ref<Cell<Low>>): void {
+  console.log(c.get());
+}
+
+async function main(): Promise<void> {
+  const p: Promise<Low> = low(50);
+  const q: Promise<i64> = p;
+  console.log(await q);
+  const r: Promise<Low | High> = low(60);
+  console.log(await r);
+  const v: Low = await wait(low(70));
+  console.log(v);
+  each(lows());
+  const c = new Cell<Low>(5 as Low);
+  shown(c);
+  tags(["a-b"]);
+}
+
+// case: refinement_promise_from_its_base
+// error: error[E0101]: type 'Promise<i64>' is not assignable to type 'Promise<i64 & Range<0, 100>>'
+type Low = i64 & Range<0, 100>;
+
+async function plain(n: i64): Promise<i64> {
+  return n;
+}
+
+async function main(): Promise<void> {
+  const p: Promise<Low> = plain(250);
+  console.log(await p);
+}
+
+// case: refinement_promise_cast
+// error: error[E0111]: 'Promise<i64>' can't be converted to 'Promise<i64 & Range<0, 100>>'
+type Low = i64 & Range<0, 100>;
+
+async function plain(n: i64): Promise<i64> {
+  return n;
+}
+
+async function main(): Promise<void> {
+  console.log(await (plain(250) as Promise<Low>));
+}
+
+// case: refinement_promise_stored
+// error: error[E0101]: type 'Promise<i64>' is not assignable to type 'Promise<i64 & Range<0, 100>>'
+type Low = i64 & Range<0, 100>;
+
+async function plain(n: i64): Promise<i64> {
+  return n;
+}
+
+async function main(): Promise<void> {
+  const p: Promise<i64> = plain(250);
+  const q: Promise<Low> = p;
+  console.log(await q);
+}
+
+// case: refinement_promise_of_a_callback
+// error: error[E0101]: argument of type
+type Low = i64 & Range<0, 100>;
+
+async function plain(n: i64): Promise<i64> {
+  return n;
+}
+
+async function run(f: () => Promise<Low>): Promise<void> {
+  console.log(await f());
+}
+
+async function main(): Promise<void> {
+  await run(() => plain(250));
+}
+
+// case: refinement_generator_from_its_base
+// error: error[E0101]: type
+type Low = i64 & Range<0, 100>;
+
+function* plain(): Generator<i64> {
+  yield 250;
+}
+
+function main(): void {
+  const g: Generator<Low> = plain();
+  for (const x of g) console.log(x);
+}
+
+// case: refinement_iterable_from_its_base
+// error: error[E0101]: argument of type 'i64[]'
+type Low = i64 & Range<0, 100>;
+
+function need(xs: Iterable<Low>): void {
+  for (const x of xs) console.log(x);
+}
+
+function main(): void {
+  const xs: i64[] = [250];
+  need(xs);
+}
+
+// case: refinement_cell_written_as_its_base
+// error: error[E0101]: argument of type 'Cell<i64 & Range<0, 100>>'
+type Low = i64 & Range<0, 100>;
+
+function put(c: Ref<Cell<i64>>): void {
+  c.set(250);
+}
+
+function main(): void {
+  const c = new Cell<Low>(5 as Low);
+  put(c);
+  console.log(c.get());
+}
+
+// case: refinement_channel_sent_its_base
+// error: error[E0101]: argument of type 'Channel<i64 & Range<0, 100>>'
+type Low = i64 & Range<0, 100>;
+
+async function put(c: Ref<Channel<i64>>): Promise<void> {
+  await c.send(250);
+}
+
+async function main(): Promise<void> {
+  const c = new Channel<Low>(1);
+  await put(c);
+  console.log(await c.receive());
+}
+
+// case: refinement_as_says_what_works
+// error: which is checked, as in 'x === null ? null : x as i64 & Range<0, 100>'
+type Low = i64 & Range<0, 100>;
+type High = i64 & Range<200, 300>;
+
+function low(x: Low | High | null): Low | null {
+  return x as Low | null;
+}
+
+function main(): void {
+  console.log(low(5 as Low));
+}
+
 // case: refinement_json
 type User = { name: string & MinLength<1> & MaxLength<8>; age: i64 & Range<0, 150> }
 
