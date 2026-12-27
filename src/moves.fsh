@@ -368,8 +368,8 @@ type Frame = {
 };
 type Site = { id: usize; start: usize; end: usize };
 
-// A loop over a generator whose `return()` may throw, at `late`, whether it owns that, and how many
-// frames enclose it.
+// A loop over a generator whose `return()` may throw, at `late`, whether every way out runs it, as
+// that of one owning the generator and of a `for await` does, and how many frames enclose it.
 type Closing = {
   id: usize;
   start: usize;
@@ -596,7 +596,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Each `for...of` loop being checked, whose temporary iterable is dropped as control leaves it.
   loopTemps: LoopTemp[] = [];
   // The loops around the statement being checked over a generator whose `return()` may throw, which a
-  // `break` runs, and any other way out of a loop that owns it.
+  // `break` runs, and any other way out of a loop that owns it or a `for await` one.
   closing: Closing[] = [];
   // Where each loan a closure takes by borrowing a variable starts: its environment points at the
   // variable itself, even one holding a reference.
@@ -2899,7 +2899,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       this.inheritFrom(cx, eachLocal, holder);
     // Each pass gives the variable a new value, which it owns.
     const each = String(cx.tables.arenas.localOf(eachLocal).id);
-    if (cx.tables.typing.changesWhenDropped(taken)) this.changers.add(holder);
+    if (
+      s.await
+        ? cx.tables.typing.changesWhenLeft(taken)
+        : cx.tables.typing.changesWhenDropped(taken)
+    )
+      this.changers.add(holder);
     this.loop(cx, s, each);
     this.changedByDrops(cx, [holder], s.end);
     // The loop took the generator, which is gone with what it borrowed once the loop ends.
@@ -2984,13 +2989,16 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (over === undefined) return undefined;
     const generator = this.deref(cx, over);
     if (cx.tables.typing.kindOf(generator) !== "generator") return undefined;
-    const late = cx.tables.typing.throwsWhenClosed(generator as GeneratorType);
+    const late = cx.tables.typing.throwsWhenClosed(generator as GeneratorType, {
+      start: s.start,
+      end: s.end,
+    });
     if (late === undefined) return undefined;
     return {
       id: s.id,
       start: s.start,
       end: s.end,
-      owns: !this.isRef(cx, over),
+      owns: s.await || !this.isRef(cx, over),
       frames: this.frames.length,
       late,
     };
@@ -10747,7 +10755,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // A task cancelled at an `await`, or a generator dropped at a `yield`, goes no further: it drops
   // what it holds and runs each `finally` around the pause, as a `return` there would, but gives
-  // nothing and is never caught. An async generator runs no `finally` then.
+  // nothing and is never caught. An async generator runs no `finally` then, but at a `yield` it may
+  // be ended by the `for await` loop over it, which runs them.
   /** @throws {CompileError} */
   canceling(
     this: Mut<this>,
@@ -10756,7 +10765,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): void {
     if (this.state === null) return;
     let i = this.frames.length;
-    if (cx.f.async === true && cx.f.generator === true) i = 0;
+    if (
+      cx.f.async === true &&
+      cx.f.generator === true &&
+      pause.what !== "yield"
+    )
+      i = 0;
     // What a `yield` leaves for ends each generator a loop around it owns, which may throw to a
     // `catch` in between.
     const ends = pause.what === "yield" && i > 0;

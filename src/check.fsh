@@ -222,6 +222,9 @@ import {
   FRAME_AT,
   HELD_TEMPORARIES,
   KEPT_SUBJECT,
+  LEFT_BY,
+  LEFT_ERROR,
+  LEFT_RETURN,
   LOOP_OWN,
   idOf,
   TypeSet,
@@ -745,6 +748,7 @@ function frameOf(
   let matches = new NodeMap<Expr, usize>();
   let met: Kept[] = [];
   let reading = false;
+  let ending = false;
   keptIn(
     tables.arenas.instanceOf(id).locals,
     {
@@ -829,6 +833,10 @@ function frameOf(
           fields.push({ name: "loop", type: kept });
           fields.push({ name: "at", type: "i64" });
           fields.push({ name: "await", type: next });
+          if (tables.typing.endsWhenLeft(generator)) {
+            ending = true;
+            fields.push(...leftFields(tables, id, k.within));
+          }
         } else {
           fields.push({ name: "loop", type: kept });
           fields.push({ name: "at", type: "i64" });
@@ -880,8 +888,9 @@ function frameOf(
   }
   const made = tables.typing.rec(generator);
   // A generator that moved finds what its matches' disposers read by resuming, so one dropped
-  // resumes to leave, as one stopped inside a `try` with a `finally` does.
-  if (reading && made.kind === "generator" && made.async !== true)
+  // resumes to leave, as one stopped inside a `try` with a `finally` does. So does an async one left
+  // in a `for await` loop of its own, to end the generator there.
+  if (made.kind === "generator" && (made.async === true ? ending : reading))
     tables.typing.setRec(generator as GeneratorType, {
       ...made,
       finalizes: true as const,
@@ -925,12 +934,37 @@ function frameOf(
   };
 }
 
+// What a `for await` loop keeps while it awaits the end of the generator it was left early over. An
+// error raised in it goes to the `catch` of the `try` with the id `within`, or out.
+function leftFields(
+  tables: Ref<Tables>,
+  id: InstanceId,
+  within: usize | undefined,
+): Field[] {
+  const inst = tables.arenas.instanceOf(id);
+  const r = tables.typing.recOf(inst.future ?? inst.generator);
+  let fields: Field[] = [{ name: LEFT_BY, type: "i32" }];
+  const gives = r?.kind === "future" ? r.gives : undefined;
+  if (gives !== undefined && gives !== "void" && gives !== "never")
+    fields.push({ name: LEFT_RETURN, type: gives });
+  const error =
+    within !== undefined
+      ? inst.caught.getById(within)
+      : r?.kind === "future" || r?.kind === "generator"
+        ? r.throws
+        : undefined;
+  if (error !== undefined && error !== "never")
+    fields.push({ name: LEFT_ERROR, type: error });
+  return fields;
+}
+
 // What a frame keeps: a variable, the future an `await` waits on, a `for...of` loop's state, or
-// the subject of a match or an `if`'s pattern whose names are used across a pause.
+// the subject of a match or an `if`'s pattern whose names are used across a pause. `within` is the id
+// of the innermost `try` with a `catch` the loop is inside.
 type Kept =
   | { kind: "local"; local: LocalId }
   | { kind: "await"; e: Expr }
-  | { kind: "loop"; s: Stmt }
+  | { kind: "loop"; s: Stmt; within: usize | undefined }
   | { kind: "match"; e: Expr };
 
 // Adds what `n` keeps in the frame to `met`, in the order it is made: a variable after the value
@@ -939,6 +973,7 @@ function keptIn(
   locals: Ref<Instance["locals"]>,
   n: AnyNode,
   met: Mut<Kept[]>,
+  within?: usize,
 ): void {
   const closure =
     (n.of === "expr" &&
@@ -946,20 +981,20 @@ function keptIn(
     (n.of === "stmt" && n.node.kind === "function");
   if (n.of === "declarator") {
     if (n.node.init !== undefined)
-      keptIn(locals, { of: "expr", node: n.node.init! }, met);
-    keptIn(locals, { of: "pattern", node: n.node.target }, met);
+      keptIn(locals, { of: "expr", node: n.node.init! }, met, within);
+    keptIn(locals, { of: "pattern", node: n.node.target }, met, within);
   } else if (n.of === "stmt" && n.node.kind === "forOf") {
-    keptIn(locals, { of: "expr", node: n.node.right }, met);
-    met.push({ kind: "loop", s: { ...n.node } });
+    keptIn(locals, { of: "expr", node: n.node.right }, met, within);
+    met.push({ kind: "loop", s: { ...n.node }, within });
     forEachChild(n.clone(), (c) => {
-      if (c.of !== "expr") keptIn(locals, c, met);
+      if (c.of !== "expr") keptIn(locals, c, met, within);
     });
   } else if (n.of === "expr" && n.node.kind === "match") {
-    keptIn(locals, { of: "expr", node: n.node.subject }, met);
+    keptIn(locals, { of: "expr", node: n.node.subject }, met, within);
     if (pausesIn({ of: "expr", node: n.node }))
       met.push({ kind: "match", e: { ...n.node } });
     for (const arm of n.node.arms)
-      keptIn(locals, { of: "matchArm", node: arm }, met);
+      keptIn(locals, { of: "matchArm", node: arm }, met, within);
   } else if (
     n.of === "stmt" &&
     n.node.kind === "if" &&
@@ -967,19 +1002,27 @@ function keptIn(
     bindings(n.node.cond.pattern).length > 0 &&
     pausesIn({ of: "stmt", node: n.node })
   ) {
-    keptIn(locals, { of: "expr", node: n.node.cond.expr }, met);
+    keptIn(locals, { of: "expr", node: n.node.cond.expr }, met, within);
     met.push({ kind: "match", e: cloneExpr(n.node.cond) });
-    keptIn(locals, { of: "pattern", node: n.node.cond.pattern }, met);
-    keptIn(locals, { of: "stmts", node: n.node.then }, met);
+    keptIn(locals, { of: "pattern", node: n.node.cond.pattern }, met, within);
+    keptIn(locals, { of: "stmts", node: n.node.then }, met, within);
     if (n.node.else !== undefined)
-      keptIn(locals, { of: "stmts", node: n.node.else! }, met);
+      keptIn(locals, { of: "stmts", node: n.node.else! }, met, within);
   } else if (n.of === "stmt" && n.node.kind === "try") {
     // The error a `catch` names is there before its handler runs.
+    const block = n.node.handler !== undefined ? n.node.id : within;
+    keptIn(locals, { of: "stmts", node: n.node.block }, met, block);
+    let first = true;
     forEachChild(n.clone(), (c) => {
+      if (first) {
+        first = false;
+        return;
+      }
       if (c.of === "pattern") meet(locals, n, met);
-      else keptIn(locals, c, met);
+      else keptIn(locals, c, met, within);
     });
-  } else if (!closure) forEachChild(n.clone(), (c) => keptIn(locals, c, met));
+  } else if (!closure)
+    forEachChild(n.clone(), (c) => keptIn(locals, c, met, within));
   if (n.of === "expr" && n.node.kind === "unary" && n.node.op === "await")
     met.push({ kind: "await", e: { ...n.node } });
   meet(locals, n, met);

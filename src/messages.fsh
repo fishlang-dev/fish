@@ -3193,7 +3193,7 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' would keep a reference to the copy this reads out of an Option or a union while an earlier run's is still used, and the copy is made anew in one place each run; check it with '!== undefined' and borrow the narrowed place, or keep an owned copy",
   "moves.declaredWithoutValue": "'{0}' is declared here without a value",
   "moves.droppedAt":
-    "a generator dropped at this 'yield' leaves from here: what it holds is dropped, and each 'finally' around it runs",
+    "a generator ended at this 'yield' leaves from here: what it holds is dropped, and each 'finally' around it runs",
   "moves.droppedAtBlockEnd":
     "'{0}' is dropped here, at the end of its block; declare it outside the block, or give {1} an owned value",
   "moves.interiorCopied":

@@ -117,10 +117,14 @@ export class Futures<H extends CodegenHost> {
     return this.host.throwing(part4, part5);
   }
 
-  // Opens the region of a `try` with a `finally`, the innermost until its `finally` is emitted.
-  enter(this: Mut<this>): void {
+  // Opens the region of a `try` with a `finally`, the innermost until its `finally` is emitted. One
+  // that pauses before it carries on keeps how it was left in the frame, at `chosen` and `slots`.
+  enter(
+    this: Mut<this>,
+    chosen: string = this.host.alloca("i32"),
+    slots: Map<string, { slot: string; type: Type }> = new Map(),
+  ): void {
     const label = this.host.label();
-    const chosen = this.host.alloca("i32");
     this.host.finallies.push({
       label,
       chosen,
@@ -129,7 +133,7 @@ export class Futures<H extends CodegenHost> {
       handlers: this.host.handlers.length,
       depth: this.host.scopes.length,
       floor: this.host.floor,
-      slots: new Map<string, { slot: string; type: Type }>(),
+      slots,
     });
   }
 
@@ -512,6 +516,14 @@ export class Futures<H extends CodegenHost> {
     this.host.awaitsOf.set(this.host.current, awaits);
   }
 
+  // Has the next resume of the async generator with its frame at `frame` end it, as `return()` does.
+  closing(this: Mut<this>, frame: string): void {
+    const [was, now] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${was} = load i32, ptr ${frame}`);
+    this.host.emit(`${now} = or i32 ${was}, ${CLOSING}`);
+    this.host.emit(`store i32 ${now}, ptr ${frame}`);
+  }
+
   // Leaves, resumed by its cancel, as a `return` would; else goes on to `go`.
   quitIfClosing(this: Mut<this>, go: string): void {
     const quit = this.host.label();
@@ -526,13 +538,15 @@ export class Futures<H extends CodegenHost> {
 
   // Polls the future in frame field `field`, at `at`, until it is done, this future or async
   // generator pending meanwhile; then it is finished and dropped, and gives its value, or its
-  // error is raised at `e`.
+  // error is raised at `e`, unless the slot `lost.chosen` holds `lost.thrown`: then it is
+  // dropped, going on at `lost.go`.
   suspend(
     this: Mut<this>,
     inner: FutureType | HandleType | DynType,
     at: string,
     field: usize,
     e: Ref<Expr>,
+    lost?: { chosen: string; thrown: i64; go: string },
   ): string | undefined {
     // A boxed future polls as a future giving and throwing what its Promise does.
     const shape = this.boxedShape(inner);
@@ -573,6 +587,18 @@ export class Futures<H extends CodegenHost> {
       this.host.startBlock(step.failed);
       const error = step.error(this.host);
       finish(this.host);
+      if (lost !== undefined && lost.thrown >= 0) {
+        const [by, same] = [this.host.temp(), this.host.temp()];
+        const [drop, raise] = [this.host.label(), this.host.label()];
+        this.host.emit(`${by} = load i32, ptr ${lost.chosen}`);
+        this.host.emit(`${same} = icmp eq i32 ${by}, ${lost.thrown}`);
+        this.host.emit(`br i1 ${same}, label %${drop}, label %${raise}`);
+        this.host.startBlock(drop);
+        const throws = this.host.tables.typing.rec(shape).throws!;
+        if (this.host.needsDrop(throws)) this.host.dispose(error, throws);
+        this.host.emit(`br label %${lost.go}`);
+        this.host.startBlock(raise);
+      }
       this.raised(e, error);
     } else if (inner !== YIELD_NOW && inner !== SLEEP) {
       this.host.startBlock(step.failed);

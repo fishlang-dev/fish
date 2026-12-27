@@ -3190,7 +3190,7 @@ export class Coercion<C extends Context> {
         p?.kind === "dyn"
       );
     });
-    // A boxed async generator's one slot is its `next()`, whose future borrows the generator in
+    // A boxed async generator's method is its `next()`, whose future borrows the generator in
     // the Dyn's block and is boxed in turn. A generator runs once, so it is never copied.
     if (r?.kind === "generator") {
       const next = this.ctx
@@ -3947,7 +3947,7 @@ export class Coercion<C extends Context> {
     }
     if (e.typeArgs.length > 0)
       throw catalogued("E0106", "expr.noTypeArgs", [m.name], e.start, e.end);
-    // A boxed async generator's vtable only polls it, so it has nowhere to put a value.
+    // A boxed async generator's vtable only polls or ends it, so it has nowhere to put a value.
     if (
       m.name === "next" &&
       e.args.length > 0 &&

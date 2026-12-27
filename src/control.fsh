@@ -3127,7 +3127,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       stmt: standIn(s),
       kind: "loop",
       ends:
-        this.host.state.handlers.length > 0 &&
+        (this.host.state.handlers.length > 0 || this.host.f().async === true) &&
         this.host.cx.tables.typing.generatorThrows(over) !== undefined,
     };
   }
