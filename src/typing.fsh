@@ -7078,7 +7078,7 @@ export class Typing {
   }
 
   // What a type parameter in an instance stands for, or any other type itself.
-  private paramTarget(t: Type): Type {
+  paramTarget(t: Type): Type {
     if (typeof t === "string") return t;
     const r = this.recRef(t);
     return r.kind === "param" && r.concrete !== undefined ? r.concrete : t;

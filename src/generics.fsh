@@ -553,6 +553,7 @@ export function infer(
     }
     if (
       earlier !== undefined &&
+      tables.typing.paramTarget(earlier) !== tables.typing.paramTarget(arg) &&
       !(
         tables.typing.sameLowered(earlier, arg) &&
         tables.typing.sameLowered(arg, earlier)
@@ -1391,7 +1392,7 @@ export class Instancing<H extends InstancingHost> {
     if (f.scope !== undefined) for (const [n, t] of f.scope) scope.set(n, t);
     for (const [n, t] of this.explicitPlaceholders(f.bodyId)) scope.set(n, t);
     for (const [n, t] of bindings) {
-      const lowered = this.host.tables.typing.lowerKeepingBrands(t);
+      const lowered = this.host.tables.typing.lowerKeepingBrands(t, true);
       scope.set(
         n,
         explicit ? lowered : this.host.tables.typing.widenLet(lowered),
@@ -2123,20 +2124,19 @@ export class Instancing<H extends InstancingHost> {
           comptimeName(f.params[i]!),
           this.host.comptimeArgument(args[i]!),
         );
-    // A type argument holding a pattern keeps it, so the instance's parameters still ask for it;
-    // one holding no type parameter keeps how its fields were spelled, which printing and JSON
-    // read.
+    // A type argument holding a pattern keeps it, so the instance's parameters still ask for it,
+    // but not a type parameter of the caller's, as nothing checks an instance made with one. One
+    // holding no type parameter keeps how its fields were spelled, which printing and JSON read.
     let lowered = new Map<string, Type>();
     for (const [name, t] of own)
       lowered.set(
         name,
-        this.host.tables.typing.holdsPattern(t) ||
-          this.host.instancingState.concreteness.concrete(
-            this.host.tables.typing,
-            t,
-          )
+        this.host.instancingState.concreteness.concrete(
+          this.host.tables.typing,
+          t,
+        )
           ? t
-          : this.host.tables.typing.lowerKeepingBrands(t),
+          : this.host.tables.typing.lowerKeepingBrands(t, true),
       );
     // Every instance of the calling body shares the call's node, so each call resets it.
     if ([...own].some(([name, t]) => lowered.get(name) !== t))
