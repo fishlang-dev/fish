@@ -1,5 +1,5 @@
 import { rustClassOf } from "./rust.fsh";
-import { inheritedId, shownName, isLifetime } from "./classes.fsh";
+import { accessorId, inheritedId, shownName, isLifetime } from "./classes.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { catalogued, CompileError, withFixes, type Fix } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
@@ -3270,7 +3270,7 @@ export class Coercion<C extends Context> {
       const arenas = this.ctx.tables().arenas;
       const getter =
         classId !== undefined
-          ? inheritedId(arenas, arenas.classOf(classId), "getters", f.name)
+          ? accessorId(arenas, arenas.classOf(classId), "getters", f.name)
           : undefined;
       fields.push(
         getter !== undefined
@@ -3280,7 +3280,7 @@ export class Coercion<C extends Context> {
       const now = this.ctx.tables().arenas;
       const setter =
         classId !== undefined && f.readonly !== true
-          ? inheritedId(now, now.classOf(classId), "setters", f.name)
+          ? accessorId(now, now.classOf(classId), "setters", f.name)
           : undefined;
       setters.push(
         setter !== undefined

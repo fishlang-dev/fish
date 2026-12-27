@@ -449,7 +449,7 @@ function main() {
   console.log(B.p === "A")
 }
 // case: extends_field_over_getter_read_through_this
-// error: 'p' is already a getter of 'A', which a field can't replace: 'A.p' would still be used in places; declare 'p' as a getter here too, or give the field another name
+// error: 'p' is already a getter of 'A', which a field can't replace: 'A' reaches 'A.p' through 'this'; give the field another name
 class A {
   get p(): string { return "A" }
   q(): string { return this.p }
@@ -506,4 +506,348 @@ class B extends A {
 }
 function main() {
   console.log(new B().b())
+}
+
+// case: extends_this_handed_to_an_interface
+// error: overriding 'name' is an error here: 'A' hands on its 'this', and with 'extends' as embedding what gets it would still run 'A.name'; extract an interface instead
+// error: 'this' is handed on here
+interface Named { name(): string }
+function show(n: Ref<Named>): string { return n.name() }
+class A {
+  name(): string { return "A" }
+  greet(): string { return show(this) }
+}
+class B extends A {
+  name(): string { return "B" }
+}
+function main() {
+  console.log(new B().greet())
+}
+
+// case: extends_this_handed_to_its_own_class_two_levels_up
+// error: overriding 'name' is an error here: 'B' hands on its 'this', and with 'extends' as embedding what gets it would still run 'A.name'
+function show(b: Ref<B>): string { return b.name() }
+class A {
+  name(): string { return "A" }
+}
+class B extends A {
+  greet(): string { return show(this) }
+}
+class C extends B {
+  name(): string { return "C" }
+}
+function main() {
+  console.log(new C().greet())
+}
+
+// case: extends_this_taken_apart
+// error: overriding 'p' is an error here: 'A' hands on its 'this'
+class A {
+  get p(): string { return "A" }
+  read(): string {
+    const { p } = this
+    return `${p}`
+  }
+}
+class B extends A {
+  get p(): string { return "B" }
+}
+function main() {
+  console.log(new B().read())
+}
+
+// case: extends_this_kept_in_a_constant
+// error: overriding 'name' is an error here: 'A' hands on its 'this'
+class A {
+  name(): string { return "A" }
+  greet(): string {
+    const self: Ref<A> = this
+    return self.name()
+  }
+}
+class B extends A {
+  name(): string { return "B" }
+}
+function main() {
+  console.log(new B().greet())
+}
+
+// case: extends_this_returned_as_the_base
+// error: overriding 'name' is an error here: 'A' hands on its 'this'
+class A {
+  name(): string { return "A" }
+  me(): Ref<A> { return this }
+}
+class B extends A {
+  name(): string { return "B" }
+}
+function main() {
+  const b = new B()
+  console.log(b.me().name())
+}
+
+// case: extends_this_handed_to_a_stored_function
+// error: overriding 'name' is an error here: 'A' hands on its 'this'
+class A {
+  name(): string { return "A" }
+  each: (a: Ref<A>) => string = (a) => a.name()
+  greet(): string { return this.each(this) }
+}
+class B extends A {
+  name(): string { return "B" }
+}
+function main() {
+  console.log(new B().greet())
+}
+
+// case: extends_this_written_in_a_template
+// error: overriding 'toString' is an error here: 'A' hands on its 'this'
+class A {
+  toString(): string { return "A" }
+  greet(): string { return `hello ${this}` }
+}
+class B extends A {
+  toString(): string { return "B" }
+}
+function main() {
+  console.log(new B().greet())
+}
+
+// case: extends_this_compared
+// error: overriding 'equals' is an error here: 'A' hands on its 'this'
+class A {
+  k: i64 = 1
+  equals(o: Ref<this>): boolean { return this.k === o.k }
+  same(o: Ref<A>): boolean { return this === o }
+}
+class B extends A {
+  equals(o: Ref<this>): boolean { return false }
+}
+function main() {
+  console.log(new B().same(new A()))
+}
+
+// case: extends_this_changed_through_a_setter
+// error: overriding 'p' is an error here: 'A' hands on its 'this'
+function put(a: Mut<A>) { a.p = 5 }
+class A {
+  n: i64 = 0
+  set p(v: i64) { this.n = v }
+  go(this: Mut<this>) { put(this) }
+}
+class B extends A {
+  set p(v: i64) { this.n = v * 2 }
+}
+function main() {
+  let b = new B()
+  b.go()
+  console.log(b.n)
+}
+
+// case: extends_this_handed_on_without_its_override
+// expect: A k
+// expect: t
+// expect: 6
+// expect: B
+// expect: A 1
+function key(a: Ref<A>): string { return a.key() }
+function tag(a: Ref<A>): string { return a.tag }
+class A {
+  tag: string = "t"
+  n: i64 = 0
+  name(): string { return "A" }
+  key(): string { return "k" }
+  readKey(): string { return key(this) }
+  readTag(): string { return tag(this) }
+  bump(this: Own<this>): this { this.n += 1; return this }
+  add(this: Own<this>): this { this.n += 1; return this }
+}
+class B extends A {
+  name(): string { return "B" }
+  bump(this: Own<this>): this { this.n += 5; return this }
+}
+class C extends A {}
+function main() {
+  const a = new A()
+  const b = new B()
+  console.log(a.name(), b.readKey())
+  console.log(b.readTag())
+  console.log(new B().add().bump().n)
+  console.log(b.name())
+  console.log(new C().name(), new C().bump().n)
+}
+
+// case: extends_getter_hides_the_setter
+// error: cannot assign to 'p' because it is a read-only property
+class A {
+  n: i64 = 0
+  get p(): i64 { return this.n }
+  set p(v: i64) { this.n = v }
+}
+class B extends A {
+  get p(): i64 { return 4 }
+}
+function main() {
+  let b = new B()
+  b.p = 3
+  console.log(b.n)
+}
+
+// case: extends_setter_hides_the_getter
+// error: property 'p' has a setter but no getter
+class A {
+  n: i64 = 3
+  get p(): i64 { return this.n }
+  set p(v: i64) { this.n = v }
+}
+class B extends A {
+  m: i64 = 0
+  set p(v: i64) { this.m = v }
+}
+function main() {
+  const b = new B()
+  console.log(b.p)
+}
+
+// case: extends_half_an_accessor_used_alone
+// expect: k
+// expect: b
+// expect: 14 6
+// expect: 5
+class A {
+  v: i64 = 1
+  get p(): i64 { return this.v }
+  set p(x: i64) { this.v = x }
+  get r(): string { return "A" }
+}
+class B extends A {
+  s: string = ""
+  get p(): i64 { return 5 }
+  set r(v: string) { this.s = v }
+}
+class C extends B {
+  get p(): i64 { return 6 }
+  set p(x: i64) { this.v = x * 2 }
+}
+class D extends A {
+  get r(): string { return "b" }
+}
+interface P { readonly p: i64 }
+function read(x: Ref<P>): i64 { return x.p }
+function main() {
+  let b = new B()
+  b.r = "k"
+  console.log(b.s)
+  console.log(new D().r)
+  let c = new C()
+  c.p = 7
+  console.log(c.v, c.p)
+  console.log(read(b))
+}
+
+// case: extends_getter_hides_the_setter_through_an_interface
+// error: cannot assign to 'p' because it is a read-only property
+interface P { p: i64 }
+class A {
+  v: i64 = 1
+  get p(): i64 { return this.v }
+  set p(x: i64) { this.v = x }
+}
+class B extends A {
+  get p(): i64 { return 5 }
+}
+function put(x: Mut<P>) { x.p = 8 }
+function main() {
+  let b = new B()
+  put(b)
+  console.log(b.v)
+}
+
+// case: extends_getter_hides_the_setter_its_base_hands_on
+// error: overriding 'p' is an error here: 'A' hands on its 'this'
+class A {
+  v: i64 = 1
+  get p(): i64 { return this.v }
+  set p(x: i64) { this.v = x }
+  go(this: Mut<this>) { put(this) }
+}
+class B extends A {
+  get p(): i64 { return 5 }
+}
+function put(a: Mut<A>) { a.p = 7 }
+function main() {
+  let b = new B()
+  b.go()
+  console.log(b.v)
+}
+
+// case: extends_error_with_a_stack_field
+// expect: s
+class E extends Error { stack: string = "s" }
+function main() {
+  console.log(new E("q").stack)
+}
+
+// case: extends_field_over_method_its_base_calls
+// error: 'p' is already a method of 'A', which a field can't replace: 'A' reaches 'A.p' through 'this'; give the field another name
+class A {
+  p(): string { return "A" }
+  q(): string { return this.p() }
+}
+class B extends A {
+  p: () => string = () => "B"
+}
+function main() {
+  console.log(new B().p())
+}
+
+// case: extends_overrides_a_base_never_hands_its_this_to
+// expect: A
+// expect: own
+class A {
+  name(): string { return "A" }
+  same(o: Ref<A>): string { return o.name() }
+  shown(): string { return show(this) }
+}
+class B extends A {
+  name(): string { return "B" }
+  shown(): string { return "own" }
+}
+function show(a: Ref<A>): string { return a.name() }
+function main() {
+  const b = new B()
+  console.log(b.same(new A()))
+  console.log(b.shown())
+}
+
+// case: extends_this_handed_on_through_super
+// error: overriding 'name' is an error here: 'A' hands on its 'this'
+class A {
+  name(): string { return "A" }
+  shown(): string { return show(this) }
+}
+class B extends A {
+  name(): string { return "B" }
+  shown(): string { return super.shown() }
+}
+function show(a: Ref<A>): string { return a.name() }
+function main() {
+  console.log(new B().shown())
+}
+
+// case: extends_this_looped_over
+// error: overriding '[Symbol.iterator]' is an error here: 'A' hands on its 'this'
+class A {
+  *[Symbol.iterator](): Generator<i64> { yield 1 }
+  total(): i64 {
+    let sum: i64 = 0
+    for (const x of this) sum += x
+    return sum
+  }
+}
+class B extends A {
+  *[Symbol.iterator](): Generator<i64> { yield 5 }
+}
+function main() {
+  console.log(new B().total())
 }

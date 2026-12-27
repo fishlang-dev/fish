@@ -500,6 +500,7 @@ function checkerReaches(): string[] {
     "expressions",
     "flow",
     "generics",
+    "handedon",
     "heldcopies",
     "idmap",
     "ids",

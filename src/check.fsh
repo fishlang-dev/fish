@@ -51,6 +51,7 @@ import {
 import { taint } from "./taint.fsh";
 import { declaringName, refuseUnstable, warnings } from "./warnings.fsh";
 import { checkNoPanic } from "./nopanic.fsh";
+import { refuseHandedOn } from "./handedon.fsh";
 import { refuseHeldCopies } from "./heldcopies.fsh";
 import { refuseCrossings } from "./crossings.fsh";
 import { checkMemos } from "./memo.fsh";
@@ -4997,6 +4998,7 @@ class Checker
     this.unknownJson();
     this.tables.typing.layOutForCodegen();
     checkNoPanic(this.tables, compiledIds);
+    refuseHandedOn(this.tables, compiledIds);
     refuseHeldCopies(this.tables, compiledIds);
     refuseCrossings(this.tables, this.closureBodies, compiledIds);
     checkMemos(this.tables, compiledIds);

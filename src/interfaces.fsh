@@ -1,5 +1,5 @@
 import type { Arenas, BodyId, ClassId, Body } from "./arenas.fsh";
-import { inheritedId, isLifetime } from "./classes.fsh";
+import { accessorId, inheritedId, isLifetime } from "./classes.fsh";
 import type { CompileError } from "./diag.fsh";
 import { message } from "./messages.fsh";
 import type { Span } from "./parser.fsh";
@@ -322,11 +322,11 @@ function check(
     const arenas = members.arenas();
     const getter =
       own === undefined && c !== undefined
-        ? inheritedId(arenas, arenas.classOf(c), "getters", f.name)
+        ? accessorId(arenas, arenas.classOf(c), "getters", f.name)
         : undefined;
     const setter =
       getter !== undefined && f.readonly !== true
-        ? inheritedId(arenas, arenas.classOf(c!), "setters", f.name)
+        ? accessorId(arenas, arenas.classOf(c!), "setters", f.name)
         : undefined;
     if (
       getter !== undefined &&
