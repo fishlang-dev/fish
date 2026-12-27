@@ -580,3 +580,69 @@ function main(): void {
     console.log(one, two, three, four);
   }
 }
+
+// case: or_else_choice_with_one_side_that_fits
+// expect: 5 q 8
+// expect: null four 7
+// expect: x q x
+// expect: a b q a
+// expect: made q given
+// expect: b2 q a0
+type Tagged = { k: "a" | "b"; l: string[] };
+
+class Named {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+}
+
+function number(u: i32 | null, c: boolean, s: string): string {
+  const r = u ?? (c ? 5 : s);
+  return `${r}`;
+}
+
+function empty(u: u8 | null, c: boolean): string {
+  const r = u ?? (c ? null : "four");
+  return r === null ? "null" : `${r}`;
+}
+
+function literal(u: "x" | null, c: boolean, s: string): string {
+  return u ?? (c ? "x" : s);
+}
+
+function nested(u: "a" | "b" | null, c: boolean, d: boolean, s: string): string {
+  return u ?? (c ? (d ? "a" : "b") : s);
+}
+
+function instance(u: Named | null, c: boolean, s: string): string {
+  const r = u ?? (c ? new Named("made") : s);
+  return typeof r === "string" ? r : r.name;
+}
+
+function object(u: Tagged | null, c: boolean, s: string): string {
+  const r = u ?? (c ? { k: "b", l: [s + "1", s + "2"] } : s);
+  return typeof r === "string" ? r : `${r.k}${r.l.length}`;
+}
+
+function main(): void {
+  console.log(number(null, true, "q"), number(null, false, "q"), number(8, true, "q"));
+  console.log(empty(null, true), empty(null, false), empty(7, true));
+  console.log(literal(null, true, "q"), literal(null, false, "q"), literal("x", true, "q"));
+  console.log(
+    nested(null, true, true, "q"),
+    nested(null, true, false, "q"),
+    nested(null, false, true, "q"),
+    nested("a", false, true, "q"),
+  );
+  console.log(
+    instance(null, true, "q"),
+    instance(null, false, "q"),
+    instance(new Named("given"), true, "q"),
+  );
+  console.log(
+    object(null, true, "q"),
+    object(null, false, "q"),
+    object({ k: "a", l: [] }, true, "q"),
+  );
+}

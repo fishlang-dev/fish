@@ -2304,3 +2304,107 @@ function f(u: Low | null): Low {
 function main(): void {
   console.log(f(null));
 }
+
+// case: refined_or_else_choice_with_literal
+// expect: lit
+// expect: abcdefghij1
+// expect: given
+// expect: in
+// expect: abcdefghij1!
+// expect: 9 4 7
+// expect: 9 20
+type Short = string & MaxLength<60>;
+type Percent = u8 & Range<0, 100>;
+
+function text(u: Short | null, c: boolean, v: Short): string {
+  return u ?? (c ? "lit" : v);
+}
+
+function nested(u: Short | null, c: boolean, d: boolean, v: Short): string {
+  return `${u ?? (c ? (d ? "in" : v) : "out")}`;
+}
+
+function percent(u: Percent | null, c: boolean): Percent {
+  return (u ?? (c ? null : 4) ?? 9) as Percent;
+}
+
+function given(u: Percent | null, c: boolean, n: u8): Percent {
+  return (u ?? (c ? null : n) ?? 9) as Percent;
+}
+
+function main(): void {
+  const v = `${"abcdefghij"}${process.argv.length > 0 ? 1 : 2}` as Short;
+  console.log(text(null, true, v));
+  console.log(text(null, false, v));
+  console.log(text("given" as Short, true, v));
+  console.log(nested(null, true, true, v));
+  console.log(nested(null, true, false, v) + "!");
+  console.log(percent(null, true), percent(null, false), percent(7 as Percent, true));
+  console.log(given(null, true, 200), given(null, false, 20));
+}
+
+// case: refinement_cast_away_beside_literal
+// expect: 4 7
+// expect: 5 200 7
+// expect: 9 -4 7
+// expect: -4 8
+// expect: 7 -4 200
+// expect: 20 7 20.5 3 2
+// expect: 1.5 2
+// expect: lit in given
+type Percent = i32 & Range<0, 100>;
+type Small = u8 & Range<0, 100>;
+type Ratio = f64 & Range<0, 10>;
+type Narrow = f32 & Range<0, 10>;
+type Short = string & MaxLength<60>;
+
+function plain(u: Percent | null): i32 {
+  return (u ?? 4) as i32;
+}
+
+function chosen(u: Small | null, c: boolean): u8 {
+  return (u ?? (c ? 5 : 200)) as u8;
+}
+
+function absent(u: Percent | null, c: boolean): i32 {
+  return (u ?? (c ? null : -4) ?? 9) as i32;
+}
+
+function negative(u: Percent | null): i32 {
+  return (u ?? -4) as i32;
+}
+
+function matched(k: i64, p: Percent): i32 {
+  return (match (k) {
+    case 0 => p,
+    case 1 => -4,
+    case _ => 200,
+  }) as i32;
+}
+
+function ratio(u: Ratio | null): f64 {
+  return (u ?? 20) as f64;
+}
+
+function ratioOf(u: Ratio | null, c: boolean): f64 {
+  return (u ?? (c ? 20.5 : 3)) as f64;
+}
+
+function narrow(u: Narrow | null): f32 {
+  return (u ?? 1.5) as f32;
+}
+
+function text(u: Short | null, c: boolean): string {
+  return (u ?? (c ? "lit" : null) ?? "in") as string;
+}
+
+function main(): void {
+  console.log(plain(null), plain(7 as Percent));
+  console.log(chosen(null, true), chosen(null, false), chosen(7 as Small, true));
+  console.log(absent(null, true), absent(null, false), absent(7 as Percent, true));
+  console.log(negative(null), negative(8 as Percent));
+  console.log(matched(0, 7 as Percent), matched(1, 7 as Percent), matched(2, 7 as Percent));
+  console.log(ratio(null), ratio(7 as Ratio), ratioOf(null, true), ratioOf(null, false), ratioOf(2 as Ratio, true));
+  console.log(narrow(null), narrow(2 as Narrow));
+  console.log(text(null, true), text(null, false), text("given" as Short, true));
+}
