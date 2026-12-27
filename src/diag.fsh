@@ -345,9 +345,13 @@ export function catalogued(
   start: usize,
   end: usize = start + 1,
 ): CompileError {
-  let e = new CompileError(code, message(key, args), start, end);
+  // A private member is named as written, without the class a subclass's own is kept apart by.
+  const shown = args.map((a) =>
+    a.startsWith("#") ? a.replace(/^(#[\w$]+)@.*$/, "$1") : a,
+  );
+  let e = new CompileError(code, message(key, shown), start, end);
   e.key = key;
-  e.args = args;
+  e.args = shown;
   return e;
 }
 

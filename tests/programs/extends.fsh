@@ -352,3 +352,158 @@ class Hexagon extends Shape { constructor() { super(6); } }
 function main() {
   console.log(Token.one().id, Token.two(), Token.three(), Token.all()[0], Box.of(5).held, new Hexagon().sides);
 }
+// A member of another kind would leave the base's method in use, where TypeScript runs the
+// subclass's.
+// case: extends_field_over_method
+// error: 'p' is already a method of 'A', which a field can't replace: 'A.p' would still be used in places; declare 'p' as a method here too, or give the field another name
+class A {
+  p(): string { return "A" }
+}
+class B extends A {
+  p: () => string = () => "B"
+}
+function main() {
+  console.log(new B().p())
+}
+// case: extends_field_over_method_through_interface
+// error: 'p' is already a method of 'A', which a field can't replace: 'A.p' would still be used in places; declare 'p' as a method here too, or give the field another name
+interface I { p(): string }
+class A {
+  p(): string { return "A" }
+}
+class B extends A {
+  p: i64 = 7
+}
+function use(i: Ref<I>): string { return i.p() }
+function main() {
+  console.log(use(new B()))
+}
+// case: extends_parameter_property_over_method
+// error: 'p' is already a method of 'A', which a field can't replace: 'A.p' would still be used in places; declare 'p' as a method here too, or give the field another name
+class A {
+  p(): string { return "A" }
+}
+class B extends A {
+  constructor(public p: () => string) { super() }
+}
+function main() {
+  console.log(new B(() => "B").p())
+}
+// case: extends_field_over_overloaded_method_far_up
+// error: 'p' is already a method of 'A<i64>', which a field can't replace: 'A<i64>.p' would still be used in places; declare 'p' as a method here too, or give the field another name
+class A<T> {
+  constructor(readonly t: T) {}
+  protected p(x: i64): string
+  protected p(x: string): string
+  protected p(x: i64 | string): string { return "A" }
+}
+class M<T> extends A<T> {}
+class B extends M<i64> {
+  p: (x: string) => string = (_x) => "B"
+}
+function main() {
+  console.log(new B(1).p("s"))
+}
+// case: extends_getter_over_method
+// error: 'p' is already a method of 'A', which a getter can't replace: 'A.p' would still be used in places; declare 'p' as a method here too, or give the getter another name
+class A {
+  p(): string { return "A" }
+}
+class B extends A {
+  get p(): () => string { return () => "B" }
+}
+function main() {
+  console.log(new B().p())
+}
+// case: extends_method_over_getter
+// error: 'p' is already a getter of 'A', which a method can't replace: 'A.p' would still be used in places; declare 'p' as a getter here too, or give the method another name
+class A {
+  get p(): string { return "A" }
+}
+class B extends A {
+  p(): string { return "B" }
+}
+function main() {
+  console.log(new B().p === "A")
+}
+// case: extends_static_field_over_method
+// error: 'p' is already a static method of 'A', which a static field can't replace: 'A.p' would still be used in places; declare 'p' as a static method here too, or give the static field another name
+class A {
+  static p(): string { return "A" }
+}
+class B extends A {
+  static readonly p: string = "B"
+}
+function main() {
+  console.log(B.p())
+}
+// case: extends_static_method_over_field
+// error: 'p' is already a static field of 'A', which a static method can't replace: 'A.p' would still be used in places; declare 'p' as a static field here too, or give the static method another name
+class A {
+  static readonly p: string = "A"
+}
+class B extends A {
+  static p(): string { return "B" }
+}
+function main() {
+  console.log(B.p === "A")
+}
+// case: extends_field_over_getter_read_through_this
+// error: 'p' is already a getter of 'A', which a field can't replace: 'A.p' would still be used in places; declare 'p' as a getter here too, or give the field another name
+class A {
+  get p(): string { return "A" }
+  q(): string { return this.p }
+}
+class B extends A {
+  p: string = "B"
+}
+function main() {
+  console.log(new B().q())
+}
+// case: extends_field_beside_members_of_its_name
+// expect: B B
+// expect: A B
+// expect: A B
+// expect: C C
+interface I { readonly p: string }
+abstract class A {
+  abstract get p(): string
+  static s(): string { return "A" }
+  #h(): string { return "A" }
+  h(): string { return this.#h() }
+}
+class B extends A {
+  p: string = "B"
+  s: string = "B"
+  #h: string = "B"
+  h2(): string { return this.#h }
+}
+abstract class Shape {
+  abstract get p(): string
+  q(): string { return this.p }
+}
+class C extends Shape {
+  constructor(readonly p: string) { super() }
+}
+function use(i: Ref<I>): string { return i.p }
+function main() {
+  const b = new B()
+  console.log(b.p, use(b))
+  console.log(B.s(), b.s)
+  console.log(b.h(), b.h2())
+  const c = new C("C")
+  console.log(c.p, c.q())
+}
+// case: extends_private_name_in_errors
+// error: 'B' has no method '#n'
+class A {
+  #n: i64 = 1
+  a(): i64 { return this.#n }
+}
+class B extends A {
+  #n: i64 = 2
+  b(): i64 { return this.#n() }
+}
+function main() {
+  console.log(new B().b())
+}

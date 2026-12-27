@@ -33,7 +33,7 @@ import {
   type Typing,
 } from "./typing.fsh";
 import { builtinMembers } from "./context.fsh";
-import { inheritedId } from "./classes.fsh";
+import { inheritedId, shownName } from "./classes.fsh";
 import type { PatternInfo } from "./match.fsh";
 import { Mentions, type Mention, type Scoped } from "./mentions.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -866,7 +866,8 @@ export class Index {
           if (first === undefined) first = d.start;
           this.together.push([first!, d.start]);
         }
-        let base = info.base;
+        // A private name is the class's own, whatever its bases call theirs.
+        let base = /^(static )?#/.test(name) ? undefined : info.base;
         while (base !== undefined && first !== undefined) {
           const above: Ref<ClassInfo> = arenas.classOf(base!);
           for (const d of ownMembers(arenas, modules, sources, above, name))
@@ -1230,8 +1231,8 @@ function memberName(name: string): string {
   const last = parts[parts.length - 1]!;
   for (const prefix of ["static ", "get ", "set ", "const "])
     if (last.startsWith(prefix))
-      return plainName(last.slice(prefix.length as i64));
-  return plainName(last);
+      return plainName(shownName(last.slice(prefix.length as i64)));
+  return plainName(shownName(last));
 }
 
 // The body an instance runs, by the member it copies when it is a copy, as a function; undefined
@@ -1439,14 +1440,15 @@ function moduleNamed(
 // The names of the members a class itself declares, a static one's after `static `.
 function memberNames(info: Ref<ClassInfo>): Set<string> {
   let out = new Set<string>();
-  for (const f of info.fields) out.add(f.name);
+  for (const f of info.fields) out.add(shownName(f.name));
   for (const a of info.abstracts) out.add(a.name);
-  for (const name of info.methods.keys()) out.add(name);
-  for (const name of info.getters.keys()) out.add(name);
-  for (const name of info.setters.keys()) out.add(name);
-  for (const name of info.staticFields.keys()) out.add(`static ${name}`);
+  for (const name of info.methods.keys()) out.add(shownName(name));
+  for (const name of info.getters.keys()) out.add(shownName(name));
+  for (const name of info.setters.keys()) out.add(shownName(name));
+  for (const name of info.staticFields.keys())
+    out.add(`static ${shownName(name)}`);
   for (const name of info.statics.keys())
-    out.add(`static ${name.replace(/^[gs]et /, "")}`);
+    out.add(`static ${shownName(name.replace(/^[gs]et /, ""))}`);
   return out;
 }
 
@@ -1461,32 +1463,34 @@ function ownMembers(
   let out: Declared[] = [];
   const fixed = name.startsWith("static ");
   const plain = fixed ? name.slice("static ".length as i64) : name;
-  const bodies = fixed
-    ? [
-        info.statics.get(plain),
-        info.statics.get(`get ${plain}`),
-        info.statics.get(`set ${plain}`),
-      ]
-    : [
-        info.methods.get(plain),
-        info.getters.get(plain),
-        info.setters.get(plain),
-      ];
-  for (const b of bodies) {
-    if (b === undefined) continue;
-    const decl = fnOf(arenas, b!, modules, sources)?.decl;
-    if (decl !== undefined) out.push(decl!);
-  }
-  const field = fixed ? info.staticFields.get(plain) : undefined;
-  if (field !== undefined)
-    out.push(named(modules, sources, field!.start, field!.end, plain));
-  if (!fixed) {
-    for (const f of info.fields)
-      if (f.name === plain)
-        out.push(named(modules, sources, f.start, f.end, plain));
-    for (const a of info.abstracts)
-      if (a.name === plain)
-        out.push(named(modules, sources, a.start, a.end, plain));
+  // A private name its bases declare too is kept apart from theirs by the class's own.
+  const keys = plain.startsWith("#")
+    ? [plain, `${plain}@${arenas.classNodeOf(info.classId).name ?? ""}`]
+    : [plain];
+  for (const key of keys) {
+    const bodies = fixed
+      ? [
+          info.statics.get(key),
+          info.statics.get(`get ${key}`),
+          info.statics.get(`set ${key}`),
+        ]
+      : [info.methods.get(key), info.getters.get(key), info.setters.get(key)];
+    for (const b of bodies) {
+      if (b === undefined) continue;
+      const decl = fnOf(arenas, b!, modules, sources)?.decl;
+      if (decl !== undefined) out.push(decl!);
+    }
+    const field = fixed ? info.staticFields.get(key) : undefined;
+    if (field !== undefined)
+      out.push(named(modules, sources, field!.start, field!.end, plain));
+    if (!fixed) {
+      for (const f of info.fields)
+        if (f.name === key)
+          out.push(named(modules, sources, f.start, f.end, plain));
+      for (const a of info.abstracts)
+        if (a.name === key)
+          out.push(named(modules, sources, a.start, a.end, plain));
+    }
   }
   return out.filter((d) => d.end > d.start);
 }

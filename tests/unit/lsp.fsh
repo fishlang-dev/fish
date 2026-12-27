@@ -1522,6 +1522,16 @@ test(
         prints: "a ba d",
       },
       {
+        name: "private name of a base too",
+        to: "#m",
+        files: {
+          "main.fsh":
+            "class A {\n  #n: i64 = 1;\n  a(): i64 {\n    return this.#n;\n  }\n}\nclass B extends A {\n  ^^#n: i64 = 2;\n  b(): i64 {\n    return this.#n;\n  }\n}\nfunction main() {\n  const b = new B();\n  console.log(b.a(), b.b());\n}\n",
+        },
+        uses: 2,
+        prints: "1 2",
+      },
+      {
         name: "interface",
         to: "title",
         files: {
