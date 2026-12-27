@@ -2738,6 +2738,190 @@ async function main(): Promise<i32> {
   removed(dir);
 });
 
+const converting = `class Low { constructor(public n: i64) {} }
+class High extends Error implements From<Low> {
+  constructor(m: string) { super(m); }
+  static from(l: Low): High { return new High(\`high \${l.n}\`); }
+}
+function low(n: i64): i64 throws Low { if (n > 1) throw new Low(n); return n; }
+`;
+
+test("a js module converts an error with from wherever native does, under Node", () => {
+  runs(
+    `${converting}class Box {
+  v: i64 = 0;
+  get g(): i64 throws Low { return low(this.v); }
+  set g(n: i64) throws Low { this.v = low(n); }
+  get next(): Box throws Low { low(this.v); return new Box(); }
+  *[Symbol.iterator](): Generator<i64> throws Low { yield 4; low(5); }
+}
+function* gen(): Generator<i64> throws Low { yield 1; low(6); }
+async function* later(): AsyncGenerator<i64> throws Low { yield 1; await sleep(1); low(7); }
+function read(b: Ref<Box>): i64 throws High { return b.g; }
+function chain(b: Ref<Box>): i64 throws High { return b.next.g; }
+function write(b: Mut<Box>): void throws High { b.g = 3; }
+function add(b: Mut<Box>): void throws High { b.g += 9; }
+function step(b: Mut<Box>): void throws High { b.g++; }
+function loop(): void throws High { for (const x of gen()) console.log(x); }
+function own(b: Ref<Box>): void throws High { for (const x of b) console.log(x); }
+function body(): void throws High { for (const x of gen()) throw new High(\`body \${x}\`); }
+function* deleg(): Generator<i64> throws High { yield* gen(); }
+function nested(n: i64): i64 throws High { return low(low(n) * 8); }
+function thrown(n: i64 | null): i64 throws High { return low(n ?? throw new High("direct")); }
+function* asks(): Generator<i64, void, i64> throws High { console.log(low(yield 1)); low(yield 2); }
+async function each(): Promise<void> throws High { for await (const x of later()) console.log(x); }
+function told(b: Mut<Box>, f: (b: Mut<Box>) => void throws High): void {
+  try { f(b); console.log("ran"); } catch (e) { console.log(e.message); }
+}
+async function main() {
+  let b = new Box();
+  told(b, (b) => { console.log(read(b), chain(b)); });
+  told(b, (b) => write(b));
+  told(b, (b) => add(b));
+  b.v = 1;
+  told(b, (b) => step(b));
+  b.v = 2;
+  told(b, (b) => { read(b); });
+  told(b, (b) => { chain(b); });
+  told(b, (_) => loop());
+  told(b, (b) => own(b));
+  told(b, (_) => body());
+  told(b, (_) => { for (const x of deleg()) console.log(x); });
+  told(b, (_) => { nested(1); });
+  told(b, (_) => { nested(3); });
+  told(b, (_) => { thrown(null); });
+  told(b, (_) => { let a = asks(); a.next(0); a.next(1); a.next(8); });
+  try { await each(); } catch (e) { console.log(e.message); }
+}
+`,
+    "0 0\nran\nhigh 3\nhigh 9\nhigh 2\nhigh 2\nhigh 2\n1\nhigh 6\n4\nhigh 5\nbody 1\n1\nhigh 6\nhigh 8\nhigh 3\ndirect\n1\nhigh 8\n1\nhigh 7\n",
+    "where from converts",
+  );
+  const said = refusal(
+    `${converting}class Box { get g(): i64 throws Low { return 1; } set g(n: i64) throws High { throw new High("set"); } }
+function add(b: Mut<Box>): void throws High { b.g += 1; }
+function main() { let b = new Box(); try { add(b); } catch (e) { console.log(e.message); } }
+`,
+  );
+  assert(said.includes("getter and setter throw different errors"), said);
+});
+
+test("a panic in a js module runs no finally and nothing keeps it, under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const cases: [string, string][] = [
+    [
+      `function f(i: usize): i64 { try { return [1][i]; } finally { console.log("ran"); return 5; } }
+function main() { console.log(f(1)); }`,
+      "",
+    ],
+    [
+      `function main() { const xs = [1]; for (let i: usize = 0; i < 3; i++) { try { console.log(xs[i]); } finally { continue; } } console.log("end"); }`,
+      "1\n",
+    ],
+    [
+      `function* g(): Generator<usize> { try { yield 1; } finally { console.log("closed"); } }
+function main() { const xs = [1]; for (const i of g()) console.log(xs[i]); }`,
+      "closed\n",
+    ],
+    [
+      `async function at(xs: i64[], i: usize): Promise<i64> { await sleep(1); return xs[i]; }
+async function ok(): Promise<i64> { await sleep(20); return 7; }
+// fish-ignore-next-line unstopped
+async function main() { console.log(await Promise.any([at([1], 3), ok()])); }`,
+      "",
+    ],
+    [
+      `async function at(xs: i64[], i: usize): Promise<i64> { await sleep(1); return xs[i]; }
+async function main() { await Promise.allSettled([at([1], 3)]); console.log("settled"); }`,
+      "",
+    ],
+  ];
+  for (const [source, wanted] of cases) {
+    const dir = builtJs(`${source}\n`, []);
+    const ran = node(dir, "main.js");
+    same(ran.out, wanted, source);
+    assert(
+      ran.code === 101 && ran.err.includes("index out of bounds"),
+      `${source}\nended with ${ran.code}: ${ran.err}`,
+    );
+    removed(dir);
+  }
+  // A library's caller may catch a panic and go on, and later calls run each `finally`.
+  const dir = scratch("fish-js-lib-");
+  write(
+    join(dir, "lib.fsh"),
+    'export function share(n: i64, by: i64): i64 { try { return n / by; } finally { console.log("read"); } }\n',
+  );
+  const run = fishc(dir, ["build", "lib.fsh", "--target", "js", "--lib"]);
+  same(run.err, "", "the library build's stderr");
+  write(join(dir, "package.json"), '{ "type": "module" }\n');
+  write(
+    join(dir, "use.js"),
+    'import { share } from "./lib.js";\ntry { share(1, 0); } catch (e) { console.log("caught"); }\nconsole.log(share(1, 1));\n',
+  );
+  same(node(dir, "use.js").out, "caught\nread\n1\n", "a library's finally");
+  removed(dir);
+});
+
+test("a js module has only the runtime helpers it uses", () => {
+  const dir = builtJs(`function main() { console.log("hello"); }\n`, []);
+  const js = contents(join(dir, "main.js"));
+  for (const name of ["viaAsync", "lent", "Inner", "panic("])
+    assert(!js.includes(name), `${name} in ${js}`);
+  assert(js.length < 3500, `${js.length} bytes`);
+  removed(dir);
+});
+
+test("a js build takes a generator with a finally that a while loop steps to its end", () => {
+  runs(
+    `${closing.split("function fails")[0]!}function main() {
+  let a = g(1);
+  let r = a.next();
+  while (r.done === false) { console.log(r.value); r = a.next(); }
+  let b = g(5);
+  let n = 0;
+  for (let s = b.next(); !s.done; s = b.next()) n++;
+  console.log(n);
+  console.log(parseInt("-0"));
+}
+`,
+    "1\n2\nclosed 1\nclosed 5\n2\n0\n",
+    "generators stepped to their end",
+  );
+  for (const body of [
+    "if (r.value === 1) break; r = a.next();",
+    "r = c.next();",
+    "if (r.value === 1) return; r = a.next();",
+  ]) {
+    const said = refusal(
+      `${closing}function main() { let c = g(3); let a = g(1); let r = a.next(); while (r.done === false) { ${body} } c.return(); }\n`,
+    );
+    assert(
+      said.includes("generators with a 'finally' that are stepped"),
+      `${body}\nin ${said}`,
+    );
+  }
+});
+
+test("a js build gives no warning where a failing call ends before the next starts", () => {
+  const dir = scratch("fish-js-");
+  write(
+    join(dir, "main.fsh"),
+    `async function valid(n: i64): Promise<void> throws string { if (n < 0) throw "negative"; }
+async function save(n: i64): Promise<void> { await sleep(1); console.log("saved", n); }
+async function main() {
+  try { await Promise.all([valid(-1), save(1)]); } catch (e) { console.log(e); }
+  try { await Promise.all([save(2), valid(-1)]); } catch (e) { console.log(e); }
+}
+`,
+  );
+  const run = fishc(dir, ["build", "main.fsh", "--target", "js"]);
+  same(warnedAt(run.err), "5:15 W0023", `the warnings of ${run.err}`);
+  removed(dir);
+});
+
 test("a js module ends on an error nothing catches as the native build does under Node", () => {
   if (!nodeReady()) {
     skip("running js modules needs FISH_TEST_NODE=1 and node");
