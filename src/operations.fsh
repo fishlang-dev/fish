@@ -1709,6 +1709,17 @@ export class Operations<C extends Context> {
     return true;
   }
 
+  // Whether `e` meets a union its two sides go into as different members, so that making one side
+  // the other's type would lose which it was.
+  meetsApart(this: Mut<this>, e: Ref<Expr>, a: Type, b: Type): boolean {
+    const met = this.ctx.exprsState.wanted.get(e);
+    const to = met === undefined ? met : this.ctx.tables().typing.unfold(met);
+    if (kindOf(this.typing(), to) !== "union") return false;
+    const x = this.ctx.tables().typing.membersFor(a, to as UnionType);
+    const y = this.ctx.tables().typing.membersFor(b, to as UnionType);
+    return x.length === 1 && y.length === 1 && x[0] !== y[0];
+  }
+
   // Whether `whole` is a plain object type `part` fits whose fields are all among its own.
   holdingAll(this: Mut<this>, whole: Type, part: Type): boolean {
     const w = recOf(this.typing(), whole);
@@ -2005,6 +2016,10 @@ export class Operations<C extends Context> {
     const fallback = this.ctx.value(e.right);
     // An Option of a reference takes a place to lend as its fallback, and an array or object
     // literal, `[]` among them, takes the shape of what the Option holds.
+    if (this.meetsApart(e, this.pointee(inner), this.pointee(fallback))) {
+      const widened = this.orEither(e, inner, fallback);
+      if (widened !== undefined) return widened;
+    }
     const to =
       this.ctx.tables().typing.fits(fallback, inner) ||
       this.adaptable(e.right, inner) ||
@@ -2044,6 +2059,11 @@ export class Operations<C extends Context> {
     return to;
   }
 
+  // What a reference points to, or the type itself.
+  pointee(t: Type): Type {
+    return isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+  }
+
   // The union of what an Option holds, read through a reference, and a fallback of another type;
   // undefined for a side no union holds, which keeps the fallback's error.
   /** @throws {CompileError} */
@@ -2053,9 +2073,7 @@ export class Operations<C extends Context> {
     inner: Type,
     fallback: Type,
   ): Type | undefined {
-    const present = isRefType(this.typing(), inner)
-      ? this.typing().rec(inner).to
-      : inner;
+    const present = this.pointee(inner);
     // What is only moved can't be copied out of a reference, so a side lending one has no union.
     for (const t of [inner, fallback])
       if (

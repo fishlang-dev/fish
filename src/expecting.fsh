@@ -971,6 +971,12 @@ export class Expecting<C extends Context> {
       const elements = this.typing().elementsOf(t as ObjectType);
       this.expectParts(e, elements);
     }
+    if (
+      kindOf(this.typing(), this.typing().unfold(t)) === "union" &&
+      box === undefined &&
+      (e.kind === "conditional" || (e.kind === "binary" && e.op === "??"))
+    )
+      this.ctx.exprsState.wanted.setId(e.id, t);
     if (e.kind === "conditional") {
       this.ctx.expect(e.then, t);
       this.ctx.expect(e.else, t);

@@ -4907,23 +4907,35 @@ function membersOf(typing: Ref<Typing>, t: Type): Type[] {
   return out;
 }
 
-// A value of type `from` as one of type `to`: entering a union it is tagged with the member its
+// The union a type's name stands for, where it holds itself, or else the type.
+function unionNamed(
+  typing: Ref<Typing>,
+  t: Type | undefined,
+): Type | undefined {
+  if (t === undefined || kindOf(typing, t) !== "recursive") return t;
+  const of = typing.unfold(t);
+  return kindOf(typing, of) === "union" ? of : t;
+}
+
+// A value of type `given` as one of type `wanted`: entering a union it is tagged with the member its
 // type is, and a union's fields and elements are tagged the same way, so each is baked as the
 // member the program would hold.
 function retag(
   typing: Mut<Typing>,
   value: Value,
-  from: Type | undefined,
-  to: Type | undefined,
+  given: Type | undefined,
+  wanted: Type | undefined,
 ): Value {
+  const from = unionNamed(typing, given);
+  const to = unionNamed(typing, wanted);
   // A `Mut` held in a field stays the place it points at.
   if (isPlace(value)) return value;
   // An Option of a reference that isn't empty is what the reference points to, as a reference is.
   const [lent, into] = [typing.optionRef(from), typing.optionRef(to)];
   if ((lent !== undefined || into !== undefined) && !empty(value)) {
     const was = lent !== undefined ? typing.rec(lent).to : from;
-    const wanted = into !== undefined ? typing.rec(into).to : to;
-    return retag(typing, value, was, wanted);
+    const meant = into !== undefined ? typing.rec(into).to : to;
+    return retag(typing, value, was, meant);
   }
   const toKind = kindOf(typing, to);
   const tag = isMember(value) ? value.type : undefined;
@@ -4938,12 +4950,12 @@ function retag(
     const union = to as UnionType;
     const members = membersOf(typing, union);
     if (tag !== undefined && members.includes(tag)) return value;
+    let own = tag !== undefined ? unionNamed(typing, tag) : from;
+    if (kindOf(typing, own) === "union")
+      own = memberOf(typing, value, own as UnionType);
     const v = unwrapped(value);
-    const own = tag !== undefined ? tag : from;
     let member: Type;
     if (own !== undefined && members.includes(own)) member = own;
-    else if (kindOf(typing, own) === "union")
-      member = memberOf(typing, v, own as UnionType);
     else if (own !== undefined) {
       const fitting = typing.membersFor(own, union);
       member = fitting.length > 0 ? fitting[0]! : memberOf(typing, v, union);
@@ -5260,13 +5272,13 @@ export function memberOf(
   if (isTable(v))
     return m.includes(v.type) ? v.type : firstOfKind(typing, m, "map");
   if (isRecord(v)) {
-    if (m.includes(v.type)) return v.type;
-    for (const t of m) if (typing.fits(v.type, t)) return t;
+    const into = typing.membersFor(v.type, union);
+    if (into.length > 0) return into[0]!;
     assert(false, "internal error: a record no member of its union holds");
   }
   if (isVariant(v)) {
-    if (m.includes(v.type)) return v.type;
-    for (const t of m) if (typing.fits(v.type, t)) return t;
+    const into = typing.membersFor(v.type, union);
+    if (into.length > 0) return into[0]!;
     assert(false, "internal error: a variant no member of its union holds");
   }
   for (const t of m) {

@@ -5039,6 +5039,14 @@ export class Typing {
       if (fitting.length > 1 && taken.every((m) => m === taken[0]))
         fitting = fitting.slice(0, 1);
     }
+    const whole = fitting.length > 0 ? this.unfold(type) : type;
+    if (this.kindOf(whole) === "union") {
+      if (this.goesApart(whole as UnionType, union, fitting.length > 1))
+        return [];
+    } else if (fitting.length > 1) {
+      const exact = this.mostExact(type, fitting);
+      if (exact !== undefined) return [exact];
+    }
     // A JS value goes into the union's JS value, whichever declared shape each has.
     const js = (t: Type) => {
       if (typeof t === "string") return false;
@@ -5048,6 +5056,95 @@ export class Typing {
     return fitting.length > 0 || !js(type)
       ? fitting
       : members.filter((m) => js(m));
+  }
+
+  // Whether the members of `from` go into different members of `union`, so that which one a value
+  // goes in as is told only by its tag. `unclear` is what one that could go into several says.
+  private goesApart(
+    this: Mut<this>,
+    from: UnionType,
+    union: UnionType,
+    unclear: boolean,
+  ): boolean {
+    const r = this.recUnion(from);
+    if (r.unknown === true) return false;
+    let first: Type | undefined = undefined;
+    let apart = false;
+    for (const m of r.members.slice()) {
+      const into = this.membersFor(m, union);
+      if (into.length === 0) return true;
+      if (into.length > 1) return unclear;
+      if (first === undefined) first = into[0]!;
+      else if (first !== into[0]!) apart = true;
+    }
+    return apart;
+  }
+
+  // Of several members a value of `type` fits, the one its type is, a recursive member being the type
+  // it stands for. Failing that, the one object type keeping most of the value's fields, every one
+  // that any of them keeps, and of those the one with fewest left to fill in with null.
+  private mostExact(
+    this: Mut<this>,
+    type: Type,
+    fitting: Ref<Type[]>,
+  ): Type | undefined {
+    const r = this.recOf(type);
+    const own = this.unfold(
+      r?.kind === "param" ? (r.concrete ?? r.bound ?? type) : type,
+    );
+    if (typeof own === "string" || this.kindOf(own) === "union")
+      return undefined;
+    // A member naming a union takes the value as the member of that union it goes in as.
+    let parts: { part: Type; member: Type }[] = [];
+    for (const m of fitting)
+      for (const part of this.partsTaking(own, m))
+        parts.push({ part, member: m });
+    for (const p of parts) if (this.unfold(p.part) === own) return p.member;
+    let best: { part: Type; member: Type }[] = [];
+    let most: usize = 0;
+    let fewest: usize = 0;
+    let all = new Set<string>();
+    for (const p of parts) {
+      const object = this.recOf(this.unfold(p.part));
+      if (object?.kind !== "object") {
+        best = parts.clone();
+        break;
+      }
+      let kept: usize = 0;
+      let filled: usize = 0;
+      for (const f of object.fields) {
+        if (this.field(own, f.name) === undefined) {
+          filled += 1;
+          continue;
+        }
+        kept += 1;
+        all.add(f.name);
+      }
+      if (
+        best.length > 0 &&
+        (kept < most || (kept === most && filled > fewest))
+      )
+        continue;
+      if (kept > most || filled < fewest) best = [];
+      best.push(p.clone());
+      most = kept;
+      fewest = filled;
+    }
+    if (most < all.size) return undefined;
+    // The same type written apart from the member, as one naming itself at another depth is.
+    if (best.length > 1) best = best.filter((p) => this.fits(p.part, own));
+    return best.length === 1 ? best[0]!.member : undefined;
+  }
+
+  // The types in `m` a value of `type` goes in as: `m`, or the members it fits of the union `m` names.
+  private partsTaking(this: Mut<this>, type: Type, m: Type): Type[] {
+    const whole = this.unfold(m);
+    if (this.kindOf(whole) !== "union") return [m];
+    let out: Type[] = [];
+    for (const part of this.recUnion(whole as UnionType).members.slice())
+      if (this.fits(type, part))
+        for (const p of this.partsTaking(type, part)) out.push(p);
+    return out;
   }
 
   // The one `unknown` type of this program.
