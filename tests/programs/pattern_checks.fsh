@@ -116,3 +116,131 @@ function main() {
   console.log(made(2) as Tag)
 }
 // error: 'as' can't narrow
+
+// case: pattern_generic_calls_generic
+// expect: 2 2 2
+// expect: [ 'id-1', 'id-2' ] id-3
+// expect: 4 1
+// expect: 2 1
+// expect: [ 'id-1', null ] [ [ 'id-1' ] ] [ { id: 'id-1' } ]
+// expect: [ 'id-1' ]
+type Id = `id-${string}`;
+
+function count<X>(xs: Iterable<X>): i64 {
+  let n: i64 = 0;
+  for (const _x of xs) n += 1;
+  return n;
+}
+
+function size<X>(xs: Ref<X[]>): usize {
+  return xs.length;
+}
+
+function same<X>(xs: X[]): X[] {
+  return xs;
+}
+
+function one<X>(x: X): X {
+  return x;
+}
+
+function* yielded<X>(x: X): Generator<X> {
+  yield x;
+}
+
+async function later<X>(xs: X[]): Promise<X[]> {
+  return xs;
+}
+
+function counted<X>(xs: X[]): i64 {
+  return count(xs);
+}
+
+function recounted<X>(xs: Iterable<X>): i64 {
+  return count(xs);
+}
+
+function sized<X>(xs: Ref<X[]>): usize {
+  return size(xs);
+}
+
+function through<X>(xs: X[]): X[] {
+  return same(xs);
+}
+
+function oneThrough<X>(x: X): X {
+  return one<X>(x);
+}
+
+function down<X>(xs: X[], n: i64): i64 {
+  return n === 0 ? count(xs) * 2 : down(xs, n - 1);
+}
+
+function yieldedCount<X>(x: X): i64 {
+  return count(yielded(x));
+}
+
+async function laterThrough<X>(xs: X[]): Promise<X[]> {
+  return await later(xs);
+}
+
+class Held<X> {
+  xs: X[] = [];
+
+  add(this: Mut<this>, x: X): void {
+    this.xs.push(x);
+  }
+
+  size(): usize {
+    return size(this.xs);
+  }
+}
+
+async function main(): Promise<void> {
+  const ids: Id[] = ["id-1", "id-2"];
+  console.log(counted(ids.slice()), recounted(ids.slice()), sized(ids));
+  const third: Id = "id-3";
+  const again: Id = oneThrough(third);
+  console.log(through(ids.slice()), again);
+  const fourth: Id = "id-4";
+  console.log(down(ids.slice(), 3), yieldedCount(fourth));
+  let held = new Held<Id>();
+  held.add("id-5");
+  console.log(ids.length, held.size());
+  const maybe: (Id | null)[] = ["id-1", null];
+  const nested: Id[][] = [["id-1"]];
+  const objects: { id: Id }[] = [{ id: "id-1" }];
+  console.log(through(maybe), through(nested), through(objects));
+  const last: Id[] = ["id-1"];
+  console.log(await laterThrough(last));
+}
+
+// case: pattern_generic_callback
+// expect: [ 7, 7 ]
+type Id = `id-${string}`;
+
+function each<X, Y>(xs: Ref<X[]>, f: (x: Ref<X>) => Y): Y[] {
+  return xs.map((x) => f(x));
+}
+
+function sevens<X>(xs: Ref<X[]>): i64[] {
+  return each(xs, (_x) => 7);
+}
+
+function main() {
+  const ids: Id[] = ["id-1", "id-2"];
+  console.log(sevens(ids));
+}
+
+// case: pattern_generic_callback_keeps_it
+// error: error[E0104]: the type argument for 'X' can't be both '`id-${string}`' and
+type Id = `id-${string}`;
+
+function each<X>(xs: Ref<X[]>, f: (x: Ref<X>) => X): X[] {
+  return xs.map((x) => f(x));
+}
+
+function main() {
+  const ids: Id[] = ["id-1"];
+  console.log(each(ids, (_x) => "zz"));
+}
