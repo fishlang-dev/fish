@@ -387,6 +387,7 @@ export const RUNTIME = [
   "declare i32 @fsh_rt_json_more(ptr, i32, i32)",
   "declare i32 @fsh_rt_json_key(ptr, ptr)",
   "declare i32 @fsh_rt_json_skip(ptr)",
+  "declare void @fsh_rt_json_empty(ptr, i32)",
   "declare i32 @fsh_rt_json_end(ptr)",
   "declare ptr @fsh_rt_insp_text(ptr)",
   "declare ptr @fsh_rt_insp_i64(i64)",

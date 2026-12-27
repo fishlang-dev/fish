@@ -1140,9 +1140,10 @@ export class Transfers<H extends CodegenHost> {
 
   // Whether a value given up to that conversion leaves only its blocks to be freed. One that
   // also leaves fields in a block codegen made is dropped whole instead, what is kept being a copy,
-  // as it would be with the member in place.
+  // as it would be with the member in place. One lent as a `Ref<T> | null` gives up nothing.
   givesUpBlocks(this: Mut<this>, from: Type, to: Type): boolean {
     return (
+      this.host.tables.typing.optionRef(to) === undefined &&
       this.unboxes(from, to) &&
       (this.keepsAll(from, to) ||
         crossesBlock(this.host.tables.typing, from, to, false))
@@ -1682,7 +1683,7 @@ export class Transfers<H extends CodegenHost> {
         } else this.host.emit(`br label %${yes}`);
         this.host.startBlock(yes);
         // A member `to` has no place for was ruled out before, as `null` is by a `??`.
-        if (again && !this.host.tables.typing.fits(m, to))
+        if (new Conversions(this.host).ruledOut(m, from as UnionType, to))
           this.host.emit("unreachable");
         else {
           const part = again

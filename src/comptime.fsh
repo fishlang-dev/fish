@@ -1329,12 +1329,10 @@ class Interpreter<H extends ComptimeHost> {
     from: Type | undefined,
     kept: Ref<Type[]>,
   ): boolean {
-    if (isMember(v) && kept.includes(v.type)) return true;
+    if (isMember(v) && listed(this.host.tables.typing, kept, v.type))
+      return true;
     const own = this.memberType(v, from);
-    return (
-      own !== undefined &&
-      (kept.includes(own) || kept.includes(this.host.tables.typing.unfold(own)))
-    );
+    return own !== undefined && listed(this.host.tables.typing, kept, own);
   }
 
   // `===` on two values of the types they are written as: a union compares its member, then the
@@ -4092,7 +4090,8 @@ class Interpreter<H extends ComptimeHost> {
         if (this.tests(f, alt, copyValue(value))) return true;
       return false;
     }
-    const tag = isMember(value) ? value.type : undefined;
+    const tags = tagsOf(value);
+    const tag = tags.length > 0 ? tags[0]! : undefined;
     const v = this.unwrap(value);
     const info = this.inst(f).patterns.get(p)!;
     const t = info.type;
@@ -4145,7 +4144,7 @@ class Interpreter<H extends ComptimeHost> {
         const subs = this.subPatterns(f, p);
         if (
           !isRecord(v) ||
-          (union && !shapes.includes(tag !== undefined ? tag : v.type))
+          (union && !holdsOne(this.host.tables.typing, v, tags, t, shapes))
         )
           return false;
         for (let i: usize = 0; i < keys.length; i++)
@@ -4166,8 +4165,14 @@ class Interpreter<H extends ComptimeHost> {
       // The interpreter holds a regex as its text, with no engine to run it.
       case "regex":
         return this.unsupported("comptime.regexPattern", p);
-      case "typed":
-        return !union || tag === undefined || info.held.includes(tag);
+      case "typed": {
+        const held = info.held.slice();
+        return (
+          !union ||
+          tag === undefined ||
+          holdsOne(this.host.tables.typing, v, tags, t, held)
+        );
+      }
       case "array": {
         const items = this.subPatterns(f, p);
         if (!isItems(v) || v.items.length !== items.length) return false;
@@ -5567,6 +5572,39 @@ function grouped(n: i64): string {
     out += digits[i]!;
   }
   return out;
+}
+
+// Whether `kept` lists a union's member, which the union may hold in a block of its own.
+function listed(typing: Ref<Typing>, kept: Ref<Type[]>, m: Type): boolean {
+  return (
+    kept.includes(m) ||
+    kept.includes(typing.unboxed(m)) ||
+    kept.includes(typing.unfold(m))
+  );
+}
+
+// The type of each union's member a value is held as, the outermost first.
+function tagsOf(v: Ref<Value>): Type[] {
+  if (!isMember(v)) return [];
+  return [v.type, ...tagsOf(payload(v))];
+}
+
+// Whether a pattern of a union `t` that takes `shapes` takes `v`, held as each of `tags`: a union may
+// hold it inside another, and the shape is `t` itself where any member has it.
+function holdsOne(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  tags: Ref<Type[]>,
+  t: Type,
+  shapes: Ref<Type[]>,
+): boolean {
+  if (listed(typing, shapes, t)) return true;
+  for (const tag of tags) if (listed(typing, shapes, tag)) return true;
+  if (isRecord(v) && listed(typing, shapes, v.type)) return true;
+  const own = typing.unfold(tags.length > 0 ? tags[tags.length - 1]! : t);
+  if (kindOf(typing, own) !== "union") return false;
+  const member = memberOf(typing, v, own as UnionType);
+  return listed(typing, shapes, member);
 }
 
 // The member of a union a value is when nothing says: its own type for an aggregate, the

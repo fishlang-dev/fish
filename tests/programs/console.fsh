@@ -266,3 +266,20 @@ function main() {
 function main() {
   console.dir();
 }
+// case: console_optional_in_recursive_types
+// expect: {
+// expect:   kids: [ { a: 3 } ],
+// expect:   leaf: { a: null },
+// expect:   list: [ { a: 1 }, { a: 2, y: 's' } ]
+// expect: }
+// An optional field left out isn't printed, inside a type holding itself too.
+type Leaf = { a: i64 | null; y?: string };
+type Tree = { leaf: Leaf; list: Leaf[]; kids?: (Tree | Leaf)[] };
+function main() {
+  const t: Tree = {
+    leaf: { a: null },
+    list: [{ a: 1 }, { a: 2, y: "s" }],
+    kids: [{ a: 3 }],
+  };
+  console.log(t);
+}

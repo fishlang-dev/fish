@@ -188,6 +188,34 @@ export function madeLiteral(e: Ref<Expr>): boolean {
   );
 }
 
+// Whether a pattern tests the fields or elements of what it meets.
+function looksInside(p: Ref<Pattern>): boolean {
+  if (p.kind === "or") return p.patterns.some((q) => looksInside(q));
+  if (p.kind === "at") return looksInside(p.pattern);
+  return p.kind === "object" || p.kind === "array";
+}
+
+// The union of `parts`, which `written` is, with a member standing for a union of its own opened, as
+// reading a place opens it: a pattern looks among all of its members, and none is held twice.
+function openedUnion(
+  typing: Mut<Typing>,
+  written: Type,
+  parts: Ref<Type[]>,
+): Type {
+  const r = recOf(typing, written);
+  const nested =
+    r?.kind === "union" &&
+    r.members.some(
+      (m) =>
+        kindOf(typing, m) === "recursive" &&
+        kindOf(typing, typing.unfold(m)) === "union",
+    );
+  if (!nested) return written;
+  let opened: Type[] = [];
+  for (const t of parts) opened.push(typing.unfolded(t));
+  return typing.unionType(opened);
+}
+
 export class Expecting<C extends Context> {
   ctx: Mut<C>;
   // Above 0 while a pattern's later alternative is checked, whose names are the first's.
@@ -2578,10 +2606,13 @@ export class Expecting<C extends Context> {
             (f) => f.name === keys[i],
           )!.type,
         );
-      const ft = this.ctx.tables().typing.unionType(held);
+      const written = this.ctx.tables().typing.unionType(held.slice());
+      const ft = looksInside(p.props[i]!.value)
+        ? openedUnion(this.ctx.tables().typing, written, held)
+        : written;
       this.refuseRebuilt(shapes, keys[i]!, ft, p.props[i]!.value);
       // Below a type parameter the field may be stored as more than its bound reads.
-      let apart = cantMove;
+      let apart = cantMove || ft !== written;
       if (!apart) {
         const shape = this.ctx.tables().typing.lower(shapes[0]!);
         const stored =

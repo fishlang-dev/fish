@@ -1118,7 +1118,7 @@ export class Glue<H extends CodegenHost> {
     const spelled = this.host.writtenShape(written, t) as UnionType | undefined;
     let as: Type[] = [];
     if (spelled !== undefined) {
-      const written2 = this.host.tables.typing.rec(spelled).members;
+      const written2 = this.host.tables.typing.membersAsWritten(spelled);
       for (const s of written2) as.push(s);
     }
     let out: Type[] = [];
@@ -1152,7 +1152,11 @@ export class Glue<H extends CodegenHost> {
       const part =
         this.writtenPart(written, t, (cg, x) => {
           const held = cg.tables.typing.rec(x);
-          return held.kind === "ref" ? held.to : undefined;
+          return held.kind === "ref"
+            ? held.to
+            : held.kind === "recursive"
+              ? held.of
+              : undefined;
         }) ?? to;
       this.jsonWrite(w, held, part);
       return;

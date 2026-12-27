@@ -2396,6 +2396,18 @@ export class Conversions<H extends Slots> {
       this.host.emit(`${loaded} = load ${this.ll(fromBlock)}, ptr ${v}`);
       return this.convert(loaded, fromBlock, to);
     }
+    // What a reference points at, already in a block, is read as that block. A new one, made to hold
+    // what is only lent, would have no owner to free it.
+    const lent = toBlock !== undefined ? this.refTo(from) : undefined;
+    if (
+      lent !== undefined &&
+      (this.host.tables.typing.sameBlock(lent, to) ||
+        (this.isUnion(lent) && this.within(to, lent)))
+    ) {
+      const loaded = this.host.temp();
+      this.host.emit(`${loaded} = load ${this.ll(lent)}, ptr ${v}`);
+      return this.convert(loaded, lent, to);
+    }
     if (toBlock !== undefined && !this.within(to, from)) {
       // One codegen made, for a value only lent, is in the frame, as the value is.
       const framed =
@@ -3076,6 +3088,30 @@ export class Conversions<H extends Slots> {
     for (const x of this.membersOf(of))
       if (this.host.tables.typing.membersFor(x, to).length > 0) return true;
     return false;
+  }
+
+  // Whether narrowing `from` to `to` ruled the member `m` out: `to` holds it neither as itself, nor
+  // through what it points to, nor told by its value.
+  ruledOut(this: Mut<this>, m: Type, from: UnionType, to: Type): boolean {
+    if (this.isUnion(to))
+      return (
+        this.host.tables.typing.membersFor(m, to as UnionType).length === 0 &&
+        !this.opened(m, to as UnionType) &&
+        this.valuedIn(m, to).length === 0
+      );
+    if (this.absent(m, to)) return true;
+    if (this.gives(m, to)) return false;
+    const others = this.membersOf(from);
+    return others.some((x) => this.gives(x, to));
+  }
+
+  // Whether a union's member, or one of those it stands for, fits `to`.
+  private gives(this: Mut<this>, m: Type, to: Type): boolean {
+    const held = this.host.tables.typing.unfold(m);
+    const members = this.isUnion(held) ? this.membersOf(held) : [held];
+    return members.some((x) =>
+      this.host.tables.typing.fits(this.host.tables.typing.unboxed(x), to),
+    );
   }
 
   // Moves a value between unions: each member the source may hold goes into the target's

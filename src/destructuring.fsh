@@ -2140,12 +2140,18 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
             start: rest.start,
             end: rest.end,
           });
+          const readId = nextId(this.host.cx.tables.ids);
+          if (
+            this.host.cx.tables.typing.optionalMark(destructuring, f.name) !==
+            undefined
+          )
+            this.host.cx.tables.restOptional.addId(readId);
           props.push({
             id: nextId(this.host.cx.tables.ids),
             kind: "property",
             key: f.name,
             value: {
-              id: nextId(this.host.cx.tables.ids),
+              id: readId,
               kind: "member",
               object,
               name: f.name,

@@ -16,6 +16,8 @@ import {
   tupleTail,
   type ClassType,
   type Field,
+  type ObjectType,
+  type UnionType,
   type Type,
   type Typing,
 } from "./typing.fsh";
@@ -76,7 +78,7 @@ export function classFields(typing: Ref<Typing>, c: ClassType): Field[] {
   let out: Field[] = [];
   if (r.base !== undefined)
     for (const f of classFields(typing, r.base!)) out.push(copyField(f));
-  for (const f of r.fields) {
+  for (const f of typing.fieldsAsWritten(c)) {
     const a = jsonAttributes(r, f.name);
     let field = copyField(f);
     if (a !== undefined) {
@@ -99,7 +101,7 @@ export function formShape(typing: Ref<Typing>, t: Type): string | undefined {
   let fields: Field[] = [];
   if (r.kind === "class") fields = classFields(typing, t as ClassType);
   else if (r.kind === "object" && r.tuple !== true)
-    for (const f of r.fields) fields.push(copyField(f));
+    fields = typing.fieldsAsWritten(t as ObjectType);
   else return undefined;
   let out = "";
   for (const f of fields) {
@@ -277,7 +279,7 @@ function shapeOf(
       let values: string[] = [];
       let members: string[] = [];
       let nullable = false;
-      for (const m of r.members) {
+      for (const m of typing.membersAsWritten(t as UnionType)) {
         if (m === "null") {
           nullable = !present;
           continue;
@@ -293,10 +295,11 @@ function shapeOf(
       return `{"anyOf":[${members.join(",")}]}`;
     }
     case "object": {
-      if (r.tuple !== true) return objectSchema(typing, r.fields, components);
+      const fields = typing.fieldsAsWritten(t as ObjectType);
+      if (r.tuple !== true) return objectSchema(typing, fields, components);
       const required = r.required;
-      const rest = r.rest;
-      const elements = tupleElements(typing.rec(t).fields);
+      const rest = typing.restAsWritten(t as ObjectType);
+      const elements = tupleElements(fields.clone());
       let items: string[] = [];
       for (let i: usize = 0; i < elements.length; i++)
         items.push(
@@ -308,7 +311,7 @@ function shapeOf(
           ),
         );
       // JSON Schema has no items after the rest's, so they are among what the rest may hold.
-      const tail = tupleTail(typing.rec(t).fields);
+      const tail = tupleTail(fields);
       const least =
         (required !== undefined ? required : items.length) + tail.length;
       const after =

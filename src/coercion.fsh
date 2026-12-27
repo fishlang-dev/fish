@@ -1612,7 +1612,10 @@ export class Coercion<C extends Context> {
           : held.fields;
       for (const f of parts) {
         merged.delete(f.name);
-        merged.set(f.name, { name: f.name, type: f.type });
+        let given: Field = { name: f.name, type: f.type };
+        const mark = this.typing().optionalMark(arg9532_1, f.name);
+        if (mark !== undefined) given.optional = mark;
+        merged.set(f.name, given);
         if (place) copied.set(f.name, cloneObjectProp(p));
         else copied.delete(f.name);
       }
@@ -1800,7 +1803,9 @@ export class Coercion<C extends Context> {
       if (this.writtenConst(p.value)) return { name: nameText(p.key)!, type };
       const widened = this.typing().widenLet(type);
       if (widened !== type) this.ctx.coerce(p.value, type, widened, "");
-      return { name: nameText(p.key)!, type: widened };
+      return this.ctx.view().restOptional.has(p.value)
+        ? { name: nameText(p.key)!, type: widened, optional: "held" }
+        : { name: nameText(p.key)!, type: widened };
     }
     if (p.kind !== "shorthand") {
       throw unsupported(

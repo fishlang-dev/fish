@@ -478,3 +478,132 @@ function main(): void {
   console.log(name(kept[0]!.u), name(kept[1]!.u));
   console.log(lent({ p: null, q: { v: 1, w: "w" } }));
 }
+// case: recursive_members_left_after_null_through_reference
+// The checks before leave neither `null` nor what they named in what a later one reads.
+// expect: 0 Pp Qqq Rrr 5
+// expect: 0 p q r q
+// expect: 0 0 qp r2
+type P = { v: string };
+type Q = { v: string; w: string; next: U | null };
+type R = { v: string; w: string; next: U | null; n: i64 };
+type U = P | Q | R;
+type Held = { at: U | null };
+function named(t: Ref<U | null>): string {
+  return t === null
+    ? "0"
+    : "n" in t
+      ? `R${t.w}${t.v} ${t.n}`
+      : "w" in t
+        ? `Q${t.w}${t.v}`
+        : `P${t.v}`;
+}
+function read(t: Ref<U | null>): string {
+  if (t === undefined) return "0";
+  if ("n" in t) return t.v;
+  return t.v;
+}
+function field(h: Ref<Held>): string {
+  if (h.at === null || !("w" in h.at)) return "0";
+  if ("n" in h.at) return `${h.at.w}${h.at.n}`;
+  return `${h.at.v}${read(h.at.next)}`;
+}
+function p(): U {
+  return { v: "p" };
+}
+function q(): U {
+  return { v: "q", w: "q", next: p() };
+}
+function r(): U {
+  return { v: "r", w: "r", next: q(), n: 5 };
+}
+function main(): void {
+  console.log(named(null), named(p()), named(q()), named(r()));
+  const all: (U | null)[] = [null, p(), q(), r()];
+  let out = "";
+  for (const t of all) out += `${read(t)} `;
+  console.log(`${out}${read(r()) === "r" ? read(q()) : ""}`);
+  console.log(
+    field({ at: null }),
+    field({ at: p() }),
+    field({ at: q() }),
+    field({ at: { v: "r", w: "r", next: null, n: 2 } }),
+  );
+}
+// case: recursive_union_lent_to_optional_reference
+// A place of a recursive union is lent to an optional reference as any other is.
+// expect: none Pa Qbw Pa
+// expect: Qbw Pc none
+type P = { v: string };
+type Q = { v: string; w: string; next: U | null };
+type U = P | Q;
+function name(t: Ref<U> | undefined): string {
+  return t === undefined ? "none" : "w" in t ? `Q${t.v}${t.w}` : `P${t.v}`;
+}
+function made(v: string): U {
+  return { v };
+}
+function main(): void {
+  let p: U = { v: "a" };
+  const q: U = { v: "b", w: "w", next: { v: "a" } };
+  console.log(
+    name(undefined),
+    name(p),
+    name(q),
+    name("w" in q && q.next !== null ? q.next : undefined),
+  );
+  p = q.clone();
+  console.log(name(p), name(made("c")), name(null));
+}
+// case: checks_in_a_row_on_a_recursive_union_keep_no_memory
+// A check of what the ones before it left of a lent union reads the block it is in, making none.
+// expect: 1200000 true
+type Leaf = { text: string };
+type Pair = { left: Tree; right: Tree; name: string; tag: string };
+type List = { items: Tree[]; name: string };
+type Tree = Leaf | Pair | List | null;
+function isPair(t: Ref<Tree>): t is Pair {
+  return t !== null && "left" in t && "right" in t && "tag" in t;
+}
+function size(t: Ref<Tree>): i64 {
+  if (t === null) return 0;
+  if ("text" in t) return 1;
+  if ("name" in t && "items" in t) {
+    let n: i64 = 0;
+    for (const x of t.items) n += size(x);
+    return n;
+  }
+  return isPair(t) ? size(t.left) + size(t.right) : 0;
+}
+function main(): void {
+  const t: Tree = {
+    left: { text: "a" },
+    right: { items: [{ text: "b" }, null], name: "l" },
+    name: "p",
+    tag: "t",
+  };
+  const before = process.memoryUsage().rss;
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < 600000; i++) n += size(t);
+  console.log(n, process.memoryUsage().rss - before < 40000000);
+}
+
+// case: a_key_tested_after_a_predicate_says_no
+// What a predicate leaves of a recursive union is lent to the next check.
+// expect: false true false
+type Tree = { a: string; c: string[]; next: Node };
+type Full = { a: string; b: string; c: string[]; d: string; f: string };
+type Part = { b: string; c: string[]; d: string; e: string[]; f: string };
+type Node = Tree | Full | Part | string | null;
+function isFull(x: Ref<Node>): x is Full {
+  return x !== null && typeof x !== "string" && "a" in x && "d" in x;
+}
+function told(x: Ref<Node>): boolean {
+  if (x === null || typeof x === "string") return false;
+  return !isFull(x) && "b" in x;
+}
+function main(): void {
+  const full: Node = { a: "a", b: "b", c: [], d: "d", f: "f" };
+  const part: Node = { b: "b", c: [], d: "d", e: [], f: "f" };
+  const tree: Node = { a: "a", c: [], next: null };
+  console.log(told(full), told(part), told(tree));
+}

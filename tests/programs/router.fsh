@@ -1638,3 +1638,24 @@ async function main(): Promise<void> {
   const pageText = await page.text();
   console.log(page.status, page.headers.get("content-type"), pageText);
 }
+// case: router_openapi_optional_in_recursive_types
+// expect: "leaf":{"type":"object","properties":{"a":{"type":"integer"},"y":{"type":"string"}},"required":["a"]
+// expect: {"leaf":{"a":1},"kids":[]}
+// The document lists an optional field as one that may be left out, inside a type holding itself too.
+type Leaf = { a: i64; y?: string };
+type Tree = { leaf: Leaf; kids: Tree[] };
+async function main(): Promise<void> {
+  let app = new Router();
+  app.post("/t", async (_req, body: Tree): Promise<Tree> => body);
+  app.get("/r", async (_req) => {
+    const t: Tree = { leaf: { a: 1 }, kids: [] };
+    return Response.json(t);
+  });
+  app.openapi("/openapi.json");
+  const doc = await app.handle(new Request("http://h/openapi.json"));
+  const text = await doc.text();
+  const from = text.indexOf(`"leaf":`);
+  console.log(text.slice(from, text.indexOf(`"required":["a`, from) + 16));
+  const res = await app.handle(new Request("http://h/r"));
+  console.log(await res.text());
+}
