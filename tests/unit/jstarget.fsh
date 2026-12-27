@@ -592,13 +592,45 @@ function main() {
   if (!never(n)) console.log(n, n as i64);
   console.log("abc"[2], "abc".charCodeAt(0), maybe("")?.[9] ?? "none", maybe("ab")?.[1] ?? "none");
   console.log([either(0), either(1)].filter((x): x is string => typeof x === "string"));
+  console.log(aged(40), aged("a"), aged(200), small(5), small(200), whole(7));
+}
+function isAge(v: Ref<unknown>): v is number {
+  return typeof v === "number" && v < 150;
+}
+function isByte(v: Ref<unknown>): v is u8 {
+  return typeof v === "number" && v < 100;
+}
+function isWhole(v: Ref<unknown>): v is i32 | f32 {
+  return typeof v === "number";
+}
+function half(v: number): number {
+  return v / 2;
+}
+function next(v: u8): u8 {
+  return v + 1;
+}
+function either2(v: i32 | f32): string {
+  return \`w\${v}\`;
+}
+function aged(v: i64 | string): number {
+  return isAge(v) ? half(v) : -1;
+}
+function small(v: i64 | string): string {
+  return isByte(v) ? \`b\${next(v)}\` : \`no\${v}\`;
+}
+function whole(v: i64 | string): string {
+  return isWhole(v) ? either2(v) : "no";
 }
 `,
     [],
   );
   const fine = node(good, "main.js");
   same(fine.err, "", "node's stderr");
-  same(fine.out, "s s\n4 4\nc 97 none b\n[ 's' ]\n", "answers that hold");
+  same(
+    fine.out,
+    "s s\n4 4\nc 97 none b\n[ 's' ]\n20 -1 -1 b6 no200 w7\n",
+    "answers that hold",
+  );
   removed(good);
   const cases: [string, string, string][] = [
     [

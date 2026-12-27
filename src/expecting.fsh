@@ -326,7 +326,7 @@ export class Expecting<C extends Context> {
           } finally {
             this.ctx.tables().typing.asNever = false;
           }
-        this.ctx.doubts(err, e);
+        this.ctx.doubts(err, e, { of: "expr", node: e });
       }
       throw err;
     } finally {

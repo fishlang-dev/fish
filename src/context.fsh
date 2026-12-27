@@ -621,7 +621,12 @@ export interface Context {
   standing(this: Mut<this>): Standing;
   readsNever(this: Mut<this>, from: Ref<Standing>): boolean;
   // Notes which predicate's answer the code `e` was found in may have needed.
-  doubts(this: Mut<this>, e: Ref<CompileError>, at: Ref<Span>): void;
+  doubts(
+    this: Mut<this>,
+    e: Ref<CompileError>,
+    at: Ref<Span>,
+    node: AnyNode,
+  ): void;
   // Checks under facts proven, until `forgetFacts` is called.
   assumeFacts(this: Mut<this>, proven: Facts): void;
   forgetFacts(this: Mut<this>): void;
@@ -649,6 +654,8 @@ export interface Context {
   alias(this: Mut<this>, name: string, type: Type, node: Ref<Expr>): void;
   narrowed(this: Mut<this>, l: LocalId): Type | undefined;
   alsoRead(this: Mut<this>, e: Ref<Expr>): Type[];
+  // Whether a type predicate's answer that is in force here is one nothing checks yet.
+  unchecked(this: Mut<this>): boolean;
   forget(this: Mut<this>, l: LocalId, at: Ref<Span>): void;
   /** @throws {CompileError} */
   replaces(this: Mut<this>, l: LocalId, at: Ref<Expr>): void;

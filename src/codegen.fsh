@@ -4868,7 +4868,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       return this.transfers().blockOf(address2, stored2);
     }
     const get2 = this.typeAt(e)!;
-    if (mutable && to === "f64" && get2 === "f64") {
+    if (mutable && isNumeric(to) && get2 === to) {
       const place = this.evaluation().unknownNumber(e);
       if (place !== undefined) {
         this.placedNow();

@@ -187,7 +187,7 @@ function main(): void {
   }
 }
 // expect: num 6
-// panic: the type predicate 'isNum' said 'v' is 'i128', but it holds a 'u128'
+// panic: the type predicate 'isNum' said 'v' is 'i128', but the number it holds has no exact 'i128', as it is a 'u128'
 // case: predicates_honest_both_ways
 function isText(x: string | i64 | boolean): x is string {
   return typeof x === "string";
@@ -2280,7 +2280,7 @@ function main(): void {
   const n: i64 = process.argv.length > 90 ? 1 : 9;
   console.log(take(n as Port));
 }
-// panic: the type predicate 'isAnyNum' said 'v' is 'number | Code.Ok | Code.Lost', but it holds a 'i64'
+// expect: 9
 // case: guard_number_beside_enum_release
 // mode: release
 enum Code {
@@ -2301,7 +2301,7 @@ function main(): void {
   const n: i64 = process.argv.length > 90 ? 1 : 9;
   console.log(take(n as Port));
 }
-// panic: the type predicate 'isAnyNum' said 'v' is 'number | Code.Ok | Code.Lost', but it holds a 'i64'
+// expect: 9
 // case: guard_lies_folded_release
 // mode: release
 // A call run while compiling has its guards checked as running code does.
@@ -2372,4 +2372,1583 @@ function main(): void {
   console.log(next<i64>(3));
   // panic: the type predicate 'mustBeNumber' said 'v' is 'i64', but it holds a 'string'
   console.log(next<string>("a"));
+}
+// case: predicate_number_converts
+type W = i64 | string;
+type B = i64 | number | string;
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function isInt(v: Ref<unknown>): v is i64 {
+  return typeof v === "number";
+}
+function isShown(v: Ref<unknown>): v is number | string {
+  return typeof v === "number" || typeof v === "string";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function twice(n: i64): i64 {
+  return n * 2;
+}
+function lent(n: Ref<number>): number {
+  return n / 4;
+}
+function argument(v: W): number {
+  return isNum(v) ? half(v) : -1;
+}
+function either(v: B): number {
+  return isNum(v) ? half(v) : -1;
+}
+function returned(v: W): number {
+  if (isNum(v)) return v;
+  return 0.5;
+}
+function assigned(v: W): number {
+  let n: number = 0.25;
+  if (isNum(v)) n += v;
+  return n;
+}
+function field(v: W): number {
+  if (!isNum(v)) return -1;
+  const o: { n: number } = { n: v };
+  return o.n + 0.5;
+}
+function element(v: W): number {
+  if (!isNum(v)) return -1;
+  const o: number[] = [v, 0.5];
+  return o[0]! + o[1]!;
+}
+function template(v: i64 | string | null): string {
+  return isShown(v) ? `<${v}> ` + v + String(v) : "null";
+}
+function reference(v: W): number {
+  return isNum(v) ? lent(v) : -1;
+}
+function throughField(o: Ref<{ v: B }>): number {
+  return isNum(o.v) ? lent(o.v) : -1;
+}
+function changed(v0: B): number {
+  let v = v0;
+  if (isNum(v)) v = v + 0.5;
+  return typeof v === "string" ? -1 : isNum(v) ? half(v) : -2;
+}
+function captured(v: W): number {
+  if (!isNum(v)) return -1;
+  const f = (): number => half(v);
+  return f();
+}
+function whole(v: number | string): i64 {
+  return isInt(v) ? twice(v) : -1;
+}
+function all(): string {
+  const a = `${argument(5)} ${argument("a")} ${either(5 as i64)} ${either(2.5)} ${either("a")} ${returned(5)} ${returned("a")}`;
+  const b = `${assigned(7)} ${assigned("a")} ${field(3)} ${element(4)} ${reference(6)} ${throughField({ v: 6 as i64 })} ${throughField({ v: 3.0 })}`;
+  const c = `${template(9007199254740993)} ${template("a")} ${template(null)} ${changed(1.5)} ${captured(11)} ${whole(4.0)} ${whole("a")}`;
+  return `${a} | ${b} | ${c}`;
+}
+function main(): void {
+  // expect: 2.5 -1 2.5 1.25 -1 5 0.5 | 7.25 0.25 3.5 4.5 1.5 1.5 0.75 | <9007199254740993> 90071992547409939007199254740993 <a> aa null 1 5.5 8 -1
+  console.log(all());
+}
+// case: predicate_number_converts_release
+// mode: release
+type W = i64 | string;
+type B = i64 | number | string;
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function isInt(v: Ref<unknown>): v is i64 {
+  return typeof v === "number";
+}
+function isShown(v: Ref<unknown>): v is number | string {
+  return typeof v === "number" || typeof v === "string";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function twice(n: i64): i64 {
+  return n * 2;
+}
+function lent(n: Ref<number>): number {
+  return n / 4;
+}
+function argument(v: W): number {
+  return isNum(v) ? half(v) : -1;
+}
+function either(v: B): number {
+  return isNum(v) ? half(v) : -1;
+}
+function returned(v: W): number {
+  if (isNum(v)) return v;
+  return 0.5;
+}
+function assigned(v: W): number {
+  let n: number = 0.25;
+  if (isNum(v)) n += v;
+  return n;
+}
+function field(v: W): number {
+  if (!isNum(v)) return -1;
+  const o: { n: number } = { n: v };
+  return o.n + 0.5;
+}
+function element(v: W): number {
+  if (!isNum(v)) return -1;
+  const o: number[] = [v, 0.5];
+  return o[0]! + o[1]!;
+}
+function template(v: i64 | string | null): string {
+  return isShown(v) ? `<${v}> ` + v + String(v) : "null";
+}
+function reference(v: W): number {
+  return isNum(v) ? lent(v) : -1;
+}
+function throughField(o: Ref<{ v: B }>): number {
+  return isNum(o.v) ? lent(o.v) : -1;
+}
+function changed(v0: B): number {
+  let v = v0;
+  if (isNum(v)) v = v + 0.5;
+  return typeof v === "string" ? -1 : isNum(v) ? half(v) : -2;
+}
+function captured(v: W): number {
+  if (!isNum(v)) return -1;
+  const f = (): number => half(v);
+  return f();
+}
+function whole(v: number | string): i64 {
+  return isInt(v) ? twice(v) : -1;
+}
+function all(): string {
+  const a = `${argument(5)} ${argument("a")} ${either(5 as i64)} ${either(2.5)} ${either("a")} ${returned(5)} ${returned("a")}`;
+  const b = `${assigned(7)} ${assigned("a")} ${field(3)} ${element(4)} ${reference(6)} ${throughField({ v: 6 as i64 })} ${throughField({ v: 3.0 })}`;
+  const c = `${template(9007199254740993)} ${template("a")} ${template(null)} ${changed(1.5)} ${captured(11)} ${whole(4.0)} ${whole("a")}`;
+  return `${a} | ${b} | ${c}`;
+}
+function main(): void {
+  // expect: 2.5 -1 2.5 1.25 -1 5 0.5 | 7.25 0.25 3.5 4.5 1.5 1.5 0.75 | <9007199254740993> 90071992547409939007199254740993 <a> aa null 1 5.5 8 -1
+  console.log(all());
+}
+// case: predicate_number_converts_comptime
+type W = i64 | string;
+type B = i64 | number | string;
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function isInt(v: Ref<unknown>): v is i64 {
+  return typeof v === "number";
+}
+function isShown(v: Ref<unknown>): v is number | string {
+  return typeof v === "number" || typeof v === "string";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function twice(n: i64): i64 {
+  return n * 2;
+}
+function lent(n: Ref<number>): number {
+  return n / 4;
+}
+function argument(v: W): number {
+  return isNum(v) ? half(v) : -1;
+}
+function either(v: B): number {
+  return isNum(v) ? half(v) : -1;
+}
+function returned(v: W): number {
+  if (isNum(v)) return v;
+  return 0.5;
+}
+function assigned(v: W): number {
+  let n: number = 0.25;
+  if (isNum(v)) n += v;
+  return n;
+}
+function field(v: W): number {
+  if (!isNum(v)) return -1;
+  const o: { n: number } = { n: v };
+  return o.n + 0.5;
+}
+function element(v: W): number {
+  if (!isNum(v)) return -1;
+  const o: number[] = [v, 0.5];
+  return o[0]! + o[1]!;
+}
+function template(v: i64 | string | null): string {
+  return isShown(v) ? `<${v}> ` + v + String(v) : "null";
+}
+function reference(v: W): number {
+  return isNum(v) ? lent(v) : -1;
+}
+function throughField(o: Ref<{ v: B }>): number {
+  return isNum(o.v) ? lent(o.v) : -1;
+}
+function changed(v0: B): number {
+  let v = v0;
+  if (isNum(v)) v = v + 0.5;
+  return typeof v === "string" ? -1 : isNum(v) ? half(v) : -2;
+}
+function whole(v: number | string): i64 {
+  return isInt(v) ? twice(v) : -1;
+}
+function all(): string {
+  const a = `${argument(5)} ${argument("a")} ${either(5 as i64)} ${either(2.5)} ${either("a")} ${returned(5)} ${returned("a")}`;
+  const b = `${assigned(7)} ${assigned("a")} ${field(3)} ${element(4)} ${reference(6)} ${throughField({ v: 6 as i64 })} ${throughField({ v: 3.0 })}`;
+  const c = `${template(9007199254740993)} ${template("a")} ${template(null)} ${changed(1.5)} ${whole(4.0)} ${whole("a")}`;
+  return `${a} | ${b} | ${c}`;
+}
+const ALL = comptime all();
+function main(): void {
+  // expect: 2.5 -1 2.5 1.25 -1 5 0.5 | 7.25 0.25 3.5 4.5 1.5 1.5 0.75 | <9007199254740993> 90071992547409939007199254740993 <a> aa null 1 8 -1
+  console.log(ALL);
+}
+// case: predicate_number_inexact
+type W = i64 | string;
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function f(v: W): number {
+  return isNum(v) ? half(v) : -1;
+}
+function main(): void {
+  // expect: 4503599627370496
+  console.log(f(9007199254740992));
+  // panic: the type predicate 'isNum' said 'v' is 'number', but the number it holds has no exact 'number', as it is a 'i64'
+  console.log(f(9007199254740993));
+}
+// case: predicate_number_inexact_release
+// mode: release
+type W = i64 | string;
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function f(v: W): number {
+  return isNum(v) ? half(v) : -1;
+}
+function main(): void {
+  // expect: 4503599627370496
+  console.log(f(9007199254740992));
+  // panic: the type predicate 'isNum' said 'v' is 'number', but the number it holds has no exact 'number', as it is a 'i64'
+  console.log(f(9007199254740993));
+}
+// case: predicate_number_inexact_comptime
+type W = i64 | string;
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function f(v: W): number {
+  return isNum(v) ? half(v) : -1;
+}
+const A = comptime f(9007199254740993);
+function main(): void {
+  console.log(A);
+}
+// error: this comptime code panicked: the type predicate 'isNum' said 'v' is 'number', but the number it holds has no exact 'number', as it is a 'i64'
+// case: predicate_integer_fraction
+function isInt(v: Ref<unknown>): v is i64 {
+  return typeof v === "number";
+}
+function twice(n: i64): i64 {
+  return n * 2;
+}
+function f(v: number | string): i64 {
+  return isInt(v) ? twice(v) : -1;
+}
+function main(): void {
+  // expect: 8
+  console.log(f(4.0));
+  // panic: the type predicate 'isInt' said 'v' is 'i64', but the number it holds has no exact 'i64', as it is a 'number'
+  console.log(f(4.5));
+}
+// case: predicate_enum_of_number
+enum Level {
+  Lo = 1,
+  Hi = 2,
+}
+function isNum(v: unknown): v is number {
+  return typeof v === "number";
+}
+function isLevel(v: unknown): v is Level {
+  return v === 1 || v === 2;
+}
+function name(v: Level): string {
+  return v === Level.Lo ? "lo" : "hi";
+}
+function level(v: number): string {
+  return isLevel(v) ? name(v) : "no";
+}
+function nested(v: i64 | string): string {
+  return isNum(v) && isLevel(v) ? name(v) : "no";
+}
+function main(): void {
+  // expect: lo no lo hi no no
+  console.log(
+    level(1.0),
+    level(2.5),
+    nested(1),
+    nested(2),
+    nested(7),
+    nested("a"),
+  );
+}
+// case: predicate_enum_of_number_release
+// mode: release
+enum Level {
+  Lo = 1,
+  Hi = 2,
+}
+function isNum(v: unknown): v is number {
+  return typeof v === "number";
+}
+function isLevel(v: unknown): v is Level {
+  return v === 1 || v === 2;
+}
+function name(v: Level): string {
+  return v === Level.Lo ? "lo" : "hi";
+}
+function level(v: number): string {
+  return isLevel(v) ? name(v) : "no";
+}
+function nested(v: i64 | string): string {
+  return isNum(v) && isLevel(v) ? name(v) : "no";
+}
+function main(): void {
+  // expect: lo no lo hi no no
+  console.log(
+    level(1.0),
+    level(2.5),
+    nested(1),
+    nested(2),
+    nested(7),
+    nested("a"),
+  );
+}
+// case: predicate_enum_of_number_comptime
+enum Level {
+  Lo = 1,
+  Hi = 2,
+}
+function isNum(v: unknown): v is number {
+  return typeof v === "number";
+}
+function isLevel(v: unknown): v is Level {
+  return v === 1 || v === 2;
+}
+function name(v: Level): string {
+  return v === Level.Lo ? "lo" : "hi";
+}
+function level(v: number): string {
+  return isLevel(v) ? name(v) : "no";
+}
+function nested(v: i64 | string): string {
+  return isNum(v) && isLevel(v) ? name(v) : "no";
+}
+function main(): void {
+  // expect: lo no lo hi no no
+  console.log(
+    comptime level(1.0),
+    comptime level(2.5),
+    comptime nested(1),
+    comptime nested(2),
+    comptime nested(7),
+    comptime nested("a"),
+  );
+}
+// case: predicate_lies_union_in_template
+function isNum(v: Ref<unknown>): v is number {
+  return true;
+}
+function f(v: i64 | string): string {
+  return isNum(v) ? `n${v}` : "no";
+}
+function g(v: i64 | string): string {
+  return `n${v}`;
+}
+function main(): void {
+  // expect: n3 n3 na
+  console.log(f(3), g(3), g("a"));
+  // panic: the type predicate 'isNum' said 'v' is 'number', but it holds a 'string'
+  console.log(f("a"));
+}
+// case: predicate_number_beside_brand
+type Metres = number & { readonly __brand: "Metres" };
+class G {
+  static is(v: Ref<unknown>): v is number {
+    return typeof v === "number";
+  }
+}
+function twice(o: { v: Metres | u64 }): string {
+  return G.is(o.v) ? `${o.v + o.v}` : "no";
+}
+function main(): void {
+  // expect: 14 5
+  console.log(twice({ v: 7 as u64 }), twice({ v: 2.5 as Metres }));
+  // panic: the type predicate 'G.static is' said 'o.v' is 'number', but the number it holds has no exact 'number', as it is a 'u64'
+  console.log(twice({ v: 9007199254740993 as u64 }));
+}
+// case: predicate_string_is_no_number
+type Slug = string & { readonly __brand: "Slug" };
+function isPart(v: Ref<unknown>): v is i64 | Slug {
+  return (
+    typeof v === "string" || (typeof v === "number" && Number.isInteger(v))
+  );
+}
+function part(v: number | "lo" | "x"): i64 | Slug {
+  if (isPart(v)) {
+    const c: i64 | Slug = v;
+    return c;
+  }
+  return 0;
+}
+function main(): void {
+  // panic: the type predicate 'isPart' said 'v' is 'i64 | string & { __brand: "Slug" }', but it holds a '"x"'
+  const p = part("x");
+  console.log(typeof p === "number");
+}
+// case: predicate_two_values
+// Each value is read as its own guard said, whichever of them is used first.
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function both(a: i64 | string, b: i64 | string): string {
+  return isNum(a) && isNum(b) ? `${half(a)} ${half(b)}` : "no";
+}
+function sum(a: i64 | string, b: u8 | null): string {
+  return isNum(a) && isNum(b) ? `${a + b} ${a < b}` : "no";
+}
+function early(a: i64 | string, b: i64 | string): number {
+  if (!isNum(a)) return -1;
+  if (!isNum(b)) return -2;
+  return half(a) + half(b);
+}
+function nested(a: i64 | string, b: i32 | null, c: Ref<u8 | string>): number {
+  if (isNum(a)) {
+    const first = half(a);
+    if (isNum(b)) {
+      if (isNum(c)) return first + half(b) + half(c);
+      return first + half(b);
+    }
+    return first;
+  }
+  return 0;
+}
+function twice(v: i64 | string): number {
+  const n = isNum(v) ? half(v) : 0;
+  const m = isNum(v) ? half(v) : 0;
+  return isNum(v) ? half(v) + n + m : 0;
+}
+function again(v: i64 | string): number {
+  if (!isNum(v)) return 0;
+  const n = half(v);
+  return isNum(v) && isNum(v) ? n + half(v) : -1;
+}
+function all(): string {
+  let out = `${both(5, 7)}, ${both(5, "b")}, ${sum(5, 7 as u8)}, ${early(5, 6)}`;
+  out += `, ${early("a", 6)}, ${early(5, "b")}`;
+  out += `, ${nested(5, 3 as i32, 1 as u8)}, ${nested(5, 3 as i32, "c")}`;
+  return `${out}, ${nested(5, null, "c")}, ${twice(5)}, ${twice("v")}, ${again(5)}`;
+}
+function main(): void {
+  console.log(all());
+}
+// expect: 2.5 3.5, no, 12 true, 5.5, -1, -2, 4.5, 4, 2.5, 7.5, 0, 5
+// case: predicate_two_values_release
+// mode: release
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function both(a: i64 | string, b: i64 | string): string {
+  return isNum(a) && isNum(b) ? `${half(a)} ${half(b)}` : "no";
+}
+function sum(a: i64 | string, b: u8 | null): string {
+  return isNum(a) && isNum(b) ? `${a + b} ${a < b}` : "no";
+}
+function early(a: i64 | string, b: i64 | string): number {
+  if (!isNum(a)) return -1;
+  if (!isNum(b)) return -2;
+  return half(a) + half(b);
+}
+function nested(a: i64 | string, b: i32 | null, c: Ref<u8 | string>): number {
+  if (isNum(a)) {
+    const first = half(a);
+    if (isNum(b)) {
+      if (isNum(c)) return first + half(b) + half(c);
+      return first + half(b);
+    }
+    return first;
+  }
+  return 0;
+}
+function twice(v: i64 | string): number {
+  const n = isNum(v) ? half(v) : 0;
+  const m = isNum(v) ? half(v) : 0;
+  return isNum(v) ? half(v) + n + m : 0;
+}
+function again(v: i64 | string): number {
+  if (!isNum(v)) return 0;
+  const n = half(v);
+  return isNum(v) && isNum(v) ? n + half(v) : -1;
+}
+function all(): string {
+  let out = `${both(5, 7)}, ${both(5, "b")}, ${sum(5, 7 as u8)}, ${early(5, 6)}`;
+  out += `, ${early("a", 6)}, ${early(5, "b")}`;
+  out += `, ${nested(5, 3 as i32, 1 as u8)}, ${nested(5, 3 as i32, "c")}`;
+  return `${out}, ${nested(5, null, "c")}, ${twice(5)}, ${twice("v")}, ${again(5)}`;
+}
+function main(): void {
+  console.log(all());
+}
+// expect: 2.5 3.5, no, 12 true, 5.5, -1, -2, 4.5, 4, 2.5, 7.5, 0, 5
+// case: predicate_two_values_comptime
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function both(a: i64 | string, b: i64 | string): string {
+  return isNum(a) && isNum(b) ? `${half(a)} ${half(b)}` : "no";
+}
+function sum(a: i64 | string, b: u8 | null): string {
+  return isNum(a) && isNum(b) ? `${a + b} ${a < b}` : "no";
+}
+function early(a: i64 | string, b: i64 | string): number {
+  if (!isNum(a)) return -1;
+  if (!isNum(b)) return -2;
+  return half(a) + half(b);
+}
+function nested(a: i64 | string, b: i32 | null, c: Ref<u8 | string>): number {
+  if (isNum(a)) {
+    const first = half(a);
+    if (isNum(b)) {
+      if (isNum(c)) return first + half(b) + half(c);
+      return first + half(b);
+    }
+    return first;
+  }
+  return 0;
+}
+function twice(v: i64 | string): number {
+  const n = isNum(v) ? half(v) : 0;
+  const m = isNum(v) ? half(v) : 0;
+  return isNum(v) ? half(v) + n + m : 0;
+}
+function again(v: i64 | string): number {
+  if (!isNum(v)) return 0;
+  const n = half(v);
+  return isNum(v) && isNum(v) ? n + half(v) : -1;
+}
+function all(): string {
+  let out = `${both(5, 7)}, ${both(5, "b")}, ${sum(5, 7 as u8)}, ${early(5, 6)}`;
+  out += `, ${early("a", 6)}, ${early(5, "b")}`;
+  out += `, ${nested(5, 3 as i32, 1 as u8)}, ${nested(5, 3 as i32, "c")}`;
+  return `${out}, ${nested(5, null, "c")}, ${twice(5)}, ${twice("v")}, ${again(5)}`;
+}
+const made = comptime all();
+function main(): void {
+  console.log(made);
+}
+// expect: 2.5 3.5, no, 12 true, 5.5, -1, -2, 4.5, 4, 2.5, 7.5, 0, 5
+// case: predicate_number_beside_literal
+// A number beside a literal of its own kind stays itself.
+type Id = i64 & { readonly __brand: "Id" };
+function isZero(v: Ref<unknown>): v is 0 | number {
+  return typeof v === "number";
+}
+function isSeven(v: Ref<unknown>): v is 7 | number {
+  return typeof v === "number";
+}
+function isMinus(v: Ref<unknown>): v is -3 | number {
+  return typeof v === "number";
+}
+function zero(v: 0 | number): string {
+  return `${v}`;
+}
+function lent(v: Ref<0 | number>): string {
+  return `${v}`;
+}
+function seven(v: 7 | number): string {
+  return `${v}`;
+}
+function minus(v: -3 | number): string {
+  return `${v}`;
+}
+function byZero(v: Id | 0): string {
+  return isZero(v) ? `${zero(v)} ${lent(v)}` : "no";
+}
+function bySeven(v: Id | 7 | string): string {
+  return isSeven(v) ? seven(v) : "no";
+}
+function byMinus(v: Id | -3): string {
+  return isMinus(v) ? minus(v) : "no";
+}
+function alone(v: Id): string {
+  return isSeven(v) ? seven(v) : "no";
+}
+function either(v: Id | string): string {
+  return isZero(v) ? zero(v) : "no";
+}
+function all(): string {
+  let out = `${byZero(9 as Id)}, ${byZero(0)}, ${bySeven(9 as Id)}`;
+  out += `, ${bySeven(7)}, ${bySeven("s")}`;
+  return `${out}, ${byMinus(9 as Id)}, ${byMinus(-3)}, ${alone(9 as Id)}, ${either(8 as Id)}`;
+}
+function main(): void {
+  console.log(all());
+}
+// expect: 9 9, 0 0, 9, 7, no, 9, -3, 9, 8
+// case: predicate_number_beside_literal_release
+// mode: release
+type Id = i64 & { readonly __brand: "Id" };
+function isZero(v: Ref<unknown>): v is 0 | number {
+  return typeof v === "number";
+}
+function isSeven(v: Ref<unknown>): v is 7 | number {
+  return typeof v === "number";
+}
+function isMinus(v: Ref<unknown>): v is -3 | number {
+  return typeof v === "number";
+}
+function zero(v: 0 | number): string {
+  return `${v}`;
+}
+function lent(v: Ref<0 | number>): string {
+  return `${v}`;
+}
+function seven(v: 7 | number): string {
+  return `${v}`;
+}
+function minus(v: -3 | number): string {
+  return `${v}`;
+}
+function byZero(v: Id | 0): string {
+  return isZero(v) ? `${zero(v)} ${lent(v)}` : "no";
+}
+function bySeven(v: Id | 7 | string): string {
+  return isSeven(v) ? seven(v) : "no";
+}
+function byMinus(v: Id | -3): string {
+  return isMinus(v) ? minus(v) : "no";
+}
+function alone(v: Id): string {
+  return isSeven(v) ? seven(v) : "no";
+}
+function either(v: Id | string): string {
+  return isZero(v) ? zero(v) : "no";
+}
+function all(): string {
+  let out = `${byZero(9 as Id)}, ${byZero(0)}, ${bySeven(9 as Id)}`;
+  out += `, ${bySeven(7)}, ${bySeven("s")}`;
+  return `${out}, ${byMinus(9 as Id)}, ${byMinus(-3)}, ${alone(9 as Id)}, ${either(8 as Id)}`;
+}
+function main(): void {
+  console.log(all());
+}
+// expect: 9 9, 0 0, 9, 7, no, 9, -3, 9, 8
+// case: predicate_number_beside_literal_comptime
+type Id = i64 & { readonly __brand: "Id" };
+function isZero(v: Ref<unknown>): v is 0 | number {
+  return typeof v === "number";
+}
+function isSeven(v: Ref<unknown>): v is 7 | number {
+  return typeof v === "number";
+}
+function isMinus(v: Ref<unknown>): v is -3 | number {
+  return typeof v === "number";
+}
+function zero(v: 0 | number): string {
+  return `${v}`;
+}
+function lent(v: Ref<0 | number>): string {
+  return `${v}`;
+}
+function seven(v: 7 | number): string {
+  return `${v}`;
+}
+function minus(v: -3 | number): string {
+  return `${v}`;
+}
+function byZero(v: Id | 0): string {
+  return isZero(v) ? `${zero(v)} ${lent(v)}` : "no";
+}
+function bySeven(v: Id | 7 | string): string {
+  return isSeven(v) ? seven(v) : "no";
+}
+function byMinus(v: Id | -3): string {
+  return isMinus(v) ? minus(v) : "no";
+}
+function alone(v: Id): string {
+  return isSeven(v) ? seven(v) : "no";
+}
+function either(v: Id | string): string {
+  return isZero(v) ? zero(v) : "no";
+}
+function all(): string {
+  let out = `${byZero(9 as Id)}, ${byZero(0)}, ${bySeven(9 as Id)}`;
+  out += `, ${bySeven(7)}, ${bySeven("s")}`;
+  return `${out}, ${byMinus(9 as Id)}, ${byMinus(-3)}, ${alone(9 as Id)}, ${either(8 as Id)}`;
+}
+const made = comptime all();
+function main(): void {
+  console.log(made);
+}
+// expect: 9 9, 0 0, 9, 7, no, 9, -3, 9, 8
+// case: predicate_number_no_room_to_write
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function f(given: i64 | string): number {
+  let v = given;
+  if (!isNum(v)) return -1;
+  const h = half(v);
+  // error: operator '+' cannot be applied to types 'i64 | string' and 'i64'
+  v += 1;
+  return h;
+}
+function main(): void {
+  console.log(f(5));
+}
+// case: predicate_number_no_room_in_field
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function f(o: Mut<{ v: i64 | string }>): number {
+  if (!isNum(o.v)) return -1;
+  // error: argument of type 'i64 | string' is not assignable to parameter of type 'number'
+  const h = half(o.v);
+  o.v += 1;
+  return h;
+}
+function main(): void {
+  let o: { v: i64 | string } = { v: 5 };
+  console.log(f(o));
+}
+// case: predicate_twice_reads_the_last
+// An enum's member stays one under a second yes, though the first said no more than `number`.
+enum Num {
+  One = 1,
+  Two = 2,
+}
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function total(v: boolean | Num): i64 {
+  let sum: i64 = 0;
+  if (isNum(v)) {
+    if (isNum(v)) sum += v;
+  }
+  return sum;
+}
+function main(): void {
+  console.log(total(Num.Two), total(true));
+}
+// expect: 2 0
+// case: predicate_brand_equals_enum
+enum Code {
+  Ok = 1,
+  Lost = 2,
+}
+type Small = u8 & { readonly __b: "Small" };
+function isAnyNum(v: Ref<unknown>): v is number | Code {
+  return typeof v === "number";
+}
+function isOk(v: Small | null): string {
+  return isAnyNum(v) ? `${v === Code.Ok}` : "no";
+}
+function main(): void {
+  console.log(isOk(1 as u8 as Small), isOk(2 as u8 as Small), isOk(null));
+}
+// expect: true false no
+// case: predicate_brand_equals_enum_release
+// mode: release
+enum Code {
+  Ok = 1,
+  Lost = 2,
+}
+type Small = u8 & { readonly __b: "Small" };
+function isAnyNum(v: Ref<unknown>): v is number | Code {
+  return typeof v === "number";
+}
+function isOk(v: Small | null): string {
+  return isAnyNum(v) ? `${v === Code.Ok}` : "no";
+}
+function main(): void {
+  console.log(isOk(1 as u8 as Small), isOk(2 as u8 as Small), isOk(null));
+}
+// expect: true false no
+// case: predicate_largest_u128_as_single
+function isSingle(v: Ref<unknown>): v is f32 {
+  return typeof v === "number";
+}
+function text(v: u128 | string): string {
+  return isSingle(v) ? `${v}` : "text";
+}
+function main(): void {
+  console.log(text(340282366920938463463374607431768211455));
+}
+// panic: the type predicate 'isSingle' said 'v' is 'f32', but the number it holds has no exact 'f32', as it is a 'u128'
+// case: predicate_largest_u128_as_single_release
+// mode: release
+function isSingle(v: Ref<unknown>): v is f32 {
+  return typeof v === "number";
+}
+function text(v: u128 | string): string {
+  return isSingle(v) ? `${v}` : "text";
+}
+function main(): void {
+  console.log(text(340282366920938463463374607431768211455));
+}
+// panic: the type predicate 'isSingle' said 'v' is 'f32', but the number it holds has no exact 'f32', as it is a 'u128'
+// case: predicate_largest_u128_as_single_comptime
+function isSingle(v: Ref<unknown>): v is f32 {
+  return typeof v === "number";
+}
+function text(v: u128 | string): string {
+  return isSingle(v) ? `${v}` : "text";
+}
+const shown = comptime text(340282366920938463463374607431768211455);
+function main(): void {
+  console.log(shown);
+}
+// error: this comptime code panicked: the type predicate 'isSingle' said 'v' is 'f32', but
+// case: predicate_small_integer_negated
+// A `u8` has no `-v`, but the number it was told to be has.
+function isWhole(v: Ref<unknown>): v is u8 {
+  return typeof v === "number" && v % 1 === 0;
+}
+function flipped(v: number | null): string {
+  if (!isWhole(v)) return "none";
+  return `${-v}`;
+}
+function main(): void {
+  console.log(flipped(2.0), flipped(0.5), flipped(null));
+}
+// expect: -2 none none
+// case: predicate_small_integer_negated_release
+// mode: release
+function isWhole(v: Ref<unknown>): v is u8 {
+  return typeof v === "number" && v % 1 === 0;
+}
+function flipped(v: number | null): string {
+  if (!isWhole(v)) return "none";
+  return `${-v}`;
+}
+function main(): void {
+  console.log(flipped(2.0), flipped(0.5), flipped(null));
+}
+// expect: -2 none none
+// case: predicate_small_integer_beside_enum
+enum Level {
+  Low = "low",
+  High = "high",
+}
+function isNum(v: Ref<unknown>): v is u8 | Level {
+  return typeof v === "number";
+}
+function flipped(v: i32 | null): string {
+  return isNum(v) ? `${-v}` : "none";
+}
+function kind(v: u64 | u8): string {
+  return isNum(v) ? `${v === 2} ${v}` : "none";
+}
+function main(): void {
+  console.log(flipped(7), flipped(null), kind(2 as u64), kind(3 as u8));
+}
+// expect: -7 none true 2 false 3
+// case: predicate_small_integer_beside_enum_release
+// mode: release
+enum Level {
+  Low = "low",
+  High = "high",
+}
+function isNum(v: Ref<unknown>): v is u8 | Level {
+  return typeof v === "number";
+}
+function flipped(v: i32 | null): string {
+  return isNum(v) ? `${-v}` : "none";
+}
+function kind(v: u64 | u8): string {
+  return isNum(v) ? `${v === 2} ${v}` : "none";
+}
+function main(): void {
+  console.log(flipped(7), flipped(null), kind(2 as u64), kind(3 as u8));
+}
+// expect: -7 none true 2 false 3
+// case: predicate_number_as_brand
+type Count = Brand<i64, "Count">;
+type Small = Brand<u8, "Small">;
+function isCount(v: Ref<unknown>): v is Count {
+  return typeof v === "number";
+}
+function isSmall(v: Ref<unknown>): v is Small {
+  return typeof v === "number";
+}
+function next(v: Count): i64 {
+  return v + 1;
+}
+function count(v: i32 | i64 | number | null): string {
+  return isCount(v) ? `${next(v)} ${-v}` : "none";
+}
+function small(v: u8 | u64): string {
+  return isSmall(v) ? `${v} ${v === 2}` : "none";
+}
+function main(): void {
+  console.log(count(7 as i32), count(8), count(9.0), count(null));
+  console.log(small(2 as u64), small(3 as u8));
+}
+// expect: 8 -7 9 -8 10 -9 none
+// expect: 2 true 3 false
+// case: predicate_number_as_brand_release
+// mode: release
+type Count = Brand<i64, "Count">;
+type Small = Brand<u8, "Small">;
+function isCount(v: Ref<unknown>): v is Count {
+  return typeof v === "number";
+}
+function isSmall(v: Ref<unknown>): v is Small {
+  return typeof v === "number";
+}
+function next(v: Count): i64 {
+  return v + 1;
+}
+function count(v: i32 | i64 | number | null): string {
+  return isCount(v) ? `${next(v)} ${-v}` : "none";
+}
+function small(v: u8 | u64): string {
+  return isSmall(v) ? `${v} ${v === 2}` : "none";
+}
+function main(): void {
+  console.log(count(7 as i32), count(8), count(9.0), count(null));
+  console.log(small(2 as u64), small(3 as u8));
+}
+// expect: 8 -7 9 -8 10 -9 none
+// expect: 2 true 3 false
+// case: predicate_number_past_brand
+type Count = Brand<i64, "Count">;
+type Small = Brand<u8, "Small">;
+function isCount(v: Ref<unknown>): v is Count {
+  return typeof v === "number";
+}
+function isSmall(v: Ref<unknown>): v is Small {
+  return typeof v === "number";
+}
+function next(v: Count): i64 {
+  return v + 1;
+}
+function count(v: i32 | i64 | number | null): string {
+  return isCount(v) ? `${next(v)} ${-v}` : "none";
+}
+function small(v: u8 | u64): string {
+  return isSmall(v) ? `${v} ${v === 2}` : "none";
+}
+function main(): void {
+  console.log(count(1), small(300 as u64));
+}
+// panic: the type predicate 'isSmall' said 'v' is
+// case: predicate_number_past_brand_release
+// mode: release
+type Count = Brand<i64, "Count">;
+type Small = Brand<u8, "Small">;
+function isCount(v: Ref<unknown>): v is Count {
+  return typeof v === "number";
+}
+function isSmall(v: Ref<unknown>): v is Small {
+  return typeof v === "number";
+}
+function next(v: Count): i64 {
+  return v + 1;
+}
+function count(v: i32 | i64 | number | null): string {
+  return isCount(v) ? `${next(v)} ${-v}` : "none";
+}
+function small(v: u8 | u64): string {
+  return isSmall(v) ? `${v} ${v === 2}` : "none";
+}
+function main(): void {
+  console.log(count(1), small(300 as u64));
+}
+// panic: the type predicate 'isSmall' said 'v' is
+// case: predicate_number_beside_strings
+type Es = "lo" | "hi";
+function isByte(v: Ref<unknown>): v is u8 | Es {
+  return v === "lo" || v === "hi" || (typeof v === "number" && v < 256);
+}
+function isWhole(v: Ref<unknown>): v is i64 | Es {
+  return v === "lo" || v === "hi" || (typeof v === "number" && v % 1 === 0);
+}
+function name(v: u8 | Es): string {
+  return typeof v === "string" ? v : `num ${v}`;
+}
+function byte(v: number | string): string {
+  return isByte(v) ? name(v) : "other";
+}
+function whole(v: number | string): string {
+  return isWhole(v) ? `<${v}>` : "other";
+}
+function all(): string {
+  return `${byte(5.0)} ${byte("lo")} ${whole(5.0)}`;
+}
+const CT = comptime all();
+function main(): void {
+  console.log(byte(5.0), byte("lo"), byte("x"), whole(5.0), whole("hi"));
+  console.log(CT);
+}
+// expect: num 5 lo other <5> <hi>
+// expect: num 5 lo <5>
+// case: comptime_union_f32_text
+function plus(v: f32 | string): string {
+  return "" + v;
+}
+function grown(v: f32 | string): string {
+  let s = "<";
+  s += v;
+  s += `${v}`;
+  return s;
+}
+function told(v: f32 | string): string {
+  return String(v);
+}
+function first(vs: (f32 | string)[]): string {
+  return vs[0]! + "!";
+}
+function all(): string {
+  return `${plus(0.1)} ${grown(0.1)} ${told(0.1)} ${first([0.1 as f32])} ${plus("x")}`;
+}
+const CT = comptime all();
+function main(): void {
+  console.log(all());
+  console.log(CT);
+}
+// expect: 0.1 <0.10.1 0.1 0.1! x
+// expect: 0.1 <0.10.1 0.1 0.1! x
+// case: predicate_number_beside_literal_past
+type Size = u8 | 300 | "lo";
+function isSize(v: Ref<unknown>): v is Size {
+  return v === "lo" || v === 300 || (typeof v === "number" && v < 256);
+}
+function show(v: Size): string {
+  return `<${v}>`;
+}
+function f(v: number | string): string {
+  return isSize(v) ? show(v) : "no";
+}
+function g(v: i64 | string): string {
+  if (isSize(v)) return show(v);
+  return "no";
+}
+function pick(v: number | string): Size {
+  return isSize(v) ? v : "lo";
+}
+type Small = Brand<u8, "Small">;
+enum Big {
+  A = 300,
+  B = 301,
+}
+function isKnown(v: Ref<unknown>): v is Small | Big {
+  return v === 300 || v === 301 || (typeof v === "number" && v < 256);
+}
+function known(v: number | string): string {
+  if (!isKnown(v)) return "no";
+  const kept: Small | Big = v;
+  return `${kept}`;
+}
+const CT: Size = comptime pick(300.0);
+const KNOWN = comptime known(301.0);
+function main(): void {
+  console.log(f(5.0), f(300.0), f("lo"), f("hi"), g(5), g(300), g(301));
+  console.log(pick(300.0), pick(7.0), CT, show(CT));
+  console.log(known(300.0), known(301.0), known(9.0), known(302.0), KNOWN);
+}
+// expect: <5> <300> <lo> no <5> <300> no
+// expect: 300 7 300 <300>
+// expect: 300 301 9 no 301
+
+// case: guard_no_right_comptime
+enum Es {
+  Lo = "lo",
+  Hi = "hi",
+}
+function isSmall(v: Ref<unknown>): v is u8 | 1 | 2 {
+  return typeof v === "number";
+}
+function isPart(v: Ref<unknown>): v is u8 | Es {
+  return typeof v === "number";
+}
+// A bigint equals no number, so a no about one is right.
+function big(v: u8 | 1 | 2 | bigint): string {
+  return isSmall(v) ? `${v === 2}` : "big";
+}
+function text(v: u8 | "a" | "lo"): string {
+  return isPart(v) ? `${v + 1}` : "text";
+}
+const a = comptime big(1n);
+const b = comptime big(2);
+const c = comptime text("lo");
+const d = comptime text(3 as u8);
+function main(): void {
+  // expect: big true text 4
+  console.log(a, b, c, d);
+  // expect: big true text 4
+  console.log(big(1n), big(2), text("lo"), text(3 as u8));
+}
+
+// case: guard_leaves_nothing_compared_comptime
+enum Es {
+  Lo = "lo",
+  Hi = "hi",
+}
+function isPart(v: Ref<unknown>): v is u8 | Es {
+  return typeof v === "number";
+}
+function f(v: i32 | i64): string {
+  if (isPart(v)) return `${v === 0.5}`;
+  return "no";
+}
+const a = comptime f(2);
+function main(): void {
+  console.log(a);
+}
+// error: this comptime code panicked: the type predicate 'isPart' said 'v' is 'u8 | Es.Hi | Es.Lo', but it holds a 'i32 | i64'
+
+// case: guard_leaves_nothing_compared_release
+// mode: release
+enum Es {
+  Lo = "lo",
+  Hi = "hi",
+}
+function isPart(v: Ref<unknown>): v is u8 | Es {
+  return typeof v === "number";
+}
+function f(v: i32 | i64): string {
+  if (isPart(v)) return `${v === 0.5}`;
+  return "no";
+}
+function main(): void {
+  console.log(f(2));
+}
+// panic: the type predicate 'isPart' said 'v' is 'u8 | Es.Hi | Es.Lo', but it holds a 'i32 | i64'
+
+// case: guard_leaves_nothing_negated_comptime
+enum En {
+  One = 1,
+  Two = 2,
+}
+function isEn(v: Ref<unknown>): v is En {
+  return typeof v === "number";
+}
+function f(v: u64 | string): string {
+  if (!isEn(v)) return "no";
+  return `${-v}`;
+}
+const a = comptime f(1 as u64);
+function main(): void {
+  console.log(a);
+}
+// error: this comptime code panicked: the type predicate 'isEn' said 'v' is 'En', but it holds a 'string | u64'
+
+// case: guard_single_comptime
+function isSingle(v: Ref<unknown>): v is f32 {
+  return typeof v === "number";
+}
+function half(x: f32): f32 {
+  return x / 2;
+}
+function f(v: number | string): string {
+  return isSingle(v) ? `${half(v)}` : "text";
+}
+const a = comptime f(0.5);
+const b = comptime f("a");
+function main(): void {
+  // expect: 0.25 text
+  console.log(a, b);
+}
+
+// case: guard_single_inexact_comptime
+function isSingle(v: Ref<unknown>): v is f32 {
+  return typeof v === "number";
+}
+function half(x: f32): f32 {
+  return x / 2;
+}
+function f(v: number | string): string {
+  return isSingle(v) ? `${half(v)}` : "text";
+}
+const a = comptime f(0.1);
+function main(): void {
+  console.log(a);
+}
+// error: this comptime code panicked: the type predicate 'isSingle' said 'v' is 'f32', but
+
+// case: guard_no_keeps_other_numbers
+function isAge(v: Ref<unknown>): v is number {
+  return typeof v === "number" && v >= 0 && v < 150;
+}
+function isByte(v: Ref<unknown>): v is u8 {
+  return typeof v === "number" && v >= 0 && v < 100;
+}
+function isLow(v: Ref<unknown>): v is i32 {
+  return typeof v === "number" && v < 100;
+}
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+class Span {
+  constructor(
+    public lo: number,
+    public hi: number,
+  ) {}
+  has(v: Ref<unknown>): v is number {
+    return typeof v === "number" && v >= this.lo && v <= this.hi;
+  }
+}
+function half(v: number): number {
+  return v / 2;
+}
+function byte(v: u8): string {
+  return `b${v}`;
+}
+function low(v: i32): string {
+  return `l${v}`;
+}
+function plain(v: i64 | string): number {
+  return isAge(v) ? half(v) : -1;
+}
+function early(v: i64 | string): string {
+  if (!isAge(v)) return typeof v === "string" ? `s${v.length}` : `n${v + 1}`;
+  return `${half(v)}`;
+}
+function small(v: i64 | string): string {
+  return isByte(v) ? byte(v) : `no${v}`;
+}
+function wide(v: u16 | string): string {
+  return isLow(v) ? low(v) : `no${v}`;
+}
+function within(s: Ref<Span>, v: i64 | string): string {
+  return s.has(v) ? `${half(v)}` : "out";
+}
+function ands(v: i64 | string): string {
+  if (typeof v !== "string" && isAge(v) && half(v) > 1) return `${half(v)}`;
+  if (!isAge(v) || half(v) < 1) return `no${v}`;
+  return "one";
+}
+function twice(v: i64 | string): string {
+  if (isNum(v)) return isAge(v) ? `${half(v)}` : `old${half(v)}`;
+  return `${v}`;
+}
+function first(xs: Ref<(i64 | string)[]>): number {
+  let i: usize = 0;
+  while (i < xs.length) {
+    const x = xs[i]!;
+    if (isAge(x)) return half(x);
+    i++;
+  }
+  return -1;
+}
+function all(): string {
+  const span = new Span(0, 9);
+  const ages = `${plain(40)} ${plain("a")} ${plain(200)}`;
+  const exits = `${early(40)} ${early("abc")} ${early(200)}`;
+  const bytes = `${small(5)} ${small(200)} ${small("x")}`;
+  const kinds = `${wide(5)} ${wide(200)} ${ands(40)} ${ands(1)} ${ands(200)}`;
+  const spans = `${within(span, 4)} ${within(span, 30)}`;
+  const again = `${twice(40)} ${twice(200)} ${twice("t")}`;
+  const found = `${first(["a", 200, 6])} ${first([200, "b"])}`;
+  return `${ages} ${exits} ${bytes} ${kinds} ${spans} ${again} ${found}`;
+}
+function main(): void {
+  // expect: 20 -1 -1 20 s3 n201 b5 no200 nox l5 no200 20 no1 no200 2 out 20 old100 t 3 -1
+  console.log(all());
+}
+
+// case: guard_no_keeps_other_numbers_release
+// mode: release
+function isAge(v: Ref<unknown>): v is number {
+  return typeof v === "number" && v >= 0 && v < 150;
+}
+function isByte(v: Ref<unknown>): v is u8 {
+  return typeof v === "number" && v >= 0 && v < 100;
+}
+function isLow(v: Ref<unknown>): v is i32 {
+  return typeof v === "number" && v < 100;
+}
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+class Span {
+  constructor(
+    public lo: number,
+    public hi: number,
+  ) {}
+  has(v: Ref<unknown>): v is number {
+    return typeof v === "number" && v >= this.lo && v <= this.hi;
+  }
+}
+function half(v: number): number {
+  return v / 2;
+}
+function byte(v: u8): string {
+  return `b${v}`;
+}
+function low(v: i32): string {
+  return `l${v}`;
+}
+function plain(v: i64 | string): number {
+  return isAge(v) ? half(v) : -1;
+}
+function early(v: i64 | string): string {
+  if (!isAge(v)) return typeof v === "string" ? `s${v.length}` : `n${v + 1}`;
+  return `${half(v)}`;
+}
+function small(v: i64 | string): string {
+  return isByte(v) ? byte(v) : `no${v}`;
+}
+function wide(v: u16 | string): string {
+  return isLow(v) ? low(v) : `no${v}`;
+}
+function within(s: Ref<Span>, v: i64 | string): string {
+  return s.has(v) ? `${half(v)}` : "out";
+}
+function ands(v: i64 | string): string {
+  if (typeof v !== "string" && isAge(v) && half(v) > 1) return `${half(v)}`;
+  if (!isAge(v) || half(v) < 1) return `no${v}`;
+  return "one";
+}
+function twice(v: i64 | string): string {
+  if (isNum(v)) return isAge(v) ? `${half(v)}` : `old${half(v)}`;
+  return `${v}`;
+}
+function first(xs: Ref<(i64 | string)[]>): number {
+  let i: usize = 0;
+  while (i < xs.length) {
+    const x = xs[i]!;
+    if (isAge(x)) return half(x);
+    i++;
+  }
+  return -1;
+}
+function all(): string {
+  const span = new Span(0, 9);
+  const ages = `${plain(40)} ${plain("a")} ${plain(200)}`;
+  const exits = `${early(40)} ${early("abc")} ${early(200)}`;
+  const bytes = `${small(5)} ${small(200)} ${small("x")}`;
+  const kinds = `${wide(5)} ${wide(200)} ${ands(40)} ${ands(1)} ${ands(200)}`;
+  const spans = `${within(span, 4)} ${within(span, 30)}`;
+  const again = `${twice(40)} ${twice(200)} ${twice("t")}`;
+  const found = `${first(["a", 200, 6])} ${first([200, "b"])}`;
+  return `${ages} ${exits} ${bytes} ${kinds} ${spans} ${again} ${found}`;
+}
+function main(): void {
+  // expect: 20 -1 -1 20 s3 n201 b5 no200 nox l5 no200 20 no1 no200 2 out 20 old100 t 3 -1
+  console.log(all());
+}
+
+// case: guard_no_keeps_other_numbers_comptime
+function isAge(v: Ref<unknown>): v is number {
+  return typeof v === "number" && v >= 0 && v < 150;
+}
+function isByte(v: Ref<unknown>): v is u8 {
+  return typeof v === "number" && v >= 0 && v < 100;
+}
+function isLow(v: Ref<unknown>): v is i32 {
+  return typeof v === "number" && v < 100;
+}
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+class Span {
+  constructor(
+    public lo: number,
+    public hi: number,
+  ) {}
+  has(v: Ref<unknown>): v is number {
+    return typeof v === "number" && v >= this.lo && v <= this.hi;
+  }
+}
+function half(v: number): number {
+  return v / 2;
+}
+function byte(v: u8): string {
+  return `b${v}`;
+}
+function low(v: i32): string {
+  return `l${v}`;
+}
+function plain(v: i64 | string): number {
+  return isAge(v) ? half(v) : -1;
+}
+function early(v: i64 | string): string {
+  if (!isAge(v)) return typeof v === "string" ? `s${v.length}` : `n${v + 1}`;
+  return `${half(v)}`;
+}
+function small(v: i64 | string): string {
+  return isByte(v) ? byte(v) : `no${v}`;
+}
+function wide(v: u16 | string): string {
+  return isLow(v) ? low(v) : `no${v}`;
+}
+function within(s: Ref<Span>, v: i64 | string): string {
+  return s.has(v) ? `${half(v)}` : "out";
+}
+function ands(v: i64 | string): string {
+  if (typeof v !== "string" && isAge(v) && half(v) > 1) return `${half(v)}`;
+  if (!isAge(v) || half(v) < 1) return `no${v}`;
+  return "one";
+}
+function twice(v: i64 | string): string {
+  if (isNum(v)) return isAge(v) ? `${half(v)}` : `old${half(v)}`;
+  return `${v}`;
+}
+function first(xs: Ref<(i64 | string)[]>): number {
+  let i: usize = 0;
+  while (i < xs.length) {
+    const x = xs[i]!;
+    if (isAge(x)) return half(x);
+    i++;
+  }
+  return -1;
+}
+function all(): string {
+  const span = new Span(0, 9);
+  const ages = `${plain(40)} ${plain("a")} ${plain(200)}`;
+  const exits = `${early(40)} ${early("abc")} ${early(200)}`;
+  const bytes = `${small(5)} ${small(200)} ${small("x")}`;
+  const kinds = `${wide(5)} ${wide(200)} ${ands(40)} ${ands(1)} ${ands(200)}`;
+  const spans = `${within(span, 4)} ${within(span, 30)}`;
+  const again = `${twice(40)} ${twice(200)} ${twice("t")}`;
+  const found = `${first(["a", 200, 6])} ${first([200, "b"])}`;
+  return `${ages} ${exits} ${bytes} ${kinds} ${spans} ${again} ${found}`;
+}
+const CT = comptime all();
+function main(): void {
+  // expect: 20 -1 -1 20 s3 n201 b5 no200 nox l5 no200 20 no1 no200 2 out 20 old100 t 3 -1
+  console.log(CT);
+}
+
+// case: guard_no_about_the_kind_held
+function isAge(v: Ref<unknown>): v is i64 {
+  return typeof v === "number" && v < 150;
+}
+function f(v: i64 | string): string {
+  return isAge(v) ? `${v + 1}` : v;
+}
+function main(): void {
+  // expect: 41 a
+  console.log(f(40), f("a"));
+  console.log(f(200));
+}
+// panic: the type predicate 'isAge' said 'v' is not 'i64', but it holds a 'i64'
+
+// case: guard_no_after_converted
+function isAny(v: Ref<unknown>): v is number | string {
+  return true;
+}
+function isText(v: Ref<unknown>): v is string | u8 {
+  return typeof v === "string";
+}
+function isAge(v: Ref<unknown>): v is number {
+  return typeof v === "number" && v < 150;
+}
+function half(v: number): number {
+  return v / 2;
+}
+function f(v: i64 | string | null): string {
+  if (!isAny(v)) return "null";
+  if (isText(v)) return "text";
+  return `${half(v)}`;
+}
+function g(v: i64 | string | null): string {
+  if (!isAny(v)) return "null";
+  if (isAge(v)) return `${half(v)}`;
+  return v.toUpperCase();
+}
+const CT = comptime f(5);
+function main(): void {
+  // expect: 2.5 100 text 20 A 2.5
+  console.log(f(5), f(200), f("a"), g(40), g("a"), CT);
+  console.log(g(200));
+}
+// panic: the type predicate 'isAge' said 'v' is not 'number', but it holds a 'i64'
+
+// case: guard_two_number_kinds
+function isWhole(v: Ref<unknown>): v is i32 | f32 {
+  return typeof v === "number";
+}
+function isCount(v: Ref<unknown>): v is u8 | i64 {
+  return typeof v === "number";
+}
+function name(v: i32 | f32): string {
+  return `w${v}`;
+}
+function count(v: u8 | i64): string {
+  return `c${v}`;
+}
+function f(v: i64 | string): string {
+  return isWhole(v) ? name(v) : `no${v}`;
+}
+function g(v: number | string): string {
+  return isCount(v) ? count(v) : `no${v}`;
+}
+function h(v: number): string {
+  return isWhole(v) ? `${v + 1}` : "no";
+}
+const CT = [comptime f(5), comptime g(300), comptime h(2.5)];
+function main(): void {
+  // expect: w5 noa c300 c5 noa 3.5
+  console.log(f(5), f("a"), g(300), g(5), g("a"), h(2.5));
+  // expect: w5 c300 3.5
+  console.log(CT.join(" "));
+}
+
+// case: guard_two_number_kinds_release
+// mode: release
+function isWhole(v: Ref<unknown>): v is i32 | f32 {
+  return typeof v === "number";
+}
+function isCount(v: Ref<unknown>): v is u8 | i64 {
+  return typeof v === "number";
+}
+function name(v: i32 | f32): string {
+  return `w${v}`;
+}
+function count(v: u8 | i64): string {
+  return `c${v}`;
+}
+function f(v: i64 | string): string {
+  return isWhole(v) ? name(v) : `no${v}`;
+}
+function g(v: number | string): string {
+  return isCount(v) ? count(v) : `no${v}`;
+}
+function h(v: number): string {
+  return isWhole(v) ? `${v + 1}` : "no";
+}
+const CT = [comptime f(5), comptime g(300), comptime h(2.5)];
+function main(): void {
+  // expect: w5 noa c300 c5 noa 3.5
+  console.log(f(5), f("a"), g(300), g(5), g("a"), h(2.5));
+  // expect: w5 c300 3.5
+  console.log(CT.join(" "));
 }

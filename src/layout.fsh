@@ -27,6 +27,7 @@ import {
   type FutureType,
   type GeneratorType,
   type LiteralType,
+  type Numeric,
   type ObjectType,
   type Type,
   type UnionType,
@@ -1114,7 +1115,13 @@ export type Wanted =
   | { by: "category"; name: string }
   | { by: "key"; test: usize }
   | { by: "present" }
-  | { by: "gives"; type: Type; unknown: boolean }
+  // With `converts`, so does a number of another kind, or only one the type has exactly.
+  | {
+      by: "gives";
+      type: Type;
+      unknown: boolean;
+      converts?: "any" | "exact";
+    }
   | { by: "left"; type: Type };
 
 // A branch per member of a union, each giving its result to the `phi` where the branches join:
@@ -2057,6 +2064,79 @@ export class Conversions<H extends Slots> {
       : this.valuedIn(m, wanted.type);
   }
 
+  // The kind of number one held as `m` is converted to, where `wanted` takes one converted.
+  private convertsTo(
+    this: Mut<this>,
+    m: Type,
+    wanted: Ref<Wanted>,
+  ): Type | undefined {
+    if (wanted.by !== "gives" || wanted.converts === undefined)
+      return undefined;
+    return this.host.tables.typing.numberInto(m, wanted.type);
+  }
+
+  // Whether the number `v`, held as `from`, is the same number as a `to`.
+  private exactly(this: Mut<this>, v: string, from: Type, to: Type): string {
+    const plain = this.host.tables.typing.plainOf(from) as Numeric;
+    const kind = to as Numeric;
+    const whole = isInteger(plain) ? plain : kind;
+    if (!isInteger(whole)) {
+      if (kind === "f64") return "true";
+    } else if (kind === "f64" && integerInfo(whole).bits <= 32) return "true";
+    const held = this.convert(v, from, plain);
+    const made = this.cast(held, plain, kind);
+    if (isInteger(plain) && isInteger(kind))
+      return this.sameNumber(held, plain, made, kind);
+    const back = this.cast(made, kind, plain);
+    const same = this.host.temp();
+    const ll = this.ll(plain);
+    this.host.emit(
+      `${same} = ${isInteger(plain) ? "icmp eq" : "fcmp ueq"} ${ll} ${back}, ${held}`,
+    );
+    if (!isInteger(whole)) return same;
+    // One past the integer's range, which turns into its largest, isn't that.
+    const { bits, signed } = integerInfo(whole);
+    const double = isInteger(plain)
+      ? this.asDouble(made, kind)
+      : this.asDouble(held, plain);
+    const [below, both] = [this.host.temp(), this.host.temp()];
+    this.host.emit(
+      `${below} = fcmp olt double ${double}, 0x${(1023 + (bits as i64) - (signed ? 1 : 0)).toString(16).toUpperCase()}0000000000000`,
+    );
+    this.host.emit(`${both} = and i1 ${same}, ${below}`);
+    return both;
+  }
+
+  // One number type to another, as `as` converts it.
+  cast(this: Mut<this>, v: string, from: Type, to: Numeric): string {
+    if (
+      from === to ||
+      (this.ll(from) === this.ll(to) && isInteger(from) && isInteger(to))
+    )
+      return v;
+    const result = this.host.temp();
+    const [a, b] = [this.ll(from), this.ll(to)];
+    if (from === "boolean") this.host.emit(`${result} = zext i1 ${v} to ${b}`);
+    else if (isInteger(from) && isInteger(to)) {
+      const [wide, narrow] = [integerInfo(from).bits, integerInfo(to).bits];
+      this.host.emit(
+        `${result} = ${narrow < wide ? "trunc" : integerInfo(from).signed ? "sext" : "zext"} ${a} ${v} to ${b}`,
+      );
+    } else if (isInteger(from))
+      this.host.emit(
+        `${result} = ${integerInfo(from).signed ? "sitofp" : "uitofp"} ${a} ${v} to ${b}`,
+      );
+    else if (isInteger(to)) {
+      const intrinsic = `@llvm.fpto${integerInfo(to).signed ? "s" : "u"}i.sat.${b}.${a === "double" ? "f64" : "f32"}`;
+      this.host.intrinsics.add(`declare ${b} ${intrinsic}(${a})`);
+      this.host.emit(`${result} = call ${b} ${intrinsic}(${a} ${v})`);
+    } else
+      this.host.emit(
+        `${result} = ${to === "f64" ? "fpext" : "fptrunc"} ${a} ${v} to ${b}`,
+      );
+    return result;
+  }
+
   // Whether `v` holds a member `wanted` says yes to, looking into the block of a member that
   // holds itself, whose own members may answer differently.
   holdsWhere(
@@ -2088,7 +2168,14 @@ export class Conversions<H extends Slots> {
         this.host.emit(`${either} = or i1 ${held}, ${is}`);
         held = either;
       }
-      return held;
+      const into = this.convertsTo(type, wanted);
+      if (into === undefined) return held;
+      if (wanted.by === "gives" && wanted.converts === "any") return "true";
+      const exact = this.exactly(v, type, into);
+      if (exact === "true" || held === "false") return exact;
+      const kept = this.host.temp();
+      this.host.emit(`${kept} = or i1 ${held}, ${exact}`);
+      return kept;
     }
     const members = this.membersOf(type);
     let nested: Type[] = [];
@@ -2097,7 +2184,11 @@ export class Conversions<H extends Slots> {
       if (this.mixed(m, wanted) || (predicate && this.refTo(m) !== undefined))
         nested.push(m);
       else if (this.wants(wanted, m)) plain.push(m);
-      else if (this.askedOf(m, wanted).length > 0) nested.push(m);
+      else if (
+        this.askedOf(m, wanted).length > 0 ||
+        this.convertsTo(m, wanted) !== undefined
+      )
+        nested.push(m);
     }
     const direct = this.holds(v, type as UnionType, plain);
     if (nested.length === 0) return direct;
@@ -2149,6 +2240,41 @@ export class Conversions<H extends Slots> {
       result = next;
     }
     return result;
+  }
+
+  // Whether some member of the union `from` is a number of another kind than `to`, which one read
+  // as a `to` after a type predicate's yes is converted from.
+  private convertsInto(this: Mut<this>, from: Type, to: Type): boolean {
+    return (
+      isNumeric(to) &&
+      this.membersOf(from).some(
+        (m) => this.host.tables.typing.numberInto(m, to) !== undefined,
+      )
+    );
+  }
+
+  // The number a union holds, of whichever kind, as a `to`.
+  private numberFrom(
+    this: Mut<this>,
+    v: string,
+    from: UnionType,
+    to: Numeric,
+  ): string {
+    let b = this.branch(v, from, to);
+    for (let i: usize = 0; i < b.members.length; i++) {
+      const member = b.members[i]!;
+      const plain = this.host.tables.typing.plainOf(member);
+      if (!isNumeric(plain)) {
+        this.host.startBlock(b.cases[i]!);
+        this.armDone(b, to, "undef");
+        continue;
+      }
+      const part = this.arm(b, i, v, from);
+      const held = this.convert(part, member, plain);
+      const made = this.cast(held, plain, to);
+      this.armDone(b, to, made);
+    }
+    return this.joined(b, to);
   }
 
   // Whether a union holds `t` as one of its members.
@@ -2324,7 +2450,12 @@ export class Conversions<H extends Slots> {
       return this.convert(loaded, fromTo, to);
     }
     // A literal's value is known, so leaving one makes a constant, and entering one keeps nothing.
-    if (literal !== undefined && tk !== "union") return literal;
+    if (literal !== undefined && tk !== "union") {
+      const plain = this.host.tables.typing.plainOf(from);
+      return isNumeric(plain) && isNumeric(to)
+        ? this.cast(literal, plain, to as Numeric)
+        : literal;
+    }
     if (tk === "literal") return "zeroinitializer";
     if (
       fk === "union" &&
@@ -2338,6 +2469,8 @@ export class Conversions<H extends Slots> {
     }
     if (fk === "union") {
       const several = this.othersGive(from as UnionType, to);
+      if (this.convertsInto(from, to))
+        return this.numberFrom(v, from as UnionType, to as Numeric);
       if (this.within(to, from) && !several)
         return this.payload(v, from as UnionType, to);
       const box = this.boxHolding(from as UnionType, to);
@@ -2371,6 +2504,8 @@ export class Conversions<H extends Slots> {
       }
       return this.joined(b, to);
     }
+    if (isNumeric(from) && isNumeric(to))
+      return this.cast(v, from, to as Numeric);
     if (typeof from === "string" || typeof to === "string") return v;
     if (fk === "closure" || tk === "closure") return v;
     assert(
@@ -2474,6 +2609,12 @@ export class Conversions<H extends Slots> {
       return this.lend(place, held, to);
     }
     // An unknown narrowed to a number may hold another kind of number, converted on its way out.
+    if (
+      this.within(to, from) &&
+      !this.host.tables.typing.isUnknown(from) &&
+      this.convertsInto(from, to)
+    )
+      return this.lendNumber(v, from as UnionType, to as Numeric);
     if (this.isUnion(from) && this.lendsPayload(from as UnionType, to)) {
       const at = this.host.temp();
       this.host.emit(
@@ -2532,6 +2673,26 @@ export class Conversions<H extends Slots> {
       if (held !== m && pointsAt(this.host.tables.typing, from, held)) return m;
     }
     return undefined;
+  }
+
+  // A pointer to the `to` a union holds, or to one made from a number it holds of another kind.
+  private lendNumber(
+    this: Mut<this>,
+    v: string,
+    from: UnionType,
+    to: Numeric,
+  ): string {
+    const ll = this.ll(from);
+    const held = this.host.temp();
+    this.host.emit(`${held} = load ${ll}, ptr ${v}`);
+    const made = this.numberFrom(held, from, to);
+    const slot = this.host.lentSlot(to);
+    this.host.emit(`store ${this.ll(to)} ${made}, ptr ${slot}`);
+    const own = this.holds(held, from, [to]);
+    const [at, out] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${at} = getelementptr ${ll}, ptr ${v}, i32 0, i32 1`);
+    this.host.emit(`${out} = select i1 ${own}, ptr ${at}, ptr ${slot}`);
+    return out;
   }
 
   // Whether a union's payload is already a `to`: it holds `to`, or an object laid out alike,
@@ -2697,6 +2858,24 @@ export class Conversions<H extends Slots> {
     // is read by its value.
     let literals: Type[] = [];
     if (found.length === 0) literals = this.valuedIn(from, to);
+    // A number the union has another kind for goes in as that kind, or as a literal beside it where
+    // the kind has no such number.
+    if (found.length === 0) {
+      const number = this.host.tables.typing.numberInto(from, to);
+      if (number !== undefined) {
+        const turned = this.convert(v, from, number);
+        const made = this.inject(turned, number, to);
+        if (literals.length === 0) return made;
+        const exact = this.exactly(v, from, number);
+        const literal = this.asLiteral(v, from, literals, to);
+        const either = this.host.temp();
+        const ll = this.ll(to);
+        this.host.emit(
+          `${either} = select i1 ${exact}, ${ll} ${made}, ${ll} ${literal}`,
+        );
+        return either;
+      }
+    }
     if (literals.length > 0) return this.asLiteral(v, from, literals, to);
     assert(
       found.length > 0,
@@ -2886,16 +3065,18 @@ export class Conversions<H extends Slots> {
     const targets = this.membersOf(to);
     let held: Type[] = [];
     let open: boolean[] = [];
-    let valued: Type[][] = [];
     // A member that goes into the target as itself keeps its payload words: only its tag changes.
     let same: boolean[] = [];
     for (const m of members) {
       const into = this.host.tables.typing.membersFor(m, to);
       const direct = into.length > 0;
       const through = !direct && this.opened(m, to);
-      let literals: Type[] = [];
-      if (!direct && !through) literals = this.valuedIn(m, to);
-      if (!direct && !through && literals.length === 0) {
+      if (
+        !direct &&
+        !through &&
+        this.host.tables.typing.numberInto(m, to) === undefined &&
+        this.valuedIn(m, to).length === 0
+      ) {
         // Narrowing leaves a member out, but never what a reference points to.
         assert(
           this.refTo(m) === undefined,
@@ -2905,7 +3086,6 @@ export class Conversions<H extends Slots> {
       }
       held.push(m);
       open.push(through);
-      valued.push(literals);
       same.push(direct && into[0]! === m);
     }
     assert(
@@ -2970,9 +3150,7 @@ export class Conversions<H extends Slots> {
       else {
         const part = this.payload(v, from, member);
         const lent = this.host.tables.typing.optionRef(to);
-        if (valued[i]!.length > 0)
-          made = this.asLiteral(part, member, valued[i]!, to);
-        else if (!open[i]!) made = this.inject(part, member, to);
+        if (!open[i]!) made = this.inject(part, member, to);
         else if (lent === undefined) made = this.convert(part, member, to);
         else {
           const pointer = this.convert(part, member, lent);

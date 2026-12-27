@@ -104,6 +104,26 @@ true
 true
 ```
 
+## Templates write strings, numbers, booleans and bigints
+
+A template, `+` with a string and `String()` take a value of these types, or of a union made only of
+them. Anything else, an object or a `null` among them, is a compile error rather than
+`[object Object]`.
+
+```ts run
+function label(id: i64 | string | boolean): string {
+  return `id ${id}`;
+}
+
+function main() {
+  console.log(label(7), label("a"), label(true));
+}
+```
+
+```text
+id 7 id a id true
+```
+
 ## `Option` for absence
 
 A value that may be missing has the type `Option<T>`, written in TypeScript's own spelling too:

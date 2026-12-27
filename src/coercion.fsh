@@ -689,6 +689,13 @@ export class Coercion<C extends Context> {
       !this.ctx.tables().typing.fits(type, this.typing().rec(to).to)
     )
       throw new CompileError("E0101", message, e.start, e.end);
+    // A number read as a kind its place has no room for is a value of its own, which no change of
+    // the place reaches.
+    if (this.typing().rec(to).mutable && isNumeric(type)) {
+      const declared = lentType ?? this.ctx.instance().narrowedFields?.get(e);
+      if (declared !== undefined && !this.hasRoom(declared, type))
+        throw new CompileError("E0101", message, e.start, e.end);
+    }
     const unlocked = this.typing().rec(to).mutable
       ? this.ctx.tables().typing.unlocks(type, this.typing().rec(to).to)
       : undefined;
@@ -768,8 +775,20 @@ export class Coercion<C extends Context> {
     );
   }
 
+  // Whether a place declared `declared` can hold a number as the kind `type`, which it is read as.
+  private hasRoom(this: Mut<this>, declared: Type, type: Type): boolean {
+    return (
+      this.typing().isUnknown(declared) ||
+      membersOf(this.ctx.tables().typing, declared).some((m) =>
+        this.ctx.tables().typing.sameLowered(m, type),
+      )
+    );
+  }
+
   // Notes that a change to what a check read out of an `unknown` puts a `type` there, which the
-  // program may store in one nowhere else.
+  // program may store in one nowhere else. A number read as a kind the place has no room for can't
+  // be changed there.
+  /** @throws {CompileError} */
   private changesUnknown(this: Mut<this>, place: Ref<Expr>, type: Type): void {
     if (typeof type !== "string") return;
     const id =
@@ -778,8 +797,20 @@ export class Coercion<C extends Context> {
       id !== undefined
         ? this.ctx.view().arenas.localOf(id).type
         : this.ctx.instance().narrowedFields?.get(place);
-    if (declared !== undefined && this.typing().isUnknown(declared))
+    if (declared === undefined) return;
+    if (this.typing().isUnknown(declared))
       this.ctx.tables().typing.fits(type, declared);
+    else if (
+      this.ctx.tables().typing.readsNumber(declared, type) &&
+      !this.hasRoom(declared, type)
+    )
+      throw catalogued(
+        "E0101",
+        "expr.typeNotAssignable",
+        [this.typing().show(type), this.typing().show(declared)],
+        place.start,
+        place.end,
+      );
   }
 
   // Whether an `as` that only widens, or a `satisfies`, hands on a `?:` its operand chooses, through

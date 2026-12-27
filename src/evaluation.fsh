@@ -1332,10 +1332,12 @@ export class Evaluation<H extends CodegenHost> {
     const held4 = this.holding(result, type);
     const address2 = this.address(target);
     this.letGo(result, held4);
-    // An unknown may hold a number as another kind, so one written there goes in with its tag.
+    // A place may hold a number as another kind, so one written there goes in with its tag.
     const chosen =
       place !== type &&
-      (this.host.boxes(type, place) || this.host.tables.typing.isUnknown(place))
+      (this.host.boxes(type, place) ||
+        this.host.tables.typing.isUnknown(place) ||
+        this.host.tables.typing.readsNumber(place, type))
         ? this.host.convert(result, type, place)
         : result;
     this.replace(address2, place, chosen);
@@ -1371,8 +1373,9 @@ export class Evaluation<H extends CodegenHost> {
     if (this.host.needsDrop(type)) this.host.dispose(old, type);
   }
 
-  // Where a number read out of an `unknown` is lent to be changed: in its payload, once it is held
-  // there as the f64 it is read as. Undefined when `given` is no such place.
+  // Where a number read out of an `unknown`, or a union holding another kind, is lent to be changed:
+  // in its payload, once it is held there as the kind it is read as. Undefined when `given` is no
+  // such place.
   unknownNumber(this: Mut<this>, given: Ref<Expr>): string | undefined {
     const e = this.host.places().seenThrough(given);
     if (
@@ -1383,14 +1386,19 @@ export class Evaluation<H extends CodegenHost> {
     )
       return undefined;
     const whole = this.transfers().placeType(e);
-    if (!this.host.tables.typing.isUnknown(whole)) return undefined;
+    const kind = this.host.typeAt(e)!;
+    if (
+      !this.host.tables.typing.isUnknown(whole) &&
+      !this.host.tables.typing.readsNumber(whole, kind)
+    )
+      return undefined;
     const at = this.address(e);
     const held = this.host.temp();
     this.host.emit(`${held} = load ${this.host.llvm(whole)}, ptr ${at}`);
-    const read = this.host.convert(held, whole, "f64");
-    const made = this.host.convert(read, "f64", whole);
+    const read = this.host.convert(held, whole, kind);
+    const made = this.host.convert(read, kind, whole);
     this.host.emit(`store ${this.host.llvm(whole)} ${made}, ptr ${at}`);
-    return this.narrowedPlace(at, whole, "f64");
+    return this.narrowedPlace(at, whole, kind);
   }
 
   // Where a value of `want` lives inside a place holding a `whole`: a union narrowed to one
@@ -1904,10 +1912,33 @@ export class Evaluation<H extends CodegenHost> {
     return result;
   }
 
+  // A union of strings, numbers and booleans as the string its member writes, which is released
+  // when the statement ends.
+  private writtenHeld(this: Mut<this>, v: string, union: UnionType): string {
+    let b = new Conversions(this.host).branch(v, union, "string");
+    for (let i: usize = 0; i < b.members.length; i++) {
+      const member = b.members[i]!;
+      const plain = this.host.tables.typing.plainOf(member);
+      const part = new Conversions(this.host).arm(b, i, v, union);
+      const held = this.host.convert(part, member, plain);
+      const before = this.host.pending.length;
+      const text = this.written(held, plain);
+      // The arm's own string is given up where the arms join, and one it only reads is kept for it.
+      if (this.host.pending.length > before) this.host.pending.pop();
+      else this.host.copied(text, "string");
+      new Conversions(this.host).armDone(b, "string", text);
+    }
+    const result = new Conversions(this.host).joined(b, "string");
+    this.host.pending.push({ v: result, type: "string" });
+    return result;
+  }
+
   // A value as a string, written as JavaScript's `String(x)` would; a number's is a new string,
   // released when the statement ends.
   written(this: Mut<this>, v: string, type: Type): string {
     if (type === "string") return v;
+    if (this.host.kindOf(type) === "union")
+      return this.writtenHeld(v, type as UnionType);
     if (type === "bigint") {
       const digits = this.host.temp();
       this.host.emit(`${digits} = call ptr @fsh_rt_big_text(ptr ${v}, i64 10)`);

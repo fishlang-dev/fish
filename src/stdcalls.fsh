@@ -2318,10 +2318,12 @@ export class StdCalls<H extends CodegenHost> {
     const unknown = union?.unknown === true;
     const wanted = new Conversions(this.host).pointedAt(type);
     // An `unknown` holding any number holds JavaScript's `number`, read as an f64.
+    const converts = predicate.converts === true ? "exact" : undefined;
     const held = new Conversions(this.host).holdsWhere(v, whole, {
       by: "gives",
       type: wanted,
       unknown,
+      converts,
     });
     // What a value is read as after a yes may be less than the type, by what checks before left or
     // for one told by its value, or more, by the numbers the type has only as a `number`.
@@ -2343,6 +2345,7 @@ export class StdCalls<H extends CodegenHost> {
           by: "gives",
           type: found,
           unknown,
+          converts,
         });
         if (!unknown && predicate.also !== undefined) {
           const also = new Conversions(this.host).pointedAt(predicate.also!);
@@ -2368,19 +2371,33 @@ export class StdCalls<H extends CodegenHost> {
         }
       }
     }
-    let gone = union === undefined ? "false" : held;
+    // A number of another kind is still in what a no leaves, unless an answer before converted it.
+    const converted = predicate.converted === true ? "exact" : undefined;
+    let gone = "false";
+    if (union !== undefined)
+      gone =
+        converts === undefined
+          ? held
+          : new Conversions(this.host).holdsWhere(v, whole, {
+              by: "gives",
+              type: wanted,
+              unknown,
+            });
     // A guard may say no to a value of its type, as one for "lo" and "hi" that takes only "hi", so
     // for an `unknown` a no is wrong only where the value can't be read as what is left.
     if (
       predicate.left !== undefined &&
-      (unknown || union === undefined || predicate.forgets === true)
+      (unknown ||
+        union === undefined ||
+        predicate.forgets === true ||
+        converted !== undefined)
     ) {
       const rest = new Conversions(this.host).pointedAt(predicate.left!);
       const left = new Conversions(this.host).holdsWhere(
         v,
         whole,
-        unknown
-          ? { by: "gives", type: rest, unknown }
+        unknown || converted !== undefined
+          ? { by: "gives", type: rest, unknown, converts: converted }
           : { by: "left", type: rest },
       );
       gone = "false";
@@ -2410,6 +2427,8 @@ export class StdCalls<H extends CodegenHost> {
       const at = ats[k]!;
       const is = iss[k]!;
       this.host.startBlock(at);
+      if (k === 0 && converts !== undefined)
+        this.inexact(v, whole, wanted, held, name, placeName(arg), e);
       this.arrays().panicHeld(
         v,
         whole,
@@ -2418,6 +2437,40 @@ export class StdCalls<H extends CodegenHost> {
       );
     }
     this.host.startBlock(ok);
+  }
+
+  // Panics where a predicate rightly said `v` is a `type`, but no such number is exactly what it
+  // holds: `exact` says whether one is.
+  private inexact(
+    this: Mut<this>,
+    v: string,
+    whole: Type,
+    type: Type,
+    exact: string,
+    name: string,
+    place: string,
+    at: Ref<Span>,
+  ): void {
+    const number = new Conversions(this.host).holdsWhere(v, whole, {
+      by: "gives",
+      type,
+      unknown: false,
+      converts: "any",
+    });
+    const [lossy, not] = [this.host.label(), this.host.label()];
+    const [none, only] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${none} = xor i1 ${exact}, true`);
+    this.host.emit(`${only} = and i1 ${number}, ${none}`);
+    this.host.emit(`br i1 ${only}, label %${lossy}, label %${not}`);
+    this.host.startBlock(lossy);
+    const shown = brief(this.host.tables.typing.show(type));
+    this.arrays().panicHeld(
+      v,
+      whole,
+      `the type predicate '${name}' said '${place}' is '${shown}', but the number it holds has no exact '${shown}', as it is a`,
+      { start: at.start, end: at.end },
+    );
+    this.host.startBlock(not);
   }
 
   refused(this: Mut<this>, why: string): boolean {

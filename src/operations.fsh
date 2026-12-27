@@ -2369,6 +2369,24 @@ export class Operations<C extends Context> {
       type === "never"
     )
       return;
+    // A union of those is written as whichever it holds, but not under an answer nothing checks yet:
+    // the error has it checked.
+    const held = recOf(this.typing(), type);
+    if (
+      held?.kind === "union" &&
+      held.members.every((m) => {
+        const base = this.typing().unbranded(m);
+        const plain = this.typing().plainOf(base);
+        return (
+          isNumeric(plain) ||
+          plain === "string" ||
+          plain === "boolean" ||
+          plain === "bigint"
+        );
+      }) &&
+      !this.ctx.unchecked()
+    )
+      return;
     const hint =
       kindOf(this.typing(), type) === "class"
         ? `; give '${this.typing().show(type)}' a 'toString(): string' method to write it`
