@@ -7,6 +7,8 @@ import {
   type BodyId,
   type InstanceId,
   type LocalId,
+  type DynNarrower,
+  type DynSet,
   type DynTable,
   type Marks,
 } from "./arenas.fsh";
@@ -856,6 +858,8 @@ export type Tables = {
   // each interface method runs, then for each field the getter supplying it, or none when it is
   // a field. And each method call through a Dyn, with the receiver its interface declares.
   dynMembers: Map<string, DynTable>;
+  // The same for the values comptime boxed, which it needs before every body is checked.
+  comptimeDyns: Map<string, DynTable>;
   // A rewritten call of a prelude promise helper whose T, in a generic body, may be void in an
   // instance: its name and type arguments for a T that isn't, the void helper taking the rest.
   promiseVariants: NodeMap<Expr, { name: string; typeArgs: TypeNode[] }>;
@@ -863,6 +867,9 @@ export type Tables = {
   jsUses: Expr[];
   // The values given to `JSON.stringify` holding an `unknown`, checked once its members are known.
   unknownJson: Span[];
+  // The fields written through a Dyn, and those a value stored in one holds more narrowly.
+  dynSets: DynSet[];
+  dynNarrower: DynNarrower[];
   // The calls into a package, whose arguments cross by copy, so nothing moves into them.
   jsCrossings: NodeSet<Expr>;
   // The function each of a package's signatures is checked as, by its declaration.
@@ -1179,12 +1186,15 @@ export function newTables({
     restOptional: new NodeSet<Expr>(),
     computed: new NodeSet<Expr>(),
     dynMembers: new Map<string, DynTable>(),
+    comptimeDyns: new Map<string, DynTable>(),
     promiseVariants: new NodeMap<
       Expr,
       { name: string; typeArgs: TypeNode[] }
     >(),
     jsUses: [],
     unknownJson: [],
+    dynSets: [],
+    dynNarrower: [],
     jsCrossings: new NodeSet<Expr>(),
     jsBodies: new NodeMap<Stmt, BodyId>(),
     jsClasses: new Map<string, Interface>(),
@@ -1797,7 +1807,8 @@ export type Step =
 // owned trees, so a local's place, or a temporary's, is its frame and the steps into it. A
 // string's character can't be written. An element's or character's index was checked against
 // the length when the place was taken, `before` counting a rest tuple's fixed elements. An
-// accessor's runs its getter and setter, which only the interpreter can.
+// accessor's runs its getter and setter, which only the interpreter can; one read through a Dyn is
+// `through` the type its interface declares, and has neither where the value keeps a field.
 export type Place =
   | { kind: "place"; of: "local"; frame: usize; local: LocalId; path: Step[] }
   | { kind: "place"; of: "temp"; frame: usize; index: usize; path: Step[] }
@@ -1807,7 +1818,8 @@ export type Place =
       self: Place;
       name: string;
       getter: InstanceId | undefined;
-      setter: InstanceId;
+      setter: InstanceId | undefined;
+      through?: Type;
       at: Span;
     }
   | {

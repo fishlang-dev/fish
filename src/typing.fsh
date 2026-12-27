@@ -2969,9 +2969,14 @@ export class Typing {
     if (typeof t === "string") return false;
     let found =
       kind === "pattern" ? this.patterned.get(t) : this.branded.get(t);
+    if (found === false && this.holdsOpen.has(t)) this.holdsLooped = true;
     if (found === undefined) {
       if (kind === "pattern") this.patterned.set(t, false);
       else this.branded.set(t, false);
+      const outermost = this.holdsOpen.size === 0;
+      const looped = this.holdsLooped;
+      this.holdsLooped = false;
+      this.holdsOpen.add(t);
       const r = this.rec(t);
       const throwsList: Type[] =
         r.kind === "handle" && r.throws !== undefined ? [r.throws] : [];
@@ -2992,6 +2997,7 @@ export class Typing {
           for (const p of m.params) dynParts.push(p);
           dynParts.push(m.returns);
         }
+        for (const f of iface.fields) dynParts.push(f.type);
       }
       const parts: Type[] =
         r.kind === "union"
@@ -3028,9 +3034,25 @@ export class Typing {
       found = r.kind === kind || parts.some((p) => this.holdsKind(p, kind));
       if (kind === "pattern") this.patterned.set(t, found);
       else this.branded.set(t, found);
+      this.holdsOpen.delete(t);
+      // A no found while a type around it was still open is that type's to settle.
+      if (!found && this.holdsLooped) this.holdsUnsure.push(t);
+      this.holdsLooped = this.holdsLooped || looped;
+      if (outermost) {
+        if (found)
+          for (const u of this.holdsUnsure) {
+            if (kind === "pattern") this.patterned.delete(u);
+            else this.branded.delete(u);
+          }
+        this.holdsUnsure = [];
+        this.holdsLooped = false;
+      }
     }
     return found;
   }
+  private holdsOpen = new TypeSet<Exclude<Type, string>>();
+  private holdsUnsure: Exclude<Type, string>[] = [];
+  private holdsLooped = false;
   private patterned = new TypeMap<Exclude<Type, string>, boolean>();
 
   // Whether two types are one once lowered, except where `to` holds a pattern that lowering
@@ -3054,11 +3076,18 @@ export class Typing {
   }
 
   // Whether a value of `t` has a brand or a pattern where another holder of it can write: behind a
-  // mutable reference, in an Atomic, a Lock or a Cell, or in what its clones share.
+  // mutable reference, in an Atomic, a Lock or a Cell, in what its clones share, or in a Dyn's value.
   private writesKept(this: Mut<this>, t: Type): boolean {
     if (!this.holdsBrand(t) && !this.holdsPattern(t)) return false;
     return this.partsOf(t, true).some((u) => {
       const r = this.recOf(u);
+      if (r?.kind === "dyn") return this.dynTakesKept(r.of);
+      // A method giving a promise or a generator declares it unboxed.
+      if (
+        r?.kind === "interface" &&
+        this.carries(u as InterfaceType) !== undefined
+      )
+        return this.dynTakesKept(u as InterfaceType);
       const into =
         r?.kind === "ref" && r.mutable
           ? r.to
@@ -3071,6 +3100,65 @@ export class Typing {
         into !== undefined && (this.holdsBrand(into) || this.holdsPattern(into))
       );
     });
+  }
+
+  // Whether a write or a call through a Dyn of this interface gives its value a brand or a pattern,
+  // or gives out something that another holder can write one into.
+  private dynTakesKept(this: Mut<this>, of: InterfaceType): boolean {
+    if (this.takesAsked.has(of)) return false;
+    let takes: Type[] = [];
+    let gives: Type[] = [];
+    const given = this.carries(of);
+    const called = this.callableOf.get(of);
+    if (given !== undefined) {
+      gives.push(given);
+      const last = this.returned.get(of);
+      if (last !== undefined) gives.push(last);
+      const sent = this.sent.get(of);
+      if (sent !== undefined) takes.push(sent);
+    } else if (called !== undefined) {
+      const fn = this.rec(called);
+      takes.push(...fn.params);
+      gives.push(fn.returns);
+    } else {
+      const iface = this.rec(of);
+      for (const f of iface.fields) {
+        if (f.readonly === true) gives.push(f.type);
+        else takes.push(f.type);
+      }
+      for (const m of iface.methods) {
+        takes.push(...m.params);
+        gives.push(m.returns);
+      }
+    }
+    if (takes.some((p) => this.holdsBrand(p) || this.holdsPattern(p)))
+      return true;
+    // An interface whose methods give the interface itself is asked about once.
+    this.takesAsked.add(of);
+    const kept = gives.some((g) => this.writesKept(g));
+    this.takesAsked.delete(of);
+    return kept;
+  }
+  private takesAsked = new TypeSet<InterfaceType>();
+
+  // Whether what a Dyn of one interface gives is what one of the same interface over another type
+  // says, and what that one's methods take is what its own do. Writing a field is not asked about.
+  readsWider(this: Mut<this>, from: DynType, to: DynType): boolean {
+    if (this.lower(from) !== this.lower(to)) return false;
+    const narrow = this.dynInterface(from);
+    const wide = this.dynInterface(to);
+    const [a, b] = [this.rec(narrow), this.rec(wide)];
+    return (
+      a.generic !== undefined &&
+      b.generic !== undefined &&
+      a.fields.every((f, i) => this.fits(f.type, b.fields[i as usize]!.type)) &&
+      a.methods.every(
+        (m, i) =>
+          m.params.every((p, j) =>
+            this.fits(b.methods[i as usize]!.params[j as usize]!, p),
+          ) && this.fits(m.returns, b.methods[i as usize]!.returns),
+      )
+    );
   }
 
   // Whether a boxed promise or generator of one type is one of another laid out alike: what it
@@ -6849,7 +6937,29 @@ export class Typing {
       const of = this.generatorLowered(carrier, true, patterns) ?? carrier;
       return r.kind === "dyn" ? this.dynType(of) : of;
     }
+    if (r.kind === "dyn" && this.rec(r.of).generic !== undefined) {
+      const of = this.dynInterface(t as DynType, patterns);
+      return this.dynType(of);
+    }
     return this.lower(t);
+  }
+
+  // The interface of a Dyn, its type arguments standing for what they are, brands kept, and
+  // refinements and patterns too with `patterns`.
+  dynInterface(
+    this: Mut<this>,
+    t: DynType,
+    patterns: boolean = true,
+  ): InterfaceType {
+    const of = this.rec(t).of;
+    const r = this.rec(of);
+    if (r.generic === undefined) return of;
+    const args = r.generic.args.map((a) =>
+      this.lowerKeepingBrands(a, patterns),
+    );
+    return args.some((a, i) => a !== r.generic!.args[i as usize])
+      ? this.instanceInterface(of, args)
+      : of;
   }
 
   // Whether `replaced` would give `t` back unchanged under any swap of type parameters alone: it

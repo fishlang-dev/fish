@@ -56,12 +56,14 @@ import { taint } from "./taint.fsh";
 import { declaringName, refuseUnstable, warnings } from "./warnings.fsh";
 import { checkNoPanic } from "./nopanic.fsh";
 import { refuseHandedOn } from "./handedon.fsh";
+import { message } from "./messages.fsh";
 import { refuseHeldCopies } from "./heldcopies.fsh";
 import { refuseCrossings } from "./crossings.fsh";
 import { checkMemos } from "./memo.fsh";
 import { STD_BASE, STD_INTERNAL } from "./std.fsh";
 import {
   FILE_SPAN,
+  fileIndexAt,
   stdModuleAt,
   writtenAt,
   writtenError,
@@ -283,6 +285,8 @@ import {
   type TreeId,
   type Body,
   type ClassInfo,
+  type DynNarrower,
+  type DynSet,
   type DynTable,
   type Told,
   untold,
@@ -3426,6 +3430,8 @@ class Checker
   ): Type[] {
     let stores = new Map<string, DynTable>();
     let writes: Span[] = [];
+    let dynSets: DynSet[] = [];
+    let dynNarrower: DynNarrower[] = [];
     let shadows: { name: string; at: usize; outer: usize }[] = [];
     let holds: Type[] = [];
     let grouped = false;
@@ -3445,12 +3451,19 @@ class Checker
       const told: Ref<Told> = i.told;
       for (const [key, table] of told.stores) stores.set(key, table.clone());
       for (const w of told.writes) writes.push({ ...w });
+      // A generic body says what its instances do only for the types they are made with.
+      if (i.concrete) {
+        for (const s of told.dynSets) dynSets.push({ ...s });
+        for (const n of told.dynNarrower) dynNarrower.push({ ...n });
+      }
       for (const s of told.shadows) shadows.push({ ...s });
       holds.push(...told.holds);
       if (told.groups) grouped = true;
     }
     this.tables.dynMembers = stores;
     this.tables.unknownJson = writes;
+    this.tables.dynSets = dynSets;
+    this.tables.dynNarrower = dynNarrower;
     this.tables.shadows = shadows;
     this.tables.grouped = grouped;
     this.tables.disposing = [...this.tables.disposers.values()].filter((id) =>
@@ -5284,6 +5297,7 @@ class Checker
     holds.push(...this.tables.typing.notesHeld(declared));
     this.tables.typing.closeUnknown(holds);
     this.unknownJson();
+    this.dynWrites();
     this.tables.typing.layOutForCodegen();
     checkNoPanic(this.tables, compiledIds);
     refuseHandedOn(this.tables, compiledIds);
@@ -5481,6 +5495,90 @@ class Checker
     for (const [k, t] of types) instance.types.setValueById(k, t);
     for (const [k, t] of coercions) instance.coercions.setValueById(k, t);
     instance.returns = returns;
+  }
+
+  // A field written through a Dyn must take everything its interface's does in each value the
+  // program stores in that Dyn, which is known only now.
+  /** @throws {CompileError} */
+  private dynWrites(this: Mut<this>) {
+    let at: DynSet | undefined = undefined;
+    let held: DynNarrower | undefined = undefined;
+    const narrower = this.tables.dynNarrower.map((n) => ({ ...n }));
+    const sets = this.tables.dynSets.map((s) => ({ ...s }));
+    for (const n of narrower)
+      for (const s of sets)
+        if (
+          s.name === n.name &&
+          (at === undefined || s.start < at.start) &&
+          this.mayTakeLess(s, n)
+        ) {
+          at = { ...s };
+          held = { ...n };
+        }
+    if (at === undefined || held === undefined) return;
+    const inferred = this.inferredField(held.from, at.name);
+    const show = (t: Type) => this.tables.typing.show(t);
+    const [dyn, from] = [`Dyn<${show(held.of)}>`, show(held.from)];
+    const [keeps, takes] = [show(held.keeps), show(held.takes)];
+    const way =
+      inferred !== undefined
+        ? message("check.dynFieldDeclare", [`${at.name}: ${takes}${inferred}`])
+        : message("check.dynFieldSame", [at.name]);
+    let e = catalogued(
+      "E0101",
+      "check.dynFieldNarrower",
+      [at.name, `Dyn<${show(at.of)}>`, from, keeps, takes, way],
+      at.start,
+      at.end,
+    );
+    e.notes.push(noted("check.dynHeldHere", [from, dyn], held.start, held.end));
+    throw e;
+  }
+
+  // Whether a field written through one Dyn may be the field noted of another. One interface over
+  // types laid out alike has many names, and a Dyn of one may pass for a Dyn of the next, so they are
+  // compared as they are laid out, and by whether the field noted takes all that is written.
+  private mayTakeLess(
+    this: Mut<this>,
+    s: Ref<DynSet>,
+    n: Ref<DynNarrower>,
+  ): boolean {
+    const a = this.tables.typing.dynType(s.of);
+    const b = this.tables.typing.dynType(n.of);
+    if (this.tables.typing.lower(a) !== this.tables.typing.lower(b))
+      return false;
+    const takes = this.tables.typing.lowerKeepingBrands(s.takes, true);
+    return !this.tables.typing.fits(takes, n.keeps);
+  }
+
+  // The value an unannotated field of a class starts as, written ` = 1`, or nothing for a field
+  // whose type is written.
+  /** @throws {CompileError} */
+  private inferredField(
+    this: Mut<this>,
+    type: Type,
+    name: string,
+  ): string | undefined {
+    if (this.tables.typing.kindOf(type) !== "class") return undefined;
+    let id: ClassId | undefined = this.registry().classIdOf(type as ClassType);
+    while (id !== undefined) {
+      const c: Ref<ClassInfo> = this.tables.arenas.classOf(id);
+      const field = c.fields.find((f) => f.name === name);
+      if (field !== undefined) {
+        const init = field.init;
+        if (field.type !== undefined || init === undefined) return undefined;
+        const i = fileIndexAt(this.tables.files, init.start);
+        if (i < 0) return undefined;
+        const file: Ref<SourceFile> = this.tables.files[i as usize]!;
+        const text = file.src.slice(
+          (init.start - file.base) as i64,
+          (init.end - file.base) as i64,
+        );
+        return text.length > 40 || text.includes("\n") ? "" : ` = ${text}`;
+      }
+      id = c.base;
+    }
+    return undefined;
   }
 
   // A value given to `JSON.stringify` holding an `unknown` needs each type stored in one to have a

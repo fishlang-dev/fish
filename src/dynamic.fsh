@@ -1081,7 +1081,10 @@ export class Dynamic<H extends CodegenHost> {
         cg.startBlock(isFailed);
         const [error, next] = [cg.temp(), cg.temp()];
         cg.emit(`${error} = extractvalue ${cg.pollType(future)} ${raw}, 2`);
-        const converted = cg.convert(error, own, thrown);
+        const converted = new Transfers(cg).resultAs(error, own, thrown, {
+          start: 0,
+          end: 0,
+        });
         const line = `${next} = insertvalue ${cg.pollType(shape)} ${out}, ${cg.llvm(thrown)} ${converted}, 2`;
         cg.emit(line);
         cg.emit(`ret ${cg.pollType(shape)} ${next}`);
@@ -1411,7 +1414,12 @@ export class Dynamic<H extends CodegenHost> {
     this.host.startBlock(bad);
     this.host.emit(`${error} = extractvalue ${shape} ${raw}, 2`);
     this.host.emit(`${failure} = insertvalue ${returns} undef, i1 true, 0`);
-    const line = `${made} = insertvalue ${returns} ${failure}, ${this.host.llvm(m.throws!)} ${this.host.convert(error, thrown, m.throws!)}, 2`;
+    // An error narrowed to what the slot throws drops the parts it leaves out.
+    const kept = this.transfers().resultAs(error, thrown, m.throws!, {
+      start: 0,
+      end: 0,
+    });
+    const line = `${made} = insertvalue ${returns} ${failure}, ${this.host.llvm(m.throws!)} ${kept}, 2`;
     this.host.emit(line);
     this.host.emit(`ret ${returns} ${made}`);
     this.host.startBlock(ok);
@@ -1666,10 +1674,22 @@ export class Dynamic<H extends CodegenHost> {
       );
       cg.emit(`${v} = load ${cg.llvm(own)}, ptr ${at}`);
       const copied2 = cg.copied(v, own);
-      const line2 = `ret ${cg.llvm(f.type)} ${cg.convert(copied2, own, f.type)}`;
+      // A copy narrowed to what the interface gives drops the parts it leaves out.
+      const kept = new Transfers(cg).resultAs(copied2, own, f.type, {
+        start: 0,
+        end: 0,
+      });
+      const line2 = `ret ${cg.llvm(f.type)} ${kept}`;
       cg.emit(line2);
     });
     return name;
+  }
+
+  // The type a setter takes, which may be wider than what its getter gives.
+  private taken(this: Mut<this>, setter: InstanceId): Type {
+    const params = this.host.bodyAt(setter).params.slice(0, 1);
+    const local = this.host.inst(setter).locals.get(params[0]!)!;
+    return this.host.loc(local).type;
   }
 
   // A slot writing a field through a Dyn: the field where the value keeps it, dropping what it
@@ -1683,6 +1703,7 @@ export class Dynamic<H extends CodegenHost> {
     setter: InstanceId | undefined,
     getter: InstanceId | undefined,
   ): string {
+    const takes = setter !== undefined ? this.taken(setter) : f.type;
     this.thunk(
       name,
       "void",
@@ -1694,9 +1715,10 @@ export class Dynamic<H extends CodegenHost> {
             r?.kind === "class" && owner !== undefined && owner !== type
               ? cg.upcast("%p", type as ClassType, owner)
               : "%p";
-          // A getter and its setter have one type, which the checker holds them to.
-          const takes = getter !== undefined ? cg.inst(getter).returns : f.type;
-          const converted = cg.convert("%v", f.type, takes);
+          // What the setter takes less of, the thunk drops.
+          const [start, end] = [cg.bodyAt(setter).start, cg.bodyAt(setter).end];
+          const at: Span = { start, end };
+          const converted = new Transfers(cg).resultAs("%v", f.type, takes, at);
           const given = `${cg.llvm(takes)} ${converted}`;
           new Transfers(cg).invoke(setter, self, [given]);
           cg.emit("ret void");
