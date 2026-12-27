@@ -2215,7 +2215,7 @@ export class Coercion<C extends Context> {
           throw catalogued(
             "E0208",
             "expr.readOnlyProperty",
-            [declared.name],
+            [shownName(declared.name)],
             target.start,
             target.end,
           );
@@ -2460,7 +2460,7 @@ export class Coercion<C extends Context> {
       throw catalogued(
         "E0208",
         "expr.readOnlyProperty",
-        [target.name],
+        [shownName(target.name)],
         target.start,
         target.end,
       );
@@ -4254,7 +4254,7 @@ export class Coercion<C extends Context> {
       throw catalogued(
         "E0208",
         "expr.changeReadOnly",
-        [action, e.name],
+        [action, shownName(e.name)],
         target.start,
         target.end,
       );

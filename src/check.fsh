@@ -9585,7 +9585,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       throw catalogued(
         "E0703",
         "check.fieldUnassigned",
-        [missing.name],
+        [shownName(missing.name)],
         missing.start,
         missing.end,
       );
