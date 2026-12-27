@@ -148,7 +148,7 @@ export function jsRuntime(
     "  }",
     "  function parse(at, kind, s, radix) {",
     '    const n = kind === "parseInt" ? G.parseInt(s, radix) : kind === "parseFloat" ? G.parseFloat(s) : G.Number(s);',
-    '    if (kind !== "parseInt" || !(G.Math.abs(n) > G.Number.MAX_SAFE_INTEGER)) return G.Number.isNaN(n) ? null : n;',
+    '    if (kind !== "parseInt" || !(G.Math.abs(n) > G.Number.MAX_SAFE_INTEGER)) return G.Number.isNaN(n) ? null : kind === "parseInt" ? n + 0 : n;',
     // Past 2^53 the digits say what the value is: one past i64 is empty, as native code's is, and one
     // a number can't hold exactly, or would print rounded, panics.
     "    const [, minus, rest] = /^\\s*(?:(-)|\\+)?(.*)/s.exec(s);",
@@ -226,20 +226,72 @@ export function jsRuntime(
     "  function pass(e) {",
     "    if (e instanceof Panic) throw e;",
     "  }",
-    "  function via(f, wrap) {",
+    // What an expression throws, converted by `wrap`. `Inner` marks what one written inside another
+    // threw, which that one leaves as it is.
+    "  class Inner {",
+    "    constructor(e) {",
+    "      this.e = e;",
+    "    }",
+    "  }",
+    "  function convert(e, wrap, inside) {",
+    "    pass(e);",
+    "    const to = e instanceof Inner ? e.e : wrap === undefined ? e : wrap(e);",
+    "    throw inside ? new Inner(to) : to;",
+    "  }",
+    "  function via(f, wrap, inside) {",
     "    try {",
     "      return f();",
     "    } catch (e) {",
-    "      pass(e);",
-    "      throw wrap(e);",
+    "      convert(e, wrap, inside);",
     "    }",
     "  }",
-    "  async function viaAsync(f, wrap) {",
+    "  async function viaAsync(f, wrap, inside) {",
     "    try {",
     "      return await f();",
     "    } catch (e) {",
-    "      pass(e);",
-    "      throw wrap(e);",
+    "      convert(e, wrap, inside);",
+    "    }",
+    "  }",
+    // The same for an expression a `yield` in it pauses.
+    "  function* viaYield(g, wrap, inside) {",
+    "    try {",
+    "      return yield* g;",
+    "    } catch (e) {",
+    "      convert(e, wrap, inside);",
+    "    }",
+    "  }",
+    "  async function* viaYieldAsync(g, wrap, inside) {",
+    "    try {",
+    "      return yield* g;",
+    "    } catch (e) {",
+    "      convert(e, wrap, inside);",
+    "    }",
+    "  }",
+    // A generator looped over, what stepping or closing it throws converted, and not what the loop does.
+    "  function* viaEach(xs, wrap) {",
+    "    const g = xs[G.Symbol.iterator]();",
+    "    try {",
+    "      let r = via(() => g.next(), wrap);",
+    "      while (!r.done) {",
+    "        const sent = yield r.value;",
+    "        r = via(() => g.next(sent), wrap);",
+    "      }",
+    "      return r.value;",
+    "    } finally {",
+    "      via(() => g.return?.(), wrap);",
+    "    }",
+    "  }",
+    "  async function* viaEachAsync(xs, wrap) {",
+    "    const g = xs[G.Symbol.asyncIterator]();",
+    "    try {",
+    "      let r = await viaAsync(() => g.next(), wrap);",
+    "      while (!r.done) {",
+    "        const sent = yield r.value;",
+    "        r = await viaAsync(() => g.next(sent), wrap);",
+    "      }",
+    "      return r.value;",
+    "    } finally {",
+    "      await viaAsync(() => g.return?.(), wrap);",
     "    }",
     "  }",
     // A const made by its first read, or, where making it waits, given its value by `set`.
@@ -282,6 +334,13 @@ export function jsRuntime(
     "  };",
     "  const lazy = (run) => new Lazy(run);",
     "  const go = (v) => (v instanceof Lazy ? v.go() : v);",
+    // `any` and `allSettled` go on past a failure, but a panic in one ends the program.
+    "  const settle = (name, all) => {",
+    '    if (name !== "any" && name !== "allSettled") return G.Promise[name](all);',
+    // Told of a panic before what `name` makes is, so the panic is first.
+    "    const stop = new G.Promise((_, no) => all.forEach((p) => p?.catch?.((e) => e instanceof Panic && no(e))));",
+    "    return G.Promise.race([stop, G.Promise[name](all)]);",
+    "  };",
     // The async functions `now` marks never wait, so each is let end before the next is started, and
     // one that settles it all keeps those after it from starting.
     "  const inTurn = async (name, xs, now, begin) => {",
@@ -293,7 +352,7 @@ export function jsRuntime(
     "      const gave = await p.then(() => true, (e) => (pass(e), false));",
     '      if (name === "race" || gave === (name === "any")) break;',
     "    }",
-    "    return G.Promise[name](all);",
+    "    return settle(name, all);",
     "  };",
     "  const join = (name, xs, now, fails, on) => lazy(() => {",
     "    if (fails !== undefined) return join(name, xs, now, undefined, on).go().catch((e) => raise(e instanceof G.AggregateError ? fails(e.errors) : e));",
@@ -305,9 +364,7 @@ export function jsRuntime(
     "      return p;",
     "    };",
     "    if (now !== undefined) return inTurn(name, xs, now, begin);",
-    "    const all = G.Promise[name](G.Array.from(xs, begin));",
-    // A panic in one ends the program, though the others settle.
-    '    return name === "allSettled" ? all.then((rs) => (rs.forEach((r) => pass(r.reason)), rs)) : all;',
+    "    return settle(name, G.Array.from(xs, begin));",
     "  });",
     // While `main` runs, its own timer keeps the process alive, and a sleep nothing waits for doesn't.
     "  let running = false;",
@@ -355,10 +412,50 @@ export function jsRuntime(
     "    }",
     "  }",
     ...extra,
-    `  return { ${names}Panic, panic, ar, sh, bit, not, cast, refined, at, ix, some, check, parse, count, most, format, any, listed, has, tup, set, rest, ${clones ? "clone, BLANK, own, " : ""}put, upd, dict, raise, pass, via, viaAsync, once, lazy, go, start, starts, join, sleep, yieldNow, lent, text, main };`,
+    `  return { ${names}Panic, panic, ar, sh, bit, not, cast, refined, at, ix, some, check, parse, count, most, format, any, listed, has, tup, set, rest, ${clones ? "clone, BLANK, own, " : ""}put, upd, dict, raise, pass, via, viaAsync, viaYield, viaYieldAsync, viaEach, viaEachAsync, once, lazy, go, start, starts, join, sleep, yieldNow, lent, text, main };`,
     "})();",
     "",
   ].join("\n");
+}
+
+// The runtime with only the helpers `text`, all that follows it, names, and those they name in turn.
+// Each helper is a declaration indented by two spaces, to the next one, and a name in a string only
+// keeps one more.
+export function usedOf(runtime: string, text: string): string {
+  const lines = runtime.split("\n");
+  const last = lines.findIndex((l) => l.startsWith("  return { ")) as usize;
+  let names: string[] = [];
+  let parts: string[][] = [];
+  for (let i: usize = 1; i < last; i++) {
+    const found = /^  (?:async )?(?:function\*?|class|const|let) ([\w$]+)/.exec(
+      lines[i]!,
+    );
+    if (found !== null) {
+      names.push(found[1]!);
+      parts.push([]);
+    }
+    parts[parts.length - 1]!.push(lines[i]!);
+  }
+  let kept = new Set<string>();
+  let queue: string[] = [];
+  const given = lines[last]!.slice(11, -3).split(", ");
+  for (const m of text.matchAll(/\$fsh\??\.(\w+)/g)) queue.push(m[1]!);
+  while (queue.length > 0) {
+    const name = queue.pop()!;
+    const i = names.indexOf(name);
+    if (i < 0 || kept.has(name)) continue;
+    kept.add(name);
+    for (const m of parts[i as usize]!.join("\n").matchAll(
+      /(?:^|[^.#\w$]|\.\.\.)([A-Za-z_$][\w$]*)/g,
+    ))
+      queue.push(m[1]!);
+  }
+  let out: string[] = [lines[0]!];
+  for (const [i, name] of names.entries())
+    if (kept.has(name)) out.push(...parts[i as usize]!);
+  out.push(`  return { ${given.filter((n) => kept.has(n)).join(", ")} };`);
+  out.push(...lines.slice((last + 1) as i64));
+  return out.join("\n");
 }
 
 // What copies a value, for a program that does.

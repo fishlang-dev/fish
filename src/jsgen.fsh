@@ -58,7 +58,7 @@ import {
   undigested,
   takenFrom,
 } from "./typing.fsh";
-import { SHOW, jsMethods, jsRuntime, jsValues } from "./jsruntime.fsh";
+import { SHOW, jsMethods, jsRuntime, jsValues, usedOf } from "./jsruntime.fsh";
 import { placeName } from "./comptime.fsh";
 import { brief, jsonFieldsOf } from "./emit.fsh";
 import { jsonReadAs, keyWants, membersRead } from "./rendering.fsh";
@@ -194,6 +194,13 @@ function namedOddly(bodyName: string): Member | undefined {
     return { name, static: isStatic, accessor };
   }
   return undefined;
+}
+
+// The id of what a place is a field or an element of, or its own.
+function rootOf(e: Ref<Expr>): usize {
+  return e.kind === "member" || e.kind === "index" || e.kind === "nonNull"
+    ? rootOf(e.kind === "nonNull" ? e.expr : e.object)
+    : e.id;
 }
 
 // What `x!` is written of: a target of an assignment, which the '!' says nothing about.
@@ -459,6 +466,8 @@ class JsEmitter {
   // How each type whose values print by more than JavaScript knows of them is printed, by its place.
   looks: string[] = [];
   lookAt = new Map<string, usize>();
+  // Whether what is being written runs inside one whose error `from` converts, which leaves its own be.
+  within = false;
 
   constructor(checked: Checked, options: JsOptions) {
     this.checked = checked;
@@ -1197,7 +1206,10 @@ class JsEmitter {
           continue;
         }
       }
-      if (s.kind === "forOf" && this.isLocal(s.right, local)) {
+      if (
+        (s.kind === "forOf" && this.isLocal(s.right, local)) ||
+        this.drains(list, i, local)
+      ) {
         done = true;
         continue;
       }
@@ -1219,6 +1231,55 @@ class JsEmitter {
       done = this.closing(s, local);
     }
     return done || !open;
+  }
+
+  // Whether the statement at `i` steps the local to its end: `while (r.done === false)`, or `!r.done`,
+  // where `r` is only ever given what the local's `next` gives, and nothing leaves the loop early.
+  drains(list: Ref<Stmt[]>, i: usize, local: LocalId): boolean {
+    const loop: Ref<Stmt> = list[i]!;
+    if (loop.kind !== "while" && loop.kind !== "for") return false;
+    const cond: Ref<Expr | undefined> =
+      loop.kind === "while" ? loop.cond : loop.test;
+    if (cond === undefined) return false;
+    const read: Ref<Expr> | undefined =
+      cond.kind === "unary" && cond.op === "!"
+        ? cond.operand
+        : cond.kind === "binary" &&
+            cond.op === "===" &&
+            cond.right.kind === "bool" &&
+            !cond.right.value
+          ? cond.left
+          : undefined;
+    if (read === undefined || read.kind !== "member" || read.name !== "done")
+      return false;
+    const at = this.inst(this.current);
+    const step = at.locals.getById(read.object.id);
+    if (step === undefined) return false;
+    const steps = (e: Ref<Expr | undefined>): boolean =>
+      e !== undefined &&
+      e.kind === "call" &&
+      e.callee.kind === "member" &&
+      e.callee.name === "next" &&
+      this.isLocal(e.callee.object, local);
+    let made = false;
+    let only = !this.exits(loop, local);
+    walkWhile({ of: "stmts", node: list }, (n) => {
+      if (n.of === "stmt") {
+        const s = n.node;
+        if (s.kind === "let" && at.locals.getById(s.id) === step)
+          made = steps(s.declarations[0]!.init);
+        if (s.kind === "break" && at.jumps.getById(s.id)?.id === loop.id)
+          only = false;
+      } else if (n.of === "expr") {
+        const e = n.node;
+        if (e.kind === "assign" && at.locals.getById(rootOf(e.target)) === step)
+          if (e.target.kind !== "ident" || e.op !== "=" || !steps(e.value))
+            only = false;
+        if (e.kind === "destructure") only = false;
+      }
+      return only;
+    });
+    return made && only;
   }
 
   // Whether a statement gives the local another generator somewhere in it.
@@ -1619,10 +1680,11 @@ class JsEmitter {
       this.looks.length > 0 ? `\n$fsh.looks = [${this.looks.join(", ")}];` : "";
     const shown = `${this.valued ? jsValues(this.keyed) : ""}${this.shows || js.includes("$fsh.kept(") ? SHOW : ""}${looks}`;
     const helpers = `${shown}${jsMethods(js + shown)}`;
-    const start = out[0]!.length;
+    const start = out[0]!.length as i64;
+    const rest = `${helpers}${js.slice(start)}`;
     this.leavingCalls();
     return {
-      js: `${js.slice(0, start as i64)}${helpers}${js.slice(start as i64)}`,
+      js: `${usedOf(out[0]!, rest)}${rest}`,
       dts: this.declarations(exports),
       warnings: this.warned(),
     };
@@ -1809,8 +1871,10 @@ class JsEmitter {
   /** @throws {CompileError} */
   instanceText(this: Mut<this>, id: InstanceId): string {
     const outer = this.current;
+    const within = this.within;
     this.enter(id);
     this.current = id;
+    this.within = false;
     try {
       const member = this.bodyAt(id).self !== undefined;
       const constant = this.madeOnce(id);
@@ -1843,6 +1907,7 @@ class JsEmitter {
       return `${pad}${header} {\n${text}${pad}}${constant ? ");" : ""}`;
     } finally {
       this.current = outer;
+      this.within = within;
     }
   }
 
@@ -2009,19 +2074,19 @@ class JsEmitter {
           local !== undefined &&
           !this.lent(this.checked.tables.arenas.localOf(local!)!.type);
         if (!own) this.peek(s.right);
-        const from = own
+        const given = own
           ? this.gathered(s.right)
           : s.kind === "forOf"
             ? this.iterated(s.right)
             : this.expr(s.right);
-        if (delegates) return `${pad}yield* ${from};\n`;
+        if (delegates) return `${pad}yield* ${this.stepping(s, given)};\n`;
         // Leaving a loop over a lent async generator leaves it to its owner.
         const over =
           s.await &&
           this.kind(this.pointee(this.typeOf(s.right))) === "generator"
-            ? `$fsh.lent(${from})`
-            : from;
-        return `${pad}for ${s.await ? "await " : ""}(${head} ${s.kind === "forOf" ? "of" : "in"} ${over}) {\n${this.block(s.body, inner)}${pad}}\n`;
+            ? `$fsh.lent(${given})`
+            : given;
+        return `${pad}for ${s.await ? "await " : ""}(${head} ${s.kind === "forOf" ? "of" : "in"} ${this.stepping(s, over)}) {\n${this.block(s.body, inner)}${pad}}\n`;
       }
       case "switch": {
         let text = `${pad}switch (${this.expr(s.discriminant)}) {\n`;
@@ -2058,9 +2123,13 @@ class JsEmitter {
             head += `${inner}let ${this.pattern(param!)} = $e;\n`;
           text += ` catch (${named}) {\n${head}${this.block(s.handler!, inner)}${pad}}`;
         }
-        if (s.finalizer !== undefined)
-          text += ` finally {\n${this.block(s.finalizer!, inner)}${pad}}`;
-        return `${text}\n`;
+        if (s.finalizer === undefined) return `${text}\n`;
+        if (s.handler !== undefined) text = `${pad}try {\n${text}\n${pad}}`;
+        // A panic passes a `finally` by, and one that returns or continues would end it. A generator
+        // the panic closes isn't passed by it, and runs its own, as natively.
+        const over = `$fshOver${s.start}`;
+        const last = this.block(s.finalizer!, `${inner}  `);
+        return `${pad}{\n${pad}let ${over} = false;\n${text} catch ($e) {\n${inner}${over} = $e instanceof $fsh.Panic;\n${inner}throw $e;\n${pad}} finally {\n${inner}if (!${over}) {\n${last}${inner}}\n${pad}}\n${pad}}\n`;
       }
       case "block":
         return `${pad}{\n${this.block(s.body, inner)}${pad}}\n`;
@@ -2116,15 +2185,52 @@ class JsEmitter {
     return wrap === undefined ? text : `${wrap}(${text})`;
   }
 
-  // An expression that may raise, its error wrapped where the function throws another. What awaits
-  // is run in a function that may.
+  // Where the error an expression raises is noted, if it may raise one: at itself, or at the place a
+  // compound assignment or an update reads through a getter.
   /** @throws {CompileError} */
-  raising(this: Mut<this>, id: usize, at: Ref<Span>, text: string): string {
-    const wrap = this.wrapper(id, at);
-    if (wrap === undefined) return text;
-    return this.bodyAt(this.current).async === true && /\bawait\b/.test(text)
-      ? `(await $fsh.viaAsync(async () => ${text}, ${wrap}))`
-      : `$fsh.via(() => ${text}, ${wrap})`;
+  raisedAt(this: Mut<this>, e: Ref<Expr>): usize | undefined {
+    const at = this.inst(this.current);
+    const own = at.raises.getById(e.id);
+    const target =
+      e.kind === "assign"
+        ? unmarked(e.target).id
+        : e.kind === "update"
+          ? unmarked(e.operand).id
+          : undefined;
+    const read = target === undefined ? undefined : at.raises.getById(target!);
+    if (read === undefined) return own === undefined ? undefined : e.id;
+    if (own !== undefined && own!.via !== read!.via)
+      throw this.refused("twoErrors", { start: e.start, end: e.end });
+    return target;
+  }
+
+  // An expression that raises, its own error made by `wrap` the one the function throws. One written
+  // `inside` another so converted marks what it throws, for that one to leave be.
+  raising(text: string, wrap: string | undefined, inside: boolean): string {
+    const body = this.bodyAt(this.current);
+    const rest = `${wrap ?? "undefined"}${inside ? ", true" : ""}`;
+    const async = body.async === true ? "async " : "";
+    if (body.generator === true && /\byield\b/.test(text))
+      return `(yield* $fsh.${async === "" ? "viaYield" : "viaYieldAsync"}((${async}function* () { return ${text}; }).call(this), ${rest}))`;
+    return async !== "" && /\bawait\b/.test(text)
+      ? `(await $fsh.viaAsync(async () => ${text}, ${rest}))`
+      : `$fsh.via(() => ${text}, ${rest})`;
+  }
+
+  // What a loop goes over, the error stepping its generator raises converted as a call's is.
+  /** @throws {CompileError} */
+  stepping(this: Mut<this>, s: Ref<Stmt>, text: string): string {
+    if (s.kind !== "forOf") return text;
+    const by = this.inst(this.current).iterators?.getById(s.id)?.id;
+    if (by === undefined && this.kind(this.typeOf(s.right)) !== "generator")
+      return text;
+    const wrap = this.wrapper(by ?? s.right.id, {
+      start: s.right.start,
+      end: s.right.end,
+    });
+    return wrap === undefined
+      ? text
+      : `$fsh.${s.await ? "viaEachAsync" : "viaEach"}(${text}, ${wrap})`;
   }
 
   /** @throws {CompileError} */
@@ -2287,6 +2393,25 @@ class JsEmitter {
 
   /** @throws {CompileError} */
   expr(this: Mut<this>, e: Ref<Expr>): string {
+    const raised =
+      e.kind === "ident" || e.kind === "this" ? undefined : this.raisedAt(e);
+    if (raised === undefined) return this.tagged(e);
+    // A `throw` converts what it throws itself.
+    const wrap =
+      e.kind === "throw"
+        ? undefined
+        : this.wrapper(raised!, { start: e.start, end: e.end });
+    const inside = this.within;
+    if (wrap === undefined && !inside) return this.tagged(e);
+    this.within = true;
+    const text = this.tagged(e);
+    this.within = inside;
+    return this.raising(text, wrap, inside);
+  }
+
+  // What an expression is written as, any tuples it makes noted.
+  /** @throws {CompileError} */
+  tagged(this: Mut<this>, e: Ref<Expr>): string {
     const text = this.written(e);
     if (!this.tells()) return text;
     if (
@@ -3829,8 +3954,10 @@ class JsEmitter {
     const outer = this.current;
     // What it copies, which the variable it copies may outrun.
     const kept = this.keptBy(id!);
+    const within = this.within;
     this.enter(id!);
     this.current = id!;
+    this.within = false;
     try {
       if (this.bodyAt(id!).generator === true)
         throw this.refused("generatorExpressions", {
@@ -3860,6 +3987,7 @@ class JsEmitter {
         : `((${kept.map((k) => k[0]).join(", ")}) => ${made})(${kept.map((k) => k[1]).join(", ")})`;
     } finally {
       this.current = outer;
+      this.within = within;
     }
   }
 
@@ -3900,8 +4028,7 @@ class JsEmitter {
 
   /** @throws {CompileError} */
   call(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
-    const plain = this.called(e);
-    const text = this.raising(e.id, e, plain);
+    const text = this.called(e);
     return this.predicated(e, text);
   }
 
@@ -4366,8 +4493,7 @@ class JsEmitter {
           if (i === j || now[j] || idle[j] || (name === "all" && !throws[i]))
             continue;
           // One that ends as it starts keeps those after it from starting.
-          if (now[i] && i < j && name === "race") continue;
-          if (now[i] && i < j && name === "any" && !throws[i]) continue;
+          if (now[i] && i < j && (name !== "any" || !throws[i])) continue;
           goes[j] = true;
         }
       if (goes.includes(true)) on = `[${goes.join(", ")}]`;
@@ -4602,7 +4728,7 @@ class JsEmitter {
         this.reach(target!, e);
         this.calls(target!, e);
         const given = this.constructing(target, args);
-        return this.raising(e.id, e, `new ${name}(${given})`);
+        return `new ${name}(${given})`;
       }
     }
     const kind = this.kind(this.typeOf(e));
@@ -4662,8 +4788,7 @@ class JsEmitter {
         return `(($v) => (${empty}${wide}typeof $v))(${operand})`;
       return `(typeof ${operand})`;
     }
-    if (e.op === "await")
-      return this.raising(e.id, e, `(await $fsh.go(${operand}))`);
+    if (e.op === "await") return `(await $fsh.go(${operand}))`;
     if (e.op === "void" || e.op === "delete") return `(${e.op} ${operand})`;
     return `(${e.op}${operand})`;
   }

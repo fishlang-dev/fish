@@ -4042,6 +4042,8 @@ export const ENGLISH: Record<string, string> = {
     "tagged templates are not supported on the js target yet",
   "jsgen.threads":
     "threads and task groups are not supported on the js target yet",
+  "jsgen.twoErrors":
+    "changes of a property whose getter and setter throw different errors are not supported on the js target yet; read it into a 'const' first, then assign it",
   "jsgen.unsafeBlocks":
     "'unsafe' blocks are not supported on the js target yet",
   "jsgen.unsafeExpressions":
