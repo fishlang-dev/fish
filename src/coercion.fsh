@@ -117,6 +117,19 @@ import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 
+// The changes that put no new value in what they change.
+const PUTS_NOTHING = [
+  "pop from",
+  "shift",
+  "sort",
+  "reverse",
+  "clear",
+  "delete from",
+  "copyWithin",
+  "reserve",
+  "shrinkToFit",
+];
+
 // Where a value goes: coercions to the type it meets, borrows and what they lend, assignability,
 // places that can be changed, boxing into `Dyn` and its tables, and the fixes offered when a write
 // is refused.
@@ -2348,16 +2361,16 @@ export class Coercion<C extends Context> {
   // in an instance it is stored as the concrete type's field, which may be narrower.
   /** @throws {CompileError} */
   private stored(this: Mut<this>, target: Ref<Expr>): Type {
-    if (target.kind !== "member") return this.ctx.held().types.get(target)!;
+    if (target.kind !== "member") return this.keptOrRead(target);
     // Through a reference, what it points to stores the field; a field a check narrowed holds
     // its member inside the union.
-    const written = this.isNarrowedField(target.object)
-      ? this.ctx.held().types.get(target.object)!
-      : this.stored(target.object);
-    const holder = this.ctx.tables().typing.lower(written);
-    const hr = recOf(this.typing(), holder);
-    const object =
-      hr?.kind === "ref" ? this.ctx.tables().typing.lower(hr.to) : holder;
+    const written =
+      target.object.kind !== "member" || this.isNarrowedField(target.object)
+        ? this.keptOrRead(target.object)
+        : this.stored(target.object);
+    const object = this.throughParam(target.object)
+      ? this.holderIn(written)
+      : this.loweredThrough(written)!;
     if (stringLike(this.ctx.tables().typing, object))
       throw catalogued(
         "E0802",
@@ -2392,7 +2405,8 @@ export class Coercion<C extends Context> {
       (this.ctx.tables().typing.holdsPattern(declared) ||
         this.ctx.tables().typing.holdsBrand(declared)) &&
       this.ctx.tables().typing.lower(declared) ===
-        this.ctx.tables().typing.lower(found)
+        this.ctx.tables().typing.lower(found) &&
+      !this.ctx.tables().typing.heldApart(found, declared)
     )
       return declared;
     return found !== undefined ? found : declared;
@@ -2511,6 +2525,7 @@ export class Coercion<C extends Context> {
     action: string,
     setter: boolean,
   ): void {
+    if (action !== "assign to") this.changedAsHeld(target, action);
     // Below a read through a Dyn, the place is part of a copy.
     if (
       this.receivers().readCopy(target) &&
@@ -4296,6 +4311,119 @@ export class Coercion<C extends Context> {
     return typeof low !== "string" && kindOf(this.typing(), low) === "ref"
       ? this.ctx.tables().typing.lower(this.typing().rec(low as RefType).to)
       : low;
+  }
+
+  // What a place holds in this instance, type parameters taken as what they stand for, with the
+  // brands and patterns its reads through a bound lose. One a check narrowed gives the member it
+  // is read as.
+  private keptIn(this: Mut<this>, given: Ref<Expr>): Type | undefined {
+    const e = bareOf(given);
+    const known = this.ctx.held().types.get(given);
+    if (known === undefined || !this.throughParam(e)) return known;
+    const read = this.keptThrough(known);
+    if (
+      (e.kind !== "member" && e.kind !== "index") ||
+      this.ctx.held().calls.has(e)
+    )
+      return read;
+    const of = this.keptIn(e.object);
+    if (of === undefined) return read;
+    const holder = this.holderIn(of);
+    if (typeof holder === "string") return read;
+    const r = recOf(this.typing(), holder);
+    const part =
+      e.kind === "member"
+        ? this.typing().field(holder, e.name)?.type
+        : r?.kind === "array" || r?.kind === "fixed"
+          ? r.element
+          : undefined;
+    if (part === undefined) return read;
+    const own = this.keptThrough(part);
+    const low = this.ctx.tables().typing.lower(read);
+    if (
+      this.ctx.tables().typing.lower(own) === low ||
+      membersOf(this.ctx.tables().typing, read).includes("null")
+    )
+      return own;
+    const members = membersOf(this.ctx.tables().typing, own).filter(
+      (m) => m !== "null",
+    );
+    for (const m of members)
+      if (this.ctx.tables().typing.lower(m) === low) return m;
+    return members.length === 1 ? members[0]! : own;
+  }
+
+  // Whether a place is below a type parameter whose argument keeps something apart from what the
+  // parameter reads there, or has its type. Any other place is read as what it holds.
+  private throughParam(this: Mut<this>, given: Ref<Expr>): boolean {
+    const e = bareOf(given);
+    const t = this.ctx.held().types.get(e);
+    const r = recOf(this.typing(), t);
+    if (
+      this.ctx
+        .tables()
+        .typing.keepsApart(r?.kind === "ref" ? r.to : (t ?? "void"))
+    )
+      return true;
+    return (
+      (e.kind === "member" || e.kind === "index") && this.throughParam(e.object)
+    );
+  }
+
+  // A type lowered through a reference to it, its brands and patterns kept.
+  private keptThrough(this: Mut<this>, t: Type): Type {
+    const kept = this.ctx.tables().typing.lowerKeepingBrands(t, true);
+    return isRefType(this.typing(), kept)
+      ? this.ctx
+          .tables()
+          .typing.lowerKeepingBrands(this.typing().rec(kept).to, true)
+      : kept;
+  }
+
+  // The object, array or class whose parts a place of type `t` holds.
+  private holderIn(this: Mut<this>, t: Type): Type {
+    const kept = this.keptThrough(t);
+    return this.typing().unfold(
+      this.typing().unbranded(this.typing().unfold(kept)),
+    );
+  }
+
+  // What a place is read as, or what it holds where that is kept apart from it.
+  private keptOrRead(this: Mut<this>, e: Ref<Expr>): Type {
+    const read = this.ctx.held().types.get(e)!;
+    if (!this.throughParam(e)) return read;
+    const own = this.keptIn(e);
+    return own !== undefined && this.ctx.tables().typing.heldApart(own, read)
+      ? own
+      : read;
+  }
+
+  // A function's instance reads its argument's fields as its parameter's type gives them. What is
+  // written below such a field, or by what it is lent to, must be what the argument holds there.
+  /** @throws {CompileError} */
+  private changedAsHeld(
+    this: Mut<this>,
+    target: Ref<Expr>,
+    action: string,
+  ): void {
+    if (PUTS_NOTHING.includes(action)) return;
+    const read = this.ctx.held().types.get(target);
+    if (read === undefined || !this.throughParam(target)) return;
+    const own = this.keptOrRead(target);
+    if (own === read) return;
+    const seen = this.keptThrough(read);
+    throw catalogued(
+      "E0101",
+      "expr.changeHeldAs",
+      [
+        action,
+        this.receivers().placeText(target),
+        this.typing().show(own),
+        this.typing().show(seen),
+      ],
+      target.start,
+      target.end,
+    );
   }
 
   // The first member of a union that isn't a number, `null` before any other.

@@ -1463,3 +1463,282 @@ function main(): void {
   if (plain.v !== null) plain.v += 1;
   console.log(h, l, plain.v ?? 0);
 }
+
+// case: refined_field_written_through_mut
+// error: 250 is not an integer from 0 to 100, which 'i64 & Range<0, 100>' holds
+type Low = i64 & Range<0, 100>;
+function f(b: Mut<{ v: i64 }>): void {
+  b.v = 250;
+}
+function main(): void {
+  let b: { v: Low } = { v: 5 as Low };
+  f(b);
+  console.log(b);
+}
+
+// case: refined_field_updated_through_mut
+// error: operator '++' gives a 'i64', which a 'i64 & Range<0, 100>' is made from only with 'as'
+type Low = i64 & Range<0, 100>;
+function f(b: Mut<{ v: i64 }>): void {
+  b.v++;
+}
+function main(): void {
+  let b: { v: Low } = { v: 100 as Low };
+  f(b);
+  console.log(b);
+}
+
+// case: refined_field_lent_on_through_mut
+// error: cannot mutably borrow 'b.v' here: this call's argument holds 'i64 & Range<0, 100>' there, and what is written as 'i64' may not be one
+import { replace } from "std:mem";
+type Low = i64 & Range<0, 100>;
+function f(b: Mut<{ v: i64 }>): void {
+  replace(b.v, 250);
+}
+function main(): void {
+  let b: { v: Low } = { v: 5 as Low };
+  f(b);
+  console.log(b);
+}
+
+// case: refined_elements_pushed_through_mut
+// error: cannot push to 'b.xs' here: this call's argument holds 'i64 & Range<0, 100>[]' there, and what is written as 'i64[]' may not be one
+type Low = i64 & Range<0, 100>;
+function f(b: Mut<{ xs: i64[] }>): void {
+  b.xs.push(250);
+}
+function main(): void {
+  let b: { xs: Low[] } = { xs: [] };
+  f(b);
+  console.log(b);
+}
+
+// case: refined_elements_pushed_narrowed_through_mut
+// error: cannot push to 'b.xs' here: this call's argument holds 'i64 & Range<0, 100>[]' there, and what is written as 'i64[]' may not be one
+type Low = i64 & Range<0, 100>;
+function f(b: Mut<{ xs: i64[] | null }>): void {
+  if (b.xs !== null) b.xs.push(250);
+}
+function main(): void {
+  let b: { xs: Low[] | null } = { xs: [] };
+  f(b);
+  console.log(b);
+}
+
+// case: refined_element_field_written_through_mut
+// error: 250 is not an integer from 0 to 100, which 'i64 & Range<0, 100>' holds
+type Low = i64 & Range<0, 100>;
+function f(b: Mut<{ xs: { v: i64 }[] }>): void {
+  b.xs[0]!.v = 250;
+}
+function main(): void {
+  let b: { xs: { v: Low }[] } = { xs: [{ v: 5 as Low }] };
+  f(b);
+  console.log(b);
+}
+
+// case: refined_element_written_through_mut
+// error: 250 is not an integer from 0 to 100, which 'i64 & Range<0, 100>' holds
+type Low = i64 & Range<0, 100>;
+function f(b: Mut<{ xs: i64[] }>): void {
+  b.xs[0] = 250;
+}
+function main(): void {
+  let b: { xs: Low[] } = { xs: [5 as Low] };
+  f(b);
+  console.log(b);
+}
+
+// case: refined_map_added_to_through_mut
+// error: cannot add to 'b.m' here: this call's argument holds 'Map<string, i64 & Range<0, 100>>' there, and what is written as 'Map<string, i64>' may not be one
+type Low = i64 & Range<0, 100>;
+function f(b: Mut<{ m: Map<string, i64> }>): void {
+  b.m.set("k", 250);
+}
+function main(): void {
+  let b: { m: Map<string, Low> } = { m: new Map<string, Low>() };
+  f(b);
+  console.log(b);
+}
+
+// case: refined_elements_lent_by_loop_through_mut
+// error: cannot mutably borrow the elements of 'b.xs' here: this call's argument holds '{ v: i64 & Range<0, 100> }[]' there, and what is written as '{ v: i64 }[]' may not be one
+type Low = i64 & Range<0, 100>;
+function f(b: Mut<{ xs: { v: i64 }[] }>): void {
+  for (const x of mut b.xs) x.v = 250;
+}
+function main(): void {
+  let b: { xs: { v: Low }[] } = { xs: [{ v: 5 as Low }] };
+  f(b);
+  console.log(b);
+}
+
+// case: refined_field_written_in_an_optional_object
+// error: 250 is not an integer from 0 to 100, which 'i64 & Range<0, 100>' holds
+type Low = i64 & Range<0, 100>;
+function f(b: Mut<{ o: { v: i64 } | null }>): void {
+  if (b.o !== null) b.o.v = 250;
+}
+function main(): void {
+  let b: { o: { v: Low } | null } = { o: { v: 5 as Low } };
+  f(b);
+  console.log(b);
+}
+
+// case: refined_field_destructured_into_through_mut
+// error: type 'i64' is not assignable to type 'i64 & Range<0, 100>'; make one with 'as i64 & Range<0, 100>'
+type Low = i64 & Range<0, 100>;
+function f(b: Mut<{ v: i64 }>): void {
+  [b.v] = [250];
+}
+function main(): void {
+  let b: { v: Low } = { v: 5 as Low };
+  f(b);
+  console.log(b);
+}
+
+// case: refined_field_written_through_a_bound
+// error: 250 is not an integer from 0 to 100, which 'i64 & Range<0, 100>' holds
+type Low = i64 & Range<0, 100>;
+class Box<T extends { v: i64 }> {
+  constructor(public a: T) {}
+  set(this: Mut<this>): void {
+    this.a.v = 250;
+  }
+}
+function main(): void {
+  let b = new Box<{ v: Low }>({ v: 5 as Low });
+  b.set();
+  console.log(b.a.v);
+}
+
+// case: refined_class_field_pushed_through_mut
+// error: cannot push to 'b.xs' here: this call's argument holds 'i64 & Range<0, 100>[]' there, and what is written as 'i64[]' may not be one
+type Low = i64 & Range<0, 100>;
+class C {
+  constructor(public xs: Low[]) {}
+}
+function f(b: Mut<{ xs: i64[] }>): void {
+  b.xs.push(250);
+}
+function main(): void {
+  let b = new C([]);
+  f(b);
+  console.log(b.xs);
+}
+
+// case: length_checked_field_written_through_mut
+// error: "zzzzz" is not a string of at most 3 characters
+type Name = string & MaxLength<3>;
+function f(b: Mut<{ v: string }>): void {
+  b.v = "zzzzz";
+}
+function main(): void {
+  let b: { v: Name } = { v: "abc" as Name };
+  f(b);
+  console.log(b);
+}
+
+// case: template_field_written_through_mut
+// error: type '"zz"' is not assignable to type '`a-${string}`'
+function f(b: Mut<{ v: string }>): void {
+  b.v = "zz";
+}
+function main(): void {
+  let b: { v: `a-${string}` } = { v: "a-1" };
+  f(b);
+  console.log(b);
+}
+
+// case: template_argument_changed_through_mut
+// error: cannot call 'set' on 'b.box' here: this call's argument holds 'Box<`a-${string}`>' there, and what is written as 'Box<string>' may not be one
+class Box<T> {
+  constructor(public v: T) {}
+  set(this: Mut<this>, x: T): void {
+    this.v = x;
+  }
+}
+function f(b: Mut<{ box: Box<string> }>): void {
+  b.box.set("zz");
+}
+function main(): void {
+  let b: { box: Box<`a-${string}`> } = { box: new Box<`a-${string}`>("a-1") };
+  f(b);
+  console.log(b.box.v);
+}
+
+// case: brand_field_written_through_mut
+// error: type 'i64' is not assignable to type 'Brand<i64, "Id">'; make one with 'as Brand<i64, "Id">'
+type Id = Brand<i64, "Id">;
+function f(b: Mut<{ id: i64 }>): void {
+  b.id = 250;
+}
+function main(): void {
+  let b: { id: Id } = { id: 5 as Id };
+  f(b);
+  console.log(b);
+}
+
+// case: refined_field_kept_beside_a_write
+// expect: 5 255
+type Low = i64 & Range<0, 100>;
+function g(b: Mut<{ n: i64 }>): void {
+  b.n += 250;
+}
+function f(b: Mut<{ v: i64; n: i64 }>): void {
+  b.n = b.v;
+  g(b);
+}
+function main(): void {
+  let b: { v: Low; n: i64 } = { v: 5 as Low, n: 1 };
+  f(b);
+  console.log(b.v, b.n);
+}
+
+// case: refined_elements_reordered_through_mut
+// expect: 1 2
+// expect: 0
+type Low = i64 & Range<0, 100>;
+function f(b: Mut<{ xs: i64[]; m: Map<string, i64> }>): void {
+  b.xs.sort((x, y) => x - y);
+  b.xs.pop();
+  b.m.delete("a");
+}
+function main(): void {
+  let b: { xs: Low[]; m: Map<string, Low> } = {
+    xs: [3 as Low, 1 as Low, 2 as Low],
+    m: new Map([["a", 1 as Low]]),
+  };
+  f(b);
+  console.log(b.xs[0], b.xs[1]);
+  console.log(b.m.size);
+}
+
+// case: refined_fields_written_as_themselves
+// expect: 7 8 9 4
+type Low = i64 & Range<0, 100>;
+type Id = Brand<i64, "Id">;
+function f(b: Mut<{ v: Low; xs: Low[]; id: Id }>, n: i64): void {
+  b.v = n as Low;
+  b.xs.push(1 as Low);
+  b.xs[0] = 8 as Low;
+  b.id = 9 as Id;
+}
+function main(): void {
+  let b: { v: Low; xs: Low[]; id: Id; k: i64 } = { v: 5 as Low, xs: [], id: 1 as Id, k: 4 };
+  f(b, 7);
+  console.log(b.v, b.xs[0], b.id, b.k);
+}
+
+// case: refined_copy_changed_as_its_base
+// expect: 250
+type Low = i64 & Range<0, 100>;
+function f(b: { v: i64 }): i64 {
+  let c: { v: i64 } = b;
+  c.v = 250;
+  return c.v;
+}
+function main(): void {
+  const b: { v: Low } = { v: 5 as Low };
+  console.log(f(b));
+}
