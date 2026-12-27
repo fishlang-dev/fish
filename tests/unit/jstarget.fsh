@@ -3764,3 +3764,33 @@ console.log(xs.length, m.first([p]) === p);`,
     "1,2/1/1 3 1\n1,1,1,11,1,1 22 1\n22 4 3\n5 true\n",
   );
 });
+
+test("a local of std's that shares a name with one of its functions runs under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const dir = builtJs(
+    `import { parseToml, TomlError } from "std:toml";
+type Conf = { name: string; port: u16 };
+function port(n: i64): u16 throws TomlError {
+  return parseToml<Conf>(\`name = "a"\\nport = \${n}\`).port;
+}
+function main() {
+  try {
+    console.log(port(80));
+    console.log(port(70000));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+`,
+    [],
+  );
+  const ran = node(dir, "main.js");
+  same(
+    ran.out,
+    "80\nport: expected an integer from 0 to 65535, got 70000\n",
+    `node's output, with stderr ${ran.err}`,
+  );
+  removed(dir);
+});
