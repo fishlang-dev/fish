@@ -287,6 +287,20 @@ one is never rounded:
   Snowflake's are that big, so read them as a `string`, or as a `u64`, which is a BigInt there.
 - Arithmetic whose result is past it panics as an overflow.
 
+A program that needs the native runtime is refused while compiling, at the line that needs it:
+threads, locks, `shared` values, sockets and unsafe code; a class whose `[Symbol.dispose]` does
+something, since JavaScript wouldn't run it when a value goes out of scope; and a generator with a
+`finally` stepped with `next()` that some way out of the function leaves unclosed. Clean up in a
+method the program calls itself, and step such a generator in a `try` whose `finally` calls its
+`return()`.
+
+`Promise.race`, `Promise.any`, a `Promise.all` that fails and `withTimeout` stop waiting for some of
+the functions they were given. A native build stops those at their next `await`, and JavaScript lets
+them run to their end, `finally` included, as it does in TypeScript. Such a call gives a warning in a
+js build, `W0023`. If what one of them does later mustn't happen, have it check a flag after each
+`await`, or await them one at a time. `// fish-ignore-next-line unstopped` above the call, or
+`@allow("unstopped")` on the function it is in, turns the warning off.
+
 ## Where to go next
 
 - The [language reference](reference/README.md) shows each feature as a test program and the

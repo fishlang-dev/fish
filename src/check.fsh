@@ -91,6 +91,7 @@ import {
   commentOptIns,
   commentSuppressions,
   optedIn,
+  JS_ONLY,
   RULES,
   suppressed,
   type Suppression,
@@ -5184,7 +5185,7 @@ class Checker
   // method an interface or a base class names.
   // The warnings no `// fish-ignore-next-line` comment or `@allow` turns off, then one for each name
   // a suppression gives that turned nothing off. A `fishc lint` rule's id is the lint's to judge.
-  private unsuppressed(this: Ref<this>, found: CompileError[]): CompileError[] {
+  private unsuppressed(this: Mut<this>, found: CompileError[]): CompileError[] {
     let sups = allowsOf(this.program, "allow");
     for (const f of this.tables.files) {
       if (f.std) continue;
@@ -5193,11 +5194,12 @@ class Checker
     }
     if (sups.length === 0) return found;
     sups = this.whereWritten(sups);
+    this.tables.suppressions = sups.map((s) => s.clone());
     const { kept, unused } = suppressed(
       found,
       (w) => w.code,
       sups,
-      (n) => !RULES.includes(n),
+      (n) => !RULES.includes(n) && !JS_ONLY.has(n),
     );
     return [...kept, ...unused];
   }

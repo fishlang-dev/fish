@@ -2027,3 +2027,406 @@ function main() {
     "each missing value",
   );
 });
+
+// What a js build of `source` says as it refuses it.
+function refusal(source: string): string {
+  const dir = scratch("fish-js-refused-");
+  write(join(dir, "main.fsh"), source);
+  const run = fishc(dir, ["build", "main.fsh", "--target", "js"]);
+  assert(run.code === 1, `built:\n${source}`);
+  assert(!existsSync(join(dir, "main.js")), "nothing is written");
+  removed(dir);
+  return run.err;
+}
+
+test("a js build refuses a value whose drop runs its code", () => {
+  const cases: [string, string][] = [
+    [
+      `class R { [Symbol.dispose]() { console.log("closed"); } }
+function main() {
+  const r = new R();
+}
+`,
+      "main.fsh:3:13: error[E0803]: 'R' instances are not supported on the js target: JavaScript wouldn't run their '[Symbol.dispose]' when one goes out of scope; leave '[Symbol.dispose]' out, and call a method that cleans up",
+    ],
+    [
+      `class B { [Symbol.dispose]() { console.log("closed"); } }
+class C extends B { n = 1 }
+function main() {
+  console.log(new C().n);
+}
+`,
+      "main.fsh:4:15: error[E0803]: 'B' instances are not supported on the js target",
+    ],
+    [
+      `function* f(): Generator<i64> { try { yield 1; } finally { console.log("cleanup"); } }
+function main() {
+  let g = f();
+  g.next();
+}
+`,
+      "main.fsh:4:3: error[E0803]: generators with a 'finally' that are stepped with 'next()' and may be left unfinished are not supported on the js target",
+    ],
+    // One lent an array changes it, and one that indexes may panic.
+    [
+      `class A {
+  constructor(public m: Mut<i64[]>) {}
+  [Symbol.dispose](this: Mut<this>) { this.m = [9]; }
+}
+function main() {
+  let xs = [1];
+  { const a = new A(xs); }
+  console.log(xs);
+}
+`,
+      "main.fsh:7:15: error[E0803]: 'A' instances are not supported",
+    ],
+    [
+      `class A {
+  n = 0; xs: i64[] = [];
+  [Symbol.dispose](this: Mut<this>) { this.n = this.xs[3]; }
+}
+function main() { const a = new A(); }
+`,
+      "main.fsh:5:29: error[E0803]: 'A' instances are not supported",
+    ],
+  ];
+  for (const [source, wanted] of cases) {
+    const said = refusal(source);
+    assert(said.includes(wanted), `wanted ${wanted}\nin ${said}`);
+  }
+});
+
+const closing = `function* g(n: i64): Generator<i64> {
+  try { yield n; yield n + 1; } finally { console.log("closed", n); }
+}
+function fails(n: i64): void throws Error { if (n > 0) throw new Error("no"); }
+`;
+
+test("a js build refuses a generator that a way out of its scope leaves unclosed", () => {
+  const cases = [
+    "function f(k: i64) { let a = g(1); a.next(); if (k > 0) return; a.return(); }",
+    "function f(k: i64) { let a = g(1); a.next(); if (k > 0) { a.return(); } }",
+    "function f(k: i64) throws Error { let a = g(1); a.next(); fails(k); a.return(); }",
+    "function f(k: i64) { let a = g(1); a.return(); a = g(k); a.next(); }",
+    "function f(k: i64) { let a = g(1); a.return(); if (k > 0) a = g(k); a.next(); }",
+    "function f(k: i64) { let a = g(1); a.next(); a = g(k); a.return(); }",
+    "function f(k: i64) { for (let i: i64 = 0; i < 2; i++) { let a = g(i); a.next(); if (i === k) continue; a.return(); } }",
+    "function f(k: i64) { { let a = g(k); a.next(); } let a = g(2); a.next(); a.return(); }",
+    "function f(k: i64) throws Error { let a = g(1); a.next(); fails(k); try { a.next(); } finally { a.return(); } }",
+    "function f(k: i64) { let a = g(k); const s = () => { a.next(); }; s(); }",
+  ];
+  for (const source of cases) {
+    const said = refusal(
+      source.includes("throws")
+        ? `${closing}${source}\nfunction main() { try { f(1); } catch (e) {} }\n`
+        : `${closing}${source}\nfunction main() { f(1); }\n`,
+    );
+    assert(
+      said.includes("generators with a 'finally' that are stepped"),
+      `${source}\nin ${said}`,
+    );
+  }
+});
+
+test("a js build closes generators and ends Promises early as the native build does under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const dir = builtJs(
+    `${closing}function plain() { let a = g(1); a.next(); for (const x of [1, 2]) { if (x === 2) break; } a.return(); a.next(); if (a.next().done === true) return; }
+function tried(k: i64): void throws Error { let a = g(k); try { a.next(); fails(k); } finally { a.return(); } }
+function looped() { let a = g(4); a.next(); for (const x of a) console.log(x); }
+async function one(n: i64): Promise<i64> throws Error {
+  if (n === 1) throw new Error("one");
+  console.log("ran", n);
+  return n;
+}
+async function logged(n: i64): Promise<i64> { console.log("logged", n); return n; }
+async function slow(): Promise<i64> { await sleep(30); return 7; }
+async function late(): Promise<i64> throws Error { await sleep(1); throw new Error("late"); }
+async function main() {
+  plain();
+  try { tried(3); } catch (e) { console.log(e.message); }
+  looped();
+  try { await Promise.all([one(0), one(1), one(2)]); } catch (e) { console.log(e.message); }
+  try { await Promise.all([late(), slow()]); } catch (e) { console.log(e.message); }
+  console.log(await Promise.race([logged(1), logged(2)]));
+  const first = logged(5);
+  const again = first.clone();
+  console.log(await first, await again);
+  console.log(await Promise.any([one(1), logged(3), logged(4)]));
+  try { await Promise.any([one(1), one(1)]); } catch (e) { console.log(e instanceof AggregateError, e.errors.length); }
+  console.log((255).toString(16), parseInt("9007199254740992") ?? 0, parseInt("0x20000000000000") ?? 0);
+  console.log(parseInt("9223372036854775808") ?? "none", parseInt("-10000000000000000") ?? "none");
+  console.log(parseInt("9007199254740993") ?? "none");
+}
+`,
+    [],
+  );
+  const ran = node(dir, "main.js");
+  same(
+    ran.out,
+    "closed 1\nclosed 3\nno\n5\nclosed 4\nran 0\none\nlate\nlogged 1\n1\nlogged 5\nlogged 5\n5 5\nlogged 3\n3\ntrue 2\nff 9007199254740992 9007199254740992\nnone -10000000000000000\n",
+    `node's output, with stderr ${ran.err}`,
+  );
+  assert(
+    ran.code === 101 && ran.err.includes("past 2^53 - 1"),
+    `a rounded integer: ${ran.code} ${ran.err}`,
+  );
+  removed(dir);
+});
+
+test("a js build refuses a name only the native runtime has", () => {
+  const cases: [string, string][] = [
+    [
+      `async function f(): Promise<i64> { return 1; }
+async function main() {
+  console.log(await spawn(f()));
+}
+`,
+      "main.fsh:3:21: error[E0803]: uses of 'spawn', which JavaScript has no match for, are not supported on the js target yet",
+    ],
+    [
+      `function main() {
+  const s = shared({ n: 1 });
+  console.log(s.n);
+}
+`,
+      "error[E0803]: uses of 'shared'",
+    ],
+    [
+      `function main() {
+  let m = new Map([["a", 1]]);
+  console.log(m.getOrInsert("b", 2));
+}
+`,
+      "main.fsh:3:15: error[E0803]: uses of 'Map.getOrInsert'",
+    ],
+  ];
+  for (const [source, wanted] of cases) {
+    const said = refusal(source);
+    assert(said.includes(wanted), `wanted ${wanted}\nin ${said}`);
+  }
+});
+
+const LEAVING = `import { TimeoutError, withTimeout } from "std:async";
+async function a(n: i64): Promise<i64> throws Error {
+  await sleep(1);
+  if (n > 1) throw new Error("a failed");
+  return n;
+}
+async function b(ms: i64): Promise<i64> throws Error {
+  try {
+    await sleep(ms);
+    console.log("b goes on");
+    throw new Error("b failed late");
+  } finally {
+    console.log("b ends");
+  }
+}
+async function first<T>(x: Promise<T>, y: Promise<T>): Promise<T> {
+  return await Promise.race([same<T>(x), same<T>(y)]);
+}
+async function same<T>(x: Promise<T>): Promise<T> { return await x; }
+async function say(s: string, ms: i64): Promise<string> { await sleep(ms); return s; }
+async function num(n: i64, ms: i64): Promise<i64> { await sleep(ms); return n; }
+async function main(): Promise<void> throws TimeoutError {
+  try { await Promise.all([a(2), b(20)]); } catch (e) { console.log("caught", e.message); }
+  try { await withTimeout(num(1, 30), 2); } catch (e) { console.log(e.message); }
+  // fish-ignore-next-line unstopped
+  console.log(await withTimeout(num(5, 1), 50));
+  console.log(await first(num(1, 1), num(2, 5)), await first(say("x", 5), say("y", 1)));
+  console.log(await Promise.race([num(3, 1), sleep(100)]) !== undefined);
+  const [p, q] = await Promise.all([num(6, 2), num(7, 1)]); console.log(p, q);
+  await Promise.allSettled([num(8, 2)]);
+  console.log("done");
+}
+`;
+
+// The places and codes of the warnings a build printed.
+function warnedAt(said: string): string {
+  return [...said.matchAll(/main\.fsh:(\d+:\d+): warning\[(W\d+)\]/g)]
+    .map((m) => `${m[1]!} ${m[2]!}`)
+    .join("\n");
+}
+
+test("a js build warns once at each call that leaves functions running", () => {
+  const dir = scratch("fish-js-");
+  write(join(dir, "main.fsh"), LEAVING);
+  const run = fishc(dir, ["build", "main.fsh", "--target", "js"]);
+  assert(run.code === 0, run.err);
+  same(
+    warnedAt(run.err),
+    "17:16 W0023\n23:15 W0023\n24:15 W0023",
+    `the warnings of ${run.err}`,
+  );
+  assert(
+    run.err.includes(
+      "once 'withTimeout' stops waiting for a function it was given, JavaScript lets that function run to its end",
+    ),
+    run.err,
+  );
+  same(
+    warnedAt(fishc(dir, ["check", "main.fsh"]).err),
+    "",
+    "a native check's warnings",
+  );
+  write(
+    join(dir, "main.fsh"),
+    `async function f(): Promise<i64> { await sleep(1); console.log("f"); return 1; }
+@allow("W0023") async function race(): Promise<i64> { return await Promise.race([f(), f()]); }
+async function main() {
+  // fish-ignore-next-line unstopped
+  console.log(await race());
+}
+`,
+  );
+  const quiet = fishc(dir, ["build", "main.fsh", "--target", "js"]);
+  same(warnedAt(quiet.err), "4:3 W0009", `the warnings of ${quiet.err}`);
+  removed(dir);
+});
+
+test("a function a js module leaves running ends quietly, its finally run, under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const dir = scratch("fish-js-");
+  write(join(dir, "main.fsh"), LEAVING.replace("b(20)", "b(300)"));
+  const run = fishc(dir, ["build", "main.fsh", "--target", "js"]);
+  assert(run.code === 0, run.err);
+  const ran = node(dir, "main.js");
+  same(
+    ran.out,
+    "caught a failed\nPromise timed out after 2 milliseconds\n5\n1 y\ntrue\n6 7\ndone\nb goes on\nb ends\n",
+    `node's output, with stderr ${ran.err}`,
+  );
+  same(ran.err, "", "node's stderr");
+  assert(ran.code === 0, `exited with ${ran.code}`);
+  removed(dir);
+});
+
+test("a js module runs generators, async calls and errors as the native build does under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const dir = builtJs(
+    `class Low { constructor(public code: i64) {} }
+class High implements From<Low> {
+  constructor(public status: i64) {}
+  static from(e: Low): High { return new High(e.code + 1); }
+}
+function* ask(): Generator<string, void, string> {
+  const said = yield "1";
+  console.log("got", said);
+}
+function* outer(): Generator<string, void, string> { yield* ask(); }
+async function body(): Promise<i64> { console.log("body"); await yieldNow(); return 1; }
+async function never(): Promise<void> { console.log("never"); }
+function low(): i64 throws Low { throw new Low(7); }
+function high(): i64 throws High { return low(); }
+async function late(): Promise<i64> throws Low { await sleep(1); throw new Low(1); }
+async function later(): Promise<i64> throws High { return await late(); }
+async function counted(): Promise<i64> { console.log("made"); await sleep(1); return 2; }
+const start = await counted();
+async function main(): Promise<i32> {
+  let g = outer();
+  g.next();
+  g.next("x");
+  const p = body();
+  const _q = never();
+  console.log("main");
+  console.log(await p, start);
+  try { high(); } catch (e) { console.log(e.status); }
+  try { await later(); } catch (e) { console.log(e.status); }
+  return 3;
+}
+`,
+    [],
+  );
+  const ran = node(dir, "main.js");
+  same(
+    ran.out,
+    "made\ngot x\nmain\nbody\n1 2\n8\n2\n",
+    `node's output, with stderr ${ran.err}`,
+  );
+  assert(ran.code === 3, `exited with ${ran.code}, not main's result`);
+  removed(dir);
+});
+
+test("a js module ends on an error nothing catches as the native build does under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const cases: [string, i64, string][] = [
+    [
+      `async function late(): Promise<void> throws Error { await sleep(1); throw new Error("no"); }
+async function main(): Promise<void> throws Error { await late(); }
+`,
+      1,
+      "Error: [Error: no]",
+    ],
+    [`function main() throws i64 { throw 7; }\n`, 1, "Error: 7"],
+    [
+      `async function port(): Promise<i64> throws Error { await sleep(1); throw new Error("no port"); }
+const at = await port();
+function main() { console.log(at); }
+`,
+      101,
+      "uncaught error at start-up: [Error: no port]",
+    ],
+  ];
+  for (const [source, code, wanted] of cases) {
+    const dir = builtJs(source, []);
+    const ran = node(dir, "main.js");
+    assert(ran.code === code, `exited with ${ran.code}, not ${code}`);
+    assert(ran.err.includes(wanted), `wanted ${wanted}\nin ${ran.err}`);
+    removed(dir);
+  }
+});
+
+test("a js module compares, counts and parses as the native build does under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const dir = builtJs(
+    `class Quiet { n = 1; [Symbol.dispose](this: Mut<this>) { this.n = 0; } }
+class Point { x = 1; get y(): i64 { return 2; } }
+function id<T>(x: T): T { return x; }
+function isB(v: "a" | "b"): v is "b" { return v === "b"; }
+function told(v: "b"): string { return "only " + v; }
+function only<T extends "a" | "b">(v: T): string { return isB(v) ? told(v) : "o"; }
+type Held = { a: i64; b: string | null };
+function main() {
+  const f = id;
+  const held: Held = { a: f(1), b: null };
+  console.log(f("f"), "b" in held);
+  function down(n: i64): i64 { return n > 0 ? down(n - 1) : n; }
+  console.log(down(3), Error.isError(new AggregateError([1])));
+  console.log(only<"a">("a"), only<"b">("b"));
+  const nan = 0.0 / 0.0;
+  console.log(Object.is(nan, nan), Object.is(0.0, -0.0));
+  console.log(Object.hasOwn(new Point(), "x"), Object.hasOwn(new Point(), "y"));
+  let xs = new Array<i64>(3).fill(2);
+  xs.reserve(4);
+  console.log(xs.join(), new Map([["a", 1]]).keys().join());
+  console.log(parseInt("99999999999999999999") ?? "none");
+  console.log(new Quiet().n);
+  const none: i64[] = [];
+  console.log(Math.max(...none));
+}
+`,
+    [],
+  );
+  const ran = node(dir, "main.js");
+  same(
+    ran.out,
+    "f true\n0 true\no only b\ntrue false\ntrue false\n2,2,2 a\nnone\n1\n",
+    `node's output, with stderr ${ran.err}`,
+  );
+  assert(
+    ran.code === 101 && ran.err.includes("'Math.max' of no numbers"),
+    `an empty maximum: ${ran.code} ${ran.err}`,
+  );
+  removed(dir);
+});

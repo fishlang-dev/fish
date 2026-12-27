@@ -1127,8 +1127,8 @@ function buildJs(
   );
   const sources = [...made.loaded.sources];
   const names = copyNames(made.checked.tables.names);
-  const warnings = [...made.checked.warnings];
-  let module: JsModule = { js: "", dts: "" };
+  let warnings = [...made.checked.warnings];
+  let module: JsModule = { js: "", dts: "", warnings: [] };
   try {
     module = jsModule(made.checked, {
       src,
@@ -1140,6 +1140,7 @@ function buildJs(
   } catch (e) {
     throw sourced(e, names, sources);
   }
+  for (const w of module.warnings) warnings.push(w.clone());
   const named = out ?? `${stem(file)}.js`;
   writeFileSync(named, module.js);
   writeFileSync(`${named.replace(/\.m?js$/, "")}.d.ts`, module.dts);

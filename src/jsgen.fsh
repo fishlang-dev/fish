@@ -6,6 +6,7 @@
 // (`src/jsruntime.fsh`). A form that needs the native runtime is refused at its span.
 import {
   bodyOf,
+  type BodyId,
   type InstanceId,
   type LocalId,
   type Instance,
@@ -20,6 +21,8 @@ import {
   startOf,
   type Source,
 } from "./diag.fsh";
+import { fileIndexAt, writtenError, type SourceFile } from "./program.fsh";
+import { JS_ONLY, suppressed, type Suppression } from "./suppress.fsh";
 import type {
   Declarator,
   Expr,
@@ -60,7 +63,10 @@ import { brief, jsonFieldsOf } from "./emit.fsh";
 import { jsonReadAs, keyWants, membersRead } from "./rendering.fsh";
 import { category } from "./narrow.fsh";
 import { lowerInstance, type Hir } from "./hir.fsh";
-import { madeConst } from "./startup.fsh";
+import { START_UP, awaitsAtTop, madeConst } from "./startup.fsh";
+import { statementsOf } from "./arenas.fsh";
+import { walkWhile } from "./nodes.fsh";
+import type { AnyNode } from "./walk.fsh";
 
 export type JsOptions = {
   src: string;
@@ -69,7 +75,8 @@ export type JsOptions = {
   release: boolean;
   library: boolean;
 };
-export type JsModule = { js: string; dts: string };
+// `warnings`: what the module does that a native build wouldn't.
+export type JsModule = { js: string; dts: string; warnings: CompileError[] };
 
 // The checked program as a module and its declarations.
 /** @throws {CompileError} */
@@ -272,6 +279,79 @@ function under<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
     : e;
 }
 
+const words = (list: string): Set<string> => new Set(list.split(" "));
+
+// The names JavaScript gives a meaning of its own that is Fish's too, each with the members of it a
+// program may read. Any other name that isn't the program's or std's is the native runtime's.
+const GLOBALS = new Map<string, Set<string>>([
+  ["undefined", words("")],
+  ["NaN", words("")],
+  ["Infinity", words("")],
+  ["isNaN", words("")],
+  ["isFinite", words("")],
+  ["Boolean", words("")],
+  ["Error", words("")],
+  ["Set", words("")],
+  ["RegExp", words("")],
+  [
+    "Math",
+    words(
+      "E LN10 LN2 LOG10E LOG2E PI SQRT1_2 SQRT2 abs acos acosh asin asinh atan atan2 atanh cbrt ceil clz32 cos cosh exp expm1 floor fround hypot imul log log10 log1p log2 max min pow random round sign sin sinh sqrt tan tanh trunc",
+    ),
+  ],
+  [
+    "Number",
+    words(
+      "EPSILON MAX_SAFE_INTEGER MAX_VALUE MIN_SAFE_INTEGER MIN_VALUE NEGATIVE_INFINITY NaN POSITIVE_INFINITY isFinite isInteger isNaN isSafeInteger parseFloat parseInt",
+    ),
+  ],
+  ["Object", words("entries fromEntries is keys values")],
+  ["Array", words("from isArray of")],
+  ["String", words("fromCharCode fromCodePoint raw")],
+  ["BigInt", words("asIntN asUintN")],
+  ["Map", words("groupBy")],
+  ["Date", words("UTC now parse")],
+  ["JSON", words("parse stringify")],
+  ["Promise", words("all allSettled any race reject resolve")],
+  ["Symbol", words("asyncIterator iterator")],
+  ["performance", words("now timeOrigin")],
+  [
+    "console",
+    words(
+      "assert count countReset debug dir error group groupCollapsed groupEnd info log table time timeEnd timeLog trace warn",
+    ),
+  ],
+]);
+
+// The methods of a built-in type that JavaScript has too, by how the emitter names the type.
+const METHODS = new Map<string, Set<string>>([
+  [
+    "string",
+    words(
+      "at charAt charCodeAt codePointAt concat endsWith includes indexOf isWellFormed lastIndexOf localeCompare match matchAll normalize padEnd padStart repeat replace replaceAll search slice split startsWith substring toLowerCase toString toUpperCase toWellFormed trim trimEnd trimStart",
+    ),
+  ],
+  ["number", words("toExponential toFixed toPrecision toString")],
+  ["bigint", words("toString")],
+  [
+    "Array",
+    words(
+      "at concat copyWithin entries every fill filter find findIndex findLast findLastIndex flat flatMap forEach includes indexOf join keys lastIndexOf map pop push reduce reduceRight reverse shift slice some sort splice toReversed toSorted toSpliced toString unshift values with",
+    ),
+  ],
+  ["Map", words("clear delete entries forEach get has keys set values")],
+  [
+    "Set",
+    words(
+      "add clear delete difference entries forEach has intersection isDisjointFrom isSubsetOf isSupersetOf keys symmetricDifference union values",
+    ),
+  ],
+  ["RegExp", words("exec test toString")],
+]);
+
+// A generator stepped by hand: the function that does, the local holding it, and where.
+type Stepped = { by: InstanceId; local: LocalId | undefined; at: Span };
+
 class JsEmitter {
   checked: Checked;
   src: string;
@@ -333,6 +413,19 @@ class JsEmitter {
   peeked = new Set<usize>();
   sharing = new Set<usize>();
   loose = new Set<usize>();
+  // The functions of std's that the program's code calls, those each of std's calls, and the first
+  // name each holds that only the native runtime has.
+  live = new Set<InstanceId>();
+  calledBy = new Map<InstanceId, InstanceId[]>();
+  lacking = new Map<InstanceId, string>();
+  // The functions of std's that leave others running, and the program's calls of std's functions.
+  leaving = new Set<InstanceId>();
+  stdCalls: { id: InstanceId; start: usize; end: usize }[] = [];
+  warnings: CompileError[] = [];
+  // Each generator with a `finally` that `next` is called on in the functions being emitted.
+  stepped: Stepped[] = [];
+  // The names the function being emitted declares.
+  scope = new Set<string>();
 
   constructor(checked: Checked, options: JsOptions) {
     this.checked = checked;
@@ -624,6 +717,568 @@ class JsEmitter {
     return catalogued("E0803", `jsgen.${name}`, args, at.start, at.end);
   }
 
+  // The function being emitted, or the one the closures being emitted are written in.
+  outermost(): InstanceId {
+    let at = this.current;
+    for (;;) {
+      const parent = this.bodyAt(at).closure?.parent;
+      if (parent === undefined) return at;
+      at = parent!;
+    }
+  }
+
+  // A form refused at its span. A class's members are all emitted, so in one of std's functions
+  // the program calls none of the code of, it panics where it would run instead.
+  /** @throws {CompileError} */
+  unmeant(
+    this: Mut<this>,
+    name: string,
+    at: Ref<Span>,
+    args: string[],
+  ): string {
+    const error = this.refused(name, at, args);
+    const holder = this.outermost();
+    if (this.bodyAt(holder).start < STD_BASE || this.live.has(holder))
+      throw error;
+    if (!this.lacking.has(holder)) this.lacking.set(holder, error.message);
+    return `$fsh.panic(${JSON.stringify(error.message)}, ${this.place(at)})`;
+  }
+
+  // Notes a Promise call whose functions JavaScript lets go on once nothing waits for them: a
+  // warning there, or for std's own at each of the program's calls that come to it.
+  goesOn(this: Mut<this>, name: string, at: Ref<Span>): void {
+    const holder = this.outermost();
+    if (this.ofStd(holder)) this.leaving.add(holder);
+    else this.warnUnstopped(name, at);
+  }
+
+  // Whether a function is std's, in the part every program has or in one of its modules.
+  ofStd(id: InstanceId): boolean {
+    const start = this.bodyAt(id).start;
+    if (start >= STD_BASE) return true;
+    const files: Ref<SourceFile[]> = this.checked.tables.files;
+    const i = fileIndexAt(files, start);
+    return i >= 0 && files[i as usize]!.std;
+  }
+
+  warnUnstopped(this: Mut<this>, name: string, at: Ref<Span>): void {
+    if (this.warnings.some((w) => w.start === at.start && w.end === at.end))
+      return;
+    this.warnings.push(
+      catalogued("W0023", "warnings.unstopped", [name], at.start, at.end),
+    );
+  }
+
+  // The warnings of the program's calls of std's functions that leave others running.
+  leavingCalls(this: Mut<this>): void {
+    const calls = this.stdCalls.map((c) => ({ ...c }));
+    for (const { id, start, end } of calls) {
+      let seen = new Set<InstanceId>([id]);
+      let left: InstanceId[] = [id];
+      while (left.length > 0) {
+        const next = left.pop()!;
+        if (this.leaving.has(next)) {
+          const name = this.bodyAt(id).name.replace(/^__/, "");
+          this.warnUnstopped(name, { start, end });
+          break;
+        }
+        for (const to of this.calledBy.get(next) ?? [])
+          if (!seen.has(to)) {
+            seen.add(to);
+            left.push(to);
+          }
+      }
+    }
+  }
+
+  // The warnings no comment or `@allow` turns off, and one for each of those that turned none off.
+  warned(this: Ref<this>): CompileError[] {
+    let found: CompileError[] = [];
+    for (const w of this.warnings)
+      found.push(writtenError(this.checked.tables.files, w.clone()));
+    found.sort((a, b) => (a.start as i64) - (b.start as i64));
+    let off: Suppression[] = [];
+    for (const s of this.checked.tables.suppressions ?? [])
+      if (s.names.some((n) => JS_ONLY.has(n))) off.push(s.clone());
+    const { kept, unused } = suppressed(
+      found,
+      (w) => w.code,
+      off,
+      (n) => JS_ONLY.has(n),
+    );
+    let out = [...kept, ...unused];
+    for (let i: usize = 0; i < out.length; i++)
+      out[i]!.sources = [...this.sources];
+    return out;
+  }
+
+  // Notes a call of a function of std's, which refuses what `unmeant` let stand in one that the
+  // program's code now reaches.
+  /** @throws {CompileError} */
+  calls(this: Mut<this>, id: InstanceId, at: Ref<Span>): void {
+    if (!this.ofStd(id)) return;
+    const holder = this.outermost();
+    if (this.ofStd(holder)) {
+      let from = this.calledBy.get(holder) ?? [];
+      from.push(id);
+      this.calledBy.set(holder, from);
+    } else this.stdCalls.push({ id, start: at.start, end: at.end });
+    if (this.bodyAt(id).start < STD_BASE || this.live.has(id)) return;
+    if (this.bodyAt(holder).start >= STD_BASE && !this.live.has(holder)) return;
+    let left: InstanceId[] = [id];
+    while (left.length > 0) {
+      const next = left.pop()!;
+      if (this.live.has(next)) continue;
+      this.live.add(next);
+      const lacks = this.lacking.get(next);
+      if (lacks !== undefined) {
+        const from: Span = this.calledAt.get(this.current) ?? {
+          start: at.start,
+          end: at.end,
+        };
+        const name = this.bodyAt(next).name.replace(/^__/, "");
+        throw this.refused("inStd", from, [lacks, name]);
+      }
+      left.push(...(this.calledBy.get(next) ?? []));
+    }
+  }
+
+  // Whether a const is made by its first read, or by start-up: one comptime computes in a native
+  // build, or a `lazy` one.
+  madeOnce(id: InstanceId): boolean {
+    const body = this.bodyAt(id);
+    return (
+      body.comptime === "const" ||
+      (body.comptime === undefined && body.name.startsWith("lazy "))
+    );
+  }
+
+  // Whether a const's value is awaited, as start-up makes it.
+  pausing(id: InstanceId): boolean {
+    return awaitsAtTop(statementsOf(this.checked.tables.arenas, this.inst(id)));
+  }
+
+  // The names a function, and the closures in it, declares.
+  declares(this: Mut<this>, id: InstanceId): void {
+    let names: string[] = [];
+    for (const p of this.bodyAt(id).params)
+      walkWhile({ of: "param", node: p }, (n) => {
+        if (n.of === "pattern" && n.node.kind === "ident")
+          names.push(n.node.name);
+        return true;
+      });
+    walkWhile(
+      {
+        of: "stmts",
+        node: statementsOf(this.checked.tables.arenas, this.inst(id)),
+      },
+      (n) => {
+        if (n.of === "pattern" && n.node.kind === "ident")
+          names.push(n.node.name);
+        return true;
+      },
+    );
+    for (const name of names) this.scope.add(name);
+  }
+
+  // Whether a type is a generic function's own, which each call of it makes an instance of.
+  generic(t: Type | undefined): boolean {
+    const r =
+      t !== undefined ? this.checked.tables.typing.recOf(t!) : undefined;
+    return r !== undefined && r.kind === "closure" && r.generic !== undefined;
+  }
+
+  // The type of the local a name reads.
+  heldBy(id: usize): Type | undefined {
+    const local = this.hir(this.current).localOf(id);
+    return local !== undefined
+      ? this.checked.tables.arenas.localOf(local!)!.type
+      : undefined;
+  }
+
+  // Whether running a disposer does nothing the rest of the program could see: it calls nothing, can't
+  // panic and changes only `this`'s own fields. With `losing`, whether going on with an async
+  // function whose result nothing waits for does nothing: it only sleeps and ends.
+  quiet(id: InstanceId, losing: boolean): boolean {
+    const at = this.inst(id);
+    if (this.emitting(id) || at.setters.ids().length > 0) return false;
+    let calm = true;
+    for (const s of statementsOf(this.checked.tables.arenas, at))
+      walkWhile({ of: "stmt", node: s }, (n) => {
+        if (n.of === "stmt" && n.node.kind === "throw" && !losing) calm = false;
+        if (n.of !== "expr" || !calm) return calm;
+        const e = n.node;
+        switch (e.kind) {
+          case "int":
+          case "float":
+          case "bigint":
+          case "null":
+          case "bool":
+          case "string":
+          case "ident":
+          case "this":
+          case "conditional":
+          case "array":
+          case "object":
+            break;
+          case "template":
+            calm = losing;
+            break;
+          case "member":
+            // A getter runs code of its own.
+            calm = at.calls.getById(e.id) === undefined;
+            break;
+          case "binary":
+            calm =
+              /^([<>]=?|[!=]==?|&&|\|\||\?\?)$/.test(e.op) &&
+              at.calls.getById(e.id) === undefined;
+            break;
+          case "unary":
+            // A Promise it was given may do anything.
+            calm =
+              e.op === "!" ||
+              (losing && e.op === "await" && e.operand.kind === "call");
+            break;
+          case "assign":
+            calm =
+              !losing &&
+              e.op === "=" &&
+              e.target.kind === "member" &&
+              e.target.object.kind === "this";
+            break;
+          case "call":
+            calm = losing && this.idles(at, e);
+            break;
+          case "new": {
+            const target = at.calls.getById(e.id);
+            calm =
+              losing &&
+              target !== undefined &&
+              this.bodyAt(target!).start >= STD_BASE;
+            break;
+          }
+          default:
+            calm = false;
+        }
+        return calm;
+      });
+    return calm;
+  }
+
+  // Whether an instance's body is out, being emitted, as its own or one of its closures is.
+  emitting(id: InstanceId): boolean {
+    let at = this.current;
+    while (at !== id) {
+      const parent = this.bodyAt(at).closure?.parent;
+      if (parent === undefined) return false;
+      at = parent!;
+    }
+    return true;
+  }
+
+  // Whether a Promise written as a call does nothing past its first wait that the program could see.
+  idles(at: Ref<Instance>, x: Ref<Expr>): boolean {
+    if (x.kind !== "call") return false;
+    const target = at.calls.getById(x.id);
+    if (target === undefined)
+      return (
+        x.callee.kind === "ident" && /^(sleep|yieldNow)$/.test(x.callee.name)
+      );
+    return this.bodyAt(target!).async === true && this.quiet(target!, true);
+  }
+
+  // Whether a Promise written as a call is an async function's that never waits, so awaiting it runs
+  // it to its end at once.
+  atOnce(at: Ref<Instance>, x: Ref<Expr>): boolean {
+    const target = x.kind === "call" ? at.calls.getById(x.id) : undefined;
+    if (target === undefined || this.emitting(target!)) return false;
+    const body = this.bodyAt(target!);
+    if (body.async !== true || body.generator === true) return false;
+    const of = this.inst(target!);
+    let waits = false;
+    for (const s of statementsOf(this.checked.tables.arenas, of))
+      walkWhile({ of: "stmt", node: s }, (n) => {
+        if (n.of === "stmt" && n.node.kind === "forOf" && n.node.await)
+          waits = true;
+        if (n.of !== "expr" || waits) return !waits;
+        const e = n.node;
+        if (e.kind === "function" || e.kind === "arrow") return false;
+        if (e.kind === "unary" && e.op === "await")
+          waits = !this.atOnce(of, e.operand);
+        return !waits;
+      });
+    return !waits;
+  }
+
+  // An instance made here, which JavaScript drops without running its disposer: refused unless the
+  // program couldn't tell.
+  /** @throws {CompileError} */
+  disposes(this: Mut<this>, c: ClassType, at: Ref<Span>): string | undefined {
+    let of: ClassType | undefined = c;
+    while (of !== undefined) {
+      const r = this.checked.tables.typing.rec(of!);
+      const named = r.generic?.name ?? r.name;
+      const disposes = r.disposes === true;
+      const base = r.base;
+      const disposer = this.checked.tables.disposers.get(of!);
+      if (
+        disposes &&
+        (disposer === undefined ||
+          !this.quiet(disposer!, false) ||
+          // Setting one lent to it changes what it was lent.
+          r.fields.some((f) => this.lent(f.type)))
+      )
+        return this.unmeant("disposers", at, [named]);
+      of = base;
+    }
+    return undefined;
+  }
+
+  // Whether dropping a generator of the type may run a `finally` it stopped inside.
+  finalizes(t: Type | undefined): boolean {
+    const typing: Ref<Typing> = this.checked.tables.typing;
+    return (
+      t !== undefined &&
+      typing.holdsPart(
+        t!,
+        (u) => {
+          const r = typing.recOf(u);
+          return (
+            r !== undefined && r.kind === "generator" && r.finalizes === true
+          );
+        },
+        true,
+      )
+    );
+  }
+
+  // `g.next()` on a generator with a `finally`, which native code runs as `g` goes out of scope and
+  // JavaScript doesn't, so the function must close it.
+  steps(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): void {
+    const callee: Ref<Expr> = e.callee;
+    if (callee.kind !== "member" || callee.name !== "next") return;
+    if (this.inUser() === false) return;
+    if (!this.finalizes(this.typeOf(callee.object))) return;
+    this.stepped.push({
+      by: this.current,
+      local: this.inst(this.current).locals.getById(callee.object.id),
+      at: { start: e.start, end: e.end },
+    });
+  }
+
+  // Refuses a generator stepped in the function just emitted that a way out of it leaves unclosed.
+  /** @throws {CompileError} */
+  endsSteps(this: Mut<this>, id: InstanceId): void {
+    const stepped = this.stepped.clone();
+    this.stepped = stepped.filter((s) => s.by !== id);
+    const left = stepped.find(
+      (s) => s.by === id && (s.local === undefined || !this.closed(s.local!)),
+    );
+    if (left !== undefined) throw this.refused("droppedGenerators", left!.at);
+  }
+
+  // Whether a generator held by a local of the function is closed on every way out of its scope once
+  // it is used: by a `return()` or a `for...of` beside its declaration with nothing leaving before
+  // it, or by the `finally` of a `try` there. Closing it in other ways is refused all the same.
+  closed(local: LocalId): boolean {
+    const at = this.inst(this.current);
+    const list = statementsOf(this.checked.tables.arenas, at);
+    for (const p of this.bodyAt(this.current).params)
+      if (at.locals.getById(p.id) === local)
+        return this.closesFrom(list, 0, local);
+    // What follows its declaration in a list of statements, or undefined in one without it.
+    const seek = (l: Ref<Stmt[]>): boolean | undefined => {
+      for (let i: usize = 0; i < l.length; i++)
+        if (l[i]!.kind === "let" && at.locals.getById(l[i]!.id) === local)
+          return this.closesFrom(l, i + 1, local);
+      return undefined;
+    };
+    let closes = seek(list);
+    walkWhile({ of: "stmts", node: list }, (n) => {
+      if (closes !== undefined || n.of === "func" || n.of === "classNode")
+        return false;
+      if (n.of === "switchCase") closes = seek(n.node.body);
+      if (n.of !== "stmt") return true;
+      const s = n.node;
+      switch (s.kind) {
+        case "block":
+        case "while":
+        case "doWhile":
+        case "for":
+        case "forOf":
+        case "forIn":
+          closes = seek(s.body);
+          break;
+        case "if":
+          closes = seek(s.then);
+          if (s.else !== undefined) closes ??= seek(s.else!);
+          break;
+        case "try":
+          closes = seek(s.block);
+          if (s.handler !== undefined) closes ??= seek(s.handler!);
+          if (s.finalizer !== undefined) closes ??= seek(s.finalizer!);
+          break;
+        default:
+          break;
+      }
+      return true;
+    });
+    return closes === true;
+  }
+
+  closesFrom(list: Ref<Stmt[]>, from: usize, local: LocalId): boolean {
+    let open = false;
+    // Once closed it stays so, whatever is asked of it, until it is given another generator.
+    let done = false;
+    for (let i = from; i < list.length; i++) {
+      const s: Ref<Stmt> = list[i]!;
+      if (s.kind === "try" && s.finalizer !== undefined) {
+        const last: Ref<Stmt[]> = s.finalizer!;
+        const k = last.findIndex((x) => this.closing(x, local));
+        if (k >= 0) {
+          let leaves = false;
+          for (let j: usize = 0; j <= (k as usize); j++)
+            if (this.exits(last[j]!, local)) leaves = true;
+          if (leaves) return false;
+          done = true;
+          continue;
+        }
+      }
+      if (s.kind === "forOf" && this.isLocal(s.right, local)) {
+        done = true;
+        continue;
+      }
+      if (
+        (done || !open) &&
+        s.kind === "expr" &&
+        s.expr.kind === "assign" &&
+        s.expr.op === "=" &&
+        this.isLocal(s.expr.target, local)
+      ) {
+        done = false;
+        open = false;
+        continue;
+      }
+      if (done ? !this.regiven(s, local) : !open && !this.uses(s, local))
+        continue;
+      if (done || this.exits(s, local)) return false;
+      open = true;
+      done = this.closing(s, local);
+    }
+    return done || !open;
+  }
+
+  // Whether a statement gives the local another generator somewhere in it.
+  regiven(s: Ref<Stmt>, local: LocalId): boolean {
+    let hit = false;
+    walkWhile({ of: "stmt", node: s }, (n) => {
+      if (n.of === "expr")
+        if (n.node.kind === "assign" || n.node.kind === "destructure")
+          hit = true;
+      return !hit;
+    });
+    return hit && this.uses(s, local);
+  }
+
+  // Whether an expression is the local itself.
+  isLocal(e: Ref<Expr>, local: LocalId): boolean {
+    return (
+      e.kind === "ident" &&
+      this.inst(this.current).locals.getById(e.id) === local &&
+      !this.lent(this.checked.tables.arenas.localOf(local)!.type)
+    );
+  }
+
+  // Whether a statement names the local, in a closure too.
+  uses(s: Ref<Stmt>, local: LocalId): boolean {
+    const name = this.checked.tables.arenas.localOf(local)!.name;
+    let hit = false;
+    walkWhile({ of: "stmt", node: s }, (n) => {
+      if (n.of === "expr" && n.node.kind === "ident" && n.node.name === name)
+        hit = true;
+      return !hit;
+    });
+    return hit;
+  }
+
+  // Whether a statement always calls the local's `return()`.
+  closing(s: Ref<Stmt>, local: LocalId): boolean {
+    if (s.kind !== "expr" && s.kind !== "let") return false;
+    const at = this.inst(this.current);
+    let hit = false;
+    walkWhile({ of: "stmt", node: s }, (n) => {
+      if (n.of !== "expr" || hit) return !hit;
+      const e = n.node;
+      if (e.kind === "call" && e.callee.kind === "member")
+        if (
+          e.callee.name === "return" &&
+          at.locals.getById(e.callee.object.id) === local
+        )
+          hit = true;
+      if (e.kind === "binary") return !/^(&&|\|\||\?\?)$/.test(e.op);
+      if (e.kind === "assign") return e.op === "=";
+      return (
+        e.kind !== "conditional" &&
+        e.kind !== "arrow" &&
+        e.kind !== "function" &&
+        !((e.kind === "call" || e.kind === "member") && e.optional)
+      );
+    });
+    return hit;
+  }
+
+  // Whether a statement may end anywhere but at its own end, or give the local another generator. An
+  // error the local's own calls raise ends it.
+  exits(s: Ref<Stmt>, local: LocalId): boolean {
+    const at = this.inst(this.current);
+    let caught: Span[] = [];
+    let hit = false;
+    walkWhile({ of: "stmt", node: s }, (n) => {
+      if (hit) return false;
+      if (n.of !== "expr" && n.of !== "stmt")
+        return n.of !== "func" && n.of !== "classNode";
+      const x: Span =
+        n.of === "expr"
+          ? { start: n.node.start, end: n.node.end }
+          : { start: n.node.start, end: n.node.end };
+      const id = n.of === "expr" ? n.node.id : n.node.id;
+      let raises = at.raises.getById(id) !== undefined;
+      if (n.of === "stmt") {
+        const t = n.node;
+        if (t.kind === "return") hit = true;
+        if (t.kind === "throw") raises = true;
+        if (t.kind === "break" || t.kind === "continue") {
+          const to = at.jumps.getById(id);
+          if (to === undefined || to.start < s.start || to.end > s.end)
+            hit = true;
+        }
+        if (t.kind === "try" && t.handler !== undefined)
+          if (t.block.length > 0)
+            caught.push({
+              start: t.block[0]!.start,
+              end: t.block[t.block.length - 1]!.end,
+            });
+      } else {
+        const e = n.node;
+        if (e.kind === "arrow" || e.kind === "function") return false;
+        if (e.kind === "yield") hit = true;
+        if (e.kind === "assign" && at.locals.getById(e.target.id) === local)
+          hit = true;
+        if (e.kind === "destructure") hit = true;
+        if (
+          e.kind === "call" &&
+          e.callee.kind === "member" &&
+          at.locals.getById(e.callee.object.id) === local
+        )
+          raises = false;
+      }
+      if (raises && !caught.some((c) => c.start <= x.start && x.end <= c.end))
+        hit = true;
+      return !hit;
+    });
+    return hit;
+  }
+
   fresh(this: Mut<this>, wanted: string): string {
     const base = jsName(wanted.replace(/[^\w$]/g, "_"), "f");
     let name = base;
@@ -667,10 +1322,9 @@ class JsEmitter {
     this.reach(id, at);
     const known = this.names.get(id);
     if (known !== undefined) return known;
-    const wanted =
-      this.bodyAt(id).comptime === "const"
-        ? `${this.bodyAt(id).name}$const`
-        : undigested(this.inst(id).symbol);
+    const wanted = this.madeOnce(id)
+      ? `${this.bodyAt(id).name.replace(/^lazy /, "")}$const`
+      : undigested(this.inst(id).symbol);
     const name = this.fresh(wanted);
     this.names.set(id, name);
     return name;
@@ -821,10 +1475,13 @@ class JsEmitter {
       this.changesAll(returns);
       const notes = this.notes(id);
       let shown = inner[i as usize]!;
-      if (notes !== "") {
+      // JavaScript calls an async function to start it.
+      const starts = this.bodyAt(id).async === true;
+      if (notes !== "" || starts) {
         const entry = this.fresh(name);
+        const run = `${shown}(...$v)`;
         entries.push(
-          `function ${entry}(...$v) {\n${notes}  return ${shown}(...$v);\n}`,
+          `function ${entry}(...$v) {\n${notes}  return ${starts ? `$fsh.go(${run})` : run};\n}`,
         );
         shown = entry;
       }
@@ -862,9 +1519,11 @@ class JsEmitter {
     const js = this.settled(`${out.join("\n")}\n`);
     const helpers = this.valued ? jsValues(this.keyed) : "";
     const start = out[0]!.length;
+    this.leavingCalls();
     return {
       js: `${js.slice(0, start as i64)}${helpers}${js.slice(start as i64)}`,
       dts: this.declarations(exports),
+      warnings: this.warned(),
     };
   }
 
@@ -951,6 +1610,7 @@ class JsEmitter {
     }
   }
 
+  /** @throws {CompileError} */
   classText(c: ClassType): string {
     const r = this.checked.tables.typing.rec(c);
     const name = this.classNames.get(idOf(c))!;
@@ -1015,10 +1675,17 @@ class JsEmitter {
     this.current = id;
     try {
       const member = this.bodyAt(id).self !== undefined;
-      const constant = this.bodyAt(id).comptime === "const";
+      const constant = this.madeOnce(id);
+      // Start-up gives one that awaits its value, and a library runs none.
+      if (constant && this.pausing(id)) {
+        if (this.library) throw this.refused("awaitedConsts", this.bodyAt(id));
+        return `const ${this.names.get(id)!} = $fsh.once();`;
+      }
       const header = constant
         ? `const ${this.names.get(id)!} = $fsh.once(function ()`
         : this.header(id);
+      this.scope.clear();
+      this.declares(id);
       const statements = this.takeBody(id);
       let text = "";
       try {
@@ -1026,9 +1693,15 @@ class JsEmitter {
       } finally {
         this.putBody(id, statements);
       }
+      this.endsSteps(id);
       const pad = member ? "  " : "";
       if (this.constructors.has(id))
         return `${pad}${header}\n${text}    }\n    return;\n  }`;
+      const body = this.bodyAt(id);
+      if (body.name === START_UP && body.closure === undefined)
+        text = `  try {\n${text}  } catch (e) {\n    $fsh.starts(e, ${this.place(body)});\n  }\n`;
+      if (body.async === true && body.generator !== true && !constant)
+        return `${pad}${header} {\n${pad}  return $fsh.lazy(async () => {\n${text}${pad}  });\n${pad}}`;
       return `${pad}${header} {\n${text}${pad}}${constant ? ");" : ""}`;
     } finally {
       this.current = outer;
@@ -1051,7 +1724,7 @@ class JsEmitter {
   header(id: InstanceId): string {
     const body = this.bodyAt(id);
     const params = this.params(id);
-    const prefix = `${body.async === true ? "async " : ""}`;
+    const prefix = `${body.async === true && body.generator === true ? "async " : ""}`;
     const star = body.generator === true ? "*" : "";
     if (body.self === undefined)
       return `${prefix}function${star} ${this.names.get(id)!}(${params})`;
@@ -1124,9 +1797,11 @@ class JsEmitter {
               this.bodyAt(i).name === making &&
               this.bodyAt(i).comptime === "const",
           );
-          return c === undefined
-            ? ""
-            : `${pad}${this.functionName(c!, s)}();\n`;
+          if (c === undefined) return "";
+          const name = this.functionName(c!, s);
+          return this.pausing(c!)
+            ? `${pad}${name}.set(${this.value(s.declarations[0]!.init!)});\n`
+            : `${pad}${name}();\n`;
         }
         if (s.keyword === "using" || s.keyword === "await using")
           throw this.refused("using", s);
@@ -1173,6 +1848,15 @@ class JsEmitter {
       case "forIn": {
         const left: Ref<Stmt | Pattern> = s.left;
         let head = "";
+        // The loop a `yield*` became, which JavaScript's own sends into and ends as Fish's does.
+        const only: Ref<Stmt> | undefined =
+          s.body.length === 1 ? s.body[0]! : undefined;
+        const delegates =
+          only !== undefined &&
+          only.kind === "expr" &&
+          only.expr.kind === "yield" &&
+          only.expr.value?.kind === "ident" &&
+          only.expr.value.name === "%";
         if (left.kind === "let") {
           head = `${left.keyword === "let" ? "let" : "const"} ${this.declarator(left, left.declarations[0]!)}`;
         } else if (left.kind === "ident") head = jsName(left.name, "$_");
@@ -1185,11 +1869,18 @@ class JsEmitter {
           local !== undefined &&
           !this.lent(this.checked.tables.arenas.localOf(local!)!.type);
         if (!own) this.peek(s.right);
-        const over = own
+        const from = own
           ? this.gathered(s.right)
           : s.kind === "forOf"
             ? this.iterated(s.right)
             : this.expr(s.right);
+        if (delegates) return `${pad}yield* ${from};\n`;
+        // Leaving a loop over a lent async generator leaves it to its owner.
+        const over =
+          s.await &&
+          this.kind(this.pointee(this.typeOf(s.right))) === "generator"
+            ? `$fsh.lent(${from})`
+            : from;
         return `${pad}for ${s.await ? "await " : ""}(${head} ${s.kind === "forOf" ? "of" : "in"} ${over}) {\n${this.block(s.body, inner)}${pad}}\n`;
       }
       case "switch": {
@@ -1209,7 +1900,8 @@ class JsEmitter {
       case "continue":
         return `${pad}${s.kind}${s.label !== undefined ? ` ${s.label}` : ""};\n`;
       case "throw":
-        return `${pad}throw ${this.value(s.value)};\n`;
+        const raised = this.value(s.value);
+        return `${pad}throw ${this.thrown(s.id, s, raised)};\n`;
       case "try": {
         let text = `${pad}try {\n${this.block(s.block, inner)}${pad}}`;
         if (s.handler !== undefined) {
@@ -1255,6 +1947,40 @@ class JsEmitter {
         ? this.localName(local!)
         : this.pattern(d.target);
     return d.init !== undefined ? `${target} = ${this.value(d.init!)}` : target;
+  }
+
+  // What a reference refers to, or undefined for a type that is none.
+  pointee(t: Type | undefined): Type | undefined {
+    const r =
+      t !== undefined ? this.checked.tables.typing.recOf(t!) : undefined;
+    return r !== undefined && r.kind === "ref" ? r.to : undefined;
+  }
+
+  // The `from` that wraps the error raised at a node, by its name in the module.
+  /** @throws {CompileError} */
+  wrapper(this: Mut<this>, id: usize, at: Ref<Span>): string | undefined {
+    const via = this.inst(this.current).raises.getById(id)?.via;
+    if (via === undefined) return undefined;
+    this.calls(via!, at);
+    return this.functionName(via!, at);
+  }
+
+  // A thrown value as what the function throws.
+  /** @throws {CompileError} */
+  thrown(this: Mut<this>, id: usize, at: Ref<Span>, text: string): string {
+    const wrap = this.wrapper(id, at);
+    return wrap === undefined ? text : `${wrap}(${text})`;
+  }
+
+  // An expression that may raise, its error wrapped where the function throws another. What awaits
+  // is run in a function that may.
+  /** @throws {CompileError} */
+  raising(this: Mut<this>, id: usize, at: Ref<Span>, text: string): string {
+    const wrap = this.wrapper(id, at);
+    if (wrap === undefined) return text;
+    return this.bodyAt(this.current).async === true && /\bawait\b/.test(text)
+      ? `(await $fsh.viaAsync(async () => ${text}, ${wrap}))`
+      : `$fsh.via(() => ${text}, ${wrap})`;
   }
 
   /** @throws {CompileError} */
@@ -1595,7 +2321,8 @@ class JsEmitter {
         return `$fsh.some(${inner}, ${JSON.stringify(e.reason ?? "called `Option::unwrap()` on a `None` value")}, ${this.place(e)})`;
       }
       case "throw":
-        return `$fsh.raise(${this.value(e.value)})`;
+        const raised = this.value(e.value);
+        return `$fsh.raise(${this.thrown(e.id, e, raised)})`;
       case "unary":
         return this.unary(e);
       case "update":
@@ -2179,7 +2906,11 @@ class JsEmitter {
       return kind === "variant";
     });
     if (variant) throw this.refused("dataVariants", e);
-    for (const c of classes) this.reachClass(c, e);
+    for (const c of classes) {
+      const never = this.disposes(c, e);
+      if (never !== undefined) return never!;
+      this.reachClass(c, e);
+    }
     const failure = this.inst(this.current).raises.get(e)!.from;
     const failed = this.reachClass(failure as ClassType, e);
     this.readsJson = true;
@@ -2237,14 +2968,87 @@ class JsEmitter {
   /** @throws {CompileError} */
   ident(this: Mut<this>, e: Ref<Extract<Expr, { kind: "ident" }>>): string {
     const read = this.hir(this.current).callOf(e.id);
-    if (read !== undefined && this.bodyAt(read!).comptime === "const")
-      return `${this.functionName(read!, e)}()`;
+    if (read !== undefined && this.madeOnce(read!)) {
+      const name = this.functionName(read!, e);
+      this.calls(read!, e);
+      return `${name}()`;
+    }
     if (this.checked.tables.jsExports.has(e))
       throw this.refused("npmPackages", e);
     const local = this.hir(this.current).localOf(e.id);
     if (local !== undefined) return this.localName(local!);
     const literal = this.literal(this.typeOf(e));
-    return literal ?? (e.name === "undefined" ? "null" : e.name);
+    if (literal !== undefined) return literal!;
+    // A nested function, or a name in code a generic body's type arguments never run.
+    if (this.scope.has(e.name)) return e.name;
+    // A generic function named as a value, whose every call names the instance it runs.
+    if (this.generic(this.typeOf(e))) return "undefined";
+    // A function nothing compiled is named only where a type argument leaves nothing to run.
+    if (this.declaredFunction(e.name)) return "undefined";
+    return e.name === "undefined" ? "null" : this.global(e, e.name);
+  }
+
+  // Whether a function is written with this name and a body at the top level, compiled or not.
+  declaredFunction(name: string): boolean {
+    for (let i: usize = 1; i <= this.checked.tables.arenas.bodyCount(); i++) {
+      const b = this.checked.tables.arenas.bodyOf(i as BodyId);
+      if (
+        b.name === name &&
+        b.owner === undefined &&
+        b.closure === undefined &&
+        b.comptime === undefined &&
+        b.foreign !== true
+      )
+        return true;
+    }
+    return false;
+  }
+
+  // A name nothing in the program or std declares, as JavaScript's own. The one place that decides
+  // which of them mean in JavaScript what they mean in Fish.
+  /** @throws {CompileError} */
+  global(this: Mut<this>, at: Ref<Span>, name: string): string {
+    if (GLOBALS.has(name)) return name;
+    if (name === "sleep" || name === "yieldNow") return `$fsh.${name}`;
+    const c = this.classesByName.get(name);
+    if (c !== undefined) return this.reachClass(c!, at);
+    return this.unmeant("native", at, [name]);
+  }
+
+  // How `METHODS` names a built-in type, or undefined for any other.
+  builtIn(t: Type | undefined): string | undefined {
+    const p = this.plain(t);
+    if (p === "string") return "string";
+    const n = this.integer(p);
+    if (n !== undefined) return heldAs(n!) === "big" ? "bigint" : "number";
+    if (isFloat(p ?? "void")) return "number";
+    const r = p !== undefined ? this.checked.tables.typing.recOf(p) : undefined;
+    if (r === undefined) return undefined;
+    if (r.kind === "array" || r.kind === "fixed") return "Array";
+    if (r.kind === "map") return r.set ? "Set" : "Map";
+    return r.kind === "regex" ? "RegExp" : undefined;
+  }
+
+  // A call of a built-in type's method JavaScript's hasn't; undefined where it has it.
+  /** @throws {CompileError} */
+  method(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    args: string,
+  ): string | undefined {
+    const callee: Ref<Expr> = e.callee;
+    if (callee.kind !== "member") return undefined;
+    const held = this.present(this.typeOf(callee.object));
+    const on = this.builtIn(held);
+    if (on === undefined) return undefined;
+    const name = callee.name;
+    if (on === "Array" && (name === "reserve" || name === "shrinkToFit"))
+      return name === "reserve"
+        ? `(${this.expr(callee.object)}, $fsh.count(${args}, "capacity overflow", ${this.place(e)}), undefined)`
+        : `(${this.expr(callee.object)}, undefined)`;
+    if (!METHODS.get(on)!.has(name))
+      return this.unmeant("native", e, [`${on}.${name}`]);
+    return undefined;
   }
 
   // A literal type's value, as an enum member or a constant read gives it.
@@ -2293,6 +3097,18 @@ class JsEmitter {
   // `o.f`, which reads a member and can be assigned to.
   /** @throws {CompileError} */
   field(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): string {
+    const object: Ref<Expr> = e.object;
+    if (
+      object.kind === "ident" &&
+      this.typeOf(object) === undefined &&
+      this.hir(this.current).localOf(object.id) === undefined
+    ) {
+      const members = GLOBALS.get(object.name);
+      if (members !== undefined && !members.has(e.name))
+        return this.unmeant("native", e, [`${object.name}.${e.name}`]);
+    }
+    const read = this.hir(this.current).callOf(e.id);
+    if (read !== undefined) this.calls(read!, e);
     const name = this.memberName(e);
     return `${dotted(this.either(e.object))}${memberText(name, e.optional || this.chained(e.object))}`;
   }
@@ -2445,7 +3261,8 @@ class JsEmitter {
         return `${this.key(p.key)}: ${this.isUndefined(p.value) ? "undefined" : this.value(p.value)}`;
       case "shorthand": {
         const local = this.hir(this.current).localOf(p.id);
-        if (local === undefined) return `${this.key(p.name)}: ${p.name}`;
+        if (local === undefined)
+          return `${this.key(p.name)}: ${this.global({ start: p.start, end: p.end }, p.name)}`;
         const t = this.checked.tables.arenas.localOf(local!)!.type;
         const text = this.localName(local!);
         const copies = !this.lent(t) && this.checked.tables.typing.isCopy(t);
@@ -2475,7 +3292,10 @@ class JsEmitter {
           start: e.start,
           end: e.end,
         });
-      const prefix = this.bodyAt(id!).async === true ? "async " : "";
+      const lazy = this.bodyAt(id!).async === true;
+      this.declares(id!);
+      if (e.kind === "function" && e.name !== undefined)
+        this.scope.add(e.name!);
       const params = this.params(id!);
       const statements = this.takeBody(id!);
       let text = "";
@@ -2484,10 +3304,12 @@ class JsEmitter {
       } finally {
         this.putBody(id!, statements);
       }
+      this.endsSteps(id!);
+      if (lazy) text = `  return $fsh.lazy(async () => {\n${text}  });\n`;
       const made =
         e.kind === "function"
-          ? `(${prefix}function (${params}) {\n${text}  })`
-          : `(${prefix}(${params}) => {\n${text}  })`;
+          ? `(function ${e.name ?? ""}(${params}) {\n${text}  })`
+          : `((${params}) => {\n${text}  })`;
       return kept.length === 0
         ? made
         : `((${kept.map((k) => k[0]).join(", ")}) => ${made})(${kept.map((k) => k[1]).join(", ")})`;
@@ -2533,7 +3355,8 @@ class JsEmitter {
 
   /** @throws {CompileError} */
   call(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
-    const text = this.called(e);
+    const plain = this.called(e);
+    const text = this.raising(e.id, e, plain);
     return this.predicated(e, text);
   }
 
@@ -2548,6 +3371,7 @@ class JsEmitter {
     if (this.checked.tables.printCalls.has(e)) {
       let parts: string[] = [];
       let texts: string[] = [];
+      let wide: boolean[] = [];
       for (const a of e.args) {
         this.peek(a);
         texts.push(this.expr(a));
@@ -2564,12 +3388,18 @@ class JsEmitter {
           continue;
         }
         const t = this.integer(this.typeOf(a));
-        parts.push(
-          t !== undefined && t !== "bigint" && heldAs(t!) === "big"
-            ? `$fsh.text(${text})`
-            : text,
-        );
+        const big = t !== undefined && t !== "bigint" && heldAs(t!) === "big";
+        wide.push(big);
+        parts.push(big ? `$fsh.text(${text})` : text);
       }
+      // A wide integer given as text is what `%d` prints, rather than the double nearest it.
+      if (
+        wide.length === parts.length &&
+        wide.includes(true) &&
+        (e.args[0]!.kind === "string" ||
+          this.plain(this.typeOf(e.args[0]!)) === "string")
+      )
+        parts[0] = `$fsh.format(${parts[0]!}, [${wide.slice(1).join(", ")}])`;
       return `console.${callee.kind === "member" ? callee.name : "log"}(${parts.join(", ")})`;
     }
     const asserted = this.checked.tables.asserts.get(e);
@@ -2590,13 +3420,32 @@ class JsEmitter {
     }
     const parsed = this.checked.tables.parses.get(e);
     if (parsed !== undefined)
-      return `$fsh.parse(${JSON.stringify(parsed)}, ${this.args(e.args)})`;
+      return `$fsh.parse(${this.place(e)}, ${JSON.stringify(parsed)}, ${this.args(e.args)})`;
     if (this.checked.tables.stringBuilds.has(e))
       return `${this.expr(callee)}(...${this.expr(e.args[0]!)})`;
     this.refuseNative(e);
     if (this.checked.tables.kindTests.get(e) === "Array")
       return this.arrayTest(e.args[0]!);
+    if (this.checked.tables.kindTests.get(e) === "Error") {
+      const kinds = ["Error", "TypeError", "AggregateError"].flatMap((name) =>
+        this.classesNamed(name, e),
+      );
+      return `(${this.args(e.args)} instanceof $fsh.any(${kinds.join(", ")}))`;
+    }
+    if (this.checked.tables.combinedCalls.has(e)) return this.combined(e);
+    if (callee.kind === "ident" && callee.name === "fill length")
+      return this.checked.tables.lengthChecks.has(e)
+        ? `$fsh.count(${this.args(e.args)}, "invalid array length", ${this.place(e)})`
+        : this.args(e.args);
+    if (
+      this.checked.tables.maths.has(e) &&
+      this.integer(this.typeOf(e)) !== undefined &&
+      e.args.some((a) => this.checked.tables.spreadArgs.has(a)) &&
+      callee.kind === "member"
+    )
+      return `$fsh.most(${JSON.stringify(callee.name)}, [${this.args(e.args)}], ${this.place(e)})`;
     const target = this.hir(this.current).callOf(e.id);
+    if (target !== undefined) this.calls(target!, e);
     // An Error's frames are the native runtime's, so a js build records none and its stack is the
     // header alone.
     if (target !== undefined && this.bodyAt(target!).start >= STD_BASE) {
@@ -2663,6 +3512,16 @@ class JsEmitter {
       }
       if (this.kind(this.typeOf(callee)) === "variant")
         throw this.refused("dataVariants", e);
+      if (
+        callee.kind === "ident" &&
+        callee.name === "sleep" &&
+        e.args.length > 1 &&
+        this.hir(this.current).localOf(callee.id) === undefined
+      )
+        return this.unmeant("native", e, ["AbortSignal"]);
+      if (this.kind(on) === "generator") this.steps(e);
+      const method = this.method(e, args);
+      if (method !== undefined) return method!;
       // Numbers sort by size, where JavaScript's own order is of their text.
       const sorts =
         callee.kind === "member" &&
@@ -2672,14 +3531,19 @@ class JsEmitter {
       const given = sorts
         ? `${open}($a, $b) => ($a < $b ? -1 : $a > $b ? 1 : 0))`
         : `${open}${this.keeping(e, args)})`;
-      return this.builtin(e, given);
+      const plain = this.builtin(e, given);
+      return this.kind(on) === "dyn" || this.kind(this.typeOf(callee)) === "dyn"
+        ? this.startedBy(e, plain)
+        : plain;
     }
     if (
       this.bodyAt(target!).closure !== undefined ||
       this.inst(this.current).envs?.has(callee) === true ||
       this.inst(this.current).envs?.has(e) === true
-    )
-      return `${this.expr(callee)}${open}${args})`;
+    ) {
+      const run = `${this.expr(callee)}${open}${args})`;
+      return this.startedBy(e, run);
+    }
     const selfType = this.bodyAt(target!).self?.type;
     const constructs = this.bodyAt(target!).self?.constructor === true;
     if (selfType !== undefined && !constructs) {
@@ -2718,9 +3582,12 @@ class JsEmitter {
     }
     if (
       callee.kind === "ident" &&
-      this.hir(this.current).localOf(callee.id) !== undefined
+      this.hir(this.current).localOf(callee.id) !== undefined &&
+      !this.generic(this.heldBy(callee.id))
     )
       return `${this.expr(callee)}${open}${args})`;
+    if (this.generic(this.typeOf(callee)))
+      return `${this.functionName(target!, e)}${open}${args})`;
     // A method of a built-in type that std writes as a function takes its receiver first.
     const receiver =
       callee.kind === "member" &&
@@ -2821,6 +3688,74 @@ class JsEmitter {
     };
   }
 
+  // A call of a value typed as giving nothing, which starts an async function given as one.
+  startedBy(e: Ref<Expr>, text: string): string {
+    const t = this.typeOf(e);
+    return t === undefined || t === "void" ? `$fsh.start(${text})` : text;
+  }
+
+  // `Promise.all` and the others, which start what they are given when awaited. Native code ends one as
+  // soon as its answer is known, dropping the promises still waiting and starting no more, where
+  // JavaScript's go on. A call that never waits is run to its end before the next is started, so only
+  // one that would be seen to go on after a wait is refused.
+  /** @throws {CompileError} */
+  combined(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    const callee: Ref<Expr> = e.callee;
+    if (callee.kind !== "member") return this.unmeant("native", e, ["select"]);
+    const name = callee.name;
+    const list: Ref<Expr> = e.args[0]!;
+    let turns = "";
+    // Which of them JavaScript would let go on once nothing waits for them.
+    let on = "";
+    if (name !== "allSettled" && list.kind === "array") {
+      const at = this.inst(this.current);
+      const typing: Ref<Typing> = this.checked.tables.typing;
+      let throws: boolean[] = [];
+      let now: boolean[] = [];
+      let idle: boolean[] = [];
+      for (const x of list.elements) {
+        const r = x === undefined ? undefined : typing.recOf(this.typeOf(x!)!);
+        throws.push(
+          r === undefined ||
+            (r.kind !== "future" && r.kind !== "handle") ||
+            r.throws !== undefined,
+        );
+        now.push(x !== undefined && this.atOnce(at, x!));
+        idle.push(x !== undefined && this.idles(at, x!));
+      }
+      const early = name !== "all" || throws.includes(true);
+      let goes: boolean[] = now.map((_n) => false);
+      for (let i: usize = 0; i < now.length; i++)
+        for (let j: usize = 0; j < now.length; j++) {
+          if (i === j || now[j] || idle[j] || (name === "all" && !throws[i]))
+            continue;
+          // One that ends as it starts keeps those after it from starting.
+          if (now[i] && i < j && name === "race") continue;
+          if (now[i] && i < j && name === "any" && !throws[i]) continue;
+          goes[j] = true;
+        }
+      if (goes.includes(true)) on = `[${goes.join(", ")}]`;
+      if (early && now.includes(true)) turns = `, [${now.join(", ")}]`;
+    } else if (name === "race" || name === "any") on = "true";
+    if (on !== "") this.goesOn(`Promise.${name}`, e);
+    // An `any` that every one fails throws std's own AggregateError.
+    const made = this.checked.tables.typing.recOf(this.typeOf(e)!);
+    const failed =
+      name === "any" && made !== undefined && made.kind === "future"
+        ? made.throws
+        : undefined;
+    if (failed !== undefined) {
+      const c = this.reachClass(
+        failed as Exclude<Type, string> as ClassType,
+        e,
+      );
+      turns = `${turns === "" ? ", undefined" : turns}, (es) => new ${c}(es)`;
+      if (on !== "") turns = `${turns}, ${on}`;
+    } else if (on !== "")
+      turns = `${turns === "" ? ", undefined" : turns}, undefined, ${on}`;
+    return `$fsh.join(${JSON.stringify(name)}, ${this.args(e.args)}${turns})`;
+  }
+
   // `JSON.stringify(x, keys, indent)`: x written by its type, as native code writes it. JavaScript's
   // own writes the names, the empty fields and the Maps as it holds them, and no BigInt.
   /** @throws {CompileError} */
@@ -2904,7 +3839,7 @@ class JsEmitter {
       return `$fsh.apart(${text})`;
     }
     const listed = name === "keys" || name === "values" || name === "entries";
-    const all = listed && on === "map" ? `[...${text}]` : text;
+    const all = listed && on === "map" ? `$fsh.listed(${text})` : text;
     if (!GIVES.has(name)) return this.nulled(e, all);
     const from =
       own && e.args.length === 1
@@ -2958,9 +3893,13 @@ class JsEmitter {
         selfType !== undefined &&
         this.bodyAt(target!).self?.constructor === true
       ) {
+        const never = this.disposes(selfType!, e);
+        if (never !== undefined) return never!;
         const name = this.reachClass(selfType!, e);
         this.reach(target!, e);
-        return `new ${name}(${this.constructing(target, args)})`;
+        this.calls(target!, e);
+        const given = this.constructing(target, args);
+        return this.raising(e.id, e, `new ${name}(${given})`);
       }
     }
     const kind = this.kind(this.typeOf(e));
@@ -3005,8 +3944,9 @@ class JsEmitter {
         return `(($v) => ($v === null ? "undefined" : typeof $v))(${operand})`;
       return `(typeof ${operand})`;
     }
-    if (e.op === "await" || e.op === "void" || e.op === "delete")
-      return `(${e.op} ${operand})`;
+    if (e.op === "await")
+      return this.raising(e.id, e, `(await $fsh.go(${operand}))`);
+    if (e.op === "void" || e.op === "delete") return `(${e.op} ${operand})`;
     return `(${e.op}${operand})`;
   }
 
@@ -3080,6 +4020,15 @@ class JsEmitter {
       return this.equality(e);
     if (op === "instanceof")
       return `(${this.expr(e.left)} instanceof ${this.className(e.right)})`;
+    if (op === "in" && this.kind(this.typeOf(e.right)) !== "map") {
+      const own = this.checked.tables.ownKeyTests.has(e);
+      const answers = this.checked.tables.keyTests.get(e);
+      let held = false;
+      if (answers !== undefined)
+        for (const [t, answer] of answers!)
+          if (answer === "both" && this.kind(t) === "object") held = true;
+      return `$fsh.has(${this.value(e.left)}, ${this.value(e.right)}, ${own}, ${held})`;
+    }
     const t = this.integer(this.typeOf(e));
     const operand = this.integer(this.typeOf(e.left));
     if (op === "??") this.loose.add(e.left.id);
@@ -3097,6 +4046,19 @@ class JsEmitter {
     return `(${left} ${op} ${right})`;
   }
 
+  // The classes a name is the program's or std's name of, reached: a generic class's instances are
+  // classes of their own.
+  /** @throws {CompileError} */
+  classesNamed(this: Mut<this>, name: string, at: Ref<Span>): string[] {
+    const c = this.classesByName.get(name);
+    if (c !== undefined) return [this.reachClass(c!, at)];
+    let all: string[] = [];
+    for (const of of [...this.classesByName.values()])
+      if (this.checked.tables.typing.rec(of).generic?.name === name)
+        all.push(this.reachClass(of, at));
+    return all;
+  }
+
   // A class named on the right of `instanceof`, by the name it has in the module.
   /** @throws {CompileError} */
   className(this: Mut<this>, e: Ref<Expr>): string {
@@ -3104,8 +4066,9 @@ class JsEmitter {
       e.kind === "ident" &&
       this.hir(this.current).localOf(e.id) === undefined
     ) {
-      const c = this.classesByName.get(e.name);
-      if (c !== undefined) return this.reachClass(c!, e);
+      const all = this.classesNamed(e.name, e);
+      if (all.length > 0)
+        return all.length === 1 ? all[0]! : `$fsh.any(${all.join(", ")})`;
     }
     return this.expr(e);
   }
@@ -3121,7 +4084,7 @@ class JsEmitter {
       throw this.refused("compoundComparisons", e);
     const floats = floatEquality(this.checked.tables, e);
     if (
-      floats === "same" ||
+      floats !== "eq" ||
       this.compound(this.typeOf(e.left)) ||
       this.compound(this.typeOf(e.right))
     ) {

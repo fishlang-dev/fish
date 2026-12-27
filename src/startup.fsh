@@ -860,7 +860,7 @@ export function awaitsIn(init: Ref<Expr>): boolean {
 }
 
 // Whether the statements await outside any function or class they hold.
-function awaitsAtTop(body: Ref<Stmt[]>): boolean {
+export function awaitsAtTop(body: Ref<Stmt[]>): boolean {
   return awaitsUnder({ of: "stmts", node: body });
 }
 

@@ -3962,6 +3962,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' from '{1}' is a declaration, which can't be imported from a package yet",
   "js.namespaceImport":
     "'{0}' from '{1}' is a namespace, which can't be imported from a package yet",
+  "jsgen.awaitedConsts":
+    "a const that awaits is not supported in a js library, which has no start-up to wait in; await it in an exported function",
   "jsgen.borrowAssignments":
     "assignments through a borrow are not supported on the js target yet",
   "jsgen.cFunctions": "C functions are not supported on the js target yet",
@@ -3978,6 +3980,10 @@ export const ENGLISH: Record<string, string> = {
   "jsgen.dataVariants":
     "data-carrying enum variants are not supported on the js target yet",
   "jsgen.dbg": "'dbg' calls are not supported on the js target yet",
+  "jsgen.disposers":
+    "'{0}' instances are not supported on the js target: JavaScript wouldn't run their '[Symbol.dispose]' when one goes out of scope; leave '[Symbol.dispose]' out, and call a method that cleans up",
+  "jsgen.droppedGenerators":
+    "generators with a 'finally' that are stepped with 'next()' and may be left unfinished are not supported on the js target: JavaScript wouldn't run the 'finally' when one goes out of scope; loop over it with 'for...of', or step it in a 'try' whose 'finally' calls its 'return()'",
   "jsgen.expressionKind":
     "'{0}' expressions are not supported on the js target yet",
   "jsgen.files": "file reads and writes are not supported on the js target yet",
@@ -4000,6 +4006,8 @@ export const ENGLISH: Record<string, string> = {
     "methods called this way are not supported on the js target yet",
   "jsgen.mutableScalarBorrows":
     "mutable borrows of numbers, strings and booleans are not supported on the js target yet",
+  "jsgen.native":
+    "uses of '{0}', which JavaScript has no match for, are not supported on the js target yet",
   "jsgen.npmPackages": "npm packages are not supported on the js target yet",
   "jsgen.objectMethods":
     "object literal methods and accessors are not supported on the js target yet",
@@ -4650,6 +4658,8 @@ export const ENGLISH: Record<string, string> = {
     "unreachable code after a 'switch' whose cases all leave",
   "warnings.unreachableAfterTry":
     "unreachable code after a 'try' every path of which leaves",
+  "warnings.unstopped":
+    "once '{0}' stops waiting for a function it was given, JavaScript lets that function run to its end, where a native build stops it at its next 'await'; if what it does later mustn't happen, have it check a flag after each 'await', or await them one at a time",
   "warnings.unusedParameter":
     "unused parameter '{0}'; if it's intentional, name it '_{0}'",
   "warnings.unusedVariable":
