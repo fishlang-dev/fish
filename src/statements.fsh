@@ -3859,6 +3859,7 @@ export class Statements<H extends CodegenHost> {
     const r = this.host.recOf(type);
     if (r?.kind === "interior" && !isLock(r)) return this.copied(v, r.of);
     if (r?.kind === "pattern") return this.copied(v, "string");
+    if (r?.kind === "brand") return this.copied(v, r.base);
     if (!this.host.needsDrop(type)) return v;
     if (this.host.moveOnly(type))
       assert(
@@ -3932,6 +3933,10 @@ export class Statements<H extends CodegenHost> {
     }
     if (r?.kind === "pattern") {
       this.dispose(v, "string");
+      return;
+    }
+    if (r?.kind === "brand") {
+      this.dispose(v, r.base);
       return;
     }
     if (!this.host.needsDrop(type)) return;
