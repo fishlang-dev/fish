@@ -69,3 +69,31 @@ async function main() {
     console.log(e.message);
   }
 }
+// case: broadcast_receive_dropped
+// expect: true
+// expect: 7
+// A receive dropped where it waits leaves nothing behind in the Broadcast.
+async function waits(b: Broadcast<i64>): Promise<void> {
+  let r = b.subscribe();
+  try {
+    await r.receive();
+  } catch (_e) {}
+}
+async function drop(b: Ref<Broadcast<i64>>, times: i64): Promise<i64> {
+  for (let i = 0; i < times; i++)
+    await Promise.race([waits(b.clone()), yieldNow()]);
+  return process.memoryUsage().rss as i64;
+}
+async function main() {
+  const b = new Broadcast<i64>(4);
+  const before = await drop(b, 1000);
+  const after = await drop(b, 20000);
+  console.log(after - before < 3000000);
+  let r = b.subscribe();
+  b.send(7);
+  try {
+    console.log(await r.receive());
+  } catch (e) {
+    console.log(e.message);
+  }
+}

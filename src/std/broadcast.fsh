@@ -18,9 +18,9 @@ class LaggedError extends Error {
 // messages, each subscriber reads from where it subscribed at its own pace, and each gets a clone.
 // Sending never waits: a subscriber that falls more than 'capacity' behind is told so, by a
 // LaggedError, rather than holding the senders up. Clones share it. The state is the messages held,
-// message n at n % capacity, the next message's number, whether it is closed, and the one-shot
-// channels of receivers waiting for the next message, written out in place since a type argument
-// inside an alias isn't carried into a generic class's instances.
+// message n at n % capacity, the next message's number, whether it is closed, and the receivers
+// waiting for the next message, each with a number and a one-shot channel, written out in place since
+// a type argument inside an alias isn't carried into a generic class's instances.
 class Broadcast<T> {
   private state: shared<{
     held: Lock<{
@@ -28,7 +28,8 @@ class Broadcast<T> {
       next: i64;
       capacity: i64;
       closed: boolean;
-      waiters: Channel<boolean>[];
+      waiters: __BroadcastWaiter[];
+      made: i64;
     }>;
   }>;
   constructor(capacity: i64) {
@@ -39,7 +40,8 @@ class Broadcast<T> {
         next: i64;
         capacity: i64;
         closed: boolean;
-        waiters: Channel<boolean>[];
+        waiters: __BroadcastWaiter[];
+        made: i64;
       }>;
     }>({
       held: new Lock<{
@@ -47,15 +49,23 @@ class Broadcast<T> {
         next: i64;
         capacity: i64;
         closed: boolean;
-        waiters: Channel<boolean>[];
-      }>({ ring: [], next: 0, capacity, closed: false, waiters: [] }),
+        waiters: __BroadcastWaiter[];
+        made: i64;
+      }>({
+        ring: [],
+        next: 0,
+        capacity,
+        closed: false,
+        waiters: [],
+        made: 0,
+      }),
     });
   }
   // Holds the message for every subscriber, overwriting the oldest once 'capacity' are held, and
   // wakes those waiting. Sending on a closed Broadcast panics, as on a closed Channel.
   send(value: T): void {
     const sent = this.state.held.update((s) => {
-      let woken: Channel<boolean>[] = [];
+      let woken: __BroadcastWaiter[] = [];
       if (s.closed) return { open: false, woken };
       if ((s.ring.length as i64) < s.capacity) s.ring.push(value);
       else s.ring[(s.next % s.capacity) as usize] = value;
@@ -64,7 +74,7 @@ class Broadcast<T> {
       return { open: true, woken };
     });
     assert(sent.open, "send on a closed Broadcast");
-    for (const w of sent.woken) w.close();
+    for (const w of sent.woken) w.bell.close();
   }
   // A receiver of every message sent from now on.
   subscribe(): BroadcastReceiver<T> {
@@ -75,11 +85,11 @@ class Broadcast<T> {
   close(): void {
     const woken = this.state.held.update((s) => {
       s.closed = true;
-      let all: Channel<boolean>[] = [];
+      let all: __BroadcastWaiter[] = [];
       while (s.waiters.length > 0) all.push(s.waiters.pop()!);
       return all;
     });
-    for (const w of woken) w.close();
+    for (const w of woken) w.bell.close();
   }
 }
 
@@ -92,7 +102,8 @@ class BroadcastReceiver<T> {
       next: i64;
       capacity: i64;
       closed: boolean;
-      waiters: Channel<boolean>[];
+      waiters: __BroadcastWaiter[];
+      made: i64;
     }>;
   }>;
   private seq: i64;
@@ -103,7 +114,8 @@ class BroadcastReceiver<T> {
         next: i64;
         capacity: i64;
         closed: boolean;
-        waiters: Channel<boolean>[];
+        waiters: __BroadcastWaiter[];
+        made: i64;
       }>;
     }>,
     seq: i64,
@@ -123,19 +135,56 @@ class BroadcastReceiver<T> {
         let values: T[] = [];
         const first = s.next - (s.ring.length as i64);
         if (seq < first)
-          return { values, seq: first, skipped: first - seq, closed: false };
+          return {
+            values,
+            seq: first,
+            skipped: first - seq,
+            closed: false,
+            id: 0,
+          };
         if (seq < s.next) {
           values.push(s.ring[(seq % s.capacity) as usize].clone());
-          return { values, seq: seq + 1, skipped: 0, closed: false };
+          return { values, seq: seq + 1, skipped: 0, closed: false, id: 0 };
         }
-        if (!s.closed) s.waiters.push(kept);
-        return { values, seq, skipped: 0, closed: s.closed };
+        if (!s.closed) {
+          s.made += 1;
+          s.waiters.push({ id: s.made, bell: kept });
+        }
+        return { values, seq, skipped: 0, closed: s.closed, id: s.made };
       });
       this.seq = got.seq;
       if (got.skipped > 0) throw new LaggedError(got.skipped);
       if (got.values.length > 0) return got.values.pop() as T;
       if (got.closed) return null;
+      using _turn = new __BroadcastTurn<T>(
+        this.clone(),
+        got.id,
+        waiter.clone(),
+      );
       await waiter.receive();
     }
+  }
+  // A bell is closed only once its waiter is out of the line.
+  __leave(id: i64, bell: Ref<Channel<boolean>>): void {
+    if (bell.isClosed) return;
+    this.state.held.update((s) => {
+      const at = s.waiters.findIndex((w) => w.id === id);
+      if (at >= 0) s.waiters.splice(at, 1);
+    });
+  }
+}
+type __BroadcastWaiter = { id: i64; bell: Channel<boolean> };
+// A 'receive()' waiting for a message: dropped before one is sent, it leaves the line.
+class __BroadcastTurn<T> {
+  private receiver: BroadcastReceiver<T>;
+  private id: i64;
+  private bell: Channel<boolean>;
+  constructor(receiver: BroadcastReceiver<T>, id: i64, bell: Channel<boolean>) {
+    this.receiver = receiver;
+    this.id = id;
+    this.bell = bell;
+  }
+  [Symbol.dispose]() {
+    this.receiver.__leave(this.id, this.bell);
   }
 }

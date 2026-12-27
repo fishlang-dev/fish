@@ -279,6 +279,7 @@ export class RpcClient {
     socket.waiting.update((w) => {
       w.push({ id: id, answer: answer.clone() });
     });
+    using _turn = new __rpcTurn(socket.clone(), id);
     socket.ws.send(text);
     const got = await answer.receive();
     if (got === null)
@@ -291,6 +292,21 @@ export class RpcClient {
 
 type __rpcWaiter = { id: i64; answer: Channel<string> };
 type __rpcSocket = { ws: WebSocket; waiting: Lock<__rpcWaiter[]> };
+// A call waiting for its answer: dropped before it comes, as by a timeout, it leaves the list.
+class __rpcTurn {
+  private socket: shared<__rpcSocket>;
+  private id: i64;
+  constructor(socket: shared<__rpcSocket>, id: i64) {
+    this.socket = socket;
+    this.id = id;
+  }
+  [Symbol.dispose]() {
+    this.socket.waiting.update((w) => {
+      const at = w.findIndex((one) => one.id === this.id);
+      if (at >= 0) w.splice(at, 1);
+    });
+  }
+}
 
 // Hands each answer on the WebSocket to the call waiting for its id; once it closes, every call
 // still waiting fails.
