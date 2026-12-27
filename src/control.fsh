@@ -1607,7 +1607,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             undefined,
             undefined,
           );
-          this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
+          this.host.enterTarget(this.looping(s, callType ?? object));
           this.host.scoped(s.id, "body", s.body);
           this.host.leaveTarget();
           this.host.popScope();
@@ -1856,7 +1856,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             undefined,
             undefined,
           );
-          this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
+          this.host.enterTarget(this.looping(s, object));
           this.host.scoped(s.id, "body", s.body);
           this.host.leaveTarget();
           this.host.popScope();
@@ -2239,13 +2239,14 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const future = this.host.state.future;
         if (s.finalizer !== undefined && future !== undefined)
           this.finalizes(future);
+        const yields = this.host.state.yields;
         // Without a catch, what the block raises goes on out, after the `finally`.
         if (s.handler === undefined) {
           this.host.state.finalizing++;
           this.host.scoped(s.id, "block", s.block);
-          this.host.state.finalizers++;
+          this.enterFinally(yields);
           this.host.scoped(s.id, "finalizer", s.finalizer!);
-          this.host.state.finalizers--;
+          this.host.state.finalizers.pop();
           this.host.state.finalizing--;
           return undefined;
         }
@@ -2356,9 +2357,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         this.host.statements(s.id, "handler", s.handler!, false);
         this.host.popScope();
         if (s.finalizer !== undefined) {
-          this.host.state.finalizers++;
+          this.enterFinally(yields);
           this.host.scoped(s.id, "finalizer", s.finalizer);
-          this.host.state.finalizers--;
+          this.host.state.finalizers.pop();
           this.host.state.finalizing--;
         }
         return undefined;
@@ -2964,7 +2965,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         e.start,
         e.end,
       );
-    if (this.host.state.finalizers > 0)
+    if (this.host.state.finalizers.length > 0)
       throw unsupported("unsupported.yieldStatementsInFinally", e);
     if (e.delegate) throw unsupported("unsupported.yieldStar", e);
     if (e.value === undefined)
@@ -3011,7 +3012,12 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       this.host.cx.tables.typing.holdsRef(gives)
     )
       throw unsupported("unsupported.generatorsYieldingReferences", e.value);
-    if (this.host.state.finalizing > 0)
+    this.host.state.yields++;
+    // One stopped in a loop whose own generator may throw as it ends runs a `catch` around that too.
+    if (
+      this.host.state.finalizing > 0 ||
+      this.host.state.targets.some((t) => t.ends === true)
+    )
       this.finalizes(this.host.state.generatorType!);
     const key = this.host.state.yieldsVoid
       ? "expr.generatorYieldsVoid"
@@ -3095,7 +3101,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         e.start,
         e.end,
       );
-    if (this.host.state.finalizers > 0)
+    if (this.host.state.finalizers.length > 0)
       throw unsupported("unsupported.awaitStatementsInFinally", e);
     if (this.host.state.finalizing > 0) {
       const future = this.host.state.future;
@@ -3104,6 +3110,26 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       else if (generator !== undefined) this.finalizes(generator);
     }
     this.host.st.awaitable.add(cloneExpr(e));
+  }
+
+  // Starts the `finally` of a `try` with `yields` checked before it.
+  private enterFinally(this: Mut<this>, yields: usize): void {
+    this.host.state.finalizers.push({
+      targets: this.host.state.targets.length,
+      handlers: this.host.state.handlers.length,
+      yields: this.host.state.yields > yields,
+    });
+  }
+
+  // A loop over a value of type `over`, as a jump's target.
+  private looping(this: Ref<this>, s: Ref<Stmt>, over: Type): Target {
+    return {
+      stmt: standIn(s),
+      kind: "loop",
+      ends:
+        this.host.state.handlers.length > 0 &&
+        this.host.cx.tables.typing.generatorThrows(over) !== undefined,
+    };
   }
 
   // Marks the generator or future being checked as one that can stop inside a `try` with a

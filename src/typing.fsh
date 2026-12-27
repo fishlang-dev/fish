@@ -1,6 +1,6 @@
 import assert from "std:assert";
 import type { CompileError } from "./diag.fsh";
-import type { Expr, Param, TypeNode, TypeParam } from "./parser.fsh";
+import type { Expr, Param, Span, TypeNode, TypeParam } from "./parser.fsh";
 import { NodeMap, type Id } from "./nodes.fsh";
 import { IdSet } from "./idmap.fsh";
 import { cloneParam, cloneTypeNode, cloneTypeParam } from "./rebuild.fsh";
@@ -1343,6 +1343,7 @@ export type RecursiveType = Brand<usize, "recursive">;
 // `sends` what `next(x)` gives the `yield` it resumes at. `finalizes` marks one that can stop
 // inside a `try` with a `finally`, which a drop there, or a cancel at an `await`, runs, and
 // `readsLate` one whose drop then reads what the generator borrows, and whether `return()` ends it.
+// `throwsLate` is where a `finally` that `return()` runs may throw, or jump out to code that may.
 export type GeneratorRecord = {
   kind: "generator";
   name: string;
@@ -1357,6 +1358,7 @@ export type GeneratorRecord = {
   returns?: Type;
   finalizes?: true;
   readsLate?: LateReads;
+  throwsLate?: Span;
 };
 export type GeneratorType = Brand<usize, "generator">;
 // `goingOn` is a generator with a `finally` that can jump out to more of its code.
@@ -2084,6 +2086,23 @@ export class Typing {
         );
       }),
     );
+  }
+
+  // Where a synchronous generator's `return()` may throw, in a `finally` of its own or of a generator
+  // it holds.
+  throwsWhenClosed(t: GeneratorType): Span | undefined {
+    const r = this.recRef(t);
+    if (r.kind !== "generator" || r.async === true || r.throws === undefined)
+      return undefined;
+    let at: Span | undefined = undefined;
+    this.holdsPart(t, (u) => {
+      if (typeof u === "string") return false;
+      const r = this.recRef(u);
+      if (r.kind === "generator" && r.throwsLate !== undefined)
+        at = { start: r.throwsLate!.start, end: r.throwsLate!.end };
+      return at !== undefined;
+    });
+    return at;
   }
 
   // Whether dropping a value of the type, or awaiting its async disposer, runs code that may change

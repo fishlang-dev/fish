@@ -37,6 +37,7 @@ import {
   type Type,
 } from "./typing.fsh";
 import {
+  ASKED,
   BY_POINTER,
   CLOSING,
   DISPOSING,
@@ -47,6 +48,7 @@ import {
   THROWING,
   type CodegenHost,
   Hooks,
+  type Region,
   debugType,
   exprKey,
   keyAt,
@@ -445,13 +447,20 @@ export class Statements<H extends CodegenHost> {
       this.host.emit(`br label %${end}`);
     }
     this.host.startBlock(loop);
-    // A `break` ends the generator through `return()`, so its `finally` blocks run.
+    // A `break` ends the generator through `return()`, so its `finally` blocks run. Where one may
+    // throw, every way out of a loop owning its generator but an error does, as a drop has nowhere
+    // to throw: the body is a region that ends it on the way.
     const g = this.host.tables.typing.rec(generator);
-    const closes = g.async !== true && g.returns === undefined;
+    const throws =
+      !this.host.isRef(iterated) &&
+      this.host.tables.typing.throwsWhenClosed(generator) !== undefined;
+    const closes = !throws && g.async !== true && g.returns === undefined;
     const broken = closes ? this.host.label() : end;
+    if (throws) this.futures().enter();
+    const next = throws ? this.host.label() : test;
     this.host.exits.set(stmtKey(s), {
       exit: broken,
-      next: test,
+      next,
       depth: this.host.scopes.length,
     });
     this.host.scopes.push({ transient: false, held: [] });
@@ -483,15 +492,77 @@ export class Statements<H extends CodegenHost> {
     }
     this.transfers().drop(this.host.scopes.length - 1);
     this.host.scopes.pop();
-    this.host.emit(`br label %${test}`);
+    this.host.emit(`br label %${next}`);
+    if (throws) {
+      this.host.startBlock(next);
+      this.host.emit(`br label %${test}`);
+      const region = this.host.finallies.pop()!;
+      if (region.exits.length > 0) {
+        this.host.startBlock(region.label);
+        this.host.scopes.push({ transient: false, held: [] });
+        for (const { slot, type } of region.slots.values())
+          this.transfers().own(slot, type);
+        this.leftBy(region, { generator, held: at, raising: cloneExpr(right) });
+        this.host.scopes.pop();
+      }
+    }
     if (closes) {
       this.host.startBlock(broken);
-      this.closeGenerator(generator, at, right);
+      this.closeLeft(generator, at, right);
       this.host.emit(`br label %${end}`);
     }
     this.host.startBlock(end);
     this.transfers().drop(this.host.scopes.length - 1);
     this.host.scopes.pop();
+  }
+
+  // Carries on each way a region was left. Each but an error or a cancel first ends the generator of
+  // the loop whose region it was. Those leave it to its drop, which runs its `finally` blocks and
+  // throws nothing: the body's error wins over theirs, and what a cancel leaves is never caught.
+  private leftBy(this: Mut<this>, region: Ref<Region>, ends?: Lent): void {
+    const chosen = this.host.temp();
+    this.host.emit(`${chosen} = load i32, ptr ${region.chosen}`);
+    const targets = region.exits.map(() => this.host.label());
+    this.host.emit(
+      `switch i32 ${chosen}, label %${targets[0]!} [ ${targets.map((t, i) => `i32 ${i}, label %${t}`).join(" ")} ]`,
+    );
+    let at: usize = 0;
+    for (const e of region.exits) {
+      this.host.startBlock(targets[at]!);
+      at++;
+      const how = e.resume.how;
+      if (ends !== undefined && how !== "error" && how !== "cancel")
+        this.closeLeft(ends.generator, ends.held, ends.raising);
+      this.futures().resumeExit(e.resume);
+    }
+  }
+
+  // Ends the generator at `at`, whose loop was left, through `return()`, dropping what that gives.
+  // Not where the drop of the generator the loop is in is what leaves it, with either borrowing
+  // something: code that runs then may read what is gone.
+  private closeLeft(
+    this: Mut<this>,
+    generator: GeneratorType,
+    at: string,
+    raising: Ref<Expr>,
+  ): void {
+    const go = this.host.label();
+    const own = this.host.cur().generator;
+    const borrows =
+      this.host.tables.typing.holdsRef(generator) ||
+      (own !== undefined && this.host.tables.typing.holdsRef(own));
+    if (borrows && this.closable()) {
+      const close = this.host.label();
+      const dropped = this.onlyDropped();
+      this.host.emit(`br i1 ${dropped}, label %${go}, label %${close}`);
+      this.host.startBlock(close);
+    }
+    const g = this.host.tables.typing.rec(generator);
+    const gave = this.closeGenerator(generator, at, raising);
+    const type = this.host.tables.typing.nextResult(g.yields, g.returns);
+    if (this.host.needsDrop(type)) this.host.dispose(gave, type);
+    this.host.emit(`br label %${go}`);
+    this.host.startBlock(go);
   }
 
   // Where `yield*` keeps what its own generator is resumed with until it resumes `inner` with it,
@@ -1068,6 +1139,18 @@ export class Statements<H extends CodegenHost> {
     this.host.emit(`${closing} = or i32 ${was}, ${CLOSING}`);
     this.host.emit(`store i32 ${closing}, ptr ${state}`);
     const ran = this.resume(generator, at, raising);
+    // One that went on to another `yield` was still asked to end, so its drop asks no more.
+    const [now, paused, asked, kept] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(`${now} = load i32, ptr ${state}`);
+    this.host.emit(`${paused} = icmp sgt i32 ${now}, 0`);
+    this.host.emit(`${asked} = or i32 ${now}, ${ASKED}`);
+    this.host.emit(`${kept} = select i1 ${paused}, i32 ${asked}, i32 ${now}`);
+    this.host.emit(`store i32 ${kept}, ptr ${state}`);
     const ranEnd = this.host.block;
     this.host.emit(`br label %${join}`);
     this.host.startBlock(skip);
@@ -1091,7 +1174,7 @@ export class Statements<H extends CodegenHost> {
     const t = this.host.llvm(generator);
     const slot = this.host.alloca(t);
     this.host.emit(`store ${t} %v, ptr ${slot}`);
-    const [state, was, suspended, closing, result, left] = [
+    const [state, was, paused, asked, unasked, suspended] = [
       this.host.temp(),
       this.host.temp(),
       this.host.temp(),
@@ -1099,10 +1182,18 @@ export class Statements<H extends CodegenHost> {
       this.host.temp(),
       this.host.temp(),
     ];
+    const [closing, result, left] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
     const [close, after] = [this.host.label(), this.host.label()];
     this.host.emit(`${state} = getelementptr ${t}, ptr ${slot}, i32 0, i32 0`);
     this.host.emit(`${was} = load i32, ptr ${state}`);
-    this.host.emit(`${suspended} = icmp sgt i32 ${was}, 0`);
+    this.host.emit(`${paused} = icmp sgt i32 ${was}, 0`);
+    this.host.emit(`${asked} = and i32 ${was}, ${ASKED}`);
+    this.host.emit(`${unasked} = icmp eq i32 ${asked}, 0`);
+    this.host.emit(`${suspended} = and i1 ${paused}, ${unasked}`);
     this.host.emit(`br i1 ${suspended}, label %${close}, label %${after}`);
     this.host.startBlock(close);
     this.host.emit(`${closing} = or i32 ${was}, ${CLOSING + DROPPING}`);
@@ -1803,19 +1894,7 @@ export class Statements<H extends CodegenHost> {
           for (const { slot, type } of region.slots.values())
             this.transfers().own(slot, type);
           this.transfers().scoped(s.finalizer!);
-          const chosen = this.host.temp();
-          this.host.emit(`${chosen} = load i32, ptr ${region.chosen}`);
-          const targets = region.exits.map(() => this.host.label());
-          this.host.emit(
-            `switch i32 ${chosen}, label %${targets[0]!} [ ${targets.map((t, i) => `i32 ${i}, label %${t}`).join(" ")} ]`,
-          );
-          let iAt3: usize = 0;
-          for (const e of region.exits) {
-            const i = iAt3;
-            iAt3++;
-            this.host.startBlock(targets[i]!);
-            this.futures().resumeExit(e.resume);
-          }
+          this.leftBy(region);
           this.host.scopes.pop();
         }
         this.host.startBlock(after);

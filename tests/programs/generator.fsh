@@ -4330,3 +4330,162 @@ function main(): void {
   const r = new Row();
   console.log(get(r));
 }
+// case: generator_finally_throws_as_its_loop_is_left
+function* thrower(): Generator<i64> throws Error { try { yield 1; yield 2; } finally { console.log("fin"); throw new Error("from finally"); } }
+function* passing(): Generator<i64> throws Error { yield* thrower(); }
+function* giving(): Generator<i64, string> throws Error { try { yield 1; } finally { console.log("fin"); throw new Error("from finally"); } }
+function leaves(): i64 throws Error { for (const x of thrower()) return x; return 0; }
+function leavesPassing(): i64 throws Error { try { for (const x of passing()) return x; } finally { console.log("around"); } return 0; }
+function breaksOut(): i64 throws Error { outer: for (let i = 0; i < 2; i++) { for (const _x of thrower()) { break outer; } } return 3; }
+function goesOn(): i64 throws Error { outer: for (let i = 0; i < 2; i++) { for (const _x of thrower()) { continue outer; } } return 4; }
+function breaksGiving(): i64 throws Error { for (const _x of giving()) { break; } return 5; }
+function throws(): i64 throws Error { for (const _x of thrower()) { throw new Error("body"); } return 6; }
+function main(): void {
+  try { for (const _x of thrower()) { break; } console.log("after"); } catch (e) { console.log("caught", e.message); }
+  try { console.log("return", leaves()); } catch (e) { console.log("caught", e.message); }
+  try { console.log("passing", leavesPassing()); } catch (e) { console.log("caught", e.message); }
+  try { console.log("break outer", breaksOut()); } catch (e) { console.log("caught", e.message); }
+  try { console.log("continue outer", goesOn()); } catch (e) { console.log("caught", e.message); }
+  try { console.log("giving", breaksGiving()); } catch (e) { console.log("caught", e.message); }
+  try { console.log("throw", throws()); } catch (e) { console.log("caught", e.message); }
+}
+// expect: fin
+// expect: caught from finally
+// expect: fin
+// expect: caught from finally
+// expect: fin
+// expect: around
+// expect: caught from finally
+// expect: fin
+// expect: caught from finally
+// expect: fin
+// expect: caught from finally
+// expect: fin
+// expect: caught from finally
+// expect: fin
+// expect: caught body
+// case: generator_asked_to_end_runs_no_later_finally
+function* again(): Generator<i64> { let i: i64 = 0; while (i < 3) { i += 1; try { yield i; } finally { console.log("fin", i); if (i < 3) continue; } } }
+function* passing(): Generator<i64> { yield* again(); }
+function main(): void {
+  for (const x of again()) { console.log("body", x); break; }
+  for (const x of passing()) { console.log("passing", x); break; }
+  { let it = again(); it.next(); it.return(); }
+  let on = again(); on.next(); on.return(); const next = on.next(); console.log(next.done);
+  console.log("end");
+}
+// expect: body 1
+// expect: fin 1
+// expect: passing 1
+// expect: fin 1
+// expect: fin 1
+// expect: fin 1
+// expect: fin 2
+// expect: false
+// expect: end
+// expect: fin 3
+// case: generator_finally_throws_after_its_loop_moved_a_value
+class Held { constructor(public name: string) {} [Symbol.dispose](): void { console.log("drop", this.name); } }
+function* thrower(): Generator<i64> throws Error { try { yield 1; } finally { throw new Error("from finally"); } }
+function main(): void {
+  const held = new Held("a");
+  try { for (const _x of thrower()) { const taken = held; console.log(taken.name); break; } } catch (e) { console.log(held.name); }
+}
+// error: 'held.name' can't be used here: 'held' was moved, and the generator's 'finally' can throw as the loop is left
+// case: generator_finally_that_throws_sometimes_after_its_loop_moved_a_value
+function check(n: i64): void throws Error { if (n > 7) throw new Error("late"); }
+function* lines(n: i64): Generator<string> throws Error {
+  try { yield "a"; } finally { try { check(n); } catch (e) { console.log(e.message); } check(n); }
+}
+function main(): void {
+  const held = ["h", "i"];
+  try { for (const l of lines(1)) { const taken = held; console.log(l, taken.length); break; } } catch (e) { console.log(held.length); }
+}
+// error: 'held.length' can't be used here: 'held' was moved, and the generator's 'finally' can throw as the loop is left
+// case: generator_finally_that_jumps_out_to_a_throw_after_its_loop_moved_a_value
+function* lines(n: i64): Generator<string> throws Error {
+  for (const i of [1, 2]) { try { yield "a"; } finally { if (i === 1) continue; } }
+  throw new Error("after");
+}
+function main(): void {
+  const held = ["h", "i"];
+  try { for (const l of lines(1)) { const taken = held; console.log(l, taken.length); break; } } catch (e) { console.log(held.length); }
+}
+// error: 'held.length' can't be used here: 'held' was moved, and the generator's 'finally' can throw as the loop is left
+// case: generator_finally_throws_after_its_loop_moved_a_value_any_way_out_reads
+function* lines(): Generator<string> throws Error { try { yield "a"; } finally { throw new Error("late"); } }
+function run(): void throws Error {
+  const held = ["h", "i"];
+  try { for (const l of lines()) { const taken = held; console.log(l, taken.length); break; } } finally { console.log(held.length); }
+}
+function main(): void { try { run(); } catch (e) { console.log(e.message); } }
+// error: 'held.length' can't be used here because 'held' was moved
+// case: generator_finally_that_nothing_leaves_after_its_loop_moved_a_value
+function close(): void throws Error { throw new Error("closed"); }
+function* loops(n: i64): Generator<string> throws Error {
+  let left = ["x", "y"];
+  try { yield "loops"; if (n > 5) throw new Error("many"); } finally {
+    for (const h of [1, 2]) { if (h === 1) break; }
+    for (const h of [1, 2]) { if (h === 1) continue; console.log("second", h); }
+    while (true) { const b = left.pop(); if (b === undefined) break; console.log("free", b); }
+    out: for (const i of [1, 2]) for (const j of [1, 2]) { if (j === 2) continue out; if (i === 2) break out; }
+    switch (n) { case 1: console.log("one"); break; default: console.log("other"); }
+  }
+}
+function* caught(n: i64): Generator<string> throws Error {
+  try { yield "caught"; if (n > 5) throw new Error("many"); } finally {
+    const closing = () => { close(); };
+    try { closing(); } catch (e) { console.log("first", e.message); }
+    try { try { console.log("inner"); } finally { close(); } } catch (e) { console.log("second", e.message); }
+  }
+}
+function* apart(n: i64): Generator<string> throws Error {
+  yield "apart";
+  try { console.log("after"); } finally { if (n > 5) close(); }
+}
+function main(): void {
+  const a = ["a"]; const b = ["b", "b"]; const c = ["c", "c", "c"];
+  try { for (const l of loops(1)) { const taken = a; console.log(l, taken.length); break; } } catch (e) { console.log(a.length); }
+  try { for (const l of caught(1)) { const taken = b; console.log(l, taken.length); break; } } catch (e) { console.log(b.length); }
+  try { for (const l of apart(1)) { const taken = c; console.log(l, taken.length); break; } } catch (e) { console.log(c.length); }
+  console.log("end");
+}
+// expect: loops 1
+// expect: second 2
+// expect: free y
+// expect: free x
+// expect: one
+// expect: caught 2
+// expect: first closed
+// expect: inner
+// expect: second closed
+// expect: apart 3
+// expect: end
+// case: generator_finally_that_nothing_leaves_after_its_loop_returned_a_value
+function* once(n: i64): Generator<i64> throws Error {
+  try { yield 1; if (n > 5) throw new Error("many"); } finally { for (const h of [1, 2]) { if (h === 1) break; } }
+}
+function first(held: Ref<string[]>): string[] {
+  const mine = held.clone();
+  try { for (const _x of once(1)) return mine; } catch (e) { console.log(mine.length); }
+  return [];
+}
+function main(): void { console.log(first(["a", "b"]).length); }
+// expect: 2
+// case: generator_catches_its_inner_loop_ending
+function* thrower(): Generator<i64> throws Error { try { yield 1; yield 2; } finally { throw new Error("from finally"); } }
+function* catching(): Generator<i64> { try { for (const x of thrower()) yield x; } catch (e) { console.log("inner", e.message); } }
+function fails(x: i64): void throws Error { throw new Error(`body ${x}`); }
+function main(): void {
+  for (const x of catching()) { console.log(x); break; }
+  try { for (const x of catching()) fails(x); } catch (e) { console.log(e.message); }
+}
+// expect: 1
+// expect: inner from finally
+// expect: inner from finally
+// expect: body 1
+// case: iterator_finally_throws_as_its_loop_is_left
+class Source { *[Symbol.iterator](): Generator<i64> throws Error { try { yield 1; yield 2; } finally { throw new Error("from finally"); } } }
+function leaves(): i64 throws Error { const s = new Source(); for (const x of s) return x; return 0; }
+function main(): void { try { console.log(leaves()); } catch (e) { console.log("caught", e.message); } }
+// expect: caught from finally

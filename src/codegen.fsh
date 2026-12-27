@@ -157,6 +157,7 @@ import {
   CLOSING,
   LEAVING,
   PINNED,
+  ASKED,
   THROWING,
   declared,
   definesIn,
@@ -1325,7 +1326,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
               this.allocas.push("  %throwing = icmp ne i32 %throwing.bit, 0");
             }
             this.allocas.push(
-              `  %resumed = and i32 %resumed.raw, ${PINNED - 1}`,
+              `  %resumed = and i32 %resumed.raw, ${ASKED - 1}`,
             );
           } else if (this.futures().closesAtAwaits()) {
             // A cancel at an `await` inside a `try` with a `finally` resumes it with CLOSING, to leave.

@@ -1895,6 +1895,185 @@ function main() {
   console.log(answers(), answers() === made)
 }
 // expect: true true true false, true false true false, false false true false, false false false true, text true
+// case: for_of_mut_while_compiling
+class Counter { n: i64 = 1; add(this: Mut<this>, k: i64): void { this.n += k; } }
+class Team { scores: i64[] = [1, 2]; raise(this: Mut<this>, k: i64): void { for (const s of mut this.scores) s += k; } }
+type Shape = { kind: "sq"; side: i64 } | { kind: "name"; text: string };
+function shown(xs: Ref<i64[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function numbers(k: i64): string {
+  let xs: i64[] = [1, 2, 3, 4];
+  for (const x of mut xs) { if (x === 4) break; if (x === 2) continue; x += k; }
+  return shown(xs);
+}
+function strings(k: i64): string { let xs = ["a", "b"]; for (const x of mut xs) x += `${k}`; return xs[0]! + xs[1]!; }
+function instances(k: i64): string {
+  let cs = [new Counter(), new Counter()];
+  for (const c of mut cs) { c.add(k); c.n *= 2; }
+  return `${cs[0]!.n} ${cs[1]!.n}`;
+}
+function unions(k: i64): string {
+  let xs: Shape[] = [{ kind: "sq", side: 1 }, { kind: "name", text: "q" }];
+  for (const x of mut xs) { if (x.kind === "sq") x.side += k; else x.text += "!"; }
+  let s = "";
+  for (const x of xs) s += x.kind === "sq" ? `${x.side}` : x.text;
+  return s;
+}
+function fixed(k: i64): string { let xs: FixedArray<i64, 2>[] = [[1, 2], [3, 4]]; for (const x of mut xs) x[1] += k; return `${xs[0]![1]} ${xs[1]![1]}`; }
+function field(k: i64): string { let t = new Team(); t.raise(k); return shown(t.scores); }
+function nested(k: i64): string { let xs: i64[][] = [[1, 2], [3]]; for (const r of mut xs) { for (const x of mut r) x += k; r.push(0); } return shown(xs[0]!) + shown(xs[1]!); }
+function put(xs: Mut<i64[]>, k: i64): void throws Error { for (const x of mut xs) { x += k; if (x > 4) throw new Error("big"); } }
+function thrown(k: i64): string { let xs: i64[] = [1, 2, 3]; let said = ""; try { put(xs, k); } catch (e) { said = e.message; } return said + shown(xs); }
+function all(k: i64): string { return `${numbers(k)}|${strings(k)}|${instances(k)}|${unions(k)}|${fixed(k)}|${field(k)}|${nested(k)}|${thrown(k)}`; }
+const HELD = comptime all(3);
+function main() { console.log(HELD); }
+// expect: 4,2,6,4,|a3b3|8 8|4q!|5 7|4,5,|4,5,0,6,0,|big4,5,3,
+// case: for_of_mut_folded
+// mode: release
+class Counter { n: i64 = 1; add(this: Mut<this>, k: i64): void { this.n += k; } }
+class Team { scores: i64[] = [1, 2]; raise(this: Mut<this>, k: i64): void { for (const s of mut this.scores) s += k; } }
+type Shape = { kind: "sq"; side: i64 } | { kind: "name"; text: string };
+function shown(xs: Ref<i64[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function numbers(k: i64): string {
+  let xs: i64[] = [1, 2, 3, 4];
+  for (const x of mut xs) { if (x === 4) break; if (x === 2) continue; x += k; }
+  return shown(xs);
+}
+function strings(k: i64): string { let xs = ["a", "b"]; for (const x of mut xs) x += `${k}`; return xs[0]! + xs[1]!; }
+function instances(k: i64): string {
+  let cs = [new Counter(), new Counter()];
+  for (const c of mut cs) { c.add(k); c.n *= 2; }
+  return `${cs[0]!.n} ${cs[1]!.n}`;
+}
+function unions(k: i64): string {
+  let xs: Shape[] = [{ kind: "sq", side: 1 }, { kind: "name", text: "q" }];
+  for (const x of mut xs) { if (x.kind === "sq") x.side += k; else x.text += "!"; }
+  let s = "";
+  for (const x of xs) s += x.kind === "sq" ? `${x.side}` : x.text;
+  return s;
+}
+function fixed(k: i64): string { let xs: FixedArray<i64, 2>[] = [[1, 2], [3, 4]]; for (const x of mut xs) x[1] += k; return `${xs[0]![1]} ${xs[1]![1]}`; }
+function field(k: i64): string { let t = new Team(); t.raise(k); return shown(t.scores); }
+function nested(k: i64): string { let xs: i64[][] = [[1, 2], [3]]; for (const r of mut xs) { for (const x of mut r) x += k; r.push(0); } return shown(xs[0]!) + shown(xs[1]!); }
+function put(xs: Mut<i64[]>, k: i64): void throws Error { for (const x of mut xs) { x += k; if (x > 4) throw new Error("big"); } }
+function thrown(k: i64): string { let xs: i64[] = [1, 2, 3]; let said = ""; try { put(xs, k); } catch (e) { said = e.message; } return said + shown(xs); }
+function all(k: i64): string { return `${numbers(k)}|${strings(k)}|${instances(k)}|${unions(k)}|${fixed(k)}|${field(k)}|${nested(k)}|${thrown(k)}`; }
+function main() { console.log(all(3)); }
+// expect: 4,2,6,4,|a3b3|8 8|4q!|5 7|4,5,|4,5,0,6,0,|big4,5,3,
+// case: generator_read_as_it_yields
+class Counter { n: i64 = 1; }
+function shown(xs: Ref<i64[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function* raised(xs: Mut<i64[]>, k: i64): Generator<i64> { for (const x of mut xs) { x += k; yield x; } }
+function* passed(xs: Mut<i64[]>, k: i64): Generator<i64> { yield* raised(xs, k); yield 7; }
+function* lent(cs: Mut<Counter[]>): Generator<Mut<Counter>> { for (const c of mut cs) { yield c; c.n *= 2; } }
+function* failing(k: i64): Generator<i64> throws Error { yield 1; yield 2; if (k > 2) throw new Error("x"); }
+function* closing(c: Mut<Counter>, k: i64): Generator<i64> { try { yield 1; yield k; } finally { c.n += k; } }
+function* endless(): Generator<i64> { let i: i64 = 0; while (true) { yield i; i++; } }
+function stopped(k: i64): string { let xs: i64[] = [1, 2]; let s: i64 = 0; for (const x of passed(xs, k)) { s += x; break; } return `${s} ${shown(xs)}`; }
+function whole(k: i64): string { let xs: i64[] = [1, 2]; const got = [0, ...raised(xs, k)]; return shown(got) + shown(xs); }
+function between(k: i64): string { let cs = [new Counter(), new Counter()]; for (const c of lent(cs)) c.n += k; return `${cs[0]!.n} ${cs[1]!.n}`; }
+function failed(k: i64): i64 { let s: i64 = 0; try { for (const x of failing(k)) s += x; } catch (e) { s += 100; } return s; }
+function first(c: Mut<Counter>, k: i64): i64 { for (const x of closing(c, k)) return x + 10; return 0; }
+function closed(k: i64): string { let c = new Counter(); const r = first(c, k); return `${r} ${c.n}`; }
+function skipped(k: i64): i64 { let s: i64 = 0; outer: for (const x of endless()) { if (x > k) break; for (const y of endless()) { if (y > x) continue outer; s = s * 2 + y; } } return s; }
+function all(k: i64): string { return `${stopped(k)}|${whole(k)}|${between(k)}|${failed(k)}|${closed(k)}|${skipped(k)}`; }
+const HELD = comptime all(3);
+function main() { console.log(HELD); }
+// expect: 4 4,2,|0,4,5,4,5,|8 8|103|11 4|203
+// case: generator_read_as_it_yields_folded
+// mode: release
+class Counter { n: i64 = 1; }
+function shown(xs: Ref<i64[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function* raised(xs: Mut<i64[]>, k: i64): Generator<i64> { for (const x of mut xs) { x += k; yield x; } }
+function* passed(xs: Mut<i64[]>, k: i64): Generator<i64> { yield* raised(xs, k); yield 7; }
+function* lent(cs: Mut<Counter[]>): Generator<Mut<Counter>> { for (const c of mut cs) { yield c; c.n *= 2; } }
+function* failing(k: i64): Generator<i64> throws Error { yield 1; yield 2; if (k > 2) throw new Error("x"); }
+function* closing(c: Mut<Counter>, k: i64): Generator<i64> { try { yield 1; yield k; } finally { c.n += k; } }
+function* endless(): Generator<i64> { let i: i64 = 0; while (true) { yield i; i++; } }
+function stopped(k: i64): string { let xs: i64[] = [1, 2]; let s: i64 = 0; for (const x of passed(xs, k)) { s += x; break; } return `${s} ${shown(xs)}`; }
+function whole(k: i64): string { let xs: i64[] = [1, 2]; const got = [0, ...raised(xs, k)]; return shown(got) + shown(xs); }
+function between(k: i64): string { let cs = [new Counter(), new Counter()]; for (const c of lent(cs)) c.n += k; return `${cs[0]!.n} ${cs[1]!.n}`; }
+function failed(k: i64): i64 { let s: i64 = 0; try { for (const x of failing(k)) s += x; } catch (e) { s += 100; } return s; }
+function first(c: Mut<Counter>, k: i64): i64 { for (const x of closing(c, k)) return x + 10; return 0; }
+function closed(k: i64): string { let c = new Counter(); const r = first(c, k); return `${r} ${c.n}`; }
+function skipped(k: i64): i64 { let s: i64 = 0; outer: for (const x of endless()) { if (x > k) break; for (const y of endless()) { if (y > x) continue outer; s = s * 2 + y; } } return s; }
+function main() { console.log(`${stopped(3)}|${whole(3)}|${between(3)}|${failed(3)}|${closed(3)}|${skipped(3)}`); }
+// expect: 4 4,2,|0,4,5,4,5,|8 8|103|11 4|203
+// case: generator_kept_while_changing
+function* raised(xs: Mut<i64[]>): Generator<i64> { for (const x of mut xs) { x += 1; yield x; } }
+function first(): i64 { let xs: i64[] = [1, 2]; const all = raised(xs); for (const x of all) return x; return 0; }
+const N = comptime first(); // error: keeping a generator that throws or changes what it was lent
+function main() { console.log(N); }
+// case: generator_ends_once_left
+class Log { l: string[] = []; }
+function said(xs: Ref<string[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function shown(xs: Ref<i64[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function* again(c: Mut<Log>): Generator<i64> { for (let i: i64 = 0; i < 3; i++) { try { yield i; } finally { c.l.push(`f${i}`); continue; } } }
+function* outer(c: Mut<Log>): Generator<i64> { try { yield* again(c); } finally { c.l.push("o"); } }
+function* failing(c: Mut<Log>): Generator<i64> throws Error { try { yield 1; } finally { c.l.push("t"); if (c.l.length > 0) throw new Error("fin"); } }
+function* pure(k: i64): Generator<i64> { for (let i: i64 = 0; i < k; i++) { try { yield i; } finally { continue; } } }
+function* raised(xs: Mut<i64[]>, k: i64): Generator<i64> { for (const x of mut xs) { x += k; yield x; } }
+function broken(): string { let c = new Log(); let s = ""; for (const x of again(c)) { s += `${x}`; if (x === 1) break; } return s + said(c.l); }
+function first(c: Mut<Log>): i64 { for (const x of outer(c)) return x + 10; return -1; }
+function returned(): string { let c = new Log(); const r = first(c); return `${r}` + said(c.l); }
+function fails(x: i64): void throws Error { if (x > 0) throw new Error("body"); }
+function run(c: Mut<Log>): string { try { for (const x of failing(c)) fails(x); } catch (e) { return e.message; } return "none"; }
+function thrown(): string { let c = new Log(); const r = run(c); return r + said(c.l); }
+function labeled(k: i64): string { let s = ""; o: for (const x of pure(k)) { for (const y of pure(k)) { s += `${x}${y} `; if (y === x) continue o; if (x === 2) break o; } } return s; }
+function gathered(k: i64): string { let xs: i64[] = [1, 2]; const got = Array.from(raised(xs, k)); return shown(got) + ";" + shown(xs); }
+function chosen(k: i64): string { let xs: i64[] = [1, 2]; let ys: i64[] = [3]; let s = ""; for (const x of k > 2 ? raised(xs, k) : raised(ys, k)) { s += `${x}`; break; } return `${s};` + shown(xs) + shown(ys); }
+function all(k: i64): string { return `${broken()}|${returned()}|${thrown()}|${labeled(k)}|${gathered(k)}|${chosen(k)}`; }
+const HELD = comptime all(3);
+function main() { console.log(HELD); console.log(all(parseInt("3") ?? 0)); }
+// expect: 01f0,f1,|10f0,o,|bodyt,|00 10 11 20 |4,5,;4,5,|4;4,2,3,
+// expect: 01f0,f1,|10f0,o,|bodyt,|00 10 11 20 |4,5,;4,5,|4;4,2,3,
+// case: generator_ends_once_left_folded
+// mode: release
+class Log { l: string[] = []; }
+function said(xs: Ref<string[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function shown(xs: Ref<i64[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function* again(c: Mut<Log>): Generator<i64> { for (let i: i64 = 0; i < 3; i++) { try { yield i; } finally { c.l.push(`f${i}`); continue; } } }
+function* outer(c: Mut<Log>): Generator<i64> { try { yield* again(c); } finally { c.l.push("o"); } }
+function* failing(c: Mut<Log>): Generator<i64> throws Error { try { yield 1; } finally { c.l.push("t"); if (c.l.length > 0) throw new Error("fin"); } }
+function* pure(k: i64): Generator<i64> { for (let i: i64 = 0; i < k; i++) { try { yield i; } finally { continue; } } }
+function* raised(xs: Mut<i64[]>, k: i64): Generator<i64> { for (const x of mut xs) { x += k; yield x; } }
+function broken(): string { let c = new Log(); let s = ""; for (const x of again(c)) { s += `${x}`; if (x === 1) break; } return s + said(c.l); }
+function first(c: Mut<Log>): i64 { for (const x of outer(c)) return x + 10; return -1; }
+function returned(): string { let c = new Log(); const r = first(c); return `${r}` + said(c.l); }
+function fails(x: i64): void throws Error { if (x > 0) throw new Error("body"); }
+function run(c: Mut<Log>): string { try { for (const x of failing(c)) fails(x); } catch (e) { return e.message; } return "none"; }
+function thrown(): string { let c = new Log(); const r = run(c); return r + said(c.l); }
+function labeled(k: i64): string { let s = ""; o: for (const x of pure(k)) { for (const y of pure(k)) { s += `${x}${y} `; if (y === x) continue o; if (x === 2) break o; } } return s; }
+function gathered(k: i64): string { let xs: i64[] = [1, 2]; const got = Array.from(raised(xs, k)); return shown(got) + ";" + shown(xs); }
+function chosen(k: i64): string { let xs: i64[] = [1, 2]; let ys: i64[] = [3]; let s = ""; for (const x of k > 2 ? raised(xs, k) : raised(ys, k)) { s += `${x}`; break; } return `${s};` + shown(xs) + shown(ys); }
+function all(k: i64): string { return `${broken()}|${returned()}|${thrown()}|${labeled(k)}|${gathered(k)}|${chosen(k)}`; }
+function main() { console.log(all(3)); }
+// expect: 01f0,f1,|10f0,o,|bodyt,|00 10 11 20 |4,5,;4,5,|4;4,2,3,
+// case: generator_finally_throws_while_compiling
+class Log { l: string[] = []; }
+function said(xs: Ref<string[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function* thrower(c: Mut<Log>): Generator<i64> throws Error { try { yield 1; yield 2; } finally { c.l.push("fin"); throw new Error("from finally"); } }
+function* again(c: Mut<Log>): Generator<i64> { let i: i64 = 0; while (i < 3) { i += 1; try { yield i; } finally { c.l.push(`fin${i}`); if (i < 3) continue; } } }
+function left(c: Mut<Log>, way: i64): i64 throws Error { for (const x of thrower(c)) { if (way === 0) break; if (way === 1) return x; throw new Error("body"); } return 0; }
+function run(way: i64): string { let c = new Log(); let s = ""; try { s = `${left(c, way)}`; } catch (e) { s = e.message; } return `${s} ${said(c.l)}`; }
+function once(k: i64): string { let c = new Log(); for (const x of again(c)) { if (x < k) break; } return said(c.l); }
+function all(k: i64): string { return `${run(k - 3)}|${run(k - 2)}|${run(k - 1)}|${once(k)}`; }
+const HELD = comptime all(3);
+function main() { console.log(HELD); console.log(all(parseInt("3") ?? 0)); }
+// expect: from finally fin,|from finally fin,|body fin,|fin1,
+// expect: from finally fin,|from finally fin,|body fin,|fin1,
+// case: generator_finally_throws_folded
+// mode: release
+class Log { l: string[] = []; }
+function said(xs: Ref<string[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function* thrower(c: Mut<Log>): Generator<i64> throws Error { try { yield 1; yield 2; } finally { c.l.push("fin"); throw new Error("from finally"); } }
+function* again(c: Mut<Log>): Generator<i64> { let i: i64 = 0; while (i < 3) { i += 1; try { yield i; } finally { c.l.push(`fin${i}`); if (i < 3) continue; } } }
+function left(c: Mut<Log>, way: i64): i64 throws Error { for (const x of thrower(c)) { if (way === 0) break; if (way === 1) return x; throw new Error("body"); } return 0; }
+function run(way: i64): string { let c = new Log(); let s = ""; try { s = `${left(c, way)}`; } catch (e) { s = e.message; } return `${s} ${said(c.l)}`; }
+function once(k: i64): string { let c = new Log(); for (const x of again(c)) { if (x < k) break; } return said(c.l); }
+function all(k: i64): string { return `${run(k - 3)}|${run(k - 2)}|${run(k - 1)}|${once(k)}`; }
+function main() { console.log(all(3)); }
+// expect: from finally fin,|from finally fin,|body fin,|fin1,
+
 // case: comptime_changes_what_a_mut_parameter_is_lent
 // mode: release
 // expect: 21 101 2 3 11 11101 21 21 21 1101 1120 1120 31 3101 31 7 21 21 1122 11 10
