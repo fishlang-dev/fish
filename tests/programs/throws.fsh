@@ -44,6 +44,111 @@ function main() {
 // expect: api 501
 // expect: api 400
 // spec: errors.from normative
+// case: throws_from_object
+// A static from taking an object type wraps every error that fits it, as a call to it takes them.
+type Failure = { message: string, code?: i64 }
+class Refused { constructor(public message: string, public code: i64, public by: string) {} }
+class ApiError implements From<Failure> {
+  constructor(public text: string) {}
+  static from(e: Failure): ApiError {
+    if (e.code === 3) console.log(e)
+    return new ApiError(`${e.message} ${e.code ?? 0}`)
+  }
+}
+function small(): i64 throws { message: string } { throw { message: "small" } }
+function either(n: i64): i64 throws { message: string, code: i64 } | Refused {
+  if (n === 1) throw { message: "either", code: 1 }
+  throw new Refused("refused", 2, "door")
+}
+function outer(n: i64): i64 throws ApiError {
+  if (n === 0) return small()
+  if (n < 3) return either(n)
+  throw { message: "thrown", code: 3, list: ["kept"] }
+}
+function generic<T extends Failure>(e: T): i64 throws ApiError { throw e }
+function* count(): Generator<i64> throws { message: string } {
+  yield 1
+  throw { message: "generated" }
+}
+function* counted(): Generator<i64> throws ApiError { yield* count() }
+async function later(n: i64): Promise<i64> throws { message: string } {
+  await sleep(1)
+  if (n > 1) throw { message: `later ${n}` }
+  return n
+}
+async function awaited(): Promise<i64> throws ApiError { return await later(2) }
+async function grouped(): Promise<i64> throws ApiError {
+  const [a, b] = await Promise.all([later(1), later(3)])
+  return a + b
+}
+function mapped(xs: i64[]): i64[] throws ApiError { return xs.map((x) => outer(x)) }
+async function main() {
+  for (let n: i64 = 0; n < 4; n++) try { outer(n) } catch (e) { print(e.text) }
+  try { generic({ message: "generic", code: 4 }) } catch (e) { print(e.text) }
+  try { generic({ message: "generic" }) } catch (e) { print(e.text) }
+  try { for (const n of counted()) print(n) } catch (e) { print(e.text) }
+  try { await awaited() } catch (e) { print(e.text) }
+  try { await grouped() } catch (e) { print(e.text) }
+  try { mapped([3]) } catch (e) { print(e.text) }
+}
+// expect: small 0
+// expect: either 1
+// expect: refused 2
+// expect: { code: 3, list: [ 'kept' ], message: 'thrown' }
+// expect: thrown 3
+// expect: generic 4
+// expect: generic 0
+// expect: 1
+// expect: generated 0
+// expect: later 2 0
+// expect: later 3 0
+// expect: { code: 3, list: [ 'kept' ], message: 'thrown' }
+// expect: thrown 3
+// case: throws_from_optional
+// A static from whose parameter can be left out is given the error, not its default.
+class Plain implements From<i64> {
+  constructor(public text: string) {}
+  static from(e: i64 = 9): Plain { return new Plain(`plain ${e}`) }
+}
+type Failure = { message: string }
+class Given implements From<Failure> {
+  constructor(public text: string) {}
+  static from(e?: Failure): Given { return new Given(`given ${e?.message ?? "nothing"}`) }
+}
+function code(): i64 throws i64 { throw 1 }
+function failure(): i64 throws Failure { throw { message: "failure" } }
+function plain(): i64 throws Plain { return code() }
+function given(): i64 throws Given { return failure() }
+function main() {
+  try { plain() } catch (e) { print(e.text) }
+  try { given() } catch (e) { print(e.text) }
+}
+// expect: plain 1
+// expect: given failure
+// case: throws_from_endless
+// Wrapping an error that holds the one being wrapped never ends.
+type Failure = { message: string }
+class ApiError implements From<Failure> {
+  constructor(public text: string) {}
+  static from(e: Failure): ApiError {
+    if (e.message.length > 5) return new ApiError(e.message)
+    const again = (): i64 throws ApiError => { throw { message: `${e.message}.`, inner: e } }
+    try { again() } catch (x) { return x }
+    return new ApiError("none")
+  }
+}
+function outer(): i64 throws ApiError { throw { message: "a" } }
+function main() { try { outer() } catch (e) { print(e.text) } }
+// error: instantiating 'ApiError.static from' never ends: each instance needs another with larger type arguments
+// case: throws_from_async_function
+// An async function isn't wrapped as a function giving nothing, which only a call starts it for.
+class Stopped implements From<() => void> {
+  static from(e: () => void): Stopped { e(); return new Stopped() }
+}
+async function later(): Promise<void> {}
+function outer(): i64 throws Stopped { throw later }
+function main() {}
+// error: this 'throw' throws '() => Promise<void>', which isn't the 'Stopped' that 'outer' throws
 // case: throws_from_missing
 // An error that neither fits nor wraps needs converting.
 class ApiError { constructor(public status: i64) {} }
@@ -394,3 +499,45 @@ async function main() {
     console.log(e.message);
   }
 }
+
+// case: throws_from_object_drops_the_rest_of_a_union
+type Failure = { message: string };
+
+class Held {
+  constructor(
+    public message: string,
+    public lines: string[],
+  ) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("drop", this.message);
+  }
+}
+
+class Wrapped implements From<Failure> {
+  constructor(public text: string) {}
+  static from(e: Failure): Wrapped {
+    return new Wrapped(`wrapped ${e.message}`);
+  }
+}
+
+function either(n: i64): i64 throws { message: string; notes: string[] } | Held {
+  if (n === 0) throw { message: "plain", notes: ["a note"] };
+  throw new Held("held", ["a line"]);
+}
+
+function outer(n: i64): i64 throws Wrapped {
+  return either(n);
+}
+
+function main() {
+  for (const i of [0, 1]) {
+    try {
+      outer(i);
+    } catch (e) {
+      console.log(e.text);
+    }
+  }
+}
+// expect: wrapped plain
+// expect: drop held
+// expect: wrapped held

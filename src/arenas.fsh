@@ -800,8 +800,8 @@ export type ClassInfo = {
   // Where the syntax it was declared from is kept, which `classNodeOf` reads; a generic class's
   // instances share their template's.
   nodeAt: usize;
-  // For each `From<X>` it implements, X, the static `from` that wraps one, and its parameter's type.
-  wraps: [Type, BodyId, Type][];
+  // For each `From<X>` it implements, X and the static `from` that wraps one.
+  wraps: [Type, BodyId][];
   // For an instance of a generic class: what its type parameters stand for.
   scope: Map<string, Type>;
   // For a class that extends another: the program's types its own type parameters hide.
