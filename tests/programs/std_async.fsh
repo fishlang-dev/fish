@@ -134,6 +134,25 @@ async function main() {
   await sleep(1000);
   console.log("end");
 }
+// case: debounce_and_throttle_passed_on
+// expect: throttled 1 a
+// expect: debounced 2 a
+import { debounce, throttle } from "std:async";
+function relay(f: (n: i64) => void, g: (n: i64) => void): void {
+  const last = debounce((n: i64) => f(n), 20);
+  const first = throttle((n: i64) => g(n), 20);
+  last(1);
+  last(2);
+  first(1);
+}
+async function main(): Promise<void> {
+  const word = "a".repeat(1);
+  const other = word.clone();
+  relay(
+    move (n) => console.log("debounced", n, word),
+    async (n) => console.log("throttled", n, other),
+  );
+}
 // case: throttle_leading_and_trailing
 // expect: tick 1
 // expect: tick 3
@@ -353,4 +372,332 @@ async function main() {
   } catch (e) {
     console.log(e.message);
   }
+}
+// case: dataloader_first_load_dropped
+// expect: -1 4 6
+// expect: 8 1
+// The load that opened a batch is dropped before the batch goes: those waiting on it, and one made
+// later, get batches of their own.
+import { DataLoader } from "std:async";
+async function quick(): Promise<i64> {
+  return -1;
+}
+async function first(loader: Ref<DataLoader<i64, i64>>): Promise<i64> {
+  return await Promise.race([loader.load(1), quick()]);
+}
+async function main() {
+  const loader = new DataLoader<i64, i64>(async (ids: i64[]) => ids.map((id) => id * 2));
+  const [a, b, c] = await Promise.all([first(loader), loader.load(2), loader.load(3)]);
+  console.log(a, b, c);
+  const calls = shared({ n: new Atomic(0) });
+  const seen = calls.clone();
+  const alone = new DataLoader<i64, i64>(async (ids: i64[]) => {
+    seen.n.add(1);
+    return ids.map((id) => id * 2);
+  });
+  await Promise.race([alone.load(1), quick()]);
+  const d = await alone.load(4);
+  console.log(d, calls.n.load());
+}
+// case: buffered_source_panics
+// expect: 0
+// expect: 1
+// panic: a task this awaited panicked: the source broke
+import { buffered } from "std:async";
+async function* source(): AsyncGenerator<i64> {
+  yield 0;
+  yield 1;
+  panic("the source broke");
+}
+async function main() {
+  for await (const v of buffered(source(), 4)) console.log(v);
+}
+// case: map_stream_panics
+// expect: 0
+// expect: a task this awaited panicked: the source broke
+// expect: a task this awaited panicked: no 3
+// A panic in the source or in fn reaches the consumer.
+import { mapStream } from "std:async";
+async function* source(bad: i64): AsyncGenerator<i64> {
+  for (let i = 0; i < 6; i++) {
+    if (i === bad) panic("the source broke");
+    yield i;
+  }
+}
+async function read(bad: i64, no: i64): Promise<i64> {
+  let n = 0;
+  for await (const v of mapStream(source(bad), 2, async (x: i64) => {
+    await sleep(1);
+    if (x === no) panic("no " + String(x));
+    return x;
+  }))
+    n += v - v;
+  return n;
+}
+async function told(bad: i64, no: i64): Promise<string> {
+  try {
+    const n = await spawn(read(bad, no)).join();
+    return String(n);
+  } catch (e) {
+    return e.message;
+  }
+}
+async function main() {
+  console.log(await told(9, 9));
+  console.log(await told(4, 9));
+  console.log(await told(9, 3));
+}
+
+// case: std_async_one_function_mapped_twice
+// expect: 2
+// expect: 4
+// expect: 2
+// expect: 4
+// expect: 6
+import { mapConcurrent, mapStream } from "std:async";
+
+async function double(x: i64): Promise<i64> {
+  return x * 2;
+}
+async function* source(): AsyncGenerator<i64> {
+  yield 1;
+  yield 2;
+}
+async function main() {
+  for await (const x of mapStream(source(), 2, double)) console.log(x);
+  const all = await mapConcurrent([1, 2, 3], 2, double);
+  for (let i = 0; i < all.length; i++) console.log(all[i]);
+}
+// case: std_promises_stored_sleep_first
+// expect: true
+// expect: sent
+// expect: aborted
+// expect: true
+// expect: end
+async function main(): Promise<void> {
+  const nap: () => Promise<void> = () => sleep(40);
+  const turn: () => Promise<void> = () => yieldNow();
+  const channel = new Channel<string>(1);
+  const sender = channel.clone();
+  const send: () => Promise<void> = move () => sender.send("sent".repeat(1));
+  const stop = new AbortController();
+  const signal = stop.signal;
+  const wait: () => Promise<void> throws AbortError = move () =>
+    sleep(9000, signal);
+  const began = performance.now();
+  await turn();
+  await nap();
+  console.log(performance.now() - began >= 40);
+  await send();
+  console.log((await channel.receive()) ?? "closed");
+  stop.abort();
+  try {
+    await wait();
+  } catch (e) {
+    console.log("aborted");
+  }
+  const started: () => void = nap;
+  const turned: () => void = turn;
+  const again = performance.now();
+  started();
+  turned();
+  process.on("exit", () => console.log(performance.now() - again >= 40));
+  process.on("exit", () => console.log("end"));
+}
+// case: std_promises_stored_yield_first
+// expect: true
+// expect: true
+// expect: end
+async function main(): Promise<void> {
+  const turn: () => Promise<void> = () => yieldNow();
+  const nap: () => Promise<void> = () => sleep(40);
+  const began = performance.now();
+  await nap();
+  console.log(performance.now() - began >= 40);
+  await turn();
+  const turned: () => void = turn;
+  const started: () => void = nap;
+  const again = performance.now();
+  turned();
+  started();
+  process.on("exit", () => console.log(performance.now() - again >= 40));
+  process.on("exit", () => console.log("end"));
+}
+// case: std_promises_through_one_generic
+// expect: true
+function same<T>(x: T): T {
+  return x;
+}
+async function main(): Promise<void> {
+  const began = performance.now();
+  await same(yieldNow());
+  await same(sleep(40));
+  console.log(performance.now() - began >= 40);
+}
+// case: std_async_map_concurrent_null_items
+// expect: [ null, 'a', 'b' ]
+// expect: [ 'a', null, 'b' ]
+// expect: [ 'a', 'b', null ]
+import { mapConcurrent } from "std:async";
+async function same(x: string | null): Promise<string | null> {
+  await yieldNow();
+  return x;
+}
+async function main() {
+  const orders: (string | null)[][] = [[null, "a", "b"], ["a", null, "b"], ["a", "b", null]];
+  for (const order of orders) console.log(await mapConcurrent(order.clone(), 2, same));
+}
+// case: std_async_throttle_null_argument
+// expect: 2 2
+// A call given null runs, first in its window and last in it.
+import { throttle, throttleAsync } from "std:async";
+async function main() {
+  const runs = shared({ plain: new Atomic(0), later: new Atomic(0) });
+  const a = runs.clone();
+  const save = throttle<null>(() => {
+    a.plain.add(1);
+  }, 200);
+  const b = runs.clone();
+  const send = throttleAsync<null>(async (): Promise<void> => {
+    b.later.add(1);
+  }, 200);
+  for (let i = 0; i < 3; i++) {
+    save(null);
+    send(null);
+  }
+  await sleep(700);
+  console.log(runs.plain.load(), runs.later.load());
+}
+// case: std_async_buffered_null_items
+// expect: null
+// expect: a
+// expect: null
+import { buffered } from "std:async";
+async function* source(): AsyncGenerator<string | null> {
+  yield null;
+  yield "a";
+  yield null;
+}
+async function main() {
+  for await (const x of buffered(source(), 2)) console.log(x);
+}
+// case: std_async_map_concurrent_refined
+// expect: [ 5, 120, 7 ] [ 5, 220, 7 ] [ 5, null, 7 ]
+// expect: 3 { age: 120, tags: [ 't120' ] }
+// A result's refinement is kept through the queue, a union of two and one inside an object too.
+import { mapConcurrent } from "std:async";
+type Age = i64 & Range<0, 150>;
+type Hi = i64 & Range<200, 300>;
+type Person = { age: Age; tags: Brand<string, "Tag">[] };
+async function age(i: i64): Promise<Age> {
+  return i as Age;
+}
+async function either(i: i64): Promise<Age | Hi> {
+  if (i > 100) return (i + 100) as Hi;
+  return i as Age;
+}
+async function maybe(i: i64): Promise<Age | null> {
+  return i > 100 ? null : (i as Age);
+}
+async function person(i: i64): Promise<Person> {
+  return { age: i as Age, tags: [`t${i}` as Brand<string, "Tag">] };
+}
+async function main(): Promise<void> {
+  const xs = [5, 120, 7];
+  const ages: Age[] = await mapConcurrent(xs.clone(), 2, age);
+  const eithers: (Age | Hi)[] = await mapConcurrent(xs.clone(), 2, either);
+  const maybes: (Age | null)[] = await mapConcurrent(xs.clone(), 2, maybe);
+  const people: Person[] = await mapConcurrent(xs, 2, person);
+  console.log(ages, eithers, maybes);
+  console.log(people.length, people[1]);
+}
+// case: std_async_stage_left_early
+// expect: buffered 0 0 0 0 0
+// expect: mapStream 0 0 0 0 0
+// A stage left by break, by return, by an error, by a cancelled task or by dropping it stops its
+// source where it waits, and what was read ahead is dropped, once each.
+import { buffered, mapStream } from "std:async";
+const live = new Atomic<i64>(0);
+class Item {
+  id: i64;
+  constructor(id: i64) {
+    live.add(1);
+    this.id = id;
+  }
+  [Symbol.dispose](): void {
+    live.add(-1);
+  }
+}
+async function* source(): AsyncGenerator<Item> {
+  const _open = new Item(-1);
+  for (let i = 0; ; i++) {
+    await yieldNow();
+    yield new Item(i);
+  }
+}
+async function same(x: Item): Promise<Item> {
+  await yieldNow();
+  return x;
+}
+function stage(mapped: boolean): Dyn<AsyncGenerator<Item>> {
+  if (mapped) return mapStream(source(), 3, same);
+  return buffered(source(), 5);
+}
+async function breaks(mapped: boolean): Promise<void> {
+  for await (const x of stage(mapped)) if (x.id === 9) break;
+}
+async function returns(mapped: boolean): Promise<i64> {
+  for await (const x of stage(mapped)) if (x.id === 9) return x.id;
+  return 0;
+}
+async function fails(mapped: boolean): Promise<void> throws Error {
+  for await (const x of stage(mapped)) if (x.id === 9) throw new Error("left");
+}
+async function stays(mapped: boolean): Promise<void> {
+  for await (const _x of stage(mapped)) await sleep(100000);
+}
+async function steps(mapped: boolean): Promise<void> {
+  let s = stage(mapped);
+  await s.next();
+}
+async function leave(way: i64, mapped: boolean): Promise<void> {
+  if (way === 0) await breaks(mapped);
+  else if (way === 1) await returns(mapped);
+  else if (way === 2) {
+    try {
+      await fails(mapped);
+    } catch (_e) {}
+  } else if (way === 3) {
+    const h = spawn(stays(mapped));
+    await sleep(5);
+    h.abort();
+  } else await steps(mapped);
+}
+async function main() {
+  for (const mapped of [false, true]) {
+    let left: i64[] = [];
+    for (let way = 0; way < 5; way++) {
+      for (let i = 0; i < 5; i++) await leave(way, mapped);
+      for (let i = 0; i < 400 && live.load() !== 0; i++) await sleep(5);
+      left.push(live.exchange(0));
+    }
+    console.log(mapped ? "mapStream" : "buffered", left[0], left[1], left[2], left[3], left[4]);
+  }
+}
+// case: std_async_stage_left_early_memory
+// expect: true
+// Leaving a stage over and over holds no more memory than leaving it a few times.
+import { buffered } from "std:async";
+async function* source(): AsyncGenerator<string> {
+  for (let i = 0; ; i++) yield `item ${i} with a text of its own on the heap`;
+}
+async function leave(times: i64): Promise<i64> {
+  for (let i = 0; i < times; i++) for await (const _x of buffered(source(), 16)) break;
+  await sleep(50);
+  return process.memoryUsage().rss as i64;
+}
+async function main() {
+  const before = await leave(500);
+  const after = await leave(5000);
+  console.log(after - before < 4000000);
 }

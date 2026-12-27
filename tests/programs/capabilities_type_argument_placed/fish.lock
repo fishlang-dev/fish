@@ -1,0 +1,10 @@
+# Written by fishc build; it records exactly which packages a build used.
+version = 1
+
+[[package]]
+name = "files"
+source = "path+files"
+
+[[package]]
+name = "other"
+source = "path+other"

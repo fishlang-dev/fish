@@ -3,10 +3,16 @@ import assert from "std:assert";
 import { category, ofKind, typeofTest } from "./narrow.fsh";
 import type { Expr } from "./parser.fsh";
 import { rustClassOf } from "./rust.fsh";
-import { byteSize, placedParts, sizeOf, words } from "./sizes.fsh";
+import { byteSize, placedParts, pointsAt, sizeOf, words } from "./sizes.fsh";
 import { handsBlock } from "./places.fsh";
 import { isWasm } from "./target.fsh";
-import type { Tables, Kind, Verdict } from "./compilation.fsh";
+import {
+  floatEquality,
+  type FloatEquality,
+  type Tables,
+  type Kind,
+  type Verdict,
+} from "./compilation.fsh";
 import {
   idOf,
   integerInfo,
@@ -14,12 +20,18 @@ import {
   isLock,
   isNumeric,
   literalText,
+  range,
   TypeMap,
   type ArrayType,
   type ClassType,
   type Field,
+  type FutureType,
+  type GeneratorType,
+  type Hole,
   type LiteralType,
+  type Numeric,
   type ObjectType,
+  type Refinement,
   type Type,
   type UnionType,
   type Typing,
@@ -38,8 +50,8 @@ function primitive(t: string): string {
   if (t === "f32") return "float";
   if (t === "f64") return "double";
   if (t === "boolean") return "i1";
-  if (t === "void") return "void";
-  if (t === "null" || t === "never") return "{}";
+  // A type parameter may stand for `void`, whose one value is then held as `undefined` is.
+  if (t === "null" || t === "never" || t === "void") return "{}";
   return "ptr";
 }
 
@@ -61,10 +73,20 @@ type Shape = { text: string; inner: Type[] };
 function shapeOf(typing: Ref<Typing>, t: Type): Shape {
   if (typeof t === "string") return { text: t, inner: [] };
   const r = typing.recRef(t);
-  if (r.kind === "class")
-    return r.generic !== undefined
-      ? { text: `class ${r.generic.name}<>`, inner: [...r.generic.args] }
-      : { text: `class ${r.name}`, inner: [] };
+  // A generic class's arguments don't settle its layout: a field's type may ask whether one is a
+  // given brand or a Map of something. So it is colored by its base and fields too, and by which
+  // arguments are branded, as `nameFrom` names those apart from what they are based on.
+  if (r.kind === "class" && r.generic !== undefined) {
+    const args: Ref<Type[]> = r.generic.args;
+    let inner: Type[] = [...args];
+    if (r.base !== undefined) inner.push(r.base);
+    for (const f of r.fields) inner.push(f.type);
+    return {
+      text: `class ${r.generic.name}<${args.map((a) => (unbranded(typing, a) !== a ? "#" : "")).join(",")}>`,
+      inner,
+    };
+  }
+  if (r.kind === "class") return { text: `class ${r.name}`, inner: [] };
   if (r.kind === "object")
     return {
       text: `{${r.fields.map((f) => f.name).join(",")}}${r.tuple === true ? "t" : ""}`,
@@ -526,7 +548,8 @@ function hashed(text: string, base: i64, prime: i64): i64 {
 
 // The name of the named struct a value of `t` is held as, for a class, object or union, from the
 // colors of the types it reaches; undefined for a type written out where it is used. A class is
-// named by its name and type arguments, an object or union by its color.
+// named by its name and type arguments, an object or union by its color. Types colored alike get
+// one name, so a class's name says nothing its color doesn't hold.
 function nameFrom(
   typing: Ref<Typing>,
   t: Type,
@@ -537,13 +560,12 @@ function nameFrom(
   const color = colorText(colors, t);
   if (r.kind !== "class")
     return `%"<${r.kind === "union" ? "u" : r.kind === "object" ? "o" : "f"}.${color}>"`;
-  // A type argument is shown by its name when it has one a reader knows, else by its color.
+  // A type argument is shown by its name when it has one a reader knows, else by the class's color,
+  // since the argument's own leaves out what a brand, a Map or a function type holds.
   const shown = (a: Type): string => {
     if (typeof a === "string") return a;
     const x = typing.rec(a);
-    return x.kind === "class" && x.generic === undefined
-      ? x.name
-      : `#${colorText(colors, a)}`;
+    return x.kind === "class" && x.generic === undefined ? x.name : `#${color}`;
   };
   const text =
     r.generic !== undefined
@@ -593,6 +615,19 @@ export function typeName(typing: Ref<Typing>, t: Type): string | undefined {
   return nameFrom(typing, t, colors);
 }
 
+// What a generator's or future's frame holds, as one text to compare, whatever its locals' numbers.
+export function frameShape(
+  typing: Ref<Typing>,
+  t: GeneratorType | FutureType,
+): string {
+  let found = new Map<string, [i64, i64]>();
+  const none = new TypeMap<Type, [i64, i64]>();
+  return colorText(
+    colored(typing, [t], none, new Map<string, [i64, i64]>(), found),
+    t,
+  );
+}
+
 // Every type's named struct, and the colors the names come from, made once for codegen to read.
 export function structNames(typing: Ref<Typing>): {
   names: TypeMap<Type, string>;
@@ -610,6 +645,7 @@ export function structNames(typing: Ref<Typing>): {
   );
   let names = new TypeMap<Type, string>();
   for (const t of ids) {
+    if (typing.collapsed.has(t as UnionType)) continue;
     const n = nameFrom(typing, t, colors);
     if (n !== undefined) names.set(t, n);
   }
@@ -820,6 +856,7 @@ export function typeDefinitions(
   let byName = new Map<string, Type>();
   let again: [string, Type][] = [];
   for (const t of typing.typeIds()) {
+    if (typing.collapsed.has(t as UnionType)) continue;
     const n = typing.structNames.get(t) ?? typeName(typing, t);
     if (n === undefined) continue;
     if (byName.has(n)) again.push([n, t]);
@@ -854,11 +891,29 @@ export function typeDefinitions(
 // has, `typeName`, and anything else as it is laid out.
 export function llvmOf(typing: Ref<Typing>, t: Type): string {
   if (typeof t === "string") return primitive(t);
+  if (typing.heldFrame(t)) return "ptr";
+  return frameOf(typing, t);
+}
+
+// The LLVM type of the frame a generator or future runs in, which is any other type's own.
+export function frameOf(typing: Ref<Typing>, t: Type): string {
   // Spelling a type walks all of it, so the names are made once, before codegen; a type codegen
   // makes is spelled when it is first asked for.
-  const named = typing.structNames.get(t) ?? typeName(typing, t);
-  if (named !== undefined) return named;
-  return layoutOf(typing, t);
+  const known = typing.structNames.get(t);
+  if (known !== undefined) return known;
+  // A union no value is held as has no name, so asking for its layout ends here rather than reading
+  // a tag its value doesn't have.
+  if (typing.collapsed.has(t as UnionType))
+    assert(
+      false,
+      `internal error: '${typing.show(t)}' is laid out as it is written, not as its values are held`,
+    );
+  return typeName(typing, t) ?? layoutOf(typing, t);
+}
+
+// The LLVM type a function giving a `t` returns.
+export function returnOf(typing: Ref<Typing>, t: Type): string {
+  return t === "void" ? "void" : llvmOf(typing, t);
 }
 
 // How a value of `t` is laid out, as a named struct's definition writes it. An object is a struct
@@ -921,12 +976,21 @@ export interface Slots extends Builder {
   leaves: TypeMap<Type, Leaf[]>;
   // The block code is emitted into.
   block: string;
-  // Floats compare as SameValue does, for `Object.is` and `isDeepStrictEqual`.
-  sameValue: boolean;
+  // How the comparison being emitted takes floats.
+  floats: FloatEquality;
+  // An i1 telling whether `v`, of a refinement's base, holds to it.
+  refinementHolds(
+    this: Mut<this>,
+    v: string,
+    base: Type,
+    refine: Ref<Refinement>,
+  ): string;
   // Set while a conversion's result is only lent, so nothing will drop it.
   lending: boolean;
   text(this: Mut<this>, value: string): string;
-  deep(this: Mut<this>, a: string, b: string, type: Type): string;
+  deep(this: Mut<this>, a: string, aType: Type, b: string, bType: Type): string;
+  // An i1 telling whether everything in `v`, held as `held`, is what a `part` holds.
+  insideHolds(this: Mut<this>, v: string, held: Type, part: Type): string;
   inspect(this: Mut<this>, v: string, type: Type): string;
   operandOf(
     this: Mut<this>,
@@ -939,8 +1003,16 @@ export interface Slots extends Builder {
   lentSlot(this: Mut<this>, type: Type): string;
   // Refuses a copy lent across a pause that the frame can't keep.
   unkept(this: Mut<this>): void;
+  // Refuses to lend a `to` made from part of a `from` that holds a Cell, a Lock or an Atomic.
+  refusesCopy(this: Mut<this>, from: Type, to: Type): void;
   // The frame field of the buffer keeping the copy being made, lent across a pause.
   keeping: usize | undefined;
+  // Whether what is being converted is only read, so a copy made of it is never changed.
+  reading: boolean;
+  // `v` as a `to` nothing will drop, so the blocks codegen alone makes for it are in the frame.
+  lentConvert(this: Mut<this>, v: string, from: Type, to: Type): string;
+  // A value copied into another recursive type's blocks, by a function of the two types.
+  rebuilt(this: Mut<this>, v: string, from: Type, to: Type): string;
   // `v`, a `from` some place holds, as the `to` that `slot` is about to lend it as.
   lentCopy(
     this: Mut<this>,
@@ -1064,7 +1136,16 @@ export type Wanted =
   | { by: "category"; name: string }
   | { by: "key"; test: usize }
   | { by: "present" }
-  | { by: "gives"; type: Type; unknown: boolean };
+  // With `converts`, so does a number of another kind, or only one the type has exactly.
+  | {
+      by: "gives";
+      type: Type;
+      unknown: boolean;
+      converts?: "any" | "exact";
+    }
+  | { by: "left"; type: Type }
+  // Not being told by its own value, where only that tells, to be none of a type's parts.
+  | { by: "traits"; parts: Type[] };
 
 // A branch per member of a union, each giving its result to the `phi` where the branches join:
 // `incoming` holds each value with the block it comes from, the switch's own block first, for
@@ -1075,6 +1156,28 @@ export type Branch = {
   end: string;
   members: Type[];
 };
+
+// A template literal type as the runtime reads one: its holes, each ended by a `;`, then after a `|`
+// its first piece, its last and those between, each after its length in bytes. A hole is `s` for any
+// text, `n` for a number, or the digits an integer's text may have at most when negative and when
+// not.
+function patternText(quasis: Ref<string[]>, holes: Ref<Hole[]>): string {
+  let text = "";
+  for (const h of holes) {
+    if (h === "string") text += "s;";
+    else if (!isInteger(h)) text += "n;";
+    else {
+      const [min, max] = range(h);
+      text += `${-min} ${max};`;
+    }
+  }
+  const last = quasis.length - 1;
+  let pieces: string[] = [quasis[0]!, quasis[last]!];
+  for (const q of quasis.slice(1, last as i64)) pieces.push(q);
+  text += "|";
+  for (const q of pieces) text += `${new TextEncoder().encode(q).length}:${q}`;
+  return text;
+}
 
 // The operand a kind test looks at.
 function testedOf(e: Ref<Expr>): Ref<Expr> {
@@ -1087,17 +1190,10 @@ export const textOf = (e: Ref<Expr>): string =>
   e.kind === "string" ? e.value : "";
 
 // A literal type's value as text, or undefined for any other type.
-function literalOf(typing: Ref<Typing>, t: Type): string | undefined {
+export function literalOf(typing: Ref<Typing>, t: Type): string | undefined {
   if (typeof t === "string") return undefined;
   const r = typing.rec(t);
   return r.kind === "literal" ? literalText(r.value) : undefined;
-}
-
-// A literal type's base type, a pattern's string, or the type itself.
-function baseOf(typing: Ref<Typing>, t: Type): Type {
-  if (typeof t !== "string" && typing.kindOf(t) === "pattern") return "string";
-  if (literalOf(typing, t) === undefined) return t;
-  return typing.baseOf(t as LiteralType);
 }
 
 export class Conversions<H extends Slots> {
@@ -1159,9 +1255,84 @@ export class Conversions<H extends Slots> {
       return category(this.host.tables.typing, m) === w.name;
     if (w.by === "key") return this.verdict(w.test, m) === "yes";
     if (w.by === "present") return m !== "null";
-    return w.unknown
-      ? this.host.tables.typing.unknownGives(m, w.type)
-      : this.host.tables.typing.fits(m, w.type);
+    if (w.by === "left") return this.leftIn(m, w.type);
+    if (w.by === "traits")
+      return this.host.tables.typing.traitsOf(m, w.parts).length === 0;
+    if (!w.unknown) return this.host.tables.typing.fits(m, w.type);
+    return (
+      this.host.tables.typing.unknownGives(m, w.type) ||
+      (this.kindOf(m) === "literal" && this.literalsFor(m, w.type).length > 0)
+    );
+  }
+
+  // The enum members and other literals of `type` that a value held as `m` may equal, where `m`
+  // itself isn't one of its members: an `unknown` holds an enum's member as its string once the
+  // program puts any string in one, and a union may hold it as the base of a brand beside it.
+  private literalsFor(this: Mut<this>, m: Type, type: Type): Type[] {
+    const literals = this.isUnion(type) ? this.membersOf(type) : [type];
+    if (literals.includes(m)) return [];
+    const known = this.kindOf(m) === "literal";
+    const kind = category(this.host.tables.typing, m);
+    let equal: Type[] = [];
+    for (const l of literals)
+      if (
+        this.kindOf(l) === "literal" &&
+        category(this.host.tables.typing, l) === kind &&
+        (!known || this.sameLiteral(l, m))
+      )
+        equal.push(l);
+    return equal;
+  }
+
+  // Whether a value held as `m` equals the literal `l`.
+  private isLiteral(this: Mut<this>, v: string, m: Type, l: Type): string {
+    if (!isNumeric(m)) return this.equals(v, m, "zeroinitializer", l);
+    const value = literalOf(this.host.tables.typing, l)!;
+    const plain = this.host.tables.typing.plainOf(l);
+    return this.sameNumber(v, m, value, plain);
+  }
+
+  // A type with each reference in it, alone or as a union's member, read as what it points to.
+  pointedAt(this: Mut<this>, type: Type): Type {
+    const whole = this.refTo(type) ?? type;
+    if (!this.membersOf(whole).some((m) => this.refTo(m) !== undefined))
+      return whole;
+    const members = this.membersOf(whole).map((m) => this.refTo(m) ?? m);
+    return this.host.tables.typing.unionType(members);
+  }
+
+  // Whether a value held as `m` may be one narrowing left as `type`, an earlier check having left
+  // only a literal or a subclass of it.
+  private leftIn(this: Mut<this>, m: Type, type: Type): boolean {
+    const held = this.host.tables.typing.unboxed(m);
+    const members = this.isUnion(type) ? this.membersOf(type) : [type];
+    for (const x of members) {
+      const t = this.host.tables.typing.unboxed(x);
+      // A literal of a number or a string is told from the value.
+      const kind = isNumeric(held) || held === "string" ? "" : this.kindOf(t);
+      if (
+        t === held ||
+        ((kind === "literal" || kind === "class") &&
+          this.host.tables.typing.fits(t, held))
+      )
+        return true;
+    }
+    return false;
+  }
+
+  // The literals of `type` that a value held as the number or string `m` is told by its value to be:
+  // a brand of `number` beside a number enum may hold one of the enum's members.
+  private valuedIn(this: Mut<this>, m: Type, type: Type): Type[] {
+    return isNumeric(m) || m === "string" ? this.literalsFor(m, type) : [];
+  }
+
+  // Whether some member of `held` that isn't one of `type` is told by its value to be one.
+  toldByValue(this: Mut<this>, held: Type, type: Type): boolean {
+    if (this.host.tables.typing.isUnknown(held)) return false;
+    const members = this.isUnion(held) ? this.membersOf(held) : [held];
+    return members.some(
+      (m) => !this.within(m, type) && this.valuedIn(m, type).length > 0,
+    );
   }
 
   // Lowers `typeof x === "name"`, `x instanceof Map` and `Array.isArray(x)`, or `x === v` with
@@ -1189,11 +1360,17 @@ export class Conversions<H extends Slots> {
         return String(this.host.tables.typing.isSubclass(type, c));
       let sub: Type[] = [];
       for (const m of this.membersOf(type))
-        if (this.host.tables.typing.isSubclass(m, c)) sub.push(m);
+        if (
+          this.host.tables.typing.isSubclass(
+            this.host.tables.typing.unboxed(m),
+            c,
+          )
+        )
+          sub.push(m);
       return this.holds(v, type as UnionType, sub);
     }
     if (e.op !== "===" && e.op !== "!==") return undefined;
-    const kind = typeofTest(e);
+    const kind = typeofTest(this.host.tables.typeofChains, e);
     let result: string;
     if (kind !== undefined) {
       const v = this.host.operandOf(kind.operand, e, guarded);
@@ -1218,7 +1395,8 @@ export class Conversions<H extends Slots> {
       if (!this.isUnion(left) && !this.isUnion(right)) return undefined;
       const u = this.host.operandOf(e.left, e, guarded);
       const o = this.host.operandOf(e.right, e, guarded);
-      result = this.equals(u, left, o, right);
+      const floats = floatEquality(this.host.tables, e);
+      result = this.equalsAs(floats, u, left, o, right);
     }
     if (e.op === "===") return result;
     const negated = this.host.temp();
@@ -1265,6 +1443,21 @@ export class Conversions<H extends Slots> {
     return this.holdsWhere(read, field, { by: "present" });
   }
 
+  // `equals`, taking floats as `floats` says.
+  equalsAs(
+    this: Mut<this>,
+    floats: FloatEquality,
+    a: string,
+    aType: Type,
+    b: string,
+    bType: Type,
+  ): string {
+    this.host.floats = floats;
+    const same = this.equals(a, aType, b, bType);
+    this.host.floats = "eq";
+    return same;
+  }
+
   // Whether two values are equal, as JavaScript's `===` would find them. A union is compared
   // by the member it holds, so only that member's payload is read; literals compare by value,
   // so two enum members that share a value are equal.
@@ -1275,6 +1468,10 @@ export class Conversions<H extends Slots> {
     b: string,
     bType: Type,
   ): string {
+    if (this.host.tables.typing.lower(aType) === "void")
+      return this.equals(a, "null", b, bType);
+    if (this.host.tables.typing.lower(bType) === "void")
+      return this.equals(a, aType, b, "null");
     // A member that holds itself is compared as what its block holds, unless both sides are it.
     const aBlock = this.blockOf(aType);
     if (aBlock !== undefined && aType !== bType) {
@@ -1284,14 +1481,16 @@ export class Conversions<H extends Slots> {
     }
     if (this.blockOf(bType) !== undefined && aType !== bType)
       return this.equals(b, bType, a, aType);
-    const bBase = baseOf(this.host.tables.typing, bType);
     if (this.isUnion(aType)) {
-      // An unknown holds JavaScript's numbers, which are equal across the kinds Fish has.
       const unknown =
         this.host.tables.typing.rec(aType as UnionType).unknown === true;
-      const other = literalOf(this.host.tables.typing, bType) ?? b;
       // Two values of one union are equal when they hold the same member, equal as that member.
-      if (!unknown && aType === bType && this.apart(aType as UnionType))
+      if (
+        !unknown &&
+        aType === bType &&
+        this.apart(aType as UnionType) &&
+        !this.membersMeet(aType as UnionType)
+      )
         return this.sameMember(a, b, aType as UnionType);
       const byTag = unknown
         ? undefined
@@ -1317,11 +1516,7 @@ export class Conversions<H extends Slots> {
       for (let i: usize = 0; i < u.members.length; i++) {
         const m = u.members[i]!;
         const part = this.arm(u, i, a, aType as UnionType);
-        const numbers =
-          unknown && isNumeric(m) && isNumeric(bBase) && m !== bBase;
-        const made = numbers
-          ? this.sameNumber(part, m, other, bBase)
-          : this.equals(part, m, b, bType);
+        const made = this.equals(part, m, b, bType);
         this.armDone(u, "boolean", made);
       }
       return this.joined(u, "boolean");
@@ -1339,9 +1534,15 @@ export class Conversions<H extends Slots> {
     const bLiteral = literalOf(this.host.tables.typing, bType);
     if (aLiteral !== undefined && bLiteral !== undefined)
       return String(this.sameLiteral(aType, bType));
-    const aBase = baseOf(this.host.tables.typing, aType);
+    const aBase = this.host.tables.typing.plainOf(aType);
+    const bBase = this.host.tables.typing.plainOf(bType);
+    // Numbers of the different kinds Fish has are equal by value, as JavaScript's one kind is.
+    if (aBase !== bBase && isNumeric(aBase) && isNumeric(bBase))
+      return this.sameNumber(aLiteral ?? a, aBase, bLiteral ?? b, bBase);
     if (aBase === bBase && compound(this.host.tables.typing, aType))
-      return this.host.deep(a, b, aType);
+      return this.host.deep(a, aType, b, bType);
+    if (aBase !== bBase && this.meets(aBase, bBase))
+      return this.host.deep(a, aBase, b, bBase);
     if (aBase !== bBase || typeof aBase !== "string") return "false";
     if (aBase === "null") return "true";
     if (aBase === "bigint") {
@@ -1360,13 +1561,32 @@ export class Conversions<H extends Slots> {
       this.host.emit(`${same} = icmp eq i32 ${order}, 0`);
       return same;
     }
-    const float = aBase === "f32" || aBase === "f64";
-    if (float && this.host.sameValue)
-      return this.sameFloat(aLiteral ?? a, bLiteral ?? b, aBase);
+    if (aBase === "f32" || aBase === "f64")
+      return this.equalFloats(aLiteral ?? a, bLiteral ?? b, aBase);
     const result = this.host.temp();
     this.host.emit(
-      `${result} = ${float ? "fcmp oeq" : "icmp eq"} ${this.ll(aBase)} ${aLiteral ?? a}, ${bLiteral ?? b}`,
+      `${result} = icmp eq ${this.ll(aBase)} ${aLiteral ?? a}, ${bLiteral ?? b}`,
     );
+    return result;
+  }
+
+  // Whether two floats are equal, as the comparison being emitted takes them.
+  equalFloats(this: Mut<this>, a: string, b: string, type: Type): string {
+    if (this.host.floats === "same") return this.sameFloat(a, b, type);
+    const ll = this.ll(type);
+    const same = this.host.temp();
+    this.host.emit(`${same} = fcmp oeq ${ll} ${a}, ${b}`);
+    if (this.host.floats === "eq") return same;
+    const [na, nb, both, result] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(`${na} = fcmp uno ${ll} ${a}, ${a}`);
+    this.host.emit(`${nb} = fcmp uno ${ll} ${b}, ${b}`);
+    this.host.emit(`${both} = and i1 ${na}, ${nb}`);
+    this.host.emit(`${result} = or i1 ${same}, ${both}`);
     return result;
   }
 
@@ -1392,17 +1612,84 @@ export class Conversions<H extends Slots> {
     return result;
   }
 
+  // Whether two types of objects, tuples or arrays may hold equal values: they have the same
+  // fields, but for ones that may be empty, each of types that may.
+  meets(this: Mut<this>, a: Type, b: Type): boolean {
+    if (typeof a === "string" || typeof b === "string") return false;
+    const ra = this.host.tables.typing.rec(a);
+    const rb = this.host.tables.typing.rec(b);
+    const listed = ra.kind === "array" || ra.kind === "fixed";
+    if (listed) return rb.kind === "array" || rb.kind === "fixed";
+    if (ra.kind !== "object" || rb.kind !== "object") return false;
+    if ((ra.tuple === true) !== (rb.tuple === true)) return false;
+    for (const f of ra.fields) {
+      const other = this.host.tables.typing.field(b, f.name);
+      const against = other === undefined ? "null" : other.type;
+      if (!this.mayEqual(f.type, against)) return false;
+    }
+    for (const f of rb.fields) {
+      if (this.host.tables.typing.field(a, f.name) !== undefined) continue;
+      if (!this.mayEqual(f.type, "null")) return false;
+    }
+    return true;
+  }
+
+  private mayEqual(this: Mut<this>, a: Type, b: Type): boolean {
+    if (a === b) return true;
+    // What holds itself is left to the comparison, as looking into it might not end.
+    if (this.blockOf(a) !== undefined || this.blockOf(b) !== undefined)
+      return true;
+    const [to, from] = [this.refTo(a), this.refTo(b)];
+    if (to !== undefined || from !== undefined)
+      return this.mayEqual(to ?? a, from ?? b);
+    if (this.isUnion(a))
+      return this.membersOf(a).some((m) => this.mayEqual(m, b));
+    if (this.isUnion(b)) return this.mayEqual(b, a);
+    const x = this.host.tables.typing.plainOf(a);
+    const y = this.host.tables.typing.plainOf(b);
+    if (isNumeric(x) && isNumeric(y)) return true;
+    if (x !== y) return this.meets(x, y);
+    return (
+      literalOf(this.host.tables.typing, a) === undefined ||
+      literalOf(this.host.tables.typing, b) === undefined ||
+      this.sameLiteral(a, b)
+    );
+  }
+
+  // Whether a value of one member of `union` may equal one of another, both holding parts.
+  private membersMeet(this: Mut<this>, union: UnionType): boolean {
+    const members = this.membersOf(union);
+    for (let i: usize = 0; i < members.length; i++) {
+      const a = this.blockOf(members[i]!) ?? members[i]!;
+      for (let j = i + 1; j < members.length; j++) {
+        const b = this.blockOf(members[j]!) ?? members[j]!;
+        if (this.meets(a, b)) return true;
+      }
+    }
+    return false;
+  }
+
   // Whether no value of one member of `union` can equal a value of another: no two literals hold
-  // one value, and no literal's base type is a member too.
+  // one value, no literal's base type is a member too, and its numbers are all of one kind.
   apart(u: UnionType): boolean {
     const members = this.membersOf(u);
+    let kinds = new Set<string>();
+    for (const m of members) {
+      // A member that holds itself may hold a number too.
+      const held = this.blockOf(m) ?? m;
+      for (const x of this.isUnion(held) ? this.membersOf(held) : [held]) {
+        const base = this.host.tables.typing.plainOf(x);
+        if (isNumeric(base)) kinds.add(base);
+      }
+    }
+    if (kinds.size > 1) return false;
     let seen: string[] = [];
     for (const m of members) {
       const text = literalOf(this.host.tables.typing, m);
       if (text === undefined) continue;
       if (
         seen.includes(text) ||
-        members.includes(baseOf(this.host.tables.typing, m))
+        members.includes(this.host.tables.typing.plainOf(m))
       )
         return false;
       seen.push(text);
@@ -1480,7 +1767,8 @@ export class Conversions<H extends Slots> {
             "fixed",
             "map",
             "dyn",
-          ].includes(this.kindOf(m)))
+            "interior",
+          ].includes(this.kindOf(this.host.tables.typing.unboxed(m))))
       )
         continue;
       if (empty || literalOf(this.host.tables.typing, m) === undefined)
@@ -1600,6 +1888,8 @@ export class Conversions<H extends Slots> {
         this.host.emit(
           `${at} = getelementptr ${this.ll(of)}, ptr ${part}, i32 0, ${path}`,
         );
+        const box = this.linkedAs(type, to);
+        if (box !== undefined) return this.convert(at, box, to);
         this.host.emit(`${read} = load ${this.ll(type)}, ptr ${at}`);
         return this.convert(read, type, to);
       }
@@ -1699,10 +1989,16 @@ export class Conversions<H extends Slots> {
   // A value of `to` read from an unknown that narrowing has shown holds a member giving one. A
   // number read as JavaScript's `number` is converted to an f64.
   fromUnknown(this: Mut<this>, v: string, from: UnionType, to: Type): string {
+    if (isNumeric(to)) return this.numberFrom(v, from, to);
     const members = this.membersOf(from);
     let held: Type[] = [];
     for (const m of members)
-      if (this.host.tables.typing.unknownGives(m, to)) held.push(m);
+      if (
+        this.host.tables.typing.unknownGives(m, to) ||
+        this.literalsFor(m, to).length > 0 ||
+        this.host.tables.typing.numberInto(m, to) !== undefined
+      )
+        held.push(m);
     if (held.length === 1 && held[0] === to) return this.payload(v, from, to);
     const result = this.host.alloca(this.ll(to));
     const tag = this.host.temp();
@@ -1720,10 +2016,23 @@ export class Conversions<H extends Slots> {
       const kept =
         this.isUnion(to) &&
         this.host.tables.typing.membersFor(member, to as UnionType).length > 0;
-      const number = isNumeric(member) && member !== "f64" && !kept;
+      const plain = this.host.tables.typing.plainOf(member);
+      let literals: Type[] = [];
+      let kind: Type | undefined = undefined;
+      if (!this.host.tables.typing.unknownGives(member, to)) {
+        literals = this.literalsFor(member, to);
+        kind = this.host.tables.typing.numberInto(member, to);
+      }
       let made: string;
-      if (number) {
-        const double = this.asDouble(part, member);
+      if (literals.length > 0)
+        made = this.asLiteral(part, member, literals, to);
+      else if (kind !== undefined && isNumeric(kind) && isNumeric(plain)) {
+        const held = this.convert(part, member, plain);
+        const number = this.cast(held, plain, kind);
+        made = this.convert(number, kind, to);
+      } else if (isNumeric(plain) && plain !== "f64" && !kept) {
+        const held = this.convert(part, member, plain);
+        const double = this.asDouble(held, plain);
         made = this.convert(double, "f64", to);
       } else made = this.convert(part, member, to);
       this.host.emit(`store ${this.ll(to)} ${made}, ptr ${result}`);
@@ -1736,8 +2045,8 @@ export class Conversions<H extends Slots> {
   }
 
   // Two numbers of different kinds, equal by value: integers exactly, as i128, and through f64
-  // only when one is a float, as codegen's mixed comparisons do.
-  // ponytail: a u128 beside a signed type compares as i128, wrong past i128's range.
+  // only when one is a float. A u128 past i128's range has the bits of a negative i128, so beside
+  // a signed one it is equal only when that isn't negative.
   sameNumber(
     this: Mut<this>,
     a: string,
@@ -1745,17 +2054,23 @@ export class Conversions<H extends Slots> {
     b: string,
     bType: Type,
   ): string {
-    const result = this.host.temp();
     if (isInteger(aType) && isInteger(bType)) {
+      const result = this.host.temp();
       const left = this.wide(a, aType);
       const right = this.wide(b, bType);
       this.host.emit(`${result} = icmp eq i128 ${left}, ${right}`);
-    } else {
-      const left = this.asDouble(a, aType);
-      const right = this.asDouble(b, bType);
-      this.host.emit(`${result} = fcmp oeq double ${left}, ${right}`);
+      const other = aType === "u128" ? bType : bType === "u128" ? aType : "u8";
+      if (integerInfo(other).signed) {
+        const [positive, both] = [this.host.temp(), this.host.temp()];
+        this.host.emit(`${positive} = icmp sge i128 ${left}, 0`);
+        this.host.emit(`${both} = and i1 ${result}, ${positive}`);
+        return both;
+      }
+      return result;
     }
-    return result;
+    const left = this.asDouble(a, aType);
+    const right = this.asDouble(b, bType);
+    return this.equalFloats(left, right, "f64");
   }
 
   wide(this: Mut<this>, v: string, from: Type): string {
@@ -1796,6 +2111,91 @@ export class Conversions<H extends Slots> {
     return yes && no;
   }
 
+  // The literals a predicate asks about that a value held as `m` is told from by its value.
+  private askedOf(this: Mut<this>, m: Type, wanted: Ref<Wanted>): Type[] {
+    if (wanted.by === "left") return this.valuedIn(m, wanted.type);
+    if (wanted.by !== "gives") return [];
+    return wanted.unknown
+      ? this.literalsFor(m, wanted.type)
+      : this.valuedIn(m, wanted.type);
+  }
+
+  // The kind of number one held as `m` is converted to, where `wanted` takes one converted.
+  private convertsTo(
+    this: Mut<this>,
+    m: Type,
+    wanted: Ref<Wanted>,
+  ): Type | undefined {
+    if (wanted.by !== "gives" || wanted.converts === undefined)
+      return undefined;
+    // One out of an `unknown` is read as a literal of the type or as its kind of number, not either.
+    if (wanted.unknown && this.literalsFor(m, wanted.type).length > 0)
+      return undefined;
+    return this.host.tables.typing.numberInto(m, wanted.type);
+  }
+
+  // Whether the number `v`, held as `from`, is the same number as a `to`.
+  private exactly(this: Mut<this>, v: string, from: Type, to: Type): string {
+    const plain = this.host.tables.typing.plainOf(from) as Numeric;
+    const kind = to as Numeric;
+    const whole = isInteger(plain) ? plain : kind;
+    if (!isInteger(whole)) {
+      if (kind === "f64") return "true";
+    } else if (kind === "f64" && integerInfo(whole).bits <= 32) return "true";
+    const held = this.convert(v, from, plain);
+    const made = this.cast(held, plain, kind);
+    if (isInteger(plain) && isInteger(kind))
+      return this.sameNumber(held, plain, made, kind);
+    const back = this.cast(made, kind, plain);
+    const same = this.host.temp();
+    const ll = this.ll(plain);
+    this.host.emit(
+      `${same} = ${isInteger(plain) ? "icmp eq" : "fcmp ueq"} ${ll} ${back}, ${held}`,
+    );
+    if (!isInteger(whole)) return same;
+    // One past the integer's range, which turns into its largest, isn't that.
+    const { bits, signed } = integerInfo(whole);
+    const double = isInteger(plain)
+      ? this.asDouble(made, kind)
+      : this.asDouble(held, plain);
+    const [below, both] = [this.host.temp(), this.host.temp()];
+    this.host.emit(
+      `${below} = fcmp olt double ${double}, 0x${(1023 + (bits as i64) - (signed ? 1 : 0)).toString(16).toUpperCase()}0000000000000`,
+    );
+    this.host.emit(`${both} = and i1 ${same}, ${below}`);
+    return both;
+  }
+
+  // One number type to another, as `as` converts it.
+  cast(this: Mut<this>, v: string, from: Type, to: Numeric): string {
+    if (
+      from === to ||
+      (this.ll(from) === this.ll(to) && isInteger(from) && isInteger(to))
+    )
+      return v;
+    const result = this.host.temp();
+    const [a, b] = [this.ll(from), this.ll(to)];
+    if (from === "boolean") this.host.emit(`${result} = zext i1 ${v} to ${b}`);
+    else if (isInteger(from) && isInteger(to)) {
+      const [wide, narrow] = [integerInfo(from).bits, integerInfo(to).bits];
+      this.host.emit(
+        `${result} = ${narrow < wide ? "trunc" : integerInfo(from).signed ? "sext" : "zext"} ${a} ${v} to ${b}`,
+      );
+    } else if (isInteger(from))
+      this.host.emit(
+        `${result} = ${integerInfo(from).signed ? "sitofp" : "uitofp"} ${a} ${v} to ${b}`,
+      );
+    else if (isInteger(to)) {
+      const intrinsic = `@llvm.fpto${integerInfo(to).signed ? "s" : "u"}i.sat.${b}.${a === "double" ? "f64" : "f32"}`;
+      this.host.intrinsics.add(`declare ${b} ${intrinsic}(${a})`);
+      this.host.emit(`${result} = call ${b} ${intrinsic}(${a} ${v})`);
+    } else
+      this.host.emit(
+        `${result} = ${to === "f64" ? "fpext" : "fptrunc"} ${a} ${v} to ${b}`,
+      );
+    return result;
+  }
+
   // Whether `v` holds a member `wanted` says yes to, looking into the block of a member that
   // holds itself, whose own members may answer differently.
   holdsWhere(
@@ -1810,13 +2210,47 @@ export class Conversions<H extends Slots> {
       this.host.emit(`${loaded} = load ${this.ll(block)}, ptr ${v}`);
       return this.holdsWhere(loaded, block, wanted);
     }
-    if (!this.isUnion(type)) return String(this.wants(wanted, type));
+    // A predicate asks about what the reference in an Option of one points to.
+    const predicate =
+      wanted.by === "gives" || wanted.by === "left" || wanted.by === "traits";
+    const to = predicate ? this.refTo(type) : undefined;
+    if (to !== undefined) {
+      const inside = this.host.temp();
+      this.host.emit(`${inside} = load ${this.ll(to)}, ptr ${v}`);
+      return this.holdsWhere(inside, to, wanted);
+    }
+    if (!this.isUnion(type)) {
+      if (wanted.by === "traits") return this.hasTrait(v, type, wanted.parts);
+      let held = String(this.wants(wanted, type));
+      if (held === "true") return held;
+      for (const l of this.askedOf(type, wanted)) {
+        const is = this.isLiteral(v, type, l);
+        const either = this.host.temp();
+        this.host.emit(`${either} = or i1 ${held}, ${is}`);
+        held = either;
+      }
+      const into = this.convertsTo(type, wanted);
+      if (into === undefined) return held;
+      if (wanted.by === "gives" && wanted.converts === "any") return "true";
+      const exact = this.exactly(v, type, into);
+      if (exact === "true" || held === "false") return exact;
+      const kept = this.host.temp();
+      this.host.emit(`${kept} = or i1 ${held}, ${exact}`);
+      return kept;
+    }
     const members = this.membersOf(type);
     let nested: Type[] = [];
     let plain: Type[] = [];
     for (const m of members) {
-      if (this.mixed(m, wanted)) nested.push(m);
+      if (this.mixed(m, wanted) || (predicate && this.refTo(m) !== undefined))
+        nested.push(m);
       else if (this.wants(wanted, m)) plain.push(m);
+      else if (
+        wanted.by === "traits" ||
+        this.askedOf(m, wanted).length > 0 ||
+        this.convertsTo(m, wanted) !== undefined
+      )
+        nested.push(m);
     }
     const direct = this.holds(v, type as UnionType, plain);
     if (nested.length === 0) return direct;
@@ -1845,6 +2279,57 @@ export class Conversions<H extends Slots> {
     return answer;
   }
 
+  // Whether `v`, held as `type`, is one of a type's `parts`, by its value.
+  private hasTrait(
+    this: Mut<this>,
+    v: string,
+    type: Type,
+    parts: Ref<Type[]>,
+  ): string {
+    const traits = this.host.tables.typing.traitsOf(type, parts);
+    if (traits.length === 0) return "true";
+    const plain = this.host.tables.typing.plainOf(type);
+    const x = this.convert(v, type, plain);
+    let any = "";
+    for (const t of traits) {
+      let is: string;
+      if (t.kind === "literal") is = this.isLiteral(x, plain, t.type);
+      else if (t.kind === "inside") is = this.host.insideHolds(v, type, t.type);
+      else if (t.kind === "pattern") {
+        const [fits, told] = [this.host.temp(), this.host.temp()];
+        const wants = this.host.cString(patternText(t.quasis, t.holes));
+        this.host.emit(
+          `${fits} = call i32 @fsh_rt_str_fits(ptr ${x}, ptr ${wants})`,
+        );
+        this.host.emit(`${told} = icmp ne i32 ${fits}, 0`);
+        is = told;
+      }
+      // The type's own kind of integer may have bounds that the one held doesn't reach.
+      else if (isInteger(plain) && t.refine.range !== undefined) {
+        const [least, most] = range(plain);
+        const { min, max } = t.refine.range;
+        const [low, high] = [
+          min > least ? min : least,
+          max < most ? max : most,
+        ];
+        is =
+          low > high
+            ? "false"
+            : this.host.refinementHolds(x, plain, {
+                range: { min: low, max: high },
+              });
+      } else is = this.host.refinementHolds(x, plain, t.refine);
+      if (any === "") {
+        any = is;
+        continue;
+      }
+      const either = this.host.temp();
+      this.host.emit(`${either} = or i1 ${any}, ${is}`);
+      any = either;
+    }
+    return any;
+  }
+
   // Whether a union holds one of these members.
   holds(
     this: Mut<this>,
@@ -1868,6 +2353,41 @@ export class Conversions<H extends Slots> {
       result = next;
     }
     return result;
+  }
+
+  // Whether some member of the union `from` is a number of another kind than `to`, which one read
+  // as a `to` after a type predicate's yes is converted from.
+  private convertsInto(this: Mut<this>, from: Type, to: Type): boolean {
+    return (
+      isNumeric(to) &&
+      this.membersOf(from).some(
+        (m) => this.host.tables.typing.numberInto(m, to) !== undefined,
+      )
+    );
+  }
+
+  // The number a union holds, of whichever kind, as a `to`.
+  private numberFrom(
+    this: Mut<this>,
+    v: string,
+    from: UnionType,
+    to: Numeric,
+  ): string {
+    let b = this.branch(v, from, to);
+    for (let i: usize = 0; i < b.members.length; i++) {
+      const member = b.members[i]!;
+      const plain = this.host.tables.typing.plainOf(member);
+      if (!isNumeric(plain)) {
+        this.host.startBlock(b.cases[i]!);
+        this.armDone(b, to, "undef");
+        continue;
+      }
+      const part = this.arm(b, i, v, from);
+      const held = this.convert(part, member, plain);
+      const made = this.cast(held, plain, to);
+      this.armDone(b, to, made);
+    }
+    return this.joined(b, to);
   }
 
   // Whether a union holds `t` as one of its members.
@@ -1937,12 +2457,30 @@ export class Conversions<H extends Slots> {
     const lowFrom = this.host.tables.typing.lower(from);
     const lowTo = this.host.tables.typing.lower(to);
     if (lowFrom === lowTo) return v;
+    if (lowFrom === "void") return this.convert(v, "null", to);
+    if (lowTo === "void") return this.convert(v, from, "null");
     // A recursive type's value lives in its block: read where another type is wanted, it is
     // loaded, and a value meeting one moves into a new block.
     // A union holding the block itself takes it, or gives it, as is.
     if (this.host.tables.typing.sameBlock(from, to)) return v;
+    // A value converted into another recursive type's blocks is a copy, all of it. A union's own
+    // member is only read out of it, though its other members would be copied.
+    if (
+      this.host.tables.typing.rebuilds(from, to) &&
+      !(this.kindOf(from) === "union" && this.within(to, from))
+    )
+      return this.host.rebuilt(v, from, to);
     const fromBlock = this.blockOf(from);
     const toBlock = this.blockOf(to);
+    // Lent as less of itself, a block whose bytes can't be copied is still that block.
+    if (
+      this.host.lending &&
+      fromBlock !== undefined &&
+      toBlock !== undefined &&
+      this.host.tables.typing.splits(toBlock) &&
+      pointsAt(this.host.tables.typing, fromBlock, toBlock)
+    )
+      return v;
     // So does a union in a block of its own.
     const handed = handsBlock(this.host.tables.typing, from, to);
     if (fromBlock !== undefined && !handed && !this.within(from, to)) {
@@ -1950,10 +2488,28 @@ export class Conversions<H extends Slots> {
       this.host.emit(`${loaded} = load ${this.ll(fromBlock)}, ptr ${v}`);
       return this.convert(loaded, fromBlock, to);
     }
+    // What a reference points at, already in a block, is read as that block. A new one, made to hold
+    // what is only lent, would have no owner to free it.
+    const lent = toBlock !== undefined ? this.refTo(from) : undefined;
+    if (
+      lent !== undefined &&
+      (this.host.tables.typing.sameBlock(lent, to) ||
+        (this.isUnion(lent) && this.within(to, lent)))
+    ) {
+      const loaded = this.host.temp();
+      this.host.emit(`${loaded} = load ${this.ll(lent)}, ptr ${v}`);
+      return this.convert(loaded, lent, to);
+    }
     if (toBlock !== undefined && !this.within(to, from)) {
       // One codegen made, for a value only lent, is in the frame, as the value is.
       const framed =
         this.host.lending && this.host.tables.typing.unboxed(to) !== to;
+      if (
+        framed &&
+        !this.host.reading &&
+        this.host.tables.typing.splits(toBlock)
+      )
+        this.host.refusesCopy(from, toBlock);
       // A block on the stack is gone at a pause, which a copy kept across one would point at.
       if (framed && this.host.keeping !== undefined) this.host.unkept();
       const block = framed
@@ -1998,20 +2554,33 @@ export class Conversions<H extends Slots> {
     }
     // A reference read where its value is wanted loads it; a mutable one lent as shared is the
     // same pointer.
-    // A reference going into a `Ref<T> | null` is its pointer, as the payload.
+    // A reference going into a `Ref<T> | null` is its pointer, as the payload, unless it points at
+    // such an Option, which is what is read.
     const fromTo = this.refTo(from);
     if (
       fromTo !== undefined &&
-      this.host.tables.typing.optionRef(to) === undefined
+      (this.host.tables.typing.optionRef(to) === undefined ||
+        (this.host.tables.typing.optionRef(fromTo) !== undefined &&
+          this.host.tables.typing.membersFor(from, to as UnionType).length ===
+            0))
     ) {
       const toTo = this.refTo(to);
-      if (toTo !== undefined) return this.lend(v, fromTo, toTo);
+      // A check that found a reference in such an Option reads that reference.
+      const taken =
+        this.host.tables.typing.optionRef(fromTo) !== undefined &&
+        this.host.tables.typing.optionRef(toTo) === undefined;
+      if (toTo !== undefined && !taken) return this.lend(v, fromTo, toTo);
       const loaded = this.host.temp();
       this.host.emit(`${loaded} = load ${this.ll(fromTo)}, ptr ${v}`);
       return this.convert(loaded, fromTo, to);
     }
     // A literal's value is known, so leaving one makes a constant, and entering one keeps nothing.
-    if (literal !== undefined && tk !== "union") return literal;
+    if (literal !== undefined && tk !== "union") {
+      const plain = this.host.tables.typing.plainOf(from);
+      return isNumeric(plain) && isNumeric(to)
+        ? this.cast(literal, plain, to as Numeric)
+        : literal;
+    }
     if (tk === "literal") return "zeroinitializer";
     if (
       fk === "union" &&
@@ -2025,6 +2594,8 @@ export class Conversions<H extends Slots> {
     }
     if (fk === "union") {
       const several = this.othersGive(from as UnionType, to);
+      if (this.convertsInto(from, to))
+        return this.numberFrom(v, from as UnionType, to as Numeric);
       if (this.within(to, from) && !several)
         return this.payload(v, from as UnionType, to);
       const box = this.boxHolding(from as UnionType, to);
@@ -2058,6 +2629,8 @@ export class Conversions<H extends Slots> {
       }
       return this.joined(b, to);
     }
+    if (isNumeric(from) && isNumeric(to))
+      return this.cast(v, from, to as Numeric);
     if (typeof from === "string" || typeof to === "string") return v;
     if (fk === "closure" || tk === "closure") return v;
     assert(
@@ -2145,7 +2718,28 @@ export class Conversions<H extends Slots> {
       this.host.emit(`${block} = load ptr, ptr ${v}`);
       return this.lend(block, of, to);
     }
+    // What a `Ref<T> | null` found to hold a reference points at is lent from where it lives.
+    const held = this.refTo(this.host.tables.typing.optionRef(from) ?? "null");
+    if (
+      held !== undefined &&
+      this.refTo(to) === undefined &&
+      !this.isUnion(to)
+    ) {
+      const at = this.host.temp();
+      this.host.emit(
+        `${at} = getelementptr ${this.ll(from)}, ptr ${v}, i32 0, i32 1`,
+      );
+      const place = this.host.temp();
+      this.host.emit(`${place} = load ptr, ptr ${at}`);
+      return this.lend(place, held, to);
+    }
     // An unknown narrowed to a number may hold another kind of number, converted on its way out.
+    if (
+      this.within(to, from) &&
+      (to !== "f64" || !this.host.tables.typing.isUnknown(from)) &&
+      this.convertsInto(from, to)
+    )
+      return this.lendNumber(v, from as UnionType, to as Numeric);
     if (this.isUnion(from) && this.lendsPayload(from as UnionType, to)) {
       const at = this.host.temp();
       this.host.emit(
@@ -2171,15 +2765,24 @@ export class Conversions<H extends Slots> {
         return this.lend(block, within, to);
       }
     }
+    const split = this.host.tables.typing.splits(from);
+    if (split && pointsAt(this.host.tables.typing, from, to)) return v;
     const slot = this.host.lentSlot(to);
     // A member the union `to` keeps behind a pointer is lent as that pointer, to where it is.
     const box =
       this.isUnion(to) && !this.isUnion(from)
-        ? this.boxHolding(to as UnionType, from)
+        ? (this.boxHolding(to as UnionType, from) ??
+          (split ? this.boxStarting(to as UnionType, from) : undefined))
         : undefined;
     let made: string;
     if (box !== undefined) made = this.convert(v, box, to);
     else {
+      // Lent as a type that holds none of what can't be copied, it is only read.
+      if (
+        this.host.tables.typing.splits(to) ||
+        (split && this.host.tables.typing.changesApart(to))
+      )
+        this.host.refusesCopy(from, to);
       const loaded = this.host.temp();
       this.host.emit(`${loaded} = load ${this.ll(from)}, ptr ${v}`);
       made = this.host.lentCopy(loaded, from, to, slot);
@@ -2188,15 +2791,46 @@ export class Conversions<H extends Slots> {
     return slot;
   }
 
+  // The member of a union kept behind a pointer that `from` starts with.
+  boxStarting(this: Mut<this>, union: UnionType, from: Type): Type | undefined {
+    for (const m of this.membersOf(union)) {
+      const held = this.host.tables.typing.unboxed(m);
+      if (held !== m && pointsAt(this.host.tables.typing, from, held)) return m;
+    }
+    return undefined;
+  }
+
+  // A pointer to the `to` a union holds, or to one made from a number it holds of another kind.
+  private lendNumber(
+    this: Mut<this>,
+    v: string,
+    from: UnionType,
+    to: Numeric,
+  ): string {
+    const ll = this.ll(from);
+    const held = this.host.temp();
+    this.host.emit(`${held} = load ${ll}, ptr ${v}`);
+    const made = this.numberFrom(held, from, to);
+    const slot = this.host.lentSlot(to);
+    this.host.emit(`store ${this.ll(to)} ${made}, ptr ${slot}`);
+    const own = this.holds(held, from, [to]);
+    const [at, out] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${at} = getelementptr ${ll}, ptr ${v}, i32 0, i32 1`);
+    this.host.emit(`${out} = select i1 ${own}, ptr ${at}, ptr ${slot}`);
+    return out;
+  }
+
   // Whether a union's payload is already a `to`: it holds `to`, or an object laid out alike,
   // and isn't an unknown holding another member that gives one.
   lendsPayload(this: Mut<this>, from: UnionType, to: Type): boolean {
     const typing: Ref<Typing> = this.host.tables.typing;
     const members = this.membersOf(from).map((m) => typing.unboxed(m));
+    const unknown = typing.isUnknown(from);
     let holds = false;
     for (const m of members) {
       if (
         m === to ||
+        (unknown && typing.isSubclass(m, to)) ||
         (this.kindOf(m) === "object" &&
           this.alike(m, to, new Map<string, boolean>()))
       ) {
@@ -2205,9 +2839,17 @@ export class Conversions<H extends Slots> {
       }
     }
     if (!holds) return false;
-    if (this.host.tables.typing.rec(from).unknown !== true) return true;
+    if (!unknown) return true;
+    if (isNumeric(to))
+      return !members.some((m) => m !== to && isNumeric(typing.plainOf(m)));
+    // An instance starts with the class it extends.
     for (const m of members)
-      if (m !== to && this.host.tables.typing.unknownGives(m, to)) return false;
+      if (
+        m !== to &&
+        !this.host.tables.typing.isSubclass(m, to) &&
+        this.host.tables.typing.unknownGives(m, to)
+      )
+        return false;
     return true;
   }
 
@@ -2221,6 +2863,8 @@ export class Conversions<H extends Slots> {
     option: Type,
     unless = false,
   ): string {
+    // A type parameter standing for `void` leaves an Option nothing to tell apart.
+    if (option === "null") return "zeroinitializer";
     const none = this.convert("zeroinitializer", "null", option);
     const result = this.host.temp();
     const ll = this.ll(option);
@@ -2258,6 +2902,37 @@ export class Conversions<H extends Slots> {
         this.alike(typing.unboxed(m), to, new Map<string, boolean>()),
       )
     );
+  }
+
+  // The pointer an Option read by a link of an optional chain holds what a place keeps as: where
+  // it is, as a copy would change apart from it. Undefined where a copy is read.
+  linkedAs(type: Type, option: Type): Type | undefined {
+    return this.isUnion(option) && this.host.tables.typing.splits(type)
+      ? this.boxHolding(option as UnionType, type)
+      : undefined;
+  }
+
+  // `v`, read from a place that still holds it, as a `to`. The blocks unions in it keep members
+  // behind pointers in are in the frame, as nothing frees them.
+  readAs(this: Mut<this>, v: string, from: Type, to: Type): string {
+    const splits = this.host.tables.typing.splits(from);
+    if (!splits) return this.convert(v, from, to);
+    this.host.reading = true;
+    let read = "";
+    const into: Type[] = this.isUnion(to)
+      ? this.host.tables.typing.membersFor(from, to as UnionType)
+      : [];
+    const held =
+      into.length === 1 ? this.host.tables.typing.unboxed(into[0]!) : undefined;
+    if (held !== undefined && held !== into[0]!) {
+      if (this.host.keeping !== undefined) this.host.unkept();
+      const block = this.host.alloca(this.ll(held));
+      const inner = this.host.lentConvert(v, from, held);
+      this.host.emit(`store ${this.ll(held)} ${inner}, ptr ${block}`);
+      read = this.convert(block, into[0]!, to);
+    } else read = this.host.lentConvert(v, from, to);
+    this.host.reading = false;
+    return read;
   }
 
   // Whether two types are laid out alike: a union holding itself keeps its own records for
@@ -2303,9 +2978,52 @@ export class Conversions<H extends Slots> {
     return same;
   }
 
+  // Whether a place holding an `a` is one holding a `b`: they lower to one type, or to records of
+  // one shape.
+  laidAlike(this: Mut<this>, a: Type, b: Type): boolean {
+    const typing: Mut<Typing> = this.host.tables.typing;
+    return (
+      a === b ||
+      typing.lower(a) === typing.lower(b) ||
+      this.alike(a, b, new Map<string, boolean>())
+    );
+  }
+
+  // Whether an optional field's value `v` is there. One whose type is `null` never is.
+  present(this: Mut<this>, v: string, type: Type): string {
+    const held = this.host.tables.typing.lower(type);
+    if (held === "null") return "false";
+    const option = held as UnionType;
+    const some = this.membersOf(option).filter((m) => m !== "null");
+    return this.holds(v, option, some);
+  }
+
   // Sets the tag of the member `from` goes into, and stores its value as the payload.
   inject(this: Mut<this>, v: string, from: Type, to: UnionType): string {
     const found = this.host.tables.typing.membersFor(from, to);
+    // A brand beside literals of its base is held as that base, so a check that found one of them
+    // is read by its value.
+    let literals: Type[] = [];
+    if (found.length === 0) literals = this.valuedIn(from, to);
+    // A number the union has another kind for goes in as that kind, or as a literal beside it where
+    // the kind has no such number.
+    if (found.length === 0) {
+      const number = this.host.tables.typing.numberInto(from, to);
+      if (number !== undefined) {
+        const turned = this.convert(v, from, number);
+        const made = this.inject(turned, number, to);
+        if (literals.length === 0) return made;
+        const exact = this.exactly(v, from, number);
+        const literal = this.asLiteral(v, from, literals, to);
+        const either = this.host.temp();
+        const ll = this.ll(to);
+        this.host.emit(
+          `${either} = select i1 ${exact}, ${ll} ${made}, ${ll} ${literal}`,
+        );
+        return either;
+      }
+    }
+    if (literals.length > 0) return this.asLiteral(v, from, literals, to);
     assert(
       found.length > 0,
       `internal error: '${this.host.tables.typing.show(from)}' has no member in '${this.host.tables.typing.show(to)}' to go into`,
@@ -2469,15 +3187,43 @@ export class Conversions<H extends Slots> {
     return out;
   }
 
-  // Whether a member that holds itself, which narrowing opened up, gives a member `to` holds
-  // through what its block holds.
+  // Whether a reference, or a member that holds itself, which narrowing opened up, gives a member
+  // `to` holds through what it points to. One going into an optional reference is lent, not read.
   opened(this: Mut<this>, m: Type, to: UnionType): boolean {
-    const of = this.blockOf(m);
-    if (of === undefined || !this.isUnion(of)) return false;
+    const lent = this.host.tables.typing.optionRef(to) !== undefined;
+    if (lent && this.refTo(m) !== undefined) return true;
+    const of = this.heldIn(m);
+    if (of === undefined) return false;
     if (this.host.tables.typing.membersFor(m, to).length > 0) return false;
+    if (!this.isUnion(of))
+      return this.host.tables.typing.membersFor(of, to).length > 0;
     for (const x of this.membersOf(of))
       if (this.host.tables.typing.membersFor(x, to).length > 0) return true;
     return false;
+  }
+
+  // Whether narrowing `from` to `to` ruled the member `m` out: `to` holds it neither as itself, nor
+  // through what it points to, nor told by its value.
+  ruledOut(this: Mut<this>, m: Type, from: UnionType, to: Type): boolean {
+    if (this.isUnion(to))
+      return (
+        this.host.tables.typing.membersFor(m, to as UnionType).length === 0 &&
+        !this.opened(m, to as UnionType) &&
+        this.valuedIn(m, to).length === 0
+      );
+    if (this.absent(m, to)) return true;
+    if (this.gives(m, to)) return false;
+    const others = this.membersOf(from);
+    return others.some((x) => this.gives(x, to));
+  }
+
+  // Whether a union's member, or one of those it stands for, fits `to`.
+  private gives(this: Mut<this>, m: Type, to: Type): boolean {
+    const held = this.host.tables.typing.unfold(m);
+    const members = this.isUnion(held) ? this.membersOf(held) : [held];
+    return members.some((x) =>
+      this.host.tables.typing.fits(this.host.tables.typing.unboxed(x), to),
+    );
   }
 
   // Moves a value between unions: each member the source may hold goes into the target's
@@ -2496,11 +3242,27 @@ export class Conversions<H extends Slots> {
       const into = this.host.tables.typing.membersFor(m, to);
       const direct = into.length > 0;
       const through = !direct && this.opened(m, to);
-      if (!direct && !through) continue;
+      if (
+        !direct &&
+        !through &&
+        this.host.tables.typing.numberInto(m, to) === undefined &&
+        this.valuedIn(m, to).length === 0
+      ) {
+        // Narrowing leaves a member out, but never what a reference points to.
+        assert(
+          this.refTo(m) === undefined,
+          "internal error: a reference is left out of the union it is read as",
+        );
+        continue;
+      }
       held.push(m);
       open.push(through);
       same.push(direct && into[0]! === m);
     }
+    assert(
+      held.length > 0,
+      "internal error: a union is read as one that holds none of its members",
+    );
     if (held.length > 0 && same.every((x) => x)) {
       let kept = true;
       for (const m of held)
@@ -2558,9 +3320,13 @@ export class Conversions<H extends Slots> {
         made = this.reworded(v, from, to, `${targets.indexOf(member)}`);
       else {
         const part = this.payload(v, from, member);
-        made = open[i]!
-          ? this.convert(part, member, to)
-          : this.inject(part, member, to);
+        const lent = this.host.tables.typing.optionRef(to);
+        if (!open[i]!) made = this.inject(part, member, to);
+        else if (lent === undefined) made = this.convert(part, member, to);
+        else {
+          const pointer = this.convert(part, member, lent);
+          made = this.inject(pointer, lent, to);
+        }
       }
       incoming.push(`[ ${made}, %${this.host.block} ]`);
       this.host.emit(`br label %${end}`);
@@ -2569,6 +3335,27 @@ export class Conversions<H extends Slots> {
     const out = this.host.temp();
     this.host.emit(`${out} = phi ${this.ll(to)} ${incoming.join(", ")}`);
     return out;
+  }
+
+  // `x`, held as `m` and found by a check to be one of `literals`, as that one in `to`.
+  private asLiteral(
+    this: Mut<this>,
+    x: string,
+    m: Type,
+    literals: Ref<Type[]>,
+    to: Type,
+  ): string {
+    let made = this.convert("zeroinitializer", literals[0]!, to);
+    for (const l of literals.slice(1)) {
+      const is = this.isLiteral(x, m, l);
+      const into = this.convert("zeroinitializer", l, to);
+      const next = this.host.temp();
+      this.host.emit(
+        `${next} = select i1 ${is}, ${this.ll(to)} ${into}, ${this.ll(to)} ${made}`,
+      );
+      made = next;
+    }
+    return made;
   }
 
   // A `to` holding the payload words of `v` under the tag `tag`: all of them when the two unions

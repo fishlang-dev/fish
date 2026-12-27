@@ -838,3 +838,516 @@ async function main(): Promise<void> throws IoError | AbortError {
   await talk(c, "{\"id\":\"7\",\"type\":\"subscribe\",\"payload\":{\"query\":\"subscription { forever }\"}}", 1);
   await talk(c, "{\"id\":\"7\",\"type\":\"subscribe\",\"payload\":{\"query\":\"subscription { forever }\"}}", 1);
 }
+// case: graphql_loader_batch_dropped
+// expect: batch [1,2]
+// expect: batch [2]
+// expect: {"data":{"quick":"late","user":"u2"}}
+// The load running a batch is dropped before the batch ends: a load waiting on it asks again.
+import { objectType, Schema, DataLoader } from "std:graphql";
+import { withTimeout } from "std:async";
+class Slow {
+  async batch(ids: i64[]): Promise<(string | Error)[]> {
+    console.log("batch " + JSON.stringify(ids));
+    if (ids.length > 1) await sleep(50);
+    let out: (string | Error)[] = [];
+    for (const id of ids) out.push("u" + String(id));
+    return out;
+  }
+}
+@objectType class Query {
+  #users: DataLoader<i64, string>;
+  constructor(users: DataLoader<i64, string>) { this.#users = users; }
+  async quick(id: i64): Promise<string> {
+    try { return await withTimeout(got(this.#users.clone(), id), 5); } catch (e) { return "late"; }
+  }
+  async user(id: i64): Promise<string> throws Error { return await this.#users.load(id); }
+}
+async function got(l: DataLoader<i64, string>, id: i64): Promise<string> {
+  try { return await l.load(id); } catch (e) { return e.message; }
+}
+async function main() {
+  const schema = new Schema(new Query(new DataLoader<i64, string>(new Slow())));
+  console.log(JSON.stringify(await schema.execute("{ quick(id: 1) user(id: 2) }")));
+}
+// case: graphql_subscription_panics
+// expect: {"type":"connection_ack"}
+// expect: {"id":"1","type":"next","payload":{"data":{"ticks":10}}}
+// expect: {"id":"1","type":"error","payload":[{"message":"Internal server error"}]}
+// expect: {"id":"1","type":"error","payload":[{"message":"Internal server error"}]}
+// expect: {"id":"1","type":"next","payload":{"data":{"hello":2}}}
+// expect: {"id":"1","type":"complete"}
+// expect: done
+// A resolver that panics ends its operation with an error, and the client may use the id again.
+import { objectType, Schema } from "std:graphql";
+@objectType class Query { hello(n: i64): i64 { return 10 / n; } }
+@objectType class Subscription {
+  async *ticks(to: i64): AsyncGenerator<i64> { for (let i = to; i >= 0; i--) { await sleep(1); yield 10 / i; } }
+}
+async function main(): Promise<void> throws IoError {
+  const schema = new Schema(new Query(), undefined, new Subscription());
+  let app = new Router();
+  app.ws("/g", schema.ws(), { protocols: ["graphql-transport-ws"] });
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, async (req) => await app.handle(req));
+  const ws = new WebSocket("ws://127.0.0.1:" + String(server.port) + "/g", { protocols: ["graphql-transport-ws"] });
+  await ws.opened();
+  ws.send('{"type":"connection_init"}');
+  ws.send('{"id":"1","type":"subscribe","payload":{"query":"subscription { ticks(to: 1) }"}}');
+  let n = 0;
+  for await (const m of ws) {
+    if (typeof m === "string") console.log(m);
+    n++;
+    if (n === 3) ws.send('{"id":"1","type":"subscribe","payload":{"query":"{ hello(n: 0) }"}}');
+    if (n === 4) ws.send('{"id":"1","type":"subscribe","payload":{"query":"{ hello(n: 5) }"}}');
+    if (n === 6) ws.close();
+  }
+  console.log("done");
+}
+
+// case: graphql_loader_waiters_after_drop
+// expect: batch [1,2,3,4]
+// expect: batch [2,3,4]
+// expect: {"data":{"quick":"late","a":"u2","b":null,"c":"u4"}}
+// expect: batch [2,3]
+// expect: {"data":{"a":"u2","b":null}}
+// Loads of different keys waiting on a dropped batch ask again together, and the loader serves the
+// next request.
+import { objectType, Schema, DataLoader } from "std:graphql";
+import { withTimeout } from "std:async";
+class Users {
+  async batch(ids: i64[]): Promise<(string | null | Error)[]> {
+    console.log("batch " + JSON.stringify(ids));
+    if (ids[0] === 1) await sleep(2000);
+    let out: (string | null | Error)[] = [];
+    for (const id of ids) out.push(id === 3 ? null : "u" + String(id));
+    return out;
+  }
+}
+@objectType
+class Query {
+  #users: DataLoader<i64, string | null>;
+  constructor(users: DataLoader<i64, string | null>) {
+    this.#users = users;
+  }
+  async quick(id: i64): Promise<string | null> {
+    try {
+      return await withTimeout(got(this.#users.clone(), id), 20);
+    } catch (_e) {
+      return "late";
+    }
+  }
+  async user(id: i64): Promise<string | null> throws Error {
+    return await this.#users.load(id);
+  }
+}
+async function got(l: DataLoader<i64, string | null>, id: i64): Promise<string | null> {
+  try {
+    return await l.load(id);
+  } catch (e) {
+    return e.message;
+  }
+}
+async function main() {
+  const schema = new Schema(new Query(new DataLoader<i64, string | null>(new Users())));
+  console.log(JSON.stringify(await schema.execute("{ quick(id: 1) a: user(id: 2) b: user(id: 3) c: user(id: 4) }")));
+  console.log(JSON.stringify(await schema.execute("{ a: user(id: 2) b: user(id: 3) }")));
+}
+// case: graphql_nesting_limit
+// expect: selections: Syntax Error: The document nests over 512 levels deep.
+// expect: inline fragments: Syntax Error: The document nests over 512 levels deep.
+// expect: list: Syntax Error: The document nests over 512 levels deep.
+// expect: object: Syntax Error: The document nests over 512 levels deep.
+// expect: type: Syntax Error: The document nests over 512 levels deep.
+// expect: unclosed: Syntax Error: The document nests over 512 levels deep.
+// expect: fragments: The response nests over 512 levels deep.
+// expect: 500 deep: no error
+// A request nesting past the limit is answered with an error, where the parser would otherwise run
+// out of stack and take the server down; fragments spreading one another nest the response the same.
+import { objectType, Schema } from "std:graphql";
+@objectType class User {
+  id: string = "u";
+  tags(xs: i64[][] = []): i64 { return xs.length as i64; }
+  next(): User { return new User(); }
+}
+@objectType class Query {
+  user(): User { return new User(); }
+}
+async function show(schema: Ref<Schema>, label: string, source: string) {
+  const r = JSON.stringify(await schema.execute(source));
+  const found = r.match(/"message":"([^"]*)"/);
+  console.log(label + ":", found !== null ? found[1] : "no error");
+}
+async function main(): Promise<void> {
+  const schema = new Schema(new Query());
+  const n: usize = 200000;
+  await show(schema, "selections", "{ user " + "{ next ".repeat(n) + "{ id }" + "}".repeat(n + 1));
+  await show(schema, "inline fragments", "{ user { " + "... { ".repeat(n) + "id " + "}".repeat(n + 2));
+  await show(schema, "list", "{ user { tags(xs: " + "[".repeat(n) + "]".repeat(n) + ") } }");
+  await show(schema, "object", "{ user { tags(xs: " + "{a:".repeat(n) + "1" + "}".repeat(n) + ") } }");
+  await show(schema, "type", "query($v: " + "[".repeat(n) + "Int" + "]".repeat(n) + ") { user { id } }");
+  await show(schema, "unclosed", "{ user { tags(xs: " + "[".repeat(n));
+  let chain = "{ user { ...F0 } }";
+  for (let i = 0; i < 6; i++) chain += " fragment F" + String(i) + " on User { " + "next { ".repeat(100) + "...F" + String(i + 1) + " }".repeat(101);
+  await show(schema, "fragments", chain + " fragment F6 on User { id }");
+  await show(schema, "500 deep", "{ user " + "{ next ".repeat(500) + "{ id }" + "}".repeat(501));
+}
+// case: graphql_response_limit
+// expect: 90 items of 10 fields: no error
+// expect: doubling: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: a list variable copied: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: a list variable used once: no error
+// expect: many lists: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: a repeated field: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: selections skipped for each object: no error
+// expect: skipped at each doubling: no error
+// expect: errors far down: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: a long key: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: a long key in error paths: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: a long string copied: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: a long string variable copied: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: a long string used once: no error
+// expect: ran 1
+// expect: ran 2
+// expect: a mutation cut off: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows. Fields of the mutation before that may already have run.
+// expect: a mutation never begun: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: maxFields 3, 3 taken: {"data":{"a":0,"b":0,"c":0}}
+// expect: maxFields 3, 4 taken: {"errors":[{"message":"The response takes over 3 fields, list items and argument values, the most the schema's maxFields option allows."}],"data":null}
+// expect: the largest maxFields: {"data":{"sum":2}}
+// expect: the smallest maxFields: data null, The response takes over 0 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: {"type":"connection_ack"}
+// expect: {"id":"1","type":"next","payload":{"data":{"rows":[1,2]}}}
+// expect: {"id":"1","type":"next","payload":{"errors":[{"message":"The response takes over 3 fields, list items and argument values, the most the schema's maxFields option allows."}],"data":null}}
+// expect: {"id":"1","type":"next","payload":{"data":{"rows":[1]}}}
+// expect: {"id":"1","type":"complete"}
+// A small request can ask for a response that doubles at each level, or has a list, a long string or
+// a long key copied for each field. Each is refused while it is counted, before the memory is taken.
+import { objectType, Schema } from "std:graphql";
+@objectType class Item { a: i64 = 1; b: string = "b"; }
+@objectType class User {
+  id: string = "u";
+  next(): User { return new User(); }
+  len(s: string): i64 { return s.length as i64; }
+  bad(): string throws Error { throw new Error("bad"); }
+}
+@objectType class Query {
+  user(): User { return new User(); }
+  users(n: i64): User[] { return new Array(n as usize).fill(0).map((_x: i64): User => new User()); }
+  items(n: i64): Item[] { return new Array(n as usize).fill(0).map((_x: i64): Item => new Item()); }
+  sum(xs: i64[] = []): i64 { return xs.length as i64; }
+  len(s: string): i64 { return s.length as i64; }
+}
+@objectType class Mutation {
+  step(k: i64): i64[] { console.log("ran", k); return new Array(k === 2 ? 1000 : 1).fill(k); }
+}
+@objectType class Subscription {
+  async *rows(): AsyncGenerator<i64[]> { yield [1, 2]; yield [1, 2, 3]; yield [1]; }
+}
+async function show(schema: Ref<Schema>, label: string, source: string, variables: Json = null) {
+  const r = JSON.stringify(await schema.execute(source, variables));
+  const found = r.match(/"message":"([^"]*)"/);
+  console.log(label + ":", found === null ? "no error" : (r.endsWith('"data":null}') ? "data null, " : "data, ") + found[1]);
+}
+function doubling(levels: i64, last: string): string {
+  let doc = "";
+  for (let i = 0; i < levels; i++) {
+    const next = "next { ...F" + String(i + 1) + " }";
+    doc += " fragment F" + String(i) + " on User { a: " + next + " b: " + next + " }";
+  }
+  return doc + " fragment F" + String(levels) + " on User { " + last + " }";
+}
+function aliases(n: i64, field: string): string {
+  let doc = "";
+  for (let i = 0; i < n; i++) doc += " a" + String(i) + ": " + field;
+  return doc;
+}
+async function main(): Promise<void> throws IoError {
+  const schema = new Schema(new Query(), new Mutation(), undefined, { maxFields: 1000 });
+  await show(schema, "90 items of 10 fields", "{ items(n: 90) {" + aliases(10, "a") + " } }");
+  await show(schema, "doubling", "{ user { ...F0 } }" + doubling(9, "id"));
+  let xs: Json[] = [];
+  for (let i = 0; i < 1200; i++) xs.push(1);
+  let vars = new Map<string, Json>();
+  vars.set("xs", xs);
+  await show(schema, "a list variable copied", "query($xs: [Int!]!) {" + aliases(3, "sum(xs: $xs)") + " }", vars.clone());
+  await show(schema, "a list variable used once", "query($xs: [Int!]!) { sum(xs: $xs) }", vars);
+  await show(schema, "many lists", "{" + aliases(6, "items(n: 200) { a }") + " }");
+  await show(schema, "a repeated field", "{ items(n: 50) { " + "a ".repeat(30) + "} }");
+  const skipped = "id @skip(if: true) ".repeat(50);
+  await show(schema, "selections skipped for each object", "{ users(n: 300) { " + skipped + "id } }");
+  await show(schema, "skipped at each doubling", "{ user { ...F0 } }" + doubling(6, skipped + "id"));
+  await show(schema, "errors far down", "{ user { " + "next { ".repeat(60) + "...F0" + " }".repeat(62) + doubling(4, "bad"));
+  const long = "k".repeat(6400);
+  await show(schema, "a long key", "{ users(n: 10) { " + long + ": id } }");
+  await show(schema, "a long key in error paths", "{ " + long + ": users(n: 10) { bad } }");
+  await show(schema, "a long string copied", "{ user { ...F0 } } fragment F0 on User { " + aliases(12, "next { ...F1 }") + " } fragment F1 on User { len(s: \"" + long + "\") }");
+  let texts = new Map<string, Json>();
+  texts.set("s", long);
+  await show(schema, "a long string variable copied", "query($s: String!) {" + aliases(12, "len(s: $s)") + " }", texts);
+  await show(schema, "a long string used once", "{ len(s: \"" + long.repeat(20) + "\") }");
+  await show(schema, "a mutation cut off", "mutation { a: step(k: 1) b: step(k: 2) c: step(k: 3) }");
+  await show(schema, "a mutation never begun", "mutation {" + aliases(1001, "step(k: 1)") + " }");
+  const small = new Schema(new Query(), undefined, new Subscription(), { maxFields: 3 });
+  console.log("maxFields 3, 3 taken:", JSON.stringify(await small.execute("{ a: sum b: sum c: sum }")));
+  console.log("maxFields 3, 4 taken:", JSON.stringify(await small.execute("{ a: sum b: sum c: sum d: sum }")));
+  const largest = new Schema(new Query(), undefined, undefined, { maxFields: 9223372036854775807 });
+  console.log("the largest maxFields:", JSON.stringify(await largest.execute("{ sum(xs: [1, 2]) }")));
+  const smallest = new Schema(new Query(), undefined, undefined, { maxFields: -9223372036854775807 });
+  await show(smallest, "the smallest maxFields", "{ sum }");
+  let app = new Router();
+  app.ws("/g", small.ws(), { protocols: ["graphql-transport-ws"] });
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, async (req) => await app.handle(req));
+  const ws = new WebSocket("ws://127.0.0.1:" + String(server.port) + "/g", { protocols: ["graphql-transport-ws"] });
+  await ws.opened();
+  ws.send('{"type":"connection_init"}');
+  ws.send('{"id":"1","type":"subscribe","payload":{"query":"subscription { rows }"}}');
+  let n = 0;
+  for await (const m of ws) {
+    if (typeof m === "string") console.log(m);
+    n++;
+    if (n === 5) ws.close();
+  }
+}
+// case: graphql_large_documents
+// expect: chain: 0 errors
+// expect: loop: 2001 errors, first Cannot spread fragment "F0" within itself.
+// expect: into a loop: 3 errors, first Cannot spread fragment "B" within itself.
+// expect: aliases: 0 errors
+// expect: variables: 2000 errors, first Variable "$v0" is not defined.
+// expect: arguments: 1999 errors, first There can be only one argument named "n".
+// expect: shared: over a mebibyte of errors is cut off: Too many validation errors, error limit reached. Validation aborted.
+// Checking and running a request takes time in proportion to its size, so a request of a few
+// hundred kilobytes can't hold the server for minutes.
+import { objectType, Schema } from "std:graphql";
+@objectType class User {
+  id: string = "u";
+  f(n: i64 = 0): i64 { return n; }
+  next(): User { return new User(); }
+}
+@objectType class Query {
+  user(): User { return new User(); }
+}
+function each(n: i64, f: (i: i64) => string): string {
+  let out = "";
+  for (let i = 0; i < n; i++) out += f(i) + " ";
+  return out;
+}
+async function errors(schema: Ref<Schema>, source: string): Promise<string[]> {
+  const r = await schema.execute(source);
+  let out: string[] = [];
+  if (!(r instanceof Map)) return out;
+  const found = r.get("errors");
+  if (Array.isArray(found))
+    for (const e of found) {
+      const message = e instanceof Map ? e.get("message") : undefined;
+      if (typeof message === "string") out.push(message.clone());
+    }
+  return out;
+}
+async function show(schema: Ref<Schema>, label: string, source: string) {
+  const es = await errors(schema, source);
+  console.log(label + ":", es.length, es.length > 0 ? "errors, first " + es[0] : "errors");
+}
+async function main(): Promise<void> {
+  const schema = new Schema(new Query());
+  const n = 2000;
+  const chain = "{ user { ...F0 } } " + each(n, (i) => `fragment F${i} on User { id ...F${i + 1} }`) + `fragment F${n} on User { `;
+  await show(schema, "chain", chain + "id }");
+  await show(schema, "loop", chain + "...F0 }");
+  await show(schema, "into a loop", "{ user { ...A } } fragment A on User { ...B } fragment B on User { ...C ...D } fragment C on User { ...B } fragment D on User { id next { ...D } }");
+  await show(schema, "aliases", "{ user { " + each(5 * n, (i) => `a${i}: id`) + "} }");
+  await show(schema, "variables", "{ user { " + each(n, (i) => `a${i}: f(n: $v${i})`) + "} }");
+  await show(schema, "arguments", "{ user { f(" + each(n, (_i) => "n: 1") + ") } }");
+  const shared = await errors(schema, each(n, (i) => `query Q${i} { user { ...F } }`) + "fragment F on User { " + each(n, (i) => `a${i}: f(n: $v)`) + "}");
+  console.log("shared:", shared.length > 10000 && shared.length < 30000 ? "over a mebibyte of errors is cut off:" : "unexpected", shared[shared.length - 1]);
+}
+
+// Loading many keys in one request takes time by how many there are, not by their square.
+// case: graphql_loader_many_keys
+// expect: batch of 10000
+// expect: 188910
+// expect: in time
+import { objectType, Schema, DataLoader } from "std:graphql";
+class Names {
+  async batch(ids: i64[]): Promise<(string | Error)[]> {
+    console.log("batch of", ids.length);
+    let out: (string | Error)[] = [];
+    for (const id of ids) out.push("u" + String(id));
+    return out;
+  }
+}
+@objectType
+class Post {
+  #id: i64;
+  #names: DataLoader<i64, string>;
+  constructor(id: i64, names: DataLoader<i64, string>) {
+    this.#id = id;
+    this.#names = names;
+  }
+  async author(): Promise<string> throws Error {
+    return await this.#names.load(this.#id);
+  }
+}
+@objectType
+class Query {
+  #names: DataLoader<i64, string>;
+  constructor(names: DataLoader<i64, string>) {
+    this.#names = names;
+  }
+  posts(): Post[] {
+    let out: Post[] = [];
+    for (let i = 0; i < 10000; i++) out.push(new Post(i, this.#names.clone()));
+    return out;
+  }
+}
+async function main() {
+  const schema = new Schema(new Query(new DataLoader<i64, string>(new Names())));
+  const from = performance.now();
+  const r = JSON.stringify(await schema.execute("{ posts { author } }"));
+  const took = performance.now() - from;
+  console.log(r.length);
+  console.log(took < 5000.0 ? "in time" : `took ${took} ms`);
+}
+
+// A task a resolver left running loads after its request ended, and the next request is answered.
+// case: graphql_loader_after_its_request
+// expect: {"data":{"go":"ok"}}
+// expect: later u7
+// expect: later p
+// expect: {"data":{"go":"ok"}}
+// expect: later u7
+// expect: later p
+import { objectType, Schema, DataLoader } from "std:graphql";
+class Names {
+  async batch(ids: i64[]): Promise<(string | Error)[]> {
+    let out: (string | Error)[] = [];
+    for (const id of ids) out.push("u" + String(id));
+    return out;
+  }
+}
+async function later(names: DataLoader<i64, string>, done: Channel<i64>): Promise<void> {
+  await sleep(20);
+  try {
+    console.log("later", await names.load(7));
+    names.clear(7);
+    names.clearAll();
+    names.prime(8, "p");
+    console.log("later", await names.load(8));
+  } catch (e) {
+    console.log(e.message);
+  }
+  await done.send(1);
+}
+@objectType
+class Query {
+  #names: DataLoader<i64, string>;
+  #done: Channel<i64>;
+  constructor(names: DataLoader<i64, string>, done: Channel<i64>) {
+    this.#names = names;
+    this.#done = done;
+  }
+  async go(): Promise<string> {
+    spawn(later(this.#names.clone(), this.#done.clone()));
+    return "ok";
+  }
+}
+async function main() {
+  const done = new Channel<i64>(1);
+  const schema = new Schema(new Query(new DataLoader<i64, string>(new Names()), done.clone()));
+  for (let i = 0; i < 2; i++) {
+    console.log(JSON.stringify(await schema.execute("{ go }")));
+    const _ended = await done.receive();
+  }
+}
+
+// A cached value's disposer may use a loader, this one or another, while an ended request's go.
+// case: graphql_loader_value_whose_disposer_loads
+// expect: ok
+// expect: disposed
+// expect: ok
+// expect: disposed
+// expect: ok
+import { objectType, Schema, DataLoader } from "std:graphql";
+class Uses {
+  names: Lock<DataLoader<i64, i64> | null> = new Lock<DataLoader<i64, i64> | null>(null);
+  files: Lock<DataLoader<i64, shared<{ file: File }>[]> | null> = new Lock<DataLoader<i64, shared<{ file: File }>[]> | null>(null);
+}
+class File {
+  #uses: shared<{ all: Uses }>;
+  constructor(uses: shared<{ all: Uses }>) {
+    this.#uses = uses;
+  }
+  [Symbol.dispose](): void {
+    const names = this.#uses.all.names.update((x) => x.clone());
+    if (names === null) return;
+    names.prime(1, 1);
+    const files = this.#uses.all.files.update((x) => x.clone());
+    if (files !== null) files.clear(1);
+    console.log("disposed");
+  }
+}
+class Files {
+  #uses: shared<{ all: Uses }>;
+  constructor(uses: shared<{ all: Uses }>) {
+    this.#uses = uses;
+  }
+  async batch(ids: i64[]): Promise<(shared<{ file: File }>[] | Error)[]> {
+    let out: (shared<{ file: File }>[] | Error)[] = [];
+    for (const _id of ids) out.push([shared({ file: new File(this.#uses.clone()) })]);
+    return out;
+  }
+}
+class Names {
+  async batch(ids: i64[]): Promise<(i64 | Error)[]> {
+    let out: (i64 | Error)[] = [];
+    for (const id of ids) out.push(id);
+    return out;
+  }
+}
+@objectType
+class Query {
+  #files: DataLoader<i64, shared<{ file: File }>[]>;
+  constructor(files: DataLoader<i64, shared<{ file: File }>[]>) {
+    this.#files = files;
+  }
+  async read(): Promise<string> throws Error {
+    const _file = await this.#files.load(1);
+    return "ok";
+  }
+}
+async function main() {
+  const uses = shared({ all: new Uses() });
+  const files = new DataLoader<i64, shared<{ file: File }>[]>(new Files(uses.clone()));
+  uses.all.names.update((x) => {
+    x = new DataLoader<i64, i64>(new Names());
+  });
+  uses.all.files.update((x) => {
+    x = files.clone();
+  });
+  const schema = new Schema(new Query(files.clone()));
+  for (let i = 0; i < 3; i++) {
+    const answer = JSON.stringify(await schema.execute("{ read }"));
+    console.log(answer.includes("ok") ? "ok" : answer);
+  }
+  uses.all.names.update((x) => {
+    x = null;
+  });
+  uses.all.files.update((x) => {
+    x = null;
+  });
+}
+// case: graphql_loader_null_outside_a_request
+// expect: [ null, 'two', null ] null
+// A batch may give null for a key, as for one it didn't find.
+import { DataLoader } from "std:graphql";
+class NameBatch {
+  async batch(ids: i64[]): Promise<(string | null | Error)[]> {
+    return ids.map((id): string | null | Error => (id === 2 ? "two" : null));
+  }
+}
+async function main() {
+  const names = new DataLoader<i64, string | null>(new NameBatch());
+  try {
+    console.log(await names.loadMany([1, 2, 3]), await names.load(1));
+  } catch (e) {
+    console.log(e.message);
+  }
+}

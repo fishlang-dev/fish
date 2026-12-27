@@ -181,6 +181,21 @@ async function user(
     });
     if (once) break;
   }
+}
+
+// A user in a task of its own, so a panic in an iteration ends only that user and is counted as
+// an error; a run that still wants the user starts it again.
+async function tracked(
+  iterate: Iteration,
+  state: shared<RunState>,
+  id: i64,
+  once: boolean,
+): Promise<void> {
+  try {
+    await spawn(user(iterate, state.clone(), id, once)).join();
+  } catch (e) {
+    countError(e.message);
+  }
   state.live.update((live): void => {
     live[id as usize] = false;
   });
@@ -235,7 +250,7 @@ export async function run(
     });
     first = false;
     for (const id of starting)
-      spawn(user(iterate.clone(), state.clone(), id, plan.once));
+      spawn(tracked(iterate.clone(), state.clone(), id, plan.once));
     const running = state.live.update((live): i64 => {
       let n = 0;
       for (const l of live) if (l) n++;

@@ -41,7 +41,7 @@ import {
   JSON_VALUE_NAME,
   STD_BASE,
 } from "./std.fsh";
-import { nextId, respanExpr } from "./nodes.fsh";
+import { nextId, NodeMap, respanExpr } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
 import { simdTypeNamed } from "./typing.fsh";
 import {
@@ -94,14 +94,16 @@ import {
   tuplePartsNow,
   typedElement,
   untypedMatches,
+  voidStands,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
-import { Receivers } from "./receivers.fsh";
+import { isGetter, Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 import { Coercion } from "./coercion.fsh";
-import type { Arenas, InstanceId } from "./arenas.fsh";
+import { lookedAt } from "./unions.fsh";
+import type { Arenas, InstanceId, Narrowing } from "./arenas.fsh";
 
 // What each explicit panic says before its message.
 export const PANICS: Record<string, string> = {
@@ -109,6 +111,21 @@ export const PANICS: Record<string, string> = {
   todo: "not yet implemented",
   unreachable: "internal error: entered unreachable code",
 };
+
+// The methods that change an array where it is.
+const CHANGES_ARRAY = new Set([
+  "push",
+  "pop",
+  "sort",
+  "shift",
+  "unshift",
+  "splice",
+  "reverse",
+  "fill",
+  "copyWithin",
+  "reserve",
+  "shrinkToFit",
+]);
 
 // Methods of std's values: strings and regexes, arrays and their callbacks, tuples, numbers,
 // JSON, `Math`, dates, typed arrays and buffers.
@@ -862,19 +879,7 @@ export class Library<C extends Context> {
       return this.searchCall(e, callee, array);
     if (
       this.receivers().readCopy(callee.object) &&
-      [
-        "push",
-        "pop",
-        "sort",
-        "shift",
-        "unshift",
-        "splice",
-        "reverse",
-        "fill",
-        "copyWithin",
-        "reserve",
-        "shrinkToFit",
-      ].includes(callee.name)
+      CHANGES_ARRAY.has(callee.name)
     ) {
       throw catalogued(
         "E0211",
@@ -887,6 +892,14 @@ export class Library<C extends Context> {
     const held = this.ctx.held().types.get(callee.object)!;
     if (isRefType(this.typing(), held))
       this.ctx.coercions().set(callee.object, array);
+    // A change to a copy of what is held elsewhere would be lost, even where the result is used. A
+    // getter's array is its own, so sorting one for the result loses nothing.
+    const copy =
+      CHANGES_ARRAY.has(callee.name) &&
+      !isRefType(this.typing(), held) &&
+      !this.ctx.place(callee.object)
+        ? this.receivers().copied(callee.object)
+        : undefined;
     // `sort` and `reverse` on a value made for the call, as in `[...xs].sort()`, change that
     // value and give it back: the copying form, whose codegen takes a temporary over uncopied.
     const copyOf =
@@ -895,11 +908,33 @@ export class Library<C extends Context> {
         : callee.name === "reverse"
           ? "toReversed"
           : undefined;
+    if (copy !== undefined && (copyOf === undefined || !isGetter(copy)))
+      throw this.receivers().lostChange(callee.object, callee.name, copy);
     if (
       copyOf !== undefined &&
       !isRefType(this.typing(), held) &&
       !this.ctx.place(callee.object)
     ) {
+      // Sorting a copy would leave the place under a wrapper, or the one just assigned, unsorted.
+      this.receivers().wrappedPlace(callee.object, `call '${callee.name}' on`);
+      if (
+        this.receivers().wrapsPlace(callee.object) ||
+        this.receivers().assigned(callee.object, false)
+      )
+        throw catalogued(
+          "E0212",
+          "expr.arrayChangePlace",
+          [callee.name],
+          callee.start,
+          callee.end,
+        );
+      // In `box.list.sort().reverse()` the getter's array is changed twice.
+      const through =
+        copy ?? this.ctx.exprsState.changedCopies.get(callee.object.id);
+      if (through !== undefined)
+        this.ctx.exprsState.changedCopies.set(e.id, through);
+      if (copy !== undefined)
+        this.receivers().changesGetters(callee.object, callee.name, copy);
       const inner = this.ctx
         .tables()
         .rewrites.replace(e, { ...e, callee: { ...callee, name: copyOf } });
@@ -1142,6 +1177,7 @@ export class Library<C extends Context> {
     if (name === "map" || reducing)
       this.ctx.tables().elementArrows.addId(callback.id);
     this.ctx.expect(callback, signature);
+    if (name === "forEach") this.expecting().ignoresResult(callback);
     const called = this.ctx.value(callback);
     const c = recOf(this.typing(), called);
     if (c?.kind !== "closure")
@@ -1233,7 +1269,7 @@ export class Library<C extends Context> {
         callback.start,
         callback.end,
       );
-    if (name === "map" && gives === "void")
+    if (name === "map" && gives === "void" && !voidStands(this.ctx))
       throw catalogued(
         "E0506",
         "expr.mapCallbackValue",
@@ -1280,6 +1316,22 @@ export class Library<C extends Context> {
         this.ctx.tables().typing.fits(whole, expected)
       )
         kept = element0;
+    }
+    if (kept !== element0) {
+      const parts = this.ctx.tables().typing.toldApart(element0, kept);
+      if (parts !== undefined) {
+        const narrowing: Narrowing = {
+          index: 0,
+          type: kept,
+          yes: true,
+          no: false,
+          proves: [parts],
+        };
+        let instance = this.ctx.instance();
+        if (instance.keptBy === undefined)
+          instance.keptBy = new NodeMap<Expr, Narrowing>();
+        instance.keptBy?.setId(e.id, narrowing);
+      }
     }
     const type =
       name === "map"
@@ -2061,6 +2113,54 @@ export class Library<C extends Context> {
       start: e.start,
       end: e.end,
     });
+  }
+
+  // A literal that is a tuple of what it holds, as an array pattern or a `Map` reads it.
+  /** @throws {CompileError} */
+  pairLiteral(this: Mut<this>, e: Ref<Expr>): Type {
+    const pair = this.pairType([cloneExpr(e)]);
+    return this.tupleLiteral(e, pair);
+  }
+
+  // The tuple type of literals taken apart alike: each position joins what they hold there, the
+  // literals nested in them position by position too.
+  /** @throws {CompileError} */
+  pairType(this: Mut<this>, rows: Ref<Expr[]>): ObjectType {
+    let columns: Expr[][] = [];
+    for (const row of rows) {
+      let i: usize = 0;
+      for (const x of this.tupleParts(row)) {
+        if (i === columns.length) columns.push([]);
+        if (x !== undefined) columns[i]!.push(cloneExpr(x));
+        i++;
+      }
+    }
+    let parts: Type[] = [];
+    for (const cells of columns) {
+      if (cells.every((x) => this.ctx.view().pairs.has(x))) {
+        parts.push(this.pairType(cells));
+        continue;
+      }
+      let types: Type[] = [];
+      let empty: Expr[] = [];
+      for (const x of cells) {
+        if (this.ctx.view().emptyRests.has(x)) {
+          empty.push(cloneExpr(x));
+          continue;
+        }
+        const read = this.ctx.value(x);
+        this.ctx.exprsState.once.add(x.id);
+        types.push(this.typing().widenLet(read));
+      }
+      if (types.length === 0) {
+        const before = this.ctx.tables().typing.unionType(parts.slice());
+        types.push(this.ctx.tables().typing.arrayType(before));
+      }
+      const joined = this.ctx.tables().typing.unionType(types);
+      for (const x of empty) this.ctx.expect(x, joined);
+      parts.push(joined);
+    }
+    return this.ctx.tables().typing.tupleType(parts);
   }
 
   // The types a tuple literal's parts have, widened as a `let` widens them.
@@ -3215,7 +3315,8 @@ export class Library<C extends Context> {
     )
       throw catalogued("E0504", "expr.jsonIsRawArgs", [], e.start, e.end);
     const v: Ref<Expr> = e.args[0]!;
-    const t = this.ctx.read(v);
+    const found = this.ctx.read(v);
+    const t = lookedAt(this.ctx, v, found);
     const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
     const r = recOf(this.typing(), held);
     if (r?.kind === "dyn" || this.typing().holdsPlainJs(held))

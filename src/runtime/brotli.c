@@ -20,19 +20,20 @@ static void *fsh_brotli_grow(void *p, size_t n) {
 // Whether libbrotli is linked; the stub built where it is missing gives 0.
 int64_t fsh_rt_brotli_ready(void) { return 1; }
 
-BrotliEncoderState *fsh_rt_brotli_open(int64_t quality) {
+int64_t fsh_rt_brotli_open(int64_t quality) {
   BrotliEncoderState *s = BrotliEncoderCreateInstance(NULL, NULL, NULL);
   if (!s) {
     fputs("out of memory\n", stderr);
     exit(101);
   }
   BrotliEncoderSetParameter(s, BROTLI_PARAM_QUALITY, (uint32_t)quality);
-  return s;
+  return (int64_t)(intptr_t)s;
 }
 
 // Compresses one chunk, flushed so what it gives can be sent at once, or with finish the last,
 // ending the stream. result is [failed, 0, length]; take the bytes with fsh_rt_brotli_take.
-fsh_brotli_run *fsh_rt_brotli_push(BrotliEncoderState *s, const uint8_t *data, int64_t length, int64_t finish, int64_t *result) {
+fsh_brotli_run *fsh_rt_brotli_push(int64_t stream, const uint8_t *data, int64_t length, int64_t finish, int64_t *result) {
+  BrotliEncoderState *s = (BrotliEncoderState *)(intptr_t)stream;
   fsh_brotli_run *r = fsh_brotli_grow(NULL, sizeof *r);
   size_t cap = (size_t)length + 1024;
   r->data = fsh_brotli_grow(NULL, cap);
@@ -66,7 +67,8 @@ void fsh_rt_brotli_take(fsh_brotli_run *r, uint8_t *out) {
   free(r);
 }
 
-void fsh_rt_brotli_close(BrotliEncoderState *s) {
+void fsh_rt_brotli_close(int64_t stream) {
+  BrotliEncoderState *s = (BrotliEncoderState *)(intptr_t)stream;
   BrotliEncoderDestroyInstance(s);
 }
 

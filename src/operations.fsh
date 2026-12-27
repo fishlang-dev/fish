@@ -1,3 +1,4 @@
+import { armReturns } from "./flow.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { shownName } from "./classes.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
@@ -40,7 +41,6 @@ import { nextId, NodeMap } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneTypeNode } from "./rebuild.fsh";
 import { typedNamed } from "./typing.fsh";
 import {
-  armReturns,
   ARRAY_METHODS,
   type Context,
   MATH_CONSTANTS,
@@ -53,6 +53,7 @@ import {
   enumText,
   genericIn,
   holdsWrapper,
+  indexText,
   integerNamed,
   isArray,
   isFixed,
@@ -71,6 +72,7 @@ import {
   stringLike,
   stringMethods,
   unnarrowed,
+  voidStands,
   wrapsPlace,
   writtenEmpty,
 } from "./context.fsh";
@@ -81,6 +83,12 @@ import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 import { Coercion } from "./coercion.fsh";
 import { Library } from "./library.fsh";
+
+// A compound assignment's right side, as an error writes it out in full.
+function operandText(e: Ref<Expr>): string {
+  if (e.kind === "string") return JSON.stringify(e.value);
+  return e.kind === "float" ? String(e.value) : indexText(e);
+}
 
 // Operations on values: arguments, member and element reads, assignments, `?:`, binary
 // operators, equality, string joining and power.
@@ -193,7 +201,8 @@ export class Operations<C extends Context> {
     operand: Ref<Expr>,
   ): boolean {
     const tables = this.ctx.tables();
-    if (tables.numericAs.has(e) || tables.refinedAs.has(e)) return false;
+    if (tables.numericAs.has(e)) return false;
+    if (this.ctx.held().refinedAs?.has(e) === true) return false;
     const from = this.ctx.held().types.get(operand);
     const to = this.ctx.held().types.get(e);
     if (from === undefined || to === undefined) return false;
@@ -257,9 +266,18 @@ export class Operations<C extends Context> {
 
   /** @throws {CompileError} */
   private unwrappedPart(this: Mut<this>, given: Ref<Expr>): Expr | undefined {
-    if (!holdsWrapper(given)) return undefined;
+    // One an earlier check took off may convert now, as on a loop counter made `usize` since.
+    const again =
+      this.ctx.tables().unwrapped.size > 0 &&
+      this.ctx.checksWritten() &&
+      pathIds(given).some((id) => this.ctx.tables().unwrapped.has(id));
+    if (!again && !holdsWrapper(given)) return undefined;
     const now = this.ctx.tables().rewrites.current(cloneExpr(given));
-    if (now.kind !== "as" && now.kind !== "satisfies")
+    if (
+      now.kind !== "as" &&
+      now.kind !== "satisfies" &&
+      !(again && this.ctx.tables().unwrapped.has(now.id))
+    )
       return this.unwrapped(now);
     this.ctx.value(now);
     const after = this.ctx.tables().rewrites.current(now);
@@ -767,9 +785,10 @@ export class Operations<C extends Context> {
         : undefined;
     if (shared !== undefined) {
       this.loadThrough(e, object, through);
+      const read = this.expecting().readFrom(e.id, e.object, shared);
       return this.receivers().linked(e)
-        ? this.receivers().optional(shared, { start: e.start, end: e.end })
-        : shared;
+        ? this.receivers().optional(read, { start: e.start, end: e.end })
+        : read;
     }
     if (orKind === "class") this.expecting().cls(object as ClassType);
     // A dictionary's property is the entry under that key, as `o[k]` reads it.
@@ -1037,7 +1056,10 @@ export class Operations<C extends Context> {
       this.ctx.calls().set(e, instance);
     }
     if (!this.ctx.held().calls.has(e)) this.loadThrough(e, object, through);
-    const unfolded = this.ctx.tables().typing.unfolded(found.type);
+    const field = this.ctx.tables().typing.unfolded(found.type);
+    const unfolded = this.ctx.held().calls.has(e)
+      ? field
+      : this.expecting().readFrom(e.id, e.object, field);
     if (this.receivers().linked(e))
       return this.receivers().optional(unfolded, {
         start: e.start,
@@ -1110,17 +1132,13 @@ export class Operations<C extends Context> {
     const tuple = this.ctx.exprsState.tuples.get(e);
     if (tuple !== undefined) return this.library().tupleLiteral(e, tuple);
     // A pair in `new Map([[k, v]])` is a tuple of what it holds.
-    if (this.ctx.view().pairs.has(e)) {
-      let parts: Type[] = [];
-      for (const x of e.elements) {
-        if (x === undefined) continue;
-        const read = this.ctx.value(x);
-        const t = this.typing().widenLet(read);
-        this.ctx.exprsState.once.add(x.id);
-        parts.push(t);
-      }
-      const pair = this.ctx.tables().typing.tupleType(parts);
-      return this.library().tupleLiteral(e, pair);
+    if (this.ctx.view().pairs.has(e)) return this.library().pairLiteral(e);
+    if (this.ctx.view().pairLists.has(e)) {
+      let rows: Expr[] = [];
+      for (const x of e.elements) if (x !== undefined) rows.push(cloneExpr(x));
+      const row = this.library().pairType(rows);
+      const list = this.ctx.tables().typing.arrayType(row);
+      this.ctx.expect(e, list);
     }
     // `Array.of<T>(...)`: an array of T, its elements checked against it.
     const written = this.ctx.view().ofElements.get(e);
@@ -1238,13 +1256,24 @@ export class Operations<C extends Context> {
     for (const x of e.elements)
       if (x !== undefined)
         given.push(this.elementValue(x, spreads, callable, promise, want));
+    let owners: Type[] = [];
+    for (const t of given)
+      for (const m of this.partsOf(t))
+        if (kindOf(this.typing(), m) === "param") owners.push(m);
+    let read = given.slice();
+    if (owners.length > 0)
+      read = e.elements.map((x, i) =>
+        x === undefined || spreads.has(x)
+          ? given[i as usize]!
+          : this.asOwner(x, given[i as usize]!, owners),
+      );
     const fromSpreads = spreads.size > 0 && !this.ctx.exprsState.wanted.has(e);
     const element =
       given.length === 0
         ? "never"
         : fromSpreads
           ? this.ctx.tables().typing.unionType(spreadTypes.slice())
-          : this.ctx.tables().typing.unionType(given.slice());
+          : this.ctx.tables().typing.unionType(read.slice());
     let i: usize = 0;
     for (const x of e.elements) {
       if (x === undefined) continue;
@@ -1268,9 +1297,43 @@ export class Operations<C extends Context> {
         continue;
       }
       const t = this.ctx.held().types.get(x)!;
+      // One read as its type parameter isn't the wider type a `let` would make it.
+      if (read[at] !== given[at]) this.ctx.coercions().delete(x);
       this.ctx.coerceAs(x, t, element, "expr.spreadElementNotAssignable", []);
     }
     return this.ctx.tables().typing.arrayType(element);
+  }
+
+  // An element a check narrowed reads as the type parameter it is declared as where another element
+  // is one, as TypeScript reads both.
+  private asOwner(
+    this: Mut<this>,
+    x: Ref<Expr>,
+    given: Type,
+    owners: Ref<Type[]>,
+  ): Type {
+    const declared = this.beforeChecks(x);
+    const read = this.ctx.held().types.get(x);
+    if (declared === undefined || read === undefined) return given;
+    const among = this.partsOf(declared);
+    let out: Type[] = [];
+    for (const m of this.partsOf(read)) {
+      const owner = among.includes(m)
+        ? m
+        : among.find((p) => owners.includes(p) && this.standsFor(p, m));
+      if (owner === undefined) {
+        // Code a type argument rules out reads what it leaves of the value, which may be none of `T`.
+        if (this.ctx.tables().typing.unrunning > 0) continue;
+        return given;
+      }
+      if (!out.includes(owner)) out.push(owner);
+    }
+    return out.length === 0 ? "never" : this.ctx.tables().typing.unionType(out);
+  }
+
+  private partsOf(this: Mut<this>, t: Type): Type[] {
+    const r = recOf(this.typing(), t);
+    return r?.kind === "union" ? r.members.slice() : [t];
   }
 
   // An array literal's element's type: a spread's elements, a closure or future boxed into the
@@ -1434,6 +1497,15 @@ export class Operations<C extends Context> {
         end: e.end,
       });
     }
+    // What a compound operator stores is its result, which only a check makes a brand's value,
+    // however small the literal on its right is.
+    const brand = op === "=" ? undefined : recOf(this.typing(), target);
+    if (
+      brand?.kind === "brand" &&
+      brand.loose !== true &&
+      !this.ctx.tables().typing.fits(type, target)
+    )
+      throw this.madeWithAs(e, type, target);
     // A parameter typed by an object type or interface takes any value with its members, so
     // what it holds may have more fields than any value written here.
     const param =
@@ -1495,6 +1567,9 @@ export class Operations<C extends Context> {
           e.end,
         );
     }
+    if (op !== "=") this.stillNarrowed(place, e.value);
+    if (place.kind === "member" || place.kind === "index")
+      this.stillNarrowed(place.object, e.value);
     const found =
       place.kind === "ident"
         ? this.ctx
@@ -1525,6 +1600,93 @@ export class Operations<C extends Context> {
     return target;
   }
 
+  // `x += y` or `x++` on a brand, whose result `gives` is one only through `as`, with the
+  // assignment to write in its place.
+  madeWithAs(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "assign" | "update" }>>,
+    gives: Type,
+    brand: Type,
+  ): CompileError {
+    const to = this.receivers().placeText(
+      e.kind === "update" ? e.operand : e.target,
+    );
+    const by = e.kind === "update" ? "1" : operandText(e.value);
+    return catalogued(
+      "E0103",
+      "expr.updateBrand",
+      [
+        e.op,
+        this.typing().show(gives),
+        this.typing().show(brand),
+        `${to} = (${to} ${e.op.slice(0, e.kind === "update" ? 1 : -1)} ${by})`,
+      ],
+      e.start,
+      e.end,
+    );
+  }
+
+  // Refuses a place found through a check of a union that `ran`, evaluated since, may have ended:
+  // the union may hold another member by the time the place is used.
+  /** @throws {CompileError} */
+  stillNarrowed(this: Mut<this>, written: Ref<Expr>, ran: Ref<Expr>): void {
+    const now = this.ctx.tables().rewrites.getExpr(written.id);
+    const e: Ref<Expr> = now !== undefined ? now : written;
+    if (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "unsafe"
+    ) {
+      this.stillNarrowed(e.expr, ran);
+      return;
+    }
+    // A type with a name of its own, such as `string`, is laid out alike however it is narrowed.
+    let lost = false;
+    if (e.kind === "ident") {
+      const id = this.ctx.held().locals.get(e);
+      if (id !== undefined) {
+        const declared = this.ctx.view().arenas.localOf(id).type;
+        lost =
+          typeof declared !== "string" &&
+          this.ctx.held().types.get(e) !== declared &&
+          this.ctx.narrowed(id) === undefined;
+      }
+    } else if (
+      e.kind === "member" &&
+      this.ctx.instance().narrowedFields?.has(e) === true &&
+      this.ctx.narrowedField(e) === undefined
+    ) {
+      const object = this.ctx
+        .tables()
+        .typing.lower(this.ctx.held().types.get(e.object) ?? "void");
+      const r = recOf(this.typing(), object);
+      const holder =
+        r?.kind === "ref" ? this.ctx.tables().typing.lower(r.to) : object;
+      lost =
+        typeof holder === "string" ||
+        typeof this.typing().field(holder, e.name)?.type !== "string";
+    }
+    if (lost) {
+      let out = catalogued(
+        "E0109",
+        "expr.narrowingEnded",
+        [this.receivers().placeText(e)],
+        ran.start,
+        ran.end,
+      );
+      this.ctx.explainsLost(e, out);
+      throw out;
+    }
+    if (e.kind === "index" || e.kind === "member")
+      this.stillNarrowed(e.object, ran);
+    // A call in the place runs once the value is there.
+    else if (e.kind === "call") {
+      if (e.callee.kind === "member") this.stillNarrowed(e.callee.object, ran);
+      for (const a of e.args) this.stillNarrowed(a, ran);
+    }
+  }
+
   // The first value assigned to a `let` with neither a type nor a value gives its type, widened
   // as `let x = v` widens it; the pass ends there and the body is checked again with it.
   /** @throws {CompileError} */
@@ -1545,6 +1707,79 @@ export class Operations<C extends Context> {
       );
     this.ctx.typedFirst(place, widened);
     return widened;
+  }
+
+  // The declared type of a variable or field holding a type parameter.
+  beforeChecks(this: Mut<this>, e: Ref<Expr>): Type | undefined {
+    let declared: Type | undefined = undefined;
+    if (e.kind === "ident") {
+      const id = this.ctx.held().locals.get(e);
+      if (id !== undefined) declared = this.ctx.view().arenas.localOf(id).type;
+    } else if (e.kind === "member") {
+      const object = this.ctx.held().types.get(e.object);
+      const r = recOf(this.typing(), object);
+      const of = r?.kind === "ref" ? r.to : object;
+      if (of !== undefined && typeof of !== "string")
+        declared = this.typing()
+          .fieldsOf(of)
+          .find((f) => f.name === e.name)?.type;
+    }
+    if (declared === undefined) return undefined;
+    const r = recOf(this.typing(), declared);
+    const whole = r?.kind === "ref" ? r.to : declared;
+    const u = recOf(this.typing(), whole);
+    const members = u?.kind === "union" ? u.members.slice() : [whole];
+    return members.some((m) => recOf(this.typing(), m)?.kind === "param")
+      ? declared
+      : undefined;
+  }
+
+  // Whether `whole` is a type parameter that stands, in this instance, for `part` or a union
+  // `part` goes into, as a value of it narrowed to one member does.
+  standsFor(this: Mut<this>, whole: Type, part: Type): boolean {
+    const r = recOf(this.typing(), whole);
+    if (r === undefined || r.kind !== "param" || r.concrete === undefined)
+      return false;
+    if (this.ctx.tables().typing.fits(part, whole)) return true;
+    const held = this.ctx.tables().typing.lower(whole);
+    if (kindOf(this.typing(), held) !== "union") return false;
+    for (const m of this.partsOf(part))
+      if (
+        this.ctx.tables().typing.membersFor(m, held as UnionType).length === 0
+      )
+        return false;
+    return true;
+  }
+
+  // Whether `e` meets a union, or a reference to one, that something the second side holds goes into
+  // as a member the first never is, so that making it the first's type would lose which it was.
+  meetsApart(this: Mut<this>, e: Ref<Expr>, a: Type, b: Type): boolean {
+    const wanted = this.ctx.exprsState.wanted.get(e);
+    if (wanted === undefined) return false;
+    const met = this.ctx.tables().typing.unfold(wanted);
+    const lent = this.pointee(met);
+    const to = this.ctx.tables().typing.unfold(lent);
+    if (kindOf(this.typing(), to) !== "union") return false;
+    let held: Type[] = [];
+    let second = false;
+    let apart = false;
+    for (const side of [a, b]) {
+      const whole = this.ctx.tables().typing.unfold(side);
+      const r = recOf(this.typing(), whole);
+      const parts = (r?.kind === "union" ? r.members : [whole]).filter(
+        (m) => m !== "null",
+      );
+      if (parts.length === 0) return false;
+      for (const m of parts) {
+        const part = this.pointee(m);
+        const into = this.ctx.tables().typing.membersFor(part, to as UnionType);
+        if (into.length !== 1) return false;
+        if (!second) held.push(into[0]!);
+        else if (!held.includes(into[0]!)) apart = true;
+      }
+      second = true;
+    }
+    return apart;
   }
 
   // Whether `whole` is a plain object type `part` fits whose fields are all among its own.
@@ -1620,7 +1855,7 @@ export class Operations<C extends Context> {
       fields.push(
         found === undefined
           ? { ...f }
-          : { ...f, type: this.propType(e.props[found]!) },
+          : { ...f, type: this.propInto(e.props[found]!, to, f.name) },
       );
     }
     // A tuple stays one, its rest taken from its adapted array.
@@ -1670,6 +1905,12 @@ export class Operations<C extends Context> {
       return true;
     }
     if (want === undefined || have === want) return false;
+    // A value a check narrowed goes back into the type parameter the field is declared as.
+    if (this.standsFor(want, have)) {
+      const key = "expr.typeNotAssignable";
+      this.ctx.coerceAs(p.value, have, want, key, []);
+      return this.ctx.held().coercions.has(p.value);
+    }
     // A `?:` of object literals meets the field's union side by side, as it would alone.
     const value: Ref<Expr> = p.value;
     if (
@@ -1701,6 +1942,21 @@ export class Operations<C extends Context> {
     if (adapted === have) return false;
     this.ctx.types().set(p.value, adapted);
     return true;
+  }
+
+  // A property's value's type, as converted where it goes. One converted to what a type parameter
+  // stands for is the parameter, whose brands that conversion doesn't name.
+  private propInto(
+    this: Mut<this>,
+    p: Ref<ObjectProp>,
+    to: Exclude<Type, string>,
+    name: string,
+  ): Type {
+    const held = this.propType(p);
+    const want = this.typing().field(to, name)?.type;
+    if (want === undefined || kindOf(this.typing(), want) !== "param")
+      return held;
+    return this.ctx.tables().typing.lower(want) === held ? want : held;
   }
 
   // A property's value's type, as converted where it goes.
@@ -1776,20 +2032,27 @@ export class Operations<C extends Context> {
   // for `b`, the result may still be empty.
   /** @throws {CompileError} */
   orElse(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): Type {
-    // A destructuring default in a generic instance meets the Option its type parameter is.
     const left = this.ctx.read(e.left);
-    const option = this.ctx.view().unusedDefaults.has(e)
-      ? this.ctx.tables().typing.lower(left)
-      : left;
+    // A destructuring default in a generic instance meets the Option, or the null, its type
+    // parameter is, in a declaration too when the instance lowers a body of its own.
+    const held = this.ctx.tables().typing.lower(left);
+    const part =
+      this.ctx.view().unusedDefaults.has(e) ||
+      (this.typing().kindOf(left) === "param" &&
+        (this.typing().isOption(held) || held === "null"));
+    const option = part ? held : left;
     // A default a destructuring assignment adds is only for an Option's absence.
     // Its default is still checked, as TypeScript checks it.
     const loweredOption = this.ctx.tables().typing.lower(option);
-    if (
-      !this.typing().isOption(loweredOption) &&
-      this.ctx.view().unusedDefaults.has(e)
-    ) {
+    if (!this.typing().isOption(loweredOption) && part) {
       this.ctx.value(e.right);
       return option;
+    }
+    // A call a chain may skip, giving what a type parameter standing for `void` does, gives nothing
+    // either way.
+    if (loweredOption === "void" && voidStands(this.ctx)) {
+      this.ctx.value(e.right);
+      return "null";
     }
     // An unknown may hold null, and is still an unknown once a default replaces it.
     const unknown = this.typing().isUnknown(option);
@@ -1812,9 +2075,18 @@ export class Operations<C extends Context> {
       this.ctx.coerceAs(e.right, fallback, to, "expr.defaultNotAssignable", []);
       return to;
     }
-    const fallback = this.ctx.value(e.right);
+    let fallback = this.ctx.value(e.right);
+    if (
+      !this.ctx.tables().typing.fits(fallback, inner) &&
+      !this.adaptable(e.right, inner)
+    )
+      fallback = this.expecting().asCast(e.right, fallback, [inner]);
     // An Option of a reference takes a place to lend as its fallback, and an array or object
     // literal, `[]` among them, takes the shape of what the Option holds.
+    if (this.meetsApart(e, this.pointee(inner), this.pointee(fallback))) {
+      const widened = this.orEither(e, inner, fallback);
+      if (widened !== undefined) return widened;
+    }
     const to =
       this.ctx.tables().typing.fits(fallback, inner) ||
       this.adaptable(e.right, inner) ||
@@ -1830,7 +2102,7 @@ export class Operations<C extends Context> {
     if (
       to === option &&
       !unknown &&
-      !this.ctx.view().unusedDefaults.has(e) &&
+      !part &&
       !this.ctx.tables().typing.fits(fallback, option)
     ) {
       try {
@@ -1854,6 +2126,11 @@ export class Operations<C extends Context> {
     return to;
   }
 
+  // What a reference points to, or the type itself.
+  pointee(t: Type): Type {
+    return isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+  }
+
   // The union of what an Option holds, read through a reference, and a fallback of another type;
   // undefined for a side no union holds, which keeps the fallback's error.
   /** @throws {CompileError} */
@@ -1863,9 +2140,14 @@ export class Operations<C extends Context> {
     inner: Type,
     fallback: Type,
   ): Type | undefined {
-    const present = isRefType(this.typing(), inner)
-      ? this.typing().rec(inner).to
-      : inner;
+    const present = this.pointee(inner);
+    // What is only moved can't be copied out of a reference, so a side lending one has no union.
+    for (const t of [inner, fallback])
+      if (
+        isRefType(this.typing(), t) &&
+        this.ctx.tables().typing.holdsMoveOnly(this.typing().rec(t).to)
+      )
+        return undefined;
     const given = this.coercion().loaded(e.right, fallback);
     for (const t of [present, given]) {
       const kind = this.ctx.tables().typing.kindOf(t);
@@ -1891,8 +2173,22 @@ export class Operations<C extends Context> {
       : this.adaptableNow(given, to);
   }
 
+  // A `?:` or match of only literals takes it too, as `adaptNow` gives it.
   private adaptableNow(this: Mut<this>, e: Ref<Expr>, to: Type): boolean {
-    return isNumeric(to) && this.ctx.literalOnly(e, isFloat(to));
+    if (!isNumeric(to)) return false;
+    const floats = isFloat(to);
+    if (e.kind === "conditional")
+      return (
+        this.ctx.literalOnly(e.then, floats) &&
+        this.ctx.literalOnly(e.else, floats)
+      );
+    if (e.kind === "match") {
+      for (const a of e.arms)
+        if (a.body.kind === "block" || !this.ctx.literalOnly(a.body, floats))
+          return false;
+      return true;
+    }
+    return this.ctx.literalOnly(e, floats);
   }
 
   // Whether a literal takes the shape of this type, as `[]` does any array's.
@@ -1942,7 +2238,10 @@ export class Operations<C extends Context> {
       cloneExpr(subject),
       other.kind === "null" ? "null" : "undefined",
     ];
-    this.ctx.tables().jsEmptyTests.setId(e.id, test);
+    let instance = this.ctx.instance();
+    if (instance.jsEmptyTests === undefined)
+      instance.jsEmptyTests = new NodeMap<Expr, [Expr, "null" | "undefined"]>();
+    instance.jsEmptyTests?.setId(e.id, test);
     return "boolean";
   }
 
@@ -2087,6 +2386,24 @@ export class Operations<C extends Context> {
       type === "boolean" ||
       type === "bigint" ||
       type === "never"
+    )
+      return;
+    // A union of those is written as whichever it holds, but not under an answer nothing checks yet:
+    // the error has it checked.
+    const held = recOf(this.typing(), type);
+    if (
+      held?.kind === "union" &&
+      held.members.every((m) => {
+        const base = this.typing().unbranded(m);
+        const plain = this.typing().plainOf(base);
+        return (
+          isNumeric(plain) ||
+          plain === "string" ||
+          plain === "boolean" ||
+          plain === "bigint"
+        );
+      }) &&
+      !this.ctx.unchecked()
     )
       return;
     const hint =

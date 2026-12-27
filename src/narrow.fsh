@@ -2,7 +2,18 @@ import type { LocalId } from "./arenas.fsh";
 import type { CompileError } from "./diag.fsh";
 import type { Expr } from "./parser.fsh";
 import type { Tables, Kind, Verdict } from "./compilation.fsh";
-import { isNumeric, type Type, type TypeMap, type Typing } from "./typing.fsh";
+import {
+  isInteger,
+  isNumeric,
+  range,
+  type LiteralType,
+  type ParamRecord,
+  type ParamType,
+  type RefType,
+  type Type,
+  type TypeMap,
+  type Typing,
+} from "./typing.fsh";
 import { NodeMap } from "./nodes.fsh";
 import { cloneExpr } from "./rebuild.fsh";
 
@@ -105,15 +116,34 @@ export const JS_TYPEOF = new Set([
 ]);
 
 // The operand of `typeof x === "name"` or `"name" !== typeof x`, and the name, if `e` is one.
+// `chains` are the tests standing in for a `typeof` read as a value, as `typeofChains` says.
 export function typeofTest(
+  chains: Ref<Set<usize>>,
   e: Ref<Expr>,
 ): { operand: Expr; name: Expr } | undefined {
   if (e.kind !== "binary" || (e.op !== "===" && e.op !== "!=="))
     return undefined;
-  if (e.left.kind === "unary" && e.left.op === "typeof")
-    return { operand: cloneExpr(e.left.operand), name: cloneExpr(e.right) };
-  if (e.right.kind === "unary" && e.right.op === "typeof")
-    return { operand: cloneExpr(e.right.operand), name: cloneExpr(e.left) };
+  const left = typeofOperand(chains, e.left);
+  if (left !== undefined) return { operand: left, name: cloneExpr(e.right) };
+  const right = typeofOperand(chains, e.right);
+  if (right !== undefined) return { operand: right, name: cloneExpr(e.left) };
+  return undefined;
+}
+
+// What `typeof` is applied to in `e`, as written or as the chain of tests a generic body's own
+// check left in its place.
+function typeofOperand(
+  chains: Ref<Set<usize>>,
+  e: Ref<Expr>,
+): Expr | undefined {
+  if (e.kind === "unary" && e.op === "typeof") return cloneExpr(e.operand);
+  if (
+    e.kind === "conditional" &&
+    chains.has(e.id) &&
+    e.cond.kind === "binary" &&
+    e.cond.left.kind === "unary"
+  )
+    return cloneExpr(e.cond.left.operand);
   return undefined;
 }
 
@@ -154,7 +184,15 @@ export interface GuardHost {
   tables(this: Mut<this>): Mut<Tables>;
   typeChecked(e: Ref<Expr>): Type | undefined;
   localRead(e: Ref<Expr>): LocalId | undefined;
+  // What the variable or narrowed field `e` reads is declared as.
+  declaredAs(this: Mut<this>, e: Ref<Expr>): Type | undefined;
+  // A type an earlier check of a generic body gave, as this instance has it.
+  /** @throws {CompileError} */
+  typeHere(this: Mut<this>, t: Type): Type;
+  factOf(key: string): Type | undefined;
   narrowableId(this: Mut<this>, lId: LocalId): boolean;
+  // Whether a narrowed variable compared with what it can't be is read here as declared.
+  readDeclared(e: Ref<Expr>): boolean;
   /** @throws {CompileError} */
   pathKey(this: Mut<this>, e: Ref<Expr>): string | undefined;
   // What a call of a function with a type predicate proves: which argument is narrowed, and to
@@ -164,7 +202,13 @@ export interface GuardHost {
     this: Mut<this>,
     call: Ref<Extract<Expr, { kind: "call" }>>,
   ): { index: usize; type: Type | undefined; asserts: boolean } | undefined;
-  // Notes whether a type predicate's true and false answers narrow, which codegen then checks.
+  // Whether code under `side`, an answer of a predicate that leaves nothing of a type argument,
+  // needs the value to be what the answer says, as `sideOf` names it.
+  needsAnswer(this: Mut<this>, side: string): boolean;
+  assumeFacts(this: Mut<this>, proven: Facts): void;
+  forgetFacts(this: Mut<this>): void;
+  // Notes whether a type predicate's true and false answers narrow, which codegen then checks,
+  // and where a type argument leaves one answer that can be right, whether that is true.
   predicateNarrows(
     this: Mut<this>,
     call: Ref<Extract<Expr, { kind: "call" }>>,
@@ -172,8 +216,15 @@ export interface GuardHost {
     type: Type,
     yes: boolean,
     no: boolean,
+    holds: boolean | undefined,
+    found: Type | undefined,
+    left: Type | undefined,
+    wider: boolean,
+    also: Type | undefined,
+    converts: boolean,
   ): void;
   // The same for a `this is T` method called on a union of classes, noted on each arm's call.
+  /** @throws {CompileError} */
   receiverNarrows(
     this: Mut<this>,
     call: Ref<Extract<Expr, { kind: "match" }>>,
@@ -207,29 +258,42 @@ export function guard<H extends GuardHost>(
       { kind: "fits", type: proved.type! },
       true,
       proved.type!,
+      e.start,
     );
     host.predicateNarrows(
       e,
       proved.index,
       proved.type!,
-      facts.yes.size > 0,
-      !proved.asserts && facts.no.size > 0,
+      narrows(facts.yes),
+      !proved.asserts && narrows(facts.no),
+      holdsNever(facts.yes) ? false : holdsNever(facts.no) ? true : undefined,
+      leftBy(facts.yes),
+      leftBy(facts.no),
+      // Only what a yes leaves beyond the type is noted beside a doubt of it.
+      narrows(facts.yes) &&
+        [...facts.yes.keys()].some((k) => suspectOf(k) !== undefined),
+      saidBy(facts.yes),
+      [...facts.yes.keys()].some(
+        (k) => suspectOf(k)?.endsWith(CONVERTED) === true,
+      ),
     );
     return proved.asserts ? { yes: facts.yes, no: new Map() } : facts;
   }
   // `pet.isFish()` on a union of classes whose methods say `this is Fish` is a match on pet, and
   // narrows it as `isFish(pet)` would.
-  const onThis =
+  const proves =
     e.kind === "match" ? host.tables().thisPredicates.get(e.id) : undefined;
-  if (onThis !== undefined && e.kind === "match") {
+  if (proves !== undefined && e.kind === "match") {
+    const onThis = host.typeHere(proves);
     const facts = split(
       host,
       e.subject,
       { kind: "fits", type: onThis },
       true,
       onThis,
+      e.start,
     );
-    host.receiverNarrows(e, onThis, facts.yes.size > 0, facts.no.size > 0);
+    host.receiverNarrows(e, onThis, narrows(facts.yes), narrows(facts.no));
     return facts;
   }
   // `s matches T` leaves s's members that are a T, a plain string becoming one, and when false the
@@ -270,16 +334,24 @@ export function guard<H extends GuardHost>(
   if (e.kind !== "binary") return nothing();
   if (e.op === "&&" || e.op === "||") {
     const a = guard(host, e.left);
+    // The right side is asked about what the left has already left.
+    const known: Facts = new Map([...(e.op === "&&" ? a.yes : a.no)]);
+    host.assumeFacts(known);
     const b = guard(host, e.right);
+    host.forgetFacts();
     // `a && b` is true when both are, and false when either is; `||` the other way round.
+    const late =
+      e.op === "&&"
+        ? after(host.tables().typing, a.yes, b.no)
+        : after(host.tables().typing, a.no, b.yes);
     return e.op === "&&"
       ? {
-          yes: both(a.yes, b.yes),
-          no: either(host.tables().typing, a.no, b.no),
+          yes: both(host.tables().typing, a.yes, b.yes),
+          no: either(host.tables().typing, a.no, late),
         }
       : {
-          yes: either(host.tables().typing, a.yes, b.yes),
-          no: both(a.no, b.no),
+          yes: either(host.tables().typing, a.yes, late),
+          no: both(host.tables().typing, a.no, b.no),
         };
   }
   if (e.op === "instanceof") {
@@ -287,7 +359,7 @@ export function guard<H extends GuardHost>(
     return split(host, e.left, { kind: "instance", of: c }, true, c);
   }
   if (e.op !== "===" && e.op !== "!==") return nothing();
-  const test = typeofTest(e);
+  const test = typeofTest(host.tables().typeofChains, e);
   if (test !== undefined) {
     const name = test.name.kind === "string" ? test.name.value : undefined;
     const localId =
@@ -354,10 +426,13 @@ function compared<H extends GuardHost>(
     );
     if (host.pathKey(subject) !== undefined)
       return {
-        yes: both(own.yes, unreachable(whole.yes)),
-        no: both(own.no, unreachable(whole.no)),
+        yes: fieldOf(host.tables().typing, own.yes, whole.yes),
+        no: fieldOf(host.tables().typing, own.no, whole.no),
       };
-    return { yes: both(own.yes, whole.yes), no: both(own.no, whole.no) };
+    return {
+      yes: both(host.tables().typing, own.yes, whole.yes),
+      no: both(host.tables().typing, own.no, whole.no),
+    };
   }
   const value = literalValue(other);
   if (value === undefined) return undefined;
@@ -376,8 +451,8 @@ function compared<H extends GuardHost>(
       positive,
     );
     return {
-      yes: both(own.yes, unreachable(whole.yes)),
-      no: both(own.no, unreachable(whole.no)),
+      yes: fieldOf(host.tables().typing, own.yes, whole.yes),
+      no: fieldOf(host.tables().typing, own.no, whole.no),
     };
   }
   if (subject.kind === "member")
@@ -400,6 +475,7 @@ function split<H extends GuardHost>(
   test: Test,
   positive: boolean,
   unknownTo?: Type,
+  at?: usize,
 ): Guard {
   const localId =
     subject.kind === "ident" ? host.localRead(subject) : undefined;
@@ -409,12 +485,42 @@ function split<H extends GuardHost>(
       : subject.kind === "member"
         ? host.pathKey(subject)
         : undefined;
-  const type = host.typeChecked(subject);
-  if (key === undefined || type === undefined) return nothing();
+  const written = host.typeChecked(subject);
+  if (key === undefined || written === undefined) return nothing();
+  // Read as declared to be compared with `null`, which a check has left out, it stays as it was.
+  const before =
+    test.kind === "null" && host.readDeclared(subject)
+      ? host.factOf(key)
+      : undefined;
+  if (
+    before !== undefined &&
+    !membersOf(host.tables().typing, before).includes("null")
+  ) {
+    const same: Facts = new Map([[key, before]]);
+    const never: Facts = new Map([[key, "never"]]);
+    return positive ? { yes: never, no: same } : { yes: same, no: never };
+  }
+  const checked = borrowedOption(host.tables().typing, written) ?? written;
+  // What earlier checks left of an Option read as declared, as `widelyLent` says.
+  const holder = host.tables().typing.optionRef(checked);
+  const known =
+    holder !== undefined && !host.tables().typing.rec(holder).mutable
+      ? host.factOf(key)
+      : undefined;
+  const type =
+    known !== undefined && host.tables().typing.widelyLent(known)
+      ? known
+      : checked;
   // A reference narrows to a reference to fewer members; a mutable one only to a single
-  // member, which it can point to inside the union.
+  // member, which it can point to inside the union. What an Option of a reference points to is
+  // looked at too, apart from whether it is empty, which `x === null` asks alone.
+  const option =
+    test.kind === "null" || test.kind === "fits" || test.kind === "pattern"
+      ? undefined
+      : host.tables().typing.optionRef(type);
+  const whole = option ?? type;
   const t =
-    typeof type === "string" ? undefined : host.tables().typing.rec(type);
+    typeof whole === "string" ? undefined : host.tables().typing.rec(whole);
   const ref = t !== undefined && t.kind === "ref" ? t : undefined;
   // A type parameter bounded by a union or primitive splits as what it stands for.
   const read = ref !== undefined ? ref.to : type;
@@ -431,17 +537,30 @@ function split<H extends GuardHost>(
       : read;
   const h =
     typeof held === "string" ? undefined : host.tables().typing.rec(held);
-  if (h !== undefined && h.kind === "unknown") {
-    if (unknownTo === undefined) return nothing();
-    // A number may be held as another kind, so a mutable reference to one can't point at it.
+  // Where a type argument is `unknown`, so is a union holding its parameter.
+  const unknown =
+    (h !== undefined && h.kind === "unknown") ||
+    (test.kind !== "null" &&
+      membersOf(host.tables().typing, held).some((m) =>
+        standsForUnknown(host.tables().typing, m),
+      ));
+  if (unknown) {
+    if (
+      unknownTo === undefined ||
+      (option !== undefined && unknownTo === "null")
+    )
+      return nothing();
+    // A number may be held as another kind, and a value of a type with several members as any one,
+    // so a mutable reference to either can't point at it.
+    const alone =
+      unknownTo !== "f64" && host.tables().typing.kindOf(unknownTo) !== "union";
+    keepsPlain(host.tables().typing, unknownTo, held);
     const facts: Guard = {
       yes: new Map([
         [
           key,
           ref !== undefined
-            ? host
-                .tables()
-                .typing.refType(unknownTo, ref.mutable && unknownTo !== "f64")
+            ? host.tables().typing.refType(unknownTo, ref.mutable && alone)
             : unknownTo,
         ],
       ]),
@@ -451,7 +570,24 @@ function split<H extends GuardHost>(
   }
   // A member that holds itself stands for its own members, which the check may tell apart.
   let members: Type[] = [];
-  for (const m of h !== undefined && h.kind === "union" ? h.members : [held]) {
+  const noted = host.factOf(argumentKey(key));
+  const source = argumentIn(host.tables().typing, read, noted);
+  const notedRest = asksKind(test) ? host.factOf(restKey(key)) : undefined;
+  const remaining = restIn(host.tables().typing, read, notedRest);
+  const all =
+    test.kind === "fits"
+      ? argumentMembers(
+          host.tables().typing,
+          source !== undefined ? source : held,
+          p?.kind === "param" ? undefined : remaining?.left.slice(),
+        )
+      : membersOf(host.tables().typing, held);
+  const within = remaining !== undefined && remaining.within;
+  const among =
+    remaining !== undefined && !within && p?.kind === "param"
+      ? all.filter((m) => remaining.left.includes(m))
+      : all;
+  for (const m of among) {
     const inner = host.tables().typing.unfold(m);
     const r =
       inner === m || typeof inner === "string"
@@ -467,6 +603,10 @@ function split<H extends GuardHost>(
     if (verdicts.size > 1) for (const x of r.members) members.push(x);
     else members.push(m);
   }
+  // What a generic body finds of its own `T` is still a `T`.
+  if (p?.kind === "param" && p.within === true)
+    for (const m of members) host.tables().typing.takesAs(read as ParamType, m);
+  const valued = byWorth(host.tables().typing, members, test);
   // A check that rules out every member leaves the branch unreachable, as `never`. A wider
   // member, such as `string` for `x === "hi"`, may still hold the literal, so it rules nothing out,
   // and neither does a check on a type parameter a generic definition has yet to fill in.
@@ -474,11 +614,6 @@ function split<H extends GuardHost>(
   if (test.kind === "literal")
     for (const m of members)
       if (holds(host.tables().typing, m, test.value)) wider = true;
-  // A predicate's type narrower than a member, as `Func` is than a declaration that may have no
-  // body, may be what the member holds.
-  if (test.kind === "fits")
-    for (const m of members)
-      if (host.tables().typing.fits(test.type, m)) wider = true;
   // A JsValue may be any JS value, so no check rules it out.
   for (const m of members)
     if (host.tables().typing.holdsPlainJs(m)) wider = true;
@@ -486,65 +621,1307 @@ function split<H extends GuardHost>(
     p !== undefined &&
     p.kind === "param" &&
     (held === read || p.within === true);
-  const ruledOut = !open && !wider;
+  // A type predicate answers as it runs, whatever fits its type, so neither answer rules anything
+  // out, and a value none of whose members the answer leaves reads as before.
+  const ruledOut = !open && !wider && test.kind !== "fits";
+  // Where the definition is checked, a side the checks before leave nothing for is read as if they
+  // hadn't been made, though no code there runs.
+  const alone = p?.kind === "param";
+  const noYes =
+    within &&
+    emptied(host.tables().typing, members, test, "no", remaining!, alone);
+  const noNo =
+    within &&
+    emptied(host.tables().typing, members, test, "yes", remaining!, alone);
+  const forYes = noYes ? undefined : remaining?.left.slice();
+  const asked = members.filter((m) => !valued.read.includes(m));
+  const able =
+    test.kind === "fits" && p !== undefined && p.kind === "union"
+      ? couldFit(host.tables().typing, asked, test, forYes?.slice())
+      : amongLeft(asked, alone && within ? forYes?.slice() : undefined);
+  const forNo = noNo ? undefined : remaining?.left.slice();
+  // What an earlier check left several members of is still where a `Mut` declared points.
+  const declared = host.declaredAs(subject);
+  const from = host.tables().typing.recOf(declared);
+  const heldIn = from?.kind === "ref" ? from.to : declared;
+  const readOut = host.tables().typing.isUnknown(heldIn) ? heldIn : undefined;
+  const mutable =
+    ref !== undefined
+      ? ref.mutable || (from?.kind === "ref" && from.mutable)
+      : undefined;
   const yes = kept(
     host.tables().typing,
-    members,
+    able,
     test,
+    valued.near,
     "no",
     key,
-    ref !== undefined ? ref.mutable : undefined,
+    mutable,
+    readOut,
     ruledOut,
+    option,
+    forYes,
   );
   const no = kept(
     host.tables().typing,
-    members,
+    amongLeft(members, alone && within ? forNo?.slice() : undefined),
+    test,
+    valued.near,
+    "yes",
+    key,
+    mutable,
+    readOut,
+    ruledOut,
+    option,
+    forNo,
+  );
+  // A type parameter none of whose members are left is none of what the value may be.
+  const spent =
+    remaining !== undefined && !within && remaining.left.length === 0;
+  const possible = spent
+    ? members.filter((m) => host.tables().typing.kindOf(m) !== "param")
+    : members.slice();
+  let left = asDefined(
+    host.tables().typing,
+    yes,
+    source ?? read,
+    possible,
+    test,
+    "no",
+    key,
+    ref?.mutable,
+  );
+  let rest = asDefined(
+    host.tables().typing,
+    no,
+    source ?? read,
+    possible,
     test,
     "yes",
     key,
-    ref !== undefined ? ref.mutable : undefined,
-    ruledOut,
+    ref?.mutable,
   );
-  return positive ? { yes, no } : { yes: no, no: yes };
+  if (source !== undefined && option === undefined) {
+    noteArgument(host.tables().typing, left, source, test, "no", key);
+    noteArgument(host.tables().typing, rest, source, test, "yes", key);
+  }
+  if (noYes && left.has(key)) left.set(goneKey(key), "never");
+  if (noNo && rest.has(key)) rest.set(goneKey(key), "never");
+  if (asksKind(test) && option === undefined) {
+    noteRest(
+      host.tables().typing,
+      left,
+      test,
+      "no",
+      key,
+      remaining?.left.slice(),
+    );
+    noteRest(
+      host.tables().typing,
+      rest,
+      test,
+      "yes",
+      key,
+      remaining?.left.slice(),
+    );
+  }
+  if (
+    test.kind === "fits" &&
+    source === undefined &&
+    p?.kind !== "param" &&
+    readOut !== undefined
+  ) {
+    const equal = byValue(host.tables().typing, members, test);
+    if (equal !== undefined) host.tables().typing.readsOthers = true;
+    // What it reads may be held as another member, so a mutable reference can't point at it.
+    const lent = ref !== undefined ? false : undefined;
+    const said: Type =
+      lent === undefined
+        ? test.type
+        : host.tables().typing.refType(test.type, false);
+    if (equal !== undefined && equal.narrower)
+      left = new Map([
+        [key, readAs(host.tables().typing, equal.left, lent)],
+        [saidKey(key), said],
+        [beforeKey(key), type],
+      ]);
+    // One left as it was is only checked where some code reads it as the predicate's type.
+    else if (equal !== undefined && left.size === 0 && at !== undefined)
+      left = host.needsAnswer(sideOf(at, "yes"))
+        ? new Map([
+            [key, type],
+            [saidKey(key), said],
+          ])
+        : new Map([[suspectKey(key, sideOf(at, "yes")), "void"]]);
+  }
+  let into: Type[] = [];
+  if (
+    test.kind === "fits" &&
+    at !== undefined &&
+    p?.kind !== "param" &&
+    source === undefined &&
+    option === undefined &&
+    readOut === undefined
+  )
+    into = convertedBy(host.tables().typing, members, test.type);
+  const asHeld =
+    test.kind === "fits" && into.length > 0
+      ? heldAsOne(host.tables().typing, members, test.type, into)
+      : undefined;
+  // What a brand turned into another kind of number is read as where that kind doesn't do.
+  let literal: Facts = new Map();
+  // A brand may equal a literal of its base where no member checks before left is one. It is still
+  // the brand, and a literal where one is wanted, so the answer is checked only then.
+  if (
+    test.kind === "fits" &&
+    at !== undefined &&
+    readOut === undefined &&
+    option === undefined &&
+    valued.stay.length === 0 &&
+    !members.some((m) => host.tables().typing.fits(m, test.type))
+  ) {
+    const { brands, equal } = brandedAs(
+      host.tables().typing,
+      members,
+      test.type,
+    );
+    if (equal.length > 0) {
+      host.tables().typing.readsOthers = true;
+      const lent = ref !== undefined ? false : undefined;
+      const said = readAs(host.tables().typing, equal, lent);
+      // What a type parameter's definition read as the literals is read so for its argument too.
+      const defined = left.has(definedKey(key));
+      const brand =
+        brands.length === members.length
+          ? type
+          : readAs(host.tables().typing, brands, lent);
+      const equals: Facts = new Map([
+        [key, defined ? said : brand],
+        [saidKey(key), said],
+        [beforeKey(key), brand],
+      ]);
+      if (into.length > 0) literal = equals;
+      else if (host.needsAnswer(sideOf(at, "yes"))) left = equals;
+      else left = new Map([[suspectKey(key, sideOf(at, "yes")), "void"]]);
+    }
+  }
+  if (test.kind === "fits" && at !== undefined) {
+    const taken: Type[] =
+      p?.kind === "param" ||
+      source !== undefined ||
+      option !== undefined ||
+      readOut !== undefined
+        ? []
+        : takenBy(host.tables().typing, members, test.type).filter(
+            (m) => !valued.stay.includes(m),
+          );
+    const fitting: Type[] =
+      taken.length > 0 || into.length > 0
+        ? members.filter(
+            (m) =>
+              valued.stay.includes(m) ||
+              valued.near.includes(m) ||
+              host.tables().typing.fits(m, test.type),
+          )
+        : [];
+    const adds =
+      fitting.length > 0 && into.some((m) => !fitting.includes(m)) ? WIDER : "";
+    // Beside a number of a brand's own base, which a yes leaves, one of another kind is turned
+    // into the brand.
+    const branded =
+      into.length > 0 &&
+      taken.length > 0 &&
+      taken.every((m) => {
+        const made = turnedInto(host.tables().typing, m, test.type);
+        return (
+          made !== undefined &&
+          host.tables().typing.lower(made) === host.tables().typing.lower(m)
+        );
+      });
+    // Code that can't take the kind named may take the kinds held, as `-v` can't take a `u8`.
+    const given: Type[] =
+      into.length > 0 && fitting.length === 0 && !branded
+        ? members.filter(
+            (m) =>
+              taken.includes(m) ||
+              turnedInto(host.tables().typing, m, test.type) !== undefined,
+          )
+        : [];
+    const fewer = given.length > taken.length && given.length < members.length;
+    const turned = `${sideOf(at, "yes")}${fewer ? "" : LAST}${adds}${CONVERTED}`;
+    const asGiven = `${sideOf(at, "yes")}${LAST}!${CONVERTED}`;
+    const last = into.length > 0 ? "" : LAST;
+    // Reading only what the type takes would leave out a number the answer turns into another kind.
+    // `number` takes any as itself, where another type taking one by a literal doesn't.
+    const whole = !members.some((m) => {
+      if (fitting.includes(m)) return false;
+      const made = turnedInto(host.tables().typing, m, test.type);
+      if (made === undefined) return false;
+      return (
+        !taken.includes(m) ||
+        (made !== "f64" &&
+          host.tables().typing.lower(made) !== host.tables().typing.lower(m))
+      );
+    });
+    // One the type takes beside others that are of it is read with them, unless some code needs
+    // only those: then the answer panics for it.
+    const beside = `${sideOf(at, "yes")}${last}${WIDER}`;
+    if (
+      whole &&
+      taken.length > 0 &&
+      fitting.length > 0 &&
+      !host.needsAnswer(beside)
+    ) {
+      const read = members.filter(
+        (m) => fitting.includes(m) || taken.includes(m),
+      );
+      left = widened(
+        host.tables().typing,
+        key,
+        read,
+        taken,
+        test.type,
+        beside,
+        ref?.mutable,
+      );
+    }
+    // Where some code needs only what is of the type, a number of another kind is turned into one.
+    else if (
+      (fitting.length > 0 || branded) &&
+      !host.needsAnswer(turned) &&
+      into.length > 0
+    )
+      left = converted(
+        host.tables().typing,
+        key,
+        into.slice(),
+        turned,
+        ref?.mutable,
+        asHeld?.slice(),
+      );
+    // An answer the value's own type rules out leaves it read as before.
+    const wrong: Facts = new Map([
+      [key, type],
+      [goneKey(key), "never"],
+    ]);
+    if (!open && !wider && members.length > 0) {
+      if (left.size === 0 && neverFits(host.tables().typing, possible, test))
+        left = new Map([...wrong]);
+      if (rest.size === 0 && alwaysFits(host.tables().typing, possible, test))
+        rest = new Map([...wrong]);
+    }
+    if (left.has(goneKey(key))) {
+      const own = `${sideOf(at, "yes")}${last}!`;
+      if (!host.needsAnswer(sideOf(at, "yes")))
+        left = new Map([[suspectKey(key, sideOf(at, "yes")), "void"]]);
+      // Some code needs less than the whole, which may be only what the type takes.
+      else if (whole && taken.length > 0 && !host.needsAnswer(own))
+        left = widened(
+          host.tables().typing,
+          key,
+          taken.slice(),
+          taken,
+          test.type,
+          own,
+          ref?.mutable,
+        );
+      else if (into.length > 0 && !host.needsAnswer(turned))
+        left = converted(
+          host.tables().typing,
+          key,
+          into.slice(),
+          turned,
+          ref?.mutable,
+          asHeld?.slice(),
+        );
+      else if (fewer && !host.needsAnswer(asGiven))
+        left = converted(
+          host.tables().typing,
+          key,
+          given.slice(),
+          asGiven,
+          ref?.mutable,
+          undefined,
+        );
+      else if (literal.size > 0) left = literal;
+    }
+    if (rest.has(goneKey(key)) && !host.needsAnswer(sideOf(at, "no")))
+      rest = new Map([[suspectKey(key, sideOf(at, "no")), "void"]]);
+  }
+  return positive ? { yes: left, no: rest } : { yes: rest, no: left };
 }
 
-// The facts for the members whose verdict isn't `drop`, under `key`. A mutable reference can
-// point at one member inside the union, but to several only through a shared copy.
-function kept(
+// What a yes leaves where it takes members that aren't of its type: `read`, each as itself, or where
+// that doesn't do, and all of them were told to be of the type by their values, as the type. Doubted
+// as `side` says.
+function widened(
   typing: Mut<Typing>,
+  key: string,
+  read: Type[],
+  taken: Ref<Type[]>,
+  type: Type,
+  side: string,
+  mutable: boolean | undefined,
+): Facts {
+  let left: Facts = new Map([
+    [key, readAs(typing, read, mutable)],
+    [suspectKey(key, side), "void"],
+  ]);
+  if (untold(typing, taken, type)) return left;
+  typing.readsOthers = true;
+  left.set(
+    saidKey(key),
+    mutable === undefined ? type : typing.refType(type, false),
+  );
+  return left;
+}
+
+// Whether some of `taken` isn't told to be of `type` by its value: one can only be told to be a
+// literal, or what holds its own numbers or strings.
+function untold(typing: Mut<Typing>, taken: Ref<Type[]>, type: Type): boolean {
+  const low = typing.lower(type);
+  const lowered = membersOf(typing, low);
+  return taken.some((m) => {
+    const kind = category(typing, m);
+    return (
+      (kind === "number" && lowered.includes("f64")) ||
+      !lowered.some(
+        (w) =>
+          w === typing.lower(m) ||
+          (typing.kindOf(w) === "literal" && category(typing, w) === kind),
+      )
+    );
+  });
+}
+
+// Whether `found` is only number literals, for a predicate whose type has any number: a value equal to
+// one is of the type, whatever number it is held as.
+export function numbersOf(
+  typing: Ref<Typing>,
+  type: Type,
+  found: Type,
+): boolean {
+  return (
+    membersOf(typing, type).includes("f64") &&
+    membersOf(typing, found).every(
+      (m) => typing.kindOf(m) === "literal" && category(typing, m) === "number",
+    )
+  );
+}
+
+// A type predicate's type with the numbers `found` has beside its own where any number is one of it:
+// each is read as itself after a yes.
+export function withNumbers(
+  typing: Mut<Typing>,
+  type: Type,
+  found: Type,
+): Type {
+  let members = membersOf(typing, type);
+  if (!members.includes("f64")) return type;
+  for (const m of membersOf(typing, found))
+    if (isNumeric(typing.plainOf(m)) && !members.includes(m)) members.push(m);
+  return typing.unionType(members);
+}
+
+// The literals, enum members among them, that a predicate's type has by their value. Beside a member
+// that is of the type by itself they are read as that one is (`read`). Where none is they `stay` on
+// a yes, and so does what may hold a value of the type (`near`), which a no leaves too.
+function byWorth(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  test: Ref<Test>,
+): { read: Type[]; stay: Type[]; near: Type[] } {
+  let [read, stay, near]: [Type[], Type[], Type[]] = [[], [], []];
+  if (test.kind !== "fits") return { read, stay, near };
+  for (const m of members) {
+    if (typing.fits(m, test.type) || !typing.literalHolds(m, test.type))
+      continue;
+    const plain = typing.plainOf(m);
+    if (
+      members.some(
+        (x) => typing.lower(x) === plain && typing.fits(x, test.type),
+      )
+    )
+      read.push(m);
+    else stay.push(m);
+  }
+  for (const m of members)
+    if (
+      stay.some((x) => typing.plainOf(x) === typing.lower(m)) &&
+      typing.mayBeBoth(m, test.type)
+    )
+      near.push(m);
+  return { read, stay, near };
+}
+
+// The members that aren't of a predicate's type but that a right answer may still say are: any number
+// where the type has `number`, and a number or a string that may equal one of its literals or be one
+// of its brands.
+function takenBy(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  type: Type,
+): Type[] {
+  const wanted = membersOf(typing, type);
+  return members.filter((m) => {
+    const kind = category(typing, m);
+    if (kind !== "number" && kind !== "string") return false;
+    const what = typing.kindOf(m);
+    const takes = wanted.some((w) => {
+      if (w === "f64") return kind === "number";
+      if (typing.kindOf(w) === "literal")
+        return what !== "literal" && category(typing, w) === kind;
+      if (typing.kindOf(w) !== "brand" || what === "brand") return false;
+      const lowered = typing.lower(m);
+      return (
+        typing.lower(w) === typing.plainOf(lowered) &&
+        (what !== "literal" ||
+          !typing.toldByValue(w) ||
+          typing.literalHolds(m, w))
+      );
+    });
+    return takes && !typing.fits(m, type);
+  });
+}
+
+// What a yes reads a value as where a number it holds is turned into the kind the predicate's type
+// has: the members of the type, those kinds, and the string literals one it holds may equal. None
+// where it holds no such number.
+function convertedBy(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  type: Type,
+): Type[] {
+  let read: Type[] = [];
+  let turns = false;
+  for (const m of members) {
+    if (typing.fits(m, type)) {
+      read.push(m);
+      continue;
+    }
+    const into = turnedInto(typing, m, type);
+    if (into !== undefined) {
+      if (typing.lower(into) !== typing.lower(m)) turns = true;
+      if (!read.includes(into)) read.push(into);
+      for (const w of literalsPast(typing, type, into))
+        if (!read.includes(w)) read.push(w);
+    } else if (m === "string")
+      for (const w of membersOf(typing, type))
+        if (typing.kindOf(w) === "literal" && category(typing, w) === m)
+          read.push(w);
+  }
+  // A brand of the kind another member is turned into is read as that kind, for arithmetic on both.
+  return turns
+    ? read.filter(
+        (m) => typing.kindOf(m) !== "brand" || !read.includes(typing.lower(m)),
+      )
+    : [];
+}
+
+// The literals of `type` that a number turned into an `into` can't equal, as 300 beside a `u8`.
+function literalsPast(typing: Mut<Typing>, type: Type, into: Type): Type[] {
+  const kind = typing.lower(into);
+  if (!isInteger(kind)) return [];
+  const [min, max] = range(kind);
+  return membersOf(typing, type).filter((w) => {
+    if (typing.kindOf(w) !== "literal") return false;
+    const value = typing.rec(w as LiteralType).value;
+    return typeof value === "bigint" && (value < min || value > max);
+  });
+}
+
+// The kind of number of `type` that one held as `m` is turned into, a brand of that kind where the
+// type has only the brand.
+function turnedInto(
+  typing: Mut<Typing>,
+  m: Type,
+  type: Type,
+): Type | undefined {
+  const held = typing.lower(m);
+  const into = typing.numberInto(held, type);
+  if (into !== undefined || !isNumeric(held)) return into;
+  const low = typing.lower(type);
+  const base = membersOf(typing, low).includes(held)
+    ? held
+    : typing.numberInto(held, low);
+  return membersOf(typing, type).find(
+    (w) => typing.kindOf(w) === "brand" && typing.lower(w) === base,
+  );
+}
+
+// The members a yes leaves as they are held, for code that takes the number held and not the one it
+// is turned into. None where they have several kinds of number, as one may not be exactly the other.
+function heldAsOne(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  type: Type,
+  into: Ref<Type[]>,
+): Type[] | undefined {
+  const held = members.filter(
+    (m) => typing.fits(m, type) || turnedInto(typing, m, type) !== undefined,
+  );
+  const numbers = held.filter((m) => category(typing, m) === "number");
+  return numbers.length === 1 &&
+    isNumeric(numbers[0]!) &&
+    held.length === into.length
+    ? held
+    : undefined;
+}
+
+// What a yes leaves read as `into`, or as `held` where that doesn't do, doubted as `side` says. A
+// number turned into one is a value of its own, so no mutable reference points at it.
+function converted(
+  typing: Mut<Typing>,
+  key: string,
+  into: Type[],
+  side: string,
+  mutable: boolean | undefined,
+  held: Type[] | undefined,
+): Facts {
+  const lent = mutable === undefined ? undefined : false;
+  let left: Facts = new Map([
+    [key, readAs(typing, into, lent)],
+    [suspectKey(key, side), "void"],
+  ]);
+  if (held !== undefined) {
+    typing.readsOthers = true;
+    left.set(beforeKey(key), readAs(typing, held, lent));
+  }
+  return left;
+}
+
+// The brands among `members` that may equal a literal of `type`, and those literals.
+function brandedAs(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  type: Type,
+): { brands: Type[]; equal: Type[] } {
+  let brands: Type[] = [];
+  let equal: Type[] = [];
+  for (const w of membersOf(typing, type))
+    for (const m of members)
+      if (
+        typing.kindOf(w) === "literal" &&
+        typing.kindOf(m) === "brand" &&
+        category(typing, w) === category(typing, m)
+      ) {
+        if (!brands.includes(m)) brands.push(m);
+        if (!equal.includes(w)) equal.push(w);
+      }
+  return { brands, equal };
+}
+
+// What a predicate's "yes" leaves of an `unknown` that checks before left as `members`, where some
+// of it may equal one of the predicate's literals, numbers or strings without being its type, as a
+// `number` may be a `Code`, and whether that is less than before. An `unknown` is read, and the
+// answer checked, by value.
+function byValue(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  test: Ref<Test>,
+): { left: Type[]; narrower: boolean } | undefined {
+  if (test.kind !== "fits") return undefined;
+  const wanted = membersOf(typing, test.type);
+  let left: Type[] = [];
+  let narrower = false;
+  let fewer = false;
+  let found = false;
+  // A string alone stays one, as an enum's member has none of a string's methods.
+  let alone = true;
+  for (const m of members) if (typing.fits(m, test.type)) alone = false;
+  let branded = false;
+  for (const w of wanted)
+    if (typing.kindOf(w) === "brand" && isNumeric(typing.lower(w)))
+      branded = true;
+  for (const m of members) {
+    if (typing.fits(m, test.type)) {
+      if (!left.includes(m)) left.push(m);
+      continue;
+    }
+    if (typing.kindOf(m) === "param") continue;
+    // A number is held as its brands are, so it may be any of them, and is still a number.
+    if (
+      branded &&
+      isNumeric(typing.lower(m)) &&
+      typing.kindOf(m) !== "literal"
+    ) {
+      found = true;
+      narrower = true;
+      left.push(m);
+      continue;
+    }
+    let ruledOut = true;
+    for (const w of wanted) {
+      // A brand that is a member already is the one meant, not a literal beside it.
+      const kept = typing.kindOf(w) === "brand" && members.includes(w);
+      if (kept && typing.kindOf(m) === "literal") continue;
+      const x = equalIn(typing, m, w, alone);
+      if (x === undefined) continue;
+      found = true;
+      ruledOut = false;
+      if (x !== m || !alone || category(typing, m) === "number")
+        narrower = true;
+      if (!left.includes(x)) left.push(x);
+    }
+    if (ruledOut) fewer = true;
+  }
+  // A string left as one is read as before, so that it may still be compared with a member.
+  if (fewer && !left.includes("string")) narrower = true;
+  return found ? { left, narrower } : undefined;
+}
+
+// What a value of type `m` that is also a `w`, a literal, a number or a string, is read as, or
+// undefined where none may be both. A string stays one where `alone` says so.
+function equalIn(
+  typing: Mut<Typing>,
+  m: Type,
+  w: Type,
+  alone: boolean,
+): Type | undefined {
+  if (typing.kindOf(w) === "param") return undefined;
+  const kind = category(typing, w);
+  if (category(typing, m) !== kind) return undefined;
+  const x = typing.recOf(m);
+  const y = typing.recOf(w);
+  const number = isNumeric(typing.lower(m));
+  if (y?.kind === "literal") {
+    if (x?.kind === "literal") return x.value === y.value ? w : undefined;
+    return number || !alone ? w : m;
+  }
+  // Brands and patterns of a string are held alike.
+  if (typing.lower(w) === "string")
+    return x?.kind === "literal" || alone ? m : w;
+  if (!isNumeric(typing.lower(w))) return undefined;
+  return isNumeric(m) ? w : number || x?.kind === "literal" ? m : undefined;
+}
+
+// Whether no value of these members is a value of the predicate's type, whatever it answers: none
+// is one, nor held as one, nor may be one of a narrower type.
+function neverFits(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  test: Ref<Test>,
+): boolean {
+  if (test.kind !== "fits") return false;
+  for (const m of members)
+    if (
+      typing.fits(m, test.type) ||
+      typing.fits(test.type, m) ||
+      heldAlike(typing, m, test.type)
+    )
+      return false;
+  return true;
+}
+
+function alwaysFits(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  test: Ref<Test>,
+): boolean {
+  for (const m of members) if (verdict(typing, test, m) !== "yes") return false;
+  return true;
+}
+
+// Whether a check asks what kind of value one is, which each member of a type answers alone.
+function asksKind(test: Ref<Test>): boolean {
+  return (
+    test.kind === "category" ||
+    test.kind === "instance" ||
+    test.kind === "of" ||
+    test.kind === "fits"
+  );
+}
+
+// What checks that failed left of the type parameter a value is still read as, and whether its
+// definition is what is being checked.
+type Rest = { left: Type[]; within: boolean };
+
+function amongLeft(members: Ref<Type[]>, left: Type[] | undefined): Type[] {
+  return left === undefined
+    ? members.slice()
+    : members.filter((m) => left.includes(m));
+}
+
+function restIn(
+  typing: Ref<Typing>,
+  read: Type,
+  noted: Type | undefined,
+): Rest | undefined {
+  if (noted === undefined) return undefined;
+  const param = onlyParam(typing, read);
+  if (param === undefined) return undefined;
+  let left: Type[] = [];
+  if (noted !== "void") left = membersOf(typing, noted);
+  // Where nothing at all is left and no bound says what the definition read, a check reads the value
+  // as if none had been made.
+  const alone = membersOf(typing, read).length === 1;
+  if (left.length === 0 && alone && param.among === undefined) return undefined;
+  return { left, within: param.within === true };
+}
+
+// The one type parameter whose members are known among a type's.
+function onlyParam(typing: Ref<Typing>, t: Type): ParamRecord | undefined {
+  let found: ParamRecord | undefined = undefined;
+  for (const m of membersOf(typing, t)) {
+    const r = typing.recOf(m);
+    if (r?.kind !== "param") continue;
+    if (found !== undefined || r.concrete === undefined) return undefined;
+    found = r;
+  }
+  return found;
+}
+
+// Whether what the checks before left of a type parameter is all that keeps a side of this one from
+// being taken.
+function emptied(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  test: Ref<Test>,
+  drop: Verdict,
+  rest: Ref<Rest>,
+  alone: boolean,
+): boolean {
+  let before = false;
+  for (const m of members) {
+    const r = typing.recOf(m);
+    const stands = r?.kind === "param" ? membersOf(typing, r.concrete!) : [m];
+    for (const x of stands) {
+      if (verdict(typing, test, x) === drop) continue;
+      if (rest.left.includes(x) || (r?.kind !== "param" && !alone))
+        return false;
+      before = true;
+    }
+  }
+  return before;
+}
+
+// Keeps what a failed check left of a type parameter the value still reads as, which a later check
+// is asked about. A "no" about a brand or a pattern isn't tested as it runs, so it tells nothing.
+function noteRest(
+  typing: Mut<Typing>,
+  facts: Mut<Facts>,
+  test: Ref<Test>,
+  drop: Verdict,
+  key: string,
+  before: Type[] | undefined,
+): void {
+  const found = facts.get(key);
+  if (found === undefined || found === "never" || facts.has(goneKey(key)))
+    return;
+  if (
+    test.kind === "fits" &&
+    (typing.holdsBrand(test.type) || typing.holdsPattern(test.type))
+  )
+    return;
+  const r = typing.recOf(found);
+  const read = r?.kind === "ref" ? r.to : found;
+  let whole: Type[] = [];
+  let params = 0;
+  for (const m of membersOf(typing, read)) {
+    const p = typing.recOf(m);
+    if (p?.kind !== "param") continue;
+    params++;
+    if (p.concrete === undefined) return;
+    const stands =
+      p.within === true ? p.concrete! : typing.lowerKeepingBrands(m);
+    whole = membersOf(typing, stands);
+  }
+  if (params !== 1) return;
+  for (const m of whole)
+    if (m === "void" || typing.holdsPlainJs(m) || typing.isUnknown(m)) return;
+  const left = whole.filter(
+    (m) =>
+      (before === undefined || before.includes(m)) &&
+      verdict(typing, test, m) !== drop,
+  );
+  if (left.length === whole.length) return;
+  facts.set(restKey(key), left.length === 0 ? "void" : typing.unionType(left));
+}
+
+// Keys below a value's, which no field has, so a change to the value forgets them with it: that
+// nothing is left of it, what its definition's check left where that is so, the type argument it is
+// what is left of, what failed checks left of the type parameter it still reads as (`void` for
+// nothing), and the answer of a predicate that leaves nothing of its value, taken as wrong
+// only once some code needs it.
+export const goneKey = (key: string): string => `${key}.!`;
+const definedKey = (key: string): string => `${key}.=`;
+const argumentKey = (key: string): string => `${key}.&`;
+const restKey = (key: string): string => `${key}.%`;
+const suspectKey = (key: string, side: string): string => `${key}.?${side}`;
+// What an `unknown` may be read as where the type it is narrowed to doesn't fit: the type the
+// predicate that narrowed it named, and what it was read as before. Each tells of the value only
+// beside the fact they were noted with.
+export const saidKey = (key: string): string => `${key}.^`;
+export const beforeKey = (key: string): string => `${key}.~`;
+const isOther = (key: string): boolean =>
+  key.endsWith(".^") || key.endsWith(".~");
+
+// Ends the side of an answer that leaves more than is of the predicate's type.
+export const WIDER = "+";
+
+// Ends the side of an answer that reads numbers of other kinds as the predicate's type.
+export const CONVERTED = "*";
+
+// Before either ending, says no other reading of the answer is left to try.
+const LAST = "=";
+
+// How far through its readings the answer `side` says is: 0 before it is checked, 2 at the last one,
+// after which a yes panics for every value that isn't of the predicate's type as it is held.
+export const triedOf = (side: string): usize =>
+  side.includes(LAST) ? 2 : settled(side) ? 1 : 0;
+
+// One answer of the type predicate called at `at`.
+export const sideOf = (at: usize, answer: "yes" | "no"): string =>
+  `${at}:${answer}`;
+
+// Whether an answer in doubt is checked where it is given.
+export const settled = (side: string): boolean =>
+  !side.endsWith(":yes") && !side.endsWith(":no");
+
+// Where the call `side` names an answer of is written.
+export const sideAt = (side: string): usize =>
+  (Number.parseInt(side.split(":")[0]!) ?? 0) as usize;
+
+// The answer a fact's key says is in doubt, if it does.
+export function suspectOf(key: string): string | undefined {
+  const at = key.indexOf(".?");
+  return at < 0 ? undefined : key.slice(at + 2);
+}
+
+// The place a key that says an answer is in doubt is about.
+export const doubtedIn = (key: string): string =>
+  key.slice(0, key.indexOf(".?") as i64);
+
+// The type a predicate's answer reads its argument as.
+function leftBy(facts: Ref<Facts>): Type | undefined {
+  for (const [k, t] of facts)
+    if (
+      ![".!", ".=", ".&", ".%", ".^", ".~"].some((m) => k.endsWith(m)) &&
+      !k.includes(".?")
+    )
+      return t;
+  return undefined;
+}
+
+function saidBy(facts: Ref<Facts>): Type | undefined {
+  for (const [k, t] of facts) if (k.endsWith(".^")) return t;
+  return undefined;
+}
+
+function narrows(facts: Ref<Facts>): boolean {
+  for (const k of facts.keys()) if (suspectOf(k) === undefined) return true;
+  return false;
+}
+
+// The type parameter's instance `read` is, or is what earlier checks left of, if it is one whose
+// definition was checked with the members of its bound.
+function argumentIn(
+  typing: Mut<Typing>,
+  read: Type,
+  noted: Type | undefined,
+): Type | undefined {
+  if (holdsArgument(typing, read)) return read;
+  if (noted === undefined || typing.lower(noted) !== typing.lower(read))
+    return undefined;
+  return noted;
+}
+
+function holdsArgument(typing: Mut<Typing>, t: Type): boolean {
+  for (const m of membersOf(typing, t)) {
+    const r = typing.recOf(m);
+    if (r?.kind === "param" && r.among !== undefined) return true;
+  }
+  return false;
+}
+
+// Keeps, beside what a check left of a type argument, what the definition's check left of its
+// bound, which a later predicate is asked about.
+function noteArgument(
+  typing: Mut<Typing>,
+  facts: Mut<Facts>,
+  source: Type,
+  test: Ref<Test>,
+  drop: Verdict,
+  key: string,
+): void {
+  const found = facts.get(key);
+  if (found === undefined || found === "never" || facts.has(goneKey(key)))
+    return;
+  const r = typing.recOf(found);
+  const left = r?.kind === "ref" ? r.to : found;
+  if (holdsArgument(typing, left)) return;
+  const defined = definedMembers(typing, source, test, drop).left;
+  if (defined.length === 0) return;
+  const among = typing.unionType(defined);
+  facts.set(argumentKey(key), typing.wrapped("T", undefined, left, among));
+}
+
+// What a "yes" may leave of a type parameter beside other members where its definition is checked:
+// those of its bound that fit. The value is still a `T` there, so each is taken as one, and an
+// instance checks that its argument is.
+function couldFit(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  test: Ref<Test>,
+  remaining: Type[] | undefined,
+): Type[] {
+  let out: Type[] = [];
+  for (const m of members) {
+    const r = typing.recOf(m);
+    if (
+      test.kind !== "fits" ||
+      r?.kind !== "param" ||
+      r.within !== true ||
+      verdict(typing, test, m) !== "no"
+    ) {
+      out.push(m);
+      continue;
+    }
+    const able = membersOf(typing, r.concrete!).filter(
+      (x) => x !== "null" && (remaining === undefined || remaining.includes(x)),
+    );
+    const found = fitting(typing, able, test);
+    for (const x of found) {
+      typing.takesAs(m as ParamType, x);
+      if (!out.includes(x)) out.push(x);
+    }
+  }
+  return out;
+}
+
+// The members of a bound a predicate's "yes" may leave. A type narrower than one of them, or held as
+// one is, as a brand of `string` is beside `string` or a string enum, is found as itself.
+function fitting(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  test: Ref<Test>,
+): Type[] {
+  const found = members.filter((x) => verdict(typing, test, x) !== "no");
+  if (found.length > 0 || test.kind !== "fits") return found;
+  for (const x of members)
+    if (typing.fits(test.type, x) || heldAlike(typing, x, test.type))
+      return [test.type];
+  return [];
+}
+
+// Where a type argument leaves nothing of what the definition's check left, `facts` read the value
+// as the definition did, so what it guards still checks. No code there runs, and a type predicate
+// answering so is wrong, unless a value is held the same way as one the definition left, as two
+// brands of one base are: then only the predicate, as it runs, can tell them apart.
+function asDefined(
+  typing: Mut<Typing>,
+  facts: Facts,
+  read: Type,
   members: Ref<Type[]>,
   test: Ref<Test>,
   drop: Verdict,
   key: string,
   mutable: boolean | undefined,
+): Facts {
+  const none =
+    facts.get(key) === "never" || (test.kind === "fits" && facts.size === 0);
+  if (!none) return facts;
+  const { left: defined, bounded } = definedMembers(typing, read, test, drop);
+  const narrows = bounded && defined.length > 0;
+  if (test.kind === "fits") {
+    const whole = typing.unionType(members.slice());
+    const among = typing.unionType(defined.clone());
+    if (narrows && typing.lower(among) === typing.lower(whole))
+      return new Map([[key, readAs(typing, defined, mutable)]]);
+    // What is held as no T is ruled out by a "yes", as `null` is by one of two brands of a string.
+    if (drop === "no") {
+      let alike: Type[] = [];
+      for (const m of members)
+        if (heldAlike(typing, m, test.type)) alike.push(m);
+      if (alike.length > 0)
+        return alike.length < members.length
+          ? new Map([[key, readAs(typing, alike, mutable)]])
+          : facts;
+    }
+    if (narrows)
+      for (const m of members)
+        for (const x of defined) if (heldAlike(typing, m, x)) return facts;
+  }
+  if (!narrows) {
+    // One of no such bound may be the predicate's type, which the definition can't name.
+    const unnamed =
+      test.kind === "fits" && drop === "no"
+        ? unnamedIn(typing, read)
+        : undefined;
+    if (unnamed === undefined) return facts;
+    let unread: Facts = new Map([[key, "never"]]);
+    if (unnamed.concrete !== undefined) unread.set(goneKey(key), "never");
+    return unread;
+  }
+  for (const m of membersOf(typing, read))
+    if (typing.kindOf(m) === "param")
+      for (const x of defined) typing.takesAs(m as ParamType, x);
+  const union = typing.unionType(defined.slice());
+  return new Map([
+    [key, readAs(typing, defined, mutable)],
+    [goneKey(key), "never"],
+    [definedKey(key), union],
+  ]);
+}
+
+// The type parameter among a union's members that no union, primitive, literal or brand bounds.
+function unnamedIn(typing: Mut<Typing>, read: Type): ParamRecord | undefined {
+  const members = membersOf(typing, read);
+  if (members.length < 2) return undefined;
+  for (const m of members) {
+    const r = typing.recOf(m);
+    if (r?.kind === "param" && r.among === undefined && r.within !== true)
+      return r;
+  }
+  return undefined;
+}
+
+// What the definition's check left of a type `read`, the members of a bounded parameter's bound
+// among them, and whether there was such a parameter.
+function definedMembers(
+  typing: Mut<Typing>,
+  read: Type,
+  test: Ref<Test>,
+  drop: Verdict,
+): { left: Type[]; bounded: boolean } {
+  let bounded = false;
+  let left: Type[] = [];
+  for (const m of membersOf(typing, read)) {
+    const r = typing.recOf(m);
+    const argument =
+      r !== undefined &&
+      r.kind === "param" &&
+      r.concrete !== undefined &&
+      r.within !== true;
+    const among =
+      argument && r !== undefined && r.kind === "param" ? r.among : undefined;
+    if (among !== undefined) bounded = true;
+    // A parameter with no such bound may be anything where the definition is checked.
+    if (argument && among === undefined) {
+      if (drop === "yes") left.push(m);
+      continue;
+    }
+    if (among !== undefined && drop === "no") {
+      const able = membersOf(typing, among);
+      left.push(...fitting(typing, able, test));
+      continue;
+    }
+    for (const x of among !== undefined ? membersOf(typing, among) : [m])
+      if (verdict(typing, test, x) !== drop) left.push(x);
+  }
+  return { left, bounded };
+}
+
+// What a value left as one of `left` is read as: itself, or a reference to it.
+function readAs(
+  typing: Mut<Typing>,
+  left: Type[],
+  mutable: boolean | undefined,
+): Type {
+  const single = left.length === 1;
+  const union = typing.unionType(left);
+  return mutable !== undefined
+    ? typing.refType(union, mutable && single)
+    : union;
+}
+
+// Whether a value of `a` is held as one of `b` is, a literal beside a brand as its base.
+function heldAlike(typing: Mut<Typing>, a: Type, b: Type): boolean {
+  const la = typing.lower(a);
+  const lb = typing.lower(b);
+  if (la === lb) return true;
+  if (typing.kindOf(b) === "brand" && typing.kindOf(la) === "literal")
+    return typing.baseOf(la as LiteralType) === lb;
+  if (typing.kindOf(a) === "brand" && typing.kindOf(lb) === "literal")
+    return typing.baseOf(lb as LiteralType) === la;
+  return false;
+}
+
+function holdsNever(facts: Ref<Facts>): boolean {
+  for (const t of facts.values()) if (t === "never") return true;
+  return false;
+}
+
+// A type's members, a bounded type parameter among them giving those of its argument, as its
+// definition was checked with those of its bound.
+function argumentMembers(
+  typing: Mut<Typing>,
+  t: Type,
+  remaining: Type[] | undefined,
+): Type[] {
+  let out: Type[] = [];
+  for (const m of membersOf(typing, t)) {
+    const r = typing.recOf(m);
+    if (r === undefined || r.kind !== "param" || r.among === undefined) {
+      out.push(m);
+      continue;
+    }
+    const argument = typing.lowerKeepingBrands(m);
+    for (const x of membersOf(typing, argument))
+      if (remaining === undefined || remaining.includes(x)) out.push(x);
+  }
+  return out;
+}
+
+// Whether a type parameter's argument is `unknown`.
+function standsForUnknown(typing: Mut<Typing>, m: Type): boolean {
+  const r = typing.recOf(m);
+  if (r === undefined || r.kind !== "param" || r.concrete === undefined)
+    return false;
+  const stands = typing.lower(m);
+  return typing.isUnknown(stands);
+}
+
+// The Option a `Ref<Ref<T> | null>` or `Mut` of one points at, which a check of it looks into. A
+// `Mut` in one is only lent, so it is read as a `Ref`.
+function borrowedOption(typing: Mut<Typing>, t: Type): Type | undefined {
+  const r = typing.recOf(t);
+  if (r?.kind !== "ref") return undefined;
+  const inside = typing.optionRef(r.to);
+  if (inside === undefined) return undefined;
+  const lent = typing.rec(inside);
+  if (!lent.mutable) return r.to;
+  const shared = typing.refType(lent.to, false, lent.life);
+  return typing.unionType([shared, "null"]);
+}
+
+// The members a type parameter among a union's stands for in an instance, where `test` asks what
+// kind of value it holds, or undefined.
+function standsFor(
+  typing: Mut<Typing>,
+  test: Ref<Test>,
+  m: Type,
+): Type[] | undefined {
+  if (
+    typeof m === "string" ||
+    (test.kind !== "category" &&
+      test.kind !== "instance" &&
+      test.kind !== "of" &&
+      test.kind !== "fits")
+  )
+    return undefined;
+  const r = typing.rec(m);
+  if (r.kind !== "param" || r.concrete === undefined) return undefined;
+  // Where the definition is checked, `couldFit` says what a predicate leaves of one.
+  if (test.kind === "fits" && r.within === true) return undefined;
+  const concrete =
+    r.within === true ? r.concrete! : typing.lowerKeepingBrands(m);
+  return membersOf(typing, concrete);
+}
+
+// Has an `unknown` read as a string or an integer hold one as itself, and not only as an enum's
+// member, so that a reference to it points where it is held. A number is read as an f64 whichever
+// kind it is held as, so it is converted instead.
+function keepsPlain(typing: Mut<Typing>, read: Type, unknown: Type): void {
+  if (read === "string" || (isNumeric(read) && read !== "f64"))
+    typing.fits(read, unknown);
+}
+
+// The facts for the members whose verdict isn't `drop`, under `key`. `unknown` is the `unknown` they
+// were read out of, if they were. A mutable reference can
+// point at one member inside the union, but to several only through a shared copy. `option` is the
+// reference of an Option of one, which may be empty besides.
+function kept(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  test: Ref<Test>,
+  near: Ref<Type[]>,
+  drop: Verdict,
+  key: string,
+  mutable: boolean | undefined,
+  unknown: Type | undefined,
   ruledOut: boolean,
+  option: RefType | undefined,
+  remaining: Type[] | undefined,
 ): Facts {
   let left: Type[] = [];
+  let none = true;
+  let gone: Type[] = [];
   for (const m of members) {
-    const v = verdict(typing, test, m);
+    const whole = members.length > 1 ? standsFor(typing, test, m) : undefined;
+    if (whole !== undefined) {
+      const stands =
+        remaining === undefined
+          ? whole
+          : whole.filter((x) => remaining.includes(x));
+      // Where the check fails, what is left may still be any of `T`.
+      const held = stands.filter((x) => verdict(typing, test, x) !== drop);
+      // Beside other members they are read as one type, which `T` as a whole is not.
+      const alone = members.every(
+        (x) => x === m || verdict(typing, test, x) === drop,
+      );
+      // A member another takes in, as `string` does "a", is held as that one, not as part of `T`.
+      const within = stands.some((x) =>
+        members.some((o) => o !== m && o !== x && typing.fits(x, o)),
+      );
+      const kept =
+        drop === "yes"
+          ? !within
+          : alone && held.length > 1 && held.length === stands.length;
+      if (held.length > 0) none = false;
+      // Where the definition is checked, what is left is still a `T`.
+      const r = typing.recOf(m);
+      if (r?.kind === "param" && r.within === true)
+        for (const x of held) typing.takesAs(m as ParamType, x);
+      if (held.length === 0 && drop === "yes") gone.push(m);
+      if (kept) left.push(m);
+      else if (
+        test.kind === "fits" &&
+        alone &&
+        held.length === 1 &&
+        typing.kindOf(held[0]!) === "literal"
+      )
+        // Still a value of `T` where a `let` or a field takes it, which would widen a literal.
+        left.push(typing.wrapped("T", undefined, held[0]!));
+      else for (const x of held) if (!left.includes(x)) left.push(x);
+      continue;
+    }
+    const v = near.includes(m) ? "both" : verdict(typing, test, m);
     if (v === drop) continue;
+    none = false;
     // A string that may match a pattern is a T where it does.
     left.push(
       test.kind === "pattern" && drop === "no" && v === "both" ? test.type : m,
     );
   }
-  if (left.length === 0)
-    return ruledOut ? new Map([[key, "never"]]) : new Map();
-  const single = left.length === 1;
+  // Where nothing is left at all, the value still reads as `T`, though no code there runs.
+  if (left.length === 0 && ruledOut) left.push(...gone);
+  const empty = option !== undefined && verdict(typing, test, "null") !== drop;
+  // What a `Mut` points to may change through it while an Option holds it, so only what is left
+  // once it is known to be there, as the one member it can point at, is recorded.
+  if (option !== undefined && mutable === true && left.length > 0) {
+    if (empty) return new Map();
+    if (left.length > 1) return new Map([[key, option]]);
+  }
+  if (left.length === 0) {
+    if (ruledOut) return new Map([[key, empty ? "null" : "never"]]);
+    return new Map();
+  }
+  // An unknown may hold a number as another kind than the one it is read as.
+  const single =
+    left.length === 1 && (unknown === undefined || left[0] !== "f64");
+  if (unknown !== undefined)
+    for (const m of left) keepsPlain(typing, m, unknown);
+  const all = left.length === members.length;
   const union = typing.unionType(left);
-  return new Map([
-    [
-      key,
-      mutable !== undefined ? typing.refType(union, mutable && single) : union,
-    ],
+  let found: Type =
+    mutable !== undefined ? typing.refType(union, mutable && single) : union;
+  if (option !== undefined && all) found = option;
+  let facts: Facts = new Map([
+    [key, empty ? typing.unionType([found, "null"]) : found],
   ]);
+  // A fact below the value, under a key no field has, says that nothing is left of it.
+  if (none && ruledOut && !empty) facts.set(goneKey(key), "never");
+  return facts;
 }
 
 // Whether `test` holds for a member `m`: always, never, or for some of its values.
 function verdict(typing: Mut<Typing>, test: Ref<Test>, m: Type): Verdict {
   switch (test.kind) {
     case "fits":
-      return typing.fits(m, test.type) ? "yes" : "no";
+      return typing.fits(m, test.type) || typing.literalHolds(m, test.type)
+        ? "yes"
+        : "no";
     case "pattern":
       if (typing.fits(m, test.type)) return "yes";
       return typing.kindOf(m) !== "literal" && typing.lower(m) === "string"
@@ -613,6 +1990,18 @@ function verdict(typing: Mut<Typing>, test: Ref<Test>, m: Type): Verdict {
   return "both";
 }
 
+// What a check of a field that narrows itself leaves of the field, `own`, and of its object. A type
+// argument it leaves nothing of reads as its definition did, its field with it.
+function fieldOf(
+  typing: Mut<Typing>,
+  own: Ref<Facts>,
+  whole: Ref<Facts>,
+): Facts {
+  for (const k of whole.keys())
+    if (k.endsWith(".=")) return new Map([...whole]);
+  return both(typing, own, unreachable(whole));
+}
+
 // The facts that leave a variable `never`, and only those.
 function unreachable(facts: Ref<Facts>): Facts {
   return new Map([...facts].filter(([, t]) => t === "never"));
@@ -626,8 +2015,16 @@ function nothing(): Guard {
 export function meet(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
   let out: Facts = new Map([...x, ...y]);
   for (const [key, t] of x) {
+    if (isOther(key)) continue;
     const other = y.get(key);
-    // Either fact alone holds; a reference's members are left as the first check gave them.
+    if (other !== undefined && key.endsWith(".&")) continue;
+    // Either fact alone holds; a reference's members are left as the first check gave them,
+    // unless an Option holds it.
+    const lent = other === undefined ? undefined : lentBoth(typing, t, other);
+    if (lent !== undefined) {
+      out.set(key, lent);
+      continue;
+    }
     if (
       other === undefined ||
       typing.recOf(t)?.kind === "ref" ||
@@ -638,9 +2035,75 @@ export function meet(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
     }
     const theirs = membersOf(typing, other);
     const left = membersOf(typing, t).filter((m) => theirs.includes(m));
-    out.set(key, left.length === 0 ? "never" : typing.unionType(left));
+    const none: Type = key.endsWith(".%") ? "void" : "never";
+    out.set(key, left.length === 0 ? none : typing.unionType(left));
   }
+  for (const [key, t] of x) {
+    const other = y.get(key);
+    if (other === undefined || !key.endsWith(".&")) continue;
+    const both = argumentInBoth(typing, t, other, out.get(key.slice(0, -2)));
+    if (both === undefined) out.delete(key);
+    else out.set(key, both);
+  }
+  for (const key of [...out.keys()])
+    if (isOther(key) && x.has(key.slice(0, -2)) && y.has(key.slice(0, -2)))
+      out.delete(key);
   return out;
+}
+
+// What the definition's checks left of a type argument read as `read` after two that both failed.
+function argumentInBoth(
+  typing: Mut<Typing>,
+  x: Type,
+  y: Type,
+  read: Type | undefined,
+): Type | undefined {
+  const a = typing.recOf(x);
+  const b = typing.recOf(y);
+  if (read === undefined || a === undefined || b === undefined)
+    return undefined;
+  if (a.kind !== "param" || b.kind !== "param") return undefined;
+  if (a.among === undefined || b.among === undefined) return undefined;
+  const theirs = membersOf(typing, b.among);
+  const left = membersOf(typing, a.among).filter((m) => theirs.includes(m));
+  if (left.length === 0) return undefined;
+  const r = typing.recOf(read);
+  const held = r?.kind === "ref" ? r.to : read;
+  const among = typing.unionType(left);
+  return typing.wrapped("T", undefined, held, among);
+}
+
+// What two checks that both hold leave of an Option of a reference, or undefined where neither
+// left one: the members both left, and empty only where both say it may be.
+function lentBoth(typing: Mut<Typing>, x: Type, y: Type): Type | undefined {
+  const [option, theirOption] = [typing.optionRef(x), typing.optionRef(y)];
+  if (option === undefined && theirOption === undefined) return undefined;
+  const [ref, theirRef] = [heldRef(typing, x), heldRef(typing, y)];
+  if (ref === undefined || theirRef === undefined) {
+    const other = ref === undefined ? x : y;
+    return other === "null" || other === "never" ? other : undefined;
+  }
+  const [r, their] = [{ ...typing.rec(ref) }, { ...typing.rec(theirRef) }];
+  // One that may hold several of a `Mut`'s members is read as declared, so what it points to may
+  // have changed before the second check, which read it again.
+  if (option !== undefined && !r.mutable && their.mutable) return y;
+  const theirs = membersOf(typing, their.to);
+  const left = membersOf(typing, r.to).filter((m) => theirs.includes(m));
+  const empty = option !== undefined && theirOption !== undefined;
+  if (left.length === 0) return empty ? "null" : "never";
+  const to = typing.unionType(left);
+  const lent = typing.refType(to, r.mutable && their.mutable, r.life);
+  return empty ? typing.unionType([lent, "null"]) : lent;
+}
+
+// The reference a type is, or that an Option of one holds.
+function heldRef(
+  typing: Ref<Typing>,
+  t: Type | undefined,
+): RefType | undefined {
+  return t !== undefined && typing.recOf(t)?.kind === "ref"
+    ? (t as RefType)
+    : typing.optionRef(t);
 }
 
 function membersOf(typing: Ref<Typing>, t: Type): Type[] {
@@ -690,8 +2153,52 @@ export function covered(
   });
 }
 
-function both(x: Ref<Facts>, y: Ref<Facts>): Facts {
-  return new Map([...x, ...y]);
+// What the right side of `&&` or `||` shows, which is nothing where the answer it runs after leaves
+// nothing.
+function after(typing: Mut<Typing>, ran: Ref<Facts>, right: Ref<Facts>): Facts {
+  return holdsNever(ran) ? both(typing, ran, right) : new Map([...right]);
+}
+
+function both(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
+  let out: Facts = new Map([...x, ...y]);
+  dropOthers(out, x, y);
+  for (const [key, t] of x) {
+    const other = y.get(key);
+    const lent = other === undefined ? undefined : lentBoth(typing, t, other);
+    if (lent !== undefined) out.set(key, lent);
+    // What the definition's first check left, its second narrowed further.
+    if (!x.has(definedKey(key)) || y.has(definedKey(key))) continue;
+    const r = other === undefined ? undefined : typing.recOf(other);
+    if (other === "never" || doubts(y, key)) out.delete(definedKey(key));
+    else if (other !== undefined)
+      out.set(definedKey(key), r?.kind === "ref" ? r.to : other);
+  }
+  return out;
+}
+
+// Drops what `x` said a value may also be read as where `y` narrowed it again. A number `x` turned
+// into another kind is still held as it was.
+function dropOthers(out: Mut<Facts>, x: Ref<Facts>, y: Ref<Facts>): void {
+  for (const key of x.keys()) {
+    const about = key.slice(0, -2);
+    if (!isOther(key) || !y.has(about) || y.has(key)) continue;
+    if (key === beforeKey(about) && turnsNumber(x, about)) continue;
+    out.delete(key);
+  }
+}
+
+// Whether an answer in `facts` turned the number under `key` into another kind.
+export function turnsNumber(facts: Ref<Facts>, key: string): boolean {
+  return [...facts.keys()].some(
+    (k) => suspectOf(k)?.endsWith(CONVERTED) === true && doubtedIn(k) === key,
+  );
+}
+
+// Whether a predicate's answer about the value under `key` is in doubt.
+function doubts(facts: Ref<Facts>, key: string): boolean {
+  for (const k of facts.keys())
+    if (suspectOf(k) !== undefined && k.startsWith(`${key}.?`)) return true;
+  return false;
 }
 
 function is(
@@ -769,28 +2276,111 @@ export function either(
   x: Ref<Facts>,
   y: Ref<Facts>,
 ): Facts {
+  // A branch nothing is left in is never the one taken, so the value is what the other leaves.
+  const gone = holdsNever(x) !== holdsNever(y);
+  const dead = holdsNever(x) ? x : y;
   let out: Facts = new Map();
   for (const [local, t] of x) {
     const other = y.get(local);
     if (other === undefined) continue;
-    const tr = typing.recOf(t);
-    const or = typing.recOf(other);
-    if (
-      tr !== undefined &&
-      tr.kind === "ref" &&
-      or !== undefined &&
-      or.kind === "ref"
-    ) {
-      const to = typing.unionType([tr.to, or.to]);
-      out.set(
-        local,
-        typing.refType(
-          to,
-          tr.mutable && or.mutable && tr.to === or.to,
-          tr.life === or.life ? tr.life : undefined,
-        ),
+    if (gone) {
+      const [live, ruled] = holdsNever(x) ? [other, t] : [t, other];
+      out.set(local, live);
+      const defined =
+        ruled === "never" ? undefined : dead.get(definedKey(local));
+      if (defined !== undefined)
+        noteEither(typing, out, local, live, defined, holdsNever(x) ? y : x);
+      continue;
+    }
+    // Where neither is ever taken, the value reads as the definition did, if one of them says how.
+    const [own, theirs] = [x.get(definedKey(local)), y.get(definedKey(local))];
+    if (own !== undefined ? theirs === undefined : theirs !== undefined) {
+      out.set(local, own !== undefined ? t : other);
+      out.set(definedKey(local), (own ?? theirs)!);
+      continue;
+    }
+    const [ref, theirRef] = [heldRef(typing, t), heldRef(typing, other)];
+    if (ref !== undefined && theirRef !== undefined) {
+      const [tr, or] = [typing.rec(ref), typing.rec(theirRef)];
+      const to = joined(typing, tr.to, or.to);
+      const both = typing.refType(
+        to,
+        tr.mutable && or.mutable && tr.to === or.to,
+        tr.life === or.life ? tr.life : undefined,
       );
-    } else out.set(local, typing.unionType([t, other]));
+      const empty = typing.isOption(t) || typing.isOption(other);
+      // As `kept` says, nothing is known of a `Mut` an Option may hold.
+      if (empty && (tr.mutable || or.mutable)) continue;
+      out.set(local, empty ? typing.unionType([both, "null"]) : both);
+    } else {
+      const ref = heldRef(typing, t) ?? heldRef(typing, other);
+      if (ref !== undefined && typing.rec(ref).mutable) continue;
+      if (local.endsWith(".%") && (t === "void" || other === "void"))
+        out.set(local, t === "void" ? other : t);
+      else out.set(local, joined(typing, t, other));
+    }
   }
+  noteRestOf(typing, out, x, y);
+  noteRestOf(typing, out, y, x);
+  // Nothing after two branches that are never taken runs either.
+  if (holdsNever(x) && holdsNever(y) && !holdsNever(out))
+    for (const [k, t] of x)
+      if (t === "never") out.set(k.endsWith(".!") ? k : goneKey(k), t);
+  // What follows a branch a predicate's wrong answer leads to may need to know it is wrong.
+  for (const side of [x, y])
+    for (const [k, t] of side) if (suspectOf(k) !== undefined) out.set(k, t);
   return out;
+}
+
+// Keeps what failed checks in `side` left of a type parameter where the other branch is never taken
+// or leaves only `null`, and so says nothing of its own.
+function noteRestOf(
+  typing: Mut<Typing>,
+  out: Mut<Facts>,
+  side: Ref<Facts>,
+  other: Ref<Facts>,
+): void {
+  if (holdsNever(side)) return;
+  const gone = holdsNever(other);
+  for (const [k, t] of side) {
+    if (!k.endsWith(".%") || other.has(k)) continue;
+    if (gone) out.set(k, t);
+    else if (other.get(k.slice(0, -2)) === "null")
+      out.set(k, t === "void" ? "null" : typing.unionType([t, "null"]));
+  }
+}
+
+// The type of a value either of two branches left, without the members its type argument, which the
+// other left whole, is already one of.
+function joined(typing: Mut<Typing>, x: Type, y: Type): Type {
+  const members = [...membersOf(typing, x), ...membersOf(typing, y)];
+  let held: Type[] = [];
+  for (const m of members) {
+    const r = typing.recOf(m);
+    if (r?.kind === "param" && r.concrete !== undefined && r.within !== true) {
+      const stands = typing.lowerKeepingBrands(m);
+      held.push(...membersOf(typing, stands));
+    }
+  }
+  if (held.length === 0) return typing.unionType([x, y]);
+  return typing.unionType(members.filter((m) => !held.includes(m)));
+}
+
+// Keeps what the definition's checks left of a type argument in both of two branches, where the
+// argument leaves only one of them, for a later check to be asked about.
+function noteEither(
+  typing: Mut<Typing>,
+  out: Mut<Facts>,
+  key: string,
+  live: Type,
+  defined: Type,
+  side: Ref<Facts>,
+): void {
+  const r = typing.recOf(live);
+  const left = r?.kind === "ref" ? r.to : live;
+  if (holdsArgument(typing, left)) return;
+  const noted = typing.recOf(side.get(argumentKey(key)) ?? left);
+  const own = noted?.kind === "param" ? (noted.among ?? left) : left;
+  const among = typing.unionType([own, defined]);
+  out.set(argumentKey(key), typing.wrapped("T", undefined, left, among));
 }

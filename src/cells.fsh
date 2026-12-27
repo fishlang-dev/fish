@@ -1,7 +1,8 @@
 import assert from "std:assert";
+import { loopOwns } from "./bodies.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import type { Expr, Span, Stmt } from "./parser.fsh";
-import { ARRAY, Conversions } from "./layout.fsh";
+import { ARRAY, Conversions, literalOf } from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
   isLock,
@@ -21,7 +22,14 @@ import {
   type UnionType,
 } from "./typing.fsh";
 import { simpleKey } from "./typefns.fsh";
-import { type CodegenHost, Hooks, exprKey, keyAt, stmtKey } from "./emit.fsh";
+import {
+  type CodegenHost,
+  Hooks,
+  exprKey,
+  keyAt,
+  stmtKey,
+  typeOwner,
+} from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
@@ -229,10 +237,8 @@ export class Cells<H extends CodegenHost> {
     this.host.startBlock(free);
     const line = `${at} = getelementptr ${this.dynamic().sharedBlock(t)}, ptr %v, i32 0, i32 1, i32 1`;
     this.host.emit(line);
-    this.host.emit(
-      `${value} = load ${this.host.llvm(this.host.tables.typing.rec(t).of)}, ptr ${at}`,
-    );
-    this.host.dispose(value, this.host.tables.typing.rec(t).of);
+    const of = this.host.tables.typing.rec(t).of;
+    this.host.droppedAt(at, value, of);
     this.host.emit(
       which === "Rc"
         ? "call void @fsh_rt_weak_release(ptr %v)"
@@ -527,7 +533,8 @@ export class Cells<H extends CodegenHost> {
   }
 
   // A key as the runtime hashes and compares it: a string's pointer, an integer widened to 64
-  // bits, a float's bits with every NaN one NaN, or a union's member index.
+  // bits, a float's bits with every NaN one NaN, or the index of the first of a union's
+  // members equal to its own.
   // A string or a bigint: a value whose copies are references counted on one block.
   counted(this: Mut<this>, t: Type): boolean {
     const k = this.host.tables.typing.lower(t);
@@ -581,9 +588,30 @@ export class Cells<H extends CodegenHost> {
       const [tag, bits] = [this.host.temp(), this.host.temp()];
       this.host.emit(`${tag} = extractvalue ${this.host.llvm(k)} ${v}, 0`);
       this.host.emit(`${bits} = zext i32 ${tag} to i64`);
-      return bits;
+      return this.firstEqual(bits, k as UnionType);
     }
     return "0";
+  }
+
+  // The index of the first member of `union`, all literals, holding the value the member at `index`
+  // does, as two enums' members may: equal keys are one key.
+  firstEqual(this: Mut<this>, index: string, union: UnionType): string {
+    const members = this.host.tables.typing.rec(union).members.slice();
+    let first = index;
+    let seen = new Map<string, usize>();
+    for (let i: usize = 0; i < members.length; i++) {
+      const value = literalOf(this.host.tables.typing, members[i]!)!;
+      const same = seen.get(value);
+      if (same === undefined) {
+        seen.set(value, i);
+        continue;
+      }
+      const [is, next] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${is} = icmp eq i64 ${index}, ${i}`);
+      this.host.emit(`${next} = select i1 ${is}, i64 ${same}, i64 ${first}`);
+      first = next;
+    }
+    return first;
   }
 
   // `new Map<K, V>()` and `new Set<T>()`: an empty table, told how to drop its keys and values.
@@ -648,11 +676,12 @@ export class Cells<H extends CodegenHost> {
   }
 
   // The hash and the comparison of a tuple, class or enum key: `@fsh.key.hash.*` takes a key's
-  // address, `@fsh.key.same.*` a stored key's and a looked-up one's, and gives 1 when they are equal.
+  // address and the hash it adds the key to, `@fsh.key.same.*` a stored key's address and a
+  // looked-up one's, and gives 1 when they are equal.
   keyFunctions(this: Mut<this>, key: Type): [string, string] {
     const t = this.host.llvm(key);
     const described = this.host.tables.typing.described(key);
-    const shape = `key.hash ${described} ${t}`;
+    const shape = `key.hash ${typeOwner(key)}`;
     const known = this.host.glueByShape.get(shape);
     const id = known ?? this.host.stableId("key.hash", described, shape);
     const [hash, same] = [`@fsh.key.hash.${id}`, `@fsh.key.same.${id}`];
@@ -661,9 +690,9 @@ export class Cells<H extends CodegenHost> {
     let saved = this.host.setAside();
     const k = this.host.temp();
     this.host.emit(`${k} = load ${t}, ptr %k`);
-    const whole = this.hashed("0", k, key);
-    this.host.emit(`ret i64 ${whole}`);
-    this.defined(`define internal i64 ${hash}(ptr %k) {`);
+    this.hashed(k, key);
+    this.host.emit("ret void");
+    this.defined(`define internal void ${hash}(ptr %k, ptr %h) {`);
     this.host.takeUp(saved);
     saved = this.host.setAside();
     const [a, b, wide] = [this.host.temp(), this.host.temp(), this.host.temp()];
@@ -687,31 +716,35 @@ export class Cells<H extends CodegenHost> {
     this.host.out.push("");
   }
 
-  // `h` mixed with each part of a value of `type` in turn: a compound value through the function
-  // made for its type, which a type holding itself calls again.
-  hashed(this: Mut<this>, h: string, v: string, type: Type): string {
+  // Adds each part of a value of `type` in turn to the hash at `%h`: a compound value through the
+  // function made for its type, which a type holding itself calls again. A `loose` union's numbers
+  // hash as the same numbers held as other kinds do.
+  hashed(this: Mut<this>, v: string, type: Type, loose = false): void {
     const t = this.host.tables.typing.lower(type);
-    if (t === "null") return h;
+    if (t === "null") return;
     if (t === "string") {
-      const [bits, x] = [this.host.temp(), this.host.temp()];
-      this.host.emit(`${bits} = ptrtoint ptr ${v} to i64`);
-      this.host.emit(`${x} = call i64 @fsh_rt_key_hash(i64 ${bits}, i32 1)`);
-      return this.mixed(h, x);
+      this.host.emit(`call void @fsh_rt_key_text(ptr %h, ptr ${v})`);
+      return;
     }
     if (t === "boolean") {
       const x = this.host.temp();
       this.host.emit(`${x} = zext i1 ${v} to i64`);
-      return this.mixed(h, x);
+      this.mixed(x);
+      return;
     }
     if (isInteger(t)) {
       const info = integerInfo(t);
-      if (info.bits === 64) return this.mixed(h, v);
+      if (info.bits === 64) {
+        this.mixed(v);
+        return;
+      }
       if (info.bits < 64) {
         const x = this.host.temp();
         this.host.emit(
           `${x} = ${info.signed ? "sext" : "zext"} ${this.host.llvm(t)} ${v} to i64`,
         );
-        return this.mixed(h, x);
+        this.mixed(x);
+        return;
       }
       const [low, shifted, high] = [
         this.host.temp(),
@@ -721,97 +754,107 @@ export class Cells<H extends CodegenHost> {
       this.host.emit(`${low} = trunc i128 ${v} to i64`);
       this.host.emit(`${shifted} = lshr i128 ${v}, 64`);
       this.host.emit(`${high} = trunc i128 ${shifted} to i64`);
-      const lowMixed = this.mixed(h, low);
-      return this.mixed(lowMixed, high);
+      this.mixed(low);
+      this.mixed(high);
+      return;
     }
     if (
       typeof t === "string" ||
       this.host.tables.typing.rec(t).kind === "literal"
     )
-      return h;
+      return;
     const ll = this.host.llvm(t);
     const described = this.host.tables.typing.described(t);
-    const shape = `hash ${described} ${ll}`;
+    const shape = `hash${loose ? " loose" : ""} ${typeOwner(t)}`;
     let name = this.host.glueByShape.get(shape);
     if (name === undefined) {
       const made = `@fsh.hash.${this.host.stableId("hash", described, shape)}`;
       name = made;
       this.host.glueByShape.set(shape, made);
       const saved = this.host.setAside();
-      const parts = this.hashParts("%h", "%v", t);
-      this.host.emit(`ret i64 ${parts}`);
-      this.defined(`define internal i64 ${made}(i64 %h, ${ll} %v) {`);
+      this.hashParts("%v", t, loose);
+      this.host.emit("ret void");
+      this.defined(`define internal void ${made}(ptr %h, ${ll} %v) {`);
       this.host.takeUp(saved);
     }
-    const out = this.host.temp();
-    this.host.emit(`${out} = call i64 ${name}(i64 ${h}, ${ll} ${v})`);
-    return out;
+    this.host.emit(`call void ${name}(ptr %h, ${ll} ${v})`);
   }
 
-  // `h` mixed with a compound value's parts: a union's member index then what it holds, or an
-  // object's, an instance's or an enum member's fields, a base first.
+  // Adds a compound value's parts to the hash at `%h`: a union's member index then what it holds,
+  // or an object's, an instance's or an enum member's fields, a base first.
   hashParts(
     this: Mut<this>,
-    h: string,
     v: string,
     t: Exclude<Type, string>,
-  ): string {
+    loose: boolean,
+  ): void {
     const r = this.host.tables.typing.rec(t);
     const ll = this.host.llvm(t);
     if (r.kind === "recursive") {
       const x = this.host.temp();
       this.host.emit(`${x} = load ${this.host.llvm(r.of)}, ptr ${v}`);
-      return this.hashed(h, x, r.of);
+      this.hashed(x, r.of, loose);
+      return;
     }
     if (r.kind === "union") {
-      const [tag, wide] = [this.host.temp(), this.host.temp()];
-      this.host.emit(`${tag} = extractvalue ${ll} ${v}, 0`);
-      this.host.emit(`${wide} = zext i32 ${tag} to i64`);
-      const first = this.mixed(h, wide);
-      let u = new Conversions(this.host).branch(v, t as UnionType, "u64");
+      // Equal values hash alike, so where two members may hold one value it is hashed without the
+      // member: a literal as the value it stands for, and every number as an i128.
+      const apart = !loose && new Conversions(this.host).apart(t as UnionType);
+      if (apart) {
+        const [tag, wide] = [this.host.temp(), this.host.temp()];
+        this.host.emit(`${tag} = extractvalue ${ll} ${v}, 0`);
+        this.host.emit(`${wide} = zext i32 ${tag} to i64`);
+        this.mixed(wide);
+      }
+      const u = new Conversions(this.host).branch(v, t as UnionType, "u64");
       for (let i: usize = 0; i < u.members.length; i++) {
         const m = u.members[i]!;
-        if (this.host.kindOf(m) === "literal" || this.host.llvm(m) === "{}") {
+        const base = this.host.tables.typing.plainOf(m);
+        if (!apart && typeof base === "string" && base !== "null") {
+          const part = new Conversions(this.host).arm(u, i, v, t as UnionType);
+          const x = new Conversions(this.host).convert(part, m, base);
+          if (isInteger(base)) {
+            const wide = new Conversions(this.host).wide(x, base);
+            this.hashed(wide, "i128");
+          } else this.hashed(x, base);
+        } else if (
+          this.host.kindOf(m) === "literal" ||
+          this.host.llvm(m) === "{}"
+        ) {
           this.host.startBlock(u.cases[i]!);
-          new Conversions(this.host).armDone(u, "u64", first);
-          continue;
+        } else {
+          const part = new Conversions(this.host).arm(u, i, v, t as UnionType);
+          this.hashed(part, m, !apart && this.host.kindOf(m) === "recursive");
         }
-        const part = new Conversions(this.host).arm(u, i, v, t as UnionType);
-        const made = this.hashed(first, part, m);
-        new Conversions(this.host).armDone(u, "u64", made);
+        this.host.emit(`br label %${u.end}`);
       }
-      return new Conversions(this.host).joined(u, "u64");
+      this.host.startBlock(u.end);
+      return;
     }
     if (r.kind !== "object" && r.kind !== "class" && r.kind !== "variant") {
       assert(
         false,
         `internal error: a '${this.host.tables.typing.show(t)}' key has no hash`,
       );
-      return h;
+      return;
     }
-    let out = h;
     let i: usize = 0;
     if (r.kind === "class" && r.base !== undefined) {
       const x = this.host.temp();
       this.host.emit(`${x} = extractvalue ${ll} ${v}, 0`);
-      out = this.hashed(out, x, r.base);
+      this.hashed(x, r.base);
       i = 1;
     }
     for (const f of r.fields) {
       const x = this.host.temp();
       this.host.emit(`${x} = extractvalue ${ll} ${v}, ${i}`);
-      out = this.hashed(out, x, f.type);
+      this.hashed(x, f.type);
       i++;
     }
-    return out;
   }
 
-  // One step of the key hash: `h` xored with a word, times an odd constant.
-  mixed(this: Mut<this>, h: string, x: string): string {
-    const [xored, out] = [this.host.temp(), this.host.temp()];
-    this.host.emit(`${xored} = xor i64 ${h}, ${x}`);
-    this.host.emit(`${out} = mul i64 ${xored}, -7046029254386353131`);
-    return out;
+  mixed(this: Mut<this>, x: string): void {
+    this.host.emit(`call void @fsh_rt_key_word(ptr %h, i64 ${x})`);
   }
 
   // Puts an owned key, and for a Map its owned value, into the table: a key already there keeps
@@ -927,7 +970,8 @@ export class Cells<H extends CodegenHost> {
         held !== undefined &&
         held.kind !== "handle" &&
         held.kind !== "interior" &&
-        held.kind !== "pattern"
+        held.kind !== "pattern" &&
+        held.kind !== "brand"
       ) {
         const value = this.host.tables.typing.rec(t).value;
         const made = this.statements().copiedWhole(
@@ -1202,24 +1246,23 @@ export class Cells<H extends CodegenHost> {
       const held = this.host.alloca(kt);
       this.host.emit(`store ${kt} ${key}, ptr ${held}`);
       passed.push(`ptr ${held}`);
-    } else if (given.length > 0)
+    } else if (given.length > 0) {
+      // The callback drops the key it takes, and the map keeps this one.
+      const copy = this.host.copied(key, keyType);
       passed.push(
-        `${this.host.llvm(given[0]!)} ${this.host.convert(key, keyType, given[0]!)}`,
+        `${this.host.llvm(given[0]!)} ${this.host.convert(copy, keyType, given[0]!)}`,
       );
+    }
     const hooks = new Hooks<H>(undefined, move (cg: Mut<H>) => {
       cg.dispose(key, keyType);
       new Dynamic(cg).dropStashed(env, closure);
     });
     const returns = this.host.tables.typing.rec(closure).returns;
     const args = passed.slice(0, this.host.bodyAt(target).params.length as i64);
-    const gives = this.transfers().invoke(
-      target,
-      env,
-      args,
-      exprKey(e),
-      hooks,
-    )!;
-    const v = this.transfers().resultAs(gives, returns, valueType, {
+    const gives = this.transfers().invoke(target, env, args, exprKey(e), hooks);
+    // A callback giving nothing gives `undefined`.
+    const made = gives ?? "zeroinitializer";
+    const v = this.transfers().resultAs(made, returns, valueType, {
       start: callback.start,
       end: callback.end,
     });
@@ -1253,10 +1296,15 @@ export class Cells<H extends CodegenHost> {
       this.statements().loopSlot(s, 1, "i64"),
     ];
     const kept = this.statements().frameKept(s);
-    if (
+    const chosen = this.statements().loopChosen(s, s.right);
+    if (chosen !== undefined) {
+      const v = this.host.temp();
+      this.host.emit(`${v} = load ptr, ptr ${chosen}`);
+      this.host.emit(`store ptr ${v}, ptr ${held}`);
+    } else if (
       kept !== undefined
         ? this.host.kindOf(kept) === "map"
-        : this.host.fresh(s.right)
+        : loopOwns(this.host.tables, this.host.current, s.right)
     ) {
       this.transfers().own(held, t);
       const line = `store ptr ${this.transfers().owned(s.right)}, ptr ${held}`;

@@ -55,8 +55,9 @@ async function mapWorker<T, R>(
   let done: { index: i64; value: R }[] = [];
   while (true) {
     const next = work.queue.update((q): { index: i64; item: T } | null => {
-      const item = q.left.pop();
-      if (item === undefined) return null;
+      if (q.left.length === 0) return null;
+      // Not '!', which would panic on an item that is null.
+      const item = q.left.pop() as T;
       const index = q.taken;
       q.taken += 1;
       return { index, item };
@@ -106,13 +107,43 @@ export async function mapConcurrent<T, R>(
 // One item on its way through mapStream, with its place in the source.
 type StreamSlot<T> = { index: i64; value: T };
 
+// Closes a channel when what feeds it ends, finished, panicked or dropped, so whoever waits on it
+// wakes.
+class Closing<T> {
+  private ch: Channel<T>;
+  constructor(ch: Channel<T>) {
+    this.ch = ch;
+  }
+  [Symbol.dispose](): void {
+    this.ch.close();
+  }
+}
+
+// The task that feeds a stage, stopped where it waits when the stage's consumer leaves before the
+// end: with nobody left to receive, a send would wait for ever.
+class Feeding {
+  #task: JoinHandle<void>[];
+  constructor(task: JoinHandle<void>) {
+    this.#task = [task];
+  }
+  // Waits for the task to end, passing its panic on.
+  async done(this: Mut<this>): Promise<void> {
+    const task = this.#task.pop();
+    if (task !== null) await task;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    const task = this.#task.pop();
+    if (task !== null) task.abort();
+  }
+}
+
 async function bufferFill<T>(
   source: AsyncGenerator<T>,
-  ch: Channel<T>,
+  ch: Channel<{ value: T }>,
 ): Promise<void> {
+  using _closing = new Closing<{ value: T }>(ch.clone());
   let s = source;
-  for await (const v of s) await ch.send(v);
-  ch.close();
+  for await (const value of s) await ch.send({ value });
 }
 
 // The source's items, read ahead by a task of their own while the consumer works, up to capacity
@@ -122,14 +153,15 @@ export async function* buffered<T>(
   capacity: i64,
 ): AsyncGenerator<T> {
   assert(capacity >= 1, "buffered's capacity must be at least 1");
-  const ch = new Channel<T>(capacity);
-  const producer = spawn(bufferFill<T>(source, ch.clone()));
+  // Each item wrapped, as a Channel can't carry one that is null.
+  const ch = new Channel<{ value: T }>(capacity);
+  using producer = new Feeding(spawn(bufferFill<T>(source, ch.clone())));
   while (true) {
     const v = await ch.receive();
     if (v === null) break;
-    yield v;
+    yield v.value;
   }
-  await producer;
+  await producer.done();
 }
 
 // Hands the source's items to the workers, each only once the consumer has made room for it.
@@ -169,6 +201,7 @@ async function streamPool<T, R>(
   output: Channel<StreamSlot<R>>,
   credits: Channel<boolean>,
 ): Promise<void> {
+  using _closing = new Closing<StreamSlot<R>>(output.clone());
   const input = new Channel<StreamSlot<T>>(n);
   let workers: Promise<void>[] = [
     streamFeed<T>(source, input.clone(), credits),
@@ -176,7 +209,6 @@ async function streamPool<T, R>(
   for (let w = 0; w < n; w++)
     workers.push(streamWork<T, R>(input.clone(), output.clone(), fn.clone()));
   await Promise.all(workers);
-  output.close();
 }
 
 // fn's result for each of the source's items, in the source's order, with at most concurrency
@@ -191,8 +223,16 @@ export async function* mapStream<T, R>(
   const output = new Channel<StreamSlot<R>>(concurrency);
   const credits = new Channel<boolean>(concurrency);
   for (let i = 0; i < concurrency; i++) await credits.send(true);
-  const running = spawn(
-    streamPool<T, R>(source, concurrency, fn, output.clone(), credits.clone()),
+  using running = new Feeding(
+    spawn(
+      streamPool<T, R>(
+        source,
+        concurrency,
+        fn,
+        output.clone(),
+        credits.clone(),
+      ),
+    ),
   );
   // Results that came back before the one next in order.
   let waiting: StreamSlot<R>[] = [];
@@ -217,7 +257,7 @@ export async function* mapStream<T, R>(
     }
   }
   credits.close();
-  await running;
+  await running.done();
 }
 
 // The source's items in arrays of size, the last holding what is left.
@@ -249,7 +289,7 @@ export function debounce<A>(fn: (arg: A) => void, ms: i64): (arg: A) => void {
   return (arg: A) => {
     const mine = latest.gen.add(1) + 1;
     const seen = latest.clone();
-    const run = fn.clone();
+    const run: (arg: A) => void = fn.clone();
     setTimeout(
       (v: A) => {
         if (seen.gen.load() === mine) run(v);
@@ -322,12 +362,13 @@ function throttleEnter<A>(
   });
 }
 
-// The call queued when the window ends, which opens the next window.
-function throttleLeave<A>(window: Ref<Window<A>>, ms: i64): A | undefined {
-  return window.held.update((w): A | undefined => {
+// The call queued when the window ends, in an array as its argument may be null, which opens the
+// next window.
+function throttleLeave<A>(window: Ref<Window<A>>, ms: i64): A[] {
+  return window.held.update((w): A[] => {
     w.armed = false;
-    const q = w.queued.pop();
-    if (q !== undefined) w.until = Date.now() + ms;
+    const q = w.queued.splice(0);
+    if (q.length > 0) w.until = Date.now() + ms;
     return q;
   });
 }
@@ -337,16 +378,16 @@ function throttleLeave<A>(window: Ref<Window<A>>, ms: i64): A | undefined {
 // the window ends. fn takes one argument, as debounce's does.
 export function throttle<A>(fn: (arg: A) => void, ms: i64): (arg: A) => void {
   const window = newWindow<A>();
+  const call: (arg: A) => void = fn;
   return (arg: A) => {
     let go = throttleEnter<A>(window, ms, arg);
-    const first = go.lead.pop();
-    if (first !== undefined) fn(first);
+    if (go.lead.length > 0) call(go.lead.pop() as A);
     if (go.wait <= 0) return;
     const s = window.clone();
-    const run = fn.clone();
+    const run = call.clone();
     setTimeout(() => {
-      const last = throttleLeave<A>(s, ms);
-      if (last !== undefined) run(last);
+      let last = throttleLeave<A>(s, ms);
+      if (last.length > 0) run(last.pop() as A);
     }, go.wait);
   };
 }
@@ -360,8 +401,8 @@ export function throttleAsync<A>(
   const window = newWindow<A>();
   return (arg: A) => {
     let go = throttleEnter<A>(window, ms, arg);
-    const first = go.lead.pop();
-    if (first !== undefined) {
+    if (go.lead.length > 0) {
+      const first = go.lead.pop() as A;
       const run = fn.clone();
       setTimeout((v: A) => runAsync<A>(run.clone(), v), 0, first);
     }
@@ -377,8 +418,8 @@ async function throttleTrail<A>(
   ms: i64,
   run: (arg: A) => Promise<void>,
 ): Promise<void> {
-  const last = throttleLeave<A>(window, ms);
-  if (last !== undefined) await run(last);
+  let last = throttleLeave<A>(window, ms);
+  if (last.length > 0) await run(last.pop() as A);
 }
 
 async function runAsync<A>(
@@ -386,17 +427,6 @@ async function runAsync<A>(
   arg: A,
 ): Promise<void> {
   await run(arg);
-}
-
-// Closes a call's channel when the call ends, finished or dropped, so the callers waiting on it wake.
-class CallDone {
-  private done: Channel<boolean>;
-  constructor(done: Channel<boolean>) {
-    this.done = done;
-  }
-  [Symbol.dispose](): void {
-    this.done.close();
-  }
 }
 
 // Shares one in-flight call per key among the callers asking for it together, as Go's
@@ -462,7 +492,7 @@ export class Singleflight<K, V> {
       );
       const flight = found.flight;
       if (found.leads) {
-        using _done = new CallDone(flight.done.clone());
+        using _done = new Closing<boolean>(flight.done.clone());
         const value = await pending;
         const kept = value.clone();
         flight.value.update((v) => {
@@ -523,6 +553,8 @@ export class DataLoader<K, V> {
           index: i64;
           leads: boolean;
         } => {
+          // A first load dropped before its batch was taken leaves it here, ended.
+          if (o.length > 0 && o[0].done.isClosed) o.pop();
           const leads = o.length === 0;
           if (leads)
             o.push(
@@ -547,7 +579,7 @@ export class DataLoader<K, V> {
       const batch = joined.batch;
       const index = joined.index;
       if (joined.leads) {
-        using _done = new CallDone(batch.done.clone());
+        using _done = new Closing<boolean>(batch.done.clone());
         await yieldNow();
         this.open.update((o) => {
           o.pop();

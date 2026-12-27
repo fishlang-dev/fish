@@ -830,9 +830,9 @@ async function main(): Promise<void> {
 }
 // case: async_generator_moved_at_abandoned_await
 // expect: -1
-// panic: async generator moved while paused at this 'await'
-// The loser of the race leaves the generator at its `await`, where the reference into its own
-// variable would point at the frame's old place once the generator is in the array.
+// expect: 4
+// The loser of the race leaves the generator at its `await`, holding a reference into its own
+// variable, and it goes on from there in the array.
 class R {
   v: i64;
   name: string;
@@ -865,7 +865,7 @@ async function main(): Promise<void> {
 }
 // case: async_generator_moved_while_awaiting_function
 // expect: -1
-// panic: async generator moved while paused at this 'await'
+// expect: 14
 // The awaited function's frame lies in the generator's, and its closure points into it.
 type N = { v: i64; name: string };
 async function work(n: Ref<N>, ms: i64): Promise<i64> {
@@ -896,7 +896,7 @@ async function main(): Promise<void> {
 }
 // case: async_generator_moved_while_awaiting_method
 // expect: -1
-// panic: async generator moved while paused at this 'await'
+// expect: 44
 // The awaited method borrows the generator's own variable as `this`.
 class R {
   v: i64;
@@ -930,4 +930,814 @@ async function main(): Promise<void> {
   let gs = [g];
   for (let j = 0; j < 40; j++) gs.push(ag(1));
   console.log(await first(gs[0]!));
+}
+// case: async_generator_moved_at_await_dropped
+// expect: array
+// expect: drop aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+// expect: field
+// expect: drop ffffffffffffffffffffffffffffff
+// expect: map
+// expect: drop mmmmmmmmmmmmmmmmmmmmmmmmmmmmmm
+// expect: returned
+// expect: drop rrrrrrrrrrrrrrrrrrrrrrrrrrrrrr
+// expect: swapped
+// expect: drop ssssssssssssssssssssssssssssss
+// expect: end
+// The disposer reads the generator's own variable, wherever the generator was moved before its drop.
+class D {
+  constructor(public r: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(`drop ${this.r}`);
+  }
+}
+async function* ag(k: string): AsyncGenerator<i64> {
+  const w = k.repeat(30);
+  {
+    using d = new D(w);
+    await sleep(1000);
+    console.log(d.r);
+  }
+  yield 1;
+}
+async function step<G extends AsyncGenerator<i64>>(g: Mut<G>): Promise<void> {
+  await g.next();
+}
+async function pause<G extends AsyncGenerator<i64>>(g: Mut<G>): Promise<void> {
+  await Promise.race([step(g), sleep(1)]);
+}
+function pass<G>(g: G): G {
+  let held = [g];
+  return held.pop()!;
+}
+async function array(): Promise<void> {
+  let g = ag("a");
+  await pause(g);
+  let gs = [g];
+  for (let i = 0; i < 20; i++) gs.push(ag("n"));
+  console.log("array");
+}
+async function field(): Promise<void> {
+  let g = ag("f");
+  await pause(g);
+  const o = { n: 1, g };
+  console.log(o.n === 1 ? "field" : "");
+}
+async function map(): Promise<void> {
+  let g = ag("m");
+  await pause(g);
+  let m = new Map<i64, typeof g>();
+  m.set(0, g);
+  for (let i = 1; i < 20; i++) m.set(i, ag("n"));
+  console.log("map");
+}
+async function returned(): Promise<void> {
+  let g = ag("r");
+  await pause(g);
+  let h = pass(g);
+  console.log("returned");
+}
+async function swapped(): Promise<void> {
+  let g = ag("s");
+  await pause(g);
+  let h = ag("n");
+  [g, h] = [h, g];
+  console.log("swapped");
+}
+async function main(): Promise<void> {
+  await array();
+  await field();
+  await map();
+  await returned();
+  await swapped();
+  console.log("end");
+}
+// case: async_generator_moved_at_await_resumed
+// expect: xxxxxxxxxxxxxxxxxxxx1
+// expect: xxxxxxxxxxxxxxxxxxxx1
+// expect: yyyyyyyyyyyyyyyyyyyy1
+// expect: xxxxxxxxxxxxxxxxxxxx2
+// expect: yyyyyyyyyyyyyyyyyyyy2
+// expect: end
+// A loop over the generator's own array, paused at an `await` in its body, goes on after a move:
+// once with `next()` and to its end, on a task, with `for await`.
+async function* ag(): AsyncGenerator<string> {
+  const xs: [string, string] = ["x".repeat(20), "y".repeat(20)];
+  for (let i = 1; i < 3; i++)
+    for (const x of xs) {
+      await sleep(30);
+      yield `${x}${i}`;
+    }
+}
+async function step<G extends AsyncGenerator<string>>(
+  g: Mut<G>,
+): Promise<void> {
+  const a = await g.next();
+  if (a.done === false) console.log(a.value);
+}
+async function rest<G extends AsyncGenerator<string>>(g: G): Promise<void> {
+  for await (const x of g) console.log(x);
+}
+async function main(): Promise<void> {
+  let g = ag();
+  await Promise.race([step(g), sleep(1)]);
+  let gs = [g];
+  for (let i = 0; i < 20; i++) gs.push(ag());
+  await step(gs[0]!);
+  gs.reverse();
+  let h = gs.pop()!;
+  await Promise.race([step(gs[0]!), sleep(1)]);
+  await step(gs[0]!);
+  await Promise.race([step(h), sleep(1)]);
+  await spawn(rest(h));
+  console.log("end");
+}
+// case: async_generator_copied
+// expect: aaaaaaaaaa
+// expect: after aaaaaaaaaa
+// expect: bbbbbbbbbb
+// expect: after aaaaaaaaaa
+// expect: bbbbbbbbbb
+// A copy goes on from where the generator was, in a frame of its own.
+async function* ag(): AsyncGenerator<string> {
+  const xs: [string, string] = ["a".repeat(10), "b".repeat(10)];
+  for (const x of xs) {
+    yield x.clone();
+    console.log(`after ${x}`);
+  }
+}
+async function step<G extends AsyncGenerator<string>>(
+  g: Mut<G>,
+): Promise<void> {
+  const a = await g.next();
+  if (a.done === false) console.log(a.value);
+}
+async function main(): Promise<void> {
+  let gs = [ag()];
+  await step(gs[0]!);
+  let copy = gs.clone();
+  await step(gs[0]!);
+  gs = [];
+  await step(copy[0]!);
+}
+// case: async_generator_copied_at_abandoned_await
+// expect: paused
+// panic: it is paused at an 'await', by a 'next()' dropped before it finished, so it can't be copied
+async function* ag(): AsyncGenerator<string> {
+  const w = "w".repeat(20);
+  const r: Ref<string> = w;
+  await sleep(1000);
+  yield r.clone();
+}
+async function step<G extends AsyncGenerator<string>>(
+  g: Mut<G>,
+): Promise<void> {
+  await g.next();
+}
+async function main(): Promise<void> {
+  let gs = [ag()];
+  await Promise.race([step(gs[0]!), sleep(1)]);
+  console.log("paused");
+  let copy = gs.clone();
+  console.log(copy.length);
+}
+// case: generator_copied_while_borrowing
+// expect: array refused
+// expect: param refused
+// expect: field refused
+// expect: map refused
+// expect: set refused
+// expect: refLocal refused
+// expect: mutLocal refused
+// expect: nested refused
+// expect: holder refused
+// expect: holders refused
+// expect: tested refused
+// expect: temporary refused
+// expect: inFixed refused
+// expect: delegated refused
+// expect: inner refused
+// expect: wholeFixed abcabcabcabcabcabcabcabcabc2
+// expect: owned abcabcabcabcabcabcabcabcabc2
+// expect: text b-
+// expect: indexed abcabcabcabcabcabcabcabcabc2
+// expect: over abcabcabcabcabcabcabcabcabc2
+// Paused where it still uses a reference into what it owns on the heap, a generator can't be copied,
+// since the copy's would lead into the original. Anywhere else it can.
+type Held = { items: string[]; n: i64 };
+type Lent = { r: Ref<string>; n: i64 };
+type Shape = { kind: "some"; items: string[] } | { kind: "none" };
+class Named {
+  constructor(public name: string) {}
+}
+function* array(t: string, _ps: string[]): Generator<string> {
+  const xs = [t + "1", t + "2"];
+  for (const x of xs) yield x.clone();
+}
+function* param(t: string, ps: string[]): Generator<string> {
+  for (const x of ps) yield x.clone();
+}
+function* field(t: string, _ps: string[]): Generator<string> {
+  const o: Held = { items: [t + "1", t + "2"], n: 1 };
+  for (const x of o.items) yield x.clone();
+}
+function* map(t: string, _ps: string[]): Generator<string> {
+  const m = new Map<string, string>([
+    ["k", t],
+    ["l", t],
+  ]);
+  for (const [k, v] of m) yield k + v;
+}
+function* set(t: string, _ps: string[]): Generator<string> {
+  const s = new Set<string>([t + "1", t + "2"]);
+  for (const x of s) yield x.clone();
+}
+function* refLocal(t: string, _ps: string[]): Generator<string> {
+  const xs = [t + "1", t + "2"];
+  const r: Ref<string> = xs[1]!;
+  yield "ref";
+  yield r.clone();
+}
+function* mutLocal(t: string, _ps: string[]): Generator<string> {
+  let xs = [t + "1", t + "2"];
+  const r: Mut<string> = xs[1]!;
+  yield "mut";
+  r += "!";
+  yield xs[1]!.clone();
+}
+function* nested(t: string, _ps: string[]): Generator<string> {
+  const ys = [[t + "1"], [t + "2", t + "3"]];
+  const r: Ref<string[]> = ys[1]!;
+  for (const x of r) yield x.clone();
+}
+function* holder(t: string, _ps: string[]): Generator<string> {
+  const xs = [t + "1", t + "2"];
+  const h: Lent = { r: xs[0]!, n: 1 };
+  yield "holder";
+  yield h.r.clone();
+}
+function* holders(t: string, _ps: string[]): Generator<string> {
+  const xs = [t + "1", t + "2"];
+  const rs: Ref<string>[] = [xs[1]!, xs[0]!];
+  yield "holders";
+  yield rs[1]!.clone();
+}
+function* tested(t: string, _ps: string[]): Generator<string> {
+  const us: Shape[] = [{ kind: "some", items: [t + "1", t + "2"] }];
+  if (us[0]! matches { kind: "some", items }) {
+    yield "tested";
+    yield items[1]!.clone();
+  }
+}
+function* temporary(t: string, _ps: string[]): Generator<string> {
+  for (const p of [new Named(t + "1"), new Named(t + "2")]) {
+    yield "temporary";
+    yield p.name.clone();
+  }
+}
+function* inFixed(t: string, _ps: string[]): Generator<string> {
+  const a: FixedArray<Held, 2> = [
+    { items: [t + "1"], n: 1 },
+    { items: [t + "2"], n: 2 },
+  ];
+  const r: Ref<string> = a[1].items[0]!;
+  yield "in fixed";
+  yield r.clone();
+}
+function* delegated(t: string, ps: string[]): Generator<string> {
+  yield* array(t, ps);
+}
+function* inner(t: string, ps: string[]): Generator<string> {
+  let g = array(t, ps);
+  const a = g.next();
+  yield a.done === false ? a.value : "none";
+  yield "past";
+}
+function* wholeFixed(t: string, _ps: string[]): Generator<string> {
+  const a: FixedArray<Held, 2> = [
+    { items: [t + "1"], n: 1 },
+    { items: [t + "2"], n: 2 },
+  ];
+  const r: Ref<Held> = a[1];
+  yield "whole";
+  yield r.items[0]!.clone();
+}
+function* owned(t: string, _ps: string[]): Generator<string> {
+  for (const x of [t + "1", t + "2"]) yield x.clone();
+}
+function* text(t: string, _ps: string[]): Generator<string> {
+  for (const c of t) yield c + "-";
+}
+function* indexed(t: string, _ps: string[]): Generator<string> {
+  const xs = [t + "1", t + "2"];
+  for (let i = 0; i < 2; i++) yield xs[i]!.clone();
+}
+function* over(t: string, _ps: string[]): Generator<string> {
+  const xs = [t + "1", t + "2"];
+  for (const x of xs) if (x === "") yield "never";
+  yield xs[0]!.clone();
+  yield xs[1]!.clone();
+}
+async function copied<G extends Generator<string>>(
+  name: string,
+  g: G,
+): Promise<void> {
+  const task = spawn(
+    (async () => {
+      let gs = [g];
+      gs[0]!.next();
+      let copy = gs.clone();
+      gs = [];
+      const a = copy[0]!.next();
+      return a.done === false ? a.value : "done";
+    })(),
+  );
+  try {
+    console.log(name, await task.join());
+  } catch {
+    console.log(name, "refused");
+  }
+}
+async function main(): Promise<void> {
+  const t = "abc".repeat(9);
+  await copied("array", array(t, [t, t + "p"]));
+  await copied("param", param(t, [t, t + "p"]));
+  await copied("field", field(t, [t, t + "p"]));
+  await copied("map", map(t, [t, t + "p"]));
+  await copied("set", set(t, [t, t + "p"]));
+  await copied("refLocal", refLocal(t, [t, t + "p"]));
+  await copied("mutLocal", mutLocal(t, [t, t + "p"]));
+  await copied("nested", nested(t, [t, t + "p"]));
+  await copied("holder", holder(t, [t, t + "p"]));
+  await copied("holders", holders(t, [t, t + "p"]));
+  await copied("tested", tested(t, [t, t + "p"]));
+  await copied("temporary", temporary(t, [t, t + "p"]));
+  await copied("inFixed", inFixed(t, [t, t + "p"]));
+  await copied("delegated", delegated(t, [t, t + "p"]));
+  await copied("inner", inner(t, [t, t + "p"]));
+  await copied("wholeFixed", wholeFixed(t, [t, t + "p"]));
+  await copied("owned", owned(t, [t, t + "p"]));
+  await copied("text", text(t, [t, t + "p"]));
+  await copied("indexed", indexed(t, [t, t + "p"]));
+  await copied("over", over(t, [t, t + "p"]));
+}
+// case: async_generator_copied_while_borrowing
+// expect: array refused
+// expect: param refused
+// expect: field refused
+// expect: map refused
+// expect: set refused
+// expect: refLocal refused
+// expect: mutLocal refused
+// expect: nested refused
+// expect: holder refused
+// expect: holders refused
+// expect: tested refused
+// expect: temporary refused
+// expect: inFixed refused
+// expect: delegated refused
+// expect: inner refused
+// expect: wholeFixed abcabcabcabcabcabcabcabcabc2
+// expect: owned abcabcabcabcabcabcabcabcabc2
+// expect: text b-
+// expect: indexed abcabcabcabcabcabcabcabcabc2
+// expect: over abcabcabcabcabcabcabcabcabc2
+// Paused where it still uses a reference into what it owns on the heap, a generator can't be copied,
+// since the copy's would lead into the original. Anywhere else it can.
+type Held = { items: string[]; n: i64 };
+type Lent = { r: Ref<string>; n: i64 };
+type Shape = { kind: "some"; items: string[] } | { kind: "none" };
+class Named {
+  constructor(public name: string) {}
+}
+async function* array(t: string, _ps: string[]): AsyncGenerator<string> {
+  const xs = [t + "1", t + "2"];
+  for (const x of xs) yield x.clone();
+}
+async function* param(t: string, ps: string[]): AsyncGenerator<string> {
+  for (const x of ps) yield x.clone();
+}
+async function* field(t: string, _ps: string[]): AsyncGenerator<string> {
+  const o: Held = { items: [t + "1", t + "2"], n: 1 };
+  for (const x of o.items) yield x.clone();
+}
+async function* map(t: string, _ps: string[]): AsyncGenerator<string> {
+  const m = new Map<string, string>([
+    ["k", t],
+    ["l", t],
+  ]);
+  for (const [k, v] of m) yield k + v;
+}
+async function* set(t: string, _ps: string[]): AsyncGenerator<string> {
+  const s = new Set<string>([t + "1", t + "2"]);
+  for (const x of s) yield x.clone();
+}
+async function* refLocal(t: string, _ps: string[]): AsyncGenerator<string> {
+  const xs = [t + "1", t + "2"];
+  const r: Ref<string> = xs[1]!;
+  yield "ref";
+  yield r.clone();
+}
+async function* mutLocal(t: string, _ps: string[]): AsyncGenerator<string> {
+  let xs = [t + "1", t + "2"];
+  const r: Mut<string> = xs[1]!;
+  yield "mut";
+  r += "!";
+  yield xs[1]!.clone();
+}
+async function* nested(t: string, _ps: string[]): AsyncGenerator<string> {
+  const ys = [[t + "1"], [t + "2", t + "3"]];
+  const r: Ref<string[]> = ys[1]!;
+  for (const x of r) yield x.clone();
+}
+async function* holder(t: string, _ps: string[]): AsyncGenerator<string> {
+  const xs = [t + "1", t + "2"];
+  const h: Lent = { r: xs[0]!, n: 1 };
+  yield "holder";
+  yield h.r.clone();
+}
+async function* holders(t: string, _ps: string[]): AsyncGenerator<string> {
+  const xs = [t + "1", t + "2"];
+  const rs: Ref<string>[] = [xs[1]!, xs[0]!];
+  yield "holders";
+  yield rs[1]!.clone();
+}
+async function* tested(t: string, _ps: string[]): AsyncGenerator<string> {
+  const us: Shape[] = [{ kind: "some", items: [t + "1", t + "2"] }];
+  if (us[0]! matches { kind: "some", items }) {
+    yield "tested";
+    yield items[1]!.clone();
+  }
+}
+async function* temporary(t: string, _ps: string[]): AsyncGenerator<string> {
+  for (const p of [new Named(t + "1"), new Named(t + "2")]) {
+    yield "temporary";
+    yield p.name.clone();
+  }
+}
+async function* inFixed(t: string, _ps: string[]): AsyncGenerator<string> {
+  const a: FixedArray<Held, 2> = [
+    { items: [t + "1"], n: 1 },
+    { items: [t + "2"], n: 2 },
+  ];
+  const r: Ref<string> = a[1].items[0]!;
+  yield "in fixed";
+  yield r.clone();
+}
+async function* delegated(t: string, ps: string[]): AsyncGenerator<string> {
+  for await (const x of array(t, ps)) yield x;
+}
+async function* inner(t: string, ps: string[]): AsyncGenerator<string> {
+  let g = array(t, ps);
+  const a = await g.next();
+  yield a.done === false ? a.value : "none";
+  yield "past";
+}
+async function* wholeFixed(t: string, _ps: string[]): AsyncGenerator<string> {
+  const a: FixedArray<Held, 2> = [
+    { items: [t + "1"], n: 1 },
+    { items: [t + "2"], n: 2 },
+  ];
+  const r: Ref<Held> = a[1];
+  yield "whole";
+  yield r.items[0]!.clone();
+}
+async function* owned(t: string, _ps: string[]): AsyncGenerator<string> {
+  for (const x of [t + "1", t + "2"]) yield x.clone();
+}
+async function* text(t: string, _ps: string[]): AsyncGenerator<string> {
+  for (const c of t) yield c + "-";
+}
+async function* indexed(t: string, _ps: string[]): AsyncGenerator<string> {
+  const xs = [t + "1", t + "2"];
+  for (let i = 0; i < 2; i++) yield xs[i]!.clone();
+}
+async function* over(t: string, _ps: string[]): AsyncGenerator<string> {
+  const xs = [t + "1", t + "2"];
+  for (const x of xs) if (x === "") yield "never";
+  yield xs[0]!.clone();
+  yield xs[1]!.clone();
+}
+async function copied<G extends AsyncGenerator<string>>(
+  name: string,
+  g: G,
+): Promise<void> {
+  const task = spawn(
+    (async () => {
+      let gs = [g];
+      await gs[0]!.next();
+      let copy = gs.clone();
+      gs = [];
+      const a = await copy[0]!.next();
+      return a.done === false ? a.value : "done";
+    })(),
+  );
+  try {
+    console.log(name, await task.join());
+  } catch {
+    console.log(name, "refused");
+  }
+}
+async function main(): Promise<void> {
+  const t = "abc".repeat(9);
+  await copied("array", array(t, [t, t + "p"]));
+  await copied("param", param(t, [t, t + "p"]));
+  await copied("field", field(t, [t, t + "p"]));
+  await copied("map", map(t, [t, t + "p"]));
+  await copied("set", set(t, [t, t + "p"]));
+  await copied("refLocal", refLocal(t, [t, t + "p"]));
+  await copied("mutLocal", mutLocal(t, [t, t + "p"]));
+  await copied("nested", nested(t, [t, t + "p"]));
+  await copied("holder", holder(t, [t, t + "p"]));
+  await copied("holders", holders(t, [t, t + "p"]));
+  await copied("tested", tested(t, [t, t + "p"]));
+  await copied("temporary", temporary(t, [t, t + "p"]));
+  await copied("inFixed", inFixed(t, [t, t + "p"]));
+  await copied("delegated", delegated(t, [t, t + "p"]));
+  await copied("inner", inner(t, [t, t + "p"]));
+  await copied("wholeFixed", wholeFixed(t, [t, t + "p"]));
+  await copied("owned", owned(t, [t, t + "p"]));
+  await copied("text", text(t, [t, t + "p"]));
+  await copied("indexed", indexed(t, [t, t + "p"]));
+  await copied("over", over(t, [t, t + "p"]));
+}
+// case: generator_copied_with_unset_locals
+// expect: 0 start 1 1 370370367037037036703703703670 1
+// expect: 1 1 1 370370367037037036703703703670 1 moved
+// expect: 2 moved 1 1 370370367037037036703703703670 123456789012345678901234567890 1
+// expect: 3 1 1 370370367037037036703703703670 123456789012345678901234567890 1 done
+// expect: 4 done done
+// A copy leaves empty what the generator hasn't made yet, or has moved out.
+type Bag = { m: Map<string, bigint>; b: bigint; s: Set<i64> };
+function bag(): Bag {
+  return {
+    m: new Map([["k", 5n]]),
+    b: 123456789012345678901234567890n,
+    s: new Set([7]),
+  };
+}
+function* ag(): Generator<string> {
+  yield "start";
+  const m = new Map<string, string>([["k", "v".repeat(20)]]);
+  const s = new Set<string>(["s".repeat(20)]);
+  const b = 123456789012345678901234567890n * 3n;
+  const all = bag();
+  yield `${m.size} ${s.size} ${b} ${all.m.size}`;
+  const taken = [m];
+  const [moved, big] = [s, b];
+  const rest: Bag = all;
+  yield "moved";
+  yield `${taken[0]!.size} ${moved.size} ${big} ${rest.b} ${rest.s.size}`;
+}
+function step<G extends Generator<string>>(g: Mut<G>): string {
+  const a = g.next();
+  return a.done === false ? a.value : "done";
+}
+async function main(): Promise<void> {
+  for (let n = 0; n < 5; n++) {
+    let gs = [ag()];
+    for (let i = 0; i < n; i++) step(gs[0]!);
+    let copy = gs.clone();
+    gs = [];
+    console.log(n, step(copy[0]!), step(copy[0]!));
+  }
+}
+// case: async_generator_copied_with_unset_locals
+// expect: 0 start 1 1 370370367037037036703703703670 1
+// expect: 1 1 1 370370367037037036703703703670 1 moved
+// expect: 2 moved 1 1 370370367037037036703703703670 123456789012345678901234567890 1
+// expect: 3 1 1 370370367037037036703703703670 123456789012345678901234567890 1 done
+// expect: 4 done done
+// A copy leaves empty what the generator hasn't made yet, or has moved out.
+type Bag = { m: Map<string, bigint>; b: bigint; s: Set<i64> };
+function bag(): Bag {
+  return {
+    m: new Map([["k", 5n]]),
+    b: 123456789012345678901234567890n,
+    s: new Set([7]),
+  };
+}
+async function* ag(): AsyncGenerator<string> {
+  yield "start";
+  const m = new Map<string, string>([["k", "v".repeat(20)]]);
+  const s = new Set<string>(["s".repeat(20)]);
+  const b = 123456789012345678901234567890n * 3n;
+  const all = bag();
+  yield `${m.size} ${s.size} ${b} ${all.m.size}`;
+  const taken = [m];
+  const [moved, big] = [s, b];
+  const rest: Bag = all;
+  yield "moved";
+  yield `${taken[0]!.size} ${moved.size} ${big} ${rest.b} ${rest.s.size}`;
+}
+async function step<G extends AsyncGenerator<string>>(
+  g: Mut<G>,
+): Promise<string> {
+  const a = await g.next();
+  return a.done === false ? a.value : "done";
+}
+async function main(): Promise<void> {
+  for (let n = 0; n < 5; n++) {
+    let gs = [ag()];
+    for (let i = 0; i < n; i++) await step(gs[0]!);
+    let copy = gs.clone();
+    gs = [];
+    console.log(n, await step(copy[0]!), await step(copy[0]!));
+  }
+}
+// case: generator_copied_in_loop
+// expect: a
+// panic: it is paused at a 'yield' where it still uses a reference into an array, a Map or another value of its own
+function* ag(): Generator<string> {
+  const xs = ["a", "b"];
+  for (const x of xs) yield x.clone();
+}
+function main() {
+  let gs = [ag()];
+  const a = gs[0]!.next();
+  if (a.done === false) console.log(a.value);
+  const copy = gs.clone();
+  console.log(copy.length);
+}
+// case: generator_two_panics_moved
+// expect: 1
+// expect: drop x
+// expect: drop o
+// expect: caught
+// expect: 1
+// expect: drop x
+// expect: caught
+// A disposer that panics while another panic leaves a generator stops its cleanup part way. What
+// is left refers to where the generator was, so once it has moved none of that is dropped.
+class Held {
+  constructor(public n: i64) {}
+  view(this: Ref<this>): View {
+    return new View(this.n);
+  }
+  [Symbol.dispose](): void {
+    console.log("drop held", this.n);
+  }
+}
+class View {
+  constructor(public n: Ref<i64>) {}
+  [Symbol.dispose](): void {
+    console.log("drop view", this.n);
+  }
+}
+class Fails {
+  [Symbol.dispose](): void {
+    console.log("drop x");
+    panic("disposer");
+  }
+}
+class Loud {
+  [Symbol.dispose](): void {
+    console.log("drop o");
+  }
+}
+function use(x: Ref<Fails>, k: i64): i64 {
+  return k;
+}
+function boom(b: boolean): i64 {
+  if (b) panic("run");
+  return 1;
+}
+function* items(): Generator<i64> {
+  const held = new Held(7);
+  match (held.view()) {
+    case _ => {
+      yield 1;
+      use(new Fails(), boom(true));
+    },
+  };
+}
+async function loop(): Promise<void> {
+  using o = new Loud();
+  for (const x of items()) console.log(x);
+}
+async function kept(): Promise<void> {
+  let all = [items()];
+  const first = all[0]!.next();
+  if (first.done === false) console.log(first.value);
+  let g = all.pop()!;
+  g.next();
+}
+async function main(): Promise<void> {
+  try {
+    await spawn(loop()).join();
+  } catch (e) {
+    console.log("caught");
+  }
+  try {
+    await spawn(kept()).join();
+  } catch (e) {
+    console.log("caught");
+  }
+}
+// case: generator_two_panics_in_return
+// mode: release
+// expect: 1
+// expect: finally
+// expect: drop x
+// expect: caught
+// `return()` runs the `finally`, which panics, and then a disposer does.
+class Held {
+  constructor(public n: i64) {}
+  view(this: Ref<this>): View {
+    return new View(this.n);
+  }
+  [Symbol.dispose](): void {
+    console.log("drop held", this.n);
+  }
+}
+class View {
+  constructor(public n: Ref<i64>) {}
+  [Symbol.dispose](): void {
+    console.log("drop view", this.n);
+  }
+}
+class Fails {
+  [Symbol.dispose](): void {
+    console.log("drop x");
+    panic("disposer");
+  }
+}
+function use(x: Ref<Fails>, k: i64): i64 {
+  return k;
+}
+function boom(b: boolean): i64 {
+  if (b) panic("run");
+  return 1;
+}
+function* items(): Generator<i64> {
+  const held = new Held(7);
+  match (held.view()) {
+    case _ => {
+      try {
+        yield 1;
+      } finally {
+        console.log("finally");
+        use(new Fails(), boom(true));
+      }
+    },
+  };
+}
+async function stop(): Promise<void> {
+  for (const x of items()) {
+    console.log(x);
+    break;
+  }
+}
+async function main(): Promise<void> {
+  try {
+    await spawn(stop()).join();
+  } catch (e) {
+    console.log("caught");
+  }
+}
+// case: async_two_panics_drop_the_rest
+// expect: drop x
+// expect: drop view 7
+// expect: drop held 7
+// expect: caught
+// An async function's frame stays put, so what a second panic left in it is still dropped.
+class Held {
+  constructor(public n: i64) {}
+  view(this: Ref<this>): View {
+    return new View(this.n);
+  }
+  [Symbol.dispose](): void {
+    console.log("drop held", this.n);
+  }
+}
+class View {
+  constructor(public n: Ref<i64>) {}
+  [Symbol.dispose](): void {
+    console.log("drop view", this.n);
+  }
+}
+class Fails {
+  [Symbol.dispose](): void {
+    console.log("drop x");
+    panic("disposer");
+  }
+}
+function use(x: Ref<Fails>, k: i64): i64 {
+  return k;
+}
+function boom(b: boolean): i64 {
+  if (b) panic("run");
+  return 1;
+}
+async function work(): Promise<void> {
+  const held = new Held(7);
+  using view = held.view();
+  await sleep(1);
+  use(new Fails(), boom(true));
+}
+async function main(): Promise<void> {
+  try {
+    await spawn(work()).join();
+  } catch (e) {
+    console.log("caught");
+  }
 }

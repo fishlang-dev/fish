@@ -14,6 +14,7 @@ import type {
   Stmt,
   TypeNode,
   TypeParam,
+  type JsName,
 } from "./parser.fsh";
 import {
   nextId,
@@ -35,11 +36,14 @@ import {
   rebuiltStmts,
 } from "./rebuild.fsh";
 import { closureAssigned, patternNames } from "./flow.fsh";
+import { made } from "./match.fsh";
+import { partOf } from "./places.fsh";
 import { type Facts } from "./narrow.fsh";
 import { type RegistryHost } from "./registry.fsh";
 import { lowerDefaults } from "./defaults.fsh";
 import { lowerThisParams } from "./thisparams.fsh";
 import {
+  readsFrom,
   TypeMap,
   type InterfaceType,
   type ObjectType,
@@ -49,6 +53,7 @@ import {
   type FunctionType,
   type Integer,
   type Type,
+  type Typing,
 } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import {
@@ -73,7 +78,12 @@ import {
   type Local,
   type Raise,
 } from "./arenas.fsh";
-import { ContextState, ExpressionsState, type Context } from "./context.fsh";
+import {
+  ContextState,
+  ExpressionsState,
+  type Context,
+  type Standing,
+} from "./context.fsh";
 
 // What the body checker and its parts share: the hosts they are views over, a body's state while
 // it is checked, and the helpers its statements use.
@@ -113,12 +123,22 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   recordIterator(this: Mut<this>, s: Ref<Stmt>, call: Expr): void;
   // The binding outside a closure that one of its locals captures.
   outsideOf(l: LocalId): LocalId | "this" | undefined;
+  // The variable a binding of this body, or of one around it, stands for, where it is declared.
+  originOf(this: Mut<this>, l: LocalId): LocalId;
   // A statement of the body itself, where a constructor's field assignments and its `super`
   // call are tracked.
   /** @throws {CompileError} */
   topStatement(this: Mut<this>, s: Ref<Stmt>): Facts | undefined;
   pushScope(this: Mut<this>, scope: Map<string, LocalId>): void;
   popScope(this: Mut<this>): void;
+  // Whether the check goes on past a statement that failed with `e`, as one in a pass that is to be
+  // thrown away does, so one pass finds what every closure has the next one assume.
+  goesOn(
+    this: Mut<this>,
+    s: Ref<Stmt>,
+    e: Ref<CompileError>,
+    from: Ref<Standing>,
+  ): boolean;
   // The bindings the innermost scope holds.
   innerLocals(): LocalId[];
   narrowableId(this: Mut<this>, lId: LocalId): boolean;
@@ -162,6 +182,10 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   /** @throws {CompileError} */
   separate(this: Mut<this>, list: Mut<Stmt[]>): void;
   pausesApart(this: Mut<this>, list: Mut<Stmt[]>): void;
+  /** @throws {CompileError} */
+  earlySettled(this: Mut<this>, list: Mut<Stmt[]>, i: usize): boolean;
+  /** @throws {CompileError} */
+  pipeApart(this: Mut<this>, list: Mut<Stmt[]>, i: usize): boolean;
   // Checks a list of statements in order. What an `if` that leaves early proves holds for
   // the statements after it, and so does what an assignment sets. Gives the type each binding
   // the list writes has at its end.
@@ -276,7 +300,7 @@ export interface BodyHost<X extends CheckerHost> extends Context {
     stmts: Ref<Stmt[]>,
   ): Facts;
   /** @throws {CompileError} */
-  jumpTarget(s: Ref<Jump>): Stmt;
+  jumpTarget(this: Mut<this>, s: Ref<Jump>): Stmt;
   // Whether control never reaches the end of these statements, leaving by `return`, `break`
   // or `continue`.
   // Whether a check made here rules out what a variable or field holds, which the narrowing
@@ -350,23 +374,36 @@ export interface BodyHost<X extends CheckerHost> extends Context {
 
 // A change a nested function makes to what it captures: the variable's name, the path inside it, and
 // whether it may leave another member there. One assumed only has what was known there forgotten.
+// `at` is where a closure makes one that a check outside it doesn't survive.
 export type OwnChange = {
   name: string;
   path: string;
   whole: boolean;
   assumed?: boolean;
+  at?: Span;
 };
 
 // A narrowed binding or field path that stopped being narrowed: which of the facts held it, and
 // where.
 export type Lost = Span & { key: string; level: usize };
 
+// A variable a statement reads from a copy made before its pause, `pause` in the messages, which
+// gives the variable another value: what changes the one it holds, written from `start` to `end`,
+// would be lost.
+export type CopiedEarly = {
+  of: LocalId;
+  name: string;
+  pause: string;
+  start: usize;
+  end: usize;
+};
+
 // What one body's check keeps while it runs. Its checker is a view over it and the Checker,
 // made where it is used, and a closure's checker reaches the state of the body it is written
 // in, and that body's expression state, through `outer` and `outerExprs`.
 export class BodyState {
   instanceId: InstanceId;
-  // How many destructuring temporaries the body has named, which numbers them within it, so a
+  // How many destructuring and `return` temporaries the body has named, which numbers them within it, so a
   // body's names don't depend on what was checked before it.
   parts: usize = 0;
   // The body a closure is written in, which its body reaches back into as it is checked.
@@ -380,12 +417,20 @@ export class BodyState {
   // The nested functions of the statement lists checked so far that call one another, by each
   // one's statement, with the statements of its group, lifted together.
   groups = new Map<usize, Stmt[]>();
+  // The variables copied before a pause that gives them another value.
+  copiedEarly: CopiedEarly[] = [];
   generatorName: string;
+  // Whether it is declared to yield `void`, which `yielded` holds as `undefined`.
+  yieldsVoid: boolean;
   yielded: Type | undefined;
   // What `next(x)` sends, which a `yield` whose value is used gives.
   sends: Type | undefined;
   // What a generator declaring `Generator<T, R>` returns.
   returned: Type | undefined;
+  // The interface a generator declares it yields or returns, as `Generator<Generator<i64>>` does:
+  // it gives one type satisfying it, worked out from the body as a function's returned one is.
+  yieldedTrait: InterfaceType | undefined;
+  returnedTrait: InterfaceType | undefined;
   // An async function's declared `Promise<T>` says what it gives once awaited; its `return`s
   // give that, and calling it gives its own future, which runs nothing until awaited.
   future: FutureType | undefined;
@@ -393,10 +438,12 @@ export class BodyState {
   // A function returning a generic function type returns the one generic function it gives.
   family: FunctionType | undefined;
   inferred: Type | undefined;
-  // How many statements with a `finally` enclose the code being checked, and how many of their
-  // `finally` blocks.
+  // How many statements with a `finally` enclose the code being checked, and those whose `finally`
+  // blocks do, innermost last.
   finalizing: usize;
-  finalizers: usize;
+  finalizers: Finalizer[];
+  // How many `yield`s have been checked so far.
+  yields: usize;
   // The `await using` bindings whose scopes enclose the code being checked, innermost last.
   awaited: Awaited[];
   // This body's sight in the resolver's state, which holds the scopes its bindings are declared in.
@@ -410,6 +457,12 @@ export class BodyState {
   // paths known to be narrower at such a call.
   ownChanges: OwnChange[];
   knownAtSelf: Set<string> | undefined;
+  // The captures read as a check outside this closure narrowed them, and where the closure may give
+  // each of its captures another member.
+  trusted: Set<LocalId>;
+  replacedAt: Map<LocalId, Span>;
+  // The place a closure in this body changes that keeps the member it holds.
+  keepsMember: usize | undefined;
   // Each binding written so far, in order, and where: a write forgets what was known of it.
   written: { local: string; at: usize }[];
   // The names closures and nested functions in the body assign, which never narrow outside them.
@@ -464,6 +517,11 @@ export class BodyState {
   params: Type[];
   // A field initializer runs before the constructor's body, out of reach of its parameters.
   hidden: boolean;
+  // Whether a statement here, or in a closure written here, failed in a pass that goes on only to
+  // find what else the next one is to assume.
+  stopped: boolean;
+  // Why the first such statement of this body's own giving a value failed.
+  gaveNone: CompileError | undefined;
 
   constructor(
     instanceId: InstanceId,
@@ -478,15 +536,19 @@ export class BodyState {
     this.declared = undefined;
     this.generatorType = undefined;
     this.generatorName = "";
+    this.yieldsVoid = false;
     this.yielded = undefined;
     this.sends = undefined;
     this.returned = undefined;
+    this.yieldedTrait = undefined;
+    this.returnedTrait = undefined;
     this.future = undefined;
     this.trait = undefined;
     this.family = undefined;
     this.inferred = undefined;
     this.finalizing = 0;
-    this.finalizers = 0;
+    this.finalizers = [];
+    this.yields = 0;
     this.awaited = [];
     this.sight = 0;
     this.targets = [];
@@ -494,6 +556,9 @@ export class BodyState {
     this.lost = [];
     this.ownChanges = [];
     this.knownAtSelf = undefined;
+    this.trusted = new Set<LocalId>();
+    this.replacedAt = new Map<LocalId, Span>();
+    this.keepsMember = undefined;
     this.written = [];
     this.closureAssigned = new Set<string>();
     this.nestedLent = new Set<LocalId>();
@@ -521,6 +586,8 @@ export class BodyState {
     this.errorType = undefined;
     this.params = [];
     this.hidden = false;
+    this.stopped = false;
+    this.gaveNone = undefined;
   }
 }
 
@@ -542,7 +609,13 @@ export type Target = {
   facts?: usize;
   wanted?: boolean;
   gives?: [Expr, Type][];
+  // A loop in a `try` with a `catch`, which takes what its generator throws as it ends.
+  ends?: boolean;
 };
+
+// A `finally` block: how many targets and handlers were open where it starts, which say what a jump or
+// an error in it leaves, and whether a `yield` stops inside its `try`.
+export type Finalizer = { targets: usize; handlers: usize; yields: boolean };
 
 // The statements a destructuring assignment becomes: every part read, then every target written.
 // Where the assignment ends, which each part's read is in use until.
@@ -843,14 +916,62 @@ export function patternText(p: Ref<Pattern>): string {
   return "_";
 }
 
-// Whether an expression reads a value where it lives rather than making one.
-export function borrowed(instance: Ref<Instance>, e: Ref<Expr>): boolean {
-  if (e.kind === "ident" || e.kind === "this") return true;
-  if (e.kind === "member")
-    return !instance.calls.has(e) && borrowed(instance, e.object);
-  if (e.kind === "index" || e.kind === "nonNull")
-    return borrowed(instance, e.kind === "index" ? e.object : e.expr);
-  return false;
+// Whether a loop owns what it goes over, because it or something it is read out of is made where it
+// is read, as a field of an `Rc` is, and would be gone before the first pass. Anything else stays
+// lent to the loop where it lives. A frame's layout and codegen both ask here, for what an `if` or a
+// match binds names into as well.
+export function loopOwns(
+  tables: Mut<Tables>,
+  id: InstanceId,
+  given: Ref<Expr>,
+): boolean {
+  return readsMade(
+    tables.typing,
+    tables.arenas.instanceOf(id),
+    tables.computed,
+    tables.jsMembers,
+    tables.jsStatics,
+    tables.jsExports,
+    tables.rewrites,
+    given,
+  );
+}
+
+// What `loopOwns` answers, for the move check, which holds the instance outside the arena.
+export function readsMade(
+  typing: Mut<Typing>,
+  instance: Ref<Instance>,
+  computed: Ref<NodeSet<Expr>>,
+  jsMembers: Ref<NodeSet<Expr>>,
+  jsStatics: Ref<NodeMap<Expr, JsName>>,
+  jsExports: Ref<NodeMap<Expr, JsName>>,
+  rewrites: Ref<Rewrites>,
+  given: Ref<Expr>,
+): boolean {
+  let e: Ref<Expr> = given;
+  while (true) {
+    // What a reference points at lives where it points, wherever the reference came from.
+    if (typing.kindOf(instance.types.get(e)) === "ref") return false;
+    if (
+      made(
+        typing,
+        instance.types,
+        instance.coercions,
+        instance.calls,
+        instance.copiesOut,
+        computed,
+        jsMembers,
+        jsStatics,
+        jsExports,
+        rewrites,
+        cloneExpr(e),
+      )
+    )
+      return true;
+    if (e.kind === "index") e = partOf(e);
+    else if (readsFrom(e).id === e.id) return false;
+    else e = readsFrom(e);
+  }
 }
 
 // The name of the function a statement declares, its own or an `export default`'s.

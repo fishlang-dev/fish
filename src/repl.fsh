@@ -2,7 +2,7 @@ import type { Checked } from "./check.fsh";
 import { isItems, isRecord } from "./comptime.fsh";
 import type { CompileError } from "./diag.fsh";
 import { membersOf } from "./navigate.fsh";
-import { someNode } from "./nodes.fsh";
+import { holdsPause } from "./nodes.fsh";
 import { parse, type Stmt } from "./parser.fsh";
 import type { Type, Typing } from "./typing.fsh";
 import type { Value } from "./compilation.fsh";
@@ -152,14 +152,10 @@ export function entries(text: string): Entry[] {
       .trim();
     while (piece.endsWith(";"))
       piece = piece.slice(0, (piece.length as i64) - 1).trim();
-    const awaits = someNode(
-      { of: "stmts", node: parse(piece, { last: 0 }) },
-      (n) =>
-        (n.of === "expr" && n.node.kind === "unary" && n.node.op === "await") ||
-        (n.of === "stmt" &&
-          (n.node.kind === "forOf" || n.node.kind === "forIn") &&
-          n.node.await),
-    );
+    const awaits = holdsPause({
+      of: "stmts",
+      node: parse(piece, { last: 0 }),
+    });
     // The next kept line may begin with a bracket, so each ends in a `;` unless a block ends it.
     const ended = piece.endsWith("}") ? piece : piece + ";";
     if (DECLARATIONS.includes(s.kind))

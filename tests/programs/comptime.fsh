@@ -226,6 +226,54 @@ function main() {
 // Comptime recursion that never ends stops at the depth limit.
 function deep(n: i64): i64 { return deep(n + 1); }
 function main() { console.log(comptime deep(0)); }
+// case: comptime_depth_kept
+// expect: 990
+// Plain recursion near the depth limit is computed while compiling.
+function deep(n: i64): i64 {
+  if (n === 0) return 0;
+  return deep(n - 1) + 1;
+}
+function main() { console.log(comptime deep(990)); }
+// case: comptime_depth_nested
+// error: this comptime code nests deeper than the compiler's stack holds
+// Each call nests statements and expressions, so the stack would end long before the depth limit.
+function deep(n: i64): i64 {
+  if (n > 0) {
+    for (const x of [1]) {
+      if (x === 1) {
+        for (const y of [x]) {
+          if (y === 1) return ((1 + (deep(n - 1) + 1)) - 1);
+        }
+      }
+    }
+  }
+  return 0;
+}
+function main() { console.log(comptime deep(990)); }
+// case: comptime_depth_release
+// mode: release
+// expect: 100000
+// A call too deep to compute while compiling is left to run time.
+function deep(n: i64): i64 {
+  if (n === 0) return 0;
+  return deep(n - 1) + 1;
+}
+async function main() { console.log(deep(100000)); }
+// case: comptime_depth_nested_release
+// mode: release
+// expect: 5000 5000
+// One whose nested statements would end the compiler's stack is left to run time too, as a
+// constant's is.
+function deep(n: i64): i64 {
+  if (n > 0) {
+    for (const x of [1]) {
+      if (x === 1) return ((1 + (deep(n - 1) + 1)) - 1);
+    }
+  }
+  return 0;
+}
+const DEEP = deep(5000);
+async function main() { console.log(deep(5000), DEEP); }
 // case: comptime_divide
 // error: this comptime code panicked: attempt to divide by zero
 // Division by zero while compiling is a compile error.
@@ -704,7 +752,7 @@ function shout(comptime mode: Mode): string { return mode === Mode.Loud ? "LOUD"
 function outer(comptime m: Mode): string { return shout(m); }
 function main() { console.log(shout(Mode.Loud), outer(Mode.Loud), shout(comptime Mode.Loud)); }
 // case: comptime_param_export
-// error: an exported function can't take a comptime parameter, since C calls it with run-time values
+// error: an exported function can't take a comptime parameter, since its caller gives it run-time values
 // An exported function is called from C, with run-time values.
 export function lib(comptime n: i64): i64 { return n; }
 function main() { console.log(lib(1)); }
@@ -927,9 +975,9 @@ function main() {
   console.log(comptime both());
 }
 // case: comptime_union_equality
-// expect: other five n y false true
-// expect: other five n y false true
-// Comparing a union compares its member first, at comptime as at run time.
+// expect: five five y y true true
+// expect: five five y y true true
+// Numbers of different kinds in a union are equal by value, at comptime as at run time.
 function small(): u8 { return 5; }
 function big(): i64 { return 5; }
 function sw(x: u8 | i64): string { switch (x) { case 5: return "five"; default: return "other"; } }
@@ -938,21 +986,21 @@ function nul(x: u8 | i64 | null): string { const d: i64 = 5; return `${(x ?? d) 
 function all(): string { return `${sw(small())} ${sw(big())} ${eqLit(small())} ${eqLit(big())} ${nul(small())} ${nul(null)}`; }
 function main() { console.log(all()); console.log(comptime all()); }
 // case: comptime_union_fields
-// expect: false false false false false false false
-// expect: false false false false false false false
-// A union field of an object keeps its member when the object is baked.
-function small(): u8 { return 5; }
-function kind(x: u8 | i64): string { const b: i64 = 5; return `${x === b}`; }
-type Rec = { v: u8 | i64 };
-type Outer = { r: Rec; vs: (u8 | i64)[] };
-class Holder { v: u8 | i64; constructor() { this.v = small(); } }
-enum Box { Of(u8 | i64) }
+// expect: true true true true true true true
+// expect: true true true true true true true
+// A union field of an object keeps its member when the object is baked: an f32's 0.1 isn't an f64's.
+function small(): f32 { return 0.1; }
+function kind(x: f32 | f64): string { const near: f32 = 0.1; const wide: f64 = 0.1; return `${x === near && x !== wide}`; }
+type Rec = { v: f32 | f64 };
+type Outer = { r: Rec; vs: (f32 | f64)[] };
+class Holder { v: f32 | f64; constructor() { this.v = small(); } }
+enum Box { Of(f32 | f64) }
 function a(): Rec { return { v: small() }; }
 function b(): Rec { const r: Rec = { v: small() }; return r; }
 function c(): Holder { return new Holder(); }
 function d(): Outer { return { r: { v: small() }, vs: [small()] }; }
 function e(): Box { return Box.Of(small()); }
-function f(): Rec { let r: Rec = { v: 0 as i64 }; r.v = small(); return r; }
+function f(): Rec { let r: Rec = { v: 0.5 as f64 }; r.v = small(); return r; }
 function eb(x: Box): string { return match (x) { case Box.Of(v) => kind(v) }; }
 function main() {
   console.log(kind(a().v), kind(b().v), kind(c().v), kind(d().r.v), kind(d().vs[0]), eb(e()), kind(f().v));
@@ -960,19 +1008,19 @@ function main() {
   console.log(kind(A.v), kind(B.v), kind(C.v), kind(D.r.v), kind(D.vs[0]), eb(E), kind(F.v));
 }
 // case: comptime_union_member
-// expect: false true true false
-// expect: false true true false
+// expect: true true true false
+// expect: true true true false
 // A value entering a union keeps the member its type says, at comptime as at run time.
 function mk(): u8 | i64 { const v: u8 = 5; return v; }
-function mkf(): f32 | f64 { const v: f32 = 1.5; return v; }
+function mkf(): f32 | f64 { const v: f32 = 0.1; return v; }
 function show(x: u8 | i64): string {
   const big: i64 = 5;
   const small: u8 = 5;
   return `${x === big} ${x === small}`;
 }
 function showf(x: f32 | f64): string {
-  const a: f32 = 1.5;
-  const b: f64 = 1.5;
+  const a: f32 = 0.1;
+  const b: f64 = 0.1;
   return `${x === a} ${x === b}`;
 }
 function main() {
@@ -1437,4 +1485,1020 @@ function count(n: i64): i64 {
 }
 function main() {
   console.log(count(1000000));
+}
+// case: comptime_optional_reference_to_an_object
+type O = { x: i64 };
+class A {
+  x: i64 = 1;
+}
+type U = string | i64 | O;
+function read(v: Ref<O> | undefined): i64 {
+  return v === undefined ? -1 : v.x;
+}
+function list(v: Ref<i64[]> | null): i64 {
+  return v === null ? 0 : (v.length as i64);
+}
+function kind(v: Ref<U> | undefined): string {
+  if (v === undefined) return "-";
+  return typeof v === "string" ? v : typeof v === "number" ? `${v}` : `o${v.x}`;
+}
+function bump(v: Mut<A> | null): void {
+  let w = v;
+  if (w !== null) w.x += 1;
+}
+function all(): string {
+  const o: O = { x: 5 };
+  const u: U = { x: 4 };
+  let a = new A();
+  bump(a);
+  bump(null);
+  return `${read(o)} ${read(undefined)} ${list([1, 2])} ${list(null)} ${kind(u)} ${kind(undefined)} ${a.x}`;
+}
+function main(): void {
+  const made = comptime all();
+  console.log(made, made === all());
+}
+// expect: 5 -1 2 0 o4 - 2 true
+// case: comptime_assigns_through_a_narrowed_reference_field
+// expect: new 9 7 1 kept 8 true
+type O = { name: string };
+type Holder = { o: Mut<O> | null };
+type Numbers = { n: Mut<i64> | null; xs: Mut<i64[]> | null };
+function put(h: Mut<Holder>, name: string): void {
+  if (h.o === null) return;
+  h.o = { name };
+}
+function all(): string {
+  let o: O = { name: "old" };
+  let other: O = { name: "kept" };
+  let n = 1;
+  let m = 2;
+  let xs = [1, 2];
+  {
+    let h: Holder = { o: o };
+    put(h, "new");
+    h.o = other;
+    h.o = null;
+    put(h, "lost");
+  }
+  {
+    let h: Numbers = { n: n, xs: xs };
+    if (h.n !== null) h.n = 9;
+    if (h.xs !== null) h.xs = [7];
+    h.n = m;
+    if (h.n !== null) h.n = 8;
+  }
+  return `${o.name} ${n} ${xs[0]} ${xs.length} ${other.name} ${m}`;
+}
+function main(): void {
+  const made = comptime all();
+  console.log(made, made === all());
+}
+// case: comptime_object_is
+function is(a: f64, b: f64): boolean {
+  return Object.is(a, b)
+}
+function held(a: unknown, b: unknown): boolean {
+  return Object.is(a, b)
+}
+function option(a: f64 | null, b: f64 | null): boolean {
+  return Object.is(a, b)
+}
+function answers(): string {
+  const nan: f64 = 0.0 / 0.0
+  return `${is(nan, nan)} ${is(0.0, -0.0)} ${is(-0.0, -0.0)} ${is(1.0, 1.0)}\n${held(nan, nan)} ${held(0.0, -0.0)} ${option(nan, nan)} ${option(nan, null)}\n${nan === nan} ${0.0 === -0.0}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers())
+  console.log(answers() === made)
+}
+// expect: true false true true
+// expect: true false true false
+// expect: false true
+// expect: true
+// case: comptime_operator_given_to_union
+type Part = { a: i64 | null; b: boolean | string; c: bigint | null }
+const a: i64 | null = -3
+const b: i8 | null = -128
+const c: i128 | null = -170141183460469231731687303715884105728
+const d: i32 | string = 1 - 4
+const e: u8 | null = ~3
+const f: boolean | null = !true
+const g: bigint | null = -3n
+const h: f32 | null = 0.1 + 0.2
+const list: (i64 | null)[] = [-1, null, 2 - 5, ~4]
+const part: Part = { a: -3, b: !false, c: -4n }
+const twice: i64 | null = -(-3)
+const shifted: u64 | null = 1 << 63
+function i8Of(x: i8 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function i16Of(x: i16 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function i32Of(x: i32 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function i64Of(x: i64 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function i128Of(x: i128 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u8Of(x: u8 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u16Of(x: u16 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u32Of(x: u32 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u64Of(x: u64 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u128Of(x: u128 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function f32Of(x: f32, y: f32): f32 | null {
+  return x + y
+}
+function negated(x: i64): i64 | null {
+  return -x
+}
+function doubled(x: i64): i64 | null {
+  let y: i64 | null = x * 2
+  if (y !== null) {
+    y++
+    y += 2
+  }
+  return y
+}
+function main() {
+  console.log(a, b, c, d, e, f, g, h, twice, shifted)
+  console.log(list, part)
+  console.log(i8Of(-3), i16Of(-3), i32Of(-3), i64Of(-3), i128Of(-3))
+  console.log(i8Of(~3), i32Of(1 - 4), u8Of(~3), u16Of(~3), u32Of(4 - 1), u64Of(~3), u128Of(4 - 1))
+  console.log(f32Of(0.1, 0.2), negated(3), doubled(4))
+}
+// expect: -3 -128 -170141183460469231731687303715884105728 -3 252 false -3n 0.3 3 9223372036854775808
+// expect: [ -1, null, -3, -5 ] { a: -3, b: true, c: -4n }
+// expect: -3 -3 -3 -3 -3
+// expect: -4 -3 252 65532 3 18446744073709551612 3
+// expect: 0.3 -3 11
+// case: comptime_object_is_release
+// mode: release
+function is(a: f64, b: f64): boolean {
+  return Object.is(a, b)
+}
+function held(a: unknown, b: unknown): boolean {
+  return Object.is(a, b)
+}
+function option(a: f64 | null, b: f64 | null): boolean {
+  return Object.is(a, b)
+}
+function answers(): string {
+  const nan: f64 = 0.0 / 0.0
+  return `${is(nan, nan)} ${is(0.0, -0.0)} ${is(-0.0, -0.0)} ${is(1.0, 1.0)}\n${held(nan, nan)} ${held(0.0, -0.0)} ${option(nan, nan)} ${option(nan, null)}\n${nan === nan} ${0.0 === -0.0}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers())
+  console.log(answers() === made)
+}
+// expect: true false true true
+// expect: true false true false
+// expect: false true
+// expect: true
+// case: comptime_operator_given_to_union_release
+// mode: release
+type Part = { a: i64 | null; b: boolean | string; c: bigint | null }
+const a: i64 | null = -3
+const b: i8 | null = -128
+const c: i128 | null = -170141183460469231731687303715884105728
+const d: i32 | string = 1 - 4
+const e: u8 | null = ~3
+const f: boolean | null = !true
+const g: bigint | null = -3n
+const h: f32 | null = 0.1 + 0.2
+const list: (i64 | null)[] = [-1, null, 2 - 5, ~4]
+const part: Part = { a: -3, b: !false, c: -4n }
+const twice: i64 | null = -(-3)
+const shifted: u64 | null = 1 << 63
+function i8Of(x: i8 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function i16Of(x: i16 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function i32Of(x: i32 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function i64Of(x: i64 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function i128Of(x: i128 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u8Of(x: u8 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u16Of(x: u16 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u32Of(x: u32 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u64Of(x: u64 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u128Of(x: u128 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function f32Of(x: f32, y: f32): f32 | null {
+  return x + y
+}
+function negated(x: i64): i64 | null {
+  return -x
+}
+function doubled(x: i64): i64 | null {
+  let y: i64 | null = x * 2
+  if (y !== null) {
+    y++
+    y += 2
+  }
+  return y
+}
+function main() {
+  console.log(a, b, c, d, e, f, g, h, twice, shifted)
+  console.log(list, part)
+  console.log(i8Of(-3), i16Of(-3), i32Of(-3), i64Of(-3), i128Of(-3))
+  console.log(i8Of(~3), i32Of(1 - 4), u8Of(~3), u16Of(~3), u32Of(4 - 1), u64Of(~3), u128Of(4 - 1))
+  console.log(f32Of(0.1, 0.2), negated(3), doubled(4))
+}
+// expect: -3 -128 -170141183460469231731687303715884105728 -3 252 false -3n 0.3 3 9223372036854775808
+// expect: [ -1, null, -3, -5 ] { a: -3, b: true, c: -4n }
+// expect: -3 -3 -3 -3 -3
+// expect: -4 -3 252 65532 3 18446744073709551612 3
+// expect: 0.3 -3 11
+// case: comptime_operator_given_to_union_overflows
+const x: i8 | null = 100 + 100
+function main() {
+  console.log(x)
+}
+// error: this comptime code panicked: attempt to add with overflow
+// case: comptime_operator_given_to_union_overflows_release
+// mode: release
+const x: i8 | null = 100 + 100
+function main() {
+  console.log(x)
+}
+// error: this comptime code panicked: attempt to add with overflow
+// case: comptime_object_is_across_kinds
+function same(a: i64 | f64, b: i64 | f64): boolean {
+  return Object.is(a, b)
+}
+function held(a: unknown, b: unknown): boolean {
+  return Object.is(a, b)
+}
+function answers(): string {
+  const zero: i64 = 0
+  const minus: f64 = -0.0
+  const nan: f64 = 0.0 / 0.0
+  const most: u128 = 340282366920938463463374607431768211455
+  const less: i64 = -1
+  return `${same(zero, minus)} ${same(minus, zero)} ${same(zero, 0.0)} ${same(nan, nan)} ${held(zero, minus)} ${held(2, 2.0)} ${held(most, less)}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers(), answers() === made)
+}
+// expect: false false true true false true false true
+// case: comptime_object_is_across_kinds_release
+// mode: release
+function same(a: i64 | f64, b: i64 | f64): boolean {
+  return Object.is(a, b)
+}
+function held(a: unknown, b: unknown): boolean {
+  return Object.is(a, b)
+}
+function answers(): string {
+  const zero: i64 = 0
+  const minus: f64 = -0.0
+  const nan: f64 = 0.0 / 0.0
+  const most: u128 = 340282366920938463463374607431768211455
+  const less: i64 = -1
+  return `${same(zero, minus)} ${same(minus, zero)} ${same(zero, 0.0)} ${same(nan, nan)} ${held(zero, minus)} ${held(2, 2.0)} ${held(most, less)}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers(), answers() === made)
+}
+// expect: false false true true false true false true
+// case: comptime_loop_over_nulls
+function isNull(v: Ref<string | null>): v is null {
+  return v === null
+}
+function answers(): string {
+  const o: { v: string | null } = { v: null }
+  const m = new Map<string, string | null>([["k", null]])
+  let l: (string | null)[] = [o.v.clone(), "on", m.get("k") ?? null, m.get("none") ?? null]
+  const last = l.pop()
+  l.push(last)
+  let nulls = 0
+  for (const x of l) if (isNull(x)) nulls++
+  let seen = ""
+  for (const { v } of [{ v: o.v.clone() }, { v: "b" }]) seen += v ?? "-"
+  const [first, second] = l
+  return `${nulls} ${seen} ${first === null} ${second === null}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers(), answers() === made)
+}
+// expect: 3 -b true false true
+// case: comptime_loop_over_nulls_release
+// mode: release
+function isNull(v: Ref<string | null>): v is null {
+  return v === null
+}
+function answers(): string {
+  const o: { v: string | null } = { v: null }
+  const m = new Map<string, string | null>([["k", null]])
+  let l: (string | null)[] = [o.v.clone(), "on", m.get("k") ?? null, m.get("none") ?? null]
+  const last = l.pop()
+  l.push(last)
+  let nulls = 0
+  for (const x of l) if (isNull(x)) nulls++
+  let seen = ""
+  for (const { v } of [{ v: o.v.clone() }, { v: "b" }]) seen += v ?? "-"
+  const [first, second] = l
+  return `${nulls} ${seen} ${first === null} ${second === null}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers(), answers() === made)
+}
+// expect: 3 -b true false true
+// case: comptime_optional_index_of_null
+type Row = { cells: (i64 | null)[] | null }
+function first(r: Ref<Row>): i64 {
+  return r.cells?.[0] ?? -1
+}
+const none = comptime first({ cells: null })
+const some = comptime first({ cells: [7, null] })
+function main() {
+  console.log(none, some, first({ cells: null }), first({ cells: [null] }))
+}
+// expect: -1 7 -1 -1
+// case: comptime_optional_index_of_null_release
+// mode: release
+type Row = { cells: (i64 | null)[] | null }
+function first(r: Ref<Row>): i64 {
+  return r.cells?.[0] ?? -1
+}
+const none = comptime first({ cells: null })
+const some = comptime first({ cells: [7, null] })
+function main() {
+  console.log(none, some, first({ cells: null }), first({ cells: [null] }))
+}
+// expect: -1 7 -1 -1
+// case: comptime_number_tests_on_union
+function kinds(v: i64 | number | string): string {
+  if (typeof v !== "number") return "text"
+  return `${Number.isInteger(v)} ${Number.isSafeInteger(v)} ${Number.isFinite(v)} ${Number.isNaN(v)}`
+}
+function answers(): string {
+  const most: i64 = 9223372036854775807
+  const three: i64 = 3
+  return `${kinds(three)}, ${kinds(most)}, ${kinds(2.5)}, ${kinds(0.0 / 0.0)}, ${kinds("a")}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers(), answers() === made)
+}
+// expect: true true true false, true false true false, false false true false, false false false true, text true
+// case: comptime_number_tests_on_union_release
+// mode: release
+function kinds(v: i64 | number | string): string {
+  if (typeof v !== "number") return "text"
+  return `${Number.isInteger(v)} ${Number.isSafeInteger(v)} ${Number.isFinite(v)} ${Number.isNaN(v)}`
+}
+function answers(): string {
+  const most: i64 = 9223372036854775807
+  const three: i64 = 3
+  return `${kinds(three)}, ${kinds(most)}, ${kinds(2.5)}, ${kinds(0.0 / 0.0)}, ${kinds("a")}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers(), answers() === made)
+}
+// expect: true true true false, true false true false, false false true false, false false false true, text true
+// case: for_of_mut_while_compiling
+class Counter { n: i64 = 1; add(this: Mut<this>, k: i64): void { this.n += k; } }
+class Team { scores: i64[] = [1, 2]; raise(this: Mut<this>, k: i64): void { for (const s of mut this.scores) s += k; } }
+type Shape = { kind: "sq"; side: i64 } | { kind: "name"; text: string };
+function shown(xs: Ref<i64[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function numbers(k: i64): string {
+  let xs: i64[] = [1, 2, 3, 4];
+  for (const x of mut xs) { if (x === 4) break; if (x === 2) continue; x += k; }
+  return shown(xs);
+}
+function strings(k: i64): string { let xs = ["a", "b"]; for (const x of mut xs) x += `${k}`; return xs[0]! + xs[1]!; }
+function instances(k: i64): string {
+  let cs = [new Counter(), new Counter()];
+  for (const c of mut cs) { c.add(k); c.n *= 2; }
+  return `${cs[0]!.n} ${cs[1]!.n}`;
+}
+function unions(k: i64): string {
+  let xs: Shape[] = [{ kind: "sq", side: 1 }, { kind: "name", text: "q" }];
+  for (const x of mut xs) { if (x.kind === "sq") x.side += k; else x.text += "!"; }
+  let s = "";
+  for (const x of xs) s += x.kind === "sq" ? `${x.side}` : x.text;
+  return s;
+}
+function fixed(k: i64): string { let xs: FixedArray<i64, 2>[] = [[1, 2], [3, 4]]; for (const x of mut xs) x[1] += k; return `${xs[0]![1]} ${xs[1]![1]}`; }
+function field(k: i64): string { let t = new Team(); t.raise(k); return shown(t.scores); }
+function nested(k: i64): string { let xs: i64[][] = [[1, 2], [3]]; for (const r of mut xs) { for (const x of mut r) x += k; r.push(0); } return shown(xs[0]!) + shown(xs[1]!); }
+function put(xs: Mut<i64[]>, k: i64): void throws Error { for (const x of mut xs) { x += k; if (x > 4) throw new Error("big"); } }
+function thrown(k: i64): string { let xs: i64[] = [1, 2, 3]; let said = ""; try { put(xs, k); } catch (e) { said = e.message; } return said + shown(xs); }
+function all(k: i64): string { return `${numbers(k)}|${strings(k)}|${instances(k)}|${unions(k)}|${fixed(k)}|${field(k)}|${nested(k)}|${thrown(k)}`; }
+const HELD = comptime all(3);
+function main() { console.log(HELD); }
+// expect: 4,2,6,4,|a3b3|8 8|4q!|5 7|4,5,|4,5,0,6,0,|big4,5,3,
+// case: for_of_mut_folded
+// mode: release
+class Counter { n: i64 = 1; add(this: Mut<this>, k: i64): void { this.n += k; } }
+class Team { scores: i64[] = [1, 2]; raise(this: Mut<this>, k: i64): void { for (const s of mut this.scores) s += k; } }
+type Shape = { kind: "sq"; side: i64 } | { kind: "name"; text: string };
+function shown(xs: Ref<i64[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function numbers(k: i64): string {
+  let xs: i64[] = [1, 2, 3, 4];
+  for (const x of mut xs) { if (x === 4) break; if (x === 2) continue; x += k; }
+  return shown(xs);
+}
+function strings(k: i64): string { let xs = ["a", "b"]; for (const x of mut xs) x += `${k}`; return xs[0]! + xs[1]!; }
+function instances(k: i64): string {
+  let cs = [new Counter(), new Counter()];
+  for (const c of mut cs) { c.add(k); c.n *= 2; }
+  return `${cs[0]!.n} ${cs[1]!.n}`;
+}
+function unions(k: i64): string {
+  let xs: Shape[] = [{ kind: "sq", side: 1 }, { kind: "name", text: "q" }];
+  for (const x of mut xs) { if (x.kind === "sq") x.side += k; else x.text += "!"; }
+  let s = "";
+  for (const x of xs) s += x.kind === "sq" ? `${x.side}` : x.text;
+  return s;
+}
+function fixed(k: i64): string { let xs: FixedArray<i64, 2>[] = [[1, 2], [3, 4]]; for (const x of mut xs) x[1] += k; return `${xs[0]![1]} ${xs[1]![1]}`; }
+function field(k: i64): string { let t = new Team(); t.raise(k); return shown(t.scores); }
+function nested(k: i64): string { let xs: i64[][] = [[1, 2], [3]]; for (const r of mut xs) { for (const x of mut r) x += k; r.push(0); } return shown(xs[0]!) + shown(xs[1]!); }
+function put(xs: Mut<i64[]>, k: i64): void throws Error { for (const x of mut xs) { x += k; if (x > 4) throw new Error("big"); } }
+function thrown(k: i64): string { let xs: i64[] = [1, 2, 3]; let said = ""; try { put(xs, k); } catch (e) { said = e.message; } return said + shown(xs); }
+function all(k: i64): string { return `${numbers(k)}|${strings(k)}|${instances(k)}|${unions(k)}|${fixed(k)}|${field(k)}|${nested(k)}|${thrown(k)}`; }
+function main() { console.log(all(3)); }
+// expect: 4,2,6,4,|a3b3|8 8|4q!|5 7|4,5,|4,5,0,6,0,|big4,5,3,
+// case: generator_read_as_it_yields
+class Counter { n: i64 = 1; }
+function shown(xs: Ref<i64[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function* raised(xs: Mut<i64[]>, k: i64): Generator<i64> { for (const x of mut xs) { x += k; yield x; } }
+function* passed(xs: Mut<i64[]>, k: i64): Generator<i64> { yield* raised(xs, k); yield 7; }
+function* lent(cs: Mut<Counter[]>): Generator<Mut<Counter>> { for (const c of mut cs) { yield c; c.n *= 2; } }
+function* failing(k: i64): Generator<i64> throws Error { yield 1; yield 2; if (k > 2) throw new Error("x"); }
+function* closing(c: Mut<Counter>, k: i64): Generator<i64> { try { yield 1; yield k; } finally { c.n += k; } }
+function* endless(): Generator<i64> { let i: i64 = 0; while (true) { yield i; i++; } }
+function stopped(k: i64): string { let xs: i64[] = [1, 2]; let s: i64 = 0; for (const x of passed(xs, k)) { s += x; break; } return `${s} ${shown(xs)}`; }
+function whole(k: i64): string { let xs: i64[] = [1, 2]; const got = [0, ...raised(xs, k)]; return shown(got) + shown(xs); }
+function between(k: i64): string { let cs = [new Counter(), new Counter()]; for (const c of lent(cs)) c.n += k; return `${cs[0]!.n} ${cs[1]!.n}`; }
+function failed(k: i64): i64 { let s: i64 = 0; try { for (const x of failing(k)) s += x; } catch (e) { s += 100; } return s; }
+function first(c: Mut<Counter>, k: i64): i64 { for (const x of closing(c, k)) return x + 10; return 0; }
+function closed(k: i64): string { let c = new Counter(); const r = first(c, k); return `${r} ${c.n}`; }
+function skipped(k: i64): i64 { let s: i64 = 0; outer: for (const x of endless()) { if (x > k) break; for (const y of endless()) { if (y > x) continue outer; s = s * 2 + y; } } return s; }
+function all(k: i64): string { return `${stopped(k)}|${whole(k)}|${between(k)}|${failed(k)}|${closed(k)}|${skipped(k)}`; }
+const HELD = comptime all(3);
+function main() { console.log(HELD); }
+// expect: 4 4,2,|0,4,5,4,5,|8 8|103|11 4|203
+// case: generator_read_as_it_yields_folded
+// mode: release
+class Counter { n: i64 = 1; }
+function shown(xs: Ref<i64[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function* raised(xs: Mut<i64[]>, k: i64): Generator<i64> { for (const x of mut xs) { x += k; yield x; } }
+function* passed(xs: Mut<i64[]>, k: i64): Generator<i64> { yield* raised(xs, k); yield 7; }
+function* lent(cs: Mut<Counter[]>): Generator<Mut<Counter>> { for (const c of mut cs) { yield c; c.n *= 2; } }
+function* failing(k: i64): Generator<i64> throws Error { yield 1; yield 2; if (k > 2) throw new Error("x"); }
+function* closing(c: Mut<Counter>, k: i64): Generator<i64> { try { yield 1; yield k; } finally { c.n += k; } }
+function* endless(): Generator<i64> { let i: i64 = 0; while (true) { yield i; i++; } }
+function stopped(k: i64): string { let xs: i64[] = [1, 2]; let s: i64 = 0; for (const x of passed(xs, k)) { s += x; break; } return `${s} ${shown(xs)}`; }
+function whole(k: i64): string { let xs: i64[] = [1, 2]; const got = [0, ...raised(xs, k)]; return shown(got) + shown(xs); }
+function between(k: i64): string { let cs = [new Counter(), new Counter()]; for (const c of lent(cs)) c.n += k; return `${cs[0]!.n} ${cs[1]!.n}`; }
+function failed(k: i64): i64 { let s: i64 = 0; try { for (const x of failing(k)) s += x; } catch (e) { s += 100; } return s; }
+function first(c: Mut<Counter>, k: i64): i64 { for (const x of closing(c, k)) return x + 10; return 0; }
+function closed(k: i64): string { let c = new Counter(); const r = first(c, k); return `${r} ${c.n}`; }
+function skipped(k: i64): i64 { let s: i64 = 0; outer: for (const x of endless()) { if (x > k) break; for (const y of endless()) { if (y > x) continue outer; s = s * 2 + y; } } return s; }
+function main() { console.log(`${stopped(3)}|${whole(3)}|${between(3)}|${failed(3)}|${closed(3)}|${skipped(3)}`); }
+// expect: 4 4,2,|0,4,5,4,5,|8 8|103|11 4|203
+// case: generator_kept_while_changing
+function* raised(xs: Mut<i64[]>): Generator<i64> { for (const x of mut xs) { x += 1; yield x; } }
+function first(): i64 { let xs: i64[] = [1, 2]; const all = raised(xs); for (const x of all) return x; return 0; }
+const N = comptime first(); // error: keeping a generator that throws or changes what it was lent
+function main() { console.log(N); }
+// case: generator_ends_once_left
+class Log { l: string[] = []; }
+function said(xs: Ref<string[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function shown(xs: Ref<i64[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function* again(c: Mut<Log>): Generator<i64> { for (let i: i64 = 0; i < 3; i++) { try { yield i; } finally { c.l.push(`f${i}`); continue; } } }
+function* outer(c: Mut<Log>): Generator<i64> { try { yield* again(c); } finally { c.l.push("o"); } }
+function* failing(c: Mut<Log>): Generator<i64> throws Error { try { yield 1; } finally { c.l.push("t"); if (c.l.length > 0) throw new Error("fin"); } }
+function* pure(k: i64): Generator<i64> { for (let i: i64 = 0; i < k; i++) { try { yield i; } finally { continue; } } }
+function* raised(xs: Mut<i64[]>, k: i64): Generator<i64> { for (const x of mut xs) { x += k; yield x; } }
+function broken(): string { let c = new Log(); let s = ""; for (const x of again(c)) { s += `${x}`; if (x === 1) break; } return s + said(c.l); }
+function first(c: Mut<Log>): i64 { for (const x of outer(c)) return x + 10; return -1; }
+function returned(): string { let c = new Log(); const r = first(c); return `${r}` + said(c.l); }
+function fails(x: i64): void throws Error { if (x > 0) throw new Error("body"); }
+function run(c: Mut<Log>): string { try { for (const x of failing(c)) fails(x); } catch (e) { return e.message; } return "none"; }
+function thrown(): string { let c = new Log(); const r = run(c); return r + said(c.l); }
+function labeled(k: i64): string { let s = ""; o: for (const x of pure(k)) { for (const y of pure(k)) { s += `${x}${y} `; if (y === x) continue o; if (x === 2) break o; } } return s; }
+function gathered(k: i64): string { let xs: i64[] = [1, 2]; const got = Array.from(raised(xs, k)); return shown(got) + ";" + shown(xs); }
+function chosen(k: i64): string { let xs: i64[] = [1, 2]; let ys: i64[] = [3]; let s = ""; for (const x of k > 2 ? raised(xs, k) : raised(ys, k)) { s += `${x}`; break; } return `${s};` + shown(xs) + shown(ys); }
+function all(k: i64): string { return `${broken()}|${returned()}|${thrown()}|${labeled(k)}|${gathered(k)}|${chosen(k)}`; }
+const HELD = comptime all(3);
+function main() { console.log(HELD); console.log(all(parseInt("3") ?? 0)); }
+// expect: 01f0,f1,|10f0,o,|bodyt,|00 10 11 20 |4,5,;4,5,|4;4,2,3,
+// expect: 01f0,f1,|10f0,o,|bodyt,|00 10 11 20 |4,5,;4,5,|4;4,2,3,
+// case: generator_ends_once_left_folded
+// mode: release
+class Log { l: string[] = []; }
+function said(xs: Ref<string[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function shown(xs: Ref<i64[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function* again(c: Mut<Log>): Generator<i64> { for (let i: i64 = 0; i < 3; i++) { try { yield i; } finally { c.l.push(`f${i}`); continue; } } }
+function* outer(c: Mut<Log>): Generator<i64> { try { yield* again(c); } finally { c.l.push("o"); } }
+function* failing(c: Mut<Log>): Generator<i64> throws Error { try { yield 1; } finally { c.l.push("t"); if (c.l.length > 0) throw new Error("fin"); } }
+function* pure(k: i64): Generator<i64> { for (let i: i64 = 0; i < k; i++) { try { yield i; } finally { continue; } } }
+function* raised(xs: Mut<i64[]>, k: i64): Generator<i64> { for (const x of mut xs) { x += k; yield x; } }
+function broken(): string { let c = new Log(); let s = ""; for (const x of again(c)) { s += `${x}`; if (x === 1) break; } return s + said(c.l); }
+function first(c: Mut<Log>): i64 { for (const x of outer(c)) return x + 10; return -1; }
+function returned(): string { let c = new Log(); const r = first(c); return `${r}` + said(c.l); }
+function fails(x: i64): void throws Error { if (x > 0) throw new Error("body"); }
+function run(c: Mut<Log>): string { try { for (const x of failing(c)) fails(x); } catch (e) { return e.message; } return "none"; }
+function thrown(): string { let c = new Log(); const r = run(c); return r + said(c.l); }
+function labeled(k: i64): string { let s = ""; o: for (const x of pure(k)) { for (const y of pure(k)) { s += `${x}${y} `; if (y === x) continue o; if (x === 2) break o; } } return s; }
+function gathered(k: i64): string { let xs: i64[] = [1, 2]; const got = Array.from(raised(xs, k)); return shown(got) + ";" + shown(xs); }
+function chosen(k: i64): string { let xs: i64[] = [1, 2]; let ys: i64[] = [3]; let s = ""; for (const x of k > 2 ? raised(xs, k) : raised(ys, k)) { s += `${x}`; break; } return `${s};` + shown(xs) + shown(ys); }
+function all(k: i64): string { return `${broken()}|${returned()}|${thrown()}|${labeled(k)}|${gathered(k)}|${chosen(k)}`; }
+function main() { console.log(all(3)); }
+// expect: 01f0,f1,|10f0,o,|bodyt,|00 10 11 20 |4,5,;4,5,|4;4,2,3,
+// case: generator_finally_throws_while_compiling
+class Log { l: string[] = []; }
+function said(xs: Ref<string[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function* thrower(c: Mut<Log>): Generator<i64> throws Error { try { yield 1; yield 2; } finally { c.l.push("fin"); throw new Error("from finally"); } }
+function* again(c: Mut<Log>): Generator<i64> { let i: i64 = 0; while (i < 3) { i += 1; try { yield i; } finally { c.l.push(`fin${i}`); if (i < 3) continue; } } }
+function left(c: Mut<Log>, way: i64): i64 throws Error { for (const x of thrower(c)) { if (way === 0) break; if (way === 1) return x; throw new Error("body"); } return 0; }
+function run(way: i64): string { let c = new Log(); let s = ""; try { s = `${left(c, way)}`; } catch (e) { s = e.message; } return `${s} ${said(c.l)}`; }
+function once(k: i64): string { let c = new Log(); for (const x of again(c)) { if (x < k) break; } return said(c.l); }
+function all(k: i64): string { return `${run(k - 3)}|${run(k - 2)}|${run(k - 1)}|${once(k)}`; }
+const HELD = comptime all(3);
+function main() { console.log(HELD); console.log(all(parseInt("3") ?? 0)); }
+// expect: from finally fin,|from finally fin,|body fin,|fin1,
+// expect: from finally fin,|from finally fin,|body fin,|fin1,
+// case: generator_finally_throws_folded
+// mode: release
+class Log { l: string[] = []; }
+function said(xs: Ref<string[]>): string { let s = ""; for (const x of xs) s += `${x},`; return s; }
+function* thrower(c: Mut<Log>): Generator<i64> throws Error { try { yield 1; yield 2; } finally { c.l.push("fin"); throw new Error("from finally"); } }
+function* again(c: Mut<Log>): Generator<i64> { let i: i64 = 0; while (i < 3) { i += 1; try { yield i; } finally { c.l.push(`fin${i}`); if (i < 3) continue; } } }
+function left(c: Mut<Log>, way: i64): i64 throws Error { for (const x of thrower(c)) { if (way === 0) break; if (way === 1) return x; throw new Error("body"); } return 0; }
+function run(way: i64): string { let c = new Log(); let s = ""; try { s = `${left(c, way)}`; } catch (e) { s = e.message; } return `${s} ${said(c.l)}`; }
+function once(k: i64): string { let c = new Log(); for (const x of again(c)) { if (x < k) break; } return said(c.l); }
+function all(k: i64): string { return `${run(k - 3)}|${run(k - 2)}|${run(k - 1)}|${once(k)}`; }
+function main() { console.log(all(3)); }
+// expect: from finally fin,|from finally fin,|body fin,|fin1,
+
+// case: comptime_changes_what_a_mut_parameter_is_lent
+// mode: release
+// expect: 21 101 2 3 11 11101 21 21 21 1101 1120 1120 31 3101 31 7 21 21 1122 11 10
+// expect: 21 101 2 3 11 11101 21 21 21 1101 1120 1120 31 3101 31 7 21 21 1122 11 10
+// expect: 21 101 2 3 11 11101 21 21 21 1101 1120 1120 31 3101 31 7 21 21 1122 11 10
+class Count {
+  constructor(public v: i64) {}
+  add(this: Mut<this>, k: i64): void {
+    this.v += k;
+  }
+}
+class Pair {
+  one: Count = new Count(10);
+  all: Count[] = [new Count(10), new Count(20)];
+  both(this: Mut<this>, k: i64): void {
+    bump(this.one!, k);
+    put(this.all[1]!, k);
+  }
+}
+class Taken {
+  constructor(c: Mut<Count>, k: i64) {
+    c.v += k;
+  }
+}
+
+function bump(c: Mut<Count>, k: i64): void {
+  c.v += k;
+}
+function put(c: Mut<Count>, k: i64): void {
+  c = new Count(100 + k);
+}
+function push(xs: Mut<i64[]>, k: i64): void {
+  xs.push(k);
+}
+function add(n: Mut<i64>, k: i64): void {
+  n += k;
+}
+function second(p: Mut<Pair>): Mut<Count> {
+  return p.all[1]!;
+}
+function itself(p: Mut<Pair>): Mut<Pair> {
+  return p;
+}
+function onward(cs: Mut<Count[]>, k: i64): void {
+  bump(cs[1]!, k);
+}
+function maybe(c: Mut<Count> | null, k: i64): void {
+  if (c !== null) c.v += k;
+}
+function made(k: i64): Count {
+  return new Count(k);
+}
+
+// Each change is made through a `Mut` parameter given a place written another way.
+function change(n: i64, k: i64): i64 {
+  let c = new Count(10);
+  let d = new Count(20);
+  let cs = [new Count(10), new Count(20)];
+  let p = new Pair();
+  let i: usize = 0;
+  if (n === 0) {
+    bump(cs[1]!, k);
+    return cs[1].v;
+  }
+  if (n === 1) {
+    put(cs[1]!, k);
+    return cs[1].v;
+  }
+  if (n === 2) {
+    let xs = [[1], [2]];
+    push(xs[1]!, k);
+    return xs[1].length as i64;
+  }
+  if (n === 3) {
+    let ns: i64[] = [1, 2];
+    add(ns[1]!, k);
+    return ns[1];
+  }
+  if (n === 4) {
+    bump(c!, k);
+    return c.v;
+  }
+  if (n === 5) {
+    p.both(k);
+    return p.one.v * 1000 + p.all[1].v;
+  }
+  if (n === 6) {
+    bump(second(p), k);
+    return p.all[1].v;
+  }
+  if (n === 7) {
+    onward(cs, k);
+    return cs[1].v;
+  }
+  if (n === 8) {
+    const m: Mut<Count> = cs[1]!;
+    m.v += k;
+    return cs[1].v;
+  }
+  if (n === 9) {
+    bump(cs[i++]!, k);
+    return cs[0].v * 100 + (i as i64);
+  }
+  if (n === 10) {
+    bump(k > 0 ? c! : d!, k);
+    return c.v * 100 + d.v;
+  }
+  if (n === 11) {
+    bump((k > 0 ? c : d) as Count, k);
+    return c.v * 100 + d.v;
+  }
+  if (n === 12) {
+    bump((c = new Count(30)), k);
+    return c.v;
+  }
+  if (n === 13) {
+    bump((cs[i++] = new Count(30)), k);
+    return cs[0].v * 100 + (i as i64);
+  }
+  if (n === 14) {
+    (c = new Count(30)).add(k);
+    return c.v;
+  }
+  if (n === 15) {
+    let x: i64 = 1;
+    add((x += 5), k);
+    return x;
+  }
+  if (n === 16) {
+    const _t = new Taken(cs[1]!, k);
+    return cs[1].v;
+  }
+  if (n === 17) {
+    maybe(cs[1]!, k);
+    return cs[1].v;
+  }
+  if (n === 18) {
+    second(p).add(k);
+    itself(p).one.add(k);
+    itself(p).all[1]!.v += k;
+    return p.one.v * 100 + p.all[1].v;
+  }
+  if (n === 19) {
+    (p = new Pair()).one.add(k);
+    return p.one.v;
+  }
+  bump(made(k)!, k);
+  return c.v;
+}
+
+function all(k: i64): string {
+  let seen = "";
+  for (let n = 0; n <= 20; n++) seen += `${change(n, k)} `;
+  return seen.trim();
+}
+
+function main(): void {
+  console.log(all(process.argv.length > 90 ? 2 : 1));
+  console.log(all(1));
+  console.log(comptime all(1));
+}
+// case: comptime_leaves_a_lent_cast_to_run_time
+// mode: release
+// expect: 31 11 11
+// A cast lent to a `Mut` whose place isn't known while compiling is lent as the program runs.
+class Count {
+  constructor(public v: i64) {}
+}
+type Held = { one: Count };
+function bump(c: Mut<Count>, k: i64): void {
+  c.v += k;
+}
+function itself(h: Mut<Held>): Mut<Held> {
+  return h;
+}
+function written(k: i64): i64 {
+  let c = new Count(10);
+  bump((c = new Count(30)) as Count, k);
+  return c.v;
+}
+function reached(k: i64): i64 {
+  let h: Held = { one: new Count(10) };
+  bump(itself(h).one as Count, k);
+  return h.one.v;
+}
+function checked(k: i64): i64 {
+  let h: Held = { one: new Count(10) };
+  bump(itself(h).one satisfies Count, k);
+  return h.one.v;
+}
+function main(): void {
+  console.log(`${written(1)} ${reached(1)} ${checked(1)}`);
+}
+// case: comptime_match_on_large_recursive_member
+// A large member of a recursive union is matched the same while compiling as at run time.
+// expect: d2 d2 d2 d2 d2 d2 d2
+// expect: d2 d2 d2 d2 d2 d2 d2
+// expect: aa aa aa aa aa aa aa
+// expect: aa aa aa aa aa aa aa
+type A = { v: string; k: "a"; next: U | null };
+type D = {
+  v: string;
+  k: "d";
+  d1: i64;
+  d2: i64;
+  d3: i64;
+  d4: i64;
+  d5: i64;
+  d6: i64;
+  next: U | null;
+};
+type U = A | D;
+function made(i: i64): U {
+  if (i === 1) return { v: "a", k: "a", next: null };
+  return {
+    v: "d",
+    k: "d",
+    d1: 2,
+    d2: 0,
+    d3: 0,
+    d4: 0,
+    d5: 0,
+    d6: 0,
+    next: made(1),
+  };
+}
+function isD(t: Ref<U>): t is D {
+  return t.k === "d";
+}
+function named(t: Ref<U>): string {
+  return match (t) {
+    case { k: "d", d1 } => `d${d1}`,
+    case _ => `a${t.v}`,
+  };
+}
+function whole(t: Ref<U | null>): string {
+  return match (t) {
+    case null => "none",
+    case { k: "a", v } => `a${v}`,
+    case { d1 } => `d${d1}`,
+  };
+}
+function owned(t: U): string {
+  return match (t) {
+    case { k: "d", d1: 2, d3 } => `d${d3 + 2}`,
+    case { v } => `a${v}`,
+  };
+}
+function either(t: Ref<U>): string {
+  if (t matches { k: "d", d1: 2 | 3 }) return "d2";
+  return "aa";
+}
+function typed(t: Ref<U>): string {
+  return match (t) {
+    case d: D => `d${d.d1}`,
+    case a: A => `a${a.v}`,
+  };
+}
+function told(t: Ref<U>): string {
+  return isD(t) ? `d${t.d1}` : `a${t.v}`;
+}
+function keyed(t: Ref<U>): string {
+  return "d1" in t ? `d${t.d1}` : `a${t.v}`;
+}
+function all(i: i64): string {
+  const u = made(i);
+  const read = `${named(u)} ${whole(u)} ${either(u)} ${told(u)}`;
+  return `${read} ${keyed(u)} ${typed(u)} ${owned(u)}`;
+}
+function now(): i64 {
+  return (process.argv.length as i64) - (process.argv.length as i64);
+}
+function main(): void {
+  console.log(comptime all(2));
+  console.log(all(2 + now()));
+  console.log(comptime all(1));
+  console.log(all(1 + now()));
+}
+// case: comptime_dyn_accessors
+// expect: 18 38 78
+// expect: 18 9 18
+// expect: 109 18 2
+// expect: 18
+interface Box {
+  v: i64;
+}
+class Doubles implements Box {
+  #n: i64 = 0;
+  get v(): i64 {
+    return this.#n;
+  }
+  set v(x: i64) {
+    this.#n = x * 2;
+  }
+}
+class Plain implements Box {
+  v: i64 = 1;
+  clone(): Plain {
+    let p = new Plain();
+    p.v = this.v + 100;
+    return p;
+  }
+}
+function set(k: i64): string {
+  let b: Dyn<Box> = new Doubles();
+  b.v = k;
+  const first = b.v;
+  b.v += 1;
+  const second = b.v;
+  b.v++;
+  return `${first} ${second} ${b.v}`;
+}
+function held(k: i64): string {
+  let bs: Dyn<Box>[] = [new Doubles(), new Plain()];
+  for (let i = 0; i < 2; i++) bs[i].v = k;
+  let h: { b: Dyn<Box> } = { b: new Doubles() };
+  h.b.v = k;
+  return `${bs[0].v} ${bs[1].v} ${h.b.v}`;
+}
+function copied(k: i64): string {
+  let a: Dyn<Box> = new Plain();
+  a.v = k;
+  let d: Dyn<Box> = new Doubles();
+  d.v = k;
+  let e = d.clone();
+  e.v = 1;
+  return `${a.clone().v} ${d.v} ${e.v}`;
+}
+function maybe(k: i64): string {
+  let b: Dyn<Box> | null = k > 0 ? new Doubles() : null;
+  if (b === null) return "none";
+  b.v = k;
+  return `${b.v}`;
+}
+const A = comptime set(9);
+const B = comptime held(9);
+const C = comptime copied(9);
+const D = comptime maybe(9);
+function main() {
+  console.log(A);
+  console.log(B);
+  console.log(C);
+  console.log(D);
+}
+
+// case: folded_dyn_accessors
+// mode: release
+// expect: 18 38 78
+// expect: 18 9 18
+// expect: 109 18 2
+// expect: 18
+interface Box {
+  v: i64;
+}
+class Doubles implements Box {
+  #n: i64 = 0;
+  get v(): i64 {
+    return this.#n;
+  }
+  set v(x: i64) {
+    this.#n = x * 2;
+  }
+}
+class Plain implements Box {
+  v: i64 = 1;
+  clone(): Plain {
+    let p = new Plain();
+    p.v = this.v + 100;
+    return p;
+  }
+}
+function set(k: i64): string {
+  let b: Dyn<Box> = new Doubles();
+  b.v = k;
+  const first = b.v;
+  b.v += 1;
+  const second = b.v;
+  b.v++;
+  return `${first} ${second} ${b.v}`;
+}
+function held(k: i64): string {
+  let bs: Dyn<Box>[] = [new Doubles(), new Plain()];
+  for (let i = 0; i < 2; i++) bs[i].v = k;
+  let h: { b: Dyn<Box> } = { b: new Doubles() };
+  h.b.v = k;
+  return `${bs[0].v} ${bs[1].v} ${h.b.v}`;
+}
+function copied(k: i64): string {
+  let a: Dyn<Box> = new Plain();
+  a.v = k;
+  let d: Dyn<Box> = new Doubles();
+  d.v = k;
+  let e = d.clone();
+  e.v = 1;
+  return `${a.clone().v} ${d.v} ${e.v}`;
+}
+function maybe(k: i64): string {
+  let b: Dyn<Box> | null = k > 0 ? new Doubles() : null;
+  if (b === null) return "none";
+  b.v = k;
+  return `${b.v}`;
+}
+function main() {
+  console.log(set(9));
+  console.log(held(9));
+  console.log(copied(9));
+  console.log(maybe(9));
+}
+
+// case: comptime_dyn_getter_alone
+// error: cannot set 'v' through a Dyn
+interface Box {
+  v: i64;
+}
+class Fixed implements Box {
+  get v(): i64 {
+    return 3;
+  }
+}
+function set(k: i64): i64 {
+  let b: Dyn<Box> = new Fixed();
+  b.v = k;
+  return b.v;
+}
+const A = comptime set(9);
+function main() {
+  console.log(A);
 }

@@ -1,13 +1,14 @@
-import type { Expr } from "./parser.fsh";
+import type { Expr, Span } from "./parser.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import { ARRAY, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { membersOf } from "./places.fsh";
+import { innerOf, membersOf, partOf } from "./places.fsh";
 import {
   type ClosureType,
   type DynType,
   type FixedType,
   type FutureType,
+  bare,
   integerInfo,
   type ArrayType,
   isFloat,
@@ -17,9 +18,17 @@ import {
   type RecursiveType,
   type Type,
   type Typing,
+  readsFrom,
 } from "./typing.fsh";
 import { isDyn } from "./context.fsh";
-import { type CodegenHost, exprKey, unwrappedConsume, Hooks } from "./emit.fsh";
+import {
+  brief,
+  type CodegenHost,
+  exprKey,
+  unwrappedConsume,
+  Hooks,
+  NEWEST,
+} from "./emit.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
@@ -60,11 +69,9 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`${empty} = icmp eq ptr %v, null`);
     this.host.emit(`br i1 ${empty}, label %${done}, label %${held}`);
     this.host.startBlock(held);
-    const v = this.host.temp();
-    this.host.emit(
-      `${v} = load ${this.host.llvm(this.host.tables.typing.rec(type).of)}, ptr %v`,
-    );
-    this.host.dispose(v, this.host.tables.typing.rec(type).of);
+    const of = this.host.tables.typing.rec(type).of;
+    const old = this.host.temp();
+    this.host.droppedAt("%v", old, of);
     this.host.emit("call void @fsh_rt_free(ptr %v)");
     this.host.emit(`br label %${done}`);
     this.host.startBlock(done);
@@ -126,9 +133,8 @@ export class Arrays<H extends CodegenHost> {
       });
     } else if (this.host.needsDrop(element)) {
       this.elements(element, data, length, (cg, at, _i) => {
-        const v = cg.temp();
-        cg.emit(`${v} = load ${cg.llvm(element)}, ptr ${at}`);
-        cg.dispose(v, element);
+        const old = cg.temp();
+        cg.droppedAt(at, old, element);
       });
     }
     this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
@@ -142,6 +148,7 @@ export class Arrays<H extends CodegenHost> {
     glue: string,
     at: string,
   ): string {
+    if (this.host.byPointerGlue(element)) return `call void ${glue}(ptr ${at})`;
     const v = this.host.temp();
     this.host.emit(`${v} = load ${this.host.llvm(element)}, ptr ${at}`);
     return `call void ${glue}(${new Statements(this.host).glueArgument(element, v)})`;
@@ -167,6 +174,7 @@ export class Arrays<H extends CodegenHost> {
       held.kind !== "handle" &&
       held.kind !== "interior" &&
       held.kind !== "pattern" &&
+      held.kind !== "brand" &&
       this.host.needsDrop(element);
     this.elements(element, data, length, (cg, at, i) => {
       const [v, to] = [cg.temp(), cg.temp()];
@@ -201,7 +209,7 @@ export class Arrays<H extends CodegenHost> {
     type: ArrayType,
   ): string {
     const out = this.host.alloca(ARRAY);
-    this.host.scopes.push({ transient: false, held: [] });
+    this.host.scopes.push({ transient: false, behind: NEWEST, held: [] });
     this.transfers().own(out, type);
     this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${out}`);
     for (const x of written.elements) {
@@ -308,28 +316,113 @@ export class Arrays<H extends CodegenHost> {
     element: Type,
     kept: Type,
   ): void {
-    if (this.host.kindOf(element) !== "union") return;
+    const told = this.host.cur().keptBy?.get(e);
+    if (told !== undefined) {
+      const is = new Conversions(this.host).holdsWhere(v, element, {
+        by: "traits",
+        parts: told.proves![0]!.slice(),
+      });
+      this.keptOnly(e, method, v, element, told.type, is);
+    }
     const typing: Ref<Typing> = this.host.tables.typing;
+    const union = this.host.kindOf(element) === "union";
     const keeps = membersOf(typing, kept).map((m) => typing.unboxed(m));
-    const lost = membersOf(typing, element).filter(
-      (m) => !keeps.includes(typing.unboxed(m)),
-    );
+    const lost = (
+      union ? membersOf(typing, element) : [typing.unboxed(element)]
+    ).filter((m) => !keeps.includes(typing.unboxed(m)));
     if (lost.length === 0) return;
-    const bad = new Conversions(this.host).holds(v, element as UnionType, lost);
-    const [fail, ok] = [this.host.label(), this.host.label()];
-    this.host.emit(`br i1 ${bad}, label %${fail}, label %${ok}`);
-    this.host.startBlock(fail);
-    const panicPlace = this.host.where({ start: e.start, end: e.end });
     // `find` keeps what the predicate names, or null.
     const named =
       method === "filter"
         ? kept
         : this.host.tables.typing.unionType(keeps.filter((m) => m !== "null"));
+    // A brand beside literals of its base may hold one of them, told by its value.
+    if (new Conversions(this.host).toldByValue(element, kept)) {
+      const held = new Conversions(this.host).holdsWhere(v, element, {
+        by: "gives",
+        type: kept,
+        unknown: false,
+      });
+      this.keptOnly(e, method, v, element, named, held);
+    } else if (union) {
+      const bad = new Conversions(this.host).holds(
+        v,
+        element as UnionType,
+        lost,
+      );
+      const held = this.host.temp();
+      this.host.emit(`${held} = xor i1 ${bad}, true`);
+      this.keptOnly(e, method, v, element, named, held);
+    }
+  }
+
+  // Panics where `held` says that `v`, an element the callback's type predicate said is a `named`,
+  // isn't one.
+  private keptOnly(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    method: string,
+    v: string,
+    element: Type,
+    named: Type,
+    held: string,
+  ): void {
+    const [fail, ok] = [this.host.label(), this.host.label()];
+    this.host.emit(`br i1 ${held}, label %${ok}, label %${fail}`);
+    this.host.startBlock(fail);
     const shown = this.host.tables.typing.show(named);
-    const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\nthe type predicate given to '${method}' said an element is a '${shown}', but it isn't\n`)})`;
-    this.transfers().unwinding(line);
-    this.host.emit("unreachable");
+    this.panicHeld(
+      v,
+      element,
+      `the type predicate given to '${method}' said an element is a '${shown}', but it is a`,
+      { start: e.start, end: e.end },
+    );
     this.host.startBlock(ok);
+  }
+
+  // Panics with `said`, then the type `v` is held as: the member its tag names where `whole` is a
+  // union.
+  panicHeld(
+    this: Mut<this>,
+    v: string,
+    whole: Type,
+    said: string,
+    at: Span,
+  ): void {
+    const record = this.host.recOf(whole);
+    const members = record?.kind === "union" ? record.members.slice() : [whole];
+    const cases = members.map(() => this.host.label());
+    if (record?.kind !== "union") this.host.emit(`br label %${cases[0]!}`);
+    else {
+      const tag = this.host.temp();
+      this.host.emit(`${tag} = extractvalue ${this.host.llvm(whole)} ${v}, 0`);
+      this.host.emit(
+        `switch i32 ${tag}, label %${cases[0]!} [ ${cases.map((c, i) => `i32 ${i}, label %${c}`).join(" ")} ]`,
+      );
+    }
+    const place = this.host.where({ start: at.start, end: at.end });
+    for (let i: usize = 0; i < members.length; i++) {
+      this.host.startBlock(cases[i]!);
+      const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${place}:\n${said} '${brief(this.host.tables.typing.show(members[i]!))}'\n`)})`;
+      this.transfers().unwinding(line);
+      this.host.emit("unreachable");
+    }
+  }
+
+  // An element a check found to be a `kept`, as one of its own. One told by its value may leave a
+  // string behind, so only what is kept is copied.
+  private keptAs(
+    this: Mut<this>,
+    v: string,
+    element: Type,
+    kept: Type,
+  ): string {
+    if (new Conversions(this.host).toldByValue(element, kept))
+      return this.transfers().copyInto(v, element, kept);
+    const copied = this.host.copied(v, element);
+    const made = this.host.convert(copied, element, kept);
+    this.transfers().freeBlocks(copied, element, kept);
+    return made;
   }
 
   // `map`, `filter`, `find`, `some`, `every` and `reduce`: a loop calling the callback with each
@@ -364,7 +457,7 @@ export class Arrays<H extends CodegenHost> {
     const target = this.host.callOf(callback)!;
     // The callback and what the loop builds are owned by a scope of their own, so a panic part
     // way drops them.
-    this.host.scopes.push({ transient: false, held: [] });
+    this.host.scopes.push({ transient: false, behind: NEWEST, held: [] });
     const env = this.host.alloca(this.host.llvm(closure));
     this.transfers().own(env, closure);
     const line = `store ${this.host.llvm(closure)} ${this.transfers().owned(callback)}, ptr ${env}`;
@@ -400,7 +493,7 @@ export class Arrays<H extends CodegenHost> {
     const building =
       method === "map" || method === "filter" || method === "flatMap";
     const out =
-      result === "void" ? "" : this.host.alloca(this.host.llvm(result));
+      method === "forEach" ? "" : this.host.alloca(this.host.llvm(result));
     if (out !== "") this.transfers().own(out, result);
     const [lengthAt, dataAt, length, data, index] = [
       this.host.temp(),
@@ -523,7 +616,7 @@ export class Arrays<H extends CodegenHost> {
       this.host.bodyAt(target).params.length as i64,
     );
     const machine = this.host.inst(target).future;
-    const gives =
+    const ran =
       machine !== undefined
         ? this.started(target, env, slice2, machine)
         : this.transfers().invoke(
@@ -533,6 +626,9 @@ export class Arrays<H extends CodegenHost> {
             exprKey(e),
             new Hooks<H>(undefined, undefined),
           );
+    // One giving what a type parameter standing for `void` does gives the empty value.
+    const gives =
+      ran === undefined && method !== "forEach" ? "zeroinitializer" : ran;
     if (method === "map") {
       // A future is boxed as the `Promise<T>` the array holds.
       const kept = this.host.tables.typing.rec(result as ArrayType).element;
@@ -584,19 +680,15 @@ export class Arrays<H extends CodegenHost> {
         const load3 = load(this.host, slot);
         const kept = this.host.tables.typing.rec(result as ArrayType).element;
         this.keptCheck(e, written, load3, element, kept);
-        const copied3 = this.host.copied(load3, element);
-        const converted3 = this.host.convert(copied3, element, kept);
-        this.transfers().freeBlocks(copied3, element, kept);
-        this.appended(out, kept, converted3);
+        const made3 = this.keptAs(load3, element, kept);
+        this.appended(out, kept, made3);
         this.host.emit(`br label %${next}`);
       } else {
         if (method === "find") {
           const load4 = load(this.host, slot);
           this.keptCheck(e, written, load4, element, result);
-          const copied4 = this.host.copied(load4, element);
-          const line9 = `store ${this.host.llvm(result)} ${this.host.convert(copied4, element, result)}, ptr ${out}`;
+          const line9 = `store ${this.host.llvm(result)} ${this.keptAs(load4, element, result)}, ptr ${out}`;
           this.host.emit(line9);
-          this.transfers().freeBlocks(copied4, element, result);
         } else if (method === "findIndex")
           this.host.emit(`store i64 ${i}, ptr ${out}`);
         else this.host.emit(`store i1 ${method === "some"}, ptr ${out}`);
@@ -621,7 +713,7 @@ export class Arrays<H extends CodegenHost> {
       const unstash3 = this.futures().unstash(env, closure);
       this.host.dispose(unstash3, closure);
     }
-    if (result === "void") {
+    if (method === "forEach") {
       this.host.scopes.pop();
       return undefined;
     }
@@ -1109,11 +1201,8 @@ export class Arrays<H extends CodegenHost> {
       const removed = this.changed(e, "splice", array, copy)!;
       if (this.host.typed(e)) this.host.dispose(removed, array);
     }
-    this.host.pending = this.host.pending.filter(
-      (p) =>
-        !(p.v === held.v && p.type === held.type) &&
-        !(given !== undefined && p.v === given && p.type === element),
-    );
+    this.transfers().unpend(held.v, held.type);
+    if (given !== undefined) this.transfers().unpend(given, element);
     if (index !== undefined) {
       const [dataAt, data, slot, old] = [
         this.host.temp(),
@@ -1593,7 +1682,7 @@ export class Arrays<H extends CodegenHost> {
           // the kept projection into the Dyn box and leaves `inner` intact to drop its own fields.
           const handed = this.handedOn(a);
           const topDyn =
-            this.host.tables.boxedMembers.get(handed) !== undefined ||
+            this.host.cur().boxedMembers?.has(handed) === true ||
             isDyn(this.host.tables.typing, atype);
           if (topDyn && handed.id !== inner.id) {
             const v = this.transfers().owned(a);
@@ -1680,34 +1769,14 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`${v} = load ${t}, ptr ${slot}`);
     if (searching) {
       const hit = this.host.label();
-      let same = new Conversions(this.host).equals(
+      // `includes` finds NaN, as JavaScript's SameValueZero does; `indexOf` never does.
+      const same = new Conversions(this.host).equalsAs(
+        method === "includes" ? "zero" : "eq",
         v,
         element,
         args[0]!,
         this.host.valueType(e.args[0]!),
       );
-      // `includes` finds NaN, as JavaScript's SameValueZero does; `indexOf` never does.
-      if (
-        method === "includes" &&
-        isFloat(this.host.tables.typing.lower(element)) &&
-        isFloat(this.host.tables.typing.lower(this.host.valueType(e.args[0]!)))
-      ) {
-        const [here, there, both, either] = [
-          this.host.temp(),
-          this.host.temp(),
-          this.host.temp(),
-          this.host.temp(),
-        ];
-        this.host.emit(`${here} = fcmp uno ${t} ${v}, ${v}`);
-        const lower2 = this.host.tables.typing.lower(
-          this.host.valueType(e.args[0]!),
-        );
-        const line2 = `${there} = fcmp uno ${this.host.llvm(lower2)} ${args[0]!}, ${args[0]!}`;
-        this.host.emit(line2);
-        this.host.emit(`${both} = and i1 ${here}, ${there}`);
-        this.host.emit(`${either} = or i1 ${same}, ${both}`);
-        same = either;
-      }
       this.host.emit(`br i1 ${same}, label %${hit}, label %${next}`);
       this.host.startBlock(hit);
       this.host.emit(
@@ -2045,11 +2114,93 @@ export class Arrays<H extends CodegenHost> {
     return result;
   }
 
-  // A pointer to an array's element, after the bounds check.
-  // An array that is a place is read after the index runs, which may change it; a temporary
-  // one runs first, as JavaScript runs an index's object. An index an assignment already ran is
-  // reused, with the bounds checked again.
+  // Runs an assignment to a target, having first run the indexes into arrays along its path,
+  // outermost first, so each runs once and before the value, as in JavaScript. One that `reads`
+  // its target first runs the call its path starts at too, before the indexes.
+  fixing(
+    this: Mut<this>,
+    target: Ref<Expr>,
+    reads: boolean,
+    run: (cg: Mut<H>) => string,
+  ): string {
+    const [nodes, called] = this.indexesOf(target, reads);
+    for (let i: usize = 0; i < nodes.length; i++) {
+      const node: Ref<Expr> = nodes[i]!;
+      // The call's reference is kept as it is, for each read and write to go through.
+      const operand =
+        called && i === 0
+          ? this.host.evaluate(node)
+          : this.host.value(node, false);
+      this.host.fixed.set(exprKey(node), operand);
+    }
+    const result = run(this.host);
+    for (const node of nodes) this.host.fixed.delete(node);
+    return result;
+  }
+
+  // The indexes into arrays along a path, outermost first, up to what an optional chain or a check
+  // has read already. With `calls`, the call giving a reference the path goes through ends it and
+  // comes first, and the boolean says there is one.
+  private indexesOf<A extends Lifetime>(
+    this: Mut<this>,
+    target: Ref<Expr, A>,
+    calls: boolean,
+  ): [Ref<Expr, A>[], boolean] {
+    let nodes: Ref<Expr, A>[] = [];
+    let walk: Ref<Expr, A> = bare(target);
+    while (!this.host.known.has(walk)) {
+      const e = walk;
+      if (e.kind === "index") {
+        const held = this.host.valueType(e.object);
+        if (this.host.indexes(held)) nodes.unshift(e.index);
+      }
+      if (e.kind === "member" || e.kind === "index") walk = bare(partOf(walk));
+      else if (
+        e.kind === "nonNull" ||
+        e.kind === "as" ||
+        e.kind === "satisfies" ||
+        e.kind === "unsafe"
+      )
+        walk = bare(readsFrom(walk));
+      else break;
+      if (calls && this.pointed(walk)) {
+        nodes.unshift(walk);
+        return [nodes, true];
+      }
+    }
+    return [nodes, false];
+  }
+
+  // Whether `e` is a call giving a reference. One through a Dyn or a closure has no instance, which
+  // only a getter is known by.
+  private pointed(this: Mut<this>, e: Ref<Expr>): boolean {
+    const type = this.host.typeAt(e);
+    return (
+      (e.kind === "call" || this.host.called(e)) &&
+      type !== undefined &&
+      this.host.isRef(type)
+    );
+  }
+
+  // Where an element lives. The indexes of a path from a variable run first, outermost first, as in
+  // JavaScript. `elementPlace` runs what any other path starts at before its indexes; the move
+  // check keeps that where it is until the last index has run.
   element(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>): string {
+    if (
+      this.host.fixed.has(e.index) ||
+      this.host.places().pathStart(e.object) !== undefined ||
+      this.indexesOf(e.object, false)[0].length === 0
+    )
+      return this.elementPlace(e);
+    return this.fixing(e, false, (cg) => new Arrays(cg).elementPlace(e));
+  }
+
+  // An element's address, after the bounds check. An index already run is reused, with the bounds
+  // checked again. An array that is a place is read after the index, which may change it.
+  private elementPlace(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "index" }>>,
+  ): string {
     const held = this.host.typeAt(e.object)!;
     const inline = this.host.recOf(this.host.referent(held));
     if (inline?.kind === "fixed")
@@ -2057,7 +2208,23 @@ export class Arrays<H extends CodegenHost> {
     const type = this.host.valueType(e.object) as ArrayType;
     let index = this.host.fixed.get(e.index);
     let array: string;
-    if (index === undefined && !this.host.lendable(e.object, false)) {
+    // What a path not from a variable starts at runs before the index, which may still change the
+    // array it finds, so that is read after.
+    const first =
+      index === undefined &&
+      this.host.places().pathStart(e.object) !== undefined;
+    let home: string | undefined = undefined;
+    if (!this.host.lendable(e.object, false)) home = this.host.placed(e.object);
+    else if (first && !this.host.known.has(e.object)) {
+      const at = this.host.address(e.object);
+      const stored = this.host.stored(e.object);
+      home = new Conversions(this.host).lend(at, stored, type);
+    }
+    if (home !== undefined) {
+      if (index === undefined) index = this.host.value(e.index, false);
+      array = this.host.temp();
+      this.host.emit(`${array} = load ${ARRAY}, ptr ${home}`);
+    } else if (index === undefined && !this.host.lendable(e.object, false)) {
       array = this.host.value(e.object, false);
       index = this.host.value(e.index, false);
     } else {
@@ -2288,13 +2455,16 @@ export class Arrays<H extends CodegenHost> {
       base = this.host.evaluate(e.object);
       if (index === undefined) index = this.host.value(e.index, false);
     } else if (lent || this.host.lendable(e.object, false)) {
-      if (index === undefined) index = this.host.value(e.index, false);
+      if (
+        index === undefined &&
+        this.host.places().pathStart(e.object) === undefined
+      )
+        index = this.host.value(e.index, false);
       base = this.host.address(e.object);
-    } else {
-      const v = this.host.value(e.object, false);
       if (index === undefined) index = this.host.value(e.index, false);
-      base = this.host.alloca(this.host.llvm(type));
-      this.host.emit(`store ${this.host.llvm(type)} ${v}, ptr ${base}`);
+    } else {
+      base = this.host.borrowedAs(e.object, type, true);
+      if (index === undefined) index = this.host.value(e.index, false);
     }
     this.host.bounds(
       String(this.host.tables.typing.rec(type).size),
@@ -2318,12 +2488,23 @@ export class Arrays<H extends CodegenHost> {
     const givenType = this.host.typeAt(eGiven);
     if (!this.host.needsDrop(get2) && !this.host.needsDrop(givenType))
       return false;
-    return this.madeFresh(e);
+    return this.madeFresh(eGiven);
+  }
+
+  // Whether a widening wrapper gives one recursive type as another, which is a copy.
+  private widensRebuilt(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (!this.host.places().wraps(e)) return false;
+    const inner = innerOf(e);
+    const to = this.host.coercionAt(inner);
+    return to !== undefined
+      ? this.transfers().rebuilds(this.host.typeAt(inner)!, to)
+      : this.widensRebuilt(inner);
   }
 
   // Structural half of `fresh`, without the top-level `needsDrop` gate so `nonNull` inside a
   // widening wrapper preserves the outer drop-requiring type.
   madeFresh(this: Mut<this>, eGiven: Ref<Expr>): boolean {
+    if (this.widensRebuilt(eGiven)) return true;
     const e = this.transfers().unwrapped(eGiven);
     const get2 = this.host.typeAt(e);
     if (get2 === undefined || this.host.isRef(get2)) return false;
@@ -2368,8 +2549,7 @@ export class Arrays<H extends CodegenHost> {
       case "nonNull":
         if (e.narrows !== undefined) return this.madeFresh(e.expr);
         return (
-          !redundantBang(e) &&
-          this.host.valueType(e.expr) !== "null" &&
+          (redundantBang(e) || this.host.valueType(e.expr) !== "null") &&
           this.madeFresh(e.expr)
         );
       // Narrowing a union made here takes the member it holds.

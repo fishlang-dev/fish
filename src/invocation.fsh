@@ -258,33 +258,6 @@ export class Invocation<H extends CodegenHost> {
     return result;
   }
 
-  // Runs an assignment to a target, having first run the indexes into arrays along its path,
-  // outermost first, so each runs once and before the value, as in JavaScript.
-  fixing(
-    this: Mut<this>,
-    target: Ref<Expr>,
-    run: (cg: Mut<H>) => string,
-  ): string {
-    let nodes: Ref<Expr>[] = [];
-    let walk = bare(target);
-    while (walk.kind === "member" || walk.kind === "index") {
-      const e = walk;
-      if (
-        e.kind === "index" &&
-        this.host.indexes(this.host.valueType(e.object))
-      )
-        nodes.unshift(e.index);
-      walk = bare(partOf(walk));
-    }
-    for (const index of nodes) {
-      const operand = this.host.value(index, false);
-      this.host.fixed.set(exprKey(index), operand);
-    }
-    const result = run(this.host);
-    for (const index of nodes) this.host.fixed.delete(index);
-    return result;
-  }
-
   // A field read, or a getter's result.
   member(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): string {
     const statics = this.host.tables.jsStatics.get(e);
@@ -311,12 +284,10 @@ export class Invocation<H extends CodegenHost> {
     const getter = this.host.callOf(e);
     if (getter !== undefined) {
       const thisPointer2 = this.thisPointer(getter, e.object);
-      const invoke2 = this.transfers().invoke(
-        getter,
-        thisPointer2,
-        [],
-        exprKey(e),
-      )!;
+      // One giving nothing gives what a type parameter standing for `void` does.
+      const invoke2 =
+        this.transfers().invoke(getter, thisPointer2, [], exprKey(e)) ??
+        "zeroinitializer";
       const part = this.host.inst(getter).returns;
       const get3 = this.host.typeAt(e)!;
       return this.transfers().resultAs(invoke2, part, get3, {
@@ -393,6 +364,21 @@ export class Invocation<H extends CodegenHost> {
       return this.host.convert(tupleLength2, "usize", get9);
     }
     const object = shared as ObjectType | ClassType;
+    // In an optional chain, a field whose bytes can't be copied is given where it lives.
+    const own = this.host.tables.typing.field(object, e.name)!.type;
+    const box = new Conversions(this.host).linkedAs(own, this.host.typeAt(e)!);
+    if (box !== undefined) {
+      const base = this.host.receiver(e.object, false);
+      const at = this.host.temp();
+      const path = this.host.tables.typing
+        .fieldPath(object, e.name)
+        .map((i) => `i32 ${i}`)
+        .join(", ");
+      this.host.emit(
+        `${at} = getelementptr ${this.host.llvm(object)}, ptr ${base}, i32 0, ${path}`,
+      );
+      return this.host.convert(at, box, this.host.typeAt(e)!);
+    }
     let result = this.host.temp();
     // A field of somewhere a value lives is read from there, without loading the rest of it.
     const storedObject =
@@ -409,8 +395,11 @@ export class Invocation<H extends CodegenHost> {
       const place = this.host.address(e);
       const held = this.host.stored(e);
       this.host.emit(`${result} = load ${this.host.llvm(held)}, ptr ${place}`);
-      if (this.host.inPayload(e))
-        return this.host.convert(result, held, this.host.typeAt(e)!);
+      if (this.host.inPayload(e)) {
+        const type = this.host.typeAt(e)!;
+        const copy = this.transfers().readRebuilt(result, held, type);
+        return copy ?? this.host.convert(result, held, type);
+      }
     } else {
       const line3 = `${result} = extractvalue ${this.host.llvm(object)} ${this.host.value(e.object, false)}, ${this.host.tables.typing.fieldPath(object, e.name).join(", ")}`;
       this.host.emit(line3);
@@ -422,13 +411,13 @@ export class Invocation<H extends CodegenHost> {
       this.host.tables.typing.field(object, e.name)!.type,
     );
     const declared = this.host.cur().narrowedFields?.get(e);
-    if (declared === undefined) {
-      const get10 = this.host.typeAt(e)!;
-      return this.host.convert(result, field, get10);
-    }
-    const convert2 = this.host.convert(result, field, declared);
-    const get11 = this.host.typeAt(e)!;
-    return this.host.convert(convert2, declared, get11);
+    const get10 = this.host.typeAt(e)!;
+    const copy = this.transfers().readRebuilt(result, field, declared ?? get10);
+    const convert2 =
+      copy ??
+      new Conversions(this.host).readAs(result, field, declared ?? get10);
+    if (declared === undefined) return convert2;
+    return this.host.convert(convert2, declared, get10);
   }
 
   // Whether an expression names a variable, or a field of one reached with no reference on the
@@ -678,13 +667,18 @@ export class Invocation<H extends CodegenHost> {
   thisPointer(this: Mut<this>, target: InstanceId, object: Ref<Expr>): string {
     let held: Type;
     if (this.host.unwraps(object)) {
-      held = this.host.coercionAt(object)!;
+      const to = this.host.coercionAt(object)!;
+      held = this.host.tables.typing.unfold(this.host.referent(to));
     } else {
       const get2 = this.host.typeAt(object)!;
       held = this.host.tables.typing.unfold(this.host.referent(get2));
     }
-    const part = this.host.bodyAt(target).self?.owned;
-    const receiver2 = this.host.receiver(object, part === true);
+    const self = this.host.bodyAt(target).self;
+    const receiver2 = this.host.receiverOf(
+      object,
+      self?.owned === true,
+      self?.mutable === true,
+    );
     const part2 = this.host.bodyAt(target).owner!;
     return this.host.upcast(receiver2, held as ClassType, part2);
   }

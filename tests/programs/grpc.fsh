@@ -151,3 +151,31 @@ import { message } from "std:grpc";
 }
 
 function main() {}
+// case: grpc_length_past_the_end
+// mode: release
+// expect: 13 a protobuf length-delimited value runs past the message
+// expect: 13 a protobuf length-delimited value runs past the message
+// expect: 13 a protobuf length-delimited value runs past the message
+// expect: 13 a protobuf fixed-width value runs past the message
+// expect: hi
+// A length near the u64 maximum, whose sum with the offset wraps to before the end in release: it
+// is refused, for a field the message has and for one it passes over.
+import { message, GrpcError } from "std:grpc";
+@message class Small {
+  id: i64 = 0;
+  name: string = "";
+}
+function read(bytes: u8[]) {
+  try {
+    console.log(Small.fromBinary(bytes).name);
+  } catch (e) {
+    console.log(e.code, e.message);
+  }
+}
+async function main(): Promise<void> {
+  read([0x7a, 0xf5, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]);
+  read([0x12, 0xf5, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]);
+  read([0x12, 0x03, 0x68, 0x69]);
+  read([0x79, 0x01, 0x02]);
+  read([0x12, 0x02, 0x68, 0x69]);
+}

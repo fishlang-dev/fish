@@ -102,6 +102,8 @@ function script(db: i64, sql: string): Changes throws SqliteError {
 class Handles {
   db: i64;
   statement: i64;
+  // A hidden field, so an object literal can't stand in for one.
+  readonly #made: boolean = true;
   constructor(db: i64, statement: i64) {
     this.db = db;
     this.statement = statement;

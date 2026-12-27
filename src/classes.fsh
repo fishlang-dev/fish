@@ -20,10 +20,12 @@ import {
   cloneExpr,
   cloneJsName,
   cloneParam,
+  clonePattern,
   cloneStmt,
   cloneStmts,
   cloneTypeNode,
   cloneTypeParam,
+  idOfExpr,
   rebuiltParam,
   rebuiltStmts,
   rebuiltTypeNode,
@@ -59,6 +61,7 @@ import { deprecation, unstability } from "./docs.fsh";
 import { writtenName } from "./defaults.fsh";
 import {
   holdsNode,
+  holdsPause,
   forEachChild,
   nextId,
   NodeSet,
@@ -66,6 +69,7 @@ import {
   renumberParam,
   renumberStmts,
   renumberTypeNode,
+  renumberWithIds,
   Rewrites,
   walk,
   walkWhile,
@@ -258,7 +262,7 @@ export function declareClass(
       throw catalogued(
         "E0104",
         "resolve.propertyImplicitAny",
-        [m.name],
+        [shownName(m.name)],
         m.start,
         m.end,
       );
@@ -299,6 +303,20 @@ export function declareClass(
     r.disposes = true;
     tables.typing.setRec(type, r);
   }
+  const late = [d.methods.get(DISPOSE), d.methods.get(ASYNC_DISPOSE)];
+  if (
+    late.some(
+      (m) => m !== undefined && tables.arenas.bodyOf(m).self?.mutable === true,
+    )
+  ) {
+    let r = tables.typing.rec(type);
+    r.changesLate = true;
+    tables.typing.setRec(type, r);
+  }
+  const called = [...d.methods.keys()];
+  if (called.length > 0) tables.typing.classMethods.set(type, called);
+  const accessors = [...d.getters.keys(), ...d.setters.keys()];
+  if (accessors.length > 0) tables.typing.classAccessors.set(type, accessors);
   if (node.typeParams.length > 0 && !d.shared) {
     let statics = new Map<string, BodyId>();
     for (const [n, id] of d.statics) statics.set(n, id);
@@ -469,6 +487,10 @@ export function declareClass(
   }
   if (ctor !== undefined && ctor.throws !== undefined)
     ctorBody.throws = cloneTypeNode(ctor.throws);
+  for (const m of node.members)
+    if (m.kind === "constructor")
+      if (m.modifiers.includes("private")) ctorBody.access = "private";
+      else if (m.modifiers.includes("protected")) ctorBody.access = "protected";
   // As in TypeScript, `new C()` is a use of a deprecated class as much as of its constructor.
   const deprecated = deprecation(
     node.name,
@@ -744,7 +766,7 @@ function staticField(
     throw catalogued(
       "E0706",
       "classes.staticReadonlyNeedsValue",
-      [field],
+      [shownName(field)],
       m.start,
       m.end,
     );
@@ -1047,7 +1069,7 @@ function accessor(
     throw catalogued(
       "E0705",
       m.kind === "get" ? "classes.duplicateGetter" : "classes.duplicateSetter",
-      [name],
+      [shownName(name)],
       m.start,
       m.end,
     );
@@ -1137,7 +1159,7 @@ function method(
     throw catalogued(
       "E0410",
       "classes.noImplementation",
-      [name],
+      [shownName(name)],
       m.start,
       m.end,
     );
@@ -1147,7 +1169,7 @@ function method(
     throw catalogued(
       "E0402",
       "classes.duplicateMethod",
-      [name],
+      [shownName(name)],
       m.start,
       m.end,
     );
@@ -1358,14 +1380,14 @@ function classParamIn(node: Ref<ClassNode>, m: Ref<ClassMember>, name: string) {
     throw catalogued(
       "E0706",
       "classes.staticMemberTypeParam",
-      [used.name, name],
+      [used.name, shownName(name)],
       used.start,
       used.end,
     );
   throw catalogued(
     "E0706",
     "classes.staticMethodTypeParam",
-    [used.name, name],
+    [used.name, shownName(name)],
     used.start,
     used.end,
   );
@@ -1468,7 +1490,7 @@ function add(d: Mut<Declaring>, f: FieldDecl): void {
     throw catalogued(
       "E0402",
       "expr.duplicateProperty",
-      [f.name],
+      [shownName(f.name)],
       f.start,
       f.end,
     );
@@ -1503,9 +1525,10 @@ export function separatePrivateNames(program: Mut<Stmt[]>): void {
       b = bases.get(at);
     }
     const own = declared.get(s.name)!;
+    let renamed = new Map<string, string>();
     for (const name of own)
-      if (inherited.has(name))
-        renamePrivate(rewrites, s.members, name, `${name}@${s.name}`);
+      if (inherited.has(name)) renamed.set(name, `${name}@${s.name}`);
+    if (renamed.size > 0) renamePrivate(rewrites, s.members, renamed);
   }
   rebuiltStmts(program, rewrites);
 }
@@ -1532,29 +1555,38 @@ function privateNames(members: Ref<ClassMember[]>): string[] {
   return names;
 }
 
-// Any name spelled `from` is the private member's: a member's, or one reached through `.`.
+// Any name `renamed` holds is the private member's: a member's, one an implementation lists its
+// overload signatures by, or one reached through `.`.
 function renamePrivate(
   rewrites: Mut<Rewrites>,
   members: Ref<ClassMember[]>,
-  from: string,
-  to: string,
+  renamed: Ref<Map<string, string>>,
 ): void {
   for (const m of members) {
     walk({ of: "classMember", node: m }, (n) => {
       if (n.of === "classMember") {
         const c = n.node;
-        if (c.kind === "field" && c.name === from)
+        const name = plainName(c);
+        const to = name !== undefined ? renamed.get(name) : undefined;
+        if (to === undefined) return;
+        if (c.kind === "method") {
+          let method = { ...c, name: to };
+          if (c.overloadNames !== undefined)
+            method.overloadNames = c.overloadNames.map(
+              (o) => renamed.get(o) ?? o,
+            );
+          rewrites.replaceClassMember(c, method);
+        } else if (c.kind === "field")
           rewrites.replaceClassMember(c, { ...c, name: to });
-        else if (c.kind === "method" && c.name === from)
-          rewrites.replaceClassMember(c, { ...c, name: to });
-        else if ((c.kind === "get" || c.kind === "set") && c.name === from)
+        else if (c.kind === "get" || c.kind === "set")
           rewrites.replaceClassMember(c, { ...c, name: to });
       } else if (n.of === "expr") {
         const e = n.node;
-        if (e.kind === "member" && e.name === from)
-          rewrites.replace(e, { ...e, name: to });
-        else if (e.kind === "privateName" && e.name === from)
-          rewrites.replace(e, { ...e, name: to });
+        if (e.kind !== "member" && e.kind !== "privateName") return;
+        const to = renamed.get(e.name);
+        if (to === undefined) return;
+        if (e.kind === "member") rewrites.replace(e, { ...e, name: to });
+        else rewrites.replace(e, { ...e, name: to });
       }
     });
   }
@@ -1740,7 +1772,13 @@ function inheritConstructor(
     { id: nextId(tables.ids), kind: "expr", expr: call, ...span },
   ];
   for (const st of c.prelude) body.push(cloneStmt(st));
+  const { access, accessOf } = tables.arenas.bodyOf(base.constructor);
+  const declaring = accessOf ?? base.type;
   let ctor = tables.arenas.bodyMut(ctorId);
+  if (access !== undefined) {
+    ctor.access = access;
+    ctor.accessOf = declaring;
+  }
   if (scope !== undefined) ctor.scope = scope;
   ctor.params = params;
   const tree = ctor.tree;
@@ -2129,6 +2167,27 @@ export function inheritedId(
   return undefined;
 }
 
+// The getter or the setter a class gives `name`. As in JavaScript, a class declaring one of the two
+// hides both of its bases'. A copy of a base's member declares nothing.
+export function accessorId(
+  arenas: Ref<Arenas>,
+  c: Ref<ClassInfo>,
+  table: "getters" | "setters",
+  name: string,
+): BodyId | undefined {
+  for (const at of chainFrom(arenas, c.classId)) {
+    const b = arenas.classOf(at);
+    const found = tableOf(b, table).get(name);
+    if (found !== undefined) return found;
+    const other = tableOf(b, table === "getters" ? "setters" : "getters").get(
+      name,
+    );
+    if (other !== undefined && arenas.bodyOf(other).copyOf === undefined)
+      return undefined;
+  }
+  return undefined;
+}
+
 // With embedding, a base's own use of `this.m` keeps reaching the base's `m`, where
 // TypeScript would reach an override. Overriding such a member is an error rather than a
 // silent change in meaning; overriding one the base never reaches through `this` is fine.
@@ -2139,10 +2198,15 @@ export function checkOverrides(
   c: Ref<ClassInfo>,
 ): void {
   // A copied template is this class's only because a base declared it; the user wrote none of it.
-  let own: [string, BodyId][] = [];
+  let own: [string, string, Span][] = [];
+  for (const f of c.fields)
+    own.push([f.name, "field", { start: f.start, end: f.end }]);
   for (const table of TABLES)
-    for (const [name, m] of tableOf(c, table))
-      if (arenas.bodyOf(m).copyOf === undefined) own.push([name, m]);
+    for (const [name, id] of tableOf(c, table)) {
+      const m = arenas.bodyOf(id);
+      if (m.copyOf === undefined)
+        own.push([name, memberKind(table), { start: m.start, end: m.end }]);
+    }
   let templates: [string, BodyId][] = [];
   for (const b of chainFrom(arenas, c.base)) {
     const info = arenas.classOf(b);
@@ -2153,9 +2217,8 @@ export function checkOverrides(
   for (const b of chainFrom(arenas, c.base)) {
     const info = arenas.classOf(b);
     const base = typing.rec(info.type).name;
-    for (const entry of own) {
-      const name = entry[0];
-      const m = arenas.bodyOf(entry[1]);
+    checkStaticKinds(arenas, c, info, base);
+    for (const [name, kind, m] of own) {
       if (info.fields.some((f) => f.name === name))
         throw catalogued(
           "E0704",
@@ -2170,6 +2233,31 @@ export function checkOverrides(
         !info.setters.has(name)
       )
         continue;
+      const accessor = info.getters.get(name) ?? info.setters.get(name);
+      if (
+        (kind === "method") !== info.methods.has(name) ||
+        // An Error's 'stack' is a field in TypeScript, and only a getter here.
+        (kind === "field" &&
+          accessor !== undefined &&
+          arenas.bodyOf(accessor).abstract !== true &&
+          (name !== "stack" || arenas.bodyOf(accessor).start < STD_BASE))
+      )
+        throw otherKind(
+          name,
+          info.methods.has(name)
+            ? "method"
+            : info.getters.has(name)
+              ? "getter"
+              : "setter",
+          base,
+          kind,
+          m,
+          arenas
+            .classNodeOf(info.classId)
+            .members.some((x) =>
+              usesOnThisIn({ of: "classMember", node: x }, name, false),
+            ),
+        );
       // A template reaches the override, through the copy this class gets. A base's own code
       // calling one reaches its own copy, and through it the base's member.
       let through = new Set<string>([name]);
@@ -2226,6 +2314,58 @@ export function checkOverrides(
       }
     }
   }
+}
+
+// A method stands apart from fields and accessors, and a field from accessors that have a body, so
+// one of another kind in a subclass would leave the base's in use: a call would run it, or a read
+// in the base would give it.
+function otherKind(
+  name: string,
+  theirs: string,
+  base: string,
+  ours: string,
+  at: Ref<Span>,
+  reached: boolean,
+): CompileError {
+  // One the base names through `this` can't be overridden by its own kind either.
+  return catalogued(
+    "E0704",
+    reached ? "classes.otherKindReached" : "classes.otherKind",
+    [shownName(name), theirs, base, ours],
+    at.start,
+    at.end,
+  );
+}
+
+// The static members of `c` against those of `base`, as `checkOverrides` checks an instance's.
+/** @throws {CompileError} */
+function checkStaticKinds(
+  arenas: Ref<Arenas>,
+  c: Ref<ClassInfo>,
+  base: Ref<ClassInfo>,
+  baseName: string,
+): void {
+  let own: [string, Span][] = [];
+  for (const f of c.staticFields.values())
+    own.push([f.name, { start: f.start, end: f.end }]);
+  for (const [name, id] of c.statics) {
+    const m = arenas.bodyOf(id);
+    own.push([name.replace(/^[gs]et /, ""), { start: m.start, end: m.end }]);
+  }
+  for (const [name, at] of own) {
+    const ours = staticKind(c, name);
+    const theirs = staticKind(base, name);
+    if (ours === undefined || theirs === undefined) continue;
+    if ((ours === "static method") !== (theirs === "static method"))
+      throw otherKind(name, theirs, baseName, ours, at, false);
+  }
+}
+
+function staticKind(c: Ref<ClassInfo>, name: string): string | undefined {
+  if (c.statics.has(name)) return "static method";
+  if (c.statics.has(`get ${name}`)) return "static getter";
+  if (c.statics.has(`set ${name}`)) return "static setter";
+  return c.staticFields.has(name) ? "static field" : undefined;
 }
 
 // TypeScript's rule: a member written `override` must replace one of its bases'.
@@ -2448,9 +2588,14 @@ export function copyFor(
   classId: ClassId,
   bodyId: BodyId,
 ): BodyId {
-  const c = tables.arenas.classOf(classId);
-  const made = c.copies.get(bodyId);
+  const made = tables.arenas.classOf(classId).copies.get(bodyId);
   if (made !== undefined) return made;
+  // A call runs the signature it picks, which calls the implementation in turn.
+  const { overloads: signatures } = tables.arenas.bodyOf(bodyId);
+  const written: BodyId[] = signatures !== undefined ? signatures.slice() : [];
+  let overloads: BodyId[] = [];
+  for (const o of written) overloads.push(copyFor(tables, classId, o));
+  const c = tables.arenas.classOf(classId);
   const f = tables.arenas.bodyOf(bodyId);
   assert(
     f.owner !== undefined && f.self !== undefined,
@@ -2491,18 +2636,40 @@ export function copyFor(
   copy.template = undefined;
   copy.copyOf = bodyId;
   copy.id = nextId(tables.ids);
+  if (overloads.length > 0) copy.overloads = overloads;
   // Whether a `!` can fail is marked on its node, and one subclass's type arguments may answer
-  // otherwise than another's.
-  const marked = holdsNode(
-    { of: "stmts", node: copy.body },
-    (n) => n.of === "expr" && n.node.kind === "nonNull",
-  );
+  // otherwise than another's. So may what is read before a pause be settled otherwise.
+  const marked =
+    holdsPause({ of: "stmts", node: copy.body }) ||
+    holdsNode(
+      { of: "stmts", node: copy.body },
+      (n) => n.of === "expr" && n.node.kind === "nonNull",
+    );
   if (names.size > 0 || marked)
     renumbered(tables.ids, tables.defaulted, tables.prologues, f, copy, names);
   const added = tables.arenas.addBody(copy).bodyId;
   let info = tables.arenas.classMut(classId);
   info.copies.set(bodyId, added);
   return added;
+}
+
+// What a class runs for a method, its own or a base's: a base's that takes its object over drops the
+// base's part alone, so where a class extending that base has a disposer, which runs on the whole
+// of the object, the class gets its own copy, which takes over and drops the whole.
+export function wholeOf(
+  tables: Mut<Tables>,
+  classId: ClassId,
+  bodyId: BodyId,
+): BodyId {
+  const { self, owner } = tables.arenas.bodyOf(bodyId);
+  if (self === undefined || self.owned !== true) return bodyId;
+  for (const at of chainFrom(tables.arenas, classId)) {
+    const type = tables.arenas.classOf(at).type;
+    if (type === owner) return bodyId;
+    if (tables.typing.rec(type).disposes === true)
+      return copyFor(tables, classId, bodyId);
+  }
+  return bodyId;
 }
 
 // Gives `copy` its own nodes, made from `f`'s with fresh ids and each type `names` maps renamed,
@@ -2553,6 +2720,83 @@ export function instanceCopy(tables: Mut<Tables>, bodyId: BodyId): BodyId {
     copy,
     new Map<string, string>(),
   );
+  return tables.arenas.addBody(copy).bodyId;
+}
+
+// Statements with fresh ids, what was marked on their nodes before any check of them carried over
+// and the calls a check of them recorded for the whole program forgotten. `firstTypes` holds the
+// types this check found for its `let`s, by their nodes' ids.
+export function freshNodes(
+  tables: Mut<Tables>,
+  statements: Stmt[],
+  firstTypes: Mut<Map<usize, Type>>,
+): Stmt[] {
+  const made = renumberWithIds(statements, () => nextId(tables.ids));
+  const ids: Ref<Map<usize, usize>> = made.ids;
+  tables.nestedFunctions.carry(ids);
+  tables.arrowNames.carry(ids);
+  tables.defaulted.carry(ids);
+  tables.fallbacks.carry(ids);
+  tables.renamed.carry(ids);
+  tables.declaredTypes.carry(ids);
+  tables.prologues.carry(ids);
+  tables.arrowValues.carry(ids);
+  tables.generated.carry(ids);
+  const found = [...firstTypes];
+  for (const [from, type] of found) {
+    const to = ids.get(from);
+    if (to !== undefined) firstTypes.set(to, type);
+  }
+  for (const id of ids.keys()) {
+    tables.routes.deleteId(id);
+    tables.served.delete(id);
+    tables.links.delete(id);
+  }
+  return made.tree;
+}
+
+// Puts into a generic body's statements as written what checking its definition decided for every
+// instance, by their nodes' ids: a `!` marked redundant or not, a wrapper taken off its place and a
+// destructuring default left out.
+export function decided(tables: Ref<Tables>, statements: Mut<Stmt[]>): void {
+  let marks = new Rewrites();
+  walk({ of: "stmts", node: statements }, (n) => {
+    if (n.of === "pattern" && n.node.kind === "default") {
+      if (tables.droppedDefaults.has(n.node.id))
+        marks.replacePattern(n.node, clonePattern(n.node.target));
+    }
+    if (n.of !== "expr") return;
+    const now = decidedExpr(tables, n.node);
+    if (now !== undefined) marks.replaceAt(idOfExpr(n.node), now);
+  });
+  rebuiltStmts(statements, marks);
+}
+
+function decidedExpr(tables: Ref<Tables>, e: Ref<Expr>): Expr | undefined {
+  const now = tables.rewrites.rewritten(e);
+  if (now === undefined) return undefined;
+  if (e.kind === "nonNull") {
+    if (now.kind !== "nonNull" || now.redundant === undefined) return undefined;
+    return { ...e, redundant: now.redundant };
+  }
+  if (e.kind !== "as" && e.kind !== "satisfies") return undefined;
+  if (!tables.unwrapped.has(e.id) || now.kind === e.kind) return undefined;
+  return decidedExpr(tables, e.expr) ?? cloneExpr(e.expr);
+}
+
+// A body for one instance of the function `bodyId` is, made from its statements as written.
+export function writtenCopy(
+  tables: Mut<Tables>,
+  bodyId: BodyId,
+  statements: Stmt[],
+  firstTypes: Mut<Map<usize, Type>>,
+): BodyId {
+  const body = freshNodes(tables, statements, firstTypes);
+  const f = tables.arenas.bodyOf(bodyId);
+  let copy = { ...cloneSignature(f), body };
+  copy.copyOf = f.copyOf ?? bodyId;
+  // It keeps the body's node id, which the arena would otherwise find the body by.
+  copy.bodyId = (tables.arenas.bodyCount() + 1) as BodyId;
   return tables.arenas.addBody(copy).bodyId;
 }
 
@@ -2610,6 +2854,9 @@ export function cloneSignature(f: Ref<Body>): Body {
   if (f.async !== undefined) out.async = f.async;
   if (f.foreign !== undefined) out.foreign = f.foreign;
   if (f.variadic !== undefined) out.variadic = f.variadic;
+  if (f.blocking !== undefined) out.blocking = f.blocking;
+  if (f.noPanic !== undefined) out.noPanic = f.noPanic;
+  if (f.hints !== undefined) out.hints = [...f.hints];
   if (f.probe !== undefined) out.probe = f.probe;
   if (f.js !== undefined) out.js = cloneJsName(f.js);
   if (f.rust !== undefined)
@@ -2656,7 +2903,6 @@ export function cloneSignature(f: Ref<Body>): Body {
     let closure: NonNullable<Body["closure"]> = {
       parent: f.closure.parent,
       move: f.closure.move,
-      node: f.closure.node,
     };
     if (f.closure.value !== undefined)
       closure.value = cloneExpr(f.closure.value);
@@ -3091,7 +3337,7 @@ export function staticBlocks(
       throw catalogued(
         "E0706",
         "classes.staticReadonlyUnassigned",
-        [f.name],
+        [shownName(f.name)],
         f.start,
         f.end,
       );
@@ -3162,4 +3408,12 @@ function jsonMarks(derives: Ref<string[]>): JsonAttributes[] {
     else out[at]!.fallback = argument;
   }
   return out;
+}
+
+// Whether `at` is inside the class `node`. A member a macro made is placed apart from its class.
+export function insideClass(node: Ref<ClassNode>, at: Ref<Span>): boolean {
+  if (at.start >= node.start && at.end <= node.end) return true;
+  for (const m of node.members)
+    if (at.start >= m.start && at.end <= m.end) return true;
+  return false;
 }

@@ -1,11 +1,15 @@
 import { cloneExpr } from "./rebuild.fsh";
+import { assignedNames } from "./flow.fsh";
+import { walk } from "./nodes.fsh";
 import { type InstanceId, type DynTable } from "./arenas.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { Lowering } from "./arithmetic.fsh";
-import type { Expr, Span } from "./parser.fsh";
+import type { Expr, Param, Span } from "./parser.fsh";
 import { DYN, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
+  SLEEP,
+  YIELD_NOW,
   copyField,
   copyMethod,
   type FutureType,
@@ -24,6 +28,7 @@ import {
 import { isDyn, ONABORT, TCP_OPTIONS, UDP_OPTIONS } from "./context.fsh";
 import {
   type CodegenHost,
+  DISPOSING,
   Hooks,
   declared,
   exprKey,
@@ -160,7 +165,7 @@ export class Dynamic<H extends CodegenHost> {
       this.host.tables.typing.rec(t).which === "TaskGroup"
     ) {
       const future = this.host.valueType(e.args[0]!) as FutureType;
-      const [poll, drop, dropOutput] = this.host.taskGlue(future);
+      const [poll, drop, dropOutput] = this.host.taskGlue(future, true);
       const frame = this.host.alloca(this.host.llvm(future));
       const line6 = `store ${this.host.llvm(future)} ${this.transfers().owned(e.args[0]!)}, ptr ${frame}`;
       this.host.emit(line6);
@@ -650,6 +655,16 @@ export class Dynamic<H extends CodegenHost> {
     }
     const more = this.dynSlots(type, n, to, table);
     for (const pushed of more) slots.push(pushed);
+    // After an async generator's `next()`, what has it end instead, or null when it has no `finally`
+    // to run.
+    const of = this.host.tables.typing.rec(to).of;
+    const held = this.host.recOf(type);
+    if (this.host.tables.typing.generatorElement(of, true) !== undefined)
+      slots.push(
+        held?.kind === "generator" && held.finalizes === true
+          ? this.generatorEnd(n)
+          : "null",
+      );
     // An error-like value boxed as a cause keeps how it prints, so an Error prints its cause
     // chain as Node does.
     if (
@@ -756,8 +771,7 @@ export class Dynamic<H extends CodegenHost> {
       cg.emit(`${last} = call i1 @fsh_rt_dyn_release(ptr %p)`);
       cg.emit(`br i1 ${last}, label %${gone}, label %${kept}`);
       cg.startBlock(gone);
-      cg.emit(`${v} = load ${cg.llvm(type)}, ptr %p`);
-      cg.dispose(v, type);
+      cg.droppedAt("%p", v, type);
       cg.emit("call void @fsh_rt_dyn_free(ptr %p)");
       cg.emit(`br label %${kept}`);
       cg.startBlock(kept);
@@ -792,8 +806,7 @@ export class Dynamic<H extends CodegenHost> {
     const name = `@fsh.dyn.drop.${n}`;
     this.thunk(name, "void", (cg) => {
       const v = cg.temp();
-      cg.emit(`${v} = load ${cg.llvm(type)}, ptr %p`);
-      cg.dispose(v, type);
+      cg.droppedAt("%p", v, type);
       cg.emit("call void @fsh_rt_free(ptr %p)");
       cg.emit("ret void");
     });
@@ -804,12 +817,21 @@ export class Dynamic<H extends CodegenHost> {
   dynCopy(this: Mut<this>, type: Type, n: string): string {
     const name = `@fsh.dyn.copy.${n}`;
     this.thunk(name, "ptr", (cg) => {
-      const v = cg.temp();
-      cg.emit(`${v} = load ${cg.llvm(type)}, ptr %p`);
+      const t = cg.llvm(type);
       // Copied before its block is made, since a copy may panic part way.
-      const made = cg.copied(v, type);
+      const slot = cg.alloca(t);
+      const size = `i64 ${cg.sizeOf(t)}`;
+      cg.intrinsics.add(
+        "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
+      );
+      cg.emit(
+        `call void @llvm.memcpy.p0.p0.i64(ptr ${slot}, ptr %p, ${size}, i1 false)`,
+      );
+      cg.copiedAt(slot, type);
       const block = new Dynamic(cg).dynBlock(type);
-      cg.emit(`store ${cg.llvm(type)} ${made}, ptr ${block}`);
+      cg.emit(
+        `call void @llvm.memcpy.p0.p0.i64(ptr ${block}, ptr ${slot}, ${size}, i1 false)`,
+      );
       cg.emit(`ret ptr ${block}`);
     });
     return name;
@@ -856,8 +878,9 @@ export class Dynamic<H extends CodegenHost> {
         "next"
       )
         return this.nextSlots(type as FutureType, n);
-      const instance = this.host.futureOf.get(type as FutureType)!;
-      this.host.cancelled.add(instance);
+      const instance = this.host.futureOf.get(type as FutureType);
+      if (instance !== undefined) this.host.cancelled.add(instance);
+      const [polls, cancels] = this.polling(type as FutureType);
       const thrown = this.host.tables.typing.promiseThrows(to);
       const own = this.host.tables.typing.rec(type as FutureType).throws;
       const poll =
@@ -865,14 +888,14 @@ export class Dynamic<H extends CodegenHost> {
         (own !== undefined &&
           this.host.tables.typing.lower(own) ===
             this.host.tables.typing.lower(thrown))
-          ? this.host.symbol(instance)
+          ? polls
           : this.pollRelay(
               `@"fsh.dyn.${n}.poll"`,
               type as FutureType,
               to,
-              instance,
+              polls,
             );
-      return [poll, this.futures().cancelSymbol(instance)];
+      return [poll, cancels];
     }
     if (isDyn(this.host.tables.typing, type))
       return [
@@ -941,6 +964,78 @@ export class Dynamic<H extends CodegenHost> {
     return made;
   }
 
+  // A future's poll and cancel, each taking a pointer to it. An async function's are its own; one std's
+  // `sleep` or `acquire` gives, or a boxed Promise, gets a pair made for it.
+  polling(this: Mut<this>, future: FutureType | DynType): [string, string] {
+    const instance = this.host.futureOf.get(future as FutureType);
+    if (instance !== undefined)
+      return [
+        this.host.symbol(instance),
+        this.futures().cancelSymbol(instance),
+      ];
+    const known = this.host.waitPolls.get(future);
+    const line = this.host.tables.typing.described(future);
+    const id = known ?? this.host.stableId("wait", line, typeOwner(future));
+    const names: [string, string] = [
+      `@"fsh.wait.${id}"`,
+      `@"fsh.cancel.wait.${id}"`,
+    ];
+    if (known !== undefined) return names;
+    this.host.waitPolls.set(future, id);
+    const shape = this.futures().boxedShape(future);
+    this.thunk(
+      names[0],
+      this.host.pollType(shape),
+      (cg) => {
+        const step = new Futures(cg).pollStep(future, "%p", {
+          start: 0,
+          end: 0,
+        });
+        const type = cg.pollType(shape);
+        // Done, it is dropped where it is and left empty, as one awaited is.
+        const finish = (cg: Mut<H>) => {
+          if (cg.cleared("%p", future)) return;
+          const old = cg.temp();
+          cg.emit(`${old} = load ${cg.llvm(future)}, ptr %p`);
+          cg.emit(`store ${cg.llvm(future)} zeroinitializer, ptr %p`);
+          cg.dispose(old, future);
+        };
+        cg.startBlock(step.waiting);
+        // `yieldNow` asks to be polled again at once, behind whatever else is waiting.
+        if (future === YIELD_NOW) cg.emit("call void @fsh_rt_wake(ptr %cx)");
+        const pending = new Futures(cg).polled(shape, 0);
+        cg.emit(`ret ${type} ${pending}`);
+        if (future !== YIELD_NOW && future !== SLEEP) {
+          cg.startBlock(step.failed);
+          if (cg.tables.typing.rec(shape).throws === undefined)
+            cg.emit("unreachable");
+          else {
+            const error = step.error(cg);
+            finish(cg);
+            const failed = new Futures(cg).polled(shape, 2, undefined, error);
+            cg.emit(`ret ${type} ${failed}`);
+          }
+        }
+        cg.startBlock(step.ready);
+        const v = step.value(cg);
+        finish(cg);
+        const done = new Futures(cg).polled(shape, 1, v);
+        cg.emit(`ret ${type} ${done}`);
+      },
+      ["ptr %cx"],
+    );
+    this.thunk(
+      names[1],
+      "void",
+      (cg) => {
+        new Futures(cg).cancelAt("%p", future);
+        cg.emit("ret void");
+      },
+      ["ptr %cx"],
+    );
+    return names;
+  }
+
   // A boxed future's poll where its Promise throws more than the future does: the future's own
   // poll, its error, when it has one, converted to the Promise's.
   pollRelay(
@@ -948,7 +1043,7 @@ export class Dynamic<H extends CodegenHost> {
     name: string,
     future: FutureType,
     to: DynType,
-    instance: InstanceId,
+    polls: string,
   ): string {
     const shape = this.futures().boxedShape(to);
     this.thunk(
@@ -956,7 +1051,7 @@ export class Dynamic<H extends CodegenHost> {
       this.host.pollType(shape),
       (cg) => {
         const [raw, tag, made] = [cg.temp(), cg.temp(), cg.temp()];
-        const call = `call ${cg.pollType(future)} ${cg.symbol(instance)}(ptr %p, ptr %cx)`;
+        const call = `call ${cg.pollType(future)} ${polls}(ptr %p, ptr %cx)`;
         new Transfers(cg).unwinding(call, raw);
         cg.emit(`${tag} = extractvalue ${cg.pollType(future)} ${raw}, 0`);
         cg.emit(
@@ -986,7 +1081,10 @@ export class Dynamic<H extends CodegenHost> {
         cg.startBlock(isFailed);
         const [error, next] = [cg.temp(), cg.temp()];
         cg.emit(`${error} = extractvalue ${cg.pollType(future)} ${raw}, 2`);
-        const converted = cg.convert(error, own, thrown);
+        const converted = new Transfers(cg).resultAs(error, own, thrown, {
+          start: 0,
+          end: 0,
+        });
         const line = `${next} = insertvalue ${cg.pollType(shape)} ${out}, ${cg.llvm(thrown)} ${converted}, 2`;
         cg.emit(line);
         cg.emit(`ret ${cg.pollType(shape)} ${next}`);
@@ -996,14 +1094,15 @@ export class Dynamic<H extends CodegenHost> {
     return name;
   }
 
-  // A boxed async generator's `next()`: its future, borrowing the generator in the block, boxed.
+  // A boxed async generator's `next()`: its future, borrowing the generator the block holds, boxed.
   generatorNext(this: Mut<this>, type: GeneratorType, n: string): string {
     const name = `@"fsh.dyn.${n}.next"`;
     this.thunk(name, DYN, (cg) => {
       const future = cg.tables.typing.leafFuture("next", type);
-      const made = cg.temp();
+      const [frame, made] = [cg.temp(), cg.temp()];
+      cg.emit(`${frame} = load ptr, ptr %p`);
       cg.emit(
-        `${made} = insertvalue ${cg.llvm(future)} zeroinitializer, ptr %p, 1`,
+        `${made} = insertvalue ${cg.llvm(future)} zeroinitializer, ptr ${frame}, 1`,
       );
       const nextResult2 = cg.tables.typing.nextResult(
         cg.tables.typing.rec(type).yields,
@@ -1011,6 +1110,18 @@ export class Dynamic<H extends CodegenHost> {
       const lentPromise2 = cg.tables.typing.lentPromise(nextResult2);
       const line = `ret ${DYN} ${cg.box(made, future, lentPromise2)}`;
       cg.emit(line);
+    });
+    return name;
+  }
+
+  // Has the next resume of a boxed async generator end it.
+  private generatorEnd(this: Mut<this>, n: string): string {
+    const name = `@"fsh.dyn.${n}.end"`;
+    this.thunk(name, "void", (cg) => {
+      const frame = cg.temp();
+      cg.emit(`${frame} = load ptr, ptr %p`);
+      new Futures(cg).closing(frame);
+      cg.emit("ret void");
     });
     return name;
   }
@@ -1104,9 +1215,8 @@ export class Dynamic<H extends CodegenHost> {
     owner: ClassType | undefined,
   ): void {
     if (this.host.bodyAt(target).self?.owned !== true) {
-      const v = this.host.temp();
-      this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr %p`);
-      this.host.dispose(v, type);
+      const old = this.host.temp();
+      this.host.droppedAt("%p", old, type);
     } else if (upcasts) {
       for (
         let t = type as ClassType;
@@ -1120,8 +1230,7 @@ export class Dynamic<H extends CodegenHost> {
           this.host.emit(
             `${slot} = getelementptr ${this.host.llvm(t)}, ptr ${at}, i32 0, i32 ${i}`,
           );
-          this.host.emit(`${v} = load ${this.host.llvm(part)}, ptr ${slot}`);
-          this.host.dispose(v, part);
+          this.host.droppedAt(slot, v, part);
         }
       }
     }
@@ -1147,6 +1256,15 @@ export class Dynamic<H extends CodegenHost> {
       name,
       returns,
       (cg) => {
+        if (m.returns === "void" && new Dynamic(cg).givesFuture(target)) {
+          const [made, future] = new Dynamic(cg).slotFuture(type, m, target);
+          const [start, end] = [cg.bodyAt(target).start, cg.bodyAt(target).end];
+          const site = cg.taskSite({ start, end });
+          new Dynamic(cg).startTask(made, future, site);
+          if (m.throws !== undefined) new Dynamic(cg).succeeded(m, undefined);
+          else cg.emit("ret void");
+          return;
+        }
         const owner = cg.bodyAt(target).owner;
         const r = cg.recOf(type);
         const upcasts =
@@ -1296,7 +1414,12 @@ export class Dynamic<H extends CodegenHost> {
     this.host.startBlock(bad);
     this.host.emit(`${error} = extractvalue ${shape} ${raw}, 2`);
     this.host.emit(`${failure} = insertvalue ${returns} undef, i1 true, 0`);
-    const line = `${made} = insertvalue ${returns} ${failure}, ${this.host.llvm(m.throws!)} ${this.host.convert(error, thrown, m.throws!)}, 2`;
+    // An error narrowed to what the slot throws drops the parts it leaves out.
+    const kept = this.transfers().resultAs(error, thrown, m.throws!, {
+      start: 0,
+      end: 0,
+    });
+    const line = `${made} = insertvalue ${returns} ${failure}, ${this.host.llvm(m.throws!)} ${kept}, 2`;
     this.host.emit(line);
     this.host.emit(`ret ${returns} ${made}`);
     this.host.startBlock(ok);
@@ -1333,9 +1456,15 @@ export class Dynamic<H extends CodegenHost> {
       this.host.tables.typing.rec(this.host.tables.typing.rec(inner).of)
         .methods[0]!,
     );
+    const gives =
+      this.host.tables.typing.promiseElement(held.returns) !== undefined
+        ? (this.host.tables.typing.stored(held.returns) as DynType)
+        : held.returns;
+    // A Promise where nothing is wanted is started.
+    const starts = m.returns === "void" && gives !== held.returns;
     this.thunk(
       name,
-      this.host.throwing(m.returns, m.throws!),
+      m.throws !== undefined ? this.host.throwing(m.returns, m.throws) : "void",
       (cg) => {
         const [dyn, data, table] = [cg.temp(), cg.temp(), cg.temp()];
         cg.emit(`${dyn} = load ${DYN}, ptr %p`);
@@ -1344,10 +1473,10 @@ export class Dynamic<H extends CodegenHost> {
         const fn = new Dynamic(cg).vslot(table, 0);
         const shape =
           held.throws !== undefined
-            ? cg.throwing(held.returns, held.throws)
-            : held.returns === "void"
+            ? cg.throwing(gives, held.throws)
+            : gives === "void"
               ? "void"
-              : cg.llvm(held.returns);
+              : cg.llvm(gives);
         const raw = shape === "void" ? undefined : cg.temp();
         new Transfers(cg).unwinding(
           `call ${shape} ${fn}(ptr ${data}${m.params.map((p, i) => `, ${cg.llvm(p)} %a${i}`).join("")})`,
@@ -1355,19 +1484,15 @@ export class Dynamic<H extends CodegenHost> {
         );
         const got =
           held.throws !== undefined
-            ? new Dynamic(cg).failedOut(
-                shape,
-                raw!,
-                held.returns,
-                held.throws,
-                m,
-              )
+            ? new Dynamic(cg).failedOut(shape, raw!, gives, held.throws, m)
             : raw;
         const chosen =
           got === undefined || m.returns === "void"
             ? undefined
             : cg.convert(got, held.returns, m.returns);
-        new Dynamic(cg).succeeded(m, chosen);
+        if (starts) new Dynamic(cg).startTask(got!, gives as DynType, "null");
+        if (m.throws !== undefined) new Dynamic(cg).succeeded(m, chosen);
+        else cg.emit("ret void");
       },
       m.params.map((p, i) => `${this.host.llvm(p)} %a${i}`),
     );
@@ -1394,64 +1519,123 @@ export class Dynamic<H extends CodegenHost> {
       name,
       DYN,
       (cg) => {
-        const taken = closure
-          ? cg.bodyAt(target).params.length
-          : m.params.length;
-        for (let i: usize = taken; i < m.params.length; i++)
-          cg.dispose(`%a${i}`, m.params[i]!);
-        let made: string;
-        let future: FutureType;
-        if (cg.inst(target).future !== undefined) {
-          future = cg.inst(target).future!;
-          let frame = cg.temp();
-          if (closure) {
-            const env = cg.temp();
-            const part2 = cg.inst(target).closure!;
-            const line3 = `${env} = load ${cg.llvm(part2)}, ptr %p`;
-            cg.emit(line3);
-            const part = cg.inst(target).closure!;
-            const part3 = cg.inst(target).closure!;
-            const line = `${frame} = insertvalue ${cg.llvm(future)} zeroinitializer, ${cg.llvm(part3)} ${cg.copied(env, part)}, 1`;
-            cg.emit(line);
-          } else {
-            const owner = cg.bodyAt(target).owner;
-            const r = cg.recOf(type);
-            const self =
-              r?.kind === "class" && owner !== undefined && owner !== type
-                ? cg.upcast("%p", type as ClassType, owner)
-                : "%p";
-            cg.emit(
-              `${frame} = insertvalue ${cg.llvm(future)} zeroinitializer, ptr ${self}, 1`,
-            );
-          }
-          let iAt: usize = 0;
-          for (const p of [
-            ...params.slice(0, taken as i64),
-            ...new Dynamic(cg).leftOut(target, m.params.length),
-          ]) {
-            const i = iAt;
-            iAt++;
-            const next = cg.temp();
-            cg.emit(
-              `${next} = insertvalue ${cg.llvm(future)} ${frame}, ${p}, ${i + 2}`,
-            );
-            frame = next;
-          }
-          made = frame;
-        } else {
-          future = cg.inst(target).returns as FutureType;
-          const args = [
-            ...params.slice(0, taken as i64),
-            ...new Dynamic(cg).leftOut(target, m.params.length),
-          ];
-          made = new Transfers(cg).invoke(target, "%p", args)!;
-        }
+        const [made, future] = new Dynamic(cg).slotFuture(type, m, target);
         const line2 = `ret ${DYN} ${cg.box(made, future, to)}`;
         cg.emit(line2);
       },
       [...params],
     );
     return name;
+  }
+
+  private givesFuture(this: Mut<this>, target: InstanceId): boolean {
+    if (this.host.inst(target).future !== undefined) return true;
+    const returns = this.host.inst(target).returns;
+    const r = this.host.recOf(returns);
+    return (
+      r?.kind === "future" ||
+      (r?.kind === "dyn" &&
+        this.host.tables.typing.promiseElement(r.of) !== undefined)
+    );
+  }
+
+  // An async function stored as one giving nothing: what it makes is a task of its own, started at
+  // each call as JavaScript starts one, its first part run before the call returns.
+  private startTask(
+    this: Mut<this>,
+    made: string,
+    future: FutureType | DynType,
+    site: string,
+  ): void {
+    const [poll, drop, dropOutput] = this.host.taskGlue(future, true);
+    const held = this.host.llvm(future);
+    const [frame, task] = [this.host.alloca(held), this.host.temp()];
+    this.host.emit(`store ${held} ${made}, ptr ${frame}`);
+    const taskName = this.host.taskName(future);
+    const shape = this.futures().boxedShape(future);
+    this.transfers().unwinding(
+      `call ptr @fsh_rt_spawn_now(ptr ${poll}, ptr ${drop}, ptr ${dropOutput}, ptr ${frame}, i64 ${this.host.sizeOf(held)}, i64 ${this.host.sizeOf(this.host.pollType(shape))}, ptr ${taskName}, ptr ${site})`,
+      task,
+    );
+    this.host.emit(`call void @fsh_rt_handle_drop(ptr ${task})`);
+  }
+
+  // The future a slot's method or async arrow makes from what the slot is given, and its type.
+  private slotFuture(
+    this: Mut<this>,
+    type: Type,
+    m: Ref<Method>,
+    target: InstanceId,
+  ): [string, FutureType | DynType] {
+    const closure = this.host.bodyAt(target).closure !== undefined;
+    const params = m.params.map((p, i) => `${this.host.llvm(p)} %a${i}`);
+    const taken = closure
+      ? this.host.bodyAt(target).params.length
+      : m.params.length;
+    for (let i: usize = taken; i < m.params.length; i++)
+      this.host.dispose(`%a${i}`, m.params[i]!);
+    let made: string;
+    let future: FutureType | DynType;
+    if (this.host.inst(target).future !== undefined) {
+      future = this.host.inst(target).future!;
+      let frame = this.host.temp();
+      if (closure) {
+        const env = this.host.temp();
+        const part2 = this.host.inst(target).closure!;
+        const line3 = `${env} = load ${this.host.llvm(part2)}, ptr %p`;
+        this.host.emit(line3);
+        const part = this.host.inst(target).closure!;
+        const part3 = this.host.inst(target).closure!;
+        const line = `${frame} = insertvalue ${this.host.llvm(future)} zeroinitializer, ${this.host.llvm(part3)} ${this.host.copied(env, part)}, 1`;
+        this.host.emit(line);
+      } else {
+        const owner = this.host.bodyAt(target).owner;
+        const r = this.host.recOf(type);
+        const self =
+          r?.kind === "class" && owner !== undefined && owner !== type
+            ? this.host.upcast("%p", type as ClassType, owner)
+            : "%p";
+        this.host.emit(
+          `${frame} = insertvalue ${this.host.llvm(future)} zeroinitializer, ptr ${self}, 1`,
+        );
+      }
+      let iAt: usize = 0;
+      for (const p of [
+        ...params.slice(0, taken as i64),
+        ...this.leftOut(target, m.params.length),
+      ]) {
+        const i = iAt;
+        iAt++;
+        const next = this.host.temp();
+        this.host.emit(
+          `${next} = insertvalue ${this.host.llvm(future)} ${frame}, ${p}, ${i + 2}`,
+        );
+        frame = next;
+      }
+      made = frame;
+    } else {
+      future = this.host.inst(target).returns as FutureType | DynType;
+      const args = [
+        ...params.slice(0, taken as i64),
+        ...this.leftOut(target, m.params.length),
+      ];
+      const throws = this.host.inst(target).throws;
+      if (throws === undefined)
+        made = this.transfers().invoke(target, "%p", args)!;
+      else {
+        // What it throws before it gives its Promise is the call's own error, or JS's when it is
+        // given to JS, which takes no function giving a Promise.
+        const shape = this.host.resultType(target);
+        const raw = this.host.temp();
+        const line = `call ${shape} ${this.host.valueSymbol(target)}(${["ptr %p", ...args].join(", ")})`;
+        this.transfers().unwinding(line, raw);
+        made =
+          m.throws !== undefined
+            ? this.failedOut(shape, raw, future, throws, m)!
+            : this.raisedIntoJs(shape, raw, future, throws, "void")!;
+      }
+    }
+    return [made, future];
   }
 
   // A field's slot: a copy of the field, or what the getter supplying it gives.
@@ -1490,10 +1674,22 @@ export class Dynamic<H extends CodegenHost> {
       );
       cg.emit(`${v} = load ${cg.llvm(own)}, ptr ${at}`);
       const copied2 = cg.copied(v, own);
-      const line2 = `ret ${cg.llvm(f.type)} ${cg.convert(copied2, own, f.type)}`;
+      // A copy narrowed to what the interface gives drops the parts it leaves out.
+      const kept = new Transfers(cg).resultAs(copied2, own, f.type, {
+        start: 0,
+        end: 0,
+      });
+      const line2 = `ret ${cg.llvm(f.type)} ${kept}`;
       cg.emit(line2);
     });
     return name;
+  }
+
+  // The type a setter takes, which may be wider than what its getter gives.
+  private taken(this: Mut<this>, setter: InstanceId): Type {
+    const params = this.host.bodyAt(setter).params.slice(0, 1);
+    const local = this.host.inst(setter).locals.get(params[0]!)!;
+    return this.host.loc(local).type;
   }
 
   // A slot writing a field through a Dyn: the field where the value keeps it, dropping what it
@@ -1507,6 +1703,7 @@ export class Dynamic<H extends CodegenHost> {
     setter: InstanceId | undefined,
     getter: InstanceId | undefined,
   ): string {
+    const takes = setter !== undefined ? this.taken(setter) : f.type;
     this.thunk(
       name,
       "void",
@@ -1518,9 +1715,10 @@ export class Dynamic<H extends CodegenHost> {
             r?.kind === "class" && owner !== undefined && owner !== type
               ? cg.upcast("%p", type as ClassType, owner)
               : "%p";
-          // A getter and its setter have one type, which the checker holds them to.
-          const takes = getter !== undefined ? cg.inst(getter).returns : f.type;
-          const converted = cg.convert("%v", f.type, takes);
+          // What the setter takes less of, the thunk drops.
+          const [start, end] = [cg.bodyAt(setter).start, cg.bodyAt(setter).end];
+          const at: Span = { start, end };
+          const converted = new Transfers(cg).resultAs("%v", f.type, takes, at);
           const given = `${cg.llvm(takes)} ${converted}`;
           new Transfers(cg).invoke(setter, self, [given]);
           cg.emit("ret void");
@@ -1669,7 +1867,7 @@ export class Dynamic<H extends CodegenHost> {
     object: Ref<Expr>,
   ): string | undefined {
     const info = this.host.tables.dynCalls.get(e)!;
-    const optional = this.host.tables.optionalCallables.get(e);
+    const optional = this.host.cur().optionalCallables?.get(e);
     if (optional !== undefined)
       return this.optionalCallableCall(e, object, optional, info.index);
     const t = this.host.referent(this.host.valueType(object)) as DynType;
@@ -1685,7 +1883,8 @@ export class Dynamic<H extends CodegenHost> {
     if (this.host.tables.optionalCalls.has(e))
       return this.slotted(e, fn, m.returns, called);
     const v = called(this.host);
-    return this.transfers().chained(e, v, m.returns);
+    const gives = this.host.tables.typing.stored(m.returns);
+    return this.transfers().chained(e, v, gives);
   }
 
   // `f?.(x)` on an Option of a stored callable: the call when one is there, the empty Option or
@@ -1748,7 +1947,9 @@ export class Dynamic<H extends CodegenHost> {
     // A `Promise<T>` comes back as its boxed future.
     const gives =
       this.host.tables.typing.promiseElement(m.returns) !== undefined
-        ? this.host.typeAt(e)!
+        ? this.transfers().linkedCall(e)
+          ? this.host.tables.typing.stored(m.returns)
+          : this.host.typeAt(e)!
         : m.returns;
     const returns =
       m.throws !== undefined
@@ -1902,9 +2103,8 @@ export class Dynamic<H extends CodegenHost> {
     this.host.elementDrops.set(type, name);
     // The function being emitted keeps what it has pending and its scopes while this one is made.
     const saved = this.host.setAsideBody();
-    const v = this.host.temp();
-    this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr %p`);
-    this.host.dispose(v, type);
+    const old = this.host.temp();
+    this.host.droppedAt("%p", old, type);
     this.host.emit("ret void");
     this.host.out.push(
       `define internal void ${name}(ptr %p) ${this.host.unwinds} {`,
@@ -1998,6 +2198,89 @@ export class Dynamic<H extends CodegenHost> {
       `${result} = select i1 ${alive}, ${this.host.llvm(option)} ${some}, ${this.host.llvm(option)} ${none}`,
     );
     return result;
+  }
+
+  // Panics when an `update` whose callback could replace part of a shared value runs as a disposer
+  // reads that value where a const holds it.
+  notDisposing(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    t: SharedType,
+    block: string,
+  ): void {
+    const of = this.host.tables.typing.rec(t).of;
+    const target = this.host.callOf(e.args[0]!)!;
+    if (!this.host.dropRuns(of) || !this.replaces(target)) return;
+    const [count, disposing] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${count} = load atomic i64, ptr ${block} acquire, align 8`);
+    this.host.emit(`${disposing} = icmp sge i64 ${count}, ${DISPOSING}`);
+    new Lowering(this.host).panicIf(
+      disposing,
+      "this value is being disposed, so an `update` can't change what its disposer may be reading",
+      { start: e.start, end: e.end },
+    );
+  }
+
+  // Whether an `update`'s callback may free something its parameter holds: one that changes it other
+  // than by assigning fields of plain values. A string or bigint is counted, so one being read lives
+  // on.
+  private replaces(this: Mut<this>, target: InstanceId): boolean {
+    const params = this.host.bodyAt(target).params;
+    if (params.length === 0) return false;
+    const p: Ref<Param> = params[0]!;
+    const local = this.host.inst(target).locals.get(p);
+    if (p.pattern.kind !== "ident" || local === undefined) return true;
+    const name = p.pattern.name;
+    if (assignedNames(this.host.statementsAt(target)).has(name)) return true;
+    if (!this.host.tables.changed.has(local)) return false;
+    if (this.host.inst(target).setters.size > 0) return true;
+    let others = 0;
+    const body = this.host.statementsAt(target).slice();
+    walk({ of: "stmts", node: body }, (n) => {
+      // A pattern, in place or as a loop's target, may assign any field.
+      if (n.of === "pattern" && n.node.kind === "expr") others++;
+      if (n.of !== "expr") return;
+      const x: Ref<Expr> = n.node;
+      if (x.kind === "ident" && x.name === name) others++;
+      if (this.plainField(target, x, name)) others--;
+      if (x.kind === "call" && this.plainField(target, x.callee, name))
+        others++;
+    });
+    return others !== 0;
+  }
+
+  // Whether an expression is a field reached from the variable `name` by fields alone, the first on
+  // the way that is a plain value.
+  private plainField(
+    this: Mut<this>,
+    target: InstanceId,
+    x: Ref<Expr>,
+    name: string,
+  ): boolean {
+    if (x.kind !== "member" || !this.fieldOf(target, x, name)) return false;
+    const plain = (e: Ref<Expr>): boolean => {
+      const t = this.host.inst(target).types.get(e);
+      return (
+        t === "string" ||
+        t === "bigint" ||
+        (t !== undefined && !this.host.needsDrop(t))
+      );
+    };
+    return plain(x) && (x.object.kind === "ident" || !plain(x.object));
+  }
+
+  private fieldOf(
+    this: Mut<this>,
+    target: InstanceId,
+    x: Ref<Expr>,
+    name: string,
+  ): boolean {
+    if (x.kind === "ident") return x.name === name;
+    return (
+      x.kind === "member" &&
+      !this.host.inst(target).calls.has(x) &&
+      this.fieldOf(target, x.object, name)
+    );
   }
 
   // `update`: the callback runs with a pointer to what the Lock holds, between taking and

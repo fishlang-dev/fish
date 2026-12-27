@@ -127,6 +127,7 @@ export const STD_INTERNAL = new Set([
   "serveConnection",
   "Http2",
   "Http2Hpack",
+  "Http2Pace",
   "Http2Stream",
 ]);
 const HTTP_NAMES = [
@@ -1344,7 +1345,12 @@ export function stdFor(
   const atobUsed = uses(compilation, seen, atob, ["atob"]);
   const readingUsed =
     (httpUsed && edgeBuild) ||
-    uses(compilation, seen, reading, ["readLine", "__stdinTake", "prompt"]);
+    uses(compilation, seen, reading, [
+      "readLine",
+      "__stdinTake",
+      "__stdinNext",
+      "prompt",
+    ]);
   // The checker turns 'bytes.toBase64()' and 'u8.fromHex(s)' into calls of these helpers, and
   // btoa, atob and Buffer call them too.
   const encoding =
@@ -1693,6 +1699,68 @@ function seenIn(written: Ref<Stmt[]>): Seen {
     declared,
     foreign: foreignShapes(written),
   };
+}
+
+// Whether `after` may need a part of std `before`, the same file before or after an edit, doesn't:
+// a program has only the parts its files name, and only a check afresh loads them.
+export function needsOtherStd(
+  before: Ref<Stmt[]>,
+  after: Ref<Stmt[]>,
+): boolean {
+  const had = seenIn(before);
+  const has = seenIn(after);
+  if (
+    (has.encoder && !had.encoder) ||
+    (has.pattern && !had.pattern) ||
+    (has.zoned && !had.zoned) ||
+    (has.sockets && !had.sockets) ||
+    (has.timing && !had.timing)
+  )
+    return true;
+  for (const n of has.names)
+    if (!had.names.has(n) && (BUILT_IN_WITH_STD.has(n) || declaredByStd(n)))
+      return true;
+  return false;
+}
+
+// Names that bring in a section none of whose declarations is written with them.
+const BUILT_IN_WITH_STD = new Set([
+  "Intl",
+  "JSON",
+  "Json",
+  "JsValue",
+  "quote",
+  "quoteType",
+  ...TYPED_ARRAY_NAMES,
+  ...SIMD_TYPES.keys(),
+  ...SIMD_MASKS.keys(),
+]);
+
+// Whether one of std's sections declares `name` at its top level.
+function declaredByStd(name: string): boolean {
+  for (const form of [
+    "function",
+    "async function",
+    "function*",
+    "async function*",
+    "class",
+    "abstract class",
+    "type",
+    "interface",
+    "enum",
+    "const",
+    "let",
+  ]) {
+    const line = `\n${form} ${name}`;
+    const size = line.length as i64;
+    let at = STD_SOURCE.indexOf(line);
+    while (at >= 0) {
+      if (!/^[\w$]/.test(STD_SOURCE.slice(at + size, at + size + 1)))
+        return true;
+      at = STD_SOURCE.indexOf(line, at + 1);
+    }
+  }
+  return false;
 }
 
 // The property name a member access, an object literal's key or an object type's member writes.

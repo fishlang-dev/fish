@@ -122,11 +122,17 @@ function stepId(id: string, step: Ref<TomlStep>): string {
   return id === "" ? own : `${id}.${own}`;
 }
 
+// How deep a value's arrays and inline tables may nest, and how many parts a dotted key may have,
+// as JSON is read: a document from outside can't run the reader out of stack.
+const MAX_DEPTH: usize = 512;
+
 // A position in TOML source and the reading done from it. Every read is through `char`, which gives
 // "" past the end.
 class TomlReader {
   src: string;
   at: usize;
+  // How many arrays and inline tables are open here, a dotted key's each one more.
+  depth: usize = 0;
 
   constructor(src: string) {
     this.src = src;
@@ -165,6 +171,17 @@ class TomlReader {
     this.at++;
   }
 
+  // Goes `n` levels deeper, as far as the stack is sure to hold.
+  /** @throws {TomlError} */
+  nest(this: Mut<this>, n: usize) {
+    this.depth += n;
+    if (this.depth > MAX_DEPTH)
+      throw new TomlError(
+        `this value nests over ${MAX_DEPTH} levels deep`,
+        this.at,
+      );
+  }
+
   // `a.b.c`, with space allowed around each '.', as a table's name or a key's path.
   /** @throws {TomlError} */
   path(this: Mut<this>): Spanned<string>[] {
@@ -173,6 +190,12 @@ class TomlReader {
       this.at++;
       this.space();
       parts.push(this.key());
+      if (parts.length > MAX_DEPTH)
+        throw new TomlError(
+          `this key has over ${MAX_DEPTH} parts`,
+          parts[0]!.start,
+          this.at,
+        );
     }
     return parts;
   }
@@ -361,7 +384,9 @@ class TomlReader {
         throw new TomlError("expected '=' after the key", this.at);
       this.at++;
       this.space();
+      this.nest(path.length);
       const v = this.value();
+      this.depth -= path.length;
       put(keys, path, 0, v, made, "");
       this.space();
       if (this.char(this.at) === "}") break;
@@ -425,6 +450,7 @@ class TomlReader {
   array(this: Mut<this>): SpannedValue {
     const start = this.at;
     let values: SpannedValue[] = [];
+    this.nest(1);
     this.at++;
     for (this.gap(); this.char(this.at) !== "]"; this.gap()) {
       if (this.at >= this.src.length)
@@ -437,6 +463,7 @@ class TomlReader {
       this.at++;
     }
     this.at++;
+    this.depth -= 1;
     const all: TomlValue = values;
     return { value: all, start, end: this.at };
   }

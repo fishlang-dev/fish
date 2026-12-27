@@ -214,3 +214,43 @@ function main() {
     console.log(e.code, e.message);
   }
 }
+
+// case: watch_dropped
+// expect: unstarted kept 0
+// expect: waiting kept 0
+// An iterator dropped without its signal aborting closes its watcher, started or not.
+import { watch } from "node:fs/promises";
+import { closeSync, mkdtempSync, openSync, rmSync } from "node:fs";
+
+async function next(dir: string): Promise<boolean> throws IoError {
+  let changes = watch(dir);
+  await changes.next();
+  return true;
+}
+
+async function late(): Promise<boolean> {
+  await sleep(20);
+  return false;
+}
+
+// The lowest free descriptor.
+function free(dir: string): i64 throws IoError {
+  const fd = openSync(dir);
+  closeSync(fd);
+  return fd;
+}
+
+async function main() throws IoError {
+  const dir = mkdtempSync("/tmp/fish-watch-");
+  await Promise.race([next(dir), late()]);
+  await sleep(200);
+  const before = free(dir);
+  for (let i = 0; i < 20; i++) {
+    const _changes = watch(dir);
+  }
+  console.log("unstarted kept", free(dir) - before);
+  for (let i = 0; i < 20; i++) await Promise.race([next(dir), late()]);
+  await sleep(200);
+  console.log("waiting kept", free(dir) - before);
+  rmSync(dir, { recursive: true });
+}

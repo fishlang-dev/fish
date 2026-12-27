@@ -1,5 +1,11 @@
 import { rustClassOf } from "./rust.fsh";
-import { copyFor, inheritedId, selfTyped, shownName } from "./classes.fsh";
+import {
+  copyFor,
+  inheritedId,
+  selfTyped,
+  shownName,
+  wholeOf,
+} from "./classes.fsh";
 import { same as sameType, unsatisfied } from "./interfaces.fsh";
 import { catalogued, CompileError, withFixes, type Fix } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
@@ -33,6 +39,7 @@ import { reverseMapping, type EnumInfo } from "./enums.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
 import {
+  type Arenas,
   bodyOf,
   type BodyId,
   type ClassId,
@@ -40,10 +47,15 @@ import {
   type Local,
   type Body,
   type ClassInfo,
+  type GetterChange,
+  type InstanceId,
 } from "./arenas.fsh";
+import { armReturns, patternNames } from "./flow.fsh";
 import { typeofTest } from "./narrow.fsh";
 import { intoMember } from "./unions.fsh";
 import { nextId, NodeSet } from "./nodes.fsh";
+import { stdModuleAt, writtenSpan } from "./program.fsh";
+import { declaredIn as declaredInBlock, wrapped } from "./places.fsh";
 import { cloneExpr, cloneTypeNode } from "./rebuild.fsh";
 import {
   type Call,
@@ -71,8 +83,69 @@ import {
   unnarrowed,
   valueParam,
   writtenEmpty,
+  rootName,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
+
+// The methods giving a copy of an element, and those giving a new collection of copies of them.
+const COPYING_ONE = new Set([
+  "at",
+  "find",
+  "findLast",
+  "first",
+  "get",
+  "getOrSet",
+  "last",
+  "peek",
+]);
+const COPYING_ALL = new Set([
+  "concat",
+  "entries",
+  "filter",
+  "flat",
+  "keys",
+  "slice",
+  "toArray",
+  "toReversed",
+  "toSorted",
+  "toSpliced",
+  "values",
+  "with",
+]);
+
+// Std's collections whose methods give copies of what they hold; its other classes, as a query's
+// `Statement`, give values of their own.
+const HOLDERS = new Set([
+  "Cache",
+  "ConcurrentMap",
+  "Deque",
+  "LWWMap",
+  "LiveEnv",
+  "PersistentList",
+  "PersistentMap",
+  "PriorityQueue",
+  "SortedMap",
+  "SortedSet",
+  "WeakMap",
+]);
+
+// Whether `copied` names a lookup, as `at()`, `[key]` or `[...]`, rather than an operator.
+export function isLookup(through: string): boolean {
+  return through.endsWith("()") || through.startsWith("[");
+}
+
+// Whether `copied` names a property's getter, as `get x`, or `set x` when it has a setter too.
+export function isGetter(through: string): boolean {
+  return through.startsWith("get ") || through.startsWith("set ");
+}
+
+// The property such a getter is for, and whether it has a setter.
+export function getterOf(through: string): { name: string; settable: boolean } {
+  return {
+    name: shownName(through.slice(4)),
+    settable: through.startsWith("set "),
+  };
+}
 
 // Members reached through a value: enum variants, copies and clones, receivers and the classes
 // they belong to, trait calls, optional members, statics, embedded bases, and who may see what.
@@ -223,10 +296,15 @@ export class Receivers<C extends Context> {
         [],
       );
     }
-    const returns = this.ctx.resolveWith(
+    // A function it gives back is a stored callable, as one a declared function returns is.
+    const given = this.ctx.resolveWith(
       written.returns,
       joinedScope(scope, bindings),
     );
+    const returns =
+      kindOf(this.typing(), given) === "function"
+        ? this.ctx.tables().typing.stored(given)
+        : given;
     const throws =
       written.throws !== undefined
         ? this.ctx.resolveWith(written.throws, joinedScope(scope, bindings))
@@ -669,7 +747,13 @@ export class Receivers<C extends Context> {
         );
       return option;
     }
-    const inner = this.held(option);
+    // A builtin's string or number is read out of a reference the Option holds, as of any other.
+    const held = this.held(option);
+    const to = isRefType(this.typing(), held)
+      ? this.typing().rec(held).to
+      : held;
+    const low = this.ctx.tables().typing.lower(to);
+    const inner = low === "string" || isNumeric(low) ? to : held;
     this.ctx.coercions().set(object, inner);
     return inner;
   }
@@ -808,7 +892,7 @@ export class Receivers<C extends Context> {
     e: Ref<Extract<Expr, { kind: "binary" }>>,
   ): boolean {
     if (e.op !== "===" && e.op !== "!==") return false;
-    const test = typeofTest(e);
+    const test = typeofTest(this.ctx.tables().typeofChains, e);
     const tested = test !== undefined;
     const named = test !== undefined ? literalText(test.name) : undefined;
     const typed = test !== undefined && test.name.kind === "string";
@@ -959,7 +1043,7 @@ export class Receivers<C extends Context> {
     const async = target.async === true;
     const bodyId = target.bodyId;
     if (owned) this.takesOver(callee.object, callee.name);
-    else if (mutable) this.mutates(callee.object, callee.name);
+    else if (mutable) this.mutates(callee.object, callee.name, callee.id);
     let argTypes: Type[] = [];
     for (const a of e.args) {
       const coerced = this.ctx.held().coercions.get(a);
@@ -971,10 +1055,11 @@ export class Receivers<C extends Context> {
       bodyId,
       e.typeArgs,
       e.args,
-      argTypes,
+      argTypes.slice(),
       e,
     );
     this.ctx.calls().set(e, instance);
+    this.storesCallbacks(e.args, argTypes, instance);
     if (
       declaredThrows !== undefined &&
       !async &&
@@ -989,6 +1074,27 @@ export class Receivers<C extends Context> {
     const given = this.ctx.returnOf(instance, e);
     const lowered = this.ctx.tables().typing.lower(given);
     return this.ctx.tables().typing.wrapped(name, returns, lowered);
+  }
+
+  // An async function given for a callback returning nothing is stored for the method an interface's
+  // call runs, as an ordinary call stores it.
+  /** @throws {CompileError} */
+  storesCallbacks(
+    this: Mut<this>,
+    args: Ref<Expr[]>,
+    given: Ref<Type[]>,
+    instance: InstanceId,
+  ): void {
+    const params = this.ctx.paramTypes(instance);
+    for (let i: usize = 0; i < args.length && i < params.length; i++) {
+      const p = recOf(this.typing(), params[i]!);
+      if (p?.kind !== "dyn") continue;
+      if (
+        kindOf(this.typing(), given[i]!) !== "dyn" ||
+        (this.typing().callableOf.has(p.of) && given[i]! !== params[i]!)
+      )
+        this.ctx.coerce(args[i]!, given[i]!, params[i]!, "");
+    }
   }
 
   // An owning method takes its object over, which can't happen through a borrow.
@@ -1016,9 +1122,10 @@ export class Receivers<C extends Context> {
     }
   }
 
-  // A mutating method's receiver must be a place that could change, or a temporary.
+  // A mutating method's receiver must be a place that could change, or a temporary. `at` is the id
+  // of the member read that names the method.
   /** @throws {CompileError} */
-  mutates(this: Mut<this>, object: Ref<Expr>, name: string): void {
+  mutates(this: Mut<this>, object: Ref<Expr>, name: string, at: usize): void {
     const type = this.ctx.held().types.get(object);
     if (
       type !== undefined &&
@@ -1046,21 +1153,18 @@ export class Receivers<C extends Context> {
       throw catalogued(
         "E0212",
         "expr.mutateConditional",
-        [name],
+        [name, "?:"],
         object.start,
         object.end,
       );
     }
     // `x!` gives a copy of what x holds, which a change wouldn't reach.
     const through = this.copied(object);
-    if (through !== undefined)
-      throw catalogued(
-        "E0212",
-        "expr.mutateThroughOption",
-        [name, through],
-        object.start,
-        object.end,
-      );
+    if (through !== undefined) {
+      if (!isGetter(through)) throw this.lostChange(object, name, through);
+      this.ctx.exprsState.changedCopies.set(at, through);
+      this.changesGetters(object, name, through);
+    }
     // An element read through `?.` may be none, so it has no place to change.
     const element = this.expecting().bare(object);
     if (element.kind === "index" && element.optional)
@@ -1092,6 +1196,166 @@ export class Receivers<C extends Context> {
     else this.changesUnder(object, `call '${name}' on`);
   }
 
+  // Notes a change to what a getter gives, refused later if that is a copy of something held.
+  changesGetters(
+    this: Mut<this>,
+    object: Ref<Expr>,
+    name: string,
+    through: string,
+  ): void {
+    const { name: getter, settable } = getterOf(through);
+    let instance = this.ctx.instance();
+    if (instance.getterChanges === undefined)
+      instance.getterChanges = new Map<usize, GetterChange>();
+    if (instance.getterChanges !== undefined)
+      instance.getterChanges.set(object.id, {
+        name,
+        getter,
+        settable,
+        start: object.start,
+        end: object.end,
+      });
+  }
+
+  // Refuses a change to a copy whose result nothing uses: the change is lost with it.
+  /** @throws {CompileError} */
+  dropped(this: Mut<this>, given: Ref<Expr>): void {
+    if (this.ctx.exprsState.changedCopies.size === 0) return;
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    if (now !== undefined) this.droppedNow(now);
+    else this.droppedNow(given);
+  }
+
+  /** @throws {CompileError} */
+  private droppedNow(this: Mut<this>, e: Ref<Expr>): void {
+    if (e.kind === "conditional") {
+      this.dropped(e.then);
+      this.dropped(e.else);
+    } else if (e.kind === "match") {
+      for (const arm of e.arms)
+        if (arm.body.kind !== "block") this.dropped(arm.body);
+    } else if (e.kind === "nonNull" || e.kind === "as") this.dropped(e.expr);
+    else if (
+      e.kind === "binary" &&
+      (e.op === "&&" || e.op === "||" || e.op === "??")
+    )
+      this.dropped(e.right);
+    else {
+      if (e.kind === "call" && e.callee.kind === "member") {
+        const through = this.ctx.exprsState.changedCopies.get(e.id);
+        if (through !== undefined)
+          throw this.lostChange(
+            e.callee.object,
+            e.callee.name === "toSorted" ? "sort" : "reverse",
+            through,
+          );
+      }
+      this.droppedChain(e);
+    }
+  }
+
+  // Refuses a method's change to a getter's value when what its chain of calls gives is dropped,
+  // as in `db.query.where("a").limit(2);`.
+  /** @throws {CompileError} */
+  private droppedChain(this: Mut<this>, e: Ref<Expr>): void {
+    if (e.kind === "call" && e.callee.kind === "member") {
+      this.changedFor(e.callee);
+      this.droppedChain(e.callee.object);
+    } else if (e.kind === "member" || e.kind === "index")
+      this.droppedChain(e.object);
+    else if (e.kind === "nonNull" || e.kind === "as") this.droppedChain(e.expr);
+    else if (e.kind === "assign") this.droppedChain(e.target);
+    else if (e.kind === "update" || (e.kind === "unary" && e.op === "await"))
+      this.droppedChain(e.operand);
+  }
+
+  // Refuses the change the method `callee` names makes to a getter's value, if it makes one.
+  /** @throws {CompileError} */
+  changedFor(this: Mut<this>, callee: Ref<Expr>): void {
+    if (callee.kind !== "member") return;
+    const through = this.ctx.exprsState.changedCopies.get(callee.id);
+    if (through !== undefined)
+      throw this.lostChange(callee.object, callee.name, through);
+  }
+
+  // The error for calling a method that changes `object`, a copy read through `through`.
+  lostChange(
+    this: Mut<this>,
+    object: Ref<Expr>,
+    name: string,
+    through: string,
+  ): CompileError {
+    const sorts = name === "sort" || name === "reverse";
+    return catalogued(
+      "E0212",
+      sorts && !isGetter(through) && through !== "[key]"
+        ? isLookup(through)
+          ? "expr.sortThroughLookup"
+          : "expr.sortThroughOption"
+        : isGetter(through)
+          ? getterOf(through).settable
+            ? "expr.mutateThroughAccessor"
+            : "expr.mutateThroughGetter"
+          : through === "?:" || through === "match"
+            ? "expr.mutateConditional"
+            : through === "[key]"
+              ? sorts
+                ? "expr.sortThroughKey"
+                : "expr.mutateThroughKey"
+              : isLookup(through)
+                ? "expr.mutateThroughLookup"
+                : "expr.mutateThroughOption",
+      [
+        name,
+        isGetter(through) ? getterOf(through).name : through,
+        name === "sort" ? "toSorted" : "toReversed",
+      ],
+      object.start,
+      object.end,
+    );
+  }
+
+  // Refuses a change to a place through a wrapper that may give a copy of it.
+  /** @throws {CompileError} */
+  wrappedPlace(this: Mut<this>, e: Ref<Expr>, action: string): void {
+    if (this.wrapsShared(e, false))
+      throw catalogued("E0212", "expr.changeWrapped", [action], e.start, e.end);
+  }
+
+  // Whether `given` is a place with a wrapper on it.
+  wrapsPlace(this: Mut<this>, given: Ref<Expr>): boolean {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    return now !== undefined
+      ? this.wrapsPlaceNow(now)
+      : this.wrapsPlaceNow(given);
+  }
+
+  private wrapsPlaceNow(this: Mut<this>, e: Ref<Expr>): boolean {
+    const inner = wrapped(e);
+    return (
+      inner.id !== e.id && (this.ctx.place(inner) || this.wrapsPlace(inner))
+    );
+  }
+
+  // Whether `given`, under any wrappers, is an assignment, whose value is in the place it stored
+  // to, or, with `parts`, a field or an element, which is in the value it is read from.
+  assigned(this: Mut<this>, given: Ref<Expr>, parts: boolean): boolean {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    return now !== undefined
+      ? this.assignedNow(now, parts)
+      : this.assignedNow(given, parts);
+  }
+
+  private assignedNow(this: Mut<this>, e: Ref<Expr>, parts: boolean): boolean {
+    const inner = wrapped(e);
+    if (inner.id !== e.id) return this.assigned(inner, parts);
+    if (e.kind === "assign") return true;
+    if (!parts) return false;
+    return e.kind === "member"
+      ? !this.ctx.held().calls.has(e)
+      : e.kind === "index" && this.element(e);
+  }
+
   // Refuses a change through a wrapper still on the path to a place, one a generic body's
   // instance finds to convert nothing or an `unsafe`: whether it would reach the place is not
   // known where the body is written.
@@ -1099,8 +1363,28 @@ export class Receivers<C extends Context> {
   changesUnder(this: Mut<this>, e: Ref<Expr>, action: string): void {
     const type = this.ctx.held().types.get(e);
     if (type !== undefined) this.ctx.relends(e, type);
-    if (this.wrapsShared(e, false))
-      throw catalogued("E0212", "expr.changeWrapped", [action], e.start, e.end);
+    this.wrappedPlace(e, action);
+    // What an Rc or a shared value holds is read as a copy, a temporary one's too, as `w.upgrade()!`.
+    let part = this.expecting().bare(e);
+    while (true) {
+      const at = part;
+      if (
+        (at.kind !== "member" && at.kind !== "index") ||
+        this.ctx.held().calls.has(at)
+      )
+        return;
+      const type = this.pointed(at.object);
+      const held = recOf(this.typing(), type);
+      if (held?.kind === "shared")
+        throw catalogued(
+          "E0304",
+          held.which === "shared" ? "expr.changeShared" : "expr.changeRc",
+          [action, this.placeText(e), this.placeText(at.object)],
+          e.start,
+          e.end,
+        );
+      part = this.expecting().bare(at.object);
+    }
   }
 
   // Whether a path has a wrapper converting nothing, `wrapped` when one is above `given`, on a
@@ -1151,34 +1435,75 @@ export class Receivers<C extends Context> {
     return this.ctx.tables().typing.sameLowered(from, to);
   }
 
-  // The `!` or `??` a place is read through, if any, which gives a copy of what the place holds,
-  // so a change through it would be lost. A temporary has no place to change.
+  // The `!`, `??`, `?:`, `match`, getter or lookup, as `at()`, a place is read through, if any, which gives a
+  // copy of what the place holds, so a change through it would be lost. A temporary has no place to
+  // change. `below` is set under a read of a part, as an array made by a `slice()` is new but its
+  // elements are copies.
+  /** @throws {CompileError} */
   copied(
     this: Mut<this>,
     given: Ref<Expr>,
     through?: string,
+    below: boolean = false,
   ): string | undefined {
     const now = this.ctx.tables().rewrites.rewritten(given);
-    return now !== undefined
-      ? this.copiedNow(now, through)
-      : this.copiedNow(given, through);
+    if (now === undefined) return this.copiedNow(given, through, below);
+    // What was rewritten is named as the program wrote it.
+    if (given.kind === "call" && this.copiesFrom(given, below) === "argument") {
+      const callee: Ref<Expr> = given.callee;
+      const by = callee.kind === "member" ? `${callee.name}()` : "";
+      const found = this.copied(given.args[0]!, by, true);
+      if (found !== undefined) return found;
+    }
+    const found = this.copiedNow(now, through, below);
+    if (found === undefined || !isLookup(found)) return found;
+    // A tuple's element, rewritten to a field, is a part of what was looked up.
+    // So is a record's, read as `r.key`.
+    if (given.kind === "index" || given.kind === "member")
+      return now.kind === "member" || now.kind === "index" ? found : "[key]";
+    if (given.kind !== "call" || found !== "from()") return found;
+    const callee: Ref<Expr> = given.callee;
+    return callee.kind === "member" ? `${callee.name}()` : found;
   }
 
+  /** @throws {CompileError} */
   private copiedNow(
     this: Mut<this>,
     e: Ref<Expr>,
     through?: string,
+    below: boolean = false,
   ): string | undefined {
     switch (e.kind) {
-      // A getter's result is a temporary.
-      case "member":
-        return this.ctx.held().calls.has(e)
-          ? undefined
-          : this.copied(e.object, through);
+      case "member": {
+        if (!this.ctx.held().calls.has(e))
+          return this.copied(e.object, through, true);
+        const held = this.expecting().heldBy(
+          this.ctx.held().types.get(e.object),
+        );
+        const settable =
+          held !== undefined &&
+          isClassType(this.typing(), held) &&
+          this.expecting().inheritedOf(held, "setters", e.name) !== undefined;
+        return this.fromGetter(e, e.name, settable, through);
+      }
       case "index":
-        return this.element(e) ? this.copied(e.object, through) : undefined;
+        if (this.element(e)) return this.copied(e.object, through, true);
+        const table = this.pointed(e.object);
+        return kindOf(this.typing(), table) === "map"
+          ? this.copied(e.object, "[key]", true)
+          : undefined;
       case "nonNull":
-        return this.copied(e.expr, redundantBang(e) ? through : "!");
+        return this.copied(
+          e.expr,
+          redundantBang(e) || (through !== undefined && isLookup(through))
+            ? through
+            : "!",
+          below,
+        );
+      case "satisfies":
+        return this.copied(e.expr, through, below);
+      case "unsafe":
+        return this.copied(e.expr, through, below);
       case "as": {
         const coerced = this.ctx.held().coercions.get(e.expr);
         const from =
@@ -1189,33 +1514,183 @@ export class Receivers<C extends Context> {
           to !== undefined &&
           kindOf(this.typing(), from) === "union" &&
           !this.ctx.tables().typing.fits(from, to);
-        return this.copied(e.expr, narrows ? "as" : through);
+        return this.copied(e.expr, narrows ? "as" : through, below);
       }
       case "binary": {
         if (e.op !== "??") return undefined;
-        const left = this.copied(e.left, "??");
-        return left !== undefined ? left : this.copied(e.right, "??");
+        const left = this.copied(e.left, "??", below);
+        return left !== undefined ? left : this.copied(e.right, "??", below);
       }
       case "conditional": {
+        const by = through ?? "?:";
         const then = this.ctx.held().types.has(e.then)
-          ? this.copied(e.then, through)
+          ? this.copied(e.then, by, below)
           : undefined;
         if (then !== undefined) return then;
         return this.ctx.held().types.has(e.else)
-          ? this.copied(e.else, through)
+          ? this.copied(e.else, by, below)
           : undefined;
+      }
+      case "match": {
+        const by = through ?? "match";
+        for (const arm of e.arms) {
+          // What the arm binds is part of the subject.
+          const names = patternNames(arm.pattern);
+          if (arm.body.kind !== "block") {
+            const root = rootName(arm.body);
+            const bound = root !== undefined && names.includes(root);
+            const found = bound
+              ? this.copied(e.subject, by, below)
+              : this.copied(arm.body, by, below);
+            if (found !== undefined) return found;
+            continue;
+          }
+          let own: string[] = [];
+          declaredInBlock(arm.body, own);
+          for (const x of armReturns(arm.body)) {
+            const root = rootName(x);
+            // What the block declares goes with it.
+            if (root !== undefined && own.includes(root)) continue;
+            const bound = root !== undefined && names.includes(root);
+            const found = bound
+              ? this.copied(e.subject, by, below)
+              : this.copied(x, by, below);
+            if (found !== undefined) return found;
+          }
+        }
+        return undefined;
       }
       case "this":
         return through;
       case "ident":
         return through !== undefined &&
           through !== "" &&
-          this.ctx.lookup(e.name, undefined) !== undefined
+          (this.ctx.lookup(e.name, undefined) !== undefined ||
+            this.ctx.byName().has(`const ${e.name}`) ||
+            this.ctx.byName().has(`lazy ${e.name}`))
           ? through
           : undefined;
-      default:
+      case "array":
+        if (below)
+          for (const x of e.elements) {
+            if (x === undefined || x.kind !== "spread") continue;
+            const found = this.copied(x.value, "[...]", true);
+            if (found !== undefined) return found;
+          }
         return undefined;
+      case "call": {
+        const type = this.ctx.held().types.get(e);
+        if (type !== undefined && isRefType(this.typing(), type))
+          return through;
+        // So does a reference an Option holds, which a `!` or a `?.` reads.
+        if (
+          type !== undefined &&
+          through !== undefined &&
+          isLookup(through) &&
+          this.typing().holdsRef(type)
+        )
+          return through;
+        const callee: Ref<Expr> = e.callee;
+        // A static getter became a call of the static method it is.
+        if (callee.kind === "member" && callee.name.startsWith("get ")) {
+          const name = callee.name.slice(4);
+          const owner = this.classCalled(identName(callee.object) ?? "");
+          const settable =
+            owner !== undefined &&
+            this.expecting().staticOf(owner, name)?.setter !== undefined;
+          return this.fromGetter(e, name, settable, through);
+        }
+        // The helper `Map.groupBy` and `Object.groupBy` became, whose groups hold copies.
+        if (
+          below &&
+          callee.kind === "ident" &&
+          callee.name.startsWith("collection group by")
+        )
+          return this.copied(e.args[0]!, "groupBy()", true);
+        const from = this.copiesFrom(e, below);
+        if (from === undefined || callee.kind !== "member") return undefined;
+        const by = `${callee.name}()`;
+        return from === "object"
+          ? this.copied(callee.object, by, true)
+          : this.copied(e.args[0]!, by, true);
+      }
+      default: {
+        // What a reference points at is a place too.
+        const type = this.ctx.held().types.get(e);
+        return type !== undefined && isRefType(this.typing(), type)
+          ? through
+          : undefined;
+      }
     }
+  }
+
+  // What a property's getter gives is a value of its own, which the object doesn't see change,
+  // unless it is a reference.
+  private fromGetter(
+    this: Mut<this>,
+    read: Ref<Expr>,
+    name: string,
+    settable: boolean,
+    through: string | undefined,
+  ): string | undefined {
+    const type = this.ctx.held().types.get(read);
+    if (type !== undefined && isRefType(this.typing(), type)) return through;
+    return `${settable ? "set" : "get"} ${name}`;
+  }
+
+  // The type of a value a member is read on, through a reference to it or the Option a `?.` reads.
+  private pointed(this: Mut<this>, e: Ref<Expr>): Type | undefined {
+    const type =
+      this.ctx.held().coercions.get(e) ?? this.ctx.held().types.get(e);
+    return type !== undefined && isRefType(this.typing(), type)
+      ? this.typing().rec(type).to
+      : type;
+  }
+
+  // Which part of a call holds the value it gives, when that is a copy its holder keeps apart: an
+  // element looked up, or, `below` it, the elements of a collection made from another's.
+  private copiesFrom(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    below: boolean,
+  ): "object" | "argument" | undefined {
+    const callee: Ref<Expr> = e.callee;
+    if (callee.kind !== "member") return undefined;
+    const name = callee.name;
+    const object: Ref<Expr> = callee.object;
+    const copies = COPYING_ONE.has(name) || (below && COPYING_ALL.has(name));
+    if (!copies && !(below && name === "from")) return undefined;
+    const id = this.ctx.held().calls.get(e);
+    if (id !== undefined) {
+      // A method the program writes gives whatever it makes; std's collections say what theirs do,
+      // called on a class extending one too.
+      const arenas: Ref<Arenas> = this.ctx.view().arenas;
+      const body = bodyOf(arenas, arenas.instanceOf(id));
+      const at = body.start;
+      const owner = body.declared ?? body.owner;
+      if (owner === undefined) return undefined;
+      const by = this.typing().recClass(owner);
+      const called = by.generic === undefined ? by.name : by.generic.name;
+      if (!HOLDERS.has(shownName(called))) return undefined;
+      return at >= STD_BASE ||
+        stdModuleAt(this.ctx.tables().files, at) !== undefined
+        ? "object"
+        : undefined;
+    }
+    if (
+      below &&
+      object.kind === "ident" &&
+      e.args.length === 1 &&
+      ((object.name === "Object" && COPYING_ALL.has(name)) ||
+        (object.name === "Array" && name === "from")) &&
+      this.ctx.lookup(object.name, undefined) === undefined
+    )
+      return "argument";
+    const pointed = this.pointed(object);
+    const kind = kindOf(this.typing(), pointed);
+    if (kind !== "array" && kind !== "map" && kind !== "fixed")
+      return undefined;
+    return copies ? "object" : undefined;
   }
 
   // A class's static property, `C.x`: a `static readonly` field, the const `C.x`, or a static
@@ -1676,7 +2151,7 @@ export class Receivers<C extends Context> {
     const owned = self.owned === true;
     const mutable = self.mutable;
     if (owned) this.takesOver(callee.object, name);
-    else if (mutable) this.mutates(callee.object, name);
+    else if (mutable) this.mutates(callee.object, name, callee.id);
     return this.ctx.view().arenas.bodyOf(found);
   }
 
@@ -1901,12 +2376,16 @@ export class Receivers<C extends Context> {
     // A template runs as this class's own copy of it, on this class's `this`.
     const original = copyOf !== undefined ? copyOf : found;
     const written = this.ctx.view().arenas.bodyOf(original);
-    const copied =
-      (written.template === true || selfTyped(written)) &&
+    const concrete =
       this.typing().rec(this.ctx.st.self!.type).abstract !== true;
-    if (copied) {
-      const classId = this.expecting().cls(this.ctx.st.self!.type).classId;
-      found = copyFor(this.ctx.tables(), classId, original);
+    let copied = (written.template === true || selfTyped(written)) && concrete;
+    const classId = this.expecting().cls(this.ctx.st.self!.type).classId;
+    if (copied) found = copyFor(this.ctx.tables(), classId, original);
+    else if (concrete) {
+      // So does one that takes over an object a disposer runs on the whole of.
+      const whole = wholeOf(this.ctx.tables(), classId, original);
+      copied = whole !== original;
+      if (copied) found = whole;
     }
     this.bodyVisible(found, callee.name, callee);
     const flags = this.ctx.view().arenas.bodyOf(found).self!;
@@ -2107,6 +2586,10 @@ export class Receivers<C extends Context> {
       }
       return [];
     }
+    const written = writtenSpan(this.ctx.view().files, {
+      start: body.start,
+      end: body.end,
+    });
     let fileSrc = "";
     let fileBase: usize = 0;
     let found = false;
@@ -2114,7 +2597,7 @@ export class Receivers<C extends Context> {
     for (let fi: usize = 0; fi < fileCount; fi++) {
       const fBase = this.ctx.view().files[fi]!.base;
       const fLen = this.ctx.view().files[fi]!.src.length;
-      if (body.start >= fBase && body.start < fBase + fLen) {
+      if (written.start >= fBase && written.start < fBase + fLen) {
         fileSrc = this.ctx.view().files[fi]!.src;
         fileBase = fBase;
         found = true;
@@ -2122,10 +2605,10 @@ export class Receivers<C extends Context> {
       }
     }
     if (!found) return [];
-    const relStart = body.start - fileBase;
+    const relStart = written.start - fileBase;
     const relEnd =
-      body.end > fileBase && body.end - fileBase <= fileSrc.length
-        ? body.end - fileBase
+      written.end > fileBase && written.end - fileBase <= fileSrc.length
+        ? written.end - fileBase
         : fileSrc.length;
     let depth: i64 = 0;
     let i = relStart;

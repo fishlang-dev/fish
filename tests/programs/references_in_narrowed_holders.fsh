@@ -511,8 +511,7 @@ function main() {
 }
 
 // case: a_cell_lent_from_a_reference_narrowed_to_several_members
-// error: E0801
-// error: reaching the field 'xs' through a type parameter
+// expect: 9
 type A = { xs: Cell<i64>; k: i64 };
 type B = { xs: Cell<i64>; j: string };
 type C = { n: i64 };
@@ -527,4 +526,5 @@ function main() {
   const x: A | B | C = { xs: new Cell<i64>(1), k: 1 };
   const o: { r: Ref<A | B | C> } = { r: x };
   go(o);
+  if ("k" in x) console.log(x.xs.get());
 }

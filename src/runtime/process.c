@@ -6,6 +6,10 @@
 #if defined(_WIN32) || defined(__wasi__)
 static void fsh_stack_guard(const char *name) {}
 #else
+#ifdef __linux__
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#endif
 static _Thread_local uintptr_t fsh_stack_low = 0;
 static _Thread_local const char *fsh_stack_name = NULL;
 static struct sigaction fsh_stack_segv, fsh_stack_bus;
@@ -37,7 +41,40 @@ static void fsh_stack_start(void) {
   sigaction(SIGBUS, &caught, &fsh_stack_bus);
 }
 
+// The low end of this thread's stack and its size, both 0 when they can't be read.
+static void fsh_stack_bounds(uintptr_t *low, uintptr_t *size) {
+  *low = *size = 0;
+#ifdef __APPLE__
+  pthread_t self = pthread_self();
+  *size = pthread_get_stacksize_np(self);
+  *low = (uintptr_t)pthread_get_stackaddr_np(self) - *size;
+#else
+  pthread_attr_t attr;
+  void *start;
+  size_t length;
+  if (pthread_getattr_np(pthread_self(), &attr) != 0) return;
+  if (pthread_attr_getstack(&attr, &start, &length) == 0) {
+    *low = (uintptr_t)start;
+    *size = length;
+    // musl gives only the part of the main thread's stack in use so far, which grows to the limit.
+    struct rlimit limit;
+    if (getpid() == (pid_t)syscall(SYS_gettid) && getrlimit(RLIMIT_STACK, &limit) == 0) {
+      uintptr_t most = limit.rlim_cur < 1 << 30 ? limit.rlim_cur : 1 << 30;
+      if (most > length) {
+        *low -= most - length;
+        *size = most;
+      }
+    }
+  }
+  pthread_attr_destroy(&attr);
+#endif
+}
+
+int32_t fsh_rt_stack_short(void);
+
 static void fsh_stack_guard(const char *name) {
+  // Finds the thread's limit now, since a sandbox entered later may refuse the calls that read it.
+  fsh_rt_stack_short();
   // A sanitizer reports overflows itself, and frees each thread's alternate stack as its own.
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
@@ -51,20 +88,36 @@ static void fsh_stack_guard(const char *name) {
   alt.ss_sp = malloc(alt.ss_size);
   alt.ss_flags = 0;
   if (!alt.ss_sp || sigaltstack(&alt, NULL) != 0) return;
-#ifdef __APPLE__
-  pthread_t self = pthread_self();
-  fsh_stack_low = (uintptr_t)pthread_get_stackaddr_np(self) - pthread_get_stacksize_np(self);
-#else
-  pthread_attr_t attr;
-  void *low;
-  size_t size;
-  if (pthread_getattr_np(pthread_self(), &attr) != 0) return;
-  if (pthread_attr_getstack(&attr, &low, &size) == 0) fsh_stack_low = (uintptr_t)low;
-  pthread_attr_destroy(&attr);
-#endif
+  uintptr_t size;
+  fsh_stack_bounds(&fsh_stack_low, &size);
   fsh_stack_name = name;
 }
 #endif
+
+// Whether little of this thread's stack is left, which a reader of nested input asks before it goes
+// a level deeper: what a level takes depends on the program's types, so no count of levels is safe
+// for all of them. A quarter of the stack, 1 MiB at most, is kept for the next level's frame and
+// what it calls.
+int32_t fsh_rt_stack_short(void) {
+#ifdef __wasi__
+  return 0;
+#else
+  static _Thread_local uintptr_t least = 0;
+  if (least == 0) {
+    uintptr_t low, size;
+#ifdef _WIN32
+    ULONG_PTR start, end;
+    GetCurrentThreadStackLimits(&start, &end);
+    low = start;
+    size = end - start;
+#else
+    fsh_stack_bounds(&low, &size);
+#endif
+    least = low + (size / 4 < 1 << 20 ? size / 4 : 1 << 20) + 1;
+  }
+  return (uintptr_t)__builtin_frame_address(0) < least;
+#endif
+}
 
 // The program's arguments, kept from main for process.argv, which holds the runtime's
 // path, the script's, then the arguments; a Fish program is both, so its path comes twice.
@@ -191,15 +244,16 @@ static void fsh_crash_report(const char *message) {
   int64_t n = __atomic_add_fetch(&reports, 1, __ATOMIC_RELAXED);
   char path[PATH_MAX];
   snprintf(path, sizeof path, "%s%s%s-%lld-%lld.crash", dir, dir[strlen(dir) - 1] == '/' ? "" : "/", name, (long long)getpid(), (long long)n);
-  FILE *f = fopen(path, "wx");
-  if (!f) return;
+  // Not a FILE: closing one while another thread flushes them all can leave that thread waiting for good.
+  int f = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+  if (f < 0) return;
   size_t length = strlen(message);
   // A panic whose place was printed first, as an index out of bounds is, gives only its reason.
   const char *at = fsh_panic_line && strncmp(message, "panicked at ", 12) != 0 ? fsh_panic_line : "";
-  fprintf(f, "fish crash report\nfishc: %s\nbuild id: %s\nload address: 0x%llx\nmessage:\n%s%s%s", FSH_FISHC, image.id[0] ? image.id : "none", (unsigned long long)image.base, at, message, length > 0 && message[length - 1] == '\n' ? "" : "\n");
-  fputs("backtrace:\n", f);
-  for (int i = 0; i < trace.n; i++) fprintf(f, "  0x%llx\n", (unsigned long long)trace.at[i]);
-  fclose(f);
+  dprintf(f, "fish crash report\nfishc: %s\nbuild id: %s\nload address: 0x%llx\nmessage:\n%s%s%s", FSH_FISHC, image.id[0] ? image.id : "none", (unsigned long long)image.base, at, message, length > 0 && message[length - 1] == '\n' ? "" : "\n");
+  dprintf(f, "backtrace:\n");
+  for (int i = 0; i < trace.n; i++) dprintf(f, "  0x%llx\n", (unsigned long long)trace.at[i]);
+  close(f);
   fprintf(stderr, "crash report written to %s\n", path);
 }
 #endif
@@ -650,15 +704,23 @@ uint64_t fsh_rt_xxhash64(uint64_t seed, const uint8_t *p, int64_t length) {
 // alike, and stdin's flags stay as they are, since a terminal shares them with the shell and
 // O_NONBLOCK on it would break the shell after the program exits. Every reader takes from one
 // buffer, so lines and whole-input reads interleave without losing bytes. The unread bytes are
-// those from start to len.
+// those from start to len, the first scanned of them known to hold no newline. One thread at a
+// time reads, with the lock let go, so what is buffered can be taken meanwhile; reads counts them.
 static pthread_mutex_t fsh_stdin_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t fsh_stdin_read = PTHREAD_COND_INITIALIZER;
 static uint8_t *fsh_stdin_buf = NULL;
-static size_t fsh_stdin_start = 0, fsh_stdin_len = 0, fsh_stdin_cap = 0;
-static int fsh_stdin_eof = 0;
+static size_t fsh_stdin_start = 0, fsh_stdin_len = 0, fsh_stdin_cap = 0, fsh_stdin_scanned = 0;
+static int64_t fsh_stdin_reads = 0, fsh_stdin_taken = 0;
+static int fsh_stdin_reading = 0, fsh_stdin_eof = 0;
 
-// Reads one more chunk onto the buffer; 0 once input has ended. An error reading ends it too.
-static int fsh_stdin_fill(void) {
-  if (fsh_stdin_eof) return 0;
+// Adds one more chunk to the buffer, or waits for the one another thread is reading. Called with
+// the lock held, and lets it go while it waits. An error reading ends the input.
+static void fsh_stdin_more(void) {
+  if (fsh_stdin_reading) {
+    int64_t seen = fsh_stdin_reads;
+    while (fsh_stdin_reads == seen) pthread_cond_wait(&fsh_stdin_read, &fsh_stdin_lock);
+    return;
+  }
   if (fsh_stdin_start > 0) {
     memmove(fsh_stdin_buf, fsh_stdin_buf + fsh_stdin_start, fsh_stdin_len - fsh_stdin_start);
     fsh_stdin_len -= fsh_stdin_start;
@@ -669,10 +731,14 @@ static int fsh_stdin_fill(void) {
     fsh_stdin_buf = realloc(fsh_stdin_buf, fsh_stdin_cap);
     if (!fsh_stdin_buf) fsh_rt_panic("out of memory reading standard input\n");
   }
+  // Only a reading thread moves the buffer or writes past len, so this place stays its own.
+  uint8_t *at = fsh_stdin_buf + fsh_stdin_len;
+  size_t room = fsh_stdin_cap - fsh_stdin_len;
+  fsh_stdin_reading = 1;
+  pthread_mutex_unlock(&fsh_stdin_lock);
+  ssize_t got;
   for (;;) {
-    // Reading under the stdin lock is meant: the lock is what orders the readers of the one stdin.
-    ssize_t got;
-    FSH_ANALYZER_MEANT got = read(0, fsh_stdin_buf + fsh_stdin_len, fsh_stdin_cap - fsh_stdin_len);
+    got = read(0, at, room);
     if (got < 0 && errno == EINTR) continue;
     // A stdin some other process left non-blocking: wait for it rather than spin.
     if (got < 0 && errno == EAGAIN) {
@@ -680,49 +746,84 @@ static int fsh_stdin_fill(void) {
       poll(&p, 1, -1);
       continue;
     }
-    if (got <= 0) {
-      fsh_stdin_eof = 1;
-      return 0;
-    }
-    fsh_stdin_len += (size_t)got;
-    return 1;
+    break;
   }
+  pthread_mutex_lock(&fsh_stdin_lock);
+  if (got > 0) fsh_stdin_len += (size_t)got;
+  else fsh_stdin_eof = 1;
+  fsh_stdin_reading = 0;
+  fsh_stdin_reads++;
+  pthread_cond_broadcast(&fsh_stdin_read);
+}
+
+static void fsh_stdin_drop(size_t n) {
+  fsh_stdin_start += n;
+  fsh_stdin_taken += (int64_t)n;
+  if (n > 0) fsh_stdin_scanned = 0;
 }
 
 // The next line's length with its newline, with whole 1 everything left, and with whole 2 what
 // has arrived, waiting for a read when nothing has; -1 when nothing is left. Its bytes are copied
 // to at and taken only when they fit in cap, so a caller whose buffer is too small asks again
-// with one of the length given.
-int64_t fsh_rt_stdin_take(uint8_t *at, int64_t cap, int64_t whole) {
+// with one of the length given; whole 3 is 2 with the bytes left for fsh_rt_stdin_skip to take.
+// Without wait it never blocks: when that takes another read, it gives -2 less the reads made so
+// far, for fsh_rt_stdin_fill.
+int64_t fsh_rt_stdin_take(uint8_t *at, int64_t cap, int64_t whole, int32_t wait) {
   pthread_mutex_lock(&fsh_stdin_lock);
-  size_t n = 0, seen = 0;
+  size_t n = 0;
   for (;;) {
-    if (whole == 2 && fsh_stdin_len > fsh_stdin_start) {
-      n = fsh_stdin_len - fsh_stdin_start;
+    size_t left = fsh_stdin_len - fsh_stdin_start;
+    if (whole >= 2 && left > 0) {
+      n = left;
       break;
     }
-    if (whole == 0) {
+    if (whole == 0 && left > fsh_stdin_scanned) {
       uint8_t *from = fsh_stdin_buf + fsh_stdin_start;
-      size_t left = fsh_stdin_len - fsh_stdin_start - seen;
-      uint8_t *nl = left > 0 ? memchr(from + seen, '\n', left) : NULL;
+      uint8_t *nl = memchr(from + fsh_stdin_scanned, '\n', left - fsh_stdin_scanned);
       if (nl) {
         n = (size_t)(nl - from) + 1;
         break;
       }
-      seen = fsh_stdin_len - fsh_stdin_start;
+      fsh_stdin_scanned = left;
     }
-    if (!fsh_stdin_fill()) {
-      n = fsh_stdin_len - fsh_stdin_start;
+    if (fsh_stdin_eof) {
+      n = left;
       break;
     }
+    if (!wait) {
+      int64_t asked = -2 - fsh_stdin_reads;
+      pthread_mutex_unlock(&fsh_stdin_lock);
+      return asked;
+    }
+    fsh_stdin_more();
   }
   int64_t result = n == 0 ? -1 : (int64_t)n;
   if (n > 0 && (int64_t)n <= cap) {
     memcpy(at, fsh_stdin_buf + fsh_stdin_start, n);
-    fsh_stdin_start += n;
+    if (whole != 3) fsh_stdin_drop(n);
   }
   pthread_mutex_unlock(&fsh_stdin_lock);
   return result;
+}
+
+// Takes n bytes a reader has looked at, unless something has been taken since the count given; the
+// bytes taken so far, or -1. With n 0 and a count below 0, only that.
+int64_t fsh_rt_stdin_skip(int64_t n, int64_t taken) {
+  pthread_mutex_lock(&fsh_stdin_lock);
+  int64_t result = -1;
+  if (taken < 0 || taken == fsh_stdin_taken) {
+    fsh_stdin_drop((size_t)n);
+    result = fsh_stdin_taken;
+  }
+  pthread_mutex_unlock(&fsh_stdin_lock);
+  return result;
+}
+
+// Waits for the read after the first `reads`, taking nothing: at once when it is already made.
+void fsh_rt_stdin_fill(int64_t reads) {
+  pthread_mutex_lock(&fsh_stdin_lock);
+  if (fsh_stdin_reads == reads && !fsh_stdin_eof) fsh_stdin_more();
+  pthread_mutex_unlock(&fsh_stdin_lock);
 }
 
 // Math.random(): 53 random bits as a double in [0, 1), from words each thread reads in bulk.
@@ -930,8 +1031,12 @@ typedef struct { void *block; void **vtable; int32_t before; } fsh_exit_hook;
 static pthread_mutex_t fsh_exit_hooks_lock = PTHREAD_MUTEX_INITIALIZER;
 static fsh_exit_hook *fsh_exit_hooks = NULL;
 static int64_t fsh_exit_hook_count = 0, fsh_exit_hook_capacity = 0;
-// Set once the exit listeners start, so process.exit() inside one exits at once.
+// Set once a thread starts on the exit listeners, and on that thread, so process.exit() inside one
+// exits at once.
 static int32_t fsh_exit_hooks_running = 0;
+static _Thread_local int32_t fsh_in_exit_hooks = 0;
+// Set once an async main's own exit code was taken, before its beforeExit listeners ran.
+static int32_t fsh_exit_code_given = 0;
 
 // Drops the listeners no exit ran, unrun.
 static void fsh_exit_hooks_drop(void) {
@@ -953,6 +1058,16 @@ void fsh_rt_exit_hook(void *block, void **vtable, int32_t before) {
   pthread_mutex_unlock(&fsh_exit_hooks_lock);
 }
 
+// Whether a beforeExit listener is waiting to run.
+static int fsh_before_exit_waits(void) {
+  pthread_mutex_lock(&fsh_exit_hooks_lock);
+  int64_t at = 0;
+  while (at < fsh_exit_hook_count && !fsh_exit_hooks[at].before) at++;
+  int waits = at < fsh_exit_hook_count;
+  pthread_mutex_unlock(&fsh_exit_hooks_lock);
+  return waits;
+}
+
 // Runs and drops the first listener of the kind wanted, giving 0 once none is left.
 static int fsh_exit_hook_next(int32_t before) {
   pthread_mutex_lock(&fsh_exit_hooks_lock);
@@ -968,29 +1083,92 @@ static int fsh_exit_hook_next(int32_t before) {
   return 1;
 }
 
-static void fsh_exit_hooks_run(void) {
-  if (fsh_exit_hooks_running) return;
-  fsh_exit_hooks_running = 1;
-  while (fsh_exit_hook_next(0)) {}
+_Noreturn void fsh_rt_exit(int64_t code);
+
+// What the threads process.exit() stopped for good never let go of: their tokens, which mark the
+// locks, the JS engine and the lazy values they hold, and the RwLocks they read, which carry none.
+static pthread_mutex_t fsh_halted_lock = PTHREAD_MUTEX_INITIALIZER;
+static int32_t *fsh_halted_tokens = NULL;
+static int64_t fsh_halted_token_count = 0;
+static int32_t **fsh_halted_reads = NULL;
+static int64_t fsh_halted_read_count = 0;
+static int32_t fsh_halted_any = 0;
+// The token this thread had when it called process.exit(), whose listeners run under another.
+static _Thread_local int32_t fsh_exit_token = 0;
+
+static void fsh_halt(void) {
+  if (!fsh_token) return;
+  pthread_mutex_lock(&fsh_halted_lock);
+  fsh_halted_tokens = realloc(fsh_halted_tokens, (fsh_halted_token_count + 1) * sizeof(int32_t));
+  fsh_halted_tokens[fsh_halted_token_count++] = fsh_token;
+  if (fsh_reading_count > 0) {
+    fsh_halted_reads = realloc(fsh_halted_reads, (fsh_halted_read_count + fsh_reading_count) * sizeof(int32_t *));
+    memcpy(fsh_halted_reads + fsh_halted_read_count, fsh_reading, fsh_reading_count * sizeof(int32_t *));
+    fsh_halted_read_count += fsh_reading_count;
+  }
+  __atomic_store_n(&fsh_halted_any, 1, __ATOMIC_SEQ_CST);
+  pthread_mutex_unlock(&fsh_halted_lock);
+  fsh_lock_wake_all();
+}
+
+// Whether a wait on word can never end: holder, its token or 0 for readers, was stopped for good.
+static int fsh_halted(int32_t *word, int32_t holder) {
+  if (!__atomic_load_n(&fsh_halted_any, __ATOMIC_SEQ_CST)) return 0;
+  pthread_mutex_lock(&fsh_halted_lock);
+  int found = 0;
+  if (holder) for (int64_t i = 0; i < fsh_halted_token_count && !found; i++) found = fsh_halted_tokens[i] == holder;
+  else for (int64_t i = 0; i < fsh_halted_read_count && !found; i++) found = fsh_halted_reads[i] == word;
+  pthread_mutex_unlock(&fsh_halted_lock);
+  return found;
+}
+
+// Another thread already running the exit listeners ends the process when they are done, so one
+// that would end it meanwhile, cutting them short, waits here for that instead.
+static void fsh_exit_elsewhere(void) {
+  if (!fsh_in_exit_hooks && __atomic_load_n(&fsh_exit_hooks_running, __ATOMIC_ACQUIRE)) fsh_halt();
+  struct timespec hour = { 3600, 0 };
+  while (!fsh_in_exit_hooks && __atomic_load_n(&fsh_exit_hooks_running, __ATOMIC_ACQUIRE)) nanosleep(&hour, NULL);
+}
+
+static void fsh_exit_begin(void) {
+  if (__atomic_exchange_n(&fsh_exit_hooks_running, 1, __ATOMIC_ACQ_REL)) fsh_exit_elsewhere();
+  fsh_in_exit_hooks = 1;
+  fsh_halt();
+  fsh_exit_token = fsh_token;
+  fsh_token = 0;
+}
+
+// A wait that can never end: in an exit listener the program ends without the listeners left, and
+// any other thread stops here, which ends the waits for what it holds in turn.
+static void fsh_exit_give_up(void) {
+  if (fsh_in_exit_hooks) fsh_rt_exit(fsh_exit_code);
+  fsh_exit_elsewhere();
 }
 
 // A normal end of main: a main giving an i32 (returned) sets process.exitCode to it, beforeExit's
 // listeners run and then exit's, each given the code, and the code process.exitCode then holds,
 // which a listener may have changed, is the one to exit with.
 int32_t fsh_rt_exiting(int32_t returned, int32_t code) {
-  if (returned) fsh_rt_exit_code_set(1, code);
-  if (!fsh_exit_hooks_running)
-    while (fsh_exit_hook_next(1)) {}
-  fsh_exit_hooks_run();
+  fsh_exit_elsewhere();
+  if (returned && !fsh_exit_code_given) fsh_rt_exit_code_set(1, code);
+  while (fsh_exit_hook_next(1)) {}
+  fsh_exit_begin();
+  while (fsh_exit_hook_next(0)) {}
   return (int32_t)fsh_exit_code;
 }
 
 // process.exit: exit's listeners run with the code, unless one is calling it, then output is
-// flushed and the process ended at once, so what is still alive isn't reported as leaked.
-_Noreturn void fsh_rt_exit(int64_t code) {
-  if (!fsh_exit_hooks_running) {
+// flushed and the process ended at once, so what is still alive isn't reported as leaked. The
+// workers start no other poll meanwhile, as nothing else runs in Node.
+__attribute__((noinline)) _Noreturn void fsh_rt_exit(int64_t code) {
+  if (!fsh_in_exit_hooks) {
+    fsh_exit_begin();
+    fsh_exit_frame = __builtin_frame_address(0);
+    // A listener's panic unwinds no further than this call, so to no JS frame that led to it.
+    fsh_in_js = 0;
+    __atomic_store_n(&fsh_stopping, 1, __ATOMIC_SEQ_CST);
     fsh_rt_exit_code_set(1, code);
-    fsh_exit_hooks_run();
+    while (fsh_exit_hook_next(0)) {}
     code = fsh_exit_code;
   }
   fflush(NULL);

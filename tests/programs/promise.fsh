@@ -765,3 +765,48 @@ async function main() {
   const r: Ref<string> = s;
   const ps = [1, 2].map(async (x) => x + (r.length as i64));
 }
+// case: promise_all_stored_keeps_refinements
+// expect: [ 1, 2 ] 1 [ 7 ]
+// expect: fulfilled 1
+// expect: fulfilled 2
+// expect: 1
+// expect: [ 1, 2 ]
+// Combining an array of stored promises gives what each promise says it gives.
+type Age = i64 & Range<0, 150>;
+type Slot<R> = { index: i64; value: R };
+async function age(i: i64): Promise<Age> {
+  return i as Age;
+}
+async function slots<R>(value: R): Promise<Slot<R>[]> {
+  return [{ index: 0, value }];
+}
+async function through<R>(value: R): Promise<R[]> {
+  let stored: Promise<Slot<R>[]>[] = [];
+  stored.push(slots<R>(value));
+  let out: R[] = [];
+  for (const part of await Promise.all(stored))
+    for (const s of part) out.push(s.value.clone());
+  return out;
+}
+function two(): Promise<Age>[] {
+  let stored: Promise<Age>[] = [];
+  for (const i of [1, 2]) stored.push(age(i));
+  return stored;
+}
+async function main(): Promise<void> {
+  const all: Age[] = await Promise.all(two());
+  const first: Age = await Promise.race(two());
+  console.log(all, first, await through<Age>(7 as Age));
+  for (const s of await Promise.allSettled(two())) {
+    const value: Age = s.value;
+    console.log(s.status, value);
+  }
+  try {
+    const any: Age = await Promise.any(two());
+    console.log(any);
+  } catch (e) {
+    console.log(e.message);
+  }
+  const plain: i64[] = await Promise.all(two());
+  console.log(plain);
+}

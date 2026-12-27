@@ -415,6 +415,29 @@ function main() {
   try { m.getOrInsertComputed("b", (k) => make(k)); } catch (e) { console.log("caught", e.message); }
   console.log(m.has("b"), m.size);
 }
+// case: map_get_or_insert_computed_keeps_its_key
+// expect: made
+// expect: aaaa
+// expect: true true
+// expect: 40 0
+// The callback drops the key it is given, and the Map and the key's owner keep theirs.
+class Page { path: string; constructor(path: string) { this.path = path; } }
+class No extends Error {}
+function refuse(k: string): string throws No { if (k.length > 0) throw new No(k); return k; }
+function main() {
+  const page = new Page("a".repeat(60));
+  let m = new Map<string, string>();
+  console.log(m.getOrInsertComputed(page.path.clone(), (_k) => "made"));
+  m.clear();
+  let other: string[] = [];
+  for (let i = 0; i < 4; i++) other.push("b".repeat(60));
+  console.log(page.path.slice(0, 4));
+  m.getOrInsertComputed("c".repeat(50), (k) => k);
+  for (let i = 0; i < 4; i++) other.push("d".repeat(50));
+  for (const [k, v] of m) console.log(k === "c".repeat(50), v === "c".repeat(50));
+  m.clear();
+  try { m.getOrInsertComputed("e".repeat(40), (k) => refuse(k)); } catch (e) { console.log(e.message.length, m.size); }
+}
 // case: map_get_or_insert_held
 // error: cannot use 'm' while 'r' borrows 'm' mutably and is used later
 function main() { let m = new Map<string, i64>(); let r = m.getOrInsert("a", 1); m.clear(); r += 1; }
@@ -490,3 +513,471 @@ function main() {
   const groups = new Map<string, i64[]>();
   groups.get("a")!.push(1);
 }
+// case: map_keys_picked_to_share_a_hash
+// Strings alike but for the last byte of each eight, and pairs whose second part undoes the first
+// under a hash that isn't keyed: a table whose slots could be told from outside takes seconds.
+// expect: 200000 true
+// expect: 40000 true
+function main() {
+  const letters =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  let keys: string[] = [];
+  for (let i = 0; i < 200000; i++)
+    keys.push(
+      `aaaaaaa${letters.charAt(i % 64)}aaaaaaa${letters.charAt((i / 64) % 64)}aaaaaaa${letters.charAt(i / 4096)}`,
+    );
+  let started = performance.now();
+  let names = new Set<string>();
+  for (const k of keys) names.add(k);
+  console.log(names.size, performance.now() - started < 1500);
+  started = performance.now();
+  let pairs = new Map<[i64, i64], i64>();
+  for (let i = 0; i < 40000; i++)
+    pairs.set([i, i.wrappingMul(-7046029254386353131) ^ 12345], i);
+  console.log(pairs.size, performance.now() - started < 1500);
+}
+// case: map_instance_keys_while_compiling
+@derive(Hash, Eq)
+class Key {
+  constructor(
+    public a: i64,
+    public b: string,
+  ) {}
+}
+function kept(a: i64, b: i64): i64 {
+  let seen = new Set<Key>()
+  seen.add(new Key(a, "x"))
+  seen.add(new Key(b, "x"))
+  return seen.size as i64
+}
+function found(a: string, b: string): string {
+  let m = new Map<Key, string>()
+  m.set(new Key(1, a), a)
+  m.set(new Key(1, b), b)
+  return m.get(new Key(1, a)) ?? "none"
+}
+const made = comptime kept(1, 2)
+function main() {
+  console.log(kept(1, 1), kept(1, 2), found("p", "q"), made)
+}
+// expect: 1 2 p 2
+// case: map_instance_keys_while_compiling_release
+// mode: release
+@derive(Hash, Eq)
+class Key {
+  constructor(
+    public a: i64,
+    public b: string,
+  ) {}
+}
+function kept(a: i64, b: i64): i64 {
+  let seen = new Set<Key>()
+  seen.add(new Key(a, "x"))
+  seen.add(new Key(b, "x"))
+  return seen.size as i64
+}
+function found(a: string, b: string): string {
+  let m = new Map<Key, string>()
+  m.set(new Key(1, a), a)
+  m.set(new Key(1, b), b)
+  return m.get(new Key(1, a)) ?? "none"
+}
+const made = comptime kept(1, 2)
+function main() {
+  console.log(kept(1, 1), kept(1, 2), found("p", "q"), made)
+}
+// expect: 1 2 p 2
+// case: map_keys_holding_equal_numbers
+@derive(Hash, Eq)
+class Key {
+  v: i64 | u8 | u128 | string | null
+  constructor(v: i64 | u8 | u128 | string | null) {
+    this.v = v
+  }
+}
+enum Low {
+  One = 1,
+}
+enum Other {
+  Uno = 1,
+}
+@derive(Hash, Eq)
+class Level {
+  v: Low | Other | null
+  constructor(v: Low | Other | null) {
+    this.v = v
+  }
+}
+type Tree = i64 | [Tree, Tree]
+@derive(Hash, Eq)
+class Holder {
+  v: u8 | Tree
+  constructor(v: u8 | Tree) {
+    this.v = v
+  }
+}
+function counted(): string {
+  const wide: i64 = 5
+  const narrow: u8 = 5
+  const widest: u128 = 5
+  let names = new Map<Key, string>()
+  names.set(new Key(wide), "wide")
+  names.set(new Key(narrow), "narrow")
+  names.set(new Key("5"), "text")
+  names.set(new Key(null), "none")
+  let levels = new Set<Level>()
+  levels.add(new Level(Low.One))
+  levels.add(new Level(Other.Uno))
+  levels.add(new Level(null))
+  const tree: Tree = wide
+  let trees = new Map<Holder, i64>()
+  trees.set(new Holder(tree), 1)
+  trees.set(new Holder(narrow), 2)
+  return `${trees.size} ${names.size} ${names.get(new Key(widest)) ?? "missing"} ${names.get(new Key("5")) ?? "missing"} ${levels.size}`
+}
+const made = comptime counted()
+function main() {
+  console.log(counted(), counted() === made)
+}
+// expect: 1 3 narrow text 2 true
+// case: map_keys_holding_equal_numbers_release
+// mode: release
+@derive(Hash, Eq)
+class Key {
+  v: i64 | u8 | u128 | string | null
+  constructor(v: i64 | u8 | u128 | string | null) {
+    this.v = v
+  }
+}
+enum Low {
+  One = 1,
+}
+enum Other {
+  Uno = 1,
+}
+@derive(Hash, Eq)
+class Level {
+  v: Low | Other | null
+  constructor(v: Low | Other | null) {
+    this.v = v
+  }
+}
+type Tree = i64 | [Tree, Tree]
+@derive(Hash, Eq)
+class Holder {
+  v: u8 | Tree
+  constructor(v: u8 | Tree) {
+    this.v = v
+  }
+}
+function counted(): string {
+  const wide: i64 = 5
+  const narrow: u8 = 5
+  const widest: u128 = 5
+  let names = new Map<Key, string>()
+  names.set(new Key(wide), "wide")
+  names.set(new Key(narrow), "narrow")
+  names.set(new Key("5"), "text")
+  names.set(new Key(null), "none")
+  let levels = new Set<Level>()
+  levels.add(new Level(Low.One))
+  levels.add(new Level(Other.Uno))
+  levels.add(new Level(null))
+  const tree: Tree = wide
+  let trees = new Map<Holder, i64>()
+  trees.set(new Holder(tree), 1)
+  trees.set(new Holder(narrow), 2)
+  return `${trees.size} ${names.size} ${names.get(new Key(widest)) ?? "missing"} ${names.get(new Key("5")) ?? "missing"} ${levels.size}`
+}
+const made = comptime counted()
+function main() {
+  console.log(counted(), counted() === made)
+}
+// expect: 1 3 narrow text 2 true
+// case: map_keys_of_classes_alike
+@derive(Hash, Eq)
+class UserId {
+  constructor(public id: i64) {}
+}
+@derive(Hash, Eq)
+class OrderId {
+  constructor(public id: i64) {}
+}
+@derive(Hash, Eq)
+class Base {
+  constructor(public n: i64) {}
+}
+@derive(Hash, Eq)
+class Derived extends Base {
+  constructor(n: i64) {
+    super(n)
+  }
+}
+@derive(Hash, Eq)
+class Of<T> {
+  constructor(public v: T) {}
+}
+@derive(Hash, Eq)
+class Holder {
+  constructor(public id: UserId | OrderId, public n: i64 | u8) {}
+}
+function users(): Map<UserId | OrderId, string> {
+  let names = new Map<UserId | OrderId, string>()
+  names.set(new UserId(1), "user")
+  names.set(new OrderId(1), "order")
+  return names
+}
+function sizes(): string {
+  const wide: i64 = 1
+  const narrow: u8 = 1
+  let bases = new Set<Base | Derived>()
+  bases.add(new Base(1))
+  bases.add(new Derived(1))
+  bases.add(new Derived(1))
+  let generic = new Set<Of<i64> | Of<u8>>()
+  generic.add(new Of(wide))
+  generic.add(new Of(narrow))
+  let nested = new Set<[UserId | OrderId, i64]>()
+  nested.add([new UserId(1), 2])
+  nested.add([new OrderId(1), 2])
+  let tuples = new Set<[i64, string] | [u8, string]>()
+  const first: [i64, string] = [wide, "k"]
+  const second: [u8, string] = [narrow, "k"]
+  tuples.add(first)
+  tuples.add(second)
+  let held = new Set<Holder>()
+  held.add(new Holder(new UserId(1), wide))
+  held.add(new Holder(new UserId(1), narrow))
+  held.add(new Holder(new OrderId(1), narrow))
+  const names = users()
+  const found = `${names.get(new UserId(1)) ?? "none"} ${names.get(new OrderId(1)) ?? "none"}`
+  return `${found} ${bases.size} ${generic.size} ${nested.size} ${tuples.size} ${held.size}`
+}
+const named = users()
+const made = comptime sizes()
+function main() {
+  console.log(sizes(), sizes() === made)
+  console.log(named.size, named.get(new UserId(1)) ?? "none", named.get(new OrderId(1)) ?? "none")
+}
+// expect: user order 2 2 2 2 2 true
+// expect: 2 user order
+// case: map_keys_of_classes_alike_release
+// mode: release
+@derive(Hash, Eq)
+class UserId {
+  constructor(public id: i64) {}
+}
+@derive(Hash, Eq)
+class OrderId {
+  constructor(public id: i64) {}
+}
+@derive(Hash, Eq)
+class Base {
+  constructor(public n: i64) {}
+}
+@derive(Hash, Eq)
+class Derived extends Base {
+  constructor(n: i64) {
+    super(n)
+  }
+}
+@derive(Hash, Eq)
+class Of<T> {
+  constructor(public v: T) {}
+}
+@derive(Hash, Eq)
+class Holder {
+  constructor(public id: UserId | OrderId, public n: i64 | u8) {}
+}
+function users(): Map<UserId | OrderId, string> {
+  let names = new Map<UserId | OrderId, string>()
+  names.set(new UserId(1), "user")
+  names.set(new OrderId(1), "order")
+  return names
+}
+function sizes(): string {
+  const wide: i64 = 1
+  const narrow: u8 = 1
+  let bases = new Set<Base | Derived>()
+  bases.add(new Base(1))
+  bases.add(new Derived(1))
+  bases.add(new Derived(1))
+  let generic = new Set<Of<i64> | Of<u8>>()
+  generic.add(new Of(wide))
+  generic.add(new Of(narrow))
+  let nested = new Set<[UserId | OrderId, i64]>()
+  nested.add([new UserId(1), 2])
+  nested.add([new OrderId(1), 2])
+  let tuples = new Set<[i64, string] | [u8, string]>()
+  const first: [i64, string] = [wide, "k"]
+  const second: [u8, string] = [narrow, "k"]
+  tuples.add(first)
+  tuples.add(second)
+  let held = new Set<Holder>()
+  held.add(new Holder(new UserId(1), wide))
+  held.add(new Holder(new UserId(1), narrow))
+  held.add(new Holder(new OrderId(1), narrow))
+  const names = users()
+  const found = `${names.get(new UserId(1)) ?? "none"} ${names.get(new OrderId(1)) ?? "none"}`
+  return `${found} ${bases.size} ${generic.size} ${nested.size} ${tuples.size} ${held.size}`
+}
+const named = users()
+const made = comptime sizes()
+function main() {
+  console.log(sizes(), sizes() === made)
+  console.log(named.size, named.get(new UserId(1)) ?? "none", named.get(new OrderId(1)) ?? "none")
+}
+// expect: user order 2 2 2 2 2 true
+// expect: 2 user order
+// case: map_keys_of_enums_sharing_a_value
+enum E {
+  A = 1,
+  B = 2,
+}
+enum F {
+  A = 1,
+  C = 3,
+}
+enum Z {
+  X = "x",
+  Y = "y",
+}
+function enums(): string {
+  let m = new Map<E | F, string>()
+  m.set(E.A, "first")
+  m.set(E.B, "b")
+  m.set(F.C, "c")
+  m.set(F.A, "second")
+  let out = `${m.size} ${m.get(E.A) ?? "-"} ${m.get(F.A) ?? "-"} ${m.get(E.B) ?? "-"}`
+  for (const [k, v] of m) out += ` ${k}=${v}`
+  const copy = m.clone()
+  return `${out} ${m.delete(E.A)} ${m.has(F.A)} ${m.size} ${copy.get(F.A) ?? "-"}`
+}
+function literals(): string {
+  const one: 1 = 1
+  let m = new Map<E | 1 | 7, i64>()
+  m.set(one, 1)
+  m.set(E.A, 2)
+  m.set(7, 3)
+  let t = new Map<Z | "x" | "w", i64>()
+  t.set("x", 1)
+  t.set(Z.X, 2)
+  t.set("w", 3)
+  return `${m.size} ${m.get(one) ?? 0} ${m.has(E.B)} ${t.size} ${t.get("x") ?? 0} ${t.has(Z.Y)}`
+}
+function sets(): string {
+  const a = new Set<E | F>([E.A, F.A, F.C])
+  const b = new Set<E | F>([F.A, E.B])
+  return `${a.size} ${a.union(b).size} ${a.intersection(b).size}`
+}
+function all(): string {
+  return `${enums()}; ${literals()}; ${sets()}`
+}
+const made = comptime all()
+function main() {
+  console.log(all())
+  console.log(all() === made)
+}
+// expect: 3 second second b 1=second 2=b 3=c true false 2 second; 2 2 false 2 2 false; 2 3 1
+// expect: true
+// case: map_keys_of_enums_sharing_a_value_release
+// mode: release
+enum E {
+  A = 1,
+  B = 2,
+}
+enum F {
+  A = 1,
+  C = 3,
+}
+enum Z {
+  X = "x",
+  Y = "y",
+}
+function enums(): string {
+  let m = new Map<E | F, string>()
+  m.set(E.A, "first")
+  m.set(E.B, "b")
+  m.set(F.C, "c")
+  m.set(F.A, "second")
+  let out = `${m.size} ${m.get(E.A) ?? "-"} ${m.get(F.A) ?? "-"} ${m.get(E.B) ?? "-"}`
+  for (const [k, v] of m) out += ` ${k}=${v}`
+  const copy = m.clone()
+  return `${out} ${m.delete(E.A)} ${m.has(F.A)} ${m.size} ${copy.get(F.A) ?? "-"}`
+}
+function literals(): string {
+  const one: 1 = 1
+  let m = new Map<E | 1 | 7, i64>()
+  m.set(one, 1)
+  m.set(E.A, 2)
+  m.set(7, 3)
+  let t = new Map<Z | "x" | "w", i64>()
+  t.set("x", 1)
+  t.set(Z.X, 2)
+  t.set("w", 3)
+  return `${m.size} ${m.get(one) ?? 0} ${m.has(E.B)} ${t.size} ${t.get("x") ?? 0} ${t.has(Z.Y)}`
+}
+function sets(): string {
+  const a = new Set<E | F>([E.A, F.A, F.C])
+  const b = new Set<E | F>([F.A, E.B])
+  return `${a.size} ${a.union(b).size} ${a.intersection(b).size}`
+}
+function all(): string {
+  return `${enums()}; ${literals()}; ${sets()}`
+}
+const made = comptime all()
+function main() {
+  console.log(all())
+  console.log(all() === made)
+}
+// expect: 3 second second b 1=second 2=b 3=c true false 2 second; 2 2 false 2 2 false; 2 3 1
+// expect: true
+// case: map_keys_of_enums_sharing_a_value_elsewhere
+import { PersistentMap } from "std:collections"
+enum E {
+  A = 1,
+  B = 2,
+}
+enum F {
+  A = 1,
+  C = 3,
+}
+function main() {
+  const p = new PersistentMap<E | F, i64>().set(E.A, 1).set(F.A, 2).set(F.C, 3)
+  console.log(p.size, p.get(E.A) ?? 0, p.has(E.B))
+  const c = new ConcurrentMap<E | F, i64>()
+  c.set(E.A, 1)
+  c.set(F.A, 2)
+  console.log(c.size, c.get(E.A) ?? 0)
+  const xs: (E | F)[] = [E.A, F.A, F.C]
+  const g = Map.groupBy(xs, (x) => x.clone())
+  console.log(g.size, g.get(F.A)?.length ?? 0, xs.lastIndexOf(E.A))
+}
+// expect: 2 2 false
+// expect: 1 2
+// expect: 2 2 1
+// case: map_keys_of_enums_sharing_a_value_elsewhere_release
+// mode: release
+import { PersistentMap } from "std:collections"
+enum E {
+  A = 1,
+  B = 2,
+}
+enum F {
+  A = 1,
+  C = 3,
+}
+function main() {
+  const p = new PersistentMap<E | F, i64>().set(E.A, 1).set(F.A, 2).set(F.C, 3)
+  console.log(p.size, p.get(E.A) ?? 0, p.has(E.B))
+  const c = new ConcurrentMap<E | F, i64>()
+  c.set(E.A, 1)
+  c.set(F.A, 2)
+  console.log(c.size, c.get(E.A) ?? 0)
+  const xs: (E | F)[] = [E.A, F.A, F.C]
+  const g = Map.groupBy(xs, (x) => x.clone())
+  console.log(g.size, g.get(F.A)?.length ?? 0, xs.lastIndexOf(E.A))
+}
+// expect: 2 2 false
+// expect: 1 2
+// expect: 2 2 1

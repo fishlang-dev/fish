@@ -1,3 +1,4 @@
+import { ordered, restored } from "./placed.fsh";
 import { bodyOf, type InstanceId } from "./arenas.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type { Checked } from "./check.fsh";
@@ -5,6 +6,7 @@ import {
   AstValues,
   comptimeBody,
   comptimeCall,
+  copyValue,
   type ComptimeHost,
 } from "./comptime.fsh";
 import {
@@ -17,7 +19,7 @@ import {
   type Hygiene,
   type Quote,
 } from "./compilation.fsh";
-import { catalogued, CompileError } from "./diag.fsh";
+import { catalogued, CompileError, noted, placeOf } from "./diag.fsh";
 import { binaryClass, binaryOptions, type BinaryOptions } from "./binary.fsh";
 import { componentMark, importPackage, importSource } from "./component.fsh";
 import { durableBody } from "./durable.fsh";
@@ -28,8 +30,9 @@ import {
   type Loaded,
   type Module,
   type MacroCode,
+  refuseStdNames,
 } from "./modules.fsh";
-import { FILE_SPAN } from "./program.fsh";
+import { FILE_SPAN, writtenAt, writtenError } from "./program.fsh";
 import {
   parse,
   type ClassMember,
@@ -54,6 +57,7 @@ import {
   nodeIdOf,
   NodeMap,
   renumberStmts,
+  renumberTypeNode,
   respanClassMember,
   respanStmt,
   Rewrites,
@@ -127,7 +131,10 @@ export function expandMacros(
   let pins = new Set<string>();
   for (let round = 0; ; round++) {
     const sites = decorated(loaded);
-    if (sites.length === 0) return;
+    if (sites.length === 0) {
+      if (!compilation.session.engineHook) refuseInternals(compilation, loaded);
+      return;
+    }
     if (round === ROUNDS) {
       const first: Ref<Site> = sites[0]!;
       const found = placed(
@@ -202,6 +209,12 @@ export function expandMacros(
     const [code, forCheck] = dup(
       macroProgram(program, macros, linked, constants),
     );
+    let files = [...(loaded.macroFiles ?? [])];
+    for (const s of code) {
+      const file = writtenAt(compilation.files, s.start) / (FILE_SPAN as usize);
+      if (s.start < STD_BASE && !files.includes(file)) files.push(file);
+    }
+    loaded.macroFiles = files;
     // Checked here rather than in a helper, as a function value can't be lent to one.
     let checked: MacroHost | undefined = undefined;
     try {
@@ -260,22 +273,22 @@ export function expandMacros(
               );
             }),
           );
-          const by =
-            maker !== undefined ? maker.by : macro.start / (FILE_SPAN as usize);
+          const by = maker?.by ?? homeOf(loaded, macro, site.module);
           // Another package's macro answers for what it writes here, not for what it was given.
           const theirs =
             by < loaded.modules.length &&
             loaded.modules[by]!.pkg !== loaded.modules[site.module]!.pkg &&
-            !loaded.modules[by]!.path.startsWith("std:");
+            !ofStd(loaded, by);
           const given: Stmt[] = theirs
-            ? [stripped(compilation.ids, declOf(s), pending)[0]]
+            ? [undecorated(compilation.ids, declOf(s), pending)]
             : [];
           const at: Ref<Expr> = pending.decorator;
           const args: Expr[] =
             theirs && at.kind === "call"
               ? at.args.map((x) => cloneExpr(x))
               : [];
-          const { start, end } = maker ?? macro;
+          const start = maker?.start ?? macro.start;
+          const end = maker?.end ?? macro.end;
           const ran = run(
             declOf(s),
             site.module,
@@ -295,6 +308,7 @@ export function expandMacros(
           if (theirs) {
             const code = out.map((x) => cloneStmt(x));
             const made: MacroCode = {
+              name: written(macro.name),
               by,
               at: site.module,
               start,
@@ -309,11 +323,32 @@ export function expandMacros(
         }
         count = count + out.length - 1;
         placeExpansion(
-          loaded.modules[site.module]!.statements,
+          compilation,
+          loaded,
+          site.module,
           (site.index as i64) + at,
           out,
         );
       }
+    }
+  }
+}
+
+// Refuses what the program's files name of std's own once every macro has run, as only then are the
+// names they declare settled.
+/** @throws {CompileError} */
+function refuseInternals(compilation: Ref<Compilation>, loaded: Ref<Loaded>) {
+  for (const m of loaded.modules) {
+    if (m.expands !== true) continue;
+    try {
+      refuseStdNames(m.statements, m.src, m.base, "expanded");
+    } catch (e) {
+      let err = writtenError(compilation.files, e as CompileError);
+      for (const s of compilation.generated.sitesAt(err.start, err.end))
+        err.notes.push(
+          noted("macros.generatedHere", [s.macro], s.start, s.end),
+        );
+      throw err;
     }
   }
 }
@@ -489,13 +524,28 @@ function nodeIn(v: Ref<Value | undefined>): Ref<Value | undefined> {
 }
 
 // The expansion takes the decorated statement's place, its statements in order.
-function placeExpansion(statements: Mut<Stmt[]>, at: i64, out: Stmt[]) {
-  statements.splice(at, 1);
-  let j: i64 = 0;
-  while (out.length > 0) {
-    statements.splice(at + j, 0, out.shift()!);
-    j++;
+function placeExpansion(
+  compilation: Mut<Compilation>,
+  loaded: Mut<Loaded>,
+  module: usize,
+  index: i64,
+  out: Stmt[],
+) {
+  let at = index;
+  let next: Stmt[] = [];
+  loaded.modules[module]!.statements.reverse();
+  while (loaded.modules[module]!.statements.length > 0) {
+    const s = loaded.modules[module]!.statements.pop()!;
+    if ((next.length as i64) !== at) {
+      next.push(s);
+      continue;
+    }
+    while (out.length > 0)
+      next.push(ordered(out.shift()!, compilation.files, loaded.sources));
+    // Every statement after it is kept, though an empty expansion leaves as many as before.
+    at = -1;
   }
+  loaded.modules[module]!.statements = next;
 }
 
 // Whether a round's decorators are all the compiler's own, in a program with no macro function
@@ -565,7 +615,9 @@ function applyBuiltins(
       );
       count = count + out.length - 1;
       placeExpansion(
-        loaded.modules[site.module]!.statements,
+        compilation,
+        loaded,
+        site.module,
         (site.index as i64) + at,
         out,
       );
@@ -650,6 +702,21 @@ function builtin(d: Ref<Expr>, macros: Ref<Map<string, Func>>): boolean {
 // with Eq, the `equals` comparing every field that `===` calls, unless the class has one.
 /** @throws {CompileError | Error} */
 function derived(
+  compilation: Mut<Compilation>,
+  given: Ref<Stmt>,
+  exported: boolean,
+  pending: Ref<Pending>,
+  file: Ref<Stmt[]>,
+): Stmt[] {
+  if (compilation.files.every((f) => f.made === undefined))
+    return derivedFrom(compilation, given, exported, pending, file);
+  // Some read their declaration's text by where it is written.
+  const d = restored(cloneStmt(given), compilation.files);
+  return derivedFrom(compilation, d, exported, pending, file);
+}
+
+/** @throws {CompileError | Error} */
+function derivedFrom(
   compilation: Mut<Compilation>,
   d: Ref<Stmt>,
   exported: boolean,
@@ -1525,18 +1592,21 @@ function defaultOf(
   t: Ref<TypeNode>,
   at: Ref<Span>,
 ): Expr {
+  let ids: Mut<Ids> = compilation.ids;
   const callee: Expr = {
-    id: nextId(compilation.ids),
+    id: nextId(ids),
     kind: "ident",
     name: "default of",
     start: at.start,
     end: at.end,
   };
+  // The type stands where it is written too, and a node standing twice has an id in each.
+  const own = renumberTypeNode(cloneTypeNode(t), () => nextId(ids));
   return {
-    id: nextId(compilation.ids),
+    id: nextId(ids),
     kind: "call",
     callee,
-    typeArgs: [cloneTypeNode(t)],
+    typeArgs: [own],
     args: [],
     optional: false,
     start: at.start,
@@ -2478,6 +2548,9 @@ function run(
   const input = localType(host, id, param);
   const [bare, strip] = stripped(compilation.ids, decl, pending);
   const value = inputValue(host.tables, bare, input, param);
+  const trusted = ofStd(loaded, homeOf(loaded, macro, module));
+  let kin = new Set<string>();
+  if (!trusted) outsideIn(value, loaded, kin);
   const suffix = `@m${compilation.counts.expansions++}`;
   // The declarations this macro's quotes make are known from the start, so a quote naming one
   // made by a quote it builds later means it.
@@ -2553,7 +2626,7 @@ function run(
   const restored: Hygiene = back;
   const kept = restored.pins;
   givenChecked(result);
-  const items = givenValues(result);
+  let items = givenValues(result);
   // A name past the linker's suffix is one only a pin may write, as `ident` can't.
   for (const v of items) {
     const forged = forgedIn(v, kept);
@@ -2565,6 +2638,14 @@ function run(
         nearest.start,
         nearest.end,
       );
+  }
+  if (!trusted) {
+    const at: Span = { start: nearest.start, end: nearest.end };
+    for (const v of items) refuseForged(v, macro.name, at);
+    let outside = new Set<string>();
+    for (const v of items) outsideIn(v, loaded, outside);
+    if (![...outside].every((x) => kin.has(x)))
+      items = items.map((v) => rehomed(v, loaded, kin, at));
   }
   for (const v of items) {
     if (!declares(v)) {
@@ -2863,6 +2944,21 @@ function stripped(
     bare = { ...decl, id: nextId(ids), body: fn };
   } else bare = cloneStmt(decl);
   return [bare, { own, members, memberParams: ofMembers, params }];
+}
+
+// A declaration as it is with the decorator `pending` names taken off, and the others back on it.
+/** @throws {CompileError} */
+function undecorated(
+  ids: Mut<Ids>,
+  decl: Ref<Stmt>,
+  pending: Ref<Pending>,
+): Stmt {
+  const [bare, strip] = stripped(ids, decl, pending);
+  let out = [bare];
+  let rewrites = new Rewrites();
+  restore(strip, decl, pending, out, rewrites);
+  rebuiltStmts(out, rewrites);
+  return out.pop()!;
 }
 
 // A class member without its decorators or its parameters'.
@@ -3195,6 +3291,155 @@ function declares(v: Ref<Value>): boolean {
   const body = givenKind(v.fields.get("body"));
   return body !== undefined && TOP_LEVEL.has(body);
 }
+
+// The place in `loaded.modules` of the file holding `macro`, used in the module at `site`. Its offset
+// alone isn't trusted, since a macro another one wrote is where that said: found in two files, it is
+// another package's.
+function homeOf(loaded: Ref<Loaded>, macro: Ref<Func>, site: usize): usize {
+  const name = written(macro.name);
+  let home = placeOf(loaded.sources, macro.start) / (FILE_SPAN as usize);
+  let found = false;
+  for (let i: usize = 0; i < loaded.modules.length; i++) {
+    const m: Ref<Module> = loaded.modules[i]!;
+    const holds = m.statements.some((s) => {
+      const d = declOf(s);
+      return (
+        d.kind === "function" &&
+        d.macro &&
+        d.start === macro.start &&
+        written(d.name) === name
+      );
+    });
+    if (!holds || (found && m.pkg === loaded.modules[site]!.pkg)) continue;
+    found = true;
+    home = i;
+  }
+  return home;
+}
+
+// Whether the module at `at` is std's; its prelude is none of them.
+function ofStd(loaded: Ref<Loaded>, at: usize): boolean {
+  return (
+    at >= loaded.modules.length || loaded.modules[at]!.path.startsWith("std:")
+  );
+}
+
+// Refuses what a macro may not write in a syntax tree: a declaration run as an npm package's, and hints
+// that are text for the generated IR.
+/** @throws {CompileError} */
+function refuseForged(v: Ref<Value>, macro: string, at: Ref<Span>): void {
+  if (v === null || typeof v !== "object") return;
+  if (v.kind === "member") {
+    refuseForged(v.value, macro, at);
+    return;
+  }
+  if (v.kind === "array") {
+    for (const x of v.items) refuseForged(x, macro, at);
+    return;
+  }
+  if (v.kind !== "record") return;
+  const refuse = (key: string, what: string): CompileError =>
+    catalogued("E1103", key, [written(macro), what], at.start, at.end);
+  for (const name of ["js", "jsClass", "jsSource"])
+    if (printed(v.fields.get(name)) !== "null")
+      throw refuse("macros.forgedJs", name);
+  for (const text of textsIn(v.fields.get("hints")))
+    if (!HINTS.has(text)) throw refuse("macros.forgedHints", text);
+  for (const [_name, x] of v.fields) refuseForged(x, macro, at);
+}
+
+// Adds to `found` each node of `v` placed in no file of the program's, as `printed` writes it.
+function outsideIn(
+  v: Ref<Value>,
+  loaded: Ref<Loaded>,
+  found: Mut<Set<string>>,
+): void {
+  if (v === null || typeof v !== "object") return;
+  if (v.kind === "member") outsideIn(v.value, loaded, found);
+  else if (v.kind === "array")
+    for (const x of v.items) outsideIn(x, loaded, found);
+  else if (v.kind === "record") {
+    if (isOutside(v.fields.get("start"), loaded)) found.add(printed(v));
+    for (const [_name, x] of v.fields) outsideIn(x, loaded, found);
+  }
+}
+
+// What a macro gave, with the nodes it placed in no file of the program's put at its use, `at`: the
+// compiler lets code in std's files do what the program's may not. Those in `kin` came to it from a
+// macro of std's, and stay.
+function rehomed(
+  v: Ref<Value>,
+  loaded: Ref<Loaded>,
+  kin: Ref<Set<string>>,
+  at: Ref<Span>,
+): Value {
+  if (v === null || typeof v !== "object") return copyValue(v);
+  if (v.kind === "member")
+    return {
+      kind: "member",
+      type: v.type,
+      value: rehomed(v.value, loaded, kin, at),
+    };
+  if (v.kind === "array")
+    return {
+      kind: "array",
+      items: v.items.map((x) => rehomed(x, loaded, kin, at)),
+      quote: v.quote,
+      storage: v.storage,
+    };
+  if (v.kind !== "record") return copyValue(v);
+  const outside = isOutside(v.fields.get("start"), loaded);
+  if (outside && kin.has(printed(v))) return copyValue(v);
+  let fields = new Map<string, Value>();
+  for (const [k, x] of v.fields) fields.set(k, rehomed(x, loaded, kin, at));
+  if (outside) {
+    fields.set("start", BigInt(at.start));
+    fields.set("end", BigInt(at.end));
+  }
+  return { kind: "record", type: v.type, fields, quote: v.quote };
+}
+
+// A value of a syntax tree as text, the same only for equal ones.
+function printed(v: Ref<Value | undefined>): string {
+  if (v === null || v === undefined) return "null";
+  if (typeof v === "string") return JSON.stringify(v);
+  if (typeof v === "bigint") return v.toString();
+  if (typeof v === "number") return v.toString();
+  if (typeof v === "boolean") return v ? "true" : "false";
+  if (v.kind === "member") return printed(v.value);
+  if (v.kind === "array") return `[${v.items.map((x) => printed(x)).join()}]`;
+  if (v.kind !== "record") return v.kind;
+  let parts: string[] = [];
+  for (const [k, x] of v.fields) parts.push(`${k}:${printed(x)}`);
+  parts.sort();
+  return `{${parts.join()}}`;
+}
+
+// The strings of an array, or none for anything else.
+function textsIn(v: Ref<Value | undefined>): string[] {
+  if (v === null || v === undefined || typeof v !== "object") return [];
+  if (v.kind === "member") return textsIn(v.value);
+  return v.kind === "array" ? v.items.map((x) => textIn(x) ?? "") : [];
+}
+
+function offsetIn(v: Ref<Value | undefined>): i64 | undefined {
+  if (v === null || v === undefined) return undefined;
+  if (typeof v === "object" && v.kind === "member") return offsetIn(v.value);
+  // One past any offset is as wrong as a negative one.
+  if (typeof v === "bigint") return (Number(v.toString()) ?? -1.0) as i64;
+  return undefined;
+}
+
+// Whether the offset `v` holds is in no file of the program's, or in one of std's.
+function isOutside(v: Ref<Value | undefined>, loaded: Ref<Loaded>): boolean {
+  const at = offsetIn(v);
+  if (at === undefined) return false;
+  if (at < 0) return true;
+  const place = placeOf(loaded.sources, at as usize);
+  return ofStd(loaded, place / (FILE_SPAN as usize));
+}
+
+const HINTS = new Set(["inlinehint", "alwaysinline", "noinline", "cold"]);
 
 // The first name in what a macro gave that only the linker writes, unless a pin gave it.
 function forgedIn(v: Ref<Value>, pins: Ref<Set<string>>): string | undefined {

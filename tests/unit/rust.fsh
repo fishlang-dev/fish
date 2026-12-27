@@ -1396,6 +1396,66 @@ async function main() {
 );
 
 test(
+  "a task holding a '@rust.local' value stays on its thread when its loop is stopped for others",
+  () => {
+    const root = scratch("fish-rust-");
+    const dir = pinned(
+      root,
+      `
+function work(ms: i64): i64 {
+  const start = Date.now();
+  let n = 0;
+  while (Date.now() - start < ms) n++;
+  return n;
+}
+
+async function busy(): Promise<i64> {
+  let n = 0;
+  for (let i = 0; i < 200; i++) n += work(1);
+  return n;
+}
+
+async function holder(): Promise<i64> {
+  const p = new Pinned();
+  let moved = 0;
+  for (let i = 0; i < 200; i++) {
+    work(1);
+    if (!p.same()) moved++;
+  }
+  return moved;
+}
+
+async function main() {
+  let holders: JoinHandle<i64>[] = [];
+  let busies: JoinHandle<i64>[] = [];
+  for (let i = 0; i < 6; i++) {
+    holders.push(spawn(holder()));
+    busies.push(spawn(busy()));
+  }
+  await sleep(1);
+  console.log(holders.some((h) => h.isFinished) ? "late" : "tick");
+  let moved = 0;
+  while (holders.length > 0) moved += await holders.pop()!;
+  while (busies.length > 0) await busies.pop()!;
+  console.log(moved);
+}
+`,
+    );
+    clean(fishc(dir, ["build"]), "the build");
+    for (const workers of ["1", "2", "6"])
+      sameOut(
+        program(dir, [], [`FISH_WORKERS=${workers}`]),
+        0,
+        "tick\n0\n",
+        "",
+        `the program on ${workers} workers`,
+      );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
+
+test(
   "a '@rust.local' Rust value can't cross to another task",
   () => {
     const root = scratch("fish-rust-");

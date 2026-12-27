@@ -297,6 +297,8 @@ function scanned(program: Ref<Stmt[]>, run: Ref<Run>): Scan {
     } else if (n.of === "stmt") {
       const s: Ref<Stmt> = n.node;
       if (s.start < run.start || s.end > run.end) return;
+      if (s.kind === "let" && s.keyword === "await using")
+        scan.awaits.push(s.start);
       if (s.kind === "return")
         scan.leaves.push({ start: s.start, what: "'return'", jump: false });
       else if (s.kind === "break" || s.kind === "continue")

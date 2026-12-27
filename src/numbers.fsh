@@ -1,20 +1,18 @@
 import assert from "std:assert";
 import { Lowering } from "./arithmetic.fsh";
-import { CompileError, copyNotes } from "./diag.fsh";
+import { CompileError } from "./diag.fsh";
 import type { BinaryOp, Expr, Span } from "./parser.fsh";
+import { Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
-  literalText,
   integerInfo,
   range,
   isFloat,
   isInteger,
   type Integer,
   type Numeric,
-  type LiteralType,
   isNumeric,
   type BrandType,
-  refinementWants,
   type Type,
 } from "./typing.fsh";
 import { integerMethod, integerNamed, MATH_FLOAT } from "./context.fsh";
@@ -47,118 +45,19 @@ export class Numbers<H extends CodegenHost> {
       this.host.fault === undefined &&
       this.host.placeFaults.first !== undefined
     ) {
-      this.host.fault = new CompileError(
-        this.host.placeFaults.first!.code,
-        this.host.placeFaults.first!.message,
-        this.host.placeFaults.first!.start,
-        this.host.placeFaults.first!.end,
-      );
+      this.host.fault = this.host.placeFaults.first!.clone();
     }
     this.host.placeFaults.first = undefined;
     if (this.host.fault === undefined) return;
-    let e = new CompileError(
-      this.host.fault!.code,
-      this.host.fault!.message,
-      this.host.fault!.start,
-      this.host.fault!.end,
-    );
-    e.notes = copyNotes(this.host.fault!.notes);
+    const e = this.host.fault!.clone();
     this.host.fault = undefined;
     throw e;
-  }
-
-  // Two numbers of different types, as an instance's argument and a value of its bound may be,
-  // equal by value: as f64 when either is a float, as JavaScript's numbers are, else as i128.
-  // A u128 beside a signed type compares as i128 bits, equal only when the signed one is not
-  // negative, so u128::MAX never equals -1.
-  mixedNumbers(
-    this: Mut<this>,
-    a: string,
-    aType: Type,
-    b: string,
-    bType: Type,
-  ): string | undefined {
-    const number = (
-      cg: Mut<H>,
-      t: Type,
-    ): [Numeric, string | undefined] | undefined => {
-      const r = cg.recOf(t);
-      const base =
-        r?.kind === "literal" ? cg.tables.typing.baseOf(t as LiteralType) : t;
-      if (!isNumeric(base)) return undefined;
-      return [
-        base,
-        r !== undefined && r.kind === "literal"
-          ? literalText(r.value)
-          : undefined,
-      ];
-    };
-    const [x, y] = [number(this.host, aType), number(this.host, bType)];
-    if (x === undefined || y === undefined || x[0] === y[0]) return undefined;
-    const common: Numeric =
-      isFloat(x[0]) || isFloat(y[0])
-        ? "f64"
-        : x[0] === "u128" && y[0] === "u128"
-          ? "u128"
-          : "i128";
-    const side = (
-      cg: Mut<H>,
-      [type, constant]: [Numeric, string | undefined],
-      v: string,
-    ) =>
-      constant !== undefined
-        ? isFloat(common) && !constant.includes(".")
-          ? `${constant}.0`
-          : constant
-        : new Numbers(cg).cast(v, type, common);
-    const [l, r] = [side(this.host, x, a), side(this.host, y, b)];
-    const result = this.host.temp();
-    this.host.emit(
-      `${result} = ${isFloat(common) ? "fcmp oeq" : "icmp eq"} ${this.host.llvm(common)} ${l}, ${r}`,
-    );
-    const signed = (t: Numeric) => isInteger(t) && integerInfo(t).signed;
-    if (!(
-      (x[0] === "u128" && signed(y[0])) ||
-      (y[0] === "u128" && signed(x[0]))
-    ))
-      return result;
-    const [positive, both] = [this.host.temp(), this.host.temp()];
-    this.host.emit(`${positive} = icmp sge i128 ${x[0] === "u128" ? r : l}, 0`);
-    this.host.emit(`${both} = and i1 ${result}, ${positive}`);
-    return both;
   }
 
   // Rust's `as`: integers truncate or extend by the source's signedness, floats round toward
   // zero into integers, saturating with NaN as 0, and widen or narrow between themselves.
   cast(this: Mut<this>, v: string, from: Type, to: Numeric): string {
-    if (
-      from === to ||
-      (this.host.llvm(from) === this.host.llvm(to) &&
-        isInteger(from) &&
-        isInteger(to))
-    )
-      return v;
-    const result = this.host.temp();
-    const [a, b] = [this.host.llvm(from), this.host.llvm(to)];
-    if (from === "boolean") this.host.emit(`${result} = zext i1 ${v} to ${b}`);
-    else if (isInteger(from) && isInteger(to)) {
-      const [wide, narrow] = [integerInfo(from).bits, integerInfo(to).bits];
-      this.host.emit(
-        `${result} = ${narrow < wide ? "trunc" : integerInfo(from).signed ? "sext" : "zext"} ${a} ${v} to ${b}`,
-      );
-    } else if (isInteger(from))
-      this.host.emit(
-        `${result} = ${integerInfo(from).signed ? "sitofp" : "uitofp"} ${a} ${v} to ${b}`,
-      );
-    else if (isInteger(to)) {
-      const intrinsic = `@llvm.fpto${integerInfo(to).signed ? "s" : "u"}i.sat.${b}.${a === "double" ? "f64" : "f32"}`;
-      this.host.intrinsics.add(`declare ${b} ${intrinsic}(${a})`);
-      this.host.emit(`${result} = call ${b} ${intrinsic}(${a} ${v})`);
-    } else
-      this.host.emit(
-        `${result} = ${to === "f64" ? "fpext" : "fptrunc"} ${a} ${v} to ${b}`,
-      );
-    return result;
+    return new Conversions(this.host).cast(v, from, to);
   }
 
   // A binary operator on numbers: floats never overflow, and integers are checked as Rust's are.
@@ -253,21 +152,18 @@ export class Numbers<H extends CodegenHost> {
     );
     const from = this.host.coercionAt(e.expr) ?? this.host.typeAt(e.expr)!;
     let v: string;
+    let taken = false;
     if (from === "bigint") {
       const big = this.host.value(e.expr, false);
       v = this.bigTo(big, b.base);
     } else if (isNumeric(from) && isNumeric(b.base)) {
       const n = this.host.value(e.expr, false);
       v = this.cast(n, from, b.base as Numeric);
-    } else v = this.host.value(e.expr, true);
-    const holds = this.host.refinementHolds(v, b.base, b.refine!);
-    const fails = this.host.temp();
-    this.host.emit(`${fails} = xor i1 ${holds}, true`);
-    new Lowering(this.host).panicIf(
-      fails,
-      `'as ${this.host.tables.typing.show(refined)}' failed: the value is not ${refinementWants(b.refine!, b.base)}`,
-      { start: e.start, end: e.end },
-    );
+    } else {
+      taken = this.host.fresh(e.expr) && !this.host.known.has(e.expr);
+      v = this.host.value(e.expr, true);
+    }
+    new Transfers(this.host).checkRefined(e, refined, v, taken);
     return v;
   }
 

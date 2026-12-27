@@ -130,3 +130,50 @@ function main() {
   s.release("k");
   console.log(s.claim("k", "f", 210).state);
 }
+// case: idempotency_handler_panics
+// expect: panicked: the till is stuck
+// expect: 200 paid
+// expect: 200 paid
+// A handler that panics lets its key go, so the retry runs rather than being refused.
+import { idempotency } from "std:idempotency";
+async function pay(app: shared<{ router: Router }>): Promise<string> {
+  const res = await app.router.handle(new Request("http://h/pay", { method: "POST", headers: { "idempotency-key": "k" }, body: "1" }));
+  const text = await res.text();
+  return String(res.status) + " " + text;
+}
+async function main(): Promise<void> {
+  const ran = shared({ n: new Atomic(0) });
+  const seen = ran.clone();
+  let router = new Router();
+  router.use(idempotency());
+  router.post("/pay", async (_req) => {
+    if (seen.n.add(1) === 0) panic("the till is stuck");
+    return new Response("paid");
+  });
+  const app = shared({ router });
+  try {
+    console.log(await spawn(pay(app.clone())).join());
+  } catch (e) {
+    console.log("panicked:", e.message);
+  }
+  console.log(await pay(app.clone()));
+  console.log(await pay(app));
+}
+
+// case: idempotency_late_claim
+// expect: run run
+// expect: busy
+// expect: done 201
+// A request outliving ttlMs neither frees nor answers for the claim that took its key after it.
+import { IdempotencyStore } from "std:idempotency";
+function main() {
+  const s = new IdempotencyStore(100);
+  console.log(s.claim("k", "f", 0).state, s.claim("k", "g", 100).state);
+  s.release("k", 0);
+  s.finish("k", new Response("old"), 110, 0);
+  console.log(s.claim("k", "g", 120).state);
+  s.finish("k", new Response("new", { status: 201 }), 130, 100);
+  const got = s.claim("k", "g", 140);
+  const res = got.response;
+  console.log(got.state, res === null ? 0 : res.status);
+}

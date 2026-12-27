@@ -311,6 +311,15 @@ function __urlPatternOnce(
   return __urlPatternValues(parts, k, s, start, start, delimiter, caps, repeat);
 }
 
+// One value of a repeated part: where it starts and can end, which end is being tried, and whether
+// another value after that end has been.
+type __urlPatternValue = {
+  at: i64;
+  ends: i64[];
+  next: usize;
+  followed: boolean;
+};
+
 // A repeated part's values are joined by its prefix and captured together, as '/:p+' captures
 // 'a/b' from '/a/b'; another value is tried before the suffix, as a greedy repeat would.
 function __urlPatternValues(
@@ -325,23 +334,38 @@ function __urlPatternValues(
 ): boolean {
   const prefix = parts[k].prefix.clone();
   const suffix = parts[k].suffix.clone();
-  for (const end of __urlPatternEnds(parts[k], s, at, delimiter)) {
-    if (
-      repeat &&
-      end > at &&
-      __urlPatternAt(s, end, prefix) &&
-      __urlPatternValues(
-        parts,
-        k,
-        s,
-        start,
-        end + (prefix.length as i64),
-        delimiter,
-        caps,
-        repeat,
-      )
-    )
-      return true;
+  // The values tried so far, each following the one before it, kept here rather than in a call
+  // each: an input can hold more of them than the stack.
+  let open: __urlPatternValue[] = [
+    {
+      at,
+      ends: __urlPatternEnds(parts[k], s, at, delimiter),
+      next: 0,
+      followed: false,
+    },
+  ];
+  while (open.length > 0) {
+    const last = open.length - 1;
+    if (open[last].next === open[last].ends.length) {
+      open.pop();
+      continue;
+    }
+    const end = open[last].ends[open[last].next];
+    if (!open[last].followed) {
+      open[last].followed = true;
+      if (repeat && end > open[last].at && __urlPatternAt(s, end, prefix)) {
+        const from = end + (prefix.length as i64);
+        open.push({
+          at: from,
+          ends: __urlPatternEnds(parts[k], s, from, delimiter),
+          next: 0,
+          followed: false,
+        });
+        continue;
+      }
+    }
+    open[last].followed = false;
+    open[last].next++;
     if (__urlPatternAt(s, end, suffix)) {
       caps[k] = s.slice(start, end);
       if (
@@ -397,14 +421,14 @@ class URLPattern {
     this.hostname = hostname;
   }
 
-  test(input: string | URLPatternInit, baseURL?: string): boolean {
+  test(input: string | URL | URLPatternInit, baseURL?: string): boolean {
     return this.exec(input, baseURL) !== null;
   }
 
   // A string is parsed as a URL, against baseURL, and one that isn't a URL matches nothing; an
   // init's missing components are ''.
   exec(
-    input: string | URLPatternInit,
+    input: string | URL | URLPatternInit,
     baseURL?: string,
   ): URLPatternResult | null {
     let pathname = "";
@@ -415,6 +439,9 @@ class URLPattern {
       if (url === null) return null;
       pathname = url.pathname;
       hostname = url.hostname;
+    } else if (input instanceof URL) {
+      pathname = input.pathname;
+      hostname = input.hostname;
     } else {
       pathname = input.pathname ?? "";
       hostname = input.hostname ?? "";

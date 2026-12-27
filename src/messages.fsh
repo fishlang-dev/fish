@@ -64,7 +64,7 @@ export const ENGLISH: Record<string, string> = {
     "the JSDoc says '@throws {{0}}' but the function says 'throws {1}'; make them the same type, or keep one",
   "parser.blocking": "'@blocking' marks a function",
   "parser.noPanic":
-    "'@noPanic' marks a function, whose body the checker proves can't panic",
+    "'@noPanic' marks a function with a body, which the checker proves can't panic",
   "parser.throwLineBreak":
     "a line break is not allowed after 'throw'; put the value thrown on the same line",
   "parser.pipeTopic": "the right side of '|>' must use the topic '%'",
@@ -173,10 +173,14 @@ export const ENGLISH: Record<string, string> = {
     "'as' can't narrow '{0}' to '{1}', since nothing would check it while the program runs; narrow it with a check, like 'typeof', 'instanceof' or '!== null'",
   "expr.asNeither":
     "'{0}' can't be converted to '{1}' with 'as', since neither fits the other",
+  "expr.asOneRefinement":
+    "'as' can't narrow '{0}' to '{1}', since nothing would tell what it refines while the program runs; check for its other members first, then cast to one refinement, which is checked, as in '{2}'",
   "expr.assertArgs":
     "'assert' takes a condition and an optional message, as in 'assert(n > 0, \"n is positive\")'",
   "expr.assertMessage": "an assertion's message is a string, not '{0}'",
   "expr.assignTarget": "can only assign to a variable or a field",
+  "expr.assignMayBeNull":
+    "can't assign through '!' to what may be null here; check that it isn't null first, as in 'if (x !== null)', and leave out the '!'",
   "expr.assignThroughUnion":
     "can't assign to '{0}' through '{1}'; narrow it to one member first",
   "expr.assignUsing":
@@ -185,6 +189,8 @@ export const ENGLISH: Record<string, string> = {
     "this async function captures '{0}', which holds an Atomic, a Lock, a Semaphore or a JoinHandle; each call works on its own copy of what it captures, which would split that state, so capture a shared value holding it instead, like 'shared({ count: new Atomic(0) })'",
   "expr.asyncDisposeByHand":
     "a '[Symbol.asyncDispose]' method is awaited where an 'await using' declaration's scope ends, so it can't be called by hand, which would dispose the value twice; declare the value with 'await using'",
+  "expr.asyncIteratorGives":
+    "'[Symbol.asyncIterator]' of '{0}' has to give an async generator, not '{1}'; write it as one, as in 'async *[Symbol.asyncIterator](): AsyncGenerator<string> { yield \"a\"; }'",
   "expr.asyncLocalRun":
     "this callback gives a Promise, which runs only once awaited, after 'run' has ended; write it as an async arrow, as in 'als.run(store, async () => await work())', so the store is kept across its awaits",
   "expr.asyncNextAwaited":
@@ -323,10 +329,16 @@ export const ENGLISH: Record<string, string> = {
   "expr.changeReadOnly": "cannot {0} '{1}' because it is a read-only property",
   "expr.changeShared":
     "cannot {0} '{1}' because '{2}' is shared between threads; change it inside '{2}.update(...)'",
+  "expr.changeHeldAs":
+    "cannot {0} '{1}' here: this call's argument holds '{2}' there, and what is written as '{3}' may not be one; give the parameter's field the type '{2}'",
+  "expr.changeInUnknown":
+    "can't change '{0}' in place here, since an 'unknown' may hold a number as another kind than the one it is read as; assign it a new value instead, as in '{0} = {0} + 1'",
   "expr.changeThroughRef":
     "cannot {0} '{1}' because '{2}' is a shared reference ('Ref'), which only reads",
   "expr.changeWholeBorrowed":
     "cannot {0} '{1}' as a whole inside 'update': its interior-mutable fields are borrowed where they live, outside 'update'; change its other fields one by one",
+  "expr.changesPauseCopy":
+    "cannot {0} '{1}' here, because what this statement waits for may give it another value first and the change would be to a copy; give the awaited or yielded value a name in a statement of its own first, as in 'const x = await ...;'",
   "expr.changeWholeUnlocked":
     "cannot {0} '{1}' as a whole inside 'update': other tasks borrow its interior-mutable fields without the lock; change its other fields one by one",
   "expr.changeWrapped":
@@ -634,6 +646,8 @@ export const ENGLISH: Record<string, string> = {
     "'throw' resumes its generator, so call it on a variable or a field",
   "expr.generatorThrowsNone":
     "'throw' raises an error inside the generator, and this one declares none; declare what it throws, as in 'function* g(): Generator<i64> throws string'",
+  "expr.generatorYieldsVoid":
+    "type '{0}' is not assignable to the generator's '{2}<void>'",
   "expr.generatorYields":
     "type '{0}' is not assignable to the generator's '{2}<{1}>'",
   "expr.groupByArgs":
@@ -714,6 +728,8 @@ export const ENGLISH: Record<string, string> = {
   "expr.iteratorFromArgs": "'Iterator.from' takes the iterable to read",
   "expr.iteratorFromSource":
     "'Iterator.from' reads an array, a string, a Set, a Map, a generator or an iterable class, not '{0}'",
+  "expr.iteratorGives":
+    "'[Symbol.iterator]' of '{0}' has to give a generator, not '{1}'; write it as one, as in '*[Symbol.iterator](): Generator<string> { yield \"a\"; }'",
   "expr.joinArgs": "'{0}' takes an optional separator",
   "expr.joinBorrowed":
     "'join' takes the handle over, so it needs the handle itself, not a borrow of it",
@@ -827,9 +843,25 @@ export const ENGLISH: Record<string, string> = {
     "this is part of a value read through a Dyn, which gives a copy, so lending it mutably would change only the copy; change it through a method",
   "expr.lendExactPlace":
     "{0}: only a place holding exactly '{1}' can be lent mutably",
+  "expr.lendHeldApart":
+    "an 'unknown' holds each of '{0}' in its own way, so it can't be lent mutably as '{0}'; check which one it holds and lend that, or assign it a new value here",
   "expr.lendReadOnly":
     "'{0}' is read-only here, so it can't be lent mutably as '{1}', which could change it",
   "expr.lendShorthand": "{0}: write '{1}: {1}' to lend '{1}' here",
+  "expr.lendThroughAccessor":
+    "can't lend this mutably through the getter '{0}', which gives a value of its own, so a change to it would be lost; read it into a 'let', lend that, then assign it back to '{0}'",
+  "expr.lendThroughChoice":
+    "can't lend this mutably through a '{0}', which would lend a copy; lend it in each branch",
+  "expr.lendThroughGetter":
+    "can't lend this mutably through the getter '{0}', which gives a value of its own, so a change to it would be lost; read it into a 'let' and lend that",
+  "expr.lendThroughKey":
+    "can't lend this mutably through '[key]', which gives a copy, so a change to that copy would be lost; put it in a 'let', lend that, then store it back, as in 'r[key] = changed'",
+  "expr.lendThroughLookup":
+    "can't lend this mutably through '{0}', which gives a copy, so a change to that copy would be lost; change it where it is held, as 'xs[i]' or a Map's 'update' does, or put the copy in a 'let' first",
+  "expr.lendUnnamed":
+    "can't lend this mutably where it stands, as a change to it could be lost; give it a name with 'let' first, and lend that",
+  "expr.lendUnnamedChoice":
+    "can't lend this mutably where it stands, as a change to it could be lost; give it a name with 'let' first, and lend that, or call in each branch",
   "expr.lendThroughOption":
     "can't lend this mutably through '{0}', which would lend a copy; check '!== null' first and lend the variable",
   "expr.lengthSet":
@@ -925,17 +957,29 @@ export const ENGLISH: Record<string, string> = {
   "expr.mutateChainedElement":
     "can't call '{0}' on an element read through '?.', which would change a copy; check the array with '!== undefined' first, then call it on the element",
   "expr.mutateConditional":
-    "can't call '{0}' on a '?:', which would change a copy; call it in each branch",
+    "can't call '{0}' on a '{1}', which would change a copy; call it in each branch",
+  "expr.mutateThroughAccessor":
+    "'{0}' can change its object, and the getter '{1}' gives a value of its own, so a change to it would be lost; read it into a 'let', call '{0}' on that, then assign it back to '{1}'",
   "expr.mutateThroughDyn":
     "'{0}' changes its object, and this one is read through a Dyn, which gives a copy; change it through a method",
+  "expr.mutateThroughGetter":
+    "'{0}' can change its object, and the getter '{1}' gives a value of its own, so a change to it would be lost; read it into a 'let' and call '{0}' on that",
+  "expr.mutateThroughKey":
+    "'{0}' can change its object, and '[key]' gives a copy, so a change to that copy would be lost; put it in a 'let', call '{0}' on that, then store it back, as in 'r[key] = changed'",
+  "expr.mutateThroughLookup":
+    "'{0}' can change its object, and '{1}' gives a copy, so a change to that copy would be lost; change it where it is held, as 'xs[i]' or a Map's 'update' does, or put the copy in a 'let' first",
   "expr.mutateThroughOption":
     "can't call '{0}' through '{1}', which would change a copy; check '!== null' first, or call it with '?.'",
+  "expr.narrowingEnded":
+    "this may give '{0}' another member, so the check that narrowed it no longer holds where it is used; put this in a 'const' first, then check '{0}' again",
   "expr.needsUnsafe":
     "{0} can only happen inside 'unsafe { }': {1}, so you vouch for it there",
   "expr.negateUnsigned":
     "'{0}' is unsigned, so it can't be negated; convert it to a signed type with 'as' first",
   "expr.neverFound":
     "'{0}' can never find a '{1}' among elements of type '{2}'",
+  "expr.neverRebuilt":
+    "a '{0}' becomes a '{1}' only by being copied, and it holds a value that is never copied; declare both with one type",
   "expr.newArrayEmpty":
     "'new Array()' is an empty array; write '[]', with its type where it can't be inferred, as in 'const xs: string[] = []'",
   "expr.newArrayLength":
@@ -1070,6 +1114,16 @@ export const ENGLISH: Record<string, string> = {
     "'partitionPoint' takes a function telling whether an element comes before the point, like '(x) => x < 10'",
   "expr.pathString": "a path is a 'string', not '{0}'",
   "expr.patternNeverMatches": "this pattern can never match a '{0}'",
+  "expr.pauseMayChange":
+    "what this statement reads before this '{0}' may change while it waits, and can't be copied; give this value a name in a statement of its own first, as in 'const x = {0} ...;'",
+  "expr.pauseReassigns":
+    "this statement reads '{0}' before this '{1}', which may give '{0}' another value while it waits, and what '{0}' holds can't be copied; read what you need from it into a 'const' in a statement before this one, or have the wait set another variable and assign '{0}' after it",
+  "expr.pauseReassignsCallee":
+    "this statement calls '{0}' once this '{1}' is over, which may give '{0}' another function while it waits; to call the one it holds now, put '{0}.clone()' in a 'const' in a statement before this one and call that, or assign '{0}' after the wait",
+  "expr.pauseReassignsReference":
+    "this statement reads '{0}' before this '{1}', which may give '{0}' another value while it waits; to use it as it was, put '{0}.clone()' in a 'const' in a statement before this one, and use that here",
+  "expr.pauseReplacesAndChanges":
+    "this statement reads '{0}' before this '{1}', which may both change what '{0}' holds and give it another value while it waits; to use '{0}' as it is afterwards, give this value a name in a statement of its own first, as in 'const x = {1} ...;', or to use it as it was, put '{0}.clone()' in a 'const' first",
   "expr.permitNoMethod":
     "'{0}' has no method '{1}'; dropping it gives its slot back",
   "expr.pipeReference":
@@ -1098,10 +1152,22 @@ export const ENGLISH: Record<string, string> = {
   "expr.printRust":
     "printing a '{0}' isn't supported, since it holds a Rust value; print what its methods give",
   "expr.printType": "printing a '{0}' isn't supported yet",
+  "expr.privateConstructor":
+    "the constructor of class '{0}' is private, so only code inside '{0}' can call it",
+  "expr.protectedConstructor":
+    "the constructor of class '{0}' is protected, so only code inside '{0}' or a class extending it can call it",
   "expr.privateFieldName":
     "'{0}' names no field: a private field is read as '{1}.{0}'",
   "expr.privateMember":
     "property '{0}' is private and only accessible within class '{1}'",
+  "expr.sortThroughKey":
+    "'{0}' can change its object, and '[key]' gives a copy, so a change to that copy would be lost; put it in a 'let', call '{0}' on that, then store it back, as in 'r[key] = changed', or write '{2}()' for a changed copy",
+  "expr.sortThroughLookup":
+    "'{0}' can change its object, and '{1}' gives a copy, so a change to that copy would be lost; change it where it is held, as in 'xs[i].{0}()' or a Map's 'update', or write '{2}()' for a changed copy",
+  "expr.sortThroughOption":
+    "can't call '{0}' through '{1}', which would change a copy; call it on the variable or field itself, or write '{2}()' for a changed copy",
+  "expr.stdMember":
+    "property '{0}' is internal to std's class '{1}'; only std's own code may use it",
   "expr.privateName":
     "property '{0}' is not accessible outside class '{1}' because it has a private identifier",
   "expr.promiseExecutorType":
@@ -1429,10 +1495,22 @@ export const ENGLISH: Record<string, string> = {
   "expr.storedDefaults":
     "a closure with default parameter values can't be stored as a value yet, since calls through it pass every argument; give the parameters no defaults",
   "expr.storedFunctionTypeArgs": "a stored function takes no type arguments",
+  "expr.startedHolds":
+    "an async function given as '{0}' runs as a task of its own, on any thread, so it can't hold a '{1}'",
+  "expr.startedRuntime":
+    "an async function given as '{0}' needs the runtime running; make 'main' an 'async' function",
+  "expr.startedThrows":
+    "this async function can throw '{0}', but nothing awaits it when it is given as '{1}'; catch the error inside it with try/catch",
   "expr.storedFutureHolds":
     "a stored '{0}' may be awaited on any thread, so its future can't hold a '{1}'",
   "expr.storedFutureThrows":
     "a stored '{0}' can't throw yet, and this one can throw '{1}'; await it where it is made, or catch inside the async function",
+  "expr.storedKeepsBorrow":
+    "this closure borrows '{0}', but a stored callable owns what it captures; clone what it needs from '{0}' into a const first, and use the const in a 'move' closure",
+  "expr.storedReturnsGenerator":
+    "a stored function can't return '{0}', since each function returns a type of its own for it; call it where its values are read and pass those on, or leave out a variable's type so it keeps this closure's own",
+  "expr.storedReturnsInterface":
+    "a stored function can't return the interface '{0}', since each function returns a type of its own for it; have it and the closure return 'Dyn<{0}>', as in '(): Dyn<{0}> => ...'",
   "expr.storedMovesOut":
     "this closure moves '{0}' out of what it captures, so it can run only once, but a stored callable may run any number of times; clone '{0}' inside it instead",
   "expr.stringArgs": "'String' takes 1 argument",
@@ -1640,7 +1718,7 @@ export const ENGLISH: Record<string, string> = {
   "expr.unwrapNull":
     "'!' takes the value out of an Option, and this is a 'null', which is always empty",
   "expr.updateBrand":
-    "operator '{0}' gives a '{1}', which a '{2}' is made from only with 'as'; write it as an assignment, like 'x = (x {3} 1) as {2}'",
+    "operator '{0}' gives a '{1}', which a '{2}' is made from only with 'as'; write it as an assignment, like '{3} as {2}'",
   "expr.usedHere": "'{0}' is used here",
   "expr.versionChanged":
     "the route for '{0}' answers a '{3}', which doesn't fit the '{4}' the version '{1}' answers: {2}; pass a converter, a function like '(n: {3}): {4} => ...', in an array as the third argument",
@@ -1718,6 +1796,8 @@ export const ENGLISH: Record<string, string> = {
     "this alternative doesn't bind '{0}', which the first does; every alternative of a pattern binds the same names",
   "expr.alternativeTwice":
     "this alternative binds a name more than once; every alternative of a pattern binds the same names, once each",
+  "expr.restCopied":
+    "'...{0}' would copy the {1} this value holds into a new object, and a change made there would be lost; name the fields to use instead, as in '{ first, second }'",
   "expr.restOneShape":
     "'...' takes the other fields of one shape, and this pattern can match several; add a literal field that picks one, as in '{ kind: \"a\", ...rest }'",
   "expr.tupleAtLeast":
@@ -1862,6 +1942,8 @@ export const ENGLISH: Record<string, string> = {
     "a 'clone' method must take no parameters and return '{0}', since it replaces the compiler's copy",
   "check.closureConstant":
     "cannot {0} '{1}{2}' in this closure because '{1}' is a constant; declare it with 'let'",
+  "check.closureReplaces":
+    "this closure may give '{0}' another member here, and a call after that would read it, so a check made outside the closure doesn't hold in it; check '{0}' again inside the closure",
   "check.closureExtraParam":
     "'{0}' passes {1} arguments, so this closure can't take '{2}'",
   "check.closureExtraParamOne":
@@ -1884,6 +1966,18 @@ export const ENGLISH: Record<string, string> = {
     "the const's type passes {0} argument, so this arrow can't take '{1}'",
   "check.constArrowExtraOne":
     "the const's type passes {0} argument, so this arrow can't take this parameter",
+  "check.constCrosses":
+    "this can run beside another task, so it can't read '{0}', whose '{1}' only one thread may use; make one in each task",
+  "check.constCrossesCounted":
+    "this can run beside another task, so it can't read '{0}', whose '{1}' counts its owners without atomics; use a 'shared' value instead, or make one in each task",
+  "check.constCrossesHere":
+    "this can run on another thread, beside the rest of the program",
+  "check.constCrossesOwn":
+    "this can run beside another task, so it can't read '{0}', whose type '{1}' only one thread may use; make one in each task",
+  "check.constCrossesThrough":
+    "this can run on another thread, beside the rest of the program, and reads it through '{0}'",
+  "check.constCrossesUnlocked":
+    "this can run beside another task, so it can't read '{0}', whose '{1}' changes without a lock; use an 'Atomic' or a 'Lock' instead, or make one in each task",
   "check.constNameTaken":
     "'{0}' already names something every program has; call the const something else",
   "check.constThrowsUndeclared":
@@ -1894,8 +1988,14 @@ export const ENGLISH: Record<string, string> = {
     "a constructor can only throw before it assigns its first field, so a failed 'new' leaves nothing half built; field initializers count as assigned first, so check and throw before assigning, then assign the fields",
   "check.continueLabel": "'continue' can only jump to a label on a loop",
   "check.continueOutside": "'continue' can only be used inside a loop",
+  "check.dynFieldNarrower":
+    "cannot assign to '{0}' through a '{1}', which may hold a '{2}': its '{0}' takes only '{3}', and this may be any '{4}'; {5}, or change it through a method",
+  "check.dynFieldDeclare":
+    "its type there comes from the value it starts as, so declare it as '{0}'",
+  "check.dynFieldSame": "give '{0}' the same type in both",
+  "check.dynHeldHere": "a '{0}' goes in a '{1}' here",
   "check.exportComptimeParam":
-    "an exported function can't take a comptime parameter, since C calls it with run-time values",
+    "an exported function can't take a comptime parameter, since its caller gives it run-time values",
   "check.exportDefault":
     "an exported function's parameter can't have a default in a library, since C callers pass every argument",
   "check.exportGenerator":
@@ -1916,6 +2016,8 @@ export const ENGLISH: Record<string, string> = {
     "property '{0}' has no initializer and is not definitely assigned in the constructor",
   "check.generatorNeverYields":
     "this generator never yields, so what it gives can't be told; declare it as '{0}<T>'",
+  "check.generatorNeverYieldsOne":
+    "'{0}' describes values of many types, and this generator never yields one to tell which it gives; yield a value, or declare that it yields a type of its own, like 'i64'",
   "check.generatorRecursion":
     "a generator can't make another of itself, since its state would have to hold itself; loop inside one generator instead",
   "check.generatorReturnType":
@@ -2053,7 +2155,7 @@ export const ENGLISH: Record<string, string> = {
     "this 'throw' throws '{0}', which isn't the '{1}' that {2} throws; convert it, or have '{4}' implement 'From<{0}>'",
   "check.throwsVoid": "a function can't throw 'void'; throw a value",
   "check.timerCapturedChange":
-    "a timer's function owns what it captures, so changing '{0}' would change only its own copy; keep that state in an 'Atomic' or a 'Lock'",
+    "a timer's function owns what it captures, so changing '{0}' would change only its own copy; keep that state in a shared value, like 'shared({ count: new Atomic(0) })'",
   "check.topConstValue": "a top-level 'const' needs its value",
   "check.topLet":
     "a top-level 'let' would be a global that changes; use 'const', whose value is computed while compiling, or a const holding an Atomic or a Lock",
@@ -2196,6 +2298,10 @@ export const ENGLISH: Record<string, string> = {
     "a FixedArray holds at most 64 KiB inline, whatever its elements hold inline counted; use an array, 'T[]', for more",
   "resolve.generatorArgs":
     "'{0}' takes the type it yields, like '{0}<i64>', then optionally the type it returns and the type 'next' sends",
+  "resolve.generatorSendsGenerator":
+    "a value sent into a generator has one type, and '{0}' describes many; pass it to the generator function as a parameter instead",
+  "resolve.generatorSendsInterface":
+    "a value sent into a generator has one type, and the interface '{0}' describes many; use 'Dyn<{0}>', or pass it to the generator function as a parameter",
   "resolve.getterImplicitAny":
     "getter '{0}' implicitly returns 'any'; add a return type",
   "resolve.givesArgs": "'{0}' takes the type it gives, like '{0}<i64>'",
@@ -2413,8 +2519,6 @@ export const ENGLISH: Record<string, string> = {
   "control.duplicateLabel": "duplicate label '{0}'",
   "control.emptyArrayType":
     "an empty array needs a type to say what it will hold, like 'let {0}: string[] = []'",
-  "control.executorDropped":
-    "an executor runs at once and what it gives is dropped, so the Promise it gives would never run; keep 'resolve' and await that call beside this Promise, as in 'Promise.all([promise, later(resolve)])'",
   "control.forAwaitGeneratorRef":
     "a 'for await' loop advances its generator, so it needs a 'Mut' reference to it, not a 'Ref'",
   "control.forAwaitIn": "'for await' loops over values with 'of', not 'in'",
@@ -2461,11 +2565,29 @@ export const ENGLISH: Record<string, string> = {
   "control.returnOutOfComptime":
     "'return' can't leave a comptime block, which runs while compiling; give a value with a 'comptime' expression instead",
   "control.switchDefaults": "a 'switch' can have only one 'default'",
+  "control.thisAsBase":
+    "'{0}' extends '{1}' by embedding one, so its 'this' can't be returned as '{1}'; write the return type as 'this', the class of the object the method is called on",
   "control.var": "'var' is not supported; use 'let' or 'const'",
   "control.yieldAssign":
     "'yield' can only be assigned with '=' to a variable or a field for now; yield into a 'const' first, then use it",
+  "control.generatorGivesReason":
+    "type '{0}' is not assignable to the '{1}' this generator {2}: {3}",
+  "control.oneAsyncGenerator":
+    "each async generator function's result is a type of its own, and this generator already {0} another function's; give it the results of one function, which can loop over the others with 'for await' and yield their values",
+  "control.oneGenerator":
+    "each generator function's result is a type of its own, and this generator already {0} another function's; give it the results of one function, which can 'yield*' the others",
+  "control.oneIterable":
+    "'{0}' describes values of many types, and a generator {1} one of them; this one already {1} '{2}', not '{3}'",
+  "control.oneOfInterface":
+    "'{0}' describes values of many types, and a generator {1} one of them; this one already {1} '{2}', not '{3}', so write 'Dyn<{0}>' in its return type for both",
+  "control.yieldClosures":
+    "this generator already yields another function; write its return type, like '{0}<{1}>', to yield both",
+  "control.yieldClosuresApart":
+    "this generator already yields '{0}', and this function is '{1}'; give both the same types, or write a return type naming a function type they both fit",
   "control.yieldNeedsValue":
     "a generator's 'yield' gives a value, like 'yield x;'",
+  "control.yieldStarSends":
+    "'yield*' passes on what 'next(x)' sends, a '{0}', and this generator takes a '{1}'; declare both to take the same type",
   "control.yieldSentType":
     "this 'yield' gives what 'next(x)' sends, so declare what that is, as in 'Generator<{0}, void, string>'",
   "control.pausingMatch":
@@ -2566,6 +2688,7 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' is already a field of '{1}'; with 'extends' as embedding it would be a second, separate field, so set it in the constructor after 'super(...)' instead, as in 'this.{0} = ...'",
   "classes.implementsProtected":
     "'{0}' implements a protected abstract member of '{1}', so it must be public or protected",
+  "classes.handedOnHere": "'this' is handed on here",
   "classes.implementsPublic":
     "'{0}' implements a public abstract member of '{1}', so it must be public",
   "classes.methodConstructor": "'constructor' can't be the name of a method",
@@ -2575,6 +2698,12 @@ export const ENGLISH: Record<string, string> = {
   "classes.oneAccessibility":
     "a member can have only one accessibility modifier",
   "classes.oneConstructor": "a class can have only one constructor",
+  "classes.otherKind":
+    "'{0}' is already a {1} of '{2}', which a {3} can't replace: '{2}.{0}' would still be used in places; declare '{0}' as a {1} here too, or give the {3} another name",
+  "classes.otherKindReached":
+    "'{0}' is already a {1} of '{2}', which a {3} can't replace: '{2}' reaches '{2}.{0}' through 'this'; give the {3} another name",
+  "classes.overrideHandedOn":
+    "overriding '{0}' is an error here: '{1}' hands on its 'this', and with 'extends' as embedding what gets it would still run '{2}.{0}'; extract an interface instead",
   "classes.overrideNoBase":
     "'{0}' can't be marked 'override': class '{1}' doesn't extend another class",
   "classes.overrideNoMember":
@@ -2652,6 +2781,10 @@ export const ENGLISH: Record<string, string> = {
   "fit.field": "its field '{0}' is '{1}', where '{2}' wants '{3}'",
   "fit.fieldMissing": "'{0}' has no field '{1}', which '{2}' requires",
   "fit.fieldPrivate": "its field '{0}' is {1}, and '{2}' reads it as public",
+  "fit.fieldMethod":
+    "'{0}' is a method of '{1}', and '{2}' holds it as a field; give the field an arrow, as in '{0}: () => ...', which has no 'this' of its own",
+  "fit.fieldAccessor":
+    "'{0}' is a getter or setter of '{1}', and '{2}' holds it as a field; pass an object made of its values, as in '{ {0}: value.{0} }'",
   "fit.mapKeys":
     "its keys are '{0}', where '{1}' has '{2}': a collection's keys and values are matched exactly",
   "fit.mapValues":
@@ -2726,6 +2859,8 @@ export const ENGLISH: Record<string, string> = {
     "'derive(Copy)' can't copy field '{0}': it holds a mutable reference, and a copy would be a second one",
   "registry.doesntFit": "type '{0}' doesn't fit '{1}'",
   "registry.embedsItself": "class '{0}' embeds itself through 'extends'",
+  "registry.extendsPrivate":
+    "can't extend '{0}': its constructor is private, so only code inside '{0}' may; make the constructor protected, or hold a '{0}' in a field instead",
   "registry.extendsRust":
     "a class can't extend the Rust type '{0}'; hold one in a field instead",
   "registry.fromArgs": "'From' takes the type it wraps, like 'From<DbError>'",
@@ -2875,6 +3010,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' is only known when the program runs, so comptime code can't read it",
   "comptime.spliceName":
     "a splice where a name goes takes an identifier, as 'ident(\"name\")' makes",
+  "comptime.stack":
+    "this comptime code nests deeper than the compiler's stack holds, {0} calls deep; is there a recursion that never ends? if it ends, write it as a loop or nest less in each call",
   "comptime.steps":
     "this comptime code took more than {0} steps; is there a loop that never ends? if it ends, raise the limit with --comptime-steps <n>",
   "comptime.stillChecking":
@@ -2901,6 +3038,8 @@ export const ENGLISH: Record<string, string> = {
     "indexing this isn't supported in comptime code yet",
   "comptime.unsupportedLoopingOverThis":
     "looping over this isn't supported in comptime code yet",
+  "comptime.unsupportedKeptGenerator":
+    "keeping a generator that throws or changes what it was lent, rather than calling it where it is looped over, isn't supported in comptime code yet",
   "comptime.unsupportedMapMethod":
     "calling '{0}' on a Map isn't supported in comptime code yet",
   "comptime.unsupportedOperator": "'{0}' isn't supported in comptime code yet",
@@ -3025,6 +3164,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' is borrowed mutably and shared in one value, which would let one change what the other reads",
   "moves.borrowedMutablyTwice":
     "'{0}' is borrowed mutably twice in one value, which would let one change what the other reads",
+  "moves.cancelledAt":
+    "a task cancelled at this 'await' leaves from here: what it holds is dropped, and each 'finally' around it runs",
   "moves.closureCopy":
     "this closure holds its own copy of '{0}', which a nested function it calls changes, so it wouldn't see the change; pass '{0}' as a parameter instead",
   "moves.conflictCall":
@@ -3043,6 +3184,8 @@ export const ENGLISH: Record<string, string> = {
     "cannot {0} '{1}' while {3} borrow '{2}' and are used later",
   "moves.conflictHoldersMutably":
     "cannot {0} '{1}' while {3} borrow '{2}' mutably and are used later",
+  "moves.conflictIndex":
+    "cannot {0} '{1}' while '{2}' is lent to {3} for this call; take the index into a 'const' first, which runs it before '{2}' is read",
   "moves.conflictLoopChanging":
     "cannot {0} '{1}' while a 'for...of' loop is changing '{2}'",
   "moves.conflictLoopReading":
@@ -3066,8 +3209,14 @@ export const ENGLISH: Record<string, string> = {
   "moves.copyKeptAcrossRuns":
     "'{0}' would keep a reference to the copy this reads out of an Option or a union while an earlier run's is still used, and the copy is made anew in one place each run; check it with '!== undefined' and borrow the narrowed place, or keep an owned copy",
   "moves.declaredWithoutValue": "'{0}' is declared here without a value",
+  "moves.droppedAt":
+    "a generator ended at this 'yield' leaves from here: what it holds is dropped, and each 'finally' around it runs",
   "moves.droppedAtBlockEnd":
     "'{0}' is dropped here, at the end of its block; declare it outside the block, or give {1} an owned value",
+  "moves.interiorCopied":
+    "'{0}' can't be copied, since '{1}' changes in place and a change to a copy would be lost; use '{0}' where it is, or lend it to a 'Ref<{2}>' parameter",
+  "moves.mutCopied":
+    "'{0}' can't be copied out of a shared reference, since the 'Mut' it holds could then change what is only lent to be read; use '{0}' where it is, or lend it to a 'Ref<{1}>' parameter",
   "moves.keepInCapture":
     "keeping references in '{0}', which this closure captures, is not supported yet; keep them in a variable of the closure's own",
   "moves.keepThroughReference":
@@ -3133,11 +3282,11 @@ export const ENGLISH: Record<string, string> = {
   "moves.lentUntilSwitch":
     "'{0}' is lent here, so it can't change or move until the 'switch' tests finish",
   "moves.matchedDropped":
-    "the matched value is dropped here, at the end of the 'match'; bind it in a variable before the 'match' instead",
+    "the matched value is dropped here, at the end of the '{0}'; bind it in a variable before the '{0}' instead",
   "moves.matchedHeld":
-    "matched value doesn't live long enough: {0} still borrows it after the 'match' ends",
+    "matched value doesn't live long enough: {0} still borrows it after the '{1}' ends",
   "moves.matchedHeldPlural":
-    "matched value doesn't live long enough: {0} still borrow it after the 'match' ends",
+    "matched value doesn't live long enough: {0} still borrow it after the '{1}' ends",
   "moves.matchedReturned":
     "matched value doesn't live long enough: this arm returns a reference into the matched temporary",
   "moves.movedAwait":
@@ -3186,6 +3335,10 @@ export const ENGLISH: Record<string, string> = {
   "moves.movedReceiver":
     "'{0}' moved here: {1} takes its object over; call it on '{0}.clone()' to keep a copy",
   "moves.movedReceiverBare": "'{0}' moved here: {1} takes its object over",
+  "moves.movedReturn":
+    "'{0}' moved here: returning it hands it to the caller; return '{0}.clone()' to keep a copy",
+  "moves.movedReturnBare":
+    "'{0}' moved here: returning it hands it to the caller",
   "moves.movedRust": "'{0}' moved here: {1} hands over the Rust value it holds",
   "moves.movedThrow": "'{0}' moved here: throwing it hands it on",
   "moves.movedUnknown":
@@ -3205,6 +3358,10 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' can't be moved out of '{1}', which only borrows it; use '{0}.clone()'",
   "moves.outOfBorrowBare":
     "'{0}' can't be moved out of '{1}', which only borrows it",
+  "moves.outOfConst":
+    "'{0}' can't be moved out of '{1}', a top-level const, which keeps its value until the program ends; read it in place or pass it as a 'Ref', or use '{0}.clone()'",
+  "moves.outOfConstBare":
+    "'{0}' can't be moved out of '{1}', a top-level const, which keeps its value until the program ends; read it in place or pass it as a 'Ref'",
   "moves.outOfDisposable":
     "'{0}' can't be moved out of '{1}': '{2}' has a '[Symbol.dispose]' method, which runs on the whole value when it is dropped; use '{0}.clone()', or have a method of '{2}' give it",
   "moves.outOfDisposableParam":
@@ -3233,6 +3390,52 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' doesn't live long enough: {1} still borrows it after its block ends",
   "moves.outlivesBlockPlural":
     "'{0}' doesn't live long enough: {1} still borrow it after its block ends",
+  "moves.readByAwaitedDisposer":
+    "'{0}' is disposed after that, and its '[Symbol.asyncDispose]' may still read it; declare '{0}' after what it reads",
+  "moves.awaitedDisposerReads":
+    "'{0}' is disposed at the end of its block, and its '[Symbol.asyncDispose]' may still read '{1}'; make the change after that",
+  "moves.disposerReads":
+    "'{0}' is dropped at the end of its block, and its '[Symbol.dispose]' may still read '{1}'; make the change after that",
+  "moves.finallyThrows":
+    "this is where the generator's 'finally' can throw, or jump to code that can, as the loop is left",
+  "moves.finallyReads":
+    "'{0}' is dropped at the end of its block, and a 'finally' in a generator it holds may still read '{1}'; make the change after that",
+  "moves.temporaryDisposerReads":
+    "this value is dropped at the end of the statement it is made in, and its '[Symbol.dispose]' may still read '{0}'; read what you need from it into a 'const' before this statement, or make the change after it",
+  "moves.temporaryFinallyReads":
+    "this value is dropped at the end of the statement it is made in, and a 'finally' in a generator it holds may still read '{0}'; read what you need from it into a 'const' before this statement, or make the change after it",
+  "moves.changedByDrop":
+    "'{0}' can't stay borrowed by {1}, since a value dropped before that borrow ends may change it",
+  "moves.changedByDropGiven":
+    "can't give away a borrow of '{0}' here, since a value dropped after this may change it",
+  "moves.awaitedDisposerChanges":
+    "'{1}' is disposed at the end of its block, and its '[Symbol.asyncDispose]' may change '{0}'; clone what you need, borrow it after that, or give it only the part it changes",
+  "moves.disposerChanges":
+    "'{1}' is dropped at the end of its block, and its '[Symbol.dispose]' may change '{0}'; clone what you need, borrow it after that, or give it only the part it changes",
+  "moves.finallyChanges":
+    "'{1}' is dropped at the end of its block, and a 'finally' in a generator it holds may change '{0}'; clone what you need, borrow it after that, or give it only the part it changes",
+  "moves.loopChanges":
+    "the generator this loop goes over is dropped as the loop ends, and what it runs then may change '{0}'; clone what you need, borrow it after that, or give it only the part it changes",
+  "moves.temporaryDisposerChanges":
+    "this value is dropped at the end of the statement it is made in, and its '[Symbol.dispose]' may change '{0}'; keep it to the end of the block with 'using', as in 'using t = ...;', clone what you need, borrow it after that, or give it only the part it changes",
+  "moves.temporaryFinallyChanges":
+    "this value is dropped at the end of the statement it is made in, and a 'finally' in a generator it holds may change '{0}'; clone what you need, borrow it after that, or give it only the part it changes",
+  "moves.readByDisposer":
+    "'{0}' is dropped after that, and its '[Symbol.dispose]' may still read it; declare '{0}' after what it reads",
+  "moves.readByFinally":
+    "'{0}' is dropped after that, and a 'finally' in a generator it holds may still read it; declare '{0}' after what it reads",
+  "moves.changesYielded":
+    "cannot change '{0}' once a 'yield' has given out a reference into '{1}', which the caller may keep; yield an owned value, as '.clone()' gives, or make every change before the first 'yield'",
+  "moves.resumes":
+    "cannot resume '{0}' while {1} is still used, because the generator may give out the same mutable reference again; finish with {1} first, or take the references one at a time in a 'for...of' loop",
+  "moves.loopResumes":
+    "cannot keep a mutable reference this 'for...of' loop is given in {1} past its pass, because the generator may give out the same one again; use it within the pass, or keep its index and borrow the element after the loop",
+  "moves.collectsMut":
+    "cannot collect the mutable references a generator gives, because it may give the same one again; use each in a 'for...of' loop, or collect indexes and borrow the elements by them",
+  "moves.yieldedFromMut":
+    "cannot yield a reference into what another generator gave as a mutable reference, because the caller may keep it while that generator gives the same one again; yield an owned value, as '.clone()' gives, or the mutable reference itself",
+  "moves.resumedGave": "what '{0}' gave out here may be a mutable reference",
+  "moves.yieldedHere": "a reference into '{0}' is given out here",
   "moves.referenceAtYield":
     "a reference into '{0}' is still in use at this 'yield'; a generator's variables move with it between 'next()' calls, so let the reference end before the yield",
   "moves.referenceAtYieldStar":
@@ -3241,12 +3444,16 @@ export const ENGLISH: Record<string, string> = {
     "a closure given to the generator this 'yield*' runs captures '{0}', which moves with this generator between 'next()' calls; pass '{0}' to that generator as an argument instead of capturing it",
   "moves.returnLocal":
     "can't return a reference to '{0}', which belongs to this function and is gone once it returns; return an owned value instead",
+  "moves.readBeforePause":
+    "'{0}' is read before this pause, as JavaScript reads it, so it can't change or move until then; to read '{0}' afterwards, put what is waited for in a 'const' before this statement, or to use it as it was, put '{0}.clone()' in one",
   "moves.returnTemporary":
     "can't return a reference to a temporary or a copy, which is gone once the function returns; return an owned value instead",
   "moves.returnedPointsInto":
     "the returned reference points into '{0}', but its lifetime ties it to {1}; give '{0}' that lifetime, or return an owned value",
   "moves.returnedPointsIntoNothing":
     "the returned reference points into '{0}', but its lifetime ties it to nothing it was given; give '{0}' that lifetime, or return an owned value",
+  "moves.valueFirst":
+    "changed before the assignment has its value; take the value into a 'const' first, then assign it",
   "moves.yieldLocal":
     "can't yield a reference to '{0}', which lives in the generator's own frame and moves with it between 'next()' calls; yield a reference into a parameter or 'this', or an owned value",
   "moves.yieldTemporary":
@@ -3277,6 +3484,8 @@ export const ENGLISH: Record<string, string> = {
     "'this' can't be moved, since it is only borrowed here; use 'this.clone()' to hand over a copy",
   "moves.thisBorrowedBare":
     "'this' can't be moved, since it is only borrowed here",
+  "moves.usedAfterLate":
+    "'{0}' can't be used here: '{1}' was moved, and the generator's 'finally' can throw as the loop is left, which leads here; clone '{1}' where it is moved, or read what you need from it before that",
   "moves.usedAfterMove": "'{0}' was moved, so it can't be used here",
   "moves.usedAfterMoveEarlier":
     "'{0}' was moved, so it can't be used here (in an earlier pass through this loop)",
@@ -3377,6 +3586,10 @@ export const ENGLISH: Record<string, string> = {
   "modules.noNamedExport": "'{0}' has no export named '{1}'{2}",
   "modules.stdNameOnly":
     "'{0}' has no export named '{1}', which is Fish's own; import it from '{2}'",
+  "modules.stdInternal":
+    "'{0}' is internal to {1}, and only std's own code may use it; use what {1} gives under a name without '__'",
+  "modules.stdName":
+    "'{0}' is internal to std, and only std's own code may use it; use std's public API, or declare a '{0}' of your own",
   "modules.noStdModule": "std has no module named '{0}'; it has {1}",
   "modules.nodeModuleMissing":
     "'{0}' is a Node module Fish's std doesn't have yet",
@@ -3772,6 +3985,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' from '{1}' is a declaration, which can't be imported from a package yet",
   "js.namespaceImport":
     "'{0}' from '{1}' is a namespace, which can't be imported from a package yet",
+  "jsgen.awaitedConsts":
+    "a const that awaits is not supported in a js library, which has no start-up to wait in; await it in an exported function",
   "jsgen.borrowAssignments":
     "assignments through a borrow are not supported on the js target yet",
   "jsgen.cFunctions": "C functions are not supported on the js target yet",
@@ -3788,6 +4003,31 @@ export const ENGLISH: Record<string, string> = {
   "jsgen.dataVariants":
     "data-carrying enum variants are not supported on the js target yet",
   "jsgen.dbg": "'dbg' calls are not supported on the js target yet",
+  "jsgen.disposers":
+    "'{0}' instances are not supported on the js target: JavaScript wouldn't run their '[Symbol.dispose]' when one goes out of scope; leave '[Symbol.dispose]' out, and call a method that cleans up",
+  "jsgen.droppedGenerators":
+    "generators with a 'finally' that are stepped with 'next()' and may be left unfinished are not supported on the js target: JavaScript wouldn't run the 'finally' when one goes out of scope; loop over it with 'for...of', or step it in a 'try' whose 'finally' calls its 'return()'",
+  "jsgen.exportAbstract":
+    "an abstract class can't be exported on the js target yet; export a class extending it",
+  "jsgen.exportAwaited":
+    "start-up waits before it makes this const, and a module's consts are given as it loads; export a function that gives it",
+  "jsgen.exportGeneric":
+    "a generic function can't be exported on the js target, since each type it is called with has an instance of its own; export one for each type",
+  "jsgen.exportGenericClass":
+    "a generic class can't be exported on the js target, since each type it is made with has a class of its own; export a class extending one, as in 'class Names extends Box<string> {}'",
+  "jsgen.exportInterface":
+    "an exported function can't take a '{0}' on the js target, since each type satisfying it has an instance of its own; name an object type or a class instead",
+  "jsgen.exportLazy":
+    "a lazy const can't be exported on the js target, since a module's consts are made as it loads; export a function giving it",
+  "jsgen.exportNothing":
+    "a library has nothing for JavaScript to import; mark what it gives with 'export'",
+  "jsgen.exportPromise":
+    "an exported function can't take a '{0}' on the js target yet; take what it gives, awaited before the call",
+  "jsgen.exportRegex":
+    "an exported function can't take a '{0}' on the js target, since each regex has an instance of its own; name the regex in the function instead",
+  "jsgen.exportValue":
+    "'{0}' can't be exported on the js target yet; export a function, const, class or enum that isn't made anew for each use",
+  "jsgen.leftOut": "'{0}' isn't exported to JavaScript: {1}",
   "jsgen.expressionKind":
     "'{0}' expressions are not supported on the js target yet",
   "jsgen.files": "file reads and writes are not supported on the js target yet",
@@ -3810,6 +4050,8 @@ export const ENGLISH: Record<string, string> = {
     "methods called this way are not supported on the js target yet",
   "jsgen.mutableScalarBorrows":
     "mutable borrows of numbers, strings and booleans are not supported on the js target yet",
+  "jsgen.native":
+    "uses of '{0}', which JavaScript has no match for, are not supported on the js target yet",
   "jsgen.npmPackages": "npm packages are not supported on the js target yet",
   "jsgen.objectMethods":
     "object literal methods and accessors are not supported on the js target yet",
@@ -3829,6 +4071,8 @@ export const ENGLISH: Record<string, string> = {
     "tagged templates are not supported on the js target yet",
   "jsgen.threads":
     "threads and task groups are not supported on the js target yet",
+  "jsgen.twoErrors":
+    "changes of a property whose getter and setter throw different errors are not supported on the js target yet; read it into a 'const' first, then assign it",
   "jsgen.unsafeBlocks":
     "'unsafe' blocks are not supported on the js target yet",
   "jsgen.unsafeExpressions":
@@ -3836,6 +4080,16 @@ export const ENGLISH: Record<string, string> = {
   "jsgen.using": "'using' declarations are not supported on the js target yet",
   "jsgen.wideIntegers":
     "integers beyond 2^53 - 1 held as numbers are not supported on the js target yet",
+  "jsgen.capacity":
+    "an array's 'capacity' is not supported on the js target, where JavaScript doesn't say it; read its 'length', or leave this out",
+  "jsgen.bigTypeof":
+    "'typeof' of a value that may be a 'bigint' or an integer such as a 'u64' is not supported on the js target, where both are a BigInt; store the integer as a 'number' or a 'bigint' first, as in 'x as number'",
+  "jsgen.recordPrints":
+    "printing this value is not supported on the js target yet: it holds a 'Record', which is a Map there; print the 'Record' itself, or 'JSON.stringify' of the value",
+  "jsgen.typedPrints":
+    "printing this value is not supported on the js target yet: it holds a typed array, which is an ordinary array there; print that array's elements on their own, as in 'console.log([...bytes])'",
+  "jsgen.chainedHelpers":
+    "'await' and 'yield' in the arguments of '{0}' after '?.' are not supported on the js target yet; give the value a name first",
   "jsgen.bits":
     "std:math's bit operations are not supported on the js target yet",
   "css.closesUnopened":
@@ -3844,6 +4098,12 @@ export const ENGLISH: Record<string, string> = {
     "the stylesheet '{0}' that fish.toml names under [jsx] has a block on line {1} that isn't closed",
   "css.unclosedComment":
     "the stylesheet '{0}' that fish.toml names under [jsx] has a comment on line {1} that isn't closed",
+  "capabilities.macroClass":
+    "the macro '{0}' gives '{1}' back with more changed than code around its methods' bodies, or with 'this' used in that code, and '{1}' uses {2}",
+  "capabilities.macroNames":
+    "the macro '{0}' writes code that uses what '{1}' works with, or hides a name it uses, so it could change what '{1}' does, which uses {2}",
+  "capabilities.macroRuns":
+    "the macro '{0}' decides whether or how often '{1}' runs, or changes its body, parameters or decorators, and '{1}' uses {2}",
   "capabilities.unclassified":
     "the package '{0}' uses '{1}' here, a part of std that fishc doesn't know to be safe for a dependency, so no capabilities list allows it; use what std documents instead",
   "capabilities.undeclaredCFunction":
@@ -4290,6 +4550,10 @@ export const ENGLISH: Record<string, string> = {
     "'@durable' marks an async function, whose awaits it records",
   "macros.eqCollection":
     "'derive(Eq)' can't compare a class extending '{0}': a {0} isn't compared by value; write the class's 'equals', comparing its entries",
+  "macros.forgedHints":
+    "the macro '{0}' gave a function the hint '{1}', which no decorator asks for; leave 'hints' as it was given",
+  "macros.forgedJs":
+    "the macro '{0}' gave a declaration with '{1}', which only an npm package's own declarations have; import the package's function and call it",
   "macros.forgedName":
     "the macro '{0}' gave the name '{1}', which no program can write; 'ident' makes a name as written in the program",
   "macros.gaveNoClass":
@@ -4450,6 +4714,8 @@ export const ENGLISH: Record<string, string> = {
     "unreachable code after a 'switch' whose cases all leave",
   "warnings.unreachableAfterTry":
     "unreachable code after a 'try' every path of which leaves",
+  "warnings.unstopped":
+    "once '{0}' stops waiting for a function it was given, JavaScript lets that function run to its end, where a native build stops it at its next 'await'; if what it does later mustn't happen, have it check a flag after each 'await', or await them one at a time",
   "warnings.unusedParameter":
     "unused parameter '{0}'; if it's intentional, name it '_{0}'",
   "warnings.unusedVariable":
@@ -4462,6 +4728,9 @@ export const ENGLISH: Record<string, string> = {
     "the value assigned to '{0}' here is overwritten before anything reads it; remove the assignment",
   "warnings.lostCopy":
     "'{0}' is a copy of the value in the Map, and its changes are lost; change the value in place, as 'm.get(key)!.field = value' does, or put it back with 'set'",
+  "warnings.staleCopy":
+    "a closure that runs after this change reads the copy of '{0}' it took when it was made; keep '{0}' in a 'shared' value both use, as 'shared({ {0}: new {1}({0}) })', or write 'move' before the closure if it is to keep the value it had",
+  "warnings.staleCopyTaken": "the closure takes its copy of '{0}' here",
   "warnings.couldBeConst":
     "'{0}' is never reassigned or changed; declare it with 'const'",
   "warnings.unusedDeclaration":
@@ -4542,8 +4811,12 @@ export const ENGLISH: Record<string, string> = {
     "request data reaches the text of an SQL query, where it can change what the query does; pass it as a bound parameter instead, '?' or '$1' with the value in the parameters, or wrap a value the program has checked in 'trusted(value, reason)'",
   "nopanic.assertion":
     "'@noPanic' function '{0}' may panic here: this assertion can't be proven to hold",
+  "nopanic.await":
+    "'@noPanic' function '{0}' may panic here: awaiting this runs code that may panic; only a call of a '@noPanic' async function, or the promise one gave, may be awaited",
+  "nopanic.bigintPower":
+    "'@noPanic' function '{0}' may panic here: this power may pass a bigint's largest size; check that its base is between two bounds first",
   "nopanic.bigintShift":
-    "'@noPanic' function '{0}' may panic here: a bigint shift can't be proven in range",
+    "'@noPanic' function '{0}' may panic here: this shift may pass a bigint's largest size; check that the value and the amount are each between two bounds first",
   "nopanic.byMinusOneDividing":
     "'@noPanic' function '{0}' may panic here: dividing may overflow {1}: its least value by -1; check that the divisor isn't -1 first",
   "nopanic.byMinusOneRemainder":
@@ -4562,12 +4835,28 @@ export const ENGLISH: Record<string, string> = {
     "'@noPanic' function '{0}' may panic here: only '@noPanic' functions and std operations that can't panic may be called in a '@noPanic' function",
   "nopanic.callee":
     "'@noPanic' function '{0}' may panic here: '{1}' isn't '@noPanic', so it may panic; mark it '@noPanic' to have it proven too",
+  "nopanic.calleeArrow":
+    "'@noPanic' function '{0}' may panic here: an arrow function can't be proven; write it as a function marked '@noPanic', as in '@noPanic function name() { ... }'",
+  "nopanic.drop":
+    "'@noPanic' function '{0}' may panic here: '{1}' may still hold a value here whose drop may panic, as a '[Symbol.dispose]' that can't be proven does; return it, hand it to a place that outlives the call, or take a parameter as a 'Ref' to it",
+  "nopanic.dropCaught":
+    "'@noPanic' function '{0}' may panic here: an error caught here is dropped, and its '[Symbol.dispose]' may panic; let the error pass, or catch one with nothing to dispose of",
+  "nopanic.dropOld":
+    "'@noPanic' function '{0}' may panic here: assigning here drops the old value, whose '[Symbol.dispose]' may panic; move the old value out first, or return the new one",
+  "nopanic.dropValue":
+    "'@noPanic' function '{0}' may panic here: this value is dropped here, and its '[Symbol.dispose]' may panic; keep it in a variable and return it, or lend a value the caller keeps",
+  "nopanic.dynField":
+    "'@noPanic' function '{0}' may panic here: '{1}' may be an accessor of the class this Dyn holds, whose code can't be proven",
+  "nopanic.equals":
+    "'@noPanic' function '{0}' may panic here: comparing these runs an 'equals' that can't be proven; compare their fields instead",
   "nopanic.exponent":
     "'@noPanic' function '{0}' may panic here: this power can't be proven in range: its exponent may be {1}",
   "nopanic.exponentRange":
     "'@noPanic' function '{0}' may panic here: this power can't be proven in range: its exponent may be from {1} to {2}",
   "nopanic.forOf":
     "'@noPanic' function '{0}' may panic here: a 'for...of' over this runs its iterator's code, which a '@noPanic' function can't prove",
+  "nopanic.from":
+    "'@noPanic' function '{0}' may panic here: raising this error wraps it with a 'from' that can't be proven; declare the error it raises in 'throws' instead",
   "nopanic.indexAtLeast":
     "'@noPanic' function '{0}' may panic here: the index may be {2}, outside a length of at least {1}; check it against '.length' first",
   "nopanic.indexAtLeastRange":
@@ -4578,6 +4867,12 @@ export const ENGLISH: Record<string, string> = {
     "'@noPanic' function '{0}' may panic here: the index may be from {2} to {3}, outside a length of {1}; check it against '.length' first",
   "nopanic.indexUnknown":
     "'@noPanic' function '{0}' may panic here: this index can't be proven inside what it reads",
+  "nopanic.lazy":
+    "'@noPanic' function '{0}' may panic here: reading '{1}' for the first time makes its value, which can't be proven; pass the value in as a parameter",
+  "nopanic.startUp":
+    "'@noPanic' function '{0}' may panic here: reading '{1}' before the start-up code makes it, or after the program's end drops it, panics; pass the value in as a parameter",
+  "nopanic.dropped":
+    "'@noPanic' function '{0}' may panic here: a disposer that runs as the program ends may read '{1}' once it is gone, which panics; pass the value in as a parameter",
   "nopanic.loop":
     "'@noPanic' function '{0}' may panic here: this loop's ranges didn't settle, so it can't be proven",
   "nopanic.methodByZero":
@@ -4779,8 +5074,14 @@ export const ENGLISH: Record<string, string> = {
     "'var' belongs to the whole function, and here that matters: it is used before its declaration; rename or move it, then use 'let' or 'const'",
   "migrate.varScopedUsedOutside":
     "'var' belongs to the whole function, and here that matters: it is used outside the block it is declared in; rename or move it, then use 'let' or 'const'",
+  "places.choiceCopied":
+    "this choice may give a value that is changed in place wherever it is shared, and here it could only be read as a copy; give each value it chooses from a name first, as in 'const xs = ...;'",
   "places.heldAsSeveral":
     "reaching the field '{0}' through a type parameter, in a value held as one of several types, is not supported yet; use it where the value has its own type, not a type parameter's",
+  "places.partLentAsCopy":
+    "lending this '{0}' as a '{1}' would lend a copy of the {2} it holds, and a change made through the copy would be lost; take a '{0}' where it is lent to, or keep the {2} behind a pointer, as {3} does",
+  "transfers.assignedConverted":
+    "handing over what an assignment stored as a '{0}' is not supported yet, since it is never copied; assign first, then hand over the variable",
   "transfers.partOfNeverCopied":
     "converting a '{0}' to a '{1}', which keeps only some fields of a value that is never copied, is not supported yet; check which member it holds first, then convert that",
   "eval.noDefault":
@@ -5421,7 +5722,11 @@ export const ENGLISH: Record<string, string> = {
     "each member of '{0}' is a class this file declares, since its methods returning a state are the transitions; declare this class here, or leave it out of the union",
   "startup.readBeforeMade":
     "'{0}' is read here before the start-up code makes it, since its value comes from running its initializer where it is declared; move this read after that declaration, or into main()",
+  "startup.disposedBeforeMade":
+    "this value's '[Symbol.dispose]' reads '{0}' as the scope ends, before the start-up code makes it, since its value comes from running its initializer where it is declared; move this scope after that declaration, or into main()",
   "startup.madeHere": "it is made here",
+  "startup.wait":
+    "a top-level const that awaits is made as a program starts, and a library has no start-up code; await it inside an exported async function instead",
   "embeds.flag":
     "'embed' is written in place as true or false, since the directory is read while compiling",
   "embeds.literal":

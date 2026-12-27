@@ -79,11 +79,17 @@ export function plainParam(p: Ref<Param>): boolean {
 // Whether a parameter's reference was inferred rather than written: inference wraps the written
 // type in a `Ref` or `Mut` spanning exactly what was written, which no written one does.
 export function inferredRef(p: Ref<Param>): boolean {
-  if (p.type === undefined) return false;
+  if (p.type === undefined || takesLocal(p)) return false;
   const t: Ref<TypeNode> = p.type!;
   if (t.kind !== "ref" || t.args.length !== 1) return false;
   const w: Ref<TypeNode> = t.args[0]!;
   return w.start === t.start && w.end === t.end;
+}
+
+// Whether a lifted function takes a local of the body it was in through this parameter, whose type
+// is written nowhere, so it spans nothing.
+export function takesLocal(p: Ref<Param>): boolean {
+  return p.type !== undefined && p.type!.start === p.type!.end;
 }
 
 // Whether a reference to a value of `t` reads it as the value itself does: an object, instance or

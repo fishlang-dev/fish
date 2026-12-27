@@ -767,6 +767,438 @@ function main() {
   console.log(describe(new Sq(3)));
   console.log(describe(null));
 }
+// case: dyn_into_union_folded
+// A release build runs calls with literal arguments while compiling, where a value goes into the
+// union's Dyn as it does at run time.
+// mode: release
+// expect: 1 b
+// expect: object 3 string
+// expect: 2 2 1
+// expect: 105 5 21
+interface Get<T> {
+  get(): T;
+}
+class Held<T> {
+  constructor(public v: T) {}
+  get(): T {
+    return this.v.clone();
+  }
+}
+class Twice extends Held<i64> {
+  constructor(v: i64) {
+    super(v);
+  }
+  override get(): i64 {
+    return this.v * 2;
+  }
+}
+class Name {
+  constructor(public s: string) {}
+}
+type Any = Dyn<Get<i64>> | Name | string;
+class Holder {
+  held: Dyn<Get<i64>> | null = null;
+}
+function boxed<T>(v: T, d: T): T {
+  const g: Dyn<Get<T>> | undefined = new Held<T>(v);
+  return g !== undefined ? g.get() : d;
+}
+function made(n: i64): Any {
+  if (n === 0) return "s";
+  if (n === 1) return new Name("n");
+  return new Twice(n);
+}
+function kind(n: i64): string {
+  const a = made(n);
+  return typeof a;
+}
+function which(n: i64): i64 {
+  const a = made(n);
+  return typeof a === "string" ? 1 : a instanceof Name ? 2 : 3;
+}
+function field(n: i64): i64 {
+  let h = new Holder();
+  h.held = new Held<i64>(n);
+  return h.held === null ? 1 : 2;
+}
+function listed(n: i64): i64 {
+  const xs: (Dyn<Get<i64>> | null)[] = [new Held<i64>(n), null, new Twice(n)];
+  let k: i64 = 0;
+  for (const x of xs) if (x !== null) k += 1;
+  return k;
+}
+function mapped(n: i64): i64 {
+  let m = new Map<string, Dyn<Get<i64>> | null>();
+  m.set("a", new Held<i64>(n));
+  m.set("b", null);
+  return m.get("a") === null ? 2 : 1;
+}
+function preset(n: i64, g: Dyn<Get<i64>> | string = new Twice(9)): i64 {
+  return typeof g === "string" ? n : n + 100;
+}
+function filled(n: i64): i64 {
+  let g: Dyn<Get<i64>> | undefined = undefined;
+  g ??= new Twice(n);
+  return g === undefined ? 20 : 21;
+}
+function main(): void {
+  console.log(boxed<i64>(1, 2), boxed<string>("b", "c"));
+  console.log(kind(2), which(2), kind(0));
+  console.log(field(5), listed(5), mapped(5));
+  console.log(preset(5), preset(5, "s"), filled(5));
+}
+// case: dyn_into_union_comptime
+// expect: 3 2 1
+// expect: false
+interface Shape {
+  area(): i64;
+}
+class Sq {
+  constructor(public s: i64) {}
+  area(): i64 {
+    return this.s * this.s;
+  }
+}
+function made(n: i64): Dyn<Shape> | string | null {
+  if (n === 0) return null;
+  return n === 1 ? "s" : new Sq(n);
+}
+function which(n: i64): i64 {
+  const m = made(n);
+  return m === null ? 1 : typeof m === "string" ? 2 : 3;
+}
+const EMPTY = made(4) === null;
+function main(): void {
+  console.log(comptime which(2), comptime which(1), comptime which(0));
+  console.log(EMPTY);
+}
+// case: dyn_out_of_union_folded
+// A value read back out of an Option, or widened, while compiling is still in the Dyn it was
+// boxed into.
+// mode: release
+// expect: 332 3 33
+// expect: 3 3 9
+interface Named {
+  name(): string;
+}
+interface Sized {
+  size(): i64;
+}
+class K {
+  constructor(public s: string) {}
+  name(): string {
+    return this.s;
+  }
+}
+type One = Dyn<Named> | string;
+type Maybe = One | null;
+type Two = Dyn<Named> | Dyn<Sized> | string | null;
+function kind(v: Ref<Two>): i64 {
+  return v === null ? 1 : typeof v === "string" ? 2 : 3;
+}
+function short(v: Ref<One>): i64 {
+  return typeof v === "string" ? 2 : 3;
+}
+function made(n: i64): Maybe {
+  return n === 0 ? null : new K("a");
+}
+function bang(n: i64): i64 {
+  const xs: Maybe[] = [made(n), "s"];
+  return short(made(n)!) * 100 + short(xs[0]!) * 10 + short(xs[1]!);
+}
+function mapped(n: i64): i64 {
+  let m = new Map<string, One>();
+  m.set("a", made(n)!);
+  return short(m.get("a")!);
+}
+function widened(n: i64): i64 {
+  const a: One = made(n)!;
+  return kind(a as Maybe) * 10 + short(made(n) as One);
+}
+function two(n: i64): i64 {
+  const d: Dyn<Named> = new K("a");
+  const t: Two = d;
+  return n > 0 ? kind(t!) : 0;
+}
+function some(n: i64): i64 {
+  const m = made(n);
+  return match (m) {
+    case Some("x") => 5,
+    case Some(x) => short(x),
+    case None => 9,
+  };
+}
+function main(): void {
+  console.log(bang(1), mapped(1), widened(1));
+  console.log(two(1), some(1), some(0));
+}
+// case: dyn_out_of_union_comptime
+// expect: 332 3 33
+// expect: 3 3 9
+interface Named {
+  name(): string;
+}
+interface Sized {
+  size(): i64;
+}
+class K {
+  constructor(public s: string) {}
+  name(): string {
+    return this.s;
+  }
+}
+type One = Dyn<Named> | string;
+type Maybe = One | null;
+type Two = Dyn<Named> | Dyn<Sized> | string | null;
+function kind(v: Ref<Two>): i64 {
+  return v === null ? 1 : typeof v === "string" ? 2 : 3;
+}
+function short(v: Ref<One>): i64 {
+  return typeof v === "string" ? 2 : 3;
+}
+function made(n: i64): Maybe {
+  return n === 0 ? null : new K("a");
+}
+function bang(n: i64): i64 {
+  const xs: Maybe[] = [made(n), "s"];
+  return short(made(n)!) * 100 + short(xs[0]!) * 10 + short(xs[1]!);
+}
+function mapped(n: i64): i64 {
+  let m = new Map<string, One>();
+  m.set("a", made(n)!);
+  return short(m.get("a")!);
+}
+function widened(n: i64): i64 {
+  const a: One = made(n)!;
+  return kind(a as Maybe) * 10 + short(made(n) as One);
+}
+function two(n: i64): i64 {
+  const d: Dyn<Named> = new K("a");
+  const t: Two = d;
+  return n > 0 ? kind(t!) : 0;
+}
+function some(n: i64): i64 {
+  const m = made(n);
+  return match (m) {
+    case Some("x") => 5,
+    case Some(x) => short(x),
+    case None => 9,
+  };
+}
+function main(): void {
+  console.log(comptime bang(1), comptime mapped(1), comptime widened(1));
+  console.log(comptime two(1), comptime some(1), comptime some(0));
+}
+// case: union_member_kept_folded
+// A value keeps the member it went into a union as while a release build runs a call, through a
+// '?:' and an 'as', beside a class its Dyn holds.
+// mode: release
+// expect: 20 30 1
+// expect: 5
+// expect: n1 btrue nil bfalse
+interface Named {
+  name(): string;
+}
+interface Sized {
+  size(): i64;
+}
+class K {
+  constructor(public s: string) {}
+  name(): string {
+    return this.s;
+  }
+}
+class KS extends K {
+  constructor(s: string) {
+    super(s);
+  }
+  override name(): string {
+    return "ks";
+  }
+}
+type Beside = Dyn<Named> | K;
+type Two = Dyn<Named> | Dyn<Sized>;
+type Num = boolean | 1 | 2 | null;
+function beside(n: i64): i64 {
+  const u: Beside = new KS("b");
+  return u instanceof K ? n : 20;
+}
+function boxed(n: i64): i64 {
+  const d: Dyn<Named> = new K("b");
+  const u: Beside = d;
+  return u instanceof K ? n : 30;
+}
+function plain(n: i64): i64 {
+  const u: Beside = new K("b");
+  return u instanceof K ? n : 40;
+}
+function two(n: i64): Two {
+  const d: Dyn<Named> = new K("b");
+  return d;
+}
+function held(u: Ref<Two | null>): i64 {
+  return u === null ? 0 : 5;
+}
+function chosen(n: i64): i64 {
+  return held((n > 0 ? two(n) : two(0)) as Two | null);
+}
+function made(n: i64): Num {
+  if (n === 0) return 1;
+  if (n === 1) return true;
+  return n === 2 ? null : false;
+}
+function told(v: Ref<Num>): string {
+  if (v === null) return "nil";
+  return typeof v === "boolean" ? `b${v}` : `n${v}`;
+}
+function widened(n: i64): string {
+  return told((n >= 0 ? made(n) : made(0)) as Num);
+}
+function main(): void {
+  console.log(beside(1), boxed(1), plain(1));
+  console.log(chosen(1));
+  console.log(widened(0), widened(1), widened(2), widened(3));
+}
+// case: union_member_kept_comptime
+// expect: 20 30 1
+// expect: 5
+// expect: n1 btrue nil bfalse
+interface Named {
+  name(): string;
+}
+interface Sized {
+  size(): i64;
+}
+class K {
+  constructor(public s: string) {}
+  name(): string {
+    return this.s;
+  }
+}
+class KS extends K {
+  constructor(s: string) {
+    super(s);
+  }
+  override name(): string {
+    return "ks";
+  }
+}
+type Beside = Dyn<Named> | K;
+type Two = Dyn<Named> | Dyn<Sized>;
+type Num = boolean | 1 | 2 | null;
+function beside(n: i64): i64 {
+  const u: Beside = new KS("b");
+  return u instanceof K ? n : 20;
+}
+function boxed(n: i64): i64 {
+  const d: Dyn<Named> = new K("b");
+  const u: Beside = d;
+  return u instanceof K ? n : 30;
+}
+function plain(n: i64): i64 {
+  const u: Beside = new K("b");
+  return u instanceof K ? n : 40;
+}
+function two(n: i64): Two {
+  const d: Dyn<Named> = new K("b");
+  return d;
+}
+function held(u: Ref<Two | null>): i64 {
+  return u === null ? 0 : 5;
+}
+function chosen(n: i64): i64 {
+  return held((n > 0 ? two(n) : two(0)) as Two | null);
+}
+function made(n: i64): Num {
+  if (n === 0) return 1;
+  if (n === 1) return true;
+  return n === 2 ? null : false;
+}
+function told(v: Ref<Num>): string {
+  if (v === null) return "nil";
+  return typeof v === "boolean" ? `b${v}` : `n${v}`;
+}
+function widened(n: i64): string {
+  return told((n >= 0 ? made(n) : made(0)) as Num);
+}
+function main(): void {
+  console.log(comptime beside(1), comptime boxed(1), comptime plain(1));
+  console.log(comptime chosen(1));
+  console.log(comptime widened(0), comptime widened(1), comptime widened(2), comptime widened(3));
+}
+// case: union_member_asked_folded
+// Which fields a value has, and whether it is a literal member, is told by the member it is held as
+// while a release build runs a call.
+// mode: release
+// expect: ABB ABA true
+// expect: true nil true true
+type A = { x: i64 };
+type B = { x: i64; y: i64 | null };
+function which(u: Ref<A | B>): string {
+  return "y" in u ? "B" : "A";
+}
+function chosen(k: i64): string {
+  const a: A = { x: k };
+  const b: B = { x: k, y: null };
+  return which(a) + which(b) + which(k > 0 ? b : a);
+}
+function alone(k: i64): boolean {
+  const b: B = { x: k, y: null };
+  return "y" in b;
+}
+function told(k: i64): string {
+  const u: true | string | null = k > 0 ? true : null;
+  const v = u as true | null;
+  return v === null ? "nil" : `${v}`;
+}
+function only(k: i64): boolean {
+  const u: true | i64 = k > 0 ? true : 7;
+  return u as true;
+}
+function over(x: i64): true;
+function over(x: string): i64;
+function over(x: i64 | string): true | i64 {
+  return typeof x === "string" ? 5 : true;
+}
+function main(): void {
+  console.log(chosen(1), chosen(0), alone(1));
+  console.log(told(1), told(0), only(1), over(1));
+}
+// case: union_member_asked_comptime
+// expect: ABB ABA true
+// expect: true nil true true
+type A = { x: i64 };
+type B = { x: i64; y: i64 | null };
+function which(u: Ref<A | B>): string {
+  return "y" in u ? "B" : "A";
+}
+function chosen(k: i64): string {
+  const a: A = { x: k };
+  const b: B = { x: k, y: null };
+  return which(a) + which(b) + which(k > 0 ? b : a);
+}
+function alone(k: i64): boolean {
+  const b: B = { x: k, y: null };
+  return "y" in b;
+}
+function told(k: i64): string {
+  const u: true | string | null = k > 0 ? true : null;
+  const v = u as true | null;
+  return v === null ? "nil" : `${v}`;
+}
+function only(k: i64): boolean {
+  const u: true | i64 = k > 0 ? true : 7;
+  return u as true;
+}
+function over(x: i64): true;
+function over(x: string): i64;
+function over(x: i64 | string): true | i64 {
+  return typeof x === "string" ? 5 : true;
+}
+function main(): void {
+  console.log(comptime chosen(1), comptime chosen(0), comptime alone(1));
+  console.log(comptime told(1), comptime told(0), comptime only(1), comptime over(1));
+}
 // case: dyn_quoted_member_names
 // expect: 42
 // Interface member names with quotes, backslashes, and newlines are hex-escaped in LLVM IR (F-2439).
@@ -898,4 +1330,1115 @@ function main() {
   console.log(e.area());
   const shapes: Dyn<Shape>[] = [new Sq(3), new Rect(2, 2)];
   console.log(shapes[0]!.area(), shapes[1]!.area());
+}
+
+// case: dyn_void_method_for_undefined
+// error: types of method 'get' are incompatible
+interface Source<T> {
+  get(): T;
+}
+class Quiet {
+  n = 1;
+  get(): void {}
+}
+class Holder<T> {
+  constructor(public s: Dyn<Source<T>>) {}
+  go(): T {
+    return this.s.get();
+  }
+}
+function main(): void {
+  const h = new Holder<undefined>(new Quiet());
+  console.log(h.go() === undefined);
+}
+
+// case: dyn_narrower_refinement
+// error: cannot assign to 'v' through a 'Dyn<I>', which may hold a 'C': its 'v' takes only 'i64 & Range<0, 100>', and this may be any 'i64'
+type Low = i64 & Range<0, 100>;
+interface I { v: i64; name(): string; }
+class C implements I {
+  constructor(public v: Low) {}
+  name(): string { return `${this.v}`; }
+}
+function main() { let b: Dyn<I> = new C(5 as Low); b.v = 250; console.log(b.name()); }
+
+// case: dyn_narrower_brand
+// error: cannot assign to 'v' through a 'Dyn<I>', which may hold a 'C': its 'v' takes only 'Brand<i64, "Id">', and this may be any 'i64'
+type Id = Brand<i64, "Id">;
+interface I { v: i64; name(): string; }
+class C implements I {
+  constructor(public v: Id) {}
+  name(): string { return `${this.v}`; }
+}
+function main() { let b: Dyn<I> = new C(5 as Id); b.v++; console.log(b.name()); }
+
+// case: dyn_narrower_pattern
+// error: cannot assign to 'v' through a 'Dyn<I>', which may hold a 'C': its 'v' takes only '`a-${string}`', and this may be any 'string'
+type Key = `a-${string}`;
+interface I { v: string; name(): string; }
+class C implements I {
+  constructor(public v: Key) {}
+  name(): string { return `${this.v}`; }
+}
+function main() { let b: Dyn<I> = new C("a-1"); b.v = "zz"; console.log(b.name()); }
+
+// case: dyn_narrower_max_length
+// error: cannot assign to 'v' through a 'Dyn<I>', which may hold a 'C': its 'v' takes only 'string & MaxLength<3>', and this may be any 'string'
+type Short = string & MaxLength<3>;
+interface I { v: string; name(): string; }
+class C implements I {
+  constructor(public v: Short) {}
+  name(): string { return `${this.v}`; }
+}
+function main() { let b: Dyn<I> = new C("abc" as Short); b.v = "long"; console.log(b.name()); }
+
+// case: dyn_narrower_literal
+// error: cannot assign to 'v' through a 'Dyn<I>', which may hold a 'C': its 'v' takes only '"a" | "b"', and this may be any 'string'
+interface I { v: string; name(): string; }
+class C implements I {
+  constructor(public v: "a" | "b") {}
+  name(): string { return `${this.v}`; }
+}
+function main() { let b: Dyn<I> = new C("a"); b.v = "zz"; console.log(b.name()); }
+
+// case: dyn_narrower_optional
+// error: cannot assign to 'v' through a 'Dyn<I>', which may hold a 'C': its 'v' takes only 'i64', and this may be any 'i64 | null'
+interface I { v?: i64; name(): string; }
+class C implements I {
+  constructor(public v: i64) {}
+  name(): string { return `${this.v}`; }
+}
+function main() { let b: Dyn<I> = new C(1); b.v = undefined; console.log(b.name()); }
+
+// case: dyn_narrower_union
+// error: through a 'Dyn<I>', which may hold a 'C': its 'v' takes only 'i64'
+interface I { v: i64 | string; name(): string; }
+class C implements I {
+  constructor(public v: i64) {}
+  name(): string { return `${this.v}`; }
+}
+function main() { let b: Dyn<I> = new C(1); b.v = "x"; console.log(b.name()); }
+
+// case: dyn_narrower_array
+// error: cannot assign to 'v' through a 'Dyn<I>', which may hold a 'C': its 'v' takes only 'i64 & Range<0, 100>[]', and this may be any 'i64[]'
+type Low = i64 & Range<0, 100>;
+interface I { v: i64[]; name(): string; }
+class C implements I {
+  constructor(public v: Low[]) {}
+  name(): string { return `${this.v}`; }
+}
+function main() { let b: Dyn<I> = new C([]); b.v = [250]; console.log(b.name()); }
+
+// case: dyn_narrower_object
+// error: cannot assign to 'v' through a 'Dyn<I>', which may hold a 'C': its 'v' takes only '{ w: i64; z: string }', and this may be any '{ w: i64 }'
+interface I { v: { w: i64 }; name(): string; }
+class C implements I {
+  constructor(public v: { w: i64; z: string }) {}
+  name(): string { return this.v.z; }
+}
+function main() { let b: Dyn<I> = new C({ w: 1, z: "z" }); b.v = { w: 2 }; console.log(b.name()); }
+
+// case: dyn_narrower_inherited
+// error: cannot assign to 'v' through a 'Dyn<I>', which may hold a 'C': its 'v' takes only 'i64 & Range<0, 100>', and this may be any 'i64'
+type Low = i64 & Range<0, 100>;
+interface J { v: i64; }
+interface I extends J { name(): string; }
+class B { constructor(public v: Low) {} }
+class C extends B implements I {
+  constructor() { super(5 as Low); }
+  name(): string { return `${this.v}`; }
+}
+function main() { let b: Dyn<I> = new C(); b.v = 250; console.log(b.name()); }
+
+// case: dyn_narrower_generic
+// error: cannot assign to 'v' through a 'Dyn<I<i64>>', which may hold a 'C': its 'v' takes only 'i64 & Range<0, 100>', and this may be any 'i64'
+type Low = i64 & Range<0, 100>;
+interface I<T> { v: T; name(): string; }
+class C implements I<Low> {
+  constructor(public v: Low) {}
+  name(): string { return `${this.v}`; }
+}
+function main() { let b: Dyn<I<i64>> = new C(5 as Low); b.v = 250; console.log(b.name()); }
+
+// case: dyn_narrower_generic_class
+// error: its 'v' takes only 'i64 & Range<0, 100>'
+type Low = i64 & Range<0, 100>;
+interface I { v: i64; name(): string; }
+class C<T> {
+  constructor(public v: T) {}
+  name(): string { return JSON.stringify(this.v); }
+}
+function f<T extends I>(x: T): Dyn<I> { return x; }
+function main() { let b = f(new C<Low>(5 as Low)); b.v = 250; console.log(b.name()); }
+
+// case: dyn_narrower_setter
+// error: class 'C' incorrectly implements 'I': the setter of 'v' takes only 'i64 & Range<0, 100>', where 'I' may be given any 'i64'; let the setter take that, or make 'v' readonly in 'I'
+type Low = i64 & Range<0, 100>;
+interface I { v: i64; name(): string; }
+class C implements I {
+  constructor(private q: Low) {}
+  get v(): Low { return this.q; }
+  set v(x: Low) { this.q = x; }
+  name(): string { return `${this.q}`; }
+}
+function main() { let b: Dyn<I> = new C(5 as Low); b.v = 250; console.log(b.name()); }
+
+// case: dyn_narrower_lent
+// error: cannot assign to 'v' through a 'Dyn<I>', which may hold a 'C': its 'v' takes only 'i64 & Range<0, 100>', and this may be any 'i64'
+type Low = i64 & Range<0, 100>;
+interface I { v: i64; name(): string; }
+class C implements I {
+  constructor(public v: Low) {}
+  name(): string { return `${this.v}`; }
+}
+function f(b: Mut<Dyn<I>>) { b.v = 250; }
+function main() { let b: Dyn<I> = new C(5 as Low); f(b); console.log(b.name()); }
+
+// case: dyn_narrower_in_array
+// error: cannot assign to 'v' through a 'Dyn<I>', which may hold a 'C': its 'v' takes only 'i64 & Range<0, 100>', and this may be any 'i64'
+type Low = i64 & Range<0, 100>;
+interface I { v: i64; name(): string; }
+class C implements I {
+  constructor(public v: Low) {}
+  name(): string { return `${this.v}`; }
+}
+function main() { let xs: Dyn<I>[] = []; xs.push(new C(5 as Low)); for (const x of mut xs) x.v = 250; }
+
+// case: dyn_narrower_in_map
+// error: cannot assign to 'v' through a 'Dyn<I>', which may hold a 'C': its 'v' takes only 'i64 & Range<0, 100>', and this may be any 'i64'
+type Low = i64 & Range<0, 100>;
+interface I { v: i64; name(): string; }
+class C implements I {
+  constructor(public v: Low) {}
+  name(): string { return `${this.v}`; }
+}
+function main() {
+  let m = new Map<string, Dyn<I>>();
+  m.set("k", new C(5 as Low));
+  m.update("k", (x) => { x.v = 250; });
+}
+
+// case: dyn_narrower_argument
+// error: cannot assign to 'v' through a 'Dyn<I>', which may hold a 'C': its 'v' takes only 'i64 & Range<0, 100>', and this may be any 'i64'
+type Low = i64 & Range<0, 100>;
+interface I { v: i64; name(): string; }
+class C implements I {
+  constructor(public v: Low) {}
+  name(): string { return `${this.v}`; }
+}
+function f(b: Dyn<I>): string { let c = b; c.v = 250; return c.name(); }
+function main() { console.log(f(new C(5 as Low))); }
+
+// case: dyn_narrower_return
+// error: cannot assign to 'v' through a 'Dyn<I>', which may hold a 'C': its 'v' takes only 'i64 & Range<0, 100>', and this may be any 'i64'
+type Low = i64 & Range<0, 100>;
+interface I { v: i64; name(): string; }
+class C implements I {
+  constructor(public v: Low) {}
+  name(): string { return `${this.v}`; }
+}
+function f(): Dyn<I> { return new C(5 as Low); }
+function main() { let b = f(); b.v = 250; console.log(b.name()); }
+
+// case: dyn_narrower_type_parameter
+// error: cannot assign to 'v' through a 'Dyn<I>', which may hold a 'C': its 'v' takes only 'i64 & Range<0, 100>', and this may be any 'i64'
+type Low = i64 & Range<0, 100>;
+interface I { v: i64; name(): string; }
+class C implements I {
+  constructor(public v: Low) {}
+  name(): string { return `${this.v}`; }
+}
+function f<T extends I>(x: T): Dyn<I> { return x; }
+function main() { let b = f(new C(5 as Low)); b.v = 250; console.log(b.name()); }
+
+// case: dyn_narrower_object_type
+// error: cannot assign to 'v' through a 'Dyn<I>', which may hold a 'C': its 'v' takes only 'i64 & Range<0, 100>', and this may be any 'i64'
+type Low = i64 & Range<0, 100>;
+type I = { v: i64; name(): string };
+class C {
+  constructor(public v: Low) {}
+  name(): string { return `${this.v}`; }
+}
+function main() { let b: Dyn<I> = new C(5 as Low); b.v = 250; console.log(b.name()); }
+
+// case: dyn_narrower_object_literals
+// error: its 'v' takes only '"a" | "b"', and this may be any 'string'
+interface I { v: string; }
+function main() { const q: { v: "a" | "b" } = { v: "a" }; let b: Dyn<I> = q; b.v = "zz"; console.log(b.v); }
+
+// case: dyn_narrower_unwritten
+// expect: 5 5
+// expect: C C
+// expect: 1
+type Low = i64 & Range<0, 100>;
+interface I { v: i64; name(): string; }
+class C implements I {
+  constructor(public v: Low) {}
+  name(): string { return `${this.v}`; }
+}
+interface Named { name: string; n?: i64; }
+class Thing {
+  name = "C";
+  n: i64 = 1;
+}
+function main() {
+  const b: Dyn<I> = new C(5 as Low);
+  console.log(b.v, b.name());
+  const d: Dyn<Named> = new Thing();
+  console.log(d.name, `${d.name}`);
+  console.log(d.n);
+}
+
+// case: dyn_narrower_other_dyn
+// expect: 7 5
+type Low = i64 & Range<0, 100>;
+interface J { v: i64; }
+interface I { v: i64; name(): string; }
+class C implements I {
+  constructor(public v: Low) {}
+  name(): string { return `${this.v}`; }
+}
+class D { v: i64 = 1; }
+function main() {
+  let d: Dyn<J> = new D();
+  d.v = 7;
+  const b: Dyn<I> = new C(5 as Low);
+  console.log(d.v, b.name());
+}
+
+// case: dyn_narrower_getter
+// expect: 5 5
+type Low = i64 & Range<0, 100>;
+interface I { v: i64; name(): string; }
+class C implements I {
+  constructor(private q: Low) {}
+  get v(): Low { return this.q; }
+  name(): string { return `${this.q}`; }
+}
+function main() { const b: Dyn<I> = new C(5 as Low); console.log(b.v, b.name()); }
+
+// case: dyn_narrower_setter_wide
+// expect: 50
+type Low = i64 & Range<0, 100>;
+interface I { v: i64; name(): string; }
+class C implements I {
+  constructor(private q: Low) {}
+  get v(): i64 { return this.q; }
+  set v(x: i64) { this.q = (x % 100) as Low; }
+  name(): string { return `${this.q}`; }
+}
+function main() { let b: Dyn<I> = new C(5 as Low); b.v = 250; console.log(b.name()); }
+
+// case: dyn_narrower_same_types
+// expect: 7 b 250
+type Low = i64 & Range<0, 100>;
+interface I { v: Low; s: "a" | "b"; u: i64 | string; }
+class C implements I {
+  v = 5 as Low;
+  s: "a" | "b" = "a";
+  u: i64 | string = "w";
+}
+function main() { let b: Dyn<I> = new C(); b.v = 7 as Low; b.s = "b"; b.u = 250; console.log(b.v, b.s, b.u); }
+
+// case: dyn_narrower_object_refined
+// expect: 250
+type Low = i64 & Range<0, 100>;
+// An object has no methods to read its field as what it was made with.
+interface I { v: i64; }
+function main() { const q = { v: 5 as Low }; let b: Dyn<I> = q; b.v = 250; console.log(b.v); }
+
+// case: dyn_narrower_relabelled
+// error: a 'Dyn<S<i64 & Range<0, 100>>>' can't become a 'Dyn<S<i64>>' yet
+type Low = i64 & Range<0, 100>;
+interface S<T> { set(this: Mut<this>, x: T): void; }
+class C {
+  constructor(public v: Low) {}
+  set(this: Mut<this>, x: Low): void { this.v = x; }
+}
+function main() { const b: Dyn<S<Low>> = new C(5 as Low); let c: Dyn<S<i64>> = b; c.set(250); }
+
+// case: dyn_narrower_relabelled_field
+// error: a 'Dyn<I<i64>>' can't become a 'Dyn<I<i64 & Range<0, 100>>>' yet
+type Low = i64 & Range<0, 100>;
+interface I<T> { v: T; }
+class K { v: i64 = 250; }
+function main() { const b: Dyn<I<i64>> = new K(); const c: Dyn<I<Low>> = b; const x: Low = c.v; console.log(x); }
+
+// case: dyn_narrower_relabelled_lent
+// error: is not assignable to parameter of type 'Mut<Dyn<I<i64>>>'
+type Low = i64 & Range<0, 100>;
+interface I<T> { v: T; }
+class C {
+  constructor(public v: Low) {}
+  set(this: Mut<this>, x: Low): void { this.v = x; }
+}
+function f(b: Mut<Dyn<I<i64>>>) { b.v = 250; }
+function main() { let b: Dyn<I<Low>> = new C(5 as Low); f(b); console.log(b.v); }
+
+// case: dyn_narrower_relabelled_read
+// expect: 5
+type Low = i64 & Range<0, 100>;
+// Only read, a Dyn of the refined type is one of its base.
+interface R<T> { readonly v: T; get(): T; }
+class C { v: Low = 5 as Low; get(): Low { return this.v; } }
+function main() { const b: Dyn<R<Low>> = new C(); const c: Dyn<R<i64>> = b; console.log(c.get()); }
+
+// case: dyn_narrower_generic_same
+// expect: 7
+// expect: 250 25
+// expect: 9
+type Low = i64 & Range<0, 100>;
+interface I<T> { v: T; }
+class G<T> { constructor(public v: T) {} }
+function make<T>(x: T): Dyn<I<T>> { return new G<T>(x); }
+function put<T>(b: Mut<Dyn<I<T>>>, x: T): void { b.v = x; }
+function main() {
+  let a: Dyn<I<Low>> = new G<Low>(5 as Low);
+  a.v = 7 as Low;
+  console.log(a.v);
+  let b = make<i64>(1);
+  b.v = 250;
+  let c = make<Low>(1 as Low);
+  c.v = 25 as Low;
+  console.log(b.v, c.v);
+  put(a, 9 as Low);
+  console.log(a.v);
+}
+
+// case: dyn_relabelled_returned
+// error: type '() => Dyn<T0<i64 & Range<0, 100>>>' is not assignable to type '() => Dyn<T0<i64>>'
+type Low = i64 & Range<0, 100>;
+interface T0<T> {
+  v: T;
+  name(): string;
+}
+class A {
+  v = 5 as Low;
+  name(): string {
+    return `${this.v}`;
+  }
+}
+function mk(): Dyn<T0<Low>> {
+  return new A();
+}
+function main() {
+  const f: () => Dyn<T0<i64>> = mk;
+  let d = f();
+  d.v = 250;
+  console.log(d.name());
+}
+
+// case: dyn_relabelled_argument
+// error: is not assignable to parameter of type '() => Dyn<T0<i64>>'
+type Low = i64 & Range<0, 100>;
+interface T0<T> {
+  v: T;
+  name(): string;
+}
+class A {
+  v = 5 as Low;
+  name(): string {
+    return `${this.v}`;
+  }
+}
+function mk(): Dyn<T0<Low>> {
+  return new A();
+}
+function run(f: () => Dyn<T0<i64>>) {
+  let d = f();
+  d.v = 250;
+  console.log(d.name());
+}
+function main() {
+  run(() => mk());
+}
+
+// case: dyn_relabelled_mapped
+// error: is not assignable to type 'Dyn<T0<i64>>[]'
+type Low = i64 & Range<0, 100>;
+interface T0<T> {
+  v: T;
+  name(): string;
+}
+class A {
+  v = 5 as Low;
+  name(): string {
+    return `${this.v}`;
+  }
+}
+function main() {
+  let xs: Dyn<T0<i64>>[] = [1, 2].map((_x): Dyn<T0<Low>> => new A());
+  xs[0]!.v = 250;
+  console.log(xs[0]!.name());
+}
+
+// case: dyn_relabelled_promised
+// error: type 'Promise<Dyn<T0<i64 & Range<0, 100>>>>' is not assignable to type 'Promise<Dyn<T0<i64>>>'
+type Low = i64 & Range<0, 100>;
+interface T0<T> {
+  v: T;
+  name(): string;
+}
+class A {
+  v = 5 as Low;
+  name(): string {
+    return `${this.v}`;
+  }
+}
+async function mk(): Promise<Dyn<T0<Low>>> {
+  return new A();
+}
+async function main(): Promise<void> {
+  const p: Promise<Dyn<T0<i64>>> = mk();
+  let d = await p;
+  d.v = 250;
+  console.log(d.name());
+}
+
+// case: dyn_relabelled_yielded
+// error: is not assignable to type 'Generator<Dyn<T0<i64>>>'
+type Low = i64 & Range<0, 100>;
+interface T0<T> {
+  v: T;
+  name(): string;
+}
+class A {
+  v = 5 as Low;
+  name(): string {
+    return `${this.v}`;
+  }
+}
+function* mk(): Generator<Dyn<T0<Low>>> {
+  yield new A();
+}
+function main() {
+  const p: Generator<Dyn<T0<i64>>> = mk();
+  for (const x of p) {
+    let d = x;
+    d.v = 250;
+    console.log(d.name());
+  }
+}
+
+// case: dyn_relabelled_by_method
+// error: a 'Dyn<S<i64 & Range<0, 100>>>' can't become a 'Dyn<S<i64>>' yet
+type Low = i64 & Range<0, 100>;
+interface T0<T> {
+  v: T;
+  name(): string;
+}
+interface S<T> {
+  get(): Dyn<T0<T>>;
+}
+class A {
+  v = 5 as Low;
+  name(): string {
+    return `${this.v}`;
+  }
+}
+class B {
+  get(): Dyn<T0<Low>> {
+    return new A();
+  }
+}
+function main() {
+  const b: Dyn<S<Low>> = new B();
+  const c: Dyn<S<i64>> = b;
+  let d = c.get();
+  d.v = 250;
+  console.log(d.name());
+}
+
+// case: dyn_relabelled_parameter
+// error: is not assignable to
+type Low = i64 & Range<0, 100>;
+interface T0<T> {
+  v: T;
+  name(): string;
+}
+class A {
+  v = 5 as Low;
+  name(): string {
+    return `${this.v}`;
+  }
+}
+function set(d: Dyn<T0<i64>>): string {
+  let e = d;
+  e.v = 250;
+  return e.name();
+}
+function main() {
+  const f: (d: Dyn<T0<Low>>) => string = set;
+  console.log(f(new A()));
+}
+
+// case: dyn_relabelled_narrower
+// error: is not assignable to type '() => Dyn<T0<i64 & Range<0, 100>>>'
+type Low = i64 & Range<0, 100>;
+interface T0<T> {
+  v: T;
+}
+class W {
+  v: i64 = 250;
+}
+function mk(): Dyn<T0<i64>> {
+  return new W();
+}
+function main() {
+  const f: () => Dyn<T0<Low>> = mk;
+  console.log(f().v);
+}
+
+// case: dyn_relabelled_by_method_promise
+// error: a 'Dyn<S<i64 & Range<0, 100>>>' can't become a 'Dyn<S<i64>>' yet
+type Low = i64 & Range<0, 100>;
+interface T0<T> { v: T; name(): string; }
+interface S<T> { get(): Promise<Dyn<T0<T>>>; }
+class A { v = 5 as Low; name(): string { return `${this.v}`; } }
+class B { async get(): Promise<Dyn<T0<Low>>> { return new A(); } }
+async function main(): Promise<void> {
+  const b: Dyn<S<Low>> = new B();
+  const c: Dyn<S<i64>> = b;
+  let d = await c.get();
+  d.v = 250;
+  console.log(d.name());
+}
+
+// case: dyn_relabelled_after_its_own
+// error: is not assignable to type 'Dyn<Tree<i64>>[]'
+type Low = i64 & Range<0, 100>;
+interface Tree<T> { kids(): Dyn<Tree<T>>[]; v: T; name(): string; }
+class Leaf {
+  v = 5 as Low;
+  kids(): Dyn<Tree<Low>>[] { return []; }
+  name(): string { return `${this.v}`; }
+}
+function one(d: Dyn<Tree<Low>>): void {
+  console.log(d.v);
+}
+function main() {
+  one(new Leaf());
+  const low: Dyn<Tree<Low>>[] = [new Leaf()];
+  let wide: Dyn<Tree<i64>>[] = low;
+  wide[0]!.v = 250;
+  console.log(wide[0]!.name());
+}
+
+// case: dyn_relabelled_by_own_method
+// error: is not assignable to type 'Dyn<Tree<i64>>[]'
+type Low = i64 & Range<0, 100>;
+interface Tree<T> { kids(): Dyn<Tree<T>>[]; v: T; name(): string; }
+class Leaf {
+  v = 5 as Low;
+  kids(): Dyn<Tree<Low>>[] { return []; }
+  name(): string { return `${this.v}`; }
+}
+function main() {
+  const low: Dyn<Tree<Low>>[] = [new Leaf()];
+  let wide: Dyn<Tree<i64>>[] = low;
+  wide[0]!.v = 250;
+  console.log(wide[0]!.name());
+}
+
+// case: dyn_relabelled_promises
+// error: is not assignable to type 'Promise<Dyn<T0<i64>>>[]'
+type Low = i64 & Range<0, 100>;
+interface T0<T> { v: T; name(): string; }
+class A { v = 5 as Low; name(): string { return `${this.v}`; } }
+async function made(): Promise<Dyn<T0<Low>>> { return new A(); }
+async function main(): Promise<void> {
+  let low: Promise<Dyn<T0<Low>>>[] = [made()];
+  let wide: Promise<Dyn<T0<i64>>>[] = low;
+  let d = await wide.pop()!;
+  d.v = 250;
+  console.log(d.name());
+}
+
+// case: dyn_relabelled_only_read
+// expect: 5 true
+// expect: 5
+type Low = i64 & Range<0, 100>;
+interface Link<T> { next(): Dyn<Link<T>> | null; get(): T; }
+class One {
+  get(): Low { return 5 as Low; }
+  next(): Dyn<Link<Low>> | null { return null; }
+}
+async function low(): Promise<Low> { return 5 as Low; }
+async function main(): Promise<void> {
+  const a: Dyn<Link<Low>> = new One();
+  const b: Dyn<Link<i64>> = a;
+  console.log(b.get(), b.next() === null);
+  let ps: Promise<Low>[] = [low()];
+  let qs: Promise<i64>[] = ps;
+  console.log(await qs.pop()!);
+}
+
+// case: dyn_relabelled_lent
+// expect: 5
+// expect: 5 5
+type Low = i64 & Range<0, 100>;
+interface T0<T> {
+  v: T;
+  name(): string;
+}
+interface R<T> {
+  readonly v: T;
+}
+class A {
+  v = 5 as Low;
+  name(): string {
+    return `${this.v}`;
+  }
+}
+function show(d: Ref<Dyn<T0<i64>>>): string {
+  return `${d.v}`;
+}
+function again(d: Ref<Dyn<T0<Low>>>): string {
+  return show(d);
+}
+function mk(): Dyn<R<Low>> {
+  return new A();
+}
+function main() {
+  const a: Dyn<T0<Low>> = new A();
+  console.log(show(a));
+  const f: () => Dyn<R<i64>> = mk;
+  console.log(again(a), f().v);
+}
+
+// case: dyn_relabelled_lent_cloned
+// error: cannot assign to 'v' through a 'Dyn<T0<i64>>', which may hold a 'Dyn<T0<i64 & Range<0, 100>>>'
+type Low = i64 & Range<0, 100>;
+interface T0<T> {
+  v: T;
+  name(): string;
+}
+class A {
+  v = 5 as Low;
+  name(): string {
+    return `${this.v}`;
+  }
+}
+function set(d: Ref<Dyn<T0<i64>>>): string {
+  let e = d.clone();
+  e.v = 250;
+  return e.name();
+}
+function main() {
+  const a: Dyn<T0<Low>> = new A();
+  console.log(set(a));
+}
+
+// case: dyn_relabelled_lent_narrower
+// error: is not assignable to
+type Low = i64 & Range<0, 100>;
+interface T0<T> {
+  v: T;
+}
+class W {
+  v: i64 = 250;
+}
+function show(d: Ref<Dyn<T0<Low>>>): string {
+  return `${d.v}`;
+}
+function main() {
+  const a: Dyn<T0<i64>> = new W();
+  console.log(show(a));
+}
+
+// case: dyn_narrower_only_wide_instances
+// expect: 250 g
+type Low = i64 & Range<0, 100>;
+interface I {
+  v: i64;
+  name(): string;
+}
+class G<T extends i64> {
+  constructor(public v: T) {}
+  name(): string {
+    return "g";
+  }
+}
+function box<T extends i64>(x: T): Dyn<I> {
+  return new G<T>(x);
+}
+function main() {
+  let b = box<i64>(5);
+  b.v = 250;
+  console.log(b.v, b.name());
+}
+
+// case: dyn_narrower_never_made
+// expect: 7
+interface I {
+  v: i64;
+}
+class G<T extends i64> {
+  constructor(public v: T) {}
+}
+class W {
+  v: i64 = 5;
+}
+function box<T extends i64>(x: T): Dyn<I> {
+  return new G<T>(x);
+}
+function main() {
+  let b: Dyn<I> = new W();
+  b.v = 7;
+  console.log(b.v);
+}
+
+// case: dyn_narrower_one_instance
+// error: which may hold a 'G<i64 & Range<0, 100>>': its 'v' takes only 'i64 & Range<0, 100>'
+type Low = i64 & Range<0, 100>;
+interface I {
+  v: i64;
+}
+class G<T extends i64> {
+  constructor(public v: T) {}
+}
+function box<T extends i64>(x: T): Dyn<I> {
+  return new G<T>(x);
+}
+function main() {
+  let b = box<i64>(5);
+  b.v = 250;
+  const c = box<Low>(5 as Low);
+  console.log(b.v, c.v);
+}
+
+// case: dyn_narrower_renamed
+// error: cannot assign to 'parent' through a 'Dyn<Entity<string>>', which may hold a 'User': its 'parent' takes only 'string', and this may be any 'null | string'
+interface Entity<Id> {
+  readonly id: Id;
+  parent: string | null;
+  show(): string;
+}
+type UserId = Brand<string, "UserId">;
+class User {
+  constructor(
+    readonly id: UserId,
+    public parent: string,
+  ) {}
+  show(): string {
+    return this.parent;
+  }
+}
+function main() {
+  const u: Dyn<Entity<UserId>> = new User("u" as UserId, "root");
+  let e: Dyn<Entity<string>> = u;
+  e.parent = null;
+  console.log(e.show());
+}
+
+// case: dyn_narrower_renamed_twice
+// error: cannot assign to 'parent' through a 'Dyn<Entity<string>>', which may hold a 'User': its 'parent' takes only 'string', and this may be any 'null | string'
+interface Entity<Id> {
+  readonly id: Id;
+  parent: string | null;
+  show(): string;
+}
+type UserId = Brand<string, "UserId">;
+class User {
+  constructor(
+    readonly id: UserId,
+    public parent: string,
+  ) {}
+  show(): string {
+    return this.parent;
+  }
+}
+function main() {
+  const u: Dyn<Entity<UserId>> = new User("u" as UserId, "root");
+  const m: Dyn<Entity<string>> = u;
+  let e: Dyn<Entity<string>> = m;
+  e.parent = null;
+  console.log(e.show());
+}
+
+// case: dyn_narrower_renamed_in_array
+// error: cannot assign to 'parent' through a 'Dyn<Entity<string>>', which may hold a 'User': its 'parent' takes only 'string', and this may be any 'null | string'
+interface Entity<Id> {
+  readonly id: Id;
+  parent: string | null;
+  show(): string;
+}
+type UserId = Brand<string, "UserId">;
+class User {
+  constructor(
+    readonly id: UserId,
+    public parent: string,
+  ) {}
+  show(): string {
+    return this.parent;
+  }
+}
+function main() {
+  const us: Dyn<Entity<UserId>>[] = [new User("u" as UserId, "root")];
+  let es: Dyn<Entity<string>>[] = us;
+  es[0].parent = null;
+  console.log(es[0].show());
+}
+
+// case: dyn_narrower_renamed_in_field
+// error: cannot assign to 'parent' through a 'Dyn<Entity<string>>', which may hold a 'User': its 'parent' takes only 'string', and this may be any 'null | string'
+interface Entity<Id> {
+  readonly id: Id;
+  parent: string | null;
+  show(): string;
+}
+type UserId = Brand<string, "UserId">;
+class User {
+  constructor(
+    readonly id: UserId,
+    public parent: string,
+  ) {}
+  show(): string {
+    return this.parent;
+  }
+}
+type Held<Id> = { e: Dyn<Entity<Id>> | null };
+function main() {
+  const u: Held<UserId> = { e: new User("u" as UserId, "root") };
+  let h: Held<string> = u;
+  if (h.e !== null) {
+    h.e.parent = null;
+    console.log(h.e.show());
+  }
+}
+
+// case: dyn_narrower_renamed_refined
+// error: cannot assign to 'p' through a 'Dyn<Holds<i64>>', which may hold a 'C': its 'p' takes only 'string'
+type Low = i64 & Range<0, 100>;
+interface Holds<T> {
+  readonly v: T;
+  p: string | null;
+}
+class C {
+  v: Low = 4 as Low;
+  p: string = "a";
+}
+function main() {
+  const h: Dyn<Holds<Low>> = new C();
+  let e: Dyn<Holds<i64>> = h;
+  e.p = null;
+  console.log(e.p);
+}
+
+// case: dyn_narrower_renamed_extended
+// error: cannot assign to 'parent' through a 'Dyn<Node<string>>', which may hold a 'User': its 'parent' takes only 'string'
+interface Entity<Id> {
+  readonly id: Id;
+  parent: string | null;
+  show(): string;
+}
+type UserId = Brand<string, "UserId">;
+class User {
+  constructor(
+    readonly id: UserId,
+    public parent: string,
+  ) {}
+  show(): string {
+    return this.parent;
+  }
+}
+interface Node<Id> extends Entity<Id> {}
+function main() {
+  const u: Dyn<Node<UserId>> = new User("u" as UserId, "root");
+  let e: Dyn<Node<string>> = u;
+  e.parent = null;
+  console.log(e.show());
+}
+
+// case: dyn_narrower_renamed_only_read
+// expect: u root root
+interface Entity<Id> {
+  readonly id: Id;
+  parent: string | null;
+  show(): string;
+}
+type UserId = Brand<string, "UserId">;
+class User {
+  constructor(
+    readonly id: UserId,
+    public parent: string,
+  ) {}
+  show(): string {
+    return this.parent;
+  }
+}
+function main() {
+  const u: Dyn<Entity<UserId>> = new User("u" as UserId, "root");
+  const e: Dyn<Entity<string>> = u;
+  console.log(e.id, e.parent ?? "-", e.show());
+}
+
+// case: dyn_narrower_renamed_takes_enough
+// expect: c 1
+type UserId = Brand<string, "UserId">;
+interface Named<Id> {
+  id: Id;
+}
+class Tag {
+  id: UserId = "a" as UserId;
+}
+function main() {
+  let t: Dyn<Named<UserId>> = new Tag();
+  t.id = "c" as UserId;
+  const r: Dyn<Named<string>> = new Tag();
+  console.log(t.id, r.id.length);
+}
+
+// case: dyn_narrower_unannotated
+// error: cannot assign to 'name' through a 'Dyn<Shape>', which may hold a 'Circle': its 'name' takes only '"circle"', and this may be any 'string'; its type there comes from the value it starts as, so declare it as 'name: string = "circle"', or change it through a method
+interface Shape {
+  name: string;
+}
+class Circle {
+  name = "circle";
+}
+function main() {
+  let s: Dyn<Shape> = new Circle();
+  s.name = "round";
+  console.log(s.name);
+}
+
+// case: dyn_narrower_unannotated_null
+// error: so declare it as 'parent: null | string = null', or change it through a method
+interface Tree {
+  parent: string | null;
+}
+class Base {
+  parent = null;
+}
+class Root extends Base {}
+function main() {
+  let t: Dyn<Tree> = new Root();
+  t.parent = "a";
+  console.log(t.parent);
+}
+
+// case: dyn_setter_taking_less
+// expect: 59999 true
+// What a class's setter takes less of is dropped.
+import process from "node:process";
+type Pair = { x: i64; y: string };
+function big(i: i64): string {
+  return `${"z".repeat(1000)}${i}`;
+}
+interface Holds {
+  p: Pair;
+}
+class C implements Holds {
+  #n: i64 = 0;
+  get p(): Pair {
+    return { x: this.#n, y: "y" };
+  }
+  set p(q: { x: i64 }) {
+    this.#n = q.x;
+  }
+}
+function main() {
+  let h: Dyn<Holds> = new C();
+  const before = process.memoryUsage().rss;
+  for (let i = 0; i < 60000; i++) h.p = { x: i, y: big(i) };
+  console.log(h.p.x, process.memoryUsage().rss - before < 40000000);
+}
+
+// case: dyn_field_giving_less
+// expect: 60000 true
+import process from "node:process";
+type Pair = { x: i64; y: string };
+function big(i: i64): string {
+  return `${"z".repeat(1000)}${i}`;
+}
+interface Reads {
+  readonly p: { x: i64 };
+}
+class C implements Reads {
+  p: Pair = { x: 1, y: big(3) };
+}
+function main() {
+  const h: Dyn<Reads> = new C();
+  const before = process.memoryUsage().rss;
+  let t = 0;
+  for (let i = 0; i < 60000; i++) t += h.p.x;
+  console.log(t, process.memoryUsage().rss - before < 40000000);
+}
+
+// case: dyn_error_giving_less
+// expect: 60000 true
+import process from "node:process";
+type Pair = { x: i64; y: string };
+function big(i: i64): string {
+  return `${"z".repeat(1000)}${i}`;
+}
+interface Fails {
+  m(k: i64): i64 throws { x: i64 };
+}
+class C implements Fails {
+  m(k: i64): i64 throws Pair {
+    if (k >= 0) throw { x: 1, y: big(k) };
+    return 0;
+  }
+}
+function main() {
+  const h: Dyn<Fails> = new C();
+  const before = process.memoryUsage().rss;
+  let t = 0;
+  for (let i = 0; i < 60000; i++) {
+    try {
+      t += h.m(i);
+    } catch (e) {
+      t += 1;
+    }
+  }
+  console.log(t, process.memoryUsage().rss - before < 40000000);
+}
+
+// case: dyn_setter_taking_less_disposes
+// expect: bye 1
+// expect: set 5
+// expect: bye 2
+// expect: set 6
+// expect: end
+class Door {
+  constructor(readonly n: i64) {}
+  [Symbol.dispose](): void {
+    console.log("bye", this.n);
+  }
+}
+interface Holds {
+  p: { d: Door; k: i64 };
+}
+class C implements Holds {
+  get p(): { d: Door; k: i64 } {
+    return { d: new Door(0), k: 0 };
+  }
+  set p(q: { k: i64 }) {
+    console.log("set", q.k);
+  }
+}
+function main() {
+  let h: Dyn<Holds> = new C();
+  h.p = { d: new Door(1), k: 5 };
+  h.p = { d: new Door(2), k: 6 };
+  console.log("end");
+}
+
+// case: dyn_narrower_written_by_generic
+// error: its 'v' takes only 'string', and this may be any 'null | string'
+interface Holds<T> {
+  v: T;
+}
+class C {
+  v: string = "a";
+}
+function put<T>(b: Mut<Dyn<Holds<T>>>, x: T) {
+  b.v = x;
+}
+function main() {
+  let b: Dyn<Holds<string | null>> = new C();
+  put<string | null>(b, null);
+  console.log(b.v);
 }

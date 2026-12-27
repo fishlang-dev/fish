@@ -38,6 +38,7 @@ import {
   isFloat,
   isInteger,
   isNumeric,
+  type Numeric,
   type DynType,
   type HandleType,
   type InterfaceType,
@@ -56,6 +57,7 @@ import type {
   UnionType,
   ClassType,
   ClosureType,
+  CallbackType,
   FunctionType,
   ObjectType,
   RefType,
@@ -76,6 +78,7 @@ import type {
   Body,
   ClassInfo,
   DynTable,
+  Told,
 } from "./arenas.fsh";
 import { literalValue, type Facts, type Guard } from "./narrow.fsh";
 import {
@@ -302,6 +305,24 @@ export function joinedScope(
   return out;
 }
 
+// Whether a type parameter this body is written over stands for `void`, here or around a closure:
+// its values are then used as the definition, checked for any type, uses them.
+export function voidStands<C extends Context>(ctx: Mut<C>): boolean {
+  let at = ctx.instance().id;
+  const tables = ctx.tables();
+  for (;;) {
+    const i = tables.arenas.instanceOf(at);
+    const body = tables.arenas.bodyOf(i.body);
+    let given = [...i.bindings.values()];
+    if (body.scope !== undefined)
+      for (const t of body.scope.values()) given.push(t);
+    const outer = body.closure?.parent;
+    if (given.some((t) => tables.typing.lower(t) === "void")) return true;
+    if (outer === undefined) return false;
+    at = outer;
+  }
+}
+
 // Whether a place is a name or `this`, or fields read from one without `?.`.
 export function namedPlace(x: Ref<Expr>): boolean {
   if (x.kind === "member" && !x.optional) return namedPlace(x.object);
@@ -398,6 +419,8 @@ export class ContextState {
   // Whether this is a closure owning what it captures: async, or `move`.
   owning: boolean = false;
   self: Body["self"] = undefined;
+  // Whether `this` is only read here, in a closure as where it was made.
+  readsThis = false;
   // The class whose constructor or method this is, which may reach its non-public members.
   owner: ClassType | undefined = undefined;
   // A derived constructor's `super(...)`, the one place a base constructor may be called.
@@ -434,6 +457,21 @@ export class ContextState {
   // The `cString(...)` calls written straight as a C function's arguments.
   cArgs: NodeSet<Expr> = new NodeSet<Expr>();
 }
+
+// How deep a body's check stands where a statement of it starts, for one that fails part way.
+export type Standing = {
+  facts: usize;
+  targets: usize;
+  handlers: usize;
+  floors: usize;
+  loops: usize;
+  matching: usize;
+  scopes: usize;
+  finalizing: usize;
+  finalizers: usize;
+  comptimeDepth: usize;
+  unsafeDepth: usize;
+};
 
 export interface Context {
   // Infers type arguments from a written type and the argument it meets, as generics' infer does.
@@ -563,6 +601,8 @@ export interface Context {
   // Records the bindings a call of a nested function builds its environment from.
   envOf(this: Mut<this>, e: Ref<Expr>, of: InstanceId, env: LocalId[]): void;
   dynOf(this: Mut<this>, e: Ref<Expr>, table: DynTable): void;
+  // What this body's check adds to what is known of the whole program.
+  told(this: Mut<this>): Mut<Told>;
   // Whether a binding is the one a sync nested function's declaration makes.
   nestedLocal(l: LocalId): boolean;
   // Notes a closure's use of `this`, which it captures.
@@ -579,6 +619,15 @@ export interface Context {
   // type where something narrowed it.
   /** @throws {CompileError} */
   proves(this: Mut<this>, e: Ref<Expr>): Guard;
+  standing(this: Mut<this>): Standing;
+  readsNever(this: Mut<this>, from: Ref<Standing>): boolean;
+  // Notes which predicate's answer the code `e` was found in may have needed.
+  doubts(
+    this: Mut<this>,
+    e: Ref<CompileError>,
+    at: Ref<Span>,
+    node: AnyNode,
+  ): void;
   // Checks under facts proven, until `forgetFacts` is called.
   assumeFacts(this: Mut<this>, proven: Facts): void;
   forgetFacts(this: Mut<this>): void;
@@ -605,9 +654,20 @@ export interface Context {
   /** @throws {CompileError} */
   alias(this: Mut<this>, name: string, type: Type, node: Ref<Expr>): void;
   narrowed(this: Mut<this>, l: LocalId): Type | undefined;
+  alsoRead(this: Mut<this>, e: Ref<Expr>): Type[];
+  // Whether a type predicate's answer that is in force here is one nothing checks yet.
+  unchecked(this: Mut<this>): boolean;
   forget(this: Mut<this>, l: LocalId, at: Ref<Span>): void;
   /** @throws {CompileError} */
   replaces(this: Mut<this>, l: LocalId, at: Ref<Expr>): void;
+  // Notes that `at` assigns a variable by name, or else changes what it holds.
+  /** @throws {CompileError} */
+  notesChange(
+    this: Mut<this>,
+    l: LocalId,
+    assigns: boolean,
+    at: Ref<Expr>,
+  ): void;
   explainsLost(this: Mut<this>, e: Ref<Expr>, err: Mut<CompileError>): void;
   /** @throws {CompileError} */
   lendsWhole(this: Mut<this>, l: LocalId, at: Ref<Expr>): void;
@@ -678,6 +738,9 @@ export interface Context {
   // A written type, as this body sees it.
   /** @throws {CompileError} */
   resolveType(this: Mut<this>, t: Ref<TypeNode>): Type;
+  // A type an earlier check of a generic body gave, as this instance has it.
+  /** @throws {CompileError} */
+  typeHere(this: Mut<this>, t: Type): Type;
   // An arrow function's type, its body checked; and the instance a closure type runs.
   // A closure written inside `unsafe` is checked inside it too.
   /** @throws {CompileError} */
@@ -717,7 +780,7 @@ export interface Context {
     argTypes: (Type | undefined)[],
     i: usize,
     at: Ref<Span>,
-  ): FunctionType | undefined;
+  ): CallbackType | undefined;
   // Rejects a constructor call lending a value mutably as a type parameter that would let its
   // read-only fields be written.
   /** @throws {CompileError} */
@@ -1137,6 +1200,10 @@ export const MATH_CONSTANTS: Record<string, f64> = {
   SQRT1_2: 0.7071067811865476,
 };
 
+// What a variable holding a part of a destructuring assignment is named by, which no program can
+// write.
+export const PART = "destructured ";
+
 // How a rest tuple's element or its array reads in a message, as written: `t[2]` and `t[1...]`,
 // the tuple read printed before `restSuffix`. Callers test `e` with the same two conditions,
 // `t.rest[0]` reading its base `t` from `e.object.object` and `t.rest` from `e.object`.
@@ -1197,6 +1264,11 @@ export class ExpressionsState {
   updating: usize | undefined = undefined;
   // The assignment an expression statement is, whose value nothing uses.
   statementAssign: usize | undefined = undefined;
+  // `sort` and `reverse` calls, and the member reads naming other methods, that change a copy, by
+  // what the copy was read through: only their result holds the change.
+  changedCopies = new Map<usize, string>();
+  // The bodies of arrows given where a function giving nothing is wanted, whose result is dropped.
+  ignored = new Set<usize>();
   // The `matches` test an `if` is checking as its condition, whose names its consequent binds.
   bindingTest: usize | undefined = undefined;
   // Objects of index expressions already checked, which their next read takes as checked.
@@ -1205,10 +1277,16 @@ export class ExpressionsState {
   wroteOut = false;
   // Shorthands whose field wants a reference to all their variable holds, lent where it lives.
   lentWhole = new Set<usize>();
+  // Variables a lifted function takes and only reads, lent mutably without losing what is known.
+  keepsHeld = new Set<usize>();
   // The type each literal written where one is wanted meets, by the literal's id.
   meets = new Map<usize, Type>();
+  // The number type a cast makes each of the values its operand chooses from, by the value's id.
+  castAs = new Map<usize, Numeric>();
   // A typed array's `subarray` calls, each by the place it copies, which a write can't reach.
   subarrays = new NodeMap<Expr, string>();
+  // Reads of a `Mut` through a shared reference, which give a `Ref`.
+  readShared = new Set<usize>();
   // Variables read as declared, whatever a check or assignment narrowed them to.
   asDeclared = new Set<usize>();
   // Names used as the object of a field read, an index or a method call.
@@ -1827,10 +1905,12 @@ export function topicEvents(
   rewrites: Ref<Rewrites>,
 ): TopicEvent[] {
   let events: TopicEvent[] = [];
+  const top = body.id;
   walkWhile({ of: "expr", node: body }, (item) => {
     if (item.of !== "expr") return true;
     const now = rewrites.rewritten(item.node);
-    if (now !== undefined) {
+    // A replacement has the id of what it replaced, so one being walked is not looked up again.
+    if (now !== undefined && now.id !== top) {
       events.push({ walk: true, node: now, assigned: false });
       return false;
     }
@@ -1844,7 +1924,12 @@ export function topicEvents(
       return false;
     }
     if (n.kind === "pipe") {
-      events.push({ walk: true, node: cloneExpr(n.value), assigned: false });
+      const left = rewrites.rewritten(n.value);
+      events.push({
+        walk: true,
+        node: cloneExpr(left !== undefined ? left : n.value),
+        assigned: false,
+      });
       return false;
     }
     return true;
@@ -2233,12 +2318,17 @@ export function socketNamed(
 }
 
 // A function lifted out of the body around it is named `<body>.<name>+<offset>`; a message names
-// it as written.
+// it as written, and a private member without the class a subclass's own is renamed for.
 export function writtenAs(symbol: string): string {
   const plus = symbol.lastIndexOf("+");
   return plus < 0
-    ? symbol
+    ? symbol.replace(/(#[^@]*)@.*$/, "$1")
     : symbol.slice(symbol.lastIndexOf(".", plus) + 1, plus);
+}
+
+// A body's name as written. A nested function's closure is named for the function around it.
+export function bodyWritten(b: Ref<Body>): string {
+  return b.closure?.self ?? writtenAs(b.name);
 }
 
 export function recOf<T extends Type>(typing: Ref<Typing>, t: T | undefined) {
@@ -2616,24 +2706,29 @@ export function isJsValueType(typing: Ref<Typing>, t: Type): boolean {
   return r !== undefined && r.kind === "block" && r.which === "JsValue";
 }
 
-// The values a match arm's block gives, through its own `return`s, not those of functions in it.
-export function armReturns(block: Ref<Stmt>): Expr[] {
-  let found: Expr[] = [];
-  walkWhile({ of: "stmt", node: block }, (n) => {
-    if (
-      (n.of === "expr" && n.node.kind === "arrow") ||
-      (n.of === "stmt" && n.node.kind === "function")
-    )
-      return false;
-    if (
-      n.of === "stmt" &&
-      n.node.kind === "return" &&
-      n.node.value !== undefined
-    )
-      found.push(cloneExpr(n.node.value));
-    return true;
-  });
-  return found;
+// Whether `e` is written as a name, as `this` or a variable it moved to is.
+export function isNamed(e: Ref<Expr>): boolean {
+  return e.kind === "this" || e.kind === "ident";
+}
+
+// The base a class's own copy of a base's method lends `to` from what is `named`, `this` or a
+// variable it moved to: the class embeds it where the object starts, so it is lent as the base's own is.
+export function basePart(
+  typing: Mut<Typing>,
+  owner: ClassType | undefined,
+  self: ClassType | undefined,
+  named: boolean,
+  type: Type | undefined,
+  to: Type,
+): Type | undefined {
+  return named &&
+    owner !== undefined &&
+    self !== undefined &&
+    type === self &&
+    typing.derives(self, owner) &&
+    typing.sameLowered(owner, to)
+    ? owner
+    : undefined;
 }
 
 // Whether a type parameter stands for a plain value, as one bounded by a union or primitive

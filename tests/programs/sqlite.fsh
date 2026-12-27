@@ -654,3 +654,44 @@ async function main(): Promise<void> throws SqliteError | RowError | TypeError {
   const rows = await db.query<{ n: i64 }>("SELECT n FROM t ORDER BY n");
   console.log(rows.map((r) => r.n));
 }
+// case: sqlite_statement_from_a_literal
+// error: property 'turns' is missing
+import { Statement } from "std:sqlite";
+function main(): void {
+  new Statement({ db: 4096, statement: 4096 }, "SELECT 1");
+}
+// case: sqlite_transaction_from_a_literal
+// error: property 'turn' is missing
+import { Database, SqliteError, Transaction } from "std:sqlite";
+async function main(): Promise<void> throws SqliteError {
+  new Transaction(await Database.open(":memory:"), { db: 0, transaction: 7 });
+}
+// case: sqlite_database_from_a_number
+// error: the constructor of class 'Database' is private, so only code inside 'Database' can call it
+import { Database } from "std:sqlite";
+function main(): void {
+  new Database(4096);
+}
+// case: sqlite_database_extended
+// error: can't extend 'Database': its constructor is private, so only code inside 'Database' may
+import { Database } from "std:sqlite";
+class Mine extends Database { constructor() { super(4096); } }
+function main(): void {
+  new Mine();
+}
+// case: sqlite_numbers_as_held_release
+// mode: release
+// expect: integer real real null integer
+// A parameter goes as the number it holds: an f64 of a whole value stays a REAL, though 2 and 2.0
+// are equal.
+import { Database, RowError, SqliteError } from "sqlite";
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  const db = await Database.open(":memory:");
+  const infinity: f64 = 1e300 * 1e300;
+  const k = await db.queryOne<{ a: string; b: string; c: string; d: string; e: string }>(
+    "select typeof(?) as a, typeof(?) as b, typeof(?) as c, typeof(?) as d, typeof(?) as e",
+    [2, 2.0, -infinity, infinity - infinity, 9007199254740993],
+  );
+  if (k !== null) console.log(k.a, k.b, k.c, k.d, k.e);
+}

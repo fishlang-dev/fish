@@ -343,3 +343,42 @@ function main() {
   print(name("b"))
 }
 // error: type '"c"' is not assignable to type 'never'
+
+// case: switch_on_a_value_that_is_always_null
+// expect: 2 1
+// expect: 1 1
+// expect: 1
+// expect: null
+// expect: null
+// expect: null
+function kind<T>(o: T | null): i64 {
+  switch (o) {
+    case null:
+      return 1;
+    default:
+      return 2;
+  }
+}
+function main(): void {
+  console.log(kind<i64>(3), kind<i64>(null));
+  console.log(kind<null>(null), kind<i64 | null>(null));
+  console.log(kind<void>(undefined));
+  const n = null;
+  const m = null;
+  switch (n) {
+    case m:
+      console.log("null");
+      break;
+    default:
+      console.log("other");
+  }
+  for (const v of [n, m]) {
+    switch (v) {
+      default:
+        console.log("other");
+        break;
+      case null:
+        console.log("null");
+    }
+  }
+}

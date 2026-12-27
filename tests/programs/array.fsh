@@ -614,6 +614,53 @@ function main() {
   const fs = [1.0, nan, -0.0];
   console.log(fs.includes(nan), fs.indexOf(nan), fs.includes(0.0), fs.indexOf(0.0), fs.includes(1.0, 1), fs.includes(nan, -2));
 }
+// case: array_includes_nan_union
+// expect: true -1 -1 true true false
+// expect: true true true true -1
+// expect: true true false -1
+// expect: true true true false
+// NaN is found in a union, an unknown, a fixed array and an object as it is in a plain array of
+// floats, while indexOf and === never find it.
+type P = { a: f64 };
+function main() {
+  const nan: f64 = 0.0 / 0.0;
+  const narrow: f32 = 0.0 / 0.0;
+  const one: i64 = 1;
+  const xs: (f64 | i64 | null)[] = [one, nan, -0.0];
+  console.log(xs.includes(nan), xs.indexOf(nan), xs.lastIndexOf(nan), xs.includes(0.0), xs.includes(1.0), xs.includes(null));
+  const mixed: (f32 | f64)[] = [narrow];
+  const fixed: FixedArray<f64 | null, 2> = [null, nan];
+  const any: unknown[] = ["a", nan];
+  const strings: (f64 | string)[] = ["NaN", nan];
+  console.log(mixed.includes(nan), fixed.includes(nan), any.includes(nan), strings.includes(nan), any.indexOf(nan));
+  const p: P = { a: nan };
+  const ps: P[] = [p.clone()];
+  const nested: f64[][] = [[nan]];
+  console.log(ps.includes(p), nested.includes([nan]), ps[0] === p, ps.indexOf(p));
+  const zeros: P[] = [{ a: -0.0 }];
+  console.log(zeros.includes({ a: 0.0 }), xs.includes(xs[1]), xs.includes(nan, 1), xs.includes(nan, 2));
+}
+// case: array_includes_nan_objects_release
+// mode: release
+// expect: true false true false -1
+// A release build, which may search while compiling, gives what a dev build does.
+type P = { a: f64; b: string };
+function made(a: f64): P[] { return [{ a, b: "x" }]; }
+function main() {
+  const nan: f64 = 0.0 / 0.0;
+  const ps = made(nan);
+  const zeros = made(-0.0);
+  console.log(ps.includes({ a: nan, b: "x" }), ps.includes({ a: nan, b: "y" }), zeros.includes({ a: 0.0, b: "x" }), ps.includes({ a: nan, b: "x" }, 1), ps.indexOf({ a: nan, b: "x" }));
+}
+// case: array_includes_nan_union_release
+// mode: release
+// expect: true -1 true -1
+function main() {
+  const nan: f64 = 0.0 / 0.0;
+  const xs: (f64 | null)[] = [null, nan];
+  const any: unknown[] = [nan];
+  console.log(xs.includes(nan), xs.indexOf(nan), any.includes(nan), any.indexOf(nan));
+}
 // case: array_includes_objects
 // error: 'includes' compares elements by value, which objects and instances can't do until they derive 'Eq'
 class P { n: i64; constructor(n: i64) { this.n = n; } }
@@ -1856,4 +1903,100 @@ function main() {
     ps.lastIndexOf(new Point(1)),
     ps.indexOf(new Point(3)),
   );
+}
+// case: array_search_const_objects
+// What a reference points at, a top-level const among them, is searched where it is.
+// expect: true 1 1 1 false
+// expect: true 1 2
+// expect: true 1 1 1 false
+// expect: true 0 2 -1
+// expect: true 0 2 -1
+type Point = { x: i64; y: string };
+class Id {
+  n: i64;
+  constructor(n: i64) {
+    this.n = n;
+  }
+  equals(other: Ref<Id>): boolean {
+    return this.n === other.n;
+  }
+}
+const points: Point[] = [
+  { x: 1, y: "a" },
+  { x: 2, y: "b" },
+];
+const ids = [new Id(1), new Id(2), new Id(1)];
+const later = lazy(() => [[1, 2], [3], [1, 2]]);
+class Table {
+  static readonly rows: [i64, string][] = [
+    [1, "a"],
+    [2, "b"],
+    [2, "b"],
+  ];
+}
+function look(all: Ref<Point[]>): void {
+  const b: Point = { x: 2, y: "b" };
+  console.log(
+    all.includes(b),
+    all.indexOf(b),
+    all.lastIndexOf(b),
+    all.indexOf(b, -1),
+    all.includes({ x: 2, y: "c" }),
+  );
+}
+function main(): void {
+  look(points);
+  const row: [i64, string] = [2, "b"];
+  console.log(
+    Table.rows.includes(row),
+    Table.rows.indexOf(row),
+    Table.rows.lastIndexOf(row),
+  );
+  const b: Point = { x: 2, y: "b" };
+  console.log(
+    points.includes(b),
+    points.indexOf(b),
+    points.lastIndexOf(b),
+    points.indexOf(b, -1),
+    points.includes({ x: 2, y: "c" }),
+  );
+  console.log(
+    ids.includes(new Id(2)),
+    ids.indexOf(new Id(1)),
+    ids.lastIndexOf(new Id(1)),
+    ids.indexOf(new Id(3)),
+  );
+  console.log(
+    later.includes([3]),
+    later.indexOf([1, 2]),
+    later.lastIndexOf([1, 2]),
+    later.indexOf([4]),
+  );
+}
+// case: array_search_start_up_objects
+// expect: true 1 -1
+type Entry = { name: string; size: i64 };
+const entries = read(process.env.NOT_SET_HERE ?? "a,bb");
+function read(text: string): Entry[] {
+  return text
+    .split(",")
+    .map((name) => ({ name, size: name.length as i64 }) as Entry);
+}
+function main(): void {
+  console.log(
+    entries.includes({ name: "a", size: 1 }),
+    entries.indexOf({ name: "bb", size: 2 }),
+    entries.lastIndexOf({ name: "c", size: 1 }),
+  );
+}
+// case: flat_keeps_refinements
+// expect: 3 [ 1, 2, 3 ]
+type Age = i64 & Range<0, 150>;
+function count(ages: Ref<Age[]>): usize {
+  return ages.length;
+}
+function main() {
+  const families: Age[][] = [[1, 2], [3]];
+  const all = families.flat();
+  console.log(count(all), all);
 }

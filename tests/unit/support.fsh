@@ -7,12 +7,13 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "std:fs";
-import { tmpdir } from "std:os";
+import { homedir, tmpdir } from "std:os";
 import { dirname, join } from "std:path";
 
 // The repository's root.
@@ -312,4 +313,22 @@ export function runtimeArgs(
   assert(m !== null, `the runtime's object: ${object}`);
   const name = m![1];
   return [lines[0].slice(0, at as i64), name];
+}
+
+// The toolchain `variable` names, or the first in ~/.cache/fish/toolchains whose name starts with
+// `prefix`, so a machine that builds for a target checks it without being told to.
+export function toolchain(
+  variable: string,
+  prefix: string,
+): string | undefined {
+  const named = process.env[variable] ?? "";
+  if (named !== "") return named;
+  const kept = join(homedir(), ".cache", "fish", "toolchains");
+  if (!existsSync(kept)) return undefined;
+  try {
+    const found = readdirSync(kept).find((name) => name.startsWith(prefix));
+    return found === undefined ? undefined : join(kept, found);
+  } catch (_e) {
+    return undefined;
+  }
 }

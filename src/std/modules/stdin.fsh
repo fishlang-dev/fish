@@ -7,7 +7,7 @@ export async function* lines(): AsyncGenerator<string> {
 }
 
 export async function bytes(): Promise<u8[]> {
-  const all = await spawnBlocking(() => __stdinTake(1));
+  const all = await __stdinNext(1);
   if (all === null) return [];
   return all;
 }

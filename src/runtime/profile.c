@@ -455,7 +455,7 @@ static _Thread_local char *fsh_panic_text = NULL;
 static _Thread_local size_t fsh_panic_text_length = 0;
 
 static void fsh_panic_at(const char *at) {
-  fflush(NULL);
+  fflush(stdout);
   fsh_panic_line = at;
   fsh_panic_held = 1;
 }
@@ -544,8 +544,8 @@ static void fsh_panic_reason(const char *bytes, size_t length) {
   fsh_reason_given = 1;
 }
 
-// Tokens of threads that panicked holding a lock, so whoever waits for one is told rather than
-// waiting forever: Rust's poisoning.
+// Tokens of threads that panicked holding a lock or making a lazy const, so whoever waits for one is
+// told rather than waiting forever: Rust's poisoning.
 static pthread_mutex_t fsh_poison_lock = PTHREAD_MUTEX_INITIALIZER;
 static int32_t *fsh_poison_tokens = NULL;
 static int64_t fsh_poison_count = 0;
@@ -568,6 +568,15 @@ static void fsh_lock_wake(int32_t *word) {
   pthread_mutex_lock(&p->lock);
   pthread_cond_broadcast(&p->changed);
   pthread_mutex_unlock(&p->lock);
+}
+
+// Taking each slot's lock waits out a sleeper between its look at the holder and its wait.
+static void fsh_lock_wake_all(void) {
+  for (int i = 0; i < FSH_LOCK_PARKS; i++) {
+    pthread_mutex_lock(&fsh_lock_parks[i].lock);
+    pthread_cond_broadcast(&fsh_lock_parks[i].changed);
+    pthread_mutex_unlock(&fsh_lock_parks[i].lock);
+  }
 }
 // How many locks this thread holds, so a call into JS under one, which could wait forever on a
 // callback JS runs that takes the same lock, is refused.
@@ -679,10 +688,26 @@ static void fsh_panic_hook_run(void) {
   free(frames);
 }
 
-_Noreturn void fsh_rt_panic(const char *message) {
+// Unwinds a panic already reported to whoever catches it, or ends the program.
+static _Noreturn void fsh_unwind(void) {
 #ifndef __wasi__
   static _Thread_local struct _Unwind_Exception exception;
 #endif
+#ifndef __wasi__
+  exception.exception_class = 0x46495348; // "FISH"
+#ifdef FSH_ASAN
+  // The frames unwound never return, so ASan clears what it marked in them, as it does for a
+  // throw it intercepts; the pads would run on a stack it still calls poisoned.
+  __asan_handle_no_return();
+#endif
+  fsh_unwinding = 1;
+  _Unwind_ForcedUnwind(&exception, fsh_unwound, NULL);
+#endif
+  fsh_panic_began = 1;
+  exit(101);
+}
+
+_Noreturn void fsh_rt_panic(const char *message) {
   if (!fsh_reason_given) {
     const char *nl = strncmp(message, "panicked ", 9) == 0 ? strchr(message, '\n') : NULL;
     const char *reason = nl ? nl + 1 : message;
@@ -700,26 +725,23 @@ _Noreturn void fsh_rt_panic(const char *message) {
   }
   fsh_locks_held -= (int32_t)fsh_reading_count;
   fsh_reading_count = 0;
-  if (fsh_locks_held > 0 && fsh_token) {
+  if ((fsh_locks_held > 0 || fsh_making > 0) && fsh_token) {
     pthread_mutex_lock(&fsh_poison_lock);
     fsh_poison_tokens = realloc(fsh_poison_tokens, (fsh_poison_count + 1) * sizeof(int32_t));
     fsh_poison_tokens[fsh_poison_count] = fsh_token;
     __atomic_store_n(&fsh_poison_count, fsh_poison_count + 1, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&fsh_poison_lock);
-    // Taking each slot's lock waits out a sleeper between its look at the holder and its wait.
-    for (int i = 0; i < FSH_LOCK_PARKS; i++) {
-      pthread_mutex_lock(&fsh_lock_parks[i].lock);
-      pthread_cond_broadcast(&fsh_lock_parks[i].changed);
-      pthread_mutex_unlock(&fsh_lock_parks[i].lock);
-    }
+    fsh_lock_wake_all();
   }
   fsh_locks_held = 0;
+  fsh_making = 0;
   fsh_token = 0;
 #ifdef FSH_LOCK_ORDER
   // The locks it held stay held, poisoned, under the token it gives up.
   fsh_order_depth = 0;
 #endif
-  fflush(NULL);
+  // Not every stream: other threads go on after a caught panic, and one may hold its own for long.
+  fflush(stdout);
   if (fsh_panic_held) {
     fputs(fsh_panic_line, stderr);
     if (fsh_panic_text_length > 0) fwrite(fsh_panic_text, 1, fsh_panic_text_length, stderr);
@@ -752,17 +774,29 @@ _Noreturn void fsh_rt_panic(const char *message) {
     fsh_panic_began = 1;
     exit(101);
   }
-#ifndef __wasi__
-  exception.exception_class = 0x46495348; // "FISH"
-#ifdef FSH_ASAN
-  // The frames unwound never return, so ASan clears what it marked in them, as it does for a
-  // throw it intercepts; the pads would run on a stack it still calls poisoned.
-  __asan_handle_no_return();
-#endif
-  _Unwind_ForcedUnwind(&exception, fsh_unwound, NULL);
-#endif
-  fsh_panic_began = 1;
-  exit(101);
+  fsh_unwind();
+}
+
+// Keeps in `first` the reason of the panic just caught, or unwinding here, unless it holds an
+// earlier one's.
+void fsh_rt_cancel_failed(char **first) {
+  if (!*first) *first = strdup(fsh_reason);
+}
+
+// The reason of the panic whose unwind is running a drop here, or NULL.
+const char *fsh_rt_unwinding(void) {
+  return fsh_unwinding ? fsh_reason : NULL;
+}
+
+// Once every sibling is cancelled: the first panic's reason is the one reported, and it goes on
+// unwinding, by the caller's own pad when that is `padding`.
+void fsh_rt_cancel_end(char **first, int32_t padding) {
+  if (!*first) return;
+  fsh_panic_reason(*first, strlen(*first));
+  fsh_reason_given = 0;
+  free(*first);
+  *first = NULL;
+  if (!padding) fsh_unwind();
 }
 
 typedef struct { char *data; int64_t length; int64_t capacity; } fsh_array;

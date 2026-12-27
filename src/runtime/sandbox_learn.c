@@ -36,6 +36,12 @@ static void fsh_learn_note(const char *kind, const char *what) {
 }
 
 static void fsh_learn_open(const char *path, int flags) {
+  // A directory opened only to look entries up in is neither read nor written.
+#if defined(O_PATH)
+  if (flags & O_PATH) return;
+#elif defined(O_EXEC)
+  if (flags & O_EXEC) return;
+#endif
   fsh_learn_note((flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND)) ? "write" : "read", path);
 }
 

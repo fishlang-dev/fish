@@ -248,7 +248,8 @@ const AT: u8 = 64;
 
 // One function as read: blocks of instructions, each with its operands, and its values' types.
 export class Func {
-  // Instructions: opcode, type, result value or -1, a sub-kind, first operand and operand count.
+  // Instructions: opcode, type, result value or -1, a sub-kind (1 for an atomic load or store and
+  // a `musttail` call), first operand and operand count.
   iop: i64[] = [];
   ity: i64[] = [];
   ires: i64[] = [];
@@ -270,6 +271,7 @@ export class Func {
   vkind: i64[] = [];
   params: i64[] = [];
   returns: i64 = T_VOID;
+  returnsSigned: boolean = false;
   symbol: i64 = -1;
   hasLandingPads: boolean = false;
   // The call arguments marked `signext`, by operand.
@@ -845,6 +847,8 @@ export class Ir {
     const t = this.type();
     data.bytes = new Array(this.tsize[t as usize]! as usize).fill(0 as u8);
     this.constantInto(t, data, 0);
+    // A section or an alignment of its own, which would be lost.
+    this.ended();
     return {
       sym,
       constant,
@@ -1049,6 +1053,10 @@ export class Ir {
     this.pos = line;
     this.expect("define");
     while (true) {
+      if (this.eat("signext")) {
+        this.f.returnsSigned = true;
+        continue;
+      }
       if (
         this.eat("internal") ||
         this.eat("private") ||
@@ -1056,7 +1064,6 @@ export class Ir {
         this.eat("hidden") ||
         this.eat("noundef") ||
         this.eat("zeroext") ||
-        this.eat("signext") ||
         this.eat("noalias") ||
         this.eat("nonnull")
       )
@@ -1119,7 +1126,6 @@ export class Ir {
     }
   }
 
-  // Skips parameter and return attributes up to a value.
   // Skips a value's attributes, giving whether `signext` was one.
   attributes(this: Mut<this>): boolean {
     let signedArg = false;
@@ -1155,21 +1161,16 @@ export class Ir {
         this.pos = save;
         return signedArg;
       }
-      const n = this.word();
-      if (n === 0) return signedArg;
-      if (n === 7 && isNamed(this.src, save, 7, "signext")) signedArg = true;
-      // `align 8`, `dereferenceable(8)`, `byval(T)`.
-      if (this.at() === 40) {
-        let depth = 0;
-        while (true) {
-          const b = this.at();
-          this.pos++;
-          if (b === 40) depth++;
-          else if (b === 41 && --depth === 0) break;
-        }
-      } else if (n === 5 && isNamed(this.src, save, 5, "align")) {
-        this.integer();
-      }
+      if (this.eat("signext")) signedArg = true;
+      else if (this.eat("align")) this.integer();
+      else if (
+        !this.eat("zeroext") &&
+        !this.eat("noalias") &&
+        !this.eat("nonnull") &&
+        !this.eat("noundef")
+      )
+        // Others, such as `byval` and `sret`, may change how the value is passed.
+        this.fail("an attribute the native backend doesn't read");
     }
   }
 
@@ -1325,6 +1326,35 @@ export class Ir {
     }
   }
 
+  // An atomic's ordering and its scope, which every atomic here is at least as strong as.
+  private ordering(this: Mut<this>): void {
+    if (this.eat("syncscope")) {
+      this.expectByte(40);
+      this.name();
+      this.expectByte(41);
+    }
+    if (
+      !this.eat("seq_cst") &&
+      !this.eat("acq_rel") &&
+      !this.eat("acquire") &&
+      !this.eat("release") &&
+      !this.eat("monotonic") &&
+      !this.eat("unordered")
+    )
+      this.fail("expected an ordering");
+  }
+
+  // Refuses a line with anything but metadata left on it, which no lowering would know of.
+  private ended(this: Mut<this>): void {
+    this.spaces();
+    if (this.at() === NL || this.at() === 0) return;
+    if (this.comma()) {
+      this.spaces();
+      if (this.at() === 33) return;
+    }
+    this.fail("something the native backend doesn't read");
+  }
+
   // One instruction line, from its leading spaces.
   private instruction(this: Mut<this>): void {
     this.spaces();
@@ -1342,9 +1372,8 @@ export class Ir {
     let ty: i64 = T_VOID;
     let aux: i64 = 0;
     let aux2: i64 = 0;
-    this.spaces();
-    if (this.eat("tail") || this.eat("musttail") || this.eat("notail"))
-      this.spaces();
+    if (this.eat("musttail")) aux = 1;
+    else this.eat("tail") || this.eat("notail");
     if (this.eat("call")) {
       op = I_CALL;
       const r = this.call();
@@ -1367,10 +1396,7 @@ export class Ir {
       ty = this.type();
       this.expectByte(COMMA);
       this.typed();
-      this.eat("seq_cst") ||
-        this.eat("acquire") ||
-        this.eat("monotonic") ||
-        this.eat("unordered");
+      if (aux === 1) this.ordering();
       this.tail();
     } else if (this.eat("store")) {
       op = I_STORE;
@@ -1380,19 +1406,12 @@ export class Ir {
       ty = this.f.ot[v as usize]!;
       this.expectByte(COMMA);
       this.typed();
-      this.eat("seq_cst") ||
-        this.eat("release") ||
-        this.eat("monotonic") ||
-        this.eat("unordered");
+      if (aux === 1) this.ordering();
       this.tail();
     } else if (this.eat("alloca")) {
       op = I_ALLOCA;
       aux2 = this.type();
       ty = T_PTR;
-      if (this.comma()) {
-        if (!this.eat("align")) this.fail("a dynamic alloca");
-        this.integer();
-      }
     } else if (this.eat("getelementptr")) {
       op = I_GEP;
       this.eat("inbounds");
@@ -1424,7 +1443,7 @@ export class Ir {
       }
     } else if (this.eat("icmp")) {
       op = I_ICMP;
-      aux = this.predicate();
+      aux = this.predicate(false);
       const t = this.type();
       this.operand(t);
       this.expectByte(COMMA);
@@ -1433,7 +1452,7 @@ export class Ir {
     } else if (this.eat("fcmp")) {
       op = I_FCMP;
       this.fastMath();
-      aux = this.predicate();
+      aux = this.predicate(true);
       const t = this.type();
       this.operand(t);
       this.expectByte(COMMA);
@@ -1529,7 +1548,7 @@ export class Ir {
       this.expectByte(COMMA);
       const v = this.typed();
       ty = this.f.ot[v as usize]!;
-      this.word();
+      this.ordering();
     } else if (this.eat("cmpxchg")) {
       op = I_CMPXCHG;
       this.eat("weak");
@@ -1539,13 +1558,13 @@ export class Ir {
       const v = this.typed();
       this.expectByte(COMMA);
       this.typed();
-      this.word();
-      this.word();
+      this.ordering();
+      this.ordering();
       const t = this.f.ot[v as usize]!;
       ty = this.layout([t, T_I1], false);
     } else if (this.eat("fence")) {
       op = I_FENCE;
-      this.word();
+      this.ordering();
     } else if (this.eat("fneg")) {
       op = I_FNEG;
       this.fastMath();
@@ -1582,6 +1601,7 @@ export class Ir {
         ty = this.type();
       }
     }
+    this.ended();
     if (resultLen > 0) result = this.local(resultStart, resultLen, ty);
     if (result >= 0 && op === I_ALLOCA)
       this.f.vkind[result as usize] = V_ALLOCA;
@@ -1676,7 +1696,8 @@ export class Ir {
     return [ret, fixed];
   }
 
-  private predicate(this: Mut<this>): i64 {
+  // A comparison's predicate: `ugt` and its like name one of icmp's and another of fcmp's.
+  private predicate(this: Mut<this>, float: boolean): i64 {
     this.spaces();
     const start = this.pos;
     const n = this.word();
@@ -1695,7 +1716,7 @@ export class Ir {
       "slt",
       "sle",
     ];
-    for (let i: usize = 0; i < all.length; i++)
+    for (let i: usize = 0; !float && i < all.length; i++)
       if (all[i]! === w) return (i as i64) + 1;
     const fl = [
       "false",
@@ -1715,7 +1736,7 @@ export class Ir {
       "uno",
       "true",
     ];
-    for (let i: usize = 0; i < fl.length; i++)
+    for (let i: usize = 0; float && i < fl.length; i++)
       if (fl[i]! === w) return (i as i64) + F_FALSE;
     return this.fail("an unknown predicate");
   }

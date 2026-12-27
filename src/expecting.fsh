@@ -1,9 +1,13 @@
+import { armReturns } from "./flow.fsh";
 import {
   abstractIn,
   cloneSignature,
+  accessorId,
   inherited,
+  insideClass,
   instantiated,
   shownName,
+  wholeOf,
 } from "./classes.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
@@ -21,7 +25,8 @@ import type {
   Stmt,
   TypeNode,
 } from "./parser.fsh";
-import { JSON_VALUE_NAME } from "./std.fsh";
+import { stdModuleAt, textAt, type SourceFile } from "./program.fsh";
+import { JSON_VALUE_NAME, STD_BASE } from "./std.fsh";
 import {
   bindings,
   literalOf,
@@ -63,12 +68,23 @@ import type {
   Type,
 } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
-import type { ClassId, LocalId, Local, Body, ClassInfo } from "./arenas.fsh";
+import type {
+  BodyId,
+  ClassId,
+  LocalId,
+  Local,
+  Body,
+  ClassInfo,
+} from "./arenas.fsh";
 import type { Facts } from "./narrow.fsh";
-import { splitsDisposer } from "./places.fsh";
+import { PlaceFaults, Places, splitsDisposer } from "./places.fsh";
 import { comparable } from "./unions.fsh";
-import { nextId, someNode } from "./nodes.fsh";
+import { nextId, Rewrites, someNode } from "./nodes.fsh";
+import { OBJECT_CLASS } from "./locals.fsh";
+import type { Pipe } from "./awaits.fsh";
+import { readsPlace } from "./bodies.fsh";
 import {
+  cloneClassNode,
   cloneExpr,
   clonePattern,
   idOfExpr,
@@ -103,6 +119,7 @@ import {
   kindOf,
   literalKey,
   makesPromise,
+  membersOf,
   newNode,
   placeRoot,
   propName,
@@ -113,6 +130,7 @@ import {
   topicEvents,
   variantNamed,
   TRIES,
+  ruledOut,
 } from "./context.fsh";
 
 // What an expression is expected to be where it is written, and what it gives back there: number
@@ -125,10 +143,89 @@ function rootedAtVariable(e: Ref<Expr>): boolean {
   return e.kind === "ident" || e.kind === "this";
 }
 
+// The `__` members of std's classes that lowering writes over a place in the program's text without one.
+const LOWERED = new Set([
+  "__args",
+  "__awaited",
+  "__compared",
+  "__finished",
+  "__inspect",
+  "__lines",
+  "__looped",
+  "__matched",
+  "__negated",
+  "__never",
+  "__nextTick",
+  "__pass",
+  "__runAsync",
+  "__runAsyncVoid",
+  "__satisfied",
+  "__shown",
+  "__snapshot",
+  "__sseEvents",
+  "__staticEmbedded",
+  "__step",
+  "__thrown",
+  "__values",
+  "__wsMessages",
+]);
+
+function inStd(files: Ref<SourceFile[]>, offset: usize): boolean {
+  return offset >= STD_BASE || stdModuleAt(files, offset) !== undefined;
+}
+
+// Whether an expression gives one of several values it holds, each of its own type.
+function chooses(e: Ref<Expr>): boolean {
+  return (
+    e.kind === "conditional" ||
+    e.kind === "match" ||
+    (e.kind === "binary" && e.op === "??")
+  );
+}
+
+// Whether an expression is an object literal with methods, as lowered to an instance of its class.
+export function madeLiteral(e: Ref<Expr>): boolean {
+  return (
+    e.kind === "new" &&
+    e.callee.kind === "ident" &&
+    e.callee.name.startsWith(OBJECT_CLASS)
+  );
+}
+
+// Whether a pattern tests the fields or elements of what it meets.
+function looksInside(p: Ref<Pattern>): boolean {
+  if (p.kind === "or") return p.patterns.some((q) => looksInside(q));
+  if (p.kind === "at") return looksInside(p.pattern);
+  return p.kind === "object" || p.kind === "array";
+}
+
+// The union of `parts`, which `written` is, with a member standing for a union of its own opened, as
+// reading a place opens it: a pattern looks among all of its members, and none is held twice.
+function openedUnion(
+  typing: Mut<Typing>,
+  written: Type,
+  parts: Ref<Type[]>,
+): Type {
+  const r = recOf(typing, written);
+  const nested =
+    r?.kind === "union" &&
+    r.members.some(
+      (m) =>
+        kindOf(typing, m) === "recursive" &&
+        kindOf(typing, typing.unfold(m)) === "union",
+    );
+  if (!nested) return written;
+  let opened: Type[] = [];
+  for (const t of parts) opened.push(typing.unfolded(t));
+  return typing.unionType(opened);
+}
+
 export class Expecting<C extends Context> {
   ctx: Mut<C>;
   // Above 0 while a pattern's later alternative is checked, whose names are the first's.
   aliasing: usize = 0;
+  // Whether the value being matched is reached through a shared reference.
+  readsShared = false;
 
   constructor(ctx: Mut<C>) {
     this.ctx = ctx;
@@ -169,6 +266,75 @@ export class Expecting<C extends Context> {
     return off.id === id ? off : this.bare(off);
   }
 
+  // Whether a checked place is reached through a shared reference, a `this` only read included, or
+  // may be, when a choice gives it.
+  sharedPlace(given: Ref<Expr>): boolean {
+    const now = this.ctx.view().rewrites.rewritten(given);
+    return now !== undefined
+      ? this.sharedPlaceNow(now)
+      : this.sharedPlaceNow(given);
+  }
+
+  private sharedPlaceNow(e: Ref<Expr>): boolean {
+    const held = this.ctx.held().types.get(e);
+    if (held !== undefined) {
+      const typing = this.ctx.typing();
+      const ref = isRefType(typing, held) ? held : typing.optionRef(held);
+      if (ref !== undefined) return !typing.rec(ref).mutable;
+    }
+    switch (e.kind) {
+      case "member":
+        return !this.ctx.held().calls.has(e) && this.sharedPlace(e.object);
+      case "index":
+        return this.sharedPlace(e.object);
+      case "nonNull":
+      case "as":
+      case "satisfies":
+      case "unsafe":
+        return this.sharedPlace(e.expr);
+      case "conditional":
+        return this.sharedPlace(e.then) || this.sharedPlace(e.else);
+      case "binary":
+        return (
+          (e.op === "??" || e.op === "||" || e.op === "&&") &&
+          (this.sharedPlace(e.left) || this.sharedPlace(e.right))
+        );
+      case "match":
+        return e.arms.some(
+          (a) => a.body.kind !== "block" && this.sharedPlace(a.body),
+        );
+      case "this":
+      case "super":
+        return this.ctx.st.readsThis;
+      default:
+        return false;
+    }
+  }
+
+  // What `id`, a field or an element of `object`, is read as.
+  readFrom(this: Mut<this>, id: usize, object: Ref<Expr>, type: Type): Type {
+    const read = this.ctx.tables().typing.readShared(type);
+    if (read === type || !this.sharedPlace(object)) return type;
+    this.ctx.exprsState.readShared.add(id);
+    return read;
+  }
+
+  // Refuses to lend mutably a `Mut` read through a shared reference.
+  /** @throws {CompileError} */
+  lendsShared(this: Mut<this>, given: Ref<Expr>): void {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    if (now !== undefined) this.lendsSharedNow(now);
+    else this.lendsSharedNow(given);
+  }
+
+  /** @throws {CompileError} */
+  private lendsSharedNow(this: Mut<this>, e: Ref<Expr>): void {
+    if (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies")
+      this.lendsShared(e.expr);
+    else if (this.ctx.exprsState.readShared.has(e.id))
+      this.ctx.changeable(e, "mutably borrow", false);
+  }
+
   // An expression's value checked under what a condition proved: its value, or as an operand.
   /** @throws {CompileError} */
   valueAssuming(
@@ -177,10 +343,26 @@ export class Expecting<C extends Context> {
     e: Ref<Expr>,
     operand: boolean,
   ): Type {
+    const unrun = ruledOut(proven);
+    if (unrun) this.ctx.tables().typing.unrunning++;
     this.ctx.assumeFacts(proven);
+    const standing = this.ctx.standing();
     try {
       return operand ? this.ctx.operand(e) : this.ctx.value(e);
+    } catch (err) {
+      if (err instanceof CompileError) {
+        if (this.ctx.readsNever(standing))
+          try {
+            return operand ? this.ctx.operand(e) : this.ctx.value(e);
+          } catch {
+          } finally {
+            this.ctx.tables().typing.asNever = false;
+          }
+        this.ctx.doubts(err, e, { of: "expr", node: e });
+      }
+      throw err;
     } finally {
+      if (unrun) this.ctx.tables().typing.unrunning--;
       this.ctx.forgetFacts();
     }
   }
@@ -299,10 +481,14 @@ export class Expecting<C extends Context> {
     name: string,
   ): Ref<Body> | undefined {
     const tb = this.ctx.tables();
+    if (table === "getters" || table === "setters") {
+      const found = accessorId(tb.arenas, tb.arenas.classOf(id), table, name);
+      return found !== undefined ? tb.arenas.bodyOf(found) : undefined;
+    }
     return inherited(tb.arenas, tb.arenas.classOf(id), table, name);
   }
 
-  // The body a class or a base it embeds declares under `name` in one of its tables.
+  // The body a class runs for `name` in one of its tables, declared there or in a base it embeds.
   /** @throws {CompileError} */
   inheritedOf(
     this: Mut<this>,
@@ -311,7 +497,10 @@ export class Expecting<C extends Context> {
     name: string,
   ): Ref<Body> | undefined {
     const id = this.ctx.classOf(t);
-    return this.inheritedIn(id, table, name);
+    const found = this.inheritedIn(id, table, name)?.bodyId;
+    if (found === undefined) return undefined;
+    const runs = wholeOf(this.ctx.tables(), id, found);
+    return this.ctx.view().arenas.bodyOf(runs);
   }
 
   // Whether a class's values order through a `compare` method, as '@derive(Ord)' writes.
@@ -542,9 +731,99 @@ export class Expecting<C extends Context> {
     }
   }
 
+  // An object literal lowered to an instance of its own class, where one of its methods meets a
+  // field: the literal again with each method an arrow, which a field can hold. One using `this`,
+  // a generator or an accessor can't be an arrow, and fitting the type then refuses it.
+  withArrows(this: Mut<this>, e: Ref<Expr>, t: Type): Expr | undefined {
+    if (!madeLiteral(e) || e.kind !== "new" || e.callee.kind !== "ident")
+      return undefined;
+    const met = this.ctx.tables().typing.unfolded(t);
+    let shapes: ObjectType[] = [];
+    const r = recOf(this.typing(), met);
+    const members = r?.kind === "union" ? r.members : [met];
+    for (const m of members) {
+      const shape = this.ctx.tables().typing.unfolded(m);
+      if (this.typing().kindOf(shape) === "object")
+        shapes.push(shape as ObjectType);
+    }
+    if (shapes.length !== 1) return undefined;
+    const name = e.callee.name;
+    const id = this.ctx.classes().get(name) ?? this.ctx.definedClass(name);
+    if (id === undefined) return undefined;
+    let props: ObjectProp[] = [];
+    let given: usize = 0;
+    let stored = false;
+    let node = cloneClassNode(this.ctx.view().arenas.classNodeOf(id));
+    while (node.members.length > 0) {
+      const m = node.members.shift()!;
+      if (m.kind === "constructor") continue;
+      const at = { start: m.start, end: m.end };
+      if (m.kind === "field") {
+        if (e.args === undefined || given >= e.args.length) return undefined;
+        props.push({
+          id: nextId(this.ctx.tables().ids),
+          kind: "property",
+          key: m.name.clone(),
+          value: cloneExpr(e.args[given]!),
+          ...at,
+        });
+        given++;
+        continue;
+      }
+      if (m.kind !== "method" || m.body === undefined || m.generator)
+        return undefined;
+      if (typeof m.name !== "string") return undefined;
+      const key = m.name.clone();
+      const body = m.body!;
+      if (
+        someNode(
+          { of: "stmts", node: body },
+          (n) => n.of === "expr" && n.node.kind === "this",
+        )
+      )
+        return undefined;
+      if (this.typing().field(shapes[0]!, key) !== undefined) stored = true;
+      // Its class keeps the method, checked on its own, so the arrow's nodes are new ones.
+      const arrow = renumbered(
+        {
+          id: m.id,
+          kind: "arrow",
+          move: false,
+          async: m.modifiers.includes("async"),
+          typeParams: m.typeParams,
+          params: m.params,
+          returnType: m.returnType,
+          body,
+          ...at,
+        },
+        this.ctx.tables().ids,
+      );
+      props.push({
+        id: nextId(this.ctx.tables().ids),
+        kind: "property",
+        key,
+        value: arrow,
+        ...at,
+      });
+    }
+    if (!stored) return undefined;
+    return this.ctx.tables().rewrites.replace(e, {
+      id: e.id,
+      kind: "object",
+      props,
+      start: e.start,
+      end: e.end,
+    });
+  }
+
   // An object literal's computed keys are known first, but a dictionary's are read as it runs.
   /** @throws {CompileError} */
   expectKeyed(this: Mut<this>, e: Ref<Expr>, t: Type): void {
+    const stored = this.withArrows(e, t);
+    if (stored !== undefined) {
+      this.expectNow(stored, t);
+      return;
+    }
     if (e.kind === "object" && this.ctx.writesOut(e)) this.noteLentWhole(e, t);
     if (
       e.kind === "object" &&
@@ -659,6 +938,7 @@ export class Expecting<C extends Context> {
     ) {
       const arg826_1 = this.typing().callableOf.get(stored.of)!;
       this.ctx.exprsState.expecting.setId(e.id, arg826_1);
+      if (this.typing().rec(arg826_1).returns === "void") this.ignoresResult(e);
       this.ctx.exprsState.owning.add(e.id);
       this.ctx.exprsState.wanted.setId(e.id, t);
     }
@@ -738,6 +1018,23 @@ export class Expecting<C extends Context> {
       this.ctx.exprsState.tuples.setId(e.id, t as ObjectType);
       const elements = this.typing().elementsOf(t as ObjectType);
       this.expectParts(e, elements);
+    }
+    if (
+      box === undefined &&
+      (e.kind === "conditional" || (e.kind === "binary" && e.op === "??"))
+    ) {
+      const whole = this.typing().unfold(t);
+      const lent = isRefType(this.typing(), whole)
+        ? this.typing().unfold(this.typing().rec(whole).to)
+        : whole;
+      if (kindOf(this.typing(), lent) === "union") {
+        this.ctx.exprsState.wanted.setId(e.id, t);
+        // A side that chooses in turn meets the union too, so that no choice loses a member.
+        if (e.kind === "binary") {
+          if (chooses(e.left)) this.ctx.expect(e.left, t);
+          if (chooses(e.right)) this.ctx.expect(e.right, t);
+        }
+      }
     }
     if (e.kind === "conditional") {
       this.ctx.expect(e.then, t);
@@ -829,6 +1126,49 @@ export class Expecting<C extends Context> {
         i++;
       }
     }
+  }
+
+  // Notes that a cast makes each value `e` chooses from a `to`, for `asCast`.
+  choicesCast(this: Mut<this>, e: Ref<Expr>, to: Numeric): void {
+    this.ctx.exprsState.castAs.set(e.id, to);
+    if (e.kind === "conditional") {
+      this.choicesCast(e.then, to);
+      this.choicesCast(e.else, to);
+    }
+    if (e.kind === "binary" && e.op === "??") {
+      this.choicesCast(e.left, to);
+      this.choicesCast(e.right, to);
+    }
+    if (e.kind === "nonNull" || e.kind === "unsafe")
+      this.choicesCast(e.expr, to);
+    if (e.kind === "match")
+      for (const arm of e.arms) {
+        if (arm.body.kind !== "block") this.choicesCast(arm.body, to);
+        else for (const x of armReturns(arm.body)) this.choicesCast(x, to);
+      }
+  }
+
+  // The type of `e`, one of several values a cast chooses from: a number literal takes the type it is
+  // cast to, since as an i64 or an f64 it would be another member of their union, which the cast
+  // refuses as the program runs. Not when nothing `beside` it is of that type, which the cast
+  // refuses while compiling.
+  /** @throws {CompileError} */
+  asCast(this: Mut<this>, e: Ref<Expr>, type: Type, beside: Ref<Type[]>): Type {
+    const to = this.ctx.exprsState.castAs.get(e.id);
+    if (to === undefined || to === type) return type;
+    let held: Type[] = [];
+    for (const t of beside) {
+      const read = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+      const lowered = this.ctx.tables().typing.lower(read);
+      for (const m of membersOf(this.typing(), lowered))
+        if (m !== "null") held.push(m);
+    }
+    if (held.length > 0 && !held.includes(to)) return type;
+    const whole = e.kind === "conditional" || e.kind === "match";
+    return (whole || this.ctx.literalOnly(e, isFloat(to))) &&
+      this.ctx.adapt(e, to)
+      ? to
+      : type;
   }
 
   // Each value a match arm gives is expected to be `t`: its body, or each `return` in its block,
@@ -1083,6 +1423,7 @@ export class Expecting<C extends Context> {
   /** @throws {CompileError} */
   private effectWritten(this: Mut<this>, e: Ref<Expr>): void {
     if (e.kind === "call") {
+      this.ignoresResult(e.callee);
       const { type } = this.ctx.call(e);
       // A parse read only to check the text still makes its value, which is then dropped.
       if (this.ctx.view().jsonCalls.get(e) === "parse")
@@ -1117,6 +1458,31 @@ export class Expecting<C extends Context> {
     }
   }
 
+  // Whether a choice may give what lives elsewhere, which a match then borrows, as `Places` says.
+  private choosesPlace(this: Mut<this>, e: Expr): boolean {
+    const checking = this.ctx.checking();
+    const tables = this.ctx.tables();
+    const instance = tables.arenas.instanceOf(checking);
+    const type = instance.types.get(e);
+    if (type === undefined || !tables.typing.changesApart(type)) return false;
+    const plain = rebuiltExpr(e, tables.rewrites);
+    let faults = new PlaceFaults();
+    const given = new Places(
+      tables.typing,
+      tables.arenas,
+      instance,
+      false,
+      faults,
+    ).given(plain);
+    return given !== undefined;
+  }
+
+  // Marks the result of an arrow's body as dropped by the function it is given to.
+  ignoresResult(this: Mut<this>, callback: Ref<Expr>): void {
+    if (callback.kind === "arrow" && !Array.isArray(callback.body))
+      this.ctx.exprsState.ignored.add((callback.body as Expr).id);
+  }
+
   // `match`: the subject is read once, then each arm's pattern is tried in order, binding names
   // in the arm's own scope, then its guard. Every value of the subject's type must be covered.
   // Used as a statement, its arms may give nothing. Matching a value just made, the bindings own
@@ -1128,22 +1494,26 @@ export class Expecting<C extends Context> {
     wanted: boolean,
   ): Type {
     const subject = this.ctx.read(e.subject);
+    const chosen = this.choosesPlace(cloneExpr(e.subject));
     const checkingNow = this.ctx.checking();
     const tbNow = this.ctx.tables();
     const instNow = tbNow.arenas.instanceOf(checkingNow);
-    const owning = made(
-      tbNow.typing,
-      instNow.types,
-      instNow.coercions,
-      instNow.calls,
-      instNow.copiesOut,
-      tbNow.computed,
-      tbNow.jsMembers,
-      tbNow.jsStatics,
-      tbNow.jsExports,
-      tbNow.rewrites,
-      cloneExpr(e.subject),
-    );
+    const owning =
+      !chosen &&
+      made(
+        tbNow.typing,
+        instNow.types,
+        instNow.coercions,
+        instNow.calls,
+        instNow.copiesOut,
+        tbNow.computed,
+        tbNow.jsMembers,
+        tbNow.jsStatics,
+        tbNow.jsExports,
+        tbNow.rewrites,
+        cloneExpr(e.subject),
+      );
+    this.readsShared = this.sharedPlace(e.subject);
     let given: [Expr, Type][] = [];
     // Its arms may stop where nothing else is pending, and its subject stays where it was read
     // across the pause: a value it owns, or a place rooted at a variable.
@@ -1225,9 +1595,17 @@ export class Expecting<C extends Context> {
         if (given[i]![1] !== numeric && this.ctx.adapt(given[i]![0], numeric))
           types[i] = numeric;
     }
-    for (let i = 0; i < given.length; i++) given[i]![1] = types[i]!;
     let same = true;
     for (const t of types) if (t !== types[0]) same = false;
+    if (!same) {
+      for (let i = 0; i < given.length; i++) {
+        const own = types[i]!;
+        const beside = types.filter((t) => t !== own);
+        types[i] = this.asCast(given[i]![0], own, beside);
+      }
+      same = types.every((t) => t === types[0]);
+    }
+    for (let i = 0; i < given.length; i++) given[i]![1] = types[i]!;
     const type = same
       ? types[0]!
       : this.ctx.tables().typing.unionType([...types]);
@@ -1311,6 +1689,79 @@ export class Expecting<C extends Context> {
     if (wanted) return this.ctx.value(became);
     this.ctx.effect(became);
     return "void";
+  }
+
+  // A pipe whose right side pauses, as that right side and the constant holding what `%` is while it
+  // runs, if any. As in `pipe`, a place is written for each `%`, and each copy given in `topics`,
+  // but where reading it later could give another value: a copy of it is held, or a borrow.
+  /** @throws {CompileError} */
+  pipeParts(
+    this: Mut<this>,
+    e: Ref<Pipe>,
+  ): { name: string | undefined; body: Expr; topics: Expr[] } {
+    let found = new Rewrites();
+    const marks = this.topicsOf(e.body);
+    const place = this.freshCopy(e.value);
+    let type: Type | undefined = undefined;
+    if (readsPlace(place)) {
+      try {
+        type = this.ctx.value(place);
+      } catch (err) {
+        // It is given again where the constant is checked.
+        if (!(err instanceof CompileError)) throw err;
+      }
+    }
+    const steady = type !== undefined && this.steady(place);
+    const copied = type !== undefined && this.typing().isCopy(type);
+    if (
+      !steady ||
+      copied ||
+      (marks.length > 1 && this.runsGetter(place, true)) ||
+      this.assigns(e.body, place)
+    ) {
+      const name = `${steady && !copied ? "lent" : "piped"} ${e.id}`;
+      for (const { id, start, end } of marks)
+        found.replaceAt(id, { id, kind: "ident", name, start, end });
+      const body = rebuiltExpr(cloneExpr(e.body), found);
+      return { name, body, topics: [] };
+    }
+    const hidden = this.hides(e.body, place);
+    if (hidden?.kind === "ident")
+      throw catalogued(
+        "E0004",
+        "expr.pipeTopicHidden",
+        [hidden.name],
+        hidden.start,
+        hidden.end,
+      );
+    let topics: Expr[] = [];
+    for (const mark of marks) {
+      const copy = spanned(this.freshCopy(place), mark);
+      const placed = found.replaceAt(mark.id, copy);
+      this.substitutedIn(placed);
+      topics.push(placed);
+    }
+    const body = rebuiltExpr(cloneExpr(e.body), found);
+    return { name: undefined, body, topics };
+  }
+
+  // A pipe's own `%`s, in its right side and in the left side of a pipe inside it.
+  /** @throws {CompileError} */
+  private topicsOf(this: Mut<this>, body: Ref<Expr>): Expr[] {
+    let out: Expr[] = [];
+    for (const event of topicEvents(body, new Rewrites())) {
+      if (event.assigned)
+        throw catalogued(
+          "E0004",
+          "expr.pipeTopicAssign",
+          [],
+          event.node.start,
+          event.node.end,
+        );
+      if (event.walk) out.push(...this.topicsOf(event.node));
+      else out.push(cloneExpr(event.node));
+    }
+    return out;
   }
 
   // A place as a path: its variable or `this`, then its fields, cut where an element is read,
@@ -1428,7 +1879,8 @@ export class Expecting<C extends Context> {
   private steady(this: Mut<this>, e: Ref<Expr>): boolean {
     if (!this.ctx.place(e) || this.runsGetter(e, false)) return false;
     let steps: PlaceStep[] = [];
-    this.placeRoot(e, steps);
+    const root = this.placeRoot(e, steps);
+    if (root.kind !== "ident" && root.kind !== "this") return false;
     for (const step of steps)
       if (step.index !== "" && step.index !== "int" && step.index !== "ident")
         return false;
@@ -1606,10 +2058,15 @@ export class Expecting<C extends Context> {
   pattern(
     this: Mut<this>,
     p: Ref<Pattern>,
-    type: Type,
+    declared: Type,
     borrowing: boolean,
     noMove: boolean,
+    shared = false,
   ): void {
+    if (shared) this.readsShared = true;
+    const type = this.readsShared
+      ? this.ctx.tables().typing.readShared(declared)
+      : declared;
     const whole = recOf(this.typing(), type);
     const members: Type[] =
       whole?.kind === "union" ? whole.members.slice() : [type];
@@ -1681,7 +2138,12 @@ export class Expecting<C extends Context> {
             false,
             true,
           );
-        const mustBorrow = borrowing || (noMove && nonCopyable);
+        // A choice's value may be a copy of a holder only lent to be read, whose `Mut` a name
+        // owning it could change through.
+        const mustBorrow =
+          borrowing ||
+          (noMove && nonCopyable) ||
+          (this.readsShared && typingNow.holdsMut(type));
         const bound =
           mustBorrow && !this.typing().isCopy(type)
             ? this.ctx.tables().typing.refType(type, false)
@@ -1701,7 +2163,8 @@ export class Expecting<C extends Context> {
         }
       }
       case "literal": {
-        if (p.value.kind === "null") {
+        // `undefined` is the one name a literal pattern holds.
+        if (p.value.kind === "null" || p.value.kind === "ident") {
           if (!optional) throw this.neverMatches(p, type);
           this.ctx.value(p.value);
           {
@@ -1840,7 +2303,9 @@ export class Expecting<C extends Context> {
       case "typed": {
         const preset = this.ctx.tables().unionArms.get(p.id);
         const wanted =
-          preset !== undefined ? preset : this.ctx.resolveType(p.type);
+          preset !== undefined
+            ? this.ctx.typeHere(preset)
+            : this.ctx.resolveType(p.type);
         let held: Type[] = [];
         for (const m of members)
           if (this.ctx.tables().typing.fits(m, wanted)) held.push(m);
@@ -2203,9 +2668,13 @@ export class Expecting<C extends Context> {
             (f) => f.name === keys[i],
           )!.type,
         );
-      const ft = this.ctx.tables().typing.unionType(held);
+      const written = this.ctx.tables().typing.unionType(held.slice());
+      const ft = looksInside(p.props[i]!.value)
+        ? openedUnion(this.ctx.tables().typing, written, held)
+        : written;
+      this.refuseRebuilt(shapes, keys[i]!, ft, p.props[i]!.value);
       // Below a type parameter the field may be stored as more than its bound reads.
-      let apart = cantMove;
+      let apart = cantMove || ft !== written;
       if (!apart) {
         const shape = this.ctx.tables().typing.lower(shapes[0]!);
         const stored =
@@ -2232,6 +2701,17 @@ export class Expecting<C extends Context> {
         named.end,
       );
     const restType = this.restOf(shapes[0]!, keys, named);
+    // The object is a new one, so what is only borrowed goes into it as a copy.
+    const inner =
+      borrowing || cantMove ? this.typing().holdsInterior(restType) : undefined;
+    if (inner !== undefined)
+      throw catalogued(
+        "E0212",
+        "expr.restCopied",
+        [named.name, this.typing().rec(inner).which],
+        named.start,
+        named.end,
+      );
     this.pattern(named, restType, borrowing, cantMove);
     return {
       kind: "object",
@@ -2239,6 +2719,39 @@ export class Expecting<C extends Context> {
       fields,
       rest: [clonePattern(named), restType],
     };
+  }
+
+  // Below a type parameter a field may be stored as another recursive type than its bound reads,
+  // which it is copied into, as what is only moved can't be.
+  /** @throws {CompileError} */
+  private refuseRebuilt(
+    this: Mut<this>,
+    shapes: Ref<Type[]>,
+    key: string,
+    read: Type,
+    at: Ref<Pattern>,
+  ): void {
+    if (typeof read === "string") return;
+    if (!shapes.some((m) => kindOf(this.typing(), m) === "param")) return;
+    if (!this.typing().holdsMoveOnly(read)) return;
+    for (const m of shapes) {
+      const low = this.ctx.tables().typing.lower(m);
+      const shape = this.ctx.tables().typing.unfold(low);
+      const kind = kindOf(this.typing(), shape);
+      if (kind !== "object" && kind !== "class") continue;
+      const stored = this.typing().field(shape as ObjectType | ClassType, key);
+      if (
+        stored !== undefined &&
+        this.ctx.tables().typing.rebuilds(stored.type, read)
+      )
+        throw catalogued(
+          "E0101",
+          "expr.neverRebuilt",
+          [this.typing().show(stored.type), this.typing().show(read)],
+          at.start,
+          at.end,
+        );
+    }
   }
 
   // The object of a shape's public fields that an object pattern's `...rest` takes.
@@ -3184,7 +3697,7 @@ export class Expecting<C extends Context> {
       throw catalogued(
         "E0208",
         "expr.readOnlyProperty",
-        [target.name],
+        [shownName(target.name)],
         target.start,
         target.end,
       );
@@ -3240,15 +3753,24 @@ export class Expecting<C extends Context> {
     name: string,
     at: Ref<Span>,
   ): void {
+    const kept = this.internal(declaring, name, at);
     // Only delegation reads the embedded collection, from wherever the class is used, and only an
     // 'await using' declaration's scope writes the liveness marker.
     if (
       name === EMBEDDED ||
       name === LIVE ||
-      this.accessible(access, declaring, name)
+      (!kept && this.accessible(access, declaring, name))
     )
       return;
     const shown = this.typing().rec(declaring).name;
+    if (kept)
+      throw catalogued(
+        "E0709",
+        "expr.stdMember",
+        [name, shown],
+        at.start,
+        at.end,
+      );
     if (name.startsWith("#"))
       throw catalogued(
         "E0709",
@@ -3263,6 +3785,65 @@ export class Expecting<C extends Context> {
       [name, shown],
       at.start,
       at.end,
+    );
+  }
+
+  // Whether the class whose code this is extends `declaring`.
+  private extending(this: Mut<this>, declaring: ClassType): boolean {
+    const owner = this.ctx.st.owner;
+    if (owner === undefined) return false;
+    let b = this.typing().rec(owner).base;
+    while (b !== undefined) {
+      if (this.sameClass(b, declaring)) return true;
+      b = this.typing().rec(b).base;
+    }
+    return false;
+  }
+
+  // As in TypeScript, only code written inside a class calls its private or protected constructor, and
+  // a class extending it calls the protected one.
+  /** @throws {CompileError} */
+  constructible(
+    this: Mut<this>,
+    ctor: BodyId,
+    made: ClassType,
+    at: Ref<Span>,
+  ): void {
+    const body = this.ctx.view().arenas.bodyOf(ctor);
+    const access = body.access;
+    if (access === undefined || access === "public") return;
+    const declaring = body.accessOf ?? made;
+    if (insideClass(this.clsNode(declaring), at)) return;
+    if (access === "protected" && this.extending(declaring)) return;
+    throw catalogued(
+      "E0709",
+      access === "protected"
+        ? "expr.protectedConstructor"
+        : "expr.privateConstructor",
+      [this.typing().rec(declaring).name],
+      at.start,
+      at.end,
+    );
+  }
+
+  // Whether code outside std, a macro's included, wrote the name of a `__` member of a class of std's,
+  // which std keeps to itself.
+  /** @throws {CompileError} */
+  private internal(
+    this: Mut<this>,
+    declaring: ClassType,
+    name: string,
+    at: Ref<Span>,
+  ): boolean {
+    if (!name.startsWith("__")) return false;
+    const home = this.clsNode(declaring).start;
+    const { files, keyed } = this.ctx.tables();
+    return (
+      inStd(files, home) &&
+      !inStd(files, at.start) &&
+      (!LOWERED.has(name) ||
+        keyed.has(at.end) ||
+        textAt(files, at).endsWith(name))
     );
   }
 
@@ -3289,13 +3870,7 @@ export class Expecting<C extends Context> {
       (owner !== undefined && this.sameClass(owner, declaring))
     )
       return true;
-    if (access === "protected" && owner !== undefined) {
-      let b = this.typing().rec(owner).base;
-      while (b !== undefined) {
-        if (this.sameClass(b, declaring)) return true;
-        b = this.typing().rec(b).base;
-      }
-    }
+    if (access === "protected" && this.extending(declaring)) return true;
     // A base reaches a subclass's implementation of its abstract member.
     if (
       access !== "protected" ||

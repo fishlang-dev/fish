@@ -1,7 +1,7 @@
 import { type InstanceId } from "./arenas.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import type { Expr, Span, Stmt } from "./parser.fsh";
-import { ARRAY, DYN, Conversions } from "./layout.fsh";
+import { ARRAY, DYN, Conversions, returnOf } from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
   cEnumMembers,
@@ -20,6 +20,7 @@ import {
 } from "./typing.fsh";
 import {
   type CodegenHost,
+  AWAITING,
   CLOSING,
   Resume,
   UNWINDS,
@@ -34,6 +35,11 @@ import {
 import { Transfers } from "./transfers.fsh";
 import { START_UP } from "./startup.fsh";
 import { cloneParam } from "./rebuild.fsh";
+
+// Which way a socket's wait goes, as the runtime's `writing` takes it.
+function sending(method: string): string {
+  return method === "write" || method === "sendTo" ? "1" : "0";
+}
 
 // Async code: polls and suspends, combined and grouped futures, cancellation, and each poll's
 // step.
@@ -104,17 +110,21 @@ export class Futures<H extends CodegenHost> {
     }
     if (this.host.inst(i).throws === undefined) {
       const part3 = this.host.inst(i).returns;
-      return this.host.llvm(part3);
+      return returnOf(this.host.tables.typing, part3);
     }
     const part4 = this.host.inst(i).returns;
     const part5 = this.host.inst(i).throws!;
     return this.host.throwing(part4, part5);
   }
 
-  // Opens the region of a `try` with a `finally`, the innermost until its `finally` is emitted.
-  enter(this: Mut<this>): void {
+  // Opens the region of a `try` with a `finally`, the innermost until its `finally` is emitted. One
+  // that pauses before it carries on keeps how it was left in the frame, at `chosen` and `slots`.
+  enter(
+    this: Mut<this>,
+    chosen: string = this.host.alloca("i32"),
+    slots: Map<string, { slot: string; type: Type }> = new Map(),
+  ): void {
     const label = this.host.label();
-    const chosen = this.host.alloca("i32");
     this.host.finallies.push({
       label,
       chosen,
@@ -123,7 +133,7 @@ export class Futures<H extends CodegenHost> {
       handlers: this.host.handlers.length,
       depth: this.host.scopes.length,
       floor: this.host.floor,
-      slots: new Map<string, { slot: string; type: Type }>(),
+      slots,
     });
   }
 
@@ -144,9 +154,9 @@ export class Futures<H extends CodegenHost> {
   resumeExit(this: Mut<this>, r: Ref<Resume>): void {
     if (r.how === "branch") this.host.emit(`br label %${r.to}`);
     else if (r.how === "jump") this.jump(r.to, r.depth);
-    else if (r.how === "return") {
+    else if (r.how === "return" || r.how === "cancel") {
       const kept = r.slot !== "" ? this.unstash(r.slot, r.type) : undefined;
-      this.leave(kept);
+      this.leave(kept, r.how === "cancel");
     } else {
       const error = this.unstash(r.slot, r.type);
       this.route(error, r.type);
@@ -158,7 +168,10 @@ export class Futures<H extends CodegenHost> {
     const at = this.host.finallies.length - 1;
     let slot = this.host.finallies[at]!.slots.get(key)?.slot;
     if (slot === undefined || slot === "") {
+      const outer = this.host.leavingNow;
+      this.host.leavingNow = true;
       slot = this.host.alloca(this.host.llvm(type));
+      this.host.leavingNow = outer;
       this.host.finallies[at]!.slots.set(key, { slot, type });
     }
     this.host.emit(`store ${this.host.llvm(type)} ${v}, ptr ${slot}`);
@@ -236,8 +249,13 @@ export class Futures<H extends CodegenHost> {
     this.host.startBlock(ok);
   }
 
-  // Leaves the function being emitted with a value, or with none, through any `finally`.
-  leave(this: Mut<this>, v: string | undefined): void {
+  // Leaves the function being emitted with a value, or with none, through any `finally`; or when
+  // `cancelled`, as its cancel does, which drops the generator of each loop it leaves.
+  leave(
+    this: Mut<this>,
+    v: string | undefined,
+    cancelled: boolean = false,
+  ): void {
     const asserted = this.host.bodyAt(this.host.current).returnType;
     if (
       asserted?.kind === "predicate" &&
@@ -255,8 +273,9 @@ export class Futures<H extends CodegenHost> {
     if (v !== undefined) this.host.letGo(v, held);
     if (inner) {
       const kept = v === undefined ? undefined : this.stash("return", gives, v);
-      this.exit("return", {
-        how: "return",
+      const how: Resume["how"] = cancelled ? "cancel" : "return";
+      this.exit(how, {
+        how,
         to: "",
         depth: 0,
         slot: kept !== undefined ? kept : "",
@@ -356,6 +375,18 @@ export class Futures<H extends CodegenHost> {
     to: Type,
     site: Span | undefined = undefined,
   ): void {
+    const outer = this.host.leavingNow;
+    this.host.leavingNow = true;
+    this.leaves(error, to, site);
+    this.host.leavingNow = outer;
+  }
+
+  private leaves(
+    this: Mut<this>,
+    error: string,
+    to: Type,
+    site: Span | undefined,
+  ): void {
     // The innermost `finally`, when there is one; with none, `at` is never read.
     const at =
       this.host.finallies.length > 0 ? this.host.finallies.length - 1 : 0;
@@ -367,14 +398,18 @@ export class Futures<H extends CodegenHost> {
       : this.host.handlers.length > 0
         ? this.host.handlers[this.host.handlers.length - 1]!.floor
         : 0;
-    let reversed = this.host.pending.slice(kept as i64);
-    reversed.reverse();
-    for (const p of reversed) {
-      const v = this.transfers().released(p);
-      this.host.dispose(v, p.type);
-    }
+    const handler = this.host.handlers.at(-1);
+    const depth = toRegion
+      ? this.host.finallies[at]!.depth
+      : (handler?.depth ?? 0);
+    // Taken off as each is dropped, so a disposer that panics leaves it be, then put back for the
+    // code this way out skips.
+    const pending = this.host.pending.map((p) => ({ ...p }));
+    this.transfers().unwound(depth, kept, (cg, from, _to) =>
+      new Transfers(cg).settle(from),
+    );
+    this.host.pending = pending;
     if (toRegion) {
-      this.transfers().drop(this.host.finallies[at]!.depth);
       const kept = this.stash("error", to, error);
       this.exit("error", {
         how: "error",
@@ -385,8 +420,6 @@ export class Futures<H extends CodegenHost> {
       });
       return;
     }
-    const handler = this.host.handlers.at(-1);
-    this.transfers().drop(handler?.depth ?? 0);
     if (handler !== undefined) {
       this.host.emit(
         `store ${this.host.llvm(to)} ${error}, ptr ${handler.slot}`,
@@ -444,7 +477,7 @@ export class Futures<H extends CodegenHost> {
   // A poll result with `tag`, and the value or the error it carries.
   polled(
     this: Mut<this>,
-    f: FutureType,
+    f: FutureType | HandleType,
     tag: u8,
     v?: string,
     error?: string,
@@ -473,68 +506,62 @@ export class Futures<H extends CodegenHost> {
     return made;
   }
 
-  // `await p`: the future moves into its slot in the frame, and is polled there, here and at
-  // each later poll of this one until it is done. While it is pending, so is this future. Its
-  // value comes out, or its error is raised; either way it is finished, and dropped.
-  awaitFuture(
-    this: Mut<this>,
-    e: Ref<Extract<Expr, { kind: "unary" }>>,
-  ): string | undefined {
-    const inner = this.host.valueType(e.operand) as
-      FutureType | HandleType | DynType;
-    const field = this.host.cur().frame!.awaits.get(e)!;
-    const at = `%await${field}`;
-    const line = `store ${this.host.llvm(inner)} ${this.transfers().owned(e.operand)}, ptr ${at}`;
-    this.host.emit(line);
-    this.transfers().settle();
-    this.host.scopes[this.host.scopes.length - 1]!.held.push({
-      slot: at,
-      type: inner,
-    });
-    return this.suspend(inner, at, field, e);
+  // Notes a state the function being emitted can be paused in, and so cancelled in: awaiting the
+  // future in frame field `field`, or with `void`, stopped at a loop for other tasks to run.
+  stoppedAt(this: Mut<this>, state: usize, field: usize, type: Type): void {
+    const known = this.host.awaitsOf.get(this.host.current);
+    let awaits: { state: usize; field: usize; type: Type }[] =
+      known !== undefined ? [...known] : [];
+    awaits.push({ state, field, type });
+    this.host.awaitsOf.set(this.host.current, awaits);
+  }
+
+  // Has the next resume of the async generator with its frame at `frame` end it, as `return()` does.
+  closing(this: Mut<this>, frame: string): void {
+    const [was, now] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${was} = load i32, ptr ${frame}`);
+    this.host.emit(`${now} = or i32 ${was}, ${CLOSING}`);
+    this.host.emit(`store i32 ${now}, ptr ${frame}`);
+  }
+
+  // Leaves, resumed by its cancel, as a `return` would; else goes on to `go`.
+  quitIfClosing(this: Mut<this>, go: string): void {
+    const quit = this.host.label();
+    this.host.emit(`br i1 %closing, label %${quit}, label %${go}`);
+    this.host.startBlock(quit);
+    const gives = this.gives();
+    this.leave(
+      gives === "void" || gives === "never" ? undefined : "zeroinitializer",
+      true,
+    );
   }
 
   // Polls the future in frame field `field`, at `at`, until it is done, this future or async
   // generator pending meanwhile; then it is finished and dropped, and gives its value, or its
-  // error is raised at `e`.
+  // error is raised at `e`, unless the slot `lost.chosen` holds `lost.thrown`: then it is
+  // dropped, going on at `lost.go`.
   suspend(
     this: Mut<this>,
     inner: FutureType | HandleType | DynType,
     at: string,
     field: usize,
     e: Ref<Expr>,
+    lost?: { chosen: string; thrown: i64; go: string },
   ): string | undefined {
     // A boxed future polls as a future giving and throwing what its Promise does.
     const shape = this.boxedShape(inner);
     const poll = this.host.label();
-    // An async generator may have moved since a `next()` left it here.
-    const back =
-      this.host.cur().generator !== undefined ? this.host.label() : poll;
-    this.host.resumeAt(back);
+    this.host.resumeAt(poll);
     const resumed = this.host.resuming!.resumes.length;
-    if (!this.host.awaitsOf.has(this.host.current))
-      this.host.awaitsOf.set(this.host.current, []);
-    this.host.awaitsOf.set(this.host.current, [
-      ...this.host.awaitsOf.get(this.host.current)!,
-      { state: resumed, field, type: inner },
-    ]);
+    this.stoppedAt(resumed, field, inner);
     this.host.emit(`br label %${poll}`);
-    if (back !== poll) {
-      this.host.startBlock(back);
-      this.stayedPut(e, poll);
-    }
     this.host.startBlock(poll);
     // Resumed by its cancel, which has cancelled what it awaits, it leaves from here as a
     // `return` would, through each `finally` around it, dropping what is live. A future giving a
     // value gives an empty one, which its cancel drops with nothing to free.
     if (this.closesAtAwaits()) {
-      const [quit, go] = [this.host.label(), this.host.label()];
-      this.host.emit(`br i1 %closing, label %${quit}, label %${go}`);
-      this.host.startBlock(quit);
-      const gives = this.gives();
-      this.leave(
-        gives === "void" || gives === "never" ? undefined : "zeroinitializer",
-      );
+      const go = this.host.label();
+      this.quitIfClosing(go);
       this.host.startBlock(go);
     }
     const step = this.pollStep(inner, at, { start: e.start, end: e.end });
@@ -542,7 +569,9 @@ export class Futures<H extends CodegenHost> {
     // `yieldNow` asks to be polled again at once, behind whatever else is waiting.
     if (inner === YIELD_NOW) this.host.emit("call void @fsh_rt_wake(ptr %cx)");
     this.transfers().dropUnframed();
-    this.host.emit(`store i32 ${resumed}, ptr %state`);
+    const awaiting: usize =
+      this.host.cur().generator !== undefined ? AWAITING : 0;
+    this.host.emit(`store i32 ${resumed + awaiting}, ptr %state`);
     const resultType2 = this.resultType(this.host.current);
     const pollOf2 = this.pollOf(this.host.current);
     const line = `ret ${resultType2} ${this.polled(pollOf2, 0)}`;
@@ -558,6 +587,18 @@ export class Futures<H extends CodegenHost> {
       this.host.startBlock(step.failed);
       const error = step.error(this.host);
       finish(this.host);
+      if (lost !== undefined && lost.thrown >= 0) {
+        const [by, same] = [this.host.temp(), this.host.temp()];
+        const [drop, raise] = [this.host.label(), this.host.label()];
+        this.host.emit(`${by} = load i32, ptr ${lost.chosen}`);
+        this.host.emit(`${same} = icmp eq i32 ${by}, ${lost.thrown}`);
+        this.host.emit(`br i1 ${same}, label %${drop}, label %${raise}`);
+        this.host.startBlock(drop);
+        const throws = this.host.tables.typing.rec(shape).throws!;
+        if (this.host.needsDrop(throws)) this.host.dispose(error, throws);
+        this.host.emit(`br label %${lost.go}`);
+        this.host.startBlock(raise);
+      }
       this.raised(e, error);
     } else if (inner !== YIELD_NOW && inner !== SLEEP) {
       this.host.startBlock(step.failed);
@@ -569,24 +610,10 @@ export class Futures<H extends CodegenHost> {
     return v;
   }
 
-  // A `next()` dropped before it finished, as the loser of a race is, leaves its generator paused
-  // at an `await` with the future it awaits in the frame. That future, and what it awaits in
-  // turn, may point anywhere into the frame, so going on from there in another place would read
-  // where the frame was: the generator panics instead, as `%frame.moved` from its resume tells.
-  stayedPut(this: Mut<this>, e: Ref<Expr>, poll: string): void {
-    const moved = this.host.label();
-    this.host.emit(`br i1 %frame.moved, label %${moved}, label %${poll}`);
-    this.host.startBlock(moved);
-    const place = this.host.where({ start: e.start, end: e.end });
-    const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${place}:\nasync generator moved while paused at this 'await', by a 'next()' dropped before it finished; keep it where it is until a 'next()' finishes (an array that grows moves what it holds), or hold it as a 'Dyn<AsyncGenerator<T>>', which stays in one place\n`)})`;
-    this.transfers().unwinding(line);
-    this.host.emit("unreachable");
-  }
-
-  // The same dropped `next()` cancels what its generator awaits, and an async function that can
-  // stop inside a `try` with a `finally` leaves through it then, finished, as if its drop came
-  // next. The generator keeps it, so a later `next()` polls it once more: it panics there, where
-  // a function with no `finally` to run goes on.
+  // A `next()` dropped before it finished, as the loser of a race is, cancels what its generator
+  // awaits, and an async function that can stop inside a `try` with a `finally` leaves through it
+  // then, finished, as if its drop came next. The generator keeps it, so a later `next()` polls it
+  // once more: it panics there, where a function with no `finally` to run goes on.
   resumedClosed(this: Mut<this>, i: InstanceId): void {
     const [start, end] = [this.host.bodyAt(i).start, this.host.bodyAt(i).end];
     const place = this.host.where({ start, end });
@@ -701,9 +728,11 @@ export class Futures<H extends CodegenHost> {
       this.host.emit(`${over} = icmp eq i32 ${d}, 2`);
       this.host.emit(`br i1 ${over}, label %${skip}, label %${go}`);
       this.host.startBlock(go);
-      this.host.emit(`store i32 1, ptr ${doneAt}`);
+      // Marked waiting only once its poll says so: one that panics has nothing left to cancel.
+      this.host.emit(`store i32 2, ptr ${doneAt}`);
       const step = this.pollStep(f, futureAt, { start: at.start, end: at.end });
       this.host.startBlock(step.waiting);
+      this.host.emit(`store i32 1, ptr ${doneAt}`);
       // `yieldNow` asks to be polled again at once, behind whatever else is waiting.
       if (f === YIELD_NOW) this.host.emit("call void @fsh_rt_wake(ptr %cx)");
       this.host.emit(`br label %${skip}`);
@@ -909,7 +938,14 @@ export class Futures<H extends CodegenHost> {
     const waited = (cg: Mut<H>, closureRuns: boolean): string => {
       const outcome = cg.temp();
       const line3 = `call i32 @fsh_rt_group_wait(ptr ${group}, ptr %cx, ptr ${out}, ptr ${cg.panicAt({ start: at.start, end: at.end })}, i32 ${closureRuns ? 1 : 0})`;
-      new Transfers(cg).unwinding(line3, outcome);
+      // A task's panic ends the closure where it waits too.
+      new Transfers(cg).unwinding(
+        line3,
+        outcome,
+        closureRuns
+          ? (cg: Mut<H>) => new Futures(cg).cancelAt(bodyAt, body)
+          : undefined,
+      );
       return outcome;
     };
     // The first error a task threw, which the runtime's wait moved out of the group.
@@ -1202,10 +1238,11 @@ export class Futures<H extends CodegenHost> {
       this.host.emit(`${over} = icmp eq i8 ${f}, 2`);
       this.host.emit(`br i1 ${over}, label %${next}, label %${poll}`);
       this.host.startBlock(poll);
-      this.host.emit(`store i8 1, ptr ${flagAt}`);
+      this.host.emit(`store i8 2, ptr ${flagAt}`);
       const slot = futureOf_(this.host, i);
       const step = this.pollStep(dyn, slot, at);
       this.host.startBlock(step.waiting);
+      this.host.emit(`store i8 1, ptr ${flagAt}`);
       this.host.emit(`br label %${next}`);
       this.host.startBlock(step.ready);
       const v = step.value(this.host) ?? "zeroinitializer";
@@ -1386,7 +1423,52 @@ export class Futures<H extends CodegenHost> {
   // Cancels the future of type `t` at `at`, paused where it waits: it leaves the waiters of what
   // it waits on, as an abort does, passing on a wake it was given, so nothing it waited on wakes
   // the task for it or loses a wake meant for another. Its drop comes after.
-  cancelAt(this: Mut<this>, at: string, t: Type): void {
+  //
+  // A `finally` run by one cancel may panic, which skips none of its siblings' and leaves the reason
+  // of the first panic, one already unwinding here included: `first`, given by a cancel around this
+  // one, is the slot keeping that reason until all are done.
+  cancelAt(this: Mut<this>, at: string, t: Type, first?: string): void {
+    const several =
+      this.host.recOf(t)?.kind === "future" &&
+      (this.host.tables.typing.combinedOf.has(t as FutureType) ||
+        this.host.tables.typing.groupOf.has(t as FutureType));
+    if (
+      first !== undefined ||
+      this.host.panic === "abort" ||
+      (!several && !this.host.padding)
+    ) {
+      this.cancelEach(at, t, first);
+      return;
+    }
+    const kept = this.host.alloca("ptr");
+    this.host.emit(`store ptr null, ptr ${kept}`);
+    if (this.host.padding)
+      this.host.emit(`call void @fsh_rt_cancel_failed(ptr ${kept})`);
+    this.cancelEach(at, t, kept);
+    const resumes = this.host.padding ? 1 : 0;
+    this.host.emit(`call void @fsh_rt_cancel_end(ptr ${kept}, i32 ${resumes})`);
+  }
+
+  // A call that cancels, going on past a panic in it when `first` keeps the reason.
+  cancelCall(this: Mut<this>, call: string, first?: string): void {
+    if (first === undefined) {
+      this.host.emit(`call ${call}`);
+      return;
+    }
+    const [pad, after, caught] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.temp(),
+    ];
+    this.host.emit(`invoke ${call} to label %${after} unwind label %${pad}`);
+    this.host.startBlock(pad);
+    this.host.emit(`${caught} = landingpad { ptr, i32 } cleanup`);
+    this.host.emit(`call void @fsh_rt_cancel_failed(ptr ${first})`);
+    this.host.emit(`br label %${after}`);
+    this.host.startBlock(after);
+  }
+
+  cancelEach(this: Mut<this>, at: string, t: Type, first?: string): void {
     const r = this.host.recOf(t);
     // A boxed future through its vtable: the slot after its poll.
     if (
@@ -1405,7 +1487,7 @@ export class Futures<H extends CodegenHost> {
       this.host.emit(`${table} = extractvalue ${DYN} ${dyn}, 1`);
       this.host.emit(`${slot} = getelementptr ptr, ptr ${table}, i64 4`);
       this.host.emit(`${fn} = load ptr, ptr ${slot}`);
-      this.host.emit(`call void ${fn}(ptr ${data}, ptr %cx)`);
+      this.cancelCall(`void ${fn}(ptr ${data}, ptr %cx)`, first);
       return;
     }
     if (r?.kind !== "future" || t === YIELD_NOW) return;
@@ -1431,13 +1513,13 @@ export class Futures<H extends CodegenHost> {
         leaf.method,
       )
     ) {
-      const line5 = `call void @fsh_rt_socket_leave(ptr ${load(this.host, 1, "ptr")[1]}, ptr %cx)`;
+      const line5 = `call void @fsh_rt_socket_leave(ptr ${load(this.host, 1, "ptr")[1]}, ptr %cx, i32 ${sending(leaf.method)})`;
       this.host.emit(line5);
     } else if (leaf?.method === "next") {
       const instance = this.host.generatorOf.get(leaf.of as GeneratorType)!;
       this.host.cancelled.add(instance);
-      const line = `call void ${this.cancelSymbol(instance)}(ptr ${load(this.host, 1, "ptr")[1]}, ptr %cx)`;
-      this.host.emit(line);
+      const line = `void ${this.cancelSymbol(instance)}(ptr ${load(this.host, 1, "ptr")[1]}, ptr %cx)`;
+      this.cancelCall(line, first);
     }
     if (leaf?.signal === true) {
       const [flag] = load(this.host, frame.length - 1, "i32");
@@ -1447,7 +1529,7 @@ export class Futures<H extends CodegenHost> {
     if (leaf !== undefined || t === SLEEP) return;
     const combined = this.host.tables.typing.combinedOf.get(t as FutureType);
     if (combined !== undefined && combined.array !== undefined) {
-      this.combinedArrayCancel(at, t as FutureType, combined.array);
+      this.combinedArrayCancel(at, t as FutureType, combined.array, first);
       return;
     }
     if (combined !== undefined) {
@@ -1463,7 +1545,7 @@ export class Futures<H extends CodegenHost> {
           `${futureAt} = getelementptr ${this.host.llvm(t)}, ptr ${at}, i32 0, i32 ${1 + 3 * j}`,
         );
         this.whileWaiting(doneAt, (cg) =>
-          new Futures(cg).cancelAt(futureAt, f),
+          new Futures(cg).cancelAt(futureAt, f, first),
         );
       }
       return;
@@ -1495,7 +1577,7 @@ export class Futures<H extends CodegenHost> {
       this.host.emit(`${running} = icmp eq i32 ${state}, 0`);
       this.host.emit(`br i1 ${running}, label %${yes}, label %${after}`);
       this.host.startBlock(yes);
-      this.cancelAt(bodyAt, grouped.body);
+      this.cancelAt(bodyAt, grouped.body, first);
       this.host.emit(`br label %${after}`);
       this.host.startBlock(after);
       this.host.emit(`${group} = load ptr, ptr ${scopeAt}`);
@@ -1505,8 +1587,8 @@ export class Futures<H extends CodegenHost> {
     const instance = this.host.futureOf.get(t as FutureType);
     if (instance === undefined) return;
     this.host.cancelled.add(instance);
-    const line2 = `call void ${this.cancelSymbol(instance)}(ptr ${at}, ptr %cx)`;
-    this.host.emit(line2);
+    const line2 = `void ${this.cancelSymbol(instance)}(ptr ${at}, ptr %cx)`;
+    this.cancelCall(line2, first);
   }
 
   // A combined future over an array cancels each future its flags say is waiting.
@@ -1515,6 +1597,7 @@ export class Futures<H extends CodegenHost> {
     at: string,
     t: FutureType,
     array: ArrayType,
+    first?: string,
   ) {
     const field = (cg: Mut<H>, i: usize, j: usize, of: string) => {
       const [p, q, v] = [cg.temp(), cg.temp(), cg.temp()];
@@ -1556,7 +1639,7 @@ export class Futures<H extends CodegenHost> {
     this.host.startBlock(yes);
     const slot = this.host.temp();
     this.host.emit(`${slot} = getelementptr ${DYN}, ptr ${futures}, i64 ${i}`);
-    this.cancelAt(slot, this.host.tables.typing.rec(array).element);
+    this.cancelAt(slot, this.host.tables.typing.rec(array).element, first);
     this.host.emit(`br label %${next}`);
     this.host.startBlock(next);
     const step = this.host.temp();
@@ -1571,7 +1654,7 @@ export class Futures<H extends CodegenHost> {
   }
 
   // Drops the value or the error in a finished future's poll result `v`.
-  dropPolled(this: Mut<this>, v: string, future: FutureType) {
+  dropPolled(this: Mut<this>, v: string, future: FutureType | HandleType) {
     const type = this.host.pollType(future);
     const { gives, throws } = this.host.tables.typing.rec(future);
     const [tag, ready, failed, end] = [
@@ -1629,9 +1712,11 @@ export class Futures<H extends CodegenHost> {
         awaits.push({ state: a.state, field: a.field, type: a.type });
     const [state, done] = [this.host.temp(), this.host.label()];
     const cases = awaits.map(() => this.host.label());
+    const awaiting: usize =
+      this.host.inst(i).generator !== undefined ? AWAITING : 0;
     this.host.emit(`${state} = load i32, ptr %frame`);
     this.host.emit(
-      `switch i32 ${state}, label %${done} [ ${awaits.map((a, n) => `i32 ${a.state}, label %${cases[n as usize]!}`).join(" ")} ]`,
+      `switch i32 ${state}, label %${done} [ ${awaits.map((a, n) => `i32 ${a.state + awaiting}, label %${cases[n as usize]!}`).join(" ")} ]`,
     );
     let nAt: usize = 0;
     for (const a of awaits) {
@@ -1642,7 +1727,7 @@ export class Futures<H extends CodegenHost> {
       const future = this.host.inst(i).future;
       const part: GeneratorType | FutureType =
         future !== undefined ? future : this.host.inst(i).generator!;
-      const line2 = `${p} = getelementptr ${this.host.llvm(part)}, ptr %frame, i32 0, i32 ${a.field}`;
+      const line2 = `${p} = getelementptr ${this.host.frameType(part)}, ptr %frame, i32 0, i32 ${a.field}`;
       this.host.emit(line2);
       this.cancelAt(p, a.type);
       if (this.finalizes(i)) {
@@ -1811,7 +1896,7 @@ export class Futures<H extends CodegenHost> {
           this.host.emit(`call void @fsh_rt_sleep_cancel(ptr %cx, ptr ${at})`);
         if (socket)
           this.host.emit(
-            `call void @fsh_rt_socket_leave(ptr ${handle}, ptr %cx)`,
+            `call void @fsh_rt_socket_leave(ptr ${handle}, ptr %cx, i32 ${sending(leaf.method)})`,
           );
         this.host.emit(
           `call void @fsh_rt_signal_leave(ptr ${sig}, ptr ${flag}, ptr %cx)`,
@@ -2129,7 +2214,10 @@ export class Futures<H extends CodegenHost> {
         `switch i8 ${tag}, label %${waiting} [ i8 1, label %${ready}${fails} ]`,
       );
     } else {
-      const fn = this.host.tables.typing.combinedOf.has(inner as FutureType)
+      const combined = this.host.tables.typing.combinedOf.has(
+        inner as FutureType,
+      );
+      const fn = combined
         ? this.combinePoll(inner as FutureType)
         : this.host.tables.typing.groupOf.has(inner as FutureType)
           ? this.groupPoll(inner as FutureType)
@@ -2137,6 +2225,10 @@ export class Futures<H extends CodegenHost> {
       this.transfers().unwinding(
         `call ${this.host.pollType(shape)} ${fn}(ptr ${at}, ptr %cx)`,
         result,
+        // One of its futures panicked, so the others leave what they wait on, as a race's losers do.
+        combined
+          ? (cg: Mut<H>) => new Futures(cg).cancelAt(at, inner)
+          : undefined,
       );
       this.host.emit(
         `${tag} = extractvalue ${this.host.pollType(shape)} ${result}, 0`,
@@ -2441,7 +2533,7 @@ export class Futures<H extends CodegenHost> {
     // A library's panics all unwind, the runtime's default, whichever way the build chose: the
     // abort happens here, before C sees the unwind.
     lines.push(
-      `  ${returns === "void" ? "" : "%r = "}invoke ${this.host.llvm(returns)} ${this.host.valueSymbol(i)}(${args.join(", ")}) to label %ok unwind label %pad`,
+      `  ${returns === "void" ? "" : "%r = "}invoke ${returnOf(this.host.tables.typing, returns)} ${this.host.valueSymbol(i)}(${args.join(", ")}) to label %ok unwind label %pad`,
     );
     lines.push("ok:");
     const given = cEnumMembers(this.host.tables.typing, returns);

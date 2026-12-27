@@ -2,6 +2,24 @@
 // option if real data nests deeper
 #define FSH_JSON_DEPTH 512
 
+int32_t fsh_rt_stack_short(void);
+
+// An error's message, which every union it fails notes: a count of who holds it, then its text.
+static char *fsh_json_message(int64_t size) {
+  int64_t *block = fsh_rt_alloc(sizeof(int64_t) + size);
+  *block = 1;
+  return (char *)(block + 1);
+}
+
+static char *fsh_json_said(char *message) {
+  ((int64_t *)message)[-1]++;
+  return message;
+}
+
+static void fsh_json_unsaid(char *message) {
+  if (message && --((int64_t *)message)[-1] == 0) fsh_rt_free((int64_t *)message - 1);
+}
+
 fsh_json_in *fsh_rt_json_in(fsh_str *s) {
   fsh_json_in *r = fsh_rt_alloc(sizeof(fsh_json_in));
   // A small string's view ends with this call, so the reader keeps its own copy of the bytes.
@@ -10,6 +28,7 @@ fsh_json_in *fsh_rt_json_in(fsh_str *s) {
   r->p = s == &s_view.s ? (const unsigned char *)r->small : (const unsigned char *)s->bytes;
   r->src = s == &s_view.s ? NULL : s;
   r->n = s->length;
+  r->exact = fsh_json_exactly();
   r->at = 0;
   r->depth = 0;
   r->path_room = 64;
@@ -18,14 +37,72 @@ fsh_json_in *fsh_rt_json_in(fsh_str *s) {
   r->path_length = 1;
   r->error = NULL;
   r->error_at = -1;
-  r->weak = 0;
+  r->lost = 0;
+  r->weak = r->settled = r->forgot = r->quiet = r->unions = r->retried = r->dry = r->spent = 0;
+  r->notes = NULL;
+  r->noted = r->note_slots = 0;
   return r;
+}
+
+// What was learned at a place in the text, so that reading it again costs nothing more: with no
+// union, where the array or object starting there ends and how many values are in it; with a union,
+// the member that reads there, where its value ends and what it lost, or that none does, with the
+// error once it has been made. A union is known by its description's address, each having its own.
+typedef struct fsh_json_note {
+  int64_t at;
+  const char *of;
+  int64_t value, end, lost;
+} fsh_json_note;
+
+// A union's note is twice the member's index and one, FSH_JSON_NONE, or the address of one of these.
+#define FSH_JSON_NONE 2
+// A value's note with no union: found by its brackets alone, read as valid JSON, or no JSON, `end`
+// being where it stops being it, or where it nests too deep.
+enum { FSH_JSON_SEEN = 1, FSH_JSON_VALID = 3, FSH_JSON_BROKEN = 5, FSH_JSON_DEEP = 7 };
+typedef struct {
+  char *error;
+  int64_t error_at;
+  int32_t weak, settled, forgot;
+} fsh_json_failure;
+
+static fsh_json_note *fsh_json_noted(fsh_json_in *r, int64_t at, const char *of) {
+  uint64_t i = fsh_sip_end(fsh_sip_word(fsh_sip_word(fsh_sip_start(), (uint64_t)at), (uint64_t)(uintptr_t)of)) & (r->note_slots - 1);
+  while (r->notes[i].value && (r->notes[i].at != at || r->notes[i].of != of)) i = (i + 1) & (r->note_slots - 1);
+  return &r->notes[i];
+}
+
+static fsh_json_note fsh_json_known(fsh_json_in *r, int64_t at, const char *of) {
+  return r->noted ? *fsh_json_noted(r, at, of) : (fsh_json_note){0};
+}
+
+static fsh_json_note *fsh_json_note_down(fsh_json_in *r, int64_t at, const char *of, int64_t value, int64_t end) {
+  if (r->noted * 2 >= r->note_slots) {
+    fsh_json_note *old = r->notes;
+    int64_t slots = r->note_slots;
+    r->note_slots = slots ? slots * 2 : 16;
+    r->notes = fsh_rt_alloc(r->note_slots * sizeof(fsh_json_note));
+    memset(r->notes, 0, r->note_slots * sizeof(fsh_json_note));
+    for (int64_t i = 0; i < slots; i++) if (old[i].value) *fsh_json_noted(r, old[i].at, old[i].of) = old[i];
+    fsh_rt_free(old);
+  }
+  fsh_json_note *n = fsh_json_noted(r, at, of);
+  if (!n->value) r->noted++;
+  *n = (fsh_json_note){at, of, value, end, 0};
+  return n;
 }
 
 // The error's message, or NULL when there was none, with the reader freed.
 fsh_str *fsh_rt_json_close(fsh_json_in *r) {
   fsh_str *message = r->error ? fsh_str_of(r->error, strlen(r->error)) : NULL;
-  fsh_rt_free(r->error);
+  for (int64_t i = 0; i < r->note_slots; i++) {
+    fsh_json_note *n = &r->notes[i];
+    if (!n->of || n->value == FSH_JSON_NONE || n->value & 1) continue;
+    fsh_json_failure *f = (fsh_json_failure *)(intptr_t)n->value;
+    fsh_json_unsaid(f->error);
+    fsh_rt_free(f);
+  }
+  fsh_rt_free(r->notes);
+  fsh_json_unsaid(r->error);
   fsh_rt_free(r->path);
   fsh_rt_free(r);
   return message;
@@ -79,21 +156,24 @@ void fsh_rt_json_restore(fsh_json_in *r, int64_t *mark) {
 }
 
 // Drops the errors of a union's members once one of them was read.
-void fsh_rt_json_forget(fsh_json_in *r) {
-  fsh_rt_free(r->error);
+static void fsh_json_forget(fsh_json_in *r) {
+  fsh_json_unsaid(r->error);
   r->error = NULL;
   r->error_at = -1;
+  r->weak = r->settled = 0;
+  r->forgot = 1;
 }
 
 // Keeps an error made at the reading position, unless one from further on is kept. A weak
 // error, a value of another kind than wanted, gives way to another at the same place.
 static int32_t fsh_json_kept(fsh_json_in *r, char *message, int32_t weak) {
-  if (!r->error || r->at > r->error_at || (r->at == r->error_at && r->weak && !weak)) {
-    fsh_rt_free(r->error);
+  if (!r->spent && (!r->error || r->at > r->error_at || (r->at == r->error_at && r->weak && !weak))) {
+    fsh_json_unsaid(r->error);
     r->error = message;
     r->error_at = r->at;
     r->weak = weak;
-  } else fsh_rt_free(message);
+    r->settled = 0;
+  } else fsh_json_unsaid(message);
   return 0;
 }
 
@@ -103,7 +183,8 @@ static int32_t fsh_json_error(fsh_json_in *r, char *message) {
 
 // Text that isn't JSON, in JavaScript's words.
 static int32_t fsh_json_syntax(fsh_json_in *r) {
-  char *message = fsh_rt_alloc(96);
+  if (r->quiet) return 0;
+  char *message = fsh_json_message(96);
   if (r->at >= r->n) snprintf(message, 96, "Unexpected end of JSON input");
   else {
     unsigned char c = r->p[r->at];
@@ -115,8 +196,9 @@ static int32_t fsh_json_syntax(fsh_json_in *r) {
 }
 
 static int32_t fsh_json_expected(fsh_json_in *r, const char *what, int32_t weak) {
+  if (r->quiet) return 0;
   int64_t size = strlen(what) + r->path_length + 16;
-  char *message = fsh_rt_alloc(size);
+  char *message = fsh_json_message(size);
   snprintf(message, size, "expected %s at %.*s", what, (int)r->path_length, r->path);
   return fsh_json_kept(r, message, weak);
 }
@@ -132,8 +214,9 @@ int32_t fsh_rt_json_unlike(fsh_json_in *r, const char *what) {
 }
 
 int32_t fsh_rt_json_missing(fsh_json_in *r, const char *name) {
+  if (r->quiet) return 0;
   int64_t size = strlen(name) + r->path_length + 24;
-  char *message = fsh_rt_alloc(size);
+  char *message = fsh_json_message(size);
   snprintf(message, size, "missing field '%s' at %.*s", name, (int)r->path_length, r->path);
   return fsh_json_error(r, message);
 }
@@ -226,13 +309,12 @@ static int32_t fsh_json_wrong(fsh_json_in *r, const char *what) {
 
 // After every member of a union failed: when none got past the value's start, one error
 // naming the union says more than the last member's.
-void fsh_rt_json_settle(fsh_json_in *r, int64_t *mark, const char *what) {
-  fsh_rt_json_restore(r, mark);
-  fsh_rt_json_peek(r);
+static void fsh_json_settle(fsh_json_in *r, const char *what) {
   if (!r->error || !r->weak || r->error_at != r->at) return;
-  fsh_rt_free(r->error);
+  fsh_json_unsaid(r->error);
   r->error = NULL;
   fsh_json_expected(r, what, 1);
+  r->settled = 1;
 }
 
 int32_t fsh_rt_json_null(fsh_json_in *r) {
@@ -286,7 +368,8 @@ int32_t fsh_rt_json_int(fsh_json_in *r, __int128 *out, int32_t bits, int32_t is_
   int32_t c = fsh_rt_json_peek(r);
   if (c != '-' && !(c >= '0' && c <= '9')) return fsh_json_wrong(r, what);
   int whole;
-  int64_t bad, length = fsh_json_number(r, &whole, &bad);
+  // Every way to a length of 0 sets bad, past the analyzer's reach.
+  int64_t bad = r->at, length = fsh_json_number(r, &whole, &bad);
   if (length == 0) {
     r->at = bad;
     return fsh_json_syntax(r);
@@ -308,14 +391,29 @@ int32_t fsh_rt_json_int(fsh_json_in *r, __int128 *out, int32_t bits, int32_t is_
   unsigned __int128 one = 1, top = bits == 128 ? all : (one << bits) - 1;
   unsigned __int128 limit = is_signed ? (negative ? one << (bits - 1) : (one << (bits - 1)) - 1) : negative ? 0 : top;
   if (over || magnitude > limit) {
+    if (r->quiet) return 0;
     int64_t size = strlen(what) + r->path_length + length + 32;
-    char *message = fsh_rt_alloc(size);
+    char *message = fsh_json_message(size);
     snprintf(message, size, "%.*s doesn't fit %s at %.*s", (int)length, (const char *)p, what, (int)r->path_length, r->path);
     return fsh_json_error(r, message);
   }
   *out = negative ? (__int128)(0 - magnitude) : (__int128)magnitude;
   r->at += length;
   return 1;
+}
+
+// What reading a value can lose: each value of a key nothing reads, or digits of a number, and,
+// counting less than any of those, a field the value holds beside those the text has, or an empty one it leaves out.
+#define FSH_JSON_LOST ((int64_t)1 << 32)
+
+// Whether a number is written as no value of its type is: an f64 only where a wider integer might
+// hold it, and an f32 with digits it doesn't keep.
+static int fsh_json_rounded(double x, const char *what, const unsigned char *p, int64_t length, int whole) {
+  char out[400];
+  if (what[1] == '3') return isfinite(x) && fsh_js_strtod((const unsigned char *)out, strlen(fsh_rt_format_f32((float)x, out))) != x;
+  if (!whole || fabs(x) < 9007199254740992.0) return 0;
+  fsh_format(x, 0, out);
+  return (int64_t)strlen(out) != length || memcmp(out, p, length) != 0;
 }
 
 int32_t fsh_rt_json_float(fsh_json_in *r, double *out, const char *what) {
@@ -327,7 +425,9 @@ int32_t fsh_rt_json_float(fsh_json_in *r, double *out, const char *what) {
     r->at = bad;
     return fsh_json_syntax(r);
   }
-  *out = fsh_js_strtod(r->p + r->at, length);
+  if (r->exact && length == 5 && memcmp(r->p + r->at, "2e999", 5) == 0) *out = NAN;
+  else *out = fsh_js_strtod(r->p + r->at, length);
+  if (r->retried && fsh_json_rounded(*out, what, r->p + r->at, length, whole)) r->lost += FSH_JSON_LOST;
   r->at += length;
   return 1;
 }
@@ -430,9 +530,20 @@ int32_t fsh_rt_json_same(fsh_str *s, const char *text, int64_t n) {
 int32_t fsh_rt_json_open(fsh_json_in *r, int32_t open, const char *what) {
   if (fsh_rt_json_peek(r) != open) return fsh_json_wrong(r, what);
   if (r->depth >= FSH_JSON_DEPTH) {
-    char *message = fsh_rt_alloc(64);
+    if (r->quiet) return 0;
+    char *message = fsh_json_message(64);
     snprintf(message, 64, "JSON nested more than %d deep at position %lld", FSH_JSON_DEPTH, (long long)r->at);
     return fsh_json_error(r, message);
+  }
+  // A level of a type with many fields can take far more stack than the limit above allows for. A
+  // union's smaller member might still fit and drop what the larger one holds, so reading ends here.
+  if (fsh_rt_stack_short()) {
+    if (r->spent) return 0;
+    fsh_json_unsaid(r->error);
+    r->error = fsh_json_message(80);
+    snprintf(r->error, 80, "JSON nested too deep for the stack at position %lld", (long long)r->at);
+    r->spent = 1;
+    return 0;
   }
   r->depth++;
   r->at++;
@@ -476,9 +587,19 @@ int32_t fsh_rt_json_key(fsh_json_in *r, fsh_str **out) {
   return 1;
 }
 
-// Passes over a value of any kind, as a key nothing reads is.
-int32_t fsh_rt_json_skip(fsh_json_in *r) {
+// An array or object shorter than this is looked through again rather than noted.
+#define FSH_JSON_SHORT 64
+
+// Whether what is read now may be read again, so that noting it is worth its cost.
+static int fsh_json_rereads(fsh_json_in *r) {
+  return r->dry || (r->retried && !r->quiet);
+}
+
+// Passes over a value of any kind, adding to `values` how many it is, those in it included, or
+// making it negative where the text nests too deep.
+static int32_t fsh_json_skip(fsh_json_in *r, int64_t *values) {
   int32_t c = fsh_rt_json_peek(r);
+  ++*values;
   if (c == '"') {
     // Set though a failed read leaves it unread, as the analyzer can't see failing always gives 0.
     fsh_str *s = NULL;
@@ -488,17 +609,37 @@ int32_t fsh_rt_json_skip(fsh_json_in *r) {
   }
   if (c == '{' || c == '[') {
     int32_t close = c == '{' ? '}' : ']';
-    if (!fsh_rt_json_open(r, c, "a value")) return 0;
-    for (int32_t first = 1;; first = 0) {
-      int32_t more = fsh_rt_json_more(r, close, first);
-      if (more <= 0) return more + 1;
+    int64_t start = r->at, in = 0;
+    fsh_json_note known = fsh_json_known(r, start, NULL);
+    if (known.value > FSH_JSON_SEEN) {
+      r->at = known.end;
+      *values += known.lost;
+      if (known.value == FSH_JSON_VALID) return 1;
+      if (known.value == FSH_JSON_BROKEN) return fsh_json_syntax(r);
+      r->depth = FSH_JSON_DEPTH;
+      *values = INT64_MIN;
+      return fsh_rt_json_open(r, r->p[r->at], "a value");
+    }
+    int64_t deep = r->depth >= FSH_JSON_DEPTH;
+    int32_t more = 1, ok = fsh_rt_json_open(r, c, "a value");
+    if (deep) *values = INT64_MIN;
+    if (!ok) return 0;
+    for (int32_t first = 1; ok; first = 0) {
+      more = fsh_rt_json_more(r, close, first);
+      if (more <= 0) break;
       if (c == '{') {
         fsh_str *key = NULL;
-        if (!fsh_rt_json_key(r, &key)) return 0;
-        fsh_rt_str_release(key);
+        ok = fsh_rt_json_key(r, &key);
+        if (ok) fsh_rt_str_release(key);
       }
-      if (!fsh_rt_json_skip(r)) return 0;
+      if (ok) ok = fsh_json_skip(r, &in);
     }
+    ok = ok && more == 0;
+    if (in < 0) *values = INT64_MIN;
+    else *values += in;
+    if (!r->spent && r->at - start >= FSH_JSON_SHORT && fsh_json_rereads(r))
+      fsh_json_note_down(r, start, NULL, ok ? FSH_JSON_VALID : in < 0 ? FSH_JSON_DEEP : FSH_JSON_BROKEN, r->at)->lost = ok ? in : 0;
+    return ok;
   }
   if ((c == 't' && fsh_json_word(r, "true", 4)) || (c == 'f' && fsh_json_word(r, "false", 5)) || (c == 'n' && fsh_json_word(r, "null", 4))) return 1;
   if (c == '-' || (c >= '0' && c <= '9')) {
@@ -515,10 +656,499 @@ int32_t fsh_rt_json_skip(fsh_json_in *r) {
   return fsh_json_syntax(r);
 }
 
+// Passes over the value of a key nothing reads, which loses every value in it: a member that reads
+// more of the text is never passed over for one that drops it whole.
+int32_t fsh_rt_json_skip(fsh_json_in *r) {
+  int64_t values = 0;
+  if (!fsh_json_skip(r, &values)) return 0;
+  r->lost += FSH_JSON_LOST * values;
+  return 1;
+}
+
+// A field the text doesn't have that its value would be written with, or, with `absent` 0, one about
+// to be read that its value is written without when it is null.
+void fsh_rt_json_empty(fsh_json_in *r, int32_t absent) {
+  if (absent || fsh_rt_json_peek(r) == 'n') r->lost++;
+}
+
+// The kinds of value a byte can start, a bit each, as Rendering's jsonStarts in the compiler
+// gives them.
+enum { FSH_JSON_OBJECT = 1, FSH_JSON_ARRAY = 2, FSH_JSON_STRING = 4, FSH_JSON_NUMBER = 8, FSH_JSON_BOOL = 16, FSH_JSON_NULL = 32 };
+
+static int32_t fsh_json_kind(int32_t c) {
+  if (c == '-' || (c >= '0' && c <= '9')) return FSH_JSON_NUMBER;
+  return c == '{' ? FSH_JSON_OBJECT : c == '[' ? FSH_JSON_ARRAY : c == '"' ? FSH_JSON_STRING : c == 't' || c == 'f' ? FSH_JSON_BOOL : c == 'n' ? FSH_JSON_NULL : 0;
+}
+
+// Where the string starting at i ends, past its quote; past the text's end when nothing closes it.
+static int64_t fsh_json_past_string(fsh_json_in *r, int64_t i) {
+  for (i = fsh_json_plain(r->p, i + 1, r->n); i < r->n && r->p[i] != '"'; i = fsh_json_plain(r->p, i, r->n)) i += r->p[i] == '\\' ? 2 : 1;
+  return i + 1;
+}
+
+// How many of an array's or object's values its opening bracket at i tells of: one where it has any,
+// each of the others being told of by a comma.
+static int64_t fsh_json_any(fsh_json_in *r, int64_t i) {
+  unsigned char close = r->p[i] == '{' ? '}' : ']';
+  for (i++; i < r->n && fsh_json_blank(r->p[i]);) i++;
+  return i < r->n && r->p[i] != close;
+}
+
+// Where the value starting at i ends, with how many values it is, those in it included. It need only
+// be right for valid JSON: any member fails on text that isn't, whatever is made of it here. Where
+// arrays and objects end is noted, so looking through a value and then through each value inside it
+// reads the text once.
+static int64_t fsh_json_past(fsh_json_in *r, int64_t i, int64_t *values) {
+  *values = 1;
+  if (i >= r->n) return i;
+  if (r->p[i] == '"') return fsh_json_past_string(r, i);
+  if (r->p[i] != '{' && r->p[i] != '[') {
+    while (i < r->n && r->p[i] != ',' && r->p[i] != '}' && r->p[i] != ']' && !fsh_json_blank(r->p[i])) i++;
+    return i;
+  }
+  fsh_json_note known = fsh_json_known(r, i, NULL);
+  if (known.value) {
+    *values += known.lost;
+    return known.end;
+  }
+  int64_t starts[FSH_JSON_DEPTH], in[FSH_JSON_DEPTH];
+  int32_t open = 1;
+  in[0] = fsh_json_any(r, i);
+  starts[0] = i++;
+  while (i < r->n) {
+    unsigned char c = r->p[i];
+    if (c == '"') {
+      i = fsh_json_past_string(r, i);
+      continue;
+    }
+    if (c == ',') in[open - 1]++;
+    if (c == '{' || c == '[') {
+      if (open == FSH_JSON_DEPTH) break;
+      in[open] = fsh_json_any(r, i);
+      starts[open++] = i;
+    }
+    i++;
+    if (c == '}' || c == ']') {
+      open--;
+      if (i - starts[open] >= FSH_JSON_SHORT) fsh_json_note_down(r, starts[open], NULL, FSH_JSON_SEEN, i)->lost = in[open];
+      if (open == 0) {
+        *values += in[0];
+        return i;
+      }
+      in[open - 1] += in[open];
+    }
+  }
+  while (open > 0) fsh_json_note_down(r, starts[--open], NULL, FSH_JSON_SEEN, r->n);
+  return r->n;
+}
+
+// A union being read, in a slot of the reading function's: `start` is where its value starts, past
+// the white space `mark` is before, and `cost` the least each member can lose, or -1 when it can't be
+// the one.
+// `best` is the member that read and lost the least of the text, `least`, its value ending at `end`;
+// `before` is what was lost before the union. Once `settled_on`, the next member read is the one.
+typedef struct {
+  int64_t mark[3], start;
+  char *error;
+  int64_t error_at;
+  int32_t weak, settled, forgot;
+  int32_t members, member, left;
+  int32_t loud, dry, retried, best, settled_on;
+  int64_t before, least, end;
+  int64_t cost[];
+} fsh_json_union;
+_Static_assert(sizeof(fsh_json_union) == 120, "Rendering.readMember reserves this many bytes and 8 for each member");
+
+// A union's description, as Rendering.unionParts in the compiler writes it: how many members, then
+// for each the kinds it starts with, the bytes its fields take, and its fields: how many, then for
+// each the kinds it starts with, with FSH_JSON_NEEDED when it can't be left out, how many literals
+// it must be one of, 0 for any value, its name, and each literal's kind and text.
+#define FSH_JSON_NEEDED 64
+
+static int64_t fsh_json_count(const char **d) {
+  int64_t n = 0;
+  for (int shift = 0;; shift += 6) {
+    char c = *(*d)++;
+    n |= (int64_t)(c & 63) << shift;
+    if (!(c & 64)) return n;
+  }
+}
+
+// The kinds a member starts with, its fields passed over.
+static int32_t fsh_json_kinds(const char **d) {
+  int32_t kinds = fsh_json_count(d);
+  int64_t size = fsh_json_count(d);
+  *d += size;
+  return kinds;
+}
+
+// Whether the described text comes next, passed over either way.
+static int fsh_json_named(const char **d, const char *text, int64_t length) {
+  int64_t n = fsh_json_count(d);
+  const char *name = *d;
+  *d += n;
+  return n == length && memcmp(name, text, n) == 0;
+}
+
+// The text of the string at i, decoded in a block of its own when it has escapes; NULL for one
+// that isn't JSON.
+static const char *fsh_json_string(fsh_json_in *r, int64_t i, int64_t end, int64_t *length, char **block) {
+  *block = NULL;
+  if (end > r->n) return NULL;
+  *length = end - i - 2;
+  if (!memchr(r->p + i, '\\', end - i)) return (const char *)r->p + i + 1;
+  fsh_str *read = NULL;
+  r->at = i;
+  if (!fsh_rt_json_text(r, &read, "string")) return NULL;
+  fsh_str *s = read;
+  FSH_OPEN(s);
+  *length = s->length;
+  *block = fsh_rt_alloc(s->length + 1);
+  memcpy(*block, s->bytes, s->length);
+  fsh_rt_str_release(read);
+  return *block;
+}
+
+// Whether the value at i, of a kind a field may start with, is one of the field's literals, which d
+// is moved past.
+static int fsh_json_literal(fsh_json_in *r, const char **d, int64_t literals, int64_t i, int32_t kind) {
+  char number[24], *block = NULL;
+  const char *text = NULL;
+  int64_t length = 0;
+  __int128 whole = 0;
+  r->at = i;
+  if (kind == FSH_JSON_NULL) text = "null", length = 4;
+  else if (kind == FSH_JSON_BOOL) text = r->p[i] == 't' ? "true" : "false", length = r->p[i] == 't' ? 4 : 5;
+  else if (kind == FSH_JSON_STRING) text = fsh_json_string(r, i, fsh_json_past_string(r, i), &length, &block);
+  else if (fsh_rt_json_int(r, &whole, 64, 1, "i64")) text = number, length = snprintf(number, sizeof number, "%lld", (long long)whole);
+  int found = 0;
+  for (int64_t l = 0; l < literals; l++) {
+    int32_t of = fsh_json_count(d);
+    if (fsh_json_named(d, text ? text : "", length) && text && of == kind) found = 1;
+  }
+  fsh_rt_free(block);
+  return found;
+}
+
+static void fsh_json_rule_out(fsh_json_union *u, int64_t m) {
+  u->cost[m] = -1;
+  u->left--;
+}
+
+// Rules out the members an object can't be, and finds the least the others lose, going over its keys once: a member with a field that
+// can't hold the value there, as a discriminant naming another member can't, or with a field the
+// object lacks. It stops as soon as one member at most is left.
+static void fsh_json_look(fsh_json_in *r, fsh_json_union *u, const char *of) {
+  uint64_t few[32] = {0}, *seen = few;
+  if (u->members > 32) {
+    seen = fsh_rt_alloc(u->members * sizeof(uint64_t));
+    memset(seen, 0, u->members * sizeof(uint64_t));
+  }
+  int64_t i = u->start + 1;
+  int whole = 0;
+  while (u->left > 1) {
+    while (i < r->n && fsh_json_blank(r->p[i])) i++;
+    if (i >= r->n || r->p[i] != '"') {
+      whole = i < r->n && r->p[i] == '}';
+      break;
+    }
+    int64_t end = fsh_json_past_string(r, i), length;
+    char *block;
+    const char *key = fsh_json_string(r, i, end, &length, &block);
+    for (i = end; i < r->n && fsh_json_blank(r->p[i]);) i++;
+    if (!key || i >= r->n || r->p[i] != ':') {
+      fsh_rt_free(block);
+      break;
+    }
+    for (i++; i < r->n && fsh_json_blank(r->p[i]);) i++;
+    int32_t kind = i < r->n ? fsh_json_kind(r->p[i]) : 0;
+    const char *d = of;
+    fsh_json_count(&d);
+    for (int64_t m = 0; m < u->members; m++) {
+      if (u->cost[m] < 0) {
+        fsh_json_kinds(&d);
+        continue;
+      }
+      fsh_json_count(&d);
+      fsh_json_count(&d);
+      int64_t fields = fsh_json_count(&d), needed = 0;
+      int unread = fields > 0;
+      for (int64_t f = 0; f < fields; f++) {
+        int64_t flags = fsh_json_count(&d), literals = fsh_json_count(&d);
+        int here = fsh_json_named(&d, key, length) && u->cost[m] >= 0;
+        if (here) unread = 0;
+        if (here && flags & FSH_JSON_NEEDED && needed < 64) seen[m] |= 1ull << needed;
+        if (flags & FSH_JSON_NEEDED) needed++;
+        if (here && !(flags & kind)) {
+          fsh_json_rule_out(u, m);
+          here = 0;
+        }
+        if (here && literals) {
+          if (!fsh_json_literal(r, &d, literals, i, kind)) fsh_json_rule_out(u, m);
+        } else
+          for (int64_t l = 0; l < literals; l++) {
+            fsh_json_count(&d);
+            fsh_json_named(&d, "", 0);
+          }
+      }
+      // What a cost weighs leaves its lowest bit free to say that this key adds to it.
+      if (unread && u->cost[m] >= 0) u->cost[m]++;
+    }
+    fsh_rt_free(block);
+    if (u->left <= 1) break;
+    int64_t values;
+    i = fsh_json_past(r, i, &values);
+    for (int64_t m = 0; m < u->members; m++) if (u->cost[m] & 1 && u->cost[m] > 0) u->cost[m] += FSH_JSON_LOST * values - 1;
+    for (; i < r->n && fsh_json_blank(r->p[i]);) i++;
+    if (i < r->n && r->p[i] == ',') i++;
+    else if (i >= r->n || r->p[i] != '}') break;
+  }
+  if (whole) {
+    const char *d = of;
+    fsh_json_count(&d);
+    for (int64_t m = 0; m < u->members; m++) {
+      if (u->cost[m] < 0) {
+        fsh_json_kinds(&d);
+        continue;
+      }
+      fsh_json_count(&d);
+      fsh_json_count(&d);
+      int64_t fields = fsh_json_count(&d), needed = 0;
+      for (int64_t f = 0; f < fields; f++) {
+        int64_t flags = fsh_json_count(&d), literals = fsh_json_count(&d);
+        fsh_json_named(&d, "", 0);
+        for (int64_t l = 0; l < literals; l++) {
+          fsh_json_count(&d);
+          fsh_json_named(&d, "", 0);
+        }
+        if (flags & FSH_JSON_NEEDED && needed++ < 64 && u->cost[m] >= 0 && !(seen[m] >> (needed - 1) & 1)) fsh_json_rule_out(u, m);
+      }
+    }
+  }
+  if (seen != few) fsh_rt_free(seen);
+}
+
+// The next member to read: those that can lose least first, and of those that can lose as much the
+// first in order, until none left can lose less than the best so far.
+static int32_t fsh_json_next(fsh_json_union *u) {
+  if (u->loud) return ++u->member < u->members ? u->member : -1;
+  int64_t last = u->member < 0 ? 0 : u->cost[u->member];
+  int32_t next = -1;
+  for (int32_t m = 0; m < u->members; m++) {
+    if (u->cost[m] < last || (u->cost[m] == last && m <= u->member)) continue;
+    if (next < 0 || u->cost[m] < u->cost[next]) next = m;
+  }
+  if (next < 0 || (u->best >= 0 && (u->cost[next] > u->least || (u->cost[next] == u->least && next > u->best)))) return -1;
+  return u->member = next;
+}
+
+static void fsh_json_retries(fsh_json_in *r, fsh_json_union *u) {
+  r->retried += !u->retried;
+  u->retried = 1;
+}
+
+static void fsh_json_leave(fsh_json_in *r, fsh_json_union *u) {
+  r->unions--;
+  r->retried -= u->retried;
+}
+
+// Reads every member for its error, as none reads. The errors made before are set aside, so that
+// this union's can be noted without them.
+static int32_t fsh_json_aloud(fsh_json_in *r, fsh_json_union *u) {
+  u->loud = 1;
+  fsh_json_retries(r, u);
+  u->member = -1;
+  u->error = r->error;
+  u->error_at = r->error_at;
+  u->weak = r->weak;
+  u->settled = r->settled;
+  u->forgot = r->forgot;
+  r->error = NULL;
+  r->error_at = -1;
+  r->weak = r->settled = r->forgot = 0;
+  return fsh_json_next(u);
+}
+
+// Puts back the errors set aside, keeping of them and the union's own the one that trying its
+// members after them would have kept.
+static int32_t fsh_json_failed(fsh_json_in *r, fsh_json_union *u) {
+  int ours = r->forgot || !u->error || r->error_at > u->error_at || (r->error_at == u->error_at && u->weak && (!r->weak || r->settled));
+  if (ours) fsh_json_unsaid(u->error);
+  else {
+    fsh_json_unsaid(r->error);
+    r->error = u->error;
+    r->error_at = u->error_at;
+    r->weak = u->weak;
+    r->settled = u->settled;
+  }
+  r->forgot |= u->forgot;
+  fsh_json_leave(r, u);
+  return -1;
+}
+
+// Whether a union starts an array or object, whose reading again is worth sparing.
+static int fsh_json_again(fsh_json_in *r, fsh_json_union *u) {
+  return u->start < r->n && fsh_json_kind(r->p[u->start]) & (FSH_JSON_OBJECT | FSH_JSON_ARRAY);
+}
+
+// No member is left and one read, losing some of the text: gives it to be read again, or in a dry run
+// notes it as the one that reads there and gives the number of members.
+static int32_t fsh_json_best(fsh_json_in *r, fsh_json_union *u, const char *of) {
+  u->settled_on = 1;
+  u->member = u->best;
+  if (!r->dry) return u->best;
+  if (fsh_json_again(r, u)) fsh_json_note_down(r, u->start, of, (int64_t)u->best << 1 | 1, u->end)->lost = u->least;
+  if (u->dry) {
+    r->dry = u->dry = 0;
+    return u->best;
+  }
+  r->at = u->end;
+  r->lost = u->before + u->least;
+  r->quiet--;
+  fsh_json_leave(r, u);
+  return u->members;
+}
+
+// The next member to read, or -1 once each was read for its error.
+static int32_t fsh_json_after(fsh_json_in *r, fsh_json_union *u, const char *of, const char *what) {
+  r->lost = u->before;
+  if (r->spent) {
+    if (u->loud) fsh_json_unsaid(u->error);
+    else r->quiet--;
+    if (u->dry) r->dry = 0;
+    fsh_json_leave(r, u);
+    return -1;
+  }
+  int32_t m = fsh_json_next(u);
+  if (m >= 0) return m;
+  if (u->best >= 0) return fsh_json_best(r, u, of);
+  if (!u->loud) {
+    if (u->dry) r->dry = 0;
+    if (--r->quiet == 0) return fsh_json_aloud(r, u);
+    if (fsh_json_again(r, u)) fsh_json_note_down(r, u->start, of, FSH_JSON_NONE, 0);
+    fsh_json_leave(r, u);
+    return -1;
+  }
+  r->at = u->start;
+  fsh_json_settle(r, what);
+  if (r->error && r->unions > 1 && fsh_json_again(r, u)) {
+    fsh_json_failure *f = fsh_rt_alloc(sizeof(fsh_json_failure));
+    *f = (fsh_json_failure){fsh_json_said(r->error), r->error_at, r->weak, r->settled, r->forgot};
+    fsh_json_note_down(r, u->start, of, (int64_t)(intptr_t)f, 0);
+  }
+  return fsh_json_failed(r, u);
+}
+
+// Starts reading a union, giving the member to read first, -1 when none reads, or the number of
+// members when a dry run passed over the value. Members that can't be the one are ruled out first;
+// of the rest the one that loses least of the text wins, or the first in order of those that lose the
+// same, and those that would lose more than one that read aren't tried, so ruling out changes only
+// the time taken. The order is the one the compiler keeps the union's members in. A union
+// inside another may be read again each time the outer one tries a member, and each level of a
+// recursive one would multiply the work of the level inside it. So where several members are left
+// inside another union that may try again, a dry run first notes which one reads there and at each
+// place further in, passing over what is noted already, and then that one is read for its value.
+int32_t fsh_rt_json_union(fsh_json_in *r, fsh_json_union *u, const char *of, const char *what) {
+  fsh_rt_json_save(r, u->mark);
+  int32_t kind = fsh_json_kind(fsh_rt_json_peek(r));
+  u->start = r->at;
+  const char *d = of;
+  u->members = u->left = fsh_json_count(&d);
+  u->member = -1;
+  u->loud = u->dry = u->retried = u->settled_on = 0;
+  u->best = -1;
+  u->before = r->lost;
+  memset(u->cost, 0, u->members * sizeof(int64_t));
+  r->unions++;
+  fsh_json_note note = {0};
+  if (fsh_json_again(r, u)) note = fsh_json_known(r, u->start, of);
+  int64_t known = note.value;
+  if (known & 1 && r->dry) {
+    r->unions--;
+    r->at = note.end;
+    r->lost += note.lost;
+    return u->members;
+  }
+  r->at = u->mark[0];
+  if (known & 1) {
+    r->quiet++;
+    u->settled_on = 1;
+    return u->member = known >> 1;
+  }
+  if (known && r->quiet) {
+    r->unions--;
+    return -1;
+  }
+  if (known == FSH_JSON_NONE) return fsh_json_aloud(r, u);
+  if (known) {
+    fsh_json_failure *f = (fsh_json_failure *)(intptr_t)known;
+    fsh_json_aloud(r, u);
+    r->error = fsh_json_said(f->error);
+    r->error_at = f->error_at;
+    r->weak = f->weak;
+    r->settled = f->settled;
+    r->forgot = f->forgot;
+    return fsh_json_failed(r, u);
+  }
+  r->quiet++;
+  for (int64_t m = 0; m < u->members; m++) {
+    if (!(fsh_json_kinds(&d) & kind)) fsh_json_rule_out(u, m);
+  }
+  if (kind == FSH_JSON_OBJECT && u->left > 1) {
+    fsh_json_look(r, u, of);
+    r->at = u->mark[0];
+  }
+  if (u->left > 1) {
+    if (r->retried && !r->dry && fsh_json_again(r, u)) r->dry = u->dry = 1;
+    fsh_json_retries(r, u);
+  }
+  return fsh_json_after(r, u, of, what);
+}
+
+// The member last given didn't read: the next to read, or -1 when none is left.
+int32_t fsh_rt_json_lost(fsh_json_in *r, fsh_json_union *u, const char *of, const char *what) {
+  fsh_rt_json_restore(r, u->mark);
+  return fsh_json_after(r, u, of, what);
+}
+
+// The member last given read: -1 when its value is the union's, and otherwise, after a dry run or
+// where another member may lose less, the value is dropped and what fsh_rt_json_union gives is given
+// again.
+int32_t fsh_rt_json_won(fsh_json_in *r, fsh_json_union *u, const char *of) {
+  int64_t lost = r->lost - u->before;
+  if (lost && !u->settled_on && u->left > 1) {
+    if (u->best < 0 || lost < u->least || (lost == u->least && u->member < u->best)) {
+      u->best = u->member;
+      u->least = lost;
+      u->end = r->at;
+    }
+    fsh_rt_json_restore(r, u->mark);
+    r->lost = u->before;
+    int32_t m = fsh_json_next(u);
+    if (m < 0) return fsh_json_best(r, u, of);
+    // The members left are only weighed against the one that read, so what is passed over is noted.
+    if (!r->dry && fsh_json_again(r, u)) r->dry = u->dry = 1;
+    return m;
+  }
+  if (r->dry && fsh_json_again(r, u)) fsh_json_note_down(r, u->start, of, (int64_t)u->member << 1 | 1, r->at)->lost = lost;
+  if (u->dry) {
+    r->dry = u->dry = 0;
+    fsh_rt_json_restore(r, u->mark);
+    r->lost = u->before;
+    u->settled_on = 1;
+    return u->member;
+  }
+  if (!u->loud) r->quiet--;
+  fsh_json_leave(r, u);
+  if (r->dry) return u->members;
+  if (!r->quiet) fsh_json_forget(r);
+  return -1;
+}
+
 // Nothing but white space left after the value.
 int32_t fsh_rt_json_end(fsh_json_in *r) {
   if (fsh_rt_json_peek(r) < 0) return 1;
-  char *message = fsh_rt_alloc(96);
+  char *message = fsh_json_message(96);
   snprintf(message, 96, "Unexpected non-whitespace character after JSON at position %lld", (long long)r->at);
   return fsh_json_error(r, message);
 }

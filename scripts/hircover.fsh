@@ -13,7 +13,7 @@ import { lowerInstance, type HirNode } from "../src/hir.fsh";
 import type { InstanceId } from "../src/arenas.fsh";
 
 /** @throws {IoError} */
-function main(): void {
+async function main(): Promise<void> {
   const dir = join(import.meta.dir, "..", "tests", "programs");
   const given = process.argv.slice(2);
   let entries =

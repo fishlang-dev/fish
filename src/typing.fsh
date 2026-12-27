@@ -1,6 +1,6 @@
 import assert from "std:assert";
 import type { CompileError } from "./diag.fsh";
-import type { Expr, Param, TypeNode, TypeParam } from "./parser.fsh";
+import type { Expr, Param, Span, TypeNode, TypeParam } from "./parser.fsh";
 import { NodeMap, type Id } from "./nodes.fsh";
 import { IdSet } from "./idmap.fsh";
 import { cloneParam, cloneTypeNode, cloneTypeParam } from "./rebuild.fsh";
@@ -68,6 +68,15 @@ export function refinementWants(r: Ref<Refinement>, base: Type): string {
     return `a string of at most ${units(r.maxLength)}`;
   return `a string of at least ${units(r.minLength!)}`;
 }
+
+// What a value held as its base is asked to tell whether it is one member of a type: a refinement, a
+// template literal type or a literal.
+export type Trait =
+  | { kind: "refine"; refine: Refinement }
+  | { kind: "pattern"; quasis: string[]; holes: Hole[] }
+  | { kind: "literal"; type: LiteralType }
+  // Every element, entry and field being of this array, Map, Set, tuple or object type.
+  | { kind: "inside"; type: Type };
 
 // Whether a value known while compiling, a number or a string, holds to a refinement.
 export function refinementHolds(
@@ -163,7 +172,8 @@ export function jsonAttributes(
 // A class is nominal: one per declaration, so `===` is identity. Its own fields are in
 // declaration order, filled in once resolved, and follow the base it embeds in memory.
 // An instance of a generic class also records the class it came from and its type arguments.
-// `disposes`: the class declares a disposer, a `[Symbol.dispose]` method. `c`: `@c` lays it out
+// `disposes`: the class declares a disposer, a `[Symbol.dispose]` method. `changesLate`: it declares
+// one, or an async one, that takes `this: Mut<this>`, so may change what the instance holds. `c`: `@c` lays it out
 // as a C struct, its fields in declaration order with C's alignment, and lets it cross to C by value.
 // `rust`: the Rust type a class a Rust module declares stands for. An abstract class only ever
 // exists embedded in a concrete one, so it is never a value's type.
@@ -177,6 +187,7 @@ export type ClassRecord = {
   rust?: RustClass;
   abstract?: true;
   disposes?: true;
+  changesLate?: true;
   c?: true;
   copy?: true;
   hash?: true;
@@ -243,6 +254,9 @@ export type ParamRecord = {
   fields: Field[];
   concrete?: Type;
   within?: true;
+  // In an instance, the union, primitive, literal or brand it is bounded by, as its definition
+  // was checked.
+  among?: Type;
 };
 export type ParamType = Brand<usize, "param">;
 
@@ -401,6 +415,9 @@ export type FunctionRecord = {
   construct?: true;
 };
 export type FunctionType = Brand<usize, "function">;
+// The function type an argument is checked against, and whether what it gives is still to be
+// inferred, when `type` says it gives nothing.
+export type CallbackType = { type: FunctionType; open: boolean };
 
 // What a type parameter may be bounded by.
 export type Bound = ObjectType | InterfaceType | FunctionType | RegexType;
@@ -428,13 +445,28 @@ export const GIVEN_ERROR = "thrown";
 export const GIVEN_SENT = "sent";
 export const GIVEN_SENT_HAS = "sent given";
 
-// The frame field holding where the frame was when it last ran. A generator moves between
-// `next()` calls, and a reference its frame holds into itself, at a match's subject or a value
-// kept inline, is moved with it on the next resume.
+// The frame field holding where the frame was when it last ran. A synchronous generator moves
+// between `next()` calls, and an async one's copy has a frame of its own: a reference the frame
+// holds into itself, at a match's subject or a value kept inline, is moved with it on the next
+// resume.
 export const FRAME_AT = "frame at";
 
 // The frame field owning a match's subject kept outside the frame, as the one element of an array.
 export const KEPT_SUBJECT = "kept subject";
+
+// The frame field, just before a match's subject or an awaited future, owning the temporaries made
+// for it.
+export const HELD_TEMPORARIES = "held temporaries";
+
+// The frame field of a value made by a loop's choice of what to run over, which the loop owns. A
+// loop's come after its position, in the order `Places.given` finds them.
+export const LOOP_OWN = "loop own";
+
+// The frame fields of a `for await` loop that ends its generator when it is left early: which way
+// it was left, and the value returned or the error raised there, kept while that is awaited.
+export const LEFT_BY = "left by";
+export const LEFT_RETURN = "left with";
+export const LEFT_ERROR = "left throwing";
 
 export const INTEGERS: Record<Integer, { bits: usize; signed: boolean }> = {
   i8: { bits: 8, signed: true },
@@ -466,6 +498,8 @@ const INTEGER_MAP = new Map<string, { bits: usize; signed: boolean }>([
 ]);
 export const integerInfo = (t: Integer): { bits: usize; signed: boolean } =>
   INTEGER_MAP.get(t)!;
+
+const reach = (t: Type): usize => (isInteger(t) ? integerInfo(t).bits : 0);
 
 // JavaScript's typed arrays, by the element each holds; an ArrayBuffer is its bytes, and Node's
 // Buffer bytes with methods of its own.
@@ -704,6 +738,17 @@ export type Bang = { redundant?: boolean };
 
 export function redundantBang(e: Ref<Expr>): boolean {
   return e.kind === "nonNull" && e.redundant === true;
+}
+
+// The array a destructuring takes its next element out of with `x.shift()!`, the one `!` on a call
+// given a reason. The element is there while the array holds any, even one that is null.
+export function takenFrom<A extends Lifetime>(
+  e: Ref<Expr, A>,
+): Ref<Expr, A> | undefined {
+  if (e.kind !== "nonNull" || e.reason === undefined) return undefined;
+  if (e.expr.kind !== "call" || e.expr.callee.kind !== "member")
+    return undefined;
+  return e.expr.callee.object;
 }
 
 // An expression with its redundant `!`s taken off.
@@ -1028,6 +1073,12 @@ export class TypeMap<K extends Type, V> {
     this.held = [];
   }
 
+  // Takes out every entry but the first `count`.
+  keep(this: Mut<this>, count: usize): void {
+    this.keyed.keep(count);
+    this.held.splice(count as i64);
+  }
+
   *keys(): IterableIterator<K> {
     for (let i: usize = 0; i < this.held.length; i++)
       yield typeAt(this.keyed.at(i + 1)) as K;
@@ -1148,6 +1199,8 @@ export type DynType = Brand<usize, "dyn">;
 // A FileDescriptor is an open file's descriptor, closed when its last count goes.
 // A TaskGroup is the handle a `taskGroup` closure spawns through, and a TaskScope the awaiter's
 // handle to the same block, whose drop before the group is over aborts the group's signal.
+// `Held`, which no program names, owns the temporaries a match's subject was made from while its
+// arms pause: `of` holds each type they may have.
 export type BlockRecord = {
   kind: "block";
   which:
@@ -1165,7 +1218,8 @@ export type BlockRecord = {
     | "JsValue"
     | "FileDescriptor"
     | "TaskGroup"
-    | "TaskScope";
+    | "TaskScope"
+    | "Held";
   of: Type;
   fields: Field[];
 };
@@ -1242,6 +1296,8 @@ export type Combined = {
   kind: "all" | "race" | "allSettled" | "any" | "select";
   futures: (FutureType | HandleType | DynType)[];
   array?: ArrayType;
+  // What each of the array's futures gives as written, whose refinements `array` has lost.
+  given?: Type;
   aggregate?: ClassType;
   signals?: boolean[];
   at: { start: usize; end: usize };
@@ -1300,7 +1356,10 @@ export type RecursiveType = Brand<usize, "recursive">;
 // empty. One per generator instance, so `===` is nominal identity. An async one's `next()` gives
 // a future, and its body may await between yields. `throws` is what advancing it may throw, and
 // `sends` what `next(x)` gives the `yield` it resumes at. `finalizes` marks one that can stop
-// inside a `try` with a `finally`, which a drop there, or a cancel at an `await`, runs.
+// inside a `try` with a `finally`, which a drop there, or a cancel at an `await`, runs (for an async
+// one, leaving a `for await` loop over it does and a drop doesn't), and
+// `readsLate` one whose drop then reads what the generator borrows, and whether `return()` ends it.
+// `throwsLate` is where a `finally` that `return()` runs may throw, or jump out to code that may.
 export type GeneratorRecord = {
   kind: "generator";
   name: string;
@@ -1314,8 +1373,12 @@ export type GeneratorRecord = {
   sends?: Type;
   returns?: Type;
   finalizes?: true;
+  readsLate?: LateReads;
+  throwsLate?: Span;
 };
 export type GeneratorType = Brand<usize, "generator">;
+// `goingOn` is a generator with a `finally` that can jump out to more of its code.
+export type LateReads = "ending" | "goingOn";
 
 export const INTERIORS = new Set(["Atomic", "Lock", "RwLock", "Cell"]);
 
@@ -1421,6 +1484,15 @@ function numberAt(key: string, at: usize): [usize, usize] {
 // the operations over them. Each compilation makes its own, so no type of one meets another's.
 // The first type id a record has; 1 to 20 are the primitives'.
 const FIRST_ID: usize = 21;
+
+// The number of each module constant's key, which `Typing.keyTexts` starts with.
+function constantNumbers(): TypeMap<Exclude<Type, string>, usize> {
+  let out = new TypeMap<Exclude<Type, string>, usize>();
+  out.set(SLEEP, 1);
+  out.set(YIELD_NOW, 2);
+  out.set(ANY_REGEX, 3);
+  return out;
+}
 
 // The fewest arguments a signature of `count` parameters takes: those before its last ones whose
 // names end in '?', which a call may leave out.
@@ -1566,8 +1638,14 @@ export class Typing {
     this.copyKnown.forget();
     this.mutKnown.forget();
     this.moveKnown.forget();
+    this.lateKnown.forget();
+    this.changeKnown.forget();
+    this.homeKnown.forget();
     this.interiorKnown.forget();
     this.recursiveKnown.forget();
+    if (this.pairsKnown.size > 0) this.pairsKnown.clear();
+    this.splitKnown.forget();
+    this.apartKnown.forget();
   }
 
   // The record of a type that isn't a primitive, or undefined for a primitive or no type.
@@ -1616,14 +1694,17 @@ export class Typing {
       return r.owner === undefined && literalText(r.value) === text;
     if (r.kind === "union")
       return r.members.some((m) => this.textFits(text, m));
-    if (r.kind === "pattern") {
-      const parts = splitTemplate(text, r.quasis);
-      return (
-        parts !== undefined &&
-        parts.every((p, i) => this.textFits(p, r.holes[i as usize]!))
-      );
-    }
+    if (r.kind === "pattern") return this.holesFit(text, r.quasis, r.holes);
     return false;
+  }
+
+  // Whether text is of the template literal type with these pieces and holes.
+  holesFit(text: string, quasis: Ref<string[]>, holes: Ref<Hole[]>): boolean {
+    const parts = splitTemplate(text, quasis);
+    return (
+      parts !== undefined &&
+      parts.every((p, i) => this.textFits(p, holes[i as usize]!))
+    );
   }
 
   // Whether a type is an Option: a union one of whose members is the empty value.
@@ -1633,6 +1714,15 @@ export class Typing {
     return r.kind === "union" && r.members.includes("null");
   }
 
+  // Whether a type is an Option of a reference a check left several members, or one it lends
+  // mutably. Only a copy laid out as those members could be read as that, which nothing keeps
+  // while the Option may be empty, so what holds one is read as declared.
+  widelyLent(t: Type): boolean {
+    const ref = this.optionRef(t);
+    if (ref === undefined) return false;
+    return this.rec(ref).mutable || this.kindOf(this.rec(ref).to) === "union";
+  }
+
   // The reference a `Ref<T> | null` holds when it isn't empty.
   optionRef(t: Type | undefined): RefType | undefined {
     if (t === undefined || !this.isOption(t)) return undefined;
@@ -1640,6 +1730,19 @@ export class Typing {
     if (r.members.length !== 2) return undefined;
     const ref = r.members.find((m) => m !== "null")!;
     return this.kindOf(ref) === "ref" ? (ref as RefType) : undefined;
+  }
+
+  // What a type is read as through a shared reference, which lends nothing mutably: a `Mut`, or
+  // an Option of one, is a `Ref` there.
+  readShared(this: Mut<this>, t: Type): Type {
+    const option = this.optionRef(t);
+    const ref =
+      option ?? (this.kindOf(t) === "ref" ? (t as RefType) : undefined);
+    if (ref === undefined) return t;
+    const { to, mutable, life } = this.rec(ref);
+    if (!mutable) return t;
+    const lent = this.refType(to, false, life);
+    return option !== undefined ? this.unionType([lent, "null"]) : lent;
   }
 
   // The shape a JS handle's declaration gives it, when it has one.
@@ -1760,7 +1863,7 @@ export class Typing {
   }
 
   private uninspectableIn(t: Type, seen: Mut<TypeSet<Type>>): Type | undefined {
-    if (typeof t === "string") return t === "void" ? t : undefined;
+    if (typeof t === "string") return undefined;
     if (seen.has(t)) return undefined;
     seen.add(t);
     const r = this.rec(t);
@@ -1922,6 +2025,49 @@ export class Typing {
     return false;
   }
 
+  // Whether a value of the type is a pointer to its frame, in a block of its own: an async
+  // generator's. A `next()` dropped before it finished leaves one paused at an `await`, where what
+  // it holds may point anywhere into the frame, so the frame stays put when the generator moves.
+  heldFrame(t: Type): boolean {
+    if (typeof t === "string") return false;
+    const r = this.recRef(t);
+    return r.kind === "generator" && r.async === true;
+  }
+
+  // Whether a value of the type is a frame that moves with it: a synchronous generator's.
+  movingFrame(t: Type): boolean {
+    if (typeof t === "string") return false;
+    const r = this.recRef(t);
+    return r.kind === "generator" && r.async !== true;
+  }
+
+  // Whether a value of the type may own a part a pointer can lead into on the heap: an array's
+  // elements, a Map's entries or a box, say. Nothing points into a string's bytes, and what is
+  // shared stays while any holder does.
+  ownsBuffer(t: Type): boolean {
+    let seen = new TypeSet<Type>();
+    let todo: Type[] = [t];
+    while (todo.length > 0) {
+      const u = todo.pop()!;
+      if (typeof u === "string" || seen.has(u)) continue;
+      seen.add(u);
+      const kind = this.recRef(u).kind;
+      if (
+        kind === "array" ||
+        kind === "map" ||
+        kind === "recursive" ||
+        kind === "dyn" ||
+        kind === "closure" ||
+        kind === "generator" ||
+        kind === "future"
+      )
+        return true;
+      if (kind === "ref" || kind === "shared" || kind === "block") continue;
+      for (const l of this.links(u)) todo.push(l);
+    }
+    return false;
+  }
+
   // Whether a value of the type holds one that only ever moves, a Rust handle or an instance with
   // a disposer: the compiler makes no copy of either.
   holdsMoveOnly(t: Type): boolean {
@@ -1942,12 +2088,159 @@ export class Typing {
     );
   }
 
-  // Whether a value holds a member of a union that leads back to itself.
+  // Whether dropping a value of the type runs code that may read a reference it holds: a disposer,
+  // or the `finally` a synchronous generator stopped inside.
+  readsWhenDropped(t: Type): boolean {
+    if (typeof t === "string") return false;
+    return this.lateKnown.of(t, () =>
+      this.holdsPart(t, (u) => {
+        if (typeof u === "string") return false;
+        const r = this.recRef(u);
+        return (
+          (this.disposable(u) ||
+            (r.kind === "generator" &&
+              r.async !== true &&
+              r.readsLate !== undefined)) &&
+          this.holdsRef(u)
+        );
+      }),
+    );
+  }
+
+  // Where a generator's `return()` may throw: in a `finally` of its own or of a generator it holds. An
+  // async one whose body isn't checked yet may, said to at `loop`, which leaves it.
+  throwsWhenClosed(t: GeneratorType, loop: Ref<Span>): Span | undefined {
+    const r = this.recRef(t);
+    if (r.kind !== "generator" || r.throws === undefined) return undefined;
+    let at: Span | undefined = undefined;
+    this.holdsPart(t, (u) => {
+      if (typeof u === "string") return false;
+      const r = this.recRef(u);
+      if (r.kind !== "generator") return false;
+      if (r.throwsLate !== undefined)
+        at = { start: r.throwsLate!.start, end: r.throwsLate!.end };
+      else if (this.unchecked(r)) at = { start: loop.start, end: loop.end };
+      return at !== undefined;
+    });
+    return at;
+  }
+
+  // Whether a `for await` loop over a value of the type, left early, has something to run: an async
+  // generator that can stop inside a `try` with a `finally`, one whose body isn't checked yet, or a
+  // boxed one, which may hold either.
+  endsWhenLeft(t: Type): boolean {
+    if (typeof t === "string") return false;
+    const r = this.recRef(t);
+    return (
+      r.kind === "dyn" ||
+      (r.kind === "generator" &&
+        r.async === true &&
+        (r.finalizes === true || this.unchecked(r)))
+    );
+  }
+
+  // Whether it is an async generator whose body isn't checked yet: a checked one's frame has a field.
+  private unchecked(r: Ref<GeneratorRecord>): boolean {
+    return r.async === true && r.frame.length === 0;
+  }
+
+  // Whether dropping a value of the type, or awaiting its async disposer, runs code that may change
+  // what a `Mut` it holds refers to.
+  changesWhenDropped(t: Type): boolean {
+    if (typeof t === "string") return false;
+    return this.changeKnown.of(t, () => this.changesLate(t, false));
+  }
+
+  // Whether leaving a `for await` loop over it does, which runs the `finally` a drop leaves alone.
+  changesWhenLeft(t: Type): boolean {
+    return typeof t !== "string" && this.changesLate(t, true);
+  }
+
+  private changesLate(t: Exclude<Type, string>, left: boolean): boolean {
+    return this.holdsPart(t, (u) => {
+      if (typeof u === "string") return false;
+      const r = this.recRef(u);
+      let changes =
+        r.kind === "generator" &&
+        (left || r.async !== true) &&
+        r.readsLate !== undefined;
+      let c: ClassType | undefined =
+        r.kind === "class" ? (u as ClassType) : undefined;
+      while (c !== undefined) {
+        const own = this.recClass(c);
+        if (own.changesLate === true) changes = true;
+        c = own.base;
+      }
+      return changes && this.holdsMut(u);
+    });
+  }
+
+  // Whether such a reference may point into the frame of a future the value holds, so that is
+  // dropped before the place it is in is emptied. An async generator's frame is in its own block.
+  droppedAtHome(t: Type): boolean {
+    if (typeof t === "string") return false;
+    return this.homeKnown.of(t, () =>
+      this.holdsPart(t, (u) => {
+        if (typeof u === "string") return false;
+        const r = this.recRef(u);
+        return r.kind === "future" && this.readsWhenDropped(u);
+      }),
+    );
+  }
+
+  // Whether a value holds a member of a union that leads back to itself, as it is written: a
+  // pointer codegen keeps a member behind is none.
   holdsRecursive(t: Type): boolean {
     if (typeof t === "string") return false;
     return this.recursiveKnown.of(t, () =>
-      this.holdsPart(t, (u) => this.kindOf(u) === "recursive"),
+      this.holdsPart(
+        t,
+        (u) => this.kindOf(u) === "recursive" && this.unboxed(u) === u,
+      ),
     );
+  }
+
+  // Whether a copy of a value's bytes would change apart from it: a Cell, a Lock or an Atomic is
+  // kept in the value itself. A union keeps a member that does behind a pointer, so it holds none.
+  splits(t: Type): boolean {
+    if (typeof t === "string") return false;
+    return this.splitKnown.of(t, () => {
+      const r = this.recRef(t);
+      if (r.kind === "interior") return true;
+      if (r.kind === "param")
+        return r.concrete !== undefined && this.splits(r.concrete);
+      if (r.kind === "fixed") return r.size > 0 && this.splits(r.element);
+      if (r.kind === "generator" || r.kind === "future")
+        return r.frame.some((f) => this.splits(f.type));
+      if (r.kind === "class" && r.base !== undefined && this.splits(r.base))
+        return true;
+      return (
+        (r.kind === "class" ||
+          r.kind === "object" ||
+          r.kind === "closure" ||
+          r.kind === "variant") &&
+        r.fields.some((f) => this.splits(f.type))
+      );
+    });
+  }
+
+  // Whether a union keeps a member behind a pointer because its bytes can't be copied.
+  keptWhole(m: Type): boolean {
+    const kind = this.kindOf(this.unboxed(m));
+    return (
+      (kind === "object" ||
+        kind === "class" ||
+        kind === "interior" ||
+        kind === "fixed") &&
+      this.splits(this.unboxed(m))
+    );
+  }
+
+  // Whether a copy of a value, however deep, would change apart from it, as one owning a Cell, a
+  // Lock or an Atomic would.
+  changesApart(t: Type): boolean {
+    if (typeof t === "string") return false;
+    return this.apartKnown.of(t, () => this.holdsInterior(t) !== undefined);
   }
 
   // What the questions codegen and the checker ask over and over found; `recordsChanged` empties
@@ -1955,8 +2248,13 @@ export class Typing {
   private copyKnown = new Answers();
   private mutKnown = new Answers();
   private moveKnown = new Answers();
+  private lateKnown = new Answers();
+  private changeKnown = new Answers();
+  private homeKnown = new Answers();
   private interiorKnown = new Answers();
   private recursiveKnown = new Answers();
+  private splitKnown = new Answers();
+  private apartKnown = new Answers();
 
   isCopy(t: Type): boolean {
     if (typeof t === "string") return true;
@@ -2080,6 +2378,22 @@ export class Typing {
     return out;
   }
 
+  // The parts of a type, through the references it holds too, looking into none already in `seen`.
+  partsBeyond(t: Type, seen: Mut<TypeSet<Type>>): Type[] {
+    let out: Type[] = [];
+    this.holdsPartIn(
+      t,
+      (u) => {
+        out.push(u);
+        return false;
+      },
+      true,
+      false,
+      seen,
+    );
+    return out;
+  }
+
   holdsPart(
     t: Type,
     found: (t: Type) => boolean,
@@ -2122,7 +2436,11 @@ export class Typing {
       } else if (r.kind === "map") {
         stack.push(r.value);
         stack.push(r.key);
-      } else if (r.kind === "interior" || r.kind === "recursive")
+      } else if (
+        r.kind === "interior" ||
+        r.kind === "recursive" ||
+        (r.kind === "block" && r.which === "Held")
+      )
         stack.push(r.of);
       else if (r.kind === "class") {
         if (r.base !== undefined) stack.push(r.base);
@@ -2164,7 +2482,7 @@ export class Typing {
           (r.kind === "shared" && r.which === "shared") ||
           r.kind === "dyn" ||
           r.kind === "interior" ||
-          (r.kind === "block" && r.which !== "Permit")
+          (r.kind === "block" && r.which !== "Permit" && r.which !== "Held")
         );
       }),
     );
@@ -2315,11 +2633,69 @@ export class Typing {
     return [0, ...this.fieldPath(this.rec(t as ClassType).base!, name)];
   }
 
+  // The names of each class's own methods, and of its accessors, none kept for a class without any.
+  classMethods = new TypeMap<ClassType, string[]>();
+  classAccessors = new TypeMap<ClassType, string[]>();
+
+  // Whether a value has `name` as a method or accessor, which a copy down to an object type can't
+  // carry over.
+  private hasMember(t: Exclude<Type, string>, name: string): boolean {
+    return this.hasMethod(t, name) || this.hasAccessor(t, name);
+  }
+
+  private hasAccessor(t: Exclude<Type, string>, name: string): boolean {
+    const r = this.recRef(t);
+    if (r.kind === "param")
+      return (
+        r.bound !== undefined &&
+        typeof r.bound !== "string" &&
+        this.hasAccessor(r.bound, name)
+      );
+    if (r.kind !== "class") return false;
+    const own = this.classAccessors.get(t as ClassType);
+    return (
+      (own !== undefined && own.includes(name)) ||
+      (r.base !== undefined && this.hasAccessor(r.base, name))
+    );
+  }
+
+  private hasMethod(t: Exclude<Type, string>, name: string): boolean {
+    const r = this.recRef(t);
+    if (r.kind === "param")
+      return (
+        r.bound !== undefined &&
+        typeof r.bound !== "string" &&
+        this.hasMethod(r.bound, name)
+      );
+    if (r.kind === "interface") return r.methods.some((m) => m.name === name);
+    if (r.kind !== "class") return false;
+    const own = this.classMethods.get(t as ClassType);
+    return (
+      (own !== undefined && own.includes(name)) ||
+      (r.base !== undefined && this.hasMethod(r.base, name))
+    );
+  }
+
   // Every field of an instance: its bases' first, then its own.
   allFields(t: ClassType): Field[] {
     const r = this.rec(t);
     const base: Field[] = r.base !== undefined ? this.allFields(r.base) : [];
     return [...base, ...r.fields];
+  }
+
+  // How the object type or class `written` spells its field `name` optional, which lowering an
+  // object type forgets.
+  optionalMark(written: Type, name: string): Field["optional"] {
+    const r = this.recOf(written);
+    if (r?.kind === "ref") return this.optionalMark(r.to, name);
+    if (r?.kind === "param" && r.concrete !== undefined)
+      return this.optionalMark(r.concrete, name);
+    if (r?.kind === "class")
+      return this.allFields(written as ClassType).find((f) => f.name === name)
+        ?.optional;
+    return r?.kind === "object"
+      ? r.fields.find((f) => f.name === name)?.optional
+      : undefined;
   }
 
   // Whether `t` embeds `base`, directly or through another base.
@@ -2410,6 +2786,175 @@ export class Typing {
     return this.holdsKind(t, "pattern");
   }
 
+  // The members of `t`, each read through what refers to it, holds it or names it.
+  heldParts(t: Type): Type[] {
+    let out: Type[] = [];
+    let seen: Type[] = [t];
+    for (let at: usize = 0; at < seen.length; at++) {
+      const r = this.recOf(seen[at]!);
+      let inside: Type[] = [];
+      if (r?.kind === "union") inside = r.members.slice();
+      else if (r?.kind === "ref") inside.push(r.to);
+      else if (r?.kind === "recursive") inside.push(r.of);
+      else if (r?.kind === "param" && r.concrete !== undefined)
+        inside.push(r.concrete);
+      else out.push(seen[at]!);
+      for (const m of inside) if (!seen.includes(m)) seen.push(m);
+    }
+    return out;
+  }
+
+  // What an array, a Map, a Set, a tuple or an object holds, for a type predicate asking about it.
+  private insidesOf(t: Type): Type[] {
+    const r = this.recOf(t);
+    if (r?.kind === "array" || r?.kind === "fixed") return [r.element];
+    if (r?.kind === "map") return [r.key, r.value];
+    return r?.kind === "object" ? r.fields.map((f) => f.type) : [];
+  }
+
+  // Whether only its value, or that of something in it, tells whether a value is a `t`: by a
+  // refinement or a template literal type.
+  toldByValue(t: Type): boolean {
+    let seen = this.heldParts(t);
+    for (let at: usize = 0; at < seen.length; at++) {
+      const r = this.recOf(seen[at]!);
+      if (r?.kind === "pattern") return true;
+      if (r?.kind === "brand" && r.refine !== undefined) return true;
+      for (const inside of this.insidesOf(seen[at]!))
+        for (const p of this.heldParts(inside))
+          if (!seen.includes(p)) seen.push(p);
+    }
+    return false;
+  }
+
+  // Whether a literal, or an enum's member, is by its value one of a type's refinements or template
+  // literal types.
+  literalHolds(this: Mut<this>, m: Type, type: Type): boolean {
+    const r = this.recOf(m);
+    if (r?.kind !== "literal" || typeof r.value === "boolean") return false;
+    const value = r.value;
+    const plain = this.plainOf(m);
+    return this.heldParts(type).some((p) => {
+      const t = this.recOf(p);
+      if (t?.kind === "pattern")
+        return (
+          typeof value === "string" && this.holesFit(value, t.quasis, t.holes)
+        );
+      return (
+        t?.kind === "brand" &&
+        t.refine !== undefined &&
+        t.base === plain &&
+        refinementHolds(t.refine, value)
+      );
+    });
+  }
+
+  // Whether one number or string may be both a refinement, brand or pattern `m` and one of `type`.
+  mayBeBoth(this: Mut<this>, m: Type, type: Type): boolean {
+    const a = this.recOf(m);
+    if (a?.kind !== "brand" && a?.kind !== "pattern") return false;
+    const base = this.lower(m);
+    const refine = a.kind === "brand" ? a.refine : undefined;
+    for (const p of this.heldParts(type)) {
+      const low = this.lower(p);
+      if (this.plainOf(low) !== base) continue;
+      const b = this.recOf(p);
+      if (b?.kind === "literal") {
+        if (!this.toldByValue(m) || this.literalHolds(p, m)) return true;
+        continue;
+      }
+      if (refine === undefined || b?.kind !== "brand" || b.refine === undefined)
+        return true;
+      const [one, other]: [Refinement, Refinement] = [
+        { ...refine },
+        { ...b.refine },
+      ];
+      const [from, to] = [one.minLength ?? 0n, other.minLength ?? 0n];
+      if (
+        one.range !== undefined && other.range !== undefined
+          ? one.range.min <= other.range.max && other.range.min <= one.range.max
+          : (one.maxLength === undefined || to <= one.maxLength) &&
+            (other.maxLength === undefined || from <= other.maxLength)
+      )
+        return true;
+    }
+    return false;
+  }
+
+  // What tells whether a value held as `held` is one of a type's `parts`, written with their brands
+  // and patterns: any of these. None where the type takes every such value, or has none held so.
+  traitsOf(this: Mut<this>, held: Type, parts: Ref<Type[]>): Trait[] {
+    const plain = this.plainOf(held);
+    if (parts.includes(held)) return [];
+    if (!isNumeric(plain) && plain !== "string") {
+      if (this.insidesOf(held).length === 0) return [];
+      let inside: Trait[] = [];
+      for (const m of parts) {
+        const low = this.lower(m);
+        // An object may have more fields than its type asks for.
+        const wider =
+          this.kindOf(m) === "object" &&
+          !this.isTuple(m) &&
+          this.fits(held, low);
+        if (low !== this.lower(held) && !wider) continue;
+        if (!this.toldByValue(m)) return [];
+        inside.push({ kind: "inside", type: m });
+      }
+      return inside;
+    }
+    let literals: Type[] = [];
+    let alike: Type[] = [];
+    let others: Type[] = [];
+    for (const m of parts) {
+      const low = this.lower(m);
+      const base = this.plainOf(low);
+      if (this.kindOf(m) === "literal") {
+        if (base === plain || (isNumeric(base) && isNumeric(plain)))
+          literals.push(m);
+      } else if (low === plain) alike.push(m);
+      else if (isNumeric(low) && isNumeric(plain)) others.push(m);
+    }
+    // A number of a kind the type hasn't is converted to one it has.
+    if (alike.length === 0) alike = others;
+    if (alike.length === 0) return [];
+    let out: Trait[] = [];
+    for (const m of alike) {
+      const r = this.recOf(m);
+      if (r?.kind === "pattern")
+        out.push({
+          kind: "pattern",
+          quasis: r.quasis.slice(),
+          holes: r.holes.slice(),
+        });
+      else if (r?.kind === "brand" && r.refine !== undefined)
+        out.push({ kind: "refine", refine: { ...r.refine } });
+      else return [];
+    }
+    for (const m of literals)
+      out.push({ kind: "literal", type: m as LiteralType });
+    return out;
+  }
+
+  // The parts of `type` with their brands and patterns, where a value read as `given` may be held as
+  // one without being one, which `traitsOf` then tells; undefined where none may.
+  toldApart(this: Mut<this>, given: Type, type: Type): Type[] | undefined {
+    if (!this.holdsBrand(type) && !this.holdsPattern(type)) return undefined;
+    if (!this.toldByValue(type)) return undefined;
+    const wanted = this.lowerKeepingBrands(type, true);
+    const parts = this.heldParts(wanted);
+    const from = this.lowerKeepingBrands(given, true);
+    for (const m of this.heldParts(from)) {
+      if (parts.includes(m)) continue;
+      if (this.insidesOf(m).length > 0 && parts.some((p) => this.fits(m, p)))
+        continue;
+      // An `unknown` may hold any of them as its base.
+      const low = this.lower(m);
+      const all = this.isUnknown(low) ? parts.map((p) => this.lower(p)) : [low];
+      for (const x of all) if (this.traitsOf(x, parts).length > 0) return parts;
+    }
+    return undefined;
+  }
+
   // Whether a brand is anywhere in `t`, which lowering would make its base.
   holdsBrand(this: Mut<this>, t: Type): boolean {
     return this.holdsKind(t, "brand");
@@ -2424,21 +2969,35 @@ export class Typing {
     if (typeof t === "string") return false;
     let found =
       kind === "pattern" ? this.patterned.get(t) : this.branded.get(t);
+    if (found === false && this.holdsOpen.has(t)) this.holdsLooped = true;
     if (found === undefined) {
       if (kind === "pattern") this.patterned.set(t, false);
       else this.branded.set(t, false);
+      const outermost = this.holdsOpen.size === 0;
+      const looped = this.holdsLooped;
+      this.holdsLooped = false;
+      this.holdsOpen.add(t);
       const r = this.rec(t);
       const throwsList: Type[] =
         r.kind === "handle" && r.throws !== undefined ? [r.throws] : [];
       const classArgs: Type[] =
         r.kind === "class" && r.generic !== undefined ? r.generic.args : [];
       let dynParts: Type[] = [];
+      const carrier = this.carrierOf(t);
+      if (carrier !== undefined) {
+        dynParts.push(this.carries(carrier)!);
+        const last = this.returned.get(carrier);
+        if (last !== undefined) dynParts.push(last);
+        const sent = this.sent.get(carrier);
+        if (sent !== undefined) dynParts.push(sent);
+      }
       if (r.kind === "dyn") {
         const iface = this.rec(r.of);
         for (const m of iface.methods) {
           for (const p of m.params) dynParts.push(p);
           dynParts.push(m.returns);
         }
+        for (const f of iface.fields) dynParts.push(f.type);
       }
       const parts: Type[] =
         r.kind === "union"
@@ -2469,31 +3028,180 @@ export class Typing {
                                 ? [r.gives]
                                 : r.kind === "generator"
                                   ? [r.yields]
-                                  : r.kind === "dyn"
+                                  : r.kind === "dyn" || r.kind === "interface"
                                     ? dynParts
                                     : [];
       found = r.kind === kind || parts.some((p) => this.holdsKind(p, kind));
       if (kind === "pattern") this.patterned.set(t, found);
       else this.branded.set(t, found);
+      this.holdsOpen.delete(t);
+      // A no found while a type around it was still open is that type's to settle.
+      if (!found && this.holdsLooped) this.holdsUnsure.push(t);
+      this.holdsLooped = this.holdsLooped || looped;
+      if (outermost) {
+        if (found)
+          for (const u of this.holdsUnsure) {
+            if (kind === "pattern") this.patterned.delete(u);
+            else this.branded.delete(u);
+          }
+        this.holdsUnsure = [];
+        this.holdsLooped = false;
+      }
     }
     return found;
   }
+  private holdsOpen = new TypeSet<Exclude<Type, string>>();
+  private holdsUnsure: Exclude<Type, string>[] = [];
+  private holdsLooped = false;
   private patterned = new TypeMap<Exclude<Type, string>, boolean>();
 
   // Whether two types are one once lowered, except where `to` holds a pattern that lowering
   // would make a plain string: then fitting decides, part by part.
   sameLowered(this: Mut<this>, from: Type, to: Type): boolean {
     if (this.lower(from) !== this.lower(to)) return false;
+    const carried = this.carriesAs(from, to);
+    if (carried !== undefined) return carried;
     if (this.holdsPattern(to))
       return (
         this.holdsPattern(from) && this.shapeKey(from) === this.shapeKey(to)
       );
-    if (!this.holdsBrand(to)) return true;
+    // What goes in through `to` is read through `from`, so neither is a type written there one to
+    // its base: `fits` compares those where they are.
+    if (!this.holdsBrand(to)) return !this.writesKept(from);
     // Brands compare once type parameters stand for what they are, where that keeps them.
     const target = this.lowerKeepingBrands(to);
     if (this.holdsBrand(target))
       return this.lowerKeepingBrands(from) === target;
     return this.holdsBrand(from) && this.shapeKey(from) === this.shapeKey(to);
+  }
+
+  // Whether a value of `t` has a brand or a pattern where another holder of it can write: behind a
+  // mutable reference, in an Atomic, a Lock or a Cell, in what its clones share, or in a Dyn's value.
+  private writesKept(this: Mut<this>, t: Type): boolean {
+    if (!this.holdsBrand(t) && !this.holdsPattern(t)) return false;
+    return this.partsOf(t, true).some((u) => {
+      const r = this.recOf(u);
+      if (r?.kind === "dyn") return this.dynTakesKept(r.of);
+      // A method giving a promise or a generator declares it unboxed.
+      if (
+        r?.kind === "interface" &&
+        this.carries(u as InterfaceType) !== undefined
+      )
+        return this.dynTakesKept(u as InterfaceType);
+      const into =
+        r?.kind === "ref" && r.mutable
+          ? r.to
+          : r?.kind === "interior" ||
+              r?.kind === "shared" ||
+              (r?.kind === "block" && r.which === "Channel")
+            ? r.of
+            : undefined;
+      return (
+        into !== undefined && (this.holdsBrand(into) || this.holdsPattern(into))
+      );
+    });
+  }
+
+  // Whether a write or a call through a Dyn of this interface gives its value a brand or a pattern,
+  // or gives out something that another holder can write one into.
+  private dynTakesKept(this: Mut<this>, of: InterfaceType): boolean {
+    if (this.takesAsked.has(of)) return false;
+    let takes: Type[] = [];
+    let gives: Type[] = [];
+    const given = this.carries(of);
+    const called = this.callableOf.get(of);
+    if (given !== undefined) {
+      gives.push(given);
+      const last = this.returned.get(of);
+      if (last !== undefined) gives.push(last);
+      const sent = this.sent.get(of);
+      if (sent !== undefined) takes.push(sent);
+    } else if (called !== undefined) {
+      const fn = this.rec(called);
+      takes.push(...fn.params);
+      gives.push(fn.returns);
+    } else {
+      const iface = this.rec(of);
+      for (const f of iface.fields) {
+        if (f.readonly === true) gives.push(f.type);
+        else takes.push(f.type);
+      }
+      for (const m of iface.methods) {
+        takes.push(...m.params);
+        gives.push(m.returns);
+      }
+    }
+    if (takes.some((p) => this.holdsBrand(p) || this.holdsPattern(p)))
+      return true;
+    // An interface whose methods give the interface itself is asked about once.
+    this.takesAsked.add(of);
+    const kept = gives.some((g) => this.writesKept(g));
+    this.takesAsked.delete(of);
+    return kept;
+  }
+  private takesAsked = new TypeSet<InterfaceType>();
+
+  // Whether what a Dyn of one interface gives is what one of the same interface over another type
+  // says, and what that one's methods take is what its own do. Writing a field is not asked about.
+  readsWider(this: Mut<this>, from: DynType, to: DynType): boolean {
+    if (this.lower(from) !== this.lower(to)) return false;
+    const narrow = this.dynInterface(from);
+    const wide = this.dynInterface(to);
+    const [a, b] = [this.rec(narrow), this.rec(wide)];
+    return (
+      a.generic !== undefined &&
+      b.generic !== undefined &&
+      a.fields.every((f, i) => this.fits(f.type, b.fields[i as usize]!.type)) &&
+      a.methods.every(
+        (m, i) =>
+          m.params.every((p, j) =>
+            this.fits(b.methods[i as usize]!.params[j as usize]!, p),
+          ) && this.fits(m.returns, b.methods[i as usize]!.returns),
+      )
+    );
+  }
+
+  // Whether a boxed promise or generator of one type is one of another laid out alike: what it
+  // gives fits what the other gives, and what the other is sent fits what it is. Undefined when
+  // either is neither.
+  private carriesAs(
+    this: Mut<this>,
+    from: Type,
+    to: Type,
+  ): boolean | undefined {
+    const a = this.carrierOf(from);
+    const b = this.carrierOf(to);
+    if (a === undefined || b === undefined) return undefined;
+    const last = this.returned.get(a);
+    const lastTo = this.returned.get(b);
+    const sent = this.sent.get(a);
+    const sentTo = this.sent.get(b);
+    return (
+      this.fits(this.carries(a)!, this.carries(b)!) &&
+      (last === undefined || lastTo === undefined || this.fits(last, lastTo)) &&
+      (sent === undefined || sentTo === undefined || this.fits(sentTo, sent))
+    );
+  }
+
+  // The `Promise<T>` or generator interface `t` is, or is a Dyn of.
+  private carrierOf(t: Type): InterfaceType | undefined {
+    const r = this.recOf(t);
+    const of =
+      r?.kind === "dyn"
+        ? r.of
+        : r?.kind === "interface"
+          ? (t as InterfaceType)
+          : undefined;
+    return of !== undefined && this.carries(of) !== undefined ? of : undefined;
+  }
+
+  // What a `Promise<T>` or a generator interface gives.
+  private carries(of: InterfaceType): Type | undefined {
+    return (
+      this.promised.get(of) ??
+      this.elements.get(of) ??
+      this.asyncElements.get(of)
+    );
   }
 
   private interiors = new Map<string, InteriorType>();
@@ -2787,14 +3495,11 @@ export class Typing {
       ir.methods.push(method);
       this.setRec(i, ir);
       this.callables.set(key, i);
-      const madeFn = this.made<FunctionType>({
-        ...f,
-        shown,
-        params,
-        returns,
-        throws,
-        fields: [],
-      });
+      const madeFn = this.made<FunctionType>(
+        { ...f, shown, params, returns, throws, fields: [] },
+        `callable ${key}`,
+        true,
+      );
       this.callableOf.set(i, madeFn);
     }
     if (shown === this.rec(i).name) return this.dynType(i);
@@ -3299,7 +4004,7 @@ export class Typing {
   combinedOf = new TypeMap<FutureType, Combined>();
 
   // What a future in a combined one gives, null for nothing, and what it throws.
-  private givenBy(f: FutureType | HandleType | DynType): Type {
+  givenBy(f: FutureType | HandleType | DynType): Type {
     const r = this.rec(f);
     const gives = r.kind === "dyn" ? this.promiseElement(r.of)! : r.gives;
     return gives === "void" ? "null" : gives;
@@ -3396,17 +4101,18 @@ export class Typing {
   combinedFuture(this: Mut<this>, combined: Combined): FutureType {
     const { kind, aggregate } = combined;
     if (combined.array !== undefined) {
-      const given = this.givenBy(this.rec(combined.array).element as DynType);
-      const kept =
-        kind === "allSettled" ? this.settledType(given, undefined) : given;
+      const stored = this.givenBy(this.rec(combined.array).element as DynType);
+      const settled = kind === "allSettled";
+      const kept = settled ? this.settledType(stored, undefined) : stored;
+      const written = combined.given ?? stored;
+      const given = settled ? this.settledType(written, undefined) : written;
       const frame: Field[] = [
         { name: "state", type: "i32" },
         { name: "futures", type: combined.array },
         { name: "values", type: this.arrayType(kept) },
         { name: "flags", type: this.arrayType("u8") },
       ];
-      const gives =
-        kind === "all" || kind === "allSettled" ? this.arrayType(kept) : given;
+      const gives = kind === "all" || settled ? this.arrayType(given) : given;
       return this.makeCombinedFuture(
         combined,
         gives,
@@ -3531,6 +4237,11 @@ export class Typing {
       if (throws !== undefined) this.promiseErrors.set(found, throws);
     }
     return found;
+  }
+
+  // Whether an interface is a `Promise<T>`'s.
+  isPromised(t: InterfaceType): boolean {
+    return this.promised.has(t);
   }
 
   // What awaiting a `Promise<T>`, or a boxed one, can throw.
@@ -3864,11 +4575,17 @@ export class Typing {
   // the order they are made, and a key is kept with the number of each key inside it in that
   // key's place; `keyOf` spells it out when one is asked for. Two types may share a key and so a
   // number, as a type parameter made twice does.
-  private keyIds = new Map<string, usize>();
-  private keyTexts: string[] = [];
+  // The module constants' types have the first three, each starting with a '~' to sort last in a
+  // union.
+  private keyIds = new Map<string, usize>([
+    ["~sleep", 1],
+    ["~yieldNow", 2],
+    ["~RegExp", 3],
+  ]);
+  private keyTexts: string[] = ["~sleep", "~yieldNow", "~RegExp"];
   // Whether each number's key holds numbers to spell out, which text taken as written never does.
-  private keyParts: boolean[] = [];
-  private keyNumbers = new TypeMap<Exclude<Type, string>, usize>();
+  private keyParts: boolean[] = [false, false, false];
+  private keyNumbers = constantNumbers();
   private memberOrders = new Map<string, Type[]>();
   // How many types of each kind have been made from what a key's digest stands for.
   private declared = new Map<string, usize>();
@@ -3909,25 +4626,23 @@ export class Typing {
     return digest;
   }
 
-  // A new type: its record kept in the arena, and interned under `key` when it has one.
+  // A new type: its record kept in the arena, and interned under `key`.
   // `parts` says the key was built with `part` and `quoted`, so it holds numbers to spell out.
   private made<T extends Exclude<Type, string>>(
     this: Mut<this>,
     record: RecordOf<T>,
-    key?: string,
+    key: string,
     parts = false,
   ): T {
     const t = (this.arena.length + FIRST_ID) as T;
     this.arena.push(record);
-    if (key !== undefined) {
-      const n = this.numbered(key, parts);
-      this.keyNumbers.set(t, n);
-    }
+    const n = this.numbered(key, parts);
+    this.keyNumbers.set(t, n);
     return t;
   }
 
-  // The number of a key, or of text a key holds in place of itself; 0 is the empty key, which a
-  // type made with none has. Text taken as written that holds a mark is numbered apart from a key
+  // The number of a key, or of text a key holds in place of itself; 0 is the empty key, which the
+  // object type of no fields has. Text taken as written that holds a mark is numbered apart from a key
   // built of parts that reads the same.
   private numbered(this: Mut<this>, key: string, parts: boolean): usize {
     if (key === "") return 0;
@@ -3944,9 +4659,7 @@ export class Typing {
   // since a field's name is quoted with its control characters escaped and the rest are words and
   // numbers. A primitive is its name.
   private part(t: Type): string {
-    return typeof t === "string"
-      ? t
-      : `\u0001${this.keyNumbers.get(t) ?? 0}\u0002`;
+    return typeof t === "string" ? t : `\u0001${this.keyNumbers.get(t)!}\u0002`;
   }
 
   // What a key holds in place of text that may hold anything, which is spelled out as it is.
@@ -3961,7 +4674,7 @@ export class Typing {
 
   // A type's key as it is kept.
   private keyText(t: Exclude<Type, string>): string {
-    const n = this.keyNumbers.get(t) ?? 0;
+    const n = this.keyNumbers.get(t)!;
     return n === 0 ? "" : this.keyTexts[n - 1]!;
   }
 
@@ -4109,20 +4822,29 @@ export class Typing {
 
   // `Generator<T>`: anything whose `next()` gives `T`s, as TypeScript's type of a generator is.
   // `Generator<T, void, N>` is one whose `next(x)` takes `N`s too, and `Generator<T, R>` one whose
-  // last `next()` gives what it returned.
+  // last `next()` gives what it returned. `void`, as itself or what a type parameter stands for, has
+  // no value: one sending or returning it sends or returns nothing, and one yielding it yields
+  // `undefined`, as in JavaScript.
   generatorInterface(
     this: Mut<this>,
-    t: Type,
-    sends?: Type,
-    returned?: Type,
+    yielded: Type,
+    sending?: Type,
+    returning?: Type,
   ): InterfaceType {
-    const key = `${this.part(t)}${returned === undefined ? "" : ` returns ${this.part(returned)}`}${sends === undefined ? "" : ` sends ${this.part(sends)}`}`;
+    const none = this.lower(yielded) === "void";
+    const t: Type = none ? "null" : yielded;
+    const sends = this.valued(sending);
+    const returned = this.valued(returning);
+    // One written to be sent `void` is resumed with nothing, which one taking values may not allow.
+    const unsent = sending !== undefined && sends === undefined;
+    const key = `${none ? "void" : this.part(t)}${unsent ? " sends void" : ""}${returned === undefined ? "" : ` returns ${this.part(returned)}`}${sends === undefined ? "" : ` sends ${this.part(sends)}`}`;
     let found = this.generators.get(key);
     if (found === undefined) {
-      let args = [this.show(t)];
-      if (returned !== undefined || sends !== undefined)
+      let args = [none ? "void" : this.show(t)];
+      if (returned !== undefined || sending !== undefined)
         args.push(returned === undefined ? "void" : this.show(returned));
-      if (sends !== undefined) args.push(this.show(sends));
+      if (sending !== undefined)
+        args.push(sends === undefined ? "void" : this.show(sends));
       found = this.interfaceType(`Generator<${args.join(", ")}>`);
       const returns = this.nextResult(t, returned);
       let ir = this.rec(found);
@@ -4130,10 +4852,57 @@ export class Typing {
       this.setRec(found, ir);
       this.generators.set(key, found);
       this.elements.set(found, t);
+      if (none) this.yieldsNone.add(found);
+      if (unsent) this.unsent.add(found);
       if (sends !== undefined) this.sent.set(found, sends);
       if (returned !== undefined) this.returned.set(found, returned);
     }
     return found;
+  }
+
+  // The generator interfaces written to yield `void`, and those written to be sent it.
+  private yieldsNone = new TypeSet<InterfaceType>();
+  private unsent = new TypeSet<InterfaceType>();
+
+  // Whether a generator interface was written as one that is sent `void`.
+  sentVoid(t?: Type): boolean {
+    return (
+      t !== undefined &&
+      this.kindOf(t) === "interface" &&
+      this.unsent.has(t as InterfaceType)
+    );
+  }
+
+  // Whether a generator interface was written as one that yields `void`.
+  yieldsVoid(t?: Type): boolean {
+    return (
+      t !== undefined &&
+      this.kindOf(t) === "interface" &&
+      this.yieldsNone.has(t as InterfaceType)
+    );
+  }
+
+  // Whether `undefined` is one of a type's values.
+  hasUndefined(this: Mut<this>, t: Type): boolean {
+    const low = this.lower(t);
+    if (low === "null" || low === "void" || this.isUnknown(low)) return true;
+    return (
+      this.kindOf(low) === "union" &&
+      this.recUnion(low as UnionType).members.includes("null")
+    );
+  }
+
+  private valued(this: Mut<this>, t?: Type): Type | undefined {
+    return t === undefined || this.lower(t) === "void" ? undefined : t;
+  }
+
+  private loweredAs(
+    this: Mut<this>,
+    t: Type,
+    keep: boolean,
+    patterns: boolean,
+  ): Type {
+    return keep ? this.lowerKeepingBrands(t, patterns) : this.lower(t);
   }
 
   // The generator or promise interface `of` stands for with what it yields or gives lowered, or
@@ -4142,13 +4911,17 @@ export class Typing {
   private generatorLowered(
     this: Mut<this>,
     of: InterfaceType,
+    keep = false,
+    patterns = false,
   ): InterfaceType | undefined {
     const gives = this.promised.get(of);
     if (gives !== undefined) {
-      const lowered = this.lower(gives);
+      const lowered = this.loweredAs(gives, keep, patterns);
       const thrown = this.promiseErrors.get(of);
       const loweredThrown =
-        thrown === undefined ? undefined : this.lower(thrown);
+        thrown === undefined
+          ? undefined
+          : this.loweredAs(thrown, keep, patterns);
       if (lowered === gives && loweredThrown === thrown) return undefined;
       if (!this.borrowing.has(of))
         return this.promiseInterface(lowered, loweredThrown);
@@ -4156,43 +4929,59 @@ export class Typing {
       return this.rec(lent).of;
     }
     const sends = this.sent.get(of);
-    const sendsLowered = sends === undefined ? undefined : this.lower(sends);
+    const sendsLowered =
+      sends === undefined ? undefined : this.loweredAs(sends, keep, patterns);
+    const sending: Type | undefined = this.unsent.has(of)
+      ? "void"
+      : sendsLowered;
+    const none = this.yieldsNone.has(of);
     const yieldsAsync = this.asyncElements.get(of);
     if (yieldsAsync !== undefined) {
-      const lowered = this.lower(yieldsAsync);
+      const lowered = this.loweredAs(yieldsAsync, keep, patterns);
       return lowered === yieldsAsync && sendsLowered === sends
         ? undefined
-        : this.asyncGeneratorInterface(lowered, sendsLowered);
+        : this.asyncGeneratorInterface(none ? "void" : lowered, sending);
     }
     const yields = this.elements.get(of);
     if (yields === undefined) return undefined;
-    const lowered = this.lower(yields);
+    const lowered = this.loweredAs(yields, keep, patterns);
     const returned = this.returned.get(of);
     const returnedLowered =
-      returned === undefined ? undefined : this.lower(returned);
+      returned === undefined
+        ? undefined
+        : this.loweredAs(returned, keep, patterns);
     if (
       lowered === yields &&
       sendsLowered === sends &&
       returnedLowered === returned
     )
       return undefined;
-    return this.generatorInterface(lowered, sendsLowered, returnedLowered);
+    return this.generatorInterface(
+      none ? "void" : lowered,
+      sending,
+      returnedLowered,
+    );
   }
 
   // `AsyncGenerator<T>`: anything whose awaited `next()` gives `T`s. `AsyncGenerator<T, void, N>`
   // is one whose `next(x)` takes `N`s too.
   asyncGeneratorInterface(
     this: Mut<this>,
-    t: Type,
-    sends?: Type,
+    yielded: Type,
+    sending?: Type,
   ): InterfaceType {
-    const key = `async ${this.part(t)}${sends === undefined ? "" : ` sends ${this.part(sends)}`}`;
+    const none = this.lower(yielded) === "void";
+    const t: Type = none ? "null" : yielded;
+    const sends = this.valued(sending);
+    const unsent = sending !== undefined && sends === undefined;
+    const key = `async ${none ? "void" : this.part(t)}${unsent ? " sends void" : ""}${sends === undefined ? "" : ` sends ${this.part(sends)}`}`;
     let found = this.generators.get(key);
     if (found === undefined) {
+      const gives = none ? "void" : this.show(t);
       const shown =
-        sends === undefined
-          ? this.show(t)
-          : `${this.show(t)}, void, ${this.show(sends)}`;
+        sending === undefined
+          ? gives
+          : `${gives}, void, ${sends === undefined ? "void" : this.show(sends)}`;
       found = this.interfaceType(`AsyncGenerator<${shown}>`);
       const next = this.nextResult(t);
       const returns = this.promiseInterface(next);
@@ -4201,6 +4990,8 @@ export class Typing {
       this.setRec(found, ir);
       this.generators.set(key, found);
       this.asyncElements.set(found, t);
+      if (none) this.yieldsNone.add(found);
+      if (unsent) this.unsent.add(found);
       if (sends !== undefined) this.sent.set(found, sends);
     }
     return found;
@@ -4300,10 +5091,11 @@ export class Typing {
 
   // What `t` gives as an `Iterable<T>` without a method of its own: a generator's values, an array's
   // or a Set's members, a Map's `[key, value]` pairs, or a string's one-character strings.
-  iteratedBy(this: Mut<this>, t: Type): Type | undefined {
+  iteratedBy(this: Mut<this>, t: Type, keep = false): Type | undefined {
     const bounded = this.iterableElement(t);
     if (bounded !== undefined) return bounded;
-    const held = this.lower(t);
+    const kept = this.loweredAs(t, keep, true);
+    const held = this.unbranded(kept);
     if (held === "string") return "string";
     const r = this.recOf(held);
     if (
@@ -4319,6 +5111,15 @@ export class Typing {
     if (r?.kind === "map" && r.dict !== true)
       return r.set ? r.key : this.tupleType([r.key, r.value]);
     return this.yieldsOf(held) ?? this.iterableElement(held);
+  }
+
+  // Whether an interface is a `Generator<T>`, an `AsyncGenerator<T>` or an `Iterable<T>`.
+  generated(t: Type): boolean {
+    return (
+      this.generatorElement(t) !== undefined ||
+      this.generatorElement(t, true) !== undefined ||
+      this.iterableElement(t) !== undefined
+    );
   }
 
   // What a `Generator<T>`, or with `async` an `AsyncGenerator<T>`, yields, when the interface is one.
@@ -4500,7 +5301,7 @@ export class Typing {
       const r = typeof p === "string" ? undefined : this.recRef(p);
       if (r !== undefined && r.kind === "union")
         for (const m of r.members) flattened.push(this.unboxed(m));
-      else flattened.push(this.unboxed(p));
+      else flattened.push(p === "void" ? "null" : this.unboxed(p));
     }
     const allNever = flattened.every((q) => q === "never");
     let flat: Type[] = flattened.filter((p) => p !== "never" || allNever);
@@ -4549,14 +5350,15 @@ export class Typing {
       this.unions.set(key, t);
       // One codegen makes holds each member as every other union does.
       if (this.boxing) {
+        this.orderAsRead(t as UnionType);
+        const recursive = this.holdsRecursive(t);
         let large: Type[] = [];
         for (const m of this.membersOf(t)) {
           const low = this.lower(m);
-          if (this.boxedLowered.has(low)) large.push(m);
+          if ((recursive && this.boxedLowered.has(low)) || this.keptWhole(m))
+            large.push(m);
         }
-        const recursive = (p: Type) => this.kindOf(p) === "recursive";
-        if (large.length > 0 && this.holdsPart(t, recursive))
-          this.boxIn(t as UnionType, large);
+        if (large.length > 0) this.boxIn(t as UnionType, large);
       }
     }
     return t;
@@ -4567,12 +5369,35 @@ export class Typing {
   membersFor(this: Mut<this>, type: Type, union: UnionType): Type[] {
     const members = this.recUnion(union).members.slice();
     if (members.includes(type)) return [type];
+    if (type === "void" && members.includes("null")) return ["null"];
     if (this.boxing) {
       const own = this.unboxed(type);
       const held = members.find((m) => this.unboxed(m) === own);
       if (held !== undefined) return [held];
     }
-    const fitting = members.filter((m) => this.fits(type, m));
+    let fitting = members.filter((m) => this.fits(type, m));
+    // In an instance, a member of the union a type parameter stands for goes in as that parameter.
+    if (fitting.length === 0) {
+      let taken: Type[] = [];
+      fitting = members.filter((m) => {
+        const stands = this.paramTarget(m);
+        if (stands === m || this.kindOf(stands) !== "union") return false;
+        const into = this.membersFor(type, stands as UnionType);
+        taken.push(...into);
+        return into.length > 0;
+      });
+      // Parameters that take it as the same member hold it alike, so any of them will do.
+      if (fitting.length > 1 && taken.every((m) => m === taken[0]))
+        fitting = fitting.slice(0, 1);
+    }
+    const whole = fitting.length > 0 ? this.unfold(type) : type;
+    if (this.kindOf(whole) === "union") {
+      if (this.goesApart(whole as UnionType, union, fitting.length > 1))
+        return [];
+    } else if (fitting.length > 1) {
+      const exact = this.mostExact(type, fitting);
+      if (exact !== undefined) return [exact];
+    }
     // A JS value goes into the union's JS value, whichever declared shape each has.
     const js = (t: Type) => {
       if (typeof t === "string") return false;
@@ -4584,6 +5409,95 @@ export class Typing {
       : members.filter((m) => js(m));
   }
 
+  // Whether the members of `from` go into different members of `union`, so that which one a value
+  // goes in as is told only by its tag. `unclear` is what one that could go into several says.
+  private goesApart(
+    this: Mut<this>,
+    from: UnionType,
+    union: UnionType,
+    unclear: boolean,
+  ): boolean {
+    const r = this.recUnion(from);
+    if (r.unknown === true) return false;
+    let first: Type | undefined = undefined;
+    let apart = false;
+    for (const m of r.members.slice()) {
+      const into = this.membersFor(m, union);
+      if (into.length === 0) return true;
+      if (into.length > 1) return unclear;
+      if (first === undefined) first = into[0]!;
+      else if (first !== into[0]!) apart = true;
+    }
+    return apart;
+  }
+
+  // Of several members a value of `type` fits, the one its type is, a recursive member being the type
+  // it stands for. Failing that, the one object type keeping most of the value's fields, every one
+  // that any of them keeps, and of those the one with fewest left to fill in with null.
+  private mostExact(
+    this: Mut<this>,
+    type: Type,
+    fitting: Ref<Type[]>,
+  ): Type | undefined {
+    const r = this.recOf(type);
+    const own = this.unfold(
+      r?.kind === "param" ? (r.concrete ?? r.bound ?? type) : type,
+    );
+    if (typeof own === "string" || this.kindOf(own) === "union")
+      return undefined;
+    // A member naming a union takes the value as the member of that union it goes in as.
+    let parts: { part: Type; member: Type }[] = [];
+    for (const m of fitting)
+      for (const part of this.partsTaking(own, m))
+        parts.push({ part, member: m });
+    for (const p of parts) if (this.unfold(p.part) === own) return p.member;
+    let best: { part: Type; member: Type }[] = [];
+    let most: usize = 0;
+    let fewest: usize = 0;
+    let all = new Set<string>();
+    for (const p of parts) {
+      const object = this.recOf(this.unfold(p.part));
+      if (object?.kind !== "object") {
+        best = parts.clone();
+        break;
+      }
+      let kept: usize = 0;
+      let filled: usize = 0;
+      for (const f of object.fields) {
+        if (this.field(own, f.name) === undefined) {
+          filled += 1;
+          continue;
+        }
+        kept += 1;
+        all.add(f.name);
+      }
+      if (
+        best.length > 0 &&
+        (kept < most || (kept === most && filled > fewest))
+      )
+        continue;
+      if (kept > most || filled < fewest) best = [];
+      best.push(p.clone());
+      most = kept;
+      fewest = filled;
+    }
+    if (most < all.size) return undefined;
+    // The same type written apart from the member, as one naming itself at another depth is.
+    if (best.length > 1) best = best.filter((p) => this.fits(p.part, own));
+    return best.length === 1 ? best[0]!.member : undefined;
+  }
+
+  // The types in `m` a value of `type` goes in as: `m`, or the members it fits of the union `m` names.
+  private partsTaking(this: Mut<this>, type: Type, m: Type): Type[] {
+    const whole = this.unfold(m);
+    if (this.kindOf(whole) !== "union") return [m];
+    let out: Type[] = [];
+    for (const part of this.recUnion(whole as UnionType).members.slice())
+      if (this.fits(type, part))
+        for (const p of this.partsTaking(type, part)) out.push(p);
+    return out;
+  }
+
   // The one `unknown` type of this program.
   unknownType(this: Mut<this>): UnknownType {
     if (this.unknownId === undefined) {
@@ -4593,6 +5507,23 @@ export class Typing {
       );
     }
     return this.unknownId!;
+  }
+
+  // Whether a place declared `t` read as `read` is read as a number it may hold as another kind, as
+  // an `unknown` or a union of numbers may: what is read, and lent, is then a converted copy.
+  readsNumber(
+    this: Mut<this>,
+    t: Type | undefined,
+    read: Type | undefined,
+  ): boolean {
+    if (t === undefined || read === undefined || t === read) return false;
+    if (this.isUnknown(t)) return isNumeric(read);
+    const to = this.lower(read);
+    if (!isNumeric(to)) return false;
+    const from = this.lower(t);
+    const r = this.recOf(from);
+    const members = r?.kind === "union" ? r.members.slice() : [from];
+    return members.some((m) => this.numberInto(m, to) !== undefined);
   }
 
   isUnknown(t: Type | undefined): boolean {
@@ -4644,7 +5575,10 @@ export class Typing {
       : this.kindOf(held) === "union"
         ? this.rec(held as UnionType).members
         : [held];
-    for (const m of heldMembers) this.intoUnknown.add(m);
+    // Once `unknown` is closed, what it holds is settled.
+    if (this.kindOf(this.unknownId) === "unknown")
+      for (const m of heldMembers)
+        if (!this.holding.includes(m)) this.holding.push(m);
     return true;
   }
 
@@ -4667,12 +5601,20 @@ export class Typing {
     );
   }
 
+  // Notes what `unknown`s hold from here on in `now`, giving back what was noted until here, so
+  // that each body's check keeps its own.
+  notesHeld(this: Mut<this>, now: Type[]): Type[] {
+    const was = this.holding.splice(0);
+    this.holding = now;
+    return was;
+  }
+
   // Once every body is checked, `unknown` becomes the union of every type the program stores in
   // one, and of `null`, which an optional or defaulted `unknown` parameter is given when left out.
-  closeUnknown(this: Mut<this>): void {
+  closeUnknown(this: Mut<this>, held: Type[]): void {
     if (this.unknownId === undefined) return;
     const id = this.unknownId as usize;
-    const all = this.unionType([...this.intoUnknown, "null"]);
+    const all = this.unionType([...held, "null"]);
     const members =
       this.kindOf(all) === "union" ? this.rec(all as UnionType).members : [all];
     this.arena[id - FIRST_ID] = {
@@ -4685,8 +5627,54 @@ export class Typing {
     this.recordsChanged();
   }
 
+  // Has `unknown` be as it was while bodies were checked, for some to be checked again.
+  openUnknown(this: Mut<this>): void {
+    if (this.unknownId !== undefined)
+      this.setRec(this.unknownId!, {
+        kind: "unknown",
+        name: "unknown",
+        fields: [],
+      });
+  }
+
+  // What an `unknown` holds, by its members' keys.
+  unknownHolds(): string {
+    const id = this.unknownId;
+    if (id === undefined) return "";
+    const r = this.recRef(id);
+    if (r.kind !== "union") return "";
+    return r.members.map((m) => this.keyId(this.unboxed(m))).join(" ");
+  }
+
+  // The string, number or boolean a literal or a template literal type's string is, or the type itself.
+  plainOf(this: Ref<this>, t: Type): Type {
+    const kind = this.kindOf(t);
+    if (kind === "pattern") return "string";
+    return kind === "literal" ? this.baseOf(t as LiteralType) : t;
+  }
+
+  // The kind of number of `to` a number held as `from` is converted to where a type predicate said
+  // it is one, or undefined where `to` takes it as it is or has none.
+  numberInto(this: Mut<this>, from: Type, to: Type): Type | undefined {
+    const plain = this.plainOf(from);
+    if (!isNumeric(plain)) return undefined;
+    const r = this.recOf(to);
+    const members = r?.kind === "union" ? r.members.slice() : [to];
+    if (members.some((m) => m === plain || this.fits(from, m)))
+      return undefined;
+    const kinds = members.filter((m) => isNumeric(m));
+    if (kinds.includes("f64")) return "f64";
+    // Of several, the one with the most of its numbers: the widest that is an integer as it is.
+    const alike = kinds.filter((m) => isInteger(m) === isInteger(plain));
+    let into: Type | undefined = undefined;
+    for (const m of alike.length > 0 ? alike : kinds)
+      if (into === undefined || reach(m) > reach(into)) into = m;
+    return into;
+  }
+
   // Whether an `unknown` holding a `member` gives it where a `to` is read, after narrowing: as
-  // itself, as a class it extends, or, for a number, as JavaScript's `number`, an f64.
+  // itself, as a class it extends, or, for a number, as JavaScript's `number`, an f64. An enum's
+  // member or a template literal type's string is what it is written with.
   unknownGives(this: Mut<this>, member: Type, to: Type): boolean {
     if (
       member === to ||
@@ -4695,13 +5683,17 @@ export class Typing {
     )
       return true;
     const r = this.recOf(to);
-    return (
-      r?.kind === "union" && r.members.some((m) => this.unknownGives(member, m))
-    );
+    if (
+      r?.kind === "union" &&
+      r.members.some((m) => this.unknownGives(member, m))
+    )
+      return true;
+    const plain = this.plainOf(member);
+    return plain !== member && this.unknownGives(plain, to);
   }
 
   private unknownId?: UnknownType;
-  private intoUnknown = new TypeSet<Type>();
+  private holding: Type[] = [];
 
   typeParameter(
     this: Mut<this>,
@@ -4770,12 +5762,77 @@ export class Typing {
   // Whether unions hold their large members as `boxOf` gives them, as they do while codegen runs.
   boxing = false;
 
+  // Has a union hold its members in the order the union it is read as does: what it lowers to, each
+  // member that holds itself opened. Two types that lower to one are laid out alike, so a value of
+  // either is read as the other, tag and all, and so is a value whose member is a pointer whether
+  // the type is written with that member's name or with what it stands for. But members are sorted
+  // by how they are written, which lowering and opening change. `unboxIn` puts them back, for the
+  // next check of a program kept between builds.
+  orderAsRead(this: Mut<this>, t: UnionType): void {
+    const low = this.lower(t);
+    if (this.kindOf(low) !== "union") {
+      this.collapsed.add(t);
+      return;
+    }
+    let r = this.rec(t);
+    if (r.unknown === true) return;
+    const opened = this.unfolded(low);
+    const read = this.lower(opened);
+    const members = this.readOrder(r.members, read);
+    if (members === undefined && low === t) return;
+    this.reordered.set(t, r.members.slice());
+    const lowered = r.members.map((m) => this.lower(this.unboxed(m)));
+    r.members =
+      members ??
+      this.recUnion(low as UnionType).members.map((m): Type => {
+        const at = lowered.indexOf(this.unboxed(m));
+        return at < 0 ? this.unboxed(m) : r.members[at as usize]!;
+      });
+    this.setRec(t, r);
+  }
+
+  // `members` in the order `read`, the union they are read as, holds them. One of them opening into
+  // several makes a union of another shape, which gives undefined.
+  private readOrder(
+    this: Mut<this>,
+    members: Ref<Type[]>,
+    read: Type,
+  ): Type[] | undefined {
+    if (this.kindOf(read) !== "union") return undefined;
+    const order = this.recUnion(read as UnionType).members.slice();
+    if (order.length !== members.length) return undefined;
+    const opened = members.map((m) => this.asRead(m));
+    let out: Type[] = [];
+    for (const m of order) {
+      const at = opened.indexOf(this.asRead(m));
+      if (at < 0) return undefined;
+      out.push(members[at as usize]!);
+    }
+    return out;
+  }
+
+  // What a union's member is read as: what it lowers to, opened where it holds itself.
+  private asRead(this: Mut<this>, m: Type): Type {
+    const low = this.lower(this.unboxed(m));
+    return this.lower(this.unfold(low));
+  }
+
+  // The unions codegen holds as something else, as `A | B`, two brands of one base, is held as that
+  // base. A value of one has no tag, so laying one out as written is a fault in the compiler.
+  collapsed = new TypeSet<UnionType>();
+  // The members, as written, of each union `orderAsRead` changed.
+  private reordered = new TypeMap<UnionType, Type[]>();
+
   // Has a union hold the members `large` as pointers to them.
   boxIn(this: Mut<this>, t: UnionType, large: Ref<Type[]>): void {
     let r = this.rec(t);
     let members: Type[] = [];
     for (const m of r.members) {
-      if (typeof m === "string" || !large.includes(m)) {
+      if (
+        typeof m === "string" ||
+        !large.includes(m) ||
+        this.unboxed(m) !== m
+      ) {
         members.push(m);
         continue;
       }
@@ -4789,10 +5846,17 @@ export class Typing {
 
   // Has a union hold its members as they are written again.
   unboxIn(this: Mut<this>, t: UnionType): void {
-    if (!this.recUnion(t).members.some((m) => this.unboxed(m) !== m)) return;
+    const written = this.reordered.get(t);
+    if (
+      written === undefined &&
+      !this.recUnion(t).members.some((m) => this.unboxed(m) !== m)
+    )
+      return;
     let r = this.rec(t);
-    r.members = r.members.map((m) => this.unboxed(m));
+    // One made while codegen ran may have been written with members already behind pointers.
+    r.members = (written ?? r.members).map((m) => this.unboxed(m));
     this.setRec(t, r);
+    this.reordered.delete(t);
   }
 
   // Whether two recursive types point at blocks holding the same type, so either's pointer is the
@@ -4804,9 +5868,191 @@ export class Typing {
     return (
       x?.kind === "recursive" &&
       y?.kind === "recursive" &&
-      (x.boxed === true || y.boxed === true) &&
-      this.lower(x.of) === this.lower(y.of)
+      (((x.boxed === true || y.boxed === true) &&
+        this.lower(x.of) === this.lower(y.of)) ||
+        this.twinned(a, b))
     );
+  }
+
+  // Whether two recursive types differ only in their names, as `type A = { v: i64; up: A | null }`
+  // and a `B` written alike do: their blocks are laid out, copied and dropped alike, so either's
+  // value is the other's as it is.
+  twinned(this: Mut<this>, a: Type, b: Type): boolean {
+    if (typeof a === "string" || typeof b === "string" || a === b) return false;
+    if (this.kindOf(a) !== "recursive" || this.kindOf(b) !== "recursive")
+      return false;
+    if (!this.alikeOutside(a, b)) return false;
+    return this.pairKnown(
+      0,
+      a,
+      b,
+      (self) =>
+        self.alikeTwins(a, b, new Set<string>()) &&
+        self.meetsAgain(a, b, false, new Map<string, boolean>()),
+    );
+  }
+
+  // Whether two recursive types hold as many members or fields, as all alike do.
+  private alikeOutside(
+    a: Exclude<Type, string>,
+    b: Exclude<Type, string>,
+  ): boolean {
+    const x = this.recRef(a);
+    const y = this.recRef(b);
+    if (x.kind !== "recursive" || y.kind !== "recursive") return false;
+    const within = this.recOf(x.of);
+    const other = this.recOf(y.of);
+    if (within?.kind === "union" && other?.kind === "union")
+      return within.members.length === other.members.length;
+    if (within?.kind === "object" && other?.kind === "object")
+      return within.fields.length === other.fields.length;
+    return true;
+  }
+
+  // Whether converting a `from` to a `to` comes back to a pair of types it is converting, neither
+  // of them the other's as it is. Written out in place that conversion would never end, so it is a
+  // function of its own, which gives a copy made of new blocks.
+  rebuilds(this: Mut<this>, from: Type, to: Type): boolean {
+    if (typeof from === "string" || typeof to === "string") return false;
+    if (from === to || this.takesWhole(from, to)) return false;
+    // A type parameter is converted as what it stands for.
+    const [a, b] = [this.lower(from), this.lower(to)];
+    if (typeof a === "string" || typeof b === "string" || a === b) return false;
+    return this.pairKnown(
+      1,
+      a,
+      b,
+      (self) =>
+        self.holdsRecursive(a) &&
+        self.holdsRecursive(b) &&
+        self.meetsAgain(a, b, true, new Map<string, boolean>()),
+    );
+  }
+
+  // Whether a union holds each member of a type as it is, as most conversions find.
+  takesWhole(from: Exclude<Type, string>, to: Exclude<Type, string>): boolean {
+    const y = this.recRef(to);
+    if (y.kind !== "union") return false;
+    if (y.members.includes(from)) return true;
+    const x = this.recRef(from);
+    return x.kind === "union" && x.members.every((m) => y.members.includes(m));
+  }
+
+  private pairKnown(
+    this: Mut<this>,
+    question: usize,
+    a: Exclude<Type, string>,
+    b: Exclude<Type, string>,
+    find: (self: Mut<Typing>) => boolean,
+  ): boolean {
+    // Two type ids of 31 bits each, and which question is asked of them.
+    const key = (a as usize) * 4294967296 + (b as usize) * 2 + question;
+    const known = this.pairsKnown.get(key);
+    if (known !== undefined) return known;
+    const found = find(this);
+    this.pairsKnown.set(key, found);
+    return found;
+  }
+
+  private pairsKnown = new Map<usize, boolean>();
+
+  // A pair met again inside itself is taken as alike.
+  private alikeTwins(
+    this: Mut<this>,
+    a: Type,
+    b: Type,
+    met: Mut<Set<string>>,
+  ): boolean {
+    if (a === b || this.lower(a) === this.lower(b)) return true;
+    const x = this.recOf(a);
+    const y = this.recOf(b);
+    const pair = `${this.keyId(a)} ${this.keyId(b)}`;
+    if (met.has(pair)) return true;
+    met.add(pair);
+    if (x?.kind === "recursive" && y?.kind === "recursive")
+      return this.alikeTwins(x.of, y.of, met);
+    if (x?.kind === "union" && y?.kind === "union") {
+      if (x.unknown === true || y.unknown === true) return false;
+      if (x.members.length !== y.members.length) return false;
+      for (let i: usize = 0; i < x.members.length; i++)
+        if (!this.alikeTwins(x.members[i]!, y.members[i]!, met)) return false;
+      return true;
+    }
+    if (x?.kind !== "object" || y?.kind !== "object") return false;
+    if (x.tuple !== y.tuple || x.fields.length !== y.fields.length)
+      return false;
+    for (let i: usize = 0; i < x.fields.length; i++) {
+      if (x.fields[i]!.name !== y.fields[i]!.name) return false;
+      if (!this.alikeTwins(x.fields[i]!.type, y.fields[i]!.type, met))
+        return false;
+    }
+    return true;
+  }
+
+  // Follows a conversion as codegen writes it out. `met` holds each pair with a recursive type on
+  // either side: true while it is being followed, false once it was found to end.
+  private meetsAgain(
+    this: Mut<this>,
+    from: Type,
+    to: Type,
+    twins: boolean,
+    met: Mut<Map<string, boolean>>,
+  ): boolean {
+    if (typeof from === "string" || typeof to === "string") return false;
+    if (from === to || this.lower(from) === this.lower(to)) return false;
+    if (twins && this.sameBlock(from, to)) return false;
+    const [fk, tk] = [this.kindOf(from), this.kindOf(to)];
+    if (fk === "recursive" || tk === "recursive") {
+      const pair = `${this.keyId(from)} ${this.keyId(to)}`;
+      const known = met.get(pair);
+      if (known !== undefined) return known;
+      met.set(pair, true);
+      const again = this.partMeetsAgain(from, to, twins, met);
+      met.set(pair, again);
+      return again;
+    }
+    return this.partMeetsAgain(from, to, twins, met);
+  }
+
+  private partMeetsAgain(
+    this: Mut<this>,
+    from: Type,
+    to: Type,
+    twins: boolean,
+    met: Mut<Map<string, boolean>>,
+  ): boolean {
+    const x = this.recOf(from);
+    const y = this.recOf(to);
+    if (x === undefined || y === undefined) return false;
+    if (x.kind === "union") {
+      if (x.unknown === true) return false;
+      for (const m of x.members)
+        if (m !== to && this.fits(m, to) && this.meetsAgain(m, to, twins, met))
+          return true;
+      return false;
+    }
+    if (y.kind === "union") {
+      if (y.unknown === true) return false;
+      const into = this.membersFor(from, to as UnionType);
+      if (into.length > 0)
+        return (
+          !into.includes(from) && this.meetsAgain(from, into[0]!, twins, met)
+        );
+      return x.kind === "recursive" && this.meetsAgain(x.of, to, twins, met);
+    }
+    if (x.kind === "recursive") return this.meetsAgain(x.of, to, twins, met);
+    if (y.kind === "recursive") return this.meetsAgain(from, y.of, twins, met);
+    if (y.kind !== "object" || (x.kind !== "object" && x.kind !== "class"))
+      return false;
+    for (const f of y.fields) {
+      const given = this.field(from as ObjectType | ClassType, f.name);
+      if (
+        given !== undefined &&
+        this.meetsAgain(given.type, f.type, twins, met)
+      )
+        return true;
+    }
+    return false;
   }
 
   fixedType(
@@ -5120,11 +6366,12 @@ export class Typing {
     name: string,
     bound: Bound | undefined,
     concrete: Type,
+    among?: Type,
   ): ParamType {
     // The name is often a shown type as long as a key, the same text for every instance: the key
     // holds its number, and every record the one copy kept under that number.
     const shown = this.numbered(name, false);
-    const key = `param \u0001${shown}\u0003 ${bound !== undefined ? this.part(bound) : ""} as ${this.part(concrete)}`;
+    const key = `param \u0001${shown}\u0003 ${bound !== undefined ? this.part(bound) : ""} as ${this.part(concrete)}${among !== undefined ? ` among ${this.part(among)}` : ""}`;
     let t = this.wrappers.get(key);
     if (t === undefined) {
       t = this.made<ParamType>(
@@ -5134,6 +6381,7 @@ export class Typing {
           bound,
           fields: [],
           concrete,
+          among,
         },
         key,
         true,
@@ -5144,6 +6392,24 @@ export class Typing {
   }
 
   private wrappers = new Map<string, ParamType>();
+
+  // The types a definition's checks found a value of a type parameter to be, which it is still a
+  // value of. Each instance is checked with its own argument, and reads so only code it never
+  // runs, `unrunning` of whose parts are being checked.
+  unrunning: usize = 0;
+  // Whether such code, failing when read so, is being checked with a value the argument leaves
+  // nothing of read as `never`.
+  asNever = false;
+  // Whether a predicate has narrowed an `unknown` that may also be read as another type, so that
+  // the programs with none don't look for one at every value.
+  readsOthers = false;
+  private foundAs = new TypeMap<ParamType, Type[]>();
+
+  takesAs(this: Mut<this>, param: ParamType, as: Type): void {
+    const found = this.foundAs.get(param);
+    if (found === undefined) this.foundAs.set(param, [as]);
+    else if (!found.includes(as)) this.foundAs.set(param, [...found, as]);
+  }
 
   // A type with each instance's type parameter replaced by the concrete type it stands for. A
   // generic class made from one becomes the class made from what it stands for.
@@ -5348,47 +6614,102 @@ export class Typing {
     return out;
   }
 
-  // A class's fields as written, brands kept, for those whose layout lowered a brand.
-  fieldsAsWritten(c: ClassType): Field[] {
-    return this.writtenFields.get(c) ?? this.rec(c).fields;
+  // A class's or an object's fields as written, brands kept, for those whose layout lowered a brand.
+  fieldsAsWritten(t: ClassType | ObjectType): Field[] {
+    return this.writtenFields.get(t) ?? this.recRef(t).fields.map(copyField);
   }
-  private writtenFields = new TypeMap<ClassType, Field[]>();
+  private writtenFields = new TypeMap<Exclude<Type, string>, Field[]>();
+
+  // The type of what a tuple's rest holds, as written.
+  restAsWritten(t: ObjectType): Type | undefined {
+    const held = this.fieldsAsWritten(t).find((f) => f.name === "...");
+    const r = held === undefined ? undefined : this.recOf(held.type);
+    return r?.kind === "array" ? r.element : undefined;
+  }
+
+  // A union's members as written, whatever its layout made of them.
+  membersAsWritten(t: UnionType): Type[] {
+    const members =
+      this.writtenMembers.get(t) ??
+      this.reordered.get(t) ??
+      this.recUnion(t).members.slice();
+    return members.map((m) => this.unboxed(m));
+  }
+  private writtenMembers = new TypeMap<UnionType, Type[]>();
 
   layOutForCodegen(this: Mut<this>): void {
+    this.answered = [
+      this.branded.size,
+      this.patterned.size,
+      this.shapeKeys.size,
+      this.apart.size,
+    ];
     for (let at: usize = 0; at < this.arena.length; at++) {
       let r = copyRecord(this.arena[at]!);
       if (r.kind === "future") {
         r.gives = this.lower(r.gives);
-        this.arena[at] = r;
+        const throws = r.throws;
+        if (throws !== undefined) r.throws = this.lower(throws);
+        r.frame = r.frame.map((f) => this.fieldForCodegen(f));
+        this.layAs(at, r);
       } else if (r.kind === "generator") {
         r.yields = this.lower(r.yields);
         const sends = r.sends;
         if (sends !== undefined) r.sends = this.lower(sends);
         const returns = r.returns;
         if (returns !== undefined) r.returns = this.lower(returns);
-        this.arena[at] = r;
+        const throws = r.throws;
+        if (throws !== undefined) r.throws = this.lower(throws);
+        r.frame = r.frame.map((f) => this.fieldForCodegen(f));
+        this.layAs(at, r);
       } else if (r.kind === "class") {
-        // A class's fields holding brands too, so a union of brands of one base is laid out as
-        // that base, as the values written to it are. The others keep their optional markers,
+        // A class's fields holding brands or patterns too, so a union of them with one base is laid
+        // out as that base, as the values written to it are. The others keep their optional markers,
         // which printing reads.
-        if (r.fields.some((f) => this.holdsBrand(f.type)))
+        if (r.fields.some((f) => this.losesLowered(f.type)))
           this.writtenFields.set(
             (at + FIRST_ID) as ClassType,
             r.fields.map(copyField),
           );
-        r.fields = r.fields.map((f): Field => ({
-          ...f,
-          type: this.holdsBrand(f.type) ? this.lower(f.type) : f.type,
-        }));
-        this.arena[at] = r;
+        r.fields = r.fields.map((f) => this.fieldForCodegen(f));
+        this.layAs(at, r);
+      } else if (r.kind === "interface") {
+        // A Dyn's table is read and called by its interface's members, and filled from a class's
+        // or a closure's, which are laid out here too.
+        r.fields = r.fields.map((f) => this.fieldForCodegen(f));
+        r.methods = r.methods.map((m): Method => {
+          const params = m.params.map((t) => this.lower(t));
+          const returns = this.lower(m.returns);
+          let laid: Method = { ...m, params, returns };
+          const throws = m.throws;
+          if (throws !== undefined) laid.throws = this.lower(throws);
+          return laid;
+        });
+        this.layAs(at, r);
       } else if (r.kind === "closure" && r.generic === undefined) {
         // So do a closure's parameters and result, which its body was compiled with lowered.
         r.params = r.params.map((t) => this.lower(t));
         r.returns = this.lower(r.returns);
         const throws = r.throws;
         if (throws !== undefined) r.throws = this.lower(throws);
-        this.arena[at] = r;
+        this.layAs(at, r);
       }
+    }
+    // What a combined future awaits: a stored Promise gives what the future boxed in it does.
+    for (const [t, c] of [...this.combinedOf.entries()]) {
+      const futures = c.futures.map(
+        (f) => this.lower(f) as FutureType | HandleType | DynType,
+      );
+      const array =
+        c.array === undefined ? undefined : (this.lower(c.array) as ArrayType);
+      this.combinedChecked.set(t, c.clone());
+      this.combinedOf.set(t, { ...c, futures, array });
+    }
+    // What a channel's `receive` reads out of it.
+    for (const [t, l] of [...this.leafOf.entries()]) {
+      const of = this.lower(l.of);
+      this.leafChecked.set(t, l.clone());
+      this.leafOf.set(t, { ...l, of });
     }
     this.recordsChanged();
     // A type holding itself keeps its records, since `lower` gives it back as it is: its objects'
@@ -5409,28 +6730,33 @@ export class Typing {
     for (const t of group) {
       let r = this.rec(t);
       if (r.kind === "object" && r.match !== true) {
-        r.fields = r.fields.map((f): Field => ({
+        const fields = r.fields.map((f): Field => ({
           ...f,
           type: this.lower(f.type),
         }));
+        if (fields.some((f, i) => f.type !== r.fields[i as usize]!.type))
+          this.writtenFields.set(t, r.fields.map(copyField));
+        r.fields = fields;
         // A tuple's elements are its fields; its rest, and the object of its fields, are lowered
         // with them, so a tuple held in the group stays the record its values are written as.
         const rest = r.rest;
         if (rest !== undefined) r.rest = this.lower(rest);
         const shape = r.shape;
-        this.setRec(t, r);
+        this.layAs((t as usize) - FIRST_ID, r);
         if (shape !== undefined) {
           let s = this.rec(shape);
           s.fields = s.fields.map((f): Field => ({
             ...f,
             type: this.lower(f.type),
           }));
-          this.setRec(shape, s);
+          this.layAs((shape as usize) - FIRST_ID, s);
         }
       } else if (r.kind === "union" && r.unknown !== true) {
         // Objects and tuples stay the records they are. Two brands of one base become one
         // member, and a literal whose base is a member is that member, as `unionType` has it.
         let members: Type[] = [];
+        if (r.members.some((m) => this.lower(m) !== m))
+          this.writtenMembers.set(t as UnionType, r.members.slice());
         for (const m of r.members) {
           const b = this.recOf(m);
           const low = b?.kind === "object" ? m : this.lower(m);
@@ -5442,9 +6768,68 @@ export class Typing {
             this.rec(m).kind !== "literal" ||
             !members.includes(this.baseOf(m as LiteralType)!),
         );
-        this.setRec(t, r);
+        this.layAs((t as usize) - FIRST_ID, r);
       }
     }
+  }
+
+  // Whether lowering makes a brand or a pattern in `t` its base.
+  private losesLowered(this: Mut<this>, t: Type): boolean {
+    return this.holdsBrand(t) || this.holdsPattern(t);
+  }
+
+  // A field as codegen lays it out: lowered where its type holds a brand or a pattern.
+  private fieldForCodegen(this: Mut<this>, f: Ref<Field>): Field {
+    const type = this.losesLowered(f.type) ? this.lower(f.type) : f.type;
+    return { ...f, type };
+  }
+
+  // The records `layOutForCodegen` changed, as the checker had them.
+  private checked = new TypeMap<Exclude<Type, string>, TypeRecord>();
+  // How many answers `branded`, `patterned`, `shapeKeys` and `apart` held before it, which are of
+  // the records as they were.
+  private answered: usize[] = [];
+
+  // What `combinedOf` and `leafOf` held before it.
+  private combinedChecked = new TypeMap<FutureType, Combined>();
+  private leafChecked = new TypeMap<
+    FutureType,
+    { method: Leaf; of: Type; signal: boolean }
+  >();
+
+  // Lays the record at `at` out as `laid`, keeping the one it replaces if they differ: the only
+  // way `layOutForCodegen` changes a record, so `asChecked` can undo each.
+  private layAs(this: Mut<this>, at: usize, laid: TypeRecord): void {
+    const t = (at + FIRST_ID) as ObjectType;
+    const now = laidParts(laid);
+    const held = laidParts(this.arena[at]!);
+    if (held.every((p, i) => p === now[i as usize])) return;
+    if (!this.checked.has(t)) this.checked.set(t, copyRecord(this.arena[at]!));
+    this.arena[at] = laid;
+    this.settled.clear();
+    this.recordsChanged();
+  }
+
+  // Undoes `layOutForCodegen`, for some bodies to be checked again: a check tells a brand from its
+  // base, which the laid out records no longer do.
+  asChecked(this: Mut<this>): void {
+    for (const [t, r] of this.checked) this.arena[(t as usize) - FIRST_ID] = r;
+    this.checked.clear();
+    for (const [t, c] of this.combinedChecked)
+      this.combinedOf.set(t, c.clone());
+    this.combinedChecked.clear();
+    for (const [t, l] of this.leafChecked) this.leafOf.set(t, l.clone());
+    this.leafChecked.clear();
+    this.writtenFields.clear();
+    this.writtenMembers.clear();
+    if (this.answered.length > 0) {
+      this.branded.keep(this.answered[0]!);
+      this.patterned.keep(this.answered[1]!);
+      this.shapeKeys.keep(this.answered[2]!);
+      this.apart.keep(this.answered[3]!);
+    }
+    this.settled.clear();
+    this.recordsChanged();
   }
 
   // A type lowered as `lower` does, except that its brands stay, through the forms that hold a
@@ -5526,9 +6911,13 @@ export class Typing {
       return this.objectType(ordered);
     }
     if (r.kind === "class" && r.generic !== undefined) {
-      if (!r.generic.args.some((a) => this.lowerKeepingBrands(a) !== a))
+      if (
+        !r.generic.args.some((a) => this.lowerKeepingBrands(a, patterns) !== a)
+      )
         return t;
-      const keptArgs = r.generic.args.map((a) => this.lowerKeepingBrands(a));
+      const keptArgs = r.generic.args.map((a) =>
+        this.lowerKeepingBrands(a, patterns),
+      );
       return this.instanceClass(t as ClassType, keptArgs);
     }
     if (r.kind === "block") {
@@ -5543,7 +6932,34 @@ export class Typing {
       const of = this.lowerKeepingBrands(r.of, patterns);
       return this.sharedType(of, r.which);
     }
+    const carrier = this.carrierOf(t);
+    if (carrier !== undefined) {
+      const of = this.generatorLowered(carrier, true, patterns) ?? carrier;
+      return r.kind === "dyn" ? this.dynType(of) : of;
+    }
+    if (r.kind === "dyn" && this.rec(r.of).generic !== undefined) {
+      const of = this.dynInterface(t as DynType, patterns);
+      return this.dynType(of);
+    }
     return this.lower(t);
+  }
+
+  // The interface of a Dyn, its type arguments standing for what they are, brands kept, and
+  // refinements and patterns too with `patterns`.
+  dynInterface(
+    this: Mut<this>,
+    t: DynType,
+    patterns: boolean = true,
+  ): InterfaceType {
+    const of = this.rec(t).of;
+    const r = this.rec(of);
+    if (r.generic === undefined) return of;
+    const args = r.generic.args.map((a) =>
+      this.lowerKeepingBrands(a, patterns),
+    );
+    return args.some((a, i) => a !== r.generic!.args[i as usize])
+      ? this.instanceInterface(of, args)
+      : of;
   }
 
   // Whether `replaced` would give `t` back unchanged under any swap of type parameters alone: it
@@ -5584,7 +7000,7 @@ export class Typing {
         r.kind === "brand" ||
         r.kind === "regex" ||
         r.kind === "pointer" ||
-        (r.kind === "block" && r.which !== "Channel");
+        (r.kind === "block" && r.which !== "Channel" && r.which !== "Held");
     this.settled.set(t, found);
     return found;
   }
@@ -5616,12 +7032,17 @@ export class Typing {
         combined.array === undefined
           ? undefined
           : (this.replaced(combined.array, swap) as ArrayType);
+      const given =
+        combined.given === undefined
+          ? undefined
+          : this.replaced(combined.given, swap);
       if (
         !futures.some((f, i) => f !== combined.futures[i as usize]) &&
-        array === combined.array
+        array === combined.array &&
+        given === combined.given
       )
         return t;
-      return this.combinedFuture({ ...combined, futures, array });
+      return this.combinedFuture({ ...combined, futures, array, given });
     }
     const leaf = this.leafOf.get(t as FutureType);
     if (leaf !== undefined && leaf.method === "next") {
@@ -5741,7 +7162,7 @@ export class Typing {
     if (
       r.kind === "interior" ||
       r.kind === "shared" ||
-      (r.kind === "block" && r.which === "Channel")
+      (r.kind === "block" && (r.which === "Channel" || r.which === "Held"))
     ) {
       const rep = this.replaced(r.of, swap);
       const of = this.heldArgument(rep);
@@ -5750,7 +7171,7 @@ export class Typing {
         ? this.interiorType(r.which, of)
         : r.kind === "shared"
           ? this.sharedType(of, r.which)
-          : this.blockType("Channel", of);
+          : this.blockType(r.which, of);
     }
     if (r.kind === "variant") {
       const args = r.args.map((a) => {
@@ -5869,8 +7290,8 @@ export class Typing {
       return named < other ? -1 : named > other ? 1 : 0;
     }
     if (typeof b === "string") return 1;
-    const x = this.keyNumbers.get(a) ?? 0;
-    const y = this.keyNumbers.get(b) ?? 0;
+    const x = this.keyNumbers.get(a)!;
+    const y = this.keyNumbers.get(b)!;
     if (x === y) return 0;
     const read = this.keptOrder(x, y, true);
     if (read !== 0) return read;
@@ -5942,15 +7363,34 @@ export class Typing {
   keyOf(t: Type): string {
     if (typeof t === "string") return t;
     let out: string[] = ["{"];
-    this.spell(this.keyNumbers.get(t) ?? 0, out);
+    this.spell(this.keyNumbers.get(t)!, out);
     out.push("}");
     return out.join("");
+  }
+
+  // Every type, by the short key `keyId` gives it.
+  typesByKey(): Map<string, Type> {
+    let out = new Map<string, Type>();
+    for (const [t, n] of this.keyNumbers) out.set(`#${n}`, t);
+    return out;
+  }
+
+  // What each type lowers to, for those that aren't lowered already.
+  loweredTypes(this: Mut<this>): TypeMap<Type, Type> {
+    let all: Type[] = [];
+    for (const t of this.keyNumbers.keys()) all.push(t);
+    let out = new TypeMap<Type, Type>();
+    for (const t of all) {
+      const low = this.lower(t);
+      if (low !== t) out.set(t, low);
+    }
+    return out;
   }
 
   // A short string that is the same exactly when `keyOf` is: the number of the type's key. It
   // follows the order types are made in, so it is never part of what is emitted.
   keyId(t: Type): string {
-    return typeof t === "string" ? t : `#${this.keyNumbers.get(t) ?? 0}`;
+    return typeof t === "string" ? t : `#${this.keyNumbers.get(t)!}`;
   }
 
   // `[A, B]`: laid out as an object of fields `0` and `1`, but a type of its own.
@@ -6241,7 +7681,8 @@ export class Typing {
           ? `Set<${this.shapeKey(r.key)}>`
           : `${r.dict === true ? "Dict" : "Map"}<${this.shapeKey(r.key)},${this.shapeKey(r.value)}>`;
       else if (r.kind === "union")
-        found = `(${r.members.map((t) => this.shapeKey(t)).join("|")})`;
+        // Kept past codegen, so it is of the members as written.
+        found = `(${(this.reordered.get(t as UnionType) ?? r.members).map((t) => this.shapeKey(this.unboxed(t))).join("|")})`;
       else if (r.kind === "ref")
         found = `${r.mutable ? "mut" : "ref"} ${this.shapeKey(r.to)}${r.life !== undefined ? ` ${r.life}` : ""}`;
       // A type parameter standing for a concrete type has that type's shape.
@@ -6274,12 +7715,77 @@ export class Typing {
     return { name, type, optional };
   }
 
+  // Whether a function giving `from` may be called as one giving `to`.
+  private givesAs(this: Mut<this>, from: Type, to: Type): boolean {
+    return to === "void" || this.resultFits(from, to);
+  }
+
+  // Whether a method giving `from` may stand for one giving `to`. One giving nothing has no result
+  // to read, so it isn't one giving `undefined`.
+  resultFits(this: Mut<this>, from: Type, to: Type): boolean {
+    return (
+      this.fits(from, to) &&
+      (this.lower(from) === "void") === (this.lower(to) === "void")
+    );
+  }
+
   // Whether a value of `from` fits where `to` is declared: the same type, or an object or
   // instance with at least the fields of the object type `to`, each fitting in turn.
   private assumed = new Set<string>();
 
+  // Whether what points at a `from`, or gives one, may point at a `to` or give one: both are
+  // stored alike, and each value of the first is one of the second, so an `i64` isn't read as a
+  // refinement of one. A mutable one takes the reverse too, since what is written through it goes
+  // back to the first.
+  pointsAs(this: Mut<this>, from: Type, to: Type, mutable = false): boolean {
+    return (
+      this.lower(from) === this.lower(to) &&
+      this.fits(from, to) &&
+      (!mutable || this.fits(to, from))
+    );
+  }
+
+  // Whether what a place holds, `own`, is laid out as it is read, yet isn't any value of the type
+  // it is read as: a refinement, a brand or a pattern read as its base.
+  heldApart(this: Mut<this>, own: Type, read: Type): boolean {
+    return (
+      (this.holdsBrand(own) || this.holdsPattern(own)) &&
+      this.lower(own) === this.lower(read) &&
+      !this.fits(read, own)
+    );
+  }
+
+  private apart = new TypeMap<ParamType, boolean>();
+
+  // Whether a type parameter's argument holds a field with a refinement, a brand or a pattern the
+  // parameter's bound reads without it.
+  keepsApart(this: Mut<this>, t: Type): boolean {
+    const r = this.recOf(t);
+    if (r?.kind !== "param" || r.concrete === undefined) return false;
+    const known = this.apart.get(t as ParamType);
+    if (known !== undefined) return known;
+    const own = this.unfold(r.concrete);
+    const keeps = this.holdsBrand(own) || this.holdsPattern(own);
+    const bound = r.bound === undefined ? undefined : this.recOf(r.bound);
+    const found =
+      typeof own === "string"
+        ? false
+        : bound?.kind !== "object" && bound?.kind !== "interface"
+          ? keeps
+          : bound.fields.some((f) => {
+              const held = this.field(own, f.name)?.type;
+              return (
+                held !== undefined &&
+                (this.holdsBrand(held) || this.holdsPattern(held)) &&
+                !this.fits(f.type, held)
+              );
+            });
+    this.apart.set(t as ParamType, found);
+    return found;
+  }
+
   // What a type parameter in an instance stands for, or any other type itself.
-  private paramTarget(t: Type): Type {
+  paramTarget(t: Type): Type {
     if (typeof t === "string") return t;
     const r = this.recRef(t);
     return r.kind === "param" && r.concrete !== undefined ? r.concrete : t;
@@ -6309,6 +7815,15 @@ export class Typing {
       this.sameCallable(from, to)
     )
       return true;
+    // `undefined` is the one value `void` has where a type parameter stands for it.
+    if (from === "null" && target === "void") return true;
+    if (from === "void" && target === "null") return true;
+    if (
+      this.kindOf(to) === "param" &&
+      (this.unrunning > 0 || this.rec(to as ParamType).within === true) &&
+      this.foundAs.get(to as ParamType)?.includes(from) === true
+    )
+      return true;
     // Each branch copies only the record it reads, and only once it knows the kind: every branch
     // calls back into `fits` or `lower`, so neither record can be read in place across it.
     const fk = this.kindOf(from);
@@ -6330,8 +7845,7 @@ export class Typing {
       return (
         (fr.throws === undefined ||
           (thrown !== undefined && this.fits(fr.throws, thrown))) &&
-        this.lower(fr.gives) ===
-          this.lower(this.promised.get(to as InterfaceType)!)
+        this.pointsAs(fr.gives, this.promised.get(to as InterfaceType)!)
       );
     }
     // A reference reads the value where it lives, so it fits only a reference to the same type;
@@ -6343,7 +7857,7 @@ export class Typing {
       const tr = this.rec(to as RefType);
       return (
         (fr.mutable || !tr.mutable) &&
-        this.lower(this.unfold(fr.to)) === this.lower(tr.to)
+        this.pointsAs(this.unfold(fr.to), tr.to, tr.mutable)
       );
     }
     // Any regex is a `RegExp`; all of them are the same pointer to a program.
@@ -6359,7 +7873,7 @@ export class Typing {
       const fr = this.rec(from as PointerType);
       const tr = this.rec(to as PointerType);
       return (
-        (fr.mutable || !tr.mutable) && this.lower(fr.to) === this.lower(tr.to)
+        (fr.mutable || !tr.mutable) && this.pointsAs(fr.to, tr.to, tr.mutable)
       );
     }
     // A recursive type is the type it stands for. Its type holds it again, so a pair being
@@ -6405,8 +7919,11 @@ export class Typing {
       return this.membersOf(to).some((m) => this.fits(from, m));
     }
     // A union fits where every member it may hold does, as an enum fits an i64.
+    // One holding several callables has no call of its own, so it fits no function type.
     if (fk === "union")
-      return this.membersOf(from).every((m) => this.fits(m, to));
+      return (
+        tk !== "function" && this.membersOf(from).every((m) => this.fits(m, to))
+      );
     if (fk === "brand") return this.fits(this.rec(from as BrandType).base, to);
     if (fk === "pattern") return to === "string";
     if (fk === "literal") return this.baseOf(from as LiteralType) === to;
@@ -6471,7 +7988,7 @@ export class Typing {
             this.sameKept(p, tr.params[i as usize]!) ||
             this.sameCallable(p, tr.params[i as usize]!),
         ) &&
-        (tr.returns === "void" || this.fits(sig.returns, tr.returns)) &&
+        this.givesAs(sig.returns, tr.returns) &&
         caught
       );
     }
@@ -6499,14 +8016,16 @@ export class Typing {
     if (typeof from === "string" || tk !== "object" || fk === "interface")
       return false;
     // A type parameter fits through its bound's fields, as any instance of it would.
-    // A value may leave out a field whose type is an Option.
+    // A value may leave out a field whose type is an Option, unless it has a method or accessor of
+    // that name, which would be lost without a word.
     return this.rec(to as ObjectType).fields.every((f) => {
       const found = this.field(from, f.name);
       // An optional `unknown` holds null when left out, as its `| null` is part of it.
       if (found === undefined)
         return (
-          this.isOption(f.type) ||
-          (f.optional !== undefined && this.isUnknown(f.type))
+          (this.isOption(f.type) ||
+            (f.optional !== undefined && this.isUnknown(f.type))) &&
+          !this.hasMember(from, f.name)
         );
       return (
         (found.access ?? "public") === "public" && this.fits(found.type, f.type)
@@ -6566,6 +8085,16 @@ export class Typing {
         fk === undefined || fk === "literal"
           ? []
           : this.membersOf(to).filter((m) => this.kindOf(m) === fk);
+      const shapes = this.membersOf(to).filter(
+        (m) => this.kindOf(m) === "object",
+      );
+      if (close.length === 0 && fk === "class" && shapes.length === 1)
+        return {
+          key: "fit.unionClosest",
+          args: [this.show(to), this.show(from), this.show(shapes[0]!)],
+          from,
+          to: shapes[0]!,
+        };
       if (close.length !== 1)
         return { key: "fit.unionNone", args: [this.show(to), this.show(from)] };
       return {
@@ -6617,6 +8146,13 @@ export class Typing {
       for (const f of wanted) {
         const found = this.field(from, f.name);
         if (found === undefined) {
+          if (this.hasMember(from, f.name))
+            return {
+              key: this.hasMethod(from, f.name)
+                ? "fit.fieldMethod"
+                : "fit.fieldAccessor",
+              args: [f.name, this.show(from), this.show(to)],
+            };
           if (
             this.isOption(f.type) ||
             (f.optional !== undefined && this.isUnknown(f.type))
@@ -6762,7 +8298,7 @@ export class Typing {
           args: [`${i + 1}`, this.show(p), this.show(to), this.show(q)],
         };
     }
-    if (tr.returns !== "void" && !this.fits(sig.returns, tr.returns))
+    if (!this.givesAs(sig.returns, tr.returns))
       return {
         key: "fit.returns",
         args: [this.show(sig.returns), this.show(to), this.show(tr.returns)],
@@ -6870,7 +8406,12 @@ export class Typing {
       return `\`${r.quasis.map((q, i) => (i === 0 ? text(q) : `\${${this.show(r.holes[(i - 1) as usize]!)}}${text(q)}`)).join("")}\``;
     }
     if (r.kind === "union")
-      return r.name ?? r.members.map((t) => this.show(t)).join(" | ");
+      return (
+        r.name ??
+        (this.reordered.get(t as UnionType) ?? r.members)
+          .map((t) => this.show(t))
+          .join(" | ")
+      );
     if (r.kind === "brand" && r.refine !== undefined)
       return `${this.show(r.base)} & ${refinementText(r.refine)}`;
     if (r.kind === "brand")
@@ -6903,8 +8444,8 @@ export class Typing {
     // A JS handle shows the shape its declaration gives it.
     // A package's shape is shown by the name the package gives it, not the one linking gave it.
     if (r.kind === "block")
-      return r.which === "Channel"
-        ? `Channel<${this.show(r.of)}>`
+      return r.which === "Channel" || r.which === "Held"
+        ? `${r.which}<${this.show(r.of)}>`
         : r.which === "JsValue" && r.of !== "void"
           ? this.show(r.of).replace(/-fsh\d+/g, "")
           : r.which;
@@ -7002,6 +8543,37 @@ function plainName(n: string): boolean {
     if (!letter && !(i > 0 && c >= "0" && c <= "9")) return false;
   }
   return true;
+}
+
+// The types a record holds that `layOutForCodegen` may lower, in one order.
+function laidParts(r: Ref<TypeRecord>): Type[] {
+  let out: Type[] = [];
+  if (r.kind === "future") {
+    out.push(r.gives);
+    if (r.throws !== undefined) out.push(r.throws);
+    for (const f of r.frame) out.push(f.type);
+  } else if (r.kind === "generator") {
+    out.push(r.yields);
+    if (r.sends !== undefined) out.push(r.sends);
+    if (r.returns !== undefined) out.push(r.returns);
+    if (r.throws !== undefined) out.push(r.throws);
+    for (const f of r.frame) out.push(f.type);
+  } else if (r.kind === "closure") {
+    out.push(r.returns, ...r.params);
+    if (r.throws !== undefined) out.push(r.throws);
+  } else if (r.kind === "class") {
+    for (const f of r.fields) out.push(f.type);
+  } else if (r.kind === "object") {
+    for (const f of r.fields) out.push(f.type);
+    if (r.rest !== undefined) out.push(r.rest);
+  } else if (r.kind === "interface") {
+    for (const f of r.fields) out.push(f.type);
+    for (const m of r.methods) {
+      out.push(m.returns, ...m.params);
+      if (m.throws !== undefined) out.push(m.throws);
+    }
+  } else if (r.kind === "union") out.push(...r.members);
+  return out;
 }
 
 // An owned copy of a record lent from the arena. A record can only be spread once its kind is

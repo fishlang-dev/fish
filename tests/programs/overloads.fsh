@@ -660,3 +660,192 @@ function main() {
   function f(x: i64 | string): i64 { return k; }
   console.log(f(1));
 }
+// A subclass's `#name` is its own, overload signatures and all, whatever its base declares.
+// case: overload_private_redeclared
+// expect: A1 As
+// expect: B2 Bt!
+// expect: C C null
+class A {
+  #put(x: i64): string;
+  #put(x: string): string;
+  #put(x: i64 | string): string {
+    return typeof x === "string" ? "A" + x : `A${x}`;
+  }
+  a(): string {
+    return this.#put(1) + " " + this.#put("s");
+  }
+}
+class B extends A {
+  #put(x: string): string;
+  #put(x: i64): string;
+  #put(x: i64 | string): string {
+    return typeof x === "string" ? "B" + x + "!" : `B${x}`;
+  }
+  b(): string {
+    return this.#put(2) + " " + this.#put("t");
+  }
+}
+class C extends B {
+  #put(x: i64): string;
+  #put(x: string): string;
+  #put(x: null): string;
+  #put(x: i64 | string | null): string {
+    return x === null ? "C null" : "C";
+  }
+  c(): string {
+    return this.#put(3) + " " + this.#put(null);
+  }
+}
+function main() {
+  const c = new C();
+  console.log(c.a());
+  console.log(c.b());
+  console.log(c.c());
+}
+// case: overload_private_redeclared_release
+// mode: release
+// expect: as at bs bt
+// expect: 13 200
+class A<T> {
+  n = 0;
+  constructor(protected tag: T) {}
+  #put(this: Mut<this>, x: i64): void;
+  #put(this: Mut<this>, x: string): void;
+  #put(this: Mut<this>, x: i64 | string): void {
+    this.n += typeof x === "string" ? (x.length as i64) : x;
+  }
+  static #name(x: i64): string;
+  static #name(x: string): string;
+  static #name(x: i64 | string): string {
+    return typeof x === "string" ? "a" + x : "a";
+  }
+  static names(): string {
+    return ["s", "t"].map((x) => A.#name(x)).join(" ");
+  }
+  a(this: Mut<this>): void {
+    this.#put("abc");
+    this.#put(10);
+  }
+}
+class B extends A<string> {
+  m = 0;
+  #put(this: Mut<this>, x: i64): void;
+  #put(this: Mut<this>, x: string): void;
+  #put(this: Mut<this>, x: i64 | string): void {
+    this.m += 100;
+  }
+  static #name(x: i64): string;
+  static #name(x: string): string;
+  static #name(x: i64 | string): string {
+    return typeof x === "string" ? "b" + x : "b";
+  }
+  static names2(): string {
+    return ["s", "t"].map((x) => B.#name(x)).join(" ");
+  }
+  b(this: Mut<this>): void {
+    this.#put("abc");
+    this.#put(10);
+  }
+}
+function main() {
+  let b = new B("tag");
+  b.a();
+  b.b();
+  console.log(B.names(), B.names2());
+  console.log(b.n, b.m);
+}
+// case: overload_private_redeclared_no_match
+// error: no overload of 'B.#put' takes (boolean); its overloads are (x: i64): i64, (x: string): i64
+class A {
+  #put(x: i64): i64;
+  #put(x: string): i64;
+  #put(x: i64 | string): i64 {
+    return 1;
+  }
+  a(): i64 {
+    return this.#put(1);
+  }
+}
+class B extends A {
+  #put(x: i64): i64;
+  #put(x: string): i64;
+  #put(x: i64 | string): i64 {
+    return 2;
+  }
+  b(): i64 {
+    return this.#put(true);
+  }
+}
+function main() {
+  console.log(new B().b());
+}
+// case: overload_private_redeclared_no_body
+// error: '#put' has no implementation; follow its overload signatures with a '#put' method that has a body
+class A {
+  #put(x: i64): i64 {
+    return x;
+  }
+  a(): i64 {
+    return this.#put(1);
+  }
+}
+class B extends A {
+  #put(x: i64): i64;
+  #put(x: string): i64;
+  b(): i64 {
+    return 1;
+  }
+}
+function main() {
+  console.log(new B().b());
+}
+// The interface's string signature would run the base's method, where the subclass's is called.
+// case: overload_interface_partly_redeclared
+// error: argument of type 'B' is not assignable to parameter of type 'Puts'
+interface Puts {
+  put(x: i64): string;
+  put(x: string): string;
+}
+class A {
+  put(x: i64): string;
+  put(x: string): string;
+  put(x: i64 | string): string {
+    return "A";
+  }
+}
+class B extends A {
+  put(x: string): string {
+    return "B";
+  }
+}
+function both(p: Puts): string {
+  return p.put(1) + p.put("s");
+}
+function main() {
+  console.log(both(new B()));
+}
+// case: overload_interface_inherited
+// expect: 0 1 s b
+interface Puts {
+  put(x: i64): string;
+  put(x: string): string;
+}
+abstract class A {
+  abstract tag(): string;
+  put(x: i64): string;
+  put(x: string): string;
+  put(x: i64 | string): string {
+    return typeof x === "string" ? x : `${x}`;
+  }
+}
+class B extends A {
+  tag(): string {
+    return "b";
+  }
+}
+function all(p: Puts): string {
+  return p.put(0) + " " + p.put(1) + " " + p.put("s");
+}
+function main() {
+  console.log(all(new B()), new B().tag());
+}

@@ -26,10 +26,11 @@ import type {
   Span,
   Stmt,
 } from "./parser.fsh";
-import { ARRAY, atNamesIn, llvmOf, nameAt } from "./layout.fsh";
+import { ARRAY, atNamesIn, llvmOf, nameAt, returnOf } from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
   idOf,
+  jsonAttributes,
   type ArrayType,
   type RecordOf,
   type Typing,
@@ -47,7 +48,6 @@ import {
   type Numeric,
   type ObjectType,
   type UnionType,
-  type Refinement,
   type Type,
   type TypeRecord,
   type LiteralType,
@@ -107,6 +107,10 @@ export interface CodegenHost extends PrintHost {
   self: ClassType | undefined;
   captured: Map<LocalId, string>;
   known: NodeMap<Expr, string>;
+  // Where the Option an optional chain's link reads through lives, and what it is stored as.
+  homes: Map<usize, [string, Type]>;
+  // The operand of the `!` or narrowing `as` being evaluated as where its member lives.
+  placing: usize | undefined;
   recording: Map<usize, Recording>;
   handlers: { label: string; slot: string; depth: usize; floor: usize }[];
   finallies: Region[];
@@ -114,6 +118,10 @@ export interface CodegenHost extends PrintHost {
   pending: { v: string; type: Type; slot?: string; home?: boolean }[];
   floor: usize;
   reserved: NodeMap<Expr, string>;
+  // How many statements have been started, and how many of the matches being lowered came after a
+  // value a task that stops would lose.
+  started: usize;
+  behind: usize;
   resuming:
     | {
         type: GeneratorType | FutureType;
@@ -121,6 +129,7 @@ export interface CodegenHost extends PrintHost {
         resumes: string[];
         start: string;
         done: string;
+        held: Map<usize, string[]>;
       }
     | undefined;
   framed: Set<string>;
@@ -131,7 +140,12 @@ export interface CodegenHost extends PrintHost {
   arms: NodeMap<Stmt, { slot: string; type: Type } | undefined>;
   scopes: Scope[];
   spills: { slot: string; type: Type; v: string }[];
+  // Whether the code being emitted unwinds. Its slots, and those a `finally` reads, are used after
+  // the temporaries of a paused match are dropped, so aren't kept in the block with them.
+  leavingNow: boolean;
   padding: boolean;
+  // Whether a helper is being emitted, with the function it is for set aside.
+  aside: boolean;
   padSharing: boolean;
   sharedPad: string;
   sharedFrom: string[];
@@ -149,6 +163,7 @@ export interface CodegenHost extends PrintHost {
   glueByShape: Map<string, string>;
   comparers: TypeMap<Type, string>;
   sameComparers: TypeMap<Type, string>;
+  zeroComparers: TypeMap<Type, string>;
   jsonWriters: TypeMap<Type, string>;
   jsonReaders: TypeMap<Type, string>;
   inspectors: TypeMap<Type, string>;
@@ -157,11 +172,18 @@ export interface CodegenHost extends PrintHost {
   reads: Map<InstanceId, Set<InstanceId>>;
   ranComptime: Set<InstanceId>;
   startUpConsts: Set<InstanceId>;
+  // Those the start-up code emitted so far has made, which the rest of it reads freely.
+  startUpMade: Set<InstanceId>;
+  filledConsts: Set<InstanceId>;
+  computedDrops: Map<string, InstanceId>;
   rechecked: Set<InstanceId>;
   reemitted: usize;
   takenNames: string[];
   stale: Set<string>;
+  programWide: string;
   combinePolls: TypeMap<FutureType, string>;
+  // The poll made for each future no function of the program's makes.
+  waitPolls: TypeMap<Type, string>;
   groupPolls: TypeMap<FutureType, string>;
   groupFails: Map<string, string>;
   cancelled: Set<InstanceId>;
@@ -198,7 +220,7 @@ export interface CodegenHost extends PrintHost {
   futureOf: TypeMap<FutureType, InstanceId>;
   taken: Map<string, string>;
   helperTypes: Map<string, string>;
-  glued: TypeSet<FutureType>;
+  glued: TypeSet<FutureType | DynType>;
   shares: Map<InstanceId, Share>;
   pairs: Map<LocalId, string>;
   main: InstanceId;
@@ -218,6 +240,8 @@ export interface CodegenHost extends PrintHost {
   ): void throws CompileError;
   loc(id: LocalId): Ref<Local>;
   llvm(t: Type): string;
+  // The type of the frame a generator or future runs in.
+  frameType(t: Type): string;
   // Instances made while compiling, as comptime makes, are named once they are met.
   symbol(this: Mut<this>, i: InstanceId): string;
   // A function's symbol as code that reaches it other than by a direct call names it: the entry
@@ -255,9 +279,17 @@ export interface CodegenHost extends PrintHost {
   // Sets the function being emitted aside and starts an empty one, which keeps no frame and
   // carries no debug marks.
   setAside(this: Mut<this>): Emission;
+  // The slot a value a loop's choice makes is kept in while the loop runs, by its expression's id.
+  loopHomes: Map<usize, string>;
   // Sets aside the instructions of the function being emitted, keeping what it has pending and
   // its scopes, while a helper with no values of its own is made.
   setAsideBody(this: Mut<this>): Emission;
+  relocateHeld(
+    this: Mut<this>,
+    i: usize,
+    whole: string,
+    parts: Ref<{ type: Type; at: usize }[]>,
+  ): void;
   takeUpBody(this: Mut<this>, saved: Emission): void;
   // Starts an empty function in place of the one being emitted.
   startFresh(this: Mut<this>): void;
@@ -281,6 +313,12 @@ export interface CodegenHost extends PrintHost {
   // A top-level const holding an aggregate lives in a global, filled once before main runs (or
   // as a library loads) and only ever read; its arrays and strings are never freed.
   constantGlobal(this: Mut<this>, c: InstanceId): string;
+  // Where a const made at start-up lives, the read panicking while it isn't made.
+  startUpRead(this: Mut<this>, c: InstanceId, at: Ref<Span>): string;
+  // Puts a const just made, in its `global`, first in line to be dropped, when its drop runs code.
+  madeNow(this: Mut<this>, c: InstanceId, global: string): void;
+  // Whether dropping a value of the type may run the program's own code.
+  dropRuns(this: Mut<this>, t: Type): boolean;
   // Comptime gives what can be built into the program: numbers, booleans, strings, and arrays,
   // Maps, Sets, objects, instances, unions and enums of them; a top-level const may also hold an Atomic or
   // a Lock.
@@ -300,6 +338,11 @@ export interface CodegenHost extends PrintHost {
   // so the slot drops what it holds first. C would read only up to a NUL inside, so a string
   // holding one can't cross, as Rust's `CString` refuses it.
   forC(this: Mut<this>, s: string, at: Ref<Expr>): string;
+  // Notes that `e` is about to be evaluated, when a match in its statement runs after it.
+  began(e: Ref<Expr>): void;
+  // Whether what its statement evaluated before a match may be held outside the frame: anything
+  // was emitted for it, so it isn't all constants.
+  heldBefore(e: Ref<Expr>): boolean;
   // Checks that the argument a type predicate's call narrows holds what `answer` says it does.
   predicateCheck(
     this: Mut<this>,
@@ -318,7 +361,7 @@ export interface CodegenHost extends PrintHost {
   isPromised(t: Type): boolean;
   resolved(node: Ref<Expr | Stmt | Param | ObjectProp>): LocalId;
   // What a landing pad here drops: the statement's values `held`, then every scope's variables.
-  liveKey(held: Ref<{ slot: string; type: Type }[]>): string;
+  liveKey(held: Ref<Kept[]>): string;
   // Whether a value of the type owns memory it gives back when dropped: a string, or anything
   // holding one by value.
   needsDrop(type: Type | undefined): boolean;
@@ -380,14 +423,18 @@ export interface CodegenHost extends PrintHost {
   ioError(this: Mut<this>, parts: string, io: ClassType): string;
   // A task's name and user spawn site for the task inspector. Std spawns pass null as site so
   // the runtime inherits the enclosing user frame's site.
-  taskName(this: Mut<this>, future: FutureType): string;
+  taskName(this: Mut<this>, future: FutureType | DynType): string;
   taskSite(this: Mut<this>, at: Ref<Span>): string;
   // The size of an LLVM type in bytes, as a constant.
   sizeOf(type: string): string;
   // What the runtime needs to run a future as a task, made once per future type: a poll that
   // writes the result into the task's output and says pending (0), ready (1), failed (2) or
   // panicked (3); a drop of the frame where it stopped; and a drop of the output it gave.
-  taskGlue(this: Mut<this>, future: FutureType): [string, string, string];
+  taskGlue(
+    this: Mut<this>,
+    future: FutureType | DynType,
+    abortable: boolean,
+  ): [string, string, string];
   // A pointer to the base embedded in an instance of `from`, through as many bases as it
   // takes to reach `to`.
   upcast(this: Mut<this>, ptr: string, from: ClassType, to: ClassType): string;
@@ -395,6 +442,16 @@ export interface CodegenHost extends PrintHost {
   // gets a slot. A method that `owns` its object drops it: one in place is left empty, and one
   // in a slot is a copy of its own.
   receiver(this: Mut<this>, object: Ref<Expr>, owns: boolean): string;
+  receiverOf(
+    this: Mut<this>,
+    object: Ref<Expr>,
+    owns: boolean,
+    mutable: boolean,
+  ): string;
+  // A pointer to a value lent as a `to`, and where one that a copy would change apart from lives.
+  borrowed(this: Mut<this>, e: Ref<Expr>, to: Type): string;
+  borrowedAs(this: Mut<this>, e: Ref<Expr>, to: Type, mutable: boolean): string;
+  placed(this: Mut<this>, e: Ref<Expr>): string | undefined;
   // A closure made for its call, as in `(() => f(xs))()`, moves into the slot the call runs on.
   // Its body may move a capture out of that slot, so what it leaves is dropped from the slot
   // once the call returns, not from the value as it was made.
@@ -407,6 +464,7 @@ export interface CodegenHost extends PrintHost {
   // Whether an 'as' widens to a type that isn't a number, rather than converting a number or
   // checking a union's tag.
   // Whether an `as` picks members out of a union, checking its tag.
+  narrowedPlace(this: Mut<this>, at: string, whole: Type, want: Type): string;
   narrowsUnion(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
@@ -504,6 +562,9 @@ export interface CodegenHost extends PrintHost {
   // Empties a large place and drops what it held, giving whether it did; any other is left to its
   // caller.
   cleared(this: Mut<this>, at: string, type: Type): boolean;
+  droppedAt(this: Mut<this>, at: string, v: string, type: Type): void;
+  // Turns the bytes of a value at `at` into a copy of it there.
+  copiedAt(this: Mut<this>, at: string, type: Type): void;
   // The function that drops what a value of an aggregate type owns, or returns a copy of it,
   // part by part, or for a union, in the member it holds. It is named before it is made, so a
   // type holding itself calls it.
@@ -527,13 +588,6 @@ export interface CodegenHost extends PrintHost {
   // has parts. The type as written is kept beside the lowered one, for how fields were spelled.
   // `depth` is how deep in the printed value this one sits, as Node counts it.
   inspectTree(this: Mut<this>, v: string, type: Type, depth: string): string;
-  // An i1 telling whether `v`, of a refinement's base, holds to it.
-  refinementHolds(
-    this: Mut<this>,
-    v: string,
-    base: Type,
-    refine: Ref<Refinement>,
-  ): string;
   // A string-keyed Map's live entries, in the order they went in, as an object's fields.
   jsonEntries(
     this: Mut<this>,
@@ -629,7 +683,7 @@ export interface CodegenHost extends PrintHost {
   // The IR type a function returns: its value, or for a throwing one, whether it failed, then
   // its value (`{}` for none) and its error.
   resultType(this: Mut<this>, i: InstanceId): string;
-  lazyRead(this: Mut<this>, c: InstanceId): string;
+  lazyRead(this: Mut<this>, c: InstanceId, at: Ref<Span>): string;
   pureInitializer(c: InstanceId): boolean;
   stylesheet(this: Mut<this>): string;
   cParams(this: Mut<this>, i: InstanceId): string;
@@ -640,6 +694,7 @@ export interface CodegenHost extends PrintHost {
     returns?: Type,
     returned?: string,
   ): string;
+  leaving(this: Mut<this>, generator: GeneratorType, slot: string): void;
   // An error raised by a `throw` or a failed call, which goes to the innermost catch, or else
   // leaves the function with it.
   raised(this: Mut<this>, at: Ref<Expr | Stmt>, error: string): void;
@@ -719,6 +774,9 @@ export function floatArithmetic(op: BinaryOp): string {
           ? "fdiv"
           : "frem";
 }
+
+// Added to a shared block's or an Rc's count of handles while what it holds is disposed where it is.
+export const DISPOSING = String((1 as i64) << 62);
 
 // Every function has unwind tables, and when panics unwind, the C personality, whose cleanups
 // run a panic's drops.
@@ -1060,15 +1118,56 @@ export const symbolIn = (
 
 // A field as JSON reads and writes it: where it sits, and whether an empty one is left out.
 // `skip`: read as `fallback`, or empty, whatever the JSON holds. `fallback`: the JSON text a
-// missing field reads as.
+// missing field reads as. `prop`: a class's field by its own name, where `name` is its key.
 export type JsonField = {
   name: string;
+  prop?: string;
   type: Type;
   path: usize[];
   omit?: boolean;
   skip?: boolean;
   fallback?: string;
 };
+
+// A class's fields as JSON has them, a base's first, each with where it sits in the instance. Each
+// keeps the type it was written with, so its refinements are checked and its empty optional fields
+// left off. `codec` has them as JSON writes and reads them but printing doesn't: the class's `@json`
+// attributes apply, a renamed field under its key, a skipped one left out of what is written and
+// only defaulted when read.
+export function jsonFieldsOf(
+  typing: Ref<Typing>,
+  c: ClassType,
+  read: boolean,
+  codec: boolean,
+): JsonField[] {
+  const base = typing.rec(c).base;
+  let out: JsonField[] = [];
+  if (base !== undefined)
+    for (const f of jsonFieldsOf(typing, base, read, codec))
+      out.push({ ...f, path: [0, ...f.path] });
+  const offset: usize = base !== undefined ? 1 : 0;
+  const fields = typing.fieldsAsWritten(c);
+  for (let i: usize = 0; i < fields.length; i++) {
+    const f: Ref<Field> = fields[i]!;
+    if (f.name.startsWith("#")) continue;
+    let field: JsonField = {
+      name: f.name,
+      prop: f.name,
+      type: f.type,
+      path: [offset + i],
+      omit: f.optional !== undefined,
+    };
+    const a = codec ? jsonAttributes(typing.rec(c), f.name) : undefined;
+    if (a !== undefined) {
+      if (a.skip === true && !read) continue;
+      if (a.key !== undefined) field.name = a.key;
+      if (a.skip === true) field.skip = true;
+      if (a.fallback !== undefined) field.fallback = a.fallback;
+    }
+    out.push(field);
+  }
+  return out;
+}
 
 // A node standing for another as a key of a table, which reads only its id.
 
@@ -1109,6 +1208,7 @@ export const RELEASES = new Map<string, string>([
   ["FileDescriptor", "fsh_rt_fd_release"],
   ["TaskGroup", "fsh_rt_group_release"],
   ["TaskScope", "fsh_rt_group_drop"],
+  ["Held", "fsh_rt_held_release"],
 ]);
 
 // What a Rust call's argument leaves to give up once the call returns: an owned value dropped,
@@ -1172,12 +1272,6 @@ export function assignedWith(op: AssignOp): BinaryOp | "=" {
     default:
       return "=";
   }
-}
-
-// How a place is written: a variable, `this`, or a field read off one.
-export function placeName(x: Ref<Expr>): string {
-  if (x.kind === "member") return `${placeName(x.object)}.${x.name}`;
-  return x.kind === "ident" ? x.name : "this";
 }
 
 // The object a member or index expression reads from.
@@ -1268,6 +1362,15 @@ export function lazyState(name: string): string {
   return `${name.slice(0, -1)}.state"`;
 }
 
+// The runtime's link for a const whose drop runs code, and the function dropping it.
+export function madeNode(name: string): string {
+  return `${name.slice(0, -1)}.made"`;
+}
+
+export function madeDrop(name: string): string {
+  return `${name.slice(0, -1)}.drop"`;
+}
+
 // How a narrow value crosses to C, which expects it widened by its caller: a boolean, a byte
 // holding 0 or 1, and unsigned integers zero-extended, signed ones sign-extended.
 export const extension = (type: Type) =>
@@ -1288,7 +1391,7 @@ export const crossing = (typing: Ref<Typing>, type: Type) =>
 
 export const crossed = (typing: Ref<Typing>, type: Type) =>
   extension(type) === ""
-    ? llvmOf(typing, type)
+    ? returnOf(typing, type)
     : `${extension(type)} ${llvmOf(typing, type)}`;
 
 // A C-like enum member's value, as IR writes it.
@@ -1467,15 +1570,31 @@ export type Emission = {
   framingOn: boolean;
   debuggingOn: boolean;
   padding: boolean;
+  leavingNow: boolean;
+  padSharing: boolean;
+  sharedPad: string;
+  sharedFrom: string[];
+  aside: boolean;
   pads: Map<string, Pad>;
 };
 
 // What a block owns and drops at its end. A scope a match or a pipe opens for itself, which
 // ends with the expression, is transient: a C string's buffer goes to the block around it.
+// `loops` is the generator a `for...of` scope owns. `behind` is how many of the values pending are
+// older than what it owns, so are dropped after it on an unwind; a block's are its outer scope's.
 export type Scope = {
   transient: boolean;
-  held: { slot: string; type: Type }[];
+  behind?: usize;
+  loops?: GeneratorType;
+  // `lent` is where a pattern's names came to point into the value.
+  held: { slot: string; type: Type; lent?: Span }[];
 };
+
+// A pending value a landing pad reads from its slot, and its place in `pending`.
+export type Kept = { slot: string; type: Type; at: usize };
+
+// The `behind` of a scope for what an expression is building, which may refer to anything pending.
+export const NEWEST: usize = 4294967295;
 
 // A cleanup block landing pads share, and the slot each stores what it caught to.
 // Where a part of an assertion's condition keeps its value for the assertion's failure, and the
@@ -1493,8 +1612,24 @@ export type Pad = { label: string; caught: string };
 export const CLOSING = 536870912;
 // The bit it carries while `throw()` resumes it, below CLOSING and above every resume point.
 export const THROWING = 268435456;
+// The bit it carries beside CLOSING while its drop resumes it.
+export const DROPPING = 1073741824;
+// The bit it carries into its drop when a loop over it is left early, below THROWING.
+export const LEAVING = 134217728;
+// The bit an async generator's carries while it is paused at an `await`, below LEAVING.
+export const AWAITING: usize = 67108864;
+// The bit a generator's carries while it is paused at a `yield` it can't be copied at, below
+// AWAITING and above ASKED.
+export const PINNED: usize = 33554432;
+// The bit a synchronous generator's carries while it is paused at a `yield` that `return()` brought it
+// to, below PINNED and above every resume point: its drop runs no more of its `finally` blocks.
+export const ASKED: usize = 16777216;
+// The state of a synchronous generator while a panic drops what it holds. One left with it had a
+// disposer panic part way: what is still in it may point to where the generator was before it
+// moved, so none of it is dropped.
+export const UNWINDING = -2;
 export type Resume = {
-  how: "branch" | "jump" | "return" | "error";
+  how: "branch" | "jump" | "return" | "cancel" | "error";
   to: string;
   depth: usize;
   slot: string;
@@ -1528,8 +1663,8 @@ export type Made = {
 };
 
 // What a build's codegen made, kept for `fishc watch`'s next build: each define by its symbol, the
-// module's globals and declarations by name, what each instance asked for, and how many
-// instances there were.
+// module's globals and declarations by name, what each instance asked for, how many instances
+// there were, and the Dyns whose drop could run the program's own code.
 export type Emitted = {
   defines: Map<string, string>;
   uses: Map<string, string[]>;
@@ -1539,6 +1674,7 @@ export type Emitted = {
   reemitted: usize;
   refusals: Map<string, usize>;
   helpers: Map<string, string>;
+  programWide: string;
 };
 
 // A global or a declaration, and which part of the module it goes in.

@@ -100,3 +100,38 @@ class Bag {
 }
 async function main() {}
 // error: E0120
+// case: async_iterable_gives_itself
+class R {
+  [Symbol.asyncIterator](): R { return new R(); }
+}
+async function main() {
+  for await (const x of new R()) console.log(x);
+}
+// error: error[E0119]: '[Symbol.asyncIterator]' of 'R' has to give an async generator, not 'R'
+// case: async_iterable_two_give_each_other
+class A {
+  [Symbol.asyncIterator](): B { return new B(); }
+}
+class B {
+  [Symbol.asyncIterator](): A { return new A(); }
+}
+async function main() {
+  for await (const x of new A()) console.log(x);
+}
+// error: error[E0119]: '[Symbol.asyncIterator]' of 'A' has to give an async generator, not 'B'
+// case: async_iterable_interface
+interface Ticks {
+  [Symbol.asyncIterator](): AsyncGenerator<i64>;
+}
+class Two implements Ticks {
+  async *[Symbol.asyncIterator](): AsyncGenerator<i64> { yield 1; yield 2; }
+}
+async function show(t: Ref<Ticks>) {
+  for await (const n of t) console.log(n);
+}
+async function main() {
+  const t = new Two();
+  await show(t);
+}
+// expect: 1
+// expect: 2

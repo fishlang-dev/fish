@@ -9,7 +9,7 @@ import type {
 } from "./compilation.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { lexer } from "./lexer.fsh";
-import { FILE_SPAN } from "./program.fsh";
+import { FILE_SPAN, writtenAt } from "./program.fsh";
 import {
   parse,
   parseExpression,
@@ -484,7 +484,15 @@ function memberFor(
     return undefined;
   }
   if (v.kind !== "node" && v.kind !== "record") {
-    for (const m of all) if (typeof m === "string" && m !== "null") return m;
+    for (const m of all) {
+      if (typeof m === "string") {
+        if (m !== "null") return m;
+        continue;
+      }
+      const r = typing.rec(m);
+      if (v.kind === "boolean" && r.kind === "literal" && r.value === v.value)
+        return m;
+    }
     return undefined;
   }
   const kind = kindOf(v);
@@ -1043,7 +1051,7 @@ export function built<V, K extends Builder<V>>(
     return make<V, K>(tables.typing, c, b, tree, type, c.start, c.end);
   }
   const span = FILE_SPAN as usize;
-  const file = (at.start - (at.start % span)) / span;
+  const file = writtenAt(tables.files, at.start) / span;
   const m: Making = {
     file,
     names: tables.hygienes[last - 1]!.namesIn.get(file)!,

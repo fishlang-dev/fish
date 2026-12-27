@@ -423,7 +423,7 @@ test("no Map, WeakMap, Set or WeakSet in the checker is keyed by anything but st
       /\b(?:Weak)?(?:Map|Set)<\s*([A-Za-z_][\w.]*(?:\[\])?|"[^"]*")/g,
     )) {
       if (
-        /^(?:string|usize|isize|[iu](?:8|16|32|64|128)|f32|f64|number|bigint|boolean|BinaryOp|(?:Instance|Body|Local|Class)Id|[KT]|"[^"]*")$/.test(
+        /^(?:string|usize|isize|[iu](?:8|16|32|64|128)|f32|f64|number|bigint|boolean|BinaryOp|(?:Instance|Body|Local|Class|Tree)Id|[KT]|"[^"]*")$/.test(
           m[1],
         )
       )
@@ -507,6 +507,7 @@ function inPlace(): string[] {
     "destructuring.fsh: list[i] = block;",
     "destructuring.fsh: while (parts.length > 0) list.splice(",
     "destructuring.fsh: list[i] = cloneStmt(wrapped);",
+    "destructuring.fsh: list[k] = {",
     "control.fsh: list.splice(",
     "control.fsh: while (added.length > 0) list.splice(",
     "control.fsh: const rest = list.splice(",

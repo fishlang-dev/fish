@@ -214,16 +214,16 @@ async function main(): Promise<void> throws SqliteError | RowError | IoError {
   rmSync(dir, { recursive: true });
 }
 // case: sqlite_migrate_beside_a_transaction
-// expect: the migration '1_users' failed: cannot start a transaction within a transaction
-// expect: cannot start a transaction within a transaction
+// expect: database is locked: this waited 50 ms for a transaction open on the same Database; run it on the transaction, or end that first
+// expect: database is locked: this waited 50 ms for a transaction open on the same Database; run it on the transaction, or end that first
 // expect: [ { n: 1 } ]
-// A migration or a job's claim refused because a transaction is open leaves that transaction open.
+// A migration or a job's claim refused because its own task has a transaction open leaves that transaction open.
 import { Database, RowError, SqliteError, SqliteQueue } from "std:sqlite";
 import { type Migration, MigrationError } from "std:migrations";
 
 async function main(): Promise<void> throws
   SqliteError | RowError | MigrationError | TypeError {
-  const db = await Database.open(":memory:");
+  const db = await Database.open(":memory:", { busyTimeout: 50 });
   const queue = await SqliteQueue.open(db.clone());
   await db.exec("create table t (n integer)");
   const migrations: Migration[] = [
@@ -288,8 +288,8 @@ async function main(): Promise<void> throws
 // expect: gave up
 // expect: 1 changed
 // expect: [ { n: 1 } ]
-// Another task's write is kept though it ran after the BEGIN of a begin() then given up. The race's
-// second call holds its thread, so the first can't take the transaction before the write is done.
+// Another task's write asked for after the BEGIN of a begin() then given up is kept. The race's
+// second call holds its thread, so the first can't take the transaction before the write is asked for.
 import { Database, RowError, SqliteError } from "std:sqlite";
 
 type Wrote = shared<{ changes: Atomic<i64> }>;
@@ -303,15 +303,10 @@ async function add(db: Database, wrote: Wrote): Promise<void> {
   }
 }
 
-function hold(wrote: Ref<Wrote>, ms: i64): void {
-  for (let i: i64 = 0; i < ms && wrote.changes.load() < 0; i++)
-    Bun.sleepSync(1);
-}
-
 async function giveUp(db: Database, wrote: Wrote): Promise<boolean> {
-  hold(wrote, 100);
-  spawn(add(db, wrote.clone()));
-  hold(wrote, 5000);
+  Bun.sleepSync(100);
+  spawn(add(db, wrote));
+  Bun.sleepSync(100);
   return true;
 }
 
@@ -324,6 +319,7 @@ async function main(): Promise<void> throws SqliteError | RowError {
     giveUp(db.clone(), wrote.clone()),
   ]);
   console.log(raced === true ? "gave up" : "began");
+  while (wrote.changes.load() < 0) await sleep(2);
   console.log(wrote.changes.load(), "changed");
   const rows = await db.query<{ n: i64 }>("select n from t");
   console.log(rows);
@@ -333,7 +329,7 @@ async function main(): Promise<void> throws SqliteError | RowError {
 // expect: refused
 // expect: 200 rows read
 // expect: [ { n: 0 } ]
-// SQLite itself ends the transaction of a begin() given up while a RETURNING is part read. The
+// A statement that rolls back runs after a begin() given up while a RETURNING is part read. The
 // program's own transaction after it isn't committed early, so its rollback undoes both rows.
 import { Database, RowError, SqliteError } from "std:sqlite";
 
@@ -392,8 +388,8 @@ async function main(): Promise<void> throws SqliteError | RowError {
 // env: FISH_WORKERS=4
 // expect: 200 rows read
 // expect: [ { n: 0 } ]
-// A script ends the transaction of a begin() given up while a RETURNING is part read, and opens the
-// program's own at once. That one isn't committed early, so its rollback undoes both rows.
+// A script opens the program's own transaction right after a begin() given up while a RETURNING is
+// part read. That one isn't committed early, so its rollback undoes both rows.
 import { Database, RowError, SqliteError } from "std:sqlite";
 
 const started = new Atomic<i64>(0);
@@ -433,7 +429,7 @@ async function main(): Promise<void> throws SqliteError | RowError {
   spawn(read(db.clone()));
   while (started.load() < 1) await sleep(2);
   await Promise.race([db.begin(), giveUp()]);
-  await db.exec("rollback; begin");
+  await db.exec("begin; rollback; begin");
   resume.store(1);
   while (finished.load() < 1) await sleep(2);
   await db.run("insert into u values (1)");
@@ -444,11 +440,11 @@ async function main(): Promise<void> throws SqliteError | RowError {
 }
 // case: sqlite_transaction_ended_before_its_handover
 // env: FISH_WORKERS=4
-// expect: refused
 // expect: 200 rows read
+// expect: refused
 // expect: [ { n: 0 } ]
-// SQLite itself ends a transaction after its BEGIN and before begin() gives it. Its owner still gets
-// one that is open, so its rollback undoes both rows.
+// Another task's statement that would roll back a transaction between its BEGIN and begin() giving
+// it waits for its end. Its owner gets one that is open, so its own rollback undoes both rows.
 import { Database, RowError, SqliteError } from "std:sqlite";
 
 const started = new Atomic<i64>(0);
@@ -485,11 +481,11 @@ async function refuse(db: Database): Promise<void> {
   ended.store(1);
 }
 
-// Holds the thread begin() would go on with until another task's statement has ended it.
+// Holds the thread begin() would go on with until another task's statement has been asked for.
 async function interfere(db: Database): Promise<boolean> {
   Bun.sleepSync(60);
   spawn(refuse(db));
-  for (let i: i64 = 0; i < 5000 && ended.load() < 1; i++) Bun.sleepSync(1);
+  Bun.sleepSync(100);
   return true;
 }
 
@@ -507,6 +503,7 @@ async function main(): Promise<void> throws SqliteError | RowError {
   await tx.run("insert into u values (1)");
   await tx.run("insert into u values (2)");
   await tx.rollback();
+  while (ended.load() < 1) await sleep(2);
   const rows = await db.query<{ n: i64 }>("select n from u");
   console.log(rows);
 }

@@ -3,16 +3,20 @@ import {
   bodyOf,
   statementsOf,
   type Arenas,
+  type DynTable,
   type InstanceId,
   type LocalId,
   type Instance,
   type Body,
+  type Narrowing,
 } from "./arenas.fsh";
 import { catalogued, CompileError, NOTE, noted, type Note } from "./diag.fsh";
 import { message as messageOf } from "./messages.fsh";
 import { nextId } from "./ids.fsh";
-import { clonePattern, cloneStmts } from "./rebuild.fsh";
+import { clonePattern, cloneStmt, cloneStmts } from "./rebuild.fsh";
+import { target } from "std:build";
 import { readFileSync } from "std:fs";
+import { replace } from "std:mem";
 import { fileAt, stdModuleAt } from "./program.fsh";
 import { traceAt, traceEnter, traceExit, traceOn } from "./comptrace.fsh";
 import { readable } from "./reads.fsh";
@@ -21,10 +25,14 @@ import { STD_BASE } from "./std.fsh";
 import { built, quoted, type Builder } from "./quote.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import {
+  WASM_NESTING,
+  WORKER_NESTING,
+  floatEquality,
   readsFor,
   timingEnd,
   timingStart,
   type Categories,
+  type FloatEquality,
   type Quote,
   type Started,
   type Tables,
@@ -44,11 +52,16 @@ import {
   integerInfo,
   range,
   redundantBang,
+  refinementHolds,
+  refinementWants,
   type LiteralType,
   isFloat,
   isInteger,
+  isNumeric,
   type ArrayType,
+  type BrandType,
   type ClassType,
+  type DynType,
   type Integer,
   type MapType,
   type ObjectType,
@@ -60,7 +73,8 @@ import {
   undigested,
 } from "./typing.fsh";
 import { bindings, templateBounds } from "./match.fsh";
-import { integerMethod } from "./context.fsh";
+import { integerMethod, isDyn } from "./context.fsh";
+import { category } from "./narrow.fsh";
 
 // Comptime: Fish code run while compiling, by interpreting the checked program. What it computes
 // is baked into the binary. It is pure computation: anything that would reach outside the
@@ -70,8 +84,22 @@ import { integerMethod } from "./context.fsh";
 // gives its own, and the longest string it may make.
 const STEPS = 10_000_000;
 const DEPTH = 1000;
+// How much stack a run may take. fishc's `main` is async, so its code runs on workers.
+const NESTING: usize = target.os === "wasi" ? WASM_NESTING : WORKER_NESTING;
 const LONGEST: usize = 1 << 28;
 const INFINITY: f64 = 1.0 / 0.0;
+
+// Where this thread's stack ends for now, near enough, as an address; it grows downwards.
+function stackEnd(): usize {
+  const here: u8 = 0;
+  return unsafe { ptrOf(here) as usize };
+}
+
+// The address a run starting now may not grow the stack past, when it may take `most` bytes of it.
+export function stackFloor(most: usize): usize {
+  const end = stackEnd();
+  return end > most ? end - most : 0;
+}
 
 // What an optional link meeting an empty Option makes of the rest of its chain.
 type Short = { kind: "short" };
@@ -154,9 +182,15 @@ class Return {
 class Jump {
   target: usize;
   again: boolean;
-  constructor(target: usize, again: boolean) {
+  // The serial of the generator's call it ends, which no statement stops, or 0.
+  closes: usize;
+  // What the loop's body left that generator's loop by, a `break` aside. A closing jump that is
+  // `again` comes from a later `yield`, which ends the generator with no more `finally` blocks run.
+  left: Failure[] = [];
+  constructor(target: usize, again: boolean, closes: usize = 0) {
     this.target = target;
     this.again = again;
+    this.closes = closes;
   }
 }
 
@@ -183,14 +217,29 @@ function span<S extends Span>(at: Ref<S>): Span {
   return { start: at.start, end: at.end };
 }
 
+// The `for...of` loop a generator's call runs the body of at each value it yields: the frame it is
+// in, and the local each value goes to.
+type Loop = {
+  frame: usize;
+  loop: Extract<Stmt, { kind: "forIn" | "forOf" }>;
+  local: LocalId;
+};
+
+// The generator's call at `start` to `end` is read to its end where it is made: by a loop, or
+// into an array.
+type Reading = { start: usize; end: usize; by: Loop[] };
+
 // A call's locals, the temporaries its places name, and the place of its `this`; a generator's
-// call, what it has yielded so far. `serial` tells this call from a later one given its index.
+// call, the loop reading it, or what it has yielded so far, and the jump that ends it once that loop
+// has left. `serial` tells this call from a later one given its index.
 type Frame = {
   instance: InstanceId;
   locals: Map<LocalId, Value>;
   temps: Map<usize, Value>;
   self: Place | undefined;
   generator: boolean;
+  by: Loop[];
+  ended: Jump[];
   yields: Value[];
   serial: usize;
 };
@@ -588,6 +637,8 @@ function seeded(tables: Ref<Tables>, instance: InstanceId): Frame {
     temps: new Map<usize, Value>(),
     self: undefined,
     generator: false,
+    by: [],
+    ended: [],
     yields: [],
     serial: 0,
   };
@@ -692,16 +743,26 @@ class Interpreter<H extends ComptimeHost> {
   private started: Started;
   // Whether `--trace-comptime` records this run's calls.
   private tracing: boolean;
+  // The address the stack may not grow past, and whether this run set it: one that another run's
+  // call started, to check a function, keeps to the other's.
+  private floor: usize;
+  private outermost: boolean;
 
   constructor(host: Mut<H>) {
+    const outermost = host.tables.comptimeFloor === undefined;
+    const floor = host.tables.comptimeFloor ?? stackFloor(NESTING);
+    host.tables.comptimeFloor = floor;
+    this.floor = floor;
+    this.outermost = outermost;
     const started = timingStart(host.tables);
     this.host = host;
     this.started = started;
     this.tracing = traceOn();
   }
 
-  // Adds the run's time to the comptime stage's.
+  // Ends the run, adding its time to the comptime stage's.
   finish(this: Mut<this>) {
+    if (this.outermost) this.host.tables.comptimeFloor = undefined;
     timingEnd(this.host.tables, "comptime", this.started);
   }
 
@@ -795,6 +856,8 @@ class Interpreter<H extends ComptimeHost> {
   // The calls the panic or the thrown error now unwinding has left, innermost first.
   unwound: Called[] = [];
   private serials: usize = 0;
+  // The generator calls being made that are read to their end where they are, innermost last.
+  private readings: Reading[] = [];
   // When set, as `fishc test --check-unsafe` runs a test, `unsafe` code runs with every raw pointer
   // checked; `storages` stamps the arrays pointers are taken into, and `exposed` holds the
   // pointers cast to integers, an address naming one by its place here.
@@ -900,6 +963,9 @@ class Interpreter<H extends ComptimeHost> {
     const limit = this.limit ?? this.host.tables.session.comptimeSteps ?? STEPS;
     if (++this.steps > limit)
       throw stopped("comptime.steps", [grouped(limit)], span(at));
+    // What a call takes depends on what it nests, so no count of calls alone keeps to the stack.
+    if (stackEnd() < this.floor)
+      throw stopped("comptime.stack", [`${this.depth}`], span(at));
   }
 
   // `readText` and `readBytes` from std:comptime: a file of the package holding the code that
@@ -1077,26 +1143,53 @@ class Interpreter<H extends ComptimeHost> {
   // What a place holds, an accessor's read through its getter.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private read(this: Mut<this>, p: Ref<Place>): Value {
+    return this.readAs(p, false);
+  }
+
+  // What a place holds, or its outline.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private readAs(this: Mut<this>, p: Ref<Place>, brief: boolean): Value {
+    if (brief && (p.of === "accessor" || p.of === "char")) {
+      const whole = this.readAs(p, false);
+      return outline(whole);
+    }
     if (p.of === "accessor") {
+      if (p.through !== undefined) return this.readThrough(copyPlace(p));
       if (p.getter !== undefined)
         return this.call(p.getter, [], copyPlace(p.self), p.at);
       const self = this.readValue(p.self);
       return isRecord(self) ? self.fields.get(p.name) : undefined;
     }
     if (p.of === "char") return p.text[toIndex(p.index)];
-    const root = this.root(p);
-    const followed = follow(root, p.path, 0);
+    const followed = this.reached(p, brief);
     if (followed.kind === "value") return followed.value;
     let at = followed.place;
     for (const step of followed.rest) at = this.extend(at, copyStep(step));
-    return this.read(at);
+    return this.readAs(at, brief);
   }
 
-  // What a local's or a temporary's place starts from.
-  private root(p: Ref<Place>): Value {
-    if (p.of === "local") return this.frames[p.frame]!.locals.get(p.local);
-    if (p.of === "temp") return this.frames[p.frame]!.temps.get(p.index);
-    return undefined;
+  // The outline of what a place holds, without its union's tag.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private outlined(this: Mut<this>, p: Ref<Place>): Value {
+    let v = this.readAs(p, true);
+    while (isPlace(v) || isMember(v))
+      v = isPlace(v) ? this.readAs(v, true) : v.value;
+    return v;
+  }
+
+  // Follows a local's or a temporary's place from what its frame holds, lent where it is: a Map's
+  // `get` would copy it whole.
+  private reached(this: Mut<this>, p: Ref<Place>, brief: boolean): Followed {
+    let found: Followed = { kind: "value", value: undefined };
+    if (p.of === "local")
+      this.frames[p.frame]!.locals.update(p.local, (v: Mut<Value>) => {
+        found = follow(v, p.path, 0, brief);
+      });
+    if (p.of === "temp")
+      this.frames[p.frame]!.temps.update(p.index, (v: Mut<Value>) => {
+        found = follow(v, p.path, 0, brief);
+      });
+    return found;
   }
 
   // Writes `v` where a place is, an accessor's through its setter; `inner` keeps a union's tag
@@ -1104,7 +1197,8 @@ class Interpreter<H extends ComptimeHost> {
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private write(this: Mut<this>, p: Ref<Place>, v: Value, inner = false): void {
     if (p.of === "accessor") {
-      this.call(p.setter, [v], copyPlace(p.self), p.at);
+      if (p.through !== undefined) this.writeThrough(copyPlace(p), v);
+      else this.call(p.setter!, [v], copyPlace(p.self), p.at);
       return;
     }
     if (p.of === "char")
@@ -1112,16 +1206,128 @@ class Interpreter<H extends ComptimeHost> {
         "comptime.unsupportedChangingStringCharacter",
         p.at,
       );
-    const followed = follow(this.root(p), p.path, 0);
+    const followed = this.reached(p, true);
     if (followed.kind === "through" && followed.rest.length > 0) {
       let at = followed.place;
       for (const step of followed.rest) at = this.extend(at, copyStep(step));
       this.write(at, v, inner);
       return;
     }
-    const next = placed(this.root(p), p.path, 0, v, inner);
-    if (p.of === "local") this.frames[p.frame]!.locals.set(p.local, next);
-    else this.frames[p.frame]!.temps.set(p.index, next);
+    if (p.of === "local")
+      putIn(this.frames[p.frame]!.locals, p.local, p.path, 0, v, inner);
+    else putIn(this.frames[p.frame]!.temps, p.index, p.path, 0, v, inner);
+  }
+
+  // The Dyn an expression gives, whose fields the value it holds may give by accessors.
+  private dynAt(f: usize, e: Ref<Expr>): DynType | undefined {
+    const t = deref(this.host.tables.typing, this.inst(f).types.get(e));
+    return t !== undefined && isDyn(this.host.tables.typing, t) ? t : undefined;
+  }
+
+  // What the value a Dyn holds runs for each of the interface's members.
+  private dynTable(
+    this: Mut<this>,
+    held: Ref<Value>,
+    dyn: DynType,
+  ): DynTable | undefined {
+    if (!isRecord(held)) return undefined;
+    const key = dynKey(this.host.tables.typing, held.type, dyn);
+    const table = this.host.tables.comptimeDyns.get(key);
+    return table === undefined ? undefined : table.clone();
+  }
+
+  // Where a field named through a Dyn lives: in the value it holds, or behind its accessors.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private dynField(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "member" }>>,
+    dyn: DynType,
+  ): Place {
+    const self = this.holder(f, e.object);
+    const held = this.readValue(self);
+    const table = this.dynTable(held, dyn);
+    const of = this.host.tables.typing.rec(dyn).of;
+    const fields = this.host.tables.typing.rec(of).fields;
+    const i = fields.findIndex((x) => x.name === e.name);
+    if (table === undefined || i < 0)
+      return this.unsupported("comptime.unsupportedReading", e, [e.name]);
+    return {
+      kind: "place",
+      of: "accessor",
+      self,
+      name: e.name,
+      getter: table.fields[i as usize],
+      setter: table.setters?.[i as usize],
+      through: fields[i as usize]!.type,
+      at: span(e),
+    };
+  }
+
+  // A field read through a Dyn, as the type its interface declares.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private readThrough(this: Mut<this>, p: Place): Value {
+    if (p.of !== "accessor") return undefined;
+    if (p.getter !== undefined) {
+      const v = this.call(p.getter, [], copyPlace(p.self), p.at);
+      const gives = this.host.tables.arenas.instanceOf(p.getter).returns;
+      return retag(this.host.tables.typing, v, gives, p.through);
+    }
+    const self = this.readValue(p.self);
+    if (!isRecord(self)) return undefined;
+    const keeps = this.host.tables.typing.field(self.type, p.name)?.type;
+    const v = copyValue(self.fields.get(p.name));
+    return retag(this.host.tables.typing, v, keeps, p.through);
+  }
+
+  // A field written through a Dyn: as the type its setter takes, or the one the value keeps. One
+  // given by a getter alone can't be, which is only known once the Dyn holds the value.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private writeThrough(this: Mut<this>, p: Place, v: Value): void {
+    if (p.of !== "accessor") return;
+    if (p.setter !== undefined) {
+      if (!this.host.ensureChecked(p.setter))
+        throw stopped(
+          "comptime.stillChecking",
+          [this.body(p.setter).name],
+          span(p.at),
+        );
+      const params = this.body(p.setter).params.slice(0, 1);
+      const local = this.host.tables.arenas
+        .instanceOf(p.setter)
+        .locals.get(params[0]!)!;
+      const takes = this.host.tables.arenas.localOf(local).type;
+      const given = retag(this.host.tables.typing, v, p.through, takes);
+      this.call(p.setter, [given], copyPlace(p.self), p.at);
+      return;
+    }
+    const self = this.readValue(p.self);
+    if (!isRecord(self)) return;
+    if (p.getter !== undefined)
+      this.panic(
+        `cannot set '${p.name}' through a Dyn: '${this.host.tables.typing.show(self.type)}' gives it with a getter alone`,
+        p.at,
+      );
+    const keeps = this.host.tables.typing.field(self.type, p.name)?.type;
+    const given = retag(this.host.tables.typing, v, p.through, keeps);
+    const at = this.extend(p.self, { kind: "field", name: p.name });
+    this.write(at, given);
+  }
+
+  // Writes what an operator made of what a place held, in the union's member `tag` it was held as.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private rewrite(
+    this: Mut<this>,
+    p: Ref<Place>,
+    v: Value,
+    tag: Type | undefined,
+  ): void {
+    if (tag === undefined) {
+      this.write(p, v);
+      return;
+    }
+    const type = this.host.tables.typing.plainOf(tag);
+    this.write(p, { kind: "member", type, value: v });
   }
 
   // A value without a union's tag, read through a `Mut`'s place.
@@ -1134,7 +1340,9 @@ class Interpreter<H extends ComptimeHost> {
     return isMember(v) ? this.unwrap(v.value) : v;
   }
 
-  // An expression's value without its union's tag.
+  // An expression's value without its union's tag, for what takes it as one member's type. What
+  // only passes a value on takes `expr`, whose tag tells apart members holding the same value, as
+  // an instance and a Dyn it is boxed in do.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private valueOf(this: Mut<this>, f: usize, e: Ref<Expr>): Value {
     const v = this.expr(f, e);
@@ -1149,7 +1357,20 @@ class Interpreter<H extends ComptimeHost> {
   }
 
   private typeOf(f: usize, e: Ref<Expr>): Type {
-    return this.inst(f).coercions.get(e) ?? this.inst(f).types.get(e)!;
+    return this.metType(f, e)!;
+  }
+
+  // The type `expr` gives an expression's value as: the one it meets, or its own where it meets
+  // none.
+  private metType(f: usize, e: Ref<Expr>): Type | undefined {
+    return this.inst(f).coercions.get(e) ?? this.inst(f).types.get(e);
+  }
+
+  // The type an expression has where it is written, whatever type it then meets: what an operator
+  // works in, as `-3` and `1 - 4` are integers in an `i64 | null`. A reference's is what it refers to.
+  private ownType(f: usize, e: Ref<Expr>): Type {
+    const own = this.inst(f).types.get(e)!;
+    return deref(this.host.tables.typing, own) ?? own;
   }
 
   // An instance's comparison through its class's `equals`, or nothing for other records.
@@ -1190,9 +1411,33 @@ class Interpreter<H extends ComptimeHost> {
     return own;
   }
 
+  // A value of type `t` as a string, written as the member of its union it is.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private shown(this: Mut<this>, v: Value, t: Type): string {
+    const own = this.memberType(v, t);
+    return display(
+      this.unwrap(v),
+      own !== undefined ? this.host.tables.typing.lower(own) : undefined,
+    );
+  }
+
+  // Whether a value of type `from` is one of a union's members `kept`, a literal among them by its tag.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private among(
+    this: Mut<this>,
+    v: Ref<Value>,
+    from: Type | undefined,
+    kept: Ref<Type[]>,
+  ): boolean {
+    if (isMember(v) && listed(this.host.tables.typing, kept, v.type))
+      return true;
+    const own = this.memberType(v, from);
+    return own !== undefined && listed(this.host.tables.typing, kept, own);
+  }
+
   // `===` on two values of the types they are written as: a union compares its member, then the
   // value it holds. Instances of a class with an `equals` compare through it when `at` is given,
-  // as they do at run time.
+  // as they do at run time. `floats` is how it takes floats.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private equal<S extends Span>(
     this: Mut<this>,
@@ -1201,95 +1446,120 @@ class Interpreter<H extends ComptimeHost> {
     b: Value,
     tb: Type | undefined,
     at: Ref<S> | undefined,
+    floats: FloatEquality,
   ): boolean {
     const ma = this.memberType(a, ta);
     const mb = this.memberType(b, tb);
     // A literal stands for its base type: members of two enums that share a value are equal, as
     // they are at run time.
-    if (
-      ma !== undefined &&
-      mb !== undefined &&
-      plainType(this.host.tables.typing, ma) !==
-        plainType(this.host.tables.typing, mb)
-    )
-      return false;
-    return this.same(a, b, at);
+    if (ma !== undefined && mb !== undefined) {
+      const pa = this.host.tables.typing.plainOf(ma);
+      const pb = this.host.tables.typing.plainOf(mb);
+      // Numbers of the different kinds Fish has are equal by value, as JavaScript's one kind is.
+      if (pa !== pb && isNumeric(pa) && isNumeric(pb))
+        return sameNumber(this.unwrap(a), this.unwrap(b), floats);
+      // Two types of objects or arrays may hold equal values; any others are never equal.
+      if (pa !== pb && !(this.structural(pa) && this.structural(pb)))
+        return false;
+    }
+    return this.same(a, ma ?? mb, b, mb ?? ma, at, floats);
   }
 
-  // Values compare as `===` compares them: primitives by value, variants by member and payload.
+  // Whether a type is an object's, a tuple's or an array's, told by its parts and not its name.
+  private structural(this: Mut<this>, t: Type): boolean {
+    const kind = kindOf(
+      this.host.tables.typing,
+      this.host.tables.typing.unfold(t),
+    );
+    return kind === "object" || kind === "array" || kind === "fixed";
+  }
+
+  // Two values no longer in a union: primitives by value, and variants, objects and arrays part
+  // by part, each part as the type it is declared.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private same<S extends Span>(
     this: Mut<this>,
     x: Value,
+    tx: Type | undefined,
     y: Value,
+    ty: Type | undefined,
     at: Ref<S> | undefined,
+    floats: FloatEquality,
   ): boolean {
-    // Two members of a union are equal when they are the same member holding equal values.
-    if (
-      x !== null &&
-      y !== null &&
-      typeof x === "object" &&
-      typeof y === "object" &&
-      x.kind === "member" &&
-      y.kind === "member"
-    ) {
-      if (
-        plainType(this.host.tables.typing, x.type) !==
-        plainType(this.host.tables.typing, y.type)
-      )
-        return false;
-    }
     const a = this.unwrap(x);
     const b = this.unwrap(y);
-    if (
-      a !== null &&
-      b !== null &&
-      typeof a === "object" &&
-      typeof b === "object" &&
-      a.kind === "variant" &&
-      b.kind === "variant"
-    ) {
+    if (isVariant(a) && isVariant(b)) {
       if (a.type !== b.type || a.args.length !== b.args.length) return false;
-      for (let i: usize = 0; i < a.args.length; i++)
-        if (!this.same(copyValue(a.args[i]), copyValue(b.args[i]), at))
-          return false;
-      return true;
-    }
-    // Objects and arrays compare part by part.
-    if (
-      a !== null &&
-      b !== null &&
-      typeof a === "object" &&
-      typeof b === "object" &&
-      a.kind === "record" &&
-      b.kind === "record"
-    ) {
-      const written = at === undefined ? undefined : this.equals(a, b, at);
-      if (written !== undefined) return written;
-      if (a.fields.size !== b.fields.size) return false;
-      for (const [k, v] of a.fields) {
-        if (!b.fields.has(k)) return false;
-        if (!this.same(copyValue(v), copyValue(b.fields.get(k)), at))
-          return false;
+      const r = this.host.tables.typing.rec(a.type);
+      let declared: Type[] = [];
+      if (r.kind === "variant") for (const x of r.fields) declared.push(x.type);
+      for (let i: usize = 0; i < a.args.length; i++) {
+        const t = i < declared.length ? declared[i]! : undefined;
+        const p = copyValue(a.args[i]);
+        const q = copyValue(b.args[i]);
+        if (!this.equal(p, t, q, t, at, floats)) return false;
       }
       return true;
     }
-    if (
-      a !== null &&
-      b !== null &&
-      typeof a === "object" &&
-      typeof b === "object" &&
-      a.kind === "array" &&
-      b.kind === "array"
-    ) {
+    if (isRecord(a) && isRecord(b)) {
+      const written = at === undefined ? undefined : this.equals(a, b, at);
+      if (written !== undefined) return written;
+      let names: string[] = [];
+      for (const [k] of a.fields) names.push(k);
+      for (const [k] of b.fields) if (!a.fields.has(k)) names.push(k);
+      for (const k of names) {
+        const [p, t] = this.fieldAs(a, tx, k);
+        const [q, u] = this.fieldAs(b, ty, k);
+        if (!this.equal(p, t, q, u, at, floats)) return false;
+      }
+      return true;
+    }
+    if (isItems(a) && isItems(b)) {
       if (a.items.length !== b.items.length) return false;
-      for (let i: usize = 0; i < a.items.length; i++)
-        if (!this.same(copyValue(a.items[i]), copyValue(b.items[i]), at))
-          return false;
+      const t = this.elementAs(tx);
+      const u = this.elementAs(ty);
+      for (let i: usize = 0; i < a.items.length; i++) {
+        const p = copyValue(a.items[i]);
+        const q = copyValue(b.items[i]);
+        if (!this.equal(p, t, q, u, at, floats)) return false;
+      }
       return true;
     }
     if (isPointer(a) && isPointer(b)) return samePointer(a, b);
+    if (typeof a === "number" && typeof b === "number")
+      return equalFloats(a, b, floats);
     return samePrimitive(a, b);
+  }
+
+  // A record's field and its type as `type` declares it, empty where that object type has none.
+  private fieldAs(
+    this: Mut<this>,
+    v: Ref<Record>,
+    type: Type | undefined,
+    name: string,
+  ): [Value, Type | undefined] {
+    const whole =
+      type === undefined ? undefined : this.host.tables.typing.unfold(type);
+    const held =
+      whole === undefined || typeof whole === "string" ? v.type : whole;
+    const field = this.host.tables.typing.field(held, name);
+    if (
+      field === undefined &&
+      kindOf(this.host.tables.typing, held) === "object"
+    )
+      return [null, "null"];
+    if (!v.fields.has(name)) return [null, "null"];
+    return [
+      copyValue(v.fields.get(name)),
+      field === undefined ? undefined : field.type,
+    ];
+  }
+
+  private elementAs(this: Mut<this>, type: Type | undefined): Type | undefined {
+    return elementOf(
+      this.host.tables.typing,
+      type === undefined ? undefined : this.host.tables.typing.unfold(type),
+    );
   }
 
   /** @throws {CompileError | Jump | Stop | Thrown} */
@@ -1309,8 +1579,7 @@ class Interpreter<H extends ComptimeHost> {
     )
       return this.invoke(callee, args, self, at);
     let shown: string[] = [];
-    for (let i: usize = 0; i < args.length; i++)
-      shown.push(inspected(args[i]!, true));
+    for (const x of args) shown.push(inspected(x, true));
     const symbol = this.host.tables.arenas.instanceOf(callee).symbol;
     const name = undigested(symbol);
     const entry = traceEnter(
@@ -1359,6 +1628,7 @@ class Interpreter<H extends ComptimeHost> {
       // An Error made while compiling has no frames of the program to record.
       if (name === "__stackCapture" && body.start >= STD_BASE)
         return { kind: "array", items: [] };
+      if (name === "__stackShort" && body.start >= STD_BASE) return false;
       const crypto =
         RANDOM.has(named) &&
         stdModuleAt(this.host.tables.files, body.start) === "std:crypto";
@@ -1377,6 +1647,8 @@ class Interpreter<H extends ComptimeHost> {
         this.refuse("comptime.refusedPackage", at, [name, js]);
       if (!this.host.ensureChecked(callee))
         throw stopped("comptime.stillChecking", [name], span(at));
+      this.host.tables.ranWhileCompiling.add(callee);
+      const by: Loop[] = generator ? this.reader(callee, at) : [];
       this.serials++;
       let frame: Frame = {
         instance: callee,
@@ -1384,9 +1656,12 @@ class Interpreter<H extends ComptimeHost> {
         temps: new Map<usize, Value>(),
         self,
         generator,
+        by,
+        ended: [],
         yields: [],
         serial: this.serials,
       };
+      const broken = this.claimed(callee, args);
       let given = args;
       const params = this.body(callee).params;
       const instance = this.host.tables.arenas.instanceOf(callee);
@@ -1402,20 +1677,35 @@ class Interpreter<H extends ComptimeHost> {
         ),
       );
       const f = this.enter(frame);
-      // ponytail: a generator runs to its end, and its call gives every value it yielded, before
-      // anything iterates it; a lazy one, resumed per value, if comptime needs endless generators.
+      // ponytail: a generator no loop reads where it is called runs to its end, and its call gives
+      // every value it yielded; a lazy one, resumed per value, if comptime needs endless ones kept.
       let items: Value[] = [];
       try {
         try {
           this.statements(f, code);
         } catch (e) {
+          // A loop that has left goes by what its body left by, however the `finally` blocks end, but
+          // for an error they throw where the body threw none.
+          const out: Ref<Jump[]> = this.frames[f]!.ended;
+          const left =
+            out.length > 0 &&
+            !(e instanceof Stop) &&
+            !(e instanceof CompileError) &&
+            !(
+              e instanceof Thrown &&
+              !out[0]!.left.some((x) => x instanceof Thrown)
+            );
           // A generator's `return` ends what it yields.
-          if (!generator || !(e instanceof Return)) throw e;
+          if (!left && !(e instanceof Return)) throw e;
+          if (!generator && broken === undefined) throw e;
         }
+        const ends = this.frames[f]!.ended.pop();
+        if (ends !== undefined) throw ends;
         for (const x of this.frames[f]!.yields) items.push(copyValue(x));
       } finally {
         this.frames.pop();
       }
+      if (broken !== undefined) this.panic(broken, at);
       return generator ? { kind: "array", items } : undefined;
     } catch (e) {
       if (e instanceof Return) return e.value;
@@ -1429,6 +1719,21 @@ class Interpreter<H extends ComptimeHost> {
     }
   }
 
+  // What is wrong if an `asserts c` function returns, or nothing where `c` is true.
+  private claimed(callee: InstanceId, args: Ref<Value[]>): string | undefined {
+    const body = this.body(callee);
+    const says = this.body(callee).returnType;
+    if (says?.kind !== "predicate" || !says.asserts || says.type !== undefined)
+      return undefined;
+    const at = body.params.findIndex(
+      (p) => p.pattern.kind === "ident" && p.pattern.name === says.name,
+    );
+    if (at < 0 || at >= (args.length as i64)) return undefined;
+    const given: Ref<Value> = args[at as usize]!;
+    if (given === true) return undefined;
+    return `the assertion function '${body.name}' returned, but '${says.name}' is false`;
+  }
+
   // The arguments of a call: a `Mut` parameter takes its argument's place, the rest values.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private args(
@@ -1437,13 +1742,18 @@ class Interpreter<H extends ComptimeHost> {
     callee: InstanceId,
     list: Ref<Expr[]>,
   ): Value[] {
-    return list.map((a) => this.expr(f, a));
+    // What gathers a generator's values into an array reads it to its end at once.
+    const body = this.body(callee);
+    const whole = body.name === "array collect";
+    return list.map((a) =>
+      whole ? this.readWhole(f, a, []) : this.expr(f, a),
+    );
   }
 
   /** @throws {CompileError | Jump | Return | Stop | Thrown} */
   private statements(this: Mut<this>, f: usize, list: Ref<Stmt[]>): void {
     // Each comptime call nests these frames, so the commonest statements run here, apart from
-    // `statement`'s large one, and the depth limit is reached before the thread's stack is.
+    // `statement`'s large one, to nest as deep as the stack allows.
     for (const s of list) {
       if (s.kind === "expr") {
         this.step(s);
@@ -1453,8 +1763,35 @@ class Interpreter<H extends ComptimeHost> {
         throw new Return(
           s.value !== undefined ? this.expr(f, s.value) : undefined,
         );
+      } else if (s.kind === "if" && s.cond.kind !== "matchesPattern") {
+        this.step(s);
+        if (this.valueOf(f, s.cond) === true) this.statements(f, s.then);
+        else if (s.else !== undefined) this.statements(f, s.else);
+      } else if (s.kind === "let") {
+        this.step(s);
+        this.declare(f, s);
+      } else if (s.kind === "block") {
+        this.step(s);
+        this.statements(f, s.body);
       } else this.statement(f, s);
     }
+  }
+
+  /** @throws {CompileError | Jump | Return | Stop | Thrown} */
+  private declare(
+    this: Mut<this>,
+    f: usize,
+    s: Ref<Extract<Stmt, { kind: "let" }>>,
+  ): void {
+    // The checker gives a declaration one name, its local keyed by the statement.
+    const local = this.inst(f).locals.get(s);
+    if (local === undefined || s.declarations.length !== 1)
+      return this.unsupported("comptime.unsupportedDestructuring", s);
+    const v =
+      s.declarations[0]!.init !== undefined
+        ? this.expr(f, s.declarations[0]!.init!)
+        : undefined;
+    this.frames[f]!.locals.set(local, v);
   }
 
   /** @throws {CompileError | Jump | Return | Stop | Thrown} */
@@ -1464,18 +1801,9 @@ class Interpreter<H extends ComptimeHost> {
       case "expr":
         this.expr(f, s.expr);
         return;
-      case "let": {
-        // The checker gives a declaration one name, its local keyed by the statement.
-        const local = this.inst(f).locals.get(s);
-        if (local === undefined || s.declarations.length !== 1)
-          return this.unsupported("comptime.unsupportedDestructuring", s);
-        const v =
-          s.declarations[0]!.init !== undefined
-            ? this.expr(f, s.declarations[0]!.init!)
-            : undefined;
-        this.frames[f]!.locals.set(local, v);
+      case "let":
+        this.declare(f, s);
         return;
-      }
       case "return":
         throw new Return(
           s.value !== undefined ? this.expr(f, s.value) : undefined,
@@ -1532,44 +1860,27 @@ class Interpreter<H extends ComptimeHost> {
         }
         return;
       case "forOf": {
-        const over = this.valueOf(f, s.right);
         const local = this.inst(f).locals.getById(s.left.id)!;
+        if (s.mutable === true) {
+          this.eachLent(f, s, local);
+          return;
+        }
+        if (this.generates(f, s.right)) {
+          this.eachYielded(f, s, s.right, local);
+          return;
+        }
+        const over = this.valueOf(f, s.right);
         // The items may be the very array a constant holds, so each is copied, not taken.
         const items = this.iterated(over, s.right);
         for (let i: usize = 0; i < items.length; i++) {
-          this.frames[f]!.locals.set(local, copyValue(items[i]!));
+          this.frames[f]!.locals.set(local, copyValue(items[i]));
           if (!this.loopBody(f, s, s.body)) break;
         }
         return;
       }
-      case "switch": {
-        const v = this.expr(f, s.discriminant);
-        const subject = this.inst(f).types.get(s.discriminant);
-        let at: usize = s.cases.length;
-        for (
-          let i: usize = 0;
-          i < s.cases.length && at === s.cases.length;
-          i++
-        ) {
-          if (s.cases[i]!.test === undefined) continue;
-          const tested = this.expr(f, s.cases[i]!.test!);
-          const testType = this.inst(f).types.get(s.cases[i]!.test!);
-          if (
-            this.equal<Span>(copyValue(v), subject, tested, testType, undefined)
-          )
-            at = i;
-        }
-        for (let i: usize = 0; i < s.cases.length && at === s.cases.length; i++)
-          if (s.cases[i]!.test === undefined) at = i;
-        if (at === s.cases.length) return;
-        try {
-          for (let i = at; i < s.cases.length; i++)
-            this.statements(f, s.cases[i]!.body);
-        } catch (e) {
-          if (!(e instanceof Jump) || e.target !== s.id) throw e;
-        }
+      case "switch":
+        this.switched(f, s);
         return;
-      }
       case "break":
       case "continue":
         throw new Jump(this.inst(f).jumps.get(s)!.id, s.kind === "continue");
@@ -1590,6 +1901,42 @@ class Interpreter<H extends ComptimeHost> {
         return;
       default:
         return this.unsupported("comptime.unsupportedStatement", s, [s.kind]);
+    }
+  }
+
+  /** @throws {CompileError | Jump | Return | Stop | Thrown} */
+  private switched(
+    this: Mut<this>,
+    f: usize,
+    s: Ref<Extract<Stmt, { kind: "switch" }>>,
+  ): void {
+    const v = this.expr(f, s.discriminant);
+    const subject = this.metType(f, s.discriminant);
+    let at: usize = s.cases.length;
+    for (let i: usize = 0; i < s.cases.length && at === s.cases.length; i++) {
+      if (s.cases[i]!.test === undefined) continue;
+      const tested = this.expr(f, s.cases[i]!.test!);
+      const testType = this.metType(f, s.cases[i]!.test!);
+      if (
+        this.equal<Span>(
+          copyValue(v),
+          subject,
+          tested,
+          testType,
+          undefined,
+          "eq",
+        )
+      )
+        at = i;
+    }
+    for (let i: usize = 0; i < s.cases.length && at === s.cases.length; i++)
+      if (s.cases[i]!.test === undefined) at = i;
+    if (at === s.cases.length) return;
+    try {
+      for (let i = at; i < s.cases.length; i++)
+        this.statements(f, s.cases[i]!.body);
+    } catch (e) {
+      if (!(e instanceof Jump) || e.target !== s.id) throw e;
     }
   }
 
@@ -1621,8 +1968,140 @@ class Interpreter<H extends ComptimeHost> {
     }
     // A panic skips the `finally`, as it does at run time, and so does an error compiling.
     if (left instanceof Stop || left instanceof CompileError) throw left;
-    if (s.finalizer !== undefined) this.statements(f, s.finalizer);
+    const over = left instanceof Jump && left.closes > 0 && left.again;
+    if (s.finalizer !== undefined && !over) this.statements(f, s.finalizer);
     if (left !== undefined) throw left;
+  }
+
+  // `for (const x of mut xs)`: `x` is each element's place, which the body changes the array through.
+  /** @throws {CompileError | Jump | Return | Stop | Thrown} */
+  private eachLent(
+    this: Mut<this>,
+    f: usize,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    local: LocalId,
+  ): void {
+    const array = this.holder(f, s.right);
+    const length = this.outlined(array);
+    if (typeof length !== "bigint")
+      return this.unsupported("comptime.unsupportedLoopingOverThis", s.right);
+    // The array is borrowed while the loop runs, so its length stays.
+    for (let i = 0n; i < length; i++) {
+      const at = this.extend(array, { kind: "element", index: i });
+      this.frames[f]!.locals.set(local, at);
+      if (!this.loopBody(f, s, s.body)) break;
+    }
+  }
+
+  // Whether an expression calls a generator, whichever way a conditional in it goes.
+  private generates(f: usize, e: Ref<Expr>): boolean {
+    if (e.kind === "conditional")
+      return this.generates(f, e.then) && this.generates(f, e.else);
+    const made = e.kind === "call" ? this.calledAt(f, e) : undefined;
+    return made !== undefined && this.body(made).generator === true;
+  }
+
+  // `for (const x of g())`: the generator runs, and each value it yields runs the loop's body, so
+  // what either changes or throws comes in the order it does at run time.
+  /** @throws {CompileError | Jump | Return | Stop | Thrown} */
+  private eachYielded(
+    this: Mut<this>,
+    f: usize,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    right: Ref<Expr>,
+    local: LocalId,
+  ): void {
+    if (right.kind === "conditional") {
+      if (this.valueOf(f, right.cond) === true)
+        this.eachYielded(f, s, right.then, local);
+      else this.eachYielded(f, s, right.else, local);
+      return;
+    }
+    const loop = cloneStmt(s);
+    if (loop.kind !== "forOf") return;
+    const next = this.serials;
+    try {
+      this.readWhole(f, right, [{ frame: f, loop, local }]);
+    } catch (e) {
+      if (!(e instanceof Jump) || e.closes <= next) throw e;
+      const left = e.left.pop();
+      if (left !== undefined) throw left;
+    }
+  }
+
+  // The value of an expression that is read to its end where it is, by a loop when `by` holds one.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private readWhole(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Expr>,
+    by: Loop[],
+  ): Value {
+    const outer = this.readings.length;
+    this.readings.push({ start: e.start, end: e.end, by });
+    try {
+      return this.valueOf(f, e);
+    } finally {
+      while (this.readings.length > outer) this.readings.pop();
+    }
+  }
+
+  // The loop reading a generator's call, if one does. One kept to be read later has run by then,
+  // so it is refused if that could show: if it changes what it was lent, or throws.
+  /** @throws {Stop} */
+  private reader<S extends Span>(
+    this: Mut<this>,
+    callee: InstanceId,
+    at: Ref<S>,
+  ): Loop[] {
+    const last = this.readings.length;
+    if (
+      last > 0 &&
+      this.readings[last - 1]!.start === at.start &&
+      this.readings[last - 1]!.end === at.end
+    )
+      return this.readings.pop()!.by;
+    const body = this.body(callee);
+    const instance = this.host.tables.arenas.instanceOf(callee);
+    const shows =
+      this.host.tables.typing.generatorThrows(instance.returns) !== undefined ||
+      body.self?.mutable === true ||
+      body.params.some((p) => {
+        const local = instance.locals.get(p)!;
+        return this.host.tables.typing.holdsMut(
+          this.host.tables.arenas.localOf(local).type,
+        );
+      });
+    if (shows) return this.unsupported("comptime.unsupportedKeptGenerator", at);
+    return [];
+  }
+
+  // Gives a generator's value to the loop reading it, or keeps it.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private yielded(this: Mut<this>, f: usize, v: Value): void {
+    const serial = this.frames[f]!.serial;
+    if (this.frames[f]!.ended.length > 0) throw new Jump(0, true, serial);
+    const by = this.frames[f]!.by.pop();
+    if (by === undefined) {
+      this.frames[f]!.yields.push(v);
+      return;
+    }
+    this.frames[by.frame]!.locals.set(by.local, copyValue(v));
+    let on = false;
+    let failed: Failure | undefined = undefined;
+    try {
+      on = this.loopBody(by.frame, by.loop, by.loop.body);
+    } catch (e) {
+      failed = e as Failure;
+    }
+    this.frames[f]!.by.push(by);
+    if (failed instanceof Stop || failed instanceof CompileError) throw failed;
+    if (on) return;
+    // The generator ends where it is, its `finally` blocks run, as its `return()` ends it.
+    let ends = new Jump(0, false, serial);
+    if (failed !== undefined) ends.left.push(failed);
+    this.frames[f]!.ended.push(ends);
+    throw new Jump(0, false, serial);
   }
 
   // Runs a loop's body once: false when a `break` leaves the loop.
@@ -1664,21 +2143,20 @@ class Interpreter<H extends ComptimeHost> {
       this.inst(f).types.get(e),
       this.inst(f).coercions.get(e) ?? this.inst(f).types.get(e),
     ];
-    if (
-      mutable(this.host.tables.typing, target) &&
-      !mutable(this.host.tables.typing, own) &&
-      (e.kind === "ident" ||
-        e.kind === "member" ||
-        e.kind === "index" ||
-        e.kind === "this")
-    )
+    const lends = mutable(this.host.tables.typing, target) && own !== "null";
+    if (lends && !mutable(this.host.tables.typing, own) && namesPlace(e))
       return this.place(f, e);
     // A call skips `raw`, whose frame is large, for the same reason as in `statements`.
     const v =
       e.kind === "call"
         ? this.callExpr(f, e, this.inst(f).types.get(e) ?? "void")
         : this.raw(f, e);
+    if (e.kind === "call" && this.inst(f).predicates?.has(e) === true)
+      this.guarded(f, e, isShort(v) ? undefined : typeof v !== "boolean" || v);
     if (isShort(v) || (keep && isPlace(v))) return v;
+    // Changing the copy a cast gave here would lose what may reach a place at run time.
+    if (lends && !isPlace(v) && castsPlace(e))
+      return this.unsupported("comptime.unsupportedChangingThis", e);
     // A fixed array is copied where it is read, as it is at run time, so writing the copy leaves
     // the place it came from as it was. One only read from, by an index or its length, isn't.
     const held = deref(this.host.tables.typing, own);
@@ -1690,6 +2168,129 @@ class Interpreter<H extends ComptimeHost> {
     return this.typed(f, e, copied && !isPlace(v) ? copyValue(v) : v);
   }
 
+  // `x as B & Range<1, 100>` and the like: x made its base, then checked, as it is at run time.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private refined(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
+  ): Value {
+    const held = this.expr(f, e.expr);
+    const from = this.host.tables.typing.lower(
+      this.inst(f).coercions.get(e.expr) ?? this.typeOf(f, e.expr),
+    );
+    // Once the instance is lowered, only its spelled type still names the refinement.
+    const to = deref(
+      this.host.tables.typing,
+      this.inst(f).spelled?.get(e) ?? this.inst(f).types.get(e),
+    )!;
+    const b = this.host.tables.typing.rec(
+      to as Exclude<Type, string> as BrandType,
+    );
+    // A union gives only the member held as the base, as any narrowing `as` does.
+    if (
+      kindOf(this.host.tables.typing, from) === "union" &&
+      this.memberType(held, from) !== b.base
+    )
+      this.panic(
+        `'as ${this.host.tables.typing.show(to)}' failed: union held another member`,
+        e,
+      );
+    const bare = this.unwrap(held);
+    const v = this.convert(bare, b.base, e);
+    if (
+      (typeof v === "bigint" ||
+        typeof v === "number" ||
+        typeof v === "string") &&
+      !refinementHolds(b.refine!, v)
+    )
+      this.panic(
+        `'as ${this.host.tables.typing.show(to)}' failed: the value is not ${refinementWants(b.refine!, b.base)}`,
+        e,
+      );
+    return v;
+  }
+
+  // A value a cast finds to be one of a type's literals, by its value alone.
+  /** @throws {Stop} */
+  private valuedAs(
+    this: Mut<this>,
+    v: Ref<Value>,
+    to: Type,
+    e: Ref<Expr>,
+  ): Value {
+    const literal = literalOfValue(this.host.tables.typing, v, to);
+    if (literal === undefined) {
+      const shown = this.host.tables.typing.show(to);
+      this.panic(`'as ${shown}' failed: union held another member`, e);
+    }
+    const value = this.host.tables.typing.recLiteral(literal!).value;
+    return retag(this.host.tables.typing, value, literal, to);
+  }
+
+  // Checks a type predicate's answer against the argument it narrows, as running code does.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private guarded(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    answer: boolean | undefined,
+  ): void {
+    if (answer === undefined) return;
+    const n: Narrowing = { ...this.inst(f).predicates!.get(e)! };
+    if (answer ? !n.yes : !n.no) return;
+    if (n.receiver !== undefined) {
+      if (n.receiver.holds === answer) return;
+      // Known from the types alone, and the code after it was checked as code that never runs.
+      this.lied(f, e, n, n.receiver.place, n.receiver.held, answer);
+    }
+    const arg: Ref<Expr> | undefined =
+      n.index < e.args.length ? e.args[n.index]! : undefined;
+    if (arg === undefined || (arg.kind !== "ident" && arg.kind !== "member"))
+      return;
+    if (arg.kind === "member" && this.inst(f).consumes.has(arg.id)) return;
+    const local =
+      arg.kind === "ident" ? this.inst(f).locals.get(arg) : undefined;
+    if (local !== undefined && !this.frames[f]!.locals.has(local)) return;
+    const own =
+      local !== undefined
+        ? this.host.tables.arenas.localOf(local).type
+        : this.inst(f).types.get(arg)!;
+    const read = this.raw(f, arg);
+    if (isShort(read)) return;
+    const v = isPlace(read) ? this.read(read) : read;
+    const held = misjudged(this.host.tables.typing, v, own, n, answer);
+    if (held !== undefined) this.lied(f, e, n, placeName(arg), held, answer);
+    if (!answer || n.converts !== true) return;
+    const kind = inexact(this.host.tables.typing, v, own, n);
+    if (kind === undefined) return;
+    const name = this.body(this.calledAt(f, e)!).name.clone();
+    const shown = this.host.tables.typing.show(n.type);
+    this.panic(
+      `the type predicate '${name}' said '${placeName(arg)}' is '${shown}', but the number it holds has no exact '${shown}', as it is a '${kind}'`,
+      e,
+    );
+  }
+
+  /** @throws {Stop} */
+  private lied(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    n: Ref<Narrowing>,
+    place: string,
+    held: string,
+    answer: boolean,
+  ): never {
+    const name = this.body(this.calledAt(f, e)!).name.clone();
+    const shown = n.said ?? this.host.tables.typing.show(n.type);
+    const is = answer ? "is" : "is not";
+    this.panic(
+      `the type predicate '${name}' said '${place}' ${is} '${shown}', but it holds a '${held}'`,
+      e,
+    );
+  }
+
   // A value as the type it meets: a `Mut` stays a place, anything else reads through one; a float
   // where a literal meets one; a union's value tagged with the member its type says, in fields and
   // elements too; a member out of its union where a check narrowed it.
@@ -1699,18 +2300,129 @@ class Interpreter<H extends ComptimeHost> {
     const target = this.inst(f).coercions.get(e) ?? own;
     if (isPlace(value) && mutable(this.host.tables.typing, target))
       return value;
-    const v = isPlace(value) ? this.read(value) : value;
+    const read = isPlace(value) ? this.read(value) : value;
+    const held =
+      this.inst(f).dyns?.has(e) === true ? this.boxed(f, e, read) : read;
     const to = deref(this.host.tables.typing, target);
-    if (typeof v === "bigint" && to !== undefined && isFloat(to))
-      return fit(toFloat(v), to);
+    const given = turned(this.host.tables.typing, held, to);
+    if (given !== undefined) return given;
     const from = deref(this.host.tables.typing, own);
+    // It enters a union as the kind it is read as.
+    const v = turned(this.host.tables.typing, held, from) ?? held;
+    const x = floatIn(v);
+    if (x !== undefined && to !== undefined && !isFloat(to)) {
+      const literal = literalOfFloat(this.host.tables.typing, x, to);
+      if (literal !== undefined) {
+        const value = this.host.tables.typing.recLiteral(literal).value;
+        return retag(this.host.tables.typing, value, literal, to);
+      }
+    }
+    if (
+      (e.kind === "ident" || e.kind === "member") &&
+      noLiteralOf(this.host.tables.typing, v, to)
+    ) {
+      const shown = this.host.tables.typing.show(to!);
+      this.panic(
+        `a type predicate said a value is '${shown}', but it isn't`,
+        e,
+      );
+    }
+    // The check says which Dyn of a union a value is boxed into, as it fits no member as it is.
+    const boxed = this.inst(f).boxedMembers?.get(e);
+    if (boxed !== undefined)
+      return { kind: "member", type: boxed, value: this.unwrap(v) };
+    if (
+      !isMember(v) &&
+      kindOf(this.host.tables.typing, from) === "union" &&
+      this.host.tables.typing.optionRef(from) === undefined
+    ) {
+      const member = soleMember(this.host.tables.typing, v, from as UnionType);
+      if (member === undefined) {
+        // A number whose place needs no tag may be read, after a type predicate, as another kind.
+        const n = numberFor(
+          this.host.tables.typing,
+          v,
+          typeof v === "bigint" ? "i64" : "f64",
+          from as UnionType,
+        );
+        if (n !== undefined) return retag(this.host.tables.typing, n, from, to);
+        return this.unsupported("comptime.unsupportedExpression", e, [e.kind]);
+      }
+      const held: Value = {
+        kind: "member",
+        type: member,
+        value: v === undefined ? null : v,
+      };
+      return retag(this.host.tables.typing, held, from, to);
+    }
     return retag(this.host.tables.typing, v, from, to);
+  }
+
+  // A value put in a Dyn at `e`: held as the type it is boxed as, whose table is kept to run the
+  // accessors the Dyn reaches.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private boxed(this: Mut<this>, f: usize, e: Ref<Expr>, value: Value): Value {
+    const found = this.inst(f).dyns?.get(e);
+    const table = found === undefined ? undefined : found.clone();
+    const into =
+      this.inst(f).boxedMembers?.get(e) ?? this.inst(f).coercions.get(e);
+    const own = deref(this.host.tables.typing, this.inst(f).types.get(e));
+    let v = this.unwrap(value);
+    if (table === undefined || into === undefined || !isRecord(v)) return v;
+    if (own === undefined || !isDyn(this.host.tables.typing, into)) return v;
+    const held = this.host.tables.typing.lower(own);
+    const kind = this.host.tables.typing.kindOf(held);
+    if (kind === "object" || kind === "class")
+      v.type = held as ObjectType | ClassType;
+    const key = dynKey(this.host.tables.typing, v.type, into);
+    this.host.tables.comptimeDyns.set(key, table);
+    return v;
   }
 
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private raw(this: Mut<this>, f: usize, e: Ref<Expr>): Value | Short {
     // A call giving nothing has no type recorded, since no value is void.
     const type = this.inst(f).types.get(e) ?? "void";
+    // Those that recursion most often nests in, apart from `simple`'s large frame.
+    switch (e.kind) {
+      case "tagged":
+        return this.quote(f, e);
+      case "template":
+        return this.template(f, e);
+      case "conditional":
+        return this.valueOf(f, e.cond) === true
+          ? this.expr(f, e.then)
+          : this.expr(f, e.else);
+      case "unary":
+        return this.unary(f, e);
+      case "binary":
+        return this.binary(f, e);
+      case "assign":
+        return this.assign(f, e);
+      case "as":
+        return this.cast(f, e, type);
+      case "new":
+        return this.construct(f, e, type);
+      case "member":
+        return this.member(f, e, type);
+      case "index":
+        return this.indexed(f, e, e.object, e.optional);
+      case "call":
+        return this.callExpr(f, e, type);
+      case "match":
+        return this.match(f, e);
+      default:
+        return this.simple(f, e, type);
+    }
+  }
+
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private simple(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Expr>,
+    type: Type,
+  ): Value | Short {
     switch (e.kind) {
       case "int":
         return isFloat(type) ? fit(toFloat(e.value), type) : e.value;
@@ -1728,94 +2440,6 @@ class Interpreter<H extends ComptimeHost> {
         return e.value;
       case "null":
         return null;
-      // A quote's value: its tree as records of the Ast types, each splice its hole's value.
-      case "tagged": {
-        const types = this.host.tables.quotes.get(e);
-        if (types === undefined)
-          return this.unsupported("comptime.unsupportedThisTaggedTemplate", e);
-        const asType = e.tag.kind === "ident" && e.tag.name === "quoteType";
-        const q = quoted(this.host.tables, e, asType);
-        let values: Value[] = [];
-        let holeTypes: (Type | undefined)[] = [];
-        for (const x of q.holes) {
-          values.push(this.expr(f, x));
-          holeTypes.push(this.inst(f).types.get(x));
-        }
-        // A quote spliced in shares its bindings with this one, and a name it leaves free means
-        // this one's binding of it; what this one leaves free, a quote around it may bind.
-        let scope = new Map<string, string>();
-        let spans = new Set<string>();
-        for (const v of values) {
-          for (const part of quotesIn(v)) {
-            const bound = this.quoteEntry(this.host.tables.quoteScopes, part);
-            if (bound !== undefined)
-              for (const [k, x] of bound) scope.set(k, x);
-            const made = this.quoteEntry(this.host.tables.quotedSpans, part);
-            if (made !== undefined) for (const x of made) spans.add(x);
-          }
-        }
-        spans.add(`${e.start}:${e.end}`);
-        let free: Free = new Map<string, string>();
-        let frees: (Free | undefined)[] = [];
-        let within: Set<string>[] = [];
-        for (const v of values) {
-          let inner: Free = new Map<string, string>();
-          let leaves = false;
-          let made = new Set<string>();
-          for (const part of quotesIn(v)) {
-            const q = quoteOf(part);
-            const own =
-              q === undefined ? undefined : this.host.tables.quoteFrees.get(q);
-            if (own !== undefined) {
-              leaves = true;
-              for (const [k, x] of own) inner.set(k, x);
-            }
-            const spans =
-              q === undefined ? undefined : this.host.tables.quotedSpans.get(q);
-            if (spans !== undefined) for (const x of spans) made.add(x);
-          }
-          frees.push(leaves ? inner : undefined);
-          within.push(made);
-        }
-        let made: Value;
-        try {
-          made = built<Value, AstValues>(
-            this.host.tables,
-            q,
-            types,
-            span(e),
-            new AstValues(values, holeTypes, frees, within, e),
-            scope,
-            free,
-          );
-        } catch (err) {
-          if (err instanceof CompileError && err.code === "E1101")
-            throw err.key !== ""
-              ? stopped(err.key, err.args, span(e))
-              : new Stop(err.message, span(e), false);
-          throw err;
-        }
-        if (!quotable(made)) return made;
-        const at = nextId(this.host.tables.quoteValues);
-        made = withQuote(made, at);
-        this.host.tables.quoteScopes.set(at, scope);
-        this.host.tables.quoteFrees.set(at, free);
-        this.host.tables.quotedSpans.set(at, spans);
-        return made;
-      }
-      case "template": {
-        let text = e.quasis.length > 0 ? e.quasis[0]! : "";
-        for (let i: usize = 0; i < e.exprs.length; i++) {
-          const shown = this.expr(f, e.exprs[i]!);
-          const after = i + 1 < e.quasis.length ? e.quasis[i + 1]! : "";
-          text = this.joined(
-            text,
-            display(shown, this.typeOf(f, e.exprs[i]!)) + after,
-            e,
-          );
-        }
-        return text;
-      }
       case "ident": {
         const literal = literalValue(this.host.tables.typing, type);
         if (literal !== undefined && !this.inst(f).locals.has(e))
@@ -1844,64 +2468,21 @@ class Interpreter<H extends ComptimeHost> {
           this.inConst = outer;
         }
       }
-      case "conditional":
-        return this.valueOf(f, e.cond) === true
-          ? this.expr(f, e.then)
-          : this.expr(f, e.else);
-      case "unary":
-        return this.unary(f, e);
-      case "binary":
-        return this.binary(f, e);
-      case "assign":
-        return this.assign(f, e);
       case "update": {
         const at = this.place(f, e.operand);
-        const old = numberOf(this.readValue(at));
+        const held = this.read(at);
+        const tag = isMember(held) ? held.type : undefined;
+        const old = numberOf(this.unwrap(held));
         const one: bigint | f64 = typeof old === "bigint" ? 1n : 1.0;
         const next = this.numeric(
           e.op === "++" ? "+" : "-",
           old,
           one,
-          this.typeOf(f, e.operand),
+          this.ownType(f, e.operand),
           e,
         );
-        this.write(at, copyValue(next));
+        this.rewrite(at, copyValue(next), tag);
         return e.prefix ? next : old;
-      }
-      case "as": {
-        const from = this.host.tables.typing.lower(
-          this.inst(f).coercions.get(e.expr) ?? this.typeOf(f, e.expr),
-        );
-        if (
-          typeof from !== "string" &&
-          this.host.tables.typing.kindOf(from) === "union" &&
-          from !== type &&
-          !this.host.tables.typing.fits(from, type)
-        ) {
-          const held = this.expr(f, e.expr);
-          const kept =
-            kindOf(this.host.tables.typing, type) === "union"
-              ? membersOf(this.host.tables.typing, type)
-              : [type];
-          const actual = this.memberType(held, from);
-          if (
-            actual === undefined ||
-            (!kept.includes(actual) &&
-              !kept.includes(this.host.tables.typing.unfold(actual)))
-          ) {
-            const shown = this.host.tables.typing.show(type);
-            this.panic(`'as ${shown}' failed: union held another member`, e);
-          }
-          return retag(this.host.tables.typing, held, from, type);
-        }
-        const converted = this.valueOf(f, e.expr);
-        if (
-          this.checkingUnsafe &&
-          (isPointer(converted) ||
-            kindOf(this.host.tables.typing, type) === "pointer")
-        )
-          return this.pointerCast(converted, from, type, e);
-        return this.convert(converted, type, e);
       }
       case "satisfies":
         return this.expr(f, e.expr);
@@ -1915,8 +2496,7 @@ class Interpreter<H extends ComptimeHost> {
             kindOf(this.host.tables.typing, type) === "union"
               ? membersOf(this.host.tables.typing, type)
               : [type];
-          const actual = this.memberType(held, from);
-          if (actual === undefined || !kept.includes(actual))
+          if (!this.among(held, from, kept))
             this.panic(
               "the implementation returned a value this overload signature doesn't declare",
               e,
@@ -1924,8 +2504,8 @@ class Interpreter<H extends ComptimeHost> {
           return retag(this.host.tables.typing, held, from, type);
         }
         if (redundantBang(e)) return this.expr(f, e.expr);
-        const v = this.valueOf(f, e.expr);
-        if (v === null)
+        const v = this.expr(f, e.expr);
+        if (this.isNull(v))
           this.panic("called `Option::unwrap()` on a `None` value", e);
         return v;
       }
@@ -1953,25 +2533,13 @@ class Interpreter<H extends ComptimeHost> {
           if (x.kind === "spread") {
             const spread = this.valueOf(f, x.value);
             const parts = this.iterated(spread, x);
-            for (const v of parts) items.push(cloned(this.host.tables, v));
+            const from = this.typeOf(f, x.value);
+            for (const v of this.gathered(parts, from, type))
+              items.push(cloned(this.host.tables, v));
           } else items.push(this.expr(f, x));
         }
         return { kind: "array", items };
       }
-      case "new":
-        return this.construct(f, e, type);
-      case "member":
-        return this.member(f, e, type);
-      case "index": {
-        const object = this.link(f, e.object, false, true);
-        if (isShort(object)) return short();
-        const at = this.place(f, e, object);
-        return this.read(at);
-      }
-      case "call":
-        return this.callExpr(f, e, type);
-      case "match":
-        return this.match(f, e);
       case "matchesPattern":
         const tested = this.expr(f, e.expr);
         return this.tests(f, e.pattern, tested);
@@ -1983,11 +2551,11 @@ class Interpreter<H extends ComptimeHost> {
           return this.unsupported("comptime.unsupportedYieldHere", e);
         const v = e.value === undefined ? undefined : this.expr(f, e.value);
         if (!e.delegate) {
-          this.frames[f]!.yields.push(v);
+          this.yielded(f, v);
           return undefined;
         }
         const items = this.iterated(v, e);
-        for (const x of items) this.frames[f]!.yields.push(copyValue(x));
+        for (const x of items) this.yielded(f, copyValue(x));
         return undefined;
       }
       // A pipe over a place was rewritten to its body; any other binds its value to `%`, a
@@ -2007,6 +2575,181 @@ class Interpreter<H extends ComptimeHost> {
       default:
         return this.unsupported("comptime.unsupportedExpression", e, [e.kind]);
     }
+  }
+
+  // A quote's value: its tree as records of the Ast types, each splice its hole's value.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private quote(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "tagged" }>>,
+  ): Value {
+    const types = this.host.tables.quotes.get(e);
+    if (types === undefined)
+      return this.unsupported("comptime.unsupportedThisTaggedTemplate", e);
+    const asType = e.tag.kind === "ident" && e.tag.name === "quoteType";
+    const q = quoted(this.host.tables, e, asType);
+    let values: Value[] = [];
+    let holeTypes: (Type | undefined)[] = [];
+    for (const x of q.holes) {
+      values.push(this.expr(f, x));
+      holeTypes.push(this.inst(f).types.get(x));
+    }
+    // A quote spliced in shares its bindings with this one, and a name it leaves free means
+    // this one's binding of it; what this one leaves free, a quote around it may bind.
+    let scope = new Map<string, string>();
+    let spans = new Set<string>();
+    for (const v of values) {
+      for (const part of quotesIn(v)) {
+        const bound = this.quoteEntry(this.host.tables.quoteScopes, part);
+        if (bound !== undefined) for (const [k, x] of bound) scope.set(k, x);
+        const made = this.quoteEntry(this.host.tables.quotedSpans, part);
+        if (made !== undefined) for (const x of made) spans.add(x);
+      }
+    }
+    spans.add(`${e.start}:${e.end}`);
+    let free: Free = new Map<string, string>();
+    let frees: (Free | undefined)[] = [];
+    let within: Set<string>[] = [];
+    for (const v of values) {
+      let inner: Free = new Map<string, string>();
+      let leaves = false;
+      let made = new Set<string>();
+      for (const part of quotesIn(v)) {
+        const q = quoteOf(part);
+        const own =
+          q === undefined ? undefined : this.host.tables.quoteFrees.get(q);
+        if (own !== undefined) {
+          leaves = true;
+          for (const [k, x] of own) inner.set(k, x);
+        }
+        const spans =
+          q === undefined ? undefined : this.host.tables.quotedSpans.get(q);
+        if (spans !== undefined) for (const x of spans) made.add(x);
+      }
+      frees.push(leaves ? inner : undefined);
+      within.push(made);
+    }
+    let made: Value;
+    try {
+      made = built<Value, AstValues>(
+        this.host.tables,
+        q,
+        types,
+        span(e),
+        new AstValues(values, holeTypes, frees, within, e),
+        scope,
+        free,
+      );
+    } catch (err) {
+      if (err instanceof CompileError && err.code === "E1101")
+        throw err.key !== ""
+          ? stopped(err.key, err.args, span(e))
+          : new Stop(err.message, span(e), false);
+      throw err;
+    }
+    if (!quotable(made)) return made;
+    const at = nextId(this.host.tables.quoteValues);
+    made = withQuote(made, at);
+    this.host.tables.quoteScopes.set(at, scope);
+    this.host.tables.quoteFrees.set(at, free);
+    this.host.tables.quotedSpans.set(at, spans);
+    return made;
+  }
+
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private template(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "template" }>>,
+  ): Value {
+    let text = e.quasis.length > 0 ? e.quasis[0]! : "";
+    for (let i: usize = 0; i < e.exprs.length; i++) {
+      const shown = this.expr(f, e.exprs[i]!);
+      const after = i + 1 < e.quasis.length ? e.quasis[i + 1]! : "";
+      const part = this.shown(shown, this.typeOf(f, e.exprs[i]!));
+      text = this.joined(text, part + after, e);
+    }
+    return text;
+  }
+
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private cast(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
+    written: Type,
+  ): Value {
+    if (this.inst(f).refinedAs?.has(e) === true) return this.refined(f, e);
+    // Where a value is lent, the check records a reference to the type written.
+    const type = deref(this.host.tables.typing, written)!;
+    // A union of numbers is converted from whichever it holds.
+    if (this.host.tables.numericAs.has(e)) {
+      const held = this.valueOf(f, e.expr);
+      return this.convert(held, type, e);
+    }
+    const from = this.host.tables.typing.lower(
+      this.inst(f).coercions.get(e.expr) ?? this.typeOf(f, e.expr),
+    );
+    if (
+      typeof from !== "string" &&
+      this.host.tables.typing.kindOf(from) === "union" &&
+      from !== type &&
+      !this.host.tables.typing.fits(from, type)
+    ) {
+      const held = this.expr(f, e.expr);
+      const kept =
+        kindOf(this.host.tables.typing, type) === "union"
+          ? membersOf(this.host.tables.typing, type)
+          : [type];
+      if (!this.among(held, from, kept)) return this.valuedAs(held, type, e);
+      return retag(this.host.tables.typing, held, from, type);
+    }
+    const held = this.expr(f, e.expr);
+    // Lent to a `Mut`, a choice between places gives the one it chose.
+    const target = this.inst(f).coercions.get(e) ?? written;
+    if (isPlace(held) && mutable(this.host.tables.typing, target)) return held;
+    if (
+      kindOf(this.host.tables.typing, type) === "union" &&
+      (isMember(held) || this.host.tables.typing.fits(from, type))
+    )
+      return retag(this.host.tables.typing, held, from, type);
+    const converted = this.unwrap(held);
+    // A brand beside literals of its base is held as that base, told from them by its value.
+    if (
+      (typeof from === "string"
+        ? isNumeric(from) || from === "string"
+        : false) &&
+      hasLiterals(this.host.tables.typing, type)
+    )
+      return this.valuedAs(converted, type, e);
+    if (
+      this.checkingUnsafe &&
+      (isPointer(converted) ||
+        kindOf(this.host.tables.typing, type) === "pointer")
+    )
+      return this.pointerCast(converted, from, type, e);
+    return this.convert(converted, type, e);
+  }
+
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private indexed(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Expr>,
+    of: Ref<Expr>,
+    optional: boolean,
+  ): Value | Short {
+    const object = this.link(f, of, false, true);
+    if (isShort(object)) return short();
+    if (optional && this.isNull(object)) return short();
+    const made = !isPlace(object);
+    const at = this.place(f, e, object);
+    const v = this.read(at);
+    // The temporary holding the whole object is done with, though its frame keeps its place.
+    if (made && at.of === "temp")
+      this.frames[at.frame]!.temps.set(at.index, null);
+    return v;
   }
 
   /** @throws {CompileError | Jump | Stop | Thrown} */
@@ -2091,6 +2834,11 @@ class Interpreter<H extends ComptimeHost> {
       if (e.optional && this.readValue(self) === null) return short();
       return this.call(getter, [], self, e);
     }
+    const dyn = this.dynAt(f, e.object);
+    if (dyn !== undefined) {
+      const at = this.dynField(f, e, dyn);
+      return this.read(at);
+    }
     const linked = this.link(f, e.object, false, true);
     if (isShort(linked)) return short();
     const object = this.unwrap(linked);
@@ -2173,7 +2921,7 @@ class Interpreter<H extends ComptimeHost> {
       for (const a of e.args) {
         // The checker types no string literal it prints, since codegen folds it into the format.
         const t: Type = a.kind === "string" ? "string" : this.typeOf(f, a);
-        const v = this.valueOf(f, a);
+        const v = this.expr(f, a);
         // A spread prints each element as a value of its own.
         if (this.host.tables.spreadArgs.has(a) && isItems(v)) {
           const lowered = this.host.tables.typing.lower(t) as ArrayType;
@@ -2256,7 +3004,7 @@ class Interpreter<H extends ComptimeHost> {
       const self =
         this.frames[f]!.self === undefined
           ? undefined
-          : copyPlace(this.frames[f]!.self!);
+          : this.taken(f, target, copyPlace(this.frames[f]!.self!));
       return this.call(target, args, self, e);
     }
     if (
@@ -2268,13 +3016,26 @@ class Interpreter<H extends ComptimeHost> {
       if (isShort(self)) return short();
       if ((callee.optional || e.optional) && this.readValue(self) === null)
         return short();
+      const own = this.taken(f, target, self);
       const args = this.args(f, target, e.args);
-      return this.call(target, args, self, e);
+      return this.call(target, args, own, e);
     }
     if (target !== undefined) {
       const args = this.args(f, target, e.args);
       return this.call(target, args, undefined, e);
     }
+    return this.builtinCall(f, e, type);
+  }
+
+  // A call of something built in, apart from the program's own calls, which nest.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private builtinCall(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    type: Type,
+  ): Value | Short {
+    const callee: Ref<Expr> = e.callee;
     if (
       callee.kind === "ident" &&
       (callee.name === "sizeOf" || callee.name === "alignOf") &&
@@ -2290,8 +3051,10 @@ class Interpreter<H extends ComptimeHost> {
       callee.kind === "ident" &&
       callee.name === "String" &&
       e.args.length === 1
-    )
-      return display(this.expr(f, e.args[0]!), this.typeOf(f, e.args[0]!));
+    ) {
+      const given = this.expr(f, e.args[0]!);
+      return this.shown(given, this.typeOf(f, e.args[0]!));
+    }
     // `String.fromCharCode` and `String.fromCodePoint`, their arguments gathered into one array.
     const built = this.host.tables.stringBuilds.get(e);
     if (built !== undefined) {
@@ -2332,6 +3095,27 @@ class Interpreter<H extends ComptimeHost> {
           e,
         );
       }
+      const dyn = this.dynAt(f, callee.object);
+      if (dyn !== undefined && this.host.tables.dynCalls.has(e))
+        return this.unsupported("comptime.unsupportedCalling", e, [
+          callee.name,
+        ]);
+      if (dyn !== undefined && callee.name === "clone") {
+        const table = this.dynTable(held, dyn);
+        if (table === undefined)
+          return this.unsupported("comptime.unsupportedCalling", e, ["clone"]);
+        if (table.clone === undefined)
+          this.panic(
+            "this Dyn's value can't be cloned: its type holds an Atomic, a Lock, a JoinHandle or something else changed or awaited in one place",
+            e,
+          );
+        if (table.clone !== "copy") return this.call(table.clone, [], self, e);
+      }
+      if (callee.name === "clone") {
+        let whole = this.read(self);
+        while (isPlace(whole)) whole = this.read(whole);
+        return cloned(this.host.tables, whole);
+      }
       if (typeof held === "string") {
         // A regex is held as its text here, so a string method given one would read it as a string.
         for (const a of e.args)
@@ -2341,7 +3125,6 @@ class Interpreter<H extends ComptimeHost> {
         for (const a of e.args) args.push(this.valueOf(f, a));
         return this.stringMethod(callee.name, held, args, e);
       }
-      if (callee.name === "clone") return cloned(this.host.tables, held);
       if (isItems(held)) {
         // Growing or shrinking may move the buffer, so the pointers taken into it dangle.
         if (
@@ -2349,8 +3132,11 @@ class Interpreter<H extends ComptimeHost> {
           this.host.tables.spreadArgs.has(e.args[0]!)
         ) {
           const gathered = this.valueOf(f, e.args[0]!);
+          const from = this.typeOf(f, e.args[0]!);
+          const into = this.typeOf(f, callee.object);
           if (isItems(gathered))
-            for (const x of gathered.items) held.items.push(copyValue(x));
+            for (const x of this.gathered(gathered.items, from, into))
+              held.items.push(copyValue(x));
           held.storage = undefined;
           this.write(self, held, true);
           return undefined;
@@ -2397,6 +3183,7 @@ class Interpreter<H extends ComptimeHost> {
     let args: Value[] = [];
     for (const a of e.args) args.push(this.expr(f, a));
     const isSet = this.host.tables.typing.rec(table.type).set === true;
+    const key = this.host.tables.typing.rec(table.type).key;
     let held = table;
     switch (name) {
       case "set":
@@ -2409,15 +3196,17 @@ class Interpreter<H extends ComptimeHost> {
       }
       case "get": {
         const found = held.entries.get(
-          this.keyName(args.length > 0 ? args[0] : null),
+          this.keyName(args.length > 0 ? args[0] : null, key),
         );
         return found !== undefined ? cloned(this.host.tables, found[1]) : null;
       }
       case "has":
-        return held.entries.has(this.keyName(args.length > 0 ? args[0] : null));
+        return held.entries.has(
+          this.keyName(args.length > 0 ? args[0] : null, key),
+        );
       case "delete": {
         const had = held.entries.delete(
-          this.keyName(args.length > 0 ? args[0] : null),
+          this.keyName(args.length > 0 ? args[0] : null, key),
         );
         this.write(self, held, true);
         return had;
@@ -2457,7 +3246,8 @@ class Interpreter<H extends ComptimeHost> {
   // Puts a key and its value in a table: a key already there keeps its place, as JavaScript's does.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private put(this: Mut<this>, table: Mut<Table>, k: Value, v: Value) {
-    const name = this.keyName(k);
+    const type = this.host.tables.typing.rec(table.type).key;
+    const name = this.keyName(k, type);
     const was = table.entries.get(name);
     // As at run time, a float key of -0 is kept as 0.
     const key: Value = was !== undefined ? copyValue(was[0]) : this.keyValue(k);
@@ -2472,16 +3262,64 @@ class Interpreter<H extends ComptimeHost> {
     return v === 0 ? 0 : k;
   }
 
-  // The string a key is compared by, which for a float is SameValueZero's: `String` names every
-  // NaN alike and -0 as 0.
+  // The string a key of `type` is compared by, which for a float is SameValueZero's: `String` names
+  // every NaN alike and -0 as 0.
   /** @throws {CompileError | Jump | Stop | Thrown} */
-  private keyName(this: Mut<this>, k: Ref<Value>): string {
+  private keyName(
+    this: Mut<this>,
+    k: Ref<Value>,
+    type: Type | undefined,
+  ): string {
     if (isPlace(k)) {
       const read = this.read(k);
-      return this.keyName(read);
+      return this.keyName(read, type);
     }
-    if (isMember(k)) return this.keyName(payload(k));
+    if (isMember(k)) return this.keyName(payload(k), k.type);
     const v = k;
+    const member = this.memberType(v, type);
+    const whole =
+      member === undefined ? undefined : this.host.tables.typing.unfold(member);
+    if (member !== whole && kindOf(this.host.tables.typing, whole) === "union")
+      return this.keyName(v, whole);
+    // A tuple or an instance is a key by its type and fields, and an enum's value by its member and
+    // what it carries, each part led by its length so that no two keys run together. Numbers are
+    // keys by value alone, whichever kind they are held as.
+    if (isRecord(v)) {
+      const held =
+        whole === undefined || typeof whole === "string" ? v.type : whole;
+      let parts: string[] = [];
+      for (const [name, x] of v.fields) {
+        const field = this.host.tables.typing.field(held, name);
+        const t = field === undefined ? undefined : field.type;
+        const named = this.keyName(x, t);
+        parts.push(keyPart(name) + keyPart(named));
+      }
+      // A constructor may assign its fields in any order.
+      parts.sort();
+      return `r${held},${parts.join("")}`;
+    }
+    if (isVariant(v)) {
+      const r = this.host.tables.typing.rec(v.type);
+      let declared: Type[] = [];
+      if (r.kind === "variant") for (const x of r.fields) declared.push(x.type);
+      let parts = `v${v.type}`;
+      for (let i: usize = 0; i < v.args.length; i++) {
+        const t = i < declared.length ? declared[i]! : undefined;
+        const named = this.keyName(v.args[i], t);
+        parts += `,${keyPart(named)}`;
+      }
+      return parts;
+    }
+    if (isItems(v)) {
+      const t = elementOf(this.host.tables.typing, whole);
+      let parts = "a";
+      for (const a of v.items) {
+        const named = this.keyName(a, t);
+        parts += keyPart(named);
+      }
+      return parts;
+    }
+    if (typeof v === "boolean") return `b${v}`;
     if (typeof v === "string") return `s${v}`;
     if (typeof v === "bigint") return `i${v.toString()}`;
     return typeof v === "number" ? `i${String(v)}` : "i";
@@ -2496,6 +3334,31 @@ class Interpreter<H extends ComptimeHost> {
       return [copyValue(v.fields.get("0")), copyValue(v.fields.get("1"))];
     assert(false, "internal error: a Map's entry that isn't a pair");
     return [null, null];
+  }
+
+  // The items of a `from` as elements of an array of type `into`.
+  private gathered(
+    this: Mut<this>,
+    items: Ref<Value[]>,
+    from: Type,
+    into: Type,
+  ): Value[] {
+    const was = elementOf(
+      this.host.tables.typing,
+      deref(this.host.tables.typing, from),
+    );
+    const to = elementOf(
+      this.host.tables.typing,
+      deref(this.host.tables.typing, into),
+    );
+    let out: Value[] = [];
+    for (const x of items)
+      out.push(
+        was === undefined
+          ? copyValue(x)
+          : retag(this.host.tables.typing, copyValue(x), was, to),
+      );
+    return out;
   }
 
   // What looping over a value visits: a string's characters, an array's elements, a Set's
@@ -2717,7 +3580,7 @@ class Interpreter<H extends ComptimeHost> {
       return typeofValue(held);
     }
     const v = this.unwrap(held);
-    const type = this.negatedIn(this.typeOf(f, e));
+    const type = this.negatedIn(this.ownType(f, e));
     if (e.op === "!") return v !== true;
     if (type === "bigint")
       return e.op === "-"
@@ -2761,22 +3624,29 @@ class Interpreter<H extends ComptimeHost> {
       return this.isNull(v) ? this.expr(f, e.right) : v;
     }
     if (e.op === "in") {
-      const v = this.valueOf(f, e.right);
+      // Told by the member or the type the value is held as: a record may carry its literal's own.
+      const given = this.expr(f, e.right);
+      const own = this.memberType(given, this.ownType(f, e.right));
+      const tests = this.host.tables.keyTests.get(e);
+      const said =
+        tests === undefined || own === undefined
+          ? undefined
+          : tests.get(this.host.tables.typing.unboxed(own));
+      if (said === "yes" || said === "no") return said === "yes";
+      const v = this.unwrap(given);
       if (!isRecord(v)) return false;
       const key = e.left.kind === "string" ? e.left.value : "";
-      // A literal's record may carry its own type rather than the member's, so a field it holds answers.
-      const tests = this.host.tables.keyTests.get(e);
-      const said = tests === undefined ? undefined : tests.get(v.type);
-      if (said === "yes" || said === "no") return said === "yes";
       const held = v.fields.get(key);
       return held !== undefined && !this.isNull(held);
     }
     if (e.op === "instanceof") {
-      const v = this.valueOf(f, e.left);
+      // Told by the member a value is held as, so an instance boxed in a Dyn is none.
+      const v = this.expr(f, e.left);
+      const held = this.memberType(v, this.ownType(f, e.left));
       return (
-        isRecord(v) &&
+        held !== undefined &&
         this.host.tables.typing.isSubclass(
-          v.type,
+          this.host.tables.typing.unboxed(held),
           this.inst(f).types.get(e.right)!,
         )
       );
@@ -2785,21 +3655,17 @@ class Interpreter<H extends ComptimeHost> {
     const b = this.expr(f, e.right);
     switch (e.op) {
       case "===":
-        return this.equal(
+      case "!==": {
+        const same = this.equal(
           a,
-          this.inst(f).types.get(e.left),
+          this.metType(f, e.left),
           b,
-          this.inst(f).types.get(e.right),
+          this.metType(f, e.right),
           e,
+          floatEquality(this.host.tables, e),
         );
-      case "!==":
-        return !this.equal(
-          a,
-          this.inst(f).types.get(e.left),
-          b,
-          this.inst(f).types.get(e.right),
-          e,
-        );
+        return same === (e.op === "===");
+      }
       case "<":
       case "<=":
       case ">":
@@ -2809,15 +3675,17 @@ class Interpreter<H extends ComptimeHost> {
         return compared(e.op, x, y);
       }
     }
+    if (
+      e.op === "+" &&
+      category(this.host.tables.typing, this.ownType(f, e)) === "string"
+    ) {
+      const left = this.shown(a, this.typeOf(f, e.left));
+      const right = this.shown(b, this.typeOf(f, e.right));
+      return this.joined(left, right, e);
+    }
     const x = this.unwrap(a);
     const y = this.unwrap(b);
-    if (e.op === "+" && (typeof x === "string" || typeof y === "string"))
-      return this.joined(
-        display(x, this.typeOf(f, e.left)),
-        display(y, this.typeOf(f, e.right)),
-        e,
-      );
-    return this.numeric(e.op, numberOf(x), numberOf(y), this.typeOf(f, e), e);
+    return this.numeric(e.op, numberOf(x), numberOf(y), this.ownType(f, e), e);
   }
 
   // Whether a value is an empty Option, through any place and union tag it is in.
@@ -2838,11 +3706,26 @@ class Interpreter<H extends ComptimeHost> {
     f: usize,
     e: Ref<Extract<Expr, { kind: "assign" }>>,
   ): Value {
-    const at = this.place(f, e.target);
+    return this.assigned(f, e)[1];
+  }
+
+  // Where an assignment writes, and the value it gives.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private assigned(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "assign" }>>,
+  ): [Place, Value] {
+    // An assignment to an Option of a `Mut` replaces it, where one a check narrowed is through it.
+    const whole =
+      e.op === "=" &&
+      this.host.tables.typing.optionRef(this.inst(f).types.get(e.target)) !==
+        undefined;
+    const at = this.place(f, e.target, undefined, whole);
     if (e.op === "=") {
       const v = this.expr(f, e.value);
       this.write(at, copyValue(v));
-      return v;
+      return [at, v];
     }
     const op = e.op.slice(0, -1);
     const old = this.read(at);
@@ -2851,38 +3734,49 @@ class Interpreter<H extends ComptimeHost> {
         op === "??"
           ? !this.isNull(old)
           : (this.unwrap(copyValue(old)) === true) === (op === "||");
-      if (keep) return old;
+      if (keep) return [at, old];
       const v = this.expr(f, e.value);
       this.write(at, copyValue(v));
-      return v;
+      return [at, v];
     }
+    const tag = isMember(old) ? old.type : undefined;
     const x = this.unwrap(old);
-    const y = this.valueOf(f, e.value);
-    const v =
-      op === "+" && typeof x === "string"
-        ? this.joined(x, display(y, this.typeOf(f, e.value)), e)
-        : this.numeric(
-            op,
-            numberOf(x),
-            numberOf(y),
-            this.typeOf(f, e.target),
-            e,
-          );
-    this.write(at, copyValue(v));
-    return v;
+    const y = this.expr(f, e.value);
+    let v: Value;
+    if (op === "+" && typeof x === "string") {
+      const added = this.shown(y, this.typeOf(f, e.value));
+      v = this.joined(x, added, e);
+    } else {
+      const by = numberOf(this.unwrap(y));
+      v = this.numeric(op, numberOf(x), by, this.ownType(f, e.target), e);
+    }
+    this.rewrite(at, copyValue(v), tag);
+    return [at, v];
   }
 
   // Where an expression's value lives: a variable, a `Mut` parameter's place, an object's field,
-  // or an array's element, its index read once.
+  // or an array's element, its index read once. With `whole`, a `Mut` held there is itself the
+  // value, not the place it points to.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private place(
     this: Mut<this>,
     f: usize,
     target: Ref<Expr>,
     object?: Value,
+    whole = false,
   ): Place {
     if (target.kind === "nonNull" && redundantBang(target))
       return this.place(f, target.expr, object);
+    // The place written, or a temporary holding the value a setter took.
+    if (target.kind === "assign") {
+      const [at, v] = this.assigned(f, target);
+      return at.of === "accessor" ? this.temp(f, copyValue(v)) : at;
+    }
+    // The place a call's `Mut` points to.
+    if (target.kind === "call") {
+      const v = this.link(f, target, true);
+      if (isPlace(v)) return v;
+    }
     if (target.kind === "this") {
       if (this.frames[f]!.self === undefined)
         return this.unsupported("comptime.unsupportedThis", target);
@@ -2892,9 +3786,16 @@ class Interpreter<H extends ComptimeHost> {
       const local = this.inst(f).locals.get(target);
       if (local === undefined || !this.frames[f]!.locals.has(local))
         throw stopped("comptime.runtimeTarget", [target.name], span(target));
-      const held = this.frames[f]!.locals.get(local);
-      if (isPlace(held)) return held;
-      return { kind: "place", of: "local", frame: f, local, path: [] };
+      const own: Place = {
+        kind: "place",
+        of: "local",
+        frame: f,
+        local,
+        path: [],
+      };
+      if (whole) return own;
+      const held = this.readAs(own, true);
+      return isPlace(held) ? held : own;
     }
     if (target.kind === "member" && this.inst(f).setters.has(target)) {
       const self = this.holder(f, target.object);
@@ -2909,14 +3810,19 @@ class Interpreter<H extends ComptimeHost> {
         at: span(target),
       };
     }
+    const dyn =
+      target.kind === "member" ? this.dynAt(f, target.object) : undefined;
+    if (target.kind === "member" && dyn !== undefined)
+      return this.dynField(f, target, dyn);
     if (target.kind === "member") {
       const base = this.holder(f, target.object);
-      const holder = this.readValue(base);
-      if (isRecord(holder)) {
-        const held = holder.fields.get(target.name);
-        if (isPlace(held)) return held;
+      const brief = this.outlined(base);
+      if (isRecord(brief)) {
+        const held = brief.fields.get(target.name);
+        if (isPlace(held) && !whole) return held;
         return this.extend(base, { kind: "field", name: target.name });
       }
+      const holder = this.readValue(base);
       // A part of a value that isn't an object's, like an array's length, which is only read.
       if (typeof holder === "string" || isItems(holder) || isTable(holder)) {
         const part = this.memberValue(target, holder);
@@ -2930,27 +3836,27 @@ class Interpreter<H extends ComptimeHost> {
           : isPlace(object)
             ? object
             : this.temp(f, object);
-      const held = this.readValue(base);
+      const held = this.outlined(base);
       const i = bigOfValue(this.valueOf(f, target.index));
       const length =
         typeof held === "string"
-          ? held.length
-          : isItems(held)
-            ? held.items.length
+          ? BigInt(held.length)
+          : typeof held === "bigint"
+            ? held
             : this.unsupported("comptime.unsupportedIndexingThis", target);
       // A rest tuple's array is named as the tuple, its fixed elements counted in.
       const before = BigInt(
         this.host.tables.restStarts.get(target.object) ?? 0,
       );
       // The bounds are checked where the place is taken, as a borrow of an element checks them.
-      checkedIndex(i, BigInt(length), before, target);
+      checkedIndex(i, length, before, target);
       if (typeof held === "string")
         return {
           kind: "place",
           of: "char",
           text: held,
           index: i,
-          length: BigInt(length),
+          length,
           before,
           at: span(target),
         };
@@ -2965,6 +3871,15 @@ class Interpreter<H extends ComptimeHost> {
     switch (e.kind) {
       case "nonNull":
         return redundantBang(e) && this.placeable(f, e.expr);
+      case "assign":
+        return true;
+      case "call": {
+        const type = this.inst(f).types.get(e);
+        return (
+          mutable(this.host.tables.typing, type) &&
+          kindOf(this.host.tables.typing, type!) === "ref"
+        );
+      }
       case "this":
         return this.frames[f]!.self !== undefined;
       case "ident": {
@@ -2991,6 +3906,21 @@ class Interpreter<H extends ComptimeHost> {
     const v = this.link(f, e, true);
     if (isShort(v)) return short();
     return isPlace(v) ? v : this.temp(f, v);
+  }
+
+  // The object a method works on: a copy of its own for one that takes over a value that copies.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private taken(
+    this: Mut<this>,
+    f: usize,
+    target: InstanceId,
+    self: Place,
+  ): Place {
+    const own = this.body(target).self;
+    if (own?.owned !== true || !this.host.tables.typing.isCopy(own.type))
+      return self;
+    const v = copyValue(this.readValue(self));
+    return this.temp(f, v);
   }
 
   // Where the value a member or an index is read from lives.
@@ -3308,7 +4238,8 @@ class Interpreter<H extends ComptimeHost> {
         if (this.tests(f, alt, copyValue(value))) return true;
       return false;
     }
-    const tag = isMember(value) ? value.type : undefined;
+    const tags = tagsOf(value);
+    const tag = tags.length > 0 ? tags[0]! : undefined;
     const v = this.unwrap(value);
     const info = this.inst(f).patterns.get(p)!;
     const t = info.type;
@@ -3323,17 +4254,20 @@ class Interpreter<H extends ComptimeHost> {
             named !== undefined
               ? named
               : this.host.tables.typing.rec(member).value;
-          return this.same<Span>(v, lit, undefined);
+          return this.equal<Span>(v, tag ?? t, lit, member, undefined, "eq");
         }
         if (p.kind !== "literal") return false;
         const written = this.expr(f, p.value);
-        return this.same<Span>(v, written, undefined);
+        const own = this.metType(f, p.value);
+        return this.equal<Span>(v, tag ?? t, written, own, undefined, "eq");
       }
       case "none":
         return v === null;
       case "some": {
         const arg = clonePattern(info.arg);
-        return v !== null && this.tests(f, arg, v);
+        const inner: Value =
+          tag !== undefined ? { kind: "member", type: tag, value: v } : v;
+        return !this.isNull(inner) && this.tests(f, arg, inner);
       }
       case "variant": {
         const variant = info.variant;
@@ -3358,7 +4292,7 @@ class Interpreter<H extends ComptimeHost> {
         const subs = this.subPatterns(f, p);
         if (
           !isRecord(v) ||
-          (union && !shapes.includes(tag !== undefined ? tag : v.type))
+          (union && !holdsOne(this.host.tables.typing, v, tags, t, shapes))
         )
           return false;
         for (let i: usize = 0; i < keys.length; i++)
@@ -3379,8 +4313,14 @@ class Interpreter<H extends ComptimeHost> {
       // The interpreter holds a regex as its text, with no engine to run it.
       case "regex":
         return this.unsupported("comptime.regexPattern", p);
-      case "typed":
-        return !union || tag === undefined || info.held.includes(tag);
+      case "typed": {
+        const held = info.held.slice();
+        return (
+          !union ||
+          tag === undefined ||
+          holdsOne(this.host.tables.typing, v, tags, t, held)
+        );
+      }
       case "array": {
         const items = this.subPatterns(f, p);
         if (!isItems(v) || v.items.length !== items.length) return false;
@@ -3440,11 +4380,12 @@ class Interpreter<H extends ComptimeHost> {
       }
       return;
     }
-    const v = this.unwrap(value);
     if (kind === "some" || kind === "typed") {
-      this.bind(f, subs[0]!, v);
+      const held = isPlace(value) ? this.read(value) : value;
+      this.bind(f, subs[0]!, held);
       return;
     }
+    const v = this.unwrap(value);
     if (kind === "variant" && isVariant(v))
       for (let i: usize = 0; i < subs.length; i++)
         this.bind(
@@ -3739,12 +4680,12 @@ class Interpreter<H extends ComptimeHost> {
     to: Type,
     at: Ref<S>,
   ): Value {
+    if (!isNumeric(to)) return given;
     const v: Value = typeof given === "boolean" ? (given ? 1n : 0n) : given;
     if (isFloat(to))
       return typeof v === "bigint" && to === "f32"
         ? toF32(v)
         : fit(floatOfValue(v), to);
-    if (!isInteger(to)) return v;
     if (typeof v === "bigint") return wrap(v, to);
     if (typeof v !== "number")
       return this.unsupported("comptime.unsupportedConvertingWithAs", at);
@@ -3862,7 +4803,7 @@ function spanPart(v: Ref<Value>): string {
 
 // A copy of a value owning all its parts, as reading a value out of where it lives hands one over;
 // a quote's value keeps naming its entries in the quote tables, and a `Mut` its place.
-function copyValue(v: Ref<Value>): Value {
+export function copyValue(v: Ref<Value>): Value {
   if (v === null || typeof v !== "object") return v;
   switch (v.kind) {
     case "record": {
@@ -3941,6 +4882,7 @@ function copyPlace(p: Ref<Place>): Place {
         name: p.name,
         getter: p.getter,
         setter: p.setter,
+        through: p.through,
         at: { start: p.at.start, end: p.at.end },
       };
     case "char":
@@ -4039,32 +4981,49 @@ function integerKey(k: Ref<Value>): f64 | undefined {
   return n < 4294967295 ? n : undefined;
 }
 
-// What is at the end of `path` in `v`, or a `Mut` met on the way with the steps left after it.
+// A value without its parts, for what asks where one is rather than what it holds: an array as its
+// length, an object with the `Mut`s among its fields alone.
+function outline(v: Ref<Value>): Value {
+  if (isItems(v)) return BigInt(v.items.length);
+  if (isMember(v))
+    return { kind: "member", type: v.type, value: outline(v.value) };
+  if (!isRecord(v)) return copyValue(v);
+  let fields = new Map<string, Value>();
+  for (const [k, x] of v.fields) if (isPlace(x)) fields.set(k, copyPlace(x));
+  return { kind: "record", type: v.type, fields };
+}
+
+// What is at the end of `path` in `v`, or its outline when `brief`, or a `Mut` met on the way with
+// the steps left after it.
 type Followed =
   | { kind: "value"; value: Value }
   | { kind: "through"; place: Place; rest: Step[] };
 
-function follow(v: Value, path: Ref<Step[]>, i: usize): Followed {
-  if (i === path.length) return { kind: "value", value: v };
+function follow(
+  v: Ref<Value>,
+  path: Ref<Step[]>,
+  i: usize,
+  brief: boolean,
+): Followed {
+  if (i === path.length)
+    return { kind: "value", value: brief ? outline(v) : copyValue(v) };
   if (isPlace(v)) {
     let rest: Step[] = [];
     for (let j = i; j < path.length; j++) rest.push(copyStep(path[j]!));
-    return { kind: "through", place: v, rest };
+    return { kind: "through", place: copyPlace(v), rest };
   }
-  if (isMember(v)) return follow(v.value, path, i);
+  if (isMember(v)) return follow(v.value, path, i, brief);
   const step = copyStep(path[i]!);
-  if (step.kind === "field")
-    return follow(
-      isRecord(v) ? v.fields.get(step.name) : undefined,
-      path,
-      i + 1,
-    );
-  const at = toIndex(step.index);
-  return follow(
-    isItems(v) && at < v.items.length ? copyValue(v.items[at]) : undefined,
-    path,
-    i + 1,
-  );
+  if (step.kind === "field" && isRecord(v)) {
+    // Looked for in turn, as `get` would copy the field whole.
+    for (const [name, x] of v.fields)
+      if (name === step.name) return follow(x, path, i + 1, brief);
+  }
+  if (step.kind === "element" && isItems(v)) {
+    const at = toIndex(step.index);
+    if (at < v.items.length) return follow(v.items[at], path, i + 1, brief);
+  }
+  return { kind: "value", value: undefined };
 }
 
 // `held` with `v` put at the end of `path`. A union's tag is kept on the way, and at the end
@@ -4084,24 +5043,38 @@ function placed(
     };
   if (i === path.length) return v;
   const step = copyStep(path[i]!);
-  const last = i + 1 === path.length && !inner;
   if (step.kind === "field" && isRecord(held)) {
-    if (last) held.fields.set(step.name, v);
-    else
-      held.fields.set(
-        step.name,
-        placed(held.fields.get(step.name), path, i + 1, v, inner),
-      );
+    putIn(held.fields, step.name, path, i + 1, v, inner);
     return held;
   }
   if (step.kind === "element" && isItems(held)) {
     const at = toIndex(step.index);
-    if (last) held.items[at] = v;
-    else
-      held.items[at] = placed(copyValue(held.items[at]), path, i + 1, v, inner);
+    // Taken out while it changes, so nothing is copied.
+    let taken = held.items.splice(at as i64, 1, null);
+    const old = taken.pop() ?? null;
+    held.items[at] = placed(old, path, i + 1, v, inner);
     return held;
   }
   return held;
+}
+
+// Puts `v` at the end of `path` in what `held` has for `key`, changed where the Map holds it.
+function putIn<K>(
+  held: Mut<Map<K, Value>>,
+  key: K,
+  path: Ref<Step[]>,
+  i: usize,
+  v: Value,
+  inner: boolean,
+): void {
+  if (!held.has(key.clone())) {
+    held.set(key, placed(undefined, path, i, v, inner));
+    return;
+  }
+  let given: Value[] = [v];
+  held.update(key, (x: Mut<Value>) => {
+    x = placed(replace<Value>(x, null), path, i, given.pop(), inner);
+  });
 }
 
 function copyStep(s: Ref<Step>): Step {
@@ -4129,12 +5102,57 @@ function textArg(args: Ref<Value[]>, i: usize): string {
 // an interior is never `===` another value, as at run time.
 function samePrimitive(a: Ref<Value>, b: Ref<Value>): boolean {
   if (typeof a === "bigint" && typeof b === "bigint") return a === b;
-  if (typeof a === "number" && typeof b === "number") return a === b;
   if (typeof a === "string" && typeof b === "string") return a === b;
   if (typeof a === "boolean" && typeof b === "boolean") return a === b;
   if (a === null || a === undefined)
     return b === null || b === undefined ? a === b : false;
   return false;
+}
+
+// A part of a table's key, led by its length.
+function keyPart(name: string): string {
+  return `${name.length}:${name}`;
+}
+
+// The float a value is, through any union's tag.
+function floatIn(v: Ref<Value>): f64 | undefined {
+  if (isMember(v)) return floatIn(v.value);
+  return typeof v === "number" ? v : undefined;
+}
+
+// The number literal of `to` that a check found a float to be, as `x === 1` does of an x that may
+// be an f64, or undefined where `to` takes floats.
+function literalOfFloat(
+  typing: Ref<Typing>,
+  x: f64,
+  to: Type,
+): LiteralType | undefined {
+  let found: LiteralType | undefined = undefined;
+  let members = membersOf(typing, to);
+  if (members.length === 0) members.push(to);
+  for (const m of members) {
+    if (isFloat(typing.plainOf(m))) return undefined;
+    const r = typing.recOf(m);
+    if (r?.kind !== "literal" || typeof r.value !== "bigint") continue;
+    if (toFloat(r.value) === x) found = m as LiteralType;
+  }
+  return found;
+}
+
+// Two numbers of different kinds, equal by value: integers exactly, and as floats when one is.
+function sameNumber(
+  a: Ref<Value>,
+  b: Ref<Value>,
+  floats: FloatEquality,
+): boolean {
+  if (typeof a === "bigint" && typeof b === "bigint") return a === b;
+  const [x, y] = [floatOfValue(a), floatOfValue(b)];
+  return equalFloats(x, y, floats);
+}
+
+function equalFloats(x: f64, y: f64, floats: FloatEquality): boolean {
+  if (floats === "same") return Object.is(x, y);
+  return x === y || (floats === "zero" && x !== x && y !== y);
 }
 
 // `b` as an unsigned integer of `bits` bits.
@@ -4171,6 +5189,12 @@ function deref(typing: Ref<Typing>, t: Type | undefined): Type | undefined {
   if (t === undefined || typeof t === "string") return t;
   const r = typing.rec(t);
   return r.kind === "ref" ? r.to : t;
+}
+
+// Names what a value of type `held` runs in a Dyn, as the checker's `dynMembers` does.
+function dynKey(typing: Mut<Typing>, held: Type, dyn: Type): string {
+  const to = typing.lower(dyn);
+  return `${typing.keyId(held)} ${typing.keyId(to)}`;
 }
 
 // How std's req.query<T>() reads a field of the type: as "string", "integer", "float" or "boolean"
@@ -4285,10 +5309,44 @@ function checkedIndex<S extends Span>(
     );
 }
 
+// Whether a type is a `Mut`, or an Option of one.
 function mutable(typing: Ref<Typing>, t: Type | undefined): boolean {
   if (t === undefined || typeof t === "string") return false;
+  const lent = typing.optionRef(t);
+  if (lent !== undefined) return typing.rec(lent).mutable;
   const r = typing.rec(t);
   return r.kind === "ref" && r.mutable;
+}
+
+// Whether an expression casts what may name a place.
+function castsPlace(e: Ref<Expr>): boolean {
+  if (e.kind !== "as" && e.kind !== "satisfies") return false;
+  const under = e.expr.kind;
+  return (
+    castsPlace(e.expr) ||
+    namesPlace(e.expr) ||
+    under === "conditional" ||
+    under === "binary"
+  );
+}
+
+// Whether an expression lent to a `Mut` names the place lent, rather than making a value or handing
+// on what it wraps lends. A `!` the types make redundant says nothing of its operand's being lent.
+function namesPlace(e: Ref<Expr>): boolean {
+  if (e.kind === "nonNull" && redundantBang(e))
+    return e.expr.kind !== "call" && e.expr.kind !== "new";
+  return (
+    e.kind === "ident" ||
+    e.kind === "member" ||
+    e.kind === "index" ||
+    e.kind === "this" ||
+    e.kind === "assign"
+  );
+}
+
+// Whether a value is an empty Option, through any union tag it is in.
+function empty(v: Ref<Value>): boolean {
+  return isMember(v) ? empty(payload(v)) : v === null || v === undefined;
 }
 
 // The kind of a type's record, for a type that has one.
@@ -4307,31 +5365,55 @@ function membersOf(typing: Ref<Typing>, t: Type): Type[] {
   return out;
 }
 
-// A value of type `from` as one of type `to`: entering a union it is tagged with the member its
+// The union a type's name stands for, where it holds itself, or else the type.
+function unionNamed(
+  typing: Ref<Typing>,
+  t: Type | undefined,
+): Type | undefined {
+  if (t === undefined || kindOf(typing, t) !== "recursive") return t;
+  const of = typing.unfold(t);
+  return kindOf(typing, of) === "union" ? of : t;
+}
+
+// A value of type `given` as one of type `wanted`: entering a union it is tagged with the member its
 // type is, and a union's fields and elements are tagged the same way, so each is baked as the
 // member the program would hold.
 function retag(
   typing: Mut<Typing>,
   value: Value,
-  from: Type | undefined,
-  to: Type | undefined,
+  given: Type | undefined,
+  wanted: Type | undefined,
 ): Value {
+  const from = unionNamed(typing, given);
+  const to = unionNamed(typing, wanted);
   // A `Mut` held in a field stays the place it points at.
   if (isPlace(value)) return value;
+  // An Option of a reference that isn't empty is what the reference points to, as a reference is.
+  const [lent, into] = [typing.optionRef(from), typing.optionRef(to)];
+  if ((lent !== undefined || into !== undefined) && !empty(value)) {
+    const was = lent !== undefined ? typing.rec(lent).to : from;
+    const meant = into !== undefined ? typing.rec(into).to : to;
+    return retag(typing, value, was, meant);
+  }
   const toKind = kindOf(typing, to);
+  const tag = isMember(value) ? value.type : undefined;
+  // An unknown narrowed to a union with a number in it may hold an integer, which goes in as that.
+  if (toKind === "union") {
+    const n = numberFor(typing, value, tag ?? from, to as UnionType);
+    if (n !== undefined) return n;
+  }
   if (to === undefined || from === to)
     return toKind === "union" ? value : unwrapped(value);
   if (toKind === "union") {
     const union = to as UnionType;
     const members = membersOf(typing, union);
-    const tag = isMember(value) ? value.type : undefined;
     if (tag !== undefined && members.includes(tag)) return value;
+    let own = tag !== undefined ? unionNamed(typing, tag) : from;
+    if (kindOf(typing, own) === "union")
+      own = memberOf(typing, value, own as UnionType);
     const v = unwrapped(value);
-    const own = tag !== undefined ? tag : from;
     let member: Type;
     if (own !== undefined && members.includes(own)) member = own;
-    else if (kindOf(typing, own) === "union")
-      member = memberOf(typing, v, own as UnionType);
     else if (own !== undefined) {
       const fitting = typing.membersFor(own, union);
       member = fitting.length > 0 ? fitting[0]! : memberOf(typing, v, union);
@@ -4371,17 +5453,56 @@ function retag(
   return v;
 }
 
+// The number `v` as a `t` where it is held as the other sort: an unknown narrowed to a number may hold
+// an integer, and a float a type predicate said is an integer was told to be whole.
+function turned(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  t: Type | undefined,
+): Value {
+  if (isMember(v)) return turned(typing, payload(v), t);
+  if (typeof v !== "bigint" && typeof v !== "number") return undefined;
+  if (t === undefined || kindOf(typing, t) === "literal") return undefined;
+  const kind = typing.lower(t);
+  if (typeof v === "bigint")
+    return isFloat(kind) ? fit(toFloat(v), kind) : undefined;
+  return isInteger(kind) ? bigOf(v) : undefined;
+}
+
+// A number held as `tag` as the member of another kind it enters `union` as, or undefined for any
+// other value and where a member takes it as it is.
+function numberFor(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  tag: Type | undefined,
+  union: UnionType,
+): Value {
+  if (isMember(v)) return numberFor(typing, v.value, tag, union);
+  if (tag === undefined || typing.membersFor(tag, union).length > 0)
+    return undefined;
+  const into = typing.numberInto(tag, union);
+  if (into === undefined) return undefined;
+  // One the kind doesn't have is a literal beside it.
+  if (isInteger(into) && !isWhole(v, into)) return undefined;
+  if (typeof v === "bigint")
+    return {
+      kind: "member",
+      type: into,
+      value: isInteger(into) ? v : fit(toFloat(v), into),
+    };
+  if (typeof v !== "number") return undefined;
+  return {
+    kind: "member",
+    type: into,
+    value: isInteger(into) ? bigOf(v) : fit(v, into),
+  };
+}
+
 // An array's or fixed array's element.
 function elementOf(typing: Ref<Typing>, t: Type | undefined): Type | undefined {
   if (t === undefined || typeof t === "string") return undefined;
   const r = typing.rec(t);
   return r.kind === "array" || r.kind === "fixed" ? r.element : undefined;
-}
-
-// A literal type as its base type, which `===` compares by.
-function plainType(typing: Ref<Typing>, t: Type): Type {
-  if (typeof t === "string" || typing.kindOf(t) !== "literal") return t;
-  return typing.baseOf(t as LiteralType);
 }
 
 // The value an enum member's literal type stands for, or undefined for any other type.
@@ -4544,7 +5665,7 @@ function inspected(value: Ref<Value>, nested: boolean): string {
 
 // A value as `String(x)` and templates write it; an f32 as the shortest decimal naming it.
 export function display(value: Ref<Value>, type: Type | undefined): string {
-  if (isMember(value)) return display(payload(value), type);
+  if (isMember(value)) return display(payload(value), value.type);
   const v = value;
   if (typeof v === "number" && type === "f32") return shortestF32(v);
   if (typeof v === "number") return v === 0 ? "0" : String(v);
@@ -4609,6 +5730,39 @@ function grouped(n: i64): string {
   return out;
 }
 
+// Whether `kept` lists a union's member, which the union may hold in a block of its own.
+function listed(typing: Ref<Typing>, kept: Ref<Type[]>, m: Type): boolean {
+  return (
+    kept.includes(m) ||
+    kept.includes(typing.unboxed(m)) ||
+    kept.includes(typing.unfold(m))
+  );
+}
+
+// The type of each union's member a value is held as, the outermost first.
+function tagsOf(v: Ref<Value>): Type[] {
+  if (!isMember(v)) return [];
+  return [v.type, ...tagsOf(payload(v))];
+}
+
+// Whether a pattern of a union `t` that takes `shapes` takes `v`, held as each of `tags`: a union may
+// hold it inside another, and the shape is `t` itself where any member has it.
+function holdsOne(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  tags: Ref<Type[]>,
+  t: Type,
+  shapes: Ref<Type[]>,
+): boolean {
+  if (listed(typing, shapes, t)) return true;
+  for (const tag of tags) if (listed(typing, shapes, tag)) return true;
+  if (isRecord(v) && listed(typing, shapes, v.type)) return true;
+  const own = typing.unfold(tags.length > 0 ? tags[tags.length - 1]! : t);
+  if (kindOf(typing, own) !== "union") return false;
+  const member = memberOf(typing, v, own as UnionType);
+  return listed(typing, shapes, member);
+}
+
 // The member of a union a value is when nothing says: its own type for an aggregate, the
 // literal member with its value, or the member of its kind.
 export function memberOf(
@@ -4616,6 +5770,13 @@ export function memberOf(
   value: Ref<Value>,
   union: UnionType,
 ): Type {
+  const lent = typing.optionRef(union);
+  if (lent !== undefined && !empty(value)) {
+    const to = typing.rec(lent).to;
+    return kindOf(typing, to) === "union"
+      ? memberOf(typing, value, to as UnionType)
+      : to;
+  }
   const m = membersOf(typing, union);
   if (isMember(value) && m.includes(value.type)) return value.type;
   if (isMember(value)) return memberOf(typing, payload(value), union);
@@ -4632,13 +5793,13 @@ export function memberOf(
   if (isTable(v))
     return m.includes(v.type) ? v.type : firstOfKind(typing, m, "map");
   if (isRecord(v)) {
-    if (m.includes(v.type)) return v.type;
-    for (const t of m) if (typing.fits(v.type, t)) return t;
+    const into = typing.membersFor(v.type, union);
+    if (into.length > 0) return into[0]!;
     assert(false, "internal error: a record no member of its union holds");
   }
   if (isVariant(v)) {
-    if (m.includes(v.type)) return v.type;
-    for (const t of m) if (typing.fits(v.type, t)) return t;
+    const into = typing.membersFor(v.type, union);
+    if (into.length > 0) return into[0]!;
     assert(false, "internal error: a variant no member of its union holds");
   }
   for (const t of m) {
@@ -4655,6 +5816,357 @@ export function memberOf(
   }
   if (typeof v === "string") return "string";
   return "boolean";
+}
+
+// The member of a union an untagged value is, or undefined where it could be more than one.
+function soleMember(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  union: UnionType,
+): Type | undefined {
+  if (v === null || v === undefined) return "null";
+  const members = membersOf(typing, union).filter((m) => m !== "null");
+  if (members.length === 1) return members[0]!;
+  const dyn = members.some((m) => kindOf(typing, m) === "dyn");
+  if ((isRecord(v) || isVariant(v)) && !dyn && members.includes(v.type))
+    return v.type;
+  const could = members.filter((m) => mayHold(typing, m, v));
+  return could.length === 1 ? could[0]! : undefined;
+}
+
+// Whether an untagged value could be one of `t`.
+function mayHold(typing: Mut<Typing>, t: Type, v: Ref<Value>): boolean {
+  const lowered = typing.lower(t);
+  const whole = typing.unfold(lowered);
+  const r = typing.recOf(whole);
+  if (r?.kind === "literal") return r.value === v;
+  const type = typing.plainOf(whole);
+  if (typeof type === "string") {
+    if (typeof v === "bigint") return isInteger(type) || type === "bigint";
+    if (typeof v === "number") return isFloat(type);
+    if (typeof v === "string") return type === "string";
+    return typeof v === "boolean" && type === "boolean";
+  }
+  const kind = kindOf(typing, type);
+  if (typeof v !== "object") return kind === "union";
+  if (isRecord(v)) return kind === "dyn" || typing.fits(v.type, type);
+  if (isVariant(v)) return typing.fits(v.type, type);
+  if (isItems(v)) return kind === "array" || kind === "fixed";
+  if (isTable(v)) return kind === "map";
+  return true;
+}
+
+// The number or string literal of `to` that `v` equals.
+function literalOfValue(
+  typing: Ref<Typing>,
+  v: Ref<Value>,
+  to: Type,
+): LiteralType | undefined {
+  if (isMember(v)) return literalOfValue(typing, payload(v), to);
+  if (typeof v === "number") return literalOfFloat(typing, v, to);
+  if (typeof v !== "bigint" && typeof v !== "string") return undefined;
+  let members = membersOf(typing, to);
+  if (members.length === 0) members.push(to);
+  for (const m of members) {
+    const r = typing.recOf(m);
+    if (r?.kind === "literal" && r.value === v) return m as LiteralType;
+  }
+  return undefined;
+}
+
+function hasLiterals(typing: Ref<Typing>, t: Type): boolean {
+  if (kindOf(typing, t) === "literal") return true;
+  return membersOf(typing, t).some((m) => kindOf(typing, m) === "literal");
+}
+
+// What a reference points to or a recursive type's block holds, each member that is a reference read
+// as what it points to.
+function pointedAt(typing: Mut<Typing>, t: Type): Type {
+  const r = typing.recOf(t);
+  if (r?.kind === "ref") return pointedAt(typing, r.to);
+  if (r?.kind === "recursive") return pointedAt(typing, r.of);
+  let members: Type[] = [];
+  let lent = false;
+  for (const m of membersOf(typing, t)) {
+    if (kindOf(typing, m) === "ref") lent = true;
+    members.push(deref(typing, m)!);
+  }
+  return lent ? typing.unionType(members) : t;
+}
+
+// How a place is written: a variable, `this`, or a field read off one.
+export function placeName(x: Ref<Expr>): string {
+  if (x.kind === "member") return `${placeName(x.object)}.${x.name}`;
+  return x.kind === "ident" ? x.name : "this";
+}
+
+// The type `v`, of a `whole`, is held as.
+function heldAs(typing: Mut<Typing>, v: Ref<Value>, whole: Type): Type {
+  let tagged = whole;
+  if (isMember(v)) tagged = v.type;
+  else if (kindOf(typing, whole) === "union")
+    tagged = memberOf(typing, v, whole as UnionType);
+  return typing.lower(tagged);
+}
+
+// What the number `v`, declared `own`, is held as where a predicate's yes turns it into a kind that
+// has no such number, decided as running code does.
+function inexact(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  own: Type,
+  n: Ref<Narrowing>,
+): string | undefined {
+  const declared = typing.lower(own);
+  const whole = pointedAt(typing, declared);
+  const held = heldAs(typing, v, whole);
+  const named = typing.lower(n.type);
+  return typing.numberInto(held, named) === undefined ||
+    hasExactly(typing, v, held, named)
+    ? undefined
+    : typing.show(held);
+}
+
+// Whether the number `v`, held as a `held`, is turned into a kind of `named` that has exactly it.
+function hasExactly(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  held: Type,
+  named: Type,
+): boolean {
+  const into = typing.numberInto(held, named);
+  if (into === undefined) return false;
+  const x = unwrapped(copyValue(v));
+  let exact = true;
+  // A literal beside the kind may be the number it doesn't have.
+  if (isInteger(into))
+    exact = isWhole(x, into) || literalOfValue(typing, x, named) !== undefined;
+  else if (typeof x === "bigint") {
+    // The largest u128 is infinity as an f32, which is no integer.
+    const near = into === "f32" ? toF32(x) : toFloat(x);
+    exact = near - near === 0 && bigOf(near) === x;
+  } else if (typeof x === "number" && into === "f32")
+    exact = x !== x || fround(x) === x;
+  return exact;
+}
+
+// What `v`, declared `own`, is held as where a type predicate's `answer` about it is wrong, decided
+// as running code does.
+function misjudged(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  own: Type,
+  n: Ref<Narrowing>,
+  answer: boolean,
+): string | undefined {
+  const declared = typing.lower(own);
+  const whole = pointedAt(typing, declared);
+  const union = kindOf(typing, whole) === "union";
+  // A brand beside literals of its base is held as that base, told from them by its value, and what
+  // an array or an object holds may tell of it.
+  if (
+    !union &&
+    !isNumeric(whole) &&
+    whole !== "string" &&
+    (n.proves ?? []).length === 0 &&
+    n.leaves === undefined
+  )
+    return undefined;
+  const unknown = typing.isUnknown(whole);
+  const held = heldAs(typing, v, whole);
+  const named = typing.lower(n.type);
+  const type = pointedAt(typing, named);
+  let wrong: boolean;
+  // The value is read as the type whatever it is held as, so only a lie is wrong, or a yes that
+  // leaves the code after it nothing the value can be read as.
+  if (answer)
+    wrong =
+      !isAmong(typing, v, held, type, true) ||
+      (n.found !== undefined &&
+        !leaves(typing, v, held, n.found) &&
+        !leaves(typing, v, held, n.also));
+  else if (
+    n.left !== undefined &&
+    (unknown || !union || n.forgets === true || n.converted === true)
+  ) {
+    // As running code does, only what the answer leaves tells of these.
+    const lowered = typing.lower(n.left!);
+    const left = pointedAt(typing, lowered);
+    wrong =
+      !isAmong(typing, v, held, left, unknown) &&
+      !(n.converted === true && hasExactly(typing, v, held, left));
+  } else wrong = union && isAmong(typing, v, held, type, unknown);
+  const x = unwrapped(copyValue(v));
+  if (answer) {
+    for (const parts of n.proves ?? [])
+      if (!hasTrait(typing, x, held, parts)) wrong = true;
+  } else if (n.leaves !== undefined && !hasTrait(typing, x, held, n.leaves))
+    wrong = true;
+  return wrong ? typing.show(held) : undefined;
+}
+
+// Whether what a type predicate's yes leaves, `left`, has a kind that `v`, held as a `held`, can be
+// read as.
+function leaves(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  held: Type,
+  left: Type | undefined,
+): boolean {
+  if (left === undefined) return false;
+  const lowered = typing.lower(left);
+  const type = pointedAt(typing, lowered);
+  return isAmong(typing, v, held, type, true);
+}
+
+// Whether `v`, held as a `held`, is one of a type's `parts`, by its value where only that tells.
+function hasTrait(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  held: Type,
+  parts: Ref<Type[]>,
+): boolean {
+  if (isMember(v)) return hasTrait(typing, payload(v), held, parts);
+  const traits = typing.traitsOf(held, parts);
+  if (traits.length === 0) return true;
+  for (const t of traits) {
+    if (t.kind === "inside") {
+      if (insideHolds(typing, v, held, t.type)) return true;
+    } else if (
+      typeof v !== "bigint" &&
+      typeof v !== "number" &&
+      typeof v !== "string"
+    )
+      return true;
+    else if (t.kind === "refine") {
+      if (refinementHolds(t.refine, v)) return true;
+    } else if (t.kind === "pattern") {
+      if (typeof v === "string" && typing.holesFit(v, t.quasis, t.holes))
+        return true;
+    } else if (literalOfValue(typing, v, t.type) !== undefined) return true;
+  }
+  return false;
+}
+
+// Whether everything in `v`, an array, a Map, a Set, a tuple or an object held as `held`, is what a
+// `part` holds, by its value.
+function insideHolds(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  held: Type,
+  part: Type,
+): boolean {
+  if (v === null || typeof v !== "object") return true;
+  if (isMember(v)) return insideHolds(typing, payload(v), held, part);
+  const h = typing.recOf(held);
+  const p = typing.recOf(part);
+  if (v.kind === "array" && (h?.kind === "array" || h?.kind === "fixed")) {
+    if (p?.kind !== "array" && p?.kind !== "fixed") return true;
+    for (const x of v.items)
+      if (!partHolds(typing, x, h.element, p.element)) return false;
+  } else if (v.kind === "map" && h?.kind === "map" && p?.kind === "map") {
+    for (const [k, x] of v.entries.values())
+      if (
+        !partHolds(typing, k, h.key, p.key) ||
+        (!h.set && !partHolds(typing, x, h.value, p.value))
+      )
+        return false;
+  } else if (v.kind === "record" && p?.kind === "object")
+    for (const f of p.fields) {
+      const own = typing.field(held as ObjectType, f.name);
+      const x = v.fields.get(f.name);
+      if (own === undefined || x === undefined) continue;
+      if (!partHolds(typing, x, own.type, f.type)) return false;
+    }
+  return true;
+}
+
+// The same of one such part, declared an `own`, which a `part` holds as a `wants`.
+function partHolds(
+  typing: Mut<Typing>,
+  x: Ref<Value>,
+  own: Type,
+  wants: Type,
+): boolean {
+  const low = typing.lower(own);
+  const whole = pointedAt(typing, low);
+  const held = heldAs(typing, x, whole);
+  const parts = typing.heldParts(wants);
+  return hasTrait(typing, x, held, parts);
+}
+
+// Whether `v`, held as a `held`, is one of `t`: by its type, or by equalling a literal, which no
+// `bigint` does. An unknown gives any number as JavaScript's `number`, a whole one as an integer and
+// one it has exactly as an `f32`.
+function isAmong(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  held: Type,
+  t: Type,
+  unknown: boolean,
+): boolean {
+  if (typing.fits(held, t) || (unknown && typing.unknownGives(held, t)))
+    return true;
+  if (isMember(v)) return isAmong(typing, payload(v), held, t, unknown);
+  if (held === "bigint") return false;
+  // Only a value held as a plain number or string is told by its value to be another type's literal.
+  const valued = unknown || isNumeric(held) || held === "string";
+  let members = membersOf(typing, t);
+  if (members.length === 0) members.push(t);
+  for (const m of members) {
+    const r = typing.recOf(m);
+    if (r?.kind === "literal") {
+      if (!valued) continue;
+      if (typeof v === "number" && typeof r.value === "bigint") {
+        if (toFloat(r.value) === v) return true;
+      } else if (r.value === v) return true;
+    } else if (
+      unknown &&
+      (m === "f64"
+        ? typeof v === "bigint" || typeof v === "number"
+        : m === "f32"
+          ? isSingle(v)
+          : m === "string"
+            ? typeof v === "string"
+            : isInteger(m) && isWhole(v, m))
+    )
+      return true;
+  }
+  return false;
+}
+
+// Whether an `f32` has exactly the number `v`.
+function isSingle(v: Ref<Value>): boolean {
+  if (typeof v === "number") return v !== v || fround(v) === v;
+  const near = typeof v === "bigint" ? toF32(v) : 1.0 / 0.0;
+  // The largest `u128` is nearest infinity.
+  return near - near === 0 && bigOf(near) === bigOfValue(v);
+}
+
+// Whether the number `v` is a whole one in the range of `to`.
+function isWhole(v: Ref<Value>, to: Integer): boolean {
+  if (typeof v !== "bigint" && typeof v !== "number") return false;
+  if (typeof v === "number" && (v - v !== 0 || v !== Math.floor(v)))
+    return false;
+  const n = typeof v === "bigint" ? v : bigOf(v);
+  return wrap(n, to) === n;
+}
+
+// Whether `t` has only literals, and none is the number or string `v`, which a type predicate that
+// answered wrongly leaves.
+function noLiteralOf(
+  typing: Ref<Typing>,
+  v: Ref<Value>,
+  t: Type | undefined,
+): boolean {
+  if (t === undefined || !hasLiterals(typing, t)) return false;
+  if (isMember(v)) return noLiteralOf(typing, payload(v), t);
+  if (typeof v !== "number" && typeof v !== "bigint" && typeof v !== "string")
+    return false;
+  const only = membersOf(typing, t).every(
+    (m) => m === "null" || kindOf(typing, m) === "literal",
+  );
+  return only && literalOfValue(typing, v, t) === undefined;
 }
 
 // The first of a union's members whose record is of `kind`.

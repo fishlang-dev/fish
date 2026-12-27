@@ -149,6 +149,7 @@ export const LIFTS: Lift[] = [
       "moves.optionalChain",
       "moves.optionalChainElement",
       "moves.leftBehind",
+      "transfers.assignedConverted",
       "transfers.partOfNeverCopied",
       "unsupported.pipesOverFieldGetterProvides",
       "expr.pipeReference",
@@ -181,6 +182,11 @@ export const LIFTS: Lift[] = [
     today:
       "put the object in a const first, as in 'const o = ...', then take the method from 'o'",
     keys: ["expr.methodValuePlace", "expr.bindPlace"],
+  },
+  {
+    today:
+      "take the value's own type, with the same '| null' if it has one, or keep an object holding the 'Cell' behind an 'Rc', or one holding the 'Lock' or 'Atomic' behind a 'shared'",
+    keys: ["places.partLentAsCopy"],
   },
   {
     feature: "References given by match",
@@ -370,12 +376,22 @@ export const LIFTS: Lift[] = [
     keys: [
       "expr.awaitHere",
       "expr.yieldHere",
+      "expr.pauseMayChange",
       "control.awaitAssign",
       "control.yieldAssign",
       "control.pausingMatch",
       "unsupported.awaitInsideMatchArms",
       "unsupported.yieldInsideMatchArms",
       "unsupported.forAwaitLoopsInsideMatchArms",
+    ],
+  },
+  {
+    today:
+      "read what this statement needs into a 'const' before it, or assign the variable after the wait",
+    keys: [
+      "expr.pauseReassigns",
+      "expr.pauseReassignsCallee",
+      "expr.pauseReassignsReference",
     ],
   },
   {
@@ -842,6 +858,7 @@ export const LIFTS: Lift[] = [
       "namespaces.onlyDeclarations",
       "expr.lazyTopLevel",
       "check.lazyInitializer",
+      "startup.wait",
       "check.genericArrowConstType",
       "control.constFunctionArrow",
       "expr.onabortSet",

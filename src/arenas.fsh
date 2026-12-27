@@ -21,10 +21,13 @@ import type {
   Access,
   ClassType,
   ClosureType,
+  DynType,
   FunctionType,
   FutureType,
   GeneratorType,
+  InterfaceType,
   Type,
+  UnionType,
 } from "./typing.fsh";
 
 export type { BodyId, ClassId, InstanceId, LocalId, TreeId } from "./ids.fsh";
@@ -38,6 +41,17 @@ export function bodyOf<A extends Lifetime>(
   return apart !== undefined
     ? arenas.loweredOf(apart)
     : arenas.bodyOf(instance.body);
+}
+
+// Whether two instances are of one function as written, though each may have its own copy of the body.
+export function sameFunction(
+  arenas: Ref<Arenas>,
+  a: InstanceId,
+  b: InstanceId,
+): boolean {
+  const x = bodyOf(arenas, arenas.instanceOf(a));
+  const y = bodyOf(arenas, arenas.instanceOf(b));
+  return x.name === y.name && x.start === y.start;
 }
 
 // The statements of the body an instance checks.
@@ -354,6 +368,7 @@ export function emptyTables(
   | "consumes"
   | "patterns"
   | "copiesOut"
+  | "told"
 > {
   return {
     types: new SiteTable<Type>(plain ? "read" : "all"),
@@ -368,6 +383,7 @@ export function emptyTables(
     consumes: new Set<usize>(),
     patterns: new NodeMap<Pattern, PatternInfo>(),
     copiesOut: new NodeSet<Expr>(),
+    told: untold(),
   };
 }
 
@@ -381,6 +397,25 @@ export type Narrowing = {
   type: Type;
   yes: boolean;
   no: boolean;
+  // What the argument is read as after a true answer and after a false one, and whether the type has
+  // brands or patterns, which lowering forgets.
+  found?: Type;
+  left?: Type;
+  forgets?: boolean;
+  // Whether a true answer leaves numbers the type has only as a `number`, each read as itself.
+  wider?: boolean;
+  // What a true answer leaves a declared value read as where `found` doesn't do.
+  also?: Type;
+  // Whether a number of another kind than a true answer leaves is read as one, if it is one exactly.
+  converts?: boolean;
+  // Whether an answer before already reads one so, which a false answer is then judged by.
+  converted?: boolean;
+  // The type as written, for a panic to name a brand lowering forgets.
+  said?: string;
+  // The parts, with their brands and patterns, of each type a true answer says the value is, and of
+  // the one a false answer leaves, where only the value itself tells whether it is one.
+  proves?: Type[][];
+  leaves?: Type[];
   receiver?: { holds: boolean; place: string; held: string };
 };
 
@@ -434,9 +469,18 @@ export type Instance = {
   // The loops of an async function whose back-edges may stop for other tasks to run, by node id:
   // those where nothing is lent, set by its move check.
   preempts?: Set<usize>;
+  // Each match that runs once its statement has given a value, by node id, with the first such
+  // value; and those values.
+  behind?: { of: Map<usize, usize>; firsts: Set<usize> };
   // The expressions lent as copies to a future or a generator that runs across a pause, by node
   // id, set by a coroutine's move check: its frame keeps each copy.
   lentAcross?: Set<usize>;
+  // Each `yield` a generator can't be copied at, by node id, set by its move check: something still
+  // in use there points into what the frame owns on the heap, which a copy has its own of.
+  pinned?: Set<usize>;
+  // The expressions lent to what outlives this run of the body, a pause or its return, by node id,
+  // set by its move check: a copy made to lend one is in its frame, or is never made.
+  lasting?: Set<usize>;
   // Where each use that moves a value out of its place starts, set by its move check unless the
   // build keeps nothing for a later reader.
   moves?: Set<usize>;
@@ -452,11 +496,16 @@ export type Instance = {
   // Statements this instance never reaches, as a check its type argument rules out guards:
   // checked, but not compiled.
   unreached?: NodeSet<Stmt>;
+  // The right sides of `&&` and `||` never run for the same reason.
+  unrun?: NodeSet<Expr>;
   // Calls of an interface's optional method, and tests for one, whose method this instance's
   // concrete type leaves out.
   absent?: NodeSet<Expr>;
-  // A closure's instance from a check thrown away, which nothing compiles or names any more.
+  // A closure's instance from a check thrown away, or written where its body never runs it, which
+  // nothing compiles or names any more.
   retired?: true;
+  // The instance this one took a copy of its check from.
+  lentFrom?: InstanceId;
   // For a closure: the binding standing in its body for each variable it captures, and that
   // variable, or `this`, in the body it is written in, in the order its environment holds them;
   // and where it, or a closure inside it, first uses each.
@@ -471,12 +520,17 @@ export type Instance = {
   lentOn?: Map<LocalId, string[]>;
   // The captures it may give a whole new value, which may be another member of their type.
   replaced?: Set<LocalId>;
+  // The captures it assigns by name, and those whose value it changes in place or lends mutably.
+  assigned?: Set<LocalId>;
+  mutated?: Set<LocalId>;
   // Each call or use as a value of a nested function by name, the function, and this body's
   // bindings for what it captures, in its environment's order, from which the call or the
   // value builds it.
   envs?: NodeMap<Expr, { of: InstanceId; env: LocalId[] }>;
   // What each value boxed into a Dyn runs for the interface's members.
   dyns?: NodeMap<Expr, DynTable>;
+  // What its check adds to what is known of the whole program.
+  told: Told;
   // The closures checked inside it, in the order they were made, a discarded pass's included.
   inner?: InstanceId[];
   // Where the arena keeps its body as its own check lowered it, when the body had been lowered
@@ -491,6 +545,22 @@ export type Instance = {
   // Each field read a check narrowed, and the type it reads as declared. Narrowed to one member,
   // its place is inside its union's payload; to several, its value is a copy.
   narrowedFields?: NodeMap<Expr, Type>;
+  // What a check decided from its own types, which another instance's check may decide otherwise.
+  // A value boxed into a union's one Dyn member on its way into the union: the Dyn it becomes first.
+  boxedMembers?: NodeMap<Expr, DynType>;
+  // `f?.(x)` on an Option of a stored callable: the union `f` is read as.
+  optionalCallables?: NodeMap<Expr, UnionType>;
+  // Each `as` making a refinement from a value only known while the program runs, which checks it.
+  refinedAs?: NodeSet<Expr>;
+  // What each `filter` or `find` keeps by its callback's type predicate, where only an element's
+  // value tells whether it is one.
+  keptBy?: NodeMap<Expr, Narrowing>;
+  // Each change made, for its result, to what a getter gives, by the id of the value changed.
+  getterChanges?: Map<usize, GetterChange>;
+  // The arguments after a format read at run time that JSON can write, whose JSON `%j` may ask for.
+  jsonArgs?: NodeSet<Expr>;
+  // The `v === null` and `v === undefined` tests of a JsValue: what is tested, and for which.
+  jsEmptyTests?: NodeMap<Expr, [Expr, "null" | "undefined"]>;
   // A closure's own type.
   closure?: ClosureType;
   // A C function's parameter types, for its declaration.
@@ -513,6 +583,27 @@ export type Instance = {
   // `[Symbol.iterator]()` call it loops over instead. It isn't written into the body, which every
   // instance shares.
   iterators?: NodeMap<Stmt, Expr>;
+};
+
+// How a closure changes one of its captures: true where it assigns it by name, false where it
+// changes what it holds or lends it mutably.
+export function changesIn(
+  arenas: Ref<Arenas>,
+  closure: InstanceId,
+  alias: LocalId,
+): boolean[] {
+  const run = arenas.instanceOf(closure);
+  let out: boolean[] = [];
+  if (run.assigned !== undefined && run.assigned.has(alias)) out.push(true);
+  if (run.mutated !== undefined && run.mutated.has(alias)) out.push(false);
+  return out;
+}
+
+// A method, `name`, changing what the getter of the property `getter` gives.
+export type GetterChange = Span & {
+  name: string;
+  getter: string;
+  settable: boolean;
 };
 
 // The paths at which a closure's body lends on the mutable reference its capture `alias` holds.
@@ -617,6 +708,8 @@ export type Body = Span &
     // Such a copy: the member it copies, and the class it was written in, whose access rules it keeps.
     copyOf?: BodyId;
     declared?: ClassType;
+    // The class whose constructor this one inherits the `access` of, when it isn't its own.
+    accessOf?: ClassType;
     // An arrow function's body, checked inside the instance it is written in. An expression body
     // is a `return` of it, `value`.
     // `expected`, the function type it is given to, types parameters it leaves unwritten.
@@ -631,13 +724,19 @@ export type Body = Span &
       move: boolean;
       unsafe?: boolean;
       self?: string;
-      // The arrow it is written as, the same in each check of the body around it.
-      node: usize;
       made?: true;
       givesRefs?: true;
       jsThrows?: true;
     };
   };
+
+// The marks written on a nested function, for the closure it becomes.
+export type Marks = {
+  blocking?: true;
+  noPanic?: true;
+  hints?: string[];
+  mustUse?: string;
+};
 
 // A field as declared: its annotation, its initializer, or both give its type.
 // `written` is an optional field's type as written, before `?` made it nullable.
@@ -708,6 +807,58 @@ export type ClassInfo = {
   // For a class that extends another: the program's types its own type parameters hide.
   globals?: Map<string, Type>;
 };
+
+// What one body's check adds to what is known of the whole program: `gathered` makes the program's
+// tables again from every body's, so an edit leaves nothing there that no body says any more.
+export type Told = {
+  // The Dyns it stores values in, by their keys in the program's `dynMembers`.
+  stores: Map<string, DynTable>;
+  // The fields it writes through a Dyn.
+  dynSets: DynSet[];
+  // The fields of the values it stores in Dyns that take less than the interface's.
+  dynNarrower: DynNarrower[];
+  // The types of the values it may put in an `unknown`.
+  holds: Type[];
+  // The values it gives `JSON.stringify` holding an `unknown`.
+  writes: { start: usize; end: usize }[];
+  // The bindings it declares where one of the same name is in reach.
+  shadows: { name: string; at: usize; outer: usize }[];
+  // Whether it calls `console.group`.
+  groups: boolean;
+};
+
+// A field `name` written through a Dyn of `of`, which takes any `takes`.
+export type DynSet = {
+  of: InterfaceType;
+  name: string;
+  takes: Type;
+  start: usize;
+  end: usize;
+};
+
+// A field `name` holding `keeps` in a `from` stored in a Dyn of `of`, which gives it as `takes`.
+export type DynNarrower = {
+  of: InterfaceType;
+  name: string;
+  from: Type;
+  keeps: Type;
+  takes: Type;
+  start: usize;
+  end: usize;
+};
+
+// What a body not checked yet says.
+export function untold(): Told {
+  return {
+    stores: new Map<string, DynTable>(),
+    dynSets: [],
+    dynNarrower: [],
+    holds: [],
+    writes: [],
+    shadows: [],
+    groups: false,
+  };
+}
 
 // What a type's Dyn runs: each method's instance, each field's getter and setter (none for a
 // field), and what '.clone()' runs: the class's own `clone`, the compiler's copy, or nothing when

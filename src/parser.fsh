@@ -1741,7 +1741,11 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     return s;
   }
   if (s.kind === "declare" && s.body.kind === "function") {
+    if (noPanic) throw catalogued("E1104", "parser.noPanic", [], start, s.end);
+    if (hints.length > 0)
+      throw catalogued("E1104", "parser.hintsBody", [], start, s.end);
     s.start = start;
+    if (marks !== undefined) s.body.marks = marks;
     if (blocking) s.body.blocking = true;
     if (probe) s.body.probe = true;
     // A C declaration's decorators are macros on it, as on a function: std:ffi's ownership ones.

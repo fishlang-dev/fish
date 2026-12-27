@@ -139,7 +139,7 @@ function getLenenc(bytes: Ref<u8[]>, at: i64): [i64, i64] throws IoError {
 // The length-encoded bytes at an index, and where what follows them starts.
 function getLenencBytes(bytes: Ref<u8[]>, at: i64): [u8[], i64] throws IoError {
   const [length, from] = getLenenc(bytes, at);
-  wellFormed(length >= 0 && from + length <= (bytes.length as i64));
+  wellFormed(length >= 0 && length <= (bytes.length as i64) - from);
   return [bytes.slice(from, from + length), from + length];
 }
 
@@ -198,10 +198,7 @@ function authData(
   }
   if (plugin === "caching_sha2_password") {
     const stage1 = sha256(password.clone());
-    return xor(
-      stage1,
-      sha256(joined(sha256(sha256(stage1.clone())), scramble)),
-    );
+    return xor(stage1, sha256(joined(sha256(stage1.clone()), scramble)));
   }
   if (plugin === "mysql_clear_password") {
     if (!tls)
@@ -670,22 +667,12 @@ function valueInto(out: Mut<u8[]>, p: Ref<SqlValue>): i64 {
     return VAR_STRING;
   }
   if (typeof p === "number") {
-    // A union says whether it holds an i64 or an f64 only by comparing equal to one, so the
-    // number's text is read back as an i64: a float is never equal to it.
-    const whole = parseInt(JSON.stringify(p));
-    if (whole !== null && p === whole) {
-      putLe(out, whole, 8);
+    if (!__holdsFloat(p)) {
+      putLe(out, p as i64, 8);
       return LONGLONG;
     }
-    const infinity: f64 = 1e300 * 1e300;
-    const real: f64 =
-      p === infinity
-        ? infinity
-        : p === -infinity
-          ? -infinity
-          : (parseFloat(JSON.stringify(p)) ?? 0.0 / 0.0);
     let view = new DataView(new ArrayBuffer(8));
-    view.setFloat64(0, real, true);
+    view.setFloat64(0, p as f64, true);
     for (let i: i64 = 0; i < 8; i++) out.push(view.getUint8(i));
     return DOUBLE;
   }
@@ -969,19 +956,19 @@ function config(url: string): Config throws TypeError | IoError {
   const mode = (u.searchParams.get("ssl-mode") ?? "DISABLED").toUpperCase();
   if (mode !== "DISABLED" && mode !== "REQUIRED" && mode !== "VERIFY_IDENTITY")
     throw new TypeError(
-      "ssl-mode is 'DISABLED', 'REQUIRED' or 'VERIFY_IDENTITY', not '" +
-        mode +
-        "'",
+      "ssl-mode is 'DISABLED', 'REQUIRED' or 'VERIFY_IDENTITY', not " +
+        __shown(mode),
     );
+  if (mode === "DISABLED")
+    __plainText(u.searchParams, "ssl-mode", "ssl-mode=REQUIRED");
   const root = u.searchParams.get("ssl-ca");
   const ca = root === null ? "" : new TextDecoder().decode(fileReadSync(root));
   const maxText = u.searchParams.get("max") ?? "10";
   const max = parseInt(maxText) ?? 0;
   if (max < 1)
     throw new TypeError(
-      "max, the pool's size, is a whole number of at least 1, not '" +
-        maxText +
-        "'",
+      "max, the pool's size, is a whole number of at least 1, not " +
+        __shown(maxText),
     );
   const host = u.hostname.startsWith("[")
     ? u.hostname.slice(1, (u.hostname.length as i64) - 1)

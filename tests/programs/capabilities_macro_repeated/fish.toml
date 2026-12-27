@@ -1,0 +1,6 @@
+[package]
+name = "capabilities-macro-repeated"
+version = "0.1.0"
+
+[dependencies]
+files = { path = "files" }

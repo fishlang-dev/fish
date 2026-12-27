@@ -1,3 +1,4 @@
+import type { EarlyRead } from "./awaits.fsh";
 import type { Reads } from "./reads.fsh";
 import { spawnSync } from "std:child_process";
 import { readFileSync } from "std:fs";
@@ -6,9 +7,14 @@ import {
   type BodyId,
   type InstanceId,
   type LocalId,
+  type DynNarrower,
+  type DynSet,
   type DynTable,
+  type Marks,
 } from "./arenas.fsh";
 import {
+  catalogued,
+  copyMade,
   copyNames,
   type BorrowEvent,
   type CompileError,
@@ -33,21 +39,79 @@ import type {
 } from "./parser.fsh";
 import type { RegexTables } from "./regex.fsh";
 import type { RustName, RustTables } from "./rust.fsh";
-import { FILE_SPAN, type Locking, type SourceFile } from "./program.fsh";
+import type { Suppression } from "./suppress.fsh";
+import {
+  FILE_SPAN,
+  writtenAt,
+  type Locking,
+  type SourceFile,
+} from "./program.fsh";
 import type { TopKeys } from "./keys.fsh";
 import {
   TypeMap,
   Typing,
   type ClassType,
-  type DynType,
   type LiteralType,
   type Type,
-  type UnionType,
   type ObjectType,
   type VariantType,
   type MapType,
   type RustClass,
 } from "./typing.fsh";
+
+// The stack src/target.fsh links a WebAssembly module with, and the one src/runtime/start.c starts a
+// worker thread with.
+export const WASM_STACK: usize = 8 << 20;
+export const WORKER_STACK: usize = 64 << 20;
+// How much of its stack comptime may take on each. A worker keeps the rest for the compiler that
+// started the run and for what it calls between two steps, as a function's check. A module has much
+// less: its engine keeps calls on a stack of its own that the module can't see, 512 KiB in wasmtime
+// and about as much in a browser's worker, and that one runs out once the interpreter has taken some
+// 2.2 MiB of the module's.
+export const WASM_NESTING: usize = WASM_STACK / 4;
+export const WORKER_NESTING: usize = (WORKER_STACK / 16) * 13;
+
+// A public static member of an exported class or a base of one: `signature` for one of an overloaded
+// method's, whose own is `overloaded`.
+export type ExportedStatic = {
+  owner: ClassType;
+  name: string;
+  of: "const" | "function" | "get" | "set";
+  id: InstanceId;
+  signature: boolean;
+  overloaded: boolean;
+};
+// A name a js module exports: the program-wide name of the declaration it reaches, when one is
+// found, and where the export is written. One in a namespace is written `N::f`.
+export type ModuleExport = {
+  name: string;
+  unique: string | undefined;
+  typeOnly: boolean;
+  at: Span;
+};
+// What an exported name gives JavaScript. A function's `signatures` are its overloads'.
+export type ModuleValue =
+  | {
+      kind: "function";
+      name: string;
+      id: InstanceId;
+      signatures: InstanceId[];
+    }
+  | { kind: "const"; name: string; id: InstanceId }
+  | { kind: "class"; name: string; type: ClassType }
+  | { kind: "enum"; name: string; members: [string, Type][] }
+  | { kind: "type"; name: string; type: Type };
+
+// The warning for an export the js target refuses with `e`, which the module is written without.
+export function leftOutOf(name: string, e: Ref<CompileError>): CompileError {
+  return catalogued(
+    "W0024",
+    "jsgen.leftOut",
+    [name.replaceAll("::", "."), e.message],
+    e.start,
+    e.end,
+  );
+}
 
 // One compilation of a program. Its front end, which keeps no state of its own, is handed the
 // counter node ids come from, the names its messages show as written, and the tables regexes are
@@ -86,6 +150,7 @@ import {
 // the same way. `topology`: the topology file saying which services are linked into the binary
 // and which are reached over HTTP.
 // `tests`: the program is compiled with its tests, so its test files may import dev-dependencies.
+// `moduleExports`: in a js build, every name the entry file exports, through its re-exports.
 export type SqlSchemaFile = { written: string; path: string; text?: string };
 export type Compilation = {
   session: Session;
@@ -107,13 +172,28 @@ export type Compilation = {
   editionWarnings?: CompileError[];
   syntax?: CompileError[];
   importWarnings?: CompileError[];
+  moduleExports?: ModuleExport[];
   reads?: Reads;
   readsAt?: ReadsAt;
   sql?: SqlSchemaFile;
   css?: SqlSchemaFile;
   topology?: SqlSchemaFile;
   tests?: boolean;
+  packages?: Packages;
 };
+// For a program with dependencies: its own package's directory, and whether the place of code tells
+// which package wrote it. `barred` holds the refusal of a package using a class of std's that needs
+// what the package may not use, by `barredKey`.
+export type Packages = {
+  root: string;
+  placed: boolean;
+  barred: Map<string, CompileError>;
+};
+
+export function barredKey(dir: string, module: string, name: string): string {
+  return `${dir}\0${module}\0${name}`;
+}
+
 export type ReadsAt = { base: usize; reads?: Reads }[];
 
 // What a compilation numbers as it goes, from 0, so the same program is numbered the same way
@@ -130,7 +210,8 @@ export type Counts = {
 // the caches that spare later compilations the work earlier ones did. The caches only building
 // objects reads are on `mathlib.fsh`'s `BuildSession`, out of the checker's reach.
 // `locking`: whether the lockfile may be rewritten, and which dependencies `fishc update` moves.
-// `engineHook`: whether programs may import `std:engine`, which only the compiler's own tests do.
+// `engineHook`: whether programs may import `std:engine` and use std's own `__` names, which only
+// the compiler's own tests and `fishc dev`'s host do.
 // `std`: by section of std, how many times it was parsed (`times`) and, from its second parse on,
 // its statements (`kept`), each compilation taking a fresh copy; and how many times any section
 // was parsed rather than copied (`parses`); `last` numbers the nodes of every parse of std.
@@ -333,6 +414,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     upcasts: copied,
     files: c.files.map((f) => ({
       base: f.base,
+      made: f.made !== undefined ? copyMade(f.made!) : undefined,
       file: f.file,
       src: f.src,
       std: f.std,
@@ -443,8 +525,9 @@ export function readsFor(
 ): Reads | undefined {
   const all: Ref<ReadsAt | undefined> = tables.readsAt;
   if (all !== undefined) {
-    const found = all!.findLast((r) => offset >= r.base);
-    if (found !== undefined && offset - found!.base < (FILE_SPAN as usize))
+    const at = writtenAt(tables.files, offset);
+    const found = all!.findLast((r) => at >= r.base);
+    if (found !== undefined && at - found!.base < (FILE_SPAN as usize))
       return found!.reads === undefined ? undefined : found!.reads!.clone();
   }
   const entry: Ref<Reads | undefined> = tables.reads;
@@ -464,8 +547,19 @@ export type Tables = {
   editionWarnings?: Compilation["editionWarnings"];
   syntax?: Compilation["syntax"];
   importWarnings?: Compilation["importWarnings"];
+  // What turns warnings off, for those a js build finds once the program is checked.
+  suppressions?: Suppression[];
+  moduleExports?: Compilation["moduleExports"];
+  // What those names give, and the instances of the exported classes' public members.
+  moduleValues: ModuleValue[];
+  // A warning for each name a program with a `main` runs without exporting.
+  leftOut: CompileError[];
+  exportedMembers: Set<InstanceId>;
+  exportedStatics: ExportedStatic[];
   // What comptime code printed, as notes, until the check or codegen that ran it reports them.
   comptimeNotes: CompileError[];
+  // The address the stack may not grow past while comptime code runs.
+  comptimeFloor?: usize;
   looked: string[];
   reads?: Reads;
   readsAt?: ReadsAt;
@@ -473,6 +567,7 @@ export type Tables = {
   css?: SqlSchemaFile;
   topology?: SqlSchemaFile;
   tests?: boolean;
+  packages?: Packages;
   // The classes the program's JSX writes as literals, checked against `css`, which
   // `Html.stylesheet()` keeps the rules of.
   cssUsed: Set<string>;
@@ -498,10 +593,14 @@ export type Tables = {
   // The name each local const holding a number literal gives as a computed key, which its type,
   // a plain number type, doesn't say; and the names top-level consts and enums give.
   numberKeys: Map<LocalId, string>;
+  // Where each `x[key]` read as a member whose name starts `__` ends.
+  keyed: Set<usize>;
   topKeys?: TopKeys;
   // The arrows nested function declarations became, with their names; they lend what they capture
   // per call.
   nestedFunctions: NodeMap<Expr, string>;
+  // The marks written on those declarations, by their arrows' ids.
+  nestedMarks: Map<usize, Marks>;
   // The bindings nested function declarations make, and closures' captures of them.
   nestedBindings: Set<LocalId>;
   // Those of them something calls or passes on, outside the function itself.
@@ -534,13 +633,17 @@ export type Tables = {
   // The `as f64` a `Number` predicate writes around its argument, which converts whichever number
   // a union of numbers holds rather than requiring an `f64`.
   numericAs: NodeSet<Expr>;
-  // Each `as` making a refinement from a value only known while the program runs, which checks it.
-  refinedAs: NodeSet<Expr>;
   // Each `as` and `satisfies` replaced by the place it wraps, by its id, for a later check of the
   // same expression under other types, where it may convert.
   unwrapped: Map<usize, Expr>;
+  // The reads written before an await or yield that are kept in a constant while it runs, by the
+  // constant's declaration, until a check knows their types and says whether each has to be.
+  earlyReads: Map<usize, EarlyRead>;
   // Each expression on the path of what is called, changed, lent or looped over, by its id.
   placesActedOn: Set<usize>;
+  // Each default in a declaration's pattern whose part is never empty, so it was left out, by the
+  // pattern's id.
+  droppedDefaults: Set<usize>;
   timerMains: NodeSet<Declared>;
   // A nested function's calls of itself, which run with the calling closure's own captures.
   selfCalls: NodeSet<Expr>;
@@ -565,7 +668,9 @@ export type Tables = {
   // The Map method calls a dictionary's reads, writes, deletes and key tests became, the only
   // method calls a dictionary takes. A generic body's next instance meets them already made.
   dictCalls: NodeSet<Expr>;
-  // By pattern id, the member each typed arm of the match a method call on a union of classes became tests for.
+  // By pattern id, the member each typed arm of the match a method call on a union of classes became
+  // tests for. Made by a generic body's first check, it and the T below name its placeholders,
+  // which each instance swaps for what it binds them to.
   unionArms: Map<usize, Type>;
   // By match id, the T a method call on a union of classes proves, its members' `this is T`.
   thisPredicates: Map<usize, Type>;
@@ -577,8 +682,15 @@ export type Tables = {
   filling: NodeSet<Expr>;
   // Calls whose trailing arguments have been packed into their rest parameter's array.
   packed: NodeSet<Expr>;
-  // The pairs of a `new Map([[k, v]])` given no types, each a tuple of what it holds.
+  // The pairs of a `new Map([[k, v]])` given no types, and the array literals an array pattern
+  // takes apart, each a tuple of what it holds.
   pairs: NodeSet<Expr>;
+  // The literals of those a loop's pattern takes apart, all tuples of one type.
+  pairLists: NodeSet<Expr>;
+  // The empty arrays the rest of such a pattern takes, typed by the elements before it.
+  emptyRests: NodeSet<Expr>;
+  // By pattern id, the number literal a destructured name is given, declared as if written alone.
+  partLiterals: Map<usize, Expr>;
   // The `FixedArray.filled` calls, by the fixed array each makes.
   fixedFills: NodeSet<Expr>;
   // `Array.from(fixed)` calls, an array of clones of a fixed array's elements.
@@ -629,8 +741,10 @@ export type Tables = {
   syncFileCalls: NodeMap<Expr, string>;
   // The calls that print: `console.log` and the console methods printing as it does, and `print`.
   printCalls: NodeSet<Expr>;
-  // The `console.group` calls, whose program indents what it prints while a group is open.
+  // The `console.group` calls, and whether the program makes any, so that it indents what it
+  // prints while a group is open.
   consoleGroups: NodeSet<Expr>;
+  grouped: boolean;
   // `console.time`, `timeEnd`, `count` and `groupEnd` calls, by name.
   consoleCalls: NodeMap<Expr, string>;
   // `handle.join()` calls, which take the handle over and give it back awaitable as a TaskPanic.
@@ -659,6 +773,8 @@ export type Tables = {
   // The `isDeepStrictEqual` and `Object.is` calls checked as the `===` they were turned into,
   // which compares floats as SameValue does.
   sameValues: NodeSet<Expr>;
+  // std's `__sameValueZero` calls, checked as the `===` they were turned into.
+  sameZeros: NodeSet<Expr>;
   // The calls `spawnBlocking` makes of a function it was given other than as an arrow.
   blockingRuns: NodeSet<Expr>;
   // Where each function `spawnBlocking` runs starts, which the closures made of it share: they
@@ -677,15 +793,12 @@ export type Tables = {
   // The routes added with a string method and path straight in the body declaring their router,
   // of each router mounted in no other, as `fishc routes` lists them.
   routeTable: RouteRow[];
-  served: Served[];
-  links: Link[];
-  // The calls `served` and `links` were recorded from, each recorded once however often it is checked.
-  linkCalls: NodeSet<Expr>;
+  // By the id of the call each was recorded from, once however often it is checked.
+  served: Map<usize, Served>;
+  links: Map<usize, Link>;
   // The values printed as Node's util.inspect prints them, whose types as written say how their
   // fields were spelled.
   printed: NodeSet<Expr>;
-  // The arguments after a format read at run time that JSON can write, whose JSON `%j` may ask for.
-  jsonArgs: NodeSet<Expr>;
   // The `Date.now()`, `performance.now()` and `Math.random()` calls, by which each is: each reads
   // the world outside the program, so none has a value while compiling.
   clocks: NodeMap<Expr, "Date.now" | "performance.now" | "Math.random">;
@@ -726,6 +839,9 @@ export type Tables = {
   equalities: TypeMap<ClassType, InstanceId>;
   // Each class's own disposer, its `[Symbol.dispose]` method, which a drop of an instance runs.
   disposers: TypeMap<ClassType, InstanceId>;
+  // Those of `disposers` something in the program asks for, any of which dropping a boxed promise
+  // may run.
+  disposing: InstanceId[];
   // Each quote, by the Ast types it was checked with, for comptime to build its value from.
   quotes: NodeMap<Expr, Categories>;
   // The array literals that became tuples, as objects of fields `0`, `1` and on, which a generic
@@ -733,6 +849,8 @@ export type Tables = {
   tupleLiterals: NodeSet<Expr>;
   // A rest tuple's array, read as its field `...`, and how many fixed elements come before it.
   restStarts: NodeMap<Expr, usize>;
+  // The reads of the fields an object pattern's rest takes that their type spells `f?`.
+  restOptional: NodeSet<Expr>;
   // Member reads the runtime computes, like `c.signal` and `signal.aborted`, and fields read
   // through a Dyn: values, not places.
   computed: NodeSet<Expr>;
@@ -740,8 +858,8 @@ export type Tables = {
   // each interface method runs, then for each field the getter supplying it, or none when it is
   // a field. And each method call through a Dyn, with the receiver its interface declares.
   dynMembers: Map<string, DynTable>;
-  // A value boxed into a union's one Dyn member on its way into the union: the Dyn it becomes first.
-  boxedMembers: NodeMap<Expr, DynType>;
+  // The same for the values comptime boxed, which it needs before every body is checked.
+  comptimeDyns: Map<string, DynTable>;
   // A rewritten call of a prelude promise helper whose T, in a generic body, may be void in an
   // instance: its name and type arguments for a T that isn't, the void helper taking the rest.
   promiseVariants: NodeMap<Expr, { name: string; typeArgs: TypeNode[] }>;
@@ -749,6 +867,9 @@ export type Tables = {
   jsUses: Expr[];
   // The values given to `JSON.stringify` holding an `unknown`, checked once its members are known.
   unknownJson: Span[];
+  // The fields written through a Dyn, and those a value stored in one holds more narrowly.
+  dynSets: DynSet[];
+  dynNarrower: DynNarrower[];
   // The calls into a package, whose arguments cross by copy, so nothing moves into them.
   jsCrossings: NodeSet<Expr>;
   // The function each of a package's signatures is checked as, by its declaration.
@@ -763,8 +884,6 @@ export type Tables = {
   jsEvaluations: NodeSet<Expr>;
   // std's `exitHookSet` calls, which hand a listener to the runtime.
   exitHooks: NodeSet<Expr>;
-  // The `v === null` and `v === undefined` tests of a JsValue: what is tested, and for which.
-  jsEmptyTests: NodeMap<Expr, [Expr, "null" | "undefined"]>;
   // The reads of a package's consts, by the export each reads.
   jsExports: NodeMap<Expr, JsName>;
   // The calls of a package's functions, by the export each calls, with the signature checked.
@@ -788,8 +907,6 @@ export type Tables = {
   >;
   // The `h.m?.()` calls of an interface's optional methods.
   optionalCalls: NodeSet<Expr>;
-  // `f?.(x)` on an Option of a stored callable: the union `f` is read as.
-  optionalCallables: NodeMap<Expr, UnionType>;
   // Each test of whether an optional method is there, `h.m !== undefined` or
   // `typeof h.m === "function"`: the receiver, the method, and what the test gives when it is.
   presenceTests: NodeMap<Expr, { object: Expr; name: string; when: boolean }>;
@@ -805,6 +922,8 @@ export type Tables = {
   // The `instanceof Map`, `instanceof Set` and `instanceof Array` tests and the `Array.isArray`
   // calls, by the kind each tests a value for.
   kindTests: NodeMap<Expr, Kind>;
+  // The chains of `typeof` tests each standing in for a `typeof` read as a value, by node id.
+  typeofChains: Set<usize>;
   // Each `s matches T`, by the type T it narrows `s` to when true.
   patternTests: NodeMap<Expr, Type>;
   // Each `"x" in v` test, with whether each member type `v` was seen holding has key `x`.
@@ -855,10 +974,26 @@ export type Tables = {
   // itself would meet.
   constants: Map<InstanceId, Value>;
   computing: Set<InstanceId>;
+  // Every function run while compiling, whose result may be any const's, enum's or comptime
+  // argument's value.
+  ranWhileCompiling: Set<InstanceId>;
 };
 
 /** @throws {CompileError} */
 export type Timed<T> = () => T;
+
+// How a comparison takes floats: as `===` does, as `Object.is` does, where NaN equals NaN and -0
+// isn't 0, or as `includes` does, where NaN equals NaN and -0 equals 0.
+export type FloatEquality = "eq" | "same" | "zero";
+
+// How the comparison `e` takes floats.
+export function floatEquality(
+  tables: Ref<Tables>,
+  e: Ref<Expr>,
+): FloatEquality {
+  if (tables.sameValues.has(e)) return "same";
+  return tables.sameZeros.has(e) ? "zero" : "eq";
+}
 
 // Moves the notes comptime code printed into `into`, after what it holds.
 export function tookNotes(tables: Mut<Tables>, into: Mut<CompileError[]>) {
@@ -875,6 +1010,7 @@ export function newTables({
   editionWarnings,
   syntax,
   importWarnings,
+  moduleExports,
   looked,
   reads,
   readsAt,
@@ -882,6 +1018,7 @@ export function newTables({
   css,
   topology,
   tests,
+  packages,
   typing,
   arenas,
   upcasts,
@@ -902,6 +1039,11 @@ export function newTables({
     editionWarnings,
     syntax,
     importWarnings,
+    moduleExports,
+    moduleValues: [],
+    leftOut: [],
+    exportedMembers: new Set<InstanceId>(),
+    exportedStatics: [],
     looked,
     reads,
     readsAt,
@@ -909,6 +1051,7 @@ export function newTables({
     css,
     topology,
     tests,
+    packages,
     cssUsed: new Set<string>(),
     comptimeNotes: [],
     typing,
@@ -924,7 +1067,9 @@ export function newTables({
     declarations: new Set<usize>(),
     loopParts: new NodeSet<Declarator>(),
     numberKeys: new Map<LocalId, string>(),
+    keyed: new Set<usize>(),
     nestedFunctions: new NodeMap<Expr, string>(),
+    nestedMarks: new Map<usize, Marks>(),
     nestedBindings: new Set<LocalId>(),
     nestedUsed: new Set<LocalId>(),
     changed: new Set<LocalId>(),
@@ -940,9 +1085,10 @@ export function newTables({
     wrappedIn: new NodeMap<Stmt, Stmt>(),
     unusedDefaults: new NodeSet<Expr>(),
     numericAs: new NodeSet<Expr>(),
-    refinedAs: new NodeSet<Expr>(),
     unwrapped: new Map<usize, Expr>(),
+    earlyReads: new Map<usize, EarlyRead>(),
     placesActedOn: new Set<usize>(),
+    droppedDefaults: new Set<usize>(),
     timerMains: new NodeSet<Declared>(),
     selfCalls: new NodeSet<Expr>(),
     cCallbacks: new NodeMap<Expr, InstanceId>(),
@@ -962,6 +1108,9 @@ export function newTables({
     filling: new NodeSet<Expr>(),
     packed: new NodeSet<Expr>(),
     pairs: new NodeSet<Expr>(),
+    pairLists: new NodeSet<Expr>(),
+    emptyRests: new NodeSet<Expr>(),
+    partLiterals: new Map<usize, Expr>(),
     fixedFills: new NodeSet<Expr>(),
     fixedArrays: new NodeSet<Expr>(),
     fixedFroms: new NodeSet<Expr>(),
@@ -985,6 +1134,7 @@ export function newTables({
     syncFileCalls: new NodeMap<Expr, string>(),
     printCalls: new NodeSet<Expr>(),
     consoleGroups: new NodeSet<Expr>(),
+    grouped: false,
     consoleCalls: new NodeMap<Expr, string>(),
     joinCalls: new NodeSet<Expr>(),
     abortCalls: new NodeSet<Expr>(),
@@ -999,6 +1149,7 @@ export function newTables({
     awaitedNow: new NodeSet<Expr>(),
     inspectCalls: new NodeSet<Expr>(),
     sameValues: new NodeSet<Expr>(),
+    sameZeros: new NodeSet<Expr>(),
     blockingRuns: new NodeSet<Expr>(),
     blockingTasks: new Set<usize>(),
     discarded: new NodeSet<Stmt>(),
@@ -1006,11 +1157,9 @@ export function newTables({
     parsedArgs: new NodeSet<Expr>(),
     routes: new NodeMap<Expr, Route>(),
     routeTable: [],
-    served: [],
-    links: [],
-    linkCalls: new NodeSet<Expr>(),
+    served: new Map<usize, Served>(),
+    links: new Map<usize, Link>(),
     printed: new NodeSet<Expr>(),
-    jsonArgs: new NodeSet<Expr>(),
     clocks: new NodeMap<Expr, "Date.now" | "performance.now" | "Math.random">(),
     jsonCalls: new NodeMap<Expr, "stringify" | "parse">(),
     parses: new NodeMap<Expr, "parseInt" | "parseFloat" | "Number">(),
@@ -1030,18 +1179,22 @@ export function newTables({
     tagCalls: new NodeSet<Expr>(),
     equalities: new TypeMap<ClassType, InstanceId>(),
     disposers: new TypeMap<ClassType, InstanceId>(),
+    disposing: [],
     quotes: new NodeMap<Expr, Categories>(),
     tupleLiterals: new NodeSet<Expr>(),
     restStarts: new NodeMap<Expr, usize>(),
+    restOptional: new NodeSet<Expr>(),
     computed: new NodeSet<Expr>(),
     dynMembers: new Map<string, DynTable>(),
-    boxedMembers: new NodeMap<Expr, DynType>(),
+    comptimeDyns: new Map<string, DynTable>(),
     promiseVariants: new NodeMap<
       Expr,
       { name: string; typeArgs: TypeNode[] }
     >(),
     jsUses: [],
     unknownJson: [],
+    dynSets: [],
+    dynNarrower: [],
     jsCrossings: new NodeSet<Expr>(),
     jsBodies: new NodeMap<Stmt, BodyId>(),
     jsClasses: new Map<string, Interface>(),
@@ -1049,7 +1202,6 @@ export function newTables({
     timerCalls: new NodeMap<Expr, "timerSet" | "timerNext" | "timerClear">(),
     jsEvaluations: new NodeSet<Expr>(),
     exitHooks: new NodeSet<Expr>(),
-    jsEmptyTests: new NodeMap<Expr, [Expr, "null" | "undefined"]>(),
     jsExports: new NodeMap<Expr, JsName>(),
     jsCalls: new NodeMap<Expr, JsName>(),
     jsGiven: new NodeSet<Expr>(),
@@ -1064,7 +1216,6 @@ export function newTables({
       { index: usize; mutable: boolean; owned: boolean; callable?: Expr }
     >(),
     optionalCalls: new NodeSet<Expr>(),
-    optionalCallables: new NodeMap<Expr, UnionType>(),
     presenceTests: new NodeMap<
       Expr,
       { object: Expr; name: string; when: boolean }
@@ -1073,6 +1224,7 @@ export function newTables({
     classScopes: new NodeMap<TypeParam, Map<string, Type>>(),
     expanding: new Set<string>(),
     kindTests: new NodeMap<Expr, Kind>(),
+    typeofChains: new Set<usize>(),
     patternTests: new NodeMap<Expr, Type>(),
     keyTests: new NodeMap<Expr, TypeMap<Type, Verdict>>(),
     ownKeyTests: new NodeSet<Expr>(),
@@ -1093,6 +1245,7 @@ export function newTables({
     stringArrays: new TypeMap<LiteralType, string[]>(),
     constants: new Map<InstanceId, Value>(),
     computing: new Set<InstanceId>(),
+    ranWhileCompiling: new Set<InstanceId>(),
   };
 }
 
@@ -1654,7 +1807,8 @@ export type Step =
 // owned trees, so a local's place, or a temporary's, is its frame and the steps into it. A
 // string's character can't be written. An element's or character's index was checked against
 // the length when the place was taken, `before` counting a rest tuple's fixed elements. An
-// accessor's runs its getter and setter, which only the interpreter can.
+// accessor's runs its getter and setter, which only the interpreter can; one read through a Dyn is
+// `through` the type its interface declares, and has neither where the value keeps a field.
 export type Place =
   | { kind: "place"; of: "local"; frame: usize; local: LocalId; path: Step[] }
   | { kind: "place"; of: "temp"; frame: usize; index: usize; path: Step[] }
@@ -1664,7 +1818,8 @@ export type Place =
       self: Place;
       name: string;
       getter: InstanceId | undefined;
-      setter: InstanceId;
+      setter: InstanceId | undefined;
+      through?: Type;
       at: Span;
     }
   | {

@@ -2,6 +2,18 @@
 // the share server built and run as the native fishc builds it, driven with curl.
 import { spawnSync } from "std:child_process";
 import { join } from "std:path";
+import { analyze } from "../../src/analysis.fsh";
+import type { InstanceId } from "../../src/arenas.fsh";
+import {
+  newSession,
+  WASM_NESTING,
+  WORKER_NESTING,
+  WORKER_STACK,
+  type Tables,
+} from "../../src/compilation.fsh";
+import { runMain, stackFloor } from "../../src/comptime.fsh";
+import { MEMORY } from "../../src/modules.fsh";
+import { NATIVE } from "../../src/native.fsh";
 import { answer, type Answer } from "../../src/playground.fsh";
 import {
   fishc,
@@ -12,6 +24,24 @@ import {
   scratch,
   text,
 } from "./support.fsh";
+
+class Interpreted {
+  tables: Tables;
+  constructor(tables: Tables) {
+    this.tables = tables;
+  }
+  ensureChecked(this: Mut<this>, _id: InstanceId): boolean {
+    return true;
+  }
+}
+
+function checkedAs(src: string): ReturnType<typeof analyze> throws Error {
+  try {
+    return analyze(newSession(), src, `${MEMORY}main.fsh`);
+  } catch (e) {
+    throw new Error(e.message);
+  }
+}
 
 function codes(a: Ref<Answer>): string {
   return a.diagnostics
@@ -127,3 +157,34 @@ echo "page $(curl -s -o /dev/null -w '%{http_code}' "$base/")"`;
   },
   { timeout: 120_000 },
 );
+
+test("a recursion too deep for the thread's stack is stopped with a note, on a wasm module's small stack too", () => {
+  const src = `function depth(n: i64): i64 {\n  if (n > 0) {\n    for (const x of [1]) {\n      if (x === 1) return ((1 + (depth(n - 1) + 1)) - 1);\n    }\n  }\n  return 0;\n}\nfunction main() {\n  console.log(depth(5));\n  console.log(depth(900));\n}\n`;
+  const calls = (nesting: usize): i64 => {
+    let made = checkedAs(src);
+    let main: InstanceId | undefined = undefined;
+    for (const id of made.checked.instances)
+      if (made.checked.tables.arenas.instanceOf(id).symbol === "main")
+        main = id;
+    made.checked.tables.comptimeFloor = stackFloor(nesting);
+    let host = new Interpreted(made.checked.tables);
+    const run = runMain(host, main!);
+    assert(run.printed.length === 1, `it printed ${run.printed.length} lines`);
+    const said = run.failure!.message;
+    const at = said.indexOf("stack holds, ");
+    assert(at >= 0, `it stopped with: ${said}`);
+    return parseInt(said.slice(at + 13)) ?? 0;
+  };
+  const worker = calls(WORKER_NESTING);
+  const wasm = calls(WASM_NESTING);
+  assert(wasm > 10 && worker > 4 * wasm, `${wasm} and ${worker} calls deep`);
+  // The runtime sets the size of a worker's stack in the two places it starts them.
+  const set = `setstacksize(&attr, ${WORKER_STACK >> 20} << 20)`;
+  assert(NATIVE.split(set).length === 3, "a worker's stack isn't WORKER_STACK");
+  assert(stackFloor(1 << 62) === 0, "a floor never wraps below address 0");
+  const a = answer(src);
+  assert(
+    !a.ran && a.output.join() === "5" && a.note.includes("stack holds"),
+    `the output ${a.output.join()}, note ${a.note}`,
+  );
+});

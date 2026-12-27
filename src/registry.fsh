@@ -6,6 +6,7 @@ import {
   embed,
   extend,
   implementAbstracts,
+  insideClass,
   markLive,
   memberStem,
 } from "./classes.fsh";
@@ -210,6 +211,27 @@ export class Registry<H extends RegistryHost> {
       );
     path.add(type);
     this.link(base, path);
+    const made = this.host.tables.arenas.bodyOf(
+      this.host.tables.arenas.classOf(base).constructor,
+    );
+    if (made.access === "private") {
+      const at =
+        made.accessOf !== undefined ? this.classIdOf(made.accessOf) : base;
+      const declaring = this.host.tables.arenas.classNodeOf(at);
+      const own = this.host.tables.arenas.classNodeOf(c);
+      if (!insideClass(declaring, own))
+        throw catalogued(
+          "E0709",
+          "registry.extendsPrivate",
+          [
+            this.host.tables.typing.rec(
+              this.host.tables.arenas.classOf(base).type,
+            ).name,
+          ],
+          extendsAt.start,
+          extendsAt.end,
+        );
+    }
     // What each name of the class's scope means as one of the program's types.
     let names: string[] = [];
     for (const n of this.host.tables.arenas.classOf(c).scope.keys())
@@ -476,7 +498,7 @@ export class Registry<H extends RegistryHost> {
       this.related(replaced.returns, got)
     )
       return;
-    if (!this.host.tables.typing.fits(got, replaced.returns))
+    if (!this.host.tables.typing.resultFits(got, replaced.returns))
       throw catalogued(
         "E0704",
         "registry.overrideReturnType",

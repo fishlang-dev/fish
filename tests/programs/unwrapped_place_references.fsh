@@ -272,9 +272,9 @@ function main() {
   console.log(`${keep[0]!.v} ${keep[1]!.v}`);
 }
 // case: index_empties_the_unwrapped_place
-// panic: called `Option::unwrap()` on a `None` value
-// The index runs before the array is read where it lives, as for any place, so an index that
-// empties the field leaves the `!` nothing to read.
+// error: cannot mutably lend 'o' while 'o.arr' is lent to the read of 'o.arr![...]' for this call
+// The array is found behind the `!` before the index runs, so an index that could empty the field
+// is refused.
 type N = { v: i64; name: string };
 type O = { arr?: FixedArray<N, 2>; k: i64 };
 function clear(o: Mut<O>): usize {

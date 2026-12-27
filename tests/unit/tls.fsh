@@ -183,7 +183,7 @@ test(
     const run = fishc(tmp, ["build", file, "-o", join(tmp, "helper")]);
     assert(run.code !== 0, "the build succeeded");
     assert(
-      /: error\[E\d+\]: unknown function '__tlsClient'/.test(run.err),
+      /: error\[E0401\]: '__tlsClient' is internal to std/.test(run.err),
       `not a compile error about '__tlsClient':\n${run.err}`,
     );
     removed(tmp);
@@ -345,6 +345,12 @@ test(
         'import { createHash, createHmac } from "node:crypto";\nfunction main() { let h = createHash("sha256"); h.update("x"); let m = createHmac("sha256", "k"); m.update("x"); console.log(h.digest("hex"), m.digest("hex")); }\n',
       ),
       "createHash links OpenSSL",
+    );
+    assert(
+      !linksOpenSsl(
+        'import { ulid } from "std:ulid";\nfunction main() { console.log(ulid().length); }\n',
+      ),
+      "a std module that takes random bytes from std:crypto links OpenSSL",
     );
   },
   { timeout: 60_000 },

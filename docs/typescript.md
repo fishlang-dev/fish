@@ -104,6 +104,26 @@ true
 true
 ```
 
+## Templates write strings, numbers, booleans and bigints
+
+A template, `+` with a string and `String()` take a value of these types, or of a union made only of
+them. Anything else, an object or a `null` among them, is a compile error rather than
+`[object Object]`.
+
+```ts run
+function label(id: i64 | string | boolean): string {
+  return `id ${id}`;
+}
+
+function main() {
+  console.log(label(7), label("a"), label(true));
+}
+```
+
+```text
+id 7 id a id true
+```
+
 ## `Option` for absence
 
 A value that may be missing has the type `Option<T>`, written in TypeScript's own spelling too:
@@ -136,6 +156,23 @@ Calling an `async` function in TypeScript starts it at once. In Fish, as in Rust
 promise that does nothing until it is awaited (or handed to `spawn`, to run alongside). Code that
 relied on a call starting work in the background needs a `spawn`.
 
+An async function, or any other giving a Promise, does start at each call where a callback returning
+nothing is wanted, such as a `process.on` listener or a `() => void` parameter of your own, as in
+TypeScript, and the program waits for it before it ends. Nothing awaits it, so it has to catch its own
+errors: one that can throw is refused.
+
+An `exit` listener is the exception, as in Node: nothing waits for it. It runs in full, however long it
+computes, up to the first `await` that really waits, such as for a timer, a file, `yieldNow()` or a task
+it spawned; what comes after that isn't run, nor is a timer it sets. An `await` of an async function
+that finishes without waiting goes straight on. Do work that has to wait in a `beforeExit` listener,
+which the program does wait for, or before calling `process.exit()`, which runs only `exit`'s listeners.
+Neither kind runs when the program ends with a panic, an error `main` throws, or a signal nothing
+listens for. A panic in an `exit` listener ends the program with 101, and the listeners left don't run;
+in an async one it is only printed. When a listener waits for a lock, a `lazy` value or an npm package's
+JavaScript whose holder has itself stopped at `process.exit()`, that wait can never end, so the program
+ends there, with the code it has; a holder that is only slow is waited for. An async `setPanicHook` hook
+runs up to its first wait in the same way, and past it only while the program is still running.
+
 ```ts run
 async function greet(name: string): Promise<string> {
   console.log(`making a greeting for ${name}`);
@@ -155,6 +192,18 @@ nothing has run yet
 making a greeting for ada
 hello, ada
 ```
+
+What a statement reads before an `await` is read first, as in TypeScript: `total + (await next())`
+adds to the `total` from before the wait. So does a variable the wait gives another value: in
+`show(items, await run(() => { items = []; }))`, `show` gets a copy of the `items` from before. What
+the wait changes in place shows, though, and so does whatever a function does to a `Mut` it is lent,
+a whole new value included. A wait that may do both to one variable is refused. An object read
+there, or one a method reads, as in `cache.items.get(await next())`, can't be replaced or changed
+through its owner during the wait, and the error says so. What is spread there, as in
+`[...items, await next()]`, is copied before the wait, and so is what `a ?? b` gives a call, so they
+may change. What the statement changes or looks into is reached once the wait is over:
+`this.items.push(await next())`, `xs[0] = await next()` and `xs[await next()]` use the array that is
+there then, where TypeScript would use the one from before.
 
 ## Errors are values, declared with `throws`
 
@@ -192,6 +241,83 @@ function main() {
 8080
 'http' isn't a port
 ```
+
+### A stream that fails
+
+In JavaScript, `for await` over a `ReadableStream` throws the error the stream fails with. In Fish
+such a loop doesn't declare that it can throw, so it panics with the error's message instead, and
+inside a server's handler that request answers 500. The same goes for a body's `text()` and
+`bytes()`. Where a failure is to be handled, read with `getReader().read()`, which throws it:
+
+```ts run
+async function main() {
+  const source = new ReadableStream<string>({
+    start(c: ReadableStreamDefaultController<string>) {
+      c.enqueue("part 1");
+      setTimeout(() => {
+        c.error(new Error("the disk went"));
+      }, 10);
+    },
+  });
+  try {
+    const reader = source.getReader();
+    while (true) {
+      const r = await reader.read();
+      if (r.done === true) break;
+      console.log(r.value);
+    }
+  } catch (e) {
+    console.log("failed:", e.message);
+  }
+}
+```
+
+```text
+part 1
+failed: the disk went
+```
+
+## Building for JavaScript
+
+`fishc build --target js` writes a program as a JavaScript module and its `.d.ts`. An `i64` there is
+a number, and a number holds whole values exactly only up to 9007199254740991 (2^53 - 1). A bigger
+one is never rounded:
+
+- `JSON.parse<T>` throws a `JsonError`, as in "9007199254740993 doesn't fit i64 at $.id". Ids such as
+  Snowflake's are that big, so read them as a `string`, or as a `u64`, which is a BigInt there.
+- Arithmetic whose result is past it panics as an overflow.
+
+A program that needs the native runtime is refused while compiling, at the line that needs it:
+threads, locks, `shared` values, sockets and unsafe code; a class whose `[Symbol.dispose]` does
+something, since JavaScript wouldn't run it when a value goes out of scope; and a generator with a
+`finally` stepped with `next()` that some way out of the function leaves unclosed. Clean up in a
+method the program calls itself, and step such a generator in a `try` whose `finally` calls its
+`return()`.
+
+`Promise.race`, `Promise.any`, a `Promise.all` that fails and `withTimeout` stop waiting for some of
+the functions they were given. A native build stops those at their next `await`, and JavaScript lets
+them run to their end, `finally` included, as it does in TypeScript. Such a call gives a warning in a
+js build, `W0023`. If what one of them does later mustn't happen, have it check a flag after each
+`await`, or await them one at a time. `// fish-ignore-next-line unstopped` above the call, or
+`@allow("unstopped")` on the function it is in, turns the warning off.
+
+The module exports what the program does: functions, consts, classes, enums, namespaces, a default
+and re-exports, each typed in the `.d.ts`. With `--lib` it needs no `main`. A generic function or
+class, or a parameter typed as an interface, can't be exported, since each type it is used with
+compiles to a function of its own. `--lib` refuses one of those, and any export the js target can't
+run, at its line. A program with a `main` is built without it, with a `W0024` warning, which
+`// fish-ignore-next-line js-export` or `@allow("js-export")` turns off. A const that start-up awaits
+is left out too, since a module gives its consts as it loads.
+
+An exported async function starts when JavaScript calls it. An async method, or an async function an
+export hands over, starts when its promise is awaited.
+
+An export treats what JavaScript passes as a Fish call does. A parameter typed `T` gets a copy of its
+own, so changing the array afterwards on either side doesn't reach the other. A `Ref<T>` or `Mut<T>`
+shares the caller's, which also saves the copy of a large one. An exported const is a copy too.
+Objects from JavaScript are otherwise taken as they are, unchecked, so read ones you don't trust with
+`JSON.parse<T>`. For a `Ref<A>`, pass an `A` itself: Fish refuses an instance of a class extending
+`A` there, and the module doesn't check, so which of its overrides run isn't settled.
 
 ## Where to go next
 

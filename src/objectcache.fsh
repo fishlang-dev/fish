@@ -1,6 +1,7 @@
 import {
   existsSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -9,7 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { cacheDir } from "./target.fsh";
 
@@ -81,7 +82,9 @@ export function scratchDir(prefix: string): string {
 
 // Removes the scratch directories of this process, or without `mine`, of those that have ended.
 // One another machine or container shares the temporary directory with may be running under a pid
-// not seen here, so one that ended is taken to have only once an hour has passed.
+// not seen here, so one that ended is taken to have only once an hour has passed. Anyone can make
+// an entry of that name in a shared temporary directory, so only a directory as `scratchDir` makes
+// them is removed: this user's own, which no one else can swap a part of for a link meanwhile.
 export function sweepScratch(mine: boolean): void {
   let names: string[] = [];
   try {
@@ -89,6 +92,7 @@ export function sweepScratch(mine: boolean): void {
   } catch (_unreadable) {
     return;
   }
+  const me = userInfo().uid;
   for (const name of names) {
     const made = /^fishc-(?:[a-z]+-)*p(\d+)-[^-]+$/.exec(name);
     if (made === null) continue;
@@ -96,8 +100,9 @@ export function sweepScratch(mine: boolean): void {
     if (mine ? pid !== process.pid : alive(pid)) continue;
     const dir = join(tmpdir(), name);
     try {
-      if (!mine && (Date.now() as f64) - statSync(dir).mtimeMs < 3600000)
-        continue;
+      const s = lstatSync(dir);
+      if (!s.isDirectory() || s.uid !== me || (s.mode & 0o077) !== 0) continue;
+      if (!mine && (Date.now() as f64) - s.mtimeMs < 3600000) continue;
       rmSync(dir, { recursive: true, force: true });
     } catch (_theirs) {
       // Another user's, or removed by another build in the meantime.

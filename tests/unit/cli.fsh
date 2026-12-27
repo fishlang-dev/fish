@@ -908,16 +908,17 @@ test(
   "fishc build --trace-comptime shows each comptime call and macro expansion as a tree or JSON, filtered by name",
   () => {
     const root = scratch("fish-cli-");
-    const program = `macro function withDouble(input: AstStmt): Ast[] {\n  return [input, quote\`function \${ident("double")}(n: i64): i64 { return n * 2; }\`];\n}\nfunction fib(n: i64): i64 { return n < 2 ? n : fib(n - 1) + fib(n - 2); }\n@withDouble function one(): i64 { return 1; }\nfunction main() { console.log(comptime fib(3), double(one())); }\n`;
+    const program = `macro function withDouble(input: AstStmt): Ast[] {\n  return [input, quote\`function \${ident("double")}(n: i64): i64 { return n * 2; }\`];\n}\nfunction fib(n: i64): i64 { return n < 2 ? n : fib(n - 1) + fib(n - 2); }\n@withDouble function one(): i64 { return 1; }\nfunction none(n: i64 | null): boolean { return n === null; }\nfunction main() { console.log(comptime fib(3), double(one()), comptime none(new Map<string, i64>().get("k"))); }\n`;
     const p = dir(root, "traced", [["main.fsh", program]]);
     const tree = fishcIn(p, ["build", "--trace-comptime", "main.fsh"]);
     assert(tree.code === 0, `tree: code ${tree.code}, stderr: ${tree.err}`);
     for (const line of [
       "comptime trace:",
       "\n@withDouble on one -> ",
-      "\nfib(3) -> 2  (main.fsh:6:",
+      "\nfib(3) -> 2  (main.fsh:7:",
       "\n  fib(2) -> 1  (main.fsh:4:",
       "\n    fib(0) -> 0  (main.fsh:4:",
+      "\nnone(null) -> true  (main.fsh:7:",
       "\n  fib(1) -> 1  (main.fsh:4:",
     ])
       assert(tree.err.includes(line), `tree lacks '${line}': ${tree.err}`);
@@ -953,7 +954,7 @@ test(
     ]);
     assert(
       json.code === 0 &&
-        json.out.startsWith(`[{"kind":"call","name":"fib","at":"main.fsh:6:`) &&
+        json.out.startsWith(`[{"kind":"call","name":"fib","at":"main.fsh:7:`) &&
         json.out.includes(
           `"args":["3"],"result":"2","threw":false,"calls":[{"kind":"call","name":"fib"`,
         ),
@@ -2133,10 +2134,16 @@ test("a build stopped by a signal leaves no scratch directory, and a later one r
     ["main.fsh", `function main() {\n  console.log("hi");\n}\n`],
   ]);
   const tmp = dir(root, "tmp");
-  // One left by a process that has ended, and one a running process holds.
+  // One left by a process that has ended, one a running process holds, and two of that name no
+  // build made: a directory others may write in, and a link to one.
   const old = dir(tmp, "fishc-run-p999999-aaaaaa");
   const held = dir(tmp, "fishc-p1-bbbbbb");
-  spawnSync("touch", ["-t", "202001010000", old, held]);
+  const open = dir(tmp, "fishc-p999998-cccccc");
+  const link = join(tmp, "fishc-p999997-dddddd");
+  spawnSync("ln", ["-s", dir(root, "elsewhere"), link]);
+  spawnSync("chmod", ["700", old, held]);
+  spawnSync("chmod", ["777", open]);
+  spawnSync("touch", ["-t", "202001010000", old, held, open, link]);
   const script = `
 export TMPDIR="$1"
 "$2" build main.fsh -g --release -o main &
@@ -2155,7 +2162,11 @@ echo "$?"
     `exit ${text(run.stdout)}${text(run.stderr)}`,
   );
   const left = text(spawnSync("ls", [tmp]).stdout);
-  same(left, "fishc-p1-bbbbbb\n", "what is left");
+  same(
+    left,
+    "fishc-p1-bbbbbb\nfishc-p999997-dddddd\nfishc-p999998-cccccc\n",
+    "what is left",
+  );
   removed(root);
 });
 
@@ -2164,4 +2175,40 @@ test("fishc db with no subcommand prints its usage", () => {
   const run = fishcIn(root, ["db"]);
   assert(run.code !== 101 && run.err.includes("fishc db"), run.err);
   removed(root);
+});
+
+test("a program's file named as std's modules are is none of them", () => {
+  const dir = scratch("fish-std-named-");
+  const internal = "function main() { const cron = __cronParse; }\n";
+  write(join(dir, "std:cron.fsh"), internal);
+  write(
+    join(dir, "std:made.fsh"),
+    "export function made(): i64 { return 3; }\n",
+  );
+  write(
+    join(dir, "main.fsh"),
+    'import { made } from "./std:made.fsh";\nfunction main() { console.log(made()); }\n',
+  );
+  write(
+    join(dir, "inner.fsh"),
+    'import { parsed } from "./std:inner.fsh";\nfunction main() { parsed(); }\n',
+  );
+  write(
+    join(dir, "std:inner.fsh"),
+    'import { __retryDelay } from "std:jobs";\nexport function parsed(): void { console.log(__retryDelay(1000, 1)); }\n',
+  );
+  const entry = fishcIn(dir, ["check", "std:cron.fsh"]);
+  assert(
+    entry.code === 1 && entry.err.includes("'__cronParse' is internal to std"),
+    entry.err,
+  );
+  const imported = fishcIn(dir, ["check", "inner.fsh"]);
+  assert(
+    imported.code === 1 &&
+      imported.err.includes("'__retryDelay' is internal to std:jobs"),
+    imported.err,
+  );
+  const plain = fishcIn(dir, ["run", "main.fsh"]);
+  assert(plain.code === 0 && plain.out === "3\n", plain.err);
+  removed(dir);
 });

@@ -70,3 +70,29 @@ async function main() {
   for (const n of lengths) total += n;
   console.log(total);
 }
+// case: parallel_maps_before_an_indexed_loop
+// expect: 2
+// expect: 4
+// expect: 0
+function fib(n: i64): i64 {
+  return n < 2 ? n : fib(n - 1) + fib(n - 2);
+}
+async function main() {
+  const empty: i64[] = [];
+  const doubled = await parallel([1, 2]).map((x) => x * 2);
+  const none = await parallel(empty).map(fib);
+  for (let i = 0; i < 2; i++) console.log(doubled[i]);
+  console.log(none.length);
+}
+// case: parallel_map_null_items
+// expect: 1000 true
+// expect: 143
+// Null items are given to the function, and null results kept in their places.
+async function main() {
+  let xs: (i64 | null)[] = [];
+  for (let i = 0; i < 1000; i++) xs.push(i % 7 === 0 ? null : i);
+  const same = await parallel(xs.clone()).map((x: i64 | null): i64 | null => x);
+  console.log(same.length, same.every((x, i) => x === xs[i as usize]));
+  const nulls = await parallel(xs).map((x: i64 | null): boolean => x === null);
+  console.log(nulls.filter((x) => x).length);
+}

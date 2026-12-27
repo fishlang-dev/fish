@@ -6289,3 +6289,2408 @@ async function work(): Promise<void> {
 async function main() {
   try { await spawn(work()).join(); } catch (e) { console.log("caught", e.message); }
 }
+// case: dispose_in_a_generator_held_in_dyn
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`dispose ${this.name}`); }
+}
+async function* counts(name: string): AsyncGenerator<i64> {
+  using _res = new Res(name);
+  yield 1;
+  yield 2;
+}
+async function first(all: Dyn<AsyncGenerator<i64>>): Promise<void> {
+  let source = all;
+  const x = await source.next();
+  if (x.done === false) console.log(x.value);
+}
+async function main() {
+  await first(counts("left early"));
+  let whole: Dyn<AsyncGenerator<i64>> = counts("read whole");
+  for await (const n of whole) console.log(n);
+}
+// expect: 1
+// expect: dispose left early
+// expect: 1
+// expect: 2
+// expect: dispose read whole
+// case: dispose_moved_out_of_a_lent_value
+// error: dispose_moved_out_of_a_lent_value.fsh:12:13: error[E0202]: '(...).r' can't be moved out of '(...)', which only borrows it
+class Res {
+  name = "r";
+  [Symbol.dispose](): void {}
+}
+type Held = { r: Res };
+function lent(h: Ref<Held>): Ref<Held> {
+  return h;
+}
+function main() {
+  const h: Held = { r: new Res() };
+  const a = lent(h).r;
+  console.log(a.name);
+}
+// case: dispose_moved_out_of_a_made_array
+// error: dispose_moved_out_of_a_made_array.fsh:11:13: error[E0202]: '(...)[0]!.r' can't be moved out of its array
+class Res {
+  name = "r";
+  [Symbol.dispose](): void {}
+}
+type Held = { r: Res };
+function many(): Held[] {
+  return [{ r: new Res() }];
+}
+function main() {
+  const b = many()[0]!.r;
+  console.log(b.name);
+}
+// case: dispose_reads_a_tested_part_after_a_return
+// error: matched value doesn't live long enough: 'zs' still borrows it after the 'if' ends
+class Shown {
+  constructor(public zs: Mut<Ref<string>[]>) {}
+  [Symbol.dispose](): void {
+    console.log(this.zs);
+  }
+}
+type U = { k: "a"; v: string[] } | { k: "b" };
+function main(): void {
+  const u: U = { k: "a", v: ["a"] };
+  const r = new Rc({ i: { u } });
+  let zs: Ref<string>[] = [];
+  using _shown = new Shown(zs);
+  if (r.i.u matches { k: "a", v }) {
+    zs.push(v[0]);
+    return;
+  }
+}
+// case: dispose_reads_a_block_binding
+// error: 'v' doesn't live long enough: 'zs' still borrows it after its block ends
+class Shown {
+  constructor(public zs: Mut<Ref<string>[]>) {}
+  [Symbol.dispose](): void {
+    console.log(this.zs);
+  }
+}
+function main(): void {
+  let zs: Ref<string>[] = [];
+  using _shown = new Shown(zs);
+  {
+    const v = "a".repeat(30);
+    zs.push(v);
+  }
+}
+// case: dispose_reads_a_block_binding_after_a_break
+// error: 'v' doesn't live long enough: 'zs' still borrows it after its block ends
+class Shown {
+  constructor(public zs: Mut<Ref<string>[]>) {}
+  [Symbol.dispose](): void {
+    console.log(this.zs);
+  }
+}
+function main(): void {
+  let zs: Ref<string>[] = [];
+  const _shown = new Shown(zs);
+  while (true) {
+    const v = "a".repeat(30);
+    zs.push(v);
+    break;
+  }
+}
+// case: dispose_reads_a_block_binding_after_a_throw
+// error: 'v' doesn't live long enough: 'zs' still borrows it after its block ends
+class Shown {
+  constructor(public zs: Mut<Ref<string>[]>) {}
+  [Symbol.dispose](): void {
+    console.log(this.zs);
+  }
+}
+function fails(n: usize): void throws Error {
+  if (n > 0) throw new Error("failed");
+}
+function kept(): void throws Error {
+  let zs: Ref<string>[] = [];
+  using _shown = new Shown(zs);
+  {
+    const v = "a".repeat(30);
+    zs.push(v);
+    fails(v.length);
+    zs = [];
+  }
+}
+function main(): void {
+  try {
+    kept();
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: dispose_reads_a_variable_declared_later
+// error: 'v' doesn't live long enough: 'zs' still borrows it after its block ends
+class Shown {
+  constructor(public zs: Mut<Ref<string>[]>) {}
+  [Symbol.dispose](): void {
+    console.log(this.zs);
+  }
+}
+function main(): void {
+  let zs: Ref<string>[] = [];
+  using _shown = new Shown(zs);
+  const v = "a".repeat(30);
+  zs.push(v);
+}
+// case: dispose_reads_what_outlives_it
+// expect: [ 'a' ]
+// expect: []
+// expect: 1
+// expect: []
+class Shown {
+  constructor(public zs: Mut<Ref<string>[]>) {}
+  [Symbol.dispose](): void {
+    console.log(this.zs);
+  }
+}
+function main(): void {
+  const v = "a".repeat(1);
+  let zs: Ref<string>[] = [];
+  {
+    using _shown = new Shown(zs);
+    zs.push(v);
+  }
+  let ys: Ref<string>[] = [];
+  using _shown = new Shown(ys);
+  {
+    const w = "b".repeat(1);
+    ys.push(w);
+    ys = [];
+  }
+  let xs: Ref<string>[] = [];
+  const moved = new Shown(xs);
+  if (v.length > 0) gone(moved);
+  else gone(moved);
+  {
+    const w = "c".repeat(1);
+    xs.push(w);
+    console.log(xs.length);
+  }
+}
+function gone(_shown: Shown): void {}
+// case: await_using_reads_a_variable_declared_later
+// error: 'v' doesn't live long enough: 'zs' still borrows it after its block ends
+type Kept = Ref<string>[];
+class Shown {
+  constructor(public zs: Mut<Kept>) {}
+  async [Symbol.asyncDispose](): Promise<void> {
+    console.log(this.zs);
+  }
+}
+async function main(): Promise<void> {
+  let zs: Kept = [];
+  await using _shown = new Shown(zs);
+  const v = "a".repeat(30);
+  zs.push(v);
+}
+// case: await_using_reads_a_name_of_a_match_arm
+// error: 'v[...]' doesn't live long enough: 'zs' still borrows it after its block ends
+// error: '_shown' is disposed after that, and its '[Symbol.asyncDispose]' may still read it; declare '_shown' after what it reads
+type Kept = Ref<string>[];
+class Shown {
+  constructor(public zs: Mut<Kept>) {}
+  async [Symbol.asyncDispose](): Promise<void> {
+    console.log(this.zs);
+  }
+}
+async function main(): Promise<void> {
+  let zs: Kept = [];
+  await using _shown = new Shown(zs);
+  match (["a".repeat(30)]) {
+    case v => {
+      zs.push(v[0]);
+    },
+  };
+}
+// case: await_using_reads_a_caught_error
+// error: doesn't live long enough: 'zs' still borrows it after its block ends
+type Kept = Ref<string>[];
+class Shown {
+  constructor(public zs: Mut<Kept>) {}
+  async [Symbol.asyncDispose](): Promise<void> {
+    console.log(this.zs);
+  }
+}
+function fails(): void throws Error {
+  throw new Error("a".repeat(30));
+}
+async function main(): Promise<void> {
+  let zs: Kept = [];
+  await using _shown = new Shown(zs);
+  try {
+    fails();
+  } catch (e) {
+    zs.push(e.message);
+  }
+}
+// case: await_using_reads_a_block_binding_after_a_throw
+// error: 'v' doesn't live long enough: 'zs' still borrows it after its block ends
+type Kept = Ref<string>[];
+class Shown {
+  constructor(public zs: Mut<Kept>) {}
+  async [Symbol.asyncDispose](): Promise<void> {
+    console.log(this.zs);
+  }
+}
+async function kept(): Promise<void> throws Error {
+  let zs: Kept = [];
+  await using _shown = new Shown(zs);
+  {
+    const v = "a".repeat(30);
+    zs.push(v);
+    throw new Error("left");
+  }
+}
+async function main(): Promise<void> {
+  try {
+    await kept();
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: await_using_reads_what_outlives_it
+// expect: [ 'a' ]
+// expect: []
+// expect: [ 'a' ]
+type Kept = Ref<string>[];
+class Shown {
+  constructor(public zs: Mut<Kept>) {}
+  async [Symbol.asyncDispose](): Promise<void> {
+    console.log(this.zs);
+  }
+}
+async function main(): Promise<void> {
+  const v = "a".repeat(1);
+  let zs: Kept = [];
+  await using _outer = new Shown(zs);
+  zs.push(v);
+  {
+    let ys: Kept = [];
+    await using _shown = new Shown(ys);
+    ys.push(v);
+  }
+  let xs: Kept = [];
+  await using _emptied = new Shown(xs);
+  {
+    const w = "d".repeat(1);
+    xs.push(w);
+    xs = [];
+  }
+}
+// case: dispose_reads_a_list_emptied_first
+// expect: 1
+// expect: 0
+class Held {
+  zs: Ref<string>[] = [];
+  add(this: Mut<this>, z: Ref<string>): void {
+    this.zs.push(z);
+  }
+  [Symbol.dispose](): void {
+    console.log(this.zs.length);
+  }
+}
+function main(): void {
+  let held = new Held();
+  const v = "a".repeat(30);
+  held.add(v);
+  console.log(held.zs.length);
+  held.zs = [];
+}
+// case: dispose_reads_a_list_beside_one_emptied
+// error: 'v' doesn't live long enough: 'held' still borrows it after its block ends
+class Held {
+  zs: Ref<string>[] = [];
+  ys: Ref<string>[] = [];
+  add(this: Mut<this>, z: Ref<string>): void {
+    this.ys.push(z);
+  }
+  [Symbol.dispose](): void {
+    console.log(this.ys, this.zs.length);
+  }
+}
+function main(): void {
+  let held = new Held();
+  const v = "a".repeat(30);
+  held.add(v);
+  held.zs = [];
+}
+// case: await_using_reads_a_match_name_when_an_error_is_caught
+// error: matched value doesn't live long enough: 'zs' still borrows it after the 'if' ends
+type Kept = Ref<string>[];
+class Shown {
+  constructor(public zs: Mut<Kept>) {}
+  async [Symbol.asyncDispose](): Promise<void> {
+    console.log(this.zs);
+  }
+}
+async function main(): Promise<void> {
+  const held = new Rc<{ v: string[] | null }>({ v: ["a".repeat(30)] });
+  let zs: Kept = [];
+  try {
+    await using _shown = new Shown(zs);
+    if (held.v matches Some(v)) {
+      zs.push(v[0]);
+      throw new Error("left");
+    }
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: dispose_reads_a_list_filled_again_from_itself
+// error: 'v' doesn't live long enough: 'held' still borrows it after its block ends
+class Held {
+  zs: Ref<string>[] = [];
+  add(this: Mut<this>, z: Ref<string>): void {
+    this.zs.push(z);
+  }
+  [Symbol.dispose](): void {
+    console.log(this.zs);
+  }
+}
+function main(): void {
+  let held = new Held();
+  const v = "a".repeat(30);
+  held.add(v);
+  held.zs = held.zs.slice();
+}
+// case: dispose_cancelled_reads_its_frame
+// expect: first
+// expect: second
+// expect: 1
+// expect: third
+// expect: done
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+
+async function local(): Promise<void> {
+  const text: string = "first";
+  using note = new Note(text);
+  await sleep(100);
+  console.log(note.text);
+}
+
+async function given(note: Note): Promise<void> {
+  await sleep(100);
+  console.log(note.text);
+}
+
+async function lends(): Promise<void> {
+  const text: string = "second";
+  await given(new Note(text));
+  console.log(text);
+}
+
+function* closing(text: Ref<string>): Generator<i64> {
+  try {
+    yield 1;
+    yield 2;
+  } finally {
+    console.log(text);
+  }
+}
+
+async function loops(): Promise<void> {
+  const text: string = "third";
+  for (const n of closing(text)) {
+    console.log(n);
+    await sleep(100);
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([local(), sleep(10)]);
+  await Promise.race([lends(), sleep(10)]);
+  await Promise.race([loops(), sleep(10)]);
+  console.log("done");
+}
+// case: dispose_cancelled_newest_first
+// expect: c
+// expect: b
+// expect: a
+class Named {
+  constructor(public name: string) {}
+  [Symbol.dispose](): void {
+    console.log(this.name);
+  }
+}
+
+async function work(): Promise<void> {
+  using a = new Named("a");
+  using b = new Named("b");
+  {
+    using c = new Named("c");
+    await sleep(100);
+    console.log(a.name, b.name, c.name);
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}
+// case: dispose_after_what_it_reads_cancelled
+// error: 'v[...]' doesn't live long enough: 'note' still borrows it after its block ends
+// error: 'note' is dropped after that, and its '[Symbol.dispose]' may still read it
+// error: a task cancelled at this 'await' leaves from here
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+
+async function work(): Promise<void> {
+  const text: string = "outer";
+  let note = new Note(text);
+  {
+    const v = ["value".repeat(9)];
+    note = new Note(v[0]);
+    await sleep(100);
+    note = new Note(text);
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}
+// case: dispose_after_what_it_reads
+// error: 'v[...]' doesn't live long enough: 'note' still borrows it after its block ends
+// error: 'note' is dropped after that, and its '[Symbol.dispose]' may still read it
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+
+function main(): void {
+  const text: string = "outer";
+  let note = new Note(text);
+  {
+    const v = ["value".repeat(9)];
+    note = new Note(v[0]);
+  }
+}
+// case: dispose_after_what_it_reads_on_break
+// error: 'text' doesn't live long enough: 'note' still borrows it after its block ends
+// error: 'note' is dropped after that, and its '[Symbol.dispose]' may still read it
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+
+function main(): void {
+  const first: string = "first";
+  let note = new Note(first);
+  for (let i = 0; i < 3; i++) {
+    const text = `text ${i}`;
+    note = new Note(text);
+    if (i === 1) break;
+    note = new Note(first);
+  }
+}
+// case: dispose_replaced_before_what_it_reads_goes
+// expect: first
+// expect: caught
+// expect: text
+// expect: first
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+
+function fails(): void throws Error {
+  throw new Error("no");
+}
+
+function main(): void {
+  const first: string = "first";
+  let note = new Note(first);
+  {
+    const text = ["text"];
+    try {
+      note = new Note(text[0]);
+      fails();
+    } catch (e) {
+      console.log("caught");
+    }
+    note = new Note(first);
+  }
+}
+// case: dispose_reads_an_element_of_a_grown_array
+// error: cannot change 'zs' while 'note' borrows 'zs[...]' and is used later
+// error: 'note' is dropped at the end of its block, and its '[Symbol.dispose]' may still read 'zs[...]'
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+function main(): void {
+  let zs = ["a".repeat(30)];
+  const note = new Note(zs[0]);
+  for (let i = 0; i < 20; i++) zs.push("b".repeat(30));
+  console.log(zs.length);
+}
+// case: dispose_reads_a_part_a_call_gave
+// error: cannot change 'zs' while 'note' borrows 'zs' and is used later
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+function first(xs: Ref<string[]>): Ref<string> {
+  return xs[0]!;
+}
+function main(): void {
+  let zs = ["a".repeat(30)];
+  const note = new Note(first(zs));
+  zs.push("b".repeat(30));
+}
+// case: dispose_reads_a_narrowed_value_replaced
+// error: cannot change 'u' while 'note' borrows 'u' and is used later
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+function main(): void {
+  let u: string | i64 = "a".repeat(30);
+  if (typeof u === "string") {
+    const note = new Note(u);
+    u = 3;
+  }
+}
+// case: dispose_changes_what_an_older_disposer_reads
+// error: 'zs' can't stay borrowed by 'note', since a value dropped before that borrow ends may change it
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+class Log {
+  constructor(public lines: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    for (let i = 0; i < 20; i++) this.lines.push("end");
+  }
+}
+function first(xs: Ref<string[]>): Ref<string> {
+  return xs[0]!;
+}
+function main(): void {
+  const text = "text";
+  let zs = ["a".repeat(30)];
+  let note = new Note(text);
+  const log = new Log(zs);
+  note = new Note(first(zs));
+}
+// case: dispose_changes_a_whole_value_in_use
+// expect: two
+// expect: 2
+// expect: 3
+// expect: [ 'one', 'two', 'end' ]
+// expect: first
+// expect: 1
+// expect: 2
+class Log {
+  constructor(public lines: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    this.lines.push("end");
+    console.log(this.lines.length);
+  }
+}
+class Kept {
+  lines: string[] = [];
+  run(this: Mut<this>): void {
+    using log = new Log(this.lines);
+    this.lines.push("first");
+    console.log(this.lines[0]);
+    console.log(this.lines.length);
+  }
+}
+function main(): void {
+  let zs = ["one"];
+  {
+    using log = new Log(zs);
+    zs.push("two");
+    console.log(zs[1]);
+    console.log(zs.length);
+  }
+  console.log(zs);
+  let kept = new Kept();
+  kept.run();
+}
+// case: dispose_cancelled_reads_through_a_variable
+// error: 'v[...]' doesn't live long enough: 'z' still borrows it after its block ends
+// error: a task cancelled at this 'await' leaves from here
+class Show {
+  constructor(public all: Ref<Ref<string>[]>) {}
+  [Symbol.dispose](): void {
+    console.log(this.all);
+  }
+}
+
+async function work(): Promise<void> {
+  let z: Ref<string>[] = [];
+  using shown = new Show(z);
+  try {
+    const v = ["value".repeat(9)];
+    z.push(v[0]);
+    await sleep(100);
+    z = [];
+  } finally {
+    console.log("ended");
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}
+// case: dispose_cancelled_reads_what_a_loop_made
+// error: 'z' would keep borrowing this temporary
+// error: '[Symbol.dispose]' may still read it
+class Item {
+  constructor(public name: string) {}
+}
+
+class Show {
+  constructor(public all: Ref<Ref<string>[]>) {}
+  [Symbol.dispose](): void {
+    console.log(this.all);
+  }
+}
+
+async function work(): Promise<void> {
+  let z: Ref<string>[] = [];
+  using shown = new Show(z);
+  try {
+    for (const item of [new Item("item".repeat(9))]) {
+      z.push(item.name);
+      await sleep(100);
+      z = [];
+    }
+  } finally {
+    console.log("ended");
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}
+// case: dispose_in_a_call_of_what_a_race_lost
+// expect: closed value
+// expect: race over
+// expect: closed value
+// expect: any over
+// expect: closed value
+// expect: rejected
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+async function holding(text: Ref<string>): Promise<void> {
+  using note = new Note(text);
+  await sleep(500);
+}
+
+async function calling(): Promise<void> {
+  const text = "value".repeat(20);
+  await holding(text);
+}
+
+async function failing(): Promise<void> throws Error {
+  await sleep(10);
+  throw new Error("no");
+}
+
+async function main(): Promise<void> {
+  await Promise.race([calling(), sleep(10)]);
+  console.log("race over");
+  await Promise.any([calling(), sleep(10)]);
+  console.log("any over");
+  try {
+    await Promise.all([calling(), failing()]);
+  } catch (e) {
+    console.log("rejected");
+  }
+}
+// case: dispose_in_nested_calls_of_what_a_race_lost
+// expect: closed inner
+// expect: closed outer
+// expect: over
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+async function holding(text: Ref<string>): Promise<void> {
+  using note = new Note(text);
+  await sleep(500);
+}
+
+async function calling(): Promise<void> {
+  const outer = "outer".repeat(20);
+  using note = new Note(outer);
+  {
+    const inner = "inner".repeat(20);
+    await holding(inner);
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([calling(), sleep(10)]);
+  console.log("over");
+}
+// case: dispose_across_an_async_yield
+// expect: 1
+// expect: 2
+// expect: closed value
+// expect: 1
+// expect: closed value
+// expect: 1
+// expect: 2
+// expect: end
+// expect: closed value
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+async function* counted(): AsyncGenerator<i64> {
+  const text = "value".repeat(20);
+  using note = new Note(text);
+  yield 1;
+  yield 2;
+}
+
+async function step<G extends AsyncGenerator<i64>>(from: Mut<G>): Promise<void> {
+  const next = await from.next();
+  if (next.done === false) console.log(next.value);
+}
+
+async function main(): Promise<void> {
+  for await (const n of counted()) console.log(n);
+  for await (const n of counted()) {
+    console.log(n);
+    break;
+  }
+  let one = counted();
+  await step(one);
+  let moved = [one];
+  await step(moved[0]);
+  console.log("end");
+}
+// case: dispose_across_an_async_yield_is_not_copied
+// error: can't clone a 'Note', or a value holding one
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text);
+  }
+}
+
+async function* counted(): AsyncGenerator<i64> {
+  const text = "value".repeat(20);
+  using note = new Note(text);
+  yield 1;
+}
+
+async function main(): Promise<void> {
+  const all = [counted()];
+  const copies = all.clone();
+}
+// case: dispose_reads_a_tested_name_after_a_loop_using
+// expect: closed value
+// expect: end
+type Item = { kind: "named"; names: string[] } | { kind: "none" };
+
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+function item(): Item {
+  return { kind: "named", names: ["value".repeat(20)] };
+}
+
+async function work(): Promise<void> {
+  let total = 0;
+  const held = new Rc<{ item: Item }>({ item: item() });
+  if (held.item matches { kind: "named", names }) {
+    using note = new Note(names[0]!);
+    for (let i = 0; i < 20_000_000; i++) total += i % 3;
+  }
+}
+
+async function others(): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    await sleep(2);
+    let made: string[] = [];
+    for (let j = 0; j < 30; j++) made.push(String(j).repeat(20));
+  }
+}
+
+async function main(): Promise<void> {
+  const rest = spawn(others());
+  await spawn(work());
+  rest.abort();
+  console.log("end");
+}
+// case: dispose_reads_a_tested_name_after_a_loop_const
+// expect: closed value
+// expect: end
+type Item = { kind: "named"; names: string[] } | { kind: "none" };
+
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+function item(): Item {
+  return { kind: "named", names: ["value".repeat(20)] };
+}
+
+async function work(): Promise<void> {
+  let total = 0;
+  const held = new Rc<{ item: Item }>({ item: item() });
+  if (held.item matches { kind: "named", names }) {
+    const note = new Note(names[0]!);
+    for (let i = 0; i < 20_000_000; i++) total += i % 3;
+  }
+}
+
+async function others(): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    await sleep(2);
+    let made: string[] = [];
+    for (let j = 0; j < 30; j++) made.push(String(j).repeat(20));
+  }
+}
+
+async function main(): Promise<void> {
+  const rest = spawn(others());
+  await spawn(work());
+  rest.abort();
+  console.log("end");
+}
+// case: dispose_reads_a_tested_name_after_a_loop_else_if
+// expect: closed value
+// expect: end
+type Item = { kind: "named"; names: string[] } | { kind: "none" };
+
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+function item(): Item {
+  return { kind: "named", names: ["value".repeat(20)] };
+}
+
+async function work(): Promise<void> {
+  let total = 0;
+  const held = new Rc<{ item: Item }>({ item: item() });
+  if (held.item matches { kind: "none" }) {
+    total = 1;
+  } else if (held.item matches { kind: "named", names }) {
+    using note = new Note(names[0]!);
+    for (let i = 0; i < 20_000_000; i++) total += i % 3;
+  }
+}
+
+async function others(): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    await sleep(2);
+    let made: string[] = [];
+    for (let j = 0; j < 30; j++) made.push(String(j).repeat(20));
+  }
+}
+
+async function main(): Promise<void> {
+  const rest = spawn(others());
+  await spawn(work());
+  rest.abort();
+  console.log("end");
+}
+// case: dispose_reads_a_tested_name_after_a_loop_while
+// expect: closed value
+// expect: end
+type Item = { kind: "named"; names: string[] } | { kind: "none" };
+
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+function item(): Item {
+  return { kind: "named", names: ["value".repeat(20)] };
+}
+
+async function work(): Promise<void> {
+  let total = 0;
+  const held = new Rc<{ item: Item }>({ item: item() });
+  if (held.item matches { kind: "named", names }) {
+    using note = new Note(names[0]!);
+    let i = 0;
+    while (i < 20_000_000) {
+      i++;
+      total += i % 3;
+    }
+  }
+}
+
+async function others(): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    await sleep(2);
+    let made: string[] = [];
+    for (let j = 0; j < 30; j++) made.push(String(j).repeat(20));
+  }
+}
+
+async function main(): Promise<void> {
+  const rest = spawn(others());
+  await spawn(work());
+  rest.abort();
+  console.log("end");
+}
+// case: dispose_reads_a_tested_name_after_a_loop_in_an_object
+// expect: 1
+// expect: closed value
+// expect: end
+type Item = { kind: "named"; names: string[] } | { kind: "none" };
+
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+function item(): Item {
+  return { kind: "named", names: ["value".repeat(20)] };
+}
+
+async function work(): Promise<void> {
+  let total = 0;
+  const held = new Rc<{ item: Item }>({ item: item() });
+  if (held.item matches { kind: "named", names }) {
+    const pair = { note: new Note(names[0]!), count: 1 };
+    console.log(pair.count);
+    for (let i = 0; i < 20_000_000; i++) total += i % 3;
+  }
+}
+
+async function others(): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    await sleep(2);
+    let made: string[] = [];
+    for (let j = 0; j < 30; j++) made.push(String(j).repeat(20));
+  }
+}
+
+async function main(): Promise<void> {
+  const rest = spawn(others());
+  await spawn(work());
+  rest.abort();
+  console.log("end");
+}
+// case: dispose_reads_a_tested_name_after_a_loop_in_an_array
+// expect: closed value
+// expect: end
+type Item = { kind: "named"; names: string[] } | { kind: "none" };
+
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+function item(): Item {
+  return { kind: "named", names: ["value".repeat(20)] };
+}
+
+async function work(): Promise<void> {
+  let total = 0;
+  const held = new Rc<{ item: Item }>({ item: item() });
+  if (held.item matches { kind: "named", names }) {
+    let notes: Note[] = [];
+    notes.push(new Note(names[0]!));
+    for (let i = 0; i < 20_000_000; i++) total += i % 3;
+  }
+}
+
+async function others(): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    await sleep(2);
+    let made: string[] = [];
+    for (let j = 0; j < 30; j++) made.push(String(j).repeat(20));
+  }
+}
+
+async function main(): Promise<void> {
+  const rest = spawn(others());
+  await spawn(work());
+  rest.abort();
+  console.log("end");
+}
+// case: dispose_of_a_match_subject_reads_what_an_arm_replaces
+// error: error[E0203]: cannot change 'xs' while a temporary borrows 'xs[...]' and is used later
+// error: dropped at the end of the statement it is made in, and its '[Symbol.dispose]' may still read 'xs[...]'
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function main() {
+  let xs = ["one"];
+  match (new Note(xs[0], "a")) {
+    case _ => {
+      xs = ["two"];
+    }
+  };
+}
+// case: dispose_reads_what_an_arm_replaces_for_a_field_of_a_subject
+// error: error[E0203]: cannot change 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function main() {
+  let xs = ["one"];
+  match (new Note(xs[0], "a").name) {
+    case _ => {
+      xs = ["two"];
+    }
+  };
+}
+// case: dispose_reads_what_an_arm_replaces_for_a_chosen_subject
+// error: error[E0203]: cannot change 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function main() {
+  let xs = ["one"];
+  match (xs.length > 0 ? new Note(xs[0], "a") : new Note(xs[0], "b")) {
+    case _ => {
+      xs = ["two"];
+    }
+  };
+}
+// case: dispose_of_a_match_subject_reads_what_a_guard_empties
+// error: error[E0203]: cannot mutably lend 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function main() {
+  let xs = ["one"];
+  match (new Note(xs[0], "a")) {
+    case _ if empty(xs) === 0 => {},
+    case _ => {}
+  };
+}
+// case: dispose_of_a_match_subject_reads_what_a_finally_replaces
+// error: error[E0203]: cannot change 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+async function work(): Promise<void> {
+  let xs = ["one"];
+  match (new Note(xs[0], "a")) {
+    case _ => {
+      out: {
+        try {
+          while (true) await sleep(100);
+        } finally {
+          xs = ["two"];
+          break out;
+        }
+      }
+    }
+  };
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(1)]);
+}
+// case: dispose_of_a_match_subject_reads_what_a_method_replaces
+// error: error[E0203]: cannot mutably lend 'this' while a temporary borrows 'this.xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+class Store {
+  xs: string[] = ["one"];
+  reset(this: Mut<this>): void {
+    this.xs = ["two"];
+  }
+  run(this: Mut<this>): void {
+    match (new Note(this.xs[0], "a")) {
+      case _ => {
+        this.reset();
+      }
+    };
+  }
+}
+
+function main() {
+  let s = new Store();
+  s.run();
+}
+// case: dispose_of_a_temporary_reads_what_a_later_operand_empties
+// error: error[E0203]: cannot mutably lend 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function main() {
+  let xs = ["one"];
+  console.log(size(new Note(xs[0], "a")) + empty(xs));
+}
+// case: dispose_of_a_temporary_reads_what_a_later_argument_empties
+// error: error[E0203]: cannot mutably lend 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function main() {
+  let xs = ["one"];
+  console.log(new Note(xs[0], "a").name, empty(xs));
+}
+// case: dispose_of_a_temporary_reads_what_a_later_branch_empties
+// error: error[E0203]: cannot mutably lend 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function main() {
+  let xs = ["one"];
+  console.log(new Note(xs[0], "a").name === "a" ? empty(xs) : 1);
+}
+// case: dispose_of_a_temporary_reads_what_a_later_case_test_empties
+// error: error[E0203]: cannot mutably lend 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function main() {
+  let xs = ["one"];
+  switch (new Note(xs[0], "a").name.length) {
+    case empty(xs):
+      break;
+    default:
+  }
+}
+// case: dispose_of_a_temporary_reads_what_a_later_pipe_empties
+// error: error[E0203]: cannot mutably lend 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function main() {
+  let xs = ["one"];
+  console.log(new Note(xs[0], "a") |> size(%) + empty(xs));
+}
+// case: dispose_of_a_temporary_reads_what_a_chained_argument_empties
+// error: error[E0203]: cannot mutably lend 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function find(text: Ref<string>): Note | null {
+  return new Note(text, "a");
+}
+
+function main() {
+  let xs = ["one"];
+  console.log(find(xs[0])?.name.at(empty(xs) as i64));
+}
+// case: dispose_of_a_temporary_reads_what_a_callback_replaces
+// error: error[E0203]: cannot mutably lend 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function then(_n: usize, f: () => void): void {
+  f();
+}
+
+function main() {
+  let xs = ["one"];
+  then(size(new Note(xs[0], "a")), () => {
+    xs = ["two"];
+  });
+}
+// case: dispose_of_a_temporary_before_what_it_reads_changes
+// expect: closed side one
+// expect: 4
+// expect: closed if two
+// expect: closed switch three
+// expect: closed while four
+// expect: closed of five
+// expect: closed u six
+// expect: 1
+// expect: closed match six
+// expect: closed whole nine
+// expect: seven
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function add(a: usize, b: usize): usize {
+  return a + b;
+}
+
+function main() {
+  let xs = ["one"];
+  console.log(add(xs.length > 0 ? size(new Note(xs[0], "side")) : 0, empty(xs)));
+  xs = ["two"];
+  if (new Note(xs[0], "if").name === "if") xs = ["three"];
+  switch (new Note(xs[0], "switch").name) {
+    case "switch":
+      xs = ["four"];
+  }
+  while (size(new Note(xs[0], "while")) > 0) {
+    xs = ["five"];
+    break;
+  }
+  for (const c of new Note(xs[0], "of").name) xs = [c];
+  for (let i: usize = 0; i < 1; i += size(new Note(xs[0], "u"))) xs = ["six"];
+  try {
+    match (new Note(xs[0], "match")) {
+      case _ => {
+        console.log(xs.length);
+        throw new Error("no");
+      }
+    };
+  } catch (_e) {
+    xs = ["seven"];
+  }
+  let whole = "eight";
+  match (new Note(whole, "whole")) {
+    case _ => {
+      whole = "nine";
+    }
+  };
+  console.log(xs[0]);
+}
+// case: dispose_of_a_match_subject_across_a_yield
+// expect: 2
+// expect: closed a oneone
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function* steps(): Generator<i64> {
+  const text = "one".repeat(2);
+  match ([new Note(text, "a")]) {
+    case _ => {
+      yield 1;
+      yield 2;
+    }
+  };
+}
+
+function started(): Generator<i64> {
+  let g = steps();
+  g.next();
+  return g;
+}
+
+function main() {
+  const g = started();
+  for (const v of g) console.log(v);
+}
+// case: dispose_changes_what_a_borrow_made_before_it_refers_to
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+// error: 'c' is dropped at the end of its block, and its '[Symbol.dispose]' may change 'xs[...]'; clone what you need, borrow it after that, or give it only the part it changes
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let r: Ref<string>[] = [];
+  {
+    using c = new Clear(xs);
+    r.push(xs[0]);
+  }
+  console.log(r[0]);
+}
+// case: dispose_of_a_const_changes_what_is_borrowed
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let r: Ref<string>[] = [];
+  {
+    const _c = new Clear(xs);
+    r.push(xs[0]);
+  }
+  console.log(r[0]);
+}
+// case: dispose_of_a_field_changes_what_is_borrowed
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let r: Ref<string>[] = [];
+  {
+    const _c = { held: [new Clear(xs)] };
+    r.push(xs[0]);
+  }
+  console.log(r[0]);
+}
+// case: dispose_through_a_call_changes_what_is_borrowed
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function wipe(v: Mut<string[]>): void {
+  v.pop();
+}
+
+class Wipe {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    wipe(this.v);
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let r: Ref<string>[] = [];
+  {
+    using c = new Wipe(xs);
+    r.push(xs[0]);
+  }
+  console.log(r[0]);
+}
+// case: dispose_of_a_match_subject_changes_what_an_arm_borrows
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+// error: this value is dropped at the end of the statement it is made in, and its '[Symbol.dispose]' may change 'xs[...]'; keep it to the end of the block with 'using', as in 'using t = ...;', clone what you need, borrow it after that, or give it only the part it changes
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let r: Ref<string>[] = [];
+  match (new Clear(xs).v.length) {
+    case _ => {
+      r.push(xs[0]);
+    }
+  };
+  console.log(r[0]);
+}
+// case: dispose_of_a_capture_changes_what_is_borrowed
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let r: Ref<string>[] = [];
+  {
+    const c = new Clear(xs);
+    const f = move () => {
+      console.log(c.v.length);
+    };
+    f();
+    r.push(xs[0]);
+  }
+  console.log(r[0]);
+}
+// case: dispose_changes_what_a_borrow_past_a_break_refers_to
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let r: Ref<string>[] = [];
+  for (const _i of [1, 2]) {
+    using c = new Clear(xs);
+    r.push(xs[0]);
+    break;
+  }
+  console.log(r[0]);
+}
+// case: dispose_changes_what_a_catch_reads
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let r: Ref<string>[] = [];
+  try {
+    using c = new Clear(xs);
+    r.push(xs[0]);
+    throw new Error("no");
+  } catch (_e) {
+    console.log(r[0]);
+  }
+  console.log(r[0]);
+}
+// case: dispose_changes_what_a_finally_reads_after_a_cancel
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+// error: a task cancelled at this 'await' leaves from here
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+async function work(): Promise<void> {
+  let xs = ["one"];
+  let r: Ref<string>[] = [];
+  try {
+    using c = new Clear(xs);
+    r.push(xs[0]);
+    await sleep(100);
+    r = [];
+  } finally {
+    if (r.length > 0) console.log(r[0]);
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(1)]);
+}
+// case: dispose_changes_what_a_return_gives
+// error: error[E0203]: can't give away a borrow of 'xs[...]' here, since a value dropped after this may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function first(xs: Mut<string[]>): Ref<string> {
+  using c = new Clear(xs);
+  return xs[0];
+}
+
+function main() {
+  let xs = ["one"];
+  console.log(first(xs));
+}
+// case: dispose_changes_what_this_keeps
+// error: error[E0203]: can't give away a borrow of 'xs[...]' here, since a value dropped after this may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+class Keep {
+  r: Ref<string>;
+  constructor(xs: Mut<string[]>) {
+    using c = new Clear(xs);
+    this.r = xs[0];
+  }
+}
+
+function main() {
+  let xs = ["one"];
+  console.log(new Keep(xs).r);
+}
+// case: dispose_changes_what_a_yield_gives
+// error: error[E0203]: can't give away a borrow of 'xs[...]' here, since a value dropped after this may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function* each(xs: Mut<string[]>): Generator<Ref<string>> {
+  using c = new Clear(xs);
+  yield xs[0];
+}
+
+function main() {
+  let xs = ["one"];
+  for (const s of each(xs)) console.log(s);
+}
+// case: dispose_awaited_changes_what_is_borrowed
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+// error: 'c' is disposed at the end of its block, and its '[Symbol.asyncDispose]' may change 'xs[...]'; clone what you need, borrow it after that, or give it only the part it changes
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  async [Symbol.asyncDispose](this: Mut<this>): Promise<void> {
+    await sleep(1);
+    this.v.pop();
+  }
+}
+
+async function main(): Promise<void> {
+  let xs = ["one"];
+  let r: Ref<string>[] = [];
+  {
+    await using c = new Clear(xs);
+    r.push(xs[0]);
+  }
+  console.log(r[0]);
+}
+// case: dispose_finally_of_a_generator_changes_what_is_borrowed
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+// error: 'g' is dropped at the end of its block, and a 'finally' in a generator it holds may change 'xs[...]'
+function* drain(xs: Mut<string[]>): Generator<i64> {
+  try {
+    yield 1;
+  } finally {
+    xs.pop();
+  }
+}
+
+function main() {
+  let xs = ["one"];
+  let r: Ref<string>[] = [];
+  {
+    let g = drain(xs);
+    g.next();
+    r.push(xs[0]);
+  }
+  console.log(r[0]);
+}
+// case: dispose_changing_what_no_later_borrow_reads
+// expect: 1 a
+// expect: 0
+// expect: left 2
+// expect: one
+// expect: one two
+// expect: three
+// expect: 0
+// expect: row 0
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+type Count = { depth: i64; names: string[] };
+
+class Deeper {
+  constructor(public c: Mut<Count>) {
+    this.c.depth += 1;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    this.c.depth -= 1;
+  }
+}
+
+class Report {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](): void {
+    console.log("left", this.v.length);
+  }
+}
+
+class Store {
+  count: Count = { depth: 0, names: [] };
+  rows: string[] = ["row"];
+  first(this: Mut<this>): Ref<string> {
+    using d = new Deeper(this.count);
+    return this.rows[0];
+  }
+}
+
+function emptied(xs: Mut<string[]>): Mut<string[]> {
+  {
+    using c = new Clear(xs);
+    console.log(xs[0]);
+  }
+  xs.push("new");
+  using d = new Clear(xs);
+  return xs;
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let counts: Ref<Count>[] = [];
+  let count: Count = { depth: 0, names: ["a"] };
+  {
+    using d = new Deeper(count);
+    counts.push(count);
+    console.log(count.depth, count.names[0]);
+  }
+  console.log(counts[0].depth);
+  let kept: Ref<string>[] = [];
+  {
+    using p = new Report(xs);
+    kept.push(xs[0]);
+  }
+  console.log(kept[0]);
+  {
+    using c = new Clear(xs);
+    let r: Ref<string>[] = [];
+    r.push(xs[0]);
+    const own = xs[1].clone();
+    console.log(r[0], own);
+  }
+  xs.push("three");
+  console.log(emptied(xs).length);
+  let s = new Store();
+  console.log(s.first(), s.count.depth);
+}
+
+// case: dispose_inherited_own_method
+// expect: drop q1 a1
+// expect: a1
+// expect: drop q2 a2!
+// expect: a2!
+// expect: drop q3 a3
+// expect: a3 a3
+// expect: drop q4 a4!
+// expect: a4!
+// expect: drop q5 a5
+// expect: a5
+// expect: drop q6 a6
+// expect: drop q7 a7?
+// expect: a7?
+// expect: drop q8 a8
+// expect: a8
+// expect: drop q9 a9!
+// expect: a9!
+// expect: end
+// expect: drop q0 a0
+// A method of a base that takes its object over takes the whole of an instance whose class has a
+// disposer, which runs once, with every field still there, when the method lets go of it.
+class Base {
+  a: string;
+  xs: i64[];
+  constructor(k: i64) {
+    this.a = `a${k}`;
+    this.xs = [k];
+  }
+  now(this: Own<this>): string {
+    return this.a;
+  }
+  changed(this: Own<this>): string {
+    this.a += "!";
+    return this.a;
+  }
+  twice(this: Own<this>): string {
+    const f = () => this.a;
+    return `${f()} ${f()}`;
+  }
+  chain(this: Own<this>): string {
+    return this.changed();
+  }
+  failing(this: Own<this>): string throws Error {
+    this.a += "?";
+    if (this.xs.length > 0) throw new Error(this.a);
+    return this.a;
+  }
+  // Never called, so its move doesn't refuse 'Held'.
+  take(this: Own<this>): i64[] {
+    return this.xs;
+  }
+}
+class Held extends Base {
+  q: string;
+  constructor(k: i64) {
+    super(k);
+    this.q = `q${k}`;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.q} ${this.a}`);
+  }
+  up(this: Own<this>): string {
+    return super.changed();
+  }
+}
+class Kept extends Held {
+  zs: string[] = ["z"];
+}
+interface Now {
+  now(this: Own<this>): string;
+}
+function generic<T extends Now>(x: T): string {
+  return x.now();
+}
+function maybe(k: i64): Held | null {
+  return k > 0 ? new Held(k) : null;
+}
+function main() {
+  const last = new Held(0);
+  const e = new Held(1);
+  shown(e.now());
+  shown(new Held(2).changed());
+  shown(new Held(3).twice());
+  shown(new Held(4).chain());
+  shown(new Kept(5).now());
+  {
+    const _unused = new Held(6);
+  }
+  try {
+    console.log(new Held(7).failing());
+  } catch (error) {
+    console.log(error.message);
+  }
+  shown(generic(new Held(8)));
+  const m = maybe(9);
+  if (m !== null) shown(m.up());
+  console.log("end");
+}
+function shown(s: string): void {
+  console.log(s);
+}
+
+// case: dispose_inherited_own_async
+// expect: a1w
+// expect: a1w end
+// expect: drop a1w end
+// expect: got a1w
+// expect: a2
+// expect: drop a2
+// expect: made
+// expect: drop a3
+// expect: drop a4
+// expect: caught
+// expect: drop a5
+// expect: got a5
+// expect: end
+// An async method or a generator of a base takes the whole instance over too, run to its end,
+// left part way or never started, and a call whose argument throws drops the instance made for it.
+class Base {
+  a: string;
+  constructor(k: i64) {
+    this.a = `a${k}`;
+  }
+  async later(this: Own<this>): Promise<string> {
+    this.a += "w";
+    await sleep(1);
+    console.log(this.a);
+    const a = this.a;
+    this.a += " end";
+    console.log(this.a);
+    return a;
+  }
+  *each(this: Own<this>): Generator<string> {
+    yield this.a;
+    this.a += " more";
+    yield this.a;
+  }
+  plus(this: Own<this>, n: i64): string {
+    return `${this.a}${n}`;
+  }
+  now(this: Own<this>): string {
+    return this.a;
+  }
+}
+class Held extends Base {
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.a}`);
+  }
+}
+function failing(k: i64): i64 throws Error {
+  if (k > 0) throw new Error("no");
+  return k;
+}
+function maybe(k: i64): Held | null {
+  return k > 0 ? new Held(k) : null;
+}
+async function main(): Promise<void> {
+  const e = new Held(1);
+  const s = await e.later();
+  console.log(`got ${s}`);
+  for (const x of new Held(2).each()) {
+    console.log(x);
+    break;
+  }
+  {
+    const _unused = new Held(3).each();
+    console.log("made");
+  }
+  try {
+    console.log(new Held(4).plus(failing(process.argv.length as i64)));
+  } catch (error) {
+    console.log("caught");
+  }
+  const got = maybe(5)?.now();
+  console.log(`got ${got ?? "none"}`);
+  console.log("end");
+}
+
+// case: dispose_inherited_own_moves
+// error: 'this.xs' can't be moved out of 'this': 'Held' has a '[Symbol.dispose]' method, which runs on the whole value when it is dropped
+class Base {
+  xs: i64[] = [1];
+  take(this: Own<this>): i64[] {
+    return this.xs;
+  }
+}
+class Held extends Base {
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.xs.length}`);
+  }
+}
+function main() {
+  const e = new Held();
+  console.log(e.take().length);
+}
+
+// case: dispose_inherited_own_returned
+// error: 'Held' extends 'Base' by embedding one, so its 'this' can't be returned as 'Base'; write the return type as 'this'
+class Base {
+  xs: i64[] = [1];
+  same(this: Own<this>): Base {
+    return this;
+  }
+}
+class Held extends Base {
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.xs.length}`);
+  }
+}
+function main() {
+  const e = new Held();
+  console.log(e.same().xs.length);
+}
+
+// case: dispose_inherited_own_generic
+// expect: drop 1 a
+// expect: a
+// expect: drop 1 ap
+// expect: ap
+// expect: drop 1 a
+// expect: a
+// expect: drop 1 abstract!
+// expect: abstract!
+// expect: drop 1 aup
+// expect: aup
+// expect: drop 1 abstract by 2
+// expect: abstract by 2
+// expect: end
+// A generic class, one extending it and one extending an abstract class each take the whole
+// instance over through the base's method, `super.` calls too.
+class Base<T> {
+  a: string = "a";
+  v: T;
+  constructor(v: T) {
+    this.v = v;
+  }
+  plus(this: Own<this>, p: string): string {
+    this.a += p;
+    return this.a;
+  }
+  now(this: Own<this>): string {
+    return this.a;
+  }
+}
+class Held<T> extends Base<T> {
+  all: T[];
+  constructor(v: T, w: T) {
+    super(v);
+    this.all = [w];
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.all.length} ${this.a}`);
+  }
+  now(this: Own<this>): string {
+    return super.now();
+  }
+}
+class Kept<T> extends Held<T> {
+  up(this: Own<this>): string {
+    return super.plus("up");
+  }
+}
+abstract class Shape {
+  a: string = "abstract";
+  loud(this: Own<this>): string {
+    this.a += "!";
+    return this.a;
+  }
+  by(this: Own<this>, k: i64): string;
+  by(this: Own<this>, k: string): string;
+  by(this: Own<this>, k: i64 | string): string {
+    this.a += typeof k === "string" ? k : ` by ${k}`;
+    return this.a;
+  }
+}
+class Square extends Shape {
+  sides: i64[] = [1];
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.sides.length} ${this.a}`);
+  }
+}
+function main() {
+  const one = new Held<i64>(1, 2);
+  shown(one.now());
+  shown(new Held("x", "y").plus("p"));
+  shown(new Kept<string[]>(["x"], ["y"]).now());
+  shown(new Square().loud());
+  shown(new Kept(1, 2).up());
+  shown(new Square().by(2));
+  console.log("end");
+}
+function shown(s: string): void {
+  console.log(s);
+}
+
+// case: dispose_inherited_own_lends
+// expect: a1 lent
+// expect: true a1! a1!
+// expect: a1!? cb
+// expect: closed q1 a1!?. 1
+// expect: got a1!?.
+// expect: later a2~
+// expect: closed q2 a2~ 1
+// expect: a2~
+// expect: each a3
+// expect: a3+
+// expect: closed q3 a3+ 1
+// expect: closed q4 a4 1
+// expect: 2 a4 a4
+// expect: 5
+// expect: closed q5 new 1
+// expect: new
+// expect: closed q6 a6 1
+// expect: a6 lent
+// expect: end
+// A base's method that takes its object over may lend it as the base, in a class with a disposer
+// too: what is lent is the base's part, so what a `Mut` changes there the disposer sees.
+class Base {
+  a: string;
+  xs: i64[] = [1];
+  constructor(a: string) {
+    this.a = a;
+  }
+  same(o: Ref<Base>): boolean {
+    return this.a === o.a;
+  }
+  static shown(o: Ref<Base>): string {
+    return o.a;
+  }
+  run(this: Own<this>, f: (b: Mut<Base>) => string): string {
+    console.log(lent(this));
+    marked(this, "!");
+    const b: Ref<Base> = this;
+    console.log(`${this.same(this)} ${Base.shown(this)} ${b.a}`);
+    console.log(f(this));
+    const add = () => marked(this, ".");
+    add();
+    return `got ${this.a}`;
+  }
+  async later(this: Own<this>): Promise<string> {
+    const b: Mut<Base> = this;
+    await sleep(1);
+    marked(b, "~");
+    console.log(await waited(this));
+    return this.a;
+  }
+  *each(this: Own<this>): Generator<string> {
+    yield `each ${lent(this).slice(0, 2)}`;
+    marked(this, "+");
+    yield Base.shown(this);
+  }
+  picked(this: Own<this>): string {
+    const all: Ref<Base>[] = [this, this];
+    return `${all.length} ${chosen(this)} ${chosen(this, 1)}`;
+  }
+  inferred(this: Own<this>): string {
+    return applied(this, lent);
+  }
+  replaced(this: Own<this>): string {
+    let me = this;
+    renewed(me);
+    return me.a;
+  }
+}
+function applied<T>(b: Ref<T>, f: (b: Ref<T>) => string): string {
+  return f(b);
+}
+function lent(b: Ref<Base>): string {
+  return `${b.a} lent`;
+}
+function marked(b: Mut<Base>, by: string): void {
+  b.a += by;
+}
+function renewed(b: Mut<Base>): void {
+  console.log(b.xs.length + 4);
+  b.a = "new";
+}
+async function waited(b: Ref<Base>): Promise<string> {
+  await sleep(1);
+  return `later ${b.a}`;
+}
+function chosen(b: Ref<Base>): string;
+function chosen(b: Ref<Base>, n: i64): string;
+function chosen(b: Ref<Base>, n: i64 = 0): string {
+  return n > 1 ? "" : b.a;
+}
+class Middle extends Base {
+  q: string;
+  constructor(k: i64) {
+    super(`a${k}`);
+    this.q = `q${k}`;
+  }
+}
+class Held extends Middle {
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`closed ${this.q} ${this.a} ${this.xs.length}`);
+  }
+}
+async function main(): Promise<void> {
+  const e = new Held(1);
+  const got = e.run((b) => {
+    b.a += "?";
+    return `${b.a} cb`;
+  });
+  console.log(got);
+  const s = await new Held(2).later();
+  console.log(s);
+  for (const x of new Held(3).each()) console.log(x);
+  const picked = new Held(4).picked();
+  console.log(picked);
+  const r = new Held(5).replaced();
+  console.log(r);
+  const i = new Held(6).inferred();
+  console.log(i);
+  console.log("end");
+}
+
+// case: dispose_inherited_own_stores
+// error: 'Held' extends 'Base' by embedding one, so it can't be used as 'Base'
+class Base {
+  xs: i64[] = [1];
+  into(this: Own<this>, all: Mut<Base[]>): void {
+    all.push(this);
+  }
+}
+class Held extends Base {
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.xs.length}`);
+  }
+}
+function main() {
+  let all: Base[] = [];
+  new Held().into(all);
+  console.log(all.length);
+}
+
+// case: dispose_inherited_own_outlives
+// error: cannot move 'this' while 'last' borrows 'this' and is used later
+class Base {
+  xs: i64[] = [1];
+  kept(this: Own<this>): i64 {
+    let last: Ref<Base> = this;
+    this.gone();
+    return last.xs[0]!;
+  }
+  gone(this: Own<this>): void {}
+}
+class Held extends Base {
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.xs.length}`);
+  }
+}
+function main() {
+  console.log(new Held().kept());
+}
+
+// case: dispose_inherited_own_lends_generic
+// expect: closed 2
+// expect: 2 2
+// A generic function's type argument is read from the base's part too.
+class Box<T> {
+  all: T[];
+  constructor(one: T) {
+    this.all = [one];
+  }
+  counted(this: Own<this>, by: T): string {
+    this.all.push(by);
+    return `${held(this)} ${new View<T>(this).count()}`;
+  }
+}
+class View<A extends Lifetime, T> {
+  of: Ref<Box<T>, A>;
+  constructor(of: Ref<Box<T>, A>) {
+    this.of = of;
+  }
+  count(): usize {
+    return this.of.all.length;
+  }
+}
+function held<T>(b: Ref<Box<T>>): usize {
+  return b.all.length;
+}
+class Held extends Box<string> {
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`closed ${this.all.length}`);
+  }
+}
+function main() {
+  const s = new Held("a").counted("b");
+  console.log(s);
+}
+// case: dispose_inherited_own_generic_super
+// expect: closed 1
+// expect: ab
+// expect: closed 2
+// expect: abc
+// expect: closed 3
+// expect: [ 'a', 'b' ]
+// expect: closed 4
+// expect: a!b
+// expect: closed 5
+// expect: ad
+class Base<T> {
+  constructor(public id: T) {}
+  take(this: Own<this>): string {
+    return "a";
+  }
+  shown(): string {
+    return "a";
+  }
+  async wait(this: Own<this>): Promise<string> {
+    return "a";
+  }
+  *each(this: Own<this>): Generator<string> {
+    yield "a";
+  }
+}
+class Middle<U> extends Base<U> {
+  take(this: Own<this>): string {
+    return super.take() + "b";
+  }
+  later(this: Own<this>): string {
+    const f = (): string => super.shown() + "d";
+    return f();
+  }
+  shown(): string {
+    return "wrong";
+  }
+  async wait(this: Own<this>): Promise<string> {
+    return `${await super.wait()}!b`;
+  }
+  *each(this: Own<this>): Generator<string> {
+    for (const s of super.each()) yield s;
+    yield "b";
+  }
+}
+class Plain<T> extends Middle<T> {
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("closed", this.id);
+  }
+}
+class Over<T> extends Middle<T> {
+  take(this: Own<this>): string {
+    return super.take() + "c";
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("closed", this.id);
+  }
+}
+async function main(): Promise<void> {
+  const plain = new Plain(1).take();
+  console.log(plain);
+  const over = new Over("2").take();
+  console.log(over);
+  const each = [...new Plain("3").each()];
+  console.log(each);
+  const waited = await new Plain(4).wait();
+  console.log(waited);
+  const later = new Plain(5).later();
+  console.log(later);
+}

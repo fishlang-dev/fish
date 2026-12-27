@@ -12,10 +12,35 @@ class BinaryError {
 class BinaryCursor {
   at: i64;
   end: i64;
+  // How many values being read hold this one, which a derived Binary codec counts.
+  depth: i64 = 0;
+  // How many values that take no bytes have been read.
+  empties: i64 = 0;
   constructor(at: i64, end: i64) {
     this.at = at;
     this.end = end;
   }
+}
+
+// Fails when the stack may not hold another value inside this one: a class of many fields can fill it
+// well before the limit on nesting.
+function __binRoom(at: Ref<BinaryCursor>): void throws BinaryError {
+  if (__stackShort())
+    throw new BinaryError(
+      "the value at offset " +
+        String(at.at) +
+        " nests deeper than the stack holds",
+    );
+}
+
+// Counts a value of a class with nothing to read, so that an array's length, which the bytes left
+// don't bound then, can't ask for billions of them.
+function __binEmpty(at: Mut<BinaryCursor>): void throws BinaryError {
+  at.empties++;
+  if (at.empties > 1048576)
+    throw new BinaryError(
+      "over 1048576 values that take no bytes, at offset " + String(at.at),
+    );
 }
 
 // The offset of the next n bytes, which the cursor moves past.

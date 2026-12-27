@@ -1,6 +1,10 @@
 // std:peg: PEG grammars compiled while compiling into typed parsers. `@grammar(text)` on a class
 // reads the grammar, gives each rule a type and a parsing function, and adds `static parse(text)`
 // for the first rule.
+//
+// A text may nest up to 20,000 rules deep, or fewer where the rules are so large that the stack runs
+// out sooner, and fails with a ParseError past that. A level of brackets opens a few rules. A list
+// matched with `*` opens none for each element, where a rule that ends with itself opens one or two.
 
 // A parse that failed: where, as an offset and a line and column counted from 1, and what the
 // grammar would have taken there.
@@ -25,6 +29,16 @@ export class ParseError extends Error {
   }
 }
 
+// How many rules may be open at once, so that a value parsed on a worker's stack can be dropped on
+// the main thread's, an eighth the size. A grammar with large rules can run out of stack sooner,
+// which `open` asks about too.
+const PEG_MAX_DEPTH: i64 = 20000;
+
+// A value taken out of a finished builder: `b.x!` copies all it holds, `pegTaken(b.x)!` moves it.
+export function pegTaken<T>(v: T | null): T | null {
+  return v;
+}
+
 // The text a generated parser reads, where it is, and the farthest place a match failed with
 // what was expected there, which is what a failed parse reports.
 export class PegInput {
@@ -33,9 +47,31 @@ export class PegInput {
   far: i64 = 0;
   expected: string[] = [];
   silent: i64 = 0;
+  depth: i64 = 0;
+  tooDeep: ParseError | null = null;
 
   constructor(text: string) {
     this.text = text;
+  }
+
+  // Opens a rule, or fails when too many are open. That ends the whole parse: with no text left,
+  // whatever another alternative tries fails too.
+  open(this: Mut<this>): boolean {
+    if (this.depth < PEG_MAX_DEPTH && !__stackShort()) {
+      this.depth++;
+      return true;
+    }
+    if (this.tooDeep === null) {
+      this.tooDeep = this.errorAt(
+        this.pos,
+        "the text nests too deep, with " +
+          String(this.depth) +
+          " rules open (for a list, use '*' instead of recursion)",
+        [],
+      );
+      this.text = "";
+    }
+    return false;
   }
 
   expect(this: Mut<this>, what: string) {
@@ -96,14 +132,6 @@ export class PegInput {
   }
 
   error(this: Ref<this>): ParseError {
-    let line: i64 = 1;
-    let column: i64 = 1;
-    for (let i: i64 = 0; i < this.far; i++) {
-      if (this.text.charCodeAt(i as usize) === 10) {
-        line++;
-        column = 1;
-      } else column++;
-    }
     let listed = "";
     for (let i: usize = 0; i < this.expected.length; i++) {
       if (i > 0) listed += i + 1 === this.expected.length ? " or " : ", ";
@@ -113,19 +141,33 @@ export class PegInput {
       this.far < (this.text.length as i64)
         ? "'" + this.text.slice(this.far, this.far + 1) + "'"
         : "end of input";
-    return new ParseError(
-      "expected " +
-        listed +
-        " but found " +
-        found +
-        " at line " +
-        String(line) +
-        ", column " +
-        String(column),
+    return this.errorAt(
       this.far,
+      "expected " + listed + " but found " + found,
+      this.expected.clone(),
+    );
+  }
+
+  errorAt(
+    this: Ref<this>,
+    offset: i64,
+    problem: string,
+    expected: string[],
+  ): ParseError {
+    let line: i64 = 1;
+    let column: i64 = 1;
+    for (let i: i64 = 0; i < offset; i++) {
+      if (this.text.charCodeAt(i as usize) === 10) {
+        line++;
+        column = 1;
+      } else column++;
+    }
+    return new ParseError(
+      problem + " at line " + String(line) + ", column " + String(column),
+      offset,
       line,
       column,
-      this.expected.clone(),
+      expected,
     );
   }
 }
@@ -805,8 +847,11 @@ class PegOut {
       const m = this.match(r.body);
       this.made
         .push(quote`function ${fn}(${p.clone()}: Mut<PegInput>): ${pegOrNull(type)} {
+        if (!${p.clone()}.open()) return null;
         const s = ${p.clone()}.pos;
-        if (${m}) return ${p.clone()}.text.slice(s, ${p.clone()}.pos);
+        const matched = ${m};
+        ${p.clone()}.depth--;
+        if (matched) return ${p.clone()}.text.slice(s, ${p.clone()}.pos);
         return null;
       }`);
       return;
@@ -828,7 +873,7 @@ class PegOut {
       });
       const read =
         f.kind === "one" || f.kind === "text"
-          ? quote`${b.clone()}.${name}!`
+          ? quote`pegTaken(${b.clone()}.${name})!`
           : quote`${b.clone()}.${name}`;
       finished.push({
         kind: "property",
@@ -898,7 +943,10 @@ class PegOut {
     }
     this.made
       .push(quote`function ${fn}(${p.clone()}: Mut<PegInput>): ${pegOrNull(type)} {
-      return ${choice};
+      if (!${p.clone()}.open()) return null;
+      const value = ${choice};
+      ${p.clone()}.depth--;
+      return value;
     }`);
   }
 }
@@ -937,6 +985,7 @@ export macro function grammar(input: AstStmt, text: string): Ast[] {
     static parse(source: string): ${pegRef(first)} throws ParseError {
       let p = new PegInput(source);
       const r = ${start}(p);
+      if (p.tooDeep !== null) throw p.tooDeep!;
       if (r !== null && p.pos === p.text.length as i64) return r;
       if (r !== null) p.expect("end of input");
       throw p.error();

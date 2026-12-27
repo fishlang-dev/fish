@@ -975,17 +975,19 @@ function config(url: string): Config throws TypeError | IoError {
     sslmode !== "verify-full"
   )
     throw new TypeError(
-      "sslmode is 'disable', 'require' or 'verify-full', not '" + sslmode + "'",
+      "sslmode is 'disable', 'require' or 'verify-full', not " +
+        __shown(sslmode),
     );
+  if (sslmode === "disable")
+    __plainText(u.searchParams, "sslmode", "sslmode=require");
   const root = u.searchParams.get("sslrootcert");
   const ca = root === null ? "" : new TextDecoder().decode(fileReadSync(root));
   const maxText = u.searchParams.get("max") ?? "10";
   const max = parseInt(maxText) ?? 0;
   if (max < 1)
     throw new TypeError(
-      "max, the pool's size, is a whole number of at least 1, not '" +
-        maxText +
-        "'",
+      "max, the pool's size, is a whole number of at least 1, not " +
+        __shown(maxText),
     );
   const connectTimeout = seconds(
     u.searchParams.get("connect_timeout"),
@@ -1021,7 +1023,7 @@ function seconds(text: string | null, what: string): i64 throws TypeError {
   const n = /^[0-9]+$/.test(text) ? parseInt(text) : null;
   if (n === null)
     throw new TypeError(
-      what + ", is a whole number of seconds, not '" + text + "'",
+      what + ", is a whole number of seconds, not " + __shown(text),
     );
   return n;
 }

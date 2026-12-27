@@ -149,6 +149,78 @@ int fsh_rt_parse_number(fsh_str *s, double *out) {
   return 1;
 }
 
+// The bytes of the next piece `at` points at, written after their length, moving past them.
+static const char *fsh_piece(const char **at, int64_t *length) {
+  const char *p = *at;
+  for (*length = 0; *p != ':'; p++) *length = *length * 10 + (*p - '0');
+  *at = p + 1 + *length;
+  return p + 1;
+}
+
+// Whether a template literal type's hole takes the n bytes at p, as patternText in src/layout.fsh
+// writes one: what JavaScript reads as a finite number for a `n`, and for the digits an integer may
+// have at most, what one no further from zero prints as, so `-0` and `01` aren't integers.
+static int fsh_hole(const char *hole, const char *p, int64_t n) {
+  if (*hole == 's') return 1;
+  if (*hole == 'n') {
+    if (fsh_js_skip((const unsigned char *)p, n) == n) return 0;
+    fsh_str *text = fsh_str_of(p, n);
+    double x;
+    int is = fsh_rt_parse_number(text, &x) && isfinite(x);
+    fsh_rt_str_release(text);
+    return is;
+  }
+  int negative = n > 0 && *p == '-';
+  p += negative;
+  n -= negative;
+  if (!negative) hole = strchr(hole, ' ') + 1;
+  int64_t most = 0;
+  while (hole[most] >= '0' && hole[most] <= '9') most++;
+  if (n == 0 || n > most || (*p == '0' && (negative || n > 1))) return 0;
+  for (int64_t i = 0; i < n; i++) if (p[i] < '0' || p[i] > '9') return 0;
+  return n < most || memcmp(p, hole, n) <= 0;
+}
+
+// Whether s is a string of a template literal type, matched as TypeScript does: each hole but the
+// last takes text up to the next piece's first occurrence, or one UTF-16 unit before another hole,
+// and the last what is left before the final piece.
+int32_t fsh_rt_str_fits(fsh_str *s, const char *type) {
+  FSH_OPEN(s);
+  const char *p = s ? s->bytes : "", *hole = type, *pieces = strchr(type, '|') + 1;
+  int64_t end = s ? s->length : 0, at, length;
+  const char *piece = fsh_piece(&pieces, &at);
+  if (end < at || memcmp(p, piece, at) != 0) return 0;
+  piece = fsh_piece(&pieces, &length);
+  end -= length;
+  if (end < at || memcmp(p + end, piece, length) != 0) return 0;
+  // Set while a hole before took the first of the two units of the character at `at`.
+  int half = 0;
+  for (;;) {
+    const char *next = strchr(hole, ';') + 1;
+    int split = half;
+    int64_t to = end;
+    length = 0;
+    if (*next != '|') {
+      piece = fsh_piece(&pieces, &length);
+      to = at + (half ? 4 : 0);
+      half = 0;
+      if (length > 0) {
+        while (to + length <= end && memcmp(p + to, piece, length) != 0) to++;
+        if (to + length > end) return 0;
+      } else if (!split) {
+        if (at >= end) return 0;
+        unsigned char c = p[at];
+        half = split = c >= 0xF0;
+        if (!half) to += c < 0x80 ? 1 : c < 0xE0 ? 2 : 3;
+      }
+    }
+    if (split ? *hole != 's' : !fsh_hole(hole, p + at, to - at)) return 0;
+    if (*next == '|') return 1;
+    at = to + length;
+    hole = next;
+  }
+}
+
 // A float as console.log prints one, which, unlike String(x), keeps the sign of -0.
 char *fsh_rt_format_f64(double x, char *out) { return x == 0 && signbit(x) ? strcpy(out, "-0") : fsh_format(x, 0, out); }
 
@@ -396,17 +468,34 @@ fsh_str *fsh_rt_str_from_f32(float x) {
   return fsh_str_of(text, strlen(text));
 }
 
+// Set by std:durable for the next JSON text this thread writes or reads, whose floats then keep the
+// values JSON has no way to write: an infinity as 1e999, which reads back as one, NaN as 2e999, which
+// only such a read takes for NaN, and -0 with its sign.
+static __thread int32_t fsh_json_exact;
+
+void fsh_rt_json_exact(void) {
+  fsh_json_exact = 1;
+}
+
+static int32_t fsh_json_exactly(void) {
+  int32_t exact = fsh_json_exact;
+  fsh_json_exact = 0;
+  return exact;
+}
+
 // JSON text being written, in a buffer that doubles as it fills.
 typedef struct fsh_json_out {
   char *bytes;
   int64_t length;
   int64_t room;
+  int32_t exact;
 } fsh_json_out;
 
 fsh_json_out *fsh_rt_json_new(void) {
   fsh_json_out *w = fsh_rt_alloc(sizeof(fsh_json_out));
   w->room = 64;
   w->length = 0;
+  w->exact = fsh_json_exactly();
   w->bytes = fsh_rt_alloc(w->room);
   return w;
 }
@@ -503,7 +592,7 @@ static fsh_big *fsh_big_trim(fsh_big *b, int negative) {
 
 // A count below zero marks a constant the compiler made, never counted or freed.
 void fsh_rt_big_retain(fsh_big *b) {
-  if (__atomic_load_n(&b->count, __ATOMIC_RELAXED) >= 0) __atomic_fetch_add(&b->count, 1, __ATOMIC_RELAXED);
+  if (b && __atomic_load_n(&b->count, __ATOMIC_RELAXED) >= 0) __atomic_fetch_add(&b->count, 1, __ATOMIC_RELAXED);
 }
 
 void fsh_rt_big_release(fsh_big *b) {
@@ -511,7 +600,7 @@ void fsh_rt_big_release(fsh_big *b) {
 }
 
 static _Noreturn void fsh_big_panic(const char *where, const char *reason) {
-  fflush(NULL);
+  fflush(stdout);
   fputs(where, stderr);
   fsh_rt_panic(reason);
 }
@@ -877,6 +966,11 @@ void fsh_rt_json_u64(fsh_json_out *w, uint64_t v) {
 
 // JSON has no NaN or infinities, which JavaScript writes as null.
 void fsh_rt_json_f64(fsh_json_out *w, double x, int32_t single) {
+  if (w->exact && (!isfinite(x) || (x == 0 && signbit(x)))) {
+    const char *text = isnan(x) ? "2e999" : x == 0 ? "-0" : x > 0 ? "1e999" : "-1e999";
+    fsh_rt_json_raw(w, text, strlen(text));
+    return;
+  }
   if (isnan(x) || isinf(x)) {
     fsh_rt_json_raw(w, "null", 4);
     return;
@@ -1118,11 +1212,29 @@ typedef struct fsh_json_in {
   // The block p reads, which an escape-free string read shares; NULL for a small input.
   fsh_str *src;
   char small[8];
+  int32_t exact;
   int64_t n, at, depth;
   char *path;
   int64_t path_length, path_room;
   char *error;
   int64_t error_at;
-  int32_t weak;
+  int32_t weak, settled, forgot;
+  // Above 0 while a union's members are tried for one that reads, when no error is made: a union
+  // none of whose members read is read again for its error.
+  int32_t quiet;
+  // How many unions are being read, one inside another.
+  int32_t unions;
+  // How many of those may read the same place again: ones with several members left to try, or
+  // reading every member for its error.
+  int32_t retried;
+  // Set while a union inside another learns which of several members reads, when no value is kept.
+  int32_t dry;
+  // What is known of places read before, as fsh_json_note says.
+  struct fsh_json_note *notes;
+  int64_t noted, note_slots;
+  // How much of the text the values read so far don't hold, as fsh_json_union weighs it.
+  int64_t lost;
+  // Set once the stack ran short: nothing more is read, and that error is the one given.
+  int32_t spent;
 } fsh_json_in;
 

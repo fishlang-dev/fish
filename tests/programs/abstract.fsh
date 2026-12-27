@@ -907,3 +907,18 @@ function main() {
   print(new Daily().same())
 }
 // error: 8:28: error[E0701]: this would make a value of the abstract class 'Tally', which only exists embedded in its subclasses; give this method to each subclass, or clone the subclass's value there
+
+// case: abstract_void_method_for_undefined
+// error: 'get' must return 'null', not 'void', as 'Source' declares it abstract
+abstract class Source {
+  abstract get(): undefined;
+  read(): void {
+    console.log(this.get() === undefined);
+  }
+}
+class Quiet extends Source {
+  get(): void {}
+}
+function main(): void {
+  new Quiet().read();
+}

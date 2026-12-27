@@ -296,3 +296,64 @@ function main() {
   r.update(bump);
   console.log(r.hits);
 }
+// case: shared_or_null_compared
+// expect: false true 1
+// expect: 7 3
+// expect: 4 0
+// expect: 1 0
+// expect: 5 true
+// expect: text 6
+type N = { n: i64 };
+class Held {
+  kept: shared<N> | null = shared({ n: 4 });
+  read(): i64 {
+    const kept = this.kept.clone();
+    if (kept === null) return 0;
+    return kept.n;
+  }
+}
+function read(e: shared<N> | null): i64 {
+  if (e === null) return 0;
+  return e.n;
+}
+function made(some: boolean): shared<N> | undefined {
+  if (some) return shared({ n: 5 });
+  return undefined;
+}
+function either(some: boolean): shared<N> | string | null {
+  return some ? shared({ n: 6 }) : "text";
+}
+function main() {
+  const e: shared<N> | null = shared({ n: 1 });
+  console.log(e === null, e !== null, e !== null ? e.n : 0);
+  let later: shared<N> | null = null;
+  const other = later ?? shared({ n: 7 });
+  later = shared({ n: 3 });
+  console.log(other.n, read(later));
+  let held = new Held();
+  const first = held.read();
+  held.kept = null;
+  console.log(first, held.read());
+  const all: (shared<N> | null)[] = [shared({ n: 1 }), null];
+  console.log(all.map((x) => read(x.clone())).join(" "));
+  const some = made(true);
+  if (some !== undefined) console.log(some.n, made(false) === undefined);
+  const text = either(false);
+  const value = either(true);
+  if (typeof text === "string" && value !== null && typeof value !== "string")
+    console.log(text, value.n);
+}
+// case: shared_made_and_dropped
+// expect: gone
+// expect: end
+class Loud {
+  n: i64 = 1;
+  [Symbol.dispose](): void {
+    console.log("gone");
+  }
+}
+function main() {
+  shared({ n: 1 });
+  shared(new Loud());
+  console.log("end");
+}

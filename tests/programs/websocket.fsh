@@ -221,6 +221,61 @@ async function main(): Promise<void> throws IoError {
   }
   console.log("done", ws.readyState, ws.closeCode);
 }
+// case: websocket_client_reconnect_limit
+// expect: gave up after 3 true
+// expect: a lasting one starts the count over 4
+// A connection the server closes soon after it opens is a try that failed: the delay grows after
+// each and attempts limits them. One that lasted 5 seconds starts both over.
+async function opens(init: WebSocketReconnect, lasting: i64): Promise<i64> throws IoError {
+  const found = shared({ port: new Atomic(0), opens: new Atomic(0) });
+  const seen = found.clone();
+  const counted = found.clone();
+  let app = new Router();
+  app.ws("/", async (ws, _req) => {
+    const n = counted.opens.add(1) + 1;
+    if (n === lasting) await sleep(5100);
+    ws.close(1000);
+  });
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, app.handler()));
+  while (found.port.load() === 0) await sleep(1);
+  let ws = new WebSocket("ws://127.0.0.1:" + String(found.port.load()) + "/", { reconnect: init });
+  for await (const m of ws) console.log(m);
+  assert(ws.readyState === 3, "the socket is closed");
+  return found.opens.load();
+}
+async function main(): Promise<void> throws IoError {
+  const start = performance.now();
+  const n = await opens({ attempts: 3, delay: 100 }, 0);
+  console.log("gave up after", n, performance.now() - start >= 299.0);
+  console.log("a lasting one starts the count over", await opens({ attempts: 2, delay: 1 }, 2));
+}
+// case: websocket_client_reconnect_messages
+// expect: message 1
+// expect: message 2
+// expect: message 3
+// expect: message 4
+// expect: the wait still grew true
+// A short connection that gave a message isn't a failed try, so attempts doesn't end the socket,
+// but the wait before the next goes on doubling.
+async function main(): Promise<void> throws IoError {
+  const found = shared({ port: new Atomic(0), opens: new Atomic(0) });
+  const seen = found.clone();
+  const counted = found.clone();
+  let app = new Router();
+  app.ws("/", async (ws, _req) => {
+    ws.send("message " + String(counted.opens.add(1) + 1));
+    ws.close(1000);
+  });
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, app.handler()));
+  while (found.port.load() === 0) await sleep(1);
+  const start = performance.now();
+  let ws = new WebSocket("ws://127.0.0.1:" + String(found.port.load()) + "/", { reconnect: { attempts: 2, delay: 40 } });
+  for await (const m of ws) {
+    console.log(m);
+    if (m === "message 4") ws.close();
+  }
+  console.log("the wait still grew", performance.now() - start >= 279.0);
+}
 // case: websocket_client_refused
 // expect: can't open
 // expect: loop ended 3 1006
@@ -488,4 +543,104 @@ async function main(): Promise<void> throws IoError | AbortError | ZlibError {
   const closing = await next(conn, buffer);
   console.log("close", ((closing.payload[0] as i64) << 8) | (closing.payload[1] as i64));
   server.stop();
+}
+// case: websocket_flush_cancelled
+// expect: flush: gave up
+// expect: first whole: true, then bbbbbbbbbb
+// A handler that stops waiting for a flush part way, as one losing a race with a timeout does, leaves
+// the message it was writing to be finished before the next.
+async function flushed(ws: Ref<ServerWebSocket>): Promise<string> {
+  await ws.flush();
+  return "flushed";
+}
+async function late(ms: i64): Promise<string> {
+  await sleep(ms);
+  return "gave up";
+}
+async function main(): Promise<void> throws IoError {
+  const found = shared({ port: new Atomic(0), read: new Atomic(false) });
+  const seen = found.clone();
+  let app = new Router();
+  app.ws("/", { maxBuffered: 40000000 }, async (ws, _req) => {
+    ws.send("a".repeat(20000000));
+    console.log("flush:", await Promise.race([flushed(ws), late(100)]));
+    ws.send("b".repeat(10));
+    seen.read.store(true);
+    await ws.flush();
+  });
+  const opened = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { opened.port.store(info.port); } }, app.handler()));
+  while (found.port.load() === 0) await sleep(1);
+  const conn = await TcpStream.connect("127.0.0.1", found.port.load());
+  await conn.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"));
+  while (!found.read.load()) await sleep(1);
+  // After the handshake's answer: 10 bytes of head and the first message, then 2 and the second.
+  let got: u8[] = [];
+  let head: i64 = -1;
+  while (head < 0 || (got.length as i64) < head + 20000022) {
+    const more = await conn.read(65536);
+    if (more.length === 0) break;
+    for (const b of more) got.push(b);
+    if (head < 0) head = new TextDecoder().decode(got.slice(0, 1000)).indexOf("\r\n\r\n") + 4;
+  }
+  const first = got.slice(head + 10, head + 20000010).every((b) => b === 97);
+  const second = got.slice(head + 20000012, head + 20000022);
+  console.log("first whole: " + String(first) + ", then", new TextDecoder().decode(second));
+}
+
+// case: ws_stop_unread
+// expect: it stopped within 10 seconds
+// A server stopping doesn't wait for a WebSocket client that no longer reads what it is sent.
+async function main(): Promise<void> throws IoError | AbortError {
+  let app = new Router();
+  app.ws("/", async (ws, _req) => {
+    for (let i = 0; i < 100; i++) ws.send("x".repeat(500000));
+    for await (const _m of ws) {}
+  }, { maxBuffered: 100000000 });
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, app.handler());
+  const conn = await TcpStream.connect("127.0.0.1", server.port);
+  await conn.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"));
+  const first = await conn.read(100);
+  assert(first.length > 0, "no answer");
+  await sleep(100);
+  const start = performance.now();
+  server.stop();
+  await server.finished;
+  const took = performance.now() - start;
+  console.log(took < 10000 ? "it stopped within 10 seconds" : "it took " + String(took));
+  conn.shutdown("both");
+}
+
+// case: ws_stop_slow_reader
+// expect: every message came, then 1001
+// A server stopping sends a WebSocket client that goes on reading, however slowly, all it queued for
+// it and the close frame.
+async function main(): Promise<void> throws IoError | AbortError {
+  const queued = shared({ n: new Atomic(0) });
+  const seen = queued.clone();
+  let app = new Router();
+  app.ws("/", async (ws, _req) => {
+    for (let i = 0; i < 40; i++) ws.send("x".repeat(500000));
+    seen.n.store(1);
+    for await (const _m of ws) {}
+  }, { maxBuffered: 100000000 });
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, app.handler());
+  const conn = await TcpStream.connect("127.0.0.1", server.port);
+  await conn.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"));
+  while (queued.n.load() === 0) await sleep(5);
+  server.stop();
+  let read: i64 = 0;
+  let last: u8[] = [];
+  while (true) {
+    const piece = await conn.read(65536);
+    if (piece.length === 0) break;
+    read += piece.length as i64;
+    if (piece.length >= 4) last = piece.slice(-4);
+    await sleep(8);
+  }
+  conn.shutdown("both");
+  await server.finished;
+  const closed = last.length === 4 && last[0] === 136 && last[1] === 2 && last[2] === 3 && last[3] === 233;
+  if (read > 20000000 && closed) console.log("every message came, then 1001");
+  else console.log("cut after", read, last);
 }

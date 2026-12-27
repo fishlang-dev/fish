@@ -135,6 +135,7 @@ const HELPERS = new Map<string, string>([
   ["copy", "copy"],
   ["element.drop", "dropElements"],
   ["eq", "equals"],
+  ["zero", "includes"],
   ["json", "toJson"],
   ["json.read", "fromJson"],
   ["text", "toText"],

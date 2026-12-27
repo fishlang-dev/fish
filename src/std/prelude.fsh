@@ -226,6 +226,14 @@ function __arrayEqualAt<T>(
   for (; i < n; i++) if (xs[i as usize] === v) return i;
   return -1;
 }
+// Whether v is in xs from an index on, compared by value, with NaN equal to itself.
+function __arrayIncludes<T>(xs: Ref<T[]>, v: Ref<T>, from: i64): boolean {
+  const n = xs.length as i64;
+  let i = from < 0 ? n + from : from;
+  if (i < 0) i = 0;
+  for (; i < n; i++) if (__sameValueZero(xs[i as usize], v)) return true;
+  return false;
+}
 function __arrayCollect<T>(g: Generator<T>): T[] {
   let out: T[] = [];
   for (const x of g) out.push(x);
@@ -814,6 +822,12 @@ function __stackCapture(): u64[] {
   }
   return out;
 }
+declare function fsh_rt_stack_short(): i32;
+// Whether little of this thread's stack is left, which std's readers of nested input ask before going
+// a level deeper. Comptime counts its calls and a JS engine throws by itself, so there it is false.
+function __stackShort(): boolean {
+  return unsafe { fsh_rt_stack_short() } !== 0;
+}
 // An Error's stack as V8 writes one: its name and message, then a line per frame.
 function __stackText(
   name: Ref<string>,
@@ -1015,7 +1029,7 @@ async function __timerLoop(): Promise<void> {
     } else {
       // An async callback still running may set another timer, so the program waits for it.
       // ponytail: polled every millisecond; wake the loop from the callback's end if that shows up
-      if (__timerRunning.load() === 0) return;
+      if (unsafe { fsh_rt_started() } === 0) return;
       await sleep(1);
     }
   }
@@ -1023,16 +1037,14 @@ async function __timerLoop(): Promise<void> {
 // An async callback runs as a task of its own, as JavaScript's runs on while later timers fire,
 // so one awaiting another timer doesn't stop the timer task that would fire it. Its first part
 // runs at once, so timers due together still run in the order they were set.
-const __timerRunning = new Atomic(0);
+declare function fsh_rt_started(): i64;
 function __timerDetached(callback: () => Promise<void>): () => Promise<void> {
   return async () => {
-    __timerRunning.add(1);
     __timerSpawn(__timerRun(callback()));
   };
 }
 async function __timerRun(running: Promise<void>): Promise<void> {
   await running;
-  __timerRunning.sub(1);
 }
 function __timeoutClear(id: Timeout | null): void {
   if (id !== null) timerClear(id);

@@ -1275,16 +1275,19 @@ class Request {
   headers: Headers;
   // The body's bytes; read through body, text(), bytes() or json().
   #body: u8[];
-  // A body given as a stream, at most one, read into #body when the request is sent or read.
-  // Shared, so a request still clones, its copies sharing the one stream. The stream's
-  // generator is held rather than the stream, since a class field naming a ReadableStream
-  // instance makes it before its type parameter is bound. Once the request is cloned, the copy
-  // that reads the stream to its end keeps the bytes in read for the others.
+  // A body given as a stream, at most one, read into #body when the request is sent or read. The
+  // stream's generator is held rather than the stream, since a class field naming a ReadableStream
+  // instance makes it before its type parameter is bound. Shared with the copy fetch sends, and
+  // once the request is cloned, the bytes read are kept in read. taken is 1 once body handed the
+  // stream out.
   #bytes: shared<{
     s: Lock<Dyn<AsyncGenerator<u8[]>>[]>;
     read: Lock<u8[][]>;
     cloned: Atomic<i64>;
+    taken: Atomic<i64>;
   }>;
+  // What a body given as a stream comes from.
+  #origin: __streamOrigin = { failed: [], ready: false };
   // 1 once the body is read; shared with the stream body hands out, which sets it on its first pull.
   #used: shared<__bodyUse> = shared<__bodyUse>({ n: new Atomic(0) });
   signal: AbortSignal;
@@ -1301,7 +1304,9 @@ class Request {
   // the middleware's verifier gave; "" for none.
   #user: string = "";
 
-  constructor(url: string, init?: RequestInit) {
+  // Given a Request in place of init, the new one takes its method, headers, body, signal and
+  // redirect, as the Fetch standard's does.
+  constructor(url: string, init?: RequestInit | Request) {
     this.url = url;
     this.path = __urlRequestPath(url);
     let method = "GET";
@@ -1309,16 +1314,21 @@ class Request {
     let signal = new AbortController().signal;
     let bytes: u8[] = [];
     let streams: Dyn<AsyncGenerator<u8[]>>[] = [];
+    let origin: __streamOrigin = { failed: [], ready: false };
     let redirect: "follow" | "manual" | "error" = "follow";
-    if (init !== null) {
+    let given: Request | null = null;
+    if (init instanceof Request) given = init;
+    else if (init !== null) {
       const m = init.method;
       if (m !== null) method = m.toUpperCase();
       const h = init.headers;
       if (h instanceof Headers) headers = h;
       else if (h !== null) headers = new Headers(h);
       const b = init.body;
-      if (b instanceof ReadableStream) streams.push(b.__values());
-      else if (b !== null) bytes = __httpRequestBody(b, headers);
+      if (b instanceof ReadableStream) {
+        origin = b.__origin();
+        streams.push(b.__values());
+      } else if (b !== null) bytes = __httpRequestBody(b, headers);
       const s = init.signal;
       if (s !== null) signal = s;
       const r = init.redirect;
@@ -1333,15 +1343,76 @@ class Request {
       s: new Lock(streams),
       read: new Lock(read),
       cloned: new Atomic(0),
+      taken: new Atomic(0),
     });
     this.signal = signal;
+    this.#origin = origin;
+    if (given !== null) this.__take(given);
+  }
+
+  // Another request's method, headers, signal, redirect and, when it has one, body.
+  __take(this: Mut<this>, from: Request) {
+    assert(
+      !from.__spent(),
+      "this Request's body has been read or taken, so another request can't send it; clone the request first",
+    );
+    if (from.__streaming() || from.#body.length > 0 || from.kept() !== null) {
+      this.#body = from.#body;
+      this.#bytes = from.#bytes;
+      this.#origin = from.#origin;
+      this.#used = shared<__bodyUse>({ n: new Atomic(0) });
+    }
+    this.method = from.method;
+    this.headers = from.headers;
+    this.signal = from.signal;
+    this.redirect = from.redirect;
+  }
+
+  // Whether the body was a stream that is gone: read to its end, or handed out by body.
+  __spent(this: Ref<this>): boolean {
+    if (this.__streaming() || this.#body.length > 0) return false;
+    if (this.#used.n.load() === 0 && this.#bytes.taken.load() === 0)
+      return false;
+    return this.kept() === null;
   }
 
   // A copy of the request, as it is now: its path as a middleware may have rewritten it, its
-  // :params, and a body each copy can read in full.
-  // ponytail: a streamed body read through body, or by two copies at once, reaches only one of
-  // them; tee the stream if a program needs that.
+  // :params, and a body each copy can read in full. A streamed body is teed, as Fetch does.
   clone(): Request {
+    let copy = this.__sharing();
+    const given = this.#bytes.s.update((s) => s.pop());
+    if (given === null) return copy;
+    // A stream made here has no reader yet, so tee doesn't throw.
+    try {
+      const [kept, other] = ReadableStream.__of(
+        __streamDyn(given),
+        this.#origin.clone(),
+      ).tee();
+      const chunks = kept.__values();
+      this.#bytes.s.update((s) => {
+        s.push(chunks);
+      });
+      copy.__ownBytes(other);
+    } catch (_e) {}
+    return copy;
+  }
+
+  // A cloned request's own branch of the body the two had as one stream.
+  private __ownBytes(this: Mut<this>, body: ReadableStream<u8[]>) {
+    this.#origin = body.__origin();
+    const streams: Dyn<AsyncGenerator<u8[]>>[] = [body.__values()];
+    const read: u8[][] = [];
+    this.#bytes = shared({
+      s: new Lock(streams),
+      read: new Lock(read),
+      cloned: new Atomic(1),
+      taken: new Atomic(0),
+    });
+  }
+
+  // A copy whose streamed body is this request's own, for whichever of the two reads it first, as
+  // fetch sends it: teeing it would hold all of an upload for the other.
+  __sharing(): Request {
     this.#bytes.cloned.store(1);
     let copy = new Request(this.url, {
       method: this.method,
@@ -1356,6 +1427,7 @@ class Request {
     copy.#user = this.#user.clone();
     copy.#body = this.#body.clone();
     copy.#bytes = this.#bytes.clone();
+    copy.#origin = this.#origin.clone();
     return copy;
   }
 
@@ -1380,16 +1452,24 @@ class Request {
     this.#used = shared<__bodyUse>({ n: new Atomic(0) });
     if (body instanceof ReadableStream) {
       this.#body = [];
+      this.#origin = body.__origin();
       const chunks = body.__values();
       this.#bytes.s.update((s) => {
         while (s.length > 0) s.pop();
         s.push(chunks);
       });
-    } else this.#body = __httpRequestBody(body, this.headers);
+    } else {
+      this.#body = __httpRequestBody(body, this.headers);
+      this.#origin = { failed: [], ready: false };
+    }
   }
 
   __bytes(this: Ref<this>): Ref<u8[]> {
     return this.#body;
+  }
+
+  __origin(): __streamOrigin {
+    return this.#origin.clone();
   }
 
   // Whether the body is a stream nothing has read, which fetch sends chunked as it comes.
@@ -1413,11 +1493,18 @@ class Request {
   // The body as a stream of bytes, or null when there is none.
   get body(): ReadableStream<u8[]> | null {
     const given = this.#bytes.s.update((s) => s.pop());
-    if (given !== null)
-      return ReadableStream.from(__streamUsed(given, this.#used.clone()));
-    if (this.#body.length === 0) return null;
-    return ReadableStream.from(
+    if (given !== null) {
+      this.#bytes.taken.store(1);
+      return ReadableStream.__of(
+        __streamUsed(given, this.#used.clone()),
+        this.#origin.clone(),
+      );
+    }
+    if (this.#body.length === 0 && __streamBroken(this.#origin) === null)
+      return null;
+    return ReadableStream.__of(
       __streamUsed(__streamOnce(this.#body.clone()), this.#used.clone()),
+      this.#origin.clone(),
     );
   }
 
@@ -1438,8 +1525,8 @@ class Request {
     const given = this.#bytes.s.update((s) => s.pop());
     if (given !== null) {
       this.#used.n.store(1);
-      const bytes = await __streamBytes(
-        ReadableStream.from(__streamDyn(given)),
+      const bytes = await __streamWhole(
+        ReadableStream.__of(__streamDyn(given), this.#origin.clone()),
       );
       this.keep(bytes);
       return bytes;
@@ -1447,6 +1534,7 @@ class Request {
     const kept = this.kept();
     if (kept !== null || this.#body.length > 0) this.#used.n.store(1);
     if (kept !== null) return kept;
+    __bodyUnbroken(this.#origin);
     return this.#body.clone();
   }
 
@@ -1458,6 +1546,19 @@ class Request {
 
   // The body read as JSON into a T.
   async json<T>(): Promise<T> throws JsonError {
+    const given = this.#bytes.s.update((s) => s.pop());
+    if (given !== null) {
+      this.#used.n.store(1);
+      const bytes = await __streamJson(
+        ReadableStream.__of(__streamDyn(given), this.#origin.clone()),
+      );
+      const sent = new TextDecoder().decode(bytes);
+      this.keep(bytes);
+      return JSON.parse<T>(sent);
+    }
+    const broken = __streamBroken(this.#origin);
+    if (broken !== null)
+      throw new JsonError("the body's stream failed: " + broken);
     const text = await this.text();
     return JSON.parse<T>(text);
   }
@@ -1478,6 +1579,20 @@ class Request {
   // The body as form data: URL-encoded fields, or multipart/form-data fields and files.
   async formData(): Promise<FormData> throws TypeError {
     const type = this.headers.get("content-type") ?? "";
+    const given = this.#bytes.s.update((s) => s.pop());
+    if (given !== null) {
+      this.#used.n.store(1);
+      const read = await __bodyRest(
+        ReadableStream.__of(__streamDyn(given), this.#origin.clone()),
+      );
+      if (read.broken !== null)
+        throw new TypeError("the body's stream failed: " + read.broken);
+      this.keep(read.bytes);
+      return __formData(type, read.bytes);
+    }
+    const broken = __streamBroken(this.#origin);
+    if (broken !== null)
+      throw new TypeError("the body's stream failed: " + broken);
     const bytes = await this.bytes();
     return __formData(type, bytes);
   }
@@ -1530,6 +1645,26 @@ class Request {
   acceptsLanguages(offered: string[]): string | null {
     return __negotiate(this.headers.get("accept-language"), offered, true);
   }
+}
+
+// A request with what init sets in place of its own.
+function __requestWith(input: Request, init?: RequestInit | Request): Request {
+  let req = input;
+  if (init instanceof Request) req.__take(init);
+  else if (init !== null) {
+    const m = init.method;
+    if (m !== null) req.method = m.toUpperCase();
+    const h = init.headers;
+    if (h instanceof Headers) req.headers = h;
+    else if (h !== null) req.headers = new Headers(h);
+    const b = init.body;
+    if (b !== null) req.__setBody(b);
+    const s = init.signal;
+    if (s !== null) req.signal = s;
+    const r = init.redirect;
+    if (r !== null) req.redirect = r;
+  }
+  return req;
 }
 
 // Content negotiation, as Express's req.accepts and req.acceptsLanguages through the negotiator
@@ -1629,6 +1764,145 @@ type __trailerBox = { fields: Lock<Headers[]> };
 
 // Whether a Request's or Response's body was read, shared with the stream its body hands out.
 type __bodyUse = { n: Atomic<i64> };
+
+declare function fsh_rt_fd_open_file(
+  path: Ptr<u8>,
+  out: MutPtr<i64>,
+  times: MutPtr<f64>,
+): i64;
+declare function fsh_rt_fd_low(fd: i64): i64;
+declare function fsh_rt_fd_append(
+  fd: i64,
+  position: i64,
+  count: i64,
+  to: MutPtr<u8[]>,
+): void;
+declare function fsh_rt_fd_call(which: i64, fd: i64, value: i64): i64;
+
+// A regular file to be sent, as it was when opened. fd is closed when this is dropped, and is -1
+// when the file isn't kept open or couldn't be opened, or -2 when no descriptor was left for it.
+class __storedFile {
+  path: string;
+  fd: i64;
+  // What the runtime's stat gives: the size at 0, and at 4 and 5 the device and inode.
+  stat: i64[] = new Array(8).fill(0);
+  times: f64[] = new Array(4).fill(0.0);
+
+  constructor(path: string) {
+    this.path = path;
+    this.fd = -1;
+    this.fd = unsafe {
+      fsh_rt_fd_open_file(
+        cString(this.path),
+        mutPtrOf(this.stat[0]),
+        mutPtrOf(this.times[0]),
+      )
+    };
+  }
+
+  close(this: Mut<this>): void {
+    if (this.fd < 0) return;
+    unsafe {
+      fsh_rt_fd_call(3, this.fd, 0);
+    }
+    this.fd = -1;
+  }
+
+  [Symbol.dispose](this: Mut<this>): void {
+    this.close();
+  }
+}
+
+// A body read from its file as it is sent, a piece at a time, so a client that reads slowly holds a
+// piece rather than the whole: length bytes from start of a file, which closes once the last copy of
+// this is dropped.
+type __storedBody = {
+  file: shared<__storedFile>;
+  start: i64;
+  length: i64;
+};
+
+// The most of a stored body read at a time; a file no longer is read whole.
+const __STORED_PIECE: i64 = 262144;
+
+// A stored body's next piece past from, read on the blocking pool; empty when the file has ended
+// before its length, as one truncated since it was opened has, can't be read, or isn't kept open and
+// has changed. A file that can't be opened again for want of a descriptor is tried until wait
+// milliseconds have passed, or for good when wait is 0.
+async function __storedPiece(
+  body: Ref<__storedBody>,
+  from: i64,
+  wait: i64,
+): Promise<u8[]> {
+  const left = body.length - from;
+  const n = left < __STORED_PIECE ? left : __STORED_PIECE;
+  const at = body.start + from;
+  const since = nowMs();
+  while (true) {
+    const file = body.file.clone();
+    const piece = await spawnBlocking(() => __storedTry(file, at, n));
+    if (piece !== null) return piece;
+    if (wait > 0 && nowMs() - since >= wait) return [];
+    await sleep(20);
+  }
+}
+
+// One try at a piece: null when the file isn't kept open and no descriptor is left to open it.
+// Its times are compared too, since a new file can be given a deleted one's inode.
+@blocking
+function __storedTry(file: shared<__storedFile>, at: i64, n: i64): u8[] | null {
+  if (file.fd >= 0) return __storedRead(file.fd, at, n);
+  const path = file.path.clone();
+  const again = new __storedFile(path);
+  if (again.fd === -2) return null;
+  const same =
+    again.fd >= 0 &&
+    again.stat[0] === file.stat[0] &&
+    again.stat[4] === file.stat[4] &&
+    again.stat[5] === file.stat[5] &&
+    again.times[0] === file.times[0];
+  return same ? __storedRead(again.fd, at, n) : [];
+}
+
+// Up to n bytes of a file from a position, fewer when it ends or fails first.
+@blocking
+function __storedRead(fd: i64, position: i64, n: i64): u8[] {
+  let bytes: u8[] = [];
+  unsafe {
+    fsh_rt_fd_append(fd, position, n, mutPtrOf(bytes));
+  }
+  return bytes;
+}
+
+// A stored body's pieces for whoever reads it as a stream. A generator can't throw into the
+// stream it feeds, and ending would pass a cut-off file for a whole one, so that panics.
+async function* __storedPieces(body: __storedBody): AsyncGenerator<u8[]> {
+  let from: i64 = 0;
+  while (from < body.length) {
+    const piece = await __storedPiece(body, from, __STORED_WAIT);
+    assert(piece.length > 0, __STORED_CUT);
+    from += piece.length as i64;
+    yield piece;
+  }
+}
+
+// How long user code reading a stored body waits for a descriptor: writeTimeout's default.
+const __STORED_WAIT: i64 = 30000;
+const __STORED_CUT =
+  "a file being sent ended before its length, or can't be read";
+
+// A stored body whole, or null when its file ended first.
+async function __storedBytes(body: __storedBody): Promise<u8[] | null> {
+  let out: u8[] = [];
+  out.reserve(body.length);
+  while ((out.length as i64) < body.length) {
+    const piece = await __storedPiece(body, out.length as i64, __STORED_WAIT);
+    if (piece.length === 0) return null;
+    Http1.append(out, piece);
+  }
+  return out;
+}
+
 // One server-sent event: its data, and the event type, ID and reconnection delay it may name.
 type ServerSentEvent = {
   data: string;
@@ -1643,9 +1917,13 @@ class Response {
   headers: Headers;
   // The body's bytes, when it isn't streamed; read through body, text(), bytes() or json().
   #body: u8[];
+  // A body read from an open file as it is sent, in place of #body.
+  #stored: __storedBody | null = null;
   // A body given as a stream of bytes, in place of #body, at most one, taken out once read.
   // Its generator, not the stream, as Request holds one.
   #bytes: Lock<Dyn<AsyncGenerator<u8[]>>[]>;
+  // What that stream comes from.
+  #origin: __streamOrigin = { failed: [], ready: false };
   // A body sent in pieces as the generator produces them, in place of #body. Locked, in an
   // array of at most one, so whoever reads it can take it out through a shared borrow; private,
   // so a response prints as it would without one.
@@ -1694,14 +1972,19 @@ class Response {
     let bytes: u8[] = [];
     let stream: Dyn<AsyncGenerator<string>>[] = [];
     let streamed: Dyn<AsyncGenerator<u8[]>>[] = [];
+    let origin: __streamOrigin = { failed: [], ready: false };
     if (typeof body === "string") {
       bytes = new TextEncoder().encode(body);
       if (!headers.has("content-type"))
         headers.set("content-type", "text/plain;charset=UTF-8");
     } else if (Array.isArray(body)) bytes = body;
-    else if (body instanceof ReadableStream) streamed.push(body.__values());
-    else if (body !== null) {
-      stream.push(body);
+    else if (body instanceof ReadableStream) {
+      origin = body.__origin();
+      streamed.push(body.__values());
+    } else if (body !== null) {
+      const failure = __streamCell();
+      stream.push(__streamGuarded<string>(body, failure.clone()));
+      origin.failed.push(failure);
       if (!headers.has("content-type"))
         headers.set("content-type", "text/plain;charset=UTF-8");
     }
@@ -1710,6 +1993,7 @@ class Response {
     this.headers = headers;
     this.#body = bytes;
     this.#bytes = new Lock(streamed);
+    this.#origin = origin;
     this.#stream = new Lock(stream);
     const upgrade: __wsUpgrade[] = [];
     this.#upgrade = new Lock(upgrade);
@@ -1820,6 +2104,7 @@ class Response {
       headers: this.headers.clone(),
     });
     copy.#body = this.#body.clone();
+    copy.#stored = this.#stored.clone();
     const source = this.__bodyTaken();
     if (source !== null) {
       // A stream made here has no reader yet, so tee doesn't throw.
@@ -1850,14 +2135,14 @@ class Response {
     if (given !== null) return given;
     const pieces = this.__stream();
     if (pieces === null) return null;
-    return ReadableStream.from(__streamEncoded(pieces));
+    return ReadableStream.__of(__streamEncoded(pieces), this.#origin.clone());
   }
 
   // A body given as a stream of bytes, taken out for whoever sends or reads it, or null.
   __byteStream(): ReadableStream<u8[]> | null {
     const chunks = this.#bytes.update((s) => s.pop());
     if (chunks === null) return null;
-    return ReadableStream.from(__streamDyn(chunks));
+    return ReadableStream.__of(__streamDyn(chunks), this.#origin.clone());
   }
 
   // The bytes of a body that isn't streamed.
@@ -1865,9 +2150,48 @@ class Response {
     return this.#body;
   }
 
-  // Whether the body is streamed, in text pieces or bytes.
+  // The bytes in a body that isn't a stream, wherever they are.
+  __length(): i64 {
+    const stored: Ref<__storedBody | null> = this.#stored;
+    return stored !== null ? stored.length : (this.#body.length as i64);
+  }
+
+  // A body read from an open file as it is sent, or null.
+  __stored(): __storedBody | null {
+    return this.#stored.clone();
+  }
+
+  // Whether the bytes of a body given as a stream are at hand, so sending is all there is to wait for.
+  __ready(): boolean {
+    return this.#origin.ready;
+  }
+
+  // Whether a body given as a stream ended because its source failed.
+  __broken(): boolean {
+    return __streamBroken(this.#origin) !== null;
+  }
+
+  __setStored(this: Mut<this>, body: __storedBody) {
+    this.#stored = body;
+  }
+
+  // Keeps the bytes from start until end of a body that isn't a stream.
+  __slice(this: Mut<this>, start: i64, end: i64) {
+    const stored = this.#stored.clone();
+    if (stored === null) {
+      this.__setBody(Http1.take(this.#body, start, end));
+      return;
+    }
+    let kept = stored;
+    kept.start += start;
+    kept.length = end - start;
+    this.#stored = kept;
+  }
+
+  // Whether the body isn't held whole: streamed, in text pieces or bytes, or stored.
   __streamed(): boolean {
     return (
+      this.#stored !== null ||
       this.#stream.update((s) => s.length > 0) ||
       this.#bytes.update((s) => s.length > 0)
     );
@@ -1905,6 +2229,7 @@ class Response {
   // Replaces the body, as std:compress does with the body coded.
   __setBody(this: Mut<this>, body: u8[] | ReadableStream<u8[]>) {
     this.#used = shared<__bodyUse>({ n: new Atomic(0) });
+    this.#stored = null;
     this.#stream.update((s) => {
       while (s.length > 0) s.pop();
     });
@@ -1913,11 +2238,15 @@ class Response {
     });
     if (body instanceof ReadableStream) {
       this.#body = [];
+      this.#origin = body.__origin();
       const chunks = body.__values();
       this.#bytes.update((s) => {
         s.push(chunks);
       });
-    } else this.#body = body;
+    } else {
+      this.#body = body;
+      this.#origin = { failed: [], ready: false };
+    }
   }
 
   // The body as a stream of bytes, or null when there is none. A streamed body is handed over
@@ -1925,17 +2254,33 @@ class Response {
   get body(): ReadableStream<u8[]> | null {
     const chunks = this.#bytes.update((s) => s.pop());
     if (chunks !== null)
-      return ReadableStream.from(__streamUsed(chunks, this.#used.clone()));
+      return ReadableStream.__of(
+        __streamUsed(chunks, this.#used.clone()),
+        this.#origin.clone(),
+      );
     const pieces = this.__stream();
     if (pieces !== null) {
       this.#read.store(1);
-      return ReadableStream.from(
+      return ReadableStream.__of(
         __streamUsed(__streamEncoded(pieces), this.#used.clone()),
+        this.#origin.clone(),
       );
     }
+    const stored = this.#stored.clone();
+    if (stored !== null && stored.length > 0)
+      return ReadableStream.__made(
+        __streamUsed(__storedPieces(stored), this.#used.clone()),
+        { failed: [], ready: true },
+      );
+    if (this.__broken())
+      return ReadableStream.__of(
+        __streamUsed(__streamOnce([]), this.#used.clone()),
+        this.#origin.clone(),
+      );
     if (this.#body.length === 0) return null;
-    return ReadableStream.from(
+    return ReadableStream.__of(
       __streamUsed(__streamOnce(this.#body.clone()), this.#used.clone()),
+      { failed: [], ready: true },
     );
   }
 
@@ -1962,12 +2307,20 @@ class Response {
     if (given !== null) {
       this.#read.store(1);
       this.#used.n.store(1);
-      const bytes = await __streamBytes(given);
+      const bytes = await __streamWhole(given);
       return new TextDecoder().decode(bytes);
     }
     const stream = this.__stream();
     if (stream === null) {
+      const stored = this.#stored.clone();
+      if (stored !== null) {
+        this.#used.n.store(1);
+        const bytes = await __storedBytes(stored);
+        assert(bytes !== null, __STORED_CUT);
+        return new TextDecoder().decode(bytes);
+      }
       if (this.#body.length > 0) this.#used.n.store(1);
+      __bodyUnbroken(this.#origin);
       return new TextDecoder().decode(this.#body);
     }
     this.#read.store(1);
@@ -1984,10 +2337,18 @@ class Response {
     if (given !== null) {
       this.#read.store(1);
       this.#used.n.store(1);
-      return await __streamBytes(given);
+      return await __streamWhole(given);
     }
     if (!this.#stream.update((s) => s.length > 0)) {
+      const stored = this.#stored.clone();
+      if (stored !== null) {
+        this.#used.n.store(1);
+        const bytes = await __storedBytes(stored);
+        assert(bytes !== null, __STORED_CUT);
+        return bytes;
+      }
       if (this.#body.length > 0) this.#used.n.store(1);
+      __bodyUnbroken(this.#origin);
       return this.#body.clone();
     }
     const text = await this.text();
@@ -2002,13 +2363,28 @@ class Response {
 
   // The body read as JSON into a T, a streamed one read to its end first.
   async json<T>(): Promise<T> throws JsonError {
+    const stored = this.#stored.clone();
+    if (stored !== null) {
+      this.#used.n.store(1);
+      const bytes = await __storedBytes(stored);
+      if (bytes === null) throw new JsonError(__STORED_CUT);
+      return JSON.parse<T>(new TextDecoder().decode(bytes));
+    }
+    const given = this.__byteStream();
+    if (given !== null) {
+      this.#read.store(1);
+      this.#used.n.store(1);
+      const bytes = await __streamJson(given);
+      return JSON.parse<T>(new TextDecoder().decode(bytes));
+    }
+    const broken = __streamBroken(this.#origin);
+    if (broken !== null)
+      throw new JsonError("the body's stream failed: " + broken);
     const text = await this.text();
     return JSON.parse<T>(text);
   }
 }
 
-// A stream's chunks joined into one array of bytes. A body's readers don't throw, so a source
-// that errors ends the body where it failed.
 // A byte stream's generator, as a generator a stream can be made from again.
 async function* __streamDyn(
   chunks: Dyn<AsyncGenerator<u8[]>>,
@@ -2017,10 +2393,53 @@ async function* __streamDyn(
   for await (const chunk of source) yield chunk;
 }
 
+// A stream's chunks joined into one array of bytes, ending where its source failed, which the
+// caller looks at the origin for.
 async function __streamBytes(stream: ReadableStream<u8[]>): Promise<u8[]> {
   let out: u8[] = [];
-  for await (const chunk of stream) for (const b of chunk) out.push(b);
+  for await (const chunk of stream.__values())
+    for (const b of chunk) out.push(b);
   return out;
+}
+
+// What reading a body's stream to its end gave, and the error its source failed with, if it did.
+type __bodyRead = { bytes: u8[]; broken: string | null };
+
+async function __bodyRest(stream: ReadableStream<u8[]>): Promise<__bodyRead> {
+  const origin = stream.__origin();
+  const bytes = await __streamBytes(stream);
+  return { bytes, broken: __streamBroken(origin) };
+}
+
+// A body's bytes for a reader that can't throw, as text() can't: a stream that failed panics
+// rather than pass a part of itself off as the whole.
+async function __streamWhole(stream: ReadableStream<u8[]>): Promise<u8[]> {
+  const origin = stream.__origin();
+  const bytes = await __streamBytes(stream);
+  __bodyUnbroken(origin);
+  return bytes;
+}
+
+// Panics where a body's stream failed, the one a request or response read before included: what is
+// left of such a body isn't an empty one.
+function __bodyUnbroken(origin: Ref<__streamOrigin>) {
+  const broken = __streamBroken(origin);
+  if (broken !== null)
+    panic(
+      "the body's stream failed: " +
+        broken +
+        "; catch it with 'body.getReader().read()', which throws it",
+    );
+}
+
+// A body's bytes for json(), which can throw where its stream failed.
+async function __streamJson(
+  stream: ReadableStream<u8[]>,
+): Promise<u8[]> throws JsonError {
+  const read = await __bodyRest(stream);
+  if (read.broken !== null)
+    throw new JsonError("the body's stream failed: " + read.broken);
+  return read.bytes;
 }
 
 // Text pieces as the UTF-8 bytes a body stream gives.
@@ -2081,8 +2500,12 @@ function __sseLine(value: string): string {
 
 type ServeInfo = { hostname: string; port: i64 };
 // Body sizes are in bytes and timeouts in milliseconds; a timeout of 0 is none. maxHeaderSize
-// caps an HTTP/1 request's head, and its trailers, answering one past it with 431; writeTimeout
-// is how long a client may take to read what one write sends, past which its connection closes.
+// caps a request's head, and its trailers, answering one past it with 431: an HTTP/1 one as sent,
+// an HTTP/2 one as the names and values it decodes to and 32 bytes for each. writeTimeout is how
+// long a client may take to read what one write sends, past which its connection closes, or to
+// widen a shut HTTP/2 window, past which its stream is reset. A server stopping gives what it is
+// sending 5 seconds where writeTimeout is 0. idleTimeout is the longest gap
+// between requests, and between reads of one's body.
 // unix is a socket path to serve on in place of a port, removed when serve stops. tls has the
 // server speak HTTPS with a PEM certificate chain and its private key; listener serves on a TLS
 // listener from tls.listen in place of all three, so a clone of it can reload the certificate
@@ -2844,6 +3267,22 @@ function httpsRedirect(port?: i64): ServeHandler {
 // std:health's /readyz fails while any is.
 const __serveDraining = new Atomic(0);
 
+// Uncounts a connection when its task ends. A panic in a streamed body comes in that task, whose
+// watcher still holds the connection, so it is shut for the client to see the body cut short.
+class __ServeCounted {
+  live: shared<{ count: Atomic<i64> }>;
+  conn: TcpStream;
+  over: boolean = false;
+  constructor(live: shared<{ count: Atomic<i64> }>, conn: TcpStream) {
+    this.live = live;
+    this.conn = conn;
+  }
+  [Symbol.dispose]() {
+    if (!this.over) this.conn.shutdown("both");
+    this.live.count.sub(1);
+  }
+}
+
 // serve's accept loop, until its stop signal, then the drain: ended closes once the last
 // connection has ended and the last requests' spans are sent.
 // With several listeners, each has a loop of its own, and the last to stop drains for them all.
@@ -3305,6 +3744,7 @@ async function serveConnection(
           true,
           version,
           limits.writeTimeout,
+          stop,
         );
         return;
       }
@@ -3405,6 +3845,24 @@ async function serveConnection(
       }
       const early = await Http1.unwatched(watching);
       Http1.append(buffer, early);
+      const stored = res.__stored();
+      if (
+        stored !== null &&
+        method !== "HEAD" &&
+        Http1.sendable(res) &&
+        res.status !== 204 &&
+        res.status !== 304
+      ) {
+        await Http1.sendStored(
+          conn,
+          stored,
+          Http1.responseText(res, false, close, version),
+          stop,
+          limits.writeTimeout,
+        );
+        if (close) return;
+        continue;
+      }
       // A response that can't be sent as it stands, like a header value holding a line break,
       // goes out as a 500 instead.
       if (Http1.sendable(res))
@@ -3415,6 +3873,7 @@ async function serveConnection(
           close,
           version,
           limits.writeTimeout,
+          stop,
         );
       else
         await Http1.send(
@@ -3424,6 +3883,7 @@ async function serveConnection(
           close,
           version,
           limits.writeTimeout,
+          stop,
         );
       if (close) return;
     }
@@ -4801,26 +5261,30 @@ async function __staticResponse(
 ): Promise<Response> {
   const parts = __staticParts(req.path, skip);
   let found: [string, i64, i64] | null = null;
-  if (parts !== null) {
-    const wanted: string[] = parts;
-    const index = options.index.clone();
-    const kept = root.clone();
-    found = await spawnBlocking(() => __staticFind(kept, wanted, index));
-  }
-  const fallback = options.fallback;
-  if (found === null && fallback !== null) {
-    let named: string[] = [];
-    for (const part of fallback.split("/")) {
-      if (part !== "") named.push(part);
+  try {
+    if (parts !== null) {
+      const wanted: string[] = parts;
+      const index = options.index.clone();
+      const kept = root.clone();
+      found = await spawnBlocking(() => __staticFind(kept, wanted, index));
     }
-    const index = options.index.clone();
-    found = await spawnBlocking(() => __staticFind(root, named, index));
+    const fallback = options.fallback;
+    if (found === null && fallback !== null) {
+      let named: string[] = [];
+      for (const part of fallback.split("/")) {
+        if (part !== "") named.push(part);
+      }
+      const index = options.index.clone();
+      found = await spawnBlocking(() => __staticFind(root, named, index));
+    }
+  } catch (e) {
+    return __staticBusy();
   }
   // A let that was assigned isn't narrowed, so the null check is on a constant.
   const hit = found;
   if (hit === null) return __staticMissing();
   const [path, size, mtime] = hit;
-  const tag = 'W/"' + __staticHex(size) + "-" + __staticHex(mtime) + '"';
+  const tag = __staticTag(size, mtime);
   let headers = new Headers();
   headers.set("etag", tag);
   headers.set("last-modified", new Date(mtime).toUTCString());
@@ -4838,12 +5302,48 @@ async function __staticResponse(
   }
   headers.set("content-type", __staticType(path));
   headers.set("accept-ranges", "bytes");
-  try {
-    const bytes = await fileRead(path);
-    return new Response(bytes, { headers: headers });
-  } catch (e) {
-    return __staticMissing();
+  const whole = req.method !== "HEAD";
+  const opened = await spawnBlocking(() => __staticOpen(path, whole));
+  if (typeof opened === "number") {
+    return opened === -2 ? __staticBusy() : __staticMissing();
   }
+  const { file, bytes } = opened;
+  const length = file.stat[0];
+  const changed = Math.floor(file.times[0]) as i64;
+  // The file may have been replaced since it was found, so its headers are the opened one's.
+  headers.set("etag", __staticTag(length, changed));
+  headers.set("last-modified", new Date(changed).toUTCString());
+  if (bytes !== null) return new Response(bytes, { headers: headers });
+  let res = new Response(null, { headers: headers });
+  res.__setStored({
+    file: file,
+    start: 0,
+    length: length,
+  });
+  return res;
+}
+
+function __staticTag(size: i64, mtime: i64): string {
+  return 'W/"' + __staticHex(size) + "-" + __staticHex(mtime) + '"';
+}
+
+// A file opened for a response, and its bytes when it is small and they are wanted.
+type __staticOpened = {
+  file: shared<__storedFile>;
+  bytes: u8[] | null;
+};
+
+// The regular file at a path, or __storedFile's -1 or -2 when it can't be opened. It is kept open only for a body to
+// be sent, and only while the process has descriptors to spare; each piece opens it again otherwise.
+@blocking
+function __staticOpen(path: string, whole: boolean): __staticOpened | i64 {
+  let file = new __storedFile(path);
+  if (file.fd < 0) return file.fd;
+  let bytes: u8[] | null = null;
+  const small = whole && file.stat[0] <= __STORED_PIECE;
+  if (small) bytes = __storedRead(file.fd, 0, file.stat[0]);
+  if (small || !whole || unsafe { fsh_rt_fd_low(file.fd) } === 0) file.close();
+  return { file: shared(file), bytes };
 }
 
 // A file Router.static embeds: its path below the directory, its ETag, and its contents.
@@ -4936,6 +5436,13 @@ function __staticDate(text: string): i64 | null {
   return t === undefined ? null : t;
 }
 
+// The answer when no descriptor is left to look for a file or open it: it may well be there.
+function __staticBusy(): Response {
+  let res = new Response("Service Unavailable\n", { status: 503 });
+  res.headers.set("retry-after", "1");
+  return res;
+}
+
 function __staticMissing(): Response {
   return new Response("Not Found\n", { status: 404 });
 }
@@ -4953,13 +5460,14 @@ function __staticHex(n: i64): string {
 
 // The real path, size and modification time in milliseconds of the regular file root and parts
 // name, or of the index file of the directory they name, or null when there is none inside root.
+// Resolving a path can take a descriptor, so running out of them throws rather than hiding a file.
 // ponytail: the file is checked, then opened by its real path; a symlink swapped in between could
 // still be followed, which opening each segment with O_NOFOLLOW would close.
 function __staticFind(
   root: string,
   parts: Ref<string[]>,
   index: string,
-): [string, i64, i64] | null {
+): [string, i64, i64] | null throws IoError {
   try {
     const base = pathReal(root);
     const inside = base.endsWith("/") ? base : base + "/";
@@ -4978,6 +5486,7 @@ function __staticFind(
     }
     return [real, stat[0], Math.floor(stat[2]) as i64];
   } catch (e) {
+    if (e.code === "EMFILE" || e.code === "ENFILE") throw e;
     return null;
   }
 }
@@ -5076,6 +5585,7 @@ type __wsState = {
   maxBuffered: i64;
   id: i64;
   deflate: i64;
+  taken: Atomic<i64>;
 };
 // The permessage-deflate offer agreed to: the server's window in bits, and the header answering it.
 type __wsAgreed = { bits: i64; answer: string };
@@ -5387,7 +5897,8 @@ class WebSocketSender {
   }
 
   async flush(): Promise<void> {
-    await __wsFlush(this.#state.clone());
+    // A task of its own, so a handler that stops waiting doesn't leave the client part of a frame.
+    await spawn(__wsFlush(this.#state.clone()));
   }
 
   get bufferedAmount(): i64 {
@@ -5486,6 +5997,18 @@ class WebSocketSender {
 
   __wsState(): shared<__wsState> {
     return this.#state.clone();
+  }
+
+  // Bytes the client has taken so far.
+  __wsTaken(): i64 {
+    return this.#state.taken.load();
+  }
+
+  // Closes the connection under a write its client isn't reading.
+  __wsShut() {
+    this.#state.conn.update((c) => {
+      for (const conn of c) conn.shutdown("both");
+    });
   }
 
   // The stream given up, so senders kept after the connection ends don't hold it open.
@@ -5673,6 +6196,8 @@ async function __wsWriter(state: shared<__wsState>): Promise<void> {
   }
 }
 
+const __WS_PIECE: i64 = 16384;
+
 // Writes what is queued, by the writer or a handler's flush, one at a time so frames never
 // interleave. A write that fails or
 // takes over 30 seconds ends the connection.
@@ -5683,8 +6208,17 @@ async function __wsFlush(state: shared<__wsState>): Promise<void> {
     if (conn === null) return;
     const bytes = state.out.update((o) => o.bytes.splice(0));
     if (bytes.length === 0) return;
+    const by = AbortSignal.timeout(30000);
     try {
-      await conn.write(bytes, AbortSignal.timeout(30000));
+      // In pieces, so a stopping server can tell a client that reads slowly from one that doesn't.
+      let from: i64 = 0;
+      const n = bytes.length as i64;
+      while (from < n) {
+        const to = from + __WS_PIECE < n ? from + __WS_PIECE : n;
+        await conn.write(Http1.take(bytes, from, to), by.clone());
+        state.taken.add(to - from);
+        from = to;
+      }
     } catch (e) {
       state.out.update((o) => {
         o.closing = true;
@@ -5728,6 +6262,7 @@ async function __wsSession(
       maxBuffered: limits.maxBuffered,
       id: __wsIds.add(1) + 1,
       deflate: deflate,
+      taken: new Atomic(0),
     }),
   );
   spawn(__wsWriter(socket.__wsState()));
@@ -5748,11 +6283,37 @@ async function __wsSession(
     __wsGraced(stop),
   ]);
   socket.__wsFinish(code);
-  await socket.flush();
+  const flushed = await Promise.race([
+    __wsFlushed(socket),
+    __wsStalled(socket, stop),
+  ]);
+  if (!flushed) socket.__wsShut();
   await Promise.race([__wsJoined(reader), Http1.late(5000)]);
   ending.abort();
   __wsLeave(socket.__wsId(), null);
   socket.__wsRelease();
+}
+
+// False, once the server is stopping and the client has taken nothing for a second, or hasn't taken
+// all that is queued in the 30 a write may take.
+async function __wsStalled(
+  socket: Ref<WebSocketSender>,
+  stop: Ref<AbortSignal>,
+): Promise<boolean> {
+  await Http1.abortOf(stop);
+  let taken = socket.__wsTaken();
+  for (let s = 0; s < 30; s++) {
+    await sleep(1000);
+    const now = socket.__wsTaken();
+    if (now === taken) return false;
+    taken = now;
+  }
+  return false;
+}
+
+async function __wsFlushed(socket: Ref<WebSocketSender>): Promise<boolean> {
+  await socket.flush();
+  return true;
 }
 
 // 1000 once the handler returns, or 1011 when it panicked: it runs as a task of its own, so a
@@ -5780,7 +6341,7 @@ async function __wsCall(
 
 // 1001, a second after the server stops.
 async function __wsGraced(stop: Ref<AbortSignal>): Promise<i64> {
-  await Http1.graced(stop);
+  await Http1.graced(stop, 1000);
   return 1001;
 }
 
@@ -6101,8 +6662,9 @@ class Http1 {
     try {
       mine.peer = conn.peerAddr().host;
     } catch (e) {}
+    using counted = new __ServeCounted(live, conn.clone());
     await serveConnection(conn, handler, host, stop, mine);
-    live.count.sub(1);
+    counted.over = true;
   }
 
   // A serve option's value, or its default when it isn't given; serve refuses a negative one.
@@ -6319,7 +6881,8 @@ class Http1 {
     range: string | null,
     ifRange: string | null,
   ) {
-    if (range === null || res.status !== 200 || res.__streamed()) return;
+    if (range === null || res.status !== 200) return;
+    if (res.__streamed() && res.__stored() === null) return;
     if (ifRange !== null) {
       const tag = res.headers.get("etag");
       const modified = res.headers.get("last-modified");
@@ -6333,7 +6896,7 @@ class Http1 {
     if (dash < 0) return;
     const first = bounds.slice(0, dash).trim();
     const last = bounds.slice(dash + 1).trim();
-    const length = res.__bytes().length as i64;
+    const length = res.__length();
     let start: i64 = 0;
     let end = length - 1;
     if (first.length === 0) {
@@ -6358,13 +6921,12 @@ class Http1 {
       res.__setBody([]);
       return;
     }
-    const bytes = Http1.take(res.__bytes(), start, end + 1);
     res.status = 206;
     res.headers.set(
       "content-range",
       "bytes " + String(start) + "-" + String(end) + "/" + String(length),
     );
-    res.__setBody(bytes);
+    res.__slice(start, end + 1);
   }
 
   // Answers a connection past serve's maxConnections with a 503, once its request has arrived or a
@@ -6377,7 +6939,8 @@ class Http1 {
     try {
       let res = new Response("Service Unavailable\n", { status: 503 });
       res.headers.set("retry-after", "1");
-      await Http1.send(conn, res, false, true, "HTTP/1.1", wait);
+      const never = new AbortController().signal;
+      await Http1.send(conn, res, false, true, "HTTP/1.1", wait, never);
     } catch (e) {}
   }
 
@@ -6390,7 +6953,8 @@ class Http1 {
     const res = new Response(Http1.reasonPhrase(status) + "\n", {
       status: status,
     });
-    await Http1.send(conn, res, false, true, "HTTP/1.1", wait);
+    const never = new AbortController().signal;
+    await Http1.send(conn, res, false, true, "HTTP/1.1", wait, never);
   }
 
   // Writes bytes, giving up once the client has taken wait milliseconds to read them; 0 waits on.
@@ -6403,8 +6967,27 @@ class Http1 {
     else await conn.write(bytes);
   }
 
-  // Writes a response. A small body goes out in one write with its head, since a second small
-  // write can wait on the client's delayed ACK; a large one is written as it is, not copied.
+  // writeWithin for a response's body, which gives up 5 seconds after the server stops when no wait
+  // bounds it.
+  static async writeStopping(
+    conn: Ref<TcpStream>,
+    bytes: u8[],
+    wait: i64,
+    stop: Ref<AbortSignal>,
+  ): Promise<void> throws IoError | AbortError {
+    if (wait > 0) {
+      await Http1.writeWithin(conn, bytes, wait);
+      return;
+    }
+    const sent = await Promise.race([
+      Http1.written(conn, bytes),
+      Http1.graced(stop, Http1.stopWait(wait)),
+    ]);
+    if (!sent) throw new IoError("the client stopped reading");
+  }
+
+  // Writes a response. A small body goes out in one write with its head, since each write
+  // is a packet of its own; a large one is written as it is, not copied.
   static async send(
     conn: Ref<TcpStream>,
     res: Response,
@@ -6412,6 +6995,7 @@ class Http1 {
     close: boolean,
     version: string,
     wait: i64,
+    stop: Ref<AbortSignal>,
   ): Promise<void> throws IoError | AbortError {
     let out = new TextEncoder().encode(
       Http1.responseText(res, head, close, version),
@@ -6420,13 +7004,47 @@ class Http1 {
     const body = res.__bytes();
     if (!sends || body.length <= 16384) {
       if (sends) for (const b of body) out.push(b);
-      await Http1.writeWithin(conn, out, wait);
+      await Http1.writeStopping(conn, out, wait, stop);
       return;
     }
-    await Http1.writeWithin(conn, out, wait);
+    await Http1.writeStopping(conn, out, wait, stop);
     // ponytail: the body is private to the response now, so a large one is copied once to write
     // it; handing the bytes over would need the response by value here.
-    await Http1.writeWithin(conn, body.clone(), wait);
+    await Http1.writeStopping(conn, body.clone(), wait, stop);
+  }
+
+  // Writes a response whose body is stored, its head going out with the first piece. A file that
+  // ends before the length the head gave throws, which ends the connection, so the client sees the
+  // body cut off. The client gets wait milliseconds for each piece, and once the server is
+  // stopping, that long for all that is left.
+  static async sendStored(
+    conn: Ref<TcpStream>,
+    body: Ref<__storedBody>,
+    head: string,
+    stop: Ref<AbortSignal>,
+    wait: i64,
+  ): Promise<void> throws IoError | AbortError {
+    let out = new TextEncoder().encode(head);
+    let from: i64 = 0;
+    let end: i64 = 0;
+    while (from < body.length) {
+      const piece = await __storedPiece(body, from, wait);
+      if (piece.length === 0)
+        throw new IoError("a file being sent ended before its length");
+      from += piece.length as i64;
+      if (out.length > 0) Http1.append(out, piece);
+      else out = piece;
+      let most = wait;
+      if (stop.aborted) {
+        const now = Date.now();
+        if (end === 0) end = now + Http1.stopWait(wait);
+        most = end - now;
+        if (most <= 0) throw new IoError("the server stopped");
+      }
+      await Http1.writeStopping(conn, out, most, stop);
+      out = [];
+    }
+    if (out.length > 0) await Http1.writeStopping(conn, out, wait, stop);
   }
 
   // Where a request's head ends: the index of its blank line's CR LF CR LF, or -1. The search
@@ -6473,7 +7091,16 @@ class Http1 {
   // split off its buffer with splice instead of copied.
   static take(buffer: Ref<u8[]>, start: i64, end: i64): u8[] {
     let out: u8[] = [];
-    for (let i = start as usize; i < (end as usize); i++) out.push(buffer[i]);
+    const size = buffer.length as i64;
+    const until = end < size ? end : size;
+    if (start < until)
+      unsafe {
+        fsh_rt_bytes_append(
+          mutPtrOf(out),
+          ptrOf(buffer[start as usize]),
+          until - start,
+        );
+      }
     return out;
   }
 
@@ -6581,13 +7208,15 @@ class Http1 {
   }
 
   // A response read whole from a connection that closes after it. Interim 1xx responses are
-  // skipped; the body is framed by chunks, by Content-Length, or by the connection's end.
+  // skipped; the body is framed by chunks, by Content-Length, or by the connection's end. start is
+  // what was already read of it; old is whether the answer is HTTP/1.0.
   static async receive(
     conn: TcpStream,
     head: boolean,
     signal: AbortSignal,
-  ): Promise<Response> throws IoError | AbortError {
-    let buffer: u8[] = [];
+    start?: u8[],
+  ): Promise<{ res: Response; old: boolean }> throws IoError | AbortError {
+    let buffer = start ?? [];
     while (true) {
       let end = Http1.headEnd(buffer, 0);
       while (end < 0) {
@@ -6662,7 +7291,7 @@ class Http1 {
         statusText: lines[0].split(" ").slice(2).join(" "),
         headers: headers,
       });
-      return res;
+      return { res: res, old: parts[0] === "HTTP/1.0" };
     }
   }
 
@@ -6971,7 +7600,12 @@ class Http1 {
   // Whether a response can go out as it stands: a status the Fetch API allows, and a status
   // text and headers that can't break into lines of their own.
   static sendable(res: Ref<Response>): boolean {
-    return res.status >= 200 && res.status <= 599 && Http1.fieldsSendable(res);
+    return (
+      res.status >= 200 &&
+      res.status <= 599 &&
+      !res.__broken() &&
+      Http1.fieldsSendable(res)
+    );
   }
 
   // Whether a response's status text, headers and cookies can't break into lines of their own.
@@ -6998,8 +7632,7 @@ class Http1 {
     const bodiless = res.status === 204 || res.status === 304;
     let framing = "";
     if (!bodiless)
-      framing =
-        "content-length: " + String(res.__bytes().length as i64) + "\r\n";
+      framing = "content-length: " + String(res.__length()) + "\r\n";
     return Http1.headText(res, framing, close, version);
   }
 
@@ -7033,10 +7666,10 @@ class Http1 {
 
   // Sends a response with a streamed body: its head, then each piece as its generator makes it,
   // a chunk apiece to an HTTP/1.1 client and closed-delimited to a 1.0 one, which has no chunks.
-  // The server stopping ends the body cleanly at the generator's next await or yield. The
-  // client's end of the stream ends it there with nothing more
-  // written, as does a write that fails or times out: a half-closed client and one that has gone
-  // look the same. Whether the connection may serve another request.
+  // The server stopping cuts the body at the generator's next await or yield, as the client's end
+  // of the stream does, a half-closed client and one that has gone looking the same, and a write
+  // that fails or times out. A body cut gets no last chunk, so it never passes for a whole one.
+  // Whether the connection may serve another request.
   static async stream(
     conn: Ref<TcpStream>,
     res: Ref<Response>,
@@ -7058,13 +7691,13 @@ class Http1 {
     );
     if (!started) return false;
     if (head) return chunked && !close;
-    while (!stop.aborted) {
+    while (true) {
+      if (client.aborted || stop.aborted) return false;
       const piece = await Promise.race([
         Http1.next(pieces),
-        Http1.abortOf(client),
-        Http1.abortOf(stop),
+        Http1.abortOfText(client),
+        Http1.abortOfText(stop),
       ]);
-      if (client.aborted) return false;
       if (piece === null) break;
       if (piece.length === 0) continue;
       const size = new TextEncoder().encode(piece).length as i64;
@@ -7079,7 +7712,9 @@ class Http1 {
     return sent && !close && !stop.aborted;
   }
 
-  // stream's twin for a body given as a stream of bytes, its chunks framed as they come.
+  // stream's twin for a body given as a stream of bytes, its chunks framed as they come. One whose
+  // bytes are at hand, as a file's are once compressed, goes on after the server stops for as long as
+  // sendStored would.
   static async streamBytes(
     conn: Ref<TcpStream>,
     res: Ref<Response>,
@@ -7101,33 +7736,69 @@ class Http1 {
     );
     if (!started) return false;
     if (head) return chunked && !close;
-    while (!stop.aborted) {
+    const ready = res.__ready();
+    let end: i64 = 0;
+    // How long what is under way may go on once the server stops.
+    let grace = ready ? Http1.stopWait(wait) : 1000;
+    const over = new AbortController();
+    while (true) {
+      if (client.aborted || over.signal.aborted) return false;
+      if (stop.aborted) {
+        if (!ready) return false;
+        const now = nowMs();
+        if (end === 0) end = now + grace;
+        grace = end - now;
+        if (grace <= 0) return false;
+      }
       const chunk = await Promise.race([
         Http1.nextBytes(chunks),
         Http1.abortOfBytes(client),
-        Http1.abortOfBytes(stop),
+        Http1.gracedBytes(stop, ready ? grace : 0, over),
       ]);
-      if (client.aborted) return false;
       if (chunk === null) break;
       if (chunk.length === 0) continue;
-      let framed: u8[] = chunked
-        ? new TextEncoder().encode(Http1.hexOf(chunk.length as i64) + "\r\n")
-        : [];
-      for (const b of chunk) framed.push(b);
-      if (chunked) {
-        framed.push(13);
-        framed.push(10);
-      }
-      const sent = await Http1.putBytes(conn, framed, stop, wait);
+      const out = chunked ? Http1.framed(chunk) : chunk;
+      const sent = await Http1.putBytes(conn, out, stop, wait, grace);
       if (!sent) return false;
     }
-    if (!chunked) return false;
-    const sent = await Http1.put(conn, "0\r\n\r\n", stop, wait);
+    if (!chunked || res.__broken()) return false;
+    const last = new TextEncoder().encode("0\r\n\r\n");
+    const sent = await Http1.putBytes(conn, last, stop, wait, grace);
     return sent && !close && !stop.aborted;
   }
 
+  // A chunk as HTTP/1.1 frames it. The chunk is taken, so it isn't held while its frame is written.
+  static framed(chunk: u8[]): u8[] {
+    let out: u8[] = [];
+    // Room for the whole frame at once, as growing for its end would double it.
+    out.reserve((chunk.length as i64) + 20);
+    const size = Http1.hexOf(chunk.length as i64) + "\r\n";
+    Http1.append(out, new TextEncoder().encode(size));
+    Http1.append(out, chunk);
+    out.push(13);
+    out.push(10);
+    return out;
+  }
+
+  // How long a stopping server goes on sending bytes it has at hand: writeTimeout, or 5 seconds
+  // where there is none, so a client that doesn't read can't hold it.
+  static stopWait(wait: i64): i64 {
+    return wait > 0 ? wait : 5000;
+  }
+
+  // Aborts over, ms after the server stops.
+  static async gracedBytes(
+    stop: Ref<AbortSignal>,
+    ms: i64,
+    over: Ref<AbortController>,
+  ): Promise<u8[] | null> {
+    await Http1.graced(stop, ms);
+    over.abort();
+    return [];
+  }
+
   // Whether text was written within wait milliseconds, or at all when wait is 0, and within a
-  // second of the server stopping.
+  // second of the server stopping, or grace milliseconds.
   static async put(
     conn: Ref<TcpStream>,
     text: string,
@@ -7139,6 +7810,7 @@ class Http1 {
       new TextEncoder().encode(text),
       stop,
       wait,
+      1000,
     );
   }
 
@@ -7147,16 +7819,17 @@ class Http1 {
     bytes: u8[],
     stop: Ref<AbortSignal>,
     wait: i64,
+    grace: i64,
   ): Promise<boolean> {
     if (wait === 0)
       return await Promise.race([
         Http1.written(conn, bytes),
-        Http1.graced(stop),
+        Http1.graced(stop, grace),
       ]);
     return await Promise.race([
       Http1.written(conn, bytes),
       Http1.late(wait),
-      Http1.graced(stop),
+      Http1.graced(stop, grace),
     ]);
   }
 
@@ -7169,10 +7842,10 @@ class Http1 {
     }
   }
 
-  // False, a second after the server stops.
-  static async graced(stop: Ref<AbortSignal>): Promise<boolean> {
+  // False, ms after the server stops.
+  static async graced(stop: Ref<AbortSignal>, ms: i64): Promise<boolean> {
     await Http1.abortOf(stop);
-    await sleep(1000);
+    await sleep(ms);
     return false;
   }
 
@@ -7199,9 +7872,15 @@ class Http1 {
     return null;
   }
 
+  // No bytes, once the signal aborts: null would say the body had ended.
   static async abortOfBytes(signal: Ref<AbortSignal>): Promise<u8[] | null> {
     await Http1.abortOf(signal);
-    return null;
+    return [];
+  }
+
+  static async abortOfText(signal: Ref<AbortSignal>): Promise<string | null> {
+    await Http1.abortOf(signal);
+    return "";
   }
 
   // Null once the signal aborts.

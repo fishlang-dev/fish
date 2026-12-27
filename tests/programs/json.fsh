@@ -46,6 +46,7 @@ function main() {
   const big: u64 = 18446744073709551615;
   console.log(JSON.stringify(big), JSON.stringify(-9007199254740993));
 }
+
 // case: json_stringify_map
 // expect: {"b":[1],"a\n":[2,3]} {} {"m":{"b":[1],"a\n":[2,3]}}
 function main() {
@@ -57,6 +58,7 @@ function main() {
   const e = new Map<string, boolean>();
   console.log(JSON.stringify(m), JSON.stringify(e), JSON.stringify({ m: m }));
 }
+
 // case: json_stringify_generic_and_ref
 // expect: [1,2] {"x":1}
 // expect: {"Add":[{"Num":1},{"Num":2}]}
@@ -71,24 +73,28 @@ function main() {
   console.log(JSON.stringify(Expr.Add(Expr.Num(1), Expr.Num(2))));
   console.log(JSON.stringify("lone \ud800"), xs.length + 1);
 }
+
 // case: json_set
 // error: values of type 'Set<i64>' can't be written as JSON: a Set has no JSON form; use an array of its members
 function main() {
   const s = new Set<i64>();
   console.log(JSON.stringify(s));
 }
+
 // case: json_number_keys
 // error: only a Map with string keys has a JSON form, an object
 function main() {
   const m = new Map<i64, string>();
   console.log(JSON.stringify(m));
 }
+
 // case: json_class_without_derive
 // error: values of type 'P' can't be written as JSON: a class is written as JSON when it has '@derive(Json)', which 'P' doesn't
 class P { x: i64 = 1; }
 function main() {
   console.log(JSON.stringify({ p: new P() }));
 }
+
 // case: json_enum_without_derive
 // error: an enum holding values is written as JSON when it has '@derive(Json)', which 'E' doesn't
 enum E { A(i64), B }
@@ -96,12 +102,14 @@ function main() {
   const e: E = E.B;
   console.log(JSON.stringify(e));
 }
+
 // case: json_function_value
 // error: can't be written as JSON: it has no JSON form
 function main() {
   const f = (x: i64) => x;
   console.log(JSON.stringify(f));
 }
+
 // case: json_stringify_indent
 // expect: [
 // expect:   {
@@ -140,16 +148,19 @@ function main() {
   console.log(JSON.stringify(o, null, wide));
   console.log(JSON.stringify(1, null, 4), JSON.stringify("s", null, "\t"));
 }
+
 // case: json_stringify_replacer_function
 // error: 'JSON.stringify' replacer functions are not supported yet
 function main() {
   console.log(JSON.stringify([1], (k: string, v: i64) => v));
 }
+
 // case: json_stringify_indent_type
 // error: 'JSON.stringify' indents by a number of spaces or a string, not 'boolean'
 function main() {
   console.log(JSON.stringify([1], null, true));
 }
+
 // case: json_derive_with_macro
 // expect: {"x":1} true
 macro function keep(input: Ast): Ast { return input; }
@@ -158,6 +169,7 @@ class P { constructor(public x: i64) {} }
 function main() {
   console.log(JSON.stringify(new P(1)), new P(1) === new P(1));
 }
+
 // case: json_parse
 // expect: 1 -2
 // expect: 3 2
@@ -207,6 +219,7 @@ function main() {
     console.log("error:", e.message);
   }
 }
+
 // case: json_parse_composites
 // expect: {"v":1,"kids":[{"v":2,"kids":[]},{"v":3,"kids":[{"v":4,"kids":[]}]}]}
 // expect: [{"kind":"rect","w":1,"h":2},{"kind":"circle","r":2.5}]
@@ -255,6 +268,7 @@ function main() {
     console.log("error:", e.message);
   }
 }
+
 // case: json_parse_failures
 // expect: expected i64 at $.inner.n
 // expect: expected string at $.tags[2]
@@ -330,6 +344,7 @@ function main() {
   tryTuple("[\"a\"]");
   tryTuple("[\"a\", 1]");
 }
+
 // case: json_parse_generic_and_throws
 // expect: 12
 // expect: 2
@@ -344,12 +359,14 @@ function main() {
     console.log(e.message);
   }
 }
+
 // case: json_parse_uncaught
 // error: 'main' must declare 'throws JsonError' after its return type since 'JSON.parse' can throw 'JsonError', or catch it with try/catch
 function main() {
   const x = JSON.parse<i64>("1");
   console.log(x);
 }
+
 // case: json_dynamic
 // expect: {name='ann' tags=['x' 2 null yes] inner={n=1.5}}
 // expect: {"name":"ann","tags":["x",2,null,true],"inner":{"n":1.5}}
@@ -387,6 +404,7 @@ function main() {
     console.log(e.message);
   }
 }
+
 // case: json_dynamic_narrowed_places
 // expect: ["x",2,"y"]
 // expect: 3
@@ -412,6 +430,7 @@ function main() {
     console.log(e.message);
   }
 }
+
 // case: json_own_json_type
 // expect: 1
 type Json = { v: i64 };
@@ -419,6 +438,7 @@ function main() {
   const j: Json = { v: 1 };
   console.log(j.v);
 }
+
 // case: json_parse_private_fields
 // error: a class with '#private' fields can't be read from JSON, since JSON doesn't hold them
 @derive(Json)
@@ -426,17 +446,20 @@ class P { #s: string = "a"; x: i64 = 1; }
 function main() {
   try { JSON.parse<P>("{}"); } catch (e) {}
 }
+
 // case: json_parse_not_string
 // error: 'JSON.parse' reads a string, not 'i64'
 function main() {
   try { JSON.parse<i64>(1); } catch (e) {}
 }
+
 // case: json_parse_class_without_derive
 // error: a class is read from JSON when it has '@derive(Json)', which 'P' doesn't
 class P { x: i64 = 1; }
 function main() {
   try { JSON.parse<P>("{}"); } catch (e) {}
 }
+
 // case: json_http
 // expect: HTTP/1.1 200 OK|content-type: application/json|{"id":7,"name":"ann"}
 // expect: HTTP/1.1 201 Created|content-type: application/json|{"id":8,"name":"bo"}
@@ -484,6 +507,7 @@ async function main(): Promise<void> throws IoError {
   const c = await ask(port, "POST /users HTTP/1.1\r\nHost: h\r\nContent-Length: 9\r\nConnection: close\r\n\r\n{\"nom\":1}");
   console.log(line(c));
 }
+
 // case: json_parse_enum_in_union
 // expect: {"Circle":2} "Dot" null
 // expect: error: expected one of Circle, Dot at $
@@ -510,6 +534,7 @@ function main() {
     console.log(e.message);
   }
 }
+
 // case: json_parse_statement
 // expect: fine
 // expect: Unexpected token x in JSON at position 0
@@ -525,6 +550,7 @@ function main() {
   console.log(check("[\"a\", \"b\"]"));
   console.log(check("x"));
 }
+
 // case: json_parse_union_messages
 // expect: expected null | u8 at $.age
 // expect: 300 doesn't fit u8 at $.age
@@ -550,6 +576,7 @@ function main() {
     console.log(e.message);
   }
 }
+
 // case: json_parse_literal_union
 // expect: expected "a" | "b" at $.f
 // expect: expected "a" | "b" at $.f
@@ -566,6 +593,7 @@ function main() {
   console.log(t("{\"f\":\"c\"}"));
   console.log(t("{\"f\": \"c\"}"));
 }
+
 // case: json_kind_narrowing
 // expect: number 1.5
 // expect: array of 2
@@ -595,6 +623,7 @@ function main() {
   for (const v of vs) console.log(describe(v));
   console.log(owned(["p", "q"]), owned(null), owned(2));
 }
+
 // case: json_dynamic_scalars_and_compare
 // expect: 4
 // expect: true false true true false false false
@@ -619,6 +648,7 @@ function main() {
     }
   } catch (e) { console.log(e.message); }
 }
+
 // case: json_dynamic_map_annotations
 // expect: 1 {"a":1} 1 false
 function size(m: Ref<Map<string, Json>>): usize { return m.size; }
@@ -635,6 +665,7 @@ function main() {
     console.log(e.message);
   }
 }
+
 // case: json_untyped_parse_own_json
 // expect: 3 null
 type Json = { v: i64 };
@@ -644,12 +675,14 @@ function main() {
     console.log(JSON.stringify(x.v), JSON.stringify(x.w));
   } catch (e) {}
 }
+
 // case: json_instanceof_primitive
 // error: 'instanceof' tests an object, and a 'i64' is never a Map
 function main() {
   const n: i64 = 5;
   console.log(n instanceof Map);
 }
+
 // case: json_optional_spelling
 // expect: {"b":null,"d":1} {"a":2,"b":3,"c":"s","d":4} {"b":null,"c":"only","d":0}
 // expect: [{"b":1,"d":2},{"a":1,"b":null,"d":3}]
@@ -671,6 +704,7 @@ function main() {
   const first: { a?: i64 } = {};
   console.log(JSON.stringify(first), JSON.stringify(new C(null, null)), JSON.stringify(new C(1, "y")));
 }
+
 // case: json_optional_spelling_parts
 // expect: {"k":{"b":2}} [{"b":3},4] {"p":{"b":1}}
 type P = { a?: i64, b: i64 };
@@ -682,6 +716,7 @@ function main() {
   const t: [P, i64] = [{ b: 3 }, 4];
   console.log(JSON.stringify(m), JSON.stringify(t), JSON.stringify(new C()));
 }
+
 // case: json_parse_bounded
 // expect: 300000 a 8000000 x
 // expect: q"\ b
@@ -709,6 +744,90 @@ function main() throws JsonError {
     console.log(e.message);
   }
 }
+
+// case: json_wide_nesting
+// expect: 20
+// expect: JSON nested too deep for the stack
+// expect: 20
+// A type of 512 strings fills a sync main's stack before its values nest 512 deep.
+@derive(Json) class A { a: string = ""; b: string = ""; c: string = ""; d: string = ""; e: string = ""; f: string = ""; g: string = ""; h: string = ""; }
+@derive(Json) class B { a: A = new A(); b: A = new A(); c: A = new A(); d: A = new A(); e: A = new A(); f: A = new A(); g: A = new A(); h: A = new A(); }
+@derive(Json) class C { a: B = new B(); b: B = new B(); c: B = new B(); d: B = new B(); e: B = new B(); f: B = new B(); g: B = new B(); h: B = new B(); }
+@derive(Json) class Tree { c: C = new C(); kids: Tree[] = []; }
+function depth(t: Ref<Tree>): i64 { return t.kids.length === 0 ? 0 : 1 + depth(t.kids[0]); }
+// How deep the value read from `n` objects around one is, or the error with its position left off.
+function read(n: usize): string {
+  const leaf = JSON.stringify(new Tree());
+  const at = leaf.indexOf('"kids":[') + 8;
+  try {
+    return String(depth(JSON.parse<Tree>(leaf.slice(0, at).repeat(n) + leaf + leaf.slice(at).repeat(n))));
+  } catch (e) { return e.message.slice(0, e.message.indexOf(" at position")); }
+}
+function main() {
+  console.log(read(20));
+  console.log(read(400));
+  console.log(read(20));
+}
+
+// case: json_wide_nesting_union
+// expect: 20
+// expect: lost: []
+// expect: JSON nested too deep for the stack
+// A union's smaller member would fit in the stack left where the wide one doesn't, and drop its
+// fields without a word, so running short ends the whole read.
+@derive(Json) class A { a: string = ""; b: string = ""; c: string = ""; d: string = ""; e: string = ""; f: string = ""; g: string = ""; h: string = ""; }
+@derive(Json) class B { a: A = new A(); b: A = new A(); c: A = new A(); d: A = new A(); e: A = new A(); f: A = new A(); g: A = new A(); h: A = new A(); }
+@derive(Json) class C { a: B = new B(); b: B = new B(); c: B = new B(); d: B = new B(); e: B = new B(); f: B = new B(); g: B = new B(); h: B = new B(); }
+@derive(Json) class Tree { c: C = new C(); kids: (Tree | Wee)[] = []; }
+@derive(Json) class Wee { leaf?: i64; }
+function depth(t: Ref<Tree>): i64 {
+  if (t.kids.length === 0) return 0;
+  const kid: Ref<Tree | Wee> = t.kids[0];
+  return kid instanceof Tree ? 1 + depth(kid) : 1000;
+}
+// How deep the value read from `n` objects around one is, or the error with its position left off.
+function read(n: usize): string {
+  const leaf = JSON.stringify(new Tree());
+  const at = leaf.indexOf('"kids":[') + 8;
+  try {
+    return String(depth(JSON.parse<Tree>(leaf.slice(0, at).repeat(n) + leaf + leaf.slice(at).repeat(n))));
+  } catch (e) { return e.message.slice(0, e.message.indexOf(" at position")); }
+}
+function main() {
+  console.log(read(20));
+  let lost: string[] = [];
+  for (let n: usize = 70; n <= 250; n += 60) {
+    const got = read(n);
+    if (got !== String(n) && got !== "JSON nested too deep for the stack") lost.push(String(n) + ": " + got);
+  }
+  console.log("lost:", lost);
+  console.log(read(400));
+}
+
+// case: json_wider_nesting_worker
+// expect: 20
+// expect: JSON nested too deep for the stack
+// expect: 20
+// A type of 2,048 strings does the same to a worker's stack.
+@derive(Json) class A { a: string = ""; b: string = ""; c: string = ""; d: string = ""; e: string = ""; f: string = ""; g: string = ""; h: string = ""; }
+@derive(Json) class B { a: A = new A(); b: A = new A(); c: A = new A(); d: A = new A(); e: A = new A(); f: A = new A(); g: A = new A(); h: A = new A(); }
+@derive(Json) class C { a: B = new B(); b: B = new B(); c: B = new B(); d: B = new B(); e: B = new B(); f: B = new B(); g: B = new B(); h: B = new B(); }
+@derive(Json) class Tree { a: C = new C(); b: C = new C(); c: C = new C(); d: C = new C(); kids: Tree[] = []; }
+function depth(t: Ref<Tree>): i64 { return t.kids.length === 0 ? 0 : 1 + depth(t.kids[0]); }
+// How deep the value read from `n` objects around one is, or the error with its position left off.
+function read(n: usize): string {
+  const leaf = JSON.stringify(new Tree());
+  const at = leaf.indexOf('"kids":[') + 8;
+  try {
+    return String(depth(JSON.parse<Tree>(leaf.slice(0, at).repeat(n) + leaf + leaf.slice(at).repeat(n))));
+  } catch (e) { return e.message.slice(0, e.message.indexOf(" at position")); }
+}
+async function main(): Promise<void> {
+  console.log(read(20));
+  console.log(read(400));
+  console.log(read(20));
+}
+
 // case: json_depth_limit
 // expect: parsed JSON nested more than 512 deep at position 512
 // expect: parsed JSON nested more than 512 deep at position 512
@@ -756,6 +875,7 @@ function main() {
   console.log(skipped(512), skipped(513));
   console.log(tree(256), tree(257));
 }
+
 // case: json_parse_string_edges
 // expect: ok 1 "\ud800"
 // expect: ok 2 "\udc00x"
@@ -786,6 +906,7 @@ function main() {
   console.log(s("\"\\u12g4\""));
   console.log(s("\"\\q\""));
 }
+
 // case: json_parse_number_edges
 // expect: Unexpected non-whitespace character after JSON at position 1
 // expect: Unexpected end of JSON input
@@ -824,6 +945,7 @@ function main() {
     console.log(e.message);
   }
 }
+
 // case: json_wide_integers_and_infinity
 // expect: null null null [null]
 // expect: 170141183460469231731687303715884105727 340282366920938463463374607431768211455
@@ -849,6 +971,7 @@ function main() {
     console.log(e.message);
   }
 }
+
 // case: json_parse_reviver
 // expect: "a" 1
 // expect: "0" 2
@@ -874,6 +997,7 @@ function main() throws JsonError {
   console.log(JSON.stringify(v));
   console.log(JSON.stringify(JSON.parse("7", (k, _v) => k)));
 }
+
 // case: json_parse_reviver_typed
 // expect: 2 20 [2,4]
 // expect: caught JsonError
@@ -893,16 +1017,19 @@ function main() throws JsonError {
     console.log("caught JsonError");
   }
 }
+
 // case: json_parse_reviver_type
 // error: is not assignable to
 function main() throws JsonError {
   console.log(JSON.stringify(JSON.parse("1", (k: string, v: i64) => v)));
 }
+
 // case: json_parse_reviver_arity
 // error: 'JSON.parse' takes the text to read and a reviver
 function main() throws JsonError {
   console.log(JSON.stringify(JSON.parse("1", (k, v) => v, 2)));
 }
+
 // case: json_field_attributes
 // expect: {"user_id":7,"name":"ann","age":30,"roles":["admin"]}
 // expect: 9 bo true 18 1 guest off
@@ -928,6 +1055,7 @@ function main(): void throws JsonError {
   const back = JSON.parse<User>(`{"user_id":9,"name":"bo","cache":"ignored","mode":"read"}`);
   console.log(back.id, back.name, back.cache === null, back.age, back.roles.length, back.roles[0], back.mode);
 }
+
 // case: json_rename_missing
 // expect: missing field 'user_id' at $
 @derive(Json)
@@ -940,6 +1068,7 @@ function main() {
     console.log(e.message);
   }
 }
+
 // case: json_skip_needs_default
 // error: 'n' is left out of JSON by '@json.skip', so reading one needs a value for it
 @derive(Json)
@@ -947,6 +1076,7 @@ class P { @json.skip n: i64 = 0; }
 function main() {
   console.log(JSON.stringify(new P()));
 }
+
 // case: json_default_wrong_type
 // error: '@json.default("x")' doesn't fit the field 'n: i64'
 @derive(Json)
@@ -954,6 +1084,7 @@ class P { @json.default("x") n: i64 = 0; }
 function main() {
   console.log(JSON.stringify(new P()));
 }
+
 // case: json_default_not_constant
 // error: '@json.default' takes a constant: a number, string, boolean or null, or an array of them
 @derive(Json)
@@ -961,12 +1092,14 @@ class P { @json.default(Date.now()) n: f64 = 0; }
 function main() {
   console.log(JSON.stringify(new P()));
 }
+
 // case: json_attribute_without_derive
 // error: '@json.rename' applies to a field of a class with '@derive(Json)'
 class P { @json.rename("m") n: i64 = 0; }
 function main() {
   console.log(new P().n);
 }
+
 // case: json_path_reads
 // expect: "ann" 3 null null
 // expect: "x" true null
@@ -988,6 +1121,7 @@ function main() {
     console.log(e.message);
   }
 }
+
 // case: json_pointer_edges
 // expect: null null null null null
 // expect: {"xs":[10,20]}
@@ -1000,6 +1134,7 @@ function main() {
     console.log(e.message);
   }
 }
+
 // case: json_pointer_without_slash
 // error: a JSON Pointer is empty or starts with '/', like '/items'
 function main() {
@@ -1010,6 +1145,7 @@ function main() {
     console.log(e.message);
   }
 }
+
 // case: json_path_write
 // error: a 'Json' value's properties are read, not written
 function main() {
@@ -1080,6 +1216,7 @@ function main(): void throws JsonError {
     console.log(JSON.stringify(e.message));
   }
 }
+
 // case: json_keys_in_declared_order
 // expect: {"name":"ann","id":7,"zip":null}
 // expect: {"z":1,"a":{"y":2,"b":3}}
@@ -1112,6 +1249,7 @@ function main() {
   console.log(JSON.stringify({ zeta: true, alpha: "x" }));
   console.log(JSON.stringify(n, null, 2));
 }
+
 // case: json_parse_fixed
 // expect: 1 2.5 -3
 // expect: 7 a b
@@ -1128,6 +1266,7 @@ function main() throws JsonError {
   console.log(grid[1][0], grid[0][1] + grid[1][1]);
   console.log(JSON.stringify(v));
 }
+
 // case: json_parse_fixed_failures
 // expect: expected an array of 3 at $
 // expect: expected an array of 3 at $
@@ -1234,4 +1373,471 @@ function main() {
   } catch (e) {
     console.log(e.message);
   }
+}
+
+// case: json_recursive_union_time
+// Each level's members are told apart only after the level inside it, so trying each member in full
+// would take twice as long for every level more.
+// expect: tagged ok true
+// expect: escaped ok true
+// expect: twice ok true
+// expect: untagged ok true
+// expect: alike ok true
+// expect: missing missing field 'kind' at $.child true
+// expect: cut Unexpected end of JSON input true
+// expect: bad expected "b" at $.child.kind true
+type Tagged =
+  { child: Tagged | null; kind: "a" } | { child: Tagged | null; kind: "b" };
+type Untagged = { c: Untagged | null; x: i64 } | { c: Untagged | null; y: i64 };
+type Alike = { c: Alike | null; v: i64[] } | { c: Alike | null; v: string[] };
+function read<T>(name: string, open: string, close: string, last: string) {
+  const text = open.repeat(200) + "null" + close.repeat(199) + last;
+  const started = performance.now();
+  let result = "ok";
+  try {
+    const _read = JSON.parse<T>(text);
+  } catch (e) {
+    result = e.message
+      .replaceAll(".child.child", "")
+      .replaceAll("$.child.child", "$");
+  }
+  console.log(name, result, performance.now() - started < 1500);
+}
+function main() {
+  const kind = ',"kind":"b"}';
+  read<Tagged>("tagged", '{"child":', kind, kind);
+  read<Tagged>("escaped", '{"child":', ',"kin\\u0064":"\\u0062"}', kind);
+  read<Tagged>("twice", '{"kind":"b","child":', kind, kind);
+  read<Untagged>("untagged", '{"c":', ',"y":3}', ',"y":3}');
+  read<Alike>("alike", '{"c":', ',"v":["a"]}', ',"v":["a"]}');
+  read<Tagged>("missing", '{"child":', "}", kind);
+  read<Tagged>("cut", '{"child":', kind, "");
+  read<Tagged>("bad", '{"child":', ',"kind":"c"}', kind);
+}
+
+// case: json_union_members_ruled_out
+// What decides a member is only how long it takes to find: the first that reads still wins, and
+// when none does the error is still that of the one which read furthest.
+// expect: {"kind":1,"v":[true]}
+// expect: {"kind":2,"v":["x"]}
+// expect: {"kind":true,"v":null}
+// expect: {"kind":null}
+// expect: {"kind":null}
+// expect: {"a":1,"b":2}
+// expect: {"a":"s"}
+// expect: expected i64 at $.b
+// expect: missing field 'b' at $
+// expect: expected 1 at $.kind
+// expect: expected string at $.v[1]
+// expect: expected boolean at $.v[0]
+// expect: Unexpected token ] in JSON at position 11
+// expect: expected null at $.kind
+type Keyed =
+  | { kind: 1; v: boolean[] }
+  | { kind: 2; v: string[] }
+  | { kind: true; v: null }
+  | { kind: null; v?: i64 };
+type Loose = { a: i64; b: i64 } | { a: string };
+function read<T>(text: string) {
+  try {
+    console.log(JSON.stringify(JSON.parse<T>(text)));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+function main() {
+  read<Keyed>('{"v":[true],"kind":1.0}');
+  read<Keyed>('{"v":[ "x" ] , "\\u006bind" : 2 , "else": {"kind":1}}');
+  read<Keyed>('{"v":null,"kind":true}');
+  read<Keyed>('{"kind":null}');
+  read<Keyed>('{"v":null,"kind":null}');
+  read<Loose>('{"a":1,"b":2}');
+  read<Loose>('{"b":2,"a":"s"}');
+  read<Loose>('{"a":1,"b":"2"}');
+  read<Loose>('{"a":1}');
+  read<Keyed>('{"kind":1,"kind":3}');
+  read<Keyed>('{"v":["a",1],"kind":2}');
+  read<Keyed>('{"kind":1,"v":["a"]}');
+  read<Keyed>('{"v":[true,],"kind":1}');
+  read<Keyed>('{"v":7,"kind":"no"}');
+}
+
+// case: json_optional_spelling_beside_refinements
+// expect: {"a":{"z":1},"as":[{"z":1}]} {"a":{"z":1}}
+// An empty optional field is left out of a class's field that holds a refinement too.
+type Age = i64 & Range<0, 150>;
+type A = { z: Age; o?: i64 };
+@derive(Json)
+class C {
+  a: A;
+  as: A[];
+  constructor(a: A, as: A[]) {
+    this.a = a;
+    this.as = as;
+  }
+}
+@derive(Json)
+class Held<T> {
+  a: T;
+  constructor(a: T) {
+    this.a = a;
+  }
+}
+function main() {
+  const z = 1 as Age;
+  console.log(
+    JSON.stringify(new C({ z }, [{ z }])),
+    JSON.stringify(new Held<A>({ z })),
+  );
+}
+
+// case: json_own_type_named_json
+// expect: [ 1234568, 7, 'a', [ 100 ] ] [ 1234568, 7, 'a', [ 100 ] ]
+// expect: [1,"b",[2,null],{"k":"c"}] [1,"b",[2,null],{"k":"c"}]
+// A program's own `Json` of other members than std's, beside values JSON.parse gives untyped.
+type Json = null | boolean | i64 | i32 | string | Json[];
+function main() {
+  const mine: Json = [1234568, 7 as i32, "a", [100]];
+  const copy = mine.clone();
+  console.log(mine, copy);
+  try {
+    const theirs = JSON.parse('[1,"b",[2,null],{"k":"c"}]');
+    const again = theirs.clone();
+    console.log(JSON.stringify(theirs), JSON.stringify(again));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+
+// case: json_own_type_named_json_freed
+// expect: a list kept nothing
+// expect: a Map kept nothing
+// expect: a copy kept nothing
+// A program's own `Json` frees the strings it holds, as a type of any other name does.
+import process from "node:process";
+type Json = string | Json[] | null;
+function made(i: i64): Json {
+  return ["x".repeat(2000) + i, ["y".repeat(2000) + i], null];
+}
+function grown(what: string, make: (i: i64) => void): void {
+  let before: i64 = 0;
+  for (let i: i64 = 0; i < 1100; i++) {
+    if (i === 100) before = process.memoryUsage().heapUsed;
+    make(i);
+  }
+  const grew = process.memoryUsage().heapUsed - before;
+  console.log(what, grew < 1000000 ? "kept nothing" : `kept ${grew} bytes`);
+}
+function main() {
+  grown("a list", (i) => {
+    if (JSON.stringify(made(i)).length < 4000) console.log("short");
+  });
+  grown("a Map", (i) => {
+    const m = new Map<string, Json[]>([["k", [made(i)]]]);
+    if (m.size !== 1) console.log("lost");
+  });
+  grown("a copy", (i) => {
+    const one = made(i);
+    const two = [one.clone(), one];
+    if (JSON.stringify(two).length < 8000) console.log("short");
+  });
+}
+
+// case: json_own_type_named_json_in_a_class
+// expect: [ Box { v: [ 1234568, 7, 'a' ] } ] [ Box { v: [ 1, 'b', [Array] ] } ]
+// One class holding the program's own `Json`, and one holding what JSON.parse gives.
+type Json = null | boolean | i64 | i32 | string | Json[];
+class Box<T> {
+  v: T;
+  constructor(v: T) {
+    this.v = v;
+  }
+}
+function main() {
+  const mine: Json = [1234568, 7 as i32, "a"];
+  const one = [new Box<Json>(mine)];
+  try {
+    const two = [new Box(JSON.parse('[1,"b",[2]]'))];
+    console.log(one, two);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+
+// case: recursive_union_members_keep_every_field
+// JSON.parse keeps every field, whichever member of a recursive union is written first.
+// expect: {"v":1,"next":{"v":2,"next":null}} {"v":3}
+// expect: {"v":1,"next":{"v":2,"next":null}} {"v":3}
+// expect: {"v":1,"k":[{"v":2,"k":[]},{"v":3}]} {"v":4}
+// expect: {"v":1,"k":[{"v":2,"k":[]},{"v":3}]} {"v":4}
+// expect: {"v":1,"next":{"v":2,"w":"w","next":{"v":3}}} {"v":4,"w":"x","next":null}
+// expect: {"v":1,"next":{"v":2,"w":"w","next":{"v":3}}} {"v":4,"w":"x","next":null}
+// expect: {"v":1,"next":{"v":2,"next":null}}
+// expect: [{"v":1,"next":{"v":2,"next":null}}] 2
+type L = { v: i64 };
+type N = { v: i64; next: T | null };
+type T = L | N;
+type N2 = { v: i64; next: T2 | null };
+type T2 = N2 | L;
+type A = { v: i64; k: Ar[] };
+type Ar = L | A;
+type A2 = { v: i64; k: Ar2[] };
+type Ar2 = A2 | L;
+type M = { v: i64; next: Th | null };
+type W = { v: i64; w: string; next: Th | null };
+type Th = L | M | W;
+type M2 = { v: i64; next: Th2 | null };
+type W2 = { v: i64; w: string; next: Th2 | null };
+type Th2 = W2 | L | M2;
+type Named = T;
+type Boxed = { of: Named[] };
+function main(): void throws JsonError {
+  const chain = `{"v":1,"next":{"v":2,"next":null}}`;
+  const tree = `{"v":1,"k":[{"v":2,"k":[]},{"v":3}]}`;
+  const three = `{"v":1,"next":{"v":2,"w":"w","next":{"v":3}}}`;
+  const last = `{"v":4,"w":"x","next":null}`;
+  console.log(
+    JSON.stringify(JSON.parse<T>(chain)),
+    JSON.stringify(JSON.parse<T>(`{"v":3}`)),
+  );
+  console.log(
+    JSON.stringify(JSON.parse<T2>(chain)),
+    JSON.stringify(JSON.parse<T2>(`{"v":3}`)),
+  );
+  console.log(
+    JSON.stringify(JSON.parse<Ar>(tree)),
+    JSON.stringify(JSON.parse<Ar>(`{"v":4}`)),
+  );
+  console.log(
+    JSON.stringify(JSON.parse<Ar2>(tree)),
+    JSON.stringify(JSON.parse<Ar2>(`{"v":4}`)),
+  );
+  console.log(
+    JSON.stringify(JSON.parse<Th>(three)),
+    JSON.stringify(JSON.parse<Th>(last)),
+  );
+  console.log(
+    JSON.stringify(JSON.parse<Th2>(three)),
+    JSON.stringify(JSON.parse<Th2>(last)),
+  );
+  console.log(JSON.stringify(JSON.parse<Named>(chain)));
+  const boxed = JSON.parse<Boxed>(`{"of":[${chain}]}`);
+  const first = boxed.of[0]!.clone();
+  console.log(
+    JSON.stringify(boxed.of),
+    "next" in first && first.next !== null ? first.next.v : 0,
+  );
+}
+
+// case: union_member_holding_every_field_read
+// JSON.parse reads the member with a field for every key, whatever the types of those the members
+// share and whichever is written first, so nothing in the text is dropped.
+// expect: {"v":1,"z":2} {"v":3}
+// expect: {"v":1,"z":2} {"v":3}
+// expect: {"v":1,"z":2} {"v":3}
+type Small = { v: i64 | null };
+type Large = { v: string | i64; z: i64 };
+type Plain = Small | Large;
+type Turned = Large | Small;
+@derive(Json)
+class Dot {
+  constructor(public v: i64) {}
+}
+@derive(Json)
+class Pair {
+  constructor(
+    public v: i64,
+    public z: i64,
+  ) {}
+}
+type Shape = Dot | Pair;
+function main(): void throws JsonError {
+  const both = `{"v":1,"z":2}`;
+  const one = `{"v":3}`;
+  console.log(
+    JSON.stringify(JSON.parse<Plain>(both)),
+    JSON.stringify(JSON.parse<Plain>(one)),
+  );
+  console.log(
+    JSON.stringify(JSON.parse<Turned>(both)),
+    JSON.stringify(JSON.parse<Turned>(one)),
+  );
+  console.log(
+    JSON.stringify(JSON.parse<Shape>(both)),
+    JSON.stringify(JSON.parse<Shape>(one)),
+  );
+}
+
+// case: union_text_reads_back_as_written
+// JSON.parse reads a union's text as the member that keeps the most of it, the one written first
+// where several keep all of it: no larger member is made of text that lacks what it adds, and no
+// number is rounded where a member holds it.
+// expect: true {"v":1} false {"v":1,"z":2}
+// expect: {"v":9007199254740993,"next":null} {"v":1.5,"next":null}
+// expect: {"e":"x","b":[1.5]} {"e":"x","b":[1.5],"next":null}
+// expect: {"e":"y","b":[],"next":{"e":"x","b":[1.5]}}
+// expect: {"x":null} {} {"y":2}
+// expect: 9007199254740993 0.5 [9007199254740993]
+@derive(Json)
+class A {
+  constructor(public v: i64) {}
+}
+@derive(Json)
+class B {
+  v: i64 = 0;
+  @json.default(7)
+  z: i64 = 0;
+}
+type Whole = { v: i64; next: Num | null };
+type Part = { v: f64; next: Num | null; z?: string };
+type Num = Part | Whole;
+type Tree = { e: string; b: f64[]; next: Node | null };
+type Leaf = { e: string; b: f64[] };
+type Node = Tree | Leaf;
+type May = { x?: i64; y?: i64 };
+type Must = { x: i64 | null };
+type Listed = { l: f64[] } | { l: i64[] };
+function main(): void throws JsonError {
+  const a = JSON.parse<B | A>(JSON.stringify(new A(1)));
+  const b = JSON.parse<A | B>(`{"v":1,"z":2}`);
+  console.log(
+    a instanceof A,
+    JSON.stringify(a),
+    b instanceof A,
+    JSON.stringify(b),
+  );
+  const n: Num = { v: 9007199254740993, next: null };
+  console.log(
+    JSON.stringify(JSON.parse<Num>(JSON.stringify(n))),
+    JSON.stringify(JSON.parse<Num>(`{"v":1.5,"next":null}`)),
+  );
+  const leaf = `{"e":"x","b":[1.5]}`;
+  console.log(
+    JSON.stringify(JSON.parse<Node>(leaf)),
+    JSON.stringify(JSON.parse<Node>(`{"e":"x","b":[1.5],"next":null}`)),
+  );
+  console.log(
+    JSON.stringify(JSON.parse<Node>(`{"e":"y","b":[],"next":${leaf}}`)),
+  );
+  console.log(
+    JSON.stringify(JSON.parse<May | Must>(`{"x":null}`)),
+    JSON.stringify(JSON.parse<May | Must>(`{}`)),
+    JSON.stringify(JSON.parse<May | Must>(`{"y":2}`)),
+  );
+  const listed = JSON.parse<Listed>(`{"l":[9007199254740993]}`);
+  console.log(
+    JSON.stringify(JSON.parse<f64 | i64>("9007199254740993")),
+    JSON.stringify(JSON.parse<f64 | i64>("0.5")),
+    JSON.stringify(listed.l),
+  );
+}
+
+// case: json_optional_in_recursive_types
+// expect: {"id":1,"leaf":{"a":null},"list":[{"a":1}],"map":{"k":{"a":2,"y":"s"}},"pair":[{"a":null},{"id":2,"leaf":{"a":3},"list":[],"map":{}}],"kids":[{"a":4},{"id":3,"leaf":{"a":5},"list":[],"map":{}}]}
+// expect: true
+// expect: {"value":{"a":6},"next":{"value":{"a":7,"y":"t"}}}
+// expect: {"tree":{"id":4,"leaf":{"a":8},"list":[],"map":{}}}
+// An optional field left out isn't written, however deep in a type holding itself it is, while a
+// field that may be null and is stays `null`.
+type Leaf = { a: i64 | null; y?: string };
+type Tree = {
+  id: i64;
+  note?: string;
+  leaf: Leaf;
+  list: Leaf[];
+  map: Map<string, Leaf>;
+  pair?: [Leaf, Tree];
+  kids?: (Tree | Leaf)[];
+};
+type Chain<T> = { value: T; next?: Chain<T> };
+@derive(Json)
+class Holder {
+  tree: Tree;
+  constructor(tree: Tree) {
+    this.tree = tree;
+  }
+}
+function tree(id: i64, a: i64): Tree {
+  return { id, leaf: { a }, list: [], map: new Map<string, Leaf>() };
+}
+function main(): void throws JsonError {
+  const t: Tree = {
+    id: 1,
+    leaf: { a: null },
+    list: [{ a: 1 }],
+    map: new Map<string, Leaf>([["k", { a: 2, y: "s" }]]),
+    pair: [{ a: null }, tree(2, 3)],
+    kids: [{ a: 4 }, tree(3, 5)],
+  };
+  const text = JSON.stringify(t);
+  console.log(text);
+  console.log(JSON.stringify(JSON.parse<Tree>(text)) === text);
+  const c: Chain<Leaf> = { value: { a: 6 }, next: { value: { a: 7, y: "t" } } };
+  console.log(JSON.stringify(c));
+  console.log(JSON.stringify(new Holder(tree(4, 8))));
+}
+
+// case: json_optional_through_spread_and_rest
+// expect: {"a":1,"b":2}
+// expect: {"b":null}
+// expect: {"a":3,"b":null,"y":"s"}
+// expect: {"a":1,"y":null}
+// A spread and an object pattern's rest leave out an optional field that is empty, and a field
+// written after a spread is the one it says.
+type Leaf = { a: i64; b: i64 | null; y?: string };
+function main() {
+  const l: Leaf = { a: 1, b: null };
+  console.log(JSON.stringify({ ...l, b: 2 }));
+  const { a, ...rest } = l;
+  console.log(JSON.stringify(rest));
+  const full: Leaf = { a: 3, b: null, y: "s" };
+  console.log(JSON.stringify({ ...l, ...full }));
+  const none: string | null = null;
+  const part: { a: i64; y?: string } = { a };
+  console.log(JSON.stringify({ ...part, y: none }));
+}
+
+// case: json_unknown_key_at_every_level
+// expect: {"v":1,"next":{"v":2,"next":{"v":3,"next":null}}}
+// expect: {"v":1}
+// A key no member knows, at each level of a list, doesn't make the member that ends the list the
+// one that loses least: what it would drop counts with everything in it.
+type Leaf = { v: i64 };
+type Node = { v: i64; next: List | null };
+type List = Leaf | Node;
+function main(): void throws JsonError {
+  const text = `{"v":1,"x":1,"next":{"v":2,"x":1,"next":{"v":3,"x":1,"next":null}}}`;
+  console.log(JSON.stringify(JSON.parse<List>(text)));
+  console.log(JSON.stringify(JSON.parse<List>(`{"v":1,"x":1}`)));
+}
+
+// case: json_unknown_keys_nested_deep
+// timeout: 15
+// expect: 100
+// expect: Unexpected token x in JSON at position 1012501
+// Each member would pass over what the next level holds, so a text read again at every level would
+// take far longer than this may.
+type Tree = { a?: i64 } | { b?: i64 } | { c?: i64 } | { d?: i64 } | { e?: i64 } | { r?: Tree };
+function main(): void throws JsonError {
+  const one = `{"zz":1,"r":`.repeat(500) + "{}" + "}".repeat(500);
+  const text = "[" + (one + ",").repeat(99) + one + "]";
+  console.log(JSON.parse<Tree[]>(text).length);
+  try {
+    JSON.parse<Tree>(`{"zz":1,"r":`.repeat(500) + "[" + "1,".repeat(503250) + "x");
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+
+// case: optional_null_field_left_out
+// A field written `v?: null` never holds anything, so it is never written.
+// expect: {"w":1}
+// expect: { w: 1 }
+// expect: null
+type T = { q?: i64 } | { w: i64; x?: string; v?: null } | null;
+function main(): void throws JsonError {
+  const t = JSON.parse<T>(`{"w":1,"v":null}`);
+  console.log(JSON.stringify(t));
+  console.log(t);
+  console.log(JSON.stringify(JSON.parse<T>("null")));
 }

@@ -7,7 +7,13 @@
 // module is touched.
 
 import { resolve, basename, dirname, relative } from "std:path";
-import { movedOffset, type Source } from "./diag.fsh";
+import {
+  copyMade,
+  MADE_BASE,
+  movedOffset,
+  writtenIn,
+  type Source,
+} from "./diag.fsh";
 import { readText } from "std:comptime";
 import { quoted as escapedName } from "./emit.fsh";
 
@@ -67,25 +73,38 @@ export function placing(
       source:
         s.moves !== undefined
           ? { base: s.base, src: "", file: s.file, moves: [...s.moves!] }
-          : { base: s.base, src: "", file: s.file },
+          : {
+              base: s.base,
+              src: "",
+              file: s.file,
+              made: s.made !== undefined ? copyMade(s.made!) : undefined,
+            },
     });
   return regions;
+}
+
+// Where the code at `offset` is written, when a macro made it.
+function writtenOf(regions: Ref<Placing>, offset: usize): usize {
+  if (offset < MADE_BASE || offset >= 2 * MADE_BASE) return offset;
+  const i = regions.findIndex((r) => r.source.made !== undefined);
+  return i < 0 ? offset : writtenIn(regions[i as usize]!.source.made!, offset);
 }
 
 // `file`, and 1-based `line` and `col`, of an offset into the program, and the length of its line.
 export function placed(
   regions: Ref<Placing>,
-  offset: usize,
+  at: usize,
 ): { file: string; line: usize; col: usize; width: usize } {
+  const offset = writtenOf(regions, at);
   const after = regions.findIndex((r) => r.base > offset);
   const region = after < 0 ? regions.at(-1)! : regions.at(after - 1)!;
-  const at = movedOffset(region.source, offset - region.base);
-  const next = region.starts.findIndex((start) => start > at);
+  const from = movedOffset(region.source, offset - region.base);
+  const next = region.starts.findIndex((start) => start > from);
   const width = region.starts.at(next)! - region.starts.at(next - 1)! - 1;
   return {
     file: region.file,
     line: next as usize,
-    col: at - region.starts.at(next - 1)! + 1,
+    col: from - region.starts.at(next - 1)! + 1,
     width,
   };
 }
@@ -105,7 +124,8 @@ export function withDebugInfo(
   optimized: boolean,
 ): string {
   const regions = placing(src, file, sources);
-  const place = (offset: usize): { file: string; line: usize; col: usize } => {
+  const place = (made: usize): { file: string; line: usize; col: usize } => {
+    const offset = writtenOf(regions, made);
     const after = regions.findIndex((r) => r.base > offset);
     const region = after < 0 ? regions.at(-1)! : regions.at(after - 1)!;
     const at = movedOffset(region.source, offset - region.base);

@@ -484,6 +484,7 @@ function checkerReaches(): string[] {
     "comptrace",
     "context",
     "control",
+    "crossings",
     "css",
     "csv",
     "deadstores",
@@ -499,6 +500,8 @@ function checkerReaches(): string[] {
     "expressions",
     "flow",
     "generics",
+    "handedon",
+    "heldcopies",
     "idmap",
     "ids",
     "interfaces",
@@ -545,6 +548,7 @@ function checkerReaches(): string[] {
     "semver",
     "sizes",
     "sql",
+    "stalecopies",
     "startup",
     "std",
     "suggest",
@@ -566,6 +570,38 @@ function checkerReaches(): string[] {
     "workspace",
   ];
 }
+
+// The text from `opening`, a line of `text`, to the line closing it at the same indent.
+function textFrom(text: string, opening: string): string {
+  const from = text.indexOf(opening);
+  assert(from >= 0, `src has no '${opening}'`);
+  const indent = opening.length - opening.trimStart().length;
+  const to = text.indexOf(`\n${" ".repeat(indent)}}\n`, from);
+  return text.slice(from, to);
+}
+
+test("what layOutForCodegen changes, asChecked puts back", () => {
+  const text = source("typing");
+  const lays = textFrom(text, "  layOutForCodegen(this: Mut<this>): void {");
+  for (const written of ["setRec(", "arena[at] =", "recMut("])
+    assert(
+      !lays.includes(written),
+      `layOutForCodegen writes a record with '${written}' and not through layAs, so a rebuild checks its edit against the laid out record`,
+    );
+  // A field it gives other types and `laidParts` doesn't compare would be taken as unchanged.
+  const compared = textFrom(text, "function laidParts(");
+  for (const m of lays.matchAll(/\b[rs]\.(\w+) = /g))
+    assert(
+      compared.includes(`r.${m[1]}`),
+      `layOutForCodegen lowers a record's '${m[1]}', which laidParts leaves out`,
+    );
+  const undone = textFrom(text, "  asChecked(this: Mut<this>): void {");
+  for (const m of lays.matchAll(/this\.(\w+)\.set\(/g))
+    assert(
+      undone.includes(`this.${m[1]}.`),
+      `layOutForCodegen changes '${m[1]}', which asChecked leaves as it is`,
+    );
+});
 
 test("the checker's files reach only the modules meant to be checked with them", () => {
   let reached = new Set<string>();

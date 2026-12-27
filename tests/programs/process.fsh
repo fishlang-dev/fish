@@ -503,3 +503,527 @@ function main() {
   process.on("exit", () => console.log("never"));
   panic("stop");
 }
+// case: process_async_signal_listeners
+// An async listener runs as a task of its own with what it captured, once per delivery, each
+// registration keeping its own.
+// expect: end of main
+// expect: first 1 kept cc
+// expect: again 1 kept
+class Named {
+  constructor(public name: string) {}
+}
+async function main(): Promise<void> throws IoError {
+  let n: i64 = 1;
+  const began = shared({ n: new Atomic<i64>(0) });
+  const [one, two] = [began.clone(), began.clone()];
+  const word = "kept".slice(0);
+  const held = new Named("c".repeat(2));
+  process.once("SIGUSR1", async () => {
+    one.n.add(1);
+    await sleep(100);
+    console.log("first", n, word, held.name);
+  });
+  const again = word.clone();
+  process.on("SIGUSR1", async () => {
+    two.n.add(1);
+    await sleep(400);
+    console.log("again", n, again);
+  });
+  process.kill(process.pid, "SIGUSR1");
+  while (began.n.load() < 2) await sleep(1);
+  console.log("end of main");
+}
+// case: process_async_signal_each_delivery
+// expect: 1 SIGUSR1
+// expect: 1 SIGUSR2
+// expect: 2 SIGUSR1
+// expect: 2 SIGUSR2
+async function main(): Promise<void> throws IoError {
+  const done = shared({ n: new Atomic<i64>(0) });
+  const names: ("SIGUSR1" | "SIGUSR2")[] = ["SIGUSR1", "SIGUSR2"];
+  const [one, two] = [done.clone(), done.clone()];
+  process.on("SIGUSR1", async () => {
+    await sleep(1);
+    console.log(one.n.load() / 2 + 1, "SIGUSR1");
+    one.n.add(1);
+  });
+  process.on("SIGUSR2", async () => {
+    await sleep(1);
+    console.log(two.n.load() / 2 + 1, "SIGUSR2");
+    two.n.add(1);
+  });
+  for (let i: i64 = 0; i < 4; i++) {
+    process.kill(process.pid, names[(i % 2) as usize]);
+    while (done.n.load() < i + 1) await sleep(1);
+  }
+}
+// case: process_async_signal_named_function
+// expect: stopping
+// exit: 3
+async function stop(): Promise<void> {
+  await sleep(1);
+  console.log("stopping");
+  process.exit(3);
+}
+async function main(): Promise<void> throws IoError {
+  process.on("SIGTERM", stop);
+  process.kill(process.pid, "SIGTERM");
+  await sleep(5000);
+  console.log("never");
+}
+// case: process_async_signal_throws
+// error: this async function can throw 'Error', but nothing awaits it when it is given as '(code: i64) => void'; catch the error inside it with try/catch
+async function main(): Promise<void> {
+  process.on("SIGTERM", async () => {
+    await sleep(1);
+    throw new Error("lost");
+  });
+}
+// case: process_async_exit_listeners
+// What an async beforeExit listener starts runs to its end; an exit listener runs only to its first
+// wait, as in Node.
+// expect: end of main
+// expect: before 0 kept
+// expect: exit 4 kept
+// exit: 4
+async function main(): Promise<void> {
+  const word = "kept".slice(0);
+  process.on("beforeExit", async (code) => {
+    await sleep(2);
+    console.log("before", code, word);
+    process.exitCode = 4;
+  });
+  process.on("exit", async (code) => {
+    console.log("exit", code, word);
+    await sleep(2);
+    console.log("never", word);
+  });
+  console.log("end of main");
+}
+// case: process_exit_listener_long
+// An async exit listener runs in full up to its first wait, however long it computes, and what it
+// awaits without waiting is part of that.
+// expect: main
+// expect: first 30000000
+// expect: second 30000000
+// expect: after
+// expect: in a callback 30000000
+// expect: added 30000000
+// exit: 7
+async function save(name: string): Promise<void> {
+  let sum = 0;
+  while (sum < 30000000) {
+    sum += 1;
+  }
+  console.log(name, sum);
+}
+function each(callback?: (name: string) => void): void {
+  if (callback === undefined) return;
+  const run: (name: string) => void = callback;
+  run("in a callback");
+}
+async function main(): Promise<void> {
+  process.on("exit", async () => {
+    await save("first");
+    await save("second");
+    console.log("after");
+    process.exitCode = 7;
+    await sleep(1);
+    console.log("never");
+  });
+  process.on("exit", () => {
+    each(async (name) => {
+      await save(name);
+    });
+    process.on("exit", async () => {
+      await save("added");
+    });
+  });
+  console.log("main");
+}
+// case: process_exit_listener_long_exit
+// expect: main
+// expect: saved 30000000
+// expect: also 30000000
+// exit: 3
+async function save(name: string): Promise<void> {
+  let sum = 0;
+  while (sum < 30000000) {
+    sum += 1;
+  }
+  console.log(name, sum);
+}
+async function main(): Promise<void> {
+  process.on("exit", async () => {
+    await save("saved");
+  });
+  process.on("exit", async () => {
+    await save("also");
+  });
+  await sleep(1);
+  console.log("main");
+  process.exit(3);
+}
+// case: process_exit_listener_long_blocking
+// process.exit() on a blocking thread runs its listeners there.
+// expect: saved 30000000
+// exit: 4
+async function save(name: string): Promise<void> {
+  let sum = 0;
+  while (sum < 30000000) {
+    sum += 1;
+  }
+  console.log(name, sum);
+}
+async function main(): Promise<void> {
+  process.on("exit", async () => {
+    await save("saved");
+  });
+  await spawnBlocking(() => {
+    process.exit(4);
+  });
+}
+// case: process_exit_listener_long_alone
+// Nothing else runs while process.exit() runs its listeners, and neither the end of main nor another
+// process.exit() cuts them short. What waits in one isn't gone on with.
+// expect: first
+// expect: busy
+// expect: saved 30000000
+// exit: 3
+async function save(name: string): Promise<void> {
+  let sum = 0;
+  while (sum < 30000000) {
+    sum += 1;
+  }
+  console.log(name, sum);
+}
+async function main(): Promise<void> {
+  process.on("exit", async () => {
+    console.log("first");
+    await sleep(1);
+    console.log("never");
+  });
+  process.on("exit", () => {
+    const until = performance.now() + 600;
+    while (performance.now() < until) {}
+    console.log("busy");
+  });
+  process.on("exit", async () => {
+    await save("saved");
+  });
+  spawn(async () => {
+    await sleep(2);
+    process.exit(3);
+  });
+  spawnBlocking(() => {
+    const until = performance.now() + 300;
+    while (performance.now() < until) {}
+    process.exit(4);
+  });
+  const until = performance.now() + 300;
+  while (performance.now() < until) {
+    await sleep(0);
+  }
+}
+// case: process_exit_listener_panics
+// expect: listener 3
+// expect: released
+// A listener process.exit() runs that panics ends the program, its own drops run and the listeners
+// left not.
+class Held {
+  [Symbol.dispose](): void {
+    console.log("released");
+  }
+}
+async function main(): Promise<void> {
+  process.on("exit", (code) => {
+    using held = new Held();
+    console.log("listener", code);
+    panic("in a listener");
+  });
+  process.on("exit", () => console.log("never"));
+  await sleep(1);
+  process.exit(3);
+}
+// panic: in a listener
+// case: process_exit_listener_panics_sync_main
+// expect: listener
+function main(): void {
+  process.on("exit", () => {
+    console.log("listener");
+    panic("in a listener");
+  });
+  process.exit(3);
+}
+// panic: in a listener
+// case: process_exit_listener_panics_task
+// expect: listener
+// A spawned task's panic is otherwise kept for whoever joins it.
+async function main(): Promise<void> {
+  process.on("exit", () => {
+    console.log("listener");
+    panic("in a listener");
+  });
+  spawn(async () => {
+    process.exit(3);
+  });
+  await sleep(100);
+  console.log("never");
+}
+// panic: in a listener
+// case: process_exit_listener_panics_blocking
+// expect: listener
+async function main(): Promise<void> {
+  process.on("exit", () => {
+    console.log("listener");
+    panic("in a listener");
+  });
+  await spawnBlocking(() => {
+    process.exit(3);
+  });
+}
+// panic: in a listener
+// case: process_exit_beside_a_held_lock
+// expect: waiting
+// exit: 3
+// A second process.exit() under a lock the listener needs never lets it go, so the listener's wait
+// is given up.
+async function main(): Promise<void> {
+  const total = shared<{ n: i64 }>({ n: 0 });
+  const mine = total.clone();
+  const began = shared({ n: new Atomic<i64>(0) });
+  const seen = began.clone();
+  process.on("exit", () => {
+    seen.n.store(1);
+    const until = performance.now() + 100;
+    while (performance.now() < until) {}
+    console.log("waiting");
+    total.update((v) => {
+      v.n += 1;
+    });
+    console.log("never");
+  });
+  spawnBlocking(() => {
+    mine.update((v) => {
+      v.n += 1;
+      while (began.n.load() === 0) {}
+      process.exit(4);
+    });
+  });
+  await sleep(20);
+  process.exit(3);
+}
+// case: process_exit_making_a_lazy_value
+// expect: waiting
+// panic: 'made' is read while its value is being made
+// A listener that reads the lazy value whose making called process.exit() can't have it, and is
+// told, as one taking a lock held then is.
+function make(): i64 {
+  if (process.argv.length < 100) process.exit(4);
+  return 5;
+}
+const made = lazy(() => make());
+async function main(): Promise<void> {
+  process.on("exit", () => {
+    console.log("waiting");
+    console.log(made);
+  });
+  await sleep(1);
+  console.log(made);
+}
+// case: process_exit_beside_a_slow_holder
+// expect: waiting
+// expect: saved 11
+// exit: 3
+// A thread that is only slow is waited for, though process.exit() was called under a lock too.
+async function main(): Promise<void> {
+  const total = shared<{ n: i64 }>({ n: 0 });
+  const mine = total.clone();
+  const other = shared<{ n: i64 }>({ n: 0 });
+  process.on("exit", () => {
+    console.log("waiting");
+    total.update((v) => {
+      v.n += 1;
+      console.log("saved", v.n);
+    });
+  });
+  spawnBlocking(() => {
+    mine.update((v) => {
+      const until = performance.now() + 2600;
+      while (performance.now() < until) {}
+      v.n += 10;
+    });
+  });
+  await sleep(50);
+  other.update((v) => {
+    v.n = 1;
+    process.exit(3);
+  });
+}
+// case: process_exit_beside_a_slow_lazy_value
+// expect: waiting
+// expect: made 5
+// exit: 3
+function make(): i64 {
+  const until = performance.now() + 2600;
+  while (performance.now() < until) {}
+  return 5;
+}
+const made = lazy(() => make());
+async function main(): Promise<void> {
+  const other = shared<{ n: i64 }>({ n: 0 });
+  process.on("exit", () => {
+    console.log("waiting");
+    console.log("made", made);
+  });
+  spawnBlocking(() => {
+    if (made < 0) console.log("never");
+  });
+  await sleep(50);
+  other.update((v) => {
+    v.n = 1;
+    process.exit(3);
+  });
+}
+// case: process_exit_beside_a_chain_of_waits
+// expect: waiting
+// exit: 3
+// The thread holding what the listener needs itself waits for a lock a stopped thread holds.
+const total = new RwLock<{ n: i64 }>({ n: 0 });
+async function main(): Promise<void> {
+  const first = shared<{ n: i64 }>({ n: 0 });
+  const held = first.clone();
+  const wanted = first.clone();
+  const step = shared({ n: new Atomic<i64>(0) });
+  const listening = step.clone();
+  const reading = step.clone();
+  process.on("exit", () => {
+    listening.n.store(1);
+    while (listening.n.load() < 3) {}
+    console.log("waiting");
+    total.update((v) => {
+      v.n += 1;
+    });
+    console.log("never");
+  });
+  spawnBlocking(() => {
+    held.update((v) => {
+      v.n = 1;
+      while (step.n.load() < 2) {}
+      step.n.store(3);
+      process.exit(4);
+    });
+  });
+  spawnBlocking(() => {
+    while (reading.n.load() < 1) {}
+    total.read((_v) => {
+      reading.n.store(2);
+      wanted.update((v) => {
+        v.n = 2;
+      });
+    });
+  });
+  await sleep(50);
+  process.exit(3);
+}
+// case: process_exit_disposer_long
+// A disposer run as the program ends, of a task still waiting or of a top-level value, has its async
+// callbacks run in full up to their first wait too.
+// expect: main
+// expect: task 30000000
+// expect: top 30000000
+async function save(name: string): Promise<void> {
+  let sum = 0;
+  while (sum < 30000000) {
+    sum += 1;
+  }
+  console.log(name, sum);
+}
+function start(callback?: () => void): void {
+  if (callback === undefined) return;
+  const run: () => void = callback;
+  run();
+}
+class Held {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+  [Symbol.dispose](): void {
+    const name = this.name.slice(0);
+    start(async () => {
+      await save(name);
+    });
+  }
+}
+const top = new Held("top");
+async function main(): Promise<void> {
+  spawn(async () => {
+    using held = new Held("task");
+    await sleep(100000);
+    console.log(held.name, top.name);
+  });
+  await sleep(5);
+  console.log("main");
+}
+// case: process_before_exit_main_returns
+// expect: before 5
+// expect: exit 6
+// exit: 6
+async function main(): Promise<i32> {
+  process.on("beforeExit", (code) => {
+    console.log("before", code);
+    process.exitCode = 6;
+  });
+  process.on("exit", (code) => console.log("exit", code));
+  await sleep(1);
+  return 5;
+}
+// case: process_async_listeners_sync_main
+// expect: main
+// expect: before kept
+// expect: before waited
+// expect: exit kept
+function main() {
+  const word = "kept".slice(0);
+  const other = word.slice(0);
+  process.on("beforeExit", async () => {
+    console.log("before", word);
+    await sleep(1);
+    console.log("before waited");
+  });
+  process.on("exit", async () => {
+    console.log("exit", other);
+    await sleep(1);
+    console.log("never reached");
+  });
+  console.log("main");
+}
+// case: process_next_tick_async
+// expect: end of main
+// expect: ticked kept
+async function main(): Promise<void> {
+  const word = "kept".slice(0);
+  process.nextTick(async () => {
+    await sleep(1);
+    console.log("ticked", word);
+  });
+  console.log("end of main");
+}
+// case: process_next_tick_passed_on
+// expect: end of main
+// expect: sync kept
+// expect: ticked kept
+function relay(f: () => void): void {
+  process.nextTick(() => f());
+}
+async function main(): Promise<void> {
+  const word = "kept".slice(0);
+  const other = word.clone();
+  relay(move () => console.log("sync", word));
+  relay(async () => {
+    await sleep(1);
+    console.log("ticked", other);
+  });
+  console.log("end of main");
+}

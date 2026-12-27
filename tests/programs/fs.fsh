@@ -80,7 +80,7 @@ function main(): void throws IoError {
   writeSync(1, "ab", 0, "hex");
 }
 // case: fs_descriptor_block_std_only
-// error: a C function can't return a 'FileDescriptor'
+// error: '__FileDescriptor' is internal to std
 declare function fsh_rt_fd_hold(fd: i64): __FileDescriptor;
 function main() {
   const held = unsafe { fsh_rt_fd_hold(1) };
@@ -292,6 +292,110 @@ function main(): void throws IoError {
   console.log(names.join(","));
   rmSync(dir, { recursive: true });
   console.log(existsSync(dir));
+}
+// case: fs_rm_deep_tree
+// expect: false kept.txt
+// expect: EACCES 1
+// expect: false
+// A removal goes deeper than the directories it holds open and removes a link, not what it leads
+// to; one that can't empty a directory stops there with the error.
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+function main(): void throws IoError {
+  const dir = mkdtempSync("/tmp/fish-rmdeep-");
+  mkdirSync(dir + "/outside");
+  writeFileSync(dir + "/outside/kept.txt", "");
+  let at = dir + "/tree";
+  for (let i = 0; i < 40; i++) {
+    mkdirSync(at + "/side" + "/s".repeat(i), { recursive: true });
+    writeFileSync(at + "/f", "");
+    symlinkSync(dir + "/outside", at + "/link");
+    at += "/d";
+  }
+  rmSync(dir + "/tree/", { recursive: true });
+  console.log(existsSync(dir + "/tree"), readdirSync(dir + "/outside").join(","));
+  mkdirSync(dir + "/a/b", { recursive: true });
+  writeFileSync(dir + "/a/b/f", "");
+  chmodSync(dir + "/a/b", 0o555);
+  try {
+    rmSync(dir + "/a", { recursive: true, force: true });
+  } catch (e) {
+    console.log(e.code, readdirSync(dir + "/a/b").length);
+  }
+  chmodSync(dir + "/a/b", 0o755);
+  rmSync(dir, { recursive: true });
+  console.log(existsSync(dir));
+}
+// case: fs_rm_swapped_for_link
+// expect: 3000
+// expect: false
+// A directory swapped for a link while a removal empties it leaves the link's target whole.
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+function filled(dir: string): void throws IoError {
+  mkdirSync(dir, { recursive: true });
+  for (let i = 0; i < 3000; i++) writeFileSync(dir + "/" + i, "");
+}
+function swap(dir: string): void throws IoError {
+  const sub = dir + "/tree/sub";
+  try {
+    while (readdirSync(sub).length > 2900) {}
+    renameSync(sub, dir + "/moved");
+    symlinkSync(dir + "/outside", sub);
+  } catch (e) {
+    if (e.code !== "ENOENT") throw e;
+  }
+}
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-rmswap-");
+  filled(dir + "/outside");
+  filled(dir + "/tree/sub");
+  const tree = dir + "/tree";
+  const removing = spawnBlocking(() => {
+    try {
+      rmSync(tree, { recursive: true });
+    } catch (e) {
+      console.log(e.message);
+    }
+  });
+  const swapping = spawnBlocking(() => swap(dir));
+  await removing;
+  await swapping;
+  console.log(readdirSync(dir + "/outside").length);
+  rmSync(dir, { recursive: true });
+  console.log(existsSync(dir));
+}
+// case: fs_rm_two_removers
+// expect: 0 false
+// Removers of one deep tree at once each take what another removed as gone, also where the
+// directories they hold closed are the ones that went.
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-rmtwo-");
+  const tree = dir + "/tree";
+  let failed = 0;
+  for (let round = 0; round < 60; round++) {
+    let at = tree;
+    for (let i = 0; i < 60; i++) {
+      at += "/d";
+      mkdirSync(at, { recursive: true });
+      for (let j = 0; j < 4; j++) writeFileSync(at + "/f" + j, "");
+    }
+    let removers: JoinHandle<boolean>[] = [];
+    for (let i = 0; i < 3; i++)
+      removers.push(spawnBlocking((): boolean => {
+        try {
+          rmSync(tree, { recursive: true, force: true });
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }));
+    while (removers.length > 0) {
+      const remover = removers.pop()!;
+      if (!(await remover)) failed++;
+    }
+  }
+  console.log(failed, existsSync(tree));
+  rmSync(dir, { recursive: true });
 }
 // case: fs_directory_operations_async
 // expect: <dir>/a true
@@ -795,4 +899,253 @@ async function main(): Promise<void> throws IoError {
     console.log("waited", tryLock(path));
   }
   console.log(tryLock(path));
+}
+// case: fs_handle_read_that_lost_a_race
+// expect: dropped
+// expect: 0123
+// expect: dropped
+// expect: 456789
+// A read at the file's own position that is dropped while it waits leaves the position where it was.
+import { open, type FileHandle } from "node:fs/promises";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+async function late(): Promise<string> {
+  return "dropped";
+}
+
+async function some(f: Ref<FileHandle>): Promise<string> throws IoError {
+  let b = new Uint8Array(4);
+  const r = await f.read(b);
+  return new TextDecoder().decode(b.slice(0, r.bytesRead));
+}
+
+async function rest(f: Ref<FileHandle>): Promise<string> throws IoError {
+  const all = await f.readFile();
+  return new TextDecoder().decode(all);
+}
+
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-handle-"));
+  const file = join(dir, "ten.txt");
+  writeFileSync(file, "0123456789");
+  const f = await open(file);
+  const first = await Promise.race([some(f), late()]);
+  console.log(first);
+  await sleep(30);
+  const again = await some(f);
+  console.log(again);
+  const whole = await Promise.race([rest(f), late()]);
+  console.log(whole);
+  await sleep(30);
+  const left = await rest(f);
+  console.log(left);
+  rmSync(dir, { recursive: true });
+}
+// case: fs_handle_pipe_read_that_lost_a_race
+// expect: dropped
+// expect: 0123
+// expect: 4567
+// What a dropped read of a pipe took goes to the next one, and a waiting read holds up no write.
+import { open, type FileHandle } from "node:fs/promises";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+async function late(): Promise<string> {
+  await sleep(20);
+  return "dropped";
+}
+
+async function some(f: Ref<FileHandle>): Promise<string> throws IoError {
+  let b = new Uint8Array(4);
+  const r = await f.read(b);
+  return new TextDecoder().decode(b.slice(0, r.bytesRead));
+}
+
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-handle-"));
+  const path = join(dir, "pipe");
+  Bun.spawnSync(["mkfifo", path]);
+  const f = await open(path, "r+");
+  const first = await Promise.race([some(f), late()]);
+  console.log(first);
+  await f.write("01234567");
+  await sleep(30);
+  const a = await some(f);
+  console.log(a);
+  const b = await some(f);
+  console.log(b);
+  rmSync(dir, { recursive: true });
+}
+// case: fs_handle_many_overlapping_writes
+// expect: 10000 true
+// More writes under way on one handle than there are threads to make them all end, each whole.
+import { open, type FileHandle } from "node:fs/promises";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+async function write(
+  file: shared<{ f: FileHandle }>,
+  line: string,
+): Promise<void> {
+  try {
+    await file.f.write(line);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-handle-"));
+  const path = join(dir, "log");
+  const file = shared({ f: await open(path, "w") });
+  let writing: JoinHandle<void>[] = [];
+  for (let i = 1000; i < 2000; i++)
+    writing.push(spawn(write(file.clone(), `line ${i}\n`)));
+  while (writing.length > 0) await writing.pop()!;
+  const text = readFileSync(path, "utf8");
+  let lines = text.split("\n");
+  lines.pop();
+  lines.sort();
+  console.log(
+    text.length,
+    lines.every((l, i) => l === `line ${1000 + (i as i64)}`),
+  );
+  rmSync(dir, { recursive: true });
+}
+// case: fs_handle_overlapping_writes_simulated
+// env: FISH_SIM_SEED=3
+// expect: aaaabbbbcccc
+// The simulation makes blocking calls on one thread in any order, and writes still land in theirs.
+import { open, type FileHandle } from "node:fs/promises";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-handle-"));
+  const path = join(dir, "out");
+  const f = await open(path, "w");
+  await Promise.all([f.write("aaaa"), f.write("bbbb"), f.write("cccc")]);
+  await f.close();
+  console.log(readFileSync(path, "utf8"));
+  rmSync(dir, { recursive: true });
+}
+// case: fs_handle_two_readers_of_a_pipe
+// expect: one
+// expect: rest
+// expect: hung 0
+// Bytes a reader of a pipe leaves go to a read already waiting, and two reads split a message.
+import { open, type FileHandle } from "node:fs/promises";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+type Pipe = shared<{ f: FileHandle }>;
+
+async function some(p: Pipe, n: i64): Promise<string> {
+  try {
+    let b: u8[] = new Array(n).fill(0 as u8);
+    const r = await p.f.read(b);
+    return new TextDecoder().decode(b.slice(0, r.bytesRead));
+  } catch (e) {
+    return e.message;
+  }
+}
+
+async function late(): Promise<string> {
+  await sleep(5000);
+  return "hung";
+}
+
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-handle-"));
+  const path = join(dir, "pipe");
+  Bun.spawnSync(["mkfifo", path]);
+  const p: Pipe = shared({ f: await open(path, "r+") });
+  await p.f.write("one\nrest");
+  let waiting: JoinHandle<string>[] = [];
+  for await (const line of p.f.readLines()) {
+    console.log(line);
+    waiting.push(spawn(some(p.clone(), 20)));
+    await sleep(30);
+    break;
+  }
+  const rest = await Promise.race([waiting.pop()!, late()]);
+  console.log(rest);
+  let hung = 0;
+  for (let k = 0; k < 500 && hung === 0; k++) {
+    const a = spawn(some(p.clone(), 4));
+    const b = spawn(some(p.clone(), 4));
+    await p.f.write("aaaabbbb");
+    const x = await Promise.race([a, late()]);
+    const y = await Promise.race([b, late()]);
+    if (x + y !== "aaaabbbb" && x + y !== "bbbbaaaa") hung++;
+  }
+  console.log("hung", hung);
+  rmSync(dir, { recursive: true });
+}
+// case: fs_handle_close_waits_for_writes
+// expect: short 0
+// close() ends after the writes asked for before it, though their callers have gone.
+import { open, type FileHandle } from "node:fs/promises";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+async function late(): Promise<void> {
+  await yieldNow();
+}
+
+async function write(
+  f: Ref<FileHandle>,
+  s: string,
+): Promise<void> throws IoError {
+  await f.write(s);
+}
+
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-handle-"));
+  const path = join(dir, "log");
+  let short = 0;
+  for (let k = 0; k < 50; k++) {
+    const f = await open(path, "w");
+    let want = "";
+    for (let i = 0; i < 20; i++) {
+      const row = `row ${i}\n`;
+      want += row;
+      await Promise.race([write(f, row), late()]);
+    }
+    await f.close();
+    if (readFileSync(path, "utf8") !== want) short++;
+  }
+  console.log("short", short);
+  rmSync(dir, { recursive: true });
+}
+// case: fs_handle_lines_left_early
+// expect: one
+// expect: two
+// expect: [three|four]
+// A loop over a handle's lines that is left early leaves the file after the last line it gave.
+import { open } from "node:fs/promises";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-handle-"));
+  const file = join(dir, "lines.txt");
+  writeFileSync(file, "one\ntwo\r\nthree\nfour");
+  const f = await open(file);
+  for await (const line of f.readLines()) {
+    console.log(line);
+    if (line === "two") break;
+  }
+  let rest: string[] = [];
+  for await (const line of f.readLines()) rest.push(line);
+  console.log(`[${rest.join("|")}]`);
+  rmSync(dir, { recursive: true });
 }

@@ -565,3 +565,665 @@ async function main(): Promise<void> throws TypeError {
   await drain(a, "a");
   await drain(b, "b");
 }
+
+// case: readable_stream_read_that_lost_a_race
+// A read dropped while it waits leaves its stream where it was.
+// expect: 1
+// expect: timeout
+// expect: 2 3 END
+type Reader = ReadableStreamDefaultReader<i64>;
+async function* values(gate: Channel<boolean>): AsyncGenerator<i64> {
+  yield 1;
+  await gate.receive();
+  yield 2;
+  yield 3;
+}
+
+async function shown(r: Ref<Reader>): Promise<string> throws Error | TypeError {
+  const x = await r.read();
+  return x.done === true ? "END" : String(x.value);
+}
+
+async function late(): Promise<string> {
+  await sleep(10);
+  return "timeout";
+}
+
+async function main(): Promise<void> throws Error | TypeError {
+  const gate = new Channel<boolean>(1);
+  const r = ReadableStream.from(values(gate.clone())).getReader();
+  console.log(await shown(r));
+  console.log(await Promise.race([shown(r), late()]));
+  gate.trySend(true);
+  const a = await shown(r);
+  const b = await shown(r);
+  const c = await shown(r);
+  console.log(a, b, c);
+}
+
+// case: readable_stream_overlapping_reads
+// expect: 1 2 3 END
+async function* values(): AsyncGenerator<i64> {
+  for (let i: i64 = 1; i <= 3; i++) {
+    await sleep(1);
+    yield i;
+  }
+}
+
+async function shown(
+  r: Ref<ReadableStreamDefaultReader<i64>>,
+): Promise<string> throws Error | TypeError {
+  const x = await r.read();
+  return x.done === true ? "END" : String(x.value);
+}
+
+async function main(): Promise<void> throws Error | TypeError {
+  const r = ReadableStream.from(values()).getReader();
+  const [a, b, c, d] = await Promise.all([shown(r), shown(r), shown(r), shown(r)]);
+  console.log(a, b, c, d);
+}
+
+// case: readable_stream_tee_branch_that_lost_a_race
+// A read of one branch dropped while it waits holds up neither branch.
+// expect: timeout
+// expect: right 1 2 END
+// expect: left 1 2 END
+type Reader = ReadableStreamDefaultReader<i64>;
+async function* values(): AsyncGenerator<i64> {
+  await sleep(40);
+  yield 1;
+  yield 2;
+}
+
+async function shown(r: Ref<Reader>): Promise<string> throws Error | TypeError {
+  const x = await r.read();
+  return x.done === true ? "END" : String(x.value);
+}
+
+async function late(): Promise<string> {
+  await sleep(10);
+  return "timeout";
+}
+
+async function rest(name: string, r: Ref<Reader>): Promise<void> throws Error | TypeError {
+  const a = await shown(r);
+  const b = await shown(r);
+  const c = await shown(r);
+  console.log(name, a, b, c);
+}
+
+async function main(): Promise<void> throws Error | TypeError {
+  const [a, b] = ReadableStream.from(values()).tee();
+  const left = a.getReader();
+  const right = b.getReader();
+  console.log(await Promise.race([shown(left), late()]));
+  await rest("right", right);
+  await rest("left", left);
+}
+
+// case: readable_stream_pipe_dropped_unlocks
+// A pipe dropped while it waits lets both streams go, with nothing read lost.
+// expect: wrote 1
+// expect: timeout false false
+// expect: 2
+async function* values(gate: Channel<boolean>): AsyncGenerator<i64> {
+  yield 1;
+  await gate.receive();
+  yield 2;
+}
+
+async function piped(
+  from: Ref<ReadableStream<i64>>,
+  to: Ref<WritableStream<i64>>,
+): Promise<string> throws Error | TypeError {
+  await from.pipeTo(to);
+  return "piped";
+}
+
+async function late(): Promise<string> {
+  await sleep(10);
+  return "timeout";
+}
+
+async function main(): Promise<void> throws Error | TypeError {
+  const gate = new Channel<boolean>(1);
+  const from = ReadableStream.from(values(gate.clone()));
+  const to = new WritableStream<i64>({
+    write: (n: i64) => console.log("wrote", n),
+  });
+  const r = await Promise.race([piped(from, to), late()]);
+  console.log(r, from.locked, to.locked);
+  gate.trySend(true);
+  const reader = from.getReader();
+  const x = await reader.read();
+  if (x.done === false) console.log(x.value);
+}
+
+// case: readable_stream_closed_as_the_queue_is_looked_at
+// mode: release
+// timeout: 60
+// Another task enqueues and closes at every point of a read's look at the queue: no value is lost.
+// expect: lost 0
+type Controller = ReadableStreamDefaultController<i64>;
+async function feed(
+  held: shared<{ c: Lock<Controller[]> }>,
+  spin: i64,
+): Promise<void> {
+  while (held.c.update((x) => x.length) === 0) {}
+  const c = held.c.update((x) => x.pop())!;
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < spin; i++) n = blackBox(n + 1);
+  for (let i: i64 = 0; i < 9; i++) c.enqueue(i);
+  c.close();
+}
+
+async function rounds(seed: i64): Promise<i64> throws Error | TypeError {
+  let lost: i64 = 0;
+  for (let i: i64 = 0; i < 50000; i++) {
+    const held: shared<{ c: Lock<Controller[]> }> = shared({
+      c: new Lock<Controller[]>([]),
+    });
+    const kept = held.clone();
+    const s = new ReadableStream<i64>({
+      start: (c: Controller) => {
+        kept.c.update((x) => x.push(c));
+      },
+    });
+    const r = s.getReader();
+    const feeding = spawn(feed(held, (i * 7 + seed) % 400));
+    await yieldNow();
+    let got: i64 = 0;
+    while (true) {
+      const x = await r.read();
+      if (x.done === true) break;
+      got++;
+    }
+    await feeding;
+    if (got !== 9) lost++;
+  }
+  return lost;
+}
+
+async function main(): Promise<void> throws Error | TypeError {
+  const [a, b] = await Promise.all([spawn(rounds(0)), spawn(rounds(3))]);
+  console.log("lost", a + b);
+}
+
+// case: readable_stream_from_a_generator_reading_another
+// expect: 2 4 END
+async function* doubled(s: ReadableStream<i64>): AsyncGenerator<i64> {
+  try {
+    const r = s.getReader();
+    while (true) {
+      const x = await r.read();
+      if (x.done === true) return;
+      yield x.value * 2;
+    }
+  } catch (_e) {}
+}
+
+async function* values(): AsyncGenerator<i64> {
+  yield 1;
+  yield 2;
+}
+
+async function shown(
+  r: Ref<ReadableStreamDefaultReader<i64>>,
+): Promise<string> throws Error | TypeError {
+  const x = await r.read();
+  return x.done === true ? "END" : String(x.value);
+}
+
+async function main(): Promise<void> throws Error | TypeError {
+  const s = ReadableStream.from(doubled(ReadableStream.from(values())));
+  const r = s.getReader();
+  const a = await shown(r);
+  const b = await shown(r);
+  const c = await shown(r);
+  console.log(a, b, c);
+}
+// case: readable_stream_loop_failed_later
+// panic: the ReadableStream this 'for await' reads failed: broken; catch it with 'getReader().read()', which throws it
+// expect: part 1
+// expect: part 2
+// A source written with a method runs, and a loop over it panics with the error it fails with.
+async function main(): Promise<void> {
+  const s = new ReadableStream<string>({
+    start(c: ReadableStreamDefaultController<string>) {
+      c.enqueue("part 1");
+      c.enqueue("part 2");
+      setTimeout(() => {
+        c.error(new Error("broken"));
+      }, 20);
+    },
+  });
+  for await (const x of s) console.log(x);
+  console.log("ended");
+}
+// case: readable_stream_loop_failed_at_once
+// panic: the ReadableStream this 'for await' reads failed: broken
+// An error drops what was queued, as the standard has it.
+async function main(): Promise<void> {
+  const s = new ReadableStream<string>({
+    start(c: ReadableStreamDefaultController<string>) {
+      c.enqueue("part 1");
+      c.error(new Error("broken"));
+    },
+  });
+  for await (const x of s) console.log(x);
+  console.log("ended");
+}
+// case: readable_stream_loop_failed_kinds
+// expect: source: one, failed
+// expect: read before: failed
+// expect: tee: one, failed
+// expect: encoder: 3, failed
+// expect: decoder: one, failed
+// expect: gzip: failed
+// expect: response body: 3, failed
+// expect: cloned body: 3, failed
+// expect: request body: 3, failed
+// expect: text(): failed
+// expect: bytes(): failed
+// expect: request text(): failed
+// expect: json(): the body's stream failed: broken
+// expect: request json(): the body's stream failed: broken
+// expect: reader: one, broken
+// expect: left early: one
+// Whatever a failing stream passed through, a loop over it or a read of it whole tells of the
+// failure, and never ends as a whole one does.
+function words(): ReadableStream<string> {
+  return new ReadableStream<string>({
+    start(c: ReadableStreamDefaultController<string>) {
+      c.enqueue("one");
+      setTimeout(() => {
+        c.error(new Error("broken"));
+      }, 20);
+    },
+  });
+}
+
+function bytes(): ReadableStream<u8[]> {
+  return new ReadableStream<u8[]>({
+    start(c: ReadableStreamDefaultController<u8[]>) {
+      c.enqueue(new TextEncoder().encode("one"));
+      setTimeout(() => {
+        c.error(new Error("broken"));
+      }, 20);
+    },
+  });
+}
+
+function request(): Request {
+  return new Request("http://localhost/", { method: "POST", body: bytes() });
+}
+
+type Seen = shared<{ parts: Lock<string[]> }>;
+
+async function looped(s: ReadableStream<string>, seen: Seen): Promise<void> {
+  for await (const x of s) seen.parts.update((p) => p.push(x));
+}
+
+async function loopedBytes(s: ReadableStream<u8[]>, seen: Seen): Promise<void> {
+  for await (const x of s) {
+    const n = String(x.length);
+    seen.parts.update((p) => p.push(n));
+  }
+}
+
+async function text(r: Response): Promise<void> {
+  const _t = await r.text();
+}
+
+async function whole(r: Response): Promise<void> {
+  const _b = await r.bytes();
+}
+
+async function sent(r: Request): Promise<void> {
+  const _t = await r.text();
+}
+
+async function told(
+  name: string,
+  run: JoinHandle<void>,
+  seen: Seen,
+): Promise<void> {
+  try {
+    await run.join();
+    seen.parts.update((p) => p.push("ended"));
+  } catch (_e) {
+    seen.parts.update((p) => p.push("failed"));
+  }
+  console.log(name + ": " + seen.parts.update((p) => p.splice(0)).join(", "));
+}
+
+async function main(): Promise<void> throws Error | TypeError {
+  const seen: Seen = shared({ parts: new Lock<string[]>([]) });
+  await told("source", spawn(looped(words(), seen.clone())), seen.clone());
+
+  const begun = words();
+  {
+    let first = begun.getReader();
+    const _one = await first.read();
+    first.releaseLock();
+  }
+  await told("read before", spawn(looped(begun, seen.clone())), seen.clone());
+
+  const [left, _right] = words().tee();
+  await told("tee", spawn(looped(left, seen.clone())), seen.clone());
+
+  const encoded = words().pipeThrough(new TextEncoderStream());
+  await told(
+    "encoder",
+    spawn(loopedBytes(encoded, seen.clone())),
+    seen.clone(),
+  );
+  const decoded = bytes().pipeThrough(new TextDecoderStream());
+  await told("decoder", spawn(looped(decoded, seen.clone())), seen.clone());
+  const packed = bytes().pipeThrough(new CompressionStream("gzip"));
+  await told("gzip", spawn(loopedBytes(packed, seen.clone())), seen.clone());
+
+  await told(
+    "response body",
+    spawn(loopedBytes(new Response(bytes()).body!, seen.clone())),
+    seen.clone(),
+  );
+  await told(
+    "cloned body",
+    spawn(loopedBytes(new Response(bytes()).clone().body!, seen.clone())),
+    seen.clone(),
+  );
+  await told(
+    "request body",
+    spawn(loopedBytes(request().body!, seen.clone())),
+    seen.clone(),
+  );
+
+  await told("text()", spawn(text(new Response(bytes()))), seen.clone());
+  await told("bytes()", spawn(whole(new Response(bytes()))), seen.clone());
+  await told("request text()", spawn(sent(request())), seen.clone());
+  try {
+    let res = new Response(bytes());
+    const n = await res.json<i64>();
+    console.log("json():", n);
+  } catch (e) {
+    console.log("json():", e.message);
+  }
+  try {
+    let req = request();
+    const n = await req.json<i64>();
+    console.log("request json():", n);
+  } catch (e) {
+    console.log("request json():", e.message);
+  }
+
+  let got: string[] = [];
+  const reader = words().getReader();
+  try {
+    while (true) {
+      const r = await reader.read();
+      if (r.done === true) break;
+      got.push(r.value);
+    }
+  } catch (e) {
+    got.push(e.message.clone());
+  }
+  console.log("reader: " + got.join(", "));
+
+  for await (const x of words()) {
+    console.log("left early: " + x);
+    break;
+  }
+}
+// case: readable_stream_source_panics
+// A generator that panics fails the pipe, both branches of a tee and the response it feeds.
+async function* breaks(): AsyncGenerator<u8[]> {
+  yield new TextEncoder().encode("a");
+  await sleep(2);
+  panic("the generator broke");
+}
+async function read(name: string, s: ReadableStream<u8[]>): Promise<void> {
+  try {
+    const reader = s.getReader();
+    while (true) {
+      const r = await reader.read();
+      if (r.done === true) break;
+    }
+    console.log(name, "ended as whole");
+  } catch (e) {
+    console.log(name, e.message);
+  }
+}
+async function main(): Promise<void> throws IoError | TypeError {
+  await read("piped", ReadableStream.from(breaks()).pipeThrough(new CompressionStream("gzip")));
+  const [a, b] = ReadableStream.from(breaks()).tee();
+  await read("first", a);
+  await read("second", b);
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, async (_r) =>
+    new Response(ReadableStream.from(breaks()).pipeThrough(new CompressionStream("gzip"))));
+  try {
+    const res = await fetch("http://127.0.0.1:" + String(server.port) + "/");
+    const got = await res.bytes();
+    console.log("answered whole", got.length > 0);
+  } catch (_e) {
+    console.log("answered an error");
+  }
+  server.stop();
+  await server.finished;
+}
+// expect: piped the generator broke
+// expect: first the generator broke
+// expect: second the generator broke
+// expect: answered an error
+// case: readable_stream_panic_reaches_every_reader
+// A generator that panics fails each reader of its stream: both branches of a tee read at once, and
+// what pipeTo writes into. Another future's panic beside a read leaves the stream as it was.
+async function* breaks(): AsyncGenerator<u8[]> {
+  yield new TextEncoder().encode("abc");
+  await sleep(2);
+  panic("the generator broke");
+}
+async function* quick(n: i64): AsyncGenerator<u8[]> {
+  for (let i = 0; i < n; i++) yield [1 as u8];
+  panic("the generator broke");
+}
+async function ended(s: ReadableStream<u8[]>): Promise<string> {
+  try {
+    const reader = s.getReader();
+    while (true) {
+      const r = await reader.read();
+      if (r.done === true) return "whole";
+    }
+  } catch (_e) {
+    return "failed";
+  }
+}
+async function pipe(s: ReadableStream<u8[]>, d: WritableStream<u8[]>): Promise<void> throws Error | TypeError {
+  await s.pipeTo(d);
+}
+async function* slow(): AsyncGenerator<u8[]> {
+  yield [1 as u8];
+  await sleep(20);
+  yield [2 as u8];
+}
+async function boom(): Promise<ReadableStreamReadResult<u8[]>> {
+  await sleep(3);
+  panic("another future broke");
+}
+async function beside(s: shared<{ s: ReadableStream<u8[]> }>): Promise<void> throws Error | TypeError {
+  let reader = s.s.getReader();
+  using _free = new Free(reader);
+  await _free.reader.read();
+  await Promise.race([_free.reader.read(), boom()]);
+}
+class Free {
+  constructor(public reader: ReadableStreamDefaultReader<u8[]>) {}
+  [Symbol.dispose](this: Mut<this>) {
+    this.reader.releaseLock();
+  }
+}
+async function main(): Promise<void> throws Error | TypeError {
+  let seen = new Map<string, i64>();
+  for (let i = 0; i < 200; i++) {
+    const [a, b] = ReadableStream.from(quick(i % 3)).tee();
+    const [x, y] = [spawn(ended(a)), spawn(ended(b))];
+    const k = (await x) + " " + (await y);
+    seen.set(k, (seen.get(k) ?? 0) + 1);
+  }
+  for (const [k, v] of seen) console.log("tee", k, v);
+  const c = new TextDecoderStream();
+  const out = c.readable;
+  const piping = spawn(pipe(ReadableStream.from(breaks()), c.writable));
+  try {
+    const reader = out.getReader();
+    while (true) {
+      const r = await reader.read();
+      if (r.done === true) break;
+      console.log("read", r.value);
+    }
+    console.log("whole");
+  } catch (e) {
+    console.log("pipeTo", e.message);
+  }
+  try { await piping.join(); } catch (e) { console.log("task", e.message); }
+  // One reader's panic beside a read isn't the stream's.
+  const s = shared({ s: ReadableStream.from(slow()) });
+  try { await spawn(beside(s.clone())).join(); } catch (e) { console.log("beside", e.message); }
+  const again = s.s.getReader();
+  const got = await again.read();
+  console.log("still", got.done === false, (await again.read()).done);
+}
+// expect: tee failed failed 200
+// expect: read abc
+// expect: pipeTo the generator broke
+// expect: task the generator broke
+// expect: beside another future broke
+// expect: still true true
+// case: readable_stream_ends_after_a_raced_reader
+// A read whose task another future's panic ended leaves the stream to the next reader, which finds
+// the end where the source ended as it should.
+async function* ends(): AsyncGenerator<u8[]> {
+  yield [1 as u8];
+  await sleep(20);
+}
+async function boom(): Promise<ReadableStreamReadResult<u8[]>> {
+  await sleep(3);
+  panic("another future broke");
+}
+class Free {
+  constructor(public reader: ReadableStreamDefaultReader<u8[]>) {}
+  [Symbol.dispose](this: Mut<this>) {
+    this.reader.releaseLock();
+  }
+}
+async function beside(s: shared<{ s: ReadableStream<u8[]> }>): Promise<void> throws Error | TypeError {
+  using free = new Free(s.s.getReader());
+  await free.reader.read();
+  await Promise.race([free.reader.read(), boom()]);
+}
+async function main(): Promise<void> throws Error | TypeError {
+  const s = shared({ s: ReadableStream.from(ends()) });
+  try { await spawn(beside(s.clone())).join(); } catch (e) { console.log("beside", e.message); }
+  const again = s.s.getReader();
+  console.log("ended", (await again.read()).done);
+}
+// expect: beside another future broke
+// expect: ended true
+// case: readable_stream_fed_from_another_task_costs_the_same
+// expect: lost 0
+// expect: grew little true
+// Built for debugging, a program checks the order its locks are taken in against every pair it took
+// together before. Streams fed by one task and read by another leave no such pairs behind, so the
+// last of many costs no more than the first.
+type Controller = ReadableStreamDefaultController<i64>;
+async function feed(held: shared<{ c: Lock<Controller[]> }>): Promise<void> {
+  while (true) {
+    const c = held.c.update((x) => x.pop());
+    if (c !== null) {
+      for (let i: i64 = 0; i < 9; i++) c.enqueue(i);
+      c.close();
+      return;
+    }
+    await yieldNow();
+  }
+}
+async function rounds(): Promise<i64> throws Error | TypeError {
+  let lost: i64 = 0;
+  for (let i: i64 = 0; i < 8000; i++) {
+    const held = shared({ c: new Lock<Controller[]>([]) });
+    const kept = held.clone();
+    const s = new ReadableStream<i64>({
+      start: (c: Controller) => {
+        kept.c.update((x) => x.push(c));
+      },
+    });
+    const feeding = spawn(feed(held));
+    const r = s.getReader();
+    let got: i64 = 0;
+    while (true) {
+      const x = await r.read();
+      if (x.done === true) break;
+      got++;
+    }
+    await feeding;
+    if (got !== 9) lost++;
+  }
+  return lost;
+}
+async function main(): Promise<void> throws Error | TypeError {
+  const before = process.memoryUsage().rss as i64;
+  const [a, b] = await Promise.all([spawn(rounds()), spawn(rounds())]);
+  console.log("lost", a + b);
+  console.log("grew little", (process.memoryUsage().rss as i64) - before < 60000000);
+}
+// case: readable_stream_null_chunks
+// expect: [ null, 'a', null ]
+// expect: null
+// expect: a
+// expect: null
+// expect: [ null, 'a', null ]
+// expect: [ null, 'a', null ]
+// expect: [ null, 'a', null ]
+// A null chunk is read, looped over, given to both branches of a tee, and piped.
+function source(): ReadableStream<string | null> {
+  return new ReadableStream<string | null>({
+    start: (c: ReadableStreamDefaultController<string | null>) => {
+      c.enqueue(null);
+      c.enqueue("a");
+      c.enqueue(null);
+      c.close();
+    },
+  });
+}
+async function drain(s: ReadableStream<string | null>): Promise<(string | null)[]> throws Error | TypeError {
+  const reader = s.getReader();
+  let out: (string | null)[] = [];
+  while (true) {
+    const step = await reader.read();
+    if (step.done === true) return out;
+    out.push(step.value);
+  }
+}
+async function main() {
+  try {
+    console.log(await drain(source()));
+    for await (const x of source()) console.log(x);
+    const [left, right] = source().tee();
+    console.log(await drain(left));
+    console.log(await drain(right));
+    const got = shared({ chunks: new Lock<(string | null)[]>([]) });
+    const into = got.clone();
+    const sink = new WritableStream<string | null>({
+      write: (chunk: string | null) => {
+        into.chunks.update((all) => {
+          all.push(chunk);
+        });
+      },
+    });
+    const from = source();
+    await from.pipeTo(sink);
+    console.log(got.chunks.update((all) => all.clone()));
+  } catch (e) {
+    console.log(e.message);
+  }
+}

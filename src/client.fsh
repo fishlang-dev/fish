@@ -24,6 +24,8 @@ import {
   tupleElements,
   tupleTail,
   type ClassType,
+  type ObjectType,
+  type UnionType,
   type Field,
   type Type,
   type Typing,
@@ -162,7 +164,7 @@ function shapeTs(
     case "union": {
       let members: string[] = [];
       let nullable = false;
-      for (const m of r.members) {
+      for (const m of typing.membersAsWritten(t as UnionType)) {
         if (m === "null") {
           nullable = !present;
           continue;
@@ -174,10 +176,11 @@ function shapeTs(
       return members.join(" | ");
     }
     case "object": {
-      if (r.tuple !== true) return objectTs(typing, r.fields, named);
+      const fields = typing.fieldsAsWritten(t as ObjectType);
+      if (r.tuple !== true) return objectTs(typing, fields, named);
       const required = r.required;
-      const rest = r.rest;
-      const elements = tupleElements(typing.rec(t).fields);
+      const rest = typing.restAsWritten(t as ObjectType);
+      const elements = tupleElements(fields.clone());
       let items: string[] = [];
       for (let i: usize = 0; i < elements.length; i++) {
         const optional = required !== undefined && i >= required;
@@ -187,8 +190,7 @@ function shapeTs(
       }
       if (rest !== undefined)
         items.push(`...${element(tsOf(typing, rest, named))}`);
-      for (const u of tupleTail(typing.rec(t).fields))
-        items.push(tsOf(typing, u, named));
+      for (const u of tupleTail(fields)) items.push(tsOf(typing, u, named));
       return `[${items.join(", ")}]`;
     }
     case "variant": {

@@ -342,3 +342,23 @@ function main() {
   const xs = [1, 2, 3];
   console.log(xs[process.argv.length + 5]!);
 }
+// case: panic_release_tasks_together
+// Tasks that panic at the same moment, each writing its crash report, all end.
+// mode: release
+// expect: done
+async function boom(): Promise<void> {
+  await yieldNow();
+  panic("x");
+}
+async function main() {
+  for (let i = 0; i < 400; i++) {
+    let handles: JoinHandle<void>[] = [];
+    for (let k = 0; k < 6; k++) handles.push(spawn(boom()));
+    while (handles.length > 0) {
+      try {
+        await handles.pop()!.join();
+      } catch (_e) {}
+    }
+  }
+  console.log("done");
+}

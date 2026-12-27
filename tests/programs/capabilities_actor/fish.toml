@@ -1,0 +1,6 @@
+[package]
+name = "capabilities-actor"
+version = "0.1.0"
+
+[dependencies]
+counts = { path = "counts" }

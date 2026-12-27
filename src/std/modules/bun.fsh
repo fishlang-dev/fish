@@ -331,7 +331,8 @@ export type BunSpawnOptions = {
 // exited, stdout and stderr awaited claims the wait, which reads the child's output as it runs and
 // frees the runtime's handle on it; a handle no wait claimed is released when the state is dropped.
 // input is the write end of the child's stdin pipe, -1 when it has none or it was closed, and
-// pending what was written to it and not yet sent; writing keeps one send at a time.
+// pending what was written to it and not yet sent; writing keeps one send at a time, and failed is
+// the errno one ended with, until a caller is told.
 class ChildState {
   readonly handle: i64;
   readonly claimed: Atomic<boolean> = new Atomic(false);
@@ -345,6 +346,7 @@ class ChildState {
   readonly input: Atomic<i64>;
   readonly pending: Lock<u8[]> = new Lock<u8[]>([]);
   readonly writing: Semaphore = new Semaphore(1);
+  readonly failed: Atomic<i64> = new Atomic(0);
   constructor(handle: i64, input: i64) {
     this.handle = handle;
     this.input = new Atomic(input);
@@ -396,21 +398,40 @@ export class FileSink {
   }
 }
 
+// Sends from a task of its own, which holds its turn and the pipe until the write is done: a
+// caller that stops waiting leaves no write behind for a later send or close to overtake, and its
+// error to the next one.
 async function sinkSend(
   state: shared<ChildState>,
   closing: boolean,
 ): Promise<i64> throws IoError {
   if (!state.claimed.exchange(true)) spawn(childWaited(state.clone()));
+  const n = await spawn(sinkSent(state.clone(), closing));
+  if (n >= 0) return n;
+  state.failed.store(0);
+  throw sinkError(-n);
+}
+
+// How many bytes were sent, or the errno below 0.
+async function sinkSent(
+  state: shared<ChildState>,
+  closing: boolean,
+): Promise<i64> {
   const _turn = await state.writing.acquire();
+  const before = state.failed.load();
+  if (before !== 0) return -before;
   const bytes = state.pending.update((p): u8[] => p.splice(0));
   const fd = state.input.load();
   const n = bytes.length as i64;
   if (n > 0) {
-    if (fd < 0) throw sinkError(32);
+    if (fd < 0) return -32;
     const failed = await spawnBlocking(
       () => unsafe { fsh_rt_spawn_write(fd, ptrOf(bytes[0]), n) },
     );
-    if (failed !== 0) throw sinkError(failed);
+    if (failed !== 0) {
+      state.failed.store(failed);
+      return -failed;
+    }
   }
   if (closing) {
     const open = state.input.exchange(-1);

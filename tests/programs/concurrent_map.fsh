@@ -74,3 +74,16 @@ async function main() {
     v += 1;
   });
 }
+// case: concurrent_map_null_value
+// expect: true null missing
+// expect: changed text
+function main() {
+  const m = new ConcurrentMap<string, string | null>();
+  m.set("a", null);
+  const kind = (v: Ref<string | null>): string => (v === null ? "null" : "text");
+  console.log(m.has("a"), m.with("a", kind), m.with("b", kind) ?? "missing");
+  m.upsert("a", "new", (v) => {
+    v = "changed";
+  });
+  console.log(m.get("a"), m.with("a", kind));
+}

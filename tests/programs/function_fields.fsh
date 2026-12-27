@@ -71,3 +71,64 @@ function main() {
   const h = new Holder();
   console.log(h.make());
 }
+// case: field_function_returns_a_function
+type Adder = { made: () => (n: i64) => i64 };
+type Deep = { a: () => () => (n: i64) => i64 };
+class Holder {
+  made: (by: i64) => (n: i64) => i64;
+  constructor(made: (by: i64) => (n: i64) => i64) {
+    this.made = made;
+  }
+}
+interface Maker {
+  make(by: i64): (n: i64) => i64;
+}
+class Adding implements Maker {
+  make(by: i64): (n: i64) => i64 {
+    return (n: i64) => n + by;
+  }
+}
+function use(m: Dyn<Maker>): i64 {
+  const g = m.make(3);
+  return g(4);
+}
+function main(): void {
+  const unused: Adder = { made: () => (n: i64) => n + 1 };
+  const p: Adder = { made: () => (n: i64) => n + 1 };
+  const g = p.made();
+  console.log(g(1), p.made()(2));
+  const d: Deep = { a: () => () => (n: i64) => n * 2 };
+  console.log(d.a()()(4));
+  const h = new Holder((by: i64) => (n: i64) => n + by);
+  console.log(h.made(10)(5));
+  console.log(use(new Adding()));
+}
+// expect: 2 3
+// expect: 8
+// expect: 15
+// expect: 7
+// case: parameter_function_result_called
+// expect: 8
+function direct(f: () => (n: i64) => i64): i64 {
+  return f()(1);
+}
+function main(): void {
+  console.log(direct(() => (n: i64) => n + 7));
+}
+// case: generic_interface_method_returns_a_function
+// expect: 7 8
+interface Maker {
+  make<T>(x: Ref<T>, by: i64): (n: i64) => i64;
+}
+class Adding implements Maker {
+  make<T>(_x: Ref<T>, by: i64): (n: i64) => i64 {
+    return (n: i64) => n + by;
+  }
+}
+function use(m: Ref<Maker>): string {
+  const g = m.make("a", 3);
+  return `${g(4)} ${m.make([1], 3)(5)}`;
+}
+function main(): void {
+  console.log(use(new Adding()));
+}

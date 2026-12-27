@@ -135,20 +135,21 @@ void fsh_rt_zlib_take(fsh_zlib_run *r, uint8_t *out) {
 }
 
 // A deflate stream kept open across a streamed body's chunks; bits picks the format as above.
-z_stream *fsh_rt_zlib_open(int64_t bits, int64_t level) {
+int64_t fsh_rt_zlib_open(int64_t bits, int64_t level) {
   z_stream *s = fsh_zlib_grow(NULL, sizeof *s);
   memset(s, 0, sizeof *s);
   if (deflateInit2(s, (int)level, Z_DEFLATED, (int)bits, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
     fputs("out of memory\n", stderr);
     exit(101);
   }
-  return s;
+  return (int64_t)(intptr_t)s;
 }
 
 // Deflates one chunk, flushed with Z_SYNC_FLUSH so what it gives can be sent at once, or with
 // finish the last, ending the stream. result is as fsh_rt_zlib_run's; take the bytes with
 // fsh_rt_zlib_take.
-fsh_zlib_run *fsh_rt_zlib_push(z_stream *s, const uint8_t *data, int64_t length, int64_t finish, int64_t *result) {
+fsh_zlib_run *fsh_rt_zlib_push(int64_t stream, const uint8_t *data, int64_t length, int64_t finish, int64_t *result) {
+  z_stream *s = (z_stream *)(intptr_t)stream;
   fsh_zlib_run *r = fsh_zlib_grow(NULL, sizeof *r);
   size_t cap = deflateBound(s, (uLong)length) + 64;
   r->data = fsh_zlib_grow(NULL, cap);
@@ -183,7 +184,8 @@ fsh_zlib_run *fsh_rt_zlib_push(z_stream *s, const uint8_t *data, int64_t length,
   return r;
 }
 
-void fsh_rt_zlib_close(z_stream *s) {
+void fsh_rt_zlib_close(int64_t stream) {
+  z_stream *s = (z_stream *)(intptr_t)stream;
   deflateEnd(s);
   free(s);
 }

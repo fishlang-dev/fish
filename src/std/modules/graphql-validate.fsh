@@ -80,7 +80,6 @@ function gqlLiteral(
     if (got === undefined) return gqlGood(null);
     return gqlGood(got.clone());
   }
-  const shown = gqlPrintLiteral(v);
   if (v.kind === "null")
     return gqlNonNull(t)
       ? gqlBad('Expected value of type "' + t + '", found null.')
@@ -102,6 +101,12 @@ function gqlLiteral(
     return gqlGood(out);
   }
   const named = gqlNamed(t);
+  // An input object's errors show the field at fault, and printing each level would print the
+  // levels below it again.
+  const shown =
+    v.kind === "object" && types.kindOf(named) === "INPUT_OBJECT"
+      ? ""
+      : gqlPrintLiteral(v);
   if (named === "Int") {
     if (v.kind !== "int")
       return gqlBad("Int cannot represent non-integer value: " + shown);
@@ -246,7 +251,10 @@ function gqlInput(v: Ref<Json>, t: string, types: Ref<GqlTypes>): GqlCoerced {
     return gqlGood(out);
   }
   const named = gqlNamed(t);
-  const shown = JSON.stringify(v);
+  const shown =
+    v instanceof Map && types.kindOf(named) === "INPUT_OBJECT"
+      ? ""
+      : JSON.stringify(v);
   if (named === "Int") {
     if (typeof v === "number" && Number.isInteger(v)) {
       if (v > GQL_INT_MAX || v < GQL_INT_MIN)
@@ -354,6 +362,24 @@ class GqlUsage {
   start: i64 = 0;
 }
 
+// The usages of one variable in places alike in type and default, which an operation finds right
+// or wrong together: what the operation numbered op found, as GQL_FITS, GQL_UNDEFINED or the
+// place of the variable whose type is wrong for them.
+class GqlUse {
+  name: string = "";
+  type: string = "";
+  defaulted: boolean = false;
+  op: i64 = -1;
+  found: i64 = 0;
+}
+
+const GQL_FITS: i64 = -1;
+const GQL_UNDEFINED: i64 = -2;
+
+// How much text a document's errors may hold. Each operation repeats the errors of the variables
+// in the fragments it shares, so they can outgrow the document many times over.
+const GQL_MAX_ERROR_TEXT: usize = 1048576;
+
 // A ...Fragment spread in a definition, and the type it was spread into.
 class GqlSpread {
   name: string = "";
@@ -361,13 +387,23 @@ class GqlSpread {
   start: i64 = 0;
 }
 
+// The first field with a response key: its name, and its name and arguments together.
+type GqlSeen = { name: string; signature: string };
+
 class GqlValidator {
   errors: GqlError[] = [];
+  text: usize = 0;
   usages: GqlUsage[] = [];
   spreads: GqlSpread[] = [];
 
   fail(this: Mut<this>, message: string, start: i64) {
+    if (this.full()) return;
+    this.text += message.length;
     this.errors.push(new GqlError(message, start));
+  }
+
+  full(this: Ref<this>): boolean {
+    return this.text > GQL_MAX_ERROR_TEXT;
   }
 
   // Checks a definition's selection set of type `type` and every set inside it, but not the
@@ -379,9 +415,8 @@ class GqlValidator {
     index: i64,
     type: string,
   ): void {
-    let keys: string[] = [];
-    let signatures: string[] = [];
-    this.setInto(doc, types, index, type, keys, signatures);
+    let seen = new Map<string, GqlSeen>();
+    this.setInto(doc, types, index, type, seen);
   }
 
   setInto(
@@ -390,8 +425,7 @@ class GqlValidator {
     types: Ref<GqlTypes>,
     index: i64,
     type: string,
-    keys: Mut<string[]>,
-    signatures: Mut<string[]>,
+    seen: Mut<Map<string, GqlSeen>>,
   ): void {
     for (const s of doc.sets[index as usize]) {
       this.directives(
@@ -423,8 +457,7 @@ class GqlValidator {
                 '".',
               s.start,
             );
-          else if (on === type)
-            this.setInto(doc, types, s.set, on, keys, signatures);
+          else if (on === type) this.setInto(doc, types, s.set, on, seen);
           // ponytail: a fragment on another type keeps its own response keys, so fields merged
           // across types aren't checked against each other; the spec's full overlap rule if
           // conflicting abstract selections show up.
@@ -432,7 +465,7 @@ class GqlValidator {
         }
         continue;
       }
-      this.field(doc, types, s, type, keys, signatures);
+      this.field(doc, types, s, type, seen);
     }
   }
 
@@ -442,28 +475,25 @@ class GqlValidator {
     types: Ref<GqlTypes>,
     s: Ref<GqlSelection>,
     type: string,
-    keys: Mut<string[]>,
-    signatures: Mut<string[]>,
+    seen: Mut<Map<string, GqlSeen>>,
   ): void {
     let signature = s.name.clone();
     for (const a of s.args)
       signature += " " + a.name + ":" + gqlPrintLiteral(a.value);
-    const seen = keys.indexOf(s.key);
-    if (seen >= 0) {
-      const other = signatures[seen as usize].clone();
-      const name = other.split(" ")[0];
-      if (name !== s.name)
+    const other = seen.get(s.key);
+    if (other !== undefined) {
+      if (other.name !== s.name)
         this.fail(
           'Fields "' +
             s.key +
             '" conflict because "' +
-            name +
+            other.name +
             '" and "' +
             s.name +
             '" are different fields. Use different aliases on the fields to fetch both if this was intentional.',
           s.start,
         );
-      else if (other !== signature)
+      else if (other.signature !== signature)
         this.fail(
           'Fields "' +
             s.key +
@@ -471,8 +501,7 @@ class GqlValidator {
           s.start,
         );
     } else {
-      keys.push(s.key.clone());
-      signatures.push(signature);
+      seen.set(s.key.clone(), { name: s.name.clone(), signature });
     }
     if (s.name === "__typename") {
       if (s.args.length > 0)
@@ -533,14 +562,14 @@ class GqlValidator {
     type: string,
     types: Ref<GqlTypes>,
   ) {
-    let names: string[] = [];
+    let names = new Set<string>();
     for (const a of s.args) {
-      if (names.includes(a.name))
+      if (names.has(a.name))
         this.fail(
           'There can be only one argument named "' + a.name + '".',
           a.start,
         );
-      names.push(a.name.clone());
+      names.add(a.name.clone());
       let found = false;
       for (const d of def.args) {
         if (d.name !== a.name) continue;
@@ -560,7 +589,7 @@ class GqlValidator {
         );
     }
     for (const d of def.args) {
-      if (gqlNonNull(d.type) && !d.hasDefault && !names.includes(d.name))
+      if (gqlNonNull(d.type) && !d.hasDefault && !names.has(d.name))
         this.fail(
           'Field "' +
             s.name +
@@ -645,7 +674,7 @@ class GqlValidator {
     location: string,
     types: Ref<GqlTypes>,
   ) {
-    let seen: string[] = [];
+    let seen = new Set<string>();
     for (const d of ds) {
       if (d.name !== "skip" && d.name !== "include") {
         this.fail(
@@ -667,14 +696,14 @@ class GqlValidator {
         );
         continue;
       }
-      if (seen.includes(d.name))
+      if (seen.has(d.name))
         this.fail(
           'The directive "@' +
             d.name +
             '" can only be used once at this location.',
           d.start,
         );
-      seen.push(d.name.clone());
+      seen.add(d.name.clone());
       let given = false;
       for (const a of d.args) {
         if (a.name !== "if") {
@@ -727,10 +756,47 @@ class GqlValidator {
   }
 }
 
-// A definition's variable usages and spreads, as one walk of its selection set gave them.
+// What one walk of a definition's selection set gave: its variable usages with the place in the
+// document's uses of each, those places once each, and the places of the fragments it spreads.
 class GqlDefinitionUse {
   usages: GqlUsage[] = [];
-  spreads: GqlSpread[] = [];
+  use: usize[] = [];
+  uses: usize[] = [];
+  spreads: usize[] = [];
+}
+
+// What the walk just made found, its spreads added to every definition's.
+function gqlDefinitionUse(
+  v: Mut<GqlValidator>,
+  doc: Ref<GqlDocument>,
+  uses: Mut<GqlUse[]>,
+  places: Mut<Map<string, usize>>,
+  allSpreads: Mut<GqlSpread[]>,
+): GqlDefinitionUse {
+  let out = new GqlDefinitionUse();
+  let seen = new Set<usize>();
+  for (const u of v.usages) {
+    const key = u.name + " " + u.type + (u.defaulted ? " =" : "");
+    const place = places.get(key) ?? uses.length;
+    if (place === uses.length) {
+      let use = new GqlUse();
+      use.name = u.name.clone();
+      use.type = u.type.clone();
+      use.defaulted = u.defaulted;
+      uses.push(use);
+      places.set(key, place);
+    }
+    out.use.push(place);
+    if (!seen.has(place)) out.uses.push(place);
+    seen.add(place);
+  }
+  for (const sp of v.spreads) {
+    const at = doc.named.get(sp.name);
+    if (at !== undefined) out.spreads.push(at[0] as usize);
+    allSpreads.push(sp.clone());
+  }
+  out.usages = v.usages.clone();
+  return out;
 }
 
 // Every problem the spec's validation finds in doc, against types whose operation roots are
@@ -743,40 +809,40 @@ export function validateGraphql(
   subscription: string,
 ): GqlError[] {
   let v = new GqlValidator();
-  let names: string[] = [];
+  let names = new Set<string>();
   for (const op of doc.operations) {
     if (op.name.length === 0 && doc.operations.length > 1)
       v.fail(
         "This anonymous operation must be the only defined operation.",
         op.start,
       );
-    if (op.name.length > 0 && names.includes(op.name))
+    if (op.name.length > 0 && names.has(op.name))
       v.fail(
         'There can be only one operation named "' + op.name + '".',
         op.start,
       );
-    names.push(op.name.clone());
+    names.add(op.name.clone());
   }
-  let fragmentNames: string[] = [];
+  let uses: GqlUse[] = [];
+  let places = new Map<string, usize>();
   let fragmentUses: GqlDefinitionUse[] = [];
   let allSpreads: GqlSpread[] = [];
+  let fragmentNames = new Set<string>();
   for (const f of doc.fragments) {
-    if (fragmentNames.includes(f.name))
+    if (fragmentNames.has(f.name))
       v.fail('There can be only one fragment named "' + f.name + '".', f.start);
-    fragmentNames.push(f.name.clone());
+    fragmentNames.add(f.name.clone());
     v.directives(f.directives, "FRAGMENT_DEFINITION", types);
     v.usages = [];
     v.spreads = [];
     if (v.composite(types, f.on, f.start, f.name))
       v.set(doc, types, f.set, f.on);
-    let use = new GqlDefinitionUse();
-    use.usages = v.usages.clone();
-    use.spreads = v.spreads.clone();
-    for (const sp of v.spreads) allSpreads.push(sp.clone());
-    fragmentUses.push(use);
+    fragmentUses.push(gqlDefinitionUse(v, doc, uses, places, allSpreads));
   }
-  let used: string[] = [];
-  for (const op of doc.operations) {
+  // The last operation to reach each fragment, by its place in operations.
+  let reachedBy: i64[] = doc.fragments.map((_f) => -1);
+  for (let o: usize = 0; o < doc.operations.length; o++) {
+    const op: Ref<GqlOperation> = doc.operations[o];
     const root =
       op.kind === "query"
         ? query.clone()
@@ -795,34 +861,31 @@ export function validateGraphql(
     v.usages = [];
     v.spreads = [];
     v.set(doc, types, op.set, root);
-    let usages = v.usages.clone();
-    let spreads = v.spreads.clone();
-    for (const sp of v.spreads) allSpreads.push(sp.clone());
-    // Follows the spreads to every fragment the operation reaches, gathering their variables.
-    let reached: string[] = [];
-    let i: usize = 0;
-    while (i < spreads.length) {
-      const sp = spreads[i].clone();
-      i++;
-      const at = fragmentNames.indexOf(sp.name);
-      if (at < 0) continue;
-      if (reached.includes(sp.name)) continue;
-      reached.push(sp.name.clone());
-      if (!used.includes(sp.name)) used.push(sp.name.clone());
-      for (const u of fragmentUses[at as usize].usages) usages.push(u.clone());
-      for (const s of fragmentUses[at as usize].spreads)
-        spreads.push(s.clone());
+    const own = gqlDefinitionUse(v, doc, uses, places, allSpreads);
+    // Follows the spreads to every fragment the operation reaches, for their variables.
+    let reached: usize[] = [];
+    for (const at of own.spreads) {
+      if (reachedBy[at] === (o as i64)) continue;
+      reachedBy[at] = o as i64;
+      reached.push(at);
     }
-    gqlVariables(v, op, usages, types);
+    for (let i: usize = 0; i < reached.length; i++) {
+      for (const at of fragmentUses[reached[i]].spreads) {
+        if (reachedBy[at] === (o as i64)) continue;
+        reachedBy[at] = o as i64;
+        reached.push(at);
+      }
+    }
+    gqlVariables(v, op, o as i64, own, reached, fragmentUses, uses, types);
   }
   // Spreads, in operations and fragments alike: their targets, types and cycles.
   for (const s of allSpreads) {
-    const at = fragmentNames.indexOf(s.name);
-    if (at < 0) {
+    const at = doc.named.get(s.name);
+    if (at === undefined) {
       v.fail('Unknown fragment "' + s.name + '".', s.start);
       continue;
     }
-    const on = doc.fragments[at as usize].on.clone();
+    const on = doc.fragments[at[0] as usize].on.clone();
     const kind = types.kindOf(on);
     if (
       (kind === "OBJECT" || kind === "INTERFACE" || kind === "UNION") &&
@@ -839,13 +902,21 @@ export function validateGraphql(
         s.start,
       );
   }
-  for (let i: usize = 0; i < doc.fragments.length; i++) {
-    const f: Ref<GqlFragment> = doc.fragments[i];
-    if (!used.includes(f.name))
+  const cyclic = gqlCycles(fragmentUses);
+  for (const f of doc.fragments) {
+    const at = (doc.named.get(f.name) ?? [0])[0] as usize;
+    if (reachedBy[at] < 0)
       v.fail('Fragment "' + f.name + '" is never used.', f.start);
-    if (gqlCycles(f.name, fragmentNames, fragmentUses))
+    if (cyclic[at])
       v.fail('Cannot spread fragment "' + f.name + '" within itself.', f.start);
   }
+  if (v.full())
+    v.errors.push(
+      new GqlError(
+        "Too many validation errors, error limit reached. Validation aborted.",
+        -1,
+      ),
+    );
   return v.errors;
 }
 
@@ -859,10 +930,10 @@ function gqlSingleField(
   root: string,
 ) {
   const none = new Map<string, Json>();
-  let keys: string[] = [];
+  let keys = new Set<string>();
   let names: string[] = [];
   let starts: i64[] = [];
-  let visited: string[] = [];
+  let visited = new Set<string>();
   // Each entry is a set and the next item of it to look at.
   let stack: i64[] = [op.set, 0];
   const which =
@@ -879,8 +950,8 @@ function gqlSingleField(
     const s: Ref<GqlSelection> = list[item as usize];
     if (!gqlIncluded(s.directives, none, types)) continue;
     if (s.kind === "field") {
-      if (keys.includes(s.key)) continue;
-      keys.push(s.key.clone());
+      if (keys.has(s.key)) continue;
+      keys.add(s.key.clone());
       names.push(s.name.clone());
       starts.push(s.start);
     } else if (s.kind === "inline") {
@@ -888,18 +959,19 @@ function gqlSingleField(
       stack.push(s.set);
       stack.push(0);
     } else {
-      if (visited.includes(s.name)) continue;
-      visited.push(s.name.clone());
-      for (const f of doc.fragments) {
-        if (f.name !== s.name || !types.possible(f.on).includes(root)) continue;
+      if (visited.has(s.name)) continue;
+      visited.add(s.name.clone());
+      for (const place of doc.named.get(s.name) ?? []) {
+        const f: Ref<GqlFragment> = doc.fragments[place as usize];
+        if (!types.possible(f.on).includes(root)) continue;
         stack.push(f.set);
         stack.push(0);
       }
     }
   }
-  if (keys.length > 1)
+  if (keys.size > 1)
     v.fail(which + " must select only one top level field.", starts[1]);
-  for (let i: usize = 0; i < names.length; i++) {
+  for (let i: usize = 0; i < names.length && !v.full(); i++) {
     if (names[i].startsWith("__"))
       v.fail(
         which + " must not select an introspection top level field.",
@@ -908,44 +980,83 @@ function gqlSingleField(
   }
 }
 
-// Whether fragment name reaches itself through its spreads.
-function gqlCycles(
-  name: string,
-  names: Ref<string[]>,
-  uses: Ref<GqlDefinitionUse[]>,
-): boolean {
-  let stack: string[] = [name.clone()];
-  let seen: string[] = [];
-  while (stack.length > 0) {
-    const n = stack.pop()!;
-    const at = names.indexOf(n);
-    if (at < 0) continue;
-    for (const s of uses[at as usize].spreads) {
-      if (s.name === name) return true;
-      if (!seen.includes(s.name)) {
-        seen.push(s.name.clone());
-        stack.push(s.name.clone());
+// Whether each fragment reaches itself through its spreads: Tarjan's strongly connected components
+// in one walk, on a stack of its own, a fragment being in a cycle when its component holds another
+// or it spreads itself.
+function gqlCycles(uses: Ref<GqlDefinitionUse[]>): boolean[] {
+  let cyclic: boolean[] = uses.map((_u) => false);
+  // The order each fragment was met in, from 1, and the earliest one still open it reaches.
+  let met: i64[] = uses.map((_u) => 0);
+  let low: i64[] = uses.map((_u) => 0);
+  let next: usize[] = uses.map((_u): usize => 0);
+  let open: boolean[] = uses.map((_u) => false);
+  let count: i64 = 0;
+  let component: usize[] = [];
+  for (let from: usize = 0; from < uses.length; from++) {
+    if (met[from] > 0) continue;
+    let path: usize[] = [from];
+    while (path.length > 0) {
+      const at = path[path.length - 1];
+      if (met[at] === 0) {
+        count++;
+        met[at] = count;
+        low[at] = count;
+        open[at] = true;
+        component.push(at);
+      }
+      if (next[at] < uses[at].spreads.length) {
+        const to = uses[at].spreads[next[at]];
+        next[at] += 1;
+        if (to === at) cyclic[at] = true;
+        if (met[to] === 0) path.push(to);
+        else if (open[to] && met[to] < low[at]) low[at] = met[to];
+        continue;
+      }
+      path.pop();
+      if (path.length > 0) {
+        const parent = path[path.length - 1];
+        if (low[at] < low[parent]) low[parent] = low[at];
+      }
+      if (low[at] < met[at]) continue;
+      const alone = component[component.length - 1] === at;
+      while (open[at]) {
+        const member = component.pop()!;
+        open[member] = false;
+        if (!alone) cyclic[member] = true;
       }
     }
   }
-  return false;
+  return cyclic;
 }
 
+// Checks the variables of operation op, numbered number: its definitions, then their usages in its
+// own selections and in each fragment it reaches.
 function gqlVariables(
   v: Mut<GqlValidator>,
   op: Ref<GqlOperation>,
-  usages: Ref<GqlUsage[]>,
+  number: i64,
+  own: Ref<GqlDefinitionUse>,
+  reached: Ref<usize[]>,
+  fragmentUses: Ref<GqlDefinitionUse[]>,
+  uses: Mut<GqlUse[]>,
   types: Ref<GqlTypes>,
 ) {
-  const opName = op.name.length > 0 ? ' by operation "' + op.name + '"' : "";
-  let defined: string[] = [];
-  for (const d of op.variables) {
-    if (defined.includes(d.name))
+  if (v.full()) return;
+  let defined = new Map<string, usize>();
+  for (let i: usize = 0; i < op.variables.length; i++)
+    if (!defined.has(op.variables[i].name))
+      defined.set(op.variables[i].name.clone(), i);
+  let used = new Set<string>();
+  gqlFindUses(op, number, own, defined, used, uses);
+  for (const at of reached)
+    gqlFindUses(op, number, fragmentUses[at], defined, used, uses);
+  for (let i: usize = 0; i < op.variables.length && !v.full(); i++) {
+    const d: Ref<GqlVariable> = op.variables[i];
+    if (defined.get(d.name) !== i)
       v.fail(
         'There can be only one variable named "$' + d.name + '".',
         d.start,
       );
-    defined.push(d.name.clone());
     const kind = types.kindOf(gqlNamed(d.type));
     if (kind === "")
       v.fail('Unknown type "' + gqlNamed(d.type) + '".', d.start);
@@ -955,9 +1066,7 @@ function gqlVariables(
         d.start,
       );
     else if (d.hasDefault) v.value(d.value, d.type, false, types);
-    let usedHere = false;
-    for (const u of usages) if (u.name === d.name) usedHere = true;
-    if (!usedHere)
+    if (!used.has(d.name))
       v.fail(
         'Variable "$' +
           d.name +
@@ -967,28 +1076,70 @@ function gqlVariables(
         d.start,
       );
   }
-  for (const u of usages) {
-    const at = defined.indexOf(u.name);
-    if (at < 0) {
+  gqlUsageErrors(v, op, own, uses);
+  for (const at of reached) gqlUsageErrors(v, op, fragmentUses[at], uses);
+}
+
+// Finds how the operation's variables fit each use of a definition it reaches, once each.
+function gqlFindUses(
+  op: Ref<GqlOperation>,
+  number: i64,
+  from: Ref<GqlDefinitionUse>,
+  defined: Ref<Map<string, usize>>,
+  used: Mut<Set<string>>,
+  uses: Mut<GqlUse[]>,
+) {
+  for (const place of from.uses) {
+    if (uses[place].op === number) continue;
+    uses[place].op = number;
+    const at = defined.get(uses[place].name);
+    if (at === undefined) {
+      uses[place].found = GQL_UNDEFINED;
+      continue;
+    }
+    used.add(uses[place].name.clone());
+    const d: Ref<GqlVariable> = op.variables[at];
+    const defaulted =
+      (d.hasDefault && d.value.kind !== "null") || uses[place].defaulted;
+    uses[place].found = gqlUsable(d.type, uses[place].type, defaulted)
+      ? GQL_FITS
+      : (at as i64);
+  }
+}
+
+// The errors gqlFindUses found in a definition, at each usage in order.
+function gqlUsageErrors(
+  v: Mut<GqlValidator>,
+  op: Ref<GqlOperation>,
+  from: Ref<GqlDefinitionUse>,
+  uses: Ref<GqlUse[]>,
+) {
+  if (from.uses.every((place) => uses[place].found === GQL_FITS)) return;
+  for (let i: usize = 0; i < from.usages.length && !v.full(); i++) {
+    const u: Ref<GqlUsage> = from.usages[i];
+    const found = uses[from.use[i]].found;
+    if (found === GQL_FITS) continue;
+    if (found === GQL_UNDEFINED) {
       v.fail(
-        'Variable "$' + u.name + '" is not defined' + opName + ".",
+        'Variable "$' +
+          u.name +
+          '" is not defined' +
+          (op.name.length > 0 ? ' by operation "' + op.name + '"' : "") +
+          ".",
         u.start,
       );
       continue;
     }
-    const d: Ref<GqlVariable> = op.variables[at as usize];
-    const defaulted = (d.hasDefault && d.value.kind !== "null") || u.defaulted;
-    if (!gqlUsable(d.type, u.type, defaulted))
-      v.fail(
-        'Variable "$' +
-          u.name +
-          '" of type "' +
-          d.type +
-          '" used in position expecting type "' +
-          u.type +
-          '".',
-        u.start,
-      );
+    v.fail(
+      'Variable "$' +
+        u.name +
+        '" of type "' +
+        op.variables[found as usize].type +
+        '" used in position expecting type "' +
+        u.type +
+        '".',
+      u.start,
+    );
   }
 }
 

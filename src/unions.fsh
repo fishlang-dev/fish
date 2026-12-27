@@ -1,6 +1,6 @@
 import { catalogued, CompileError } from "./diag.fsh";
 import type { Tables, Kind, Verdict } from "./compilation.fsh";
-import type { InstanceId } from "./arenas.fsh";
+import { bodyOf, type InstanceId } from "./arenas.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { JS_TYPEOF, literalValue, TYPEOF, typeofTest } from "./narrow.fsh";
 import type { Expr, ObjectProp, Span } from "./parser.fsh";
@@ -32,6 +32,8 @@ export interface Union<B extends UnionContext> {
   ctx: Mut<B>;
   /** @throws {CompileError} */
   read(this: Mut<this>, e: Ref<Expr>): Type;
+  // What `e`, read as `type`, is read as to be compared with a `beside`.
+  readBeside(this: Mut<this>, e: Ref<Expr>, type: Type, beside: Type): Type;
   /** @throws {CompileError} */
   excess(this: Mut<this>, e: Ref<Expr>, to: Type): void;
   // The class a name declares, unless a variable shadows it.
@@ -387,6 +389,20 @@ export function unionField(
   return typing.unionType(found);
 }
 
+// An operand a check only looks at, read through the reference an Option of one holds.
+export function lookedAt<B extends UnionContext>(
+  ctx: Mut<B>,
+  e: Ref<Expr>,
+  t: Type,
+): Type {
+  const ref = ctx.tables().typing.optionRef(t);
+  if (ref === undefined) return t;
+  const to = ctx.tables().typing.rec(ref).to;
+  const held = ctx.tables().typing.unionType([to, "null"]);
+  ctx.coercions().set(e, held);
+  return held;
+}
+
 // `x instanceof C` checks whether x holds an instance of C or of a class extending it; each
 // keeps its own type when narrowed, its base's fields reached through the base it embeds.
 /** @throws {CompileError} */
@@ -394,7 +410,8 @@ export function instanceofCheck<B extends UnionContext, H extends Union<B>>(
   e: Ref<Extract<Expr, { kind: "binary" }>>,
   host: Mut<H>,
 ): Type {
-  const left = host.read(e.left);
+  const read = host.read(e.left);
+  const left = lookedAt(host.ctx, e.left, read);
   const l =
     typeof left === "string" ? undefined : host.ctx.tables().typing.rec(left);
   const held = l !== undefined && l.kind === "ref" ? l.to : left;
@@ -507,7 +524,8 @@ export function keyCheck<B extends UnionContext, H extends Union<B>>(
   const known = host.ctx.tables().keyTests.get(e);
   let verdicts = known !== undefined ? known : new TypeMap<Type, Verdict>();
   let visiting = new TypeSet<Type>();
-  const right = host.read(e.right);
+  const read = host.read(e.right);
+  const right = lookedAt(host.ctx, e.right, read);
   keyVerdict<B, H>(host, e, key, right, verdicts, visiting);
   host.ctx.tables().keyTests.set(cloneExpr(e), verdicts);
   return "boolean";
@@ -658,7 +676,7 @@ export function bothSides<B extends UnionContext, H extends Union<B>>(
   if (
     kinds.includes("void") ||
     kinds.includes("interface") ||
-    kinds.includes("param")
+    (kinds.includes("param") && !kinds.includes("null"))
   ) {
     throw catalogued(
       "E0101",
@@ -684,7 +702,7 @@ function optionalClosure<B extends UnionContext, H extends Union<B>>(
   then: Type,
   otherwise: Type,
 ): Type {
-  const typing = host.ctx.tables().typing;
+  const typing: Ref<Typing> = host.ctx.tables().typing;
   const closure = then === "null" ? otherwise : then;
   const fn = typing.rec(closure as ClosureType);
   if (
@@ -848,19 +866,20 @@ function unionMembers(typing: Ref<Typing>, t: Type): Type[] {
   return r !== undefined && r.kind === "union" ? r.members : [t];
 }
 
-// What a source member goes into a union as: itself, or, for a type parameter no member takes, the
-// members of what it stands for.
+// What a source member goes into a union as: itself, or, for a type parameter or a name standing
+// for a union that no member takes, the members of what it stands for.
 function sourceParts(typing: Mut<Typing>, s: Type, to: UnionType): Type[] {
   const r = typeof s === "string" ? undefined : typing.rec(s);
-  if (
-    r === undefined ||
-    r.kind !== "param" ||
-    r.concrete === undefined ||
-    typing.membersFor(s, to).length > 0
-  )
+  const held =
+    r?.kind === "param"
+      ? r.concrete
+      : r?.kind === "recursive" && kindOf(typing, r.of) === "union"
+        ? r.of
+        : undefined;
+  if (held === undefined || typing.membersFor(s, to).length > 0)
     return unionMembers(typing, s);
   let out: Type[] = [];
-  for (const m of unionMembers(typing, r.concrete))
+  for (const m of unionMembers(typing, held))
     for (const p of sourceParts(typing, m, to)) out.push(p);
   return out;
 }
@@ -871,9 +890,10 @@ export function typeofComparison<B extends UnionContext, H extends Union<B>>(
   e: Ref<Expr>,
   host: Mut<H>,
 ): Type | undefined {
-  const test = typeofTest(e);
+  const test = typeofTest(host.ctx.tables().typeofChains, e);
   if (test === undefined) return undefined;
-  const tested = host.read(test.operand);
+  const read = host.read(test.operand);
+  const tested = lookedAt(host.ctx, test.operand, read);
   const t =
     typeof tested === "string"
       ? undefined
@@ -915,6 +935,8 @@ export function unionComparison<B extends UnionContext, H extends Union<B>>(
 ): Type | undefined {
   let left = host.read(e.left);
   let right = host.read(e.right);
+  left = host.readBeside(e.left, left, right);
+  right = host.readBeside(e.right, right, left);
   // An `unknown` equals a value of the type it holds, compared as that type.
   if (
     host.ctx.tables().typing.isUnknown(left) ||
@@ -936,10 +958,23 @@ export function unionComparison<B extends UnionContext, H extends Union<B>>(
   left = flatLeft;
   right = flatRight;
   if (
+    host.ctx.tables().typing.isUnknown(left) ||
+    host.ctx.tables().typing.isUnknown(right)
+  )
+    return "boolean";
+  if (
     !isUnion(host.ctx.tables().typing, left) &&
     !isUnion(host.ctx.tables().typing, right)
   ) {
-    if (!instanced) return undefined;
+    if (!instanced) {
+      const id = host.ctx.checking();
+      if (!argumentLiterals(host.ctx.tables(), id, left, right))
+        return undefined;
+      const base = host.ctx.tables().typing.baseOf(left as LiteralType);
+      host.ctx.coercions().set(e.left, base);
+      host.ctx.coercions().set(e.right, base);
+      return "boolean";
+    }
     // What's left is a plain value, which a literal on the other side becomes to be compared.
     if (
       host.ctx.tables().typing.lower(left) === "string" &&
@@ -981,6 +1016,27 @@ export function unionComparison<B extends UnionContext, H extends Union<B>>(
   return "boolean";
 }
 
+// Whether these are two literals of one base type, compared in an instance: its definition compared
+// what a type argument has narrowed to one of them.
+export function argumentLiterals(
+  tables: Ref<Tables>,
+  id: InstanceId,
+  a: Type,
+  b: Type,
+): boolean {
+  const instance = tables.arenas.instanceOf(id);
+  if (!instance.concrete) return false;
+  const scope = bodyOf(tables.arenas, instance).scope;
+  if (instance.bindings.size === 0 && (scope === undefined || scope.size === 0))
+    return false;
+  return (
+    literalOf(tables.typing, a) !== undefined &&
+    literalOf(tables.typing, b) !== undefined &&
+    tables.typing.baseOf(a as LiteralType) ===
+      tables.typing.baseOf(b as LiteralType)
+  );
+}
+
 function unionOf(typing: Ref<Typing>, t: Type): UnionType | undefined {
   const r = typeof t === "string" ? undefined : typing.rec(t);
   return r !== undefined && r.kind === "union" ? (t as UnionType) : undefined;
@@ -1003,14 +1059,16 @@ function isParam(typing: Ref<Typing>, t: Type): boolean {
   return typeof t !== "string" && typing.kindOf(t) === "param";
 }
 
-// Whether a side, as read, is a type parameter.
+// Whether a side, as read, is a type parameter, or in an instance a union holding one.
 /** @throws {CompileError} */
 function paramRead<B extends UnionContext, H extends Union<B>>(
   host: Mut<H>,
   e: Ref<Expr>,
 ): boolean {
   const t = host.read(e);
-  return isParam(host.ctx.tables().typing, t);
+  if (isParam(host.ctx.tables().typing, t)) return true;
+  const u = unionOf(host.ctx.tables().typing, t);
+  return u !== undefined && holdsArgument(host.ctx.tables().typing, u);
 }
 
 // Objects and instances have no equality until `Eq`, so a comparison where both sides might

@@ -88,9 +88,16 @@ export function binaryType(
   const comparable = (t: Type) =>
     typeof t === "string" ||
     ["literal", "pattern", "pointer"].includes(typing.kindOf(t));
+  // Nothing is equal to null but what may hold it, which a type parameter may.
+  const never = (t: Type, other: Type) =>
+    t === "null" &&
+    typeof other !== "string" &&
+    !["param", "interface"].includes(typing.kindOf(other));
   if (
     (op === "===" || op === "!==") &&
-    (!comparable(left) || !comparable(right))
+    (!comparable(left) || !comparable(right)) &&
+    !never(left, right) &&
+    !never(right, left)
   ) {
     throw unsupported("unsupported.comparisonsObjects", at);
   }

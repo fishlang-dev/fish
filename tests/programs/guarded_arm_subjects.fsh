@@ -487,10 +487,10 @@ function main() {
 // expect: disposed r0 0
 // expect: disposed r53 0
 // expect: disposed r3 4
+// expect: disposed r57 0
 // expect: disposed r7 0
 // expect: disposed r57 0
 // expect: disposed r7 4
-// expect: disposed r57 0
 // expect: disposed r0 0
 // expect: disposed r0 0
 // expect: disposed r0 0
@@ -547,10 +547,10 @@ function main() {
 // expect: disposed r0 0
 // expect: disposed r53 0
 // expect: disposed r3 4
+// expect: disposed r57 0
 // expect: disposed r7 0
 // expect: disposed r57 0
 // expect: disposed r7 4
-// expect: disposed r57 0
 // expect: disposed r0 0
 // expect: disposed r0 0
 // expect: disposed r0 0
@@ -603,10 +603,10 @@ async function main() {
 // expect: 53
 // expect: disposed r53 0
 // expect: disposed r3 6
+// expect: disposed r57 0
 // expect: disposed r7 0
 // expect: disposed r57 0
 // expect: disposed r7 6
-// expect: disposed r57 0
 // The inner subject holds `d`, a reference to the variable `x`, which moves with the generator.
 class R {
   v: i64;
@@ -659,10 +659,10 @@ function main() {
 // expect: disposed r0 0
 // expect: disposed r63 0
 // expect: disposed r3 6
+// expect: disposed r57 0
 // expect: disposed r7 0
 // expect: disposed r57 0
 // expect: disposed r7 6
-// expect: disposed r57 0
 // expect: disposed r0 0
 // expect: disposed r0 0
 // expect: disposed r0 0
@@ -714,10 +714,10 @@ function main() {
 // expect: 53
 // expect: disposed r53 0
 // expect: disposed r3 6
+// expect: disposed r57 0
 // expect: disposed r7 0
 // expect: disposed r57 0
 // expect: disposed r7 6
-// expect: disposed r57 0
 class R {
   v: i64;
   tag: string;
@@ -785,10 +785,10 @@ function* go(k: i64): Generator<i64> {
 }
 function main() { for (const v of go(3)) console.log(v); }
 // case: paused_match_drops_subject_temporary
-// expect: dropped t
 // expect: 0
 // expect: 5
-// The instance made for the call is dropped once the subject is made, before the first pause.
+// expect: dropped t
+// The instance made for the call is dropped as the match ends, as in one that doesn't pause.
 class T { n: i64; constructor(n: i64) { this.n = n; } [Symbol.dispose](): void { console.log("dropped t"); } }
 type B = { s: string; k: i64 };
 function wrap(t: Ref<T>): B { return { s: "x".repeat(t.n as usize), k: t.n }; }

@@ -1,5 +1,6 @@
 // A program loaded, its macros expanded and its files linked, as every compile and check starts.
-import { checkCapabilities } from "./capabilities.fsh";
+import { writtenError } from "./program.fsh";
+import { checkCapabilities, packagesOf } from "./capabilities.fsh";
 import { check, type Checked } from "./check.fsh";
 import {
   newCompilation,
@@ -11,6 +12,7 @@ import {
 import {
   CompileError,
   copyNames,
+  errorIn,
   named,
   type Names,
   type Source,
@@ -82,7 +84,12 @@ export function expanded(
   for (const m of loaded.modules) {
     let u = noUses();
     if (own(loaded, m))
-      usesIn({ of: "stmts", node: m.statements }, compilation.generated, u);
+      usesIn(
+        { of: "stmts", node: m.statements },
+        compilation.generated,
+        loaded.sources,
+        u,
+      );
     uses.push(u);
   }
   stripTests(loaded);
@@ -105,6 +112,7 @@ export function expanded(
   }
   // After macros, so what a dependency's own macros write is held to its capabilities too.
   checkCapabilities(loaded);
+  compilation.packages = packagesOf(loaded);
   deadCode(compilation, loaded, uses);
   stageEnd(compilation.session, "macros", started);
   started = stageStart(compilation.session);
@@ -141,9 +149,20 @@ function deadCode(
     const m: Ref<Module> = loaded.modules[i]!;
     if (i >= before.length || !own(loaded, m)) continue;
     let u: Mut<Uses> = before[i]!;
-    usesIn({ of: "stmts", node: m.statements }, compilation.generated, u);
-    for (const w of unusedIn(m, compilation.generated, u)) all.push(w.clone());
-    for (const w of blowupsIn(m, compilation.regex)) all.push(w.clone());
+    usesIn(
+      { of: "stmts", node: m.statements },
+      compilation.generated,
+      loaded.sources,
+      u,
+    );
+    for (const w of unusedIn(m, compilation.generated, loaded.sources, u))
+      all.push(w.clone());
+    for (const w of blowupsIn(m, compilation.regex)) {
+      // One in a quote is met wherever its macro is applied.
+      const e = writtenError(compilation.files, w.clone());
+      if (!all.some((x) => x.code === e.code && x.start === e.start))
+        all.push(e);
+    }
   }
   if (all.length > count) compilation.editionWarnings = all;
 }
@@ -156,6 +175,8 @@ export function sourced(
   sources: Ref<Source[]>,
 ): CompileError {
   let out = names === undefined ? e : named(e, names);
+  const i = sources.findIndex((s) => s.made !== undefined);
+  if (i >= 0) out = errorIn(sources[i as usize]!.made!, out);
   out.sources = [...sources];
   return out;
 }

@@ -530,3 +530,14 @@ class Box<T> {
 
 function main() {}
 // error: a static member can't use the class's type parameter 'T': every instance of the class shares 'static first'
+// case: static_atomic_field
+// expect: 7
+class Hits {
+  a: Atomic<i64> = new Atomic(3);
+  static readonly all: Hits = new Hits();
+}
+function main() {
+  Hits.all.a.add(2);
+  Hits.all.a.add(2);
+  console.log(Hits.all.a.load());
+}

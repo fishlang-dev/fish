@@ -453,3 +453,37 @@ function main() {
   for (p of ps) {}  // error: can't move a value out of a reference to it
   console.log(p.n);
 }
+// case: for_over_a_part_of_what_an_rc_holds
+// expect: alpha!alpha!alpha!alpha!alpha!alpha! beta!beta!beta!beta!beta!beta!beta!
+// expect: gamma!gamma!gamma!gamma!gamma!gamma! 1
+// expect: alpha!alpha!alpha!alpha!alpha!alpha! beta!beta!beta!beta!beta!beta!beta!
+type Part = { xs: string[]; m: Map<string, i64> };
+type Held = { part: Part; rows: string[][] };
+
+function part(): Part {
+  return {
+    xs: ["alpha!".repeat(6), "beta!".repeat(7)],
+    m: new Map([["gamma!".repeat(6), 1]]),
+  };
+}
+
+function main(): void {
+  const r = new Rc<Held>({ part: part(), rows: [part().xs] });
+  let seen: string[] = [];
+  for (const x of r.part.xs) {
+    // The loop goes over what the field held as it began.
+    r.update((h) => { h.part.xs = ["other".repeat(8), "other".repeat(8)]; });
+    seen.push(x);
+  }
+  console.log(seen.join(" "));
+  for (const [k, n] of r.part.m) {
+    r.update((h) => { h.part.m = new Map([["other".repeat(8), 2]]); });
+    console.log(k, n);
+  }
+  seen = [];
+  for (const x of r.rows[0]) {
+    r.update((h) => { h.rows = [["other".repeat(8), "other".repeat(8)]]; });
+    seen.push(x);
+  }
+  console.log(seen.join(" "));
+}

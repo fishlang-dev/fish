@@ -1,0 +1,7 @@
+[package]
+name = "capabilities-type-argument-placed"
+version = "0.1.0"
+
+[dependencies]
+files = { path = "files" }
+other = { path = "other" }

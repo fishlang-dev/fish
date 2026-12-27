@@ -1057,3 +1057,135 @@ async function main(): Promise<void> throws IoError | AbortError {
   await sleep(4100);
   await get(base, "/", true);
 }
+// case: fetch_resend
+// expect: POST failed, sent 1
+// expect: PATCH failed, sent 1
+// expect: GET ok, sent 2
+// expect: HEAD ok, sent 2
+// expect: PUT ok, sent 2
+// expect: DELETE ok, sent 2
+// expect: GET /part failed, sent 1
+// expect: POST after a failure ok, sent 1
+// A kept connection the server closes instead of answering may have carried a request it acted on,
+// so only an idempotent method is sent again, and none once part of an answer has come.
+type Seen = { sent: Atomic<i64>; drop: Atomic<i64> };
+
+async function session(conn: TcpStream, seen: shared<Seen>): Promise<void> {
+  let buffer = "";
+  try {
+    while (true) {
+      while (!buffer.includes("\r\n\r\n")) {
+        const more = await conn.read(4096);
+        if (more.length === 0) return;
+        buffer = buffer + new TextDecoder().decode(more);
+      }
+      const path = buffer.split(" ")[1];
+      buffer = "";
+      if (path !== "/warm") seen.sent.add(1);
+      if (path !== "/warm" && seen.drop.exchange(0) === 1) {
+        if (path === "/part") await conn.write(new TextEncoder().encode("HTTP/1.1 200 OK\r\ncontent-"));
+        return;
+      }
+      await conn.write(new TextEncoder().encode("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n"));
+    }
+  } catch (e) {
+    return;
+  }
+}
+
+async function accepting(listener: TcpListener, seen: shared<Seen>): Promise<void> {
+  while (true) {
+    try {
+      const conn = await listener.accept();
+      spawn(session(conn, seen.clone()));
+    } catch (e) {
+      return;
+    }
+  }
+}
+
+async function send(url: string, method: string): Promise<string> {
+  try {
+    const res = await fetch(url, { method: method });
+    return res.ok ? "ok" : "not ok";
+  } catch (e) {
+    return "failed";
+  }
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const seen = shared<Seen>({ sent: new Atomic(0), drop: new Atomic(0) });
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const base = "http://127.0.0.1:" + String(listener.port);
+  spawn(accepting(listener, seen.clone()));
+  for (const [method, path] of [["POST", "/"], ["PATCH", "/"], ["GET", "/"], ["HEAD", "/"], ["PUT", "/"], ["DELETE", "/"], ["GET", "/part"]]) {
+    await fetch(base + "/warm");
+    seen.sent.store(0);
+    seen.drop.store(1);
+    const said = await send(base + path, method);
+    console.log(method + (path === "/" ? "" : " " + path), said + ", sent", seen.sent.load());
+  }
+  seen.sent.store(0);
+  console.log("POST after a failure", await send(base + "/", "POST") + ", sent", seen.sent.load());
+}
+// case: fetch_pool_http10
+// expect: HTTP/1.0: ok ok, connections 2
+// expect: HTTP/1.0 connection: Keep-Alive: ok ok, connections 1
+// expect: HTTP/1.1 connection: x, Close: ok ok, connections 2
+// expect: HTTP/1.1 proxy-connection: CLOSE: ok ok, connections 2
+// expect: HTTP/1.1: ok ok, connections 1
+// An HTTP/1.0 server that doesn't say keep-alive closes some time after its answer, so its
+// connection isn't kept for the next request, nor one a Connection header lists close for.
+async function session(conn: TcpStream, version: string, field: string): Promise<void> {
+  let buffer = "";
+  try {
+    while (true) {
+      while (!buffer.includes("\r\n\r\npay")) {
+        const more = await conn.read(4096);
+        if (more.length === 0) return;
+        buffer = buffer + new TextDecoder().decode(more);
+      }
+      buffer = "";
+      await conn.write(new TextEncoder().encode(version + " 200 OK\r\n" + (field === "" ? "" : field + "\r\n") + "content-length: 2\r\n\r\nok"));
+      if (field.toLowerCase().includes("close") || (version === "HTTP/1.0" && field === "")) {
+        await sleep(20);
+        return;
+      }
+    }
+  } catch (e) {
+    return;
+  }
+}
+
+async function accepting(listener: TcpListener, conns: shared<{ n: Atomic<i64> }>, version: string, field: string): Promise<void> {
+  while (true) {
+    try {
+      const conn = await listener.accept();
+      conns.n.add(1);
+      spawn(session(conn, version.clone(), field.clone()));
+    } catch (e) {
+      return;
+    }
+  }
+}
+
+async function post(url: string): Promise<string> {
+  try {
+    const res = await fetch(url, { method: "POST", body: "pay" });
+    return await res.text();
+  } catch (e) {
+    return e.message;
+  }
+}
+
+async function main(): Promise<void> throws IoError {
+  for (const [version, field] of [["HTTP/1.0", ""], ["HTTP/1.0", "connection: Keep-Alive"], ["HTTP/1.1", "connection: x, Close"], ["HTTP/1.1", "proxy-connection: CLOSE"], ["HTTP/1.1", ""]]) {
+    const conns = shared({ n: new Atomic(0) });
+    const listener = await TcpListener.bind("127.0.0.1", 0);
+    const url = "http://127.0.0.1:" + String(listener.port) + "/";
+    spawn(accepting(listener, conns.clone(), version.clone(), field.clone()));
+    const one = await post(url.clone());
+    const two = await post(url);
+    console.log(version + (field === "" ? "" : " " + field) + ": " + one, two + ", connections", conns.n.load());
+  }
+}

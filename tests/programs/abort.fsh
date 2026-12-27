@@ -665,3 +665,49 @@ function main() {
   const c = new AbortController();
   const f = (c.signal.onabort = () => console.log("no"));
 }
+// case: abort_timeout_let_go
+// expect: kept nothing
+// expect: a listener ran
+// expect: any aborted
+// A timeout's signal nothing holds any more goes at once, not when its time is up, unless a listener
+// waits for it. One another signal was made from is still held.
+function listen(): void {
+  AbortSignal.timeout(20).addEventListener("abort", () => console.log("a listener ran"));
+}
+async function main(): Promise<void> throws AbortError {
+  const never = new AbortController();
+  let before: i64 = 0;
+  for (let i = 0; i < 60000; i++) {
+    if (i === 10000) before = process.memoryUsage().heapUsed;
+    await sleep(0, AbortSignal.timeout(600000 - i));
+    const both = AbortSignal.any([never.signal, AbortSignal.timeout(600000 + i)]);
+    if (both.aborted) console.log("early");
+  }
+  const grew = process.memoryUsage().heapUsed - before;
+  console.log(grew < 4000000 ? "kept nothing" : "kept " + String(grew) + " bytes");
+  listen();
+  const any = AbortSignal.any([never.signal, AbortSignal.timeout(60)]);
+  try {
+    await sleep(10000, any.clone());
+  } catch (e) {
+    console.log("any aborted");
+  }
+}
+// case: abort_listener_async
+// expect: aborted
+// expect: onabort kept
+// expect: listener kept
+async function main(): Promise<void> {
+  const word = "kept".slice(0);
+  const controller = new AbortController();
+  controller.signal.addEventListener("abort", async () => {
+    await sleep(200);
+    console.log("listener", word);
+  });
+  controller.signal.onabort = async () => {
+    await sleep(1);
+    console.log("onabort", word);
+  };
+  controller.abort();
+  console.log("aborted");
+}

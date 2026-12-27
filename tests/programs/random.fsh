@@ -68,3 +68,13 @@ import { Random } from "std:random";
 function main() {
   new Random(1).randomInt(3, 3);
 }
+// case: random_shuffle_null_elements
+// expect: 5 3
+import { Random } from "std:random";
+function main() {
+  let xs: (string | null)[] = [null, "a", null, "b", null];
+  new Random(7).shuffle(xs);
+  let nulls = 0;
+  for (const x of xs) if (x === null) nulls++;
+  console.log(xs.length, nulls);
+}

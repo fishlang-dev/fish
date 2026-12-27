@@ -66,37 +66,67 @@ static void fsh_schedule(fsh_task *t) {
 
 // Queues a task that stopped at a loop's back-edge to let others run behind what waits on the
 // shared queue: on its worker's own it would be the next run again, so Go likewise puts a
-// preempted goroutine on its global queue.
+// preempted goroutine on its global queue. One kept on its worker goes back there, and the
+// worker is told to run one of the others first.
+static _Thread_local int32_t fsh_kept_stopped = 0;
+
 static void fsh_schedule_behind(fsh_task *t) {
-  if (fsh_sim_active || t->blocking || fsh_worker < 0) return fsh_schedule(t);
+  int32_t kept = __atomic_load_n(&t->home, __ATOMIC_RELAXED) >= 0;
+  if (kept) fsh_kept_stopped = 1;
+  if (kept || fsh_sim_active || t->blocking || fsh_worker < 0) return fsh_schedule(t);
   if (!fsh_push_checked(&fsh_injected, t, 1)) return;
   __atomic_fetch_add(&fsh_queued, 1, __ATOMIC_SEQ_CST);
   fsh_notify();
 }
 
-// An async function's loops ask at each back-edge whether to stop there for other tasks. The
-// clock is read once every FSH_PREEMPT_TICKS asks, and a poll that has run FSH_PREEMPT_SLICE
-// since the first read is told to stop, as Go preempts a goroutine running 10 ms.
+// An async function's loops ask at each back-edge whether to stop there for other tasks. A poll
+// that has run FSH_PREEMPT_SLICE since its first read of the clock is told to stop, as Go preempts
+// a goroutine running 10 ms. The first read waits for FSH_PREEMPT_FIRST asks, so a poll of a few
+// passes never reads it, unless the task's last poll was stopped too. The second comes one ask
+// later, to time a pass, and the next are aimed FSH_PREEMPT_LOOK apart at the speed of the passes
+// since the last read, up to FSH_PREEMPT_TICKS asks apart. So a loop with a slow body may run some
+// FSH_PREEMPT_FIRST passes before it is first stopped, and one that turns slow is noticed only at
+// the next read.
+#define FSH_PREEMPT_FIRST 16
+#define FSH_PREEMPT_GROWTH 64
 #define FSH_PREEMPT_TICKS 1024
 #define FSH_PREEMPT_SLICE 10000000
-static _Thread_local int32_t fsh_preempt_ticks = FSH_PREEMPT_TICKS;
+#define FSH_PREEMPT_LOOK 1000000
+static _Thread_local int32_t fsh_preempt_ticks = FSH_PREEMPT_FIRST;
+static _Thread_local int32_t fsh_preempt_batch = 1;
+static _Thread_local int64_t fsh_preempt_read = 0;
 static _Thread_local int64_t fsh_preempt_began = 0;
 static _Thread_local int32_t fsh_preempted = 0;
 
 static int64_t fsh_now(void);
+
+// Whether a task stopped here might never be polled again, so what it runs before it first waits
+// would be lost: in an exit listener or a panic hook, or in a disposer run off the workers once they
+// are stopping. A worker's own poll still stops then, as the program's end waits for it.
+static int fsh_polled_last(void) {
+  return fsh_in_exit_hooks || fsh_in_panic_hook || (fsh_worker < 0 && __atomic_load_n(&fsh_stopping, __ATOMIC_ACQUIRE));
+}
 
 // Whether the task being polled should stop at this back-edge; one told to stop is woken by the
 // caller and queued behind the others. A blocking-pool poll may run as long as it likes, and code
 // polled outside any task has none to queue.
 int32_t fsh_rt_preempt(void) {
   if (--fsh_preempt_ticks > 0) return 0;
-  fsh_preempt_ticks = FSH_PREEMPT_TICKS;
-  if (!fsh_current || fsh_current->blocking) return 0;
-  int64_t now = fsh_now();
-  if (fsh_preempt_began == 0) {
-    fsh_preempt_began = now;
+  if (!fsh_current || fsh_current->blocking || fsh_polled_last()) {
+    fsh_preempt_ticks = FSH_PREEMPT_TICKS;
     return 0;
   }
+  int64_t now = fsh_now(), since = now - fsh_preempt_read;
+  fsh_preempt_read = now;
+  if (fsh_preempt_began == 0) {
+    fsh_preempt_began = now;
+    fsh_preempt_ticks = fsh_preempt_batch = 1;
+    return 0;
+  }
+  int64_t next = fsh_preempt_batch * (int64_t)FSH_PREEMPT_GROWTH;
+  if (next > FSH_PREEMPT_TICKS) next = FSH_PREEMPT_TICKS;
+  if (since * next > fsh_preempt_batch * (int64_t)FSH_PREEMPT_LOOK) next = fsh_preempt_batch * (int64_t)FSH_PREEMPT_LOOK / since;
+  fsh_preempt_ticks = fsh_preempt_batch = next > 1 ? (int32_t)next : 1;
   if (now - fsh_preempt_began < FSH_PREEMPT_SLICE) return 0;
   fsh_preempted = 1;
   return 1;
@@ -240,16 +270,22 @@ static void fsh_run(fsh_task *t) {
   int32_t timed = t->budget && !t->blocking;
   int64_t began = timed ? fsh_now() : 0;
   // A poll started inside another's, as `spawn_now` makes, has a slice of its own.
-  int32_t ticks = fsh_preempt_ticks, preempted = fsh_preempted;
-  int64_t slice = fsh_preempt_began;
-  fsh_preempt_ticks = FSH_PREEMPT_TICKS;
+  int32_t ticks = fsh_preempt_ticks, batch = fsh_preempt_batch, preempted = fsh_preempted;
+  int64_t slice = fsh_preempt_began, read = fsh_preempt_read;
+  fsh_preempt_ticks = t->stopped ? 1 : FSH_PREEMPT_FIRST;
   fsh_preempt_began = 0;
   fsh_preempted = 0;
   int64_t traced = fsh_tl_now();
-  int32_t result = __atomic_load_n(&t->aborted, __ATOMIC_ACQUIRE) ? 4 : t->poll(t, t->memory);
-  int32_t stopped = fsh_preempted;
+  // A drop an unwind runs may poll a task, which isn't unwinding itself; a panic ends with its poll.
+  int32_t unwinding = fsh_unwinding;
+  fsh_unwinding = 0;
+  int32_t result = t->poll(t, t->memory, __atomic_load_n(&t->aborted, __ATOMIC_ACQUIRE));
+  fsh_unwinding = unwinding;
+  int32_t stopped = t->stopped = fsh_preempted;
   fsh_preempt_ticks = ticks;
+  fsh_preempt_batch = batch;
   fsh_preempt_began = slice;
+  fsh_preempt_read = read;
   fsh_preempted = preempted;
   fsh_budget_now = budget;
   fsh_rt_frames = frames;
@@ -261,6 +297,7 @@ static void fsh_run(fsh_task *t) {
   if (t->budget) fsh_budget_polled(t->budget, timed ? fsh_now() - began : 0);
   // The timer task registers itself in its own poll, so this sees it set by now.
   int32_t announced = t == fsh_main_task || t == __atomic_load_n(&fsh_timeouts_task, __ATOMIC_ACQUIRE);
+  int32_t started = t->started;
   if (result == 3 && announced) {
     pthread_mutex_lock(&fsh_alive_lock);
     fsh_panic_began = 1;
@@ -289,7 +326,8 @@ static void fsh_run(fsh_task *t) {
   t->joiner = NULL;
   pthread_mutex_unlock(&shard->lock);
   // Announced after it is done, so a wait that saw it not done is already waiting.
-  if (announced) {
+  if (started) __atomic_sub_fetch(&fsh_started_tasks, 1, __ATOMIC_SEQ_CST);
+  if (announced || started) {
     pthread_mutex_lock(&fsh_alive_lock);
     pthread_cond_broadcast(&fsh_finished);
     pthread_mutex_unlock(&fsh_alive_lock);
@@ -322,11 +360,21 @@ int32_t fsh_rt_task_pin(void) {
 }
 
 // The next task for a worker: one kept on it, else its own queue's first, else the shared
-// queue's, else one taken from another worker's queue holding at least least tasks.
-static fsh_task *fsh_next_task(int64_t me, int64_t least) {
-  fsh_task *kept = fsh_pop(&fsh_homes[me], 1);
-  if (kept) return kept;
-  fsh_task *t = fsh_pop(&fsh_queues[me], 1);
+// queue's, else one taken from another worker's queue holding at least least tasks. Tasks that
+// keep waking each other never empty a worker's own queues, so once every FSH_FAIR_PICKS picks,
+// which pick counts, as often as in Go, the shared queue comes first, where timers and sockets wake
+// tasks, and halfway between its own queue does, both of them before the tasks kept on it.
+#define FSH_FAIR_PICKS 61
+static fsh_task *fsh_next_task(int64_t me, int64_t least, int32_t pick) {
+  fsh_task *t = NULL;
+  if (pick == 0) t = fsh_pop(&fsh_injected, 1);
+  if (!t && (pick == 0 || pick == FSH_FAIR_PICKS / 2)) t = fsh_pop(&fsh_queues[me], 1);
+  if (!t && pick == FSH_FAIR_PICKS / 2) t = fsh_pop(&fsh_injected, 1);
+  if (!t) {
+    fsh_task *kept = fsh_pop(&fsh_homes[me], 1);
+    if (kept) return kept;
+    t = fsh_pop(&fsh_queues[me], 1);
+  }
   if (!t) t = fsh_pop(&fsh_injected, 1);
   for (int64_t i = 1; !t && i < fsh_workers; i++) t = fsh_pop(&fsh_queues[(me + i) % fsh_workers], least);
   if (t) __atomic_fetch_sub(&fsh_queued, 1, __ATOMIC_SEQ_CST);
@@ -351,7 +399,7 @@ static fsh_task *fsh_search(int64_t me) {
   for (int64_t spins = 0;; spins++) {
     int64_t waited = spins % 64 == 63 ? fsh_now() - start : 0;
     if (waited > 50000 || __atomic_load_n(&fsh_stopping, __ATOMIC_ACQUIRE)) return NULL;
-    fsh_task *t = fsh_next_task(me, waited > 10000 ? 1 : 2);
+    fsh_task *t = fsh_next_task(me, waited > 10000 ? 1 : 2, 1);
     if (t) return t;
     for (int i = 0; i < 8; i++) fsh_relax();
   }
@@ -360,13 +408,19 @@ static fsh_task *fsh_search(int64_t me) {
 static void *fsh_work(void *arg) {
   fsh_stack_guard("worker");
   fsh_worker = (int64_t)arg;
-  int32_t searching = 0;
+  int32_t searching = 0, pick = 0;
 #ifdef FSH_PROFILE
   int prof_slot = fsh_prof_register();
 #endif
   // A stopping runtime runs nothing more, however much is queued.
   while (!__atomic_load_n(&fsh_stopping, __ATOMIC_ACQUIRE)) {
-    fsh_task *t = fsh_next_task(fsh_worker, 2);
+    // After a kept task's slice the next pick is one of the two that pass kept tasks over, in turn.
+    if (fsh_kept_stopped) {
+      fsh_kept_stopped = 0;
+      pick = pick > FSH_FAIR_PICKS / 2 ? 0 : FSH_FAIR_PICKS / 2;
+    }
+    fsh_task *t = fsh_next_task(fsh_worker, 2, pick);
+    if (++pick == FSH_FAIR_PICKS) pick = 0;
     // At most two workers look at once; the rest park.
     if (!t && (searching || __atomic_load_n(&fsh_searching, __ATOMIC_SEQ_CST) < 2)) {
       if (!searching) __atomic_fetch_add(&fsh_searching, 1, __ATOMIC_SEQ_CST);
@@ -391,6 +445,8 @@ static void *fsh_work(void *arg) {
     searching = 1;
     __atomic_fetch_add(&fsh_searching, 1, __ATOMIC_SEQ_CST);
   }
+  // Under process.exit() nothing joins the workers, so none ends before the process does.
+  fsh_exit_elsewhere();
   if (searching) __atomic_fetch_sub(&fsh_searching, 1, __ATOMIC_SEQ_CST);
 #ifdef FSH_PROFILE
   fsh_prof_unregister(prof_slot);
@@ -415,6 +471,7 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   t->drop_output = drop_output;
   t->outcome = 0;
   t->blocking = blocking;
+  t->started = 0;
   t->home = -1;
   t->aborted = 0;
   t->refs = 2;
@@ -430,6 +487,7 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   t->created_ns = fsh_now();
   t->polls = 0;
   t->wait_seq = 0;
+  t->stopped = 0;
   t->awaiting = NULL;
   t->await_site = NULL;
   t->await_target = 0;
@@ -454,6 +512,11 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
 }
 
 static void fsh_rt_start_background(void);
+static void fsh_timers_end(void);
+
+int64_t fsh_rt_started(void) {
+  return __atomic_load_n(&fsh_started_tasks, __ATOMIC_SEQ_CST);
+}
 
 // The same, queued. In a library nothing started the runtime, so its first spawn does.
 fsh_task *fsh_rt_spawn(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, void *frame, int64_t frame_size, int64_t output_size, const char *name, const char *site) {
@@ -473,10 +536,23 @@ fsh_task *fsh_rt_spawn_blocking(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn 
 }
 
 // The same, its first poll run here and now, as a JS callback's first part runs where it is
-// called; the task is queued only if that poll waits.
+// called; the task is queued only if that poll waits. Nothing awaits it, so the program stays
+// until it is done. Once the runtime has stopped, as when an 'exit' listener runs, only that
+// first part runs, as in Node.
 fsh_task *fsh_rt_spawn_now(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, void *frame, int64_t frame_size, int64_t output_size, const char *name, const char *site) {
+  if (!fsh_queues && !fsh_sim_active) fsh_rt_start_background();
   fsh_task *t = fsh_task_new(poll, drop, drop_output, frame, frame_size, output_size, name, site, 0);
+  t->started = 1;
+  __atomic_add_fetch(&fsh_started_tasks, 1, __ATOMIC_SEQ_CST);
   fsh_run(t);
+  if (fsh_ended && __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != FSH_DONE) {
+    fsh_timers_end();
+    // Not done, so both references are still held.
+    FSH_ANALYZER_MEANT fsh_unlink(t);
+    __atomic_store_n(&t->state, FSH_DONE, __ATOMIC_RELEASE);
+    t->drop(t->memory);
+    fsh_task_release(t);
+  }
   // The run dropped one of the two references the task was made with; the other is the caller's.
   FSH_ANALYZER_MEANT return t;
 }
@@ -675,7 +751,8 @@ static void fsh_index_free(fsh_index *ix) {
 // Timers: a heap of deadlines, earliest first, and a thread that wakes each task when its
 // deadline passes. Each entry holds a reference to its task.
 // A timer wakes a sleeping task, or with a signal, aborts it for 'AbortSignal.timeout'.
-// A sleep's timer is tagged with the sleep's frame, so cancelling one leaves its task's others.
+// A sleep's timer is tagged with the sleep's frame, so cancelling one leaves its task's others, and
+// a signal's with where the signal keeps its timer's place in the heap, -1 once it is off it.
 typedef struct { int64_t deadline; uint64_t seq; fsh_task *task; struct fsh_signal *signal; void *tag; } fsh_timer;
 void fsh_rt_signal_abort(struct fsh_signal *s);
 void fsh_rt_signal_abort_with(struct fsh_signal *s, fsh_str *reason);
@@ -708,6 +785,7 @@ static int64_t fsh_wake_at = -1;
 
 static void fsh_timer_moved(int64_t at) {
   if (fsh_timers[at].tag == &fsh_wake_tag && fsh_timers[at].seq == fsh_wake_seq) fsh_wake_at = at;
+  if (fsh_timers[at].signal) *(int64_t *)fsh_timers[at].tag = at;
 }
 
 static void fsh_timer_swap(int64_t a, int64_t b) {
@@ -721,6 +799,7 @@ static void fsh_timer_swap(int64_t a, int64_t b) {
 // The timer at a place is leaving the heap, and the last one moves into it.
 static void fsh_timer_vacate(int64_t at) {
   if (fsh_timers[at].tag == &fsh_wake_tag && fsh_timers[at].seq == fsh_wake_seq) fsh_wake_at = -1;
+  if (fsh_timers[at].signal) *(int64_t *)fsh_timers[at].tag = -1;
   fsh_timers[at] = fsh_timers[--fsh_timer_count];
   if (at < fsh_timer_count) fsh_timer_moved(at);
 }
@@ -737,6 +816,7 @@ static void fsh_timer_add(int64_t deadline, fsh_task *task, struct fsh_signal *s
     fsh_wake_seq = fsh_timer_seq;
     fsh_wake_at = at;
   }
+  if (signal) *(int64_t *)tag = at;
   while (at > 0 && fsh_timer_before(fsh_timers[at], fsh_timers[(at - 1) / 2])) {
     fsh_timer_swap(at, (at - 1) / 2);
     at = (at - 1) / 2;
@@ -825,6 +905,14 @@ static void fsh_timer_fire(fsh_timer t, int32_t fire) {
   }
   if (fire) fsh_rt_wake(t.task);
   fsh_task_release(t.task);
+}
+
+// Drops every timer left, once nothing is there to fire them.
+static void fsh_timers_end(void) {
+  while (fsh_timer_count > 0) fsh_timer_fire(fsh_timer_take(), 0);
+  free(fsh_timers);
+  fsh_timers = NULL;
+  fsh_timer_capacity = 0;
 }
 
 static void *fsh_timing(void *arg) {

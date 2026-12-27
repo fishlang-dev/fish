@@ -149,3 +149,34 @@ function main() {
     console.log(e.message);
   }
 }
+
+// case: toml_nesting_limit
+// expect: line 2, column 517: this value nests over 512 levels deep
+// expect: line 2, column 517: this value nests over 512 levels deep
+// expect: line 2, column 1544: this value nests over 512 levels deep
+// expect: line 2, column 1: this key has over 512 parts
+// expect: line 2, column 2: this key has over 512 parts
+// expect: read 1
+// expect: read 1
+// A document nesting past the limit is an error, where reading it would otherwise run out of stack.
+import { parseToml } from "std:toml";
+type Doc = { a: i64 };
+function read(text: string) {
+  try {
+    console.log("read", parseToml<Doc>("a = 1\n" + text + "\n").a);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+function main() {
+  const n: usize = 200000;
+  read("b = " + "[".repeat(n) + "]".repeat(n));
+  read("b = " + "[".repeat(n));
+  read("b = " + "{c=".repeat(n) + "1" + "}".repeat(n));
+  read("b" + ".c".repeat(n) + " = 1");
+  read("[b" + ".c".repeat(n) + "]");
+  read("b = " + "[".repeat(512) + "]".repeat(512));
+  let wide = "b = [";
+  for (let i = 0; i < 2000; i++) wide += "[1], {c.d = 1}, ";
+  read(wide + "]");
+}

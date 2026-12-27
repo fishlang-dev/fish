@@ -86,7 +86,13 @@ async function* chunksOf(
     }
     closeSync(fd);
   } else if (Array.isArray(source)) yield source;
-  else for await (const chunk of source) yield chunk;
+  else {
+    const origin = source.__origin();
+    for await (const chunk of source.__values()) yield chunk;
+    const broken = __streamBroken(origin);
+    if (broken !== null)
+      throw new IoError("the archive's stream failed: " + broken);
+  }
 }
 
 // A field of a header: ASCII up to its first NUL.

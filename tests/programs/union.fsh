@@ -324,3 +324,187 @@ function main() {
   print(make("null").kind, make("as").kind, make("y").kind)
 }
 // expect: null as ident
+// case: union_numbers_equal_by_value
+type Num = i64 | f64
+@derive(Eq)
+class Box {
+  v: Num
+  constructor(v: Num) {
+    this.v = v
+  }
+}
+@derive(Eq)
+enum Shape {
+  Dot(Num),
+  Row(i64, Num),
+}
+enum Level {
+  Low = 1,
+  High = 2,
+}
+function alike(a: Num, b: Num): boolean {
+  return a === b
+}
+function left(a: unknown, b: i64 | string): boolean {
+  return a === b
+}
+function right(a: i64 | string, b: unknown): boolean {
+  return a === b
+}
+function floats(a: unknown, b: number | string): boolean {
+  return a === b
+}
+function crossed(a: i64 | string | null, b: f64 | string | null): boolean {
+  return a === b
+}
+function wide(a: u128 | i64, b: u128 | i64): boolean {
+  return a === b
+}
+function switched(a: Num, b: Num): boolean {
+  switch (a) {
+    case b:
+      return true
+    default:
+      return false
+  }
+}
+function two(a: Num | string): boolean {
+  return a === 2
+}
+function level(a: Level | f64): string {
+  return match (a) {
+    case Level.High => "high",
+    case _ => "other",
+  }
+}
+function parts(a: Num, b: Num): boolean {
+  const x: { k: string; v: Num } = { k: "k", v: a }
+  const y: { k: string; v: Num } = { k: "k", v: b }
+  return x === y
+}
+function answers(): string {
+  const i: i64 = 2
+  const f: f64 = 2.0
+  const nan: f64 = 0.0 / 0.0
+  const most: u128 = 340282366920938463463374607431768211455
+  const less: i64 = -1
+  const small: u128 = 5
+  const five: i64 = 5
+  const numbers = `${alike(i, f)} ${alike(f, i)} ${alike(i, 3.0)} ${alike(nan, nan)} ${alike(i, 2.5)}`
+  const unknowns = `${left(f, i)} ${right(i, f)} ${floats(i, f)} ${left(f, 3)} ${left("2", i)} ${left(i, "2")}`
+  const unions = `${crossed(i, f)} ${crossed("2", f)} ${crossed(null, null)} ${crossed(i, null)}`
+  const wides = `${wide(most, less)} ${wide(less, most)} ${wide(small, five)}`
+  const cases = `${switched(i, f)} ${switched(f, 3)} ${two(f)} ${two(2.5)} ${two("2")} ${level(2.0)} ${level(Level.High)} ${level(1.0)}`
+  const held = `${parts(i, f)} ${parts(f, 3)} ${new Box(i) === new Box(f)} ${Shape.Dot(f) === Shape.Dot(i)} ${Shape.Row(1, i) === Shape.Row(1, 2.5)}`
+  return `${numbers}; ${unknowns}; ${unions}; ${wides}; ${cases}; ${held}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers())
+  console.log(answers() === made)
+}
+// expect: true true false false false; true true true false false false; true false true false; false false true; true false true false false high high other; true false true true false
+// expect: true
+// case: union_numbers_equal_by_value_release
+// mode: release
+type Num = i64 | f64
+@derive(Eq)
+class Box {
+  v: Num
+  constructor(v: Num) {
+    this.v = v
+  }
+}
+@derive(Eq)
+enum Shape {
+  Dot(Num),
+  Row(i64, Num),
+}
+enum Level {
+  Low = 1,
+  High = 2,
+}
+function alike(a: Num, b: Num): boolean {
+  return a === b
+}
+function left(a: unknown, b: i64 | string): boolean {
+  return a === b
+}
+function right(a: i64 | string, b: unknown): boolean {
+  return a === b
+}
+function floats(a: unknown, b: number | string): boolean {
+  return a === b
+}
+function crossed(a: i64 | string | null, b: f64 | string | null): boolean {
+  return a === b
+}
+function wide(a: u128 | i64, b: u128 | i64): boolean {
+  return a === b
+}
+function switched(a: Num, b: Num): boolean {
+  switch (a) {
+    case b:
+      return true
+    default:
+      return false
+  }
+}
+function two(a: Num | string): boolean {
+  return a === 2
+}
+function level(a: Level | f64): string {
+  return match (a) {
+    case Level.High => "high",
+    case _ => "other",
+  }
+}
+function parts(a: Num, b: Num): boolean {
+  const x: { k: string; v: Num } = { k: "k", v: a }
+  const y: { k: string; v: Num } = { k: "k", v: b }
+  return x === y
+}
+function answers(): string {
+  const i: i64 = 2
+  const f: f64 = 2.0
+  const nan: f64 = 0.0 / 0.0
+  const most: u128 = 340282366920938463463374607431768211455
+  const less: i64 = -1
+  const small: u128 = 5
+  const five: i64 = 5
+  const numbers = `${alike(i, f)} ${alike(f, i)} ${alike(i, 3.0)} ${alike(nan, nan)} ${alike(i, 2.5)}`
+  const unknowns = `${left(f, i)} ${right(i, f)} ${floats(i, f)} ${left(f, 3)} ${left("2", i)} ${left(i, "2")}`
+  const unions = `${crossed(i, f)} ${crossed("2", f)} ${crossed(null, null)} ${crossed(i, null)}`
+  const wides = `${wide(most, less)} ${wide(less, most)} ${wide(small, five)}`
+  const cases = `${switched(i, f)} ${switched(f, 3)} ${two(f)} ${two(2.5)} ${two("2")} ${level(2.0)} ${level(Level.High)} ${level(1.0)}`
+  const held = `${parts(i, f)} ${parts(f, 3)} ${new Box(i) === new Box(f)} ${Shape.Dot(f) === Shape.Dot(i)} ${Shape.Row(1, i) === Shape.Row(1, 2.5)}`
+  return `${numbers}; ${unknowns}; ${unions}; ${wides}; ${cases}; ${held}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers())
+  console.log(answers() === made)
+}
+// expect: true true false false false; true true true false false false; true false true false; false false true; true false true false false high high other; true false true true false
+// expect: true
+// case: union_numbers_found_in_array
+type Num = i64 | f64
+function main() {
+  const i: i64 = 2
+  const f: f64 = 2.0
+  const xs: Num[] = [1.5, i, 3, 2.0]
+  const ys: Num[] = [1.5, f, 3.0, 2]
+  console.log(xs.includes(f), xs.indexOf(f), xs.lastIndexOf(i), xs.includes(4), xs === ys)
+}
+// expect: true 1 3 false true
+// case: union_numbers_found_in_array_release
+// mode: release
+type Num = i64 | f64
+function main() {
+  const i: i64 = 2
+  const f: f64 = 2.0
+  const xs: Num[] = [1.5, i, 3, 2.0]
+  const ys: Num[] = [1.5, f, 3.0, 2]
+  console.log(xs.includes(f), xs.indexOf(f), xs.lastIndexOf(i), xs.includes(4), xs === ys)
+}
+// expect: true 1 3 false true

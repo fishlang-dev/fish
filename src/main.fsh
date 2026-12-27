@@ -67,6 +67,7 @@ import {
   githubAnnotations,
   locate,
   movedOffset,
+  placeOf,
   sourceOf,
   type Names,
   type Source,
@@ -471,6 +472,7 @@ import {
   type Type,
   type Typing,
   shortened,
+  fullDigest,
 } from "./typing.fsh";
 import { rustShim, type Shim } from "./rustshim.fsh";
 import { Functions, split } from "./split.fsh";
@@ -582,6 +584,7 @@ import {
   symbolNames,
   type Emitted,
   type Options,
+  itemName,
 } from "./emit.fsh";
 
 export type Panic = "unwind" | "abort";
@@ -1096,7 +1099,7 @@ function generated(
 }
 
 // Builds `file` as a JavaScript module at `out`, `<name>.js` when it isn't given, with the `.d.ts`
-// typing its exports beside it. A library has no `main` and exports its classes too. Gives the
+// typing its exports beside it. A library has no `main`. Gives the
 // warnings.
 /** @throws {CompileError | Error | IoError} */
 function buildJs(
@@ -1124,8 +1127,8 @@ function buildJs(
   );
   const sources = [...made.loaded.sources];
   const names = copyNames(made.checked.tables.names);
-  const warnings = [...made.checked.warnings];
-  let module: JsModule = { js: "", dts: "" };
+  let warnings = [...made.checked.warnings];
+  let module: JsModule = { js: "", dts: "", warnings: [] };
   try {
     module = jsModule(made.checked, {
       src,
@@ -1137,6 +1140,7 @@ function buildJs(
   } catch (e) {
     throw sourced(e, names, sources);
   }
+  for (const w of module.warnings) warnings.push(w.clone());
   const named = out ?? `${stem(file)}.js`;
   writeFileSync(named, module.js);
   writeFileSync(`${named.replace(/\.m?js$/, "")}.d.ts`, module.dts);
@@ -1493,6 +1497,8 @@ export function buildDev(
   const src = readFileSync(file, "utf8");
   let { core, caches } = apart(session);
   core.build = buildFor(core.build, undefined, false, handlers);
+  // The host's program is fishc's own, and calls std's internal server.
+  core.engineHook = !handlers;
   // The handlers are checked with std's dev section, which no other build of the program shares.
   core.checkCache = false;
   const made = compiledIn(
@@ -2491,18 +2497,29 @@ export function cleanDifference(
       ? undefined
       : `a clean build gives ${wanted}, the kept one ${gave}`;
   }
-  const wantWarnings = want.warnings.map((w) => shownError(w)).join("\n");
-  const gotWarnings = got.warnings.map((w) => shownError(w)).join("\n");
-  if (wantWarnings !== gotWarnings)
-    return `the warnings differ:\n--- clean\n${wantWarnings}\n--- kept\n${gotWarnings}`;
-  if (want.ir === got.ir) return undefined;
-  const named = functionDifference(want.ir, got.ir);
+  const ir = irDifference(want.ir, got.ir);
+  // In one order, as a clean check gives what it finds before checking last and a kept one
+  // sorts them all.
+  const wantWarnings = want.warnings.map(shownError).toSorted().join("\n");
+  const gotWarnings = got.warnings.map(shownError).toSorted().join("\n");
+  if (wantWarnings === gotWarnings) return ir;
+  const said = `the warnings differ:\n--- clean\n${wantWarnings}\n--- kept\n${gotWarnings}`;
+  return ir === undefined ? said : `${ir}\n${said}`;
+}
+
+// How a kept build's IR differs from a clean build's, `want`, or undefined when they match but
+// for the names their code gives them.
+function irDifference(want: string, got: string): string | undefined {
+  if (want === got) return undefined;
+  if (namedByCode(want).join("\n") === namedByCode(got).join("\n"))
+    return undefined;
+  const named = functionDifference(want, got);
   if (named !== undefined) return named;
   // Told where the texts part, by the first piece one has that the other lacks.
-  const wantSet = irPieces(want.ir);
-  const gotSet = irPieces(got.ir);
+  const wantSet = irPieces(want);
+  const gotSet = irPieces(got);
   if (wantSet.join("\n") === gotSet.join("\n"))
-    return `the IR has the same functions and globals as a clean build's, in another order, first apart at line ${firstDifference(want.ir, got.ir)}`;
+    return `the IR has the same functions and globals as a clean build's, in another order, first apart at line ${firstDifference(want, got)}`;
   const missing =
     wantSet.find((p) => !gotSet.includes(p)) ??
     gotSet.find((p) => !wantSet.includes(p)) ??
@@ -2533,6 +2550,45 @@ function functionDifference(clean: string, kept: string): string | undefined {
   return undefined;
 }
 
+// The IR's pieces, sorted, with each instance named by its code. Instances of one function given
+// closures shaped alike are numbered in the order they were checked, which an edit changes, so two
+// builds may give the same functions each other's numbers; what is made for one, an instance or a
+// helper, is named by a hash of a description holding that number.
+function namedByCode(ir: string): string[] {
+  const pieces = irPieces(ir);
+  const plain = (name: string): string =>
+    name
+      .replace(/#\w+(\.\d+)?/g, "#")
+      .replace(/^(@(?:fsh)?\.[\w.]*?\.)[0-9a-z]{9,13}(?:\.\d+)?(?=\.|$)/, "$1");
+  let codes = new Map<string, string>();
+  for (const piece of pieces) {
+    const name = itemName(piece);
+    if (name !== undefined && (name.includes("#") || plain(name) !== name))
+      codes.set(name, piece);
+  }
+  let named = new Map<string, string>();
+  for (const name of codes.keys()) named.set(name, plain(name));
+  // Each round tells apart the instances whose code names ones the last round told apart.
+  for (let known: usize = 0; ;) {
+    let next = new Map<string, string>();
+    for (const [name, code] of codes)
+      next.set(name, `${plain(name)}~${fullDigest(renamed(code, named))}`);
+    named = next;
+    const apart = new Set<string>([...named.values()]).size;
+    if (apart === known) break;
+    known = apart;
+  }
+  return pieces.map((piece) => renamed(piece, named)).toSorted();
+}
+
+// IR text with each `@` name `named` holds given as it says.
+function renamed(text: string, named: Ref<Map<string, string>>): string {
+  return text.replace(
+    /@(?:"(?:[^"\\]|\\.)*"|[\w.$-]+)/g,
+    (name) => named.get(name) ?? name,
+  );
+}
+
 // The IR's top-level pieces, each function whole and each other line on its own, sorted.
 function irPieces(ir: string): string[] {
   let out: string[] = [];
@@ -2559,7 +2615,8 @@ function shownError(e: Ref<CompileError>): string {
 
 // Where an offset a check holds is in the program's text now, through the map of the file it is
 // in, when a kept check made one.
-function realOffset(offset: usize, sources: Ref<Source[]>): usize {
+function realOffset(at: usize, sources: Ref<Source[]>): usize {
+  const offset = placeOf(sources, at);
   for (let i = sources.length; i > 0; i--) {
     const s: Ref<Source> = sources[i - 1]!;
     if (offset >= s.base) return s.base + movedOffset(s, offset - s.base);
@@ -5866,7 +5923,8 @@ export function engineSources(): string[] {
   return sources;
 }
 
-// zlib compiled from source for the wasm targets, whose sysroot has no libz to link.
+// The targets whose toolchains have no libz to link, for which zlib is compiled from source.
+const bundlesZlib = (triple: string) => isWasm(triple) || isWindows(triple);
 function zlibDir(): string {
   return join(sourceRoot(), "vendor", "zlib");
 }
@@ -6116,7 +6174,7 @@ function wasmUnits(target: Ref<Target>, flags: Ref<string[]>): Unit[] {
 // and libbrotlidec into one calling the brotli runtime, and the system's SQLite into one calling the SQLite runtime.
 export function runtimeLinks(ir: Ref<string[]>, target: Ref<Target>): string[] {
   let libraries: string[] = [];
-  if (callsZlib(ir) && !isWasm(target.triple)) libraries.push("-lz");
+  if (callsZlib(ir) && !bundlesZlib(target.triple)) libraries.push("-lz");
   // Where brotli is missing, runtimeUnits gives stubs that say so when called.
   const brotli = callsBrotli(ir) ? findBrotli(target) : undefined;
   if (brotli !== undefined && "link" in brotli)
@@ -6185,7 +6243,7 @@ export function runtimeUnits(
   if (target.sanitize === "memory") {
     let linked: string[] = [];
     if (openssl !== undefined && "compile" in openssl) linked.push("OpenSSL");
-    if (callsZlib(ir) && !isWasm(target.triple)) linked.push("zlib");
+    if (callsZlib(ir) && !bundlesZlib(target.triple)) linked.push("zlib");
     if (brotlienc !== undefined && "compile" in brotlienc)
       linked.push("libbrotlienc");
     if (codecs !== undefined && "compile" in codecs)
@@ -6247,7 +6305,7 @@ export function runtimeUnits(
         inputs: files(engineDir()),
       }))
     : [];
-  const vendoredZlib = callsZlib(ir) && isWasm(target.triple);
+  const vendoredZlib = callsZlib(ir) && bundlesZlib(target.triple);
   const zlibFlags: string[] = vendoredZlib ? ["-I", zlibDir()] : [];
   const zlibInputs: string[] = vendoredZlib ? files(zlibDir()) : [];
   let zlib: Unit[] = callsZlib(ir)

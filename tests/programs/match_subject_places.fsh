@@ -310,3 +310,430 @@ function main(): void {
   console.log(shown(o));
   console.log(shown(tested(bs)));
 }
+
+// case: match_subject_places_shared_part_across_an_await
+// A subject read out of the copy an Rc's field gives outlives an arm's pause.
+type Inner = { o: string[] | null; n: i64; pair: [string, i64] };
+class Holder {
+  r: Rc<{ i: Inner }>;
+  constructor(r: Rc<{ i: Inner }>) {
+    this.r = r;
+  }
+  get all(): { i: Inner } {
+    return { i: this.r.i };
+  }
+}
+function made(): Rc<{ i: Inner }> {
+  const i: Inner = { o: ["a", "b"], n: 3, pair: ["p", 2] };
+  return new Rc({ i });
+}
+async function whole(r: Rc<{ i: Inner }>): Promise<void> {
+  match (r.i.o) {
+    case null => {},
+    case Some(o) => {
+      await yieldNow();
+      r.update((v) => {
+        v.i = { o: null, n: 0, pair: ["q", 0] };
+      });
+      await yieldNow();
+      console.log(o);
+    },
+  };
+}
+async function parts(r: Rc<{ i: Inner }>): Promise<i64> {
+  for (let k = 0; k < 3; k++) {
+    match (r.i.pair) {
+      case [s, n] if n > 5 => console.log("big", s),
+      case [s, n] => {
+        await yieldNow();
+        console.log(k, s, n);
+      },
+    };
+  }
+  const twice = match (r.i.n) {
+    case 0 => 0,
+    case n => {
+      await yieldNow();
+      return n * 2;
+    },
+  };
+  return twice;
+}
+async function getter(h: Ref<Holder>): Promise<void> {
+  match (h.all.i.o) {
+    case null => {},
+    case Some(o) => {
+      await yieldNow();
+      if (o.length === 2) return;
+      console.log("not reached");
+    },
+  };
+  console.log("after the arm");
+}
+async function main(): Promise<void> {
+  await whole(made());
+  console.log(await parts(made()));
+  const h = new Holder(made());
+  await getter(h);
+  console.log("done");
+}
+// expect: [ 'a', 'b' ]
+// expect: 0 p 2
+// expect: 1 p 2
+// expect: 2 p 2
+// expect: 6
+// expect: after the arm
+// expect: done
+
+// case: match_subject_places_shared_part_across_a_yield
+// A generator keeps the subject while it moves, and frees it when it is left inside the arm.
+type Inner = { o: string[] | null };
+function* each(r: Rc<{ i: Inner }>): Generator<i64> {
+  match (r.i.o) {
+    case null => {},
+    case Some(o) => {
+      yield 1;
+      console.log(o);
+      yield 2;
+    },
+  };
+}
+function main(): void {
+  const i: Inner = { o: ["a", "b"] };
+  const r = new Rc({ i });
+  let gens = [each(r.clone())];
+  gens[0]!.next();
+  for (let k = 0; k < 4; k++) gens.push(each(r.clone()));
+  const first = gens.shift()!;
+  for (const n of first) console.log(n);
+  for (const n of each(r)) {
+    console.log("left at", n);
+    break;
+  }
+}
+// expect: [ 'a', 'b' ]
+// expect: 2
+// expect: left at 1
+
+// case: match_subject_places_if_matches_shared_part
+// The names an `if` binds into such a subject hold while the consequent runs, paused or not.
+type U = { k: "a"; v: string[] } | { k: "b" };
+function now(r: Rc<{ i: { u: U } }>): void {
+  if (r.i.u matches { k: "a", v }) {
+    r.update((o) => {
+      o.i = { u: { k: "b" } };
+    });
+    const other = ["different", "entirely"];
+    console.log(v, other.length);
+  }
+}
+async function later(r: Rc<{ i: { u: U } }>): Promise<void> {
+  if (r.i.u matches { k: "a", v }) {
+    await yieldNow();
+    r.update((o) => {
+      o.i = { u: { k: "b" } };
+    });
+    console.log(v);
+  }
+  if (r.i.u matches { k: "a", v }) {
+    console.log("not reached", v);
+  } else {
+    await yieldNow();
+    console.log("else");
+  }
+}
+function made(): Rc<{ i: { u: U } }> {
+  const u: U = { k: "a", v: ["one", "two"] };
+  return new Rc({ i: { u } });
+}
+async function main(): Promise<void> {
+  now(made());
+  await later(made());
+}
+// expect: [ 'one', 'two' ] 2
+// expect: [ 'one', 'two' ]
+// expect: else
+
+// case: match_subject_places_if_part_kept_outside
+// error: matched value doesn't live long enough: 'zs' still borrows it after the 'if' ends
+type U = { k: "a"; v: string[] } | { k: "b" };
+function main(): void {
+  const u: U = { k: "a", v: ["b".repeat(30)] };
+  const r = new Rc({ i: { u } });
+  let zs: Ref<string>[] = [];
+  if (r.i.u matches { k: "a", v }) {
+    zs.push(v[0]);
+  }
+  console.log(zs[0]);
+}
+
+// case: match_subject_places_if_part_kept_whole_outside
+// error: matched value doesn't live long enough: 'zs' still borrows it after the 'if' ends
+type U = { k: "a"; v: string[] } | { k: "b" };
+function main(): void {
+  const u: U = { k: "a", v: ["b".repeat(30)] };
+  const r = new Rc({ i: { u } });
+  let zs: Ref<string[]>[] = [];
+  if (r.i.u matches { k: "b" }) {
+    console.log("b");
+  } else if (r.i.u matches { k: "a", v }) {
+    zs.push(v);
+  }
+  console.log(zs[0]);
+}
+
+// case: match_subject_places_if_part_kept_past_a_break
+// error: matched value doesn't live long enough: 'zs' still borrows it after the 'if' ends
+type U = { k: "a"; v: string[] } | { k: "b" };
+function main(): void {
+  const u: U = { k: "a", v: ["b".repeat(30)] };
+  const r = new Rc({ i: { u } });
+  let zs: Ref<string[]>[] = [];
+  while (true) {
+    if (r.i.u matches { k: "a", v }) {
+      zs.push(v);
+      break;
+    }
+  }
+  console.log(zs[0]);
+}
+
+// case: match_subject_places_if_part_used_inside
+// expect: 2 1
+// expect: b
+// What a name borrows may be kept until the `if` ends, or copied.
+type U = { k: "a"; v: string[] } | { k: "b" };
+const plain: { u: U } = { u: { k: "a", v: ["b"] } };
+function main(): void {
+  const u: U = { k: "a", v: ["b", "c"] };
+  const r = new Rc({ i: { u } });
+  let kept: string[] = [];
+  if (r.i.u matches { k: "a", v }) {
+    let zs: Ref<string>[] = [];
+    zs.push(v[0]);
+    zs.push(v[1]);
+    kept = v.slice(1);
+    console.log(zs.length, kept.length);
+  }
+  let from: Ref<string[]>[] = [];
+  if (plain.u matches { k: "a", v }) {
+    from.push(v);
+  }
+  console.log(from[0]![0]);
+}
+
+// case: match_subject_places_part_left_from_a_loop
+// expect: 0 a
+// expect: caught a
+// expect: 2 a
+// expect: a
+// A name goes with its arm or branch each time round, however that is left.
+type U = { k: "a"; v: string[] } | { k: "b" };
+function may(v: Ref<string[]>, n: i64): void throws Error {
+  if (n === 1) throw new Error(v[0]);
+  console.log(n, v[0]);
+}
+function main(): void {
+  const u: U = { k: "a", v: ["a"] };
+  const r = new Rc({ i: { u, x: ["a"] } });
+  for (let n = 0; n < 3; n++) {
+    try {
+      match (r.i.x) {
+        case v => {
+          if (n !== 1) may(v, n);
+        },
+      };
+      if (r.i.u matches { k: "a", v }) {
+        for (const s of v) if (s === "a" && n === 1) may(v, n);
+      }
+    } catch (e) {
+      console.log("caught", e.message);
+    }
+  }
+  while (true) {
+    if (r.i.u matches { k: "a", v }) {
+      for (const s of v) console.log(s);
+      const c = v[0];
+      if (c === "a") break;
+    }
+  }
+}
+
+// case: match_subject_places_if_part_read_by_a_finally
+// error: matched value doesn't live long enough: 'zs' still borrows it after the 'if' ends
+type U = { k: "a"; v: string[] } | { k: "b" };
+function main(): void {
+  const u: U = { k: "a", v: ["a"] };
+  const r = new Rc({ i: { u } });
+  let zs: Ref<string>[] = [];
+  try {
+    if (r.i.u matches { k: "a", v }) {
+      zs.push(v[0]);
+      return;
+    }
+  } finally {
+    console.log(zs);
+  }
+}
+
+// case: match_subject_places_if_part_left_by_a_return
+// expect: done
+// expect: 0
+// A return leaves with the names, so only what a `finally` reads counts.
+type U = { k: "a"; v: string[] } | { k: "b" };
+function keep(r: Rc<{ i: { u: U } }>, early: boolean): void {
+  let zs: Ref<string>[] = [];
+  try {
+    if (r.i.u matches { k: "a", v }) {
+      zs.push(v[0]);
+      if (early) return;
+      zs = [];
+    }
+  } finally {
+    console.log("done");
+  }
+}
+function main(): void {
+  const u: U = { k: "a", v: ["a"] };
+  keep(new Rc({ i: { u } }), true);
+  let zs: Ref<string>[] = [];
+  const other: U = { k: "b" };
+  const r = new Rc({ i: { u: other } });
+  if (r.i.u matches { k: "a", v }) {
+    zs.push(v[0]);
+    return;
+  }
+  console.log(zs.length);
+}
+
+// case: match_subject_places_name_read_after_a_throw
+// error: 'v[...]' doesn't live long enough: 'zs' still borrows it after its block ends
+function some(): string[] {
+  return ["a"];
+}
+function main(): void {
+  let zs: Ref<string>[] = [];
+  try {
+    match (some()) {
+      case v => {
+        zs.push(v[0]);
+        throw new Error("left");
+      },
+    };
+  } catch (_) {
+    console.log(zs);
+  }
+}
+// case: tested_name_kept_past_a_break
+// error: 's' doesn't live long enough: 'kept' still borrows it after its block ends
+type Item = { kind: "named"; name: string } | { kind: "none" };
+
+function item(): Item {
+  return { kind: "named", name: "value".repeat(9) };
+}
+
+function main(): void {
+  let kept: Ref<string>[] = [];
+  const held = item();
+  while (true) {
+    if (held matches { kind: "named", name: s }) {
+      kept.push(s);
+      break;
+    }
+  }
+  console.log(kept);
+}
+// case: tested_name_kept_past_a_continue
+// error: 's' doesn't live long enough: 'kept' still borrows it after its block ends
+type Item = { kind: "named"; name: string } | { kind: "none" };
+
+function item(): Item {
+  return { kind: "named", name: "value".repeat(9) };
+}
+
+function main(): void {
+  let kept: Ref<string>[] = [];
+  const held = item();
+  for (let i = 0; i < 2; i++) {
+    if (held matches { kind: "named", name: s }) {
+      kept.push(s);
+      continue;
+    }
+    console.log(i);
+  }
+  console.log(kept);
+}
+// case: tested_name_kept_past_a_cancelled_finally_that_breaks
+// error: 's' doesn't live long enough: 'kept' still borrows it after its block ends
+type Item = { kind: "named"; name: string } | { kind: "none" };
+
+function item(): Item {
+  return { kind: "named", name: "value".repeat(9) };
+}
+
+async function work(): Promise<void> {
+  let kept: Ref<string>[] = [];
+  const held = item();
+  while (true) {
+    if (held matches { kind: "named", name: s }) {
+      try {
+        kept.push(s);
+        await sleep(100);
+        kept = [];
+      } finally {
+        break;
+      }
+    }
+  }
+  console.log(kept);
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}
+
+// case: nullable_recursive_field_matched
+// A shared field is bound where it lives, in the block or beside it.
+// expect: b1 other other
+// expect: c1 none
+// expect: d1 e1 other other
+type P = { v: string };
+type Q = { v: string; w: string; next: U | null };
+type R = { v: string; w: string; next: U | null; n: i64 };
+type U = P | Q | R;
+type S = { w: string; s: i64 };
+function field(h: Ref<{ u: U | null }>): string {
+  return match (h.u) {
+    case { w } => w,
+    case _ => "other",
+  };
+}
+function tested(h: Ref<{ u: U | null }>): string {
+  if (h.u matches { w }) {
+    return w;
+  }
+  return "none";
+}
+function beside(h: Ref<{ u: U | S | null }>): string {
+  return match (h.u) {
+    case { w } => w,
+    case _ => "other",
+  };
+}
+function main(): void {
+  console.log(
+    field({ u: { v: "a", w: "b" + 1, next: null } }),
+    field({ u: { v: "a" } }),
+    field({ u: null }),
+  );
+  console.log(
+    tested({ u: { v: "a", w: "c" + 1, next: null, n: 1 } }),
+    tested({ u: null }),
+  );
+  console.log(
+    beside({ u: { v: "a", w: "d" + 1, next: null } }),
+    beside({ u: { w: "e" + 1, s: 2 } }),
+    beside({ u: { v: "a" } }),
+    beside({ u: null }),
+  );
+}

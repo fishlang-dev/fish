@@ -300,10 +300,14 @@ export class Hash {
   #key: u8[] | null;
   #state: u8[];
 
-  constructor(which: i64, key: u8[] | null, state: u8[]) {
+  // Makes the state itself, since C reads and writes it as one the runtime made.
+  constructor(algorithm: HashAlgorithm, key?: string | u8[]) {
+    const which = whichOf(algorithm);
     this.#which = which;
-    this.#key = key;
-    this.#state = state;
+    const padded: u8[] | null =
+      key === undefined ? null : hmacKey(which, bytesOf(key));
+    this.#state = padded === null ? shaStart(which) : hmacStart(which, padded);
+    this.#key = padded;
   }
 
   update(this: Mut<this>, data: string | u8[]): Mut<this> {
@@ -327,20 +331,20 @@ export class Hash {
   // A hash fed what this one has been, going on apart from it, as Node's hash.copy() does. An
   // HMAC's copy keeps its key.
   copy(): Hash {
-    return new Hash(this.#which, this.#key.clone(), this.#state.clone());
+    let c = new Hash("sha1");
+    c.#which = this.#which;
+    c.#key = this.#key.clone();
+    c.#state = this.#state.clone();
+    return c;
   }
 }
 
 export function createHash(algorithm: HashAlgorithm): Hash {
-  const which = whichOf(algorithm);
-  return new Hash(which, null, shaStart(which));
+  return new Hash(algorithm);
 }
 
 export function createHmac(algorithm: HashAlgorithm, key: string | u8[]): Hash {
-  const which = whichOf(algorithm);
-  const padded = hmacKey(which, bytesOf(key));
-  const state = hmacStart(which, padded);
-  return new Hash(which, padded, state);
+  return new Hash(algorithm, key);
 }
 
 // Node's timingSafeEqual: whether two byte arrays of the same length are equal, taking the same

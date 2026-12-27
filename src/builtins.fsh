@@ -43,7 +43,7 @@ import type {
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
 import { textAt } from "./program.fsh";
-import { comparable, objectsMeet } from "./unions.fsh";
+import { comparable, lookedAt, objectsMeet } from "./unions.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr, withIdExpr } from "./rebuild.fsh";
 import {
@@ -102,7 +102,10 @@ export class Builtins<C extends Context> {
     return new Interop(this.ctx);
   }
 
+  // A call of one of std's functions. Each argument meets that function's parameter, whatever it met
+  // where it was written: a receiver read through a reference met what the reference points at.
   typedCall(this: Mut<this>, name: string, args: Expr[], at: Ref<Span>): Expr {
+    for (const a of args) this.ctx.coercions().delete(a);
     return {
       id: nextId(this.ctx.tables().ids),
       kind: "call",
@@ -121,8 +124,8 @@ export class Builtins<C extends Context> {
     };
   }
 
-  // `includes`, `indexOf` or `lastIndexOf` on an array whose elements compare through `equals`: the
-  // index std finds, or whether it found one.
+  // `includes`, `indexOf` or `lastIndexOf` on an array whose elements compare through `equals`,
+  // searched for by std.
   /** @throws {CompileError} */
   private equalAt(
     this: Mut<this>,
@@ -140,30 +143,17 @@ export class Builtins<C extends Context> {
             value: back ? 9223372036854775807n : 0n,
             ...at,
           };
-    const last: Expr = {
-      id: nextId(this.ctx.tables().ids),
-      kind: "bool",
-      value: back,
-      ...at,
-    };
-    const args = [cloneExpr(callee.object), cloneExpr(e.args[0]!), from, last];
-    const index = this.typedCall("array equal at", args, at);
-    const found: Expr =
-      callee.name === "includes"
-        ? {
-            id: nextId(this.ctx.tables().ids),
-            kind: "binary",
-            op: ">=",
-            left: index,
-            right: {
-              id: nextId(this.ctx.tables().ids),
-              kind: "int",
-              value: 0n,
-              ...at,
-            },
-            ...at,
-          }
-        : index;
+    let args = [cloneExpr(callee.object), cloneExpr(e.args[0]!), from];
+    const whether = callee.name === "includes";
+    if (!whether)
+      args.push({
+        id: nextId(this.ctx.tables().ids),
+        kind: "bool",
+        value: back,
+        ...at,
+      });
+    const helper = whether ? "array includes" : "array equal at";
+    const found = this.typedCall(helper, args, at);
     const made = this.expecting().become(e, found);
     return { type: this.ctx.value(made), what: `'${callee.name}'` };
   }
@@ -191,7 +181,8 @@ export class Builtins<C extends Context> {
     )
       throw catalogued("E0504", "expr.errorIsErrorArgs", [], e.start, e.end);
     const v: Ref<Expr> = e.args[0]!;
-    const t = this.ctx.read(v);
+    const found = this.ctx.read(v);
+    const t = lookedAt(this.ctx, v, found);
     const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
     const r = recOf(this.typing(), held);
     if (r?.kind === "dyn" || this.typing().holdsPlainJs(held))
@@ -241,7 +232,7 @@ export class Builtins<C extends Context> {
     const ref = held !== t;
     if (
       this.ctx.tables().typing.iteratedBy(held) === undefined &&
-      recOf(this.typing(), held)?.kind !== "class"
+      this.ctx.iteratorCall(source, held) === undefined
     )
       throw catalogued(
         "E0119",
@@ -307,7 +298,9 @@ export class Builtins<C extends Context> {
     if (callee.name === "isArray") {
       if (e.typeArgs.length > 0 || e.args.length !== 1)
         throw catalogued("E0504", "expr.arrayIsArrayArgs", [], e.start, e.end);
-      this.ctx.read(e.args[0]!);
+      const v: Ref<Expr> = e.args[0]!;
+      const found = this.ctx.read(v);
+      lookedAt(this.ctx, v, found);
       this.ctx.tables().kindTests.setId(e.id, "Array");
       return { type: "boolean", what: "'Array.isArray'" };
     }
@@ -455,7 +448,27 @@ export class Builtins<C extends Context> {
     const replaced = this.ctx
       .tables()
       .rewrites.replace(e, withIdExpr(made, madeId, 0, [e.start, e.end]));
-    return this.receivers().callMade(replaced);
+    const given = this.receivers().callMade(replaced);
+    this.collects(replaced, given.type, e);
+    return given;
+  }
+
+  // Refuses a call of std's that gathers the mutable references a generator gives into an array.
+  /** @throws {CompileError} */
+  private collects(
+    this: Ref<this>,
+    call: Ref<Expr>,
+    given: Type,
+    at: Ref<Expr>,
+  ): void {
+    if (
+      call.kind === "call" &&
+      call.callee.kind === "ident" &&
+      (call.callee.name === "array collect" ||
+        call.callee.name === "array from iterable") &&
+      this.typing().holdsMut(given)
+    )
+      throw catalogued("E0203", "moves.collectsMut", [], at.start, at.end);
   }
 
   // `Array.fromAsync(xs)`: an async generator collected in order by the prelude's helper, or an
@@ -1675,14 +1688,13 @@ export class Builtins<C extends Context> {
   /** @throws {CompileError} */
   htmlRoute(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
     const value: Ref<Expr> = e.args[0]!;
-    if (!this.ctx.view().linkCalls.has(e)) {
-      this.ctx.tables().linkCalls.addId(e.id);
+    if (!this.ctx.view().links.has(e.id)) {
       let path = "";
       if (value.kind === "string") path = value.value;
       else if (value.kind === "template") path = value.quasis.join("\0");
       const method: Ref<Expr> = e.args[1]!;
       const complete: Ref<Expr> = e.args[2]!;
-      this.ctx.tables().links.push({
+      this.ctx.tables().links.set(e.id, {
         path,
         method: method.kind === "string" ? method.value : "",
         complete: complete.kind === "bool" && complete.value,
@@ -1917,6 +1929,7 @@ export class Builtins<C extends Context> {
     if (isRefType(this.typing(), array))
       this.ctx.coercions().set(x.value, lowered);
     const element = this.typing().rec(lowered).element;
+    this.collects(x.value, element, x.value);
     this.receivers().clonable(
       element,
       { start: x.start, end: x.end },
@@ -2152,6 +2165,9 @@ export class Builtins<C extends Context> {
             start: a.start,
             end: a.end,
           });
+          // The array keeps the value's id, but isn't the call the value was: its element is.
+          this.ctx.borrowsFrom().delete(one);
+          this.ctx.calls().delete(one);
           this.ctx.expect(one, array);
           const made = this.ctx.value(one);
           this.concatPart(one, made, array);
@@ -2288,7 +2304,10 @@ export class Builtins<C extends Context> {
     let levels: bigint = 0n;
     while (depth < 0n || levels < depth) {
       const element = this.typing().rec(result).element;
-      const inner = this.ctx.tables().typing.lower(element);
+      // Lowering an array would lose the refinements of what it holds.
+      const inner = isArray(this.typing(), element)
+        ? element
+        : this.ctx.tables().typing.lower(element);
       if (isArray(this.typing(), inner)) {
         result = inner as ArrayType;
         levels += 1n;
@@ -3031,6 +3050,7 @@ export class Builtins<C extends Context> {
       .typing.functionType(names, [...params], computed ? entry : "void");
     this.ctx.tables().typing.openThrows.add(signature);
     this.ctx.expect(callback, signature);
+    if (name === "forEach") this.expecting().ignoresResult(callback);
     const called = this.ctx.value(callback);
     const c = recOf(this.typing(), called);
     if (c?.kind !== "closure" || c.params.length > params.length) {
@@ -3279,7 +3299,7 @@ export class Builtins<C extends Context> {
   }
 
   // `handle.join()`: the task's handle, awaited as giving its value or throwing a TaskPanic.
-  // `handle.abort()` drops the task where it waits, through a borrow of the handle.
+  // `handle.abort()` cancels the task where it waits, through a borrow of the handle.
   /** @throws {CompileError} */
   handleCall(
     this: Mut<this>,
@@ -3773,6 +3793,7 @@ export class Builtins<C extends Context> {
   }
 
   // A TcpStream's option, set at once, as Node's net.Socket takes them: `setNoDelay(on = true)`,
+  // which every connection has on from the start, where Node's `net.Socket` has it off,
   // `setKeepAlive(on = false, initialDelay = 0)` with the delay in milliseconds, and
   // `setReadTimeout(ms)` and `setWriteTimeout(ms)`, 0 for none, after which a read or write waiting
   // that long fails with an IoError, as Rust's set_read_timeout makes it. A failure raises an IoError.

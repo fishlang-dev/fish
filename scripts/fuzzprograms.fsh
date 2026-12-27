@@ -5,7 +5,9 @@
 // `run(): string` that builds its output in `out` from i64 arithmetic, comparisons, `if`, counted
 // `for` loops and an `i64[]` it pushes to and indexes. Every loop is counted and nothing recurses,
 // so every program ends; overflow, division by zero and indexing out of bounds make some of them
-// panic, which both sides must agree on.
+// panic, which both sides must agree on. Some integers pass through an `i64 | null`, by `held`, and
+// some meet a float or an integer in an `unknown`, by `same`; `PARTS` compares one value held under
+// two types, and `NULLS` passes nulls through what holds them.
 
 const BIG = [
   "9223372036854775807",
@@ -14,6 +16,76 @@ const BIG = [
   "3037000500",
 ];
 const OPS = ["+", "-", "*", "/", "%", "+", "-"];
+const SHARED =
+  "function held(v: i64 | null): i64 { return v ?? 0; }\n" +
+  "function same(a: unknown, b: unknown): boolean { return a === b; }\n" +
+  "function alike(a: i64 | f64, b: i64 | f64): boolean { return a === b; }\n" +
+  "function left(a: unknown, b: i64 | f64 | string): boolean { return a === b; }\n" +
+  "function right(a: i64 | f64 | string, b: unknown): boolean { return a === b; }\n";
+// An unknown lent on as a union holding a number.
+const LENT =
+  'function read(n: Ref<f64 | string>): i64 { return typeof n === "number" ? (n as i64) : -1; }\n' +
+  "function lent(v: Ref<unknown>): i64 {\n" +
+  '  if (typeof v === "number" || typeof v === "string") return read(v);\n' +
+  "  return -2;\n" +
+  "}\n";
+// A Map keyed by two enums that share a value.
+const ENUMS =
+  "enum First { One = 1, Two = 2 }\n" +
+  "enum Second { One = 1, Three = 3 }\n" +
+  "function shared(a: i64, b: i64): i64 {\n" +
+  "  const k: First | Second = a > b ? First.One : Second.Three;\n" +
+  "  let m = new Map<First | Second, i64>();\n" +
+  "  m.set(First.One, 1);\n" +
+  "  m.set(First.Two, 2);\n" +
+  "  m.set(k, 3);\n" +
+  "  m.set(Second.One, 4);\n" +
+  "  return (m.size as i64) * 100 + (m.get(First.One) ?? 0) * 10 + (m.get(k) ?? 0);\n" +
+  "}\n";
+// Two classes alike but for their names, and a Map keyed by both.
+const KEYS =
+  "@derive(Hash, Eq) class Left { constructor(public v: i64 | u8) {} }\n" +
+  "@derive(Hash, Eq) class Right { constructor(public v: i64 | u8) {} }\n" +
+  "function keyed(a: i64, b: i64): i64 {\n" +
+  "  const small: u8 = 3;\n" +
+  "  let m = new Map<Left | Right, i64>();\n" +
+  "  m.set(new Left(a), 1);\n" +
+  "  m.set(new Right(b), 2);\n" +
+  "  m.set(new Left(small), 3);\n" +
+  "  m.set(new Right(a), 4);\n" +
+  "  return (m.size as i64) * 100 + (m.get(new Left(b)) ?? 0) * 10 + (m.get(new Right(b)) ?? 0);\n" +
+  "}\n";
+// Objects, tuples and members of unions holding one value under two types.
+const PARTS =
+  'function word(n: i64): "a" | "b" { return n % 2 === 0 ? "a" : "b"; }\n' +
+  'function worded(a: i64, b: i64): boolean { return { q: word(a), n: b } === { q: "a", n: a }; }\n' +
+  "function paired(a: i64, b: i64): boolean {\n" +
+  '  const x: ["a" | "b", i64] = [word(a), a];\n' +
+  "  const y: [string, i64] = [word(b), b];\n" +
+  "  return x !== y;\n" +
+  "}\n" +
+  "function numbered(a: i64, b: i64): boolean {\n" +
+  "  const x: { q: i64[] } | null = a % 3 === 0 ? null : { q: [a] };\n" +
+  "  const y: { q: f64[]; r?: i64 } | null = b % 3 === 0 ? null : { q: [b as f64] };\n" +
+  "  return x === y;\n" +
+  "}\n";
+// Nulls taken from a field, a Map and a pop into an array's elements, and a union of numbers tested.
+const NULLS =
+  "function whole(v: i64 | f64): boolean { return Number.isSafeInteger(v); }\n" +
+  "function absent(a: i64, b: i64): i64 {\n" +
+  "  const o: { v: i64 | null } = { v: a % 2 === 0 ? null : a % 100 };\n" +
+  '  const m = new Map<string, i64 | null>([["k", b % 3 === 0 ? null : b % 100]]);\n' +
+  '  let l: (i64 | null)[] = [o.v.clone(), null, m.get("k") ?? null];\n' +
+  "  const last = l.pop();\n" +
+  "  l.push(last);\n" +
+  "  let n = whole(a) ? 1 : 2;\n" +
+  "  for (const x of l) n = n * 3 + (x ?? 200);\n" +
+  "  for (const v of m.values()) if (v === null) n++;\n" +
+  "  const c: { l: (i64 | null)[] | null } = { l: a % 5 === 0 ? null : l };\n" +
+  "  return n + (c.l?.[0] ?? 7);\n" +
+  "}\n";
+const PARTED = ["worded", "paired", "numbered"];
+const EQUALS = ["same", "alike", "left", "right"];
 const COMPARE = ["<", "<=", ">", ">=", "===", "!=="];
 
 export class Writer {
@@ -52,7 +124,7 @@ export class Writer {
   }
 
   int(this: Mut<this>, depth: i64): string {
-    const k = depth <= 0 ? this.roll(4) : this.roll(11);
+    const k = depth <= 0 ? this.roll(4) : this.roll(16);
     if (k === 1 && this.names.length > 0)
       return this.names[this.roll(this.names.length as i64) as usize]!;
     if (k === 2 && this.roll(6) === 0)
@@ -75,17 +147,52 @@ export class Writer {
       return `f${f}(${a}, ${this.int(depth - 1)})`;
     }
     if (k === 10 && this.inRun) return "(xs.length as i64)";
+    if (k === 11) {
+      const a = this.int(depth - 1);
+      return this.roll(2) === 0 ? `held(-${a})` : `held(${a} - 1)`;
+    }
+    if (k === 12) {
+      const a = this.int(depth - 1);
+      return `keyed(${a}, ${this.int(depth - 1)})`;
+    }
+    if (k === 13) {
+      const a = this.int(depth - 1);
+      return this.roll(4) === 0 ? `lent(${a} as f64)` : `lent(${a})`;
+    }
+    if (k === 14) {
+      const a = this.int(depth - 1);
+      return `shared(${a}, ${this.int(depth - 1)})`;
+    }
+    if (k === 15) {
+      const a = this.int(depth - 1);
+      return `absent(${a}, ${this.int(depth - 1)})`;
+    }
     return this.literal();
   }
 
+  // Two values for one of `EQUALS`, the second often the first as another kind of number.
+  pair(this: Mut<this>, depth: i64): string {
+    const a = this.int(depth);
+    const b = this.roll(2) === 0 ? a : this.int(depth);
+    const [x, y] = [this.roll(2) === 0, this.roll(2) === 0];
+    return `${x ? `(${a} as f64)` : a}, ${y ? `(${b} as f64)` : b}`;
+  }
+
   bool(this: Mut<this>, depth: i64): string {
-    const k = depth <= 0 ? this.roll(2) : this.roll(6);
+    const k = depth <= 0 ? this.roll(2) : this.roll(8);
     if (k === 0) return this.roll(2) === 0 ? "true" : "false";
     if (k === 3 || k === 4) {
       const a = this.bool(depth - 1);
       return `(${a} ${k === 3 ? "&&" : "||"} ${this.bool(depth - 1)})`;
     }
     if (k === 5) return `(!${this.bool(depth - 1)})`;
+    if (k === 6)
+      return `${EQUALS[this.roll(4) as usize]!}(${this.pair(depth - 1)})`;
+    if (k === 7) {
+      const a = this.int(depth - 1);
+      const b = this.roll(2) === 0 ? a : this.int(depth - 1);
+      return `${PARTED[this.roll(3) as usize]!}(${a}, ${b})`;
+    }
     const a = this.int(depth);
     const op = COMPARE[this.roll(COMPARE.length as i64) as usize]!;
     return `(${a} ${op} ${this.int(depth)})`;
@@ -177,7 +284,7 @@ export class Writer {
 // `comptime` in the comptime interpreter while compiling.
 export function program(seed: i64, comptime: boolean): string {
   let g = new Writer(seed);
-  let out = `// seed: ${seed}\n`;
+  let out = `// seed: ${seed}\n${SHARED}${LENT}${KEYS}${ENUMS}${PARTS}${NULLS}`;
   const helpers = g.roll(4);
   for (let i = 0; i < helpers; i++) out += g.helper();
   out += g.run();

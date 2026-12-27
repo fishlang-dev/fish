@@ -17,7 +17,13 @@ import type {
   TypeParam,
 } from "./parser.fsh";
 import { made, missing } from "./match.fsh";
-import { fields, counted, interior, shareable } from "./resolve.fsh";
+import {
+  fields,
+  counted,
+  interior,
+  shareable,
+  unsentPart,
+} from "./resolve.fsh";
 import { substituted } from "./generics.fsh";
 import {
   TypeMap,
@@ -106,13 +112,26 @@ import {
   refName,
   renumbered,
   routerState,
+  voidStands,
   writtenAs,
+  basePart,
+  isNamed,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 
 // The Router methods serving a path with no route of their own.
 const SERVES = ["static", "__staticEmbedded", "docs", "openapi", "ws"];
+
+// An async arrow taking nothing is what a timer keeps, so its captures are made once.
+function keptAsWritten(callback: Ref<Expr>): boolean {
+  return (
+    callback.kind === "arrow" &&
+    callback.async &&
+    callback.params.length === 0 &&
+    Array.isArray(callback.body)
+  );
+}
 
 // Async code and the outside world: tasks and task groups, promises and timers, routes and their
 // handlers, values crossing to and from JavaScript packages, overloads, and shared, reference
@@ -1032,7 +1051,7 @@ export class Interop<C extends Context> {
           at.start,
           at.end,
         );
-      this.ctx.tables().unknownJson.push({ start: at.start, end: at.end });
+      this.ctx.told().writes.push({ start: at.start, end: at.end });
     }
     const part = this.unjsonPart(t);
     // A 'never' holds no value, so there is nothing to write: an optional parameter of an
@@ -1915,7 +1934,8 @@ export class Interop<C extends Context> {
         );
     // The callback runs inside an async arrow the timer keeps, which owns what it captures. It is
     // named or written in place, so making that arrow evaluates nothing early or late.
-    const callback = this.timerCallback(e.args[0]!, passed, name);
+    const written: Ref<Expr> = e.args[0]!;
+    const callback = this.timerCallback(written, passed, name);
     const span = { start: callback.start, end: callback.end };
     // Each run passes its own copy of a value that doesn't copy, as each of node's runs passes it.
     let given: Expr[] = [];
@@ -1941,19 +1961,14 @@ export class Interop<C extends Context> {
           end: span.end,
         }
       : run;
-    // An async arrow taking nothing is what the timer keeps, so its captures are made once.
-    const own =
-      callback.kind === "arrow" &&
-      callback.async &&
-      callback.params.length === 0 &&
-      Array.isArray(callback.body);
+    const own = keptAsWritten(callback);
     const promised = this.givesPromise(callback);
     const kept: Expr = own
       ? callback
       : {
           id: nextId(this.ctx.tables().ids),
           kind: "arrow",
-          move: false,
+          move: written.kind === "arrow" && written.move,
           async: true,
           typeParams: [],
           params: [],
@@ -2109,7 +2124,12 @@ export class Interop<C extends Context> {
     }
     const arrow = cloneExpr(callback);
     if (arrow.kind !== "arrow") return arrow;
-    return this.ctx.tables().rewrites.replace(callback, { ...arrow, params });
+    // Inside the arrow the timer keeps, which takes what `move` says to, it only borrows, so it can
+    // run any number of times.
+    const move = arrow.move && keptAsWritten(arrow);
+    return this.ctx
+      .tables()
+      .rewrites.replace(callback, { ...arrow, params, move });
   }
 
   // What a timer passes its callback on each run: a name of a value that doesn't copy is cloned.
@@ -2350,15 +2370,13 @@ export class Interop<C extends Context> {
         callee.object.kind === "ident"
           ? this.ctx.lookup(callee.object.name, undefined)
           : undefined;
-      if (!this.ctx.view().linkCalls.has(e)) {
-        this.ctx.tables().linkCalls.addId(e.id);
-        this.ctx.tables().served.push({
+      if (!this.ctx.view().served.has(e.id))
+        this.ctx.tables().served.set(e.id, {
           router,
           path: at.kind === "string" ? at.value : undefined,
           prefix:
             callee.name === "static" || callee.name === "__staticEmbedded",
         });
-      }
     }
     if (swapped)
       return named === "Router"
@@ -4754,6 +4772,21 @@ export class Interop<C extends Context> {
     to: Type,
   ): boolean {
     if (a.kind === "arrow") return this.arrowPasses(a, to);
+    const lent = recOf(this.typing(), to);
+    const owner = this.ctx.st.owner;
+    const self = this.ctx.st.self?.type;
+    if (
+      lent?.kind === "ref" &&
+      basePart(
+        this.ctx.tables().typing,
+        owner,
+        self,
+        isNamed(a),
+        given,
+        lent.to,
+      ) !== undefined
+    )
+      return true;
     if (given === undefined) return true;
     if (this.ctx.tables().typing.fits(given, to)) return true;
     if (isRefType(this.typing(), to))
@@ -5934,12 +5967,20 @@ export class Interop<C extends Context> {
       // with no errors, typed as null.
       const aggregate =
         kind === "any" ? this.aggregateOf("null", e) : undefined;
+      const rr = recOf(this.typing(), read);
+      const written =
+        rr !== undefined && rr.kind === "array" ? rr.element : undefined;
+      const given =
+        kindOf(this.typing(), written) === "dyn"
+          ? this.typing().givenBy(written as DynType)
+          : undefined;
       const tables = this.ctx.tables();
       return {
         type: tables.typing.combinedFuture({
           kind,
           futures: [],
           array: t,
+          given,
           aggregate,
           at,
         }),
@@ -6153,54 +6194,8 @@ export class Interop<C extends Context> {
     return this.ctx.view().arenas.classOf(made!).type;
   }
 
-  // What keeps a value from moving to another thread: a reference, which borrows from the
-  // thread that made it, a raw pointer, which nothing checks, a Cell, which changes unlocked, or
-  // an Rc or a Weak, whose counts do.
   unsent(this: Mut<this>, t: Type): Type | undefined {
-    let seen = new TypeSet<Type>();
-    return this.unsentIn(t, seen);
-  }
-
-  private unsentIn(
-    this: Mut<this>,
-    t: Type,
-    seen: Mut<TypeSet<Type>>,
-  ): Type | undefined {
-    // A type holding itself is looked into once.
-    if (typeof t === "string" || seen.has(t)) return undefined;
-    seen.add(t);
-    const r = this.typing().rec(t);
-    if (
-      r.kind === "ref" ||
-      r.kind === "pointer" ||
-      (r.kind === "interior" && r.which === "Cell") ||
-      (r.kind === "shared" && r.which !== "shared") ||
-      (r.kind === "dyn" && this.ctx.tables().typing.borrowing.has(r.of))
-    )
-      return t;
-    // A Rust type is Send, which the shim asserts, unless it is `@rust.local`.
-    const rust = rustClassOf(this.ctx.tables().typing, t);
-    if (rust !== undefined) return rust.local ? t : undefined;
-    let parts: Type[] = [];
-    if (r.kind === "interior") parts.push(r.of);
-    else if (r.kind === "future" || r.kind === "generator") {
-      for (const f of r.params) parts.push(f.type);
-      // What an async generator's `next(x)` sends waits in its frame for the `yield` to take it.
-      if (r.kind === "generator" && r.sends !== undefined) parts.push(r.sends);
-    } else if (r.kind === "union") for (const m of r.members) parts.push(m);
-    else if (r.kind === "array" || r.kind === "fixed") parts.push(r.element);
-    else if (r.kind === "map") {
-      parts.push(r.key);
-      parts.push(r.value);
-    } else if (r.kind === "class" && r.base !== undefined) {
-      parts.push(r.base);
-      for (const f of r.fields) parts.push(f.type);
-    } else for (const f of this.typing().fieldsOf(t)) parts.push(f.type);
-    for (const part of parts) {
-      const found = this.unsentIn(part, seen);
-      if (found !== undefined) return found;
-    }
-    return undefined;
+    return unsentPart(this.typing(), t);
   }
 
   // `g.next()` runs a generator to its next `yield`, changing it, so it needs a place. An async
@@ -6462,6 +6457,11 @@ export class Interop<C extends Context> {
         callee.object.start,
         callee.object.end,
       );
+    if (
+      (name === "toArray" || name === "chunk") &&
+      this.typing().holdsMut(yields)
+    )
+      throw catalogued("E0203", "moves.collectsMut", [], e.start, e.end);
     this.ctx.exprsState.once.add(callee.object.id);
     const counted = name === "take" || name === "drop" || name === "chunk";
     const bare = name === "toArray" || name === "withIndex";
@@ -6731,7 +6731,11 @@ export class Interop<C extends Context> {
         callback.start,
         callback.end,
       );
-    if (name === "map" && (gives === "void" || this.typing().holdsRef(gives)))
+    if (
+      name === "map" &&
+      ((gives === "void" && !voidStands(this.ctx)) ||
+        this.typing().holdsRef(gives))
+    )
       throw catalogued(
         "E0506",
         "expr.mapCallbackValue",
@@ -6812,6 +6816,9 @@ export class Interop<C extends Context> {
     const fn = this.typing().callableOf.get(arg10396_1)!;
     // A field holding it is read as any field is.
     if (!this.ctx.held().types.has(callee)) this.ctx.value(callee);
+    // Read by a link of an optional chain, it is an Option, called only where it holds one.
+    if (callee.kind === "member" && this.receivers().linked(callee))
+      this.ctx.coercions().set(callee, t);
     if (e.typeArgs.length > 0)
       throw catalogued(
         "E0106",

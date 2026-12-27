@@ -180,7 +180,8 @@ function listened(n: i64): i64 {
 // Node's process.nextTick: callback runs once the code that queued it is done, before any
 // microtask queued meanwhile and before timers, on the timer task as setTimeout's do.
 export function nextTick(callback: () => void): void {
-  __nextTick(callback);
+  const run: () => void = callback;
+  __nextTick(run);
 }
 
 // Node's process.on: listener runs on every delivery of the signal from now on, which no longer
@@ -208,6 +209,14 @@ export function on(signal: string | i64, listener?: (code: i64) => void): void {
   unsafe {
     fsh_rt_timeout_unref(id);
   }
+}
+
+// on and once given "exit" or "beforeExit" as a literal, which the loader links here: apart from
+// them because their listener may run on the timers' thread, and an exit's only where the program
+// exits.
+export function __onExit(signal: string, listener?: (code: i64) => void): void {
+  if (listener === undefined) return;
+  exitHookSet(listener, signal === "beforeExit");
 }
 
 // Node's process.once: listener runs on the next delivery only; an exit listener runs once anyway.
@@ -537,7 +546,7 @@ export function stdout(): WriteStream {
 // has given since the last chunk, each read on the blocking pool.
 export async function* stdin(): AsyncGenerator<u8[]> {
   while (true) {
-    const chunk = await spawnBlocking(() => __stdinTake(2));
+    const chunk = await __stdinNext(2);
     if (chunk === null) return;
     yield chunk;
   }

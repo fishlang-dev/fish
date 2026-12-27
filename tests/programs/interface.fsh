@@ -684,3 +684,33 @@ function main() {}
 // error: setters in interfaces are not supported yet
 interface Shape { set area(value: f64) }
 function main() {}
+
+// case: interface_void_method_for_undefined
+// error: types of method 'get' are incompatible
+interface Source {
+  get(): undefined;
+}
+class Quiet {
+  get(): void {}
+}
+function read(s: Source): void {
+  console.log(s.get() === undefined);
+}
+function main(): void {
+  read(new Quiet());
+}
+
+// case: interface_void_method_for_option
+// error: types of method 'get' are incompatible
+interface Source {
+  get(): i64 | undefined;
+}
+class Quiet {
+  get(): void {}
+}
+function read(s: Source): void {
+  console.log(s.get() === undefined);
+}
+function main(): void {
+  read(new Quiet());
+}

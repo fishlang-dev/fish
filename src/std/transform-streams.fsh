@@ -47,12 +47,18 @@ function __transformCoded(
   inflating: boolean,
   bits: i64,
 ): { writable: WritableStream<u8[]>; readable: ReadableStream<u8[]> } {
-  let readable = new ReadableStream<u8[]>({});
+  // Not paced: nothing is queued on the readable side until the input ends.
+  const flow = new __StreamFlow(false);
+  const left = flow.__copy();
+  const broken = flow.__copy();
+  let readable = new ReadableStream<u8[]>({
+    cancel: (reason: string) => left.end(reason),
+  });
   const fed = readable.__controller();
   const failed = fed.__copy();
   const held = shared({ input: new Lock<u8[]>([]) });
   const into = held.clone();
-  const writable = new WritableStream<u8[]>({
+  let writable = new WritableStream<u8[]>({
     write: (chunk: u8[]) => {
       into.input.update((xs) => {
         for (const b of chunk) xs.push(b);
@@ -62,15 +68,16 @@ function __transformCoded(
       const input = held.input.update((xs) => xs.clone());
       try {
         const out = __transformZlib(inflating, bits, input);
-        if (fed.__closed() !== 0) return;
-        if (out.length > 0) fed.enqueue(out);
+        if (out.length > 0) fed.__offer(out);
         fed.close();
       } catch (e) {
+        broken.end(e.message.clone());
         fed.error(new Error(e.message));
       }
     },
     abort: (reason: string) => failed.error(new Error(reason)),
   });
+  writable.__pace(flow);
   return { writable, readable };
 }
 
@@ -106,18 +113,29 @@ class TextEncoderStream {
   writable: WritableStream<string>;
 
   constructor() {
-    let readable = new ReadableStream<u8[]>({});
+    const flow = new __StreamFlow(true);
+    const asked = flow.__copy();
+    const left = flow.__copy();
+    const feeding = flow.__copy();
+    let readable = new ReadableStream<u8[]>({
+      pull: (_c: ReadableStreamDefaultController<u8[]>) => asked.want(),
+      cancel: (reason: string) => left.end(reason),
+    });
     const fed = readable.__controller();
     const ended = fed.__copy();
     const failed = fed.__copy();
-    this.writable = new WritableStream<string>({
+    let writable = new WritableStream<string>({
       write: (chunk: string) => {
         const bytes = new TextEncoder().encode(chunk);
-        if (bytes.length > 0 && fed.__closed() === 0) fed.enqueue(bytes);
+        if (bytes.length === 0) return;
+        feeding.fed();
+        fed.__offer(bytes);
       },
       close: () => ended.close(),
       abort: (reason: string) => failed.error(new Error(reason)),
     });
+    writable.__pace(flow);
+    this.writable = writable;
     this.readable = readable;
   }
 
@@ -150,17 +168,30 @@ class TextDecoderStream {
       "The encoded data was not valid for encoding " + decoder.encoding;
     const kept = shared({ decoder });
     const writing = kept.clone();
-    let readable = new ReadableStream<string>({});
+    const flow = new __StreamFlow(true);
+    const asked = flow.__copy();
+    const left = flow.__copy();
+    const feeding = flow.__copy();
+    const broken = flow.__copy();
+    let readable = new ReadableStream<string>({
+      pull: (_c: ReadableStreamDefaultController<string>) => asked.want(),
+      cancel: (reason: string) => left.end(reason),
+    });
     const fed = readable.__controller();
     const ended = fed.__copy();
     const failed = fed.__copy();
     const invalid = message.clone();
-    this.writable = new WritableStream<u8[]>({
+    let writable = new WritableStream<u8[]>({
       write: (chunk: u8[]) => {
         if (fed.__closed() !== 0) return;
         const text = writing.decoder.__decodeIn(chunk, true, fatal);
-        if (text === null) fed.error(new Error(invalid));
-        else if (text.length > 0) fed.enqueue(text);
+        if (text === null) {
+          fed.error(new Error(invalid));
+          feeding.end(invalid.clone());
+        } else if (text.length > 0) {
+          feeding.fed();
+          fed.__offer(text);
+        }
       },
       close: () => {
         if (ended.__closed() !== 0) return;
@@ -168,13 +199,16 @@ class TextDecoderStream {
         const text = kept.decoder.__decodeIn(none, false, fatal);
         if (text === null) {
           ended.error(new Error(message));
+          broken.end(message.clone());
           return;
         }
-        if (text.length > 0) ended.enqueue(text);
+        if (text.length > 0) ended.__offer(text);
         ended.close();
       },
       abort: (reason: string) => failed.error(new Error(reason)),
     });
+    writable.__pace(flow);
+    this.writable = writable;
     this.readable = readable;
   }
 

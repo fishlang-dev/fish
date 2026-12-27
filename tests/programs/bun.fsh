@@ -186,6 +186,46 @@ async function main(): Promise<void> throws IoError {
   const out = await response.text();
   console.log(sent, out.length);
 }
+// case: bun_spawn_stdin_flush_cancelled
+// expect: flush: gave up
+// expect: flush: flushed
+// expect: abc
+// expect: flush: gave up
+// expect: 1000000
+// A flush a caller stops waiting for part way, as one losing a race with a timeout is, keeps its
+// turn until its bytes are in the pipe, so a later flush doesn't mix with it nor end cut it short.
+import { spawn as run, Subprocess } from "bun";
+
+async function late(ms: i64): Promise<string> {
+  await sleep(ms);
+  return "gave up";
+}
+
+async function flushed(child: Ref<Subprocess>): Promise<string> {
+  try {
+    await child.stdin.flush();
+    return "flushed";
+  } catch (e) {
+    return e.message;
+  }
+}
+
+async function main(): Promise<void> throws IoError {
+  const runs = run(["sh", "-c", "sleep 0.4; tr -s a-z"], { stdin: "pipe", stdout: "pipe" });
+  runs.stdin.write("a".repeat(1000000));
+  console.log("flush:", await Promise.race([flushed(runs), late(50)]));
+  runs.stdin.write("b".repeat(1000000));
+  console.log("flush:", await flushed(runs));
+  runs.stdin.write("c");
+  await runs.stdin.end();
+  for await (const text of runs.stdout) console.log(text);
+
+  const count = run(["sh", "-c", "sleep 0.4; wc -c"], { stdin: "pipe", stdout: "pipe" });
+  count.stdin.write("a".repeat(1000000));
+  console.log("flush:", await Promise.race([flushed(count), late(50)]));
+  await count.stdin.end();
+  for await (const text of count.stdout) console.log(text.trim());
+}
 // case: bun_spawn_stdin_closed
 // expect: EPIPE
 // expect: EPIPE
@@ -240,4 +280,58 @@ function main() {
   );
   const bytes: Buffer = new Bun.CryptoHasher("sha1").digest();
   console.log(bytes.length);
+}
+
+// case: bun_spawn_stdin_flush_that_lost_a_race
+// expect: timeout
+// expect: 0 [for the child]
+// A send whose caller stopped waiting is still made, before the pipe closes.
+declare function usleep(us: u32): i32;
+async function late(): Promise<i64> {
+  await sleep(20);
+  return -1;
+}
+
+async function main(): Promise<void> throws IoError {
+  const child = Bun.spawn(["cat"], { stdin: "pipe" });
+  // Every thread of the blocking pool is kept busy, so the send waits for one.
+  for (let i = 0; i < 520; i++)
+    spawn(
+      (async () => {
+        await spawnBlocking(() => unsafe { usleep(300000) });
+      })(),
+    );
+  await sleep(50);
+  child.stdin.write("for the child");
+  const sent = await Promise.race([child.stdin.flush(), late()]);
+  console.log(sent === -1 ? "timeout" : "sent");
+  const last = await child.stdin.end();
+  const reply = new Response(child.stdout);
+  const out = await reply.text();
+  console.log(last, `[${out}]`);
+}
+// case: bun_spawn_stdin_error_after_a_lost_race
+// expect: timeout
+// expect: EPIPE: broken pipe, write
+// expect: 0
+// The error of a send whose caller stopped waiting is the next one's.
+async function late(): Promise<i64> {
+  return -1;
+}
+
+async function main(): Promise<void> throws IoError {
+  const child = Bun.spawn(["sleep", "0.05"], { stdin: "pipe" });
+  // More than a pipe holds, so the send is still under way when the child ends.
+  child.stdin.write("x".repeat(1000000));
+  const sent = await Promise.race([child.stdin.flush(), late()]);
+  console.log(sent === -1 ? "timeout" : "sent");
+  const _code = await child.exited;
+  try {
+    const n = await child.stdin.flush();
+    console.log("sent", n);
+  } catch (e) {
+    console.log(e.message);
+  }
+  const last = await child.stdin.end();
+  console.log(last);
 }

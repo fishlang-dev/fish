@@ -176,7 +176,7 @@ class Reader {
   }
 
   need(this: Ref<this>, n: i64): void throws KafkaError {
-    if (n < 0 || this.at + n > (this.bytes.length as i64))
+    if (n < 0 || n > (this.bytes.length as i64) - this.at)
       throw new KafkaError("the broker sent a response this client can't read");
   }
 
@@ -540,9 +540,17 @@ class Cluster {
       r.i8();
       let leaders: i64[] = [];
       const np = r.i32();
+      // Each takes 18 bytes at least, so a count the reply can't hold is refused before the list of
+      // leaders grows to it.
+      if (np > 0) r.need(np * 18);
       for (let j = 0; j < np; j++) {
         r.i16();
         const index = r.i32();
+        // Partitions are numbered from 0 up to their count.
+        if (index < 0 || index >= np)
+          throw new KafkaError(
+            "the broker sent a response this client can't read",
+          );
         const leader = r.i32();
         for (let k = 0; k < 2; k++) {
           const n = r.i32();
@@ -1239,6 +1247,10 @@ export class Consumer {
         const offset = r.i64();
         r.string();
         const error = r.i16();
+        if (partition < 0)
+          throw new KafkaError(
+            "the broker sent a response this client can't read",
+          );
         if (error !== 0)
           throw failed(
             error,
@@ -1268,6 +1280,8 @@ export class Consumer {
     partition: i64,
   ): Promise<i64> throws KafkaError | IoError | AbortError {
     const leaders = await cluster.partitions(topic);
+    if (partition >= (leaders.length as i64))
+      throw failed(3, "topic '" + topic + "' partition " + String(partition));
     let body: u8[] = [];
     put32(body, -1);
     put32(body, 1);
@@ -1471,6 +1485,9 @@ function readBatches(
           ", and this client reads format 2",
         2,
       );
+    // The fields up to the first record take 49 bytes; less would read the same batch again.
+    if (length < 49)
+      throw new KafkaError("the broker sent a response this client can't read");
     const crc = r.i32() & 0xffffffff;
     if (crc32c(r.bytes.slice(r.at, end), 0) !== crc)
       throw new KafkaError("a record batch fails its CRC-32C check", 2);
@@ -1520,6 +1537,9 @@ function readBatches(
         },
       });
     }
+    // Records that run into the next batch would be read again as its own.
+    if (r.at > end)
+      throw new KafkaError("the broker sent a response this client can't read");
     r.at = end;
   }
 }

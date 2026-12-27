@@ -141,6 +141,20 @@ export function composedMoves(
   return out;
 }
 
+// A file's text `now` laid out by its map `moves`, so that each kept position reads what is there
+// now; what no kept position maps to is blank.
+export function keptText(
+  now: string,
+  moves: Ref<[usize, usize, usize][]>,
+): string {
+  let out = "";
+  for (const [a, b, x] of moves.toSorted(
+    (p, q) => (p[0] as i64) - (q[0] as i64),
+  ))
+    out = out.padEnd(a) + now.slice(x as i64, (x + (b - a)) as i64);
+  return out;
+}
+
 // The first kept position past every one a file's map, or its text `length` long, has used, where
 // a body read again is put.
 export function spillFrom(
@@ -159,7 +173,7 @@ export function spillFrom(
 // them at the parameter, outside the body's text, so they can't be moved with it.
 export function takenBodies(
   given: Stmt[],
-  wanted: Ref<{ owner: string | undefined; name: string; whole: boolean }[]>,
+  wanted: Ref<{ owner: string | undefined; name: string }[]>,
   prologues: Ref<NodeSet<Stmt>>,
 ): Replaced[] | undefined {
   let statements = given;
@@ -173,11 +187,8 @@ export function takenBodies(
       const w = wanted.find((w) => w.owner === undefined && w.name === named);
       if (w === undefined) continue;
       if (d.body === undefined) return undefined;
-      if (w!.whole)
-        out.push({ owner: undefined, name: named, statements: [], func: d });
-      else if (d.body!.length > 0 && prologues.has(d.body![0]!))
-        return undefined;
-      else out.push({ owner: undefined, name: named, statements: d.body! });
+      if (d.body!.length > 0 && prologues.has(d.body![0]!)) return undefined;
+      out.push({ owner: undefined, name: named, statements: d.body! });
       continue;
     }
     if (d.kind !== "class" || d.name === undefined) continue;

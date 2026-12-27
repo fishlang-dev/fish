@@ -248,6 +248,23 @@ function singlePattern(c: Mut<Cursor>): Pattern {
     return templatePattern(c);
   if (c.at("/") || c.at("/=")) return regexPattern(c);
   if (c.at("[")) return matchArray(c);
+  // The absent value, as `null` is, rather than a name to bind.
+  if (c.at("undefined")) {
+    const { start, end } = c.next();
+    return {
+      id: nextId(c.ids),
+      kind: "literal",
+      value: {
+        id: nextId(c.ids),
+        kind: "ident",
+        name: "undefined",
+        start,
+        end,
+      },
+      start,
+      end,
+    };
+  }
   const literal = literalValue(c);
   if (literal !== undefined) {
     const value = literal!;
@@ -346,7 +363,7 @@ function templatePattern(c: Mut<Cursor>): Pattern {
   if (e.kind !== "template") throw c.error("parser.template", []);
   let holes: Pattern[] = [];
   for (const x of e.exprs) {
-    if (x.kind !== "ident")
+    if (x.kind !== "ident" || x.name === "undefined")
       throw catalogued("E0003", "parser.templateHoles", [], x.start, x.end);
     if (x.name === "_")
       holes.push({
@@ -488,7 +505,8 @@ function matchObject(c: Mut<Cursor>): Pattern {
         if (
           typeof key !== "string" ||
           keyStart.kind !== "ident" ||
-          isReserved(key)
+          isReserved(key) ||
+          key === "undefined"
         )
           throw c.error("parser.expected", [":"]);
         value = {

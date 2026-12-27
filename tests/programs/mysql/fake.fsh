@@ -63,7 +63,7 @@ function native(salt: Ref<u8[]>): u8[] {
 
 function cachingSha2(salt: Ref<u8[]>): u8[] {
   const stage1 = sha256(PASSWORD);
-  return xor(stage1, sha256(joined(sha256(sha256(stage1.clone())), salt)));
+  return xor(stage1, sha256(joined(sha256(stage1.clone()), salt)));
 }
 
 function ok(affected: i64, insertId: i64, status: i64): u8[] {
@@ -148,9 +148,17 @@ function row(id: i64, named: boolean, note: string | null, good: boolean, score:
   return out;
 }
 
-// The rows the SELECT gives for its parameter: two for 0, one with a null name for 99, none else.
+// The rows the SELECT gives for its parameter: two for 0, one with a null name for 99, one
+// whose name says it is as long as an i64 holds for 98, none else.
 function rows(from: i64): u8[][] {
   if (from === 0) return [row(1, true, null, true, 1.25, [1, 2], [11, 232, 7, 5, 6, 7, 8, 9, 32, 161, 7, 0], "3.50"), row(2, true, "blue", false, -0.5, [], [4, 178, 7, 1, 1], "-1.00")];
+  if (from === 98) {
+    let huge: u8[] = [0, 0, 0];
+    add(huge, le(4, 8));
+    huge.push(0xfe);
+    add(huge, le(9223372036854775807, 8));
+    return [huge];
+  }
   if (from === 99) return [row(3, false, null, false, 0.0, [], [0], "0.00")];
   return [];
 }
@@ -251,7 +259,8 @@ async function login(s: Mut<Session>): Promise<boolean> throws IoError | AbortEr
   let hello: u8[] = [10];
   add(hello, cstring("8.0.36-fake"));
   add(hello, le(7, 4));
-  const salt = scramble(1);
+  // go-sql-driver/mysql's test scramble, whose answer for this password the test holds.
+  const salt: u8[] = [10, 47, 74, 111, 75, 73, 34, 48, 88, 76, 114, 74, 37, 13, 3, 80, 82, 2, 23, 21];
   add(hello, salt.slice(0, 8));
   hello.push(0);
   const caps: i64 = 1 | 2 | 4 | 8 | 0x200 | 0x2000 | 0x8000 | 0x10000 | 0x20000 | 0x40000 | 0x80000 | 0x200000;
@@ -284,6 +293,7 @@ async function login(s: Mut<Session>): Promise<boolean> throws IoError | AbortEr
   }
   console.log("login", user, database.length > 0 ? "to " + database : "to no database");
   let right = token.toHex() === cachingSha2(salt).toHex();
+  if (right) console.log("caching_sha2_password:", token.toHex());
   if (user === "native") {
     const second = scramble(40);
     let change: u8[] = [0xfe];
@@ -324,6 +334,13 @@ async function serving(session: Session, quits: Channel<string>): Promise<void> 
         const sql = new TextDecoder().decode(p.slice(1));
         if (!sql.includes(";")) {
           console.log("fake:", sql);
+          if (sql === "SELECT too_long") {
+            // A column whose first field says it is as long as an i64 goes.
+            const count: u8[] = [1];
+            const wrong: u8[] = [0xfe, 255, 255, 255, 255, 255, 255, 255, 127];
+            await s.send([count, wrong]);
+            continue;
+          }
           if (sql === "COMMIT" || sql === "ROLLBACK") s.inTransaction = false;
           else if (sql === "BEGIN") s.inTransaction = true;
           await s.send([ok(0, 0, s.status())]);

@@ -462,7 +462,7 @@ class URL {
 
   // The query now: none once changed params are empty.
   private query(): string | null {
-    if (this.searchParams.__urlChanged.get()) {
+    if (this.searchParams.__urlChanged.load()) {
       const text = this.searchParams.toString();
       return text.length === 0 ? null : text;
     }

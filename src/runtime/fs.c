@@ -253,6 +253,20 @@ int64_t fsh_rt_fd_read(int64_t fd, uint8_t *at, int64_t length, int64_t position
   return n < 0 ? -errno : n;
 }
 
+// A file's bytes from position put on the end of a byte array, count of them, or fewer when the file
+// ends or a read fails first.
+void fsh_rt_fd_append(int64_t fd, int64_t position, int64_t count, fsh_array *a) {
+  if (count <= 0) return;
+  fsh_array_room(a, count, 1);
+  while (count > 0) {
+    int64_t n = fsh_rt_fd_read(fd, (uint8_t *)a->data + a->length, count, position);
+    if (n <= 0) return;
+    a->length += n;
+    position += n;
+    count -= n;
+  }
+}
+
 int64_t fsh_rt_fd_write(int64_t fd, const uint8_t *at, int64_t length, int64_t position) {
   ssize_t n;
   do n = position < 0 ? write((int)fd, at, (size_t)length) : pwrite((int)fd, at, (size_t)length, (off_t)position);
@@ -262,6 +276,12 @@ int64_t fsh_rt_fd_write(int64_t fd, const uint8_t *at, int64_t length, int64_t p
 
 static double fsh_stat_ms(struct timespec t) {
   return (double)t.tv_sec * 1000 + (double)t.tv_nsec / 1e6;
+}
+
+// Whether a descriptor's file keeps a position a read can leave where it was, as a pipe doesn't.
+int32_t fsh_rt_fd_seekable(int64_t fd) {
+  struct stat st;
+  return fstat((int)fd, &st) == 0 && (S_ISREG(st.st_mode) || S_ISBLK(st.st_mode));
 }
 
 // What Stats holds: size, mode, kind (1 a file, 2 a directory, 3 a link, 0 anything else), nlink,
@@ -306,6 +326,36 @@ int64_t fsh_rt_path_stat(const char *path, int64_t follow, int64_t *out, double 
   return 0;
 }
 
+// A regular file opened to be sent, and what Stats holds of it: its descriptor, -2 when the process
+// or the system has none left, or -1 for anything else. O_NONBLOCK keeps a FIFO put there from
+// holding the open; it also refuses a file another process holds a lease on, which is waited for.
+int64_t fsh_rt_fd_open_file(const char *path, int64_t *out, double *times) {
+#ifdef _WIN32
+  int64_t fd = fsh_rt_fd_open(path, O_RDONLY, 0);
+#else
+  int64_t fd = fsh_rt_fd_open(path, O_RDONLY | O_NONBLOCK, 0);
+  if (fd == -EWOULDBLOCK && fsh_rt_path_stat(path, 1, out, times) == 0 && out[2] == 1) fd = fsh_rt_fd_open(path, O_RDONLY, 0);
+#endif
+  if (fd < 0) return fd == -EMFILE || fd == -ENFILE ? -2 : -1;
+  if (fsh_rt_fd_stat(fd, out, times) == 0 && out[2] == 1) return fd;
+  close((int)fd);
+  return -1;
+}
+
+#if !defined(_WIN32) && !defined(__wasi__)
+#include <sys/resource.h>
+#endif
+
+// Whether a descriptor is in the lower half of those the process may have. The lowest one free is
+// always given, so keeping only these open leaves the upper half to connections.
+int64_t fsh_rt_fd_low(int64_t fd) {
+#if !defined(_WIN32) && !defined(__wasi__)
+  struct rlimit l;
+  if (getrlimit(RLIMIT_NOFILE, &l) == 0) return (rlim_t)fd < l.rlim_cur / 2;
+#endif
+  return fd < 128;
+}
+
 // fs.constants' open flags, by their place in the list std's constants reads them in.
 int64_t fsh_rt_fd_open_flag(int64_t which) {
   static const int64_t flags[] = {O_RDONLY, O_WRONLY, O_RDWR, O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_NOFOLLOW, O_SYNC};
@@ -323,8 +373,8 @@ static int fsh_full_fsync(int fd) {
 #endif
 
 // ftruncateSync, fchmodSync, fsyncSync, closeSync and fdatasyncSync on a bare descriptor, by
-// which: 0, or -errno. macOS declares no fdatasync, so it syncs the whole file there, as fsyncSync
-// does.
+// which: 0, or -errno. macOS and Windows have no fdatasync, so it syncs the whole file there, as
+// fsyncSync does.
 // close's EINTR has still closed it, as libuv takes it. Which 5 is lockFileSync's flock, value
 // 1 for shared, 2 for exclusive and 3 to unlock, plus 4 not to wait; Windows and WASI have none.
 int64_t fsh_rt_fd_call(int64_t which, int64_t fd, int64_t value) {
@@ -427,7 +477,13 @@ void fsh_rt_mmap_unmap(int64_t at, int64_t length) {
 // holds the descriptor in flight from just before its system call until just after, so a close
 // from another task can't free the number for reuse under it: the close then falls to the last
 // call to finish.
-typedef struct fsh_fd { int64_t count; int64_t fd; int64_t busy; int32_t closing; pthread_mutex_t lock; } fsh_fd;
+typedef struct fsh_fd {
+  int64_t count;
+  int64_t fd;
+  int64_t busy;
+  int32_t closing;
+  pthread_mutex_t lock;
+} fsh_fd;
 
 fsh_fd *fsh_rt_fd_hold(int64_t fd) {
   fsh_fd *f = fsh_rt_alloc(sizeof *f);
@@ -437,6 +493,18 @@ fsh_fd *fsh_rt_fd_hold(int64_t fd) {
   f->closing = 0;
   pthread_mutex_init(&f->lock, NULL);
   return f;
+}
+
+// The file's own position, moved by `by` when it is still at from, or from is below 0; -2 when it
+// is elsewhere, and -1 for a file closed or with no position.
+int64_t fsh_rt_fd_move(fsh_fd **f, int64_t by, int64_t from) {
+  pthread_mutex_lock(&(*f)->lock);
+  int fd = (int)(*f)->fd;
+  off_t at = fd < 0 ? -1 : lseek(fd, 0, SEEK_CUR);
+  if (at >= 0 && from >= 0 && at != (off_t)from) at = -2;
+  else if (at >= 0 && by != 0) at = lseek(fd, (off_t)by, SEEK_CUR);
+  pthread_mutex_unlock(&(*f)->lock);
+  return at;
 }
 
 // The descriptor, or -1 once close was called. A borrowed block crosses as the place holding it.
@@ -1004,12 +1072,232 @@ int32_t fsh_rt_fs_utimes(fsh_str *path, double atime, double mtime, int32_t foll
   return result;
 }
 
+#ifdef _WIN32
 // An entry another process removed since the walk listed it is gone already, which is no failure.
 static int fsh_remove_one(const char *path, const struct stat *st, int kind, struct FTW *walk) {
   (void)st;
   (void)kind;
   (void)walk;
   return remove(path) != 0 && errno != ENOENT;
+}
+
+static int fsh_remove_tree(const char *path, int link) {
+  (void)link;
+  return nftw(path, fsh_remove_one, 16, FTW_DEPTH | FTW_PHYS);
+}
+#else
+// Each entry is removed through the directory it was listed in, held open, and a directory entered
+// only when it isn't a link. A path would be resolved again at each step, so a folder swapped for a
+// link part way would have the link's target emptied in its place.
+struct fsh_doomed { DIR *dir; dev_t dev; ino_t ino; char *names; size_t at, size; };
+
+// The innermost directories kept open. One above them is closed, and opened again as the ".." of
+// the one inside it, only if it is the same directory.
+#ifdef __wasi__
+#define FSH_DOOMED_OPEN SIZE_MAX // a preopened directory's ".." can't be opened
+#else
+#define FSH_DOOMED_OPEN 16
+#endif
+
+// Opens for looking entries up alone, which needs no permission to list the directory.
+#if defined(O_PATH)
+#define FSH_O_LOOKUP O_PATH
+#elif defined(O_SEARCH)
+#define FSH_O_LOOKUP O_SEARCH
+#else
+#define FSH_O_LOOKUP O_RDONLY
+#endif
+
+// An entry another process removed since it was listed is gone already, which is no failure. One it
+// swapped for a link or a file is removed itself.
+static int fsh_remove_at(int dir, const char *name, int flags) {
+  if (dir == -1) return -1; // dirfd failed, and set errno
+  if (unlinkat(dir, name, flags) == 0 || errno == ENOENT) return 0;
+  return flags != 0 && errno == ENOTDIR ? fsh_remove_at(dir, name, 0) : -1;
+}
+
+static int fsh_doomed_open(struct fsh_doomed *f, int dir, const char *name, int flags) {
+  struct stat st;
+  if (dir == -1) return -1;
+  int fd = openat(dir, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | flags);
+  if (fd < 0) return -1;
+  if (fstat(fd, &st) != 0 || !(f->dir = fdopendir(fd))) {
+    int failed = errno;
+    close(fd);
+    errno = failed;
+    return -1;
+  }
+  f->dev = st.st_dev;
+  f->ino = st.st_ino;
+  return 0;
+}
+
+static void fsh_doomed_free(struct fsh_doomed *f) {
+  int failed = errno;
+  if (f->dir) closedir(f->dir);
+  free(f->names);
+  errno = failed;
+}
+
+// Opens a directory and lists it whole, since removing entries while reading them can skip some.
+static int fsh_doomed_enter(struct fsh_doomed *f, int dir, const char *name) {
+  memset(f, 0, sizeof *f);
+  if (fsh_doomed_open(f, dir, name, O_NOFOLLOW) != 0) return -1;
+  size_t room = 0;
+  for (;;) {
+    errno = 0;
+    struct dirent *e = readdir(f->dir);
+    if (!e) {
+      if (errno == 0) return 0;
+      break;
+    }
+    if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+    size_t n = strlen(e->d_name) + 1;
+    if (f->size + n > room) {
+      room = room * 2 + n + 256;
+      char *more = realloc(f->names, room);
+      if (!more) break;
+      f->names = more;
+    }
+    memcpy(f->names + f->size, e->d_name, n);
+    f->size += n;
+  }
+  fsh_doomed_free(f);
+  return -1;
+}
+
+// Opens the directory above the innermost again, from the top and through no link, where ".." didn't
+// lead there. Gives how many levels are left: fewer when another process removed one of them, which
+// takes all inside it, and none for the whole tree. One that isn't the directory left there is
+// refused, giving -1.
+static ptrdiff_t fsh_doomed_again(struct fsh_doomed *stack, size_t depth, int top, const char *name) {
+  for (size_t i = 0; i + 1 < depth; i++) {
+    struct fsh_doomed again = { 0 };
+    struct fsh_doomed *above = i > 0 ? &stack[i - 1] : NULL;
+    if (fsh_doomed_open(&again, above ? dirfd(above->dir) : top, above ? above->names + above->at : name, O_NOFOLLOW) != 0)
+      return errno == ENOENT ? (ptrdiff_t)i : -1;
+    if (again.dev != stack[i].dev || again.ino != stack[i].ino) {
+      closedir(again.dir);
+      errno = EBUSY;
+      return -1;
+    }
+    stack[i].dir = again.dir;
+    if (above) {
+      closedir(above->dir);
+      above->dir = NULL;
+    }
+  }
+  return (ptrdiff_t)depth;
+}
+
+static int fsh_remove_tree_at(int top, const char *name) {
+  struct fsh_doomed *stack = NULL;
+  size_t depth = 0, room = 0;
+  int parent = top, result = -1;
+  const char *entry = name;
+  int enter = 1;
+  for (;;) {
+    if (enter) {
+      if (depth == room) {
+        room = room * 2 + 16;
+        struct fsh_doomed *more = realloc(stack, room * sizeof *stack);
+        if (!more) break;
+        stack = more;
+      }
+      if (fsh_doomed_enter(&stack[depth], parent, entry) == 0) {
+        if (depth >= FSH_DOOMED_OPEN && stack[depth - FSH_DOOMED_OPEN].dir) {
+          closedir(stack[depth - FSH_DOOMED_OPEN].dir);
+          stack[depth - FSH_DOOMED_OPEN].dir = NULL;
+        }
+        depth++;
+      } else {
+        // One that can't be listed is still removed when it is empty.
+        int failed = errno;
+        if (fsh_remove_at(parent, entry, AT_REMOVEDIR) != 0) {
+          if (failed == EMFILE || failed == ENFILE || failed == ENOMEM) errno = failed;
+          break;
+        }
+        if (depth > 0) stack[depth - 1].at += strlen(entry) + 1;
+      }
+    }
+    if (depth == 0) {
+      result = 0;
+      break;
+    }
+    struct fsh_doomed *f = &stack[depth - 1];
+    if (f->at < f->size) {
+      parent = dirfd(f->dir);
+      entry = f->names + f->at;
+      struct stat st;
+      int there = fstatat(parent, entry, &st, AT_SYMLINK_NOFOLLOW) == 0;
+      if (!there && errno != ENOENT) break;
+      enter = there && S_ISDIR(st.st_mode);
+      if (enter) continue;
+      if (there && fsh_remove_at(parent, entry, 0) != 0) break;
+      f->at += strlen(entry) + 1;
+      continue;
+    }
+    enter = 0;
+    struct fsh_doomed *above = depth > 1 ? f - 1 : NULL;
+    if (above && !above->dir) {
+      struct fsh_doomed again = { 0 };
+      if (fsh_doomed_open(&again, dirfd(f->dir), "..", 0) == 0 && again.dev == above->dev && again.ino == above->ino) {
+        above->dir = again.dir;
+      } else {
+        if (again.dir) closedir(again.dir);
+        ptrdiff_t left = fsh_doomed_again(stack, depth, top, name);
+        if (left < 0) break;
+        if ((size_t)left < depth) {
+          while (depth > (size_t)left) fsh_doomed_free(&stack[--depth]);
+          if (depth > 0) stack[depth - 1].at += strlen(stack[depth - 1].names + stack[depth - 1].at) + 1;
+          continue;
+        }
+      }
+    }
+    fsh_doomed_free(f);
+    depth--;
+    if (fsh_remove_at(above ? dirfd(above->dir) : top, above ? above->names + above->at : name, AT_REMOVEDIR) != 0) break;
+    if (above) above->at += strlen(above->names + above->at) + 1;
+  }
+  while (depth > 0) fsh_doomed_free(&stack[--depth]);
+  int failed = errno;
+  free(stack);
+  errno = failed;
+  return result;
+}
+
+// The directory holding the tree is opened too, so the tree's own name is looked up in one place.
+// A '/' after the name would follow a link put there meanwhile, so it stays only when 'link' says
+// the name was a link to begin with, whose target is what it means.
+static int fsh_remove_tree(const char *path, int link) {
+  size_t end = strlen(path);
+  while (end > 0 && path[end - 1] == '/') end--;
+  size_t base = end;
+  while (base > 0 && path[base - 1] != '/') base--;
+  if (end == 0) return fsh_remove_tree_at(AT_FDCWD, path);
+  int top = AT_FDCWD, result = -1;
+  char *above = strndup(path, base), *name = strndup(path + base, end - base);
+  if (above && name && (base == 0 || (top = open(above, FSH_O_LOOKUP | O_DIRECTORY | O_CLOEXEC)) >= 0))
+    result = fsh_remove_tree_at(top, link ? path + base : name);
+  int failed = errno;
+  if (top >= 0) close(top);
+  free(above);
+  free(name);
+  errno = failed;
+  return result;
+}
+#endif
+
+// Whether a path ending in '/' names a link, which the '/' has every call follow.
+static int fsh_linked(char *path) {
+  size_t end = strlen(path);
+  while (end > 0 && path[end - 1] == '/') end--;
+  if (end == 0 || !path[end]) return 0;
+  struct stat st;
+  path[end] = 0;
+  int link = lstat(path, &st) == 0 && S_ISLNK(st.st_mode);
+  path[end] = '/';
+  return link;
 }
 
 // rmSync: a file, or with recursive a directory and all inside it; force passes over a missing
@@ -1019,6 +1307,7 @@ int32_t fsh_rt_fs_rm(fsh_str *path, int32_t recursive, int32_t force, fsh_str **
   if (!c) return fsh_fs_failed(error, EINVAL, "lstat", "");
   struct stat st;
   int32_t result = 1;
+  int link = fsh_linked(c);
   if (lstat(c, &st) != 0) {
     if (!(force && errno == ENOENT)) result = fsh_fs_failed(error, errno, "lstat", c);
   } else if (S_ISDIR(st.st_mode) && !recursive) {
@@ -1027,7 +1316,7 @@ int32_t fsh_rt_fs_rm(fsh_str *path, int32_t recursive, int32_t force, fsh_str **
     snprintf(message, size, "Path is a directory: rm returned EISDIR (is a directory) %s", c);
     result = fsh_io_parts(error, message, "ERR_FS_EISDIR", "rm", c);
     fsh_rt_free(message);
-  } else if ((S_ISDIR(st.st_mode) ? nftw(c, fsh_remove_one, 16, FTW_DEPTH | FTW_PHYS) : unlink(c)) != 0) {
+  } else if ((S_ISDIR(st.st_mode) ? fsh_remove_tree(c, link) : unlink(c)) != 0) {
     result = fsh_fs_failed(error, errno, "rm", c);
   }
   fsh_rt_free(c);

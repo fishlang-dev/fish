@@ -51,3 +51,21 @@ function main() {
   b.close();
   b.send(1);
 }
+// case: broadcast_null_message
+// expect: null
+// expect: a
+// expect: null
+// expect: b
+async function main() {
+  const b = new Broadcast<string | null>(4);
+  let r = b.subscribe();
+  b.send(null);
+  b.send("a");
+  b.send(null);
+  b.send("b");
+  try {
+    for (let i = 0; i < 4; i++) console.log(await r.receive());
+  } catch (e) {
+    console.log(e.message);
+  }
+}

@@ -7,11 +7,13 @@ import {
   type Instance,
   type Body,
 } from "./arenas.fsh";
+import { bodyWritten } from "./context.fsh";
 import type { Tables } from "./compilation.fsh";
 import type { Type } from "./typing.fsh";
 import { cancelHazards } from "./cancels.fsh";
 import { deadStores } from "./deadstores.fsh";
 import { lostCopies } from "./lostcopies.fsh";
+import { staleCopies } from "./stalecopies.fsh";
 import { catalogued, CompileError, noted } from "./diag.fsh";
 import { isTrue } from "./flow.fsh";
 import { walk, type AnyNode, type MacroSite, type NodeSet } from "./nodes.fsh";
@@ -25,7 +27,7 @@ import type {
   Span,
   Stmt,
 } from "./parser.fsh";
-import { stdModuleAt, textAt } from "./program.fsh";
+import { stdModuleAt, textAt, writtenAt } from "./program.fsh";
 import { STD_BASE } from "./std.fsh";
 import { isQueryCall } from "./taint.fsh";
 
@@ -201,6 +203,7 @@ export function warnings(
   all = all.concat(cancelHazards(tables, compiled));
   all = all.concat(deadStores(tables, compiled));
   all = all.concat(lostCopies(tables, compiled));
+  all = all.concat(staleCopies(tables, compiled));
   all.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   return all;
 }
@@ -525,10 +528,14 @@ function blockingIn(
   for (const at of i.calls.ids()) {
     const callee = i.calls.getById(at)!;
     // A closure written here is looked into on its own, at its calls.
-    const c = bodyOf(tables.arenas, tables.arenas.instanceOf(callee)).closure;
-    if (c !== undefined && c.parent === id) continue;
-    let chain = chainOf(tables, callee, chains);
+    const called = bodyOf(tables.arenas, tables.arenas.instanceOf(callee));
     const span = i.calls.spanById(at);
+    if (
+      called.closure?.parent === id &&
+      (called.blocking !== true || makes(called, span))
+    )
+      continue;
+    let chain = chainOf(tables, callee, chains);
     if (
       chain.length === 0 ||
       (entry && chain.length === 1) ||
@@ -566,6 +573,16 @@ function blockingIn(
     blockingIn(tables, c, entry, chains, out);
 }
 
+// Whether what a body records at `at` only makes the closure `b`, where it is written.
+function makes(b: Ref<Body>, at: Ref<Span | undefined>): boolean {
+  return (
+    b.closure !== undefined &&
+    at !== undefined &&
+    at.start === b.start &&
+    at.end === b.end
+  );
+}
+
 // The calls by which running an instance reaches a blocking function, from its own name to that
 // function's. Empty when it reaches none, and for an async function or a generator, whose call
 // only makes a future or a generator.
@@ -578,8 +595,8 @@ function chainOf(
   if (known !== undefined) return [...known];
   const b = bodyOf(tables.arenas, tables.arenas.instanceOf(id));
   if (b.blocking === true) {
-    chains.set(id, [b.name]);
-    return [b.name];
+    chains.set(id, [bodyWritten(b)]);
+    return [bodyWritten(b)];
   }
   chains.set(id, []);
   if (
@@ -595,8 +612,13 @@ function chainOf(
   const i = tables.arenas.instanceOf(id);
   let found: string[] = [];
   for (const at of i.calls.ids()) {
-    if (found.length === 0)
-      found = chainOf(tables, i.calls.getById(at)!, chains);
+    const callee = i.calls.getById(at)!;
+    const called = bodyOf(tables.arenas, tables.arenas.instanceOf(callee));
+    if (
+      found.length === 0 &&
+      !(called.blocking === true && makes(called, i.calls.spanById(at)))
+    )
+      found = chainOf(tables, callee, chains);
   }
   for (const c of inlineClosures(tables, id)) {
     if (found.length === 0) found = chainOf(tables, c, chains);
@@ -611,7 +633,7 @@ function chainOf(
 }
 
 // The sync closures written directly in a body, which run on its thread unless `spawnBlocking`
-// runs them.
+// runs them, or `@blocking` marks them, whose calls warn.
 function inlineClosures(tables: Ref<Tables>, id: InstanceId): InstanceId[] {
   let out: InstanceId[] = [];
   const i = tables.arenas.instanceOf(id);
@@ -628,6 +650,7 @@ function inlineClosures(tables: Ref<Tables>, id: InstanceId): InstanceId[] {
     if (
       b.async !== true &&
       b.generator !== true &&
+      b.blocking !== true &&
       !tables.blockingTasks.has(b.start)
     )
       out.push(c);
@@ -690,10 +713,12 @@ export function refuseUnstable(
 function unstableUse(tables: Ref<Tables>, callee: InstanceId, at: Span): void {
   const b = bodyOf(tables.arenas, tables.arenas.instanceOf(callee));
   if (b.unstable === undefined || inStd(tables, at.start)) return;
-  const user = tables.files.findLast((f) => at.start >= f.base);
+  const used = writtenAt(tables.files, at.start);
+  const declared = writtenAt(tables.files, b.start);
+  const user = tables.files.findLast((f) => used >= f.base);
   const owner = inStd(tables, b.start)
     ? undefined
-    : tables.files.findLast((f) => b.start >= f.base);
+    : tables.files.findLast((f) => declared >= f.base);
   if (user === undefined || (owner !== undefined && owner!.pkg === user!.pkg))
     return;
   const { name, feature, note } = b.unstable;
@@ -847,10 +872,10 @@ function unusedResults(
             : "Given";
       let args =
         called.mustUse !== undefined
-          ? [called.name]
+          ? [bodyWritten(called)]
           : e.kind === "new"
             ? [tables.typing.show(gives)]
-            : [tables.typing.show(gives), called.name];
+            : [tables.typing.show(gives), bodyWritten(called)];
       if (note !== "") args.push(note);
       out.set(
         e.start,

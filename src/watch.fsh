@@ -192,18 +192,20 @@ const RETRY_MS = 1000;
 
 // A change to one of `names` in `dir`, until `signal`. A watch that fails (no permission, out of
 // descriptors) is said once, then counts as a change every RETRY_MS, so the settle's comparison of
-// contents polls that directory instead of the loop spinning on it.
+// contents polls that directory instead of the loop spinning on it. The iterator is always run to
+// its end: fishc 0.1.5, which builds this one, leaves the files of one dropped midway open.
 // ponytail: fixed one-second poll, back off if many directories fail at once
 async function changeIn(
   dir: string,
   names: string[],
   signal: AbortSignal,
 ): Promise<Event> {
+  const seen = new AbortController();
   try {
-    for await (const e of watch(dir, { signal })) {
+    const until = AbortSignal.any([signal, seen.signal]);
+    for await (const e of watch(dir, { signal: until })) {
       const name = e.filename;
-      if (name === null || names.includes(basename(name)))
-        return { kind: "change" };
+      if (name === null || names.includes(basename(name))) seen.abort();
     }
   } catch (e) {
     const first = UNWATCHABLE.update((d): boolean => {
@@ -220,8 +222,13 @@ async function changeIn(
   return { kind: "change" };
 }
 
+async function joined(task: JoinHandle<Event>): Promise<Event> {
+  return await task;
+}
+
 // A change to any of `files`. A directory that doesn't exist can't be watched; a later build
-// watches it once it does.
+// watches it once it does. Each wait is a task, so one that loses a race still ends, and closes
+// what it opened, once `round` is aborted.
 export async function changes(
   files: Ref<string[]>,
   s: Ref<Signals>,
@@ -229,7 +236,8 @@ export async function changes(
 ): Promise<Event> {
   let waits: Promise<Event>[] = [];
   for (const [dir, names] of directories(files))
-    if (existsSync(dir)) waits.push(changeIn(dir, [...names], round.signal));
+    if (existsSync(dir))
+      waits.push(joined(spawn(changeIn(dir, [...names], round.signal))));
   const ending = round.signal;
   if (waits.length === 0) return await signalled(s, 1, ending);
   return await Promise.race(waits);

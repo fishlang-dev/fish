@@ -110,3 +110,11 @@ import { Database } from "std:bun:sqlite";
 function main() {
   console.log(new Database());
 }
+// case: bun_sqlite_handles_not_made_by_hand
+// error: an object literal can't build 'Handles' because '#made' is private
+// What a Statement is made from is read as addresses, so only the module can make it.
+import { Statement } from "bun:sqlite";
+
+function main() {
+  console.log(new Statement({ db: 4096, statement: 4096 }, "select 1").run());
+}

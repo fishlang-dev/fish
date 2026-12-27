@@ -516,7 +516,7 @@ facts.set("ended", String(how !== "timeout"));`,
 );
 
 test(
-  "a stream's write under way at SIGINT gets a second's grace, then the stream ends cleanly",
+  "a stream's write under way at SIGINT gets a second's grace, then the stream is cut with no last chunk",
   () => {
     const tmp = scratch("fish-shutdown-");
     const r = run(
@@ -526,7 +526,7 @@ test(
 const socket = await request(p, "GET / HTTP/1.1\r\nHost: h\r\n\r\n");
 await sleep(500);
 process.kill(pid(), "SIGINT");
-// Reading again within the second lets the blocked write and the last chunk go out.
+// Reading again within the second lets the blocked write go out whole.
 await sleep(200);
 const [how, bytes] = await drained(socket, 5000);
 facts.set("ended", String(how === "end"));
@@ -537,7 +537,7 @@ await exited();`,
     );
     same(fact(r, "ended"), "true", "whether the stream ended");
     assert(
-      fact(r, "tail").endsWith("\r\n0\r\n\r\n"),
+      fact(r, "tail").endsWith("yyyy\r\n"),
       `the stream ended with ${JSON.stringify(fact(r, "tail"))}`,
     );
     ended(r, "after serve\n", 0, null);
@@ -608,7 +608,10 @@ test(
 async function main(): Promise<void> throws IoError {
   const ctl = new AbortController();
   const server = await serve({ port: 0, hostname: "127.0.0.1", signal: ctl.signal, onListen: (info: ServeInfo) => console.error("listening " + String(info.port)) }, async (req: Request) => {
-    if (req.path === "/stop") ctl.abort();
+    if (req.path === "/stop") {
+      ctl.abort();
+      return new Response("stopping");
+    }
     return new Response(pieces());
   });
   await server.finished;

@@ -75,8 +75,9 @@ export class IdempotencyStore {
     });
   }
 
-  // Stores the response a claimed key's request gave, which mustn't be streamed, replayed until ttlMs after now.
-  finish(key: string, response: Ref<Response>, now: i64): void {
+  // Stores the response a claimed key's request gave, which mustn't be streamed, replayed until ttlMs
+  // after now. Given the time of the claim, does nothing once a later claim has taken the key.
+  finish(key: string, response: Ref<Response>, now: i64, claimed?: i64): void {
     const copy: StoredResponse = {
       status: response.status,
       statusText: response.statusText.clone(),
@@ -86,7 +87,7 @@ export class IdempotencyStore {
     };
     this.state.update((s) => {
       const had = s.entries.get(key);
-      if (had !== undefined)
+      if (had !== undefined && had.at === (claimed ?? had.at))
         s.entries.set(key, {
           fingerprint: had.fingerprint.clone(),
           at: now,
@@ -95,11 +96,35 @@ export class IdempotencyStore {
     });
   }
 
-  // Forgets a claimed key, so its next request runs again.
-  release(key: string): void {
+  // Forgets a claimed key, so its next request runs again. Given the time of the claim, does nothing
+  // once a later claim has taken the key.
+  release(key: string, claimed?: i64): void {
     this.state.update((s) => {
-      s.entries.delete(key);
+      const had = s.entries.get(key);
+      if (had !== undefined && had.at === (claimed ?? had.at))
+        s.entries.delete(key);
     });
+  }
+}
+
+// Forgets a claimed key when its request ends with no response stored: a 5xx or a streamed one, or a
+// handler that panicked or was dropped.
+class IdempotencyHold {
+  private state: shared<{ store: IdempotencyStore }>;
+  private key: string;
+  private claimed: i64;
+  stored: boolean = false;
+  constructor(
+    state: shared<{ store: IdempotencyStore }>,
+    key: string,
+    claimed: i64,
+  ) {
+    this.state = state;
+    this.key = key;
+    this.claimed = claimed;
+  }
+  [Symbol.dispose](): void {
+    if (!this.stored) this.state.store.release(this.key.clone(), this.claimed);
   }
 }
 
@@ -108,7 +133,8 @@ export class IdempotencyStore {
 // Idempotent-Replayed: true, to every later request with that key until ttlMs (a day by default)
 // has passed. A duplicate while the first still runs gets 409, or with wait its response once
 // there is one; the key on another method, path or body gets 422; an empty key, or one over 255
-// characters, gets 400. A 5xx or a streamed response isn't stored, so a retry runs again.
+// characters, gets 400. A 5xx or a streamed response isn't stored, and a handler that panics or is
+// dropped frees its key, so a retry runs again.
 // ponytail: a waiting duplicate polls every 10 ms; wake it from finish if many wait at once.
 export function idempotency(
   options: IdempotencyOptions = {},
@@ -137,10 +163,12 @@ export function idempotency(
       .update(req.method + " " + req.url + "\n")
       .update(body)
       .digest("hex");
-    let claim = state.store.claim(key, fingerprint, Date.now());
+    let claimed = Date.now();
+    let claim = state.store.claim(key, fingerprint, claimed);
     while (wait && claim.state === "busy") {
       await sleep(10);
-      claim = state.store.claim(key, fingerprint, Date.now());
+      claimed = Date.now();
+      claim = state.store.claim(key, fingerprint, claimed);
     }
     if (claim.state === "busy")
       return new Response(
@@ -158,9 +186,12 @@ export function idempotency(
       replay.headers.set("idempotent-replayed", "true");
       return replay;
     }
+    using hold = new IdempotencyHold(state.clone(), key.clone(), claimed);
     const res = await next(req);
-    if (res.status >= 500 || res.__streamed()) state.store.release(key);
-    else state.store.finish(key, res, Date.now());
+    if (res.status < 500 && !res.__streamed()) {
+      state.store.finish(key, res, Date.now(), claimed);
+      hold.stored = true;
+    }
     return res;
   };
 }

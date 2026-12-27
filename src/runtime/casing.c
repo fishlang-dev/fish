@@ -133,14 +133,20 @@ fsh_str *fsh_rt_str_case(fsh_str *s, int32_t upper) {
 enum { FSH_IDLE, FSH_QUEUED, FSH_RUNNING, FSH_NOTIFIED, FSH_DONE };
 
 typedef struct fsh_task fsh_task;
-typedef int32_t (*fsh_poll_fn)(fsh_task *task, void *frame);
+// With aborted set, a poll leaves whatever the frame waits on instead, passing on a wake it was given,
+// and gives 4.
+typedef int32_t (*fsh_poll_fn)(fsh_task *task, void *frame, int32_t aborted);
 typedef void (*fsh_drop_fn)(void *frame);
 struct fsh_task {
   int32_t state;
   int32_t outcome;
   // Polled on the blocking pool rather than by a worker: a spawnBlocking call's task.
   int32_t blocking;
-  // Set by its JoinHandle's abort(): its next poll drops its frame instead, and it ends with 4.
+  // Started where nothing awaits it, as an async function given as a callback returning nothing
+  // is, so the program stays until it is done.
+  int32_t started;
+  // Set by its JoinHandle's abort(): its next poll cancels what it awaits, its frame is
+  // dropped, and it ends with 4.
   int32_t aborted;
   int64_t refs;
   fsh_poll_fn poll;
@@ -163,6 +169,8 @@ struct fsh_task {
   int64_t created_ns;
   int64_t polls;
   uint32_t wait_seq;
+  // Whether its last poll was stopped at a loop's back-edge.
+  int32_t stopped;
   const char *awaiting;
   const char *await_site;
   int64_t await_target;
@@ -187,6 +195,10 @@ struct fsh_task {
 
 static int64_t fsh_now(void);
 static int64_t fsh_next_task_id = 0;
+// How many started tasks aren't done.
+static int64_t fsh_started_tasks = 0;
+// Set once the runtime has stopped, its threads joined and its tasks dropped.
+static int32_t fsh_ended = 0;
 
 static void *fsh_output(fsh_task *t) { return t->memory + t->frame_size; }
 

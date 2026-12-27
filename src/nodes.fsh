@@ -112,7 +112,7 @@ import {
   collectIdsNode,
   forEachChild,
   nodeIdOf,
-  visitAt,
+  visitFrom,
   type AnyNode,
   type NodeTypes,
 } from "./walk.fsh";
@@ -124,7 +124,7 @@ export type NodeOf<K extends keyof NodeTypes> = NodeTypes[K];
 // The node types a walk can start from: nodes, or arrays of them.
 export type RootKind = Exclude<keyof NodeTypes, "stmts">;
 
-// Reborrows `root` so `visitAt` can be called repeatedly in a loop.
+// Reborrows `root` so `visitFrom` can be called repeatedly in a loop.
 export function reborrowNode(root: Ref<AnyNode>): AnyNode {
   if (root.of === "typeNode") return { of: "typeNode", node: root.node };
   if (root.of === "expr") return { of: "expr", node: root.node };
@@ -155,19 +155,12 @@ export function reborrowNode(root: Ref<AnyNode>): AnyNode {
 // returning false skips those. Lists of statements are walked through, not given.
 export function walkWhile(root: AnyNode, each: (n: AnyNode) => boolean): void {
   let steps: usize[] = [];
-  while (true) {
-    const r = visitAt(reborrowNode(root), steps, 0, (n) => each(n));
-    if (r === 0) {
-      if (steps.length === 0) return;
-      const last = steps.pop()!;
-      steps.push(last + 1);
-    } else {
-      if (steps.length === 0) return;
-      steps.pop();
-      if (steps.length === 0) return;
-      const prev = steps.pop()!;
-      steps.push(prev + 1);
-    }
+  // A walk's calls nest as it moves on, so it starts again from the root now and then. Going at
+  // least as far each time as the way down is long keeps that from costing more than the walk.
+  let more = true;
+  while (more) {
+    const moves = steps.length + 64;
+    more = visitFrom(reborrowNode(root), steps, moves, (n) => each(n));
   }
 }
 
@@ -218,6 +211,8 @@ class Applier implements Replacements {
   renumber: boolean;
   by: i64;
   at: [usize, usize] | undefined;
+  // The span of each node by its id, for a tree whose nodes each take their own.
+  spans: Map<usize, [usize, usize]> | undefined;
   constructor(
     seen: Map<usize, usize>,
     assigned: Map<usize, usize>,
@@ -225,6 +220,7 @@ class Applier implements Replacements {
     renumber: boolean,
     by: i64,
     at?: [usize, usize],
+    spans?: Map<usize, [usize, usize]>,
   ) {
     this.seen = seen;
     this.assigned = assigned;
@@ -232,6 +228,10 @@ class Applier implements Replacements {
     this.renumber = renumber;
     this.by = by;
     this.at = at;
+    this.spans = spans;
+  }
+  spanFor(id: usize): [usize, usize] | undefined {
+    return this.spans === undefined ? this.at : this.spans!.get(id);
   }
   isEmpty(): boolean {
     return false;
@@ -246,7 +246,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markExpr(n);
@@ -255,7 +255,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -266,7 +266,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markStmt(n);
@@ -275,7 +275,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -286,7 +286,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markTypeNode(n);
@@ -295,7 +295,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -306,7 +306,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markTupleElement(n);
@@ -315,7 +315,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -326,7 +326,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markTypeMember(n);
@@ -335,7 +335,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -346,7 +346,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markObjectProp(n);
@@ -355,7 +355,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -366,7 +366,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markClassNode(n);
@@ -375,7 +375,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -386,7 +386,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markClassMember(n);
@@ -395,7 +395,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -406,7 +406,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markParam(n);
@@ -415,7 +415,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -426,7 +426,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markPattern(n);
@@ -435,7 +435,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -446,7 +446,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markMatchArm(n);
@@ -455,7 +455,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -466,7 +466,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markPatternProp(n);
@@ -475,7 +475,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -486,7 +486,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markSpecifier(n);
@@ -495,7 +495,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -506,7 +506,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markEnumMember(n);
@@ -515,7 +515,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -526,7 +526,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markSwitchCase(n);
@@ -535,7 +535,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -546,7 +546,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markDeclarator(n);
@@ -555,7 +555,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -566,7 +566,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markTypeParam(n);
@@ -575,7 +575,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -586,7 +586,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markTypeAlias(n);
@@ -595,7 +595,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -606,7 +606,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markInterface(n);
@@ -615,7 +615,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -626,7 +626,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     }
     const [id, mark] = markFunc(n);
@@ -635,7 +635,7 @@ class Applier implements Replacements {
         n,
         this.renumber ? this.assigned.get(id)! : id,
         this.by,
-        this.at,
+        this.spanFor(id),
       );
     return n;
   }
@@ -665,6 +665,36 @@ function makeRespan(root: AnyNode, at: Ref<Span>): Applier {
   ]);
 }
 
+function makePlacing(
+  root: AnyNode,
+  spans: Map<usize, [usize, usize]>,
+): Applier {
+  const [seen, _order, hasShared] = collectIds(root);
+  return new Applier(
+    seen,
+    new Map<usize, usize>(),
+    hasShared,
+    false,
+    0,
+    undefined,
+    spans,
+  );
+}
+
+// Gives each node in `tree` the span `spans` holds under its id.
+export function placeStmt(tree: Stmt, spans: Map<usize, [usize, usize]>): Stmt {
+  const a = makePlacing({ of: "stmt", node: tree }, spans);
+  return rebuiltStmt(tree, a);
+}
+
+export function placeClassMember(
+  tree: ClassMember,
+  spans: Map<usize, [usize, usize]>,
+): ClassMember {
+  const a = makePlacing({ of: "classMember", node: tree }, spans);
+  return rebuiltClassMember(tree, a);
+}
+
 // Gives every node in `tree` a fresh id. A node reached twice, as a shared object, keeps the
 // first one it got: nodes are told apart by their ids, which are all found before any changes, as
 // a fresh id could equal an old one. `next` gives the ids.
@@ -686,6 +716,17 @@ export function renumberStmts(
   const a = makeRenumber({ of: "stmts", node: tree }, next, by);
   rebuiltStmts(tree, a);
   return tree;
+}
+
+// As `renumberStmts`, giving each node's fresh id by the one it had as well.
+export function renumberWithIds(
+  tree: Stmt[],
+  next: () => usize,
+): { tree: Stmt[]; ids: Map<usize, usize> } {
+  let given = tree;
+  const a = makeRenumber({ of: "stmts", node: given }, next);
+  rebuiltStmts(given, a);
+  return { tree: given, ids: new Map<usize, usize>([...a.assigned]) };
 }
 
 export function renumberParam(tree: Param, next: () => usize): Param {
@@ -824,6 +865,15 @@ export class NodeMap<K extends Id, V> {
     this.nodeValues[0]!.set(id, value);
   }
 
+  // Gives each node of a renumbered tree, by the id it had, what its old id holds.
+  carry(this: Mut<this>, ids: Ref<Map<usize, usize>>): void {
+    if (this.size === 0) return;
+    for (const [from, to] of ids) {
+      const value = this.getById(from);
+      if (value !== undefined) this.setId(to, value);
+    }
+  }
+
   // The ids held, in the order they were first stored.
   ids(): usize[] {
     return this.nodeValues.length > 0 ? this.nodeValues[0]!.ids() : [];
@@ -836,7 +886,10 @@ export class NodeMap<K extends Id, V> {
   }
 
   delete(this: Mut<this>, node: Ref<K>): boolean {
-    const id = idOf(node);
+    return this.deleteId(idOf(node));
+  }
+
+  deleteId(this: Mut<this>, id: usize): boolean {
     if (this.nodes !== undefined) this.nodes.delete(id);
     return this.nodeValues.length > 0 && this.nodeValues[0]!.delete(id);
   }
@@ -924,6 +977,12 @@ export class NodeSet<K extends Id> {
     if (this.bare !== undefined) this.bare.add(id);
   }
 
+  // Marks each node of a renumbered tree whose old id is held.
+  carry(this: Mut<this>, ids: Ref<Map<usize, usize>>): void {
+    if (this.size === 0) return;
+    for (const [from, to] of ids) if (this.hasId(from)) this.addId(to);
+  }
+
   delete(this: Mut<this>, node: Ref<K>): boolean {
     const id = idOf(node);
     const bare = this.bare !== undefined && this.bare.delete(id);
@@ -992,6 +1051,12 @@ export class Generated {
 
   addId(this: Mut<this>, id: usize): void {
     this.nodes.add(id);
+  }
+
+  // Marks each node of a renumbered tree whose old id is held.
+  carry(this: Mut<this>, ids: Ref<Map<usize, usize>>): void {
+    if (this.nodes.size === 0) return;
+    for (const [from, to] of ids) if (this.hasId(from)) this.addId(to);
   }
 
   // Registers `site`, giving the number `at` takes for it.
@@ -1120,6 +1185,24 @@ export class Rewrites implements Replacements {
   // Whether `body`'s tree has been rebuilt, after which nothing writes to it.
   lowered(body: usize): boolean {
     return this.loweredAt.has(body);
+  }
+
+  // Whether a check of `body` is in progress.
+  inCheck(body: usize): boolean {
+    return this.checking.includes(body);
+  }
+
+  // Forgets the lists checking edited in `body`, and that its tree was rebuilt, once other
+  // statements take the place of those it held.
+  startOver(this: Mut<this>, body: usize): void {
+    this.loweredAt.delete(body);
+    const keys = this.listKeys.get(body);
+    if (keys === undefined) return;
+    for (const k of keys.slice()) {
+      this.lists.delete(k);
+      this.listAt.delete(k);
+    }
+    this.listKeys.delete(body);
   }
 
   // Whether the check in progress read its body other than as the body's tree holds it.
@@ -1786,4 +1869,22 @@ export function holdsNode(
     return !hit;
   });
   return hit;
+}
+
+// Whether a node waits or yields itself: an `await`, a `yield`, a `for await` loop, or an
+// `await using`, which waits as its block ends.
+export function pausesHere(n: Ref<AnyNode>): boolean {
+  if (n.of === "expr")
+    return (
+      n.node.kind === "yield" ||
+      (n.node.kind === "unary" && n.node.op === "await")
+    );
+  if (n.of !== "stmt") return false;
+  if (n.node.kind === "let") return n.node.keyword === "await using";
+  return (n.node.kind === "forOf" || n.node.kind === "forIn") && n.node.await;
+}
+
+// Whether a tree holds a pause, in the functions written in it too.
+export function holdsPause(at: AnyNode): boolean {
+  return holdsNode(at, (n) => pausesHere(n));
 }

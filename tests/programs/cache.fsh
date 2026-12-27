@@ -57,6 +57,13 @@ function main() {
   const again = lists.getOrSet("l", () => [3]);
   console.log(JSON.stringify(again), calls, first.length);
 }
+// case: cache_get_or_set_async_loader
+// error: argument of type '() => Promise<i64>' is not assignable to parameter of type '() => i64'
+import { Cache } from "std:cache";
+async function main() {
+  const c = new Cache<string, i64>();
+  console.log(await c.getOrSet("a", async () => { return 1; }));
+}
 // case: cache_stampede
 // expect: user 1
 // expect: user 1
@@ -121,4 +128,25 @@ async function main(): Promise<void> throws TaskPanic {
   console.log(ra);
   console.log(rb);
   console.log(s.cache.get("k"));
+}
+// case: cache_null_value
+// expect: 1 1 true null
+// A null the loader gave is kept, not loaded again.
+import { Cache } from "std:cache";
+async function find(loads: Ref<Atomic<i64>>): Promise<string | null> {
+  loads.add(1);
+  return null;
+}
+async function main() {
+  const users = new Cache<string, string | null>();
+  const loads = shared({ plain: new Atomic(0), later: new Atomic(0) });
+  for (let i = 0; i < 3; i++) {
+    const n = loads.clone();
+    users.getOrSet("a", (): string | null => {
+      n.plain.add(1);
+      return null;
+    });
+    await users.getOrSetAsync("b", find(loads.later));
+  }
+  console.log(loads.plain.load(), loads.later.load(), users.has("a"), users.get("b"));
 }

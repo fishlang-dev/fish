@@ -32,6 +32,7 @@ export function startsWith(
     // A union that leads back to itself keeps a large member in a block of its own.
     if (byteSize(typing, held) > INLINE_BYTES && typing.holdsRecursive(stored))
       return false;
+    if (typing.keptWhole(held) !== typing.keptWhole(given)) return false;
     return (
       whole.members.indexOf("null") === start.members.indexOf("null") &&
       startsWith(typing, held, given)
@@ -58,6 +59,16 @@ export function startsWith(
       return false;
   }
   return true;
+}
+
+// Whether a pointer to a `from` is one to a `to` as it is: the base an instance starts with, or the
+// fields an object does.
+export function pointsAt(typing: Mut<Typing>, from: Type, to: Type): boolean {
+  return (
+    typing.lower(from) === typing.lower(to) ||
+    (typing.kindOf(from) === "class" && typing.isSubclass(from, to)) ||
+    startsWith(typing, from, to)
+  );
 }
 
 // How many 64-bit words a union's payload takes: enough for its largest member.
@@ -96,6 +107,8 @@ const INLINE_BYTES: usize = 56;
 // freely, which a block can't be. Nothing about the union's other members counts: what narrowing
 // reads a union as has fewer members, or a recursive one's in its place, and must hold the same
 // member the same way, since reading makes no block.
+// A member holding a Cell, a Lock or an Atomic in itself is kept so in every union, since what a
+// narrowed union or a `!` reads would otherwise be a copy, which changes apart from it.
 function largeMembers(
   typing: Ref<Typing>,
   t: UnionType,
@@ -103,16 +116,22 @@ function largeMembers(
 ): Type[] {
   const r = typing.recUnion(t);
   if (r.unknown === true) return [];
+  const recursive = typing.holdsRecursive(t);
   let large: Type[] = [];
   for (const m of r.members) {
     const held = typing.unboxed(m);
+    if (typing.keptWhole(held)) {
+      large.push(m);
+      continue;
+    }
+    if (!recursive) continue;
     if (typeof held === "string") continue;
     const o = typing.recRef(held);
     if (o.kind !== "object" || o.tuple === true || o.match === true) continue;
     if (size(typing, held, memo)[0] > INLINE_BYTES && needsDrop(typing, held))
       large.push(m);
   }
-  return large.length > 0 && typing.holdsRecursive(t) ? large : [];
+  return large;
 }
 
 // Has each union hold its large members as pointers to them, as every later look at its members
@@ -126,6 +145,7 @@ export function boxMembers(typing: Mut<Typing>): void {
     const all = typing.unionTypes();
     if (seen === all.length) break;
     for (const t of all.slice(seen as i64)) {
+      typing.orderAsRead(t);
       const large = largeMembers(typing, t, memo);
       if (large.length > 0) typing.boxIn(t, large);
     }
@@ -173,7 +193,7 @@ function measured(
   if (t === "f32") return [4, 4];
   if (t === "f64") return [8, 8];
   if (t === "boolean") return [1, 1];
-  if (t === "null" || t === "never") return [0, 1];
+  if (t === "null" || t === "never" || t === "void") return [0, 1];
   if (t === "string" || t === "bigint") return [8, 8];
   if (r === undefined) return [0, 1];
   if (
@@ -187,6 +207,7 @@ function measured(
     r.kind === "recursive"
   )
     return [8, 8];
+  if (typing.heldFrame(t)) return [8, 8];
   // The tag is padded to the 8-byte alignment of the payload words, even when there are none.
   if (r.kind === "union")
     return [8 + 8 * wordsOf(typing, t as UnionType, memo), 8];

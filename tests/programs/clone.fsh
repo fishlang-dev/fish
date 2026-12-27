@@ -196,3 +196,182 @@ function main() {
 // expect: a1 1 b1 c1
 // expect: changed 2 b1
 // expect: changed last c1
+
+// case: a_temporary_cloned_into_its_owner
+// The clone of a temporary counts the same text again, and both counts are given up, whatever
+// takes the clone.
+class Page {
+  path: string;
+  size: bigint;
+  constructor(path: string, size: bigint) {
+    this.path = path;
+    this.size = size;
+  }
+  longer(than: string): boolean {
+    return this.path.length > than.length;
+  }
+}
+
+function page(): Page {
+  return new Page("a".repeat(100), 10n ** 40n);
+}
+
+function take(s: string): usize {
+  return s.length;
+}
+
+function both(a: string, b: string): usize {
+  return a.length + b.length;
+}
+
+function same<T>(x: T): T {
+  return x;
+}
+
+function main(): void {
+  const g = shared(page());
+  const r = new Rc(page());
+  console.log(
+    take(g.path.clone()),
+    take(r.path.clone()),
+    take("b".repeat(50).clone()),
+  );
+  // expect: 100 100 50
+  console.log(
+    both(g.path.clone(), r.path.clone()),
+    take(g.path.clone().clone()),
+  );
+  // expect: 200 100
+  console.log(same(g.size.clone()) === same(BigInt(r.size)));
+  // expect: true
+  const next = shared(new Page(g.path.clone(), r.size.clone()));
+  console.log(next.path.length, page().longer(g.path.clone()));
+  // expect: 100 false
+  const list = [g.path.clone(), r.path.clone()].with(0, g.path.clone());
+  console.log(list.length);
+  // expect: 2
+  let seen = new Map<string, string>();
+  seen.set(g.path.clone(), r.path.clone());
+  console.log(seen.size);
+  // expect: 1
+  const base = { path: "x", n: 1 };
+  const over = { ...base, path: g.path.clone() };
+  const under = { path: g.path.clone(), ...base };
+  console.log(over.path.length, under.path.length);
+  // expect: 100 1
+}
+
+// case: a_cloned_temporary_dropped_by_a_panic
+// expect: caught
+class Page {
+  path: string;
+  constructor(path: string) {
+    this.path = path;
+  }
+}
+
+function missing(p: Mut<Page>, n: i64): Mut<Page> {
+  if (n > 0) panic("no page");
+  return p;
+}
+
+async function write(n: i64): Promise<void> {
+  const g = shared(new Page("a".repeat(100)));
+  let p = new Page("x");
+  missing(p, n).path = g.path.clone();
+}
+
+async function main(): Promise<void> {
+  const h = spawn(write(1));
+  try {
+    await h.join();
+  } catch (e) {
+    console.log("caught");
+  }
+}
+
+// case: a_clone_nothing_reads
+// expect: 50 1 1 50
+class Page {
+  path: string;
+  constructor(path: string) {
+    this.path = path;
+  }
+}
+
+interface Sized {
+  size(): i64;
+}
+
+class Text {
+  text: string;
+  constructor(text: string) {
+    this.text = text;
+  }
+  size(): i64 {
+    return this.text.length as i64;
+  }
+}
+
+function main(): void {
+  const s = "a".repeat(50);
+  s.clone();
+  "b".repeat(50).clone();
+  const list = [s.clone()];
+  list.clone();
+  const page = shared(new Page(s.clone()));
+  page.clone();
+  page.path.clone();
+  const sized: Dyn<Sized> = new Text(s.clone());
+  sized.clone();
+  const found = list.at(0);
+  found?.clone();
+  let seen = new Map<string, string>();
+  seen.set(s.clone(), s.clone());
+  seen.clone();
+  console.log(s.length, list.length, seen.size, sized.size());
+}
+
+// case: an_optional_closure_or_dyn_cloned
+// expect: 43 44
+// expect: own
+// expect: 50 50
+interface Sized {
+  size(): i64;
+}
+
+class Text {
+  text: string;
+  constructor(text: string) {
+    this.text = text;
+  }
+  size(): i64 {
+    return this.text.length as i64;
+  }
+  clone(): Text {
+    console.log("own");
+    return new Text(this.text.clone());
+  }
+}
+
+function made(n: usize): () => i64 {
+  const s = "x".repeat(n);
+  return () => s.length as i64;
+}
+
+function maybe(n: usize): (() => i64) | null {
+  return n > 0 ? made(n) : null;
+}
+
+function text(): Dyn<Sized> | null {
+  return new Text("a".repeat(50));
+}
+
+function main(): void {
+  const first = maybe(43)?.clone() ?? made(44);
+  const second = maybe(0)?.clone() ?? made(44);
+  console.log(first(), second());
+  const one = text();
+  const two = one?.clone();
+  console.log(one?.size() ?? 0, two?.size() ?? 0);
+}

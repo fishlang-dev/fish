@@ -22,7 +22,7 @@ import { liftsExplained } from "./lifts.fsh";
 // fails with the code and one that compiles.
 export type Explained = {
   title: string;
-  long?: { text: string; example: string; fixed: string };
+  long?: { text: string; example?: string; fixed?: string };
 };
 
 export const CODES: Record<string, Explained> = {
@@ -484,7 +484,7 @@ async function main() {
   E0303: {
     title: "a value that can't cross to another thread",
     long: {
-      text: `A value that can't safely cross to another thread is given to something that may run there: a 'spawn'ed task, a 'shared' value, a 'Channel'. A borrow of a local or a 'Cell' would let two threads reach the same memory without a lock, and a '@rust.local' Rust value stays on the thread that made it.
+      text: `A value that can't safely cross to another thread is given to something that may run there: a 'spawn'ed task, a 'shared' value, a 'Channel'. A borrow of a local or a 'Cell' would let two threads reach the same memory without a lock, and a '@rust.local' Rust value stays on the thread that made it. A top-level 'const' is one value for the whole program, so one holding a 'Cell' or an 'Rc' can't be read by what a task, a timer or a server's handler runs.
 
 TypeScript runs on one thread, so it has no such rule; Fish's runtime runs tasks on every core.
 
@@ -758,7 +758,7 @@ async function main(): Promise<void> {
     title:
       "request data reaching the text of an SQL query, a shell command or raw HTML",
     long: {
-      text: `A value read from a request, its URL, headers, parameters or body, reaches a place that reads text as code: the SQL text of std:sqlite's and std:postgres's queries, the command 'execSync' gives a shell, or the markup 'Html.raw' takes as it is. Whoever sends the request then decides what the query, the command or the page does. Data is followed through variables, concatenation, templates, arrays, objects, the functions it is passed to and the closures that capture it. A value whose type can hold no text, such as a number parsed from the request, or one chosen from literals, holds none of it.
+      text: `A value read from a request, its URL, headers, parameters or body, reaches a place that reads text as code: the SQL text of a query std:sqlite, bun:sqlite, std:postgres or std:mysql runs, a transaction's too, the command 'execSync' or 'spawnSync("sh", ["-c", command])' gives a shell (seen only where the shell, its options and the array are literals in the call), or the markup 'Html.raw' takes as it is. Whoever sends the request then decides what the query, the command or the page does. Data is followed through variables, concatenation, templates, arrays, objects, the functions it is passed to and the closures that capture it. A value whose type can hold no text, such as a number parsed from the request, or one chosen from literals, holds none of it.
 
 TypeScript checks no such thing; injection there is found by review, linters or at run time.
 
@@ -880,7 +880,19 @@ or more, a division or remainder by zero or of the least value by -1, an index o
 proof holds for debug builds, where overflow panics, so the mark means the same in release.
 
 A '@noPanic' function may call only other '@noPanic' functions, each proven on its own, and std's
-integer 'wrapping', 'checked' and 'saturating' methods, 'Math.min' and 'Math.max'.
+integer 'wrapping', 'checked' and 'saturating' methods, 'Math.min' and 'Math.max'. An 'await' must
+be of a '@noPanic' async function's promise.
+
+What the language calls by itself counts too: a '[Symbol.dispose]' as a value is dropped or
+overwritten, an 'equals' behind '===', a 'from' that wraps an error, the first read of a 'lazy'
+const. These can't be marked, so each is proven where it runs. A value whose disposer can't be
+proven may still pass through, as long as it is returned or handed on rather than dropped.
+A parameter only read can be taken as a 'Ref', which drops nothing.
+
+Reading a top-level const made on its first read, since it couldn't be computed while compiling,
+is refused by 'fishc build'; 'fishc check' doesn't compute consts, so it doesn't report it.
+
+What a check proved is forgotten once the value is changed or lent as 'Mut'.
 
 The ranges come from integer types, 'Range<min, max>' refinements, constants, conditions checked
 on the way, and array lengths compared against. Running out of memory or stack isn't a panic and
@@ -1002,6 +1014,15 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E0909: { title: "a source file larger than the compiler takes" },
   E0910: {
     title: "a dependency using a capability it doesn't state or isn't granted",
+    long: {
+      text: `A dependency may only reach outside the program, to files, the network, other processes, C or unsafe code, when its own fish.toml lists that capability and the program's fish.toml grants it. What a package reaches itself is charged to it: in its functions, in a static method it calls on a type it was given, and in what its macros write.
+
+What a package's functions return is trusted, as any library's is: the program chooses what to do with it. So is a macro that only stands around a function of the program's: it may log, time, check the arguments, answer for a body that failed, or return or throw first, and then the body never runs. What it calls after the body may throw too, so a caller that tries again runs the body again.
+
+A macro is charged for what the program's own function does when it takes the body apart, runs it in a loop or more than once, has a 'throw' of its own or gives another result after it, changes what it works with, or, in a class that acts, adds members or uses 'this'.
+
+To fix it, grant the capability if the package should have it, have the macro keep the body whole and in one place, or move the code that acts into a function without the macro.`,
+    },
   },
   E0911: {
     title:
@@ -1245,6 +1266,53 @@ function main() {
 }`,
     },
   },
+  W0022: {
+    title: "a change a closure that took its copy earlier doesn't see",
+    long: {
+      text: `An async arrow, a timer's callback and a closure kept to run later each take their own copy of
+a number, a string or another value that copies, when they are made. In TypeScript they read the
+variable itself, so a change made to it afterwards reaches them. Here it doesn't, and something
+after this change runs such a closure. It is a warning, so the program still builds; turn it off as
+'stale-copy'.
+
+Once an async closure has been called, only what it reads after its first 'await' warns, as
+TypeScript's has read the rest by then.
+
+To fix it, keep the value in an 'Atomic', or a 'Lock' for one that isn't an integer or a boolean, in
+a 'shared' value: the closure holds a 'clone()' of it, so both use the same one. Write 'move' before
+the closure if it is meant to keep the value it had.`,
+      example: `async function main(): Promise<void> {
+  let count: i64 = 0;
+  const report = async () => console.log(count);
+  count = 5;
+  await report();
+}`,
+      fixed: `async function main(): Promise<void> {
+  const state = shared({ count: new Atomic(0) });
+  const seen = state.clone();
+  const report = async () => console.log(seen.count.load());
+  state.count.store(5);
+  await report();
+}`,
+    },
+  },
+  // Given by a js build alone, so it has no example another build warns about.
+  W0023: {
+    title: "functions a js build leaves running",
+    long: {
+      text: `'Promise.race' and 'Promise.any' give the first result, and 'Promise.all' fails with the first
+error, as do 'withTimeout' and others of std's that use them. A native build then drops the other
+functions, which stops each at the 'await' it is waiting on. JavaScript has no way to stop one, so in
+a module '--target js' writes each runs to its end: what it does after its 'await' still happens, its
+'finally' runs when it ends, the program ends only after it does, and an error it throws by then is
+lost, as with any JavaScript promise. It is a warning, so the module is still written; turn it off as
+'unstopped'.
+
+If what such a function does later mustn't happen, have it check for that itself after each 'await',
+as with a flag in an object it was given that the caller sets once it stops waiting, or await the
+functions one at a time.`,
+    },
+  },
   W0003: { title: "a route left out of the OpenAPI document" },
   W0005: {
     title: "a reference-counted type that can hold itself",
@@ -1353,7 +1421,7 @@ function main() {
 '@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
 names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
 warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
-'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store', 'regex-blowup' or 'lost-copy', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store', 'regex-blowup', 'lost-copy' or 'stale-copy', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
 warning, so the program still builds.
 
 ESLint reports the same with '--report-unused-disable-directives'.
@@ -1470,6 +1538,19 @@ async function main() throws IoError {
     },
   },
   W0021: { title: "a message one locale's catalog has and another lacks" },
+  // Given by a js build alone, as W0023 is.
+  W0024: {
+    title: "an export the js target leaves out of the module",
+    long: {
+      text: `A module '--target js' writes for a program with a 'main' gives JavaScript the names the program
+exports. One it can't give, such as a generic function, whose every type of argument has an instance
+of its own, or a function using what only the native runtime has, is left out, and the program itself
+still runs. The message says why. It is a warning, so the module is still written; turn it off as
+'js-export'. A library, built with '--lib', is refused instead, since its exports are all it is for.
+
+To give JavaScript the name, export what the message suggests, as one function for each type.`,
+    },
+  },
   W0020: {
     title: "a database query inside a loop over query results",
     long: {
@@ -1574,7 +1655,10 @@ export function explain(code: string): string | undefined {
       .join("\n");
   const fails = name.startsWith("W") ? "warns" : "fails";
   const lifts = name === "E0801" ? `\n\n${liftsExplained()}` : "";
-  return `${head}\n\n${found.long.text}\n\nFor example, this ${fails}:\n\n${indent(found.long.example)}\n\nand this compiles:\n\n${indent(found.long.fixed)}${lifts}`;
+  // One that takes several packages to show has no program here.
+  const { text, example, fixed } = found.long;
+  if (example === undefined || fixed === undefined) return `${head}\n\n${text}`;
+  return `${head}\n\n${text}\n\nFor example, this ${fails}:\n\n${indent(example)}\n\nand this compiles:\n\n${indent(fixed)}${lifts}`;
 }
 
 // The explanation of `code` without its examples, in markdown, as an editor's hover shows it, or

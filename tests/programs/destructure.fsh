@@ -811,3 +811,426 @@ class P { n: i64 = 1; }
 export function eat(_p: P) {}
 function mk(): P[][] { return [[new P()]]; }
 function main() { for (const [p] of mk()) { console.log(p.n); eat(p); } }
+
+// case: destructure_generic_elements_holding_null
+// expect: 1 2
+// expect: 3 null
+// expect: null null
+// expect: null x
+// expect: 3 7 null
+// expect: 3 null
+// expect: null null
+// expect: 3 | 7 null
+// expect: null | 7 null
+function own<T>(v: T): T {
+  return v;
+}
+function pair<T>(x: T, y: T): void {
+  const [a, b] = [own(x), own(y)];
+  console.log(a, b);
+}
+function skip<T>(x: T, y: T): void {
+  let [a, n, b] = [own(x), 7, own(y)];
+  console.log(a, n, b);
+}
+function nested<T>(x: T, y: T): void {
+  const [[a], [b]] = [[own(x)], [own(y)]];
+  console.log(a, b);
+}
+function rest<T>(x: T): void {
+  const [a, ...others] = [own(x), 7, null];
+  console.log(a, "|", others[0], others[1]);
+}
+function main(): void {
+  pair<i64>(1, 2);
+  pair<i64 | null>(3, null);
+  pair<null>(null, null);
+  pair<string | null>(null, "x");
+  skip<i64 | null>(3, null);
+  nested<i64 | null>(3, null);
+  nested<null>(null, null);
+  rest<i64 | null>(3);
+  rest<null>(null);
+}
+
+// case: destructure_taken_elements_holding_null
+// expect: true 2
+// expect: empty
+// expect: 1 true
+class Box {
+  v: i64;
+  constructor(v: i64) {
+    this.v = v;
+  }
+}
+function boxes(): (Box | null)[] {
+  return [null, new Box(2)];
+}
+function first(n: i64): i64 {
+  const [a, b] = [n > 0 ? new Box(n) : null, null];
+  return a === null || b !== null ? 0 : a.v;
+}
+function main(): void {
+  const [a, b] = boxes();
+  console.log(a === null, b === null ? 0 : b.v);
+  const [c] = [boxes()[0] === null ? null : new Box(3)];
+  console.log(c === null ? "empty" : "full");
+  console.log(first(1), first(0) === 0);
+}
+
+// case: destructure_past_the_end_of_elements_holding_null
+// expect: true
+// panic: index out of bounds: the array has no element at index 1
+class Box {
+  v: i64 = 1;
+}
+function boxes(): (Box | null)[] {
+  return [null];
+}
+function main(): void {
+  const [a] = boxes();
+  console.log(a === null);
+  const [b, c] = boxes();
+  console.log(b === null, c === null);
+}
+
+// case: destructure_literal_each_name_its_own_type
+// expect: 1 true 2
+// expect: 1 null
+// expect: 6 4
+// expect: 3 1
+// expect: 4 true 1 9
+class Box {
+  v: i64;
+  constructor(v: i64) {
+    this.v = v;
+  }
+}
+function maybe(v: i64): Box | null {
+  return v > 1 ? new Box(v) : null;
+}
+function parts(): [Box, Box | null] {
+  const [a, b] = [new Box(3), maybe(1)];
+  return [a, b];
+}
+function main(): void {
+  const [a, b, c] = [new Box(1), maybe(1), maybe(2)];
+  console.log(a.v, b === null, c === null ? 0 : c.v);
+  const [s, n] = ["x", null];
+  console.log(s.length, n);
+  const [add, m] = [(x: i64) => x + 1, 4];
+  console.log(add(5), m);
+  const [p, q] = parts();
+  console.log(p.v, q === null ? 1 : q.v);
+  let [d, e] = [new Box(1), maybe(2)];
+  d = new Box(4);
+  e = null;
+  const [f, g = 9] = ["x"];
+  console.log(d.v, e === null, f.length, g);
+}
+
+// case: destructure_literal_nested_spread_and_rest
+// expect: 1 true x
+// expect: 1 5 6 2
+// expect: 1 2 0
+// expect: 1 7
+// expect: 1 1 7
+// expect: 1 2 3
+class Box {
+  v: i64;
+  constructor(v: i64) {
+    this.v = v;
+  }
+}
+function maybe(v: i64): Box | null {
+  return v > 1 ? new Box(v) : null;
+}
+function boxes(): Box[] {
+  return [new Box(5), new Box(6)];
+}
+function main(): void {
+  const [[a, b], c] = [[new Box(1), maybe(1)], "x"];
+  console.log(a.v, b === null, c);
+  const [s, t, u, ...rest] = ["s", ...boxes(), new Box(7), new Box(8)];
+  console.log(s.length, t.v, u.v, rest.length);
+  const [d, e, ...none] = [new Box(1), maybe(2)];
+  console.log(d.v, e === null ? 0 : e.v, none.length);
+  let [f, ...more] = ["f", 6];
+  more.push(7);
+  console.log(f.length, more[1]);
+  const {
+    p: [g, h = 7],
+    q,
+  } = { p: [new Box(1)], q: "q" };
+  console.log(g.v, q.length, h);
+  const [[i, ...js], k] = [[new Box(1), new Box(9), new Box(9)], 3];
+  console.log(i.v, js.length, k);
+}
+
+// case: destructure_literal_nested_arrays_moved_out
+// expect: 5 6 x
+// expect: 5 1 null
+class Box {
+  v: i64;
+  constructor(v: i64) {
+    this.v = v;
+  }
+}
+function boxes(): Box[] {
+  return [new Box(5), new Box(6)];
+}
+function pair(): [Box[], string] {
+  return [boxes(), "x"];
+}
+function main(): void {
+  const [[a, b], c] = pair();
+  console.log(a.v, b.v, c);
+  const [[d, ...rest], e] = [boxes(), null];
+  console.log(d.v, rest.length, e);
+}
+
+// case: destructure_literal_order_and_drops
+// expect: make a
+// expect: make b
+// expect: make c
+// expect: make d
+// expect: a c
+// expect: make e
+// expect: make f
+// expect: caught
+// expect: 6 6
+const made = new Atomic(0);
+const gone = new Atomic(0);
+class Named {
+  name: string;
+  constructor(name: string) {
+    console.log("make", name);
+    made.add(1);
+    this.name = name;
+  }
+  [Symbol.dispose](): void {
+    gone.add(1);
+  }
+}
+function fails(): Named throws Error {
+  throw new Error("no");
+}
+function kept(): void {
+  const [a, , [c]] = [
+    new Named("a"),
+    new Named("b"),
+    [new Named("c"), new Named("d")],
+  ];
+  console.log(a.name, c.name);
+}
+function thrown(): void throws Error {
+  const [a, [b, c]] = [new Named("e"), [new Named("f"), fails()]];
+  console.log(a.name, b.name, c.name);
+}
+function main(): void {
+  kept();
+  try {
+    thrown();
+  } catch {
+    console.log("caught");
+  }
+  console.log(made.load(), gone.load());
+}
+
+// case: destructure_literal_in_a_generic_function
+// expect: s 2
+// expect: null 3
+// expect: 5 4
+// expect: 1
+// expect: 1 7 8
+class Box {
+  v: i64;
+  constructor(v: i64) {
+    this.v = v;
+  }
+}
+function first<T>(x: T, n: i64): T {
+  const [a, b] = [x, n + 1];
+  console.log(b);
+  return a;
+}
+function shown<T>(x: T, n: i64): void {
+  const [[a], b] = [[x], n + 1];
+  console.log(a, b);
+}
+function split<T, U>(x: T, ys: U[]): U[] {
+  const [_x, ...rest] = [x, ...ys];
+  return rest;
+}
+function main(): void {
+  shown("s", 1);
+  shown<i64 | null>(null, 2);
+  const [box, n] = [new Box(5), 4];
+  console.log(box.v, n);
+  const [y, z] = split(box, [7, 8]);
+  console.log(first(1, 0) === 1 ? 1 : 0, y, z);
+}
+
+// case: destructure_literal_rows_of_a_loop
+// expect: 1 false
+// expect: 3 true
+// expect: 1 2
+// expect: 2 0
+// expect: 1 x 3
+// expect: 2 y 4
+class Box {
+  v: i64;
+  constructor(v: i64) {
+    this.v = v;
+  }
+}
+function maybe(v: i64): Box | null {
+  return v > 1 ? new Box(v) : null;
+}
+function main(): void {
+  for (const [a, b] of [
+    [new Box(1), maybe(2)],
+    [new Box(3), null],
+  ])
+    console.log(a.v, b === null);
+  for (const [a, ...rest] of [["x", 1, 2], ["yy"]])
+    console.log(a.length, rest.length);
+  for (const [[a, b], c] of [
+    [[new Box(1), "x"], 2],
+    [[new Box(2), "y"], 3],
+  ])
+    console.log(a.v, b, c + 1);
+}
+
+// case: destructure_literal_too_short_a_spread
+// expect: 1
+// panic: index out of bounds: the array has no element at index 1
+class Box {
+  v: i64 = 1;
+}
+function main(): void {
+  const none: Box[] = [];
+  const [a] = [new Box(), ...none];
+  console.log(a.v);
+  const [b, c] = [new Box(), ...none];
+  console.log(b.v, c.v);
+}
+
+// case: destructure_literal_number_takes_a_later_type
+// A number written in a literal takes the integer type a later use needs, as `let n = 0` does.
+// expect: 3
+// expect: 5 5
+// expect: 2 1
+// expect: 5 7
+// expect: 3 2
+// expect: 3 9 4
+// expect: 3 0
+// expect: 1 8 7
+// expect: 6
+// expect: 2 1
+class Cursor {
+  at: usize = 0;
+  skip(this: Mut<this>, xs: Ref<i64[]>): void {
+    let [step, seen] = [0, this.at];
+    step = xs.length;
+    this.at = seen + step;
+  }
+}
+function search<T>(sorted: T[], want: usize): usize {
+  let [lo, hi] = [0, sorted.length];
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (mid < want) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+function main(): void {
+  const xs: i64[] = [5, 6, 7];
+  let [n, best] = [xs.length, 0];
+  best = n;
+  console.log(best);
+  const x: i32 = 5;
+  let [a, b] = [x, 0];
+  b = x;
+  console.log(a, b);
+  let [lo, hi] = [0, xs.length];
+  while (lo < hi) {
+    lo++;
+    hi--;
+  }
+  console.log(lo, hi);
+  let [i, j] = [0, 2];
+  console.log(xs[i], xs[j]);
+  let { from, to: end } = { from: 0, to: 2 };
+  from = xs.length;
+  console.log(from, xs.slice(0, end).length);
+  let [[c], { d }, e = 1] = [[0], { d: 9 }, 4];
+  c = xs.length;
+  console.log(c, d, e);
+  let [late, kept] = [0, 0];
+  const set = () => {
+    late = xs.length;
+  };
+  set();
+  console.log(late, kept);
+  const outer = 7;
+  {
+    let [p, q, r] = [1, 0, outer];
+    q = p + r;
+    console.log(p, q, r);
+  }
+  let cursor = new Cursor();
+  cursor.skip(xs);
+  cursor.skip(xs);
+  console.log(cursor.at);
+  console.log(search([1, 2, 3], 2), search(["a", "b"], 1));
+}
+
+// case: destructure_literal_numbers_of_two_types
+// error: type 'i32' is not assignable to type 'usize'
+function main(): void {
+  const xs = [1, 2];
+  const small: i32 = 5;
+  let [a, b] = [0, 1];
+  a = xs.length;
+  a = small;
+  console.log(a, b);
+}
+
+// case: destructure_literal_default_for_undefined
+// expect: 5 2
+// expect: 1 10 2
+// expect: x x
+// expect: 3 s
+// expect: 7 8
+function given<T>(d: T): T {
+  const [a = d] = [undefined];
+  return a;
+}
+function main(): void {
+  const [a = 5, b = 6] = [undefined, 2];
+  console.log(a, b);
+  let calls = 0;
+  const next = () => {
+    calls++;
+    return calls;
+  };
+  const [c = next(), d = next(), e = next()] = [undefined, 10, undefined];
+  console.log(c, d, e);
+  const [f = "x", g = f] = [undefined, undefined];
+  console.log(f, g);
+  console.log(given(3), given("s"));
+  const { k = 7, l = 6 } = { k: undefined, l: 8 };
+  console.log(k, l);
+}
+
+// case: null_guard_on_what_is_never_null
+// error: this comparison appears to be unintentional because the types 'Box' and 'null' have no overlap
+class Box {
+  v: i64 = 1;
+}
+function main(): void {
+  const [a] = [new Box(), null];
+  if (a !== null) console.log(a.v);
+}

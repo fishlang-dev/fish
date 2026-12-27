@@ -4,10 +4,12 @@ import {
   type BodyId,
   type ClassId,
   type InstanceId,
+  type TreeId,
   emptyTables,
   type Instance,
   type Body,
   type ClassInfo,
+  sameFunction,
 } from "./arenas.fsh";
 import {
   cloneSignature,
@@ -52,6 +54,7 @@ import {
   digest,
   isNumeric,
   type RegexType,
+  type CallbackType,
   type FunctionType,
   type Bound,
   type ClassType,
@@ -200,7 +203,7 @@ function wrapsForever<H extends InstancingHost>(
   let same: usize = 0;
   let cur: InstanceId | undefined = id;
   for (let i: usize = 0; cur !== undefined && i < 1000; i++) {
-    if (arenas.instanceOf(cur!).body === instance.body) same++;
+    if (sameFunction(arenas, cur!, id)) same++;
     cur =
       host.instancingState.causes.get(cur!)?.from ??
       bodyOf(arenas, arenas.instanceOf(cur!)).closure?.parent;
@@ -265,7 +268,7 @@ function instanceChain<H extends InstancingHost>(
     const body = host.tables.arenas.instanceOf(steps[i]!).body;
     let before: InstanceId | undefined = undefined;
     for (let j = i + 1; j < steps.length && before === undefined; j++)
-      if (host.tables.arenas.instanceOf(steps[j]!).body === body)
+      if (sameFunction(host.tables.arenas, steps[j]!, steps[i]!))
         before = steps[j]!;
     const shown = argumentsShown(host, steps[i]!, before);
     const name = host.tables.arenas.bodyOf(body).name;
@@ -550,6 +553,7 @@ export function infer(
     }
     if (
       earlier !== undefined &&
+      tables.typing.paramTarget(earlier) !== tables.typing.paramTarget(arg) &&
       !(
         tables.typing.sameLowered(earlier, arg) &&
         tables.typing.sameLowered(arg, earlier)
@@ -648,12 +652,7 @@ export function infer(
           at,
         );
     }
-    if (
-      a.returns !== "void" ||
-      node.returns.kind !== "ref" ||
-      !names.has(node.returns.name)
-    )
-      infer(tables, declared, node.returns, a.returns, names, bindings, at);
+    infer(tables, declared, node.returns, a.returns, names, bindings, at);
     if (node.throws !== undefined && a.throws !== undefined)
       infer(tables, declared, node.throws, a.throws, names, bindings, at);
     return;
@@ -1260,6 +1259,10 @@ export class InstancingState {
   // inferred, which a recheck compares with what the edited program infers.
   borrowCandidates: Candidate[] = [];
   inferredBorrows: string = "";
+  // Generic bodies holding closures, as written, by their tree, and those a check started over on,
+  // which each instance checks from a copy of its own.
+  written = new Map<TreeId, Stmt[]>();
+  startedOver = new Set<TreeId>();
   // Class members so checked, by where they are written, which every instance of a generic class
   // shares, so each instance's own body for the member sees its class's type arguments too.
   perInstanceMembers = new Set<usize>();
@@ -1272,6 +1275,8 @@ export class InstancingState {
   // instances a program has are those its roots reach through these.
   requestFrom: usize[] = [];
   requestTo: usize[] = [];
+  // Those only a pass thrown away asked for, never checked.
+  abandoned = new Set<InstanceId>();
   // Why each instance a generic's call made exists, which an instantiation that never ends lists.
   causes = new Map<InstanceId, Cause>();
 
@@ -1322,7 +1327,7 @@ export class Instancing<H extends InstancingHost> {
     argTypes: (Type | undefined)[],
     i: usize,
     at: Ref<Span>,
-  ): FunctionType | undefined {
+  ): CallbackType | undefined {
     const written =
       i < f.params.length && f.params[i]!.type !== undefined
         ? cloneTypeNode(f.params[i]!.type!)
@@ -1344,12 +1349,16 @@ export class Instancing<H extends InstancingHost> {
         given === undefined || typeof given === "string"
           ? undefined
           : this.host.tables.typing.rec(given);
-      if (r?.kind === "dyn")
-        return this.host.tables.typing.callableOf.get(r.of);
+      if (r?.kind === "dyn") {
+        const callable = this.host.tables.typing.callableOf.get(r.of);
+        return callable === undefined
+          ? undefined
+          : { type: callable, open: false };
+      }
       if (r?.kind !== "function") return undefined;
       if (r.generic !== undefined)
         throw unsupported("unsupported.genericFunctionTypesTypeArguments", at);
-      return given as FunctionType;
+      return { type: given as FunctionType, open: false };
     }
     if (written?.kind !== "function" || !this.generic(f.bodyId))
       return undefined;
@@ -1383,7 +1392,7 @@ export class Instancing<H extends InstancingHost> {
     if (f.scope !== undefined) for (const [n, t] of f.scope) scope.set(n, t);
     for (const [n, t] of this.explicitPlaceholders(f.bodyId)) scope.set(n, t);
     for (const [n, t] of bindings) {
-      const lowered = this.host.tables.typing.lowerKeepingBrands(t);
+      const lowered = this.host.tables.typing.lowerKeepingBrands(t, true);
       scope.set(
         n,
         explicit ? lowered : this.host.tables.typing.widenLet(lowered),
@@ -1434,7 +1443,7 @@ export class Instancing<H extends InstancingHost> {
       t.construct === true,
     );
     if (openError) this.host.tables.typing.openThrows.add(made);
-    return made;
+    return { type: made, open };
   }
 
   // A generic class's constructor lent a value as `Mut<T>` keeps its read-only fields too.
@@ -1727,6 +1736,8 @@ export class Instancing<H extends InstancingHost> {
     if (known !== undefined) {
       this.host.instancingState.requestFrom.push(asking);
       this.host.instancingState.requestTo.push(known as usize);
+      if (this.host.instancingState.abandoned.delete(known))
+        this.host.instancingState.pending.push(known);
       return this.host.tables.arenas.instanceOf(known);
     }
     // Every type parameter, implicit ones included, needs a concrete binding to compile.
@@ -2062,17 +2073,15 @@ export class Instancing<H extends InstancingHost> {
         continue;
       }
       const lentAs = this.host.instancingState.lent.get(f.bodyId)!.get(i);
-      own.set(
-        `#${i}`,
-        implicitArgument(
-          this.host,
-          args[i]!,
-          argTypes[i]!,
-          meant,
-          lentAs,
-          inferredRef(f.params[i]!),
-        ),
+      const stands = implicitArgument(
+        this.host,
+        args[i]!,
+        argTypes[i]!,
+        meant,
+        lentAs,
+        inferredRef(f.params[i]!),
       );
+      own.set(`#${i}`, startedAtCalls(this.host.tables.typing, stands, meant));
       const given = argTypes[i]!;
       const r =
         typeof given === "string"
@@ -2115,20 +2124,19 @@ export class Instancing<H extends InstancingHost> {
           comptimeName(f.params[i]!),
           this.host.comptimeArgument(args[i]!),
         );
-    // A type argument holding a pattern keeps it, so the instance's parameters still ask for it;
-    // one holding no type parameter keeps how its fields were spelled, which printing and JSON
-    // read.
+    // A type argument holding a pattern keeps it, so the instance's parameters still ask for it,
+    // but not a type parameter of the caller's, as nothing checks an instance made with one. One
+    // holding no type parameter keeps how its fields were spelled, which printing and JSON read.
     let lowered = new Map<string, Type>();
     for (const [name, t] of own)
       lowered.set(
         name,
-        this.host.tables.typing.holdsPattern(t) ||
-          this.host.instancingState.concreteness.concrete(
-            this.host.tables.typing,
-            t,
-          )
+        this.host.instancingState.concreteness.concrete(
+          this.host.tables.typing,
+          t,
+        )
           ? t
-          : this.host.tables.typing.lowerKeepingBrands(t),
+          : this.host.tables.typing.lowerKeepingBrands(t, true),
       );
     // Every instance of the calling body shares the call's node, so each call resets it.
     if ([...own].some(([name, t]) => lowered.get(name) !== t))
@@ -2384,11 +2392,13 @@ export class Instancing<H extends InstancingHost> {
   // callers get a copy they may add to.
   /** @throws {CompileError} */
   private explicitPlaceholders(this: Mut<this>, id: BodyId): Map<string, Type> {
-    // An instance's own copy of a function checked per instance has its original's parameters.
-    const original = this.host.tables.arenas.bodyOf(id).copyOf;
+    // An instance's own copy of a function has its original's parameters.
+    const arenas: Ref<Arenas> = this.host.tables.arenas;
+    const original = arenas.bodyOf(id).copyOf;
     if (
       original !== undefined &&
-      perInstanceBody(this.host.tables, this.host.instancingState, original)
+      (arenas.bodyOf(original).id === arenas.bodyOf(id).id ||
+        perInstanceBody(this.host.tables, this.host.instancingState, original))
     )
       return this.explicitPlaceholders(original);
     let made = this.host.instancingState.explicit.get(id);
@@ -2968,14 +2978,19 @@ function implicitArgument<H extends InstancingHost>(
       !host.tables.typing.fits(type, bound))
   )
     return bound;
-  if (!host.tables.typing.fits(type, bound))
-    throw catalogued(
+  if (!host.tables.typing.fits(type, bound)) {
+    let err = catalogued(
       "E0101",
       "expr.argumentNotAssignable",
       shownBoth(host.tables.typing, type, bound),
       arg.start,
       arg.end,
     );
+    for (const r of host.tables.typing.whyNot(type, bound))
+      if (r.key === "fit.fieldMethod" || r.key === "fit.fieldAccessor")
+        err.notes.push(noted(r.key, [...r.args], arg.start, arg.end));
+    throw err;
+  }
   // A value leaving out an optional field is copied into the parameter's type, which fills
   // it in empty; a written reference can't be, but an inferred one reads a filled-in copy, as
   // the owned parameter it stands for took one.
@@ -2991,6 +3006,29 @@ function implicitArgument<H extends InstancingHost>(
   return arg.kind === "object" || (missing !== undefined && missing !== "")
     ? bound
     : type;
+}
+
+// A function giving a Promise, where one giving nothing is wanted, is taken as the stored callable,
+// whose calls each start it as a task: a body calling it as written would drop its future unrun.
+function startedAtCalls(typing: Mut<Typing>, given: Type, bound: Bound): Type {
+  const b = typing.recOf(bound);
+  if (b?.kind !== "function" || b.returns !== "void") return given;
+  const p = typing.recOf(given);
+  const held =
+    p?.kind === "param" && p.concrete === undefined
+      ? p.bound
+      : typing.lower(given);
+  const h = typing.recOf(held);
+  const called = h?.kind === "dyn" ? typing.callableOf.get(h.of) : held;
+  const signature = typing.recOf(called);
+  if (signature?.kind !== "closure" && signature?.kind !== "function")
+    return given;
+  const returns = typing.lower(signature.returns);
+  const r = typing.recOf(returns);
+  const promise = r?.kind === "dyn" ? r.of : returns;
+  return r?.kind === "future" || typing.promiseElement(promise) !== undefined
+    ? typing.stored(bound)
+    : given;
 }
 
 // Whether a type, lowered, is a generator.

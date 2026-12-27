@@ -44,6 +44,7 @@ import {
   type UnionType,
   type InteriorRecord,
   TypeMap,
+  TypeSet,
   ANY_REGEX,
   INTERIORS,
   type RecursiveType,
@@ -1196,6 +1197,17 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       : t;
   }
 
+  // A function that a function type or an interface's method gives back is a stored callable too,
+  // as one a declared function returns is.
+  /** @throws {CompileError} */
+  private givenBack(this: Mut<this>, node: Ref<TypeNode>): Type {
+    const t = this.resolveType(node);
+    const r = this.recOf(t);
+    return r?.kind === "function" && r.generic === undefined
+      ? this.host.tables.typing.stored(t)
+      : t;
+  }
+
   // What a function type's `throws` clause names, as a declared function's may name.
   /** @throws {CompileError} */
   private thrownBy(
@@ -1308,21 +1320,26 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     );
   }
 
+  // A type made while checking a generic body's definition, with each placeholder it names
+  // swapped for what the instance being checked binds it to.
+  /** @throws {CompileError} */
+  typeHere(this: Mut<this>, made: Type): Type {
+    let swap = new TypeMap<Type, Type>();
+    for (const u of this.host.tables.typing.partsOf(made, true)) {
+      const r = this.recOf(u);
+      const bound =
+        r?.kind === "param"
+          ? this.host.resolverState.scope.get(r.name)
+          : undefined;
+      if (bound !== undefined && bound !== u) swap.set(u, bound);
+    }
+    return swap.size > 0 ? this.host.replaced(made, swap) : made;
+  }
+
   /** @throws {CompileError} */
   resolveType(this: Mut<this>, t: Ref<TypeNode>): Type {
     const preset = this.host.tables.presetTypes.get(t);
-    if (preset !== undefined) {
-      let swap = new TypeMap<Type, Type>();
-      for (const u of this.host.tables.typing.partsOf(preset, true)) {
-        const r = this.recOf(u);
-        const bound =
-          r?.kind === "param"
-            ? this.host.resolverState.scope.get(r.name)
-            : undefined;
-        if (bound !== undefined && bound !== u) swap.set(u, bound);
-      }
-      return swap.size > 0 ? this.host.replaced(preset, swap) : preset;
-    }
+    if (preset !== undefined) return this.typeHere(preset);
     // `readonly T[]` is a shared borrow of an array.
     if (
       t.kind === "operator" &&
@@ -1418,7 +1435,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
           let params: Type[] = [];
           for (const p of t.params) names.push(signatureName(p));
           for (const p of t.params) params.push(this.callbackParam(p));
-          const returns = this.resolveType(t.returns);
+          const returns = this.givenBack(t.returns);
           fn = this.host.tables.typing.functionType(names, params, returns);
         } finally {
           this.host.resolverState.scope = outer;
@@ -1441,7 +1458,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         this.host.tables.typing.setRec(fn, r);
         return fn;
       }
-      const returns = this.resolveType(t.returns);
+      const returns = this.givenBack(t.returns);
       let names: string[] = [];
       for (const p of t.params) names.push(signatureName(p));
       let params: Type[] = [];
@@ -1823,7 +1840,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
               "unsupported.generatorsReturningReferences",
               written,
             );
-          returned = r;
+          returned = this.host.tables.typing.stored(r);
         }
       }
       const sends =
@@ -1833,10 +1850,26 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
           "unsupported.referencesSentIntoGenerators",
           t.args[2]!,
         );
-      const yields = this.resolveType(t.args[0]!);
+      // What a generator yields, returns or is sent is a value it holds, so a function type there
+      // is a stored callable.
+      const of = this.resolveType(t.args[0]!);
+      const yields = this.host.tables.typing.stored(of);
+      const sent =
+        sends === undefined ? undefined : this.host.tables.typing.stored(sends);
+      const described = this.recOf(sent);
+      if (described?.kind === "interface")
+        throw catalogued(
+          "E0115",
+          this.host.tables.typing.generated(sent!)
+            ? "resolve.generatorSendsGenerator"
+            : "resolve.generatorSendsInterface",
+          [described.name],
+          t.args[2]!.start,
+          t.args[2]!.end,
+        );
       return t.name === "Generator"
-        ? this.host.tables.typing.generatorInterface(yields, sends, returned)
-        : this.host.tables.typing.asyncGeneratorInterface(yields, sends);
+        ? this.host.tables.typing.generatorInterface(yields, sent, returned)
+        : this.host.tables.typing.asyncGeneratorInterface(yields, sent);
     }
     if (t.name === "Option") {
       if (t.args.length !== 1)
@@ -2046,11 +2079,12 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
           t.start,
           t.end,
         );
+      const gives = this.host.tables.typing.stored(args[0]!);
       if (t.name.startsWith("Async"))
-        return this.host.tables.typing.asyncGeneratorInterface(args[0]!);
+        return this.host.tables.typing.asyncGeneratorInterface(gives);
       return t.name === "Iterable"
-        ? this.host.tables.typing.iterableInterface(args[0]!)
-        : this.host.tables.typing.generatorInterface(args[0]!);
+        ? this.host.tables.typing.iterableInterface(gives)
+        : this.host.tables.typing.generatorInterface(gives);
     }
     if (t.name === "this")
       throw catalogued("E0105", "resolve.thisType", [], t.start, t.end);
@@ -2332,7 +2366,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       );
     }
     const to = this.resolveType(t.args[0]!);
-    if (to === "void")
+    const written: Ref<TypeNode> = t.args[0]!;
+    if (to === "void" && written.kind === "ref" && written.name === "void")
       throw catalogued("E0118", "resolve.borrowVoid", [], t.start, t.end);
     if (this.kindOf(to) === "function")
       throw unsupported("unsupported.referencesToFunctions", t);
@@ -2381,6 +2416,9 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     option = false,
   ): Type {
     const t = this.resolveType(node);
+    // A type parameter standing for `void` is `undefined` here.
+    if (t === "void" && node.kind === "ref" && node.name !== "void")
+      return "null";
     if (t === "void")
       throw catalogued("E0118", "resolve.unionVoid", [], node.start, node.end);
     const r = this.recOf(t);
@@ -3139,7 +3177,11 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       try {
         for (let k: usize = self ? 1 : 0; k < m.params.length; k++)
           params.push(this.paramType(m.params[k]!));
-        result = this.resolveType(returns);
+        // What a JS method gives back is JS's own.
+        result =
+          i.js !== undefined
+            ? this.resolveType(returns)
+            : this.givenBack(returns);
         if (m.throws !== undefined) throws = this.resolveType(m.throws);
       } finally {
         this.host.resolverState.scope = outer;
@@ -3279,7 +3321,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     );
     try {
       for (const p of m.params) params.push(this.paramType(p));
-      result = this.resolveType(m.returns!);
+      result = this.givenBack(m.returns!);
       if (m.throws !== undefined) throws = this.resolveType(m.throws!);
     } finally {
       this.host.resolverState.scope = outer;
@@ -4618,7 +4660,11 @@ export function channel(
   const of = typing.heldArgument(given);
   const held = typing.lower(of);
   const h = typeof held === "string" ? undefined : typing.rec(held);
-  if ((h?.kind === "union" && h.members.includes("null")) || held === "null") {
+  if (
+    (h?.kind === "union" && h.members.includes("null")) ||
+    held === "null" ||
+    held === "void"
+  ) {
     throw catalogued(
       "E0116",
       "resolve.channelNull",
@@ -4647,6 +4693,56 @@ export function channel(
     throw catalogued("E0303", key, [typing.show(blocker)], at.start, at.end);
   }
   return typing.blockType("Channel", of);
+}
+
+// What keeps a value from moving to another thread: a reference, which borrows from the
+// thread that made it, a raw pointer, which nothing checks, a Cell, which changes unlocked, or
+// an Rc or a Weak, whose counts do.
+export function unsentPart(typing: Ref<Typing>, t: Type): Type | undefined {
+  let seen = new TypeSet<Type>();
+  return unsentIn(typing, t, seen);
+}
+
+function unsentIn(
+  typing: Ref<Typing>,
+  t: Type,
+  seen: Mut<TypeSet<Type>>,
+): Type | undefined {
+  // A type holding itself is looked into once.
+  if (typeof t === "string" || seen.has(t)) return undefined;
+  seen.add(t);
+  const r = typing.rec(t);
+  if (
+    r.kind === "ref" ||
+    r.kind === "pointer" ||
+    (r.kind === "interior" && r.which === "Cell") ||
+    (r.kind === "shared" && r.which !== "shared") ||
+    (r.kind === "dyn" && typing.borrowing.has(r.of))
+  )
+    return t;
+  // A Rust type is Send, which the shim asserts, unless it is `@rust.local`.
+  const rust = rustClassOf(typing, t);
+  if (rust !== undefined) return rust.local ? t : undefined;
+  let parts: Type[] = [];
+  if (r.kind === "interior") parts.push(r.of);
+  else if (r.kind === "future" || r.kind === "generator") {
+    for (const f of r.params) parts.push(f.type);
+    // What an async generator's `next(x)` sends waits in its frame for the `yield` to take it.
+    if (r.kind === "generator" && r.sends !== undefined) parts.push(r.sends);
+  } else if (r.kind === "union") for (const m of r.members) parts.push(m);
+  else if (r.kind === "array" || r.kind === "fixed") parts.push(r.element);
+  else if (r.kind === "map") {
+    parts.push(r.key);
+    parts.push(r.value);
+  } else if (r.kind === "class" && r.base !== undefined) {
+    parts.push(r.base);
+    for (const f of r.fields) parts.push(f.type);
+  } else for (const f of typing.fieldsOf(t)) parts.push(f.type);
+  for (const part of parts) {
+    const found = unsentIn(typing, part, seen);
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }
 
 // Whether a part of a value can't cross to another thread: a reference, a raw pointer, a Cell,
@@ -4901,7 +4997,7 @@ export function placeholders<R extends BoundResolver>(
     scope.set(
       p.name,
       stands !== undefined
-        ? r.tables.typing.wrapped(p.name, bound, stands)
+        ? r.tables.typing.wrapped(p.name, bound, stands, within)
         : r.tables.typing.typeParameter(p.name, bound, within),
     );
   }

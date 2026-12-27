@@ -398,3 +398,61 @@ function main() throws TypeError {
   n.pathname = "q";
   console.log(n.href);
 }
+// case: url_const_in_tasks
+// expect: 0
+// expect: http://a.b/c?d=1&e=22
+const API = new URL("http://a.b/c?d=1&e=22");
+const LOST = new Atomic<i64>(0);
+async function w(): Promise<void> {
+  for (let i = 0; i < 500; i++)
+    if (API.searchParams.get("e") !== "22" || API.host !== "a.b") LOST.add(1);
+}
+async function main(): Promise<void> throws TaskPanic {
+  const a = spawn(w());
+  const b = spawn(w());
+  await a.join();
+  await b.join();
+  console.log(LOST.load());
+  console.log(API.href);
+}
+// case: url_const_in_a_route
+// expect: https://api.example.com/v1?k=1
+const API = new URL("https://api.example.com/v1?k=1");
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/", async (_r) => new Response(API.href));
+  const r = await app.handle(new Request("http://h/"));
+  console.log(await r.text());
+}
+// case: url_search_params_shared_by_tasks
+// expect: 201
+const SEEN = new URLSearchParams("a=1");
+async function w(n: i64): Promise<void> {
+  for (let i = 0; i < 100; i++) SEEN.append("n", String(n));
+}
+async function main(): Promise<void> throws TaskPanic {
+  const a = spawn(w(1));
+  const b = spawn(w(2));
+  await a.join();
+  await b.join();
+  console.log(SEEN.size);
+}
+// case: url_search_params_changed_while_iterated
+// expect: a 1
+// expect: b 2
+// expect: ax 1
+// expect: b=2&ax=1&cx=9
+// expect: 6
+// The callback runs with the pairs unlocked, so it may read and change them.
+function main() {
+  const p = new URLSearchParams("a=1&b=2");
+  p.forEach((value, name) => {
+    console.log(name, value);
+    if (name === "a") p.append("ax", value);
+    if (name === "ax") p.delete("a");
+    if (p.size === 2) p.append("cx", "9");
+  });
+  console.log(p.toString());
+  for (const [name, value] of p) p.append(name, value);
+  console.log(p.size);
+}

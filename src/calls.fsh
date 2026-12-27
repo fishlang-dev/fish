@@ -1,6 +1,11 @@
-import { readsFor, type SqlSchemaFile, type Category } from "./compilation.fsh";
+import {
+  barredKey,
+  readsFor,
+  type SqlSchemaFile,
+  type Category,
+} from "./compilation.fsh";
 import { checkQuery, parseSchema, type SqlType } from "./sql.fsh";
-import { stdModuleAt, textAt } from "./program.fsh";
+import { FILE_SPAN, stdModuleAt, textAt, writtenAt } from "./program.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { cloneSignature, inheritedId } from "./classes.fsh";
 import { catalogued, CompileError, noted } from "./diag.fsh";
@@ -31,6 +36,7 @@ import type {
   Method,
   ClosureType,
   Field,
+  CallbackType,
   FunctionType,
   ObjectType,
   RefType,
@@ -56,8 +62,14 @@ import {
 } from "./tomlread.fsh";
 import { holesOf, quoted } from "./quote.fsh";
 import { foreignDefaults, holdsNull } from "./defaults.fsh";
-import { type BodyId, type LocalId, type Body, lentOnOf } from "./arenas.fsh";
-import { nextId } from "./nodes.fsh";
+import {
+  type BodyId,
+  type LocalId,
+  type Body,
+  changesIn,
+  lentOnOf,
+} from "./arenas.fsh";
+import { nextId, NodeSet } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
 import {
   type Call,
@@ -86,7 +98,7 @@ import {
   withArgs,
   constParams,
 } from "./context.fsh";
-import { Expecting } from "./expecting.fsh";
+import { Expecting, madeLiteral } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
@@ -104,6 +116,9 @@ const BIT_FUNCTIONS = [
   "rotateRight",
   "swapBytes",
 ];
+
+// std's functions that aren't async but keep their callback to call it later.
+const KEEPS_CALLBACK = ["nextTick", "debounce", "throttle"];
 
 export class Calls<C extends Context> {
   ctx: Mut<C>;
@@ -200,7 +215,7 @@ export class Calls<C extends Context> {
     e: Ref<Call>,
     result: { type: Type; what: string },
   ): { type: Type; what: string } {
-    if (this.ctx.view().optionalCallables.has(e))
+    if (this.ctx.held().optionalCallables?.has(e) === true)
       return {
         type:
           result.type === "void"
@@ -848,13 +863,7 @@ export class Calls<C extends Context> {
         e.start,
         e.end,
       );
-    // The prelude holds std's TLS helper, so a program would otherwise reach it; only std calls it.
-    const stdOnly =
-      callee.kind === "ident" &&
-      callee.name === "__tlsClient" &&
-      e.start < STD_BASE &&
-      stdModuleAt(this.ctx.tables().files, e.start) === undefined;
-    if (target === undefined || stdOnly) {
+    if (target === undefined) {
       if (
         callee.kind === "ident" &&
         this.ctx.byName().has(`const ${callee.name}`)
@@ -1627,11 +1636,12 @@ export class Calls<C extends Context> {
   private arrowArg(
     this: Mut<this>,
     written: Ref<Expr>,
-    want: FunctionType | undefined,
+    want: CallbackType | undefined,
   ): Type {
+    const open = want !== undefined && want.open;
     const now = this.ctx.tables().rewrites.rewritten(written);
-    if (now !== undefined) return this.arrowArgNow(now, want);
-    return this.arrowArgNow(written, want);
+    if (now !== undefined) return this.arrowArgNow(now, want?.type, open);
+    return this.arrowArgNow(written, want?.type, open);
   }
 
   /** @throws {CompileError} */
@@ -1639,8 +1649,13 @@ export class Calls<C extends Context> {
     this: Mut<this>,
     a: Ref<Expr>,
     want: FunctionType | undefined,
+    open: boolean,
   ): Type {
-    if (want !== undefined) this.ctx.expect(a, want);
+    if (want !== undefined) {
+      this.ctx.expect(a, want);
+      if (!open && this.typing().rec(want).returns === "void")
+        this.expecting().ignoresResult(a);
+    }
     return this.ctx.value(a);
   }
 
@@ -1772,7 +1787,8 @@ export class Calls<C extends Context> {
           )
         )
           scoped = false;
-    const literal = (a: Ref<Expr>) => a.kind === "object" || a.kind === "array";
+    const literal = (a: Ref<Expr>) =>
+      a.kind === "object" || a.kind === "array" || madeLiteral(a);
     if (scoped && !list.some((a) => literal(a))) scoped = false;
     let known: Type[] = [];
     if (!generic || scoped) {
@@ -1833,6 +1849,37 @@ export class Calls<C extends Context> {
     known: Ref<Type[]>,
     isKnown: boolean,
   ): void {
+    if (madeLiteral(a)) {
+      const callee = this.ctx.view().arenas.bodyOf(target);
+      const named =
+        i < callee.params.length &&
+        callee.params[i]!.type !== undefined &&
+        (callee.typeParams?.length ?? 0) === 0 &&
+        (callee.scope?.size ?? 0) === 0;
+      let met: Type | undefined = bounds.get(i);
+      if (met === undefined && isKnown && i < known.length) met = known[i]!;
+      else if (met === undefined && named)
+        met = this.ctx.writtenParamType(target, i);
+      const arrows =
+        met !== undefined ? this.expecting().withArrows(a, met) : undefined;
+      if (arrows !== undefined) {
+        this.expectArgNow(target, arrows, i, bounds, known, isKnown);
+        return;
+      }
+    }
+    this.expectArgNow(target, a, i, bounds, known, isKnown);
+  }
+
+  /** @throws {CompileError} */
+  private expectArgNow(
+    this: Mut<this>,
+    target: BodyId,
+    a: Ref<Expr>,
+    i: usize,
+    bounds: Ref<Map<usize, Bound>>,
+    known: Ref<Type[]>,
+    isKnown: boolean,
+  ): void {
     const js = this.ctx.view().arenas.bodyOf(target).js !== undefined;
     const t = bounds.get(i);
     const r = recOf(this.typing(), t);
@@ -1842,6 +1889,7 @@ export class Calls<C extends Context> {
         : t!;
       if (js) this.ctx.tables().jsThrowing.addId(a.id);
       this.ctx.expect(a, want);
+      if (r.returns === "void") this.expecting().ignoresResult(a);
     }
     // A `new Promise` given for a `Promise<T>` parameter takes its T from there, unless T is still
     // a type parameter: then it is typed from its own arguments, and the call infers T from it.
@@ -1897,8 +1945,9 @@ export class Calls<C extends Context> {
       const want = this.ctx.tables().typing.jsTakes(param);
       this.ctx.expect(a, want);
     }
-    // An arrow for an optional callback, or a union holding one callable, is stored as that
-    // callable. A function generic only through other parameters still writes this one's type.
+    // An arrow for an optional callback, a static setter's callable, or a union holding one
+    // callable, is stored as that callable. A function generic only through other parameters still
+    // writes this one's type.
     const callee = this.ctx.view().arenas.bodyOf(target);
     const plain =
       !isKnown &&
@@ -1923,8 +1972,9 @@ export class Calls<C extends Context> {
     if (
       a.kind === "arrow" &&
       optional !== undefined &&
-      optional.kind === "union" &&
-      optional.members.some((m) => this.expecting().isCallable(m))
+      (optional.kind === "union"
+        ? optional.members.some((m) => this.expecting().isCallable(m))
+        : this.expecting().isCallable(callback!))
     )
       this.ctx.expect(a, callback!);
     // In a generic function, an arrow for a parameter written as an optional function is stored,
@@ -1935,13 +1985,12 @@ export class Calls<C extends Context> {
         this.ctx.exprsState.owning.add(a.id);
       // std's async functions keep a callback in their future and may run it on other threads,
       // as a parallel map does, so it owns what it captures, as `spawnBlocking`'s does.
+      const taken = i < params.length && params[i]!.type?.kind === "function";
       const body = this.ctx.view().arenas.bodyOf(target);
-      if (
-        i < params.length &&
-        body.async === true &&
-        body.start >= STD_BASE &&
-        params[i]!.type?.kind === "function"
-      )
+      const start = body.start;
+      const async = body.async === true && start >= STD_BASE;
+      const keeps = KEEPS_CALLBACK.includes(body.name);
+      if (taken && (async || (keeps && this.interop().fromStd(start))))
         this.ctx.exprsState.owning.add(a.id);
     }
     // A literal for a tuple parameter is a tuple of its parts, in the parameter's shape.
@@ -2151,6 +2200,8 @@ export class Calls<C extends Context> {
       const changed = this.ctx.view().arenas.instanceOf(called).changed;
       if (changed !== undefined && changed.has(alias))
         this.ctx.exprsChangesLocal(mine, "", "change", at, false);
+      for (const assigns of changesIn(this.ctx.view().arenas, called, alias))
+        this.ctx.notesChange(mine, assigns, at);
       for (const path of lentOnOf(this.ctx.view().arenas, called, alias))
         this.ctx.changesPath(mine, path, "mutably borrow", at);
       const replaced = this.ctx.view().arenas.instanceOf(called).replaced;
@@ -2462,15 +2513,71 @@ export class Calls<C extends Context> {
     return true;
   }
 
-  // Whether a value of type `t` may be a Router, or a class extending one.
-  private mayRoute(t: Type): boolean {
+  // The directory of the package whose file holds the offset `at`, none for std's own code.
+  private packageAt(at: usize): string | undefined {
+    const files = this.ctx.view().files;
+    const place = writtenAt(files, at);
+    const f = files.findLast((x) => place >= x.base);
+    return f === undefined || f.std || place - f.base >= (FILE_SPAN as usize)
+      ? undefined
+      : f.pkg;
+  }
+
+  // Refuses a dependency's call at `e` of a static method, running `body` of the class a type
+  // it was given stands for, when that is one of std's needing what the dependency may not use.
+  /** @throws {CompileError} */
+  private heldTo(e: Ref<Call>, body: BodyId): void {
+    const dir = this.packageAt(e.start);
+    if (dir === undefined || this.ctx.view().packages === undefined) return;
+    const b = this.ctx.view().arenas.bodyOf(body);
+    const owner = b.declared ?? b.owner;
+    const start = b.start;
+    if (owner === undefined) return;
+    const shown = this.typing().show(owner).split("<")[0]!;
+    const tables = this.ctx.view();
+    const module = stdModuleAt(tables.files, start);
+    if (module === undefined && start < STD_BASE) return;
+    const from = module?.slice("std:".length as i64) ?? "";
+    const refused = tables.packages!.barred.get(barredKey(dir, from, shown));
+    if (refused === undefined) return;
+    let error = refused.clone();
+    error.start = e.start;
+    error.end = e.end;
+    throw error;
+  }
+
+  // Whether no value of type `t` can be called.
+  private onlyData(t: Type): boolean {
+    const r = recOf(this.typing(), t);
+    if (r?.kind === "union") return r.members.every((m) => this.onlyData(m));
+    return (
+      typeof t === "string" ||
+      ["literal", "object", "array", "map"].includes(
+        kindOf(this.typing(), t) ?? "",
+      )
+    );
+  }
+
+  // Whether a value of type `t`, used at `at`, may be a Router, or a class extending one, in code a
+  // dependency may have written.
+  private mayRoute(t: Type, at: usize): boolean {
+    const own = this.packageAt(at);
+    const tables = this.ctx.view();
+    if (tables.packages === undefined) return false;
+    if (tables.packages!.placed && own === tables.packages!.root) return false;
     const typing = this.typing();
     let left: Type[] = [t];
     while (left.length > 0) {
       const c = left.pop()!;
       const r = recOf(typing, c);
-      if (r?.kind === "param" || /^(State)?Router\b/.test(typing.show(c)))
-        return true;
+      if (r?.kind === "param") {
+        // No Router's when the bound gives it a type that can't be called.
+        const field = typing
+          .fieldsOf(c as Exclude<Type, string>)
+          .find((f) => f.name === "static");
+        if (field === undefined || !this.onlyData(field.type)) return true;
+      }
+      if (/^(State)?Router\b/.test(typing.show(c))) return true;
       if (r?.kind === "union") for (const m of r.members) left.push(m);
       if (r?.kind === "class" && r.base !== undefined) left.push(r.base);
     }
@@ -2499,7 +2606,7 @@ export class Calls<C extends Context> {
     notByHand(e);
     const name = this.ctx.knownKey(e.index);
     // What a dependency may do is read off the names it writes, so this one is written as a name.
-    if (name === "static" && this.mayRoute(object))
+    if (name === "static" && this.mayRoute(object, e.start))
       throw unknownKey(e.index, "keys.static", []);
     if (name === DISPOSE || name === ASYNC_DISPOSE)
       throw disposedByHand(e, name === ASYNC_DISPOSE);
@@ -2515,6 +2622,7 @@ export class Calls<C extends Context> {
       throw unsupported("unsupported.optionalIndexExpressions", e);
     const parts = { ...e };
     const tables = this.ctx.tables();
+    if (name.startsWith("__")) tables.keyed.add(e.end);
     tables.rewrites.replace(e, {
       id: 0,
       kind: "member",
@@ -2646,6 +2754,7 @@ export class Calls<C extends Context> {
       const access = own.access;
       const declaring = own.declared !== undefined ? own.declared! : own.owner!;
       this.expecting().visible(access, declaring, callee.name, callee);
+      this.heldTo(e, ownId);
       return this.calleeFound(e, ownId);
     }
     const r = recOf(this.typing(), t);
@@ -2723,6 +2832,7 @@ export class Calls<C extends Context> {
     )!;
     const targetId = target.bodyId;
     const async = target.async === true;
+    this.heldTo(e, targetId);
     let argTypes: Type[] = [];
     for (const a of e.args) {
       const coerced = this.ctx.held().coercions.get(a);
@@ -2734,10 +2844,11 @@ export class Calls<C extends Context> {
       targetId,
       e.typeArgs,
       e.args,
-      argTypes,
+      argTypes.slice(),
       e,
     );
     this.ctx.calls().set(e, instance);
+    this.receivers().storesCallbacks(e.args, argTypes, instance);
     const error = this.ctx.errorOf(instance);
     if (error !== undefined && error !== throws && !async)
       this.ctx.raise(e, error, what);
@@ -3118,7 +3229,11 @@ export class Calls<C extends Context> {
       const a: Ref<Expr> = args[i]!;
       if (a.kind === "string") continue;
       const t = this.printedType(a);
-      if (this.interop().writable(t)) this.ctx.tables().jsonArgs.addId(a.id);
+      if (!this.interop().writable(t)) continue;
+      let instance = this.ctx.instance();
+      if (instance.jsonArgs === undefined)
+        instance.jsonArgs = new NodeSet<Expr>();
+      instance.jsonArgs?.addId(a.id);
     }
   }
 

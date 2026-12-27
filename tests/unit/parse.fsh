@@ -784,6 +784,10 @@ const EXPRESSIONS: [string, string][] = [
     "match (e) { case ApiError.NotFound => 404, case Shape.Circle(r) => r, case Pair(A.B, _) => 1 }",
     "match (e) { case ApiError.NotFound => 404, case Shape.Circle(r) => r, case Pair(A.B, _) => 1 }",
   ],
+  [
+    "match (x) { case undefined => 0, case { a: undefined, undefined: b } => b }",
+    "match (x) { case undefined => 0, case { a: undefined, undefined: b } => b }",
+  ],
   ["match (x) { case x if (a) => b }", "match (x) { case x if a => b }"],
   ["match (x) { case _ => (y) => y }", "match (x) { case _ => ((y) => y) }"],
   ["match(x)", "match(x)"],

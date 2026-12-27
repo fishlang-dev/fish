@@ -337,3 +337,647 @@ function main(): void {
 }
 // expect: 8
 // expect: 10
+// case: callable_void_given_async
+// An async function stored as one giving nothing starts at each call, its first part run before the
+// call returns, and the program waits for it. What it gives is dropped.
+// expect: field x
+// expect: called
+// expect: ab x
+// expect: listed x
+// expect: gives 1
+// expect: end
+// expect: field later x
+type Held = { run: () => void; list: ((a: string, b: string) => void)[] };
+class Holder {
+  constructor(public gives: () => void) {}
+}
+async function count(): Promise<string> {
+  console.log("gives", 1);
+  return "one".slice(0);
+}
+async function main(): Promise<void> {
+  const s = "x".repeat(1);
+  const held: Held = {
+    run: async () => {
+      console.log("field", s);
+      await sleep(400);
+      console.log("field later", s);
+    },
+    list: [
+      async (a, b) => {
+        console.log(a + b, s);
+        await sleep(1);
+      },
+      async (_a) => {
+        await sleep(4);
+        console.log("listed", s);
+      },
+    ],
+  };
+  held.run();
+  console.log("called");
+  for (const f of held.list) f("a".repeat(1), "b".repeat(1));
+  await sleep(150);
+  const holder = new Holder(() => count());
+  holder.gives();
+  console.log("end");
+}
+// case: callable_void_given_async_throws
+// error: this async function can throw 'Error', but nothing awaits it when it is given as '() => void'; catch the error inside it with try/catch
+async function fails(): Promise<void> throws Error {
+  await sleep(1);
+  throw new Error("lost");
+}
+async function main(): Promise<void> {
+  const f: () => void = () => fails();
+  f();
+}
+// case: callable_void_given_stored_promise
+// expect: called
+// expect: later
+async function main(): Promise<void> {
+  const later: () => Promise<void> = async () => {
+    await sleep(1);
+    console.log("later");
+  };
+  const f: () => void = () => later();
+  f();
+  console.log("called");
+}
+// case: callable_void_given_async_needs_the_runtime
+// error: an async function given as '() => void' needs the runtime running; make 'main' an 'async' function
+function main() {
+  const f: () => void = async () => console.log("ran");
+  f();
+}
+// case: callable_from_each_holder
+type Op = { kind: "run"; f: () => i64 } | { kind: "no" };
+function main(): void {
+  const xs: (() => i64)[] = [() => 1, () => 2];
+  for (const f of xs) console.log(f(), f());
+  const m = new Map<string, () => i64>([["a", () => 3]]);
+  for (const [k, f] of m) console.log(k, f());
+  const pairs: [string, () => i64][] = [["b", () => 4]];
+  for (const [k, f] of pairs) console.log(k, f());
+  const os: { run: () => i64 }[] = [{ run: () => 5 }];
+  for (const o of os) console.log(o.run());
+  const ops: Op[] = [{ kind: "run", f: () => 6 }, { kind: "no" }];
+  for (const o of ops) {
+    console.log(match (o) {
+      case { kind: "run", f } => f(),
+      case { kind: "no" } => 0,
+    });
+  }
+}
+// expect: 1 1
+// expect: 2 2
+// expect: a 3
+// expect: b 4
+// expect: 5
+// expect: 6
+// expect: 0
+// case: callable_given_to_a_setter
+// expect: hi
+// expect: a-b
+// expect: named
+// expect: m1
+// expect: t1
+// expect: double 4
+class Hooks {
+  protected list: ((n: i64) => void)[] = [];
+  set hook(f: (n: i64) => void) {
+    this.list.push(f);
+  }
+  add(this: Mut<this>, s: string): void {
+    this.hook = () => {
+      console.log(s);
+    };
+  }
+  run(n: i64): void {
+    for (const f of this.list) f(n);
+  }
+}
+class Loud extends Hooks {}
+function double(n: i64): void {
+  console.log("double", n * 2);
+}
+function put(h: Mut<Hooks>, s: string): void {
+  h.hook = () => {
+    console.log(s);
+  };
+}
+function filled(): Hooks {
+  let h = new Hooks();
+  let words: string[] = ["a", "b"];
+  h.hook = () => {
+    console.log("hi");
+  };
+  h.hook = () => {
+    console.log(words.join("-"));
+  };
+  const named = () => {
+    console.log("named");
+  };
+  h.hook = named;
+  put(h, "m1");
+  h.add("t1");
+  return h;
+}
+function main(): void {
+  const h = filled();
+  h.run(1);
+  let l = new Loud();
+  l.hook = double;
+  l.run(2);
+}
+// case: callable_called_in_a_setter
+// expect: 8 one null
+// expect: now
+// expect: a-b
+// expect: a-b
+class Calls {
+  n: i64 = 0;
+  text: string | null = "";
+  set sum(f: () => i64) {
+    this.n = f() + f();
+  }
+  set wide(f: (n: i64) => string | null) {
+    this.text = f(this.n);
+  }
+  set failing(f: () => void throws Error) throws Error {
+    f();
+  }
+  static set twice(f: () => void) {
+    f();
+    f();
+  }
+}
+function main(): void {
+  let c = new Calls();
+  const k = 4;
+  c.sum = () => k;
+  c.wide = (n) => (n === 8 ? "one" : null);
+  const first = c.text;
+  c.wide = () => null;
+  console.log(c.n, first, c.text);
+  try {
+    c.failing = () => {
+      throw new Error("now");
+    };
+  } catch (e) {
+    console.log(e.message);
+  }
+  let words: string[] = ["a", "b"];
+  Calls.twice = () => {
+    console.log(words.join("-"));
+  };
+}
+// case: callable_given_to_a_generic_class_setter
+// expect: >in
+// expect: 4
+// expect: 6
+class Each<T> {
+  private list: ((t: T) => void)[] = [];
+  set each(f: (t: T) => void) {
+    this.list.push(f);
+  }
+  run(v: Ref<T>): void {
+    for (const f of this.list) f(v.clone());
+  }
+}
+class Doubled extends Each<i64> {
+  set each(f: (t: i64) => void) {
+    f(4);
+    f(6);
+  }
+}
+function main(): void {
+  let e = new Each<string>();
+  const mark = ">" + "";
+  e.each = (s) => {
+    console.log(mark + s);
+  };
+  e.run("in");
+  let d = new Doubled();
+  d.each = (n) => {
+    console.log(n);
+  };
+}
+// case: async_callable_given_to_a_setter
+// expect: late
+class Jobs {
+  private list: (() => Promise<void>)[] = [];
+  set job(f: () => Promise<void>) {
+    this.list.push(f);
+  }
+  async run(): Promise<void> {
+    for (const f of this.list) await f();
+  }
+}
+async function main(): Promise<void> {
+  let j = new Jobs();
+  const s = "la" + "te";
+  j.job = async () => {
+    await sleep(1);
+    console.log(s);
+  };
+  await j.run();
+}
+// case: callable_destructured_into_a_setter
+// expect: a-b
+// expect: 3
+// expect: static
+// expect: own
+class Hook {
+  private f: () => void = () => {};
+  static set now(f: () => void) {
+    f();
+  }
+  set hook(f: () => void) {
+    this.f = f;
+  }
+  own(this: Mut<this>, s: string): void {
+    [this.hook] = [
+      () => {
+        console.log(s);
+      },
+    ];
+  }
+  run(): void {
+    this.f();
+  }
+}
+function main(): void {
+  let h = new Hook();
+  let n = 0;
+  let words: string[] = ["a", "b"];
+  ({ f: h.hook, n } = {
+    f: () => {
+      console.log(words.join("-"));
+    },
+    n: 3,
+  });
+  h.run();
+  console.log(n);
+  const s = "sta" + "tic";
+  ({ f: Hook.now } = {
+    f: () => {
+      console.log(s);
+    },
+  });
+  h.own("own");
+  h.run();
+}
+// case: setter_callable_moves_what_it_captures
+// error: setter_callable_moves_what_it_captures.fsh:14:15: error[E0201]: 'words.length' can't be used here because 'words' was moved
+class Hooks {
+  private list: (() => void)[] = [];
+  set hook(f: () => void) {
+    this.list.push(f);
+  }
+}
+function main(): void {
+  let h = new Hooks();
+  let words: string[] = ["a"];
+  h.hook = () => {
+    console.log(words.join());
+  };
+  console.log(words.length);
+}
+// case: setter_refuses_a_borrowing_callable
+// error: error[E0210]: this closure borrows 'words', but a stored callable owns what it captures
+class Hooks {
+  private list: (() => void)[] = [];
+  set hook(f: () => void) {
+    this.list.push(f);
+  }
+}
+function main(): void {
+  let h = new Hooks();
+  {
+    let words: string[] = ["a"];
+    const show = () => {
+      console.log(words.join());
+    };
+    h.hook = show;
+  }
+}
+// case: callable_void_parameter_given_async
+// An async function given for a parameter returning nothing starts at each call, whatever the
+// function it is given to does with it.
+// expect: arrow 1
+// expect: arrow 2
+// expect: plain 1
+// expect: plain 2
+// expect: named 1 k
+// expect: named 2 k
+// expect: twice
+// expect: twice
+// expect: kept
+// expect: maker
+// expect: sync 3
+// expect: end
+// expect: later 1 k
+// expect: later 2 k
+function inArrow(xs: i64[], f: (n: i64) => void): void {
+  xs.forEach((x) => f(x));
+}
+function plainly(xs: i64[], f: (n: i64) => void): void {
+  for (const x of xs) f(x);
+}
+function indexed<T>(xs: i64[], extra: T, f: (n: i64, extra: T) => void): void {
+  for (const x of xs) f(x, extra.clone());
+}
+function twice(f: () => void): void {
+  once(() => f());
+  once(f);
+}
+function once(f: () => void): void {
+  f();
+}
+class Kept {
+  private all: (() => void)[] = [];
+  add(this: Mut<this>, f: () => void): void {
+    this.all.push(f);
+  }
+  run(): void {
+    for (const f of this.all) f();
+  }
+}
+function keeps(kept: Mut<Kept>, f: () => void): void {
+  kept.add(move () => f());
+}
+class Maker {
+  constructor(f: () => void) {
+    f();
+  }
+}
+async function named(n: i64, extra: string): Promise<i64> {
+  console.log("named", n, extra);
+  await sleep(100 * n);
+  console.log("later", n, extra);
+  return n;
+}
+async function main(): Promise<void> {
+  inArrow([1, 2], async (n) => {
+    console.log("arrow", n);
+  });
+  plainly([1, 2], async (n) => {
+    console.log("plain", n);
+  });
+  indexed([1, 2], "k".repeat(1), named);
+  twice(async () => {
+    console.log("twice");
+  });
+  let kept = new Kept();
+  const word = "kept".slice(0);
+  keeps(kept, async () => {
+    console.log(word);
+  });
+  kept.run();
+  const _maker = new Maker(async () => {
+    console.log("maker");
+  });
+  let sum = 0;
+  plainly([1, 2], (n) => {
+    sum += n;
+  });
+  console.log("sync", sum);
+  console.log("end");
+}
+// case: callable_void_parameter_given_async_interface
+// expect: use 1
+// expect: bound 1
+// expect: sync 1
+// expect: end
+interface Bus {
+  on(f: (n: i64) => void): void;
+}
+class Now implements Bus {
+  on(f: (n: i64) => void): void {
+    f(1);
+  }
+}
+function use(b: Bus): void {
+  const said = "use".slice(0);
+  b.on(async (n: i64) => {
+    console.log(said, n);
+  });
+}
+class Holder<T extends Bus> {
+  constructor(private bus: T) {}
+  go(): void {
+    this.bus.on(async (n: i64) => {
+      console.log("bound", n);
+    });
+    this.bus.on((n: i64) => console.log("sync", n));
+  }
+}
+async function main(): Promise<void> {
+  use(new Now());
+  new Holder(new Now()).go();
+  console.log("end");
+}
+// case: callable_void_parameter_given_async_throws
+// error: this async function can throw 'Error', but nothing awaits it when it is given as '(n: i64) => void'; catch the error inside it with try
+function each(xs: i64[], f: (n: i64) => void): void {
+  xs.forEach((x) => f(x));
+}
+async function fails(_n: i64): Promise<void> throws Error {
+  await sleep(1);
+  throw new Error("lost");
+}
+async function main(): Promise<void> {
+  each([1], fails);
+}
+// case: callable_void_parameter_given_std_promise
+// A std function's Promise runs as an async function's does, wherever a callback returning nothing
+// is wanted, and so does one stored as giving its Promise.
+// expect: started
+// expect: free 1
+// expect: sent
+// expect: awaited
+// expect: slept true
+function relay(f: () => void): void {
+  [1].forEach(() => f());
+}
+class Kept {
+  f: () => void = () => {};
+}
+async function main(): Promise<void> {
+  const began = performance.now();
+  relay(() => sleep(60));
+  relay(() => yieldNow());
+  let kept = new Kept();
+  kept.f = () => sleep(1);
+  kept.f();
+  console.log("started");
+  const slots = shared({ all: new Semaphore(1) });
+  const mine = slots.clone();
+  relay(move () => mine.all.acquire());
+  await sleep(1);
+  console.log("free", slots.all.available());
+  const channel = new Channel<string>(1);
+  const sender = channel.clone();
+  relay(move () => sender.send("sent".repeat(1)));
+  console.log((await channel.receive()) ?? "closed");
+  const nap: () => Promise<void> = () => sleep(1);
+  await nap();
+  console.log("awaited");
+  process.on("exit", () =>
+    console.log("slept", performance.now() - began >= 60),
+  );
+}
+// case: callable_void_parameter_given_stored_async
+// expect: const
+// expect: field 1
+// expect: field 2
+// expect: result
+// expect: optional
+// expect: union
+// expect: interface
+// expect: pushed
+// expect: assigned kept
+// expect: arrow
+// expect: generic ab
+// expect: end
+// expect: later kept
+type Later = () => Promise<void>;
+function relay(f: () => void): void {
+  [1].forEach(() => f());
+}
+function plainly(f: () => void): void {
+  f();
+}
+function each(f: (n: i64) => void): void {
+  [1, 2].forEach((n) => f(n));
+}
+function optional(f?: () => void): void {
+  f?.();
+}
+function either(f: (() => void) | string): void {
+  if (typeof f !== "string") f();
+}
+function handing<T>(x: T, f: (x: T) => void): void {
+  f(x);
+}
+function says(text: string): Later {
+  return move async () => console.log(text);
+}
+interface Bus {
+  on(f: () => void): void;
+}
+class Now implements Bus {
+  on(f: () => void): void {
+    [1].forEach(() => f());
+  }
+}
+function use(bus: Bus, f: Later): void {
+  bus.on(f);
+}
+class Holder {
+  constructor(public f: (n: i64) => Promise<void>) {}
+}
+async function main(): Promise<void> {
+  const f = says("const");
+  relay(f);
+  const holder = new Holder(async (n) => console.log("field", n));
+  each(holder.f);
+  plainly(says("result"));
+  optional(says("optional"));
+  either(says("union"));
+  use(new Now(), says("interface"));
+  let all: (() => void)[] = [];
+  all.push(says("pushed"));
+  for (const g of all) g();
+  const word = "kept".slice(0);
+  const slow: () => Promise<string> = move async () => {
+    console.log("assigned", word);
+    await sleep(1);
+    console.log("later", word);
+    return word;
+  };
+  const assigned: () => void = slow;
+  assigned();
+  const arrow = says("arrow");
+  relay(move () => arrow());
+  const shown: (s: string) => Promise<void> = async (s) =>
+    console.log("generic", s);
+  handing("ab".slice(0), shown);
+  console.log("end");
+}
+// case: callable_void_parameter_given_stored_async_throws
+// error: this async function can throw 'Error', but nothing awaits it when it is given as '() => void'; catch the error inside it with try
+function relay(f: () => void): void {
+  [1].forEach(() => f());
+}
+async function main(): Promise<void> {
+  const f: () => Promise<void> throws Error = async () => {
+    throw new Error("lost");
+  };
+  relay(f);
+}
+// case: callable_void_parameter_given_stored_async_without_runtime
+// error: an async function given as '() => void' needs the runtime running; make 'main' an 'async' function
+function relay(f: () => void): void {
+  [1].forEach(() => f());
+}
+function main(): void {
+  const f: () => Promise<void> = async () => console.log("a");
+  relay(f);
+}
+// case: callable_void_throws_given_promise
+// expect: caught early
+// expect: ran
+// expect: ran
+// expect: ran
+// expect: class early
+// expect: work 1
+// expect: work 2
+async function work(n: i64): Promise<void> {
+  await sleep(20 * n);
+  console.log("work", n);
+}
+function starts(f: () => void throws Error): void {
+  try {
+    f();
+    console.log("ran");
+  } catch (e) {
+    console.log("caught", e.message);
+  }
+}
+class Job {
+  constructor(public run: (late: boolean) => void throws Error) {}
+}
+async function main(): Promise<void> {
+  const early = "early".repeat(1);
+  const late = [1].length > 5;
+  starts(move () => {
+    if (!late) throw new Error(early);
+    return work(0);
+  });
+  starts(() => sleep(1));
+  starts(() => work(1));
+  const kept: () => Promise<void> = () => sleep(1);
+  starts(move () => kept());
+  const job = new Job((late) => {
+    if (!late) throw new Error("early");
+    return work(2);
+  });
+  try {
+    job.run(true);
+    job.run(false);
+  } catch (e) {
+    console.log("class", e.message);
+  }
+}
+// case: callable_void_given_union_of_callables
+// error: argument of type '() => Promise<void> | () => void' is not assignable to parameter of type '() => void'
+function calls(f: () => void): void {
+  f();
+}
+async function main(): Promise<void> {
+  const kept: () => Promise<void> = () => sleep(1);
+  const either: (() => Promise<void>) | (() => void) = kept;
+  calls(either);
+}

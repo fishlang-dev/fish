@@ -198,7 +198,7 @@ function main() {
   let a = 1 as A
   a += 1
 }
-// error: type 'usize' is not assignable to type 'Brand<usize, "A">'
+// error: operator '+=' gives a 'usize', which a 'Brand<usize, "A">' is made from only with 'as'
 // case: brand_as_unrelated
 type UserId = Brand<usize, "UserId">
 
@@ -351,7 +351,7 @@ function main() {
   let u = 1 as UserId
   u++
 }
-// error: 5:3: error[E0103]: operator '++' gives a 'usize', which a 'Brand<usize, "UserId">' is made from only with 'as'; write it as an assignment, like 'x = (x + 1) as Brand<usize, "UserId">'
+// error: 5:3: error[E0103]: operator '++' gives a 'usize', which a 'Brand<usize, "UserId">' is made from only with 'as'; write it as an assignment, like 'u = (u + 1) as Brand<usize, "UserId">'
 // case: brand_string_append
 type E = Brand<string, "E">
 
@@ -359,7 +359,7 @@ function main() {
   let e = "a" as E
   e += "b"
 }
-// error: type 'string' is not assignable to type 'Brand<string, "E">'; make one with 'as Brand<string, "E">'
+// error: operator '+=' gives a 'string', which a 'Brand<string, "E">' is made from only with 'as'; write it as an assignment, like 'e = (e + "b") as Brand<string, "E">'
 // case: brand_callbacks
 type UserId = Brand<usize, "UserId">
 type M = Unit<f64, "m">
@@ -660,4 +660,14 @@ function main(): void {
   const b: Tree<string> = { kind: "n", kids: [a.clone()] };
   console.log(isNode<string>(a));
   console.log(isNode<string>(b));
+}
+// case: brand_field_checked_empty
+// error: type 'Brand<string, "Other">' is not assignable to type 'null | Brand<string, "Name">'
+type Name = Brand<string, "Name">;
+type Other = Brand<string, "Other">;
+
+function main(): void {
+  let h: { name: Name | null } = { name: null };
+  h.name ??= "z" as Other;
+  console.log(h);
 }

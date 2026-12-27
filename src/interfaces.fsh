@@ -1,8 +1,9 @@
 import type { Arenas, BodyId, ClassId, Body } from "./arenas.fsh";
-import { inheritedId, isLifetime } from "./classes.fsh";
+import { accessorId, inheritedId, isLifetime } from "./classes.fsh";
 import type { CompileError } from "./diag.fsh";
 import { message } from "./messages.fsh";
 import type { Span } from "./parser.fsh";
+import { openParam } from "./typefns.fsh";
 import {
   TypeMap,
   TypeSet,
@@ -89,7 +90,7 @@ export function familyMismatch(
   if (
     !members
       .typing()
-      .fits(givenReplaced, members.typingView().rec(family).returns)
+      .resultFits(givenReplaced, members.typingView().rec(family).returns)
   )
     return `it returns '${members.typingView().show(givenReplaced)}', where '${members.typingView().show(family)}' returns '${members.typingView().show(members.typingView().rec(family).returns)}'`;
   return undefined;
@@ -183,6 +184,16 @@ function implicitBound(typing: Ref<Typing>, t: Type): Type {
     : t;
 }
 
+// Whether a type parameter that stands for no type yet is anywhere in `t`, one bounded by values
+// among them.
+function undecided(typing: Mut<Typing>, t: Type): boolean {
+  const outer = typing.openWithin;
+  typing.openWithin = true;
+  const open = openParam(typing, t, true) !== undefined;
+  typing.openWithin = outer;
+  return open;
+}
+
 // Whether two types are the same, function types compared by their parts.
 export function same(typing: Mut<Typing>, a: Type, b: Type): boolean {
   const left = implicitBound(typing, a);
@@ -220,15 +231,14 @@ function check(
   // over it reads; a class is one through its `[Symbol.iterator]` method, checked as any method.
   const iterable = members.typingView().iterableElement(trait);
   const gives =
-    iterable === undefined ? undefined : members.typing().iteratedBy(type);
+    iterable === undefined
+      ? undefined
+      : members.typing().iteratedBy(type, true);
   // A pair is the `readonly [K, V]` a table's entries are written as, whether or not it is readonly.
   if (gives !== undefined && iterable !== undefined) {
     const givesWritable = members.typing().writable(gives);
     const wantsWritable = members.typing().writable(iterable);
-    if (
-      members.typing().lower(givesWritable) ===
-      members.typing().lower(wantsWritable)
-    )
+    if (members.typing().pointsAs(givesWritable, wantsWritable))
       return undefined;
     const loweredGives = members.typing().lower(gives);
     if (
@@ -236,6 +246,12 @@ function check(
       text(members.typing(), loweredGives)
     )
       return undefined;
+    // A parameter's type names one element type, so an interface there needs a type parameter.
+    if (
+      describes(members, iterable) &&
+      returnsFit(members, at, gives, iterable)
+    )
+      return `it gives '${members.typingView().show(gives)}', only one of the types '${members.typingView().show(iterable)}' describes; a parameter can take them as 'Iterable<T>' with 'T extends ${members.typingView().show(iterable)}'${members.typingView().kindOf(gives) === "generator" ? "" : `, and anywhere can name the one type, as 'Iterable<${members.typingView().show(gives)}>'`}`;
     return `it gives '${members.typingView().show(gives)}', not '${members.typingView().show(iterable)}'`;
   }
   const t =
@@ -252,7 +268,7 @@ function check(
     const element = members.typingView().promiseElement(trait);
     if (element === undefined)
       return `a promise has no members, which type '${members.typingView().rec(trait).name}' expects`;
-    return members.typing().lower(t.gives) === members.typing().lower(element)
+    return members.typing().pointsAs(t.gives, element)
       ? undefined
       : `it gives '${members.typingView().show(t.gives)}', not '${members.typingView().show(element)}'`;
   }
@@ -269,23 +285,40 @@ function check(
     const sends = members.typingView().generatorSends(trait);
     if (
       sends !== undefined &&
-      (t.sends === undefined ||
-        members.typing().lower(t.sends) !== members.typing().lower(sends))
+      (t.sends === undefined || !members.typing().pointsAs(sends, t.sends))
     )
       return `its 'next' takes ${t.sends === undefined ? "nothing" : `'${members.typingView().show(t.sends)}'`}, not '${members.typingView().show(sends)}'`;
+    // One sent `void` is resumed with nothing, so it takes only one that allows it.
+    if (
+      members.typingView().sentVoid(trait) &&
+      t.sends !== undefined &&
+      !members.typing().hasUndefined(t.sends)
+    )
+      return `its 'next' takes '${members.typingView().show(t.sends)}', not 'void'`;
     // What the last `next()` gives is part of its result's layout, so it must match exactly.
     const returned = members.typingView().generatorReturns(trait);
-    const returnedNow =
-      t.returns === undefined ? undefined : members.typing().lower(t.returns);
+    const returnsIt =
+      t.returns !== undefined &&
+      describes(members, returned) &&
+      (t.returns === "never" ||
+        boxes(members, t.returns, returned!) ||
+        returnsFit(members, at.clone(), t.returns, returned!));
     if (
-      (returned === undefined
-        ? undefined
-        : members.typing().lower(returned)) !== returnedNow
+      !returnsIt &&
+      (returned === undefined || t.returns === undefined
+        ? returned !== t.returns
+        : !members.typing().pointsAs(t.returns, returned))
     )
       return `it returns ${t.returns === undefined ? "nothing" : `'${members.typingView().show(t.returns)}'`}, not ${returned === undefined ? "nothing" : `'${members.typingView().show(returned)}'`}`;
-    return members.typing().lower(t.yields) === members.typing().lower(element)
+    // One yielding generators, or values an interface describes, yields a type satisfying it.
+    if (
+      describes(members, element) &&
+      returnsFit(members, at.clone(), t.yields, element)
+    )
+      return undefined;
+    return members.typing().pointsAs(t.yields, element)
       ? undefined
-      : `it yields '${members.typingView().show(t.yields)}', not '${members.typingView().show(element)}'`;
+      : `it yields '${members.typingView().show(t.yields)}', not '${members.typingView().yieldsVoid(trait) ? "void" : members.typingView().show(element)}'`;
   }
   const c =
     t !== undefined && t.kind === "class"
@@ -300,11 +333,11 @@ function check(
     const arenas = members.arenas();
     const getter =
       own === undefined && c !== undefined
-        ? inheritedId(arenas, arenas.classOf(c), "getters", f.name)
+        ? accessorId(arenas, arenas.classOf(c), "getters", f.name)
         : undefined;
     const setter =
       getter !== undefined && f.readonly !== true
-        ? inheritedId(arenas, arenas.classOf(c!), "setters", f.name)
+        ? accessorId(arenas, arenas.classOf(c!), "setters", f.name)
         : undefined;
     if (
       getter !== undefined &&
@@ -319,6 +352,20 @@ function check(
       const gets = members.returnOf(getter, { start: at.start, end: at.end });
       if (!members.typing().fits(gets, f.type))
         return `types of property '${f.name}' are incompatible`;
+      if (setter === undefined) continue;
+      // What is written there may be anything the interface's type allows. A type parameter
+      // standing for no type yet is left to each instance.
+      const written = members.paramTypesOf(setter)[0]!;
+      const declared = implicitBound(members.typingView(), written);
+      if (
+        !undecided(members.typing(), declared) &&
+        !undecided(members.typing(), f.type) &&
+        !members.typing().fits(f.type, declared)
+      ) {
+        const takes = members.typing().lowerKeepingBrands(declared, true);
+        const given = members.typing().lowerKeepingBrands(f.type, true);
+        return `the setter of '${f.name}' takes only '${members.typingView().show(takes)}', where '${members.typingView().show(trait)}' may be given any '${members.typingView().show(given)}'; let the setter take that, or make '${f.name}' readonly in '${members.typingView().show(trait)}'`;
+      }
       continue;
     }
     if (own === undefined || (own.access ?? "public") !== "public")
@@ -389,10 +436,7 @@ function check(
       continue;
     }
     const arenas = members.arenas();
-    const method =
-      c !== undefined
-        ? inheritedId(arenas, arenas.classOf(c), "methods", m.name)
-        : undefined;
+    const method = c !== undefined ? methodFor(arenas, c, m.name) : undefined;
     const access =
       method !== undefined ? members.arenas().bodyOf(method).access : undefined;
     // An optional method may be left out, but not stood in for by a field.
@@ -589,6 +633,16 @@ function settled(members: Mut<Members>, t: Type): Type {
   return members.typing().promiseElement(t) ?? t;
 }
 
+function describes(members: Ref<Members>, t: Type | undefined): boolean {
+  return t !== undefined && members.typingView().kindOf(t) === "interface";
+}
+
+// Whether a type is the `Dyn` of an interface, whose members it has.
+function boxes(members: Ref<Members>, t: Type, of: Type): boolean {
+  const r = members.typingView().recOf(t);
+  return r?.kind === "dyn" && r.of === of;
+}
+
 // A return type fits an interface method's when it fits, or, for an interface, satisfies it.
 /** @throws {CompileError} */
 function returnsFit(
@@ -603,8 +657,34 @@ function returnsFit(
       : members.typingView().rec(expected);
   return r?.kind === "interface"
     ? unsatisfied(actual, expected as InterfaceType, members, at) === undefined
-    : members.typing().fits(actual, expected);
+    : members.typing().resultFits(actual, expected);
 }
+
+// The method of class `c` an interface's `name` stands for. A class declaring a method again hides
+// its base's overload signatures of it, which would run the base's.
+function methodFor(
+  arenas: Ref<Arenas>,
+  c: ClassId,
+  name: string,
+): BodyId | undefined {
+  const found = inheritedId(arenas, arenas.classOf(c), "methods", name);
+  const at = name.indexOf(" overload ");
+  if (found === undefined || at < 0) return found;
+  const runs = inheritedId(
+    arenas,
+    arenas.classOf(c),
+    "methods",
+    name.slice(0, at),
+  );
+  return runs !== undefined &&
+    writtenIn(arenas, runs) === writtenIn(arenas, found)
+    ? found
+    : undefined;
+}
+
+// The class a method is written in, a copy of it in a subclass included.
+const writtenIn = (arenas: Ref<Arenas>, id: BodyId): ClassType | undefined =>
+  arenas.bodyOf(arenas.bodyOf(id).copyOf ?? id).owner;
 
 // The catalog's message `key`: the member `name` of `trait` is missing in `type`.
 // An overload, named `<name> overload <n>`, is named as written with its place.

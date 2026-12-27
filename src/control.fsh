@@ -10,8 +10,15 @@ import type {
   Span,
   Stmt,
 } from "./parser.fsh";
+import { markNote } from "./parser.fsh";
 import { bindings } from "./match.fsh";
-import { nextId, renumberExpr, someNode } from "./nodes.fsh";
+import {
+  holdsNode,
+  holdsPause,
+  nextId,
+  nodeIdOf,
+  renumberExpr,
+} from "./nodes.fsh";
 import {
   cloneDeclarator,
   cloneExpr,
@@ -28,7 +35,12 @@ import {
   meet,
   type Facts,
 } from "./narrow.fsh";
-import { comparable, numberMembers, objectsMeet } from "./unions.fsh";
+import {
+  argumentLiterals,
+  comparable,
+  numberMembers,
+  objectsMeet,
+} from "./unions.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { Registry } from "./registry.fsh";
 import {
@@ -40,15 +52,15 @@ import {
   YIELD_NOW,
   type FutureType,
   type GeneratorType,
+  type InterfaceType,
   isInteger,
   type ClassType,
-  type ClosureType,
   type Type,
 } from "./typing.fsh";
 import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
 import { numberKey } from "./keys.fsh";
 import { Expressions } from "./values.fsh";
-import { bodyOf, type BodyId, type LocalId } from "./arenas.fsh";
+import { type Arenas, type BodyId, type LocalId } from "./arenas.fsh";
 import {
   actsOnPlace,
   holdsWrapper,
@@ -56,7 +68,9 @@ import {
   notIterable,
   kindOf,
   recOf,
+  isClassType,
   isRefType,
+  type Standing,
 } from "./context.fsh";
 import {
   Awaited,
@@ -95,6 +109,29 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     return new Expressions<H>(this.host);
   }
 
+  // Checks one statement of a list. One that never runs passes where it does with what its type
+  // argument leaves read either as the definition left it or as nothing.
+  /** @throws {CompileError} */
+  private checked(
+    this: Mut<this>,
+    s: Ref<Stmt>,
+    top: boolean,
+    from: Ref<Standing>,
+  ): Facts | undefined {
+    try {
+      return top ? this.host.topStatement(s) : this.host.statement(s);
+    } catch (e) {
+      if (!(e instanceof CompileError) || !this.host.readsNever(from)) throw e;
+      try {
+        return top ? this.host.topStatement(s) : this.host.statement(s);
+      } catch {
+        throw e;
+      } finally {
+        this.host.cx.tables.typing.asNever = false;
+      }
+    }
+  }
+
   // Checks a list of statements in order. What an `if` that leaves early proves holds for
   // the statements after it, and so does what an assignment sets. Gives the type each binding
   // the list writes has at its end.
@@ -129,7 +166,23 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     const before = this.host.state.facts.length;
     const writes = this.host.state.written.length;
     const open = this.host.state.awaited.length;
+    // A read before a pause that can't be kept, by its node's id, and its error, given once the
+    // statement it is in is checked with no error of its own.
+    let unkept: { read: usize; error: CompileError } | undefined = undefined;
+    // Nothing after a statement that never runs does either, whatever that statement assigns.
+    let unrun = false;
     for (let i = 0; i < list.length; i++) {
+      const early = this.host.cx.tables.earlyReads.get(list[i]!.id)?.e.id;
+      try {
+        if (this.host.earlySettled(list, i) || this.host.pipeApart(list, i)) {
+          i--;
+          continue;
+        }
+      } catch (e) {
+        if (!(e instanceof CompileError) || early === undefined) throw e;
+        if (unkept === undefined) unkept = { read: early, error: e };
+        continue;
+      }
       if (this.host.state.awaited.length > 0) this.disposedBefore(list, i);
       const inserted = this.host.cx.tables.insertedAfter.get(list[i]!);
       if (
@@ -145,11 +198,37 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       this.host.state.walking = s.id;
       this.host.state.after = [];
       const mark = this.host.state.changed.length;
-      if (this.host.ruledOut()) this.host.markUnreached(s);
-      const after = top ? this.host.topStatement(s) : this.host.statement(s);
+      if (this.host.ruledOut()) unrun = true;
+      if (unrun) {
+        this.host.markUnreached(s);
+        this.host.cx.tables.typing.unrunning++;
+      }
+      const standing = this.host.standing();
+      let after: Facts | undefined = undefined;
+      let stopped = false;
+      try {
+        after = this.checked(s, top, standing);
+      } catch (e) {
+        if (!(e instanceof CompileError)) throw e;
+        this.host.doubts(e, s, { of: "stmt", node: s });
+        if (!this.host.goesOn(s, e, standing)) throw e;
+        stopped = true;
+      } finally {
+        if (unrun) this.host.cx.tables.typing.unrunning--;
+      }
       let added = this.host.state.after.splice(0);
       this.host.state.walking = outerWalking;
       this.host.state.after = outerAfter;
+      if (unkept !== undefined) {
+        const read = unkept.read as i64;
+        const within = holdsNode(
+          { of: "stmt", node: s },
+          (n) => nodeIdOf(n) === read,
+        );
+        if (within && !stopped) throw unkept.error;
+        if (within) unkept = undefined;
+      }
+      if (stopped) continue;
       let at = i + 1;
       while (added.length > 0) list.splice(at++ as i64, 0, added.shift()!);
       if (after !== undefined) {
@@ -158,6 +237,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       }
       this.awaitedFrom(list, i);
     }
+    if (unkept !== undefined) throw unkept.error;
     this.host.state.awaited.splice(open as i64);
     if (
       list.length !== given.length ||
@@ -454,7 +534,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         end: at.end,
       };
     else if (s.kind === "return" && s.value !== undefined) {
-      const name = `returned ${s.start}`;
+      const name = `returned ${this.host.state.parts++}`;
       const target: Pattern = {
         id: nextId(this.host.cx.tables.ids),
         kind: "ident",
@@ -586,16 +666,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     )
       return undefined;
     // The arrow the statement runs in can't wait or yield.
-    if (
-      someNode(
-        { of: "expr", node: e },
-        (n) =>
-          n.of === "expr" &&
-          (n.node.kind === "yield" ||
-            (n.node.kind === "unary" && n.node.op === "await")),
-      )
-    )
-      return undefined;
+    if (holdsPause({ of: "expr", node: e })) return undefined;
     const object = cloneExpr(entry.expr.callee.object);
     const key = cloneExpr(entry.expr.args[0]!);
     const named = {
@@ -612,7 +683,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       r?.kind !== "map" ||
       r.set ||
       r.dict !== undefined ||
-      !this.exprs().place(object)
+      !this.exprs().place(object) ||
+      this.copyTaken(e, entry.id, r.value)
     )
       return undefined;
     const at = { start: entry.start, end: entry.end };
@@ -686,6 +758,30 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       start: s.start,
       end: s.end,
     });
+  }
+
+  // Whether `e` calls a method that takes its object over on the entry `at` of a type that copies:
+  // the method works on a copy, so the entry stays as it is.
+  /** @throws {CompileError} */
+  private copyTaken(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    at: usize,
+    held: Type,
+  ): boolean {
+    if (
+      e.kind !== "call" ||
+      e.callee.kind !== "member" ||
+      e.callee.object.id !== at ||
+      !isClassType(this.host.cx.tables.typing, held) ||
+      !this.host.cx.tables.typing.isCopy(held)
+    )
+      return false;
+    const { name } = e.callee;
+    const classId = this.host.classOf(held);
+    const arenas: Ref<Arenas> = this.host.cx.tables.arenas;
+    const method = inherited(arenas, arenas.classOf(classId), "methods", name);
+    return method?.self?.owned === true;
   }
 
   // `x ??= y` as a statement is `if (x === null) x = y;`, so `y` runs only when `x` is empty and
@@ -1011,31 +1107,6 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           s.expr.kind !== "destructure" &&
           (r?.kind === "future" || boxed)
         ) {
-          // The prelude's call of a promise's executor: the executor written gives a Promise.
-          const callee =
-            s.start >= STD_BASE && s.expr.kind === "call"
-              ? this.host.types().get(s.expr.callee)
-              : undefined;
-          const executor =
-            callee === undefined
-              ? undefined
-              : this.host.cx.tables.typing.lower(callee);
-          const closure = recOf(this.host.cx.tables.typing, executor);
-          if (closure?.kind === "closure") {
-            const written = bodyOf(
-              this.host.cx.tables.arenas,
-              this.host.cx.tables.arenas.instanceOf(
-                this.host.cx.closureBodies.get(executor as ClosureType)!,
-              ),
-            );
-            throw catalogued(
-              "E0305",
-              "control.executorDropped",
-              [],
-              written.start,
-              written.end,
-            );
-          }
           // `spawn` runs only an async function's call, and only inside an async function.
           const spawnable =
             this.host.f().async === true &&
@@ -1279,6 +1350,12 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const arrow: Expr = lowered;
         this.host.cx.tables.nestedFunctions.set(cloneExpr(arrow), s.name);
         this.host.cx.tables.arrowNames.setId(arrowId, s.name);
+        this.host.cx.tables.nestedMarks.set(arrowId, {
+          blocking: s.blocking,
+          noPanic: s.noPanic,
+          hints: s.hints === undefined ? undefined : s.hints!.slice(),
+          mustUse: markNote(s.marks, "mustUse"),
+        });
         // The body is the arrow's now; the statement holds nothing else, or walks over it would find
         // the body twice, as an async function's frame did, taking the function's loops and awaits
         // for its own.
@@ -1556,7 +1633,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             undefined,
             undefined,
           );
-          this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
+          this.host.enterTarget(this.looping(s, callType ?? object));
           this.host.scoped(s.id, "body", s.body);
           this.host.leaveTarget();
           this.host.popScope();
@@ -1646,7 +1723,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             id: nextId(this.host.cx.tables.ids),
             kind: "member",
             object: cloneExpr(s.right),
-            name: "__values",
+            name: "__looped",
             optional: false,
             ...at,
           };
@@ -1769,6 +1846,29 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
               s.right.start,
               s.right.end,
             );
+          // `yield*` passes on what `next(x)` sends this generator.
+          const taken = this.host.cx.tables.typing.generatorSends(object);
+          const sent = this.host.state.sends;
+          if (
+            d.target.name === "%" &&
+            taken !== undefined &&
+            (sent !== undefined
+              ? !this.host.cx.tables.typing.fits(sent, taken)
+              : this.host.cx.tables.typing.sentVoid(this.host.state.declared) &&
+                !this.host.cx.tables.typing.hasUndefined(taken))
+          )
+            throw catalogued(
+              "E0606",
+              "control.yieldStarSends",
+              [
+                sent !== undefined
+                  ? this.host.cx.tables.typing.show(sent)
+                  : "void",
+                this.host.cx.tables.typing.show(taken),
+              ],
+              s.right.start,
+              s.right.end,
+            );
           const error = this.host.cx.tables.typing.generatorThrows(object);
           if (error !== undefined)
             this.host.raise(s.right, error, "this generator");
@@ -1782,7 +1882,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             undefined,
             undefined,
           );
-          this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
+          this.host.enterTarget(this.looping(s, object));
           this.host.scoped(s.id, "body", s.body);
           this.host.leaveTarget();
           this.host.popScope();
@@ -1892,6 +1992,12 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         return undefined;
       case "switch": {
         const type = this.exprs().read(s.discriminant);
+        // Where a generic body itself is checked, `typeof` has every name it can give, so one it lacks
+        // is wrong for each type argument.
+        const named =
+          s.discriminant.kind === "unary" &&
+          s.discriminant.op === "typeof" &&
+          !this.host.instance().concrete;
         const r = recOf(this.host.cx.tables.typing, type);
         const union = r?.kind === "union" ? (type as UnionType) : undefined;
         if (
@@ -1974,7 +2080,17 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             throw unsupported("unsupported.comparisonsObjects", c.test!);
           if (test !== undefined && test !== type) {
             const loweredType = this.host.cx.tables.typing.lower(type);
-            if (!comparable(this.host.cx.tables.typing, loweredType, test))
+            if (
+              !comparable(this.host.cx.tables.typing, loweredType, test) &&
+              (named ||
+                (!this.host.ruledOut() &&
+                  !argumentLiterals(
+                    this.host.cx.tables,
+                    this.host.state.instanceId,
+                    loweredType,
+                    test,
+                  )))
+            )
               throw catalogued(
                 "E0112",
                 "control.caseNotComparable",
@@ -2145,13 +2261,18 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           });
           return this.host.statement(lowered);
         }
+        // A loop in it may stop for other tasks with no `await`, and be cancelled there.
+        const future = this.host.state.future;
+        if (s.finalizer !== undefined && future !== undefined)
+          this.finalizes(future);
+        const yields = this.host.state.yields;
         // Without a catch, what the block raises goes on out, after the `finally`.
         if (s.handler === undefined) {
           this.host.state.finalizing++;
           this.host.scoped(s.id, "block", s.block);
-          this.host.state.finalizers++;
+          this.enterFinally(yields);
           this.host.scoped(s.id, "finalizer", s.finalizer!);
-          this.host.state.finalizers--;
+          this.host.state.finalizers.pop();
           this.host.state.finalizing--;
           return undefined;
         }
@@ -2262,9 +2383,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         this.host.statements(s.id, "handler", s.handler!, false);
         this.host.popScope();
         if (s.finalizer !== undefined) {
-          this.host.state.finalizers++;
+          this.enterFinally(yields);
           this.host.scoped(s.id, "finalizer", s.finalizer);
-          this.host.state.finalizers--;
+          this.host.state.finalizers.pop();
           this.host.state.finalizing--;
         }
         return undefined;
@@ -2371,7 +2492,43 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         }
         if (this.host.state.generatorType !== undefined) {
           const returned = this.host.state.returned;
-          if (s.value !== undefined && returned === undefined) {
+          const trait = this.host.state.returnedTrait;
+          if (trait !== undefined && s.value !== undefined) {
+            if (returned !== undefined) this.exprs().expect(s.value, returned);
+            const t = this.exprs().value(s.value);
+            const gives = this.givesTrait(
+              s.value,
+              t,
+              trait,
+              returned,
+              "returns",
+            );
+            this.host.state.returned = gives;
+            this.exprs().coerceAs(
+              s.value,
+              t,
+              gives,
+              "expr.returnNotAssignable",
+              [],
+            );
+            return undefined;
+          }
+          // A type parameter standing for `void` returns nothing, once what gives it has run.
+          if (
+            s.value !== undefined &&
+            returned === undefined &&
+            trait === undefined &&
+            this.exprs().voidStands()
+          ) {
+            const t = this.exprs().value(s.value);
+            if (this.host.cx.tables.typing.lower(t) === "void")
+              return undefined;
+          }
+          if (
+            s.value !== undefined &&
+            returned === undefined &&
+            trait === undefined
+          ) {
             const yielded = this.host.state.yielded;
             throw catalogued(
               "E0606",
@@ -2385,21 +2542,22 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
               s.value.end,
             );
           }
-          if (returned === undefined) return undefined;
+          const wanted = returned ?? trait;
+          if (wanted === undefined) return undefined;
           if (s.value === undefined)
             throw catalogued(
               "E0101",
               "control.generatorReturnNeedsValue",
-              [this.host.cx.tables.typing.show(returned)],
+              [this.host.cx.tables.typing.show(wanted)],
               s.start,
               s.end,
             );
-          this.exprs().expect(s.value, returned);
+          this.exprs().expect(s.value, wanted);
           const t = this.exprs().value(s.value);
           this.exprs().coerceAs(
             s.value,
             t,
-            returned,
+            wanted,
             "expr.returnNotAssignable",
             [],
           );
@@ -2454,6 +2612,12 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
                 (s.value.kind === "call" || s.value.kind === "tagged")
               ? this.exprs().result(s.value)
               : this.exprs().value(s.value);
+        if (
+          s.value !== undefined &&
+          this.host.state.outerExprs !== undefined &&
+          this.host.state.outerExprs!.ignored.has(s.value.id)
+        )
+          this.exprs().receivers().dropped(s.value);
         // A closure returned is boxed into the callable the function declares.
         // A generic function value is returned as it is, capturing nothing.
         const r = recOf(this.host.cx.tables.typing, type);
@@ -2513,6 +2677,23 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const ownType = this.host.f().self?.type;
         const inherits =
           this.host.f().copyOf !== undefined && selfTyped(this.host.f());
+        if (
+          s.value?.kind === "this" &&
+          expected !== undefined &&
+          isClassType(this.host.cx.tables.typing, expected) &&
+          isClassType(this.host.cx.tables.typing, type) &&
+          this.host.cx.tables.typing.derives(type, expected)
+        )
+          throw catalogued(
+            "E0704",
+            "control.thisAsBase",
+            [
+              this.host.cx.tables.typing.show(type),
+              this.host.cx.tables.typing.show(expected),
+            ],
+            s.value.start,
+            s.value.end,
+          );
         if (expected !== undefined && s.value !== undefined) {
           if (!inherits)
             this.exprs().coerceAs(
@@ -2805,7 +2986,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         e.start,
         e.end,
       );
-    if (this.host.st.yieldable.has(e) && this.host.state.sends === undefined) {
+    if (
+      this.host.st.yieldable.has(e) &&
+      this.host.state.sends === undefined &&
+      !this.exprs().voidStands()
+    ) {
       const sofar = this.host.state.yielded;
       throw catalogued(
         "E0606",
@@ -2823,7 +3008,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         e.start,
         e.end,
       );
-    if (this.host.state.finalizers > 0)
+    if (this.host.state.finalizers.length > 0)
       throw unsupported("unsupported.yieldStatementsInFinally", e);
     if (e.delegate) throw unsupported("unsupported.yieldStar", e);
     if (e.value === undefined)
@@ -2832,17 +3017,55 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     if (yielded !== undefined) this.exprs().expect(e.value, yielded);
     const t = this.exprs().value(e.value);
     const now = this.host.state.yielded;
+    const trait = this.host.state.yieldedTrait;
     const gives =
-      now !== undefined ? now : this.host.cx.tables.typing.widenLet(t);
+      trait !== undefined
+        ? this.givesTrait(e.value, t, trait, now, "yields")
+        : now !== undefined
+          ? now
+          : this.host.cx.tables.typing.widenLet(t);
     this.host.state.yielded = gives;
+    // Each closure has a type of its own, which only a written return type joins.
+    if (
+      now !== undefined &&
+      now !== t &&
+      kindOf(this.host.cx.tables.typing, now) === "closure" &&
+      kindOf(this.host.cx.tables.typing, t) === "closure"
+    ) {
+      const held = this.host.cx.tables.typing.heldArgument(now);
+      const alike = held === this.host.cx.tables.typing.heldArgument(t);
+      throw catalogued(
+        "E0101",
+        alike ? "control.yieldClosures" : "control.yieldClosuresApart",
+        alike
+          ? [
+              this.host.state.generatorName,
+              this.host.cx.tables.typing.show(held),
+            ]
+          : [
+              this.host.cx.tables.typing.show(now),
+              this.host.cx.tables.typing.show(t),
+            ],
+        e.value.start,
+        e.value.end,
+      );
+    }
     if (
       this.host.f().async === true &&
       this.host.cx.tables.typing.holdsRef(gives)
     )
       throw unsupported("unsupported.generatorsYieldingReferences", e.value);
-    if (this.host.state.finalizing > 0)
+    this.host.state.yields++;
+    // One stopped in a loop whose own generator may throw as it ends runs a `catch` around that too.
+    if (
+      this.host.state.finalizing > 0 ||
+      this.host.state.targets.some((t) => t.ends === true)
+    )
       this.finalizes(this.host.state.generatorType!);
-    this.exprs().coerceAs(e.value, t, gives, "expr.generatorYields", [
+    const key = this.host.state.yieldsVoid
+      ? "expr.generatorYieldsVoid"
+      : "expr.generatorYields";
+    this.exprs().coerceAs(e.value, t, gives, key, [
       this.host.state.generatorName,
     ]);
     // `throw(e)` raises its error here, where the generator stopped.
@@ -2850,6 +3073,61 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     if (this.host.f().async !== true && error !== undefined)
       this.host.raise(e, error, "'throw()' into this generator");
     return this.host.state.sends ?? "void";
+  }
+
+  // The one type a generator declared to yield or return the interface `trait` gives: `had` when
+  // an earlier `yield` or `return` decided it, and otherwise what this value is, which must have
+  // the interface.
+  /** @throws {CompileError} */
+  private givesTrait(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    t: Type,
+    trait: InterfaceType,
+    had: Type | undefined,
+    verb: string,
+  ): Type {
+    if (had !== undefined && this.host.cx.tables.typing.fits(t, had))
+      return had;
+    const gives = this.host.cx.tables.typing.widenLet(t);
+    const name = this.host.cx.tables.typing.rec(trait).name;
+    const reason = unsatisfied(gives, trait, this.host.members(), {
+      start: e.start,
+      end: e.end,
+    });
+    if (reason !== undefined)
+      throw catalogued(
+        "E0101",
+        "control.generatorGivesReason",
+        [this.host.cx.tables.typing.show(gives), name, verb, reason],
+        e.start,
+        e.end,
+      );
+    if (had === undefined) return gives;
+    if (kindOf(this.host.cx.tables.typing, gives) === "generator")
+      throw catalogued(
+        "E0101",
+        this.host.cx.tables.typing.yieldsOf(gives, true) !== undefined
+          ? "control.oneAsyncGenerator"
+          : "control.oneGenerator",
+        [verb],
+        e.start,
+        e.end,
+      );
+    throw catalogued(
+      "E0101",
+      this.host.cx.tables.typing.generated(trait)
+        ? "control.oneIterable"
+        : "control.oneOfInterface",
+      [
+        name,
+        verb,
+        this.host.cx.tables.typing.show(had),
+        this.host.cx.tables.typing.show(gives),
+      ],
+      e.start,
+      e.end,
+    );
   }
 
   // An `await` written as a statement of its own, or as all of a declaration's initializer,
@@ -2866,7 +3144,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         e.start,
         e.end,
       );
-    if (this.host.state.finalizers > 0)
+    if (this.host.state.finalizers.length > 0)
       throw unsupported("unsupported.awaitStatementsInFinally", e);
     if (this.host.state.finalizing > 0) {
       const future = this.host.state.future;
@@ -2875,6 +3153,26 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       else if (generator !== undefined) this.finalizes(generator);
     }
     this.host.st.awaitable.add(cloneExpr(e));
+  }
+
+  // Starts the `finally` of a `try` with `yields` checked before it.
+  private enterFinally(this: Mut<this>, yields: usize): void {
+    this.host.state.finalizers.push({
+      targets: this.host.state.targets.length,
+      handlers: this.host.state.handlers.length,
+      yields: this.host.state.yields > yields,
+    });
+  }
+
+  // A loop over a value of type `over`, as a jump's target.
+  private looping(this: Ref<this>, s: Ref<Stmt>, over: Type): Target {
+    return {
+      stmt: standIn(s),
+      kind: "loop",
+      ends:
+        (this.host.state.handlers.length > 0 || this.host.f().async === true) &&
+        this.host.cx.tables.typing.generatorThrows(over) !== undefined,
+    };
   }
 
   // Marks the generator or future being checked as one that can stop inside a `try` with a

@@ -105,3 +105,80 @@ function main() {
 // case: rest_too_few
 // error: expected at least 1 argument, but got 0
 function f(a: i64, ...xs: i64[]): usize { return xs.length; } function main() { console.log(f()); }
+
+// case: rest_pattern_copying_what_changes_in_place
+// A rest is a new object, so what a match only borrows would go into it as a copy.
+// errors: 5
+// error: '...q' would copy the Cell this value holds into a new object, and a change made there would be lost
+// error: '...q' would copy the Lock this value holds into a new object
+// error: '...q' would copy the Atomic this value holds into a new object
+// error: '...q' would copy the Cell this value holds into a new object
+// error: '...q' would copy the Cell this value holds into a new object
+class Seat {
+  taken: Cell<i64> = new Cell(1);
+}
+type Row = { seat: Seat; k: i64 };
+const first: Row = { seat: new Seat(), k: 1 };
+
+function plain(): void {
+  const a: Row = { seat: new Seat(), k: 1 };
+  match (a) {
+    case { k, ...q } => q.seat.taken.set(5),
+  };
+}
+function locked(): void {
+  const a = { l: new Lock(1), k: 1 };
+  match (a) {
+    case { k, ...q } => q.l.update((v) => { v += 1; }),
+  };
+}
+function counted(c: boolean): void {
+  const a = { n: new Atomic<i64>(1), k: 1 };
+  const b = { n: new Atomic<i64>(1), k: 1 };
+  match (c ? a : b) {
+    case { k, ...q } => {
+      q.n.add(1);
+    },
+  };
+}
+function tested(): void {
+  const a: Row = { seat: new Seat(), k: 1 };
+  if (a matches { k, ...q }) q.seat.taken.set(5);
+}
+function declared(): void {
+  const { k, ...q } = first;
+  q.seat.taken.set(5);
+}
+function main(): void {}
+
+// case: rest_pattern_over_what_changes_in_place
+// expect: 5 t
+// expect: 1 t
+// expect: 6
+// expect: 7
+class Seat {
+  taken: Cell<i64> = new Cell(1);
+}
+type Row = { seat: Seat; k: i64; tag: string };
+function row(): Row {
+  return { seat: new Seat(), k: 1, tag: "t" };
+}
+function main(): void {
+  match (row()) {
+    case { k, ...q } => {
+      q.seat.taken.set(5);
+      console.log(q.seat.taken.get(), q.tag);
+    },
+  };
+  const a = row();
+  match (a) {
+    case { seat, ...q } => {
+      seat.taken.set(6);
+      console.log(q.k, q.tag);
+    },
+  };
+  console.log(a.seat.taken.get());
+  const { k, ...q } = a;
+  q.seat.taken.set(7);
+  console.log(q.seat.taken.get());
+}

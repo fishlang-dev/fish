@@ -71,6 +71,8 @@ async function serving(conn: TcpStream, server: shared<Server>): Promise<void> {
       let reply: Json = null;
       if (name === "saslStart" || name === "saslContinue") reply = sasl(command, scram);
       else reply = server.store.update((s) => answer(s, name, command));
+      // Long enough for the test to give up on it, the batch already taken off the cursor.
+      if (name === "getMore" && text(command.get("collection")) === "slow") await sleep(400);
       const doc = serialize(reply);
       let out: u8[] = [];
       le32(out, (doc.length as i64) + 21);

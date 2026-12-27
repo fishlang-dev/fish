@@ -172,18 +172,21 @@ export function execFileSyncText(
 
 @blocking
 export function execSync(
-  command: string,
+  shellCommand: string,
   options: SpawnSyncOptions = {},
 ): u8[] throws IoError | ExecError {
-  return executed(spawnSync("/bin/sh", ["-c", command], options), command);
+  return executed(
+    spawnSync("/bin/sh", ["-c", shellCommand], options),
+    shellCommand,
+  );
 }
 
 @blocking
 export function execSyncText(
-  command: string,
+  shellCommand: string,
   options: SpawnSyncOptions = {},
 ): string throws IoError | ExecError {
-  return new TextDecoder().decode(execSync(command, options));
+  return new TextDecoder().decode(execSync(shellCommand, options));
 }
 
 @blocking
