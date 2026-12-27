@@ -36,6 +36,7 @@ import type {
 } from "./parser.fsh";
 import type { RegexTables } from "./regex.fsh";
 import type { RustName, RustTables } from "./rust.fsh";
+import type { Suppression } from "./suppress.fsh";
 import {
   FILE_SPAN,
   writtenAt,
@@ -499,6 +500,8 @@ export type Tables = {
   editionWarnings?: Compilation["editionWarnings"];
   syntax?: Compilation["syntax"];
   importWarnings?: Compilation["importWarnings"];
+  // What turns warnings off, for those a js build finds once the program is checked.
+  suppressions?: Suppression[];
   // What comptime code printed, as notes, until the check or codegen that ran it reports them.
   comptimeNotes: CompileError[];
   // The address the stack may not grow past while comptime code runs.

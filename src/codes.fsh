@@ -1296,6 +1296,23 @@ the closure if it is meant to keep the value it had.`,
 }`,
     },
   },
+  // Given by a js build alone, so it has no example another build warns about.
+  W0023: {
+    title: "functions a js build leaves running",
+    long: {
+      text: `'Promise.race' and 'Promise.any' give the first result, and 'Promise.all' fails with the first
+error, as do 'withTimeout' and others of std's that use them. A native build then drops the other
+functions, which stops each at the 'await' it is waiting on. JavaScript has no way to stop one, so in
+a module '--target js' writes each runs to its end: what it does after its 'await' still happens, its
+'finally' runs when it ends, the program ends only after it does, and an error it throws by then is
+lost, as with any JavaScript promise. It is a warning, so the module is still written; turn it off as
+'unstopped'.
+
+If what such a function does later mustn't happen, have it check for that itself after each 'await',
+as with a flag in an object it was given that the caller sets once it stops waiting, or await the
+functions one at a time.`,
+    },
+  },
   W0003: { title: "a route left out of the OpenAPI document" },
   W0005: {
     title: "a reference-counted type that can hold itself",

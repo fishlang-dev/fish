@@ -36,7 +36,11 @@ export const LINTS = new Map<string, string>([
   ["regex-blowup", "W0017"],
   ["lost-copy", "W0018"],
   ["stale-copy", "W0022"],
+  ["unstopped", "W0023"],
 ]);
+
+// The warnings only a js build gives, whose suppressions another build can't tell are stale.
+export const JS_ONLY = new Set(["unstopped", "W0023"]);
 
 // The warnings a program has to turn on, with `// fish-warn <name>...` for the rest of its file or
 // `@warn("<name>", ...)` for a declaration, as `Suppression`s are written.
