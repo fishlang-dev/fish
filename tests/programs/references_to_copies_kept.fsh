@@ -479,3 +479,83 @@ function main(): void {
   for (const u of bx.all()) if (u.v === 2) kept.push(u);
   console.log(kept.map((r) => `${r.v}`).join(","));
 }
+// case: references_chosen_by_nullish_stay_places
+// A choice between two references to one union lends the place it chose, never a copy of it.
+// expect: hello 1 1
+// expect: kept given kept
+type Text = string | i64;
+class Kept<A extends Lifetime> {
+  held: Ref<Text, A>;
+  constructor(held: Ref<Text, A>) {
+    this.held = held;
+  }
+  or(given: Ref<Text, A> | undefined): Ref<Text, A> {
+    return given ?? this.held;
+  }
+}
+function either<A extends Lifetime>(
+  a: Ref<Text, A>,
+  b: Ref<Text, A> | undefined,
+): Ref<Text, A> {
+  return b ?? a;
+}
+function chosen<A extends Lifetime>(
+  a: Ref<Text, A>,
+  b: Ref<Text, A> | undefined,
+  first: boolean,
+): { of: Ref<Text, A> } {
+  const of: Ref<Text, A> = first ? a : (b ?? b ?? a);
+  return { of };
+}
+function show(t: Ref<Text>): string {
+  return typeof t === "string" ? t : `${t}`;
+}
+function main(): void {
+  const word: Text = "hello";
+  const one: Text = 1;
+  console.log(
+    show(either(one, word)),
+    show(either(one, undefined)),
+    show(chosen(one, word, true).of),
+  );
+  const [mine, other]: [Text, Text] = ["kept", "given"];
+  const kept = new Kept(mine);
+  console.log(
+    show(kept.or(undefined)),
+    show(kept.or(other)),
+    show(chosen(mine, undefined, false).of),
+  );
+}
+// case: recursive_references_chosen_by_nullish_stay_places
+// expect: P1 Q2w Q2w
+// expect: Q2w P1
+type P = { v: i64 };
+type Q = { v: i64; w: string; next: U | null };
+type U = P | Q;
+function pick<A extends Lifetime>(
+  a: Ref<U, A>,
+  b: Ref<U, A> | undefined,
+): Ref<U, A> {
+  return b ?? a;
+}
+function nested<A extends Lifetime>(
+  a: Mut<U, A>,
+  b: Ref<U, A> | undefined,
+  c: boolean,
+): Ref<U, A> {
+  return c ? (b ?? a) : a;
+}
+function show(t: Ref<U>): string {
+  return "w" in t ? `Q${t.v}${t.w}` : `P${t.v}`;
+}
+function main(): void {
+  let p: U = { v: 1 };
+  const q: U = { v: 2, w: "w", next: null };
+  const lent: Ref<U> = q;
+  console.log(
+    show(pick(p, undefined)),
+    show(pick(p, lent)),
+    show(pick(q, undefined)),
+  );
+  console.log(show(nested(p, lent, true)), show(nested(p, lent, false)));
+}

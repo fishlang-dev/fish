@@ -1751,15 +1751,35 @@ export class Operations<C extends Context> {
     return true;
   }
 
-  // Whether `e` meets a union its two sides go into as different members, so that making one side
-  // the other's type would lose which it was.
+  // Whether `e` meets a union, or a reference to one, that something the second side holds goes into
+  // as a member the first never is, so that making it the first's type would lose which it was.
   meetsApart(this: Mut<this>, e: Ref<Expr>, a: Type, b: Type): boolean {
-    const met = this.ctx.exprsState.wanted.get(e);
-    const to = met === undefined ? met : this.ctx.tables().typing.unfold(met);
+    const wanted = this.ctx.exprsState.wanted.get(e);
+    if (wanted === undefined) return false;
+    const met = this.ctx.tables().typing.unfold(wanted);
+    const lent = this.pointee(met);
+    const to = this.ctx.tables().typing.unfold(lent);
     if (kindOf(this.typing(), to) !== "union") return false;
-    const x = this.ctx.tables().typing.membersFor(a, to as UnionType);
-    const y = this.ctx.tables().typing.membersFor(b, to as UnionType);
-    return x.length === 1 && y.length === 1 && x[0] !== y[0];
+    let held: Type[] = [];
+    let second = false;
+    let apart = false;
+    for (const side of [a, b]) {
+      const whole = this.ctx.tables().typing.unfold(side);
+      const r = recOf(this.typing(), whole);
+      const parts = (r?.kind === "union" ? r.members : [whole]).filter(
+        (m) => m !== "null",
+      );
+      if (parts.length === 0) return false;
+      for (const m of parts) {
+        const part = this.pointee(m);
+        const into = this.ctx.tables().typing.membersFor(part, to as UnionType);
+        if (into.length !== 1) return false;
+        if (!second) held.push(into[0]!);
+        else if (!held.includes(into[0]!)) apart = true;
+      }
+      second = true;
+    }
+    return apart;
   }
 
   // Whether `whole` is a plain object type `part` fits whose fields are all among its own.

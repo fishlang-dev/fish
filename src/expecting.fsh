@@ -170,6 +170,15 @@ function inStd(files: Ref<SourceFile[]>, offset: usize): boolean {
   return offset >= STD_BASE || stdModuleAt(files, offset) !== undefined;
 }
 
+// Whether an expression gives one of several values it holds, each of its own type.
+function chooses(e: Ref<Expr>): boolean {
+  return (
+    e.kind === "conditional" ||
+    e.kind === "match" ||
+    (e.kind === "binary" && e.op === "??")
+  );
+}
+
 // Whether an expression is an object literal with methods, as lowered to an instance of its class.
 export function madeLiteral(e: Ref<Expr>): boolean {
   return (
@@ -972,11 +981,22 @@ export class Expecting<C extends Context> {
       this.expectParts(e, elements);
     }
     if (
-      kindOf(this.typing(), this.typing().unfold(t)) === "union" &&
       box === undefined &&
       (e.kind === "conditional" || (e.kind === "binary" && e.op === "??"))
-    )
-      this.ctx.exprsState.wanted.setId(e.id, t);
+    ) {
+      const whole = this.typing().unfold(t);
+      const lent = isRefType(this.typing(), whole)
+        ? this.typing().unfold(this.typing().rec(whole).to)
+        : whole;
+      if (kindOf(this.typing(), lent) === "union") {
+        this.ctx.exprsState.wanted.setId(e.id, t);
+        // A side that chooses in turn meets the union too, so that no choice loses a member.
+        if (e.kind === "binary") {
+          if (chooses(e.left)) this.ctx.expect(e.left, t);
+          if (chooses(e.right)) this.ctx.expect(e.right, t);
+        }
+      }
+    }
     if (e.kind === "conditional") {
       this.ctx.expect(e.then, t);
       this.ctx.expect(e.else, t);

@@ -3437,9 +3437,12 @@ export class Expressions<C extends Context> implements Union<C> {
         paramBound(this.typing(), a),
         paramBound(this.typing(), b),
       ];
-      let common: Type | undefined = this.operations().meetsApart(e, a, b)
-        ? this.ctx.tables().typing.unionType([a, b])
-        : undefined;
+      // One that holds all the other does is lent as it is.
+      let common: Type | undefined = !this.operations().meetsApart(e, a, b)
+        ? undefined
+        : this.operations().meetsApart(e, b, a)
+          ? this.ctx.tables().typing.unionType([a, b])
+          : b;
       for (const t of candidates)
         if (
           common === undefined &&
