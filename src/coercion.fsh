@@ -4632,8 +4632,7 @@ export class Coercion<C extends Context> {
     const to = this.ctx.tables().typing.stored(written);
     if (to !== written) this.ctx.expect(e.expr, to);
     const base = this.typing().unbranded(to);
-    if (base !== to && isNumeric(base))
-      this.expecting().choicesCast(e.expr, base);
+    if (isNumeric(base)) this.expecting().choicesCast(e.expr, base);
     const from = this.ctx.operand(e.expr);
     // A conversion the compiler wrote for a function taking a number checks nothing at run time:
     // a union that can be absent, or anything but a number, is refused here rather than failing as

@@ -37,7 +37,7 @@ import { unknownKey } from "./keys.fsh";
 import { holdsNull } from "./defaults.fsh";
 import type { Local } from "./arenas.fsh";
 import { holdsArgument, literalShape, unionField } from "./unions.fsh";
-import { nextId, NodeMap } from "./nodes.fsh";
+import { forEachChild, nextId, NodeMap, type AnyNode } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneTypeNode } from "./rebuild.fsh";
 import { typedNamed } from "./typing.fsh";
 import {
@@ -83,6 +83,67 @@ import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 import { Coercion } from "./coercion.fsh";
 import { Library } from "./library.fsh";
+
+// What checking has recorded of an expression that converting it changes.
+type Noted = {
+  type: Type | undefined;
+  coercion: Type | undefined;
+  boxed: boolean;
+  narrowed: Type | undefined;
+  fitted: boolean;
+};
+
+// Notes what is recorded of each expression at or below `n`. A function's body is left out, as it is
+// never converted with the function.
+function noteBelow<C extends Context>(
+  ctx: Ref<C>,
+  n: AnyNode,
+  kept: Mut<Map<usize, Noted>>,
+): void {
+  if (n.of !== "expr") {
+    forEachChild(n, (c) => noteBelow(ctx, c, kept));
+    return;
+  }
+  const now = ctx.view().rewrites.rewritten(n.node);
+  const e: Ref<Expr> = now !== undefined ? now : n.node;
+  const held = ctx.held();
+  kept.set(e.id, {
+    type: held.types.get(e),
+    coercion: held.coercions.get(e),
+    boxed: held.boxedMembers?.has(e) === true,
+    narrowed: held.narrowedFields?.get(e),
+    fitted: ctx.exprsState.fitted.has(e.id),
+  });
+  if (e.kind !== "arrow" && e.kind !== "function")
+    forEachChild({ of: "expr", node: e }, (c) => noteBelow(ctx, c, kept));
+}
+
+// Records again what `noteBelow` noted of each expression at or below `n`.
+function restoreBelow<C extends Context>(
+  ctx: Mut<C>,
+  n: AnyNode,
+  kept: Ref<Map<usize, Noted>>,
+): void {
+  if (n.of !== "expr") {
+    forEachChild(n, (c) => restoreBelow(ctx, c, kept));
+    return;
+  }
+  const now = ctx.view().rewrites.rewritten(n.node);
+  const e: Ref<Expr> = now !== undefined ? now : n.node;
+  const was = kept.get(e.id);
+  if (was !== undefined) {
+    if (was.type !== undefined) ctx.types().set(e, was.type);
+    else ctx.types().delete(e);
+    if (was.coercion !== undefined) ctx.coercions().set(e, was.coercion);
+    else ctx.coercions().delete(e);
+    if (!was.boxed) ctx.instance().boxedMembers?.delete(e);
+    if (was.narrowed !== undefined)
+      ctx.instance().narrowedFields?.setId(e.id, was.narrowed);
+    if (!was.fitted) ctx.exprsState.fitted.delete(e.id);
+  }
+  if (e.kind !== "arrow" && e.kind !== "function")
+    forEachChild({ of: "expr", node: e }, (c) => restoreBelow(ctx, c, kept));
+}
 
 // A compound assignment's right side, as an error writes it out in full.
 function operandText(e: Ref<Expr>): string {
@@ -2105,6 +2166,9 @@ export class Operations<C extends Context> {
       !part &&
       !this.ctx.tables().typing.fits(fallback, option)
     ) {
+      // A side of a choice may have been converted before another one turned out not to fit.
+      let before = new Map<usize, Noted>();
+      noteBelow(this.ctx, { of: "expr", node: e.right }, before);
       try {
         this.ctx.coerceAs(
           e.right,
@@ -2117,6 +2181,7 @@ export class Operations<C extends Context> {
       } catch (err) {
         if (!(err instanceof CompileError)) throw err;
       }
+      restoreBelow(this.ctx, { of: "expr", node: e.right }, before);
       const widened = this.orEither(e, inner, fallback);
       if (widened !== undefined) return widened;
     }
