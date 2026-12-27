@@ -365,3 +365,116 @@ function main(): void {
   ways(1);
   ways(2);
 }
+
+// case: recursive_union_elements_written
+// expect: S A1 B2
+// expect: B3 A4 S
+// expect: A5 B6
+// expect: C7 null
+type S = { v: string };
+type A = {
+  v: string;
+  a1: i64;
+  a2: i64;
+  a3: i64;
+  a4: i64;
+  a5: i64;
+  a6: i64;
+  n: T | null;
+};
+type B = { v: string; b: i64; n: T | null };
+type C = { v: string; n: T | null; m: T[] };
+type T = C | B | A | S;
+function a(k: i64): A {
+  return { v: `${k}`, a1: 1, a2: 2, a3: 3, a4: 4, a5: 5, a6: 6, n: null };
+}
+function b(k: i64): B {
+  return { v: `${k}`, b: k, n: a(k) };
+}
+function c(k: i64): C {
+  return { v: `${k}`, n: b(k), m: [a(k)] };
+}
+function name(t: Ref<T>): string {
+  if ("a6" in t) return `A${t.v}`;
+  if ("b" in t) return `B${t.b}`;
+  if ("m" in t) return `C${t.v}`;
+  return "S";
+}
+function main(): void {
+  let xs: T[] = [{ v: "" }, { v: "" }, { v: "" }];
+  xs[1] = a(1);
+  xs[2] = b(2);
+  console.log(name(xs[0]!), name(xs[1]!), name(xs[2]!));
+  xs[0] = b(3);
+  xs[1] = a(4);
+  xs[2] = { v: "" };
+  console.log(name(xs[0]!), name(xs[1]!), name(xs[2]!));
+  let o: { t: T; ts: T[] } = { t: c(5), ts: [c(6)] };
+  o.t = a(5);
+  o.ts[0] = b(6);
+  console.log(name(o.t), name(o.ts[0]!));
+  let ys: (T | null)[] = [null, a(7)];
+  ys[0] = c(7);
+  ys[1] = null;
+  console.log(name(ys[0]!), JSON.stringify(ys[1]));
+}
+
+// case: nullish_chain_keeps_members
+// expect: Q Q Q
+// expect: R Q Q
+// expect: P P P
+// expect: Q R
+// expect: Q P
+// expect: Q
+type P = { v: i64 };
+type Q = { v: i64; w: string };
+type R = { v: i64; w: string; n: U | null };
+type U = P | Q | R;
+function p(k: i64): P | null {
+  return k > 0 ? { v: k } : null;
+}
+function q(k: i64): Q | null {
+  return k > 0 ? { v: k, w: "w" } : null;
+}
+function r(k: i64): R | null {
+  return k > 0 ? { v: k, w: "w", n: p(1) } : null;
+}
+function name(t: Ref<U>): string {
+  return "n" in t ? "R" : "w" in t ? "Q" : "P";
+}
+function either(k: i64): U | null {
+  return p(k) ?? q(k + 1);
+}
+function chain(k: i64): U {
+  return p(k) ?? q(k + 1) ?? { v: 0 };
+}
+function chosen(k: i64): U {
+  const t: U = (k > 1 ? p(k) : null) ?? (k > 0 ? r(k)! : q(1)!);
+  return t;
+}
+function matched(k: i64): U {
+  return (
+    p(k) ??
+    match (k) {
+      case 0 => q(1)!,
+      case _ => r(1)!,
+    }
+  );
+}
+function assigned(k: i64): U {
+  let t: U | null = null;
+  t ??= p(k) ?? q(k + 1);
+  return t ?? { v: 0 };
+}
+function lent(o: Ref<{ p: P | null; q: Q }>): string {
+  return name(o.p ?? o.q);
+}
+function main(): void {
+  console.log(name(either(0)!), name(chain(0)), name(assigned(0)));
+  console.log(name(chosen(1)), name(chosen(0)), name(matched(0)));
+  console.log(name(either(1)!), name(chain(1)), name(assigned(1)));
+  console.log(name(p(0) ?? q(1)!), name(matched(-1)));
+  const kept: { u: U }[] = [{ u: p(0) ?? q(1) ?? r(1)! }, { u: chain(-1) }];
+  console.log(name(kept[0]!.u), name(kept[1]!.u));
+  console.log(lent({ p: null, q: { v: 1, w: "w" } }));
+}

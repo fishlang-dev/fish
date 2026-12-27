@@ -4999,7 +4999,7 @@ export class Typing {
       this.unions.set(key, t);
       // One codegen makes holds each member as every other union does.
       if (this.boxing) {
-        this.orderAsLowered(t as UnionType);
+        this.orderAsRead(t as UnionType);
         const recursive = this.holdsRecursive(t);
         let large: Type[] = [];
         for (const m of this.membersOf(t)) {
@@ -5381,25 +5381,59 @@ export class Typing {
   // Whether unions hold their large members as `boxOf` gives them, as they do while codegen runs.
   boxing = false;
 
-  // Has a union hold its members in the order the union it lowers to does. Two types that lower to
-  // one are laid out alike, so a value of either is read as the other, tag and all, but lowering
-  // drops the `?`s and brands its members were sorted by. `unboxIn` puts them back, for the next
-  // check of a program kept between builds.
-  orderAsLowered(this: Mut<this>, t: UnionType): void {
+  // Has a union hold its members in the order the union it is read as does: what it lowers to, each
+  // member that holds itself opened. Two types that lower to one are laid out alike, so a value of
+  // either is read as the other, tag and all, and so is a value whose member is a pointer whether
+  // the type is written with that member's name or with what it stands for. But members are sorted
+  // by how they are written, which lowering and opening change. `unboxIn` puts them back, for the
+  // next check of a program kept between builds.
+  orderAsRead(this: Mut<this>, t: UnionType): void {
     const low = this.lower(t);
-    if (low === t || this.kindOf(low) !== "union") return;
+    if (this.kindOf(low) !== "union") return;
     let r = this.rec(t);
     if (r.unknown === true) return;
+    const opened = this.unfolded(low);
+    const read = this.lower(opened);
+    const members = this.readOrder(r.members, read);
+    if (members === undefined && low === t) return;
     this.reordered.set(t, r.members.slice());
     const lowered = r.members.map((m) => this.lower(this.unboxed(m)));
-    r.members = this.recUnion(low as UnionType).members.map((m): Type => {
-      const at = lowered.indexOf(this.unboxed(m));
-      return at < 0 ? this.unboxed(m) : r.members[at as usize]!;
-    });
+    r.members =
+      members ??
+      this.recUnion(low as UnionType).members.map((m): Type => {
+        const at = lowered.indexOf(this.unboxed(m));
+        return at < 0 ? this.unboxed(m) : r.members[at as usize]!;
+      });
     this.setRec(t, r);
   }
 
-  // The members, as written, of each union `orderAsLowered` changed.
+  // `members` in the order `read`, the union they are read as, holds them. One of them opening into
+  // several makes a union of another shape, which gives undefined.
+  private readOrder(
+    this: Mut<this>,
+    members: Ref<Type[]>,
+    read: Type,
+  ): Type[] | undefined {
+    if (this.kindOf(read) !== "union") return undefined;
+    const order = this.recUnion(read as UnionType).members.slice();
+    if (order.length !== members.length) return undefined;
+    const opened = members.map((m) => this.asRead(m));
+    let out: Type[] = [];
+    for (const m of order) {
+      const at = opened.indexOf(this.asRead(m));
+      if (at < 0) return undefined;
+      out.push(members[at as usize]!);
+    }
+    return out;
+  }
+
+  // What a union's member is read as: what it lowers to, opened where it holds itself.
+  private asRead(this: Mut<this>, m: Type): Type {
+    const low = this.lower(this.unboxed(m));
+    return this.lower(this.unfold(low));
+  }
+
+  // The members, as written, of each union `orderAsRead` changed.
   private reordered = new TypeMap<UnionType, Type[]>();
 
   // Has a union hold the members `large` as pointers to them.
