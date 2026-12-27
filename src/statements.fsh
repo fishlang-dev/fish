@@ -70,6 +70,7 @@ import {
   soleOf,
 } from "./places.fsh";
 import { Transfers } from "./transfers.fsh";
+import { Evaluation } from "./evaluation.fsh";
 import { captured, counting, lending, proven } from "./bounds.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
@@ -125,6 +126,10 @@ export class Statements<H extends CodegenHost> {
 
   transfers(this: Mut<this>): Transfers<H> {
     return new Transfers(this.host);
+  }
+
+  private evaluation(this: Mut<this>): Evaluation<H> {
+    return new Evaluation(this.host);
   }
 
   futures(this: Mut<this>): Futures<H> {
@@ -2715,38 +2720,15 @@ export class Statements<H extends CodegenHost> {
       return { v, at: undefined, whole: undefined };
     return this.host.kindOf(type) === "union"
       ? { v, at, whole: stored }
-      : { v, at: this.memberAddress(at, stored, type), whole: undefined };
-  }
-
-  // What a union's member is, whether kept in the payload or behind a pointer.
-  private opened(this: Mut<this>, m: Type): Type {
-    const held = this.host.tables.typing.unboxed(m);
-    const stands = this.host.tables.typing.unfold(held);
-    return this.host.tables.typing.lower(stands);
+      : {
+          v,
+          at: this.evaluation().narrowedPlace(at, stored, type),
+          whole: undefined,
+        };
   }
 
   private holdsAll(this: Mut<this>, whole: Type, read: Type): boolean {
     return holdsAll(this.host.tables.typing, whole, read);
-  }
-
-  // Where the member `want` of a union stored at `at` lives: in the payload, or behind the
-  // pointer there.
-  private memberAddress(
-    this: Mut<this>,
-    at: string,
-    whole: Type,
-    want: Type,
-  ): string {
-    const payload = this.partAt(this.host.llvm(whole), at, 1);
-    const wanted = this.opened(want);
-    const member = membersOf(this.host.tables.typing, whole).find(
-      (m) => this.opened(m) === wanted,
-    );
-    if (member === undefined || this.host.kindOf(member) !== "recursive")
-      return payload;
-    const block = this.host.temp();
-    this.host.emit(`${block} = load ptr, ptr ${payload}`);
-    return block;
   }
 
   // `if (x matches P) A else B` with names in P: the place is tested where it lives, and the
@@ -3193,11 +3175,9 @@ export class Statements<H extends CodegenHost> {
         block !== undefined && single !== undefined
           ? held
           : at !== undefined && at !== "" && single !== undefined
-            ? whole !== undefined && wider === undefined
-              ? this.memberAddress(at, whole, holder)
-              : union
-                ? this.memberAt(info.type, at, holder)
-                : at
+            ? wider !== undefined
+              ? at
+              : this.evaluation().narrowedPlace(at, whole ?? info.type, holder)
             : undefined;
       for (const [key, sub, type] of info.fields) {
         const lent = this.anyLent(bindings(sub).map((b) => b.id));
@@ -3269,9 +3249,11 @@ export class Statements<H extends CodegenHost> {
       if (info.held.length === 1) {
         const innerAt =
           at !== undefined && at !== ""
-            ? whole !== undefined
-              ? this.memberAddress(at, whole, info.inner)
-              : this.memberAt(info.type, at, info.inner)
+            ? this.evaluation().narrowedPlace(
+                at,
+                whole ?? info.type,
+                info.inner,
+              )
             : undefined;
         this.bindAll(
           info.arg,
@@ -3348,9 +3330,11 @@ export class Statements<H extends CodegenHost> {
       if (alone) {
         const innerAt =
           at !== undefined && at !== ""
-            ? whole !== undefined
-              ? this.memberAddress(at, whole, info.inner)
-              : this.memberAt(info.type, at, info.inner)
+            ? this.evaluation().narrowedPlace(
+                at,
+                whole ?? info.type,
+                info.inner,
+              )
             : undefined;
         this.bindAll(
           info.arg,
@@ -3436,7 +3420,11 @@ export class Statements<H extends CodegenHost> {
       const inner = this.host.convert(v, info.type, info.inner);
       const innerAt =
         this.host.kindOf(stored) === "union"
-          ? this.memberAddress(at, stored, sole)
+          ? this.evaluation().narrowedPlace(
+              at,
+              stored,
+              this.host.tables.typing.unfold(sole),
+            )
           : this.transfers().blockOf(at, stored);
       this.bindStored(
         info.arg,
@@ -3864,40 +3852,83 @@ export class Statements<H extends CodegenHost> {
     read: Type,
     name: string,
   ): string {
-    const all = [...this.host.tables.typing.rec(whole as UnionType).members];
-    const members = this.host.tables.typing
-      .rec(read as UnionType)
-      .members.map((m) => this.host.tables.typing.unboxed(m));
+    const members = membersOf(this.host.tables.typing, read);
+    return this.sharedIn(at, whole, members, name);
+  }
+
+  // `sharedAddress` for the members `read`. A member of `whole` that holds itself keeps what it
+  // stands for in a block, where some of them, or all, may be.
+  private sharedIn(
+    this: Mut<this>,
+    at: string,
+    whole: Type,
+    read: Ref<Type[]>,
+    name: string,
+  ): string {
+    const stands = this.host.recOf(whole);
+    if (stands?.kind === "recursive") {
+      const block = this.transfers().blockOf(at, whole);
+      return this.sharedIn(block, stands.of, read, name);
+    }
+    if (stands?.kind !== "union")
+      return this.fieldAt(at, whole as ObjectType | ClassType, name);
+    const all = membersOf(this.host.tables.typing, whole);
     const held = all.map((m) => this.host.tables.typing.unboxed(m));
     const tag = this.host.temp();
     this.host.emit(`${tag} = load i32, ptr ${at}`);
-    const payload = this.host.temp();
-    this.host.emit(
-      `${payload} = getelementptr ${this.host.llvm(whole)}, ptr ${at}, i32 0, i32 1`,
-    );
+    const payload = this.partAt(this.host.llvm(whole), at, 1);
+    const rest = read.filter((m) => this.indexIn(held, m) < 0);
+    if (rest.length > 0)
+      for (let i: usize = 0; i < held.length; i++) {
+        const block = this.host.recOf(held[i]!);
+        if (block?.kind !== "recursive") continue;
+        const inside = membersOf(this.host.tables.typing, block.of).map((m) =>
+          this.host.tables.typing.unboxed(m),
+        );
+        const within = rest.filter((m) => this.indexIn(inside, m) >= 0);
+        if (within.length === 0) continue;
+        const others = read.filter((m) => !within.includes(m));
+        if (others.length === 0)
+          return this.sharedIn(payload, held[i]!, within, name);
+        // The payload is a pointer only where the tag says so, so only there is it followed.
+        const [yes, no, end] = [
+          this.host.label(),
+          this.host.label(),
+          this.host.label(),
+        ];
+        const is = this.host.temp();
+        this.host.emit(`${is} = icmp eq i32 ${tag}, ${i}`);
+        this.host.emit(`br i1 ${is}, label %${yes}, label %${no}`);
+        this.host.startBlock(yes);
+        const one = this.sharedIn(payload, held[i]!, within, name);
+        const oneEnd = this.host.block;
+        this.host.emit(`br label %${end}`);
+        this.host.startBlock(no);
+        const other = this.sharedIn(at, whole, others, name);
+        const otherEnd = this.host.block;
+        this.host.emit(`br label %${end}`);
+        this.host.startBlock(end);
+        const place = this.host.temp();
+        this.host.emit(
+          `${place} = phi ptr [ ${one}, %${oneEnd} ], [ ${other}, %${otherEnd} ]`,
+        );
+        return place;
+      }
     let result = "";
-    for (let i: usize = 0; i < members.length; i++) {
-      const m = members[i]! as ObjectType | ClassType;
-      const path = this.host.tables.typing
-        .fieldPath(m, name)
-        .map((n) => `i32 ${n}`)
-        .join(", ");
-      const p = this.host.temp();
-      const index = held.indexOf(members[i]!);
+    for (const member of read) {
+      const index = this.indexIn(held, member);
       assert(
         index >= 0,
         "internal error: a narrowed union's member isn't in the union it was narrowed from",
       );
+      const m = held[index as usize]!;
       // A member kept behind a pointer is in the block that points to. It is read whichever member
       // the union holds, as only the address its tag chooses is used.
-      let base = payload;
-      if (all[index as usize]! !== members[i]!) {
-        base = this.host.temp();
-        this.host.emit(`${base} = load ptr, ptr ${payload}`);
-      }
-      this.host.emit(
-        `${p} = getelementptr ${this.host.llvm(m)}, ptr ${base}, i32 0, ${path}`,
-      );
+      const base =
+        all[index as usize]! === m
+          ? payload
+          : this.transfers().blockOf(payload, all[index as usize]!);
+      const p = this.fieldAt(base, m as ObjectType | ClassType, name);
       if (result === "") {
         result = p;
         continue;
@@ -3909,6 +3940,33 @@ export class Statements<H extends CodegenHost> {
       result = chosen;
     }
     return result;
+  }
+
+  // Where the field `name` of an object or an instance at `at` lives.
+  private fieldAt(
+    this: Mut<this>,
+    at: string,
+    holder: ObjectType | ClassType,
+    name: string,
+  ): string {
+    const path = this.host.tables.typing
+      .fieldPath(holder, name)
+      .map((n) => `i32 ${n}`)
+      .join(", ");
+    const p = this.host.temp();
+    this.host.emit(
+      `${p} = getelementptr ${this.host.llvm(holder)}, ptr ${at}, i32 0, ${path}`,
+    );
+    return p;
+  }
+
+  // Which of `held` the member `m`, as a check read it, is kept as, or -1.
+  private indexIn(this: Mut<this>, held: Ref<Type[]>, m: Type): i64 {
+    const own = this.host.tables.typing.unboxed(m);
+    const at = held.indexOf(own);
+    return at >= 0
+      ? at
+      : held.findIndex((h) => new Conversions(this.host).laidAlike(h, own));
   }
 
   // An array's element `i`, and where it lives.
@@ -3924,17 +3982,6 @@ export class Statements<H extends CodegenHost> {
     );
     this.host.emit(`${v} = load ${this.host.llvm(element)}, ptr ${at}`);
     return { v, at };
-  }
-
-  // Where a union at `at` keeps its member `member`: its payload, or the block that points to.
-  memberAt(this: Mut<this>, union: Type, at: string, member: Type): string {
-    const payload = this.partAt(this.host.llvm(union), at, 1);
-    const conversions = new Conversions(this.host);
-    if (conversions.boxHolding(union as UnionType, member) === undefined)
-      return payload;
-    const block = this.host.temp();
-    this.host.emit(`${block} = load ptr, ptr ${payload}`);
-    return block;
   }
 
   // A pointer to part `i` of an aggregate in memory.

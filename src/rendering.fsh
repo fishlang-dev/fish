@@ -867,12 +867,7 @@ export class Rendering<H extends CodegenHost> {
       );
       const after = this.host.label();
       if (f.omit === true) {
-        const lower3 = this.host.tables.typing.lower(f.type) as UnionType;
-        const lower4 = this.host.tables.typing.lower(f.type) as UnionType;
-        const filter2 = this.host.tables.typing
-          .rec(lower4)
-          .members.filter((m) => m !== "null");
-        const present = new Conversions(this.host).holds(x, lower3, filter2);
+        const present = new Conversions(this.host).present(x, f.type);
         const write = this.host.label();
         this.host.emit(`br i1 ${present}, label %${write}, label %${after}`);
         this.host.startBlock(write);
@@ -943,12 +938,7 @@ export class Rendering<H extends CodegenHost> {
       );
       const after = this.host.label();
       if (f.omit === true) {
-        const lower2 = this.host.tables.typing.lower(f.type) as UnionType;
-        const lower3 = this.host.tables.typing.lower(f.type) as UnionType;
-        const filter2 = this.host.tables.typing
-          .rec(lower3)
-          .members.filter((m) => m !== "null");
-        const present = new Conversions(this.host).holds(x, lower2, filter2);
+        const present = new Conversions(this.host).present(x, f.type);
         const write = this.host.label();
         this.host.emit(`br i1 ${present}, label %${write}, label %${after}`);
         this.host.startBlock(write);
@@ -1066,12 +1056,7 @@ export class Rendering<H extends CodegenHost> {
         this.host.emit(
           `${x} = extractvalue ${this.host.llvm(t)} ${v}, ${f.path.join(", ")}`,
         );
-        const lower2 = this.host.tables.typing.lower(f.type) as UnionType;
-        const lower3 = this.host.tables.typing.lower(f.type) as UnionType;
-        const filter2 = this.host.tables.typing
-          .rec(lower3)
-          .members.filter((m) => m !== "null");
-        const present = new Conversions(this.host).holds(x, lower2, filter2);
+        const present = new Conversions(this.host).present(x, f.type);
         const write = this.host.label();
         this.host.emit(`br i1 ${present}, label %${write}, label %${after}`);
         this.host.startBlock(write);

@@ -691,3 +691,49 @@ async function work(): Promise<void> {
 async function main(): Promise<void> {
   await Promise.race([work(), sleep(10)]);
 }
+
+// case: nullable_recursive_field_matched
+// A shared field is bound where it lives, in the block or beside it.
+// expect: b1 other other
+// expect: c1 none
+// expect: d1 e1 other other
+type P = { v: string };
+type Q = { v: string; w: string; next: U | null };
+type R = { v: string; w: string; next: U | null; n: i64 };
+type U = P | Q | R;
+type S = { w: string; s: i64 };
+function field(h: Ref<{ u: U | null }>): string {
+  return match (h.u) {
+    case { w } => w,
+    case _ => "other",
+  };
+}
+function tested(h: Ref<{ u: U | null }>): string {
+  if (h.u matches { w }) {
+    return w;
+  }
+  return "none";
+}
+function beside(h: Ref<{ u: U | S | null }>): string {
+  return match (h.u) {
+    case { w } => w,
+    case _ => "other",
+  };
+}
+function main(): void {
+  console.log(
+    field({ u: { v: "a", w: "b" + 1, next: null } }),
+    field({ u: { v: "a" } }),
+    field({ u: null }),
+  );
+  console.log(
+    tested({ u: { v: "a", w: "c" + 1, next: null, n: 1 } }),
+    tested({ u: null }),
+  );
+  console.log(
+    beside({ u: { v: "a", w: "d" + 1, next: null } }),
+    beside({ u: { w: "e" + 1, s: 2 } }),
+    beside({ u: { v: "a" } }),
+    beside({ u: null }),
+  );
+}
