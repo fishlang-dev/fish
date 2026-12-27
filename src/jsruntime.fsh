@@ -4,22 +4,25 @@
 // BigInts, checked against their width. A panic writes Fish's `panicked at` lines and leaves with
 // 101, and only a `catch` the program didn't write stops it. The helpers reach JavaScript's own
 // names through `globalThis`, so a class the program declares as `Error` or `Map` hides nothing
-// they use. A program that asks what a value is held as, or reads or writes JSON, gets the helpers
-// that go by its types, given as data by the `$fsh.types` call after it, where a class's name is the
-// program's.
+// they use. A program that tells tuples from arrays gets the helpers that note them, and one that
+// asks what a value is held as, or reads or writes JSON, those that go by its types, given as data
+// by the `$fsh.types` call after it, where a class's name is the program's.
 export function jsRuntime(
   release: boolean,
   shapes: boolean,
+  tuples: boolean,
   told: boolean,
   read: boolean,
   written: boolean,
 ): string {
+  let noted: string[] = [];
+  if (tuples) noted.push(...TUPLES);
   let extra: string[] = [];
   if (shapes) extra.push(...SHAPES);
   if (told) extra.push(...TOLD);
   if (read) extra.push(...READ);
   if (written) extra.push(...WRITE);
-  const names = `${shapes ? "types, " : ""}${told ? "said, narrow, sure, num, " : ""}${read ? "json, " : ""}${written ? "stringify, " : ""}`;
+  const names = `${shapes ? "types, " : ""}${tuples ? "array, tag, pairs, " : ""}${told ? "said, narrow, sure, num, note, " : ""}${read ? "json, " : ""}${written ? "stringify, " : ""}`;
   return [
     "const $fsh = (() => {",
     "  const G = globalThis;",
@@ -145,16 +148,9 @@ export function jsRuntime(
     '    const n = kind === "parseInt" ? G.parseInt(s, radix) : kind === "parseFloat" ? G.parseFloat(s) : G.Number(s);',
     "    return G.Number.isNaN(n) ? null : n;",
     "  }",
-    // The tuples of a program that tells them from arrays, which JavaScript has them as too.
-    "  const TUPLES = new G.WeakSet();",
-    "  const array = (v) => G.Array.isArray(v) && !TUPLES.has(v);",
-    "  const tag = (v) => (TUPLES.add(v), v);",
-    "  const alike = (v, to) => (TUPLES.has(v) ? tag(to) : to);",
-    "  function* pairs(v) {",
-    "    for (const x of v) yield tag(x);",
-    "  }",
+    ...noted,
     "  function copy(v) {",
-    "    return G.Array.isArray(v) ? alike(v, v.map(copy)) : v;",
+    `    return G.Array.isArray(v) ? ${tuples ? "alike(v, v.map(copy))" : "v.map(copy)"} : v;`,
     "  }",
     // A tuple without the empty elements it ends with, past those it always has, and the ones between
     // its first and its last.
@@ -179,7 +175,7 @@ export function jsRuntime(
     "  }",
     "  function clone(v) {",
     '    if (typeof v !== "object" || v === null) return v;',
-    "    if (G.Array.isArray(v)) return alike(v, v.map(clone));",
+    `    if (G.Array.isArray(v)) return ${tuples ? "alike(v, v.map(clone))" : "v.map(clone)"};`,
     "    if (v instanceof G.Map) return new G.Map([...v].map(([k, x]) => [clone(k), clone(x)]));",
     "    if (v instanceof G.Set) return new G.Set([...v].map(clone));",
     "    const o = G.Object.create(G.Object.getPrototypeOf(v));",
@@ -230,11 +226,22 @@ export function jsRuntime(
     "    }",
     "  }",
     ...extra,
-    `  return { ${names}Panic, panic, ar, sh, bit, not, cast, refined, at, ix, some, check, parse, array, tag, pairs, copy, tup, set, rest, clone, put, upd, dict, raise, pass, once, text, main };`,
+    `  return { ${names}Panic, panic, ar, sh, bit, not, cast, refined, at, ix, some, check, parse, copy, tup, set, rest, clone, put, upd, dict, raise, pass, once, text, main };`,
     "})();",
     "",
   ].join("\n");
 }
+
+// The tuples of a program that tells them from arrays, which JavaScript has them as too.
+const TUPLES: string[] = [
+  "  const TUPLES = new G.WeakSet();",
+  "  const array = (v) => G.Array.isArray(v) && !TUPLES.has(v);",
+  "  const tag = (v) => (TUPLES.add(v), v);",
+  "  const alike = (v, to) => (TUPLES.has(v) ? tag(to) : to);",
+  "  function* pairs(v) {",
+  "    for (const x of v) yield tag(x);",
+  "  }",
+];
 
 // A shape is a primitive's name, or a tag with its parts, as `shapeText` in `src/jsgen.fsh` writes
 // it: these test a literal's and a refinement's.
@@ -323,6 +330,36 @@ const TOLD: string[] = [
   "      const ks = holds(x, i);",
   '      return ks.some((k) => among(x, k, kept)) ? r : panic(about + " \'" + T[i][1][ks[0]] + "\'", at);',
   "    };",
+  "  }",
+  // The tuples in what a JavaScript caller gives, by its type. One that a `T[]` of its union could
+  // hold as well stays an array.
+  "  function note(v, i) {",
+  "    const s = T[i];",
+  '    if (typeof v !== "object" || v === null) return;',
+  "    switch (s[0]) {",
+  '      case "or": {',
+  "        const ms = s[1].filter((m) => is(v, m, true));",
+  '        const m = ms.find((k) => T[k][0] === "arr") ?? ms[0];',
+  "        if (m !== undefined) note(v, m);",
+  "        return;",
+  "      }",
+  '      case "tup":',
+  "        if (list(v)) tag(v).forEach((x, k) => note(x, element(s, k, v.length)));",
+  "        return;",
+  '      case "arr":',
+  '      case "fix":',
+  '      case "set":',
+  "        for (const x of v) note(x, s[1]);",
+  "        return;",
+  '      case "map":',
+  "        for (const [k, x] of v) {",
+  "          note(k, s[1]);",
+  "          note(x, s[2]);",
+  "        }",
+  "        return;",
+  '      case "obj":',
+  "        for (const [key, t, , prop = key] of s[1]) note(v[prop], t);",
+  "    }",
   "  }",
   "  function num(v, from, to, at) {",
   '    return cast(v, from !== "" ? from : typeof v === "bigint" || G.Number.isInteger(v) ? "i128" : "f64", to, at);',

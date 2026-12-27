@@ -88,8 +88,8 @@ test("names and members as the module writes them", () => {
   same(memberText("x", false), ".x", "a field");
   same(
     memberText("#secret@Sub", false),
-    ".#secret",
-    "a subclass's copy of a private name",
+    ".#secret$fsh_Sub",
+    "a subclass's own private name",
   );
   same(memberText("0", true), '?.["0"]', "a tuple's field, optionally");
   const m = memberOf("Shape.static get unit");
@@ -104,6 +104,26 @@ test("names and members as the module writes them", () => {
       !it!.static &&
       it!.accessor === undefined,
     "a computed method name",
+  );
+  const over = memberOf("Box<() => N.i64>.f overload 1");
+  assert(
+    over !== undefined && over!.name === "f overload 1" && !over!.static,
+    "an overload's signature",
+  );
+  const quoted = memberOf("C.static get a-b");
+  assert(
+    quoted !== undefined &&
+      quoted!.name === "a-b" &&
+      quoted!.static &&
+      quoted!.accessor === "get",
+    "a quoted name",
+  );
+  const dotted = memberOf("C.get e.f");
+  assert(
+    dotted !== undefined &&
+      dotted!.name === "e.f" &&
+      dotted!.accessor === "get",
+    "a quoted getter whose name holds a dot",
   );
   assert(memberOf("main") === undefined, "a function's name is no member");
 });
@@ -1021,4 +1041,529 @@ expected an integer from 0 to 150 at $.tree.kids[0].v
     same(ran.out, wanted, "each line as the native build prints it");
     removed(dir);
   }
+});
+
+// `source` as the js build runs it under Node: nothing on stderr, and `wanted` on stdout.
+function runs(source: string, wanted: string, what: string): void {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  for (const release of [false, true]) {
+    const dir = builtJs(source, release ? ["--release"] : []);
+    const ran = node(dir, "main.js");
+    same(ran.err, "", `${what}: node's stderr`);
+    same(ran.out, wanted, what);
+    assert(ran.code === 0, `${what}: node exited with ${ran.code}`);
+    removed(dir);
+  }
+}
+
+test("a rest parameter takes each argument once under Node", () => {
+  runs(
+    `class Bag {
+  xs: i64[];
+  constructor(...xs: i64[]) {
+    this.xs = xs;
+  }
+  add(this: Mut<this>, ...more: i64[]): usize {
+    for (const x of more) this.xs.push(x);
+    return this.xs.length;
+  }
+}
+
+class Sub extends Bag {
+  constructor(a: i64) {
+    super(a, a + 1);
+  }
+}
+
+interface Joins {
+  join(...parts: string[]): string;
+}
+
+class Comma {
+  join(...parts: string[]): string {
+    return parts.join(",");
+  }
+}
+
+function sum(first: i64, ...xs: i64[]): i64 {
+  let t = first;
+  for (const x of xs) t += x;
+  return t;
+}
+
+function through(f: (...xs: string[]) => usize): usize {
+  return f("a", "b", "c");
+}
+
+function tag(strings: string[], ...values: string[]): string {
+  return \`\${strings.length} \${values.join("+")}\`;
+}
+
+function main() {
+  const xs = [4, 5];
+  console.log(sum(1), sum(1, 2, 3), sum(1, ...xs), sum(1, 2, ...xs, 3));
+  let bag = new Bag(1, 2);
+  console.log(bag.add(), bag.add(3, 4), new Sub(7).xs.join());
+  console.log(through((...ys: string[]) => ys.length));
+  const joins: Dyn<Joins> = new Comma();
+  console.log(joins.join("x", "y"), tag\`a\${"p"}b\${"q"}c\`);
+}
+`,
+    "1 6 10 15\n2 4 7,8\n3\nx,y 3 p+q\n",
+    "rest arguments",
+  );
+});
+
+test("numbers sort by size with no comparator under Node", () => {
+  runs(
+    `function main() {
+  let xs = [10, 9, -1, 100];
+  xs.sort();
+  const wide: u64[] = [10, 9, 100];
+  const words = ["b10", "b9", "a"];
+  const pairs: [i64, string][] = [[10, "a"], [9, "b"]];
+  console.log(xs.join(), wide.toSorted().join(), [2.5, -1.0, 10.0].toSorted().join());
+  console.log(words.toSorted().join(), [30, 4].sort((a, b) => b - a).join());
+  console.log(xs.toSorted().join(), pairs.length);
+}
+`,
+    "-1,9,10,100 9,10,100 -1,2.5,10\na,b10,b9 30,4\n-1,9,10,100 2\n",
+    "each order",
+  );
+});
+
+test("a private member changes and is read where Fish lets it under Node", () => {
+  runs(
+    `class Base {
+  #n: i64 = 0;
+  #tag: string = "base";
+  up(this: Mut<this>): i64 {
+    this.#n += 2;
+    this.#n--;
+    return this.#n++;
+  }
+  static peek(b: Ref<Base>): i64 {
+    return b.#n;
+  }
+  #name(): string {
+    return this.#tag;
+  }
+  both(): string {
+    return \`\${this.#name()} \${this.#tag}\`;
+  }
+  raise(other: Mut<Base>): void {
+    other.#n += 10;
+  }
+}
+
+class Sub extends Base {
+  #tag: i64 = 3;
+  #name(): i64 {
+    return this.#tag;
+  }
+  kind(): string {
+    return \`sub \${this.#name()}\`;
+  }
+}
+
+abstract class Named {
+  #label: string;
+  constructor(label: string) {
+    this.#label = label;
+  }
+  abstract size(): i64;
+  told(): string {
+    return \`\${this.#label} \${this.size()}\`;
+  }
+}
+
+class Dot extends Named {
+  constructor() {
+    super("dot");
+  }
+  size(): i64 {
+    return 1;
+  }
+}
+
+function main() {
+  let b = new Base();
+  let s = new Sub();
+  console.log(new Dot().told());
+  console.log(b.up(), Base.peek(b), s.up(), s.up());
+  let other = new Base();
+  b.raise(other);
+  console.log(Base.peek(other), b.both(), "/", s.both(), s.kind());
+  console.log(b, Object.keys(b).length);
+}
+`,
+    "dot 1\n1 2 1 3\n10 base base / base base sub 3\nBase {} 0\n",
+    "private members",
+  );
+});
+
+test("overloaded, quoted and symbol-named methods are called by name under Node", () => {
+  runs(
+    `class C {
+  n: i64 = 1;
+  f(x: i64): i64;
+  f(x: string): string;
+  f(x: i64 | string): i64 | string {
+    return x;
+  }
+  get(): i64;
+  get(n: i64): i64;
+  get(n: i64 = 4): i64 {
+    return n;
+  }
+  "a-b"(): i64 {
+    return this.n;
+  }
+  *[Symbol.iterator](): Generator<i64> {
+    yield 1;
+    yield 2;
+  }
+}
+
+class D extends C {
+  f(x: i64): i64;
+  f(x: string): string;
+  f(x: i64 | string): i64 | string {
+    const n: i64 = super.f(5);
+    return n + 1;
+  }
+}
+
+function main() {
+  const c = new C();
+  console.log(new D().f(0), c.get(), c.get(9));
+  console.log(c.f(1), c.f("a"), c["a-b"]());
+  for (const x of c) console.log(x);
+  console.log([...c].length);
+}
+`,
+    "6 4 9\n1 a 1\n1\n2\n2\n",
+    "each method",
+  );
+});
+
+test("a class is made by each of its constructors, a literal and an inherited copy under Node", () => {
+  runs(
+    `class Held {
+  f: () => i64;
+  constructor(f: () => i64) {
+    this.f = f;
+  }
+}
+
+abstract class Shape {
+  abstract area(): i64;
+  twice(): i64 {
+    return this.area() * 2;
+  }
+}
+
+class Square extends Shape {
+  side: i64 = 3;
+  area(): i64 {
+    return this.side * this.side;
+  }
+  twice(): i64 {
+    return super.twice() + 1;
+  }
+}
+
+class User {
+  id: i64;
+  constructor(id: i64) {
+    this.id = id;
+  }
+  label(): string {
+    return \`user \${this.id}\`;
+  }
+}
+
+function main() {
+  console.log(new Held(() => 1).f(), new Held(() => 5).f());
+  console.log(new Square().twice());
+  const u: User = { id: 7 };
+  console.log(u.label(), u);
+}
+`,
+    "1 5\n19\nuser 7 User { id: 7 }\n",
+    "each instance",
+  );
+});
+
+test("numbers' methods, raw text, comma heads and changed loop variables run under Node", () => {
+  runs(
+    `import { replace, swap, take } from "std:mem";
+
+function main() {
+  console.log((2).toString(), (35).toString(36), (2.0).toFixed(1));
+  const who = "w";
+  console.log(String.raw\`\\x \${who} \\u{zz}\`, \`a\\tb\`);
+  let i = 5;
+  let j = i;
+  for (i = i - 5, j = j - 2; i < j; i++, j--) {}
+  console.log(i, j);
+  for (let x of ["a"]) {
+    x = x + "!";
+    console.log(x);
+  }
+  let xs = [1, 2, 3];
+  xs[1]! = 20;
+  xs[2]! += 5;
+  xs[0]!++;
+  console.log(xs.join());
+  let o = { a: [1, 2], b: "old" };
+  const was = take(o.a);
+  const old = replace(o.b, "new");
+  console.log(was.length, o.a.length, old, o.b);
+  let p = "p";
+  let q = "q";
+  swap(p, q);
+  console.log(p, q);
+}
+`,
+    "2 z 2.0\n\\x w \\u{zz} a\tb\n2 1\na!\n2,20,8\n2 0 old new\nq p\n",
+    "each form",
+  );
+});
+
+test("a js module exports a function by the name its file gives it", () => {
+  const dir = scratch("fish-js-");
+  write(
+    join(dir, "nap.fsh"),
+    "export async function nap(): Promise<void> {\n  await sleep(1);\n}\n",
+  );
+  write(
+    join(dir, "main.fsh"),
+    'import { nap } from "./nap";\nexport function sleep(n: i64): i64 {\n  return n;\n}\nasync function main() {\n  await nap();\n  console.log(sleep(1));\n}\n',
+  );
+  const run = fishc(dir, ["build", "main.fsh", "--target", "js"]);
+  same(run.err, "", "the js build's stderr");
+  const js = contents(join(dir, "main.js"));
+  assert(js.includes(" as sleep }"), "sleep is exported as sleep");
+  removed(dir);
+});
+
+test("private names stay apart and overloads of private methods run under Node", () => {
+  runs(
+    `class A {
+  #名: string = "a";
+  #姓: string = "b";
+  go(): string {
+    return \`\${this.#姓}\${this.#名}\`;
+  }
+}
+
+class Base {
+  #x: i64 = 1;
+  $fsh_Base_x: i64 = 50;
+  static p(b: Ref<Base>): i64 {
+    return b.#x;
+  }
+  b(): i64 {
+    return this.#x;
+  }
+}
+
+class Sub extends Base {
+  #x: i64 = 2;
+  #x$Sub: i64 = 3;
+  s(): i64 {
+    return this.#x * 10 + this.#x$Sub;
+  }
+}
+
+class Over {
+  #f(x: i64): i64;
+  #f(x: string): string;
+  #f(x: i64 | string): i64 | string {
+    return x;
+  }
+  get "e.f"(): i64 {
+    return 9;
+  }
+  go(): string {
+    return \`\${this.#f(1)} \${this.#f("a")}\`;
+  }
+}
+
+function main() {
+  const base = new Base();
+  const sub = new Sub();
+  const over = new Over();
+  console.log(new A().go(), Base.p(base), base.$fsh_Base_x);
+  console.log(sub.s(), sub.b(), over.go(), over["e.f"]);
+}
+`,
+    "ba 1 50\n23 1 1 a 9\n",
+    "each name",
+  );
+});
+
+test("take, replace and swap evaluate each place once, in order, under Node", () => {
+  runs(
+    `import { replace, swap, take } from "std:mem";
+
+class P {
+  #v: i64[] = [1];
+  other(this: Mut<this>): i64[] {
+    return replace(this.#v, [2, 3]);
+  }
+  size(): usize {
+    return this.#v.length;
+  }
+}
+
+function ix(n: usize): usize {
+  console.log("ix", n);
+  return n;
+}
+
+function v(): i64 {
+  console.log("v");
+  return 5;
+}
+
+function main() {
+  let a = [1, 2, 3, 4];
+  let b = [5, 6, 7, 8];
+  let i: usize = 0;
+  let j: usize = 0;
+  swap(a[i++], b[j++]);
+  console.log(a.join(), b.join(), i, j);
+  console.log(replace(a[ix(1)], v()), a.join());
+  console.log(take(a[i++]), a.join(), i);
+  let p = new P();
+  console.log(p.other().length, p.size());
+}
+`,
+    "5,2,3,4 1,6,7,8 1 1\nix 1\nv\n2 5,5,3,4\n5 5,0,3,4 2\n1 2\n",
+    "each place",
+  );
+});
+
+test("a loop that lends numbers as Mut is refused only where it changes one", () => {
+  runs(
+    `function main() {
+  let xs = [1, 2];
+  let t = 0;
+  for (const x of mut xs) {
+    t += x;
+  }
+  console.log(t);
+}
+`,
+    "3\n",
+    "a loop that reads",
+  );
+  for (const change of ["x = 0", "x += 1", "x++"]) {
+    const dir = scratch("fish-js-");
+    write(
+      join(dir, "main.fsh"),
+      `function main() {
+  let xs = [1, 2];
+  for (const x of mut xs) ${change};
+  console.log(xs.length);
+}
+`,
+    );
+    const run = fishc(dir, ["build", "main.fsh", "--target", "js"]);
+    assert(
+      run.code === 1 && run.err.includes("mutable borrows of numbers"),
+      `${change}: ${run.err}`,
+    );
+    removed(dir);
+  }
+});
+
+test("a tuple a JavaScript caller gives an exported function is told from an array", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const dir = scratch("fish-js-lib-");
+  write(
+    join(dir, "main.fsh"),
+    `type U = [i64, i64] | i64[];
+type Named = [string, i64] | string[];
+type Held = { at: [i64, i64]; all: U[] };
+function told(u: U): string {
+  return Array.isArray(u) ? "array" : "tuple";
+}
+export function second(p: [i64, i64]): i64 {
+  const u: U = p;
+  const q = u as [i64, i64];
+  return q[1];
+}
+export function each(ps: [i64, i64][]): string {
+  return ps.map((p) => told(p)).join();
+}
+export function inside(hs: Held[]): string {
+  return hs.map((h) => told(h.at) + " " + h.all.map((u) => told(u.clone())).join()).join();
+}
+export function rest(...ps: [i64, i64][]): string {
+  return ps.map((p) => told(p)).join();
+}
+export function some(p: [i64, i64] | null = null): string {
+  return p === null ? "none" : told(p);
+}
+export function named(n: Named): string {
+  return Array.isArray(n) ? "array" : "tuple";
+}
+export function mapped(m: Map<string, [i64, i64]>): string {
+  return [...m.values()].map((p) => told(p)).join();
+}
+export function plain(xs: i64[]): string {
+  return told(xs);
+}
+function main(): void {}
+`,
+  );
+  const built = fishc(dir, ["build", "main.fsh", "--target", "js"]);
+  same(built.err, "", "the js build's stderr");
+  write(join(dir, "package.json"), '{ "type": "module" }\n');
+  write(
+    join(dir, "use.js"),
+    `import * as m from "./main.js";
+console.log(m.second([1, 2]), m.each([[1, 2], [3, 4]]), m.rest([1, 2], [3, 4]));
+console.log(m.inside([{ at: [1, 2], all: [[1, 2], [1, 2, 3]] }]));
+console.log(m.some(), m.some(null), m.some([1, 2]));
+console.log(m.named(["a", 1]), m.named(["a", "b"]), m.mapped(new Map([["a", [1, 2]]])), m.plain([1, 2]));
+`,
+  );
+  const ran = node(dir, "use.js");
+  same(ran.err, "", "node's stderr");
+  same(
+    ran.out,
+    "2 tuple,tuple tuple,tuple\ntuple array,array\nnone none tuple\ntuple array tuple array\n",
+    "what each export makes of its tuples",
+  );
+  removed(dir);
+});
+
+test("a js module has the helpers for tuples only where it tells them from arrays", () => {
+  const dir = builtJs(
+    "function main() {\n  const p: [i64, i64] = [1, 2];\n  let q = p;\n  q[0] = 3;\n  console.log(p[0], q[0]);\n}\n",
+    [],
+  );
+  assert(!contents(join(dir, "main.js")).includes("TUPLES"), "TUPLES");
+  removed(dir);
+});
+
+test("JSON read as a tuple works where no union tells tuples from arrays, under Node", () => {
+  runs(
+    `function main(): void throws JsonError {
+  const p = JSON.parse<[i64, string]>('[1,"a"]');
+  const o = JSON.parse<{ at: [i64, i64] }>('{"at":[2,3]}');
+  console.log(p[0], p[1], o.at[0] + o.at[1]);
+}
+`,
+    "1 a 5\n",
+    "the tuples read",
+  );
 });
