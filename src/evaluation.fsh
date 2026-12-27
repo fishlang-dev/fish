@@ -432,7 +432,9 @@ export class Evaluation<H extends CodegenHost> {
             this.host.valueType(e.expr),
             this.host.typeAt(e)!,
           ];
-          return this.host.convert(v, from, to);
+          const out = this.host.convert(v, from, to);
+          if (fresh) this.transfers().freeBlocks(v, from, to);
+          return out;
         }
         // An optional interface parameter a call left out is only ever empty.
         if (this.host.valueType(e.expr) === "null") {

@@ -2505,6 +2505,13 @@ export class Transfers<H extends CodegenHost> {
     this.host.startBlock(some);
     const mark = this.host.pending.length;
     const got = compute(this.host);
+    // A call run as a statement has no type recorded, so nothing after the chain drops what it gave.
+    const called =
+      got !== undefined && type === undefined ? this.host.callOf(e) : undefined;
+    if (called !== undefined) {
+      const gives = this.host.inst(called).returns;
+      this.host.dispose(got!, gives);
+    }
     if (lent) this.hoistPending(mark, kept);
     else this.settle(mark);
     const someEnd = this.host.block;
