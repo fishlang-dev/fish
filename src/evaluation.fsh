@@ -401,7 +401,7 @@ export class Evaluation<H extends CodegenHost> {
           this.letGo(v, held);
           return this.narrowed(e.expr, v, union, to);
         }
-        if (redundantBang(e)) return this.host.value(e.expr, false);
+        if (redundantBang(e)) return this.host.value(e.expr, true);
         const array = takenFrom(e);
         const element = this.host.tables.typing.lower(this.host.typeAt(e)!);
         // An element that may be null can't say by being null that there was none.

@@ -49,6 +49,7 @@ import { typeofTest } from "./narrow.fsh";
 import { intoMember } from "./unions.fsh";
 import { nextId, NodeSet } from "./nodes.fsh";
 import { stdModuleAt, writtenSpan } from "./program.fsh";
+import { declaredIn as declaredInBlock, wrapped } from "./places.fsh";
 import { cloneExpr, cloneTypeNode } from "./rebuild.fsh";
 import {
   type Call,
@@ -77,6 +78,7 @@ import {
   valueParam,
   writtenEmpty,
   rootName,
+  armReturns,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 
@@ -1308,6 +1310,47 @@ export class Receivers<C extends Context> {
     );
   }
 
+  // Refuses a change to a place through a wrapper that may give a copy of it.
+  /** @throws {CompileError} */
+  wrappedPlace(this: Mut<this>, e: Ref<Expr>, action: string): void {
+    if (this.wrapsShared(e, false))
+      throw catalogued("E0212", "expr.changeWrapped", [action], e.start, e.end);
+  }
+
+  // Whether `given` is a place with a wrapper on it.
+  wrapsPlace(this: Mut<this>, given: Ref<Expr>): boolean {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    return now !== undefined
+      ? this.wrapsPlaceNow(now)
+      : this.wrapsPlaceNow(given);
+  }
+
+  private wrapsPlaceNow(this: Mut<this>, e: Ref<Expr>): boolean {
+    const inner = wrapped(e);
+    return (
+      inner.id !== e.id && (this.ctx.place(inner) || this.wrapsPlace(inner))
+    );
+  }
+
+  // Whether `given`, under any wrappers, is an assignment, whose value is in the place it stored
+  // to, or, with `parts`, a field or an element, which is in the value it is read from.
+  assigned(this: Mut<this>, given: Ref<Expr>, parts: boolean): boolean {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    return now !== undefined
+      ? this.assignedNow(now, parts)
+      : this.assignedNow(given, parts);
+  }
+
+  private assignedNow(this: Mut<this>, e: Ref<Expr>, parts: boolean): boolean {
+    const inner = wrapped(e);
+    if (inner.id !== e.id) return this.assigned(inner, parts);
+    if (e.kind === "assign") return true;
+    if (!parts) return false;
+    return e.kind === "member"
+      ? !this.ctx.held().calls.has(e)
+      : e.kind === "index" && this.element(e);
+  }
+
   // Refuses a change through a wrapper still on the path to a place, one a generic body's
   // instance finds to convert nothing or an `unsafe`: whether it would reach the place is not
   // known where the body is written.
@@ -1315,8 +1358,7 @@ export class Receivers<C extends Context> {
   changesUnder(this: Mut<this>, e: Ref<Expr>, action: string): void {
     const type = this.ctx.held().types.get(e);
     if (type !== undefined) this.ctx.relends(e, type);
-    if (this.wrapsShared(e, false))
-      throw catalogued("E0212", "expr.changeWrapped", [action], e.start, e.end);
+    this.wrappedPlace(e, action);
     // What an Rc or a shared value holds is read as a copy, a temporary one's too, as `w.upgrade()!`.
     let part = this.expecting().bare(e);
     while (true) {
@@ -1487,15 +1529,29 @@ export class Receivers<C extends Context> {
       case "match": {
         const by = through ?? "match";
         for (const arm of e.arms) {
-          if (arm.body.kind === "block") continue;
           // What the arm binds is part of the subject.
-          const root = rootName(arm.body);
-          const bound =
-            root !== undefined && patternNames(arm.pattern).includes(root);
-          const found = bound
-            ? this.copied(e.subject, by, below)
-            : this.copied(arm.body, by, below);
-          if (found !== undefined) return found;
+          const names = patternNames(arm.pattern);
+          if (arm.body.kind !== "block") {
+            const root = rootName(arm.body);
+            const bound = root !== undefined && names.includes(root);
+            const found = bound
+              ? this.copied(e.subject, by, below)
+              : this.copied(arm.body, by, below);
+            if (found !== undefined) return found;
+            continue;
+          }
+          let own: string[] = [];
+          declaredInBlock(arm.body, own);
+          for (const x of armReturns(arm.body)) {
+            const root = rootName(x);
+            // What the block declares goes with it.
+            if (root !== undefined && own.includes(root)) continue;
+            const bound = root !== undefined && names.includes(root);
+            const found = bound
+              ? this.copied(e.subject, by, below)
+              : this.copied(x, by, below);
+            if (found !== undefined) return found;
+          }
         }
         return undefined;
       }

@@ -915,6 +915,19 @@ export class Library<C extends Context> {
       !isRefType(this.typing(), held) &&
       !this.ctx.place(callee.object)
     ) {
+      // Sorting a copy would leave the place under a wrapper, or the one just assigned, unsorted.
+      this.receivers().wrappedPlace(callee.object, `call '${callee.name}' on`);
+      if (
+        this.receivers().wrapsPlace(callee.object) ||
+        this.receivers().assigned(callee.object, false)
+      )
+        throw catalogued(
+          "E0212",
+          "expr.arrayChangePlace",
+          [callee.name],
+          callee.start,
+          callee.end,
+        );
       // In `box.list.sort().reverse()` the getter's array is changed twice.
       const through =
         copy ?? this.ctx.exprsState.changedCopies.get(callee.object.id);

@@ -89,7 +89,6 @@ import {
   type TypeRecord,
   readsFrom,
   bare,
-  redundantBang,
   shortened,
 } from "./typing.fsh";
 import { NodeMap, NodeSet, walk, walkWhile } from "./nodes.fsh";
@@ -4603,8 +4602,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       type === undefined ||
       this.isRef(type) ||
       this.known.has(e) ||
-      (!this.tables.typing.changesApart(type) &&
-        (!mutable || !["member", "assign", "nonNull", "as"].includes(e.kind)))
+      !(mutable || this.tables.typing.changesApart(type))
     )
       return undefined;
     if (this.evaluation().lendable(e, true)) {
@@ -4621,23 +4619,32 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         ? undefined
         : cg.conversions().lend(at, from, type);
     };
+    // An `as` that checks a refinement gives the value it checked.
+    if (this.places().givesOperand(e))
+      return this.cur().refinedAs?.has(e) === true
+        ? undefined
+        : through(this, readsFrom(e));
+    // A choice that may be changed is lent where it is only when all it may give are places.
+    if (
+      mutable &&
+      (e.kind === "conditional" || e.kind === "binary" || e.kind === "match")
+    ) {
+      const way = this.places().lentMut(e, this.coercionAt(e));
+      if (
+        way === "made" ||
+        (way === "none" && !this.tables.typing.changesApart(type))
+      )
+        return undefined;
+    }
     switch (e.kind) {
       case "ident":
         return this.constPlaced(e, type);
-      case "satisfies":
-        return through(this, e.expr);
-      case "unsafe":
-        return through(this, e.expr);
       case "as":
-        return this.numbers().widens(e)
-          ? through(this, e.expr)
-          : this.narrowsUnion(e)
-            ? this.memberPlaced(e, e.expr, mutable)
-            : undefined;
+        return this.narrowsUnion(e)
+          ? this.memberPlaced(e, e.expr, mutable)
+          : undefined;
       case "nonNull":
-        return redundantBang(e)
-          ? through(this, e.expr)
-          : this.memberPlaced(e, e.expr, mutable);
+        return this.memberPlaced(e, e.expr, mutable);
       case "assign":
         return this.arrays().fixing(e.target, e.op !== "=", (cg) => {
           cg.invocation().assign(e);
@@ -4956,15 +4963,33 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         return slot;
       }
     }
-    const made = this.evaluate(e);
-    const fresh =
+    let made = this.evaluate(e);
+    let fresh =
       this.arrays().fresh(e) || (shares && this.arrays().madeFresh(e));
+    // A narrowed field the checker let be changed without a place is in a branch that never runs.
+    if (
+      mutable &&
+      !fresh &&
+      this.cur().narrowedFields?.has(bare(e)) !== true &&
+      this.places().lentMut(e, this.coercionAt(e)) === "place"
+    ) {
+      const met = this.recOf(this.coercionAt(e));
+      if (met?.kind === "ref" && met.mutable) this.deferred(choiceCopied(e));
+    }
+    // What is lent mutably may be changed for a value its slot has to release, so the slot owns
+    // what it starts with, a literal included.
+    if (mutable && !fresh && !this.moveOnly(get2)) {
+      made = this.copied(made, get2);
+      fresh = true;
+    }
     // Released as what it was made as, a temporary leaves the blocks this makes to the frame. One
-    // that changes apart from a copy moves instead.
+    // that changes apart from a copy moves instead, and so does one a borrower may put another
+    // value in place of, as in a `Mut<D | null>` lent a new `D`.
     const rebuilt = fresh && this.transfers().rebuilds(get2, to);
     const whole =
       fresh &&
-      (this.tables.typing.holdsRecursive(to) || (shares && get2 !== to)) &&
+      (this.tables.typing.holdsRecursive(to) ||
+        ((shares || mutable) && get2 !== to)) &&
       this.transfers().keepsAll(get2, to);
     const converted = !fresh
       ? this.lentCopy(made, get2, to, slot)

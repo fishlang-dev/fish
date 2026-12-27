@@ -858,6 +858,10 @@ export const ENGLISH: Record<string, string> = {
     "can't lend this mutably through '[key]', which gives a copy, so a change to that copy would be lost; put it in a 'let', lend that, then store it back, as in 'r[key] = changed'",
   "expr.lendThroughLookup":
     "can't lend this mutably through '{0}', which gives a copy, so a change to that copy would be lost; change it where it is held, as 'xs[i]' or a Map's 'update' does, or put the copy in a 'let' first",
+  "expr.lendUnnamed":
+    "can't lend this mutably where it stands, as a change to it could be lost; give it a name with 'let' first, and lend that",
+  "expr.lendUnnamedChoice":
+    "can't lend this mutably where it stands, as a change to it could be lost; give it a name with 'let' first, and lend that, or call in each branch",
   "expr.lendThroughOption":
     "can't lend this mutably through '{0}', which would lend a copy; check '!== null' first and lend the variable",
   "expr.lengthSet":
@@ -5038,6 +5042,8 @@ export const ENGLISH: Record<string, string> = {
     "reaching the field '{0}' through a type parameter, in a value held as one of several types, is not supported yet; use it where the value has its own type, not a type parameter's",
   "places.partLentAsCopy":
     "lending this '{0}' as a '{1}' would lend a copy of the {2} it holds, and a change made through the copy would be lost; take a '{0}' where it is lent to, or keep the {2} behind a pointer, as {3} does",
+  "transfers.assignedConverted":
+    "handing over what an assignment stored as a '{0}' is not supported yet, since it is never copied; assign first, then hand over the variable",
   "transfers.partOfNeverCopied":
     "converting a '{0}' to a '{1}', which keeps only some fields of a value that is never copied, is not supported yet; check which member it holds first, then convert that",
   "eval.noDefault":
