@@ -5050,7 +5050,8 @@ function placed(
   if (step.kind === "element" && isItems(held)) {
     const at = toIndex(step.index);
     // Taken out while it changes, so nothing is copied.
-    const [old] = held.items.splice(at as i64, 1, null);
+    let taken = held.items.splice(at as i64, 1, null);
+    const old = taken.pop() ?? null;
     held.items[at] = placed(old, path, i + 1, v, inner);
     return held;
   }

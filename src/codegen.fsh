@@ -5305,6 +5305,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   }
 
   // Methods a part reaches in a part above it, through the host it is a view over.
+  narrowedPlace(this: Mut<this>, at: string, whole: Type, want: Type): string {
+    return this.evaluation().narrowedPlace(at, whole, want);
+  }
+
   narrowsUnion(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,

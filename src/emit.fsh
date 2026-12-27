@@ -464,6 +464,7 @@ export interface CodegenHost extends PrintHost {
   // Whether an 'as' widens to a type that isn't a number, rather than converting a number or
   // checking a union's tag.
   // Whether an `as` picks members out of a union, checking its tag.
+  narrowedPlace(this: Mut<this>, at: string, whole: Type, want: Type): string;
   narrowsUnion(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,

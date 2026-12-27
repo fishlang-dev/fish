@@ -50,7 +50,7 @@ import {
   type GetterChange,
   type InstanceId,
 } from "./arenas.fsh";
-import { patternNames } from "./flow.fsh";
+import { armReturns, patternNames } from "./flow.fsh";
 import { typeofTest } from "./narrow.fsh";
 import { intoMember } from "./unions.fsh";
 import { nextId, NodeSet } from "./nodes.fsh";
@@ -84,7 +84,6 @@ import {
   valueParam,
   writtenEmpty,
   rootName,
-  armReturns,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 

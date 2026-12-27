@@ -298,6 +298,8 @@ import {
 } from "./arenas.fsh";
 import { callbacksOnlyCalled, type Uses } from "./callbacks.fsh";
 import {
+  basePart,
+  isNamed,
   ContextState,
   ExpressionsState,
   wrapsPlace,
@@ -9547,11 +9549,18 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const sig = cloneSignature(this.cx.tables.arenas.bodyOf(f));
     const owner = this.st.owner;
     let based: Type[] | undefined = undefined;
-    if (owner !== undefined && owner !== this.st.self?.type)
+    const self = this.st.self?.type;
+    if (owner !== undefined && owner !== self)
       for (let i: usize = 0; i < args.length && i < argTypes.length; i++)
         if (
-          this.exprs().coercion().basePart(args[i]!, argTypes[i], owner) !==
-          undefined
+          basePart(
+            this.cx.tables.typing,
+            owner,
+            self,
+            isNamed(args[i]!),
+            argTypes[i],
+            owner,
+          ) !== undefined
         ) {
           based ??= argTypes.slice();
           based![i] = owner;

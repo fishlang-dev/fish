@@ -1,3 +1,4 @@
+import { armReturns } from "./flow.fsh";
 import { rustClassOf } from "./rust.fsh";
 import {
   accessorId,
@@ -91,7 +92,6 @@ import {
   type Context,
   TYPED_MEMBERS,
   actsOnPlace,
-  armReturns,
   bangMark,
   constAssertion,
   floatInto,
@@ -118,6 +118,8 @@ import {
   stringLike,
   typedElement,
   writtenEmpty,
+  basePart,
+  isNamed,
 } from "./context.fsh";
 import { Expecting, madeLiteral } from "./expecting.fsh";
 import { getterOf, isGetter, isLookup, Receivers } from "./receivers.fsh";
@@ -683,7 +685,17 @@ export class Coercion<C extends Context> {
       this.ctx.types().set(e, whole);
       type = whole;
     }
-    const base = this.basePart(e, type, this.typing().rec(to).to);
+    const whom = this.typing().rec(to).to;
+    const owner = this.ctx.st.owner;
+    const self = this.ctx.st.self?.type;
+    const base = basePart(
+      this.ctx.tables().typing,
+      owner,
+      self,
+      isNamed(e),
+      type,
+      whom,
+    );
     if (base !== undefined) {
       this.ctx.types().set(e, base);
       type = base;
@@ -779,26 +791,6 @@ export class Coercion<C extends Context> {
       this.receivers().changesUnder(e, "mutably borrow");
     }
     this.ctx.coercions().set(e, to);
-  }
-
-  // The base a class's own copy of a base's method lends `to` from `e`, `this` or a variable it
-  // moved to: the class embeds it where the object starts, so it is lent as the base's own is.
-  basePart(
-    this: Mut<this>,
-    e: Ref<Expr>,
-    type: Type | undefined,
-    to: Type,
-  ): Type | undefined {
-    const owner = this.ctx.st.owner;
-    const self = this.ctx.st.self?.type;
-    return (e.kind === "this" || e.kind === "ident") &&
-      owner !== undefined &&
-      self !== undefined &&
-      type === self &&
-      this.typing().derives(self, owner) &&
-      this.ctx.tables().typing.sameLowered(owner, to)
-      ? owner
-      : undefined;
   }
 
   // Whether `e` is a `Mut<unknown>` a check found to hold one of a union's members, `read`, each

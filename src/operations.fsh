@@ -1,3 +1,4 @@
+import { armReturns } from "./flow.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { shownName } from "./classes.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
@@ -40,7 +41,6 @@ import { nextId, NodeMap } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneTypeNode } from "./rebuild.fsh";
 import { typedNamed } from "./typing.fsh";
 import {
-  armReturns,
   ARRAY_METHODS,
   type Context,
   MATH_CONSTANTS,

@@ -70,7 +70,6 @@ import {
   soleOf,
 } from "./places.fsh";
 import { Transfers } from "./transfers.fsh";
-import { Evaluation } from "./evaluation.fsh";
 import { captured, counting, lending, proven } from "./bounds.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
@@ -126,10 +125,6 @@ export class Statements<H extends CodegenHost> {
 
   transfers(this: Mut<this>): Transfers<H> {
     return new Transfers(this.host);
-  }
-
-  private evaluation(this: Mut<this>): Evaluation<H> {
-    return new Evaluation(this.host);
   }
 
   futures(this: Mut<this>): Futures<H> {
@@ -2722,7 +2717,7 @@ export class Statements<H extends CodegenHost> {
       ? { v, at, whole: stored }
       : {
           v,
-          at: this.evaluation().narrowedPlace(at, stored, type),
+          at: this.host.narrowedPlace(at, stored, type),
           whole: undefined,
         };
   }
@@ -3177,7 +3172,7 @@ export class Statements<H extends CodegenHost> {
           : at !== undefined && at !== "" && single !== undefined
             ? wider !== undefined
               ? at
-              : this.evaluation().narrowedPlace(at, whole ?? info.type, holder)
+              : this.host.narrowedPlace(at, whole ?? info.type, holder)
             : undefined;
       for (const [key, sub, type] of info.fields) {
         const lent = this.anyLent(bindings(sub).map((b) => b.id));
@@ -3249,11 +3244,7 @@ export class Statements<H extends CodegenHost> {
       if (info.held.length === 1) {
         const innerAt =
           at !== undefined && at !== ""
-            ? this.evaluation().narrowedPlace(
-                at,
-                whole ?? info.type,
-                info.inner,
-              )
+            ? this.host.narrowedPlace(at, whole ?? info.type, info.inner)
             : undefined;
         this.bindAll(
           info.arg,
@@ -3330,11 +3321,7 @@ export class Statements<H extends CodegenHost> {
       if (alone) {
         const innerAt =
           at !== undefined && at !== ""
-            ? this.evaluation().narrowedPlace(
-                at,
-                whole ?? info.type,
-                info.inner,
-              )
+            ? this.host.narrowedPlace(at, whole ?? info.type, info.inner)
             : undefined;
         this.bindAll(
           info.arg,
@@ -3420,7 +3407,7 @@ export class Statements<H extends CodegenHost> {
       const inner = this.host.convert(v, info.type, info.inner);
       const innerAt =
         this.host.kindOf(stored) === "union"
-          ? this.evaluation().narrowedPlace(
+          ? this.host.narrowedPlace(
               at,
               stored,
               this.host.tables.typing.unfold(sole),
