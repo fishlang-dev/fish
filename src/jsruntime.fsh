@@ -14,9 +14,11 @@ export function jsRuntime(
   told: boolean,
   read: boolean,
   written: boolean,
+  clones: boolean,
 ): string {
   let noted: string[] = [];
   if (tuples) noted.push(...TUPLES);
+  const copied: string[] = clones ? copying(tuples) : [];
   let extra: string[] = [];
   if (shapes) extra.push(...SHAPES);
   if (told) extra.push(...TOLD);
@@ -149,9 +151,6 @@ export function jsRuntime(
     "    return G.Number.isNaN(n) ? null : n;",
     "  }",
     ...noted,
-    "  function copy(v) {",
-    `    return G.Array.isArray(v) ? ${tuples ? "alike(v, v.map(copy))" : "v.map(copy)"} : v;`,
-    "  }",
     // A tuple without the empty elements it ends with, past those it always has, and the ones between
     // its first and its last.
     "  function tup(v, required, count) {",
@@ -173,15 +172,7 @@ export function jsRuntime(
     '    if (k === "__proto__") G.Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });',
     "    else o[k] = v;",
     "  }",
-    "  function clone(v) {",
-    '    if (typeof v !== "object" || v === null) return v;',
-    `    if (G.Array.isArray(v)) return ${tuples ? "alike(v, v.map(clone))" : "v.map(clone)"};`,
-    "    if (v instanceof G.Map) return new G.Map([...v].map(([k, x]) => [clone(k), clone(x)]));",
-    "    if (v instanceof G.Set) return new G.Set([...v].map(clone));",
-    "    const o = G.Object.create(G.Object.getPrototypeOf(v));",
-    "    for (const k of G.Object.keys(v)) own(o, k, clone(v[k]));",
-    "    return o;",
-    "  }",
+    ...copied,
     "  function put(o, k, v, place) {",
     "    return (o[ix(o, k, place)] = v);",
     "  }",
@@ -226,10 +217,37 @@ export function jsRuntime(
     "    }",
     "  }",
     ...extra,
-    `  return { ${names}Panic, panic, ar, sh, bit, not, cast, refined, at, ix, some, check, parse, copy, tup, set, rest, clone, put, upd, dict, raise, pass, once, text, main };`,
+    `  return { ${names}Panic, panic, ar, sh, bit, not, cast, refined, at, ix, some, check, parse, tup, set, rest, ${clones ? "clone, BLANK, own, " : ""}put, upd, dict, raise, pass, once, text, main };`,
     "})();",
     "",
   ].join("\n");
+}
+
+// What copies a value, for a program that does.
+function copying(tuples: boolean): string[] {
+  return [
+    // Regexes and generators are shared: nothing a program does to a copy tells.
+    // `BLANK` makes an instance without running its class's constructor, for its private fields.
+    "  const BLANK = {};",
+    "  function clone(v) {",
+    '    if (typeof v !== "object" || v === null) return v;',
+    `    if (G.Array.isArray(v)) return ${tuples ? "alike(v, v.map(clone))" : "v.map(clone)"};`,
+    "    if (v instanceof G.Map) return new v.constructor([...v].map(([k, x]) => [clone(k), clone(x)]));",
+    "    if (v instanceof G.Set) return new v.constructor([...v].map(clone));",
+    "    if (v instanceof G.Promise) {",
+    "      const p = v.then(clone);",
+    // One that fails is reported where it is awaited, not for a copy nothing awaits.
+    "      p.catch(() => {});",
+    "      return p;",
+    "    }",
+    "    if (v instanceof G.RegExp || v[G.Symbol.toStringTag] !== undefined) return v;",
+    "    const from = G.Object.getPrototypeOf(v);",
+    "    const o = v.$fsh_copy !== undefined ? new from.constructor(BLANK) : G.Object.create(from);",
+    "    for (const k of G.Object.keys(v)) own(o, k, clone(v[k]));",
+    "    if (v.$fsh_copy !== undefined) o.$fsh_copy(v, clone);",
+    "    return o;",
+    "  }",
+  ];
 }
 
 // The tuples of a program that tells them from arrays, which JavaScript has them as too.
@@ -241,6 +259,122 @@ const TUPLES: string[] = [
   "  function* pairs(v) {",
   "    for (const x of v) yield tag(x);",
   "  }",
+];
+
+// The helpers of a program that compares, replaces or keys by what an object holds, added to `$fsh`:
+// `equal` compares by it, `become` makes one all that another is, where a `Mut` points, and `apart`
+// gives an array's repeated elements copies of their own.
+export function jsValues(keyed: boolean): string {
+  const lines = keyed ? [...VALUES, ...KEYED] : VALUES.slice();
+  return `\n${lines.join("\n")}\n})($fsh);`;
+}
+
+const VALUES: string[] = [
+  "(($fsh) => {",
+  "  const G = globalThis;",
+  "  const plain = (v) => {",
+  "    const p = G.Object.getPrototypeOf(v);",
+  "    return p === G.Object.prototype || p === null;",
+  "  };",
+  "  function equal(a, b, floats, by) {",
+  "    const all = by;",
+  "    const same = (a, b, by) => {",
+  "      if (by === 1) by = all;",
+  "      if (a === null || a === undefined || b === null || b === undefined) return (a ?? null) === (b ?? null);",
+  '      if (typeof a !== "object" || typeof b !== "object") return (floats === "same" && typeof a === "number" ? G.Object.is(a, b) : a === b) || (floats === "zero" && a !== a && b !== b) || (typeof a !== typeof b && (typeof a === "bigint" || typeof b === "bigint") && typeof a !== "string" && typeof b !== "string" && a == b);',
+  "      if (G.Array.isArray(a)) return G.Array.isArray(b) && $fsh.array?.(a) === $fsh.array?.(b) && a.length === b.length && a.every((x, i) => same(x, b[i], by ? by[0] : 0));",
+  '      if (!plain(a)) return a.constructor === b.constructor && (typeof a.equals === "function" ? a.equals(b) : a === b);',
+  "      return by !== 2 && plain(b) && (by ? G.Object.keys(by) : [...G.Object.keys(a), ...G.Object.keys(b)]).every((k) => same(a[k], b[k], by ? by[k] : 0));",
+  "    };",
+  "    return same(a, b, by);",
+  "  }",
+  "  function become(p, v) {",
+  "    if (p === v) return p;",
+  "    if (G.Array.isArray(p)) {",
+  "      p.length = 0;",
+  "      for (const x of v) p.push(x);",
+  "      return p;",
+  "    }",
+  "    if (p instanceof G.Map || p instanceof G.Set) {",
+  "      p.clear();",
+  "      for (const x of v) p instanceof G.Map ? p.set(x[0], x[1]) : p.add(x);",
+  "      return p;",
+  "    }",
+  "    for (const k of G.Object.keys(p)) delete p[k];",
+  "    for (const k of G.Object.keys(v)) $fsh.own(p, k, v[k]);",
+  "    if (p.$fsh_copy !== undefined) p.$fsh_copy(v, (x) => x);",
+  "    return p;",
+  "  }",
+  "  function apart(xs) {",
+  "    const seen = new G.Set();",
+  "    for (let i = 0; i < xs.length; i++) {",
+  '      if (typeof xs[i] === "object" && seen.has(xs[i])) xs[i] = $fsh.clone(xs[i]);',
+  "      seen.add(xs[i]);",
+  "    }",
+  "    return xs;",
+  "  }",
+  "  G.Object.assign($fsh, { equal, become, apart });",
+];
+
+// A Map and a Set keyed by what a tuple or an instance holds: a key is kept as the first equal to it
+// was, found by its text.
+const KEYED: string[] = [
+  "  const text = (k) => {",
+  '    if (k === null || k === undefined) return "null";',
+  '    if (typeof k !== "object") return typeof k === "string" ? G.JSON.stringify(k) : G.String(k);',
+  '    if (G.Array.isArray(k)) return "[" + k.map(text).join(",") + "]";',
+  "    const held = G.Object.keys(k).sort().map((n) => k[n]);",
+  // Copied onto itself, an instance gives its private fields.
+  "    if (k.$fsh_copy !== undefined) k.$fsh_copy(k, (x) => (held.push(x), x));",
+  '    return "[" + held.map(text).join(",") + "]";',
+  "  };",
+  "  const keyed = (Base, add) => {",
+  "    const Keyed = class extends Base {",
+  "      #at = new G.Map();",
+  "      constructor(given) {",
+  "        super();",
+  "        for (const x of given ?? []) add(this, x);",
+  "      }",
+  "      #found(k) {",
+  '        return this.#at.get(text(k))?.find((x) => equal(x, k, "zero"));',
+  "      }",
+  "      #kept(k) {",
+  "        const known = this.#found(k);",
+  "        if (known !== undefined) return known;",
+  "        const t = text(k);",
+  "        this.#at.has(t) ? this.#at.get(t).push(k) : this.#at.set(t, [k]);",
+  "        return k;",
+  "      }",
+  "      has(k) {",
+  "        return this.#found(k) !== undefined;",
+  "      }",
+  "      get(k) {",
+  "        const known = this.#found(k);",
+  "        return known === undefined ? undefined : super.get(known);",
+  "      }",
+  "      set(k, v) {",
+  "        return super.set(this.#kept(k), v);",
+  "      }",
+  "      add(k) {",
+  "        return super.add(this.#kept(k));",
+  "      }",
+  "      delete(k) {",
+  "        const known = this.#found(k);",
+  "        if (known === undefined) return false;",
+  "        const t = text(k);",
+  "        const left = this.#at.get(t).filter((x) => x !== known);",
+  "        left.length > 0 ? this.#at.set(t, left) : this.#at.delete(t);",
+  "        return super.delete(known);",
+  "      }",
+  "      clear() {",
+  "        this.#at.clear();",
+  "        super.clear();",
+  "      }",
+  "    };",
+  '    return G.Object.defineProperty(Keyed, "name", { value: Base.name });',
+  "  };",
+  "  $fsh.Map = keyed(G.Map, (m, [k, v]) => m.set(k, v));",
+  "  $fsh.Set = keyed(G.Set, (s, k) => s.add(k));",
 ];
 
 // A shape is a primitive's name, or a tag with its parts, as `shapeText` in `src/jsgen.fsh` writes
