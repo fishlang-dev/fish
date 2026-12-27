@@ -1541,8 +1541,9 @@ class JsEmitter {
 
   // The name of a binding of the program's that hides what the module means by it. It goes by the name
   // alone, since a call of a nested function that captures nothing holds no local.
+  // A std file's own name may hold a hyphen, which JavaScript's can't.
   ownName(name: string): string {
-    return this.meant.has(name) ? `$v_${name}` : name;
+    return this.meant.has(name) ? `$v_${name.replace(/-/g, "_")}` : name;
   }
 
   // Names a local apart where the value it is given reads another of its name, which JavaScript's own

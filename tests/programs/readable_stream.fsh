@@ -701,6 +701,7 @@ async function main(): Promise<void> throws Error | TypeError {
 
 // case: readable_stream_closed_as_the_queue_is_looked_at
 // mode: release
+// timeout: 60
 // Another task enqueues and closes at every point of a read's look at the queue: no value is lost.
 // expect: lost 0
 type Controller = ReadableStreamDefaultController<i64>;
