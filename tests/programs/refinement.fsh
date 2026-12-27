@@ -275,6 +275,183 @@ async function main(): Promise<void> {
 // expect: 13 a 'as string & MaxLength<1>' failed: the value is not a string of at most 1 character
 // expect: 14 <a> 'as string & MaxLength<1>' failed: the value is not a string of at most 1 character
 // expect: 15 2 'as string & MaxLength<3>' failed: union held another member
+// case: refinement_as_keeps_part_of_a_union
+type Low = i64 & Range<0, 100>
+type High = i64 & Range<200, 300>
+type Id = Brand<i64, "Id">
+type Key = Brand<i64, "Key">
+type Tag = `a-${string}`
+
+function lowOrHigh(n: i64): Low | High | boolean | null {
+  return n < 0 ? null : n > 100 ? (n as High) : (n as Low)
+}
+
+function ids(n: i64): Id | Key | boolean {
+  return n as Key
+}
+
+function mixed(n: i64): Low | High | i64 | string {
+  return n
+}
+
+function tagged(): Tag | i64 | null {
+  return "a-1"
+}
+
+function kept<T>(x: T | string | boolean): T | boolean {
+  return x as T | boolean
+}
+
+function main() {
+  console.log(lowOrHigh(250) as Low | High, lowOrHigh(50) as High | Low)
+  console.log(lowOrHigh(250) as Low | High | null, lowOrHigh(-1) as Low | High | null)
+  console.log(lowOrHigh(50) as Low, lowOrHigh(250) as High)
+  console.log(ids(7) as Id | boolean, ids(7) as Key)
+  console.log(mixed(250) as Low | i64, mixed(250) as i64)
+  console.log(tagged() as Tag | null, tagged() as Tag)
+  console.log((50 as Low) as Low | High, 7 as Id | Key)
+  const one: Low | string | boolean = 5 as Low
+  console.log(kept<Low>(one), kept<Low | null>(one))
+}
+// expect: 250 50
+// expect: 250 null
+// expect: 50 250
+// expect: 7 7
+// expect: 250 250
+// expect: a-1 a-1
+// expect: 50 7
+// expect: 5 5
+// case: refinement_as_drops_another_refinement
+type Low = i64 & Range<0, 100>
+type High = i64 & Range<200, 300>
+
+function made(n: i64): Low | High | boolean {
+  return n as High
+}
+
+function main() {
+  console.log(made(250) as Low | boolean)
+}
+// error: 'as' can't narrow 'boolean | i64 & Range<0, 100> | i64 & Range<200, 300>' to 'boolean | i64 & Range<0, 100>'
+// case: refinement_as_drops_another_refinement_beside_null
+type Code = string & MaxLength<3>
+type Name = string & MaxLength<30>
+
+function made(n: i64): Code | Name | null {
+  return `user ${n}` as Name
+}
+
+function main() {
+  console.log(made(250) as Code | null)
+}
+// error: 'as' can't narrow
+// case: refinement_as_drops_its_base
+type Low = i64 & Range<0, 100>
+
+function made(n: i64): Low | i64 | null {
+  return n
+}
+
+function main() {
+  console.log(made(250) as Low | null)
+}
+// error: 'as' can't narrow
+// case: refinement_as_drops_a_literal
+type Low = i64 & Range<0, 100>
+
+function made(n: i64): Low | 700 | null {
+  return 700
+}
+
+function main() {
+  console.log(made(250) as Low | null)
+}
+// error: 'as' can't narrow
+// case: refinement_as_drops_a_brand
+type Low = i64 & Range<0, 100>
+type Id = Brand<i64, "Id">
+
+function made(n: i64): Low | Id | null {
+  return n as Id
+}
+
+function main() {
+  console.log(made(250) as Low | null)
+}
+// error: 'as' can't narrow
+// case: refinement_as_drops_an_array_of_another
+type Low = i64 & Range<0, 100>
+type High = i64 & Range<200, 300>
+
+function made(n: i64): Low[] | High[] | null {
+  return [n as High]
+}
+
+function main() {
+  console.log(made(250) as Low[])
+}
+// error: 'as' can't narrow
+// case: refinement_as_drops_an_object_of_another
+type Low = i64 & Range<0, 100>
+type High = i64 & Range<200, 300>
+
+function made(n: i64): { at: Low } | { at: High } | null {
+  return { at: n as High }
+}
+
+function main() {
+  console.log(made(250) as { at: Low })
+}
+// error: 'as' can't narrow
+// case: refinement_as_drops_another_through_a_type_parameter
+type Low = i64 & Range<0, 100>
+type High = i64 & Range<200, 300>
+
+function kept<T>(x: T | High | boolean): T | boolean {
+  return x as T | boolean
+}
+
+function main() {
+  const x: Low | High | boolean = 250 as High
+  console.log(kept<Low>(x))
+}
+// error: 'as' can't narrow
+// case: refinement_as_either_of_two_from_their_base
+type Low = i64 & Range<0, 100>
+type High = i64 & Range<200, 300>
+
+function made(n: i64): i64 {
+  return n
+}
+
+function main() {
+  console.log(made(150) as Low | High)
+}
+// error: 'as' can't narrow 'i64' to 'i64 & Range<0, 100> | i64 & Range<200, 300>'
+// case: refinement_as_either_of_two_from_another_number
+type Low = i64 & Range<0, 100>
+type High = i64 & Range<200, 300>
+
+function made(n: i64): u8 {
+  return n as u8
+}
+
+function main() {
+  console.log(made(150) as Low | High)
+}
+// error: 'u8' can't be converted to 'i64 & Range<0, 100> | i64 & Range<200, 300>' with 'as'
+// case: refinement_as_either_of_two_from_a_string
+type Code = string & MaxLength<3>
+type Text = string & MinLength<30>
+
+function made(n: i64): string {
+  return `user ${n}`
+}
+
+function main() {
+  console.log(made(150) as Code | Text)
+}
+// error: 'as' can't narrow 'string'
 // case: refinement_json
 type User = { name: string & MinLength<1> & MaxLength<8>; age: i64 & Range<0, 150> }
 
