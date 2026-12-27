@@ -149,6 +149,78 @@ int fsh_rt_parse_number(fsh_str *s, double *out) {
   return 1;
 }
 
+// The bytes of the next piece `at` points at, written after their length, moving past them.
+static const char *fsh_piece(const char **at, int64_t *length) {
+  const char *p = *at;
+  for (*length = 0; *p != ':'; p++) *length = *length * 10 + (*p - '0');
+  *at = p + 1 + *length;
+  return p + 1;
+}
+
+// Whether a template literal type's hole takes the n bytes at p, as patternText in src/layout.fsh
+// writes one: what JavaScript reads as a finite number for a `n`, and for the digits an integer may
+// have at most, what one no further from zero prints as, so `-0` and `01` aren't integers.
+static int fsh_hole(const char *hole, const char *p, int64_t n) {
+  if (*hole == 's') return 1;
+  if (*hole == 'n') {
+    if (fsh_js_skip((const unsigned char *)p, n) == n) return 0;
+    fsh_str *text = fsh_str_of(p, n);
+    double x;
+    int is = fsh_rt_parse_number(text, &x) && isfinite(x);
+    fsh_rt_str_release(text);
+    return is;
+  }
+  int negative = n > 0 && *p == '-';
+  p += negative;
+  n -= negative;
+  if (!negative) hole = strchr(hole, ' ') + 1;
+  int64_t most = 0;
+  while (hole[most] >= '0' && hole[most] <= '9') most++;
+  if (n == 0 || n > most || (*p == '0' && (negative || n > 1))) return 0;
+  for (int64_t i = 0; i < n; i++) if (p[i] < '0' || p[i] > '9') return 0;
+  return n < most || memcmp(p, hole, n) <= 0;
+}
+
+// Whether s is a string of a template literal type, matched as TypeScript does: each hole but the
+// last takes text up to the next piece's first occurrence, or one UTF-16 unit before another hole,
+// and the last what is left before the final piece.
+int32_t fsh_rt_str_fits(fsh_str *s, const char *type) {
+  FSH_OPEN(s);
+  const char *p = s ? s->bytes : "", *hole = type, *pieces = strchr(type, '|') + 1;
+  int64_t end = s ? s->length : 0, at, length;
+  const char *piece = fsh_piece(&pieces, &at);
+  if (end < at || memcmp(p, piece, at) != 0) return 0;
+  piece = fsh_piece(&pieces, &length);
+  end -= length;
+  if (end < at || memcmp(p + end, piece, length) != 0) return 0;
+  // Set while a hole before took the first of the two units of the character at `at`.
+  int half = 0;
+  for (;;) {
+    const char *next = strchr(hole, ';') + 1;
+    int split = half;
+    int64_t to = end;
+    length = 0;
+    if (*next != '|') {
+      piece = fsh_piece(&pieces, &length);
+      to = at + (half ? 4 : 0);
+      half = 0;
+      if (length > 0) {
+        while (to + length <= end && memcmp(p + to, piece, length) != 0) to++;
+        if (to + length > end) return 0;
+      } else if (!split) {
+        if (at >= end) return 0;
+        unsigned char c = p[at];
+        half = split = c >= 0xF0;
+        if (!half) to += c < 0x80 ? 1 : c < 0xE0 ? 2 : 3;
+      }
+    }
+    if (split ? *hole != 's' : !fsh_hole(hole, p + at, to - at)) return 0;
+    if (*next == '|') return 1;
+    at = to + length;
+    hole = next;
+  }
+}
+
 // A float as console.log prints one, which, unlike String(x), keeps the sign of -0.
 char *fsh_rt_format_f64(double x, char *out) { return x == 0 && signbit(x) ? strcpy(out, "-0") : fsh_format(x, 0, out); }
 

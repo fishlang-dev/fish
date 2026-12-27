@@ -2315,8 +2315,16 @@ export class StdCalls<H extends CodegenHost> {
     }
     const record = this.host.recOf(whole);
     const union = record?.kind === "union" ? record : undefined;
-    // A brand beside literals of its base is held as that base, told from them by its value.
-    if (union === undefined && !isNumeric(whole) && whole !== "string") return;
+    // A brand beside literals of its base is held as that base, told from them by its value, and
+    // what an array or an object holds may tell of it.
+    if (
+      union === undefined &&
+      !isNumeric(whole) &&
+      whole !== "string" &&
+      (predicate.proves ?? []).length === 0 &&
+      predicate.leaves === undefined
+    )
+      return;
     const unknown = union?.unknown === true;
     const wanted = new Conversions(this.host).pointedAt(type);
     // An `unknown` holding any number holds JavaScript's `number`, read as an f64, and each other
@@ -2412,14 +2420,24 @@ export class StdCalls<H extends CodegenHost> {
         this.host.emit(`${gone} = xor i1 ${left}, true`);
       }
     }
+    let says: Type[][][] = [[], []];
+    for (const parts of predicate.proves ?? []) says[0]!.push(parts.slice());
+    if (predicate.leaves !== undefined)
+      says[1]!.push(predicate.leaves!.slice());
+    const lies = this.untrue(v, whole, answer, says);
     // One read as its base either way can't be read as what it isn't.
-    if (read === "true" && gone === "false") return;
+    if (read === "true" && gone === "false" && lies === undefined) return;
     const notHeld = this.host.temp();
     this.host.emit(`${notHeld} = xor i1 ${read}, true`);
-    const bad = this.host.temp();
+    let bad = this.host.temp();
     this.host.emit(
       `${bad} = select i1 ${answer}, i1 ${yes ? notHeld : "false"}, i1 ${no ? gone : "false"}`,
     );
+    if (lies !== undefined) {
+      const either = this.host.temp();
+      this.host.emit(`${either} = or i1 ${bad}, ${lies}`);
+      bad = either;
+    }
     const [fail, ok] = [this.host.label(), this.host.label()];
     this.host.emit(`br i1 ${bad}, label %${fail}, label %${ok}`);
     this.host.startBlock(fail);
@@ -2443,6 +2461,45 @@ export class StdCalls<H extends CodegenHost> {
       );
     }
     this.host.startBlock(ok);
+  }
+
+  // An i1 set where `v` isn't one of each type a predicate's yes says, or its no, as `says` lists
+  // their parts. A brand and a template literal type are held as their base, so only the value
+  // tells, and only what the answer given says is asked. Undefined where neither says anything.
+  private untrue(
+    this: Mut<this>,
+    v: string,
+    whole: Type,
+    answer: string,
+    says: Type[][][],
+  ): string | undefined {
+    if (says.every((lists) => lists.length === 0)) return undefined;
+    const join = this.host.label();
+    const labels: string[] = [this.host.label(), this.host.label()];
+    this.host.emit(
+      `br i1 ${answer}, label %${labels[0]!}, label %${labels[1]!}`,
+    );
+    let incoming: string[] = [];
+    for (const [k, lists] of says.entries()) {
+      this.host.startBlock(labels[k as usize]!);
+      let all = "true";
+      for (const list of lists) {
+        const is = new Conversions(this.host).holdsWhere(v, whole, {
+          by: "traits",
+          parts: list.slice(),
+        });
+        const both = this.host.temp();
+        this.host.emit(`${both} = and i1 ${all}, ${is}`);
+        all = both;
+      }
+      incoming.push(`[ ${all}, %${this.host.block} ]`);
+      this.host.emit(`br label %${join}`);
+    }
+    this.host.startBlock(join);
+    const [fits, lies] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${fits} = phi i1 ${incoming.join(", ")}`);
+    this.host.emit(`${lies} = xor i1 ${fits}, true`);
+    return lies;
   }
 
   // Panics where a predicate rightly said `v` is a `type`, but no such number is exactly what it

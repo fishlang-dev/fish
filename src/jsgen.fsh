@@ -40,8 +40,10 @@ import {
   isFloat,
   isInteger,
   literalText,
+  range as rangeOf,
   refinementWants,
   type BrandType,
+  type Hole,
   type Refinement,
   type ClassType,
   type Field,
@@ -209,7 +211,19 @@ type Leaf = { member: Type; held: Type };
 
 // A type the module's code tests a value against or reads JSON as, with the type as written, whose
 // order an object's fields keep; or, `leaves`, the members of the union it is.
-type Shape = { type: Type; written: Type; leaves: boolean };
+// A `kept` one keeps the template literal types JSON is read without, for a type predicate's check.
+type Shape = { type: Type; written: Type; leaves: boolean; kept: boolean };
+
+// A template literal type as the helpers in `src/jsruntime.fsh` read one.
+function patternShape(quasis: Ref<string[]>, holes: Ref<Hole[]>): string {
+  const read = holes.map((h): string => {
+    if (h === "string") return '"s"';
+    if (!isInteger(h)) return '"n"';
+    const [min, max] = rangeOf(h);
+    return `[${min}n, ${max}n]`;
+  });
+  return `["pat", ${JSON.stringify(quasis)}, [${read.join(", ")}]]`;
+}
 
 const typeKey = (t: Type): string => (typeof t === "string" ? t : `${idOf(t)}`);
 
@@ -392,6 +406,8 @@ class JsEmitter {
   // module's table, and whether anything is tested, read and written.
   shapes: Shape[] = [];
   shapeAt = new Map<string, usize>();
+  // Whether the shapes being made are `kept` ones.
+  private kept: boolean = false;
   told = false;
   readsJson = false;
   mixed: boolean | undefined = undefined;
@@ -1570,8 +1586,11 @@ class JsEmitter {
     this.clones = this.valued || written.includes("$fsh.clone(");
     let shapes: string[] = [];
     // Writing a shape may add the shapes of its parts.
-    for (let i: usize = 0; i < this.shapes.length; i++)
+    for (let i: usize = 0; i < this.shapes.length; i++) {
+      this.kept = this.shapes[i]!.kept;
       shapes.push(this.shapeText({ ...this.shapes[i]! }));
+      this.kept = false;
+    }
     let out: string[] = [
       jsRuntime(
         this.release,
@@ -2839,18 +2858,20 @@ class JsEmitter {
     // A recursive type's block is read as JSON as a type of its own. A union's leaves are counted as
     // it is held.
     while (!leaves) {
-      const read = jsonReadAs(this.checked.tables.typing, t);
+      const read = this.kept
+        ? this.checked.tables.typing.lowerKeepingBrands(t, true)
+        : jsonReadAs(this.checked.tables.typing, t);
       const next = this.stripped(read);
       if (next === t) break;
       t = next;
     }
     const w = this.stripped(written);
-    const key = `${typeKey(t)} ${typeKey(w)} ${leaves ? "leaves" : ""}`;
+    const key = `${typeKey(t)} ${typeKey(w)} ${leaves ? "leaves" : this.kept ? "kept" : ""}`;
     const known = this.shapeAt.get(key);
     if (known !== undefined) return known;
     const at = this.shapes.length;
     this.shapeAt.set(key, at);
-    this.shapes.push({ type: t, written: w, leaves });
+    this.shapes.push({ type: t, written: w, leaves, kept: this.kept });
     return at;
   }
 
@@ -2892,6 +2913,8 @@ class JsEmitter {
         ];
         return `["ref", ${this.shape(r.base, r.base)}, ${lo}, ${hi}, ${JSON.stringify(what)}]`;
       }
+      case "pattern":
+        return patternShape(r.quasis, r.holes);
       case "union": {
         const typing: Mut<Typing> = this.checked.tables.typing;
         const members = membersRead(typing, t as UnionType);
@@ -2982,6 +3005,7 @@ class JsEmitter {
         const c = t as Exclude<Type, string> as ClassType;
         const name = this.classNames.get(idOf(c));
         const held = name !== undefined ? `, () => ${name}` : "";
+        if (s.kept && held === "") return `"any"`;
         if (!this.readsJson && !this.writesJson) return `["cls", []${held}]`;
         if (r.raw === true) return `["cls", []${held}, true]`;
         const as =
@@ -3054,6 +3078,7 @@ class JsEmitter {
     are: Ref<boolean[]>,
     type: Type,
     numbers: boolean = false,
+    told: string = "",
   ): string | undefined {
     const leaves = this.leaves(whole);
     let flags = "";
@@ -3063,7 +3088,7 @@ class JsEmitter {
       flags += yes ? "1" : "0";
       if (!yes) open.add(category(this.checked.tables.typing, l.held));
     }
-    if (open.size === 0) return undefined;
+    if (open.size === 0 && told === "") return undefined;
     let equal: usize[] = [];
     for (const l of this.leaves(type))
       if (
@@ -3072,7 +3097,39 @@ class JsEmitter {
         open.has(category(this.checked.tables.typing, l.held))
       )
         equal.push(this.shape(l.held, l.held));
-    return `["${flags}", [${equal.join(", ")}]]`;
+    return `["${flags}", [${equal.join(", ")}]${told}]`;
+  }
+
+  // What tells for each leaf of `whole` whether a value held as it is one of each type's parts, where
+  // only its value does: all of a list's, each by any of its own.
+  traits(this: Mut<this>, whole: Type, types: Ref<Type[][]>): string {
+    if (types.length === 0) return "";
+    let all: string[] = [];
+    for (const l of this.leaves(whole)) {
+      let each: string[] = [];
+      for (const parts of types) {
+        let any: string[] = [];
+        for (const t of this.checked.tables.typing.traitsOf(l.held, parts)) {
+          if (t.kind === "refine") {
+            const r: Ref<Refinement> = t.refine;
+            const bound = (n: bigint | undefined) =>
+              n === undefined ? "undefined" : `${n}n`;
+            any.push(
+              `["ref", 0, ${bound(r.range?.min ?? r.minLength)}, ${bound(r.range?.max ?? r.maxLength)}]`,
+            );
+          } else if (t.kind === "literal")
+            any.push(`["lit", ${this.literal(t.type)!}]`);
+          else if (t.kind === "inside") {
+            this.kept = true;
+            any.push(`["in", ${this.shape(t.type, t.type)}]`);
+            this.kept = false;
+          } else any.push(patternShape(t.quasis, t.holes));
+        }
+        if (any.length > 0) each.push(`[${any.join(", ")}]`);
+      }
+      all.push(`[${each.join(", ")}]`);
+    }
+    return `, [${all.join(", ")}]`;
   }
 
   // The same, for a type predicate's type. With `numbers`, so does a number one of its integers has.
@@ -3083,6 +3140,7 @@ class JsEmitter {
     type: Type,
     unknown: boolean,
     numbers: boolean = false,
+    told: string = "",
   ): string | undefined {
     const held = this.leaves(type).map((l) => l.held);
     const pointed = this.checked.tables.typing.unionType(held);
@@ -3095,7 +3153,7 @@ class JsEmitter {
           (unknown && typing.unknownGives(l.held, pointed)),
       );
     }
-    return this.asked(whole, are, type, numbers);
+    return this.asked(whole, are, type, numbers, told);
   }
 
   // The union, or the base of a brand, an `as` reads a member out of, unless it only widens.
@@ -3183,6 +3241,10 @@ class JsEmitter {
   ): string {
     const n = this.inst(this.current).predicates?.get(e);
     if (n === undefined) return text;
+    let proven: Type[][] = [];
+    for (const p of n.proves ?? []) proven.push(p.slice());
+    let rest: Type[][] = [];
+    if (n.leaves !== undefined) rest.push(n.leaves.slice());
     const {
       index,
       type,
@@ -3226,27 +3288,41 @@ class JsEmitter {
     if (own === undefined) return text;
     const whole = this.stripped(own!);
     const union = typing.kindOf(whole) === "union";
-    // Any other type is one narrowing changes nothing of.
-    if (!union && !isNumeric(whole) && whole !== "string") return text;
+    // Any other type is one narrowing changes nothing of, but for what it holds.
+    if (
+      !union &&
+      !isNumeric(whole) &&
+      whole !== "string" &&
+      proven.length + rest.length === 0
+    )
+      return text;
     const unknown = typing.isUnknown(whole);
+    const saysYes = this.traits(whole, proven);
+    const saysNo = this.traits(whole, rest);
     const gives = yes
       ? this.gives(
           whole,
           type,
           unknown || converts === true || wider === true,
           converts === true,
+          saysYes,
         )
       : undefined;
     const remains =
       no &&
       left !== undefined &&
-      (unknown || !union || forgets === true || converted === true);
+      (unknown ||
+        !union ||
+        forgets === true ||
+        converted === true ||
+        rest.length > 0);
     const leaves = remains
       ? this.gives(
           whole,
           left!,
           unknown || converted === true,
           converted === true,
+          saysNo,
         )
       : undefined;
     const lost =
@@ -3293,17 +3369,21 @@ class JsEmitter {
       const own = this.checked.tables.typing.unboxed(l.member);
       are.push(keeps.includes(own) || keeps.includes(l.held));
     }
-    const asked = this.asked(element, are, kept);
+    const told = this.inst(this.current).keptBy?.get(e);
+    const tests = told !== undefined ? this.traits(element, told.proves!) : "";
+    const asked = this.asked(element, are, kept, false, tests);
     const union =
       this.checked.tables.typing.kindOf(this.stripped(element)) === "union";
     if (asked === undefined || (!union && asked.endsWith("[]]")))
       return callback;
     const named =
-      method === "filter"
-        ? kept
-        : this.checked.tables.typing.unionType(
-            keeps.filter((m) => m !== "null"),
-          );
+      told !== undefined
+        ? told.type
+        : method === "filter"
+          ? kept
+          : this.checked.tables.typing.unionType(
+              keeps.filter((m) => m !== "null"),
+            );
     const about = `the type predicate given to '${method}' said an element is a '${this.checked.tables.typing.show(named)}', but it is a`;
     this.told = true;
     return `$fsh.sure(${callback}, ${this.shape(element, element, true)}, ${asked}, ${JSON.stringify(about)}, ${this.place(e)})`;

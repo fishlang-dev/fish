@@ -606,6 +606,7 @@ function split<H extends GuardHost>(
   // What a generic body finds of its own `T` is still a `T`.
   if (p?.kind === "param" && p.within === true)
     for (const m of members) host.tables().typing.takesAs(read as ParamType, m);
+  const valued = byWorth(host.tables().typing, members, test);
   // A check that rules out every member leaves the branch unreachable, as `never`. A wider
   // member, such as `string` for `x === "hi"`, may still hold the literal, so it rules nothing out,
   // and neither does a check on a type parameter a generic definition has yet to fill in.
@@ -633,10 +634,11 @@ function split<H extends GuardHost>(
     within &&
     emptied(host.tables().typing, members, test, "yes", remaining!, alone);
   const forYes = noYes ? undefined : remaining?.left.slice();
+  const asked = members.filter((m) => !valued.read.includes(m));
   const able =
     test.kind === "fits" && p !== undefined && p.kind === "union"
-      ? couldFit(host.tables().typing, members, test, forYes?.slice())
-      : amongLeft(members, alone && within ? forYes?.slice() : undefined);
+      ? couldFit(host.tables().typing, asked, test, forYes?.slice())
+      : amongLeft(asked, alone && within ? forYes?.slice() : undefined);
   const forNo = noNo ? undefined : remaining?.left.slice();
   // What an earlier check left several members of is still where a `Mut` declared points.
   const declared = host.declaredAs(subject);
@@ -651,6 +653,7 @@ function split<H extends GuardHost>(
     host.tables().typing,
     able,
     test,
+    valued.near,
     "no",
     key,
     mutable,
@@ -663,6 +666,7 @@ function split<H extends GuardHost>(
     host.tables().typing,
     amongLeft(members, alone && within ? forNo?.slice() : undefined),
     test,
+    valued.near,
     "yes",
     key,
     mutable,
@@ -773,6 +777,7 @@ function split<H extends GuardHost>(
     at !== undefined &&
     readOut === undefined &&
     option === undefined &&
+    valued.stay.length === 0 &&
     !members.some((m) => host.tables().typing.fits(m, test.type))
   ) {
     const { brands, equal } = brandedAs(
@@ -807,10 +812,17 @@ function split<H extends GuardHost>(
       option !== undefined ||
       readOut !== undefined
         ? []
-        : takenBy(host.tables().typing, members, test.type);
+        : takenBy(host.tables().typing, members, test.type).filter(
+            (m) => !valued.stay.includes(m),
+          );
     const fitting: Type[] =
       taken.length > 0 || into.length > 0
-        ? members.filter((m) => host.tables().typing.fits(m, test.type))
+        ? members.filter(
+            (m) =>
+              valued.stay.includes(m) ||
+              valued.near.includes(m) ||
+              host.tables().typing.fits(m, test.type),
+          )
         : [];
     const adds =
       fitting.length > 0 && into.some((m) => !fitting.includes(m)) ? WIDER : "";
@@ -1011,6 +1023,37 @@ export function withNumbers(
   return typing.unionType(members);
 }
 
+// The literals, enum members among them, that a predicate's type has by their value. Beside a member
+// that is of the type by itself they are read as that one is (`read`). Where none is they `stay` on
+// a yes, and so does what may hold a value of the type (`near`), which a no leaves too.
+function byWorth(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  test: Ref<Test>,
+): { read: Type[]; stay: Type[]; near: Type[] } {
+  let [read, stay, near]: [Type[], Type[], Type[]] = [[], [], []];
+  if (test.kind !== "fits") return { read, stay, near };
+  for (const m of members) {
+    if (typing.fits(m, test.type) || !typing.literalHolds(m, test.type))
+      continue;
+    const plain = typing.plainOf(m);
+    if (
+      members.some(
+        (x) => typing.lower(x) === plain && typing.fits(x, test.type),
+      )
+    )
+      read.push(m);
+    else stay.push(m);
+  }
+  for (const m of members)
+    if (
+      stay.some((x) => typing.plainOf(x) === typing.lower(m)) &&
+      typing.mayBeBoth(m, test.type)
+    )
+      near.push(m);
+  return { read, stay, near };
+}
+
 // The members that aren't of a predicate's type but that a right answer may still say are: any number
 // where the type has `number`, and a number or a string that may equal one of its literals or be one
 // of its brands.
@@ -1030,7 +1073,12 @@ function takenBy(
         return what !== "literal" && category(typing, w) === kind;
       if (typing.kindOf(w) !== "brand" || what === "brand") return false;
       const lowered = typing.lower(m);
-      return typing.lower(w) === typing.plainOf(lowered);
+      return (
+        typing.lower(w) === typing.plainOf(lowered) &&
+        (what !== "literal" ||
+          !typing.toldByValue(w) ||
+          typing.literalHolds(m, w))
+      );
     });
     return takes && !typing.fits(m, type);
   });
@@ -1777,6 +1825,7 @@ function kept(
   typing: Mut<Typing>,
   members: Ref<Type[]>,
   test: Ref<Test>,
+  near: Ref<Type[]>,
   drop: Verdict,
   key: string,
   mutable: boolean | undefined,
@@ -1827,7 +1876,7 @@ function kept(
       else for (const x of held) if (!left.includes(x)) left.push(x);
       continue;
     }
-    const v = verdict(typing, test, m);
+    const v = near.includes(m) ? "both" : verdict(typing, test, m);
     if (v === drop) continue;
     none = false;
     // A string that may match a pattern is a T where it does.
@@ -1870,7 +1919,9 @@ function kept(
 function verdict(typing: Mut<Typing>, test: Ref<Test>, m: Type): Verdict {
   switch (test.kind) {
     case "fits":
-      return typing.fits(m, test.type) ? "yes" : "no";
+      return typing.fits(m, test.type) || typing.literalHolds(m, test.type)
+        ? "yes"
+        : "no";
     case "pattern":
       if (typing.fits(m, test.type)) return "yes";
       return typing.kindOf(m) !== "literal" && typing.lower(m) === "string"

@@ -720,6 +720,98 @@ function whole(v: i64 | string): string {
   }
 });
 
+const TOLD_BY_VALUE = `export type Low = i64 & Range<0, 100>;
+export type High = i64 & Range<200, 300>;
+export type Pixels = \`\${i64}px\`;
+export type Ems = \`\${i64}em\`;
+export type Small = i64 & Range<0, 10>;
+export type Lows = Low[];
+export type Highs = High[];
+function isLow(x: Low | High, lies: boolean): x is Low {
+  return x <= 100 !== lies;
+}
+function isPixels(s: Pixels | Ems, lies: boolean): s is Pixels {
+  return s.endsWith("px") !== lies;
+}
+export function low(x: Low | High, lies: boolean) {
+  console.log(isLow(x, lies) ? \`low \${x}\` : \`high \${x}\`);
+}
+export function pixels(s: Pixels | Ems, lies: boolean) {
+  console.log(isPixels(s, lies) ? \`px \${s}\` : \`em \${s}\`);
+}
+function isSmall(x: i64): x is Low | Small {
+  return x <= 100;
+}
+export function small(x: 5 | High) {
+  console.log(isSmall(x) ? \`small \${x}\` : \`high \${x}\`);
+}
+function areLow(x: Ref<i64[]>, lies: boolean): x is Lows {
+  return x.every((n) => n <= 100) !== lies;
+}
+export function lows(x: Lows | Highs, lies: boolean) {
+  if (areLow(x, lies)) console.log(\`low \${x.length}\`);
+  else console.log("high");
+}
+export function made(n: i64): i64 {
+  return n + 0;
+}
+`;
+
+test("a wrong predicate between refinements or template literal types panics under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const right = `low(made(5) as Low, false); low(made(250) as High, false); pixels("-1px", false); pixels("2em", false); small(5); small(made(250) as High); const few: Lows = [made(5) as Low]; lows(few, false);`;
+  const good = builtJs(
+    `${TOLD_BY_VALUE}function main() {\n  ${right}\n}\n`,
+    [],
+  );
+  const fine = node(good, "main.js");
+  same(fine.err, "", "node's stderr");
+  same(
+    fine.out,
+    "low 5\nhigh 250\npx -1px\nem 2em\nsmall 5\nhigh 250\nlow 1\n",
+    "answers that hold",
+  );
+  removed(good);
+  const cases: [string, string][] = [
+    [
+      "low(made(250) as High, true);",
+      "the type predicate 'isLow' said 'x' is 'i64 & Range<0, 100>', but it holds a 'i64'",
+    ],
+    [
+      "low(made(5) as Low, true);",
+      "the type predicate 'isLow' said 'x' is not 'i64 & Range<0, 100>', but it holds a 'i64'",
+    ],
+    [
+      'pixels("2em", true);',
+      "the type predicate 'isPixels' said 's' is '`${i64}px`', but it holds a 'string'",
+    ],
+    [
+      'pixels("1px", true);',
+      "the type predicate 'isPixels' said 's' is not '`${i64}px`', but it holds a 'string'",
+    ],
+    [
+      "const many: Highs = [made(250) as High]; lows(many, true);",
+      "the type predicate 'areLow' said 'x' is 'i64 & Range<0, 100>[]', but it holds a 'i64[]'",
+    ],
+    [
+      "const both: (Low | High)[] = [made(250) as High]; console.log(both.filter((_x): _x is Low => true));",
+      "the type predicate given to 'filter' said an element is a 'i64 & Range<0, 100>', but it is a 'i64'",
+    ],
+  ];
+  for (const [code, reason] of cases) {
+    const dir = builtJs(
+      `${TOLD_BY_VALUE}function main() {\n  ${code}\n}\n`,
+      [],
+    );
+    const ran = node(dir, "main.js");
+    assert(ran.err.includes(`\n${reason}\n`), `${code} gave ${ran.err}`);
+    assert(ran.code === 101, `${code} exited with ${ran.code}`);
+    removed(dir);
+  }
+});
+
 test("what holds is told apart whatever the program names and however a tuple is made, under Node", () => {
   if (!nodeReady()) {
     skip("running js modules needs FISH_TEST_NODE=1 and node");

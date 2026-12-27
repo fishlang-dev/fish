@@ -20,15 +20,18 @@ import {
   isLock,
   isNumeric,
   literalText,
+  range,
   TypeMap,
   type ArrayType,
   type ClassType,
   type Field,
   type FutureType,
   type GeneratorType,
+  type Hole,
   type LiteralType,
   type Numeric,
   type ObjectType,
+  type Refinement,
   type Type,
   type UnionType,
   type Typing,
@@ -975,10 +978,19 @@ export interface Slots extends Builder {
   block: string;
   // How the comparison being emitted takes floats.
   floats: FloatEquality;
+  // An i1 telling whether `v`, of a refinement's base, holds to it.
+  refinementHolds(
+    this: Mut<this>,
+    v: string,
+    base: Type,
+    refine: Ref<Refinement>,
+  ): string;
   // Set while a conversion's result is only lent, so nothing will drop it.
   lending: boolean;
   text(this: Mut<this>, value: string): string;
   deep(this: Mut<this>, a: string, aType: Type, b: string, bType: Type): string;
+  // An i1 telling whether everything in `v`, held as `held`, is what a `part` holds.
+  insideHolds(this: Mut<this>, v: string, held: Type, part: Type): string;
   inspect(this: Mut<this>, v: string, type: Type): string;
   operandOf(
     this: Mut<this>,
@@ -1131,7 +1143,9 @@ export type Wanted =
       unknown: boolean;
       converts?: "any" | "exact";
     }
-  | { by: "left"; type: Type };
+  | { by: "left"; type: Type }
+  // Not being told by its own value, where only that tells, to be none of a type's parts.
+  | { by: "traits"; parts: Type[] };
 
 // A branch per member of a union, each giving its result to the `phi` where the branches join:
 // `incoming` holds each value with the block it comes from, the switch's own block first, for
@@ -1142,6 +1156,28 @@ export type Branch = {
   end: string;
   members: Type[];
 };
+
+// A template literal type as the runtime reads one: its holes, each ended by a `;`, then after a `|`
+// its first piece, its last and those between, each after its length in bytes. A hole is `s` for any
+// text, `n` for a number, or the digits an integer's text may have at most when negative and when
+// not.
+function patternText(quasis: Ref<string[]>, holes: Ref<Hole[]>): string {
+  let text = "";
+  for (const h of holes) {
+    if (h === "string") text += "s;";
+    else if (!isInteger(h)) text += "n;";
+    else {
+      const [min, max] = range(h);
+      text += `${-min} ${max};`;
+    }
+  }
+  const last = quasis.length - 1;
+  let pieces: string[] = [quasis[0]!, quasis[last]!];
+  for (const q of quasis.slice(1, last as i64)) pieces.push(q);
+  text += "|";
+  for (const q of pieces) text += `${new TextEncoder().encode(q).length}:${q}`;
+  return text;
+}
 
 // The operand a kind test looks at.
 function testedOf(e: Ref<Expr>): Ref<Expr> {
@@ -1220,6 +1256,8 @@ export class Conversions<H extends Slots> {
     if (w.by === "key") return this.verdict(w.test, m) === "yes";
     if (w.by === "present") return m !== "null";
     if (w.by === "left") return this.leftIn(m, w.type);
+    if (w.by === "traits")
+      return this.host.tables.typing.traitsOf(m, w.parts).length === 0;
     if (!w.unknown) return this.host.tables.typing.fits(m, w.type);
     return (
       this.host.tables.typing.unknownGives(m, w.type) ||
@@ -2173,7 +2211,8 @@ export class Conversions<H extends Slots> {
       return this.holdsWhere(loaded, block, wanted);
     }
     // A predicate asks about what the reference in an Option of one points to.
-    const predicate = wanted.by === "gives" || wanted.by === "left";
+    const predicate =
+      wanted.by === "gives" || wanted.by === "left" || wanted.by === "traits";
     const to = predicate ? this.refTo(type) : undefined;
     if (to !== undefined) {
       const inside = this.host.temp();
@@ -2181,6 +2220,7 @@ export class Conversions<H extends Slots> {
       return this.holdsWhere(inside, to, wanted);
     }
     if (!this.isUnion(type)) {
+      if (wanted.by === "traits") return this.hasTrait(v, type, wanted.parts);
       let held = String(this.wants(wanted, type));
       if (held === "true") return held;
       for (const l of this.askedOf(type, wanted)) {
@@ -2206,6 +2246,7 @@ export class Conversions<H extends Slots> {
         nested.push(m);
       else if (this.wants(wanted, m)) plain.push(m);
       else if (
+        wanted.by === "traits" ||
         this.askedOf(m, wanted).length > 0 ||
         this.convertsTo(m, wanted) !== undefined
       )
@@ -2236,6 +2277,57 @@ export class Conversions<H extends Slots> {
     const answer = this.host.temp();
     this.host.emit(`${answer} = load i1, ptr ${result}`);
     return answer;
+  }
+
+  // Whether `v`, held as `type`, is one of a type's `parts`, by its value.
+  private hasTrait(
+    this: Mut<this>,
+    v: string,
+    type: Type,
+    parts: Ref<Type[]>,
+  ): string {
+    const traits = this.host.tables.typing.traitsOf(type, parts);
+    if (traits.length === 0) return "true";
+    const plain = this.host.tables.typing.plainOf(type);
+    const x = this.convert(v, type, plain);
+    let any = "";
+    for (const t of traits) {
+      let is: string;
+      if (t.kind === "literal") is = this.isLiteral(x, plain, t.type);
+      else if (t.kind === "inside") is = this.host.insideHolds(v, type, t.type);
+      else if (t.kind === "pattern") {
+        const [fits, told] = [this.host.temp(), this.host.temp()];
+        const wants = this.host.cString(patternText(t.quasis, t.holes));
+        this.host.emit(
+          `${fits} = call i32 @fsh_rt_str_fits(ptr ${x}, ptr ${wants})`,
+        );
+        this.host.emit(`${told} = icmp ne i32 ${fits}, 0`);
+        is = told;
+      }
+      // The type's own kind of integer may have bounds that the one held doesn't reach.
+      else if (isInteger(plain) && t.refine.range !== undefined) {
+        const [least, most] = range(plain);
+        const { min, max } = t.refine.range;
+        const [low, high] = [
+          min > least ? min : least,
+          max < most ? max : most,
+        ];
+        is =
+          low > high
+            ? "false"
+            : this.host.refinementHolds(x, plain, {
+                range: { min: low, max: high },
+              });
+      } else is = this.host.refinementHolds(x, plain, t.refine);
+      if (any === "") {
+        any = is;
+        continue;
+      }
+      const either = this.host.temp();
+      this.host.emit(`${either} = or i1 ${any}, ${is}`);
+      any = either;
+    }
+    return any;
   }
 
   // Whether a union holds one of these members.

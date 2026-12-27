@@ -411,6 +411,10 @@ export type Narrowing = {
   converted?: boolean;
   // The type as written, for a panic to name a brand lowering forgets.
   said?: string;
+  // The parts, with their brands and patterns, of each type a true answer says the value is, and of
+  // the one a false answer leaves, where only the value itself tells whether it is one.
+  proves?: Type[][];
+  leaves?: Type[];
   receiver?: { holds: boolean; place: string; held: string };
 };
 
@@ -547,6 +551,9 @@ export type Instance = {
   optionalCallables?: NodeMap<Expr, UnionType>;
   // Each `as` making a refinement from a value only known while the program runs, which checks it.
   refinedAs?: NodeSet<Expr>;
+  // What each `filter` or `find` keeps by its callback's type predicate, where only an element's
+  // value tells whether it is one.
+  keptBy?: NodeMap<Expr, Narrowing>;
   // Each change made, for its result, to what a getter gives, by the id of the value changed.
   getterChanges?: Map<usize, GetterChange>;
   // The arguments after a format read at run time that JSON can write, whose JSON `%j` may ask for.

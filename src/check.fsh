@@ -6111,9 +6111,11 @@ class Checker
             pr.also !== undefined
               ? this.tables.typing.lower(pr.also)
               : undefined;
-          const said = this.tables.typing.holdsBrand(pr.type)
-            ? this.tables.typing.show(pr.type)
-            : undefined;
+          const said =
+            this.tables.typing.holdsBrand(pr.type) ||
+            this.tables.typing.holdsPattern(pr.type)
+              ? this.tables.typing.show(pr.type)
+              : undefined;
           predicates.push([
             k,
             {
@@ -7942,6 +7944,7 @@ class Checker
     instance.boxedMembers = undefined;
     instance.optionalCallables = undefined;
     instance.refinedAs = undefined;
+    instance.keptBy = undefined;
     instance.jsonArgs = undefined;
     instance.getterChanges = undefined;
     instance.jsEmptyTests = undefined;
@@ -10584,6 +10587,27 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         this.cx.tables.typing.holdsBrand(type) ||
         this.cx.tables.typing.holdsPattern(type) ||
         (left !== undefined && this.cx.tables.typing.holdsBrand(left));
+      const given = this.held().types.get(call.args[index]!);
+      let proves: Type[][] = [];
+      if (yes && given !== undefined) {
+        const said = this.cx.tables.typing.toldApart(given, type);
+        if (said !== undefined) proves.push(said.slice());
+        const read =
+          found !== undefined && found !== type
+            ? this.cx.tables.typing.toldApart(given, found)
+            : undefined;
+        if (
+          read !== undefined &&
+          (said === undefined ||
+            read.some((p) => !said.includes(p)) ||
+            said.length !== read.length)
+        )
+          proves.push(read);
+      }
+      const leaves =
+        no && left !== undefined && given !== undefined
+          ? this.cx.tables.typing.toldApart(given, left)
+          : undefined;
       this.noteNarrowing(call, {
         index,
         type,
@@ -10596,6 +10620,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         also,
         converts: converts || converted,
         converted,
+        proves,
+        leaves,
       });
       return;
     }

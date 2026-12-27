@@ -852,6 +852,140 @@ export class Glue<H extends CodegenHost> {
     return out;
   }
 
+  // Whether everything in `v`, an array, a Map, a Set, a tuple or an object held as `held`, is what
+  // a `part` holds, told by its value: through a function made for the types, which a type holding
+  // itself calls again.
+  insideHolds(this: Mut<this>, v: string, held: Type, part: Type): string {
+    const t = this.host.llvm(held);
+    const key = `inside ${typeOwner(held)} ${typeOwner(part)}`;
+    let name = this.host.glueByShape.get(key);
+    if (name === undefined) {
+      const described = `${this.host.tables.typing.described(held)} as ${this.host.tables.typing.show(part)}`;
+      name = `@fsh.inside.${this.host.stableId("inside", described, key)}`;
+      this.host.glueByShape.set(key, name);
+      const saved = this.host.setAside();
+      const holds = this.eachInside(held, part);
+      this.host.emit(`ret i1 ${holds}`);
+      this.host.out.push(`define internal i1 ${name}(${t} %v) {`);
+      this.host.out.push("entry:");
+      for (const pushed of this.host.allocas) this.host.out.push(pushed);
+      for (const pushed of this.host.body) this.host.out.push(pushed);
+      this.host.out.push("}");
+      this.host.out.push("");
+      this.host.takeUp(saved);
+    }
+    const result = this.host.temp();
+    this.host.emit(`${result} = call i1 ${name}(${t} ${v})`);
+    return result;
+  }
+
+  // The body of `insideHolds`: a Map's entries or an array's elements in a loop left at the first
+  // that isn't one, or an object's fields.
+  private eachInside(this: Mut<this>, held: Type, part: Type): string {
+    const h = this.host.recOf(held)!;
+    const p = this.host.recOf(part)!;
+    const is = (cg: Mut<H>, x: string, type: Type, wants: Type) => {
+      const parts = cg.tables.typing.heldParts(wants);
+      return new Conversions(cg).holdsWhere(x, type, { by: "traits", parts });
+    };
+    if (h.kind === "object") {
+      let all = "true";
+      for (const f of p.fields) {
+        const own = this.host.tables.typing.field(held as ObjectType, f.name);
+        if (own === undefined || !this.host.tables.typing.toldByValue(f.type))
+          continue;
+        const path = this.host.tables.typing.fieldPath(
+          held as ObjectType,
+          f.name,
+        );
+        const [x, both] = [this.host.temp(), this.host.temp()];
+        this.host.emit(
+          `${x} = extractvalue ${this.host.llvm(held)} %v, ${path.join(", ")}`,
+        );
+        const one = is(this.host, x, own.type, f.type);
+        this.host.emit(`${both} = and i1 ${all}, ${one}`);
+        all = both;
+      }
+      return all;
+    }
+    const map = h.kind === "map";
+    let data = "";
+    let length = "";
+    if (map) {
+      length = this.host.temp();
+      this.host.emit(`${length} = call i64 @fsh_rt_map_used(ptr %v)`);
+    } else [data, length] = this.items("%v", held as Exclude<Type, string>);
+    const index = this.host.alloca("i64");
+    this.host.emit(`store i64 0, ptr ${index}`);
+    const [head, body, next, done] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
+    const result = this.host.alloca("i1");
+    this.host.emit(`store i1 true, ptr ${result}`);
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(head);
+    const [i, more] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${i} = load i64, ptr ${index}`);
+    this.host.emit(`${more} = icmp ult i64 ${i}, ${length}`);
+    this.host.emit(`br i1 ${more}, label %${body}, label %${done}`);
+    this.host.startBlock(body);
+    let all = "true";
+    if (h.kind === "map" && p.kind === "map") {
+      const entry = this.host.entryType(held as MapType);
+      const [at, state, live, there] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.label(),
+      ];
+      this.host.emit(`${at} = call ptr @fsh_rt_map_at(ptr %v, i64 ${i})`);
+      this.host.emit(`${state} = load i64, ptr ${at}`);
+      this.host.emit(`${live} = icmp eq i64 ${state}, 1`);
+      this.host.emit(`br i1 ${live}, label %${there}, label %${next}`);
+      this.host.startBlock(there);
+      let kept: [Type, Type, i64][] = [[h.key, p.key, 3]];
+      if (!h.set) kept.push([h.value, p.value, 4]);
+      for (const [own, wants, k] of kept) {
+        if (!this.host.tables.typing.toldByValue(wants)) continue;
+        const [slot, x, both] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+        ];
+        this.host.emit(
+          `${slot} = getelementptr ${entry}, ptr ${at}, i64 0, i32 ${k}`,
+        );
+        this.host.emit(`${x} = load ${this.host.llvm(own)}, ptr ${slot}`);
+        const one = is(this.host, x, own, wants);
+        this.host.emit(`${both} = and i1 ${all}, ${one}`);
+        all = both;
+      }
+    } else if (
+      (h.kind === "array" || h.kind === "fixed") &&
+      (p.kind === "array" || p.kind === "fixed")
+    ) {
+      const element = this.host.llvm(h.element);
+      const [at, x] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${at} = getelementptr ${element}, ptr ${data}, i64 ${i}`);
+      this.host.emit(`${x} = load ${element}, ptr ${at}`);
+      all = is(this.host, x, h.element, p.element);
+    }
+    this.host.emit(`store i1 ${all}, ptr ${result}`);
+    this.host.emit(`br i1 ${all}, label %${next}, label %${done}`);
+    this.host.startBlock(next);
+    const after = this.host.temp();
+    this.host.emit(`${after} = add i64 ${i}, 1`);
+    this.host.emit(`store i64 ${after}, ptr ${index}`);
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(done);
+    const out = this.host.temp();
+    this.host.emit(`${out} = load i1, ptr ${result}`);
+    return out;
+  }
+
   // Whether every part of two values of a compound type is equal.
   compareParts(
     this: Mut<this>,
