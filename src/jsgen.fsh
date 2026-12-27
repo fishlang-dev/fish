@@ -31,7 +31,7 @@ import type {
   Stmt,
 } from "./parser.fsh";
 import { STD_BASE } from "./std.fsh";
-import type { Tables } from "./compilation.fsh";
+import { floatEquality, type Tables } from "./compilation.fsh";
 import {
   idOf,
   isFloat,
@@ -53,7 +53,7 @@ import {
   undigested,
   takenFrom,
 } from "./typing.fsh";
-import { jsRuntime } from "./jsruntime.fsh";
+import { jsRuntime, jsValues } from "./jsruntime.fsh";
 import { printStream } from "./context.fsh";
 import { placeName } from "./comptime.fsh";
 import { brief, jsonFieldsOf } from "./emit.fsh";
@@ -212,6 +212,66 @@ const ARITHMETIC = new Set<string>(["+", "-", "*", "/", "%", "**"]);
 const BITWISE = new Set<string>(["&", "|", "^"]);
 const SHIFTS = new Set<string>(["<<", ">>", ">>>"]);
 
+// The built-in methods whose result holds what their receiver, or argument, still holds, which Fish
+// copies out of it; and with them those that change nothing they are called on.
+const GIVES = new Set<string>([
+  "at",
+  "slice",
+  "concat",
+  "flat",
+  "filter",
+  "toSorted",
+  "toReversed",
+  "toSpliced",
+  "with",
+  "find",
+  "findLast",
+  "get",
+  "keys",
+  "values",
+  "entries",
+  "from",
+]);
+const READS = new Set<string>([
+  ...GIVES,
+  "map",
+  "flatMap",
+  "reduce",
+  "reduceRight",
+  "some",
+  "every",
+  "forEach",
+  "findIndex",
+  "findLastIndex",
+  "includes",
+  "indexOf",
+  "lastIndexOf",
+  "join",
+  "has",
+  "clone",
+]);
+
+// The expressions giving a value that stays where it is, `a = b` giving what `a` now holds.
+const PLACES = new Set<string>([
+  "ident",
+  "member",
+  "index",
+  "this",
+  "topic",
+  "assign",
+  "destructure",
+]);
+
+// The expression a `!`, a cast or a `satisfies` reads.
+function under<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
+  return e.kind === "nonNull" ||
+    e.kind === "as" ||
+    e.kind === "satisfies" ||
+    e.kind === "assertion"
+    ? under(e.expr)
+    : e;
+}
+
 class JsEmitter {
   checked: Checked;
   src: string;
@@ -252,6 +312,27 @@ class JsEmitter {
   readsJson = false;
   mixed: boolean | undefined = undefined;
   writesJson = false;
+  // Whether a helper of `jsValues` is called, whether a Map or Set is keyed by what it holds, and
+  // whether anything is copied.
+  valued = false;
+  keyed = false;
+  clones = false;
+  // Whether a class has private members, which only an instance its constructor made has.
+  hides = false;
+  // Whether JavaScript calls what the module exports, giving values it made.
+  open = false;
+  // What each copy written is of. One of what the program never changes can't be told from what it
+  // copies, so it is taken out once every change is known: the fields assigned, and the types
+  // changed in another way.
+  copied: Type[][] = [];
+  fieldsWritten = new Set<string>();
+  changedTypes = new Set<string>();
+  copyMark: string;
+  // The calls read in place, whose result needs no copy, those of them that so give what is still
+  // held elsewhere, and the expressions read where an empty value may be `undefined`.
+  peeked = new Set<usize>();
+  sharing = new Set<usize>();
+  loose = new Set<usize>();
 
   constructor(checked: Checked, options: JsOptions) {
     this.checked = checked;
@@ -260,6 +341,13 @@ class JsEmitter {
     this.sources = [...options.sources];
     this.release = options.release;
     this.library = options.library;
+    let mark = "$fsh.clone@";
+    while (
+      options.src.includes(mark) ||
+      options.sources.some((s) => s.src.includes(mark))
+    )
+      mark = `${mark}@`;
+    this.copyMark = mark;
   }
 
   inst(id: InstanceId): Ref<Instance> {
@@ -332,17 +420,197 @@ class JsEmitter {
       : this.checked.tables.typing.kindOf(p);
   }
 
-  // A tuple or fixed array, or a union that may hold one, which copies where Fish copies it.
-  copies(t: Type | undefined): boolean {
+  // Whether JavaScript shares a value of the type, or a part of it, where Fish has its own.
+  shared(t: Type | undefined): boolean {
     const p = this.plain(t);
     if (p === undefined || typeof p === "string") return false;
-    return this.leaves(p).some((l) => {
-      const r = this.checked.tables.typing.recOf(l.held);
-      return (
-        r !== undefined &&
-        (r.kind === "fixed" || (r.kind === "object" && r.tuple === true))
-      );
+    return this.checked.tables.typing.holdsPart(p, (u) => this.holds(u));
+  }
+
+  // An object, an instance or a collection, which holds others.
+  holds(t: Type): boolean {
+    const kind =
+      typeof t === "string" ? undefined : this.checked.tables.typing.kindOf(t);
+    return (
+      kind === "object" ||
+      kind === "class" ||
+      kind === "array" ||
+      kind === "fixed" ||
+      kind === "map"
+    );
+  }
+
+  // What a type is held as, where it isn't empty.
+  inside(this: Mut<this>, t: Type | undefined): Type | undefined {
+    const some = this.present(t);
+    return this.plain(some);
+  }
+
+  // The types of what a value of the type holds.
+  partsOf(this: Mut<this>, t: Type | undefined): Type[] {
+    const p = this.inside(t);
+    if (p === undefined || typeof p === "string") return [];
+    const r = this.checked.tables.typing.rec(p);
+    if (r.kind === "array" || r.kind === "fixed") return [r.element];
+    if (r.kind === "map") return [r.key, r.value];
+    if (r.kind === "object" || r.kind === "class")
+      return r.fields.map((f) => f.type);
+    return [p];
+  }
+
+  lent(t: Type | undefined): boolean {
+    return (
+      t !== undefined && this.checked.tables.typing.recOf(t)?.kind === "ref"
+    );
+  }
+
+  // `text` copied, if anything of the types is changed anywhere in the program.
+  copy(this: Mut<this>, text: string, types: Type[]): string {
+    const kept = types.filter((t) => !this.lent(t) && this.shared(t));
+    if (kept.length === 0) return text;
+    this.copied.push(kept);
+    return `${this.copyMark}${this.copied.length - 1}(${text})`;
+  }
+
+  // The copies of `text` that could be told from what they copy, as calls, and the others gone.
+  settled(this: Mut<this>, text: string): string {
+    const parts = text.split(this.copyMark);
+    let out = parts[0]!;
+    for (let i: usize = 1; i < parts.length; i++) {
+      const part = parts[i]!;
+      const end = part.indexOf("(");
+      const types =
+        this.copied[parseInt(part.slice(0, end))! as usize]!.slice();
+      const changes = types.some((t) => this.changes(t));
+      out += `${changes ? "$fsh.clone" : ""}${part.slice(end)}`;
+    }
+    return out;
+  }
+
+  // Whether the program changes a value of the type, or a part of one, once it is made.
+  changes(this: Mut<this>, t: Type): boolean {
+    let parts: Type[] = [];
+    this.checked.tables.typing.holdsPart(t, (u) => {
+      if (this.holds(u)) parts.push(u);
+      return false;
     });
+    for (const u of parts) {
+      const key = this.lowKey(u);
+      if (this.changedTypes.has(key)) return true;
+      const r = this.checked.tables.typing.recOf(u);
+      if (
+        r !== undefined &&
+        (r.kind === "object" || r.kind === "class") &&
+        r.fields.some((f) => this.fieldsWritten.has(f.name))
+      )
+        return true;
+    }
+    return false;
+  }
+
+  lowKey(this: Mut<this>, t: Type): string {
+    const typing: Mut<Typing> = this.checked.tables.typing;
+    return typeKey(typing.lower(t));
+  }
+
+  // Notes a value of the type, and every part of it, as changed.
+  changesAll(this: Mut<this>, t: Type): void {
+    let parts: Type[] = [];
+    this.checked.tables.typing.holdsPart(
+      t,
+      (u) => {
+        if (this.holds(u)) parts.push(u);
+        return false;
+      },
+      true,
+    );
+    for (const u of parts) this.changesOf(u);
+  }
+
+  changesOf(this: Mut<this>, t: Type): void {
+    const key = this.lowKey(t);
+    this.changedTypes.add(key);
+  }
+
+  // Notes a member or element being written. One a constructor gives its own instance is part of
+  // making it.
+  writes(this: Mut<this>, target: Ref<Expr>): void {
+    if (target.kind === "member") {
+      const made =
+        target.object.kind === "this" &&
+        this.bodyAt(this.current).self?.constructor === true;
+      if (!made) this.fieldsWritten.add(target.name);
+    } else if (target.kind === "index") {
+      const type = this.typeOf(target.object);
+      const held = this.inside(type);
+      if (held !== undefined) this.changesOf(held!);
+    }
+  }
+
+  // Whether what an expression gives is still held where it was read from: it isn't made there, nor
+  // moved out of its place.
+  held(e: Ref<Expr>): boolean {
+    const at = under(e);
+    if (this.inst(this.current).consumes.has(at.id)) return false;
+    return (
+      this.sharing.has(at.id) ||
+      (at.kind !== "call" &&
+        at.kind !== "new" &&
+        at.kind !== "array" &&
+        at.kind !== "object")
+    );
+  }
+
+  // Notes that `e` is only read where it is written, so a call it ends in, whose result Fish copies,
+  // may give what is still held elsewhere.
+  peek(this: Mut<this>, e: Ref<Expr>): void {
+    const at = under(e);
+    if (at.kind === "call") this.peeked.add(at.id);
+    else if (at.kind === "member" || at.kind === "index") this.peek(at.object);
+  }
+
+  // Whether functions given to a built-in method take no value of their own that they could change.
+  borrows(list: Ref<Expr[]>): boolean {
+    return list.every((a) => {
+      const r = this.checked.tables.typing.recOf(this.typeOf(a) ?? "void");
+      if (r === undefined || (r.kind !== "closure" && r.kind !== "function"))
+        return true;
+      return r.params.every((p) => this.lent(p) || !this.shared(p));
+    });
+  }
+
+  empties(t: Type | undefined): boolean {
+    return (
+      t !== undefined &&
+      (t === "null" || this.checked.tables.typing.isOption(t!))
+    );
+  }
+
+  // An empty value is `null` in the module, though JavaScript's own methods, chains and left out
+  // fields give `undefined`.
+  nulled(e: Ref<Expr>, text: string): string {
+    return this.empties(this.typeOf(e)) && !this.loose.has(e.id)
+      ? `(${text} ?? null)`
+      : text;
+  }
+
+  // `e` where `undefined` does as well as `null`.
+  /** @throws {CompileError} */
+  either(this: Mut<this>, e: Ref<Expr>): string {
+    this.loose.add(e.id);
+    return this.expr(e);
+  }
+
+  // A field of a class that may be left out, which then holds nothing. An object's type no longer
+  // says which of its fields may be.
+  leavesOut(this: Mut<this>, object: Type | undefined, name: string): boolean {
+    const p = this.inside(object);
+    if (p === undefined || typeof p === "string") return false;
+    const r = this.checked.tables.typing.rec(p);
+    return (
+      r.kind === "class" &&
+      r.fields.some((f) => f.name === name && f.optional !== undefined)
+    );
   }
 
   place(at: Ref<Span>): string {
@@ -534,12 +802,23 @@ class JsEmitter {
       main !== undefined && !this.library
         ? this.functionName(main!, none)
         : undefined;
+    this.open = exports.length > 0;
     const inner = exports.map(([, id]) => this.functionName(id, none));
     this.drain();
     let exported: string[] = [];
     let entries: string[] = [];
     for (const [i, [name, id]] of exports.entries()) {
       this.enter(id);
+      // What JavaScript gives and gets, it may change.
+      const count = this.bodyAt(id).params.length;
+      for (let k: usize = 0; k < count; k++) {
+        const local = this.hir(id).localOf(this.bodyAt(id).params[k]!.id);
+        if (local === undefined) continue;
+        const t = this.checked.tables.arenas.localOf(local!)!.type;
+        this.changesAll(t);
+      }
+      const returns = this.inst(id).returns;
+      this.changesAll(returns);
       const notes = this.notes(id);
       let shown = inner[i as usize]!;
       if (notes !== "") {
@@ -551,6 +830,8 @@ class JsEmitter {
       }
       exported.push(`${shown} as ${name}`);
     }
+    const written = this.settled([...this.texts.values()].join("\n"));
+    this.clones = this.valued || written.includes("$fsh.clone(");
     let shapes: string[] = [];
     // Writing a shape may add the shapes of its parts.
     for (let i: usize = 0; i < this.shapes.length; i++)
@@ -563,10 +844,12 @@ class JsEmitter {
         this.told,
         this.readsJson,
         this.writesJson,
+        this.clones,
       ),
     ];
     if (shapes.length > 0) out.push(`$fsh.types([${shapes.join(", ")}]);`);
     const order = [...this.classOrder];
+    this.hides = order.some((c) => this.keepsPrivate(c));
     for (const c of order) out.push(this.classText(c));
     for (const [id, text] of this.texts)
       if (this.bodyAt(id).self === undefined) out.push(text);
@@ -576,7 +859,13 @@ class JsEmitter {
         if (this.isUser(c)) exported.push(this.classNames.get(idOf(c))!);
     if (exported.length > 0) out.push(`export { ${exported.join(", ")} };`);
     if (mainName !== undefined) out.push(`$fsh.main(${mainName});`);
-    return { js: `${out.join("\n")}\n`, dts: this.declarations(exports) };
+    const js = this.settled(`${out.join("\n")}\n`);
+    const helpers = this.valued ? jsValues(this.keyed) : "";
+    const start = out[0]!.length;
+    return {
+      js: `${js.slice(0, start as i64)}${helpers}${js.slice(start as i64)}`,
+      dts: this.declarations(exports),
+    };
   }
 
   // What notes the tuples a JavaScript caller gives an exported function, where the program tells
@@ -597,6 +886,18 @@ class JsEmitter {
       out += `  $fsh.note(${given}, ${this.shape(t, t)});\n`;
     }
     return out;
+  }
+
+  // Whether instances of a class have private fields, methods or accessors, its own or a base's.
+  keepsPrivate(c: ClassType): boolean {
+    const r = this.checked.tables.typing.rec(c);
+    if (r.fields.some((f) => f.name.startsWith("#"))) return true;
+    const own = this.members.get(idOf(c)) ?? [];
+    const found = own.some((id) => {
+      const m = memberOf(this.bodyAt(id).name);
+      return m !== undefined && !m.static && m.name.startsWith("#");
+    });
+    return found || (r.base !== undefined && this.keepsPrivate(r.base!));
   }
 
   // An entry file's exported function, with no type parameters, which the module exports.
@@ -686,8 +987,24 @@ class JsEmitter {
       lines.push(
         `  constructor($fshWhich, ...$fshGiven) {\n    switch ($fshWhich) {\n${several.join("\n")}\n    }\n  }`,
       );
+    // What a copy of an instance takes of the private fields its class alone can reach.
+    let hidden: string[] = [];
+    const above = r.base !== undefined && this.keepsPrivate(r.base!);
+    for (const line of lines.slice(1))
+      if (/^  #[^\s(]+;$/.test(line)) hidden.push(line.slice(2, -1));
+    if (this.clones && this.keepsPrivate(c))
+      lines.push(
+        `  $fsh_copy($o, $f) {\n${above ? "    super.$fsh_copy($o, $f);\n" : ""}${hidden.map((h) => `    this.${h} = $f($o.${h});\n`).join("")}  }`,
+      );
     lines.push("}");
-    return lines.join("\n");
+    const text = lines.join("\n");
+    // A base with nothing private is made blank for a subclass that has something.
+    if (!this.clones || !this.hides) return text;
+    const blank = `    if (arguments[0] === $fsh.BLANK) {\n${base !== undefined ? "      super($fsh.BLANK);\n" : ""}      return;\n    }\n`;
+    return text.replace(
+      /^  constructor\(.*\) \{\n/m,
+      (head) => `${head}${blank}`,
+    );
   }
 
   // One instance's function, or its class member, as JavaScript.
@@ -760,7 +1077,9 @@ class JsEmitter {
       if (local === undefined) throw this.refused("paramForm", p);
       if (this.lendsScalar(local!))
         throw this.refused("mutableScalarBorrows", p);
-      out.push(`${p.rest ? "..." : ""}${this.localName(local!)}`);
+      const t = this.checked.tables.arenas.localOf(local!)!.type;
+      const left = !p.rest && this.empties(t) ? " = null" : "";
+      out.push(`${p.rest ? "..." : ""}${this.localName(local!)}${left}`);
     }
     return out.join(", ");
   }
@@ -813,11 +1132,18 @@ class JsEmitter {
           throw this.refused("using", s);
         const keyword = s.keyword === "const" ? "const" : "let";
         let parts: string[] = [];
-        for (const d of s.declarations) parts.push(this.declarator(s, d));
+        const own = this.hir(this.current).localOf(s.id);
+        const none =
+          own !== undefined &&
+          this.empties(this.checked.tables.arenas.localOf(own!)!.type);
+        for (const d of s.declarations)
+          parts.push(
+            `${this.declarator(s, d)}${none && d.init === undefined ? " = null" : ""}`,
+          );
         return `${pad}${keyword} ${parts.join(", ")};\n`;
       }
       case "return":
-        return `${pad}return${s.value !== undefined ? ` ${this.value(s.value!)}` : ""};\n`;
+        return `${pad}return${s.value !== undefined ? ` ${this.value(s.value!)}` : this.empties(this.inst(this.current).returns) ? " null" : ""};\n`;
       case "if": {
         let text = `${pad}if (${this.expr(s.cond)}) {\n${this.block(s.then, inner)}${pad}}`;
         if (s.else !== undefined)
@@ -851,7 +1177,20 @@ class JsEmitter {
           head = `${left.keyword === "let" ? "let" : "const"} ${this.declarator(left, left.declarations[0]!)}`;
         } else if (left.kind === "ident") head = jsName(left.name, "$_");
         else throw this.refused("patternLoops", { start: s.start, end: s.end });
-        return `${pad}for ${s.await ? "await " : ""}(${head} ${s.kind === "forOf" ? `of ${this.iterated(s.right)}` : `in ${this.expr(s.right)}`}) {\n${this.block(s.body, inner)}${pad}}\n`;
+        const local =
+          left.kind === "let"
+            ? this.hir(this.current).localOf(left.id)
+            : undefined;
+        const own =
+          local !== undefined &&
+          !this.lent(this.checked.tables.arenas.localOf(local!)!.type);
+        if (!own) this.peek(s.right);
+        const over = own
+          ? this.gathered(s.right)
+          : s.kind === "forOf"
+            ? this.iterated(s.right)
+            : this.expr(s.right);
+        return `${pad}for ${s.await ? "await " : ""}(${head} ${s.kind === "forOf" ? "of" : "in"} ${over}) {\n${this.block(s.body, inner)}${pad}}\n`;
       }
       case "switch": {
         let text = `${pad}switch (${this.expr(s.discriminant)}) {\n`;
@@ -955,18 +1294,32 @@ class JsEmitter {
     return `[${this.expr(k)}]`;
   }
 
-  // An expression read as a value that goes somewhere: a tuple or fixed array read from where it
-  // lives is copied, as Fish copies one, unless it is lent.
+  // An expression read as a value that goes somewhere: one of a type that copies, read from where it
+  // lives, is copied as Fish copies one, unless it is lent. Any other is moved.
   /** @throws {CompileError} */
   value(this: Mut<this>, e: Ref<Expr>): string {
     const text = this.expr(e);
-    if (
-      (e.kind === "ident" || e.kind === "member" || e.kind === "index") &&
-      this.copies(this.typeOf(e)) &&
-      this.checked.tables.typing.recOf(this.givenBy(e)!)?.kind !== "ref"
-    )
-      return `$fsh.copy(${text})`;
-    return text;
+    const at = under(e);
+    if (!PLACES.has(at.kind)) return text;
+    const read = this.plain(this.typeOf(e));
+    if (read === undefined || this.lent(this.givenBy(e))) return text;
+    const made =
+      at.kind === "ident" && this.hir(this.current).callOf(at.id) !== undefined;
+    return made || this.checked.tables.typing.isCopy(read!)
+      ? this.copy(text, [read!])
+      : text;
+  }
+
+  // An array, Map or object whose parts go somewhere else: they are copied where it keeps them.
+  /** @throws {CompileError} */
+  gathered(this: Mut<this>, e: Ref<Expr>): string {
+    const base = under(e);
+    if (base.kind === "call") this.peeked.add(base.id);
+    const text = this.iterated(e);
+    if (!this.held(e) || this.lent(this.givenBy(e))) return text;
+    const type = this.typeOf(e);
+    const parts = this.partsOf(type);
+    return this.copy(text, parts);
   }
 
   /** @throws {CompileError} */
@@ -975,16 +1328,16 @@ class JsEmitter {
     for (const [i, a] of list.entries()) {
       // The array the checker packed a rest parameter's arguments into.
       if (packed && (i as usize) === list.length - 1) {
-        const text = this.expr(a);
+        const text = a.kind === "array" ? this.expr(a) : this.gathered(a);
         if (text !== "[]")
           out.push(a.kind === "array" ? text.slice(1, -1) : `...${text}`);
         continue;
       }
       out.push(
         a.kind === "spread"
-          ? `...${this.iterated(a.value)}`
+          ? `...${this.gathered(a.value)}`
           : this.checked.tables.spreadArgs.has(a)
-            ? `...${this.expr(a)}`
+            ? `...${this.gathered(a)}`
             : this.value(a),
       );
     }
@@ -1191,7 +1544,7 @@ class JsEmitter {
           const element: Ref<Expr> = x!;
           parts.push(
             element.kind === "spread"
-              ? `...${this.iterated(element.value)}`
+              ? `...${this.gathered(element.value)}`
               : this.value(element),
           );
         }
@@ -1209,9 +1562,11 @@ class JsEmitter {
         const given = this.present(this.typeOf(e.object));
         const held = this.kind(given);
         const checked = held === "array" || held === "fixed";
-        if (checked || this.plain(given) === "string")
-          return this.indexed(e.object, object, index, e);
-        return `${object}${e.optional ? "?." : ""}[${index}]`;
+        if (checked || this.plain(given) === "string") {
+          const text = this.indexed(e.object, object, index, e);
+          return this.open ? this.nulled(e, text) : text;
+        }
+        return this.nulled(e, `${object}${e.optional ? "?." : ""}[${index}]`);
       }
       case "call":
         return this.call(e);
@@ -1220,7 +1575,7 @@ class JsEmitter {
       case "instantiation":
         return this.expr(e.expr);
       case "nonNull": {
-        const inner = this.expr(e.expr);
+        const inner = this.either(e.expr);
         if (e.narrows !== undefined)
           return this.narrowed(
             e,
@@ -1262,8 +1617,10 @@ class JsEmitter {
         for (const x of e.exprs) parts.push(this.expr(x));
         return `(${parts.join(", ")})`;
       }
-      case "yield":
-        return `(yield${e.delegate ? "*" : ""}${e.value !== undefined ? ` ${this.value(e.value!)}` : ""})`;
+      case "yield": {
+        const text = `(yield${e.delegate ? "*" : ""}${e.value !== undefined ? ` ${this.value(e.value!)}` : ""})`;
+        return this.nulled(e, text);
+      }
       case "as":
       case "satisfies":
       case "assertion":
@@ -1314,8 +1671,9 @@ class JsEmitter {
   indexed(of: Ref<Expr>, object: string, index: string, at: Ref<Expr>): string {
     const place = this.place({ start: at.start, end: at.end });
     if (!this.chained(of)) return `$fsh.at(${object}, ${index}, ${place})`;
-    if (/\b(?:await|yield)\b/.test(index)) return `${object}?.[${index}]`;
-    return `(($fshO) => ($fshO == null ? undefined : $fsh.at($fshO, ${index}, ${place})))(${object})`;
+    if (/\b(?:await|yield)\b/.test(index))
+      return `(${object}?.[${index}] ?? null)`;
+    return `(($fshO) => ($fshO == null ? null : $fsh.at($fshO, ${index}, ${place})))(${object})`;
   }
 
   // What a type is held as: references, recursive types and brands that check nothing taken off.
@@ -1861,7 +2219,7 @@ class JsEmitter {
     const local = this.hir(this.current).localOf(e.id);
     if (local !== undefined) return this.localName(local!);
     const literal = this.literal(this.typeOf(e));
-    return literal ?? (e.name === "undefined" ? "undefined" : e.name);
+    return literal ?? (e.name === "undefined" ? "null" : e.name);
   }
 
   // A literal type's value, as an enum member or a constant read gives it.
@@ -1887,20 +2245,38 @@ class JsEmitter {
           : false;
       if (literal !== undefined && owner) return literal!;
     }
-    return this.element(e) ?? this.field(e);
+    // Only read here, unless a getter runs.
+    if (
+      !this.shared(this.typeOf(e)) &&
+      this.hir(this.current).callOf(e.id) === undefined
+    )
+      this.peek(e.object);
+    const element = this.element(e);
+    if (element !== undefined) return element;
+    const text = this.field(e);
+    const object = this.typeOf(e.object);
+    const held = this.present(object);
+    const left = this.leavesOut(object, e.name);
+    return e.optional ||
+      this.chained(e.object) ||
+      this.kind(held) !== "class" ||
+      left
+      ? this.nulled(e, text)
+      : text;
   }
 
   // `o.f`, which reads a member and can be assigned to.
   /** @throws {CompileError} */
   field(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): string {
     const name = this.memberName(e);
-    return `${dotted(this.expr(e.object))}${memberText(name, e.optional || this.chained(e.object))}`;
+    return `${dotted(this.either(e.object))}${memberText(name, e.optional || this.chained(e.object))}`;
   }
 
   // An expression something is assigned to.
   /** @throws {CompileError} */
   target(this: Mut<this>, written: Ref<Expr>): string {
     const e = unmarked(written);
+    this.writes(e);
     if (e.kind === "member") return this.field(e);
     // What a `Mut` of a number lends would keep its value.
     if (e.kind === "ident") {
@@ -2011,7 +2387,14 @@ class JsEmitter {
     const t = this.tuple(this.typeOf(e));
     if (t !== undefined) return this.tupleText(e, t);
     let parts: string[] = [];
-    for (const p of e.props) parts.push(this.property(p));
+    let spread = false;
+    for (const p of e.props) {
+      spread = spread || p.kind === "spread";
+      // A field given `undefined` is one left out, unless it takes the place of another's.
+      if (p.kind === "property" && !spread && this.isUndefined(p.value))
+        continue;
+      parts.push(this.property(p));
+    }
     const text = `{ ${parts.join(", ")} }`;
     const made = this.plain(this.givenBy(e));
     if (this.kind(made) === "class")
@@ -2021,17 +2404,30 @@ class JsEmitter {
       : `(${text})`;
   }
 
+  // Whether an expression is `undefined`, as written.
+  isUndefined(e: Ref<Expr>): boolean {
+    return (
+      e.kind === "ident" &&
+      e.name === "undefined" &&
+      this.hir(this.current).localOf(e.id) === undefined
+    );
+  }
+
   /** @throws {CompileError} */
   property(this: Mut<this>, p: Ref<ObjectProp>): string {
     switch (p.kind) {
       case "property":
-        return `${this.key(p.key)}: ${this.value(p.value)}`;
+        return `${this.key(p.key)}: ${this.isUndefined(p.value) ? "undefined" : this.value(p.value)}`;
       case "shorthand": {
         const local = this.hir(this.current).localOf(p.id);
-        return `${this.key(p.name)}: ${local !== undefined ? this.localName(local!) : p.name}`;
+        if (local === undefined) return `${this.key(p.name)}: ${p.name}`;
+        const t = this.checked.tables.arenas.localOf(local!)!.type;
+        const text = this.localName(local!);
+        const copies = !this.lent(t) && this.checked.tables.typing.isCopy(t);
+        return `${this.key(p.name)}: ${copies ? this.copy(text, [t]) : text}`;
       }
       case "spread":
-        return `...${this.expr(p.value)}`;
+        return `...${this.gathered(p.value)}`;
       default:
         throw this.refused("objectMethods", { start: p.start, end: p.end });
     }
@@ -2044,6 +2440,8 @@ class JsEmitter {
     if (id === undefined)
       throw this.refused("functionForm", { start: e.start, end: e.end });
     const outer = this.current;
+    // What it copies, which the variable it copies may outrun.
+    const kept = this.keptBy(id!);
     this.enter(id!);
     this.current = id!;
     try {
@@ -2061,12 +2459,51 @@ class JsEmitter {
       } finally {
         this.putBody(id!, statements);
       }
-      return e.kind === "function"
-        ? `(${prefix}function (${params}) {\n${text}  })`
-        : `(${prefix}(${params}) => {\n${text}  })`;
+      const made =
+        e.kind === "function"
+          ? `(${prefix}function (${params}) {\n${text}  })`
+          : `(${prefix}(${params}) => {\n${text}  })`;
+      return kept.length === 0
+        ? made
+        : `((${kept.map((k) => k[0]).join(", ")}) => ${made})(${kept.map((k) => k[1]).join(", ")})`;
     } finally {
       this.current = outer;
     }
+  }
+
+  // The variables a closure holds its own of, by value, that may change once it is made, with what
+  // each is made of.
+  keptBy(this: Mut<this>, id: InstanceId): [string, string][] {
+    let out: [string, string][] = [];
+    const captures = this.inst(id).captures;
+    const type = this.inst(id).closure;
+    if (captures === undefined || type === undefined) return out;
+    const fields = this.checked.tables.typing
+      .rec(type!)
+      .fields.map((f) => f.type);
+    let found: LocalId[] = [];
+    const own = this.inst(this.current);
+    let i: usize = 0;
+    for (const from of captures!.values()) {
+      const field = i < fields.length ? fields[i]! : "void";
+      i++;
+      if (from === "this" || this.lent(field)) continue;
+      const local = from as LocalId;
+      if (
+        this.checked.tables.arenas.localOf(local)!.mutable ||
+        (own.captures !== undefined && own.captures!.has(local)) ||
+        (own.assigned !== undefined && own.assigned!.has(local)) ||
+        (own.mutated !== undefined && own.mutated!.has(local))
+      )
+        found.push(local);
+    }
+    for (const local of found) {
+      const name = this.localName(local);
+      const t = this.checked.tables.arenas.localOf(local)!.type;
+      const copies = this.checked.tables.typing.isCopy(t);
+      out.push([name, copies ? this.copy(name, [t]) : name]);
+    }
+    return out;
   }
 
   /** @throws {CompileError} */
@@ -2085,8 +2522,18 @@ class JsEmitter {
     }
     if (this.checked.tables.printCalls.has(e)) {
       let parts: string[] = [];
+      let texts: string[] = [];
       for (const a of e.args) {
-        const text = this.value(a);
+        this.peek(a);
+        texts.push(this.expr(a));
+      }
+      for (let i: usize = 0; i < e.args.length; i++) {
+        const a: Ref<Expr> = e.args[i]!;
+        // Printed as it is before what comes after it runs.
+        const type = this.typeOf(a) ?? "void";
+        const text = texts.slice((i + 1) as i64).some((x) => /[(=]/.test(x))
+          ? this.copy(texts[i]!, [this.plain(type) ?? type])
+          : texts[i]!;
         if (this.checked.tables.spreadArgs.has(a)) {
           parts.push(`...${text}`);
           continue;
@@ -2154,6 +2601,18 @@ class JsEmitter {
     if (big !== undefined) return big;
     const mem = this.checked.tables.memCalls.get(e);
     if (mem !== undefined) return this.moved(e, mem!);
+    if (target === undefined && callee.kind === "member" && json === undefined)
+      this.marks(e, callee);
+    else if (target !== undefined && callee.kind === "member") {
+      const self = this.bodyAt(target!).self;
+      if (
+        self !== undefined &&
+        !self!.mutable &&
+        self!.owned !== true &&
+        !this.lent(this.typeOf(e))
+      )
+        this.peek(callee.object);
+    }
     const args = this.args(e.args, this.packs(e, target));
     const open = e.optional ? "?.(" : "(";
     if (target === undefined) {
@@ -2174,19 +2633,21 @@ class JsEmitter {
         callee.kind === "member" &&
         callee.name === "clone" &&
         e.args.length === 0
-      )
+      ) {
         return `$fsh.clone(${this.expr(callee.object)})`;
+      }
+      if (this.kind(this.typeOf(callee)) === "variant")
+        throw this.refused("dataVariants", e);
       // Numbers sort by size, where JavaScript's own order is of their text.
-      if (
+      const sorts =
         callee.kind === "member" &&
         (callee.name === "sort" || callee.name === "toSorted") &&
         e.args.length === 0 &&
-        this.sortsNumbers(on)
-      )
-        return `${this.expr(callee)}${open}($a, $b) => ($a < $b ? -1 : $a > $b ? 1 : 0))`;
-      if (this.kind(this.typeOf(callee)) === "variant")
-        throw this.refused("dataVariants", e);
-      return `${this.expr(callee)}${open}${this.keeping(e, args)})`;
+        this.sortsNumbers(on);
+      const given = sorts
+        ? `${open}($a, $b) => ($a < $b ? -1 : $a > $b ? 1 : 0))`
+        : `${open}${this.keeping(e, args)})`;
+      return this.builtin(e, given);
     }
     if (
       this.bodyAt(target!).closure !== undefined ||
@@ -2220,8 +2681,12 @@ class JsEmitter {
       )
         return `${owner}.prototype${name}.call(this${args === "" ? "" : `, ${args}`})`;
       if (m !== undefined && m.static) return `${owner}${name}${open}${args})`;
-      if (callee.kind === "member")
-        return `${dotted(this.expr(callee.object))}${callee.optional || this.chained(callee.object) ? "?" : ""}${name}${open}${args})`;
+      if (callee.kind === "member") {
+        const text = `${dotted(this.either(callee.object))}${callee.optional || this.chained(callee.object) ? "?" : ""}${name}${open}${args})`;
+        return callee.optional || e.optional || this.chained(callee.object)
+          ? this.nulled(e, text)
+          : text;
+      }
       if (callee.kind === "index")
         return `${this.expr(callee.object)}${name}${open}${args})`;
       throw this.refused("methodCalls", e);
@@ -2296,6 +2761,7 @@ class JsEmitter {
   /** @throws {CompileError} */
   slot(this: Mut<this>, written: Ref<Expr>, tag: string): Slot {
     const e = unmarked(written);
+    this.writes(e);
     if (e.kind === "member") {
       const own = this.memberName(e);
       const at = `$fshO${tag}${memberText(own, false)}`;
@@ -2343,8 +2809,9 @@ class JsEmitter {
     if (e.args.length === 1 && (held === "string" || held === "boolean"))
       return `JSON.stringify(${this.args(e.args)})`;
     this.writesJson = true;
+    this.peek(x);
     const rest = e.args.slice(1).map((a) => this.value(a));
-    return `$fsh.stringify(${this.value(x)}, ${[`${this.shape(type, type)}`, ...rest].join(", ")})`;
+    return `$fsh.stringify(${this.expr(x)}, ${[`${this.shape(type, type)}`, ...rest].join(", ")})`;
   }
 
   // `Math.min`, `max`, `abs` or `sign` of what JavaScript holds as BigInts, which its own refuse.
@@ -2365,6 +2832,67 @@ class JsEmitter {
     if (name === "abs")
       return `(($v) => ($v < 0n ? $fsh.ar("-", 0n, $v, ${JSON.stringify(t)}, ${this.place(e)}, "negate") : $v))(${args})`;
     return undefined;
+  }
+
+  // Notes what a built-in method changes, or that it only reads what it is called on.
+  marks(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+  ): void {
+    const type = this.typeOf(callee.object);
+    const on = this.inside(type);
+    if (on === undefined || !this.holds(on!)) return;
+    if (!READS.has(callee.name)) this.changesOf(on!);
+    else if (
+      this.borrows(e.args) &&
+      (GIVES.has(callee.name) || !this.shared(this.typeOf(e)))
+    )
+      this.peek(callee.object);
+  }
+
+  // A call of one of JavaScript's own functions, `given` its arguments.
+  /** @throws {CompileError} */
+  builtin(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    given: string,
+  ): string {
+    const callee: Ref<Expr> = e.callee;
+    if (callee.kind !== "member") {
+      const text = `${this.expr(callee)}${given}`;
+      return this.nulled(e, text);
+    }
+    const name = callee.name;
+    const type = this.typeOf(callee.object);
+    const inside = this.inside(type);
+    const on = this.kind(inside);
+    const own =
+      callee.object.kind === "ident" &&
+      this.hir(this.current).localOf(callee.object.id) === undefined &&
+      (callee.object.name === "Object" || callee.object.name === "Array");
+    const text = `${dotted(this.either(callee.object))}${memberText(this.memberName(callee), callee.optional || this.chained(callee.object))}${given}`;
+    if (name === "fill" || name === "copyWithin") {
+      const parts = this.partsOf(this.typeOf(callee.object));
+      if (!parts.some((t) => this.shared(t))) return text;
+      this.valued = true;
+      return `$fsh.apart(${text})`;
+    }
+    const listed = name === "keys" || name === "values" || name === "entries";
+    const all = listed && on === "map" ? `[...${text}]` : text;
+    if (!GIVES.has(name)) return this.nulled(e, all);
+    const from =
+      own && e.args.length === 1
+        ? this.held(e.args[0]!)
+        : (on === "array" || on === "fixed" || on === "map") &&
+          this.held(callee.object);
+    if (from && this.peeked.has(e.id)) this.sharing.add(e.id);
+    if (!from || this.peeked.has(e.id)) return this.nulled(e, all);
+    const whole = name === "at" || name === "get" || name.startsWith("find");
+    const result = this.typeOf(e) ?? "void";
+    const parts = whole ? [result] : this.partsOf(result);
+    const copied = this.copy(all, parts);
+    return this.nulled(e, copied);
   }
 
   // The calls only the native runtime can make.
@@ -2418,12 +2946,25 @@ class JsEmitter {
       kind === "block"
     )
       throw this.refused("cells", e);
+    if (kind === "map") {
+      const key = this.partsOf(this.typeOf(e))[0]!;
+      const from = e.args !== undefined && e.args!.length === 1;
+      const given = from ? this.gathered(e.args![0]!) : args;
+      if (!this.shared(key)) return `new ${this.expr(e.callee)}(${given})`;
+      this.valued = true;
+      this.keyed = true;
+      return `new $fsh.${this.expr(e.callee)}(${given})`;
+    }
     return `new ${this.expr(e.callee)}(${args})`;
   }
 
   /** @throws {CompileError} */
   unary(this: Mut<this>, e: Ref<Extract<Expr, { kind: "unary" }>>): string {
-    const operand = this.value(e.operand);
+    if (e.op === "delete") this.writes(e.operand);
+    const operand =
+      e.op === "typeof" || e.op === "delete"
+        ? this.either(e.operand)
+        : this.value(e.operand);
     const t = this.integer(this.typeOf(e));
     if (e.op === "-" && t !== undefined) {
       const zero = heldAs(t!) === "big" ? "0n" : "0";
@@ -2435,6 +2976,8 @@ class JsEmitter {
       const held = this.integer(this.typeOf(e.operand));
       if (held !== undefined && held !== "bigint" && heldAs(held!) === "big")
         return `"number"`;
+      if (this.empties(this.typeOf(e.operand)))
+        return `(($v) => ($v === null ? "undefined" : typeof $v))(${operand})`;
       return `(typeof ${operand})`;
     }
     if (e.op === "await" || e.op === "void" || e.op === "delete")
@@ -2477,6 +3020,8 @@ class JsEmitter {
     post: boolean,
   ): string {
     const target = unmarked(written);
+    this.writes(target);
+    if (this.through(target)) throw this.unassigned(target);
     if (target.kind === "member") {
       const own = this.memberName(target);
       const object = this.expr(target.object);
@@ -2512,6 +3057,7 @@ class JsEmitter {
       return `(${this.expr(e.left)} instanceof ${this.className(e.right)})`;
     const t = this.integer(this.typeOf(e));
     const operand = this.integer(this.typeOf(e.left));
+    if (op === "??") this.loose.add(e.left.id);
     const left = this.value(e.left);
     if (this.inst(this.current).unrun?.has(e.right) === true) return left;
     const right = this.value(e.right);
@@ -2543,45 +3089,137 @@ class JsEmitter {
   equality(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): string {
     const negated = e.op === "!==" || e.op === "!=";
     const empty = (x: Ref<Expr>) =>
-      x.kind === "null" ||
-      (x.kind === "ident" &&
-        x.name === "undefined" &&
-        this.hir(this.current).localOf(x.id) === undefined) ||
-      this.typeOf(x) === "null";
+      x.kind === "null" || this.isUndefined(x) || this.typeOf(x) === "null";
     if (empty(e.left) || empty(e.right))
-      return `(${this.expr(e.left)} ${negated ? "!=" : "=="} ${this.expr(e.right)})`;
+      return `(${this.either(e.left)} ${negated ? "!=" : "=="} ${this.either(e.right)})`;
+    if (this.variant(e.left) || this.variant(e.right))
+      throw this.refused("compoundComparisons", e);
+    const floats = floatEquality(this.checked.tables, e);
     if (
+      floats === "same" ||
       this.compound(this.typeOf(e.left)) ||
       this.compound(this.typeOf(e.right))
-    )
-      throw this.refused("compoundComparisons", e);
+    ) {
+      this.valued = true;
+      const types = [this.typeOf(e.left), this.typeOf(e.right)];
+      const by = this.fields(types[0]!, types[1]!, []);
+      const rest =
+        by !== "0"
+          ? `, "${floats}", ${by}`
+          : floats !== "eq"
+            ? `, "${floats}"`
+            : "";
+      return `${negated ? "!" : ""}$fsh.equal(${this.expr(e.left)}, ${this.expr(e.right)}${rest})`;
+    }
     return `(${this.expr(e.left)} ${negated ? "!==" : "==="} ${this.expr(e.right)})`;
   }
 
-  // Whether a value of the type is an object, an array or an instance, which Fish compares by
+  // Whether a value of the type may be an object, an array or an instance, which Fish compares by
   // what it holds and JavaScript by identity.
   compound(t: Type | undefined): boolean {
-    const kind = this.kind(t);
+    const p = this.plain(t);
     return (
-      kind === "object" ||
-      kind === "class" ||
-      kind === "array" ||
-      kind === "map" ||
-      kind === "fixed" ||
-      kind === "variant"
+      p !== undefined &&
+      this.membersOf(p!).some((m) => this.holds(this.plain(m)!))
     );
+  }
+
+  // Whether a value may be an enum's member holding data.
+  variant(e: Ref<Expr>): boolean {
+    const p = this.plain(this.typeOf(e));
+    return (
+      p !== undefined &&
+      this.membersOf(p!).some((m) => this.kind(m) === "variant")
+    );
+  }
+
+  // The one object, array or instance type a value of the type may be.
+  only(t: Type | undefined): Type | undefined {
+    const p = this.plain(t);
+    if (p === undefined) return undefined;
+    const held = this.membersOf(p!).filter((m) => this.holds(this.plain(m)!));
+    return held.length === 1 ? this.plain(held[0]!) : undefined;
+  }
+
+  // The fields a comparison of two types reads, as a value written with a wider type holds more: an
+  // object of them, an array of its elements', `1` for those of the whole again, `2` where the types
+  // have no value in common, or `0` for any the values have.
+  /** @throws {CompileError} */
+  fields(
+    this: Mut<this>,
+    t: Type | undefined,
+    u: Type | undefined,
+    within: Type[],
+  ): string {
+    const a = this.only(t);
+    const b = this.only(u);
+    if (a === undefined || b === undefined) return "0";
+    // ponytail: only a type holding itself is followed all the way down, not two holding each other.
+    if (within.length > 0 && within[0]! === a) return "1";
+    if (this.tuple(a!) !== undefined || within.includes(a!)) return "0";
+    const kind = this.kind(a);
+    const inner = [...within, a!];
+    if (kind !== this.kind(b)) return "0";
+    if (kind === "array" || kind === "fixed") {
+      const x = this.partsOf(a)[0]!;
+      const y = this.partsOf(b)[0]!;
+      const by = this.fields(x, y, inner);
+      return by === "0" ? "0" : `[${by}]`;
+    }
+    if (kind !== "object") return "0";
+    const [left, right] = [this.fieldsOf(a!), this.fieldsOf(b!)];
+    let out: string[] = [];
+    // A field one type lacks isn't read where the other type fits it, or where it must be there, and
+    // is compared as empty where it may be.
+    const typing: Mut<Typing> = this.checked.tables.typing;
+    const fits = typing.fits(a!, b!) || typing.fits(b!, a!);
+    let [more, others] = [false, false];
+    for (const [name, x] of left) {
+      let y: Type | undefined = undefined;
+      for (const [other, type] of right) if (other === name) y = type;
+      if (y === undefined && (fits || !this.empties(x))) more = true;
+      else
+        out.push(`${this.key(name)}: ${this.fields(x, y ?? x, inner.slice())}`);
+    }
+    for (const [name, y] of right)
+      if (!left.some((f) => f[0] === name)) {
+        if (!fits && this.empties(y)) out.push(`${this.key(name)}: 0`);
+        else others = true;
+      }
+    return more && others && !fits ? "2" : `{ ${out.join(", ")} }`;
+  }
+
+  fieldsOf(t: Type): [string, Type][] {
+    const r = this.checked.tables.typing.recOf(t);
+    if (r === undefined || r.kind !== "object") return [];
+    return r.fields.map((f): [string, Type] => [f.name, f.type]);
+  }
+
+  // Whether a target is a mutable reference written through, rather than pointed elsewhere.
+  through(target: Ref<Expr>): boolean {
+    return (
+      this.lent(this.typeOf(target)) &&
+      this.hir(this.current).coercionOf(target.id) !== undefined
+    );
+  }
+
+  // The refusal of an assignment to what a borrow points to.
+  unassigned(target: Ref<Expr>): CompileError {
+    const span = { start: target.start, end: target.end };
+    return this.byValue(this.typeOf(target)!)
+      ? this.refused("mutableScalarBorrows", span)
+      : this.refused("borrowAssignments", span);
   }
 
   /** @throws {CompileError} */
   assign(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): string {
     const target = unmarked(e.target);
-    if (target.kind === "ident") {
-      const local = this.hir(this.current).localOf(target.id);
-      if (
-        local !== undefined &&
-        this.kind(this.checked.tables.arenas.localOf(local!)!.type) === "ref"
-      )
-        throw this.refused("borrowAssignments", e);
+    if (this.through(target)) {
+      const type = this.plain(this.typeOf(target))!;
+      if (e.op !== "=" || !this.holds(type)) throw this.unassigned(target);
+      this.changesAll(type);
+      this.valued = true;
+      return `$fsh.become(${this.expr(target)}, ${this.value(e.value)})`;
     }
     const op = e.op;
     const t = this.integer(this.typeOf(target));
@@ -2610,6 +3248,7 @@ class JsEmitter {
     }
     let left = "";
     if (target.kind === "index") {
+      this.writes(target);
       const held = this.kind(this.typeOf(target.object));
       const [object, index] = this.indexing(target);
       if (held === "array" || held === "fixed") {
@@ -2626,11 +3265,26 @@ class JsEmitter {
           ? this.tuple(this.typeOf(target.object))
           : undefined;
       const may = t !== undefined ? this.optionals(t!) : undefined;
-      if (may !== undefined && target.kind === "member" && op === "=")
+      if (may !== undefined && target.kind === "member" && op === "=") {
+        this.writes(target);
         return `$fsh.set(${this.expr(target.object)}, ${target.name}, ${this.value(e.value)}, ${may[0]}, ${may[1]})`;
+      }
       left = this.target(target);
     }
-    return `(${left} ${op} ${this.value(e.value)})`;
+    let value = this.value(e.value);
+    // A field left out is `undefined`, as JSON and printing leave that out and write `null`.
+    if (target.kind === "member" && op === "=") {
+      const object = this.typeOf(target.object);
+      const held = this.inside(object);
+      if (this.kind(held) === "object" && this.isUndefined(e.value))
+        value = "undefined";
+      else if (
+        this.empties(this.typeOf(e.value)) &&
+        this.leavesOut(object, target.name)
+      )
+        value = `(${value} ?? undefined)`;
+    }
+    return `(${left} ${op} ${value})`;
   }
 
   // The `.d.ts` for the exports: each function's parameters and result, and each class a

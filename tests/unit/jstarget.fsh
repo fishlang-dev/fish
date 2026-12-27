@@ -1567,3 +1567,431 @@ test("JSON read as a tuple works where no union tells tuples from arrays, under 
     "the tuples read",
   );
 });
+
+// What the module of `source` prints under Node.
+function printed(source: string): string {
+  const dir = builtJs(source, []);
+  const ran = node(dir, "main.js");
+  same(ran.err, "", "node's stderr");
+  removed(dir);
+  return ran.out;
+}
+
+test("a value Fish copies is its own under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const out = printed(`type O = { v: i64; tags: string[] };
+@derive(Copy)
+class P {
+  x: i64;
+  constructor(x: i64) {
+    this.x = x;
+  }
+}
+class Kept {
+  #n: i64 = 1;
+  add(this: Mut<this>): void {
+    this.#n = this.#n + 1;
+  }
+  get n(): i64 {
+    return this.#n;
+  }
+}
+
+function reset(ns: Mut<i64[]>): void {
+  ns = [7, 8];
+}
+
+async function main() {
+  let xs: O[] = [{ v: 1, tags: ["a"] }];
+  let some = [
+    xs.slice()[0]!.clone(),
+    xs.filter((o) => o.v > 0)[0]!.clone(),
+    [...xs][0]!.clone(),
+    xs.at(0)!,
+    { ...xs[0]! },
+  ];
+  for (const o of mut some) {
+    o.v = 9;
+    o.tags.push("b");
+  }
+  let part = xs.slice();
+  part[0]!.v = 9;
+  let kept = xs.filter((o) => o.v > 0);
+  kept[0]!.tags.push("c");
+  let all = [...xs];
+  all[0]!.v = 9;
+  console.log(xs[0]!.v, xs[0]!.tags);
+  let m = new Map<string, O>([["a", { v: 1, tags: [] }]]);
+  let got = [m.get("a")!];
+  got[0]!.v = 9;
+  let values = [...m.values()];
+  values[0]!.v = 9;
+  console.log(m.get("a")!.v);
+  let p = new P(1);
+  let q = p;
+  q.x = 9;
+  let ps = [p, q];
+  ps[0]!.x = 5;
+  console.log(p.x, q.x, ps[0]!.x);
+  let filled = xs.concat(xs);
+  filled.fill({ v: 1, tags: ["f"] });
+  filled[0]!.v = 9;
+  console.log(filled[1]!.v);
+  let n = 1;
+  const f = move () => n + 1;
+  const fs = [1].map(() => async () => n);
+  // fish-ignore-next-line stale-copy
+  n += 5;
+  console.log(f(), n);
+  for (const g of fs) console.log(await g());
+  let ns = [1];
+  reset(ns);
+  console.log(ns);
+  let held = [new Kept()];
+  let copy = held.slice();
+  copy[0]!.add();
+  console.log(held[0]!.n, copy[0]!.n);
+}
+`);
+  same(
+    out,
+    "1 [ 'a' ]\n1\n1 9 5\n1\n2 6\n1\n[ 7, 8 ]\n1 2\n",
+    "each copy changed alone",
+  );
+});
+
+test("this, a chained assignment and a cloned promise give a copy of their own under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const out = printed(`type T = [i64, i64];
+@derive(Copy)
+class P {
+  x: i64 = 1;
+  me(): P {
+    return this;
+  }
+  pair(): P[] {
+    return [this, this];
+  }
+  local(this: Mut<this>): i64 {
+    let p = this;
+    p.x = 9;
+    return this.x;
+  }
+  up(this: Mut<this>): Mut<this> {
+    this.x += 1;
+    return this;
+  }
+}
+
+function grow(t: Mut<T>): i64 {
+  t[0] = 9;
+  return t[1];
+}
+
+async function make(): Promise<i64[]> {
+  return [1];
+}
+
+async function main() {
+  let p = new P();
+  let q = p.me();
+  q.x = 5;
+  let both = p.pair();
+  both[0]!.x = 6;
+  console.log(p.x, q.x, both[1]!.x, p.local());
+  p.up().up();
+  console.log(p.x);
+  const c: T = [1, 2];
+  let a: T;
+  let b: T;
+  a = b = c;
+  b[1] = 8;
+  console.log(a, b, c);
+  let o: { s: T; e: T } = { s: c, e: c };
+  o.s = o.e = [3, 3];
+  o.s[0] = 7;
+  console.log(o.s, o.e);
+  console.log(a, grow(a));
+  let first = make();
+  let second = first.clone();
+  let xs = await first;
+  xs.push(2);
+  console.log(xs, await second);
+}
+`);
+  same(
+    out,
+    "1 5 1 1\n3\n[ 1, 2 ] [ 1, 8 ] [ 1, 2 ]\n[ 7, 3 ] [ 3, 3 ]\n[ 1, 2 ] 2\n[ 1, 2 ] [ 1 ]\n",
+    "each copy changed alone",
+  );
+});
+
+test("a copy of a class whose base has no private field, and sorted numbers, run under Node", () => {
+  runs(
+    `type P = { x: i64 };
+
+class Holds {
+  p: P;
+  constructor(p: P) {
+    this.p = { x: p.x + 1 };
+  }
+}
+
+class Sub extends Holds {
+  #n: P;
+  constructor(p: P) {
+    super({ x: p.x });
+    this.#n = { x: p.x * 2 };
+  }
+  grow(this: Mut<this>): void {
+    this.#n.x += 1;
+    this.p.x += 10;
+  }
+  shown(): string {
+    return \`\${this.#n.x} \${this.p.x}\`;
+  }
+}
+
+function main() {
+  let a = new Sub({ x: 3 });
+  a.grow();
+  let xs = [a, new Sub({ x: 5 })];
+  let part = xs.slice();
+  part[0]!.grow();
+  console.log(xs[0]!.shown(), part[0]!.shown());
+  let ns = [10, 9, 100];
+  let sorted = ns.toSorted();
+  sorted[0] = 1;
+  ns.sort();
+  console.log(ns.join(), sorted.join(), (2).toString());
+}
+`,
+    "7 14 8 24\n9,10,100 1,10,100 2\n",
+    "a subclass's private fields",
+  );
+});
+
+test("a copy of a class with private methods or accessors and no private field runs under Node", () => {
+  runs(
+    `class Item {
+  price: i64;
+  constructor(price: i64) {
+    this.price = price;
+  }
+  #tax(): i64 {
+    return this.price / 10;
+  }
+  get #whole(): i64 {
+    return this.price + this.#tax();
+  }
+  static #made(price: i64): Item {
+    return new Item(price);
+  }
+  static of(price: i64): Item {
+    return Item.#made(price);
+  }
+  total(): i64 {
+    return this.#whole;
+  }
+  raise(this: Mut<this>): void {
+    this.price += 10;
+  }
+}
+
+class Sale extends Item {
+  off: i64 = 1;
+  net(): i64 {
+    return this.total() - this.off;
+  }
+}
+
+function main() {
+  let items = [Item.of(100), new Item(50)];
+  items[0]!.raise();
+  let dear = items.filter((i) => i.price > 60);
+  dear[0]!.raise();
+  console.log(items[0]!.total(), dear[0]!.total());
+  const sale = new Sale(20);
+  let copy = sale.clone();
+  copy.off = 5;
+  copy.raise();
+  console.log(sale.net(), copy.net());
+}
+`,
+    "121 132\n21 28\n",
+    "private methods",
+  );
+});
+
+test("take, replace and swap leave a copy made before them as it was under Node", () => {
+  runs(
+    `import { replace, swap, take } from "std:mem";
+
+type P = { x: i64 };
+
+function main() {
+  let xs: P[] = [{ x: 1 }, { x: 2 }];
+  const kept = xs.slice();
+  let other: P = { x: 3 };
+  swap(xs[1]!, other);
+  other.x = 8;
+  const old = replace(xs[0]!, { x: 7 });
+  xs[1]!.x = 9;
+  console.log(kept[0]!.x, kept[1]!.x, old.x, other.x, xs[0]!.x, xs[1]!.x);
+  let held = { list: [{ x: 1 }] };
+  const copy = held.list.slice();
+  let taken = take(held.list);
+  taken[0]!.x = 5;
+  console.log(copy[0]!.x, taken[0]!.x, held.list.length);
+  let a: P = { x: 1 };
+  let b: P = { x: 2 };
+  swap(a, b);
+  a.x = 4;
+  console.log(a.x, b.x);
+}
+`,
+    "1 2 1 8 7 9\n1 5 0\n4 1\n",
+    "std:mem's calls",
+  );
+});
+
+test("a Map keyed by a class of private fields finds each key quickly under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const out = printed(`@derive(Eq, Hash)
+class K {
+  #n: i64;
+  constructor(n: i64) {
+    this.#n = n;
+  }
+}
+
+function main() {
+  const start = Date.now();
+  let m = new Map<K, i64>();
+  for (let i = 0; i < 40000; i++) m.set(new K(i), i);
+  console.log(m.size, m.get(new K(39999)) ?? -1, m.has(new K(40000)));
+  console.log(Date.now() - start < 6000);
+}
+`);
+  same(out, "40000 39999 false\ntrue\n", "each key found");
+});
+
+test("a value that is only read is not copied in a js module", () => {
+  const dir = builtJs(
+    `type O = { v: i64 };
+function main() {
+  const xs: O[] = [{ v: 1 }, { v: 2 }];
+  const some = xs.filter((o) => o.v > 1);
+  const m = new Map<string, O>([["a", { v: 1 }]]);
+  console.log(some.length, xs.at(0)!.v, [...xs].length, m.get("a")!.v);
+}
+`,
+    [],
+  );
+  const js = contents(join(dir, "main.js"));
+  const body = js.slice(js.indexOf("function main("));
+  assert(!body.includes("$fsh.clone"), body);
+  removed(dir);
+});
+
+test("values compare and key by what they hold under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const out = printed(`@derive(Eq, Hash)
+class P {
+  x: i64;
+  constructor(x: i64) {
+    this.x = x;
+  }
+}
+type U = { k: "a"; at: i64[] } | string | null;
+
+function is(a: U, b: U): boolean {
+  return a === b;
+}
+
+function narrow(a: { x: i64 }, b: { x: i64 }): boolean {
+  return a === b;
+}
+
+function across(a: { q: i64; r?: i64 } | null, b: { q: f64 } | null): boolean {
+  return a === b;
+}
+
+function main() {
+  console.log(is({ k: "a", at: [1] }, { k: "a", at: [1] }), is({ k: "a", at: [1] }, { k: "a", at: [2] }), is("a", null), is(null, null));
+  const p: P | string = new P(1);
+  const q: P | string = new P(1);
+  console.log(p === q, p !== q);
+  const wide = { x: 1, y: 2 };
+  console.log(narrow(wide.clone(), { x: 1 }), narrow(wide, { x: 2 }));
+  console.log(across({ q: 1 }, { q: 1.0 }), across({ q: 1, r: 3 }, { q: 1.0 }));
+  const nan: f64 = 0.0 / 0.0;
+  const ns: { n: f64 }[] = [{ n: nan }];
+  console.log(ns.includes({ n: nan }), ns.indexOf({ n: nan }));
+  let m = new Map<[i64, string], i64>([[[1, "a"], 3]]);
+  m.set([1, "a"], 4);
+  console.log(m.size, m.get([1, "a"]) ?? -1, m.get([2, "a"]) ?? -1, m.delete([1, "a"]), m.size);
+  let s = new Set<P>();
+  s.add(new P(1));
+  s.add(new P(1));
+  console.log(s.size, s.has(new P(1)), s.has(new P(2)));
+}
+`);
+  same(
+    out,
+    "true false false true\ntrue false\ntrue false\ntrue false\ntrue -1\n1 4 -1 true 0\n1 true false\n",
+    "each comparison",
+  );
+});
+
+test("a missing value is held as null under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const out = printed(`type O = { a?: i64; b: string | null };
+function name(v: i64 | string | null): string {
+  switch (v) {
+    case null:
+      return "none";
+    default:
+      return typeof v;
+  }
+}
+
+function opt(a?: i64): i64 | null {
+  return a;
+}
+
+function* some(): Generator<i64 | null> {
+  yield null;
+}
+
+function main() {
+  const xs = [1, 2];
+  const x = xs.at(5);
+  const same: i64 | null = null;
+  console.log(x === same, x, typeof x, name(xs.at(5)), name(xs.at(0)));
+  const m = new Map<string, i64>();
+  console.log(m.get("a") === same, opt() === same, xs.find((v) => v > 5) === same);
+  let o: O = { a: undefined, b: null };
+  console.log(o, o.a === same, JSON.stringify(o));
+  let u: i64 | null;
+  u = null;
+  console.log(u, [u, xs.at(9)], "abc".at(9));
+  for (const v of some()) console.log(v === same);
+}
+`);
+  same(
+    out,
+    'true null undefined none number\ntrue true true\n{ b: null } true {"b":null}\nnull [ null, null ] null\ntrue\n',
+    "each missing value",
+  );
+});
