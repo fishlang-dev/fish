@@ -1924,7 +1924,10 @@ export class Calls<C extends Context> {
             this.expecting().optionalDict(declared) !== undefined);
         if (
           declared !== undefined &&
-          (p.value.kind === "arrow" || boxes || dict)
+          (p.value.kind === "arrow" ||
+            boxes ||
+            dict ||
+            this.expecting().untold(p.value))
         )
           this.ctx.expect(p.value, declared);
       }
