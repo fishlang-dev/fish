@@ -1,7 +1,7 @@
 import type { Declarations, Tables } from "./compilation.fsh";
 import { inheritedId, shownName, isLifetime } from "./classes.fsh";
 import type { Members } from "./interfaces.fsh";
-import { catalogued, CompileError } from "./diag.fsh";
+import { catalogued, CompileError, type Note } from "./diag.fsh";
 import type {
   AssignOp,
   BinaryOp,
@@ -714,6 +714,9 @@ export interface Context {
   errorOf(this: Mut<this>, instance: InstanceId): Type | undefined;
   // What the body's function declares it throws.
   throwsDeclared(): Type | undefined;
+  // The calls that asked for this instance, each as a note at it.
+  /** @throws {CompileError} */
+  askedFor(this: Mut<this>): Note[];
   // Checks the body as written first, when this is an instance of a generic one, so what that
   // check decides holds for every instance.
   /** @throws {CompileError} */

@@ -1103,6 +1103,13 @@ export class Places<I extends Instance> {
         )
       )
         return false;
+      // An optional field its holder's type leaves out has no place.
+      if (
+        (kind === "object" || kind === "class") &&
+        this.typing.field(object as ObjectType | ClassType, at.name) ===
+          undefined
+      )
+        return false;
       if (this.pointsOut(at.object)) return true;
     }
     if (e.kind === "this") return true;
@@ -1431,6 +1438,8 @@ export class Places<I extends Instance> {
     const own =
       typeof holder === "string" ? undefined : this.typing.field(holder, name);
     if (own !== undefined) return own.type;
+    // An optional field an object or instance leaves out is read as empty, from no place.
+    if (hasFields(this.typing, holder)) return undefined;
     if (this.faults.first === undefined)
       this.faults.first = heldAsSeveral(name, at);
     return undefined;

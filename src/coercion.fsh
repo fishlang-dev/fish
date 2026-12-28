@@ -1071,7 +1071,11 @@ export class Coercion<C extends Context> {
       const holder = bareOf(partOf(at));
       const within = this.heldWhere(holder);
       if (within !== undefined && within.length === 0) return within;
-      if (at.kind === "member" && within !== undefined) {
+      if (
+        at.kind === "member" &&
+        within !== undefined &&
+        !this.ctx.held().calls.has(at)
+      ) {
         const holderRead = this.ctx.instance().types.get(holder);
         // Read as one of several types, a holder is made into that member first, and its field into
         // the member's field, which then may go into another member than the stored one would.
@@ -1104,7 +1108,7 @@ export class Coercion<C extends Context> {
     return out;
   }
 
-  // The types holders store a field as, or undefined if one has no such field of its own.
+  // The types holders store a field as, or undefined if one is no object or instance.
   private fieldAmong(
     this: Mut<this>,
     holders: Ref<Type[]>,
@@ -1115,8 +1119,11 @@ export class Coercion<C extends Context> {
       for (const m of this.present(h)) {
         const found =
           typeof m === "string" ? undefined : this.typing().field(m, name);
-        if (found === undefined) return undefined;
-        out.push(found.type);
+        // An optional field left out reads as empty.
+        const kind = kindOf(this.typing(), m);
+        if (found === undefined && kind !== "object" && kind !== "class")
+          return undefined;
+        out.push(found?.type ?? "null");
       }
     }
     return out;
@@ -2661,6 +2668,9 @@ export class Coercion<C extends Context> {
     setter: boolean,
   ): void {
     if (action !== "assign to") this.changedAsHeld(target, action);
+    // A method runs only on what is there.
+    if (["assign to", "mutably borrow", "point mutably at"].includes(action))
+      this.changesLeftOut(target, target, action, setter);
     // Below a read through a Dyn, the place is part of a copy.
     if (
       this.receivers().readCopy(target) &&
@@ -4626,6 +4636,49 @@ export class Coercion<C extends Context> {
       target.start,
       target.end,
     );
+  }
+
+  // What a type parameter stands for may leave out an optional field of its bound, which then has no
+  // place to change. Code a check keeps from running where it is left out changes nothing.
+  /** @throws {CompileError} */
+  private changesLeftOut(
+    this: Mut<this>,
+    target: Ref<Expr>,
+    part: Ref<Expr>,
+    action: string,
+    setter: boolean,
+  ): void {
+    const at = bareOf(part);
+    if (at.kind !== "member" && at.kind !== "index") return;
+    const holder = bareOf(partOf(at));
+    if (at.kind === "member" && !setter && !this.ctx.held().calls.has(at))
+      for (const h of this.heldWhere(holder) ?? [])
+        for (const m of this.present(h)) {
+          const kind = kindOf(this.typing(), m);
+          if (
+            (kind !== "object" && kind !== "class") ||
+            this.typing().field(m as ObjectType | ClassType, at.name) !==
+              undefined ||
+            this.neverHeld(target)
+          )
+            continue;
+          let refused = catalogued(
+            "E0101",
+            "expr.changeLeftOut",
+            [
+              action,
+              this.receivers().placeText(target),
+              this.receivers().placeText(holder),
+              this.typing().show(m),
+              at.name,
+            ],
+            target.start,
+            target.end,
+          );
+          refused.notes = this.ctx.askedFor();
+          throw refused;
+        }
+    this.changesLeftOut(target, holder, action, false);
   }
 
   // The first member of a union that isn't a number, `null` before any other.

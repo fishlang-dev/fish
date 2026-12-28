@@ -1121,10 +1121,13 @@ export class Operations<C extends Context> {
         stored as ClassType,
         "getters",
         e.name,
-      )!.bodyId;
-      const instance = this.ctx.instanceOf(concrete, undefined);
-      this.ctx.returnOf(instance, e);
-      this.ctx.calls().set(e, instance);
+      )?.bodyId;
+      // One with neither leaves an optional field out.
+      if (concrete !== undefined) {
+        const instance = this.ctx.instanceOf(concrete, undefined);
+        this.ctx.returnOf(instance, e);
+        this.ctx.calls().set(e, instance);
+      }
     }
     if (!this.ctx.held().calls.has(e)) this.loadThrough(e, object, through);
     const field = this.ctx.tables().typing.unfolded(found.type);

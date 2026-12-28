@@ -1788,7 +1788,15 @@ export class Conversions<H extends Slots> {
     return x.value === y.value;
   }
 
-  // A field every member of the union has, read from whichever member it holds.
+  // What reading an optional field that a type leaves out gives. A type a check narrowed to a value
+  // is read only by code that never runs, so any value of it will do.
+  noField(this: Mut<this>, to: Type): string {
+    return this.host.tables.typing.fits("null", to)
+      ? this.convert("zeroinitializer", "null", to)
+      : "zeroinitializer";
+  }
+
+  // A field read from whichever member the union holds, empty for one that leaves it out.
   unionField(
     this: Mut<this>,
     v: string,
@@ -1799,6 +1807,19 @@ export class Conversions<H extends Slots> {
     let b = this.branch(v, union, to);
     for (let i: usize = 0; i < b.members.length; i++) {
       const member = b.members[i]!;
+      const within = this.blockOf(member) ?? member;
+      if (
+        !this.isUnion(within) &&
+        this.host.tables.typing.field(
+          within as ObjectType | ClassType,
+          name,
+        ) === undefined
+      ) {
+        this.host.startBlock(b.cases[i]!);
+        const none = this.noField(to);
+        this.armDone(b, to, none);
+        continue;
+      }
       // A field whose type has one value is known from the tag alone, with no block to read.
       const of = this.blockOf(member);
       if (of !== undefined && !this.isUnion(of)) {

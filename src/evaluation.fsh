@@ -1714,8 +1714,23 @@ export class Evaluation<H extends CodegenHost> {
       return this.invocation().sharedField(target)[2];
     const holder = this.stored(target.object);
     const inside = this.host.tables.typing.unfold(this.host.referent(holder));
-    // The caller's value may be stored with no such field: an optional one it leaves out, or any
-    // where a check rules out what it stores.
+    // The checker refused a change to a field the caller's value leaves out wherever it can run, so
+    // code with one here never does, and any place will do.
+    const lacking = this.host.kindOf(inside);
+    if (
+      (lacking === "object" || lacking === "class") &&
+      this.host.tables.typing.field(
+        inside as ObjectType | ClassType,
+        target.name,
+      ) === undefined
+    ) {
+      const read = this.host.typeAt(target)!;
+      const empty = new Conversions(this.host).noField(read);
+      const nowhere = this.host.alloca(this.host.llvm(read));
+      this.host.emit(`store ${this.host.llvm(read)} ${empty}, ptr ${nowhere}`);
+      return nowhere;
+    }
+    // A union's members may not all have the field: a check rules out what the caller stores.
     if (
       typeof inside === "string" ||
       (this.host.kindOf(inside) === "union"
