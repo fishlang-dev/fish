@@ -1832,10 +1832,64 @@ export class Evaluation<H extends CodegenHost> {
     this.letGo(v, held);
     if (!taken || !this.host.needsDrop(from))
       return this.host.convert(v, from, to);
+    if (this.host.moveOnly(from) && !this.transfers().rebuilds(from, to))
+      return this.movedAs(e, v, from as UnionType, to);
     // What isn't kept of a value of its own, such as a string read as a literal, is dropped.
     const kept = this.transfers().copyInto(v, from, to);
     this.host.dispose(v, from);
     return kept;
+  }
+
+  // `v`, a temporary holding what is never copied, as a `to`: its member is moved. One `to` keeps
+  // only a copy of, as of text read as a literal or an instance with a disposer read as fewer
+  // fields, is dropped whole.
+  private movedAs(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
+    v: string,
+    from: UnionType,
+    to: Type,
+  ): string {
+    const slot = this.host.alloca(this.host.llvm(to));
+    const end = this.host.label();
+    for (const m of this.host.tables.typing.rec(from).members.slice()) {
+      const told = new Conversions(this.host).toldByValue(m, to);
+      if (
+        !this.host.needsDrop(m) ||
+        (!told &&
+          (!this.host.tables.typing.fits(m, to) ||
+            this.transfers().givesUp(m, to)))
+      )
+        continue;
+      const into = this.transfers().madeInto(m, to);
+      if (!told && !this.transfers().canCopyInto(m, into, new Set<string>())) {
+        this.transfers().refusePart(m, into, {
+          start: e.start,
+          end: e.end,
+        });
+        return "undef";
+      }
+      const is = new Conversions(this.host).holds(v, from, [m]);
+      const [yes, no] = [this.host.label(), this.host.label()];
+      this.host.emit(`br i1 ${is}, label %${yes}, label %${no}`);
+      this.host.startBlock(yes);
+      const part = this.host.convert(v, from, m);
+      const made = told
+        ? this.host.convert(part, m, to)
+        : this.transfers().copyInto(part, m, to);
+      this.host.emit(`store ${this.host.llvm(to)} ${made}, ptr ${slot}`);
+      this.host.dispose(part, m);
+      this.host.emit(`br label %${end}`);
+      this.host.startBlock(no);
+    }
+    const moved = this.host.convert(v, from, to);
+    this.transfers().giveUpRest(v, from, to);
+    this.host.emit(`store ${this.host.llvm(to)} ${moved}, ptr ${slot}`);
+    this.host.emit(`br label %${end}`);
+    this.host.startBlock(end);
+    const out = this.host.temp();
+    this.host.emit(`${out} = load ${this.host.llvm(to)}, ptr ${slot}`);
+    return out;
   }
 
   // `v`, what `e` gives, as a `to` some of its union's members make. A temporary's value is taken
