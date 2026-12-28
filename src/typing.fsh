@@ -2268,7 +2268,8 @@ export class Typing {
       (kind === "object" ||
         kind === "class" ||
         kind === "interior" ||
-        kind === "fixed") &&
+        kind === "fixed" ||
+        kind === "variant") &&
       this.splits(this.unboxed(m))
     );
   }
