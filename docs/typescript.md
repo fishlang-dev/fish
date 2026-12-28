@@ -194,6 +194,9 @@ grace
 no match
 ```
 
+A `match` pattern naming a class takes instances of its subclasses too, as `instanceof` does, so put
+the subclass's `case` first.
+
 ## Promises are lazy
 
 Calling an `async` function in TypeScript starts it at once. In Fish, as in Rust, it gives back a

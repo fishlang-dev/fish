@@ -2012,6 +2012,21 @@ export class Typing {
     return false;
   }
 
+  // Whether a type is an instance of the class `c` names, itself or through its bases: of any
+  // instance of a generic one, which a program names without its type arguments.
+  isNamed(t: Type, c: ClassType): boolean {
+    const name = this.recClass(c).generic?.name;
+    let x: ClassType | undefined =
+      this.kindOf(t) === "class" ? (t as ClassType) : undefined;
+    while (x !== undefined) {
+      const r = this.recClass(x);
+      if (x === c || (name !== undefined && r.generic?.name === name))
+        return true;
+      x = r.base;
+    }
+    return false;
+  }
+
   // Whether a type is a class with a disposer, its own or a base's: an instance is moved, and
   // never copied or taken apart, so the disposer runs once on the whole of it.
   disposable(t: Type): boolean {

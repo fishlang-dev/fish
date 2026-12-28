@@ -78,7 +78,7 @@ import type {
 } from "./arenas.fsh";
 import type { Facts } from "./narrow.fsh";
 import { PlaceFaults, Places, splitsDisposer } from "./places.fsh";
-import { comparable, declareAs } from "./unions.fsh";
+import { comparable, declareAs, testsDyns } from "./unions.fsh";
 import { nextId, Rewrites, someNode } from "./nodes.fsh";
 import { OBJECT_CLASS } from "./locals.fsh";
 import type { Pipe } from "./awaits.fsh";
@@ -2487,15 +2487,20 @@ export class Expecting<C extends Context> {
           }
         }
         const v = variantNamed(this.typing(), members, p.name);
-        const named =
+        const among =
           v === undefined ? this.classAmong(members, p.name) : undefined;
-        if (named !== undefined) {
+        if (among !== undefined) {
+          const { named, shapes } = among;
+          testsDyns(this.ctx, type, named, "expr.classPatternDyn", {
+            start: p.start,
+            end: p.end,
+          });
           // `Circle({ radius })` is an object pattern that tests for one class of the union.
           const count: usize = p.args !== undefined ? p.args.length : 0;
           if (count === 0 || (count === 1 && p.args![0]!.kind === "wildcard")) {
             this.recordPattern(p, type, {
               kind: "object",
-              shapes: [named],
+              shapes,
               fields: [],
             });
             return;
@@ -2517,7 +2522,7 @@ export class Expecting<C extends Context> {
               p.start,
               p.end,
             );
-          const test = this.objectTest(inner, [named], type, borrowing, noMove);
+          const test = this.objectTest(inner, shapes, type, borrowing, noMove);
           {
             this.recordPattern(p, type, test);
             return;
@@ -2758,6 +2763,21 @@ export class Expecting<C extends Context> {
     let shapes: Type[] = [];
     for (const m of members) if (this.shapeMatches(m, p, keys)) shapes.push(m);
     if (shapes.length === 0) throw this.neverMatches(p, type);
+    // A Dyn's fields are read by calls, which a pattern doesn't make, so one it would match is
+    // refused rather than passed over.
+    for (const m of members) {
+      const r = recOf(this.typing(), m);
+      if (r?.kind !== "dyn") continue;
+      const fields = this.typing().fieldsOf(r.of);
+      if (this.holdsFields(fields, p, keys))
+        throw catalogued(
+          "E0607",
+          "expr.objectPatternDyn",
+          [this.typing().show(m)],
+          p.start,
+          p.end,
+        );
+    }
     let cantMove = noMove || shapes.length > 1;
     if (!cantMove && shapes.length === 1) {
       const lowShape = this.ctx.tables().typing.lower(shapes[0]!);
@@ -2885,17 +2905,28 @@ export class Expecting<C extends Context> {
     return this.ctx.tables().typing.objectType(fields);
   }
 
-  // The class among a type's members that a pattern names.
+  // The class a pattern names, and the members among a type's that are one, itself or through their
+  // bases, as `instanceof` tells.
   private classAmong(
     members: Ref<Type[]>,
     name: string,
-  ): ClassType | undefined {
+  ): { named: ClassType; shapes: Type[] } | undefined {
+    let named: ClassType | undefined = undefined;
+    let shapes: Type[] = [];
     for (const m of members) {
-      const r = recOf(this.typing(), m);
-      if (r?.kind === "class" && (r.name === name || r.generic?.name === name))
-        return m as ClassType;
+      let c: Type | undefined = m;
+      while (c !== undefined) {
+        const r = recOf(this.typing(), c);
+        if (r?.kind !== "class") break;
+        if (r.name === name || r.generic?.name === name) {
+          named = c as ClassType;
+          shapes.push(m);
+          break;
+        }
+        c = r.base;
+      }
     }
-    return undefined;
+    return named !== undefined ? { named, shapes } : undefined;
   }
 
   // Whether a member of a matched union can meet an object pattern: it holds every field the
@@ -2921,6 +2952,17 @@ export class Expecting<C extends Context> {
     ))
       return false;
     const fields = objectFields(this.ctx.tables().typing, m as Shape);
+    return this.holdsFields(fields, p, keys);
+  }
+
+  // Whether `fields` are all those an object pattern names, none a literal the pattern's literal
+  // contradicts.
+  private holdsFields(
+    this: Mut<this>,
+    fields: Ref<Field[]>,
+    p: Ref<Extract<Pattern, { kind: "object" }>>,
+    keys: Ref<string[]>,
+  ): boolean {
     for (let i: usize = 0; i < p.props.length; i++) {
       const field = fields.find((f) => f.name === keys[i]);
       if (

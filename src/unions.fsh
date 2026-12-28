@@ -1,6 +1,6 @@
 import { catalogued, CompileError } from "./diag.fsh";
 import type { Tables, Kind, Verdict } from "./compilation.fsh";
-import { bodyOf, type InstanceId } from "./arenas.fsh";
+import { bodyOf, type InstanceId, type Told } from "./arenas.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { JS_TYPEOF, literalValue, TYPEOF, typeofTest } from "./narrow.fsh";
 import type { Expr, ObjectProp, Span } from "./parser.fsh";
@@ -8,6 +8,7 @@ import { TypeMap, TypeSet, isNumeric } from "./typing.fsh";
 import type {
   ClassType,
   ClosureType,
+  DynType,
   Field,
   FunctionRecord,
   LiteralType,
@@ -25,6 +26,7 @@ export interface UnionContext {
   // The instance being checked, whose tables are in the arenas.
   checking(): InstanceId;
   tables(this: Mut<this>): Mut<Tables>;
+  told(this: Mut<this>): Mut<Told>;
   types(this: Mut<this>): Mut<SiteTable<Type>>;
   coercions(this: Mut<this>): Mut<SiteTable<Type>>;
   numberUnread(this: Mut<this>, at: usize): void;
@@ -486,6 +488,38 @@ export function lookedAt<B extends UnionContext>(
   return held;
 }
 
+// Notes a test of whether `held` is a `kind` for each Dyn it may hold, which can't be told by its
+// value: `message` refuses it where the program stores such a value in that Dyn.
+export function testsDyns<B extends UnionContext>(
+  ctx: Mut<B>,
+  held: Type,
+  kind: ClassType | "Map" | "Set" | "Error" | "RawJSON",
+  message: string,
+  at: Ref<Span>,
+): void {
+  let seen = new TypeSet<Type>();
+  let left: Type[] = [held];
+  while (left.length > 0) {
+    const t = left.pop()!;
+    if (typeof t === "string" || seen.has(t)) continue;
+    seen.add(t);
+    const r = ctx.tables().typing.rec(t);
+    if (r.kind === "union") left.push(...r.members);
+    else if (r.kind === "ref") left.push(r.to);
+    else if (r.kind === "recursive") left.push(r.of);
+    else if (r.kind === "param" && r.concrete !== undefined)
+      left.push(r.concrete);
+    else if (r.kind === "dyn")
+      ctx.told().dynUses.push({
+        dyn: t as DynType,
+        kind,
+        message,
+        start: at.start,
+        end: at.end,
+      });
+  }
+}
+
 // `x instanceof C` checks whether x holds an instance of C or of a class extending it; each
 // keeps its own type when narrowed, its base's fields reached through the base it embeds.
 /** @throws {CompileError} */
@@ -539,6 +573,12 @@ export function instanceofCheck<B extends UnionContext, H extends Union<B>>(
             ? "Promise"
             : "Array";
     host.ctx.tables().kindTests.set(cloneExpr(e), kind);
+    // A Dyn holds instances alone, and a stored Promise is a Dyn itself.
+    if (kind === "Map" || kind === "Set")
+      testsDyns(host.ctx, held, kind, "unions.instanceofDyn", {
+        start: e.start,
+        end: e.end,
+      });
     return "boolean";
   }
   // A generic class written without its type arguments is the instance of it the value may be.
@@ -582,6 +622,10 @@ export function instanceofCheck<B extends UnionContext, H extends Union<B>>(
       e.right.end,
     );
   host.ctx.types().set(e.right, tested);
+  testsDyns(host.ctx, held, tested as ClassType, "unions.instanceofDyn", {
+    start: e.start,
+    end: e.end,
+  });
   return "boolean";
 }
 

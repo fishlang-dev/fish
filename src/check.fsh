@@ -180,6 +180,7 @@ import {
   type Guard,
   type GuardHost,
   goneKey,
+  ofKind,
   saidKey,
   beforeKey,
   sideAt,
@@ -292,6 +293,7 @@ import {
   type DynNarrower,
   type DynSet,
   type DynTable,
+  type DynTest,
   type Told,
   untold,
   type Instance,
@@ -3438,6 +3440,7 @@ class Checker
     let writes: Span[] = [];
     let dynSets: DynSet[] = [];
     let dynNarrower: DynNarrower[] = [];
+    let dynTests: DynTest[] = [];
     let shadows: { name: string; at: usize; outer: usize }[] = [];
     let holds: Type[] = [];
     let grouped = false;
@@ -3455,11 +3458,20 @@ class Checker
         continue;
       counted.add(id);
       const told: Ref<Told> = i.told;
-      for (const [key, table] of told.stores) stores.set(key, table.clone());
+      for (const [key, table] of told.stores) {
+        const first = stores.get(key)?.at?.start;
+        if (
+          first === undefined ||
+          (table.at !== undefined && table.at.start < first)
+        )
+          stores.set(key, table.clone());
+      }
       for (const w of told.writes) writes.push({ ...w });
       // A generic body says what its instances do only for the types they are made with.
       if (i.concrete) {
-        for (const s of told.dynSets) dynSets.push({ ...s });
+        for (const u of told.dynUses)
+          if ("takes" in u) dynSets.push({ ...u });
+          else dynTests.push(u.clone());
         for (const n of told.dynNarrower) dynNarrower.push({ ...n });
       }
       for (const s of told.shadows) shadows.push({ ...s });
@@ -3470,6 +3482,7 @@ class Checker
     this.tables.unknownJson = writes;
     this.tables.dynSets = dynSets;
     this.tables.dynNarrower = dynNarrower;
+    this.tables.dynTests = dynTests;
     this.tables.shadows = shadows;
     this.tables.grouped = grouped;
     this.tables.disposing = [...this.tables.disposers.values()].filter((id) =>
@@ -5306,6 +5319,7 @@ class Checker
     this.tables.typing.closeUnknown(holds);
     this.unknownJson();
     this.dynWrites();
+    this.dynTested();
     this.tables.typing.layOutForCodegen();
     checkNoPanic(this.tables, compiledIds);
     refuseHandedOn(this.tables, compiledIds);
@@ -5541,6 +5555,56 @@ class Checker
     );
     e.notes.push(noted("check.dynHeldHere", [from, dyn], held.start, held.end));
     throw e;
+  }
+
+  // A Dyn keeps no record of its value's class, so a test of a class can't be made of one the program
+  // stores such a value in, which is known only now. Of any other Dyn the answer is no.
+  /** @throws {CompileError} */
+  private dynTested(this: Mut<this>) {
+    if (this.tables.dynTests.length === 0) return;
+    const byKey = this.tables.typing.typesByKey();
+    let stored: { held: Type; dyn: Type; at: Span | undefined }[] = [];
+    for (const [key, table] of this.tables.dynMembers) {
+      const [held, dyn] = key.split(" ");
+      const [h, d] = [byKey.get(held!), byKey.get(dyn!)];
+      if (h !== undefined && d !== undefined)
+        stored.push({
+          held: h,
+          dyn: this.tables.typing.lower(d),
+          at: table.at !== undefined ? { ...table.at! } : undefined,
+        });
+    }
+    stored.sort(
+      (a, b) => ((a.at?.start ?? 0) as i64) - ((b.at?.start ?? 0) as i64),
+    );
+    const tests = this.tables.dynTests.toSorted(
+      (a, b) => (a.start as i64) - (b.start as i64),
+    );
+    for (const t of tests) {
+      const dyn = this.tables.typing.lower(t.dyn);
+      const kind = t.kind;
+      const found = stored.find(
+        (s) =>
+          s.dyn === dyn &&
+          (typeof kind === "string"
+            ? ofKind(this.tables.typing, s.held, kind)
+            : this.tables.typing.isNamed(s.held, kind)),
+      );
+      if (found === undefined) continue;
+      const shown = this.tables.typing.show(t.dyn);
+      let e = catalogued("E0109", t.message, [shown], t.start, t.end);
+      const at = found!.at;
+      if (at !== undefined)
+        e.notes.push(
+          noted(
+            "check.dynHeldHere",
+            [this.tables.typing.show(found!.held), shown],
+            at!.start,
+            at!.end,
+          ),
+        );
+      throw e;
+    }
   }
 
   // Whether a field written through one Dyn may be the field noted of another. One interface over

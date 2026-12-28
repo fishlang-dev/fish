@@ -5538,3 +5538,23 @@ function main(): void {
 // expect: b 5 c 6
 // expect: 7
 // expect: d
+// case: predicate_given_a_moved_value
+class Tags extends Map<string, i64> {}
+function isTags(x: Tags | string): x is Tags { return x instanceof Map; }
+function which(x: Tags | string): string {
+  if (isTags(x)) return "tags";
+  return "text";
+}
+@noPanic
+function count(x: Tags | string): i64 {
+  if (isTagged(x)) return 1;
+  return 0;
+}
+@noPanic
+function isTagged(x: Tags | string): x is Tags { return x instanceof Map; }
+function main() {
+  console.log(which(new Tags()), which("a"), count(new Tags()), count("a"));
+  console.log(comptime which(new Tags()), comptime which("a"));
+}
+// expect: tags text 1 0
+// expect: tags text

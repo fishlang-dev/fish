@@ -2277,7 +2277,7 @@ export class StdCalls<H extends CodegenHost> {
       index < e.args.length ? e.args[index]! : undefined;
     if (arg === undefined || (arg.kind !== "ident" && arg.kind !== "member"))
       return;
-    if (arg.kind === "member" && this.host.cur().consumes.has(arg.id)) return;
+    if (this.host.cur().consumes.has(arg.id)) return;
     let v: string, whole: Type;
     let changed = false;
     // Read as it is held, not as the `unknown` the call was lent, nor as what a check before left.

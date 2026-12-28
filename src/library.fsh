@@ -102,7 +102,7 @@ import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 import { Coercion } from "./coercion.fsh";
-import { lookedAt } from "./unions.fsh";
+import { lookedAt, testsDyns } from "./unions.fsh";
 import type { Arenas, InstanceId, Narrowing } from "./arenas.fsh";
 
 // What each explicit panic says before its message.
@@ -3348,6 +3348,10 @@ export class Library<C extends Context> {
       );
     if (held !== t && r?.kind === "union")
       throw unsupported("unsupported.isRawJsonThroughReferences", v);
+    testsDyns(this.ctx, held, "RawJSON", "expr.jsonIsRawUnknown", {
+      start: v.start,
+      end: v.end,
+    });
     this.ctx.tables().kindTests.setId(e.id, "RawJSON");
     return { type: "boolean", what: "'JSON.isRawJSON'" };
   }

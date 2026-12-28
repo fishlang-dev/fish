@@ -816,8 +816,9 @@ export type ClassInfo = {
 export type Told = {
   // The Dyns it stores values in, by their keys in the program's `dynMembers`.
   stores: Map<string, DynTable>;
-  // The fields it writes through a Dyn.
-  dynSets: DynSet[];
+  // The fields it writes through a Dyn, and the tests of a value's class it makes of what may be
+  // one: together, since every instance holds this.
+  dynUses: (DynSet | DynTest)[];
   // The fields of the values it stores in Dyns that take less than the interface's.
   dynNarrower: DynNarrower[];
   // The types of the values it may put in an `unknown`.
@@ -850,11 +851,21 @@ export type DynNarrower = {
   end: usize;
 };
 
+// A test, refused with `message`, of whether what may be a `dyn` is a `kind`: a class, or an
+// error or a RawJSON.
+export type DynTest = {
+  dyn: DynType;
+  kind: ClassType | "Map" | "Set" | "Error" | "RawJSON";
+  message: string;
+  start: usize;
+  end: usize;
+};
+
 // What a body not checked yet says.
 export function untold(): Told {
   return {
     stores: new Map<string, DynTable>(),
-    dynSets: [],
+    dynUses: [],
     dynNarrower: [],
     holds: [],
     writes: [],
@@ -865,10 +876,11 @@ export function untold(): Told {
 
 // What a type's Dyn runs: each method's instance, each field's getter and setter (none for a
 // field), and what '.clone()' runs: the class's own `clone`, the compiler's copy, or nothing when
-// the type can't be cloned.
+// the type can't be cloned. `at` is where the program first puts an object or instance in one.
 export type DynTable = {
   methods: (InstanceId | undefined)[];
   fields: (InstanceId | undefined)[];
   clone: InstanceId | "copy" | undefined;
   setters?: (InstanceId | undefined)[];
+  at?: Span;
 };

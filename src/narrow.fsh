@@ -3,6 +3,7 @@ import type { CompileError } from "./diag.fsh";
 import type { Expr } from "./parser.fsh";
 import type { Tables, Kind, Verdict } from "./compilation.fsh";
 import {
+  EMBEDDED,
   isInteger,
   isNumeric,
   range,
@@ -71,9 +72,18 @@ export function ofKind(typing: Ref<Typing>, t: Type, kind: Kind): boolean {
     const rc = typing.rec(c);
     return rc.kind === "class" && rc.raw === true;
   }
-  return kind === "Array"
-    ? r.kind === "array"
-    : r.kind === "map" && r.set === (kind === "Set");
+  if (kind === "Array") return r.kind === "array";
+  if (r.kind === "map") return r.set === (kind === "Set");
+  // A class extending Map or Set is one, itself or through its bases.
+  let c: Type | undefined = r.kind === "ref" ? typing.unfold(r.to) : held;
+  while (c !== undefined && typeof c !== "string") {
+    const x = typing.rec(c);
+    if (x.kind !== "class") return false;
+    const inner = x.fields.find((f) => f.name === EMBEDDED);
+    if (inner !== undefined) return ofKind(typing, inner.type, kind);
+    c = x.base;
+  }
+  return false;
 }
 
 // Whether a type is one `Error.isError` holds for: std's Error, TypeError or AggregateError, or
