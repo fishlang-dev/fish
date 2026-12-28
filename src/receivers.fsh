@@ -305,10 +305,11 @@ export class Receivers<C extends Context> {
       kindOf(this.typing(), given) === "function"
         ? this.ctx.tables().typing.stored(given)
         : given;
-    const throws =
+    let throws =
       written.throws !== undefined
         ? this.ctx.resolveWith(written.throws, joinedScope(scope, bindings))
         : undefined;
+    if (throws !== undefined) throws = this.ctx.tables().typing.stored(throws);
     return { type: returns, throws, what: name };
   }
 

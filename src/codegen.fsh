@@ -1525,11 +1525,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   }
 
   // Empties the tables of an emitted instance that only its own emission reads, which the comptime
-  // interpreter never does, so they go once its function is written rather than with the rest.
+  // interpreter never does, so they go once its function is written rather than with the rest. It
+  // does read the raises of a function wrapping an error in one, to wrap it too, so those stay.
   releaseEmitted(this: Mut<this>, i: InstanceId) {
     let x = this.tables.arenas.instanceMut(i);
+    let wraps = false;
+    for (const r of x.raises.values()) if (r.via !== undefined) wraps = true;
     x.borrowsFrom = new NodeMap<Expr, Expr[]>();
-    x.raises = new NodeMap<Expr | Stmt, Raise>();
+    if (!wraps) x.raises = new NodeMap<Expr | Stmt, Raise>();
     x.caught = new NodeMap<Stmt, Type>();
     x.consumes = new Set<usize>();
     x.copiesOut = new NodeSet<Expr>();
@@ -4833,6 +4836,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       return this.conversions().lend(field, kept, type);
     }
     if (kind !== "object" && kind !== "class") return undefined;
+    const kept = this.tables.typing.field(
+      holder as ObjectType | ClassType,
+      e.name,
+    )?.type;
+    // An optional field left out has no place: a check keeps the code lending it from running.
+    if (kept === undefined) return undefined;
     const at = own ?? this.borrowedAs(e.object, holder, mutable);
     const field = this.temp();
     const path = this.tables.typing
@@ -4842,10 +4851,6 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.emit(
       `${field} = getelementptr ${this.llvm(holder)}, ptr ${at}, i32 0, ${path}`,
     );
-    const kept = this.tables.typing.field(
-      holder as ObjectType | ClassType,
-      e.name,
-    )!.type;
     return this.conversions().lend(field, kept, type);
   }
 

@@ -541,3 +541,133 @@ function main() {
 // expect: wrapped plain
 // expect: drop held
 // expect: wrapped held
+// case: throws_wrapped_while_compiling
+// Comptime code wraps an error with its class's static from, once, wherever it is raised.
+class DbError { constructor(public message: string) {} }
+class ApiError implements From<DbError> {
+  constructor(public message: string) {}
+  static from(e: DbError): ApiError { return new ApiError(`db: ${e.message}`) }
+}
+class Failed implements From<ApiError> {
+  constructor(public message: string) {}
+  static from(e: ApiError): Failed { return new Failed(`failed (${e.message})`) }
+}
+type Loose = { message: string; code?: i64 }
+class Coded implements From<Loose> {
+  constructor(public message: string) {}
+  static from(e: Loose): Coded { return new Coded(`${e.message} ${e.code ?? -1}`) }
+}
+class Row {
+  constructor(public n: i64) {}
+  get id(): i64 throws DbError { return find(this.n) }
+}
+function find(n: i64): i64 throws DbError {
+  if (n > 0) throw new DbError(`no ${n}`)
+  return n
+}
+function* rows(n: i64): Generator<i64> throws DbError { yield 0; yield find(n) }
+function called(n: i64): i64 throws ApiError { return 1 + find(n) }
+function thrown(n: i64): i64 throws ApiError { throw new DbError(`thrown ${n}`) }
+function got(n: i64): i64 throws ApiError { return new Row(n).id }
+function read(n: i64): i64 throws ApiError {
+  let sum = 0
+  for (const x of rows(n)) sum += x
+  return sum
+}
+function finished(n: i64): i64 throws ApiError {
+  try { return find(n) } finally { n = 0 }
+}
+function twice(n: i64): i64 throws Failed { return called(n) }
+function coded(n: i64): i64 throws Coded { return find(n) }
+function all(n: i64): string {
+  let said = ""
+  try { called(n) } catch (e) { said += e.message + "; " }
+  try { thrown(n) } catch (e) { said += e.message + "; " }
+  try { got(n) } catch (e) { said += e.message + "; " }
+  try { read(n) } catch (e) { said += e.message + "; " }
+  try { finished(n) } catch (e) { said += e.message + "; " }
+  try { twice(n) } catch (e) { said += e.message + "; " }
+  try { coded(n) } catch (e) { said += e.message }
+  return said
+}
+const made = comptime all(4)
+function main() {
+  print(all(4))
+  print(made)
+  // Read once the functions it calls are compiled.
+  print(comptime all(5))
+}
+// expect: db: no 4; db: thrown 4; db: no 4; db: no 4; db: no 4; failed (db: no 4); no 4 -1
+// expect: db: no 4; db: thrown 4; db: no 4; db: no 4; db: no 4; failed (db: no 4); no 4 -1
+// expect: db: no 5; db: thrown 5; db: no 5; db: no 5; db: no 5; failed (db: no 5); no 5 -1
+// case: throws_wrapped_uncaught_while_compiling
+// An error comptime code lets out is the wrapped one.
+class DbError { constructor(public message: string) {} }
+class ApiError implements From<DbError> {
+  constructor(public message: string) {}
+  static from(e: DbError): ApiError { return new ApiError(`db: ${e.message}`) }
+}
+function find(): i64 throws DbError { throw new DbError("gone") }
+function get(): i64 throws ApiError { return find() }
+function main() { print(comptime get()) }
+// error: this comptime code threw an error it didn't catch: ApiError: db: gone
+// case: throws_function
+// A function thrown is a stored callable, which a catch may call, keep and throw again.
+class Wrapped implements From<() => string> {
+  constructor(public message: string) {}
+  static from(e: () => string): Wrapped { return new Wrapped(`wrapped ${e()}`) }
+}
+interface Job { run(): i64 throws () => string }
+class Named { run(): i64 throws () => string { throw () => "method" } }
+function hi(): string { return "hi" }
+function named(): i64 throws () => string { throw hi }
+function owned(n: i64): i64 throws () => string {
+  const s = `owned ${n}`
+  throw () => s
+}
+function again(): i64 throws () => string {
+  try { return owned(2) } catch (e) { throw e }
+}
+function given(): i64 throws (n: i64) => string { throw (n) => `given ${n}` }
+function passed(f: () => string): i64 throws () => string { throw f }
+function wraps(): i64 throws Wrapped { return named() }
+async function later(): Promise<i64> throws () => string { throw () => "later" }
+function via(job: Job): string {
+  try { job.run() } catch (e) { return e() }
+  return "none"
+}
+function calls(f: () => i64 throws () => string): string {
+  try { f() } catch (e) { return e() }
+  return "none"
+}
+async function main() {
+  try { named() } catch (e) { const f = e; print(f(), f()) }
+  let kept: (() => string)[] = []
+  try { owned(1) } catch (e) { kept.push(e) }
+  print(kept[0]!())
+  try { again() } catch (e) { print(e()) }
+  try { given() } catch (e) { print(e(3)) }
+  try { passed(() => "passed") } catch (e) { print(e()) }
+  try { wraps() } catch (e) { print(e.message) }
+  try { await later() } catch (e) { print(e()) }
+  print(via(new Named()), calls(named))
+}
+// expect: hi hi
+// expect: owned 1
+// expect: owned 2
+// expect: given 3
+// expect: passed
+// expect: wrapped hi
+// expect: later
+// expect: method hi
+
+// case: throws_promise
+async function four(): Promise<i64> { await sleep(1); return 4 }
+function direct(): i64 throws Promise<i64> { throw four() }
+function named(): i64 throws Promise<i64> { const p = four(); throw p }
+async function main() {
+  try { direct() } catch (e) { print(await e) }
+  try { named() } catch (e) { print(await e) }
+}
+// expect: 4
+// expect: 4

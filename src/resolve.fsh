@@ -1216,7 +1216,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   ): Type | undefined {
     if (t.throws === undefined) return undefined;
     const thrown: Ref<TypeNode> = t.throws;
-    const error = this.resolveType(t.throws!);
+    const named = this.resolveType(t.throws!);
+    const error = this.host.tables.typing.stored(named);
     if (error === "void")
       throw catalogued(
         "E0118",
@@ -3183,6 +3184,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
             ? this.resolveType(returns)
             : this.givenBack(returns);
         if (m.throws !== undefined) throws = this.resolveType(m.throws);
+        if (throws !== undefined)
+          throws = this.host.tables.typing.stored(throws);
       } finally {
         this.host.resolverState.scope = outer;
       }
@@ -3323,6 +3326,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       for (const p of m.params) params.push(this.paramType(p));
       result = this.givenBack(m.returns!);
       if (m.throws !== undefined) throws = this.resolveType(m.throws!);
+      if (throws !== undefined) throws = this.host.tables.typing.stored(throws);
     } finally {
       this.host.resolverState.scope = outer;
     }

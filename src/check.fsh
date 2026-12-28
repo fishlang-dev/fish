@@ -51,6 +51,7 @@ import {
   withFixes,
   writtenIn,
   type Fix,
+  type Note,
 } from "./diag.fsh";
 import { taint } from "./taint.fsh";
 import { declaringName, refuseUnstable, warnings } from "./warnings.fsh";
@@ -4461,10 +4462,12 @@ class Checker
           arrow.throws !== undefined
             ? { start: arrow.throws!.start, end: arrow.throws!.end }
             : undefined;
-        const thrown =
+        const named =
           arrow.throws !== undefined
             ? this.resolveType(arrow.throws!)
             : undefined;
+        const thrown =
+          named !== undefined ? this.tables.typing.stored(named) : undefined;
         const wanted = this.recOf(want);
         const allowed = wanted?.kind === "function" ? wanted.throws : undefined;
         if (
@@ -7490,7 +7493,9 @@ class Checker
     if (throws === undefined) return undefined;
     const written = cloneTypeNode(throws);
     const scope = copyScope(this.tables.arenas.instanceOf(id).bindings);
-    return this.resolver().resolveIn(scope, written);
+    // A function thrown is a stored callable, as one given back is.
+    const thrown = this.resolver().resolveIn(scope, written);
+    return this.tables.typing.stored(thrown);
   }
 
   /** @throws {CompileError} */
@@ -8590,7 +8595,8 @@ class ClassMembers implements Members {
     const written = cloneTypeNode(throws);
     const def = this.cx.definition(id);
     const scope = this.cx.instancing().scopeOf(def);
-    return this.cx.resolver().resolveIn(scope, written);
+    const thrown = this.cx.resolver().resolveIn(scope, written);
+    return this.cx.tables.typing.stored(thrown);
   }
 
   /** @throws {CompileError} */
@@ -9163,12 +9169,14 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       this.f().throws === undefined
         ? undefined
         : cloneTypeNode(this.f().throws!);
-    this.state.errorType =
+    const thrown =
       throwsNode !== undefined
         ? this.cx.resolver().resolveType(throwsNode)
         : this.state.contextual !== undefined
           ? this.cx.tables.typing.rec(this.state.contextual).throws
           : undefined;
+    this.state.errorType =
+      thrown !== undefined ? this.cx.tables.typing.stored(thrown) : undefined;
     // What std's async functions await of the futures they are given, they throw as their own.
     if (this.f().async === true && this.f().closure === undefined)
       this.state.errorType = this.futuresThrow(this.state.errorType);
@@ -9640,6 +9648,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       [...this.cx.classes.keys(), ...this.cx.templates.keys()],
       at,
     );
+  }
+
+  /** @throws {CompileError} */
+  askedFor(this: Mut<this>): Note[] {
+    return this.cx.instancing().askedFor(this.state.instanceId);
   }
 
   /** @throws {CompileError} */
@@ -13508,12 +13521,28 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     span: { start: usize; end: usize },
     thrownValue: Ref<Expr>,
   ): void {
+    const errorType =
+      this.state.handlers.length === 0 ? this.state.errorType : undefined;
+    if (errorType !== undefined) this.exprs().expect(thrownValue, errorType);
     const type = this.exprs().value(thrownValue);
-    const errorType = this.state.errorType;
+    // A function or a future thrown goes into the boxed one the clause names, as one returned does, a
+    // parameter's by the function type it is written as.
+    const r = this.cx.recOf(type);
+    const thrown = r?.kind === "param" ? (r.bound ?? type) : type;
+    const t = this.cx.recOf(thrown);
+    const promise =
+      t?.kind === "future"
+        ? this.cx.tables.typing.promiseInterface(t.gives, t.throws)
+        : undefined;
+    const held =
+      promise !== undefined
+        ? this.cx.tables.typing.stored(promise)
+        : t?.kind === "closure" || t?.kind === "function"
+          ? this.cx.tables.typing.heldArgument(thrown)
+          : type;
     const into =
       errorType !== undefined &&
-      this.state.handlers.length === 0 &&
-      (this.cx.tables.typing.fits(type, errorType) ||
+      (this.cx.tables.typing.fits(held, errorType) ||
         this.exprs().adapt(thrownValue, errorType));
     if (into)
       this.exprs().coerceAs(

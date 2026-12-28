@@ -333,6 +333,8 @@ export const ENGLISH: Record<string, string> = {
     "cannot {0} '{1}' because '{2}' is shared between threads; change it inside '{2}.update(...)'",
   "expr.changeHeldAs":
     "cannot {0} '{1}' here: this call's argument holds '{2}' there, and what is written as '{3}' may not be one; give the parameter's field the type '{2}'",
+  "expr.changeLeftOut":
+    "cannot {0} '{1}' here: in this call '{2}' is a '{3}', which has no '{4}' to change; pass a value whose type has '{4}'",
   "expr.changeInUnknown":
     "can't change '{0}' in place here, since an 'unknown' may hold a number as another kind than the one it is read as; assign it a new value instead, as in '{0} = {0} + 1'",
   "expr.changeThroughRef":

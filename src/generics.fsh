@@ -1805,8 +1805,7 @@ export class Instancing<H extends InstancingHost> {
       if (startedAtCalls(this.host.tables.typing, own, bound) !== own)
         return undefined;
       // One leaving out an optional field is copied into the parameter's type, as an argument is.
-      const held = this.host.tables.typing.lower(own);
-      const missing = lacks(this.host.tables.typing, held, bound);
+      const missing = lacks(this.host.tables.typing, own, bound);
       const stands = missing !== undefined && missing !== "" ? bound : own;
       bindings.set(
         "#0",
@@ -2631,6 +2630,20 @@ function lacks(
   if (typeof from === "string" || typeof to === "string") return undefined;
   const r = typing.rec(to);
   if (r.kind !== "object") return undefined;
+  // A type parameter offers its bound's fields, which the type it stands for, or one member of a
+  // union it stands for, may leave out.
+  const own = typing.rec(from);
+  if (own.kind === "param" && own.concrete !== undefined) {
+    const stands = typing.unfold(own.concrete);
+    const held = typing.recOf(stands);
+    if (held?.kind === "object" || held?.kind === "class")
+      return lacks(typing, stands, to, path);
+    if (held?.kind === "union")
+      for (const m of held.members) {
+        const missing = lacks(typing, typing.unfold(m), to, path);
+        if (missing !== undefined) return missing;
+      }
+  }
   for (const f of r.fields) {
     const found = typing.field(from, f.name);
     const at = `${path}${f.name}`;
@@ -3041,9 +3054,11 @@ function implicitArgument<H extends InstancingHost>(
   }
   // A value leaving out an optional field is copied into the parameter's type, which fills
   // it in empty; a written reference can't be, but an inferred one reads a filled-in copy, as
-  // the owned parameter it stands for took one.
+  // the owned parameter it stands for took one. What a type parameter stands for was checked
+  // against its bound, so a reference to it is taken as it is, the field read as empty.
   const missing = lacks(host.tables.typing, type, bound);
-  if (missing !== undefined && missing !== "" && borrowed && !inferred)
+  if (borrowed && !inferred && missing !== undefined && missing !== "") {
+    if (t?.kind === "param") return type;
     throw catalogued(
       "E0101",
       host.tables.typing.kindOf(type) === "union"
@@ -3057,6 +3072,7 @@ function implicitArgument<H extends InstancingHost>(
       arg.start,
       arg.end,
     );
+  }
   return arg.kind === "object" || (missing !== undefined && missing !== "")
     ? bound
     : type;
