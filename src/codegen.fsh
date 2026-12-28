@@ -3283,7 +3283,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return undefined;
   }
 
-  // A union of numbers as one number type: whichever it holds, converted.
+  // A union as one number type: whichever number it holds, converted. Whoever asks has ruled out
+  // its members that aren't numbers.
   numberOf(this: Mut<this>, v: string, union: UnionType, to: Numeric): string {
     const members = this.tables.typing.rec(union).members.slice();
     const tag = this.temp();
@@ -3291,14 +3292,22 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const done = this.label();
     let arms: string[] = [];
     for (let i: usize = 0; i < members.length; i++) {
+      if (!this.tables.typing.castsTo(members[i]!, to)) continue;
       const [here, next, is] = [this.label(), this.label(), this.temp()];
       this.emit(`${is} = icmp eq i32 ${tag}, ${i}`);
       this.emit(`br i1 ${is}, label %${here}, label %${next}`);
       this.startBlock(here);
       const m = members[i]!;
-      const held = this.convert(v, union, m);
-      const base = this.numberBase(m)!;
-      const n = this.numbers().cast(held, base, to);
+      const base = this.numberBase(m);
+      // A literal's value is in its type alone, not in the union.
+      const literal = this.tables.typing.recOf(m);
+      const value = literal?.kind === "literal" ? literal.value : undefined;
+      const held =
+        typeof value === "bigint" ? `${value}` : this.convert(v, union, m);
+      const n =
+        base === undefined
+          ? this.numbers().bigTo(held, to)
+          : this.numbers().cast(held, base, to);
       arms.push(`[ ${n}, %${this.block} ]`);
       this.emit(`br label %${done}`);
       this.startBlock(next);

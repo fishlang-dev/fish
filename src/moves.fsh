@@ -12075,7 +12075,12 @@ function narrowsUnion(
   if (typeof lowered === "string" || typing.kindOf(lowered) !== "union")
     return false;
   const target = typing.lower(to);
-  return lowered !== target && !typing.fits(lowered, target);
+  return (
+    lowered !== target &&
+    !typing.fits(lowered, target) &&
+    (instance.refinedAs?.hasId(e.id) === true ||
+      !typing.castConverts(lowered, target))
+  );
 }
 
 function transparent(

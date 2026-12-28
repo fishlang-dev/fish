@@ -45,6 +45,7 @@ import {
   idOf,
   isFloat,
   isInteger,
+  range as integerRange,
   literalText,
   range as rangeOf,
   refinementWants,
@@ -3741,8 +3742,8 @@ class JsEmitter {
     }
   }
 
-  // A union's value read as some of its members, checked to be one. A union of numbers cast to a
-  // number is converted from whichever it holds.
+  // A union's value read as some of its members, checked to be one. One cast to a number is
+  // converted from whichever number it holds.
   /** @throws {CompileError} */
   narrowed(
     this: Mut<this>,
@@ -3754,16 +3755,7 @@ class JsEmitter {
     const from = this.givenBy(inner)!;
     const to = this.typeOf(e)!;
     const place = this.place({ start: e.start, end: e.end });
-    if (this.checked.tables.numericAs.has(e)) {
-      const held = this.leaves(from).map((l) => this.plain(l.held)!);
-      const kind = held.every((t) => isFloat(t))
-        ? "f64"
-        : held.some((t) => isFloat(t))
-          ? ""
-          : "i128";
-      this.told = true;
-      return `$fsh.num(${text}, "${kind}", ${JSON.stringify(this.plain(to))}, ${place})`;
-    }
+    const number = this.checked.tables.typing.numberIn(this.plain(to)!);
     const kept = this.membersOf(to);
     const inside = this.membersOf(this.stripped(to));
     let are: boolean[] = [];
@@ -3773,13 +3765,50 @@ class JsEmitter {
         kept.includes(l.member) ||
           inside.includes(l.member) ||
           inside.includes(l.held) ||
-          kept.includes(unfolded),
+          kept.includes(unfolded) ||
+          (number !== undefined &&
+            this.checked.tables.typing.castsTo(l.held, number)),
       );
     }
     const asked = this.asked(from, are, to);
-    if (asked === undefined) return text;
+    if (asked !== undefined) this.told = true;
+    const one =
+      asked === undefined
+        ? text
+        : `$fsh.narrow(${text}, ${this.shape(from, from, true)}, ${asked}, ${JSON.stringify(reason)}, ${place})`;
+    if (
+      number === undefined ||
+      !this.checked.tables.typing.castConverts(this.stripped(from), number)
+    )
+      return one;
+    const held = this.leaves(from).map((l) => l.held);
+    const float = held.find((t) => isFloat(this.plain(t)!));
+    const lost =
+      float !== undefined && isInteger(number)
+        ? held.find((t) => this.wraps(t, number as Integer))
+        : undefined;
+    if (lost !== undefined)
+      throw this.refused("castOfNumbers", { start: e.start, end: e.end }, [
+        this.checked.tables.typing.show(this.plain(float)!),
+        this.checked.tables.typing.show(this.plain(lost)!),
+        this.checked.tables.typing.show(number),
+      ]);
     this.told = true;
-    return `$fsh.narrow(${text}, ${this.shape(from, from, true)}, ${asked}, ${JSON.stringify(reason)}, ${place})`;
+    const big = kept.includes("bigint");
+    return `$fsh.num(${one}, ${float !== undefined}, ${JSON.stringify(number)}, ${place}, ${big})`;
+  }
+
+  // Whether `t` is an integer held as a JavaScript number that a cast to `to` may wrap, where a
+  // float of the same value, which JavaScript can't tell from it, would stop at the nearest `to`.
+  wraps(t: Type, to: Integer): boolean {
+    const r = this.checked.tables.typing.recOf(t);
+    const plain = this.plain(t)!;
+    if (!isInteger(plain) || heldAs(plain) === "big") return false;
+    let [lo, hi] = integerRange(plain);
+    if (r?.kind === "literal" && typeof r.value === "bigint")
+      [lo, hi] = [r.value, r.value];
+    const [least, most] = integerRange(to);
+    return lo < least || hi > most;
   }
 
   // A type predicate's call, its answer checked against the argument it narrows, as native code

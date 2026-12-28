@@ -3794,3 +3794,48 @@ function main() {
   );
   removed(dir);
 });
+
+test("a number in a union is cast as its own type under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const dir = builtJs(
+    `function a(x: i32 | f64): i32 { return x as i32; }
+function b(x: u8 | f64 | string): u8 { return x as u8; }
+function c(x: f32 | bigint): u8 { return x as u8; }
+function d(x: i32 | i64): u8 { return x as u8; }
+function e(x: i32 | i64 | string | null): i64 | string | null { return x as i64 | string | null; }
+function f(x: u64 | f64): u8 { return x as u8; }
+function g(x: i32 | f64): f64 { return x as f64; }
+function main() {
+  console.log(a(1e10), a(2.9), a(-3 as i32), b(-5.0), b(300.0), b(7 as u8));
+  console.log(c(300.0 as f32), c(300n), d(300), e(4 as i32), e("s"), e(null));
+  console.log(f(300 as u64), f(300.0), 1.0 / g(-0.0));
+}
+`,
+    [],
+  );
+  const ran = node(dir, "main.js");
+  same(
+    ran.out,
+    "2147483647 2 -3 0 255 7\n255 44 44 4 s null\n44 255 -Infinity\n",
+    `node's output, with stderr ${ran.err}`,
+  );
+  removed(dir);
+});
+
+test("a js build refuses a cast that would differ for an integer and a float it can't tell apart", () => {
+  const err = refusal(
+    `function byte(x: i64 | f64): u8 { return x as u8; }
+function main() {
+  console.log(byte(300), byte(300.0));
+}
+`,
+  );
+  assert(
+    err.includes(
+      "main.fsh:1:42: error[E0803]: 'as' can't convert this value on the js target",
+    ),
+    `stderr:\n${err}`,
+  );
+});

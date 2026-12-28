@@ -2751,6 +2751,41 @@ export class Typing {
     return r?.kind === "brand" ? r.base : t;
   }
 
+  // Whether a cast to the number type `to` converts a union's member `m`, as a cast of that member
+  // alone does, rather than stopping at it: a number, a numeric enum's member or a bigint does. A
+  // boolean is told apart from a number instead, though one cast alone gives 0 or 1.
+  castsTo(m: Type, to: Type): boolean {
+    if (!isNumeric(to)) return false;
+    const held = this.unbranded(this.unfold(m));
+    if (isNumeric(held) || held === "bigint") return true;
+    const r = this.recOf(held);
+    return r?.kind === "literal" && typeof r.value === "bigint";
+  }
+
+  // Whether a cast of the union `from` to `to` converts what it holds, rather than only picking out
+  // the member that is a `to`.
+  castConverts(from: Type, to: Type): boolean {
+    const r = this.recOf(from);
+    return (
+      r?.kind === "union" &&
+      r.members.some((m) => m !== to && this.castsTo(m, to))
+    );
+  }
+
+  // The number type a cast to `to` converts to: `to` itself, or the only one a union has.
+  numberIn(to: Type): Type | undefined {
+    const r = this.recOf(to);
+    if (r?.kind !== "union") return isNumeric(to) ? to : undefined;
+    let found: Type | undefined = undefined;
+    for (const m of r.members) {
+      const held = this.unbranded(this.unfold(m));
+      if (!isNumeric(held) || held === found) continue;
+      if (found !== undefined) return undefined;
+      found = held;
+    }
+    return found;
+  }
+
   // The base every one of a union's plain brands shares, as a union of kinds of id has, when
   // they share one: it works as that base, as each member would.
   private brandsBase(members: Type[]): Type | undefined {

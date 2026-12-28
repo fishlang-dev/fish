@@ -189,25 +189,38 @@ export class Evaluation<H extends CodegenHost> {
         // A widening 'as' is its operand, converted by the coercion the checker gave it.
         if (this.numbers().widens(e)) return this.host.value(e.expr, true);
         if (
+          refined === undefined &&
           this.host.kindOf(from) === "union" &&
-          this.host.tables.numericAs.has(e) &&
-          isNumeric(to) &&
-          this.host.tables.typing
-            .rec(from as UnionType)
-            .members.every((m) => this.host.numberBase(m) !== undefined)
+          this.host.tables.typing.castConverts(from, to)
         ) {
+          const union = from as UnionType;
           const held = this.host.value(e.expr, false);
-          return this.host.numberOf(held, from as UnionType, to as Numeric);
+          const others = this.host.tables.typing
+            .rec(union)
+            .members.filter((m) => !this.host.tables.typing.castsTo(m, to));
+          if (others.length > 0) {
+            const other = new Conversions(this.host).holds(held, union, others);
+            new Lowering(this.host).panicIf(
+              other,
+              `'as ${this.host.tables.typing.show(to)}' failed: union held another member`,
+              { start: e.start, end: e.end },
+            );
+          }
+          return this.host.numberOf(held, union, to as Numeric);
         }
         if (new Conversions(this.host).toldByValue(from, to))
           return this.valuedAs(e, from, to);
         if (this.host.kindOf(from) === "union") {
           const taken = this.host.fresh(e.expr) && !this.host.known.has(e.expr);
-          const v = this.host.value(e.expr, taken);
-          const held = taken && this.holding(v, from);
+          const given = this.host.value(e.expr, taken);
           const declared = this.host.recOf(to);
           const kept = declared?.kind === "union" ? declared.members : [to];
           const union = from as UnionType;
+          const v =
+            declared?.kind === "union"
+              ? this.renumbered(given, union, to)
+              : given;
+          const held = taken && this.holding(v, from);
           const rejected = this.host.tables.typing
             .rec(union)
             .members.filter(
@@ -1580,6 +1593,44 @@ export class Evaluation<H extends CodegenHost> {
     );
   }
 
+  // A union cast to one with a single number type, any other number it holds made that one first.
+  private renumbered(
+    this: Mut<this>,
+    v: string,
+    union: UnionType,
+    to: Type,
+  ): string {
+    const number = this.host.tables.typing.numberIn(to);
+    const members = this.host.tables.typing.rec(union).members.slice();
+    if (number === undefined || !members.includes(number)) return v;
+    const others = members.filter(
+      (m) => this.host.tables.typing.castsTo(m, number) && !this.kept(m, to),
+    );
+    if (others.length === 0) return v;
+    const other = new Conversions(this.host).holds(v, union, others);
+    const [convert, done] = [this.host.label(), this.host.label()];
+    const before = this.host.block;
+    this.host.emit(`br i1 ${other}, label %${convert}, label %${done}`);
+    this.host.startBlock(convert);
+    const n = this.host.numberOf(v, union, number as Numeric);
+    const made = this.host.convert(n, number, union);
+    const after = this.host.block;
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(done);
+    const result = this.host.temp();
+    this.host.emit(
+      `${result} = phi ${this.host.llvm(union)} [ ${v}, %${before} ], [ ${made}, %${after} ]`,
+    );
+    return result;
+  }
+
+  private kept(m: Type, to: Type): boolean {
+    const members = membersOf(this.host.tables.typing, to);
+    return (
+      members.includes(m) || members.includes(this.host.tables.typing.unfold(m))
+    );
+  }
+
   // Checks the base value at `at` against the refinement `e` makes of it.
   private checkPlace(
     this: Mut<this>,
@@ -1760,7 +1811,11 @@ export class Evaluation<H extends CodegenHost> {
     to: Type,
   ): string {
     const taken = this.host.fresh(e.expr) && !this.host.known.has(e.expr);
-    const v = this.host.value(e.expr, taken);
+    const given = this.host.value(e.expr, taken);
+    const v =
+      this.host.kindOf(from) === "union" && this.host.kindOf(to) === "union"
+        ? this.renumbered(given, from as UnionType, to)
+        : given;
     const held = taken && this.holding(v, from);
     const is = new Conversions(this.host).holdsWhere(v, from, {
       by: "gives",
