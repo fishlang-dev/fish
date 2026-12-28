@@ -9017,3 +9017,182 @@ function part<T extends { n: Part }>(w: T): Part {
 function main() {
   console.log(part({ n: whole("a", 1) }).next!.v);
 }
+// case: dispose_field_moved_out_through_a_bang
+// expect: a1 a2
+// expect: kept a
+// expect: b1
+// expect: c1
+// expect: d1 d
+// expect: end
+// expect: drop d1
+// expect: drop c1
+// expect: drop b1
+// expect: drop b2
+// expect: drop a2
+// expect: drop a1
+// A field moved out through a '!', an 'as' or a wrapper on a parameter leaves its place empty.
+class Res {
+  k: string;
+  constructor(k: string) {
+    this.k = k;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("drop " + this.k);
+  }
+}
+type Pair = { x: Res; y: Res };
+type Holder = { pair: Pair | null; name: string };
+type Tagged = { of: { k: "p"; x: Res } | { k: "q"; n: i64 }; name: string };
+function holder(k: string): Holder {
+  return { pair: { x: new Res(k + "1"), y: new Res(k + "2") }, name: k };
+}
+function wrapped(h: { x: Res }): Res {
+  return (h as { x: Res }).x;
+}
+function main() {
+  const a = holder("a");
+  const x = a.pair!.x;
+  const y = a.pair!.y;
+  console.log(x.k, y.k);
+  console.log("kept", a.name);
+  const b = holder("b");
+  const bx = b.pair!.x;
+  console.log(bx.k);
+  const c = wrapped({ x: new Res("c1") });
+  console.log(c.k);
+  const t: Tagged = { of: { k: "p", x: new Res("d1") }, name: "d" };
+  const d = (t.of as { k: "p"; x: Res }).x;
+  console.log(d.k, t.name);
+  console.log("end");
+}
+// case: dispose_field_returned_through_a_bang
+// expect: drop p2
+// expect: p1
+// expect: drop p1
+class Res {
+  k: string;
+  constructor(k: string) {
+    this.k = k;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("drop " + this.k);
+  }
+}
+type Holder = { pair: { x: Res; y: Res } | null };
+function first(h: Holder): Res {
+  return h.pair!.x;
+}
+function main() {
+  const r = first({ pair: { x: new Res("p1"), y: new Res("p2") } });
+  console.log(r.k);
+}
+// case: dispose_recursive_field_moved_out_through_a_bang
+// expect: a1 a0
+// expect: drop b0
+// expect: b0
+// expect: drop b1
+// expect: drop b2
+// expect: drop a0
+// expect: drop a1
+// expect: drop a2
+class Res {
+  k: string;
+  constructor(k: string) {
+    this.k = k;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("drop " + this.k);
+  }
+}
+type Node = { v: string; res: Res; next: Node | null };
+type Less = { v: string; next: Node | null };
+function node(k: string, n: i64): Node {
+  return {
+    v: k + n,
+    res: new Res(k + n),
+    next: n === 0 ? null : node(k, n - 1),
+  };
+}
+function main() {
+  const a = node("a", 2);
+  const r = a.next!.res;
+  const rest = a.next!.next;
+  console.log(r.k, rest!.v);
+  const b = node("b", 2);
+  const less: Less | null = b.next!.next;
+  console.log(less!.v);
+}
+// case: dispose_field_moved_out_of_a_borrow_through_a_bang
+// error: 'h.pair!.x' can't be moved out of 'h', which only borrows it
+class Res {
+  k: string;
+  constructor(k: string) {
+    this.k = k;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("drop " + this.k);
+  }
+}
+type Holder = { pair: { x: Res; y: Res } | null };
+function first(h: Ref<Holder>): Res {
+  return h.pair!.x;
+}
+function main() {
+  const h: Holder = { pair: null };
+  console.log(first(h).k);
+}
+// case: dispose_field_moved_out_through_an_as_with_fewer_fields
+// error: moving 'x' out of a value read as a type with fewer fields than it was made with is not supported yet
+class Res {
+  k: string;
+  constructor(k: string) {
+    this.k = k;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("drop " + this.k);
+  }
+}
+type Pair = { x: Res; y: Res };
+function main() {
+  const p: Pair = { x: new Res("x"), y: new Res("y") };
+  const x = (p as { x: Res }).x;
+  console.log(x.k);
+}
+// case: dispose_field_moved_out_through_a_bound_with_fewer_fields
+// error: moving 'x' out of a value read as a type with fewer fields than it was made with is not supported yet
+class Res {
+  k: string;
+  constructor(k: string) {
+    this.k = k;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("drop " + this.k);
+  }
+}
+type Holder = { pair: { x: Res; y: Res } | null };
+function first<T extends { pair: { x: Res } | null }>(h: T): Res {
+  return h.pair!.x;
+}
+function main() {
+  const h: Holder = { pair: { x: new Res("x"), y: new Res("y") } };
+  console.log(first(h).k);
+}
+// case: dispose_field_moved_out_of_a_union_through_a_bang
+// error: moving 'x' out of a value that may be any of several union members is not supported yet, since 'x' is never copied; check which member it holds first
+class Res {
+  k: string;
+  constructor(k: string) {
+    this.k = k;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("drop " + this.k);
+  }
+}
+type A = { k: "a"; x: Res; y: Res };
+type B = { k: "b"; x: Res; name: string };
+function first(h: A | B | null): Res {
+  return h!.x;
+}
+function main() {
+  console.log(first({ k: "a", x: new Res("x"), y: new Res("y") }).k);
+}

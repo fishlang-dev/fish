@@ -483,7 +483,7 @@ export class Transfers<H extends CodegenHost> {
       if (
         raw === undefined &&
         this.host.cur().consumes.has(from.id) &&
-        this.host.lendable(from, false)
+        this.emptiable(from)
       ) {
         raw = this.host.known.get(e) ?? this.host.evaluate(e);
         this.take(from);
@@ -511,6 +511,24 @@ export class Transfers<H extends CodegenHost> {
       )
         return v;
       if (this.emptied(at, get2)) return v;
+      // One held by a value read as a type with fewer fields, or as a union whose members keep it
+      // apart, has no place found for it.
+      if (at.kind === "member" && this.host.cur().consumes.has(at.id)) {
+        const holder = this.host.referent(this.host.typeAt(at.object)!);
+        const whole = this.host.tables.typing.unfold(holder);
+        this.host.deferred(
+          catalogued(
+            "E0801",
+            this.host.kindOf(whole) === "union"
+              ? "transfers.movedFromUnion"
+              : "transfers.movedFromFewerFields",
+            [at.name],
+            e.start,
+            e.end,
+          ),
+        );
+        return v;
+      }
     }
     return e.kind === "string"
       ? v
@@ -606,7 +624,7 @@ export class Transfers<H extends CodegenHost> {
   movesOut(this: Mut<this>, e: Ref<Expr>, at: Ref<Expr>): boolean {
     if (!this.host.cur().consumes.has(at.id)) return false;
     const given = this.host.typeAt(e);
-    if (this.host.moveOnly(given!)) return this.host.lendable(at, false);
+    if (this.host.moveOnly(given!)) return this.emptiable(at);
     const from = this.host.places().movedOutOf(e);
     return from !== undefined && from.id === at.id;
   }
@@ -1119,13 +1137,25 @@ export class Transfers<H extends CodegenHost> {
     return this.host.cur().consumes.has(target.id) ? target : undefined;
   }
 
+  // Whether `e`, which the move check recorded a move out of, names a place to leave empty. A field
+  // that is never copied is one too where a `!` or a narrowing `as` gives what holds it, since no
+  // copy of it could be handed over instead.
+  private emptiable(this: Mut<this>, e: Ref<Expr>): boolean {
+    return (
+      this.host.lendable(e, false) ||
+      (e.kind === "member" &&
+        this.host.moveOnly(this.host.typeAt(e)!) &&
+        this.host.lendable(e, true))
+    );
+  }
+
   // Empties a place a move-only value was moved out of, if the move is recorded on it; whether
   // it did. A variable narrowed to part of its union is emptied at the type it is declared with.
   emptied(this: Mut<this>, e: Ref<Expr>, read: Type): boolean {
     const stored = this.assignedTo(e);
     if (stored !== undefined) return this.emptied(stored, read);
     if (!this.host.cur().consumes.has(e.id)) return false;
-    if (this.host.lendable(e, false)) {
+    if (this.emptiable(e)) {
       this.take(e, read);
       return true;
     }
