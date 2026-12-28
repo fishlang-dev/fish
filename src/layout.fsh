@@ -1136,12 +1136,14 @@ export type Wanted =
   | { by: "category"; name: string }
   | { by: "key"; test: usize }
   | { by: "present" }
-  // With `converts`, so does a number of another kind, or only one the type has exactly.
+  // With `converts`, so does a number of another kind, or only one the type has exactly. With
+  // `doubles`, one an `unknown` holds is a `number` only where it is one exactly.
   | {
       by: "gives";
       type: Type;
       unknown: boolean;
       converts?: "any" | "exact";
+      doubles?: boolean;
     }
   | { by: "left"; type: Type }
   // Not being told by its own value, where only that tells, to be none of a type's parts.
@@ -1259,6 +1261,7 @@ export class Conversions<H extends Slots> {
     if (w.by === "traits")
       return this.host.tables.typing.traitsOf(m, w.parts).length === 0;
     if (!w.unknown) return this.host.tables.typing.fits(m, w.type);
+    if (w.doubles === true && this.convertsTo(m, w) === "f64") return false;
     return (
       this.host.tables.typing.unknownGives(m, w.type) ||
       (this.kindOf(m) === "literal" && this.literalsFor(m, w.type).length > 0)
@@ -2126,12 +2129,14 @@ export class Conversions<H extends Slots> {
     m: Type,
     wanted: Ref<Wanted>,
   ): Type | undefined {
-    if (wanted.by !== "gives" || wanted.converts === undefined)
+    if (wanted.by !== "gives") return undefined;
+    if (wanted.converts === undefined && wanted.doubles !== true)
       return undefined;
     // One out of an `unknown` is read as a literal of the type or as its kind of number, not either.
     if (wanted.unknown && this.literalsFor(m, wanted.type).length > 0)
       return undefined;
-    return this.host.tables.typing.numberInto(m, wanted.type);
+    const into = this.host.tables.typing.numberInto(m, wanted.type);
+    return wanted.converts === undefined && into !== "f64" ? undefined : into;
   }
 
   // Whether the number `v`, held as `from`, is the same number as a `to`.

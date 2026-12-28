@@ -673,6 +673,11 @@ export interface Context {
   lendsWhole(this: Mut<this>, l: LocalId, at: Ref<Expr>): void;
   // Notes a read of a variable as narrowed.
   narrowRead(this: Mut<this>, l: LocalId, at: Ref<Expr>): void;
+  // Notes a read of a variable as the `number` a type predicate said an `unknown` is, or that the
+  // read at a node takes no number out of one.
+  numberRead(this: Mut<this>, l: LocalId, at: usize, read: Type): void;
+  numberUnread(this: Mut<this>, at: usize): void;
+  lentUnknown(this: Mut<this>, e: Ref<Expr>): void;
   // A field's type where a check narrowed its path, noting the read; and a change at a path
   // inside a binding or `this`, which forgets what was known below it.
   narrowedField(this: Mut<this>, e: Ref<Expr>): Type | undefined;
@@ -807,6 +812,10 @@ export interface Context {
   // A float literal only becomes a float type.
   /** @throws {CompileError} */
   adapt(this: Mut<this>, given: Ref<Expr>, to: Type): boolean;
+  // As `adapt`, for a number a parameter takes, or one a guard turned into another kind but that is
+  // held as a `to`.
+  /** @throws {CompileError} */
+  takesNumber(this: Mut<this>, given: Ref<Expr>, to: Type): boolean;
   literalOnly(this: Mut<this>, given: Ref<Expr>, floats: boolean): boolean;
   // What a closure or a generic enum's member is expected to be, from where it goes, since
   // neither can always tell its own type: a closure its parameters', an enum its type arguments.

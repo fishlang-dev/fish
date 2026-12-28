@@ -27,6 +27,7 @@ export interface UnionContext {
   tables(this: Mut<this>): Mut<Tables>;
   types(this: Mut<this>): Mut<SiteTable<Type>>;
   coercions(this: Mut<this>): Mut<SiteTable<Type>>;
+  numberUnread(this: Mut<this>, at: usize): void;
 }
 export interface Union<B extends UnionContext> {
   ctx: Mut<B>;
@@ -389,12 +390,26 @@ export function unionField(
   return typing.unionType(found);
 }
 
+// Whether no value of type `t` is a number, so that comparing one with a value that may be a number
+// asks only what kind of value it is.
+export function noNumber(typing: Mut<Typing>, t: Type): boolean {
+  const low = typing.lower(t);
+  if (typeof low === "string") return !isNumeric(low);
+  const r = typing.rec(low);
+  if (r.kind === "ref") return noNumber(typing, r.to);
+  if (r.kind === "literal")
+    return !isNumeric(typing.baseOf(low as LiteralType));
+  if (r.kind !== "union" || r.unknown === true) return false;
+  return r.members.slice().every((m) => noNumber(typing, m));
+}
+
 // An operand a check only looks at, read through the reference an Option of one holds.
 export function lookedAt<B extends UnionContext>(
   ctx: Mut<B>,
   e: Ref<Expr>,
   t: Type,
 ): Type {
+  ctx.numberUnread(e.id);
   const ref = ctx.tables().typing.optionRef(t);
   if (ref === undefined) return t;
   const to = ctx.tables().typing.rec(ref).to;

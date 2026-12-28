@@ -553,6 +553,7 @@ export class Coercion<C extends Context> {
       this.ctx.instance().narrowedFields?.has(side) === true
     ) {
       this.ctx.exprsState.asDeclared.add(side.id);
+      this.ctx.numberUnread(side.id);
       return true;
     }
     const local =
@@ -569,6 +570,7 @@ export class Coercion<C extends Context> {
     )
       return false;
     this.ctx.exprsState.asDeclared.add(side.id);
+    this.ctx.numberUnread(side.id);
     return true;
   }
 
@@ -1920,6 +1922,7 @@ export class Coercion<C extends Context> {
     if (js === "several")
       return { name: p.name, type: this.stillJs(localType) };
     const read = this.ctx.narrowed(localId);
+    if (read !== undefined) this.ctx.numberRead(localId, p.id, read);
     return { name: p.name, type: this.typing().widenEnum(read ?? localType) };
   }
 
@@ -1979,6 +1982,7 @@ export class Coercion<C extends Context> {
     this.ctx.exprsState.updating = reads ? place.id : undefined;
     try {
       const type = this.assignableTo(target, reads);
+      if (!reads) this.ctx.numberUnread(place.id);
       // A field narrowed to one member, read and written back as `+=` does, keeps that member in
       // its union's payload; any other write is of the place as declared.
       const declared = reads

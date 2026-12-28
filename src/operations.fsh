@@ -498,7 +498,10 @@ export class Operations<C extends Context> {
     const read = this.ctx.exprsState.asDeclared.has(e.id)
       ? undefined
       : this.ctx.narrowed(localId);
-    if (read !== undefined) this.ctx.narrowRead(localId, e);
+    if (read !== undefined) {
+      this.ctx.narrowRead(localId, e);
+      this.ctx.numberRead(localId, e.id, read);
+    }
     // A JsValue narrowed by `typeof` to one kind of value is read out of JS, as a new value
     // each time; one narrowed to several stays a JsValue.
     const js = this.typing().jsRead(type, read);

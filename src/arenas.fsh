@@ -410,6 +410,9 @@ export type Narrowing = {
   converts?: boolean;
   // Whether an answer before already reads one so, which a false answer is then judged by.
   converted?: boolean;
+  // Whether some code reads a number an `unknown` holds as a `number` under a true answer, which
+  // must be one exactly.
+  exact?: boolean;
   // The type as written, for a panic to name a brand lowering forgets.
   said?: string;
   // The parts, with their brands and patterns, of each type a true answer says the value is, and of

@@ -67,6 +67,7 @@ import {
   applyShape,
   literalShape,
   typeofComparison,
+  noNumber,
   unionComparison,
   type Union,
 } from "./unions.fsh";
@@ -234,6 +235,11 @@ export class Expressions<C extends Context> implements Union<C> {
     return now !== undefined
       ? this.expecting().adaptNow(now, to)
       : this.expecting().adaptNow(given, to);
+  }
+
+  /** @throws {CompileError} */
+  takesNumber(this: Mut<this>, given: Ref<Expr>, to: Type): boolean {
+    return this.adapt(given, to) || this.numberBeside(given, to) !== undefined;
   }
 
   literalOnly(this: Mut<this>, given: Ref<Expr>, floats: boolean): boolean {
@@ -3258,6 +3264,7 @@ export class Expressions<C extends Context> implements Union<C> {
         e.operand.end,
       );
     const held = this.read(e.operand);
+    this.ctx.numberUnread(e.operand.id);
     // What a check leaves of a generic body's own operand is known only for each type argument.
     const before = this.ctx.instance().concrete
       ? undefined
@@ -3587,7 +3594,10 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     if (e.op === "===" || e.op === "!==") {
       try {
-        return this.compared(e);
+        const t = this.compared(e);
+        this.asksKind(e.left, e.right);
+        this.asksKind(e.right, e.left);
+        return t;
       } catch (err) {
         // A check against `null` or a literal that a narrowed variable can't be is redundant, as
         // TypeScript allows, so the variable is compared as declared.
@@ -4157,6 +4167,12 @@ export class Expressions<C extends Context> implements Union<C> {
     const wants = tk === "ref" ? (to as RefType) : this.typing().optionRef(to);
     if (wants !== undefined && this.typing().rec(wants).mutable)
       this.expecting().lendsShared(e);
+    if (
+      wants !== undefined &&
+      (e.kind === "ident" || e.kind === "member") &&
+      this.typing().isUnknown(this.typing().rec(wants).to)
+    )
+      this.ctx.lentUnknown(e);
     // Lent as a whole, an Option of a `Mut` is the slot it is in, as declared.
     if (wants !== undefined && this.ctx.exprsState.readShared.has(e.id)) {
       const slot = this.typing().rec(wants).to;
@@ -4726,6 +4742,13 @@ export class Expressions<C extends Context> implements Union<C> {
         e.end,
       );
     }
+  }
+
+  // `side`, compared with `other`, isn't read as a number where `other` is never one.
+  private asksKind(this: Mut<this>, side: Ref<Expr>, other: Ref<Expr>): void {
+    const t = this.ctx.held().types.get(other);
+    if (t !== undefined && noNumber(this.ctx.tables().typing, t))
+      this.ctx.numberUnread(side.id);
   }
 
   /** @throws {CompileError} */
