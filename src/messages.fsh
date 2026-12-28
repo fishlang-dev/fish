@@ -2630,6 +2630,8 @@ export const ENGLISH: Record<string, string> = {
     "'{ ... }' can't take method '{0}' out of '{1}'; call it on the value, as in 'x.{0}()'",
   "destructuring.onlyTuples":
     "only tuples, like '[i64, string]', can be destructured so far, not '{0}'",
+  "destructuring.restOverUnion":
+    "rest patterns over a union of objects are not supported yet{0}",
   "destructuring.tupleLoopAssigned":
     "cannot give '{0}' a new tuple inside a 'for...of' over it, which reads it on each pass; change its elements, or loop over a copy, as in 'const each = {0};'",
   "destructuring.tupleLoopUnnamed":
@@ -2941,6 +2943,8 @@ export const ENGLISH: Record<string, string> = {
     "the right side of 'instanceof' must be a class, or a generic class this value may be an instance of",
   "unions.throughUnion":
     "can't {0} '{1}' through '{2}'; narrow it to one member first{3}",
+  "unions.throughNullable":
+    "can't {0} '{1}' through '{2}', which may be null; check that it isn't null first",
   "unions.typeofJsValue":
     "'typeof' can't tell what a 'JsValue' in a union holds yet; test the 'JsValue' on its own",
   "unions.typeofNames": "'typeof' can only be compared with {0} here",
@@ -5573,8 +5577,6 @@ export const ENGLISH: Record<string, string> = {
     "rest patterns that don't start where a tuple's rest elements do are not supported yet",
   "unsupported.restPatternsOverInterfaceFields":
     "rest patterns over an interface's fields are not supported yet",
-  "unsupported.restPatternsOverUnionObjects":
-    "rest patterns over a union of objects are not supported yet{0}",
   "unsupported.rustFunctionsAsValues":
     "Rust functions used as values are not supported yet",
   "unsupported.settersInInterfaces":

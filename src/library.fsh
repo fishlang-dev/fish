@@ -919,6 +919,12 @@ export class Library<C extends Context> {
       !isRefType(this.typing(), held) &&
       !this.ctx.place(callee.object)
     ) {
+      // So would sorting what a check left some members of, which is read as a copy.
+      if (copy === undefined && namedPath(callee.object))
+        this.expecting().throughUnion(
+          callee.object,
+          `call '${callee.name}' on`,
+        );
       // Sorting a copy would leave the place under a wrapper, or the one just assigned, unsorted.
       this.receivers().wrappedPlace(callee.object, `call '${callee.name}' on`);
       if (
@@ -4647,4 +4653,17 @@ function fixedSpread(x: Ref<Expr>): CompileError {
     x.start,
     x.end,
   );
+}
+
+// Whether an expression reads a variable or `this`, or a field or an element of one.
+function namedPath(e: Ref<Expr>): boolean {
+  if (e.kind === "member" || e.kind === "index") return namedPath(e.object);
+  if (
+    e.kind === "nonNull" ||
+    e.kind === "as" ||
+    e.kind === "satisfies" ||
+    e.kind === "assertion"
+  )
+    return namedPath(e.expr);
+  return e.kind === "ident" || e.kind === "this";
 }

@@ -2122,11 +2122,9 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         );
       }
       if (pattern.rest !== undefined && w?.kind === "union")
-        throw unsupported(
-          "unsupported.restPatternsOverUnionObjects",
-          pattern.rest!,
-          [declareAs(this.host.cx.tables.typing, whole, undefined)],
-        );
+        throw unsupported("destructuring.restOverUnion", pattern.rest!, [
+          declareAs(this.host.cx.tables.typing, whole, undefined),
+        ]);
       if (pattern.rest !== undefined && w?.kind === "interface")
         throw unsupported(
           "unsupported.restPatternsOverInterfaceFields",

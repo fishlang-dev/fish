@@ -573,7 +573,7 @@ function main(): void {
 }
 
 // case: field_changed_through_a_checked_union
-// error: can't assign to 'v' through '{ v: string; w: string } | { v: string }'; narrow it to one member first, or declare 'x' as '{ v: string }'
+// expect: {"v":"z","w":"kept"}
 type P = { v: string };
 type Q = { v: string; w: string };
 function q(): Q {
@@ -583,6 +583,7 @@ function main(): void {
   let x: P | Q | null = q();
   if (x === null) return;
   x.v = "z";
+  console.log(JSON.stringify(x));
 }
 
 // case: union_given_for_an_interface
@@ -693,7 +694,7 @@ function main(): void {
 }
 
 // case: field_method_called_through_a_checked_union
-// error: can't call 'bump' on 'c' through
+// expect: 5
 class C {
   n: i64 = 4;
   bump(this: Mut<this>): void {
@@ -710,4 +711,195 @@ function main(): void {
   if (x === null) return;
   x.c.bump();
   console.log(x.c.n);
+}
+
+// case: null_checked_union_changes_in_place
+// expect: [ 'c', 'b', 'a', 'd' ] z! 3
+// expect: {"v":"z!","xs":["c","b","a","d"],"n":3,"w":"kept"}
+// expect: {"u":{"v":"p","xs":["y","z"],"n":2}}
+type P = { v: string; xs: string[]; n: i64 };
+type Q = { v: string; xs: string[]; n: i64; w: string };
+type Held = { u: P | Q | null };
+function get(k: i64): P | Q | null {
+  return k > 0
+    ? { v: "q", xs: ["b", "a", "c"], n: 1, w: "kept" }
+    : { v: "p", xs: ["z", "y"], n: 1 };
+}
+function add(xs: Mut<string[]>): void {
+  xs.push("d");
+}
+function main(): void {
+  let x = get(1);
+  if (x === null) return;
+  x.xs.sort();
+  x.xs.reverse();
+  add(x.xs);
+  x.v = "z";
+  x.v += "!";
+  x.n += 2;
+  console.log(x.xs, x.v, x.n);
+  console.log(JSON.stringify(x));
+  let h: Held = { u: get(0) };
+  if (h.u !== null) {
+    h.u.xs.sort();
+    h.u.n++;
+  }
+  console.log(JSON.stringify(h));
+}
+
+// case: nullish_of_two_nullables_checked_then_changed
+// expect: {"v":"z","w":"kept"}
+type P = { v: string };
+type Q = { v: string; w: string };
+function pick(a: P | undefined, b: Q | undefined): string {
+  let x = a ?? b;
+  if (x !== undefined) x.v = "z";
+  return JSON.stringify(x);
+}
+function main(): void {
+  console.log(pick(undefined, { v: "q", w: "kept" }));
+}
+
+// case: null_checked_union_borrowed_while_changed
+// error: cannot change 'x' while 'r' borrows 'x.xs' and is used later
+type P = { xs: string[] };
+type Q = { xs: string[]; w: string };
+function get(): P | Q | null {
+  return { xs: ["a"], w: "w" };
+}
+function main(): void {
+  let x = get();
+  if (x === null) return;
+  const r: Ref<string[]> = x.xs;
+  x = null;
+  console.log(r.length);
+}
+
+// case: sort_through_a_union_told_apart_by_tag
+// error: can't call 'sort' on 'xs' through
+type A = { kind: "a"; xs: i64[] };
+type B = { kind: "b"; xs: i64[]; n: i64 };
+type C = { kind: "c"; xs: i64[]; s: string };
+function get(): A | B | C {
+  return { kind: "b", xs: [2, 1], n: 1 };
+}
+function main(): void {
+  let x = get();
+  if (x.kind === "c") return;
+  x.xs.sort();
+  console.log(x.xs);
+}
+
+// case: sort_through_a_nullable_union
+// error: which may be null; check that it isn't null first
+type P = { xs: i64[] };
+type Q = { xs: i64[]; w: string };
+function get(): P | Q | null {
+  return { xs: [2, 1], w: "w" };
+}
+function main(): void {
+  let x = get();
+  x?.xs.sort();
+  console.log(x);
+}
+
+// case: nullish_literal_fields_take_the_first_side_s_types
+// expect: {"v":"d","kids":["k"],"count":0.5,"w":"w"}
+type T = { v: string; kids: string[]; count: number };
+function get(k: i64): T | null {
+  return k > 0 ? { v: "t", kids: ["o"], count: 1 } : null;
+}
+function main(): void {
+  let x = get(0) ?? { v: "d", kids: [], count: 0, w: "w" };
+  x.kids.push("k");
+  x.count += 0.5;
+  console.log(JSON.stringify(x));
+}
+
+// case: nullish_literal_fields_of_other_types
+// expect: {"v":3,"kids":[1,2],"w":"w"}
+type T = { v: string; kids: string[] };
+function get(k: i64): T | null {
+  return k > 0 ? { v: "t", kids: ["o"] } : null;
+}
+function main(): void {
+  const x = get(0) ?? { v: 3, kids: [1, 2], w: "w" };
+  console.log(JSON.stringify(x));
+}
+
+// case: nullish_literal_s_array_elements_keep_their_fields
+// expect: {"users":[{"name":"root","role":"admin"}],"total":1}
+// expect: {"users":[{"name":"root","role":"admin"},{"name":"copy","role":"admin"}],"total":2}
+// expect: {"rows":[[{"name":"root","role":"admin"}]],"kids":["k"]}
+type User = { name: string };
+type Admin = { name: string; role: string };
+type Page = { users: User[]; total: i32 };
+type Grid = { rows: User[][]; kids: string[] };
+function load(k: i64): Page | null {
+  return k > 0 ? { users: [{ name: "u" }], total: 1 } : null;
+}
+function grid(): Grid | null {
+  return null;
+}
+function admin(name: string): Admin {
+  return { name, role: "admin" };
+}
+function main(): void {
+  console.log(JSON.stringify(load(0) ?? { users: [admin("root")], total: 1 }));
+  const admins = [admin("root"), admin("copy")];
+  console.log(JSON.stringify(load(0) ?? { users: [...admins], total: 2 }));
+  let g = grid() ?? {
+    rows: [[admin("root")]],
+    kids: [],
+  };
+  g.kids.push("k");
+  console.log(JSON.stringify(g));
+}
+
+// case: sort_through_a_bang_on_a_union_told_apart_by_tag
+// error: can't call 'sort' on 'xs' through '{ k: "a"; xs: i64[] } | { k: "b"; n: i64; xs: i64[] }'; narrow it to one member first
+type U = { k: "a"; xs: i64[] } | { k: "b"; xs: i64[]; n: i64 } | { k: "c" };
+function get(): U {
+  return { k: "b", xs: [2, 1], n: 1 };
+}
+function main(): void {
+  let x = get();
+  if (x.k !== "c") x.xs!.sort();
+}
+
+// case: sort_through_a_cast_on_a_union_told_apart_by_tag
+// error: can't call 'sort' on 'xs' through '{ k: "a"; xs: i64[] } | { k: "b"; n: i64; xs: i64[] }'; narrow it to one member first
+type U = { k: "a"; xs: i64[] } | { k: "b"; xs: i64[]; n: i64 } | { k: "c" };
+function get(): U {
+  return { k: "b", xs: [2, 1], n: 1 };
+}
+function main(): void {
+  let x = get();
+  if (x.k !== "c") (x.xs as i64[]).sort();
+}
+
+// case: null_checked_mut_union_changed
+// error: can't assign to 's' through '{ s: string; w: string } | { s: string }'; narrow it to one member first
+type U = { s: string } | { s: string; w: string };
+function f(u: Mut<U | null>): void {
+  if (u === null) return;
+  u.s += "x";
+}
+function main(): void {
+  let u: U | null = { s: "s", w: "w" };
+  f(u);
+}
+
+// case: literal_in_another_order_leaves_its_type_s_order
+// expect: {"id":1,"name":"y"} {"id":2,"name":"t"}
+// expect: {"id":1,"name":"y"} {"id":3,"name":"u"}
+type A = { id: i32; name: string };
+function f(k: i64): A | null {
+  return k > 0 ? { id: 1, name: "y" } : null;
+}
+function main(): void {
+  const t: A = { name: "t", id: 2 };
+  console.log(JSON.stringify(f(1)), JSON.stringify(t));
+  const u = f(0) ?? { name: "u", id: 3 };
+  console.log(JSON.stringify(f(1)), JSON.stringify(u));
 }

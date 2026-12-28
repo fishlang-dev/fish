@@ -1712,6 +1712,17 @@ export class Evaluation<H extends CodegenHost> {
     const referent2 = this.host.referent(get4);
     if (this.host.kindOf(referent2) === "shared")
       return this.invocation().sharedField(target)[2];
+    // A union a check left only `null` out of is where it was, told by the tag it is stored with.
+    const opened = this.host.places().seenThrough(target.object);
+    const whole = this.host.places().nullable(opened);
+    if (whole !== undefined) {
+      const at =
+        opened.kind === "ident"
+          ? this.host.slot(this.host.resolved(opened))
+          : this.address(opened);
+      const read = this.host.tables.typing.unfold(this.host.typeAt(opened)!);
+      return this.statements().sharedAddress(at, whole, read, target.name);
+    }
     const holder = this.stored(target.object);
     const inside = this.host.tables.typing.unfold(this.host.referent(holder));
     // The checker refused a change to a field the caller's value leaves out wherever it can run, so

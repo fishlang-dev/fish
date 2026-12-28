@@ -474,7 +474,13 @@ export class Expecting<C extends Context> {
   // of its members.
   /** @throws {CompileError} */
   throughUnion(this: Mut<this>, e: Ref<Expr>, action: string): void {
-    if (e.kind === "nonNull") this.throughUnion(e.expr, action);
+    if (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "assertion"
+    )
+      this.throughUnion(e.expr, action);
     if (e.kind !== "member" && e.kind !== "index") return;
     if (e.kind === "member") {
       const over = this.heldBy(this.ctx.held().types.get(e.object));
@@ -482,6 +488,29 @@ export class Expecting<C extends Context> {
         throw this.unionWrite(e, over, action);
     }
     this.throughUnion(e.object, action);
+  }
+
+  // The union a variable or field declared a `Mut` is read as once a check left several members:
+  // a shared reference to a copy, though what it was declared as may change.
+  copiedMut(this: Mut<this>, given: Ref<Expr>): Type | undefined {
+    const e = this.bare(given);
+    const read = this.ctx.held().types.get(given);
+    if (read === undefined || !isRefType(this.typing(), read)) return undefined;
+    let declared: Type | undefined = undefined;
+    if (e.kind === "ident") {
+      const id = this.ctx.held().locals.getById(e.id);
+      declared = this.ctx.view().arenas.localOf(id)?.type;
+    } else if (e.kind === "member") {
+      const holder = this.heldBy(this.ctx.held().types.get(e.object));
+      if (holder !== undefined && typeof holder !== "string")
+        declared = this.typing().field(holder, e.name)?.type;
+    }
+    const r = recOf(this.typing(), declared);
+    if (r?.kind !== "ref" || !r.mutable) return undefined;
+    const over = this.heldBy(read);
+    return over !== undefined && kindOf(this.typing(), over) === "union"
+      ? over
+      : undefined;
   }
 
   // The error for changing a field of a union that has no one place.
@@ -492,7 +521,20 @@ export class Expecting<C extends Context> {
     action: string,
   ): CompileError {
     const shown = this.typing().show(union);
-    const one = declareAs(this.ctx.tables().typing, union, target.object, true);
+    const r = recOf(this.typing(), union);
+    if (r?.kind === "union" && r.members.includes("null"))
+      return catalogued(
+        "E0109",
+        "unions.throughNullable",
+        [action, target.name, shown],
+        target.start,
+        target.end,
+      );
+    // A `Mut` is what lets the caller see the change, so it is not to be declared as anything else.
+    const one =
+      this.copiedMut(target.object) !== undefined
+        ? ""
+        : declareAs(this.ctx.tables().typing, union, target.object, true);
     return action === "assign to"
       ? catalogued(
           "E0109",

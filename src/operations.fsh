@@ -2057,7 +2057,13 @@ export class Operations<C extends Context> {
   }
 
   /** @throws {CompileError} */
-  adaptFields(this: Mut<this>, e: Ref<Expr>, type: Type, given: Type): Type {
+  adaptFields(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    type: Type,
+    given: Type,
+    keeping: boolean = false,
+  ): Type {
     let to = this.ctx.tables().typing.unfolded(given);
     if (e.kind !== "object") return type;
     // An object literal meeting a union adapts to the member it names, then joins the union.
@@ -2069,7 +2075,7 @@ export class Operations<C extends Context> {
         this.typing().kindOf(to) !== "class")
     )
       return type;
-    return this.adaptProps(e, type, to);
+    return this.adaptProps(e, type, to, keeping);
   }
 
   /** @throws {CompileError} */
@@ -2078,6 +2084,7 @@ export class Operations<C extends Context> {
     e: Ref<Extract<Expr, { kind: "object" }>>,
     type: Type,
     to: Exclude<Type, string>,
+    keeping: boolean,
   ): Type {
     // Only a property no later part replaces gives its field, so only that one adapts.
     let winners: usize[] = [];
@@ -2088,7 +2095,7 @@ export class Operations<C extends Context> {
     }
     let changed = false;
     for (const i of winners)
-      if (this.adaptProp(e.props[i]!, to)) changed = true;
+      if (this.adaptProp(e.props[i]!, to, keeping)) changed = true;
     if (!changed || !isObjectType(this.typing(), type)) return type;
     const original = this.typing().rec(type).fields.slice();
     let fields: Field[] = [];
@@ -2122,17 +2129,28 @@ export class Operations<C extends Context> {
       remade = this.ctx
         .tables()
         .typing.tupleType(elements, required ?? count, rest, false, tail);
-    } else remade = this.ctx.tables().typing.objectType(fields);
+    } else {
+      remade = this.ctx.tables().typing.objectType(fields);
+      // One that isn't the type it meets keeps the order it is written in; recorded on that type,
+      // it would order every value of it.
+      if (keeping && remade !== to) {
+        const sorted = this.typing().rec(remade).fields.slice();
+        const written = this.typing().inDeclaredOrder(type, sorted);
+        remade = this.ctx.tables().typing.objectType(written);
+      }
+    }
     this.ctx.types().set(e, remade);
     return remade;
   }
 
-  // Adapts a winning property to the field it meets; whether its type changed.
+  // Adapts a winning property to the field it meets; whether its type changed. When `keeping`, a
+  // value whose own type says more than its numbers' kinds or its empty arrays' elements keeps it.
   /** @throws {CompileError} */
   private adaptProp(
     this: Mut<this>,
     p: Ref<ObjectProp>,
     to: Exclude<Type, string>,
+    keeping: boolean,
   ): boolean {
     if (p.kind !== "property") return false;
     const key = propertyKey(p);
@@ -2150,6 +2168,8 @@ export class Operations<C extends Context> {
       return true;
     }
     if (want === undefined || have === want) return false;
+    if (keeping && p.value.kind !== "object")
+      return this.losesNothing(have, want) && this.adaptOrKeep(p.value, want);
     // A value a check narrowed goes back into the type parameter the field is declared as.
     if (this.standsFor(want, have)) {
       const key = "expr.typeNotAssignable";
@@ -2183,10 +2203,69 @@ export class Operations<C extends Context> {
       ? want
       : this.builtins().literalArray(p.value, have, want)
         ? this.ctx.held().types.get(p.value)!
-        : this.adaptFields(p.value, have, want);
+        : this.adaptFields(p.value, have, want, keeping);
     if (adapted === have) return false;
     this.ctx.types().set(p.value, adapted);
     return true;
+  }
+
+  // Whether `have` differs from `want`, or from a member of it, only in its numbers' kinds and what
+  // its empty arrays hold.
+  private losesNothing(this: Mut<this>, have: Type, want: Type): boolean {
+    if (have === want || have === "never") return true;
+    if (isNumeric(have) && isNumeric(want)) return true;
+    if (kindOf(this.typing(), have) === "union") {
+      const members = this.typing()
+        .rec(have as UnionType)
+        .members.slice();
+      for (const m of members) if (!this.losesNothing(m, want)) return false;
+      return true;
+    }
+    if (kindOf(this.typing(), want) === "union") {
+      const members = this.typing()
+        .rec(want as UnionType)
+        .members.slice();
+      for (const m of members) if (this.losesNothing(have, m)) return true;
+      return false;
+    }
+    if (isArray(this.typing(), have) && isArray(this.typing(), want)) {
+      const element = this.typing().rec(have).element;
+      const met = this.typing().rec(want).element;
+      return this.losesNothing(element, met);
+    }
+    if (
+      !isObjectType(this.typing(), have) ||
+      !isObjectType(this.typing(), want)
+    )
+      return false;
+    const fields = this.typing().rec(have).fields.slice();
+    const met = this.typing().rec(want).fields.slice();
+    if (fields.length !== met.length) return false;
+    for (let i: usize = 0; i < fields.length; i++) {
+      const f: Ref<Field> = fields[i]!;
+      const m: Ref<Field> = met[i]!;
+      if (f.name !== m.name || !this.losesNothing(f.type, m.type)) return false;
+    }
+    return true;
+  }
+
+  // Makes a literal's value a `want`, or leaves it as it was where it can't be one; whether it did.
+  /** @throws {CompileError} */
+  private adaptOrKeep(this: Mut<this>, e: Ref<Expr>, want: Type): boolean {
+    let before = new Map<usize, Noted>();
+    noteBelow(this.ctx, { of: "expr", node: e }, before);
+    try {
+      const have = this.ctx.held().types.get(e)!;
+      if (this.ctx.adapt(e, want)) {
+        this.ctx.types().set(e, want);
+        return true;
+      }
+      if (this.builtins().literalArray(e, have, want)) return true;
+    } catch (err) {
+      if (!(err instanceof CompileError)) throw err;
+    }
+    restoreBelow(this.ctx, { of: "expr", node: e }, before);
+    return false;
   }
 
   // A property's value's type, as converted where it goes. One converted to what a type parameter
@@ -2321,6 +2400,9 @@ export class Operations<C extends Context> {
       return to;
     }
     let fallback = this.ctx.value(e.right);
+    // A `[]` or a number in a literal takes the first side's field's type.
+    if (e.right.kind === "object")
+      fallback = this.adaptFields(e.right, fallback, this.pointee(inner), true);
     if (
       !this.ctx.tables().typing.fits(fallback, inner) &&
       !this.adaptable(e.right, inner)
