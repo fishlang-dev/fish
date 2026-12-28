@@ -74,7 +74,7 @@ import {
 } from "./typing.fsh";
 import { bindings, templateBounds } from "./match.fsh";
 import { integerMethod, isDyn } from "./context.fsh";
-import { category } from "./narrow.fsh";
+import { category, ofKind } from "./narrow.fsh";
 
 // Comptime: Fish code run while compiling, by interpreting the checked program. What it computes
 // is baked into the binary. It is pure computation: anything that would reach outside the
@@ -2286,7 +2286,7 @@ class Interpreter<H extends ComptimeHost> {
       n.index < e.args.length ? e.args[n.index]! : undefined;
     if (arg === undefined || (arg.kind !== "ident" && arg.kind !== "member"))
       return;
-    if (arg.kind === "member" && this.inst(f).consumes.has(arg.id)) return;
+    if (this.inst(f).consumes.has(arg.id)) return;
     const local =
       arg.kind === "ident" ? this.inst(f).locals.get(arg) : undefined;
     if (local !== undefined && !this.frames[f]!.locals.has(local)) return;
@@ -3705,6 +3705,11 @@ class Interpreter<H extends ComptimeHost> {
       // Told by the member a value is held as, so an instance boxed in a Dyn is none.
       const v = this.expr(f, e.left);
       const held = this.memberType(v, this.ownType(f, e.left));
+      const kind = this.host.tables.kindTests.get(e);
+      if (kind !== undefined)
+        return (
+          held !== undefined && ofKind(this.host.tables.typing, held, kind)
+        );
       return (
         held !== undefined &&
         this.host.tables.typing.isSubclass(

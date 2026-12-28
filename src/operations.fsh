@@ -150,6 +150,14 @@ function restoreBelow<C extends Context>(
     forEachChild({ of: "expr", node: e }, (c) => restoreBelow(ctx, c, kept));
 }
 
+// Forgets the Dyns stored in since the instance had `count` of them, which a conversion that failed
+// never made.
+function restoreStores<C extends Context>(ctx: Mut<C>, count: usize): void {
+  let told = ctx.told();
+  for (const key of [...told.stores.keys()].slice(count as i64))
+    told.stores.delete(key);
+}
+
 // A compound assignment's right side, as an error writes it out in full.
 function operandText(e: Ref<Expr>): string {
   if (e.kind === "string") return JSON.stringify(e.value);
@@ -2011,6 +2019,7 @@ export class Operations<C extends Context> {
       return undefined;
     let before = new Map<usize, Noted>();
     noteBelow(this.ctx, { of: "expr", node: e.right }, before);
+    const stored = this.ctx.told().stores.size;
     try {
       this.ctx.coerceAs(e.right, fallback, to, "expr.typeNotAssignable", []);
       return to;
@@ -2018,6 +2027,7 @@ export class Operations<C extends Context> {
       if (!(err instanceof CompileError)) throw err;
     }
     restoreBelow(this.ctx, { of: "expr", node: e.right }, before);
+    restoreStores(this.ctx, stored);
     return undefined;
   }
 
@@ -2451,6 +2461,7 @@ export class Operations<C extends Context> {
       // A side of a choice may have been converted before another one turned out not to fit.
       let before = new Map<usize, Noted>();
       noteBelow(this.ctx, { of: "expr", node: e.right }, before);
+      const stored = this.ctx.told().stores.size;
       try {
         // An object literal is never empty, so it is made what the Option holds.
         const into = e.right.kind === "object" ? inner : to;
@@ -2466,6 +2477,7 @@ export class Operations<C extends Context> {
         if (!(err instanceof CompileError)) throw err;
       }
       restoreBelow(this.ctx, { of: "expr", node: e.right }, before);
+      restoreStores(this.ctx, stored);
       const widened = this.orEither(e, inner, fallback);
       if (widened !== undefined) return widened;
     }

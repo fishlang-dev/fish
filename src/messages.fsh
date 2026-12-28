@@ -1119,6 +1119,10 @@ export const ENGLISH: Record<string, string> = {
   "expr.partitionPointArgs":
     "'partitionPoint' takes a function telling whether an element comes before the point, like '(x) => x < 10'",
   "expr.pathString": "a path is a 'string', not '{0}'",
+  "expr.classPatternDyn":
+    "a '{0}' keeps no record of its value's class, so a pattern naming a class can't test it; add a method to the interface that says",
+  "expr.objectPatternDyn":
+    "a '{0}' has the fields this pattern names, but a pattern can't read them through a Dyn; name the class the pattern is for, as in 'Circle({ radius })'",
   "expr.patternNeverMatches": "this pattern can never match a '{0}'",
   "expr.pauseMayChange":
     "what this statement reads before this '{0}' may change while it waits, and can't be copied; give this value a name in a statement of its own first, as in 'const x = {0} ...;'",
@@ -4927,10 +4931,14 @@ export const ENGLISH: Record<string, string> = {
     "'@noPanic' function '{0}' may panic here: subtracting may overflow {1}: its result may be {2}",
   "nopanic.overflowSubtractingRange":
     "'@noPanic' function '{0}' may panic here: subtracting may overflow {1}: its result may be from {2} to {3}",
+  "nopanic.predicate":
+    "'@noPanic' function '{0}' may panic here: a type predicate's answer is checked against the value, and this one's can't be proven right; have it return only 'typeof', 'instanceof', null and literal tests that hold for just the type it names and give it a value of the type it takes, or test the value here instead",
   "nopanic.refinement":
     "'@noPanic' function '{0}' may panic here: this 'as' panics when the value is outside its refinement, and it may be {1}",
   "nopanic.refinementAny":
     "'@noPanic' function '{0}' may panic here: this 'as' panics when the value is outside its refinement, and it may be any value",
+  "nopanic.refinementOfNumbers":
+    "'@noPanic' function '{0}' may panic here: this 'as' panics when the union holds a number of another type; convert it with 'as {1}' first, then check its range",
   "nopanic.refinementRange":
     "'@noPanic' function '{0}' may panic here: this 'as' panics when the value is outside its refinement, and it may be from {1} to {2}",
   "nopanic.setter":

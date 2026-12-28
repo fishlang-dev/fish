@@ -2765,3 +2765,41 @@ function main(): void {
   console.log(comptime all());
   console.log(all());
 }
+// case: match_class_pattern_names_a_base
+class Failed extends Error {}
+class Worse extends Failed { level: i64 = 7; }
+class Pair<T> {
+  v: T;
+  constructor(v: T) { this.v = v; }
+}
+class Words extends Pair<string> {
+  constructor() { super("words"); }
+}
+
+function error(u: Worse | Error | string): string {
+  return match (u) { case Error({ message }) => message, case _ => "no" };
+}
+function only(u: Worse | null): string {
+  return match (u) {
+    case Error({ message: "x" }) => "x!",
+    case Error({ message }) if message.length > 2 => message,
+    case Error(_) => "short",
+    case null => "null",
+  };
+}
+function first(u: Worse | Failed | null): string {
+  return match (u) { case Worse({ level }) => `${level}`, case Failed(_) => "failed", case null => "null" };
+}
+function pair(u: Words | i64): string {
+  return match (u) { case Pair({ v }) => v, case _ => "no" };
+}
+const EARLY = comptime error(new Worse("early"));
+
+function main() {
+  console.log(error(new Worse("worse")), error(new Error("plain")), error("s"));
+  console.log(only(new Worse("x")), only(new Worse("long")), only(new Worse("ab")), only(null));
+  console.log(first(new Worse("a")), first(new Failed("b")), pair(new Words()), pair(1), EARLY);
+}
+// expect: worse plain no
+// expect: x! long short null
+// expect: 7 failed words no early

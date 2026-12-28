@@ -2342,7 +2342,7 @@ export class Coercion<C extends Context> {
             start: target.start,
             end: target.end,
           };
-          this.ctx.told().dynSets.push(set);
+          this.ctx.told().dynUses.push(set);
           this.ctx.types().set(target, writes);
           return writes;
         }
@@ -3029,19 +3029,19 @@ export class Coercion<C extends Context> {
       const lowTo = this.ctx.tables().typing.lower(to);
       const table = this.dynTable(e, held, lowTo as DynType);
       const lowAfter = this.ctx.tables().typing.lower(to);
+      const key = `${this.typing().keyId(held)} ${this.typing().keyId(lowAfter)}`;
       const kept: DynTable = {
         methods: table.methods.slice(),
         fields: table.fields.slice(),
         clone: table.clone,
         setters:
           table.setters !== undefined ? table.setters.slice() : undefined,
+        at: this.ctx.told().stores.get(key)?.at ?? {
+          start: e.start,
+          end: e.end,
+        },
       };
-      this.ctx
-        .told()
-        .stores.set(
-          `${this.typing().keyId(held)} ${this.typing().keyId(lowAfter)}`,
-          kept,
-        );
+      this.ctx.told().stores.set(key, kept);
       this.ctx.dynOf(e, table);
     }
     this.ctx.coercions().set(e, to);

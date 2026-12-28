@@ -43,7 +43,13 @@ import type {
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
 import { textAt } from "./program.fsh";
-import { declareAs, comparable, lookedAt, objectsMeet } from "./unions.fsh";
+import {
+  comparable,
+  declareAs,
+  lookedAt,
+  objectsMeet,
+  testsDyns,
+} from "./unions.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr, withIdExpr } from "./rebuild.fsh";
 import {
@@ -195,6 +201,10 @@ export class Builtins<C extends Context> {
       );
     if (held !== t && r?.kind === "union")
       throw unsupported("unsupported.errorIsErrorThroughReferences", v);
+    testsDyns(this.ctx, held, "Error", "expr.errorIsErrorUnknown", {
+      start: v.start,
+      end: v.end,
+    });
     this.ctx.tables().kindTests.setId(e.id, "Error");
     return { type: "boolean", what: "'Error.isError'" };
   }
