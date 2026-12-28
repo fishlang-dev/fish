@@ -86,19 +86,14 @@ export function ofKind(typing: Ref<Typing>, t: Type, kind: Kind): boolean {
   return false;
 }
 
-// Whether a type is one `Error.isError` holds for: std's Error, TypeError or AggregateError, or
-// a class extending one, as std's other Error classes do.
+// Whether a type is one `Error.isError` holds for: std's Error, or a class extending it, as std's
+// other Error classes do.
 function isError(typing: Ref<Typing>, t: Type): boolean {
   let c: Type | undefined = t;
   while (c !== undefined && typeof c !== "string") {
     const r = typing.rec(c);
     if (r.kind !== "class") return false;
-    if (
-      r.generic !== undefined
-        ? r.generic.name === "AggregateError"
-        : r.name === "Error" || r.name === "TypeError"
-    )
-      return true;
+    if (r.name === "Error" && r.generic === undefined) return true;
     c = r.base;
   }
   return false;

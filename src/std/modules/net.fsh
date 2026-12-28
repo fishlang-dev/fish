@@ -153,11 +153,10 @@ async function __netCall(
 // and CIDR ranges.
 
 // Text that isn't an address, a socket address or a CIDR range of the kind asked for.
-export class AddrParseError {
-  name: string = "AddrParseError";
-  message: string;
+export class AddrParseError extends Error {
   constructor(message: string) {
-    this.message = message;
+    super(message);
+    this.name = "AddrParseError";
   }
 }
 

@@ -1917,13 +1917,7 @@ export class Typing {
       }
       case "class": {
         // The prelude's Error prints its cause through what ErrorLike gives.
-        if (
-          (r.name === "Error" && r.generic === undefined) ||
-          r.generic?.name === "AggregateError"
-        )
-          return r.generic !== undefined
-            ? this.uninspectableIn(r.generic.args[0]!, seen)
-            : undefined;
+        if (r.name === "Error" && r.generic === undefined) return undefined;
         // A JsError prints as an Error, the JS value it keeps left out.
         if (r.name === "JsError" && r.generic === undefined) return undefined;
         const base: Type[] = r.base !== undefined ? [r.base] : [];

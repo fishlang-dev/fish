@@ -36,22 +36,20 @@ export type JwtAlgorithm =
 
 // Why a token was refused, with a code to branch on: "malformed", "algorithm", "key",
 // "signature", "expired", "notBefore", "audience", "issuer" or "claims".
-export class JwtError {
-  name: string = "JwtError";
-  message: string;
+export class JwtError extends Error {
   code: string;
   constructor(code: string, message: string) {
+    super(message);
+    this.name = "JwtError";
     this.code = code;
-    this.message = message;
   }
 }
 
 // A stored password hash that can't be read, or a hash this OpenSSL can't make.
-export class PasswordError {
-  name: string = "PasswordError";
-  message: string;
+export class PasswordError extends Error {
   constructor(message: string) {
-    this.message = message;
+    super(message);
+    this.name = "PasswordError";
   }
 }
 
@@ -724,11 +722,10 @@ export class Permissions<R extends string, A extends string> {
 }
 
 // A TOTP secret that isn't base32, or a code length, period or window out of range.
-export class TotpError {
-  name: string = "TotpError";
-  message: string;
+export class TotpError extends Error {
   constructor(message: string) {
-    this.message = message;
+    super(message);
+    this.name = "TotpError";
   }
 }
 
@@ -954,11 +951,10 @@ export type Jwk = {
   use?: string;
 };
 
-export class JwkError {
-  name: string = "JwkError";
-  message: string;
+export class JwkError extends Error {
   constructor(message: string) {
-    this.message = message;
+    super(message);
+    this.name = "JwkError";
   }
 }
 
@@ -1049,13 +1045,12 @@ export function jwkToPem(jwk: Jwk): string throws JwkError {
 
 // Why a signed token was refused, with a code to branch on: "malformed", "signature", "expired" or
 // "payload"; or "key" and "ttl" when signing or verifying was asked wrongly.
-export class TokenError {
-  name: string = "TokenError";
-  message: string;
+export class TokenError extends Error {
   code: string;
   constructor(code: string, message: string) {
+    super(message);
+    this.name = "TokenError";
     this.code = code;
-    this.message = message;
   }
 }
 

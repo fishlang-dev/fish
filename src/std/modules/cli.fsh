@@ -17,10 +17,10 @@ declare function fsh_rt_tty_restore(): void;
 declare function fsh_rt_status_set(bytes: Ptr<u8>, length: i64): void;
 
 // Why a prompt got no answer: standard input isn't a terminal, or it ended.
-export class PromptError {
-  message: string;
+export class PromptError extends Error {
   constructor(message: string) {
-    this.message = message;
+    super(message);
+    this.name = "PromptError";
   }
 }
 
@@ -629,10 +629,10 @@ export function appDirsFor(
 }
 
 // Why openExternal didn't open what it was given.
-export class OpenError {
-  message: string;
+export class OpenError extends Error {
   constructor(message: string) {
-    this.message = message;
+    super(message);
+    this.name = "OpenError";
   }
 }
 

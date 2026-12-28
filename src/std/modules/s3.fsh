@@ -44,14 +44,13 @@ export type S3ListResult = {
 
 // What S3 answered a request it refused with: its error code, as NoSuchKey or AccessDenied, and
 // the HTTP status.
-export class S3Error {
-  name: string = "S3Error";
+export class S3Error extends Error {
   code: string;
-  message: string;
   status: i64;
   constructor(code: string, message: string, status: i64) {
+    super(message);
+    this.name = "S3Error";
     this.code = code;
-    this.message = message;
     this.status = status;
   }
 }

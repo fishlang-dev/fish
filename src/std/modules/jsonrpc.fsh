@@ -5,14 +5,13 @@
 // An error a method returns to answer with, or what a call throws for one: code is
 // JSON-RPC's, -32700 to -32600 for the protocol's own and -32000 to -32099 for a server's; data
 // is any detail, as JSON text, "" for none.
-export class RpcError {
-  name: string = "RpcError";
+export class RpcError extends Error {
   code: i64;
-  message: string;
   data: string;
   constructor(code: i64, message: string, data?: string) {
+    super(message);
+    this.name = "RpcError";
     this.code = code;
-    this.message = message;
     this.data = data ?? "";
   }
 }

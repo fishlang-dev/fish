@@ -882,8 +882,6 @@ export class Rendering<H extends CodegenHost> {
 
   // Whether a class is the prelude's Error, or extends it.
   errorClass(t: ClassType): boolean {
-    if (this.host.tables.typing.rec(t).generic?.name === "AggregateError")
-      return true;
     let c: ClassType | undefined = t;
     while (c !== undefined) {
       const held: ClassRecord = this.host.tables.typing.rec(c);
