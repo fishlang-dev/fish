@@ -444,9 +444,9 @@ export function keepsPart(typing: Mut<Typing>, from: Type, to: Type): boolean {
   const source = typing.recOf(from);
   if (
     source === undefined ||
-    source.kind !== "object" ||
+    (source.kind !== "object" && source.kind !== "variant") ||
     target === undefined ||
-    target.kind !== "object"
+    target.kind !== source.kind
   )
     return false;
   const fields: Field[] = [...source.fields];

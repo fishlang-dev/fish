@@ -1170,17 +1170,37 @@ export class Expecting<C extends Context> {
     else this.expectEnumBuilt(e, t);
   }
 
+  // Whether a value is or holds one that what it is written in types: a `new Map` or `new Set`
+  // with no type arguments, or a data-carrying enum's member.
+  untold(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind === "new")
+      return (
+        e.typeArgs.length === 0 &&
+        e.callee.kind === "ident" &&
+        (e.callee.name === "Map" || e.callee.name === "Set")
+      );
+    if (e.kind === "object")
+      return e.props.some((p) => p.kind === "property" && this.untold(p.value));
+    if (e.kind === "array")
+      return e.elements.some((x) => x !== undefined && this.untold(x));
+    if (e.kind === "conditional")
+      return this.untold(e.then) || this.untold(e.else);
+    return this.enumBuilt(e.kind === "call" ? e.callee : e);
+  }
+
+  // Whether an expression names a data-carrying enum's member.
+  private enumBuilt(this: Mut<this>, built: Ref<Expr>): boolean {
+    return (
+      built.kind === "member" &&
+      built.object.kind === "ident" &&
+      this.ctx.lookup(built.object.name, undefined) === undefined &&
+      this.ctx.enums().get(built.object.name)?.data !== undefined
+    );
+  }
+
   // A data-carrying enum's member, written or called, takes its type arguments from `t`.
   private expectEnumBuilt(this: Mut<this>, built: Ref<Expr>, t: Type): void {
-    if (
-      built.kind !== "member" ||
-      built.object.kind !== "ident" ||
-      this.ctx.lookup(built.object.name, undefined) !== undefined
-    )
-      return;
-    const named = this.ctx.enums().get(built.object.name);
-    if (named !== undefined && named.data !== undefined)
-      this.ctx.exprsState.wanted.setId(built.id, t);
+    if (this.enumBuilt(built)) this.ctx.exprsState.wanted.setId(built.id, t);
   }
 
   // The elements of a tuple literal, written as an array or an object, each expected to be its own.

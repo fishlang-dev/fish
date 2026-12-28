@@ -1955,6 +1955,34 @@ export class Typing {
     return r.kind === "recursive" ? r.of : t;
   }
 
+  // The types still being made that `t` is one of or holds by itself. An object's fields and a
+  // union's members keep the pointer once those are made, so they are left out.
+  unfinishedIn(t: Type): RecursiveType[] {
+    let found: RecursiveType[] = [];
+    let seen: Type[] = [];
+    let stack: Type[] = [t];
+    while (stack.length > 0) {
+      const u = stack.pop()!;
+      if (typeof u === "string" || seen.includes(u)) continue;
+      seen.push(u);
+      const r = this.recRef(u);
+      if (r.kind === "recursive") {
+        if (r.of === "never") found.push(u as RecursiveType);
+      } else if (r.kind === "object") {
+        if (r.tuple === true) stack.push(...r.fields.map((f) => f.type));
+      } else if (r.kind === "class") {
+        if (r.generic !== undefined) stack.push(...r.generic.args);
+      } else if (r.kind === "interface") {
+        const of = this.promised.get(u as InterfaceType);
+        if (of !== undefined) stack.push(of);
+        const fn = this.callableOf.get(u as InterfaceType);
+        if (fn !== undefined) stack.push(fn);
+        if (r.generic !== undefined) stack.push(...r.generic.args);
+      } else if (r.kind !== "union") stack.push(...this.links(u));
+    }
+    return found;
+  }
+
   // An enum's member widens to its enum where TypeScript widens it: a `let`, a field, a type
   // argument or a property, since the place may later hold another member.
   widenEnum(t: Type): Type {
@@ -2634,12 +2662,12 @@ export class Typing {
   }
 
   // The indices that reach a field inside a value of `t`, through any embedded bases.
-  fieldPath(t: ObjectType | ClassType, name: string): usize[] {
-    const r = this.rec(t);
-    const embeds = r.kind === "class" && r.base !== undefined;
-    const i = r.fields.findIndex((f) => f.name === name);
-    if (i >= 0) return [(i as usize) + (embeds ? 1 : 0)];
-    return [0, ...this.fieldPath(this.rec(t as ClassType).base!, name)];
+  fieldPath(t: Exclude<Type, string>, name: string): usize[] {
+    const r = this.recRef(t);
+    const base = r.kind === "class" ? r.base : undefined;
+    const i = this.fieldsOf(t).findIndex((f) => f.name === name);
+    if (i >= 0) return [(i as usize) + (base !== undefined ? 1 : 0)];
+    return [0, ...this.fieldPath(base!, name)];
   }
 
   // The names of each class's own methods, and of its accessors, none kept for a class without any.
@@ -3529,7 +3557,7 @@ export class Typing {
     const throws = f.throws !== undefined ? this.lower(f.throws) : undefined;
     // Keyed by types alone, as parameter names don't make another function type, so
     // `Box<(n: i64) => i64>` and `Box<(m: i64) => i64>` are one class; the first spelling met is shown.
-    const key = `${f.rest === true ? "..." : ""}${params.map((t) => this.part(t)).join(", ")} => ${this.part(returns)}${throws !== undefined ? ` throws ${this.part(throws)}` : ""}`;
+    const key = this.callableKey(f, params, returns, throws);
     let i = this.callables.get(key);
     if (i === undefined) {
       i = this.interfaceType(shown);
@@ -3541,12 +3569,17 @@ export class Typing {
       ir.methods.push(method);
       this.setRec(i, ir);
       this.callables.set(key, i);
+      const waits = this.signsUnfinished(params, returns);
       const madeFn = this.made<FunctionType>(
         { ...f, shown, params, returns, throws, fields: [] },
         `callable ${key}`,
         true,
       );
       this.callableOf.set(i, madeFn);
+      if (waits) {
+        this.awaiting.push(madeFn);
+        this.awaiting.push(i);
+      }
     }
     if (shown === this.rec(i).name) return this.dynType(i);
     let spelled = this.spellings.get(`${key} ${shown}`);
@@ -3566,6 +3599,15 @@ export class Typing {
       this.spellings.set(`${key} ${shown}`, spelled);
     }
     return spelled;
+  }
+
+  private callableKey(
+    f: Ref<FunctionRecord>,
+    params: Ref<Type[]>,
+    returns: Type,
+    throws: Type | undefined,
+  ): string {
+    return `${f.rest === true ? "..." : ""}${params.map((t) => this.part(t)).join(", ")} => ${this.part(returns)}${throws !== undefined ? ` throws ${this.part(throws)}` : ""}`;
   }
 
   // Whether two types are one once lowered, with the brands either holds the same.
@@ -5199,7 +5241,9 @@ export class Typing {
         : { kind: "function", names, params, returns, fields: [] };
     if (rest) rec.rest = true;
     if (construct) rec.construct = true;
+    const waits = this.signsUnfinished(rec.params, returns);
     const t = this.made<FunctionType>(rec, key);
+    if (waits) this.awaiting.push(t);
     return t;
   }
 
@@ -6100,7 +6144,11 @@ export class Typing {
     }
     if (x.kind === "recursive") return this.meetsAgain(x.of, to, twins, met);
     if (y.kind === "recursive") return this.meetsAgain(from, y.of, twins, met);
-    if (y.kind !== "object" || (x.kind !== "object" && x.kind !== "class"))
+    const variants = x.kind === "variant" && y.kind === "variant";
+    if (
+      !variants &&
+      (y.kind !== "object" || (x.kind !== "object" && x.kind !== "class"))
+    )
       return false;
     for (const f of y.fields) {
       const given = this.field(from as ObjectType | ClassType, f.name);
@@ -6186,6 +6234,7 @@ export class Typing {
     let br = this.rec(back);
     br.of = of;
     this.setRec(back, br);
+    this.settleSignatures(back, of);
     // A Map that leads back holds the type inline too, as an array does, so a Map written with
     // the type is the one the type holds.
     const r = this.recOf(of);
@@ -6228,6 +6277,72 @@ export class Typing {
       for (const m of r.members)
         if (typeof m !== "string" && this.kindOf(m) === "object")
           this.members.set(m, back);
+  }
+
+  // The function types and stored callables taking or giving a type still being made.
+  private awaiting: (FunctionType | InterfaceType)[] = [];
+
+  private signsUnfinished(params: Ref<Type[]>, returns: Type): boolean {
+    return [...params, returns].some((t) => {
+      const r = this.recOf(t);
+      const p = r?.kind === "ref" ? this.recOf(r.to) : r;
+      return p?.kind === "recursive" && p.of === "never";
+    });
+  }
+
+  // A signature is no part of the value holding it, so one made with the pointer takes and gives
+  // the type itself, as one written outside it does.
+  private settleSignatures(
+    this: Mut<this>,
+    back: RecursiveType,
+    of: Type,
+  ): void {
+    let settled = false;
+    const waiting = this.awaiting.splice(0);
+    for (const t of waiting) {
+      let r = this.rec(t);
+      if (r.kind === "function") {
+        let f = r;
+        let params: Type[] = [];
+        for (const p of f.params) params.push(this.finished(p, back, of));
+        const returns = this.finished(f.returns, back, of);
+        if (
+          returns !== f.returns ||
+          params.some((p, i) => p !== f.params[i as usize]!)
+        )
+          settled = true;
+        if (this.signsUnfinished(params, returns)) this.awaiting.push(t);
+        f.params = params;
+        f.returns = returns;
+        this.setRec(t, f);
+      } else {
+        const fn = this.rec(this.callableOf.get(t as InterfaceType)!);
+        r.methods = r.methods.map((m): Method => ({
+          ...m,
+          params: fn.params.slice(),
+          returns: fn.returns,
+        }));
+        this.setRec(t, r);
+        const key = this.callableKey(fn, fn.params, fn.returns, fn.throws);
+        if (!this.callables.has(key))
+          this.callables.set(key, t as InterfaceType);
+        if (this.signsUnfinished(fn.params, fn.returns)) this.awaiting.push(t);
+      }
+    }
+    if (settled && typeof of !== "string") this.ties.set(of, back);
+  }
+
+  private finished(
+    this: Mut<this>,
+    t: Type,
+    back: RecursiveType,
+    of: Type,
+  ): Type {
+    if (t === back) return of;
+    const r = this.recOf(t);
+    return r?.kind === "ref" && r.to === back
+      ? this.refType(of, r.mutable, r.life)
+      : t;
   }
 
   // The type holding itself that each member of its union belongs to.
@@ -6315,6 +6430,30 @@ export class Typing {
   // Marks the enum declared with `id` as deriving Hash, which makes its values keys.
   hashEnum(this: Mut<this>, id: usize): void {
     this.hashedEnums.add(id);
+  }
+
+  // Whether two variants are one of an enum's, made with a type holding itself and with the pointer
+  // standing for it inside that type.
+  private sameVariant(
+    this: Mut<this>,
+    a: VariantType,
+    b: VariantType,
+  ): boolean {
+    const x = this.rec(a);
+    const y = this.rec(b);
+    return (
+      x.member === y.member &&
+      // Lending one makes a copy, whose changes to a Cell the original would never see.
+      !this.changesApart(a) &&
+      this.variantIds.get(a) === this.variantIds.get(b) &&
+      x.args.length === y.args.length &&
+      x.args.every(
+        (t, i) =>
+          this.lower(this.unfold(t)) ===
+          this.lower(this.unfold(y.args[i as usize]!)),
+      ) &&
+      x.fields.every((f, i) => this.fits(f.type, y.fields[i as usize]!.type))
+    );
   }
 
   // Whether a variant's enum derives Hash.
@@ -6549,6 +6688,18 @@ export class Typing {
       const throws = r.throws !== undefined ? this.lower(r.throws) : undefined;
       return this.handleType(gives, throws);
     }
+    // A type holding itself through an array is remade from its type arguments, whatever
+    // kind it is: what its own parts hold leads back to it.
+    const tied = this.ties.get(t);
+    if (tied !== undefined) {
+      const { args } = this.rec(tied);
+      if (this.heldBlocks.get(t) !== tied) {
+        if (!args.some((a) => this.lower(a) !== a)) return t;
+        const loweredArgs = args.map((t) => this.lower(t));
+        const inst = this.instanceRecursive(tied, loweredArgs);
+        return this.rec(inst).of;
+      }
+    }
     if (r.kind === "interior") {
       const of = this.lower(r.of);
       return this.interiorType(r.which, of);
@@ -6570,17 +6721,6 @@ export class Typing {
       if (!r.args.some((a) => this.lower(a) !== a)) return t;
       const args = r.args.map((t) => this.lower(t));
       return this.remade(t as RecursiveType, (self) => self.lower(r.of), args);
-    }
-    // A type holding itself through an array is remade from its type arguments.
-    const tied = this.ties.get(t);
-    if (tied !== undefined) {
-      const { args } = this.rec(tied);
-      if (this.heldBlocks.get(t) !== tied) {
-        if (!args.some((a) => this.lower(a) !== a)) return t;
-        const loweredArgs = args.map((t) => this.lower(t));
-        const inst = this.instanceRecursive(tied, loweredArgs);
-        return this.rec(inst).of;
-      }
     }
     const loop = this.members.get(t);
     if (
@@ -7115,6 +7255,15 @@ export class Typing {
     )
       return t;
     const r = this.rec(t);
+    // Before any part is looked in, since a type tied to its own pointer is reached again from them.
+    const tied = this.ties.get(t);
+    if (tied !== undefined && this.heldBlocks.get(t as UnionType) !== tied) {
+      const tiedArgs = this.rec(tied).args;
+      const args = tiedArgs.map((a) => this.replaced(a, swap));
+      if (!args.some((a, i) => a !== tiedArgs[i as usize])) return t;
+      const inst = this.instanceRecursive(tied, args);
+      return this.rec(inst).of;
+    }
     if (r.kind === "class") {
       if (r.generic === undefined) return t;
       const args = r.generic.args.map((a) => {
@@ -7239,14 +7388,6 @@ export class Typing {
       return args.some((a, i) => a !== r.args[i as usize])
         ? this.instanceVariant(t as VariantType, args)
         : t;
-    }
-    const tied = this.ties.get(t);
-    if (tied !== undefined && this.heldBlocks.get(t as UnionType) !== tied) {
-      const tiedArgs = this.rec(tied).args;
-      const args = tiedArgs.map((a) => this.replaced(a, swap));
-      if (!args.some((a, i) => a !== tiedArgs[i as usize])) return t;
-      const inst = this.instanceRecursive(tied, args);
-      return this.rec(inst).of;
     }
     if (r.kind === "recursive") {
       const args = r.args.map((a) => this.replaced(a, swap));
@@ -8070,6 +8211,8 @@ export class Typing {
         )
       );
     }
+    if (fk === "variant" && tk === "variant")
+      return this.sameVariant(from as VariantType, to as VariantType);
     // An interface is satisfied by members, which only the checker can look up.
     if (typeof from === "string" || tk !== "object" || fk === "interface")
       return false;

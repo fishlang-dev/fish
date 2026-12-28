@@ -21,6 +21,7 @@ import {
   type ClassType,
   type ObjectType,
   type UnionType,
+  type VariantType,
   isNumeric,
   integerInfo,
   type Integer,
@@ -1518,10 +1519,13 @@ export class Transfers<H extends CodegenHost> {
     const fk = this.host.kindOf(from);
     const tk = this.host.kindOf(to);
     if (
-      (fk === "object" || fk === "class") &&
-      (tk === "object" || tk === "class")
+      ((fk === "object" || fk === "class") &&
+        (tk === "object" || tk === "class")) ||
+      (fk === "variant" && tk === "variant")
     ) {
-      const tr = this.host.tables.typing.rec(to as ObjectType | ClassType);
+      const tr = this.host.tables.typing.rec(
+        to as ObjectType | ClassType | VariantType,
+      );
       const base = tr.kind === "class" ? tr.base : undefined;
       let fields: [string, Type][] = [];
       for (const f of tr.fields) fields.push([f.name, f.type]);
@@ -1748,10 +1752,13 @@ export class Transfers<H extends CodegenHost> {
     const fk = this.host.kindOf(from);
     const tk = this.host.kindOf(to);
     if (
-      (fk === "object" || fk === "class") &&
-      (tk === "object" || tk === "class")
+      ((fk === "object" || fk === "class") &&
+        (tk === "object" || tk === "class")) ||
+      (fk === "variant" && tk === "variant")
     ) {
-      const tr = this.host.tables.typing.rec(to as ObjectType | ClassType);
+      const tr = this.host.tables.typing.rec(
+        to as ObjectType | ClassType | VariantType,
+      );
       const base = tr.kind === "class" ? tr.base : undefined;
       let fields: [string, Type][] = [];
       for (const f of tr.fields) fields.push([f.name, f.type]);
@@ -1870,10 +1877,13 @@ export class Transfers<H extends CodegenHost> {
     const fk = this.host.kindOf(from);
     const tk = this.host.kindOf(to);
     if (
-      (fk === "object" || fk === "class") &&
-      (tk === "object" || tk === "class")
+      ((fk === "object" || fk === "class") &&
+        (tk === "object" || tk === "class")) ||
+      (fk === "variant" && tk === "variant")
     ) {
-      const tr = this.host.tables.typing.rec(to as ObjectType | ClassType);
+      const tr = this.host.tables.typing.rec(
+        to as ObjectType | ClassType | VariantType,
+      );
       const embeds = tr.kind === "class" ? tr.base : undefined;
       let fields: [string, Type][] = [];
       for (const f of tr.fields) fields.push([f.name, f.type]);

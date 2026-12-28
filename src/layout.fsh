@@ -2680,14 +2680,13 @@ export class Conversions<H extends Slots> {
       "internal error: an interface or a type parameter reached codegen",
     );
     // A class built from a literal starts with its embedded base, built the same way.
-    const target = to as ObjectType | ClassType;
     const embeds = this.baseClass(to);
     let result = "undef";
     if (embeds !== undefined) {
       const base = this.convert(v, from, embeds);
       result = this.inserted(result, to, base, embeds, 0);
     }
-    const fields = this.fieldsOf(target);
+    const fields = this.fieldsOf(to);
     for (let i: usize = 0; i < fields.length; i++) {
       const name = fields[i]![0];
       const type = fields[i]![1];
@@ -2718,11 +2717,11 @@ export class Conversions<H extends Slots> {
     return r.kind === "class" ? r.base : undefined;
   }
 
-  // An object's or instance's own fields, each as its name and type.
-  fieldsOf(t: ObjectType | ClassType): [string, Type][] {
+  // The own fields of an object, an instance or a variant, each as its name and type.
+  fieldsOf(t: Exclude<Type, string>): [string, Type][] {
     let out: [string, Type][] = [];
-    const r = this.host.tables.typing.rec(t);
-    for (const f of r.fields) out.push([f.name, f.type]);
+    for (const f of this.host.tables.typing.fieldsOf(t))
+      out.push([f.name, f.type]);
     return out;
   }
 

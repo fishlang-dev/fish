@@ -393,6 +393,12 @@ function aliasRoots(aliases: Ref<Map<string, TypeAlias>>): Map<string, string> {
   }
   return roots;
 }
+// Whether a type is written as a function type, alone or beside others.
+function writesFunction(t: Ref<TypeNode>): boolean {
+  if (t.kind === "union") return t.types.some((u) => writesFunction(u));
+  return t.kind === "function";
+}
+
 // The literal string a written object type, or an intersection holding one, declares for `name`.
 function writtenLiteral(node: Ref<TypeNode>, name: string): string | undefined {
   if (node.kind === "object") {
@@ -441,7 +447,13 @@ export class ResolverState {
   // reads the fields of a class whose own field types need it.
   layouts: Set<string>[] = [];
   resolved = new Map<string, Type>();
+  // What each of those made inside a type still being made is waiting on: once that is made, the
+  // alias is resolved again, as what it is written as would be.
+  unfinished = new Map<string, RecursiveType[]>();
   resolving = new Set<string>();
+  // The function types being resolved the first time. One met again inside itself is resolved
+  // there, since a type it leads to holds it as a stored callable and not behind a pointer.
+  signing = new Set<string>();
   // The alias each written alias resolves first, worked out once from the declarations.
   aliasRoots = new Map<string, string>();
   aliasRootsMade = false;
@@ -763,7 +775,17 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       return undefined;
     let keys: string[] = [];
     for (const x of args) keys.push(this.host.tables.typing.keyId(x));
-    return this.host.resolverState.resolved.get(`${a.name}<${keys.join(",")}>`);
+    return this.resolvedAs(`${a.name}<${keys.join(",")}>`);
+  }
+  // The type an alias instance was given, unless it held a type that has been made since.
+  private resolvedAs(key: string): Type | undefined {
+    const waits = this.host.resolverState.unfinished.get(key);
+    if (
+      waits !== undefined &&
+      waits.some((t) => this.host.tables.typing.unfold(t) !== "never")
+    )
+      return undefined;
+    return this.host.resolverState.resolved.get(key);
   }
   // The instance of an interface already made with these arguments, read before it is copied.
   private madeInterface(
@@ -3413,7 +3435,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     let keys: string[] = [];
     for (const x of args) keys.push(this.host.tables.typing.keyId(x));
     const key = `${a.name}<${keys.join(",")}>`;
-    const done = this.host.resolverState.resolved.get(key);
+    const done = this.resolvedAs(key);
     if (done !== undefined) return done;
     // A group of aliases naming one another is entered at its root, whichever member is read.
     if (!this.host.resolverState.resolving.has(key) && args.length === 0) {
@@ -3433,11 +3455,12 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         rootWritten !== undefined &&
         rootWritten.typeParams.length === 0 &&
         !this.host.resolverState.resolving.has(rootKey) &&
+        !this.host.resolverState.signing.has(rootKey) &&
         !this.host.resolverState.resolved.has(rootKey)
       ) {
         const rootAlias = cloneTypeAlias(rootWritten);
         this.aliasType(rootAlias, [], rootAlias);
-        const nowDone = this.host.resolverState.resolved.get(key);
+        const nowDone = this.resolvedAs(key);
         if (nowDone !== undefined) return nowDone;
       }
     }
@@ -3502,15 +3525,21 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         at.start,
         at.end,
       );
-    this.host.resolverState.resolving.add(key);
+    const signs =
+      !this.host.resolverState.signing.has(key) && writesFunction(a.type);
+    if (signs) this.host.resolverState.signing.add(key);
+    else this.host.resolverState.resolving.add(key);
     let type: Type;
     try {
       // An alias's body sees the names where it is declared, not where it is used.
       const bindings = paramBindings(a.typeParams, args);
       type = this.resolveDeclared(bindings, a.type);
     } finally {
-      this.host.resolverState.resolving.delete(key);
+      if (signs) this.host.resolverState.signing.delete(key);
+      else this.host.resolverState.resolving.delete(key);
     }
+    const inner = signs ? this.resolvedAs(key) : undefined;
+    if (inner !== undefined) return inner;
     const back = this.host.resolverState.recursives.get(key);
     // Only a structure can hold a type again: `type A = B | null` with `type B = A` would be a
     // name for nothing but itself.
@@ -3534,6 +3563,12 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       this.remakeLowered(back, args);
     }
     this.host.resolverState.resolved.set(key, type);
+    // One that leads back to itself has one type, which its own pointer stands for.
+    let waits: RecursiveType[] = [];
+    if (back === undefined && this.host.resolverState.resolving.size > 0)
+      waits = this.host.tables.typing.unfinishedIn(type);
+    if (waits.length > 0) this.host.resolverState.unfinished.set(key, waits);
+    else this.host.resolverState.unfinished.delete(key);
     this.settleWaiting(key);
     if (
       args.length === 0 &&
