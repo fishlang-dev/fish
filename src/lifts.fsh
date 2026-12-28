@@ -150,6 +150,8 @@ export const LIFTS: Lift[] = [
       "moves.optionalChainElement",
       "moves.leftBehind",
       "transfers.assignedConverted",
+      "transfers.movedFromFewerFields",
+      "transfers.movedFromUnion",
       "transfers.partOfNeverCopied",
       "unsupported.pipesOverFieldGetterProvides",
       "expr.pipeReference",

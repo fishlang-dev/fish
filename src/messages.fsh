@@ -5098,6 +5098,10 @@ export const ENGLISH: Record<string, string> = {
     "lending this '{0}' as a '{1}' would lend a copy of the {2} it holds, and a change made through the copy would be lost; take a '{0}' where it is lent to, or keep the {2} behind a pointer, as {3} does",
   "transfers.assignedConverted":
     "handing over what an assignment stored as a '{0}' is not supported yet, since it is never copied; assign first, then hand over the variable",
+  "transfers.movedFromFewerFields":
+    "moving '{0}' out of a value read as a type with fewer fields than it was made with is not supported yet, since '{0}' is never copied; move it out where the value has its own type, not one given by 'as' or a type parameter's bound",
+  "transfers.movedFromUnion":
+    "moving '{0}' out of a value that may be any of several union members is not supported yet, since '{0}' is never copied; check which member it holds first, then move '{0}' out of that",
   "transfers.partOfNeverCopied":
     "converting a '{0}' to a '{1}', which keeps only some fields of a value that is never copied, is not supported yet; check which member it holds first, then convert that",
   "eval.noDefault":
