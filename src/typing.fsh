@@ -5401,6 +5401,18 @@ export class Typing {
     return t;
   }
 
+  // Whether a member of `union` other than `want` fits it, so what a cast reads out as a `want` may be
+  // converted to one, and lives nowhere as one.
+  othersFit(this: Mut<this>, union: Type, want: Type): boolean {
+    const own = this.lower(this.unfold(want));
+    return this.membersOf(this.unfold(union)).some((m) => {
+      const inner = this.membersOf(this.unfold(m));
+      if (inner.length > 0) return this.othersFit(m, want);
+      const held = this.lower(this.unfold(m));
+      return held !== own && !this.twinned(m, want) && this.fits(held, own);
+    });
+  }
+
   // The members of `union` a value of `type` can go into: the one it is, or else every one it
   // fits. The checker allows exactly one.
   membersFor(this: Mut<this>, type: Type, union: UnionType): Type[] {

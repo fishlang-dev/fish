@@ -920,24 +920,32 @@ export function intoUnion<B extends UnionContext, H extends Union<B>>(
     }
     if (into.length === 0)
       throw new CompileError("E0101", message, e.start, e.end);
-    if (into.length > 1) {
-      throw catalogued(
-        "E0109",
-        "unions.fitsSeveral",
-        [
-          host.ctx.tables().typing.show(source),
-          host.ctx.tables().typing.show(to),
-          into
-            .map((m) => `'${host.ctx.tables().typing.show(m)}'`)
-            .join(" and "),
-        ],
-        e.start,
-        e.end,
-      );
-    }
+    if (into.length > 1)
+      throw fitsSeveral(host.ctx.tables().typing, source, to, into, e);
     if (sources.length === 1) host.excess(e, into[0]!);
   }
   host.ctx.coercions().set(e, to);
+}
+
+// The error for a `source` that goes into a union as any of several members.
+export function fitsSeveral(
+  typing: Ref<Typing>,
+  source: Type,
+  to: Type,
+  into: Ref<Type[]>,
+  at: Ref<Expr>,
+): CompileError {
+  return catalogued(
+    "E0109",
+    "unions.fitsSeveral",
+    [
+      typing.show(source),
+      typing.show(to),
+      into.map((m) => `'${typing.show(m)}'`).join(" and "),
+    ],
+    at.start,
+    at.end,
+  );
 }
 
 function kindOf(typing: Ref<Typing>, t: Type): string | undefined {

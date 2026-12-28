@@ -1043,7 +1043,11 @@ export class Places<I extends Instance> {
       e = readsFrom(root);
       const held = this.stored(e);
       const read = this.typeOf(root);
-      if (!this.holdsMember(held, read)) return false;
+      if (
+        !this.holdsMember(held, read) ||
+        (root.kind === "as" && this.typing.othersFit(this.referent(held), read))
+      )
+        return false;
     }
     const stored = this.stored(given);
     return this.typing.lower(stored) === this.typing.lower(type);

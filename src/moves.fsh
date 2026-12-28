@@ -8856,7 +8856,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     )
       return true;
     const held = this.deref(cx, stored);
-    return !this.holdsMember(cx, held, given);
+    return (
+      !this.holdsMember(cx, held, given) ||
+      (e.kind === "as" && cx.tables.typing.othersFit(held, given))
+    );
   }
 
   // Whether a place stored as a `whole` union keeps a `given` as one of its members, where

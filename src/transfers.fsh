@@ -712,7 +712,15 @@ export class Transfers<H extends CodegenHost> {
     if (raw === undefined) return undefined;
     this.host.pending.push({ v: raw, type });
     this.host.known.set(exprKey(root), raw);
-    const v = unconverted ? this.host.evaluate(e) : this.host.value(e, false);
+    // What a cast leaves out is given up once the field is out of the temporary.
+    const cast =
+      at.kind === "as" && !this.host.coerced(at.expr) ? at : undefined;
+    const v =
+      cast !== undefined
+        ? this.host.evaluate(cast.expr)
+        : unconverted
+          ? this.host.evaluate(e)
+          : this.host.value(e, false);
     this.host.known.delete(root);
     // A field held in a recursive type's block is read out of it, which leaves the block to free,
     // and one stored as a wider type leaves the parts the place isn't read with.
@@ -731,7 +739,11 @@ export class Transfers<H extends CodegenHost> {
       (p) => p.v === raw && p.type === type,
     );
     if (held >= 0) this.host.pending[held as usize]!.v = left;
-    return v;
+    if (cast === undefined) return v;
+    const to = this.host.typeAt(cast)!;
+    const made = this.host.castAs(cast, v, placeType, to, true);
+    const met = unconverted ? undefined : this.host.coercionAt(e);
+    return met === undefined ? made : this.host.convert(made, to, met);
   }
 
   // `v`, given up as a `to` read out of its recursive blocks: they are freed, and any fields `to`
@@ -1126,7 +1138,7 @@ export class Transfers<H extends CodegenHost> {
 
   // The place an assignment under `e`'s wrappers stored its value in, when the move check recorded
   // that the value moved out of it.
-  private assignedTo<A extends Lifetime>(
+  assignedTo<A extends Lifetime>(
     this: Mut<this>,
     given: Ref<Expr, A>,
   ): Ref<Expr, A> | undefined {

@@ -557,3 +557,348 @@ function main(): void {
   const k = made(1) as Letter | Holder;
   console.log(typeof k === "object");
 }
+
+// case: as_moved_out_drops_the_rest
+// A cast that moves its operand out of a variable, a parameter, a field, a temporary's field or an
+// awaited value drops the fields its type leaves out, once.
+// expect: drop local.b
+// expect: local true
+// expect: drop local.a
+// expect: drop param.b
+// expect: param true
+// expect: drop param.a
+// expect: drop field.b
+// expect: field true
+// expect: drop field.a
+// expect: drop temp.b
+// expect: temp true
+// expect: drop temp.a
+// expect: drop chain.b
+// expect: chain midchain
+// expect: drop chain.a
+// expect: drop loop0.a
+// expect: drop loop0.b
+// expect: drop loop1.b
+// expect: loop object
+// expect: drop loop1.a
+// expect: drop awaited.b
+// expect: awaited true
+// expect: drop awaited.a
+class Res {
+  id: string;
+  constructor(id: string) {
+    this.id = id;
+  }
+  [Symbol.dispose](): void {
+    console.log(`drop ${this.id}`);
+  }
+}
+
+class Mid {
+  a: Res;
+  b: Res;
+  name: string;
+  constructor(n: string) {
+    this.a = new Res(`${n}.a`);
+    this.b = new Res(`${n}.b`);
+    this.name = `mid${n}`;
+  }
+}
+
+enum A {
+  X = 1,
+  Y = 7,
+}
+
+type HasA = { a: Res; name: string };
+type Kept = A | f64 | HasA;
+type All = Kept | Mid | null;
+
+function mk(n: string): All {
+  return n === "" ? 4.5 : new Mid(n);
+}
+
+class Holder {
+  v: All;
+  w: i64 = 1;
+  constructor(n: string) {
+    this.v = new Mid(n);
+  }
+}
+
+function local(): void {
+  const z = mk("local");
+  const w = z as Kept;
+  console.log("local", typeof w === "object");
+}
+
+function param(z: All): void {
+  const w = z as Kept;
+  console.log("param", typeof w === "object");
+}
+
+function field(): void {
+  const h = new Holder("field");
+  const w = h.v as Kept;
+  console.log("field", typeof w === "object");
+}
+
+function temp(): void {
+  const w = new Holder("temp").v as Kept;
+  console.log("temp", typeof w === "object");
+}
+
+function chain(): void {
+  const z = mk("chain");
+  const w = (z as Kept) as HasA;
+  console.log("chain", w.name);
+}
+
+function loop(): void {
+  for (let i = 0; i < 2; i++) {
+    const z = mk(`loop${i}`);
+    if (i === 0) continue;
+    const w = z as Kept;
+    console.log("loop", typeof w);
+  }
+}
+
+async function later(n: string): Promise<All> {
+  await sleep(1);
+  return mk(n);
+}
+
+async function awaited(): Promise<void> {
+  const w = (await later("awaited")) as Kept;
+  await sleep(1);
+  console.log("awaited", typeof w === "object");
+}
+
+async function main(): Promise<void> {
+  local();
+  param(mk("param"));
+  field();
+  temp();
+  chain();
+  loop();
+  await awaited();
+}
+
+// case: as_moved_out_stops
+// A cast of a variable that fails leaves it whole, to be dropped once.
+// expect: drop a
+// expect: drop b
+// panic: 'as i64 | { a: Res }' failed: union held another member
+class Res {
+  id: string;
+  constructor(id: string) {
+    this.id = id;
+  }
+  [Symbol.dispose](): void {
+    console.log(`drop ${this.id}`);
+  }
+}
+
+class Mid {
+  a: Res = new Res("p");
+  b: Res = new Res("q");
+}
+
+type HasA = { a: Res };
+
+function mk(i: i64): HasA | i64 | Mid | [Res, Res] {
+  return i === 0 ? new Mid() : [new Res("a"), new Res("b")];
+}
+
+function main(): void {
+  const z = mk(1);
+  const w = z as HasA | i64;
+  console.log(typeof w === "object");
+}
+
+// case: as_moved_out_disposer
+// A bound instance read as fewer fields can't give up one that is never copied.
+// error: which keeps only some fields of a value that is never copied
+enum Letter {
+  A = "a",
+  B = "b",
+}
+
+type Name = Brand<string, "Name">;
+
+class Res {
+  id: string = "r";
+  [Symbol.dispose](): void {
+    console.log(`drop ${this.id}`);
+  }
+}
+
+class Box {
+  held: Res = new Res();
+  size: i64 = 1;
+  [Symbol.dispose](): void {
+    console.log("drop box");
+  }
+}
+
+type Holder = { held: Res };
+
+function made(i: i64): Letter | Name | Box | Holder {
+  return i === 0 ? Letter.A : i === 1 ? new Box() : { held: new Res() };
+}
+
+function main(): void {
+  const z = made(1);
+  const k = z as Letter | Holder;
+  console.log(typeof k === "object");
+}
+
+// case: as_member_that_fits
+// A cast takes a member that fits its type, not only one named in it: made, bound, lent or read.
+// expect: made 0 plain
+// expect: bound plain
+// expect: one plain plain plain plain
+// expect: drop res
+// expect: made 1 res
+// expect: bound res
+// expect: drop res
+// expect: one res res res res
+// expect: drop res
+// expect: made 2 bare
+// expect: bound bare
+// expect: one bare bare bare bare
+// expect: made 3 4
+class Plain {
+  n: string;
+  k: i64 = 3;
+  constructor(n: string) {
+    this.n = n;
+  }
+}
+
+class Res {
+  n: string = "res";
+  k: i64 = 3;
+  [Symbol.dispose](): void {
+    console.log(`drop ${this.n}`);
+  }
+}
+
+type Named = { n: string };
+
+function mk(i: i64): Named | i64 | Plain | Res | null {
+  return i === 0
+    ? new Plain("plain")
+    : i === 1
+      ? new Res()
+      : i === 2
+        ? { n: "bare" }
+        : i;
+}
+
+function look(x: Ref<Named>): string {
+  return x.n;
+}
+
+function text(x: Named | i64): string {
+  return typeof x === "object" ? x.n : `${x + 1}`;
+}
+
+function main(): void {
+  for (let i = 0; i < 4; i++) {
+    const made = text(mk(i) as Named | i64);
+    console.log("made", i, made);
+    if (i === 3) continue;
+    const z = mk(i);
+    const r: Ref<Named> = z as Named;
+    const seen = [(z as Named).n, look(z as Named), r.n].join(" ");
+    const b = z as Named | i64;
+    console.log("bound", text(b));
+    console.log("one", seen, (mk(i) as Named).n);
+  }
+}
+
+// case: as_member_that_fits_at_comptime
+// expect: [ 'bare', 'plain', '4' ]
+// expect: [ 'bare', 'plain', '4' ]
+class Plain {
+  n: string = "plain";
+  k: i64 = 3;
+}
+
+type Named = { n: string };
+
+function mk(i: i64): Named | i64 | Plain | null {
+  return i === 0 ? { n: "bare" } : i === 1 ? new Plain() : 4;
+}
+
+function text(i: i64): string {
+  const x = mk(i) as Named | i64;
+  return typeof x === "object" ? x.n : `${x}`;
+}
+
+function all(): string[] {
+  return [text(0), text(1), text(2)];
+}
+
+const ALL = comptime all();
+
+function main(): void {
+  console.log(ALL);
+  console.log(all());
+}
+
+// case: as_member_that_fits_narrowed_out
+// A check that leaves one member still changes it where it lives, whatever else would fit it.
+// expect: changed
+class Plain {
+  n: string = "plain";
+  k: i64 = 3;
+}
+
+type Named = { n: string };
+
+function main(): void {
+  let z: Named | Plain | null = { n: "bare" };
+  if (z !== null && !(z instanceof Plain)) z.n = "changed";
+  if (z !== null) console.log(z.n);
+}
+
+// case: as_member_that_fits_several
+// A member that fits two of the cast's members and is neither could be read as either.
+// error: type 'Row' fits more than one member of '{ error: string } | { name: string }'
+class Row {
+  name: string = "ann";
+  error: string = "";
+}
+
+type Ok = { name: string };
+type Err = { error: string };
+
+function load(): Row | Ok | Err | null {
+  return new Row();
+}
+
+function main(): void {
+  const r = load() as Ok | Err;
+  console.log("name" in r);
+}
+
+// case: as_member_named_and_fitting_another
+// One of the cast's own members stays itself, though it fits another.
+// expect: row ann
+class Row {
+  name: string = "ann";
+  error: string = "";
+}
+
+type Ok = { name: string };
+
+function load(): Row | Ok | null {
+  return new Row();
+}
+
+function main(): void {
+  const r = load() as Row | Ok;
+  console.log(r instanceof Row ? "row" : "ok", r.name);
+}

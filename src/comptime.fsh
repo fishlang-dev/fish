@@ -2747,8 +2747,11 @@ class Interpreter<H extends ComptimeHost> {
         kindOf(this.host.tables.typing, type) === "union"
           ? membersOf(this.host.tables.typing, type)
           : [type];
-      if (!this.among(held, from, kept)) {
-        const own = this.memberType(held, from);
+      const own = isMember(held) ? held.type : this.memberType(held, from);
+      if (
+        !this.among(held, from, kept) &&
+        (own === undefined || !this.host.tables.typing.fits(own, type))
+      ) {
         const number = this.host.tables.typing.numberIn(type);
         if (
           own === undefined ||

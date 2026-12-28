@@ -2554,7 +2554,10 @@ export class Arrays<H extends CodegenHost> {
         );
       // Narrowing a union made here takes the member it holds.
       case "as":
-        return this.host.narrowsUnion(e) && this.madeFresh(e.expr);
+        return (
+          (this.host.narrowsUnion(e) && this.madeFresh(e.expr)) ||
+          this.host.takesOperand(e)
+        );
       default:
         return false;
     }
