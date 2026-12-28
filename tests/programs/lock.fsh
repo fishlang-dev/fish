@@ -58,14 +58,21 @@ function main() {
   const n = new Lock(0);
   n.update(bump);
   const ran = n.tryLock(bump);
-  console.log(n.update((v) => v + 0), ran);
+  console.log(
+    n.update((v) => v + 0),
+    ran,
+  );
 }
 // case: lock_callback_moves_capture
 // expect: 2
 class Box2<T> {
   v: Lock<T[]>;
-  constructor(v: T) { this.v = new Lock([v]); }
-  put(this: Ref<this>, x: T) { this.v.update((xs) => xs.push(x)); }
+  constructor(v: T) {
+    this.v = new Lock([v]);
+  }
+  put(this: Ref<this>, x: T) {
+    this.v.update((xs) => xs.push(x));
+  }
 }
 function main() {
   const c = new Box2("a" + "");
@@ -149,7 +156,39 @@ function main() {
   const l14 = new Lock(0);
   const l15 = new Lock(0);
   const l16 = new Lock(0);
-  const r = l0.update((v0) => l1.update((v1) => l2.update((v2) => l3.update((v3) => l4.update((v4) => l5.update((v5) => l6.update((v6) => l7.update((v7) => l8.update((v8) => l9.update((v9) => l10.update((v10) => l11.update((v11) => l12.update((v12) => l13.update((v13) => l14.update((v14) => l15.update((v15) => l16.update((v16) => l16.update((w) => 1))))))))))))))))));
+  const r = l0.update((v0) =>
+    l1.update((v1) =>
+      l2.update((v2) =>
+        l3.update((v3) =>
+          l4.update((v4) =>
+            l5.update((v5) =>
+              l6.update((v6) =>
+                l7.update((v7) =>
+                  l8.update((v8) =>
+                    l9.update((v9) =>
+                      l10.update((v10) =>
+                        l11.update((v11) =>
+                          l12.update((v12) =>
+                            l13.update((v13) =>
+                              l14.update((v14) =>
+                                l15.update((v15) =>
+                                  l16.update((v16) => l16.update((w) => 1)),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
   console.log(r);
 }
 // case: lock_returns_reference
@@ -192,11 +231,16 @@ function main() {
 // error: lock_update_replaces_receiver.fsh:4:21: error[E0203]: cannot mutably lend 'r' while 'r' is lent to 'update' for this call
 function main() {
   let r = new Lock({ s: "a" + "b" });
-  r.update((v) => { r = new Lock({ s: "q" + "" }); v.s = "x" + "y"; });
+  r.update((v) => {
+    r = new Lock({ s: "q" + "" });
+    v.s = "x" + "y";
+  });
 }
 // case: lock_update_through_returned_reference
 // error: lock_update_through_returned_reference.fsh:7:7: error[E0203]: cannot mutably lend 'l' while 'l' is lent to 'update' for this call
-function pick(l: Ref<Lock<string[]>>): Ref<Lock<string[]>> { return l; }
+function pick(l: Ref<Lock<string[]>>): Ref<Lock<string[]>> {
+  return l;
+}
 function main() {
   let l = new Lock<string[]>(["a" + "b", "c" + "d"]);
   pick(l).update((v) => {
@@ -210,20 +254,33 @@ function main() {
 // error: lock_update_through_method_reference.fsh:8:29: error[E0203]: cannot mutably lend 'h' while 'h' is lent to 'update' for this call
 class H {
   l: Lock<string[]> = new Lock<string[]>(["a" + "b"]);
-  first(): Ref<Lock<string[]>> { return this.l; }
+  first(): Ref<Lock<string[]>> {
+    return this.l;
+  }
 }
 function main() {
   let h = new H();
-  h.first().update((v) => { h = new H(); v.push("x" + "y"); });
+  h.first().update((v) => {
+    h = new H();
+    v.push("x" + "y");
+  });
   console.log(h.l.update((v) => v.length));
 }
 // case: lock_update_through_returned_field
 // error: lock_update_through_returned_field.fsh:6:29: error[E0203]: cannot mutably lend 'h' while 'h' is lent to 'update' for this call
-class H { l: Lock<string[]> = new Lock<string[]>(["a" + "b"]); }
-function pick(h: Ref<H>): Ref<H> { return h; }
+class H {
+  l: Lock<string[]> = new Lock<string[]>(["a" + "b"]);
+}
+function pick(h: Ref<H>): Ref<H> {
+  return h;
+}
 function main() {
   let h = new H();
-  pick(h).l.update((v) => { h = new H(); v.push("x" + "y"); console.log(v.length); });
+  pick(h).l.update((v) => {
+    h = new H();
+    v.push("x" + "y");
+    console.log(v.length);
+  });
 }
 // case: lock_try
 // expect: 1 true
@@ -333,4 +390,56 @@ function main() {
     names.each[0].update((q) => q.length),
     names.each[1].update((q) => q.length),
   );
+}
+// case: lock_enum_nullable_ref
+// expect: 21
+enum Opt<V> {
+  Some(V, Lock<string[]>),
+  None,
+}
+function add(c: Ref<Lock<string[]>>): void {
+  c.update((l) => {
+    l.push("a long string that lives on the heap for sure");
+  });
+}
+function bump(o: Ref<Opt<string> | null>): void {
+  if (o === null) return;
+  match (o) {
+    case Some(_x, c) => add(c),
+    case None => {},
+  };
+}
+function main(): void {
+  const o: Opt<string> = Opt.Some(
+    "i",
+    new Lock<string[]>(["first long string that lives on the heap"]),
+  );
+  for (let i: i64 = 0; i < 20; i++) bump(o);
+  const n = match (o) {
+    case Some(_x, c) => c.update((l) => l.length),
+    case None => 0,
+  };
+  console.log(n);
+}
+// case: cell_enum_nullable_ref
+// expect: 5
+enum Held<V> {
+  One(V, Cell<i64>),
+  Empty,
+}
+function inc(o: Ref<Held<string> | null>): void {
+  if (o === null) return;
+  match (o) {
+    case One(_x, c) => c.set(c.get() + 1),
+    case Empty => {},
+  };
+}
+function main(): void {
+  const h: Held<string> = Held.One("k", new Cell<i64>(0));
+  for (let i: i64 = 0; i < 5; i++) inc(h);
+  const n = match (h) {
+    case One(_x, c) => c.get(),
+    case Empty => -1,
+  };
+  console.log(n);
 }
