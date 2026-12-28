@@ -72,7 +72,7 @@ import type {
   DynTable,
 } from "./arenas.fsh";
 import { literalValue } from "./narrow.fsh";
-import { intoMember } from "./unions.fsh";
+import { declareAs, commonField, intoMember } from "./unions.fsh";
 import { nextId, NodeMap, NodeSet } from "./nodes.fsh";
 import {
   cloneExpr,
@@ -106,6 +106,7 @@ import {
   kindOf,
   lentType,
   membersOf,
+  paramBound,
   nameText,
   propName,
   propertyHolds,
@@ -121,7 +122,7 @@ import {
   basePart,
   isNamed,
 } from "./context.fsh";
-import { Expecting, madeLiteral } from "./expecting.fsh";
+import { Expecting, chooses, madeLiteral } from "./expecting.fsh";
 import { getterOf, isGetter, isLookup, Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
@@ -484,18 +485,8 @@ export class Coercion<C extends Context> {
     to: Type,
     message: string,
   ): void {
-    const then = this.ctx.held().types.has(e.then);
-    const otherwise = this.ctx.held().types.has(e.else);
-    if (then) {
-      this.ctx.coercions().delete(e.then);
-      const arg9078_1 = this.ctx.held().types.get(e.then)!;
-      this.ctx.coerce(e.then, arg9078_1, to, message);
-    }
-    if (otherwise) {
-      this.ctx.coercions().delete(e.else);
-      const arg9116_1 = this.ctx.held().types.get(e.else)!;
-      this.ctx.coerce(e.else, arg9116_1, to, message);
-    }
+    this.coerceArm(e.then, to, message);
+    this.coerceArm(e.else, to, message);
   }
 
   // Each value an arm of a `match` gives meets `to` on its own.
@@ -1628,10 +1619,19 @@ export class Coercion<C extends Context> {
         (held.kind !== "object" && held.kind !== "class") ||
         this.typing().isTuple(heldType)
       ) {
+        const either = membersOf(this.typing(), heldType).every((m) => {
+          const k = kindOf(this.typing(), paramBound(this.typing(), m) ?? m);
+          return k === "object" || k === "class";
+        });
         throw catalogued(
           "E0119",
-          "expr.spreadNotObject",
-          [this.typing().show(t)],
+          held?.kind === "union" && either
+            ? "expr.spreadUnion"
+            : "expr.spreadNotObject",
+          [
+            this.typing().show(t),
+            declareAs(this.ctx.tables().typing, t, p.value, true),
+          ],
           p.start,
           p.end,
         );
@@ -2231,6 +2231,8 @@ export class Coercion<C extends Context> {
         target.end,
       );
     }
+    if (!this.ctx.place(target) && !this.throughNull(target))
+      this.expecting().throughUnion(target, "assign to");
     if (!this.ctx.place(target))
       throw catalogued(
         "E0003",
@@ -2491,13 +2493,9 @@ export class Coercion<C extends Context> {
       typeof object !== "string" &&
       this.typing().kindOf(object) === "union"
     ) {
-      throw catalogued(
-        "E0109",
-        "expr.assignThroughUnion",
-        [target.name, this.typing().show(object)],
-        target.start,
-        target.end,
-      );
+      const alike = this.sharedField(target.object, object, target.name);
+      if (alike !== undefined) return alike;
+      throw this.expecting().unionWrite(target, object, "assign to");
     }
     const found =
       typeof object !== "string"
@@ -2596,17 +2594,42 @@ export class Coercion<C extends Context> {
 
   private placeIn(this: Mut<this>, e: Ref<Expr>): boolean {
     if (e.kind === "member" && !e.optional && !this.ctx.held().calls.has(e))
-      return this.placeThrough(e.object);
+      return this.placeThrough(e.object, e.name);
     if (e.kind === "index" && this.receivers().element(e))
-      return this.placeThrough(e.object);
+      return this.placeThrough(e.object, undefined);
     return (
       e.kind === "this" ||
       (e.kind === "ident" && this.ctx.lookup(e.name, undefined) !== undefined)
     );
   }
 
-  private placeThrough(this: Mut<this>, object: Ref<Expr>): boolean {
-    // An enum's member, and a field every member of a union shares, are values, not places.
+  // The type of a field each member of `union`, which `object` is read as, holds in one place. A union
+  // a check left some members of is a copy, whose fields have no place.
+  private sharedField(
+    this: Mut<this>,
+    object: Ref<Expr>,
+    union: Type,
+    name: string,
+  ): Type | undefined {
+    const base = this.expecting().bare(object);
+    const localId =
+      base.kind === "ident" ? this.ctx.held().locals.get(base) : undefined;
+    const kept =
+      localId !== undefined
+        ? this.ctx.view().arenas.localOf(localId).type
+        : this.ctx.held().types.get(base);
+    return this.expecting().heldBy(kept) ===
+      this.ctx.tables().typing.lower(union) && !this.isNarrowedField(base)
+      ? commonField(this.ctx.tables().typing, union, name)
+      : undefined;
+  }
+
+  private placeThrough(
+    this: Mut<this>,
+    object: Ref<Expr>,
+    name: string | undefined,
+  ): boolean {
+    // An enum's member is a value, not a place, as is a field a union's members hold differently.
     const t = this.ctx.held().types.get(object);
     const held =
       typeof t !== "string" && kindOf(this.typing(), t) === "ref"
@@ -2614,7 +2637,10 @@ export class Coercion<C extends Context> {
         : t;
     if (
       held === undefined ||
-      (typeof held !== "string" && this.typing().kindOf(held) === "union")
+      (typeof held !== "string" &&
+        this.typing().kindOf(held) === "union" &&
+        (name === undefined ||
+          this.sharedField(object, held, name) === undefined))
     )
       return false;
     const base = this.expecting().bare(object);
@@ -4634,7 +4660,7 @@ export class Coercion<C extends Context> {
   ): Type {
     // A function type or a `Promise<T>` makes the value a stored one, as a declared variable's does.
     const to = this.ctx.tables().typing.stored(written);
-    if (to !== written) this.ctx.expect(e.expr, to);
+    if (to !== written || chooses(e.expr)) this.ctx.expect(e.expr, to);
     const base = this.typing().unbranded(to);
     if (isNumeric(base)) this.expecting().choicesCast(e.expr, base);
     const from = this.ctx.operand(e.expr);

@@ -8786,6 +8786,17 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     return this.cx.macroBodies.has(id);
   }
 
+  // Whether what a closure is met with giving is a union of several objects, which its returns then
+  // give, so none loses fields as the type of an earlier one.
+  private givesEither(given: Type): boolean {
+    const typing: Ref<Typing> = this.cx.tables.typing;
+    const union = typing.recOf(given);
+    return (
+      union?.kind === "union" &&
+      union.members.filter((m) => typing.kindOf(m) === "object").length > 1
+    );
+  }
+
   // Reads what the body declares: its return, yield and error types, its receiver, captures and
   // parameters, before its statements are checked.
   /** @throws {CompileError} */
@@ -8819,7 +8830,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
           : this.cx.tables.typing.stored(resolved);
     } else
       this.state.declared =
-        given !== undefined && isNumeric(given) && this.f().async !== true
+        given !== undefined &&
+        ((isNumeric(given) && this.f().async !== true) ||
+          this.givesEither(given))
           ? given
           : undefined;
     if (

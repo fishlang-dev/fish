@@ -52,7 +52,7 @@ import {
 } from "./arenas.fsh";
 import { armReturns, patternNames } from "./flow.fsh";
 import { typeofTest } from "./narrow.fsh";
-import { intoMember } from "./unions.fsh";
+import { declareAs, intoMember } from "./unions.fsh";
 import { nextId, NodeSet } from "./nodes.fsh";
 import { stdModuleAt, writtenSpan } from "./program.fsh";
 import { declaredIn as declaredInBlock, wrapped } from "./places.fsh";
@@ -1193,7 +1193,10 @@ export class Receivers<C extends Context> {
     );
     if (this.ctx.place(object))
       this.ctx.changeable(object, `call '${name}' on`, false);
-    else this.changesUnder(object, `call '${name}' on`);
+    else {
+      this.expecting().throughUnion(object, `call '${name}' on`);
+      this.changesUnder(object, `call '${name}' on`);
+    }
   }
 
   // Notes a change to what a getter gives, refused later if that is a copy of something held.
@@ -2141,7 +2144,13 @@ export class Receivers<C extends Context> {
       throw catalogued(
         "E0502",
         "expr.noMethod",
-        [this.typing().show(type), name, didYouMean(name, names)],
+        [
+          this.typing().show(type),
+          name,
+          tr?.kind === "union"
+            ? declareAs(this.ctx.tables().typing, type, callee.object)
+            : didYouMean(name, names),
+        ],
         callee.start,
         callee.end,
       );

@@ -1168,6 +1168,13 @@ export class Library<C extends Context> {
         callback.params[params.length]!.end,
       );
     }
+    // An object the callback is known to give is what each of its returns is made.
+    const wanted =
+      name === "map" ? this.ctx.exprsState.wanted.get(e) : undefined;
+    const known =
+      wanted !== undefined && isArray(this.typing(), wanted)
+        ? this.typing().rec(wanted).element
+        : acc;
     const signature = this.ctx
       .tables()
       .typing.functionType(
@@ -1175,7 +1182,9 @@ export class Library<C extends Context> {
           ? ["accumulator", "value", "index"]
           : ["value", "index"],
         params.slice(),
-        "void",
+        known !== undefined && kindOf(this.typing(), known) === "object"
+          ? known
+          : "void",
       );
     this.ctx.tables().typing.openThrows.add(signature);
     if (name === "map" || reducing)

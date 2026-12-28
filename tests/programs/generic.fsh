@@ -203,7 +203,7 @@ function later<U extends H>(u: U): i64 {
 }
 // expect: 7 7 3
 // case: generic_bound_union_write
-// A write through a type parameter whose concrete type is a union has to narrow it first.
+// A write through a type parameter whose concrete type is a union reaches the field each member holds.
 type A = { kind: 1; a: i64 }
 type B = { kind: 2; a: i64; b: i64 }
 
@@ -215,9 +215,10 @@ function put<T extends { a: i64 }>(t: T): i64 {
 
 function main() {
   const x: A | B = { kind: 2, a: 5, b: 1 }
-  print(put(x))
+  const y: A | B = { kind: 1, a: 6 }
+  print(put(x), put(y))
 }
-// error: can't assign to 'a' through
+// expect: 9 9
 // case: generic_bound_view
 // A generic body is checked against its bounds, and every instance reads through them the
 // same way, whatever concrete type it holds.

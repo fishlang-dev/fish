@@ -78,7 +78,7 @@ import type {
 } from "./arenas.fsh";
 import type { Facts } from "./narrow.fsh";
 import { PlaceFaults, Places, splitsDisposer } from "./places.fsh";
-import { comparable } from "./unions.fsh";
+import { comparable, declareAs } from "./unions.fsh";
 import { nextId, Rewrites, someNode } from "./nodes.fsh";
 import { OBJECT_CLASS } from "./locals.fsh";
 import type { Pipe } from "./awaits.fsh";
@@ -174,8 +174,12 @@ function inStd(files: Ref<SourceFile[]>, offset: usize): boolean {
   return offset >= STD_BASE || stdModuleAt(files, offset) !== undefined;
 }
 
+// The kinds a wider value loses fields to when made one, which a place declared as one asks for.
+const SHEDDING = new Set<string>(["object", "array"]);
+
 // Whether an expression gives one of several values it holds, each of its own type.
-function chooses(e: Ref<Expr>): boolean {
+export function chooses(e: Ref<Expr>): boolean {
+  if (e.kind === "nonNull" || e.kind === "unsafe") return chooses(e.expr);
   return (
     e.kind === "conditional" ||
     e.kind === "match" ||
@@ -464,6 +468,46 @@ export class Expecting<C extends Context> {
       spread.start,
       spread.end,
     );
+  }
+
+  // Refuses a change to what is reached through a union but has no place, as where a check left some
+  // of its members.
+  /** @throws {CompileError} */
+  throughUnion(this: Mut<this>, e: Ref<Expr>, action: string): void {
+    if (e.kind === "nonNull") this.throughUnion(e.expr, action);
+    if (e.kind !== "member" && e.kind !== "index") return;
+    if (e.kind === "member") {
+      const over = this.heldBy(this.ctx.held().types.get(e.object));
+      if (over !== undefined && kindOf(this.typing(), over) === "union")
+        throw this.unionWrite(e, over, action);
+    }
+    this.throughUnion(e.object, action);
+  }
+
+  // The error for changing a field of a union that has no one place.
+  unionWrite(
+    this: Mut<this>,
+    target: Ref<Extract<Expr, { kind: "member" }>>,
+    union: Type,
+    action: string,
+  ): CompileError {
+    const shown = this.typing().show(union);
+    const one = declareAs(this.ctx.tables().typing, union, target.object, true);
+    return action === "assign to"
+      ? catalogued(
+          "E0109",
+          "expr.assignThroughUnion",
+          [target.name, shown, one],
+          target.start,
+          target.end,
+        )
+      : catalogued(
+          "E0109",
+          "unions.throughUnion",
+          [action, target.name, shown, one],
+          target.start,
+          target.end,
+        );
   }
 
   // What a value is, through a reference to it, lowered.
@@ -992,7 +1036,9 @@ export class Expecting<C extends Context> {
       e.callee.kind === "member" &&
       (e.callee.name === "filter" ||
         e.callee.name === "find" ||
-        e.callee.name === "findLast")
+        e.callee.name === "findLast" ||
+        e.callee.name === "map" ||
+        e.callee.name === "concat")
     )
       this.ctx.exprsState.wanted.setId(e.id, t);
     // `Object.fromEntries(...)` where a dictionary is expected makes that dictionary.
@@ -1034,13 +1080,15 @@ export class Expecting<C extends Context> {
           if (chooses(e.left)) this.ctx.expect(e.left, t);
           if (chooses(e.right)) this.ctx.expect(e.right, t);
         }
-      }
+      } else if (SHEDDING.has(kindOf(this.typing(), lent) ?? ""))
+        this.ctx.exprsState.wanted.setId(e.id, t);
     }
     if (e.kind === "conditional") {
       this.ctx.expect(e.then, t);
       this.ctx.expect(e.else, t);
     }
     if (e.kind === "unsafe") this.ctx.expect(e.expr, t);
+    if (e.kind === "nonNull" && chooses(e.expr)) this.ctx.expect(e.expr, t);
     if (e.kind === "match") for (const arm of e.arms) this.expectArm(arm, t);
     if (e.kind === "pipe") this.ctx.expect(e.body, t);
     // An object literal where a union is expected is expected to be the member it names: the one
@@ -1169,6 +1217,23 @@ export class Expecting<C extends Context> {
       this.ctx.adapt(e, to)
       ? to
       : type;
+  }
+
+  // Notes that each choice `e` makes goes to a parameter written as `t`, which its sides are lent or
+  // made without being expected to be one: the parameter also takes a value with more fields.
+  meetsDeclared(this: Mut<this>, e: Ref<Expr>, t: Type): void {
+    if (e.kind === "nonNull" || e.kind === "unsafe")
+      this.meetsDeclared(e.expr, t);
+    if (e.kind === "conditional") {
+      this.ctx.exprsState.wanted.setId(e.id, t);
+      this.meetsDeclared(e.then, t);
+      this.meetsDeclared(e.else, t);
+    }
+    if (e.kind === "binary" && e.op === "??") {
+      this.ctx.exprsState.wanted.setId(e.id, t);
+      this.meetsDeclared(e.left, t);
+      this.meetsDeclared(e.right, t);
+    }
   }
 
   // Each value a match arm gives is expected to be `t`: its body, or each `return` in its block,

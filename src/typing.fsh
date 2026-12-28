@@ -2709,6 +2709,8 @@ export class Typing {
   // Function types whose error is a type parameter the call hasn't decided: an arrow given as one
   // infers what it throws, which then decides that parameter.
   openThrows = new TypeSet<FunctionType>();
+  // The same for what one returns, shown as `void`: a type parameter the call hasn't decided.
+  openReturns = new TypeSet<FunctionType>();
 
   private patterns = new Map<string, PatternType>();
   patternType(this: Mut<this>, quasis: string[], holes: Hole[]): Type {
@@ -8031,6 +8033,61 @@ export class Typing {
         (found.access ?? "public") === "public" && this.fits(found.type, f.type)
       );
     });
+  }
+
+  private shedding = new Map<string, boolean>();
+
+  // Whether a value of `from` made a `to` loses a field `to` doesn't have, at any depth. A type
+  // parameter has its bound's fields, so an instance answers as its definition did.
+  sheds(this: Mut<this>, from: Type, to: Type): boolean {
+    if (from === to) return false;
+    const a = this.declaredShape(from);
+    const b = this.declaredShape(to);
+    if (a === b || typeof a === "string" || typeof b === "string") return false;
+    const pair = `${this.keyId(a)} ${this.keyId(b)}`;
+    // A pair met again inside itself loses nothing more, and one answered keeps its answer until the
+    // outermost call ends.
+    const known = this.shedding.get(pair);
+    if (known !== undefined) return known;
+    const outermost = this.shedding.size === 0;
+    this.shedding.set(pair, false);
+    const lost = this.shedsPart(a, b);
+    if (outermost) this.shedding.clear();
+    else this.shedding.set(pair, lost);
+    return lost;
+  }
+
+  private declaredShape(t: Type): Type {
+    const r = this.recOf(t);
+    if (r?.kind === "param")
+      return r.bound !== undefined ? this.declaredShape(r.bound) : t;
+    return r?.kind === "brand" ? this.declaredShape(r.base) : this.unfold(t);
+  }
+
+  private shedsPart(this: Mut<this>, from: Type, to: Type): boolean {
+    const fk = this.kindOf(from);
+    const tk = this.kindOf(to);
+    if (fk === "union")
+      return this.membersOf(from).some((m) => this.sheds(m, to));
+    if (tk === "union") {
+      const into = this.membersOf(to).filter((m) => this.fits(from, m));
+      return into.length > 0 && into.every((m) => this.sheds(from, m));
+    }
+    if (fk === "array" && tk === "array")
+      return this.sheds(
+        this.rec(from as ArrayType).element,
+        this.rec(to as ArrayType).element,
+      );
+    if (tk !== "object") return false;
+    // An instance made an object loses its class, whatever fields it keeps.
+    if (fk === "class" || fk === "interface") return true;
+    if (fk !== "object") return false;
+    return this.rec(from as ObjectType)
+      .fields.slice()
+      .some((f) => {
+        const held = this.field(to as ObjectType, f.name)?.type;
+        return held === undefined || this.sheds(f.type, held);
+      });
   }
 
   // Why `from` doesn't fit `to`: the parts `fits` turned on to say so, outermost first, each a

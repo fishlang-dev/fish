@@ -43,7 +43,7 @@ import type {
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
 import { textAt } from "./program.fsh";
-import { comparable, lookedAt, objectsMeet } from "./unions.fsh";
+import { declareAs, comparable, lookedAt, objectsMeet } from "./unions.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr, withIdExpr } from "./rebuild.fsh";
 import {
@@ -1564,7 +1564,11 @@ export class Builtins<C extends Context> {
       throw catalogued(
         "E0504",
         "expr.objectReadFields",
-        [name, this.typing().show(t)],
+        [
+          name,
+          this.typing().show(t),
+          declareAs(this.ctx.tables().typing, t, o),
+        ],
         o.start,
         o.end,
       );
@@ -2086,6 +2090,34 @@ export class Builtins<C extends Context> {
     this.expecting().refuseSpread(list);
   }
 
+  // `concat` gives an array of what this one holds, so what would lose fields as an element is refused
+  // unless the result is declared as that array.
+  /** @throws {CompileError} */
+  private keepsFields(
+    this: Mut<this>,
+    e: Ref<Call>,
+    a: Ref<Expr>,
+    given: Type,
+    array: ArrayType,
+  ): void {
+    if (this.ctx.exprsState.wanted.get(e) !== undefined) return;
+    const element = this.typing().rec(array).element;
+    const parts: Type[] = isArray(this.typing(), given)
+      ? [this.typing().rec(given).element]
+      : this.typing().isTuple(given)
+        ? this.typing().elementsOf(given as ObjectType)
+        : [given];
+    for (const part of parts)
+      if (this.ctx.tables().typing.sheds(part, element))
+        throw catalogued(
+          "E0504",
+          "expr.concatLosesFields",
+          [this.typing().show(part), this.typing().show(element)],
+          a.start,
+          a.end,
+        );
+  }
+
   /** @throws {CompileError} */
   private concatPart(this: Mut<this>, a: Ref<Expr>, t: Type, array: ArrayType) {
     const given = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
@@ -2157,6 +2189,7 @@ export class Builtins<C extends Context> {
           .typing.lower(
             isRefType(this.typing(), t) ? this.typing().rec(t).to : t,
           );
+        this.keepsFields(e, a, given, array);
         if (
           a.kind === "spread" ||
           a.kind === "array" ||
