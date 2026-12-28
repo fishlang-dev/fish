@@ -2959,8 +2959,8 @@ class JsEmitter {
     const at = this.looks.length;
     this.lookAt.set(key, at);
     let numbers: usize = 0;
-    let [element, name]: [usize, usize] = [0, 0];
-    let fields = new Map<string, usize>();
+    let [elements, names]: [Type[], Type[]] = [[], []];
+    let fields = new Map<string, Type[]>();
     let left = new Set<string>();
     let kept = new Set<string>();
     // A union prints as whichever member it holds, told by what JavaScript has it as.
@@ -2974,29 +2974,43 @@ class JsEmitter {
       const kind = this.kind(held);
       const inner = this.partsOf(held);
       if (kind === "map") {
-        name = Math.max(name, this.look(inner[0]!));
-        element = Math.max(element, this.look(inner[1]!));
-      } else if (kind === "array" || kind === "fixed")
-        element = Math.max(element, this.look(inner[0]!));
+        names.push(inner[0]!);
+        elements.push(inner[1]!);
+      } else if (kind === "array" || kind === "fixed") elements.push(inner[0]!);
       for (const f of this.fieldsLeft(held)) {
         if (f.optional !== undefined) left.add(f.name);
         else if (whole && this.empties(f.type)) kept.add(f.name);
-        const inner = this.look(f.type);
-        if (inner > 0) fields.set(f.name, inner);
+        const types: Type[] = fields.get(f.name)?.slice() ?? [];
+        fields.set(f.name, [...types, f.type]);
       }
+    }
+    const element = this.lookOfAny(elements);
+    const name = this.lookOfAny(names);
+    let inside: string[] = [];
+    for (const [f, types] of fields) {
+      const inner = this.lookOfAny(types);
+      if (inner > 0) inside.push(`[${JSON.stringify(f)}]: ${inner}`);
     }
     let parts: string[] = [];
     if (numbers > 0) parts.push(`n: ${numbers}`);
     if (element > 0) parts.push(`e: ${element}`);
     if (name > 0) parts.push(`k: ${name}`);
-    if (fields.size > 0)
-      parts.push(
-        `f: { ${[...fields].map(([f, i]) => `[${JSON.stringify(f)}]: ${i}`).join(", ")} }`,
-      );
+    if (inside.length > 0) parts.push(`f: { ${inside.join(", ")} }`);
     if (left.size > 0) parts.push(`o: ${JSON.stringify([...left])}`);
     if (kept.size > 0) parts.push(`z: ${JSON.stringify([...kept])}`);
     this.looks[at - 1] = `{ ${parts.join(", ")} }`;
     return at;
+  }
+
+  // `look` for what a union's members each hold in one place, which may be any of `types`.
+  lookOfAny(this: Mut<this>, types: Ref<Type[]>): usize {
+    if (types.length === 0) return 0;
+    if (types.length === 1) return this.look(types[0]!);
+    // An `unknown` is taken by its members, since it holds only the types the program gives one.
+    let members: Type[] = [];
+    for (const t of types) members.push(...this.membersOf(this.plain(t)!));
+    const any = this.checked.tables.typing.unionType(members);
+    return this.look(any);
   }
 
   // 1 for an f32, 2 for an integer JavaScript holds as a BigInt, and 0 for any other type.

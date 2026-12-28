@@ -21,6 +21,9 @@ export function jsRuntime(
   const copied: string[] = clones ? copying(tuples) : [];
   let extra: string[] = [];
   if (shapes) extra.push(...SHAPES);
+  // While a value is written as JSON, what is told of each object in it, since a union asks again of
+  // all that its members hold.
+  if (told || written) extra.push("  let asked;");
   if (told) extra.push(...TOLD);
   if (read) extra.push(...READ);
   if (written) extra.push(...WRITE);
@@ -740,15 +743,18 @@ const SHAPES: string[] = [
   "  const element = (s, k, n) => (k < s[1].length ? s[1][k] : s[4] !== undefined && k >= n - s[4].length ? s[4][k - n + s[4].length] : s[3]);",
 ];
 
-// Whether a value may be held as T[i]: from what it is alone, or `deep`, from what it holds too.
+// Whether a value may be held as T[i]: from what it is alone, or `deep`, from what it holds too, or
+// with `deep` 2, when neither it nor anything in it has a field its type there doesn't.
 // JavaScript has one number where Fish has several, so a whole number may be held as any it fits.
 const TOLD: string[] = [
   "  const list = (v) => G.Array.isArray(v) || G.ArrayBuffer.isView(v);",
+  // Plain loops below, not callbacks, as each call takes stack that a deep value needs.
   "  function is(v, i, deep) {",
   "    const s = T[i];",
-  "    const each = (xs, k) => !deep || G.Array.from(xs).every((x) => is(x, k, true));",
+  "    const each = (xs, k) => !deep || G.Array.from(xs).every((x) => is(x, k, deep));",
   '    if (typeof s === "string") {',
   '      if (s === "null") return v === null || v === undefined;',
+  '      if (s === "never") return false;',
   '      if (s === "boolean" || s === "string" || s === "function") return typeof v === s;',
   '      if (s === "f64" || s === "f32") return typeof v === "number";',
   '      if (s === "bigint") return typeof v === "bigint";',
@@ -763,13 +769,14 @@ const TOLD: string[] = [
   '      case "ref":',
   '        return is(v, s[1], deep) && within(typeof v === "string" ? v.length : v, s);',
   '      case "or":',
-  "        return s[1].some((m) => is(v, m, deep));",
+  "        for (const m of s[1]) if (is(v, m, deep)) return true;",
+  "        return false;",
   '      case "arr":',
   "        return list(v) && !TUPLES.has(v) && each(v, s[1]);",
   '      case "fix":',
   "        return list(v) && v.length === s[2] && each(v, s[1]);",
   '      case "tup":',
-  "        return list(v) && v.length >= s[2] && (s[3] !== undefined || v.length <= s[1].length) && (!deep || v.every((x, k) => is(x, element(s, k, v.length), true)));",
+  "        return list(v) && v.length >= s[2] && (s[3] !== undefined || v.length <= s[1].length) && (!deep || v.every((x, k) => is(x, element(s, k, v.length), deep)));",
   '      case "map":',
   "        return v instanceof G.Map && each(v.keys(), s[1]) && each(v.values(), s[2]);",
   '      case "set":',
@@ -777,12 +784,18 @@ const TOLD: string[] = [
   '      case "in":',
   "        return v instanceof G[s[1]];",
   "    }",
-  '    if (s[0] === "cls") return s[2] !== undefined && v instanceof s[2]();',
+  '    if (s[0] === "cls") return s[2] !== undefined && (deep === 2 ? v?.constructor === s[2]() : v instanceof s[2]());',
   '    if (typeof v !== "object" || v === null || list(v) || v instanceof G.Map || v instanceof G.Set) return false;',
-  "    return s[1].every(([key, t, , prop = key]) => {",
+  "    if (asked !== undefined && deep && !asked.has(v)) asked.set(v, new G.Map());",
+  "    const [seen, at] = [deep ? asked?.get(v) : undefined, deep === 2 ? -1 - i : i];",
+  "    if (seen?.has(at)) return seen.get(at);",
+  "    let all = deep !== 2 || G.Object.keys(v).every((k) => s[1].some(([key, , , prop = key]) => prop === k));",
+  "    for (const [key, t, , prop = key] of s[1]) {",
   "      const x = v[prop];",
-  "      return x === undefined || x === null ? is(null, t) : !deep || is(x, t, true);",
-  "    });",
+  "      all = all && (x === undefined || x === null ? is(null, t) : !deep || is(x, t, deep));",
+  "    }",
+  "    seen?.set(at, all);",
+  "    return all;",
   "  }",
   // The members of a union, by their places in T[i], that a value may be held as: several where
   // JavaScript holds them alike.
@@ -1231,7 +1244,12 @@ const WRITE: string[] = [
   "  function stringify(v, i, keys, indent) {",
   '    const most = typeof indent === "string" ? indent : " ".repeat(indent >= 1 ? G.Math.min(10, G.Math.trunc(G.Number(indent))) : 0);',
   '    const gap = most.slice(0, 10).replace(/[\\uD800-\\uDBFF]$/, "");',
-  '    return write(v, i, keys === null || keys === undefined ? undefined : [...new G.Set(keys)], gap, "");',
+  "    asked = new G.Map();",
+  "    try {",
+  '      return write(v, i, keys === null || keys === undefined ? undefined : [...new G.Set(keys)], gap, "");',
+  "    } finally {",
+  "      asked = undefined;",
+  "    }",
   "  }",
   // An f32's fewest digits that read back as it.
   "  function single(v) {",
@@ -1257,7 +1275,9 @@ const WRITE: string[] = [
   "    switch (s[0]) {",
   '      case "or": {',
   '        const held = s[1].filter((m) => G.Array.isArray(T[m]) && T[m][0] !== "lit" && T[m][0] !== "ref");',
-  "        return write(v, held[held.length > 1 ? holds(v, i, held)[0] : 0], keys, gap, pad);",
+  // Of members a value may be held as, the one with no field to leave out is what it was made as.
+  "        const ks = held.length > 1 ? holds(v, i, held) : [0];",
+  "        return write(v, held[ks.find((k) => ks.length > 1 && is(v, held[k], 2)) ?? ks[0]], keys, gap, pad);",
   "      }",
   '      case "arr":',
   '      case "fix":',
