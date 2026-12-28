@@ -97,6 +97,7 @@ import {
   boxes,
   choiceCopied,
   heldAsSeveral,
+  membersOf,
   needsDrop,
   partsOf,
   PlaceFaults,
@@ -4165,6 +4166,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.sharesCopy(object, held);
       const read = this.value(object, false);
       if (owns) return this.ownCopy(read, held);
+      if (
+        !this.arrays().madeFresh(object) &&
+        (this.lasting || this.isLasting(object)) &&
+        !this.inDeadBranch(object)
+      )
+        this.unkept();
       const copy = this.alloca(this.llvm(held));
       this.emit(`store ${this.llvm(held)} ${read}, ptr ${copy}`);
       return copy;
@@ -4181,6 +4188,16 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const get5 = this.typeAt(object)!;
     const at = owns ? undefined : this.placedAs(object, mutable);
     if (at !== undefined) return at;
+    if (!owns) {
+      const orig = this.receiverInOriginal(object, get5);
+      if (orig !== undefined) return orig;
+      if (
+        !this.arrays().madeFresh(object) &&
+        (this.lasting || this.isLasting(object)) &&
+        !this.inDeadBranch(object)
+      )
+        this.unkept();
+    }
     this.sharesCopy(object, get5);
     const type = this.llvm(get5);
     const spilled = this.alloca(type);
@@ -4215,6 +4232,200 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const v = this.transfers().spill(slot, held, read);
     this.emit(`store ${this.llvm(held)} ${v}, ptr ${slot}`);
     return slot;
+  }
+
+  // Where a non-owning receiver lives in its original storage when an ancestor field was narrowed
+  // to another layout than it is stored with. Returns undefined without emitting IR if it cannot
+  // be addressed in place as `want`.
+  private receiverInOriginal(
+    this: Mut<this>,
+    object: Ref<Expr>,
+    want: Type,
+  ): string | undefined {
+    const stored = this.storedTypeOf(object);
+    if (stored === undefined) return undefined;
+    const target = this.tables.typing.unfold(want);
+    const same =
+      this.tables.typing.lower(stored) === this.tables.typing.lower(target);
+    const sub =
+      !same &&
+      this.kindOf(stored) === "class" &&
+      this.kindOf(target) === "class" &&
+      this.tables.typing.isSubclass(stored, target);
+    if (!same && !sub) return undefined;
+    const [ptr] = this.storedPlace(object);
+    return sub
+      ? this.upcast(ptr, stored as ClassType, target as ClassType)
+      : ptr;
+  }
+
+  // Pure check of the unfolded type stored in original storage for `given`, or undefined.
+  private storedTypeOf(this: Mut<this>, given: Ref<Expr>): Type | undefined {
+    const e = this.places().seenThrough(given);
+    if (this.known.has(e) || !this.typed(e)) return undefined;
+    if (this.evaluation().lendable(e, true)) {
+      const stored = this.evaluation().stored(e);
+      return this.tables.typing.unfold(this.referent(stored));
+    }
+    if (
+      e.kind !== "member" ||
+      this.cur().calls.has(e) ||
+      this.arrays().madeFresh(e) ||
+      this.unwraps(e.object) ||
+      !this.typed(e.object)
+    )
+      return undefined;
+    const objType = this.storedTypeOf(e.object);
+    if (objType === undefined) return undefined;
+    return this.storedFieldType(objType, e);
+  }
+
+  private storedFieldType(
+    this: Mut<this>,
+    objType: Type,
+    e: Ref<Extract<Expr, { kind: "member" }>>,
+  ): Type | undefined {
+    const kind = this.kindOf(objType);
+    if (kind === "object" || kind === "class") {
+      const field = this.tables.typing.field(
+        objType as ObjectType | ClassType,
+        e.name,
+      );
+      return field === undefined
+        ? undefined
+        : this.tables.typing.unfold(this.referent(field.type));
+    }
+    if (kind !== "union") return undefined;
+    const read = this.tables.typing.unfold(
+      this.referent(this.valueType(e.object)),
+    );
+    const matching = membersOf(this.tables.typing, objType).filter((m) =>
+      this.memberFitsRead(m, read),
+    );
+    if (matching.length === 0) return undefined;
+    if (matching.length === 1)
+      return this.storedFieldType(this.tables.typing.unfold(matching[0]!), e);
+    const sub = this.tables.typing.unionType(matching);
+    const kept = this.evaluation().sharedPlace(sub, e.name);
+    return kept === undefined
+      ? undefined
+      : this.tables.typing.unfold(this.referent(kept));
+  }
+
+  // Emits the address and unfolded stored type of `given` after `storedTypeOf` succeeded.
+  private storedPlace(this: Mut<this>, given: Ref<Expr>): [string, Type] {
+    const e = this.places().seenThrough(given);
+    if (this.evaluation().lendable(e, true)) {
+      const stored = this.evaluation().stored(e);
+      const at = this.evaluation().address(e);
+      if (this.isRef(stored)) {
+        const ptr = this.temp();
+        this.emit(`${ptr} = load ptr, ptr ${at}`);
+        const part = this.referent(stored);
+        return [
+          this.transfers().blockOf(ptr, part),
+          this.tables.typing.unfold(part),
+        ];
+      }
+      return [
+        this.transfers().blockOf(at, stored),
+        this.tables.typing.unfold(stored),
+      ];
+    }
+    if (e.kind === "member") {
+      const [objPtr, objType] = this.storedPlace(e.object);
+      return this.storedFieldPlace(objPtr, objType, e);
+    }
+    assert(false, "internal error: storedPlace expected a member expression");
+    return ["null", "void"];
+  }
+
+  private isLasting(this: Ref<this>, object: Ref<Expr>): boolean {
+    const lasting = this.cur().lasting;
+    return lasting !== undefined && lasting.has(object.id);
+  }
+
+  private inDeadBranch(this: Mut<this>, given: Ref<Expr>): boolean {
+    const e = this.places().seenThrough(given);
+    if (this.places().neverHeld(e)) return true;
+    if (e.kind !== "member" || this.cur().calls.has(e)) return false;
+    return this.inDeadBranch(e.object);
+  }
+
+  private memberFitsRead(this: Mut<this>, m: Type, read: Type): boolean {
+    if (this.tables.typing.fits(this.tables.typing.unboxed(m), read))
+      return true;
+    const inner = this.tables.typing.unfold(m);
+    return (
+      this.kindOf(inner) === "union" &&
+      membersOf(this.tables.typing, inner).some((n) =>
+        this.tables.typing.fits(this.tables.typing.unboxed(n), read),
+      )
+    );
+  }
+
+  private storedFieldPlace(
+    this: Mut<this>,
+    objPtr: string,
+    objType: Type,
+    e: Ref<Extract<Expr, { kind: "member" }>>,
+  ): [string, Type] {
+    const kind = this.kindOf(objType);
+    if (kind === "object" || kind === "class") {
+      const field = this.tables.typing.field(
+        objType as ObjectType | ClassType,
+        e.name,
+      )!;
+      const ptr = this.temp();
+      const path = this.tables.typing
+        .fieldPath(objType as ObjectType | ClassType, e.name)
+        .map((i) => `i32 ${i}`)
+        .join(", ");
+      this.emit(
+        `${ptr} = getelementptr ${this.llvm(objType)}, ptr ${objPtr}, i32 0, ${path}`,
+      );
+      if (this.isRef(field.type)) {
+        const loaded = this.temp();
+        this.emit(`${loaded} = load ptr, ptr ${ptr}`);
+        const part = this.referent(field.type);
+        return [
+          this.transfers().blockOf(loaded, part),
+          this.tables.typing.unfold(part),
+        ];
+      }
+      return [
+        this.transfers().blockOf(ptr, field.type),
+        this.tables.typing.unfold(field.type),
+      ];
+    }
+    const read = this.tables.typing.unfold(
+      this.referent(this.valueType(e.object)),
+    );
+    const matching = membersOf(this.tables.typing, objType).filter((m) =>
+      this.memberFitsRead(m, read),
+    );
+    if (matching.length === 1) {
+      const m = matching[0]!;
+      const narrowed = this.evaluation().narrowedPlace(objPtr, objType, m);
+      const mPtr = this.transfers().blockOf(narrowed, m);
+      return this.storedFieldPlace(mPtr, this.tables.typing.unfold(m), e);
+    }
+    const sub = this.tables.typing.unionType(matching);
+    const kept = this.evaluation().sharedPlace(sub, e.name)!;
+    const ptr = this.statements().sharedAddress(objPtr, objType, sub, e.name);
+    if (this.isRef(kept)) {
+      const loaded = this.temp();
+      this.emit(`${loaded} = load ptr, ptr ${ptr}`);
+      const part = this.referent(kept);
+      return [
+        this.transfers().blockOf(loaded, part),
+        this.tables.typing.unfold(part),
+      ];
+    }
+    return [
+      this.transfers().blockOf(ptr, kept),
+      this.tables.typing.unfold(kept),
+    ];
   }
 
   // A closure made for its call, as in `(() => f(xs))()`, moves into the slot the call runs on.
