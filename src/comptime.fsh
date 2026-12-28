@@ -2261,7 +2261,12 @@ class Interpreter<H extends ComptimeHost> {
     const v = isPlace(read) ? this.read(read) : read;
     const held = misjudged(this.host.tables.typing, v, own, n, answer);
     if (held !== undefined) this.lied(f, e, n, placeName(arg), held, answer);
-    if (!answer || n.converts !== true) return;
+    if (
+      !answer ||
+      (n.converts !== true &&
+        !(n.exact === true && holdsUnknown(this.host.tables.typing, own)))
+    )
+      return;
     const kind = inexact(this.host.tables.typing, v, own, n);
     if (kind === undefined) return;
     const name = this.body(this.calledAt(f, e)!).name.clone();
@@ -5907,6 +5912,12 @@ function heldAs(typing: Mut<Typing>, v: Ref<Value>, whole: Type): Type {
   else if (kindOf(typing, whole) === "union")
     tagged = memberOf(typing, v, whole as UnionType);
   return typing.lower(tagged);
+}
+
+function holdsUnknown(typing: Mut<Typing>, own: Type): boolean {
+  const declared = typing.lower(own);
+  const whole = pointedAt(typing, declared);
+  return typing.isUnknown(whole);
 }
 
 // What the number `v`, declared `own`, is held as where a predicate's yes turns it into a kind that

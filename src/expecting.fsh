@@ -1494,6 +1494,8 @@ export class Expecting<C extends Context> {
     wanted: boolean,
   ): Type {
     const subject = this.ctx.read(e.subject);
+    if (e.arms.every((a) => asksKind(a.pattern)))
+      this.ctx.numberUnread(e.subject.id);
     const chosen = this.choosesPlace(cloneExpr(e.subject));
     const checkingNow = this.ctx.checking();
     const tbNow = this.ctx.tables();
@@ -3925,4 +3927,12 @@ export class Expecting<C extends Context> {
     }
     return parts;
   }
+}
+
+// Whether a pattern takes no number out of what it is tried on, asking only what kind of value it is.
+function asksKind(p: Ref<Pattern>): boolean {
+  if (p.kind === "wildcard") return true;
+  if (p.kind !== "literal") return false;
+  const kind = p.value.kind;
+  return kind === "string" || kind === "bool" || kind === "null";
 }

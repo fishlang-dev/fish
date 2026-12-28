@@ -439,7 +439,7 @@ export class Calls<C extends Context> {
     if (rotate) {
       const by: Ref<Expr> = args[1]!;
       const n = this.ctx.read(by);
-      if (n !== "u32" && !this.ctx.adapt(by, "u32"))
+      if (n !== "u32" && !this.ctx.takesNumber(by, "u32"))
         throw catalogued(
           "E0111",
           "expr.bitRotateBy",

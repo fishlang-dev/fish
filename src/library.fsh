@@ -478,7 +478,11 @@ export class Library<C extends Context> {
     if (name === "matchAll" && !typed) throw untypedMatches(what, e);
     if (name === "split" && e.args.length > 1) {
       const t = this.ctx.value(e.args[1]!);
-      if (t !== "i64" && t !== "usize" && !this.ctx.adapt(e.args[1]!, "i64"))
+      if (
+        t !== "i64" &&
+        t !== "usize" &&
+        !this.ctx.takesNumber(e.args[1]!, "i64")
+      )
         throw catalogued(
           "E0504",
           "expr.limitI64",
@@ -2747,7 +2751,7 @@ export class Library<C extends Context> {
     this.ctx.tables().fixedPrints.addId(e.id);
     if (e.args.length === 0) return { type: "string", what: "'toFixed'" };
     const t = this.ctx.value(e.args[0]!);
-    if (t !== "i64" && !this.ctx.adapt(e.args[0]!, "i64"))
+    if (t !== "i64" && !this.ctx.takesNumber(e.args[0]!, "i64"))
       throw catalogued(
         "E0504",
         "expr.toFixedDigits",
@@ -2785,7 +2789,7 @@ export class Library<C extends Context> {
     this.ctx.tables().precisionPrints.setId(e.id, name);
     if (e.args.length === 0) return { type: "string", what };
     const t = this.ctx.value(e.args[0]!);
-    if (t !== "i64" && !this.ctx.adapt(e.args[0]!, "i64"))
+    if (t !== "i64" && !this.ctx.takesNumber(e.args[0]!, "i64"))
       throw catalogued(
         "E0504",
         "expr.digitsI64",
@@ -3026,7 +3030,7 @@ export class Library<C extends Context> {
     if (t !== "string") this.ctx.coerce(e.args[0]!, t, "string", "");
     if (e.args.length > 1) {
       const r = this.ctx.value(e.args[1]!);
-      if (r !== "i64" && !this.ctx.adapt(e.args[1]!, "i64"))
+      if (r !== "i64" && !this.ctx.takesNumber(e.args[1]!, "i64"))
         throw catalogued(
           "E0504",
           "expr.radixNotI64",
@@ -3112,7 +3116,7 @@ export class Library<C extends Context> {
     if (s !== "string") this.ctx.coerce(e.args[0]!, s, "string", "");
     if (at) {
       const i = this.ctx.value(e.args[1]!);
-      if (i !== "i64" && !this.ctx.adapt(e.args[1]!, "i64"))
+      if (i !== "i64" && !this.ctx.takesNumber(e.args[1]!, "i64"))
         throw catalogued(
           "E0504",
           "expr.positionI64",

@@ -989,7 +989,7 @@ export class Builtins<C extends Context> {
       );
     this.refuseSpread(e.args);
     const bits = this.ctx.value(e.args[0]!);
-    if (bits !== "i64" && !this.ctx.adapt(e.args[0]!, "i64"))
+    if (bits !== "i64" && !this.ctx.takesNumber(e.args[0]!, "i64"))
       throw catalogued(
         "E0504",
         "expr.bitCount",
@@ -2221,7 +2221,14 @@ export class Builtins<C extends Context> {
     }
     const sought: Ref<Expr> = e.args[0]!;
     this.ctx.expect(sought, element);
-    const t = this.ctx.value(sought);
+    const read = this.ctx.value(sought);
+    const t =
+      isNumeric(read) &&
+      isNumeric(element) &&
+      read !== element &&
+      this.ctx.takesNumber(sought, element)
+        ? element
+        : read;
     if (objectsMeet(this.ctx.tables().typing, element, t)) {
       const given = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
       // Elements '===' compares are searched for by it, in std.

@@ -252,7 +252,7 @@ export function guard<H extends GuardHost>(
     // An assertion's call returns only when it holds, so it proves nothing for "no".
     if (proved.type === undefined)
       return { yes: guard(host, e.args[proved.index]!).yes, no: new Map() };
-    const facts = split(
+    let facts = split(
       host,
       e.args[proved.index]!,
       { kind: "fits", type: proved.type! },
@@ -277,6 +277,8 @@ export function guard<H extends GuardHost>(
         (k) => suspectOf(k)?.endsWith(CONVERTED) === true,
       ),
     );
+    const about = placeOf(facts.yes);
+    if (about !== undefined) facts.yes.set(toldKey(about, e.id), "void");
     return proved.asserts ? { yes: facts.yes, no: new Map() } : facts;
   }
   // `pet.isFish()` on a union of classes whose methods say `this is Fish` is a match on pet, and
@@ -848,8 +850,10 @@ function split<H extends GuardHost>(
           )
         : [];
     const fewer = given.length > taken.length && given.length < members.length;
-    const turned = `${sideOf(at, "yes")}${fewer ? "" : LAST}${adds}${CONVERTED}`;
-    const asGiven = `${sideOf(at, "yes")}${LAST}!${CONVERTED}`;
+    // A brand read as the literals it equals is one reading more.
+    const end = literal.size > 0 ? "" : LAST;
+    const turned = `${sideOf(at, "yes")}${fewer ? "" : end}${adds}${CONVERTED}`;
+    const asGiven = `${sideOf(at, "yes")}${end}!${CONVERTED}`;
     const last = into.length > 0 ? "" : LAST;
     // Reading only what the type takes would leave out a number the answer turns into another kind.
     // `number` takes any as itself, where another type taking one by a literal doesn't.
@@ -865,7 +869,14 @@ function split<H extends GuardHost>(
     });
     // One the type takes beside others that are of it is read with them, unless some code needs
     // only those: then the answer panics for it.
-    const beside = `${sideOf(at, "yes")}${last}${WIDER}`;
+    const numbers = taken.every(
+      (m) =>
+        fitting.includes(m) ||
+        turnedInto(host.tables().typing, m, test.type) === "f64",
+    )
+      ? NUMBERS
+      : "";
+    const beside = `${sideOf(at, "yes")}${last}${numbers}${WIDER}`;
     if (
       whole &&
       taken.length > 0 &&
@@ -1459,6 +1470,9 @@ const isOther = (key: string): boolean =>
 // Ends the side of an answer that leaves more than is of the predicate's type.
 export const WIDER = "+";
 
+// Before that, says all it leaves more is numbers the type takes as a `number`.
+export const NUMBERS = "#";
+
 // Ends the side of an answer that reads numbers of other kinds as the predicate's type.
 export const CONVERTED = "*";
 
@@ -1473,6 +1487,20 @@ export const triedOf = (side: string): usize =>
 // One answer of the type predicate called at `at`.
 export const sideOf = (at: usize, answer: "yes" | "no"): string =>
   `${at}:${answer}`;
+
+// That the predicate called at the node `call` said what the value under `key` is.
+const toldKey = (key: string, call: usize): string => `${key}.@${call}`;
+
+// The call whose answer the fact `k` says the value under `key` was told by, if it does.
+export const toldBy = (key: string, k: string): usize | undefined =>
+  k.startsWith(`${key}.@`)
+    ? ((Number.parseInt(k.slice((key.length as i64) + 2)) ?? 0) as usize)
+    : undefined;
+
+// The key a fact goes with when it is forgotten: a mark of who told of a value lasts as long as what
+// was told. Its type, `void`, is no value's, so no field's fact is taken for one.
+export const goesWith = (k: string, t: Type): string =>
+  t === "void" ? k.replace(/\.@\d+$/, "") : k;
 
 // Whether an answer in doubt is checked where it is given.
 export const settled = (side: string): boolean =>
@@ -1494,12 +1522,18 @@ export const doubtedIn = (key: string): string =>
 
 // The type a predicate's answer reads its argument as.
 function leftBy(facts: Ref<Facts>): Type | undefined {
-  for (const [k, t] of facts)
+  const key = placeOf(facts);
+  return key === undefined ? undefined : facts.get(key);
+}
+
+// The key of the value a predicate's answer is about.
+function placeOf(facts: Ref<Facts>): string | undefined {
+  for (const k of facts.keys())
     if (
       ![".!", ".=", ".&", ".%", ".^", ".~"].some((m) => k.endsWith(m)) &&
       !k.includes(".?")
     )
-      return t;
+      return k;
   return undefined;
 }
 
@@ -2336,9 +2370,11 @@ export function either(
   if (holdsNever(x) && holdsNever(y) && !holdsNever(out))
     for (const [k, t] of x)
       if (t === "never") out.set(k.endsWith(".!") ? k : goneKey(k), t);
-  // What follows a branch a predicate's wrong answer leads to may need to know it is wrong.
+  // What follows a branch a predicate's wrong answer leads to may need to know it is wrong, and what
+  // follows a right one which calls told it.
   for (const side of [x, y])
-    for (const [k, t] of side) if (suspectOf(k) !== undefined) out.set(k, t);
+    for (const [k, t] of side)
+      if (suspectOf(k) !== undefined || k.includes(".@")) out.set(k, t);
   return out;
 }
 

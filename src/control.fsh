@@ -40,6 +40,7 @@ import {
   comparable,
   numberMembers,
   objectsMeet,
+  noNumber,
 } from "./unions.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { Registry } from "./registry.fsh";
@@ -94,6 +95,7 @@ import {
   thrownName,
   unwrapped,
   usingInHead,
+  addTold,
 } from "./bodies.fsh";
 
 // Statements: each statement's check, statement lists and the `using` bindings they dispose of.
@@ -258,6 +260,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         n as LocalId,
       ).type;
       ends.set(local, this.host.narrowed(n as LocalId) ?? declaredType);
+      for (const f of this.host.state.facts) addTold(ends, local, f);
     }
     while (this.host.state.facts.length > before) this.host.state.facts.pop();
     this.host.lostWith();
@@ -2144,6 +2147,12 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           covered(this.host.cx.tables.typing, type, keys)
         )
           this.host.cx.exhaustive.add(standIn(s));
+        const asksKind = s.cases.every((c) => {
+          if (c.test === undefined) return true;
+          const t = this.host.types().get(c.test);
+          return t !== undefined && noNumber(this.host.cx.tables.typing, t);
+        });
+        if (asksKind) this.host.numberUnread(s.discriminant.id);
         this.host.leaveTarget();
         this.host.popScope();
         return undefined;

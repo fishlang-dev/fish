@@ -74,6 +74,7 @@ import {
   arrayPatternOf,
   defaultTarget,
   factIn,
+  addTold,
   keyId,
   keyText,
   letOf,
@@ -3509,7 +3510,17 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         );
       if (types.length === 0) continue;
       const t = this.host.cx.tables.typing.unionType(types);
-      if (t !== declared) out.set(id, t);
+      if (t === declared) continue;
+      out.set(id, t);
+      // Each end's type stays with the calls that told of it.
+      for (const [leaves, ends, proved] of branches) {
+        if (leaves) continue;
+        if (ends.has(id)) addTold(out, id, ends);
+        else {
+          for (const f of entry) addTold(out, id, f);
+          addTold(out, id, proved);
+        }
+      }
     }
     return out;
   }

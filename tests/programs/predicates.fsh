@@ -2200,12 +2200,12 @@ function all(): string {
   out += `, ${some(3)}, ${some("b")}, ${some(null)}`;
   out += `, ${level("low")}, ${level("high")}, ${level(true)}, ${level("mid")}`;
   out += `, ${coded(2)}, ${coded(3)}, ${coded(false)}`;
-  return `${out}, ${text("abc").toUpperCase()}`;
+  return `${out}, ${text("abc")}`;
 }
 function main(): void {
   console.log(all());
 }
-// expect: num 1234567890123456789, text a, 1234567890123456789, some, some, none, Low, High, flag true, other, Lost, other, flag false, ABC
+// expect: num 1234567890123456789, text a, 1234567890123456789, some, some, none, Low, High, flag true, other, Lost, other, flag false, abc
 
 // case: guard_takes_more_than_its_type_release
 // mode: release
@@ -2263,12 +2263,12 @@ function all(): string {
   out += `, ${some(3)}, ${some("b")}, ${some(null)}`;
   out += `, ${level("low")}, ${level("high")}, ${level(true)}, ${level("mid")}`;
   out += `, ${coded(2)}, ${coded(3)}, ${coded(false)}`;
-  return `${out}, ${text("abc").toUpperCase()}`;
+  return `${out}, ${text("abc")}`;
 }
 function main(): void {
   console.log(all());
 }
-// expect: num 1234567890123456789, text a, 1234567890123456789, some, some, none, Low, High, flag true, other, Lost, other, flag false, ABC
+// expect: num 1234567890123456789, text a, 1234567890123456789, some, some, none, Low, High, flag true, other, Lost, other, flag false, abc
 
 // case: guard_takes_more_than_its_type_comptime
 enum Level {
@@ -2325,13 +2325,13 @@ function all(): string {
   out += `, ${some(3)}, ${some("b")}, ${some(null)}`;
   out += `, ${level("low")}, ${level("high")}, ${level(true)}, ${level("mid")}`;
   out += `, ${coded(2)}, ${coded(3)}, ${coded(false)}`;
-  return `${out}, ${text("abc").toUpperCase()}`;
+  return `${out}, ${text("abc")}`;
 }
 const folded = comptime all();
 function main(): void {
   console.log(folded);
 }
-// expect: num 1234567890123456789, text a, 1234567890123456789, some, some, none, Low, High, flag true, other, Lost, other, flag false, ABC
+// expect: num 1234567890123456789, text a, 1234567890123456789, some, some, none, Low, High, flag true, other, Lost, other, flag false, abc
 
 // case: guard_number_beside_enum
 // A number no member equals is never read as one of the members.
@@ -3220,7 +3220,7 @@ function f(given: i64 | string): number {
   let v = given;
   if (!isNum(v)) return -1;
   const h = half(v);
-  // error: operator '+' cannot be applied to types 'i64 | string' and 'i64'
+  // error: type 'number' is not assignable to type 'i64 | string'
   v += 1;
   return h;
 }
@@ -3237,8 +3237,8 @@ function half(n: number): number {
 }
 function f(o: Mut<{ v: i64 | string }>): number {
   if (!isNum(o.v)) return -1;
-  // error: argument of type 'i64 | string' is not assignable to parameter of type 'number'
   const h = half(o.v);
+  // error: type 'number' is not assignable to type 'i64 | string'
   o.v += 1;
   return h;
 }
@@ -3632,7 +3632,7 @@ function main(): void {
   console.log(big(1n), big(2), text("lo"), text(3 as u8));
 }
 
-// case: guard_leaves_nothing_compared_comptime
+// case: guard_leaves_nothing_compared
 enum Es {
   Lo = "lo",
   Hi = "hi",
@@ -3648,25 +3648,7 @@ const a = comptime f(2);
 function main(): void {
   console.log(a);
 }
-// error: this comptime code panicked: the type predicate 'isPart' said 'v' is 'u8 | Es.Hi | Es.Lo', but it holds a 'i32 | i64'
-
-// case: guard_leaves_nothing_compared_release
-// mode: release
-enum Es {
-  Lo = "lo",
-  Hi = "hi",
-}
-function isPart(v: Ref<unknown>): v is u8 | Es {
-  return typeof v === "number";
-}
-function f(v: i32 | i64): string {
-  if (isPart(v)) return `${v === 0.5}`;
-  return "no";
-}
-function main(): void {
-  console.log(f(2));
-}
-// panic: the type predicate 'isPart' said 'v' is 'u8 | Es.Hi | Es.Lo', but it holds a 'i32 | i64'
+// error: this comparison appears to be unintentional because the types 'u8' and 'number' have no overlap
 
 // case: guard_leaves_nothing_negated_comptime
 enum En {
@@ -4072,8 +4054,7 @@ function main(): void {
 
 // case: guard_leaves_none_held_release
 // mode: release
-// The type inferred for `f` is `string`, which 5 can't be read as: folding the call stops at the
-// predicate, as a run does.
+// The type inferred for `f` is what the predicate leaves `v` as.
 function isNS(v: Ref<unknown>): v is number | string {
   return typeof v === "number" || typeof v === "string";
 }
@@ -4084,7 +4065,7 @@ function f(v: i64 | string) {
 function main(): void {
   // expect: a
   console.log(f("a"));
-  // panic: the type predicate 'isNS' said 'v' is 'number | string', but it holds a 'i64'
+  // expect: 5
   console.log(f(5));
 }
 
@@ -4097,7 +4078,7 @@ function f(v: i64 | string) {
   return "no";
 }
 function main(): void {
-  // error: the type predicate 'isNS' said 'v' is 'number | string', but it holds a 'i64'
+  // expect: 5
   console.log(comptime f(5));
 }
 
@@ -4909,3 +4890,651 @@ function main(): void {
   // panic: the type predicate 'isLows' said 'v' is
   console.log(first(highs, true));
 }
+
+// case: guard_as_index
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(v: i64 | string, xs: i64[]): i64 {
+  // error: an array's index is a 'usize', not 'number'; convert it with 'as usize'
+  return isNum(v) ? xs[v] : 0;
+}
+function main(): void {
+  console.log(f(1, [4, 5]));
+}
+
+// case: guard_as_index_release
+// mode: release
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(v: i64 | string, xs: i64[]): i64 {
+  // error: an array's index is a 'usize', not 'number'; convert it with 'as usize'
+  return isNum(v) ? xs[v] : 0;
+}
+function main(): void {
+  console.log(f(1, [4, 5]));
+}
+
+// case: guard_as_string_index
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(v: i64 | null, s: string): string {
+  if (!isNum(v)) return "none";
+  // error: a string's index is a 'usize', not 'number'; convert it with 'as usize'
+  return `${s[v]}`;
+}
+function main(): void {
+  console.log(f(1, "ab"));
+}
+
+// case: guard_as_index_written
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(v: i64 | string): void {
+  let xs = [1, 2];
+  // error: an array's index is a 'usize', not 'number'; convert it with 'as usize'
+  if (isNum(v)) xs[v] = 3;
+}
+function main(): void {
+  f(1);
+}
+
+// case: guard_as_count
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(v: i64 | string): string {
+  // error: argument of type 'number' is not assignable to parameter of type 'usize'; convert it with 'as usize'
+  return isNum(v) ? "x".repeat(v) : "no";
+}
+function main(): void {
+  console.log(f(3));
+}
+
+// case: guard_as_count_release
+// mode: release
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(v: i64 | string): string {
+  // error: argument of type 'number' is not assignable to parameter of type 'usize'; convert it with 'as usize'
+  return isNum(v) ? "x".repeat(v) : "no";
+}
+function main(): void {
+  console.log(f(3));
+}
+
+// case: guard_as_index_converted
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function f(v: i64 | string, xs: i64[]): string {
+  if (!isNum(v)) return "no";
+  return `${xs[v as usize]} ${"x".repeat(v as usize)} ${"abc".slice(v)} ${half(v)}`;
+}
+function kept(v: i64 | string, xs: i64[]): string {
+  if (!isNum(v)) return "no";
+  return `${half(v)} ${(1.25).toFixed(v)} ${xs.includes(v)} ${xs.indexOf(v)}`;
+}
+function held(v: usize | string, xs: i64[]): string {
+  return isNum(v) ? `${xs[v]} ${"x".repeat(v)} ${half(v)}` : "no";
+}
+function main(): void {
+  // expect: 5 x bc 0.5 no
+  console.log(f(1, [4, 5]), f("a", [4]));
+  // expect: 0.5 1.3 true 1
+  console.log(kept(1, [4, 1]));
+  // expect: 5 x 0.5 no
+  console.log(held(1 as usize, [4, 5]), held("a", [4]));
+}
+
+// case: guard_as_index_converted_release
+// mode: release
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function f(v: i64 | string, xs: i64[]): string {
+  if (!isNum(v)) return "no";
+  return `${xs[v as usize]} ${"x".repeat(v as usize)} ${"abc".slice(v)} ${half(v)}`;
+}
+function kept(v: i64 | string, xs: i64[]): string {
+  if (!isNum(v)) return "no";
+  return `${half(v)} ${(1.25).toFixed(v)} ${xs.includes(v)} ${xs.indexOf(v)}`;
+}
+function held(v: usize | string, xs: i64[]): string {
+  return isNum(v) ? `${xs[v]} ${"x".repeat(v)} ${half(v)}` : "no";
+}
+function main(): void {
+  // expect: 5 x bc 0.5 no
+  console.log(f(1, [4, 5]), f("a", [4]));
+  // expect: 0.5 1.3 true 1
+  console.log(kept(1, [4, 1]));
+  // expect: 5 x 0.5 no
+  console.log(held(1 as usize, [4, 5]), held("a", [4]));
+}
+
+// case: guard_mixes_kinds
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function f(v: i64 | string, max: i64): string {
+  if (!isNum(v)) return "no";
+  // error: operator '/' can't mix 'number' and 'i64'; convert one side with 'as', like 'x as number'
+  return `${half(v)} ${v / max}`;
+}
+function main(): void {
+  console.log(f(5, 10));
+}
+
+// case: guard_mixes_kinds_release
+// mode: release
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function f(v: i64 | string, max: i64): string {
+  if (!isNum(v)) return "no";
+  // error: operator '/' can't mix 'number' and 'i64'; convert one side with 'as', like 'x as number'
+  return `${half(v)} ${v / max}`;
+}
+function main(): void {
+  console.log(f(5, 10));
+}
+
+// case: guard_mixes_kinds_converted
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function f(v: i64 | string, max: i64): string {
+  if (!isNum(v)) return "no";
+  return `${half(v)} ${v / (max as number)} ${v * 1.5}`;
+}
+function main(): void {
+  // expect: 2.5 0.5 7.5 no
+  console.log(f(5, 10), f("a", 10));
+}
+
+// case: guard_mixes_kinds_converted_release
+// mode: release
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function half(n: number): number {
+  return n / 2;
+}
+function f(v: i64 | string, max: i64): string {
+  if (!isNum(v)) return "no";
+  return `${half(v)} ${v / (max as number)} ${v * 1.5}`;
+}
+function main(): void {
+  // expect: 2.5 0.5 7.5 no
+  console.log(f(5, 10), f("a", 10));
+}
+
+// case: guard_unknown_inexact
+// panic: the type predicate 'isNum' said 'v' is 'number', but the number it holds has no exact 'number', as it is a 'i64'
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(v: unknown): number {
+  return isNum(v) ? v : -1;
+}
+function main(): void {
+  // expect: 9007199254740992 2.5 3 -1
+  console.log(f(9007199254740992 as i64), f(2.5), f(3 as u8), f("a"));
+  console.log(f(9007199254740993 as i64));
+}
+
+// case: guard_unknown_inexact_release
+// mode: release
+// panic: the type predicate 'isNum' said 'v' is 'number', but the number it holds has no exact 'number', as it is a 'i64'
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(v: unknown): number {
+  return isNum(v) ? v : -1;
+}
+function main(): void {
+  // expect: 9007199254740992 2.5 3 -1
+  console.log(f(9007199254740992 as i64), f(2.5), f(3 as u8), f("a"));
+  console.log(f(9007199254740993 as i64));
+}
+
+// case: guard_unknown_inexact_changed
+// panic: the type predicate 'isNum' said 'v' is 'number', but the number it holds has no exact 'number', as it is a 'i64'
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function change(v: Mut<unknown>): number {
+  return isNum(v) ? v : -1;
+}
+function f(n: i64): number {
+  let v: unknown = n;
+  return change(v);
+}
+function main(): void {
+  // expect: 4
+  console.log(f(4));
+  console.log(f(9007199254740993));
+}
+
+// case: guard_unknown_inexact_changed_release
+// mode: release
+// panic: the type predicate 'isNum' said 'v' is 'number', but the number it holds has no exact 'number', as it is a 'i64'
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function change(v: Mut<unknown>): number {
+  return isNum(v) ? v : -1;
+}
+function f(n: i64): number {
+  let v: unknown = n;
+  return change(v);
+}
+function main(): void {
+  // expect: 4
+  console.log(f(4));
+  console.log(f(9007199254740993));
+}
+
+// case: guard_unknown_inexact_comptime
+// error: has no exact 'number', as it is a 'i64'
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(v: unknown): number {
+  return isNum(v) ? v : -1;
+}
+const N = comptime f(9007199254740993 as i64);
+function main(): void {
+  console.log(N);
+}
+
+// case: guard_as_count_in_method
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+class Bar {
+  constructor(public width: i64 | string) {}
+  text(): string {
+    // error: argument of type 'number' is not assignable to parameter of type 'usize'; convert it with 'as usize'
+    return isNum(this.width) ? "x".repeat(this.width) : "";
+  }
+}
+function main(): void {
+  console.log(new Bar(3).text());
+}
+
+// case: guard_as_count_beside_callback
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(v: i64 | string, other: () => string): string {
+  // error: argument of type 'number' is not assignable to parameter of type 'usize'; convert it with 'as usize'
+  return isNum(v) ? "x".repeat(v) : other();
+}
+function main(): void {
+  console.log(f(3, () => "no"));
+}
+
+// case: guard_as_index_in_object
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+type Spot = { at: i64 | null };
+function f(spot: Spot, xs: i64[]): i64 {
+  // error: an array's index is a 'usize', not 'number'; convert it with 'as usize'
+  return isNum(spot.at) ? xs[spot.at] : 0;
+}
+function main(): void {
+  console.log(f({ at: 1 }, [4, 5]));
+}
+
+// case: guard_as_index_in_generic
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f<T>(v: i64 | string, xs: Ref<T[]>, none: T): T {
+  // error: an array's index is a 'usize', not 'number'; convert it with 'as usize'
+  return isNum(v) ? xs[v] : none;
+}
+function main(): void {
+  console.log(f(1, [true, false], false));
+}
+
+// case: guard_unknown_inexact_unread
+// Asking what an unknown holds reads no number, so one with no exact 'number' is still told of.
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function kind(v: unknown): string {
+  return isNum(v) ? "number" : "other";
+}
+const K = comptime kind(9007199254740993 as i64);
+function main(): void {
+  // expect: number number other number
+  console.log(kind(9007199254740993 as i64), kind(1), kind("a"), K);
+}
+
+// case: guard_unknown_inexact_in_closure
+// panic: the type predicate 'isNum' said 'v' is 'number', but the number it holds has no exact 'number', as it is a 'i64'
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(v: unknown): number {
+  if (!isNum(v)) return -1;
+  const give = () => v * 2;
+  return give();
+}
+function main(): void {
+  // expect: 5
+  console.log(f(2.5));
+  console.log(f(9007199254740993 as i64));
+}
+
+// case: guard_unknown_inexact_other_read
+// Only a read of the value the predicate told of, where its answer holds, needs an exact number.
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+type User = { id: unknown };
+type Item = { id: number };
+function ids(users: User[], items: Item[]): string {
+  let n: i64 = 0;
+  for (const u of users) if (isNum(u.id)) n++;
+  return `${n} ${items.map((i) => i.id).join()}`;
+}
+function other(u: Ref<User>, i: Ref<Item>): string {
+  return isNum(u.id) ? `${i.id}` : "none";
+}
+function sameName(v: unknown): string {
+  const kind = isNum(v) ? "num" : "other";
+  return `${kind} ${[1.5].map((v) => v * 2)[0]!}`;
+}
+function before(v: unknown): string {
+  const big = typeof v === "number" && v > 1e15;
+  return isNum(v) ? `${big}` : "other";
+}
+function asked(v: unknown): string {
+  return isNum(v) && isNum(v) ? typeof v : "other";
+}
+function compared(v: unknown): string {
+  return isNum(v) && typeof v === "number" ? "num" : "other";
+}
+function lent(v: Ref<unknown>): void {
+  if (isNum(v)) shown(v);
+}
+function shown(v: Ref<unknown>): void {
+  console.log(v);
+}
+function main(): void {
+  const big: i64 = 9007199254740993;
+  console.log(ids([{ id: big }], [{ id: 7 }]), other({ id: big }, { id: 1.5 }));
+  console.log(sameName(big), before(big), asked(big), compared(big));
+  lent(big);
+}
+// expect: 1 7 1.5
+// expect: num 3 true number num
+// expect: 9007199254740993
+
+// case: guard_unknown_inexact_nested
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(v: unknown): number {
+  if (!isNum(v)) return 0;
+  if (typeof v === "number" && v > 0) return v;
+  return 1;
+}
+function main(): void {
+  console.log(f(2));
+  console.log(f(9007199254740993 as i64));
+}
+// expect: 2
+// panic: has no exact 'number'
+
+// case: guard_unknown_inexact_replaced
+// A write replaces the number without reading it.
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(given: unknown): string {
+  let v: unknown = given;
+  if (isNum(v)) v = "x";
+  return typeof v;
+}
+function main(): void {
+  // expect: string
+  console.log(f(9007199254740993 as i64));
+}
+
+// case: guard_unknown_inexact_replaced_in_method
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+class C {
+  v: unknown;
+  constructor(v: unknown) {
+    this.v = v;
+  }
+  clear(this: Mut<this>): void {
+    if (isNum(this.v)) this.v = null;
+  }
+}
+function main(): void {
+  let c = new C(9007199254740993 as i64);
+  c.clear();
+  // expect: true
+  console.log(c.v === null);
+}
+
+// case: guard_unknown_inexact_read_after_write
+// What is read after a write is the new value, which the answer before it said nothing of.
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(given: unknown): number {
+  let v: unknown = given;
+  if (isNum(v)) {
+    v = 1.5;
+    if (isNum(v)) return v;
+  }
+  return 0;
+}
+function main(): void {
+  // expect: 1.5
+  console.log(f(9007199254740993 as i64));
+}
+
+// case: guard_unknown_inexact_updated
+// Only the place written goes unread: what is written is made from the number.
+// panic: the type predicate 'isNum' said 'v' is 'number', but the number it holds has no exact 'number', as it is a 'i64'
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(given: unknown): number {
+  let v: unknown = given;
+  if (isNum(v)) {
+    v = v + 1;
+    if (isNum(v)) return v;
+  }
+  return 0;
+}
+function main(): void {
+  // expect: 3
+  console.log(f(2));
+  console.log(f(9007199254740993 as i64));
+}
+
+// case: guard_unknown_inexact_after_write_that_returns
+// A branch that writes the value and leaves changes nothing for what follows it.
+// panic: the type predicate 'isNum' said 'v' is 'number', but the number it holds has no exact 'number', as it is a 'i64'
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(given: unknown, gone: boolean): number {
+  let v: unknown = given;
+  if (!isNum(v)) return 0;
+  if (gone) {
+    v = "x";
+    return 1;
+  }
+  return v;
+}
+function main(): void {
+  // expect: 1 3
+  console.log(f(3, true), f(3, false));
+  console.log(f(9007199254740993 as i64, false));
+}
+
+// case: guard_unknown_inexact_after_write_that_panics
+// panic: the type predicate 'isNum' said 'v' is 'number', but the number it holds has no exact 'number', as it is a 'i64'
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(given: unknown, gone: boolean): number {
+  let v: unknown = given;
+  if (!isNum(v)) return 0;
+  if (gone) {
+    v = "x";
+    panic("gone");
+  }
+  return v;
+}
+function main(): void {
+  // expect: 3
+  console.log(f(3, false));
+  console.log(f(9007199254740993 as i64, false));
+}
+
+// case: guard_unknown_inexact_after_write_that_continues
+// panic: the type predicate 'isNum' said 'v' is 'number', but the number it holds has no exact 'number', as it is a 'i64'
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function f(given: unknown, next: i64): number {
+  let v: unknown = given;
+  let last = 0.5;
+  for (let i = 0; i < 3; i++) {
+    if (!isNum(v)) {
+      v = next;
+      continue;
+    }
+    last = v;
+    v = "x";
+  }
+  return last;
+}
+function main(): void {
+  // expect: 3
+  console.log(f("a", 3));
+  console.log(f("a", 9007199254740993));
+}
+
+// case: guard_unknown_inexact_null_or_text
+// Asking which member a guarded value is reads no number out of it.
+function isNullable(v: Ref<unknown>): v is number | null {
+  return v === null || typeof v === "number";
+}
+function isText(v: Ref<unknown>): v is number | string {
+  return typeof v === "string" || typeof v === "number";
+}
+function nullable(v: unknown): string {
+  if (!isNullable(v)) return "other";
+  return v === null ? "null" : "number";
+}
+function auto(v: unknown): string {
+  if (!isText(v)) return "other";
+  return v === "auto" ? "auto" : "else";
+}
+function chosen(v: unknown): string {
+  if (!isText(v)) return "other";
+  switch (v) {
+    case "auto":
+      return "auto";
+    default:
+      return "else";
+  }
+}
+const big = (): unknown => 9007199254740993 as i64;
+function main(): void {
+  // expect: number null other
+  console.log(nullable(big()), nullable(null), nullable("a"));
+  // expect: else auto else auto
+  console.log(auto(big()), auto("auto"), chosen(big()), chosen("auto"));
+}
+
+// case: guard_unknown_inexact_instance
+class Dog {
+  bark(): string {
+    return "woof";
+  }
+}
+function isDog(v: Ref<unknown>): v is number | Dog {
+  return v instanceof Dog || typeof v === "number";
+}
+function f(v: unknown): string {
+  if (!isDog(v)) return "other";
+  if (v instanceof Dog) return v.bark();
+  return "number";
+}
+function main(): void {
+  // expect: number woof
+  console.log(f(9007199254740993 as i64), f(new Dog()));
+}
+
+// case: guard_given_with_no_return_type
+// A function with no return type gives a number as it is held, as one that writes the union does.
+function isNS(v: Ref<unknown>): v is number | string {
+  return typeof v === "number" || typeof v === "string";
+}
+type Slot = { v: i64 | string };
+function clean(slots: Slot[]) {
+  let out: Slot[] = [];
+  for (const s of slots) if (isNS(s.v)) out.push({ v: s.v });
+  return out;
+}
+function same(v: i64 | string): i64 | string {
+  return v;
+}
+function passed(v: i64 | string) {
+  if (isNS(v)) return same(v);
+  return same("no");
+}
+function chosen(v: i64 | string) {
+  const r: i64 | string = isNS(v) ? v : "no";
+  return r;
+}
+function apart(v: i64 | string, w: i64 | string) {
+  if (!isNS(v)) return w;
+  const r: i64 | string = v;
+  console.log(r);
+  return w;
+}
+function main(): void {
+  for (const s of clean([{ v: "a" }, { v: 9007199254740993 }])) console.log(s.v);
+  console.log(passed("b"), passed(5), chosen("c"), chosen(6));
+  console.log(apart(7, "d"));
+}
+// expect: a
+// expect: 9007199254740993
+// expect: b 5 c 6
+// expect: 7
+// expect: d

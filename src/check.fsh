@@ -184,10 +184,13 @@ import {
   sideAt,
   settled,
   suspectOf,
+  goesWith,
+  toldBy,
   doubtedIn,
   turnsNumber,
   triedOf,
   CONVERTED,
+  NUMBERS,
   WIDER,
 } from "./narrow.fsh";
 import {
@@ -7871,8 +7874,27 @@ class Checker
       const others = leastTried(this.doubted);
       if (others.some((x) => triedOf(x) < 2)) sides = others;
     }
+    // A number is read as the kind a right answer named, or as it is held, so code that takes neither
+    // is wrong itself. What a type argument alone makes wrong was right in the definition, so there
+    // the answer panics.
+    if (
+      sides.length > 0 &&
+      sides.every((x) => triedOf(x) === 2 && x.endsWith(CONVERTED)) &&
+      !this.standsForTypes(this.beingChecked!)
+    )
+      return false;
     for (const side of sides) this.needed.add(side);
     return sides.length > 0;
+  }
+
+  // Whether an instance is a generic body's with its type arguments known.
+  private standsForTypes(id: InstanceId): boolean {
+    const instance = this.tables.arenas.instanceOf(id);
+    const scope = bodyOf(this.tables.arenas, instance).scope;
+    return (
+      instance.concrete &&
+      (instance.bindings.size > 0 || (scope?.size ?? 0) > 0)
+    );
   }
 
   // Keeps a generic body as written before its first check, when it holds closures: that check puts
@@ -8960,6 +8982,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.state.nestedLent = new Set();
     this.state.closureChanged = new Set();
     this.state.narrowReads = [];
+    this.state.numberReads = [];
     this.state.loops = [];
     this.st.changedParams = new Set();
     this.state.assignedParams = new Set();
@@ -9230,6 +9253,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   /** @throws {CompileError} */
   adapt(this: Mut<this>, given: Ref<Expr>, to: Type): boolean {
     return this.exprs().adapt(given, to);
+  }
+
+  /** @throws {CompileError} */
+  takesNumber(this: Mut<this>, given: Ref<Expr>, to: Type): boolean {
+    return this.exprs().takesNumber(given, to);
   }
 
   literalOnly(this: Mut<this>, given: Ref<Expr>, floats: boolean): boolean {
@@ -10302,6 +10330,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       this.cx.tables.rewrites.endRebuild();
     }
     this.sourcesRebuilt();
+    this.numbersRead();
     // A method this body calls on an object holding references is checked first, so the move
     // check knows whether it keeps what it is lent.
     const caller = this.instance().id;
@@ -10564,12 +10593,14 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     end: usize,
   ) {
     for (let i: usize = 0; i < this.state.facts.length; i++) {
-      const dropped = [...this.state.facts[i]!.keys()].filter((k) => gone(k));
+      const dropped = [...this.state.facts[i]!]
+        .filter(([k, t]) => gone(goesWith(k, t)))
+        .map(([k]) => k);
       if (dropped.length === 0) continue;
       for (const key of dropped)
         this.state.lost.push({ key, level: i, start, end });
       this.state.facts[i] = new Map(
-        [...this.state.facts[i]!].filter(([k]) => !gone(k)),
+        [...this.state.facts[i]!].filter(([k, t]) => !gone(goesWith(k, t))),
       );
     }
   }
@@ -10807,6 +10838,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (t === undefined || this.cx.tables.typing.widelyLent(t))
       return undefined;
     this.state.narrowReads.push({ local: key!, at: e.id });
+    if (this.givesDouble(t)) this.notesNumber(key!, e.id);
     return t;
   }
 
@@ -11013,6 +11045,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     also: Type | undefined,
     converts: boolean,
   ): void {
+    this.numberUnread(call.args[index]!.id);
     if (!yes && !no) return;
     if (holds === undefined) {
       const converted = this.readsConverted(call.args[index]!);
@@ -11111,6 +11144,65 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         receiver: { holds, place, held },
       });
     }
+  }
+
+  // A yes about an `unknown` stops at a number that no `number` is exactly only where some code it
+  // holds for reads it as one.
+  private numbersRead(this: Mut<this>): void {
+    for (const call of new Set(this.state.numberReads.map((r) => r.call))) {
+      const n = this.instance().predicates?.getById(call);
+      if (n === undefined) continue;
+      const noted = { ...n, exact: true };
+      this.instance().predicates?.setValueById(call, noted);
+    }
+  }
+
+  // Notes `at` as a read of what is known under `key` for each answer in force about it.
+  private notesNumber(this: Mut<this>, key: string, at: usize): void {
+    for (const facts of this.state.facts) {
+      if (!facts.has(key)) continue;
+      for (const k of facts.keys()) {
+        const call = toldBy(key, k);
+        if (call !== undefined) this.state.numberReads.push({ call, at });
+      }
+    }
+  }
+
+  // A variable narrowed to `read` is read at the node `at`, in a closure under the answers its
+  // capture was made under too.
+  numberRead(this: Mut<this>, lId: LocalId, at: usize, read: Type): void {
+    if (!this.givesDouble(read)) return;
+    this.notesNumber(bindingKey(lId), at);
+    const outside = this.outsideOf(lId);
+    if (
+      outside !== undefined &&
+      outside !== "this" &&
+      this.state.outer !== undefined
+    )
+      this.outerChecker().numberRead(outside, at, read);
+  }
+
+  // `e` is lent as an `unknown`, which one declared as a reference to it is as it is held.
+  lentUnknown(this: Mut<this>, e: Ref<Expr>): void {
+    const declared = this.declaredAs(e);
+    if (declared !== undefined && this.cx.kindOf(declared) === "ref")
+      this.numberUnread(e.id);
+  }
+
+  // The read at `at` doesn't take the number out: it asks only what kind of value it is, hands it on
+  // as it is held, or names the place a write replaces.
+  numberUnread(this: Mut<this>, at: usize): void {
+    this.state.numberReads = this.state.numberReads.filter((r) => r.at !== at);
+    if (this.state.outer !== undefined) this.outerChecker().numberUnread(at);
+  }
+
+  private givesDouble(this: Mut<this>, t: Type): boolean {
+    const low = this.cx.tables.typing.lower(this.pointedTo(t));
+    const r = this.cx.recOf(this.pointedTo(low));
+    return (
+      low === "f64" ||
+      (r?.kind === "union" && r.unknown !== true && r.members.includes("f64"))
+    );
   }
 
   private noteNarrowing(
@@ -11722,7 +11814,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   }
 
   // An inferred result may hold what a predicate's answer left more of than is of its type, which a
-  // caller was given as that type, so the body is checked again with only that left.
+  // caller was given as that type, so the body is checked again with only that left. A number left
+  // as it is held is what its `number` says it is, and one turned into the type is of it.
   private givesNarrowed(this: Mut<this>, gives: Type): void {
     if (typeof gives === "string") return;
     // Nothing a predicate leaves is read as a literal some code wrote.
@@ -11736,7 +11829,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const [start, end] = [f.start, f.end];
     let wider: string[] = [];
     for (const x of this.cx.doubted.slice()) {
-      if (!x.endsWith(WIDER) && !x.endsWith(`${WIDER}${CONVERTED}`)) continue;
+      if (!x.endsWith(WIDER) || x.endsWith(`${NUMBERS}${WIDER}`)) continue;
       const within = sideAt(x) >= start && sideAt(x) < end;
       if (!closure || within || this.inForce(x)) wider.push(x);
     }
