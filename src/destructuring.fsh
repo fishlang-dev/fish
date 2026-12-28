@@ -47,6 +47,7 @@ import {
   type Type,
   type Typing,
 } from "./typing.fsh";
+import { declareAs } from "./unions.fsh";
 import { innerOf, partOf } from "./places.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { Expressions } from "./values.fsh";
@@ -62,6 +63,7 @@ import {
   isRefType,
   kindOf,
   MAP_CHANGES,
+  paramBound,
   PART,
   recOf,
   SUBARRAY_WRITES,
@@ -2033,7 +2035,14 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     if (pattern.kind === "object") {
       // A union of objects, as `as const` rows give, is read field by field, each field the union
       // of its members', as a member read of it is.
-      const members = w?.kind === "union" ? w.members.slice() : [whole];
+      const typing: Ref<Typing> = this.host.cx.tables.typing;
+      const members =
+        w?.kind === "union"
+          ? w.members.map((m) => {
+              const b = paramBound(typing, m);
+              return kindOf(typing, b) === "object" ? b! : m;
+            })
+          : [whole];
       if (
         !members.every(
           (m) =>
@@ -2116,6 +2125,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         throw unsupported(
           "unsupported.restPatternsOverUnionObjects",
           pattern.rest!,
+          [declareAs(this.host.cx.tables.typing, whole, undefined)],
         );
       if (pattern.rest !== undefined && w?.kind === "interface")
         throw unsupported(
@@ -2485,7 +2495,10 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       throw catalogued(
         "E0003",
         "destructuring.arrayPattern",
-        [this.host.cx.tables.typing.show(destructuring)],
+        [
+          this.host.cx.tables.typing.show(destructuring),
+          declareAs(this.host.cx.tables.typing, destructuring, undefined),
+        ],
         pattern.start,
         pattern.end,
       );

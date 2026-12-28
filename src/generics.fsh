@@ -78,7 +78,7 @@ import {
   type SiteTable,
   holdsNode,
 } from "./nodes.fsh";
-import { literalRetyped } from "./unions.fsh";
+import { declareAs, literalRetyped } from "./unions.fsh";
 import {
   cloneClassNode,
   cloneTypeNode,
@@ -1443,6 +1443,7 @@ export class Instancing<H extends InstancingHost> {
       t.construct === true,
     );
     if (openError) this.host.tables.typing.openThrows.add(made);
+    if (open) this.host.tables.typing.openReturns.add(made);
     return { type: made, open };
   }
 
@@ -3045,8 +3046,14 @@ function implicitArgument<H extends InstancingHost>(
   if (missing !== undefined && missing !== "" && borrowed && !inferred)
     throw catalogued(
       "E0101",
-      "generics.argumentReferenceMissing",
-      [...shownBoth(host.tables.typing, type, bound), missing],
+      host.tables.typing.kindOf(type) === "union"
+        ? "generics.argumentUnionLent"
+        : "generics.argumentReferenceMissing",
+      [
+        ...shownBoth(host.tables.typing, type, bound),
+        missing,
+        declareAs(host.tables.typing, type, arg, true),
+      ],
       arg.start,
       arg.end,
     );

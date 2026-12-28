@@ -59,6 +59,7 @@ import { inferredRef, takesLocal } from "./ownership.fsh";
 import type { BodyId, ClassId, InstanceId, LocalId } from "./arenas.fsh";
 import { category, JS_TYPEOF, literalValue } from "./narrow.fsh";
 import {
+  commonField,
   bothSides,
   objectsMeet,
   instanceofCheck,
@@ -1405,6 +1406,20 @@ export class Expressions<C extends Context> implements Union<C> {
         optional.kind === "union" &&
         optional.members.some((m) => this.expecting().isCallable(m))
       )
+        return this.coercion().optionalFieldCall(e, callee);
+    }
+    // One every member of a union holds alike is read as any shared field is, then called.
+    if (
+      callee.kind === "member" &&
+      receiver !== undefined &&
+      recv?.kind === "union" &&
+      !e.optional &&
+      !this.receivers().linked(callee)
+    ) {
+      const name = callee.name.clone();
+      const alike = commonField(this.ctx.tables().typing, receiver, name);
+      const held = this.expecting().heldBy(alike);
+      if (held !== undefined && this.expecting().isCallable(held))
         return this.coercion().optionalFieldCall(e, callee);
     }
     if (callee.kind !== "ident" && callee.kind !== "member") {
@@ -3453,14 +3468,31 @@ export class Expressions<C extends Context> implements Union<C> {
         : this.operations().meetsApart(e, b, a)
           ? this.ctx.tables().typing.unionType([a, b])
           : b;
+      let narrower = false;
       for (const t of candidates)
         if (
           common === undefined &&
           t !== undefined &&
           this.ctx.tables().typing.fits(a, t) &&
           this.ctx.tables().typing.fits(b, t)
+        ) {
+          if (
+            this.operations().shedsUnasked(e, a, t) ||
+            this.operations().shedsUnasked(e, b, t)
+          )
+            narrower = true;
+          else common = t;
+        }
+      // Copies give an owned union below; other values can only be lent as one.
+      if (
+        common === undefined &&
+        narrower &&
+        !(
+          this.ctx.tables().typing.isCopy(a) &&
+          this.ctx.tables().typing.isCopy(b)
         )
-          common = t;
+      )
+        common = this.ctx.tables().typing.unionType([a, b]);
       if (common !== undefined) {
         const shared = this.ctx.tables().typing.refType(common, false);
         this.coerce(e.then, then, shared, "");
@@ -3497,11 +3529,14 @@ export class Expressions<C extends Context> implements Union<C> {
     // A tuple of literals, as `as const` writes one, beside a tuple it fits is that tuple, since a
     // union of tuples can't be destructured.
     if (this.typing().isTuple(then) && this.typing().isTuple(otherwise)) {
-      const wider = this.ctx.tables().typing.fits(otherwise, then)
-        ? then
-        : this.ctx.tables().typing.fits(then, otherwise)
-          ? otherwise
-          : undefined;
+      const wider =
+        this.ctx.tables().typing.fits(otherwise, then) &&
+        !this.operations().shedsUnasked(e, otherwise, then)
+          ? then
+          : this.ctx.tables().typing.fits(then, otherwise) &&
+              !this.operations().shedsUnasked(e, then, otherwise)
+            ? otherwise
+            : undefined;
       if (wider !== undefined) {
         this.coerce(e.then, then, wider, "");
         this.coerce(e.else, otherwise, wider, "");
@@ -3510,19 +3545,22 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     // An object beside one it fits with no field left behind, as `{}` beside a type of optional
     // fields, is that type, since the union of the two would be read as either.
-    const holding = this.operations().holdingAll(then, otherwise)
-      ? then
-      : this.operations().holdingAll(otherwise, then)
-        ? otherwise
-        : this.operations().standsFor(then, otherwise)
-          ? then
-          : this.operations().standsFor(otherwise, then)
-            ? otherwise
-            : this.leftNothing(e.then, then)
+    const holding =
+      this.operations().holdingAll(then, otherwise) &&
+      !this.operations().shedsUnasked(e, otherwise, then)
+        ? then
+        : this.operations().holdingAll(otherwise, then) &&
+            !this.operations().shedsUnasked(e, then, otherwise)
+          ? otherwise
+          : this.operations().standsFor(then, otherwise)
+            ? then
+            : this.operations().standsFor(otherwise, then)
               ? otherwise
-              : this.leftNothing(e.else, otherwise)
-                ? then
-                : undefined;
+              : this.leftNothing(e.then, then)
+                ? otherwise
+                : this.leftNothing(e.else, otherwise)
+                  ? then
+                  : undefined;
     if (holding !== undefined) {
       const key = "expr.typeNotAssignable";
       this.coerceAs(e.then, then, holding, key, []);

@@ -1903,6 +1903,8 @@ export class Calls<C extends Context> {
       makesPromise(a) &&
       typing.holdsPart(promised, (u) => typing.kindOf(u) === "param");
     if (promised !== undefined && !open) this.ctx.expect(a, t as InterfaceType);
+    if (t !== undefined && (r?.kind === "object" || r?.kind === "interface"))
+      this.expecting().meetsDeclared(a, t);
     // An arrow in an object literal given for an object-typed parameter takes its field's type,
     // and a value for a Dyn field is boxed into it.
     if (t !== undefined && r?.kind === "object" && a.kind === "object") {

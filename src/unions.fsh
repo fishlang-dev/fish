@@ -331,20 +331,30 @@ function intoMemberAt(
     if (
       o !== undefined &&
       o.kind === "union" &&
+      commonField(typing, object!, e.name) === undefined &&
       !o.members.every((m) => textLiteral(typing, m))
     ) {
       throw action === "assign to"
         ? catalogued(
             "E0109",
             "expr.assignThroughUnion",
-            [e.name, typing.show(object!)],
+            [
+              e.name,
+              typing.show(object!),
+              declareAs(typing, object!, e.object, true),
+            ],
             target.start,
             target.end,
           )
         : catalogued(
             "E0109",
             "unions.throughUnion",
-            [action, e.name, typing.show(object!)],
+            [
+              action,
+              e.name,
+              typing.show(object!),
+              declareAs(typing, object!, e.object, true),
+            ],
             target.start,
             target.end,
           );
@@ -355,6 +365,64 @@ function intoMemberAt(
   // that too.
   if (e.kind === "nonNull") intoMemberAt(typing, e.expr, target, types, action);
   if (e.kind === "index") intoMemberAt(typing, e.object, target, types, action);
+}
+
+// The type of a field that every member of a union, each an object or an instance, holds as that type
+// and lets change: the field then has one place, whichever member the union holds.
+export function commonField(
+  typing: Mut<Typing>,
+  union: Type,
+  name: string,
+): Type | undefined {
+  if (typeof union === "string") return undefined;
+  const r = typing.rec(union);
+  if (r.kind !== "union") return undefined;
+  let found: Type | undefined = undefined;
+  for (const member of r.members) {
+    const m = typing.unboxed(member);
+    const kind = typing.kindOf(m);
+    if (kind !== "object" && kind !== "class") return undefined;
+    const f = typing.field(m as Exclude<Type, string>, name);
+    if (
+      f === undefined ||
+      f.readonly === true ||
+      (f.access ?? "public") !== "public" ||
+      (found !== undefined && f.type !== found)
+    )
+      return undefined;
+    found = f.type;
+  }
+  return found;
+}
+
+// What to write for a union of objects, or of arrays of them, to be read as its member that every
+// other one has the fields of: "; declare 'x' as 'Ref<P>'", or ", or declare ...", or nothing where no member is that one.
+export function declareAs(
+  typing: Mut<Typing>,
+  t: Type,
+  read: Ref<Expr> | undefined,
+  or = false,
+): string {
+  const ref = typing.recOf(t);
+  const lent = ref?.kind === "ref";
+  const union = typing.recOf(ref?.kind === "ref" ? ref.to : t);
+  if (union?.kind !== "union") return "";
+  const members = union.members.slice();
+  const held = members.map((m) => {
+    const r = typing.recOf(m);
+    return r?.kind === "array" ? r.element : m;
+  });
+  for (const [i, m] of held.entries()) {
+    const kind = typing.kindOf(m);
+    if (
+      (kind === "object" || kind === "class") &&
+      held.every((x) => typing.fits(x, m))
+    ) {
+      const one = typing.show(members[i as usize]!);
+      return `${or ? ", or" : ";"} declare ${read !== undefined && read.kind === "ident" ? `'${read.name}'` : "a variable for it"} as '${lent ? `Ref<${one}>` : one}'`;
+    }
+  }
+  return "";
 }
 
 function textLiteral(typing: Ref<Typing>, m: Type): boolean {
