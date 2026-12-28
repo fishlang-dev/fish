@@ -1133,6 +1133,20 @@ export class Receivers<C extends Context> {
       isRefType(this.typing(), type) &&
       !this.typing().rec(type).mutable
     ) {
+      const copied = this.expecting().copiedMut(object);
+      if (copied !== undefined)
+        throw catalogued(
+          "E0109",
+          "unions.throughUnion",
+          [
+            `call '${name}'`,
+            this.placeText(object),
+            this.typing().show(copied),
+            "",
+          ],
+          object.start,
+          object.end,
+        );
       let fixes: Fix[] = [];
       const bare = this.expecting().bare(object);
       if (bare.kind === "ident") {

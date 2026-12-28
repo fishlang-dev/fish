@@ -8744,7 +8744,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (
       union !== undefined &&
       this.record(cx, union)?.kind === "union" &&
-      (!this.sharedPlace(cx, union, e.name) || !this.readAsStored(cx, e.object))
+      (!this.sharedPlace(cx, union, e.name) ||
+        (!this.readAsStored(cx, e.object) &&
+          this.places(cx).nullable(e.object) === undefined))
     )
       return true;
     return this.unionOnPath(cx, e.object);

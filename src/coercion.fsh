@@ -15,6 +15,7 @@ import { made, missing } from "./match.fsh";
 import {
   keptAsRead,
   heldAsSeveral,
+  opensNull,
   partOf,
   PlaceFaults,
   Places,
@@ -2612,7 +2613,7 @@ export class Coercion<C extends Context> {
   }
 
   // The type of a field each member of `union`, which `object` is read as, holds in one place. A union
-  // a check left some members of is a copy, whose fields have no place.
+  // a check left some members of is a copy, whose fields have no place, unless it left out only `null`.
   private sharedField(
     this: Mut<this>,
     object: Ref<Expr>,
@@ -2626,8 +2627,11 @@ export class Coercion<C extends Context> {
       localId !== undefined
         ? this.ctx.view().arenas.localOf(localId).type
         : this.ctx.held().types.get(base);
-    return this.expecting().heldBy(kept) ===
-      this.ctx.tables().typing.lower(union) && !this.isNarrowedField(base)
+    const declared = this.ctx.instance().narrowedFields?.get(base) ?? kept;
+    const held = this.expecting().heldBy(declared);
+    return held !== undefined &&
+      (held === this.ctx.tables().typing.lower(union) ||
+        opensNull(this.ctx.tables().typing, held, union))
       ? commonField(this.ctx.tables().typing, union, name)
       : undefined;
   }
@@ -2858,6 +2862,9 @@ export class Coercion<C extends Context> {
     target: Ref<Expr>,
     action: string,
   ): CompileError {
+    const copied = this.expecting().copiedMut(root.object);
+    if (copied !== undefined && root.kind === "member")
+      return this.expecting().unionWrite(root, copied, action);
     const sharedRoot = this.expecting().bare(root.object);
     const shownRoot = this.receivers().placeText(sharedRoot);
     let fixes: Fix[] = [];

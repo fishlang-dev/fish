@@ -535,7 +535,7 @@ export const LIFTS: Lift[] = [
       "unsupported.restPatternsOtherThanName",
       "unsupported.restPatternsOverInterfaceFields",
       "unsupported.restPatternsOverParamFields",
-      "unsupported.restPatternsOverUnionObjects",
+      "destructuring.restOverUnion",
       "unsupported.objectPatternsReadingFieldGetterProvides",
       "unsupported.patternsOfKind",
       "unsupported.patternsPastTupleRest",

@@ -633,7 +633,7 @@ test("generic, registry, operator, union and comptime messages choose between wh
     "'a' before a consonant",
   );
   same(
-    message("unions.throughUnion", ["mutably borrow", "x", "A | B"]),
+    message("unions.throughUnion", ["mutably borrow", "x", "A | B", ""]),
     "can't mutably borrow 'x' through 'A | B'; narrow it to one member first",
     "an action through a union",
   );
