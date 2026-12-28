@@ -343,3 +343,217 @@ function main(): void {
   console.log(real(3 as i32));
   console.log(real(null));
 }
+
+// case: as_temporary_never_copied
+// A fresh value cast to some of its union's members hands over the one it holds, dropped once.
+// expect: 5
+// expect: drop one
+// expect: one
+// expect: true
+// expect: drop two
+// expect: 1
+// expect: drop three
+// expect: true false
+// expect: drop four
+enum Level {
+  Low = 1,
+  High = 7,
+}
+
+type Kind = Level | i32 | f64 | Res;
+
+class Res {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+  [Symbol.dispose](): void {
+    console.log(`drop ${this.name}`);
+  }
+}
+
+class Holder {
+  constructor(public held: Level | f64 | Res) {}
+}
+
+function made(name: string): Kind {
+  return name === "" ? (5 as i32) : new Res(name);
+}
+
+function shown(x: Level | f64 | Res): string {
+  return x instanceof Res ? x.name : `${x as f64}`;
+}
+
+function lent(x: Ref<Level | f64 | Res>): boolean {
+  return x instanceof Res;
+}
+
+function stored(name: string): void {
+  const xs = [made(name) as Level | f64 | Res];
+  console.log(xs.length);
+}
+
+function chosen(name: string, c: boolean): void {
+  const a = (c ? made(name) : 1.5) as Level | f64 | Res;
+  const h = new Holder(made("") as Level | f64 | Res);
+  console.log(a instanceof Res, h.held instanceof Res);
+}
+
+function main(): void {
+  console.log(shown(made("") as Level | f64 | Res));
+  console.log(shown(made("one") as Level | f64 | Res));
+  console.log(lent(made("two") as Level | f64 | Res));
+  stored("three");
+  chosen("four", true);
+}
+
+// case: as_temporary_never_copied_beside_text
+// Text read as an enum's member is released, and the value beside it is moved.
+// expect: a
+// expect: true
+// expect: drop one
+enum Letter {
+  A = "a",
+  B = "b",
+}
+
+type Name = Brand<string, "Name">;
+
+class Res {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+  [Symbol.dispose](): void {
+    console.log(`drop ${this.name}`);
+  }
+}
+
+function made(name: string): Letter | Name | Res | f64 {
+  return name === "" ? ("a".repeat(1) as Name) : new Res(name);
+}
+
+function main(): void {
+  const a = made("") as Letter | Res | f64;
+  if (!(a instanceof Res)) console.log(a);
+  const b = made("one") as Letter | Res | f64;
+  console.log(b instanceof Res);
+}
+
+// case: as_temporary_never_copied_stops
+// A cast that panics drops what the casts before it took, once.
+// expect: drop one
+// panic: failed: union held another member
+enum Level {
+  Low = 1,
+  High = 7,
+}
+
+class Res {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+  [Symbol.dispose](): void {
+    console.log(`drop ${this.name}`);
+  }
+}
+
+function made(name: string): Level | i32 | f64 | Res | null {
+  return name === "" ? null : new Res(name);
+}
+
+function both(a: Level | f64 | Res, b: Level | f64 | Res): boolean {
+  return a instanceof Res && b instanceof Res;
+}
+
+function main(): void {
+  console.log(
+    both(made("one") as Level | f64 | Res, made("") as Level | f64 | Res),
+  );
+}
+
+// case: as_temporary_never_copied_read_as_less
+// An instance with a disposer read as fewer fields is dropped whole, and one moved beside it isn't.
+// expect: a
+// expect: drop box one
+// expect: one
+// expect: res
+// expect: drop two
+enum Letter {
+  A = "a",
+  B = "b",
+}
+
+type Name = Brand<string, "Name">;
+type Named = { name: string };
+
+class Res {
+  id: string;
+  constructor(id: string) {
+    this.id = id;
+  }
+  [Symbol.dispose](): void {
+    console.log(`drop ${this.id}`);
+  }
+}
+
+class Box {
+  name: string;
+  size: i64 = 1;
+  constructor(name: string) {
+    this.name = name;
+  }
+  [Symbol.dispose](): void {
+    console.log(`drop box ${this.name}`);
+  }
+}
+
+function made(i: i64): Letter | Name | Named | Res | Box {
+  return i === 0 ? Letter.A : i === 1 ? new Box("one") : new Res("two");
+}
+
+function show(i: i64): void {
+  const k = made(i) as Letter | Named | Res;
+  console.log(k instanceof Res ? "res" : typeof k === "object" ? k.name : k);
+}
+
+function main(): void {
+  for (let i = 0; i < 3; i++) show(i);
+}
+
+// case: as_temporary_part_of_disposer
+// What a disposer runs on can't give up a field that is never copied.
+// error: which keeps only some fields of a value that is never copied
+enum Letter {
+  A = "a",
+  B = "b",
+}
+
+type Name = Brand<string, "Name">;
+
+class Res {
+  id: string = "r";
+  [Symbol.dispose](): void {
+    console.log(`drop ${this.id}`);
+  }
+}
+
+class Box {
+  held: Res = new Res();
+  size: i64 = 1;
+  [Symbol.dispose](): void {
+    console.log("drop box");
+  }
+}
+
+type Holder = { held: Res };
+
+function made(i: i64): Letter | Name | Box | Holder {
+  return i === 0 ? Letter.A : i === 1 ? new Box() : { held: new Res() };
+}
+
+function main(): void {
+  const k = made(1) as Letter | Holder;
+  console.log(typeof k === "object");
+}
