@@ -2187,7 +2187,8 @@ class Interpreter<H extends ComptimeHost> {
     const b = this.host.tables.typing.rec(
       to as Exclude<Type, string> as BrandType,
     );
-    // A union gives only the member held as the base, as any narrowing `as` does.
+    // A union gives only the member held as the base: a number converted first could pass a check
+    // its own value fails.
     if (
       kindOf(this.host.tables.typing, from) === "union" &&
       this.memberType(held, from) !== b.base
@@ -2707,7 +2708,21 @@ class Interpreter<H extends ComptimeHost> {
         kindOf(this.host.tables.typing, type) === "union"
           ? membersOf(this.host.tables.typing, type)
           : [type];
-      if (!this.among(held, from, kept)) return this.valuedAs(held, type, e);
+      if (!this.among(held, from, kept)) {
+        const own = this.memberType(held, from);
+        const number = this.host.tables.typing.numberIn(type);
+        if (
+          own === undefined ||
+          number === undefined ||
+          !this.host.tables.typing.castsTo(own, number)
+        )
+          return this.valuedAs(held, type, e);
+        const bare = this.unwrap(held);
+        const made = this.convert(bare, number, e);
+        return number === type
+          ? made
+          : retag(this.host.tables.typing, made, number, type);
+      }
       return retag(this.host.tables.typing, held, from, type);
     }
     const held = this.expr(f, e.expr);

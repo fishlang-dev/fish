@@ -173,6 +173,8 @@ export const ENGLISH: Record<string, string> = {
     "'as' can't narrow '{0}' to '{1}', since nothing would check it while the program runs; narrow it with a check, like 'typeof', 'instanceof' or '!== null'",
   "expr.asNeither":
     "'{0}' can't be converted to '{1}' with 'as', since neither fits the other",
+  "expr.asNumberIn":
+    "'{1}' may hold a '{0}', which 'as' can't make one of '{2}'; cast to one number type",
   "expr.asOneRefinement":
     "'as' can't narrow '{0}' to '{1}', since nothing would tell what it refines while the program runs; check for its other members first, then cast to one refinement, which is checked, as in '{2}'",
   "expr.assertArgs":
@@ -4000,6 +4002,8 @@ export const ENGLISH: Record<string, string> = {
   "jsgen.borrowAssignments":
     "assignments through a borrow are not supported on the js target yet",
   "jsgen.cFunctions": "C functions are not supported on the js target yet",
+  "jsgen.castOfNumbers":
+    "'as' can't convert this value on the js target, where nothing tells its '{0}' from its '{1}', which a '{2}' is made from differently; cast it to 'f64' or 'i64' first",
   "jsgen.cells":
     "cells, shared values and runtime handles are not supported on the js target yet",
   "jsgen.classExpressions":

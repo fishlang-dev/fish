@@ -45,6 +45,7 @@ import type {
   ArrayType,
   GeneratorType,
   LiteralType,
+  Numeric,
   UnionType,
   ClassType,
   ClosureType,
@@ -4662,7 +4663,11 @@ export class Coercion<C extends Context> {
     const to = this.ctx.tables().typing.stored(written);
     if (to !== written || chooses(e.expr)) this.ctx.expect(e.expr, to);
     const base = this.typing().unbranded(to);
-    if (isNumeric(base)) this.expecting().choicesCast(e.expr, base);
+    const numbers = isNumeric(base)
+      ? [base]
+      : membersOf(this.typing(), to).filter((m) => isNumeric(m));
+    if (numbers.length === 1)
+      this.expecting().choicesCast(e.expr, numbers[0]! as Numeric);
     const from = this.ctx.operand(e.expr);
     // A conversion the compiler wrote for a function taking a number checks nothing at run time:
     // a union that can be absent, or anything but a number, is refused here rather than failing as
@@ -4751,6 +4756,19 @@ export class Coercion<C extends Context> {
         e.end,
       );
     }
+    const number = this.numberLeftOver(from, to);
+    if (number !== undefined)
+      throw catalogued(
+        "E0111",
+        "expr.asNumberIn",
+        [
+          this.typing().show(number),
+          this.typing().show(from),
+          this.typing().show(to),
+        ],
+        e.start,
+        e.end,
+      );
     // A brand is made and taken apart with 'as', between its base and what converts to it.
     const fb = this.typing().unbranded(from);
     const tb = this.typing().unbranded(to);
@@ -4856,11 +4874,47 @@ export class Coercion<C extends Context> {
     return true;
   }
 
-  // Whether `as` narrows a union to members it holds, which a check of its tag tells apart.
+  // A number the union `from` may hold that a cast to `to` neither keeps nor can convert: `to` has
+  // several number types to choose from, or it is a bigint, which only a plain number is made from.
+  private numberLeftOver(
+    this: Mut<this>,
+    from: Type,
+    to: Type,
+  ): Type | undefined {
+    const typing: Mut<Typing> = this.ctx.tables().typing;
+    const target = recOf(typing, to);
+    if (
+      target?.kind === "brand"
+        ? target.refine !== undefined
+        : target?.kind !== "union"
+    )
+      return undefined;
+    const into = typing.lower(to);
+    const numbers = membersOf(typing, into).filter((m) => isNumeric(m));
+    if (numbers.length === 0) return undefined;
+    const held = typing.lower(from);
+    if (kindOf(typing, held) !== "union") return undefined;
+    return membersOf(typing, held).find(
+      (m) =>
+        typing.castsTo(m, numbers[0]!) &&
+        !typing.fits(m, into) &&
+        (numbers.length > 1 || typing.unfold(m) === "bigint"),
+    );
+  }
+
+  // Whether `as` narrows a union to members it holds, which a check of its tag tells apart, or
+  // converts every member to a number. A refinement checks the member it is of, converting none.
   private narrowsFromUnion(this: Mut<this>, from: Type, to: Type): boolean {
     const fr = recOf(this.typing(), from);
     if (fr === undefined || fr.kind !== "union") return false;
     const froms = fr.members.slice();
+    const brand = recOf(this.typing(), to);
+    const base = this.typing().unbranded(to);
+    if (
+      !(brand?.kind === "brand" && brand.refine !== undefined) &&
+      froms.every((m) => this.typing().castsTo(m, base))
+    )
+      return true;
     const targets = membersOf(this.typing(), to);
     if (targets.length === 0) return false;
     for (const t of targets) {
@@ -4906,7 +4960,8 @@ export class Coercion<C extends Context> {
       )
         refined.push(typing.lower(typing.unfold(t)));
     if (refined.length === 0) return false;
-    const converts = isNumeric(typing.unbranded(into));
+    const converts =
+      isNumeric(typing.unbranded(into)) || refined.some((t) => isNumeric(t));
     const whole = typing.lowerKeepingBrands(from, true);
     for (const m of membersOf(typing, whole)) {
       const low = typing.lower(typing.unfold(m));

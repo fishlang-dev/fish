@@ -869,8 +869,11 @@ const TOLD: string[] = [
   "        for (const [key, t, , prop = key] of s[1]) note(v[prop], t);",
   "    }",
   "  }",
-  "  function num(v, from, to, at) {",
-  '    return cast(v, from !== "" ? from : typeof v === "bigint" || G.Number.isInteger(v) ? "i128" : "f64", to, at);',
+  // A union's number made a `to`, and any other value, or a bigint it keeps, as it is. With a float
+  // among its members every JavaScript number is read as one, which gives an integer the same.
+  "  function num(v, float, to, at, big) {",
+  '    if (typeof v !== "number" && (big || typeof v !== "bigint")) return v;',
+  '    return cast(v, float && typeof v === "number" ? "f64" : "i128", to, at);',
   "  }",
 ];
 

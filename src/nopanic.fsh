@@ -2017,8 +2017,12 @@ function narrowsUnion(tables: Ref<Tables>, whole: Type, part: Type): boolean {
     const r = tables.typing.recRef(to as Exclude<Type, string>);
     if (r.kind === "union") kept = [...r.members];
   }
+  const number = tables.typing.numberIn(to);
   return f.members.some(
-    (m) => !kept.includes(m) && !kept.includes(tables.typing.unfold(m)),
+    (m) =>
+      !kept.includes(m) &&
+      !kept.includes(tables.typing.unfold(m)) &&
+      (number === undefined || !tables.typing.castsTo(m, number)),
   );
 }
 

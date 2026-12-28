@@ -1198,8 +1198,7 @@ export class Expecting<C extends Context> {
 
   // The type of `e`, one of several values a cast chooses from: a number literal takes the type it is
   // cast to, since as an i64 or an f64 it would be another member of their union, which the cast
-  // refuses as the program runs. Not when nothing `beside` it is of that type, which the cast
-  // refuses while compiling.
+  // refuses as the program runs. Not beside numbers of other types only, which the cast converts.
   /** @throws {CompileError} */
   asCast(this: Mut<this>, e: Ref<Expr>, type: Type, beside: Ref<Type[]>): Type {
     const to = this.ctx.exprsState.castAs.get(e.id);
@@ -1211,7 +1210,8 @@ export class Expecting<C extends Context> {
       for (const m of membersOf(this.typing(), lowered))
         if (m !== "null") held.push(m);
     }
-    if (held.length > 0 && !held.includes(to)) return type;
+    if (!held.includes(to) && held.some((m) => this.typing().castsTo(m, to)))
+      return type;
     const whole = e.kind === "conditional" || e.kind === "match";
     return (whole || this.ctx.literalOnly(e, isFloat(to))) &&
       this.ctx.adapt(e, to)
