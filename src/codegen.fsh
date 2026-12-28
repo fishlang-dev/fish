@@ -4517,11 +4517,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.transfers().givesUpBlocks(type, to) &&
       this.arrays().fresh(e) &&
       !this.known.has(e)
-    ) {
-      const out = this.convert(result, type, to);
-      this.transfers().freeBlocks(result, type, to);
-      return out;
-    }
+    )
+      return this.transfers().outOfBlocks(result, type, to, {
+        start: e.start,
+        end: e.end,
+      });
     if (!consume && this.arrays().fresh(e) && !this.known.has(e))
       this.pending.push({ v: result, type });
     // A temporary taken into a type keeping only some of its fields gives up the rest.
@@ -4532,9 +4532,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       !this.known.has(e)
     ) {
       this.transfers().partOfMember(e, type, to);
-      if (this.transfers().leavesFields(type, to)) {
+      if (
+        !this.isRef(to) &&
+        this.transfers().leavesPart(type, to) &&
+        this.transfers().givesUp(type, to)
+      ) {
         const out = this.convert(result, type, to);
-        this.transfers().leaveBehind(result, type, to);
+        this.transfers().giveUpRest(result, type, to);
         return out;
       }
       // One taken into a type that copies, when it can't give up the rest field by field, is
@@ -4546,6 +4550,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         !this.transfers().keepsAll(type, to)
       ) {
         this.pending.push({ v: result, type });
+        if (this.transfers().canCopyInto(type, to, new Set<string>()))
+          return this.transfers().copyInto(result, type, to);
         const kept = this.convert(result, type, to);
         return this.statements().copied(kept, to);
       }
