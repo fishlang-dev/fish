@@ -410,6 +410,9 @@ export type Narrowing = {
   converts?: boolean;
   // Whether an answer before already reads one so, which a false answer is then judged by.
   converted?: boolean;
+  // Whether some code reads a number an `unknown` holds as a `number` under a true answer, which
+  // must be one exactly.
+  exact?: boolean;
   // The type as written, for a panic to name a brand lowering forgets.
   said?: string;
   // The parts, with their brands and patterns, of each type a true answer says the value is, and of
@@ -800,8 +803,8 @@ export type ClassInfo = {
   // Where the syntax it was declared from is kept, which `classNodeOf` reads; a generic class's
   // instances share their template's.
   nodeAt: usize;
-  // For each `From<X>` it implements, X, the static `from` that wraps one, and its parameter's type.
-  wraps: [Type, BodyId, Type][];
+  // For each `From<X>` it implements, X and the static `from` that wraps one.
+  wraps: [Type, BodyId][];
   // For an instance of a generic class: what its type parameters stand for.
   scope: Map<string, Type>;
   // For a class that extends another: the program's types its own type parameters hide.
@@ -813,8 +816,9 @@ export type ClassInfo = {
 export type Told = {
   // The Dyns it stores values in, by their keys in the program's `dynMembers`.
   stores: Map<string, DynTable>;
-  // The fields it writes through a Dyn.
-  dynSets: DynSet[];
+  // The fields it writes through a Dyn, and the tests of a value's class it makes of what may be
+  // one: together, since every instance holds this.
+  dynUses: (DynSet | DynTest)[];
   // The fields of the values it stores in Dyns that take less than the interface's.
   dynNarrower: DynNarrower[];
   // The types of the values it may put in an `unknown`.
@@ -847,11 +851,21 @@ export type DynNarrower = {
   end: usize;
 };
 
+// A test, refused with `message`, of whether what may be a `dyn` is a `kind`: a class, or an
+// error or a RawJSON.
+export type DynTest = {
+  dyn: DynType;
+  kind: ClassType | "Map" | "Set" | "Error" | "RawJSON";
+  message: string;
+  start: usize;
+  end: usize;
+};
+
 // What a body not checked yet says.
 export function untold(): Told {
   return {
     stores: new Map<string, DynTable>(),
-    dynSets: [],
+    dynUses: [],
     dynNarrower: [],
     holds: [],
     writes: [],
@@ -862,10 +876,11 @@ export function untold(): Told {
 
 // What a type's Dyn runs: each method's instance, each field's getter and setter (none for a
 // field), and what '.clone()' runs: the class's own `clone`, the compiler's copy, or nothing when
-// the type can't be cloned.
+// the type can't be cloned. `at` is where the program first puts an object or instance in one.
 export type DynTable = {
   methods: (InstanceId | undefined)[];
   fields: (InstanceId | undefined)[];
   clone: InstanceId | "copy" | undefined;
   setters?: (InstanceId | undefined)[];
+  at?: Span;
 };

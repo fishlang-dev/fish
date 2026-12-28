@@ -38,7 +38,7 @@ import {
 import { closureAssigned, patternNames } from "./flow.fsh";
 import { made } from "./match.fsh";
 import { partOf } from "./places.fsh";
-import { type Facts } from "./narrow.fsh";
+import { toldBy, type Facts } from "./narrow.fsh";
 import { type RegistryHost } from "./registry.fsh";
 import { lowerDefaults } from "./defaults.fsh";
 import { lowerThisParams } from "./thisparams.fsh";
@@ -476,6 +476,8 @@ export class BodyState {
   // and such reads there were where it starts.
   // Each read of a binding or field path as narrowed, by the read's node id.
   narrowReads: { local: string; at: usize }[];
+  // Each read as a `number` of what a predicate, called at the node `call`, said is one.
+  numberReads: { call: usize; at: usize }[];
   loops: { facts: usize; reads: usize }[];
   // The list being checked and the place in it, for a statement that becomes several.
   // The statement being checked directly in a list, by id, and what is to go after it there.
@@ -564,6 +566,7 @@ export class BodyState {
     this.nestedLent = new Set<LocalId>();
     this.closureChanged = new Set<string>();
     this.narrowReads = [];
+    this.numberReads = [];
     this.loops = [];
     this.walking = undefined;
     this.after = [];
@@ -850,6 +853,12 @@ export function factIn(facts: Ref<Facts[]>, key: string): Type | undefined {
     if (t !== undefined) return t;
   }
   return undefined;
+}
+
+// Copies to `out` which calls told of the value under `key`, as `facts` have it.
+export function addTold(out: Mut<Facts>, key: string, facts: Ref<Facts>): void {
+  if (!facts.has(key)) return;
+  for (const [k, t] of facts) if (toldBy(key, k) !== undefined) out.set(k, t);
 }
 
 // The binding a fact's key names, which is its id as text.

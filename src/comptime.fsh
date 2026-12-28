@@ -74,7 +74,7 @@ import {
 } from "./typing.fsh";
 import { bindings, templateBounds } from "./match.fsh";
 import { integerMethod, isDyn } from "./context.fsh";
-import { category } from "./narrow.fsh";
+import { category, ofKind } from "./narrow.fsh";
 
 // Comptime: Fish code run while compiling, by interpreting the checked program. What it computes
 // is baked into the binary. It is pure computation: anything that would reach outside the
@@ -198,6 +198,8 @@ class Jump {
 class Thrown {
   value: Value;
   at: Span;
+  // Whether it has passed what raises it in the function it is leaving, which wraps it.
+  raised = false;
   constructor(value: Value, at: Span) {
     this.value = value;
     this.at = at;
@@ -1709,6 +1711,7 @@ class Interpreter<H extends ComptimeHost> {
       return generator ? { kind: "array", items } : undefined;
     } catch (e) {
       if (e instanceof Return) return e.value;
+      if (e instanceof Thrown) e.raised = false;
       if (e instanceof Stop || e instanceof Thrown) {
         const name = this.body(callee).name;
         this.unwound.push({ name, start: at.start, end: at.end });
@@ -1891,8 +1894,10 @@ class Interpreter<H extends ComptimeHost> {
           if (!(e instanceof Jump) || e.target !== s.id) throw e;
         }
         return;
-      case "throw":
-        throw new Thrown(this.expr(f, s.value), span(s));
+      case "throw": {
+        const thrown = new Thrown(this.expr(f, s.value), span(s));
+        throw this.raised(f, s.id, thrown);
+      }
       case "try":
         this.attempt(f, s);
         return;
@@ -2148,9 +2153,11 @@ class Interpreter<H extends ComptimeHost> {
       return this.place(f, e);
     // A call skips `raw`, whose frame is large, for the same reason as in `statements`.
     const v =
-      e.kind === "call"
-        ? this.callExpr(f, e, this.inst(f).types.get(e) ?? "void")
-        : this.raw(f, e);
+      this.inst(f).raises.getById(e.id) !== undefined
+        ? this.raising(f, e)
+        : e.kind === "call"
+          ? this.callExpr(f, e, this.inst(f).types.get(e) ?? "void")
+          : this.raw(f, e);
     if (e.kind === "call" && this.inst(f).predicates?.has(e) === true)
       this.guarded(f, e, isShort(v) ? undefined : typeof v !== "boolean" || v);
     if (isShort(v) || (keep && isPlace(v))) return v;
@@ -2166,6 +2173,36 @@ class Interpreter<H extends ComptimeHost> {
       typeof held !== "string" &&
       this.host.tables.typing.kindOf(held) === "fixed";
     return this.typed(f, e, copied && !isPlace(v) ? copyValue(v) : v);
+  }
+
+  // An expression that may throw, apart from `link`, whose frame every expression on the stack takes.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private raising(this: Mut<this>, f: usize, e: Ref<Expr>): Value | Short {
+    try {
+      return e.kind === "call"
+        ? this.callExpr(f, e, this.inst(f).types.get(e) ?? "void")
+        : this.raw(f, e);
+    } catch (failed) {
+      throw failed instanceof Thrown ? this.raised(f, e.id, failed) : failed;
+    }
+  }
+
+  // An error leaving the expression or `throw` with the id `at`, wrapped by its class's static
+  // `from` where the function throws that instead.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private raised(this: Mut<this>, f: usize, at: usize, e: Thrown): Thrown {
+    if (e.raised) return e;
+    const found = this.inst(f).raises.getById(at);
+    if (found === undefined) return e;
+    e.raised = true;
+    const from = found.from;
+    const param = found.param;
+    const via = found.via;
+    if (via === undefined) return e;
+    const taken = retag(this.host.tables.typing, e.value, from, param);
+    const thrownAt = span(e.at);
+    e.value = this.call(via, [taken], undefined, thrownAt);
+    return e;
   }
 
   // `x as B & Range<1, 100>` and the like: x made its base, then checked, as it is at run time.
@@ -2187,7 +2224,8 @@ class Interpreter<H extends ComptimeHost> {
     const b = this.host.tables.typing.rec(
       to as Exclude<Type, string> as BrandType,
     );
-    // A union gives only the member held as the base, as any narrowing `as` does.
+    // A union gives only the member held as the base: a number converted first could pass a check
+    // its own value fails.
     if (
       kindOf(this.host.tables.typing, from) === "union" &&
       this.memberType(held, from) !== b.base
@@ -2248,7 +2286,7 @@ class Interpreter<H extends ComptimeHost> {
       n.index < e.args.length ? e.args[n.index]! : undefined;
     if (arg === undefined || (arg.kind !== "ident" && arg.kind !== "member"))
       return;
-    if (arg.kind === "member" && this.inst(f).consumes.has(arg.id)) return;
+    if (this.inst(f).consumes.has(arg.id)) return;
     const local =
       arg.kind === "ident" ? this.inst(f).locals.get(arg) : undefined;
     if (local !== undefined && !this.frames[f]!.locals.has(local)) return;
@@ -2261,7 +2299,12 @@ class Interpreter<H extends ComptimeHost> {
     const v = isPlace(read) ? this.read(read) : read;
     const held = misjudged(this.host.tables.typing, v, own, n, answer);
     if (held !== undefined) this.lied(f, e, n, placeName(arg), held, answer);
-    if (!answer || n.converts !== true) return;
+    if (
+      !answer ||
+      (n.converts !== true &&
+        !(n.exact === true && holdsUnknown(this.host.tables.typing, own)))
+    )
+      return;
     const kind = inexact(this.host.tables.typing, v, own, n);
     if (kind === undefined) return;
     const name = this.body(this.calledAt(f, e)!).name.clone();
@@ -2543,8 +2586,10 @@ class Interpreter<H extends ComptimeHost> {
       case "matchesPattern":
         const tested = this.expr(f, e.expr);
         return this.tests(f, e.pattern, tested);
-      case "throw":
-        throw new Thrown(this.expr(f, e.value), span(e));
+      case "throw": {
+        const thrown = new Thrown(this.expr(f, e.value), span(e));
+        throw this.raised(f, e.id, thrown);
+      }
       // A `yield` adds to what the generator's call gives; nothing is sent back in.
       case "yield": {
         if (!this.frames[f]!.generator)
@@ -2702,7 +2747,24 @@ class Interpreter<H extends ComptimeHost> {
         kindOf(this.host.tables.typing, type) === "union"
           ? membersOf(this.host.tables.typing, type)
           : [type];
-      if (!this.among(held, from, kept)) return this.valuedAs(held, type, e);
+      const own = isMember(held) ? held.type : this.memberType(held, from);
+      if (
+        !this.among(held, from, kept) &&
+        (own === undefined || !this.host.tables.typing.fits(own, type))
+      ) {
+        const number = this.host.tables.typing.numberIn(type);
+        if (
+          own === undefined ||
+          number === undefined ||
+          !this.host.tables.typing.castsTo(own, number)
+        )
+          return this.valuedAs(held, type, e);
+        const bare = this.unwrap(held);
+        const made = this.convert(bare, number, e);
+        return number === type
+          ? made
+          : retag(this.host.tables.typing, made, number, type);
+      }
       return retag(this.host.tables.typing, held, from, type);
     }
     const held = this.expr(f, e.expr);
@@ -3643,6 +3705,11 @@ class Interpreter<H extends ComptimeHost> {
       // Told by the member a value is held as, so an instance boxed in a Dyn is none.
       const v = this.expr(f, e.left);
       const held = this.memberType(v, this.ownType(f, e.left));
+      const kind = this.host.tables.kindTests.get(e);
+      if (kind !== undefined)
+        return (
+          held !== undefined && ofKind(this.host.tables.typing, held, kind)
+        );
       return (
         held !== undefined &&
         this.host.tables.typing.isSubclass(
@@ -5907,6 +5974,12 @@ function heldAs(typing: Mut<Typing>, v: Ref<Value>, whole: Type): Type {
   else if (kindOf(typing, whole) === "union")
     tagged = memberOf(typing, v, whole as UnionType);
   return typing.lower(tagged);
+}
+
+function holdsUnknown(typing: Mut<Typing>, own: Type): boolean {
+  const declared = typing.lower(own);
+  const whole = pointedAt(typing, declared);
+  return typing.isUnknown(whole);
 }
 
 // What the number `v`, declared `own`, is held as where a predicate's yes turns it into a kind that

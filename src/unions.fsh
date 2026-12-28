@@ -1,6 +1,6 @@
 import { catalogued, CompileError } from "./diag.fsh";
 import type { Tables, Kind, Verdict } from "./compilation.fsh";
-import { bodyOf, type InstanceId } from "./arenas.fsh";
+import { bodyOf, type InstanceId, type Told } from "./arenas.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { JS_TYPEOF, literalValue, TYPEOF, typeofTest } from "./narrow.fsh";
 import type { Expr, ObjectProp, Span } from "./parser.fsh";
@@ -8,6 +8,7 @@ import { TypeMap, TypeSet, isNumeric } from "./typing.fsh";
 import type {
   ClassType,
   ClosureType,
+  DynType,
   Field,
   FunctionRecord,
   LiteralType,
@@ -25,8 +26,10 @@ export interface UnionContext {
   // The instance being checked, whose tables are in the arenas.
   checking(): InstanceId;
   tables(this: Mut<this>): Mut<Tables>;
+  told(this: Mut<this>): Mut<Told>;
   types(this: Mut<this>): Mut<SiteTable<Type>>;
   coercions(this: Mut<this>): Mut<SiteTable<Type>>;
+  numberUnread(this: Mut<this>, at: usize): void;
 }
 export interface Union<B extends UnionContext> {
   ctx: Mut<B>;
@@ -330,20 +333,30 @@ function intoMemberAt(
     if (
       o !== undefined &&
       o.kind === "union" &&
+      commonField(typing, object!, e.name) === undefined &&
       !o.members.every((m) => textLiteral(typing, m))
     ) {
       throw action === "assign to"
         ? catalogued(
             "E0109",
             "expr.assignThroughUnion",
-            [e.name, typing.show(object!)],
+            [
+              e.name,
+              typing.show(object!),
+              declareAs(typing, object!, e.object, true),
+            ],
             target.start,
             target.end,
           )
         : catalogued(
             "E0109",
             "unions.throughUnion",
-            [action, e.name, typing.show(object!)],
+            [
+              action,
+              e.name,
+              typing.show(object!),
+              declareAs(typing, object!, e.object, true),
+            ],
             target.start,
             target.end,
           );
@@ -354,6 +367,64 @@ function intoMemberAt(
   // that too.
   if (e.kind === "nonNull") intoMemberAt(typing, e.expr, target, types, action);
   if (e.kind === "index") intoMemberAt(typing, e.object, target, types, action);
+}
+
+// The type of a field that every member of a union, each an object or an instance, holds as that type
+// and lets change: the field then has one place, whichever member the union holds.
+export function commonField(
+  typing: Mut<Typing>,
+  union: Type,
+  name: string,
+): Type | undefined {
+  if (typeof union === "string") return undefined;
+  const r = typing.rec(union);
+  if (r.kind !== "union") return undefined;
+  let found: Type | undefined = undefined;
+  for (const member of r.members) {
+    const m = typing.unboxed(member);
+    const kind = typing.kindOf(m);
+    if (kind !== "object" && kind !== "class") return undefined;
+    const f = typing.field(m as Exclude<Type, string>, name);
+    if (
+      f === undefined ||
+      f.readonly === true ||
+      (f.access ?? "public") !== "public" ||
+      (found !== undefined && f.type !== found)
+    )
+      return undefined;
+    found = f.type;
+  }
+  return found;
+}
+
+// What to write for a union of objects, or of arrays of them, to be read as its member that every
+// other one has the fields of: "; declare 'x' as 'Ref<P>'", or ", or declare ...", or nothing where no member is that one.
+export function declareAs(
+  typing: Mut<Typing>,
+  t: Type,
+  read: Ref<Expr> | undefined,
+  or = false,
+): string {
+  const ref = typing.recOf(t);
+  const lent = ref?.kind === "ref";
+  const union = typing.recOf(ref?.kind === "ref" ? ref.to : t);
+  if (union?.kind !== "union") return "";
+  const members = union.members.slice();
+  const held = members.map((m) => {
+    const r = typing.recOf(m);
+    return r?.kind === "array" ? r.element : m;
+  });
+  for (const [i, m] of held.entries()) {
+    const kind = typing.kindOf(m);
+    if (
+      (kind === "object" || kind === "class") &&
+      held.every((x) => typing.fits(x, m))
+    ) {
+      const one = typing.show(members[i as usize]!);
+      return `${or ? ", or" : ";"} declare ${read !== undefined && read.kind === "ident" ? `'${read.name}'` : "a variable for it"} as '${lent ? `Ref<${one}>` : one}'`;
+    }
+  }
+  return "";
 }
 
 function textLiteral(typing: Ref<Typing>, m: Type): boolean {
@@ -389,18 +460,64 @@ export function unionField(
   return typing.unionType(found);
 }
 
+// Whether no value of type `t` is a number, so that comparing one with a value that may be a number
+// asks only what kind of value it is.
+export function noNumber(typing: Mut<Typing>, t: Type): boolean {
+  const low = typing.lower(t);
+  if (typeof low === "string") return !isNumeric(low);
+  const r = typing.rec(low);
+  if (r.kind === "ref") return noNumber(typing, r.to);
+  if (r.kind === "literal")
+    return !isNumeric(typing.baseOf(low as LiteralType));
+  if (r.kind !== "union" || r.unknown === true) return false;
+  return r.members.slice().every((m) => noNumber(typing, m));
+}
+
 // An operand a check only looks at, read through the reference an Option of one holds.
 export function lookedAt<B extends UnionContext>(
   ctx: Mut<B>,
   e: Ref<Expr>,
   t: Type,
 ): Type {
+  ctx.numberUnread(e.id);
   const ref = ctx.tables().typing.optionRef(t);
   if (ref === undefined) return t;
   const to = ctx.tables().typing.rec(ref).to;
   const held = ctx.tables().typing.unionType([to, "null"]);
   ctx.coercions().set(e, held);
   return held;
+}
+
+// Notes a test of whether `held` is a `kind` for each Dyn it may hold, which can't be told by its
+// value: `message` refuses it where the program stores such a value in that Dyn.
+export function testsDyns<B extends UnionContext>(
+  ctx: Mut<B>,
+  held: Type,
+  kind: ClassType | "Map" | "Set" | "Error" | "RawJSON",
+  message: string,
+  at: Ref<Span>,
+): void {
+  let seen = new TypeSet<Type>();
+  let left: Type[] = [held];
+  while (left.length > 0) {
+    const t = left.pop()!;
+    if (typeof t === "string" || seen.has(t)) continue;
+    seen.add(t);
+    const r = ctx.tables().typing.rec(t);
+    if (r.kind === "union") left.push(...r.members);
+    else if (r.kind === "ref") left.push(r.to);
+    else if (r.kind === "recursive") left.push(r.of);
+    else if (r.kind === "param" && r.concrete !== undefined)
+      left.push(r.concrete);
+    else if (r.kind === "dyn")
+      ctx.told().dynUses.push({
+        dyn: t as DynType,
+        kind,
+        message,
+        start: at.start,
+        end: at.end,
+      });
+  }
 }
 
 // `x instanceof C` checks whether x holds an instance of C or of a class extending it; each
@@ -456,6 +573,12 @@ export function instanceofCheck<B extends UnionContext, H extends Union<B>>(
             ? "Promise"
             : "Array";
     host.ctx.tables().kindTests.set(cloneExpr(e), kind);
+    // A Dyn holds instances alone, and a stored Promise is a Dyn itself.
+    if (kind === "Map" || kind === "Set")
+      testsDyns(host.ctx, held, kind, "unions.instanceofDyn", {
+        start: e.start,
+        end: e.end,
+      });
     return "boolean";
   }
   // A generic class written without its type arguments is the instance of it the value may be.
@@ -499,6 +622,10 @@ export function instanceofCheck<B extends UnionContext, H extends Union<B>>(
       e.right.end,
     );
   host.ctx.types().set(e.right, tested);
+  testsDyns(host.ctx, held, tested as ClassType, "unions.instanceofDyn", {
+    start: e.start,
+    end: e.end,
+  });
   return "boolean";
 }
 
@@ -837,24 +964,32 @@ export function intoUnion<B extends UnionContext, H extends Union<B>>(
     }
     if (into.length === 0)
       throw new CompileError("E0101", message, e.start, e.end);
-    if (into.length > 1) {
-      throw catalogued(
-        "E0109",
-        "unions.fitsSeveral",
-        [
-          host.ctx.tables().typing.show(source),
-          host.ctx.tables().typing.show(to),
-          into
-            .map((m) => `'${host.ctx.tables().typing.show(m)}'`)
-            .join(" and "),
-        ],
-        e.start,
-        e.end,
-      );
-    }
+    if (into.length > 1)
+      throw fitsSeveral(host.ctx.tables().typing, source, to, into, e);
     if (sources.length === 1) host.excess(e, into[0]!);
   }
   host.ctx.coercions().set(e, to);
+}
+
+// The error for a `source` that goes into a union as any of several members.
+export function fitsSeveral(
+  typing: Ref<Typing>,
+  source: Type,
+  to: Type,
+  into: Ref<Type[]>,
+  at: Ref<Expr>,
+): CompileError {
+  return catalogued(
+    "E0109",
+    "unions.fitsSeveral",
+    [
+      typing.show(source),
+      typing.show(to),
+      into.map((m) => `'${typing.show(m)}'`).join(" and "),
+    ],
+    at.start,
+    at.end,
+  );
 }
 
 function kindOf(typing: Ref<Typing>, t: Type): string | undefined {

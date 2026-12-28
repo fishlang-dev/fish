@@ -9,11 +9,10 @@ const __MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 // What a tool's handler returns when it couldn't do what it was asked: the client gets the message
 // as a tool error, which the model reads and can correct its call from.
-export class ToolError {
-  name: string = "ToolError";
-  message: string;
+export class ToolError extends Error {
   constructor(message: string) {
-    this.message = message;
+    super(message);
+    this.name = "ToolError";
   }
 }
 

@@ -93,3 +93,40 @@ async function main(): Promise<void> {
   rpc.method("add", async (p: Add): Promise<i64 | RpcError> => p.a + p.b);
   await rpc.serveStdio();
 }
+// case: jsonrpc_call_dropped
+// expect: true
+// expect: 7
+// A call dropped before its answer comes leaves nothing behind in the client.
+import { RpcClient } from "std:jsonrpc";
+async function asks(client: Ref<RpcClient>): Promise<void> {
+  try {
+    const _n: i64 = await client.call<i64[], i64>("never", [1]);
+  } catch (_e) {}
+}
+async function drop(client: Ref<RpcClient>, times: i64): Promise<i64> {
+  for (let i = 0; i < times; i++) await Promise.race([asks(client), sleep(0)]);
+  return process.memoryUsage().rss as i64;
+}
+async function main(): Promise<void> throws IoError {
+  let app = new Router();
+  app.ws("/ws", async (socket, _req) => {
+    for await (const m of socket) {
+      if (typeof m !== "string" || !m.includes("last")) continue;
+      const id = m.split('"id":')[1]!.replace("}", "");
+      socket.send(`{"jsonrpc":"2.0","id":${id},"result":7}`);
+    }
+  });
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, app.handler());
+  let client = await RpcClient.webSocket(`ws://127.0.0.1:${server.port}/ws`);
+  const before = await drop(client, 5000);
+  const after = await drop(client, 25000);
+  console.log(after - before < 5000000);
+  try {
+    const n: i64 = await client.call<i64[], i64>("last", [1]);
+    console.log(n);
+  } catch (e) {
+    console.log(e.message);
+  }
+  client.close();
+  server.stop();
+}

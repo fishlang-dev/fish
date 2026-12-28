@@ -43,7 +43,13 @@ import type {
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
 import { textAt } from "./program.fsh";
-import { comparable, lookedAt, objectsMeet } from "./unions.fsh";
+import {
+  comparable,
+  declareAs,
+  lookedAt,
+  objectsMeet,
+  testsDyns,
+} from "./unions.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr, withIdExpr } from "./rebuild.fsh";
 import {
@@ -195,6 +201,10 @@ export class Builtins<C extends Context> {
       );
     if (held !== t && r?.kind === "union")
       throw unsupported("unsupported.errorIsErrorThroughReferences", v);
+    testsDyns(this.ctx, held, "Error", "expr.errorIsErrorUnknown", {
+      start: v.start,
+      end: v.end,
+    });
     this.ctx.tables().kindTests.setId(e.id, "Error");
     return { type: "boolean", what: "'Error.isError'" };
   }
@@ -989,7 +999,7 @@ export class Builtins<C extends Context> {
       );
     this.refuseSpread(e.args);
     const bits = this.ctx.value(e.args[0]!);
-    if (bits !== "i64" && !this.ctx.adapt(e.args[0]!, "i64"))
+    if (bits !== "i64" && !this.ctx.takesNumber(e.args[0]!, "i64"))
       throw catalogued(
         "E0504",
         "expr.bitCount",
@@ -1564,7 +1574,11 @@ export class Builtins<C extends Context> {
       throw catalogued(
         "E0504",
         "expr.objectReadFields",
-        [name, this.typing().show(t)],
+        [
+          name,
+          this.typing().show(t),
+          declareAs(this.ctx.tables().typing, t, o),
+        ],
         o.start,
         o.end,
       );
@@ -1923,12 +1937,20 @@ export class Builtins<C extends Context> {
     const held = isRefType(this.typing(), array)
       ? this.typing().rec(array).to
       : array;
-    const lowered = this.ctx
-      .tables()
-      .typing.lowerKeepingBrands(held) as ArrayType;
+    const lowered = this.ctx.tables().typing.lowerKeepingBrands(held);
     if (isRefType(this.typing(), array))
       this.ctx.coercions().set(x.value, lowered);
-    const element = this.typing().rec(lowered).element;
+    // Arrays differing only in their elements' brands, as `string[] | Id[]`, lower to one array but
+    // are still a union with the brands kept: its elements are any of theirs.
+    const r = this.typing().rec(lowered as ArrayType | UnionType);
+    const element =
+      r.kind === "array"
+        ? r.element
+        : this.ctx
+            .tables()
+            .typing.unionType(
+              r.members.map((m) => this.typing().rec(m as ArrayType).element),
+            );
     this.collects(x.value, element, x.value);
     this.receivers().clonable(
       element,
@@ -2078,6 +2100,34 @@ export class Builtins<C extends Context> {
     this.expecting().refuseSpread(list);
   }
 
+  // `concat` gives an array of what this one holds, so what would lose fields as an element is refused
+  // unless the result is declared as that array.
+  /** @throws {CompileError} */
+  private keepsFields(
+    this: Mut<this>,
+    e: Ref<Call>,
+    a: Ref<Expr>,
+    given: Type,
+    array: ArrayType,
+  ): void {
+    if (this.ctx.exprsState.wanted.get(e) !== undefined) return;
+    const element = this.typing().rec(array).element;
+    const parts: Type[] = isArray(this.typing(), given)
+      ? [this.typing().rec(given).element]
+      : this.typing().isTuple(given)
+        ? this.typing().elementsOf(given as ObjectType)
+        : [given];
+    for (const part of parts)
+      if (this.ctx.tables().typing.sheds(part, element))
+        throw catalogued(
+          "E0504",
+          "expr.concatLosesFields",
+          [this.typing().show(part), this.typing().show(element)],
+          a.start,
+          a.end,
+        );
+  }
+
   /** @throws {CompileError} */
   private concatPart(this: Mut<this>, a: Ref<Expr>, t: Type, array: ArrayType) {
     const given = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
@@ -2149,6 +2199,7 @@ export class Builtins<C extends Context> {
           .typing.lower(
             isRefType(this.typing(), t) ? this.typing().rec(t).to : t,
           );
+        this.keepsFields(e, a, given, array);
         if (
           a.kind === "spread" ||
           a.kind === "array" ||
@@ -2213,7 +2264,14 @@ export class Builtins<C extends Context> {
     }
     const sought: Ref<Expr> = e.args[0]!;
     this.ctx.expect(sought, element);
-    const t = this.ctx.value(sought);
+    const read = this.ctx.value(sought);
+    const t =
+      isNumeric(read) &&
+      isNumeric(element) &&
+      read !== element &&
+      this.ctx.takesNumber(sought, element)
+        ? element
+        : read;
     if (objectsMeet(this.ctx.tables().typing, element, t)) {
       const given = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
       // Elements '===' compares are searched for by it, in std.

@@ -433,14 +433,18 @@ function main() {
 type U = { kind: "a"; n: i64 } | { kind: "b"; n: i64; z: i64 }
 
 function mutI(k: Mut<i64>): i64 {
+  k += 6
   return k
 }
 
 function main() {
   let u: U = { kind: "a", n: 1 }
-  print(mutI(u.n))
+  print(mutI(u.n), u.n)
+  u = { kind: "b", n: 2, z: 3 }
+  print(mutI(u.n), u.n, u.z)
 }
-// error: only a place holding exactly 'i64' can be lent mutably
+// expect: 7 7
+// expect: 8 8 3
 // case: refs_union_mutating
 class C {
   n: i64 = 4
@@ -454,8 +458,14 @@ type U = { kind: "a"; c: C } | { kind: "b"; c: C; z: i64 }
 function main() {
   let u: U = { kind: "b", c: new C(), z: 1 }
   u.c.bump()
+  if (u.kind === "b") console.log(u.c.n, u.z)
+  u = { kind: "a", c: new C() }
+  u.c.bump()
+  u.c.bump()
+  console.log(u.c.n)
 }
-// error: can't call 'bump' on 'c' through
+// expect: 5 1
+// expect: 6
 // case: refs_union_receiver
 // A getter or method called on a field every member of a union shares reads a copy of it.
 class C {

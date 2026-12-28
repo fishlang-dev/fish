@@ -29,3 +29,21 @@ function main() {
   wg.done();
   wg.done();
 }
+// case: wait_group_wait_dropped
+// expect: true
+// expect: done
+// A wait dropped before the count is zero leaves nothing behind in the WaitGroup.
+async function drop(wg: Ref<WaitGroup>, times: i64): Promise<i64> {
+  for (let i = 0; i < times; i++) await Promise.race([wg.wait(), yieldNow()]);
+  return process.memoryUsage().rss as i64;
+}
+async function main() {
+  const wg = new WaitGroup();
+  wg.add();
+  const before = await drop(wg, 1000);
+  const after = await drop(wg, 20000);
+  console.log(after - before < 3000000);
+  wg.done();
+  await wg.wait();
+  console.log("done");
+}

@@ -13,6 +13,7 @@ import {
   type Type,
   type Typing,
 } from "./typing.fsh";
+import { declareAs } from "./unions.fsh";
 
 // Each class whose `implements` claim was refused and the interface, as shown, with why, which an
 // error at a use of it as that interface repeats.
@@ -167,7 +168,12 @@ export function unsatisfied(
   if (members.assuming().has(key)) return undefined;
   members.assuming().add(key);
   try {
-    return check(type, trait, members, at);
+    const why = check(type, trait, members, at);
+    const one =
+      why === undefined ? "" : declareAs(members.typing(), type, undefined);
+    return one === ""
+      ? why
+      : `it holds one of several types, and '${members.typingView().show(trait)}' takes one${one}`;
   } finally {
     members.assuming().delete(key);
   }

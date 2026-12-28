@@ -117,8 +117,19 @@ function main() {
 function main() {
   let x: { n: i64; a: boolean } | { n: i64 } = { n: 1 }
   x.n = 5
+  console.log(JSON.stringify(x))
+  x = { n: 1, a: true }
+  x.n = 6
+  console.log(JSON.stringify(x))
 }
-// error: can't assign to 'n' through '{ a: boolean; n: i64 } | { n: i64 }'; narrow it to one member first
+// expect: {"n":5}
+// expect: {"n":6,"a":true}
+// case: union_field_write_of_several_types
+function main() {
+  let x: { n: i64; a: boolean } | { n: string } = { n: "a" }
+  x.n = 5
+}
+// error: can't assign to 'n' through '{ a: boolean; n: i64 } | { n: string }'; narrow it to one member first
 // case: union_field_write_narrowed
 type A = { kind: "a"; n: i64 }
 type B = { kind: "b"; n: i64 }
@@ -139,8 +150,19 @@ type B = { kind: "b"; box: { c: Counter }; n: i64 }
 function main() {
   let u: A | B = { kind: "b", box: { c: new Counter() }, n: 1 }
   u.box!.c.inc()
+  if (u.kind === "b") console.log(u.box.c.n, u.n)
 }
-// error: can't call 'inc' on 'box' through '{ box: { c: Counter }; kind: "a" } | { box: { c: Counter }; kind: "b"; n: i64 }'; narrow it to one member first
+// expect: 1 1
+// case: union_field_change_of_several_types
+class Counter { n: i64 = 0; inc(this: Mut<this>) { this.n += 1; } }
+type A = { kind: "a"; box: { c: Counter } }
+type B = { kind: "b"; box: { c: Counter; n: i64 } }
+
+function change(u: Mut<A | B>) {
+  u.box!.c.inc()
+}
+function main() {}
+// error: can't call 'inc' on 'box' through '{ box: { c: Counter; n: i64 }; kind: "b" } | { box: { c: Counter }; kind: "a" }'; narrow it to one member first
 // case: union_field_change_through_element
 class Counter { n: i64 = 0; inc(this: Mut<this>) { this.n += 1; } }
 type A = { kind: "a"; cs: Counter[] }
@@ -149,8 +171,9 @@ type B = { kind: "b"; cs: Counter[]; n: i64 }
 function main() {
   let u: A | B = { kind: "b", cs: [new Counter()], n: 1 }
   u.cs[0].inc()
+  if (u.kind === "b") console.log(u.cs[0].n, u.n)
 }
-// error: can't call 'inc' on 'cs' through
+// expect: 1 1
 // case: union_field_write_through_bang
 type A = { kind: "a"; box: { x: i64 } }
 type B = { kind: "b"; box: { x: i64 }; n: i64 }
@@ -158,8 +181,9 @@ type B = { kind: "b"; box: { x: i64 }; n: i64 }
 function main() {
   let u: A | B = { kind: "b", box: { x: 5 }, n: 1 }
   u.box!.x = 9
+  if (u.kind === "b") console.log(u.box.x, u.n)
 }
-// error: can't assign to 'box' through
+// expect: 9 1
 // case: union_interface
 interface Shape {
   area(): i64

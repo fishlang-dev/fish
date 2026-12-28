@@ -71,6 +71,34 @@ export function holdsAll(
   );
 }
 
+// Whether a union `read` is every member of what a place stored as `held` holds but `null`, as where a
+// check left out only that: each member is then where it was, told by the tag of `held`.
+export function opensNull(
+  typing: Mut<Typing>,
+  held: Type,
+  read: Type,
+): boolean {
+  const all = membersOf(typing, held);
+  const some = all.filter((m) => m !== "null");
+  if (some.length === all.length) return false;
+  // One member that holds itself may stand for them all.
+  const whole =
+    some.length === 1
+      ? membersOf(typing, typing.unfold(typing.unboxed(some[0]!)))
+      : some;
+  let kept: Type[] = [];
+  for (const m of whole)
+    kept.push(typing.lower(typing.unfold(typing.unboxed(m))));
+  let given: Type[] = [];
+  for (const m of membersOf(typing, typing.unfold(read)))
+    given.push(typing.lower(typing.unfold(typing.unboxed(m))));
+  return (
+    given.length > 1 &&
+    given.length === kept.length &&
+    given.every((m) => kept.includes(m))
+  );
+}
+
 // The one type a value holds besides `null`: itself, or an Option's only other member. Undefined
 // for a union of several.
 export function soleOf(typing: Ref<Typing>, t: Type): Type | undefined {
@@ -416,9 +444,9 @@ export function keepsPart(typing: Mut<Typing>, from: Type, to: Type): boolean {
   const source = typing.recOf(from);
   if (
     source === undefined ||
-    source.kind !== "object" ||
+    (source.kind !== "object" && source.kind !== "variant") ||
     target === undefined ||
-    target.kind !== "object"
+    target.kind !== source.kind
   )
     return false;
   const fields: Field[] = [...source.fields];
@@ -1015,7 +1043,11 @@ export class Places<I extends Instance> {
       e = readsFrom(root);
       const held = this.stored(e);
       const read = this.typeOf(root);
-      if (!this.holdsMember(held, read)) return false;
+      if (
+        !this.holdsMember(held, read) ||
+        (root.kind === "as" && this.typing.othersFit(this.referent(held), read))
+      )
+        return false;
     }
     const stored = this.stored(given);
     return this.typing.lower(stored) === this.typing.lower(type);
@@ -1073,6 +1105,7 @@ export class Places<I extends Instance> {
       if (at.kind !== "member") break;
       // What is read through a reference field lives where the reference points, not in the field.
       const pointsThere = through && this.narrowedPointer(at) === true;
+      const inside = through;
       through = true;
       // A field narrowed to several members is read as a copy, laid out as the narrower union. One
       // stored otherwise than the check saw is changed and lent where it lives, but moved out of
@@ -1080,6 +1113,7 @@ export class Places<I extends Instance> {
       if (
         this.instance.narrowedFields?.has(at) === true &&
         !pointsThere &&
+        !(inside && unwrapping && this.nullable(at) !== undefined) &&
         !(unwrapping ? this.inPlace(at) : this.storedAsDeclared(at))
       )
         return false;
@@ -1101,6 +1135,13 @@ export class Places<I extends Instance> {
           object !== undefined &&
           sharedPlace(this.typing, object, at.name) !== undefined
         )
+      )
+        return false;
+      // An optional field its holder's type leaves out has no place.
+      if (
+        (kind === "object" || kind === "class") &&
+        this.typing.field(object as ObjectType | ClassType, at.name) ===
+          undefined
       )
         return false;
       if (this.pointsOut(at.object)) return true;
@@ -1137,7 +1178,9 @@ export class Places<I extends Instance> {
     const declared = this.seen(this.arenas.localOf(local).type);
     return (
       !this.unknownNumber(e) &&
-      (type === declared || this.typing.kindOf(type) !== "union")
+      (type === declared ||
+        this.typing.kindOf(type) !== "union" ||
+        (through && opensNull(this.typing, declared, type!)))
     );
   }
 
@@ -1343,6 +1386,22 @@ export class Places<I extends Instance> {
     );
   }
 
+  // What a variable or a field holds, `null` with it, where a check left out only that and it is read
+  // as the union of the rest: a field of that union is where it was. Undefined for anything else.
+  nullable(this: Mut<this>, e: Ref<Expr>): Type | undefined {
+    const local = e.kind === "ident" ? this.instance.locals.get(e) : undefined;
+    const held =
+      local !== undefined
+        ? this.seen(this.arenas.localOf(local).type)
+        : this.instance.narrowedFields?.has(e) === true
+          ? this.heldAs(e)
+          : undefined;
+    if (held === undefined || this.typing.kindOf(held) === "ref")
+      return undefined;
+    const read = this.typeOf(e);
+    return opensNull(this.typing, held, read) ? held : undefined;
+  }
+
   // What a field read is stored as, in the type its holder is stored as.
   private heldAs(this: Mut<this>, e: Ref<Expr>): Type | undefined {
     if (e.kind !== "member") return undefined;
@@ -1431,6 +1490,8 @@ export class Places<I extends Instance> {
     const own =
       typeof holder === "string" ? undefined : this.typing.field(holder, name);
     if (own !== undefined) return own.type;
+    // An optional field an object or instance leaves out is read as empty, from no place.
+    if (hasFields(this.typing, holder)) return undefined;
     if (this.faults.first === undefined)
       this.faults.first = heldAsSeveral(name, at);
     return undefined;
@@ -1464,7 +1525,13 @@ export class Places<I extends Instance> {
     const holders: Type[] = kept !== undefined ? this.keptIn(e.object) : [];
     if (kept !== undefined && holders.length > 1)
       return this.inPayload(e) ? this.typeOf(e) : kept;
-    const within = holders.length === 1 ? holders[0]! : this.stored(e.object);
+    const from = this.seenThrough(e.object);
+    const within =
+      holders.length === 1
+        ? holders[0]!
+        : this.nullable(from) !== undefined
+          ? this.typeOf(e.object)
+          : this.stored(e.object);
     const holder = this.typing.unfold(this.referent(within));
     // A shared value's field is stored in its block's value.
     const shared = this.typing.recOf(holder);

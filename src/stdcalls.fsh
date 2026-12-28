@@ -2277,7 +2277,7 @@ export class StdCalls<H extends CodegenHost> {
       index < e.args.length ? e.args[index]! : undefined;
     if (arg === undefined || (arg.kind !== "ident" && arg.kind !== "member"))
       return;
-    if (arg.kind === "member" && this.host.cur().consumes.has(arg.id)) return;
+    if (this.host.cur().consumes.has(arg.id)) return;
     let v: string, whole: Type;
     let changed = false;
     // Read as it is held, not as the `unknown` the call was lent, nor as what a check before left.
@@ -2333,11 +2333,13 @@ export class StdCalls<H extends CodegenHost> {
       predicate.converts === true || (unknown && !changed)
         ? "exact"
         : undefined;
+    const doubles = unknown && predicate.exact === true;
     const held = new Conversions(this.host).holdsWhere(v, whole, {
       by: "gives",
       type: wanted,
       unknown,
       converts,
+      doubles,
     });
     // What a value is read as after a yes may be less than the type, by what checks before left or
     // for one told by its value, or more, by the numbers the type has only as a `number`.
@@ -2360,6 +2362,7 @@ export class StdCalls<H extends CodegenHost> {
           type: found,
           unknown,
           converts,
+          doubles,
         });
         if (!unknown && predicate.also !== undefined) {
           const also = new Conversions(this.host).pointedAt(predicate.also!);
@@ -2451,7 +2454,7 @@ export class StdCalls<H extends CodegenHost> {
       const at = ats[k]!;
       const is = iss[k]!;
       this.host.startBlock(at);
-      if (k === 0 && predicate.converts === true)
+      if (k === 0 && (predicate.converts === true || doubles))
         this.inexact(v, whole, wanted, held, name, placeName(arg), e);
       this.arrays().panicHeld(
         v,

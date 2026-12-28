@@ -433,3 +433,22 @@ async function main() {
     await yieldNow();
   });
 }
+// case: taskgroup_error_with_fewer_fields
+// The group's error drops the fields its closure's `throws` leaves out.
+// expect: caught m1
+type Few = { why: string };
+async function fail(
+  n: i64,
+): Promise<void> throws { why: string; detail: string } {
+  await yieldNow();
+  throw { why: `m${n}`, detail: `detail ${n}` };
+}
+async function main() {
+  try {
+    await taskGroup(async (group): Promise<void> throws Few => {
+      group.spawn(fail(1));
+    });
+  } catch (e) {
+    console.log("caught", e.why);
+  }
+}

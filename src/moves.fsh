@@ -8744,7 +8744,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (
       union !== undefined &&
       this.record(cx, union)?.kind === "union" &&
-      (!this.sharedPlace(cx, union, e.name) || !this.readAsStored(cx, e.object))
+      (!this.sharedPlace(cx, union, e.name) ||
+        (!this.readAsStored(cx, e.object) &&
+          this.places(cx).nullable(e.object) === undefined))
     )
       return true;
     return this.unionOnPath(cx, e.object);
@@ -8854,7 +8856,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     )
       return true;
     const held = this.deref(cx, stored);
-    return !this.holdsMember(cx, held, given);
+    return (
+      !this.holdsMember(cx, held, given) ||
+      (e.kind === "as" && cx.tables.typing.othersFit(held, given))
+    );
   }
 
   // Whether a place stored as a `whole` union keeps a `given` as one of its members, where
@@ -12075,7 +12080,12 @@ function narrowsUnion(
   if (typeof lowered === "string" || typing.kindOf(lowered) !== "union")
     return false;
   const target = typing.lower(to);
-  return lowered !== target && !typing.fits(lowered, target);
+  return (
+    lowered !== target &&
+    !typing.fits(lowered, target) &&
+    (instance.refinedAs?.hasId(e.id) === true ||
+      !typing.castConverts(lowered, target))
+  );
 }
 
 function transparent(

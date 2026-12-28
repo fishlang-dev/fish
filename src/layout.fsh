@@ -1136,12 +1136,14 @@ export type Wanted =
   | { by: "category"; name: string }
   | { by: "key"; test: usize }
   | { by: "present" }
-  // With `converts`, so does a number of another kind, or only one the type has exactly.
+  // With `converts`, so does a number of another kind, or only one the type has exactly. With
+  // `doubles`, one an `unknown` holds is a `number` only where it is one exactly.
   | {
       by: "gives";
       type: Type;
       unknown: boolean;
       converts?: "any" | "exact";
+      doubles?: boolean;
     }
   | { by: "left"; type: Type }
   // Not being told by its own value, where only that tells, to be none of a type's parts.
@@ -1259,6 +1261,7 @@ export class Conversions<H extends Slots> {
     if (w.by === "traits")
       return this.host.tables.typing.traitsOf(m, w.parts).length === 0;
     if (!w.unknown) return this.host.tables.typing.fits(m, w.type);
+    if (w.doubles === true && this.convertsTo(m, w) === "f64") return false;
     return (
       this.host.tables.typing.unknownGives(m, w.type) ||
       (this.kindOf(m) === "literal" && this.literalsFor(m, w.type).length > 0)
@@ -1785,7 +1788,15 @@ export class Conversions<H extends Slots> {
     return x.value === y.value;
   }
 
-  // A field every member of the union has, read from whichever member it holds.
+  // What reading an optional field that a type leaves out gives. A type a check narrowed to a value
+  // is read only by code that never runs, so any value of it will do.
+  noField(this: Mut<this>, to: Type): string {
+    return this.host.tables.typing.fits("null", to)
+      ? this.convert("zeroinitializer", "null", to)
+      : "zeroinitializer";
+  }
+
+  // A field read from whichever member the union holds, empty for one that leaves it out.
   unionField(
     this: Mut<this>,
     v: string,
@@ -1796,6 +1807,19 @@ export class Conversions<H extends Slots> {
     let b = this.branch(v, union, to);
     for (let i: usize = 0; i < b.members.length; i++) {
       const member = b.members[i]!;
+      const within = this.blockOf(member) ?? member;
+      if (
+        !this.isUnion(within) &&
+        this.host.tables.typing.field(
+          within as ObjectType | ClassType,
+          name,
+        ) === undefined
+      ) {
+        this.host.startBlock(b.cases[i]!);
+        const none = this.noField(to);
+        this.armDone(b, to, none);
+        continue;
+      }
       // A field whose type has one value is known from the tag alone, with no block to read.
       const of = this.blockOf(member);
       if (of !== undefined && !this.isUnion(of)) {
@@ -2126,12 +2150,14 @@ export class Conversions<H extends Slots> {
     m: Type,
     wanted: Ref<Wanted>,
   ): Type | undefined {
-    if (wanted.by !== "gives" || wanted.converts === undefined)
+    if (wanted.by !== "gives") return undefined;
+    if (wanted.converts === undefined && wanted.doubles !== true)
       return undefined;
     // One out of an `unknown` is read as a literal of the type or as its kind of number, not either.
     if (wanted.unknown && this.literalsFor(m, wanted.type).length > 0)
       return undefined;
-    return this.host.tables.typing.numberInto(m, wanted.type);
+    const into = this.host.tables.typing.numberInto(m, wanted.type);
+    return wanted.converts === undefined && into !== "f64" ? undefined : into;
   }
 
   // Whether the number `v`, held as `from`, is the same number as a `to`.
@@ -2395,6 +2421,17 @@ export class Conversions<H extends Slots> {
     return this.membersOf(u).includes(t);
   }
 
+  // Whether a union takes the block a `from` points to as it is, for a member or inside one's own
+  // block. `opened`, which says what blocks a conversion leaves to be freed, counts on it.
+  private takesBlock(this: Mut<this>, from: Type, to: Type): boolean {
+    if (this.within(from, to)) return true;
+    if (!this.isUnion(to)) return false;
+    const typing: Mut<Typing> = this.host.tables.typing;
+    return typing
+      .membersFor(from, to as UnionType)
+      .some((m) => typing.sameBlock(from, m) || handsBlock(typing, from, m));
+  }
+
   // Whether a union holding `to` holds another member a `to` is read from, as an object with more
   // fields: the payload is laid out as `to` only where the tag says so.
   othersGive(this: Mut<this>, from: UnionType, to: Type): boolean {
@@ -2483,7 +2520,7 @@ export class Conversions<H extends Slots> {
       return v;
     // So does a union in a block of its own.
     const handed = handsBlock(this.host.tables.typing, from, to);
-    if (fromBlock !== undefined && !handed && !this.within(from, to)) {
+    if (fromBlock !== undefined && !handed && !this.takesBlock(from, to)) {
       const loaded = this.host.temp();
       this.host.emit(`${loaded} = load ${this.ll(fromBlock)}, ptr ${v}`);
       return this.convert(loaded, fromBlock, to);
@@ -2643,14 +2680,13 @@ export class Conversions<H extends Slots> {
       "internal error: an interface or a type parameter reached codegen",
     );
     // A class built from a literal starts with its embedded base, built the same way.
-    const target = to as ObjectType | ClassType;
     const embeds = this.baseClass(to);
     let result = "undef";
     if (embeds !== undefined) {
       const base = this.convert(v, from, embeds);
       result = this.inserted(result, to, base, embeds, 0);
     }
-    const fields = this.fieldsOf(target);
+    const fields = this.fieldsOf(to);
     for (let i: usize = 0; i < fields.length; i++) {
       const name = fields[i]![0];
       const type = fields[i]![1];
@@ -2681,11 +2717,11 @@ export class Conversions<H extends Slots> {
     return r.kind === "class" ? r.base : undefined;
   }
 
-  // An object's or instance's own fields, each as its name and type.
-  fieldsOf(t: ObjectType | ClassType): [string, Type][] {
+  // The own fields of an object, an instance or a variant, each as its name and type.
+  fieldsOf(t: Exclude<Type, string>): [string, Type][] {
     let out: [string, Type][] = [];
-    const r = this.host.tables.typing.rec(t);
-    for (const f of r.fields) out.push([f.name, f.type]);
+    for (const f of this.host.tables.typing.fieldsOf(t))
+      out.push([f.name, f.type]);
     return out;
   }
 

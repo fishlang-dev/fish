@@ -1525,11 +1525,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   }
 
   // Empties the tables of an emitted instance that only its own emission reads, which the comptime
-  // interpreter never does, so they go once its function is written rather than with the rest.
+  // interpreter never does, so they go once its function is written rather than with the rest. It
+  // does read the raises of a function wrapping an error in one, to wrap it too, so those stay.
   releaseEmitted(this: Mut<this>, i: InstanceId) {
     let x = this.tables.arenas.instanceMut(i);
+    let wraps = false;
+    for (const r of x.raises.values()) if (r.via !== undefined) wraps = true;
     x.borrowsFrom = new NodeMap<Expr, Expr[]>();
-    x.raises = new NodeMap<Expr | Stmt, Raise>();
+    if (!wraps) x.raises = new NodeMap<Expr | Stmt, Raise>();
     x.caught = new NodeMap<Stmt, Type>();
     x.consumes = new Set<usize>();
     x.copiesOut = new NodeSet<Expr>();
@@ -3283,7 +3286,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return undefined;
   }
 
-  // A union of numbers as one number type: whichever it holds, converted.
+  // A union as one number type: whichever number it holds, converted. Whoever asks has ruled out
+  // its members that aren't numbers.
   numberOf(this: Mut<this>, v: string, union: UnionType, to: Numeric): string {
     const members = this.tables.typing.rec(union).members.slice();
     const tag = this.temp();
@@ -3291,14 +3295,22 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const done = this.label();
     let arms: string[] = [];
     for (let i: usize = 0; i < members.length; i++) {
+      if (!this.tables.typing.castsTo(members[i]!, to)) continue;
       const [here, next, is] = [this.label(), this.label(), this.temp()];
       this.emit(`${is} = icmp eq i32 ${tag}, ${i}`);
       this.emit(`br i1 ${is}, label %${here}, label %${next}`);
       this.startBlock(here);
       const m = members[i]!;
-      const held = this.convert(v, union, m);
-      const base = this.numberBase(m)!;
-      const n = this.numbers().cast(held, base, to);
+      const base = this.numberBase(m);
+      // A literal's value is in its type alone, not in the union.
+      const literal = this.tables.typing.recOf(m);
+      const value = literal?.kind === "literal" ? literal.value : undefined;
+      const held =
+        typeof value === "bigint" ? `${value}` : this.convert(v, union, m);
+      const n =
+        base === undefined
+          ? this.numbers().bigTo(held, to)
+          : this.numbers().cast(held, base, to);
       arms.push(`[ ${n}, %${this.block} ]`);
       this.emit(`br label %${done}`);
       this.startBlock(next);
@@ -4517,11 +4529,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.transfers().givesUpBlocks(type, to) &&
       this.arrays().fresh(e) &&
       !this.known.has(e)
-    ) {
-      const out = this.convert(result, type, to);
-      this.transfers().freeBlocks(result, type, to);
-      return out;
-    }
+    )
+      return this.transfers().outOfBlocks(result, type, to, {
+        start: e.start,
+        end: e.end,
+      });
     if (!consume && this.arrays().fresh(e) && !this.known.has(e))
       this.pending.push({ v: result, type });
     // A temporary taken into a type keeping only some of its fields gives up the rest.
@@ -4532,9 +4544,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       !this.known.has(e)
     ) {
       this.transfers().partOfMember(e, type, to);
-      if (this.transfers().leavesFields(type, to)) {
+      if (
+        !this.isRef(to) &&
+        this.transfers().leavesPart(type, to) &&
+        this.transfers().givesUp(type, to)
+      ) {
         const out = this.convert(result, type, to);
-        this.transfers().leaveBehind(result, type, to);
+        this.transfers().giveUpRest(result, type, to);
         return out;
       }
       // One taken into a type that copies, when it can't give up the rest field by field, is
@@ -4546,6 +4562,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         !this.transfers().keepsAll(type, to)
       ) {
         this.pending.push({ v: result, type });
+        if (this.transfers().canCopyInto(type, to, new Set<string>()))
+          return this.transfers().copyInto(result, type, to);
         const kept = this.convert(result, type, to);
         return this.statements().copied(kept, to);
       }
@@ -4818,6 +4836,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       return this.conversions().lend(field, kept, type);
     }
     if (kind !== "object" && kind !== "class") return undefined;
+    const kept = this.tables.typing.field(
+      holder as ObjectType | ClassType,
+      e.name,
+    )?.type;
+    // An optional field left out has no place: a check keeps the code lending it from running.
+    if (kept === undefined) return undefined;
     const at = own ?? this.borrowedAs(e.object, holder, mutable);
     const field = this.temp();
     const path = this.tables.typing
@@ -4827,10 +4851,6 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.emit(
       `${field} = getelementptr ${this.llvm(holder)}, ptr ${at}, i32 0, ${path}`,
     );
-    const kept = this.tables.typing.field(
-      holder as ObjectType | ClassType,
-      e.name,
-    )!.type;
     return this.conversions().lend(field, kept, type);
   }
 
@@ -5314,6 +5334,21 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
   ): boolean {
     return this.numbers().narrowsUnion(e);
+  }
+
+  takesOperand(this: Mut<this>, e: Ref<Expr>): boolean {
+    return this.evaluation().takesOperand(e);
+  }
+
+  castAs(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
+    given: string,
+    from: Type,
+    to: Type,
+    taken: boolean,
+  ): string {
+    return this.evaluation().castAs(e, given, from, to, taken);
   }
 
   simdCall(

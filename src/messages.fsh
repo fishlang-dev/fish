@@ -173,6 +173,8 @@ export const ENGLISH: Record<string, string> = {
     "'as' can't narrow '{0}' to '{1}', since nothing would check it while the program runs; narrow it with a check, like 'typeof', 'instanceof' or '!== null'",
   "expr.asNeither":
     "'{0}' can't be converted to '{1}' with 'as', since neither fits the other",
+  "expr.asNumberIn":
+    "'{1}' may hold a '{0}', which 'as' can't make one of '{2}'; cast to one number type",
   "expr.asOneRefinement":
     "'as' can't narrow '{0}' to '{1}', since nothing would tell what it refines while the program runs; check for its other members first, then cast to one refinement, which is checked, as in '{2}'",
   "expr.assertArgs":
@@ -182,7 +184,7 @@ export const ENGLISH: Record<string, string> = {
   "expr.assignMayBeNull":
     "can't assign through '!' to what may be null here; check that it isn't null first, as in 'if (x !== null)', and leave out the '!'",
   "expr.assignThroughUnion":
-    "can't assign to '{0}' through '{1}'; narrow it to one member first",
+    "can't assign to '{0}' through '{1}'; narrow it to one member first{2}",
   "expr.assignUsing":
     "cannot assign to '{0}': it is declared with 'using', which keeps its value until its scope ends; declare another 'using' for another value",
   "expr.asyncCapturesPinned":
@@ -331,6 +333,8 @@ export const ENGLISH: Record<string, string> = {
     "cannot {0} '{1}' because '{2}' is shared between threads; change it inside '{2}.update(...)'",
   "expr.changeHeldAs":
     "cannot {0} '{1}' here: this call's argument holds '{2}' there, and what is written as '{3}' may not be one; give the parameter's field the type '{2}'",
+  "expr.changeLeftOut":
+    "cannot {0} '{1}' here: in this call '{2}' is a '{3}', which has no '{4}' to change; pass a value whose type has '{4}'",
   "expr.changeInUnknown":
     "can't change '{0}' in place here, since an 'unknown' may hold a number as another kind than the one it is read as; assign it a new value instead, as in '{0} = {0} + 1'",
   "expr.changeThroughRef":
@@ -455,6 +459,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' compares elements by value, which objects and instances can't do until they derive 'Eq'; use 'some' with a callback comparing a field",
   "expr.concatElement":
     "'concat' takes arrays and single values of the element type, '{0}', not '{1}'",
+  "expr.concatLosesFields":
+    "'concat' would make this '{0}' a '{1}', which would drop some of it; declare the result as '{1}[]', or this array's elements as '({0} | {1})[]'",
   "expr.concatSpread":
     "a spread into 'concat' isn't supported yet; join the array instead, as in 's + parts.join(\"\")'",
   "expr.concatTakesStrings":
@@ -1063,7 +1069,7 @@ export const ENGLISH: Record<string, string> = {
   "expr.objectReadEmpty":
     "'{0}' has no fields, so 'Object.{1}' would give an array of nothing",
   "expr.objectReadFields":
-    "'Object.{0}' reads the fields of an object or a class instance, not '{1}'",
+    "'Object.{0}' reads the fields of an object or a class instance, not '{1}'{2}",
   "expr.objectReadMap":
     "'Object.{0}' reads an object's fields, and a Map has none; use the Map's own '{0}()'",
   "expr.objectReadPlace":
@@ -1113,6 +1119,10 @@ export const ENGLISH: Record<string, string> = {
   "expr.partitionPointArgs":
     "'partitionPoint' takes a function telling whether an element comes before the point, like '(x) => x < 10'",
   "expr.pathString": "a path is a 'string', not '{0}'",
+  "expr.classPatternDyn":
+    "a '{0}' keeps no record of its value's class, so a pattern naming a class can't test it; add a method to the interface that says",
+  "expr.objectPatternDyn":
+    "a '{0}' has the fields this pattern names, but a pattern can't read them through a Dyn; name the class the pattern is for, as in 'Circle({ radius })'",
   "expr.patternNeverMatches": "this pattern can never match a '{0}'",
   "expr.pauseMayChange":
     "what this statement reads before this '{0}' may change while it waits, and can't be copied; give this value a name in a statement of its own first, as in 'const x = {0} ...;'",
@@ -1453,6 +1463,8 @@ export const ENGLISH: Record<string, string> = {
     "this spread would take apart a new '{0}', but '{0}' has a '[Symbol.dispose]' method, which runs on the whole value when it is dropped; put it in a variable and spread that, which copies its fields",
   "expr.spreadNotObject":
     "'...' in an object literal spreads an object or an instance, not '{0}'",
+  "expr.spreadUnion":
+    "'...' in an object literal can't spread '{0}', which holds either type; check which member it holds first{1}",
   "expr.spreadRestOnly":
     "a spread argument fills only a rest parameter, as in 'function f(...xs: T[])', since an array's length isn't known while compiling; a tuple spreads into parameters from a variable, as in 'const t = pair(); f(...t)'",
   "expr.spreadRust":
@@ -2537,7 +2549,7 @@ export const ENGLISH: Record<string, string> = {
   "control.forOfGeneratorRef":
     "a 'for...of' loop advances its generator, so it needs a 'Mut' reference to it, not a 'Ref'",
   "control.forOfIterable":
-    "'for...of' needs an array, a Map, a Set, a string, a generator or an iterable class, not '{0}'",
+    "'for...of' needs an array, a Map, a Set, a string, a generator or an iterable class, not '{0}'{1}",
   "control.forOfMutArray":
     "'for...of mut' lends the elements of an array, not of '{0}'",
   "control.generatorReturnNeedsValue":
@@ -2565,6 +2577,10 @@ export const ENGLISH: Record<string, string> = {
   "control.returnOutOfComptime":
     "'return' can't leave a comptime block, which runs while compiling; give a value with a 'comptime' expression instead",
   "control.switchDefaults": "a 'switch' can have only one 'default'",
+  "control.yieldLosesFields":
+    "this yields a '{0}', and an earlier 'yield' made what the generator gives '{1}', which would drop some of it; write the function's return type, as in 'Generator<A | B>'",
+  "control.returnLosesFields":
+    "this returns a '{0}', and an earlier 'return' made the return type '{1}', which would drop some of it; write the function's return type",
   "control.thisAsBase":
     "'{0}' extends '{1}' by embedding one, so its 'this' can't be returned as '{1}'; write the return type as 'this', the class of the object the method is called on",
   "control.var": "'var' is not supported; use 'let' or 'const'",
@@ -2593,7 +2609,7 @@ export const ENGLISH: Record<string, string> = {
   "control.pausingMatch":
     "'{0}' in a match arm needs the match to be a statement of its own, or all of a declaration's initializer or a return's value, matching a value it makes or a variable or a field of one; give the match's value a name first",
   "destructuring.arrayPattern":
-    "'[ ... ]' destructures a tuple, like '[i64, string]', or an array, not '{0}'",
+    "'[ ... ]' destructures a tuple, like '[i64, string]', or an array, not '{0}'{1}",
   "destructuring.arrayPatternMove":
     "an array pattern reads each element as 'xs[i]', and a '{0}' would be moved out of the array, leaving a hole; index it and clone, or loop over it",
   "destructuring.emptyTupleLoop":
@@ -2618,6 +2634,8 @@ export const ENGLISH: Record<string, string> = {
     "'{ ... }' can't take method '{0}' out of '{1}'; call it on the value, as in 'x.{0}()'",
   "destructuring.onlyTuples":
     "only tuples, like '[i64, string]', can be destructured so far, not '{0}'",
+  "destructuring.restOverUnion":
+    "rest patterns over a union of objects are not supported yet{0}",
   "destructuring.tupleLoopAssigned":
     "cannot give '{0}' a new tuple inside a 'for...of' over it, which reads it on each pass; change its elements, or loop over a copy, as in 'const each = {0};'",
   "destructuring.tupleLoopUnnamed":
@@ -2809,6 +2827,8 @@ export const ENGLISH: Record<string, string> = {
     "argument of type '{0}' is not assignable to parameter of type '{1}': it takes a generic function, one that works for every type, as '<T>(x: T) => T'",
   "generics.argumentReferenceMissing":
     "argument of type '{0}' is not assignable to parameter of type '{1}': it has no '{2}', which a reference can't fill in; pass one that has it",
+  "generics.argumentUnionLent":
+    "argument of type '{0}' is not assignable to parameter of type '{1}': a reference lends a value as it is, and this one is a union; check which member it holds first{3}",
   "generics.calledOnce":
     "'{0}' may call '{1}' more than once, but this closure moves '{2}' out, so it can run only once",
   "generics.cantInfer":
@@ -2926,7 +2946,9 @@ export const ENGLISH: Record<string, string> = {
   "unions.instanceofRight":
     "the right side of 'instanceof' must be a class, or a generic class this value may be an instance of",
   "unions.throughUnion":
-    "can't {0} '{1}' through '{2}'; narrow it to one member first",
+    "can't {0} '{1}' through '{2}'; narrow it to one member first{3}",
+  "unions.throughNullable":
+    "can't {0} '{1}' through '{2}', which may be null; check that it isn't null first",
   "unions.typeofJsValue":
     "'typeof' can't tell what a 'JsValue' in a union holds yet; test the 'JsValue' on its own",
   "unions.typeofNames": "'typeof' can only be compared with {0} here",
@@ -3990,6 +4012,8 @@ export const ENGLISH: Record<string, string> = {
   "jsgen.borrowAssignments":
     "assignments through a borrow are not supported on the js target yet",
   "jsgen.cFunctions": "C functions are not supported on the js target yet",
+  "jsgen.castOfNumbers":
+    "'as' can't convert this value on the js target, where nothing tells its '{0}' from its '{1}', which a '{2}' is made from differently; cast it to 'f64' or 'i64' first",
   "jsgen.cells":
     "cells, shared values and runtime handles are not supported on the js target yet",
   "jsgen.classExpressions":
@@ -4907,10 +4931,14 @@ export const ENGLISH: Record<string, string> = {
     "'@noPanic' function '{0}' may panic here: subtracting may overflow {1}: its result may be {2}",
   "nopanic.overflowSubtractingRange":
     "'@noPanic' function '{0}' may panic here: subtracting may overflow {1}: its result may be from {2} to {3}",
+  "nopanic.predicate":
+    "'@noPanic' function '{0}' may panic here: a type predicate's answer is checked against the value, and this one's can't be proven right; have it return only 'typeof', 'instanceof', null and literal tests that hold for just the type it names and give it a value of the type it takes, or test the value here instead",
   "nopanic.refinement":
     "'@noPanic' function '{0}' may panic here: this 'as' panics when the value is outside its refinement, and it may be {1}",
   "nopanic.refinementAny":
     "'@noPanic' function '{0}' may panic here: this 'as' panics when the value is outside its refinement, and it may be any value",
+  "nopanic.refinementOfNumbers":
+    "'@noPanic' function '{0}' may panic here: this 'as' panics when the union holds a number of another type; convert it with 'as {1}' first, then check its range",
   "nopanic.refinementRange":
     "'@noPanic' function '{0}' may panic here: this 'as' panics when the value is outside its refinement, and it may be from {1} to {2}",
   "nopanic.setter":
@@ -5082,6 +5110,10 @@ export const ENGLISH: Record<string, string> = {
     "lending this '{0}' as a '{1}' would lend a copy of the {2} it holds, and a change made through the copy would be lost; take a '{0}' where it is lent to, or keep the {2} behind a pointer, as {3} does",
   "transfers.assignedConverted":
     "handing over what an assignment stored as a '{0}' is not supported yet, since it is never copied; assign first, then hand over the variable",
+  "transfers.movedFromFewerFields":
+    "moving '{0}' out of a value read as a type with fewer fields than it was made with is not supported yet, since '{0}' is never copied; move it out where the value has its own type, not one given by 'as' or a type parameter's bound",
+  "transfers.movedFromUnion":
+    "moving '{0}' out of a value that may be any of several union members is not supported yet, since '{0}' is never copied; check which member it holds first, then move '{0}' out of that",
   "transfers.partOfNeverCopied":
     "converting a '{0}' to a '{1}', which keeps only some fields of a value that is never copied, is not supported yet; check which member it holds first, then convert that",
   "eval.noDefault":
@@ -5553,8 +5585,6 @@ export const ENGLISH: Record<string, string> = {
     "rest patterns that don't start where a tuple's rest elements do are not supported yet",
   "unsupported.restPatternsOverInterfaceFields":
     "rest patterns over an interface's fields are not supported yet",
-  "unsupported.restPatternsOverUnionObjects":
-    "rest patterns over a union of objects are not supported yet",
   "unsupported.rustFunctionsAsValues":
     "Rust functions used as values are not supported yet",
   "unsupported.settersInInterfaces":

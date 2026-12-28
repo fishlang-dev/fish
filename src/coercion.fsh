@@ -15,6 +15,7 @@ import { made, missing } from "./match.fsh";
 import {
   keptAsRead,
   heldAsSeveral,
+  opensNull,
   partOf,
   PlaceFaults,
   Places,
@@ -45,6 +46,7 @@ import type {
   ArrayType,
   GeneratorType,
   LiteralType,
+  Numeric,
   UnionType,
   ClassType,
   ClosureType,
@@ -72,7 +74,7 @@ import type {
   DynTable,
 } from "./arenas.fsh";
 import { literalValue } from "./narrow.fsh";
-import { intoMember } from "./unions.fsh";
+import { declareAs, commonField, fitsSeveral, intoMember } from "./unions.fsh";
 import { nextId, NodeMap, NodeSet } from "./nodes.fsh";
 import {
   cloneExpr,
@@ -106,6 +108,7 @@ import {
   kindOf,
   lentType,
   membersOf,
+  paramBound,
   nameText,
   propName,
   propertyHolds,
@@ -121,7 +124,7 @@ import {
   basePart,
   isNamed,
 } from "./context.fsh";
-import { Expecting, madeLiteral } from "./expecting.fsh";
+import { Expecting, chooses, madeLiteral } from "./expecting.fsh";
 import { getterOf, isGetter, isLookup, Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
@@ -484,18 +487,8 @@ export class Coercion<C extends Context> {
     to: Type,
     message: string,
   ): void {
-    const then = this.ctx.held().types.has(e.then);
-    const otherwise = this.ctx.held().types.has(e.else);
-    if (then) {
-      this.ctx.coercions().delete(e.then);
-      const arg9078_1 = this.ctx.held().types.get(e.then)!;
-      this.ctx.coerce(e.then, arg9078_1, to, message);
-    }
-    if (otherwise) {
-      this.ctx.coercions().delete(e.else);
-      const arg9116_1 = this.ctx.held().types.get(e.else)!;
-      this.ctx.coerce(e.else, arg9116_1, to, message);
-    }
+    this.coerceArm(e.then, to, message);
+    this.coerceArm(e.else, to, message);
   }
 
   // Each value an arm of a `match` gives meets `to` on its own.
@@ -553,6 +546,7 @@ export class Coercion<C extends Context> {
       this.ctx.instance().narrowedFields?.has(side) === true
     ) {
       this.ctx.exprsState.asDeclared.add(side.id);
+      this.ctx.numberUnread(side.id);
       return true;
     }
     const local =
@@ -569,6 +563,7 @@ export class Coercion<C extends Context> {
     )
       return false;
     this.ctx.exprsState.asDeclared.add(side.id);
+    this.ctx.numberUnread(side.id);
     return true;
   }
 
@@ -1077,7 +1072,11 @@ export class Coercion<C extends Context> {
       const holder = bareOf(partOf(at));
       const within = this.heldWhere(holder);
       if (within !== undefined && within.length === 0) return within;
-      if (at.kind === "member" && within !== undefined) {
+      if (
+        at.kind === "member" &&
+        within !== undefined &&
+        !this.ctx.held().calls.has(at)
+      ) {
         const holderRead = this.ctx.instance().types.get(holder);
         // Read as one of several types, a holder is made into that member first, and its field into
         // the member's field, which then may go into another member than the stored one would.
@@ -1110,7 +1109,7 @@ export class Coercion<C extends Context> {
     return out;
   }
 
-  // The types holders store a field as, or undefined if one has no such field of its own.
+  // The types holders store a field as, or undefined if one is no object or instance.
   private fieldAmong(
     this: Mut<this>,
     holders: Ref<Type[]>,
@@ -1121,8 +1120,11 @@ export class Coercion<C extends Context> {
       for (const m of this.present(h)) {
         const found =
           typeof m === "string" ? undefined : this.typing().field(m, name);
-        if (found === undefined) return undefined;
-        out.push(found.type);
+        // An optional field left out reads as empty.
+        const kind = kindOf(this.typing(), m);
+        if (found === undefined && kind !== "object" && kind !== "class")
+          return undefined;
+        out.push(found?.type ?? "null");
       }
     }
     return out;
@@ -1626,10 +1628,19 @@ export class Coercion<C extends Context> {
         (held.kind !== "object" && held.kind !== "class") ||
         this.typing().isTuple(heldType)
       ) {
+        const either = membersOf(this.typing(), heldType).every((m) => {
+          const k = kindOf(this.typing(), paramBound(this.typing(), m) ?? m);
+          return k === "object" || k === "class";
+        });
         throw catalogued(
           "E0119",
-          "expr.spreadNotObject",
-          [this.typing().show(t)],
+          held?.kind === "union" && either
+            ? "expr.spreadUnion"
+            : "expr.spreadNotObject",
+          [
+            this.typing().show(t),
+            declareAs(this.ctx.tables().typing, t, p.value, true),
+          ],
           p.start,
           p.end,
         );
@@ -1920,6 +1931,7 @@ export class Coercion<C extends Context> {
     if (js === "several")
       return { name: p.name, type: this.stillJs(localType) };
     const read = this.ctx.narrowed(localId);
+    if (read !== undefined) this.ctx.numberRead(localId, p.id, read);
     return { name: p.name, type: this.typing().widenEnum(read ?? localType) };
   }
 
@@ -1979,6 +1991,7 @@ export class Coercion<C extends Context> {
     this.ctx.exprsState.updating = reads ? place.id : undefined;
     try {
       const type = this.assignableTo(target, reads);
+      if (!reads) this.ctx.numberUnread(place.id);
       // A field narrowed to one member, read and written back as `+=` does, keeps that member in
       // its union's payload; any other write is of the place as declared.
       const declared = reads
@@ -2227,6 +2240,8 @@ export class Coercion<C extends Context> {
         target.end,
       );
     }
+    if (!this.ctx.place(target) && !this.throughNull(target))
+      this.expecting().throughUnion(target, "assign to");
     if (!this.ctx.place(target))
       throw catalogued(
         "E0003",
@@ -2327,7 +2342,7 @@ export class Coercion<C extends Context> {
             start: target.start,
             end: target.end,
           };
-          this.ctx.told().dynSets.push(set);
+          this.ctx.told().dynUses.push(set);
           this.ctx.types().set(target, writes);
           return writes;
         }
@@ -2487,13 +2502,9 @@ export class Coercion<C extends Context> {
       typeof object !== "string" &&
       this.typing().kindOf(object) === "union"
     ) {
-      throw catalogued(
-        "E0109",
-        "expr.assignThroughUnion",
-        [target.name, this.typing().show(object)],
-        target.start,
-        target.end,
-      );
+      const alike = this.sharedField(target.object, object, target.name);
+      if (alike !== undefined) return alike;
+      throw this.expecting().unionWrite(target, object, "assign to");
     }
     const found =
       typeof object !== "string"
@@ -2592,17 +2603,45 @@ export class Coercion<C extends Context> {
 
   private placeIn(this: Mut<this>, e: Ref<Expr>): boolean {
     if (e.kind === "member" && !e.optional && !this.ctx.held().calls.has(e))
-      return this.placeThrough(e.object);
+      return this.placeThrough(e.object, e.name);
     if (e.kind === "index" && this.receivers().element(e))
-      return this.placeThrough(e.object);
+      return this.placeThrough(e.object, undefined);
     return (
       e.kind === "this" ||
       (e.kind === "ident" && this.ctx.lookup(e.name, undefined) !== undefined)
     );
   }
 
-  private placeThrough(this: Mut<this>, object: Ref<Expr>): boolean {
-    // An enum's member, and a field every member of a union shares, are values, not places.
+  // The type of a field each member of `union`, which `object` is read as, holds in one place. A union
+  // a check left some members of is a copy, whose fields have no place, unless it left out only `null`.
+  private sharedField(
+    this: Mut<this>,
+    object: Ref<Expr>,
+    union: Type,
+    name: string,
+  ): Type | undefined {
+    const base = this.expecting().bare(object);
+    const localId =
+      base.kind === "ident" ? this.ctx.held().locals.get(base) : undefined;
+    const kept =
+      localId !== undefined
+        ? this.ctx.view().arenas.localOf(localId).type
+        : this.ctx.held().types.get(base);
+    const declared = this.ctx.instance().narrowedFields?.get(base) ?? kept;
+    const held = this.expecting().heldBy(declared);
+    return held !== undefined &&
+      (held === this.ctx.tables().typing.lower(union) ||
+        opensNull(this.ctx.tables().typing, held, union))
+      ? commonField(this.ctx.tables().typing, union, name)
+      : undefined;
+  }
+
+  private placeThrough(
+    this: Mut<this>,
+    object: Ref<Expr>,
+    name: string | undefined,
+  ): boolean {
+    // An enum's member is a value, not a place, as is a field a union's members hold differently.
     const t = this.ctx.held().types.get(object);
     const held =
       typeof t !== "string" && kindOf(this.typing(), t) === "ref"
@@ -2610,7 +2649,10 @@ export class Coercion<C extends Context> {
         : t;
     if (
       held === undefined ||
-      (typeof held !== "string" && this.typing().kindOf(held) === "union")
+      (typeof held !== "string" &&
+        this.typing().kindOf(held) === "union" &&
+        (name === undefined ||
+          this.sharedField(object, held, name) === undefined))
     )
       return false;
     const base = this.expecting().bare(object);
@@ -2630,6 +2672,9 @@ export class Coercion<C extends Context> {
     setter: boolean,
   ): void {
     if (action !== "assign to") this.changedAsHeld(target, action);
+    // A method runs only on what is there.
+    if (["assign to", "mutably borrow", "point mutably at"].includes(action))
+      this.changesLeftOut(target, target, action, setter);
     // Below a read through a Dyn, the place is part of a copy.
     if (
       this.receivers().readCopy(target) &&
@@ -2817,6 +2862,9 @@ export class Coercion<C extends Context> {
     target: Ref<Expr>,
     action: string,
   ): CompileError {
+    const copied = this.expecting().copiedMut(root.object);
+    if (copied !== undefined && root.kind === "member")
+      return this.expecting().unionWrite(root, copied, action);
     const sharedRoot = this.expecting().bare(root.object);
     const shownRoot = this.receivers().placeText(sharedRoot);
     let fixes: Fix[] = [];
@@ -2981,19 +3029,19 @@ export class Coercion<C extends Context> {
       const lowTo = this.ctx.tables().typing.lower(to);
       const table = this.dynTable(e, held, lowTo as DynType);
       const lowAfter = this.ctx.tables().typing.lower(to);
+      const key = `${this.typing().keyId(held)} ${this.typing().keyId(lowAfter)}`;
       const kept: DynTable = {
         methods: table.methods.slice(),
         fields: table.fields.slice(),
         clone: table.clone,
         setters:
           table.setters !== undefined ? table.setters.slice() : undefined,
+        at: this.ctx.told().stores.get(key)?.at ?? {
+          start: e.start,
+          end: e.end,
+        },
       };
-      this.ctx
-        .told()
-        .stores.set(
-          `${this.typing().keyId(held)} ${this.typing().keyId(lowAfter)}`,
-          kept,
-        );
+      this.ctx.told().stores.set(key, kept);
       this.ctx.dynOf(e, table);
     }
     this.ctx.coercions().set(e, to);
@@ -4597,6 +4645,49 @@ export class Coercion<C extends Context> {
     );
   }
 
+  // What a type parameter stands for may leave out an optional field of its bound, which then has no
+  // place to change. Code a check keeps from running where it is left out changes nothing.
+  /** @throws {CompileError} */
+  private changesLeftOut(
+    this: Mut<this>,
+    target: Ref<Expr>,
+    part: Ref<Expr>,
+    action: string,
+    setter: boolean,
+  ): void {
+    const at = bareOf(part);
+    if (at.kind !== "member" && at.kind !== "index") return;
+    const holder = bareOf(partOf(at));
+    if (at.kind === "member" && !setter && !this.ctx.held().calls.has(at))
+      for (const h of this.heldWhere(holder) ?? [])
+        for (const m of this.present(h)) {
+          const kind = kindOf(this.typing(), m);
+          if (
+            (kind !== "object" && kind !== "class") ||
+            this.typing().field(m as ObjectType | ClassType, at.name) !==
+              undefined ||
+            this.neverHeld(target)
+          )
+            continue;
+          let refused = catalogued(
+            "E0101",
+            "expr.changeLeftOut",
+            [
+              action,
+              this.receivers().placeText(target),
+              this.receivers().placeText(holder),
+              this.typing().show(m),
+              at.name,
+            ],
+            target.start,
+            target.end,
+          );
+          refused.notes = this.ctx.askedFor();
+          throw refused;
+        }
+    this.changesLeftOut(target, holder, action, false);
+  }
+
   // The first member of a union that isn't a number, `null` before any other.
   private notNumber(this: Mut<this>, t: Type): Type | undefined {
     if (kindOf(this.typing(), t) !== "union") return undefined;
@@ -4630,10 +4721,13 @@ export class Coercion<C extends Context> {
   ): Type {
     // A function type or a `Promise<T>` makes the value a stored one, as a declared variable's does.
     const to = this.ctx.tables().typing.stored(written);
-    if (to !== written) this.ctx.expect(e.expr, to);
+    if (to !== written || chooses(e.expr)) this.ctx.expect(e.expr, to);
     const base = this.typing().unbranded(to);
-    if (base !== to && isNumeric(base))
-      this.expecting().choicesCast(e.expr, base);
+    const numbers = isNumeric(base)
+      ? [base]
+      : membersOf(this.typing(), to).filter((m) => isNumeric(m));
+    if (numbers.length === 1)
+      this.expecting().choicesCast(e.expr, numbers[0]! as Numeric);
     const from = this.ctx.operand(e.expr);
     // A conversion the compiler wrote for a function taking a number checks nothing at run time:
     // a union that can be absent, or anything but a number, is refused here rather than failing as
@@ -4722,6 +4816,19 @@ export class Coercion<C extends Context> {
         e.end,
       );
     }
+    const number = this.numberLeftOver(from, to);
+    if (number !== undefined)
+      throw catalogued(
+        "E0111",
+        "expr.asNumberIn",
+        [
+          this.typing().show(number),
+          this.typing().show(from),
+          this.typing().show(to),
+        ],
+        e.start,
+        e.end,
+      );
     // A brand is made and taken apart with 'as', between its base and what converts to it.
     const fb = this.typing().unbranded(from);
     const tb = this.typing().unbranded(to);
@@ -4747,7 +4854,7 @@ export class Coercion<C extends Context> {
         if (from !== tb) this.ctx.coerce(e.expr, from, tb, "");
         return to;
       }
-      if (this.narrowsFromUnion(from, to)) return to;
+      if (this.narrowsFromUnion(e.expr, from, to)) return to;
       throw catalogued(
         "E0111",
         "expr.asCantConvert",
@@ -4777,7 +4884,7 @@ export class Coercion<C extends Context> {
         this.ctx.coerce(e.expr, from, to, "");
         return to;
       }
-      if (this.narrowsFromUnion(from, to)) return to;
+      if (this.narrowsFromUnion(e.expr, from, to)) return to;
       if (this.ctx.tables().typing.fits(to, from))
         throw catalogued(
           "E0111",
@@ -4827,11 +4934,53 @@ export class Coercion<C extends Context> {
     return true;
   }
 
-  // Whether `as` narrows a union to members it holds, which a check of its tag tells apart.
-  private narrowsFromUnion(this: Mut<this>, from: Type, to: Type): boolean {
+  // A number the union `from` may hold that a cast to `to` neither keeps nor can convert: `to` has
+  // several number types to choose from, or it is a bigint, which only a plain number is made from.
+  private numberLeftOver(
+    this: Mut<this>,
+    from: Type,
+    to: Type,
+  ): Type | undefined {
+    const typing: Mut<Typing> = this.ctx.tables().typing;
+    const target = recOf(typing, to);
+    if (
+      target?.kind === "brand"
+        ? target.refine !== undefined
+        : target?.kind !== "union"
+    )
+      return undefined;
+    const into = typing.lower(to);
+    const numbers = membersOf(typing, into).filter((m) => isNumeric(m));
+    if (numbers.length === 0) return undefined;
+    const held = typing.lower(from);
+    if (kindOf(typing, held) !== "union") return undefined;
+    return membersOf(typing, held).find(
+      (m) =>
+        typing.castsTo(m, numbers[0]!) &&
+        !typing.fits(m, into) &&
+        (numbers.length > 1 || typing.unfold(m) === "bigint"),
+    );
+  }
+
+  // Whether `as` narrows a union to members it holds, which a check of its tag tells apart, or
+  // converts every member to a number. A refinement checks the member it is of, converting none.
+  /** @throws {CompileError} */
+  private narrowsFromUnion(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    from: Type,
+    to: Type,
+  ): boolean {
     const fr = recOf(this.typing(), from);
     if (fr === undefined || fr.kind !== "union") return false;
     const froms = fr.members.slice();
+    const brand = recOf(this.typing(), to);
+    const base = this.typing().unbranded(to);
+    if (
+      !(brand?.kind === "brand" && brand.refine !== undefined) &&
+      froms.every((m) => this.typing().castsTo(m, base))
+    )
+      return true;
     const targets = membersOf(this.typing(), to);
     if (targets.length === 0) return false;
     for (const t of targets) {
@@ -4851,6 +5000,16 @@ export class Coercion<C extends Context> {
       }
       if (!held) return false;
     }
+    // A member that is none of the targets is converted to the one it fits.
+    if (kindOf(this.typing(), to) === "union")
+      for (const m of froms) {
+        const typing: Mut<Typing> = this.ctx.tables().typing;
+        const own = typing.unfold(m);
+        if (targets.some((t) => t === own || typing.sameLowered(own, t)))
+          continue;
+        const into = typing.membersFor(m, to as UnionType);
+        if (into.length > 1) throw fitsSeveral(typing, m, to, into, e);
+      }
     return true;
   }
 
@@ -4877,7 +5036,8 @@ export class Coercion<C extends Context> {
       )
         refined.push(typing.lower(typing.unfold(t)));
     if (refined.length === 0) return false;
-    const converts = isNumeric(typing.unbranded(into));
+    const converts =
+      isNumeric(typing.unbranded(into)) || refined.some((t) => isNumeric(t));
     const whole = typing.lowerKeepingBrands(from, true);
     for (const m of membersOf(typing, whole)) {
       const low = typing.lower(typing.unfold(m));

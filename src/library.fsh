@@ -102,7 +102,7 @@ import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 import { Coercion } from "./coercion.fsh";
-import { lookedAt } from "./unions.fsh";
+import { lookedAt, testsDyns } from "./unions.fsh";
 import type { Arenas, InstanceId, Narrowing } from "./arenas.fsh";
 
 // What each explicit panic says before its message.
@@ -478,7 +478,11 @@ export class Library<C extends Context> {
     if (name === "matchAll" && !typed) throw untypedMatches(what, e);
     if (name === "split" && e.args.length > 1) {
       const t = this.ctx.value(e.args[1]!);
-      if (t !== "i64" && t !== "usize" && !this.ctx.adapt(e.args[1]!, "i64"))
+      if (
+        t !== "i64" &&
+        t !== "usize" &&
+        !this.ctx.takesNumber(e.args[1]!, "i64")
+      )
         throw catalogued(
           "E0504",
           "expr.limitI64",
@@ -915,6 +919,12 @@ export class Library<C extends Context> {
       !isRefType(this.typing(), held) &&
       !this.ctx.place(callee.object)
     ) {
+      // So would sorting what a check left some members of, which is read as a copy.
+      if (copy === undefined && namedPath(callee.object))
+        this.expecting().throughUnion(
+          callee.object,
+          `call '${callee.name}' on`,
+        );
       // Sorting a copy would leave the place under a wrapper, or the one just assigned, unsorted.
       this.receivers().wrappedPlace(callee.object, `call '${callee.name}' on`);
       if (
@@ -1164,6 +1174,13 @@ export class Library<C extends Context> {
         callback.params[params.length]!.end,
       );
     }
+    // An object the callback is known to give is what each of its returns is made.
+    const wanted =
+      name === "map" ? this.ctx.exprsState.wanted.get(e) : undefined;
+    const known =
+      wanted !== undefined && isArray(this.typing(), wanted)
+        ? this.typing().rec(wanted).element
+        : acc;
     const signature = this.ctx
       .tables()
       .typing.functionType(
@@ -1171,7 +1188,9 @@ export class Library<C extends Context> {
           ? ["accumulator", "value", "index"]
           : ["value", "index"],
         params.slice(),
-        "void",
+        known !== undefined && kindOf(this.typing(), known) === "object"
+          ? known
+          : "void",
       );
     this.ctx.tables().typing.openThrows.add(signature);
     if (name === "map" || reducing)
@@ -2747,7 +2766,7 @@ export class Library<C extends Context> {
     this.ctx.tables().fixedPrints.addId(e.id);
     if (e.args.length === 0) return { type: "string", what: "'toFixed'" };
     const t = this.ctx.value(e.args[0]!);
-    if (t !== "i64" && !this.ctx.adapt(e.args[0]!, "i64"))
+    if (t !== "i64" && !this.ctx.takesNumber(e.args[0]!, "i64"))
       throw catalogued(
         "E0504",
         "expr.toFixedDigits",
@@ -2785,7 +2804,7 @@ export class Library<C extends Context> {
     this.ctx.tables().precisionPrints.setId(e.id, name);
     if (e.args.length === 0) return { type: "string", what };
     const t = this.ctx.value(e.args[0]!);
-    if (t !== "i64" && !this.ctx.adapt(e.args[0]!, "i64"))
+    if (t !== "i64" && !this.ctx.takesNumber(e.args[0]!, "i64"))
       throw catalogued(
         "E0504",
         "expr.digitsI64",
@@ -3026,7 +3045,7 @@ export class Library<C extends Context> {
     if (t !== "string") this.ctx.coerce(e.args[0]!, t, "string", "");
     if (e.args.length > 1) {
       const r = this.ctx.value(e.args[1]!);
-      if (r !== "i64" && !this.ctx.adapt(e.args[1]!, "i64"))
+      if (r !== "i64" && !this.ctx.takesNumber(e.args[1]!, "i64"))
         throw catalogued(
           "E0504",
           "expr.radixNotI64",
@@ -3112,7 +3131,7 @@ export class Library<C extends Context> {
     if (s !== "string") this.ctx.coerce(e.args[0]!, s, "string", "");
     if (at) {
       const i = this.ctx.value(e.args[1]!);
-      if (i !== "i64" && !this.ctx.adapt(e.args[1]!, "i64"))
+      if (i !== "i64" && !this.ctx.takesNumber(e.args[1]!, "i64"))
         throw catalogued(
           "E0504",
           "expr.positionI64",
@@ -3329,6 +3348,10 @@ export class Library<C extends Context> {
       );
     if (held !== t && r?.kind === "union")
       throw unsupported("unsupported.isRawJsonThroughReferences", v);
+    testsDyns(this.ctx, held, "RawJSON", "expr.jsonIsRawUnknown", {
+      start: v.start,
+      end: v.end,
+    });
     this.ctx.tables().kindTests.setId(e.id, "RawJSON");
     return { type: "boolean", what: "'JSON.isRawJSON'" };
   }
@@ -4634,4 +4657,17 @@ function fixedSpread(x: Ref<Expr>): CompileError {
     x.start,
     x.end,
   );
+}
+
+// Whether an expression reads a variable or `this`, or a field or an element of one.
+function namedPath(e: Ref<Expr>): boolean {
+  if (e.kind === "member" || e.kind === "index") return namedPath(e.object);
+  if (
+    e.kind === "nonNull" ||
+    e.kind === "as" ||
+    e.kind === "satisfies" ||
+    e.kind === "assertion"
+  )
+    return namedPath(e.expr);
+  return e.kind === "ident" || e.kind === "this";
 }

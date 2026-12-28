@@ -1319,3 +1319,285 @@ function port(): i64 {
 function main() {
   console.log(port());
 }
+
+// case: nopanic_as_every_member_fits
+// An 'as' every member of its union fits can't fail.
+// expect: 1
+class Plain {
+  n: string = "plain";
+  k: i64 = 3;
+}
+
+type Named = { n: string };
+
+@noPanic
+function which(z: Named | i64 | Plain): i64 {
+  const c = z as Named | i64;
+  return typeof c === "number" ? c : 1;
+}
+
+function main(): void {
+  console.log(which(new Plain()));
+}
+// case: nopanic_as_refinement_of_another_integer
+// error: this 'as' panics when the union holds a number of another type; convert it with 'as i64' first, then check its range
+type P = i64 & Range<0, 100>;
+type S = i32 & Range<0, 50>;
+@noPanic
+function wide(x: P | S): P {
+  return x as P;
+}
+function main() {
+  console.log(wide(3 as S));
+}
+// case: nopanic_as_refinement_from_a_reference
+// error: this 'as' panics when the union holds a number of another type; convert it with 'as i64' first, then check its range
+type P = i64 & Range<0, 100>;
+type S = i32 & Range<0, 50>;
+@noPanic
+function wide(x: Ref<P | S>): P {
+  return x as P;
+}
+function main() {
+  const v: P | S = 3 as S;
+  console.log(wide(v));
+}
+// case: nopanic_as_refinement_of_a_choice
+// error: this 'as' panics when the union holds a number of another type; convert it with 'as i64' first, then check its range
+type P = i64 & Range<0, 100>;
+type S = i32 & Range<0, 50>;
+@noPanic
+function pick(a: P, b: S, c: boolean): P {
+  return (c ? a : b) as P;
+}
+function main() {
+  console.log(pick(3 as P, 4 as S, false));
+}
+// case: nopanic_as_refinement_after_converting
+// expect: 3 30 30 0
+type P = i64 & Range<0, 100>;
+type S = i32 & Range<0, 50>;
+type T = i64 & Range<20, 40>;
+@noPanic
+function wide(x: P | S): P {
+  const n = x as i64;
+  return n >= 0 && n <= 100 ? (n as P) : 0;
+}
+@noPanic
+function either(x: P | T): P {
+  return x as P;
+}
+@noPanic
+function direct(x: S): P {
+  return x as P;
+}
+@noPanic
+function low(x: i64 | i32): P {
+  const n = x as i64;
+  return n >= 0 && n <= 100 ? (n as P) : 0;
+}
+function main() {
+  console.log(wide(3 as S), either(30 as T), direct(30 as S), low(400));
+}
+// case: nopanic_predicate_wrong
+// error: a type predicate's answer is checked against the value, and this one's can't be proven right
+@noPanic
+function isText(x: string | i64): x is string {
+  return true;
+}
+@noPanic
+function size(x: string | i64): i64 {
+  if (isText(x)) return 1;
+  return x;
+}
+function main() {
+  console.log(size(3));
+}
+// case: nopanic_predicate_of_another_member
+// error: a type predicate's answer is checked against the value, and this one's can't be proven right
+@noPanic
+function isText(x: string | i64): x is string {
+  return typeof x === "number";
+}
+@noPanic
+function size(x: string | i64): i64 {
+  if (isText(x)) return 1;
+  return x;
+}
+function main() {
+  console.log(size(3));
+}
+// case: nopanic_predicate_asserting
+// error: a type predicate's answer is checked against the value, and this one's can't be proven right
+@noPanic
+function text(x: string | i64): asserts x is string {}
+@noPanic
+function same(x: string | i64): boolean {
+  text(x);
+  return x === "a";
+}
+function main() {
+  console.log(same(3));
+}
+// case: nopanic_predicate_proven
+// expect: 3 1 1 0 4 0
+class A {
+  a: i64 = 1;
+}
+class B {
+  b: i64 = 2;
+}
+@noPanic
+function isText(x: string | i64): x is string {
+  return typeof x === "string";
+}
+@noPanic
+function isA(x: Ref<A | B>): x is A {
+  return x instanceof A;
+}
+@noPanic
+function has(x: i64 | null): x is i64 {
+  return x !== null;
+}
+@noPanic
+function size(x: string | i64): i64 {
+  if (isText(x)) return 1;
+  return x;
+}
+@noPanic
+function ofA(x: Ref<A | B>): i64 {
+  if (isA(x)) return x.a;
+  return 0;
+}
+@noPanic
+function some(x: i64 | null): i64 {
+  if (has(x)) return x;
+  return 0;
+}
+function main() {
+  const [a, b]: [A | B, A | B] = [new A(), new B()];
+  console.log(size(3), size("a"), ofA(a), ofA(b), some(4), some(null));
+}
+// case: nopanic_predicate_naming_a_refinement
+// expect: 3 0 0 7 0 9
+type P = i64 & Range<0, 100>;
+type T = i64 & Range<20, 40>;
+type Id = Brand<string, "id">;
+@noPanic
+function isP(x: P | string): x is P { return typeof x !== "string"; }
+@noPanic
+function g(x: P | string): i64 { if (isP(x)) return x; return 0; }
+@noPanic
+function isId(x: Id | i64): x is Id { return typeof x === "string"; }
+@noPanic
+function h(x: Id | i64): i64 { if (isId(x)) return 0; return x; }
+@noPanic
+function some(x: P | null): x is P { return x !== null; }
+@noPanic
+function k(x: P | null): i64 { if (some(x)) return x; return 0; }
+function main() { console.log(g(3 as P), g("a"), h("i" as Id), h(7), k(null), k(9 as P)); }
+// case: nopanic_predicate_of_a_wider_number
+type P = i64 & Range<0, 100>;
+@noPanic
+function isP(x: i64 | string): x is P {
+  return typeof x !== "string";
+}
+@noPanic
+function g(x: i64 | string): i64 {
+  if (isP(x)) return x;
+  return 0;
+}
+function main() {
+  console.log(g(300));
+}
+// error: have it return only 'typeof', 'instanceof', null and literal tests that hold for just the type it names
+// case: nopanic_predicate_of_discriminant_or_literal
+// expect: 3 0 1 4 1 0
+type S = { kind: "a"; a: i64 } | { kind: "b"; b: i64 };
+type D = "x" | "y";
+@noPanic
+function isA(x: Ref<S>): x is { kind: "a"; a: i64 } { return x.kind === "a"; }
+@noPanic
+function ofA(x: Ref<S>): i64 { if (isA(x)) return x.a; return 0; }
+@noPanic
+function isD(x: D | i64): x is D { return typeof x === "string"; }
+@noPanic
+function ofD(x: D | i64): i64 { if (isD(x)) return 1; return x; }
+@noPanic
+function isX(x: D): x is "x" { return x === "x"; }
+@noPanic
+function ofX(x: D): i64 { if (isX(x)) return 1; return 0; }
+function main() {
+  console.log(ofA({ kind: "a", a: 3 }), ofA({ kind: "b", b: 3 }), ofD("x"), ofD(4), ofX("x"), ofX("y"));
+}
+// case: nopanic_predicate_of_tests_together
+// expect: 1 2 0 1 4 7 0
+class A { a: i64 = 1; }
+class B { a: i64 = 2; }
+class C { a: i64 = 3; }
+@noPanic
+function either(x: Ref<A | B | C>): x is A | B { return x instanceof A || x instanceof B; }
+@noPanic
+function ofEither(x: Ref<A | B | C>): i64 { if (either(x)) return x.a; return 0; }
+@noPanic
+function isText(x: string | i64): x is string { return !(typeof x === "number"); }
+@noPanic
+function size(x: string | i64): i64 { if (isText(x)) return 1; return x; }
+@noPanic
+function isCount(x: string | i64 | null): x is i64 { return x !== null && typeof x !== "string"; }
+@noPanic
+function count(x: string | i64 | null): i64 { if (isCount(x)) return x; return 0; }
+function main() {
+  console.log(ofEither(new A()), ofEither(new B()), ofEither(new C()), size("a"), size(4), count(7), count("a"));
+}
+// case: nopanic_predicate_given_one_member
+// expect: 1
+@noPanic
+function isText(x: string | i64): x is string { return typeof x === "string"; }
+@noPanic
+function told(x: string): i64 { return isText(x) ? 1 : 0; }
+function main() { console.log(told("s")); }
+// case: nopanic_predicate_wrong_discriminant
+// error: a type predicate's answer is checked against the value, and this one's can't be proven right
+type S = { kind: "a"; a: i64 } | { kind: "b"; b: i64 };
+@noPanic
+function isA(x: Ref<S>): x is { kind: "a"; a: i64 } { return x.kind !== "a"; }
+@noPanic
+function ofA(x: Ref<S>): i64 { if (isA(x)) return x.a; return 0; }
+function main() { console.log(ofA({ kind: "a", a: 3 })); }
+// case: nopanic_predicate_wrong_or
+// error: a type predicate's answer is checked against the value, and this one's can't be proven right
+class A { a: i64 = 1; }
+class B { a: i64 = 2; }
+class C { a: i64 = 3; }
+@noPanic
+function is(x: Ref<A | B | C>): x is A | B { return x instanceof A || x instanceof C; }
+@noPanic
+function g(x: Ref<A | B | C>): i64 { if (is(x)) return x.a; return 0; }
+function main() { console.log(g(new A())); }
+// case: nopanic_predicate_of_a_field_that_varies
+// error: a type predicate's answer is checked against the value, and this one's can't be proven right
+type S = { kind: "a" | "c"; a: i64 } | { kind: "b"; b: i64 };
+@noPanic
+function isA(x: Ref<S>): x is { kind: "a" | "c"; a: i64 } { return x.kind === "a"; }
+@noPanic
+function ofA(x: Ref<S>): i64 { if (isA(x)) return x.a; return 0; }
+function main() { console.log(ofA({ kind: "c", a: 3 })); }
+// case: nopanic_predicate_of_a_reference_that_varies
+// error: a type predicate's answer is checked against the value, and this one's can't be proven right
+type A = { k: Ref<string | null>; a: i64 };
+type B = { k: null; b: i64 };
+@noPanic
+function is(x: Ref<A | B>): x is B { return x.k === null; }
+@noPanic
+function g(x: Ref<A | B>): i64 { if (is(x)) return x.b; return x.a; }
+function main() { const n: string | null = null; const a: A = { k: n, a: 4 }; console.log(g(a)); }
+// case: nopanic_predicate_of_a_literal_reference_that_varies
+// error: a type predicate's answer is checked against the value, and this one's can't be proven right
+type A = { k: Ref<"p" | "q">; a: i64 };
+type B = { k: "p"; b: i64 };
+@noPanic
+function is(x: Ref<A | B>): x is B { return x.k === "p"; }
+@noPanic
+function g(x: Ref<A | B>): i64 { if (is(x)) return x.b; return x.a; }
+function main() { const n: "p" | "q" = "p"; const a: A = { k: n, a: 4 }; console.log(g(a)); }

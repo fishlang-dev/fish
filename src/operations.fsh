@@ -36,8 +36,13 @@ import { unsupported } from "./unsupported.fsh";
 import { unknownKey } from "./keys.fsh";
 import { holdsNull } from "./defaults.fsh";
 import type { Local } from "./arenas.fsh";
-import { holdsArgument, literalShape, unionField } from "./unions.fsh";
-import { nextId, NodeMap } from "./nodes.fsh";
+import {
+  declareAs,
+  holdsArgument,
+  literalShape,
+  unionField,
+} from "./unions.fsh";
+import { forEachChild, nextId, NodeMap, type AnyNode } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneTypeNode } from "./rebuild.fsh";
 import { typedNamed } from "./typing.fsh";
 import {
@@ -83,6 +88,75 @@ import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 import { Coercion } from "./coercion.fsh";
 import { Library } from "./library.fsh";
+
+// What checking has recorded of an expression that converting it changes.
+type Noted = {
+  type: Type | undefined;
+  coercion: Type | undefined;
+  boxed: boolean;
+  narrowed: Type | undefined;
+  fitted: boolean;
+};
+
+// Notes what is recorded of each expression at or below `n`. A function's body is left out, as it is
+// never converted with the function.
+function noteBelow<C extends Context>(
+  ctx: Ref<C>,
+  n: AnyNode,
+  kept: Mut<Map<usize, Noted>>,
+): void {
+  if (n.of !== "expr") {
+    forEachChild(n, (c) => noteBelow(ctx, c, kept));
+    return;
+  }
+  const now = ctx.view().rewrites.rewritten(n.node);
+  const e: Ref<Expr> = now !== undefined ? now : n.node;
+  const held = ctx.held();
+  kept.set(e.id, {
+    type: held.types.get(e),
+    coercion: held.coercions.get(e),
+    boxed: held.boxedMembers?.has(e) === true,
+    narrowed: held.narrowedFields?.get(e),
+    fitted: ctx.exprsState.fitted.has(e.id),
+  });
+  if (e.kind !== "arrow" && e.kind !== "function")
+    forEachChild({ of: "expr", node: e }, (c) => noteBelow(ctx, c, kept));
+}
+
+// Records again what `noteBelow` noted of each expression at or below `n`.
+function restoreBelow<C extends Context>(
+  ctx: Mut<C>,
+  n: AnyNode,
+  kept: Ref<Map<usize, Noted>>,
+): void {
+  if (n.of !== "expr") {
+    forEachChild(n, (c) => restoreBelow(ctx, c, kept));
+    return;
+  }
+  const now = ctx.view().rewrites.rewritten(n.node);
+  const e: Ref<Expr> = now !== undefined ? now : n.node;
+  const was = kept.get(e.id);
+  if (was !== undefined) {
+    if (was.type !== undefined) ctx.types().set(e, was.type);
+    else ctx.types().delete(e);
+    if (was.coercion !== undefined) ctx.coercions().set(e, was.coercion);
+    else ctx.coercions().delete(e);
+    if (!was.boxed) ctx.instance().boxedMembers?.delete(e);
+    if (was.narrowed !== undefined)
+      ctx.instance().narrowedFields?.setId(e.id, was.narrowed);
+    if (!was.fitted) ctx.exprsState.fitted.delete(e.id);
+  }
+  if (e.kind !== "arrow" && e.kind !== "function")
+    forEachChild({ of: "expr", node: e }, (c) => restoreBelow(ctx, c, kept));
+}
+
+// Forgets the Dyns stored in since the instance had `count` of them, which a conversion that failed
+// never made.
+function restoreStores<C extends Context>(ctx: Mut<C>, count: usize): void {
+  let told = ctx.told();
+  for (const key of [...told.stores.keys()].slice(count as i64))
+    told.stores.delete(key);
+}
 
 // A compound assignment's right side, as an error writes it out in full.
 function operandText(e: Ref<Expr>): string {
@@ -437,7 +511,10 @@ export class Operations<C extends Context> {
     const read = this.ctx.exprsState.asDeclared.has(e.id)
       ? undefined
       : this.ctx.narrowed(localId);
-    if (read !== undefined) this.ctx.narrowRead(localId, e);
+    if (read !== undefined) {
+      this.ctx.narrowRead(localId, e);
+      this.ctx.numberRead(localId, e.id, read);
+    }
     // A JsValue narrowed by `typeof` to one kind of value is read out of JS, as a new value
     // each time; one narrowed to several stays a JsValue.
     const js = this.typing().jsRead(type, read);
@@ -1024,7 +1101,9 @@ export class Operations<C extends Context> {
         [
           shownName(e.name),
           this.typing().show(object),
-          didYouMean(e.name, this.receivers().memberNames(object)),
+          orKind === "union"
+            ? declareAs(this.ctx.tables().typing, through, e.object)
+            : didYouMean(e.name, this.receivers().memberNames(object)),
         ],
         e.start,
         e.end,
@@ -1050,10 +1129,13 @@ export class Operations<C extends Context> {
         stored as ClassType,
         "getters",
         e.name,
-      )!.bodyId;
-      const instance = this.ctx.instanceOf(concrete, undefined);
-      this.ctx.returnOf(instance, e);
-      this.ctx.calls().set(e, instance);
+      )?.bodyId;
+      // One with neither leaves an optional field out.
+      if (concrete !== undefined) {
+        const instance = this.ctx.instanceOf(concrete, undefined);
+        this.ctx.returnOf(instance, e);
+        this.ctx.calls().set(e, instance);
+      }
     }
     if (!this.ctx.held().calls.has(e)) this.loadThrough(e, object, through);
     const field = this.ctx.tables().typing.unfolded(found.type);
@@ -1782,6 +1864,179 @@ export class Operations<C extends Context> {
     return apart;
   }
 
+  // Whether the place `e` meets is declared as one type, so fields it doesn't have aren't wanted.
+  private meetsOne(this: Mut<this>, e: Ref<Expr>): boolean {
+    const wanted = this.ctx.exprsState.wanted.get(e);
+    if (wanted === undefined) return false;
+    const met = this.ctx.tables().typing.unfold(wanted);
+    const lent = this.pointee(met);
+    const to = this.ctx.tables().typing.unfold(lent);
+    return kindOf(this.typing(), to) !== "union";
+  }
+
+  // Whether making `part`, a side of `e`, a `whole` loses fields that nothing asked to lose.
+  shedsUnasked(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    part: Type,
+    whole: Type,
+  ): boolean {
+    if (this.meetsOne(e)) return false;
+    const from = this.pointee(part);
+    const into = this.pointee(whole);
+    return this.ctx.tables().typing.sheds(from, into);
+  }
+
+  // Whether `given`, of type `from`, loses a field where it is made a `to`. A literal takes the
+  // number and literal types of the member it names, so its fields are followed one by one.
+  private sheds(
+    this: Mut<this>,
+    given: Ref<Expr>,
+    from: Type,
+    to: Type,
+  ): boolean {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    return now !== undefined
+      ? this.shedsNow(now, from, to)
+      : this.shedsNow(given, from, to);
+  }
+
+  private shedsNow(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    from: Type,
+    to: Type,
+  ): boolean {
+    if (e.kind === "conditional")
+      return this.shedsArm(e.then, to) || this.shedsArm(e.else, to);
+    if (e.kind === "match" && writesObject(e))
+      return e.arms.some((a) =>
+        a.body.kind === "block"
+          ? armReturns(a.body).some((x) => this.shedsArm(x, to))
+          : this.shedsArm(a.body, to),
+      );
+    const element = this.literalElement(e, to);
+    if (e.kind === "array" && element !== undefined)
+      return e.elements.some(
+        (x) =>
+          x !== undefined && x.kind !== "spread" && this.shedsArm(x, element),
+      );
+    const into = this.literalMember(e, to);
+    if (
+      e.kind === "object" &&
+      into !== undefined &&
+      isObjectType(this.typing(), from)
+    ) {
+      const fields = this.typing().rec(from).fields.slice();
+      for (const f of fields) {
+        const want = this.typing().field(into, f.name)?.type;
+        if (want === undefined) return true;
+        const value = this.fieldValue(e, f.name);
+        const lost =
+          value !== undefined
+            ? this.sheds(value, f.type, want)
+            : this.ctx.tables().typing.sheds(f.type, want);
+        if (lost) return true;
+      }
+      return false;
+    }
+    return this.ctx.tables().typing.sheds(this.pointee(from), to);
+  }
+
+  private shedsArm(this: Mut<this>, e: Ref<Expr>, to: Type): boolean {
+    const from = this.ctx.held().types.get(e);
+    return from !== undefined && this.sheds(e, from, to);
+  }
+
+  // The object type a literal takes where it meets `to`: that type, or the one member it names.
+  private literalMember(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    to: Type,
+  ): ObjectType | undefined {
+    if (e.kind !== "object") return undefined;
+    const met = this.ctx.tables().typing.unfold(to);
+    if (kindOf(this.typing(), met) === "object") return met as ObjectType;
+    return this.expecting().memberNamed(e, met);
+  }
+
+  // What each element of an array literal meets where the literal meets `to`: the element of that
+  // array type, or of a union's only one.
+  private literalElement(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    to: Type,
+  ): Type | undefined {
+    if (
+      e.kind !== "array" ||
+      e.elements.some((x) => x === undefined || x.kind === "spread")
+    )
+      return undefined;
+    const met = this.ctx.tables().typing.unfold(to);
+    let arrays: Type[] = [];
+    for (const m of membersOf(this.typing(), met))
+      if (isArray(this.typing(), m)) arrays.push(m);
+    return arrays.length === 1
+      ? this.typing().rec(arrays[0]! as ArrayType).element
+      : undefined;
+  }
+
+  // The value an object literal writes for a field, unless a spread or a shorthand gives it.
+  private fieldValue(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "object" }>>,
+    name: string,
+  ): Expr | undefined {
+    const i = this.coercion().winner(e, name);
+    if (i === undefined) return undefined;
+    const p: Ref<ObjectProp> = e.props[i]!;
+    return p.kind === "property" ? cloneExpr(p.value) : undefined;
+  }
+
+  // A literal fallback made the union the `??` meets, which gives each of its fields the type
+  // declared for it. Undefined when that isn't a union holding both sides whole.
+  /** @throws {CompileError} */
+  private asDeclared(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "binary" }>>,
+    inner: Type,
+    fallback: Type,
+  ): Type | undefined {
+    const wanted = this.ctx.exprsState.wanted.get(e);
+    if (wanted === undefined || !this.writesLiteral(e.right)) return undefined;
+    const met = this.ctx.tables().typing.unfold(wanted);
+    const lent = this.pointee(met);
+    const all = this.ctx.tables().typing.unfold(lent);
+    if (kindOf(this.typing(), all) !== "union") return undefined;
+    const to = this.receivers().held(all as UnionType);
+    const present = this.pointee(inner);
+    if (
+      kindOf(this.typing(), to) !== "union" ||
+      !this.ctx.tables().typing.fits(present, to) ||
+      this.ctx.tables().typing.sheds(present, to) ||
+      this.sheds(e.right, fallback, to)
+    )
+      return undefined;
+    let before = new Map<usize, Noted>();
+    noteBelow(this.ctx, { of: "expr", node: e.right }, before);
+    const stored = this.ctx.told().stores.size;
+    try {
+      this.ctx.coerceAs(e.right, fallback, to, "expr.typeNotAssignable", []);
+      return to;
+    } catch (err) {
+      if (!(err instanceof CompileError)) throw err;
+    }
+    restoreBelow(this.ctx, { of: "expr", node: e.right }, before);
+    restoreStores(this.ctx, stored);
+    return undefined;
+  }
+
+  private writesLiteral(this: Mut<this>, given: Ref<Expr>): boolean {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    if (now !== undefined) return now.kind === "array" || writesObject(now);
+    return given.kind === "array" || writesObject(given);
+  }
+
   // Whether `whole` is a plain object type `part` fits whose fields are all among its own.
   holdingAll(this: Mut<this>, whole: Type, part: Type): boolean {
     const w = recOf(this.typing(), whole);
@@ -1812,7 +2067,13 @@ export class Operations<C extends Context> {
   }
 
   /** @throws {CompileError} */
-  adaptFields(this: Mut<this>, e: Ref<Expr>, type: Type, given: Type): Type {
+  adaptFields(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    type: Type,
+    given: Type,
+    keeping: boolean = false,
+  ): Type {
     let to = this.ctx.tables().typing.unfolded(given);
     if (e.kind !== "object") return type;
     // An object literal meeting a union adapts to the member it names, then joins the union.
@@ -1824,7 +2085,7 @@ export class Operations<C extends Context> {
         this.typing().kindOf(to) !== "class")
     )
       return type;
-    return this.adaptProps(e, type, to);
+    return this.adaptProps(e, type, to, keeping);
   }
 
   /** @throws {CompileError} */
@@ -1833,6 +2094,7 @@ export class Operations<C extends Context> {
     e: Ref<Extract<Expr, { kind: "object" }>>,
     type: Type,
     to: Exclude<Type, string>,
+    keeping: boolean,
   ): Type {
     // Only a property no later part replaces gives its field, so only that one adapts.
     let winners: usize[] = [];
@@ -1843,7 +2105,7 @@ export class Operations<C extends Context> {
     }
     let changed = false;
     for (const i of winners)
-      if (this.adaptProp(e.props[i]!, to)) changed = true;
+      if (this.adaptProp(e.props[i]!, to, keeping)) changed = true;
     if (!changed || !isObjectType(this.typing(), type)) return type;
     const original = this.typing().rec(type).fields.slice();
     let fields: Field[] = [];
@@ -1877,17 +2139,28 @@ export class Operations<C extends Context> {
       remade = this.ctx
         .tables()
         .typing.tupleType(elements, required ?? count, rest, false, tail);
-    } else remade = this.ctx.tables().typing.objectType(fields);
+    } else {
+      remade = this.ctx.tables().typing.objectType(fields);
+      // One that isn't the type it meets keeps the order it is written in; recorded on that type,
+      // it would order every value of it.
+      if (keeping && remade !== to) {
+        const sorted = this.typing().rec(remade).fields.slice();
+        const written = this.typing().inDeclaredOrder(type, sorted);
+        remade = this.ctx.tables().typing.objectType(written);
+      }
+    }
     this.ctx.types().set(e, remade);
     return remade;
   }
 
-  // Adapts a winning property to the field it meets; whether its type changed.
+  // Adapts a winning property to the field it meets; whether its type changed. When `keeping`, a
+  // value whose own type says more than its numbers' kinds or its empty arrays' elements keeps it.
   /** @throws {CompileError} */
   private adaptProp(
     this: Mut<this>,
     p: Ref<ObjectProp>,
     to: Exclude<Type, string>,
+    keeping: boolean,
   ): boolean {
     if (p.kind !== "property") return false;
     const key = propertyKey(p);
@@ -1905,6 +2178,8 @@ export class Operations<C extends Context> {
       return true;
     }
     if (want === undefined || have === want) return false;
+    if (keeping && p.value.kind !== "object")
+      return this.losesNothing(have, want) && this.adaptOrKeep(p.value, want);
     // A value a check narrowed goes back into the type parameter the field is declared as.
     if (this.standsFor(want, have)) {
       const key = "expr.typeNotAssignable";
@@ -1938,10 +2213,69 @@ export class Operations<C extends Context> {
       ? want
       : this.builtins().literalArray(p.value, have, want)
         ? this.ctx.held().types.get(p.value)!
-        : this.adaptFields(p.value, have, want);
+        : this.adaptFields(p.value, have, want, keeping);
     if (adapted === have) return false;
     this.ctx.types().set(p.value, adapted);
     return true;
+  }
+
+  // Whether `have` differs from `want`, or from a member of it, only in its numbers' kinds and what
+  // its empty arrays hold.
+  private losesNothing(this: Mut<this>, have: Type, want: Type): boolean {
+    if (have === want || have === "never") return true;
+    if (isNumeric(have) && isNumeric(want)) return true;
+    if (kindOf(this.typing(), have) === "union") {
+      const members = this.typing()
+        .rec(have as UnionType)
+        .members.slice();
+      for (const m of members) if (!this.losesNothing(m, want)) return false;
+      return true;
+    }
+    if (kindOf(this.typing(), want) === "union") {
+      const members = this.typing()
+        .rec(want as UnionType)
+        .members.slice();
+      for (const m of members) if (this.losesNothing(have, m)) return true;
+      return false;
+    }
+    if (isArray(this.typing(), have) && isArray(this.typing(), want)) {
+      const element = this.typing().rec(have).element;
+      const met = this.typing().rec(want).element;
+      return this.losesNothing(element, met);
+    }
+    if (
+      !isObjectType(this.typing(), have) ||
+      !isObjectType(this.typing(), want)
+    )
+      return false;
+    const fields = this.typing().rec(have).fields.slice();
+    const met = this.typing().rec(want).fields.slice();
+    if (fields.length !== met.length) return false;
+    for (let i: usize = 0; i < fields.length; i++) {
+      const f: Ref<Field> = fields[i]!;
+      const m: Ref<Field> = met[i]!;
+      if (f.name !== m.name || !this.losesNothing(f.type, m.type)) return false;
+    }
+    return true;
+  }
+
+  // Makes a literal's value a `want`, or leaves it as it was where it can't be one; whether it did.
+  /** @throws {CompileError} */
+  private adaptOrKeep(this: Mut<this>, e: Ref<Expr>, want: Type): boolean {
+    let before = new Map<usize, Noted>();
+    noteBelow(this.ctx, { of: "expr", node: e }, before);
+    try {
+      const have = this.ctx.held().types.get(e)!;
+      if (this.ctx.adapt(e, want)) {
+        this.ctx.types().set(e, want);
+        return true;
+      }
+      if (this.builtins().literalArray(e, have, want)) return true;
+    } catch (err) {
+      if (!(err instanceof CompileError)) throw err;
+    }
+    restoreBelow(this.ctx, { of: "expr", node: e }, before);
+    return false;
   }
 
   // A property's value's type, as converted where it goes. One converted to what a type parameter
@@ -2076,23 +2410,42 @@ export class Operations<C extends Context> {
       return to;
     }
     let fallback = this.ctx.value(e.right);
+    // A `[]` or a number in a literal takes the first side's field's type.
+    if (e.right.kind === "object")
+      fallback = this.adaptFields(e.right, fallback, this.pointee(inner), true);
     if (
       !this.ctx.tables().typing.fits(fallback, inner) &&
       !this.adaptable(e.right, inner)
     )
       fallback = this.expecting().asCast(e.right, fallback, [inner]);
-    // An Option of a reference takes a place to lend as its fallback, and an array or object
-    // literal, `[]` among them, takes the shape of what the Option holds.
-    if (this.meetsApart(e, this.pointee(inner), this.pointee(fallback))) {
-      const widened = this.orEither(e, inner, fallback);
+    const apart = this.meetsApart(
+      e,
+      this.pointee(inner),
+      this.pointee(fallback),
+    );
+    // A fallback that would lose fields as the first side's type gives the union of the two.
+    // One with no such union is the first side's type.
+    if (
+      apart ||
+      (!unknown &&
+        !part &&
+        !this.meetsOne(e) &&
+        this.sheds(e.right, fallback, this.pointee(inner)))
+    ) {
+      const widened =
+        this.asDeclared(e, inner, fallback) ??
+        this.orEither(e, inner, fallback);
       if (widened !== undefined) return widened;
     }
+    // An Option of a reference takes a place to lend as its fallback, and an array or object
+    // literal, `[]` among them, takes the shape of what the Option holds.
     const to =
       this.ctx.tables().typing.fits(fallback, inner) ||
       this.adaptable(e.right, inner) ||
       this.shapeable(e.right, inner) ||
       (isRefType(this.typing(), inner) &&
-        this.ctx.tables().typing.fits(fallback, this.typing().rec(inner).to))
+        (this.ctx.tables().typing.fits(fallback, this.typing().rec(inner).to) ||
+          this.shapeable(e.right, this.typing().rec(inner).to)))
         ? inner
         : option;
     // A fallback of another type makes the union of the two, as TypeScript types it. A default
@@ -2105,18 +2458,26 @@ export class Operations<C extends Context> {
       !part &&
       !this.ctx.tables().typing.fits(fallback, option)
     ) {
+      // A side of a choice may have been converted before another one turned out not to fit.
+      let before = new Map<usize, Noted>();
+      noteBelow(this.ctx, { of: "expr", node: e.right }, before);
+      const stored = this.ctx.told().stores.size;
       try {
+        // An object literal is never empty, so it is made what the Option holds.
+        const into = e.right.kind === "object" ? inner : to;
         this.ctx.coerceAs(
           e.right,
           fallback,
-          to,
+          into,
           "expr.optionHoldsNotAssignable",
           [this.typing().show(option)],
         );
-        return to;
+        return into;
       } catch (err) {
         if (!(err instanceof CompileError)) throw err;
       }
+      restoreBelow(this.ctx, { of: "expr", node: e.right }, before);
+      restoreStores(this.ctx, stored);
       const widened = this.orEither(e, inner, fallback);
       if (widened !== undefined) return widened;
     }
@@ -2155,8 +2516,9 @@ export class Operations<C extends Context> {
         t === "void" ||
         kind === "closure" ||
         kind === "interface" ||
-        kind === "param" ||
-        kind === "generator"
+        kind === "generator" ||
+        // A parameter's value goes in one only to keep fields it would lose as the first type.
+        (kind === "param" && !this.ctx.tables().typing.sheds(t, present))
       )
         return undefined;
     }

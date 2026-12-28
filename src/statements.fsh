@@ -3193,7 +3193,12 @@ export class Statements<H extends CodegenHost> {
           continue;
         }
         let fieldAt: string | undefined = undefined;
-        if (holderAt !== undefined && holderAt !== "" && single !== undefined) {
+        if (
+          holderAt !== undefined &&
+          holderAt !== "" &&
+          single !== undefined &&
+          this.host.tables.typing.field(single, key) !== undefined
+        ) {
           fieldAt = this.host.temp();
           this.host.emit(
             `${fieldAt} = getelementptr ${this.host.llvm(single)}, ptr ${holderAt}, i32 0, ${this.host.tables.typing
@@ -3787,6 +3792,8 @@ export class Statements<H extends CodegenHost> {
       return this.fieldOf(loaded, held.of, key, type, lent);
     }
     const shape = holder as ObjectType | ClassType;
+    if (this.host.tables.typing.field(shape, key) === undefined)
+      return new Conversions(this.host).noField(type);
     const read = this.host.temp();
     this.host.emit(
       `${read} = extractvalue ${this.host.llvm(shape)} ${v}, ${this.host.tables.typing.fieldPath(shape, key).join(", ")}`,

@@ -104,7 +104,7 @@ function main() {
   go(o);
 }
 // case: optional_field_left_out_assigned_refused
-// error: reaching the field 'b' through a type parameter, in a value held as one of several types
+// error: cannot assign to 'v.w.b' here: in this call 'v.w' is a '{ xs: string[] }', which has no 'b' to change
 function go(v: Mut<{ w: { xs: string[]; b?: i64 } | i64 }>): void {
   if (typeof v.w !== "number") v.w.b = 4;
 }

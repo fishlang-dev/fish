@@ -364,6 +364,14 @@ export class Invocation<H extends CodegenHost> {
       return this.host.convert(tupleLength2, "usize", get9);
     }
     const object = shared as ObjectType | ClassType;
+    // An optional field of a type parameter's bound, left out by the type it stands for, is empty.
+    if (this.host.tables.typing.field(object, e.name) === undefined) {
+      this.host.effect(e.object);
+      const seen = this.host.typeAt(e)!;
+      const written = this.host.cur().narrowedFields?.get(e) ?? seen;
+      const empty = new Conversions(this.host).noField(written);
+      return this.host.convert(empty, written, seen);
+    }
     // In an optional chain, a field whose bytes can't be copied is given where it lives.
     const own = this.host.tables.typing.field(object, e.name)!.type;
     const box = new Conversions(this.host).linkedAs(own, this.host.typeAt(e)!);

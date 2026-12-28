@@ -610,6 +610,18 @@ function main() {
   console.log("abc"[2], "abc".charCodeAt(0), maybe("")?.[9] ?? "none", maybe("ab")?.[1] ?? "none");
   console.log([either(0), either(1)].filter((x): x is string => typeof x === "string"));
   console.log(aged(40), aged("a"), aged(200), small(5), small(200), whole(7));
+  console.log(called(0), called(1), called(2));
+}
+class Named {
+  n: string = "fits";
+  k: i64 = 3;
+}
+function named(i: i64): { n: string } | i64 | Named | null {
+  return i === 0 ? { n: "own" } : i === 1 ? new Named() : i === 2 ? i : null;
+}
+function called(i: i64): string {
+  const x = named(i) as { n: string } | i64;
+  return typeof x === "object" ? x.n : \`\${x}\`;
 }
 function isAge(v: Ref<unknown>): v is number {
   return typeof v === "number" && v < 150;
@@ -645,7 +657,7 @@ function whole(v: i64 | string): string {
   same(fine.err, "", "node's stderr");
   same(
     fine.out,
-    "s s\n4 4\nc 97 none b\n[ 's' ]\n20 -1 -1 b6 no200 w7\n",
+    "s s\n4 4\nc 97 none b\n[ 's' ]\n20 -1 -1 b6 no200 w7\nown fits 2\n",
     "answers that hold",
   );
   removed(good);
@@ -3793,4 +3805,199 @@ function main() {
     `node's output, with stderr ${ran.err}`,
   );
   removed(dir);
+});
+
+test("a number in a union is cast as its own type under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const dir = builtJs(
+    `function a(x: i32 | f64): i32 { return x as i32; }
+function b(x: u8 | f64 | string): u8 { return x as u8; }
+function c(x: f32 | bigint): u8 { return x as u8; }
+function d(x: i32 | i64): u8 { return x as u8; }
+function e(x: i32 | i64 | string | null): i64 | string | null { return x as i64 | string | null; }
+function f(x: u64 | f64): u8 { return x as u8; }
+function g(x: i32 | f64): f64 { return x as f64; }
+function main() {
+  console.log(a(1e10), a(2.9), a(-3 as i32), b(-5.0), b(300.0), b(7 as u8));
+  console.log(c(300.0 as f32), c(300n), d(300), e(4 as i32), e("s"), e(null));
+  console.log(f(300 as u64), f(300.0), 1.0 / g(-0.0));
+}
+`,
+    [],
+  );
+  const ran = node(dir, "main.js");
+  same(
+    ran.out,
+    "2147483647 2 -3 0 255 7\n255 44 44 4 s null\n44 255 -Infinity\n",
+    `node's output, with stderr ${ran.err}`,
+  );
+  removed(dir);
+});
+
+test("a js build refuses a cast that would differ for an integer and a float it can't tell apart", () => {
+  const err = refusal(
+    `function byte(x: i64 | f64): u8 { return x as u8; }
+function main() {
+  console.log(byte(300), byte(300.0));
+}
+`,
+  );
+  assert(
+    err.includes(
+      "main.fsh:1:42: error[E0803]: 'as' can't convert this value on the js target",
+    ),
+    `stderr:\n${err}`,
+  );
+});
+
+test("each side of a choice inside a literal is written as JSON with its own fields under Node", () => {
+  runs(
+    `type P = { v: string };
+type Q = { v: string; w: string };
+type A = { n: i32; p: P };
+type N = { o: { a: i32; b: { c: u8 } }; l: { z: i32 }[] };
+@derive(Json)
+class B {
+  x: i64 = 1;
+}
+@derive(Json)
+class C extends B {
+  y: i64 = 2;
+}
+function p(): P {
+  return { v: "p" };
+}
+function q(): Q {
+  return { v: "q", w: "kept" };
+}
+function a(k: i64): A | null {
+  return k > 0 ? { n: 1, p: p() } : null;
+}
+function ps(k: i64): P[] | null {
+  return k > 0 ? [p()] : null;
+}
+function n(k: i64): N | null {
+  return k > 0 ? { o: { a: 1, b: { c: 2 } }, l: [{ z: 1 }] } : null;
+}
+function main(): void {
+  for (const k of [0, 1] as i64[]) {
+    const x = a(k) ?? { n: 3, p: k === 0 ? q() : p() };
+    console.log(JSON.stringify(x), JSON.stringify(x.clone(), ["p", "w"]));
+    console.log(JSON.stringify(ps(k) ?? [p(), q()]));
+    console.log(JSON.stringify(n(k) ?? { o: { a: 4, b: { c: 500 } }, l: [] }));
+    const w = n(k) ?? { o: { a: 4, b: { c: 5 }, extra: "e" }, l: [{ z: 1, more: true }] };
+    console.log(JSON.stringify(w));
+    console.log(JSON.stringify(k > 0 ? { m: new Map([["k", [p()]]]) } : { m: new Map([["k", [q()]]]) }));
+    console.log(JSON.stringify(k > 0 ? [[]] : [[p()]]));
+    console.log(JSON.stringify(k > 0 ? { c: new B() } : { c: new C() }));
+  }
+}
+`,
+    `{"n":3,"p":{"v":"q","w":"kept"}} {"p":{"w":"kept"}}
+[{"v":"p"},{"v":"q","w":"kept"}]
+{"o":{"a":4,"b":{"c":500}},"l":[]}
+{"o":{"a":4,"b":{"c":5},"extra":"e"},"l":[{"z":1,"more":true}]}
+{"m":{"k":[{"v":"q","w":"kept"}]}}
+[[{"v":"p"}]]
+{"c":{"x":1,"y":2}}
+{"n":1,"p":{"v":"p"}} {"p":{}}
+[{"v":"p"}]
+{"o":{"a":1,"b":{"c":2}},"l":[{"z":1}]}
+{"o":{"a":1,"b":{"c":2}},"l":[{"z":1}]}
+{"m":{"k":[{"v":"p"}]}}
+[[]]
+{"c":{"x":1}}
+`,
+    "each choice as JSON",
+  );
+});
+
+test("each side of a choice inside a literal prints its numbers as its own type has them under Node", () => {
+  runs(
+    `function main(): void {
+  for (const k of [0, 1] as i64[]) {
+    console.log(k > 0 ? { p: { a: 5 as u64 } } : { p: { b: 0.1 as f32 } });
+    console.log(k > 0 ? { p: [6 as u64] } : { p: { b: 7 as i128 } });
+    console.log(k > 0 ? [{ a: 8 as u64 }] : [{ b: { a: 0.2 as f32 } }]);
+    console.log(k > 0 ? { m: new Map([["a", 9 as u64]]) } : { m: new Map([["a", { u: 1 as u64 }]]) });
+  }
+}
+`,
+    `{ p: { b: 0.1 } }
+{ p: { b: 7 } }
+[ { b: { a: 0.2 } } ]
+{ m: Map(1) { 'a' => { u: 1 } } }
+{ p: { a: 5 } }
+{ p: [ 6 ] }
+[ { a: 8 } ]
+{ m: Map(1) { 'a' => 9 } }
+`,
+    "each choice printed",
+  );
+});
+
+test("numbers held as unknown print as their own type has them under Node", () => {
+  runs(
+    `type G = { v: unknown[] };
+type I = { v: { a: f32 }[] };
+function f(k: i64): G | I {
+  const g: G = { v: [1 as u64, 0.1 as f32, "s"] };
+  const i: I = { v: [{ a: 0.2 as f32 }] };
+  return k === 0 ? g : i;
+}
+function main(): void {
+  const n: u64 = 5;
+  const x: f32 = 0.1;
+  const xs: unknown[] = [n, x];
+  const field: { data: unknown } = { data: n };
+  const r: Record<string, unknown> = { a: x };
+  console.log(xs, field, new Map<string, unknown>([["a", x]]), r);
+  console.log(f(0), f(1));
+}
+`,
+    `[ 5, 0.1 ] { data: 5 } Map(1) { 'a' => 0.1 } { a: 0.1 }
+{ v: [ 1, 0.1, 's' ] } { v: [ { a: 0.2 } ] }
+`,
+    "each unknown printed",
+  );
+});
+
+test("a deep value of a recursive union is written as JSON in time that grows with its size under Node", () => {
+  runs(
+    `type L = { s: string };
+type L2 = { s: string; h: string };
+type A = { v: i32; next: T | null; tag: L };
+type B = { v: i32; next: T | null; tag: L; w?: string };
+type T = A | B;
+type C = { v: i32; next: U | null };
+type D = { v: i32; next: U | null; w: string };
+type U = C | D;
+function hidden(): L {
+  const l: L2 = { s: "s", h: "h" };
+  return l;
+}
+function main(): void {
+  const last: A = { v: 0, next: null, tag: hidden() };
+  let t: T = last;
+  const end: C = { v: 0, next: null };
+  let u: U = end;
+  for (let i: i32 = 1; i < 300; i++) {
+    const a: A = { v: i, next: t, tag: { s: "x" } };
+    t = a;
+    if (i % 2 === 0) {
+      const c: C = { v: i, next: u };
+      u = c;
+    } else {
+      const d: D = { v: i, next: u, w: "w" };
+      u = d;
+    }
+  }
+  console.log(JSON.stringify(t).length > 300, JSON.stringify(u).split("w").length);
+}
+`,
+    "true 301\n",
+    "deep values as JSON",
+  );
 });

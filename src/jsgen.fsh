@@ -45,6 +45,7 @@ import {
   idOf,
   isFloat,
   isInteger,
+  range as integerRange,
   literalText,
   range as rangeOf,
   refinementWants,
@@ -2929,13 +2930,7 @@ class JsEmitter {
   // JavaScript's own.
   prints(c: ClassType): boolean {
     const name = this.shownName(c);
-    if (
-      name === "Error" ||
-      name === "TypeError" ||
-      name === "AggregateError" ||
-      name === "Date"
-    )
-      return true;
+    if (name === "Error" || name === "Date") return true;
     const base = this.checked.tables.typing.rec(c).base;
     return base !== undefined && this.prints(base);
   }
@@ -2964,8 +2959,8 @@ class JsEmitter {
     const at = this.looks.length;
     this.lookAt.set(key, at);
     let numbers: usize = 0;
-    let [element, name]: [usize, usize] = [0, 0];
-    let fields = new Map<string, usize>();
+    let [elements, names]: [Type[], Type[]] = [[], []];
+    let fields = new Map<string, Type[]>();
     let left = new Set<string>();
     let kept = new Set<string>();
     // A union prints as whichever member it holds, told by what JavaScript has it as.
@@ -2979,29 +2974,43 @@ class JsEmitter {
       const kind = this.kind(held);
       const inner = this.partsOf(held);
       if (kind === "map") {
-        name = Math.max(name, this.look(inner[0]!));
-        element = Math.max(element, this.look(inner[1]!));
-      } else if (kind === "array" || kind === "fixed")
-        element = Math.max(element, this.look(inner[0]!));
+        names.push(inner[0]!);
+        elements.push(inner[1]!);
+      } else if (kind === "array" || kind === "fixed") elements.push(inner[0]!);
       for (const f of this.fieldsLeft(held)) {
         if (f.optional !== undefined) left.add(f.name);
         else if (whole && this.empties(f.type)) kept.add(f.name);
-        const inner = this.look(f.type);
-        if (inner > 0) fields.set(f.name, inner);
+        const types: Type[] = fields.get(f.name)?.slice() ?? [];
+        fields.set(f.name, [...types, f.type]);
       }
+    }
+    const element = this.lookOfAny(elements);
+    const name = this.lookOfAny(names);
+    let inside: string[] = [];
+    for (const [f, types] of fields) {
+      const inner = this.lookOfAny(types);
+      if (inner > 0) inside.push(`[${JSON.stringify(f)}]: ${inner}`);
     }
     let parts: string[] = [];
     if (numbers > 0) parts.push(`n: ${numbers}`);
     if (element > 0) parts.push(`e: ${element}`);
     if (name > 0) parts.push(`k: ${name}`);
-    if (fields.size > 0)
-      parts.push(
-        `f: { ${[...fields].map(([f, i]) => `[${JSON.stringify(f)}]: ${i}`).join(", ")} }`,
-      );
+    if (inside.length > 0) parts.push(`f: { ${inside.join(", ")} }`);
     if (left.size > 0) parts.push(`o: ${JSON.stringify([...left])}`);
     if (kept.size > 0) parts.push(`z: ${JSON.stringify([...kept])}`);
     this.looks[at - 1] = `{ ${parts.join(", ")} }`;
     return at;
+  }
+
+  // `look` for what a union's members each hold in one place, which may be any of `types`.
+  lookOfAny(this: Mut<this>, types: Ref<Type[]>): usize {
+    if (types.length === 0) return 0;
+    if (types.length === 1) return this.look(types[0]!);
+    // An `unknown` is taken by its members, since it holds only the types the program gives one.
+    let members: Type[] = [];
+    for (const t of types) members.push(...this.membersOf(this.plain(t)!));
+    const any = this.checked.tables.typing.unionType(members);
+    return this.look(any);
   }
 
   // 1 for an f32, 2 for an integer JavaScript holds as a BigInt, and 0 for any other type.
@@ -3741,8 +3750,8 @@ class JsEmitter {
     }
   }
 
-  // A union's value read as some of its members, checked to be one. A union of numbers cast to a
-  // number is converted from whichever it holds.
+  // A union's value read as some of its members, checked to be one. One cast to a number is
+  // converted from whichever number it holds.
   /** @throws {CompileError} */
   narrowed(
     this: Mut<this>,
@@ -3754,16 +3763,7 @@ class JsEmitter {
     const from = this.givenBy(inner)!;
     const to = this.typeOf(e)!;
     const place = this.place({ start: e.start, end: e.end });
-    if (this.checked.tables.numericAs.has(e)) {
-      const held = this.leaves(from).map((l) => this.plain(l.held)!);
-      const kind = held.every((t) => isFloat(t))
-        ? "f64"
-        : held.some((t) => isFloat(t))
-          ? ""
-          : "i128";
-      this.told = true;
-      return `$fsh.num(${text}, "${kind}", ${JSON.stringify(this.plain(to))}, ${place})`;
-    }
+    const number = this.checked.tables.typing.numberIn(this.plain(to)!);
     const kept = this.membersOf(to);
     const inside = this.membersOf(this.stripped(to));
     let are: boolean[] = [];
@@ -3773,13 +3773,51 @@ class JsEmitter {
         kept.includes(l.member) ||
           inside.includes(l.member) ||
           inside.includes(l.held) ||
-          kept.includes(unfolded),
+          kept.includes(unfolded) ||
+          this.checked.tables.typing.fits(l.held, to) ||
+          (number !== undefined &&
+            this.checked.tables.typing.castsTo(l.held, number)),
       );
     }
     const asked = this.asked(from, are, to);
-    if (asked === undefined) return text;
+    if (asked !== undefined) this.told = true;
+    const one =
+      asked === undefined
+        ? text
+        : `$fsh.narrow(${text}, ${this.shape(from, from, true)}, ${asked}, ${JSON.stringify(reason)}, ${place})`;
+    if (
+      number === undefined ||
+      !this.checked.tables.typing.castConverts(this.stripped(from), number)
+    )
+      return one;
+    const held = this.leaves(from).map((l) => l.held);
+    const float = held.find((t) => isFloat(this.plain(t)!));
+    const lost =
+      float !== undefined && isInteger(number)
+        ? held.find((t) => this.wraps(t, number as Integer))
+        : undefined;
+    if (lost !== undefined)
+      throw this.refused("castOfNumbers", { start: e.start, end: e.end }, [
+        this.checked.tables.typing.show(this.plain(float)!),
+        this.checked.tables.typing.show(this.plain(lost)!),
+        this.checked.tables.typing.show(number),
+      ]);
     this.told = true;
-    return `$fsh.narrow(${text}, ${this.shape(from, from, true)}, ${asked}, ${JSON.stringify(reason)}, ${place})`;
+    const big = kept.includes("bigint");
+    return `$fsh.num(${one}, ${float !== undefined}, ${JSON.stringify(number)}, ${place}, ${big})`;
+  }
+
+  // Whether `t` is an integer held as a JavaScript number that a cast to `to` may wrap, where a
+  // float of the same value, which JavaScript can't tell from it, would stop at the nearest `to`.
+  wraps(t: Type, to: Integer): boolean {
+    const r = this.checked.tables.typing.recOf(t);
+    const plain = this.plain(t)!;
+    if (!isInteger(plain) || heldAs(plain) === "big") return false;
+    let [lo, hi] = integerRange(plain);
+    if (r?.kind === "literal" && typeof r.value === "bigint")
+      [lo, hi] = [r.value, r.value];
+    const [least, most] = integerRange(to);
+    return lo < least || hi > most;
   }
 
   // A type predicate's call, its answer checked against the argument it narrows, as native code
@@ -4575,9 +4613,7 @@ class JsEmitter {
     if (this.checked.tables.kindTests.get(e) === "Array")
       return this.arrayTest(e.args[0]!);
     if (this.checked.tables.kindTests.get(e) === "Error") {
-      const kinds = ["Error", "TypeError", "AggregateError"].flatMap((name) =>
-        this.classesNamed(name, e),
-      );
+      const kinds = this.classesNamed("Error", e);
       return `(${this.args(e.args)} instanceof $fsh.any(${kinds.join(", ")}))`;
     }
     if (this.checked.tables.combinedCalls.has(e)) return this.combined(e);

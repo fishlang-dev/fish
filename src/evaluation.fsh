@@ -10,7 +10,7 @@ import {
   toFloat,
 } from "./comptime.fsh";
 import type { Expr, ObjectProp } from "./parser.fsh";
-import { ARRAY, Conversions } from "./layout.fsh";
+import { ARRAY, Conversions, type Wanted } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { makingProven } from "./nopanic.fsh";
 import {
@@ -189,45 +189,38 @@ export class Evaluation<H extends CodegenHost> {
         // A widening 'as' is its operand, converted by the coercion the checker gave it.
         if (this.numbers().widens(e)) return this.host.value(e.expr, true);
         if (
+          refined === undefined &&
           this.host.kindOf(from) === "union" &&
-          this.host.tables.numericAs.has(e) &&
-          isNumeric(to) &&
-          this.host.tables.typing
-            .rec(from as UnionType)
-            .members.every((m) => this.host.numberBase(m) !== undefined)
+          this.host.tables.typing.castConverts(from, to)
         ) {
-          const held = this.host.value(e.expr, false);
-          return this.host.numberOf(held, from as UnionType, to as Numeric);
-        }
-        if (new Conversions(this.host).toldByValue(from, to))
-          return this.valuedAs(e, from, to);
-        if (this.host.kindOf(from) === "union") {
-          const taken = this.host.fresh(e.expr) && !this.host.known.has(e.expr);
-          const v = this.host.value(e.expr, taken);
-          const held = taken && this.holding(v, from);
-          const declared = this.host.recOf(to);
-          const kept = declared?.kind === "union" ? declared.members : [to];
           const union = from as UnionType;
-          const rejected = this.host.tables.typing
+          const held = this.host.value(e.expr, false);
+          const others = this.host.tables.typing
             .rec(union)
-            .members.filter(
-              (m) =>
-                !kept.includes(m) &&
-                !kept.includes(this.host.tables.typing.unfold(m)),
+            .members.filter((m) => !this.host.tables.typing.castsTo(m, to));
+          if (others.length > 0) {
+            const other = new Conversions(this.host).holds(held, union, others);
+            new Lowering(this.host).panicIf(
+              other,
+              `'as ${this.host.tables.typing.show(to)}' failed: union held another member`,
+              { start: e.start, end: e.end },
             );
-          const holds2 = new Conversions(this.host).holds(v, union, rejected);
-          new Lowering(this.host).panicIf(
-            holds2,
-            `'as ${this.host.tables.typing.show(refined ?? to)}' failed: union held another member`,
-            { start: e.start, end: e.end },
-          );
-          this.letGo(v, held);
-          const part = this.narrowed(e.expr, v, union, to);
-          if (refined !== undefined && this.host.placing === e.expr.id)
-            this.checkPlace(e, refined, part, to, taken);
-          else if (refined !== undefined)
-            this.transfers().checkRefined(e, refined, part, taken);
-          return part;
+          }
+          return this.host.numberOf(held, union, to as Numeric);
+        }
+        if (
+          this.host.kindOf(from) === "union" ||
+          new Conversions(this.host).toldByValue(from, to)
+        ) {
+          // One moving its operand out of a place takes it as a temporary's is.
+          if (this.takesOperand(e)) {
+            const held = this.host.value(e.expr, false);
+            this.transfers().emptied(e.expr, from);
+            return this.castAs(e, held, from, to, true);
+          }
+          const taken = this.host.fresh(e.expr) && !this.host.known.has(e.expr);
+          const given = this.host.value(e.expr, taken);
+          return this.castAs(e, given, from, to, taken);
         }
         if (from === "bigint") {
           const operand2 = this.host.value(e.expr, false);
@@ -432,7 +425,9 @@ export class Evaluation<H extends CodegenHost> {
             this.host.valueType(e.expr),
             this.host.typeAt(e)!,
           ];
-          return this.host.convert(v, from, to);
+          const out = this.host.convert(v, from, to);
+          if (fresh) this.transfers().freeBlocks(v, from, to);
+          return out;
         }
         // An optional interface parameter a call left out is only ever empty.
         if (this.host.valueType(e.expr) === "null") {
@@ -1574,7 +1569,46 @@ export class Evaluation<H extends CodegenHost> {
     const want = this.host.typeAt(e)!;
     return (
       this.holdsMember(whole, want) &&
+      !(e.kind === "as" && this.host.tables.typing.othersFit(whole, want)) &&
       !new Conversions(this.host).toldByValue(whole, want)
+    );
+  }
+
+  // A union cast to one with a single number type, any other number it holds made that one first.
+  private renumbered(
+    this: Mut<this>,
+    v: string,
+    union: UnionType,
+    to: Type,
+  ): string {
+    const number = this.host.tables.typing.numberIn(to);
+    const members = this.host.tables.typing.rec(union).members.slice();
+    if (number === undefined || !members.includes(number)) return v;
+    const others = members.filter(
+      (m) => this.host.tables.typing.castsTo(m, number) && !this.kept(m, to),
+    );
+    if (others.length === 0) return v;
+    const other = new Conversions(this.host).holds(v, union, others);
+    const [convert, done] = [this.host.label(), this.host.label()];
+    const before = this.host.block;
+    this.host.emit(`br i1 ${other}, label %${convert}, label %${done}`);
+    this.host.startBlock(convert);
+    const n = this.host.numberOf(v, union, number as Numeric);
+    const made = this.host.convert(n, number, union);
+    const after = this.host.block;
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(done);
+    const result = this.host.temp();
+    this.host.emit(
+      `${result} = phi ${this.host.llvm(union)} [ ${v}, %${before} ], [ ${made}, %${after} ]`,
+    );
+    return result;
+  }
+
+  private kept(m: Type, to: Type): boolean {
+    const members = membersOf(this.host.tables.typing, to);
+    return (
+      members.includes(m) || members.includes(this.host.tables.typing.unfold(m))
     );
   }
 
@@ -1659,10 +1693,36 @@ export class Evaluation<H extends CodegenHost> {
     const referent2 = this.host.referent(get4);
     if (this.host.kindOf(referent2) === "shared")
       return this.invocation().sharedField(target)[2];
+    // A union a check left only `null` out of is where it was, told by the tag it is stored with.
+    const opened = this.host.places().seenThrough(target.object);
+    const whole = this.host.places().nullable(opened);
+    if (whole !== undefined) {
+      const at =
+        opened.kind === "ident"
+          ? this.host.slot(this.host.resolved(opened))
+          : this.address(opened);
+      const read = this.host.tables.typing.unfold(this.host.typeAt(opened)!);
+      return this.statements().sharedAddress(at, whole, read, target.name);
+    }
     const holder = this.stored(target.object);
     const inside = this.host.tables.typing.unfold(this.host.referent(holder));
-    // The caller's value may be stored with no such field: an optional one it leaves out, or any
-    // where a check rules out what it stores.
+    // The checker refused a change to a field the caller's value leaves out wherever it can run, so
+    // code with one here never does, and any place will do.
+    const lacking = this.host.kindOf(inside);
+    if (
+      (lacking === "object" || lacking === "class") &&
+      this.host.tables.typing.field(
+        inside as ObjectType | ClassType,
+        target.name,
+      ) === undefined
+    ) {
+      const read = this.host.typeAt(target)!;
+      const empty = new Conversions(this.host).noField(read);
+      const nowhere = this.host.alloca(this.host.llvm(read));
+      this.host.emit(`store ${this.host.llvm(read)} ${empty}, ptr ${nowhere}`);
+      return nowhere;
+    }
+    // A union's members may not all have the field: a check rules out what the caller stores.
     if (
       typeof inside === "string" ||
       (this.host.kindOf(inside) === "union"
@@ -1750,35 +1810,161 @@ export class Evaluation<H extends CodegenHost> {
     return this.host.places().stored(eGiven);
   }
 
-  // `x as Code` where x may hold a brand beside literals of its base, told from them by its value.
-  private valuedAs(
+  // `given`, a `from`, as the `to` the cast `e` makes of it once it is found to hold a member that
+  // fits one, which a brand beside literals of its base is told to by its value. One `taken` is the
+  // cast's own, to hand on or drop.
+  castAs(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
+    given: string,
     from: Type,
     to: Type,
+    taken: boolean,
   ): string {
-    const taken = this.host.fresh(e.expr) && !this.host.known.has(e.expr);
-    const v = this.host.value(e.expr, taken);
+    const refined = this.transfers().refinedAt(e);
+    const v =
+      this.host.kindOf(from) === "union" && this.host.kindOf(to) === "union"
+        ? this.renumbered(given, from as UnionType, to)
+        : given;
     const held = taken && this.holding(v, from);
-    const is = new Conversions(this.host).holdsWhere(v, from, {
-      by: "gives",
-      type: to,
-      unknown: false,
-    });
-    const other = this.host.temp();
-    this.host.emit(`${other} = xor i1 ${is}, true`);
+    const other = this.leftOut(v, from, to, refined !== undefined);
     new Lowering(this.host).panicIf(
       other,
-      `'as ${this.host.tables.typing.show(to)}' failed: union held another member`,
+      `'as ${this.host.tables.typing.show(refined ?? to)}' failed: union held another member`,
       { start: e.start, end: e.end },
     );
     this.letGo(v, held);
-    if (!taken || !this.host.needsDrop(from))
-      return this.host.convert(v, from, to);
-    // What isn't kept of a value of its own, such as a string read as a literal, is dropped.
-    const kept = this.transfers().copyInto(v, from, to);
-    this.host.dispose(v, from);
-    return kept;
+    const placing = this.host.placing === e.expr.id;
+    const part = placing
+      ? this.narrowed(e.expr, v, from as UnionType, to)
+      : taken && this.host.needsDrop(from)
+        ? this.handedAs(e, v, from, to)
+        : this.host.convert(v, from, to);
+    if (refined !== undefined && placing)
+      this.checkPlace(e, refined, part, to, taken);
+    else if (refined !== undefined)
+      this.transfers().checkRefined(e, refined, part, taken);
+    return part;
+  }
+
+  // Whether `v` holds what doesn't fit a `to`. A refinement's base takes only that base, as a member
+  // converted to it first could pass a check its own value fails.
+  private leftOut(
+    this: Mut<this>,
+    v: string,
+    from: Type,
+    to: Type,
+    refining: boolean,
+  ): string {
+    const wanted: Wanted = { by: "gives", type: to, unknown: false };
+    const members = membersOf(this.host.tables.typing, from).filter(
+      (m) => !this.kept(m, to),
+    );
+    if (
+      !refining &&
+      (new Conversions(this.host).toldByValue(from, to) ||
+        members.some((m) => new Conversions(this.host).mixed(m, wanted)))
+    ) {
+      const is = new Conversions(this.host).holdsWhere(v, from, wanted);
+      const other = this.host.temp();
+      this.host.emit(`${other} = xor i1 ${is}, true`);
+      return other;
+    }
+    const others = members.filter(
+      (m) => refining || !this.host.tables.typing.fits(m, to),
+    );
+    return new Conversions(this.host).holds(v, from as UnionType, others);
+  }
+
+  // Whether a cast moves a never-copied value out of the place its operand names and leaves some of
+  // it out, which is given up as a temporary's is.
+  takesOperand(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind !== "as" || this.host.known.has(e.expr)) return false;
+    const to = this.host.typeAt(e)!;
+    if (!this.host.moveOnly(to) || this.host.coerced(e.expr)) return false;
+    const from = this.host.typeAt(e.expr)!;
+    const place = this.transfers().assignedTo(e.expr) ?? e.expr;
+    return (
+      this.host.cur().consumes.has(place.id) &&
+      this.host.narrowsUnion(e) &&
+      this.leavesOut(from, to)
+    );
+  }
+
+  // Whether a cast handing over a `from` as a `to` drops some of what it holds.
+  leavesOut(this: Mut<this>, from: Type, to: Type): boolean {
+    return (
+      this.transfers().leavesPart(from, to) ||
+      this.copiedFrom(from, to).length > 0
+    );
+  }
+
+  // The members of `from` that `to` keeps only a copy of: text read as a literal, or an instance
+  // with a disposer read as fewer fields.
+  private copiedFrom(this: Mut<this>, from: Type, to: Type): Type[] {
+    return membersOf(this.host.tables.typing, from).filter(
+      (m) =>
+        this.host.needsDrop(m) &&
+        !this.kept(m, to) &&
+        (new Conversions(this.host).toldByValue(m, to) ||
+          (this.host.tables.typing.fits(m, to) &&
+            !this.transfers().givesUp(m, to))),
+    );
+  }
+
+  // `v`, a value of the cast's own, as a `to`: its member is moved, and what `to` has no place for is
+  // dropped. One `to` keeps only a copy of is dropped whole.
+  private handedAs(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
+    v: string,
+    from: Type,
+    to: Type,
+  ): string {
+    if (
+      this.host.kindOf(from) !== "union" ||
+      this.transfers().rebuilds(from, to)
+    ) {
+      const kept = this.transfers().copyInto(v, from, to);
+      this.host.dispose(v, from);
+      return kept;
+    }
+    const copied = this.copiedFrom(from, to);
+    if (copied.length === 0) {
+      const out = this.host.convert(v, from, to);
+      this.transfers().giveUpRest(v, from, to);
+      return out;
+    }
+    const slot = this.host.alloca(this.host.llvm(to));
+    const end = this.host.label();
+    for (const m of copied) {
+      const told = new Conversions(this.host).toldByValue(m, to);
+      const into = this.transfers().madeInto(m, to);
+      if (!told && !this.transfers().canCopyInto(m, into, new Set<string>())) {
+        this.transfers().refusePart(m, into, { start: e.start, end: e.end });
+        return "undef";
+      }
+      const is = new Conversions(this.host).holds(v, from as UnionType, [m]);
+      const [yes, no] = [this.host.label(), this.host.label()];
+      this.host.emit(`br i1 ${is}, label %${yes}, label %${no}`);
+      this.host.startBlock(yes);
+      const part = this.host.convert(v, from, m);
+      const made = told
+        ? this.host.convert(part, m, to)
+        : this.transfers().copyInto(part, m, to);
+      this.host.emit(`store ${this.host.llvm(to)} ${made}, ptr ${slot}`);
+      this.host.dispose(part, m);
+      this.host.emit(`br label %${end}`);
+      this.host.startBlock(no);
+    }
+    const moved = this.host.convert(v, from, to);
+    this.transfers().giveUpRest(v, from, to);
+    this.host.emit(`store ${this.host.llvm(to)} ${moved}, ptr ${slot}`);
+    this.host.emit(`br label %${end}`);
+    this.host.startBlock(end);
+    const out = this.host.temp();
+    this.host.emit(`${out} = load ${this.host.llvm(to)}, ptr ${slot}`);
+    return out;
   }
 
   // `v`, what `e` gives, as a `to` some of its union's members make. A temporary's value is taken

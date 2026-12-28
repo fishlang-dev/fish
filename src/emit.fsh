@@ -324,10 +324,8 @@ export interface CodegenHost extends PrintHost {
   // a Lock.
   bakeable(this: Mut<this>, type: Type, at: Ref<Span>, constant: boolean): void;
   deferred(this: Mut<this>, e: CompileError): void;
-  // The number type a member of a union of numbers is held as: its own, or an integer literal's
-  // and an enum member's `i64`.
-  numberBase(this: Mut<this>, t: Type): Numeric | undefined;
-  // A union of numbers as one number type: whichever it holds, converted.
+  // A union as one number type: whichever number it holds, converted. Whoever asks has ruled out
+  // its members that aren't numbers.
   numberOf(this: Mut<this>, v: string, union: UnionType, to: Numeric): string;
   // A pipe's hidden topic is named `%`, which an LLVM name can't start with.
   // A loop's condition and update run again after its body, which may leave first: each C
@@ -469,6 +467,15 @@ export interface CodegenHost extends PrintHost {
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
   ): boolean;
+  takesOperand(this: Mut<this>, e: Ref<Expr>): boolean;
+  castAs(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
+    given: string,
+    from: Type,
+    to: Type,
+    taken: boolean,
+  ): string;
   // A SIMD constructor or method the checker recorded, by its operation.
   simdCall(
     this: Mut<this>,

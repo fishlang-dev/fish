@@ -36,10 +36,12 @@ import {
   type Facts,
 } from "./narrow.fsh";
 import {
+  declareAs,
   argumentLiterals,
   comparable,
   numberMembers,
   objectsMeet,
+  noNumber,
 } from "./unions.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { Registry } from "./registry.fsh";
@@ -94,6 +96,7 @@ import {
   thrownName,
   unwrapped,
   usingInHead,
+  addTold,
 } from "./bodies.fsh";
 
 // Statements: each statement's check, statement lists and the `using` bindings they dispose of.
@@ -258,6 +261,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         n as LocalId,
       ).type;
       ends.set(local, this.host.narrowed(n as LocalId) ?? declaredType);
+      for (const f of this.host.state.facts) addTold(ends, local, f);
     }
     while (this.host.state.facts.length > before) this.host.state.facts.pop();
     this.host.lostWith();
@@ -1958,7 +1962,10 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           throw catalogued(
             "E0119",
             "control.forOfIterable",
-            [this.host.cx.tables.typing.show(object)],
+            [
+              this.host.cx.tables.typing.show(object),
+              declareAs(this.host.cx.tables.typing, object, s.right),
+            ],
             s.right.start,
             s.right.end,
           );
@@ -2144,6 +2151,12 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           covered(this.host.cx.tables.typing, type, keys)
         )
           this.host.cx.exhaustive.add(standIn(s));
+        const asksKind = s.cases.every((c) => {
+          if (c.test === undefined) return true;
+          const t = this.host.types().get(c.test);
+          return t !== undefined && noNumber(this.host.cx.tables.typing, t);
+        });
+        if (asksKind) this.host.numberUnread(s.discriminant.id);
         this.host.leaveTarget();
         this.host.popScope();
         return undefined;
@@ -2694,6 +2707,24 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             s.value.start,
             s.value.end,
           );
+        // An earlier return decided the type, so a later value it would take fields from is refused.
+        if (
+          this.host.state.declared === undefined &&
+          this.host.state.inferred !== undefined &&
+          s.value !== undefined &&
+          !this.meetsReturn() &&
+          this.host.cx.tables.typing.sheds(type, this.host.state.inferred!)
+        )
+          throw catalogued(
+            "E0101",
+            "control.returnLosesFields",
+            [
+              this.host.cx.tables.typing.show(type),
+              this.host.cx.tables.typing.show(this.host.state.inferred!),
+            ],
+            s.value.start,
+            s.value.end,
+          );
         if (expected !== undefined && s.value !== undefined) {
           if (!inherits)
             this.exprs().coerceAs(
@@ -2971,6 +3002,20 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     this.host.popScope();
   }
 
+  // Whether the function type a closure meets says what it returns, which is then declared.
+  private meetsReturn(this: Mut<this>): boolean {
+    const met = this.host.f().closure?.expected;
+    if (met === undefined) return false;
+    const returns = this.host.cx.tables.typing.rec(met).returns;
+    // One of `void` may only mean that nothing says yet, as for an array method's callback.
+    if (returns === "void")
+      return !(
+        this.host.cx.tables.typing.openThrows.has(met) ||
+        this.host.cx.tables.typing.openReturns.has(met)
+      );
+    return this.host.cx.tables.typing.kindOf(returns) !== "param";
+  }
+
   // The `this.x` a statement assigns, when it is a plain assignment to one of the class's
   // own fields. A setter is a method, which can't run until every field is set.
   // `yield v;`: the generator gives `v` and stops until `next()` is called again. It runs as
@@ -3062,6 +3107,22 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       this.host.state.targets.some((t) => t.ends === true)
     )
       this.finalizes(this.host.state.generatorType!);
+    // An earlier `yield` decided the type, as an earlier return does.
+    if (
+      now !== undefined &&
+      this.host.f().returnType === undefined &&
+      this.host.cx.tables.typing.sheds(t, now)
+    )
+      throw catalogued(
+        "E0101",
+        "control.yieldLosesFields",
+        [
+          this.host.cx.tables.typing.show(t),
+          this.host.cx.tables.typing.show(now),
+        ],
+        e.value.start,
+        e.value.end,
+      );
     const key = this.host.state.yieldsVoid
       ? "expr.generatorYieldsVoid"
       : "expr.generatorYields";

@@ -172,7 +172,10 @@ export class Dynamic<H extends CodegenHost> {
       const raised = this.host.cur().raises.get(e);
       const fail =
         raised !== undefined
-          ? this.futures().groupFail(future, raised.from, raised.to)
+          ? this.futures().groupFail(future, raised.from, raised.to, {
+              start: e.start,
+              end: e.end,
+            })
           : "null";
       const [taskName, taskSite] = [
         this.host.taskName(future),

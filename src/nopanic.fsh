@@ -5,10 +5,12 @@ import {
   type Instance,
   type InstanceId,
   type LocalId,
+  type Narrowing,
 } from "./arenas.fsh";
 import type { Tables } from "./compilation.fsh";
 import { bodyWritten, integerMethod, membersOf } from "./context.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
+import { category, literalValue, ofKind, typeofTest } from "./narrow.fsh";
 import { walk } from "./nodes.fsh";
 import type { AnyNode } from "./walk.fsh";
 import type { Expr, ObjectProp, Pattern, Span, Stmt } from "./parser.fsh";
@@ -1828,6 +1830,9 @@ function call(
   if (c.kind === "member") value(p, tables, i, s, c.object);
   const target = i.calls.get(e);
   const args = given(p, tables, i, s, target, e.args);
+  const said = i.predicates?.getById(e.id);
+  if (said !== undefined && !saysTrue(tables, i, target, e, said!))
+    refuse(p, e, "nopanic.predicate");
   if (target !== undefined) {
     callee(p, tables, target!, e);
     // A method that changes its object changes what is known inside it.
@@ -1892,6 +1897,129 @@ function call(
   }
   refuse(p, e, "nopanic.callStd");
   return typed;
+}
+
+// Whether a type predicate's answer, which its caller checks against the value, is always right: the
+// predicate returns `typeof`, `instanceof`, null and literal tests, that hold for just the members
+// it names.
+// One whose answer about a refinement depends on the value itself has `proves` or `leaves`.
+function saysTrue(
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  target: InstanceId | undefined,
+  e: Ref<Extract<Expr, { kind: "call" }>>,
+  said: Ref<Narrowing>,
+): boolean {
+  if (said.receiver !== undefined)
+    return said.receiver!.holds ? !said.no : !said.yes;
+  if (
+    target === undefined ||
+    said.leaves !== undefined ||
+    (said.proves ?? []).length > 0 ||
+    said.index >= e.args.length
+  )
+    return false;
+  const f = tables.arenas.instanceOf(target!);
+  const b = bodyOf(tables.arenas, f);
+  const body = statementsOf(tables.arenas, f);
+  const param = f.locals.getById(b.params[said.index]!.id);
+  const given = typeOf(i, e.args[said.index]!);
+  if (body.length !== 1 || param === undefined || given === undefined)
+    return false;
+  const only: Ref<Stmt> = body[0]!;
+  if (only.kind !== "return" || only.value === undefined) return false;
+  const held = membersOf(
+    tables.typing,
+    bare(tables, tables.arenas.localOf(param!).type),
+  );
+  if (
+    !membersOf(tables.typing, bare(tables, given!)).every((m) =>
+      held.includes(m),
+    )
+  )
+    return false;
+  const named = membersOf(tables.typing, bare(tables, said.type));
+  return held.every(
+    (m) => answer(tables, f, param!, only.value!, m) === named.includes(m),
+  );
+}
+
+// What a predicate's test answers where its parameter holds the member `m`, if that alone decides.
+function answer(
+  tables: Ref<Tables>,
+  f: Ref<Instance>,
+  param: LocalId,
+  test: Ref<Expr>,
+  m: Type,
+): boolean | undefined {
+  if (test.kind === "unary" && test.op === "!") {
+    const said = answer(tables, f, param, test.operand, m);
+    return said === undefined ? undefined : !said;
+  }
+  if (test.kind !== "binary") return undefined;
+  if (test.op === "&&" || test.op === "||") {
+    const left = answer(tables, f, param, test.left, m);
+    const right = answer(tables, f, param, test.right, m);
+    if (left === undefined || right === undefined) return undefined;
+    return test.op === "&&" ? left && right : left || right;
+  }
+  const whole = bare(tables, m);
+  if (!oneKind(tables, whole)) return undefined;
+  const kind = typeofTest(tables.typeofChains, test);
+  if (kind !== undefined) {
+    const to: Ref<Expr> = kind!.name;
+    if (to.kind !== "string" || f.locals.get(kind!.operand) !== param)
+      return undefined;
+    return (
+      (category(tables.typing, whole) === to.value) === (test.op === "===")
+    );
+  }
+  const left: Ref<Expr> = test.left;
+  if (test.op === "instanceof") {
+    if (f.locals.get(left) !== param) return undefined;
+    const builtin = tables.kindTests.get(test);
+    if (builtin !== undefined) return ofKind(tables.typing, m, builtin!);
+    const c = typeOf(f, test.right);
+    return c !== undefined && tables.typing.isSubclass(whole, c!);
+  }
+  if (test.op !== "===" && test.op !== "!==") return undefined;
+  let read: Type | undefined = undefined;
+  if (f.locals.get(left) === param) read = whole;
+  else if (
+    left.kind === "member" &&
+    !left.optional &&
+    f.locals.get(left.object) === param &&
+    typeof whole !== "string"
+  ) {
+    const field = tables.typing.field(whole, left.name);
+    if (field !== undefined) read = bare(tables, field.type);
+  }
+  if (read === undefined || !oneKind(tables, read!)) return undefined;
+  const same = isNull(f, test.right)
+    ? read === "null"
+    : isLiteral(tables, read!, literalValue(test.right));
+  return same === undefined ? undefined : same === (test.op === "===");
+}
+
+// Whether a value of type `t` is always of the one kind its type says.
+function oneKind(tables: Ref<Tables>, t: Type): boolean {
+  return (
+    membersOf(tables.typing, t).length === 1 && !tables.typing.isUnknown(t)
+  );
+}
+
+// Whether a value of type `t` is the text or boolean `v`, if the type alone decides.
+function isLiteral(
+  tables: Ref<Tables>,
+  t: Type,
+  v: string | bigint | boolean | undefined,
+): boolean | undefined {
+  if (v === undefined || typeof v === "bigint") return undefined;
+  const wanted = typeof v === "string" ? "string" : "boolean";
+  if (category(tables.typing, t) !== wanted) return false;
+  if (typeof t === "string") return undefined;
+  const r = tables.typing.recRef(t);
+  return r.kind === "literal" ? r.value === v : undefined;
 }
 
 // A call's arguments read in order, each going where its parameter's type says.
@@ -1966,7 +2094,23 @@ function cast(
   const whole = typeOf(i, e.expr);
   if (p.kept.has(e.id) && whole !== undefined && loses(p, tables, whole!, to!))
     refuse(p, e, "nopanic.dropValue");
-  if (i.refinedAs?.has(e) === true) {
+  // Read as codegen reads it. A cast to a refinement takes out the member of its base, and converts
+  // no other.
+  const from = i.coercions.get(e.expr) ?? typeOf(i, e.expr);
+  const refines = i.refinedAs?.has(e) === true;
+  if (
+    from !== undefined &&
+    !tables.numericAs.has(e) &&
+    narrowsUnion(tables, from!, to!, !refines)
+  ) {
+    // No check tells two integer types apart, but converting first takes either.
+    const numbers = refines && !narrowsUnion(tables, from!, to!, true);
+    if (numbers)
+      refuse(p, e, "nopanic.refinementOfNumbers", [tables.typing.show(to!)]);
+    else refuse(p, e, "nopanic.unionAs");
+    if (refines) return typeRange(tables, to!);
+  }
+  if (refines) {
     const refined = i.spelled?.get(e);
     const wants =
       refined === undefined ? undefined : typeRange(tables, refined!);
@@ -1982,13 +2126,6 @@ function cast(
     }
     return meet(wants!, v!);
   }
-  const from = typeOf(i, e.expr);
-  if (
-    from !== undefined &&
-    !tables.numericAs.has(e) &&
-    narrowsUnion(tables, from!, to!)
-  )
-    refuse(p, e, "nopanic.unionAs");
   const typed = typeRange(tables, to!);
   if (typed === undefined) return undefined;
   // An integer 'as' truncates, keeping the value when it fits.
@@ -1997,8 +2134,14 @@ function cast(
     : typed;
 }
 
-// Whether an `as` from a union picks out members, which panics when the value is another.
-function narrowsUnion(tables: Ref<Tables>, whole: Type, part: Type): boolean {
+// Whether an `as` from a union picks out members, which panics when the value is another. One that
+// `converts` gives a number for any number.
+function narrowsUnion(
+  tables: Ref<Tables>,
+  whole: Type,
+  part: Type,
+  converts: boolean,
+): boolean {
   const [from, to] = [bare(tables, whole), bare(tables, part)];
   if (typeof from === "string")
     // A brand beside literals of its base is held as that base, told from them by its value.
@@ -2017,8 +2160,12 @@ function narrowsUnion(tables: Ref<Tables>, whole: Type, part: Type): boolean {
     const r = tables.typing.recRef(to as Exclude<Type, string>);
     if (r.kind === "union") kept = [...r.members];
   }
+  const number = tables.typing.numberIn(to);
   return f.members.some(
-    (m) => !kept.includes(m) && !kept.includes(tables.typing.unfold(m)),
+    (m) =>
+      !kept.includes(m) &&
+      !kept.includes(tables.typing.unfold(m)) &&
+      !(converts && number !== undefined && tables.typing.castsTo(m, number!)),
   );
 }
 

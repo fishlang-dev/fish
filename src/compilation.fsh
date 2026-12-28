@@ -10,6 +10,7 @@ import {
   type DynNarrower,
   type DynSet,
   type DynTable,
+  type DynTest,
   type Marks,
 } from "./arenas.fsh";
 import {
@@ -870,6 +871,8 @@ export type Tables = {
   // The fields written through a Dyn, and those a value stored in one holds more narrowly.
   dynSets: DynSet[];
   dynNarrower: DynNarrower[];
+  // The tests of a class made of what may be a Dyn, refused once what the Dyns hold is known.
+  dynTests: DynTest[];
   // The calls into a package, whose arguments cross by copy, so nothing moves into them.
   jsCrossings: NodeSet<Expr>;
   // The function each of a package's signatures is checked as, by its declaration.
@@ -1195,6 +1198,7 @@ export function newTables({
     unknownJson: [],
     dynSets: [],
     dynNarrower: [],
+    dynTests: [],
     jsCrossings: new NodeSet<Expr>(),
     jsBodies: new NodeMap<Stmt, BodyId>(),
     jsClasses: new Map<string, Interface>(),

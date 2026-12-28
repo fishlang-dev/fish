@@ -15,11 +15,10 @@ export type AeadAlgorithm = "aes-256-gcm" | "chacha20-poly1305";
 
 // What decrypt throws when the sealed bytes weren't made by encrypt with this key, algorithm and
 // associated data, or were changed since.
-export class DecryptError {
-  name: string = "DecryptError";
-  message: string;
+export class DecryptError extends Error {
   constructor(message: string) {
-    this.message = message;
+    super(message);
+    this.name = "DecryptError";
   }
 }
 
@@ -163,11 +162,10 @@ export type JsonWebKey = {
 };
 
 // What createPrivateKey and createPublicKey throw for a key they can't read.
-export class KeyError {
-  name: string = "KeyError";
-  message: string;
+export class KeyError extends Error {
   constructor(message: string) {
-    this.message = message;
+    super(message);
+    this.name = "KeyError";
   }
 }
 

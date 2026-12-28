@@ -78,7 +78,7 @@ import {
   type SiteTable,
   holdsNode,
 } from "./nodes.fsh";
-import { literalRetyped } from "./unions.fsh";
+import { declareAs, literalRetyped } from "./unions.fsh";
 import {
   cloneClassNode,
   cloneTypeNode,
@@ -1443,6 +1443,7 @@ export class Instancing<H extends InstancingHost> {
       t.construct === true,
     );
     if (openError) this.host.tables.typing.openThrows.add(made);
+    if (open) this.host.tables.typing.openReturns.add(made);
     return { type: made, open };
   }
 
@@ -1784,6 +1785,41 @@ export class Instancing<H extends InstancingHost> {
     this.host.instancingState.requestFrom.push(asking);
     this.host.instancingState.requestTo.push(found.id as usize);
     return found;
+  }
+
+  // The instance of a static `from` that wraps a raised error of type `error`, and the type it takes
+  // the error as: the error's own where the parameter is an implicit type parameter, as in a call.
+  // Undefined for an async function where one giving nothing is wanted, which only a call boxes.
+  /** @throws {CompileError} */
+  wrapping(
+    this: Mut<this>,
+    from: BodyId,
+    error: Type,
+    at: Ref<Span>,
+  ): { param: Type; via: InstanceId } | undefined {
+    const f = cloneSignature(this.host.tables.arenas.bodyOf(from));
+    let bindings = scopeCopy(f);
+    const bound = this.implicitOf(from).get(0);
+    if (bound !== undefined) {
+      const own = this.host.tables.typing.unfold(error);
+      if (startedAtCalls(this.host.tables.typing, own, bound) !== own)
+        return undefined;
+      // One leaving out an optional field is copied into the parameter's type, as an argument is.
+      const missing = lacks(this.host.tables.typing, own, bound);
+      const stands = missing !== undefined && missing !== "" ? bound : own;
+      bindings.set(
+        "#0",
+        this.host.instancingState.concreteness.concrete(
+          this.host.tables.typing,
+          stands,
+        )
+          ? stands
+          : this.host.tables.typing.lowerKeepingBrands(stands, true),
+      );
+    }
+    const via = this.instanceOf(f, bindings).id;
+    this.ends(f, via, at);
+    return { param: this.paramTypes(via)[0]!, via };
   }
 
   // The instance a call runs: a generic function's type arguments come from the call, or are
@@ -2146,6 +2182,18 @@ export class Instancing<H extends InstancingHost> {
       );
     else this.host.instancingState.sites.delete(at);
     const id = this.instanceOf(f, merged(scopeCopy(f), lowered)).id;
+    this.ends(f, id, at);
+    return this.host.tables.arenas.instanceOf(id);
+  }
+
+  // Notes what asked for an instance, and refuses one that instances of itself led to without end.
+  /** @throws {CompileError} */
+  private ends(
+    this: Mut<this>,
+    f: Ref<Body>,
+    id: InstanceId,
+    at: Ref<Span>,
+  ): void {
     const checking = this.host.checking();
     if (
       checking !== undefined &&
@@ -2174,7 +2222,6 @@ export class Instancing<H extends InstancingHost> {
       error.notes = error.notes.concat(instanceChain(this.host, id));
       throw error;
     }
-    return this.host.tables.arenas.instanceOf(id);
   }
 
   // The parameter types an instance's callers pass, or with `scopeOf(instance)`, the ones its
@@ -2583,6 +2630,20 @@ function lacks(
   if (typeof from === "string" || typeof to === "string") return undefined;
   const r = typing.rec(to);
   if (r.kind !== "object") return undefined;
+  // A type parameter offers its bound's fields, which the type it stands for, or one member of a
+  // union it stands for, may leave out.
+  const own = typing.rec(from);
+  if (own.kind === "param" && own.concrete !== undefined) {
+    const stands = typing.unfold(own.concrete);
+    const held = typing.recOf(stands);
+    if (held?.kind === "object" || held?.kind === "class")
+      return lacks(typing, stands, to, path);
+    if (held?.kind === "union")
+      for (const m of held.members) {
+        const missing = lacks(typing, typing.unfold(m), to, path);
+        if (missing !== undefined) return missing;
+      }
+  }
   for (const f of r.fields) {
     const found = typing.field(from, f.name);
     const at = `${path}${f.name}`;
@@ -2993,16 +3054,25 @@ function implicitArgument<H extends InstancingHost>(
   }
   // A value leaving out an optional field is copied into the parameter's type, which fills
   // it in empty; a written reference can't be, but an inferred one reads a filled-in copy, as
-  // the owned parameter it stands for took one.
+  // the owned parameter it stands for took one. What a type parameter stands for was checked
+  // against its bound, so a reference to it is taken as it is, the field read as empty.
   const missing = lacks(host.tables.typing, type, bound);
-  if (missing !== undefined && missing !== "" && borrowed && !inferred)
+  if (borrowed && !inferred && missing !== undefined && missing !== "") {
+    if (t?.kind === "param") return type;
     throw catalogued(
       "E0101",
-      "generics.argumentReferenceMissing",
-      [...shownBoth(host.tables.typing, type, bound), missing],
+      host.tables.typing.kindOf(type) === "union"
+        ? "generics.argumentUnionLent"
+        : "generics.argumentReferenceMissing",
+      [
+        ...shownBoth(host.tables.typing, type, bound),
+        missing,
+        declareAs(host.tables.typing, type, arg, true),
+      ],
       arg.start,
       arg.end,
     );
+  }
   return arg.kind === "object" || (missing !== undefined && missing !== "")
     ? bound
     : type;

@@ -439,7 +439,7 @@ export class Calls<C extends Context> {
     if (rotate) {
       const by: Ref<Expr> = args[1]!;
       const n = this.ctx.read(by);
-      if (n !== "u32" && !this.ctx.adapt(by, "u32"))
+      if (n !== "u32" && !this.ctx.takesNumber(by, "u32"))
         throw catalogued(
           "E0111",
           "expr.bitRotateBy",
@@ -1903,6 +1903,8 @@ export class Calls<C extends Context> {
       makesPromise(a) &&
       typing.holdsPart(promised, (u) => typing.kindOf(u) === "param");
     if (promised !== undefined && !open) this.ctx.expect(a, t as InterfaceType);
+    if (t !== undefined && (r?.kind === "object" || r?.kind === "interface"))
+      this.expecting().meetsDeclared(a, t);
     // An arrow in an object literal given for an object-typed parameter takes its field's type,
     // and a value for a Dyn field is boxed into it.
     if (t !== undefined && r?.kind === "object" && a.kind === "object") {
@@ -1922,7 +1924,10 @@ export class Calls<C extends Context> {
             this.expecting().optionalDict(declared) !== undefined);
         if (
           declared !== undefined &&
-          (p.value.kind === "arrow" || boxes || dict)
+          (p.value.kind === "arrow" ||
+            boxes ||
+            dict ||
+            this.expecting().untold(p.value))
         )
           this.ctx.expect(p.value, declared);
       }

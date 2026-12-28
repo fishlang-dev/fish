@@ -78,7 +78,7 @@ import type {
 } from "./arenas.fsh";
 import type { Facts } from "./narrow.fsh";
 import { PlaceFaults, Places, splitsDisposer } from "./places.fsh";
-import { comparable } from "./unions.fsh";
+import { comparable, declareAs, testsDyns } from "./unions.fsh";
 import { nextId, Rewrites, someNode } from "./nodes.fsh";
 import { OBJECT_CLASS } from "./locals.fsh";
 import type { Pipe } from "./awaits.fsh";
@@ -174,8 +174,12 @@ function inStd(files: Ref<SourceFile[]>, offset: usize): boolean {
   return offset >= STD_BASE || stdModuleAt(files, offset) !== undefined;
 }
 
+// The kinds a wider value loses fields to when made one, which a place declared as one asks for.
+const SHEDDING = new Set<string>(["object", "array"]);
+
 // Whether an expression gives one of several values it holds, each of its own type.
-function chooses(e: Ref<Expr>): boolean {
+export function chooses(e: Ref<Expr>): boolean {
+  if (e.kind === "nonNull" || e.kind === "unsafe") return chooses(e.expr);
   return (
     e.kind === "conditional" ||
     e.kind === "match" ||
@@ -464,6 +468,88 @@ export class Expecting<C extends Context> {
       spread.start,
       spread.end,
     );
+  }
+
+  // Refuses a change to what is reached through a union but has no place, as where a check left some
+  // of its members.
+  /** @throws {CompileError} */
+  throughUnion(this: Mut<this>, e: Ref<Expr>, action: string): void {
+    if (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "assertion"
+    )
+      this.throughUnion(e.expr, action);
+    if (e.kind !== "member" && e.kind !== "index") return;
+    if (e.kind === "member") {
+      const over = this.heldBy(this.ctx.held().types.get(e.object));
+      if (over !== undefined && kindOf(this.typing(), over) === "union")
+        throw this.unionWrite(e, over, action);
+    }
+    this.throughUnion(e.object, action);
+  }
+
+  // The union a variable or field declared a `Mut` is read as once a check left several members:
+  // a shared reference to a copy, though what it was declared as may change.
+  copiedMut(this: Mut<this>, given: Ref<Expr>): Type | undefined {
+    const e = this.bare(given);
+    const read = this.ctx.held().types.get(given);
+    if (read === undefined || !isRefType(this.typing(), read)) return undefined;
+    let declared: Type | undefined = undefined;
+    if (e.kind === "ident") {
+      const id = this.ctx.held().locals.getById(e.id);
+      declared = this.ctx.view().arenas.localOf(id)?.type;
+    } else if (e.kind === "member") {
+      const holder = this.heldBy(this.ctx.held().types.get(e.object));
+      if (holder !== undefined && typeof holder !== "string")
+        declared = this.typing().field(holder, e.name)?.type;
+    }
+    const r = recOf(this.typing(), declared);
+    if (r?.kind !== "ref" || !r.mutable) return undefined;
+    const over = this.heldBy(read);
+    return over !== undefined && kindOf(this.typing(), over) === "union"
+      ? over
+      : undefined;
+  }
+
+  // The error for changing a field of a union that has no one place.
+  unionWrite(
+    this: Mut<this>,
+    target: Ref<Extract<Expr, { kind: "member" }>>,
+    union: Type,
+    action: string,
+  ): CompileError {
+    const shown = this.typing().show(union);
+    const r = recOf(this.typing(), union);
+    if (r?.kind === "union" && r.members.includes("null"))
+      return catalogued(
+        "E0109",
+        "unions.throughNullable",
+        [action, target.name, shown],
+        target.start,
+        target.end,
+      );
+    // A `Mut` is what lets the caller see the change, so it is not to be declared as anything else.
+    const one =
+      this.copiedMut(target.object) !== undefined
+        ? ""
+        : declareAs(this.ctx.tables().typing, union, target.object, true);
+    return action === "assign to"
+      ? catalogued(
+          "E0109",
+          "expr.assignThroughUnion",
+          [target.name, shown, one],
+          target.start,
+          target.end,
+        )
+      : catalogued(
+          "E0109",
+          "unions.throughUnion",
+          [action, target.name, shown, one],
+          target.start,
+          target.end,
+        );
   }
 
   // What a value is, through a reference to it, lowered.
@@ -992,7 +1078,9 @@ export class Expecting<C extends Context> {
       e.callee.kind === "member" &&
       (e.callee.name === "filter" ||
         e.callee.name === "find" ||
-        e.callee.name === "findLast")
+        e.callee.name === "findLast" ||
+        e.callee.name === "map" ||
+        e.callee.name === "concat")
     )
       this.ctx.exprsState.wanted.setId(e.id, t);
     // `Object.fromEntries(...)` where a dictionary is expected makes that dictionary.
@@ -1034,13 +1122,15 @@ export class Expecting<C extends Context> {
           if (chooses(e.left)) this.ctx.expect(e.left, t);
           if (chooses(e.right)) this.ctx.expect(e.right, t);
         }
-      }
+      } else if (SHEDDING.has(kindOf(this.typing(), lent) ?? ""))
+        this.ctx.exprsState.wanted.setId(e.id, t);
     }
     if (e.kind === "conditional") {
       this.ctx.expect(e.then, t);
       this.ctx.expect(e.else, t);
     }
     if (e.kind === "unsafe") this.ctx.expect(e.expr, t);
+    if (e.kind === "nonNull" && chooses(e.expr)) this.ctx.expect(e.expr, t);
     if (e.kind === "match") for (const arm of e.arms) this.expectArm(arm, t);
     if (e.kind === "pipe") this.ctx.expect(e.body, t);
     // An object literal where a union is expected is expected to be the member it names: the one
@@ -1080,17 +1170,37 @@ export class Expecting<C extends Context> {
     else this.expectEnumBuilt(e, t);
   }
 
+  // Whether a value is or holds one that what it is written in types: a `new Map` or `new Set`
+  // with no type arguments, or a data-carrying enum's member.
+  untold(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind === "new")
+      return (
+        e.typeArgs.length === 0 &&
+        e.callee.kind === "ident" &&
+        (e.callee.name === "Map" || e.callee.name === "Set")
+      );
+    if (e.kind === "object")
+      return e.props.some((p) => p.kind === "property" && this.untold(p.value));
+    if (e.kind === "array")
+      return e.elements.some((x) => x !== undefined && this.untold(x));
+    if (e.kind === "conditional")
+      return this.untold(e.then) || this.untold(e.else);
+    return this.enumBuilt(e.kind === "call" ? e.callee : e);
+  }
+
+  // Whether an expression names a data-carrying enum's member.
+  private enumBuilt(this: Mut<this>, built: Ref<Expr>): boolean {
+    return (
+      built.kind === "member" &&
+      built.object.kind === "ident" &&
+      this.ctx.lookup(built.object.name, undefined) === undefined &&
+      this.ctx.enums().get(built.object.name)?.data !== undefined
+    );
+  }
+
   // A data-carrying enum's member, written or called, takes its type arguments from `t`.
   private expectEnumBuilt(this: Mut<this>, built: Ref<Expr>, t: Type): void {
-    if (
-      built.kind !== "member" ||
-      built.object.kind !== "ident" ||
-      this.ctx.lookup(built.object.name, undefined) !== undefined
-    )
-      return;
-    const named = this.ctx.enums().get(built.object.name);
-    if (named !== undefined && named.data !== undefined)
-      this.ctx.exprsState.wanted.setId(built.id, t);
+    if (this.enumBuilt(built)) this.ctx.exprsState.wanted.setId(built.id, t);
   }
 
   // The elements of a tuple literal, written as an array or an object, each expected to be its own.
@@ -1150,8 +1260,7 @@ export class Expecting<C extends Context> {
 
   // The type of `e`, one of several values a cast chooses from: a number literal takes the type it is
   // cast to, since as an i64 or an f64 it would be another member of their union, which the cast
-  // refuses as the program runs. Not when nothing `beside` it is of that type, which the cast
-  // refuses while compiling.
+  // refuses as the program runs. Not beside numbers of other types only, which the cast converts.
   /** @throws {CompileError} */
   asCast(this: Mut<this>, e: Ref<Expr>, type: Type, beside: Ref<Type[]>): Type {
     const to = this.ctx.exprsState.castAs.get(e.id);
@@ -1163,12 +1272,30 @@ export class Expecting<C extends Context> {
       for (const m of membersOf(this.typing(), lowered))
         if (m !== "null") held.push(m);
     }
-    if (held.length > 0 && !held.includes(to)) return type;
+    if (!held.includes(to) && held.some((m) => this.typing().castsTo(m, to)))
+      return type;
     const whole = e.kind === "conditional" || e.kind === "match";
     return (whole || this.ctx.literalOnly(e, isFloat(to))) &&
       this.ctx.adapt(e, to)
       ? to
       : type;
+  }
+
+  // Notes that each choice `e` makes goes to a parameter written as `t`, which its sides are lent or
+  // made without being expected to be one: the parameter also takes a value with more fields.
+  meetsDeclared(this: Mut<this>, e: Ref<Expr>, t: Type): void {
+    if (e.kind === "nonNull" || e.kind === "unsafe")
+      this.meetsDeclared(e.expr, t);
+    if (e.kind === "conditional") {
+      this.ctx.exprsState.wanted.setId(e.id, t);
+      this.meetsDeclared(e.then, t);
+      this.meetsDeclared(e.else, t);
+    }
+    if (e.kind === "binary" && e.op === "??") {
+      this.ctx.exprsState.wanted.setId(e.id, t);
+      this.meetsDeclared(e.left, t);
+      this.meetsDeclared(e.right, t);
+    }
   }
 
   // Each value a match arm gives is expected to be `t`: its body, or each `return` in its block,
@@ -1494,6 +1621,8 @@ export class Expecting<C extends Context> {
     wanted: boolean,
   ): Type {
     const subject = this.ctx.read(e.subject);
+    if (e.arms.every((a) => asksKind(a.pattern)))
+      this.ctx.numberUnread(e.subject.id);
     const chosen = this.choosesPlace(cloneExpr(e.subject));
     const checkingNow = this.ctx.checking();
     const tbNow = this.ctx.tables();
@@ -2378,15 +2507,20 @@ export class Expecting<C extends Context> {
           }
         }
         const v = variantNamed(this.typing(), members, p.name);
-        const named =
+        const among =
           v === undefined ? this.classAmong(members, p.name) : undefined;
-        if (named !== undefined) {
+        if (among !== undefined) {
+          const { named, shapes } = among;
+          testsDyns(this.ctx, type, named, "expr.classPatternDyn", {
+            start: p.start,
+            end: p.end,
+          });
           // `Circle({ radius })` is an object pattern that tests for one class of the union.
           const count: usize = p.args !== undefined ? p.args.length : 0;
           if (count === 0 || (count === 1 && p.args![0]!.kind === "wildcard")) {
             this.recordPattern(p, type, {
               kind: "object",
-              shapes: [named],
+              shapes,
               fields: [],
             });
             return;
@@ -2408,7 +2542,7 @@ export class Expecting<C extends Context> {
               p.start,
               p.end,
             );
-          const test = this.objectTest(inner, [named], type, borrowing, noMove);
+          const test = this.objectTest(inner, shapes, type, borrowing, noMove);
           {
             this.recordPattern(p, type, test);
             return;
@@ -2649,6 +2783,21 @@ export class Expecting<C extends Context> {
     let shapes: Type[] = [];
     for (const m of members) if (this.shapeMatches(m, p, keys)) shapes.push(m);
     if (shapes.length === 0) throw this.neverMatches(p, type);
+    // A Dyn's fields are read by calls, which a pattern doesn't make, so one it would match is
+    // refused rather than passed over.
+    for (const m of members) {
+      const r = recOf(this.typing(), m);
+      if (r?.kind !== "dyn") continue;
+      const fields = this.typing().fieldsOf(r.of);
+      if (this.holdsFields(fields, p, keys))
+        throw catalogued(
+          "E0607",
+          "expr.objectPatternDyn",
+          [this.typing().show(m)],
+          p.start,
+          p.end,
+        );
+    }
     let cantMove = noMove || shapes.length > 1;
     if (!cantMove && shapes.length === 1) {
       const lowShape = this.ctx.tables().typing.lower(shapes[0]!);
@@ -2776,17 +2925,28 @@ export class Expecting<C extends Context> {
     return this.ctx.tables().typing.objectType(fields);
   }
 
-  // The class among a type's members that a pattern names.
+  // The class a pattern names, and the members among a type's that are one, itself or through their
+  // bases, as `instanceof` tells.
   private classAmong(
     members: Ref<Type[]>,
     name: string,
-  ): ClassType | undefined {
+  ): { named: ClassType; shapes: Type[] } | undefined {
+    let named: ClassType | undefined = undefined;
+    let shapes: Type[] = [];
     for (const m of members) {
-      const r = recOf(this.typing(), m);
-      if (r?.kind === "class" && (r.name === name || r.generic?.name === name))
-        return m as ClassType;
+      let c: Type | undefined = m;
+      while (c !== undefined) {
+        const r = recOf(this.typing(), c);
+        if (r?.kind !== "class") break;
+        if (r.name === name || r.generic?.name === name) {
+          named = c as ClassType;
+          shapes.push(m);
+          break;
+        }
+        c = r.base;
+      }
     }
-    return undefined;
+    return named !== undefined ? { named, shapes } : undefined;
   }
 
   // Whether a member of a matched union can meet an object pattern: it holds every field the
@@ -2812,6 +2972,17 @@ export class Expecting<C extends Context> {
     ))
       return false;
     const fields = objectFields(this.ctx.tables().typing, m as Shape);
+    return this.holdsFields(fields, p, keys);
+  }
+
+  // Whether `fields` are all those an object pattern names, none a literal the pattern's literal
+  // contradicts.
+  private holdsFields(
+    this: Mut<this>,
+    fields: Ref<Field[]>,
+    p: Ref<Extract<Pattern, { kind: "object" }>>,
+    keys: Ref<string[]>,
+  ): boolean {
     for (let i: usize = 0; i < p.props.length; i++) {
       const field = fields.find((f) => f.name === keys[i]);
       if (
@@ -3925,4 +4096,12 @@ export class Expecting<C extends Context> {
     }
     return parts;
   }
+}
+
+// Whether a pattern takes no number out of what it is tried on, asking only what kind of value it is.
+function asksKind(p: Ref<Pattern>): boolean {
+  if (p.kind === "wildcard") return true;
+  if (p.kind !== "literal") return false;
+  const kind = p.value.kind;
+  return kind === "string" || kind === "bool" || kind === "null";
 }

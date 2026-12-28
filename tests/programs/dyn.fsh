@@ -349,6 +349,134 @@ function main() {
 interface Shape { area(): i64; }
 class Sq { s: string; constructor(s: string) { this.s = s; } area(): i64 { return this.s.length as i64; } }
 function main() { const a: Dyn<Shape> = new Sq("a" + ""); console.log(a instanceof Sq); }
+// case: dyn_instanceof_nullable
+// error: a 'Dyn<Shape>' keeps no record of its value's class, so 'instanceof' can't test it; add a method to the interface that says
+interface Shape { area(): i64; }
+class Sq { n: i64 = 4; area(): i64 { return this.n; } }
+class Dot { area(): i64 { return 0; } }
+function isSq(s: Dyn<Shape> | null): boolean { return s instanceof Sq; }
+function main() { console.log(isSq(new Sq())); }
+// case: dyn_instanceof_or_else
+// error: a 'Dyn<Shape>' keeps no record of its value's class, so 'instanceof' can't test it; add a method to the interface that says
+interface Shape { area(): i64; }
+class Sq { n: i64 = 4; area(): i64 { return this.n; } }
+class Dot { area(): i64 { return 0; } }
+function isSq(s: Dyn<Shape> | null, c: boolean): boolean {
+  const r = s ?? (c ? new Sq() : new Dot());
+  return r instanceof Sq;
+}
+function main() { console.log(isSq(null, true)); }
+// case: dyn_instanceof_base
+// error: a 'Dyn<Shape>' keeps no record of its value's class
+interface Shape { area(): i64; }
+class Sq { n: i64 = 4; area(): i64 { return this.n; } }
+class Dot { area(): i64 { return 0; } }
+class Named { name: string = "n"; }
+class NamedSq extends Named { area(): i64 { return 1; } }
+function isNamed(s: Dyn<Shape> | Named): boolean { return s instanceof Named; }
+function main() {
+  const s: Dyn<Shape> = new NamedSq();
+  console.log(isNamed(s));
+}
+// case: dyn_instanceof_type_argument
+// error: a 'Dyn<Shape>' keeps no record of its value's class
+interface Shape { area(): i64; }
+class Sq { n: i64 = 4; area(): i64 { return this.n; } }
+class Dot { area(): i64 { return 0; } }
+function isSq<T>(v: T): boolean { return v instanceof Sq; }
+function main() {
+  const s: Dyn<Shape> | null = new Sq();
+  console.log(isSq(s));
+}
+// case: dyn_instanceof_recursive
+// error: a 'Dyn<Shape>' keeps no record of its value's class
+interface Shape { area(): i64; }
+class Sq { n: i64 = 4; area(): i64 { return this.n; } }
+class Dot { area(): i64 { return 0; } }
+type Tree = Dyn<Shape> | null | Tree[];
+function isSq(t: Tree): boolean { return t instanceof Sq; }
+function main() {
+  const s: Dyn<Shape> = new Sq();
+  console.log(isSq(s));
+}
+// case: dyn_instanceof_wider
+// error: a 'Dyn<Get<i64>>' keeps no record of its value's class
+type Low = i64 & Range<0, 5>;
+interface Get<T> { get(): T; }
+class One { x: Low = 1; get(): Low { return this.x; } }
+function isOne(g: Dyn<Get<i64>> | null): boolean { return g instanceof One; }
+function main() {
+  const s: Dyn<Get<Low>> = new One();
+  console.log(s.get(), isOne(null));
+}
+// case: dyn_is_error_nullable
+// error: a 'Dyn<Told>' keeps no record of its value's class, so 'Error.isError' can't test it
+interface Told { message: string; }
+function failed(t: Dyn<Told> | null): boolean { return Error.isError(t); }
+function main() { console.log(failed(new TypeError("x"))); }
+// case: dyn_beside_a_class_it_never_holds
+// expect: 4 no
+// expect: false true
+// expect: false true
+interface Shape { area(): i64; }
+class Sq { n: i64 = 4; area(): i64 { return this.n; } }
+class Dot { area(): i64 { return 0; } }
+function text(s: Dyn<Shape> | Error): string {
+  if (s instanceof Error) return s.message;
+  return String(s.area());
+}
+function failed(s: Dyn<Shape> | Error): boolean { return Error.isError(s); }
+function isDot(s: Dyn<Shape> | Dot): boolean { return s instanceof Dot; }
+function main() {
+  const shape = (): Dyn<Shape> => new Sq();
+  console.log(text(shape()), text(new Error("no")));
+  console.log(failed(shape()), failed(new Error("no")));
+  console.log(isDot(shape()), isDot(new Dot()));
+}
+// case: dyn_class_pattern
+// error: a 'Dyn<Shape>' keeps no record of its value's class, so a pattern naming a class can't test it; add a method to the interface that says
+interface Shape { n: i64; area(): i64; }
+class Sq { n: i64 = 4; area(): i64 { return this.n; } }
+class Named { name: string = "n"; }
+class NamedSq extends Named { n: i64 = 1; area(): i64 { return 1; } }
+function name(s: Dyn<Shape> | Named): string {
+  return match (s) { case Named({ name }) => name, case _ => "none" };
+}
+function main() {
+  const s: Dyn<Shape> = new NamedSq();
+  console.log(name(s));
+}
+// case: dyn_object_pattern
+// error: a 'Dyn<Shape>' has the fields this pattern names, but a pattern can't read them through a Dyn; name the class the pattern is for, as in 'Circle({ radius })'
+interface Shape { n: i64; area(): i64; }
+class Sq { n: i64 = 4; area(): i64 { return this.n; } }
+class Named { name: string = "n"; }
+class NamedSq extends Named { n: i64 = 1; area(): i64 { return 1; } }
+function n(s: Dyn<Shape> | Sq): i64 {
+  return match (s) { case { n } => n, case _ => 0 };
+}
+function main() {
+  const s: Dyn<Shape> = new NamedSq();
+  console.log(n(s));
+}
+// case: dyn_beside_a_matched_class
+// expect: n none
+// expect: n none
+interface Shape { n: i64; area(): i64; }
+class Sq { n: i64 = 4; area(): i64 { return this.n; } }
+class Named { name: string = "n"; }
+class NamedSq extends Named { n: i64 = 1; area(): i64 { return 1; } }
+function name(s: Dyn<Shape> | Named): string {
+  return match (s) { case Named({ name }) => name, case _ => "none" };
+}
+function given(s: Dyn<Shape> | Named): string {
+  return match (s) { case { name } => name, case _ => "none" };
+}
+function main() {
+  const shape = (): Dyn<Shape> => new Sq();
+  console.log(name(new Named()), name(shape()));
+  console.log(given(new Named()), given(shape()));
+}
 // case: dyn_interface_result
 // error: 'make' returns the interface type 'Shape', which each type implementing 'Factory' gives its own way, so a Dyn can't call it; have it return 'Dyn<Shape>'
 interface Shape {
@@ -993,7 +1121,7 @@ function main(): void {
 // A value keeps the member it went into a union as while a release build runs a call, through a
 // '?:' and an 'as', beside a class its Dyn holds.
 // mode: release
-// expect: 20 30 1
+// expect: ks1 b1 b1
 // expect: 5
 // expect: n1 btrue nil bfalse
 interface Named {
@@ -1019,18 +1147,18 @@ class KS extends K {
 type Beside = Dyn<Named> | K;
 type Two = Dyn<Named> | Dyn<Sized>;
 type Num = boolean | 1 | 2 | null;
-function beside(n: i64): i64 {
+function beside(n: i64): string {
   const u: Beside = new KS("b");
-  return u instanceof K ? n : 20;
+  return (u as Dyn<Named>).name() + n;
 }
-function boxed(n: i64): i64 {
+function boxed(n: i64): string {
   const d: Dyn<Named> = new K("b");
   const u: Beside = d;
-  return u instanceof K ? n : 30;
+  return (u as Dyn<Named>).name() + n;
 }
-function plain(n: i64): i64 {
+function plain(n: i64): string {
   const u: Beside = new K("b");
-  return u instanceof K ? n : 40;
+  return (u as K).s + n;
 }
 function two(n: i64): Two {
   const d: Dyn<Named> = new K("b");
@@ -1060,7 +1188,7 @@ function main(): void {
   console.log(widened(0), widened(1), widened(2), widened(3));
 }
 // case: union_member_kept_comptime
-// expect: 20 30 1
+// expect: dyn1 dyn1 b1
 // expect: 5
 // expect: n1 btrue nil bfalse
 interface Named {
@@ -1086,18 +1214,20 @@ class KS extends K {
 type Beside = Dyn<Named> | K;
 type Two = Dyn<Named> | Dyn<Sized>;
 type Num = boolean | 1 | 2 | null;
-function beside(n: i64): i64 {
+function beside(n: i64): string {
   const u: Beside = new KS("b");
-  return u instanceof K ? n : 20;
+  const kept = u as Dyn<Named>;
+  return `dyn${n}`;
 }
-function boxed(n: i64): i64 {
+function boxed(n: i64): string {
   const d: Dyn<Named> = new K("b");
   const u: Beside = d;
-  return u instanceof K ? n : 30;
+  const kept = u as Dyn<Named>;
+  return `dyn${n}`;
 }
-function plain(n: i64): i64 {
+function plain(n: i64): string {
   const u: Beside = new K("b");
-  return u instanceof K ? n : 40;
+  return (u as K).s + n;
 }
 function two(n: i64): Two {
   const d: Dyn<Named> = new K("b");
@@ -2442,3 +2572,55 @@ function main() {
   put<string | null>(b, null);
   console.log(b.v);
 }
+// case: dyn_instanceof_map
+interface Sh { area(): i64; }
+class M extends Map<string, i64> {
+  area(): i64 { return 3; }
+}
+
+function f(u: Dyn<Sh> | null): boolean { return u instanceof Map; }
+
+function main() {
+  const s: Dyn<Sh> = new M();
+  console.log(f(s));
+}
+// error: a 'Dyn<Sh>' keeps no record of its value's class, so 'instanceof' can't test it
+// case: dyn_instanceof_another_instance_of_a_generic
+// error: a 'P<i64>' goes in a 'Dyn<Shape>' here
+interface Shape { area(): i64; }
+class P<T> { v: T; constructor(v: T) { this.v = v; } area(): i64 { return 1; } }
+function f(s: Dyn<Shape> | P<string>): boolean { return s instanceof P; }
+function main() { const b: Dyn<Shape> = new P<i64>(3); console.log(f(b)); }
+// case: dyn_instanceof_generic_through_a_base
+// error: a 'Q' goes in a 'Dyn<Shape>' here
+interface Shape { area(): i64; }
+class P<T> { v: T; constructor(v: T) { this.v = v; } area(): i64 { return 1; } }
+class Q extends P<i64> { constructor() { super(1); } }
+function f(s: Dyn<Shape> | P<string>): boolean { return s instanceof P; }
+function main() { const b: Dyn<Shape> = new Q(); console.log(f(b)); }
+// case: dyn_generic_class_pattern_of_another_instance
+// error: a 'P<i64>' goes in a 'Dyn<Shape>' here
+interface Shape { area(): i64; }
+class P<T> { v: T; constructor(v: T) { this.v = v; } area(): i64 { return 1; } }
+function f(s: Dyn<Shape> | P<string>): i64 { return match (s) { case P(_) => 1, case _ => 0 }; }
+function main() { const b: Dyn<Shape> = new P<i64>(3); console.log(f(b), f(new P<string>("a"))); }
+// case: dyn_instanceof_generic_not_stored
+// A generic class no Dyn is given an instance of is still told apart.
+// expect: false true 0 1
+interface Shape { area(): i64; }
+class P<T> { v: T; constructor(v: T) { this.v = v; } area(): i64 { return 1; } }
+class O<T> { v: T; constructor(v: T) { this.v = v; } area(): i64 { return 2; } }
+function f(s: Dyn<Shape> | P<string>): boolean { return s instanceof P; }
+function g(s: Dyn<Shape> | P<string>): i64 { return match (s) { case P(_) => 1, case _ => 0 }; }
+function main() {
+  const b: Dyn<Shape> = new O<i64>(3);
+  const c: Dyn<Shape> = new O<i64>(3);
+  console.log(f(b), f(new P<string>("a" + "")), g(c), g(new P<string>("a" + "")));
+}
+// case: dyn_instanceof_names_the_first_store
+// error: :6:45: note: a 'Sq' goes in a 'Dyn<Shape>' here
+interface Shape { area(): i64; }
+class Sq { n: i64 = 4; area(): i64 { return this.n; } }
+class Dot { area(): i64 { return 0; } }
+function f(s: Dyn<Shape> | Sq): boolean { return s instanceof Sq; }
+function main() { const xs: Dyn<Shape>[] = [new Sq()]; const ys: Dyn<Shape>[] = [new Sq()]; console.log(f(new Dot()), xs.length, ys.length); }

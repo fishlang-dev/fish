@@ -203,7 +203,7 @@ function later<U extends H>(u: U): i64 {
 }
 // expect: 7 7 3
 // case: generic_bound_union_write
-// A write through a type parameter whose concrete type is a union has to narrow it first.
+// A write through a type parameter whose concrete type is a union reaches the field each member holds.
 type A = { kind: 1; a: i64 }
 type B = { kind: 2; a: i64; b: i64 }
 
@@ -215,9 +215,10 @@ function put<T extends { a: i64 }>(t: T): i64 {
 
 function main() {
   const x: A | B = { kind: 2, a: 5, b: 1 }
-  print(put(x))
+  const y: A | B = { kind: 1, a: 6 }
+  print(put(x), put(y))
 }
-// error: can't assign to 'a' through
+// expect: 9 9
 // case: generic_bound_view
 // A generic body is checked against its bounds, and every instance reads through them the
 // same way, whatever concrete type it holds.
@@ -1756,3 +1757,110 @@ function main(): void {
 // expect: a 1
 // expect: 3
 // expect: 3 1
+// case: generic_pass_bound_with_optional
+// A type parameter's value goes where its bound is taken, though its type leaves out a field.
+type Small = { message: string; code?: i64 }
+type Deep = { small: Small; tag?: string }
+class Kept {
+  text: string
+  constructor(e: Small) { this.text = said(e) }
+  add(e: Small): string { return `${this.text} + ${said(e)}` }
+  static of(e: Small): Kept { return new Kept(e) }
+}
+function said(e: Small): string { return `${e.message} ${e.code ?? -1}` }
+function deep(e: Deep): string { return `${said(e.small)} ${e.tag ?? "none"}` }
+function direct<T extends Small>(x: T): string { return said(x) }
+function further<T extends Small>(x: T): string { return direct(x) }
+function made<T extends Small>(x: T): string { return Kept.of(x).text }
+function added<T extends Small>(x: T): string { return new Kept({ message: "k", code: 1 }).add(x) }
+function nested<T extends Deep>(x: T): string { return deep(x) }
+type Tagged = { kind: "a"; message: string; code: i64 } | { kind: "b"; message: string }
+function main() {
+  const tagged: Tagged[] = [{ kind: "a", message: "f", code: 3 }, { kind: "b", message: "f" }]
+  for (const x of tagged) print(direct(x.clone()))
+  print(direct({ message: "a" }), direct({ message: "a", code: 7 }), direct({ code: 8, extra: true, message: "a" }))
+  print(further({ message: "b" }), made({ message: "c" }), added({ message: "d" }))
+  print(nested({ small: { message: "e" } }), nested({ small: { message: "e", code: 2 }, tag: "t" }))
+}
+// expect: f 3
+// expect: f -1
+// expect: a -1 a 7 a 8
+// expect: b -1 c -1 k 1 + d -1
+// expect: e -1 none e 2 t
+
+// case: generic_lend_leaving_out_optional
+type S = { message: string; code?: i64 }
+function size(e: Ref<S>): string { return `${e.message.length} ${e.code ?? -1}` }
+function bump(e: Mut<S>): void { e.message += "!" }
+function lent<T extends S>(x: Ref<T>): string { return size(x) }
+function changed<T extends S>(x: Mut<T>): void { bump(x) }
+class Box<T extends S> { constructor(public v: T) {} size(): string { return size(this.v) } }
+function main() {
+  print(lent({ message: "abc" }), lent({ message: "ab", code: 4 }))
+  let o = { message: "abc" }
+  changed(o)
+  print(o.message, new Box({ message: "a" }).size())
+}
+// expect: 3 -1 2 4
+// expect: abc! 1 -1
+
+// case: generic_read_left_out_optional
+type S = { message: string; code?: i64; note?: string; deep?: { a: i64 } }
+class Box<T extends S> { constructor(public v: T) {} read(): i64 { return this.v.code ?? -7 } }
+function said<T extends S>(x: T): T { print("said"); return x }
+function defaults<T extends S>(x: T): string { const { code = 42, note = "none" } = x; return `${code} ${note}` }
+function deep<T extends S>(x: T): i64 { const { deep } = x; return deep?.a ?? 5 }
+function direct<T extends S>(x: T): i64 { return x.code ?? 9 }
+function upper<T extends S>(x: Ref<T>): string { return x.note?.toUpperCase() ?? "no note" }
+function tested<T extends S>(x: Ref<T>): i64 { if (x.code !== undefined) return x.code; return 0 }
+function called<T extends S>(x: T): i64 { return said(x).code ?? 7 }
+function raised<T extends S>(x: Mut<T>): string { if (x.code !== undefined) x.code += 1; return `${x.code ?? 0}` }
+function pushed<T extends { message: string; tags?: string[] }>(x: Mut<T>): string { x.tags?.push("t"); return (x.tags ?? ["none"]).join("-") }
+class Plain { message = "p" }
+type Tagged = { kind: "a"; message: string; code: i64; note: string } | { kind: "b"; message: string }
+function main() {
+  let [bare, listed] = [{ message: "b" }, { message: "b", tags: ["a"] }]
+  print(pushed(bare), pushed(listed), direct(new Plain()), upper(new Plain()))
+  print(new Box({ message: "b" }).read(), defaults({ message: "b" }), deep({ message: "b" }), direct({ message: "b" }))
+  print(upper({ message: "b" }), tested({ message: "b" }), called({ message: "b" }))
+  let [none, some] = [{ message: "b" }, { message: "b", code: 1 }]
+  print(raised(none), raised(some))
+  const tagged: Tagged[] = [{ kind: "a", message: "m", code: 3, note: "n" }, { kind: "b", message: "m" }]
+  for (const x of tagged) print(direct(x.clone()), upper(x), tested(x), defaults(x.clone()))
+}
+// expect: none a-t 9 no note
+// expect: -7 42 none 5 9
+// expect: said
+// expect: no note 0 7
+// expect: 0 2
+// expect: 3 N 3 3 n
+// expect: 9 no note 0 42 none
+
+// case: generic_write_left_out_optional
+type S = { message: string; code?: i64 }
+function set(e: Mut<S>): void { e.code = 4 }
+function f<T extends S>(x: Mut<T>): void { set(x) }
+function main() {
+  let o = { message: "abc" }
+  f(o)
+}
+// error: cannot assign to 'e.code' here: in this call 'e' is a '{ message: string }', which has no 'code' to change; pass a value whose type has 'code'
+
+// case: generic_lend_left_out_optional_guarded
+type S = { message: string; code?: i64; tags?: string[] }
+class Plain { message = "p" }
+function inc(n: Mut<i64>): void { n += 1 }
+function add(t: Mut<string[]>): void { t.push("z") }
+function number<T extends S>(x: Mut<T>): void { if (x.code !== undefined) inc(x.code) }
+function list<T extends S>(x: Mut<T>): void { if (x.tags !== undefined) add(x.tags) }
+function named<T extends S>(x: Mut<T>): void { if (x.tags !== undefined) { const t: Mut<string[]> = x.tags; t.push("k") } }
+function through(e: Mut<S>): void { if (e.tags !== undefined) add(e.tags) }
+function all<T extends S>(x: Mut<T>): void { number(x); list(x); named(x); through(x) }
+function main() {
+  let [bare, full, plain] = [{ message: "m" }, { message: "m", code: 1, tags: ["t"] }, new Plain()]
+  all(bare)
+  all(full)
+  all(plain)
+  print(bare.message, full.code, full.tags.join("-"), plain.message)
+}
+// expect: m 2 t-z-k-z p

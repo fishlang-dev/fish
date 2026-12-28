@@ -47,6 +47,7 @@ import {
   type Type,
   type Typing,
 } from "./typing.fsh";
+import { declareAs } from "./unions.fsh";
 import { innerOf, partOf } from "./places.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { Expressions } from "./values.fsh";
@@ -62,6 +63,7 @@ import {
   isRefType,
   kindOf,
   MAP_CHANGES,
+  paramBound,
   PART,
   recOf,
   SUBARRAY_WRITES,
@@ -74,6 +76,7 @@ import {
   arrayPatternOf,
   defaultTarget,
   factIn,
+  addTold,
   keyId,
   keyText,
   letOf,
@@ -2032,7 +2035,14 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     if (pattern.kind === "object") {
       // A union of objects, as `as const` rows give, is read field by field, each field the union
       // of its members', as a member read of it is.
-      const members = w?.kind === "union" ? w.members.slice() : [whole];
+      const typing: Ref<Typing> = this.host.cx.tables.typing;
+      const members =
+        w?.kind === "union"
+          ? w.members.map((m) => {
+              const b = paramBound(typing, m);
+              return kindOf(typing, b) === "object" ? b! : m;
+            })
+          : [whole];
       if (
         !members.every(
           (m) =>
@@ -2112,10 +2122,9 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         );
       }
       if (pattern.rest !== undefined && w?.kind === "union")
-        throw unsupported(
-          "unsupported.restPatternsOverUnionObjects",
-          pattern.rest!,
-        );
+        throw unsupported("destructuring.restOverUnion", pattern.rest!, [
+          declareAs(this.host.cx.tables.typing, whole, undefined),
+        ]);
       if (pattern.rest !== undefined && w?.kind === "interface")
         throw unsupported(
           "unsupported.restPatternsOverInterfaceFields",
@@ -2484,7 +2493,10 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       throw catalogued(
         "E0003",
         "destructuring.arrayPattern",
-        [this.host.cx.tables.typing.show(destructuring)],
+        [
+          this.host.cx.tables.typing.show(destructuring),
+          declareAs(this.host.cx.tables.typing, destructuring, undefined),
+        ],
         pattern.start,
         pattern.end,
       );
@@ -3509,7 +3521,17 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         );
       if (types.length === 0) continue;
       const t = this.host.cx.tables.typing.unionType(types);
-      if (t !== declared) out.set(id, t);
+      if (t === declared) continue;
+      out.set(id, t);
+      // Each end's type stays with the calls that told of it.
+      for (const [leaves, ends, proved] of branches) {
+        if (leaves) continue;
+        if (ends.has(id)) addTold(out, id, ends);
+        else {
+          for (const f of entry) addTold(out, id, f);
+          addTold(out, id, proved);
+        }
+      }
     }
     return out;
   }

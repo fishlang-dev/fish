@@ -64,8 +64,11 @@ export function refuseHandedOn(
     const body = bodyOf(tables.arenas, i);
     const type = body.self?.type;
     if (type === undefined || !bases.has(type!)) continue;
-    const handed = handedOn(tables.arenas, i);
-    let runs: InstanceId[] = [id];
+    const own = withClosures(tables.arenas, id);
+    const handed = firstIn(own, (k) =>
+      handedOn(tables.arenas, tables.arenas.instanceOf(k)),
+    );
+    let runs = own.slice();
     if (handed !== undefined) {
       runs = reached(tables.arenas, id);
       if (outlives(tables, i, runs, type!)) runs = [...compiled];
@@ -83,7 +86,9 @@ export function refuseHandedOn(
         !throughSuper(tables.arenas, id, compiled)
       )
         continue;
-      const made = unwritten(tables.arenas, i, o.name);
+      const made = firstIn(own, (k) =>
+        unwritten(tables.arenas, tables.arenas.instanceOf(k), o.name),
+      );
       if (handed === undefined && made === undefined) continue;
       if (!runs.some((r) => runsOver(tables, r, o, type!))) continue;
       const at: Ref<Span> = handed !== undefined ? handed! : made!;
@@ -229,6 +234,28 @@ function throughSuper(
     });
   }
   return found;
+}
+
+// A member and the closures written in it, whose own trees hold what a pattern or a loop over
+// `this` was lowered to.
+function withClosures(arenas: Ref<Arenas>, of: InstanceId): InstanceId[] {
+  let out: InstanceId[] = [of];
+  for (let k: usize = 0; k < out.length; k++) {
+    const inner = arenas.instanceOf(out[k]!).inner;
+    if (inner !== undefined) out.push(...inner!);
+  }
+  return out;
+}
+
+function firstIn(
+  ids: Ref<InstanceId[]>,
+  at: (id: InstanceId) => Span | undefined,
+): Span | undefined {
+  for (const id of ids) {
+    const found = at(id);
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }
 
 // Where a member first hands on its `this`, or a copy of it, rather than naming a member of it.

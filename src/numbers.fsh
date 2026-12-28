@@ -130,7 +130,11 @@ export class Numbers<H extends CodegenHost> {
   ): boolean {
     if (this.widens(e) || this.host.tables.numericAs.has(e)) return false;
     const from = this.host.coercionAt(e.expr) ?? this.host.typeAt(e.expr)!;
-    return this.host.kindOf(from) === "union";
+    return (
+      this.host.kindOf(from) === "union" &&
+      (new Transfers(this.host).refinedAt(e) !== undefined ||
+        !this.host.tables.typing.castConverts(from, this.host.typeAt(e)!))
+    );
   }
 
   widens(

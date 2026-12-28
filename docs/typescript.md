@@ -104,6 +104,50 @@ true
 true
 ```
 
+## `as` converts numbers and checks the rest
+
+In TypeScript `as` only changes what the checker believes. In Fish it changes the value, or checks it
+as the program runs:
+
+- A number becomes the type you name. An integer keeps its low bits, so an `i64` of 300 becomes 44 as
+  a `u8`. A float drops its fraction and stops at the nearest value the type holds, so an `f64` of
+  300.0 becomes 255.
+- A union cast to a number converts whichever number it holds in the same way. Text, `null`, a boolean
+  or an object in it panics, and the cast is refused while compiling unless the union has the type you
+  name among its members. A union of numbers alone casts to any number type.
+- A union cast to a union with one number type converts its numbers to that type and keeps the other
+  members. Every member you name must be one the union has, so `i32 | i64` as `i64 | null` is refused
+  while compiling. So is a number that is none of several number types you name.
+- A cast to a refinement, such as `i64 & Range<0, 100>`, panics when the value is outside it. A union
+  is only checked: another kind of number than the refinement's own panics rather than being
+  converted.
+
+```ts run
+function byte(x: u8 | i64 | f64 | string): u8 {
+  return x as u8;
+}
+
+function whole(x: i32 | i64 | null): i64 | null {
+  return x as i64 | null;
+}
+
+function main() {
+  console.log(byte(300), byte(300.0), byte(2.9));
+  console.log(whole(4 as i32), whole(null));
+}
+```
+
+```text
+44 255 2
+4 null
+```
+
+`byte("7")` compiles and panics, since text isn't a number: use `parseInt` for that.
+
+JavaScript has one kind of number, so in a js build nothing tells the `300` in `i64 | f64` from the
+`300.0`. A cast there whose answer depends on which it is, such as `byte`'s, is refused while
+compiling. Cast to `f64` or `i64` first to say which you mean, as in `(x as f64) as u8`.
+
 ## Templates write strings, numbers, booleans and bigints
 
 A template, `+` with a string and `String()` take a value of these types, or of a union made only of
@@ -149,6 +193,9 @@ function main() {
 grace
 no match
 ```
+
+A `match` pattern naming a class takes instances of its subclasses too, as `instanceof` does, so put
+the subclass's `case` first.
 
 ## Promises are lazy
 

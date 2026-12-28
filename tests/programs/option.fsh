@@ -580,3 +580,163 @@ function main(): void {
     console.log(one, two, three, four);
   }
 }
+
+// case: or_else_choice_with_one_side_that_fits
+// expect: 5 q 8
+// expect: null four 7
+// expect: x q x
+// expect: a b q a
+// expect: made q given
+// expect: b2 q a0
+type Tagged = { k: "a" | "b"; l: string[] };
+
+class Named {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+}
+
+function number(u: i32 | null, c: boolean, s: string): string {
+  const r = u ?? (c ? 5 : s);
+  return `${r}`;
+}
+
+function empty(u: u8 | null, c: boolean): string {
+  const r = u ?? (c ? null : "four");
+  return r === null ? "null" : `${r}`;
+}
+
+function literal(u: "x" | null, c: boolean, s: string): string {
+  return u ?? (c ? "x" : s);
+}
+
+function nested(u: "a" | "b" | null, c: boolean, d: boolean, s: string): string {
+  return u ?? (c ? (d ? "a" : "b") : s);
+}
+
+function instance(u: Named | null, c: boolean, s: string): string {
+  const r = u ?? (c ? new Named("made") : s);
+  return typeof r === "string" ? r : r.name;
+}
+
+function object(u: Tagged | null, c: boolean, s: string): string {
+  const r = u ?? (c ? { k: "b", l: [s + "1", s + "2"] } : s);
+  return typeof r === "string" ? r : `${r.k}${r.l.length}`;
+}
+
+function main(): void {
+  console.log(number(null, true, "q"), number(null, false, "q"), number(8, true, "q"));
+  console.log(empty(null, true), empty(null, false), empty(7, true));
+  console.log(literal(null, true, "q"), literal(null, false, "q"), literal("x", true, "q"));
+  console.log(
+    nested(null, true, true, "q"),
+    nested(null, true, false, "q"),
+    nested(null, false, true, "q"),
+    nested("a", false, true, "q"),
+  );
+  console.log(
+    instance(null, true, "q"),
+    instance(null, false, "q"),
+    instance(new Named("given"), true, "q"),
+  );
+  console.log(
+    object(null, true, "q"),
+    object(null, false, "q"),
+    object({ k: "a", l: [] }, true, "q"),
+  );
+}
+
+// case: or_else_choice_of_unlike_values
+// Each side of a choice after `??` keeps its own type beside the others: a class, a reference, a
+// `Dyn` and a string.
+// expect: nab ab ab
+// expect: ab q w
+// expect: ab w ab w
+// expect: Q4 q dyn
+type Short = string & MaxLength<60>;
+
+class Named {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+}
+
+class Tagged extends Named {
+  tag: string;
+  constructor(name: string) {
+    super(name);
+    this.tag = name + "m";
+  }
+}
+
+class Other {
+  text: string;
+  constructor(text: string) {
+    this.text = text;
+  }
+}
+
+interface Shape {
+  area(): i64;
+}
+
+class Square implements Shape {
+  side: i64;
+  constructor(side: i64) {
+    this.side = side;
+  }
+  area(): i64 {
+    return this.side;
+  }
+}
+
+class Label implements Shape {
+  text: string;
+  constructor(text: string) {
+    this.text = text;
+  }
+  area(): i64 {
+    return this.text.length as i64;
+  }
+}
+
+function moved(u: Short | null, c: boolean, v: Short, a: Named): string {
+  const r = u ?? (c ? a : v);
+  return typeof r === "string" ? r : r.name;
+}
+
+function classes(u: Named | null, c: boolean, s: string): string {
+  const r = u ?? (c ? new Tagged(s) : new Other(s));
+  return r instanceof Named ? r.name : r.text;
+}
+
+function lent(u: Ref<Named> | null, c: boolean, a: Ref<Named>, w: string): string {
+  const r = u ?? (c ? a : w);
+  return typeof r === "string" ? r : r.name;
+}
+
+function found(xs: Ref<Map<string, Named>>, c: boolean, w: string): string {
+  const r = xs.get("z") ?? (c ? new Named("ab") : w);
+  return typeof r === "string" ? r : r.name;
+}
+
+function boxed(u: Dyn<Shape> | null, c: boolean, s: string): string {
+  const r = u ?? (c ? new Square(4) : s);
+  return typeof r === "string" ? r : r instanceof Square ? `Q${r.side}` : "dyn";
+}
+
+function main(): void {
+  const v = "ab".slice(0, 2) as Short;
+  console.log(
+    moved(null, true, v, new Named("n" + v)),
+    moved(null, false, v, new Named("n")),
+    moved(v, false, v, new Named("n")),
+  );
+  console.log(classes(null, true, "ab"), classes(null, false, "q"), classes(new Named("w"), false, "q"));
+  const a = new Named("ab");
+  const none = new Map<string, Named>();
+  console.log(lent(null, true, a, "w"), lent(null, false, a, "w"), found(none, true, "w"), found(none, false, "w"));
+  console.log(boxed(null, true, "q"), boxed(null, false, "q"), boxed(new Label("abc"), false, "q"));
+}

@@ -51,6 +51,7 @@ import {
   withFixes,
   writtenIn,
   type Fix,
+  type Note,
 } from "./diag.fsh";
 import { taint } from "./taint.fsh";
 import { declaringName, refuseUnstable, warnings } from "./warnings.fsh";
@@ -179,15 +180,19 @@ import {
   type Guard,
   type GuardHost,
   goneKey,
+  ofKind,
   saidKey,
   beforeKey,
   sideAt,
   settled,
   suspectOf,
+  goesWith,
+  toldBy,
   doubtedIn,
   turnsNumber,
   triedOf,
   CONVERTED,
+  NUMBERS,
   WIDER,
 } from "./narrow.fsh";
 import {
@@ -288,6 +293,7 @@ import {
   type DynNarrower,
   type DynSet,
   type DynTable,
+  type DynTest,
   type Told,
   untold,
   type Instance,
@@ -3434,6 +3440,7 @@ class Checker
     let writes: Span[] = [];
     let dynSets: DynSet[] = [];
     let dynNarrower: DynNarrower[] = [];
+    let dynTests: DynTest[] = [];
     let shadows: { name: string; at: usize; outer: usize }[] = [];
     let holds: Type[] = [];
     let grouped = false;
@@ -3451,11 +3458,20 @@ class Checker
         continue;
       counted.add(id);
       const told: Ref<Told> = i.told;
-      for (const [key, table] of told.stores) stores.set(key, table.clone());
+      for (const [key, table] of told.stores) {
+        const first = stores.get(key)?.at?.start;
+        if (
+          first === undefined ||
+          (table.at !== undefined && table.at.start < first)
+        )
+          stores.set(key, table.clone());
+      }
       for (const w of told.writes) writes.push({ ...w });
       // A generic body says what its instances do only for the types they are made with.
       if (i.concrete) {
-        for (const s of told.dynSets) dynSets.push({ ...s });
+        for (const u of told.dynUses)
+          if ("takes" in u) dynSets.push({ ...u });
+          else dynTests.push(u.clone());
         for (const n of told.dynNarrower) dynNarrower.push({ ...n });
       }
       for (const s of told.shadows) shadows.push({ ...s });
@@ -3466,6 +3482,7 @@ class Checker
     this.tables.unknownJson = writes;
     this.tables.dynSets = dynSets;
     this.tables.dynNarrower = dynNarrower;
+    this.tables.dynTests = dynTests;
     this.tables.shadows = shadows;
     this.tables.grouped = grouped;
     this.tables.disposing = [...this.tables.disposers.values()].filter((id) =>
@@ -4458,10 +4475,12 @@ class Checker
           arrow.throws !== undefined
             ? { start: arrow.throws!.start, end: arrow.throws!.end }
             : undefined;
-        const thrown =
+        const named =
           arrow.throws !== undefined
             ? this.resolveType(arrow.throws!)
             : undefined;
+        const thrown =
+          named !== undefined ? this.tables.typing.stored(named) : undefined;
         const wanted = this.recOf(want);
         const allowed = wanted?.kind === "function" ? wanted.throws : undefined;
         if (
@@ -5300,6 +5319,7 @@ class Checker
     this.tables.typing.closeUnknown(holds);
     this.unknownJson();
     this.dynWrites();
+    this.dynTested();
     this.tables.typing.layOutForCodegen();
     checkNoPanic(this.tables, compiledIds);
     refuseHandedOn(this.tables, compiledIds);
@@ -5535,6 +5555,56 @@ class Checker
     );
     e.notes.push(noted("check.dynHeldHere", [from, dyn], held.start, held.end));
     throw e;
+  }
+
+  // A Dyn keeps no record of its value's class, so a test of a class can't be made of one the program
+  // stores such a value in, which is known only now. Of any other Dyn the answer is no.
+  /** @throws {CompileError} */
+  private dynTested(this: Mut<this>) {
+    if (this.tables.dynTests.length === 0) return;
+    const byKey = this.tables.typing.typesByKey();
+    let stored: { held: Type; dyn: Type; at: Span | undefined }[] = [];
+    for (const [key, table] of this.tables.dynMembers) {
+      const [held, dyn] = key.split(" ");
+      const [h, d] = [byKey.get(held!), byKey.get(dyn!)];
+      if (h !== undefined && d !== undefined)
+        stored.push({
+          held: h,
+          dyn: this.tables.typing.lower(d),
+          at: table.at !== undefined ? { ...table.at! } : undefined,
+        });
+    }
+    stored.sort(
+      (a, b) => ((a.at?.start ?? 0) as i64) - ((b.at?.start ?? 0) as i64),
+    );
+    const tests = this.tables.dynTests.toSorted(
+      (a, b) => (a.start as i64) - (b.start as i64),
+    );
+    for (const t of tests) {
+      const dyn = this.tables.typing.lower(t.dyn);
+      const kind = t.kind;
+      const found = stored.find(
+        (s) =>
+          s.dyn === dyn &&
+          (typeof kind === "string"
+            ? ofKind(this.tables.typing, s.held, kind)
+            : this.tables.typing.isNamed(s.held, kind)),
+      );
+      if (found === undefined) continue;
+      const shown = this.tables.typing.show(t.dyn);
+      let e = catalogued("E0109", t.message, [shown], t.start, t.end);
+      const at = found!.at;
+      if (at !== undefined)
+        e.notes.push(
+          noted(
+            "check.dynHeldHere",
+            [this.tables.typing.show(found!.held), shown],
+            at!.start,
+            at!.end,
+          ),
+        );
+      throw e;
+    }
   }
 
   // Whether a field written through one Dyn may be the field noted of another. One interface over
@@ -7487,7 +7557,9 @@ class Checker
     if (throws === undefined) return undefined;
     const written = cloneTypeNode(throws);
     const scope = copyScope(this.tables.arenas.instanceOf(id).bindings);
-    return this.resolver().resolveIn(scope, written);
+    // A function thrown is a stored callable, as one given back is.
+    const thrown = this.resolver().resolveIn(scope, written);
+    return this.tables.typing.stored(thrown);
   }
 
   /** @throws {CompileError} */
@@ -7871,8 +7943,27 @@ class Checker
       const others = leastTried(this.doubted);
       if (others.some((x) => triedOf(x) < 2)) sides = others;
     }
+    // A number is read as the kind a right answer named, or as it is held, so code that takes neither
+    // is wrong itself. What a type argument alone makes wrong was right in the definition, so there
+    // the answer panics.
+    if (
+      sides.length > 0 &&
+      sides.every((x) => triedOf(x) === 2 && x.endsWith(CONVERTED)) &&
+      !this.standsForTypes(this.beingChecked!)
+    )
+      return false;
     for (const side of sides) this.needed.add(side);
     return sides.length > 0;
+  }
+
+  // Whether an instance is a generic body's with its type arguments known.
+  private standsForTypes(id: InstanceId): boolean {
+    const instance = this.tables.arenas.instanceOf(id);
+    const scope = bodyOf(this.tables.arenas, instance).scope;
+    return (
+      instance.concrete &&
+      (instance.bindings.size > 0 || (scope?.size ?? 0) > 0)
+    );
   }
 
   // Keeps a generic body as written before its first check, when it holds closures: that check puts
@@ -8568,7 +8659,8 @@ class ClassMembers implements Members {
     const written = cloneTypeNode(throws);
     const def = this.cx.definition(id);
     const scope = this.cx.instancing().scopeOf(def);
-    return this.cx.resolver().resolveIn(scope, written);
+    const thrown = this.cx.resolver().resolveIn(scope, written);
+    return this.cx.tables.typing.stored(thrown);
   }
 
   /** @throws {CompileError} */
@@ -8764,6 +8856,17 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     return this.cx.macroBodies.has(id);
   }
 
+  // Whether what a closure is met with giving is a union of several objects, which its returns then
+  // give, so none loses fields as the type of an earlier one.
+  private givesEither(given: Type): boolean {
+    const typing: Ref<Typing> = this.cx.tables.typing;
+    const union = typing.recOf(given);
+    return (
+      union?.kind === "union" &&
+      union.members.filter((m) => typing.kindOf(m) === "object").length > 1
+    );
+  }
+
   // Reads what the body declares: its return, yield and error types, its receiver, captures and
   // parameters, before its statements are checked.
   /** @throws {CompileError} */
@@ -8797,7 +8900,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
           : this.cx.tables.typing.stored(resolved);
     } else
       this.state.declared =
-        given !== undefined && isNumeric(given) && this.f().async !== true
+        given !== undefined &&
+        ((isNumeric(given) && this.f().async !== true) ||
+          this.givesEither(given))
           ? given
           : undefined;
     if (
@@ -8960,6 +9065,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.state.nestedLent = new Set();
     this.state.closureChanged = new Set();
     this.state.narrowReads = [];
+    this.state.numberReads = [];
     this.state.loops = [];
     this.st.changedParams = new Set();
     this.state.assignedParams = new Set();
@@ -9127,12 +9233,14 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       this.f().throws === undefined
         ? undefined
         : cloneTypeNode(this.f().throws!);
-    this.state.errorType =
+    const thrown =
       throwsNode !== undefined
         ? this.cx.resolver().resolveType(throwsNode)
         : this.state.contextual !== undefined
           ? this.cx.tables.typing.rec(this.state.contextual).throws
           : undefined;
+    this.state.errorType =
+      thrown !== undefined ? this.cx.tables.typing.stored(thrown) : undefined;
     // What std's async functions await of the futures they are given, they throw as their own.
     if (this.f().async === true && this.f().closure === undefined)
       this.state.errorType = this.futuresThrow(this.state.errorType);
@@ -9230,6 +9338,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   /** @throws {CompileError} */
   adapt(this: Mut<this>, given: Ref<Expr>, to: Type): boolean {
     return this.exprs().adapt(given, to);
+  }
+
+  /** @throws {CompileError} */
+  takesNumber(this: Mut<this>, given: Ref<Expr>, to: Type): boolean {
+    return this.exprs().takesNumber(given, to);
   }
 
   literalOnly(this: Mut<this>, given: Ref<Expr>, floats: boolean): boolean {
@@ -9599,6 +9712,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       [...this.cx.classes.keys(), ...this.cx.templates.keys()],
       at,
     );
+  }
+
+  /** @throws {CompileError} */
+  askedFor(this: Mut<this>): Note[] {
+    return this.cx.instancing().askedFor(this.state.instanceId);
   }
 
   /** @throws {CompileError} */
@@ -10302,6 +10420,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       this.cx.tables.rewrites.endRebuild();
     }
     this.sourcesRebuilt();
+    this.numbersRead();
     // A method this body calls on an object holding references is checked first, so the move
     // check knows whether it keeps what it is lent.
     const caller = this.instance().id;
@@ -10564,12 +10683,14 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     end: usize,
   ) {
     for (let i: usize = 0; i < this.state.facts.length; i++) {
-      const dropped = [...this.state.facts[i]!.keys()].filter((k) => gone(k));
+      const dropped = [...this.state.facts[i]!]
+        .filter(([k, t]) => gone(goesWith(k, t)))
+        .map(([k]) => k);
       if (dropped.length === 0) continue;
       for (const key of dropped)
         this.state.lost.push({ key, level: i, start, end });
       this.state.facts[i] = new Map(
-        [...this.state.facts[i]!].filter(([k]) => !gone(k)),
+        [...this.state.facts[i]!].filter(([k, t]) => !gone(goesWith(k, t))),
       );
     }
   }
@@ -10807,6 +10928,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (t === undefined || this.cx.tables.typing.widelyLent(t))
       return undefined;
     this.state.narrowReads.push({ local: key!, at: e.id });
+    if (this.givesDouble(t)) this.notesNumber(key!, e.id);
     return t;
   }
 
@@ -11013,6 +11135,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     also: Type | undefined,
     converts: boolean,
   ): void {
+    this.numberUnread(call.args[index]!.id);
     if (!yes && !no) return;
     if (holds === undefined) {
       const converted = this.readsConverted(call.args[index]!);
@@ -11111,6 +11234,65 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         receiver: { holds, place, held },
       });
     }
+  }
+
+  // A yes about an `unknown` stops at a number that no `number` is exactly only where some code it
+  // holds for reads it as one.
+  private numbersRead(this: Mut<this>): void {
+    for (const call of new Set(this.state.numberReads.map((r) => r.call))) {
+      const n = this.instance().predicates?.getById(call);
+      if (n === undefined) continue;
+      const noted = { ...n, exact: true };
+      this.instance().predicates?.setValueById(call, noted);
+    }
+  }
+
+  // Notes `at` as a read of what is known under `key` for each answer in force about it.
+  private notesNumber(this: Mut<this>, key: string, at: usize): void {
+    for (const facts of this.state.facts) {
+      if (!facts.has(key)) continue;
+      for (const k of facts.keys()) {
+        const call = toldBy(key, k);
+        if (call !== undefined) this.state.numberReads.push({ call, at });
+      }
+    }
+  }
+
+  // A variable narrowed to `read` is read at the node `at`, in a closure under the answers its
+  // capture was made under too.
+  numberRead(this: Mut<this>, lId: LocalId, at: usize, read: Type): void {
+    if (!this.givesDouble(read)) return;
+    this.notesNumber(bindingKey(lId), at);
+    const outside = this.outsideOf(lId);
+    if (
+      outside !== undefined &&
+      outside !== "this" &&
+      this.state.outer !== undefined
+    )
+      this.outerChecker().numberRead(outside, at, read);
+  }
+
+  // `e` is lent as an `unknown`, which one declared as a reference to it is as it is held.
+  lentUnknown(this: Mut<this>, e: Ref<Expr>): void {
+    const declared = this.declaredAs(e);
+    if (declared !== undefined && this.cx.kindOf(declared) === "ref")
+      this.numberUnread(e.id);
+  }
+
+  // The read at `at` doesn't take the number out: it asks only what kind of value it is, hands it on
+  // as it is held, or names the place a write replaces.
+  numberUnread(this: Mut<this>, at: usize): void {
+    this.state.numberReads = this.state.numberReads.filter((r) => r.at !== at);
+    if (this.state.outer !== undefined) this.outerChecker().numberUnread(at);
+  }
+
+  private givesDouble(this: Mut<this>, t: Type): boolean {
+    const low = this.cx.tables.typing.lower(this.pointedTo(t));
+    const r = this.cx.recOf(this.pointedTo(low));
+    return (
+      low === "f64" ||
+      (r?.kind === "union" && r.unknown !== true && r.members.includes("f64"))
+    );
   }
 
   private noteNarrowing(
@@ -11722,7 +11904,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   }
 
   // An inferred result may hold what a predicate's answer left more of than is of its type, which a
-  // caller was given as that type, so the body is checked again with only that left.
+  // caller was given as that type, so the body is checked again with only that left. A number left
+  // as it is held is what its `number` says it is, and one turned into the type is of it.
   private givesNarrowed(this: Mut<this>, gives: Type): void {
     if (typeof gives === "string") return;
     // Nothing a predicate leaves is read as a literal some code wrote.
@@ -11736,7 +11919,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const [start, end] = [f.start, f.end];
     let wider: string[] = [];
     for (const x of this.cx.doubted.slice()) {
-      if (!x.endsWith(WIDER) && !x.endsWith(`${WIDER}${CONVERTED}`)) continue;
+      if (!x.endsWith(WIDER) || x.endsWith(`${NUMBERS}${WIDER}`)) continue;
       const within = sideAt(x) >= start && sideAt(x) < end;
       if (!closure || within || this.inForce(x)) wider.push(x);
     }
@@ -13402,12 +13585,28 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     span: { start: usize; end: usize },
     thrownValue: Ref<Expr>,
   ): void {
+    const errorType =
+      this.state.handlers.length === 0 ? this.state.errorType : undefined;
+    if (errorType !== undefined) this.exprs().expect(thrownValue, errorType);
     const type = this.exprs().value(thrownValue);
-    const errorType = this.state.errorType;
+    // A function or a future thrown goes into the boxed one the clause names, as one returned does, a
+    // parameter's by the function type it is written as.
+    const r = this.cx.recOf(type);
+    const thrown = r?.kind === "param" ? (r.bound ?? type) : type;
+    const t = this.cx.recOf(thrown);
+    const promise =
+      t?.kind === "future"
+        ? this.cx.tables.typing.promiseInterface(t.gives, t.throws)
+        : undefined;
+    const held =
+      promise !== undefined
+        ? this.cx.tables.typing.stored(promise)
+        : t?.kind === "closure" || t?.kind === "function"
+          ? this.cx.tables.typing.heldArgument(thrown)
+          : type;
     const into =
       errorType !== undefined &&
-      this.state.handlers.length === 0 &&
-      (this.cx.tables.typing.fits(type, errorType) ||
+      (this.cx.tables.typing.fits(held, errorType) ||
         this.exprs().adapt(thrownValue, errorType));
     if (into)
       this.exprs().coerceAs(
@@ -13580,11 +13779,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     let wrappers: { wrapper: ClassType; param: Type; via: InstanceId }[] = [];
     for (const c of classes) {
       const id = this.cx.registry().classIdOf(c);
-      let taking: [BodyId, Type][] = [];
-      for (const [x, body, param] of this.cx.registry().wrapsOf(id))
-        if (this.cx.tables.typing.fits(type, x)) taking.push([body, param]);
-      for (const [body, param] of taking)
-        wrappers.push({ wrapper: c, param, via: this.cx.instanceOf(body) });
+      let taking: BodyId[] = [];
+      for (const [x, body] of this.cx.registry().wrapsOf(id))
+        if (this.cx.tables.typing.fits(type, x)) taking.push(body);
+      for (const body of taking) {
+        const made = this.cx.instancing().wrapping(body, type, span);
+        if (made !== undefined) wrappers.push({ wrapper: c, ...made });
+      }
     }
     const shown = this.cx.tables.typing.show(type);
     if (wrappers.length === 0) {

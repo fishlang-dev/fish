@@ -861,31 +861,18 @@ class Error {
   }
 }
 // What JavaScript throws for a value of the wrong kind, as 'new URL' does for one that isn't a URL.
-class TypeError {
-  name: string = "TypeError";
-  message: string;
-  cause: Dyn<ErrorLike> | null = null;
-  #frames: u64[] = __stackCapture();
+class TypeError extends Error {
   constructor(message?: string, options?: ErrorOptions) {
-    this.message = message ?? "";
-    this.cause = options?.cause ?? null;
-  }
-  get stack(): string {
-    return __stackText(this.name, this.message, this.#frames);
+    super(message, options);
+    this.name = "TypeError";
   }
 }
-// Error's fields of its own, printing as an Error does, until a generic class can extend one.
-class AggregateError<E> {
-  name: string = "AggregateError";
-  message: string = "All promises were rejected";
-  cause: Dyn<ErrorLike> | null = null;
+class AggregateError<E> extends Error {
   errors: E[];
-  #frames: u64[] = __stackCapture();
   constructor(errors: E[]) {
+    super("All promises were rejected");
+    this.name = "AggregateError";
     this.errors = errors;
-  }
-  get stack(): string {
-    return __stackText(this.name, this.message, this.#frames);
   }
 }
 // new Promise(executor): the executor runs now, given callables that settle a one-value cell,
