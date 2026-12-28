@@ -74,7 +74,7 @@ import type {
   DynTable,
 } from "./arenas.fsh";
 import { literalValue } from "./narrow.fsh";
-import { declareAs, commonField, intoMember } from "./unions.fsh";
+import { declareAs, commonField, fitsSeveral, intoMember } from "./unions.fsh";
 import { nextId, NodeMap, NodeSet } from "./nodes.fsh";
 import {
   cloneExpr,
@@ -4854,7 +4854,7 @@ export class Coercion<C extends Context> {
         if (from !== tb) this.ctx.coerce(e.expr, from, tb, "");
         return to;
       }
-      if (this.narrowsFromUnion(from, to)) return to;
+      if (this.narrowsFromUnion(e.expr, from, to)) return to;
       throw catalogued(
         "E0111",
         "expr.asCantConvert",
@@ -4884,7 +4884,7 @@ export class Coercion<C extends Context> {
         this.ctx.coerce(e.expr, from, to, "");
         return to;
       }
-      if (this.narrowsFromUnion(from, to)) return to;
+      if (this.narrowsFromUnion(e.expr, from, to)) return to;
       if (this.ctx.tables().typing.fits(to, from))
         throw catalogued(
           "E0111",
@@ -4964,7 +4964,13 @@ export class Coercion<C extends Context> {
 
   // Whether `as` narrows a union to members it holds, which a check of its tag tells apart, or
   // converts every member to a number. A refinement checks the member it is of, converting none.
-  private narrowsFromUnion(this: Mut<this>, from: Type, to: Type): boolean {
+  /** @throws {CompileError} */
+  private narrowsFromUnion(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    from: Type,
+    to: Type,
+  ): boolean {
     const fr = recOf(this.typing(), from);
     if (fr === undefined || fr.kind !== "union") return false;
     const froms = fr.members.slice();
@@ -4994,6 +5000,16 @@ export class Coercion<C extends Context> {
       }
       if (!held) return false;
     }
+    // A member that is none of the targets is converted to the one it fits.
+    if (kindOf(this.typing(), to) === "union")
+      for (const m of froms) {
+        const typing: Mut<Typing> = this.ctx.tables().typing;
+        const own = typing.unfold(m);
+        if (targets.some((t) => t === own || typing.sameLowered(own, t)))
+          continue;
+        const into = typing.membersFor(m, to as UnionType);
+        if (into.length > 1) throw fitsSeveral(typing, m, to, into, e);
+      }
     return true;
   }
 

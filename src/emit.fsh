@@ -467,6 +467,15 @@ export interface CodegenHost extends PrintHost {
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
   ): boolean;
+  takesOperand(this: Mut<this>, e: Ref<Expr>): boolean;
+  castAs(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
+    given: string,
+    from: Type,
+    to: Type,
+    taken: boolean,
+  ): string;
   // A SIMD constructor or method the checker recorded, by its operation.
   simdCall(
     this: Mut<this>,

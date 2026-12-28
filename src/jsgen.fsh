@@ -3766,6 +3766,7 @@ class JsEmitter {
           inside.includes(l.member) ||
           inside.includes(l.held) ||
           kept.includes(unfolded) ||
+          this.checked.tables.typing.fits(l.held, to) ||
           (number !== undefined &&
             this.checked.tables.typing.castsTo(l.held, number)),
       );

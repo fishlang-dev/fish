@@ -610,6 +610,18 @@ function main() {
   console.log("abc"[2], "abc".charCodeAt(0), maybe("")?.[9] ?? "none", maybe("ab")?.[1] ?? "none");
   console.log([either(0), either(1)].filter((x): x is string => typeof x === "string"));
   console.log(aged(40), aged("a"), aged(200), small(5), small(200), whole(7));
+  console.log(called(0), called(1), called(2));
+}
+class Named {
+  n: string = "fits";
+  k: i64 = 3;
+}
+function named(i: i64): { n: string } | i64 | Named | null {
+  return i === 0 ? { n: "own" } : i === 1 ? new Named() : i === 2 ? i : null;
+}
+function called(i: i64): string {
+  const x = named(i) as { n: string } | i64;
+  return typeof x === "object" ? x.n : \`\${x}\`;
 }
 function isAge(v: Ref<unknown>): v is number {
   return typeof v === "number" && v < 150;
@@ -645,7 +657,7 @@ function whole(v: i64 | string): string {
   same(fine.err, "", "node's stderr");
   same(
     fine.out,
-    "s s\n4 4\nc 97 none b\n[ 's' ]\n20 -1 -1 b6 no200 w7\n",
+    "s s\n4 4\nc 97 none b\n[ 's' ]\n20 -1 -1 b6 no200 w7\nown fits 2\n",
     "answers that hold",
   );
   removed(good);

@@ -5336,6 +5336,21 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.numbers().narrowsUnion(e);
   }
 
+  takesOperand(this: Mut<this>, e: Ref<Expr>): boolean {
+    return this.evaluation().takesOperand(e);
+  }
+
+  castAs(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
+    given: string,
+    from: Type,
+    to: Type,
+    taken: boolean,
+  ): string {
+    return this.evaluation().castAs(e, given, from, to, taken);
+  }
+
   simdCall(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "call" }>>,

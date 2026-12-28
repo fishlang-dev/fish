@@ -1319,3 +1319,23 @@ function port(): i64 {
 function main() {
   console.log(port());
 }
+
+// case: nopanic_as_every_member_fits
+// An 'as' every member of its union fits can't fail.
+// expect: 1
+class Plain {
+  n: string = "plain";
+  k: i64 = 3;
+}
+
+type Named = { n: string };
+
+@noPanic
+function which(z: Named | i64 | Plain): i64 {
+  const c = z as Named | i64;
+  return typeof c === "number" ? c : 1;
+}
+
+function main(): void {
+  console.log(which(new Plain()));
+}

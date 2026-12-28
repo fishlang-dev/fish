@@ -1982,7 +1982,8 @@ function cast(
     }
     return meet(wants!, v!);
   }
-  const from = typeOf(i, e.expr);
+  // One whose every member fits was converted where it stands.
+  const from = i.coercions.get(e.expr) ?? typeOf(i, e.expr);
   if (
     from !== undefined &&
     !tables.numericAs.has(e) &&
