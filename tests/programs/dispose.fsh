@@ -8694,3 +8694,326 @@ async function main(): Promise<void> {
   const later = new Plain(5).later();
   console.log(later);
 }
+// case: dispose_recursive_made_into_fewer_fields
+// expect: drop returned1
+// expect: returned1
+// expect: drop returned0
+// expect: drop moved1
+// expect: moved1
+// expect: drop moved0
+// expect: drop bound0
+// expect: bound0
+// expect: drop first0
+// expect: drop second0
+// expect: second0
+// expect: drop element0
+// expect: 1
+// expect: drop pushed0
+// expect: 1
+// expect: drop field1
+// expect: field1
+// expect: drop field0
+// expect: drop tail0
+// expect: false
+// expect: drop tail1
+// expect: drop yielded0
+// expect: yielded0
+// expect: drop awaited0
+// expect: awaited0
+// expect: drop generic0
+// expect: generic0
+// expect: drop kid
+// expect: drop top
+// expect: top
+// expect: drop more
+// A recursive object made into a type with no place for its disposer drops it, wherever it goes.
+class Res {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.name}`);
+  }
+}
+type Node = { v: string; res: Res; next: Node | null };
+type Less = { v: string; next: Node | null };
+function node(k: string, n: i64): Node {
+  return {
+    v: k + n,
+    res: new Res(k + n),
+    next: n === 0 ? null : node(k, n - 1),
+  };
+}
+type Tree = { v: string; res: Res; kids: Tree | null; more: Tree | null };
+function returned(): Less {
+  return node("returned", 1);
+}
+function moved(): Less {
+  const n = node("moved", 1);
+  return n;
+}
+function* yielded(): Generator<Less> {
+  yield node("yielded", 0);
+}
+async function awaited(): Promise<Less> {
+  return node("awaited", 0);
+}
+function generic<T extends { v: string; next: Node | null }>(x: T): Less {
+  return x;
+}
+function tree(): { v: string; more: Tree | null } {
+  const leaf = (k: string): Tree => ({
+    v: k,
+    res: new Res(k),
+    kids: null,
+    more: null,
+  });
+  const t: Tree = {
+    v: "top",
+    res: new Res("top"),
+    kids: leaf("kid"),
+    more: leaf("more"),
+  };
+  return t;
+}
+async function main() {
+  {
+    const a = returned();
+    console.log(a.v);
+  }
+  {
+    const a = moved();
+    console.log(a.v);
+  }
+  {
+    const a: Less = node("bound", 0);
+    console.log(a.v);
+  }
+  {
+    let a: Less = node("first", 0);
+    a = node("second", 0);
+    console.log(a.v);
+  }
+  {
+    const a: Less[] = [node("element", 0)];
+    console.log(a.length);
+  }
+  {
+    let a: Less[] = [];
+    a.push(node("pushed", 0));
+    console.log(a.length);
+  }
+  {
+    const a = { x: 1, held: node("field", 1) };
+    const b: Less = a.held;
+    console.log(b.v);
+  }
+  {
+    const a = node("tail", 1);
+    const b: Less | null = a.next;
+    console.log(b === null);
+  }
+  {
+    for (const a of yielded()) console.log(a.v);
+  }
+  {
+    const a = await awaited();
+    console.log(a.v);
+  }
+  {
+    const a = generic(node("generic", 0));
+    console.log(a.v);
+  }
+  {
+    const a = tree();
+    console.log(a.v);
+  }
+}
+// case: dispose_recursive_inside_what_keeps_fewer_fields
+// expect: drop inner1
+// expect: drop other
+// expect: inner1
+// expect: drop inner0
+// expect: drop held0
+// expect: drop beside
+// expect: held0
+// expect: null
+// expect: text
+// expect: drop member1
+// expect: member1
+// expect: drop member0
+// So does one in a field or a union, by whichever member it holds.
+class Res {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.name}`);
+  }
+}
+type Node = { v: string; res: Res; next: Node | null };
+type Less = { v: string; next: Node | null };
+function node(k: string, n: i64): Node {
+  return {
+    v: k + n,
+    res: new Res(k + n),
+    next: n === 0 ? null : node(k, n - 1),
+  };
+}
+type Holder = { node: Node; other: Res };
+function some(n: i64): Node | string | null {
+  return n === 0 ? null : n === 1 ? "text" : node("member", 1);
+}
+function holder(): Holder {
+  return { node: node("inner", 1), other: new Res("other") };
+}
+function inField(): { node: Less } {
+  return holder();
+}
+function held(): { node: Less } {
+  const h: Holder = { node: node("held", 0), other: new Res("beside") };
+  return h;
+}
+function main() {
+  {
+    const a = inField();
+    console.log(a.node.v);
+  }
+  {
+    const a = held();
+    console.log(a.node.v);
+  }
+  for (let i = 0; i < 3; i++) {
+    const a: Less | string | null = some(i);
+    console.log(a === null ? "null" : typeof a === "string" ? a : a.v);
+  }
+}
+// case: dispose_recursive_field_of_a_temporary_with_fewer_fields
+// expect: drop a1
+// expect: drop a other
+// expect: a1
+// expect: drop b other
+// expect: b1
+// expect: drop b0
+// expect: drop b1
+// expect: drop a0
+// One read out of a temporary leaves the rest of both to drop.
+class Res {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.name}`);
+  }
+}
+type Node = { v: string; res: Res; next: Node | null };
+type Less = { v: string; next: Node | null };
+function node(k: string, n: i64): Node {
+  return {
+    v: k + n,
+    res: new Res(k + n),
+    next: n === 0 ? null : node(k, n - 1),
+  };
+}
+function pair(k: string): { node: Node; other: Res } {
+  return { node: node(k, 1), other: new Res(k + " other") };
+}
+function main() {
+  const a: Less = pair("a").node;
+  console.log(a.v);
+  const b: { v: string; res: Res; next: Node | null } = pair("b").node;
+  console.log(b.v);
+}
+// case: dispose_recursive_read_as_the_same_fields_written_out
+// expect: a1 b1
+// expect: drop b0
+// expect: drop b1
+// expect: drop a0
+// expect: drop a1
+// Every field is kept, and the block the next one was in is freed.
+class Res {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.name}`);
+  }
+}
+type Node = { v: string; res: Res; next: Node | null };
+type Less = { v: string; next: Node | null };
+function node(k: string, n: i64): Node {
+  return {
+    v: k + n,
+    res: new Res(k + n),
+    next: n === 0 ? null : node(k, n - 1),
+  };
+}
+function whole(k: string): { v: string; res: Res; next: Node | null } {
+  return node(k, 1);
+}
+function main() {
+  const a = whole("a");
+  const n = node("b", 1);
+  const b: { v: string; res: Res; next: Node | null } = n;
+  console.log(a.v, b.v);
+}
+// case: dispose_made_into_a_recursive_type_that_copies
+// expect: drop a
+// expect: drop c
+// expect: a b false
+// expect: in a
+// expect: drop d
+// What a recursive type that copies keeps of a value with a disposer is a copy, made once.
+class Res {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`drop ${this.name}`);
+  }
+}
+type Node = { v: string; res: Res; next: Node | null };
+type Less = { v: string; next: Node | null };
+function node(k: string, n: i64): Node {
+  return {
+    v: k + n,
+    res: new Res(k + n),
+    next: n === 0 ? null : node(k, n - 1),
+  };
+}
+type Link = { v: string; more: Link | null };
+type Owner = { v: string; res: Res; more: Link | null };
+function owner(k: string): Owner {
+  return { v: k, res: new Res(k), more: { v: "in " + k, more: null } };
+}
+function main() {
+  const a: Link = owner("a");
+  const b: Link = { v: "b", more: owner("c") };
+  const q = owner("d");
+  const d: Link | null = q;
+  console.log(a.v, b.v, d === null);
+  console.log(a.more!.v);
+}
+// case: recursive_field_made_into_fewer_through_bound
+// expect: a0 long enough for the heap ok
+// A field read through a type parameter's bound frees the fields the bound's type leaves out.
+type Whole = { v: string; big: string[]; next: Whole | null };
+type Part = { v: string; next: Whole | null };
+function whole(k: string, n: i64): Whole {
+  return {
+    v: k + n + " long enough for the heap ok",
+    big: [k + n + " another long string for heap", "x"],
+    next: n === 0 ? null : whole(k, n - 1),
+  };
+}
+function part<T extends { n: Part }>(w: T): Part {
+  return w.n;
+}
+function main() {
+  console.log(part({ n: whole("a", 1) }).next!.v);
+}
