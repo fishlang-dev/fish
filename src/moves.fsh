@@ -7170,6 +7170,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         : cx.tables.typing.holdsMut(result) ||
           cx.tables.dynCalls.get(e)?.mutable === true;
       for (const s of from) {
+        const sHanded = this.places(cx).handedOver(s).id;
+        this.lentNow(holder, [s.id, sHanded]);
         // What a generator yields borrows what the generator does, not the generator.
         if (
           e.kind === "call" &&
@@ -9288,6 +9290,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (from !== undefined) {
       let out: string[] = [];
       for (const s of from) {
+        if (this.leaving) {
+          const sHanded = this.places(cx).handedOver(s).id;
+          this.lasting.add(s.id);
+          this.lasting.add(sHanded);
+        }
         const met = this.coercionOf(cx, s);
         const t = this.metAs(cx, cx.instance.types.get(s)!, met);
         if (
@@ -9354,9 +9361,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       }
       const root = this.rootLocal(cx, e);
       if (root === undefined) return this.pointsTemporary(cx, e, false);
-      return cx.tables.typing.holdsRef(cx.tables.arenas.localOf(root).type)
-        ? this.heldBy(cx, root)
-        : [];
+      if (!cx.tables.typing.holdsRef(cx.tables.arenas.localOf(root).type))
+        return [];
+      if (this.leaving) this.lasts(root);
+      return this.heldBy(cx, root);
     }
     if (!this.inPlace(cx, e, to)) {
       const returned = this.throughReturned(cx, e, to);
@@ -9518,6 +9526,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         cx.tables.typing.holdsRef(type))
     ))
       return [this.key(cx, e)!];
+    if (this.leaving) this.lasts(root);
     const apart = this.loopLoanApart(cx, e, root);
     const held = this.heldBy(cx, root, apart);
     return this.inBuffer(cx, e)
