@@ -61,13 +61,12 @@ export type OAuthTokens = {
 // "token" for a token request the server refused, with its error, "network" for one that
 // couldn't be made, "discovery" for a discovery document or JWKS that isn't usable, or "idToken"
 // for an ID token that doesn't verify.
-export class OAuthError {
-  name: string = "OAuthError";
-  message: string;
+export class OAuthError extends Error {
   code: string;
   constructor(code: string, message: string) {
+    super(message);
+    this.name = "OAuthError";
     this.code = code;
-    this.message = message;
   }
 }
 

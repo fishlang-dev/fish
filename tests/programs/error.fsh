@@ -465,3 +465,116 @@ function main() {
     console.log(e.name, e.code);
   }
 }
+// case: error_type_error_is_an_error
+// expect: type bad true true true
+// expect: error plain
+// expect: url true true
+// expect: both true false
+// expect: true false true
+function check(n: i64): void throws TypeError | Error {
+  if (n === 1) throw new TypeError("bad");
+  throw new Error("plain");
+}
+function told(n: i64): string {
+  try {
+    check(n);
+  } catch (e) {
+    if (e instanceof TypeError)
+      return `type ${e.message} ${e instanceof Error} ${Error.isError(e)} ${e.name === "TypeError"}`;
+    return `error ${e.message}`;
+  }
+  return "none";
+}
+function held(u: TypeError | null): boolean { return u instanceof Error; }
+function main() {
+  console.log(told(1));
+  console.log(told(2));
+  try {
+    new URL("nowhere");
+  } catch (e) {
+    console.log("url", e instanceof Error, e instanceof TypeError);
+  }
+  try {
+    check(1);
+  } catch (e) {
+    console.log("both", e instanceof Error, e instanceof RangeError);
+  }
+  console.log(held(new TypeError("a")), held(null), comptime held(new TypeError("a")));
+}
+// case: error_type_error_matched
+// expect: any bad any plain none
+// expect: type bad error plain none
+function base(u: TypeError | Error | null): string {
+  return match (u) { case Error({ message }) => `any ${message}`, case null => "none" };
+}
+function own(u: TypeError | Error | null): string {
+  return match (u) {
+    case TypeError({ message }) => `type ${message}`,
+    case Error({ message }) => `error ${message}`,
+    case null => "none",
+  };
+}
+function main() {
+  console.log(base(new TypeError("bad")), base(new Error("plain")), base(null));
+  console.log(own(new TypeError("bad")), own(new Error("plain")), own(null));
+}
+// case: error_type_error_printed
+// expect: [TypeError: bad]
+// expect: [TypeError: outer] { [cause]: [Error: root] }
+// expect: TypeError: bad
+// expect: 1 1 true
+class Wrong extends TypeError {}
+function frames(stack: string): i64 {
+  return stack.split("\n").filter((l) => l.includes("at main")).length as i64;
+}
+function main() {
+  console.log(new TypeError("bad"));
+  const e = new TypeError("outer", { cause: new Error("root") });
+  console.log(e);
+  console.log(new TypeError("bad").stack.split("\n")[0]);
+  console.log(frames(new Error("a").stack), frames(new TypeError("b").stack), new Wrong("c") instanceof Error);
+}
+// case: error_aggregate_is_an_error
+// expect: true true true 2 AggregateError
+// expect: AggregateError: All promises were rejected
+// expect: any true 2 a
+function held(u: AggregateError<Error> | null): boolean { return u instanceof Error; }
+async function fail(m: string): Promise<i64> throws TypeError { throw new TypeError(m); }
+async function main() {
+  const e = new AggregateError([new Error("a"), new Error("b")]);
+  console.log(e instanceof Error, Error.isError(e), e instanceof AggregateError, e.errors.length, e.name);
+  console.log(e.stack.split("\n")[0]);
+  try {
+    await Promise.any([fail("a"), fail("b")]);
+  } catch (x) {
+    console.log("any", x instanceof Error, x.errors.length, x.errors[0].message);
+  }
+}
+// case: error_own_type_error_beside_std
+// expect: 1 false false
+// expect: TypeError true true
+class TypeError { m: i64 = 1; }
+function held(u: TypeError | null): boolean { return u instanceof Error; }
+function main() {
+  console.log(new TypeError().m, held(new TypeError()), Error.isError(new TypeError()));
+  try {
+    new URL("nowhere");
+  } catch (e) {
+    console.log(e.name, e instanceof Error, Error.isError(e));
+  }
+}
+// case: error_std_module_classes
+// expect: JwtError no code true
+// expect: RpcError bad -1 true
+// expect: [KeyError: short] true
+import { JwtError } from "std:auth";
+import { RpcError } from "std:jsonrpc";
+import { KeyError } from "std:crypto";
+function main() {
+  const j = new JwtError("code", "no");
+  console.log(j.name, j.message, j.code, j instanceof Error);
+  const r = new RpcError(-1, "bad");
+  console.log(r.name, r.message, r.code, r instanceof Error);
+  const k = new KeyError("short");
+  console.log(k, k instanceof Error);
+}

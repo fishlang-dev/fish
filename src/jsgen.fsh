@@ -2930,13 +2930,7 @@ class JsEmitter {
   // JavaScript's own.
   prints(c: ClassType): boolean {
     const name = this.shownName(c);
-    if (
-      name === "Error" ||
-      name === "TypeError" ||
-      name === "AggregateError" ||
-      name === "Date"
-    )
-      return true;
+    if (name === "Error" || name === "Date") return true;
     const base = this.checked.tables.typing.rec(c).base;
     return base !== undefined && this.prints(base);
   }
@@ -4605,9 +4599,7 @@ class JsEmitter {
     if (this.checked.tables.kindTests.get(e) === "Array")
       return this.arrayTest(e.args[0]!);
     if (this.checked.tables.kindTests.get(e) === "Error") {
-      const kinds = ["Error", "TypeError", "AggregateError"].flatMap((name) =>
-        this.classesNamed(name, e),
-      );
+      const kinds = this.classesNamed("Error", e);
       return `(${this.args(e.args)} instanceof $fsh.any(${kinds.join(", ")}))`;
     }
     if (this.checked.tables.combinedCalls.has(e)) return this.combined(e);

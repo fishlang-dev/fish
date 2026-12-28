@@ -16,13 +16,12 @@ import {
 // "user" for one without the user's presence or verification, "algorithm" for a key it doesn't
 // take, "signature", or "counter" for a sign count that went backwards, which a cloned
 // authenticator shows.
-export class WebAuthnError {
-  name: string = "WebAuthnError";
-  message: string;
+export class WebAuthnError extends Error {
   code: string;
   constructor(code: string, message: string) {
+    super(message);
+    this.name = "WebAuthnError";
     this.code = code;
-    this.message = message;
   }
 }
 
