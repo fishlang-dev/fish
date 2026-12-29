@@ -169,14 +169,39 @@ type Hint = {
   tooltip?: string;
 };
 
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PENDING_BYTES: usize = MAX_HEADER_BYTES + 4 + MAX_BODY_BYTES;
+
+// Parses decimal Content-Length digits into a bounded usize without f64 precision loss or overflow.
+function parseLength(digits: string): usize | undefined {
+  let value: usize = 0;
+  for (let i: usize = 0; i < digits.length; i++) {
+    const d = (digits.charCodeAt(i) - 48) as usize;
+    if (value > (MAX_BODY_BYTES - d) / 10) return undefined;
+    value = value * 10 + d;
+  }
+  return value;
+}
+
 // The message bodies whole in `buffer`, and the bytes after them, which wait for more input.
 // Each body follows headers ending in a blank line, with `Content-Length` its length in bytes.
-export function frames(buffer: Buffer): { bodies: string[]; rest: Buffer } {
+export function frames(buffer: Buffer): {
+  bodies: string[];
+  rest: Buffer;
+  oversized?: boolean;
+} {
   let bodies: string[] = [];
   let at: usize = 0;
   while (true) {
     const end = headersEnd(buffer, at);
-    if (end < 0) break;
+    if (end < 0) {
+      if (buffer.length - at > MAX_HEADER_BYTES)
+        return { bodies, rest: Buffer.alloc(0), oversized: true };
+      break;
+    }
+    if ((end as usize) - at > MAX_HEADER_BYTES)
+      return { bodies, rest: Buffer.alloc(0), oversized: true };
     const start = (end as usize) + 4;
     const length = /^content-length: *(\d+)/im.exec(
       new TextDecoder().decode(buffer.slice(at as i64, end)),
@@ -186,8 +211,10 @@ export function frames(buffer: Buffer): { bodies: string[]; rest: Buffer } {
       at = start;
       continue;
     }
-    const size = (Number(length[1]!) ?? 0) as usize;
-    if (buffer.length < start + size) break;
+    const size = parseLength(length[1]!);
+    if (size === undefined)
+      return { bodies, rest: Buffer.alloc(0), oversized: true };
+    if (size > buffer.length - start) break;
     bodies.push(
       new TextDecoder().decode(
         buffer.slice(start as i64, (start + size) as i64),
@@ -200,7 +227,7 @@ export function frames(buffer: Buffer): { bodies: string[]; rest: Buffer } {
 
 // Where the blank line ending the headers from `from` starts, or -1 when it hasn't arrived.
 function headersEnd(buffer: Ref<Buffer>, from: usize): i64 {
-  for (let i = from; i + 3 < buffer.length; i++)
+  for (let i = from; i < buffer.length && buffer.length - i >= 4; i++)
     if (
       buffer[i] === 13 &&
       buffer[i + 1] === 10 &&
@@ -3821,10 +3848,18 @@ export async function serveLsp(log?: string): Promise<void> {
   let server = new Server();
   let pending: Buffer = Buffer.alloc(0);
   for await (const chunk of process.stdin) {
+    if (chunk.length > MAX_PENDING_BYTES - pending.length) {
+      failed("LSP message exceeds maximum size");
+      break;
+    }
     const framed = frames(Buffer.concat([pending, chunk]));
     pending = framed.rest;
     for (const body of framed.bodies) server.receive(body);
     server.settle();
+    if (framed.oversized === true) {
+      failed("LSP message exceeds maximum size");
+      break;
+    }
   }
   server.exit();
 }

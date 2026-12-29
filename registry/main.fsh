@@ -27,7 +27,7 @@ import { health } from "std:health";
 import { metricsHandler } from "std:metrics";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
-import { firstLine, git } from "../src/git.fsh";
+import { firstLine, git, gitWith } from "../src/git.fsh";
 
 // What every handler is given: the database and where archives go.
 // A class, since the router hands each request a clone of its state, and a Database is cloned only
@@ -233,9 +233,21 @@ async function publish(req: Request, state: Registry): Promise<Response> throws 
   const sum = hash("sha256", archive.clone());
   // The archive is stored first, so a version listed always has one.
   await store(state, name, version, archive);
-  if (pkg === null) await exec(state.db, "insert or ignore into packages (name, owner) values (?, ?)", [name, who.clone()]);
   const unsafe = req.headers.get("fish-unsafe") === "true";
-  await exec(state.db, "insert into versions (name, version, sha256, dependencies, unsafe, published, source, verification) values (?, ?, ?, ?, ?, ?, ?, ?)", [name, version, sum.clone(), JSON.stringify(dependencies), unsafe, new Date().toISOString(), source, source === null ? "unverified" : "pending"]);
+  try {
+    await using tx = await state.db.begin();
+    await tx.run("insert or ignore into packages (name, owner) values (?, ?)", [name, who.clone()]);
+    const current = await tx.queryOne<PackageRow>("select name, owner from packages where name = ?", [name]);
+    if (current === null || current.owner !== who) throw new ApiError(403, "'" + name + "' belongs to another owner");
+    const dup = await tx.queryOne<{ version: string }>("select version from versions where name = ? and version = ?", [name, version]);
+    if (dup !== null) throw new ApiError(409, name + " " + version + " is already published; raise the version to publish again");
+    await tx.run("insert into versions (name, version, sha256, dependencies, unsafe, published, source, verification) values (?, ?, ?, ?, ?, ?, ?, ?)", [name, version, sum.clone(), JSON.stringify(dependencies), unsafe, new Date().toISOString(), source, source === null ? "unverified" : "pending"]);
+    await tx.commit();
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    log.error("database write failed", { name, version, message: e.message });
+    throw new ApiError(500, "internal error");
+  }
   log.info("published", { name, version, owner: who });
   return Response.json({ name, version, sha256: sum }, { status: 201 });
 }
@@ -318,7 +330,7 @@ function mismatch(fishc: string, p: Ref<Pending>): string | null throws IoError 
   if (!networked(url) && process.env.REGISTRY_LOCAL_SOURCES !== "1") return "the source '" + url + "' isn't a network URL";
   const dir = mkdtempSync(join(tmpdir(), "registry-verify-"));
   try {
-    const cloned = git(dir, "clone", "--quiet", "--no-checkout", "--", url, "repo");
+    const cloned = gitWith(dir, !networked(url), "clone", "--quiet", "--no-checkout", "--", url, "repo");
     if (cloned.exitCode !== 0) return "can't clone " + url + ": " + firstLine(decoded(cloned.stderr));
     const repo = join(dir, "repo");
     const out = git(repo, "checkout", "--quiet", "--detach", commit);

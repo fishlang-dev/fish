@@ -107,7 +107,7 @@ export function rustShim(
     built.links !== undefined
       ? built.links
       : existsSync(record)
-        ? JSON.parse<string[]>(readFileSync(record, "utf8"))
+        ? safeLinks(JSON.parse<string[]>(readFileSync(record, "utf8")))
         : undefined;
   if (links === undefined)
     throw new Error(
@@ -188,16 +188,47 @@ function cargoBuild(
     throw new Error(
       `cargo built the Rust shim in ${dir} but didn't give its static library`,
     );
-  const found = /native-static-libs:(.*)/.exec(stderr);
-  const links = found === null ? undefined : found[1];
-  if (links === undefined) return { lib };
+  let line: string | undefined = undefined;
+  for (const raw of stderr.split("\n")) {
+    const m = /^note: native-static-libs:(.*)$/.exec(raw.trim());
+    if (m !== null) line = m[1];
+  }
+  if (line === undefined) return { lib };
   return {
     lib,
-    links: links
-      .trim()
-      .split(/\s+/)
-      .filter((l) => l !== ""),
+    links: safeLinks(
+      line
+        .trim()
+        .split(/\s+/)
+        .filter((l) => l !== ""),
+    ),
   };
+}
+
+// Only linker flags rustc emits for system libraries; rejects arbitrary clang/linker arguments.
+function safeLinks(tokens: Ref<string[]>): string[] {
+  let out: string[] = [];
+  for (let i: usize = 0; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    if (
+      /^-l[A-Za-z0-9_.+-]+$/.test(t) ||
+      t === "-pthread" ||
+      /^-Wl,(?:-B(?:static|dynamic)|--(?:no-)?as-needed|-l[A-Za-z0-9_.+-]+)$/.test(
+        t,
+      )
+    ) {
+      out.push(t);
+    } else if (
+      (t === "-framework" || t === "-weak_framework") &&
+      i + 1 < tokens.length &&
+      /^[A-Za-z0-9_.+-]+$/.test(tokens[i + 1]!)
+    ) {
+      out.push(t);
+      out.push(tokens[i + 1]!);
+      i += 1;
+    }
+  }
+  return out;
 }
 
 // The fields of a line of cargo's JSON messages the build reads.
