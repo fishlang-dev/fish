@@ -5558,3 +5558,21 @@ function main() {
 }
 // expect: tags text 1 0
 // expect: tags text
+// case: predicate_false_on_moved_narrower_union_member
+// expect: S
+type P = { v: string };
+type Q = { v: string; w: string };
+type S = { n: i64; p: P };
+type B = { n: i64; p: Q };
+function mk(): P {
+  return { v: "m" + `${3}` };
+}
+function isB(_x: S | B, y: boolean): _x is B {
+  return y;
+}
+function main(): void {
+  const s: S = { n: 1, p: mk() };
+  const u: S | B = s;
+  if (isB(u, false)) console.log("B");
+  else console.log("S");
+}
