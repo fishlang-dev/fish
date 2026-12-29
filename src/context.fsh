@@ -2737,14 +2737,39 @@ export function basePart(
   type: Type | undefined,
   to: Type,
 ): Type | undefined {
-  return named &&
-    owner !== undefined &&
-    self !== undefined &&
-    type === self &&
-    typing.derives(self, owner) &&
-    typing.sameLowered(owner, to)
-    ? owner
-    : undefined;
+  if (
+    !named ||
+    owner === undefined ||
+    self === undefined ||
+    type !== self ||
+    !typing.derives(self, owner)
+  )
+    return undefined;
+  if (typing.sameLowered(owner, to)) return owner;
+  // In a generic subclass's copy of a base method, `owner` may hold `within`-placeholders
+  // (`B<T_within>`) while `to` holds concrete type arguments (`B<i64>`).
+  const ro = typing.rec(owner);
+  const rt = typing.recOf(to);
+  if (
+    ro.generic !== undefined &&
+    rt?.kind === "class" &&
+    rt.generic !== undefined &&
+    ro.name.split("<")[0]! === rt.name.split("<")[0]! &&
+    ro.generic.name === rt.generic.name &&
+    ro.generic.args.length === rt.generic.args.length
+  ) {
+    const oArgs = ro.generic.args.slice();
+    const tArgs = rt.generic.args.slice();
+    if (
+      oArgs.every((a, i) => {
+        const oa = typing.paramTarget(a);
+        const ta = typing.paramTarget(tArgs[i as usize]!);
+        return typing.sameLowered(oa, ta) && typing.sameLowered(ta, oa);
+      })
+    )
+      return to;
+  }
+  return undefined;
 }
 
 // Whether a type parameter stands for a plain value, as one bounded by a union or primitive

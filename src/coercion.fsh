@@ -141,6 +141,7 @@ const PUTS_NOTHING = [
   "copyWithin",
   "reserve",
   "shrinkToFit",
+  "borrow part of",
 ];
 
 // Where a value goes: coercions to the type it meets, borrows and what they lend, assignability,
@@ -772,7 +773,13 @@ export class Coercion<C extends Context> {
           e.end,
         );
       }
-      this.ctx.changeable(e, "mutably borrow", false);
+      const borrowAction = this.partialObjectBorrowSafe(
+        e,
+        this.typing().rec(to).to,
+      )
+        ? "borrow part of"
+        : "mutably borrow";
+      this.ctx.changeable(e, borrowAction, false);
       this.changesUnknown(e, this.typing().rec(to).to);
     } else if (this.typing().rec(to).mutable) {
       // What an assignment stored, or a part of a value made here, is lent where it is too, so
@@ -2690,7 +2697,14 @@ export class Coercion<C extends Context> {
   ): void {
     if (action !== "assign to") this.changedAsHeld(target, action);
     // A method runs only on what is there.
-    if (["assign to", "mutably borrow", "point mutably at"].includes(action))
+    if (
+      [
+        "assign to",
+        "mutably borrow",
+        "borrow part of",
+        "point mutably at",
+      ].includes(action)
+    )
       this.changesLeftOut(target, target, action, setter);
     // Below a read through a Dyn, the place is part of a copy.
     if (
@@ -4577,6 +4591,32 @@ export class Coercion<C extends Context> {
     if (known === undefined || !this.throughParam(e)) return known;
     const read = this.keptThrough(known);
     if (
+      e.kind === "call" &&
+      e.callee.kind === "member" &&
+      e.callee.name === "get"
+    ) {
+      const of = this.keptIn(e.callee.object);
+      if (of === undefined) return read;
+      const holder = this.holderIn(of);
+      if (typeof holder === "string") return read;
+      const r = recOf(this.typing(), holder);
+      if (r?.kind !== "map") return read;
+      const part = this.ctx.tables().typing.unionType([r.value, "null"]);
+      const own = this.keptThrough(part);
+      const low = this.ctx.tables().typing.lower(read);
+      if (
+        this.ctx.tables().typing.lower(own) === low ||
+        membersOf(this.ctx.tables().typing, read).includes("null")
+      )
+        return own;
+      const members = membersOf(this.ctx.tables().typing, own).filter(
+        (m) => m !== "null",
+      );
+      for (const m of members)
+        if (this.ctx.tables().typing.lower(m) === low) return m;
+      return members.length === 1 ? members[0]! : own;
+    }
+    if (
       (e.kind !== "member" && e.kind !== "index") ||
       this.ctx.held().calls.has(e)
     )
@@ -4620,9 +4660,26 @@ export class Coercion<C extends Context> {
         .typing.keepsApart(r?.kind === "ref" ? r.to : (t ?? "void"))
     )
       return true;
-    return (
-      (e.kind === "member" || e.kind === "index") && this.throughParam(e.object)
-    );
+    if (e.kind === "member" || e.kind === "index")
+      return this.throughParam(e.object);
+    if (
+      e.kind === "call" &&
+      e.callee.kind === "member" &&
+      e.callee.name === "get" &&
+      this.throughParam(e.callee.object)
+    ) {
+      const of = this.keptIn(e.callee.object);
+      if (of !== undefined) {
+        const raw = this.keptThrough(of);
+        const kept = this.typing().unfold(raw);
+        if (
+          typeof kept !== "string" &&
+          recOf(this.typing(), kept)?.kind === "map"
+        )
+          return true;
+      }
+    }
+    return false;
   }
 
   // A type lowered through a reference to it, its brands and patterns kept.
@@ -4643,8 +4700,33 @@ export class Coercion<C extends Context> {
     );
   }
 
+  // Whether mutably borrowing `e` as `target` only exposes object fields whose held types are not
+  // refined/branded differently from `target`'s fields. Whole-object brands are never stripped.
+  private partialObjectBorrowSafe(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    target: Type,
+  ): boolean {
+    if (!this.throughParam(e)) return false;
+    const tr = recOf(this.typing(), target);
+    if (tr?.kind !== "object") return false;
+    const own = this.keptOrRead(e);
+    const raw = this.keptThrough(own);
+    const holder = this.typing().unfold(raw);
+    if (typeof holder === "string") return false;
+    const hr = recOf(this.typing(), holder);
+    if (hr?.kind !== "object" && hr?.kind !== "class") return false;
+    const fields = tr.fields.slice();
+    for (const f of fields) {
+      const held = this.typing().field(holder, f.name);
+      if (held === undefined) return false;
+      if (this.ctx.tables().typing.heldApart(held.type, f.type)) return false;
+    }
+    return true;
+  }
+
   // What a place is read as, or what it holds where that is kept apart from it.
-  private keptOrRead(this: Mut<this>, e: Ref<Expr>): Type {
+  keptOrRead(this: Mut<this>, e: Ref<Expr>): Type {
     const read = this.ctx.held().types.get(e)!;
     if (!this.throughParam(e)) return read;
     const own = this.keptIn(e);
@@ -4666,6 +4748,17 @@ export class Coercion<C extends Context> {
     if (read === undefined || !this.throughParam(target)) return;
     const own = this.keptOrRead(target);
     if (own === read) return;
+    if (
+      action === "mutably borrow the elements of" ||
+      action === "call 'get' on"
+    ) {
+      const raw = this.keptThrough(own);
+      const kept = this.typing().unfold(raw);
+      const kr = typeof kept === "string" ? undefined : recOf(this.typing(), kept);
+      if (action === "mutably borrow the elements of" && kr?.kind === "array")
+        return;
+      if (action === "call 'get' on" && kr?.kind === "map") return;
+    }
     const seen = this.keptThrough(read);
     throw catalogued(
       "E0101",

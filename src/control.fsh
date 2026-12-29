@@ -1972,7 +1972,17 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           );
         if (object !== through) this.host.coercions().set(s.right, object);
         this.host.pushScope(new Map<string, LocalId>());
-        const elementType = o.element;
+        let elementType = o.element;
+        if (s.mutable === true) {
+          const kept = this.exprs().coercion().keptOrRead(s.right);
+          const holder = this.host.cx.tables.typing.unfold(
+            isRefType(this.host.cx.tables.typing, kept)
+              ? this.host.cx.tables.typing.rec(kept).to
+              : kept,
+          );
+          const kr = recOf(this.host.cx.tables.typing, holder);
+          if (kr?.kind === "array") elementType = kr.element;
+        }
         const lentElement =
           s.mutable === true
             ? this.host.cx.tables.typing.refType(elementType, true)
