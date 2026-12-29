@@ -6278,7 +6278,8 @@ export class Typing {
       const into = this.membersFor(from, to as UnionType);
       if (into.length > 0)
         return (
-          !into.includes(from) && this.meetsAgain(from, into[0]!, twins, met)
+          !into.includes(from) &&
+          into.some((t) => this.meetsAgain(from, t, twins, met))
         );
       return x.kind === "recursive" && this.meetsAgain(x.of, to, twins, met);
     }

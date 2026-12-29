@@ -2848,7 +2848,7 @@ export class Expecting<C extends Context> {
           )!.type,
         );
       const u = this.ctx.tables().typing.unionType(held.slice());
-      const written = this.ctx.tables().typing.unfolded(u);
+      const written = this.ctx.tables().typing.unfold(u);
       const ft = looksInside(p.props[i]!.value)
         ? openedUnion(this.ctx.tables().typing, written, held)
         : written;
@@ -2917,20 +2917,27 @@ export class Expecting<C extends Context> {
     for (const m of shapes) {
       const low = this.ctx.tables().typing.lower(m);
       const shape = this.ctx.tables().typing.unfold(low);
-      const kind = kindOf(this.typing(), shape);
-      if (kind !== "object" && kind !== "class") continue;
-      const stored = this.typing().field(shape as ObjectType | ClassType, key);
-      if (
-        stored !== undefined &&
-        this.ctx.tables().typing.rebuilds(stored.type, read)
-      )
-        throw catalogued(
-          "E0101",
-          "expr.neverRebuilt",
-          [this.typing().show(stored.type), this.typing().show(read)],
-          at.start,
-          at.end,
-        );
+      const parts =
+        kindOf(this.typing(), shape) === "union"
+          ? membersOf(this.typing(), shape)
+          : [shape];
+      for (const part of parts) {
+        const u = this.ctx.tables().typing.unfold(part);
+        const kind = kindOf(this.typing(), u);
+        if (kind !== "object" && kind !== "class") continue;
+        const stored = this.typing().field(u as ObjectType | ClassType, key);
+        if (
+          stored !== undefined &&
+          this.ctx.tables().typing.rebuilds(stored.type, read)
+        )
+          throw catalogued(
+            "E0101",
+            "expr.neverRebuilt",
+            [this.typing().show(stored.type), this.typing().show(read)],
+            at.start,
+            at.end,
+          );
+      }
     }
   }
 

@@ -107,6 +107,7 @@ type Passing = {
   sent: Slot | undefined;
   error: Slot | undefined;
   lent: Lent | undefined;
+  close: string | undefined;
 };
 
 type Lent = { generator: GeneratorType; held: string; raising: Expr };
@@ -419,7 +420,7 @@ export class Statements<H extends CodegenHost> {
     const result =
       passing === undefined
         ? this.resume(generator, at, right)
-        : this.passedOn(generator, at, right, passing);
+        : this.passedOn(generator, at, right, passing.clone());
     const returns = this.host.tables.typing.rec(generator).returns;
     const [finished, more] = this.nextShapes(
       this.host.tables.typing.rec(generator).yields,
@@ -599,9 +600,23 @@ export class Statements<H extends CodegenHost> {
       this.host.tables.typing.rec(inner).returns === undefined
         ? { generator: inner, held, raising }
         : undefined;
-    return sent === undefined && error === undefined && lent === undefined
+    const close =
+      this.closable() &&
+      this.host.tables.typing.rec(inner).returns === undefined
+        ? this.emptyFlag()
+        : undefined;
+    return sent === undefined &&
+      error === undefined &&
+      lent === undefined &&
+      close === undefined
       ? undefined
-      : { sent, error, lent };
+      : { sent, error, lent, close };
+  }
+
+  private emptyFlag(this: Mut<this>): string {
+    const flag = this.host.alloca("i1");
+    this.host.emit(`store i1 false, ptr ${flag}`);
+    return flag;
   }
 
   private emptySlot(this: Mut<this>, type: Type): Slot {
@@ -628,14 +643,54 @@ export class Statements<H extends CodegenHost> {
     generator: GeneratorType,
     at: string,
     raising: Ref<Expr>,
-    passing: Ref<Passing>,
+    passing: Passing,
   ): string {
+    const close = passing.close.clone();
     const error = passing.error.clone();
-    const [raise, go, join] = [
+    const g = this.host.tables.typing.rec(generator);
+    const type = this.host.tables.typing.nextResult(
+      g.yields,
+      g.returns,
+    ) as UnionType;
+    const [doClose, afterClose, raise, go, join] = [
+      this.host.label(),
+      this.host.label(),
       this.host.label(),
       this.host.label(),
       this.host.label(),
     ];
+    let closedVal = "";
+    let closedEnd = "";
+    if (close !== undefined) {
+      const closing = this.taken(close, "boolean");
+      this.host.emit(`br i1 ${closing}, label %${doClose}, label %${afterClose}`);
+      this.host.startBlock(doClose);
+      const outer = this.host.cur().generator!;
+      const outerReturns = this.host.tables.typing.rec(outer).returns;
+      const v =
+        outerReturns === undefined
+          ? undefined
+          : this.taken("%given.return", outerReturns);
+      const savedPending = this.host.pending.length;
+      if (v !== undefined && this.host.needsDrop(outerReturns!))
+        this.host.pending.push({ v, type: outerReturns! });
+      closedVal = this.closeGenerator(generator, at, raising);
+      const [finished, _more] = this.nextShapes(g.yields, g.returns);
+      const doneArr: Type[] = [finished];
+      const done = new Conversions(this.host).holds(closedVal, type, doneArr);
+      const [doneBlock, yieldedBlock] = [this.host.label(), this.host.label()];
+      this.host.emit(`br i1 ${done}, label %${doneBlock}, label %${yieldedBlock}`);
+      this.host.startBlock(doneBlock);
+      this.host.pending.length = savedPending as i64;
+      this.futures().leave(v);
+      this.host.startBlock(yieldedBlock);
+      this.host.pending.length = savedPending as i64;
+      if (v !== undefined && this.host.needsDrop(outerReturns!))
+        this.host.dispose(v, outerReturns!);
+      closedEnd = this.host.block;
+      this.host.emit(`br label %${join}`);
+      this.host.startBlock(afterClose);
+    }
     let threw = "";
     let threwEnd = "";
     if (error !== undefined) {
@@ -656,15 +711,17 @@ export class Statements<H extends CodegenHost> {
       const v = this.taken(sent.at, sent.type);
       result = this.resume(generator, at, raising, v, has);
     }
-    if (error === undefined) return result;
+    if (error === undefined && close === undefined) return result;
     const end = this.host.block;
     this.host.emit(`br label %${join}`);
     this.host.startBlock(join);
     const either = this.host.temp();
-    const g = this.host.tables.typing.rec(generator);
-    const type = this.host.tables.typing.nextResult(g.yields, g.returns);
+    let arms: string[] = [];
+    if (close !== undefined) arms.push(`[ ${closedVal}, %${closedEnd} ]`);
+    if (error !== undefined) arms.push(`[ ${threw}, %${threwEnd} ]`);
+    arms.push(`[ ${result}, %${end} ]`);
     this.host.emit(
-      `${either} = phi ${this.host.llvm(type)} [ ${threw}, %${threwEnd} ], [ ${result}, %${end} ]`,
+      `${either} = phi ${this.host.llvm(type)} ${arms.join(", ")}`,
     );
     return either;
   }
@@ -1028,11 +1085,13 @@ export class Statements<H extends CodegenHost> {
     this.host.startBlock(at);
     const into = passing?.sent;
     const error = passing?.error;
+    const close = passing?.close;
     // A resume enters the function anew, so what the slots held is gone.
     if (into !== undefined) this.emptied(into);
     if (error !== undefined) this.emptied(error);
+    if (close !== undefined) this.host.emit(`store i1 false, ptr ${close}`);
     const lent = passing?.lent;
-    this.closedHere(lent.clone());
+    this.closedHere(lent.clone(), close);
     this.thrownHere(e, error.clone(), lent);
     if (into !== undefined) {
       const [sent, has] = this.sentValue();
@@ -1100,17 +1159,25 @@ export class Statements<H extends CodegenHost> {
 
   // Where a generator goes on, `return()` leaves instead, as a `return` there would: through
   // every `finally` around it, dropping what is live, with the value `return(v)` gave.
-  closedHere(this: Mut<this>, lent?: Lent) {
+  closedHere(this: Mut<this>, lent?: Lent, close?: string) {
     if (!this.closable()) return;
     const [quit, go] = [this.host.label(), this.host.label()];
     this.host.emit(`br i1 %closing, label %${quit}, label %${go}`);
     this.host.startBlock(quit);
-    if (lent !== undefined) {
+    if (close !== undefined) {
+      const dropped = this.onlyDropped();
+      const [passClose, leave] = [this.host.label(), this.host.label()];
+      this.host.emit(`br i1 ${dropped}, label %${leave}, label %${passClose}`);
+      this.host.startBlock(passClose);
+      this.host.emit(`store i1 true, ptr ${close}`);
+      this.host.emit(`br label %${go}`);
+      this.host.startBlock(leave);
+    } else if (lent !== undefined) {
       // One being dropped leaves what it borrows to its owner, as JavaScript does one it collects.
       const dropped = this.onlyDropped();
-      const [close, leave] = [this.host.label(), this.host.label()];
-      this.host.emit(`br i1 ${dropped}, label %${leave}, label %${close}`);
-      this.host.startBlock(close);
+      const [closeBlk, leave] = [this.host.label(), this.host.label()];
+      this.host.emit(`br i1 ${dropped}, label %${leave}, label %${closeBlk}`);
+      this.host.startBlock(closeBlk);
       this.closeLent(lent);
       this.host.emit(`br label %${leave}`);
       this.host.startBlock(leave);
