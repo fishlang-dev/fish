@@ -1381,8 +1381,24 @@ function peakOf(who: i32): i64 {
   return process.platform === "darwin" ? n : n * 1024;
 }
 
+const PEAK_FOOTPRINT = new Atomic(-1);
+
+function recordFootprint(fp: i64): i64 {
+  const prev = PEAK_FOOTPRINT.load();
+  if (fp > prev) {
+    PEAK_FOOTPRINT.store(fp);
+    return fp;
+  }
+  return prev;
+}
+
 function peakResident(): i64 {
-  return peakOf(SELF);
+  const ru = peakOf(SELF);
+  if (process.platform === "darwin") {
+    const peak = recordFootprint(process.memoryUsage().rss);
+    if (peak > ru) return peak;
+  }
+  return ru;
 }
 
 // The user and system time fishc and the children it has waited for have taken, in ms: ru_utime
@@ -1401,9 +1417,14 @@ function cpuNow(): f64 {
   return total;
 }
 
-// What the process is resident at now: Linux's /proc/self/statm in pages, or what ps reports in KiB.
+// What the process holds now: on macOS its physical footprint via process.memoryUsage() (counting
+// compressed pages, with no subprocess), on Linux /proc/self/statm, or ps as a fallback.
 function residentNow(): i64 {
   try {
+    if (process.platform === "darwin") {
+      const fp = process.memoryUsage().rss;
+      if (fp > 0) return fp;
+    }
     if (process.platform === "linux") {
       const fields = readFileSync("/proc/self/statm", "utf8").split(" ");
       return fields.length > 1 && /^\d+$/.test(fields[1]!)
@@ -1424,7 +1445,13 @@ function residentNow(): i64 {
 }
 
 function reading(): Reading {
-  return { rss: residentNow(), peak: peakResident() };
+  const rss = residentNow();
+  const ru = peakOf(SELF);
+  if (process.platform === "darwin") {
+    const peak = recordFootprint(rss);
+    return { rss, peak: peak > ru ? peak : ru };
+  }
+  return { rss, peak: ru };
 }
 
 export const FRONT_END = ["parse", "macros", "check", "moves", "comptime"];
@@ -1547,7 +1574,7 @@ export function stageEnd(
     );
     session.timings.usage.inner = started.cpuOuter + spent;
     const was = session.timings.usage.peaks.get(name);
-    const own = peakOf(SELF);
+    const own = peakResident();
     session.timings.usage.peaks.set(name, {
       own: was === undefined ? own : Math.max(was!.own, own),
       children: peakOf(CHILDREN),
@@ -1703,7 +1730,8 @@ export function formatMemory(
 ): string {
   const mib = (n: i64) =>
     (n < 0 ? "?" : `${((n as f64) / 1048576).toFixed(1)} MiB`).padStart(14);
-  let out = `${"stage".padEnd(12)}${"resident".padStart(14)}${"peak".padStart(14)}\n`;
+  const label = process.platform === "darwin" ? "footprint" : "resident";
+  let out = `${"stage".padEnd(12)}${label.padStart(14)}${"peak".padStart(14)}\n`;
   for (const s of stages) {
     const r = memory.get(s);
     if (r !== undefined)

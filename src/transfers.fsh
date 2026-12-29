@@ -833,6 +833,12 @@ export class Transfers<H extends CodegenHost> {
     to: Type,
     at: Ref<Span>,
   ): string {
+    if (
+      isDyn(this.host.tables.typing, to) &&
+      (!isDyn(this.host.tables.typing, from) ||
+        this.host.relays(from, to as DynType))
+    )
+      return this.host.box(v, from, to as DynType);
     const kind = this.host.kindOf(from);
     // A union going into a wider one that holds its members as they are leaves nothing behind.
     if (
@@ -878,34 +884,68 @@ export class Transfers<H extends CodegenHost> {
   // the fields an object type has no place for, in whichever member a union holds, and the blocks
   // recursive types were read out of.
   givesUp(this: Mut<this>, from: Type, into: Type): boolean {
+    let seen = new Set<string>();
+    return this.givesUpSeen(from, into, seen);
+  }
+
+  private givesUpSeen(
+    this: Mut<this>,
+    from: Type,
+    into: Type,
+    seen: Mut<Set<string>>,
+  ): boolean {
+    if (this.rebuilds(from, into)) return false;
+    const key = `${idOf(from)},${idOf(into)}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
     const to = this.madeInto(from, into);
     const stands = this.host.tables.typing.unfolded(from);
-    if (this.keepsAll(stands, to)) return true;
+    if (this.keepsAll(stands, to)) {
+      seen.delete(key);
+      return true;
+    }
     const source = this.host.recOf(stands);
-    if (source?.kind === "union")
-      return source.members.every((m) => {
+    if (source?.kind === "union") {
+      const ok = source.members.every((m) => {
         const member = this.host.tables.typing.unboxed(m);
         return (
           !this.host.needsDrop(member) ||
           new Conversions(this.host).absent(member, to) ||
           !this.host.tables.typing.fits(member, to) ||
-          this.givesUp(member, to)
+          this.givesUpSeen(member, to, seen)
         );
       });
+      seen.delete(key);
+      return ok;
+    }
     const target = this.host.recOf(to);
-    if (target === undefined || target.kind !== "object") return false;
+    if (target === undefined || target.kind !== "object") {
+      seen.delete(key);
+      return false;
+    }
     const fields = this.partFields(stands);
-    return (
+    const ok =
       fields !== undefined &&
       fields.every((f) => {
         const kept = this.host.tables.typing.field(to as ObjectType, f.name);
-        return kept === undefined || this.givesUp(f.type, kept.type);
-      })
-    );
+        return kept === undefined || this.givesUpSeen(f.type, kept.type, seen);
+      });
+    seen.delete(key);
+    return ok;
   }
 
   // The members of a union that leave something behind when it is converted.
   private leaving(this: Mut<this>, from: Type, to: Type): Type[] {
+    let seen = new Set<string>();
+    return this.leavingSeen(from, to, seen);
+  }
+
+  private leavingSeen(
+    this: Mut<this>,
+    from: Type,
+    to: Type,
+    seen: Mut<Set<string>>,
+  ): Type[] {
     const blocks = opened(this.host.tables.typing, from, to);
     const members = this.host.tables.typing.rec(from as UnionType).members;
     return members.filter((m) =>
@@ -914,12 +954,22 @@ export class Transfers<H extends CodegenHost> {
         : this.host.needsDrop(m) &&
           !new Conversions(this.host).absent(m, to) &&
           this.host.tables.typing.fits(m, to) &&
-          this.leavesPart(m, to),
+          this.leavesPartSeen(m, to, seen),
     );
   }
 
   // Whether converting a value leaves a field to drop or a block to free.
   leavesPart(this: Mut<this>, from: Type, into: Type): boolean {
+    let seen = new Set<string>();
+    return this.leavesPartSeen(from, into, seen);
+  }
+
+  private leavesPartSeen(
+    this: Mut<this>,
+    from: Type,
+    into: Type,
+    seen: Mut<Set<string>>,
+  ): boolean {
     if (
       typeof from === "string" ||
       typeof into === "string" ||
@@ -934,19 +984,33 @@ export class Transfers<H extends CodegenHost> {
       this.host.tables.typing.lower(from) === this.host.tables.typing.lower(to)
     )
       return false;
+    const key = `${idOf(from)},${idOf(into)}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
     const source = this.host.recOf(from);
     // A block `into` holds as it is was handed over whole.
-    if (source?.kind === "recursive") return this.unboxes(from, into);
-    if (source?.kind === "union") return this.leaving(from, to).length > 0;
+    if (source?.kind === "recursive") {
+      seen.delete(key);
+      return this.unboxes(from, into);
+    }
+    if (source?.kind === "union") {
+      const has = this.leavingSeen(from, to, seen).length > 0;
+      seen.delete(key);
+      return has;
+    }
     const fields = this.partFields(from);
-    if (this.host.recOf(to)?.kind !== "object" || fields === undefined)
+    if (this.host.recOf(to)?.kind !== "object" || fields === undefined) {
+      seen.delete(key);
       return false;
-    return fields.some((f) => {
+    }
+    const has = fields.some((f) => {
       const kept = this.host.tables.typing.field(to as ObjectType, f.name);
       return kept === undefined
         ? this.host.needsDrop(f.type)
-        : this.leavesPart(f.type, kept.type);
+        : this.leavesPartSeen(f.type, kept.type, seen);
     });
+    seen.delete(key);
+    return has;
   }
 
   // Gives up what converting `v` from one type to another left behind, as `givesUp` allows.

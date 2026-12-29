@@ -851,6 +851,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         continue;
       if (
         this.bodyAt(instance).comptime === "const" &&
+        this.bodyAt(instance).owner === undefined &&
         making.has(this.bodyAt(instance).name) &&
         // One that awaits is always made there; its waits are statements of their own by now.
         (this.bodyAt(instance).async === true ||
