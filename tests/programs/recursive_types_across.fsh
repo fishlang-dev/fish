@@ -1081,3 +1081,40 @@ function main() {
 // expect: m0a:m0f u0a:u0f ok:s0a:s0f 42
 // expect: m1a:m1f u1a:u1f ok:s1a:s1f 42
 // expect: m2a:m2f u2a:u2f ok:s2a:s2f 42
+
+
+// case: recursive_error_disposer_narrower_throws_error
+// error: E0101
+class Disp {
+  v: i64;
+  constructor(v: i64) { this.v = v; }
+  [Symbol.dispose](this: Mut<this>): void { this.v = 0; }
+}
+type R = { d: Disp; extra: i64; next: R | null };
+type Q = { d: Disp; next: Q | null };
+function inner(): void throws R {
+  throw { d: new Disp(1), extra: 2, next: null };
+}
+function outer(): void throws Q {
+  inner();
+}
+function main(): void {
+  try { outer(); } catch (_e) {}
+}
+
+// case: recursive_union_disposer_returns_wider_union_error
+// error: E0101
+class Disp2 {
+  v: i64;
+  constructor(v: i64) { this.v = v; }
+  [Symbol.dispose](this: Mut<this>): void { this.v = 0; }
+}
+type R2 = { d: Disp2; extra: i64; next: R2 | null };
+type P2 = { d: Disp2; next: P2 | null };
+type Q2 = { d: Disp2; tag: i64; next: Q2 | null };
+function widen(x: R2 | Q2 | null): P2 | Q2 | string | null {
+  return x;
+}
+function main(): void {
+  const _ = widen(null);
+}

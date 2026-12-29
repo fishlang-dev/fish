@@ -13708,7 +13708,27 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // Records what `at` raises and what that becomes. A build that keeps nothing for a later reader
   // stores it by id: nothing there reads the node but the error that points at a closure's first
   // raise it lets out, which `raisedAt` keeps.
+  /** @throws {CompileError} */
   raised(this: Mut<this>, at: Expr | Stmt, raise: Raise, caught = false): void {
+    const target = raise.param ?? raise.to;
+    if (
+      raise.from !== target &&
+      typeof raise.from !== "string" &&
+      typeof target !== "string" &&
+      !this.cx.tables.typing.takesWhole(raise.from, target) &&
+      this.cx.tables.typing.holdsMoveOnly(target) &&
+      this.cx.tables.typing.rebuilds(raise.from, target)
+    )
+      throw catalogued(
+        "E0101",
+        "expr.neverRebuilt",
+        [
+          this.cx.tables.typing.show(raise.from),
+          this.cx.tables.typing.show(target),
+        ],
+        at.start,
+        at.end,
+      );
     const plain = this.cx.tables.session.plain === true;
     let instance = this.instance();
     if (!caught && instance.raisedAt === undefined)

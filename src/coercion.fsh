@@ -4516,9 +4516,28 @@ export class Coercion<C extends Context> {
     if (e.kind !== "member")
       return this.loweredThrough(this.ctx.held().types.get(e));
     const holder = this.concreteType(e.object);
-    return holder !== undefined && typeof holder !== "string"
-      ? this.loweredThrough(this.typing().field(holder, e.name)?.type)
-      : undefined;
+    if (holder === undefined || typeof holder === "string") return undefined;
+    const unfolded = this.typing().unfold(holder);
+    if (typeof unfolded === "string") return undefined;
+    if (this.typing().kindOf(unfolded) === "union") {
+      const members = this.typing().rec(unfolded as UnionType).members.slice();
+      let found: Type[] = [];
+      for (const m of members) {
+        if (typeof m === "string") continue;
+        const u = this.typing().unfold(m);
+        if (typeof u === "string") continue;
+        const f = this.typing().field(u, e.name);
+        if (f !== undefined) {
+          const low = this.loweredThrough(f.type);
+          if (low !== undefined) found.push(low);
+        }
+      }
+      if (found.length === 0) return undefined;
+      return found.length === 1
+        ? found[0]!
+        : this.ctx.tables().typing.unionType(found);
+    }
+    return this.loweredThrough(this.typing().field(unfolded, e.name)?.type);
   }
 
   // A type lowered, through a reference to it.

@@ -349,6 +349,7 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   // Records what `at` raises and what that becomes. A build that keeps nothing for a later reader
   // stores it by id: nothing there reads the node but the error that points at a closure's first
   // raise it lets out, which `raisedAt` keeps.
+  /** @throws {CompileError} */
   raised(
     this: Mut<this>,
     at: Expr | Stmt,
