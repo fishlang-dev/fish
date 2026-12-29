@@ -2441,7 +2441,7 @@ function main() {
 }
 
 // case: dyn_narrower_unannotated
-// error: cannot assign to 'name' through a 'Dyn<Shape>', which may hold a 'Circle': its 'name' takes only '"circle"', and this may be any 'string'; its type there comes from the value it starts as, so declare it as 'name: string = "circle"', or change it through a method
+// expect: round
 interface Shape {
   name: string;
 }

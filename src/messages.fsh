@@ -854,6 +854,8 @@ export const ENGLISH: Record<string, string> = {
   "expr.lendReadOnly":
     "'{0}' is read-only here, so it can't be lent mutably as '{1}', which could change it",
   "expr.lendShorthand": "{0}: write '{1}: {1}' to lend '{1}' here",
+  "expr.lendThroughSetter":
+    "cannot mutably borrow the result of assigning to a setter, since a setter has no field in memory to change; store it in a 'let' variable first",
   "expr.lendThroughAccessor":
     "can't lend this mutably through the getter '{0}', which gives a value of its own, so a change to it would be lost; read it into a 'let', lend that, then assign it back to '{0}'",
   "expr.lendThroughChoice":
