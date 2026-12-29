@@ -76,7 +76,7 @@
 // build fails, a stated panic means exit 101 (or SIGABRT under `mode: abort`), and stdout and the
 // exit status are as stated. The wording of messages, warnings, notes, leak reports and allocation
 // counts are fishc's own and go unchecked. `scripts/spec.fsh` runs this and scores it.
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { binaryName, directive, environment, noteProblem, programsOf, ran, type Outcome, type Program } from "./harness.fsh";
@@ -117,6 +117,18 @@ function limit(p: Ref<Program>): i64 {
   const given = directive(p.src, "timeout");
   if (given.length > 0) return (parseInt(given[0]!.trim()) ?? 10) * 1000;
   return p.label.startsWith("http_") || p.label.startsWith("tcp_") ? 30000 : 10000;
+}
+
+// The modes `// mode:` may name.
+const MODES = ["release", "overflow-checks", "abort", "all-errors", "parse", "llvm"];
+
+// Why a program's `// mode:` lines can't be used, or "" when they can or it has none.
+function modeProblem(src: string): string {
+  for (const given of directive(src, "mode")) {
+    const mode = given.trim();
+    if (!MODES.includes(mode)) return `'// mode:' names one of ${MODES.join(", ")}, not '${mode}'`;
+  }
+  return "";
 }
 
 // The systems `// os:` may name, as `process.platform` names them.
@@ -210,7 +222,14 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string, cac
     }
     if (built.exitCode !== 0 || built.timedOut) {
       const text = `${built.stderr}${built.stdout}`;
-      return { ...empty, failed: true, printed: text === "" ? `fishc exited with ${built.signal === "" ? String(built.exitCode) : built.signal}` : text };
+      return {
+        ...empty,
+        failed: true,
+        printed: text === "" ? `fishc exited with ${built.signal === "" ? String(built.exitCode) : built.signal}` : text,
+        exitCode: built.exitCode,
+        signal: built.signal,
+        timedOut: built.timedOut,
+      };
     }
     if (p.src.includes("// mode: parse")) return empty;
     if (llvm) return { ...empty, stdout: built.stdout, warnings: reportedOf(built.stderr, "warning"), notes: reportedOf(built.stderr, "note:") };
@@ -278,7 +297,13 @@ function verdict(p: Program, run: Outcome, spec: boolean): string {
   const warned = directive(src, "warning");
   if (run.failed) {
     if (errors.length === 0) return run.printed;
-    if (spec) return "";
+    if (spec) {
+      if (run.timedOut) return "the build timed out";
+      if (run.signal !== "") return `fishc died with ${run.signal}:\n${run.printed}`;
+      if (run.exitCode !== 1) return `expected exit 1 with a diagnostic, got exit ${run.exitCode}:\n${run.printed}`;
+      if (run.printed.trim() === "" || run.printed.startsWith("fishc exited with ")) return "expected a diagnostic with exit 1, got none";
+      return "";
+    }
     const stated = directive(src, "errors");
     const counted = stated.length > 0 ? (parseInt(stated[0]!) ?? 1) : 1;
     const got = errorCount(run.printed);
@@ -386,8 +411,22 @@ async function worker(q: shared<Queue>): Promise<Seen> {
 // Why a program fails, or "" when it passes, and what its run gave.
 type Checked = { why: string; run: Outcome };
 
+// Whether a program uses timers, timeouts, or network servers that can miss a deadline under load.
+function retryable(p: Ref<Program>): boolean {
+  return (
+    p.label.startsWith("http_") ||
+    p.label.startsWith("tcp_") ||
+    directive(p.src, "timeout").length > 0 ||
+    p.src.includes("sleep(") ||
+    p.src.includes("setTimeout(") ||
+    p.src.includes("setInterval(")
+  );
+}
+
 async function checked(fishc: string, tmp: string, p: Program, wine: string, cache: string, spec: boolean): Promise<Checked> {
   if (p.problem !== "") return { why: p.problem, run: nothing() };
+  const mode = modeProblem(p.src);
+  if (mode !== "") return { why: mode, run: nothing() };
   const timing = timeoutProblem(p.src);
   if (timing !== "") return { why: timing, run: nothing() };
   const os = osProblem(p.src);
@@ -417,7 +456,16 @@ function written(dir: string, p: Ref<Program>, src: string): void throws IoError
 
 async function main(): Promise<void> throws IoError {
   let fishc = process.env.FISHC ?? "fishc";
-  let jobs = parseInt(process.env.FISH_TEST_JOBS ?? "") ?? availableParallelism();
+  let jobs = availableParallelism();
+  const envJobs = process.env.FISH_TEST_JOBS ?? "";
+  if (envJobs !== "") {
+    const parsed = /^[1-9][0-9]*$/.test(envJobs) ? (parseInt(envJobs) ?? 0) : 0;
+    if (parsed < 1) {
+      console.error(`FISH_TEST_JOBS takes a positive whole number, not '${envJobs}'`);
+      process.exit(2);
+    }
+    jobs = parsed;
+  }
   let list = false;
   let pattern = "";
   let wine = "";
@@ -430,11 +478,28 @@ async function main(): Promise<void> throws IoError {
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
-    if (a === "--fishc" && i + 1 < args.length) fishc = args[++i]!;
-    else if (a === "--jobs" && i + 1 < args.length) jobs = parseInt(args[++i]!) ?? jobs;
-    else if (a === "--list") list = true;
-    else if (a === "--wine" && i + 1 < args.length) wine = args[++i]!;
-    else if (a === "--fail-fast") failFast = true;
+    if (a === "--fishc") {
+      if (i + 1 >= args.length) {
+        console.error("--fishc needs a path");
+        process.exit(2);
+      }
+      fishc = args[++i]!;
+    } else if (a === "--jobs") {
+      const next = i + 1 < args.length ? args[++i]! : "";
+      const parsed = /^[1-9][0-9]*$/.test(next) ? (parseInt(next) ?? 0) : 0;
+      if (parsed < 1) {
+        console.error(`--jobs takes a positive whole number, not '${next}'`);
+        process.exit(2);
+      }
+      jobs = parsed;
+    } else if (a === "--list") list = true;
+    else if (a === "--wine") {
+      if (i + 1 >= args.length) {
+        console.error("--wine needs a path");
+        process.exit(2);
+      }
+      wine = args[++i]!;
+    } else if (a === "--fail-fast") failFast = true;
     else if (a === "--no-retry") retry = false;
     else if (a === "--no-cache") caching = false;
     else if (a === "--update") update = true;
@@ -442,8 +507,10 @@ async function main(): Promise<void> throws IoError {
     else if (a === "--slowest") {
       slowest = 10;
       if (i + 1 < args.length && /^[1-9][0-9]*$/.test(args[i + 1]!)) slowest = parseInt(args[++i]!) ?? slowest;
-    }
-    else pattern = a;
+    } else if (a.startsWith("-")) {
+      console.error(`unknown option '${a}'`);
+      process.exit(2);
+    } else pattern = a;
   }
   if (update && pattern === "") {
     console.error("--update needs a pattern naming the programs to rewrite");
@@ -452,85 +519,100 @@ async function main(): Promise<void> throws IoError {
   if (update) retry = false;
   const dir = join(import.meta.dir, "programs");
   const tmp = mkdtempSync(join(tmpdir(), "fishc-"));
-  let programs: Program[] = [];
-  let entries = readdirSync(dir).filter((f) => f.endsWith(".fsh") || existsSync(join(dir, f, "main.fsh")));
-  entries.sort();
-  for (const entry of entries) for (const p of programsOf(dir, tmp, entry)) if (p.name.includes(pattern) && (!spec || directive(p.src, "spec").length > 0)) programs.push(p.clone());
-  if (list) {
-    for (const p of programs) console.log(p.name);
-    return;
-  }
-  // A program for another system is skipped, not failed; one whose `// os:` can't be read runs, to fail.
-  const here = wine === "" ? process.platform : "win32";
-  let elsewhere: Program[] = [];
-  let kept: Program[] = [];
-  for (const p of programs) {
-    if (osProblem(p.src) === "" && !runsOn(p.src, here)) elsewhere.push(p.clone());
-    else kept.push(p.clone());
-  }
-  programs = kept;
-  // A kept build can't stand in for one when the compiler or clang can't be named; then nothing is kept.
-  let cache = "";
-  if (caching && wine === "") {
-    try {
-      const clang = await ran(["clang", "--version"], process.cwd(), environment("NO_COLOR"), null, 30000);
-      if (clang.exitCode === 0) cache = generation(fishc, clang.stdout);
-    } catch (_e) {}
-  }
-  const started = performance.now();
-  const total = programs.length as i64;
-  const q = shared<Queue>({ programs: programs.clone(), next: new Atomic(0), fishc, tmp, wine, cache, failFast, update, spec, stop: new Atomic(0), started: new Atomic(0) });
-  let workers: JoinHandle<Seen>[] = [];
-  for (let w = 0; w < jobs; w++) workers.push(spawn(worker(q.clone())));
-  let again: i64[] = [];
-  let times: Timed[] = [];
-  let updates: Update[] = [];
-  while (workers.length > 0) {
-    const w = workers.pop()!;
-    const saw = await w;
-    for (const i of saw.failed) again.push(i);
-    for (const t of saw.times) times.push({ at: t.at, ms: t.ms });
-    for (const u of saw.updates) updates.push(u.clone());
-  }
-  // Written here, one at a time, since two cases of one file may both have changed.
-  updates.sort((a, b) => a.at - b.at);
-  for (const u of updates) {
-    const p = programs[u.at as usize]!.clone();
-    written(dir, p, u.src);
-    console.log(`updated ${p.name}\n  ${u.changes.join("\n  ")}\n`);
-    if (u.still !== "") console.log(`fail ${p.name}, still, after the update\n${u.still.trimEnd()}\n`);
-  }
-  let failed = again.length as i64;
-  let second = 0;
-  if (retry && jobs > 1 && failed <= SECOND_RUNS) {
-    again.sort((a, b) => a - b);
-    for (const i of again) {
-      const p = programs[i as usize]!.clone();
-      if (p.problem !== "") continue;
-      const why = await failure(fishc, tmp, p.clone(), wine, cache, spec);
-      if (why === "") {
-        failed--;
-        second++;
-        console.log(`pass ${p.name}, on a second run alone\n`);
-      } else console.log(`fail ${p.name}, on a second run alone\n${why.trimEnd()}\n`);
+  let exitCode: i64 = 0;
+  try {
+    let programs: Program[] = [];
+    let entries = readdirSync(dir).filter((f) => f.endsWith(".fsh") || existsSync(join(dir, f, "main.fsh")));
+    entries.sort();
+    for (const entry of entries) for (const p of programsOf(dir, tmp, entry)) if (p.name.includes(pattern) && (!spec || directive(p.src, "spec").length > 0)) programs.push(p.clone());
+    if (list) {
+      for (const p of programs) console.log(p.name);
+      if (pattern !== "" && programs.length === 0) {
+        console.error(`no programs matched '${pattern}'`);
+        exitCode = 1;
+      }
+    } else {
+      // A program for another system is skipped, not failed; one whose `// os:` can't be read runs, to fail.
+      const here = wine === "" ? process.platform : "win32";
+      let elsewhere: Program[] = [];
+      let kept: Program[] = [];
+      for (const p of programs) {
+        if (osProblem(p.src) === "" && !runsOn(p.src, here)) elsewhere.push(p.clone());
+        else kept.push(p.clone());
+      }
+      programs = kept;
+      if (programs.length === 0 && elsewhere.length === 0) {
+        console.error(pattern === "" ? "no programs found" : `no programs matched '${pattern}'`);
+        exitCode = 1;
+      } else {
+        // A kept build can't stand in for one when the compiler or clang can't be named; then nothing is kept.
+        let cache = "";
+        if (caching && wine === "") {
+          try {
+            const clang = await ran(["clang", "--version"], process.cwd(), environment("NO_COLOR"), null, 30000);
+            if (clang.exitCode === 0) cache = generation(fishc, clang.stdout);
+          } catch (_e) {}
+        }
+        const started = performance.now();
+        const total = programs.length as i64;
+        const q = shared<Queue>({ programs: programs.clone(), next: new Atomic(0), fishc, tmp, wine, cache, failFast, update, spec, stop: new Atomic(0), started: new Atomic(0) });
+        let workers: JoinHandle<Seen>[] = [];
+        for (let w = 0; w < jobs; w++) workers.push(spawn(worker(q.clone())));
+        let again: i64[] = [];
+        let times: Timed[] = [];
+        let updates: Update[] = [];
+        while (workers.length > 0) {
+          const w = workers.pop()!;
+          const saw = await w;
+          for (const i of saw.failed) again.push(i);
+          for (const t of saw.times) times.push({ at: t.at, ms: t.ms });
+          for (const u of saw.updates) updates.push(u.clone());
+        }
+        // Written here, one at a time, since two cases of one file may both have changed.
+        updates.sort((a, b) => a.at - b.at);
+        for (const u of updates) {
+          const p = programs[u.at as usize]!.clone();
+          written(dir, p, u.src);
+          console.log(`updated ${p.name}\n  ${u.changes.join("\n  ")}\n`);
+          if (u.still !== "") console.log(`fail ${p.name}, still, after the update\n${u.still.trimEnd()}\n`);
+        }
+        let failed = again.length as i64;
+        let second = 0;
+        if (retry && jobs > 1 && failed <= SECOND_RUNS) {
+          again.sort((a, b) => a - b);
+          for (const i of again) {
+            const p = programs[i as usize]!.clone();
+            if (p.problem !== "" || !retryable(p)) continue;
+            const why = await failure(fishc, tmp, p.clone(), wine, cache, spec);
+            if (why === "") {
+              failed--;
+              second++;
+              console.log(`pass ${p.name}, on a second run alone\n`);
+            } else console.log(`fail ${p.name}, on a second run alone\n${why.trimEnd()}\n`);
+          }
+        }
+        if (slowest > 0) {
+          times.sort((a, b) => b.ms - a.ms);
+          console.log(`slowest ${Math.min(slowest, times.length as i64)}:`);
+          for (const t of times.slice(0, slowest)) console.log(`  ${(t.ms / 1000).toFixed(1)}s ${programs[t.at as usize]!.name}`);
+          console.log("");
+        }
+        if (elsewhere.length > 0) {
+          console.log(`skipped on ${here}:`);
+          for (const p of elsewhere) console.log(`  ${p.name} (os: ${directive(p.src, "os").map((n) => n.trim()).join(", ")})`);
+          console.log("");
+        }
+        const skipped = total - q.started.load();
+        const seconds = second === 0 ? "" : ` (${second} on a second run)`;
+        const unrun = skipped === 0 ? "" : `, ${skipped} not run`;
+        const away = elsewhere.length === 0 ? "" : `, ${elsewhere.length} skipped`;
+        const rewrote = update ? `, ${updates.length} updated` : "";
+        console.log(`${total - failed - skipped} pass${seconds}, ${failed} fail${unrun}${away}${rewrote}, ${total + (elsewhere.length as i64)} programs in ${((performance.now() - started) / 1000).toFixed(0)}s`);
+        if (failed > 0 || ((process.env.CI ?? "") !== "" && second > 0)) exitCode = 1;
+      }
     }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
-  if (slowest > 0) {
-    times.sort((a, b) => b.ms - a.ms);
-    console.log(`slowest ${Math.min(slowest, times.length as i64)}:`);
-    for (const t of times.slice(0, slowest)) console.log(`  ${(t.ms / 1000).toFixed(1)}s ${programs[t.at as usize]!.name}`);
-    console.log("");
-  }
-  if (elsewhere.length > 0) {
-    console.log(`skipped on ${here}:`);
-    for (const p of elsewhere) console.log(`  ${p.name} (os: ${directive(p.src, "os").map((n) => n.trim()).join(", ")})`);
-    console.log("");
-  }
-  const skipped = total - q.started.load();
-  const seconds = second === 0 ? "" : ` (${second} on a second run)`;
-  const unrun = skipped === 0 ? "" : `, ${skipped} not run`;
-  const away = elsewhere.length === 0 ? "" : `, ${elsewhere.length} skipped`;
-  const rewrote = update ? `, ${updates.length} updated` : "";
-  console.log(`${total - failed - skipped} pass${seconds}, ${failed} fail${unrun}${away}${rewrote}, ${total + (elsewhere.length as i64)} programs in ${((performance.now() - started) / 1000).toFixed(0)}s`);
-  if (failed > 0) process.exit(1);
+  if (exitCode !== 0) process.exit(exitCode);
 }

@@ -201,3 +201,39 @@ function main() {
   }
 }
 // error: 'writeVolatile' needs a 'MutPtr'; a 'Ptr' only reads what it points at
+// case: unsafe_write_outside_unsafe
+function main() {
+  let x = 1;
+  const p = mutPtrOf(x);
+  p.write(2);
+}
+// error: unsafe
+// case: unsafe_offset_outside_unsafe
+function main() {
+  const xs = [1, 2];
+  const p = ptrOf(xs[0]);
+  const q = p.offset(1);
+  console.log(q.isNull());
+}
+// error: unsafe
+// case: unsafe_mutptr_of_ref
+function bad(r: Ref<i64>) {
+  const p = mutPtrOf(r);
+  console.log(p.isNull());
+}
+function main() {
+  let x = 1;
+  bad(x);
+}
+// error: mutPtrOf
+// case: unsafe_mutptr_of_moved
+function consume(s: string): usize {
+  return s.length;
+}
+function main() {
+  let s = "hello" + "!";
+  const n = consume(s);
+  const p = mutPtrOf(s);
+  console.log(n, p.isNull());
+}
+// error: moved

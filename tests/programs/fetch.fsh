@@ -240,6 +240,53 @@ async function main(): Promise<void> throws IoError {
   await attempt("relative", "/x", {}, port);
   await attempt("idn", "http://xn--/", {}, port);
 }
+// case: fetch_framing_errors
+// expect: bad method: can't fetch 'http://127.0.0.1:PORT/': 'G ET' isn't a method name
+// expect: bad header: the response's headers are malformed
+// expect: bad chunk crlf: the response's chunk of 5 bytes isn't followed by CR LF
+async function answer(listener: TcpListener, replies: string[]): Promise<void> {
+  for (const reply of replies) {
+    try {
+      const conn = await listener.accept();
+      let got: u8[] = [];
+      while (!new TextDecoder().decode(got).includes("\r\n\r\n")) {
+        const more = await conn.read(4096);
+        if (more.length === 0) break;
+        for (const b of more) got.push(b);
+      }
+      await conn.write(new TextEncoder().encode(reply));
+    } catch (e) {
+      continue;
+    }
+  }
+}
+
+async function main(): Promise<void> throws IoError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const port = listener.port;
+  const url = "http://127.0.0.1:" + String(port) + "/";
+  try {
+    const res = await fetch(url, { method: "G ET" });
+    console.log("bad method: got", res.status);
+  } catch (e) {
+    if (e instanceof IoError) console.log("bad method: " + e.message.replace(String(port), "PORT"));
+    else console.log("bad method: aborted");
+  }
+  spawn(answer(listener, [
+    "HTTP/1.1 200 OK\r\nno-colon-here\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhelloXX0\r\n\r\n",
+  ]));
+  for (const what of ["bad header", "bad chunk crlf"]) {
+    try {
+      const res = await fetch(url);
+      const text = await res.text();
+      console.log(what + ": got", res.status, text);
+    } catch (e) {
+      if (e instanceof IoError) console.log(what + ": " + e.message);
+      else console.log(what + ": aborted");
+    }
+  }
+}
 // case: fetch_framing
 // expect: length|hello
 // expect: chunked|hello, world

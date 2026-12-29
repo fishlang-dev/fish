@@ -1031,3 +1031,74 @@ async function main(): Promise<void> throws IoError | AbortError {
   info("starting");
   await serve({ port: 0 }, async (_req) => new Response("ok"));
 }
+// case: trace_env_invalid_endpoint
+// env: OTEL_EXPORTER_OTLP_ENDPOINT=ftp://bad.example
+// env: OTEL_SERVICE_NAME=envsvc
+// stderr: tracing is off: its endpoint 'ftp://bad.example' isn't an http:// URL of a collector; give one like 'http://localhost:4318' in OTEL_EXPORTER_OTLP_ENDPOINT or configureTracing's 'endpoint'
+// expect: done
+import { span, flushTraces } from "std:trace";
+
+async function main(): Promise<void> {
+  using s = span("ignored");
+  await flushTraces();
+  console.log("done");
+}
+// case: trace_env_unreachable_collector
+// env: OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:1
+// env: OTEL_SERVICE_NAME=envsvc
+// expect: dropped cleanly
+import { span, flushTraces } from "std:trace";
+
+async function main(): Promise<void> {
+  {
+    using s = span("work");
+  }
+  await flushTraces();
+  console.log("dropped cleanly");
+}
+// case: trace_queue_cap
+// expect: 2048 0
+import { span, configureTracing, takeSpans } from "std:trace";
+
+async function main(): Promise<void> {
+  configureTracing({ exporter: "memory" });
+  for (let i: i64 = 0; i < 2060; i++) {
+    using s = span("s");
+  }
+  const got = takeSpans();
+  console.log(got.length, takeSpans().length);
+}
+// case: trace_invalid_traceparent
+// expect: 4
+// expect: true true true true
+// Invalid W3C traceparent headers (version=ff, all-zero trace/parent IDs, uppercase hex) are
+// ignored so each request starts a fresh root span.
+import { configureTracing, takeSpans } from "std:trace";
+import { testClient } from "std:testclient";
+
+async function main(): Promise<void> {
+  configureTracing({ exporter: "memory" });
+  let app = new Router();
+  app.get("/ping", async (_req) => new Response("ok"));
+  const client = testClient(app);
+  const bad = [
+    "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+    "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+    "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01",
+  ];
+  for (const h of bad) {
+    let headers = new Headers();
+    headers.set("traceparent", h);
+    const res = await client.get("/ping", { headers });
+    assert(res.status === 200);
+  }
+  const spans = takeSpans();
+  console.log(spans.length);
+  console.log(
+    spans[0]!.parentSpanId === "",
+    spans[1]!.parentSpanId === "",
+    spans[2]!.parentSpanId === "",
+    spans[3]!.parentSpanId === "",
+  );
+}

@@ -538,3 +538,197 @@ function main() {
   },
   { timeout: 60_000 },
 );
+
+test(
+  "fishc fix refuses to edit files outside projectRoot, escaping symlinks, or node_modules",
+  () => {
+    const dir = scratch("fish-fix-boundary-");
+    try {
+      const outside = join(dir, "outside");
+      const pkg = join(dir, "pkg");
+      makeDir(outside);
+      makeDir(join(pkg, "src"));
+      makeDir(join(pkg, "node_modules", "ext"));
+      write(
+        join(pkg, "fish.toml"),
+        `[package]\nname = "bound"\nversion = "0.1.0"\n`,
+      );
+
+      const extSrc = `export function measure(xs: i64[]): i64[] {
+  return xs;
+}
+`;
+      const extFile = join(outside, "ext.fsh");
+      write(extFile, extSrc);
+      link(extFile, join(pkg, "src", "escaped.fsh"));
+
+      const nmSrc = `export function nmLen(xs: i64[]): i64[] {
+  return xs;
+}
+`;
+      const nmFile = join(pkg, "node_modules", "ext", "index.fsh");
+      write(nmFile, nmSrc);
+
+      const entry = join(pkg, "src", "main.fsh");
+      write(
+        entry,
+        `import { measure } from "./escaped.fsh";
+import { nmLen } from "../node_modules/ext/index.fsh";
+
+function main() {
+  const a = [1, 2, 3];
+  const n1 = measure(a);
+  const n2 = nmLen(a);
+  console.log(n1.length, n2.length, a.length);
+}
+`,
+      );
+
+      const fixed = fishc(pkg, ["fix"]);
+      assert(
+        fixed.code === 0,
+        `boundary fix failed: ${fixed.out}\n${fixed.err}`,
+      );
+      assert(
+        read(extFile) === extSrc,
+        `file outside projectRoot via escaping symlink must not be modified:\n${read(extFile)}`,
+      );
+      assert(
+        read(nmFile) === nmSrc,
+        `file under node_modules must not be modified:\n${read(nmFile)}`,
+      );
+      const entryAfter = read(entry);
+      assert(
+        entryAfter.includes(".clone()"),
+        `expected .clone() fallback at call site:\n${entryAfter}`,
+      );
+
+      const bin = join(dir, "bound");
+      assert(
+        fishc(pkg, ["build", entry, "-o", bin]).code === 0,
+        "build after boundary fix failed",
+      );
+      const ran = spawnSync(bin, [], { cwd: pkg });
+      assert(
+        ran.status === 0 && text(ran.stdout).trim() === "3 3 3",
+        `unexpected output: ${text(ran.stdout)}`,
+      );
+    } finally {
+      removed(dir);
+    }
+  },
+  { timeout: 60_000 },
+);
+
+test(
+  "fishc fix reports remaining unfixable errors and exits 1 in apply, --dry-run, and --check",
+  () => {
+    const dir = scratch("fish-fix-partial-");
+    try {
+      const file = join(dir, "mixed.fsh");
+      const src = `function keep(xs: i64[]): i64[] {
+  return xs;
+}
+
+function main() {
+  const nums = [1, 2, 3];
+  const kept = keep(nums);
+  console.log(kept.length, nums.length);
+  let a = [1, 2];
+  const r: Ref<i64[]> = a;
+  a.push(3);
+  console.log(r.length);
+}
+`;
+      write(file, src);
+
+      const dry = fishc(dir, ["fix", file, "--dry-run"]);
+      assert(dry.code === 1, `expected --dry-run exit 1, got ${dry.code}`);
+      assert(
+        dry.err.includes("error[E02"),
+        `expected remaining unfixable error on stderr:\n${dry.err}`,
+      );
+      assert(read(file) === src, "--dry-run must not modify file");
+
+      const chk = fishc(dir, ["fix", file, "--check"]);
+      assert(chk.code === 1, `expected --check exit 1, got ${chk.code}`);
+      assert(
+        chk.err.includes("error[E02"),
+        `expected remaining unfixable error on stderr:\n${chk.err}`,
+      );
+      assert(read(file) === src, "--check must not modify file");
+
+      const applied = fishc(dir, ["fix", file]);
+      assert(
+        applied.code === 1,
+        `expected apply exit 1 when unfixable errors remain, got ${applied.code}`,
+      );
+      assert(
+        applied.err.includes("error[E02"),
+        `expected remaining unfixable error on stderr:\n${applied.err}`,
+      );
+      const after = read(file);
+      assert(
+        after.includes("nums.clone()"),
+        `expected fixable move error to be fixed even with remaining unfixable error:\n${after}`,
+      );
+    } finally {
+      removed(dir);
+    }
+  },
+  { timeout: 60_000 },
+);
+
+test(
+  "fishc fix refuses invalid CLI invocations and malformed fish.toml",
+  () => {
+    const dir = scratch("fish-fix-cli-");
+    try {
+      const missing = fishc(dir, ["fix", join(dir, "nope.fsh")]);
+      assert(
+        missing.code === 2 && missing.err.includes("can't find file"),
+        `missing file: code=${missing.code} err=${missing.err}`,
+      );
+
+      const noPkg = fishc(dir, ["fix"]);
+      assert(
+        noPkg.code === 2 && noPkg.err.includes("no fish.toml"),
+        `no fish.toml: code=${noPkg.code} err=${noPkg.err}`,
+      );
+
+      const unknown = fishc(dir, ["fix", "--bogus"]);
+      assert(
+        unknown.code === 2,
+        `unknown flag: code=${unknown.code} err=${unknown.err}`,
+      );
+
+      const disallowed = fishc(dir, ["fix", "--release"]);
+      assert(
+        disallowed.code === 2,
+        `disallowed flag: code=${disallowed.code} err=${disallowed.err}`,
+      );
+
+      const extraArgs = fishc(dir, ["fix", "a.fsh", "b.fsh"]);
+      assert(
+        extraArgs.code === 2,
+        `extra positionals: code=${extraArgs.code} err=${extraArgs.err}`,
+      );
+
+      const badPkg = join(dir, "badpkg");
+      makeDir(badPkg);
+      write(join(badPkg, "fish.toml"), `[package\nname = "broken"\n`);
+      const malformed = fishc(badPkg, ["fix"]);
+      assert(
+        malformed.code === 1 || malformed.code === 2,
+        `malformed fish.toml: code=${malformed.code} err=${malformed.err}`,
+      );
+      assert(
+        malformed.err.trim() !== "",
+        "malformed fish.toml should report an error on stderr",
+      );
+    } finally {
+      removed(dir);
+    }
+  },
+  { timeout: 60_000 },
+);

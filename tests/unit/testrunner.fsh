@@ -2242,3 +2242,82 @@ test(
   },
   { timeout: 60_000 },
 );
+
+test(
+  "--timeout and --jobs validate their arguments and enforce their limits",
+  () => {
+    const root = scratch("fish-test-opts-");
+    const dir = pkg(root, "opts", [
+      [
+        "src/main.fsh",
+        `function main() {}
+test("fast one", () => { assert(1 + 1 === 2); });
+test("fast two", () => { assert(2 + 2 === 4); });
+test("slow one", async () => { await sleep(3000); });
+`,
+      ],
+    ]);
+    for (const bad of ["0", "-5", "abc"]) {
+      const t = fishcTest(dir, [`--timeout=${bad}`]);
+      assert(
+        t.code === 2 &&
+          t.err.includes(
+            "--timeout takes a whole number of milliseconds above 0",
+          ),
+        `--timeout=${bad}:\n${shown(t)}`,
+      );
+      const j = fishcTest(dir, [`--jobs=${bad}`]);
+      assert(
+        j.code === 2 &&
+          j.err.includes("--jobs takes a whole number of tests above 0"),
+        `--jobs=${bad}:\n${shown(j)}`,
+      );
+    }
+    const parallel = fishcTest(dir, ["fast", "--jobs", "2"]);
+    equal(
+      parallel,
+      {
+        code: 0,
+        out: "ok src/main.fsh > fast one\nok src/main.fsh > fast two\n2 passed, 0 failed\n",
+        err: "",
+      },
+      "--jobs 2",
+    );
+    const timed = fishcTest(dir, ["slow", "--timeout", "200"]);
+    assert(
+      timed.code === 1 && timed.out.includes("FAIL src/main.fsh > slow one"),
+      `--timeout 200 should fail slow test:\n${shown(timed)}`,
+    );
+    removed(root);
+  },
+  { timeout: 60_000 },
+);
+
+test(
+  "per-test options reject invalid timeout bounds, wrong types, empty objects, duplicates, and unknown keys",
+  () => {
+    const root = scratch("fish-test-peropt-");
+    const cases: [string, string][] = [
+      ["zero", 'test("z", () => {}, { timeout: 0 });\n'],
+      ["over-max", 'test("m", () => {}, { timeout: 86400001 });\n'],
+      ["str-timeout", 'test("s", () => {}, { timeout: "100" });\n'],
+      ["extra-key", 'test("e", () => {}, { timeout: 1000, extra: true });\n'],
+      ["empty-obj", 'test("o", () => {}, {});\n'],
+      ["bad-leaks", 'test("l", () => {}, { leaks: "no" });\n'],
+      [
+        "dup-key",
+        'test("d", () => {}, { timeout: 1000, timeout: 2000 });\n',
+      ],
+    ];
+    for (const [name, src] of cases) {
+      const dir = pkg(root, name, [["src/main.fsh", src]]);
+      const got = fishcTest(dir, []);
+      assert(
+        got.code === 1 && got.err.includes("error[E1106]"),
+        `invalid option '${name}' should fail with E1106:\n${shown(got)}`,
+      );
+    }
+    removed(root);
+  },
+  { timeout: 60_000 },
+);

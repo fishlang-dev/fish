@@ -2052,3 +2052,56 @@ async function main(): Promise<void> {
 }
 // error: 'h.name' can't be used here because 'h' was moved
 // error: a generator ended at this 'yield' leaves from here
+
+// case: async_generator_panic_unwinds_and_drops
+// expect: got a
+// expect: drop res
+// panic: boom in async gen
+class Res {
+  constructor(public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("drop", this.name);
+  }
+}
+async function* boom(): AsyncGenerator<string> {
+  using r = new Res("res");
+  const owned = "a" + "";
+  yield owned;
+  await sleep(1);
+  assert(false, "boom in async gen");
+}
+async function main(): Promise<void> {
+  for await (const s of boom()) {
+    console.log("got", s);
+  }
+}
+
+// case: async_generator_panic_in_spawn_no_leak
+// expect: got 1
+// expect: drop guard
+// expect: caught: boom spawned
+class Guard {
+  constructor(public label: string) {}
+  [Symbol.dispose](): void {
+    console.log("drop", this.label);
+  }
+}
+async function* failing(): AsyncGenerator<i64> {
+  using g = new Guard("guard");
+  const buf = [1, 2, 3];
+  yield buf[0]!;
+  await sleep(1);
+  assert(false, "boom spawned");
+}
+async function run(): Promise<void> {
+  for await (const v of failing()) {
+    console.log("got", v);
+  }
+}
+async function main(): Promise<void> {
+  try {
+    await spawn(run()).join();
+  } catch (e) {
+    console.log("caught:", e.message);
+  }
+}
