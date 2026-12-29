@@ -6032,6 +6032,118 @@ export class Typing {
     );
   }
 
+  // Whether reading a place that holds a `from` as a `to` copies it into new blocks, as reading
+  // `{ v: 1, next: null }` as a type parameter's recursive bound does. The place keeps its own
+  // value, so the copy is dropped once it is used. What can't be copied is left out.
+  remakes(this: Mut<this>, from: Type, to: Type): boolean {
+    if (this.rebuilds(from, to)) return true;
+    return (
+      this.makesBlocks(from, to) &&
+      !this.holdsMoveOnly(from) &&
+      !this.holdsMoveOnly(to)
+    );
+  }
+
+  // Whether reading a `from` as a `to` puts any of it in new blocks, whether or not it can be
+  // copied into them: only those of a type `written` as recursive, or codegen's own as well.
+  makesBlocks(this: Mut<this>, from: Type, to: Type, written = true): boolean {
+    if (typeof from === "string" || typeof to === "string") return false;
+    if (from === to) return false;
+    if (this.rebuilds(from, to)) return true;
+    if (this.kindOf(from) === "ref" || this.takesWhole(from, to)) return false;
+    if (!this.holdsRecursive(to)) return false;
+    const [a, b] = [this.lower(from), this.lower(to)];
+    if (typeof a === "string" || typeof b === "string" || a === b) return false;
+    // A union's own member is only read out of it.
+    if (this.takesWhole(b, a)) return false;
+    return this.pairKnown(written ? 2 : 3, a, b, (self) =>
+      self.allocatesBlock(a, b, new Set<string>(), written),
+    );
+  }
+
+  // Whether converting a value of `from` to `to` allocates any recursive type block, at the
+  // top level or inside nested object/class/union conversions, or with `written`, one for a type the
+  // program writes as recursive.
+  allocatesBlock(
+    this: Mut<this>,
+    from: Type,
+    to: Type,
+    seen: Mut<Set<string>>,
+    written = false,
+  ): boolean {
+    const lowFrom = this.lower(from);
+    const lowTo = this.lower(to);
+    if (from === to || lowFrom === lowTo || this.sameBlock(from, to))
+      return false;
+    const key = `${idOf(from)},${idOf(to)}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    const pointed = this.recOf(from);
+    const refFrom = pointed?.kind === "ref" ? pointed.to : from;
+    if (refFrom !== from)
+      return this.allocatesBlock(refFrom, to, seen, written);
+    if (this.kindOf(from) === "union") {
+      const ur = this.rec(from as UnionType);
+      const members = ur.members.slice();
+      const isUnknown = ur.unknown === true;
+      for (const m of members) {
+        // One `to` can't hold isn't there when narrowing reads the union as that.
+        const whole = this.unfold(m);
+        if (!isUnknown && !this.fits(whole, to)) continue;
+        if (this.allocatesBlock(m, to, seen, written)) return true;
+        if (
+          isUnknown &&
+          isNumeric(m) &&
+          m !== "f64" &&
+          this.allocatesBlock("f64", to, seen, written)
+        )
+          return true;
+      }
+      return false;
+    }
+    if (this.kindOf(to) === "union") {
+      const into = this.membersFor(from, to as UnionType);
+      if (into.length > 0) {
+        for (const t of into) {
+          if (this.allocatesBlock(from, t, seen, written)) return true;
+        }
+        return false;
+      }
+      if (this.kindOf(from) === "recursive")
+        return this.allocatesBlock(this.unfold(from), to, seen, written);
+      return false;
+    }
+    if (this.kindOf(from) === "recursive")
+      return this.allocatesBlock(this.unfold(from), to, seen, written);
+    if (this.kindOf(to) === "recursive") {
+      const held = this.unboxed(to);
+      if (!written || held === to) return true;
+      return this.allocatesBlock(from, held, seen, written);
+    }
+    const fk = this.kindOf(from);
+    const tk = this.kindOf(to);
+    if (
+      ((fk === "object" || fk === "class") &&
+        (tk === "object" || tk === "class")) ||
+      (fk === "variant" && tk === "variant")
+    ) {
+      const tr = this.rec(to as ObjectType | ClassType | VariantType);
+      const base = tr.kind === "class" ? tr.base : undefined;
+      let fields: [string, Type][] = [];
+      for (const f of tr.fields) fields.push([f.name, f.type]);
+      if (base !== undefined && this.allocatesBlock(from, base, seen, written))
+        return true;
+      for (let i: usize = 0; i < fields.length; i++) {
+        const name = fields[i]![0];
+        const ftype = fields[i]![1];
+        const given = this.field(from as ObjectType | ClassType, name);
+        const givenType = given !== undefined ? given.type : "null";
+        if (this.allocatesBlock(givenType, ftype, seen, written)) return true;
+      }
+    }
+    return false;
+  }
+
   // Whether a union holds each member of a type as it is, as most conversions find.
   takesWhole(from: Exclude<Type, string>, to: Exclude<Type, string>): boolean {
     const y = this.recRef(to);
@@ -6049,7 +6161,7 @@ export class Typing {
     find: (self: Mut<Typing>) => boolean,
   ): boolean {
     // Two type ids of 31 bits each, and which question is asked of them.
-    const key = (a as usize) * 4294967296 + (b as usize) * 2 + question;
+    const key = (a as usize) * 8589934592 + (b as usize) * 4 + question;
     const known = this.pairsKnown.get(key);
     if (known !== undefined) return known;
     const found = find(this);

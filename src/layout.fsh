@@ -987,6 +987,8 @@ export interface Slots extends Builder {
   ): string;
   // Set while a conversion's result is only lent, so nothing will drop it.
   lending: boolean;
+  // Set with it while even the blocks of a type written as recursive go in the frame.
+  framing: boolean;
   text(this: Mut<this>, value: string): string;
   deep(this: Mut<this>, a: string, aType: Type, b: string, bType: Type): string;
   // An i1 telling whether everything in `v`, held as `held`, is what a `part` holds.
@@ -2540,9 +2542,11 @@ export class Conversions<H extends Slots> {
     if (toBlock !== undefined && !this.within(to, from)) {
       // One codegen made, for a value only lent, is in the frame, as the value is.
       const framed =
-        this.host.lending && this.host.tables.typing.unboxed(to) !== to;
+        this.host.lending &&
+        (this.host.framing || this.host.tables.typing.unboxed(to) !== to);
       if (
         framed &&
+        !this.host.framing &&
         !this.host.reading &&
         this.host.tables.typing.splits(toBlock)
       )

@@ -701,7 +701,7 @@ export class Transfers<H extends CodegenHost> {
       field = this.host.tables.typing.lower(found.type);
     }
     const placeType = this.host.typeAt(place)!;
-    if (this.rebuilds(field, placeType)) return undefined;
+    if (this.remakes(field, placeType)) return undefined;
     if (!this.givesUp(field, placeType)) {
       if (!this.host.moveOnly(placeType)) return undefined;
       this.refusePart(field, placeType, { start: e.start, end: e.end });
@@ -1444,9 +1444,7 @@ export class Transfers<H extends CodegenHost> {
     return this.readOperand(e, this.host.writes(later));
   }
 
-  // Whether converting a value of `from` to `to` allocates any recursive type block, at the
-  // top level or inside nested object/class/union conversions, or with `written`, one for a type the
-  // program writes as recursive.
+  // Whether converting a value of `from` to `to` allocates any recursive type block.
   allocatesBlock(
     this: Mut<this>,
     from: Type,
@@ -1454,95 +1452,7 @@ export class Transfers<H extends CodegenHost> {
     seen: Mut<Set<string>>,
     written = false,
   ): boolean {
-    const lowFrom = this.host.tables.typing.lower(from);
-    const lowTo = this.host.tables.typing.lower(to);
-    if (
-      from === to ||
-      lowFrom === lowTo ||
-      this.host.tables.typing.sameBlock(from, to)
-    )
-      return false;
-    const key = `${idOf(from)},${idOf(to)}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    const refFrom = this.host.referent(from);
-    if (refFrom !== from)
-      return this.allocatesBlock(refFrom, to, seen, written);
-    if (this.host.kindOf(from) === "union") {
-      const ur = this.host.tables.typing.rec(from as UnionType);
-      const members = ur.members.slice();
-      const isUnknown = ur.unknown === true;
-      for (const m of members) {
-        // One `to` can't hold isn't there when narrowing reads the union as that.
-        const whole = this.host.tables.typing.unfold(m);
-        if (!isUnknown && !this.host.tables.typing.fits(whole, to)) continue;
-        if (this.allocatesBlock(m, to, seen, written)) return true;
-        if (
-          isUnknown &&
-          isNumeric(m) &&
-          m !== "f64" &&
-          this.allocatesBlock("f64", to, seen, written)
-        )
-          return true;
-      }
-      return false;
-    }
-    if (this.host.kindOf(to) === "union") {
-      const into = this.host.tables.typing.membersFor(from, to as UnionType);
-      if (into.length > 0) {
-        for (const t of into) {
-          if (this.allocatesBlock(from, t, seen, written)) return true;
-        }
-        return false;
-      }
-      if (this.host.kindOf(from) === "recursive")
-        return this.allocatesBlock(
-          this.host.tables.typing.unfold(from),
-          to,
-          seen,
-          written,
-        );
-      return false;
-    }
-    if (this.host.kindOf(from) === "recursive")
-      return this.allocatesBlock(
-        this.host.tables.typing.unfold(from),
-        to,
-        seen,
-        written,
-      );
-    if (this.host.kindOf(to) === "recursive") {
-      const held = this.host.tables.typing.unboxed(to);
-      if (!written || held === to) return true;
-      return this.allocatesBlock(from, held, seen, written);
-    }
-    const fk = this.host.kindOf(from);
-    const tk = this.host.kindOf(to);
-    if (
-      ((fk === "object" || fk === "class") &&
-        (tk === "object" || tk === "class")) ||
-      (fk === "variant" && tk === "variant")
-    ) {
-      const tr = this.host.tables.typing.rec(
-        to as ObjectType | ClassType | VariantType,
-      );
-      const base = tr.kind === "class" ? tr.base : undefined;
-      let fields: [string, Type][] = [];
-      for (const f of tr.fields) fields.push([f.name, f.type]);
-      if (base !== undefined && this.allocatesBlock(from, base, seen, written))
-        return true;
-      for (let i: usize = 0; i < fields.length; i++) {
-        const name = fields[i]![0];
-        const ftype = fields[i]![1];
-        const given = this.host.tables.typing.field(
-          from as ObjectType | ClassType,
-          name,
-        );
-        const givenType = given !== undefined ? given.type : "null";
-        if (this.allocatesBlock(givenType, ftype, seen, written)) return true;
-      }
-    }
-    return false;
+    return this.host.tables.typing.allocatesBlock(from, to, seen, written);
   }
 
   // Whether evaluating `e` down to `stop` allocates any Dyn box or recursive type block.
@@ -1627,19 +1537,43 @@ export class Transfers<H extends CodegenHost> {
     return this.copyInto(loaded, whole, to);
   }
 
+  // Whether a place holding a `from` is read as a `to` by a copy in new blocks.
+  remakes(this: Mut<this>, from: Type, to: Type): boolean {
+    return this.host.tables.typing.remakes(from, to);
+  }
+
   // `v`, read as a `to` from a place holding a `from`, as a field read through a parameter's bound
   // is, when that copies it into new blocks. The place keeps its own value, so the copy is dropped
-  // once it is used.
+  // as `keepMade` says.
   readRebuilt(
     this: Mut<this>,
+    e: Ref<Expr>,
     v: string,
     from: Type,
     to: Type,
   ): string | undefined {
-    if (!this.rebuilds(from, to)) return undefined;
+    if (!this.remakes(from, to)) return undefined;
     const made = this.rebuiltAs(v, from, to);
-    this.host.pending.push({ v: made, type: to });
+    this.keepMade(e, made, to);
     return made;
+  }
+
+  // Gives `made`, the copy `e` was read as, something to drop it. A reference may be kept to it or
+  // to a part of it, so it is the whole body's, which drops the last one when `e` runs again. Only
+  // one that `looksAt` says is finished with goes when the statement ends.
+  keepMade(this: Mut<this>, e: Ref<Expr>, made: string, type: Type): void {
+    if (this.host.finishes(e) || this.host.scopes.length === 0) {
+      this.host.pending.push({ v: made, type });
+      return;
+    }
+    // The body drops it at a pause, which what is lent across one would outlive.
+    if (this.host.keeping !== undefined) this.host.unkept();
+    const slot = this.host.alloca(this.host.llvm(type));
+    this.own(slot, type, true, 0);
+    const last = this.host.temp();
+    this.host.emit(`${last} = load ${this.host.llvm(type)}, ptr ${slot}`);
+    this.host.dispose(last, type);
+    this.host.emit(`store ${this.host.llvm(type)} ${made}, ptr ${slot}`);
   }
 
   // A copy of `v`, a `from`, as the `to` it is read as.
@@ -2581,9 +2515,15 @@ export class Transfers<H extends CodegenHost> {
     compute: (cg: Mut<H>) => string | undefined,
   ): string | undefined {
     const option = this.host.typeAt(object) as UnionType;
+    const type = this.host.typeAt(e);
+    if (
+      e.kind !== "call" &&
+      type !== undefined &&
+      !this.host.tables.typing.holdsRecursive(type)
+    )
+      this.host.looksAt(object, !this.host.needsDrop(type));
     const raw = this.chainBase(object, option);
     this.host.known.set(exprKey(object), raw);
-    const type = this.host.typeAt(e);
     const lent = type !== undefined && this.host.tables.typing.holdsRef(type);
     let kept: { slot: string; type: Type }[] = [];
     const [some, none, end] = [

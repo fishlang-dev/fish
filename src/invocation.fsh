@@ -11,7 +11,7 @@ import {
   type Type,
 } from "./typing.fsh";
 import { walk } from "./nodes.fsh";
-import { partOf } from "./places.fsh";
+import { partOf, sharedPlace } from "./places.fsh";
 import { isDyn } from "./context.fsh";
 import {
   type CodegenHost,
@@ -349,6 +349,7 @@ export class Invocation<H extends CodegenHost> {
       return this.host.convert(length, "usize", get8);
     }
     if (sharedRec?.kind === "union") {
+      if (this.host.partOfRemade(e)) return this.partInPlace(e);
       const whole3 = whole(this.host);
       return new Conversions(this.host).unionField(
         whole3,
@@ -405,11 +406,15 @@ export class Invocation<H extends CodegenHost> {
       this.host.emit(`${result} = load ${this.host.llvm(held)}, ptr ${place}`);
       if (this.host.inPayload(e)) {
         const type = this.host.typeAt(e)!;
-        const copy = this.transfers().readRebuilt(result, held, type);
+        const copy =
+          this.transfers().readRebuilt(e, result, held, type) ??
+          this.host.lookedAt(e, result, held, type);
         return copy ?? this.host.convert(result, held, type);
       }
+    } else if (this.host.partOfRemade(e)) {
+      return this.partInPlace(e);
     } else {
-      const line3 = `${result} = extractvalue ${this.host.llvm(object)} ${this.host.value(e.object, false)}, ${this.host.tables.typing.fieldPath(object, e.name).join(", ")}`;
+      const line3 = `${result} = extractvalue ${this.host.llvm(object)} ${this.holderOf(e)}, ${this.host.tables.typing.fieldPath(object, e.name).join(", ")}`;
       this.host.emit(line3);
     }
     // A field read through an interface or object parameter takes the type its bound declares. A
@@ -420,12 +425,44 @@ export class Invocation<H extends CodegenHost> {
     );
     const declared = this.host.cur().narrowedFields?.get(e);
     const get10 = this.host.typeAt(e)!;
-    const copy = this.transfers().readRebuilt(result, field, declared ?? get10);
+    const copy =
+      this.transfers().readRebuilt(e, result, field, declared ?? get10) ??
+      this.host.lookedAt(e, result, field, declared ?? get10);
     const convert2 =
       copy ??
       new Conversions(this.host).readAs(result, field, declared ?? get10);
     if (declared === undefined) return convert2;
     return this.host.convert(convert2, declared, get10);
+  }
+
+  // A field whose holder is read as a copy in new blocks, read from the place it lives in instead: a
+  // move out of the field empties that place, and what it keeps outlives the copy.
+  private partInPlace(this: Mut<this>, e: Ref<Expr>): string {
+    const result = this.host.temp();
+    const place = this.host.address(e);
+    const held = this.host.stored(e);
+    this.host.emit(`${result} = load ${this.host.llvm(held)}, ptr ${place}`);
+    const type = this.host.typeAt(e)!;
+    const read = this.host.inPayload(e)
+      ? type
+      : (this.host.cur().narrowedFields?.get(e) ?? type);
+    const part =
+      this.transfers().readRebuilt(e, result, held, read) ??
+      this.host.lookedAt(e, result, held, read) ??
+      new Conversions(this.host).readAs(result, held, read);
+    return read === type ? part : this.host.convert(part, read, type);
+  }
+
+  // The value a field is read out of. A field with nothing to drop is a value of its own, so the
+  // holder is finished with once it is read.
+  private holderOf(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "member" }>>,
+  ): string {
+    const type = this.host.typeAt(e)!;
+    if (!this.host.tables.typing.holdsRecursive(type))
+      this.host.looksAt(e.object, !this.host.needsDrop(type));
+    return this.host.value(e.object, false);
   }
 
   // Whether an expression names a variable, or a field of one reached with no reference on the

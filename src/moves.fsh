@@ -488,6 +488,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   >();
   // What each loop's holder loops over, as its type.
   loopsOver = new Map<LocalId, Type>();
+  // While a pattern's names are gathered, whether its subject is read as a copy in new blocks.
+  private remade = false;
   // How each match arm's block hands on what its `return`s give, as its match does.
   arms = new Map<usize, [Consumer | undefined, boolean]>();
   // The pass each enclosing loop is on.
@@ -1059,7 +1061,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     switch (info.kind) {
       case "any": {
         const local = cx.instance.locals.getById(p.id);
-        if (local === undefined || !(split || copied)) return;
+        if (local === undefined || !(split || copied || this.remade)) return;
         // A part that is a reference is held as it is.
         const type = cx.tables.arenas.localOf(local).type;
         if (this.isRef(cx, type) && type !== info.type) out.push(local);
@@ -1266,7 +1268,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     let copied: LocalId[] = [];
     const split = this.splitsUnion(cx, e);
     const nowhere = this.readNowhere(cx, e);
+    // A copy in new blocks holds every part, an array's elements too.
+    this.remade = this.inRemade(cx, e);
+    const into = this.remade ? CONVERTED : MATCHED;
     this.copiedNames(cx, p, split, nowhere, copied);
+    this.remade = false;
     for (const name of copied) {
       if (this.state === null) return;
       const id = cx.tables.arenas.localOf(name).id;
@@ -1284,7 +1290,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           );
       }
       this.state.loans.set(key, {
-        place: `${MATCHED}${id}`,
+        place: `${into}${id}`,
         mutable: false,
         start: e.start,
         end: e.end,
@@ -2634,6 +2640,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           if (eachRef) {
             const within = taken !== undefined && this.lendsBuffer(cx, taken);
             this.inherit(cx, each, s.right, within);
+            // The elements of a copy in new blocks go with it, when the loop runs again.
+            if (this.inRemade(cx, s.right))
+              this.keptCopy(cx, each, s.right, undefined);
           }
         } else if (chosen !== undefined) {
           // The loop and its variable borrow each place the choice may give, and its variable
@@ -2642,7 +2651,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.holdChosen(cx, s.right, holder, undefined);
           if (eachRef)
             this.holdChosen(cx, s.right, each, -(s.start as f64) - 1);
-          if (eachRef && chosen.made.length > 0) this.lendTemporary(s, each);
+          if (eachRef && (chosen.made.length > 0 || this.inRemade(cx, s.right)))
+            this.lendTemporary(s, each);
         } else if (
           this.state !== null &&
           !text &&
@@ -2653,11 +2663,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           const holder = this.loopHolder(cx, s);
           this.holdProjected(cx, holder, s.right);
           if (eachRef) this.holdProjected(cx, each, s.right);
-          // A value the call made is a temporary, which a variable lent an element refers into.
+          // A value the call made, or a copy in new blocks of a part of what it gave, is a
+          // temporary, which a variable lent an element refers into.
           if (
             !owning &&
             this.lentElement(cx, each, taken) &&
-            this.madeByValue(cx, s.right)
+            (this.madeByValue(cx, s.right) || this.inRemade(cx, s.right))
           )
             this.lendTemporary(s, each);
         } else if (
@@ -8719,13 +8730,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     )
       return this.unwrapsCopy(cx, e) || this.unionOnPath(cx, e.expr);
     // A fixed array keeps its elements in itself, so one read out of a copy of the array is in
-    // the copy; a growable array's stay in its buffer, wherever the array itself is read from.
+    // the copy; a growable array's stay in its buffer, wherever the array itself is read from,
+    // unless that is a copy in new blocks, which has a buffer of its own.
     if (e.kind === "index") {
       const indexed = cx.instance.types.get(e.object);
       return (
-        indexed !== undefined &&
-        this.record(cx, indexed)?.kind === "fixed" &&
-        this.unionOnPath(cx, e.object)
+        (indexed !== undefined &&
+          this.record(cx, indexed)?.kind === "fixed" &&
+          this.unionOnPath(cx, e.object)) ||
+        this.inRemade(cx, e.object)
       );
     }
     if (e.kind !== "member") return false;
@@ -8737,6 +8750,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       this.places(cx).narrowedPointer(through) === false
     )
       return true;
+    if (this.inRemade(cx, e)) return true;
+    // One read from its own place, though its holder is read as a copy, is lent there.
+    if (this.partOfRemade(cx, e)) return false;
     const holder = cx.instance.types.get(e.object);
     // A field every member holds in the payload is read where the member the union holds keeps it.
     const union =
@@ -9930,6 +9946,40 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const low = cx.tables.typing.lower(read);
     if (cx.tables.typing.holdsMoveOnly(low))
       this.takenApart(cx, e, gives, read);
+  }
+
+  // Whether what is read out of `e` is in a copy codegen makes in new blocks. A field with no one
+  // place is no fault of the program's here: whatever needs the place reports it.
+  private inRemade(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): boolean {
+    let faults = new PlaceFaults();
+    return new Places(
+      cx.tables.typing,
+      cx.tables.arenas,
+      cx.instance,
+      false,
+      faults,
+    ).inRemade(e);
+  }
+
+  // Whether a field is lent from its own place, though its holder is read as such a copy.
+  private partOfRemade(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): boolean {
+    let faults = new PlaceFaults();
+    const at = new Places(
+      cx.tables.typing,
+      cx.tables.arenas,
+      cx.instance,
+      false,
+      faults,
+    ).partOfRemade(e, false);
+    return at === true;
   }
 
   // This body's places, read as codegen reads them once the instance's types are lowered.
