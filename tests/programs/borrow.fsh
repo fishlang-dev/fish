@@ -1800,3 +1800,95 @@ function main() {
   const eq = check(g, o);
   console.log(eq, g.n);
 }
+
+// case: borrow_change_wrapped
+// error: cannot call 'bump' on this through an 'as', a 'satisfies' or an 'unsafe', which may give a copy of it; take the wrapper off
+class Boxed {
+  n: i64 = 1;
+  bump(this: Mut<this>): void { this.n += 1; }
+}
+function main() {
+  let b = new Boxed();
+  (unsafe { b }).bump();
+}
+
+// case: borrow_lifetime_unborrowed
+// error: no parameter is borrowed for lifetime 'A'; write 'Ref<T, A>' on the parameter the result points into
+function bad<A extends Lifetime>(x: i64): Ref<i64, A> {
+  return x;
+}
+function main() {
+  console.log(bad(1));
+}
+
+// case: move_out_of_fixed_array
+// error: can't be moved out of
+function main() {
+  const xs: FixedArray<string[], 2> = [["a"], ["b"]];
+  const first: string[] = xs[0];
+  console.log(first.length);
+}
+
+// case: move_use_after_yield
+// error: was moved
+function* gen(): Generator<string[]> {
+  const xs = ["a" + ""];
+  yield xs;
+  console.log(xs.length);
+}
+function main() {
+  for (const x of gen()) console.log(x.length);
+}
+
+// case: move_whole_after_prior_pass_partial_move
+// error: was moved
+type Pair = { a: string[]; b: string[] };
+function take(p: Pair): usize {
+  return p.a.length + p.b.length;
+}
+function main() {
+  let p: Pair = { a: ["x" + ""], b: ["y" + ""] };
+  let total: usize = 0;
+  for (let i = 0; i < 2; i++) {
+    if (i === 0) {
+      const moved = p.a;
+      total += moved.length;
+    } else {
+      total += take(p);
+    }
+  }
+  console.log(total);
+}
+
+// case: borrow_stored_ref_into_local_holder
+// error: E0209
+class Holder<A extends Lifetime> {
+  r: Ref<string, A>;
+  constructor(r: Ref<string, A>) { this.r = r; }
+}
+function store<A extends Lifetime>(a: Ref<string, A>): Holder<A> {
+  let h = new Holder(a);
+  const local = "local" + "";
+  h.r = local;
+  return h;
+}
+function main() {
+  const outer = "outer" + "";
+  const h = store(outer);
+  console.log(h.r);
+}
+
+// case: borrow_mutate_while_two_holders_borrow
+// error: cannot change 'xs' while 'h2' borrows 'xs' and is used later
+class Holder<A extends Lifetime> {
+  r: Ref<string[], A>;
+  constructor(r: Ref<string[], A>) { this.r = r; }
+}
+function main() {
+  let xs: string[] = ["a"];
+  const h1 = new Holder(xs);
+  const h2 = new Holder(xs);
+  console.log(h1.r.length);
+  xs.push("b");
+  console.log(h2.r.length);
+}

@@ -1803,3 +1803,64 @@ test("a line naming several runtime functions is one mark, and the marks choose 
     assert(false, failure(e));
   }
 });
+
+test(
+  "fishc check uses the on-disk check cache, invalidates on edit, and respects --no-check-cache and FISH_NO_CHECK_CACHE",
+  () => {
+    const dir = scratch("fish-check-cache-cli-");
+    const cache = join(dir, "cache");
+    const file = join(dir, "app.fsh");
+    try {
+      writeFileSync(file, 'function main() {\n  console.log("v1");\n}\n');
+    } catch (e) {
+      assert(false, e.message);
+    }
+    const fishc = fishcPath();
+    const run = (extraEnv: string[], extraArgs: string[]): { status: i64; stderr: string } => {
+      const r = spawnSync(
+        "env",
+        [
+          `FISH_CACHE_DIR=${cache}`,
+          ...extraEnv,
+          fishc,
+          "check",
+          "--timings",
+          ...extraArgs,
+          file,
+        ],
+      );
+      return { status: r.status ?? -1, stderr: text(r.stderr) };
+    };
+    const first = run([], []);
+    assert(first.status === 0, `first check failed: ${first.stderr}`);
+    assert(!first.stderr.includes("cache hit"), `first check should miss:\n${first.stderr}`);
+
+    const second = run([], []);
+    assert(second.status === 0, `second check failed: ${second.stderr}`);
+    assert(second.stderr.includes("cache hit"), `second check should hit:\n${second.stderr}`);
+
+    try {
+      writeFileSync(file, 'function main() {\n  console.log("v2");\n}\n');
+    } catch (e) {
+      assert(false, e.message);
+    }
+    const edited = run([], []);
+    assert(edited.status === 0, `edited check failed: ${edited.stderr}`);
+    assert(!edited.stderr.includes("cache hit"), `edited check should miss:\n${edited.stderr}`);
+
+    const afterEdit = run([], []);
+    assert(afterEdit.status === 0, `after-edit check failed: ${afterEdit.stderr}`);
+    assert(afterEdit.stderr.includes("cache hit"), `after-edit check should hit:\n${afterEdit.stderr}`);
+
+    const noFlag = run([], ["--no-check-cache"]);
+    assert(noFlag.status === 0, `--no-check-cache failed: ${noFlag.stderr}`);
+    assert(!noFlag.stderr.includes("cache hit"), `--no-check-cache should miss:\n${noFlag.stderr}`);
+
+    const noEnv = run(["FISH_NO_CHECK_CACHE=1"], []);
+    assert(noEnv.status === 0, `FISH_NO_CHECK_CACHE failed: ${noEnv.stderr}`);
+    assert(!noEnv.stderr.includes("cache hit"), `FISH_NO_CHECK_CACHE should miss:\n${noEnv.stderr}`);
+
+    removed(dir);
+  },
+  { timeout: 120_000 },
+);

@@ -134,3 +134,103 @@ async function main(): Promise<void> throws OAuthError | JwtError {
     }
   }
 }
+
+// case: oidc_discovery_and_jwks_negative
+// expect: bad issuer discovery
+// expect: enc use idToken
+// expect: unknown kid idToken true
+// Negative OIDC checks: discovery issuer mismatch, JWKS key with use="enc" ignored, and
+// validly signed token with unknown kid in JWT header refused.
+import { OAuthError, discover, verifyIdToken, type IdTokenClaims } from "std:oauth";
+import { signJwt, JwtError } from "std:auth";
+import { generateKeyPairSync, sign } from "std:crypto";
+
+async function main(): Promise<void> throws OAuthError | JwtError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  const told1 = found.clone();
+  const told2 = found.clone();
+  const told3 = found.clone();
+  const ec = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const ecJwk = ec.publicKey.export({ format: "jwk" });
+  const ecPem = ec.privateKey.export({ format: "pem" });
+  const x = ecJwk.x.clone();
+  const y = ecJwk.y!.clone();
+  const ed = generateKeyPairSync("ed25519");
+  const edJwk = ed.publicKey.export({ format: "jwk" });
+  const edX = edJwk.x.clone();
+
+  let app = new Router();
+  app.get("/bad/.well-known/openid-configuration", async (_req) => {
+    const base = "http://127.0.0.1:" + String(told1.port.load());
+    return Response.json({
+      issuer: "http://wrong-issuer.example",
+      authorization_endpoint: base + "/authorize",
+      token_endpoint: base + "/token",
+      jwks_uri: base + "/jwks-enc",
+    });
+  });
+  app.get("/enc/.well-known/openid-configuration", async (_req) => {
+    const base = "http://127.0.0.1:" + String(told2.port.load());
+    return Response.json({
+      issuer: base + "/enc",
+      authorization_endpoint: base + "/authorize",
+      token_endpoint: base + "/token",
+      jwks_uri: base + "/jwks-enc",
+    });
+  });
+  app.get("/jwks-enc", async (_req) => {
+    return Response.json({
+      keys: [{ kty: "EC", kid: "e1", use: "enc", crv: "P-256", x: x.clone(), y: y.clone() }],
+    });
+  });
+  app.get("/kid/.well-known/openid-configuration", async (_req) => {
+    const base = "http://127.0.0.1:" + String(told3.port.load());
+    return Response.json({
+      issuer: base + "/kid",
+      authorization_endpoint: base + "/authorize",
+      token_endpoint: base + "/token",
+      jwks_uri: base + "/jwks-kid",
+    });
+  });
+  app.get("/jwks-kid", async (_req) => {
+    return Response.json({
+      keys: [{ kty: "OKP", kid: "k1", use: "sig", crv: "Ed25519", x: edX.clone() }],
+    });
+  });
+
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, app.handler()));
+  while (found.port.load() === 0) await sleep(1);
+  const base = "http://127.0.0.1:" + String(found.port.load());
+
+  try {
+    await discover(base + "/bad");
+    console.log("bad issuer accepted");
+  } catch (e) {
+    console.log("bad issuer", e.code);
+  }
+
+  const encProv = await discover(base + "/enc");
+  const encTok = signJwt({ iss: base + "/enc", sub: "u1", aud: "c1" }, ecPem.clone(), { alg: "ES256", expiresIn: 60 });
+  try {
+    await verifyIdToken<IdTokenClaims>(encTok, encProv, { audience: "c1" });
+    console.log("enc use accepted");
+  } catch (e) {
+    console.log("enc use", e.code);
+  }
+
+  // Construct a validly signed EdDSA token carrying kid="missing" so it only fails on kid lookup.
+  const kidProv = await discover(base + "/kid");
+  const head = Buffer.from('{"alg":"EdDSA","typ":"JWT","kid":"missing"}').toString("base64url");
+  const exp = Date.now() / 1000 + 60;
+  const body = Buffer.from(JSON.stringify({ iss: base + "/kid", sub: "u1", aud: "c1", exp })).toString("base64url");
+  const input = head + "." + body;
+  const sig = sign(null, Buffer.from(input), ed.privateKey).toString("base64url");
+  const kidTok = input + "." + sig;
+  try {
+    await verifyIdToken<IdTokenClaims>(kidTok, kidProv, { audience: "c1" });
+    console.log("unknown kid accepted");
+  } catch (e) {
+    console.log("unknown kid", e.code, e.message.includes("with kid 'missing'"));
+  }
+}

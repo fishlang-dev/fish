@@ -2488,3 +2488,69 @@ async function main(): Promise<void> throws Error | IoError | AbortError {
 // expect: http2 /text 0 t0t1t2t3
 // expect: http2 /waiting 0 p0p1p2p3
 // expect: upload p0p1p2p3
+
+// case: http_malformed_requests
+// expect: space-before-colon 400
+// expect: huge-chunk-size 400
+// expect: missing-chunk-crlf 400
+// expect: unterminated-headers EOF
+// expect: duplicate-content-length 400
+// expect: bare-lf-request-line 400
+// expect: oversized-chunk-line 400
+// expect: oversized-trailer-line 431
+// expect: handler-content-length 1 true false
+// Table-driven raw HTTP/1 malformed request checks and duplicate response content-length stripping.
+async function sendRaw(port: i64, raw: string, closeWrite: boolean): Promise<string> throws IoError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  await conn.write(new TextEncoder().encode(raw));
+  if (closeWrite) conn.shutdown();
+  let out = "";
+  while (true) {
+    const chunk = await conn.read(4096);
+    if (chunk.length === 0) break;
+    out = out + new TextDecoder().decode(chunk);
+    if (out.includes("\r\n\r\n")) break;
+  }
+  return out;
+}
+
+function statusOf(out: string): string {
+  if (out.length === 0) return "EOF";
+  const line = out.split("\r\n")[0]!;
+  const parts = line.split(" ");
+  return parts.length >= 2 ? parts[1]! : line;
+}
+
+async function main(): Promise<void> throws IoError {
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, async (req: Request) => {
+    if (req.url.endsWith("/dup-cl")) {
+      let headers = new Headers();
+      headers.set("content-length", "999");
+      return new Response("hi", { headers });
+    }
+    const body = await req.text();
+    return new Response("ok:" + body);
+  });
+  const port = server.port;
+  const big = "a".repeat(17000);
+  const cases: [string, string, boolean][] = [
+    ["space-before-colon", "POST / HTTP/1.1\r\nHost: h\r\nContent-Length : 5\r\n\r\nhello", false],
+    ["huge-chunk-size", "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n1000000000000000\r\na\r\n0\r\n\r\n", false],
+    ["missing-chunk-crlf", "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n1\r\naXX0\r\n\r\n", false],
+    ["unterminated-headers", "GET / HTTP/1.1\r\nHost: h\r\nX-Incomplete: 1", true],
+    ["duplicate-content-length", "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\na", false],
+    ["bare-lf-request-line", "GET / HTTP/1.1\nHost: h\r\n\r\n", false],
+    ["oversized-chunk-line", "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n0;" + big + "\r\n\r\n", false],
+    ["oversized-trailer-line", "POST / HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-Big: " + big + "\r\n\r\n", false],
+  ];
+  for (const [name, raw, closeWrite] of cases) {
+    const out = await sendRaw(port, raw, closeWrite);
+    console.log(name, statusOf(out));
+  }
+  const dupRes = await sendRaw(port, "GET /dup-cl HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n", false);
+  const head = dupRes.slice(0, dupRes.indexOf("\r\n\r\n")).toLowerCase();
+  const clLines = head.split("\r\n").filter((l) => l.startsWith("content-length:"));
+  console.log("handler-content-length", clLines.length, head.includes("content-length: 2"), head.includes("content-length: 999"));
+  server.stop();
+  await server.finished;
+}

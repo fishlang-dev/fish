@@ -259,7 +259,7 @@ async function main(): Promise<void> throws IoError | AbortError {
 // expect: handler stream: 9 bytes
 // expect: POST chunked: streamed!
 // A request body given as a stream is read whole and sent with a length, and a handler reads
-// the request's body through req.body.
+// and echoes the request's body bytes through req.body.
 async function* parts(): AsyncGenerator<u8[]> {
   yield new TextEncoder().encode("stream");
   yield new TextEncoder().encode("ed!");
@@ -270,15 +270,20 @@ async function main(): Promise<void> throws IoError | AbortError {
   const seen = found.clone();
   spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
     const body = req.body;
-    let size = 0;
-    if (body !== null) for await (const chunk of body) size += chunk.length as i64;
-    console.log("handler stream:", size, "bytes");
-    return new Response(req.method + " " + (req.headers.get("transfer-encoding") ?? "") + ": ");
+    let received: u8[] = [];
+    if (body !== null) {
+      for await (const chunk of body) {
+        for (const b of chunk) received.push(b);
+      }
+    }
+    console.log("handler stream:", received.length, "bytes");
+    const decoded = new TextDecoder().decode(received);
+    return new Response(req.method + " " + (req.headers.get("transfer-encoding") ?? "") + ": " + decoded);
   }));
   while (found.port.load() === 0) await sleep(1);
   const res = await fetch("http://127.0.0.1:" + String(found.port.load()) + "/", { method: "POST", body: ReadableStream.from(parts()) });
   const text = await res.text();
-  console.log(text + "streamed!");
+  console.log(text);
 }
 // case: readable_stream_pipe_error_releases_locks
 // expect: caught broken
@@ -1252,4 +1257,60 @@ async function main(): Promise<void> throws Error | TypeError {
     assert(caught, "second read must see error");
   }
   console.log("ok");
+}
+
+// case: readable_stream_cancel
+// expect: cancelled: stop
+// expect: locked cancel: TypeError
+async function main(): Promise<void> throws Error | TypeError {
+  const cancelable = new ReadableStream<i64>({
+    start: (c: ReadableStreamDefaultController<i64>) => {
+      c.enqueue(1);
+    },
+    cancel: (reason: string) => {
+      console.log("cancelled:", reason);
+    },
+  });
+  await cancelable.cancel("stop");
+
+  const locked = new ReadableStream<i64>({
+    start: (c: ReadableStreamDefaultController<i64>) => {
+      c.enqueue(1);
+      c.close();
+    },
+  });
+  const _reader = locked.getReader();
+  try {
+    await locked.cancel("blocked");
+  } catch (e) {
+    console.log("locked cancel:", e.name);
+  }
+}
+
+// case: readable_stream_for_await_locked
+// panic: this ReadableStream is locked to a reader, so 'for await' can't read it; release the reader's lock first
+async function main(): Promise<void> throws Error | TypeError {
+  const locked = new ReadableStream<i64>({
+    start: (c: ReadableStreamDefaultController<i64>) => {
+      c.enqueue(1);
+      c.close();
+    },
+  });
+  const _reader = locked.getReader();
+  for await (const _x of locked) {
+    console.log("unreachable");
+  }
+}
+
+// case: readable_stream_enqueue_after_close
+// panic: this ReadableStream is closed, so nothing more can be enqueued
+async function main(): Promise<void> throws Error | TypeError {
+  const closed = new ReadableStream<i64>({
+    pull: (c: ReadableStreamDefaultController<i64>) => {
+      c.close();
+      c.enqueue(2);
+    },
+  });
+  const r = closed.getReader();
+  await r.read();
 }

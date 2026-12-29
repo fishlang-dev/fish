@@ -695,3 +695,67 @@ async function main(): Promise<void> throws SqliteError | RowError {
   );
   if (k !== null) console.log(k.a, k.b, k.c, k.d, k.e);
 }
+// case: sqlite_prepared_errors_and_i64_bounds
+// expect: prepare syntax: SqliteError 1
+// expect: prepare empty: SqliteError
+// expect: prepare multi: SqliteError
+// expect: constraint: SqliteError 19
+// expect: reused: 1
+// expect: all RowError: RowError
+// expect: get RowError: RowError
+// expect: bounds: -9223372036854775808 9223372036854775807
+// Prepared statement error paths (syntax, empty, multi-statement), reuse after a constraint
+// failure, RowError from Statement.all and Statement.get, and i64 min/max round-trip.
+import { Database, RowError, SqliteError } from "sqlite";
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  const db = await Database.open(":memory:");
+  try {
+    const _s = await db.prepare("select from where");
+    console.log("syntax ok");
+  } catch (e) {
+    console.log("prepare syntax:", e.name, e.code);
+  }
+  try {
+    const _s = await db.prepare("");
+    console.log("empty ok");
+  } catch (e) {
+    console.log("prepare empty:", e.name);
+  }
+  try {
+    const _s = await db.prepare("select 1; select 2");
+    console.log("multi ok");
+  } catch (e) {
+    console.log("prepare multi:", e.name);
+  }
+  await db.run("create table uniq (id integer primary key, v text)");
+  const ins = await db.prepare("insert into uniq (id, v) values (?, ?)");
+  await ins.run([1, "one"]);
+  try {
+    await ins.run([1, "dup"]);
+  } catch (e) {
+    console.log("constraint:", e.name, e.code);
+  }
+  const ok = await ins.run([2, "two"]);
+  console.log("reused:", ok.changes);
+  const bad = await db.prepare("select v as id from uniq where id = ?");
+  try {
+    await bad.all<{ id: i64 }>([1]);
+  } catch (e) {
+    if (e instanceof RowError) console.log("all RowError:", e.name);
+  }
+  try {
+    await bad.get<{ id: i64 }>([1]);
+  } catch (e) {
+    if (e instanceof RowError) console.log("get RowError:", e.name);
+  }
+  const minVal: i64 = -9223372036854775807 - 1;
+  const maxVal: i64 = 9223372036854775807;
+  const bIns = await db.prepare("insert into uniq (id, v) values (?, ?)");
+  await bIns.run([minVal, "min"]);
+  await bIns.run([maxVal, "max"]);
+  const bSel = await db.prepare("select id from uniq where v = ?");
+  const lo = await bSel.get<{ id: i64 }>(["min"]);
+  const hi = await bSel.get<{ id: i64 }>(["max"]);
+  console.log("bounds:", lo === null ? 0 : lo.id, hi === null ? 0 : hi.id);
+}

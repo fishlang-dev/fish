@@ -421,3 +421,61 @@ async function main(): Promise<void> throws TokenError {
   await sleep(1100);
   console.log(code(() => { verifyToken<string>(short.clone(), { secret: SECRET }); }));
 }
+
+// case: auth_jwt_negative_rules
+// expect: crit malformed
+// expect: exp claims
+// expect: aud audience
+// expect: verify empty key
+// expect: sign empty key
+// expect: scrypt the scrypt hash's parameters are out of range
+// expect: rsa the JWK's RSA key has under 2048 bits
+// Negative verifyJwt / signJwt rules (critical header extension, non-numeric exp, wrong aud
+// array, empty keys), scrypt parameter limit checks, and RSA JWK minimum key-size checks.
+import { signJwt, verifyJwt, verifyPasswordSync, jwkToPem, JwtError } from "std:auth";
+import { createHmac } from "std:crypto";
+
+function b64url(text: string): string {
+  return Buffer.from(text).toString("base64url");
+}
+
+function hs256Token(headerJson: string, payloadJson: string, secret: string): string {
+  const head = b64url(headerJson);
+  const body = b64url(payloadJson);
+  const sig = createHmac("sha256", secret).update(head + "." + body).digest("base64url");
+  return head + "." + body + "." + sig;
+}
+
+function check(label: string, run: () => void throws JwtError): void {
+  try {
+    run();
+    console.log(label, "accepted");
+  } catch (e) {
+    console.log(label, e.code);
+  }
+}
+
+function main(): void throws JwtError {
+  const secret = "a-string-secret-at-least-256-bits-long";
+  const critTok = hs256Token('{"alg":"HS256","typ":"JWT","crit":["exp"]}', '{"sub":"u1"}', secret);
+  check("crit", () => { verifyJwt<{ sub: string }>(critTok.clone(), secret, { algorithms: ["HS256"] }); });
+  const badExpTok = hs256Token('{"alg":"HS256","typ":"JWT"}', '{"sub":"u1","exp":"soon"}', secret);
+  check("exp", () => { verifyJwt<{ sub: string }>(badExpTok.clone(), secret, { algorithms: ["HS256"] }); });
+  const audArrTok = hs256Token('{"alg":"HS256","typ":"JWT"}', '{"sub":"u1","aud":["a","b"]}', secret);
+  check("aud", () => { verifyJwt<{ sub: string }>(audArrTok.clone(), secret, { algorithms: ["HS256"], audience: "c" }); });
+  const good = signJwt({ sub: "u1" }, secret);
+  check("verify empty", () => { verifyJwt<{ sub: string }>(good.clone(), "", { algorithms: ["HS256"] }); });
+  check("sign empty", () => { signJwt({ sub: "u1" }, ""); });
+  try {
+    verifyPasswordSync("hunter2", "$scrypt$ln=25,r=8,p=1$c2FsdHNhbHRzYWx0c2FsdA$5JKn5olKLcgKz87v9U92hFmVFTMZ+VhsM3rYatizw04");
+    console.log("scrypt accepted");
+  } catch (e) {
+    console.log("scrypt", e.message);
+  }
+  try {
+    jwkToPem({ kty: "RSA", n: "AAAA", e: "AQAB" });
+    console.log("rsa accepted");
+  } catch (e) {
+    console.log("rsa", e.message);
+  }
+}
