@@ -15,7 +15,7 @@ export type ProblemInit = {
 
 const STANDARD = ["type", "title", "status", "detail", "instance"];
 
-export class Problem {
+export class Problem extends Error {
   status: i64;
   type: string;
   title: string;
@@ -24,6 +24,8 @@ export class Problem {
   extensions: Map<string, Json>;
 
   constructor(status: i64, init?: ProblemInit) {
+    super("");
+    this.name = "Problem";
     let type = "about:blank";
     let title = Http1.reasonPhrase(status);
     let detail: string | null = null;
@@ -39,6 +41,7 @@ export class Problem {
       const more = init.extensions;
       if (more !== null) extensions = more;
     }
+    this.message = detail !== null ? detail.clone() : title.clone();
     this.status = status;
     this.type = type;
     this.title = title;

@@ -297,6 +297,20 @@ export interface CodegenHost extends PrintHost {
   takeUp(this: Mut<this>, saved: Emission): void;
   // The places of the function being emitted, as the move check read them.
   places(this: Mut<this>): Places<Instance>;
+  // Says an expression is evaluated next only to be looked at.
+  looksAt(this: Mut<this>, given: Ref<Expr>, finished: boolean): void;
+  // Whether what `e` reads is done with when the statement ends, when `looksAt` said so.
+  finishes(this: Mut<this>, e: Ref<Expr>): boolean;
+  // A field held as a `from`, as the `to` it is looked at as, when `looksAt` said so.
+  lookedAt(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    v: string,
+    from: Type,
+    to: Type,
+  ): string | undefined;
+  // `v` as a `to` nothing will drop or keep, all the blocks made for it in the frame.
+  framedAs(this: Mut<this>, v: string, from: Type, to: Type): string;
   // Where `at` is, as a generated name may say it: the function it is in, without a generic
   // instance's hash, and its offset from that function's start, so the name doesn't move when
   // code before the function does or another instance of it asks first.
@@ -413,6 +427,13 @@ export interface CodegenHost extends PrintHost {
   // What polling a future gives: a tag, pending (0), ready (1) or failed (2), then the value it
   // gives and the error it throws, each `{}` when there is none.
   pollType(f: FutureType | HandleType): string;
+  // An Error subclass built directly in codegen: sets name, message, cause and stack frames.
+  errorStruct(
+    this: Mut<this>,
+    cls: Type,
+    name: string,
+    message: string,
+  ): string;
   // A JsError from the box of what JS threw at `thrown`: named, its message read from the value,
   // which it keeps.
   jsError(this: Mut<this>, thrown: string, error: ClassType): string;
@@ -728,6 +749,8 @@ export interface CodegenHost extends PrintHost {
   // `unwrapping` counts what a `!` or a narrowing `as` reads out of such a place, as a reference
   // to it does; a move out of one empties the place it reads instead.
   lendable(this: Mut<this>, eGiven: Ref<Expr>, unwrapping: boolean): boolean;
+  // Whether a field is read from its place, though its holder is read as a copy in new blocks.
+  partOfRemade(this: Mut<this>, given: Ref<Expr>): boolean;
   // The type a place is stored as. Read through a type parameter's bound, a field may have a
   // wider type than the one it is stored with.
   stored(this: Mut<this>, eGiven: Ref<Expr>): Type;
@@ -1583,6 +1606,10 @@ export type Emission = {
   sharedFrom: string[];
   aside: boolean;
   pads: Map<string, Pad>;
+  keeping: usize | undefined;
+  keepingSlot: string;
+  lending: boolean;
+  framing: boolean;
 };
 
 // What a block owns and drops at its end. A scope a match or a pipe opens for itself, which

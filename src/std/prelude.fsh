@@ -572,16 +572,6 @@ function __arrayBinarySearch<T>(
   }
   return { found: false, index: low as i64 };
 }
-class AbortError {
-  message: string = "This operation was aborted";
-}
-// What awaiting 'handle.join()' throws when the task panicked: its panic's reason.
-class TaskPanic {
-  message: string;
-  constructor(message: string) {
-    this.message = message;
-  }
-}
 // What a property test draws its inputs from: SplitMix64, seeded by FISH_PROP_SEED when a run
 // replays one, else by the clock, so each run tries inputs the last didn't.
 class PropRandom {
@@ -764,39 +754,6 @@ function __propShrinkString(v: Ref<string>): string[] {
     out.push(v.slice(0, i) + v.slice(i + 1));
   return out;
 }
-class IoError {
-  message: string;
-  code: string = "";
-  syscall: string = "";
-  path: string | null = null;
-  constructor(message: string) {
-    this.message = message;
-  }
-}
-declare function fsh_rt_last_error(
-  code: MutPtr<u8>,
-  codeSize: i64,
-  text: MutPtr<u8>,
-  textSize: i64,
-): i64;
-// The errno the program's last C call left on this thread, kept as that call returned: strerror's
-// words, and its name as Node gives it.
-function lastError(): IoError {
-  let code: u8[] = new Array(32).fill(0 as u8);
-  let text: u8[] = new Array(200).fill(0 as u8);
-  unsafe {
-    fsh_rt_last_error(mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200);
-  }
-  let e = new IoError(unsafe { fromCString(ptrOf(text[0])) });
-  e.code = unsafe { fromCString(ptrOf(code[0])) };
-  return e;
-}
-class JsonError {
-  message: string;
-  constructor(message: string) {
-    this.message = message;
-  }
-}
 interface ErrorLike {
   name: string;
   message: string;
@@ -858,6 +815,52 @@ class Error {
   }
   get stack(): string {
     return __stackText(this.name, this.message, this.#frames);
+  }
+}
+class AbortError extends Error {
+  constructor(message?: string) {
+    super(message ?? "This operation was aborted");
+    this.name = "AbortError";
+  }
+}
+// What awaiting 'handle.join()' throws when the task panicked: its panic's reason.
+class TaskPanic extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TaskPanic";
+  }
+}
+class IoError extends Error {
+  code: string = "";
+  syscall: string = "";
+  path: string | null = null;
+  constructor(message: string) {
+    super(message);
+    this.name = "IoError";
+  }
+}
+declare function fsh_rt_last_error(
+  code: MutPtr<u8>,
+  codeSize: i64,
+  text: MutPtr<u8>,
+  textSize: i64,
+): i64;
+// The errno the program's last C call left on this thread, kept as that call returned: strerror's
+// words, and its name as Node gives it.
+function lastError(): IoError {
+  let code: u8[] = new Array(32).fill(0 as u8);
+  let text: u8[] = new Array(200).fill(0 as u8);
+  unsafe {
+    fsh_rt_last_error(mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200);
+  }
+  let e = new IoError(unsafe { fromCString(ptrOf(text[0])) });
+  e.code = unsafe { fromCString(ptrOf(code[0])) };
+  return e;
+}
+class JsonError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "JsonError";
   }
 }
 // What JavaScript throws for a value of the wrong kind, as 'new URL' does for one that isn't a URL.
@@ -1105,12 +1108,12 @@ function __promiseTrySafeVoid(f: () => void) {
   f();
   return __promiseResolveVoid();
 }
-class ParseArgsError {
-  message: string;
+class ParseArgsError extends Error {
   code: string;
   constructor(code: string, message: string) {
+    super(message);
+    this.name = "ParseArgsError";
     this.code = code;
-    this.message = message;
   }
 }
 class TextEncoder {

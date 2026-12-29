@@ -714,7 +714,7 @@ function pathRefusal(binary: string): string {
     const _p = dockerfilePath(binary, plainImage());
     return "";
   } catch (e) {
-    return e instanceof Error ? e.message : (e as IoError).message;
+    return e.message;
   }
 }
 
@@ -756,7 +756,7 @@ test("the Dockerfile goes beside the binary, never over the user's own or the bi
     );
     writeFileSync(join(dir, "dist", "Dockerfile"), "FROM node\n");
   } catch (e) {
-    assert(false, e instanceof Error ? e.message : (e as IoError).message);
+    assert(false, e.message);
   }
   const kept = pathRefusal(binary);
   const want = `fishc build: '--dockerfile' would replace ${join(dir, "dist", "Dockerfile")}, which holds something else; move it, or build into another directory with -o`;

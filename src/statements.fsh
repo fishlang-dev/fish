@@ -1797,10 +1797,11 @@ export class Statements<H extends CodegenHost> {
         return;
       }
       case "switch": {
-        const tested = this.host.value(s.discriminant, false);
         let written = false;
         for (const c of s.cases)
           if (c.test !== undefined && this.host.writes(c.test)) written = true;
+        if (!written) this.host.looksAt(s.discriminant, true);
+        const tested = this.host.value(s.discriminant, false);
         const subject = this.transfers().kept(s.discriminant, tested, written);
         // A subject the switch made is released on the way into the body that runs, and stays
         // pending through the tests, so an error raised in one drops it too.
@@ -2451,13 +2452,15 @@ export class Statements<H extends CodegenHost> {
       this.host.lendable(e, true)
     ) {
       const stored = this.host.stored(e);
-      if (this.transfers().rebuilds(stored, type)) {
+      if (this.transfers().remakes(stored, type)) {
         const place = this.host.address(e);
         const v = this.host.temp();
         this.host.emit(`${v} = load ${this.host.llvm(stored)}, ptr ${place}`);
         const lent = this.anyLent(names);
         return this.ownedCopy(v, stored, type, lent);
       }
+      if (names.length === 0 || this.anyLent(names))
+        this.host.looksAt(e, false);
     }
     if (this.host.lendable(e, true) && this.host.stored(e) === type) {
       const at = this.host.address(e);
@@ -3475,13 +3478,19 @@ export class Statements<H extends CodegenHost> {
   // The frame moves with its generator between `next()` calls, and the buffer doesn't. It holds
   // `least` words where that is more than the type takes. A match's own subject is kept the same
   // way, as an array of the one `type`, `length` 1, which drops it too.
-  keptCopy(
+  keptBuffer(
     this: Mut<this>,
     field: string,
     type: Type,
     least: usize = 0,
     length?: usize,
-  ): string {
+  ): {
+    at: string;
+    allocAt: usize;
+    fillAt: usize;
+    made: string;
+    filled: string;
+  } {
     const [had, none, made, filled, at] = [
       this.host.temp(),
       this.host.temp(),
@@ -3502,14 +3511,26 @@ export class Statements<H extends CodegenHost> {
     this.host.emit(`br i1 ${none}, label %${make}, label %${have}`);
     this.host.startBlock(make);
     this.host.emit(`${made} = call ptr @fsh_rt_alloc(i64 ${words * 8})`);
+    const allocAt = this.host.body.length - 1;
     this.host.emit(
       `${filled} = insertvalue ${ARRAY} { ptr null, i64 ${length ?? words}, i64 ${length ?? words} }, ptr ${made}, 0`,
     );
+    const fillAt = this.host.body.length - 1;
     this.host.emit(`store ${ARRAY} ${filled}, ptr ${field}`);
     this.host.emit(`br label %${have}`);
     this.host.startBlock(have);
     this.host.emit(`${at} = load ptr, ptr ${field}`);
-    return at;
+    return { at, allocAt, fillAt, made, filled };
+  }
+
+  keptCopy(
+    this: Mut<this>,
+    field: string,
+    type: Type,
+    least: usize = 0,
+    length?: usize,
+  ): string {
+    return this.keptBuffer(field, type, least, length).at;
   }
 
   // Binds an object pattern's `...rest` to an object of the fields it names. A moving match takes
@@ -3821,8 +3842,10 @@ export class Statements<H extends CodegenHost> {
       `${read} = extractvalue ${this.host.llvm(shape)} ${v}, ${this.host.tables.typing.fieldPath(shape, key).join(", ")}`,
     );
     const stored = this.host.tables.typing.field(shape, key)!.type;
-    if (!this.transfers().rebuilds(stored, type))
-      return this.host.convert(read, stored, type);
+    if (!this.transfers().remakes(stored, type))
+      return lent && this.host.tables.typing.makesBlocks(stored, type)
+        ? this.host.framedAs(read, stored, type)
+        : this.host.convert(read, stored, type);
     return this.ownedCopy(read, stored, type, lent).v;
   }
 

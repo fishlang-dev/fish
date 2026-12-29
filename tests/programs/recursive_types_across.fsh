@@ -514,3 +514,500 @@ async function main(): Promise<void> {
   const node: Kind = { kind: "a", name: "inner", up: null };
   console.log(await late({ node }));
 }
+
+// case: shallower_value_read_as_a_recursive_field_through_a_parameter
+type Link = { next: Link; s: string } | null;
+
+function checked<T extends { next: Link }>(t: Ref<T>): string {
+  if (t.next === null) return "end";
+  return "more";
+}
+
+function chained<T extends { next: Link }>(t: Ref<T>): string {
+  return t.next?.s ?? "none";
+}
+
+function shown<T extends { next: Link }>(t: Ref<T>): string {
+  return JSON.stringify(t.next);
+}
+
+function lent<T extends { next: Link }>(t: Ref<T>): string {
+  let out = "";
+  const first: Ref<Link> = t.next;
+  for (let i = 0; i < 3; i++) {
+    const again: Ref<Link> = t.next;
+    if (again === null) continue;
+    out += again.s;
+  }
+  return `${out} ${first === null ? "none" : first.s}`;
+}
+
+function destructured<T extends { next: Link }>(t: Ref<T>): string {
+  const { next } = t;
+  return next === null ? "none" : next.s;
+}
+
+function moved<T extends { next: Link }>(t: T): Link {
+  if (t.next === null) return null;
+  const n = t.next;
+  return n;
+}
+
+interface HasNext {
+  next: Link;
+}
+
+function captured(t: Ref<HasNext>): string {
+  const empty = () => t.next === null;
+  return `${empty()} ${typeof t.next}`;
+}
+
+function main() {
+  for (let i = 0; i < 2; i++) {
+    const one = { next: { s: `a${i}`, next: null } };
+    const two = { next: { s: `b${i}`, next: { s: `c${i}`, next: null } } };
+    console.log(checked(one), chained(one), shown(one), lent(one));
+    console.log(checked(two), chained(two), destructured(two), captured(two));
+    const taken = moved(two);
+    console.log(taken === null ? "none" : taken.s);
+  }
+  console.log(checked({ next: null }), chained({ next: null }));
+}
+// expect: more a0 {"next":null,"s":"a0"} a0a0a0 a0
+// expect: more b0 b0 false object
+// expect: b0
+// expect: more a1 {"next":null,"s":"a1"} a1a1a1 a1
+// expect: more b1 b1 false object
+// expect: b1
+// expect: end none
+
+// case: shallower_value_moved_out_of_a_field_read_through_a_parameter
+type Expr = { l: Expr; r: Expr; op: string } | i64 | null;
+
+class Held<T extends { e: Expr }> {
+  t: T;
+  constructor(t: T) {
+    this.t = t;
+  }
+  text(): string {
+    return text(this.t.e);
+  }
+}
+
+function text(e: Ref<Expr>): string {
+  if (e === null) return "?";
+  if (typeof e === "number") return `${e}`;
+  return `(${text(e.l)}${e.op}${text(e.r)})`;
+}
+
+function whole<T extends { e: Expr }>(t: T): string {
+  const o = { kept: t.e, n: 1 };
+  return text(o.kept);
+}
+
+function main() {
+  const plus = `+${1}`;
+  console.log(
+    new Held({ e: { l: 1, r: { l: null, r: 2, op: "-" }, op: plus } }).text(),
+  );
+  console.log(whole({ e: { l: { l: 3, r: 4, op: "*" }, r: null, op: plus } }));
+}
+// expect: (1+1(?-2))
+// expect: ((3*4)+1?)
+
+// case: field_taken_out_of_a_shallower_value_read_as_a_recursive_field
+type A = { next?: A; s: string; o: string[] };
+type L = { next: L; s: string } | null;
+
+function taken<T extends { x: A }>(t: T): string {
+  const o = t.x.o;
+  return o.join();
+}
+
+function returned<T extends { x: A }>(t: T): string[] {
+  return t.x.o;
+}
+
+function linked<T extends { x: A }>(t: T): string {
+  const n = t.x.next;
+  return n === undefined ? "none" : n.s;
+}
+
+function destructured<T extends { x: A }>(t: T): string {
+  const { o, s } = t.x;
+  return o.join() + s;
+}
+
+function beside<T extends { o: { n: L; q: string[] } }>(t: T): string {
+  const q = t.o.q;
+  const n = t.o.n;
+  return q.join() + (n === null ? "none" : n.s);
+}
+
+function made(i: i64) {
+  return {
+    x: { s: `s${i}`, o: [`o${i}`], next: { s: `n${i}`, o: [`p${i}`] } },
+  };
+}
+
+function main() {
+  for (let i = 0; i < 2; i++) {
+    console.log(taken(made(i)), returned(made(i)).join(), linked(made(i)));
+    console.log(destructured(made(i)));
+    console.log(beside({ o: { n: { s: `n${i}`, next: null }, q: [`q${i}`] } }));
+  }
+}
+// expect: o0 o0 n0
+// expect: o0s0
+// expect: q0n0
+// expect: o1 o1 n1
+// expect: o1s1
+// expect: q1n1
+
+// case: field_looped_over_in_a_shallower_value_read_as_a_recursive_field
+type A = { next?: A; s: string; o: string[]; m: Map<string, string[]> };
+type Flat = { s: string; o: string[]; m: Map<string, string[]> };
+
+function elements<T extends { x: A }>(t: Ref<T>): string {
+  let out = "";
+  for (const q of t.x.o) out += q;
+  for (const [k, v] of t.x.m) out += k + v.join();
+  return out;
+}
+
+function deeper<T extends { x: A }>(t: Ref<T>): string {
+  let out = "";
+  for (const q of t.x.next?.o ?? []) out += q;
+  if (t.x.next === undefined) return "none";
+  for (const q of t.x.next.o) out += q;
+  return out;
+}
+
+function flat(i: i64): Flat {
+  let m = new Map<string, string[]>();
+  m.set(`k${i}`, [`v${i}`]);
+  return { s: `s${i}`, o: [`o${i}`, `p${i}`], m };
+}
+
+function main() {
+  const next: Flat | undefined = flat(3);
+  for (let i = 0; i < 2; i++) {
+    const one = { x: { ...flat(i), next: flat(i + 5) } };
+    console.log(elements(one), deeper(one));
+  }
+  console.log(deeper({ x: { ...flat(1), next } }));
+}
+// expect: o0p0k0v0 o5p5o5p5
+// expect: o1p1k1v1 o6p6o6p6
+// expect: o3p3o3p3
+
+// case: field_of_a_shallower_value_kept_across_an_await
+type A = { next?: A; s: string; o: string[] };
+
+async function kept<T extends { x: A }>(t: T): Promise<string> {
+  const o = t.x.o;
+  await sleep(1);
+  return o.join() + t.x.s;
+}
+
+async function main() {
+  const i = 1;
+  const next = { s: `n${i}`, o: [`p${i}`] };
+  console.log(await kept({ x: { s: `s${i}`, o: [`o${i}`], next } }));
+}
+// expect: o1s1
+
+// case: shallower_value_with_a_disposer_read_as_a_recursive_field
+class D {
+  n: string;
+  constructor(n: string) {
+    this.n = n;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("drop", this.n);
+  }
+}
+type A = { next: A; d: D } | null;
+
+function read<T extends { next: A }>(t: Ref<T>): string {
+  return t.next === null ? "none" : t.next.d.n;
+}
+
+function names(a: Ref<A>): string {
+  return a === null ? "" : a.d.n + names(a.next);
+}
+
+function looked<T extends { next: A }>(t: Ref<T>): string {
+  const lent: Ref<A> = t.next;
+  const first = t.next?.d.n ?? "none";
+  switch (t.next) {
+    case null:
+      return "none";
+    default:
+      return `${typeof t.next} ${first} ${names(t.next)} ${names(lent)}`;
+  }
+}
+
+function second<T extends { next: A }>(t: Ref<T>): string {
+  return `${t.next?.next?.d.n ?? "none"} ${t.next?.next?.next === null}`;
+}
+
+function moved<T extends { next: A }>(t: T): string {
+  if (t.next === null) return "none";
+  const n = t.next;
+  return n.d.n;
+}
+
+function main() {
+  const i = 1;
+  const two = {
+    next: { d: new D(`a${i}`), next: { d: new D(`b${i}`), next: null } },
+  };
+  console.log(read(two), looked(two));
+  console.log(second(two));
+  console.log(moved({ next: { d: new D(`c${i}`), next: null } }));
+}
+// expect: a1 object a1 a1b1 a1b1
+// expect: b1 true
+// expect: drop c1
+// expect: c1
+// expect: drop a1
+// expect: drop b1
+
+// case: reference_to_a_null_checked_field_of_a_shallower_value
+type A = { next: A; v: i64; s: string } | null;
+
+function shown(a: Ref<A>): string {
+  return a === null ? "-" : a.s + a.v + shown(a.next);
+}
+
+function lent<T extends { next: A }>(t: Ref<T>): string {
+  if (t.next !== null) {
+    const r: Ref<A> = t.next;
+    const between = `b${t.next.v}`;
+    return between + shown(r);
+  }
+  return "none";
+}
+
+function main() {
+  for (let i = 0; i < 2; i++) {
+    const inner = { v: 2, s: `z${i}`, next: null };
+    console.log(lent({ next: { v: i, s: `q${i}`, next: inner } }));
+  }
+}
+// expect: b0q00z02-
+// expect: b1q11z12-
+
+// case: reference_to_a_narrowed_field_of_a_shallower_value
+type E =
+  | { k: "add"; l: E; r: E; tags: string[]; next?: E }
+  | { k: "num"; v: string; tags: string[]; next?: E };
+
+function shown(e: Ref<E>): string {
+  switch (e.k) {
+    case "add":
+      return "(" + shown(e.l) + shown(e.r) + e.tags.join() + ")";
+    case "num":
+      return e.v + e.tags.join();
+  }
+}
+
+class View {
+  r: Ref<E>;
+  constructor(r: Ref<E>) {
+    this.r = r;
+  }
+}
+
+function checked<T extends { e: E }>(t: Ref<T>): string {
+  if (t.e.k === "add") {
+    const r: Ref<E> = t.e;
+    return shown(r);
+  }
+  return "num";
+}
+
+function switched<T extends { e: E }>(t: Ref<T>): string {
+  switch (t.e.k) {
+    case "add": {
+      const r: Ref<E> = t.e;
+      return shown(r);
+    }
+    case "num": {
+      const r: Ref<E> = t.e;
+      return shown(r);
+    }
+  }
+}
+
+function held<T extends { e: E }>(t: Ref<T>): string {
+  if (t.e.k === "add") {
+    const view = new View(t.e);
+    const between = `b${t.e.tags.length}`;
+    return between + shown(view.r);
+  }
+  return "num";
+}
+
+function num(s: string) {
+  return { k: "num" as const, v: s + 1, tags: [s + "t"] };
+}
+
+function add(i: i64) {
+  const r = { k: "add" as const, l: num("y"), r: num("z"), tags: [`in${i}`] };
+  return { e: { k: "add" as const, l: num(`x${i}`), r, tags: [`top${i}`] } };
+}
+
+function main() {
+  for (let i = 0; i < 2; i++) {
+    console.log(checked(add(i)), checked({ e: num("p") }));
+    console.log(switched(add(i)), switched({ e: num("p") }));
+    console.log(held(add(i)), held({ e: num("p") }));
+  }
+}
+// expect: (x01x0t(y1ytz1ztin0)top0) num
+// expect: (x01x0t(y1ytz1ztin0)top0) p1pt
+// expect: b1(x01x0t(y1ytz1ztin0)top0) num
+// expect: (x11x1t(y1ytz1ztin1)top1) num
+// expect: (x11x1t(y1ytz1ztin1)top1) p1pt
+// expect: b1(x11x1t(y1ytz1ztin1)top1) num
+
+// case: parts_of_a_shallower_value_kept_across_loop_turns
+type Tag = { k: string[] };
+type E =
+  { k: "add"; l: E; r: E; tags: Tag[] } | { k: "num"; v: string; tags: Tag[] };
+type A = { next?: A; o: string[] };
+
+function shown(ks: Ref<Ref<Tag>[]>): string {
+  return ks.map((k) => k.k.join()).join();
+}
+
+function looped<T extends { e: E }>(ts: Ref<T[]>): string {
+  let ks: Ref<Tag>[] = [];
+  for (const t of ts) for (const q of t.e.tags) ks.push(q);
+  return shown(ks);
+}
+
+function indexed<T extends { e: E }>(ts: Ref<T[]>): string {
+  let ks: Ref<Tag>[] = [];
+  for (const t of ts) ks.push(t.e.tags[0]!);
+  return shown(ks);
+}
+
+function narrowed<T extends { x: A }>(ts: Ref<T[]>): string {
+  let ks: Ref<string[]>[] = [];
+  for (const t of ts) {
+    ks.push(t.x.o);
+    if (t.x.next !== undefined) ks.push(t.x.next.o);
+  }
+  return ks.map((k) => k.join()).join();
+}
+
+function num(s: string) {
+  return { k: "num" as const, v: s, tags: [{ k: [s + "t"] }] };
+}
+
+function made(i: i64) {
+  const e = {
+    k: "add" as const,
+    l: num("x"),
+    r: num("y"),
+    tags: [{ k: [`top${i}`] }],
+  };
+  return { e, x: { o: [`q${i}`], next: { o: [`n${i}`] } } };
+}
+
+function main() {
+  const ts = [made(1), made(2), made(3)];
+  for (let i = 0; i < 2; i++)
+    console.log(looped(ts), indexed(ts), narrowed(ts));
+}
+// expect: top1,top2,top3 top1,top2,top3 q1,n1,q2,n2,q3,n3
+// expect: top1,top2,top3 top1,top2,top3 q1,n1,q2,n2,q3,n3
+
+// case: element_of_a_copy_of_a_shallower_value_kept_across_loop_turns
+type Tag = { k: string[] };
+type E =
+  { k: "add"; l: E; r: E; tags: Tag[] } | { k: "num"; v: string; tags: Tag[] };
+
+function kept<T extends { e: E }>(ts: Ref<T[]>): i64 {
+  let ks: Ref<Tag>[] = [];
+  for (const t of ts) {
+    match (t.e) {
+      case { k: "add", tags } => {
+        ks.push(tags[0]!);
+      },
+      case _ => {},
+    };
+  }
+  return ks.length as i64;
+}
+
+function num(s: string) {
+  return { k: "num" as const, v: s, tags: [{ k: [s] }] };
+}
+
+function main() {
+  const e = {
+    k: "add" as const,
+    l: num("x"),
+    r: num("y"),
+    tags: [{ k: ["top"] }],
+  };
+  console.log(kept([{ e }]));
+}
+// error: 'ks' would keep a reference to the copy
+
+// case: async_ref_to_recursive_field_with_disposer
+class D {
+  n: string;
+  constructor(n: string) {
+    this.n = n;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("drop", this.n);
+  }
+}
+
+type A = { next: A; d: D; o: string[] } | null;
+
+function mk(i: i64) {
+  return { next: { d: new D("a" + i), o: ["o" + i], next: null } };
+}
+
+function mk2(i: i64) {
+  return {
+    next: {
+      d: new D("a" + i),
+      o: ["o" + i],
+      next: { d: new D("b" + i), o: ["p" + i], next: null },
+    },
+  };
+}
+
+async function fr(a: Ref<A>): Promise<string> {
+  await sleep(1);
+  return a === null ? "e" : a.d.n;
+}
+
+async function h<T extends { next: A }>(t: T): Promise<string> {
+  return await fr(t.next);
+}
+
+async function main() {
+  for (let i = 0; i < 2; i++) {
+    console.log(await h(mk(i)));
+    console.log(await h(mk2(i)));
+  }
+}
+// expect: drop a0
+// expect: a0
+// expect: drop a0
+// expect: drop b0
+// expect: a0
+// expect: drop a1
+// expect: a1
+// expect: drop a1
+// expect: drop b1
+// expect: a1
