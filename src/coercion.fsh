@@ -4709,19 +4709,24 @@ export class Coercion<C extends Context> {
   ): boolean {
     if (!this.throughParam(e)) return false;
     const rawTarget = recOf(this.typing(), target);
-    const effTarget =
-      rawTarget?.kind === "param" && rawTarget.bound !== undefined
-        ? rawTarget.bound
-        : target;
-    const tr = recOf(this.typing(), effTarget);
-    if (tr?.kind !== "object") return false;
+    let fields: Field[] | undefined = undefined;
+    if (rawTarget?.kind === "object") {
+      fields = rawTarget.fields.slice();
+    } else if (rawTarget?.kind === "param") {
+      if (rawTarget.fields.length > 0) {
+        fields = rawTarget.fields.slice();
+      } else if (rawTarget.bound !== undefined) {
+        const br = recOf(this.typing(), rawTarget.bound);
+        if (br?.kind === "object") fields = br.fields.slice();
+      }
+    }
+    if (fields === undefined) return false;
     const own = this.keptOrRead(e);
     const raw = this.keptThrough(own);
     const holder = this.typing().unfold(raw);
     if (typeof holder === "string") return false;
     const hr = recOf(this.typing(), holder);
     if (hr?.kind !== "object" && hr?.kind !== "class") return false;
-    const fields = tr.fields.slice();
     for (const f of fields) {
       const held = this.typing().field(holder, f.name);
       if (held === undefined) return false;

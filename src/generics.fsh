@@ -2413,7 +2413,7 @@ export class Instancing<H extends InstancingHost> {
     scope: Map<string, Type>,
   ): Bound {
     const f = cloneSignature(this.host.tables.arenas.bodyOf(id));
-    const t = this.host.resolveIn(scope, f.params[i]!.type!);
+    const t = this.host.resolveSigned(id, scope, f.params[i]!.type!);
     const r =
       typeof t === "string" ? undefined : this.host.tables.typing.rec(t);
     const own = r?.kind === "ref" ? r.to : t;
@@ -2548,7 +2548,9 @@ export class Instancing<H extends InstancingHost> {
       let written: Type | undefined = undefined;
       try {
         written =
-          p.type !== undefined ? this.host.resolveIn(scope, p.type) : undefined;
+          p.type !== undefined
+            ? this.host.resolveSigned(f.bodyId, scope, p.type)
+            : undefined;
       } catch (e) {
         if (e instanceof CompileError && perInstance(e)) continue;
         throw e;
