@@ -353,7 +353,7 @@ type Case =
   | { kind: "object"; type: Shape }
   // The integers from `low` to `high`, between the ends of the ranges and literals a column
   // tests, so each is wholly inside or outside every one of them.
-  | { kind: "range"; low: bigint; high: bigint }
+  | { kind: "range"; type: Integer; low: bigint; high: bigint }
   | { kind: "open"; type: Type };
 
 function cases(typing: Mut<Typing>, t: Type): Case[] {
@@ -500,11 +500,15 @@ function intervals(
   };
   for (const row of rows) {
     const found = info(recorded, row[0]!);
-    if (found.kind === "range") {
+    if (found.kind === "range" && found.member === t) {
       cut(found.low);
       cut(found.high + 1n);
     }
-    if (found.kind === "literal" && typeof found.value === "bigint") {
+    if (
+      found.kind === "literal" &&
+      typeof found.value === "bigint" &&
+      found.member === undefined
+    ) {
       cut(found.value);
       cut(found.value + 1n);
     }
@@ -513,9 +517,240 @@ function intervals(
   let out: Case[] = [];
   for (let i: usize = 0; i + 1 < cuts.length; i++) {
     if (cuts[i]! < cuts[i + 1]!)
-      out.push({ kind: "range", low: cuts[i]!, high: cuts[i + 1]! - 1n });
+      out.push({
+        kind: "range",
+        type: t,
+        low: cuts[i]!,
+        high: cuts[i + 1]! - 1n,
+      });
   }
   return out;
+}
+
+// Whether `row` can match at least one value of `types` that none of the earlier `rows` match.
+export function useful(
+  typing: Mut<Typing>,
+  ids: Mut<Ids>,
+  rows: Ref<Row[]>,
+  row: Ref<Row>,
+  types: Ref<Type[]>,
+  recorded: Ref<NodeMap<Pattern, PatternInfo>>,
+): boolean {
+  if (types.length === 0) return rows.length === 0;
+  const type = types[0]!;
+  const rest = types.slice(1);
+  const qTail = row.slice(1);
+  const qAlts = alternatives(row[0]!, recorded);
+  if (qAlts.length > 1) {
+    for (const alt of qAlts) {
+      if (
+        useful(
+          typing,
+          ids,
+          rows,
+          [clonePattern(alt), ...qTail.map((x) => clonePattern(x))],
+          types,
+          recorded,
+        )
+      )
+        return true;
+    }
+    return false;
+  }
+  const q = clonePattern(qAlts[0]!);
+  let expanded: Row[] = [];
+  for (const r of rows) {
+    const tail = r.slice(1);
+    for (const p of alternatives(r[0]!, recorded))
+      expanded.push([clonePattern(p), ...tail]);
+  }
+  if (expanded.length === 0) return true;
+  let withQ: Row[] = expanded.map((r) => r.map((p) => clonePattern(p)));
+  withQ.push([clonePattern(q)]);
+  let all: Case[] = [];
+  for (const c of cases(typing, type)) {
+    if (c.kind === "open" && isInteger(c.type)) {
+      const ct = c.type as Integer;
+      const splitInt = withQ.some((r) => {
+        const f = info(recorded, r[0]!);
+        return (
+          (f.kind === "range" && f.member === ct) ||
+          (f.kind === "literal" &&
+            typeof f.value === "bigint" &&
+            f.member === undefined)
+        );
+      });
+      if (splitInt) {
+        for (const iv of intervals(ct, withQ, recorded)) all.push(iv.clone());
+        continue;
+      }
+    }
+    all.push(c.clone());
+  }
+  if (
+    info(recorded, q).kind === "any" &&
+    expanded.every((r) => info(recorded, r[0]!).kind === "any") &&
+    all.some(
+      (c) => c.kind === "object" && typing.kindOf(c.type) === "recursive",
+    )
+  )
+    return useful(
+      typing,
+      ids,
+      expanded.map((r) => r.slice(1)),
+      qTail,
+      rest,
+      recorded,
+    );
+  const qf = info(recorded, q);
+  for (const c of all) {
+    if (c.kind !== "open") {
+      const fields = fieldTypes(typing, c);
+      const qParts = specialize(
+        typing,
+        ids,
+        clonePattern(q),
+        c,
+        fields.length,
+        recorded,
+      );
+      if (qParts === undefined) continue;
+      let kept: Row[] = [];
+      for (const r of expanded) {
+        const parts = specialize(
+          typing,
+          ids,
+          clonePattern(r[0]!),
+          c,
+          fields.length,
+          recorded,
+        );
+        if (parts !== undefined) kept.push([...parts, ...r.slice(1)]);
+      }
+      if (
+        useful(
+          typing,
+          ids,
+          kept,
+          [...qParts, ...qTail.map((x) => clonePattern(x))],
+          [...fields, ...rest],
+          recorded,
+        )
+      )
+        return true;
+      continue;
+    }
+    if (
+      qf.kind === "any" ||
+      (qf.kind === "typed" && typedCovers(typing, qf.held, c))
+    ) {
+      let kept: Row[] = [];
+      for (const r of expanded)
+        if (
+          specialize(typing, ids, clonePattern(r[0]!), c, 0, recorded) !==
+          undefined
+        )
+          kept.push(r.slice(1));
+      if (useful(typing, ids, kept, qTail, rest, recorded)) return true;
+      continue;
+    }
+    if (qf.kind === "literal") {
+      const matchesOpen =
+        qf.member === undefined &&
+        ((typeof qf.value === "string" && c.type === "string") ||
+          (typeof qf.value === "number" &&
+            (c.type === "f32" || c.type === "f64")) ||
+          (typeof qf.value === "bigint" &&
+            (isInteger(c.type) || c.type === "bigint")));
+      if (!matchesOpen) continue;
+      let kept: Row[] = [];
+      for (const r of expanded) {
+        const rf = info(recorded, r[0]!);
+        if (
+          rf.kind === "any" ||
+          (rf.kind === "typed" && typedCovers(typing, rf.held, c)) ||
+          (rf.kind === "literal" &&
+            rf.member === undefined &&
+            rf.value === qf.value)
+        )
+          kept.push(r.slice(1));
+      }
+      if (useful(typing, ids, kept, qTail, rest, recorded)) return true;
+      continue;
+    }
+    if (qf.kind === "range") {
+      if (c.type !== "string" || qf.member !== "string") continue;
+      let kept: Row[] = [];
+      for (const r of expanded) {
+        const rf = info(recorded, r[0]!);
+        if (
+          rf.kind === "any" ||
+          (rf.kind === "typed" && typedCovers(typing, rf.held, c)) ||
+          (rf.kind === "range" &&
+            rf.member === "string" &&
+            rf.low <= qf.low &&
+            qf.high <= rf.high)
+        )
+          kept.push(r.slice(1));
+      }
+      if (useful(typing, ids, kept, qTail, rest, recorded)) return true;
+      continue;
+    }
+    if (qf.kind === "array") {
+      if (typing.kindOf(c.type) !== "array") continue;
+      const n = qf.items.length;
+      const start = q.start;
+      const end = q.end;
+      let kept: Row[] = [];
+      for (const r of expanded) {
+        const rf = info(recorded, r[0]!);
+        if (
+          rf.kind === "any" ||
+          (rf.kind === "typed" && typedCovers(typing, rf.held, c))
+        ) {
+          const wild: Pattern[] = Array.from({ length: n }, (): Pattern => ({
+            id: nextId(ids),
+            kind: "wildcard",
+            start,
+            end,
+          }));
+          kept.push([...wild, ...r.slice(1)]);
+        } else if (rf.kind === "array" && rf.items.length === n) {
+          kept.push([...rf.items.map((x) => clonePattern(x)), ...r.slice(1)]);
+        }
+      }
+      const elemTypes = Array.from({ length: n }, () => qf.element);
+      if (
+        useful(
+          typing,
+          ids,
+          kept,
+          [
+            ...qf.items.map((x) => clonePattern(x)),
+            ...qTail.map((x) => clonePattern(x)),
+          ],
+          [...elemTypes, ...rest],
+          recorded,
+        )
+      )
+        return true;
+      continue;
+    }
+    if (qf.kind === "template" || qf.kind === "regex") {
+      if (c.type !== "string") continue;
+      let kept: Row[] = [];
+      for (const r of expanded) {
+        const rf = info(recorded, r[0]!);
+        if (
+          rf.kind === "any" ||
+          (rf.kind === "typed" && typedCovers(typing, rf.held, c))
+        )
+          kept.push(r.slice(1));
+      }
+      if (useful(typing, ids, kept, qTail, rest, recorded)) return true;
+    }
+  }
+  return false;
 }
 
 // What checking recorded for `p`; the wildcards made while splitting columns were never checked,
@@ -581,14 +816,21 @@ function specialize(
       return wild;
     case "literal":
       if (c.kind === "range")
-        return c.low === c.high && c.low === found.value ? [] : undefined;
+        return found.member === undefined &&
+          c.low === c.high &&
+          c.low === found.value
+          ? []
+          : undefined;
       return c.kind === "literal" &&
         ((found.member !== undefined && c.type === found.member) ||
           typing.rec(c.type).value === found.value)
         ? []
         : undefined;
     case "range":
-      return c.kind === "range" && found.low <= c.low && c.high <= found.high
+      return c.kind === "range" &&
+        found.member === c.type &&
+        found.low <= c.low &&
+        c.high <= found.high
         ? []
         : undefined;
     case "typed":
@@ -645,7 +887,7 @@ function typedCovers(
     case "open":
       return held.includes(c.type);
     case "range":
-      return held.some((h) => isInteger(h));
+      return held.includes(c.type);
     default:
       return false;
   }

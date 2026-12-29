@@ -4742,6 +4742,8 @@ export const ENGLISH: Record<string, string> = {
     "unreachable code after a 'switch' whose cases all leave",
   "warnings.unreachableAfterTry":
     "unreachable code after a 'try' every path of which leaves",
+  "warnings.unreachableArm":
+    "unreachable match arm; earlier arms already cover every value it matches",
   "warnings.unstopped":
     "once '{0}' stops waiting for a function it was given, JavaScript lets that function run to its end, where a native build stops it at its next 'await'; if what it does later mustn't happen, have it check a flag after each 'await', or await them one at a time",
   "warnings.unusedParameter":

@@ -705,3 +705,51 @@ function main() {
     abs(1);
   }
 }
+// case: warn_unreachable_match_arm
+// expect: 1 2 3 4
+// warning: warn_unreachable_match_arm.fsh:21:10: warning[W0002]: unreachable match arm; earlier arms already cover every value it matches
+// warning: warn_unreachable_match_arm.fsh:28:10: warning[W0002]: unreachable match arm; earlier arms already cover every value it matches
+// warning: warn_unreachable_match_arm.fsh:42:10: warning[W0002]: unreachable match arm; earlier arms already cover every value it matches
+class A {
+  x: i64;
+  constructor(x: i64) {
+    this.x = x;
+  }
+}
+class B extends A {
+  y: i64;
+  constructor(x: i64, y: i64) {
+    super(x);
+    this.y = y;
+  }
+}
+function dup(n: i64): i64 {
+  return match (n) {
+    case 1 => 1,
+    case 1 => 9,
+    case _ => 2,
+  };
+}
+function sub(v: A | B): i64 {
+  return match (v) {
+    case A({ x }) => x,
+    case B({ x, y }) => x + y,
+  };
+}
+function okSub(v: A | B): i64 {
+  return match (v) {
+    case B({ x, y }) => x + y,
+    case A({ x }) => x,
+  };
+}
+function guarded(n: i64): i64 {
+  return match (n) {
+    case 1 if n > 0 => 4,
+    case 1 => 5,
+    case _ => 6,
+    case 2 if n > 0 => 7,
+  };
+}
+function main() {
+  console.log(dup(1), sub(new A(2)), okSub(new B(1, 2)), guarded(1));
+}
