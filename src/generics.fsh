@@ -2636,13 +2636,19 @@ function lacks(
   if (own.kind === "param" && own.concrete !== undefined) {
     const stands = typing.unfold(own.concrete);
     const held = typing.recOf(stands);
-    if (held?.kind === "object" || held?.kind === "class")
+    if (
+      held?.kind === "object" ||
+      held?.kind === "class" ||
+      held?.kind === "union"
+    )
       return lacks(typing, stands, to, path);
-    if (held?.kind === "union")
-      for (const m of held.members) {
-        const missing = lacks(typing, typing.unfold(m), to, path);
-        if (missing !== undefined) return missing;
-      }
+  }
+  if (own.kind === "union") {
+    for (const m of own.members) {
+      const missing = lacks(typing, typing.unfold(m), to, path);
+      if (missing !== undefined) return missing;
+    }
+    return undefined;
   }
   for (const f of r.fields) {
     const found = typing.field(from, f.name);
@@ -3057,7 +3063,12 @@ function implicitArgument<H extends InstancingHost>(
   // the owned parameter it stands for took one. What a type parameter stands for was checked
   // against its bound, so a reference to it is taken as it is, the field read as empty.
   const missing = lacks(host.tables.typing, type, bound);
-  if (borrowed && !inferred && missing !== undefined && missing !== "") {
+  if (
+    borrowed &&
+    !inferred &&
+    (host.tables.typing.kindOf(type) === "union" ||
+      (missing !== undefined && missing !== ""))
+  ) {
     if (t?.kind === "param") return type;
     throw catalogued(
       "E0101",
@@ -3066,7 +3077,7 @@ function implicitArgument<H extends InstancingHost>(
         : "generics.argumentReferenceMissing",
       [
         ...shownBoth(host.tables.typing, type, bound),
-        missing,
+        missing ?? "",
         declareAs(host.tables.typing, type, arg, true),
       ],
       arg.start,
