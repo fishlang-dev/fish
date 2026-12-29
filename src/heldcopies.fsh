@@ -104,11 +104,28 @@ export function refuseHeldCopies(
       caller: true,
       outer: [],
     };
+    // A call on a getter's result that gives a mutable reference to a different type (a part of
+    // the object) mutates a part that may have been copied in from something held.
+    let mutParts = new Set<usize>();
+    walk({ of: "stmts", node: statementsOf(tables.arenas, i) }, (n) => {
+      if (n.of !== "expr" || n.node.kind !== "call") return;
+      const callee: Ref<Expr> = n.node.callee;
+      if (callee.kind !== "member") return;
+      if (!i.getterChanges!.has(callee.object.id)) return;
+      const ret = i.types.getById(n.node.id);
+      if (ret === undefined || !tables.typing.holdsMut(ret)) return;
+      const on = i.types.getById(callee.object.id);
+      if (
+        on === undefined ||
+        pointed(tables.typing, ret) !== pointed(tables.typing, on)
+      )
+        mutParts.add(callee.object.id);
+    });
     walk({ of: "stmts", node: statementsOf(tables.arenas, i) }, (n) => {
       if (n.of !== "expr") return;
       const change = i.getterChanges!.get(n.node.id);
       if (change === undefined) return;
-      if (makes(tables, s, f, n.node, false)) return;
+      if (makes(tables, s, f, n.node, mutParts.has(n.node.id))) return;
       if (first === undefined || change.start < first!.start)
         first = lost(change);
     });
@@ -295,10 +312,9 @@ function makes(
     case "new": {
       if (!below) return true;
       const target = i.calls.getById(e.id);
-      const given = allMade(tables, s, f, e.args ?? []);
-      return target === undefined
-        ? given
-        : keepsMade(tables, s, f, target, "this", given, true);
+      if (target === undefined) return allMade(tables, s, f, e.args ?? []);
+      const made = madeParams(tables, s, f, target, e.args ?? [], true);
+      return keepsMade(tables, s, f, target, "this", false, made, true);
     }
     case "arrow":
     case "function":
@@ -343,12 +359,15 @@ function callMakes(
   // std:mem's functions have no body that says what they do.
   if (tables.memCalls.has(e)) return allMade(tables, s, f, e.args);
   if (callee.kind !== "member") {
-    if (target !== undefined)
+    if (target !== undefined) {
+      if (givesMade(tables, s, called(tables, f, target, false, []), below))
+        return true;
+      const made = madeParams(tables, s, f, target, e.args, false);
       return (
-        givesMade(tables, s, called(tables, f, target, false, []), below) ||
-        (allMade(tables, s, f, e.args) &&
-          givesMade(tables, s, called(tables, f, target, true, []), below))
+        made.length > 0 &&
+        givesMade(tables, s, called(tables, f, target, false, made), below)
       );
+    }
     // A builtin such as `structuredClone`, rather than a callable held in a variable.
     return (
       callee.kind === "ident" &&
@@ -360,13 +379,16 @@ function callMakes(
   const on = i.types.getById(callee.object.id);
   // A class or a namespace, as `Array`, holds nothing itself.
   const named = on === undefined && callee.object.kind === "ident";
-  if (target !== undefined)
+  if (target !== undefined) {
+    if (givesMade(tables, s, called(tables, f, target, false, []), below))
+      return true;
+    const receiver = named || makes(tables, s, f, callee.object, true);
+    const made = madeParams(tables, s, f, target, e.args, receiver);
     return (
-      givesMade(tables, s, called(tables, f, target, false, []), below) ||
-      ((named || makes(tables, s, f, callee.object, true)) &&
-        allMade(tables, s, f, e.args) &&
-        givesMade(tables, s, called(tables, f, target, true, []), below))
+      made.length > 0 &&
+      givesMade(tables, s, called(tables, f, target, false, made), below)
     );
+  }
   const through = on === undefined ? undefined : pointed(tables.typing, on);
   const kind = tables.typing.kindOf(through);
   // Any class met as the interface may be the one called.
@@ -451,6 +473,65 @@ function allMade(
     if (!makes(tables, s, f, a.kind === "spread" ? a.value : a, true))
       return false;
   return true;
+}
+
+// The parameters of `target` (and `"this"`, when `receiver` is true) whose arguments are made.
+function madeParams(
+  tables: Ref<Tables>,
+  s: Mut<Search>,
+  f: Ref<Frame>,
+  target: InstanceId,
+  args: Ref<Expr[]>,
+  receiver: boolean,
+  selfName?: string,
+): string[] {
+  let made: string[] = [];
+  if (receiver) made.push("this");
+  const params = bodyOf(
+    tables.arenas,
+    tables.arenas.instanceOf(target),
+  ).params;
+  let spread = false;
+  for (let k: usize = 0; k < args.length && k < params.length; k++) {
+    const arg: Ref<Expr> = args[k];
+    if (arg.kind === "spread") {
+      spread = true;
+      break;
+    }
+    if (params[k].rest === true) {
+      let allRest = true;
+      for (let j: usize = k; j < args.length; j++) {
+        const next: Ref<Expr> = args[j];
+        const a: Ref<Expr> = next.kind === "spread" ? next.value : next;
+        if (
+          (selfName === undefined || rootOf(a) !== selfName) &&
+          !makes(tables, s, f, a, true)
+        ) {
+          allRest = false;
+          break;
+        }
+      }
+      if (allRest)
+        for (const n of patternNames(params[k].pattern)) made.push(n);
+      break;
+    }
+    if (
+      (selfName !== undefined && rootOf(arg) === selfName) ||
+      makes(tables, s, f, arg, true)
+    )
+      for (const n of patternNames(params[k].pattern)) made.push(n);
+  }
+  if (
+    spread &&
+    (selfName !== undefined
+      ? othersMade(tables, s, f, args, selfName)
+      : allMade(tables, s, f, args))
+  ) {
+    for (const p of params)
+      for (const n of patternNames(p.pattern))
+        if (!made.includes(n)) made.push(n);
+  }
+  return made;
 }
 
 // Whether what the closure `e`, written in the body of `f`, gives is made by it. `given` says
@@ -567,6 +648,7 @@ function keepsMade(
   id: InstanceId,
   name: string,
   given: boolean,
+  made: Ref<string[]>,
   below: boolean,
 ): boolean {
   const b = bodyOf(tables.arenas, tables.arenas.instanceOf(id));
@@ -577,12 +659,14 @@ function keepsMade(
     b.abstract === true
   )
     return false;
-  const run = called(tables, f, id, given, [name]);
+  let knownMade = made.slice();
+  if (!knownMade.includes(name)) knownMade.push(name);
+  const run = called(tables, f, id, given, knownMade);
   const key = `${keyOf(run)} into ${below} ${name}`;
   const known = asked(s, key);
   if (known !== undefined) return known;
-  const made = writesMade(tables, s, run, name, below);
-  return settle(s, key, made);
+  const result = writesMade(tables, s, run, name, below);
+  return settle(s, key, result);
 }
 
 // Whether a body declares the variable `name` in a statement of its own.
@@ -615,6 +699,8 @@ function writesMade(
   let all = true;
   // The name of each variable declared here, by where its value starts.
   let named = new Map<usize, string>();
+  // Inline closures passed to a callee that only calls them with made values.
+  let madeClosures = new Set<usize>();
   walkWhile({ of: "stmts", node: statementsOf(tables.arenas, i) }, (n) => {
     if (!all) return false;
     if (n.of === "expr" && nested(n.node)) {
@@ -626,13 +712,12 @@ function writesMade(
           patternNames(p.pattern).includes(name),
         )
       ) {
-        const run = called(tables, f, c, false, []);
-        all = writesMade(tables, s, run, name, below);
         const own = named.get(n.node.start);
-        if (!all && own !== undefined && givenMade(tables, s, f, own)) {
-          const made = called(tables, f, c, true, []);
-          all = writesMade(tables, s, made, name, below);
-        }
+        const given =
+          madeClosures.has(n.node.start) ||
+          (own !== undefined && givenMade(tables, s, f, own));
+        const run = called(tables, f, c, given, []);
+        all = writesMade(tables, s, run, name, below);
       }
       return false;
     }
@@ -685,10 +770,12 @@ function writesMade(
         all = makes(tables, s, f, e.value, below || e.target.kind !== "ident");
         const setter = i.setters.getById(e.target.id);
         if (all && setter !== undefined)
-          all = keepsMade(tables, s, f, setter, "this", true, true);
+          all = keepsMade(tables, s, f, setter, "this", true, ["this"], true);
       }
-    } else if (e.kind === "call") all = callKeeps(tables, s, f, e, name, below);
-    else if (e.kind === "new" && e.args !== undefined)
+    } else if (e.kind === "call") {
+      all = callKeeps(tables, s, f, e, name, below);
+      if (all) noteClosureArgs(tables, s, f, i, e, madeClosures);
+    } else if (e.kind === "new" && e.args !== undefined)
       all = lentMade(tables, s, f, e, e.args!, name, true, below);
     else if (e.kind === "object" || e.kind === "array") {
       // One holding a reference to the variable may change it later.
@@ -718,6 +805,9 @@ function givenMade(
   f: Ref<Frame>,
   name: string,
 ): boolean {
+  const key = `${keyOf(f)} given ${name}`;
+  const known = asked(s, key);
+  if (known !== undefined) return known;
   const i = tables.arenas.instanceOf(f.id);
   let all = true;
   let calls: usize = 0;
@@ -746,7 +836,7 @@ function givenMade(
     }
     return all;
   });
-  return all && calls === uses;
+  return settle(s, key, all && calls === uses);
 }
 
 // Whether a call puts only made values into the variable `name`, which it may be a method of, be
@@ -765,7 +855,8 @@ function callKeeps(
   if (target !== undefined) {
     const env = bodyOf(tables.arenas, tables.arenas.instanceOf(target)).env;
     if (env !== undefined && env!.includes(name))
-      if (!keepsMade(tables, s, f, target, name, false, below)) return false;
+      if (!keepsMade(tables, s, f, target, name, false, [name], below))
+        return false;
   }
   const on =
     callee.kind === "super"
@@ -777,8 +868,9 @@ function callKeeps(
     callee.kind === "member" ? i.types.getById(callee.object.id) : undefined;
   if (below && on === name) {
     if (target !== undefined) {
-      const given = othersMade(tables, s, f, e.args, name);
-      if (!keepsMade(tables, s, f, target, "this", given, true)) return false;
+      const made = madeParams(tables, s, f, target, e.args, true, name);
+      if (!keepsMade(tables, s, f, target, "this", false, made, true))
+        return false;
     } else {
       if (
         object !== undefined &&
@@ -811,8 +903,49 @@ function leavesMade(
   if (c === undefined) return false;
   for (const p of bodyOf(tables.arenas, tables.arenas.instanceOf(c)).params)
     for (const name of patternNames(p.pattern))
-      if (!keepsMade(tables, s, f, c, name, true, true)) return false;
+      if (!keepsMade(tables, s, f, c, name, true, [name], true)) return false;
   return true;
+}
+
+// Records inline closure arguments of `e` that the callee only calls with made values.
+function noteClosureArgs(
+  tables: Ref<Tables>,
+  s: Mut<Search>,
+  f: Ref<Frame>,
+  i: Ref<Instance>,
+  e: Ref<Extract<Expr, { kind: "call" }>>,
+  out: Mut<Set<usize>>,
+): void {
+  if (!e.args.some((a) => nested(a))) return;
+  const target = i.calls.getById(e.id);
+  const callee: Ref<Expr> = e.callee;
+  if (target === undefined) {
+    if (callee.kind === "member" && partsMade(tables, s, f, callee.object))
+      for (const a of e.args) if (nested(a)) out.add(a.start);
+    return;
+  }
+  const b = bodyOf(tables.arenas, tables.arenas.instanceOf(target));
+  if (
+    b.foreign === true ||
+    b.js !== undefined ||
+    b.rust !== undefined ||
+    b.abstract === true
+  )
+    return;
+  const receiver =
+    callee.kind !== "member" ||
+    (i.types.getById(callee.object.id) === undefined &&
+      callee.object.kind === "ident") ||
+    makes(tables, s, f, callee.object, true);
+  const made = madeParams(tables, s, f, target, e.args, receiver);
+  const targetFrame = called(tables, f, target, false, made);
+  for (let k: usize = 0; k < e.args.length && k < b.params.length; k++) {
+    if (e.args[k].kind === "spread" || b.params[k].rest === true) break;
+    if (!nested(e.args[k])) continue;
+    const pat: Ref<Pattern> = b.params[k].pattern;
+    if (pat.kind === "ident" && givenMade(tables, s, targetFrame, pat.name))
+      out.add(e.args[k].start);
+  }
 }
 
 function othersMade(
@@ -869,6 +1002,7 @@ function lentMade(
     if (kind === "dyn" || kind === "class" || kind === "object") return false;
     return others;
   }
+  const made = madeParams(tables, s, f, target, args, receiver, name);
   const params = bodyOf(tables.arenas, tables.arenas.instanceOf(target)).params;
   for (let k: usize = 0; k < args.length; k++) {
     if (!passes(tables, i, args[k], name)) continue;
@@ -876,7 +1010,7 @@ function lentMade(
     if (k >= params.length) return false;
     const pattern: Ref<Pattern> = params[k].pattern;
     if (pattern.kind !== "ident") return false;
-    if (!keepsMade(tables, s, f, target, pattern.name, others, below))
+    if (!keepsMade(tables, s, f, target, pattern.name, false, made, below))
       return false;
   }
   return true;
