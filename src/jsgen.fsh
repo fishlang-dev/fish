@@ -3758,6 +3758,7 @@ class JsEmitter {
     e: Ref<Expr>,
     inner: Ref<Expr>,
     reason: string,
+    refining: boolean = false,
   ): string {
     const text = this.expr(inner);
     const from = this.givenBy(inner)!;
@@ -3774,9 +3775,10 @@ class JsEmitter {
           inside.includes(l.member) ||
           inside.includes(l.held) ||
           kept.includes(unfolded) ||
-          this.checked.tables.typing.fits(l.held, to) ||
-          (number !== undefined &&
-            this.checked.tables.typing.castsTo(l.held, number)),
+          (!refining &&
+            (this.checked.tables.typing.fits(l.held, to) ||
+              (number !== undefined &&
+                this.checked.tables.typing.castsTo(l.held, number)))),
       );
     }
     const asked = this.asked(from, are, to);
@@ -3786,6 +3788,7 @@ class JsEmitter {
         ? text
         : `$fsh.narrow(${text}, ${this.shape(from, from, true)}, ${asked}, ${JSON.stringify(reason)}, ${place})`;
     if (
+      refining ||
       number === undefined ||
       !this.checked.tables.typing.castConverts(this.stripped(from), number)
     )
@@ -4027,10 +4030,19 @@ class JsEmitter {
   // `x as B & Range<1, 100>` and the like: x made its base, then checked, once, where the `as` is.
   /** @throws {CompileError} */
   refined(this: Mut<this>, e: Ref<Expr>, inner: Ref<Expr>): string {
-    const text = this.expr(inner);
-    const typing: Ref<Typing> = this.checked.tables.typing;
     // Once the instance is lowered, only its spelled type still names the refinement.
     const type = this.inst(this.current).spelled?.get(e) ?? this.typeOf(e)!;
+    const shown = this.checked.tables.typing.show(type);
+    const text =
+      e.kind !== "satisfies" && this.narrowsAs(e, inner)
+        ? this.narrowed(
+            e,
+            inner,
+            `'as ${shown}' failed: union held another member`,
+            true,
+          )
+        : this.expr(inner);
+    const typing: Ref<Typing> = this.checked.tables.typing;
     const b = typing.rec(type as Exclude<Type, string> as BrandType);
     const r: Ref<Refinement> = b.refine!;
     const base = this.plain(b.base);
