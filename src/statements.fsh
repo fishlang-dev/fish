@@ -3478,13 +3478,19 @@ export class Statements<H extends CodegenHost> {
   // The frame moves with its generator between `next()` calls, and the buffer doesn't. It holds
   // `least` words where that is more than the type takes. A match's own subject is kept the same
   // way, as an array of the one `type`, `length` 1, which drops it too.
-  keptCopy(
+  keptBuffer(
     this: Mut<this>,
     field: string,
     type: Type,
     least: usize = 0,
     length?: usize,
-  ): string {
+  ): {
+    at: string;
+    allocAt: usize;
+    fillAt: usize;
+    made: string;
+    filled: string;
+  } {
     const [had, none, made, filled, at] = [
       this.host.temp(),
       this.host.temp(),
@@ -3505,14 +3511,26 @@ export class Statements<H extends CodegenHost> {
     this.host.emit(`br i1 ${none}, label %${make}, label %${have}`);
     this.host.startBlock(make);
     this.host.emit(`${made} = call ptr @fsh_rt_alloc(i64 ${words * 8})`);
+    const allocAt = this.host.body.length - 1;
     this.host.emit(
       `${filled} = insertvalue ${ARRAY} { ptr null, i64 ${length ?? words}, i64 ${length ?? words} }, ptr ${made}, 0`,
     );
+    const fillAt = this.host.body.length - 1;
     this.host.emit(`store ${ARRAY} ${filled}, ptr ${field}`);
     this.host.emit(`br label %${have}`);
     this.host.startBlock(have);
     this.host.emit(`${at} = load ptr, ptr ${field}`);
-    return at;
+    return { at, allocAt, fillAt, made, filled };
+  }
+
+  keptCopy(
+    this: Mut<this>,
+    field: string,
+    type: Type,
+    least: usize = 0,
+    length?: usize,
+  ): string {
+    return this.keptBuffer(field, type, least, length).at;
   }
 
   // Binds an object pattern's `...rest` to an object of the fields it names. A moving match takes

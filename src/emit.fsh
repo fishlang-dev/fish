@@ -1606,6 +1606,10 @@ export type Emission = {
   sharedFrom: string[];
   aside: boolean;
   pads: Map<string, Pad>;
+  keeping: usize | undefined;
+  keepingSlot: string;
+  lending: boolean;
+  framing: boolean;
 };
 
 // What a block owns and drops at its end. A scope a match or a pipe opens for itself, which

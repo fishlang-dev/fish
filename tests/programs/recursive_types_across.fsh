@@ -958,3 +958,56 @@ function main() {
   console.log(kept([{ e }]));
 }
 // error: 'ks' would keep a reference to the copy
+
+// case: async_ref_to_recursive_field_with_disposer
+class D {
+  n: string;
+  constructor(n: string) {
+    this.n = n;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("drop", this.n);
+  }
+}
+
+type A = { next: A; d: D; o: string[] } | null;
+
+function mk(i: i64) {
+  return { next: { d: new D("a" + i), o: ["o" + i], next: null } };
+}
+
+function mk2(i: i64) {
+  return {
+    next: {
+      d: new D("a" + i),
+      o: ["o" + i],
+      next: { d: new D("b" + i), o: ["p" + i], next: null },
+    },
+  };
+}
+
+async function fr(a: Ref<A>): Promise<string> {
+  await sleep(1);
+  return a === null ? "e" : a.d.n;
+}
+
+async function h<T extends { next: A }>(t: T): Promise<string> {
+  return await fr(t.next);
+}
+
+async function main() {
+  for (let i = 0; i < 2; i++) {
+    console.log(await h(mk(i)));
+    console.log(await h(mk2(i)));
+  }
+}
+// expect: drop a0
+// expect: a0
+// expect: drop a0
+// expect: drop b0
+// expect: a0
+// expect: drop a1
+// expect: a1
+// expect: drop a1
+// expect: drop b1
+// expect: a1

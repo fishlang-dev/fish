@@ -119,7 +119,13 @@ import {
   type Value,
 } from "./compilation.fsh";
 import { readStylesheet, shaken } from "./css.fsh";
-import { allWords, boxMembers, byteSize, unboxMembers } from "./sizes.fsh";
+import {
+  allWords,
+  boxMembers,
+  byteSize,
+  sizeOf,
+  unboxMembers,
+} from "./sizes.fsh";
 import { isWasm } from "./target.fsh";
 import { dtraceSymbols, probeKind, semaphoreGlobal } from "./probes.fsh";
 import { isDyn } from "./context.fsh";
@@ -393,6 +399,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   keepingWords: usize = 0;
   keepingLast: string = "";
   keepingLastType: Type = "void";
+  keepingSlot: string = "";
+  keepingUsed: usize = 0;
+  keepingAllocAt: usize = 0;
+  keepingFillAt: usize = 0;
+  keepingMade: string = "";
+  keepingFilled: string = "";
   // While an expression lent to what outlives this run of the body is evaluated.
   lasting = false;
   // The slot a value a loop's choice makes is kept in while the loop runs, by its expression's id.
@@ -1053,6 +1065,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         const machine: GeneratorType | FutureType | undefined =
           generator !== undefined ? generator : this.inst(instance).future;
         this.keeping = undefined;
+        this.keepingSlot = "";
         this.lasting = false;
         this.resuming =
           machine !== undefined
@@ -1933,6 +1946,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       sharedFrom: this.sharedFrom.splice(0, this.sharedFrom.length as i64),
       aside: this.aside,
       pads: this.pads.clone(),
+      keeping: this.keeping,
+      keepingSlot: this.keepingSlot,
+      lending: this.lending,
+      framing: this.framing,
     };
     this.startFresh();
     this.framingOn = false;
@@ -1942,6 +1959,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.leavingNow = false;
     this.padSharing = false;
     this.aside = true;
+    this.keeping = undefined;
+    this.keepingSlot = "";
+    this.lending = false;
+    this.framing = false;
     return saved;
   }
 
@@ -1965,6 +1986,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       sharedFrom: this.sharedFrom.splice(0, this.sharedFrom.length as i64),
       aside: this.aside,
       pads: this.pads.clone(),
+      keeping: this.keeping,
+      keepingSlot: this.keepingSlot,
+      lending: this.lending,
+      framing: this.framing,
     };
     this.temps = 0;
     this.labels = 0;
@@ -1977,6 +2002,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.leavingNow = false;
     this.padSharing = false;
     this.aside = true;
+    this.keeping = undefined;
+    this.keepingSlot = "";
+    this.lending = false;
+    this.framing = false;
     return saved;
   }
 
@@ -1995,6 +2024,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.block = saved.block;
     this.framingOn = saved.framingOn;
     this.debuggingOn = saved.debuggingOn;
+    this.keeping = saved.keeping;
+    this.keepingSlot = saved.keepingSlot;
+    this.lending = saved.lending;
+    this.framing = saved.framing;
   }
 
   // Starts an empty function in place of the one being emitted.
@@ -2027,6 +2060,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.sharedPad = saved.sharedPad;
     this.sharedFrom = saved.sharedFrom;
     this.aside = saved.aside;
+    this.keeping = saved.keeping;
+    this.keepingSlot = saved.keepingSlot;
+    this.lending = saved.lending;
+    this.framing = saved.framing;
   }
 
   mayPanic(this: Mut<this>, call: string): void {
@@ -4537,12 +4574,24 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const last = this.keepingLast;
     const lastType = this.keepingLastType;
     const words = this.keepingWords;
+    const slot = this.keepingSlot;
+    const used = this.keepingUsed;
+    const allocAt = this.keepingAllocAt;
+    const fillAt = this.keepingFillAt;
+    const made = this.keepingMade;
+    const filled = this.keepingFilled;
     const to = this.coercionAt(e);
     const lent = to !== undefined ? this.recOf(to) : undefined;
     this.keeping = field;
     this.keepingTaken = "";
     this.keepingLast = "";
     this.keepingWords = lent?.kind === "ref" ? this.wordsOf(lent.to) : 0;
+    this.keepingSlot = "";
+    this.keepingUsed = 0;
+    this.keepingAllocAt = 0;
+    this.keepingFillAt = 0;
+    this.keepingMade = "";
+    this.keepingFilled = "";
     const v = this.converted(e, consume);
     // A reference it reads without copying, an optional one included, points where that one does.
     const read = this.typeAt(e)!;
@@ -4552,11 +4601,18 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     )
       this.placedNow();
     const kept = this.keepingLast !== "" ? this.rekept(field, v) : v;
+    this.finishKeptSlot();
     this.keeping = outer;
     this.keepingTaken = taken;
     this.keepingLast = last;
     this.keepingLastType = lastType;
     this.keepingWords = words;
+    this.keepingSlot = slot;
+    this.keepingUsed = used;
+    this.keepingAllocAt = allocAt;
+    this.keepingFillAt = fillAt;
+    this.keepingMade = made;
+    this.keepingFilled = filled;
     this.lasting = lasted;
     return kept;
   }
@@ -4626,7 +4682,49 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     }
     this.keepingTaken = whole ? "borrowed" : "converted";
     this.keepingWords = Math.max(this.keepingWords, this.wordsOf(type));
-    return this.statements().keptCopy(`%copy${field}`, type, this.keepingWords);
+    if (!whole)
+      return this.statements().keptCopy(
+        `%copy${field}`,
+        type,
+        this.keepingWords,
+      );
+    const buf = this.statements().keptBuffer(
+      `%copy${field}`,
+      type,
+      this.keepingWords,
+    );
+    this.keepingSlot = buf.at;
+    this.keepingUsed = this.keepingWords;
+    this.keepingAllocAt = buf.allocAt;
+    this.keepingFillAt = buf.fillAt;
+    this.keepingMade = buf.made;
+    this.keepingFilled = buf.filled;
+    return buf.at;
+  }
+
+  private finishKeptSlot(this: Mut<this>): void {
+    if (this.keepingSlot !== "" && this.keepingUsed > this.keepingWords) {
+      this.body[this.keepingAllocAt] =
+        `  ${this.keepingMade} = call ptr @fsh_rt_alloc(i64 ${this.keepingUsed * 8})`;
+      this.body[this.keepingFillAt] =
+        `  ${this.keepingFilled} = insertvalue ${ARRAY} { ptr null, i64 ${this.keepingUsed}, i64 ${this.keepingUsed} }, ptr ${this.keepingMade}, 0`;
+    }
+    this.keepingSlot = "";
+  }
+
+  keptBlock(this: Mut<this>, type: Type): string | undefined {
+    if (this.keepingSlot === "") return undefined;
+    const [, align] = sizeOf(this.tables.typing, type);
+    const alignWords = Math.max(1, Math.ceil((align as f64) / 8)) as usize;
+    const rem = this.keepingUsed % alignWords;
+    if (rem !== 0) this.keepingUsed += alignWords - rem;
+    const offset = this.keepingUsed * 8;
+    this.keepingUsed += this.wordsOf(type);
+    const at = this.temp();
+    this.emit(
+      `${at} = getelementptr i8, ptr ${this.keepingSlot}, i64 ${offset}`,
+    );
+    return at;
   }
 
   // Notes that what is lent across a pause is lent where it lives, with no copy to keep.
@@ -5279,6 +5377,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         this.emit(`${v} = load ${this.llvm(stored)}, ptr ${place}`);
         const copy = this.lentCopy(v, stored, to, slot);
         this.emit(`store ${this.llvm(to)} ${copy}, ptr ${slot}`);
+        if (this.keepingSlot === slot) this.finishKeptSlot();
         return slot;
       }
     }
@@ -5339,6 +5438,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     }
     const line = `store ${this.llvm(to)} ${converted}, ptr ${slot}`;
     this.emit(line);
+    if (this.keepingSlot === slot) this.finishKeptSlot();
     return slot;
   }
 
@@ -5383,7 +5483,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // would free them. `finished` says nothing keeps any of it past the statement, so a copy made for
   // it goes then.
   looksAt(this: Mut<this>, given: Ref<Expr>, finished: boolean): void {
-    if (this.keeping !== undefined) return;
+    if (this.keeping !== undefined && this.keepingSlot === "") return;
     let read: Ref<Expr> = bare(given);
     while (
       (read.kind === "nonNull" || read.kind === "as") &&

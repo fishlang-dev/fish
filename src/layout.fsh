@@ -1003,6 +1003,8 @@ export interface Slots extends Builder {
   valueType(this: Mut<this>, e: Ref<Expr>): Type;
   // The slot a copy lent to a reference to a `type` is made in.
   lentSlot(this: Mut<this>, type: Type): string;
+  // Space for a `type` block inside the current kept buffer, or undefined when none is active.
+  keptBlock(this: Mut<this>, type: Type): string | undefined;
   // Refuses a copy lent across a pause that the frame can't keep.
   unkept(this: Mut<this>): void;
   // Refuses to lend a `to` made from part of a `from` that holds a Cell, a Lock or an Atomic.
@@ -2551,15 +2553,23 @@ export class Conversions<H extends Slots> {
         this.host.tables.typing.splits(toBlock)
       )
         this.host.refusesCopy(from, toBlock);
-      // A block on the stack is gone at a pause, which a copy kept across one would point at.
-      if (framed && this.host.keeping !== undefined) this.host.unkept();
-      const block = framed
-        ? this.host.alloca(this.ll(toBlock))
-        : this.host.temp();
-      if (!framed)
+      // A block on the stack is gone at a pause; keep it inside the frame's copy buffer when one
+      // is active, and refuse otherwise.
+      let block = "";
+      if (framed && this.host.keeping !== undefined) {
+        const kept = this.host.keptBlock(toBlock);
+        if (kept !== undefined) block = kept;
+        else {
+          this.host.unkept();
+          block = this.host.alloca(this.ll(toBlock));
+        }
+      } else if (framed) block = this.host.alloca(this.ll(toBlock));
+      else {
+        block = this.host.temp();
         this.host.emit(
           `${block} = call ptr @fsh_rt_alloc(i64 ${byteSize(this.host.tables.typing, toBlock)})`,
         );
+      }
       const inner = this.convert(v, from, toBlock);
       this.host.emit(`store ${this.ll(toBlock)} ${inner}, ptr ${block}`);
       return block;
@@ -2965,8 +2975,15 @@ export class Conversions<H extends Slots> {
     const held =
       into.length === 1 ? this.host.tables.typing.unboxed(into[0]!) : undefined;
     if (held !== undefined && held !== into[0]!) {
-      if (this.host.keeping !== undefined) this.host.unkept();
-      const block = this.host.alloca(this.ll(held));
+      let block = "";
+      if (this.host.keeping !== undefined) {
+        const kept = this.host.keptBlock(held);
+        if (kept !== undefined) block = kept;
+        else {
+          this.host.unkept();
+          block = this.host.alloca(this.ll(held));
+        }
+      } else block = this.host.alloca(this.ll(held));
       const inner = this.host.lentConvert(v, from, held);
       this.host.emit(`store ${this.ll(held)} ${inner}, ptr ${block}`);
       read = this.convert(block, into[0]!, to);
