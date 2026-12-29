@@ -1646,6 +1646,8 @@ export class Typing {
     if (this.pairsKnown.size > 0) this.pairsKnown.clear();
     this.splitKnown.forget();
     this.apartKnown.forget();
+    if (this.unionMemberSets.size > 0) this.unionMemberSets.clear();
+    if (this.membersForCache.size > 0) this.membersForCache.clear();
   }
 
   // The record of a type that isn't a primitive, or undefined for a primitive or no type.
@@ -4693,6 +4695,8 @@ export class Typing {
   private keyParts: boolean[] = [false, false, false];
   private keyNumbers = constantNumbers();
   private memberOrders = new Map<string, Type[]>();
+  private unionMemberSets = new TypeMap<UnionType, TypeSet<Type>>();
+  private membersForCache = new Map<string, Type[]>();
   // How many types of each kind have been made from what a key's digest stands for.
   private declared = new Map<string, usize>();
 
@@ -5420,28 +5424,41 @@ export class Typing {
     // Members of one value shape, like `{ a?: T }` and `{ a: T | null }`, are one member, spelled
     // as whichever sorts first.
     let seen = new Set<string>();
-    const basePicked = [...new TypeSet<Type>(flat.slice())].filter((t) => {
+    const uniqueFlat = [...new TypeSet<Type>(flat.slice())];
+    const flatSet = new TypeSet<Type>(uniqueFlat.slice());
+    let arrayCount: usize = 0;
+    for (const u of uniqueFlat)
+      if (typeof u !== "string" && this.kindOf(u) === "array") arrayCount++;
+    const basePicked = uniqueFlat.filter((t) => {
       if (typeof t === "string") return true;
       const kind = this.kindOf(t);
       return (
         (kind !== "literal" ||
-          !flat.includes(this.baseOf(t as LiteralType)!)) &&
-        (kind !== "pattern" || !flat.includes("string")) &&
+          !flatSet.has(this.baseOf(t as LiteralType)!)) &&
+        (kind !== "pattern" || !flatSet.has("string")) &&
         (kind !== "array" ||
           this.rec(t as ArrayType).element !== "never" ||
-          !flat.some((u) => u !== t && this.kindOf(u) === "array"))
+          arrayCount <= 1)
       );
     });
     // Collapse `T | (T & refinement)` (and arrays of them) to `T` only when every member of the
     // union subsumes into a single plain type, so wider unions like `i64 | Percent | string` keep
     // their refined member for explicit `as` casts.
-    const collapsed = basePicked.filter((t) => {
-      if (typeof t === "string") return true;
+    const hasSubsumable = basePicked.some((t) => {
+      if (typeof t === "string") return false;
       const kind = this.kindOf(t);
-      if (kind !== "brand" && kind !== "array") return true;
-      return !basePicked.some((u) => u !== t && this.subsumedBy(t, u));
+      return kind === "brand" || kind === "array";
     });
-    const picked = collapsed.length === 1 ? collapsed : basePicked;
+    let picked = basePicked;
+    if (hasSubsumable) {
+      const collapsed = picked.filter((t) => {
+        if (typeof t === "string") return true;
+        const kind = this.kindOf(t);
+        if (kind !== "brand" && kind !== "array") return true;
+        return !picked.some((u) => u !== t && this.subsumedBy(t, u));
+      });
+      if (collapsed.length === 1) picked = collapsed;
+    }
     // The order three or more members come to is kept by their ids as asked for: a narrowed
     // union of the tree's nodes is asked for again at every test of a node's kind.
     const asked =
@@ -5485,6 +5502,48 @@ export class Typing {
     return t;
   }
 
+  // Narrows an already-canonicalized union to the subset of its members in `keep`, avoiding
+  // re-flattening, re-sorting and shape deduplication when no brand or array could collapse.
+  unionSubset(
+    this: Mut<this>,
+    union: UnionType,
+    keep: Ref<TypeSet<Type>>,
+  ): Type {
+    const existing = this.recUnion(union).members;
+    let members: Type[] = [];
+    let hasSubsumable = false;
+    for (const m of existing) {
+      if (!keep.has(m)) continue;
+      members.push(m);
+      if (!hasSubsumable && typeof m !== "string") {
+        const k = this.kindOf(m);
+        if (k === "brand" || k === "array") hasSubsumable = true;
+      }
+    }
+    if (members.length === 0) return "never";
+    if (members.length === 1) return members[0]!;
+    if (hasSubsumable || this.boxing) return this.unionType(members);
+    const key = `union ${members.map((t) => this.part(t)).join("|")}`;
+    let t = this.unions.get(key);
+    if (t === undefined) {
+      t = this.made<UnionType>(
+        { kind: "union", members, fields: [], name: undefined },
+        key,
+        true,
+      );
+      this.unions.set(key, t);
+    }
+    return t;
+  }
+
+  private unionHas(this: Mut<this>, union: UnionType, type: Type): boolean {
+    if (!this.unionMemberSets.has(union))
+      this.unionMemberSets.set(
+        union,
+        new TypeSet<Type>(this.recUnion(union).members.slice()),
+      );
+    return this.unionMemberSets.get(union)!.has(type);
+  }
   // Whether a member of `union` other than `want` fits it, so what a cast reads out as a `want` may be
   // converted to one, and lives nowhere as one.
   othersFit(this: Mut<this>, union: Type, want: Type): boolean {
@@ -5500,13 +5559,24 @@ export class Typing {
   // The members of `union` a value of `type` can go into: the one it is, or else every one it
   // fits. The checker allows exactly one.
   membersFor(this: Mut<this>, type: Type, union: UnionType): Type[] {
+    if (this.unionHas(union, type)) return [type];
+    if (type === "void" && this.unionHas(union, "null")) return ["null"];
+    const cacheable = this.unrunning === 0;
+    const cacheKey = cacheable
+      ? `${this.boxing ? "b" : "p"} ${idOf(type)} ${idOf(union)}`
+      : "";
+    if (cacheable) {
+      const cached = this.membersForCache.get(cacheKey);
+      if (cached !== undefined) return cached.slice();
+    }
     const members = this.recUnion(union).members.slice();
-    if (members.includes(type)) return [type];
-    if (type === "void" && members.includes("null")) return ["null"];
     if (this.boxing) {
       const own = this.unboxed(type);
       const held = members.find((m) => this.unboxed(m) === own);
-      if (held !== undefined) return [held];
+      if (held !== undefined) {
+        if (cacheable) this.membersForCache.set(cacheKey, [held]);
+        return [held];
+      }
     }
     let fitting = members.filter((m) => this.fits(type, m));
     // In an instance, a member of the union a type parameter stands for goes in as that parameter.
@@ -5525,11 +5595,16 @@ export class Typing {
     }
     const whole = fitting.length > 0 ? this.unfold(type) : type;
     if (this.kindOf(whole) === "union") {
-      if (this.goesApart(whole as UnionType, union, fitting.length > 1))
+      if (this.goesApart(whole as UnionType, union, fitting.length > 1)) {
+        if (cacheable) this.membersForCache.set(cacheKey, []);
         return [];
+      }
     } else if (fitting.length > 1) {
       const exact = this.mostExact(type, fitting);
-      if (exact !== undefined) return [exact];
+      if (exact !== undefined) {
+        if (cacheable) this.membersForCache.set(cacheKey, [exact]);
+        return [exact];
+      }
     }
     // A JS value goes into the union's JS value, whichever declared shape each has.
     const js = (t: Type) => {
@@ -5537,9 +5612,10 @@ export class Typing {
       const r = this.recRef(t);
       return r.kind === "block" && r.which === "JsValue";
     };
-    return fitting.length > 0 || !js(type)
-      ? fitting
-      : members.filter((m) => js(m));
+    const result =
+      fitting.length > 0 || !js(type) ? fitting : members.filter((m) => js(m));
+    if (cacheable) this.membersForCache.set(cacheKey, result.slice());
+    return result;
   }
 
   // Whether the members of `from` go into different members of `union`, so that which one a value
@@ -6816,8 +6892,13 @@ export class Typing {
 
   takesAs(this: Mut<this>, param: ParamType, as: Type): void {
     const found = this.foundAs.get(param);
-    if (found === undefined) this.foundAs.set(param, [as]);
-    else if (!found.includes(as)) this.foundAs.set(param, [...found, as]);
+    if (found === undefined) {
+      this.foundAs.set(param, [as]);
+      if (this.membersForCache.size > 0) this.membersForCache.clear();
+    } else if (!found.includes(as)) {
+      this.foundAs.set(param, [...found, as]);
+      if (this.membersForCache.size > 0) this.membersForCache.clear();
+    }
   }
 
   // A type with each instance's type parameter replaced by the concrete type it stands for. A
@@ -7362,6 +7443,117 @@ export class Typing {
       return this.dynType(of);
     }
     return this.lower(t);
+  }
+
+  // Replaces instantiated type parameters with their concrete types while preserving how object
+  // fields were written (including optional markers), brands and patterns.
+  concreteKeepingSpelling(this: Mut<this>, t: Type): Type {
+    if (typeof t === "string") return t;
+    const r = this.rec(t);
+    const tied = this.ties.get(t);
+    if (tied !== undefined && this.heldBlocks.get(t) !== tied) {
+      const { args } = this.rec(tied);
+      const nextArgs = args.map((a) => this.concreteKeepingSpelling(a));
+      if (nextArgs.every((a, i) => a === args[i as usize])) return t;
+      const inst = this.instanceRecursive(tied, nextArgs);
+      return this.rec(inst).of;
+    }
+    const loop = this.members.get(t);
+    if (
+      loop !== undefined &&
+      this.rec(loop).args.every((a) => this.concreteKeepingSpelling(a) === a)
+    )
+      return t;
+    if (r.kind === "param" && r.concrete !== undefined && r.within !== true)
+      return this.concreteKeepingSpelling(r.concrete);
+    if (r.kind === "recursive") {
+      if (r.args.length === 0) return t;
+      const nextArgs = r.args.map((a) => this.concreteKeepingSpelling(a));
+      if (nextArgs.every((a, i) => a === r.args[i as usize])) return t;
+      return this.remade(
+        t as RecursiveType,
+        (self) => self.concreteKeepingSpelling(r.of),
+        nextArgs,
+      );
+    }
+    if (r.kind === "union") {
+      const members = r.members.map((m) => this.concreteKeepingSpelling(m));
+      if (members.every((m, i) => m === r.members[i as usize])) return t;
+      return this.unionType(members, r.name);
+    }
+    if (r.kind === "array") {
+      const element = this.concreteKeepingSpelling(r.element);
+      return element === r.element ? t : this.arrayType(element, r.typed);
+    }
+    if (r.kind === "fixed") {
+      const element = this.concreteKeepingSpelling(r.element);
+      return element === r.element
+        ? t
+        : this.fixedType(element, r.size, r.simd === true);
+    }
+    if (r.kind === "ref") {
+      const to = this.concreteKeepingSpelling(r.to);
+      return to === r.to ? t : this.refType(to, r.mutable, r.life);
+    }
+    if (r.kind === "pointer") {
+      const to = this.concreteKeepingSpelling(r.to);
+      return to === r.to ? t : this.pointerType(to, r.mutable);
+    }
+    if (r.kind === "map") {
+      const key = this.concreteKeepingSpelling(r.key);
+      const value = this.concreteKeepingSpelling(r.value);
+      return key === r.key && value === r.value
+        ? t
+        : this.mapType(key, value, r.set, r.dict);
+    }
+    if (r.kind === "object" && r.tuple === true && r.match !== true) {
+      const oldElements = this.elementsOf(t as ObjectType);
+      const elements = oldElements.map((e) => this.concreteKeepingSpelling(e));
+      const rest =
+        r.rest === undefined
+          ? undefined
+          : this.concreteKeepingSpelling(r.rest);
+      const oldTail = this.tailOf(t as ObjectType);
+      const tail = oldTail.map((u) => this.concreteKeepingSpelling(u));
+      if (
+        elements.every((e, i) => e === oldElements[i as usize]) &&
+        rest === r.rest &&
+        tail.every((u, i) => u === oldTail[i as usize])
+      )
+        return t;
+      return this.retuple(t as ObjectType, elements, rest, tail);
+    }
+    if (r.kind === "object" && r.match !== true) {
+      let changed = false;
+      const fields = r.fields.map((f): Field => {
+        const next = this.concreteKeepingSpelling(f.type);
+        if (next !== f.type) changed = true;
+        return { ...f, type: next };
+      });
+      if (!changed) return t;
+      const ordered = this.inDeclaredOrder(t, fields);
+      return this.objectType(ordered, this.orderLocked.has(t as ObjectType));
+    }
+    if (r.kind === "class" && r.generic !== undefined) {
+      const nextArgs = r.generic.args.map((a) =>
+        this.concreteKeepingSpelling(a),
+      );
+      if (nextArgs.every((a, i) => a === r.generic!.args[i as usize])) return t;
+      return this.instanceClass(t as ClassType, nextArgs);
+    }
+    if (r.kind === "block") {
+      const of = this.concreteKeepingSpelling(r.of);
+      return of === r.of ? t : this.blockType(r.which, of);
+    }
+    if (r.kind === "interior") {
+      const of = this.concreteKeepingSpelling(r.of);
+      return of === r.of ? t : this.interiorType(r.which, of);
+    }
+    if (r.kind === "shared") {
+      const of = this.concreteKeepingSpelling(r.of);
+      return of === r.of ? t : this.sharedType(of, r.which);
+    }
+    return this.lowerKeepingBrands(t, true);
   }
 
   // The interface of a Dyn, its type arguments standing for what they are, brands kept, and

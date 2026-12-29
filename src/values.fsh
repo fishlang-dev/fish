@@ -4602,6 +4602,21 @@ export class Expressions<C extends Context> implements Union<C> {
       this.ctx.coercions().set(e, to);
       return;
     }
+    if (
+      lent !== undefined &&
+      isRefType(this.typing(), type) &&
+      !this.typing().rec(lent).mutable &&
+      !this.ctx.tables().typing.fits(type, lent) &&
+      this.ctx
+        .tables()
+        .typing.fits(
+          this.typing().rec(type).to,
+          this.typing().rec(lent).to,
+        )
+    ) {
+      this.ctx.coercions().set(e, to);
+      return;
+    }
     // A reference gives its value where one is wanted only by copying it: nothing moves out of
     // a borrow.
     if (isRefType(this.typing(), type) && tk !== "ref" && lent === undefined) {

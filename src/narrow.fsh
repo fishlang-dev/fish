@@ -4,6 +4,7 @@ import type { Expr } from "./parser.fsh";
 import type { Tables, Kind, Verdict } from "./compilation.fsh";
 import {
   EMBEDDED,
+  TypeSet,
   isInteger,
   isNumeric,
   range,
@@ -14,6 +15,7 @@ import {
   type Type,
   type TypeMap,
   type Typing,
+  type UnionType,
 } from "./typing.fsh";
 import { NodeMap } from "./nodes.fsh";
 import { cloneExpr } from "./rebuild.fsh";
@@ -685,6 +687,14 @@ function split<H extends GuardHost>(
     ref !== undefined
       ? ref.mutable || (from?.kind === "ref" && from.mutable)
       : undefined;
+  const sourceUnion =
+    h !== undefined &&
+    h.kind === "union" &&
+    members.length === h.members.length &&
+    test.kind !== "pattern" &&
+    !members.some((m) => host.tables().typing.kindOf(m) === "param")
+      ? (held as UnionType)
+      : undefined;
   const yes = kept(
     host.tables().typing,
     able,
@@ -697,7 +707,10 @@ function split<H extends GuardHost>(
     ruledOut,
     option,
     forYes,
+    able.length === members.length ? sourceUnion : undefined,
   );
+  const noSourceUnion =
+    alone && within && forNo !== undefined ? undefined : sourceUnion;
   const no = kept(
     host.tables().typing,
     amongLeft(members, alone && within ? forNo?.slice() : undefined),
@@ -710,6 +723,7 @@ function split<H extends GuardHost>(
     ruledOut,
     option,
     forNo,
+    noSourceUnion,
   );
   // A type parameter none of whose members are left is none of what the value may be.
   const spent =
@@ -771,10 +785,9 @@ function split<H extends GuardHost>(
     if (equal !== undefined) host.tables().typing.readsOthers = true;
     // What it reads may be held as another member, so a mutable reference can't point at it.
     const lent = ref !== undefined ? false : undefined;
+    const part = matchedIn(host.tables().typing, members, test.type);
     const said: Type =
-      lent === undefined
-        ? test.type
-        : host.tables().typing.refType(test.type, false);
+      lent === undefined ? part : host.tables().typing.refType(part, false);
     if (equal !== undefined && equal.narrower)
       left = new Map([
         [key, readAs(host.tables().typing, equal.left, lent)],
@@ -1008,6 +1021,7 @@ function widened(
   side: string,
   mutable: boolean | undefined,
 ): Facts {
+  const part = matchedIn(typing, read, type);
   let left: Facts = new Map([
     [key, readAs(typing, read, mutable)],
     [suspectKey(key, side), "void"],
@@ -1016,9 +1030,34 @@ function widened(
   typing.readsOthers = true;
   left.set(
     saidKey(key),
-    mutable === undefined ? type : typing.refType(type, false),
+    mutable === undefined ? part : typing.refType(part, false),
   );
   return left;
+}
+
+// The part of a guard's `type` that overlaps with what earlier checks left in `members`.
+function matchedIn(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  type: Type,
+): Type {
+  const wanted = membersOf(typing, type);
+  if (wanted.length <= 1) return type;
+  let kept: Type[] = [];
+  for (const w of wanted) {
+    if (
+      members.some(
+        (m) =>
+          typing.fits(w, m) ||
+          typing.fits(m, w) ||
+          heldAlike(typing, m, w),
+      )
+    )
+      kept.push(w);
+  }
+  return kept.length > 0 && kept.length < wanted.length
+    ? typing.unionType(kept)
+    : type;
 }
 
 // Whether some of `taken` isn't told to be of `type` by its value: one can only be told to be a
@@ -1114,9 +1153,22 @@ function takenBy(
     const what = typing.kindOf(m);
     const takes = wanted.some((w) => {
       if (w === "f64") return kind === "number";
-      if (typing.kindOf(w) === "literal")
-        return what !== "literal" && category(typing, w) === kind;
-      if (typing.kindOf(w) !== "brand" || what === "brand") return false;
+      if (typing.kindOf(w) === "literal") {
+        if (what === "literal")
+          return (
+            typing.rec(m as LiteralType).value ===
+            typing.rec(w as LiteralType).value
+          );
+        return category(typing, w) === kind;
+      }
+      if (typing.kindOf(w) === "pattern")
+        return (
+          kind === "string" &&
+          (what !== "literal" || typing.literalHolds(m, w))
+        );
+      if (typing.kindOf(w) !== "brand") return false;
+      if (what === "brand")
+        return typing.lower(w) === typing.lower(m) && typing.mayBeBoth(m, w);
       const lowered = typing.lower(m);
       return (
         typing.lower(w) === typing.plainOf(lowered) &&
@@ -1498,8 +1550,16 @@ const suspectKey = (key: string, side: string): string => `${key}.?${side}`;
 // beside the fact they were noted with.
 export const saidKey = (key: string): string => `${key}.^`;
 export const beforeKey = (key: string): string => `${key}.~`;
-const isOther = (key: string): boolean =>
-  key.endsWith(".^") || key.endsWith(".~");
+export const otherAbout = (key: string): string | undefined => {
+  const at = key.lastIndexOf(".^");
+  if (at >= 0) {
+    const rest = key.slice(at + 2);
+    if (rest.length === 0 || [...rest].every((c) => c >= "0" && c <= "9"))
+      return key.slice(0, at);
+  }
+  return key.endsWith(".~") ? key.slice(0, -2) : undefined;
+};
+const isOther = (key: string): boolean => otherAbout(key) !== undefined;
 
 // Ends the side of an answer that leaves more than is of the predicate's type.
 export const WIDER = "+";
@@ -1564,7 +1624,8 @@ function leftBy(facts: Ref<Facts>): Type | undefined {
 function placeOf(facts: Ref<Facts>): string | undefined {
   for (const k of facts.keys())
     if (
-      ![".!", ".=", ".&", ".%", ".^", ".~"].some((m) => k.endsWith(m)) &&
+      ![".!", ".=", ".&", ".%"].some((m) => k.endsWith(m)) &&
+      !isOther(k) &&
       !k.includes(".?")
     )
       return k;
@@ -1793,15 +1854,28 @@ function readAs(
     : union;
 }
 
-// Whether a value of `a` is held as one of `b` is, a literal beside a brand as its base.
+// Whether a value of `a` is held as one of `b` is, a literal beside a brand or another enum's
+// equal literal as its base, or a numeric literal beside `number`.
 function heldAlike(typing: Mut<Typing>, a: Type, b: Type): boolean {
+  const bs = membersOf(typing, b);
+  if (bs.length > 1) return bs.some((w) => heldAlike(typing, a, w));
+  const as = membersOf(typing, a);
+  if (as.length > 1) return as.some((m) => heldAlike(typing, m, b));
   const la = typing.lower(a);
   const lb = typing.lower(b);
   if (la === lb) return true;
-  if (typing.kindOf(b) === "brand" && typing.kindOf(la) === "literal")
+  const ka = typing.kindOf(la);
+  const kb = typing.kindOf(lb);
+  if (ka === "literal" && kb === "literal")
+    return typing.rec(la as LiteralType).value === typing.rec(lb as LiteralType).value;
+  if (ka === "literal" && (typing.kindOf(b) === "brand" || typing.kindOf(b) === "pattern"))
     return typing.baseOf(la as LiteralType) === lb;
-  if (typing.kindOf(a) === "brand" && typing.kindOf(lb) === "literal")
+  if (kb === "literal" && (typing.kindOf(a) === "brand" || typing.kindOf(a) === "pattern"))
     return typing.baseOf(lb as LiteralType) === la;
+  if (ka === "literal" && lb === "f64" && category(typing, la) === "number")
+    return true;
+  if (kb === "literal" && la === "f64" && category(typing, lb) === "number")
+    return true;
   return false;
 }
 
@@ -1901,6 +1975,7 @@ function kept(
   ruledOut: boolean,
   option: RefType | undefined,
   remaining: Type[] | undefined,
+  sourceUnion?: UnionType,
 ): Facts {
   let left: Type[] = [];
   let none = true;
@@ -1971,7 +2046,10 @@ function kept(
   if (unknown !== undefined)
     for (const m of left) keepsPlain(typing, m, unknown);
   const all = left.length === members.length;
-  const union = typing.unionType(left);
+  const union =
+    sourceUnion !== undefined
+      ? typing.unionSubset(sourceUnion, new TypeSet<Type>(left))
+      : typing.unionType(left);
   let found: Type =
     mutable !== undefined ? typing.refType(union, mutable && single) : union;
   if (option !== undefined && all) found = option;
@@ -2109,10 +2187,14 @@ export function meet(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
       if (other !== undefined) out.set(key, t);
       continue;
     }
-    const theirs = membersOf(typing, other);
-    const left = membersOf(typing, t).filter((m) => theirs.includes(m));
+    const theirs = new TypeSet<Type>(membersOf(typing, other));
     const none: Type = key.endsWith(".%") ? "void" : "never";
-    out.set(key, left.length === 0 ? none : typing.unionType(left));
+    if (typing.kindOf(t) === "union" && !key.endsWith(".%")) {
+      out.set(key, typing.unionSubset(t as UnionType, theirs));
+    } else {
+      const left = membersOf(typing, t).filter((m) => theirs.has(m));
+      out.set(key, left.length === 0 ? none : typing.unionType(left));
+    }
   }
   for (const [key, t] of x) {
     const other = y.get(key);
@@ -2121,9 +2203,10 @@ export function meet(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
     if (both === undefined) out.delete(key);
     else out.set(key, both);
   }
-  for (const key of [...out.keys()])
-    if (isOther(key) && x.has(key.slice(0, -2)) && y.has(key.slice(0, -2)))
-      out.delete(key);
+  for (const key of [...out.keys()]) {
+    const about = otherAbout(key);
+    if (about !== undefined && x.has(about) && y.has(about)) out.delete(key);
+  }
   return out;
 }
 
@@ -2252,14 +2335,42 @@ function both(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
   return out;
 }
 
-// Drops what `x` said a value may also be read as where `y` narrowed it again. A number `x` turned
-// into another kind is still held as it was.
+// Preserves earlier proved readings from `x` when `y` narrows the same place again, instead of
+// dropping them after two checks.
 function dropOthers(out: Mut<Facts>, x: Ref<Facts>, y: Ref<Facts>): void {
-  for (const key of x.keys()) {
-    const about = key.slice(0, -2);
-    if (!isOther(key) || !y.has(about) || y.has(key)) continue;
+  let keptByAbout = new Map<string, Type[]>();
+  for (const [key, t] of x) {
+    const about = otherAbout(key);
+    if (about === undefined || !y.has(about)) continue;
     if (key === beforeKey(about) && turnsNumber(x, about)) continue;
-    out.delete(key);
+    let list = keptByAbout.get(about)?.slice() ?? [];
+    if (!list.includes(t)) list.push(t);
+    keptByAbout.set(about, list);
+    if (!y.has(key)) out.delete(key);
+  }
+  for (const [key, t] of x) {
+    if (otherAbout(key) !== undefined) continue;
+    if (
+      y.has(key) &&
+      y.get(key) !== t &&
+      (keptByAbout.has(key) || y.has(saidKey(key)))
+    ) {
+      let list = keptByAbout.get(key)?.slice() ?? [];
+      if (!list.includes(t)) list.push(t);
+      keptByAbout.set(key, list);
+    }
+  }
+  for (const [about, list] of keptByAbout) {
+    const cur = out.get(about);
+    const curSaid = out.get(saidKey(about));
+    const curBefore = out.get(beforeKey(about));
+    let idx: usize = 0;
+    for (const t of list) {
+      if (t === cur || t === curSaid || t === curBefore) continue;
+      while (out.has(`${about}.^${idx}`)) idx++;
+      out.set(`${about}.^${idx}`, t);
+      idx++;
+    }
   }
 }
 

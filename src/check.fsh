@@ -191,6 +191,7 @@ import {
   ofKind,
   saidKey,
   beforeKey,
+  otherAbout,
   sideAt,
   settled,
   suspectOf,
@@ -10757,7 +10758,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (this.cx.tables.typing.holdsRef(type)) return;
     this.state.written.push({ local: bindingKey(lId), at: at.start });
     const key = bindingKey(lId);
-    this.drop((k) => k === key, at.start, at.end);
+    this.drop((k) => k === key || otherAbout(k) === key, at.start, at.end);
   }
 
   // Forgets what was known of the field paths at or below `prefix`.
@@ -10898,7 +10899,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (!this.state.facts.some((f) => f.has(key))) return;
     this.state.written.push({ local: key, at: at.start });
     this.drop(
-      (k) => k === key || k === saidKey(key) || k === beforeKey(key),
+      (k) => k === key || otherAbout(k) === key,
       at.start,
       at.end,
     );
@@ -14293,18 +14294,31 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   private othersOf(this: Mut<this>, key: string): Type[] {
     let others: Type[] = [];
+    const add = (t: Type) => {
+      if (!others.includes(t)) others.push(t);
+    };
+    let top: Type | undefined = undefined;
     for (let i = this.state.facts.length; i > 0; i--) {
-      if (!this.state.facts[i - 1]!.has(key)) continue;
-      const said = this.state.facts[i - 1]!.get(saidKey(key));
-      const before = this.state.facts[i - 1]!.get(beforeKey(key));
-      if (said !== undefined) others.push(said);
-      if (before !== undefined) others.push(before);
-      const now = this.pointedTo(this.state.facts[i - 1]!.get(key)!);
-      if (isNumeric(now)) {
-        const held = this.numberHeld(key, i);
-        if (held !== undefined) others.push(held);
+      const frame: Ref<Facts> = this.state.facts[i - 1]!;
+      const cur = frame.get(key);
+      if (cur === undefined) continue;
+      if (top === undefined) top = cur;
+      else if (cur !== top) add(cur);
+      const said = frame.get(saidKey(key));
+      const before = frame.get(beforeKey(key));
+      if (said !== undefined) add(said);
+      if (before !== undefined) add(before);
+      for (const [k, t] of frame) {
+        if (k !== saidKey(key) && k !== beforeKey(key) && otherAbout(k) === key)
+          add(t);
       }
-      return others;
+      if (cur === top) {
+        const now = this.pointedTo(cur);
+        if (isNumeric(now)) {
+          const held = this.numberHeld(key, i);
+          if (held !== undefined) add(held);
+        }
+      }
     }
     return others;
   }

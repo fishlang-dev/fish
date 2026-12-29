@@ -2133,10 +2133,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             };
             const proven = this.host.proves(compared);
             tested = proven.yes;
-            rest =
-              rest === undefined
-                ? proven.no
-                : meet(this.host.cx.tables.typing, rest, proven.no);
+            if (defaults.length > 0)
+              rest =
+                rest === undefined
+                  ? proven.no
+                  : meet(this.host.cx.tables.typing, rest, proven.no);
           } else if (rest !== undefined)
             tested = new Map<string, Type>([...rest]);
           const reaching: Facts =
