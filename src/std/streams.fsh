@@ -811,6 +811,7 @@ class __StreamPiping<T> {
   private from: Ref<ReadableStream<T>>;
   private to: Ref<WritableStream<T>>;
   chunk: T[] = [];
+  done: boolean = false;
   constructor(from: Ref<ReadableStream<T>>, to: Ref<WritableStream<T>>) {
     this.from = from;
     this.to = to;
@@ -819,8 +820,11 @@ class __StreamPiping<T> {
     this.to.__flowing().unpiped();
     const reason = __streamPanic();
     if (reason !== null) this.to.__abort(reason);
-    else if (this.chunk.length > 0 && this.to.__flowing().why() === null)
-      this.to.__write(this.chunk.pop() as T);
+    else if (!this.done) {
+      if (this.chunk.length > 0 && this.to.__flowing().why() === null)
+        this.to.__write(this.chunk.pop() as T);
+      this.to.__abort(this.to.__flowing().why() ?? "the pipe was aborted");
+    }
     this.to.__unlock();
     this.from.__unlock();
   }
@@ -861,10 +865,12 @@ async function __streamPipe<T>(
     flow.unpiped();
     to.__close();
     to.__sound();
+    pipe.done = true;
   } catch (e) {
     flow.unpiped();
     from.__cancel(e.message.clone());
     to.__abort(e.message.clone());
+    pipe.done = true;
     throw e;
   }
 }

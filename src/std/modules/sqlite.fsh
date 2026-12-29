@@ -555,6 +555,26 @@ function stepped(
   return null;
 }
 
+// Holds a statement's lock and job reference, unlocking and releasing on normal exit, throw, or
+// panic unwind, and reporting the transaction state to any Turn waiting on it.
+class StatementLock {
+  statement: i64;
+  mode: i64;
+  turn: Turn | null;
+  constructor(statement: i64, mode: i64, turn: Turn | null = null) {
+    this.statement = statement;
+    this.mode = mode;
+    this.turn = turn;
+  }
+  [Symbol.dispose](this: Mut<this>) {
+    const over = unsafe { fsh_rt_sqlite_unlock(this.statement, this.mode) };
+    unsafe {
+      fsh_rt_sqlite_statement_release(this.statement);
+    }
+    if (this.turn !== null) this.turn.ran(over !== 0);
+  }
+}
+
 // One run, on the blocking pool: the statement is compiled from sql first, and finalized after,
 // when it is given, and otherwise is one prepared before. The job holds a count of the statement,
 // released here, so a caller that stops waiting can't close the connection under it, its turn on
@@ -570,6 +590,7 @@ function work(
 ): Outcome throws SqliteError {
   let out: Outcome = { rows: [], changes: 0, lastInsertRowid: 0 };
   let code = unsafe { fsh_rt_sqlite_lock(statement) };
+  using _guard = new StatementLock(statement, sql === null ? 0 : 1, turn);
   if (code === 0) {
     if (sql === null) code = unsafe { fsh_rt_sqlite_reset(statement) };
     else {
@@ -587,11 +608,6 @@ function work(
     code !== 0
       ? failure(db, code)
       : stepped(db, statement, params, wanted, out);
-  const over = unsafe { fsh_rt_sqlite_unlock(statement, sql === null ? 0 : 1) };
-  unsafe {
-    fsh_rt_sqlite_statement_release(statement);
-  }
-  if (turn !== null) turn.ran(over !== 0);
   if (failed !== null) throw failed;
   return out;
 }
@@ -604,6 +620,7 @@ function compile(
   _permit: Permit | null = null,
 ): void throws SqliteError {
   let code = unsafe { fsh_rt_sqlite_lock(statement) };
+  using _guard = new StatementLock(statement, 0, null);
   if (code === 0) {
     const text = terminated(sql);
     code = unsafe {
@@ -611,12 +628,6 @@ function compile(
     };
   }
   const failed = code !== 0 ? failure(db, code) : null;
-  unsafe {
-    fsh_rt_sqlite_unlock(statement, 0);
-  }
-  unsafe {
-    fsh_rt_sqlite_statement_release(statement);
-  }
   if (failed !== null) throw failed;
 }
 
@@ -656,6 +667,7 @@ function script(
   _permit: Permit | null = null,
 ): void throws SqliteError {
   let code = unsafe { fsh_rt_sqlite_lock(statement) };
+  using _guard = new StatementLock(statement, 1, turn);
   const idle = unsafe { fsh_rt_sqlite_idle(statement) };
   if (code === 0) {
     const text = terminated(sql);
@@ -666,11 +678,6 @@ function script(
     unsafe {
       fsh_rt_sqlite_restore(statement, idle);
     }
-  const over = unsafe { fsh_rt_sqlite_unlock(statement, 1) };
-  unsafe {
-    fsh_rt_sqlite_statement_release(statement);
-  }
-  if (turn !== null) turn.ran(over !== 0);
   if (failed !== null) throw failed;
 }
 
@@ -685,6 +692,7 @@ function step(
   _permit: Permit | null,
 ): void throws SqliteError {
   let code = unsafe { fsh_rt_sqlite_lock(statement) };
+  using _guard = new StatementLock(statement, 1, turn);
   if (code === 0) {
     if (what === "begin") code = unsafe { fsh_rt_sqlite_begin(statement) };
     else if (what === "commit")
@@ -692,11 +700,6 @@ function step(
     else code = unsafe { fsh_rt_sqlite_rollback(statement) };
   }
   const failed = code !== 0 ? failure(db, code) : null;
-  const over = unsafe { fsh_rt_sqlite_unlock(statement, 1) };
-  unsafe {
-    fsh_rt_sqlite_statement_release(statement);
-  }
-  turn.ran(over !== 0);
   if (failed !== null) throw failed;
 }
 
@@ -837,6 +840,7 @@ function chunk(
 ): Chunk throws SqliteError {
   let out: Chunk = { rows: [], done: false };
   let code = unsafe { fsh_rt_sqlite_lock(statement) };
+  using guard = new StatementLock(statement, 1, turn);
   if (code === 0 && sql !== null) {
     const text = terminated(sql);
     code = unsafe {
@@ -858,13 +862,7 @@ function chunk(
       out.rows.push(unsafe { fromCString(fsh_rt_sqlite_row(statement)) });
     else failed = failure(db, step);
   }
-  const over = unsafe {
-    fsh_rt_sqlite_unlock(statement, failed === null && !out.done ? 2 : 1)
-  };
-  unsafe {
-    fsh_rt_sqlite_statement_release(statement);
-  }
-  turn.ran(over !== 0);
+  if (failed === null && !out.done) guard.mode = 2;
   if (failed !== null) throw failed;
   return out;
 }

@@ -1146,6 +1146,13 @@ class WebSocket {
   #url: string;
 
   constructor(url: string, init?: WebSocketInit) {
+    const attempts = init?.reconnect?.attempts ?? 0;
+    const first = init?.reconnect?.delay ?? 1000;
+    const most = init?.reconnect?.maxDelay ?? 30000;
+    assert(
+      attempts >= 0 && first >= 0 && most >= 0,
+      "a WebSocket's reconnect.attempts, delay and maxDelay can't be negative",
+    );
     const incoming = new Channel<string | u8[]>(16);
     const state = shared<__wscState>({
       info: new Lock<__wscInfo>({
@@ -1830,6 +1837,11 @@ class EventSource {
   #url: string;
 
   constructor(url: string, init?: EventSourceInit) {
+    const attempts = init?.attempts ?? 0;
+    assert(
+      attempts >= 0 && (init?.retry ?? 0) >= 0,
+      "an EventSource's retry and attempts can't be negative",
+    );
     const incoming = new Channel<MessageEvent>(16);
     const state = shared<__sseState>({
       info: new Lock<__sseInfo>({

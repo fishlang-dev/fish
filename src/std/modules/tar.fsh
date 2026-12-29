@@ -177,7 +177,8 @@ async function* inflated(
   maxEntries: i64,
   ratio: i64,
 ): AsyncGenerator<u8[]> throws IoError | TarError {
-  let first = true;
+  let decided = false;
+  let head: u8[] = [];
   let packed: u8[] = [];
   let gzip = false;
   // The headers come on top of the entries' data, up to three blocks an entry with long names.
@@ -189,9 +190,24 @@ async function* inflated(
   const packedCap = plus(headers, headers / 1024 + 1024);
   let chunks = chunksOf(source);
   for await (const chunk of chunks) {
-    if (first) {
-      gzip = chunk.length >= 2 && chunk[0]! === 0x1f && chunk[1]! === 0x8b;
-      first = false;
+    if (!decided) {
+      if (head.length === 0) head = chunk;
+      else for (const b of chunk) head.push(b);
+      if (head.length < 2) continue;
+      decided = true;
+      gzip = head[0]! === 0x1f && head[1]! === 0x8b;
+      if (!gzip) {
+        yield head;
+        head = [];
+        continue;
+      }
+      packed = head;
+      head = [];
+      if ((packed.length as i64) > packedCap)
+        throw new TarError(
+          "this gzip archive is larger than its limits allow; raise maxBytes or maxEntries if it is trusted",
+        );
+      continue;
     }
     if (!gzip) {
       yield chunk;
@@ -204,6 +220,10 @@ async function* inflated(
       throw new TarError(
         "this gzip archive is larger than its limits allow; raise maxBytes or maxEntries if it is trusted",
       );
+  }
+  if (!decided) {
+    if (head.length > 0) yield head;
+    return;
   }
   if (!gzip) return;
   const n = packed.length as i64;

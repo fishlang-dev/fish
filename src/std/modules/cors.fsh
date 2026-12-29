@@ -7,13 +7,13 @@ export type CorsOptions = {
 };
 
 // The Access-Control-Allow-Origin a request from origin gets, or "" for none. With credentials a
-// "*" can't be sent, so the origin itself is.
+// "*" is refused.
 export function allowedOrigin(
   origins: Ref<string[]>,
   origin: string,
   credentials: boolean,
 ): string {
-  if (origins.includes("*")) return credentials ? origin : "*";
+  if (origins.includes("*")) return credentials ? "" : "*";
   return origins.includes(origin) ? origin : "";
 }
 
@@ -30,6 +30,10 @@ export function cors(
     options.methods ?? ["GET", "HEAD", "PUT", "POST", "DELETE", "PATCH"]
   ).join(", ");
   const credentials = options.credentials ?? false;
+  assert(
+    !(credentials && origins.includes("*")),
+    'cors: credentials: true cannot be combined with wildcard origin "*"; list the allowed origins explicitly',
+  );
   const varies = credentials || !origins.includes("*");
   return async (req, next) => {
     const allow = allowedOrigin(

@@ -50,6 +50,46 @@ function __devDashboard(state: boolean): string {
   }
   return text;
 }
+function __devLoopbackIp(addr: string): boolean {
+  const low = addr.toLowerCase();
+  if (low === "::1") return true;
+  const v4 = low.startsWith("::ffff:") ? low.slice(7) : low;
+  if (!v4.startsWith("127.")) return false;
+  const parts = v4.split(".");
+  if (parts.length !== 4) return false;
+  for (const p of parts) {
+    if (p.length === 0 || p.length > 3) return false;
+    let n: i64 = 0;
+    for (let i: usize = 0; i < p.length; i++) {
+      const c = p.charCodeAt(i) as i64;
+      if (c < 48 || c > 57) return false;
+      n = n * 10 + (c - 48);
+    }
+    if (n > 255) return false;
+  }
+  return true;
+}
+function __devLoopbackHost(host: string): boolean {
+  const trimmed = host.trim();
+  if (trimmed.length === 0) return false;
+  if (trimmed.startsWith("[")) {
+    const close = trimmed.indexOf("]");
+    if (close < 0) return false;
+    const rest = trimmed.slice(close + 1);
+    if (rest.length > 0 && !rest.startsWith(":")) return false;
+    return __devLoopbackIp(trimmed.slice(1, close));
+  }
+  const colon = trimmed.indexOf(":");
+  const name = (colon < 0 ? trimmed : trimmed.slice(0, colon)).toLowerCase();
+  if (name === "localhost") return true;
+  return __devLoopbackIp(name);
+}
+function __devLoopback(req: Ref<Request>): boolean {
+  if (!__devLoopbackIp(req.remoteAddr.clone())) return false;
+  const host = req.headers.get("host");
+  if (host === null) return false;
+  return __devLoopbackHost(host);
+}
 function __devStart(control: string): i64 {
   return unsafe { fishdev_host_start(cString(control)) };
 }
@@ -74,15 +114,19 @@ async function __devHost(control: string): Promise<void> throws IoError {
       },
     },
     async (req: Request) => {
-      if (req.path === "/_fishc" || req.path === "/_fishc/state") {
-        const state = req.path === "/_fishc/state";
-        let headers = new Headers();
-        headers.set(
-          "content-type",
-          state ? "application/json" : "text/html; charset=utf-8",
-        );
-        headers.set("cache-control", "no-store");
-        return new Response(__devDashboard(state), { status: 200, headers });
+      if (req.path === "/_fishc" || req.path.startsWith("/_fishc/")) {
+        if (!__devLoopback(req))
+          return new Response("Forbidden\n", { status: 403 });
+        if (req.path === "/_fishc" || req.path === "/_fishc/state") {
+          const state = req.path === "/_fishc/state";
+          let headers = new Headers();
+          headers.set(
+            "content-type",
+            state ? "application/json" : "text/html; charset=utf-8",
+          );
+          headers.set("cache-control", "no-store");
+          return new Response(__devDashboard(state), { status: 200, headers });
+        }
       }
       const asked = await __devAsked(req);
       const given = await spawnBlocking(() => __devCall(asked));
