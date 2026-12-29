@@ -123,13 +123,21 @@ class Closing<T> {
 // end: with nobody left to receive, a send would wait for ever.
 class Feeding {
   #task: JoinHandle<void>[];
-  constructor(task: JoinHandle<void>) {
+  #stop: Channel<boolean>;
+  constructor(task: JoinHandle<void>, stop: Channel<boolean>) {
     this.#task = [task];
+    this.#stop = stop;
   }
   // Waits for the task to end, passing its panic on.
   async done(this: Mut<this>): Promise<void> {
     const task = this.#task.pop();
     if (task !== null) await task;
+  }
+  // Signals the producer task to leave its `for await` loop cleanly so the source's `finally`
+  // runs, rather than aborting it before it can wake.
+  stop(this: Mut<this>): void {
+    this.#stop.close();
+    this.#task.pop();
   }
   [Symbol.dispose](this: Mut<this>): void {
     const task = this.#task.pop();
@@ -137,13 +145,39 @@ class Feeding {
   }
 }
 
+async function waitStop(stop: Channel<boolean>): Promise<boolean> {
+  await stop.receive();
+  return false;
+}
+
+async function sendItem<V>(ch: Channel<V>, value: V): Promise<boolean> {
+  await ch.send(value);
+  return true;
+}
+
+async function takeCredit(credits: Channel<boolean>): Promise<boolean> {
+  return (await credits.receive()) !== null;
+}
+
+async function stopOn(stop: Channel<boolean>): Promise<void> {
+  await stop.receive();
+}
+
 async function bufferFill<T>(
   source: AsyncGenerator<T>,
   ch: Channel<{ value: T }>,
+  stop: Channel<boolean>,
 ): Promise<void> {
   using _closing = new Closing<{ value: T }>(ch.clone());
   let s = source;
-  for await (const value of s) await ch.send({ value });
+  for await (const value of s) {
+    if (stop.isClosed) break;
+    const sent = await Promise.race([
+      sendItem<{ value: T }>(ch.clone(), { value }),
+      waitStop(stop.clone()),
+    ]);
+    if (!sent) break;
+  }
 }
 
 // The source's items, read ahead by a task of their own while the consumer works, up to capacity
@@ -155,13 +189,21 @@ export async function* buffered<T>(
   assert(capacity >= 1, "buffered's capacity must be at least 1");
   // Each item wrapped, as a Channel can't carry one that is null.
   const ch = new Channel<{ value: T }>(capacity);
-  using producer = new Feeding(spawn(bufferFill<T>(source, ch.clone())));
-  while (true) {
-    const v = await ch.receive();
-    if (v === null) break;
-    yield v.value;
+  const stop = new Channel<boolean>(1);
+  using producer = new Feeding(
+    spawn(bufferFill<T>(source, ch.clone(), stop.clone())),
+    stop,
+  );
+  try {
+    while (true) {
+      const v = await ch.receive();
+      if (v === null) break;
+      yield v.value;
+    }
+    await producer.done();
+  } finally {
+    producer.stop();
   }
-  await producer.done();
 }
 
 // Hands the source's items to the workers, each only once the consumer has made room for it.
@@ -169,16 +211,25 @@ async function streamFeed<T>(
   source: AsyncGenerator<T>,
   input: Channel<StreamSlot<T>>,
   credits: Channel<boolean>,
+  stop: Channel<boolean>,
 ): Promise<void> {
+  using _closing = new Closing<StreamSlot<T>>(input.clone());
   let s = source;
   let index: i64 = 0;
   for await (const v of s) {
-    const credit = await credits.receive();
-    if (credit === null) break;
-    await input.send({ index, value: v });
+    if (stop.isClosed) break;
+    const credit = await Promise.race([
+      takeCredit(credits.clone()),
+      waitStop(stop.clone()),
+    ]);
+    if (!credit || stop.isClosed) break;
+    const sent = await Promise.race([
+      sendItem<StreamSlot<T>>(input.clone(), { index, value: v }),
+      waitStop(stop.clone()),
+    ]);
+    if (!sent) break;
     index++;
   }
-  input.close();
 }
 
 async function streamWork<T, R>(
@@ -194,21 +245,45 @@ async function streamWork<T, R>(
   }
 }
 
+async function runWorkers<T, R>(
+  n: i64,
+  input: Channel<StreamSlot<T>>,
+  output: Channel<StreamSlot<R>>,
+  fn: (item: T) => Promise<R>,
+): Promise<void> {
+  let workers: Promise<void>[] = [];
+  for (let w = 0; w < n; w++)
+    workers.push(streamWork<T, R>(input.clone(), output.clone(), fn.clone()));
+  await Promise.all(workers);
+}
+
+async function workUntilStopped<T, R>(
+  n: i64,
+  input: Channel<StreamSlot<T>>,
+  output: Channel<StreamSlot<R>>,
+  fn: (item: T) => Promise<R>,
+  stop: Channel<boolean>,
+): Promise<void> {
+  await Promise.race([
+    runWorkers<T, R>(n, input, output, fn),
+    stopOn(stop),
+  ]);
+}
+
 async function streamPool<T, R>(
   source: AsyncGenerator<T>,
   n: i64,
   fn: (item: T) => Promise<R>,
   output: Channel<StreamSlot<R>>,
   credits: Channel<boolean>,
+  stop: Channel<boolean>,
 ): Promise<void> {
   using _closing = new Closing<StreamSlot<R>>(output.clone());
   const input = new Channel<StreamSlot<T>>(n);
-  let workers: Promise<void>[] = [
-    streamFeed<T>(source, input.clone(), credits),
-  ];
-  for (let w = 0; w < n; w++)
-    workers.push(streamWork<T, R>(input.clone(), output.clone(), fn.clone()));
-  await Promise.all(workers);
+  await Promise.all([
+    streamFeed<T>(source, input.clone(), credits, stop.clone()),
+    workUntilStopped<T, R>(n, input, output.clone(), fn, stop),
+  ]);
 }
 
 // fn's result for each of the source's items, in the source's order, with at most concurrency
@@ -222,6 +297,7 @@ export async function* mapStream<T, R>(
   assert(concurrency >= 1, "mapStream's concurrency must be at least 1");
   const output = new Channel<StreamSlot<R>>(concurrency);
   const credits = new Channel<boolean>(concurrency);
+  const stop = new Channel<boolean>(1);
   for (let i = 0; i < concurrency; i++) await credits.send(true);
   using running = new Feeding(
     spawn(
@@ -231,33 +307,40 @@ export async function* mapStream<T, R>(
         fn,
         output.clone(),
         credits.clone(),
+        stop.clone(),
       ),
     ),
+    stop,
   );
   // Results that came back before the one next in order.
   let waiting: StreamSlot<R>[] = [];
   let next: i64 = 0;
-  while (true) {
-    const r = await output.receive();
-    if (r === null) break;
-    waiting.push(r);
-    let found = true;
-    while (found) {
-      found = false;
-      for (let k: usize = 0; k < waiting.length; k++) {
-        if (waiting[k].index !== next) continue;
-        let taken = waiting.splice(k as i64, 1);
-        const ready = taken.pop()!;
-        next++;
-        found = true;
-        await credits.send(true);
-        yield ready.value;
-        break;
+  try {
+    while (true) {
+      const r = await output.receive();
+      if (r === null) break;
+      waiting.push(r);
+      let found = true;
+      while (found) {
+        found = false;
+        for (let k: usize = 0; k < waiting.length; k++) {
+          if (waiting[k].index !== next) continue;
+          let taken = waiting.splice(k as i64, 1);
+          const ready = taken.pop()!;
+          next++;
+          found = true;
+          await credits.send(true);
+          yield ready.value;
+          break;
+        }
       }
     }
+    credits.close();
+    await running.done();
+  } finally {
+    credits.close();
+    running.stop();
   }
-  credits.close();
-  await running.done();
 }
 
 // The source's items in arrays of size, the last holding what is left.
