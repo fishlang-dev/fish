@@ -693,8 +693,14 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       let parts: Stmt[] = [];
       let pausedBy = new Map<usize, usize>();
       let stopping = new Set<usize>();
+      let mutated = new Set<usize>();
       walk({ of: "stmt", node: s }, (n) => {
-        if (n.of !== "expr" || n.node.kind !== "as") return;
+        if (n.of !== "expr") return;
+        if (n.node.kind === "call" && n.node.callee.kind === "member")
+          mutated.add(rootExprId(n.node.callee.object));
+        else if (n.node.kind === "assign")
+          mutated.add(rootExprId(n.node.target));
+        if (n.node.kind !== "as") return;
         try {
           const target = this.host.resolveType(n.node.type);
           const members = this.host.cx.tables.typing.heldParts(target);
@@ -736,7 +742,13 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
           nextId(this.host.cx.tables.ids),
           0,
         );
-        parts.push(this.keptConst(name, init, at));
+        this.host.cx.tables.names.madeUp.set(
+          name,
+          name.startsWith("yielded ") ? "what was yielded" : "what was awaited",
+        );
+        parts.push(
+          this.keptBinding(mutated.has(a.id) ? "let" : "const", name, init, at),
+        );
         pausedBy.set(a.id, parts[parts.length - 1]!.id);
         this.host.cx.tables.rewrites.replaceAt(a.id, {
           id: a.id,
@@ -812,6 +824,16 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     init: Expr,
     at: Ref<Span>,
   ): Stmt {
+    return this.keptBinding("const", name, init, at);
+  }
+
+  private keptBinding(
+    this: Mut<this>,
+    keyword: "const" | "let",
+    name: string,
+    init: Expr,
+    at: Ref<Span>,
+  ): Stmt {
     const target: Pattern = {
       id: nextId(this.host.cx.tables.ids),
       kind: "ident",
@@ -821,7 +843,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     };
     return letOf(
       nextId(this.host.cx.tables.ids),
-      "const",
+      keyword,
       {
         id: nextId(this.host.cx.tables.ids),
         target,
@@ -1223,7 +1245,14 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         return none();
       const made = this.host.calls().has(read);
       // A getter may do more than read, so it runs where it is written.
-      if (made && (use === "value" || whole))
+      if (
+        made &&
+        (use === "value" ||
+          whole ||
+          (use === "object" &&
+            (early.method === undefined ||
+              !this.changedBy(held, early.method))))
+      )
         return yields && this.host.cx.tables.typing.holdsRef(type)
           ? { lends: [read], copied: true }
           : undefined;
@@ -3819,4 +3848,13 @@ function nameOf(s: Ref<Stmt>): string {
   if (s.kind !== "let") return "";
   const target: Ref<Pattern> = s.declarations[0]!.target;
   return target.kind === "ident" ? target.name : "";
+}
+
+function rootExprId(e: Ref<Expr>): usize {
+  if (e.kind === "member") return rootExprId(e.object);
+  if (e.kind === "index") return rootExprId(e.object);
+  if (e.kind === "nonNull") return rootExprId(e.expr);
+  if (e.kind === "as") return rootExprId(e.expr);
+  if (e.kind === "satisfies") return rootExprId(e.expr);
+  return e.id;
 }
