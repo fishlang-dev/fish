@@ -1753,15 +1753,27 @@ export class Evaluation<H extends CodegenHost> {
     }
     const holder = this.stored(target.object);
     const inside = this.host.tables.typing.unfold(this.host.referent(holder));
+    const expected = this.host.tables.typing.unfold(referent2);
+    const unreachable =
+      this.host.places().neverHeld(target.object) ||
+      !membersOf(this.host.tables.typing, inside).some((h) =>
+        membersOf(this.host.tables.typing, expected).some((r) =>
+          this.host.tables.typing.fits(
+            this.host.tables.typing.unboxed(h),
+            this.host.tables.typing.unboxed(r),
+          ),
+        ),
+      );
     // The checker refused a change to a field the caller's value leaves out wherever it can run, so
     // code with one here never does, and any place will do.
     const lacking = this.host.kindOf(inside);
     if (
-      (lacking === "object" || lacking === "class") &&
-      this.host.tables.typing.field(
-        inside as ObjectType | ClassType,
-        target.name,
-      ) === undefined
+      unreachable ||
+      ((lacking === "object" || lacking === "class") &&
+        this.host.tables.typing.field(
+          inside as ObjectType | ClassType,
+          target.name,
+        ) === undefined)
     ) {
       const read = this.host.typeAt(target)!;
       const empty = new Conversions(this.host).noField(read);
