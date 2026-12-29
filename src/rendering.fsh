@@ -2137,7 +2137,9 @@ export class Rendering<H extends CodegenHost> {
       this.host.emit(`br i1 ${was}, label %${join}, label %${absent}`);
       this.host.startBlock(absent);
       const lower6 = this.host.tables.typing.lower(f.type);
-      const empty = this.host.tables.typing.isOption(lower6);
+      const empty =
+        this.host.tables.typing.isOption(lower6) ||
+        (f.omit === true && lower6 === "null");
       if (f.skip !== true && (f.fallback !== undefined || f.omit !== true))
         this.host.emit(`call void @fsh_rt_json_empty(ptr ${r}, i32 1)`);
       if (f.fallback !== undefined) this.readFallback(r, f, f.slot, undo);
@@ -2235,8 +2237,10 @@ export class Rendering<H extends CodegenHost> {
         if (f.skip === true) continue;
         count++;
         const lower = this.host.tables.typing.lower(f.type);
-        const needed =
-          f.fallback === undefined && !this.host.tables.typing.isOption(lower);
+        const optional =
+          this.host.tables.typing.isOption(lower) ||
+          (f.omit === true && lower === "null");
+        const needed = f.fallback === undefined && !optional;
         const absent = !needed && (f.fallback !== undefined || f.omit !== true);
         const literals = this.jsonLiterals(f.type);
         body +=

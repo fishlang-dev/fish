@@ -2000,3 +2000,19 @@ function main() {
   const all = families.flat();
   console.log(count(all), all);
 }
+
+
+// case: array_includes_ref_number
+// expect: true false 1
+function hasIt(xs: Ref<i64[]>, v: Ref<i64>): boolean {
+  return xs.includes(v);
+}
+function findIt(xs: Ref<i64[]>, v: Ref<i64>): i64 {
+  return xs.indexOf(v);
+}
+function main(): void {
+  const xs: i64[] = [10, 20, 30];
+  const a: i64 = 20;
+  const b: i64 = 99;
+  console.log(hasIt(xs, a), hasIt(xs, b), findIt(xs, a));
+}

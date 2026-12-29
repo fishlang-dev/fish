@@ -4135,3 +4135,23 @@ test("printing or JSON.stringify refuses unions of indistinguishable JS number t
     "distinguishable numeric unions",
   );
 });
+
+
+test("js target: Error subclass with stack field defines own property", () => {
+  runs(
+    `class MyErr extends Error {
+  stack: string;
+  constructor(msg: string, s: string) {
+    super(msg);
+    this.stack = s;
+  }
+}
+function main(): void {
+  const e = new MyErr("boom", "custom-stack");
+  console.log(e.message, e.stack);
+}
+`,
+    "boom custom-stack\n",
+    "Error subclass with stack field",
+  );
+});
