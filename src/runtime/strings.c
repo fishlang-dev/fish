@@ -143,13 +143,13 @@ void fsh_rt_str_append(fsh_str **slot, fsh_str *read, fsh_str *b) {
 typedef struct { fsh_str **parts; int64_t count, capacity; } fsh_joining;
 
 void *fsh_rt_join_start(void) {
-  return calloc(1, sizeof(fsh_joining));
+  return fsh_xcalloc(1, sizeof(fsh_joining));
 }
 
 void fsh_rt_join_push(fsh_joining *j, fsh_str *s) {
   if (j->count == j->capacity) {
     j->capacity = j->capacity > 0 ? j->capacity * 2 : 8;
-    j->parts = realloc(j->parts, (size_t)j->capacity * sizeof(fsh_str *));
+    j->parts = fsh_xrealloc(j->parts, (size_t)j->capacity * sizeof(fsh_str *));
   }
   fsh_rt_str_retain(s);
   j->parts[j->count++] = s;
@@ -437,14 +437,20 @@ static int fsh_put(char *out, uint32_t u) {
   return 3;
 }
 
-// Bytes [a, b) of s, starting and ending at characters, sharing the block they live in.
+// Bytes [a, b) of s, starting and ending at characters, sharing the block they live in,
+// or copying into a compact block when slicing a small piece out of a large heap parent.
 static fsh_str *fsh_share(fsh_str *s, int64_t a, int64_t b) {
-  if (b - a <= FSH_SMALL) return fsh_small_of(s->bytes + a, b - a);
+  int64_t len = b - a;
+  if (len <= FSH_SMALL) return fsh_small_of(s->bytes + a, len);
+  fsh_str *base = s->base ? s->base : s;
+  if (__atomic_load_n(&base->count, __ATOMIC_RELAXED) >= 0 && base->length > 1024 && len <= base->length / 4) {
+    return fsh_str_of(s->bytes + a, len);
+  }
   fsh_str *slice = fsh_rt_alloc(sizeof(fsh_str));
   slice->count = 1;
-  slice->length = b - a;
+  slice->length = len;
   slice->bytes = s->bytes + a;
-  slice->base = s->base ? s->base : s;
+  slice->base = base;
   fsh_rt_str_retain(slice->base);
   slice->units = -1;
   slice->crumbs = NULL;
@@ -510,11 +516,17 @@ __attribute__((weak)) const int32_t fsh_panic_abort = 0;
 
 // The stack of the process.exit() running exit's listeners on this thread, NULL outside one.
 static _Thread_local char *fsh_exit_frame = NULL;
+// Guard for catching secondary panics during task frame drops on panic/abort.
+static _Thread_local jmp_buf *fsh_drop_catch = NULL;
+static _Thread_local char *fsh_drop_frame = NULL;
 
 #ifndef __wasi__
 static _Unwind_Reason_Code fsh_unwound(int version, _Unwind_Action actions, _Unwind_Exception_Class kind,
                                        struct _Unwind_Exception *exception, struct _Unwind_Context *context, void *data) {
   (void)version, (void)kind, (void)exception, (void)data;
+  if (fsh_drop_catch && fsh_drop_frame && (char *)_Unwind_GetCFA(context) > fsh_drop_frame) {
+    longjmp(*fsh_drop_catch, 1);
+  }
   // A panic that left an exit listener ends the program, as process.exit() has nothing to go back to.
   if (fsh_exit_frame && (char *)_Unwind_GetCFA(context) > fsh_exit_frame) {
     fsh_panic_began = fsh_abandoned = 1;

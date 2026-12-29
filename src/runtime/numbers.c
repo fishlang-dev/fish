@@ -501,9 +501,14 @@ fsh_json_out *fsh_rt_json_new(void) {
 }
 
 void fsh_rt_json_raw(fsh_json_out *w, const char *p, int64_t n) {
-  if (w->length + n > w->room) {
-    int64_t room = w->room * 2;
-    while (room < w->length + n) room *= 2;
+  int64_t need = 0;
+  if (n < 0 || __builtin_add_overflow(w->length, n, &need)) fsh_rt_panic("capacity overflow\n");
+  if (need > w->room) {
+    int64_t room = w->room;
+    while (room < need) {
+      if (room > INT64_MAX / 2) { room = need; break; }
+      room *= 2;
+    }
     char *bytes = fsh_rt_alloc(room);
     memcpy(bytes, w->bytes, w->length);
     fsh_rt_free(w->bytes);
@@ -511,7 +516,7 @@ void fsh_rt_json_raw(fsh_json_out *w, const char *p, int64_t n) {
     w->room = room;
   }
   memcpy(w->bytes + w->length, p, n);
-  w->length += n;
+  w->length = need;
 }
 
 #ifdef __linux__
@@ -678,13 +683,15 @@ fsh_big *fsh_rt_big_mul(const fsh_big *a, const fsh_big *b) {
   return fsh_big_trim(r, a->negative ^ b->negative);
 }
 
-// |a| divided by |b|, which isn't zero: the quotient and remainder magnitudes.
-// ponytail: shift-and-subtract, O(n^2) per bit of the dividend; Knuth's algorithm D if bigint
-// division ever shows up in a profile.
+// |a| divided by |b|, which isn't zero: the quotient and remainder magnitudes,
+// using Knuth's Algorithm D for multi-limb divisors.
 static void fsh_mag_divmod(const fsh_big *a, const fsh_big *b, fsh_big **quotient, fsh_big **remainder) {
   fsh_big *q = fsh_big_new(a->length), *r = fsh_big_new(b->length + 1);
   r->length = 0;
-  if (b->length == 1) {
+  if (a->length < b->length) {
+    if (a->length > 0) memcpy(r->limbs, a->limbs, (size_t)a->length * sizeof(uint32_t));
+    r->length = a->length;
+  } else if (b->length == 1) {
     uint64_t rest = 0;
     for (int64_t i = a->length; i-- > 0;) {
       uint64_t t = (rest << 32) | a->limbs[i];
@@ -693,27 +700,65 @@ static void fsh_mag_divmod(const fsh_big *a, const fsh_big *b, fsh_big **quotien
     }
     r->limbs[0] = (uint32_t)rest;
     r->length = 1;
-  } else {
-    for (int64_t bit = a->length * 32; bit-- > 0;) {
-      // r = r * 2 + the dividend's next bit.
-      uint32_t carry = (a->limbs[bit / 32] >> (bit % 32)) & 1;
-      for (int64_t i = 0; i < r->length; i++) {
-        uint32_t top = r->limbs[i] >> 31;
-        r->limbs[i] = (r->limbs[i] << 1) | carry;
-        carry = top;
+  } else if (b->length >= 2) {
+    int64_t n = b->length;
+    int64_t m = a->length - n;
+    int s = __builtin_clz(b->limbs[n - 1]);
+    uint32_t *un = fsh_xcalloc((size_t)(a->length + 1), sizeof(uint32_t));
+    uint32_t *vn = fsh_xcalloc((size_t)n, sizeof(uint32_t));
+    if (s > 0) {
+      for (int64_t i = n - 1; i > 0; i--) vn[i] = (b->limbs[i] << s) | (b->limbs[i - 1] >> (32 - s));
+      vn[0] = b->limbs[0] << s;
+      un[a->length] = a->limbs[a->length - 1] >> (32 - s);
+      for (int64_t i = a->length - 1; i > 0; i--) un[i] = (a->limbs[i] << s) | (a->limbs[i - 1] >> (32 - s));
+      un[0] = a->limbs[0] << s;
+    } else {
+      memcpy(vn, b->limbs, (size_t)n * sizeof(uint32_t));
+      memcpy(un, a->limbs, (size_t)a->length * sizeof(uint32_t));
+      un[a->length] = 0;
+    }
+    const uint64_t base = (uint64_t)1 << 32;
+    for (int64_t j = m; j >= 0; j--) {
+      uint64_t num = ((uint64_t)un[j + n] << 32) | un[j + n - 1];
+      uint64_t qhat = num / vn[n - 1];
+      uint64_t rhat = num % vn[n - 1];
+      while (qhat >= base || qhat * vn[n - 2] > (rhat << 32) + un[j + n - 2]) {
+        qhat--;
+        rhat += vn[n - 1];
+        if (rhat >= base) break;
       }
-      if (carry) r->limbs[r->length++] = carry;
-      if (fsh_mag_cmp(r, b) >= 0) {
-        int64_t borrow = 0;
-        for (int64_t i = 0; i < r->length; i++) {
-          int64_t t = (int64_t)r->limbs[i] - (i < b->length ? b->limbs[i] : 0) - borrow;
-          borrow = t < 0;
-          r->limbs[i] = (uint32_t)(t + (borrow ? ((int64_t)1 << 32) : 0));
+      uint64_t borrow = 0;
+      for (int64_t i = 0; i < n; i++) {
+        uint64_t prod = qhat * vn[i];
+        uint64_t sub = (prod & 0xFFFFFFFFULL) + borrow;
+        uint64_t cur = un[j + i];
+        un[j + i] = (uint32_t)(cur - sub);
+        borrow = (prod >> 32) + (cur < sub ? ((sub - cur - 1) >> 32) + 1 : 0);
+      }
+      int64_t top = (int64_t)un[j + n] - (int64_t)borrow;
+      un[j + n] = (uint32_t)top;
+      q->limbs[j] = (uint32_t)qhat;
+      if (top < 0) {
+        q->limbs[j]--;
+        uint64_t carry = 0;
+        for (int64_t i = 0; i < n; i++) {
+          uint64_t sum = (uint64_t)un[j + i] + vn[i] + carry;
+          un[j + i] = (uint32_t)sum;
+          carry = sum >> 32;
         }
-        while (r->length && !r->limbs[r->length - 1]) r->length--;
-        q->limbs[bit / 32] |= (uint32_t)1 << (bit % 32);
+        un[j + n] = (uint32_t)((uint64_t)un[j + n] + carry);
       }
     }
+    if (s > 0) {
+      for (int64_t i = 0; i < n - 1; i++) r->limbs[i] = (un[i] >> s) | (un[i + 1] << (32 - s));
+      r->limbs[n - 1] = un[n - 1] >> s;
+    } else {
+      memcpy(r->limbs, un, (size_t)n * sizeof(uint32_t));
+    }
+    r->length = n;
+    while (r->length && !r->limbs[r->length - 1]) r->length--;
+    free(un);
+    free(vn);
   }
   *quotient = q;
   *remainder = r;

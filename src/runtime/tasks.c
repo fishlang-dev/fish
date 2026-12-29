@@ -32,7 +32,7 @@ static int64_t fsh_sim_ready_count = 0, fsh_sim_ready_cap = 0;
 static void fsh_sim_ready_push(fsh_task *t) {
   if (fsh_sim_ready_count == fsh_sim_ready_cap) {
     int64_t cap = fsh_sim_ready_cap ? fsh_sim_ready_cap * 2 : 64;
-    fsh_sim_ready = realloc(fsh_sim_ready, (size_t)cap * sizeof(fsh_task *));
+    fsh_sim_ready = fsh_xrealloc(fsh_sim_ready, (size_t)cap * sizeof(fsh_task *));
     fsh_sim_ready_cap = cap;
   }
   fsh_sim_ready[fsh_sim_ready_count++] = t;
@@ -246,6 +246,29 @@ static void fsh_soon_flush(void);
 // ran. Finished, its output is kept and whoever awaits it is woken. A panic in main, or in the
 // timer task, ends the program; in a spawned task, it ends only that task, its frame dropped
 // where it stopped and its reason kept for whoever awaits it, as tokio's tasks do.
+// Drops a task's frame while catching any secondary panic from a disposer so it doesn't
+// unwind out of the worker loop and terminate the whole process.
+__attribute__((noinline)) static void fsh_drop_guarded(void (*drop)(void *), void *memory) {
+#ifndef __wasi__
+  jmp_buf saved;
+  jmp_buf *volatile prev_catch = fsh_drop_catch;
+  char *volatile prev_frame = fsh_drop_frame;
+  volatile int32_t unwinding = fsh_unwinding;
+  fsh_frame *volatile frames = fsh_rt_frames;
+  fsh_drop_catch = &saved;
+  fsh_drop_frame = __builtin_frame_address(0);
+  if (setjmp(saved) == 0) {
+    drop(memory);
+  }
+  fsh_drop_catch = prev_catch;
+  fsh_drop_frame = prev_frame;
+  fsh_unwinding = unwinding;
+  fsh_rt_frames = frames;
+#else
+  drop(memory);
+#endif
+}
+
 static void fsh_run(fsh_task *t) {
   __atomic_store_n(&t->state, FSH_RUNNING, __ATOMIC_RELEASE);
   __atomic_fetch_add(&t->polls, 1, __ATOMIC_RELAXED);
@@ -307,10 +330,10 @@ static void fsh_run(fsh_task *t) {
     return;
   }
   if (result == 3) {
-    t->drop(t->memory);
     t->panic = fsh_rt_str_from_cstring(fsh_reason);
+    fsh_drop_guarded(t->drop, t->memory);
   }
-  if (result == 4) t->drop(t->memory);
+  if (result == 4) fsh_drop_guarded(t->drop, t->memory);
   if (result == 0) {
     int32_t running = FSH_RUNNING;
     if (__atomic_compare_exchange_n(&t->state, &running, FSH_IDLE, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
@@ -590,8 +613,7 @@ int64_t fsh_rt_context_enter(void) {
   else {
     if (fsh_context_count == fsh_context_capacity) {
       fsh_context_capacity = fsh_context_capacity ? fsh_context_capacity * 2 : 64;
-      fsh_contexts = realloc(fsh_contexts, (size_t)fsh_context_capacity * sizeof(fsh_context_slot));
-      if (!fsh_contexts) abort();
+      fsh_contexts = fsh_xrealloc(fsh_contexts, (size_t)fsh_context_capacity * sizeof(fsh_context_slot));
     }
     slot = fsh_context_count++;
     fsh_contexts[slot].generation = 0;
@@ -682,12 +704,15 @@ int32_t fsh_rt_join(fsh_task *t, fsh_task *waiter, void *out, const char *at, fs
     t->outcome = 0;
     return outcome;
   }
+  fsh_task *prev = NULL;
   if (t->joiner != waiter) {
+    prev = t->joiner;
     __atomic_fetch_add(&waiter->refs, 1, __ATOMIC_RELAXED);
     t->joiner = waiter;
   }
   int64_t target_id = t->id;
   pthread_mutex_unlock(&shard->lock);
+  if (prev) fsh_task_release(prev);
   fsh_task_wait(waiter, "join", target_id);
   return 0;
 }
@@ -808,7 +833,7 @@ static void fsh_timer_add(int64_t deadline, fsh_task *task, struct fsh_signal *s
   pthread_mutex_lock(&fsh_timer_lock);
   if (fsh_timer_count == fsh_timer_capacity) {
     fsh_timer_capacity = fsh_timer_capacity ? fsh_timer_capacity * 2 : 64;
-    fsh_timers = realloc(fsh_timers, fsh_timer_capacity * sizeof(fsh_timer));
+    fsh_timers = fsh_xrealloc(fsh_timers, fsh_timer_capacity * sizeof(fsh_timer));
   }
   int64_t at = fsh_timer_count++;
   fsh_timers[at] = (fsh_timer){ deadline, ++fsh_timer_seq, task, signal, tag };
@@ -1000,7 +1025,7 @@ static void fsh_timeout_settle(int64_t at) {
 static void fsh_timeout_insert(fsh_timeout t) {
   if (fsh_timeout_count == fsh_timeout_capacity) {
     fsh_timeout_capacity = fsh_timeout_capacity ? fsh_timeout_capacity * 2 : 16;
-    fsh_timeouts = realloc(fsh_timeouts, fsh_timeout_capacity * sizeof(fsh_timeout));
+    fsh_timeouts = fsh_xrealloc(fsh_timeouts, fsh_timeout_capacity * sizeof(fsh_timeout));
   }
   t.seq = ++fsh_timeout_seq;
   int64_t at = fsh_timeout_count++;
@@ -1018,7 +1043,8 @@ static int64_t fsh_timeout_find(int64_t id) {
 
 static fsh_timeout fsh_timeout_take(int64_t at) {
   fsh_timeout t = fsh_timeouts[at];
-  fsh_index_remove(&fsh_timeout_places, fsh_index_find(&fsh_timeout_places, (uintptr_t)t.id, 0));
+  fsh_slot *slot = fsh_index_find(&fsh_timeout_places, (uintptr_t)t.id, 0);
+  if (slot) fsh_index_remove(&fsh_timeout_places, slot);
   if (!t.weak) fsh_timeout_strong--;
   if (at != --fsh_timeout_count) {
     fsh_timeouts[at] = fsh_timeouts[fsh_timeout_count];
@@ -1089,7 +1115,7 @@ int64_t fsh_rt_timeout_set(void *block, void **vtable, int64_t ms, int32_t kind)
     if (fsh_current) {
       if (fsh_soon_count == fsh_soon_capacity) {
         fsh_soon_capacity = fsh_soon_capacity ? fsh_soon_capacity * 2 : 8;
-        fsh_soon = realloc(fsh_soon, fsh_soon_capacity * sizeof(fsh_timeout));
+        fsh_soon = fsh_xrealloc(fsh_soon, fsh_soon_capacity * sizeof(fsh_timeout));
       }
       fsh_soon[fsh_soon_count++] = t;
       return id;
@@ -1271,11 +1297,7 @@ static _Thread_local struct { char *at; size_t n, cap; int on; } fsh_held;
 static void fsh_hold(const char *bytes, size_t n) {
   if (fsh_held.n + n > fsh_held.cap) {
     fsh_held.cap = (fsh_held.n + n) * 2;
-    fsh_held.at = realloc(fsh_held.at, fsh_held.cap);
-    if (!fsh_held.at) {
-      fputs("out of memory\n", stderr);
-      exit(101);
-    }
+    fsh_held.at = fsh_xrealloc(fsh_held.at, fsh_held.cap);
   }
   memcpy(fsh_held.at + fsh_held.n, bytes, n);
   fsh_held.n += n;
@@ -1314,11 +1336,9 @@ void fsh_rt_status_set(const char *bytes, int64_t length) {
   fsh_status_text = NULL;
   fsh_status_n = 0;
   if (length > 0) {
-    fsh_status_text = malloc((size_t)length);
-    if (fsh_status_text) {
-      memcpy(fsh_status_text, bytes, (size_t)length);
-      fsh_status_n = (size_t)length;
-    }
+    fsh_status_text = fsh_xmalloc((size_t)length);
+    memcpy(fsh_status_text, bytes, (size_t)length);
+    fsh_status_n = (size_t)length;
   }
   fsh_status_draw();
   fflush(stderr);
@@ -1373,7 +1393,7 @@ int32_t fsh_rt_print_f(int32_t stream, const char *format, ...) {
     va_copy(again, args);
     n = vsnprintf(NULL, 0, format, args);
     char small[256];
-    char *text = n < (int32_t)sizeof small ? small : malloc((size_t)n + 1);
+    char *text = n < (int32_t)sizeof small ? small : fsh_xmalloc((size_t)n + 1);
     vsnprintf(text, (size_t)n + 1, format, again);
     va_end(again);
     fsh_hold(text, (size_t)n);
@@ -1411,7 +1431,7 @@ static fsh_console_entry *fsh_console_find(fsh_console_table *t, const char *lab
 static fsh_console_entry *fsh_console_add(fsh_console_table *t, const char *label) {
   if (t->n == t->cap) {
     t->cap = t->cap ? t->cap * 2 : 8;
-    t->at = realloc(t->at, (size_t)t->cap * sizeof(fsh_console_entry));
+    t->at = fsh_xrealloc(t->at, (size_t)t->cap * sizeof(fsh_console_entry));
   }
   t->at[t->n].label = strdup(label);
   t->at[t->n].value = 0;
@@ -1431,7 +1451,7 @@ void fsh_rt_console_time(fsh_str *s) {
   if (fresh) fsh_console_add(&fsh_console_timers, label)->value = fsh_now();
   pthread_mutex_unlock(&fsh_console_lock);
   if (!fresh) {
-    char *line = malloc(strlen(label) + 64);
+    char *line = fsh_xmalloc(strlen(label) + 64);
     sprintf(line, "Warning: Label '%s' already exists for console.time()", label);
     fsh_console_line(2, line);
     free(line);
@@ -1467,7 +1487,7 @@ void fsh_rt_console_time_end(fsh_str *s) {
     *e = fsh_console_timers.at[--fsh_console_timers.n];
   }
   pthread_mutex_unlock(&fsh_console_lock);
-  char *line = malloc(strlen(label) + 96);
+  char *line = fsh_xmalloc(strlen(label) + 96);
   if (e) {
     char took[64];
     fsh_console_duration(took, sizeof took, (double)(fsh_now() - start) / 1e6);
@@ -1488,7 +1508,7 @@ void fsh_rt_console_count(fsh_str *s) {
   if (!e) e = fsh_console_add(&fsh_console_counts, label);
   int64_t n = ++e->value;
   pthread_mutex_unlock(&fsh_console_lock);
-  char *line = malloc(strlen(label) + 32);
+  char *line = fsh_xmalloc(strlen(label) + 32);
   sprintf(line, "%s: %lld", label, (long long)n);
   fsh_console_line(1, line);
   free(line);

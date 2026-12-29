@@ -22,6 +22,34 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <signal.h>
+#include <setjmp.h>
+
+static void *fsh_xmalloc(size_t size) {
+  void *p = malloc(size ? size : 1);
+  if (!p) {
+    fputs("out of memory\n", stderr);
+    exit(101);
+  }
+  return p;
+}
+
+static void *fsh_xcalloc(size_t count, size_t size) {
+  void *p = calloc(count ? count : 1, size ? size : 1);
+  if (!p) {
+    fputs("out of memory\n", stderr);
+    exit(101);
+  }
+  return p;
+}
+
+static void *fsh_xrealloc(void *ptr, size_t size) {
+  void *p = realloc(ptr, size ? size : 1);
+  if (!p) {
+    fputs("out of memory\n", stderr);
+    exit(101);
+  }
+  return p;
+}
 #ifdef _WIN32
 // Windows, through MinGW-w64 and UCRT: the POSIX calls the runtime makes, given over Winsock and
 // Win32. A socket is a Winsock handle the runtime holds as an int, as every handle fits in 32
@@ -67,7 +95,7 @@ int dprintf(int fd, const char *format, ...) {
   va_end(args);
   char *text = small;
   if (n >= (int)sizeof small) {
-    text = malloc((size_t)n + 1);
+    text = fsh_xmalloc((size_t)n + 1);
     vsnprintf(text, (size_t)n + 1, format, again);
   }
   va_end(again);
@@ -530,7 +558,7 @@ static int fsh_win_nftw(const char *path, int (*visit)(const char *, const struc
     while ((e = readdir(d))) {
       if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
       size_t n = strlen(path) + strlen(e->d_name) + 2;
-      char *child = malloc(n);
+      char *child = fsh_xmalloc(n);
       snprintf(child, n, "%s/%s", path, e->d_name);
       int r = fsh_win_nftw(child, visit, open, flags);
       free(child);

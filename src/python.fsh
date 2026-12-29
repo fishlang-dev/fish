@@ -111,6 +111,7 @@ class PyConverters {
         more(body, [
           `  if (unsafe { fishpy_kind(v) } !== 2) throw new TypeError(\`\${at} must be an int\`);`,
           "  const s = unsafe { fishpy_int_text(v) };",
+          "  if (unsafe { fishpy_kind(s) } === 0) throw new FishPyPending();",
           "  const text = _fishpy_text(s);",
           "  unsafe { fishpy_release(s) };",
           "  return _fishpy_bigint(text);",
@@ -175,7 +176,7 @@ class PyConverters {
         break;
     }
     this.code[slot] =
-      `function ${name}(v: Ptr<u8>, at: string): ${t} throws TypeError | FishPyOverflow {\n${body.join("\n")}\n}\n`;
+      `function ${name}(v: Ptr<u8>, at: string): ${t} throws TypeError | FishPyOverflow | FishPyPending {\n${body.join("\n")}\n}\n`;
     return name;
   }
 
@@ -295,6 +296,9 @@ declare function fishpy_raise(type: i32, text: Ptr<u8>, size: i64): Ptr<u8>;
 // An int out of a Fish type's range, raised in Python as OverflowError.
 class FishPyOverflow extends Error {}
 
+// A Python exception already set by a C-API call (such as int-to-str digit limit).
+class FishPyPending extends Error {}
+
 // The text of a str already known to be valid Unicode.
 function _fishpy_text(v: Ptr<u8>): string {
   const size = unsafe { fishpy_text_size(v) };
@@ -341,7 +345,7 @@ function wrapper(e: Ref<Export>, conv: Mut<PyConverters>): string {
     ]);
   const converting = e.params.length > 0;
   const kind = converting
-    ? "e instanceof TypeError ? 1 : e instanceof FishPyOverflow ? 2 : 0"
+    ? "e instanceof TypeError ? 1 : e instanceof FishPyOverflow ? 2 : e instanceof FishPyPending ? 3 : 0"
     : "e instanceof TypeError ? 1 : 0";
   const body =
     converting || e.throws
@@ -400,6 +404,7 @@ double fishpy_float(PyObject *v) { return PyFloat_AsDouble(v); }
 
 // -1 for a str that isn't valid Unicode, as one holding a lone surrogate isn't.
 int64_t fishpy_text_size(PyObject *v) {
+  if (v == NULL) return -1;
   Py_ssize_t n = 0;
   if (PyUnicode_AsUTF8AndSize(v, &n) == NULL) {
     PyErr_Clear();
@@ -431,6 +436,7 @@ PyObject *fishpy_make_bytes(const char *data, int64_t size) { return PyBytes_Fro
 
 PyObject *fishpy_make_int(const char *text, int64_t size) {
   char *s = malloc((size_t)size + 1);
+  if (!s) return PyErr_NoMemory();
   memcpy(s, text, (size_t)size);
   s[size] = 0;
   PyObject *v = PyLong_FromString(s, NULL, 10);
@@ -447,16 +453,17 @@ PyObject *fishpy_make_dict(void) { return PyDict_New(); }
 PyObject *fishpy_make_list(void) { return PyList_New(0); }
 
 void fishpy_set_item(PyObject *d, const char *name, PyObject *v) {
-  PyDict_SetItemString(d, name, v);
-  Py_DECREF(v);
+  if (d && v && !PyErr_Occurred()) PyDict_SetItemString(d, name, v);
+  Py_XDECREF(v);
 }
 
 void fishpy_push(PyObject *l, PyObject *v) {
-  PyList_Append(l, v);
-  Py_DECREF(v);
+  if (l && v && !PyErr_Occurred()) PyList_Append(l, v);
+  Py_XDECREF(v);
 }
 
 PyObject *fishpy_raise(int32_t type, const char *text, int64_t size) {
+  if (type == 3 && PyErr_Occurred()) return NULL;
   PyObject *message = PyUnicode_FromStringAndSize(size == 0 ? "" : text, (Py_ssize_t)size);
   PyErr_SetObject(type == 1 ? PyExc_TypeError : type == 2 ? PyExc_OverflowError : PyExc_RuntimeError, message);
   Py_XDECREF(message);
@@ -476,7 +483,12 @@ static PyObject *fishpy_call_${e.name}(PyObject *self, PyObject *args) {
     PyErr_Format(PyExc_TypeError, "${e.name}() takes ${n} positional argument${n === 1 ? "" : "s"} but %zd were given", given);
     return NULL;
   }
-  return fishpy_${e.name}(args);
+  PyObject *r = fishpy_${e.name}(args);
+  if (r != NULL && PyErr_Occurred()) {
+    Py_DECREF(r);
+    return NULL;
+  }
+  return r;
 }
 `);
   }
