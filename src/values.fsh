@@ -3445,6 +3445,32 @@ export class Expressions<C extends Context> implements Union<C> {
     then = this.expecting().asCast(e.then, then, [otherwise]);
     otherwise = this.expecting().asCast(e.else, otherwise, [then]);
     if (then === otherwise) return then;
+    if (e.then.kind === "array" && e.then.elements.length === 0) {
+      const target = this.operations().pointee(otherwise);
+      const r = recOf(this.typing(), this.typing().unfold(target));
+      if (
+        r !== undefined &&
+        r.kind === "array" &&
+        r.typed === undefined &&
+        r.element !== "never"
+      ) {
+        this.coerceAs(e.then, then, target, "expr.typeNotAssignable", []);
+        then = target;
+      }
+    } else if (e.else.kind === "array" && e.else.elements.length === 0) {
+      const target = this.operations().pointee(then);
+      const r = recOf(this.typing(), this.typing().unfold(target));
+      if (
+        r !== undefined &&
+        r.kind === "array" &&
+        r.typed === undefined &&
+        r.element !== "never"
+      ) {
+        this.coerceAs(e.else, otherwise, target, "expr.typeNotAssignable", []);
+        otherwise = target;
+      }
+    }
+    if (then === otherwise) return then;
     // Two references lend shared what both point to, or a type both fit; otherwise a side
     // that borrows gives its value.
     if (isRefType(this.typing(), then) && isRefType(this.typing(), otherwise)) {
