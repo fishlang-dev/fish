@@ -4002,6 +4002,41 @@ function main(): void {
   );
 });
 
+test("JSON.stringify on a union of object types omits a missing required nullable field of another member under Node", () => {
+  runs(
+    `type A = { v: i64; o?: i64 };
+type B = { v: i64; w: i64 | null; o?: i64 };
+type U = A | B;
+type Wrap = { a: A } | { a: B };
+function makeU(k: i64): U {
+  if (k === 0) return { v: 1 };
+  if (k === 1) return { v: 1, o: 2 };
+  if (k === 2) return { v: 1, w: null };
+  return { v: 1, w: 3 };
+}
+function makeW(k: i64): Wrap {
+  if (k === 0) {
+    const a: A = { v: 1 };
+    return { a };
+  }
+  const b: B = { v: 1, w: null };
+  return { a: b };
+}
+function main(): void {
+  for (let k: i64 = 0; k < 4; k++) console.log(JSON.stringify(makeU(k)));
+  console.log(JSON.stringify(makeW(0)), JSON.stringify(makeW(1)));
+}
+`,
+    `{"v":1}
+{"v":1,"o":2}
+{"v":1,"w":null}
+{"v":1,"w":3}
+{"a":{"v":1}} {"a":{"v":1,"w":null}}
+`,
+    "union with optional vs required nullable field as JSON",
+  );
+});
+
 test("printing or JSON.stringify refuses unions of indistinguishable JS number types and allows distinguishable ones", () => {
   const bigPrint = refusal(
     `function main(): void {
