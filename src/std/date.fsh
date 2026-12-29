@@ -1,5 +1,21 @@
 declare function fsh_rt_utc_offset(at: i64): i64;
 
+const __dateDays: string[] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const __dateMonths: string[] = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
 // A point in time as JavaScript's Date holds one, in milliseconds since 1970-01-01T00:00:00Z,
 // read in UTC or in the host's local time, as TZ and the system's zoneinfo give it. A time JavaScript would make an Invalid Date of panics where it is made, as Fish
 // panics where JavaScript throws a RangeError, so every Date can be written out.
@@ -367,13 +383,11 @@ class Date {
     const c = __dateCivil(this.#time);
     const y = c[0];
     return (
-      "Sun,Mon,Tue,Wed,Thu,Fri,Sat".split(",")[c[3] as usize] +
+      __dateDays[c[3] as usize] +
       ", " +
       __datePad(c[2], 2) +
       " " +
-      "Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec".split(",")[
-        c[1] as usize
-      ] +
+      __dateMonths[c[1] as usize] +
       " " +
       (y < 0 ? "-" : "") +
       __datePad(y < 0 ? -y : y, 4) +
