@@ -729,20 +729,21 @@ export function startUp(
   program: Mut<Stmt[]>,
   runs: Mut<Stmt[][]>,
   imports: Ref<usize[][]>,
-): boolean {
+): "sync" | "async" | undefined {
   let body: Stmt[] = [];
   for (const i of evaluationOrder(imports)) {
     let taken = runs[i]!.splice(0);
     taken.reverse();
     while (taken.length > 0) body.push(taken.pop()!);
   }
-  if (body.length === 0) return false;
+  if (body.length === 0) return undefined;
   const m = program.findIndex(
     (s) => s.kind === "function" && s.name === "main" && s.body !== undefined,
   );
   // Consts alone give a program no main of its own.
-  if (m < 0 && body.every((s) => madeConst(s) !== undefined)) return false;
+  if (m < 0 && body.every((s) => madeConst(s) !== undefined)) return undefined;
   const awaits = awaitsAtTop(body);
+  const mode: "sync" | "async" = awaits ? "async" : "sync";
   const at: Span = { start: body[0]!.start, end: body[0]!.end };
   const made: Func = {
     id: nextId(ids),
@@ -775,11 +776,11 @@ export function startUp(
       end: at.end,
     };
     program.push(main);
-    return true;
+    return mode;
   }
   const changed = runningStartUp(ids, program[m as usize]!, awaits);
   if (changed !== undefined) program.splice(m, 1, changed);
-  return true;
+  return mode;
 }
 
 // `main` running the start-up code first, made async when that awaits.
@@ -805,7 +806,7 @@ function runningStartUp(
   return changed;
 }
 
-function runStartUp(ids: Mut<Ids>, awaits: boolean, at: Ref<Span>): Stmt {
+export function runStartUp(ids: Mut<Ids>, awaits: boolean, at: Ref<Span>): Stmt {
   const call: Expr = {
     id: nextId(ids),
     kind: "call",

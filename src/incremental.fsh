@@ -1,6 +1,7 @@
+import { noUses, unusedIn, usesIn } from "./deadcode.fsh";
 import { existsSync, readFileSync } from "std:fs";
 import { loweredFile, type Checked, type CheckerParts } from "./check.fsh";
-import { relinkedFile, reparsedFile, type Loaded } from "./modules.fsh";
+import { relinkedFile, reparsedFile, type Loaded, type Module } from "./modules.fsh";
 import type { Stmt } from "./parser.fsh";
 import { memberKey, type Replaced } from "./edits.fsh";
 import type { CompileError } from "./diag.fsh";
@@ -89,9 +90,30 @@ export function reloaded(
   kept: Mut<Kept>,
   index: usize,
   text: string,
-): { statements: Stmt[]; fallback: string | undefined } {
+): {
+  statements: Stmt[];
+  fallback: string | undefined;
+  unused: CompileError[];
+} {
   let parsed = reparsedFile(kept.checked.tables.ids, kept.loaded, index, text);
-  if (parsed.fallback !== undefined) return parsed;
+  if (parsed.fallback !== undefined)
+    return { statements: [], fallback: parsed.fallback, unused: [] };
+  // Collect name uses before stripping tests so test-only callers still count as uses.
+  const m: Ref<Module> = kept.loaded.modules[index]!;
+  const isOwn =
+    m.pkg === kept.loaded.modules[0]!.pkg &&
+    !m.path.startsWith("std:") &&
+    !m.path.startsWith("pkg:") &&
+    !m.path.startsWith("rust:") &&
+    m.owner === undefined;
+  let u = noUses();
+  if (isOwn)
+    usesIn(
+      { of: "stmts", node: parsed.statements },
+      kept.checked.tables.generated,
+      kept.loaded.sources,
+      u,
+    );
   let statements: Stmt[] = [];
   parsed.statements.reverse();
   while (parsed.statements.length > 0) {
@@ -105,6 +127,22 @@ export function reloaded(
     )
       statements.push(s);
   }
+  let unused: CompileError[] = [];
+  if (isOwn) {
+    const prev = kept.loaded.modules[index]!.statements.splice(0);
+    const prevSrc = kept.loaded.modules[index]!.src;
+    kept.loaded.modules[index]!.statements = statements;
+    kept.loaded.modules[index]!.src = text;
+    unused = unusedIn(
+      kept.loaded.modules[index]!,
+      kept.checked.tables.generated,
+      kept.loaded.sources,
+      u,
+    );
+    statements = kept.loaded.modules[index]!.statements.splice(0);
+    kept.loaded.modules[index]!.statements = prev;
+    kept.loaded.modules[index]!.src = prevSrc;
+  }
   let linked = relinkedFile(
     kept.checked.tables.ids,
     kept.loaded,
@@ -113,8 +151,14 @@ export function reloaded(
     statements,
     false,
   );
-  if (linked.fallback !== undefined) return linked;
-  return loweredFile(kept.checked.tables, linked.statements, false);
+  if (linked.fallback !== undefined)
+    return { statements: [], fallback: linked.fallback, unused: [] };
+  const lowered = loweredFile(kept.checked.tables, linked.statements, false);
+  return {
+    statements: lowered.statements,
+    fallback: lowered.fallback,
+    unused,
+  };
 }
 
 // The map from the kept check's positions in a file to its text after an edit, from `was`, the
