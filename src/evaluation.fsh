@@ -1561,6 +1561,35 @@ export class Evaluation<H extends CodegenHost> {
       const copy = this.transfers().readRebuilt(e, v, element, type!);
       return copy ?? this.host.convert(v, element, type!);
     }
+    const heldTuple = this.host.referent(object);
+    if (this.host.tables.typing.isTuple(heldTuple) && e.index.kind === "int") {
+      const tuple = heldTuple as ObjectType;
+      const name = String(e.index.value);
+      const fieldInfo = this.host.tables.typing.field(tuple, name);
+      if (fieldInfo !== undefined) {
+        if (!this.host.tables.typing.holdsRecursive(type!))
+          this.host.looksAt(e.object, !this.host.needsDrop(type!));
+        let whole = this.host.value(e.object, false);
+        if (this.host.isRef(object)) {
+          const read = this.host.temp();
+          this.host.emit(
+            `${read} = load ${this.host.llvm(tuple)}, ptr ${whole}`,
+          );
+          whole = read;
+        }
+        const result = this.host.temp();
+        this.host.emit(
+          `${result} = extractvalue ${this.host.llvm(tuple)} ${whole}, ${this.host.tables.typing.fieldPath(tuple, name).join(", ")}`,
+        );
+        const field = this.host.tables.typing.lower(fieldInfo.type);
+        const copy =
+          this.transfers().readRebuilt(e, result, field, type!) ??
+          this.host.lookedAt(e, result, field, type!);
+        return (
+          copy ?? new Conversions(this.host).readAs(result, field, type!)
+        );
+      }
+    }
     const s = this.transfers().operandBefore(e.object, e.index);
     const index = this.host.value(e.index, false);
     this.stdCalls().inBounds(s, index, { start: e.start, end: e.end });

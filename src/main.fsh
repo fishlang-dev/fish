@@ -325,7 +325,7 @@ import {
 import { tsOptions } from "./tsconfig.fsh";
 import { RULES } from "./suppress.fsh";
 import { explainRule, ruleList } from "./lintrules.fsh";
-import { needless, withEdits } from "./needless.fsh";
+import { needlessIn, withEdits } from "./needless.fsh";
 import {
   keepFailed,
   keepTimes,
@@ -5327,6 +5327,7 @@ function lintPaths(
   let unfixable = false;
   // Whether a diff was printed.
   let patched = false;
+  let lintSession: Session | undefined = undefined;
   for (const { path, named } of files) {
     let at = path;
     let shown = fromHere(path);
@@ -5370,7 +5371,13 @@ function lintPaths(
       if (edition === "native") {
         found = unsuppressedHits(
           src,
-          needless(path, findManifest(dirname(path)), src, wanted),
+          needlessIn(
+            lintSession,
+            path,
+            findManifest(dirname(path)),
+            src,
+            wanted,
+          ),
           wanted,
         );
         // A guided hit, as C1's, has no edit and stays reported.
