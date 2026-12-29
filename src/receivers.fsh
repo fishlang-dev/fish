@@ -2636,6 +2636,7 @@ export class Receivers<C extends Context> {
         ? written.end - fileBase
         : fileSrc.length;
     let depth: i64 = 0;
+    let bracketDepth: i64 = 0;
     let i = relStart;
     while (i < relEnd) {
       const ch = fileSrc.charAt(i as i64);
@@ -2686,19 +2687,23 @@ export class Receivers<C extends Context> {
         i += 2;
         continue;
       }
-      if (ch === "<") depth++;
-      else if (ch === ">" && depth > 0) depth--;
-      else if (ch === "(" && depth === 0) {
-        const at = fileBase + i + 1;
-        const text =
-          body.params.length > 0 ? "this: Mut<this>, " : "this: Mut<this>";
-        return [
-          {
-            kind: "mut",
-            message: "declare 'this: Mut<this>' on method",
-            edits: [{ start: at, end: at, text }],
-          },
-        ];
+      if (ch === "[") bracketDepth++;
+      else if (ch === "]" && bracketDepth > 0) bracketDepth--;
+      else if (bracketDepth === 0) {
+        if (ch === "<") depth++;
+        else if (ch === ">" && depth > 0) depth--;
+        else if (ch === "(" && depth === 0) {
+          const at = fileBase + i + 1;
+          const text =
+            body.params.length > 0 ? "this: Mut<this>, " : "this: Mut<this>";
+          return [
+            {
+              kind: "mut",
+              message: "declare 'this: Mut<this>' on method",
+              edits: [{ start: at, end: at, text }],
+            },
+          ];
+        }
       }
       i++;
     }

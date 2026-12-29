@@ -841,6 +841,9 @@ export class Cursor {
   // nesting bound was passed, or skipping a statement reached the end of the text. Recovery ends
   // there, and what follows would only be errors caused by the last.
   stuck: boolean;
+  // Byte offsets where `arrowHead` already failed, avoiding exponential backtracking on nested
+  // parenthesized expressions.
+  notArrow: Set<usize>;
 
   constructor(src: string, ids: Ids, from: usize, docs: boolean) {
     this.lex = lexer(src, from);
@@ -857,6 +860,7 @@ export class Cursor {
     this.recovering = false;
     this.errors = [];
     this.stuck = false;
+    this.notArrow = new Set();
   }
 
   // One level deeper, refused past `NESTING` so that a deeply nested file is a compile error rather

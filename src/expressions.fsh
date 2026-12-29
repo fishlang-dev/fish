@@ -192,6 +192,8 @@ function assignTail(c: Mut<Cursor>, target: Expr): Expr {
 // What can start an arrow function; the head is then tried in full before committing.
 /** @throws {CompileError} */
 function atArrow(c: Mut<Cursor>): boolean {
+  const start = c.peek().start;
+  if (c.notArrow.has(start)) return false;
   return (
     c.at("(") ||
     c.at("<") ||
@@ -207,7 +209,10 @@ function atArrow(c: Mut<Cursor>): boolean {
 function arrowFunction(c: Mut<Cursor>): Expr | undefined {
   const start = c.peek().start;
   const head = c.attempt((c) => arrowHead(c));
-  if (head === undefined) return undefined;
+  if (head === undefined) {
+    c.notArrow.add(start);
+    return undefined;
+  }
   c.enter(NEST_BODY);
   const body: Expr | Stmt[] = c.at("{") ? block(c) : expression(c);
   c.depth -= NEST_BODY;
@@ -1131,17 +1136,50 @@ export function primary(c: Mut<Cursor>): Expr {
 
 // The value of an integer literal in any base, its `_` separators left out, as `BigInt` reads it.
 function integerValue(text: string): bigint {
-  const prefix = text.charAt(0) === "0" ? text.charAt(1).toLowerCase() : "";
-  const base: i64 =
-    prefix === "x" ? 16 : prefix === "o" ? 8 : prefix === "b" ? 2 : 10;
-  let value = 0n;
-  for (let i: usize = base === 10 ? 0 : 2; i < text.length; i++) {
-    const digit = "0123456789abcdef".indexOf(
-      text.charAt(i as i64).toLowerCase(),
-    );
-    if (digit >= 0) value = value * BigInt(base) + BigInt(digit);
+  let base: i64 = 10;
+  let start: usize = 0;
+  if (text.length >= 2 && text.charCodeAt(0) === 48) {
+    const p = text.charCodeAt(1);
+    if (p === 120 || p === 88) {
+      base = 16;
+      start = 2;
+    } else if (p === 111 || p === 79) {
+      base = 8;
+      start = 2;
+    } else if (p === 98 || p === 66) {
+      base = 2;
+      start = 2;
+    }
   }
-  return value;
+  const maxDigits: usize =
+    base === 16 ? 15 : base === 10 ? 18 : base === 8 ? 20 : 62;
+  let value = 0n;
+  let hasValue = false;
+  let chunk: i64 = 0;
+  let mult: i64 = 1;
+  let count: usize = 0;
+  for (let i: usize = start; i < text.length; i++) {
+    const c = text.charCodeAt(i) as i64;
+    let digit: i64 = -1;
+    if (c >= 48 && c <= 57) digit = c - 48;
+    else if (c >= 97 && c <= 102) digit = c - 87;
+    else if (c >= 65 && c <= 70) digit = c - 55;
+    if (digit < 0 || digit >= base) continue;
+    chunk = chunk * base + digit;
+    mult *= base;
+    count++;
+    if (count === maxDigits) {
+      value = hasValue
+        ? value * BigInt(mult) + BigInt(chunk)
+        : BigInt(chunk);
+      hasValue = true;
+      chunk = 0;
+      mult = 1;
+      count = 0;
+    }
+  }
+  if (!hasValue) return BigInt(chunk);
+  return count > 0 ? value * BigInt(mult) + BigInt(chunk) : value;
 }
 
 // `import.meta`, or `import(specifier)` loading a module at run time.
