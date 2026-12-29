@@ -591,6 +591,7 @@ export class StdCalls<H extends CodegenHost> {
   run(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "call" }>>,
+    into?: string,
   ): string | undefined {
     // std's __devKeep is a function the checker resolves like any other, so this comes first.
     if (
@@ -1053,8 +1054,7 @@ export class StdCalls<H extends CodegenHost> {
           this.host.alloca(this.host.llvm(future)),
           this.host.temp(),
         ];
-        const line9 = `store ${this.host.llvm(future)} ${this.transfers().owned(e.args[0]!)}, ptr ${frame}`;
-        this.host.emit(line9);
+        this.spawnInto(e.args[0]!, future, frame);
         const how = e.callee.name;
         const spawning =
           how === "spawn"
@@ -1658,6 +1658,10 @@ export class StdCalls<H extends CodegenHost> {
           : 1;
       // The frame takes the call's spilled receiver, which then drops nothing of its own.
       for (const m of mine) this.transfers().unpend(m.v, m.type);
+      const inPlace =
+        into !== undefined || this.host.tables.typing.heldFrame(machine);
+      let selfVal = "";
+      let selfLlvm = "";
       if (method === true) {
         const owns = this.host.bodyAt(target).self!.owned;
         let self: string;
@@ -1673,15 +1677,21 @@ export class StdCalls<H extends CodegenHost> {
         } else {
           self = pointer!;
         }
-        const next = this.host.temp();
         const selfType =
           owns === true ? this.host.bodyAt(target).self!.type : undefined;
-        const line27 = `${next} = insertvalue ${shape} ${frame}, ${selfType !== undefined ? this.host.llvm(selfType) : "ptr"} ${self}, 1`;
-        this.host.emit(line27);
-        frame = next;
+        selfLlvm = selfType !== undefined ? this.host.llvm(selfType) : "ptr";
+        selfVal = self;
+        if (!inPlace) {
+          const next = this.host.temp();
+          const line27 = `${next} = insertvalue ${shape} ${frame}, ${selfLlvm} ${selfVal}, 1`;
+          this.host.emit(line27);
+          frame = next;
+        }
       }
+      let envVal = "";
+      let envLlvm = "";
       if (this.host.bodyAt(target).closure !== undefined) {
-        const [env, next] = [this.host.temp(), this.host.temp()];
+        const env = this.host.temp();
         const part9 = this.host.inst(target).closure!;
         const line28 = `${env} = load ${this.host.llvm(part9)}, ptr ${pointer!}`;
         this.host.emit(line28);
@@ -1696,32 +1706,79 @@ export class StdCalls<H extends CodegenHost> {
           this.host.emit(
             `store ${this.host.llvm(part7)} zeroinitializer, ptr ${pointer!}`,
           );
-        const line23 = `${next} = insertvalue ${shape} ${frame}, ${this.host.llvm(part10)} ${moves ? env : this.host.copied(env, part7)}, 1`;
-        this.host.emit(line23);
-        frame = next;
+        // Copy before memset/GEP stores so nothing between memset and the final store can unwind.
+        envVal = moves ? env : this.host.copied(env, part7);
+        envLlvm = this.host.llvm(part10);
+        if (!inPlace) {
+          const next = this.host.temp();
+          const line23 = `${next} = insertvalue ${shape} ${frame}, ${envLlvm} ${envVal}, 1`;
+          this.host.emit(line23);
+          frame = next;
+        }
       }
-      // A comptime parameter's field is left for the body, which knows its value, to fill.
-      let field: usize = 0;
-      for (const v of values) {
-        while (
-          field < this.host.bodyAt(target).params.length &&
-          this.host.bodyAt(target).params[field]!.comptime
-        )
+      if (inPlace) {
+        let dest = "";
+        if (into !== undefined) {
+          dest = into;
+        } else {
+          dest = this.host.temp();
+          this.host.emit(
+            `${dest} = call ptr @fsh_rt_alloc(i64 ${this.host.sizeOf(shape)})`,
+          );
+        }
+        this.host.intrinsics.add(
+          "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)",
+        );
+        this.host.emit(
+          `call void @llvm.memset.p0.i64(ptr ${dest}, i8 0, i64 ${this.host.sizeOf(shape)}, i1 false)`,
+        );
+        if (method === true) {
+          const slot = this.host.temp();
+          this.host.emit(
+            `${slot} = getelementptr ${shape}, ptr ${dest}, i32 0, i32 1`,
+          );
+          this.host.emit(`store ${selfLlvm} ${selfVal}, ptr ${slot}`);
+        }
+        if (this.host.bodyAt(target).closure !== undefined) {
+          const slot = this.host.temp();
+          this.host.emit(
+            `${slot} = getelementptr ${shape}, ptr ${dest}, i32 0, i32 1`,
+          );
+          this.host.emit(`store ${envLlvm} ${envVal}, ptr ${slot}`);
+        }
+        // A comptime parameter's field is left for the body, which knows its value, to fill.
+        let field: usize = 0;
+        for (const v of values) {
+          while (
+            field < this.host.bodyAt(target).params.length &&
+            this.host.bodyAt(target).params[field]!.comptime
+          )
+            field++;
+          const slot = this.host.temp();
+          this.host.emit(
+            `${slot} = getelementptr ${shape}, ptr ${dest}, i32 0, i32 ${field + (first as usize)}`,
+          );
+          this.host.emit(`store ${v}, ptr ${slot}`);
           field++;
-        const next = this.host.temp();
-        this.host.emit(
-          `${next} = insertvalue ${shape} ${frame}, ${v}, ${field + (first as usize)}`,
-        );
-        frame = next;
-        field++;
-      }
-      if (this.host.tables.typing.heldFrame(machine)) {
-        const block = this.host.temp();
-        this.host.emit(
-          `${block} = call ptr @fsh_rt_alloc(i64 ${this.host.sizeOf(shape)})`,
-        );
-        this.host.emit(`store ${shape} ${frame}, ptr ${block}`);
-        frame = block;
+        }
+        if (into !== undefined) return dest;
+        frame = dest;
+      } else {
+        // A comptime parameter's field is left for the body, which knows its value, to fill.
+        let field: usize = 0;
+        for (const v of values) {
+          while (
+            field < this.host.bodyAt(target).params.length &&
+            this.host.bodyAt(target).params[field]!.comptime
+          )
+            field++;
+          const next = this.host.temp();
+          this.host.emit(
+            `${next} = insertvalue ${shape} ${frame}, ${v}, ${field + (first as usize)}`,
+          );
+          frame = next;
+          field++;
+        }
       }
       // An async nested function calling itself gives its new frame boxed, as the checker typed it.
       if (this.host.tables.selfCalls.has(e) && generator === undefined)
@@ -1807,6 +1864,35 @@ export class StdCalls<H extends CodegenHost> {
   // The C function C calls through a pointer to a Fish function, made once: it takes its
   // arguments as C passes them and calls the function. A panic can't unwind into C, so one that
   // reaches it aborts, its message already printed.
+  // Populates a spawned future's frame directly in-place when `arg` is a direct async call,
+  // avoiding building and storing a large SSA frame aggregate by value.
+  spawnInto(
+    this: Mut<this>,
+    arg: Ref<Expr>,
+    future: FutureType,
+    frame: string,
+  ): void {
+    if (
+      arg.kind === "call" &&
+      !this.host.tables.typing.heldFrame(future) &&
+      !this.host.tables.selfCalls.has(arg) &&
+      !this.host.coerced(arg) &&
+      !this.host.known.has(arg) &&
+      this.host.pairOf(arg.callee) === undefined &&
+      this.host.cur().absent?.has(arg) !== true &&
+      !(arg.callee.kind === "member" && this.host.unwraps(arg.callee.object))
+    ) {
+      const callee = this.host.callOf(arg);
+      if (callee !== undefined && this.host.inst(callee).future === future) {
+        this.host.began(arg);
+        this.run(arg, frame);
+        return;
+      }
+    }
+    const line9 = `store ${this.host.llvm(future)} ${this.transfers().owned(arg)}, ptr ${frame}`;
+    this.host.emit(line9);
+  }
+
   cCaller(this: Mut<this>, i: InstanceId): string {
     const name = this.host.symbol(i).replace('@"fsh.', '@"fsh.c.');
     if (this.host.cCallers.has(name)) return name;
