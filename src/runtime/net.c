@@ -471,10 +471,12 @@ int32_t fsh_rt_tcp_option(fsh_socket *s, int32_t which, int64_t value, int64_t e
 // Non-blocking check that an idle kept stream is still open with nothing waiting to be read.
 _Bool fsh_rt_tcp_quiet(fsh_socket *s) {
   if (!s) return 0;
+  if (s->tls) return s->tls_ops && s->tls_ops->quiet ? s->tls_ops->quiet(s) != 0 : 0;
   if (s->sim) {
     fsh_sim_sock *st = s->sim;
     return !st->closed && !st->peer_reset && !st->peer_eof && st->peer != NULL && st->rx_len == 0;
   }
+  if (s->fd < 0) return 0;
   char b;
   ssize_t n;
 #ifdef MSG_DONTWAIT
