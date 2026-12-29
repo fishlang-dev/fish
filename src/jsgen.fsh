@@ -2278,17 +2278,32 @@ class JsEmitter {
     const names = this.checked.tables.typing
       .rec(c)
       .fields.map((f) => f.name)
-      .filter((n) => IDENTIFIER.test(n) && !inherited.has(n));
+      .filter((n) => !n.startsWith("#") && !inherited.has(n));
+    let accessors = new Set<string>();
+    let above = this.checked.tables.typing.rec(c).base;
+    while (above !== undefined) {
+      for (const id of this.members.get(idOf(above)) ?? []) {
+        const b = this.bodyAt(id);
+        if (b.self !== undefined && b.accessor !== undefined)
+          accessors.add(this.methodNames.get(id) ?? b.name);
+      }
+      above = this.checked.tables.typing.rec(above).base;
+    }
+    if (names.some((n) => accessors.has(n)))
+      return names.map(
+        (n) => `  ${IDENTIFIER.test(n) ? n : JSON.stringify(n)};`,
+      );
+    const plainNames = names.filter((n) => IDENTIFIER.test(n));
     for (const id of this.members.get(idOf(c)) ?? []) {
       if (!this.bodyAt(id).self!.constructor) continue;
       let set: string[] = [];
       for (const m of (this.texts.get(id) ?? "").matchAll(
         /\bthis\.([\w$]+) = /g,
       ))
-        if (names.includes(m[1]!) && !set.includes(m[1]!)) set.push(m[1]!);
-      const written = names.filter((n) => set.includes(n));
+        if (plainNames.includes(m[1]!) && !set.includes(m[1]!)) set.push(m[1]!);
+      const written = plainNames.filter((n) => set.includes(n));
       if (set.some((n, i) => n !== written[i as usize]!))
-        return names.map((n) => `  ${n};`);
+        return plainNames.map((n) => `  ${n};`);
     }
     return [];
   }
@@ -3626,7 +3641,8 @@ class JsEmitter {
   fieldFlags(this: Mut<this>, t: Type, optional: boolean): usize {
     const typing: Mut<Typing> = this.checked.tables.typing;
     const low = typing.lower(t);
-    const needed: usize = typing.isOption(low) ? 0 : 1;
+    const needed: usize =
+      typing.isOption(low) || (optional && low === "null") ? 0 : 1;
     return optional ? needed + 2 : needed;
   }
 

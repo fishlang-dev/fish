@@ -998,7 +998,7 @@ export class Builtins<C extends Context> {
         e.end,
       );
     this.refuseSpread(e.args);
-    const bits = this.ctx.value(e.args[0]!);
+    const bits = this.ctx.read(e.args[0]!);
     if (bits !== "i64" && !this.ctx.takesNumber(e.args[0]!, "i64"))
       throw catalogued(
         "E0504",
@@ -2264,7 +2264,7 @@ export class Builtins<C extends Context> {
     }
     const sought: Ref<Expr> = e.args[0]!;
     this.ctx.expect(sought, element);
-    const read = this.ctx.value(sought);
+    const read = this.ctx.read(sought);
     const t =
       isNumeric(read) &&
       isNumeric(element) &&

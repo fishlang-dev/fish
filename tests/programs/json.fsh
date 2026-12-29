@@ -1868,3 +1868,12 @@ function main(): void throws JsonError {
   console.log(JSON.stringify(JSON.parse<Overlap>(`{"a":1,"d":null}`)));
   console.log(JSON.stringify(JSON.parse<Overlap>(`{"a":1}`)));
 }
+
+
+// case: json_parse_optional_null_field_omitted
+// expect: {"a":1}
+type OptNull = { a: i64; v?: null };
+function main(): void throws JsonError {
+  const parsed = JSON.parse<OptNull>(`{"a":1}`);
+  console.log(JSON.stringify(parsed));
+}
