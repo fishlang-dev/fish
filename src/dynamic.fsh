@@ -1669,7 +1669,13 @@ export class Dynamic<H extends CodegenHost> {
         return;
       }
       const holder = type as ObjectType | ClassType;
-      const own = cg.tables.typing.field(holder, f.name)!.type;
+      const stored = cg.tables.typing.field(holder, f.name);
+      if (stored === undefined) {
+        const empty = new Conversions(cg).noField(f.type);
+        cg.emit(`ret ${cg.llvm(f.type)} ${empty}`);
+        return;
+      }
+      const own = stored.type;
       const [at, v] = [cg.temp(), cg.temp()];
       cg.emit(
         `${at} = getelementptr ${cg.llvm(holder)}, ptr %p, i32 0, ${cg.tables.typing
@@ -1741,7 +1747,16 @@ export class Dynamic<H extends CodegenHost> {
           return;
         }
         const holder = type as ObjectType | ClassType;
-        const own = cg.tables.typing.field(holder, f.name)!.type;
+        const stored = cg.tables.typing.field(holder, f.name);
+        if (stored === undefined) {
+          const message = `panicked:\ncannot set '${f.name}' through a Dyn: '${cg.tables.typing.show(type)}' leaves it out\n`;
+          const text = cg.cString(message);
+          const line = `call void @fsh_rt_panic(ptr ${text})`;
+          new Transfers(cg).unwinding(line);
+          cg.emit("unreachable");
+          return;
+        }
+        const own = stored.type;
         const at = cg.temp();
         cg.emit(
           `${at} = getelementptr ${cg.llvm(holder)}, ptr %p, i32 0, ${cg.tables.typing
