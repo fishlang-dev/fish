@@ -6,7 +6,7 @@ import type { Stmt } from "./parser.fsh";
 import { memberKey, type Replaced } from "./edits.fsh";
 import type { CompileError } from "./diag.fsh";
 import type { InstanceId } from "./arenas.fsh";
-import type { NodeSet } from "./nodes.fsh";
+import { walkWhile, type NodeSet } from "./nodes.fsh";
 import { benchOf } from "./benches.fsh";
 import { fuzzOf } from "./fuzz.fsh";
 import { groupOf, hookOf, testOf } from "./tests.fsh";
@@ -153,12 +153,87 @@ export function reloaded(
   );
   if (linked.fallback !== undefined)
     return { statements: [], fallback: linked.fallback, unused: [] };
+  if (hasUnannotatedCycle(kept, linked.statements))
+    return {
+      statements: [],
+      fallback: "unannotated functions call each other in a cycle",
+      unused: [],
+    };
   const lowered = loweredFile(kept.checked.tables, linked.statements, false);
   return {
     statements: lowered.statements,
     fallback: lowered.fallback,
     unused,
   };
+}
+
+// Whether unannotated top-level functions across the kept program and the edited file form a
+// call cycle of two or more functions, which a clean check must reject with E0104.
+function hasUnannotatedCycle(
+  kept: Ref<Kept>,
+  edited: Ref<Stmt[]>,
+): boolean {
+  let editedBodies = new Map<string, usize>();
+  let editedList: Ref<Stmt[]>[] = [];
+  for (const s of edited) {
+    const d: Ref<Stmt> = s.kind === "export" ? s.body : s;
+    if (d.kind === "function" && d.returnType === undefined && d.body !== undefined) {
+      editedBodies.set(d.name, editedList.length);
+      editedList.push(d.body!);
+    }
+  }
+  let names = new Set<string>([...editedBodies.keys()]);
+  if (kept.parts !== undefined) {
+    for (const [name, id] of kept.parts!.byName) {
+      if (names.has(name)) continue;
+      const body = kept.checked.tables.arenas.bodyOf(id);
+      if (body.returnType === undefined && body.foreign !== true)
+        names.add(name);
+    }
+  }
+  if (names.size < 2) return false;
+  let edges = new Map<string, string[]>();
+  const collect = (from: string, stmts: Ref<Stmt[]>) => {
+    let called = new Set<string>();
+    walkWhile({ of: "stmts", node: stmts }, (n) => {
+      if (
+        n.of === "expr" &&
+        n.node.kind === "ident" &&
+        n.node.name !== from &&
+        names.has(n.node.name)
+      )
+        called.add(n.node.name);
+      return true;
+    });
+    edges.set(from, [...called]);
+  };
+  for (const [name, idx] of editedBodies) collect(name, editedList[idx]!);
+  if (kept.parts !== undefined) {
+    for (const [name, id] of kept.parts!.byName) {
+      if (!names.has(name) || editedBodies.has(name)) continue;
+      const body = kept.checked.tables.arenas.bodyOf(id);
+      collect(name, kept.checked.tables.arenas.treeOf(body.tree));
+    }
+  }
+  // 0 = unvisited, 1 = visiting, 2 = done
+  let state = new Map<string, i64>();
+  const dfs = (u: string): boolean => {
+    state.set(u, 1);
+    const nexts = edges.get(u);
+    if (nexts !== undefined) {
+      for (const v of nexts) {
+        const s = state.get(v) ?? 0;
+        if (s === 1) return true;
+        if (s === 0 && dfs(v)) return true;
+      }
+    }
+    state.set(u, 2);
+    return false;
+  };
+  for (const name of names) {
+    if ((state.get(name) ?? 0) === 0 && dfs(name)) return true;
+  }
+  return false;
 }
 
 // The map from the kept check's positions in a file to its text after an edit, from `was`, the
