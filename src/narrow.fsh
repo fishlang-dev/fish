@@ -692,7 +692,8 @@ function split<H extends GuardHost>(
     h.kind === "union" &&
     members.length === h.members.length &&
     test.kind !== "pattern" &&
-    !members.some((m) => host.tables().typing.kindOf(m) === "param")
+    members.every((m, idx) => m === h.members[idx as usize]!) &&
+    !h.members.some((m) => host.tables().typing.kindOf(m) === "param")
       ? (held as UnionType)
       : undefined;
   const yes = kept(
