@@ -3555,8 +3555,8 @@ export class Typing {
     const shown = this.showSignature(f);
     // In an instance, what its type parameters stand for decides the layout; brands stay, for
     // checking what is passed and given.
-    const params = f.params.map((t) => this.lowerKeepingBrands(t));
-    const returns = this.lowerKeepingBrands(f.returns);
+    const params = f.params.map((t) => this.lowerKeepingBrands(t, true));
+    const returns = this.lowerKeepingBrands(f.returns, true);
     const throws = f.throws !== undefined ? this.lower(f.throws) : undefined;
     // Keyed by types alone, as parameter names don't make another function type, so
     // `Box<(n: i64) => i64>` and `Box<(m: i64) => i64>` are one class; the first spelling met is shown.
@@ -5420,7 +5420,7 @@ export class Typing {
     // Members of one value shape, like `{ a?: T }` and `{ a: T | null }`, are one member, spelled
     // as whichever sorts first.
     let seen = new Set<string>();
-    const picked = [...new TypeSet<Type>(flat.slice())].filter((t) => {
+    const basePicked = [...new TypeSet<Type>(flat.slice())].filter((t) => {
       if (typeof t === "string") return true;
       const kind = this.kindOf(t);
       return (
@@ -5429,6 +5429,16 @@ export class Typing {
         (kind !== "pattern" || !flat.includes("string"))
       );
     });
+    // Collapse `T | (T & refinement)` (and arrays of them) to `T` only when every member of the
+    // union subsumes into a single plain type, so wider unions like `i64 | Percent | string` keep
+    // their refined member for explicit `as` casts.
+    const collapsed = basePicked.filter((t) => {
+      if (typeof t === "string") return true;
+      const kind = this.kindOf(t);
+      if (kind !== "brand" && kind !== "array") return true;
+      return !basePicked.some((u) => u !== t && this.subsumedBy(t, u));
+    });
+    const picked = collapsed.length === 1 ? collapsed : basePicked;
     // The order three or more members come to is kept by their ids as asked for: a narrowed
     // union of the tree's nodes is asked for again at every test of a node's kind.
     const asked =
@@ -7245,6 +7255,16 @@ export class Typing {
     )
       return t;
     if (r.kind === "brand" || (patterns && r.kind === "pattern")) return t;
+    if (r.kind === "recursive") {
+      if (r.args.length === 0) return t;
+      const keptArgs = r.args.map((a) => this.lowerKeepingBrands(a, patterns));
+      if (keptArgs.every((a, i) => a === r.args[i as usize])) return t;
+      return this.remade(
+        nonPrim as RecursiveType,
+        (self) => self.lowerKeepingBrands(r.of, patterns),
+        keptArgs,
+      );
+    }
     if (r.kind === "param" && r.concrete !== undefined && r.within !== true)
       return this.lowerKeepingBrands(r.concrete, patterns);
     if (r.kind === "union") {
@@ -8121,6 +8141,23 @@ export class Typing {
   // Whether a value of `from` fits where `to` is declared: the same type, or an object or
   // instance with at least the fields of the object type `to`, each fitting in turn.
   private assumed = new Set<string>();
+  private fitSettled = new Map<string, boolean>();
+  private fitTrue: string[] = [];
+
+  // Whether every value of `a` is already a value of `b` with the same representation.
+  private subsumedBy(a: Type, b: Type): boolean {
+    if (typeof a === "string" || a === b) return false;
+    const ra = this.rec(a);
+    if (ra.kind === "literal") return this.baseOf(a as LiteralType) === b;
+    if (ra.kind === "pattern") return b === "string";
+    if (ra.kind === "brand" && ra.refine !== undefined)
+      return ra.base === b || this.subsumedBy(ra.base, b);
+    if (ra.kind === "array" && typeof b !== "string") {
+      const rb = this.rec(b);
+      return rb.kind === "array" && this.subsumedBy(ra.element, rb.element);
+    }
+    return false;
+  }
 
   // Whether what points at a `from`, or gives one, may point at a `to` or give one: both are
   // stored alike, and each value of the first is one of the second, so an `i64` isn't read as a
@@ -8272,12 +8309,28 @@ export class Typing {
     if (!held && (fk === "recursive" || tk === "recursive")) {
       const pair = `${this.keyId(from)} ${this.keyId(to)}`;
       if (this.assumed.has(pair)) return true;
+      const known = this.fitSettled.get(pair);
+      if (known !== undefined) return known;
+      const tentative = this.fitTrue.length;
       this.assumed.add(pair);
+      let ok = false;
       try {
-        return this.fits(this.unfold(from), this.unfold(to));
+        ok = this.fits(this.unfold(from), this.unfold(to));
       } finally {
         this.assumed.delete(pair);
+        if (this.assumed.size === 0) {
+          this.fitSettled.clear();
+          this.fitTrue.length = 0;
+        } else if (ok) {
+          this.fitSettled.set(pair, true);
+          this.fitTrue.push(pair);
+        } else {
+          while (this.fitTrue.length > tentative)
+            this.fitSettled.delete(this.fitTrue.pop()!);
+          this.fitSettled.set(pair, false);
+        }
       }
+      return ok;
     }
     // A brand fits one of the same kind whose tag its tag fits, as `Brand<usize, "A">` fits
     // `Brand<usize, string>`; its base fits only a loose one.

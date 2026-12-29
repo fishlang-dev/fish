@@ -2442,3 +2442,32 @@ function main(): void {
   bump(h);
   console.log(h.v ?? -1, h.n ?? -1);
 }
+
+// case: choice_plain_and_refined_usable_as_plain
+// expect: x a
+// expect: 6 11
+type ShortStr = string & MaxLength<10>;
+type SmallNum = i64 & Range<0, 100>;
+function pickStr(c: boolean, v: ShortStr): string {
+  let out: string[] = [];
+  for (const x of c ? ["x"] : [v]) out.push(x);
+  return out.join(",");
+}
+function pickNum(c: boolean, n: i64, v: SmallNum): i64 {
+  const k = c ? n : v;
+  return k + 1;
+}
+function main(): void {
+  console.log(pickStr(true, "a" as ShortStr), pickStr(false, "a" as ShortStr));
+  console.log(pickNum(true, 5, 10 as SmallNum), pickNum(false, 5, 10 as SmallNum));
+}
+
+// case: recursive_object_with_refined_field_holds_self
+// expect: 5 3
+type LowNum = i64 & Range<0, 10>;
+type RecLow = { v: LowNum; next: RecLow | null };
+function main(): void {
+  const c: RecLow = { v: 3 as LowNum, next: null };
+  const b: RecLow = { v: 5 as LowNum, next: c };
+  console.log(b.v, b.next!.v);
+}

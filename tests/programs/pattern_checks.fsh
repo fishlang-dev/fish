@@ -326,3 +326,20 @@ async function main() {
   for (const k of keyed) console.log(k.v, k.same("abc"))
   console.log(await Promise.all([get(1), get(2)]))
 }
+
+
+// case: pattern_fn_field_and_promise
+// expect: /a /x
+type SlashPath = `/${string}`;
+class Holder {
+  f: (a: SlashPath) => SlashPath;
+  constructor(f: (a: SlashPath) => SlashPath) {
+    this.f = f;
+  }
+}
+async function main(): Promise<void> {
+  const h = new Holder((a) => a);
+  const p = new Promise<SlashPath>((ok) => ok("/x"));
+  const v = await p;
+  console.log(h.f("/a"), v);
+}

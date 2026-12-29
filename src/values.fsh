@@ -4752,12 +4752,12 @@ export class Expressions<C extends Context> implements Union<C> {
     // An instance's concrete class may give a field its bound declares with a getter, which
     // copying field by field can't read, so that copy is rejected in the instance.
     // A generic body's own type parameter is laid out by no type yet.
-    const lowered = this.ctx.tables().typing.lower(type);
+    const lowered = this.ctx.tables().typing.lowerKeepingBrands(type, true);
     if (
       lowered !== type &&
       !(param?.kind === "param" && param.within === true)
     ) {
-      const loweredTo = this.ctx.tables().typing.lower(to);
+      const loweredTo = this.ctx.tables().typing.lowerKeepingBrands(to, true);
       if (!this.ctx.tables().typing.fits(lowered, loweredTo))
         throw new CompileError("E0101", message, e.start, e.end);
     }
