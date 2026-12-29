@@ -1,6 +1,11 @@
 import { catalogued, CompileError } from "./diag.fsh";
 import type { Tables, Kind, Verdict } from "./compilation.fsh";
-import { bodyOf, type InstanceId, type Told } from "./arenas.fsh";
+import {
+  bodyOf,
+  type DynTestKind,
+  type InstanceId,
+  type Told,
+} from "./arenas.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { JS_TYPEOF, literalValue, TYPEOF, typeofTest } from "./narrow.fsh";
 import type { Expr, ObjectProp, Span } from "./parser.fsh";
@@ -493,7 +498,7 @@ export function lookedAt<B extends UnionContext>(
 export function testsDyns<B extends UnionContext>(
   ctx: Mut<B>,
   held: Type,
-  kind: ClassType | "Map" | "Set" | "Error" | "RawJSON",
+  kind: DynTestKind,
   message: string,
   at: Ref<Span>,
 ): void {
@@ -512,7 +517,7 @@ export function testsDyns<B extends UnionContext>(
     else if (r.kind === "dyn")
       ctx.told().dynUses.push({
         dyn: t as DynType,
-        kind,
+        kind: kind.clone(),
         message,
         start: at.start,
         end: at.end,

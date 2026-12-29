@@ -1,5 +1,5 @@
 import type { BodyId, ClassId, InstanceId, LocalId, TreeId } from "./ids.fsh";
-import type { PatternInfo } from "./match.fsh";
+import type { LiteralValue, PatternInfo } from "./match.fsh";
 import { NodeMap, NodeSet, SiteTable } from "./nodes.fsh";
 import type {
   ClassNode,
@@ -851,11 +851,20 @@ export type DynNarrower = {
   end: usize;
 };
 
-// A test, refused with `message`, of whether what may be a `dyn` is a `kind`: a class, or an
-// error or a RawJSON.
+// A test, refused with `message`, of whether what may be a `dyn` is a `kind`: a class,
+// an error, a RawJSON, or an object/class carrying specific fields.
+export type DynField = { name: string; literal?: LiteralValue };
+export type DynTestKind =
+  | ClassType
+  | "Map"
+  | "Set"
+  | "Error"
+  | "RawJSON"
+  | { fields: DynField[] };
+
 export type DynTest = {
   dyn: DynType;
-  kind: ClassType | "Map" | "Set" | "Error" | "RawJSON";
+  kind: DynTestKind;
   message: string;
   start: usize;
   end: usize;

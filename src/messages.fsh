@@ -1123,6 +1123,8 @@ export const ENGLISH: Record<string, string> = {
     "a '{0}' keeps no record of its value's class, so a pattern naming a class can't test it; add a method to the interface that says",
   "expr.objectPatternDyn":
     "a '{0}' has the fields this pattern names, but a pattern can't read them through a Dyn; name the class the pattern is for, as in 'Circle({ radius })'",
+  "expr.objectPatternDynHeld":
+    "a '{0}' keeps no record of the fields its value adds beyond the interface, so an object pattern can't test it; add a method to the interface that says",
   "expr.patternNeverMatches": "this pattern can never match a '{0}'",
   "expr.pauseMayChange":
     "what this statement reads before this '{0}' may change while it waits, and can't be copied; give this value a name in a statement of its own first, as in 'const x = {0} ...;'",

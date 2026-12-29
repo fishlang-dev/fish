@@ -104,7 +104,13 @@ import {
   suppressed,
   type Suppression,
 } from "./suppress.fsh";
-import { bindings, lowerPattern, made } from "./match.fsh";
+import {
+  bindings,
+  lowerPattern,
+  made,
+  objectFields,
+  type Shape,
+} from "./match.fsh";
 import { needsDrop, PlaceFaults, Places, type Given } from "./places.fsh";
 import {
   inferable,
@@ -290,6 +296,7 @@ import {
   type TreeId,
   type Body,
   type ClassInfo,
+  type DynField,
   type DynNarrower,
   type DynSet,
   type DynTable,
@@ -5582,13 +5589,15 @@ class Checker
     );
     for (const t of tests) {
       const dyn = this.tables.typing.lower(t.dyn);
-      const kind = t.kind;
+      const kind = t.kind.clone();
       const found = stored.find(
         (s) =>
           s.dyn === dyn &&
           (typeof kind === "string"
             ? ofKind(this.tables.typing, s.held, kind)
-            : this.tables.typing.isNamed(s.held, kind)),
+            : typeof kind === "object"
+              ? this.dynHoldsFields(s.held, kind.fields)
+              : this.tables.typing.isNamed(s.held, kind)),
       );
       if (found === undefined) continue;
       const shown = this.tables.typing.show(t.dyn);
@@ -5605,6 +5614,34 @@ class Checker
         );
       throw e;
     }
+  }
+
+  private dynHoldsFields(held: Type, wanted: Ref<DynField[]>): boolean {
+    const r =
+      typeof held === "string" ? undefined : this.tables.typing.rec(held);
+    const boxed =
+      r?.kind === "recursive" && typeof r.of !== "string"
+        ? this.tables.typing.rec(r.of)
+        : undefined;
+    if (
+      !(
+        r?.kind === "object" ||
+        r?.kind === "class" ||
+        boxed?.kind === "object" ||
+        boxed?.kind === "class"
+      )
+    )
+      return false;
+    const fields = objectFields(this.tables.typing, held as Shape);
+    for (const w of wanted) {
+      const field = fields.find((f) => f.name === w.name);
+      if (field === undefined) return false;
+      if (w.literal !== undefined && typeof field.type !== "string") {
+        const fr = this.tables.typing.rec(field.type);
+        if (fr.kind === "literal" && w.literal !== fr.value) return false;
+      }
+    }
+    return true;
   }
 
   // Whether a field written through one Dyn may be the field noted of another. One interface over
