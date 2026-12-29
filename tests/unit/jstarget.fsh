@@ -4155,3 +4155,17 @@ function main(): void {
     "Error subclass with stack field",
   );
 });
+
+test("js target: unbound global before local shadow and numeric panics", () => {
+  runs(
+    `function main(): void {
+  const y = -5;
+  const a = Math.abs(y);
+  const Math = 3;
+  console.log(a, Math);
+}
+`,
+    "5 3\n",
+    "Math before local Math shadow",
+  );
+});

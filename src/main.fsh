@@ -1129,12 +1129,15 @@ function buildJs(
   const names = copyNames(made.checked.tables.names);
   let warnings = [...made.checked.warnings];
   let module: JsModule = { js: "", dts: "", warnings: [] };
+  const jsRelease = !(
+    made.checked.tables.session.build?.overflowChecks ?? !release
+  );
   try {
     module = jsModule(made.checked, {
       src,
       file,
       sources: [...sources],
-      release,
+      release: jsRelease,
       library,
     });
   } catch (e) {

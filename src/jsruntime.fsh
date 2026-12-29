@@ -79,7 +79,8 @@ export function jsRuntime(
     "    }",
     "    const A = G.BigInt(a);",
     "    const B = G.BigInt(b);",
-    '    if (op === "%" && t !== "bigint" && SIGNED[t] === true && B === -1n && A === limits(t)[0]) return panic("attempt to calculate the remainder with overflow", at);',
+    '    if ((op === "/" || op === "%") && t !== "bigint" && SIGNED[t] === true && B === -1n && A === limits(t)[0]) return panic("attempt to " + v + " with overflow", at);',
+    '    if (op === "**" && B < 0n) return panic("Exponent must be non-negative", at);',
     '    return fits(op === "+" ? A + B : op === "-" ? A - B : op === "*" ? A * B : op === "**" ? A ** B : op === "/" ? A / B : A % B, t, v, at);',
     "  }",
     "  function sh(op, a, b, t, at) {",
@@ -606,6 +607,14 @@ const METHODS: [string, string][] = [
   [
     "full",
     '(xs, at) => (xs.length === 0 ? $fsh.panic("reduce of empty array with no initial value", at) : xs)',
+  ],
+  [
+    "toFixed",
+    '(n, d, at) => (!(d >= 0 && d <= 100) ? $fsh.panic("toFixed() digits argument must be between 0 and 100", at) : n.toFixed(d))',
+  ],
+  [
+    "toRadix",
+    '(n, r, at) => (!(r >= 2 && r <= 36) ? $fsh.panic("toString() radix argument must be between 2 and 36", at) : n.toString(r))',
   ],
 ];
 export function jsMethods(js: string): string {

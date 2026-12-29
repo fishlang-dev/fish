@@ -2019,7 +2019,7 @@ class JsEmitter {
   }
 
   // A static member as JavaScript calls it.
-  attachedText(this: Mut<this>, s: Ref<ExportedStatic>): string {
+  attachedText(this: Mut<this>, s: Ref<ExportedStatic>): string throws CompileError {
     const text = this.names.get(s.id)!;
     if (s.of === "const") {
       const type = this.inst(s.id).returns;
@@ -2049,9 +2049,9 @@ class JsEmitter {
 
   // The body of what JavaScript calls for an exported function, `inner`, given its arguments as
   // `$v`, or undefined where it can call the function itself.
-  entry(this: Mut<this>, id: InstanceId, inner: string): string | undefined {
+  entry(this: Mut<this>, id: InstanceId, inner: string): string | undefined throws CompileError {
     this.enter(id);
-    const first = `${this.takes(id, false)}${this.notes(id, false)}`;
+    const first = `${this.exactClasses(id, false)}${this.takes(id, false)}${this.notes(id, false)}`;
     // JavaScript calls an async function to start it.
     const starts =
       this.bodyAt(id).async === true && this.bodyAt(id).generator !== true;
@@ -2072,7 +2072,7 @@ class JsEmitter {
 
   // What comes first in a member of the program's own or a closure that an export may hand to
   // JavaScript.
-  leaked(this: Mut<this>, id: InstanceId): string {
+  leaked(this: Mut<this>, id: InstanceId): string throws CompileError {
     const body = this.bodyAt(id);
     const own =
       body.start < STD_BASE &&
@@ -2082,7 +2082,51 @@ class JsEmitter {
     const called =
       this.checked.tables.exportedMembers.has(id) ||
       (this.leaks && this.bodyAt(id).closure !== undefined);
-    return `${called ? this.takes(id, true) : ""}${this.notes(id, true)}`;
+    return `${called ? this.exactClasses(id, true) : ""}${called ? this.takes(id, true) : ""}${this.notes(id, true)}`;
+  }
+
+  // Rejects JavaScript callers passing a subclass where an exact base class is expected, since
+  // concrete-class parameters dispatch statically to the base's methods.
+  exactClasses(this: Mut<this>, id: InstanceId, named: boolean): string throws CompileError {
+    let out = "";
+    const pad = named ? "    " : "  ";
+    const rests = this.bodyAt(id).params.map((p) => p.rest);
+    const locals = this.bodyAt(id).params.map((p) =>
+      this.hir(id).localOf(p.id),
+    );
+    const spans: Span[] = this.bodyAt(id).params.map((p) => ({
+      start: p.start,
+      end: p.end,
+    }));
+    const params = this.paramTypes(id);
+    for (let i: usize = 0; i < params.length; i++) {
+      const p = params[i];
+      if (p === undefined) continue;
+      const isRest = rests[i] === true;
+      const baseType =
+        isRest && this.kind(p) === "array"
+          ? this.checked.tables.typing.rec(p as ArrayType).element
+          : p;
+      const inner = this.inside(baseType);
+      if (this.lent(baseType) || this.kind(inner) !== "class") continue;
+      const cls = inner as ClassType;
+      const name = this.reachClass(cls, spans[i]!);
+      const shown = JSON.stringify(
+        `expected an instance of ${this.shownName(cls)}, not a subclass`,
+      );
+      const check = (x: string): string =>
+        `if (${x} instanceof ${name} && globalThis.Object.getPrototypeOf(${x}) !== ${name}.prototype) throw new globalThis.TypeError(${shown});\n`;
+      if (isRest && !named) {
+        out += `${pad}for (let $i = ${i}; $i < $v.length; $i++) ${check("$v[$i]")}`;
+      } else if (isRest) {
+        const arg = this.localName(locals[i]!);
+        out += `${pad}for (const $fshEl of ${arg}) ${check("$fshEl")}`;
+      } else {
+        const arg = named ? this.localName(locals[i]!) : `$v[${i}]`;
+        out += `${pad}${check(arg)}`;
+      }
+    }
+    return out;
   }
 
   // What gives a function its own copy of each value handed over to it, which JavaScript still holds
@@ -4087,6 +4131,15 @@ class JsEmitter {
     if (local !== undefined) return this.localName(local!);
     const literal = this.literal(this.typeOf(e));
     if (literal !== undefined) return literal!;
+    // Unbound globals shadowed by a later local in the same block (e.g. `Math.abs(y); const Math = 3;`)
+    // must refer to `globalThis.<name>` rather than the hoisted/TDZ local binding.
+    if (
+      GLOBALS.has(e.name) &&
+      e.name !== "undefined" &&
+      this.typeOf(e) === undefined &&
+      this.scope.has(e.name)
+    )
+      return `globalThis.${e.name}`;
     // A nested function, or a name in code a generic body's type arguments never run.
     if (this.scope.has(e.name)) return this.ownName(e.name);
     // A generic function named as a value, whose every call names the instance it runs.
@@ -5174,8 +5227,17 @@ class JsEmitter {
       this.floats(this.typeOf(callee.object));
     const sorts =
       (name === "sort" || name === "toSorted") && e.args.length === 1;
+    const built = this.builtIn(this.typeOf(callee.object));
+    const toFixed =
+      name === "toFixed" && e.args.length === 1 && built === "number";
+    const toRadix =
+      name === "toString" &&
+      e.args.length === 1 &&
+      (built === "number" || built === "bigint");
     if (
       !writes &&
+      !toFixed &&
+      !toRadix &&
       !(on === "map" && map) &&
       !(
         listed &&
@@ -5195,13 +5257,17 @@ class JsEmitter {
       throw this.refused("chainedHelpers", e, [name]);
     const place = this.place(e);
     const held = chained ? "$fshO" : object;
-    const text = sorts
-      ? `$fsh.sorted(${held}${name === "sort" ? "" : ".slice()"}, ${args})`
-      : folds
-        ? `$fsh.full(${held}, ${place}).${name}(${args})`
-        : name === "with" || name === "reserve"
-          ? `$fsh.${name}(${held}, ${args}, ${place})`
-          : `$fsh.${name}(${held}, ${args}${this.checked.tables.entryUpdates.has(e) ? `, ${place}` : ""})`;
+    const text = toFixed
+      ? `$fsh.toFixed(${held}, ${args}, ${place})`
+      : toRadix
+        ? `$fsh.toRadix(${held}, ${args}, ${place})`
+        : sorts
+          ? `$fsh.sorted(${held}${name === "sort" ? "" : ".slice()"}, ${args})`
+          : folds
+            ? `$fsh.full(${held}, ${place}).${name}(${args})`
+            : name === "with" || name === "reserve"
+              ? `$fsh.${name}(${held}, ${args}, ${place})`
+              : `$fsh.${name}(${held}, ${args}${this.checked.tables.entryUpdates.has(e) ? `, ${place}` : ""})`;
     return chained
       ? `(($fshO) => ($fshO == null ? null : ${text}))(${object})`
       : text;
