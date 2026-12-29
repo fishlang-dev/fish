@@ -899,6 +899,38 @@ fsh_big *fsh_rt_big_not(const fsh_big *a) {
 
 // The value's digits in a radix from 2 to 36, a '-' first when it is negative.
 fsh_str *fsh_rt_big_text(const fsh_big *a, int64_t radix) {
+  static const char fsh_big_digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+  if ((radix & (radix - 1)) == 0) {
+    if (!a->length) return fsh_rt_str_from_cstring("0");
+    int shift = __builtin_ctz((unsigned)radix);
+    uint32_t mask = (uint32_t)(radix - 1);
+    uint64_t bits = fsh_big_bits(a);
+    int64_t count = (int64_t)((bits + (uint64_t)shift - 1) / (uint64_t)shift);
+    int64_t start = a->negative ? 1 : 0;
+    int64_t len = count + start;
+    char *digits = fsh_rt_alloc(len + 1);
+    digits[len] = 0;
+    int64_t at = len;
+    uint64_t acc = 0;
+    int have = 0;
+    for (int64_t i = 0; i < a->length; i++) {
+      acc |= (uint64_t)a->limbs[i] << have;
+      have += 32;
+      while (have >= shift && at > start) {
+        digits[--at] = fsh_big_digits[acc & mask];
+        acc >>= shift;
+        have -= shift;
+      }
+    }
+    while (at > start) {
+      digits[--at] = fsh_big_digits[acc & mask];
+      acc >>= shift;
+    }
+    if (a->negative) digits[0] = '-';
+    fsh_str *s = fsh_rt_str_from_cstring(digits);
+    fsh_rt_free(digits);
+    return s;
+  }
   int64_t room = a->length * 32 + 2;
   char *digits = fsh_rt_alloc(room + 1);
   int64_t at = room;
@@ -913,7 +945,7 @@ fsh_str *fsh_rt_big_text(const fsh_big *a, int64_t radix) {
       r = t % radix;
     }
     while (rest->length && !rest->limbs[rest->length - 1]) rest->length--;
-    digits[--at] = "0123456789abcdefghijklmnopqrstuvwxyz"[r];
+    digits[--at] = fsh_big_digits[r];
   } while (rest->length);
   if (a->negative) digits[--at] = '-';
   fsh_rt_free(rest);
@@ -935,13 +967,37 @@ unsigned __int128 fsh_rt_big_low(const fsh_big *a) {
   return a->negative ? 0 - v : v;
 }
 
-// The nearest double, as Number(x) gives.
+// The nearest double, as Number(x) gives, extracting the top 53 bits with IEEE-754
+// round-to-nearest-even in O(1).
 double fsh_rt_big_f64(const fsh_big *a) {
-  fsh_str *text = fsh_rt_big_text(a, 10);
-  FSH_OPEN(text);
-  double x = fsh_js_strtod((const unsigned char *)text->bytes, text->length);
-  fsh_rt_str_release(text);
-  return x;
+  if (!a->length) return 0.0;
+  uint64_t bits = fsh_big_bits(a);
+  if (bits > 1024) return a->negative ? -INFINITY : INFINITY;
+  if (bits <= 53) {
+    uint64_t v = a->limbs[0] | (a->length > 1 ? (uint64_t)a->limbs[1] << 32 : 0);
+    double x = (double)v;
+    return a->negative ? -x : x;
+  }
+  int64_t n_top = a->length >= 3 ? 3 : 2;
+  int64_t low_limb = a->length - n_top;
+  unsigned __int128 hi = 0;
+  for (int64_t i = a->length - 1; i >= low_limb; i--) hi = (hi << 32) | a->limbs[i];
+  int lead = 32 - __builtin_clz(a->limbs[a->length - 1]);
+  uint64_t hi_bits = (uint64_t)(n_top - 1) * 32 + (uint64_t)lead;
+  int drop = (int)(hi_bits - 53);
+  uint64_t mant = (uint64_t)(hi >> drop);
+  int round_bit = (int)((hi >> (drop - 1)) & 1);
+  int sticky = drop > 1 && (hi & (((unsigned __int128)1 << (drop - 1)) - 1)) != 0;
+  for (int64_t i = 0; !sticky && i < low_limb; i++) if (a->limbs[i]) sticky = 1;
+  if (round_bit && (sticky || (mant & 1))) mant++;
+  int exp = (int)(bits - 53);
+  if (mant == ((uint64_t)1 << 53)) {
+    mant >>= 1;
+    exp++;
+  }
+  if (exp > 971) return a->negative ? -INFINITY : INFINITY;
+  double x = ldexp((double)mant, exp);
+  return a->negative ? -x : x;
 }
 
 void fsh_rt_json_i128(fsh_json_out *w, __int128 v) {

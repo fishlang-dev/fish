@@ -1018,7 +1018,7 @@ void *fsh_rt_alloc(int64_t size) {
     o->size = size;
   }
 #else
-  void *p = fsh_malloc(size);
+  void *p = size < 0 ? NULL : fsh_malloc(size);
 #endif
   if (!p) {
     fputs("out of memory\n", stderr);
