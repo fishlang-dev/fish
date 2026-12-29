@@ -1852,3 +1852,19 @@ function main(): void {
   console.log(JSON.stringify(flipped), JSON.stringify(normal));
   console.log(JSON.stringify({ d: 2, c: 1 }));
 }
+
+// case: overlapping_object_union_optional_fields
+// expect: {"a":1,"b":2}
+// expect: {"a":1,"c":3}
+// expect: {"a":1,"d":null}
+// expect: {"a":1}
+type U1 = { a: i64; b?: i64; d: i64 | null };
+type U2 = { a: i64; c?: i64 };
+type U3 = { a: i64; b?: i64 };
+type Overlap = U1 | U2 | U3;
+function main(): void throws JsonError {
+  console.log(JSON.stringify(JSON.parse<Overlap>(`{"a":1,"b":2}`)));
+  console.log(JSON.stringify(JSON.parse<Overlap>(`{"a":1,"c":3}`)));
+  console.log(JSON.stringify(JSON.parse<Overlap>(`{"a":1,"d":null}`)));
+  console.log(JSON.stringify(JSON.parse<Overlap>(`{"a":1}`)));
+}
