@@ -2816,6 +2816,8 @@ export const ENGLISH: Record<string, string> = {
   "fit.tupleLength": "'{0}' has {1} elements, where '{2}' has {3}",
   "fit.typeArgument":
     "its type argument {0} is '{1}', where '{2}' has '{3}': a generic class's instances are told apart by their type arguments",
+  "fit.recursiveContainer":
+    "one holds '{0}' behind a recursive pointer and '{1}' holds it inline; declare a type alias for the whole container before the recursive type, or construct it directly as '{1}'",
   "fit.unionClosest":
     "of the members of '{0}', only '{2}' is the same kind of type as '{1}'",
   "fit.unionNone": "no member of '{0}' takes '{1}'",
@@ -4112,6 +4114,10 @@ export const ENGLISH: Record<string, string> = {
     "printing this value is not supported on the js target yet: it holds a 'Record', which is a Map there; print the 'Record' itself, or 'JSON.stringify' of the value",
   "jsgen.typedPrints":
     "printing this value is not supported on the js target yet: it holds a typed array, which is an ordinary array there; print that array's elements on their own, as in 'console.log([...bytes])'",
+  "jsgen.printNumbers":
+    "printing a value that may hold both '{0}' and '{1}' is not supported on the js target, where JavaScript holds them alike; narrow the value before printing it",
+  "jsgen.jsonNumbers":
+    "'JSON.stringify' of a value that may hold both '{0}' and '{1}' is not supported on the js target, where JavaScript holds them alike; narrow the value before writing it as JSON",
   "jsgen.chainedHelpers":
     "'await' and 'yield' in the arguments of '{0}' after '?.' are not supported on the js target yet; give the value a name first",
   "jsgen.bits":
@@ -4738,6 +4744,8 @@ export const ENGLISH: Record<string, string> = {
     "unreachable code after a 'switch' whose cases all leave",
   "warnings.unreachableAfterTry":
     "unreachable code after a 'try' every path of which leaves",
+  "warnings.unreachableArm":
+    "unreachable match arm; earlier arms already cover every value it matches",
   "warnings.unstopped":
     "once '{0}' stops waiting for a function it was given, JavaScript lets that function run to its end, where a native build stops it at its next 'await'; if what it does later mustn't happen, have it check a flag after each 'await', or await them one at a time",
   "warnings.unusedParameter":

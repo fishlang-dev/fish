@@ -6358,6 +6358,46 @@ export class Typing {
   // type reaches itself through one, that array holds the type itself rather than a block, and is
   // the array `Tree[]` means wherever it is written. The type then holds itself, a loop the walks
   // over types stop at by the recursive type kept for it.
+  private inlineBack(
+    this: Mut<this>,
+    t: Type,
+    back: RecursiveType,
+    of: Type,
+  ): Type {
+    if (t === back) return of;
+    if (typeof t === "string" || t === of || this.ties.has(t)) return t;
+    const r = this.rec(t);
+    if (r.kind === "union") {
+      // Flattening a UnionType `of` into an outer union erases `of` from `this.ties`.
+      if (this.kindOf(of) === "union") return t;
+      let changed = false;
+      const members = r.members.map((m) => {
+        const next = this.inlineBack(m, back, of);
+        if (next !== m) changed = true;
+        return next;
+      });
+      return changed ? this.unionType(members) : t;
+    }
+    if (r.kind === "object" && r.tuple === true) {
+      let changed = false;
+      const elements = this.elementsOf(t as ObjectType).map((u) => {
+        const next = this.inlineBack(u, back, of);
+        if (next !== u) changed = true;
+        return next;
+      });
+      const rest =
+        r.rest === undefined ? undefined : this.inlineBack(r.rest, back, of);
+      if (rest !== r.rest) changed = true;
+      const tail = this.tailOf(t as ObjectType).map((u) => {
+        const next = this.inlineBack(u, back, of);
+        if (next !== u) changed = true;
+        return next;
+      });
+      return changed ? this.retuple(t as ObjectType, elements, rest, tail) : t;
+    }
+    return t;
+  }
+
   standsFor(this: Mut<this>, back: RecursiveType, of: Type) {
     let br = this.rec(back);
     br.of = of;
@@ -6366,15 +6406,20 @@ export class Typing {
     // A Map that leads back holds the type inline too, as an array does, so a Map written with
     // the type is the one the type holds.
     const r = this.recOf(of);
+    let tied = false;
     if (typeof of !== "string" && r?.kind !== "map") {
+      let seenMaps = new TypeSet<MapType>();
       for (const map of [...this.maps.values()]) {
+        if (seenMaps.has(map)) continue;
+        seenMaps.add(map);
         let m = this.rec(map);
-        if (m.value !== back) continue;
-        const mapKey = `${m.set ? "Set" : m.dict === true ? "Dict" : "Map"}<${this.part(m.key)},${this.part(of)}>`;
-        m.value = of;
+        const next = this.inlineBack(m.value, back, of);
+        if (next === m.value) continue;
+        const mapKey = `${m.set ? "Set" : m.dict === true ? "Dict" : "Map"}<${this.part(m.key)},${this.part(next)}>`;
+        m.value = next;
         this.setRec(map, m);
         this.maps.set(mapKey, map);
-        this.ties.set(of, back);
+        tied = true;
       }
     }
     // An Rc, a Weak or a shared value already points at a block, so one that leads back holds the
@@ -6387,18 +6432,26 @@ export class Typing {
         hr.of = of;
         this.setRec(held, hr);
         this.shareds.set(`${which} ${this.part(of)}`, held);
-        this.ties.set(of, back);
+        tied = true;
       }
     }
-    const array = this.arrays.get(`[${this.part(back)}]`);
     // A type that is itself an array, as `type T = T[]`, has no other part to hold, so its
     // elements stay blocks.
-    if (array === undefined || typeof of === "string" || r?.kind === "array")
-      return;
-    let ar = this.rec(array);
-    ar.element = of;
-    this.setRec(array, ar);
-    this.arrays.set(`[${this.part(of)}]`, array);
+    if (typeof of !== "string" && r?.kind !== "array") {
+      let seenArrays = new TypeSet<ArrayType>();
+      for (const array of [...this.arrays.values()]) {
+        if (seenArrays.has(array)) continue;
+        seenArrays.add(array);
+        let ar = this.rec(array);
+        const next = this.inlineBack(ar.element, back, of);
+        if (next === ar.element) continue;
+        ar.element = next;
+        this.setRec(array, ar);
+        this.arrays.set(`[${this.part(next)}]`, array);
+        tied = true;
+      }
+    }
+    if (!tied || typeof of === "string") return;
     this.ties.set(of, back);
     // Its members stay as they are too, so one narrowed to is still a member of it.
     if (r?.kind === "union")
@@ -6903,7 +6956,7 @@ export class Typing {
           type: this.lower(f.type),
         }));
         const ordered = this.inDeclaredOrder(t, fields);
-        found = this.objectType(ordered);
+        found = this.objectType(ordered, this.orderLocked.has(t as ObjectType));
       }
       this.lowered.set(t, found);
     }
@@ -7234,7 +7287,7 @@ export class Typing {
         type: this.lowerKeepingBrands(f.type, patterns),
       }));
       const ordered = this.inDeclaredOrder(t, fields);
-      return this.objectType(ordered);
+      return this.objectType(ordered, this.orderLocked.has(t as ObjectType));
     }
     if (r.kind === "class" && r.generic !== undefined) {
       if (
@@ -7549,7 +7602,7 @@ export class Typing {
       type: this.replaced(f.type, swap),
     }));
     const ordered = this.inDeclaredOrder(t, fields);
-    return this.objectType(ordered);
+    return this.objectType(ordered, this.orderLocked.has(t as ObjectType));
   }
 
   // The classes, interfaces and variants of generic enums lowering makes for other type
@@ -7903,7 +7956,7 @@ export class Typing {
     ];
   }
 
-  objectType(this: Mut<this>, fields: Field[]): ObjectType {
+  objectType(this: Mut<this>, fields: Field[], declared = false): ObjectType {
     const sorted = fields.toSorted((a, b) =>
       a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
     );
@@ -7924,28 +7977,35 @@ export class Typing {
       );
       this.interned.set(key, t);
     }
-    if (
-      !this.fieldOrders.has(t) &&
-      fields.some((f, i) => f.name !== sorted[i as usize]!.name)
-    ) {
-      this.fieldOrders.set(
-        t,
-        fields.map((f) => f.name),
-      );
-      let at = new Map<string, i64>();
-      for (let i = 0; i < fields.length; i++) at.set(fields[i]!.name, i as i64);
-      this.fieldIndexes.set(t, at);
+    if (!this.orderLocked.has(t) && (declared || !this.fieldOrders.has(t))) {
+      if (fields.some((f, i) => f.name !== sorted[i as usize]!.name)) {
+        this.fieldOrders.set(
+          t,
+          fields.map((f) => f.name),
+        );
+        let at = new Map<string, i64>();
+        for (let i = 0; i < fields.length; i++)
+          at.set(fields[i]!.name, i as i64);
+        this.fieldIndexes.set(t, at);
+      } else if (declared) {
+        this.fieldOrders.delete(t);
+        this.fieldIndexes.delete(t);
+      }
     }
+    if (declared) this.orderLocked.add(t);
     return t;
   }
 
   // The order an object type's fields were declared in, where it isn't sorted by name as the
   // object is laid out; JSON writes keys in it, as JavaScript writes an object's.
-  // ponytail: one order per interned shape, the first unsorted spelling; two types spelling one
-  // shape in different orders both write the first's. Key orders by spelling if that matters.
+  // ponytail: one order per interned shape, the first declared spelling; two declared types
+  // spelling one shape in different orders both write the first's. Key orders by spelling if that
+  // matters.
   private fieldOrders = new TypeMap<ObjectType, string[]>();
   // Each name's place in `fieldOrders`' order, so sorting by it doesn't search the order.
   private fieldIndexes = new TypeMap<ObjectType, Map<string, i64>>();
+  // Object shapes whose field order came from a type declaration, so literals can't overwrite it.
+  private orderLocked = new TypeSet<ObjectType>();
 
   declaredOrder(t: Type): string[] | undefined {
     if (this.kindOf(t) !== "object") return undefined;
@@ -8575,6 +8635,17 @@ export class Typing {
       tr?.kind === "array" &&
       this.lower(fr.element) !== this.lower(tr.element)
     ) {
+      if (
+        (this.holdsRecursive(fr.element) || this.holdsRecursive(tr.element)) &&
+        this.fits(fr.element, tr.element) &&
+        this.fits(tr.element, fr.element)
+      )
+        return {
+          key: "fit.recursiveContainer",
+          args: [this.show(fr.element), this.show(to)],
+          from: fr.element,
+          to: tr.element,
+        };
       return {
         key: "fit.arrayElements",
         args: [this.show(fr.element), this.show(to), this.show(tr.element)],
@@ -8590,13 +8661,25 @@ export class Typing {
           from: fr.key,
           to: tr.key,
         };
-      if (this.lower(fr.value) !== this.lower(tr.value))
+      if (this.lower(fr.value) !== this.lower(tr.value)) {
+        if (
+          (this.holdsRecursive(fr.value) || this.holdsRecursive(tr.value)) &&
+          this.fits(fr.value, tr.value) &&
+          this.fits(tr.value, fr.value)
+        )
+          return {
+            key: "fit.recursiveContainer",
+            args: [this.show(fr.value), this.show(to)],
+            from: fr.value,
+            to: tr.value,
+          };
         return {
           key: "fit.mapValues",
           args: [this.show(fr.value), this.show(to), this.show(tr.value)],
           from: fr.value,
           to: tr.value,
         };
+      }
     }
     if (
       fr.kind === "class" &&
@@ -8609,7 +8692,18 @@ export class Typing {
       const ga = fr.generic.args;
       const gb = tr.generic.args;
       for (let i: usize = 0; i < ga.length; i++) {
-        if (this.lower(ga[i]!) !== this.lower(gb[i]!))
+        if (this.lower(ga[i]!) !== this.lower(gb[i]!)) {
+          if (
+            (this.holdsRecursive(ga[i]!) || this.holdsRecursive(gb[i]!)) &&
+            this.fits(ga[i]!, gb[i]!) &&
+            this.fits(gb[i]!, ga[i]!)
+          )
+            return {
+              key: "fit.recursiveContainer",
+              args: [this.show(ga[i]!), this.show(to)],
+              from: ga[i]!,
+              to: gb[i]!,
+            };
           return {
             key: "fit.typeArgument",
             args: [
@@ -8621,6 +8715,7 @@ export class Typing {
             from: ga[i]!,
             to: gb[i]!,
           };
+        }
       }
     }
     return undefined;
