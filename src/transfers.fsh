@@ -476,18 +476,10 @@ export class Transfers<H extends CodegenHost> {
     if (!whole && rust && this.givesUp(get2, to!)) {
       let raw = this.takenFromTemporary(e, at, true);
       // The place left empty is the one `e` is, or the one its `!` or narrowing `as` reads.
-      const from =
-        at.kind === "nonNull" ||
-        (at.kind === "as" && this.host.narrowsUnion(at))
-          ? readsFrom(at)
-          : at;
-      if (
-        raw === undefined &&
-        this.host.cur().consumes.has(from.id) &&
-        this.emptiable(from)
-      ) {
+      const from = this.movedPlace(at);
+      if (raw === undefined && from !== undefined && this.emptiable(from)) {
         raw = this.host.known.get(e) ?? this.host.evaluate(e);
-        this.take(from);
+        this.take(from, get2);
       }
       if (raw !== undefined) {
         const out = this.host.convert(raw, get2, to!);
@@ -1162,12 +1154,38 @@ export class Transfers<H extends CodegenHost> {
     );
   }
 
+  // The consumed place `given` reads its value out of, looking through assignments, `!`,
+  // narrowing `as`, and wrappers that convert nothing.
+  movedPlace<A extends Lifetime>(
+    this: Mut<this>,
+    given: Ref<Expr, A>,
+  ): Ref<Expr, A> | undefined {
+    const stored = this.assignedTo(given);
+    if (stored !== undefined) return stored;
+    if (this.host.cur().consumes.has(given.id)) return given;
+    if (
+      given.kind === "nonNull" &&
+      given.narrows === undefined &&
+      !this.host.coerced(given.expr)
+    )
+      return this.movedPlace(given.expr);
+    if (
+      given.kind === "as" &&
+      this.host.narrowsUnion(given) &&
+      !this.host.coerced(given.expr)
+    )
+      return this.movedPlace(given.expr);
+    if (this.host.places().wraps(given) && !this.host.coerced(innerOf(given)))
+      return this.movedPlace(innerOf(given));
+    return undefined;
+  }
+
   // Empties a place a move-only value was moved out of, if the move is recorded on it; whether
   // it did. A variable narrowed to part of its union is emptied at the type it is declared with.
   emptied(this: Mut<this>, e: Ref<Expr>, read: Type): boolean {
-    const stored = this.assignedTo(e);
-    if (stored !== undefined) return this.emptied(stored, read);
-    if (!this.host.cur().consumes.has(e.id)) return false;
+    const place = this.movedPlace(e);
+    if (place === undefined) return false;
+    if (place.id !== e.id) return this.emptied(place, read);
     if (this.emptiable(e)) {
       this.take(e, read);
       return true;

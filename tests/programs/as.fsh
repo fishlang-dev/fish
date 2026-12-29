@@ -902,3 +902,45 @@ function main(): void {
   const r = load() as Row | Ok;
   console.log(r instanceof Row ? "row" : "ok", r.name);
 }
+
+// case: as_bound_union_through_bang
+// expect: drop bang.b
+// expect: bang true
+// expect: drop bang.a
+class Res {
+  id: string;
+  constructor(id: string) {
+    this.id = id + "-a name long enough for the heap";
+  }
+  [Symbol.dispose](): void {
+    console.log("drop " + this.id.split("-")[0]);
+  }
+}
+class Mid {
+  a: Res;
+  b: Res;
+  name: string;
+  constructor(n: string) {
+    this.a = new Res(n + ".a");
+    this.b = new Res(n + ".b");
+    this.name = "mid" + n;
+  }
+}
+enum A {
+  X = 1,
+  Y = 7,
+}
+type HasA = { a: Res; name: string };
+type T = A | f64 | HasA;
+type F = T | i32 | Mid | null;
+function mk(n: string): F {
+  return n === "" ? 4.5 : new Mid(n);
+}
+function bang(): void {
+  const z = mk("bang");
+  const w = z! as T;
+  console.log("bang", typeof w === "object");
+}
+function main(): void {
+  bang();
+}
