@@ -199,11 +199,10 @@ class ReadableStream<T> {
   private state: shared<{
     source: Lock<Dyn<AsyncGenerator<T>>[]>;
     locked: Atomic<i64>;
-    items: Lock<T[]>;
+    queue: Lock<{ items: T[]; wake: Channel<T[]>[] }>;
     closed: Atomic<i64>;
     failure: Lock<Error[]>;
     cancel: Lock<((reason: string) => void)[]>;
-    wake: Lock<Channel<boolean>[]>;
     unread: Atomic<i64>;
     turn: Semaphore;
   }>;
@@ -211,24 +210,24 @@ class ReadableStream<T> {
   constructor(source?: UnderlyingSource<T>) {
     const generators: Dyn<AsyncGenerator<T>>[] = [];
     const cancels: ((reason: string) => void)[] = [];
+    const emptyItems: T[] = [];
+    const emptyWake: Channel<T[]>[] = [];
     this.state = shared<{
       source: Lock<Dyn<AsyncGenerator<T>>[]>;
       locked: Atomic<i64>;
-      items: Lock<T[]>;
+      queue: Lock<{ items: T[]; wake: Channel<T[]>[] }>;
       closed: Atomic<i64>;
       failure: Lock<Error[]>;
       cancel: Lock<((reason: string) => void)[]>;
-      wake: Lock<Channel<boolean>[]>;
       unread: Atomic<i64>;
       turn: Semaphore;
     }>({
       source: new Lock(generators),
       locked: new Atomic(0),
-      items: new Lock<T[]>([]),
+      queue: new Lock({ items: emptyItems, wake: emptyWake }),
       closed: new Atomic(0),
       failure: new Lock<Error[]>([]),
       cancel: new Lock(cancels),
-      wake: new Lock<Channel<boolean>[]>([]),
       unread: new Atomic(0),
       turn: new Semaphore(1),
     });
@@ -1128,11 +1127,10 @@ class ReadableStreamDefaultController<T> {
   private state: shared<{
     source: Lock<Dyn<AsyncGenerator<T>>[]>;
     locked: Atomic<i64>;
-    items: Lock<T[]>;
+    queue: Lock<{ items: T[]; wake: Channel<T[]>[] }>;
     closed: Atomic<i64>;
     failure: Lock<Error[]>;
     cancel: Lock<((reason: string) => void)[]>;
-    wake: Lock<Channel<boolean>[]>;
     unread: Atomic<i64>;
     turn: Semaphore;
   }>;
@@ -1141,11 +1139,10 @@ class ReadableStreamDefaultController<T> {
     state: shared<{
       source: Lock<Dyn<AsyncGenerator<T>>[]>;
       locked: Atomic<i64>;
-      items: Lock<T[]>;
+      queue: Lock<{ items: T[]; wake: Channel<T[]>[] }>;
       closed: Atomic<i64>;
       failure: Lock<Error[]>;
       cancel: Lock<((reason: string) => void)[]>;
-      wake: Lock<Channel<boolean>[]>;
       unread: Atomic<i64>;
       turn: Semaphore;
     }>,
@@ -1165,29 +1162,32 @@ class ReadableStreamDefaultController<T> {
 
   // enqueue for a transform, whose reader may cancel at any time: false when the stream is closed.
   __offer(chunk: T): boolean {
-    // The queue's lock is held from the check to the push, and by close, so a value is either
-    // read or refused.
+    // The queue's lock is held from the check to the handoff or push, and by close, so a value
+    // either goes directly to a waiting read, is queued, or is refused.
     const state = this.state.clone();
-    const open = this.state.items.update((xs) => {
-      if (state.closed.load() !== 0) return false;
+    const sent = this.state.queue.update((q): { ok: boolean; wake: Channel<T[]> | null; direct: T[] } => {
+      if (state.closed.load() !== 0) return { ok: false, wake: null, direct: [] };
+      const woken = q.wake.pop();
+      if (woken !== null) return { ok: true, wake: woken, direct: [chunk] };
       state.unread.add(1);
-      xs.push(chunk);
-      return true;
+      q.items.push(chunk);
+      return { ok: true, wake: null, direct: [] };
     });
-    // With the queue's lock let go: a debug build keeps every pair of locks taken together.
-    if (open) this.__wake(true);
-    return open;
+    // Settle outside the queue's lock so no two locks are held together.
+    if (sent.wake !== null) sent.wake.settle(sent.direct);
+    return sent.ok;
   }
 
   // Asks the stream to close once what is queued has been read, as WHATWG's close does: until
   // then an error still wins. A stream already closing, closed or errored stays as it is.
   close() {
     const state = this.state.clone();
-    this.state.items.update((_xs) => {
+    const woken = this.state.queue.update((q) => {
       if (state.closed.compareExchange(0, 1) === 0 && state.unread.load() === 0)
         state.closed.compareExchange(1, 3);
+      return q.wake.pop();
     });
-    this.__wake(false);
+    if (woken !== null) woken.close();
   }
 
   // Ends the stream with an error, which its reader's next read throws; only a stream not yet
@@ -1202,7 +1202,7 @@ class ReadableStreamDefaultController<T> {
       f.push(e);
       return true;
     });
-    if (errored) this.__wake(false);
+    if (errored) this.__wakeClose();
   }
 
   // ReadableStream's __cancel, for what must not hold the stream.
@@ -1216,7 +1216,7 @@ class ReadableStreamDefaultController<T> {
     const cancel = mine ? this.state.cancel.update((c) => c.pop()) : null;
     if (open && cancel !== null) cancel(reason);
     const _source = this.state.source.update((s) => s.pop());
-    this.__wake(false);
+    this.__wakeClose();
   }
 
   // The generator a read took out, unless the stream was cancelled since: __cancel says so before
@@ -1240,12 +1240,23 @@ class ReadableStreamDefaultController<T> {
     return new ReadableStreamDefaultController<T>(this.state.clone());
   }
 
-  // Everything queued, taken out last first, so the reader pops them in order.
-  __drain(): T[] {
-    return this.state.items.update((xs) => {
-      let out: T[] = [];
-      while (xs.length > 0) out.push(xs.pop() as T);
-      return out;
+  // Atomically takes queued items, stops on close/error, or registers a waiter channel before
+  // pull runs so an enqueue followed immediately by error hands the value directly to this read.
+  __takeOrWait(): { items: T[]; waiter: Channel<T[]> | null } {
+    const state = this.state.clone();
+    return this.state.queue.update((q): { items: T[]; waiter: Channel<T[]> | null } => {
+      const closed = state.closed.load();
+      if (closed === 2) return { items: [], waiter: null };
+      if (q.items.length > 0) {
+        let out: T[] = [];
+        while (q.items.length > 0) out.push(q.items.pop() as T);
+        return { items: out, waiter: null };
+      }
+      if (closed !== 0) return { items: [], waiter: null };
+      const waiter = new Channel<T[]>(1);
+      while (q.wake.length > 0) q.wake.pop();
+      q.wake.push(waiter.clone());
+      return { items: [], waiter };
     });
   }
 
@@ -1258,30 +1269,14 @@ class ReadableStreamDefaultController<T> {
   // Under the queue's lock, as an enqueue and a close are, so neither comes between the two.
   __took() {
     const state = this.state.clone();
-    this.state.items.update((_xs) => {
+    this.state.queue.update((_q) => {
       if (state.unread.sub(1) === 1) state.closed.compareExchange(1, 3);
     });
   }
 
-  __empty(): boolean {
-    return this.state.items.update((xs) => xs.length === 0);
-  }
-
-  // A one-shot channel the next enqueue settles with true, and a close, an error or a cancel with
-  // false, replacing any earlier.
-  __waiter(): Channel<boolean> {
-    const waiter = new Channel<boolean>(1);
-    const kept = waiter.clone();
-    this.state.wake.update((w) => {
-      while (w.length > 0) w.pop();
-      w.push(kept);
-    });
-    return waiter;
-  }
-
-  __wake(given: boolean) {
-    const woken = this.state.wake.update((w) => w.pop());
-    if (woken !== null) woken.settle(given);
+  __wakeClose() {
+    const woken = this.state.queue.update((q) => q.wake.pop());
+    if (woken !== null) woken.close();
   }
 }
 
@@ -1296,36 +1291,34 @@ async function* __streamPulled<T>(
 ): AsyncGenerator<T> {
   if (start !== null) start(controller.__copy());
   let queued: T[] = [];
-  // Whether the next value was given to a read that waited for it.
-  let given = false;
   while (true) {
-    // Looked at before the queue: nothing is enqueued once it is closed, so a queue found empty
-    // after it has no value left to come.
-    const closed = controller.__closed();
-    if (queued.length === 0) queued = controller.__drain();
     if (queued.length > 0) {
       // An error drops what was queued, the batch taken out included.
-      if (!given && controller.__closed() === 2) {
+      if (controller.__closed() === 2) {
         controller.__tell(failure);
         return;
       }
-      given = false;
       controller.__took();
       yield queued.pop() as T;
       continue;
     }
-    if (closed !== 0) {
+    const step = controller.__takeOrWait();
+    if (step.items.length > 0) {
+      queued = step.items;
+      continue;
+    }
+    if (step.waiter === null) {
       controller.__tell(failure);
       return;
     }
+    // The waiter is already registered before pull runs, so an enqueue inside pull (or from a
+    // spawned task) hands its value straight to this read even if error() follows immediately.
     if (pull !== null) pull(controller.__copy());
-    // The waiter is in place before the queue is looked at, so an enqueue from another task
-    // between the two still wakes it.
-    const waiter = controller.__waiter();
-    // A value found, or enqueued since the waiter was there, is given to the read, so an error that
-    // follows doesn't take it back.
-    if (controller.__closed() !== 0) given = waiter.tryReceive() === true;
-    else if (!controller.__empty()) given = true;
-    else given = (await waiter.receive()) === true;
+    let got = await step.waiter.receive();
+    if (got === null || got.length === 0) {
+      controller.__tell(failure);
+      return;
+    }
+    yield got.pop() as T;
   }
 }

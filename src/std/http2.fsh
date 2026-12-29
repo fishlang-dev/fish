@@ -854,34 +854,111 @@ class Http2 {
     );
   }
 
-  // A request from a stream's fields, or null when its pseudo-headers aren't a request's.
+  // Connection-specific headers forbidden on incoming HTTP/2 requests and trailers (RFC 9113 8.2.2).
+  static forbiddenRequestField(name: string, value: string): boolean {
+    return (
+      name === "connection" ||
+      name === "keep-alive" ||
+      name === "proxy-connection" ||
+      name === "transfer-encoding" ||
+      name === "upgrade" ||
+      (name === "te" && value !== "trailers")
+    );
+  }
+
+  static hasEdgeSpace(value: string): boolean {
+    return (
+      value.length > 0 &&
+      (value.startsWith(" ") ||
+        value.startsWith("\t") ||
+        value.endsWith(" ") ||
+        value.endsWith("\t"))
+    );
+  }
+
+  static validTrailers(fields: Ref<string[]>): boolean {
+    for (let i: usize = 0; i + 1 < fields.length; i += 2) {
+      const name = fields[i];
+      const value = fields[i + 1];
+      if (
+        name.length === 0 ||
+        name.startsWith(":") ||
+        name !== name.toLowerCase() ||
+        !Http1.isToken(name)
+      )
+        return false;
+      if (Http1.hasBreak(value) || Http2.hasEdgeSpace(value)) return false;
+      if (Http2.forbiddenRequestField(name, value)) return false;
+    }
+    return true;
+  }
+
+  // A request from a stream's fields, or null when its headers aren't a valid HTTP/2 request.
   static request(
     fields: Ref<string[]>,
     host: string,
     secure: boolean,
     signal: AbortSignal,
+    bodyLength: i64,
   ): Request | null {
     let method = "";
     let path = "";
     let authority = "";
+    let seenMethod = false;
+    let seenPath = false;
+    let seenScheme = false;
+    let seenAuthority = false;
+    let seenRegular = false;
+    let expectedLength: i64 = -1;
     let headers = new Headers();
     for (let i: usize = 0; i + 1 < fields.length; i += 2) {
       const name = fields[i];
       const value = fields[i + 1];
-      if (Http1.hasBreak(value) || name.length === 0) return null;
-      if (name === ":method") method = value;
-      else if (name === ":path") path = value;
-      else if (name === ":authority") authority = value;
-      else if (name === ":scheme") {
-      } else if (
-        name.startsWith(":") ||
-        name !== name.toLowerCase() ||
-        !Http1.isToken(name)
+      if (
+        Http1.hasBreak(value) ||
+        Http2.hasEdgeSpace(value) ||
+        name.length === 0
       )
         return null;
-      else headers.append(name, value);
+      if (name.startsWith(":")) {
+        if (seenRegular) return null;
+        if (name === ":method") {
+          if (seenMethod) return null;
+          seenMethod = true;
+          method = value;
+        } else if (name === ":path") {
+          if (seenPath) return null;
+          seenPath = true;
+          path = value;
+        } else if (name === ":authority") {
+          if (seenAuthority) return null;
+          seenAuthority = true;
+          authority = value;
+        } else if (name === ":scheme") {
+          if (seenScheme || value.length === 0 || !Http1.isToken(value))
+            return null;
+          seenScheme = true;
+        } else return null;
+      } else {
+        seenRegular = true;
+        if (
+          name !== name.toLowerCase() ||
+          !Http1.isToken(name) ||
+          Http2.forbiddenRequestField(name, value)
+        )
+          return null;
+        if (name === "content-length") {
+          const parsed = Http1.digits(value);
+          if (parsed < 0 || (expectedLength >= 0 && expectedLength !== parsed))
+            return null;
+          expectedLength = parsed;
+        }
+        headers.append(name, value);
+      }
     }
+    if (!seenMethod || !seenPath || !seenScheme) return null;
     if (!Http1.isToken(method) || !path.startsWith("/")) return null;
+    if (expectedLength >= 0 && expectedLength !== bodyLength) return null;
     if (authority.length === 0) {
       const named = headers.get("host");
       authority = named !== null ? named : host;
@@ -1343,6 +1420,11 @@ class Http2 {
         } else if (!continuingEnds) {
           code = 1;
           break;
+        } else if (!streams[at as usize].ended && !Http2.validTrailers(fields)) {
+          streams[at as usize].ended = true;
+          Http2.forget(state, f.id);
+          await Http2.queue(out, Http2.reset(f.id, 1), gone);
+          continue;
         }
         if (streams[at as usize].ended) {
           if (pace.over(20)) {
@@ -1546,6 +1628,7 @@ class Http2 {
       host,
       limits.secure,
       streams[at as usize].client.signal.clone(),
+      streams[at as usize].body.length as i64,
     );
     streams[at as usize].fields = [];
     if (req === null) {
