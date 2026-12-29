@@ -2421,11 +2421,12 @@ async function* __streamDyn(
 // caller looks at the origin for. When maxBytes > 0, stops once exceeded and returns null.
 async function __streamBytes(
   stream: ReadableStream<u8[]>,
-  maxBytes: i64 = 0,
+  maxBytes?: i64,
 ): Promise<u8[] | null> {
+  const limit = maxBytes ?? 0;
   let out: u8[] = [];
   for await (const chunk of stream.__values()) {
-    if (maxBytes > 0 && ((out.length + chunk.length) as i64) > maxBytes)
+    if (limit > 0 && ((out.length + chunk.length) as i64) > limit)
       return null;
     for (const b of chunk) out.push(b);
   }
@@ -2437,14 +2438,15 @@ type __bodyRead = { bytes: u8[]; broken: string | null };
 
 async function __bodyRest(
   stream: ReadableStream<u8[]>,
-  maxBytes: i64 = 0,
+  maxBytes?: i64,
 ): Promise<__bodyRead> {
+  const limit = maxBytes ?? 0;
   const origin = stream.__origin();
-  const bytes = await __streamBytes(stream, maxBytes);
+  const bytes = await __streamBytes(stream, limit);
   if (bytes === null)
     return {
       bytes: [],
-      broken: "the response's body is over " + String(maxBytes) + " bytes",
+      broken: "the response's body is over " + String(limit) + " bytes",
     };
   return { bytes, broken: __streamBroken(origin) };
 }
@@ -2453,12 +2455,13 @@ async function __bodyRest(
 // rather than pass a part of itself off as the whole.
 async function __streamWhole(
   stream: ReadableStream<u8[]>,
-  maxBytes: i64 = 0,
+  maxBytes?: i64,
 ): Promise<u8[]> {
+  const limit = maxBytes ?? 0;
   const origin = stream.__origin();
-  const bytes = await __streamBytes(stream, maxBytes);
+  const bytes = await __streamBytes(stream, limit);
   if (bytes === null)
-    panic("the response's body is over " + String(maxBytes) + " bytes");
+    panic("the response's body is over " + String(limit) + " bytes");
   __bodyUnbroken(origin);
   return bytes;
 }
@@ -2478,7 +2481,7 @@ function __bodyUnbroken(origin: Ref<__streamOrigin>) {
 // A body's bytes for json(), which can throw where its stream failed.
 async function __streamJson(
   stream: ReadableStream<u8[]>,
-  maxBytes: i64 = 0,
+  maxBytes?: i64,
 ): Promise<u8[]> throws JsonError {
   const read = await __bodyRest(stream, maxBytes);
   if (read.broken !== null)
@@ -7471,8 +7474,9 @@ class Http1 {
     head: boolean,
     signal: AbortSignal,
     start?: u8[],
-    maxBytes: i64 = 0,
+    maxBytes?: i64,
   ): Promise<{ res: Response; old: boolean }> throws IoError | AbortError {
+    const limit = maxBytes ?? 0;
     const h = await Http1.receiveHead(conn, signal.clone(), start);
     let buffer = h.rest;
     const headers = h.headers;
@@ -7482,14 +7486,14 @@ class Http1 {
     if (head || status < 200 || status === 204 || status === 304) {
       body = [];
     } else if (coding !== null && Http1.hasToken(coding, "chunked")) {
-      body = await Http1.chunked(conn, buffer, signal, maxBytes);
+      body = await Http1.chunked(conn, buffer, signal, limit);
     } else if (coding === null && headers.has("content-length")) {
       const length = Http1.contentLength(headers);
       if (length < 0)
         throw new IoError("the response's Content-Length isn't a number");
-      if (maxBytes > 0 && length > maxBytes)
+      if (limit > 0 && length > limit)
         throw new IoError(
-          "the response's body is over " + String(maxBytes) + " bytes",
+          "the response's body is over " + String(limit) + " bytes",
         );
       while ((buffer.length as i64) < length) {
         const got = await Http1.more(conn, signal, "the response's body ended");
@@ -7499,16 +7503,16 @@ class Http1 {
       body.splice(length);
     } else {
       body = buffer;
-      if (maxBytes > 0 && (body.length as i64) > maxBytes)
+      if (limit > 0 && (body.length as i64) > limit)
         throw new IoError(
-          "the response's body is over " + String(maxBytes) + " bytes",
+          "the response's body is over " + String(limit) + " bytes",
         );
       while (true) {
         const got = await conn.read(16384, signal.clone());
         if (got.length === 0) break;
-        if (maxBytes > 0 && ((body.length + got.length) as i64) > maxBytes)
+        if (limit > 0 && ((body.length + got.length) as i64) > limit)
           throw new IoError(
-            "the response's body is over " + String(maxBytes) + " bytes",
+            "the response's body is over " + String(limit) + " bytes",
           );
         for (const b of got) body.push(b);
       }
@@ -7526,8 +7530,9 @@ class Http1 {
     conn: Ref<TcpStream>,
     start: u8[],
     signal: Ref<AbortSignal>,
-    maxBytes: i64 = 0,
+    maxBytes?: i64,
   ): Promise<u8[]> throws IoError | AbortError {
+    const limit = maxBytes ?? 0;
     let buffer = start;
     let body: u8[] = [];
     let at: i64 = 0;
@@ -7563,9 +7568,9 @@ class Http1 {
         await Http1.trailers(conn, buffer, at, signal);
         return body;
       }
-      if (maxBytes > 0 && (body.length as i64) + size > maxBytes)
+      if (limit > 0 && (body.length as i64) + size > limit)
         throw new IoError(
-          "the response's body is over " + String(maxBytes) + " bytes",
+          "the response's body is over " + String(limit) + " bytes",
         );
       while ((buffer.length as i64) < at + size + 2) {
         const got = await Http1.more(

@@ -1949,8 +1949,9 @@ class Http2 {
     headers: Ref<Headers>,
     body: Ref<u8[]>,
     signal: AbortSignal,
-    maxBytes: i64 = 0,
+    maxBytes?: i64,
   ): Promise<__h2Reply> throws IoError | AbortError {
+    const limit = maxBytes ?? 0;
     let status: i64 = 0;
     let fields = new Headers();
     let trailers = new Headers();
@@ -1969,9 +1970,9 @@ class Http2 {
         status = ev.status;
         fields = ev.headers;
       } else if (ev.kind === 2) {
-        if (maxBytes > 0 && ((data.length + ev.data.length) as i64) > maxBytes)
+        if (limit > 0 && ((data.length + ev.data.length) as i64) > limit)
           throw new IoError(
-            "the response's body is over " + String(maxBytes) + " bytes",
+            "the response's body is over " + String(limit) + " bytes",
           );
         Http1.append(data, ev.data);
       } else if (ev.kind === 3) {
