@@ -3606,6 +3606,8 @@ export class Builtins<C extends Context> {
     // `fsh_rt_tls_session` lays it out.
     if (callee.name === "protocol" || callee.name === "tlsSession")
       return { type: "string", what: `'${callee.name}'` };
+    if (callee.name === "isQuiet")
+      return { type: "boolean", what: "'isQuiet'" };
     if (
       callee.name === "startTls" ||
       callee.name === "listenTls" ||

@@ -688,10 +688,8 @@ export macro function service(input: AstStmt, fullName: string): Ast[] {
     if (m.streams) {
       made = quote`class X {
         async *${method.clone()}(this: Ref<this>, request: Ref<${m.request.clone()}>): AsyncGenerator<${m.reply.clone()}> throws GrpcError | IoError | AbortError {
-          const replies = await grpcServerStream(this.url, ${path.clone()}, request.toBinary());
-          for (const bytes of replies.messages) yield ${replyClass.clone()}.fromBinary(bytes.clone());
-          const status = replies.status;
-          if (status !== null) throw status;
+          for await (const bytes of grpcServerStream(this.url, ${path.clone()}, request.toBinary()))
+            yield ${replyClass.clone()}.fromBinary(bytes);
         }
       }`;
       call = quote`if (${ident("grpcMethod")} === ${wire.clone()}) {
@@ -970,13 +968,105 @@ async function grpcUnary(
   return first;
 }
 
-async function grpcServerStream(
+// Streams reply messages as their gRPC frames complete over HTTP/2, then checks grpc-status.
+async function* grpcServerStream(
   url: string,
   path: string,
   message: u8[],
-): Promise<GrpcReplies> throws GrpcError | IoError | AbortError {
-  const replies = await grpcCall(url, path, message);
-  return replies;
+): AsyncGenerator<u8[]> throws GrpcError | IoError | AbortError {
+  const u = grpcURL(url);
+  if (u instanceof GrpcError) throw u;
+  const secure = u.protocol === "https:";
+  if (!secure && u.protocol !== "http:")
+    throw new GrpcError(
+      3,
+      "a gRPC URL starts with http:// or https://, not " + u.protocol,
+    );
+  const host = u.hostname.startsWith("[")
+    ? u.hostname.slice(1, (u.hostname.length as i64) - 1)
+    : u.hostname;
+  const port =
+    u.port.length === 0 ? (secure ? 443 : 80) : (parseInt(u.port) ?? 80);
+  const signal = new AbortController().signal;
+  const conn = await TcpStream.connect(host, port, signal.clone());
+  if (secure) {
+    const chosen = await __tlsClientOffering(
+      conn,
+      host,
+      "",
+      "h2",
+      signal.clone(),
+    );
+    if (chosen !== "h2")
+      throw new GrpcError(
+        14,
+        "the server at " + u.host + " didn't agree to HTTP/2, which gRPC needs",
+      );
+  }
+  let headers = new Headers();
+  headers.set("content-type", "application/grpc");
+  headers.set("te", "trailers");
+  const body = grpcFrame(message);
+  let resHeaders = new Headers();
+  let trailers = new Headers();
+  let pending: u8[] = [];
+  for await (const ev of __h2ExchangeStream(
+    conn,
+    secure ? "https" : "http",
+    "POST",
+    u.host,
+    path.clone(),
+    headers,
+    body,
+    signal,
+  )) {
+    if (ev.kind === 1) {
+      if (ev.status !== 200)
+        throw new GrpcError(
+          ev.status === 404 ? 12 : 14,
+          "the server answered " +
+            path +
+            " with HTTP status " +
+            String(ev.status),
+        );
+      resHeaders = ev.headers;
+    } else if (ev.kind === 2) {
+      for (const b of ev.data) pending.push(b);
+      while (pending.length >= 5) {
+        if (pending[0] !== 0)
+          throw new GrpcError(12, "compressed gRPC messages aren't supported");
+        const n = (((pending[1] as i64) << 24) |
+          ((pending[2] as i64) << 16) |
+          ((pending[3] as i64) << 8) |
+          (pending[4] as i64)) as usize;
+        if (pending.length < 5 + n) break;
+        const msg = pending.slice(5, (5 + n) as i64);
+        pending = pending.splice((5 + n) as i64);
+        yield msg;
+      }
+    } else if (ev.kind === 3) {
+      trailers = ev.headers;
+    }
+  }
+  if (pending.length > 0)
+    throw new GrpcError(13, "a gRPC message's frame is cut short");
+  const said =
+    trailers.get("grpc-status") ?? resHeaders.get("grpc-status");
+  if (said === null)
+    throw new GrpcError(
+      13,
+      "the server's reply to " + path + " has no grpc-status",
+    );
+  const code = parseInt(said) ?? 2;
+  if (code !== 0)
+    throw new GrpcError(
+      code,
+      grpcUnescape(
+        trailers.get("grpc-message") ??
+          resHeaders.get("grpc-message") ??
+          "",
+      ),
+    );
 }
 
 type GrpcTable = { services: Lock<GrpcService[]> };

@@ -314,6 +314,8 @@ typedef struct fsh_tls_ops {
   void (*release)(fsh_socket *s);
   // Sends close_notify ahead of the write half's FIN, when it can without waiting.
   void (*shutdown)(fsh_socket *s);
+  // Non-blocking check that an idle TLS stream is still open with no buffered or incoming data.
+  int (*quiet)(fsh_socket *s);
 } fsh_tls_ops;
 
 // Linux marks a new socket close-on-exec as it makes it, so a child spawned on another thread

@@ -195,7 +195,29 @@ static void fsh_tls_shutdown(fsh_socket *s) {
   pthread_mutex_unlock(&t->lock);
 }
 
-static const fsh_tls_ops fsh_tls_calls = { fsh_tls_read, fsh_tls_write, fsh_tls_accepted, fsh_tls_release, fsh_tls_shutdown };
+// Non-blocking check that an idle TLS stream is still open with no buffered or incoming
+// application data: SSL_peek transparently consumes post-handshake records such as TLS 1.3
+// NewSessionTicket without returning them as data.
+static int fsh_tls_quiet(fsh_socket *s) {
+  fsh_tls *t = s->tls;
+  if (!t || !t->ssl) return 0;
+  pthread_mutex_lock(&t->lock);
+  int ok = 0;
+  if (t->ssl && !(SSL_get_shutdown(t->ssl) & SSL_RECEIVED_SHUTDOWN) && !SSL_has_pending(t->ssl)) {
+    char b;
+    sigset_t before;
+    FSH_TLS_QUIET(before);
+    int n = SSL_peek(t->ssl, &b, 1);
+    int err = n <= 0 ? SSL_get_error(t->ssl, n) : SSL_ERROR_NONE;
+    ERR_clear_error();
+    FSH_TLS_LOUD(before);
+    ok = (n < 0 && err == SSL_ERROR_WANT_READ && !(SSL_get_shutdown(t->ssl) & SSL_RECEIVED_SHUTDOWN));
+  }
+  pthread_mutex_unlock(&t->lock);
+  return ok;
+}
+
+static const fsh_tls_ops fsh_tls_calls = { fsh_tls_read, fsh_tls_write, fsh_tls_accepted, fsh_tls_release, fsh_tls_shutdown, fsh_tls_quiet };
 
 static SSL_CTX *fsh_tls_context(int server) {
   SSL_CTX *ctx = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
