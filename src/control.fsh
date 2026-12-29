@@ -47,6 +47,7 @@ import { unsatisfied } from "./interfaces.fsh";
 import { Registry } from "./registry.fsh";
 import {
   ASYNC_DISPOSE,
+  DISPOSE,
   LIVE,
   ANY_REGEX,
   type UnionType,
@@ -102,6 +103,7 @@ import {
 // Statements: each statement's check, statement lists and the `using` bindings they dispose of.
 export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   host: Mut<H>;
+  private syncDisposed = new Set<LocalId>();
 
   constructor(host: Mut<H>) {
     this.host = host;
@@ -276,7 +278,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   /** @throws {CompileError} */
   private awaitedFrom(this: Mut<this>, list: Mut<Stmt[]>, i: usize): void {
     const s: Ref<Stmt> = list[i]!;
-    if (s.kind !== "let" || s.keyword !== "await using") return;
+    if (s.kind !== "let" || !isUsing(s.keyword)) return;
+    if (s.keyword === "using" && this.host.state.awaited.length === 0) return;
     const d: Ref<Declarator> = s.declarations[0]!;
     const local = this.host.locals().get(s);
     if (local === undefined || d.target.kind !== "ident") return;
@@ -293,6 +296,10 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     };
     const at = { start: s.start, end: s.end };
     this.host.state.awaited.push({ ...bound });
+    if (s.keyword === "using") {
+      this.syncDisposed.add(local);
+      return;
+    }
     // A list checked again holds what its first check added.
     if (
       i + 1 < list.length &&
@@ -480,6 +487,85 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     return out;
   }
 
+  // Disposes a `using` binding synchronously before an outer `await using` disposer runs, clearing
+  // its liveness marker first so leaving the scope afterwards does not dispose it a second time.
+  private syncDisposal(this: Mut<this>, a: Ref<Awaited>, at: Ref<Span>): Stmt {
+    const live: Expr = {
+      id: nextId(this.host.cx.tables.ids),
+      kind: "member",
+      object: this.host.partIdent(a.name, at),
+      name: LIVE,
+      optional: false,
+      start: at.start,
+      end: at.end,
+    };
+    const clear: Expr = {
+      id: nextId(this.host.cx.tables.ids),
+      kind: "assign",
+      op: "=",
+      target: {
+        id: nextId(this.host.cx.tables.ids),
+        kind: "member",
+        object: this.host.partIdent(a.name, at),
+        name: LIVE,
+        optional: false,
+        start: at.start,
+        end: at.end,
+      },
+      value: {
+        id: nextId(this.host.cx.tables.ids),
+        kind: "bool",
+        value: false,
+        start: at.start,
+        end: at.end,
+      },
+      start: at.start,
+      end: at.end,
+    };
+    const call: Expr = {
+      id: nextId(this.host.cx.tables.ids),
+      kind: "call",
+      callee: {
+        id: nextId(this.host.cx.tables.ids),
+        kind: "member",
+        object: this.host.partIdent(a.name, at),
+        name: DISPOSE,
+        optional: false,
+        start: at.start,
+        end: at.end,
+      },
+      typeArgs: [],
+      args: [],
+      optional: false,
+      start: at.start,
+      end: at.end,
+    };
+    return {
+      id: nextId(this.host.cx.tables.ids),
+      kind: "if",
+      cond: live,
+      then: [
+        {
+          id: nextId(this.host.cx.tables.ids),
+          kind: "expr",
+          expr: clear,
+          start: at.start,
+          end: at.end,
+        },
+        {
+          id: nextId(this.host.cx.tables.ids),
+          kind: "expr",
+          expr: call,
+          start: at.start,
+          end: at.end,
+        },
+      ],
+      else: undefined,
+      start: at.start,
+      end: at.end,
+    };
+  }
+
   // A `return`, `break` or `continue` at `i` in a list, before it is checked: one that leaves the
   // scope of `await using` bindings first awaits their disposers, innermost first, a returned
   // value computed before them and held in a variable. The statements go before it in the list,
@@ -491,7 +577,15 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     if (s.kind !== "return" && s.kind !== "break" && s.kind !== "continue")
       return;
     // A list checked again holds what its first check added.
-    if (i > 0 && endsAwaited(list[i - 1]!)) return;
+    const prev: Ref<Stmt> | undefined = i > 0 ? list[i - 1]! : undefined;
+    if (
+      prev !== undefined &&
+      (endsAwaited(prev) ||
+        (prev.kind === "if" &&
+          prev.cond.kind === "member" &&
+          prev.cond.name === LIVE))
+    )
+      return;
     // A jump leaves the bindings declared inside its target, and a `return` all of them, unless
     // it is in a match arm, which it gives a value and never leaves.
     let from = this.host.state.awaited.length;
@@ -507,10 +601,18 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         from--;
     } else if (!this.host.state.targets.some((t) => t.kind === "arm")) from = 0;
     if (from === this.host.state.awaited.length) return;
+    let hasAsync = false;
+    for (let k = from; k < this.host.state.awaited.length; k++)
+      if (!this.syncDisposed.has(this.host.state.awaited[k]!.local))
+        hasAsync = true;
+    if (!hasAsync) return;
     const at = { start: s.start, end: s.end };
     for (let k = from; k < this.host.state.awaited.length; k++) {
       const a: Awaited = { ...this.host.state.awaited[k]! };
-      if (this.host.state.finalizing > a.finalizing)
+      if (
+        !this.syncDisposed.has(a.local) &&
+        this.host.state.finalizing > a.finalizing
+      )
         throw catalogued(
           "E0412",
           "control.awaitUsingLeavesFinally",
@@ -578,7 +680,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       };
     for (let k = this.host.state.awaited.length; k > from; k--) {
       const leaving: Awaited = { ...this.host.state.awaited[k - 1]! };
-      made.push(this.unlessStarted(leaving, at));
+      made.push(
+        this.syncDisposed.has(leaving.local)
+          ? this.syncDisposal(leaving, at)
+          : this.unlessStarted(leaving, at),
+      );
     }
     made.push(exit);
     list.splice(i as i64, 1);
@@ -2133,10 +2239,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             };
             const proven = this.host.proves(compared);
             tested = proven.yes;
-            rest =
-              rest === undefined
-                ? proven.no
-                : meet(this.host.cx.tables.typing, rest, proven.no);
+            if (defaults.length > 0)
+              rest =
+                rest === undefined
+                  ? proven.no
+                  : meet(this.host.cx.tables.typing, rest, proven.no);
           } else if (rest !== undefined)
             tested = new Map<string, Type>([...rest]);
           const reaching: Facts =
@@ -2185,8 +2292,16 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         let body: Ref<Stmt> = s.body;
         while (body.kind === "labeled") body = labeledOf(body);
         // A jump straight after a label is in no list, so nothing could be put before it.
+        let lastAsync: string | undefined = undefined;
+        for (let k = this.host.state.awaited.length; k > 0; k--) {
+          const entry: Ref<Awaited> = this.host.state.awaited[k - 1]!;
+          if (!this.syncDisposed.has(entry.local)) {
+            lastAsync = entry.name;
+            break;
+          }
+        }
         if (
-          this.host.state.awaited.length > 0 &&
+          lastAsync !== undefined &&
           (body.kind === "return" ||
             body.kind === "break" ||
             body.kind === "continue")
@@ -2194,7 +2309,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           throw catalogued(
             "E0412",
             "control.awaitUsingAfterLabel",
-            [body.kind, this.host.state.awaited.at(-1)!.name, s.label],
+            [body.kind, lastAsync, s.label],
             body.start,
             body.end,
           );

@@ -22,6 +22,43 @@ function main() {
   console.log(o!);
 }
 // panic: called `Option::unwrap()` on a `None` value
+// case: panic_abort_using_no_dispose
+// mode: abort
+// expect: before
+// panic: aborting
+class Guard {
+  [Symbol.dispose](): void {
+    console.log("disposed");
+  }
+}
+function main() {
+  using _g = new Guard();
+  console.log("before");
+  panic("aborting");
+}
+// case: panic_abort_spawn_join
+// mode: abort
+// panic: task boom
+async function boom(): Promise<i64> {
+  await yieldNow();
+  panic("task boom");
+}
+async function main() {
+  try {
+    await spawn(boom()).join();
+  } catch (_e) {
+    console.log("caught");
+  }
+}
+// case: panic_abort_release
+// mode: abort
+// mode: release
+// expect: before
+// panic: release abort
+function main() {
+  console.log("before");
+  panic("release abort");
+}
 // spec: errors.abort normative
 // case: panic_bounds_unwind
 function at(s: string, i: usize): string {

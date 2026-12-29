@@ -1,6 +1,6 @@
 import { walkWhile, type AnyNode } from "./nodes.fsh";
 import { needsOtherStd } from "./std.fsh";
-import { parse, type ClassMember, type Stmt } from "./parser.fsh";
+import { parse, type ClassMember, type Stmt, type TypeNode } from "./parser.fsh";
 import { holdsNode } from "./nodes.fsh";
 
 // What an edit to one file changed: the bodies whose text did, numbered in the order the file
@@ -63,6 +63,7 @@ export function classified(before: string, after: string): Edit {
   };
   let std = false;
   let getters = false;
+  let unknownDefault = false;
   try {
     const [old, edited] = [
       parse(before, { last: 0 }),
@@ -72,6 +73,7 @@ export function classified(before: string, after: string): Edit {
     now = cut(after, edited);
     std = needsOtherStd(old, edited) || needsOtherStd(edited, old);
     getters = gettersIn(old) !== gettersIn(edited);
+    unknownDefault = hasUnknownDefault(old) || hasUnknownDefault(edited);
   } catch (_e) {
     // Parsing only throws a CompileError, which the build reports.
     return {
@@ -108,6 +110,14 @@ export function classified(before: string, after: string): Edit {
       changed: [],
       fallback: "the edit adds or drops an object's getter",
     };
+  if (unknownDefault)
+    return {
+      bodies: [],
+      methods: false,
+      moves: [],
+      changed: [],
+      fallback: "the file has a default for an unknown parameter",
+    };
   let changed: Changed[] = [];
   let bodies: usize[] = [];
   let methods = false;
@@ -134,6 +144,15 @@ export function classified(before: string, after: string): Edit {
       moves.push([a, b, x]);
   }
   return { bodies, methods, moves, changed, fallback: undefined };
+}
+
+// Whether the file has a parameter of type `unknown` with a default value.
+function hasUnknownDefault(statements: Ref<Stmt[]>): boolean {
+  return holdsNode({ of: "stmts", node: statements }, (n) => {
+    if (n.of !== "param" || n.node.default === undefined) return false;
+    const t: Ref<TypeNode | undefined> = n.node.type;
+    return t !== undefined && t.kind === "ref" && t.name === "unknown";
+  });
 }
 
 // The names of the getters a file's object literals have, as one text to compare.

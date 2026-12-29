@@ -753,7 +753,10 @@ async function reading(
         }
       }
     }
-  } catch (_e) {}
+  } catch (_e) {
+  } finally {
+    stream.shutdown("both");
+  }
   // Before the routes go, so a channel made after this finds why.
   const why: Ended = { code: code, text: text.clone() };
   state.ended.update((e) => e.push(why));

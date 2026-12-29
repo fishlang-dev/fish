@@ -296,7 +296,7 @@ const char *fsh_rt_getenv(const char *name) {
   if (value) {
     size_t size = strlen(value) + 1;
     if (size > fsh_env_capacity) {
-      fsh_env_value = realloc(fsh_env_value, size);
+      fsh_env_value = fsh_xrealloc(fsh_env_value, size);
       fsh_env_capacity = size;
     }
     memcpy(fsh_env_value, value, size);
@@ -332,7 +332,7 @@ int64_t fsh_rt_env_count(void) {
   fsh_env_hold();
   int64_t n = 0;
   while (environ[n]) n++;
-  fsh_env_entries = malloc((n + 1) * sizeof(char *));
+  fsh_env_entries = fsh_xmalloc((n + 1) * sizeof(char *));
   for (int64_t i = 0; i < n; i++) fsh_env_entries[i] = strdup(environ[i]);
   fsh_env_release();
   fsh_env_entry_count = n;
@@ -728,8 +728,7 @@ static void fsh_stdin_more(void) {
   }
   if (fsh_stdin_cap - fsh_stdin_len < 65536) {
     fsh_stdin_cap = fsh_stdin_cap * 2 + 65536;
-    fsh_stdin_buf = realloc(fsh_stdin_buf, fsh_stdin_cap);
-    if (!fsh_stdin_buf) fsh_rt_panic("out of memory reading standard input\n");
+    fsh_stdin_buf = fsh_xrealloc(fsh_stdin_buf, fsh_stdin_cap);
   }
   // Only a reading thread moves the buffer or writes past len, so this place stays its own.
   uint8_t *at = fsh_stdin_buf + fsh_stdin_len;
@@ -1052,7 +1051,7 @@ void fsh_rt_exit_hook(void *block, void **vtable, int32_t before) {
   fsh_exit_hooks_end = fsh_exit_hooks_drop;
   if (fsh_exit_hook_count == fsh_exit_hook_capacity) {
     fsh_exit_hook_capacity = fsh_exit_hook_capacity ? fsh_exit_hook_capacity * 2 : 4;
-    fsh_exit_hooks = realloc(fsh_exit_hooks, fsh_exit_hook_capacity * sizeof(fsh_exit_hook));
+    fsh_exit_hooks = fsh_xrealloc(fsh_exit_hooks, fsh_exit_hook_capacity * sizeof(fsh_exit_hook));
   }
   fsh_exit_hooks[fsh_exit_hook_count++] = (fsh_exit_hook){ block, vtable, before };
   pthread_mutex_unlock(&fsh_exit_hooks_lock);
@@ -1099,10 +1098,10 @@ static _Thread_local int32_t fsh_exit_token = 0;
 static void fsh_halt(void) {
   if (!fsh_token) return;
   pthread_mutex_lock(&fsh_halted_lock);
-  fsh_halted_tokens = realloc(fsh_halted_tokens, (fsh_halted_token_count + 1) * sizeof(int32_t));
+  fsh_halted_tokens = fsh_xrealloc(fsh_halted_tokens, (fsh_halted_token_count + 1) * sizeof(int32_t));
   fsh_halted_tokens[fsh_halted_token_count++] = fsh_token;
   if (fsh_reading_count > 0) {
-    fsh_halted_reads = realloc(fsh_halted_reads, (fsh_halted_read_count + fsh_reading_count) * sizeof(int32_t *));
+    fsh_halted_reads = fsh_xrealloc(fsh_halted_reads, (fsh_halted_read_count + fsh_reading_count) * sizeof(int32_t *));
     memcpy(fsh_halted_reads + fsh_halted_read_count, fsh_reading, fsh_reading_count * sizeof(int32_t *));
     fsh_halted_read_count += fsh_reading_count;
   }

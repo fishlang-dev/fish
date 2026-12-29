@@ -9225,3 +9225,47 @@ function main() {
   for (const r of pool.acquire().names()) seen.push(r);
   console.log(seen.join(","), pool.active);
 }
+
+// case: dispose_subclass_panics_before_base_and_outer
+// expect: body
+// expect: dispose sub s
+// expect: dispose base s
+// expect: dispose outer
+// panic: attempt to divide by zero
+class Outer {
+  [Symbol.dispose](this: Mut<this>): void { console.log("dispose outer"); }
+}
+class Base {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`dispose base ${this.name}`); }
+}
+class Sub extends Base {
+  zero: i64 = 0;
+  constructor(name: string) { super(name); }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(`dispose sub ${this.name}`);
+    console.log(1 / this.zero);
+  }
+}
+function main() {
+  const _outer = new Outer();
+  const _sub = new Sub("s");
+  console.log("body");
+}
+
+// case: dispose_panics_during_active_unwind
+// expect: dispose bad
+// panic: attempt to divide by zero
+class Bad {
+  zero: i64 = 0;
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("dispose bad");
+    console.log(1 / this.zero);
+  }
+}
+function main() {
+  const _b = new Bad();
+  const xs: i64[] = [];
+  console.log(xs[0]!);
+}

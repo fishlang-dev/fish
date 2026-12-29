@@ -835,3 +835,17 @@ function show(level: Level) {
 function main() {
   show("low");
 }
+
+// case: enum_one_member_string_literal
+// error: is not assignable to parameter of type 'Only.A'
+enum Only {
+  A = "a",
+}
+
+function show(x: Only) {
+  console.log(x);
+}
+
+function main() {
+  show("a");
+}

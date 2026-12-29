@@ -36,6 +36,7 @@ type Config = {
 class Conn {
   stream: TcpStream;
   buffer: u8[] = [];
+  at: usize = 0;
 
   constructor(stream: TcpStream) {
     this.stream = stream;
@@ -72,21 +73,121 @@ class Conn {
     return reply;
   }
 
-  // The next reply, an error reply given rather than thrown.
+  // Compacts the read buffer once enough consumed bytes have accumulated.
+  compact(this: Mut<this>): void {
+    if (this.at === this.buffer.length) {
+      this.buffer = [];
+      this.at = 0;
+    } else if (this.at >= 65536 && this.at * 2 >= this.buffer.length) {
+      this.buffer = this.buffer.slice(this.at as i64);
+      this.at = 0;
+    }
+  }
+
+  // Reads another chunk from the server, throwing when the connection ends early.
+  async fill(this: Mut<this>): Promise<void> throws IoError | AbortError {
+    const got = await this.stream.read(65536);
+    if (got.length === 0)
+      throw new IoError("the Redis server closed the connection");
+    for (const b of got) this.buffer.push(b);
+  }
+
+  // The next reply, an error reply given rather than thrown, parsed incrementally across reads.
   async reply(
     this: Mut<this>,
   ): Promise<RedisReply | RedisError> throws IoError | AbortError {
+    let stack: Frame[] = [];
     while (true) {
-      const parsed = parse(this.buffer, 0, 0);
-      if (parsed !== null) {
-        const rest = this.buffer.splice(parsed.next);
-        this.buffer = rest;
-        return parsed.value;
+      let scan = this.at as i64;
+      let end: i64 = -1;
+      while (true) {
+        end = lineEnd(this.buffer, scan);
+        if (end >= 0) break;
+        const n = this.buffer.length as i64;
+        scan = n > (this.at as i64) ? n - 1 : (this.at as i64);
+        await this.fill();
       }
-      const got = await this.stream.read(65536);
-      if (got.length === 0)
-        throw new IoError("the Redis server closed the connection");
-      for (const b of got) this.buffer.push(b);
+      const pos = this.at as i64;
+      const kind = this.buffer[pos as usize];
+      const line = new TextDecoder().decode(this.buffer.slice(pos + 1, end));
+      const next = end + 2;
+      let value: RedisReply | RedisError = null;
+      if (kind === 43) {
+        this.at = next as usize;
+        value = line;
+      } else if (kind === 45) {
+        this.at = next as usize;
+        value = new RedisError(line);
+      } else if (kind === 58) {
+        this.at = next as usize;
+        value = parseInt(line) ?? 0;
+      } else if (kind === 36) {
+        const n = parseInt(line) ?? -1;
+        if (n > MAX_LENGTH)
+          throw new IoError(
+            "the Redis server sent a reply of length " +
+              line +
+              ", over the 1 GiB limit",
+          );
+        if (n < 0) {
+          this.at = next as usize;
+          value = null;
+        } else {
+          this.at = next as usize;
+          this.compact();
+          while ((this.buffer.length as i64) - (this.at as i64) - 2 < n)
+            await this.fill();
+          const start = this.at as i64;
+          value = new TextDecoder().decode(this.buffer.slice(start, start + n));
+          this.at = (start + n + 2) as usize;
+        }
+      } else if (kind === 42) {
+        const n = parseInt(line) ?? -1;
+        if (n > MAX_LENGTH)
+          throw new IoError(
+            "the Redis server sent a reply of length " +
+              line +
+              ", over the 1 GiB limit",
+          );
+        if ((stack.length as i64) >= MAX_DEPTH)
+          throw new IoError(
+            "the Redis server sent a reply nesting over " +
+              String(MAX_DEPTH) +
+              " deep",
+          );
+        this.at = next as usize;
+        if (n < 0) {
+          value = null;
+        } else if (n === 0) {
+          const empty: RedisReply[] = [];
+          value = empty;
+        } else {
+          stack.push({ remaining: n, items: [], failed: null });
+          this.compact();
+          continue;
+        }
+      } else {
+        this.at = next as usize;
+        value = new RedisError(
+          "ERR the server sent a reply this client can't read, starting with byte " +
+            String(kind as i64),
+        );
+      }
+      this.compact();
+      if (stack.length === 0) return value;
+      while (true) {
+        const top = stack.length - 1;
+        if (value instanceof RedisError) stack[top].failed = value;
+        else stack[top].items.push(value);
+        stack[top].remaining -= 1;
+        if (stack[top].remaining > 0) break;
+        const done = stack.pop()!;
+        const failed = done.failed;
+        const completed: RedisReply | RedisError =
+          failed !== null ? failed : done.items;
+        if (stack.length === 0) return completed;
+        value = completed;
+      }
     }
   }
 }
@@ -107,7 +208,11 @@ function encode(args: Ref<string[]>): u8[] {
   return out;
 }
 
-type Parsed = { value: RedisReply | RedisError; next: i64 };
+type Frame = {
+  remaining: i64;
+  items: RedisReply[];
+  failed: RedisError | null;
+};
 
 // Where the line starting at an index ends, at its CR, or -1 when its CR LF hasn't come yet.
 function lineEnd(b: Ref<u8[]>, at: i64): i64 {
@@ -122,70 +227,6 @@ const MAX_LENGTH = 1073741824;
 
 // Arrays nest no deeper than this, so a server can't run the client out of stack.
 const MAX_DEPTH = 512;
-
-// The reply starting at an index and where the next one starts, or null when it hasn't all come.
-// An error inside an array stands for the whole reply, as the client only gives it to throw.
-// ponytail: a reply is parsed again from its start after each read; a parser keeping its place
-// would read a large reply in one pass.
-function parse(
-  b: Ref<u8[]>,
-  at: i64,
-  depth: i64,
-): Parsed | null throws IoError {
-  const end = lineEnd(b, at);
-  if (end < 0) return null;
-  const kind = b[at as usize];
-  const line = new TextDecoder().decode(b.slice(at + 1, end));
-  const next = end + 2;
-  if (kind === 43) return { value: line, next: next };
-  if (kind === 45) return { value: new RedisError(line), next: next };
-  if (kind === 58) return { value: parseInt(line) ?? 0, next: next };
-  if ((kind === 36 || kind === 42) && (parseInt(line) ?? -1) > MAX_LENGTH)
-    throw new IoError(
-      "the Redis server sent a reply of length " +
-        line +
-        ", over the 1 GiB limit",
-    );
-  if (kind === 36) {
-    const n = parseInt(line) ?? -1;
-    if (n < 0) return { value: null, next: next };
-    if ((b.length as i64) - next - 2 < n) return null;
-    return {
-      value: new TextDecoder().decode(b.slice(next, next + n)),
-      next: next + n + 2,
-    };
-  }
-  if (kind === 42) {
-    if (depth >= MAX_DEPTH)
-      throw new IoError(
-        "the Redis server sent a reply nesting over " +
-          String(MAX_DEPTH) +
-          " deep",
-      );
-    const n = parseInt(line) ?? -1;
-    if (n < 0) return { value: null, next: next };
-    let items: RedisReply[] = [];
-    let failed: RedisError | null = null;
-    let at2 = next;
-    for (let i = 0; i < n; i++) {
-      const item = parse(b, at2, depth + 1);
-      if (item === null) return null;
-      at2 = item.next;
-      const v = item.value;
-      if (v instanceof RedisError) failed = v;
-      else items.push(v);
-    }
-    if (failed !== null) return { value: failed, next: at2 };
-    return { value: items, next: at2 };
-  }
-  return {
-    value: new RedisError(
-      "ERR the server sent a reply this client can't read, starting with byte " +
-        String(kind as i64),
-    ),
-    next: next,
-  };
-}
 
 // A redis:// or rediss:// URL as what to connect to.
 function config(url: string, max: i64): Config throws TypeError {

@@ -19,6 +19,7 @@ import {
   rmSync,
   writeFileSync,
 } from "std:fs";
+import { tmpdir } from "std:os";
 import { join, resolve } from "std:path";
 import { createHash } from "std:crypto";
 import { hostKey, unpacked } from "./stage0.fsh";
@@ -198,10 +199,49 @@ async function pack(
   const tarball = join(dist, `${name}.tar.gz`);
   run("tar", ["-czf", tarball, "-C", dist, name]);
   rmSync(stage, { recursive: true, force: true });
+  verifyTarball(tarball, name);
   const sum = createHash("sha256").update(readFileSync(tarball)).digest("hex");
   writeFileSync(`${tarball}.sha256`, `${sum}  ${name}.tar.gz\n`);
   console.log(`packed ${tarball}\nsha256 ${sum}`);
   return tarball;
+}
+
+// Unpacks `tarball` outside the checkout, builds a small program with its fishc, and runs it so a
+// missing file under share/fishc fails before the release is published.
+function verifyTarball(tarball: string, name: string): void throws IoError {
+  const dir = join(tmpdir(), `fishc-pack-check-${process.pid}`);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  let err: string | undefined = undefined;
+  try {
+    const untar = spawnSync("tar", ["-xzf", tarball, "-C", dir], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    if (untar.status !== 0) {
+      err = `couldn't unpack ${tarball}: ${untar.stderr.trim()}`;
+    } else {
+      const bin = join(dir, name, "bin", "fishc");
+      const src = join(dir, "smoke.fsh");
+      const out = join(dir, "smoke");
+      writeFileSync(src, 'function main() { console.log("ok"); }\n');
+      const built = spawnSync(bin, ["build", src, "-o", out], {
+        cwd: dir,
+        encoding: "utf8",
+      });
+      if (built.status !== 0) {
+        err = `packed fishc couldn't build smoke.fsh: ${built.stderr.trim()}`;
+      } else {
+        const ran = spawnSync(out, [], { cwd: dir, encoding: "utf8" });
+        if (ran.status !== 0 || ran.stdout.trim() !== "ok") {
+          err = `packed fishc's smoke binary failed (status ${ran.status ?? -1}): ${ran.stderr.trim()}`;
+        }
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  if (err !== undefined) fail(err);
 }
 
 async function main(): Promise<void> throws IoError | Error {

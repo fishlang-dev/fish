@@ -251,11 +251,16 @@ function main() {
   console.log("hmac copy:", mc.digest("hex") === hmac("sha1", "k", "abc").toHex(), m.digest("hex") === hmac("sha1", "k", "ab").toHex());
 }
 // case: crypto_timing_safe_equal
-// expect: true false true
+// expect: true false false true
 import { timingSafeEqual } from "crypto";
 function main() {
   const a = new TextEncoder().encode("secret");
-  console.log(timingSafeEqual(a, new TextEncoder().encode("secret")), timingSafeEqual(a, new TextEncoder().encode("secreT")), timingSafeEqual([], []));
+  console.log(
+    timingSafeEqual(a, new TextEncoder().encode("secret")),
+    timingSafeEqual(a, new TextEncoder().encode("secreT")),
+    timingSafeEqual(a, new TextEncoder().encode("Secret")),
+    timingSafeEqual([], []),
+  );
 }
 // case: crypto_timing_safe_equal_lengths
 // panic: RangeError: timingSafeEqual takes arrays of the same length, not 2 and 3
@@ -634,3 +639,17 @@ async function main(): Promise<void> {
 function id(): string { return crypto.randomUUIDv7(); }
 const ID = comptime id();
 function main() { console.log(ID); }
+// case: crypto_random_int_unbiased
+// Rejection sampling keeps randomInt uniform when 2^48 is not a multiple of the range.
+// expect: unbiased true
+import { randomInt } from "crypto";
+
+function main() {
+  const max: i64 = 187649984473771;
+  const split: i64 = 93824992236885;
+  let low = 0;
+  for (let i = 0; i < 2000; i++) {
+    if (randomInt(0, max) < split) low++;
+  }
+  console.log("unbiased", low >= 850 && low <= 1150);
+}

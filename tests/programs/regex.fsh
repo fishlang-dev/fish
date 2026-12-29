@@ -600,3 +600,28 @@ function main() {
   const p = "a+";
   const re = new RegExp(RegExp.escape(p));
 }
+// case: regex_exec_sticky_refused
+// error: drop the flag, or call 'execAt' with the position to match at
+function main() {
+  console.log(/a/y.exec("a") === null);
+}
+// case: regex_sticky_and_indices_methods
+// expect: a null a,a
+// expect: Xa ba
+// expect: XXb
+// expect: 0 -1
+// expect: a,b
+// expect: 0,2 1,2 Xab 0 a,b
+function main() {
+  const m1 = "ab".match(/a/y);
+  const m2 = "ba".match(/a/y);
+  const m3 = "aab".match(/a/gy);
+  console.log(m1 === null ? "null" : m1[0], m2 === null ? "null" : m2[0], m3 === null ? "null" : m3.join(","));
+  console.log("aa".replace(/a/y, "X"), "ba".replace(/a/y, "X"));
+  console.log("aab".replaceAll(/a/gy, "X"));
+  console.log("ab".search(/a/y), "ba".search(/a/y));
+  console.log("a,b".split(/,/y).join(","));
+  const md = "a1b".match(/a(\d)/d);
+  const idx = md === null ? "none" : `${md.indices[0][0]},${md.indices[0][1]} ${md.indices[1][0]},${md.indices[1][1]}`;
+  console.log(idx, "aab".replace(/a/d, "X"), "aab".search(/a/d), "a,b".split(/,/d).join(","));
+}

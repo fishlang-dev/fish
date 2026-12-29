@@ -212,24 +212,30 @@ function wrapsForever<H extends InstancingHost>(
 }
 
 // How many closures are held one in the next in a closure's captures, itself included.
-function closuresWithin(typing: Ref<Typing>, given: Type): usize {
-  let count: usize = 0;
-  let next: Type | undefined = given;
-  while (next !== undefined && count <= WRAPPED) {
-    const r = typing.recOf(next!);
-    next = undefined;
-    if (r?.kind === "ref") next = r.to;
-    else if (r?.kind === "param") next = r.concrete;
-    else if (r?.kind === "closure") {
-      count++;
-      for (const f of r.fields) {
-        const held = typing.recOf(f.type);
-        const kind = held?.kind === "ref" ? typing.kindOf(held.to) : held?.kind;
-        if (kind === "closure" || kind === "param") next = f.type;
-      }
-    }
+function closuresWithin(
+  typing: Ref<Typing>,
+  given: Type,
+  depth: usize = 0,
+): usize {
+  if (depth > WRAPPED) return depth;
+  const r = typing.recOf(given);
+  if (r?.kind === "ref") return closuresWithin(typing, r.to, depth);
+  if (r?.kind === "param")
+    return r.concrete !== undefined
+      ? closuresWithin(typing, r.concrete, depth)
+      : depth;
+  if (r?.kind !== "closure") return depth;
+  let best = depth + 1;
+  if (best > WRAPPED) return best;
+  for (const f of r.fields) {
+    const held = typing.recOf(f.type);
+    const kind = held?.kind === "ref" ? typing.kindOf(held.to) : held?.kind;
+    if (kind !== "closure" && kind !== "param") continue;
+    const nested = closuresWithin(typing, f.type, depth + 1);
+    if (nested > best) best = nested;
+    if (best > WRAPPED) return best;
   }
-  return count;
+  return best;
 }
 
 // The instances that led to `id`, innermost first, each as a note at the call that asked for
@@ -1814,7 +1820,7 @@ export class Instancing<H extends InstancingHost> {
           stands,
         )
           ? stands
-          : this.host.tables.typing.lowerKeepingBrands(stands, true),
+          : this.host.tables.typing.concreteKeepingSpelling(stands),
       );
     }
     const via = this.instanceOf(f, bindings).id;
@@ -2172,7 +2178,7 @@ export class Instancing<H extends InstancingHost> {
           t,
         )
           ? t
-          : this.host.tables.typing.lowerKeepingBrands(t, true),
+          : this.host.tables.typing.concreteKeepingSpelling(t),
       );
     // Every instance of the calling body shares the call's node, so each call resets it.
     if ([...own].some(([name, t]) => lowered.get(name) !== t))
@@ -3126,7 +3132,6 @@ export class GenericClassesState {
   // Where each instance was first used, and each template's instances by their arguments.
   uses = new TypeMap<ClassType, { c: ClassId; at: Span; derived?: boolean }>();
   instancesOf = new Map<usize, Map<string, ClassId>>();
-  shapesOf = new Map<usize, Set<string>>();
   // An instance made while the resolver is still being built waits for `start` to check its
   // bounds and lay it out, since both need the resolver.
   ready = false;
@@ -3211,6 +3216,81 @@ export class GenericClasses<H extends GenericClassesHost> {
   }
 
   // The class a generic class's type arguments make, declared on first use, checked for its
+  // Limit generic class instantiation by argument nesting depth, not total instance count.
+  private argumentDepth(
+    typing: Ref<Typing>,
+    t: Type,
+    seen: Mut<TypeSet<Type>>,
+    depth: usize,
+  ): usize {
+    if (depth > 64 || typeof t === "string" || seen.has(t)) return depth;
+    const r = typing.rec(t);
+    seen.add(t);
+    let best = depth;
+    const check = (u: Type) => {
+      if (best > 64) return;
+      const d = this.argumentDepth(typing, u, seen, depth + 1);
+      if (d > best) best = d;
+    };
+    switch (r.kind) {
+      case "class":
+        if (r.generic !== undefined) for (const a of r.generic.args) check(a);
+        break;
+      case "dyn":
+        check(r.of);
+        break;
+      case "interface":
+        if (r.generic !== undefined) for (const a of r.generic.args) check(a);
+        break;
+      case "array":
+      case "fixed":
+        check(r.element);
+        break;
+      case "map":
+        check(r.key);
+        check(r.value);
+        break;
+      case "union":
+        for (const m of r.members) check(m);
+        break;
+      case "object":
+        for (const f of r.fields) check(f.type);
+        if (r.rest !== undefined) check(r.rest);
+        break;
+      case "ref":
+      case "pointer":
+        check(r.to);
+        break;
+      case "brand":
+        check(r.base);
+        break;
+      case "interior":
+      case "shared":
+      case "block":
+        check(r.of);
+        break;
+      case "variant":
+        for (const a of r.args) check(a);
+        for (const f of r.fields) check(f.type);
+        break;
+      case "function":
+      case "closure":
+        for (const p of r.params) check(p);
+        check(r.returns);
+        break;
+      case "param":
+        if (r.concrete !== undefined) check(r.concrete);
+        break;
+      case "recursive":
+        for (const a of r.args) check(a);
+        break;
+      default:
+        break;
+    }
+    seen.delete(t);
+    return best;
+  }
+
   // bounds, and named like `Box<i64>`.
   /** @throws {CompileError} */
   private classInstance(
@@ -3255,17 +3335,17 @@ export class GenericClasses<H extends GenericClassesHost> {
       .get(template.id)!
       .get(key);
     if (found !== undefined) return found;
-    // Spellings of one value shape, like `{ a?: T }` and `{ a: T | null }`, count once.
-    if (!this.host.genericClassesState.shapesOf.has(template.id))
-      this.host.genericClassesState.shapesOf.set(
-        template.id,
-        new Set<string>(),
-      );
-    let shapes: string[] = [];
-    for (const t of args) shapes.push(this.host.tables.typing.shapeKey(t));
-    const shape = shapes.join(",");
-    const seen = this.host.genericClassesState.shapesOf.get(template.id)!;
-    if (!seen.has(shape) && seen.size > 64)
+    if (
+      args.some(
+        (a) =>
+          this.argumentDepth(
+            this.host.tables.typing,
+            a,
+            new TypeSet<Type>(),
+            0,
+          ) > 64,
+      )
+    )
       throw catalogued(
         "E0113",
         "generics.neverEnds",
@@ -3303,9 +3383,6 @@ export class GenericClasses<H extends GenericClassesHost> {
     const type = this.host.tables.arenas.classOf(id).type;
     // The type model finds a class's instance by the same key.
     this.host.tables.typing.noteClassInstance(template.name, key, type);
-    let shapeSet = this.host.genericClassesState.shapesOf.get(template.id)!;
-    shapeSet.add(shape);
-    this.host.genericClassesState.shapesOf.set(template.id, shapeSet);
     this.host.register(id);
     this.host.genericClassesState.uses.set(type, {
       c: id,

@@ -257,6 +257,11 @@ export class Dynamic<H extends CodegenHost> {
       this.host.startBlock(done);
       return undefined;
     }
+    if (callee.name === "isQuiet") {
+      const made = this.host.temp();
+      this.host.emit(`${made} = call i1 @fsh_rt_tcp_quiet(ptr ${handle})`);
+      return made;
+    }
     if (
       callee.name === "startTls" ||
       callee.name === "listenTls" ||

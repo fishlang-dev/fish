@@ -2478,7 +2478,13 @@ function checkAbstracts(
       let field = false;
       if (a.table !== "methods")
         for (const at of chain)
-          if (arenas.classOf(at).fields.some((f) => f.name === a.name))
+          if (
+            arenas
+              .classOf(at)
+              .fields.some(
+                (f) => f.name === a.name && (a.table !== "setters" || !f.readonly),
+              )
+          )
             field = true;
       if (field) continue;
       const named = `${a.field === true ? "field" : memberKind(a.table)} '${a.name}' of '${typing.rec(b.type).name}'`;
@@ -2511,6 +2517,31 @@ function checkAbstracts(
           f.start,
           f.end,
         );
+      }
+      if (f.abstract === true && a.table !== "methods") {
+        let found = false;
+        for (const at of chain) {
+          for (const d of arenas.classOf(at).fields) {
+            if (d.name !== a.name) continue;
+            found = true;
+            if (
+              d.access === "private" ||
+              (d.access === "protected" && a.access === "public")
+            ) {
+              throw catalogued(
+                "E0701",
+                a.access === "public"
+                  ? "classes.implementsPublic"
+                  : "classes.implementsProtected",
+                [a.name, typing.rec(b.type).name],
+                d.start,
+                d.end,
+              );
+            }
+            break;
+          }
+          if (found) break;
+        }
       }
     }
   }

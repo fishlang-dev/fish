@@ -407,3 +407,66 @@ test("functions kept in a file give the parts those held give, merged and unwoun
         assert(!read.includes("bbbbbb"), read);
       }
 });
+
+test("thread_local globals, compound global types, external globals, and debug metadata split cleanly", () => {
+  const ir = [
+    '%"<pair>" = type { i64, ptr }',
+    "@tls = internal thread_local global i64 0",
+    "@pair = internal global { i64, ptr } zeroinitializer",
+    "@arr = internal global [4 x i8] zeroinitializer",
+    "@ext = external global i64",
+    '@.str = private unnamed_addr constant [3 x i8] c"hi\\00"',
+    "declare void @puts(ptr)",
+    'define internal void @"fsh.a"(%"<pair>" %arg) {',
+    "entry:",
+    "  %t = load i64, ptr @tls",
+    "  %p = load { i64, ptr }, ptr @pair",
+    "  %a = load [4 x i8], ptr @arr",
+    "  %e = load i64, ptr @ext",
+    "  call void @puts(ptr @.str)",
+    "  ret void",
+    "}",
+    'define internal void @"fsh.main"() {',
+    "entry:",
+    '  call void @"fsh.a"(%"<pair>" zeroinitializer)',
+    "  call void @puts(ptr @.str)",
+    "  ret void",
+    "}",
+    '!0 = distinct !DICompileUnit(language: DW_LANG_C, file: !1)',
+    '!1 = !DIFile(filename: "main.fsh", directory: ".")',
+    "",
+  ].join("\n");
+  const groups = new Map<string, string[]>([["f.fsh", ['@"fsh.a"']]]);
+  const halves = split([ir], [], ['@"fsh.a"', '@"fsh.main"'], groups);
+  const part = halves.groups.get("f.fsh") ?? "";
+  assert(
+    part.includes('%"<pair>" = type { i64, ptr }'),
+    `missing named struct type:\n${part}`,
+  );
+  assert(
+    part.includes('@.str = private unnamed_addr constant [3 x i8] c"hi\\00"') &&
+      halves.program.includes('@.str = private unnamed_addr constant [3 x i8] c"hi\\00"'),
+    `private constant should be duplicated in both parts:\npart:\n${part}\nprogram:\n${halves.program}`,
+  );
+  assert(
+    part.includes("@tls = external thread_local global i64"),
+    `missing thread_local decl:\n${part}`,
+  );
+  assert(
+    part.includes("@pair = external global { i64, ptr }"),
+    `missing compound struct global decl:\n${part}`,
+  );
+  assert(
+    part.includes("@arr = external global [4 x i8]"),
+    `missing compound array global decl:\n${part}`,
+  );
+  assert(
+    part.includes("@ext = external global i64"),
+    `missing external global decl:\n${part}`,
+  );
+  assert(
+    halves.program.includes("!0 = distinct !DICompileUnit") &&
+      !part.includes("!DICompileUnit"),
+    `metadata should stay in program part:\nprogram:\n${halves.program}\npart:\n${part}`,
+  );
+});

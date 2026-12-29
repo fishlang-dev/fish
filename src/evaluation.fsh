@@ -394,7 +394,18 @@ export class Evaluation<H extends CodegenHost> {
           this.letGo(v, held);
           return this.narrowed(e.expr, v, union, to);
         }
-        if (redundantBang(e)) return this.host.value(e.expr, true);
+        const raw = this.host.valueType(e.expr);
+        const unwrapped = this.host.isRef(raw)
+          ? this.host.tables.typing.rec(raw as RefType).to
+          : raw;
+        const lowered = this.host.tables.typing.lower(unwrapped);
+        if (
+          redundantBang(e) ||
+          (takenFrom(e) === undefined &&
+            unwrapped !== "null" &&
+            !this.host.tables.typing.isOption(lowered))
+        )
+          return this.host.value(e.expr, true);
         const array = takenFrom(e);
         const element = this.host.tables.typing.lower(this.host.typeAt(e)!);
         // An element that may be null can't say by being null that there was none.
@@ -1549,6 +1560,35 @@ export class Evaluation<H extends CodegenHost> {
       this.host.emit(`${v} = load ${this.host.llvm(element)}, ptr ${at}`);
       const copy = this.transfers().readRebuilt(e, v, element, type!);
       return copy ?? this.host.convert(v, element, type!);
+    }
+    const heldTuple = this.host.referent(object);
+    if (this.host.tables.typing.isTuple(heldTuple) && e.index.kind === "int") {
+      const tuple = heldTuple as ObjectType;
+      const name = String(e.index.value);
+      const fieldInfo = this.host.tables.typing.field(tuple, name);
+      if (fieldInfo !== undefined) {
+        if (!this.host.tables.typing.holdsRecursive(type!))
+          this.host.looksAt(e.object, !this.host.needsDrop(type!));
+        let whole = this.host.value(e.object, false);
+        if (this.host.isRef(object)) {
+          const read = this.host.temp();
+          this.host.emit(
+            `${read} = load ${this.host.llvm(tuple)}, ptr ${whole}`,
+          );
+          whole = read;
+        }
+        const result = this.host.temp();
+        this.host.emit(
+          `${result} = extractvalue ${this.host.llvm(tuple)} ${whole}, ${this.host.tables.typing.fieldPath(tuple, name).join(", ")}`,
+        );
+        const field = this.host.tables.typing.lower(fieldInfo.type);
+        const copy =
+          this.transfers().readRebuilt(e, result, field, type!) ??
+          this.host.lookedAt(e, result, field, type!);
+        return (
+          copy ?? new Conversions(this.host).readAs(result, field, type!)
+        );
+      }
     }
     const s = this.transfers().operandBefore(e.object, e.index);
     const index = this.host.value(e.index, false);

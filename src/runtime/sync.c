@@ -49,14 +49,26 @@ static void fsh_lock_pause(int32_t *word, int32_t seen, int32_t holder, int spin
 int32_t fsh_rt_lock(int32_t *word) {
   int32_t me = fsh_me();
   if (fsh_mine(__atomic_load_n(word, __ATOMIC_RELAXED))) return 1;
+  fsh_awaited mine = { NULL, me, word, 0 };
+  int waits = 0;
   for (int spins = 0;; spins++) {
     int32_t open = 0;
     if (__atomic_compare_exchange_n(word, &open, me, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+      if (waits) fsh_unawait(&mine);
       fsh_locks_held++;
       return 0;
     }
     if (spins >= 64 && open) {
-      if (fsh_poison_holder(open)) return 2;
+      if (fsh_poison_holder(open)) {
+        if (waits) fsh_unawait(&mine);
+        return 2;
+      }
+      if (!waits) {
+        int awaited = fsh_await(&mine);
+        if (awaited == 0) return 1;
+        if (awaited == 2) continue;
+        waits = 1;
+      }
       fsh_lock_pause(word, open, open, spins);
     }
   }
@@ -80,21 +92,24 @@ int32_t fsh_rt_try_lock(int32_t *word, const char *at) {
   return open != fsh_me() && fsh_poison_holder(open) ? 2 : 3;
 }
 #else
-// Lock-order checking, in debug builds only, as Linux's lockdep does it. Each Lock and shared
-// value is given an id where it is made, kept in its word while it is free as minus the id, so
-// it moves with the value; a word of 0 is a lock made while compiling, given an id when first
-// taken. Every "A held while B was taken" is an edge in one graph of all threads' takings, and
-// a taking whose edge would close a cycle panics, naming both locks, whether or not the threads
-// ever met: two tasks taking them in those orders at once would wait on each other forever.
-// ponytail: ids and edges are kept for the program's life, about 24 bytes per lock ever made and
-// per new pair taken together, which a debug server making a lock per request grows by.
+// Lock-order checking, in debug builds only, as Linux's lockdep does it. Each static Lock /
+// shared creation site is given one class id, kept in its word while it is free as minus the id,
+// so it moves with the value and repeated allocations at the same site never grow the table; a
+// word of 0 is a lock made while compiling, given an id when first taken. Every "A held while B
+// was taken" is an edge in one graph of all threads' takings, and a taking whose edge would close
+// a cycle panics, naming both locks, whether or not the threads ever met: two tasks taking them
+// in those orders at once would wait on each other forever.
 typedef struct { int32_t to; const char *held; const char *taken; } fsh_order_edge;
 typedef struct { const char *made; fsh_order_edge *edges; int32_t count, capacity; } fsh_order_lock;
 static pthread_mutex_t fsh_order_mutex = PTHREAD_MUTEX_INITIALIZER;
 static fsh_order_lock *fsh_order_locks = NULL;
 static int32_t fsh_order_count = 0, fsh_order_capacity = 0;
-// The id of the lock at each word, set as it is taken, so a thread waiting on a held lock, whose
-// word holds its holder's token, knows which lock it waits on. Open addressing; never shrinks.
+// Maps each static creation site string pointer to its class id so fsh_order_locks stays bounded.
+typedef struct { const char *made; int32_t id; } fsh_order_site;
+static fsh_order_site *fsh_order_sites = NULL;
+static int64_t fsh_order_sites_used = 0, fsh_order_sites_size = 0;
+// The id of the lock at each currently-held word, set as it is taken and removed on unlock, so a
+// thread waiting on a held lock knows which lock it waits on without unbounded table growth.
 typedef struct { int32_t *word; int32_t id; } fsh_order_slot;
 static fsh_order_slot *fsh_order_words = NULL;
 static int64_t fsh_order_used = 0, fsh_order_size = 0;
@@ -110,14 +125,45 @@ static void *fsh_order_grow(void *p, size_t n) {
   return q;
 }
 
-// A new lock's id, from 1; made is its "panicked at" line, or null for one made while compiling.
+static uint64_t fsh_order_ptr_hash(const void *p) {
+  return ((uint64_t)(uintptr_t)p >> 2) * 0x9E3779B97F4A7C15ull;
+}
+
+static fsh_order_site *fsh_order_site_find(const char *made) {
+  uint64_t mask = (uint64_t)(fsh_order_sites_size - 1);
+  uint64_t i = fsh_order_ptr_hash(made) & mask;
+  while (fsh_order_sites[i].made && fsh_order_sites[i].made != made) i = (i + 1) & mask;
+  return &fsh_order_sites[i];
+}
+
+// A lock's class id, from 1; made is its "panicked at" line, or null for one made while compiling.
 static int32_t fsh_order_new(const char *made) {
+  if (made && fsh_order_sites_size) {
+    fsh_order_site *s = fsh_order_site_find(made);
+    if (s->made) return s->id;
+  }
   if (fsh_order_count == fsh_order_capacity) {
     fsh_order_capacity = fsh_order_capacity ? fsh_order_capacity * 2 : 64;
     fsh_order_locks = fsh_order_grow(fsh_order_locks, (size_t)fsh_order_capacity * sizeof *fsh_order_locks);
   }
   fsh_order_locks[fsh_order_count] = (fsh_order_lock){ made, NULL, 0, 0 };
-  return ++fsh_order_count;
+  int32_t id = ++fsh_order_count;
+  if (made) {
+    if ((fsh_order_sites_used + 1) * 2 > fsh_order_sites_size) {
+      fsh_order_site *old = fsh_order_sites;
+      int64_t size = fsh_order_sites_size;
+      fsh_order_sites_size = size ? size * 2 : 64;
+      fsh_order_sites = calloc((size_t)fsh_order_sites_size, sizeof *fsh_order_sites);
+      if (!fsh_order_sites) fsh_order_oom();
+      for (int64_t i = 0; i < size; i++) if (old[i].made) *fsh_order_site_find(old[i].made) = old[i];
+      free(old);
+    }
+    fsh_order_site *s = fsh_order_site_find(made);
+    s->made = made;
+    s->id = id;
+    fsh_order_sites_used++;
+  }
+  return id;
 }
 
 // The word a new lock starts with: minus its id.
@@ -129,7 +175,7 @@ int32_t fsh_rt_lock_new(const char *made) {
 }
 
 static uint64_t fsh_order_hash(int32_t *word) {
-  return ((uint64_t)(uintptr_t)word >> 2) * 0x9E3779B97F4A7C15ull;
+  return fsh_order_ptr_hash(word);
 }
 
 static fsh_order_slot *fsh_order_find(int32_t *word) {
@@ -152,6 +198,27 @@ static void fsh_order_place(int32_t *word, int32_t id) {
   if (!slot->word) fsh_order_used++;
   slot->word = word;
   slot->id = id;
+}
+
+static void fsh_order_unplace(int32_t *word) {
+  if (!fsh_order_size) return;
+  uint64_t mask = (uint64_t)(fsh_order_size - 1);
+  uint64_t i = fsh_order_hash(word) & mask;
+  while (fsh_order_words[i].word && fsh_order_words[i].word != word) i = (i + 1) & mask;
+  if (!fsh_order_words[i].word) return;
+  fsh_order_used--;
+  uint64_t j = i;
+  for (;;) {
+    j = (j + 1) & mask;
+    if (!fsh_order_words[j].word) break;
+    uint64_t k = fsh_order_hash(fsh_order_words[j].word) & mask;
+    if (((i - k) & mask) < ((j - k) & mask)) {
+      fsh_order_words[i] = fsh_order_words[j];
+      i = j;
+    }
+  }
+  fsh_order_words[i].word = NULL;
+  fsh_order_words[i].id = 0;
 }
 
 // Where a "panicked at <place>:" line points, as "<place>".
@@ -291,18 +358,26 @@ static void fsh_order_check(int32_t id, const char *at) {
 int32_t fsh_rt_lock_at(int32_t *word, const char *at) {
   int32_t me = fsh_me();
   if (fsh_mine(__atomic_load_n(word, __ATOMIC_RELAXED))) return 1;
-  int checked = 0;
+  fsh_awaited mine = { NULL, me, word, 0 };
+  int checked = 0, waits = 0;
   for (int spins = 0;; spins++) {
     int32_t seen = __atomic_load_n(word, __ATOMIC_ACQUIRE);
     if (seen <= 0) {
+      if (!checked && waits) {
+        fsh_unawait(&mine);
+        waits = 0;
+      }
       pthread_mutex_lock(&fsh_order_mutex);
       // A word of 0 is given its id by whoever first takes it, here under the mutex.
       int32_t id = seen < 0 ? -seen : fsh_order_new(NULL);
       if (!checked) fsh_order_check(id, at);
       checked = 1;
-      fsh_order_place(word, id);
       pthread_mutex_unlock(&fsh_order_mutex);
       if (__atomic_compare_exchange_n(word, &seen, me, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        if (waits) fsh_unawait(&mine);
+        pthread_mutex_lock(&fsh_order_mutex);
+        fsh_order_place(word, id);
+        pthread_mutex_unlock(&fsh_order_mutex);
         if (fsh_order_depth == fsh_order_room) {
           fsh_order_room = fsh_order_room ? fsh_order_room * 2 : 8;
           fsh_order_stack = fsh_order_grow(fsh_order_stack, (size_t)fsh_order_room * sizeof *fsh_order_stack);
@@ -316,6 +391,10 @@ int32_t fsh_rt_lock_at(int32_t *word, const char *at) {
     if (!checked) {
       // Held by another thread: the lock it waits on is known by its word, so a cycle that
       // would leave both threads waiting is reported rather than waited out.
+      if (waits) {
+        fsh_unawait(&mine);
+        waits = 0;
+      }
       pthread_mutex_lock(&fsh_order_mutex);
       fsh_order_slot *slot = fsh_order_size ? fsh_order_find(word) : NULL;
       if (slot && slot->word) {
@@ -325,7 +404,16 @@ int32_t fsh_rt_lock_at(int32_t *word, const char *at) {
       pthread_mutex_unlock(&fsh_order_mutex);
     }
     if (spins >= 64) {
-      if (fsh_poison_holder(seen)) return 2;
+      if (fsh_poison_holder(seen)) {
+        if (waits) fsh_unawait(&mine);
+        return 2;
+      }
+      if (!waits) {
+        int awaited = fsh_await(&mine);
+        if (awaited == 0) return 1;
+        if (awaited == 2) continue;
+        waits = 1;
+      }
       fsh_lock_pause(word, seen, seen, spins);
     }
   }
@@ -345,6 +433,9 @@ void fsh_rt_unlock(int32_t *word) {
     fsh_order_stack[i] = fsh_order_stack[--fsh_order_depth];
     break;
   }
+  pthread_mutex_lock(&fsh_order_mutex);
+  fsh_order_unplace(word);
+  pthread_mutex_unlock(&fsh_order_mutex);
   __atomic_store_n(word, free_word, __ATOMIC_SEQ_CST);
   fsh_lock_wake(word);
 }
@@ -356,11 +447,11 @@ int32_t fsh_rt_try_lock(int32_t *word, const char *at) {
   int32_t me = fsh_me();
   int32_t seen = __atomic_load_n(word, __ATOMIC_ACQUIRE);
   if (seen > 0) return seen != me && fsh_poison_holder(seen) ? 2 : 3;
+  if (!__atomic_compare_exchange_n(word, &seen, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 3;
   pthread_mutex_lock(&fsh_order_mutex);
   int32_t id = seen < 0 ? -seen : fsh_order_new(NULL);
   fsh_order_place(word, id);
   pthread_mutex_unlock(&fsh_order_mutex);
-  if (!__atomic_compare_exchange_n(word, &seen, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 3;
   if (fsh_order_depth == fsh_order_room) {
     fsh_order_room = fsh_order_room ? fsh_order_room * 2 : 8;
     fsh_order_stack = fsh_order_grow(fsh_order_stack, (size_t)fsh_order_room * sizeof *fsh_order_stack);
@@ -398,7 +489,7 @@ int32_t fsh_rt_read_lock(int32_t *word) {
   }
   if (fsh_reading_count == fsh_reading_capacity) {
     fsh_reading_capacity = fsh_reading_capacity ? fsh_reading_capacity * 2 : 8;
-    fsh_reading = realloc(fsh_reading, fsh_reading_capacity * sizeof(int32_t *));
+    fsh_reading = fsh_xrealloc(fsh_reading, fsh_reading_capacity * sizeof(int32_t *));
   }
   fsh_reading[fsh_reading_count++] = word;
   fsh_locks_held++;
@@ -688,7 +779,7 @@ typedef struct { int64_t count; fsh_semaphore *semaphore; int64_t slots; } fsh_p
 // that fit go first, so no slot sits free while a waiter it covers sleeps.
 static fsh_task **fsh_semaphore_due(fsh_semaphore *s) {
   int64_t left = s->permits, n = 0;
-  for (fsh_waiter *w = s->waiting.head; w; w = w->next) {
+  for (fsh_waiter *w = s->waiting.head; w && left > 0; w = w->next) {
     if (w->need <= left) {
       left -= w->need;
       n++;
@@ -698,7 +789,7 @@ static fsh_task **fsh_semaphore_due(fsh_semaphore *s) {
   fsh_task **due = fsh_rt_alloc((n + 1) * sizeof *due);
   left = s->permits;
   n = 0;
-  for (fsh_waiter *w = s->waiting.head, *next; w; w = next) {
+  for (fsh_waiter *w = s->waiting.head, *next; w && left > 0; w = next) {
     next = w->next;
     if (w->need <= left) {
       left -= w->need;

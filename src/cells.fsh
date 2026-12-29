@@ -25,6 +25,7 @@ import { simpleKey } from "./typefns.fsh";
 import {
   type CodegenHost,
   Hooks,
+  NEWEST,
   exprKey,
   keyAt,
   stmtKey,
@@ -1405,7 +1406,7 @@ export class Cells<H extends CodegenHost> {
     this: Mut<this>,
     t: MapType,
     map: string,
-    each: (cg: Mut<H>, entry: string) => void,
+    each: (cg: Mut<H>, entry: string, order: string | undefined) => void,
   ) {
     const [used, index] = [this.host.temp(), this.host.alloca("i64")];
     const order = this.dictOrder(t, map);
@@ -1436,7 +1437,7 @@ export class Cells<H extends CodegenHost> {
     this.host.emit(`${alive} = icmp eq i64 ${state}, 1`);
     this.host.emit(`br i1 ${alive}, label %${live}, label %${next}`);
     this.host.startBlock(live);
-    each(this.host, at);
+    each(this.host, at, order);
     this.host.emit(`br label %${next}`);
     this.host.startBlock(next);
     const after = this.host.temp();
@@ -1446,6 +1447,32 @@ export class Cells<H extends CodegenHost> {
     this.host.startBlock(done);
     if (order !== undefined && order !== "")
       this.host.emit(`call void @fsh_rt_free(ptr ${order})`);
+  }
+
+  // Copies `v` as `type`, running `cleanup` if a Dyn copy panics partway through.
+  private copyGuarded(
+    this: Mut<this>,
+    v: string,
+    type: Type,
+    cleanup?: (cg: Mut<H>) => void,
+  ): string {
+    const r = this.host.recOf(type);
+    if (r?.kind === "interior" && !isLock(r))
+      return this.copyGuarded(v, r.of, cleanup);
+    if (r?.kind === "pattern") return this.copyGuarded(v, "string", cleanup);
+    if (r?.kind === "brand") return this.copyGuarded(v, r.base, cleanup);
+    if (
+      !this.host.needsDrop(type) ||
+      type === "string" ||
+      type === "bigint" ||
+      r?.kind === "handle"
+    )
+      return this.host.copied(v, type);
+    return this.statements().copiedWhole(
+      v,
+      type as Exclude<Type, string>,
+      cleanup,
+    );
   }
 
   // A dictionary's entries are read in the order JavaScript gives an object's keys, which the
@@ -1475,49 +1502,75 @@ export class Cells<H extends CodegenHost> {
     const result = this.host.typeAt(e) as ArrayType;
     const out = this.host.alloca(ARRAY);
     this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${out}`);
+    this.host.scopes.push({ transient: true, behind: NEWEST, held: [] });
+    this.transfers().own(out, result, false);
     const entry = this.host.entryType(t);
-    const read = (cg: Mut<H>, at: string, i: 3 | 4, type: Type) => {
+    const read = (
+      cg: Mut<H>,
+      at: string,
+      i: 3 | 4,
+      type: Type,
+      cleanup?: (cg: Mut<H>) => void,
+    ) => {
       const [slot, v] = [cg.temp(), cg.temp()];
       cg.emit(`${slot} = getelementptr ${entry}, ptr ${at}, i64 0, i32 ${i}`);
       cg.emit(`${v} = load ${cg.llvm(type)}, ptr ${slot}`);
-      return cg.copied(v, type);
+      return new Cells(cg).copyGuarded(v, type, cleanup);
     };
-    this.entriesLoop(t, map, (cg, at) => {
+    this.entriesLoop(t, map, (cg, at, order) => {
+      const freeOrder =
+        order !== undefined && order !== ""
+          ? move (pad: Mut<H>) => pad.emit(`call void @fsh_rt_free(ptr ${order})`)
+          : undefined;
       if (
         name === "keys" ||
         (name === "values" && cg.tables.typing.rec(t).set)
       ) {
         const part = cg.tables.typing.rec(t).key;
-        const read2 = read(cg, at, 3, part);
+        const read2 = read(cg, at, 3, part, freeOrder);
         new Arrays(cg).appended(out, cg.tables.typing.rec(t).key, read2);
         return;
       }
       if (name === "values") {
         const part2 = cg.tables.typing.rec(t).value;
-        const read3 = read(cg, at, 4, part2);
+        const read3 = read(cg, at, 4, part2, freeOrder);
         new Arrays(cg).appended(out, cg.tables.typing.rec(t).value, read3);
         return;
       }
       const pair = cg.tables.typing.rec(result).element;
-      const part3 = cg.tables.typing.rec(t).key;
-      const read4 = read(cg, at, 3, part3);
       const key = cg.tables.typing.rec(t).key;
       const value = cg.tables.typing.rec(t).value;
-      const [k, v] = [
-        read4,
-        cg.tables.typing.rec(t).set
-          ? read(cg, at, 3, key)
-          : read(cg, at, 4, value),
-      ];
+      const k = read(cg, at, 3, key, freeOrder);
+      let kSlot = "";
+      if (cg.needsDrop(key)) {
+        kSlot = cg.alloca(cg.llvm(key));
+        cg.emit(`store ${cg.llvm(key)} ${k}, ptr ${kSlot}`);
+      }
+      const secondCleanup =
+        kSlot !== "" || (order !== undefined && order !== "")
+          ? move (pad: Mut<H>) => {
+              if (kSlot !== "") {
+                const kv = pad.temp();
+                pad.emit(`${kv} = load ${pad.llvm(key)}, ptr ${kSlot}`);
+                pad.dispose(kv, key);
+              }
+              if (order !== undefined && order !== "")
+                pad.emit(`call void @fsh_rt_free(ptr ${order})`);
+            }
+          : undefined;
+      const v = cg.tables.typing.rec(t).set
+        ? read(cg, at, 3, key, secondCleanup)
+        : read(cg, at, 4, value, secondCleanup);
       const [first, both] = [cg.temp(), cg.temp()];
       cg.emit(
-        `${first} = insertvalue ${cg.llvm(pair)} undef, ${cg.llvm(cg.tables.typing.rec(t).key)} ${k}, 0`,
+        `${first} = insertvalue ${cg.llvm(pair)} undef, ${cg.llvm(key)} ${k}, 0`,
       );
       cg.emit(
-        `${both} = insertvalue ${cg.llvm(pair)} ${first}, ${cg.tables.typing.rec(t).set ? cg.llvm(cg.tables.typing.rec(t).key) : cg.llvm(cg.tables.typing.rec(t).value)} ${v}, 1`,
+        `${both} = insertvalue ${cg.llvm(pair)} ${first}, ${cg.tables.typing.rec(t).set ? cg.llvm(key) : cg.llvm(value)} ${v}, 1`,
       );
       new Arrays(cg).appended(out, pair, both);
     });
+    this.host.scopes.pop();
     const v = this.host.temp();
     this.host.emit(`${v} = load ${ARRAY}, ptr ${out}`);
     if (!this.host.typed(e)) this.host.pending.push({ v, type: result });
@@ -1547,23 +1600,55 @@ export class Cells<H extends CodegenHost> {
           [4, this.host.tables.typing.rec(t).value],
           [3, this.host.tables.typing.rec(t).key],
         ];
-    this.entriesLoop(t, map, (cg, at) => {
-      const passed = parts
-        .slice(0, cg.tables.typing.rec(closure).params.length as i64)
-        .map(([i, type], n) => {
-          const slot = cg.temp();
-          cg.emit(
-            `${slot} = getelementptr ${entry}, ptr ${at}, i64 0, i32 ${i}`,
-          );
-          const given = cg.tables.typing.rec(closure).params[n as usize]!;
-          if (cg.isRef(given)) return `ptr ${slot}`;
-          const v = cg.temp();
-          cg.emit(`${v} = load ${cg.llvm(type)}, ptr ${slot}`);
-          const copied2 = cg.copied(v, type);
-          return `${cg.llvm(given)} ${cg.convert(copied2, type, given)}`;
-        });
-      const slice2 = passed.slice(0, cg.bodyAt(target).params.length as i64);
+    this.entriesLoop(t, map, (cg, at, order) => {
+      const want = Math.min(
+        cg.tables.typing.rec(closure).params.length,
+        cg.bodyAt(target).params.length,
+      );
+      let passed: string[] = [];
+      let copied: { slot: string; type: Type }[] = [];
+      for (let n: usize = 0; n < (want as usize) && n < parts.length; n++) {
+        const [i, type] = parts[n]!;
+        const slot = cg.temp();
+        cg.emit(
+          `${slot} = getelementptr ${entry}, ptr ${at}, i64 0, i32 ${i}`,
+        );
+        const given = cg.tables.typing.rec(closure).params[n]!;
+        if (cg.isRef(given)) {
+          passed.push(`ptr ${slot}`);
+          continue;
+        }
+        const v = cg.temp();
+        cg.emit(`${v} = load ${cg.llvm(type)}, ptr ${slot}`);
+        const prior = copied.slice();
+        const copied2 = new Cells(cg).copyGuarded(
+          v,
+          type,
+          move (pad: Mut<H>) => {
+            for (const c of prior) {
+              const cv = pad.temp();
+              pad.emit(`${cv} = load ${pad.llvm(c.type)}, ptr ${c.slot}`);
+              pad.dispose(cv, c.type);
+            }
+            if (order !== undefined && order !== "")
+              pad.emit(`call void @fsh_rt_free(ptr ${order})`);
+            if (pad.needsDrop(closure)) {
+              const unstash = new Futures(pad).unstash(env, closure);
+              pad.dispose(unstash, closure);
+            }
+          },
+        );
+        const conv = cg.convert(copied2, type, given);
+        if (cg.needsDrop(given)) {
+          const spill = cg.alloca(cg.llvm(given));
+          cg.emit(`store ${cg.llvm(given)} ${conv}, ptr ${spill}`);
+          copied.push({ slot: spill, type: given });
+        }
+        passed.push(`${cg.llvm(given)} ${conv}`);
+      }
       const part = new Hooks<H>(undefined, move (cg: Mut<H>) => {
+        if (order !== undefined && order !== "")
+          cg.emit(`call void @fsh_rt_free(ptr ${order})`);
         if (cg.needsDrop(closure)) {
           const unstash2 = new Futures(cg).unstash(env, closure);
           cg.dispose(unstash2, closure);
@@ -1572,7 +1657,7 @@ export class Cells<H extends CodegenHost> {
       const gives = new Transfers(cg).invoke(
         target,
         env,
-        slice2,
+        passed,
         exprKey(e),
         part,
       );

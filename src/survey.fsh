@@ -1,7 +1,7 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "std:fs";
 import { isAbsolute, join, relative, sep } from "std:path";
 import { fileURLToPath } from "std:url";
-import { CompileError, locate } from "./diag.fsh";
+import { CompileError, lineStarts, locateIn } from "./diag.fsh";
 import { boundImport } from "./dynimports.fsh";
 import {
   countOf,
@@ -517,11 +517,12 @@ function messageOf(e: Ref<unknown>, otherwise: string): string {
 function example(
   file: string,
   src: string,
+  starts: Ref<usize[]>,
   offset: usize,
   module: string | undefined,
   member?: string,
 ): Example {
-  const { line, col } = locate(src, offset);
+  const { line, col } = locateIn(src, starts, offset);
   let e: Example = { file, line, col };
   if (module !== undefined) e.module = module;
   if (member !== undefined) e.member = member;
@@ -551,6 +552,7 @@ function scanFile(path: string, file: string, placed: Placed): FileScan {
       packages: [],
     };
   }
+  const starts = lineStarts(src);
   let lines: usize = 0;
   for (const l of src.split("\n")) if (l.trim() !== "") lines++;
   let findings: [string, Example][] = [];
@@ -562,23 +564,26 @@ function scanFile(path: string, file: string, placed: Placed): FileScan {
     let found = scan(path, program, uses, packages);
     while (found.length > 0) {
       const f = found.shift()!;
-      findings.push([f.id, example(file, src, f.at, f.module, f.member)]);
+      findings.push([f.id, example(file, src, starts, f.at, f.module, f.member)]);
     }
     // The reject and guided rules, A1, A3 and A8 come from the migration lint's detector. Its A2, A4 and A9
     // find only what they can fix, so the survey counts those its own wider way.
     for (const hit of surveyHits(program))
-      findings.push([hit.rule, example(file, src, hit.start, undefined)]);
+      findings.push([hit.rule, example(file, src, starts, hit.start, undefined)]);
     for (const offset of routeSites(src, program))
-      findings.push(["routes", example(file, src, offset, undefined)]);
+      findings.push(["routes", example(file, src, starts, offset, undefined)]);
     for (const offset of captures(program, ids.last))
-      findings.push(["localCaptures", example(file, src, offset, undefined)]);
+      findings.push([
+        "localCaptures",
+        example(file, src, starts, offset, undefined),
+      ]);
   } catch (e) {
     // A file the parser can't read, or too deeply nested to walk, adds none of its findings or
     // lines, so it can't flatter the score.
     let line: usize = 1;
     let col: usize = 1;
     if (e instanceof CompileError) {
-      const at = locate(src, e.start);
+      const at = locateIn(src, starts, e.start);
       line = at.line;
       col = at.col;
     }
@@ -2598,7 +2603,13 @@ function exportList(name: string): string[] {
     if (st.kind === "exportNamed")
       for (const sp of st.specifiers)
         names.push(sp.alias !== undefined ? sp.alias : sp.name);
-    if (st.kind === "export" && st.body.kind === "function")
+    if (
+      st.kind === "export" &&
+      (st.body.kind === "function" ||
+        st.body.kind === "typeAlias" ||
+        st.body.kind === "interface" ||
+        st.body.kind === "enum")
+    )
       names.push(st.body.name);
     if (
       st.kind === "export" &&

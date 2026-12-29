@@ -191,6 +191,7 @@ import {
   ofKind,
   saidKey,
   beforeKey,
+  otherAbout,
   sideAt,
   settled,
   suspectOf,
@@ -2957,6 +2958,8 @@ class Checker
   errors: CompileError[] = [];
   // Instances that never stop growing would be queued without end once their error is recovered.
   unending = false;
+  // Predicate calls narrowing `unknown` to `Record<string, unknown>`, checked once `unknown` closes.
+  unknownRecordPredicates: { type: Type; start: usize; end: usize }[] = [];
   // Errors a recorded mistake makes elsewhere: a use repeating why a class's `implements` claim
   // was refused, or a `try` that can't throw only because a function it calls failed before its
   // throws were known.
@@ -5363,6 +5366,7 @@ class Checker
     holds.push(...this.tables.typing.notesHeld(declared));
     this.tables.typing.closeUnknown(holds);
     this.unknownJson();
+    this.checkUnknownRecordPredicates();
     this.dynWrites();
     this.dynTested();
     this.tables.typing.layOutForCodegen();
@@ -5761,6 +5765,38 @@ class Checker
         at.start,
         at.end,
       );
+  }
+
+  // A type predicate narrowing `unknown` to `Record<string, unknown>` (`Map<string, unknown>`)
+  // panics at runtime on a parsed JSON object (`Map<string, Json>`) when `unknown` holds parsed
+  // JSON and no `Map<string, unknown>` member at all.
+  /** @throws {CompileError} */
+  private checkUnknownRecordPredicates(this: Mut<this>): void {
+    if (this.unknownRecordPredicates.length === 0) return;
+    const unknown: Type = this.tables.typing.unknownType();
+    const rec = this.tables.typing.recOf(unknown);
+    if (rec?.kind !== "union") return;
+    const members = rec.members.slice();
+    const hasJsonMap = members.some(
+      (m) => this.tables.typing.show(m) === "Map<string, Json>",
+    );
+    if (!hasJsonMap) return;
+    const entries = this.unknownRecordPredicates.slice();
+    for (const entry of entries) {
+      let gives = false;
+      for (const m of members)
+        if (this.tables.typing.unknownGives(m, entry.type)) {
+          gives = true;
+          break;
+        }
+      if (!gives)
+        throw new CompileError(
+          "E0101",
+          "a type predicate for 'Record<string, unknown>' can't match a parsed JSON object held in 'unknown'; narrow to 'Map<string, Json>' instead",
+          entry.start,
+          entry.end,
+        );
+    }
   }
 
   // A body whose parameters are kept even when unused: an export, an accessor, a signature, or a
@@ -8977,6 +9013,19 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         this.f().async === true
           ? resolved
           : this.cx.tables.typing.stored(resolved);
+    } else if (
+      given !== undefined &&
+      this.f().async === true &&
+      this.f().generator !== true
+    ) {
+      const promised = this.cx.tables.typing.promiseElement(given);
+      this.state.declared =
+        promised !== undefined &&
+        (isNumeric(promised) ||
+          this.cx.tables.typing.isOption(promised) ||
+          this.givesEither(promised))
+          ? given
+          : undefined;
     } else
       this.state.declared =
         given !== undefined &&
@@ -10140,7 +10189,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // next pass, as `infer` does.
   typedFirst(this: Mut<this>, e: Ref<Expr>, to: Type): void {
     const s = this.candidateOf(e)!;
-    if (this.cx.firstTypes.has(s.id)) return;
+    if (to === "never" || this.cx.firstTypes.has(s.id)) return;
     this.cx.firstTypes.set(s.id, to);
     this.cx.demanded++;
     this.cx.typedLate = true;
@@ -10744,7 +10793,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (this.cx.tables.typing.holdsRef(type)) return;
     this.state.written.push({ local: bindingKey(lId), at: at.start });
     const key = bindingKey(lId);
-    this.drop((k) => k === key, at.start, at.end);
+    this.drop((k) => k === key || otherAbout(k) === key, at.start, at.end);
   }
 
   // Forgets what was known of the field paths at or below `prefix`.
@@ -10885,7 +10934,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (!this.state.facts.some((f) => f.has(key))) return;
     this.state.written.push({ local: key, at: at.start });
     this.drop(
-      (k) => k === key || k === saidKey(key) || k === beforeKey(key),
+      (k) => k === key || otherAbout(k) === key,
       at.start,
       at.end,
     );
@@ -11244,6 +11293,24 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       const given = this.held().types.get(call.args[index]!);
       let proves: Type[][] = [];
       if (yes && given !== undefined) {
+        const gRec = this.cx.tables.typing.recOf(given);
+        const gInner = gRec?.kind === "ref" ? gRec.to : given;
+        const gLow = this.cx.tables.typing.lower(gInner);
+        const tRec = this.cx.tables.typing.recOf(type);
+        const tVal =
+          tRec?.kind === "map" && tRec.key === "string"
+            ? this.cx.tables.typing.lower(tRec.value)
+            : undefined;
+        if (
+          this.cx.tables.typing.isUnknown(gLow) &&
+          tVal !== undefined &&
+          this.cx.tables.typing.isUnknown(tVal)
+        )
+          this.cx.unknownRecordPredicates.push({
+            type,
+            start: call.start,
+            end: call.end,
+          });
         const said = this.cx.tables.typing.toldApart(given, type);
         if (said !== undefined) proves.push(said.slice());
         const read =
@@ -14280,18 +14347,31 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   private othersOf(this: Mut<this>, key: string): Type[] {
     let others: Type[] = [];
+    const add = (t: Type) => {
+      if (!others.includes(t)) others.push(t);
+    };
+    let top: Type | undefined = undefined;
     for (let i = this.state.facts.length; i > 0; i--) {
-      if (!this.state.facts[i - 1]!.has(key)) continue;
-      const said = this.state.facts[i - 1]!.get(saidKey(key));
-      const before = this.state.facts[i - 1]!.get(beforeKey(key));
-      if (said !== undefined) others.push(said);
-      if (before !== undefined) others.push(before);
-      const now = this.pointedTo(this.state.facts[i - 1]!.get(key)!);
-      if (isNumeric(now)) {
-        const held = this.numberHeld(key, i);
-        if (held !== undefined) others.push(held);
+      const frame: Ref<Facts> = this.state.facts[i - 1]!;
+      const cur = frame.get(key);
+      if (cur === undefined) continue;
+      if (top === undefined) top = cur;
+      else if (cur !== top) add(cur);
+      const said = frame.get(saidKey(key));
+      const before = frame.get(beforeKey(key));
+      if (said !== undefined) add(said);
+      if (before !== undefined) add(before);
+      for (const [k, t] of frame) {
+        if (k !== saidKey(key) && k !== beforeKey(key) && otherAbout(k) === key)
+          add(t);
       }
-      return others;
+      if (cur === top) {
+        const now = this.pointedTo(cur);
+        if (isNumeric(now)) {
+          const held = this.numberHeld(key, i);
+          if (held !== undefined) add(held);
+        }
+      }
     }
     return others;
   }

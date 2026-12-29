@@ -323,7 +323,8 @@ export class Transfers<H extends CodegenHost> {
     // A shared callback has no slot to empty: its closure stays the caller's to drop.
     if (this.host.pairOf(e) !== undefined) return this.host.value(e, false);
     const to = this.host.coercionAt(e);
-    if (to !== undefined) this.partOfMember(e, this.host.typeAt(e)!, to);
+    if (to !== undefined && this.partOfMember(e, this.host.typeAt(e)!, to))
+      return "zeroinitializer";
     // Nothing only moved is copied out of a reference.
     if (
       to !== undefined &&
@@ -390,6 +391,8 @@ export class Transfers<H extends CodegenHost> {
         this.host.emit(line2);
         return this.outOfBlocks(v, type, to, site);
       }
+      if (this.host.moveOnly(type) && this.emptied(bare(e), type))
+        return this.outOfBlocks(v, type, to, site);
       const read = this.host.convert(v, type, to);
       return this.host.copied(read, to);
     }
@@ -477,9 +480,10 @@ export class Transfers<H extends CodegenHost> {
       let raw = this.takenFromTemporary(e, at, true);
       // The place left empty is the one `e` is, or the one its `!` or narrowing `as` reads.
       const from = this.movedPlace(at);
-      if (raw === undefined && from !== undefined && this.emptiable(from)) {
+      if (raw === undefined && from !== undefined && this.canEmpty(from)) {
         raw = this.host.known.get(e) ?? this.host.evaluate(e);
-        this.take(from, get2);
+        if (this.emptiable(from)) this.take(from, get2);
+        else this.emptied(from, get2);
       }
       if (raw !== undefined) {
         const out = this.host.convert(raw, get2, to!);
@@ -506,21 +510,26 @@ export class Transfers<H extends CodegenHost> {
       if (this.emptied(at, get2)) return v;
       // One held by a value read as a type with fewer fields, or as a union whose members keep it
       // apart, has no place found for it.
-      if (at.kind === "member" && this.host.cur().consumes.has(at.id)) {
+      if (at.kind === "member") {
         const holder = this.host.referent(this.host.typeAt(at.object)!);
         const whole = this.host.tables.typing.unfold(holder);
-        this.host.deferred(
-          catalogued(
-            "E0801",
-            this.host.kindOf(whole) === "union"
-              ? "transfers.movedFromUnion"
-              : "transfers.movedFromFewerFields",
-            [at.name],
-            e.start,
-            e.end,
-          ),
-        );
-        return v;
+        if (
+          this.host.cur().consumes.has(at.id) ||
+          this.host.kindOf(whole) === "union"
+        ) {
+          this.host.deferred(
+            catalogued(
+              "E0801",
+              this.host.kindOf(whole) === "union"
+                ? "transfers.movedFromUnion"
+                : "transfers.movedFromFewerFields",
+              [at.name],
+              e.start,
+              e.end,
+            ),
+          );
+          return v;
+        }
       }
     }
     return e.kind === "string"
@@ -654,9 +663,10 @@ export class Transfers<H extends CodegenHost> {
       )
         break;
       const object = this.host.typeAt(link.object);
-      if (object === undefined || this.host.tables.typing.disposable(object))
-        return undefined;
-      const kind = this.host.kindOf(object);
+      if (object === undefined) return undefined;
+      const unfolded = this.host.tables.typing.unfold(object);
+      if (this.host.tables.typing.disposable(unfolded)) return undefined;
+      const kind = this.host.kindOf(unfolded);
       if (kind !== "object" && kind !== "class") return undefined;
       names.push(link.name);
       // A redundant `!` or a wrapper converting nothing reads the value its operand is, unless it
@@ -676,9 +686,23 @@ export class Transfers<H extends CodegenHost> {
     // The links are read as a type parameter's bound has them, and the temporary holds them as the
     // type it stands for does, so the path is followed through what each holder is stored as.
     let path: usize[] = [];
+    let steps: { holder: Type; path: usize[]; field: Type }[] = [];
+    let crossed = false;
     let field: Type = this.host.tables.typing.lower(type);
+    if (this.host.kindOf(field) === "recursive") {
+      crossed = true;
+      field = this.host.tables.typing.lower(
+        this.host.tables.typing.unfold(field),
+      );
+    }
     while (names.length > 0) {
       const name = names.pop()!;
+      if (this.host.kindOf(field) === "recursive") {
+        crossed = true;
+        field = this.host.tables.typing.lower(
+          this.host.tables.typing.unfold(field),
+        );
+      }
       const kind = this.host.kindOf(field);
       if (
         (kind !== "object" && kind !== "class") ||
@@ -688,9 +712,14 @@ export class Transfers<H extends CodegenHost> {
       const shape = field as ObjectType | ClassType;
       const found = this.host.tables.typing.field(shape, name);
       if (found === undefined) return undefined;
-      for (const i of this.host.tables.typing.fieldPath(shape, name))
-        path.push(i);
-      field = this.host.tables.typing.lower(found.type);
+      const stepPath = this.host.tables.typing.fieldPath(shape, name);
+      const nextField = this.host.tables.typing.lower(found.type);
+      if (!crossed) {
+        for (const i of stepPath) path.push(i);
+      } else {
+        steps.push({ holder: shape, path: stepPath, field: nextField });
+      }
+      field = nextField;
     }
     const placeType = this.host.typeAt(place)!;
     if (this.remakes(field, placeType)) return undefined;
@@ -717,21 +746,60 @@ export class Transfers<H extends CodegenHost> {
     this.host.known.delete(root);
     // A field held in a recursive type's block is read out of it, which leaves the block to free,
     // and one stored as a wider type leaves the parts the place isn't read with.
-    if (field !== this.host.tables.typing.lower(placeType)) {
-      const held = this.host.temp();
+    if (crossed) {
+      let atPtr = raw;
+      if (path.length > 0) {
+        atPtr = this.host.temp();
+        this.host.emit(
+          `${atPtr} = extractvalue ${this.host.llvm(type)} ${raw}, ${path.join(", ")}`,
+        );
+      }
+      for (let s: usize = 0; s < steps.length; s++) {
+        const next = this.host.temp();
+        const gepPath = steps[s]!.path.map((i) => `i32 ${i}`).join(", ");
+        this.host.emit(
+          `${next} = getelementptr ${this.host.llvm(steps[s]!.holder)}, ptr ${atPtr}, i32 0, ${gepPath}`,
+        );
+        if (
+          s + 1 < steps.length &&
+          this.host.kindOf(steps[s]!.field) === "recursive"
+        ) {
+          const block = this.host.temp();
+          this.host.emit(`${block} = load ptr, ptr ${next}`);
+          atPtr = block;
+        } else {
+          atPtr = next;
+        }
+      }
+      if (field !== this.host.tables.typing.lower(placeType)) {
+        const held = this.host.temp();
+        this.host.emit(`${held} = load ${this.host.llvm(field)}, ptr ${atPtr}`);
+        this.host.emit(
+          `store ${this.host.llvm(field)} zeroinitializer, ptr ${atPtr}`,
+        );
+        this.giveUpRest(held, field, placeType);
+      } else {
+        this.host.emit(
+          `store ${this.host.llvm(field)} zeroinitializer, ptr ${atPtr}`,
+        );
+      }
+    } else {
+      if (field !== this.host.tables.typing.lower(placeType)) {
+        const held = this.host.temp();
+        this.host.emit(
+          `${held} = extractvalue ${this.host.llvm(type)} ${raw}, ${path.join(", ")}`,
+        );
+        this.giveUpRest(held, field, placeType);
+      }
+      const left = this.host.temp();
       this.host.emit(
-        `${held} = extractvalue ${this.host.llvm(type)} ${raw}, ${path.join(", ")}`,
+        `${left} = insertvalue ${this.host.llvm(type)} ${raw}, ${this.host.llvm(field)} zeroinitializer, ${path.join(", ")}`,
       );
-      this.giveUpRest(held, field, placeType);
+      const held = this.host.pending.findIndex(
+        (p) => p.v === raw && p.type === type,
+      );
+      if (held >= 0) this.host.pending[held as usize]!.v = left;
     }
-    const left = this.host.temp();
-    this.host.emit(
-      `${left} = insertvalue ${this.host.llvm(type)} ${raw}, ${this.host.llvm(field)} zeroinitializer, ${path.join(", ")}`,
-    );
-    const held = this.host.pending.findIndex(
-      (p) => p.v === raw && p.type === type,
-    );
-    if (held >= 0) this.host.pending[held as usize]!.v = left;
     if (cast === undefined) return v;
     const to = this.host.typeAt(cast)!;
     const made = this.host.castAs(cast, v, placeType, to, true);
@@ -750,7 +818,9 @@ export class Transfers<H extends CodegenHost> {
   ): string {
     if (!this.keepsAll(from, to)) return this.resultAs(v, from, to, at);
     const out = this.host.convert(v, from, to);
-    this.freeBlocks(v, from, to);
+    if (this.leavesPart(from, to) && this.givesUp(from, to))
+      this.giveUpRest(v, from, to);
+    else this.freeBlocks(v, from, to);
     return out;
   }
 
@@ -1079,20 +1149,21 @@ export class Transfers<H extends CodegenHost> {
   // Refuses handing over `e` when converting it takes a union, its own or one a field holds, to a
   // type keeping only some fields of a member that is never copied: what the member leaves is
   // reached only by the union's tag.
-  partOfMember(this: Mut<this>, e: Ref<Expr>, from: Type, into: Type): void {
+  partOfMember(this: Mut<this>, e: Ref<Expr>, from: Type, into: Type): boolean {
     const to = this.madeInto(from, into);
-    if (from === to || this.host.isRef(to)) return;
+    if (from === to || this.host.isRef(to)) return false;
     const target = this.host.recOf(to);
     const union = this.host.recOf(from);
     if (union === undefined || union.kind !== "union") {
-      if (target === undefined || target.kind !== "object") return;
+      if (target === undefined || target.kind !== "object") return false;
       const fields = this.partFields(from);
-      if (fields === undefined) return;
+      if (fields === undefined) return false;
       for (const f of fields) {
         const kept = this.host.tables.typing.field(to as ObjectType, f.name);
-        if (kept !== undefined) this.partOfMember(e, f.type, kept.type);
+        if (kept !== undefined && this.partOfMember(e, f.type, kept.type))
+          return true;
       }
-      return;
+      return false;
     }
     const targets =
       target !== undefined && target.kind === "union"
@@ -1122,11 +1193,12 @@ export class Transfers<H extends CodegenHost> {
               e.end,
             ),
           );
-          return;
+          return true;
         }
-        this.partOfMember(e, whole, t);
+        if (this.partOfMember(e, whole, t)) return true;
       }
     }
+    return false;
   }
 
   // The place an assignment under `e`'s wrappers stored its value in, when the move check recorded
@@ -1151,6 +1223,16 @@ export class Transfers<H extends CodegenHost> {
       (e.kind === "member" &&
         this.host.moveOnly(this.host.typeAt(e)!) &&
         this.host.lendable(e, true))
+    );
+  }
+
+  private canEmpty(this: Mut<this>, e: Ref<Expr>): boolean {
+    return (
+      this.emptiable(e) ||
+      (e.kind === "member" &&
+        this.host.cur().narrowedFields?.has(e) === true &&
+        this.host.lendable(e.object, false)) ||
+      (e.kind === "ident" && this.host.localAt(e) !== undefined)
     );
   }
 
@@ -1298,9 +1380,12 @@ export class Transfers<H extends CodegenHost> {
   givesUpBlocks(this: Mut<this>, from: Type, to: Type): boolean {
     return (
       this.host.tables.typing.optionRef(to) === undefined &&
-      this.unboxes(from, to) &&
-      (this.keepsAll(from, to) ||
-        crossesBlock(this.host.tables.typing, from, to, false))
+      ((this.unboxes(from, to) &&
+        (this.keepsAll(from, to) ||
+          crossesBlock(this.host.tables.typing, from, to, false))) ||
+        (this.keepsAll(from, to) &&
+          this.leavesPart(from, to) &&
+          this.givesUp(from, to)))
     );
   }
 

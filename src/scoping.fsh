@@ -249,11 +249,54 @@ export function namesOf(s: Ref<Stmt>): string[] {
 // gives nothing for stays. Renaming a name everywhere in a file keeps its scoping, so a local
 // shadowing a top-level name still does. A qualified name renames its first part. The names are
 // found first, `to` asked once for each place, and the tree is then renamed in place.
+function spanStart(n: Ref<AnyNode>): usize {
+  switch (n.of) {
+    case "expr":
+      return n.node.start;
+    case "stmt":
+      return n.node.start;
+    case "pattern":
+      return n.node.start;
+    case "objectProp":
+      return n.node.start;
+    case "typeAlias":
+      return n.node.start;
+    case "interface":
+      return n.node.start;
+    case "func":
+      return n.node.start;
+    default:
+      return 0;
+  }
+}
+
+function hiddenAt(
+  hidden: Ref<{ start: usize; end: usize; names: Set<string> }[]>,
+  at: usize,
+  name: string,
+): boolean {
+  for (const h of hidden)
+    if (at >= h.start && at <= h.end && h.names.has(name)) return true;
+  return false;
+}
+
 export function renameIn(
   ids: Mut<Ids>,
   statements: Mut<Stmt[]>,
   to: (name: string) => string | undefined,
 ): void {
+  let hidden: { start: usize; end: usize; names: Set<string> }[] = [];
+  walkWhile({ of: "stmts", node: statements }, (n) => {
+    if (n.of === "classMember" && n.node.kind === "constructor") {
+      let names = new Set<string>();
+      for (const p of n.node.params)
+        if (p.modifiers.length > 0 && p.pattern.kind === "ident")
+          names.add(p.pattern.name);
+      if (names.size > 0)
+        hidden.push({ start: n.node.start, end: n.node.end, names });
+    }
+    return true;
+  });
   let edits = new Edits();
   let seen = new Set<i64>();
   walkWhile({ of: "stmts", node: statements }, (n) => {
@@ -263,17 +306,27 @@ export function renameIn(
       seen.add(id);
     }
     if (n.of === "objectProp" && n.node.kind === "shorthand") {
-      const given = to(n.node.name);
-      // `{ x }` keeps its key while its value takes the new name.
-      // A shorthand's name has no dots, so it is the name given.
-      if (given !== undefined)
-        edits.shorthands.set(n.node.id, {
-          name: withHead(n.node.name, given),
-          id: nextId(ids),
-        });
+      if (
+        hidden.length === 0 ||
+        !hiddenAt(hidden, n.node.start, n.node.name)
+      ) {
+        const given = to(n.node.name);
+        // `{ x }` keeps its key while its value takes the new name.
+        // A shorthand's name has no dots, so it is the name given.
+        if (given !== undefined)
+          edits.shorthands.set(n.node.id, {
+            name: withHead(n.node.name, given),
+            id: nextId(ids),
+          });
+      }
     } else {
       const name = namedOf(n);
-      if (name !== undefined) {
+      if (
+        name !== undefined &&
+        (n.of === "typeNode" ||
+          hidden.length === 0 ||
+          !hiddenAt(hidden, spanStart(n), headOf(name)))
+      ) {
         const given = withHead(name, to(headOf(name)));
         if (given !== name) edits.names.set(id as usize, given);
       }

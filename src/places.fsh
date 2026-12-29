@@ -7,6 +7,7 @@ import type { Expr, MatchArm, Stmt } from "./parser.fsh";
 import { rustClassOf } from "./rust.fsh";
 import {
   bare,
+  idOf,
   isLock,
   isNumeric,
   readsFrom,
@@ -383,64 +384,91 @@ function unbrand(typing: Ref<Typing>, members: Mut<Type[]>): boolean {
 // Whether converting a value from one type to another keeps all it owns: putting it in a
 // union, taking a union's member out, or moving it to a union holding all its members.
 export function keepsAll(typing: Mut<Typing>, from: Type, to: Type): boolean {
+  let seen = new Set<string>();
+  return keepsAllIn(typing, from, to, seen);
+}
+
+function keepsAllIn(
+  typing: Mut<Typing>,
+  from: Type,
+  to: Type,
+  seen: Mut<Set<string>>,
+): boolean {
   if (
     !needsDrop(typing, from) ||
     typing.kindOf(to) === "dyn" ||
     typing.lower(from) === typing.lower(to)
   )
     return true;
-  let fromAll = writtenMembers(typing, from);
-  // Until every body is checked an `unknown` has no members to look among. It will hold each
-  // type stored in it as it is, but a literal as its base type and an enum's member as its enum.
-  if (typing.kindOf(to) === "unknown") {
-    return fromAll.every((m) => {
-      const r = typing.recOf(m);
-      return (
-        r?.kind !== "literal" && !(r?.kind === "variant" && r.of !== undefined)
-      );
-    });
-  }
-  let toAll = writtenMembers(typing, to);
-  if (fromAll.every((m) => toAll.includes(m))) return true;
-  // A brand is held as its base, so it is looked for among the members as that.
-  unbrand(typing, fromAll);
-  const whole =
-    unbrand(typing, toAll) && toAll.every((t) => t === toAll[0])
-      ? toAll[0]!
-      : to;
-  // A union read as its member is another member too, where that has the member's fields and more.
-  if (fromAll.includes(whole))
-    return !fromAll.some(
-      (m) =>
-        m !== whole &&
-        typeof m !== "string" &&
-        needsDrop(typing, m) &&
-        typing.fits(m, whole) &&
-        !keepsPart(typing, m, whole),
-    );
-  for (const m of fromAll) {
-    // A member both hold stays as it is, as `string[]` does from an unfolded `E | string[]` into
-    // one holding `E`'s block.
-    if (toAll.includes(m)) continue;
-    let kept = false;
-    for (const t of toAll) {
-      if (!keepsPart(typing, m, t)) continue;
-      kept = true;
-      break;
+  const key = `${idOf(from)}->${idOf(to)}`;
+  if (seen.has(key)) return false;
+  seen.add(key);
+  try {
+    let fromAll = writtenMembers(typing, from);
+    // Until every body is checked an `unknown` has no members to look among. It will hold each
+    // type stored in it as it is, but a literal as its base type and an enum's member as its enum.
+    if (typing.kindOf(to) === "unknown") {
+      return fromAll.every((m) => {
+        const r = typing.recOf(m);
+        return (
+          r?.kind !== "literal" && !(r?.kind === "variant" && r.of !== undefined)
+        );
+      });
     }
-    if (!kept) return false;
+    let toAll = writtenMembers(typing, to);
+    if (fromAll.every((m) => toAll.includes(m))) return true;
+    // A brand is held as its base, so it is looked for among the members as that.
+    unbrand(typing, fromAll);
+    const whole =
+      unbrand(typing, toAll) && toAll.every((t) => t === toAll[0])
+        ? toAll[0]!
+        : to;
+    // A union read as its member is another member too, where that has the member's fields and more.
+    if (fromAll.includes(whole))
+      return !fromAll.some(
+        (m) =>
+          m !== whole &&
+          typeof m !== "string" &&
+          needsDrop(typing, m) &&
+          typing.fits(m, whole) &&
+          !keepsPartIn(typing, m, whole, seen),
+      );
+    for (const m of fromAll) {
+      // A member both hold stays as it is, as `string[]` does from an unfolded `E | string[]` into
+      // one holding `E`'s block.
+      if (toAll.includes(m)) continue;
+      let kept = false;
+      for (const t of toAll) {
+        if (!keepsPartIn(typing, m, t, seen)) continue;
+        kept = true;
+        break;
+      }
+      if (!kept) return false;
+    }
+    return true;
+  } finally {
+    seen.delete(key);
   }
-  return true;
 }
 
 // Whether a member converts to another keeping all it owns: moved into a recursive type's
 // block, or an object whose fields each do.
 export function keepsPart(typing: Mut<Typing>, from: Type, to: Type): boolean {
+  let seen = new Set<string>();
+  return keepsPartIn(typing, from, to, seen);
+}
+
+function keepsPartIn(
+  typing: Mut<Typing>,
+  from: Type,
+  to: Type,
+  seen: Mut<Set<string>>,
+): boolean {
   if (typing.twinned(from, to)) return true;
   const target = typing.recOf(to);
   if (target !== undefined && target.kind === "dyn") return true;
   if (target !== undefined && target.kind === "recursive")
-    return keepsAll(typing, from, target.of);
+    return keepsAllIn(typing, from, target.of, seen);
   const source = typing.recOf(from);
   if (
     source === undefined ||
@@ -454,7 +482,7 @@ export function keepsPart(typing: Mut<Typing>, from: Type, to: Type): boolean {
     const kept = typing.field(to as ObjectType, f.name);
     if (
       kept !== undefined
-        ? !keepsAll(typing, f.type, kept.type)
+        ? !keepsAllIn(typing, f.type, kept.type, seen)
         : needsDrop(typing, f.type)
     )
       return false;

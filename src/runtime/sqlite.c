@@ -292,7 +292,8 @@ int64_t fsh_rt_sqlite_unlock(int64_t handle, int64_t finalize) {
 
 // Whether the statement may run now: one of a transaction that has ended would commit alone.
 static int fsh_sqlite_inside(fsh_sqlite_stmt *s) {
-  if (!s->tx || s->db->open == s->tx) return 1;
+  if (!s->tx || (s->db->open == s->tx && s->db->db && sqlite3_get_autocommit(s->db->db) == 0)) return 1;
+  if (s->db->open == s->tx) fsh_sqlite_ended(s->db);
   s->db->error = "the transaction has ended; begin another with Database.begin";
   return 0;
 }

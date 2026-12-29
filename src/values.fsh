@@ -58,7 +58,7 @@ import { isRegexEscape, parsePattern } from "./regex.fsh";
 import { STD_BASE } from "./std.fsh";
 import { inferredRef, takesLocal } from "./ownership.fsh";
 import type { BodyId, ClassId, InstanceId, LocalId } from "./arenas.fsh";
-import { category, JS_TYPEOF, literalValue } from "./narrow.fsh";
+import { category, type Facts, JS_TYPEOF, literalValue } from "./narrow.fsh";
 import {
   commonField,
   bothSides,
@@ -1098,8 +1098,18 @@ export class Expressions<C extends Context> implements Union<C> {
       callee.name === "clone" &&
       receiver !== undefined &&
       this.receivers().copies(receiver)
-    )
-      return this.receivers().cloned(e, callee, receiver);
+    ) {
+      const wanted = this.ctx.exprsState.wanted.get(e);
+      let cloned = receiver;
+      if (wanted !== undefined) {
+        const other = this.readOther(callee.object, receiver, wanted);
+        if (other !== undefined) {
+          this.ctx.types().set(callee.object, other);
+          cloned = other;
+        }
+      }
+      return this.receivers().cloned(e, callee, cloned);
+    }
     if (
       callee.kind === "member" &&
       receiver !== undefined &&
@@ -2659,10 +2669,10 @@ export class Expressions<C extends Context> implements Union<C> {
   // instance the variable is what its type parameters stand for there.
   private narrowedShorthand(this: Mut<this>, p: Ref<ObjectProp>): boolean {
     if (p.kind !== "shorthand" || p.default !== undefined) return false;
-    if (this.ctx.exprsState.lentWhole.has(p.id)) return false;
     const local = this.ctx.lookup(p.name, undefined);
-    if (local === undefined || this.ctx.narrowed(local) === undefined)
-      return false;
+    if (local === undefined) return true;
+    if (this.ctx.exprsState.lentWhole.has(p.id)) return false;
+    if (this.ctx.narrowed(local) === undefined) return false;
     const declared = this.ctx.view().arenas.localOf(local).type;
     const held = this.ctx.tables().typing.lower(declared);
     return (
@@ -2760,7 +2770,14 @@ export class Expressions<C extends Context> implements Union<C> {
       case "satisfies": {
         const wanted = this.ctx.resolveType(e.type);
         this.expect(e.expr, wanted);
-        const t = this.value(e.expr);
+        let t = this.value(e.expr);
+        if (!this.ctx.tables().typing.fits(t, wanted)) {
+          const other = this.readOther(e.expr, t, wanted);
+          if (other !== undefined) {
+            this.ctx.types().set(e.expr, other);
+            t = other;
+          }
+        }
         if (!this.ctx.tables().typing.fits(t, wanted))
           throw catalogued(
             "E0101",
@@ -2833,7 +2850,15 @@ export class Expressions<C extends Context> implements Union<C> {
       case "nonNull": {
         if (e.narrows !== undefined)
           return this.interop().narrowedReturn(e.expr, e.narrows);
-        const given = this.value(e.expr);
+        let given = this.value(e.expr);
+        const wanted = this.ctx.exprsState.wanted.get(e);
+        if (wanted !== undefined) {
+          const other = this.readOther(e.expr, given, wanted);
+          if (other !== undefined) {
+            this.ctx.types().set(e.expr, other);
+            given = other;
+          }
+        }
         if (this.coercion().redundant(e, given)) return given;
         const array = takenFrom(e);
         if (array !== undefined) {
@@ -3012,6 +3037,31 @@ export class Expressions<C extends Context> implements Union<C> {
       case "as": {
         if (constAssertion(e)) return this.library().constAssertion(e.expr);
         const resolved = this.ctx.resolveType(e.type);
+        if (
+          this.typing().readsOthers &&
+          (e.expr.kind === "ident" || e.expr.kind === "member")
+        ) {
+          const to = this.ctx.tables().typing.stored(resolved);
+          const from = this.operand(e.expr);
+          const other = this.readOther(e.expr, from, to);
+          if (other !== undefined) {
+            const read = this.ctx.held().types.get(e.expr) ?? from;
+            const lowFrom =
+              isRefType(this.typing(), from) || isRefType(this.typing(), read)
+                ? this.ctx.tables().typing.lower(from)
+                : undefined;
+            const borrowsNonCopy =
+              lowFrom !== undefined &&
+              !this.typing().isCopy(lowFrom) &&
+              !isRefType(this.typing(), to) &&
+              this.typing().optionRef(to) === undefined;
+            if (!borrowsNonCopy) {
+              this.ctx.types().set(e.expr, other);
+              this.coerce(e.expr, other, to, "");
+              return to;
+            }
+          }
+        }
         // A type parameter bounded by a union or primitive is reached as its bound is at its
         // definition, and as its argument in each instance.
         const plain = this.receivers().plainOf(resolved);
@@ -3422,12 +3472,25 @@ export class Expressions<C extends Context> implements Union<C> {
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "conditional" }>>,
   ): Type {
+    const wanted = this.ctx.exprsState.wanted.get(e);
     this.condition(e.cond);
     const proven = this.ctx.proves(e.cond);
-    if (ruledOut(proven.yes))
-      return this.expecting().valueAssuming(proven.no, e.else, false);
-    if (ruledOut(proven.no))
-      return this.expecting().valueAssuming(proven.yes, e.then, false);
+    if (ruledOut(proven.yes)) {
+      const otherwise = this.expecting().valueAssuming(
+        proven.no.clone(),
+        e.else,
+        false,
+      );
+      return this.assumedOther(proven.no, e.else, otherwise, wanted);
+    }
+    if (ruledOut(proven.no)) {
+      const then = this.expecting().valueAssuming(
+        proven.yes.clone(),
+        e.then,
+        false,
+      );
+      return this.assumedOther(proven.yes, e.then, then, wanted);
+    }
     // An arrow chosen against nothing is stored as an optional callback, so it owns what it captures.
     const absent = (x: Ref<Expr>) =>
       (x.kind === "ident" && x.name === "undefined") || x.kind === "null";
@@ -3435,8 +3498,18 @@ export class Expressions<C extends Context> implements Union<C> {
       this.ctx.exprsState.owning.add(e.then.id);
     if (e.else.kind === "arrow" && absent(e.then))
       this.ctx.exprsState.owning.add(e.else.id);
-    let then = this.expecting().valueAssuming(proven.yes, e.then, false);
-    let otherwise = this.expecting().valueAssuming(proven.no, e.else, false);
+    const thenVal = this.expecting().valueAssuming(
+      proven.yes.clone(),
+      e.then,
+      false,
+    );
+    let then = this.assumedOther(proven.yes, e.then, thenVal, wanted);
+    const otherwiseVal = this.expecting().valueAssuming(
+      proven.no.clone(),
+      e.else,
+      false,
+    );
+    let otherwise = this.assumedOther(proven.no, e.else, otherwiseVal, wanted);
     [then, otherwise] = this.operations().sameNumbers(
       e.then,
       then,
@@ -4124,14 +4197,41 @@ export class Expressions<C extends Context> implements Union<C> {
     });
   }
 
+  private assumedOther(
+    this: Mut<this>,
+    proven: Facts,
+    e: Ref<Expr>,
+    type: Type,
+    wanted: Type | undefined,
+  ): Type {
+    if (
+      wanted === undefined ||
+      !this.typing().readsOthers ||
+      this.ctx.tables().typing.fits(type, wanted)
+    )
+      return type;
+    this.ctx.assumeFacts(proven);
+    try {
+      const other = this.readOther(e, type, wanted);
+      if (other !== undefined) {
+        this.ctx.types().set(e, other);
+        return other;
+      }
+      return type;
+    } finally {
+      this.ctx.forgetFacts();
+    }
+  }
+
   // A brand a guard found equal to one of some literals is one of them beside a literal.
   readBeside(this: Mut<this>, e: Ref<Expr>, type: Type, beside: Type): Type {
     if (
       kindOf(this.typing(), type) !== "brand" ||
-      kindOf(this.typing(), beside) !== "literal" ||
       (e.kind !== "ident" && e.kind !== "member")
     )
       return type;
+    const bk = kindOf(this.typing(), beside);
+    if (bk !== "literal" && bk !== "union") return type;
     const other = this.ctx.alsoRead(e).find((t) => {
       const read = this.pointee(t);
       return this.ctx.tables().typing.fits(beside, read);
@@ -4599,6 +4699,21 @@ export class Expressions<C extends Context> implements Union<C> {
       !isRefType(this.typing(), type)
     ) {
       this.coercion().borrow(e, type, lent, message);
+      this.ctx.coercions().set(e, to);
+      return;
+    }
+    if (
+      lent !== undefined &&
+      isRefType(this.typing(), type) &&
+      !this.typing().rec(lent).mutable &&
+      !this.ctx.tables().typing.fits(type, lent) &&
+      this.ctx
+        .tables()
+        .typing.fits(
+          this.typing().rec(type).to,
+          this.typing().rec(lent).to,
+        )
+    ) {
       this.ctx.coercions().set(e, to);
       return;
     }

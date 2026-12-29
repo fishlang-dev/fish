@@ -779,6 +779,38 @@ function exprAt(node: Ref<Expr>, key: string, parent: Ref<Path>): At<"expr"> {
   return { sort: "expr", node, key, parent: upOf(parent) };
 }
 
+function hasBreakAfterDecorator(src: string, from: usize): boolean {
+  let i = from;
+  while (i < src.length && src.charCodeAt(i) === 41) i++;
+  while (i < src.length) {
+    const ch = src.charCodeAt(i);
+    if (ch === 32 || ch === 9) i++;
+    else break;
+  }
+  if (i < src.length && src.charCodeAt(i) === 13) i++;
+  return i < src.length && src.charCodeAt(i) === 10;
+}
+
+function isWhitespaceCode(code: u16): boolean {
+  if (code <= 0x20) return code === 0x20 || (code >= 0x09 && code <= 0x0d);
+  if (code < 0xa0) return false;
+  return (
+    code === 0xa0 ||
+    code === 0xfeff ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000
+  );
+}
+
+function conditionalElse(e: Ref<Expr>): Ref<Expr> {
+  return e.kind === "conditional" ? e.else : e;
+}
+
 // Where each of `nodes` ends.
 function endsOf<T extends { end: usize }>(nodes: Ref<T[]>): usize[] {
   let out: usize[] = [];
@@ -790,8 +822,11 @@ function endsOf<T extends { end: usize }>(nodes: Ref<T[]>): usize[] {
 // parenthesized type ending a type alias.
 function pastParens(src: string, end: usize): usize {
   let last = end;
-  for (let i = end; i < src.length && /[\s)]/.test(charAt(src, i)); i++)
-    if (charAt(src, i) === ")") last = i + 1;
+  for (let i = end; i < src.length; i++) {
+    const ch = src.charCodeAt(i);
+    if (ch === 41) last = i + 1;
+    else if (!isWhitespaceCode(ch)) break;
+  }
   return last;
 }
 
@@ -3751,7 +3786,7 @@ class Printer {
     ];
     if (x.decorators.length === 0) return this.commented(x.id, doc, src);
     const brokenAfter = x.decorators.some((d) =>
-      /^\)*[ \t]*\r?\n/.test(src.slice(d.end as i64)),
+      hasBreakAfterDecorator(src, d.end),
     );
     let decorators: Doc[] = [];
     for (const d of x.decorators) decorators.push(this.decorator(d, path, src));
@@ -4561,8 +4596,15 @@ class Printer {
       "]",
       (renamed !== undefined ? renamed.end : t.constraint.end) as i64,
     ) + 1) as usize;
-    const space = /^\s*/.exec(src.slice((t.start + 1) as i64));
-    const expanded = space !== null && space[0].includes("\n");
+    let expanded = false;
+    for (let i: usize = t.start + 1; i < src.length; i++) {
+      const ch = src.charCodeAt(i);
+      if (ch === 10) {
+        expanded = true;
+        break;
+      }
+      if (!isWhitespaceCode(ch)) break;
+    }
     const constraint = this.type(t.constraint, "sourceType", path, src);
     const key = group([
       "[",
@@ -5413,6 +5455,46 @@ class Printer {
     // Whether this sits in a chain of conditionals, in another's branch.
     const chained = p.kind === "conditional" && path.key !== "test";
     const nested = e.then.kind === "conditional";
+    // Flatten alternate conditional chains iteratively so deep `?:` chains don't overflow the stack.
+    let links: { test: Doc; then: Doc; nested: boolean }[] = [];
+    let cur: Ref<Expr> = e.else;
+    let lastCond: Ref<Expr> = e;
+    for (;;) {
+      const node: Ref<Expr> = cur;
+      if (node.kind !== "conditional") break;
+      if (
+        this.kept(node.id, node.start, node.end, src) !== undefined ||
+        this.commentsOf(node.id).length > 0 ||
+        this.printedCache.has(node.id)
+      )
+        break;
+      const curPath = exprAt(node, "alternate", path);
+      links.push({
+        test: this.expr(node.cond, "test", curPath, src),
+        then: this.expr(node.then, "consequent", curPath, src),
+        nested: node.then.kind === "conditional",
+      });
+      lastCond = cur;
+      cur = conditionalElse(cur);
+    }
+    let altDoc =
+      links.length === 0
+        ? this.expr(cur, "alternate", path, src)
+        : this.expr(cur, "alternate", exprAt(lastCond, "alternate", path), src);
+    while (links.length > 0) {
+      const link = links.pop()!;
+      const linkParts: Doc = [
+        newLine(),
+        "? ",
+        link.nested ? ifBreak("", "(") : "",
+        align(2, link.then),
+        link.nested ? ifBreak("", ")") : "",
+        newLine(),
+        ": ",
+        align(2, altDoc),
+      ];
+      altDoc = sharedDoc([align(2, link.test), linkParts, ""]);
+    }
     const parts: Doc = [
       newLine(),
       "? ",
@@ -5421,7 +5503,7 @@ class Printer {
       nested ? ifBreak("", ")") : "",
       newLine(),
       ": ",
-      align(2, this.expr(e.else, "alternate", path, src)),
+      align(2, altDoc),
     ];
     const extraIndent = shouldExtraIndent(path);
     const test = this.expr(e.cond, "test", path, src);
@@ -6905,7 +6987,7 @@ class Printer {
   ): Doc {
     if (decorators.length === 0) return "";
     const brokenAfter = decorators.some((d) =>
-      /^\)*[ \t]*\r?\n/.test(src.slice(d.end as i64)),
+      hasBreakAfterDecorator(src, d.end),
     );
     let printedDecorators: Doc[] = [];
     for (const d of decorators)
@@ -6932,8 +7014,13 @@ class Printer {
     let from = m.start;
     if (m.decorators.length > 0) {
       const lastEnd = m.decorators[m.decorators.length - 1]!.end;
-      const skipped = /^[\s)]*/.exec(src.slice(lastEnd as i64));
-      from = lastEnd + (skipped === null ? 0 : skipped[0].length);
+      let i = lastEnd;
+      while (i < src.length) {
+        const ch = src.charCodeAt(i);
+        if (ch === 41 || isWhitespaceCode(ch)) i++;
+        else break;
+      }
+      from = i;
     }
     const none: TypeNode | undefined = undefined;
     const noTypeParams: TypeParam[] = [];
@@ -7713,7 +7800,7 @@ class Printer {
   ): Doc {
     if (decorators === undefined || decorators.length === 0) return doc;
     const brokenAfter = decorators.some((d) =>
-      /^\)*[ \t]*\r?\n/.test(src.slice(d.end as i64)),
+      hasBreakAfterDecorator(src, d.end),
     );
     let printedDecorators: Doc[] = [];
     for (const d of decorators)

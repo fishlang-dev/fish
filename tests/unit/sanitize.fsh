@@ -1208,3 +1208,31 @@ function main(): void throws IoError {
   },
   { timeout: 120_000 },
 );
+
+test(
+  "a spawned task's panic is not a false AddressSanitizer report",
+  () => {
+    need("address");
+    const root = scratch("fish-sanitize-");
+    const src = `async function boom(): Promise<i64> {
+  panic("task failed");
+}
+async function main(): Promise<void> {
+  try {
+    await spawn(boom()).join();
+  } catch (e) {
+    console.log("caught", e.message);
+  }
+}
+`;
+    const got = run(root, "asan-task-panic", src, ["--sanitize", "address"]);
+    assert(got.code === 0, `exit code ${got.code}\nstderr:\n${got.err}`);
+    same(got.out, "caught task failed\n", "stdout");
+    assert(
+      !got.err.includes("AddressSanitizer"),
+      `unexpected ASan report:\n${got.err}`,
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);

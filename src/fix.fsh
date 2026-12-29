@@ -3,16 +3,17 @@ import { dirname, relative, resolve, sep } from "std:path";
 import {
   CompileError,
   copyNames,
-  locate,
+  Lines,
   sourceOf,
   type Fix,
   type FixKind,
   type Source,
   type TextEdit,
 } from "./diag.fsh";
-import { parse, type Stmt } from "./parser.fsh";
+import { parse, type Expr, type Stmt } from "./parser.fsh";
 import { Queries } from "./queries.fsh";
 import { STD_BASE } from "./std.fsh";
+import { type Session } from "./compilation.fsh";
 import { cachedSession } from "./mathlib.fsh";
 
 // Multi-round, trial-verifying auto-fixer for Fish borrow, move, and mutability errors.
@@ -84,9 +85,11 @@ function flattenErrors(err: CompileError): CompileError[] {
   return out;
 }
 
-// Runs a clean in-memory check over `entry` with unsaved buffers `open`.
+// Runs a clean in-memory check over `entry` with unsaved buffers `open`, reusing the
+// shared `std` parse cache in `session` across trials.
 /** @throws {Error | IoError} */
 function checkBuffers(
+  session: Mut<Session>,
   entry: string,
   manifest: string | undefined,
   open: Ref<Map<string, string>>,
@@ -94,10 +97,22 @@ function checkBuffers(
 ): CompileError[] {
   let looked: string[] = [];
   let queries = new Queries(entry, manifest, copyMap(open), editing);
-  let session = cachedSession();
-  session.checkCache = false;
+  let trial = cachedSession();
+  trial.checkCache = false;
+  trial.std = {
+    kept: session.std.kept.clone(),
+    times: session.std.times.clone(),
+    parses: session.std.parses,
+    last: session.std.last,
+  };
   try {
-    queries.checked(session, looked, undefined);
+    let made = queries.checked(trial, looked, undefined);
+    session.std = {
+      kept: made.checked.tables.session.std.kept.splice(0),
+      times: made.checked.tables.session.std.times.splice(0),
+      parses: made.checked.tables.session.std.parses,
+      last: made.checked.tables.session.std.last,
+    };
     return [];
   } catch (e) {
     if (e instanceof CompileError) return flattenErrors(e);
@@ -117,11 +132,143 @@ function enclosingInList(
   return undefined;
 }
 
+function enclosingInExpr(e: Ref<Expr>, offset: usize): SpanRange | undefined {
+  if (offset < e.start || offset > e.end) return undefined;
+  if (e.kind === "arrow") {
+    const nested = Array.isArray(e.body)
+      ? enclosingInList(e.body, offset)
+      : enclosingInExpr(e.body, offset);
+    if (nested !== undefined) return nested;
+    return { start: e.start, end: e.end };
+  }
+  if (e.kind === "function") {
+    const nested = enclosingInList(e.body, offset);
+    if (nested !== undefined) return nested;
+    return { start: e.start, end: e.end };
+  }
+  if (e.kind === "class") {
+    for (const m of e.members) {
+      if (offset >= m.start && offset <= m.end) {
+        if (m.kind === "method" && m.body !== undefined) {
+          const nested = enclosingInList(m.body!, offset);
+          if (nested !== undefined) return nested;
+        } else if (m.kind === "field" && m.init !== undefined) {
+          const nested = enclosingInExpr(m.init!, offset);
+          if (nested !== undefined) return nested;
+        }
+        return { start: m.start, end: m.end };
+      }
+    }
+    return undefined;
+  }
+  if (e.kind === "call") {
+    const calleeHit = enclosingInExpr(e.callee, offset);
+    if (calleeHit !== undefined) return calleeHit;
+    for (const a of e.args) {
+      const hit = enclosingInExpr(a, offset);
+      if (hit !== undefined) return hit;
+    }
+    return undefined;
+  }
+  if (e.kind === "new") {
+    const calleeHit = enclosingInExpr(e.callee, offset);
+    if (calleeHit !== undefined) return calleeHit;
+    if (e.args !== undefined) {
+      for (const a of e.args!) {
+        const hit = enclosingInExpr(a, offset);
+        if (hit !== undefined) return hit;
+      }
+    }
+    return undefined;
+  }
+  if (e.kind === "object") {
+    for (const p of e.props) {
+      if (offset < p.start || offset > p.end) continue;
+      if (p.kind === "property") return enclosingInExpr(p.value, offset);
+      if (p.kind === "spread") return enclosingInExpr(p.value, offset);
+      if (p.kind === "method") {
+        const nested = enclosingInList(p.body, offset);
+        if (nested !== undefined) return nested;
+        return { start: p.start, end: p.end };
+      }
+    }
+    return undefined;
+  }
+  if (e.kind === "array") {
+    for (const el of e.elements) {
+      if (el !== undefined) {
+        const hit = enclosingInExpr(el!, offset);
+        if (hit !== undefined) return hit;
+      }
+    }
+    return undefined;
+  }
+  if (e.kind === "assign") {
+    return (
+      enclosingInExpr(e.target, offset) ?? enclosingInExpr(e.value, offset)
+    );
+  }
+  if (e.kind === "binary") {
+    return (
+      enclosingInExpr(e.left, offset) ?? enclosingInExpr(e.right, offset)
+    );
+  }
+  if (e.kind === "conditional") {
+    return (
+      enclosingInExpr(e.cond, offset) ??
+      enclosingInExpr(e.then, offset) ??
+      enclosingInExpr(e.else, offset)
+    );
+  }
+  if (e.kind === "sequence") {
+    for (const x of e.exprs) {
+      const hit = enclosingInExpr(x, offset);
+      if (hit !== undefined) return hit;
+    }
+    return undefined;
+  }
+  if (
+    e.kind === "as" ||
+    e.kind === "satisfies" ||
+    e.kind === "assertion" ||
+    e.kind === "nonNull" ||
+    e.kind === "instantiation" ||
+    e.kind === "comptime" ||
+    e.kind === "unsafe"
+  )
+    return enclosingInExpr(e.expr, offset);
+  if (e.kind === "unary") return enclosingInExpr(e.operand, offset);
+  if (e.kind === "spread" || e.kind === "destructure")
+    return enclosingInExpr(e.value, offset);
+  if (e.kind === "member") return enclosingInExpr(e.object, offset);
+  if (e.kind === "index") {
+    return (
+      enclosingInExpr(e.object, offset) ?? enclosingInExpr(e.index, offset)
+    );
+  }
+  return undefined;
+}
+
 function enclosingInStmt(s: Ref<Stmt>, offset: usize): SpanRange | undefined {
   if (s.kind === "export") return enclosingInStmt(s.body, offset);
   if (s.kind === "exportDefault") {
     if (s.declaration !== undefined)
       return enclosingInStmt(s.declaration!, offset);
+    if (s.value !== undefined) return enclosingInExpr(s.value!, offset);
+    return undefined;
+  }
+  if (s.kind === "let") {
+    for (const d of s.declarations) {
+      if (d.init !== undefined) {
+        const hit = enclosingInExpr(d.init!, offset);
+        if (hit !== undefined) return hit;
+      }
+    }
+    return undefined;
+  }
+  if (s.kind === "expr") return enclosingInExpr(s.expr, offset);
+  if (s.kind === "return") {
+    if (s.value !== undefined) return enclosingInExpr(s.value!, offset);
     return undefined;
   }
   if (s.kind === "function") {
@@ -136,6 +283,9 @@ function enclosingInStmt(s: Ref<Stmt>, offset: usize): SpanRange | undefined {
       if (offset >= m.start && offset <= m.end) {
         if (m.kind === "method" && m.body !== undefined) {
           const nested = enclosingInList(m.body!, offset);
+          if (nested !== undefined) return nested;
+        } else if (m.kind === "field" && m.init !== undefined) {
+          const nested = enclosingInExpr(m.init!, offset);
           if (nested !== undefined) return nested;
         }
         return { start: m.start, end: m.end };
@@ -288,6 +438,7 @@ function applyFixCandidate(
   open: Ref<Map<string, string>>,
   sources: Ref<Source[]>,
   fix: Ref<Fix>,
+  lines: Mut<Lines>,
 ): TrialApplied | undefined {
   if (fix.edits.length === 0) return undefined;
   const entrySrc = open.get(entry) ?? readFileSync(entry, "utf8");
@@ -315,7 +466,7 @@ function applyFixCandidate(
       primaryFile = editPath;
       primaryOffset = resolved.start;
       const cur = open.get(editPath) ?? readFileSync(editPath, "utf8");
-      primaryLine = locate(cur, resolved.start).line;
+      primaryLine = lines.locate(editPath, cur, resolved.start).line;
     }
     allEdits.push({
       path: resolved.path,
@@ -357,7 +508,10 @@ function applyFixCandidate(
       return undefined;
     }
     if (path === primaryFile)
-      calleeSpan = enclosingCallable(parsed, primaryOffset);
+      calleeSpan = enclosingCallable(
+        parsed,
+        shiftedOffset(primaryOffset, allEdits, primaryFile),
+      );
     next.set(path, text);
   }
   return {
@@ -374,6 +528,7 @@ function errorFileAndOffset(
   entry: string,
   entrySrc: string,
   e: Ref<CompileError>,
+  lines: Mut<Lines>,
 ): { path: string; offset: usize; line: usize } | undefined {
   if (e.start >= STD_BASE) return undefined;
   const loc = sourceOf(entrySrc, entry, e.start, e.sources);
@@ -386,16 +541,21 @@ function errorFileAndOffset(
   } catch (_e) {
     return undefined;
   }
-  return { path, offset: loc.offset, line: locate(loc.src, loc.offset).line };
+  return {
+    path,
+    offset: loc.offset,
+    line: lines.locate(loc.file, loc.src, loc.offset).line,
+  };
 }
 
 function errorKey(
   entry: string,
   entrySrc: string,
   e: Ref<CompileError>,
+  lines: Mut<Lines>,
 ): string {
   const loc = sourceOf(entrySrc, entry, e.start, e.sources);
-  const pos = locate(loc.src, loc.offset);
+  const pos = lines.locate(loc.file, loc.src, loc.offset);
   return `${loc.file}:${pos.line}:${e.code}:${e.message}`;
 }
 
@@ -416,8 +576,9 @@ function hasErrorKey(
   target: string,
 ): boolean {
   const entrySrc = open.get(entry) ?? readFileSync(entry, "utf8");
+  let lines = new Lines();
   for (const e of errors)
-    if (errorKey(entry, entrySrc, e) === target) return true;
+    if (errorKey(entry, entrySrc, e, lines) === target) return true;
   return false;
 }
 
@@ -432,8 +593,9 @@ function hasErrorInCallable(
   span: Ref<SpanRange>,
 ): boolean {
   const entrySrc = open.get(entry) ?? readFileSync(entry, "utf8");
+  let lines = new Lines();
   for (const e of errors) {
-    const loc = errorFileAndOffset(entry, entrySrc, e);
+    const loc = errorFileAndOffset(entry, entrySrc, e, lines);
     if (
       loc !== undefined &&
       loc.path === filePath &&
@@ -536,8 +698,10 @@ export function fixProgram(
   originals.set(entry, entryOrig);
   open.set(entry, entryOrig);
 
+  let session = cachedSession();
+  session.checkCache = false;
   let editing = false;
-  let errors = checkBuffers(entry, manifest, open, editing);
+  let errors = checkBuffers(session, entry, manifest, open, editing);
   // If a standalone file has no `main`, switch to editing mode so library modules and tests fix too.
   if (
     errors.length === 1 &&
@@ -546,7 +710,7 @@ export function fixProgram(
     errors[0]!.end === 0
   ) {
     editing = true;
-    errors = checkBuffers(entry, manifest, open, editing);
+    errors = checkBuffers(session, entry, manifest, open, editing);
   }
 
   let seen = new Set<string>();
@@ -556,6 +720,7 @@ export function fixProgram(
   for (let round: usize = 0; round < MAX_ROUNDS && errors.length > 0; round++) {
     let nextErrors: CompileError[] | undefined = undefined;
     const entrySrc = open.get(entry) ?? entryOrig;
+    let roundLines = new Lines();
     for (
       let ei: usize = 0;
       ei < errors.length && nextErrors === undefined;
@@ -563,7 +728,7 @@ export function fixProgram(
     ) {
       const err: Ref<CompileError> = errors[ei]!;
       if (err.fixes.length === 0) continue;
-      const key = errorKey(entry, entrySrc, err);
+      const key = errorKey(entry, entrySrc, err, roundLines);
       const directMut = err.code === "E0206" || err.code === "E0207";
       // Lazy `.clone()` baseline for comparing equal-count callee-borrow trials against regressions.
       let cloneChecked = false;
@@ -582,11 +747,12 @@ export function fixProgram(
           open,
           err.sources,
           candidate,
+          roundLines,
         );
         if (trial === undefined) continue;
         const sig = stateSignature(trial.next);
         if (seen.has(sig)) continue;
-        const after = checkBuffers(entry, manifest, trial.next, editing);
+        const after = checkBuffers(session, entry, manifest, trial.next, editing);
         const targetGone = !hasErrorKey(entry, trial.next, after, key);
         if (!targetGone) continue;
 
@@ -635,9 +801,10 @@ export function fixProgram(
                   open,
                   err.sources,
                   cf,
+                  roundLines,
                 );
                 if (ct !== undefined) {
-                  cloneErrors = checkBuffers(entry, manifest, ct.next, editing);
+                  cloneErrors = checkBuffers(session, entry, manifest, ct.next, editing);
                   cloneOpen = ct.next;
                 }
                 break;
@@ -685,6 +852,7 @@ export function fixProgram(
           after.length === errors.length
         ) {
           let paired = false;
+          let trialLines = new Lines();
           for (let ai: usize = 0; ai < after.length && !paired; ai++) {
             const follow: Ref<CompileError> = after[ai]!;
             for (const ffix of follow.fixes) {
@@ -695,11 +863,13 @@ export function fixProgram(
                 trial.next,
                 follow.sources,
                 ffix,
+                trialLines,
               );
               if (trial2 === undefined) continue;
               const sig2 = stateSignature(trial2.next);
               if (seen.has(sig2)) continue;
               const after2 = checkBuffers(
+                session,
                 entry,
                 manifest,
                 trial2.next,
@@ -730,6 +900,7 @@ export function fixProgram(
                 entry,
                 trial.next.get(entry) ?? entryOrig,
                 follow,
+                trialLines,
               );
               let acceptPair =
                 after2.length < errors.length &&
@@ -758,9 +929,11 @@ export function fixProgram(
                       open,
                       err.sources,
                       cf,
+                      roundLines,
                     );
                     if (ct !== undefined) {
                       cloneErrors = checkBuffers(
+                        session,
                         entry,
                         manifest,
                         ct.next,

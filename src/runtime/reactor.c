@@ -78,7 +78,7 @@ static fsh_interests *fsh_io_interests(int fd, int32_t make) {
     if (!dir || index >= dir->size) {
       int64_t size = dir ? dir->size : 64;
       while (size <= index) size *= 2;
-      fsh_io_directory *grown = calloc(1, sizeof(fsh_io_directory) + (size_t)size * sizeof(fsh_interests *));
+      fsh_io_directory *grown = fsh_xcalloc(1, sizeof(fsh_io_directory) + (size_t)size * sizeof(fsh_interests *));
       grown->size = size;
       if (dir) memcpy(grown->pages, dir->pages, (size_t)dir->size * sizeof(fsh_interests *));
       __atomic_store_n(&fsh_io_pages, grown, __ATOMIC_RELEASE);
@@ -86,7 +86,7 @@ static fsh_interests *fsh_io_interests(int fd, int32_t make) {
     }
     page = dir->pages[index];
     if (!page) {
-      page = calloc(FSH_IO_PAGE, sizeof(fsh_interests));
+      page = fsh_xcalloc(FSH_IO_PAGE, sizeof(fsh_interests));
       __atomic_store_n(&dir->pages[index], page, __ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&fsh_io_growing);
@@ -106,7 +106,7 @@ static void fsh_io_arm(int fd, int32_t writing) {
   SOCKET base = (SOCKET)fd;
   DWORD bytes = 0;
   WSAIoctl((SOCKET)fd, SIO_BASE_HANDLE, NULL, 0, &base, sizeof base, &bytes, NULL, NULL);
-  fsh_afd_op *op = calloc(1, sizeof *op);
+  fsh_afd_op *op = fsh_xcalloc(1, sizeof *op);
   op->fd = fd;
   op->writing = writing;
   op->poll.timeout.QuadPart = INT64_MAX;
@@ -143,7 +143,7 @@ static void fsh_io_wait(int fd, int32_t writing, fsh_task *task) {
   if (at == in->count) {
     if (in->count == in->capacity) {
       in->capacity = in->capacity ? in->capacity * 2 : 2;
-      in->items = realloc(in->items, (size_t)in->capacity * sizeof(fsh_interest));
+      in->items = fsh_xrealloc(in->items, (size_t)in->capacity * sizeof(fsh_interest));
     }
     __atomic_fetch_add(&task->refs, 1, __ATOMIC_RELAXED);
     in->items[in->count++] = (fsh_interest){ writing, task };
@@ -172,7 +172,7 @@ static void fsh_io_take(int fd, int32_t readable, int32_t writable, int32_t clos
   for (int32_t i = 0; in && i < in->count;) {
     fsh_interest *it = &in->items[i];
     if (!(closing || (it->writing ? writable : readable))) { i++; continue; }
-    woken = realloc(woken, (count + 1) * sizeof *woken);
+    woken = fsh_xrealloc(woken, (count + 1) * sizeof *woken);
     woken[count++] = it->task;
     fsh_tl_io(it->task, fd, it->writing, 0, closing);
     in->items[i] = in->items[--in->count];
@@ -314,6 +314,8 @@ typedef struct fsh_tls_ops {
   void (*release)(fsh_socket *s);
   // Sends close_notify ahead of the write half's FIN, when it can without waiting.
   void (*shutdown)(fsh_socket *s);
+  // Non-blocking check that an idle TLS stream is still open with no buffered or incoming data.
+  int (*quiet)(fsh_socket *s);
 } fsh_tls_ops;
 
 // Linux marks a new socket close-on-exec as it makes it, so a child spawned on another thread

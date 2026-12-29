@@ -295,7 +295,7 @@ static int fsh_push_checked(fsh_queue *q, fsh_task *t, int check_stopping) {
   }
   if (q->count == q->capacity) {
     int64_t capacity = q->capacity ? q->capacity * 2 : 64;
-    fsh_task **ring = malloc(capacity * sizeof(fsh_task *));
+    fsh_task **ring = fsh_xmalloc(capacity * sizeof(fsh_task *));
     for (int64_t i = 0; i < q->count; i++) ring[i] = q->ring[(q->head + i) % q->capacity];
     free(q->ring);
     q->ring = ring;

@@ -199,6 +199,8 @@ export type Module = {
   // Whether it is a program's file with macros or decorators, which may still declare or drop names
   // it uses.
   expands?: true;
+  // Names read or dropped by folded `comptime` `std:build` branches, so they stay marked used.
+  foldedUsed?: Set<string>;
 };
 // `packages`: each package specifier the program imports, by the directory its import resolves
 // from, its index naming it in the bundle.
@@ -521,7 +523,9 @@ class Loader {
     if (base > 0) shiftSpansStmts(parsed, base);
     if (!std) lowerImportMeta(cx.ids, parsed, key, this.modules.length === 0);
     if (!std) lowerCommonJs(parsed);
-    if (!std) foldBuildConditions(cx.ids, parsed, cx.session.build);
+    const foldedUsed = std
+      ? undefined
+      : foldBuildConditions(cx.ids, parsed, cx.session.build);
     // Only a file whose text holds `import(` can hold a dynamic import or an import type, so no
     // other file is walked for them.
     if (!std && /\bimport\s*\(/.test(text)) {
@@ -593,6 +597,7 @@ class Loader {
       pkg,
     };
     if (late && !std) made.expands = true;
+    if (foldedUsed !== undefined) made.foldedUsed = foldedUsed;
     if (lowered !== undefined) {
       made.spaces = lowered.exported;
       made.spaced = true;
@@ -3911,6 +3916,8 @@ function linkOf(
     used.add(name);
     return undefined;
   });
+  if (module.foldedUsed !== undefined)
+    for (const name of module.foldedUsed!) used.add(name);
   l.used = used;
   if (
     !module.path.startsWith("std:") &&
@@ -5067,7 +5074,7 @@ function foldBuildConditions(
   ids: Mut<Ids>,
   statements: Mut<Stmt[]>,
   build: Ref<BuildInfo | undefined>,
-): void {
+): Set<string> | undefined {
   // Each name this file imports from std:build, as `target`, `flags` or `*` for the namespace.
   let names = new Map<string, string>();
   for (const s of statements) {
@@ -5078,19 +5085,25 @@ function foldBuildConditions(
         if (sp.name === "target" || sp.name === "flags")
           names.set(sp.alias ?? sp.name, sp.name);
   }
-  if (names.size === 0) return;
+  if (names.size === 0) return undefined;
   const info: BuildInfo =
     build !== undefined
       ? buildFor(build, undefined, build.release)
       : { triple: "", release: false, flags: [] };
   let folds = new BuildFolds(names, info);
   scopedWalk(folds, { of: "stmts", node: statements }, new Set<string>());
-  if (folds.decided.size === 0) return;
+  if (folds.decided.size === 0) return undefined;
+  let foldedUsed = new Set<string>();
   let rewrites = new Rewrites();
   walk({ of: "stmts", node: statements }, (x) => {
     if (x.of !== "stmt" || x.node.kind !== "if") return;
     const decided = folds.decided.get(x.node.id);
     if (decided === undefined) return;
+    let recorded: Stmt[] = [cloneStmt(x.node)];
+    renameIn(ids, recorded, (name) => {
+      foldedUsed.add(name);
+      return undefined;
+    });
     const taken: Ref<Stmt[] | undefined> = decided ? x.node.then : x.node.else;
     const at = { start: x.node.start, end: x.node.end };
     if (taken === undefined)
@@ -5104,6 +5117,7 @@ function foldBuildConditions(
       });
   });
   rebuiltStmts(statements, rewrites);
+  return foldedUsed;
 }
 
 // Finds each `if` that `std:build` decides, by its id, a name an enclosing scope binds again being

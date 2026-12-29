@@ -240,6 +240,53 @@ async function main(): Promise<void> throws IoError {
   await attempt("relative", "/x", {}, port);
   await attempt("idn", "http://xn--/", {}, port);
 }
+// case: fetch_framing_errors
+// expect: bad method: can't fetch 'http://127.0.0.1:PORT/': 'G ET' isn't a method name
+// expect: bad header: the response's headers are malformed
+// expect: bad chunk crlf: the response's chunk of 5 bytes isn't followed by CR LF
+async function answer(listener: TcpListener, replies: string[]): Promise<void> {
+  for (const reply of replies) {
+    try {
+      const conn = await listener.accept();
+      let got: u8[] = [];
+      while (!new TextDecoder().decode(got).includes("\r\n\r\n")) {
+        const more = await conn.read(4096);
+        if (more.length === 0) break;
+        for (const b of more) got.push(b);
+      }
+      await conn.write(new TextEncoder().encode(reply));
+    } catch (e) {
+      continue;
+    }
+  }
+}
+
+async function main(): Promise<void> throws IoError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const port = listener.port;
+  const url = "http://127.0.0.1:" + String(port) + "/";
+  try {
+    const res = await fetch(url, { method: "G ET" });
+    console.log("bad method: got", res.status);
+  } catch (e) {
+    if (e instanceof IoError) console.log("bad method: " + e.message.replace(String(port), "PORT"));
+    else console.log("bad method: aborted");
+  }
+  spawn(answer(listener, [
+    "HTTP/1.1 200 OK\r\nno-colon-here\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhelloXX0\r\n\r\n",
+  ]));
+  for (const what of ["bad header", "bad chunk crlf"]) {
+    try {
+      const res = await fetch(url);
+      const text = await res.text();
+      console.log(what + ": got", res.status, text);
+    } catch (e) {
+      if (e instanceof IoError) console.log(what + ": " + e.message);
+      else console.log(what + ": aborted");
+    }
+  }
+}
 // case: fetch_framing
 // expect: length|hello
 // expect: chunked|hello, world
@@ -1188,4 +1235,213 @@ async function main(): Promise<void> throws IoError {
     const two = await post(url);
     console.log(version + (field === "" ? "" : " " + field) + ": " + one, two + ", connections", conns.n.load());
   }
+}
+// case: fetch_credentials_pool_and_limits
+// Cross-origin redirects strip Authorization, Cookie and Proxy-Authorization while same-origin
+// keeps them; proxy credentials stay off HTTPS origins; an insecure TLS connection is never
+// reused by a checked fetch; NO_PROXY matches at a dot boundary; 20 redirects succeed and 21 fail;
+// and a truncated gzip body fails.
+// expect: cross-origin auth=- cookie=- pauth=- keep=yes
+// expect: same-origin auth=Bearer tok cookie=sid=1
+// expect: https-proxy origin-pauth=-
+// expect: tls-insecure 200 tls-checked-failed true
+// expect: no-proxy-dot-boundary via-proxy
+// expect: redirects-20 200 redirects-21-failed true
+// expect: gzip-truncated-failed true
+import { readFileSync } from "node:fs";
+
+declare function setenv(name: Ptr<u8>, value: Ptr<u8>, overwrite: i32): i32;
+declare function unsetenv(name: Ptr<u8>): i32;
+
+function env(name: string, value: string) {
+  unsafe {
+    if (value.length === 0) unsetenv(cString(name));
+    else setenv(cString(name), cString(value), 1);
+  }
+}
+
+async function runProxy(listener: TcpListener, tlsPort: i64): Promise<void> {
+  while (true) {
+    try {
+      const conn = await listener.accept();
+      spawn(async () => {
+        try {
+          let buf = "";
+          while (!buf.includes("\r\n\r\n")) {
+            const more = await conn.read(4096);
+            if (more.length === 0) return;
+            buf = buf + new TextDecoder().decode(more);
+          }
+          const line = buf.split("\r\n")[0]!;
+          if (line.startsWith("CONNECT ")) {
+            const up = await TcpStream.connect("127.0.0.1", tlsPort);
+            await conn.write(new TextEncoder().encode("HTTP/1.1 200 Connection Established\r\n\r\n"));
+            const c1 = conn.clone();
+            const u1 = up.clone();
+            spawn(async () => {
+              try {
+                while (true) {
+                  const d = await c1.read(4096);
+                  if (d.length === 0) break;
+                  await u1.write(d);
+                }
+              } catch (_e) {}
+              u1.shutdown("write");
+            });
+            try {
+              while (true) {
+                const d = await up.read(4096);
+                if (d.length === 0) break;
+                await conn.write(d);
+              }
+            } catch (_e) {}
+            conn.shutdown("write");
+            return;
+          }
+          await conn.write(new TextEncoder().encode("HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nvia-proxy"));
+        } catch (_e) {}
+      });
+    } catch (_e) {
+      return;
+    }
+  }
+}
+
+async function runTruncatedGzip(listener: TcpListener): Promise<void> {
+  while (true) {
+    try {
+      const conn = await listener.accept();
+      let buf = "";
+      while (!buf.includes("\r\n\r\n")) {
+        const more = await conn.read(4096);
+        if (more.length === 0) break;
+        buf = buf + new TextDecoder().decode(more);
+      }
+      const head = new TextEncoder().encode("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 100\r\nConnection: close\r\n\r\n");
+      let out: u8[] = [];
+      for (const b of head) out.push(b);
+      for (const b of [0x1f as u8, 0x8b as u8, 0x08 as u8, 0x00 as u8]) out.push(b);
+      await conn.write(out);
+      conn.shutdown("both");
+    } catch (_e) {
+      return;
+    }
+  }
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  for (const k of ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"]) env(k, "");
+
+  // Target origin B for cross-origin redirect.
+  const bPort = shared({ p: new Atomic(0) });
+  const bSeen = bPort.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { bSeen.p.store(info.port); } }, async (req: Request) => {
+    return new Response(
+      "auth=" + (req.headers.get("authorization") ?? "-") +
+      " cookie=" + (req.headers.get("cookie") ?? "-") +
+      " pauth=" + (req.headers.get("proxy-authorization") ?? "-") +
+      " keep=" + (req.headers.get("x-keep") ?? "-"),
+    );
+  }));
+  while (bPort.p.load() === 0) await sleep(1);
+
+  // Origin A for redirects (cross-origin, same-origin, and redirect count limit).
+  const aPort = shared({ p: new Atomic(0) });
+  const aSeen = aPort.clone();
+  const bTarget = `http://127.0.0.1:${bPort.p.load()}/landed`;
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { aSeen.p.store(info.port); } }, async (req: Request) => {
+    if (req.path === "/cross") {
+      let res = new Response(null, { status: 302 });
+      res.headers.set("location", bTarget.clone());
+      return res;
+    }
+    if (req.path === "/same-start") {
+      let res = new Response(null, { status: 302 });
+      res.headers.set("location", "/same-end");
+      return res;
+    }
+    if (req.path === "/same-end") {
+      return new Response("auth=" + (req.headers.get("authorization") ?? "-") + " cookie=" + (req.headers.get("cookie") ?? "-"));
+    }
+    if (req.path.startsWith("/hop/")) {
+      const n = parseInt(req.path.slice(5)) ?? 0;
+      if (n <= 0) return new Response("done");
+      let res = new Response(null, { status: 302 });
+      res.headers.set("location", "/hop/" + String(n - 1));
+      return res;
+    }
+    return new Response("ok");
+  }));
+  while (aPort.p.load() === 0) await sleep(1);
+
+  const aBase = `http://127.0.0.1:${aPort.p.load()}`;
+  const crossRes = await fetch(aBase + "/cross", {
+    headers: { authorization: "Bearer tok", cookie: "sid=1", "proxy-authorization": "Basic abc", "x-keep": "yes" },
+  });
+  console.log("cross-origin", await crossRes.text());
+
+  const sameRes = await fetch(aBase + "/same-start", {
+    headers: { authorization: "Bearer tok", cookie: "sid=1" },
+  });
+  console.log("same-origin", await sameRes.text());
+
+  // HTTPS server with self-signed fixture cert.
+  const dir = "tests/fixtures/tls/";
+  const keys = { cert: readFileSync(dir + "server.pem", "utf8"), key: readFileSync(dir + "server-key.pem", "utf8") };
+  const tlsPort = shared({ p: new Atomic(0) });
+  const tlsSeen = tlsPort.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", tls: keys, onListen: (info: ServeInfo) => { tlsSeen.p.store(info.port); } }, async (req: Request) => {
+    return new Response("origin-pauth=" + (req.headers.get("proxy-authorization") ?? "-"));
+  }));
+  while (tlsPort.p.load() === 0) await sleep(1);
+
+  // Proxy with credentials: HTTPS origin must not see Proxy-Authorization.
+  const proxyListener = await TcpListener.bind("127.0.0.1", 0);
+  const proxyAddr = "127.0.0.1:" + String(proxyListener.port);
+  spawn(runProxy(proxyListener, tlsPort.p.load()));
+  env("HTTPS_PROXY", "http://user:pass@" + proxyAddr);
+  const httpsRes = await fetch(`https://localhost:${tlsPort.p.load()}/p`, { tls: { insecure: true } });
+  console.log("https-proxy", await httpsRes.text());
+  env("HTTPS_PROXY", "");
+
+  // Insecure TLS connection pooled must never be reused by a checked fetch.
+  const httpsUrl = `https://localhost:${tlsPort.p.load()}/tls`;
+  const rInsecure = await fetch(httpsUrl.clone(), { tls: { insecure: true }, keepalive: true });
+  let checkedFailed = false;
+  try {
+    await fetch(httpsUrl, { keepalive: true });
+  } catch (_e) {
+    checkedFailed = true;
+  }
+  console.log("tls-insecure", rInsecure.status, "tls-checked-failed", checkedFailed);
+
+  // NO_PROXY matches at a dot boundary, so "notexample.test" still goes through the proxy.
+  env("HTTP_PROXY", "http://" + proxyAddr);
+  env("NO_PROXY", "example.test");
+  const npRes = await fetch("http://notexample.test/x");
+  console.log("no-proxy-dot-boundary", await npRes.text());
+  env("HTTP_PROXY", "");
+  env("NO_PROXY", "");
+
+  // Redirect limit: 20 succeeds, 21 fails.
+  const r20 = await fetch(aBase + "/hop/20");
+  let r21Failed = false;
+  try {
+    await fetch(aBase + "/hop/21");
+  } catch (e) {
+    r21Failed = e.message.includes("more than 20 times");
+  }
+  console.log("redirects-20", r20.status, "redirects-21-failed", r21Failed);
+
+  // Truncated gzip body fails.
+  const gzListener = await TcpListener.bind("127.0.0.1", 0);
+  const gzPort = gzListener.port;
+  spawn(runTruncatedGzip(gzListener));
+  let gzFailed = false;
+  try {
+    await fetch(`http://127.0.0.1:${gzPort}/gz`);
+  } catch (_e) {
+    gzFailed = true;
+  }
+  console.log("gzip-truncated-failed", gzFailed);
 }

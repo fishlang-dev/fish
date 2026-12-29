@@ -272,3 +272,31 @@ test("a leading zero is refused only on a pre-release identifier of digits alone
   for (const text of ["1.0.0-01", "1.0.0-a.00"])
     assert(parseVersion(text) === undefined, `'${text}' parsed as a version`);
 });
+
+test("build metadata has equal precedence, v-prefixed versions parse, and >*/<* match nothing", () => {
+  is(
+    String(compare(v("1.0.0+a"), v("1.0.0+b"))),
+    "0",
+    "build metadata equality",
+  );
+  is(
+    String(compare(v("1.0.0+20130313144700"), v("1.0.0"))),
+    "0",
+    "build metadata against bare version",
+  );
+  is(formatVersion(v("v1.2.3")), "1.2.3", "v-prefixed version");
+  is(
+    formatVersion(v("v1.2.3-alpha.1+exp.sha")),
+    "1.2.3-alpha.1",
+    "v-prefixed pre-release with build metadata",
+  );
+  assert(inRange("v1.2.3", "^v1.0.0"), "v1.2.3 in ^v1.0.0");
+  assert(parseRange(">*") !== undefined, ">* parses");
+  assert(parseRange("<*") !== undefined, "<* parses");
+  let failures: string[] = [];
+  for (const ver of ["0.0.0", "1.0.0", "9.9.9"]) {
+    holds(ver, ">*", false, failures);
+    holds(ver, "<*", false, failures);
+  }
+  assert(failures.length === 0, failures.join("\n"));
+});

@@ -103,14 +103,20 @@ static int fsh_copy_file(const char *from, const char *to, int64_t mode) {
     close(in);
     return failure;
   }
-  int out = open(to, O_WRONLY | O_CREAT | O_CLOEXEC | (mode & 1 ? O_EXCL : 0), src.st_mode);
+  int created = 0;
+  int out = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, src.st_mode);
+  if (out >= 0) {
+    created = 1;
+  } else if (!(mode & 1) && errno == EEXIST) {
+    out = open(to, O_WRONLY | O_CREAT | O_CLOEXEC, src.st_mode);
+  }
   if (out < 0) {
     int failure = errno;
     close(in);
     return failure;
   }
   int failure = 0;
-  if (!(mode & 1)) {
+  if (!created) {
     if (fstat(out, &dst) != 0) failure = errno;
     else if (src.st_dev == dst.st_dev && src.st_ino == dst.st_ino) {
       close(in);
@@ -164,7 +170,7 @@ static int fsh_copy_file(const char *from, const char *to, int64_t mode) {
   close(in);
   // An interrupted close has still closed the descriptor, as libuv counts it.
   if (close(out) != 0 && errno != EINTR && !failure) failure = errno;
-  if (failure) unlink(to);
+  if (failure && created) unlink(to);
   return failure;
 }
 
@@ -579,7 +585,7 @@ typedef struct {
 
 static char *fsh_watch_join(const char *a, const char *b) {
   size_t n = strlen(a), m = strlen(b);
-  char *s = malloc(n + m + 2);
+  char *s = fsh_xmalloc(n + m + 2);
   memcpy(s, a, n);
   size_t at = n;
   if (n && m) s[at++] = '/';
@@ -638,7 +644,7 @@ static fsh_watch_entry *fsh_watch_slot(fsh_watch *w) {
     if (w->entries[w->free_from].fd < 0 && !w->entries[w->free_from].rel) return &w->entries[w->free_from++];
   if (w->entry_count == w->entry_room) {
     w->entry_room = w->entry_room ? w->entry_room * 2 : 16;
-    w->entries = realloc(w->entries, (size_t)w->entry_room * sizeof *w->entries);
+    w->entries = fsh_xrealloc(w->entries, (size_t)w->entry_room * sizeof *w->entries);
   }
   w->free_from = w->entry_count + 1;
   fsh_watch_entry *e = &w->entries[w->entry_count++];
@@ -682,7 +688,7 @@ static void fsh_watch_scan(fsh_watch *w, const char *rel, char ***names, ino_t *
     if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
     if (*count == room) {
       room = room ? room * 2 : 16;
-      found = realloc(found, (size_t)room * sizeof *found);
+      found = fsh_xrealloc(found, (size_t)room * sizeof *found);
     }
     found[*count].name = strdup(de->d_name);
     found[*count].ino = de->d_ino;
@@ -691,8 +697,8 @@ static void fsh_watch_scan(fsh_watch *w, const char *rel, char ***names, ino_t *
   closedir(d);
   if (!*count) return;
   qsort(found, (size_t)*count, sizeof *found, fsh_watch_name_order);
-  *names = malloc((size_t)*count * sizeof **names);
-  *inos = malloc((size_t)*count * sizeof **inos);
+  *names = fsh_xmalloc((size_t)*count * sizeof **names);
+  *inos = fsh_xmalloc((size_t)*count * sizeof **inos);
   for (int64_t i = 0; i < *count; i++) {
     (*names)[i] = found[i].name;
     (*inos)[i] = found[i].ino;
@@ -835,7 +841,7 @@ static void fsh_watch_add(fsh_watch *w, const char *rel, int dir) {
   if (wd >= w->wd_room) {
     int64_t room = w->wd_room ? w->wd_room : 16;
     while (room <= wd) room *= 2;
-    w->by_wd = realloc(w->by_wd, (size_t)room * sizeof *w->by_wd);
+    w->by_wd = fsh_xrealloc(w->by_wd, (size_t)room * sizeof *w->by_wd);
     memset(w->by_wd + w->wd_room, 0, (size_t)(room - w->wd_room) * sizeof *w->by_wd);
     w->wd_room = room;
   }
@@ -908,7 +914,7 @@ static int64_t fsh_watch_take(fsh_watch *w, uint8_t *out, int64_t size, int64_t 
 int64_t fsh_rt_watch_open(const char *path, int64_t recursive) {
   struct stat st;
   if (stat(path, &st) != 0) return -errno;
-  fsh_watch *w = calloc(1, sizeof *w);
+  fsh_watch *w = fsh_xcalloc(1, sizeof *w);
   w->refs = 1;
   w->queue = -1;
   w->recursive = (int)recursive;

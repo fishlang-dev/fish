@@ -267,9 +267,25 @@ async function start(
   for (const f of w.extra) wanted.push(f);
   wanted.push(w.entry);
   const watched = watchedFiles(wanted, w.manifest);
+  // Snapshot files discovered during the build from what the build read, so a save made
+  // while the build ran still triggers a rebuild.
+  let read = new Map<string, string | undefined>();
+  if (result.built && result.kept !== undefined) {
+    for (const [p, text] of result.kept!.contents) {
+      read.set(p, text);
+      if (existsSync(p)) read.set(realpathSync(p), text);
+    }
+  }
   let contents = new Map<string, string | undefined>();
   for (const f of watched)
-    contents.set(f, before.has(f) ? before.get(f) : contentsOf(f));
+    contents.set(
+      f,
+      before.has(f)
+        ? before.get(f)
+        : read.has(f)
+          ? read.get(f)
+          : contentsOf(f),
+    );
   if (!result.built) {
     note("waiting for changes");
     return { files: watched, contents, child: undefined, kept: result.kept };

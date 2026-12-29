@@ -642,3 +642,44 @@ test("string methods taking a regex agree with JavaScript", () =>
 
 test("string methods taking a regex agree with JavaScript, the second 150 cases", () =>
   methodsAgree(1));
+
+test(
+  "sticky (/y, /gy) and hasIndices (/d) flags across match, replace, replaceAll, search, and split",
+  () => {
+    const dir = temp();
+    const src = `function main() {
+  const m1 = "aab".match(/a/y);
+  const m2 = "bab".match(/a/y);
+  const m3 = "aab".match(/a/gy);
+  const m4 = "bab".match(/a/gy);
+  console.log(
+    m1 === null ? "null" : m1[0],
+    m2 === null ? "null" : m2[0],
+    m3 === null ? "null" : m3.join(","),
+    m4 === null ? "null" : m4.join(","),
+  );
+  console.log("aab".replace(/a/y, "X"), "bab".replace(/a/y, "X"));
+  console.log("aab".replaceAll(/a/gy, "X"), "bab".replaceAll(/a/gy, "X"));
+  console.log("aab".search(/a/y), "bab".search(/a/y));
+  console.log("a,b".split(/,/y).join("|"), ",a,b".split(/,/y).join("|"));
+  const md = "x12y".match(/(\\d+)/d);
+  console.log(md === null ? "null" : md.indices[0][0] + "," + md.indices[0][1] + ":" + md.indices[1][0] + "," + md.indices[1][1]);
+  console.log("a1b2".replace(/\\d/d, "#"), "a1b2".replaceAll(/\\d/gd, "#"), "a1b2".search(/\\d/d), "a1b2".split(/\\d/d).join("|"));
+}
+`;
+    const got = ran(dir, "sticky_indices", src);
+    remove(dir);
+    const want = [
+      "a null a,a null",
+      "Xab bab",
+      "XXb bab",
+      "0 -1",
+      "a|b |a|b",
+      "1,3:1,3",
+      "a#b2 a#b# 1 a|b|",
+      "",
+    ].join("\n");
+    same(got, want, "sticky and indices results");
+  },
+  { timeout: 60_000 },
+);

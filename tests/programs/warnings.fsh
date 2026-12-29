@@ -753,3 +753,17 @@ function guarded(n: i64): i64 {
 function main() {
   console.log(dup(1), sub(new A(2)), okSub(new B(1, 2)), guarded(1));
 }
+
+// case: warn_recursive_arrow_nested_only
+// A local recursive arrow referenced only from a nested closure is not warned as unused.
+// expect: 120
+// warning: warn_recursive_arrow_nested_only.fsh:9:9: warning[W0001]: unused variable 'sentinel'
+function make(): () => i64 {
+  const fact = (n: i64): i64 => (n <= 1 ? 1 : n * fact(n - 1));
+  return () => fact(5);
+}
+function main() {
+  const sentinel = 0;
+  const run = make();
+  console.log(run());
+}

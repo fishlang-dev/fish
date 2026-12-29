@@ -259,6 +259,7 @@ export type Session = {
   locking: Locking;
   engineHook: boolean;
   std: { kept: Stmt[][]; times: usize[]; parses: usize; last: usize };
+  regex?: RegexTables;
   timings?: Timings;
   failed?: string[];
   checkCache?: boolean;
@@ -378,13 +379,26 @@ export function newSession(): Session {
   };
 }
 
+function copyRegexTables(given: Ref<RegexTables | undefined>): RegexTables {
+  let properties = new Map<string, [u32, u32][]>();
+  let folds = new Map<string, u32[][]>();
+  if (given !== undefined) {
+    for (const [k, v] of given.properties)
+      properties.set(k, v.map(([a, b]): [u32, u32] => [a, b]));
+    for (const [k, v] of given.folds)
+      folds.set(k, v.map((m) => [...m]));
+  }
+  return { properties, folds };
+}
+
 export function newCompilation(session: Session): Compilation {
+  const regex = copyRegexTables(session.regex);
   return {
     session,
     ids: { last: 0 },
     rewrites: new Rewrites(),
     names: { local: new Set(), madeUp: new Map() },
-    regex: { properties: new Map(), folds: new Map() },
+    regex,
     typing: new Typing(),
     arenas: new Arenas(),
     counts: { enums: 0, expansions: 0, constants: 0, checks: 0 },
@@ -431,7 +445,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     ids: { last: c.ids.last },
     rewrites: new Rewrites(),
     names: copyNames(c.names),
-    regex: { properties: new Map(), folds: new Map() },
+    regex: copyRegexTables(c.regex),
     typing: new Typing(),
     arenas: new Arenas(),
     counts: {

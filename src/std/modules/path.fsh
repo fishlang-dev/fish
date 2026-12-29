@@ -325,7 +325,7 @@ export function parse(path: string): ParsedPath {
     if (
       startDot === -1 ||
       preDotState === 0 ||
-      (preDotState === 1 && startDot === end - 1 && startDot === startPart + 1)
+      (preDotState === 1 && startDot === end - 1 && startDot === start + 1)
     ) {
       name = base;
     } else {

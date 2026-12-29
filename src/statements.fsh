@@ -5,6 +5,7 @@ import { loopOwns } from "./bodies.fsh";
 import { CompileError } from "./diag.fsh";
 import type { Expr, MatchArm, Pattern, Stmt, SwitchCase } from "./parser.fsh";
 import { cloneExpr } from "./rebuild.fsh";
+import { walk } from "./nodes.fsh";
 import { ARRAY, DYN, Conversions } from "./layout.fsh";
 import { bindings, made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
@@ -4166,18 +4167,34 @@ export class Statements<H extends CodegenHost> {
       FutureType | HandleType | DynType;
     const field = this.host.cur().frame!.awaits.get(e)!;
     const at = `%await${field}`;
+    const scope = this.host.scopes.length - 1;
     const holding = this.startHolding(field);
     const line = `store ${this.host.llvm(inner)} ${this.transfers().owned(e.operand)}, ptr ${at}`;
     this.host.emit(line);
     if (holding !== undefined) this.holdTemporaries(holding.clone());
     this.transfers().settle();
-    this.host.scopes[this.host.scopes.length - 1]!.held.push({
+    this.host.scopes[scope]!.held.push({
       slot: at,
       type: inner,
     });
     const v = this.futures().suspend(inner, at, field, e);
-    if (holding !== undefined) this.dropHeld(holding, v, inner);
+    // `suspend` already zeroed and dropped `at`; remove it so later unwind pads do not re-drop it.
+    this.releaseSlot(scope, at);
+    if (holding !== undefined) {
+      this.dropHeld(holding, v, inner);
+      this.releaseSlot(scope, holding.slot);
+    }
     return v;
+  }
+
+  private releaseSlot(this: Mut<this>, scope: usize, slot: string): void {
+    const length = this.host.scopes[scope]!.held.length;
+    for (let i: i64 = (length as i64) - 1; i >= 0; i--) {
+      if (this.host.scopes[scope]!.held[i as usize]!.slot === slot) {
+        this.host.scopes[scope]!.held.splice(i, 1);
+        return;
+      }
+    }
   }
 
   // Drops the temporaries kept for an awaited call now it is done, with `v`, what it gave, dropped
@@ -4589,9 +4606,11 @@ export class Statements<H extends CodegenHost> {
       r.kind === "class" &&
       this.host.liveAt(type as ClassType) !== undefined
     ) {
-      if (held !== "") this.mark(whole, held);
+      const needsMark =
+        held !== "" && this.disposersBorrowThis(type as ClassType);
+      if (needsMark) this.mark(whole, held);
       this.runDisposers(type as ClassType, at, whole.clone());
-      if (held !== "") {
+      if (needsMark) {
         this.unmark(held);
         whole.marked.pop();
       }
@@ -4604,6 +4623,60 @@ export class Statements<H extends CodegenHost> {
       if (!this.disposedInPlace(part, v, whole, within, held)) return false;
     }
     return true;
+  }
+
+  // Whether any disposer in `type`'s chain borrows `this` or a non-plain field of `this`,
+  // which could be freed if a `shared.update` ran while the disposer was active.
+  private disposersBorrowThis(this: Mut<this>, type: ClassType): boolean {
+    let c: ClassType | undefined = type;
+    while (c !== undefined) {
+      const own = this.host.tables.disposers.get(c);
+      if (own !== undefined && this.disposerBorrowsThis(own)) return true;
+      c = this.host.tables.typing.rec(c).base;
+    }
+    return false;
+  }
+
+  private disposerBorrowsThis(this: Mut<this>, target: InstanceId): boolean {
+    if (this.host.inst(target).setters.size > 0) return true;
+    let others = 0;
+    const body = this.host.statementsAt(target).slice();
+    walk({ of: "stmts", node: body }, (n) => {
+      if (n.of !== "expr") return;
+      const x: Ref<Expr> = n.node;
+      if (x.kind === "this") others++;
+      if (this.plainThisField(target, x)) others--;
+      if (x.kind === "call" && this.plainThisField(target, x.callee)) others++;
+    });
+    return others !== 0;
+  }
+
+  private plainThisField(
+    this: Mut<this>,
+    target: InstanceId,
+    x: Ref<Expr>,
+  ): boolean {
+    if (x.kind !== "member" || !this.fieldOfThis(target, x)) return false;
+    const plain = (e: Ref<Expr>): boolean => {
+      const t = this.host.inst(target).types.get(e);
+      return (
+        t === "string" ||
+        t === "bigint" ||
+        (t !== undefined && !this.host.needsDrop(t))
+      );
+    };
+    return plain(x) && (x.object.kind === "this" || !plain(x.object));
+  }
+
+  private fieldOfThis(
+    this: Mut<this>,
+    target: InstanceId,
+    x: Ref<Expr>,
+  ): boolean {
+    if (x.kind === "this") return true;
+    if (x.kind !== "member") return false;
+    if (this.host.inst(target).calls.has(x)) return false;
+    return this.fieldOfThis(target, x.object);
   }
 
   // Marks a `shared`'s or an Rc's block, in its count of handles, as holding what is being disposed

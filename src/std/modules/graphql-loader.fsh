@@ -16,15 +16,19 @@ export interface BatchLoad<K, V> {
   batch(this: Ref<this>, keys: K[]): Promise<(V | Error)[]>;
 }
 
-// One request's keys: loaded, failed, waiting for the next batch, and the batch running now.
+// One request's keys: loaded, failed, waiting for the next batch, and keys whose batch runs now.
+type GqlInFlight = { id: i64; done: Channel<boolean> };
+
 class GqlLoads<K, V> {
-  // Each value in an array of its own, as V may be nullable.
-  done: Map<K, V[]> = new Map<K, V[]>();
+  // Each value in a shared array of its own, as V may be nullable and cached values are dropped
+  // outside the lock.
+  done: Map<K, shared<{ items: V[] }>> = new Map<K, shared<{ items: V[] }>>();
   // An Error's message, as an Error doesn't clone.
   failed: Map<K, string> = new Map<K, string>();
   pending: Set<K> = new Set<K>();
-  // Closed when the running batch ends, or is dropped before it does; null while none runs.
-  running: Channel<boolean> | null = null;
+  // Each key currently in a running batch maps to that batch's id and channel.
+  inFlight: Map<K, GqlInFlight> = new Map<K, GqlInFlight>();
+  nextBatch: i64 = 0;
 }
 
 // Closes a batch's channel when it ends, finished or dropped, so the loads waiting on it wake.
@@ -42,6 +46,7 @@ class GqlLoadStep<K, V> {
   values: V[] = [];
   failed: string | null = null;
   batch: K[] | null = null;
+  batchId: i64 = 0;
   done: Channel<boolean> | null = null;
   wait: Channel<boolean> | null = null;
 }
@@ -86,31 +91,45 @@ export class DataLoader<K, V> {
     while (true) {
       const step = loads.now.update((s): GqlLoadStep<K, V> => {
         let out = new GqlLoadStep<K, V>();
-        const running = s.running.clone();
-        if (running !== null && !running.isClosed) {
-          out.wait = running;
-          return out;
-        }
         let lacks = false;
         for (const k of keys) {
           const value = s.done.get(k.clone());
           const failed = s.failed.get(k.clone());
           if (value !== undefined)
-            for (const v of value) out.values.push(v.clone());
-          else if (failed === undefined) lacks = true;
-          else if (out.failed === null) out.failed = failed.clone();
+            for (const v of value.items) out.values.push(v.clone());
+          else if (failed !== undefined) {
+            if (out.failed === null) out.failed = failed.clone();
+          } else {
+            const running = s.inFlight.get(k.clone());
+            if (running !== undefined && !running.done.isClosed) {
+              if (out.wait === null) out.wait = running.done.clone();
+            } else {
+              lacks = true;
+            }
+          }
         }
         if (lacks) {
+          out.wait = null;
           // One cleared since it was asked for is asked for again.
           gqlWant(s, keys);
           let batch: K[] = [];
-          for (const k of s.pending)
-            if (!s.done.has(k.clone()) && !s.failed.has(k.clone()))
+          for (const k of s.pending) {
+            const running = s.inFlight.get(k.clone());
+            if (
+              !s.done.has(k.clone()) &&
+              !s.failed.has(k.clone()) &&
+              (running === undefined || running.done.isClosed)
+            )
               batch.push(k.clone());
+          }
           s.pending.clear();
+          s.nextBatch += 1;
+          const batchId = s.nextBatch;
           const done = new Channel<boolean>(1);
-          s.running = done.clone();
+          for (const k of batch)
+            s.inFlight.set(k.clone(), { id: batchId, done: done.clone() });
           out.batch = batch;
+          out.batchId = batchId;
           out.done = done;
         }
         return out;
@@ -131,15 +150,27 @@ export class DataLoader<K, V> {
       }
       using _done = new GqlBatchDone(step.done!);
       const got = await this.call(batch.clone());
+      let gone: shared<{ items: V[] }>[] = [];
+      let ready: (shared<{ items: V[] }> | string)[] = [];
+      for (const v of got) {
+        if (v instanceof Error) ready.push(v.message.clone());
+        else ready.push(shared<{ items: V[] }>({ items: [v.clone()] }));
+      }
+      const batchId = step.batchId;
       loads.now.update((s) => {
         let i: usize = 0;
-        for (const v of got) {
-          if (v instanceof Error)
-            s.failed.set(batch[i].clone(), v.message.clone());
-          else s.done.set(batch[i].clone(), [v.clone()]);
+        for (const r of ready) {
+          const k = batch[i].clone();
+          if (typeof r === "string") s.failed.set(k.clone(), r.clone());
+          else {
+            const prev = s.done.get(k.clone());
+            if (prev !== undefined) gone.push(prev.clone());
+            s.done.set(k.clone(), r.clone());
+          }
+          const cur = s.inFlight.get(k.clone());
+          if (cur !== undefined && cur.id === batchId) s.inFlight.delete(k);
           i++;
         }
-        s.running = null;
       });
     }
   }
@@ -181,15 +212,22 @@ export class DataLoader<K, V> {
   clear(this: Ref<this>, key: K) {
     const req = gqlRequest.getStore() ?? 0;
     if (req === 0) return;
+    let gone: shared<{ items: V[] }>[] = [];
     this.loads(req).now.update((s) => {
+      const prev = s.done.get(key.clone());
+      if (prev !== undefined) gone.push(prev.clone());
       s.done.delete(key.clone());
       s.failed.delete(key.clone());
+      s.inFlight.delete(key.clone());
     });
   }
 
   clearAll(this: Ref<this>) {
     const req = gqlRequest.getStore() ?? 0;
+    let gone: shared<{ now: Lock<GqlLoads<K, V>> }>[] = [];
     this.state.held.update((m) => {
+      const state = m.get(req);
+      if (state !== undefined) gone.push(state.clone());
       m.delete(req);
     });
   }
@@ -198,8 +236,9 @@ export class DataLoader<K, V> {
   prime(this: Ref<this>, key: K, value: V) {
     const req = gqlRequest.getStore() ?? 0;
     if (req === 0) return;
+    const entry = shared<{ items: V[] }>({ items: [value] });
     this.loads(req).now.update((s) => {
-      if (!s.done.has(key.clone())) s.done.set(key, [value]);
+      if (!s.done.has(key.clone())) s.done.set(key.clone(), entry.clone());
     });
   }
 
@@ -219,14 +258,17 @@ export class DataLoader<K, V> {
   }
 }
 
-// Puts the keys the request has no value for in its next batch; gives whether there were any.
+// Puts the keys the request has no value or running batch for in its next batch; gives whether there were any.
 function gqlWant<K, V>(s: Mut<GqlLoads<K, V>>, keys: Ref<K[]>): boolean {
   let lacks = false;
-  for (const k of keys)
-    if (!s.done.has(k.clone()) && !s.failed.has(k.clone())) {
-      s.pending.add(k.clone());
-      lacks = true;
-    }
+  for (const k of keys) {
+    if (s.done.has(k.clone()) || s.failed.has(k.clone())) continue;
+    const running = s.inFlight.get(k.clone());
+    if (running !== undefined && !running.done.isClosed) continue;
+    if (running !== undefined) s.inFlight.delete(k.clone());
+    s.pending.add(k.clone());
+    lacks = true;
+  }
   return lacks;
 }
 

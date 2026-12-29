@@ -1559,10 +1559,22 @@ export class Rendering<H extends CodegenHost> {
       );
     if (c.kind === "map")
       return this.readEntries(r, t as Exclude<Type, string> as MapType);
-    if (c.kind === "union")
-      return c.members.every((m) => this.host.kindOf(m) === "variant")
+    if (c.kind === "union") {
+      const first =
+        c.members.length > 0 ? this.host.recOf(c.members[0]!) : undefined;
+      const oneEnum =
+        first !== undefined &&
+        first.kind === "variant" &&
+        c.members.every((m) => {
+          const mr = this.host.recOf(m);
+          return (
+            mr !== undefined && mr.kind === "variant" && mr.enum === first.enum
+          );
+        });
+      return oneEnum
         ? this.readVariant(r, t as Exclude<Type, string> as UnionType)
         : this.readMember(r, t as Exclude<Type, string> as UnionType);
+    }
     if (c.kind === "variant")
       return this.readVariant(r, t as Exclude<Type, string> as VariantType);
     if (c.kind === "fixed")

@@ -1601,13 +1601,24 @@ function joinIn(parent: Mut<u32[]>, a: u32, b: u32): void {
   if (x !== y) parent[Math.max(x, y) as usize] = Math.min(x, y);
 }
 
+const CACHED_FOLDS = new Lock<Map<string, u32[][]>>(new Map<string, u32[][]>());
+
 // The characters case-insensitive matching treats as one, as a key per character: the
 // smallest of its class. Without `u` or `v` a character folds to its upper case when that is
 // one code unit and doesn't take a non-ASCII character to ASCII; with them, by Unicode's
 // simple case folding.
 function classesOf(tables: Mut<RegexTables>, unicode: boolean): u32[][] {
-  let found = tables.folds.get(unicode ? "u" : "");
+  const mode = unicode ? "u" : "";
+  let found = tables.folds.get(mode);
   if (found !== undefined) return found;
+  const cached = CACHED_FOLDS.update((held): u32[][] | undefined => {
+    const known = held.get(mode);
+    return known !== undefined ? known.map((m) => [...m]) : undefined;
+  });
+  if (cached !== undefined) {
+    tables.folds.set(mode, cached);
+    return tables.folds.get(mode)!;
+  }
   const top: u32 = unicode ? 0x10ffff : 0xffff;
   let parent = Array.from({ length: (top + 1) as usize }, (_, i) => i as u32);
   const single = (s: string): i32 =>
@@ -1644,10 +1655,11 @@ function classesOf(tables: Mut<RegexTables>, unicode: boolean): u32[][] {
   }
   let groups = new Map<u32, u32[]>();
   for (let c: u32 = 0; c <= top; c++) {
+    if (parent[c as usize]! === c) continue;
     const r = rootOf(parent, c);
     const group = groups.get(r);
     if (group !== undefined) groups.set(r, [...group, c]);
-    else groups.set(r, [c]);
+    else groups.set(r, [r, c]);
   }
   let out: u32[][] = [];
   for (const members of groups.values()) {
@@ -1667,8 +1679,11 @@ function classesOf(tables: Mut<RegexTables>, unicode: boolean): u32[][] {
     }
     out.push([...members]);
   }
-  tables.folds.set(unicode ? "u" : "", out);
-  return tables.folds.get(unicode ? "u" : "")!;
+  CACHED_FOLDS.update((held): void => {
+    if (!held.has(mode)) held.set(mode, out.map((m) => [...m]));
+  });
+  tables.folds.set(mode, out);
+  return tables.folds.get(mode)!;
 }
 
 // A set closed under case folding: with every character that folds like one in it.

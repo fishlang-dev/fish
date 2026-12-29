@@ -3,6 +3,9 @@
 // are kept as indexes into one list of items.
 import { readdirSync } from "std:fs";
 import { join } from "std:path";
+import { newCompilation, newSession } from "../../src/compilation.fsh";
+import { CompileError } from "../../src/diag.fsh";
+import { load, MEMORY } from "../../src/modules.fsh";
 import {
   forEachChild,
   walk,
@@ -19,6 +22,7 @@ import {
   type Stmt,
   type TypeNode,
 } from "../../src/parser.fsh";
+import { FILE_SPAN } from "../../src/program.fsh";
 import { read, root } from "./support.fsh";
 
 // The checker's files, read as Fish reads them: with the compiler's own parser.
@@ -1503,4 +1507,16 @@ test("no file in src imports one that leads back to it, but among the parser's g
     offenders.push(`${name}: ${cycle.join(", ")}`);
   }
   none(offenders);
+});
+
+test("a source at the 16 MiB FILE_SPAN cap is refused with E0909", () => {
+  let session = newSession();
+  let cx = newCompilation(session);
+  let code = "";
+  try {
+    load(cx, MEMORY + "huge.fsh", " ".repeat(FILE_SPAN as usize));
+  } catch (e) {
+    if (e instanceof CompileError) code = e.code;
+  }
+  assert(code === "E0909", `expected E0909, got '${code}'`);
 });

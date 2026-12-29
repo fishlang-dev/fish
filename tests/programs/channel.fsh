@@ -286,3 +286,57 @@ function main() {
   const ch = new Channel<i64>(2);
   console.log(ch.size);
 }
+// case: channel_close_wakes_parked_sender
+// panic: send on a closed channel
+// Closing a full channel while a sender is already parked wakes that sender to fail.
+async function closeLater(ch: Channel<string>): Promise<void> {
+  await sleep(15);
+  ch.close();
+}
+
+async function main() {
+  const ch = new Channel<string>(1);
+  await ch.send("first" + "");
+  const _closer = spawn(closeLater(ch.clone()));
+  await ch.send("second" + "");
+}
+// case: channel_cancel_forwards_wake
+// expect: forwarded 20 true
+// Cancelling a parked receiver that already took a wakeup forwards that wake to the second waiter.
+async function firstWaiter(ch: Channel<i64>, signal: AbortSignal): Promise<i64> {
+  try {
+    const v = await ch.receive(signal);
+    return v === null ? -1 : v;
+  } catch (_e) {
+    return -2;
+  }
+}
+
+async function secondWaiter(ch: Channel<i64>): Promise<i64> {
+  const v = await ch.receive();
+  return v === null ? -1 : v;
+}
+
+async function main() {
+  let received: i64 = 0;
+  let forwarded: i64 = 0;
+  for (let i: i64 = 1; i <= 20; i++) {
+    const ch = new Channel<i64>(1);
+    const ac = new AbortController();
+    const w1 = spawn(firstWaiter(ch.clone(), ac.signal));
+    await sleep(5);
+    const w2 = spawn(secondWaiter(ch.clone()));
+    await sleep(5);
+    // send() pops w1 from c->receivers and stores i (capacity 1), returning immediately.
+    // Aborting ac right away causes w1's fsh_rt_channel_leave to hit !mine && c->length > 0
+    // and forward the wake to w2.
+    await ch.send(i);
+    ac.abort();
+    const a = await w1;
+    if (a === i) ch.close();
+    const b = await w2;
+    if (a === i || b === i) received++;
+    if (a === -2 && b === i) forwarded++;
+  }
+  console.log("forwarded", received, forwarded > 0);
+}

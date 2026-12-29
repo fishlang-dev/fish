@@ -2575,7 +2575,20 @@ class JsEmitter {
         return `${pad}for ${s.await ? "await " : ""}(${head} ${s.kind === "forOf" ? "of" : "in"} ${this.stepping(s, over)}) {\n${this.block(s.body, inner)}${pad}}\n`;
       }
       case "switch": {
-        let text = `${pad}switch (${this.expr(s.discriminant)}) {\n`;
+        const disc = this.expr(s.discriminant);
+        const stripped = this.stripped(this.typeOf(s.discriminant) ?? "void");
+        const mayBeNull =
+          this.empties(stripped) ||
+          this.checked.tables.typing.isUnknown(stripped) ||
+          s.cases.some((c) => {
+            const test: Ref<Expr | undefined> = c.test;
+            return (
+              test !== undefined &&
+              (test.kind === "null" ||
+                (test.kind === "ident" && test.name === "undefined"))
+            );
+          });
+        let text = `${pad}switch (${mayBeNull ? `(${disc} ?? null)` : disc}) {\n`;
         for (const c of s.cases) {
           text +=
             c.test !== undefined
@@ -2599,13 +2612,17 @@ class JsEmitter {
           const param: Ref<Pattern | undefined> = s.param;
           const caught = this.hir(this.current).localOf(s.id);
           const named =
-            param !== undefined && param.kind === "ident"
-              ? caught !== undefined
-                ? this.localName(caught)
-                : jsName(param.name, "$e")
-              : "$e";
+            caught !== undefined
+              ? this.localName(caught)
+              : param !== undefined && param.kind === "ident"
+                ? jsName(param.name, "$e")
+                : "$e";
           let head = `${inner}$fsh.pass(${named});\n`;
-          if (param !== undefined && param.kind !== "ident")
+          if (
+            caught === undefined &&
+            param !== undefined &&
+            param.kind !== "ident"
+          )
             head += `${inner}let ${this.pattern(param!)} = $e;\n`;
           text += ` catch (${named}) {\n${head}${this.block(s.handler!, inner)}${pad}}`;
         }
@@ -5368,9 +5385,12 @@ class JsEmitter {
         all.some((m) => this.plain(m) === "bigint")
       )
         throw this.refused("bigTypeof", e);
-      const empty = this.empties(this.typeOf(e.operand))
-        ? '$v === null ? "undefined" : '
-        : "";
+      const stripped = this.stripped(this.typeOf(e.operand) ?? "void");
+      const empty =
+        this.empties(stripped) ||
+        this.checked.tables.typing.isUnknown(stripped)
+          ? '$v === null ? "undefined" : '
+          : "";
       const wide = this.wide(this.typeOf(e.operand))
         ? 'typeof $v === "bigint" ? "number" : '
         : "";

@@ -1,3 +1,5 @@
+const __FETCH_MAX_RESPONSE_BYTES: i64 = 104857600;
+
 // Fetches a URL over HTTP/1.1, or HTTPS, as the Fetch API does, keeping HTTP/1.1 connections alive
 // for the next request to the same origin unless init says keepalive: false, and speaking HTTP/2
 // when an https: server's ALPN picks it: a
@@ -10,6 +12,7 @@ async function fetch(
   let ca = "";
   let keep = true;
   let jar: CookieJar | null = null;
+  let maxBytes: i64 = __FETCH_MAX_RESPONSE_BYTES;
   // A Request given as init has none of the options that are fetch's own.
   if (init instanceof Request) {
     if (init.__spent())
@@ -21,8 +24,19 @@ async function fetch(
     ca = __fetchTls(init);
     keep = init.keepalive !== false;
     if (init.cookieJar !== null) jar = init.cookieJar!.clone();
+    if (init.maxResponseBytes !== null) {
+      const given = init.maxResponseBytes!;
+      if (given < 0)
+        throw new IoError(
+          "can't fetch: maxResponseBytes must be 0 or positive, not " +
+            String(given),
+        );
+      maxBytes = given;
+    }
   }
   let req = __urlFetchRequest(input, init);
+  const active = __httpRequestSignal();
+  if (active !== null) req.signal = AbortSignal.any([req.signal, active]);
   if (!req.__streaming()) await req.__drain();
   const taping = __fetchTapeMode();
   if (taping === 1) return __fetchReplay(req.method.clone(), req.url.clone());
@@ -40,9 +54,9 @@ async function fetch(
   if (!req.headers.has("accept-encoding"))
     req.headers.set("accept-encoding", __fetchCodings());
   try {
-    let res = await __fetchFollow(req, unix, ca, keep, jar);
+    let res = await __fetchFollow(req, unix, ca, keep, jar, maxBytes);
     res.type = "basic";
-    __fetchDecode(res);
+    __fetchDecode(res, maxBytes);
     if (taping === 2) {
       if (res.__streamed()) {
         const whole = await res.bytes();
@@ -400,6 +414,7 @@ async function __fetchFollow(
   ca: string,
   keep: boolean,
   jar: CookieJar | null,
+  maxBytes: i64,
 ): Promise<Response> throws IoError | AbortError {
   let req = first;
   const url = req.url.clone();
@@ -421,7 +436,7 @@ async function __fetchFollow(
       if (kept.length > 0)
         one.headers.set("cookie", own === null ? kept : own + "; " + kept);
     }
-    let res = await __fetchOver(one, to, unix, ca, keep, proxy);
+    let res = await __fetchOver(one, to, unix, ca, keep, proxy, maxBytes);
     if (jar !== null)
       for (const line of res.headers.getSetCookie())
         jar.setCookie(line, res.url.clone());
@@ -516,6 +531,7 @@ async function __fetchOver(
   ca: string,
   keep: boolean,
   proxy: __fetchProxied | null,
+  maxBytes: i64,
 ): Promise<Response> throws IoError | AbortError {
   const signal = req.signal.clone();
   const streaming = req.__streaming();
@@ -546,6 +562,7 @@ async function __fetchOver(
       req.method.clone(),
       signal.clone(),
       to.url.clone(),
+      maxBytes,
     );
     if (reused !== null) return reused;
   }
@@ -584,6 +601,7 @@ async function __fetchOver(
         req.headers,
         req.__bytes(),
         signal.clone(),
+        maxBytes,
       );
       let body = reply.body;
       if (req.method === "HEAD") body = [];
@@ -600,13 +618,14 @@ async function __fetchOver(
     const body = req.body;
     if (body !== null) await __fetchChunked(conn, body, signal);
   }
-  const reply = await Http1.receive(
-    conn.clone(),
+  let res = await __fetchReceive(
+    conn,
     req.method === "HEAD",
     signal,
+    [],
+    maxBytes,
+    keep ? key : "",
   );
-  let res = reply.res;
-  if (keep) __fetchKeep(key, conn, res, reply.old, req.method === "HEAD");
   res.url = to.url;
   return res;
 }
@@ -627,8 +646,9 @@ async function __fetchReused(
   method: string,
   signal: AbortSignal,
   url: string,
+  maxBytes: i64,
 ): Promise<Response | null> throws IoError | AbortError {
-  const conn = await __fetchKept(key.clone());
+  const conn = __fetchKept(key.clone());
   if (conn === null) return null;
   const again = ["GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE"].includes(
     method,
@@ -649,20 +669,85 @@ async function __fetchReused(
     throw e;
   }
   const head = method === "HEAD";
-  const reply = await Http1.receive(conn.clone(), head, signal, start);
-  let res = reply.res;
-  __fetchKeep(key, conn, res, reply.old, head);
+  let res = await __fetchReceive(conn, head, signal, start, maxBytes, key);
   res.url = url;
   return res;
 }
 
+// Reads an HTTP/1.x response for fetch: headers first, then the body bounded by maxBytes so
+// framing errors and aborts throw catchable IoError or AbortError from fetch().
+async function __fetchReceive(
+  conn: TcpStream,
+  head: boolean,
+  signal: AbortSignal,
+  start: u8[],
+  maxBytes: i64,
+  keepKey: string,
+): Promise<Response> throws IoError | AbortError {
+  const h = await Http1.receiveHead(conn, signal.clone(), start);
+  const headers = h.headers;
+  const status = h.status;
+  const coding = headers.get("transfer-encoding");
+  const chunked = coding !== null && Http1.hasToken(coding, "chunked");
+  const bodiless = head || status < 200 || status === 204 || status === 304;
+  if (bodiless) {
+    let res = new Response([], {
+      status: status,
+      statusText: h.statusText,
+      headers: headers,
+    });
+    if (keepKey.length > 0) __fetchKeep(keepKey, conn, res, h.old, head);
+    return res;
+  }
+  let body: u8[] = [];
+  if (chunked) {
+    body = await Http1.chunked(conn, h.rest, signal, maxBytes);
+  } else if (coding === null && headers.has("content-length")) {
+    const length = Http1.contentLength(headers);
+    if (length < 0)
+      throw new IoError("the response's Content-Length isn't a number");
+    if (maxBytes > 0 && length > maxBytes)
+      throw new IoError(
+        "the response's body is over " + String(maxBytes) + " bytes",
+      );
+    let buffer = h.rest;
+    while ((buffer.length as i64) < length) {
+      const got = await Http1.more(conn, signal, "the response's body ended");
+      for (const b of got) buffer.push(b);
+    }
+    body = buffer;
+    body.splice(length);
+  } else {
+    body = h.rest;
+    if (maxBytes > 0 && (body.length as i64) > maxBytes)
+      throw new IoError(
+        "the response's body is over " + String(maxBytes) + " bytes",
+      );
+    while (true) {
+      const got = await conn.read(16384, signal.clone());
+      if (got.length === 0) break;
+      if (maxBytes > 0 && ((body.length + got.length) as i64) > maxBytes)
+        throw new IoError(
+          "the response's body is over " + String(maxBytes) + " bytes",
+        );
+      for (const b of got) body.push(b);
+    }
+  }
+  let res = new Response(body, {
+    status: status,
+    statusText: h.statusText,
+    headers: headers,
+  });
+  if (keepKey.length > 0) __fetchKeep(keepKey, conn, res, h.old, head);
+  return res;
+}
+
 // The newest idle connection kept for key that is still open, or null.
-async function __fetchKept(key: string): Promise<TcpStream | null> {
+function __fetchKept(key: string): TcpStream | null {
   while (true) {
     const conn = __fetchTake(key.clone());
     if (conn === null) return null;
-    const quiet = await __fetchQuiet(conn);
-    if (quiet) return conn;
+    if (__fetchQuiet(conn)) return conn;
   }
 }
 
@@ -683,22 +768,9 @@ function __fetchTake(key: string): TcpStream | null {
   });
 }
 
-// Whether a kept connection is open with nothing waiting on it: a read timing out within a
-// millisecond finds it so, where one ending or giving bytes finds the server closed it or sent
-// what no request asked for.
-async function __fetchQuiet(conn: Ref<TcpStream>): Promise<boolean> {
-  try {
-    conn.setReadTimeout(1);
-    await conn.read(1);
-    return false;
-  } catch (e) {
-    try {
-      conn.setReadTimeout(0);
-    } catch (again) {
-      return false;
-    }
-    return e instanceof IoError && e.code === "ETIMEDOUT";
-  }
+// Whether a kept connection is open with nothing waiting on it, checked without blocking.
+function __fetchQuiet(conn: Ref<TcpStream>): boolean {
+  return conn.isQuiet();
 }
 
 // Keeps conn for the next fetch to key when its response leaves it reusable: framed by its length
@@ -713,22 +785,33 @@ function __fetchKeep(
   old: boolean,
   head: boolean,
 ): void {
-  const said = res.headers.get("connection") ?? "";
+  __fetchKeepHeaders(key, conn, res.status, res.headers, old, head);
+}
+
+function __fetchKeepHeaders(
+  key: string,
+  conn: TcpStream,
+  status: i64,
+  headers: Ref<Headers>,
+  old: boolean,
+  head: boolean,
+): void {
+  const said = headers.get("connection") ?? "";
   if (
-    res.status === 101 ||
+    status === 101 ||
     Http1.hasToken(said, "close") ||
-    Http1.hasToken(res.headers.get("proxy-connection") ?? "", "close") ||
+    Http1.hasToken(headers.get("proxy-connection") ?? "", "close") ||
     (old &&
       (!Http1.hasToken(said, "keep-alive") ||
-        res.headers.has("transfer-encoding")))
+        headers.has("transfer-encoding")))
   )
     return;
   if (
     !head &&
-    res.status !== 204 &&
-    res.status !== 304 &&
-    !res.headers.has("content-length") &&
-    !res.headers.has("transfer-encoding")
+    status !== 204 &&
+    status !== 304 &&
+    !headers.has("content-length") &&
+    !headers.has("transfer-encoding")
   )
     return;
   const now = nowMs();
@@ -934,7 +1017,7 @@ function __fetchCodings(): string {
 // Content-Encoding and Content-Length then go, unlike the Fetch standard's, since they describe
 // bytes the body no longer holds: a server sending the response on would mislabel it. A coding
 // fetch doesn't know leaves the response as it came.
-function __fetchDecode(res: Mut<Response>): void throws IoError {
+function __fetchDecode(res: Mut<Response>, limit: i64): void throws IoError {
   const named = res.headers.get("content-encoding");
   if (named === null || res.__streamed() || res.__bytes().length === 0) return;
   const codings = named.split(",");
@@ -949,7 +1032,7 @@ function __fetchDecode(res: Mut<Response>): void throws IoError {
       coding !== "br"
     )
       return;
-    if (body.length > 0) body = __fetchDecoded(coding, body);
+    if (body.length > 0) body = __fetchDecoded(coding, body, limit);
   }
   res.__setBody(body);
   res.headers.delete("content-encoding");
@@ -958,17 +1041,21 @@ function __fetchDecode(res: Mut<Response>): void throws IoError {
 
 // One coding's bytes decoded whole. deflate is zlib's format, but some servers send it raw, which
 // browsers accept too.
-function __fetchDecoded(coding: string, body: Ref<u8[]>): u8[] throws IoError {
+function __fetchDecoded(
+  coding: string,
+  body: Ref<u8[]>,
+  limit: i64,
+): u8[] throws IoError {
   if (coding === "br") {
     if (unsafe { fsh_rt_brotli_ready() } !== 1)
       throw new IoError(
         "can't decode the response's br body: this program was built without libbrotli",
       );
-    return __fetchRun(coding, -1, body);
+    return __fetchRun(coding, -1, body, limit);
   }
-  if (coding !== "deflate") return __fetchRun(coding, 47, body);
-  const zlib = __fetchTry(15, body);
-  return zlib !== null ? zlib : __fetchRun(coding, -15, body);
+  if (coding !== "deflate") return __fetchRun(coding, 47, body, limit);
+  const zlib = __fetchTry(15, body, limit);
+  return zlib !== null ? zlib : __fetchRun(coding, -15, body, limit);
 }
 
 // zlib's inflate with windowBits bits, or brotli's decoder for -1, over the whole body.
@@ -976,8 +1063,9 @@ function __fetchRun(
   coding: string,
   bits: i64,
   body: Ref<u8[]>,
+  limit: i64,
 ): u8[] throws IoError {
-  const { failed, bytes } = __fetchInflate(bits, body);
+  const { failed, bytes } = __fetchInflate(bits, body, limit);
   if (failed)
     throw new IoError(
       "can't decode the response's " +
@@ -988,8 +1076,8 @@ function __fetchRun(
   return bytes;
 }
 
-function __fetchTry(bits: i64, body: Ref<u8[]>): u8[] | null {
-  const { failed, bytes } = __fetchInflate(bits, body);
+function __fetchTry(bits: i64, body: Ref<u8[]>, limit: i64): u8[] | null {
+  const { failed, bytes } = __fetchInflate(bits, body, limit);
   if (failed) return null;
   return bytes;
 }
@@ -999,10 +1087,12 @@ function __fetchTry(bits: i64, body: Ref<u8[]>): u8[] | null {
 function __fetchInflate(
   bits: i64,
   body: Ref<u8[]>,
+  limit: i64,
 ): { failed: boolean; bytes: u8[] } {
   const none: u8[] = [0 as u8];
   const params: i64[] = [-1];
   let result: i64[] = [0, 0, 0];
+  const cap = limit > 0 ? limit : 9007199254740991;
   const done =
     bits === -1
       ? unsafe {
@@ -1012,7 +1102,7 @@ function __fetchInflate(
             0,
             ptrOf(body[0]),
             body.length as i64,
-            9007199254740991,
+            cap,
             mutPtrOf(result[0]),
           )
         }
@@ -1027,7 +1117,7 @@ function __fetchInflate(
             0,
             ptrOf(body[0]),
             body.length as i64,
-            9007199254740991,
+            cap,
             mutPtrOf(result[0]),
           )
         };
@@ -1042,7 +1132,9 @@ function __fetchInflate(
     }
   }
   if (result[2] === 0) out = [];
-  if (result[0] === 3) out = new TextEncoder().encode("it ends early");
+  if (result[0] === 2)
+    out = new TextEncoder().encode("it is over " + String(limit) + " bytes");
+  else if (result[0] === 3) out = new TextEncoder().encode("it ends early");
   return { failed: result[0] !== 0, bytes: out };
 }
 
@@ -1146,6 +1238,13 @@ class WebSocket {
   #url: string;
 
   constructor(url: string, init?: WebSocketInit) {
+    const attempts = init?.reconnect?.attempts ?? 0;
+    const first = init?.reconnect?.delay ?? 1000;
+    const most = init?.reconnect?.maxDelay ?? 30000;
+    assert(
+      attempts >= 0 && first >= 0 && most >= 0,
+      "a WebSocket's reconnect.attempts, delay and maxDelay can't be negative",
+    );
     const incoming = new Channel<string | u8[]>(16);
     const state = shared<__wscState>({
       info: new Lock<__wscInfo>({
@@ -1830,6 +1929,11 @@ class EventSource {
   #url: string;
 
   constructor(url: string, init?: EventSourceInit) {
+    const attempts = init?.attempts ?? 0;
+    assert(
+      attempts >= 0 && (init?.retry ?? 0) >= 0,
+      "an EventSource's retry and attempts can't be negative",
+    );
     const incoming = new Channel<MessageEvent>(16);
     const state = shared<__sseState>({
       info: new Lock<__sseInfo>({

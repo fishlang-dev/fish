@@ -259,7 +259,7 @@ async function main(): Promise<void> throws IoError | AbortError {
 // expect: handler stream: 9 bytes
 // expect: POST chunked: streamed!
 // A request body given as a stream is read whole and sent with a length, and a handler reads
-// the request's body through req.body.
+// and echoes the request's body bytes through req.body.
 async function* parts(): AsyncGenerator<u8[]> {
   yield new TextEncoder().encode("stream");
   yield new TextEncoder().encode("ed!");
@@ -270,15 +270,20 @@ async function main(): Promise<void> throws IoError | AbortError {
   const seen = found.clone();
   spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
     const body = req.body;
-    let size = 0;
-    if (body !== null) for await (const chunk of body) size += chunk.length as i64;
-    console.log("handler stream:", size, "bytes");
-    return new Response(req.method + " " + (req.headers.get("transfer-encoding") ?? "") + ": ");
+    let received: u8[] = [];
+    if (body !== null) {
+      for await (const chunk of body) {
+        for (const b of chunk) received.push(b);
+      }
+    }
+    console.log("handler stream:", received.length, "bytes");
+    const decoded = new TextDecoder().decode(received);
+    return new Response(req.method + " " + (req.headers.get("transfer-encoding") ?? "") + ": " + decoded);
   }));
   while (found.port.load() === 0) await sleep(1);
   const res = await fetch("http://127.0.0.1:" + String(found.port.load()) + "/", { method: "POST", body: ReadableStream.from(parts()) });
   const text = await res.text();
-  console.log(text + "streamed!");
+  console.log(text);
 }
 // case: readable_stream_pipe_error_releases_locks
 // expect: caught broken
@@ -1252,4 +1257,101 @@ async function main(): Promise<void> throws Error | TypeError {
     assert(caught, "second read must see error");
   }
   console.log("ok");
+}
+
+// case: readable_stream_cancel
+// expect: cancelled: stop
+// expect: locked cancel: TypeError
+async function main(): Promise<void> throws Error | TypeError {
+  const cancelable = new ReadableStream<i64>({
+    start: (c: ReadableStreamDefaultController<i64>) => {
+      c.enqueue(1);
+    },
+    cancel: (reason: string) => {
+      console.log("cancelled:", reason);
+    },
+  });
+  await cancelable.cancel("stop");
+
+  const locked = new ReadableStream<i64>({
+    start: (c: ReadableStreamDefaultController<i64>) => {
+      c.enqueue(1);
+      c.close();
+    },
+  });
+  const _reader = locked.getReader();
+  try {
+    await locked.cancel("blocked");
+  } catch (e) {
+    console.log("locked cancel:", e.name);
+  }
+}
+
+// case: readable_stream_for_await_locked
+// panic: this ReadableStream is locked to a reader, so 'for await' can't read it; release the reader's lock first
+async function main(): Promise<void> throws Error | TypeError {
+  const locked = new ReadableStream<i64>({
+    start: (c: ReadableStreamDefaultController<i64>) => {
+      c.enqueue(1);
+      c.close();
+    },
+  });
+  const _reader = locked.getReader();
+  for await (const _x of locked) {
+    console.log("unreachable");
+  }
+}
+
+// case: readable_stream_enqueue_after_close
+// panic: this ReadableStream is closed, so nothing more can be enqueued
+async function main(): Promise<void> throws Error | TypeError {
+  const closed = new ReadableStream<i64>({
+    pull: (c: ReadableStreamDefaultController<i64>) => {
+      c.close();
+      c.enqueue(2);
+    },
+  });
+  const r = closed.getReader();
+  await r.read();
+}
+
+// case: readable_stream_concurrent_enqueue_close
+// A value enqueued concurrently with close() is either read by the consumer or refused by enqueue,
+// never silently dropped.
+// expect: lost 0
+async function main(): Promise<void> throws Error | TypeError {
+  let lost = 0;
+  for (let i = 0; i < 200; i++) {
+    const box = shared({
+      c: new Lock<ReadableStreamDefaultController<i64>[]>([]),
+      accepted: new Atomic<i64>(0),
+    });
+    const held = box.clone();
+    const stream = new ReadableStream<i64>({
+      start: (c: ReadableStreamDefaultController<i64>) => {
+        held.c.update((cs) => cs.push(c));
+      },
+    });
+    const enqBox = box.clone();
+    const clsBox = box.clone();
+    const t1 = spawn(async () => {
+      while (enqBox.c.update((cs) => cs.length === 0)) await sleep(0);
+      const c = enqBox.c.update((cs) => cs[0]!.clone());
+      c.enqueue(i);
+      enqBox.accepted.store(1);
+    });
+    const t2 = spawn(async () => {
+      while (clsBox.c.update((cs) => cs.length === 0)) await sleep(0);
+      const c = clsBox.c.update((cs) => cs[0]!.clone());
+      c.close();
+    });
+    let saw = false;
+    for await (const x of stream) {
+      if (x === i) saw = true;
+    }
+    try { await t1.join(); } catch (_e) {}
+    await t2;
+    if (box.accepted.load() === 1 && !saw) lost++;
+  }
+  console.log("lost", lost);
 }

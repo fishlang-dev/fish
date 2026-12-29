@@ -1104,7 +1104,7 @@ void *fsh_rt_pprof_cpu_mark(void) {
 // ponytail: each stack's count before the mark is found by a scan of the mark; sort both by
 // pointer if profiles with tens of thousands of stacks are served.
 fsh_pb *fsh_rt_pprof_cpu(fsh_prof_mark *m, int64_t *length) {
-  fsh_pb *out = calloc(1, sizeof *out);
+  fsh_pb *out = fsh_xcalloc(1, sizeof *out);
   fsh_pb msg = { 0 }, inner = { 0 };
   fsh_pb_strings strings = { 0 };
   fsh_pb_string(&strings, "", 0);
@@ -1253,7 +1253,17 @@ __attribute__((destructor)) static void fsh_prof_fini(void) {
     if (n > 1) qsort(sorted, n, sizeof(fsh_prof_entry), fsh_prof_entry_cmp);
   }
 
-  FILE *fp = fopen(fsh_prof_out, "wb");
+  int flags = O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC;
+#ifdef O_NOFOLLOW
+  flags |= O_NOFOLLOW;
+#endif
+  int fd = open(fsh_prof_out, flags, 0600);
+  FILE *fp = fd >= 0 ? fdopen(fd, "wb") : NULL;
+  if (fd >= 0 && !fp) {
+    int saved = errno;
+    close(fd);
+    errno = saved;
+  }
   if (!fp) {
     fprintf(stderr, "fish profile: failed to write '%s' (%s)\n", fsh_prof_out, strerror(errno));
   } else {

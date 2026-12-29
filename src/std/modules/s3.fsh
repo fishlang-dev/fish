@@ -398,8 +398,8 @@ async function send(
   const res = await fetch(
     url,
     method === "PUT"
-      ? { method: method, headers: sent, body: body }
-      : { method: method, headers: sent },
+      ? { method: method, headers: sent, body: body, redirect: "manual" }
+      : { method: method, headers: sent, redirect: "manual" },
   );
   if (res.status >= 200 && res.status < 300) return res;
   const status = res.status;

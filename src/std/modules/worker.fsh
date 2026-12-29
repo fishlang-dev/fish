@@ -23,12 +23,16 @@ class End {
   }
 }
 
+// Maximum single message size (64 MiB) accepted from a worker channel.
+const MAX_MESSAGE_BYTES: i64 = 67108864;
+
 // One end of a worker's connection: send gives the other end a message, and receive waits for the
 // next, null once the other end has closed it or its process has ended.
 export class WorkerChannel<Send, Receive> {
   // Empty once closed.
   #end: shared<End>[];
   #pending: u8[] = [];
+  #at: usize = 0;
 
   constructor(stream: UnixStream) {
     this.#end = [shared(new End(stream))];
@@ -48,17 +52,42 @@ export class WorkerChannel<Send, Receive> {
   async receive(
     this: Mut<this>,
   ): Promise<Receive | null> throws IoError | JsonError {
+    let scan = this.#at;
     while (true) {
-      const at = this.#pending.indexOf(10);
-      if (at >= 0) {
-        const line = new TextDecoder().decode(this.#pending.slice(0, at));
-        this.#pending = this.#pending.slice(at + 1);
+      const n = this.#pending.length;
+      let found: i64 = -1;
+      for (let i = scan; i < n; i++) {
+        if (this.#pending[i] === 10) {
+          found = i as i64;
+          break;
+        }
+      }
+      if (found >= 0) {
+        const start = this.#at as i64;
+        if (found - start > MAX_MESSAGE_BYTES)
+          throw new IoError(
+            "the worker message exceeded the 64 MiB size limit",
+          );
+        const line = new TextDecoder().decode(
+          this.#pending.slice(start, found),
+        );
+        this.#at = (found + 1) as usize;
+        if (this.#at === this.#pending.length) {
+          this.#pending = [];
+          this.#at = 0;
+        } else if (this.#at >= 65536 && this.#at * 2 >= this.#pending.length) {
+          this.#pending = this.#pending.slice(this.#at as i64);
+          this.#at = 0;
+        }
         return JSON.parse<Receive>(line);
       }
+      if ((n as i64) - (this.#at as i64) > MAX_MESSAGE_BYTES)
+        throw new IoError("the worker message exceeded the 64 MiB size limit");
       if (this.#end.length === 0) return null;
       const end: Ref<shared<End>> = this.#end[0];
       const more = await end.stream.read(65536);
       if (more.length === 0) return null;
+      scan = n;
       for (const b of more) this.#pending.push(b);
     }
   }

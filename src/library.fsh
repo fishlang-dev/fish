@@ -929,7 +929,8 @@ export class Library<C extends Context> {
       this.receivers().wrappedPlace(callee.object, `call '${callee.name}' on`);
       if (
         this.receivers().wrapsPlace(callee.object) ||
-        this.receivers().assigned(callee.object, false)
+        this.receivers().assigned(callee.object, false) ||
+        (copy === undefined && this.receivers().linked(callee))
       )
         throw catalogued(
           "E0212",

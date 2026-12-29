@@ -124,3 +124,45 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError {
   sender.enable("down");
   console.log(!sender.endpoint("down")!.disabled);
 }
+// case: webhook_replay_and_prefixes
+// Standard Webhooks enforces the replay window, non-empty webhook-id, v1, prefix, and numeric
+// timestamps; GitHub and Slack require their signature prefixes.
+// expect: std-ok true
+// expect: std-old false
+// expect: std-future false
+// expect: std-empty-id false
+// expect: std-bad-ver false
+// expect: std-bad-ts false
+// expect: gh-noprefix false
+// expect: slack-noprefix false
+import { createHmac } from "crypto";
+import { verifyWebhook } from "std:webhook";
+
+function hdrs(pairs: string[]): Headers {
+  let out = new Headers();
+  for (let i: usize = 0; i + 1 < pairs.length; i += 2) out.set(pairs[i], pairs[i + 1]);
+  return out;
+}
+
+function main() {
+  const body = new TextEncoder().encode("Hello, World!");
+  const now: i64 = 1700000000000;
+  const key = new TextEncoder().encode("0123456789abcdef");
+  const secret = "whsec_" + key.toBase64();
+  const validSig = createHmac("sha256", key.clone()).update("msg_1.1700000000.Hello, World!").digest("base64");
+  const sw = hdrs(["webhook-id", "msg_1", "webhook-timestamp", "1700000000", "webhook-signature", "v1," + validSig.clone()]);
+  console.log("std-ok", verifyWebhook({ secret: secret.clone(), provider: "standard" }, sw, body, now));
+  console.log("std-old", verifyWebhook({ secret: secret.clone(), provider: "standard" }, sw, body, now + 301000));
+  console.log("std-future", verifyWebhook({ secret: secret.clone(), provider: "standard" }, sw, body, now - 301000));
+  const emptyIdSig = createHmac("sha256", key.clone()).update(".1700000000.Hello, World!").digest("base64");
+  const swEmpty = hdrs(["webhook-id", "", "webhook-timestamp", "1700000000", "webhook-signature", "v1," + emptyIdSig]);
+  console.log("std-empty-id", verifyWebhook({ secret: secret.clone(), provider: "standard" }, swEmpty, body, now));
+  const swBadVer = hdrs(["webhook-id", "msg_1", "webhook-timestamp", "1700000000", "webhook-signature", "v2," + validSig]);
+  console.log("std-bad-ver", verifyWebhook({ secret: secret.clone(), provider: "standard" }, swBadVer, body, now));
+  const swBadTs = hdrs(["webhook-id", "msg_1", "webhook-timestamp", "abc", "webhook-signature", "v1," + createHmac("sha256", key).update("msg_1.abc.Hello, World!").digest("base64")]);
+  console.log("std-bad-ts", verifyWebhook({ secret: secret.clone(), provider: "standard" }, swBadTs, body, now));
+  const ghNoPrefix = hdrs(["x-hub-signature-256", "757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"]);
+  console.log("gh-noprefix", verifyWebhook({ secret: "It's a Secret to Everybody", provider: "github" }, ghNoPrefix, body));
+  const slNoPrefix = hdrs(["x-slack-request-timestamp", "1700000000", "x-slack-signature", createHmac("sha256", "s").update("v0:1700000000:Hello, World!").digest("hex")]);
+  console.log("slack-noprefix", verifyWebhook({ secret: "s", provider: "slack" }, slNoPrefix, body, now));
+}

@@ -156,7 +156,7 @@ export function idempotency(
         "Bad Request: Idempotency-Key must be 1 to 255 characters",
         { status: 400 },
       );
-    const key = (scope !== null ? scope(req) : "") + "\n" + given;
+    const key = (scope !== null ? scope(req) : req.remoteAddr) + "\n" + given;
     const copy = req.clone();
     const body = await copy.bytes();
     const fingerprint = createHash("sha256")

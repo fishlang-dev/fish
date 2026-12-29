@@ -474,7 +474,7 @@ export class Index {
     if (r === undefined) return undefined;
     if (r.kind === "ref")
       return this.declOfType(typing, modules, sources, offset, r.to, depth + 1);
-    if (r.kind === "interface")
+    if (r.kind === "class" || r.kind === "interface")
       return typeNamed(modules, sources, offset, r.generic?.name ?? r.name);
     if (r.kind === "variant")
       return typeNamed(modules, sources, offset, r.enum);

@@ -644,3 +644,85 @@ async function main(): Promise<void> throws IoError | AbortError {
   if (read > 20000000 && closed) console.log("every message came, then 1001");
   else console.log("cut after", read, last);
 }
+// case: websocket_client_rejects_bad_server_frames
+// A WebSocket client rejects bad frames from a server with the RFC 6455 close code for each:
+// masked frame, reserved bit, unknown opcode, fragmented control, oversized control, message over
+// 16 MiB, invalid UTF-8 text, invalid UTF-8 close reason, 1-byte close, disallowed close code,
+// and stray continuation frame.
+// expect: masked 1002
+// expect: rsv 1002
+// expect: opcode 1002
+// expect: frag-ctrl 1002
+// expect: big-ctrl 1002
+// expect: over-16m 1009
+// expect: bad-utf8 1007
+// expect: bad-close-utf8 1007
+// expect: short-close 1002
+// expect: bad-close-code 1002
+// expect: stray-cont 1002
+import { sha1 } from "node:crypto";
+
+async function readClientCloseCode(conn: Ref<TcpStream>): Promise<i64> {
+  let buf: u8[] = [];
+  try {
+    while (buf.length < 8) {
+      const more = await conn.read(64, AbortSignal.timeout(2000));
+      if (more.length === 0) break;
+      for (const b of more) buf.push(b);
+    }
+  } catch (_e) {}
+  if (buf.length < 8) return 0;
+  // Client close frame is masked: [0x88, 0x80|len, m0, m1, m2, m3, c0^m0, c1^m1, ...]
+  const c0 = (buf[6] ^ buf[2]) as i64;
+  const c1 = (buf[7] ^ buf[3]) as i64;
+  return (c0 << 8) | c1;
+}
+
+async function runCase(name: string, badFrame: u8[]): Promise<void> throws IoError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const port = listener.port;
+  const got = shared({ code: new Atomic(0) });
+  const seen = got.clone();
+  spawn(async () => {
+    try {
+      const conn = await listener.accept();
+      let head = "";
+      while (!head.includes("\r\n\r\n")) {
+        const more = await conn.read(4096);
+        if (more.length === 0) return;
+        head = head + new TextDecoder().decode(more);
+      }
+      let key = "";
+      for (const line of head.split("\r\n")) {
+        if (line.toLowerCase().startsWith("sec-websocket-key:")) key = line.slice(18).trim();
+      }
+      const accept = sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toBase64();
+      const resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n";
+      await conn.write(new TextEncoder().encode(resp));
+      await conn.write(badFrame);
+      const code = await readClientCloseCode(conn);
+      seen.code.store(code);
+      conn.shutdown("both");
+    } catch (_e) {}
+  });
+  let ws = new WebSocket(`ws://127.0.0.1:${port}/`);
+  for await (const _m of ws) {}
+  for (let i = 0; i < 100 && got.code.load() === 0; i++) await sleep(5);
+  console.log(name, got.code.load());
+}
+
+async function main(): Promise<void> throws IoError {
+  let bigCtrl: u8[] = [0x89 as u8, 126 as u8, 0 as u8, 126 as u8];
+  for (let i = 0; i < 126; i++) bigCtrl.push(0 as u8);
+  await runCase("masked", [0x81 as u8, 0x82 as u8, 1 as u8, 2 as u8, 3 as u8, 4 as u8, 0 as u8, 0 as u8]);
+  await runCase("rsv", [0xc1 as u8, 0x00 as u8]);
+  await runCase("opcode", [0x83 as u8, 0x00 as u8]);
+  await runCase("frag-ctrl", [0x09 as u8, 0x00 as u8]);
+  await runCase("big-ctrl", bigCtrl);
+  await runCase("over-16m", [0x82 as u8, 127 as u8, 0 as u8, 0 as u8, 0 as u8, 0 as u8, 1 as u8, 0 as u8, 0 as u8, 1 as u8]);
+  await runCase("bad-utf8", [0x81 as u8, 0x02 as u8, 0xff as u8, 0xfe as u8]);
+  await runCase("bad-close-utf8", [0x88 as u8, 0x03 as u8, 0x03 as u8, 0xe8 as u8, 0xff as u8]);
+  await runCase("short-close", [0x88 as u8, 0x01 as u8, 0x00 as u8]);
+  await runCase("bad-close-code", [0x88 as u8, 0x02 as u8, 0x03 as u8, 0xee as u8]);
+  await runCase("stray-cont", [0x80 as u8, 0x00 as u8]);
+}

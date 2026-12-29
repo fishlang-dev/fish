@@ -170,9 +170,9 @@ int64_t fsh_rt_worker_count(void) {
 }
 static void fsh_background_start(void) {
   fsh_workers = fsh_worker_count();
-  fsh_queue *queues = calloc(fsh_workers, sizeof(fsh_queue));
-  fsh_threads = calloc(fsh_workers, sizeof(pthread_t));
-  fsh_homes = calloc(fsh_workers, sizeof(fsh_queue));
+  fsh_queue *queues = fsh_xcalloc(fsh_workers, sizeof(fsh_queue));
+  fsh_threads = fsh_xcalloc(fsh_workers, sizeof(pthread_t));
+  fsh_homes = fsh_xcalloc(fsh_workers, sizeof(fsh_queue));
   fsh_queues = queues;
   fsh_io_start();
   fsh_task_dump_start();
@@ -198,9 +198,9 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
   fsh_sim_init();
   if (fsh_sim_active) return fsh_sim_run(poll, drop, drop_output, frame, frame_size, output_size, out, name, site);
   fsh_workers = fsh_worker_count();
-  fsh_queues = calloc(fsh_workers, sizeof(fsh_queue));
-  fsh_homes = calloc(fsh_workers, sizeof(fsh_queue));
-  fsh_threads = calloc(fsh_workers, sizeof(pthread_t));
+  fsh_queues = fsh_xcalloc(fsh_workers, sizeof(fsh_queue));
+  fsh_homes = fsh_xcalloc(fsh_workers, sizeof(fsh_queue));
+  fsh_threads = fsh_xcalloc(fsh_workers, sizeof(pthread_t));
   // The reactor is ready before any task can wait on a socket.
   fsh_io_start();
   fsh_main_task = fsh_rt_spawn(poll, drop, drop_output, frame, frame_size, output_size, name, site);

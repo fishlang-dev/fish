@@ -399,6 +399,7 @@ export class NatsConnection {
     const answer = new Channel<Msg>(1);
     const p: Pending = { token: token.clone(), answer: answer.clone() };
     this.state.pending.update((ps) => ps.push(p));
+    using _pending = new PendingRequest(this.state.clone(), token.clone());
     // The reader may have ended while this waited its turn, and won't look at the list again.
     this.open();
     const timeout = options.timeout ?? 5000;
@@ -563,6 +564,20 @@ async function expire(
   if (answer !== null) answer.close();
 }
 
+// Removes a pending request entry if the caller is cancelled or throws before receiving a reply.
+class PendingRequest {
+  state: shared<State>;
+  token: string;
+  constructor(state: shared<State>, token: string) {
+    this.state = state;
+    this.token = token;
+  }
+  [Symbol.dispose](): void {
+    const ch = taken(this.state, this.token);
+    if (ch !== null) ch.close();
+  }
+}
+
 function taken(state: Ref<shared<State>>, token: string): Channel<Msg> | null {
   return state.pending.update((ps): Channel<Msg> | null => {
     for (let i: usize = 0; i < ps.length; i++) {
@@ -702,7 +717,7 @@ async function opened(
   auth: Ref<Auth>,
 ): Promise<NatsConnection> throws NatsError | IoError | AbortError {
   const stream = await TcpStream.connect(s.host, s.port);
-  let buffer: u8[] = [];
+  let buffer: ReadBuf = { bytes: [], at: 0 };
   const first = await line(stream, buffer);
   if (first === null || !first.startsWith("INFO "))
     throw new IoError(
@@ -717,7 +732,7 @@ async function opened(
   if (s.tls || info.tls_required === true) {
     // Bytes read before the handshake came in plain text, from anyone on the network's path, and
     // would be taken as the server's messages over TLS.
-    if (buffer.length > 0)
+    if (buffer.bytes.length > buffer.at)
       throw new IoError(
         "the NATS server at " +
           s.host +
@@ -780,24 +795,40 @@ function serverError(text: string): NatsError {
   );
 }
 
+type ReadBuf = { bytes: u8[]; at: usize };
+
+function compact(buf: Mut<ReadBuf>): void {
+  if (buf.at === buf.bytes.length) {
+    buf.bytes = [];
+    buf.at = 0;
+  } else if (buf.at >= 65536 && buf.at * 2 >= buf.bytes.length) {
+    buf.bytes = buf.bytes.slice(buf.at as i64);
+    buf.at = 0;
+  }
+}
+
 // The next CR LF ended line, taken out of the buffer, or null once the server has gone.
 async function line(
   stream: Ref<TcpStream>,
-  buffer: Mut<u8[]>,
+  buffer: Mut<ReadBuf>,
 ): Promise<string | null> throws IoError | AbortError {
+  let scan = buffer.at;
   while (true) {
-    for (let i: usize = 0; i + 1 < buffer.length; i++) {
-      if (buffer[i] === 13 && buffer[i + 1] === 10) {
-        const rest = buffer.splice((i + 2) as i64);
-        const text = new TextDecoder().decode(buffer.slice(0, i as i64));
-        buffer.splice(0);
-        for (const b of rest) buffer.push(b);
+    const n = buffer.bytes.length;
+    while (scan + 1 < n) {
+      if (buffer.bytes[scan] === 13 && buffer.bytes[scan + 1] === 10) {
+        const text = new TextDecoder().decode(
+          buffer.bytes.slice(buffer.at as i64, scan as i64),
+        );
+        buffer.at = scan + 2;
+        compact(buffer);
         return text;
       }
+      scan += 1;
     }
     const got = await stream.read(65536);
     if (got.length === 0) return null;
-    for (const b of got) buffer.push(b);
+    for (const b of got) buffer.bytes.push(b);
   }
 }
 
@@ -808,18 +839,18 @@ const MAX_MESSAGE = 1073741824;
 // Exactly n bytes and their CR LF, taken out of the buffer.
 async function exactly(
   stream: Ref<TcpStream>,
-  buffer: Mut<u8[]>,
+  buffer: Mut<ReadBuf>,
   n: i64,
 ): Promise<u8[] | null> throws IoError | AbortError {
-  while ((buffer.length as i64) - 2 < n) {
+  while ((buffer.bytes.length as i64) - (buffer.at as i64) - 2 < n) {
     const got = await stream.read(65536);
     if (got.length === 0) return null;
-    for (const b of got) buffer.push(b);
+    for (const b of got) buffer.bytes.push(b);
   }
-  const rest = buffer.splice(n + 2);
-  const out = buffer.slice(0, n);
-  buffer.splice(0);
-  for (const b of rest) buffer.push(b);
+  const start = buffer.at as i64;
+  const out = buffer.bytes.slice(start, start + n);
+  buffer.at = (start + n + 2) as usize;
+  compact(buffer);
   return out;
 }
 
@@ -843,7 +874,7 @@ function parseHeaders(block: Ref<u8[]>): Record<string, string> {
 
 async function reading(
   stream: TcpStream,
-  buffer: u8[],
+  buffer: ReadBuf,
   writer: Writer,
   state: shared<State>,
   done: Channel<boolean>,
@@ -852,10 +883,12 @@ async function reading(
   try {
     // A task of its own, so a panic over what the server sent still wakes everyone waiting.
     failure = await spawn(
-      dispatch(stream, buffer, writer, state.clone()),
+      dispatch(stream.clone(), buffer, writer, state.clone()),
     ).join();
   } catch (e) {
     failure = e.message;
+  } finally {
+    stream.shutdown("both");
   }
   state.failure.update((f) => f.push(failure.length > 0 ? failure : "closed"));
   const subs = state.subs.update((s) => {
@@ -878,7 +911,7 @@ async function reading(
 // that ended it, or "" when the connection simply closed.
 async function dispatch(
   stream: TcpStream,
-  start: u8[],
+  start: ReadBuf,
   writer: Writer,
   state: shared<State>,
 ): Promise<string> throws IoError | AbortError {

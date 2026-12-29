@@ -889,3 +889,94 @@ async function main(): Promise<void> {
     console.log("zip: " + e.message);
   }
 }
+// case: tar_strips_special_mode_bits
+// Setuid, setgid and sticky bits on extracted files and directories are masked off.
+// expect: dir-special 0 dir-perm 493
+// expect: file-special 0 file-perm 493
+import { extract, TarError } from "std:tar";
+import { lstatSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+function tarHeader(name: string, mode: string, flag: i64, size: i64): u8[] {
+  let block: u8[] = new Array<u8>(512).fill(0);
+  let sizeOct = size.toString(8);
+  while ((sizeOct.length as i64) < 11) sizeOct = "0" + sizeOct;
+  const fields: [i64, string][] = [[0, name], [100, mode], [124, sizeOct], [136, "00000000000"], [257, "ustar"], [263, "00"]];
+  for (const [at, text] of fields) {
+    const bytes = new TextEncoder().encode(text);
+    for (let i = 0; i < (bytes.length as i64); i++) block[(at + i) as usize] = bytes[i as usize]!;
+  }
+  block[156] = flag as u8;
+  for (let i = 148; i < 156; i++) block[i as usize] = 32;
+  let sum = 0;
+  for (const b of block) sum += b as i64;
+  let digits = sum.toString(8);
+  while ((digits.length as i64) < 6) digits = "0" + digits;
+  const check = new TextEncoder().encode(digits);
+  for (let i = 0; i < 6; i++) block[(148 + i) as usize] = check[i as usize]!;
+  block[154] = 0;
+  return block;
+}
+
+async function main(): Promise<void> throws IoError | TarError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-tar-"));
+  let archive: u8[] = [];
+  for (const b of tarHeader("sub/", "0006755", 53, 0)) archive.push(b);
+  const body = new TextEncoder().encode("hi");
+  for (const b of tarHeader("sub/tool", "0004755", 48, body.length as i64)) archive.push(b);
+  for (const b of body) archive.push(b);
+  for (let i = body.length as i64; i < 512; i++) archive.push(0);
+  for (let i = 0; i < 1024; i++) archive.push(0);
+  const out = join(dir, "out");
+  await extract(archive, out);
+  const dm = lstatSync(join(out, "sub")).mode;
+  const fm = lstatSync(join(out, "sub", "tool")).mode;
+  console.log("dir-special", dm & 0o7000, "dir-perm", dm & 0o777);
+  console.log("file-special", fm & 0o7000, "file-perm", fm & 0o777);
+  rmSync(dir, { recursive: true });
+}
+// case: tar_pax_huge_second_record
+// mode: release
+// A second PAX record whose length would wrap i64 when added to the current offset is ignored
+// without panicking or corrupting the entry.
+// expect: a
+import { list, TarError } from "std:tar";
+
+function tarHeader(name: string, flag: i64, size: i64): u8[] {
+  let block: u8[] = new Array<u8>(512).fill(0);
+  let sizeOct = size.toString(8);
+  while ((sizeOct.length as i64) < 11) sizeOct = "0" + sizeOct;
+  const fields: [i64, string][] = [[0, name], [100, "0000644"], [124, sizeOct], [136, "00000000000"], [257, "ustar"], [263, "00"]];
+  for (const [at, text] of fields) {
+    const bytes = new TextEncoder().encode(text);
+    for (let i = 0; i < (bytes.length as i64); i++) block[(at + i) as usize] = bytes[i as usize]!;
+  }
+  block[156] = flag as u8;
+  for (let i = 148; i < 156; i++) block[i as usize] = 32;
+  let sum = 0;
+  for (const b of block) sum += b as i64;
+  let digits = sum.toString(8);
+  while ((digits.length as i64) < 6) digits = "0" + digits;
+  const check = new TextEncoder().encode(digits);
+  for (let i = 0; i < 6; i++) block[(148 + i) as usize] = check[i as usize]!;
+  block[154] = 0;
+  return block;
+}
+
+function appendEntry(out: Mut<u8[]>, name: string, flag: i64, data: Ref<u8[]>) {
+  for (const b of tarHeader(name, flag, data.length as i64)) out.push(b);
+  for (const b of data) out.push(b);
+  for (let i = data.length as i64; i % 512 !== 0; i++) out.push(0);
+}
+
+async function main(): Promise<void> throws IoError | TarError {
+  const pax = new TextEncoder().encode("10 path=a\n9223372036854775807 path=b\n");
+  const body = new TextEncoder().encode("hi");
+  let archive: u8[] = [];
+  appendEntry(archive, "pax", 120, pax);
+  appendEntry(archive, "orig", 48, body);
+  for (let i = 0; i < 1024; i++) archive.push(0);
+  const found = await list(archive);
+  console.log(found[0]!.path);
+}

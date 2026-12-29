@@ -214,6 +214,7 @@ static int64_t fsh_zone_file(const char *path, int64_t at) {
   // A zone's file is a few kilobytes; anything near this is no zone.
   size_t cap = 1 << 20;
   uint8_t *b = malloc(cap);
+  if (!b) { close(f); return FSH_NO_ZONE; }
   size_t n = 0;
   ssize_t took = 0;
   while (b && n < cap && ((took = read(f, b + n, cap - n)) > 0 || (took < 0 && errno == EINTR)))

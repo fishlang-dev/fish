@@ -78,17 +78,47 @@ static void fsh_uni_normalized(fsh_uni_points *out, const uint32_t *in, int64_t 
   int compat = form >= 2, compose = form % 2 == 0;
   for (int64_t i = 0; i < n; i++) fsh_uni_decompose(out, in[i], compat);
   // Canonical ordering: each run of non-starters sorted by class, stably.
-  for (int64_t i = 1; i < out->n; i++) {
-    uint32_t c = out->at[i], k = fsh_uni_class(c);
-    if (k == 0) continue;
-    int64_t j = i;
-    while (j > 0) {
-      uint32_t before = fsh_uni_class(out->at[j - 1]);
-      if (before == 0 || before <= k) break;
-      out->at[j] = out->at[j - 1];
-      j--;
+  for (int64_t i = 0; i < out->n; ) {
+    if (fsh_uni_class(out->at[i]) == 0) {
+      i++;
+      continue;
     }
-    out->at[j] = c;
+    int64_t start = i;
+    while (i < out->n && fsh_uni_class(out->at[i]) != 0) i++;
+    int64_t len = i - start;
+    if (len <= 1) continue;
+    if (len <= 16) {
+      for (int64_t a = start + 1; a < i; a++) {
+        uint32_t c = out->at[a], k = fsh_uni_class(c);
+        int64_t j = a;
+        while (j > start) {
+          uint32_t before = fsh_uni_class(out->at[j - 1]);
+          if (before <= k) break;
+          out->at[j] = out->at[j - 1];
+          j--;
+        }
+        out->at[j] = c;
+      }
+    } else {
+      uint32_t counts[256] = { 0 };
+      uint8_t *cls = fsh_rt_alloc(len);
+      uint32_t *tmp = fsh_rt_alloc(len * (int64_t)sizeof(uint32_t));
+      for (int64_t a = 0; a < len; a++) {
+        uint8_t k = (uint8_t)fsh_uni_class(out->at[start + a]);
+        cls[a] = k;
+        counts[k]++;
+      }
+      int64_t offsets[256];
+      int64_t sum = 0;
+      for (int c = 0; c < 256; c++) {
+        offsets[c] = sum;
+        sum += counts[c];
+      }
+      for (int64_t a = 0; a < len; a++) tmp[offsets[cls[a]]++] = out->at[start + a];
+      memcpy(out->at + start, tmp, (size_t)len * sizeof(uint32_t));
+      fsh_rt_free(tmp);
+      fsh_rt_free(cls);
+    }
   }
   if (!compose || out->n == 0) return;
   int64_t starter = 0, kept = 1;

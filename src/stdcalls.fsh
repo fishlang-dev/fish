@@ -2779,11 +2779,9 @@ export class StdCalls<H extends CodegenHost> {
   }
 
   noted(this: Mut<this>, at: usize, shown: string): void {
-    let named: Placed[] = [];
-    const known = this.host.wheres.get(this.host.current);
-    if (known !== undefined) named = [...known];
+    const named = this.host.wheres.getOrInsert(this.host.current, []);
+    if (named.some((p) => p.at === at && p.shown === shown)) return;
     named.push({ at, shown });
-    this.host.wheres.set(this.host.current, named);
   }
 
   units(this: Mut<this>, s: string): string {

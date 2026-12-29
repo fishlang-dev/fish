@@ -5,6 +5,9 @@ function __proxyDropped(name: string): boolean {
     "connection",
     "keep-alive",
     "proxy-connection",
+    "proxy-authenticate",
+    "proxy-authentication-info",
+    "proxy-authorization",
     "transfer-encoding",
     "upgrade",
     "te",
@@ -15,10 +18,20 @@ function __proxyDropped(name: string): boolean {
   ].includes(name);
 }
 function __proxyHeaders(given: Ref<Headers>): Headers {
+  let listed: string[] = [];
+  for (let i: usize = 0; i < given.names.length; i++) {
+    if (given.names[i] !== "connection") continue;
+    for (const part of given.__values[i].split(",")) {
+      const name = part.trim().toLowerCase();
+      if (name.length > 0 && !listed.includes(name)) listed.push(name);
+    }
+  }
   let out = new Headers();
-  for (let i: usize = 0; i < given.names.length; i++)
-    if (!__proxyDropped(given.names[i]))
-      out.append(given.names[i].clone(), given.__values[i].clone());
+  for (let i: usize = 0; i < given.names.length; i++) {
+    const name = given.names[i];
+    if (!__proxyDropped(name) && !listed.includes(name))
+      out.append(name.clone(), given.__values[i].clone());
+  }
   return out;
 }
 // The request's path and query, as its target was written.

@@ -2558,3 +2558,34 @@ async function main(): Promise<void> {
   const shown = await show(some?.name);
   console.log(shown, await show(none?.name));
 }
+
+// case: async_for_await_in_try_finally
+// error: 'for await' loops in a 'try' with a 'finally' are not supported yet
+async function* nums(): AsyncGenerator<i64> {
+  await yieldNow();
+  yield 1;
+}
+
+async function main(): Promise<void> {
+  try {
+    for await (const n of nums()) console.log("got", n);
+  } finally {
+    console.log("cleaned up");
+  }
+}
+
+// case: async_await_solely_in_finally
+// error: 'await' statements in a 'finally' are not supported yet
+async function after(n: i64): Promise<i64> {
+  await yieldNow();
+  return n;
+}
+
+async function main(): Promise<void> {
+  try {
+    console.log("try body");
+  } finally {
+    const v = await after(7);
+    console.log("finally awaited", v);
+  }
+}

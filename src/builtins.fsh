@@ -9,6 +9,7 @@ import type {
   PatternProp,
   Span,
   Stmt,
+  TypeNode,
 } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { channel, fields, counted, interior } from "./resolve.fsh";
@@ -42,7 +43,7 @@ import type {
 } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
-import { textAt } from "./program.fsh";
+import { stdModuleAt, textAt } from "./program.fsh";
 import {
   comparable,
   declareAs,
@@ -110,7 +111,13 @@ export class Builtins<C extends Context> {
 
   // A call of one of std's functions. Each argument meets that function's parameter, whatever it met
   // where it was written: a receiver read through a reference met what the reference points at.
-  typedCall(this: Mut<this>, name: string, args: Expr[], at: Ref<Span>): Expr {
+  typedCall(
+    this: Mut<this>,
+    name: string,
+    args: Expr[],
+    at: Ref<Span>,
+    typeArgs: TypeNode[] = [],
+  ): Expr {
     for (const a of args) this.ctx.coercions().delete(a);
     return {
       id: nextId(this.ctx.tables().ids),
@@ -123,7 +130,7 @@ export class Builtins<C extends Context> {
         end: at.end,
       },
       args,
-      typeArgs: [],
+      typeArgs,
       optional: false,
       start: at.start,
       end: at.end,
@@ -137,6 +144,7 @@ export class Builtins<C extends Context> {
     this: Mut<this>,
     e: Ref<Call>,
     callee: Ref<Extract<Expr, { kind: "member" }>>,
+    element: Type,
   ): { type: Type; what: string } {
     const at = { start: e.start, end: e.end };
     const back = callee.name === "lastIndexOf";
@@ -159,7 +167,8 @@ export class Builtins<C extends Context> {
         ...at,
       });
     const helper = whether ? "array includes" : "array equal at";
-    const found = this.typedCall(helper, args, at);
+    const typeArg = this.interop().presetNode(element, at);
+    const found = this.typedCall(helper, args, at, [typeArg]);
     const made = this.expecting().become(e, found);
     return { type: this.ctx.value(made), what: `'${callee.name}'` };
   }
@@ -2280,7 +2289,7 @@ export class Builtins<C extends Context> {
         this.ctx.tables().typing.fits(given, element) &&
         this.receivers().unequalPart(element) === undefined
       )
-        return this.equalAt(e, callee);
+        return this.equalAt(e, callee, element);
       throw catalogued(
         "E0112",
         "expr.compareNeedsEq",
@@ -3474,7 +3483,10 @@ export class Builtins<C extends Context> {
       callee.name === "send" ||
       callee.name === "receive" ||
       sockets;
-    const count = blockArity(which, callee.name, e.start >= STD_BASE);
+    const inStd =
+      e.start >= STD_BASE ||
+      stdModuleAt(this.ctx.tables().files, e.start) !== undefined;
+    const count = blockArity(which, callee.name, inStd);
     if (count === undefined) {
       const key =
         which === "Semaphore"
@@ -3597,6 +3609,8 @@ export class Builtins<C extends Context> {
     // `fsh_rt_tls_session` lays it out.
     if (callee.name === "protocol" || callee.name === "tlsSession")
       return { type: "string", what: `'${callee.name}'` };
+    if (callee.name === "isQuiet")
+      return { type: "boolean", what: "'isQuiet'" };
     if (
       callee.name === "startTls" ||
       callee.name === "listenTls" ||

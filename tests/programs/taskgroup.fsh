@@ -452,3 +452,18 @@ async function main() {
     console.log("caught", e.why);
   }
 }
+// case: taskgroup_task_throws_mismatch
+// error: this task can throw 'TypeError', but the group's closure declares it throws 'Error'
+async function failType(): Promise<void> throws TypeError {
+  await yieldNow();
+  throw new TypeError("wrong");
+}
+async function main() {
+  try {
+    await taskGroup(async (group): Promise<void> throws Error => {
+      group.spawn(failType());
+    });
+  } catch (e) {
+    console.log(e.message);
+  }
+}

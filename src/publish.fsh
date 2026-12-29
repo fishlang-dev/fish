@@ -16,7 +16,7 @@ import { gunzipSync, gzipSync } from "std:zlib";
 import type { ZlibError } from "std:zlib";
 import { MAX_DOWNLOAD, MAX_UNPACKED, unpacked } from "./dependencies.fsh";
 import { breakingChanges, publicApi, type ApiEntry } from "./compat.fsh";
-import { firstLine, git } from "./git.fsh";
+import { firstLine, git, gitWith, isLocalGit } from "./git.fsh";
 import {
   MANIFEST,
   readManifest,
@@ -594,8 +594,12 @@ export type Prepared = {
 };
 
 /** @throws {Error | IoError} */
-function inClone(clone: string, args: string[]): string {
-  const done = git(clone, ...args);
+function inClone(
+  clone: string,
+  args: string[],
+  allowFile: boolean = false,
+): string {
+  const done = gitWith(clone, allowFile, ...args);
   if (done.exitCode !== 0)
     throw new Error(
       `git ${args[0]} in the index's clone failed: ${firstLine(text(done.stderr))}`,
@@ -621,12 +625,13 @@ function freshBranch(
     "publish",
     `${name}-${createHash("sha256").update(url).digest("hex").slice(0, 12)}`,
   );
+  const local = isLocalGit(url);
   if (!existsSync(join(clone, ".git"))) {
     mkdirSync(clone, { recursive: true });
-    inClone(clone, ["clone", "--quiet", "--", url, "."]);
+    inClone(clone, ["clone", "--quiet", "--", url, "."], local);
   } else {
-    inClone(clone, ["fetch", "--quiet", "origin"]);
-    inClone(clone, ["remote", "set-head", "origin", "--auto"]);
+    inClone(clone, ["fetch", "--quiet", "origin"], local);
+    inClone(clone, ["remote", "set-head", "origin", "--auto"], local);
   }
   const earlier = text(
     git(
@@ -872,8 +877,21 @@ export function yankOnServer(
 
 // A GitHub repository's owner/name, from an https or ssh URL, when it is one.
 function githubSlug(url: string): string | undefined {
-  const found = /github\.com[/:]([^/]+\/[^/.]+?)(?:\.git)?\/?$/.exec(url);
-  return found === null ? undefined : found[1];
+  const found =
+    /^(?:https?:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9._-]+?)(?:\.git)?\/?$/.exec(
+      url,
+    );
+  if (found === null) return undefined;
+  const slug = found[1]!;
+  const parts = slug.split("/");
+  if (
+    parts[0] === "." ||
+    parts[0] === ".." ||
+    parts[1] === "." ||
+    parts[1] === ".."
+  )
+    return undefined;
+  return slug;
 }
 
 // Pushes a prepared change to the index at `index` to the author's fork and opens a pull request
@@ -931,8 +949,9 @@ export function submit(
     gh(["repo", "fork", slug, "--clone=false", "--remote=false"]);
   // gh's credentials, since builds' git leaves out the system config where a keychain helper lives.
   const credentials = ["-c", "credential.helper=!gh auth git-credential"];
-  const pushed = git(
+  const pushed = gitWith(
     prepared.clone,
+    isLocalGit(target),
     ...credentials,
     "push",
     "--quiet",

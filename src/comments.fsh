@@ -364,7 +364,8 @@ function scanFor(
     const c = src.charAt(i as i64);
     if (c === ch) return i as i64;
     if (separators) {
-      if (/\s|[;,]/.test(c)) i++;
+      const code = src.charCodeAt(i);
+      if (code === 59 || code === 44 || isWhitespaceCode(code)) i++;
       else return -1;
       continue;
     }
@@ -388,7 +389,11 @@ export function follows(
 ): boolean {
   let i = at;
   while (true) {
-    while (i > 0 && /[\s(]/.test(src.charAt((i - 1) as i64))) i--;
+    while (i > 0) {
+      const code = src.charCodeAt(i - 1);
+      if (code === 40 || isWhitespaceCode(code)) i--;
+      else break;
+    }
     const start = commentStarts.get(i);
     if (start === undefined) break;
     i = start;
@@ -437,7 +442,11 @@ export function isNextLineEmpty(src: string, at: usize): boolean {
   let previous: i64 = -1;
   while ((i as i64) !== previous) {
     previous = i as i64;
-    while (i < src.length && /[,; \t]/.test(src.charAt(i as i64))) i++;
+    while (i < src.length) {
+      const code = src.charCodeAt(i);
+      if (code === 44 || code === 59 || code === 32 || code === 9) i++;
+      else break;
+    }
     if (src.startsWith("/*", i as i64)) {
       const close = src.indexOf("*/", (i + 2) as i64);
       if (close !== -1) i = (close as usize) + 2;
@@ -481,6 +490,22 @@ export function isPreviousLineEmpty(src: string, at: usize): boolean {
   return i >= 0 && src.charAt(i as i64) === "\n";
 }
 
+function isWhitespaceCode(code: u16): boolean {
+  if (code <= 0x20) return code === 0x20 || (code >= 0x09 && code <= 0x0d);
+  if (code < 0xa0) return false;
+  return (
+    code === 0xa0 ||
+    code === 0xfeff ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000
+  );
+}
+
 // The next character past whitespace and comments, remembered per comment end in `t`, so each
 // comment in a long run is skipped once rather than once per comment before it.
 function nextCharacter(t: Mut<Tree>, at: usize): string {
@@ -495,7 +520,7 @@ function nextCharacter(t: Mut<Tree>, at: usize): string {
       break;
     }
     path.push(i);
-    while (i < src.length && /\s/.test(src.charAt(i as i64))) i++;
+    while (i < src.length && isWhitespaceCode(src.charCodeAt(i))) i++;
     if (src.startsWith("//", i as i64)) {
       while (i < src.length && src.charAt(i as i64) !== "\n") i++;
     } else if (src.startsWith("/*", i as i64)) {
@@ -1341,7 +1366,7 @@ function handleBeforeBody(a: Mut<Attacher>, c: Ref<Context>): boolean {
     hasParams(a.tree, e);
   if (!isFunction || blockOf(a.tree, e, "body") !== f) return false;
   let i = c.comment.end;
-  while (i < src.length && /\s/.test(src.charAt(i as i64))) i++;
+  while (i < src.length && isWhitespaceCode(src.charCodeAt(i))) i++;
   if (i !== startAt(a.tree, f)) return false;
   intoBlock(a, c, f);
   return true;
@@ -1393,14 +1418,16 @@ function insideEmptyParens(
     return false;
   let before = comment.start;
   while (true) {
-    while (before > 0 && /\s/.test(src.charAt((before - 1) as i64))) before--;
+    while (before > 0 && isWhitespaceCode(src.charCodeAt(before - 1)))
+      before--;
     const start = t.commentStarts.get(before);
     if (start === undefined) break;
     before = start;
   }
   let after = comment.end;
   while (true) {
-    while (after < src.length && /\s/.test(src.charAt(after as i64))) after++;
+    while (after < src.length && isWhitespaceCode(src.charCodeAt(after)))
+      after++;
     const end = t.commentAt.get(after);
     if (end === undefined) break;
     after = end;
@@ -1762,7 +1789,7 @@ function handleBeforeArrow(a: Mut<Attacher>, c: Ref<Context>): boolean {
   if (kindAt(a.tree, c.e) !== "arrow") return false;
   const src = a.tree.src;
   let i = c.comment.end;
-  while (i < src.length && /\s/.test(src.charAt(i as i64))) i++;
+  while (i < src.length && isWhitespaceCode(src.charCodeAt(i))) i++;
   if (!src.startsWith("=>", i as i64)) return false;
   put(a, c, c.e, "dangling", true);
   return true;

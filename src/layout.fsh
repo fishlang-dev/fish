@@ -2672,9 +2672,22 @@ export class Conversions<H extends Slots> {
     // A reference going into a `Ref<T> | null` is its pointer, as the payload, unless it points at
     // such an Option, which is what is read.
     const fromTo = this.refTo(from);
+    const toOptionRef = this.host.tables.typing.optionRef(to);
     if (
       fromTo !== undefined &&
-      (this.host.tables.typing.optionRef(to) === undefined ||
+      toOptionRef !== undefined &&
+      this.host.tables.typing.optionRef(fromTo) === undefined &&
+      this.host.tables.typing.membersFor(from, to as UnionType).length === 0
+    ) {
+      const lentTo = this.refTo(toOptionRef);
+      if (lentTo !== undefined) {
+        const narrowed = this.lend(v, fromTo, lentTo);
+        return this.inject(narrowed, toOptionRef, to as UnionType);
+      }
+    }
+    if (
+      fromTo !== undefined &&
+      (toOptionRef === undefined ||
         (this.host.tables.typing.optionRef(fromTo) !== undefined &&
           this.host.tables.typing.membersFor(from, to as UnionType).length ===
             0))
@@ -2689,14 +2702,14 @@ export class Conversions<H extends Slots> {
       this.host.emit(`${loaded} = load ${this.ll(fromTo)}, ptr ${v}`);
       return this.convert(loaded, fromTo, to);
     }
-    // A literal's value is known, so leaving one makes a constant, and entering one keeps nothing.
+    // A literal's value is known, so entering one keeps nothing, and leaving one makes a constant.
+    if (tk === "literal") return "zeroinitializer";
     if (literal !== undefined && tk !== "union") {
       const plain = this.host.tables.typing.plainOf(from);
       return isNumeric(plain) && isNumeric(to)
         ? this.cast(literal, plain, to as Numeric)
         : literal;
     }
-    if (tk === "literal") return "zeroinitializer";
     if (
       fk === "union" &&
       this.host.tables.typing.rec(from as UnionType).unknown === true
@@ -3385,17 +3398,25 @@ export class Conversions<H extends Slots> {
       "internal error: a union is read as one that holds none of its members",
     );
     if (held.length > 0 && same.every((x) => x)) {
+      let memberIndex = new TypeMap<Type, i64>();
+      for (let i: usize = 0; i < members.length; i++)
+        memberIndex.set(members[i]!, i as i64);
+      let targetIndex = new TypeMap<Type, i64>();
+      for (let i: usize = 0; i < targets.length; i++)
+        targetIndex.set(targets[i]!, i as i64);
       let kept = true;
       for (const m of held)
-        if (targets.indexOf(m) !== members.indexOf(m)) kept = false;
+        if (targetIndex.get(m)! !== memberIndex.get(m)!) kept = false;
       let moved = tag;
       if (!kept) {
-        const steps = held.map((m) => targets.indexOf(m) - members.indexOf(m));
+        const steps = held.map((m) => targetIndex.get(m)! - memberIndex.get(m)!);
         // Members keep their order, so most tags change by one step, taken without a branch.
+        let counts = new Map<i64, usize>();
         let step: i64 = steps[0]!;
         let most: usize = 0;
         for (const s of steps) {
-          const n = steps.filter((x) => x === s).length;
+          const n = (counts.get(s) ?? 0) + 1;
+          counts.set(s, n);
           if (n > most) {
             most = n;
             step = s;
@@ -3409,13 +3430,13 @@ export class Conversions<H extends Slots> {
           const cases = others.map(() => this.host.label());
           const end = this.host.label();
           this.host.emit(
-            `switch i32 ${tag}, label %${end} [ ${others.map((m, i) => `i32 ${members.indexOf(m)}, label %${cases[i as usize]}`).join(" ")} ]`,
+            `switch i32 ${tag}, label %${end} [ ${others.map((m, i) => `i32 ${memberIndex.get(m)!}, label %${cases[i as usize]}`).join(" ")} ]`,
           );
           let incoming = [`[ ${stepped}, %${this.host.block} ]`];
           for (let i: usize = 0; i < others.length; i++) {
             this.host.startBlock(cases[i]!);
             incoming.push(
-              `[ ${targets.indexOf(others[i]!)}, %${this.host.block} ]`,
+              `[ ${targetIndex.get(others[i]!)!}, %${this.host.block} ]`,
             );
             this.host.emit(`br label %${end}`);
           }

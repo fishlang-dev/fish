@@ -643,8 +643,9 @@ test(
         `i=tarfile.TarInfo('src/lib.fsh'); i.type=tarfile.SYMTYPE; i.linkname='/etc/hosts'; t.addfile(i)`,
       ),
     );
+    const evil = join(root, "fish-evil.fsh");
     publish(root, "reg-b", "absolute", "1.0.0", "", [], (dir) =>
-      pyTar(dir, pyAdd("/tmp/fish-evil.fsh")),
+      pyTar(dir, pyAdd(evil)),
     );
     publish(root, "reg-b", "climbing", "1.0.0", "", [], (dir) =>
       pyTar(dir, pyAdd("../../evil.fsh")),
@@ -703,7 +704,7 @@ test(
     );
     same(
       refused("absolute"),
-      "fish.toml:5:1: error[E0906]: can't use 'absolute' 1.0.0 from the registry: its archive holds '/tmp/fish-evil.fsh', a path that leads outside it",
+      `fish.toml:5:1: error[E0906]: can't use 'absolute' 1.0.0 from the registry: its archive holds '${evil}', a path that leads outside it`,
       "an absolute path",
     );
     same(
@@ -732,7 +733,7 @@ test(
     );
     const huge = refused("huge");
     assert(huge.endsWith("is larger than 64 MiB"), `a huge archive: ${huge}`);
-    assert(!existsSync("/tmp/fish-evil.fsh"), "/tmp/fish-evil.fsh was written");
+    assert(!existsSync(evil), `${evil} was written`);
     same(
       text(spawnSync("find", [cache, "-name", "evil.fsh"]).stdout),
       "",

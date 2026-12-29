@@ -81,7 +81,7 @@ function main(): void throws JwtError {
 // reference implementation's tests and scrypt from Python's hashlib; a malformed hash refused.
 // expect: $argon2id$v=19$m=19456,t=2,p=1$ 22 43
 // expect: true false
-// expect: true false
+// expect: true false false
 // expect: true false
 // expect: the hash isn't an argon2id or scrypt PHC string
 // expect: the argon2id hash's parameters are out of range
@@ -97,7 +97,9 @@ async function main(): Promise<void> throws PasswordError {
   const reference = "$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc";
   const a = await verifyPassword("password", reference);
   const b = await verifyPassword("Password", reference);
-  console.log(a, b);
+  const firstBad = "$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$DTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc";
+  const firstNo = await verifyPassword("password", firstBad);
+  console.log(a, b, firstNo);
   const scrypt = "$scrypt$ln=14,r=8,p=1$c2FsdHNhbHRzYWx0c2FsdA$5JKn5olKLcgKz87v9U92hFmVFTMZ+VhsM3rYatizw04";
   const c = await verifyPassword("hunter2", scrypt);
   const d = await verifyPassword("hunter", scrypt);
@@ -139,6 +141,7 @@ function main(): void throws PasswordError {
 // expect: 401 Basic realm="admin area", charset="UTF-8"
 // expect: 200 bob member
 // expect: 401 Basic realm="admin area", charset="UTF-8"
+// expect: 401 null
 // expect: 401 null
 // expect: 200 svc member
 // expect: 200 svc member
@@ -210,6 +213,7 @@ async function main(): Promise<void> {
   keyed.get("/me", me);
   const k = testClient(keyed);
   await ask(k, "/me", "", "");
+  await ask(k, "/me", "x-api-key", "wrong");
   await ask(k, "/me", "x-api-key", "k1");
   await ask(k, "/me?key=k1", "", "");
   let open = new Router();
@@ -416,4 +420,105 @@ async function main(): Promise<void> throws TokenError {
   const short = briefly();
   await sleep(1100);
   console.log(code(() => { verifyToken<string>(short.clone(), { secret: SECRET }); }));
+}
+
+// case: auth_jwt_negative_rules
+// expect: crit malformed
+// expect: exp claims
+// expect: aud audience
+// expect: verify empty key
+// expect: sign empty key
+// expect: scrypt the scrypt hash's parameters are out of range
+// expect: rsa the JWK's RSA key has under 2048 bits
+// Negative verifyJwt / signJwt rules (critical header extension, non-numeric exp, wrong aud
+// array, empty keys), scrypt parameter limit checks, and RSA JWK minimum key-size checks.
+import { signJwt, verifyJwt, verifyPasswordSync, jwkToPem, JwtError } from "std:auth";
+import { createHmac } from "std:crypto";
+
+function b64url(text: string): string {
+  return Buffer.from(text).toString("base64url");
+}
+
+function hs256Token(headerJson: string, payloadJson: string, secret: string): string {
+  const head = b64url(headerJson);
+  const body = b64url(payloadJson);
+  const sig = createHmac("sha256", secret).update(head + "." + body).digest("base64url");
+  return head + "." + body + "." + sig;
+}
+
+function check(label: string, run: () => void throws JwtError): void {
+  try {
+    run();
+    console.log(label, "accepted");
+  } catch (e) {
+    console.log(label, e.code);
+  }
+}
+
+function main(): void throws JwtError {
+  const secret = "a-string-secret-at-least-256-bits-long";
+  const critTok = hs256Token('{"alg":"HS256","typ":"JWT","crit":["exp"]}', '{"sub":"u1"}', secret);
+  check("crit", () => { verifyJwt<{ sub: string }>(critTok.clone(), secret, { algorithms: ["HS256"] }); });
+  const badExpTok = hs256Token('{"alg":"HS256","typ":"JWT"}', '{"sub":"u1","exp":"soon"}', secret);
+  check("exp", () => { verifyJwt<{ sub: string }>(badExpTok.clone(), secret, { algorithms: ["HS256"] }); });
+  const audArrTok = hs256Token('{"alg":"HS256","typ":"JWT"}', '{"sub":"u1","aud":["a","b"]}', secret);
+  check("aud", () => { verifyJwt<{ sub: string }>(audArrTok.clone(), secret, { algorithms: ["HS256"], audience: "c" }); });
+  const good = signJwt({ sub: "u1" }, secret);
+  check("verify empty", () => { verifyJwt<{ sub: string }>(good.clone(), "", { algorithms: ["HS256"] }); });
+  check("sign empty", () => { signJwt({ sub: "u1" }, ""); });
+  try {
+    verifyPasswordSync("hunter2", "$scrypt$ln=25,r=8,p=1$c2FsdHNhbHRzYWx0c2FsdA$5JKn5olKLcgKz87v9U92hFmVFTMZ+VhsM3rYatizw04");
+    console.log("scrypt accepted");
+  } catch (e) {
+    console.log("scrypt", e.message);
+  }
+  try {
+    jwkToPem({ kty: "RSA", n: "AAAA", e: "AQAB" });
+    console.log("rsa accepted");
+  } catch (e) {
+    console.log("rsa", e.message);
+  }
+}
+// case: auth_missing_iss_and_wrong_scheme
+// verifyJwt refuses a token with no iss claim when issuer is required, bearerAuth refuses Basic,
+// and basicAuth refuses Bearer.
+// expect: missing-iss issuer
+// expect: bearer-on-basic 401 true
+// expect: basic-on-bearer 401 true
+import { basicAuth, bearerAuth, signJwt, verifyJwt, JwtError } from "std:auth";
+import { testClient } from "std:testclient";
+
+type User = { name: string };
+
+async function main(): Promise<void> throws JwtError {
+  const secret = "a-string-secret-at-least-256-bits-long";
+  const noIss = signJwt({ sub: "u1" }, secret);
+  try {
+    verifyJwt<{ sub: string }>(noIss, secret, { algorithms: ["HS256"], issuer: "expected" });
+    console.log("missing-iss accepted");
+  } catch (e) {
+    console.log("missing-iss", e.code);
+  }
+
+  let bearer = new Router();
+  bearer.use(bearerAuth<User>({
+    async verifyToken(_t: string): Promise<User | null> { return { name: "ok" }; },
+  }));
+  bearer.get("/me", async (_req) => new Response("ok"));
+  let r1 = new Request("http://localhost/me");
+  r1.headers.set("authorization", "Basic Ym9iOnNlY3JldA==");
+  const bc = testClient(bearer);
+  const res1 = await bc.fetch(r1);
+  console.log("bearer-on-basic", res1.status, (res1.headers.get("www-authenticate") ?? "").startsWith("Bearer "));
+
+  let basic = new Router();
+  basic.use(basicAuth<User>({
+    async verifyLogin(_u: string, _p: string): Promise<User | null> { return { name: "ok" }; },
+  }));
+  basic.get("/me", async (_req) => new Response("ok"));
+  let r2 = new Request("http://localhost/me");
+  r2.headers.set("authorization", "Bearer t0k3n");
+  const cc = testClient(basic);
+  const res2 = await cc.fetch(r2);
+  console.log("basic-on-bearer", res2.status, (res2.headers.get("www-authenticate") ?? "").startsWith("Basic "));
 }

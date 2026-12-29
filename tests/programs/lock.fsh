@@ -387,3 +387,35 @@ function main(): void {
   };
   console.log(n);
 }
+// case: lock_contention
+// expect: 1600 1600 0 0
+// Concurrent update() calls across spawned tasks exclude one another and lose no updates.
+type Pair = { a: i64; b: i64 };
+type State = { lock: Lock<Pair>; inside: Atomic<i64>; overlap: Atomic<i64>; torn: Atomic<i64> };
+async function worker(s: shared<State>): Promise<void> {
+  await yieldNow();
+  for (let n = 0; n < 200; n++) {
+    s.lock.update((p) => {
+      if (s.inside.add(1) !== 0) s.overlap.add(1);
+      if (p.a !== p.b) s.torn.add(1);
+      p.a += 1;
+      for (let k = 0; k < 50; k++) {}
+      p.b += 1;
+      s.inside.sub(1);
+    });
+    if (n % 25 === 0) await yieldNow();
+  }
+}
+async function main(): Promise<void> {
+  const s = shared({
+    lock: new Lock<Pair>({ a: 0, b: 0 }),
+    inside: new Atomic(0),
+    overlap: new Atomic(0),
+    torn: new Atomic(0),
+  });
+  let handles: JoinHandle<void>[] = [];
+  for (let i = 0; i < 8; i++) handles.push(spawn(worker(s.clone())));
+  while (handles.length > 0) await handles.pop()!;
+  const [a, b] = s.lock.update((p): [i64, i64] => [p.a, p.b]);
+  console.log(a, b, s.overlap.load(), s.torn.load());
+}

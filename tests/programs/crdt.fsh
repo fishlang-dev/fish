@@ -117,3 +117,20 @@ function main() {
   const c = LWWMap.from<string | null>("c", sent);
   console.log(b.has("x"), b.size, sent.entries.length, sent.removed.length, c.has("x"));
 }
+// case: crdt_lww_map_merge_advances_clock
+// Merging from a replica with a higher clock advances this replica's clock so a subsequent write
+// is not lost when merged back.
+// expect: from-b
+import { LWWMap } from "std:crdt";
+
+function main() {
+  let a = new LWWMap<string>("a");
+  let b = new LWWMap<string>("b");
+  a.set("k", "v1");
+  a.set("k", "v2");
+  a.set("k", "v3");
+  b.merge(a);
+  b.set("k", "from-b");
+  a.merge(b);
+  console.log(a.get("k"));
+}

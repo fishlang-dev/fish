@@ -325,7 +325,7 @@ import {
 import { tsOptions } from "./tsconfig.fsh";
 import { RULES } from "./suppress.fsh";
 import { explainRule, ruleList } from "./lintrules.fsh";
-import { needless, withEdits } from "./needless.fsh";
+import { needlessIn, withEdits } from "./needless.fsh";
 import {
   keepFailed,
   keepTimes,
@@ -2553,16 +2553,69 @@ function functionDifference(clean: string, kept: string): string | undefined {
   return undefined;
 }
 
+// Drops unreferenced internal definitions and private/internal globals so a kept build that
+// omits dead generated methods or closures still matches a clean build.
+function reachablePieces(pieces: Ref<string[]>): string[] {
+  let byName = new Map<string, string>();
+  let roots: string[] = [];
+  for (const piece of pieces) {
+    const name = itemName(piece);
+    if (name !== undefined && (piece.startsWith("define ") || piece.startsWith("@")))
+      byName.set(name, piece);
+    if (piece.startsWith("define ") && !piece.startsWith("define internal "))
+      roots.push(piece);
+  }
+  if (roots.length === 0) return [...pieces];
+  let live = new Set<string>();
+  let queue: string[] = [];
+  for (const root of roots) {
+    const name = itemName(root);
+    if (name !== undefined && !live.has(name)) {
+      live.add(name);
+      queue.push(root);
+    }
+  }
+  while (queue.length > 0) {
+    const text = queue.pop()!;
+    for (const m of text.matchAll(/@(?:"(?:[^"\\]|\\.)*"|[\w.$-]+)/g)) {
+      const ref = m[0]!;
+      if (live.has(ref)) continue;
+      const target = byName.get(ref);
+      if (target === undefined) continue;
+      live.add(ref);
+      queue.push(target);
+    }
+  }
+  let kept: string[] = [];
+  for (const piece of pieces) {
+    const name = itemName(piece);
+    if (name !== undefined && piece.startsWith("define internal ") && !live.has(name))
+      continue;
+    if (
+      name !== undefined &&
+      piece.startsWith("@") &&
+      (piece.includes(" = private ") || piece.includes(" = internal ")) &&
+      !live.has(name)
+    )
+      continue;
+    kept.push(piece);
+  }
+  return kept;
+}
+
 // The IR's pieces, sorted, with each instance named by its code. Instances of one function given
 // closures shaped alike are numbered in the order they were checked, which an edit changes, so two
 // builds may give the same functions each other's numbers; what is made for one, an instance or a
 // helper, is named by a hash of a description holding that number.
 function namedByCode(ir: string): string[] {
-  const pieces = irPieces(ir);
+  const pieces = reachablePieces(irPieces(ir));
   const plain = (name: string): string =>
     name
       .replace(/#\w+(\.\d+)?/g, "#")
-      .replace(/^(@(?:fsh)?\.[\w.]*?\.)[0-9a-z]{9,13}(?:\.\d+)?(?=\.|$)/, "$1");
+      .replace(
+        /^(@"?(?:fsh)?\.[\w.]*?\.)[0-9a-z]{9,13}(?:\.\d+)?(?=\.|"|:|$)/,
+        "$1",
+      );
   let codes = new Map<string, string>();
   for (const piece of pieces) {
     const name = itemName(piece);
@@ -4389,30 +4442,29 @@ async function watchTests(
     wanted = picked.filter;
   }
   let run = [...roots];
+  let kept: string[] = [];
   while (received(s) === 0) {
-    if (run.length > 0)
-      await testFiles(fresh.clone(), dir, out, run, wanted, release, options);
+    // Take the snapshot before running so a save made during the run still triggers another round.
+    const pre = watchTestDeps(dir, manifest, roots, kept);
+    const before = snapshot(pre.files);
+    kept = pre.files;
+    if (run.length > 0) {
+      try {
+        await testFiles(fresh.clone(), dir, out, run, wanted, release, options);
+      } catch (e) {
+        console.error(`fishc test: ${(e as { message: string }).message}`);
+      }
+    }
     if (arg === undefined) {
       let again: string[] = [];
       roots = fishFiles(dir, again);
     }
-    // A manifest that doesn't read leaves out the aliases; the run after its next change says why.
-    let aliases: PathAlias[] = [];
-    try {
-      const read = loadManifest(manifest);
-      if (read.paths !== undefined) aliases = read.paths!.clone();
-    } catch (_e) {}
-    const closures = dependencies(
-      roots,
-      existsSync(dir) ? realpathSync(dir) : dir,
-      aliases,
-    );
-    let watched: string[] = [manifest];
-    for (const [_root, files] of closures)
-      for (const f of files) watched.push(f);
+    const post = watchTestDeps(dir, manifest, roots, kept);
+    let contents = snapshot(post.files);
+    kept = post.files;
+    for (const [f, text] of before) if (contents.has(f)) contents.set(f, text);
     note("waiting for changes");
-    const before = snapshot(watchedFiles(watched));
-    const found = await nextChanges(before, s);
+    const found = await nextChanges(contents, s);
     if (found === undefined) break;
     const edited = new Set([...found]);
     const everything = edited.has(
@@ -4420,9 +4472,17 @@ async function watchTests(
     );
     run = [];
     for (const root of roots) {
+      if (!existsSync(root)) continue;
       const names = testNamesIn(root);
       if (names !== undefined && names.length === 0) continue;
-      if (everything || [...closures.get(root)!].some((f) => edited.has(f)))
+      const preDeps = pre.closures.get(root);
+      const postDeps = post.closures.get(root);
+      if (
+        everything ||
+        (preDeps !== undefined && [...preDeps].some((f) => edited.has(f))) ||
+        (postDeps !== undefined && [...postDeps].some((f) => edited.has(f))) ||
+        edited.has(realpathSync(root))
+      )
         run.push(root);
     }
     const shownFiles = found.map((f) => relative(process.cwd(), f)).join(", ");
@@ -4434,6 +4494,31 @@ async function watchTests(
   }
   rmSync(scratch, { recursive: true, force: true });
   return s.interrupt.aborted ? 130 : 143;
+}
+
+function watchTestDeps(
+  dir: string,
+  manifest: string,
+  roots: Ref<string[]>,
+  kept: Ref<string[]>,
+): { closures: Map<string, Set<string>>; files: string[] } throws IoError {
+  // A manifest that doesn't read leaves out the aliases; the run after its next change says why.
+  let aliases: PathAlias[] = [];
+  try {
+    const read = loadManifest(manifest);
+    if (read.paths !== undefined) aliases = read.paths!.clone();
+  } catch (_e) {}
+  const existing = roots.filter((r) => existsSync(r));
+  const closures = dependencies(
+    existing,
+    existsSync(dir) ? realpathSync(dir) : dir,
+    aliases,
+  );
+  let watched: string[] = [manifest];
+  for (const f of kept) watched.push(f);
+  for (const [_root, files] of closures)
+    for (const f of files) watched.push(f);
+  return { closures, files: watchedFiles(watched) };
 }
 
 // `fishc watch --check`: checks the program whose entry is `entry`, then, each time a file the
@@ -5327,6 +5412,7 @@ function lintPaths(
   let unfixable = false;
   // Whether a diff was printed.
   let patched = false;
+  let lintSession: Session | undefined = undefined;
   for (const { path, named } of files) {
     let at = path;
     let shown = fromHere(path);
@@ -5370,7 +5456,13 @@ function lintPaths(
       if (edition === "native") {
         found = unsuppressedHits(
           src,
-          needless(path, findManifest(dirname(path)), src, wanted),
+          needlessIn(
+            lintSession,
+            path,
+            findManifest(dirname(path)),
+            src,
+            wanted,
+          ),
           wanted,
         );
         // A guided hit, as C1's, has no edit and stays reported.
@@ -6728,87 +6820,94 @@ function replTried(
   run: boolean,
   want: "value" | "type" | "rich" = "value",
 ): "done" | "void" | "failed" {
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const made = program(state, above, before + line + after, true, awaits);
-    try {
-      writeFileSync(repl.file, made.source);
-      if (run) {
-        let looked: string[] = [];
-        built(
-          sessionWith(repl.locked, repl.timed, repl.checking),
-          repl.file,
-          repl.binary,
-          false,
-          "unwind",
-          [],
-          hostTarget(),
-          false,
-          false,
-          looked,
-        );
-        if (!repl.capture)
-          Bun.spawnSync([repl.binary], {
-            stdin: "ignore",
-            stdout: "inherit",
-            stderr: "inherit",
-          });
-        else {
-          const ran = Bun.spawnSync([repl.binary], {
-            stdin: "ignore",
-            stdout: "pipe",
-            stderr: "pipe",
-          });
-          replPrinted(repl, new TextDecoder().decode(ran.stdout));
-          repl.err += new TextDecoder().decode(ran.stderr);
-          const code = ran.exitCode ?? 1;
-          if (code !== 0) {
-            if (repl.err === "")
-              repl.err = `the cell's program ended with exit code ${code}\n`;
-            return "failed";
+  const priorThrows = [...state.throws];
+  let committed = false;
+  try {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const made = program(state, above, before + line + after, true, awaits);
+      try {
+        writeFileSync(repl.file, made.source);
+        if (run) {
+          let looked: string[] = [];
+          built(
+            sessionWith(repl.locked, repl.timed, repl.checking),
+            repl.file,
+            repl.binary,
+            false,
+            "unwind",
+            [],
+            hostTarget(),
+            false,
+            false,
+            looked,
+          );
+          if (!repl.capture)
+            Bun.spawnSync([repl.binary], {
+              stdin: "ignore",
+              stdout: "inherit",
+              stderr: "inherit",
+            });
+          else {
+            const ran = Bun.spawnSync([repl.binary], {
+              stdin: "ignore",
+              stdout: "pipe",
+              stderr: "pipe",
+            });
+            replPrinted(repl, new TextDecoder().decode(ran.stdout));
+            repl.err += new TextDecoder().decode(ran.stderr);
+            const code = ran.exitCode ?? 1;
+            if (code !== 0) {
+              if (repl.err === "")
+                repl.err = `the cell's program ended with exit code ${code}\n`;
+              return "failed";
+            }
           }
+        } else {
+          const typed = replComputed(
+            sessionWith(repl.locked, repl.timed, repl.checking),
+            repl.file,
+            [],
+            want,
+          );
+          if (want === "rich") repl.shows = typed ?? "";
+          else if (typed !== undefined) replSay(repl, typed);
         }
-      } else {
-        const typed = replComputed(
-          sessionWith(repl.locked, repl.timed, repl.checking),
-          repl.file,
-          [],
-          want,
+        committed = true;
+        return "done";
+      } catch (e) {
+        if (!(e instanceof CompileError)) {
+          replWarn(repl, (e as { message: string }).message);
+          return "failed";
+        }
+        let more: string[] = [];
+        if (e.code === "E0602")
+          for (const t of thrownBy(e.message))
+            if (!state.throws.includes(t)) more.push(t);
+        if (more.length > 0) {
+          for (const t of more) state.throws.push(t);
+          continue;
+        }
+        const nothing =
+          e.code === "E0118" ||
+          (e.code === "E0305" &&
+            e.message.includes("gives nothing once awaited"));
+        if (nothing && before !== "") return "void";
+        replWarn(
+          repl,
+          replError(
+            e,
+            made.source,
+            above !== "" ? made.at : made.at + before.length,
+            above !== "" ? above : line,
+          ),
         );
-        if (want === "rich") repl.shows = typed ?? "";
-        else if (typed !== undefined) replSay(repl, typed);
-      }
-      return "done";
-    } catch (e) {
-      if (!(e instanceof CompileError)) {
-        replWarn(repl, (e as { message: string }).message);
         return "failed";
       }
-      let more: string[] = [];
-      if (e.code === "E0602")
-        for (const t of thrownBy(e.message))
-          if (!state.throws.includes(t)) more.push(t);
-      if (more.length > 0) {
-        for (const t of more) state.throws.push(t);
-        continue;
-      }
-      const nothing =
-        e.code === "E0118" ||
-        (e.code === "E0305" &&
-          e.message.includes("gives nothing once awaited"));
-      if (nothing && before !== "") return "void";
-      replWarn(
-        repl,
-        replError(
-          e,
-          made.source,
-          above !== "" ? made.at : made.at + before.length,
-          above !== "" ? above : line,
-        ),
-      );
-      return "failed";
     }
+    return "failed";
+  } finally {
+    if (!committed) state.throws = priorThrows;
   }
-  return "failed";
 }
 
 // Answers one statement of a line; false when it failed, which drops the rest of the line. A
@@ -6845,8 +6944,13 @@ function replEntry(
     try {
       writeFileSync(
         repl.file,
-        program(state, `const ${REPL_VALUE} = ${entry.text};`, "", false, false)
-          .source,
+        program(
+          state,
+          `const ${REPL_VALUE} = ${entry.text}\n;`,
+          "",
+          false,
+          false,
+        ).source,
       );
       const text = replComputed(
         sessionWith(repl.locked, repl.timed, repl.checking),
@@ -6869,8 +6973,8 @@ function replEntry(
     ? `console.log(${JSON.stringify(VALUE_MARK)});\n`
     : "";
   const after = named
-    ? `;\n${mark}console.log(${REPL_VALUE});${replShows(repl, state, entry)}`
-    : ");";
+    ? `\n;\n${mark}console.log(${REPL_VALUE});${replShows(repl, state, entry)}`
+    : "\n);";
   const printed = replTried(
     repl,
     state,
@@ -6883,7 +6987,7 @@ function replEntry(
   );
   if (printed !== "void") return printed === "done";
   return (
-    replTried(repl, state, "", "", entry.text, ";", entry.awaits, true) ===
+    replTried(repl, state, "", "", entry.text, "\n;", entry.awaits, true) ===
     "done"
   );
 }
@@ -6905,7 +7009,7 @@ function replShows(
     "",
     `const ${REPL_VALUE} = `,
     entry.text,
-    ";",
+    "\n;",
     entry.awaits,
     false,
     "rich",
@@ -10306,6 +10410,18 @@ async function main(): Promise<void> {
           )) as i64);
   const command = positionals.length > 0 ? positionals[0] : undefined;
   const named = positionals.length > 1 ? positionals[1] : undefined;
+  if (
+    values.panic !== "unwind" &&
+    command !== "build" &&
+    command !== "run" &&
+    command !== "watch" &&
+    command !== "debug" &&
+    command !== "test" &&
+    command !== "dev"
+  )
+    fail(
+      `fishc ${command ?? ""}: '--panic=${values.panic}' applies only to building or running a program`,
+    );
   // A build stopped by a signal removes its scratch directories, and a later one those of a build
   // killed outright. The commands that go on after a build handle signals themselves.
   if (command === "build" || command === "run") {
@@ -11130,6 +11246,22 @@ async function main(): Promise<void> {
   if (command === "survey") {
     let dirs = positionals.slice(1);
     const usage = usageOf("survey");
+    const surveyAllowed = new Set([
+      "panic",
+      "rank",
+      "self",
+      "plan",
+      "compare",
+      "fail-on-worse",
+      "files",
+      "profile",
+      "json",
+      "format",
+      "exclude",
+      "try",
+      "ownership",
+    ]);
+    if (flags.some((k) => !surveyAllowed.has(k))) fail(usage);
     // `--profile` is build's boolean flag, so the profile is the argument naming a file; the
     // project, a directory, defaults to the current one.
     let profile: string | undefined = undefined;
@@ -13248,6 +13380,65 @@ async function main(): Promise<void> {
     fail(
       "fishc build: '--trace-format json' prints the trace on stdout, which '--json' and '--emit-llvm' print to already; leave one out",
     );
+  if (command === "build") {
+    const buildAllowed = new Set([
+      "out",
+      "release",
+      "release-size",
+      "opt",
+      "debug",
+      "panic",
+      "link",
+      "linker",
+      "leaks",
+      "copies",
+      "profile",
+      "heap-profile",
+      "trace-runtime",
+      "pgo-instrument",
+      "pgo",
+      "target",
+      "target-cpu",
+      "sysroot",
+      "allocator",
+      "sanitize",
+      "lib",
+      "static",
+      "dockerfile",
+      "expose",
+      "ca-certs",
+      "sbom",
+      "deny-warnings",
+      "json",
+      "emit-llvm",
+      "emit-asm",
+      "emit-obj",
+      "emit-ast",
+      "emit-types",
+      "mobile",
+      "python",
+      "addon",
+      "cache",
+      "arena",
+      "locked",
+      "offline",
+      "timings",
+      "timings-json",
+      "no-check-cache",
+      "backend",
+      "flag",
+      "comptime-steps",
+      "comptime-depth",
+      "overflow-checks",
+      "trace-comptime",
+      "trace-format",
+      "trace-filter",
+      "error-format",
+      "all-errors",
+      "explain-errors",
+    ]);
+    if (flags.some((k) => !buildAllowed.has(k))) fail(usageOf("build"));
+  }
   if (command === "build" && (asm || values["emit-obj"] === true)) {
     const triple = values.target;
     const special =
@@ -13380,6 +13571,35 @@ async function main(): Promise<void> {
       process.exit(reply.code);
     }
   }
+  if (command === "check") {
+    const checkAllowed = new Set([
+      "panic",
+      "json",
+      "portable",
+      "locked",
+      "offline",
+      "timings",
+      "timings-json",
+      "no-check-cache",
+      "backend",
+      "flag",
+      "comptime-steps",
+      "comptime-depth",
+      "overflow-checks",
+      "trace-comptime",
+      "trace-format",
+      "trace-filter",
+      "error-format",
+      "all-errors",
+      "explain-errors",
+    ]);
+    if (
+      target === undefined ||
+      positionals.length > 2 ||
+      flags.some((k) => !checkAllowed.has(k))
+    )
+      fail(usageOf("check"));
+  }
   if (
     command === "check" &&
     target !== undefined &&
@@ -13409,6 +13629,41 @@ async function main(): Promise<void> {
       process.exit(1);
     }
     process.exit(0);
+  }
+  if (command === "run") {
+    const runAllowed = new Set([
+      "panic",
+      "release",
+      "link",
+      "linker",
+      "debug",
+      "leaks",
+      "profile",
+      "heap-profile",
+      "trace-runtime",
+      "locked",
+      "offline",
+      "timings",
+      "timings-json",
+      "no-check-cache",
+      "backend",
+      "flag",
+      "comptime-steps",
+      "comptime-depth",
+      "overflow-checks",
+      "trace-comptime",
+      "trace-format",
+      "trace-filter",
+      "error-format",
+      "all-errors",
+      "explain-errors",
+    ]);
+    if (
+      target === undefined ||
+      flags.some((k) => !runAllowed.has(k)) ||
+      (panicName !== "unwind" && panicName !== "abort")
+    )
+      fail(usageOf("run"));
   }
   if (
     command === "run" &&
@@ -13534,12 +13789,70 @@ async function main(): Promise<void> {
       fail(
         "fishc watch --check: only checks, building and running nothing, so it takes no '--release', '-g', '--leaks', '--link' or program arguments",
       );
+    if (values.panic !== "unwind")
+      fail(
+        "fishc watch --check: '--panic' applies only to building or running a program",
+      );
+    const watchCheckAllowed = new Set([
+      "check",
+      "panic",
+      "locked",
+      "offline",
+      "timings",
+      "timings-json",
+      "no-check-cache",
+      "backend",
+      "flag",
+      "comptime-steps",
+      "comptime-depth",
+      "overflow-checks",
+      "error-format",
+      "all-errors",
+      "explain-errors",
+    ]);
+    if (flags.some((k) => !watchCheckAllowed.has(k))) fail(usageOf("watch"));
     const watched = await watchCheck(
       sessionFor,
       target,
       findManifest(dirname(resolve(target))),
     );
     process.exit(watched);
+  }
+  if (command === "watch") {
+    const watchAllowed = new Set([
+      "panic",
+      "release",
+      "link",
+      "linker",
+      "debug",
+      "leaks",
+      "profile",
+      "heap-profile",
+      "trace-runtime",
+      "locked",
+      "offline",
+      "timings",
+      "timings-json",
+      "no-check-cache",
+      "backend",
+      "flag",
+      "comptime-steps",
+      "comptime-depth",
+      "overflow-checks",
+      "clear",
+      "debounce",
+      "watch-path",
+      "verify",
+      "error-format",
+      "all-errors",
+      "explain-errors",
+    ]);
+    if (
+      target === undefined ||
+      flags.some((k) => !watchAllowed.has(k)) ||
+      (panicName !== "unwind" && panicName !== "abort")
+    )
+      fail(usageOf("watch"));
   }
   if (
     command === "watch" &&

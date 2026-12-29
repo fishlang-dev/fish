@@ -1877,3 +1877,19 @@ function main(): void throws JsonError {
   const parsed = JSON.parse<OptNull>(`{"a":1}`);
   console.log(JSON.stringify(parsed));
 }
+
+// case: json_parse_unknown_key_malformed
+// expect: Unexpected token @ in JSON at position 11
+// expect: Unexpected token 2 in JSON at position 11
+function check(s: string): string {
+  try {
+    const _v = JSON.parse<{ a: i64 }>(s);
+    return "ok";
+  } catch (e) {
+    return e.message;
+  }
+}
+function main(): void {
+  console.log(check(`{"a":1,"b":@}`));
+  console.log(check(`{"a":1,"b" 2}`));
+}

@@ -4,11 +4,18 @@
 const CALL =
   /^  (?:%[\w.]+ = )?call ([\w.]+) @"fsh\.[^"]*"\(([^()]*)\)(?:, !dbg !\d+)?$/;
 const SCALAR = /^(i\d+|float|double)$/;
-// The three lines that unlink the function's frame from the runtime's list before it returns.
+// The lines that unlink the function's frame from the runtime's list before it returns: three in
+// an ordinary build, and four in a profiled build.
 const UNLINK = [
   /^  %fsh\.link\d* = getelementptr \{ ptr, ptr, ptr \}, ptr %fsh\.site, i32 0, i32 2$/,
   /^  %fsh\.prev\d* = load ptr, ptr %fsh\.link\d*$/,
   /^  store ptr %fsh\.prev\d*, ptr @fsh_rt_frames$/,
+];
+const UNLINK_PROFILED = [
+  /^  %fsh\.link\d* = getelementptr \{ ptr, ptr, ptr \}, ptr %fsh\.site, i32 0, i32 2$/,
+  /^  %fsh\.prev\d* = load volatile ptr, ptr %fsh\.link\d*$/,
+  /^  fence syncscope\("singlethread"\) seq_cst$/,
+  /^  store atomic ptr %fsh\.prev\d*, ptr @fsh_rt_frames syncscope\("singlethread"\) monotonic, align 8$/,
 ];
 
 // The types of a list of typed values, as `i64 %a, double 2.0`, or undefined when one isn't a
@@ -24,13 +31,23 @@ export function scalarTypes(list: string): string[] | undefined {
   return types;
 }
 
-function unlinks(lines: Ref<string[]>, at: usize): boolean {
-  if (at + 3 > lines.length) return false;
-  return (
+function unlinks(lines: Ref<string[]>, at: usize): usize {
+  if (
+    at + 4 <= lines.length &&
+    UNLINK_PROFILED[0]!.test(lines[at]!) &&
+    UNLINK_PROFILED[1]!.test(lines[at + 1]!) &&
+    UNLINK_PROFILED[2]!.test(lines[at + 2]!) &&
+    UNLINK_PROFILED[3]!.test(lines[at + 3]!)
+  )
+    return 4;
+  if (
+    at + 3 <= lines.length &&
     UNLINK[0]!.test(lines[at]!) &&
     UNLINK[1]!.test(lines[at + 1]!) &&
     UNLINK[2]!.test(lines[at + 2]!)
-  );
+  )
+    return 3;
+  return 0;
 }
 
 // `lines`, the body of a function taking `params` and giving `result`, with each Fish call whose
@@ -57,7 +74,7 @@ export function tailCalls(
       continue;
     }
     const popped = unlinks(lines, i + 1);
-    const at = popped ? i + 4 : i + 1;
+    const at = i + 1 + popped;
     const returned =
       at < lines.length ? lines[at]!.replace(/, !dbg !\d+$/, "") : "";
     const value = line.startsWith("  call ")
@@ -79,7 +96,7 @@ export function tailCalls(
       i++;
       continue;
     }
-    if (popped) for (let k: usize = i + 1; k < i + 4; k++) out.push(lines[k]!);
+    if (popped > 0) for (let k: usize = i + 1; k < at; k++) out.push(lines[k]!);
     out.push(line.replace(" call ", " musttail call "));
     out.push(lines[at]!);
     i = at + 1;

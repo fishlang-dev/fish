@@ -81,6 +81,7 @@ import {
   keyText,
   letOf,
   loopLet,
+  loopOwns,
   lowered,
   namesOnly,
   objectPattern,
@@ -335,7 +336,19 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
           continue;
         }
         const name = this.freshPart();
-        const typedAs = q !== undefined ? this.partTarget(q) : undefined;
+        let typedAs: Expr | undefined =
+          q !== undefined ? this.partTarget(q) : undefined;
+        if (q === undefined && i >= p.elements.length && p.rest !== undefined) {
+          const restTarget = this.partTarget(p.rest!);
+          if (restTarget !== undefined)
+            typedAs = {
+              id: nextId(this.host.cx.tables.ids),
+              kind: "spread",
+              value: restTarget,
+              start: p.rest!.start,
+              end: p.rest!.end,
+            };
+        }
         const partId = nextId(this.host.cx.tables.ids);
         out.reads.push(
           this.partDeclared(
@@ -390,12 +403,32 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       ) &&
       p.props.every((x) => typeof x.key === "string")
     ) {
-      let parts = new Map<string, Expr>();
+      let parts = new Map<
+        string,
+        { writes: Stmt[] | undefined; read: Expr | undefined }
+      >();
       for (const x of value.props) {
         if (x.kind !== "property") continue;
         const key = typeof x.key === "string" ? x.key : "";
-        const name = this.freshPart();
         const q = p.props.find((y) => y.key === key);
+        const inner = q === undefined ? undefined : defaultTarget(q.value);
+        if (
+          inner !== undefined &&
+          (inner.kind === "array" || inner.kind === "object") &&
+          (x.value.kind === "array" || x.value.kind === "object") &&
+          q!.value.kind !== "default"
+        ) {
+          let nested: Destructured = {
+            reads: [],
+            writes: [],
+            until: out.until,
+          };
+          this.destructureFrom(nested, q!.value, cloneExpr(x.value));
+          for (const r of nested.reads) out.reads.push(cloneStmt(r));
+          parts.set(key, { writes: nested.writes, read: undefined });
+          continue;
+        }
+        const name = this.freshPart();
         const typedAs = q !== undefined ? this.partTarget(q.value) : undefined;
         const partId = nextId(this.host.cx.tables.ids);
         out.reads.push(
@@ -406,12 +439,17 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
             typedAs,
           ),
         );
-        parts.set(key, this.partRead(out, name, x));
+        parts.set(key, {
+          writes: undefined,
+          read: this.partRead(out, name, x),
+        });
       }
       for (const prop of p.props) {
         const part = parts.get(typeof prop.key === "string" ? prop.key : "");
-        if (part !== undefined)
-          this.destructureWrite(out, prop.value, cloneExpr(part));
+        if (part !== undefined && part.writes !== undefined)
+          for (const w of part.writes!) out.writes.push(cloneStmt(w));
+        else if (part !== undefined && part.read !== undefined)
+          this.destructureWrite(out, prop.value, cloneExpr(part.read!));
         else if (prop.value.kind === "default")
           this.destructureWrite(
             out,
@@ -590,8 +628,20 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
   // The type a destructured part's fresh variable takes: its target's, as declared.
   /** @throws {CompileError} */
   partType(this: Mut<this>, s: Ref<Stmt>): Type | undefined {
-    const target = this.host.cx.tables.destructuredParts.get(s);
-    if (target === undefined) return undefined;
+    const raw = this.host.cx.tables.destructuredParts.get(s);
+    if (raw === undefined) return undefined;
+    const isRest = raw.kind === "spread";
+    const t =
+      raw.kind === "spread"
+        ? this.partTargetType(raw.value)
+        : this.partTargetType(raw);
+    if (t === undefined || !isRest) return t;
+    const r = recOf(this.host.cx.tables.typing, t);
+    return r?.kind === "array" || r?.kind === "fixed" ? r.element : undefined;
+  }
+
+  /** @throws {CompileError} */
+  private partTargetType(this: Mut<this>, target: Ref<Expr>): Type | undefined {
     if (target.kind === "ident") {
       const found = this.host.lookup(target.name, undefined);
       return found === undefined
@@ -643,8 +693,14 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       let parts: Stmt[] = [];
       let pausedBy = new Map<usize, usize>();
       let stopping = new Set<usize>();
+      let mutated = new Set<usize>();
       walk({ of: "stmt", node: s }, (n) => {
-        if (n.of !== "expr" || n.node.kind !== "as") return;
+        if (n.of !== "expr") return;
+        if (n.node.kind === "call" && n.node.callee.kind === "member")
+          mutated.add(rootExprId(n.node.callee.object));
+        else if (n.node.kind === "assign")
+          mutated.add(rootExprId(n.node.target));
+        if (n.node.kind !== "as") return;
         try {
           const target = this.host.resolveType(n.node.type);
           const members = this.host.cx.tables.typing.heldParts(target);
@@ -686,7 +742,13 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
           nextId(this.host.cx.tables.ids),
           0,
         );
-        parts.push(this.keptConst(name, init, at));
+        this.host.cx.tables.names.madeUp.set(
+          name,
+          name.startsWith("yielded ") ? "what was yielded" : "what was awaited",
+        );
+        parts.push(
+          this.keptBinding(mutated.has(a.id) ? "let" : "const", name, init, at),
+        );
         pausedBy.set(a.id, parts[parts.length - 1]!.id);
         this.host.cx.tables.rewrites.replaceAt(a.id, {
           id: a.id,
@@ -762,6 +824,16 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     init: Expr,
     at: Ref<Span>,
   ): Stmt {
+    return this.keptBinding("const", name, init, at);
+  }
+
+  private keptBinding(
+    this: Mut<this>,
+    keyword: "const" | "let",
+    name: string,
+    init: Expr,
+    at: Ref<Span>,
+  ): Stmt {
     const target: Pattern = {
       id: nextId(this.host.cx.tables.ids),
       kind: "ident",
@@ -771,7 +843,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     };
     return letOf(
       nextId(this.host.cx.tables.ids),
-      "const",
+      keyword,
       {
         id: nextId(this.host.cx.tables.ids),
         target,
@@ -1173,7 +1245,14 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         return none();
       const made = this.host.calls().has(read);
       // A getter may do more than read, so it runs where it is written.
-      if (made && (use === "value" || whole))
+      if (
+        made &&
+        (use === "value" ||
+          whole ||
+          (use === "object" &&
+            (early.method === undefined ||
+              !this.changedBy(held, early.method))))
+      )
         return yields && this.host.cx.tables.typing.holdsRef(type)
           ? { lends: [read], copied: true }
           : undefined;
@@ -2921,13 +3000,27 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         at.start,
         at.end,
       );
+    // Snapshot the tuple once before the loop when it is an owned temporary (e.g. a call result
+    // or literal), so it is evaluated once instead of on every iteration.
+    const instId = this.host.held().id;
+    const snapshot = loopOwns(this.host.cx.tables, instId, s.right);
+    const snapName = snapshot ? this.freshPart() : "";
+    const snapType = snapshot ? this.tuplePreset(tuple, at) : undefined;
+    const source: Expr = snapshot
+      ? {
+          id: nextId(this.host.cx.tables.ids),
+          kind: "ident",
+          name: snapName,
+          ...at,
+        }
+      : cloneExpr(s.right);
     let chosen: Expr =
       rest === undefined
-        ? this.tupleMember(s.right, String(fixed.length - 1), at)
+        ? this.tupleMember(source, String(fixed.length - 1), at)
         : {
             id: nextId(this.host.cx.tables.ids),
             kind: "index",
-            object: this.tupleMember(s.right, "...", at),
+            object: this.tupleMember(source, "...", at),
             index: {
               id: nextId(this.host.cx.tables.ids),
               kind: "binary",
@@ -2956,7 +3049,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         right: this.tupleInt(n, at),
         ...at,
       };
-      const then = this.tupleMember(s.right, String(n), at);
+      const then = this.tupleMember(source, String(n), at);
       chosen = {
         id: nextId(this.host.cx.tables.ids),
         kind: "conditional",
@@ -3010,7 +3103,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       kind: "binary",
       op: "<",
       left: this.tupleCounter(at),
-      right: this.tupleMember(s.right, "length", at),
+      right: this.tupleMember(source, "length", at),
       ...at,
     };
     const update: Expr = {
@@ -3028,13 +3121,55 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       start: s.body.length > 0 ? s.body[0]!.start : s.end,
       end: s.end,
     };
-    return this.host.cx.tables.rewrites.replaceStmt(s, {
-      id: 0,
+    if (!snapshot)
+      return this.host.cx.tables.rewrites.replaceStmt(s, {
+        id: 0,
+        kind: "for",
+        init,
+        test,
+        update,
+        body: [each, body],
+        start: s.start,
+        end: s.end,
+      });
+    const loopStmt: Stmt = {
+      id: nextId(this.host.cx.tables.ids),
       kind: "for",
       init,
       test,
       update,
       body: [each, body],
+      start: s.start,
+      end: s.end,
+    };
+    for (let i: usize = 0; i < this.host.state.targets.length; i++) {
+      if (this.host.state.targets[i]!.loop?.id === s.id)
+        this.host.state.targets[i]!.loop = standIn(loopStmt);
+    }
+    const snapDecl: Stmt = {
+      id: nextId(this.host.cx.tables.ids),
+      kind: "let",
+      keyword: "const",
+      declarations: [
+        {
+          id: nextId(this.host.cx.tables.ids),
+          target: {
+            id: nextId(this.host.cx.tables.ids),
+            kind: "ident",
+            name: snapName,
+            ...at,
+          },
+          type: snapType,
+          init: cloneExpr(s.right),
+          ...at,
+        },
+      ],
+      ...at,
+    };
+    return this.host.cx.tables.rewrites.replaceStmt(s, {
+      id: 0,
+      kind: "block",
+      body: [snapDecl, loopStmt],
       start: s.start,
       end: s.end,
     });
@@ -3713,4 +3848,13 @@ function nameOf(s: Ref<Stmt>): string {
   if (s.kind !== "let") return "";
   const target: Ref<Pattern> = s.declarations[0]!.target;
   return target.kind === "ident" ? target.name : "";
+}
+
+function rootExprId(e: Ref<Expr>): usize {
+  if (e.kind === "member") return rootExprId(e.object);
+  if (e.kind === "index") return rootExprId(e.object);
+  if (e.kind === "nonNull") return rootExprId(e.expr);
+  if (e.kind === "as") return rootExprId(e.expr);
+  if (e.kind === "satisfies") return rootExprId(e.expr);
+  return e.id;
 }

@@ -121,7 +121,12 @@ async function judged(
   rmSync(bin, { force: true });
   rmSync(`${bin}.dSYM`, { recursive: true, force: true });
   if (r.timedOut) return verdict(job, "timeout", "");
-  const found = reportsOf(r.stderr, abort);
+  let found = reportsOf(r.stderr, abort);
+  const expectedAbort =
+    abort &&
+    directive(job.src, "panic").length > 0 &&
+    r.signal === "SIGABRT";
+  if (r.signal !== "" && !expectedAbort) found.push(`killed by ${r.signal}`);
   return found.length === 0
     ? verdict(job, "clean", "")
     : verdict(job, "report", found.join("\n"));
@@ -181,10 +186,19 @@ function runs(src: string): boolean {
   return named.length === 0 || named.some((n) => n.trim() === process.platform);
 }
 
+// Programs that intentionally exhaust or push the OS stack limit overflow ASan's larger frames.
+const ASAN_STACK_SKIP: string[] = [
+  "stack_overflow.fsh > stack_overflow_main",
+  "stack_overflow.fsh > stack_overflow_async",
+  "stack_overflow.fsh > stack_overflow_deep_but_bounded",
+  "tail_calls.fsh > tail_calls_recursion",
+];
+
 function goldens(
   root: string,
   tmp: string,
   pattern: string,
+  sanitizer: string,
 ): Job[] throws IoError {
   const dir = join(root, "tests", "programs");
   let jobs: Job[] = [];
@@ -195,7 +209,12 @@ function goldens(
   for (const entry of entries) {
     const whole = sourceOf(dir, entry);
     for (const p of programsOf(dir, tmp, entry)) {
-      if (p.problem !== "" || !p.name.includes(pattern) || !runs(p.src))
+      if (
+        p.problem !== "" ||
+        !p.name.includes(pattern) ||
+        !runs(p.src) ||
+        (sanitizer === "address" && ASAN_STACK_SKIP.includes(p.name))
+      )
         continue;
       jobs.push({
         name: p.name,
@@ -267,7 +286,12 @@ async function main(): Promise<void> throws IoError {
     }
   }
   const tmp = mkdtempSync(join(tmpdir(), "fish-soundness-"));
-  let all: Job[] = programs ? goldens(root, tmp, pattern) : [];
+  let all: Job[] = programs ? goldens(root, tmp, pattern, sanitizer) : [];
+  if (programs && pattern !== "" && all.length === 0) {
+    rmSync(tmp, { recursive: true, force: true });
+    console.error(`soundness: no golden programs matched '${pattern}'`);
+    process.exit(1);
+  }
   for (const j of fuzzed(tmp, seed, total)) all.push(j.clone());
   // The runtime counts what is left undropped itself, and its dropped blocks wait in a list it
   // holds, so LeakSanitizer would only repeat it.
@@ -315,5 +339,5 @@ async function main(): Promise<void> throws IoError {
   console.log(
     `${clean} clean, ${bugs.length} compiler bugs, ${theirs.length} from unsafe code, ${unbuilt.length} not built, ${slow.length} past their limit, of ${verdicts.length} programs under ${flags[1]!}, in ${seconds.toFixed(0)}s`,
   );
-  if (bugs.length > 0) process.exit(1);
+  if (bugs.length > 0 || unbuilt.length > 0 || clean === 0) process.exit(1);
 }

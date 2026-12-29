@@ -5031,6 +5031,12 @@ export class Coercion<C extends Context> {
     // Between other types, 'as' widens, or narrows a union by checking its tag at run time.
     if (!isNumeric(to) || !isNumeric(from)) {
       if (
+        this.ctx.tables().numericAs.has(e) &&
+        to === "f64" &&
+        this.numbersOnly(from)
+      )
+        return to;
+      if (
         !(from === "boolean" && isInteger(to)) &&
         (this.ctx.tables().typing.fits(from, to) ||
           this.ctx.tables().typing.fits(from, written))

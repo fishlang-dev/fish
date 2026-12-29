@@ -2,10 +2,10 @@
 // as they did checks nothing again, one after an edit callers can't see checks the edited bodies
 // alone, and one after any other checks afresh.
 import { spawnSync } from "std:child_process";
-import { mkdirSync, writeFileSync } from "std:fs";
+import { mkdirSync, rmSync, writeFileSync } from "std:fs";
 import { dirname, join } from "std:path";
 import { type Kept } from "../../src/incremental.fsh";
-import { CompileError } from "../../src/diag.fsh";
+import { CompileError, formatError } from "../../src/diag.fsh";
 import { builtKept, cleanDifference, compiledKept } from "../../src/main.fsh";
 import { Queries } from "../../src/queries.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
@@ -1797,4 +1797,109 @@ test(
     );
   },
   { timeout: 600_000 },
+);
+
+test(
+  "multi-round line-shifting edits remap diagnostic spans to match a clean check",
+  () => {
+    const dir = scratch("fish-inc-spans-");
+    const entry = join(dir, "main.fsh");
+    const lib = join(dir, "lib.fsh");
+    write(entry, 'import { f } from "./lib.fsh";\nfunction main() { console.log(f(1)); }\n');
+    let src = "export function f(n: i64): i64 {\n  return n + 1;\n}\n";
+    write(lib, src);
+    let queries = new Queries(entry, undefined, new Map<string, string>());
+    let looked: string[] = [];
+    let kept = driven(queries, looked, undefined);
+
+    // Round 1: insert blank lines above `f` so spans shift down.
+    src = "\n\n\n" + src;
+    write(lib, src);
+    kept = driven(queries, looked, kept);
+
+    // Round 2: insert more lines inside `f` and introduce a warning (unused local).
+    src = src.replace("return n + 1;", "\n  const unused = n;\n  return n + 1;");
+    write(lib, src);
+    kept = driven(queries, looked, kept);
+
+    const clean = driven(queries, looked, undefined);
+    const incFmt = kept.checked.warnings.map((w) => formatError(w, lib, src)).join("\n");
+    const cleanFmt = clean.checked.warnings.map((w) => formatError(w, lib, src)).join("\n");
+    assert(incFmt.includes("W0001"), `expected W0001, got:\n${incFmt}`);
+    assert(incFmt === cleanFmt, `incremental:\n${incFmt}\nclean:\n${cleanFmt}`);
+    removed(dir);
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "simultaneous edits to two modules, deleting an imported file, and constructor/accessor edits match clean builds",
+  () => {
+    const dir = scratch("fish-inc-multi-");
+    const entry = join(dir, "main.fsh");
+    const a = join(dir, "a.fsh");
+    const b = join(dir, "b.fsh");
+    write(
+      entry,
+      'import { fa } from "./a.fsh";\nimport { Box } from "./b.fsh";\nfunction main() {\n  let box = new Box(fa(2));\n  box.val = box.val + 1;\n  console.log(box.val);\n}\n',
+    );
+    write(a, "export function fa(n: i64): i64 {\n  return n + 1;\n}\n");
+    write(
+      b,
+      "export class Box {\n  n: i64;\n  constructor(v: i64) {\n    this.n = v;\n  }\n  get val(): i64 {\n    return this.n;\n  }\n  set val(v: i64) {\n    this.n = v;\n  }\n}\n",
+    );
+
+    let last = compiledFrom(entry, undefined);
+    // Simultaneous edit to a.fsh and b.fsh (including constructor and getter/setter bodies).
+    write(a, "export function fa(n: i64): i64 {\n  return n + 10;\n}\n");
+    write(
+      b,
+      "export class Box {\n  n: i64;\n  constructor(v: i64) {\n    this.n = v * 2;\n  }\n  get val(): i64 {\n    return this.n + 1;\n  }\n  set val(v: i64) {\n    this.n = v + 2;\n  }\n}\n",
+    );
+    const next = compiledFrom(entry, last.kept);
+    const diff = compared(entry, next.made);
+    assert(diff === undefined, `simultaneous + ctor/accessor mismatch: ${diff ?? ""}`);
+
+    // Deleting an imported file must fail cleanly instead of reusing stale state.
+    try {
+      rmSync(a);
+    } catch (e) {
+      assert(false, e.message);
+    }
+    const deleted = compiledFrom(entry, next.kept);
+    assert(deleted.kept === undefined, "expected error after deleting imported file");
+    removed(dir);
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "new Queries(..., true) lifts test and fuzz blocks in a file without main",
+  () => {
+    const dir = scratch("fish-inc-editing-");
+    const file = join(dir, "spec.fsh");
+    write(
+      file,
+      'test("adds", () => {\n  const x: i64 = 1 + 2;\n  assert(x === 3, "ok");\n});\nfuzz("echo", (b: u8[]) => {\n  assert(b.length >= 0, "ok");\n});\n',
+    );
+    let queries = new Queries(file, undefined, new Map<string, string>(), true);
+    let looked: string[] = [];
+    const ok = driven(queries, looked, undefined);
+    assert(ok.checked.tables.counts.checks > 0, "editing=true checked nothing");
+
+    // Introduce a type error inside the lifted test block and verify editing=true catches it.
+    queries.open.set(
+      file,
+      'test("adds", () => {\n  const x: i64 = "bad";\n  assert(x === 3, "ok");\n});\n',
+    );
+    let sawError = false;
+    try {
+      queries.checked(cachedSession(), looked, ok);
+    } catch (e) {
+      if (e instanceof CompileError) sawError = true;
+    }
+    assert(sawError, "editing=true did not report type error inside lifted test block");
+    removed(dir);
+  },
+  { timeout: 120_000 },
 );

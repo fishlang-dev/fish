@@ -397,7 +397,7 @@ static void fsh_heap_write(void) {
 
 // The profile as it stands, for std:pprof's heapProfile, read back with fsh_rt_pprof_take.
 fsh_pb *fsh_rt_pprof_heap(int64_t *length) {
-  fsh_pb *out = calloc(1, sizeof *out);
+  fsh_pb *out = fsh_xcalloc(1, sizeof *out);
   double total;
   int64_t stacks;
   fsh_heap_encode(out, &total, &stacks);
@@ -727,7 +727,7 @@ _Noreturn void fsh_rt_panic(const char *message) {
   fsh_reading_count = 0;
   if ((fsh_locks_held > 0 || fsh_making > 0) && fsh_token) {
     pthread_mutex_lock(&fsh_poison_lock);
-    fsh_poison_tokens = realloc(fsh_poison_tokens, (fsh_poison_count + 1) * sizeof(int32_t));
+    fsh_poison_tokens = fsh_xrealloc(fsh_poison_tokens, (fsh_poison_count + 1) * sizeof(int32_t));
     fsh_poison_tokens[fsh_poison_count] = fsh_token;
     __atomic_store_n(&fsh_poison_count, fsh_poison_count + 1, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&fsh_poison_lock);

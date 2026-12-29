@@ -107,14 +107,17 @@ async function whole(
   maxBytes: i64,
 ): Promise<u8[]> throws IoError | ZipError {
   if (typeof source === "string") {
-    const st = statSync(source);
-    if (st.size > maxBytes)
-      throw new ZipError(
-        "this zip archive is larger than " +
-          String(maxBytes) +
-          " bytes; raise maxBytes if it is trusted",
-      );
-    return readFileSync(source);
+    const path = source.clone();
+    return await spawnBlocking((): u8[] => {
+      const st = statSync(path);
+      if (st.size > maxBytes)
+        throw new ZipError(
+          "this zip archive is larger than " +
+            String(maxBytes) +
+            " bytes; raise maxBytes if it is trusted",
+        );
+      return readFileSync(path);
+    });
   }
   if (Array.isArray(source)) return source;
   let out: u8[] = [];
@@ -202,8 +205,12 @@ async function opened(
 ): Promise<__ZipReader> throws IoError | ZipError {
   const none: u8[] = [];
   if (typeof source === "string") {
-    const size = statSync(source).size;
-    return new __ZipReader(openSync(source, "r"), none, size);
+    const path = source.clone();
+    return await spawnBlocking((): __ZipReader => {
+      const size = statSync(path).size;
+      const empty: u8[] = [];
+      return new __ZipReader(openSync(path, "r"), empty, size);
+    });
   }
   const bytes = await whole(source, maxBytes);
   const size = bytes.length as i64;
@@ -496,7 +503,7 @@ export async function* entries(
     true,
   );
   for (const item of items) {
-    const data = unpack(r, item);
+    const data = await unpackAsync(r, item);
     const target =
       item.type === "symlink" ? new TextDecoder().decode(data) : "";
     const none: u8[] = [];
@@ -512,42 +519,101 @@ export async function* entries(
   }
 }
 
+async function unpackAsync(
+  r: Ref<__ZipReader>,
+  item: Ref<__zipItem>,
+): Promise<u8[]> throws IoError | ZipError {
+  const path = item.path;
+  const size = r.size;
+  const none: u8[] = [];
+  const head = item.local > size - 30 ? none : r.read(item.local, 30);
+  if ((head.length as i64) < 30 || le(head, 0, 4) !== 0x04034b50)
+    throw new ZipError(
+      "'" + path + "' has no local header where the central directory says",
+      path,
+    );
+  const dataAt = item.local + 30 + le(head, 26, 2) + le(head, 28, 2);
+  if (item.packed > size - dataAt)
+    throw new ZipError("'" + path + "' runs past the archive's end", path);
+  const raw = r.read(dataAt, item.packed);
+  let data: u8[] = [];
+  if (item.method === 0) data = raw;
+  else {
+    const unpacked = item.unpacked;
+    const cap =
+      unpacked > 9007199254740991
+        ? 9007199254740991
+        : unpacked > 0
+          ? unpacked
+          : 1;
+    try {
+      data = await spawnBlocking(() =>
+        inflateRawSync(raw, { maxOutputLength: cap }),
+      );
+    } catch (err) {
+      throw new ZipError(
+        "'" +
+          path +
+          "' doesn't inflate to the size its header gives: " +
+          err.message,
+        path,
+      );
+    }
+  }
+  if ((data.length as i64) !== item.unpacked)
+    throw new ZipError(
+      "'" +
+        path +
+        "' unpacked to " +
+        String(data.length) +
+        " bytes, not the " +
+        String(item.unpacked) +
+        " its header gives",
+      path,
+    );
+  if (crc32(data) !== item.crc)
+    throw new ZipError(
+      "'" + path + "' fails its CRC-32 check; the archive is corrupt",
+      path,
+    );
+  return data;
+}
+
 // The headers of the archive's entries, from its central directory: only a symlink's data, its
 // target, is unpacked, and given a path only the directory is read from the file.
 export async function list(
   source: ZipSource,
   limits: ZipLimits = {},
 ): Promise<ZipHeader[]> throws IoError | ZipError {
-  let r = await opened(source, limits.maxBytes ?? MAX_BYTES);
-  let out: ZipHeader[] = [];
-  try {
-    const items = directory(
-      r,
-      limits.maxEntries ?? MAX_ENTRIES,
-      limits.maxBytes ?? MAX_BYTES,
-      limits.maxRatio ?? MAX_RATIO,
-      true,
-    );
-    for (const item of items) {
-      const target =
-        item.type === "symlink"
-          ? new TextDecoder().decode(unpack(r, item))
-          : "";
-      out.push({
-        path: item.path,
-        type: item.type,
-        size: item.type === "file" ? item.unpacked : 0,
-        mode: item.mode,
-        mtime: item.mtime,
-        target,
-      });
+  const maxEntries = limits.maxEntries ?? MAX_ENTRIES;
+  const maxBytes = limits.maxBytes ?? MAX_BYTES;
+  const maxRatio = limits.maxRatio ?? MAX_RATIO;
+  let r = await opened(source, maxBytes);
+  return await spawnBlocking((): ZipHeader[] => {
+    let out: ZipHeader[] = [];
+    try {
+      const items = directory(r, maxEntries, maxBytes, maxRatio, true);
+      for (const item of items) {
+        const target =
+          item.type === "symlink"
+            ? new TextDecoder().decode(unpack(r, item))
+            : "";
+        out.push({
+          path: item.path,
+          type: item.type,
+          size: item.type === "file" ? item.unpacked : 0,
+          mode: item.mode,
+          mtime: item.mtime,
+          target,
+        });
+      }
+    } catch (e) {
+      r.close();
+      throw e;
     }
-  } catch (e) {
     r.close();
-    throw e;
-  }
-  r.close();
-  return out;
+    return out;
+  });
 }
 
 // The data of the entry at path, as entries() gives it, found in the central directory and
@@ -557,28 +623,27 @@ export async function readEntry(
   path: string,
   limits: ZipLimits = {},
 ): Promise<u8[] | undefined> throws IoError | ZipError {
-  let r = await opened(source, limits.maxBytes ?? MAX_BYTES);
-  let found: u8[] | undefined = undefined;
-  try {
-    const items = directory(
-      r,
-      limits.maxEntries ?? MAX_ENTRIES,
-      limits.maxBytes ?? MAX_BYTES,
-      limits.maxRatio ?? MAX_RATIO,
-      false,
-    );
-    for (const item of items) {
-      if (item.path !== path) continue;
-      const none: u8[] = [];
-      found = item.type === "file" ? unpack(r, item) : none;
-      break;
+  const maxEntries = limits.maxEntries ?? MAX_ENTRIES;
+  const maxBytes = limits.maxBytes ?? MAX_BYTES;
+  const maxRatio = limits.maxRatio ?? MAX_RATIO;
+  let r = await opened(source, maxBytes);
+  return await spawnBlocking((): u8[] | undefined => {
+    let found: u8[] | undefined = undefined;
+    try {
+      const items = directory(r, maxEntries, maxBytes, maxRatio, false);
+      for (const item of items) {
+        if (item.path !== path) continue;
+        const none: u8[] = [];
+        found = item.type === "file" ? unpack(r, item) : none;
+        break;
+      }
+    } catch (e) {
+      r.close();
+      throw e;
     }
-  } catch (e) {
     r.close();
-    throw e;
-  }
-  r.close();
-  return found;
+    return found;
+  });
 }
 
 function landing(root: string, path: string): string throws ZipError {
@@ -739,7 +804,8 @@ export async function extract(
   options: ZipExtractOptions = {},
 ): Promise<string[]> throws IoError | ZipError {
   const root = resolve(dir);
-  mkdirSync(root, { recursive: true });
+  const rootInit = root.clone();
+  await spawnBlocking(() => mkdirSync(rootInit, { recursive: true }));
   let written: string[] = [];
   let links: { to: string; path: string; target: string }[] = [];
   let dirModes: { to: string; mode: i64 }[] = [];
@@ -767,43 +833,72 @@ export async function extract(
       const path = stripped(e.path, strip);
       if (path === "") continue;
       const to = landing(root, path);
-      throughLinks(root, to, path);
+      const r0 = root.clone();
+      const t0 = to.clone();
+      const p0 = path.clone();
       if (e.type === "directory") {
-        mkdirSync(to, { recursive: true });
+        await spawnBlocking(() => {
+          throughLinks(r0, t0, p0);
+          mkdirSync(t0, { recursive: true });
+        });
         // An entry naming the target itself, as '.' does, leaves the target's mode as it was.
         if (e.mode !== 0 && to !== root)
-          dirModes.push({ to, mode: e.mode & 0o777 });
+          dirModes.push({ to: to.clone(), mode: e.mode & 0o777 });
+      } else if (e.type === "symlink") {
+        const target = e.target.clone();
+        await spawnBlocking(() => {
+          throughLinks(r0, t0, p0);
+          mkdirSync(dirname(t0), { recursive: true });
+          checkLinkEntry(r0, t0, p0, target);
+          symlinkSync(target, t0);
+        });
+        links.push({ to: to.clone(), path, target: e.target });
       } else {
-        mkdirSync(dirname(to), { recursive: true });
-        if (e.type === "symlink") {
-          checkLinkEntry(root, to, path, e.target);
-          symlinkSync(e.target, to);
-          links.push({ to, path, target: e.target });
-        } else {
-          writeFileSync(to, e.data);
-          chmodSync(to, e.mode !== 0 ? e.mode & 0o777 : 0o644);
-          utimesSync(to, e.mtime as f64, e.mtime as f64);
-        }
+        const data = e.data;
+        const mode = e.mode !== 0 ? e.mode & 0o777 : 0o644;
+        const mtime = e.mtime as f64;
+        await spawnBlocking(() => {
+          throughLinks(r0, t0, p0);
+          mkdirSync(dirname(t0), { recursive: true });
+          writeFileSync(t0, data);
+          chmodSync(t0, mode);
+          utimesSync(t0, mtime, mtime);
+        });
       }
       written.push(to);
     }
     // Validate every created symlink once all entries exist so forward and reverse chains
     // (including under case- or normalization-insensitive filesystems) cannot escape root.
-    let budget: i64 = 200000;
-    for (const l of links)
-      budget = checkLinkTarget(root, l.to, l.path, l.target, budget);
+    if (links.length > 0) {
+      const checkLinks = links.clone();
+      const rootCheck = root.clone();
+      await spawnBlocking(() => {
+        let budget: i64 = 200000;
+        for (const l of checkLinks)
+          budget = checkLinkTarget(rootCheck, l.to, l.path, l.target, budget);
+      });
+    }
   } catch (err) {
-    for (const l of links) {
-      try {
-        rmSync(l.to, { force: true });
-      } catch (_e) {}
+    if (links.length > 0) {
+      const cleanup = links.clone();
+      await spawnBlocking(() => {
+        for (const l of cleanup) {
+          try {
+            rmSync(l.to, { force: true });
+          } catch (_e) {}
+        }
+      });
     }
     throw err;
   }
   // Apply directory modes deepest-first after validation succeeds so read-only directories
   // cannot block child writes or symlink cleanup on failure.
-  dirModes.sort((a, b) => (b.to.length as i64) - (a.to.length as i64));
-  for (const d of dirModes) chmodSync(d.to, d.mode);
+  if (dirModes.length > 0) {
+    dirModes.sort((a, b) => (b.to.length as i64) - (a.to.length as i64));
+    await spawnBlocking(() => {
+      for (const d of dirModes) chmodSync(d.to, d.mode);
+    });
+  }
   return written;
 }
 
@@ -994,8 +1089,13 @@ export async function* pack(
   let records: __zipRecord[] = [];
   let offset = 0;
   for (const given of paths) {
-    let found: string[] = [];
-    walked(cwd, given, found);
+    const cwdWalk = cwd.clone();
+    const givenWalk = given.clone();
+    const found = await spawnBlocking((): string[] => {
+      let out: string[] = [];
+      walked(cwdWalk, givenWalk, out);
+      return out;
+    });
     let dropped: string[] = [];
     for (const path of found) {
       if (dropped.some((d) => path.startsWith(d + "/"))) continue;
@@ -1004,27 +1104,33 @@ export async function* pack(
         continue;
       }
       const full = join(cwd, path);
-      const st = lstatSync(full);
-      const mtime = Math.floor(st.mtimeMs / 1000.0) as i64;
-      const directory = st.isDirectory();
-      const link = st.isSymbolicLink();
-      if (!directory && !link && !st.isFile()) continue;
-      const none: u8[] = [];
-      const data = link
-        ? new TextEncoder().encode(readlinkSync(full))
-        : directory
-          ? none
-          : readFileSync(full);
-      const kind = directory ? 0o040000 : link ? 0o120000 : 0o100000;
-      const [out, record] = entryBytes(
-        directory && !path.endsWith("/") ? path + "/" : path,
-        data,
-        kind,
-        st.mode,
-        mtime,
-        level,
-        offset,
-      );
+      const entryPath = path.clone();
+      const currentOffset = offset;
+      const built = await spawnBlocking((): [u8[], __zipRecord] | null => {
+        const st = lstatSync(full);
+        const mtime = Math.floor(st.mtimeMs / 1000.0) as i64;
+        const directory = st.isDirectory();
+        const link = st.isSymbolicLink();
+        if (!directory && !link && !st.isFile()) return null;
+        const none: u8[] = [];
+        const data = link
+          ? new TextEncoder().encode(readlinkSync(full))
+          : directory
+            ? none
+            : readFileSync(full);
+        const kind = directory ? 0o040000 : link ? 0o120000 : 0o100000;
+        return entryBytes(
+          directory && !entryPath.endsWith("/") ? entryPath + "/" : entryPath,
+          data,
+          kind,
+          st.mode,
+          mtime,
+          level,
+          currentOffset,
+        );
+      });
+      if (built === null) continue;
+      const [out, record] = built;
       records.push(record);
       offset += out.length as i64;
       yield out;

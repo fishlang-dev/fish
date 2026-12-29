@@ -303,3 +303,27 @@ async function f(run: Durable): Promise<void> {
   console.log(p.n);
 }
 function main() {}
+// case: durable_step_order_and_finish_isolation
+// steps() returns recorded values ordered by step number, and finish(run) deletes only that run.
+// expect: ordered a,b,c
+// expect: a-after 0 b-after 2
+// expect: unfinished ["run-b"]
+import { SqliteStore } from "std:durable";
+import type { SqliteError } from "std:sqlite";
+
+async function main(): Promise<void> throws SqliteError {
+  const store = await SqliteStore.open(":memory:");
+  await store.record("run-a", 2, "c");
+  await store.record("run-a", 0, "a");
+  await store.record("run-a", 1, "b");
+  await store.record("run-b", 0, "x");
+  await store.record("run-b", 1, "y");
+  const ordered = await store.steps("run-a");
+  console.log("ordered", ordered.join(","));
+  await store.finish("run-a");
+  const aAfter = await store.steps("run-a");
+  const bAfter = await store.steps("run-b");
+  const left = await store.unfinished();
+  console.log("a-after", aAfter.length, "b-after", bAfter.length);
+  console.log("unfinished", JSON.stringify(left));
+}

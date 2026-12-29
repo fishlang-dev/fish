@@ -60,17 +60,17 @@ export function stubsSource(
     for (const method of VERBS) {
       const op = member(item, method);
       if (op === undefined || !(op instanceof Map)) continue;
-      const label = `${method.toUpperCase()} ${path}`;
+      const label = `${method.toUpperCase()} ${oneLine(path)}`;
       if (route === undefined) {
         routes += `  // left out: ${label}: the router matches a path param only as a whole segment\n`;
         continue;
       }
-      const id = text(member(op, "operationId"));
+      const id = oneLine(text(member(op, "operationId")));
       const summary = oneLine(text(member(op, "summary")));
       routes += `  // ${id !== "" ? `${id}: ` : ""}${label}${summary !== "" ? ` - ${summary}` : ""}\n`;
       const params = parametersOf(types, item, op);
       if (params.path.length > 0)
-        routes += `  // path: ${params.path.map((p) => `_req.params.${ident(p.name)} (${p.type})`).join(", ")}\n`;
+        routes += `  // path: ${params.path.map((p) => `_req.params.${oneLine(ident(p.name))} (${oneLine(p.type)})`).join(", ")}\n`;
       if (params.query.length > 0) {
         const base =
           id !== "" ? ident(id) : methodName(method, path.replace(/[{}]/g, ""));
@@ -95,7 +95,7 @@ export function stubsSource(
         const schema = member(json!, "schema");
         args += `, _body: ${schema === undefined ? "Json" : types.of(schema!, 0)}`;
       } else if (hasContent(content))
-        routes += `  // body: ${kindsOf(content).join(" or ")}, read from _req\n`;
+        routes += `  // body: ${kindsOf(content).map((k) => oneLine(k)).join(" or ")}, read from _req\n`;
       const answered = answerOf(types, op);
       const gives =
         answered.gives === "json"
@@ -108,7 +108,7 @@ export function stubsSource(
   }
   const info = member(doc, "info");
   const title = info === undefined ? "" : oneLine(text(member(info!, "title")));
-  let out = `// The server ${title !== "" ? `for ${title}` : "its document describes"}, as \`fishc openapi import ${from}\` wrote it: a type per\n// schema, and a std Router with a handler per operation, each todo() until it is written.\n`;
+  let out = `// The server ${title !== "" ? `for ${title}` : "its document describes"}, as \`fishc openapi import ${oneLine(from)}\` wrote it: a type per\n// schema, and a std Router with a handler per operation, each todo() until it is written.\n`;
   if (made.declared !== "" || queries !== "")
     out += `\n${made.declared}${queries}`;
   out += `\nfunction routes(): Router {\n  let app = new Router();\n${routes}  return app;\n}\n`;

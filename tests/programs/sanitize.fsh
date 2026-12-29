@@ -53,3 +53,11 @@ function main() {
   console.log(JSON.stringify(sanitizeHtml("<p title=\"</p><script>alert(1)</script>\">x</p><!-- <script>alert(1)</script> --><![CDATA[x]]>y")));
   console.log(JSON.stringify(sanitizeHtml("a <xmp><b>raw</b></xmp> <noscript><p title=\"</noscript><img src=x onerror=alert(1)>\"></noscript> <title>T &amp; t</title>")));
 }
+// case: sanitize_formaction_and_unsafe_attr_name
+// formaction is checked as a URL attribute, and wildcard allowlists still drop unsafe attribute names.
+// expect: "<button>go</button><button formaction=\"https://ok.example/go\">ok</button><p data-ok=\"2\">hi</p>"
+import { sanitizeHtml } from "std:sanitize";
+function main() {
+  const html = '<button formaction="javascript:alert(1)">go</button><button formaction="https://ok.example/go">ok</button><p data-a"b="1" data-ok="2">hi</p>';
+  console.log(JSON.stringify(sanitizeHtml(html, { allow: { button: ["formaction"], p: ["data-*"] } })));
+}

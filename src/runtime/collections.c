@@ -163,7 +163,11 @@ static double fsh_sim_next_f64(uint64_t s[4]) {
 static void fsh_sim_init(void) {
   if (fsh_sim_inited) return;
   fsh_sim_inited = 1;
+#if defined(FSH_RELEASE) && !defined(FSH_SIM_ENABLED)
+  const char *env = NULL;
+#else
   const char *env = getenv("FISH_SIM_SEED");
+#endif
 #ifdef __wasi__
   if (!env || !env[0]) {
     fsh_sim_active = 1;
@@ -495,15 +499,17 @@ int64_t fsh_rt_map_size(fsh_map *m) {
 }
 
 void fsh_rt_map_clear(fsh_map *m) {
+  if (m->index) memset(m->index, 0, m->slots * sizeof(int64_t));
   int64_t used = m->used;
-  m->used = m->live = 0;
   for (int64_t i = 0; i < used; i++) {
     uint8_t *e = m->entries + i * m->size;
     if (((fsh_entry *)e)->state != 1) continue;
+    ((fsh_entry *)e)->state = 2;
+    m->live--;
     if (m->drop_key) m->drop_key(e + m->key_at);
     if (m->drop_value) m->drop_value(e + m->value_at);
   }
-  if (m->index) memset(m->index, 0, m->slots * sizeof(int64_t));
+  m->used = m->live = 0;
 }
 
 // What a table holds, moved to one of its own, leaving it empty.

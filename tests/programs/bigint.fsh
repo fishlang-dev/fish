@@ -129,6 +129,12 @@ function main(): void {
   console.log(1n << n);
 }
 // panic: Maximum BigInt size exceeded
+// case: bigint_neg_rshift_too_big
+function main(): void {
+  const n = -4000000000n;
+  console.log(1n >> n);
+}
+// panic: Maximum BigInt size exceeded
 // case: bigint_power_too_big
 function main(): void {
   const n = 2000000000n;

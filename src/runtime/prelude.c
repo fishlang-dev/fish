@@ -22,6 +22,34 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <signal.h>
+#include <setjmp.h>
+
+static void *fsh_xmalloc(size_t size) {
+  void *p = malloc(size ? size : 1);
+  if (!p) {
+    fputs("out of memory\n", stderr);
+    exit(101);
+  }
+  return p;
+}
+
+static void *fsh_xcalloc(size_t count, size_t size) {
+  void *p = calloc(count ? count : 1, size ? size : 1);
+  if (!p) {
+    fputs("out of memory\n", stderr);
+    exit(101);
+  }
+  return p;
+}
+
+static void *fsh_xrealloc(void *ptr, size_t size) {
+  void *p = realloc(ptr, size ? size : 1);
+  if (!p) {
+    fputs("out of memory\n", stderr);
+    exit(101);
+  }
+  return p;
+}
 #ifdef _WIN32
 // Windows, through MinGW-w64 and UCRT: the POSIX calls the runtime makes, given over Winsock and
 // Win32. A socket is a Winsock handle the runtime holds as an int, as every handle fits in 32
@@ -67,7 +95,7 @@ int dprintf(int fd, const char *format, ...) {
   va_end(args);
   char *text = small;
   if (n >= (int)sizeof small) {
-    text = malloc((size_t)n + 1);
+    text = fsh_xmalloc((size_t)n + 1);
     vsnprintf(text, (size_t)n + 1, format, again);
   }
   va_end(again);
@@ -530,7 +558,7 @@ static int fsh_win_nftw(const char *path, int (*visit)(const char *, const struc
     while ((e = readdir(d))) {
       if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
       size_t n = strlen(path) + strlen(e->d_name) + 2;
-      char *child = malloc(n);
+      char *child = fsh_xmalloc(n);
       snprintf(child, n, "%s/%s", path, e->d_name);
       int r = fsh_win_nftw(child, visit, open, flags);
       free(child);
@@ -1018,7 +1046,7 @@ void *fsh_rt_alloc(int64_t size) {
     o->size = size;
   }
 #else
-  void *p = fsh_malloc(size);
+  void *p = size < 0 ? NULL : fsh_malloc(size);
 #endif
   if (!p) {
     fputs("out of memory\n", stderr);
@@ -1159,23 +1187,40 @@ static void fsh_exit_give_up(void);
 // called, as making a const may.
 static _Thread_local int32_t fsh_making = 0;
 
-// The threads waiting for a lazy const another makes, and which.
-typedef struct fsh_awaited { struct fsh_awaited *next; int32_t by; int32_t *state; } fsh_awaited;
+// The threads waiting for a lazy const or Lock another holds, and which word.
+// When neg is 1, the word is a lazy const's state (holder is -*word); when 0, a Lock's word.
+typedef struct fsh_awaited { struct fsh_awaited *next; int32_t by; int32_t *word; int32_t neg; } fsh_awaited;
 static pthread_mutex_t fsh_awaited_lock = PTHREAD_MUTEX_INITIALIZER;
 static fsh_awaited *fsh_awaited_first = NULL;
 
-// Joins those waiting, unless holder waits, itself or through others, for a const this thread makes,
-// so no wait here would end. Checked under the lock each joins under, the last to join sees the ring.
-static int fsh_await(fsh_awaited *mine, int32_t holder) {
+// Joins those waiting, unless the current holder of mine->word waits, itself or through others,
+// for a const or Lock this thread holds, so no wait here would end. Reading mine->word under
+// fsh_awaited_lock avoids acting on a stale holder that already released the word before waiting.
+// Returns 1 when linked, 0 on a cycle, or 2 when mine->word is no longer held by a thread.
+static int fsh_await(fsh_awaited *mine) {
   int ring = 0;
   pthread_mutex_lock(&fsh_awaited_lock);
-  for (fsh_awaited *w = fsh_awaited_first; w && !ring;) {
+  int32_t first = __atomic_load_n(mine->word, __ATOMIC_ACQUIRE);
+  int32_t holder = mine->neg ? -first : first;
+  if (holder <= 0) {
+    pthread_mutex_unlock(&fsh_awaited_lock);
+    return 2;
+  }
+  if (fsh_mine(holder)) {
+    pthread_mutex_unlock(&fsh_awaited_lock);
+    return 0;
+  }
+  int steps = 0;
+  for (fsh_awaited *w = fsh_awaited_first; w && !ring && steps < 256;) {
     if (w->by != holder) {
       w = w->next;
       continue;
     }
-    holder = -__atomic_load_n(w->state, __ATOMIC_ACQUIRE);
+    int32_t raw = __atomic_load_n(w->word, __ATOMIC_ACQUIRE);
+    holder = w->neg ? -raw : raw;
+    if (holder <= 0) break;
     ring = fsh_mine(holder);
+    steps++;
     w = fsh_awaited_first;
   }
   if (!ring) {
@@ -1184,6 +1229,14 @@ static int fsh_await(fsh_awaited *mine, int32_t holder) {
   }
   pthread_mutex_unlock(&fsh_awaited_lock);
   return !ring;
+}
+
+static void fsh_unawait(fsh_awaited *mine) {
+  pthread_mutex_lock(&fsh_awaited_lock);
+  fsh_awaited **at = &fsh_awaited_first;
+  while (*at && *at != mine) at = &(*at)->next;
+  if (*at == mine) *at = mine->next;
+  pthread_mutex_unlock(&fsh_awaited_lock);
 }
 
 // A lazy const's state: 0 unmade, minus the token of the thread making it, 2 ready, 3 dropped. The
@@ -1197,21 +1250,19 @@ int32_t fsh_rt_once_begin(int32_t *state) {
     fsh_making++;
     return 1;
   }
-  fsh_awaited mine = { NULL, fsh_me(), state };
+  fsh_awaited mine = { NULL, fsh_me(), state, 1 };
   int waits = 0, never = 0;
   while (!never && (seen = __atomic_load_n(state, __ATOMIC_ACQUIRE)) < 2) {
     if (fsh_mine(-seen) || fsh_poison_holder(-seen)) never = 1;
     else if (fsh_halted(state, -seen)) fsh_exit_give_up();
     else if (waits) sched_yield();
-    else never = !(waits = fsh_await(&mine, -seen));
+    else {
+      int awaited = fsh_await(&mine);
+      if (awaited == 0) never = 1;
+      else if (awaited == 1) waits = 1;
+    }
   }
-  if (waits) {
-    pthread_mutex_lock(&fsh_awaited_lock);
-    fsh_awaited **at = &fsh_awaited_first;
-    while (*at != &mine) at = &(*at)->next;
-    *at = mine.next;
-    pthread_mutex_unlock(&fsh_awaited_lock);
-  }
+  if (waits) fsh_unawait(&mine);
   return never || seen == 3 ? 2 : 0;
 }
 
