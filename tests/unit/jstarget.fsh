@@ -4036,3 +4036,55 @@ function main(): void {
     "union with optional vs required nullable field as JSON",
   );
 });
+
+test("printing or JSON.stringify refuses unions of indistinguishable JS number types and allows distinguishable ones", () => {
+  const bigPrint = refusal(
+    `function main(): void {
+  const x: bigint | u64 = 5n;
+  console.log(x);
+}
+`,
+  );
+  assert(
+    bigPrint.includes("error[E0803]") &&
+      bigPrint.includes("'bigint'") &&
+      bigPrint.includes("'u64'"),
+    `printing bigint | u64: ${bigPrint}`,
+  );
+  const floatPrint = refusal(
+    `function main(): void {
+  const x: f32 | f64 = 0.1 as f32;
+  console.log(x);
+}
+`,
+  );
+  assert(
+    floatPrint.includes("error[E0803]") &&
+      floatPrint.includes("'f32'") &&
+      floatPrint.includes("'number'"),
+    `printing f32 | f64: ${floatPrint}`,
+  );
+  const floatJson = refusal(
+    `function main(): void {
+  const xs: (f64 | u64 | f32)[] = [0.1 as f32];
+  console.log(JSON.stringify(xs));
+}
+`,
+  );
+  assert(
+    floatJson.includes("error[E0803]") &&
+      floatJson.includes("'f32'") &&
+      floatJson.includes("'number'"),
+    `JSON.stringify (f64 | u64 | f32)[]: ${floatJson}`,
+  );
+  runs(
+    `function main(): void {
+  const a: f32 | u64 = 0.1 as f32;
+  const b: bigint | i64 = 5n;
+  console.log(a, b, JSON.stringify([a]));
+}
+`,
+    "0.1 5n [0.1]\n",
+    "distinguishable numeric unions",
+  );
+});
