@@ -27,6 +27,20 @@ export function lostCopies(
   tables: Ref<Tables>,
   compiled: Ref<InstanceId[]>,
 ): CompileError[] {
+  let captured = new Set<LocalId>();
+  for (const id of compiled) {
+    const i = tables.arenas.instanceOf(id);
+    if (i.captures !== undefined)
+      for (const from of i.captures.values())
+        if (from !== "this") captured.add(from);
+    if (i.envs !== undefined)
+      for (const e of i.envs.values()) for (const l of e.env) captured.add(l);
+    if (i.made !== undefined) {
+      const lists = [...i.made.values()];
+      for (const list of lists)
+        for (const e of list) for (const l of e.env) captured.add(l);
+    }
+  }
   let found = new Map<usize, { name: string; end: usize; lost: boolean }>();
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
@@ -40,7 +54,8 @@ export function lostCopies(
     let p: Pass = { copies: new Map(), changed: new Set(), read: new Set() };
     visit(tables, i, p, { of: "stmts", node: statementsOf(tables.arenas, i) });
     for (const [local, at] of p.copies) {
-      const lost = p.changed.has(local) && !p.read.has(local);
+      const lost =
+        p.changed.has(local) && !p.read.has(local) && !captured.has(local);
       const before = found.get(at.start);
       found.set(at.start, {
         name: at.name,

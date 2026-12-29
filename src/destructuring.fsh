@@ -81,6 +81,7 @@ import {
   keyText,
   letOf,
   loopLet,
+  loopOwns,
   lowered,
   namesOnly,
   objectPattern,
@@ -335,7 +336,19 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
           continue;
         }
         const name = this.freshPart();
-        const typedAs = q !== undefined ? this.partTarget(q) : undefined;
+        let typedAs: Expr | undefined =
+          q !== undefined ? this.partTarget(q) : undefined;
+        if (q === undefined && i >= p.elements.length && p.rest !== undefined) {
+          const restTarget = this.partTarget(p.rest!);
+          if (restTarget !== undefined)
+            typedAs = {
+              id: nextId(this.host.cx.tables.ids),
+              kind: "spread",
+              value: restTarget,
+              start: p.rest!.start,
+              end: p.rest!.end,
+            };
+        }
         const partId = nextId(this.host.cx.tables.ids);
         out.reads.push(
           this.partDeclared(
@@ -390,12 +403,32 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       ) &&
       p.props.every((x) => typeof x.key === "string")
     ) {
-      let parts = new Map<string, Expr>();
+      let parts = new Map<
+        string,
+        { writes: Stmt[] | undefined; read: Expr | undefined }
+      >();
       for (const x of value.props) {
         if (x.kind !== "property") continue;
         const key = typeof x.key === "string" ? x.key : "";
-        const name = this.freshPart();
         const q = p.props.find((y) => y.key === key);
+        const inner = q === undefined ? undefined : defaultTarget(q.value);
+        if (
+          inner !== undefined &&
+          (inner.kind === "array" || inner.kind === "object") &&
+          (x.value.kind === "array" || x.value.kind === "object") &&
+          q!.value.kind !== "default"
+        ) {
+          let nested: Destructured = {
+            reads: [],
+            writes: [],
+            until: out.until,
+          };
+          this.destructureFrom(nested, q!.value, cloneExpr(x.value));
+          for (const r of nested.reads) out.reads.push(cloneStmt(r));
+          parts.set(key, { writes: nested.writes, read: undefined });
+          continue;
+        }
+        const name = this.freshPart();
         const typedAs = q !== undefined ? this.partTarget(q.value) : undefined;
         const partId = nextId(this.host.cx.tables.ids);
         out.reads.push(
@@ -406,12 +439,17 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
             typedAs,
           ),
         );
-        parts.set(key, this.partRead(out, name, x));
+        parts.set(key, {
+          writes: undefined,
+          read: this.partRead(out, name, x),
+        });
       }
       for (const prop of p.props) {
         const part = parts.get(typeof prop.key === "string" ? prop.key : "");
-        if (part !== undefined)
-          this.destructureWrite(out, prop.value, cloneExpr(part));
+        if (part !== undefined && part.writes !== undefined)
+          for (const w of part.writes!) out.writes.push(cloneStmt(w));
+        else if (part !== undefined && part.read !== undefined)
+          this.destructureWrite(out, prop.value, cloneExpr(part.read!));
         else if (prop.value.kind === "default")
           this.destructureWrite(
             out,
@@ -590,8 +628,20 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
   // The type a destructured part's fresh variable takes: its target's, as declared.
   /** @throws {CompileError} */
   partType(this: Mut<this>, s: Ref<Stmt>): Type | undefined {
-    const target = this.host.cx.tables.destructuredParts.get(s);
-    if (target === undefined) return undefined;
+    const raw = this.host.cx.tables.destructuredParts.get(s);
+    if (raw === undefined) return undefined;
+    const isRest = raw.kind === "spread";
+    const t =
+      raw.kind === "spread"
+        ? this.partTargetType(raw.value)
+        : this.partTargetType(raw);
+    if (t === undefined || !isRest) return t;
+    const r = recOf(this.host.cx.tables.typing, t);
+    return r?.kind === "array" || r?.kind === "fixed" ? r.element : undefined;
+  }
+
+  /** @throws {CompileError} */
+  private partTargetType(this: Mut<this>, target: Ref<Expr>): Type | undefined {
     if (target.kind === "ident") {
       const found = this.host.lookup(target.name, undefined);
       return found === undefined
@@ -2921,13 +2971,38 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         at.start,
         at.end,
       );
+    // Snapshot the tuple once before the loop when it is copied or owned (e.g. through an `Rc`),
+    // so a change to the source during the loop doesn't alter later iterations. For a non-Copy
+    // borrowed local inside an async/generator body, avoid introducing a `Ref` local that would
+    // cross an `await`/`yield`.
+    const instId = this.host.held().id;
+    const owns = loopOwns(this.host.cx.tables, instId, s.right);
+    const isCopy = this.host.cx.tables.typing.isCopy(tuple);
+    const snapshot =
+      owns ||
+      isCopy ||
+      (this.host.f().async !== true && this.host.f().generator !== true);
+    const snapName = snapshot ? this.freshPart() : "";
+    const snapRaw =
+      owns || isCopy
+        ? tuple
+        : this.host.cx.tables.typing.refType(tuple, false);
+    const snapType = snapshot ? this.tuplePreset(snapRaw, at) : undefined;
+    const source: Expr = snapshot
+      ? {
+          id: nextId(this.host.cx.tables.ids),
+          kind: "ident",
+          name: snapName,
+          ...at,
+        }
+      : cloneExpr(s.right);
     let chosen: Expr =
       rest === undefined
-        ? this.tupleMember(s.right, String(fixed.length - 1), at)
+        ? this.tupleMember(source, String(fixed.length - 1), at)
         : {
             id: nextId(this.host.cx.tables.ids),
             kind: "index",
-            object: this.tupleMember(s.right, "...", at),
+            object: this.tupleMember(source, "...", at),
             index: {
               id: nextId(this.host.cx.tables.ids),
               kind: "binary",
@@ -2956,7 +3031,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         right: this.tupleInt(n, at),
         ...at,
       };
-      const then = this.tupleMember(s.right, String(n), at);
+      const then = this.tupleMember(source, String(n), at);
       chosen = {
         id: nextId(this.host.cx.tables.ids),
         kind: "conditional",
@@ -2985,24 +3060,37 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       end: left.end,
     };
     const position = this.tuplePreset("usize", at);
+    let initDecls: Declarator[] = [];
+    if (snapshot)
+      initDecls.push({
+        id: nextId(this.host.cx.tables.ids),
+        target: {
+          id: nextId(this.host.cx.tables.ids),
+          kind: "ident",
+          name: snapName,
+          ...at,
+        },
+        type: snapType,
+        init: cloneExpr(s.right),
+        ...at,
+      });
+    initDecls.push({
+      id: nextId(this.host.cx.tables.ids),
+      target: {
+        id: nextId(this.host.cx.tables.ids),
+        kind: "ident",
+        name: "tuple position",
+        ...at,
+      },
+      type: position,
+      init: this.tupleInt(0, at),
+      ...at,
+    });
     const init: Stmt = {
       id: nextId(this.host.cx.tables.ids),
       kind: "let",
       keyword: "let",
-      declarations: [
-        {
-          id: nextId(this.host.cx.tables.ids),
-          target: {
-            id: nextId(this.host.cx.tables.ids),
-            kind: "ident",
-            name: "tuple position",
-            ...at,
-          },
-          type: position,
-          init: this.tupleInt(0, at),
-          ...at,
-        },
-      ],
+      declarations: initDecls,
       ...at,
     };
     const test: Expr = {
@@ -3010,7 +3098,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       kind: "binary",
       op: "<",
       left: this.tupleCounter(at),
-      right: this.tupleMember(s.right, "length", at),
+      right: this.tupleMember(source, "length", at),
       ...at,
     };
     const update: Expr = {

@@ -3,6 +3,7 @@
 // where each may apply as it walks the file's bodies; a hit is kept only when the program still
 // checks with its edit made. Then its concurrency rule: awaits in a row that could run together
 // under `Promise.all`, kept when the program checks written that way.
+import { replace } from "std:mem";
 import { resolve } from "std:path";
 import { CompileError } from "./diag.fsh";
 import { message } from "./messages.fsh";
@@ -10,7 +11,7 @@ import { cachedSession } from "./mathlib.fsh";
 import { forEachChild, walk, type AnyNode, type Ids } from "./nodes.fsh";
 import { parse, type Declarator, type Expr, type Stmt } from "./parser.fsh";
 import { Queries } from "./queries.fsh";
-import type { CloneSite, OwnershipLint } from "./compilation.fsh";
+import type { CloneSite, OwnershipLint, Session } from "./compilation.fsh";
 import type { Edit, Hit } from "./migrate.fsh";
 
 // The text a clone's edit removes, as the call is written.
@@ -26,8 +27,21 @@ export function needless(
   src: string,
   rules: Ref<string[] | undefined>,
 ): Hit[] {
+  let shared: Session | undefined = undefined;
+  return needlessIn(shared, path, manifest, src, rules);
+}
+
+/** @throws {CompileError | Error | IoError} */
+export function needlessIn(
+  shared: Mut<Session | undefined>,
+  path: string,
+  manifest: string | undefined,
+  src: string,
+  rules: Ref<string[] | undefined>,
+): Hit[] {
   const entry = resolve(path);
-  let session = cachedSession();
+  let session =
+    replace<Session | undefined>(shared, undefined) ?? cachedSession();
   session.checkCache = false;
   session.ownership = {
     clones: new Map<usize, CloneSite>(),
@@ -36,79 +50,85 @@ export function needless(
     needed: new Set<usize>(),
     changed: new Set(),
   };
-  let looked: string[] = [];
-  const kept = new Queries(
-    entry,
-    manifest,
-    new Map<string, string>(),
-    true,
-  ).checked(session, looked, undefined);
-  const lint: Ref<OwnershipLint | undefined> =
-    kept.checked.tables.session.ownership;
   let found: Hit[] = [];
-  if (lint === undefined) return found;
   const wanted = (rule: string): boolean =>
     rules === undefined || rules.includes(rule);
-  // Only this file's sites: the program's other files, and std, start past its text.
-  for (const [start, site] of lint.clones) {
-    if (
-      lint.needed.has(start) ||
-      site.end > src.length ||
-      !CLONE.test(src.slice(site.cut as i64, site.end as i64)) ||
-      !wanted("O1")
-    )
-      continue;
-    found.push({
-      rule: "O1",
-      action: "auto",
-      start,
-      end: site.end,
-      edits: [{ start: site.cut, end: site.end, text: "" }],
-      message: message("needless.clone", [site.name]),
-      key: "needless.clone",
-      args: [site.name],
-    });
+  {
+    let looked: string[] = [];
+    let kept = new Queries(
+      entry,
+      manifest,
+      new Map<string, string>(),
+      true,
+    ).checked(session, looked, undefined);
+    const lint: Ref<OwnershipLint | undefined> =
+      kept.checked.tables.session.ownership;
+    if (lint !== undefined) {
+      // Only this file's sites: the program's other files, and std, start past its text.
+      for (const [start, site] of lint.clones) {
+        if (
+          lint.needed.has(start) ||
+          site.end > src.length ||
+          !CLONE.test(src.slice(site.cut as i64, site.end as i64)) ||
+          !wanted("O1")
+        )
+          continue;
+        found.push({
+          rule: "O1",
+          action: "auto",
+          start,
+          end: site.end,
+          edits: [{ start: site.cut, end: site.end, text: "" }],
+          message: message("needless.clone", [site.name]),
+          key: "needless.clone",
+          args: [site.name],
+        });
+      }
+      for (const [start, end] of lint.params) {
+        if (
+          lint.needed.has(start) ||
+          end > src.length ||
+          src.slice(start as i64, (start + 3) as i64) !== "Mut" ||
+          !wanted("O2")
+        )
+          continue;
+        found.push({
+          rule: "O2",
+          action: "auto",
+          start,
+          end,
+          edits: [{ start, end: start + 3, text: "Ref" }],
+          message: message("needless.mutParameter", []),
+          key: "needless.mutParameter",
+          args: [],
+        });
+      }
+      for (const [start, site] of lint.loops) {
+        if (
+          site.end > src.length ||
+          !CLONE.test(src.slice(site.cut as i64, site.end as i64)) ||
+          !wanted("O3")
+        )
+          continue;
+        found.push({
+          rule: "O3",
+          action: "auto",
+          start,
+          end: site.end,
+          edits: [{ start: site.cut, end: site.end, text: "" }],
+          message: message("needless.loopClone", [site.name]),
+          key: "needless.loopClone",
+          args: [site.name],
+        });
+      }
+    }
+    let back = kept.checked.tables.session;
+    back.ownership = undefined;
+    shared = back;
   }
-  for (const [start, end] of lint.params) {
-    if (
-      lint.needed.has(start) ||
-      end > src.length ||
-      src.slice(start as i64, (start + 3) as i64) !== "Mut" ||
-      !wanted("O2")
-    )
-      continue;
-    found.push({
-      rule: "O2",
-      action: "auto",
-      start,
-      end,
-      edits: [{ start, end: start + 3, text: "Ref" }],
-      message: message("needless.mutParameter", []),
-      key: "needless.mutParameter",
-      args: [],
-    });
-  }
-  for (const [start, site] of lint.loops) {
-    if (
-      site.end > src.length ||
-      !CLONE.test(src.slice(site.cut as i64, site.end as i64)) ||
-      !wanted("O3")
-    )
-      continue;
-    found.push({
-      rule: "O3",
-      action: "auto",
-      start,
-      end: site.end,
-      edits: [{ start: site.cut, end: site.end, text: "" }],
-      message: message("needless.loopClone", [site.name]),
-      key: "needless.loopClone",
-      args: [site.name],
-    });
-  }
-  const hits = confirmed(entry, manifest, src, found);
+  const hits = confirmed(entry, manifest, src, found, shared);
   return wanted("C1")
-    ? hits.concat(concurrentAwaits(entry, manifest, src))
+    ? hits.concat(concurrentAwaits(entry, manifest, src, shared))
     : hits;
 }
 
@@ -131,6 +151,7 @@ function concurrentAwaits(
   entry: string,
   manifest: string | undefined,
   src: string,
+  shared: Mut<Session | undefined>,
 ): Hit[] {
   if (!src.includes("await")) return [];
   let ids: Ids = { last: 0 };
@@ -151,6 +172,7 @@ function concurrentAwaits(
         src.slice(0, first.start as i64) +
           together +
           src.slice(last.end as i64),
+        shared,
       )
     )
       continue;
@@ -240,30 +262,35 @@ export function withEdits(src: string, hits: Ref<Hit[]>): string {
   return text;
 }
 
-// The hits whose edits leave a program that checks: all of them when they do together, else each
-// that does alone.
+// The hits whose edits leave a program that checks: all of them when they do together, else
+// bisected in halves so passing groups are confirmed in O(log n) checks.
 /** @throws {Error | IoError} */
 function confirmed(
   entry: string,
   manifest: string | undefined,
   src: string,
   hits: Hit[],
+  shared: Mut<Session | undefined>,
 ): Hit[] {
-  if (hits.length === 0 || checks(entry, manifest, withEdits(src, hits)))
-    return hits;
-  // ponytail: one more check per hit once any fails; split the hits in halves if files with many
-  // false candidates make this slow.
-  let passing = new Set<usize>();
-  for (let i: usize = 0; i < hits.length; i++)
-    if (
-      checks(
-        entry,
-        manifest,
-        withEdits(src, hits.slice(i as i64, (i + 1) as i64)),
-      )
-    )
-      passing.add(i);
-  return hits.filter((_h, i) => passing.has(i as usize));
+  if (hits.length === 0) return hits;
+  if (checks(entry, manifest, withEdits(src, hits), shared)) return hits;
+  if (hits.length === 1) return [];
+  const mid = hits.length >> 1;
+  const left = confirmed(
+    entry,
+    manifest,
+    src,
+    hits.slice(0, mid as i64),
+    shared,
+  );
+  const right = confirmed(
+    entry,
+    manifest,
+    src,
+    hits.slice(mid as i64),
+    shared,
+  );
+  return left.concat(right);
 }
 
 // Whether the program at `entry` checks with `text` in place of that file's.
@@ -272,18 +299,23 @@ function checks(
   entry: string,
   manifest: string | undefined,
   text: string,
+  shared: Mut<Session | undefined>,
 ): boolean {
   let open = new Map<string, string>();
   open.set(entry, text);
-  let session = cachedSession();
+  let session =
+    replace<Session | undefined>(shared, undefined) ?? cachedSession();
   session.checkCache = false;
+  session.ownership = undefined;
   let looked: string[] = [];
+  const queries = new Queries(entry, manifest, open, true);
   try {
-    new Queries(entry, manifest, open, true).checked(
-      session,
-      looked,
-      undefined,
-    );
+    let prepared = queries.prepared(session, looked);
+    let saved = cachedSession();
+    saved.checkCache = false;
+    saved.std = replace(prepared.compilation.session.std, saved.std);
+    shared = saved;
+    queries.checkedPrepared(prepared);
     return true;
   } catch (e) {
     if (e instanceof CompileError) return false;

@@ -2430,7 +2430,9 @@ class Interpreter<H extends ComptimeHost> {
           from as UnionType,
         );
         if (n !== undefined) return retag(this.host.tables.typing, n, from, to);
-        return this.unsupported("comptime.unsupportedExpression", e, [e.kind]);
+        return this.unsupported("comptime.unsupportedExpression", e, [
+          expressionKind(e.kind),
+        ]);
       }
       const held: Value = {
         kind: "member",
@@ -2598,13 +2600,50 @@ class Interpreter<H extends ComptimeHost> {
         for (const p of e.props) {
           if (p.kind === "property" && typeof p.key === "string") {
             const v = this.expr(f, p.value);
-            fields.set(p.key, v);
+            const rawField =
+              typeof type === "string"
+                ? undefined
+                : this.host.tables.typing.field(type, p.key)?.type;
+            if (rawField !== undefined) {
+              const fieldType = this.host.tables.typing.lower(rawField);
+              const rawFrom = this.metType(f, p.value);
+              const from =
+                rawFrom === undefined
+                  ? undefined
+                  : this.host.tables.typing.lower(rawFrom);
+              const to = deref(this.host.tables.typing, fieldType);
+              const converted =
+                this.turnedChecked(v, to, span(p.value)) ??
+                retag(this.host.tables.typing, v, from, fieldType);
+              fields.set(p.key, converted);
+            } else fields.set(p.key, v);
           } else if (p.kind === "shorthand") {
             const local = this.inst(f).locals.get(p)!;
             if (!this.frames[f]!.locals.has(local))
               throw stopped("comptime.runtimeValue", [p.name], span(p));
-            const held = this.frames[f]!.locals.get(local);
-            fields.set(p.name, held);
+            const raw = this.frames[f]!.locals.get(local);
+            const rawField =
+              typeof type === "string"
+                ? undefined
+                : this.host.tables.typing.field(type, p.name)?.type;
+            const fieldType =
+              rawField === undefined
+                ? undefined
+                : this.host.tables.typing.lower(rawField);
+            const held =
+              isPlace(raw) && !mutable(this.host.tables.typing, fieldType)
+                ? this.read(raw)
+                : raw;
+            if (fieldType !== undefined) {
+              const from = this.host.tables.typing.lower(
+                this.host.tables.arenas.localOf(local).type,
+              );
+              const to = deref(this.host.tables.typing, fieldType);
+              const converted =
+                this.turnedChecked(held, to, span(p)) ??
+                retag(this.host.tables.typing, held, from, fieldType);
+              fields.set(p.name, converted);
+            } else fields.set(p.name, held);
           } else return this.unsupported("comptime.unsupportedThisProperty", p);
         }
         return { kind: "record", type: type as ObjectType, fields };
@@ -2659,7 +2698,9 @@ class Interpreter<H extends ComptimeHost> {
           return this.refuse("comptime.refusedUnsafe", e);
         return this.expr(f, e.expr);
       default:
-        return this.unsupported("comptime.unsupportedExpression", e, [e.kind]);
+        return this.unsupported("comptime.unsupportedExpression", e, [
+          expressionKind(e.kind),
+        ]);
     }
   }
 
@@ -3181,6 +3222,16 @@ class Interpreter<H extends ComptimeHost> {
     if (callee.kind === "member") {
       const self = this.receiver(f, callee.object);
       if (isShort(self)) return short();
+      if (
+        (callee.name === "push" ||
+          callee.name === "set" ||
+          callee.name === "add") &&
+        !callee.optional &&
+        !e.optional
+      ) {
+        const fast = this.mutateCollection(f, callee, self, e);
+        if (fast.done) return fast.value;
+      }
       let held = this.readValue(self);
       if (held === null && (callee.optional || e.optional)) return short();
       if (isPointer(held)) return this.pointerCall(f, callee.name, held, e);
@@ -3270,6 +3321,123 @@ class Interpreter<H extends ComptimeHost> {
     return called !== undefined
       ? this.refuse("comptime.refusedNamed", e, [called])
       : this.refuse("comptime.refusedThisCall", e);
+  }
+
+  // Mutates an Array (`push`) or Map/Set (`set`/`add`) in place without cloning the collection.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private mutateCollection(
+    this: Mut<this>,
+    f: usize,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+    self: Ref<Place>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+  ): { done: boolean; value: Value } {
+    const target = this.peekCollection(self);
+    if (target === undefined) return { done: false, value: undefined };
+    if (callee.name === "push" && target.kind === "items") {
+      let added: Value[] = [];
+      if (this.host.tables.spreadArgs.has(e.args[0]!)) {
+        const gathered = this.valueOf(f, e.args[0]!);
+        const from = this.typeOf(f, e.args[0]!);
+        const into = this.typeOf(f, callee.object);
+        if (isItems(gathered))
+          for (const x of this.gathered(gathered.items, from, into))
+            added.push(copyValue(x));
+      } else added.push(this.expr(f, e.args[0]!));
+      this.pushInPlace(target.place, added);
+      return { done: true, value: undefined };
+    }
+    if (
+      (callee.name === "set" || callee.name === "add") &&
+      target.kind === "table" &&
+      target.tableType !== undefined
+    ) {
+      let args: Value[] = [];
+      for (const a of e.args) args.push(this.expr(f, a));
+      const k: Value = args.shift();
+      const v: Value = args.shift();
+      const keyType = this.host.tables.typing.rec(target.tableType!).key;
+      const name = this.keyName(k, keyType);
+      const keyVal = this.keyValue(k);
+      this.putInPlace(target.place, name, keyVal, v);
+      return { done: true, value: copyPlace(self) };
+    }
+    return { done: false, value: undefined };
+  }
+
+  private peekOnce(this: Mut<this>, p: Ref<Place>): Peeked {
+    let found: Peeked = { kind: "other" };
+    if (p.of === "local")
+      this.frames[p.frame]!.locals.update(p.local, (v: Mut<Value>) => {
+        found = peekTarget(v, p.path, 0);
+      });
+    else if (p.of === "temp")
+      this.frames[p.frame]!.temps.update(p.index, (v: Mut<Value>) => {
+        found = peekTarget(v, p.path, 0);
+      });
+    return found;
+  }
+
+  // Resolves a place to a local/temp holding an Array or Map/Set without cloning it.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private peekCollection(
+    this: Mut<this>,
+    p: Ref<Place>,
+  ):
+    | { place: Place; kind: "items" | "table"; tableType: MapType | undefined }
+    | undefined {
+    let cur = copyPlace(p);
+    while (cur.of === "local" || cur.of === "temp") {
+      const found = this.peekOnce(cur);
+      if (found.kind === "through") {
+        let at = found.place;
+        for (const step of found.rest) at = this.extend(at, copyStep(step));
+        cur = at;
+        continue;
+      }
+      if (found.kind === "items")
+        return { place: cur, kind: "items", tableType: undefined };
+      if (found.kind === "table")
+        return { place: cur, kind: "table", tableType: found.tableType };
+      return undefined;
+    }
+    return undefined;
+  }
+
+  private pushInPlace(this: Mut<this>, p: Ref<Place>, added: Value[]): void {
+    if (p.of === "local")
+      pushIn(this.frames[p.frame]!.locals, p.local, p.path, 0, added);
+    else if (p.of === "temp")
+      pushIn(this.frames[p.frame]!.temps, p.index, p.path, 0, added);
+  }
+
+  private putInPlace(
+    this: Mut<this>,
+    p: Ref<Place>,
+    name: string,
+    keyVal: Value,
+    val: Value,
+  ): void {
+    if (p.of === "local")
+      putEntryIn(
+        this.frames[p.frame]!.locals,
+        p.local,
+        p.path,
+        0,
+        name,
+        keyVal,
+        val,
+      );
+    else if (p.of === "temp")
+      putEntryIn(
+        this.frames[p.frame]!.temps,
+        p.index,
+        p.path,
+        0,
+        name,
+        keyVal,
+        val,
+      );
   }
 
   // A Map's or a Set's method, on the table `self` holds; `get` and the arrays of entries hand
@@ -3829,12 +3997,13 @@ class Interpreter<H extends ComptimeHost> {
       e.op === "=" &&
       this.host.tables.typing.optionRef(this.inst(f).types.get(e.target)) !==
         undefined;
-    const at = this.place(f, e.target, undefined, whole);
     if (e.op === "=") {
       const v = this.expr(f, e.value);
+      const at = this.place(f, e.target, undefined, whole);
       this.write(at, copyValue(v));
       return [at, v];
     }
+    const at = this.place(f, e.target, undefined, whole);
     const op = e.op.slice(0, -1);
     const old = this.read(at);
     if (op === "&&" || op === "||" || op === "??") {
@@ -4544,7 +4713,10 @@ class Interpreter<H extends ComptimeHost> {
     if ((op === "/" || op === "%") && b === 0n)
       this.panic("Division by zero", at);
     if (op === "**" && b < 0n) this.panic("Exponent must be non-negative", at);
-    if ((op === "**" || op === "<<") && tooBig(op, a, b))
+    if (
+      ((op === "**" || op === "<<") && tooBig(op, a, b)) ||
+      (op === ">>" && b < 0n && tooBig("<<", a, -b))
+    )
       throw stopped("comptime.tooLarge", [], span(at));
     switch (op) {
       case "+":
@@ -5185,6 +5357,165 @@ function putIn<K>(
   });
 }
 
+type Peeked =
+  | { kind: "items" }
+  | { kind: "table"; tableType: MapType }
+  | { kind: "through"; place: Place; rest: Step[] }
+  | { kind: "other" };
+
+function peekTarget(v: Ref<Value>, path: Ref<Step[]>, i: usize): Peeked {
+  if (isPlace(v)) {
+    let rest: Step[] = [];
+    for (let j = i; j < path.length; j++) rest.push(copyStep(path[j]!));
+    return { kind: "through", place: copyPlace(v), rest };
+  }
+  if (isMember(v)) return peekTarget(v.value, path, i);
+  if (i === path.length) {
+    if (isItems(v)) return { kind: "items" };
+    if (isTable(v)) return { kind: "table", tableType: v.type };
+    return { kind: "other" };
+  }
+  const step = copyStep(path[i]!);
+  if (step.kind === "field" && isRecord(v)) {
+    for (const [name, x] of v.fields)
+      if (name === step.name) return peekTarget(x, path, i + 1);
+  }
+  if (step.kind === "element" && isItems(v)) {
+    const at = toIndex(step.index);
+    if (at < v.items.length) return peekTarget(v.items[at], path, i + 1);
+  }
+  return { kind: "other" };
+}
+
+function pushAt(
+  held: Value,
+  path: Ref<Step[]>,
+  i: usize,
+  added: Value[],
+): Value {
+  if (isMember(held))
+    return {
+      kind: "member",
+      type: held.type,
+      value: pushAt(held.value, path, i, added),
+    };
+  if (i === path.length) {
+    if (isItems(held)) {
+      let items = added;
+      items.reverse();
+      while (items.length > 0) held.items.push(items.pop()!);
+      held.storage = undefined;
+    }
+    return held;
+  }
+  const step = copyStep(path[i]!);
+  if (step.kind === "field" && isRecord(held)) {
+    pushIn(held.fields, step.name, path, i + 1, added);
+    return held;
+  }
+  if (step.kind === "element" && isItems(held)) {
+    const at = toIndex(step.index);
+    let taken = held.items.splice(at as i64, 1, null);
+    const old = taken.pop() ?? null;
+    held.items[at] = pushAt(old, path, i + 1, added);
+    return held;
+  }
+  return held;
+}
+
+function pushIn<K>(
+  held: Mut<Map<K, Value>>,
+  key: K,
+  path: Ref<Step[]>,
+  i: usize,
+  added: Value[],
+): void {
+  let box: Value[][] = [added];
+  held.update(key, (x: Mut<Value>) => {
+    x = pushAt(replace<Value>(x, null), path, i, box.pop()!);
+  });
+}
+
+function putEntryAt(
+  held: Value,
+  path: Ref<Step[]>,
+  i: usize,
+  name: string,
+  keyVal: Value,
+  val: Value,
+): Value {
+  if (isMember(held))
+    return {
+      kind: "member",
+      type: held.type,
+      value: putEntryAt(held.value, path, i, name, keyVal, val),
+    };
+  if (i === path.length) {
+    if (isTable(held)) {
+      const was = held.entries.get(name);
+      const key: Value = was !== undefined ? copyValue(was[0]) : keyVal;
+      held.entries.set(name, [key, val]);
+    }
+    return held;
+  }
+  const step = copyStep(path[i]!);
+  if (step.kind === "field" && isRecord(held)) {
+    putEntryIn(held.fields, step.name, path, i + 1, name, keyVal, val);
+    return held;
+  }
+  if (step.kind === "element" && isItems(held)) {
+    const at = toIndex(step.index);
+    let taken = held.items.splice(at as i64, 1, null);
+    const old = taken.pop() ?? null;
+    held.items[at] = putEntryAt(old, path, i + 1, name, keyVal, val);
+    return held;
+  }
+  return held;
+}
+
+function putEntryIn<K>(
+  held: Mut<Map<K, Value>>,
+  key: K,
+  path: Ref<Step[]>,
+  i: usize,
+  name: string,
+  keyVal: Value,
+  val: Value,
+): void {
+  let box: [Value, Value][] = [[keyVal, val]];
+  held.update(key, (x: Mut<Value>) => {
+    const [kv, v] = box.pop()!;
+    x = putEntryAt(replace<Value>(x, null), path, i, name, kv, v);
+  });
+}
+
+function expressionKind(kind: string): string {
+  switch (kind) {
+    case "arrow":
+      return "closure";
+    case "function":
+      return "function";
+    case "class":
+      return "class";
+    case "await":
+      return "await";
+    case "jsx":
+      return "JSX";
+    case "import":
+      return "dynamic import";
+    case "meta":
+      return "import.meta";
+    case "super":
+      return "super";
+    case "spread":
+      return "spread";
+    case "sequence":
+      return "comma";
+    default:
+      return kind;
+  }
+}
+
 function copyStep(s: Ref<Step>): Step {
   return s.kind === "field"
     ? { kind: "field", name: s.name }
@@ -5492,8 +5823,10 @@ function retag(
   given: Type | undefined,
   wanted: Type | undefined,
 ): Value {
-  const from = unionNamed(typing, given);
-  const to = unionNamed(typing, wanted);
+  const lowGiven = given === undefined ? undefined : typing.lower(given);
+  const lowWanted = wanted === undefined ? undefined : typing.lower(wanted);
+  const from = unionNamed(typing, lowGiven);
+  const to = unionNamed(typing, lowWanted);
   // A `Mut` held in a field stays the place it points at.
   if (isPlace(value)) return value;
   // An Option of a reference that isn't empty is what the reference points to, as a reference is.
@@ -5878,16 +6211,19 @@ export function memberOf(
   value: Ref<Value>,
   union: UnionType,
 ): Type {
-  const lent = typing.optionRef(union);
+  const lowered = typing.lower(union);
+  const target =
+    kindOf(typing, lowered) === "union" ? (lowered as UnionType) : union;
+  const lent = typing.optionRef(target);
   if (lent !== undefined && !empty(value)) {
     const to = typing.rec(lent).to;
     return kindOf(typing, to) === "union"
       ? memberOf(typing, value, to as UnionType)
       : to;
   }
-  const m = membersOf(typing, union);
+  const m = membersOf(typing, target);
   if (isMember(value) && m.includes(value.type)) return value.type;
-  if (isMember(value)) return memberOf(typing, payload(value), union);
+  if (isMember(value)) return memberOf(typing, payload(value), target);
   const v = value;
   if (v === null) return "null";
   if (isItems(v))
@@ -5901,12 +6237,12 @@ export function memberOf(
   if (isTable(v))
     return m.includes(v.type) ? v.type : firstOfKind(typing, m, "map");
   if (isRecord(v)) {
-    const into = typing.membersFor(v.type, union);
+    const into = typing.membersFor(v.type, target);
     if (into.length > 0) return into[0]!;
     assert(false, "internal error: a record no member of its union holds");
   }
   if (isVariant(v)) {
-    const into = typing.membersFor(v.type, union);
+    const into = typing.membersFor(v.type, target);
     if (into.length > 0) return into[0]!;
     assert(false, "internal error: a variant no member of its union holds");
   }
