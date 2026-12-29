@@ -34,6 +34,8 @@ import {
   type ModuleValue,
   type Tables,
   type Value,
+  defaultCheckFloor,
+  checkStack,
 } from "./compilation.fsh";
 import { linkErrors } from "./links.fsh";
 import {
@@ -2555,6 +2557,7 @@ function checkAll(
   module: boolean,
 ): { checked: Checked; parts: CheckerParts } {
   let tables = newTables(compilation);
+  tables.checkFloor = defaultCheckFloor();
   let decls = newDeclarations();
   let program: Stmt[] = [];
   let top: TopLevel | undefined = undefined;
@@ -7833,6 +7836,10 @@ class Checker
   /** @throws {CompileError} */
   checkBody(this: Mut<this>, id: InstanceId): void {
     if (this.done.has(id)) return;
+    const bodySpan = this.tables.arenas.bodyOf(
+      this.tables.arenas.instanceOf(id).body,
+    );
+    checkStack(this.tables.checkFloor, bodySpan.start, bodySpan.end);
     if (this.marksWait(id)) {
       this.asWritten(id);
       if (this.done.has(id)) return;
@@ -14490,6 +14497,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   /** @throws {CompileError} */
   statement(this: Mut<this>, written: Ref<Stmt>): Facts | undefined {
+    checkStack(this.cx.tables.checkFloor, written.start, written.end);
     return this.control().statement(written);
   }
 

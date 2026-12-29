@@ -46,6 +46,11 @@ import { Cells } from "./cells.fsh";
 import { Invocation } from "./invocation.fsh";
 import { Glue } from "./glue.fsh";
 
+// Strips generic, lifted, and module-disambiguation suffixes from a class name for display.
+function printedClassName(name: string): string {
+  return name.replace(/[@<].*$/, "").replace(/-fsh\d+$/, "");
+}
+
 // The kinds of JSON value a type can start with, a bit each, as fsh_json_kind in the runtime gives
 // them for a byte.
 const JSON_OBJECT: usize = 1;
@@ -839,7 +844,7 @@ export class Rendering<H extends CodegenHost> {
         : this.host.objectJsonFields(object, as);
     if (r.kind === "class" && this.errorClass(t as ClassType))
       return this.errorTree(v, t as ClassType, fields, next);
-    const name = r.kind === "class" ? r.name.replace(/[@<].*$/, "") : "";
+    const name = r.kind === "class" ? printedClassName(r.name) : "";
     const embedded =
       r.kind === "class"
         ? this.glueCode().embeddedField(t as ClassType)
@@ -918,7 +923,7 @@ export class Rendering<H extends CodegenHost> {
       return [x, f.type] as const;
     };
     const node = this.host.temp();
-    const line2 = `${node} = call ptr @fsh_rt_insp_error(ptr ${this.host.cString(this.host.tables.typing.rec(t).name.replace(/[@<].*$/, ""))}, ptr ${read(this.host, "name")[0]}, ptr ${read(this.host, "message")[0]})`;
+    const line2 = `${node} = call ptr @fsh_rt_insp_error(ptr ${this.host.cString(printedClassName(this.host.tables.typing.rec(t).name))}, ptr ${read(this.host, "name")[0]}, ptr ${read(this.host, "message")[0]})`;
     this.host.emit(line2);
     // A JsError's JS value is left out, as printing one isn't supported yet.
     const shown = fields.filter(
@@ -1043,10 +1048,10 @@ export class Rendering<H extends CodegenHost> {
       this.host.emit(
         `${node} = call ptr @fsh_rt_insp_list(i32 ${this.host.tables.typing.rec(embedded.type).set ? 5 : 4}, i64 ${size})`,
       );
-      const line2 = `call void @fsh_rt_insp_named(ptr ${node}, ptr ${this.host.cString(this.host.tables.typing.rec(t as ClassType).name.replace(/[@<].*$/, ""))})`;
+      const line2 = `call void @fsh_rt_insp_named(ptr ${node}, ptr ${this.host.cString(printedClassName(this.host.tables.typing.rec(t as ClassType).name))})`;
       this.host.emit(line2);
     } else {
-      const line3 = `${node} = call ptr @fsh_rt_insp_object(ptr ${this.host.cString(r.kind === "class" ? r.name.replace(/[@<].*$/, "") : "")})`;
+      const line3 = `${node} = call ptr @fsh_rt_insp_object(ptr ${this.host.cString(r.kind === "class" ? printedClassName(r.name) : "")})`;
       this.host.emit(line3);
     }
     for (const f of fields) {

@@ -1,4 +1,4 @@
-import type { Tables } from "./compilation.fsh";
+import { checkStack, type Tables } from "./compilation.fsh";
 import assert from "std:assert";
 import {
   bodyOf,
@@ -2345,6 +2345,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Checks a statement, at whose end the temporaries it made are dropped.
   /** @throws {CompileError} */
   statement(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, s: Ref<Stmt>): void {
+    checkStack(cx.tables.checkFloor, s.start, s.end);
     const mark = this.undroppedTemporaries.length;
     this.statementIn(cx, s);
     this.dropTemporaries(cx, mark, s.end);
@@ -3313,6 +3314,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     consume?: Consumer,
     discarded = false,
   ): void {
+    checkStack(cx.tables.checkFloor, e.start, e.end);
     this.exprIn(cx, e, consume, discarded);
     if (this.leavesTemporary(cx, e, consume)) this.keepTemporary(cx, e);
     // A getter or a setter that throws raises where it is read or written.
