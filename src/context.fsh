@@ -948,6 +948,7 @@ export interface Context {
     action: string,
     setter: boolean,
   ): void;
+  keptOrRead(this: Mut<this>, given: Ref<Expr>): Type;
   // Whether `this` may change here. A closure changing it changes it where it was made.
   /** @throws {CompileError} */
   exprsChangesThis(

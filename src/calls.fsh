@@ -1558,6 +1558,36 @@ export class Calls<C extends Context> {
         );
       throw refused;
     }
+    if (!target.js) {
+      let mutArgs: usize[] = [];
+      {
+        const bodyParams = this.ctx.view().arenas.bodyOf(targetId).params;
+        let offset: usize = 0;
+        if (bodyParams.length > 0) {
+          const firstPat = bodyParams[0]!.pattern.clone();
+          if (firstPat.kind === "ident" && firstPat.name === "this") offset = 1;
+        }
+        for (let i: usize = 0; i < e.args.length && i < argTypes.length; i++) {
+          const pi = i + offset;
+          if (pi >= bodyParams.length) break;
+          const pt = bodyParams[pi]!.type.clone();
+          if (pt !== undefined && pt.kind === "ref" && pt.name === "Mut")
+            mutArgs.push(i);
+        }
+      }
+      for (const i of mutArgs) {
+        const kept = this.ctx.keptOrRead(e.args[i]!);
+        if (kept === argTypes[i]!) continue;
+        const unfolded = this.typing().unfold(kept);
+        const kr =
+          typeof unfolded === "string"
+            ? undefined
+            : recOf(this.typing(), unfolded);
+        if (kr?.kind === "object" || kr?.kind === "class") {
+          argTypes[i] = kept;
+        }
+      }
+    }
     const instance = this.ctx.instantiate(
       targetId,
       e.typeArgs,
