@@ -216,9 +216,18 @@ static void fsh_tls_system_load(void) {
   if (fsh_tls_system) SSL_CTX_set_default_verify_paths(fsh_tls_system);
 }
 
-// A BIO over a string's bytes.
+// A BIO holding a copy of a string's bytes (an owning memory BIO, since FSH_OPEN's view for a
+// packed small string lives on this frame's stack).
 static BIO *fsh_tls_bio(fsh_str *pem) {
-  return BIO_new_mem_buf(pem->bytes, (int)pem->length);
+  FSH_OPEN(pem);
+  if (pem->length < 0 || pem->length > INT_MAX) return NULL;
+  BIO *bio = BIO_new(BIO_s_mem());
+  if (!bio) return NULL;
+  if (pem->length > 0 && BIO_write(bio, pem->bytes, (int)pem->length) != (int)pem->length) {
+    BIO_free(bio);
+    return NULL;
+  }
+  return bio;
 }
 
 static fsh_str *fsh_tls_said(const char *text) {
@@ -423,7 +432,7 @@ static SSL_CTX *fsh_tls_server(fsh_str *cert, fsh_str *key, const char **why) {
   }
   *why = NULL;
   BIO *bio = fsh_tls_bio(cert);
-  X509 *leaf = PEM_read_bio_X509(bio, NULL, NULL, NULL);
+  X509 *leaf = bio ? PEM_read_bio_X509(bio, NULL, NULL, NULL) : NULL;
   if (!leaf || !SSL_CTX_use_certificate(ctx, leaf)) *why = "the TLS 'cert' holds no PEM certificate";
   X509_free(leaf);
   X509 *more;
@@ -433,7 +442,7 @@ static SSL_CTX *fsh_tls_server(fsh_str *cert, fsh_str *key, const char **why) {
   BIO_free(bio);
   if (!*why) {
     bio = fsh_tls_bio(key);
-    EVP_PKEY *pkey = PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL);
+    EVP_PKEY *pkey = bio ? PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL) : NULL;
     BIO_free(bio);
     if (!pkey || !SSL_CTX_use_PrivateKey(ctx, pkey)) *why = "the TLS 'key' holds no PEM private key";
     else if (!SSL_CTX_check_private_key(ctx)) *why = "the TLS 'key' isn't the private key of the 'cert' certificate";
@@ -541,11 +550,11 @@ int64_t fsh_rt_crypto_digest(int64_t which, const uint8_t *key, int64_t key_leng
   unsigned int n = 0;
   int ok = 0;
   switch (which) {
-    case 0: ok = EVP_Digest(data, (size_t)length, out, &n, EVP_sha256(), NULL) == 1 && n == 32; break;
-    case 1: ok = HMAC(EVP_sha256(), key, (int)key_length, data, (size_t)length, out, &n) != NULL && n == 32; break;
-    case 2: ok = rounds > 0 && rounds <= INT_MAX && PKCS5_PBKDF2_HMAC((const char *)key, (int)key_length, data, (int)length, (int)rounds, EVP_sha256(), 32, out) == 1; break;
-    case 3: ok = EVP_Digest(data, (size_t)length, out, &n, EVP_md5(), NULL) == 1 && n == 16; break;
-    case 4: ok = EVP_Digest(data, (size_t)length, out, &n, EVP_sha1(), NULL) == 1 && n == 20; break;
+    case 0: ok = length >= 0 && EVP_Digest(data, (size_t)length, out, &n, EVP_sha256(), NULL) == 1 && n == 32; break;
+    case 1: ok = key_length >= 0 && key_length <= INT_MAX && length >= 0 && HMAC(EVP_sha256(), key, (int)key_length, data, (size_t)length, out, &n) != NULL && n == 32; break;
+    case 2: ok = key_length >= 0 && key_length <= INT_MAX && length >= 0 && length <= INT_MAX && rounds > 0 && rounds <= INT_MAX && PKCS5_PBKDF2_HMAC((const char *)key, (int)key_length, data, (int)length, (int)rounds, EVP_sha256(), 32, out) == 1; break;
+    case 3: ok = length >= 0 && EVP_Digest(data, (size_t)length, out, &n, EVP_md5(), NULL) == 1 && n == 16; break;
+    case 4: ok = length >= 0 && EVP_Digest(data, (size_t)length, out, &n, EVP_sha1(), NULL) == 1 && n == 20; break;
   }
   ERR_clear_error();
   return ok;
@@ -559,6 +568,7 @@ static const EVP_MD *fsh_jwt_md(int64_t which) {
 
 // A PEM key of the kind the algorithm signs with: RSA, P-256 or Ed25519, or NULL.
 static EVP_PKEY *fsh_jwt_key(int64_t which, const uint8_t *key, int64_t length, int private) {
+  if (length < 0 || length > INT_MAX) return NULL;
   BIO *b = BIO_new_mem_buf(key, (int)length);
   if (b == NULL) return NULL;
   EVP_PKEY *k = private ? PEM_read_bio_PrivateKey(b, NULL, NULL, NULL) : PEM_read_bio_PUBKEY(b, NULL, NULL, NULL);
@@ -579,7 +589,7 @@ int64_t fsh_rt_crypto_sign(int64_t which, const uint8_t *key, int64_t key_length
   int64_t made = -1;
   if (which <= 2) {
     unsigned int n = 0;
-    if (HMAC(fsh_jwt_md(which), key, (int)key_length, data, (size_t)length, out, &n) != NULL) made = n;
+    if (key_length >= 0 && key_length <= INT_MAX && length >= 0 && HMAC(fsh_jwt_md(which), key, (int)key_length, data, (size_t)length, out, &n) != NULL) made = n;
     ERR_clear_error();
     return made;
   }
@@ -608,7 +618,7 @@ int64_t fsh_rt_crypto_verify(int64_t which, const uint8_t *key, int64_t key_leng
   if (which <= 2) {
     uint8_t mac[EVP_MAX_MD_SIZE];
     unsigned int n = 0;
-    int64_t ok = HMAC(fsh_jwt_md(which), key, (int)key_length, data, (size_t)length, mac, &n) != NULL && (int64_t)n == sig_length && CRYPTO_memcmp(mac, sig, n) == 0;
+    int64_t ok = key_length >= 0 && key_length <= INT_MAX && length >= 0 && HMAC(fsh_jwt_md(which), key, (int)key_length, data, (size_t)length, mac, &n) != NULL && (int64_t)n == sig_length && CRYPTO_memcmp(mac, sig, n) == 0;
     ERR_clear_error();
     return ok;
   }
@@ -683,7 +693,7 @@ int64_t fsh_rt_crypto_derive(int64_t kind, int64_t digest, const uint8_t *key, i
   int64_t ok = 0;
   if (kind == 0) {
     const EVP_MD *md = digest == 0 ? EVP_sha1() : digest == 1 ? EVP_sha256() : digest == 2 ? EVP_sha384() : EVP_sha512();
-    ok = rounds > 0 && rounds <= INT_MAX && key_length <= INT_MAX && salt_length <= INT_MAX
+    ok = rounds > 0 && rounds <= INT_MAX && key_length >= 0 && key_length <= INT_MAX && salt_length >= 0 && salt_length <= INT_MAX
       && PKCS5_PBKDF2_HMAC((const char *)key, (int)key_length, salt, (int)salt_length, (int)rounds, md, (int)out_length, out) == 1;
   } else {
     EVP_KDF *kdf = EVP_KDF_fetch(NULL, "HKDF", NULL);
@@ -750,7 +760,7 @@ static int fsh_key_kind(EVP_PKEY *k) {
 
 // A PEM private key, or a public one when not private, of either kind; NULL otherwise.
 static EVP_PKEY *fsh_key_read(const uint8_t *pem, int64_t length, int private) {
-  BIO *b = length <= INT_MAX ? BIO_new_mem_buf(pem, (int)length) : NULL;
+  BIO *b = length >= 0 && length <= INT_MAX ? BIO_new_mem_buf(pem, (int)length) : NULL;
   if (b == NULL) return NULL;
   EVP_PKEY *k = private ? PEM_read_bio_PrivateKey(b, NULL, fsh_key_no_password, NULL) : PEM_read_bio_PUBKEY(b, NULL, fsh_key_no_password, NULL);
   BIO_free(b);

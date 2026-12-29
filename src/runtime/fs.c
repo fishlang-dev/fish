@@ -103,14 +103,20 @@ static int fsh_copy_file(const char *from, const char *to, int64_t mode) {
     close(in);
     return failure;
   }
-  int out = open(to, O_WRONLY | O_CREAT | O_CLOEXEC | (mode & 1 ? O_EXCL : 0), src.st_mode);
+  int created = 0;
+  int out = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, src.st_mode);
+  if (out >= 0) {
+    created = 1;
+  } else if (!(mode & 1) && errno == EEXIST) {
+    out = open(to, O_WRONLY | O_CREAT | O_CLOEXEC, src.st_mode);
+  }
   if (out < 0) {
     int failure = errno;
     close(in);
     return failure;
   }
   int failure = 0;
-  if (!(mode & 1)) {
+  if (!created) {
     if (fstat(out, &dst) != 0) failure = errno;
     else if (src.st_dev == dst.st_dev && src.st_ino == dst.st_ino) {
       close(in);
@@ -164,7 +170,7 @@ static int fsh_copy_file(const char *from, const char *to, int64_t mode) {
   close(in);
   // An interrupted close has still closed the descriptor, as libuv counts it.
   if (close(out) != 0 && errno != EINTR && !failure) failure = errno;
-  if (failure) unlink(to);
+  if (failure && created) unlink(to);
   return failure;
 }
 
