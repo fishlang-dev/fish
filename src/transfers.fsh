@@ -391,6 +391,8 @@ export class Transfers<H extends CodegenHost> {
         this.host.emit(line2);
         return this.outOfBlocks(v, type, to, site);
       }
+      if (this.host.moveOnly(type) && this.emptied(bare(e), type))
+        return this.outOfBlocks(v, type, to, site);
       const read = this.host.convert(v, type, to);
       return this.host.copied(read, to);
     }
@@ -478,9 +480,10 @@ export class Transfers<H extends CodegenHost> {
       let raw = this.takenFromTemporary(e, at, true);
       // The place left empty is the one `e` is, or the one its `!` or narrowing `as` reads.
       const from = this.movedPlace(at);
-      if (raw === undefined && from !== undefined && this.emptiable(from)) {
+      if (raw === undefined && from !== undefined && this.canEmpty(from)) {
         raw = this.host.known.get(e) ?? this.host.evaluate(e);
-        this.take(from, get2);
+        if (this.emptiable(from)) this.take(from, get2);
+        else this.emptied(from, get2);
       }
       if (raw !== undefined) {
         const out = this.host.convert(raw, get2, to!);
@@ -660,9 +663,10 @@ export class Transfers<H extends CodegenHost> {
       )
         break;
       const object = this.host.typeAt(link.object);
-      if (object === undefined || this.host.tables.typing.disposable(object))
-        return undefined;
-      const kind = this.host.kindOf(object);
+      if (object === undefined) return undefined;
+      const unfolded = this.host.tables.typing.unfold(object);
+      if (this.host.tables.typing.disposable(unfolded)) return undefined;
+      const kind = this.host.kindOf(unfolded);
       if (kind !== "object" && kind !== "class") return undefined;
       names.push(link.name);
       // A redundant `!` or a wrapper converting nothing reads the value its operand is, unless it
@@ -682,9 +686,23 @@ export class Transfers<H extends CodegenHost> {
     // The links are read as a type parameter's bound has them, and the temporary holds them as the
     // type it stands for does, so the path is followed through what each holder is stored as.
     let path: usize[] = [];
+    let steps: { holder: Type; path: usize[]; field: Type }[] = [];
+    let crossed = false;
     let field: Type = this.host.tables.typing.lower(type);
+    if (this.host.kindOf(field) === "recursive") {
+      crossed = true;
+      field = this.host.tables.typing.lower(
+        this.host.tables.typing.unfold(field),
+      );
+    }
     while (names.length > 0) {
       const name = names.pop()!;
+      if (this.host.kindOf(field) === "recursive") {
+        crossed = true;
+        field = this.host.tables.typing.lower(
+          this.host.tables.typing.unfold(field),
+        );
+      }
       const kind = this.host.kindOf(field);
       if (
         (kind !== "object" && kind !== "class") ||
@@ -694,9 +712,14 @@ export class Transfers<H extends CodegenHost> {
       const shape = field as ObjectType | ClassType;
       const found = this.host.tables.typing.field(shape, name);
       if (found === undefined) return undefined;
-      for (const i of this.host.tables.typing.fieldPath(shape, name))
-        path.push(i);
-      field = this.host.tables.typing.lower(found.type);
+      const stepPath = this.host.tables.typing.fieldPath(shape, name);
+      const nextField = this.host.tables.typing.lower(found.type);
+      if (!crossed) {
+        for (const i of stepPath) path.push(i);
+      } else {
+        steps.push({ holder: shape, path: stepPath, field: nextField });
+      }
+      field = nextField;
     }
     const placeType = this.host.typeAt(place)!;
     if (this.remakes(field, placeType)) return undefined;
@@ -723,21 +746,60 @@ export class Transfers<H extends CodegenHost> {
     this.host.known.delete(root);
     // A field held in a recursive type's block is read out of it, which leaves the block to free,
     // and one stored as a wider type leaves the parts the place isn't read with.
-    if (field !== this.host.tables.typing.lower(placeType)) {
-      const held = this.host.temp();
+    if (crossed) {
+      let atPtr = raw;
+      if (path.length > 0) {
+        atPtr = this.host.temp();
+        this.host.emit(
+          `${atPtr} = extractvalue ${this.host.llvm(type)} ${raw}, ${path.join(", ")}`,
+        );
+      }
+      for (let s: usize = 0; s < steps.length; s++) {
+        const next = this.host.temp();
+        const gepPath = steps[s]!.path.map((i) => `i32 ${i}`).join(", ");
+        this.host.emit(
+          `${next} = getelementptr ${this.host.llvm(steps[s]!.holder)}, ptr ${atPtr}, i32 0, ${gepPath}`,
+        );
+        if (
+          s + 1 < steps.length &&
+          this.host.kindOf(steps[s]!.field) === "recursive"
+        ) {
+          const block = this.host.temp();
+          this.host.emit(`${block} = load ptr, ptr ${next}`);
+          atPtr = block;
+        } else {
+          atPtr = next;
+        }
+      }
+      if (field !== this.host.tables.typing.lower(placeType)) {
+        const held = this.host.temp();
+        this.host.emit(`${held} = load ${this.host.llvm(field)}, ptr ${atPtr}`);
+        this.host.emit(
+          `store ${this.host.llvm(field)} zeroinitializer, ptr ${atPtr}`,
+        );
+        this.giveUpRest(held, field, placeType);
+      } else {
+        this.host.emit(
+          `store ${this.host.llvm(field)} zeroinitializer, ptr ${atPtr}`,
+        );
+      }
+    } else {
+      if (field !== this.host.tables.typing.lower(placeType)) {
+        const held = this.host.temp();
+        this.host.emit(
+          `${held} = extractvalue ${this.host.llvm(type)} ${raw}, ${path.join(", ")}`,
+        );
+        this.giveUpRest(held, field, placeType);
+      }
+      const left = this.host.temp();
       this.host.emit(
-        `${held} = extractvalue ${this.host.llvm(type)} ${raw}, ${path.join(", ")}`,
+        `${left} = insertvalue ${this.host.llvm(type)} ${raw}, ${this.host.llvm(field)} zeroinitializer, ${path.join(", ")}`,
       );
-      this.giveUpRest(held, field, placeType);
+      const held = this.host.pending.findIndex(
+        (p) => p.v === raw && p.type === type,
+      );
+      if (held >= 0) this.host.pending[held as usize]!.v = left;
     }
-    const left = this.host.temp();
-    this.host.emit(
-      `${left} = insertvalue ${this.host.llvm(type)} ${raw}, ${this.host.llvm(field)} zeroinitializer, ${path.join(", ")}`,
-    );
-    const held = this.host.pending.findIndex(
-      (p) => p.v === raw && p.type === type,
-    );
-    if (held >= 0) this.host.pending[held as usize]!.v = left;
     if (cast === undefined) return v;
     const to = this.host.typeAt(cast)!;
     const made = this.host.castAs(cast, v, placeType, to, true);
@@ -756,7 +818,9 @@ export class Transfers<H extends CodegenHost> {
   ): string {
     if (!this.keepsAll(from, to)) return this.resultAs(v, from, to, at);
     const out = this.host.convert(v, from, to);
-    this.freeBlocks(v, from, to);
+    if (this.leavesPart(from, to) && this.givesUp(from, to))
+      this.giveUpRest(v, from, to);
+    else this.freeBlocks(v, from, to);
     return out;
   }
 
@@ -1162,6 +1226,16 @@ export class Transfers<H extends CodegenHost> {
     );
   }
 
+  private canEmpty(this: Mut<this>, e: Ref<Expr>): boolean {
+    return (
+      this.emptiable(e) ||
+      (e.kind === "member" &&
+        this.host.cur().narrowedFields?.has(e) === true &&
+        this.host.lendable(e.object, false)) ||
+      (e.kind === "ident" && this.host.localAt(e) !== undefined)
+    );
+  }
+
   // The consumed place `given` reads its value out of, looking through assignments, `!`,
   // narrowing `as`, and wrappers that convert nothing.
   movedPlace<A extends Lifetime>(
@@ -1306,9 +1380,12 @@ export class Transfers<H extends CodegenHost> {
   givesUpBlocks(this: Mut<this>, from: Type, to: Type): boolean {
     return (
       this.host.tables.typing.optionRef(to) === undefined &&
-      this.unboxes(from, to) &&
-      (this.keepsAll(from, to) ||
-        crossesBlock(this.host.tables.typing, from, to, false))
+      ((this.unboxes(from, to) &&
+        (this.keepsAll(from, to) ||
+          crossesBlock(this.host.tables.typing, from, to, false))) ||
+        (this.keepsAll(from, to) &&
+          this.leavesPart(from, to) &&
+          this.givesUp(from, to)))
     );
   }
 
