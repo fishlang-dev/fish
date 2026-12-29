@@ -18,6 +18,7 @@ import {
   type RecursiveType,
   type Type,
   type Typing,
+  isLock,
   readsFrom,
 } from "./typing.fsh";
 import { isDyn } from "./context.fsh";
@@ -828,24 +829,91 @@ export class Arrays<H extends CodegenHost> {
         through,
         "i32",
         (cg) => {
-          const arg = (
+          const copyGuarded = (
+            cg: Mut<H>,
+            v: string,
+            type: Type,
+            cleanup?: (cg: Mut<H>) => void,
+          ): string => {
+            const r = cg.recOf(type);
+            if (r?.kind === "interior" && !isLock(r))
+              return copyGuarded(cg, v, r.of, cleanup);
+            if (r?.kind === "pattern")
+              return copyGuarded(cg, v, "string", cleanup);
+            if (r?.kind === "brand")
+              return copyGuarded(cg, v, r.base, cleanup);
+            if (
+              !cg.needsDrop(type) ||
+              type === "string" ||
+              type === "bigint" ||
+              r?.kind === "handle"
+            )
+              return cg.copied(v, type);
+            return new Statements(cg).copiedWhole(
+              v,
+              type as Exclude<Type, string>,
+              cleanup,
+            );
+          };
+          const loadArg = (
             cg: Mut<H>,
             p: string,
-            given: Type | undefined,
-          ): string[] => {
-            if (given === undefined) return [];
-            if (cg.isRef(given) && !cg.isRef(element)) return [`ptr ${p}`];
+            given: Type,
+            cleanup?: (cg: Mut<H>) => void,
+          ): { arg: string; copied?: string; type?: Type } => {
+            if (cg.isRef(given) && !cg.isRef(element))
+              return { arg: `ptr ${p}` };
             const v = cg.temp();
             cg.emit(`${v} = load ${cg.llvm(element)}, ptr ${p}`);
-            const copied2 = cg.copied(v, element);
-            return [`${cg.llvm(given)} ${cg.convert(copied2, element, given)}`];
+            const copied2 = copyGuarded(cg, v, element, cleanup);
+            const conv = cg.convert(copied2, element, given);
+            return {
+              arg: `${cg.llvm(given)} ${conv}`,
+              copied: conv,
+              type: given,
+            };
           };
           const takes = cg.tables.typing.rec(closure).params;
-          const part = takes.length > 0 ? takes[0]! : undefined;
-          const part2 = takes.length > 1 ? takes[1]! : undefined;
-          const args = [...arg(cg, "%a", part), ...arg(cg, "%b", part2)];
-          const slice2 = args.slice(0, cg.bodyAt(target).params.length as i64);
-          const invoke2 = new Transfers(cg).invoke(target, "%p", slice2)!;
+          const want = Math.min(
+            2,
+            Math.min(takes.length, cg.bodyAt(target).params.length),
+          );
+          let args: string[] = [];
+          let firstCopy: string | undefined = undefined;
+          let firstType: Type | undefined = undefined;
+          if (want > 0) {
+            const r0 = loadArg(cg, "%a", takes[0]!);
+            args.push(r0.arg);
+            firstCopy = r0.copied;
+            firstType = r0.type;
+          }
+          if (want > 1) {
+            const aCopy = firstCopy;
+            const aType = firstType;
+            let aSlot = "";
+            if (
+              aCopy !== undefined &&
+              aType !== undefined &&
+              cg.needsDrop(aType)
+            ) {
+              aSlot = cg.alloca(cg.llvm(aType));
+              cg.emit(`store ${cg.llvm(aType)} ${aCopy}, ptr ${aSlot}`);
+            }
+            const r1 = loadArg(
+              cg,
+              "%b",
+              takes[1]!,
+              aSlot !== ""
+                ? move (pad: Mut<H>) => {
+                    const av = pad.temp();
+                    pad.emit(`${av} = load ${pad.llvm(aType!)}, ptr ${aSlot}`);
+                    pad.dispose(av, aType!);
+                  }
+                : undefined,
+            );
+            args.push(r1.arg);
+          }
+          const invoke2 = new Transfers(cg).invoke(target, "%p", args)!;
           const line2 = `ret i32 ${new Arrays(cg).sign(invoke2, cg.tables.typing.rec(closure).returns)}`;
           cg.emit(line2);
         },
