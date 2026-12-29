@@ -704,6 +704,32 @@ function namesFixed(
 }
 
 // A generator's frame, everything it keeps between `next()` calls: its state, its parameters
+// Handles whose drop releases an OS or sync resource, so an awaited call's temporaries
+// holding one must live in the frame until the call finishes.
+const DROP_EFFECT_BLOCKS: string[] = [
+  "Permit",
+  "TaskScope",
+  "FileDescriptor",
+  "TcpListener",
+  "TcpStream",
+  "UnixListener",
+  "UnixStream",
+  "UdpSocket",
+];
+
+function holdsDropEffect(typing: Ref<Typing>, t: Type): boolean {
+  return typing.holdsPart(
+    t,
+    (u) => {
+      if (typeof u === "string") return false;
+      const r = typing.rec(u);
+      return r.kind === "block" && DROP_EFFECT_BLOCKS.includes(r.which);
+    },
+    false,
+    true,
+  );
+}
+
 // in order, the buffers its copied pointers live in, then its variables, loops, awaited futures and
 // matches' subjects.
 function frameOf(
@@ -800,7 +826,8 @@ function frameOf(
           held.some(
             (t) =>
               tables.typing.holdsMoveOnly(t) ||
-              tables.typing.changesWhenDropped(t),
+              tables.typing.changesWhenDropped(t) ||
+              holdsDropEffect(tables.typing, t),
           )
         )
           fields.push(heldField(tables.typing, held));
@@ -11309,11 +11336,17 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       this.outerChecker().numberRead(outside, at, read);
   }
 
-  // `e` is lent as an `unknown`, which one declared as a reference to it is as it is held.
-  lentUnknown(this: Mut<this>, e: Ref<Expr>): void {
+  // `e` is passed or lent as an `unknown`: one declared as `unknown` hands on its held value
+  // without extracting a narrowed number, and a reference to it keeps the value as held.
+  lentUnknown(this: Mut<this>, e: Ref<Expr>, lent: boolean): Type | undefined {
     const declared = this.declaredAs(e);
-    if (declared !== undefined && this.cx.kindOf(declared) === "ref")
+    if (declared === undefined) return undefined;
+    if (this.cx.tables.typing.isUnknown(declared)) {
       this.numberUnread(e.id);
+      return declared;
+    }
+    if (lent && this.cx.kindOf(declared) === "ref") this.numberUnread(e.id);
+    return undefined;
   }
 
   // The read at `at` doesn't take the number out: it asks only what kind of value it is, hands it on

@@ -4226,11 +4226,24 @@ export class Expressions<C extends Context> implements Union<C> {
     if (wants !== undefined && this.typing().rec(wants).mutable)
       this.expecting().lendsShared(e);
     if (
-      wants !== undefined &&
       (e.kind === "ident" || e.kind === "member") &&
-      this.typing().isUnknown(this.typing().rec(wants).to)
-    )
-      this.ctx.lentUnknown(e);
+      (this.typing().isUnknown(to) ||
+        (wants !== undefined &&
+          this.typing().isUnknown(this.typing().rec(wants).to)))
+    ) {
+      const held = this.ctx.lentUnknown(e, wants !== undefined);
+      const low = this.ctx.tables().typing.lower(type);
+      if (
+        held !== undefined &&
+        held !== type &&
+        (wants === undefined || low === "f64" || low === "f32")
+      ) {
+        if (e.kind === "member")
+          this.ctx.instance().narrowedFields?.delete(e);
+        this.ctx.types().set(e, held);
+        type = held;
+      }
+    }
     // Lent as a whole, an Option of a `Mut` is the slot it is in, as declared.
     if (wants !== undefined && this.ctx.exprsState.readShared.has(e.id)) {
       const slot = this.typing().rec(wants).to;

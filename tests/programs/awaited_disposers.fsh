@@ -655,3 +655,22 @@ async function main(): Promise<void> {
   const h = send(p.acquire().first());
   console.log(await h);
 }
+
+// case: permit_in_disposerless_object_kept_across_await
+// expect: held
+// expect: free
+class Slot {
+  constructor(private _permit: Permit) {}
+  n(): i64 {
+    return 7;
+  }
+}
+const g = shared({ sem: new Semaphore(1) });
+async function alook(_n: i64): Promise<string> {
+  await sleep(5);
+  return g.sem.tryAcquire() === null ? "held" : "free";
+}
+async function main(): Promise<void> {
+  console.log(await alook(new Slot(g.sem.tryAcquire()!).n()));
+  console.log(g.sem.tryAcquire() === null ? "held" : "free");
+}
