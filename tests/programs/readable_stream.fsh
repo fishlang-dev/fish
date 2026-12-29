@@ -1314,3 +1314,44 @@ async function main(): Promise<void> throws Error | TypeError {
   const r = closed.getReader();
   await r.read();
 }
+
+// case: readable_stream_concurrent_enqueue_close
+// A value enqueued concurrently with close() is either read by the consumer or refused by enqueue,
+// never silently dropped.
+// expect: lost 0
+async function main(): Promise<void> throws Error | TypeError {
+  let lost = 0;
+  for (let i = 0; i < 200; i++) {
+    const box = shared({
+      c: new Lock<ReadableStreamDefaultController<i64>[]>([]),
+      accepted: new Atomic<i64>(0),
+    });
+    const held = box.clone();
+    const stream = new ReadableStream<i64>({
+      start: (c: ReadableStreamDefaultController<i64>) => {
+        held.c.update((cs) => cs.push(c));
+      },
+    });
+    const enqBox = box.clone();
+    const clsBox = box.clone();
+    const t1 = spawn(async () => {
+      while (enqBox.c.update((cs) => cs.length === 0)) await sleep(0);
+      const c = enqBox.c.update((cs) => cs[0]!.clone());
+      c.enqueue(i);
+      enqBox.accepted.store(1);
+    });
+    const t2 = spawn(async () => {
+      while (clsBox.c.update((cs) => cs.length === 0)) await sleep(0);
+      const c = clsBox.c.update((cs) => cs[0]!.clone());
+      c.close();
+    });
+    let saw = false;
+    for await (const x of stream) {
+      if (x === i) saw = true;
+    }
+    try { await t1.join(); } catch (_e) {}
+    await t2;
+    if (box.accepted.load() === 1 && !saw) lost++;
+  }
+  console.log("lost", lost);
+}

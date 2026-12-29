@@ -883,3 +883,90 @@ async function main(): Promise<void> throws IoError | ZlibError | Error | ZipErr
   console.log("same bytes:", same);
   rmSync(dir, { recursive: true });
 }
+// case: zip_strips_special_mode_bits
+// Setuid and setgid bits in Unix external attributes are masked off on extract.
+// expect: dir-special 0 dir-perm 493
+// expect: file-special 0 file-perm 493
+import { crc32, extract, ZipError } from "std:zip";
+import { lstatSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+function put(out: Mut<u8[]>, n: i64, size: i64) {
+  let left = n;
+  for (let i = 0; i < size; i++) {
+    out.push((left % 256) as u8);
+    left = left / 256;
+  }
+}
+
+function appendBytes(out: Mut<u8[]>, src: Ref<u8[]>) {
+  for (const b of src) out.push(b);
+}
+
+async function main(): Promise<void> throws IoError | ZipError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-zip-"));
+  const items: { name: string; body: u8[]; ext: i64 }[] = [
+    { name: "sub/", body: [], ext: (0o042755 << 16) },
+    { name: "sub/tool", body: new TextEncoder().encode("hi"), ext: (0o104755 << 16) },
+  ];
+  let out: u8[] = [];
+  let offsets: i64[] = [];
+  for (const it of items) {
+    offsets.push(out.length as i64);
+    const name = new TextEncoder().encode(it.name);
+    const sum = crc32(it.body.clone());
+    put(out, 0x04034b50, 4);
+    put(out, 20, 2);
+    put(out, 0, 2);
+    put(out, 0, 2);
+    put(out, 0, 2);
+    put(out, 0x21, 2);
+    put(out, sum, 4);
+    put(out, it.body.length as i64, 4);
+    put(out, it.body.length as i64, 4);
+    put(out, name.length as i64, 2);
+    put(out, 0, 2);
+    appendBytes(out, name);
+    appendBytes(out, it.body);
+  }
+  const cdAt = out.length as i64;
+  for (let i: usize = 0; i < items.length; i++) {
+    const it = items[i]!.clone();
+    const name = new TextEncoder().encode(it.name);
+    const sum = crc32(it.body.clone());
+    put(out, 0x02014b50, 4);
+    put(out, (3 << 8) | 20, 2);
+    put(out, 20, 2);
+    put(out, 0, 2);
+    put(out, 0, 2);
+    put(out, 0, 2);
+    put(out, 0x21, 2);
+    put(out, sum, 4);
+    put(out, it.body.length as i64, 4);
+    put(out, it.body.length as i64, 4);
+    put(out, name.length as i64, 2);
+    put(out, 0, 2);
+    put(out, 0, 2);
+    put(out, 0, 2);
+    put(out, 0, 2);
+    put(out, it.ext, 4);
+    put(out, offsets[i]!, 4);
+    appendBytes(out, name);
+  }
+  const cdSize = (out.length as i64) - cdAt;
+  put(out, 0x06054b50, 4);
+  put(out, 0, 4);
+  put(out, items.length as i64, 2);
+  put(out, items.length as i64, 2);
+  put(out, cdSize, 4);
+  put(out, cdAt, 4);
+  put(out, 0, 2);
+  const dest = join(dir, "out");
+  await extract(out, dest);
+  const dm = lstatSync(join(dest, "sub")).mode;
+  const fm = lstatSync(join(dest, "sub", "tool")).mode;
+  console.log("dir-special", dm & 0o7000, "dir-perm", dm & 0o777);
+  console.log("file-special", fm & 0o7000, "file-perm", fm & 0o777);
+  rmSync(dir, { recursive: true });
+}

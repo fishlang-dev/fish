@@ -1601,3 +1601,81 @@ function is(x: Ref<A | B>): x is B { return x.k === "p"; }
 @noPanic
 function g(x: Ref<A | B>): i64 { if (is(x)) return x.b; return x.a; }
 function main() { const n: "p" | "q" = "p"; const a: A = { k: n, a: 4 }; console.log(g(a)); }
+// case: nopanic_call_unknown
+// error: @noPanic
+@noPanic
+function f(cb: () => i64): i64 {
+  return cb();
+}
+function main() { console.log(f(() => 1)); }
+
+// case: nopanic_tagged_template
+// error: @noPanic
+function tag(strings: TemplateStringsArray, ..._values: i64[]): i64 { return strings.length as i64; }
+@noPanic
+function f(): i64 {
+  return tag`hello`;
+}
+function main() { console.log(f()); }
+
+// case: nopanic_setter
+// error: @noPanic
+class Box {
+  v: i64 = 0;
+  set val(x: i64) { this.v = x; }
+}
+@noPanic
+function f(b: Mut<Box>): void {
+  b.val = 1;
+}
+function main() { let b = new Box(); f(b); console.log(b.v); }
+
+// case: nopanic_bigint_power
+// error: @noPanic
+@noPanic
+function f(a: bigint, b: bigint): bigint {
+  return a ** b;
+}
+function main() { console.log(f(2n, 3n)); }
+
+// case: nopanic_using_panics
+// error: @noPanic
+class Guard {
+  [Symbol.dispose]() { panic("boom"); }
+}
+@noPanic
+function f(): void {
+  using _g = new Guard();
+}
+function main() { f(); }
+
+// case: nopanic_drop_caught
+// error: @noPanic
+class Boom {
+  [Symbol.dispose]() { panic("drop"); }
+}
+@noPanic
+function f(): i64 {
+  try {
+    throw new Boom();
+  } catch (_e) {
+    return 1;
+  }
+}
+function main() { console.log(f()); }
+
+// case: nopanic_rem_minus_one
+// error: @noPanic
+@noPanic
+function f(a: i64): i64 {
+  return a % -1;
+}
+function main() { console.log(f(5)); }
+
+// case: nopanic_method_by_zero
+// error: @noPanic
+@noPanic
+function f(a: i64, b: i64): i64 {
+  return a.wrappingDiv(b);
+}
+function main() { console.log(f(4, 2)); }

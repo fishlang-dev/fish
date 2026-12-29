@@ -101,3 +101,30 @@ async function main(): Promise<void> {
   const d = await app.handle(new Request("http://h/x", { method: "DELETE", headers: form, body: "token=" + token.clone() }));
   console.log(a.status, b.status, c.status, d.status);
 }
+// case: csrf_bearer_only_exemption
+// Only a non-empty Bearer authorization header is exempt from CSRF checks; Basic or bare "Bearer "
+// still requires a valid CSRF token.
+// expect: basic 403 empty-bearer 403 bearer 200
+import { session } from "std:session";
+import { csrf } from "std:csrf";
+
+async function main(): Promise<void> {
+  let app = new Router();
+  app.use(session({ secret: "s" }));
+  app.use(csrf());
+  app.post("/save", async (_req) => new Response("ok"));
+
+  let hBasic = new Headers();
+  hBasic.set("authorization", "Basic dXNlcjpwYXNz");
+  const rBasic = await app.handle(new Request("http://h/save", { method: "POST", headers: hBasic }));
+
+  let hEmpty = new Headers();
+  hEmpty.set("authorization", "Bearer ");
+  const rEmpty = await app.handle(new Request("http://h/save", { method: "POST", headers: hEmpty }));
+
+  let hBearer = new Headers();
+  hBearer.set("authorization", "Bearer tok");
+  const rBearer = await app.handle(new Request("http://h/save", { method: "POST", headers: hBearer }));
+
+  console.log("basic", rBasic.status, "empty-bearer", rEmpty.status, "bearer", rBearer.status);
+}

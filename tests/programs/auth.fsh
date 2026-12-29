@@ -479,3 +479,46 @@ function main(): void throws JwtError {
     console.log("rsa", e.message);
   }
 }
+// case: auth_missing_iss_and_wrong_scheme
+// verifyJwt refuses a token with no iss claim when issuer is required, bearerAuth refuses Basic,
+// and basicAuth refuses Bearer.
+// expect: missing-iss issuer
+// expect: bearer-on-basic 401 true
+// expect: basic-on-bearer 401 true
+import { basicAuth, bearerAuth, signJwt, verifyJwt, JwtError } from "std:auth";
+import { testClient } from "std:testclient";
+
+type User = { name: string };
+
+async function main(): Promise<void> throws JwtError {
+  const secret = "a-string-secret-at-least-256-bits-long";
+  const noIss = signJwt({ sub: "u1" }, secret);
+  try {
+    verifyJwt<{ sub: string }>(noIss, secret, { algorithms: ["HS256"], issuer: "expected" });
+    console.log("missing-iss accepted");
+  } catch (e) {
+    console.log("missing-iss", e.code);
+  }
+
+  let bearer = new Router();
+  bearer.use(bearerAuth<User>({
+    async verifyToken(_t: string): Promise<User | null> { return { name: "ok" }; },
+  }));
+  bearer.get("/me", async (_req) => new Response("ok"));
+  let r1 = new Request("http://localhost/me");
+  r1.headers.set("authorization", "Basic Ym9iOnNlY3JldA==");
+  const bc = testClient(bearer);
+  const res1 = await bc.fetch(r1);
+  console.log("bearer-on-basic", res1.status, (res1.headers.get("www-authenticate") ?? "").startsWith("Bearer "));
+
+  let basic = new Router();
+  basic.use(basicAuth<User>({
+    async verifyLogin(_u: string, _p: string): Promise<User | null> { return { name: "ok" }; },
+  }));
+  basic.get("/me", async (_req) => new Response("ok"));
+  let r2 = new Request("http://localhost/me");
+  r2.headers.set("authorization", "Bearer t0k3n");
+  const cc = testClient(basic);
+  const res2 = await cc.fetch(r2);
+  console.log("basic-on-bearer", res2.status, (res2.headers.get("www-authenticate") ?? "").startsWith("Basic "));
+}

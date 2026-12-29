@@ -877,3 +877,11 @@ test("[fmt] width lays lines out to that column, in files and on stdin", () => {
   );
   done(top);
 });
+
+test("formatting a directory with no .fsh files exits 0 cleanly", () => {
+  const top = fresh();
+  const dir = files(top, "empty", [["README.md", "hello\n"]]);
+  ran(fmt(dir, ["."]), 0, "", "", "fmt on empty directory");
+  ran(fmt(dir, ["--check", "."]), 0, "", "", "fmt --check on empty directory");
+  done(top);
+});

@@ -132,3 +132,32 @@ function main() {
   const req = new Request("http://h/x");
   console.log(s.name, req.path);
 }
+// case: session_distinct_ids_and_sweep_boundary
+// Two new sessions receive distinct IDs, and MemoryStore sweeps sessions whose expiry equals now.
+// expect: distinct true
+// expect: swept 1
+import { MemoryStore, session } from "std:session";
+
+async function main(): Promise<void> {
+  let app = new Router();
+  app.use(session({ secret: "s" }));
+  app.get("/", async (req) => {
+    req.session.set("a", "1");
+    return new Response(req.session.id);
+  });
+  const r1 = await app.handle(new Request("http://h/"));
+  const r2 = await app.handle(new Request("http://h/"));
+  const id1 = await r1.text();
+  const id2 = await r2.text();
+  console.log("distinct", id1 !== id2 && id1.length > 0 && id2.length > 0);
+  const m = new MemoryStore();
+  for (let i = 0; i < 1024; i++) m.save(String(i), new Map<string, string>(), 500, 0);
+  m.save("live", new Map<string, string>(), 1000, 500);
+  console.log("swept", m.size);
+}
+// case: session_empty_secret
+// panic: session() needs a secret to sign its cookie with
+import { session } from "std:session";
+async function main(): Promise<void> {
+  const _mw = session({ secret: "" });
+}

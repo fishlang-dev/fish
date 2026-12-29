@@ -617,3 +617,109 @@ function main(): void throws IoError {
   console.log("after consistent", same);
   rmSync(dir, { recursive: true });
 }
+// case: kv_crash_checks
+// A logged page with a zeroed sector before a good commit record is rejected by its checksum,
+// a commit record with the wrong page count is rejected even with a valid checksum, and a store
+// whose commit failed refuses further operations until reopened.
+// expect: torn kept
+// expect: count kept
+// expect: failed true
+// expect: broken true
+import { KvStore } from "std:kv";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { crc32 } from "std:zlib";
+
+function putLE(buf: Mut<u8[]>, at: i64, value: i64, width: i64): void {
+  for (let i: i64 = 0; i < width; i++) buf[(at + i) as usize] = ((value >> (i * 8)) & 0xff) as u8;
+}
+
+function childFailCommit(path: string): void throws IoError {
+  using store = KvStore.open(path, { checkpointPages: 100 });
+  let failed = false;
+  try {
+    store.put("big", "x".repeat(40000));
+  } catch (_e) {
+    failed = true;
+  }
+  console.log("failed", failed);
+  let broken = false;
+  try {
+    store.get("a");
+  } catch (e) {
+    broken = e.message.includes("a commit failed while writing the log");
+  }
+  console.log("broken", broken);
+}
+
+function main(): void throws IoError {
+  if (process.argv.length > 2) {
+    childFailCommit(process.argv[2]);
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "fish-kv-"));
+
+  // 1. Torn sector in a logged page before a valid commit record.
+  const tornPath = join(dir, "torn");
+  {
+    using store = KvStore.open(tornPath);
+    store.put("a", "kept");
+  }
+  const tornBase = readFileSync(tornPath);
+  let walBytes: u8[] = [];
+  {
+    using store = KvStore.open(tornPath, { checkpointPages: 100 });
+    store.put("a", "lost");
+    walBytes = readFileSync(tornPath + "-wal");
+  }
+  // Zero one 512-byte sector inside the first logged page (past its 16-byte header).
+  let corrupted = walBytes.clone();
+  for (let i: usize = 16; i < 528; i++) corrupted[i] = 0 as u8;
+  writeFileSync(tornPath, tornBase);
+  writeFileSync(tornPath + "-wal", corrupted);
+  {
+    using store = KvStore.open(tornPath);
+    console.log("torn", store.get("a"));
+  }
+
+  // 2. Valid checksum on a commit record whose page count does not match pending pages.
+  const countPath = join(dir, "count");
+  {
+    using store = KvStore.open(countPath);
+    store.put("a", "kept");
+  }
+  const countBase = readFileSync(countPath);
+  let countWal: u8[] = [];
+  {
+    using store = KvStore.open(countPath, { checkpointPages: 100 });
+    store.put("a", "lost");
+    countWal = readFileSync(countPath + "-wal");
+  }
+  // Rewrite the final 16-byte commit record with an inflated page count and valid CRC-32.
+  const commitAt = (countWal.length as i64) - 16;
+  let commit = countWal.slice(commitAt, commitAt + 16);
+  putLE(commit, 8, 99, 8);
+  putLE(commit, 4, 0, 4);
+  const sum = crc32(commit.clone());
+  putLE(commit, 4, sum, 4);
+  for (let i: i64 = 0; i < 16; i++) countWal[(commitAt + i) as usize] = commit[i as usize];
+  writeFileSync(countPath, countBase);
+  writeFileSync(countPath + "-wal", countWal);
+  {
+    using store = KvStore.open(countPath);
+    console.log("count", store.get("a"));
+  }
+
+  // 3. Refusal after a failed commit (RLIMIT_FSIZE causes EFBIG on WAL write).
+  const failPath = join(dir, "fail");
+  {
+    using store = KvStore.open(failPath);
+    store.put("a", "kept");
+  }
+  const res = spawnSync("sh", ["-c", 'trap "" XFSZ; ulimit -f 16; "$0" "$1"', process.execPath, failPath]);
+  process.stdout.write(new TextDecoder().decode(res.stdout));
+
+  rmSync(dir, { recursive: true });
+}

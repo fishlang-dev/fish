@@ -348,3 +348,50 @@ async function main(): Promise<void> throws PostgresError | IoError | AbortError
   const n = await pool.execute("insert", [4]);
   console.log("pooled", n);
 }
+// case: postgres_tls_refusals
+// A Postgres server that refuses TLS (answering 'N' to SSLRequest) is rejected under both
+// sslmode=require and sslmode=verify-full.
+// expect: require refused true
+// expect: verify-full refused true
+// expect: ssl-requests 2
+import { Pool } from "std:postgres";
+
+async function fakeNoTls(listener: TcpListener, seen: shared<{ n: Atomic<i64> }>): Promise<void> {
+  while (true) {
+    try {
+      const conn = await listener.accept();
+      const s = seen.clone();
+      spawn(async () => {
+        try {
+          const req = await conn.read(8);
+          if (req.length === 8 && req[4] === 4 && req[5] === 210 && req[6] === 22 && req[7] === 47) {
+            s.n.add(1);
+            await conn.write([78 as u8]);
+          }
+          conn.shutdown("both");
+        } catch (_e) {}
+      });
+    } catch (_e) {
+      return;
+    }
+  }
+}
+
+async function main(): Promise<void> throws IoError {
+  const seen = shared({ n: new Atomic(0) });
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const port = listener.port;
+  spawn(fakeNoTls(listener, seen.clone()));
+
+  for (const mode of ["require", "verify-full"]) {
+    let refused = false;
+    try {
+      const pool = await Pool.connect(`postgres://u:p@127.0.0.1:${port}/db?sslmode=${mode}`);
+      await pool.close();
+    } catch (e) {
+      refused = e.message.includes("doesn't take TLS");
+    }
+    console.log(mode, "refused", refused);
+  }
+  console.log("ssl-requests", seen.n.load());
+}
