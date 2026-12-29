@@ -1165,14 +1165,19 @@ export class Statements<H extends CodegenHost> {
     this.host.emit(`br i1 %closing, label %${quit}, label %${go}`);
     this.host.startBlock(quit);
     if (close !== undefined) {
-      const dropped = this.onlyDropped();
-      const [passClose, leave] = [this.host.label(), this.host.label()];
-      this.host.emit(`br i1 ${dropped}, label %${leave}, label %${passClose}`);
+      const [bits, isDropping] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${bits} = and i32 %resumed.raw, ${DROPPING}`);
+      this.host.emit(`${isDropping} = icmp ne i32 ${bits}, 0`);
+      const [passClose, dropping] = [this.host.label(), this.host.label()];
+      this.host.emit(
+        `br i1 ${isDropping}, label %${dropping}, label %${passClose}`,
+      );
       this.host.startBlock(passClose);
       this.host.emit(`store i1 true, ptr ${close}`);
       this.host.emit(`br label %${go}`);
-      this.host.startBlock(leave);
-    } else if (lent !== undefined) {
+      this.host.startBlock(dropping);
+    }
+    if (lent !== undefined) {
       // One being dropped leaves what it borrows to its owner, as JavaScript does one it collects.
       const dropped = this.onlyDropped();
       const [closeBlk, leave] = [this.host.label(), this.host.label()];

@@ -1889,6 +1889,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       for (const loan of this.state.loans.values()) {
         if (!loan.mutable || !loan.holders.has(cur)) continue;
         if (narrow !== undefined) {
+          if (narrow.size === 0) continue;
           for (const field of narrow) places.add(`${loan.place}.${field}`);
         } else {
           places.add(loan.place);
@@ -1903,8 +1904,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (
         param !== undefined &&
         [...places].some((p) => this.rootOf(p) === param)
-      )
-        places.delete(`param ${i}`);
+      ) {
+        const prefix = `param ${i}`;
+        for (const p of [...places]) {
+          if (p === prefix || p.startsWith(`${prefix}.`)) places.delete(p);
+        }
+      }
     }
     return places;
   }

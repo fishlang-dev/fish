@@ -2859,10 +2859,12 @@ export class Expecting<C extends Context> {
             (f) => f.name === keys[i],
           )!.type,
         );
-      const u = this.ctx.tables().typing.unionType(held.slice());
-      const written = this.ctx.tables().typing.unfold(u);
+      const written = this.ctx.tables().typing.unionType(held.slice());
+      const unfolded = looksInside(p.props[i]!.value)
+        ? this.ctx.tables().typing.unfold(written)
+        : written;
       const ft = looksInside(p.props[i]!.value)
-        ? openedUnion(this.ctx.tables().typing, written, held)
+        ? openedUnion(this.ctx.tables().typing, unfolded, held)
         : written;
       this.refuseRebuilt(shapes, keys[i]!, ft, p.props[i]!.value);
       // Below a type parameter the field may be stored as more than its bound reads.
