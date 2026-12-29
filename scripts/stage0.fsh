@@ -147,12 +147,24 @@ export function stage0Digest(path: string): string throws IoError {
   if (bytes.length >= 32 && word(bytes, 0) === 0xfeedfacf) {
     const count = word(bytes, 16);
     let at: usize = 32;
+    let sigCount: usize = 0;
     for (let i: usize = 0; i < count && at + 16 <= bytes.length; i++) {
       const command = word(bytes, at);
       const size = word(bytes, at + 4);
       if (command === 0x1b && at + 24 <= bytes.length)
         for (let k: usize = 8; k < 24; k++) bytes[at + k] = 0;
-      if (command === 0x1d) end = word(bytes, at + 8);
+      if (command === 0x1d) {
+        sigCount += 1;
+        const dataoff = word(bytes, at + 8);
+        const datasize = word(bytes, at + 12);
+        if (
+          sigCount === 1 &&
+          dataoff <= bytes.length &&
+          datasize === bytes.length - dataoff
+        )
+          end = dataoff;
+        else end = bytes.length;
+      }
       if (size === 0) break;
       at += size;
     }

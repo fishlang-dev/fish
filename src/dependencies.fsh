@@ -23,7 +23,7 @@ import { tmpdir } from "std:os";
 import { fileURLToPath } from "std:url";
 import { gunzipSync } from "std:zlib";
 import { catalogued, CompileError } from "./diag.fsh";
-import { firstLine, git as run } from "./git.fsh";
+import { firstLine, git as run, gitWith, isLocalGit } from "./git.fsh";
 import {
   openIndex,
   registryUrl,
@@ -1010,6 +1010,17 @@ export function lockedRegistry(
   return found;
 }
 
+function safeCacheSegment(s: string): boolean {
+  return (
+    s !== "" &&
+    s !== "." &&
+    !s.includes("/") &&
+    !s.includes("\\") &&
+    !s.includes("..") &&
+    !s.includes("\0")
+  );
+}
+
 // The registry packages, straight from the lock and the cache, when the locked versions still fit
 // every range and each is already unpacked; undefined when the index has to be asked.
 /** @throws {CompileError | IoError} */
@@ -1028,12 +1039,19 @@ function fromLock(
     const { name, ranges } = queue.pop()!;
     const held = pinned.get(name);
     if (held === undefined) return undefined;
-    const dir = cachedCopy(url, name, held.version, held.checksum);
+    if (
+      !safeCacheSegment(name) ||
+      !safeCacheSegment(held.version) ||
+      !/^[0-9a-f]{64}$/.test(held.checksum)
+    )
+      return undefined;
     const version = parseVersion(held.version);
-    if (dir === undefined || version === undefined) return undefined;
+    if (version === undefined) return undefined;
     for (const r of ranges)
       if (!satisfies(version, parseRange(r)!)) return undefined;
     if (chosen.has(name)) continue;
+    const dir = cachedCopy(url, name, held.version, held.checksum);
+    if (dir === undefined) return undefined;
     chosen.set(name, dir);
     const listed = loadManifest(join(dir, MANIFEST)).dependencies;
     for (const d of listed) {
@@ -1101,7 +1119,7 @@ export function unpacked(index: Ref<Index>, entry: Ref<IndexEntry>): string {
   const url = index.dl
     .replaceAll("{name}", entry.name)
     .replaceAll("{version}", entry.text);
-  const archive = download(url);
+  const archive = download(url, index.url);
   if (
     createHash("sha256").update(archive.slice()).digest("hex") !== entry.sha256
   )
@@ -1166,10 +1184,25 @@ export function unpacked(index: Ref<Index>, entry: Ref<IndexEntry>): string {
   return realpathSync(dir);
 }
 
-// An archive's bytes: a file:// URL read directly, any other through curl, refused past the limit.
+function isLocalRegistry(indexUrl: string): boolean {
+  return !indexUrl.startsWith("sparse+") && isLocalGit(indexUrl);
+}
+
+function isLoopbackHttp(u: string): boolean {
+  const stripped = u.startsWith("sparse+") ? u.slice(7) : u;
+  return /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/.test(
+    stripped,
+  );
+}
+
+// An archive's bytes: a file:// URL read directly for local registries, any other through curl, refused past the limit.
 /** @throws {Error | IoError} */
-function download(url: string): Uint8Array {
+function download(url: string, indexUrl: string): Uint8Array {
   if (url.startsWith("file://")) {
+    if (!isLocalRegistry(indexUrl))
+      throw new Error(
+        `a remote registry can't download its archive from ${url}`,
+      );
     let path = "";
     try {
       path = fileURLToPath(url);
@@ -1195,6 +1228,14 @@ function download(url: string): Uint8Array {
   }
   if (!/^https?:\/\//.test(url))
     throw new Error(`its archive's URL ${url} isn't http, https or file`);
+  const allowHttp =
+    isLoopbackHttp(url) &&
+    (isLoopbackHttp(indexUrl) || isLocalRegistry(indexUrl));
+  if (url.startsWith("http://") && !allowHttp)
+    throw new Error(
+      `its archive's URL ${url} must use https (http is only allowed for loopback registries)`,
+    );
+  const proto = allowHttp ? "=https,http" : "=https";
   if (Bun.which("curl") === null)
     throw new Error(
       "downloading needs the curl command, which isn't on PATH; install curl",
@@ -1208,9 +1249,9 @@ function download(url: string): Uint8Array {
     "--show-error",
     "--location",
     "--proto",
-    "=https,http",
+    proto,
     "--proto-redir",
-    "=https,http",
+    proto,
     "--max-filesize",
     String(MAX_DOWNLOAD),
     "--max-time",
@@ -1420,8 +1461,9 @@ export function fetchGit(
     const work = mkdtempSync(join(repo, ".fetch-"));
     const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
     try {
-      const clone = run(
+      const clone = gitWith(
         work,
+        isLocalGit(url),
         "clone",
         "--quiet",
         "--no-checkout",
@@ -1539,7 +1581,14 @@ export function localDependency(
         throw new Error(
           `fetching '${git}' needs the git command, which isn't on PATH; install git`,
         );
-      const head = run(tmpdir(), "ls-remote", "--", git, "HEAD");
+      const head = gitWith(
+        tmpdir(),
+        isLocalGit(git),
+        "ls-remote",
+        "--",
+        git,
+        "HEAD",
+      );
       const said = new TextDecoder().decode(head.stdout).trim().split(/\s+/)[0];
       if (head.exitCode !== 0)
         throw new Error(

@@ -14,7 +14,7 @@ import {
   utimesSync,
 } from "std:fs";
 import { basename, dirname, join } from "std:path";
-import { firstLine, git } from "./git.fsh";
+import { firstLine, gitWith, isLocalGit } from "./git.fsh";
 import { validName, type Manifest } from "./manifest.fsh";
 import {
   compare,
@@ -299,7 +299,17 @@ function clone(url: string, base: string) {
     );
   mkdirSync(base, { recursive: true });
   const work = mkdtempSync(join(base, "clone-"));
-  const done = git(work, "clone", "--quiet", "--depth", "1", "--", url, ".");
+  const done = gitWith(
+    work,
+    isLocalGit(url),
+    "clone",
+    "--quiet",
+    "--depth",
+    "1",
+    "--",
+    url,
+    ".",
+  );
   if (done.exitCode !== 0) {
     rmSync(work, { recursive: true, force: true });
     throw new Error(
