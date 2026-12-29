@@ -7,9 +7,11 @@ import {
   type ObjectProp,
   type Pattern,
   type Span,
+  type Stmt,
   type TypeNode,
 } from "./parser.fsh";
 import { made } from "./match.fsh";
+import { category, literalValue } from "./narrow.fsh";
 import { fields, counted } from "./resolve.fsh";
 import {
   integerInfo,
@@ -1393,7 +1395,7 @@ export class Library<C extends Context> {
   ): Type {
     const innerId = this.ctx.closureBody(called);
     const named = this.elementPredicate(innerId);
-    if (named === undefined) return element;
+    if (named === undefined) return this.inferredPredicate(innerId, element);
     const narrowed = this.ctx.resolveWith(named.type, named.scope);
     if (narrowed === element) return element;
     if (!this.ctx.tables().typing.fits(narrowed, element)) {
@@ -1469,6 +1471,154 @@ export class Library<C extends Context> {
       type: p.type!,
       scope: new Map<string, Type>([...target.bindings]),
     };
+  }
+
+  // Infers a narrowed element type from a predicate arrow without an explicit `x is T`, when its
+  // body is a single test that narrows its first parameter (such as `x !== null`).
+  private inferredPredicate(
+    this: Mut<this>,
+    innerId: InstanceId,
+    element: Type,
+  ): Type {
+    const whole = recOf(this.typing(), element);
+    if (whole?.kind !== "union") return element;
+    const members: Type[] = whole.members.slice();
+    const arenas: Ref<Arenas> = this.ctx.view().arenas;
+    const inner = arenas.instanceOf(innerId);
+    const body = arenas.bodyOf(inner.body);
+    if (body.returnType !== undefined || body.params.length === 0)
+      return element;
+    const pattern: Ref<Pattern> = body.params[0]!.pattern;
+    if (pattern.kind !== "ident") return element;
+    const first = pattern.name;
+    let test: Expr | undefined =
+      body.closure?.value !== undefined
+        ? cloneExpr(body.closure!.value!)
+        : undefined;
+    if (test === undefined) {
+      const tree = arenas.treeOf(body.tree);
+      if (tree.length === 1) {
+        const stmt: Ref<Stmt> = tree[0]!;
+        if (stmt.kind === "return" && stmt.value !== undefined)
+          test = cloneExpr(stmt.value!);
+      }
+    }
+    if (test === undefined) return element;
+    const kept = this.inferredMembers(test, first, members, true);
+    if (
+      kept === undefined ||
+      kept.length === 0 ||
+      kept.length === members.length
+    )
+      return element;
+    return kept.length === 1
+      ? kept[0]!
+      : this.ctx.tables().typing.unionType(kept);
+  }
+
+  private inferredMembers(
+    this: Ref<this>,
+    e: Ref<Expr>,
+    param: string,
+    members: Ref<Type[]>,
+    positive: boolean,
+  ): Type[] | undefined {
+    const isNullish = (x: Ref<Expr>): boolean =>
+      x.kind === "null" || (x.kind === "ident" && x.name === "undefined");
+    const isParam = (x: Ref<Expr>): boolean =>
+      x.kind === "ident" && x.name === param;
+    if (isParam(e)) {
+      if (!positive) return undefined;
+      const kept = members.filter((m) => m !== "null");
+      return kept.length < members.length ? kept : undefined;
+    }
+    if (e.kind === "unary" && e.op === "!")
+      return this.inferredMembers(e.operand, param, members, !positive);
+    if (e.kind === "call" && e.args.length === 1 && isParam(e.args[0]!)) {
+      if (e.callee.kind === "ident" && e.callee.name === "Boolean") {
+        if (!positive) return undefined;
+        const kept = members.filter((m) => m !== "null");
+        return kept.length < members.length ? kept : undefined;
+      }
+      if (
+        e.callee.kind === "member" &&
+        e.callee.object.kind === "ident" &&
+        e.callee.object.name === "Array" &&
+        e.callee.name === "isArray"
+      )
+        return members.filter((m) => {
+          const isArr = recOf(this.typing(), m)?.kind === "array";
+          return positive ? isArr : !isArr;
+        });
+    }
+    if (e.kind !== "binary") return undefined;
+    if (e.op === "&&" || e.op === "||") {
+      const intersect = (e.op === "&&") === positive;
+      const left = this.inferredMembers(e.left, param, members, positive);
+      const right = this.inferredMembers(e.right, param, members, positive);
+      if (intersect) {
+        if (left === undefined) return right;
+        if (right === undefined) return left;
+        return left.filter((m) => right.includes(m));
+      }
+      if (left === undefined || right === undefined) return undefined;
+      return members.filter((m) => left.includes(m) || right.includes(m));
+    }
+    const eq = e.op === "===" || e.op === "==";
+    const neq = e.op === "!==" || e.op === "!=";
+    if (!eq && !neq) return undefined;
+    const wantEq = positive ? eq : !eq;
+    if (
+      (isParam(e.left) && isNullish(e.right)) ||
+      (isParam(e.right) && isNullish(e.left))
+    )
+      return members.filter((m) => (wantEq ? m === "null" : m !== "null"));
+    const typeofOf = (a: Ref<Expr>, b: Ref<Expr>): string | undefined =>
+      a.kind === "unary" &&
+      a.op === "typeof" &&
+      isParam(a.operand) &&
+      b.kind === "string"
+        ? b.value
+        : undefined;
+    const kind = typeofOf(e.left, e.right) ?? typeofOf(e.right, e.left);
+    if (kind !== undefined)
+      return members.filter((m) => {
+        const cat = category(this.typing(), m);
+        return wantEq ? cat === kind : cat !== kind;
+      });
+    let discName: string | undefined = undefined;
+    let lit: string | bigint | boolean | undefined = undefined;
+    if (
+      e.left.kind === "member" &&
+      !e.left.optional &&
+      isParam(e.left.object)
+    ) {
+      discName = e.left.name;
+      lit = literalValue(e.right);
+    } else if (
+      e.right.kind === "member" &&
+      !e.right.optional &&
+      isParam(e.right.object)
+    ) {
+      discName = e.right.name;
+      lit = literalValue(e.left);
+    }
+    if (discName !== undefined && lit !== undefined) {
+      const kept = members.filter((m) => {
+        const mr = recOf(this.typing(), m);
+        const f =
+          mr !== undefined
+            ? mr.fields.find((x) => x.name === discName)
+            : undefined;
+        if (f === undefined) return !wantEq;
+        const r = recOf(this.typing(), f.type);
+        if (r?.kind !== "literal") return true;
+        const same = r.value === lit;
+        return wantEq ? same : !same;
+      });
+      return kept.length < members.length ? kept : undefined;
+    }
+    return undefined;
   }
 
   // `sort()` orders numbers numerically, strings by UTF-16 code units, and tuples and instances as `<`

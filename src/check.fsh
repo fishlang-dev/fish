@@ -2958,6 +2958,8 @@ class Checker
   errors: CompileError[] = [];
   // Instances that never stop growing would be queued without end once their error is recovered.
   unending = false;
+  // Predicate calls narrowing `unknown` to `Record<string, unknown>`, checked once `unknown` closes.
+  unknownRecordPredicates: { type: Type; start: usize; end: usize }[] = [];
   // Errors a recorded mistake makes elsewhere: a use repeating why a class's `implements` claim
   // was refused, or a `try` that can't throw only because a function it calls failed before its
   // throws were known.
@@ -5364,6 +5366,7 @@ class Checker
     holds.push(...this.tables.typing.notesHeld(declared));
     this.tables.typing.closeUnknown(holds);
     this.unknownJson();
+    this.checkUnknownRecordPredicates();
     this.dynWrites();
     this.dynTested();
     this.tables.typing.layOutForCodegen();
@@ -5762,6 +5765,38 @@ class Checker
         at.start,
         at.end,
       );
+  }
+
+  // A type predicate narrowing `unknown` to `Record<string, unknown>` (`Map<string, unknown>`)
+  // panics at runtime on a parsed JSON object (`Map<string, Json>`) when `unknown` holds parsed
+  // JSON and no `Map<string, unknown>` member at all.
+  /** @throws {CompileError} */
+  private checkUnknownRecordPredicates(this: Mut<this>): void {
+    if (this.unknownRecordPredicates.length === 0) return;
+    const unknown: Type = this.tables.typing.unknownType();
+    const rec = this.tables.typing.recOf(unknown);
+    if (rec?.kind !== "union") return;
+    const members = rec.members.slice();
+    const hasJsonMap = members.some(
+      (m) => this.tables.typing.show(m) === "Map<string, Json>",
+    );
+    if (!hasJsonMap) return;
+    const entries = this.unknownRecordPredicates.slice();
+    for (const entry of entries) {
+      let gives = false;
+      for (const m of members)
+        if (this.tables.typing.unknownGives(m, entry.type)) {
+          gives = true;
+          break;
+        }
+      if (!gives)
+        throw new CompileError(
+          "E0101",
+          "a type predicate for 'Record<string, unknown>' can't match a parsed JSON object held in 'unknown'; narrow to 'Map<string, Json>' instead",
+          entry.start,
+          entry.end,
+        );
+    }
   }
 
   // A body whose parameters are kept even when unused: an export, an accessor, a signature, or a
@@ -11258,6 +11293,24 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       const given = this.held().types.get(call.args[index]!);
       let proves: Type[][] = [];
       if (yes && given !== undefined) {
+        const gRec = this.cx.tables.typing.recOf(given);
+        const gInner = gRec?.kind === "ref" ? gRec.to : given;
+        const gLow = this.cx.tables.typing.lower(gInner);
+        const tRec = this.cx.tables.typing.recOf(type);
+        const tVal =
+          tRec?.kind === "map" && tRec.key === "string"
+            ? this.cx.tables.typing.lower(tRec.value)
+            : undefined;
+        if (
+          this.cx.tables.typing.isUnknown(gLow) &&
+          tVal !== undefined &&
+          this.cx.tables.typing.isUnknown(tVal)
+        )
+          this.cx.unknownRecordPredicates.push({
+            type,
+            start: call.start,
+            end: call.end,
+          });
         const said = this.cx.tables.typing.toldApart(given, type);
         if (said !== undefined) proves.push(said.slice());
         const read =
