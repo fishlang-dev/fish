@@ -2496,3 +2496,17 @@ function main(): void {
   ({ x = 5 as LowR } = o);
   console.log(x);
 }
+
+// case: refinement_as_before_await_runs_first
+// error: E0801
+type ShortCode = string & MaxLength<3>;
+async function aid(s: string): Promise<string> {
+  console.log("should-not-run");
+  await sleep(1);
+  return s;
+}
+async function main(): Promise<void> {
+  const s = "toolong";
+  const out = `${s as ShortCode}${await aid(s)}`;
+  console.log(out);
+}

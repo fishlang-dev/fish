@@ -727,6 +727,8 @@ export class Coercion<C extends Context> {
         e.start,
         e.end,
       );
+    if (this.typing().rec(to).mutable && this.assignedSetter(e))
+      throw catalogued("E0206", "expr.lendThroughSetter", [], e.start, e.end);
     const through = this.typing().rec(to).mutable
       ? this.receivers().copied(e)
       : undefined;
@@ -786,6 +788,21 @@ export class Coercion<C extends Context> {
       this.receivers().changesUnder(e, "mutably borrow");
     }
     this.ctx.coercions().set(e, to);
+  }
+
+  // Whether `e` is or projects from an assignment to a setter, which has no field in memory to lend mutably.
+  private assignedSetter(e: Ref<Expr>): boolean {
+    if (e.kind === "assign") return this.ctx.held().setters.has(e.target);
+    if (
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "nonNull" ||
+      e.kind === "unsafe"
+    )
+      return this.assignedSetter(e.expr);
+    if (e.kind === "member" || e.kind === "index")
+      return this.assignedSetter(e.object);
+    return false;
   }
 
   // Whether `e` is a `Mut<unknown>` a check found to hold one of a union's members, `read`, each

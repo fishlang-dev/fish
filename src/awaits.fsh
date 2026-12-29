@@ -64,6 +64,7 @@ type Found = {
   effects: boolean;
   awaits: boolean;
   yields: boolean;
+  stopping: Set<usize>;
 };
 
 export function pausesBefore(
@@ -71,9 +72,16 @@ export function pausesBefore(
   awaits: boolean,
   yields: boolean,
   topics: Ref<Expr[]>,
+  stopping: Ref<Set<usize>>,
 ): Early[] {
   if (pipeOf(s) !== undefined) return [];
-  let found: Found = { early: [], effects: false, awaits, yields };
+  let found: Found = {
+    early: [],
+    effects: false,
+    awaits,
+    yields,
+    stopping: stopping.clone(),
+  };
   if (s.kind === "expr") statementExpr(found, s.expr);
   else if (s.kind === "let") {
     for (const d of s.declarations) {
@@ -90,7 +98,13 @@ export function pausesBefore(
   const out = beforePauses(found.early);
   let first: Early[] = [];
   for (const t of topics) {
-    let before: Found = { early: [], effects: false, awaits, yields };
+    let before: Found = {
+      early: [],
+      effects: false,
+      awaits,
+      yields,
+      stopping: stopping.clone(),
+    };
     reads(before, t, "topic");
     for (const x of out)
       if (x.kind === "pause" && x.e.end <= t.start)
@@ -220,7 +234,7 @@ function beforePauses(early: Ref<Early[]>): Early[] {
 }
 
 // Whether reading `e` runs nothing and waits for nothing, but for a getter.
-function pure(e: Ref<Expr>): boolean {
+function pure(e: Ref<Expr>, stopping: Ref<Set<usize>>): boolean {
   switch (e.kind) {
     case "ident":
     case "this":
@@ -231,17 +245,20 @@ function pure(e: Ref<Expr>): boolean {
     case "null":
       return true;
     case "unary":
-      return e.op !== "await" && e.op !== "delete" && pure(e.operand);
+      return (
+        e.op !== "await" && e.op !== "delete" && pure(e.operand, stopping)
+      );
     case "member":
-      return pure(e.object);
+      return pure(e.object, stopping);
     case "index":
-      return pure(e.object) && pure(e.index);
-    case "nonNull":
+      return pure(e.object, stopping) && pure(e.index, stopping);
     case "as":
+      return !stopping.has(e.id) && pure(e.expr, stopping);
+    case "nonNull":
     case "satisfies":
-      return pure(e.expr);
+      return pure(e.expr, stopping);
     case "binary":
-      return pure(e.left) && pure(e.right);
+      return pure(e.left, stopping) && pure(e.right, stopping);
     default:
       return false;
   }
@@ -277,9 +294,9 @@ function pauses(e: Ref<Expr>): boolean {
 }
 
 // Whether `e` only tells something about its operands, whose values aren't needed once it has.
-function tests(e: Ref<Expr>): boolean {
-  if (e.kind === "unary") return e.op === "typeof" && pure(e);
-  return e.kind === "binary" && TESTS.has(e.op) && pure(e);
+function tests(e: Ref<Expr>, stopping: Ref<Set<usize>>): boolean {
+  if (e.kind === "unary") return e.op === "typeof" && pure(e, stopping);
+  return e.kind === "binary" && TESTS.has(e.op) && pure(e, stopping);
 }
 
 const TESTS = new Set<string>([
@@ -318,7 +335,7 @@ function assigned(found: Mut<Found>, e: Ref<Expr>): void {
   // A write goes where the object is, never into a copy of it.
   const use: ReadUse =
     e.kind === "member" || e.kind === "index"
-      ? picks(e.object)
+      ? picks(e.object, found.stopping)
         ? "object"
         : "update"
       : "value";
@@ -327,7 +344,10 @@ function assigned(found: Mut<Found>, e: Ref<Expr>): void {
     visitExpr(found, e.object, use);
     visitExpr(found, e.index, "value");
   } else if (e.kind === "nonNull") assigned(found, e.expr);
-  else if (e.kind === "as" || e.kind === "satisfies") assigned(found, e.expr);
+  else if (e.kind === "as") {
+    assigned(found, e.expr);
+    if (found.stopping.has(e.id)) found.effects = true;
+  } else if (e.kind === "satisfies") assigned(found, e.expr);
   else visitExpr(found, e, "value");
 }
 
@@ -337,21 +357,24 @@ function visitExpr(
   use: ReadUse,
   method?: string,
 ): void {
-  if (use !== "value" && picks(e)) reads(found, e, pickedAs(use));
-  else if ((e.kind === "member" || e.kind === "index") && pure(e)) {
+  if (use !== "value" && picks(e, found.stopping)) reads(found, e, pickedAs(use));
+  else if ((e.kind === "member" || e.kind === "index") && pure(e, found.stopping)) {
     indexes(found, e);
     reads(found, e, use, undefined, method);
   } else if (e.kind === "ident") reads(found, e, use, undefined, method);
   else if (e.kind === "nonNull") visitExpr(found, e.expr, use, method);
-  else if (e.kind === "as" || e.kind === "satisfies")
-    visitExpr(found, e.expr, use, method);
+  else if (e.kind === "as") {
+    if (found.stopping.has(e.id))
+      visit(found, { of: "expr", node: e }, undefined);
+    else visitExpr(found, e.expr, use, method);
+  } else if (e.kind === "satisfies") visitExpr(found, e.expr, use, method);
   else visit(found, { of: "expr", node: e }, undefined);
 }
 
 // The indexes a path is read with, each before what it is read from is used: a pause may change one
 // while what it named stays where it is.
 function indexes(found: Mut<Found>, e: Ref<Expr>): void {
-  const inner = unwrapped(e);
+  const inner = unwrapped(e, found.stopping);
   if (inner.kind !== "member" && inner.kind !== "index") return;
   indexes(found, inner.object);
   if (inner.kind === "index") visitExpr(found, inner.index, "value");
@@ -374,24 +397,28 @@ function pickedAs(use: ReadUse): ReadUse {
 }
 
 // What `!`, `as` and `satisfies` are written on, or `e` itself.
-function unwrapped(e: Ref<Expr>): Ref<Expr> {
-  if (e.kind === "nonNull") return unwrapped(e.expr);
+function unwrapped<A extends Lifetime>(
+  e: Ref<Expr, A>,
+  stopping: Ref<Set<usize>>,
+): Ref<Expr, A> {
+  if (e.kind === "nonNull") return unwrapped(e.expr, stopping);
+  if (e.kind === "as" && stopping.has(e.id)) return e;
   const inner = innerOf(e);
-  return inner.id === e.id ? e : unwrapped(inner);
+  return inner.id === e.id ? e : unwrapped(inner, stopping);
 }
 
 // Whether `e` is a choice, or a path from one that only reads places.
-function picks(e: Ref<Expr>): boolean {
-  const inner = unwrapped(e);
+function picks(e: Ref<Expr>, stopping: Ref<Set<usize>>): boolean {
+  const inner = unwrapped(e, stopping);
   if (chooses(inner)) return true;
   if (inner.kind !== "member" && inner.kind !== "index") return false;
-  if (inner.kind === "index" && !pure(inner.index)) return false;
-  return picks(inner.object);
+  if (inner.kind === "index" && !pure(inner.index, stopping)) return false;
+  return picks(inner.object, stopping);
 }
 
 // A call borrows a copy of what a choice picks, but for `c ? a : b`, which lends it `a` or `b`.
 function argument(found: Mut<Found>, e: Ref<Expr>): void {
-  if (unwrapped(e).kind !== "conditional" && picks(e))
+  if (unwrapped(e, found.stopping).kind !== "conditional" && picks(e, found.stopping))
     reads(found, e, "picked");
   else visit(found, { of: "expr", node: e }, undefined);
 }
@@ -476,7 +503,7 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
     case "unary":
     case "yield":
       if (!pause(found, e)) {
-        if (tests(e)) {
+        if (tests(e, found.stopping)) {
           reads(found, e, "value");
           return;
         }
@@ -504,7 +531,7 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
       found.effects = false;
       return;
     case "binary":
-      if (tests(e)) {
+      if (tests(e, found.stopping)) {
         reads(found, e, "value");
         return;
       }
@@ -525,17 +552,21 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
     case "ident":
       reads(found, e, "value");
       return;
+    case "as":
+      visit(found, { of: "expr", node: e.expr }, undefined);
+      if (found.stopping.has(e.id)) found.effects = true;
+      return;
     case "member":
-      if (picks(e)) reads(found, e, "value");
-      else if (pure(e)) visitExpr(found, e, "value");
+      if (picks(e, found.stopping)) reads(found, e, "value");
+      else if (pure(e, found.stopping)) visitExpr(found, e, "value");
       else visitExpr(found, e.object, "object");
       return;
     case "index":
-      if (picks(e)) {
+      if (picks(e, found.stopping)) {
         reads(found, e, "value");
         return;
       }
-      if (pure(e)) {
+      if (pure(e, found.stopping)) {
         visitExpr(found, e, "value");
         return;
       }

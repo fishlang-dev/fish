@@ -510,3 +510,25 @@ function main() {
   const g = new Held<Low>(5 as Low);
   console.log(b.v, h.v, g.v);
 }
+
+// case: setter_assignment_lent_as_mut_refused
+// expect-error: E0207
+class Boxed {
+  n: i64;
+  constructor(n: i64) {
+    this.n = n;
+  }
+  set v(x: i64) {
+    this.n = x;
+  }
+}
+function take(b: Boxed) {
+  let x = 0;
+  (b.v = 1) as unknown;
+  x = 1;
+}
+function main() {
+  const b = new Boxed(0);
+  take(b);
+}
+
