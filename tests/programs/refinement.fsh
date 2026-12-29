@@ -1624,7 +1624,7 @@ function main(): void {
 }
 
 // case: refined_elements_lent_by_loop_through_mut
-// error: cannot mutably borrow the elements of 'b.xs' here: this call's argument holds '{ v: i64 & Range<0, 100> }[]' there, and what is written as '{ v: i64 }[]' may not be one
+// error: 250 is not an integer from 0 to 100, which 'i64 & Range<0, 100>' holds
 type Low = i64 & Range<0, 100>;
 function f(b: Mut<{ xs: { v: i64 }[] }>): void {
   for (const x of mut b.xs) x.v = 250;

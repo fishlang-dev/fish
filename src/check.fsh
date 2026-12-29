@@ -4116,9 +4116,15 @@ class Checker
     scope: Ref<Map<string, Type>>,
     t: Ref<TypeNode>,
   ): Type {
+    const selfType = this.tables.arenas.bodyOf(f).self?.type;
     const sight = this.resolver().signatureSight(f);
     const outer = this.resolver().enterSight(sight);
     try {
+      if (selfType !== undefined && !scope.has("this")) {
+        let withThis = copyScope(scope);
+        withThis.set("this", selfType);
+        return this.resolveIn(withThis, t);
+      }
       return this.resolveIn(scope, t);
     } finally {
       this.resolverState.sight = outer;

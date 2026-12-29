@@ -1201,7 +1201,7 @@ export class Library<C extends Context> {
         expectedReturn,
       );
     this.ctx.tables().typing.openThrows.add(signature);
-    if (name === "map" || name === "flatMap" || reducing)
+    if (name === "map" || reducing)
       this.ctx.tables().elementArrows.addId(callback.id);
     this.ctx.expect(callback, signature);
     if (name === "forEach") this.expecting().ignoresResult(callback);

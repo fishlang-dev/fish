@@ -1709,7 +1709,7 @@ function main() {
   it.next(5);
 }
 // case: generator_takes_a_choices_type_from_its_use
-// error: 'yield' isn't supported here yet
+// expect: 2
 function one(): i64 {
   return 1;
 }
@@ -1719,6 +1719,7 @@ function* g(some: boolean): Generator<i64, void, i64> {
 }
 function main() {
   let it = g(true);
+  it.next(0);
   it.next(0);
 }
 // case: generator_yields_closures

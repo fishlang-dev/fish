@@ -4708,7 +4708,12 @@ export class Coercion<C extends Context> {
     target: Type,
   ): boolean {
     if (!this.throughParam(e)) return false;
-    const tr = recOf(this.typing(), target);
+    const rawTarget = recOf(this.typing(), target);
+    const effTarget =
+      rawTarget?.kind === "param" && rawTarget.bound !== undefined
+        ? rawTarget.bound
+        : target;
+    const tr = recOf(this.typing(), effTarget);
     if (tr?.kind !== "object") return false;
     const own = this.keptOrRead(e);
     const raw = this.keptThrough(own);

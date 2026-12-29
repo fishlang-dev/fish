@@ -5619,6 +5619,7 @@ function main(): void {
   const first = out[0]!.clone();
   const second = m.get("a")!.clone();
   if (isI64(first) && isI64(second)) console.log(first, second);
+}
 
 // case: predicate_number_or_string_on_union_bounded_param
 // expect: yes yes no yes
