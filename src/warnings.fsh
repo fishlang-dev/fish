@@ -16,7 +16,9 @@ import { lostCopies } from "./lostcopies.fsh";
 import { staleCopies } from "./stalecopies.fsh";
 import { catalogued, CompileError, noted } from "./diag.fsh";
 import { isTrue } from "./flow.fsh";
+import { useful } from "./match.fsh";
 import { walk, type AnyNode, type MacroSite, type NodeSet } from "./nodes.fsh";
+import { cloneExpr, clonePattern } from "./rebuild.fsh";
 import { forEachChild, nodeIdOf } from "./walk.fsh";
 import type {
   Declarator,
@@ -88,7 +90,7 @@ function spanOfNode(n: Ref<AnyNode>): Span | undefined {
 // `exhaustive` are the checker's: the targets a `break` leaves, the loops a `continue` repeats and
 // the switches whose cases cover what they test.
 export function warnings(
-  tables: Ref<Tables>,
+  tables: Mut<Tables>,
   compiled: Ref<InstanceId[]>,
   required: (b: Ref<Body>) => boolean,
   signed: (b: Ref<Body>) => boolean,
@@ -124,7 +126,8 @@ export function warnings(
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
     const b = bodyOf(tables.arenas, i);
-    if (inStd(tables, b.start) || tables.generated.has(b)) continue;
+    if (i.retired === true || inStd(tables, b.start) || tables.generated.has(b))
+      continue;
     for (const [node, lid] of i.locals) {
       if (!tables.declarations.has(node.id)) continue;
       const l = tables.arenas.localOf(lid);
@@ -194,6 +197,7 @@ export function warnings(
       );
   }
   all = all.concat([...unreachable.values()]);
+  all = all.concat(unreachableArms(tables, compiled));
   all = all.concat(blockingCalls(tables, compiled));
   all = all.concat(deprecatedCalls(tables, compiled));
   all = all.concat(queriesInLoops(tables, compiled));
@@ -838,7 +842,8 @@ function unusedResults(
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
     const b = bodyOf(tables.arenas, i);
-    if (inStd(tables, b.start) || tables.generated.has(b)) continue;
+    if (i.retired === true || inStd(tables, b.start) || tables.generated.has(b))
+      continue;
     walk({ of: "stmts", node: statementsOf(tables.arenas, i) }, (n) => {
       if (
         n.of !== "stmt" ||
@@ -973,6 +978,78 @@ const EACH = new Set([
   "find",
   "findIndex",
 ]);
+
+// Warns on any `match` arm whose pattern is already covered by earlier unguarded arms.
+function unreachableArms(
+  tables: Mut<Tables>,
+  compiled: Ref<InstanceId[]>,
+): CompileError[] {
+  let seen = new Map<usize, { end: usize; reachable: boolean }>();
+  for (const id of compiled) {
+    const i = tables.arenas.instanceOf(id);
+    const b = bodyOf(tables.arenas, i);
+    if (i.retired === true || inStd(tables, b.start) || tables.generated.has(b))
+      continue;
+    let matches: Extract<Expr, { kind: "match" }>[] = [];
+    for (const s of statementsOf(tables.arenas, i))
+      collectMatches({ of: "stmt", node: s }, matches);
+    for (const m of matches) {
+      if (m.arms.length < 2) continue;
+      const patterns = tables.arenas.instanceOf(id).patterns;
+      const first = patterns.get(m.arms[0]!.pattern);
+      if (first === undefined) continue;
+      const subject = first.type;
+      let rows: Pattern[][] = [];
+      for (const arm of m.arms) {
+        if (!tables.generated.has(arm.pattern)) {
+          const hit =
+            rows.length === 0 ||
+            useful(
+              tables.typing,
+              tables.ids,
+              rows,
+              [clonePattern(arm.pattern)],
+              [subject],
+              tables.arenas.instanceOf(id).patterns,
+            );
+          const prev = seen.get(arm.pattern.start);
+          seen.set(arm.pattern.start, {
+            end: arm.pattern.end,
+            reachable: (prev?.reachable ?? false) || hit,
+          });
+        }
+        if (arm.guard === undefined) rows.push([clonePattern(arm.pattern)]);
+      }
+    }
+  }
+  let out: CompileError[] = [];
+  for (const [start, entry] of seen) {
+    if (!entry.reachable)
+      out.push(
+        catalogued("W0002", "warnings.unreachableArm", [], start, entry.end),
+      );
+  }
+  return out;
+}
+
+function collectMatches(
+  n: AnyNode,
+  out: Mut<Extract<Expr, { kind: "match" }>[]>,
+): void {
+  if (n.of === "expr") {
+    const e = n.node;
+    if (e.kind === "arrow" || e.kind === "function" || e.kind === "class")
+      return;
+    if (e.kind === "match") {
+      const copy = cloneExpr(e);
+      if (copy.kind === "match") out.push(copy);
+    }
+  } else if (n.of === "stmt") {
+    const s = n.node;
+    if (s.kind === "function" || s.kind === "class") return;
+  }
+  forEachChild(n, (c) => collectMatches(c, out));
+}
 
 // Finds the loops over query results under `n`; `made` are the queries the instance makes.
 function loopsIn(
