@@ -1188,7 +1188,9 @@ export class Receivers<C extends Context> {
       this.changesGetters(object, name, through);
     }
     // An element read through `?.` may be none, so it has no place to change.
-    const element = this.expecting().bare(object);
+    let element = this.expecting().bare(object);
+    while (element.kind === "nonNull")
+      element = this.expecting().bare(element.expr);
     if (element.kind === "index" && element.optional)
       throw catalogued(
         "E0212",
@@ -1713,7 +1715,13 @@ export class Receivers<C extends Context> {
       return "argument";
     const pointed = this.pointed(object);
     const kind = kindOf(this.typing(), pointed);
-    if (kind !== "array" && kind !== "map" && kind !== "fixed")
+    if (
+      kind !== "array" &&
+      kind !== "map" &&
+      kind !== "fixed" &&
+      kind !== "dyn" &&
+      kind !== "interface"
+    )
       return undefined;
     return copies ? "object" : undefined;
   }

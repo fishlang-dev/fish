@@ -1499,8 +1499,16 @@ export class Places<I extends Instance> {
   }
 
   // Whether a check found in a field what its storage never holds, as an instance's caller may
-  // store it: what reads the field there never runs.
-  neverHeld(this: Mut<this>, e: Ref<Expr>): boolean {
+  // store it, or a part below such a place: what reads there never runs.
+  neverHeld(this: Mut<this>, given: Ref<Expr>): boolean {
+    const e = this.seenThrough(given);
+    if (
+      e.kind === "member" &&
+      !this.instance.calls.has(e) &&
+      this.neverHeld(e.object)
+    )
+      return true;
+    if (e.kind === "index" && this.neverHeld(e.object)) return true;
     if (this.instance.narrowedFields?.has(e) !== true) return false;
     const held = this.heldAs(e);
     if (held === undefined) return false;
@@ -1532,6 +1540,7 @@ export class Places<I extends Instance> {
   // What a field read is stored as, in the type its holder is stored as.
   private heldAs(this: Mut<this>, e: Ref<Expr>): Type | undefined {
     if (e.kind !== "member") return undefined;
+    if (this.neverHeld(e.object)) return undefined;
     const reference = this.referenceKept(e);
     if (reference !== undefined) return this.typing.unfolded(reference);
     const within = this.stored(e.object);
@@ -1653,6 +1662,7 @@ export class Places<I extends Instance> {
     if (kept !== undefined && holders.length > 1)
       return this.inPayload(e) ? this.typeOf(e) : kept;
     const from = this.seenThrough(e.object);
+    if (this.neverHeld(from)) return this.typeOf(e);
     const within =
       holders.length === 1
         ? holders[0]!

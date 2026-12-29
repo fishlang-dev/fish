@@ -144,9 +144,9 @@ export function assignedNames(body: Ref<Stmt[]> | undefined): Set<string> {
 
 // The variables of the body around it an expression assigns, in a closure it makes or by itself.
 export function assignedIn(e: Ref<Expr>): string[] {
-  return [...collectAssigned({ of: "expr", node: e })].filter((name) =>
-    assignsOwnNode({ of: "expr", node: e }, name),
-  );
+  let out = new Set<string>();
+  collectFreeAssigned({ of: "expr", node: e }, new Set<string>(), out);
+  return [...out];
 }
 
 // Whether an expression names the variable `name` of the body around it.
@@ -163,41 +163,196 @@ export function closureAssigned(body: Ref<Stmt[]> | undefined): Set<string> {
     if (item.of === "expr" && item.node.kind === "arrow") {
       const n = item.node;
       // A name the function takes as a parameter, or declares, is its own.
-      if (Array.isArray(n.body)) {
-        for (const name of assignedNames(n.body)) {
-          if (
-            !n.params.some((p) => patternNames(p.pattern).includes(name)) &&
-            assignsOwn(n.body, name)
-          )
-            names.add(name);
-        }
-      } else {
-        for (const name of collectAssigned({ of: "expr", node: n.body })) {
-          if (
-            !n.params.some((p) => patternNames(p.pattern).includes(name)) &&
-            assignsOwnNode({ of: "expr", node: n.body }, name)
-          )
-            names.add(name);
-        }
-      }
+      let shadowed = new Set<string>();
+      for (const p of n.params)
+        for (const name of patternNames(p.pattern)) shadowed.add(name);
+      if (Array.isArray(n.body))
+        collectFreeAssigned({ of: "stmts", node: n.body }, shadowed, names);
+      else collectFreeAssigned({ of: "expr", node: n.body }, shadowed, names);
       return false;
     }
     if (item.of === "stmt" && item.node.kind === "function") {
       const n = item.node;
       if (n.body !== undefined) {
-        for (const name of assignedNames(n.body)) {
-          if (
-            !n.params.some((p) => patternNames(p.pattern).includes(name)) &&
-            assignsOwn(n.body, name)
-          )
-            names.add(name);
-        }
+        let shadowed = new Set<string>();
+        for (const p of n.params)
+          for (const name of patternNames(p.pattern)) shadowed.add(name);
+        collectFreeAssigned({ of: "stmts", node: n.body }, shadowed, names);
         return false;
       }
     }
     return true;
   });
   return names;
+}
+
+function addDeclaredNames(s: Ref<Stmt>, out: Mut<Set<string>>): void {
+  if (s.kind === "let") {
+    for (const x of s.declarations)
+      for (const n of patternNames(x.target)) out.add(n);
+  } else if (s.kind === "function") {
+    out.add(s.name);
+  } else if (s.kind === "class" && s.name !== null) {
+    out.add(s.name);
+  }
+}
+
+function withShadowedNames(
+  shadowed: Ref<Set<string>>,
+  added: Ref<string[]>,
+): Set<string> {
+  let next = shadowed.clone();
+  for (const n of added) next.add(n);
+  return next;
+}
+
+function withShadowedSet(
+  shadowed: Ref<Set<string>>,
+  added: Ref<Set<string>>,
+): Set<string> {
+  let next = shadowed.clone();
+  for (const n of added) next.add(n);
+  return next;
+}
+
+function collectFreeAssigned(
+  item: AnyNode,
+  shadowed: Ref<Set<string>>,
+  out: Mut<Set<string>>,
+): void {
+  if (item.of === "stmts") {
+    let added = new Set<string>();
+    for (const s of item.node) addDeclaredNames(s, added);
+    if (added.size > 0) {
+      const next = withShadowedSet(shadowed, added);
+      for (const s of item.node)
+        collectFreeAssigned({ of: "stmt", node: s }, next, out);
+      return;
+    }
+    for (const s of item.node)
+      collectFreeAssigned({ of: "stmt", node: s }, shadowed, out);
+    return;
+  }
+  if (item.of === "expr") {
+    const e = item.node;
+    if (e.kind === "assign" && e.target.kind === "ident") {
+      if (!shadowed.has(e.target.name)) out.add(e.target.name);
+    } else if (e.kind === "update" && e.operand.kind === "ident") {
+      if (!shadowed.has(e.operand.name)) out.add(e.operand.name);
+    } else if (e.kind === "destructure") {
+      for (const n of patternNames(e.pattern))
+        if (!shadowed.has(n)) out.add(n);
+    } else if (e.kind === "arrow" || e.kind === "function") {
+      let params: string[] = [];
+      for (const p of e.params) params.push(...patternNames(p.pattern));
+      const next =
+        params.length > 0 ? withShadowedNames(shadowed, params) : undefined;
+      forEachChild(item, (c) =>
+        collectFreeAssigned(c, next !== undefined ? next : shadowed, out),
+      );
+      return;
+    }
+  } else if (item.of === "stmt") {
+    const s = item.node;
+    if (s.kind === "function") {
+      let params: string[] = [];
+      for (const p of s.params) params.push(...patternNames(p.pattern));
+      const next =
+        params.length > 0 ? withShadowedNames(shadowed, params) : undefined;
+      forEachChild(item, (c) =>
+        collectFreeAssigned(c, next !== undefined ? next : shadowed, out),
+      );
+      return;
+    }
+    if (s.kind === "for" && s.init !== undefined) {
+      let added = new Set<string>();
+      addDeclaredNames(s.init, added);
+      if (added.size > 0) {
+        const next = withShadowedSet(shadowed, added);
+        forEachChild(item, (c) => collectFreeAssigned(c, next, out));
+        return;
+      }
+    }
+    if (s.kind === "forOf") {
+      if (s.left.kind === "let") {
+        let added = new Set<string>();
+        addDeclaredNames(s.left, added);
+        if (added.size > 0) {
+          const next = withShadowedSet(shadowed, added);
+          forEachChild(item, (c) => collectFreeAssigned(c, next, out));
+          return;
+        }
+      } else if (
+        s.left.kind === "ident" ||
+        s.left.kind === "array" ||
+        s.left.kind === "object"
+      ) {
+        for (const n of patternNames(s.left)) if (!shadowed.has(n)) out.add(n);
+      }
+    }
+    if (s.kind === "forIn" && s.left.kind === "let") {
+      let added = new Set<string>();
+      addDeclaredNames(s.left, added);
+      if (added.size > 0) {
+        const next = withShadowedSet(shadowed, added);
+        forEachChild(item, (c) => collectFreeAssigned(c, next, out));
+        return;
+      }
+    }
+    if (s.kind === "try" && s.param !== undefined) {
+      collectFreeAssigned({ of: "stmts", node: s.block }, shadowed, out);
+      if (s.handler !== undefined) {
+        const next = withShadowedNames(shadowed, patternNames(s.param));
+        collectFreeAssigned({ of: "stmts", node: s.handler }, next, out);
+      }
+      if (s.finalizer !== undefined)
+        collectFreeAssigned({ of: "stmts", node: s.finalizer }, shadowed, out);
+      return;
+    }
+  } else if (item.of === "classMember") {
+    const m = item.node;
+    if (
+      m.kind === "method" ||
+      m.kind === "constructor" ||
+      m.kind === "set"
+    ) {
+      let params: string[] = [];
+      for (const p of m.params) params.push(...patternNames(p.pattern));
+      const next =
+        params.length > 0 ? withShadowedNames(shadowed, params) : undefined;
+      forEachChild(item, (c) =>
+        collectFreeAssigned(c, next !== undefined ? next : shadowed, out),
+      );
+      return;
+    }
+  } else if (item.of === "objectProp") {
+    const p = item.node;
+    if (p.kind === "method" || p.kind === "set") {
+      let params: string[] = [];
+      for (const q of p.params) params.push(...patternNames(q.pattern));
+      const next =
+        params.length > 0 ? withShadowedNames(shadowed, params) : undefined;
+      forEachChild(item, (c) =>
+        collectFreeAssigned(c, next !== undefined ? next : shadowed, out),
+      );
+      return;
+    }
+  }
+  forEachChild(item, (c) => collectFreeAssigned(c, shadowed, out));
+}
+
+// All unshadowed variable names assigned within these statements in a single AST pass.
+export function freeAssignedNames(body: Ref<Stmt[]>): Set<string> {
+  let out = new Set<string>();
+  collectFreeAssigned({ of: "stmts", node: body }, new Set<string>(), out);
+  return out;
+}
+
+// All unshadowed variable names assigned within one statement in a single AST pass.
+export function freeAssignedNamesIn(s: Ref<Stmt>): Set<string> {
+  let out = new Set<string>();
+  collectFreeAssigned({ of: "stmt", node: s }, new Set<string>(), out);
+  return out;
 }
 
 function declaresStmt(s: Ref<Stmt>, name: string): boolean {
