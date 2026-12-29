@@ -433,9 +433,7 @@ function visitUnpacked(
   try {
     program = parse(readFileSync(file, "utf8"), ids);
   } catch (e) {
-    throw new Error(
-      `${relative(at, file)} doesn't parse: ${e instanceof Error ? e.message : (e as IoError).message}`,
-    );
+    throw new Error(`${relative(at, file)} doesn't parse: ${e.message}`);
   }
   // Each statement is taken out of the program, since reading its specifier takes it.
   while (program.length > 0) {

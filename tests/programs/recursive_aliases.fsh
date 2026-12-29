@@ -188,3 +188,15 @@ function main() {
   for (const g of top.parts.values()) console.log(top.name, g[1]!.name);
 }
 // expect: top a1
+// case: recursive_map_of_array_alias
+// expect: 0 1 1
+type L = Map<string, L[]>;
+type K = Map<string, K>[];
+function main() {
+  let m: L = new Map();
+  const empty = m.size;
+  let inner: L = new Map();
+  m.set("a", [inner]);
+  let k: K = [new Map()];
+  console.log(empty, m.size, k.length);
+}

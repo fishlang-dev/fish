@@ -368,10 +368,8 @@ export class Cells<H extends CodegenHost> {
 
   // A new `AbortError`, its message a literal.
   abortError(this: Mut<this>, type: Type): string {
-    const made = this.host.temp();
-    const line = `${made} = insertvalue ${this.host.llvm(type)} zeroinitializer, ptr ${this.host.text("This operation was aborted")}, 0`;
-    this.host.emit(line);
-    return made;
+    const msg = this.host.text("This operation was aborted");
+    return this.host.errorStruct(type, "AbortError", msg);
   }
 
   // `c.signal`, another handle to a controller's signal, `signal.aborted`, and a channel's

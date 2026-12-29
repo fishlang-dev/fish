@@ -219,10 +219,12 @@ export class Dynamic<H extends CodegenHost> {
       this.host.startBlock(stop);
       const part = this.host.cur().raises.get(e)!.from;
       // Its message is the signal's reason.
-      const [why, abortError2] = [this.host.temp(), this.host.temp()];
+      const why = this.host.temp();
       this.host.emit(`${why} = call ptr @fsh_rt_signal_reason(ptr ${handle})`);
-      this.host.emit(
-        `${abortError2} = insertvalue ${this.host.llvm(part)} zeroinitializer, ptr ${why}, 0`,
+      const abortError2 = this.host.errorStruct(
+        part as ClassType,
+        "AbortError",
+        why,
       );
       this.host.raised(e, abortError2);
       this.host.startBlock(fine);

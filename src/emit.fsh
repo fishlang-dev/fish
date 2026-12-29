@@ -427,6 +427,13 @@ export interface CodegenHost extends PrintHost {
   // What polling a future gives: a tag, pending (0), ready (1) or failed (2), then the value it
   // gives and the error it throws, each `{}` when there is none.
   pollType(f: FutureType | HandleType): string;
+  // An Error subclass built directly in codegen: sets name, message, cause and stack frames.
+  errorStruct(
+    this: Mut<this>,
+    cls: Type,
+    name: string,
+    message: string,
+  ): string;
   // A JsError from the box of what JS threw at `thrown`: named, its message read from the value,
   // which it keeps.
   jsError(this: Mut<this>, thrown: string, error: ClassType): string;

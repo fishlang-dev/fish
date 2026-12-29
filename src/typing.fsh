@@ -3668,17 +3668,32 @@ export class Typing {
     // A `Promise<T>` stored holds a future, boxed.
     if (r.kind === "interface" && this.promised.has(t as InterfaceType))
       return this.dynType(t as InterfaceType);
+    if (r.kind !== "array" && r.kind !== "fixed" && r.kind !== "map") return t;
+    let seen = new TypeSet<Type>();
+    return this.storedIn(t, seen);
+  }
+
+  private storedIn(this: Mut<this>, t: Type, seen: Mut<TypeSet<Type>>): Type {
+    if (typeof t === "string" || seen.has(t)) return t;
+    seen.add(t);
+    const r = this.rec(t);
+    if (r.kind === "function" && r.generic !== undefined) return t;
+    if (r.kind === "function") return this.callableType(t as FunctionType);
+    if (r.kind === "interface" && this.promised.has(t as InterfaceType))
+      return this.dynType(t as InterfaceType);
     if (r.kind === "array") {
-      const element = this.stored(r.element);
-      return this.arrayType(element, r.typed);
+      const element = this.storedIn(r.element, seen);
+      return element === r.element ? t : this.arrayType(element, r.typed);
     }
     if (r.kind === "fixed") {
-      const element = this.stored(r.element);
-      return this.fixedType(element, r.size, r.simd === true);
+      const element = this.storedIn(r.element, seen);
+      return element === r.element
+        ? t
+        : this.fixedType(element, r.size, r.simd === true);
     }
     if (r.kind === "map") {
-      const value = this.stored(r.value);
-      return this.mapType(r.key, value, r.set, r.dict);
+      const value = this.storedIn(r.value, seen);
+      return value === r.value ? t : this.mapType(r.key, value, r.set, r.dict);
     }
     return t;
   }

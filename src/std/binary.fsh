@@ -1,10 +1,9 @@
 // What a derived Binary codec's reads throw: a buffer too short, a byte no boolean has, text that
 // isn't UTF-8, or bytes left over, each at its offset.
-class BinaryError {
-  name: string = "BinaryError";
-  message: string;
+class BinaryError extends Error {
   constructor(message: string) {
-    this.message = message;
+    super(message);
+    this.name = "BinaryError";
   }
 }
 

@@ -3863,11 +3863,7 @@ class JsEmitter {
       index < e.args.length ? e.args[index]! : undefined;
     if (arg === undefined || (arg.kind !== "ident" && arg.kind !== "member"))
       return text;
-    if (
-      arg.kind === "member" &&
-      this.inst(this.current).consumes.has(arg.id) === true
-    )
-      return text;
+    if (this.inst(this.current).consumes.has(arg.id) === true) return text;
     const local =
       arg.kind === "ident" ? this.hir(this.current).localOf(arg.id) : undefined;
     const own =

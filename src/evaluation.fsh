@@ -1893,10 +1893,12 @@ export class Evaluation<H extends CodegenHost> {
     if (e.kind !== "as" || this.host.known.has(e.expr)) return false;
     const to = this.host.typeAt(e)!;
     if (!this.host.moveOnly(to) || this.host.coerced(e.expr)) return false;
+    if (this.host.fresh(e.expr)) return false;
     const from = this.host.typeAt(e.expr)!;
-    const place = this.transfers().assignedTo(e.expr) ?? e.expr;
+    const place = this.transfers().movedPlace(e.expr);
     return (
-      this.host.cur().consumes.has(place.id) &&
+      place !== undefined &&
+      !this.host.known.has(place) &&
       this.host.narrowsUnion(e) &&
       this.leavesOut(from, to)
     );
