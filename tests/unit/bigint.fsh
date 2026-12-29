@@ -86,3 +86,28 @@ test(
   },
   { timeout: 60_000 },
 );
+
+test("bigint negative left shifts, multi-limb saturation shifts, zero-base huge shifts, and special-base multi-limb powers", () => {
+  const shift = -3n;
+  assert((16n << shift) === 2n, "16n << -3n");
+  assert(((-16n) << shift) === -2n, "-16n << -3n");
+  assert(((-1n) << shift) === -1n, "-1n << -3n");
+  assert(((-5n) << shift) === -1n, "-5n << -3n");
+  assert((0n << shift) === 0n, "0n << -3n");
+
+  const huge = 4294967296n;
+  assert((5n >> huge) === 0n, "5n >> 2^32");
+  assert(((-5n) >> huge) === -1n, "-5n >> 2^32");
+  assert(((-5n) << -huge) === -1n, "-5n << -2^32");
+  assert((5n << -huge) === 0n, "5n << -2^32");
+
+  const big = 4000000000n;
+  assert((0n << big) === 0n, "0n << 4e9");
+  assert((0n >> big) === 0n, "0n >> 4e9");
+  assert((0n >> -big) === 0n, "0n >> -4e9");
+
+  assert((0n ** huge) === 0n, "0n ** 2^32");
+  assert((1n ** huge) === 1n, "1n ** 2^32");
+  assert(((-1n) ** huge) === 1n, "(-1n) ** 2^32 (even)");
+  assert(((-1n) ** (huge + 1n)) === -1n, "(-1n) ** (2^32 + 1) (odd)");
+});

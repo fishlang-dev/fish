@@ -2,6 +2,7 @@
 // expect: GET /form 200
 // expect: POST /save 403 -
 // expect: POST /save 403 -
+// expect: POST /save 403 -
 // expect: POST /save 200 saved
 // expect: POST /save 200 saved n=1
 // expect: POST /save 403 -
@@ -49,6 +50,9 @@ async function main(): Promise<void> {
   let wrong = new Headers();
   wrong.set("x-csrf-token", "nope");
   await ask(app, "POST", cookie, wrong, null);
+  let wrongFirst = new Headers();
+  wrongFirst.set("x-csrf-token", (token[0] === "A" ? "B" : "A") + token.slice(1));
+  await ask(app, "POST", cookie, wrongFirst, null);
   let right = new Headers();
   right.set("x-csrf-token", token.clone());
   await ask(app, "POST", cookie, right, null);

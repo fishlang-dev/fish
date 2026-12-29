@@ -315,16 +315,24 @@ test(
     headers.set("x-from", "fetch");
     return new Response("hi " + req.method + " " + req.url + " " + sent, { status: 201, headers });
   }`;
-    const asked = `const res = await fetch("http://127.0.0.1:${port}/a/b?c=d", { method: "POST", body: "sent" });
-  const body = await res.text();
-  console.log(res.status, body, res.headers.get("x-from"));`;
+    const asked = `let res: Response | null = null;
+  for (let i = 0; i < 200; i++) {
+    try {
+      res = await fetch("http://127.0.0.1:${port}/a/b?c=d", { method: "POST", body: "sent" });
+      break;
+    } catch (_e) {
+      await sleep(10);
+    }
+  }
+  const got = res!;
+  const body = await got.text();
+  console.log(got.status, body, got.headers.get("x-from"));`;
     const out = built(
       tmp,
       "serve",
       `async function main(): Promise<void> throws IoError | AbortError {
   const stop = new AbortController();
   const server = spawn(Bun.serve({ port: ${port}, hostname: "127.0.0.1", signal: stop.signal.clone(), fetch: ${handler} }));
-  await sleep(200);
   ${asked}
   stop.abort();
   await server;

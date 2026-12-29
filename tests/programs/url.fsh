@@ -137,11 +137,13 @@ function main(): void throws TypeError {
   let url = new URL("https://example.com/list?page=2#top");
   url.searchParams.set("page", "3");
   url.searchParams.append("q", "a b");
+  url.searchParams.append("a", "1");
   console.log(url.search, url.href);
   url.searchParams.sort();
   console.log(url.search);
   url.searchParams.delete("page");
   url.searchParams.delete("q");
+  url.searchParams.delete("a");
   console.log(url.search.length, url.href);
   const empty = new URL("http://h/?");
   console.log(empty.href, empty.search.length, empty.searchParams.size);
@@ -151,8 +153,8 @@ function main(): void throws TypeError {
   raw.searchParams.set("b", "e");
   console.log(raw.search);
 }
-// expect: ?page=3&q=a+b https://example.com/list?page=3&q=a+b#top
-// expect: ?page=3&q=a+b
+// expect: ?page=3&q=a+b&a=1 https://example.com/list?page=3&q=a+b&a=1#top
+// expect: ?a=1&page=3&q=a+b
 // expect: 0 https://example.com/list#top
 // expect: http://h/? 0 0
 // expect: ?a=%7e&b=c%20d ~
@@ -455,4 +457,15 @@ function main() {
   console.log(p.toString());
   for (const [name, value] of p) p.append(name, value);
   console.log(p.size);
+}
+// case: url_search_params_utf16_sort
+// expect: emoji,bmp
+// URLSearchParams.sort() orders keys by UTF-16 code units: U+1F600 (0xD83D 0xDE00) sorts before
+// U+F8FF (0xF8FF), opposite to UTF-8 byte order.
+function main() {
+  let p = new URLSearchParams();
+  p.append("\uF8FF", "bmp");
+  p.append("\u{1F600}", "emoji");
+  p.sort();
+  console.log(p.values().join(","));
 }

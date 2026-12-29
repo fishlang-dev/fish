@@ -341,14 +341,16 @@ function forever(): void {
   while (true) {}
 }
 
-async function spin(): Promise<void> {
+async function spin(ready: shared<{ done: Atomic<boolean> }>): Promise<void> {
   unsafe { fsh_rt_alloc(8); }
+  ready.done.store(true);
   forever();
 }
 
 async function main() {
-  const h = spawn(spin());
-  await sleep(50);
+  const ready = shared({ done: new Atomic(false) });
+  const h = spawn(spin(ready.clone()));
+  while (!ready.done.load()) await yieldNow();
   console.log("left");
 }
 `;

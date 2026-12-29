@@ -1,13 +1,14 @@
 // case: session_sign
 // expect: s:abc.NC5RnOCtbAOja5jus/HRMNtIE7nfTRFg7aSI1xLceO4
-// expect: abc null null null
+// expect: abc null null null null
 // A session ID is signed as express-session signs it, so a cookie under another secret, an
 // altered signature or an unsigned value holds no ID.
 import { sign, unsign } from "std:session";
 async function main(): Promise<void> {
   const signed = sign("abc", "k");
   console.log(signed);
-  console.log(unsign(signed, "k"), unsign(signed, "j"), unsign("s:abc.xyz", "k"), unsign("abc", "k"));
+  const firstBad = "s:abc.MC5RnOCtbAOja5jus/HRMNtIE7nfTRFg7aSI1xLceO4";
+  console.log(unsign(signed, "k"), unsign(signed, "j"), unsign("s:abc.xyz", "k"), unsign(firstBad, "k"), unsign("abc", "k"));
 }
 // case: session_router
 // expect: GET /count 1 new cookie
