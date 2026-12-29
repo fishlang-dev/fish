@@ -4442,30 +4442,29 @@ async function watchTests(
     wanted = picked.filter;
   }
   let run = [...roots];
+  let kept: string[] = [];
   while (received(s) === 0) {
-    if (run.length > 0)
-      await testFiles(fresh.clone(), dir, out, run, wanted, release, options);
+    // Take the snapshot before running so a save made during the run still triggers another round.
+    const pre = watchTestDeps(dir, manifest, roots, kept);
+    const before = snapshot(pre.files);
+    kept = pre.files;
+    if (run.length > 0) {
+      try {
+        await testFiles(fresh.clone(), dir, out, run, wanted, release, options);
+      } catch (e) {
+        console.error(`fishc test: ${(e as { message: string }).message}`);
+      }
+    }
     if (arg === undefined) {
       let again: string[] = [];
       roots = fishFiles(dir, again);
     }
-    // A manifest that doesn't read leaves out the aliases; the run after its next change says why.
-    let aliases: PathAlias[] = [];
-    try {
-      const read = loadManifest(manifest);
-      if (read.paths !== undefined) aliases = read.paths!.clone();
-    } catch (_e) {}
-    const closures = dependencies(
-      roots,
-      existsSync(dir) ? realpathSync(dir) : dir,
-      aliases,
-    );
-    let watched: string[] = [manifest];
-    for (const [_root, files] of closures)
-      for (const f of files) watched.push(f);
+    const post = watchTestDeps(dir, manifest, roots, kept);
+    let contents = snapshot(post.files);
+    kept = post.files;
+    for (const [f, text] of before) if (contents.has(f)) contents.set(f, text);
     note("waiting for changes");
-    const before = snapshot(watchedFiles(watched));
-    const found = await nextChanges(before, s);
+    const found = await nextChanges(contents, s);
     if (found === undefined) break;
     const edited = new Set([...found]);
     const everything = edited.has(
@@ -4473,9 +4472,17 @@ async function watchTests(
     );
     run = [];
     for (const root of roots) {
+      if (!existsSync(root)) continue;
       const names = testNamesIn(root);
       if (names !== undefined && names.length === 0) continue;
-      if (everything || [...closures.get(root)!].some((f) => edited.has(f)))
+      const preDeps = pre.closures.get(root);
+      const postDeps = post.closures.get(root);
+      if (
+        everything ||
+        (preDeps !== undefined && [...preDeps].some((f) => edited.has(f))) ||
+        (postDeps !== undefined && [...postDeps].some((f) => edited.has(f))) ||
+        edited.has(realpathSync(root))
+      )
         run.push(root);
     }
     const shownFiles = found.map((f) => relative(process.cwd(), f)).join(", ");
@@ -4487,6 +4494,31 @@ async function watchTests(
   }
   rmSync(scratch, { recursive: true, force: true });
   return s.interrupt.aborted ? 130 : 143;
+}
+
+function watchTestDeps(
+  dir: string,
+  manifest: string,
+  roots: Ref<string[]>,
+  kept: Ref<string[]>,
+): { closures: Map<string, Set<string>>; files: string[] } throws IoError {
+  // A manifest that doesn't read leaves out the aliases; the run after its next change says why.
+  let aliases: PathAlias[] = [];
+  try {
+    const read = loadManifest(manifest);
+    if (read.paths !== undefined) aliases = read.paths!.clone();
+  } catch (_e) {}
+  const existing = roots.filter((r) => existsSync(r));
+  const closures = dependencies(
+    existing,
+    existsSync(dir) ? realpathSync(dir) : dir,
+    aliases,
+  );
+  let watched: string[] = [manifest];
+  for (const f of kept) watched.push(f);
+  for (const [_root, files] of closures)
+    for (const f of files) watched.push(f);
+  return { closures, files: watchedFiles(watched) };
 }
 
 // `fishc watch --check`: checks the program whose entry is `entry`, then, each time a file the
@@ -10378,6 +10410,18 @@ async function main(): Promise<void> {
           )) as i64);
   const command = positionals.length > 0 ? positionals[0] : undefined;
   const named = positionals.length > 1 ? positionals[1] : undefined;
+  if (
+    values.panic !== "unwind" &&
+    command !== "build" &&
+    command !== "run" &&
+    command !== "watch" &&
+    command !== "debug" &&
+    command !== "test" &&
+    command !== "dev"
+  )
+    fail(
+      `fishc ${command ?? ""}: '--panic=${values.panic}' applies only to building or running a program`,
+    );
   // A build stopped by a signal removes its scratch directories, and a later one those of a build
   // killed outright. The commands that go on after a build handle signals themselves.
   if (command === "build" || command === "run") {
@@ -11202,6 +11246,22 @@ async function main(): Promise<void> {
   if (command === "survey") {
     let dirs = positionals.slice(1);
     const usage = usageOf("survey");
+    const surveyAllowed = new Set([
+      "panic",
+      "rank",
+      "self",
+      "plan",
+      "compare",
+      "fail-on-worse",
+      "files",
+      "profile",
+      "json",
+      "format",
+      "exclude",
+      "try",
+      "ownership",
+    ]);
+    if (flags.some((k) => !surveyAllowed.has(k))) fail(usage);
     // `--profile` is build's boolean flag, so the profile is the argument naming a file; the
     // project, a directory, defaults to the current one.
     let profile: string | undefined = undefined;
@@ -13320,6 +13380,65 @@ async function main(): Promise<void> {
     fail(
       "fishc build: '--trace-format json' prints the trace on stdout, which '--json' and '--emit-llvm' print to already; leave one out",
     );
+  if (command === "build") {
+    const buildAllowed = new Set([
+      "out",
+      "release",
+      "release-size",
+      "opt",
+      "debug",
+      "panic",
+      "link",
+      "linker",
+      "leaks",
+      "copies",
+      "profile",
+      "heap-profile",
+      "trace-runtime",
+      "pgo-instrument",
+      "pgo",
+      "target",
+      "target-cpu",
+      "sysroot",
+      "allocator",
+      "sanitize",
+      "lib",
+      "static",
+      "dockerfile",
+      "expose",
+      "ca-certs",
+      "sbom",
+      "deny-warnings",
+      "json",
+      "emit-llvm",
+      "emit-asm",
+      "emit-obj",
+      "emit-ast",
+      "emit-types",
+      "mobile",
+      "python",
+      "addon",
+      "cache",
+      "arena",
+      "locked",
+      "offline",
+      "timings",
+      "timings-json",
+      "no-check-cache",
+      "backend",
+      "flag",
+      "comptime-steps",
+      "comptime-depth",
+      "overflow-checks",
+      "trace-comptime",
+      "trace-format",
+      "trace-filter",
+      "error-format",
+      "all-errors",
+      "explain-errors",
+    ]);
+    if (flags.some((k) => !buildAllowed.has(k))) fail(usageOf("build"));
+  }
   if (command === "build" && (asm || values["emit-obj"] === true)) {
     const triple = values.target;
     const special =
@@ -13452,6 +13571,35 @@ async function main(): Promise<void> {
       process.exit(reply.code);
     }
   }
+  if (command === "check") {
+    const checkAllowed = new Set([
+      "panic",
+      "json",
+      "portable",
+      "locked",
+      "offline",
+      "timings",
+      "timings-json",
+      "no-check-cache",
+      "backend",
+      "flag",
+      "comptime-steps",
+      "comptime-depth",
+      "overflow-checks",
+      "trace-comptime",
+      "trace-format",
+      "trace-filter",
+      "error-format",
+      "all-errors",
+      "explain-errors",
+    ]);
+    if (
+      target === undefined ||
+      positionals.length > 2 ||
+      flags.some((k) => !checkAllowed.has(k))
+    )
+      fail(usageOf("check"));
+  }
   if (
     command === "check" &&
     target !== undefined &&
@@ -13481,6 +13629,41 @@ async function main(): Promise<void> {
       process.exit(1);
     }
     process.exit(0);
+  }
+  if (command === "run") {
+    const runAllowed = new Set([
+      "panic",
+      "release",
+      "link",
+      "linker",
+      "debug",
+      "leaks",
+      "profile",
+      "heap-profile",
+      "trace-runtime",
+      "locked",
+      "offline",
+      "timings",
+      "timings-json",
+      "no-check-cache",
+      "backend",
+      "flag",
+      "comptime-steps",
+      "comptime-depth",
+      "overflow-checks",
+      "trace-comptime",
+      "trace-format",
+      "trace-filter",
+      "error-format",
+      "all-errors",
+      "explain-errors",
+    ]);
+    if (
+      target === undefined ||
+      flags.some((k) => !runAllowed.has(k)) ||
+      (panicName !== "unwind" && panicName !== "abort")
+    )
+      fail(usageOf("run"));
   }
   if (
     command === "run" &&
@@ -13606,12 +13789,70 @@ async function main(): Promise<void> {
       fail(
         "fishc watch --check: only checks, building and running nothing, so it takes no '--release', '-g', '--leaks', '--link' or program arguments",
       );
+    if (values.panic !== "unwind")
+      fail(
+        "fishc watch --check: '--panic' applies only to building or running a program",
+      );
+    const watchCheckAllowed = new Set([
+      "check",
+      "panic",
+      "locked",
+      "offline",
+      "timings",
+      "timings-json",
+      "no-check-cache",
+      "backend",
+      "flag",
+      "comptime-steps",
+      "comptime-depth",
+      "overflow-checks",
+      "error-format",
+      "all-errors",
+      "explain-errors",
+    ]);
+    if (flags.some((k) => !watchCheckAllowed.has(k))) fail(usageOf("watch"));
     const watched = await watchCheck(
       sessionFor,
       target,
       findManifest(dirname(resolve(target))),
     );
     process.exit(watched);
+  }
+  if (command === "watch") {
+    const watchAllowed = new Set([
+      "panic",
+      "release",
+      "link",
+      "linker",
+      "debug",
+      "leaks",
+      "profile",
+      "heap-profile",
+      "trace-runtime",
+      "locked",
+      "offline",
+      "timings",
+      "timings-json",
+      "no-check-cache",
+      "backend",
+      "flag",
+      "comptime-steps",
+      "comptime-depth",
+      "overflow-checks",
+      "clear",
+      "debounce",
+      "watch-path",
+      "verify",
+      "error-format",
+      "all-errors",
+      "explain-errors",
+    ]);
+    if (
+      target === undefined ||
+      flags.some((k) => !watchAllowed.has(k)) ||
+      (panicName !== "unwind" && panicName !== "abort")
+    )
+      fail(usageOf("watch"));
   }
   if (
     command === "watch" &&

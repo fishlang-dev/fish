@@ -3,6 +3,7 @@ import { createHash } from "std:crypto";
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   statSync,
@@ -264,7 +265,7 @@ export function resolveTarget(
   const foreign = host === undefined || osOf(host) !== os;
   if ((foreign || musl(triple) !== musl(host!)) && sysroot === undefined) {
     const what = musl(triple)
-      ? "a musl sysroot, a directory holding the target's /usr/include and /usr/lib with musl and libgcc, such as the root of an Alpine Linux system with musl-dev and gcc installed"
+      ? "a musl sysroot, a directory holding the target's /usr/include and /usr/lib with musl and libgcc (and zlib.h from zlib-dev when using std:zlib), such as the root of an Alpine Linux system with musl-dev and gcc installed"
       : os === "Linux"
         ? "a Linux sysroot, a directory holding the target's /usr/include and /usr/lib with glibc and libgcc"
         : "a macOS SDK, such as the MacOSX.sdk directory from Xcode's command-line tools";
@@ -296,13 +297,45 @@ export function resolveTarget(
         ]
       : [];
   const roots: string[] = sysroot !== undefined ? ["--sysroot", sysroot] : [];
-  const link: string[] = lld ? ["-fuse-ld=lld"] : [];
+  const gcc: string[] =
+    os === "Linux" && sysroot !== undefined ? sysrootGcc(sysroot, triple) : [];
+  const link: string[] = lld ? ["-fuse-ld=lld", ...gcc] : gcc;
   return {
     triple,
     compile: ["-target", triple, "-Wno-override-module", ...macos, ...roots],
     link,
     ar: foreign ? "llvm-ar" : "ar",
   };
+}
+
+// The GCC directory in a Linux sysroot holding crtbeginS.o and libgcc.a when the sysroot uses a
+// distro vendor triple (such as aarch64-alpine-linux-musl) rather than the target's `unknown`.
+function sysrootGcc(sysroot: string, triple: string): string[] {
+  const gccDir = join(sysroot, "usr", "lib", "gcc");
+  if (!existsSync(gccDir) || existsSync(join(gccDir, triple))) return [];
+  const cpu = triple.split("-")[0]!;
+  const abi = musl(triple) ? "musl" : "gnu";
+  let vendors: string[] = [];
+  try {
+    vendors = readdirSync(gccDir);
+  } catch (_e) {
+    return [];
+  }
+  for (const vendor of vendors) {
+    if (!vendor.startsWith(`${cpu}-`) || !vendor.endsWith(`-${abi}`)) continue;
+    const vendorDir = join(gccDir, vendor);
+    let versions: string[] = [];
+    try {
+      versions = readdirSync(vendorDir);
+    } catch (_e) {
+      continue;
+    }
+    for (const ver of versions) {
+      const dir = join(vendorDir, ver);
+      if (existsSync(join(dir, "libgcc.a"))) return ["-B", dir, "-L", dir];
+    }
+  }
+  return [];
 }
 
 // Where Homebrew's wasi-libc and wasi-runtimes put the sysroot and compiler-rt's builtins.
@@ -902,6 +935,14 @@ function pkgConfigFlags(name: string): string[] | undefined {
     .filter((f) => f !== "");
 }
 
+// Static OpenSSL archives on macOS so binaries do not depend on a runner's Homebrew path.
+function openSslArchives(dir: string): string[] | undefined {
+  if (process.platform !== "darwin") return undefined;
+  const archives = ["libssl.a", "libcrypto.a"].map((name) => join(dir, name));
+  if (!archives.every((a) => existsSync(a))) return undefined;
+  return [...archives, "-Wl,-dead_strip"];
+}
+
 export function findOpenSsl(target: Ref<Target>): OpenSsl {
   const at = target.compile.indexOf("--sysroot");
   const sysroot = at >= 0 ? target.compile[(at + 1) as usize] : undefined;
@@ -930,20 +971,27 @@ export function findOpenSsl(target: Ref<Target>): OpenSsl {
     };
   }
   const flags = pkgConfigFlags("openssl");
-  if (flags !== undefined)
+  if (flags !== undefined) {
+    const link = flags.filter((f) => !f.startsWith("-I"));
+    const libDir = link.find((f) => f.startsWith("-L"));
     return {
       compile: flags.filter((f) => f.startsWith("-I")),
-      link: flags.filter((f) => !f.startsWith("-I")),
+      link:
+        (libDir !== undefined ? openSslArchives(libDir.slice(2)) : undefined) ??
+        link,
     };
+  }
   for (const dir of [
     "/opt/homebrew/opt/openssl@3",
     "/usr/local/opt/openssl@3",
   ]) {
-    if (existsSync(join(dir, "include", "openssl", "ssl.h")))
+    if (existsSync(join(dir, "include", "openssl", "ssl.h"))) {
+      const lib = join(dir, "lib");
       return {
         compile: ["-I", join(dir, "include")],
-        link: ["-L", join(dir, "lib"), ...LIBS],
+        link: openSslArchives(lib) ?? ["-L", lib, ...LIBS],
       };
+    }
   }
   if (existsSync("/usr/include/openssl/ssl.h"))
     return { compile: [], link: [...LIBS] };

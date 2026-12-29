@@ -13,6 +13,7 @@ import {
 } from "./diag.fsh";
 import type { Expr, ObjectProp, Pattern, Span, Stmt } from "./parser.fsh";
 import { stdModuleAt } from "./program.fsh";
+import { cloneExpr } from "./rebuild.fsh";
 import { STD_BASE } from "./std.fsh";
 import { undigested, type Type } from "./typing.fsh";
 
@@ -38,14 +39,17 @@ type State = {
   errors: Map<usize, CompileError>;
   id: InstanceId;
   sum: Summary;
+  consts: Map<LocalId, string>;
+  argLists: Map<LocalId, Expr[]>;
 };
 
-// The raw bit of every origin, and the escaped bit of every origin. 30 origins fit in an i64.
-// ponytail: a parameter past the 29th carries no taint of its own; widen the mask if that matters.
+// The raw bit of every origin, and the escaped bit of every origin. 30 origins fit in an i64:
+// 0 is the request, 1..28 are parameters, and 29 is `this`.
 const RAW: i64 = 0x1555555555555555;
 const ESCAPED: i64 = 0x2aaaaaaaaaaaaaaa;
 const REQUEST: i64 = 3;
 const ORIGINS: i64 = 30;
+const THIS_ORIGIN: i64 = ORIGINS - 1;
 
 // Every std function is a sink where a parameter of one of these names is: std names a parameter so
 // when it runs the text given for it as code, its values being bound through others.
@@ -153,6 +157,8 @@ export function taint(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): void {
     errors: new Map<usize, CompileError>(),
     id: 0 as InstanceId,
     sum: fresh(),
+    consts: new Map<LocalId, string>(),
+    argLists: new Map<LocalId, Expr[]>(),
   };
   // ponytail: rounds bounded by a constant; each adds bits to a finite mask, so few are ever needed.
   for (let round = 0; st.changed && round < 64; round++) {
@@ -181,9 +187,15 @@ function summarize(tables: Ref<Tables>, st: Mut<State>, id: InstanceId): void {
   const b = bodyOf(tables.arenas, i);
   const known = st.summaries.get(id);
   st.id = id;
+  st.consts = new Map<LocalId, string>();
+  st.argLists = new Map<LocalId, Expr[]>();
   if (known === undefined) st.changed = true;
   st.sum = known !== undefined ? known : fresh();
-  for (let k: i64 = 0; k < (b.params.length as i64) && k + 1 < ORIGINS; k++) {
+  for (
+    let k: i64 = 0;
+    k < (b.params.length as i64) && k + 1 < THIS_ORIGIN;
+    k++
+  ) {
     const local = i.locals.get(b.params[k as usize]!);
     if (local !== undefined)
       bind(st, local, { mask: 1 << (2 * (k + 1)), from: undefined });
@@ -232,7 +244,20 @@ function statement(tables: Ref<Tables>, st: Mut<State>, s: Ref<Stmt>): void {
       for (const d of s.declarations)
         if (d.init !== undefined) t = joined(t, value(tables, st, d.init));
       const local = i.locals.get(s);
-      if (local !== undefined) bind(st, local, t);
+      if (local !== undefined) {
+        bind(st, local, t);
+        if (s.keyword === "const" && s.declarations.length === 1) {
+          const init: Ref<Expr | undefined> = s.declarations[0]!.init;
+          if (init !== undefined && init.kind === "string")
+            st.consts.set(local, init.value.clone());
+          else if (init !== undefined && init.kind === "array") {
+            let items: Expr[] = [];
+            for (const el of init.elements)
+              if (el !== undefined) items.push(cloneExpr(el));
+            st.argLists.set(local, items);
+          }
+        }
+      }
       return;
     }
     case "return": {
@@ -311,6 +336,8 @@ function value(tables: Ref<Tables>, st: Mut<State>, e: Ref<Expr>): Taint {
 function parts(tables: Ref<Tables>, st: Mut<State>, e: Ref<Expr>): Taint {
   const i = tables.arenas.instanceOf(st.id);
   switch (e.kind) {
+    case "this":
+      return { mask: 1 << (2 * THIS_ORIGIN), from: undefined };
     case "ident": {
       const local = i.locals.get(e);
       const t = local !== undefined ? st.sum.locals.get(local) : undefined;
@@ -320,16 +347,22 @@ function parts(tables: Ref<Tables>, st: Mut<State>, e: Ref<Expr>): Taint {
       return all(tables, st, e.exprs);
     case "tagged": {
       const t = joined(value(tables, st, e.tag), value(tables, st, e.template));
-      // std:query's templates bind each value as a parameter.
+      // std:query's templates bind each value as a parameter; Bun's `$` runs a shell command.
       const callee = i.calls.get(e);
-      if (
-        callee !== undefined &&
-        stdModuleAt(
-          tables.files,
-          bodyOf(tables.arenas, tables.arenas.instanceOf(callee)).start,
-        ) === "std:query"
-      )
-        return none();
+      if (callee !== undefined) {
+        const mod =
+          stdModuleAt(
+            tables.files,
+            bodyOf(tables.arenas, tables.arenas.instanceOf(callee)).start,
+          ) ?? "";
+        if (mod === "std:query") return none();
+        if (
+          mod === "bun" &&
+          stdName(tables, callee) === "$" &&
+          e.template.kind === "template"
+        )
+          shellTemplate(tables, st, e.template);
+      }
       return t;
     }
     case "spread":
@@ -349,7 +382,7 @@ function parts(tables: Ref<Tables>, st: Mut<State>, e: Ref<Expr>): Taint {
       const t = value(tables, st, e.object);
       const getter = i.calls.get(e);
       return getter !== undefined
-        ? joined(t, called(tables, st, getter, []))
+        ? joined(t, called(tables, st, getter, [], t))
         : t;
     }
     case "index": {
@@ -365,9 +398,17 @@ function parts(tables: Ref<Tables>, st: Mut<State>, e: Ref<Expr>): Taint {
       if (e.args !== undefined) args = each(tables, st, e.args);
       const ctor = i.calls.get(e);
       if (ctor !== undefined && !stdBody(tables, ctor))
-        called(tables, st, ctor, args);
-      else if (ctor !== undefined && e.args !== undefined)
+        called(tables, st, ctor, args, none());
+      else if (ctor !== undefined && e.args !== undefined) {
         stdSinks(tables, st, ctor, e.args, args);
+        if (
+          stdModuleAt(
+            tables.files,
+            bodyOf(tables.arenas, tables.arenas.instanceOf(ctor)).start,
+          ) === "std:query"
+        )
+          return none();
+      }
       let t = none();
       for (const a of args) t = joined(t, a);
       return t;
@@ -426,9 +467,17 @@ function parts(tables: Ref<Tables>, st: Mut<State>, e: Ref<Expr>): Taint {
       for (const x of e.exprs) t = value(tables, st, x);
       return t;
     }
-    case "yield":
-      if (e.value !== undefined) value(tables, st, e.value);
+    case "yield": {
+      if (e.value !== undefined) {
+        const t = value(tables, st, e.value);
+        const now = joined(st.sum.returns, t);
+        if (now.mask !== st.sum.returns.mask) {
+          st.sum.returns = now;
+          st.changed = true;
+        }
+      }
       return none();
+    }
     default:
       return none();
   }
@@ -557,7 +606,7 @@ function call(
     return receiver;
   const callee = i.calls.get(e);
   if (callee !== undefined && !stdBody(tables, callee))
-    return called(tables, st, callee, args);
+    return called(tables, st, callee, args, receiver);
   // A built-in method, as an array's, has no callee; it still stores and calls back as std's do.
   let name = "";
   if (callee !== undefined) {
@@ -568,6 +617,23 @@ function call(
     stdSinks(tables, st, callee, e.args, args);
     if (module === "" && name === "Html.static raw" && args.length > 0)
       reach(st, "html", at(e.args[0]!), args[0]!);
+    if (
+      (module === "std:sqlite" || module === "std:postgres") &&
+      name.endsWith(".executeQuery") &&
+      args.length > 0
+    ) {
+      const first: Ref<Expr> = e.args[0]!;
+      if (first.kind === "object") {
+        for (const p of first.props)
+          if (p.kind === "property" && p.key === "sql") {
+            const pt = value(tables, st, p.value);
+            reach(st, "sql", at(p.value), pt);
+          } else if (p.kind === "shorthand" && p.name === "sql") {
+            const pt = prop(tables, st, p);
+            reach(st, "sql", at(first), pt);
+          }
+      } else reach(st, "sql", at(first), args[0]!);
+    }
     if (module === "std:query") return none();
     if (module === "std:child_process" || module === "bun")
       shellText(tables, st, e.args);
@@ -589,7 +655,7 @@ function call(
         k++
       )
         params.push(joined(given, none()));
-      given = joined(given, called(tables, st, closure, params));
+      given = joined(given, called(tables, st, closure, params, none()));
     }
   }
   return ESCAPES.has(name) ? escapedOf(given) : given;
@@ -622,30 +688,179 @@ function stdSinks(
 
 // `spawnSync("sh", ["-c", text])` and Bun's `spawn(["sh", "-c", text])` run `text` as execSync
 // does. The words after it are the script's own arguments, which no shell reads.
-// It is seen only with the shell, its options and the array written in the call.
 function shellText(
   tables: Ref<Tables>,
   st: Mut<State>,
   args: Ref<Expr[]>,
 ): void {
-  let line: ShellLine = { next: "program", runs: false };
+  let line: ShellLine = { next: "program", runs: false, isShell: false };
+  const i = tables.arenas.instanceOf(st.id);
   for (let k: usize = 0; k < args.length && k < 2; k++) {
     const a: Ref<Expr> = args[k]!;
-    if (a.kind !== "array") {
-      shellWord(tables, st, a, line);
-      continue;
+    if (a.kind === "array") {
+      for (const x of a.elements)
+        if (x !== undefined) shellWord(tables, st, x, line);
+      break;
     }
-    for (const x of a.elements)
-      if (x !== undefined) shellWord(tables, st, x, line);
-    return;
+    if (a.kind === "ident") {
+      const local = i.locals.get(a);
+      const list = local !== undefined ? st.argLists.get(local) : undefined;
+      if (list !== undefined) {
+        for (const x of list) shellWord(tables, st, x, line);
+        break;
+      }
+    }
+    if (a.kind === "object") break;
+    shellWord(tables, st, a, line);
+  }
+  if (!line.isShell) return;
+  for (let k: usize = 1; k < args.length; k++) {
+    const opt: Ref<Expr> = args[k]!;
+    if (opt.kind !== "object") continue;
+    for (const p of opt.props)
+      if (p.kind === "property" && (p.key === "input" || p.key === "stdin")) {
+        const pt = value(tables, st, p.value);
+        reach(st, "shell", at(p.value), pt);
+      } else if (
+        p.kind === "shorthand" &&
+        (p.name === "input" || p.name === "stdin")
+      ) {
+        const pt = prop(tables, st, p);
+        reach(st, "shell", at(opt), pt);
+      }
   }
 }
 
-// A shell's command line read a word at a time: what the next word is, and whether `-c` was given.
+// Bun's `$` tagged template running a shell with `-c`, as `` $`sh -c ${text}` `` or
+// `` $`sh -c "echo ${text}"` ``.
+function shellTemplate(
+  tables: Ref<Tables>,
+  st: Mut<State>,
+  tpl: Ref<Extract<Expr, { kind: "template" }>>,
+): void {
+  let line: ShellLine = { next: "program", runs: false, isShell: false };
+  let quote = "";
+  let inScript = false;
+  for (let k: usize = 0; k < tpl.quasis.length; k++) {
+    const q = tpl.quasis[k]!;
+    let word = "";
+    for (let j: usize = 0; j < q.length; j++) {
+      const ch = q.charAt(j as i64);
+      if (quote !== "") {
+        if (ch === quote) quote = "";
+        else word += ch;
+      } else if (ch === "'" || ch === '"') {
+        quote = ch;
+      } else if (/\s/.test(ch)) {
+        if (inScript) inScript = false;
+        else if (word !== "") advanceShell(word, line);
+        word = "";
+      } else {
+        word += ch;
+      }
+    }
+    if (k < tpl.exprs.length) {
+      const expr: Ref<Expr> = tpl.exprs[k]!;
+      if (line.runs && (inScript || line.next === "option")) {
+        const et = value(tables, st, expr);
+        reach(st, "shell", at(expr), et);
+        inScript = true;
+        line.next = "nothing";
+        word = "";
+      } else {
+        if (word !== "") {
+          advanceShell(word, line);
+          word = "";
+        }
+        shellWord(tables, st, expr, line);
+      }
+    } else if (word !== "" && !inScript) {
+      advanceShell(word, line);
+    }
+  }
+}
+
+// A shell's command line read a word at a time: what the next word is, whether `-c` was given, and
+// whether the command invoked a shell at all.
 type ShellLine = {
-  next: "program" | "option" | "value" | "nothing";
+  next: "program" | "wrapped" | "option" | "value" | "nothing";
   runs: boolean;
+  isShell: boolean;
 };
+
+function constString(
+  tables: Ref<Tables>,
+  st: Ref<State>,
+  w: Ref<Expr>,
+): string {
+  if (w.kind === "string") return w.value;
+  if (w.kind !== "ident") return "";
+  const i = tables.arenas.instanceOf(st.id);
+  const local = i.locals.get(w);
+  if (local !== undefined) {
+    const known = st.consts.get(local);
+    if (known !== undefined) return known;
+  }
+  const callee = i.calls.get(w);
+  if (callee !== undefined) {
+    const inst = tables.arenas.instanceOf(callee);
+    if (bodyOf(tables.arenas, inst).comptime === "const") {
+      const stmts = statementsOf(tables.arenas, inst);
+      if (stmts.length === 1) {
+        const first: Ref<Stmt> = stmts[0]!;
+        if (
+          first.kind === "return" &&
+          first.value !== undefined &&
+          first.value.kind === "string"
+        )
+          return first.value.value;
+      }
+    }
+  }
+  return "";
+}
+
+function advanceShell(text: string, line: Mut<ShellLine>): boolean {
+  if (line.next === "program") {
+    if (WRAPPER.test(text)) {
+      line.next = "wrapped";
+      return false;
+    }
+    if (SHELL.test(text)) {
+      line.next = "option";
+      line.isShell = true;
+    } else line.next = "nothing";
+    return false;
+  }
+  if (line.next === "wrapped") {
+    if (text === "--" || text.startsWith("-") || text.includes("="))
+      return false;
+    if (SHELL.test(text)) {
+      line.next = "option";
+      line.isShell = true;
+    } else line.next = "nothing";
+    return false;
+  }
+  if (line.next === "value") {
+    line.next = "option";
+    return false;
+  }
+  if (line.next === "option") {
+    if (text === "--rcfile" || text === "--init-file") {
+      line.next = "value";
+      return false;
+    }
+    if (/^[-+]./.test(text)) {
+      if (/^-[A-Za-z]*c/.test(text)) line.runs = true;
+      // `-o` / `-O` takes the next word, as in `-o pipefail` or `-oc pipefail`.
+      if (/^[-+][A-Za-z]*[oO][A-Za-z]*$/.test(text)) line.next = "value";
+      return false;
+    }
+    line.next = "nothing";
+    return line.runs;
+  }
+  return false;
+}
 
 function shellWord(
   tables: Ref<Tables>,
@@ -653,26 +868,15 @@ function shellWord(
   w: Ref<Expr>,
   line: Mut<ShellLine>,
 ): void {
-  const text = w.kind === "string" ? w.value : "";
-  if (line.next === "program") {
-    line.next = SHELL.test(text) ? "option" : "nothing";
-  } else if (line.next === "value") line.next = "option";
-  else if (line.next === "option") {
-    if (/^[-+]./.test(text)) {
-      if (/^-[A-Za-z]*c/.test(text)) line.runs = true;
-      // `-o` takes the next word, as in `-o pipefail`.
-      if (/^[-+][A-Za-z]*o$/.test(text)) line.next = "value";
-      return;
-    }
-    if (line.runs) {
-      const t = value(tables, st, w);
-      reach(st, "shell", at(w), t);
-    }
-    line.next = "nothing";
+  const text = constString(tables, st, w);
+  if (advanceShell(text, line)) {
+    const t = value(tables, st, w);
+    reach(st, "shell", at(w), t);
   }
 }
 
 const SHELL = /(^|\/)(ba|da|z|k|a|c|tc|fi)?sh$/;
+const WRAPPER = /(^|\/)(env|busybox)$/;
 
 // The closure written at `e` in the instance `id`, when it is one.
 function closureAt(
@@ -704,17 +908,22 @@ function called(
   st: Mut<State>,
   callee: InstanceId,
   args: Ref<Taint[]>,
+  receiver: Ref<Taint>,
 ): Taint {
   const sum = st.summaries.get(callee);
   if (sum === undefined) return none();
   const params = bodyOf(tables.arenas, tables.arenas.instanceOf(callee)).params;
   for (const [bit, sink] of sum.sinks) {
-    const t = passed(
-      params.length,
-      params.length > 0 && params[params.length - 1]!.rest,
-      args,
-      (bit >> 1) - 1,
-    );
+    const origin = bit >> 1;
+    const t =
+      origin === THIS_ORIGIN
+        ? joined(receiver, none())
+        : passed(
+            params.length,
+            params.length > 0 && params[params.length - 1]!.rest,
+            args,
+            origin - 1,
+          );
     reach(st, sink.kind, sink.at, (bit & 1) === 1 ? escapedOf(t) : t);
   }
   let out: Taint = { mask: sum.returns.mask & REQUEST, from: sum.returns.from };
@@ -722,12 +931,15 @@ function called(
     const raw = (sum.returns.mask >> (2 * o)) & 1;
     const escaped = (sum.returns.mask >> (2 * o + 1)) & 1;
     if (raw === 0 && escaped === 0) continue;
-    const t = passed(
-      params.length,
-      params.length > 0 && params[params.length - 1]!.rest,
-      args,
-      o - 1,
-    );
+    const t =
+      o === THIS_ORIGIN
+        ? joined(receiver, none())
+        : passed(
+            params.length,
+            params.length > 0 && params[params.length - 1]!.rest,
+            args,
+            o - 1,
+          );
     if (raw === 1) out = joined(out, t);
     if (escaped === 1) out = joined(out, escapedOf(t));
   }

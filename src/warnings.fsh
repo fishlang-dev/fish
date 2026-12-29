@@ -2,6 +2,7 @@ import {
   bodyOf,
   statementsOf,
   type Arenas,
+  type BodyId,
   type InstanceId,
   type LocalId,
   type Instance,
@@ -198,6 +199,7 @@ export function warnings(
   }
   all = all.concat([...unreachable.values()]);
   all = all.concat(unreachableArms(tables, compiled));
+  all = all.concat(constantPatterns(tables, compiled));
   all = all.concat(blockingCalls(tables, compiled));
   all = all.concat(deprecatedCalls(tables, compiled));
   all = all.concat(queriesInLoops(tables, compiled));
@@ -1030,6 +1032,96 @@ function unreachableArms(
       );
   }
   return out;
+}
+
+// Warns when an identifier pattern in a `match` arm binds a new variable instead of matching a
+// constant of the same name already in scope (top-level `const`, `NaN`, or `Infinity`).
+function constantPatterns(
+  tables: Ref<Tables>,
+  compiled: Ref<InstanceId[]>,
+): CompileError[] {
+  let fileConsts = new Map<usize, Set<string>>();
+  for (let bi: usize = 1; bi <= tables.arenas.bodyCount(); bi++) {
+    const b = tables.arenas.bodyOf(bi as BodyId);
+    if (b.comptime !== "const" || inStd(tables, b.start)) continue;
+    if (!b.name.startsWith("const ") || b.name.startsWith("const {")) continue;
+    const name = b.name.slice("const ".length as i64).replace(/-fsh\d+$/, "");
+    const placed = writtenAt(tables.files, b.start);
+    const f = tables.files.findLast((file) => placed >= file.base);
+    if (f === undefined) continue;
+    let set = fileConsts.get(f.base) ?? new Set<string>();
+    set.add(name);
+    fileConsts.set(f.base, set);
+  }
+  let out = new Map<usize, CompileError>();
+  for (const id of compiled) {
+    const i = tables.arenas.instanceOf(id);
+    const b = bodyOf(tables.arenas, i);
+    if (i.retired === true || inStd(tables, b.start) || tables.generated.has(b))
+      continue;
+    const placed = writtenAt(tables.files, b.start);
+    const f = tables.files.findLast((file) => placed >= file.base);
+    const consts = f !== undefined ? fileConsts.get(f.base) : undefined;
+    let matches: Extract<Expr, { kind: "match" }>[] = [];
+    for (const s of statementsOf(tables.arenas, i))
+      collectMatches({ of: "stmt", node: s }, matches);
+    for (const m of matches)
+      for (const arm of m.arms)
+        warnConstantPattern(tables, i, consts, arm.pattern, out);
+  }
+  return [...out.values()];
+}
+
+function warnConstantPattern(
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  consts: Ref<Set<string> | undefined>,
+  p: Ref<Pattern>,
+  out: Mut<Map<usize, CompileError>>,
+): void {
+  switch (p.kind) {
+    case "ident": {
+      if (tables.generated.has(p) || out.has(p.start)) return;
+      const info = i.patterns.get(p);
+      if (info === undefined || info.kind !== "any") return;
+      const isConst =
+        p.name === "NaN" ||
+        p.name === "Infinity" ||
+        (consts !== undefined && consts.has(p.name));
+      if (!isConst) return;
+      out.set(
+        p.start,
+        new CompileError(
+          "W0002",
+          `pattern '${p.name}' binds a new variable and matches every value rather than comparing against '${p.name}'; use a guard like 'case x if x === ${p.name}' or a literal`,
+          p.start,
+          p.end,
+        ),
+      );
+      return;
+    }
+    case "or":
+      for (const sub of p.patterns)
+        warnConstantPattern(tables, i, consts, sub, out);
+      return;
+    case "variant":
+      if (p.args !== undefined)
+        for (const a of p.args) warnConstantPattern(tables, i, consts, a, out);
+      return;
+    case "object":
+      for (const prop of p.props)
+        warnConstantPattern(tables, i, consts, prop.value, out);
+      return;
+    case "array":
+      for (const e of p.elements)
+        if (e !== undefined) warnConstantPattern(tables, i, consts, e, out);
+      return;
+    case "at":
+      warnConstantPattern(tables, i, consts, p.pattern, out);
+      return;
+    default:
+      return;
+  }
 }
 
 function collectMatches(
