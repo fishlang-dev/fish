@@ -1854,28 +1854,15 @@ function readAs(
     : union;
 }
 
-// Whether a value of `a` is held as one of `b` is, a literal beside a brand or another enum's
-// equal literal as its base, or a numeric literal beside `number`.
+// Whether a value of `a` is held as one of `b` is, a literal beside a brand as its base.
 function heldAlike(typing: Mut<Typing>, a: Type, b: Type): boolean {
-  const bs = membersOf(typing, b);
-  if (bs.length > 1) return bs.some((w) => heldAlike(typing, a, w));
-  const as = membersOf(typing, a);
-  if (as.length > 1) return as.some((m) => heldAlike(typing, m, b));
   const la = typing.lower(a);
   const lb = typing.lower(b);
   if (la === lb) return true;
-  const ka = typing.kindOf(la);
-  const kb = typing.kindOf(lb);
-  if (ka === "literal" && kb === "literal")
-    return typing.rec(la as LiteralType).value === typing.rec(lb as LiteralType).value;
-  if (ka === "literal" && (typing.kindOf(b) === "brand" || typing.kindOf(b) === "pattern"))
+  if (typing.kindOf(b) === "brand" && typing.kindOf(la) === "literal")
     return typing.baseOf(la as LiteralType) === lb;
-  if (kb === "literal" && (typing.kindOf(a) === "brand" || typing.kindOf(a) === "pattern"))
+  if (typing.kindOf(a) === "brand" && typing.kindOf(lb) === "literal")
     return typing.baseOf(lb as LiteralType) === la;
-  if (ka === "literal" && lb === "f64" && category(typing, la) === "number")
-    return true;
-  if (kb === "literal" && la === "f64" && category(typing, lb) === "number")
-    return true;
   return false;
 }
 

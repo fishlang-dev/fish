@@ -274,13 +274,10 @@ function runs(instance: Ref<Instance>, e: Ref<Expr>): boolean {
 function unwrapTransparent<A extends Lifetime>(
   e: Ref<Named, A>,
 ): Ref<Expr, A> | undefined {
-  if (
-    e.kind === "nonNull" ||
-    e.kind === "as" ||
-    e.kind === "satisfies" ||
-    e.kind === "unsafe"
-  )
-    return e.expr;
+  if (e.kind === "nonNull") return e.expr;
+  if (e.kind === "as") return e.expr;
+  if (e.kind === "satisfies") return e.expr;
+  if (e.kind === "unsafe") return e.expr;
   return undefined;
 }
 
