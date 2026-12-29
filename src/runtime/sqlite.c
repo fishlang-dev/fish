@@ -15,6 +15,13 @@ typedef struct {
   int32_t gone, undone;
 } fsh_sqlite_tx;
 
+// A statement whose last reference was dropped while its connection's lock was held, queued for
+// whoever releases or next acquires the lock to finalize without blocking the dropping thread.
+typedef struct fsh_sqlite_pending_stmt {
+  sqlite3_stmt *stmt;
+  struct fsh_sqlite_pending_stmt *next;
+} fsh_sqlite_pending_stmt;
+
 // A connection, counted: each Database sharing it, each statement made from it and each job
 // running on it holds a count, and the last release closes it. db is NULL once close() has run.
 // lock is held for a whole statement's run, so tasks sharing a connection take turns at it.
@@ -30,6 +37,7 @@ typedef struct {
   int before;
   fsh_sqlite_tx *open;
   int32_t abandoned;
+  fsh_sqlite_pending_stmt *pending_finalizes;
 } fsh_sqlite_db;
 
 // A statement, counted like its connection, which it holds a count of, the transaction it may run
@@ -66,6 +74,7 @@ int64_t fsh_rt_sqlite_database(void) {
   d->before = 0;
   d->open = NULL;
   d->abandoned = 0;
+  d->pending_finalizes = NULL;
   pthread_mutex_init(&d->lock, NULL);
   return (int64_t)(intptr_t)d;
 }
@@ -113,22 +122,34 @@ static int fsh_sqlite_undo(fsh_sqlite_db *d) {
   return rc & 0xff;
 }
 
-// With the lock held: rolls back a transaction nobody will end, so no statement but its own ever
-// runs inside it.
+// Finalizes any statements queued by non-blocking drops while the connection was busy.
+static void fsh_sqlite_drain_finalizes(fsh_sqlite_db *d) {
+  fsh_sqlite_pending_stmt *list = __atomic_exchange_n(&d->pending_finalizes, NULL, __ATOMIC_ACQ_REL);
+  while (list) {
+    fsh_sqlite_pending_stmt *next = list->next;
+    sqlite3_finalize(list->stmt);
+    free(list);
+    list = next;
+  }
+}
+
+// With the lock held: finalizes deferred statements and rolls back a transaction nobody will end,
+// so no statement but its own ever runs inside it.
 static void fsh_sqlite_sweep(fsh_sqlite_db *d) {
+  fsh_sqlite_drain_finalizes(d);
   __atomic_store_n(&d->abandoned, 0, __ATOMIC_SEQ_CST);
   if (d->db && d->open && __atomic_load_n(&d->open->gone, __ATOMIC_SEQ_CST)) fsh_sqlite_undo(d);
 }
 
-// Gives the lock back. A transaction abandoned while it was held is rolled back here, since the
-// thread that abandoned it didn't wait: before the unlock, or after it for one that found the lock
-// still held just past the sweep. Whoever has taken it since sweeps in its turn.
+// Gives the lock back. A transaction abandoned or a statement dropped while it was held is handled
+// here, since the thread that dropped it didn't wait: before the unlock, or after it for one that
+// found the lock still held just past the sweep. Whoever has taken it since sweeps in its turn.
 static void fsh_sqlite_give(fsh_sqlite_db *d) {
   do {
     fsh_sqlite_sweep(d);
     pthread_mutex_unlock(&d->lock);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
-  } while (__atomic_load_n(&d->abandoned, __ATOMIC_SEQ_CST) && pthread_mutex_trylock(&d->lock) == 0);
+  } while ((__atomic_load_n(&d->abandoned, __ATOMIC_SEQ_CST) || __atomic_load_n(&d->pending_finalizes, __ATOMIC_SEQ_CST) != NULL) && pthread_mutex_trylock(&d->lock) == 0);
 }
 
 // Marks the transaction for whoever takes the lock next to roll back, as the caller's own job will.
@@ -175,6 +196,7 @@ void fsh_rt_sqlite_retain(int64_t handle) {
 void fsh_rt_sqlite_release(int64_t handle) {
   fsh_sqlite_db *d = fsh_sqlite_db_of(handle);
   if (__atomic_sub_fetch(&d->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
+  fsh_sqlite_drain_finalizes(d);
   sqlite3_close_v2(d->db);
   fsh_sqlite_ended(d);
   pthread_mutex_destroy(&d->lock);
@@ -241,10 +263,24 @@ void fsh_rt_sqlite_finalize(int64_t handle) {
 void fsh_rt_sqlite_statement_release(int64_t handle) {
   fsh_sqlite_stmt *s = fsh_sqlite_stmt_of(handle);
   if (__atomic_sub_fetch(&s->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
-  // ponytail: a statement dropped unclosed while another task's statement runs on its connection
-  // waits for that run on the thread dropping it; hand the finalize to the running job if a
-  // program ever stalls there. One closed, or made for a single run, never waits.
-  if (s->stmt) fsh_rt_sqlite_finalize(handle);
+  if (s->stmt) {
+    fsh_sqlite_db *d = s->db;
+    if (pthread_mutex_trylock(&d->lock) == 0) {
+      sqlite3_finalize(s->stmt);
+      s->stmt = NULL;
+      fsh_sqlite_give(d);
+    } else {
+      fsh_sqlite_pending_stmt *node = fsh_sqlite_grow(NULL, sizeof *node);
+      node->stmt = s->stmt;
+      s->stmt = NULL;
+      fsh_sqlite_pending_stmt *head = __atomic_load_n(&d->pending_finalizes, __ATOMIC_RELAXED);
+      do {
+        node->next = head;
+      } while (!__atomic_compare_exchange_n(&d->pending_finalizes, &head, node, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+      __atomic_thread_fence(__ATOMIC_SEQ_CST);
+      if (pthread_mutex_trylock(&d->lock) == 0) fsh_sqlite_give(d);
+    }
+  }
   free(s->row);
   fsh_rt_sqlite_transaction_release((int64_t)(intptr_t)s->tx);
   fsh_rt_sqlite_release((int64_t)(intptr_t)s->db);
@@ -427,28 +463,76 @@ int64_t fsh_rt_sqlite_step(int64_t handle) {
   return sqlite3_step(s->stmt) & 0xff;
 }
 
-static void fsh_sqlite_put(fsh_sqlite_stmt *s, const char *bytes, size_t n) {
-  if (s->length + n > s->cap) {
-    s->cap = (s->length + n) * 2;
+static void fsh_sqlite_reserve(fsh_sqlite_stmt *s, size_t extra) {
+  if (s->length + extra > s->cap) {
+    size_t want = (s->length + extra) * 2;
+    s->cap = want < 128 ? 128 : want;
     s->row = fsh_sqlite_grow(s->row, s->cap);
   }
+}
+
+static void fsh_sqlite_put(fsh_sqlite_stmt *s, const char *bytes, size_t n) {
+  fsh_sqlite_reserve(s, n);
   memcpy(s->row + s->length, bytes, n);
   s->length += n;
 }
 
+static void fsh_sqlite_put_i64(fsh_sqlite_stmt *s, int64_t value) {
+  char buf[24];
+  char *end = buf + sizeof buf;
+  char *p = end;
+  uint64_t u = value < 0 ? (uint64_t)(-(value + 1)) + 1 : (uint64_t)value;
+  do {
+    *--p = (char)('0' + (u % 10));
+    u /= 10;
+  } while (u);
+  if (value < 0) *--p = '-';
+  fsh_sqlite_put(s, p, (size_t)(end - p));
+}
+
 static void fsh_sqlite_put_text(fsh_sqlite_stmt *s, const unsigned char *text, size_t n) {
-  fsh_sqlite_put(s, "\"", 1);
-  for (size_t i = 0; i < n; i++) {
-    unsigned char c = text[i];
-    char escaped[8];
-    if (c == '"' || c == '\\') {
-      escaped[0] = '\\';
-      escaped[1] = (char)c;
-      fsh_sqlite_put(s, escaped, 2);
-    } else if (c < 0x20) fsh_sqlite_put(s, escaped, (size_t)snprintf(escaped, sizeof escaped, "\\u%04x", c));
-    else fsh_sqlite_put(s, (const char *)&c, 1);
+  static const char hex[16] = "0123456789abcdef";
+  fsh_sqlite_reserve(s, n + 2);
+  s->row[s->length++] = '"';
+  size_t i = 0;
+  while (i < n) {
+    size_t start = i;
+    while (i < n && text[i] >= 0x20 && text[i] != '"' && text[i] != '\\') i++;
+    if (i > start) fsh_sqlite_put(s, (const char *)(text + start), i - start);
+    if (i < n) {
+      unsigned char c = text[i++];
+      if (c == '"' || c == '\\') {
+        char escaped[2] = { '\\', (char)c };
+        fsh_sqlite_put(s, escaped, 2);
+      } else {
+        char escaped[6] = { '\\', 'u', '0', '0', hex[c >> 4], hex[c & 0xf] };
+        fsh_sqlite_put(s, escaped, 6);
+      }
+    }
   }
   fsh_sqlite_put(s, "\"", 1);
+}
+
+static void fsh_sqlite_put_blob(fsh_sqlite_stmt *s, const uint8_t *data, int length) {
+  fsh_sqlite_reserve(s, (size_t)length * 4 + 2);
+  char *p = s->row + s->length;
+  *p++ = '[';
+  for (int b = 0; b < length; b++) {
+    if (b > 0) *p++ = ',';
+    unsigned v = data[b];
+    if (v >= 100) {
+      *p++ = (char)('0' + v / 100);
+      *p++ = (char)('0' + (v / 10) % 10);
+      *p++ = (char)('0' + v % 10);
+    } else if (v >= 10) {
+      *p++ = (char)('0' + v / 10);
+      *p++ = (char)('0' + v % 10);
+    } else {
+      *p++ = (char)('0' + v);
+    }
+  }
+  *p++ = ']';
+  s->length = (size_t)(p - s->row);
 }
 
 // The row the statement is at as a JSON object keyed by column name: an INTEGER and a REAL as
@@ -468,7 +552,7 @@ const char *fsh_rt_sqlite_row(int64_t handle) {
     fsh_sqlite_put(s, ":", 1);
     switch (sqlite3_column_type(s->stmt, i)) {
       case SQLITE_INTEGER:
-        fsh_sqlite_put(s, number, (size_t)snprintf(number, sizeof number, "%lld", (long long)sqlite3_column_int64(s->stmt, i)));
+        fsh_sqlite_put_i64(s, sqlite3_column_int64(s->stmt, i));
         break;
       case SQLITE_FLOAT: {
         double value = sqlite3_column_double(s->stmt, i);
@@ -485,9 +569,7 @@ const char *fsh_rt_sqlite_row(int64_t handle) {
       case SQLITE_BLOB: {
         const uint8_t *data = sqlite3_column_blob(s->stmt, i);
         int length = sqlite3_column_bytes(s->stmt, i);
-        fsh_sqlite_put(s, "[", 1);
-        for (int b = 0; b < length; b++) fsh_sqlite_put(s, number, (size_t)snprintf(number, sizeof number, b > 0 ? ",%d" : "%d", data[b]));
-        fsh_sqlite_put(s, "]", 1);
+        fsh_sqlite_put_blob(s, data, length);
         break;
       }
       default:

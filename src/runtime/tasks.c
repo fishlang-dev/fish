@@ -87,8 +87,8 @@ static void fsh_schedule_behind(fsh_task *t) {
 // since the last read, up to FSH_PREEMPT_TICKS asks apart. So a loop with a slow body may run some
 // FSH_PREEMPT_FIRST passes before it is first stopped, and one that turns slow is noticed only at
 // the next read.
-#define FSH_PREEMPT_FIRST 16
-#define FSH_PREEMPT_GROWTH 64
+#define FSH_PREEMPT_FIRST 4
+#define FSH_PREEMPT_GROWTH 8
 #define FSH_PREEMPT_TICKS 1024
 #define FSH_PREEMPT_SLICE 10000000
 #define FSH_PREEMPT_LOOK 1000000
@@ -296,7 +296,9 @@ static void fsh_run(fsh_task *t) {
   int32_t ticks = fsh_preempt_ticks, batch = fsh_preempt_batch, preempted = fsh_preempted;
   int64_t slice = fsh_preempt_began, read = fsh_preempt_read;
   fsh_preempt_ticks = t->stopped ? 1 : FSH_PREEMPT_FIRST;
-  fsh_preempt_began = 0;
+  fsh_preempt_batch = 1;
+  fsh_preempt_began = t->stopped ? fsh_now() : 0;
+  fsh_preempt_read = fsh_preempt_began;
   fsh_preempted = 0;
   int64_t traced = fsh_tl_now();
   // A drop an unwind runs may poll a task, which isn't unwinding itself; a panic ends with its poll.
@@ -388,6 +390,7 @@ int32_t fsh_rt_task_pin(void) {
 // which pick counts, as often as in Go, the shared queue comes first, where timers and sockets wake
 // tasks, and halfway between its own queue does, both of them before the tasks kept on it.
 #define FSH_FAIR_PICKS 61
+#define FSH_FAIR_NS 1000000
 static fsh_task *fsh_next_task(int64_t me, int64_t least, int32_t pick) {
   fsh_task *t = NULL;
   if (pick == 0) t = fsh_pop(&fsh_injected, 1);
@@ -432,6 +435,7 @@ static void *fsh_work(void *arg) {
   fsh_stack_guard("worker");
   fsh_worker = (int64_t)arg;
   int32_t searching = 0, pick = 0;
+  int64_t last_shared = fsh_now();
 #ifdef FSH_PROFILE
   int prof_slot = fsh_prof_register();
 #endif
@@ -442,6 +446,13 @@ static void *fsh_work(void *arg) {
       fsh_kept_stopped = 0;
       pick = pick > FSH_FAIR_PICKS / 2 ? 0 : FSH_FAIR_PICKS / 2;
     }
+    // Check the shared queue by elapsed time too, so busy tasks taking ~1 ms per poll do not
+    // starve timers and sockets waiting on fsh_injected for 61 picks.
+    if (pick != 0 && __atomic_load_n(&fsh_injected.count, __ATOMIC_RELAXED) > 0) {
+      int64_t now = fsh_now();
+      if (now - last_shared >= FSH_FAIR_NS) pick = 0;
+    }
+    int32_t shared_pick = (pick == 0);
     fsh_task *t = fsh_next_task(fsh_worker, 2, pick);
     if (++pick == FSH_FAIR_PICKS) pick = 0;
     // At most two workers look at once; the rest park.
@@ -457,6 +468,7 @@ static void *fsh_work(void *arg) {
     }
     if (t) {
       fsh_run(t);
+      if (shared_pick) last_shared = fsh_now();
       continue;
     }
     pthread_mutex_lock(&fsh_park);
@@ -464,6 +476,7 @@ static void *fsh_work(void *arg) {
     while (__atomic_load_n(&fsh_queued, __ATOMIC_SEQ_CST) <= 0 && __atomic_load_n(&fsh_homes[fsh_worker].count, __ATOMIC_SEQ_CST) == 0 && !__atomic_load_n(&fsh_stopping, __ATOMIC_ACQUIRE)) pthread_cond_wait(&fsh_parked, &fsh_park);
     __atomic_fetch_sub(&fsh_idle, 1, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&fsh_park);
+    last_shared = fsh_now();
     // Woken, it looks for the task it was woken for.
     searching = 1;
     __atomic_fetch_add(&fsh_searching, 1, __ATOMIC_SEQ_CST);

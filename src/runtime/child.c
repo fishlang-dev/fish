@@ -127,15 +127,80 @@ static int fsh_child_wait(pid_t pid, int in_fd, int out_fd, int err_fd, const ui
   return failure;
 }
 
+// Background reaper for children whose handles were dropped while still running: one detached
+// thread polls waitpid(..., WNOHANG) on each dropped pid until it exits, so dropped children never
+// remain as zombies and waited-for children are never stolen by waitpid(-1).
+static pthread_mutex_t fsh_reap_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t fsh_reap_cond = PTHREAD_COND_INITIALIZER;
+static pid_t *fsh_reap_pids = NULL;
+static int64_t fsh_reap_count = 0, fsh_reap_cap = 0;
+static int32_t fsh_reap_running = 0;
+
+static void *fsh_reap_work(void *arg) {
+  (void)arg;
+  pthread_mutex_lock(&fsh_reap_lock);
+  for (;;) {
+    int64_t i = 0;
+    while (i < fsh_reap_count) {
+      pid_t w = waitpid(fsh_reap_pids[i], NULL, WNOHANG);
+      if (w == fsh_reap_pids[i] || (w < 0 && errno != EINTR)) {
+        fsh_reap_pids[i] = fsh_reap_pids[--fsh_reap_count];
+      } else {
+        i++;
+      }
+    }
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    if (fsh_reap_count > 0) {
+      until.tv_nsec += 20000000;
+      if (until.tv_nsec >= 1000000000) {
+        until.tv_sec += 1;
+        until.tv_nsec -= 1000000000;
+      }
+      pthread_cond_timedwait(&fsh_reap_cond, &fsh_reap_lock, &until);
+    } else {
+      until.tv_sec += 1;
+      int waited = pthread_cond_timedwait(&fsh_reap_cond, &fsh_reap_lock, &until);
+      if (waited == ETIMEDOUT && fsh_reap_count == 0) {
+        fsh_reap_running = 0;
+        pthread_mutex_unlock(&fsh_reap_lock);
+        fsh_thread_leave();
+        return NULL;
+      }
+    }
+  }
+}
+
+static void fsh_reap_add(pid_t pid) {
+  pthread_mutex_lock(&fsh_reap_lock);
+  if (fsh_reap_count == fsh_reap_cap) {
+    int64_t cap = fsh_reap_cap ? fsh_reap_cap * 2 : 16;
+    fsh_reap_pids = fsh_xrealloc(fsh_reap_pids, (size_t)cap * sizeof(pid_t));
+    fsh_reap_cap = cap;
+  }
+  fsh_reap_pids[fsh_reap_count++] = pid;
+  if (!fsh_reap_running) {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t thread;
+    if (pthread_create(&thread, &attr, fsh_reap_work, NULL) == 0) fsh_reap_running = 1;
+    pthread_attr_destroy(&attr);
+  }
+  pthread_cond_signal(&fsh_reap_cond);
+  pthread_mutex_unlock(&fsh_reap_lock);
+}
+
 // A handle fsh_rt_spawn_finish never took, as when nothing waited for the child: its pipes are
-// closed and it is reaped if it has already ended, without waiting for one still running.
+// closed and it is reaped now if it has already ended, or queued for the background reaper.
 void fsh_rt_spawn_release(int64_t handle) {
   fsh_child *child = (fsh_child *)(intptr_t)handle;
   int fds[3] = { child->in, child->out, child->err };
   for (int i = 0; i < 3; i++) if (fds[i] >= 0) close(fds[i]);
-  waitpid(child->pid, NULL, WNOHANG);
+  pid_t pid = child->pid;
   fsh_rt_free(child->input);
   fsh_rt_free(child);
+  if (pid > 0 && waitpid(pid, NULL, WNOHANG) == 0) fsh_reap_add(pid);
 }
 
 // The write end of a started child's stdin pipe, taken from its handle so fsh_rt_spawn_finish

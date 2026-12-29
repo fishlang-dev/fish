@@ -150,7 +150,7 @@ type Line = {
   closed: boolean;
 };
 
-type Turns = shared<{ line: Lock<Line>; timeout: i64 }>;
+type Turns = shared<{ line: Lock<Line>; timeout: i64; slots: Semaphore }>;
 
 function newTurns(timeout: i64): Turns {
   return shared({
@@ -167,6 +167,7 @@ function newTurns(timeout: i64): Turns {
       closed: false,
     }),
     timeout,
+    slots: new Semaphore(1),
   });
 }
 
@@ -951,7 +952,8 @@ export class Database {
   async exec(this: Ref<this>, sql: string): Promise<void> throws SqliteError {
     const text = checked(sql);
     const turn = await entered(this.turns.clone(), false);
-    await scripted(this.handle, made(this.handle), text, false, turn);
+    const permit = await this.turns.slots.acquire();
+    await scripted(this.handle, made(this.handle), text, false, turn, permit);
   }
 
   // Runs a script that is one transaction, from its BEGIN to its COMMIT, and undoes it if any of
@@ -962,7 +964,8 @@ export class Database {
   ): Promise<void> throws SqliteError {
     const text = checked(sql);
     const turn = await entered(this.turns.clone(), false);
-    await scripted(this.handle, made(this.handle), text, true, turn);
+    const permit = await this.turns.slots.acquire();
+    await scripted(this.handle, made(this.handle), text, true, turn, permit);
   }
 
   // The rows sql gives, each read by column name into a T.
@@ -1090,6 +1093,7 @@ export class Database {
     wanted: i64,
   ): Promise<Outcome> throws SqliteError {
     const turn = await entered(this.turns.clone(), false);
+    const permit = await this.turns.slots.acquire();
     return await once(
       this.handle,
       made(this.handle),
@@ -1097,6 +1101,7 @@ export class Database {
       params,
       wanted,
       turn,
+      permit,
     );
   }
 
@@ -1123,6 +1128,7 @@ export class Database {
     sql: string,
   ): Promise<Statement> throws SqliteError {
     const turn = await entered(this.turns.clone(), false);
+    const permit = await this.turns.slots.acquire();
     const db = this.handle;
     const statement = unsafe { fsh_rt_sqlite_statement(db) };
     const made = new Statement(
@@ -1132,7 +1138,7 @@ export class Database {
     unsafe {
       fsh_rt_sqlite_statement_retain(statement);
     }
-    await spawnBlocking(() => compile(db, statement, sql, turn));
+    await spawnBlocking(() => compile(db, statement, sql, turn, permit));
     return made;
   }
 
@@ -1448,7 +1454,9 @@ export class Statement {
   private async enter(this: Ref<this>): Promise<Entry> throws SqliteError {
     const turns = this.turns.clone();
     if (turns instanceof Inside) return await turns.enter();
-    return { turn: await entered(turns, false), permit: null };
+    const turn = await entered(turns.clone(), false);
+    const permit = await turns.slots.acquire();
+    return { turn, permit };
   }
 
   // The rows the statement gives with params, each read into a T as it is stepped, 64 at a time on
