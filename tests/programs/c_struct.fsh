@@ -140,3 +140,11 @@ declare function take(p: Plain): void;
 
 function main() {}
 // error: a C function's parameter can't be a 'Plain'; C takes numbers, booleans, raw pointers like 'Ptr<u8>' and '@c' structs
+// case: c_struct_with_dispose
+// error: a '@c' struct can't have a '[Symbol.dispose]' method: C copies its values, so one would be disposed of twice
+@c
+class BadC {
+  x: i32 = 0;
+  [Symbol.dispose](this: Mut<this>): void {}
+}
+function main() {}
