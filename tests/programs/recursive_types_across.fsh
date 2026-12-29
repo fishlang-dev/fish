@@ -1011,3 +1011,73 @@ async function main() {
 // expect: drop a1
 // expect: drop b1
 // expect: a1
+
+// case: shorthand_moves_narrowed_boxed_union_into_unboxed
+type Node =
+  | { kind: "empty" }
+  | {
+      kind: "branch";
+      a: string;
+      b: string;
+      c: string;
+      d: string;
+      e: string;
+      f: string;
+      children: Node[];
+    }
+  | { kind: "leaf"; v: i64 };
+
+type Branch = Extract<Node, { kind: "branch" }>;
+type NonEmpty = Extract<Node, { kind: "branch" | "leaf" }>;
+
+function makeBranch(s: string): Node {
+  return {
+    kind: "branch",
+    a: s + "a",
+    b: s + "b",
+    c: s + "c",
+    d: s + "d",
+    e: s + "e",
+    f: s + "f",
+    children: [{ kind: "leaf", v: 1 }, { kind: "empty" }],
+  };
+}
+
+function intoMember(n: Node): { n: Branch } | null {
+  if (n.kind !== "branch") return null;
+  return { n };
+}
+
+function intoSubUnion(n: Node): { n: NonEmpty } | null {
+  if (n.kind !== "branch") return null;
+  return { n };
+}
+
+function intoSpread(n: Node): { tag: string; n: Branch } | null {
+  if (n.kind !== "branch") return null;
+  const base = { tag: "ok" };
+  return { ...base, n };
+}
+
+function overwrittenBySpread(n: Node): { n: i64 } {
+  const base = { n: 42 };
+  return { n, ...base };
+}
+
+function main() {
+  for (let i = 0; i < 3; i++) {
+    const m = intoMember(makeBranch(`m${i}`));
+    const u = intoSubUnion(makeBranch(`u${i}`));
+    const s = intoSpread(makeBranch(`s${i}`));
+    const o = overwrittenBySpread(makeBranch(`o${i}`));
+    console.log(
+      m === null ? "none" : `${m.n.a}:${m.n.f}`,
+      u === null || u.n.kind !== "branch" ? "none" : `${u.n.a}:${u.n.f}`,
+      s === null ? "none" : `${s.tag}:${s.n.a}:${s.n.f}`,
+      o.n,
+    );
+  }
+}
+// expect: m0a:m0f u0a:u0f ok:s0a:s0f 42
+// expect: m1a:m1f u1a:u1f ok:s1a:s1f 42
+// expect: m2a:m2f u2a:u2f ok:s2a:s2f 42
