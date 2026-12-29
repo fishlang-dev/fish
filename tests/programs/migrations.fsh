@@ -108,3 +108,24 @@ async function main(): Promise<void> throws SqliteError | RowError | MigrationEr
   const rows = await db.query<{ x: i64 }>("SELECT x FROM t");
   console.log("rows", rows.length);
 }
+// case: migrations_quote_and_comment
+// A migration name with a single quote is escaped in the record insert, and SQL ending in a
+// line comment without a trailing newline still commits cleanly.
+// expect: applied ["1_user's_table.sql"]
+// expect: recorded 1_user's_table.sql
+// expect: rows 1
+import { Database, RowError, SqliteError } from "std:sqlite";
+import { type Migration, type MigrationError } from "std:migrations";
+
+async function main(): Promise<void> throws SqliteError | RowError | MigrationError {
+  const db = await Database.open(":memory:");
+  const migrations: Migration[] = [
+    { name: "1_user's_table.sql", sql: "CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (7) -- trailing comment" },
+  ];
+  const applied = await db.migrate(migrations);
+  console.log("applied", JSON.stringify(applied));
+  const rec = await db.query<{ name: string }>("SELECT name FROM fish_migrations");
+  console.log("recorded", rec[0]!.name);
+  const rows = await db.query<{ x: i64 }>("SELECT x FROM t");
+  console.log("rows", rows.length);
+}

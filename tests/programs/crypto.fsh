@@ -639,3 +639,17 @@ async function main(): Promise<void> {
 function id(): string { return crypto.randomUUIDv7(); }
 const ID = comptime id();
 function main() { console.log(ID); }
+// case: crypto_random_int_unbiased
+// Rejection sampling keeps randomInt uniform when 2^48 is not a multiple of the range.
+// expect: unbiased true
+import { randomInt } from "crypto";
+
+function main() {
+  const max: i64 = 187649984473771;
+  const split: i64 = 93824992236885;
+  let low = 0;
+  for (let i = 0; i < 2000; i++) {
+    if (randomInt(0, max) < split) low++;
+  }
+  console.log("unbiased", low >= 850 && low <= 1150);
+}

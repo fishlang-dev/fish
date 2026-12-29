@@ -177,3 +177,34 @@ function main() {
   const res = got.response;
   console.log(got.state, res === null ? 0 : res.status);
 }
+// case: idempotency_bounds_fingerprint_and_sweep
+// Empty or over-long keys get 400; reusing a key across method or URL gets 422; and sweeping
+// stale entries at threshold removes them from the store.
+// expect: empty 400 long 400
+// expect: post 200 patch-same-key 422 other-url 422
+// expect: swept run
+import { idempotency, IdempotencyStore } from "std:idempotency";
+
+async function main(): Promise<void> {
+  let app = new Router();
+  app.use(idempotency());
+  app.post("/a", async (_req) => new Response("ok"));
+  app.patch("/a", async (_req) => new Response("ok"));
+  app.post("/b", async (_req) => new Response("ok"));
+
+  const empty = await app.handle(new Request("http://h/a", { method: "POST", headers: { "idempotency-key": "" }, body: "x" }));
+  const tooLong = await app.handle(new Request("http://h/a", { method: "POST", headers: { "idempotency-key": "k".repeat(256) }, body: "x" }));
+  console.log("empty", empty.status, "long", tooLong.status);
+
+  const first = await app.handle(new Request("http://h/a", { method: "POST", headers: { "idempotency-key": "k1" }, body: "same" }));
+  const diffMethod = await app.handle(new Request("http://h/a", { method: "PATCH", headers: { "idempotency-key": "k1" }, body: "same" }));
+  const diffUrl = await app.handle(new Request("http://h/b", { method: "POST", headers: { "idempotency-key": "k1" }, body: "same" }));
+  console.log("post", first.status, "patch-same-key", diffMethod.status, "other-url", diffUrl.status);
+
+  const store = new IdempotencyStore(100);
+  store.claim("target", "fp1", 0);
+  for (let i = 0; i < 1023; i++) store.claim("k" + String(i), "fp", 0);
+  store.claim("trigger", "fp", 200);
+  // If target was swept at t=200, reclaiming it at t=50 with another fingerprint runs instead of mismatching.
+  console.log("swept", store.claim("target", "fp2", 50).state);
+}

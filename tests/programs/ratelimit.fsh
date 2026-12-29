@@ -90,3 +90,22 @@ async function main(): Promise<void> {
   await sleep(1100);
   await ask(app, "alice", "/nowhere");
 }
+// case: ratelimit_sweep_and_clock_bounds
+// Sweeping full buckets at threshold removes them from the map, and large elapsed times cap at
+// a full bucket without overflowing.
+// expect: swept 0
+// expect: huge-elapsed 0
+import { TokenBuckets } from "std:ratelimit";
+
+function main() {
+  const b = new TokenBuckets(1, 1000);
+  b.take("target", 0);
+  for (let i = 0; i < 1023; i++) b.take("k" + String(i), 0);
+  b.take("trigger", 2000);
+  // If target was swept at t=2000, taking at t=0 starts full (0) instead of seeing the empty t=0 bucket (1).
+  console.log("swept", b.take("target", 0));
+
+  const big = new TokenBuckets(2000, 1000);
+  big.take("x", 0);
+  console.log("huge-elapsed", big.take("x", 9000000000000000));
+}
