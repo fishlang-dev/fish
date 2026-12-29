@@ -265,7 +265,10 @@ export class Operations<C extends Context> {
     this.ctx.tables().unwrapped.set(e.id, cloneExpr(e));
     const place = this.ctx.tables().rewrites.current(cloneExpr(e.expr));
     const now = this.ctx.tables().rewrites.replaceAt(e.id, place);
-    return this.valueNow(now);
+    const held =
+      this.ctx.held().types.get(now) ?? this.ctx.held().types.get(e.expr)!;
+    this.ctx.types().set(now, held);
+    return held;
   }
 
   // Whether a wrapper gives its operand with nothing converted, loaded or checked. A field read

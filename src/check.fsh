@@ -8977,6 +8977,19 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         this.f().async === true
           ? resolved
           : this.cx.tables.typing.stored(resolved);
+    } else if (
+      given !== undefined &&
+      this.f().async === true &&
+      this.f().generator !== true
+    ) {
+      const promised = this.cx.tables.typing.promiseElement(given);
+      this.state.declared =
+        promised !== undefined &&
+        (isNumeric(promised) ||
+          this.cx.tables.typing.isOption(promised) ||
+          this.givesEither(promised))
+          ? given
+          : undefined;
     } else
       this.state.declared =
         given !== undefined &&
@@ -10140,7 +10153,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // next pass, as `infer` does.
   typedFirst(this: Mut<this>, e: Ref<Expr>, to: Type): void {
     const s = this.candidateOf(e)!;
-    if (this.cx.firstTypes.has(s.id)) return;
+    if (to === "never" || this.cx.firstTypes.has(s.id)) return;
     this.cx.firstTypes.set(s.id, to);
     this.cx.demanded++;
     this.cx.typedLate = true;

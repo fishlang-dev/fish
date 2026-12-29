@@ -91,6 +91,26 @@ export function literalShape(
   const to = typing.unfold(meets);
   if (typeof to === "string") return undefined;
   const r = typing.rec(to);
+  if (e.kind === "conditional") {
+    const thenHave = types.get(e.then);
+    const elseHave = types.get(e.else);
+    if (thenHave === undefined || elseHave === undefined) return undefined;
+    const thenShape = typing.fits(thenHave, to)
+      ? undefined
+      : literalShape(typing, e.then, to, types);
+    if (thenShape === undefined && !typing.fits(thenHave, to)) return undefined;
+    const elseShape = typing.fits(elseHave, to)
+      ? undefined
+      : literalShape(typing, e.else, to, types);
+    if (elseShape === undefined && !typing.fits(elseHave, to)) return undefined;
+    let writes: ShapeWrite[] = [];
+    if (thenShape !== undefined) writes = writes.concat(thenShape.writes);
+    writes.push({ table: "untyped", node: cloneExpr(e.then), type: to });
+    if (elseShape !== undefined) writes = writes.concat(elseShape.writes);
+    writes.push({ table: "untyped", node: cloneExpr(e.else), type: to });
+    writes.push({ table: "type", node: cloneExpr(e), type: to });
+    return { type: to, writes };
+  }
   // Meeting a union, it takes the shape of the first member it can, as a nested literal of a
   // recursive type does.
   if ((e.kind === "object" || e.kind === "array") && r.kind === "union") {
@@ -300,6 +320,7 @@ export function applyShape(
     if (w.table === "type") types.set(w.node, w.type);
     else if (w.table === "coercion" || types.get(w.node) !== w.type)
       coercions.set(w.node, w.type);
+    else coercions.delete(w.node);
   }
 }
 

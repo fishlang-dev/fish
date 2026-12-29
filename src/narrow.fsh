@@ -338,6 +338,35 @@ export function guard<H extends GuardHost>(
     if (e.kind === "binary")
       return split(host, e.left, { kind: "of", of: kind }, true);
   }
+  if (e.kind === "member") {
+    const t = host.typeChecked(e);
+    if (
+      t !== undefined &&
+      t !== "never" &&
+      host.tables().typing.fits(t, "boolean")
+    ) {
+      const value = true;
+      if (host.pathKey(e) !== undefined) {
+        const own = split(host, e, { kind: "literal", value }, true);
+        const whole = split(
+          host,
+          e.object,
+          { kind: "field", name: e.name, optional: e.optional, value },
+          true,
+        );
+        return {
+          yes: fieldOf(host.tables().typing, own.yes, whole.yes),
+          no: fieldOf(host.tables().typing, own.no, whole.no),
+        };
+      }
+      return split(
+        host,
+        e.object,
+        { kind: "field", name: e.name, optional: e.optional, value },
+        true,
+      );
+    }
+  }
   if (e.kind !== "binary") return nothing();
   if (e.op === "&&" || e.op === "||") {
     const a = guard(host, e.left);
