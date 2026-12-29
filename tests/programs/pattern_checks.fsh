@@ -343,3 +343,17 @@ async function main(): Promise<void> {
   const v = await p;
   console.log(h.f("/a"), v);
 }
+
+// case: generic_bool_discriminated_union_with_pattern
+// expect: /ok /p
+type Res<X> = { ok: true; v: X } | { ok: false; e: string };
+type ApiPath = `/${string}`;
+function okRes<X>(v: X): Res<X> {
+  return { ok: true, v };
+}
+async function main(): Promise<void> {
+  const r = okRes<ApiPath>("/ok");
+  const p = new Promise<ApiPath>((ok) => ok("/p"));
+  const pv = await p;
+  if (r.ok === true) console.log(r.v, pv);
+}

@@ -1174,13 +1174,23 @@ export class Library<C extends Context> {
         callback.params[params.length]!.end,
       );
     }
-    // An object the callback is known to give is what each of its returns is made.
+    // An object or array the callback is known to give is what each of its returns is made.
     const wanted =
-      name === "map" ? this.ctx.exprsState.wanted.get(e) : undefined;
+      name === "map" || name === "flatMap"
+        ? this.ctx.exprsState.wanted.get(e)
+        : undefined;
     const known =
       wanted !== undefined && isArray(this.typing(), wanted)
-        ? this.typing().rec(wanted).element
+        ? name === "flatMap"
+          ? wanted
+          : this.typing().rec(wanted).element
         : acc;
+    const expectedReturn =
+      known !== undefined &&
+      (kindOf(this.typing(), known) === "object" ||
+        (name === "flatMap" && isArray(this.typing(), known)))
+        ? known
+        : "void";
     const signature = this.ctx
       .tables()
       .typing.functionType(
@@ -1188,12 +1198,10 @@ export class Library<C extends Context> {
           ? ["accumulator", "value", "index"]
           : ["value", "index"],
         params.slice(),
-        known !== undefined && kindOf(this.typing(), known) === "object"
-          ? known
-          : "void",
+        expectedReturn,
       );
     this.ctx.tables().typing.openThrows.add(signature);
-    if (name === "map" || reducing)
+    if (name === "map" || name === "flatMap" || reducing)
       this.ctx.tables().elementArrows.addId(callback.id);
     this.ctx.expect(callback, signature);
     if (name === "forEach") this.expecting().ignoresResult(callback);
@@ -1296,7 +1304,7 @@ export class Library<C extends Context> {
         callback.start,
         callback.end,
       );
-    const many = this.ctx.tables().typing.lower(gives);
+    const many = this.ctx.tables().typing.lowerKeepingBrands(gives, true);
     if (
       name === "flatMap" &&
       (typeof many === "string" || this.typing().kindOf(many) !== "array")

@@ -1124,22 +1124,24 @@ export function unionComparison<B extends UnionContext, H extends Union<B>>(
       host.ctx.coercions().set(e.right, base);
       return "boolean";
     }
-    // What's left is a plain value, which a literal on the other side becomes to be compared.
-    if (
-      host.ctx.tables().typing.lower(left) === "string" &&
-      host.ctx.tables().typing.lower(right) !== "string" &&
-      host.ctx.tables().typing.widenLet(right) === "string"
-    )
-      host.ctx.coercions().set(e.right, "string");
-    if (
-      host.ctx.tables().typing.lower(right) === "string" &&
-      host.ctx.tables().typing.lower(left) !== "string" &&
-      host.ctx.tables().typing.widenLet(left) === "string"
-    )
-      host.ctx.coercions().set(e.left, "string");
     if (isNumeric(left)) host.adapt(e.right, left);
     if (isNumeric(right)) host.adapt(e.left, right);
   }
+  // When one side lowers to a plain string (e.g. a union of a string brand and a string enum)
+  // and the other is a single string literal (lowered as `{}`), coerce the literal to `string`
+  // so string comparison receives two string pointers.
+  if (
+    host.ctx.tables().typing.lower(left) === "string" &&
+    host.ctx.tables().typing.lower(right) !== "string" &&
+    host.ctx.tables().typing.widenLet(right) === "string"
+  )
+    host.ctx.coercions().set(e.right, "string");
+  if (
+    host.ctx.tables().typing.lower(right) === "string" &&
+    host.ctx.tables().typing.lower(left) !== "string" &&
+    host.ctx.tables().typing.widenLet(left) === "string"
+  )
+    host.ctx.coercions().set(e.left, "string");
   if (objectsMeet(host.ctx.tables().typing, left, right))
     throw unsupported("unsupported.comparisonsObjects", {
       start: e.start,
@@ -1191,9 +1193,8 @@ function unionOf(typing: Ref<Typing>, t: Type): UnionType | undefined {
   return r !== undefined && r.kind === "union" ? (t as UnionType) : undefined;
 }
 
-// A union of strings and patterns is a string once lowered, compared as one.
 function isUnion(typing: Mut<Typing>, t: Type): boolean {
-  return unionOf(typing, t) !== undefined && typing.lower(t) !== "string";
+  return unionOf(typing, t) !== undefined;
 }
 
 function flat(typing: Mut<Typing>, t: Type): Type {

@@ -2391,7 +2391,7 @@ export class Operations<C extends Context> {
     const left = this.ctx.read(e.left);
     // A destructuring default in a generic instance meets the Option, or the null, its type
     // parameter is, in a declaration too when the instance lowers a body of its own.
-    const held = this.ctx.tables().typing.lower(left);
+    const held = this.ctx.tables().typing.lowerKeepingBrands(left, true);
     const part =
       this.ctx.view().unusedDefaults.has(e) ||
       (this.typing().kindOf(left) === "param" &&
@@ -2433,6 +2433,7 @@ export class Operations<C extends Context> {
       this.ctx.coerceAs(e.right, fallback, to, "expr.defaultNotAssignable", []);
       return to;
     }
+    if (part && !unknown) this.ctx.expect(e.right, inner);
     let fallback = this.ctx.value(e.right);
     // A `[]` or a number in a literal takes the first side's field's type.
     if (e.right.kind === "object")

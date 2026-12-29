@@ -2471,3 +2471,28 @@ function main(): void {
   const b: RecLow = { v: 5 as LowNum, next: c };
   console.log(b.v, b.next!.v);
 }
+
+// case: refined_recursive_literal_flatmap_iterable_default
+// expect: 1 2
+// expect: 2,3
+// expect: 2
+// expect: 5
+type LowR = i64 & Range<0, 10>;
+type RNode = { v: LowR; next: RNode | null };
+function countIter(xs: Ref<Iterable<LowR>>): i64 {
+  let n: i64 = 0;
+  for (const _ of xs) n++;
+  return n;
+}
+function main(): void {
+  const node: RNode = { v: 1 as LowR, next: { v: 2 as LowR, next: null } };
+  console.log(node.v, node.next!.v);
+  const xs: i64[] = [1, 2];
+  const ys: LowR[] = xs.flatMap((x) => [(x + 1) as LowR]);
+  console.log(ys.map((y) => `${y}`).join(","));
+  console.log(countIter([1 as LowR, 2 as LowR]));
+  let x: LowR = 0 as LowR;
+  const o: { x: LowR | null } = { x: null };
+  ({ x = 5 as LowR } = o);
+  console.log(x);
+}
