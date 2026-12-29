@@ -2971,23 +2971,12 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         at.start,
         at.end,
       );
-    // Snapshot the tuple once before the loop when it is copied or owned (e.g. through an `Rc`),
-    // so a change to the source during the loop doesn't alter later iterations. For a non-Copy
-    // borrowed local inside an async/generator body, avoid introducing a `Ref` local that would
-    // cross an `await`/`yield`.
+    // Snapshot the tuple once before the loop when it is an owned temporary (e.g. a call result
+    // or literal), so it is evaluated once instead of on every iteration.
     const instId = this.host.held().id;
-    const owns = loopOwns(this.host.cx.tables, instId, s.right);
-    const isCopy = this.host.cx.tables.typing.isCopy(tuple);
-    const snapshot =
-      owns ||
-      isCopy ||
-      (this.host.f().async !== true && this.host.f().generator !== true);
+    const snapshot = loopOwns(this.host.cx.tables, instId, s.right);
     const snapName = snapshot ? this.freshPart() : "";
-    const snapRaw =
-      owns || isCopy
-        ? tuple
-        : this.host.cx.tables.typing.refType(tuple, false);
-    const snapType = snapshot ? this.tuplePreset(snapRaw, at) : undefined;
+    const snapType = snapshot ? this.tuplePreset(tuple, at) : undefined;
     const source: Expr = snapshot
       ? {
           id: nextId(this.host.cx.tables.ids),
@@ -3060,37 +3049,24 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       end: left.end,
     };
     const position = this.tuplePreset("usize", at);
-    let initDecls: Declarator[] = [];
-    if (snapshot)
-      initDecls.push({
-        id: nextId(this.host.cx.tables.ids),
-        target: {
-          id: nextId(this.host.cx.tables.ids),
-          kind: "ident",
-          name: snapName,
-          ...at,
-        },
-        type: snapType,
-        init: cloneExpr(s.right),
-        ...at,
-      });
-    initDecls.push({
-      id: nextId(this.host.cx.tables.ids),
-      target: {
-        id: nextId(this.host.cx.tables.ids),
-        kind: "ident",
-        name: "tuple position",
-        ...at,
-      },
-      type: position,
-      init: this.tupleInt(0, at),
-      ...at,
-    });
     const init: Stmt = {
       id: nextId(this.host.cx.tables.ids),
       kind: "let",
       keyword: "let",
-      declarations: initDecls,
+      declarations: [
+        {
+          id: nextId(this.host.cx.tables.ids),
+          target: {
+            id: nextId(this.host.cx.tables.ids),
+            kind: "ident",
+            name: "tuple position",
+            ...at,
+          },
+          type: position,
+          init: this.tupleInt(0, at),
+          ...at,
+        },
+      ],
       ...at,
     };
     const test: Expr = {
@@ -3116,13 +3092,55 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       start: s.body.length > 0 ? s.body[0]!.start : s.end,
       end: s.end,
     };
-    return this.host.cx.tables.rewrites.replaceStmt(s, {
-      id: 0,
+    if (!snapshot)
+      return this.host.cx.tables.rewrites.replaceStmt(s, {
+        id: 0,
+        kind: "for",
+        init,
+        test,
+        update,
+        body: [each, body],
+        start: s.start,
+        end: s.end,
+      });
+    const loopStmt: Stmt = {
+      id: nextId(this.host.cx.tables.ids),
       kind: "for",
       init,
       test,
       update,
       body: [each, body],
+      start: s.start,
+      end: s.end,
+    };
+    for (let i: usize = 0; i < this.host.state.targets.length; i++) {
+      if (this.host.state.targets[i]!.loop?.id === s.id)
+        this.host.state.targets[i]!.loop = standIn(loopStmt);
+    }
+    const snapDecl: Stmt = {
+      id: nextId(this.host.cx.tables.ids),
+      kind: "let",
+      keyword: "const",
+      declarations: [
+        {
+          id: nextId(this.host.cx.tables.ids),
+          target: {
+            id: nextId(this.host.cx.tables.ids),
+            kind: "ident",
+            name: snapName,
+            ...at,
+          },
+          type: snapType,
+          init: cloneExpr(s.right),
+          ...at,
+        },
+      ],
+      ...at,
+    };
+    return this.host.cx.tables.rewrites.replaceStmt(s, {
+      id: 0,
+      kind: "block",
+      body: [snapDecl, loopStmt],
       start: s.start,
       end: s.end,
     });

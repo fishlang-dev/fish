@@ -1536,11 +1536,11 @@ class Request {
     const kept = this.kept();
     if (kept !== null || this.#body.length > 0) this.#used.n.store(1);
     if (kept !== null) return kept;
+    __bodyUnbroken(this.#origin);
     assert(
       this.#bytes.taken.load() === 0,
       "this Request's body was already read",
     );
-    __bodyUnbroken(this.#origin);
     return this.#body.clone();
   }
 
@@ -1563,11 +1563,11 @@ class Request {
       this.keep(bytes);
       return JSON.parse<T>(sent);
     }
-    if (this.kept() === null && this.#bytes.taken.load() !== 0)
-      throw new JsonError("this Request's body was already read");
     const broken = __streamBroken(this.#origin);
     if (broken !== null)
       throw new JsonError("the body's stream failed: " + broken);
+    if (this.kept() === null && this.#bytes.taken.load() !== 0)
+      throw new JsonError("this Request's body was already read");
     const text = await this.text();
     return JSON.parse<T>(text);
   }
@@ -1600,11 +1600,11 @@ class Request {
       this.keep(read.bytes);
       return __formData(type, read.bytes);
     }
-    if (this.kept() === null && this.#bytes.taken.load() !== 0)
-      throw new TypeError("this Request's body was already read");
     const broken = __streamBroken(this.#origin);
     if (broken !== null)
       throw new TypeError("the body's stream failed: " + broken);
+    if (this.kept() === null && this.#bytes.taken.load() !== 0)
+      throw new TypeError("this Request's body was already read");
     const bytes = await this.bytes();
     return __formData(type, bytes);
   }
@@ -2323,7 +2323,6 @@ class Response {
   // The body as UTF-8 text, each malformed sequence as U+FFFD. A streamed one is read to its
   // end, once: a second read fails.
   async text(): Promise<string> {
-    assert(this.#read.load() === 0, "this Response's body was already read");
     const given = this.__byteStream();
     if (given !== null) {
       this.#read.store(1);
@@ -2340,8 +2339,9 @@ class Response {
         assert(bytes !== null, __STORED_CUT);
         return new TextDecoder().decode(bytes);
       }
-      if (this.#body.length > 0) this.#used.n.store(1);
       __bodyUnbroken(this.#origin);
+      assert(this.#read.load() === 0, "this Response's body was already read");
+      if (this.#body.length > 0) this.#used.n.store(1);
       return new TextDecoder().decode(this.#body);
     }
     this.#read.store(1);
@@ -2354,7 +2354,6 @@ class Response {
 
   // The body's bytes as they were sent; a streamed one's as text() reads it.
   async bytes(): Promise<u8[]> {
-    assert(this.#read.load() === 0, "this Response's body was already read");
     const given = this.__byteStream();
     if (given !== null) {
       this.#read.store(1);
@@ -2369,8 +2368,9 @@ class Response {
         assert(bytes !== null, __STORED_CUT);
         return bytes;
       }
-      if (this.#body.length > 0) this.#used.n.store(1);
       __bodyUnbroken(this.#origin);
+      assert(this.#read.load() === 0, "this Response's body was already read");
+      if (this.#body.length > 0) this.#used.n.store(1);
       return this.#body.clone();
     }
     const text = await this.text();
@@ -2385,8 +2385,6 @@ class Response {
 
   // The body read as JSON into a T, a streamed one read to its end first.
   async json<T>(): Promise<T> throws JsonError {
-    if (this.#read.load() !== 0)
-      throw new JsonError("this Response's body was already read");
     const stored = this.#stored.clone();
     if (stored !== null) {
       this.#used.n.store(1);
@@ -2404,6 +2402,8 @@ class Response {
     const broken = __streamBroken(this.#origin);
     if (broken !== null)
       throw new JsonError("the body's stream failed: " + broken);
+    if (this.#read.load() !== 0)
+      throw new JsonError("this Response's body was already read");
     const text = await this.text();
     return JSON.parse<T>(text);
   }
@@ -7348,17 +7348,16 @@ class Http1 {
     let text =
       req.method + " " + path + " HTTP/1.1\r\nhost: " + authority + "\r\n";
     let bad = "";
-    let hasConnection = false;
+    let connValue = keep ? "keep-alive" : "close";
     req.headers.forEach((value: string, name: string) => {
       if (!Http1.isToken(name) || Http1.hasBreak(value)) bad = name;
+      else if (name === "connection") connValue = value;
       else if (
         name !== "host" &&
         name !== "content-length" &&
         name !== "transfer-encoding"
-      ) {
-        if (name === "connection") hasConnection = true;
+      )
         text = text + name + ": " + value + "\r\n";
-      }
     });
     if (bad.length > 0)
       throw new IoError(
@@ -7379,12 +7378,9 @@ class Http1 {
       req.method === "PATCH"
     )
       text = text + "content-length: " + String(size) + "\r\n";
-    const connHeader = hasConnection
-      ? "\r\n"
-      : keep
-        ? "connection: keep-alive\r\n\r\n"
-        : "connection: close\r\n\r\n";
-    let out = new TextEncoder().encode(text + connHeader);
+    let out = new TextEncoder().encode(
+      text + "connection: " + connValue + "\r\n\r\n",
+    );
     for (const b of req.__bytes()) out.push(b);
     return out;
   }

@@ -43,7 +43,7 @@ import type {
 } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
-import { textAt } from "./program.fsh";
+import { stdModuleAt, textAt } from "./program.fsh";
 import {
   comparable,
   declareAs,
@@ -467,31 +467,8 @@ export class Builtins<C extends Context> {
     const replaced = this.ctx
       .tables()
       .rewrites.replace(e, withIdExpr(made, madeId, 0, [e.start, e.end]));
-    let given = this.receivers().callMade(replaced);
+    const given = this.receivers().callMade(replaced);
     this.collects(replaced, given.type, e);
-    if (mapping && isArray(this.typing(), given.type)) {
-      const el = this.typing().rec(given.type).element;
-      const r = this.typing().recOf(el);
-      // Only widen plain primitive literals, whose runtime layout matches their base type;
-      // enum variants have a different layout from their parent enum.
-      if (r?.kind === "literal" && r.owner === undefined) {
-        const widened: Type =
-          typeof r.value === "bigint"
-            ? "i64"
-            : typeof r.value === "boolean"
-              ? "boolean"
-              : "string";
-        const expected = this.ctx.exprsState.expecting.get(e);
-        const keepLiteral =
-          expected !== undefined &&
-          this.ctx.tables().typing.fits(given.type, expected);
-        if (!keepLiteral) {
-          const array = this.ctx.tables().typing.arrayType(widened);
-          this.ctx.types().set(replaced, array);
-          given = { type: array, what: given.what };
-        }
-      }
-    }
     return given;
   }
 
@@ -3506,7 +3483,10 @@ export class Builtins<C extends Context> {
       callee.name === "send" ||
       callee.name === "receive" ||
       sockets;
-    const count = blockArity(which, callee.name, e.start >= STD_BASE);
+    const inStd =
+      e.start >= STD_BASE ||
+      stdModuleAt(this.ctx.tables().files, e.start) !== undefined;
+    const count = blockArity(which, callee.name, inStd);
     if (count === undefined) {
       const key =
         which === "Semaphore"

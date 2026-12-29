@@ -846,7 +846,7 @@ export function validateGraphql(
       break;
     }
   }
-  const GQL_MAX_OPERATIONS: usize = 64;
+  const GQL_MAX_OPERATIONS: usize = 4096;
   if (doc.operations.length > GQL_MAX_OPERATIONS) {
     v.fail(
       "Document exceeds maximum of " +
@@ -861,6 +861,7 @@ export function validateGraphql(
   let usedFragment: boolean[] = doc.fragments.map((_f) => false);
   let usedQueue: usize[] = [];
   for (let o: usize = 0; o < doc.operations.length; o++) {
+    if (v.full()) break;
     const op: Ref<GqlOperation> = doc.operations[o];
     const root =
       op.kind === "query"
