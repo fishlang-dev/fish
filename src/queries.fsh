@@ -15,6 +15,7 @@ import { LOCKFILE } from "./dependencies.fsh";
 import { readFileSync, realpathSync } from "std:fs";
 import { join, resolve } from "std:path";
 import type { InstanceId } from "./arenas.fsh";
+import { runStartUp } from "./startup.fsh";
 import { expanded, sourced } from "./analysis.fsh";
 import {
   checkKeeping,
@@ -409,6 +410,21 @@ function rechecked(
       const c: Ref<Changed> = edit.changed[ci as usize]!;
       const by = (spill as i64) - (c.start as i64);
       let moved: Stmt[] = [];
+      if (
+        k.loaded.startUp !== undefined &&
+        body.owner === undefined &&
+        body.name === "main"
+      )
+        moved.push(
+          movedStmt(
+            runStartUp(
+              k.checked.tables.ids,
+              k.loaded.startUp === "async",
+              { start: base + c.start, end: base + c.start },
+            ),
+            by,
+          ),
+        );
       while (body.statements.length > 0)
         moved.push(movedStmt(body.statements.shift()!, by));
       moves.push([spill, spill + (c.end - c.start), c.start]);
@@ -422,6 +438,27 @@ function rechecked(
     k.loaded.sources[s]!.src = now;
     k.loaded.sources[s]!.moves = moves;
     k.contents.set(k.loaded.modules[index]!.path, now);
+    // Recompute unused-declaration (W0015) warnings for this edited module, mapping spans back
+    // into kept-position space so diag.fsh's `moves` translation locates them accurately.
+    let keptWarnings: CompileError[] = [];
+    if (k.checked.tables.editionWarnings !== undefined)
+      for (const w of k.checked.tables.editionWarnings!)
+        if (
+          !(
+            w.code === "W0015" &&
+            w.start >= base &&
+            w.start < base + (FILE_SPAN as usize)
+          )
+        )
+          keptWarnings.push(w.clone());
+    for (const w of r.unused) {
+      let mapped = w.clone();
+      mapped.start = unmovePos(mapped.start, base, k.loaded.sources[s]!.moves!);
+      mapped.end = unmovePos(mapped.end, base, k.loaded.sources[s]!.moves!);
+      keptWarnings.push(mapped);
+    }
+    k.checked.tables.editionWarnings =
+      keptWarnings.length > 0 ? keptWarnings : undefined;
   }
   if (k.parts === undefined) return spent(k);
   let { checked, parts, loaded, contents } = k;
@@ -692,4 +729,20 @@ export function checkedProgram(
   stageEnd(done.checked.tables.session, "check", started);
   stopAfter(done.checked.tables.session, "check");
   return done;
+}
+
+// Maps a position in `now` coordinates back to kept-position space using the inverse of `moves`,
+// mirroring `movedOffset`'s two-pass stretch lookup.
+function unmovePos(
+  pos: usize,
+  base: usize,
+  moves: Ref<[usize, usize, usize][]>,
+): usize {
+  if (pos < base) return pos;
+  const off = pos - base;
+  for (const [a, b, x] of moves)
+    if (b > a && off >= x && off < x + (b - a)) return base + a + (off - x);
+  for (const [a, b, x] of moves)
+    if (b > a && off === x + (b - a)) return base + b;
+  return pos;
 }

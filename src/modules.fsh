@@ -149,7 +149,6 @@ import { forEachNamedChild, quoteTree, type QuoteValue } from "./walk.fsh";
 import { FILE_SPAN } from "./program.fsh";
 import {
   callsMain,
-  makesAny,
   makings,
   runsAtStartUp,
   startUp,
@@ -215,7 +214,7 @@ export type Loaded = {
   rust: RustCrate[];
   links?: Linked[];
   fish?: FishPackage[];
-  startUp?: true;
+  startUp?: "sync" | "async";
   written?: MacroCode[];
   // The files, by index, holding code the program's macros ran as they were expanded.
   macroFiles?: usize[];
@@ -3054,7 +3053,8 @@ export function flatten(
     runs.push(ran);
     imports.push([...all[li]!.deps]);
   }
-  if (startUp(compilation.ids, program, runs, imports)) loaded.startUp = true;
+  const started = startUp(compilation.ids, program, runs, imports);
+  if (started !== undefined) loaded.startUp = started;
   if (!lenient) compilation.fileNames = names;
   if (!lenient) compilation.published = publishedNames(all, loaded.modules);
   // Kept for a file read again into the same program, as `fishc watch` does; their bodies are
@@ -3197,10 +3197,7 @@ export function reparsedFile(
   }
   if (at !== known.length)
     return { statements: [], fallback: "the file's imports changed" };
-  if (
-    loaded.startUp === true ||
-    parsed.some((s) => runsAtStartUp(s) || makesAny(s))
-  )
+  if (parsed.some((s) => runsAtStartUp(s)))
     return {
       statements: [],
       fallback: "the program has top-level code that runs at start-up",
