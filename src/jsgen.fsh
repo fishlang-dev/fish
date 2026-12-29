@@ -572,11 +572,12 @@ class JsEmitter {
       ...checked.tables.leftOut,
       ...left.map((l) => l.warning.clone()),
     ];
+    const overflowChecks = checked.tables.session.build?.overflowChecks;
     this.checked = checked;
     this.src = options.src;
     this.file = options.file;
     this.sources = [...options.sources];
-    this.release = options.release;
+    this.release = !(overflowChecks ?? !options.release);
     this.library = options.library;
     let mark = "$fsh.clone@";
     while (
