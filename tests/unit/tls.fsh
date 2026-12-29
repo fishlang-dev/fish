@@ -1,21 +1,17 @@
 // TLS between Fish and implementations that aren't Fish's, both ways, with the test-only
 // certificates in tests/fixtures/tls: OpenSSL's own server answers Fish's client, and curl fetches
 // from Fish's server. The other side runs as a child process in the background under `sh`.
-//
-// Left out: "a stream already speaking TLS refuses to start it again, leaking nothing". It stands a
-// module in for std's own by adding it to std's module table in process, as only std may start
-// TLS; Fish's table is a deeply immutable const, and a file only named like std's gets no std
-// allowances, so a Fish test has no way to call std's TLS helper a second time.
 import { spawnSync } from "std:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { callsTls, compile } from "../../src/main.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
-import { NATIVE, tlsStub } from "../../src/native.fsh";
+import { NATIVE, TLS_NATIVE, tlsStub } from "../../src/native.fsh";
 import {
   findBrotli,
   findOpenSsl,
+  HOST_TARGET,
   type OpenSsl,
   type Target,
 } from "../../src/target.fsh";
@@ -84,27 +80,33 @@ test(
       assert(false, e.message);
     }
     write(join(www, "x"), "openssl /x");
-    const port = freePort();
-    // Each client run's exit code, then its stdout and stderr, in files of their own.
-    const script = `cd "$5" && openssl s_server -quiet -accept "$6" -cert "$7/server.pem" -key "$7/server-key.pem" -WWW > /dev/null 2> "$2/openssl.err" & peer=$!
+    // Retry on EADDRINUSE if another parallel test grabbed the port between freePort() and openssl bind.
+    let opensslErr = "";
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const port = freePort();
+      // Each client run's exit code, then its stdout and stderr, in files of their own.
+      const script = `cd "$5" && openssl s_server -quiet -accept "$6" -cert "$7/server.pem" -key "$7/server-key.pem" -WWW > /dev/null 2> "$2/openssl.err" & peer=$!
 n=0
 until curl -s -k -o /dev/null "https://localhost:$6/x" || [ $n -ge 200 ]; do sleep 0.05; n=$((n + 1)); done
 env FISH_LEAKS=1 "$3" "https://localhost:$6/x" "$4" > "$2/out1" 2> "$2/err1"; echo $? > "$2/code1"
 env FISH_LEAKS=1 "$3" "https://localhost:$6/x" "" > "$2/out2" 2> "$2/err2"; echo $? > "$2/code2"
 kill $peer`;
-    spawnSync("sh", [
-      "-c",
-      script,
-      "sh",
-      "",
-      tmp,
-      binary,
-      join(fixtures(), "ca.pem"),
-      www,
-      `${port}`,
-      fixtures(),
-    ]);
-    same(readTextFile(join(tmp, "openssl.err")), "", "OpenSSL's stderr");
+      spawnSync("sh", [
+        "-c",
+        script,
+        "sh",
+        "",
+        tmp,
+        binary,
+        join(fixtures(), "ca.pem"),
+        www,
+        `${port}`,
+        fixtures(),
+      ]);
+      opensslErr = readTextFile(join(tmp, "openssl.err"));
+      if (!opensslErr.includes("Address already in use")) break;
+    }
+    same(opensslErr, "", "OpenSSL's stderr");
     same(
       `${readTextFile(join(tmp, "code1")).trim()} ${readTextFile(join(tmp, "err1"))}${readTextFile(join(tmp, "out1"))}`,
       "0 200 openssl /x\n",
@@ -124,27 +126,40 @@ test(
   "curl reaches a Fish HTTPS server, trusting the test CA",
   () => {
     const tmp = scratch("fish-tls-");
+    const portFile = join(tmp, "port");
     const binary = built(
       tmp,
       "server",
-      `import { readFileSync } from "node:fs";
+      `import { readFileSync, writeFileSync } from "node:fs";
 
 async function main(): Promise<void> throws IoError {
   const dir = process.argv[2];
+  const out = process.argv[3];
   const keys = { cert: readFileSync(dir + "/server.pem", "utf8"), key: readFileSync(dir + "/server-key.pem", "utf8") };
-  const server = await serve({ port: parseInt(process.argv[3]) ?? 0, hostname: "127.0.0.1", tls: keys }, async (req: Request) => {
+  const server = await serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    tls: keys,
+    onListen: (info: ServeInfo) => {
+      try {
+        writeFileSync(out, String(info.port));
+      } catch (_e) {}
+    },
+  }, async (req: Request) => {
     return new Response("fish " + req.url);
   });
   await server.finished;
 }
 `,
     );
-    // A port free a moment ago, since the server's stdout is buffered until it exits.
-    const port = freePort();
-    // curl prints the body, then the status after a space; tried until the server is up.
+    // Bind port 0 and read the assigned port from portFile to avoid any TOCTOU port race.
     const script = `"$1" "$2" "$3" > /dev/null 2>&1 & server=$!
 n=0
-until body=$(curl -sS --cacert "$4" -w " %{http_code}" "https://localhost:$3/y" 2> /dev/null) || [ $n -ge 100 ]; do sleep 0.05; n=$((n + 1)); done
+until [ -s "$3" ] || [ $n -ge 100 ]; do sleep 0.05; n=$((n + 1)); done
+port=$(cat "$3" 2> /dev/null)
+if [ -z "$port" ]; then echo "the Fish server never wrote its port"; kill $server; exit 0; fi
+n=0
+until body=$(curl -sS --cacert "$4" -w " %{http_code}" "https://localhost:$port/y" 2> /dev/null) || [ $n -ge 100 ]; do sleep 0.05; n=$((n + 1)); done
 if [ -z "$body" ]; then echo "the Fish server never answered"; else echo "\${body##* } \${body% *}"; fi
 kill $server`;
     const run = spawnSync("sh", [
@@ -153,13 +168,14 @@ kill $server`;
       "sh",
       binary,
       fixtures(),
-      `${port}`,
+      portFile,
       join(fixtures(), "ca.pem"),
     ]);
+    const boundPort = readTextFile(portFile).trim();
     same(text(run.stderr), "", "the script's stderr");
     same(
       text(run.stdout),
-      `200 fish https://localhost:${port}/y\n`,
+      `200 fish https://localhost:${boundPort}/y\n`,
       "what curl got",
     );
     removed(tmp);
@@ -282,18 +298,113 @@ test(
 );
 
 test(
-  "the runtime without OpenSSL compiles, its TLS calls saying why",
+  "the runtime without OpenSSL compiles, links, and its TLS calls say why",
   () => {
     const tmp = scratch("fish-tls-");
-    const object = join(tmp, "stub.o");
-    const clang = spawnSync("clang", ["-x", "c", "-", "-c", "-o", object], {
-      input: NATIVE + tlsStub('TLS needs "OpenSSL"'),
-    });
+    const bin = join(tmp, "stub");
+    const driver = `
+static void show_str(const char *label, fsh_str *s) {
+  char *c = fsh_rt_str_cstring(s);
+  printf("%s=%s\\n", label, c ? c : "<null>");
+  fsh_rt_free(c);
+  if (!fsh_small(s)) fsh_rt_free(s);
+}
+int main(void) {
+  show_str("client", fsh_rt_tls_client(NULL, NULL, NULL, NULL));
+  show_str("listen", fsh_rt_tls_listen(NULL, NULL, NULL));
+  show_str("proto", fsh_rt_tls_protocol(NULL));
+  printf("crypto=%s\\n", fsh_rt_crypto_missing());
+  return 0;
+}
+`;
+    const clang = spawnSync(
+      "clang",
+      ["-x", "c", "-", "-o", bin, "-lpthread", "-lm"],
+      {
+        input: NATIVE + tlsStub('TLS needs "OpenSSL"') + driver,
+      },
+    );
     assert(
       !text(clang.stderr).includes("error"),
       `clang's errors:\n${text(clang.stderr)}`,
     );
     assert(clang.status === 0, `clang exited with ${clang.status ?? -1}`);
+    const ran = spawnSync("env", ["FISH_LEAKS=1", bin]);
+    assert(ran.status === 0, `stub exited with ${ran.status ?? -1}: ${text(ran.stderr)}`);
+    same(text(ran.stderr), "", "stub stderr");
+    same(
+      text(ran.stdout),
+      'client=TLS needs "OpenSSL"\nlisten=TLS needs "OpenSSL"\nproto=\ncrypto=TLS needs "OpenSSL"\n',
+      "stub output",
+    );
+    removed(tmp);
+  },
+  { timeout: 60_000 },
+);
+
+test(
+  "a stream already speaking TLS refuses to start it again, leaking nothing",
+  () => {
+    const ssl = findOpenSsl(HOST_TARGET);
+    if ("missing" in ssl) skip(ssl.missing);
+    const tmp = scratch("fish-tls-double-");
+    const bin = join(tmp, "double_tls");
+    const driver = `
+static void show_str(const char *label, fsh_str *s) {
+  char *c = fsh_rt_str_cstring(s);
+  printf("%s=%s\\n", label, c ? c : "<null>");
+  fsh_rt_free(c);
+  if (!fsh_small(s)) fsh_rt_free(s);
+}
+int main(void) {
+  int sv[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return 2;
+  fsh_socket s;
+  memset(&s, 0, sizeof s);
+  s.fd = sv[0];
+  fsh_str *host = fsh_rt_str_from_cstring("localhost");
+  fsh_str *ca = fsh_rt_str_from_cstring("");
+  fsh_str *alpn = fsh_rt_str_from_cstring("");
+  show_str("first", fsh_rt_tls_client(&s, host, ca, alpn));
+  show_str("second", fsh_rt_tls_client(&s, host, ca, alpn));
+  if (s.tls && s.tls_ops && s.tls_ops->release) s.tls_ops->release(&s);
+  if (!fsh_small(host)) fsh_rt_free(host);
+  if (!fsh_small(ca)) fsh_rt_free(ca);
+  if (!fsh_small(alpn)) fsh_rt_free(alpn);
+  close(sv[0]);
+  close(sv[1]);
+  return 0;
+}
+`;
+    const args = [
+      "-x",
+      "c",
+      "-",
+      "-o",
+      bin,
+      ...ssl.compile,
+      ...ssl.link,
+      "-lpthread",
+      "-lm",
+    ];
+    const clang = spawnSync("clang", args, {
+      input: NATIVE + TLS_NATIVE + driver,
+    });
+    assert(
+      clang.status === 0,
+      `clang exited with ${clang.status ?? -1}:\n${text(clang.stderr)}`,
+    );
+    const ran = spawnSync("env", ["FISH_LEAKS=1", bin]);
+    assert(
+      ran.status === 0,
+      `double_tls exited with ${ran.status ?? -1}: ${text(ran.stderr)}`,
+    );
+    same(text(ran.stderr), "", "double_tls stderr");
+    same(
+      text(ran.stdout),
+      "first=\nsecond=the stream already speaks TLS\n",
+      "double_tls output",
+    );
     removed(tmp);
   },
   { timeout: 60_000 },

@@ -308,17 +308,23 @@ test(
   "serve answers through fetch as Bun's does",
   () => {
     const tmp = scratch("fish-bun-");
-    const port = freePort();
     const handler = `async (req) => {
     const sent = await req.text();
     let headers = new Headers();
     headers.set("x-from", "fetch");
     return new Response("hi " + req.method + " " + req.url + " " + sent, { status: 201, headers });
   }`;
-    const asked = `let res: Response | null = null;
+    const out = built(
+      tmp,
+      "serve",
+      `async function main(): Promise<void> throws IoError | AbortError {
+  const port = parseInt(process.argv[2]!) ?? 0;
+  const stop = new AbortController();
+  const server = spawn(Bun.serve({ port, hostname: "127.0.0.1", signal: stop.signal.clone(), fetch: ${handler} }));
+  let res: Response | null = null;
   for (let i = 0; i < 200; i++) {
     try {
-      res = await fetch("http://127.0.0.1:${port}/a/b?c=d", { method: "POST", body: "sent" });
+      res = await fetch(\`http://127.0.0.1:\${port}/a/b?c=d\`, { method: "POST", body: "sent" });
       break;
     } catch (_e) {
       await sleep(10);
@@ -326,23 +332,25 @@ test(
   }
   const got = res!;
   const body = await got.text();
-  console.log(got.status, body, got.headers.get("x-from"));`;
-    const out = built(
-      tmp,
-      "serve",
-      `async function main(): Promise<void> throws IoError | AbortError {
-  const stop = new AbortController();
-  const server = spawn(Bun.serve({ port: ${port}, hostname: "127.0.0.1", signal: stop.signal.clone(), fetch: ${handler} }));
-  ${asked}
+  console.log(got.status, body, got.headers.get("x-from"));
   stop.abort();
   await server;
 }
 `,
     );
-    const fish = spawnSync("env", ["FISH_LEAKS=1", out]);
-    same(text(fish.stderr), "", "Fish's stderr");
+    let port: i64 = 0;
+    let stderr = "";
+    let stdout = "";
+    for (let attempt = 0; attempt < 3; attempt++) {
+      port = freePort();
+      const fish = spawnSync("env", ["FISH_LEAKS=1", out, `${port}`]);
+      stderr = text(fish.stderr);
+      stdout = text(fish.stdout);
+      if (fish.status === 0 || !stderr.includes("EADDRINUSE")) break;
+    }
+    same(stderr, "", "Fish's stderr");
     same(
-      text(fish.stdout),
+      stdout,
       `201 hi POST http://127.0.0.1:${port}/a/b?c=d sent fetch\n`,
       "Fish's output",
     );

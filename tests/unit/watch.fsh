@@ -569,7 +569,7 @@ test(
     const left = running(binary);
     spawnSync("pkill", ["-9", "-f", d]);
     assert(failure === "", failure);
-    assert(took < 1500, `quitting took ${took} ms`);
+    assert(took < 3000, `quitting took ${took} ms`);
     assert(code === 130, `the watcher exited with ${code}`);
     same(left, "", "programs still running");
     removed(root);

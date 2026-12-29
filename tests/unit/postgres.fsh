@@ -607,34 +607,49 @@ function againstReal(query: string, mode: string): string {
   const tmp = scratch("fish-postgres-");
   const binary = built(tmp, "real", real());
   write(join(tmp, "pw"), "pa ss+word\n");
-  const port = freePort();
   const fixtures = join(root(), "tests", "fixtures", "tls");
-  const url = `postgres://fish:pa%20ss%2Bword@localhost:${port}/postgres${query}`;
   const script = `tmp=$1 bin=$2 port=$3 fixtures=$4
 dir="$tmp/cluster"
-"$bin/initdb" -D "$dir" -U fish --auth=scram-sha-256 --pwfile="$tmp/pw" -E UTF8 --no-locale > "$tmp/initdb.log" 2>&1 || { echo "initdb failed: $(cat "$tmp/initdb.log")"; exit 1; }
-cp "$fixtures/server.pem" "$fixtures/server-key.pem" "$dir/" && chmod 600 "$dir/server-key.pem"
+if [ ! -d "$dir" ]; then
+  "$bin/initdb" -D "$dir" -U fish --auth=scram-sha-256 --pwfile="$tmp/pw" -E UTF8 --no-locale > "$tmp/initdb.log" 2>&1 || { echo "initdb failed: $(cat "$tmp/initdb.log")"; exit 1; }
+  cp "$fixtures/server.pem" "$fixtures/server-key.pem" "$dir/" && chmod 600 "$dir/server-key.pem"
+fi
 LC_ALL=\${LC_ALL:-C} "$bin/pg_ctl" -D "$dir" -o "-p $port -k $tmp -c listen_addresses=127.0.0.1 -c ssl=on -c ssl_cert_file=server.pem -c ssl_key_file=server-key.pem -c timezone=UTC" -l "$tmp/postgres.log" -w start > /dev/null 2>&1 || { echo "pg_ctl start failed: $(cat "$tmp/postgres.log")"; exit 1; }
 trap '"$bin/pg_ctl" -D "$dir" -m immediate stop > /dev/null 2>&1' EXIT
 env FISH_LEAKS=1 "$5" "$6" "$7" 2> "$tmp/err" > "$tmp/out"
 printf '%s\\n' "$? $(cat "$tmp/err")$(cat "$tmp/out")"`;
-  const run = spawnSync("sh", [
-    "-c",
-    script,
-    "sh",
-    tmp,
-    bin,
-    `${port}`,
-    fixtures,
-    binary,
-    url,
-    mode,
-  ]);
+  let got = "";
+  let status: i64 = -1;
+  let stderr = "";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const port = freePort();
+    const url = `postgres://fish:pa%20ss%2Bword@localhost:${port}/postgres${query}`;
+    const run = spawnSync("sh", [
+      "-c",
+      script,
+      "sh",
+      tmp,
+      bin,
+      `${port}`,
+      fixtures,
+      binary,
+      url,
+      mode,
+    ]);
+    got = text(run.stdout);
+    status = run.status ?? -1;
+    stderr = text(run.stderr);
+    if (
+      status === 0 ||
+      (!got.includes("Address already in use") &&
+        !got.includes("could not bind"))
+    )
+      break;
+  }
   removed(tmp);
-  const got = text(run.stdout);
   assert(
     got !== "",
-    `the script running Postgres printed nothing, exiting with ${run.status ?? -1}: ${text(run.stderr)}`,
+    `the script running Postgres printed nothing, exiting with ${status}: ${stderr}`,
   );
   return got;
 }

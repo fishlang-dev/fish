@@ -573,14 +573,17 @@ async function main(): Promise<void> throws ZlibError {
     x = (x * 1103515245 + 12345) % 2147483648;
     input.push(((x >> 16) & 7) as u8);
   }
-  const r = await Promise.race([deflate(input, { level: 9 }), sleep(1)]);
+  const r = await Promise.race([deflate(input.clone(), { level: 9 }), sleep(1)]);
   console.log(r === undefined ? "sleep won" : "deflate won");
   let total = 0;
   for (let k = 0; k < 50; k++) {
     let junk: u8[] = new Array(1000000).fill(7 as u8);
     total += junk[k] as i64;
   }
-  await sleep(3000);
+  // Wait for an equal-sized deflate to complete so the earlier abandoned blocking-pool job has
+  // had more than its full runtime to finish and release its copy before exit leak checks.
+  const synced = await deflate(input, { level: 9 });
+  assert(synced.length > 0);
   console.log("done", total);
 }
 `,

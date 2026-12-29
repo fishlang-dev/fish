@@ -555,11 +555,8 @@ function programs(file: string, units: Mut<Units>): void {
   if (open) units.sources.push(lines.join("\n"));
 }
 
-// What the native formatter takes too long on to check inside a test's time: most of it goes to
-// finding string positions by offset in a long source.
-const SLOW: [string, string][] = [
-  ["src/codegen.fsh", "takes about 8 of the 10 seconds a test has"],
-];
+// What the native formatter takes too long on to check inside a test's time.
+const SLOW: [string, string][] = [];
 
 function slow(name: string): boolean {
   for (const s of SLOW) if (s[0] === name) return true;
@@ -785,8 +782,11 @@ test("src/client.fsh formats keeping its comments, parses back to the same tree 
   roundTrips("src/client.fsh"));
 test("src/cliscripts.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
   roundTrips("src/cliscripts.fsh"));
-test("src/codegen.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
-  roundTrips("src/codegen.fsh"));
+test(
+  "src/codegen.fsh formats keeping its comments, parses back to the same tree and formats the same again",
+  () => roundTrips("src/codegen.fsh"),
+  { timeout: 60_000 },
+);
 test("src/codemod.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
   roundTrips("src/codemod.fsh"));
 test("src/codes.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
