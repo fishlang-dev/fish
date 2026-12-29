@@ -86,16 +86,42 @@ function __arrayBufferAlloc(size: i64, fill: i64): u8[] {
 }
 // Buffer.concat(list, totalLength), cut or padded with zeros to totalLength when it is given.
 function __arrayBufferConcat(list: Ref<u8[][]>, total: i64): u8[] {
-  let out: u8[] = [];
-  for (const b of list) for (const x of b) out.push(x);
-  if (total >= 0) {
-    while ((out.length as i64) > total) out.pop();
-    while ((out.length as i64) < total) out.push(0);
+  let target = total;
+  if (target < 0) {
+    target = 0;
+    for (const b of list) target += b.length as i64;
   }
+  let out: u8[] = [];
+  out.reserve(target);
+  for (const b of list) {
+    const room = target - (out.length as i64);
+    if (room <= 0) break;
+    const take = (b.length as i64) < room ? b.length : (room as usize);
+    for (let i: usize = 0; i < take; i++) out.push(b[i]);
+  }
+  while ((out.length as i64) < target) out.push(0);
   return out;
 }
 function __arrayBufferByteLength(s: string): usize {
-  return new TextEncoder().encode(s).length;
+  let bytes: usize = 0;
+  const n = s.length;
+  for (let i: usize = 0; i < n; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) bytes += 1;
+    else if (c < 0x800) bytes += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < n) {
+      const lo = s.charCodeAt(i + 1);
+      if (lo >= 0xdc00 && lo <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
 }
 // -1, 0 or 1 as a sorts before, with or after b, byte by byte and then by length.
 function __arrayBufferCompare(a: Ref<u8[]>, b: Ref<u8[]>): i64 {

@@ -6424,6 +6424,9 @@ async function __wsRead(
   }
 }
 
+// Maximum number of fragments permitted in a single WebSocket message.
+const __WS_MAX_FRAGMENTS: i64 = 1024;
+
 // The frames' loop: null once the client went, or the code and reason to close with, which the
 // client gave when it was heard closing.
 async function __wsFrames(
@@ -6438,20 +6441,22 @@ async function __wsFrames(
   // The opcode of the message whose frames are arriving, or 0 between messages, and whether its
   // first frame said it was deflated.
   let kind: i64 = 0;
+  let fragments: i64 = 0;
   let packed = false;
+  let at: i64 = 0;
   const deflate = socket.__wsDeflate() !== 0;
   while (true) {
     const started = await __wsFill(
       conn,
       buffer,
-      2,
+      at + 2,
       socket,
       signal,
       limits.idleTimeout,
     );
     if (!started) return null;
-    const first = buffer[0] as i64;
-    const second = buffer[1] as i64;
+    const first = buffer[at as usize] as i64;
+    const second = buffer[(at + 1) as usize] as i64;
     const fin = (first & 128) !== 0;
     const opcode = first & 15;
     // RSV1 marks a message's first frame as deflated, once permessage-deflate was agreed.
@@ -6476,18 +6481,18 @@ async function __wsFrames(
       const sized = await __wsFill(
         conn,
         buffer,
-        head,
+        at + head,
         socket,
         signal,
         limits.idleTimeout,
       );
       if (!sized) return null;
       // The 8-byte form's top bit must be clear, so the length fits an i64.
-      if (head === 10 && ((buffer[2] as i64) & 128) !== 0)
+      if (head === 10 && ((buffer[(at + 2) as usize] as i64) & 128) !== 0)
         return { code: 1009, reason: "message too big", heard: false };
       length = 0;
       for (let i = 2; i < head; i++)
-        length = (length << 8) | (buffer[i as usize] as i64);
+        length = (length << 8) | (buffer[(at + i) as usize] as i64);
     }
     if (opcode >= 8 && (!fin || length > 125))
       return {
@@ -6502,7 +6507,7 @@ async function __wsFrames(
     const whole = await __wsFill(
       conn,
       buffer,
-      end,
+      at + end,
       socket,
       signal,
       limits.idleTimeout,
@@ -6512,11 +6517,19 @@ async function __wsFrames(
     payload.reserve(length);
     for (let i = 0; i < length; i++)
       payload.push(
-        buffer[(head + 4 + i) as usize] ^ buffer[(head + (i & 3)) as usize],
+        buffer[(at + head + 4 + i) as usize] ^
+          buffer[(at + head + (i & 3)) as usize],
       );
-    const rest = buffer.splice(end);
-    buffer.splice(0);
-    for (const b of rest) buffer.push(b);
+    at += end;
+    if (at === (buffer.length as i64)) {
+      buffer.splice(0);
+      at = 0;
+    } else if (at >= 65536 && at * 2 >= (buffer.length as i64)) {
+      const rest = buffer.slice(at);
+      buffer.splice(0);
+      for (const b of rest) buffer.push(b);
+      at = 0;
+    }
     if (opcode === 9) socket.__wsPong(payload);
     else if (opcode === 8) {
       if (length === 1)
@@ -6560,6 +6573,15 @@ async function __wsFrames(
       if (opcode !== 0) {
         kind = opcode;
         packed = rsv1;
+        fragments = 1;
+      } else {
+        fragments += 1;
+        if (fragments > __WS_MAX_FRAGMENTS)
+          return {
+            code: 1008,
+            reason: "too many message fragments",
+            heard: false,
+          };
       }
       for (const b of payload) message.push(b);
       if (fin) {
@@ -6579,6 +6601,7 @@ async function __wsFrames(
         }
         const text = kind === 1;
         kind = 0;
+        fragments = 0;
         if (text && !__wsUtf8(done))
           return {
             code: 1007,
@@ -7177,15 +7200,17 @@ class Http1 {
     let text =
       req.method + " " + path + " HTTP/1.1\r\nhost: " + authority + "\r\n";
     let bad = "";
+    let hasConnection = false;
     req.headers.forEach((value: string, name: string) => {
       if (!Http1.isToken(name) || Http1.hasBreak(value)) bad = name;
       else if (
         name !== "host" &&
-        name !== "connection" &&
         name !== "content-length" &&
         name !== "transfer-encoding"
-      )
+      ) {
+        if (name === "connection") hasConnection = true;
         text = text + name + ": " + value + "\r\n";
+      }
     });
     if (bad.length > 0)
       throw new IoError(
@@ -7206,10 +7231,12 @@ class Http1 {
       req.method === "PATCH"
     )
       text = text + "content-length: " + String(size) + "\r\n";
-    let out = new TextEncoder().encode(
-      text +
-        (keep ? "connection: keep-alive\r\n\r\n" : "connection: close\r\n\r\n"),
-    );
+    const connHeader = hasConnection
+      ? "\r\n"
+      : keep
+        ? "connection: keep-alive\r\n\r\n"
+        : "connection: close\r\n\r\n";
+    let out = new TextEncoder().encode(text + connHeader);
     for (const b of req.__bytes()) out.push(b);
     return out;
   }

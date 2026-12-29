@@ -839,8 +839,27 @@ export function validateGraphql(
       v.set(doc, types, f.set, f.on);
     fragmentUses.push(gqlDefinitionUse(v, doc, uses, places, allSpreads));
   }
-  // The last operation to reach each fragment, by its place in operations.
+  let anyFragVar = false;
+  for (const u of fragmentUses) {
+    if (u.uses.length > 0) {
+      anyFragVar = true;
+      break;
+    }
+  }
+  const GQL_MAX_OPERATIONS: usize = 64;
+  if (doc.operations.length > GQL_MAX_OPERATIONS) {
+    v.fail(
+      "Document exceeds maximum of " +
+        String(GQL_MAX_OPERATIONS as i64) +
+        " operations.",
+      doc.operations[GQL_MAX_OPERATIONS].start,
+    );
+    return v.errors;
+  }
+  // The last operation to reach each fragment, and whether any operation reached it.
   let reachedBy: i64[] = doc.fragments.map((_f) => -1);
+  let usedFragment: boolean[] = doc.fragments.map((_f) => false);
+  let usedQueue: usize[] = [];
   for (let o: usize = 0; o < doc.operations.length; o++) {
     const op: Ref<GqlOperation> = doc.operations[o];
     const root =
@@ -862,21 +881,34 @@ export function validateGraphql(
     v.spreads = [];
     v.set(doc, types, op.set, root);
     const own = gqlDefinitionUse(v, doc, uses, places, allSpreads);
-    // Follows the spreads to every fragment the operation reaches, for their variables.
+    // Follows spreads to fragments this operation reaches when any fragment uses variables.
     let reached: usize[] = [];
     for (const at of own.spreads) {
-      if (reachedBy[at] === (o as i64)) continue;
+      if (!usedFragment[at]) {
+        usedFragment[at] = true;
+        usedQueue.push(at);
+      }
+      if (!anyFragVar || reachedBy[at] === (o as i64)) continue;
       reachedBy[at] = o as i64;
       reached.push(at);
     }
-    for (let i: usize = 0; i < reached.length; i++) {
-      for (const at of fragmentUses[reached[i]].spreads) {
-        if (reachedBy[at] === (o as i64)) continue;
-        reachedBy[at] = o as i64;
-        reached.push(at);
+    if (anyFragVar) {
+      for (let i: usize = 0; i < reached.length; i++) {
+        for (const at of fragmentUses[reached[i]].spreads) {
+          if (reachedBy[at] === (o as i64)) continue;
+          reachedBy[at] = o as i64;
+          reached.push(at);
+        }
       }
     }
     gqlVariables(v, op, o as i64, own, reached, fragmentUses, uses, types);
+  }
+  for (let i: usize = 0; i < usedQueue.length; i++) {
+    for (const at of fragmentUses[usedQueue[i]].spreads) {
+      if (usedFragment[at]) continue;
+      usedFragment[at] = true;
+      usedQueue.push(at);
+    }
   }
   // Spreads, in operations and fragments alike: their targets, types and cycles.
   for (const s of allSpreads) {
@@ -905,7 +937,7 @@ export function validateGraphql(
   const cyclic = gqlCycles(fragmentUses);
   for (const f of doc.fragments) {
     const at = (doc.named.get(f.name) ?? [0])[0] as usize;
-    if (reachedBy[at] < 0)
+    if (!usedFragment[at])
       v.fail('Fragment "' + f.name + '" is never used.', f.start);
     if (cyclic[at])
       v.fail('Cannot spread fragment "' + f.name + '" within itself.', f.start);

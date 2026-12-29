@@ -247,6 +247,7 @@ export class XmlParser {
     if (!isName(name))
       throw this.fail(`${JSON.stringify(name)} is not an element name`);
     let attributes: XmlAttribute[] = [];
+    let seen = new Set<string>();
     while (true) {
       const j = skipSpace(body, i);
       if (j >= n) break;
@@ -271,9 +272,9 @@ export class XmlParser {
         throw this.fail(
           `<${name}>: attribute '${attr}''s value holds "<"; write "&lt;"`,
         );
-      for (const a of attributes)
-        if (a.name === attr)
-          throw this.fail(`<${name}>: attribute '${attr}' is given twice`);
+      if (seen.has(attr))
+        throw this.fail(`<${name}>: attribute '${attr}' is given twice`);
+      seen.add(attr.clone());
       attributes.push({
         name: attr,
         value: this.decode(

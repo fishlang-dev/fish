@@ -248,6 +248,7 @@ function nameEnd(html: string, from: i64): i64 {
 function readAttributes(html: string, from: i64, attrs: Mut<Attribute[]>): i64 {
   const n = len(html);
   let j = from;
+  let seen = new Set<string>();
   while (true) {
     while (j < n && (isSpace(html.charAt(j)) || html.charAt(j) === "/")) j += 1;
     if (j >= n) return n + 1;
@@ -283,7 +284,10 @@ function readAttributes(html: string, from: i64, attrs: Mut<Attribute[]>): i64 {
         j = k;
       }
     }
-    if (!attrs.some((a) => a.name === name)) attrs.push({ name, value });
+    if (!seen.has(name)) {
+      seen.add(name.clone());
+      attrs.push({ name, value });
+    }
   }
 }
 

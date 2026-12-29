@@ -140,6 +140,12 @@ class Markdown {
   delimTop: usize = 0;
   brackets: Bracket[] = [];
   bracketTop: usize = 0;
+  noBackticks: Set<i64> = new Set<i64>();
+  noCloseAngle: boolean = false;
+  noCloseDouble: boolean = false;
+  noCloseSingle: boolean = false;
+  noCloseParen: boolean = false;
+  thematicFail: i64 = -1;
   out: string = "";
   lastOut: string = "\n";
   disableTags: i64 = 0;
@@ -227,6 +233,7 @@ class Markdown {
     this.partialTab = false;
     this.lineNumber += 1;
     this.line = ln;
+    this.thematicFail = -1;
     while (true) {
       const last = this.nodes[container]!.last;
       if (last === 0 || !this.nodes[last]!.open) break;
@@ -433,8 +440,7 @@ class Markdown {
   // Tries each kind of block start in CommonMark's order: 0 when none starts here, 1 when a
   // container started, 2 when a leaf took the rest of the line.
   private blockStart(this: Mut<this>, container: usize): i64 {
-    const rest = this.line.slice(this.nextNonspace);
-    const first = rest.charAt(0);
+    const first = this.line.charAt(this.nextNonspace);
     if (!this.indented) {
       if (first === ">") {
         this.advanceNextNonspace();
@@ -446,11 +452,11 @@ class Markdown {
         return 1;
       }
       if (first === "#") {
-        const r = this.atxHeading(rest);
+        const r = this.atxHeading(this.line.slice(this.nextNonspace));
         if (r !== 0) return r;
       }
       if (first === "`" || first === "~") {
-        const run = openingFence(rest);
+        const run = openingFence(this.line.slice(this.nextNonspace));
         if (run > 0) {
           this.closeUnmatched();
           const n = this.addChild("code_block");
@@ -464,6 +470,7 @@ class Markdown {
         }
       }
       if (first === "<" && this.html) {
+        const rest = this.line.slice(this.nextNonspace);
         const lazy =
           !this.allClosed &&
           !this.blank &&
@@ -483,15 +490,22 @@ class Markdown {
       if (
         (first === "=" || first === "-") &&
         this.kindOf(container) === "paragraph" &&
-        isSetextLine(rest)
+        isSetextLine(this.line.slice(this.nextNonspace))
       ) {
         if (this.setextHeading(container, first)) return 2;
       }
-      if (isThematicBreak(rest)) {
-        this.closeUnmatched();
-        this.addChild("thematic_break");
-        this.advanceOffset(len(this.line) - this.offset, false);
-        return 2;
+      if (
+        (first === "*" || first === "_" || first === "-") &&
+        this.thematicFail <= this.nextNonspace
+      ) {
+        const bad = thematicBreakFail(this.line, this.nextNonspace);
+        if (bad === -1) {
+          this.closeUnmatched();
+          this.addChild("thematic_break");
+          this.advanceOffset(len(this.line) - this.offset, false);
+          return 2;
+        }
+        if (bad >= 0) this.thematicFail = bad;
       }
     }
     if (!this.indented || this.kindOf(container) === "list") {
@@ -565,8 +579,8 @@ class Markdown {
 
   private listMarker(this: Mut<this>, container: usize): ListMarker | null {
     if (this.indent >= 4) return null;
-    const rest = this.line.slice(this.nextNonspace);
-    const first = rest.charAt(0);
+    const base = this.nextNonspace;
+    const first = this.line.charAt(base);
     let m: ListMarker = {
       ordered: false,
       bullet: "",
@@ -580,23 +594,25 @@ class Markdown {
       m.bullet = first;
     } else {
       let digits: i64 = 0;
-      while (digits < 10 && isDigit(rest.charAt(digits))) digits += 1;
-      const d = rest.charAt(digits);
+      while (digits < 10 && isDigit(this.line.charAt(base + digits)))
+        digits += 1;
+      const d = this.line.charAt(base + digits);
       if (digits === 0 || digits > 9 || (d !== "." && d !== ")")) return null;
-      const start = parseInt(rest.slice(0, digits), 10) ?? 0;
+      const start = parseInt(this.line.slice(base, base + digits), 10) ?? 0;
       if (this.kindOf(container) === "paragraph" && start !== 1) return null;
       m.ordered = true;
       m.start = start;
       m.delimiter = d;
       markerLength = digits + 1;
     }
-    const after = rest.charAt(markerLength);
+    const after = this.line.charAt(base + markerLength);
     if (after !== "" && !isSpaceOrTab(after)) return null;
-    if (
-      this.kindOf(container) === "paragraph" &&
-      isBlank(rest.slice(markerLength))
-    )
-      return null;
+    if (this.kindOf(container) === "paragraph") {
+      let k = base + markerLength;
+      const n = len(this.line);
+      while (k < n && isSpaceOrTab(this.line.charAt(k))) k += 1;
+      if (k === n) return null;
+    }
     this.advanceNextNonspace();
     this.advanceOffset(markerLength, true);
     const spacesStartCol = this.column;
@@ -707,6 +723,11 @@ class Markdown {
     this.delimTop = 0;
     this.brackets = [new Bracket(0, 0, 0, 0, false)];
     this.bracketTop = 0;
+    this.noBackticks = new Set<i64>();
+    this.noCloseAngle = false;
+    this.noCloseDouble = false;
+    this.noCloseSingle = false;
+    this.noCloseParen = false;
     while (this.pos < len(this.subject)) this.inline(block);
     this.processEmphasis(0);
   }
@@ -791,6 +812,11 @@ class Markdown {
     let open = start;
     while (open < n && s.charAt(open) === "`") open += 1;
     const ticks = open - start;
+    if (this.noBackticks.has(ticks)) {
+      this.text(block, s.slice(start, open));
+      this.pos = open;
+      return;
+    }
     let i = open;
     while (i < n) {
       if (s.charAt(i) !== "`") {
@@ -815,6 +841,7 @@ class Markdown {
         return;
       }
     }
+    this.noBackticks.add(ticks);
     this.text(block, s.slice(start, open));
     this.pos = open;
   }
@@ -986,7 +1013,7 @@ class Markdown {
     }
     const image = this.brackets[opener]!.image;
     let found: LinkRef | null = this.inlineLink();
-    if (found === null) {
+    if (found === null && this.refs.size > 0) {
       const beforeLabel = this.pos;
       const n = this.linkLabel();
       let label = "";
@@ -1067,6 +1094,7 @@ class Markdown {
     const s = this.subject;
     const n = len(s);
     if (s.charAt(this.pos) === "<") {
+      if (this.noCloseAngle) return null;
       let i = this.pos + 1;
       while (i < n) {
         const c = s.charAt(i);
@@ -1079,6 +1107,7 @@ class Markdown {
         else if (c === "<" || c === "\n" || c === "\\") return null;
         else i += 1;
       }
+      this.noCloseAngle = true;
       return null;
     }
     const start = this.pos;
@@ -1091,6 +1120,7 @@ class Markdown {
         i += 2;
       } else if (c === "(") {
         parens += 1;
+        if (parens > 32) return null;
         i += 1;
       } else if (c === ")") {
         if (parens < 1) break;
@@ -1113,6 +1143,12 @@ class Markdown {
     const open = s.charAt(this.pos);
     const close = open === "(" ? ")" : open;
     if (open !== '"' && open !== "'" && open !== "(") return null;
+    if (
+      (open === '"' && this.noCloseDouble) ||
+      (open === "'" && this.noCloseSingle) ||
+      (open === "(" && this.noCloseParen)
+    )
+      return null;
     const n = len(s);
     let i = this.pos + 1;
     while (i < n) {
@@ -1129,6 +1165,9 @@ class Markdown {
         i += 1;
       }
     }
+    if (open === '"') this.noCloseDouble = true;
+    else if (open === "'") this.noCloseSingle = true;
+    else this.noCloseParen = true;
     return null;
   }
 
@@ -1277,14 +1316,26 @@ class Markdown {
     if (this.disableTags === 0) this.lit("<" + s + ">");
   }
 
-  private walk(this: Mut<this>, n: usize): void {
-    this.enter(n);
-    let c = this.nodes[n]!.first;
-    while (c !== 0) {
-      this.walk(c);
-      c = this.nodes[c]!.next;
+  private walk(this: Mut<this>, root: usize): void {
+    let stack: usize[] = [root];
+    let leaving: boolean[] = [false];
+    while (stack.length > 0) {
+      const n = stack.pop()!;
+      const out = leaving.pop()!;
+      if (out) {
+        this.exit(n);
+        continue;
+      }
+      this.enter(n);
+      stack.push(n);
+      leaving.push(true);
+      let c = this.nodes[n]!.last;
+      while (c !== 0) {
+        stack.push(c);
+        leaving.push(false);
+        c = this.nodes[c]!.prev;
+      }
     }
-    this.exit(n);
   }
 
   private inTightList(n: usize): boolean {
@@ -1513,17 +1564,19 @@ function withoutClosingHashes(s: string): string {
   return s;
 }
 
-function isThematicBreak(s: string): boolean {
-  const c = s.charAt(0);
-  if (c !== "*" && c !== "_" && c !== "-") return false;
+// -1 when `s` from `from` is a thematic break; -2 when it fails only due to count; otherwise the
+// index of the first character that rules out a thematic break starting before it.
+function thematicBreakFail(s: string, from: i64): i64 {
+  const c = s.charAt(from);
+  if (c !== "*" && c !== "_" && c !== "-") return -2;
   let count: i64 = 0;
   const n = len(s);
-  for (let i: i64 = 0; i < n; i++) {
+  for (let i = from; i < n; i++) {
     const d = s.charAt(i);
     if (d === c) count += 1;
-    else if (!isSpaceOrTab(d)) return false;
+    else if (!isSpaceOrTab(d)) return i;
   }
-  return count >= 3;
+  return count >= 3 ? -1 : -2;
 }
 
 function isSetextLine(s: string): boolean {

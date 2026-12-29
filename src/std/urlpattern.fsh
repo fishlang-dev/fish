@@ -285,16 +285,47 @@ function __urlPatternMatch(
   pos: i64,
   delimiter: string,
   caps: Mut<(string | null)[]>,
+  failed: Mut<Set<i64>>,
 ): boolean {
   if (k === parts.length) return pos === (s.length as i64);
+  const key = (k as i64) * ((s.length as i64) + 1) + pos;
+  if (failed.has(key)) return false;
   const modifier = parts[k].modifier.clone();
   if (modifier === "?" || modifier === "*") {
-    if (__urlPatternOnce(parts, k, s, pos, delimiter, caps, modifier === "*"))
+    if (
+      __urlPatternOnce(
+        parts,
+        k,
+        s,
+        pos,
+        delimiter,
+        caps,
+        modifier === "*",
+        failed,
+      )
+    )
       return true;
     caps[k] = null;
-    return __urlPatternMatch(parts, k + 1, s, pos, delimiter, caps);
+    if (__urlPatternMatch(parts, k + 1, s, pos, delimiter, caps, failed))
+      return true;
+    failed.add(key);
+    return false;
   }
-  return __urlPatternOnce(parts, k, s, pos, delimiter, caps, modifier === "+");
+  if (
+    __urlPatternOnce(
+      parts,
+      k,
+      s,
+      pos,
+      delimiter,
+      caps,
+      modifier === "+",
+      failed,
+    )
+  )
+    return true;
+  failed.add(key);
+  return false;
 }
 
 function __urlPatternOnce(
@@ -305,10 +336,21 @@ function __urlPatternOnce(
   delimiter: string,
   caps: Mut<(string | null)[]>,
   repeat: boolean,
+  failed: Mut<Set<i64>>,
 ): boolean {
   if (!__urlPatternAt(s, pos, parts[k].prefix)) return false;
   const start = pos + (parts[k].prefix.length as i64);
-  return __urlPatternValues(parts, k, s, start, start, delimiter, caps, repeat);
+  return __urlPatternValues(
+    parts,
+    k,
+    s,
+    start,
+    start,
+    delimiter,
+    caps,
+    repeat,
+    failed,
+  );
 }
 
 // One value of a repeated part: where it starts and can end, which end is being tried, and whether
@@ -331,11 +373,14 @@ function __urlPatternValues(
   delimiter: string,
   caps: Mut<(string | null)[]>,
   repeat: boolean,
+  failed: Mut<Set<i64>>,
 ): boolean {
   const prefix = parts[k].prefix.clone();
   const suffix = parts[k].suffix.clone();
   // The values tried so far, each following the one before it, kept here rather than in a call
   // each: an input can hold more of them than the stack.
+  let visited = new Set<i64>();
+  visited.add(at);
   let open: __urlPatternValue[] = [
     {
       at,
@@ -355,13 +400,16 @@ function __urlPatternValues(
       open[last].followed = true;
       if (repeat && end > open[last].at && __urlPatternAt(s, end, prefix)) {
         const from = end + (prefix.length as i64);
-        open.push({
-          at: from,
-          ends: __urlPatternEnds(parts[k], s, from, delimiter),
-          next: 0,
-          followed: false,
-        });
-        continue;
+        if (!visited.has(from)) {
+          visited.add(from);
+          open.push({
+            at: from,
+            ends: __urlPatternEnds(parts[k], s, from, delimiter),
+            next: 0,
+            followed: false,
+          });
+          continue;
+        }
       }
     }
     open[last].followed = false;
@@ -376,6 +424,7 @@ function __urlPatternValues(
           end + (suffix.length as i64),
           delimiter,
           caps,
+          failed,
         )
       )
         return true;
@@ -391,7 +440,9 @@ function __urlPatternExec(
 ): URLPatternComponentResult | null {
   let caps: (string | null)[] = [];
   for (let k: usize = 0; k < parts.length; k++) caps.push(null);
-  if (!__urlPatternMatch(parts, 0, input, 0, delimiter, caps)) return null;
+  let failed = new Set<i64>();
+  if (!__urlPatternMatch(parts, 0, input, 0, delimiter, caps, failed))
+    return null;
   let groups: Record<string, string> = {};
   for (let k: usize = 0; k < parts.length; k++) {
     const value = caps[k];
