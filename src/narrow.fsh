@@ -735,7 +735,7 @@ function split<H extends GuardHost>(
   if (
     test.kind === "fits" &&
     !open &&
-    source === undefined &&
+    (source === undefined || p?.kind === "param") &&
     readOut !== undefined
   ) {
     const equal = byValue(host.tables().typing, members, test);
@@ -766,7 +766,7 @@ function split<H extends GuardHost>(
     test.kind === "fits" &&
     at !== undefined &&
     !open &&
-    source === undefined &&
+    (source === undefined || p?.kind === "param") &&
     option === undefined &&
     readOut === undefined
   )
@@ -815,7 +815,7 @@ function split<H extends GuardHost>(
   if (test.kind === "fits" && at !== undefined) {
     const taken: Type[] =
       open ||
-      source !== undefined ||
+      (source !== undefined && p?.kind !== "param") ||
       option !== undefined ||
       readOut !== undefined
         ? []
