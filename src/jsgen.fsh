@@ -2019,7 +2019,7 @@ class JsEmitter {
   }
 
   // A static member as JavaScript calls it.
-  attachedText(this: Mut<this>, s: Ref<ExportedStatic>): string {
+  attachedText(this: Mut<this>, s: Ref<ExportedStatic>): string throws CompileError {
     const text = this.names.get(s.id)!;
     if (s.of === "const") {
       const type = this.inst(s.id).returns;
@@ -2049,9 +2049,9 @@ class JsEmitter {
 
   // The body of what JavaScript calls for an exported function, `inner`, given its arguments as
   // `$v`, or undefined where it can call the function itself.
-  entry(this: Mut<this>, id: InstanceId, inner: string): string | undefined {
+  entry(this: Mut<this>, id: InstanceId, inner: string): string | undefined throws CompileError {
     this.enter(id);
-    const first = `${this.takes(id, false)}${this.notes(id, false)}`;
+    const first = `${this.exactClasses(id, false)}${this.takes(id, false)}${this.notes(id, false)}`;
     // JavaScript calls an async function to start it.
     const starts =
       this.bodyAt(id).async === true && this.bodyAt(id).generator !== true;
@@ -2072,7 +2072,7 @@ class JsEmitter {
 
   // What comes first in a member of the program's own or a closure that an export may hand to
   // JavaScript.
-  leaked(this: Mut<this>, id: InstanceId): string {
+  leaked(this: Mut<this>, id: InstanceId): string throws CompileError {
     const body = this.bodyAt(id);
     const own =
       body.start < STD_BASE &&
@@ -2082,7 +2082,51 @@ class JsEmitter {
     const called =
       this.checked.tables.exportedMembers.has(id) ||
       (this.leaks && this.bodyAt(id).closure !== undefined);
-    return `${called ? this.takes(id, true) : ""}${this.notes(id, true)}`;
+    return `${called ? this.exactClasses(id, true) : ""}${called ? this.takes(id, true) : ""}${this.notes(id, true)}`;
+  }
+
+  // Rejects JavaScript callers passing a subclass where an exact base class is expected, since
+  // concrete-class parameters dispatch statically to the base's methods.
+  exactClasses(this: Mut<this>, id: InstanceId, named: boolean): string throws CompileError {
+    let out = "";
+    const pad = named ? "    " : "  ";
+    const rests = this.bodyAt(id).params.map((p) => p.rest);
+    const locals = this.bodyAt(id).params.map((p) =>
+      this.hir(id).localOf(p.id),
+    );
+    const spans: Span[] = this.bodyAt(id).params.map((p) => ({
+      start: p.start,
+      end: p.end,
+    }));
+    const params = this.paramTypes(id);
+    for (let i: usize = 0; i < params.length; i++) {
+      const p = params[i];
+      if (p === undefined) continue;
+      const isRest = rests[i] === true;
+      const baseType =
+        isRest && this.kind(p) === "array"
+          ? this.checked.tables.typing.rec(p as ArrayType).element
+          : p;
+      const inner = this.inside(baseType);
+      if (this.lent(baseType) || this.kind(inner) !== "class") continue;
+      const cls = inner as ClassType;
+      const name = this.reachClass(cls, spans[i]!);
+      const shown = JSON.stringify(
+        `expected an instance of ${this.shownName(cls)}, not a subclass`,
+      );
+      const check = (x: string): string =>
+        `if (${x} instanceof ${name} && globalThis.Object.getPrototypeOf(${x}) !== ${name}.prototype) throw new globalThis.TypeError(${shown});\n`;
+      if (isRest && !named) {
+        out += `${pad}for (let $i = ${i}; $i < $v.length; $i++) ${check("$v[$i]")}`;
+      } else if (isRest) {
+        const arg = this.localName(locals[i]!);
+        out += `${pad}for (const $fshEl of ${arg}) ${check("$fshEl")}`;
+      } else {
+        const arg = named ? this.localName(locals[i]!) : `$v[${i}]`;
+        out += `${pad}${check(arg)}`;
+      }
+    }
+    return out;
   }
 
   // What gives a function its own copy of each value handed over to it, which JavaScript still holds
@@ -2278,17 +2322,32 @@ class JsEmitter {
     const names = this.checked.tables.typing
       .rec(c)
       .fields.map((f) => f.name)
-      .filter((n) => IDENTIFIER.test(n) && !inherited.has(n));
+      .filter((n) => !n.startsWith("#") && !inherited.has(n));
+    let accessors = new Set<string>();
+    let above = this.checked.tables.typing.rec(c).base;
+    while (above !== undefined) {
+      for (const id of this.members.get(idOf(above)) ?? []) {
+        const b = this.bodyAt(id);
+        if (b.self !== undefined && b.accessor !== undefined)
+          accessors.add(this.methodNames.get(id) ?? b.name);
+      }
+      above = this.checked.tables.typing.rec(above).base;
+    }
+    if (names.some((n) => accessors.has(n)))
+      return names.map(
+        (n) => `  ${IDENTIFIER.test(n) ? n : JSON.stringify(n)};`,
+      );
+    const plainNames = names.filter((n) => IDENTIFIER.test(n));
     for (const id of this.members.get(idOf(c)) ?? []) {
       if (!this.bodyAt(id).self!.constructor) continue;
       let set: string[] = [];
       for (const m of (this.texts.get(id) ?? "").matchAll(
         /\bthis\.([\w$]+) = /g,
       ))
-        if (names.includes(m[1]!) && !set.includes(m[1]!)) set.push(m[1]!);
-      const written = names.filter((n) => set.includes(n));
+        if (plainNames.includes(m[1]!) && !set.includes(m[1]!)) set.push(m[1]!);
+      const written = plainNames.filter((n) => set.includes(n));
       if (set.some((n, i) => n !== written[i as usize]!))
-        return names.map((n) => `  ${n};`);
+        return plainNames.map((n) => `  ${n};`);
     }
     return [];
   }
@@ -3626,7 +3685,8 @@ class JsEmitter {
   fieldFlags(this: Mut<this>, t: Type, optional: boolean): usize {
     const typing: Mut<Typing> = this.checked.tables.typing;
     const low = typing.lower(t);
-    const needed: usize = typing.isOption(low) ? 0 : 1;
+    const needed: usize =
+      typing.isOption(low) || (optional && low === "null") ? 0 : 1;
     return optional ? needed + 2 : needed;
   }
 
@@ -3758,6 +3818,7 @@ class JsEmitter {
     e: Ref<Expr>,
     inner: Ref<Expr>,
     reason: string,
+    refining: boolean = false,
   ): string {
     const text = this.expr(inner);
     const from = this.givenBy(inner)!;
@@ -3774,9 +3835,10 @@ class JsEmitter {
           inside.includes(l.member) ||
           inside.includes(l.held) ||
           kept.includes(unfolded) ||
-          this.checked.tables.typing.fits(l.held, to) ||
-          (number !== undefined &&
-            this.checked.tables.typing.castsTo(l.held, number)),
+          (!refining &&
+            (this.checked.tables.typing.fits(l.held, to) ||
+              (number !== undefined &&
+                this.checked.tables.typing.castsTo(l.held, number)))),
       );
     }
     const asked = this.asked(from, are, to);
@@ -3786,6 +3848,7 @@ class JsEmitter {
         ? text
         : `$fsh.narrow(${text}, ${this.shape(from, from, true)}, ${asked}, ${JSON.stringify(reason)}, ${place})`;
     if (
+      refining ||
       number === undefined ||
       !this.checked.tables.typing.castConverts(this.stripped(from), number)
     )
@@ -4027,10 +4090,19 @@ class JsEmitter {
   // `x as B & Range<1, 100>` and the like: x made its base, then checked, once, where the `as` is.
   /** @throws {CompileError} */
   refined(this: Mut<this>, e: Ref<Expr>, inner: Ref<Expr>): string {
-    const text = this.expr(inner);
-    const typing: Ref<Typing> = this.checked.tables.typing;
     // Once the instance is lowered, only its spelled type still names the refinement.
     const type = this.inst(this.current).spelled?.get(e) ?? this.typeOf(e)!;
+    const shown = this.checked.tables.typing.show(type);
+    const text =
+      e.kind !== "satisfies" && this.narrowsAs(e, inner)
+        ? this.narrowed(
+            e,
+            inner,
+            `'as ${shown}' failed: union held another member`,
+            true,
+          )
+        : this.expr(inner);
+    const typing: Ref<Typing> = this.checked.tables.typing;
     const b = typing.rec(type as Exclude<Type, string> as BrandType);
     const r: Ref<Refinement> = b.refine!;
     const base = this.plain(b.base);
@@ -4059,6 +4131,15 @@ class JsEmitter {
     if (local !== undefined) return this.localName(local!);
     const literal = this.literal(this.typeOf(e));
     if (literal !== undefined) return literal!;
+    // Unbound globals shadowed by a later local in the same block (e.g. `Math.abs(y); const Math = 3;`)
+    // must refer to `globalThis.<name>` rather than the hoisted/TDZ local binding.
+    if (
+      GLOBALS.has(e.name) &&
+      e.name !== "undefined" &&
+      this.typeOf(e) === undefined &&
+      this.scope.has(e.name)
+    )
+      return `globalThis.${e.name}`;
     // A nested function, or a name in code a generic body's type arguments never run.
     if (this.scope.has(e.name)) return this.ownName(e.name);
     // A generic function named as a value, whose every call names the instance it runs.
@@ -5146,8 +5227,17 @@ class JsEmitter {
       this.floats(this.typeOf(callee.object));
     const sorts =
       (name === "sort" || name === "toSorted") && e.args.length === 1;
+    const built = this.builtIn(this.typeOf(callee.object));
+    const toFixed =
+      name === "toFixed" && e.args.length === 1 && built === "number";
+    const toRadix =
+      name === "toString" &&
+      e.args.length === 1 &&
+      (built === "number" || built === "bigint");
     if (
       !writes &&
+      !toFixed &&
+      !toRadix &&
       !(on === "map" && map) &&
       !(
         listed &&
@@ -5167,13 +5257,17 @@ class JsEmitter {
       throw this.refused("chainedHelpers", e, [name]);
     const place = this.place(e);
     const held = chained ? "$fshO" : object;
-    const text = sorts
-      ? `$fsh.sorted(${held}${name === "sort" ? "" : ".slice()"}, ${args})`
-      : folds
-        ? `$fsh.full(${held}, ${place}).${name}(${args})`
-        : name === "with" || name === "reserve"
-          ? `$fsh.${name}(${held}, ${args}, ${place})`
-          : `$fsh.${name}(${held}, ${args}${this.checked.tables.entryUpdates.has(e) ? `, ${place}` : ""})`;
+    const text = toFixed
+      ? `$fsh.toFixed(${held}, ${args}, ${place})`
+      : toRadix
+        ? `$fsh.toRadix(${held}, ${args}, ${place})`
+        : sorts
+          ? `$fsh.sorted(${held}${name === "sort" ? "" : ".slice()"}, ${args})`
+          : folds
+            ? `$fsh.full(${held}, ${place}).${name}(${args})`
+            : name === "with" || name === "reserve"
+              ? `$fsh.${name}(${held}, ${args}, ${place})`
+              : `$fsh.${name}(${held}, ${args}${this.checked.tables.entryUpdates.has(e) ? `, ${place}` : ""})`;
     return chained
       ? `(($fshO) => ($fshO == null ? null : ${text}))(${object})`
       : text;

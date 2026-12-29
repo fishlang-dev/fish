@@ -1,6 +1,11 @@
 import { catalogued, CompileError } from "./diag.fsh";
 import type { Tables, Kind, Verdict } from "./compilation.fsh";
-import { bodyOf, type InstanceId, type Told } from "./arenas.fsh";
+import {
+  bodyOf,
+  type DynTestKind,
+  type InstanceId,
+  type Told,
+} from "./arenas.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { JS_TYPEOF, literalValue, TYPEOF, typeofTest } from "./narrow.fsh";
 import type { Expr, ObjectProp, Span } from "./parser.fsh";
@@ -493,7 +498,7 @@ export function lookedAt<B extends UnionContext>(
 export function testsDyns<B extends UnionContext>(
   ctx: Mut<B>,
   held: Type,
-  kind: ClassType | "Map" | "Set" | "Error" | "RawJSON",
+  kind: DynTestKind,
   message: string,
   at: Ref<Span>,
 ): void {
@@ -512,7 +517,7 @@ export function testsDyns<B extends UnionContext>(
     else if (r.kind === "dyn")
       ctx.told().dynUses.push({
         dyn: t as DynType,
-        kind,
+        kind: kind.clone(),
         message,
         start: at.start,
         end: at.end,
@@ -800,10 +805,19 @@ export function bothSides<B extends UnionContext, H extends Union<B>>(
       start: e.start,
       end: e.end,
     });
+  const openParam = (t: Type) => {
+    if (typeof t === "string") return false;
+    const r = host.ctx.tables().typing.rec(t);
+    return (
+      r.kind === "param" &&
+      (r.bound === undefined ||
+        host.ctx.tables().typing.kindOf(r.bound) !== "object")
+    );
+  };
   if (
     kinds.includes("void") ||
     kinds.includes("interface") ||
-    (kinds.includes("param") && !kinds.includes("null"))
+    ((openParam(then) || openParam(otherwise)) && !kinds.includes("null"))
   ) {
     throw catalogued(
       "E0101",
@@ -1110,22 +1124,24 @@ export function unionComparison<B extends UnionContext, H extends Union<B>>(
       host.ctx.coercions().set(e.right, base);
       return "boolean";
     }
-    // What's left is a plain value, which a literal on the other side becomes to be compared.
-    if (
-      host.ctx.tables().typing.lower(left) === "string" &&
-      host.ctx.tables().typing.lower(right) !== "string" &&
-      host.ctx.tables().typing.widenLet(right) === "string"
-    )
-      host.ctx.coercions().set(e.right, "string");
-    if (
-      host.ctx.tables().typing.lower(right) === "string" &&
-      host.ctx.tables().typing.lower(left) !== "string" &&
-      host.ctx.tables().typing.widenLet(left) === "string"
-    )
-      host.ctx.coercions().set(e.left, "string");
     if (isNumeric(left)) host.adapt(e.right, left);
     if (isNumeric(right)) host.adapt(e.left, right);
   }
+  // When one side lowers to a plain string (e.g. a union of a string brand and a string enum)
+  // and the other is a single string literal (lowered as `{}`), coerce the literal to `string`
+  // so string comparison receives two string pointers.
+  if (
+    host.ctx.tables().typing.lower(left) === "string" &&
+    host.ctx.tables().typing.lower(right) !== "string" &&
+    host.ctx.tables().typing.widenLet(right) === "string"
+  )
+    host.ctx.coercions().set(e.right, "string");
+  if (
+    host.ctx.tables().typing.lower(right) === "string" &&
+    host.ctx.tables().typing.lower(left) !== "string" &&
+    host.ctx.tables().typing.widenLet(left) === "string"
+  )
+    host.ctx.coercions().set(e.left, "string");
   if (objectsMeet(host.ctx.tables().typing, left, right))
     throw unsupported("unsupported.comparisonsObjects", {
       start: e.start,
@@ -1177,17 +1193,19 @@ function unionOf(typing: Ref<Typing>, t: Type): UnionType | undefined {
   return r !== undefined && r.kind === "union" ? (t as UnionType) : undefined;
 }
 
-// A union of strings and patterns is a string once lowered, compared as one.
 function isUnion(typing: Mut<Typing>, t: Type): boolean {
-  return unionOf(typing, t) !== undefined && typing.lower(t) !== "string";
+  return unionOf(typing, t) !== undefined;
 }
 
 function flat(typing: Mut<Typing>, t: Type): Type {
-  const u = unionOf(typing, t);
-  const r = typeof t === "string" ? undefined : typing.rec(t);
+  const unfolded = typing.unfolded(t);
+  const u = unionOf(typing, unfolded);
+  const r = typeof unfolded === "string" ? undefined : typing.rec(unfolded);
   if (r !== undefined && r.kind === "param" && r.concrete !== undefined)
     return typing.lower(r.concrete);
-  return u !== undefined && holdsArgument(typing, u) ? typing.lower(t) : t;
+  return u !== undefined && holdsArgument(typing, u)
+    ? typing.lower(unfolded)
+    : unfolded;
 }
 
 function isParam(typing: Ref<Typing>, t: Type): boolean {

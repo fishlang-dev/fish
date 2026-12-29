@@ -182,3 +182,93 @@ function main(): void {
 }
 // expect: 4
 // panic: called `Option::unwrap()` on a `None` value
+
+// case: optional_interface_field
+interface Has {
+  message: string;
+  code?: i64;
+}
+class Note {
+  message: string = "note";
+}
+function via<T extends Has>(x: T): i64 {
+  return x.code ?? -1;
+}
+function main(): void {
+  console.log(via({ message: "a" }), via({ message: "b", code: 42 }), via(new Note()));
+  const d: Dyn<Has> = { message: "c" };
+  const n: Dyn<Has> = new Note();
+  console.log(d.code ?? -1, n.code ?? -1);
+}
+// expect: -1 42 -1
+// expect: -1 -1
+
+// case: optional_interface_field_dyn_set_panics
+interface Has {
+  message: string;
+  code?: i64;
+}
+function main(): void {
+  let d: Dyn<Has> = { message: "c" };
+  d.code = 42;
+}
+// panic: cannot set 'code' through a Dyn
+
+// case: optional_interface_field_primitive
+interface OptOnly {
+  code?: i64;
+}
+function via<T extends OptOnly>(x: T): i64 {
+  return x.code ?? -1;
+}
+function main(): void {
+  console.log(via(3));
+}
+// error: property 'code' is missing
+
+// case: optional_interface_field_tuple
+interface OptOnly {
+  code?: i64;
+}
+function via<T extends OptOnly>(x: T): i64 {
+  return x.code ?? -1;
+}
+function main(): void {
+  const pair: [i64, i64] = [1, 2];
+  console.log(via(pair));
+}
+// error: property 'code' is missing
+
+// case: optional_interface_field_open_interface
+interface Sub {
+  message: string;
+}
+interface Has {
+  message: string;
+  code?: i64;
+}
+function outer<T extends Sub>(x: T): i64 {
+  const d: Dyn<Has> = x;
+  return d.code ?? -1;
+}
+function main(): void {
+  console.log(outer({ message: "hi", code: "oops" }));
+}
+// error: property 'code' is missing
+
+// case: optional_interface_field_private_collision
+interface Has {
+  message: string;
+  code?: i64;
+}
+class Secret {
+  message: string = "s";
+  private code: i64 = 1;
+}
+function via<T extends Has>(x: T): i64 {
+  return x.code ?? -1;
+}
+function main(): void {
+  console.log(via(new Secret()));
+}
+// error: property 'code' is missing

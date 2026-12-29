@@ -11,6 +11,7 @@ import {
   memberStem,
 } from "./classes.fsh";
 import type { Tables } from "./compilation.fsh";
+import { constAssertion } from "./context.fsh";
 import { nextId } from "./nodes.fsh";
 import type { BodyId, ClassId, Body, ClassInfo, FieldDecl } from "./arenas.fsh";
 import { rustClassOf } from "./rust.fsh";
@@ -775,6 +776,7 @@ export class Registry<H extends RegistryHost> {
     }
     const init = f.init!;
     const arrow = init.kind === "arrow";
+    const keepLiteral = f.readonly || constAssertion(init);
     const name = `${memberStem(this.host.tables.names, this.host.tables.typing.rec(type).name)}.${f.name} initializer`;
     let bodyScope = new Map<string, Type>();
     for (const [n, t] of scope) bodyScope.set(n, t);
@@ -800,12 +802,15 @@ export class Registry<H extends RegistryHost> {
     }).bodyId;
     // An arrow's closure type is stored as the callable its signature describes.
     const given = this.host.initializerType(initializer);
+    const widened = keepLiteral
+      ? given
+      : this.host.tables.typing.widenLet(given);
     const callable = arrow
-      ? this.host.tables.typing.heldArgument(given)
-      : given;
+      ? this.host.tables.typing.heldArgument(widened)
+      : widened;
     const held = arrow
       ? storable(this.host.tables.typing, callable, at)
-      : given;
+      : widened;
     let field: Field = { name: f.name, type: held, access: f.access };
     if (f.readonly) field.readonly = true;
     return field;

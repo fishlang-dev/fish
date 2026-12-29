@@ -7,6 +7,10 @@ export type Lift = { feature?: string; today: string; keys: string[] };
 
 export const LIFTS: Lift[] = [
   {
+    today: "split the expression or function so it nests less deeply",
+    keys: ["checker.stack"],
+  },
+  {
     feature: "Intersection types",
     today:
       "write the combined type out as one object type, or intersect only object types and interfaces",

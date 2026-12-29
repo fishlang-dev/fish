@@ -1,3 +1,4 @@
+import { checkStack } from "./compilation.fsh";
 import { stdModuleAt, writtenSpan } from "./program.fsh";
 import { inherited, instantiated, isLifetime, shownName } from "./classes.fsh";
 import { openParam, collection } from "./typefns.fsh";
@@ -2738,6 +2739,7 @@ export class Expressions<C extends Context> implements Union<C> {
 
   /** @throws {CompileError} */
   typeOf(this: Mut<this>, e: Ref<Expr>): Type {
+    checkStack(this.ctx.tables().checkFloor, e.start, e.end);
     switch (e.kind) {
       // A literal is an i64 unless where it is written gives it another number type.
       case "int":
@@ -3445,6 +3447,32 @@ export class Expressions<C extends Context> implements Union<C> {
     then = this.expecting().asCast(e.then, then, [otherwise]);
     otherwise = this.expecting().asCast(e.else, otherwise, [then]);
     if (then === otherwise) return then;
+    if (e.then.kind === "array" && e.then.elements.length === 0) {
+      const target = this.operations().pointee(otherwise);
+      const r = recOf(this.typing(), this.typing().unfold(target));
+      if (
+        r !== undefined &&
+        r.kind === "array" &&
+        r.typed === undefined &&
+        r.element !== "never"
+      ) {
+        this.coerceAs(e.then, then, target, "expr.typeNotAssignable", []);
+        then = target;
+      }
+    } else if (e.else.kind === "array" && e.else.elements.length === 0) {
+      const target = this.operations().pointee(then);
+      const r = recOf(this.typing(), this.typing().unfold(target));
+      if (
+        r !== undefined &&
+        r.kind === "array" &&
+        r.typed === undefined &&
+        r.element !== "never"
+      ) {
+        this.coerceAs(e.else, otherwise, target, "expr.typeNotAssignable", []);
+        otherwise = target;
+      }
+    }
+    if (then === otherwise) return then;
     // Two references lend shared what both point to, or a type both fit; otherwise a side
     // that borrows gives its value.
     if (isRefType(this.typing(), then) && isRefType(this.typing(), otherwise)) {
@@ -3452,10 +3480,30 @@ export class Expressions<C extends Context> implements Union<C> {
       const b = this.typing().rec(otherwise as RefType).to;
       if (
         this.typing().rec(then as RefType).mutable &&
-        this.typing().rec(otherwise as RefType).mutable &&
-        this.ctx.tables().typing.lower(a) === this.ctx.tables().typing.lower(b)
-      )
-        return then;
+        this.typing().rec(otherwise as RefType).mutable
+      ) {
+        if (
+          this.ctx.tables().typing.lower(a) === this.ctx.tables().typing.lower(b)
+        )
+          return then;
+        if (!this.ctx.instance().concrete) {
+          const ab = paramBound(this.typing(), a);
+          const bb = paramBound(this.typing(), b);
+          if (
+            ab !== undefined &&
+            bb !== undefined &&
+            this.ctx.tables().typing.lower(ab) ===
+              this.ctx.tables().typing.lower(bb)
+          ) {
+            const life =
+              this.typing().rec(then as RefType).life ===
+              this.typing().rec(otherwise as RefType).life
+                ? this.typing().rec(then as RefType).life
+                : undefined;
+            return this.ctx.tables().typing.refType(ab, true, life);
+          }
+        }
+      }
       const candidates = [
         a,
         b,
@@ -4206,11 +4254,24 @@ export class Expressions<C extends Context> implements Union<C> {
     if (wants !== undefined && this.typing().rec(wants).mutable)
       this.expecting().lendsShared(e);
     if (
-      wants !== undefined &&
       (e.kind === "ident" || e.kind === "member") &&
-      this.typing().isUnknown(this.typing().rec(wants).to)
-    )
-      this.ctx.lentUnknown(e);
+      (this.typing().isUnknown(to) ||
+        (wants !== undefined &&
+          this.typing().isUnknown(this.typing().rec(wants).to)))
+    ) {
+      const held = this.ctx.lentUnknown(e, wants !== undefined);
+      const low = this.ctx.tables().typing.lower(type);
+      if (
+        held !== undefined &&
+        held !== type &&
+        (wants === undefined || low === "f64" || low === "f32")
+      ) {
+        if (e.kind === "member")
+          this.ctx.instance().narrowedFields?.delete(e);
+        this.ctx.types().set(e, held);
+        type = held;
+      }
+    }
     // Lent as a whole, an Option of a `Mut` is the slot it is in, as declared.
     if (wants !== undefined && this.ctx.exprsState.readShared.has(e.id)) {
       const slot = this.typing().rec(wants).to;
@@ -4448,6 +4509,19 @@ export class Expressions<C extends Context> implements Union<C> {
       this.coerce(e, type, refining.base, message);
       return;
     }
+    if (this.typing().isOption(to)) {
+      const innerOpt = this.receivers().held(to as UnionType);
+      const optRefining = recOf(this.typing(), innerOpt);
+      if (
+        optRefining?.kind === "brand" &&
+        optRefining.refine !== undefined &&
+        this.coercion().refinedLiteral(e, innerOpt)
+      ) {
+        this.coerce(e, type, optRefining.base, message);
+        this.ctx.coercions().set(e, to);
+        return;
+      }
+    }
     if (this.adapt(e, to)) return;
     type = this.operations().adaptFields(e, type, to);
     if (type === to) return;
@@ -4680,12 +4754,12 @@ export class Expressions<C extends Context> implements Union<C> {
     // An instance's concrete class may give a field its bound declares with a getter, which
     // copying field by field can't read, so that copy is rejected in the instance.
     // A generic body's own type parameter is laid out by no type yet.
-    const lowered = this.ctx.tables().typing.lower(type);
+    const lowered = this.ctx.tables().typing.lowerKeepingBrands(type, true);
     if (
       lowered !== type &&
       !(param?.kind === "param" && param.within === true)
     ) {
-      const loweredTo = this.ctx.tables().typing.lower(to);
+      const loweredTo = this.ctx.tables().typing.lowerKeepingBrands(to, true);
       if (!this.ctx.tables().typing.fits(lowered, loweredTo))
         throw new CompileError("E0101", message, e.start, e.end);
     }
@@ -4893,6 +4967,10 @@ export class Expressions<C extends Context> implements Union<C> {
     const now = this.ctx.tables().rewrites.rewritten(given);
     if (now !== undefined) this.coercion().changeableNow(now, action, setter);
     else this.coercion().changeableNow(given, action, setter);
+  }
+
+  keptOrRead(this: Mut<this>, given: Ref<Expr>): Type {
+    return this.coercion().keptOrRead(given);
   }
 
   // Whether `this` may change here. A closure changing it changes it where it was made.

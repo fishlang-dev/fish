@@ -46,6 +46,11 @@ import { Cells } from "./cells.fsh";
 import { Invocation } from "./invocation.fsh";
 import { Glue } from "./glue.fsh";
 
+// Strips generic, lifted, and module-disambiguation suffixes from a class name for display.
+function printedClassName(name: string): string {
+  return name.replace(/[@<].*$/, "").replace(/-fsh\d+$/, "");
+}
+
 // The kinds of JSON value a type can start with, a bit each, as fsh_json_kind in the runtime gives
 // them for a byte.
 const JSON_OBJECT: usize = 1;
@@ -56,6 +61,8 @@ const JSON_BOOL: usize = 16;
 const JSON_NULL: usize = 32;
 // Added to a field's kinds when an object can't leave it out.
 const JSON_NEEDED: usize = 64;
+const JSON_OMIT: usize = 128;
+const JSON_ABSENT: usize = 256;
 
 // A number as the runtime's fsh_json_count reads it: six bits a character, the lowest first, with
 // 64 added to each but the last.
@@ -837,7 +844,7 @@ export class Rendering<H extends CodegenHost> {
         : this.host.objectJsonFields(object, as);
     if (r.kind === "class" && this.errorClass(t as ClassType))
       return this.errorTree(v, t as ClassType, fields, next);
-    const name = r.kind === "class" ? r.name.replace(/[@<].*$/, "") : "";
+    const name = r.kind === "class" ? printedClassName(r.name) : "";
     const embedded =
       r.kind === "class"
         ? this.glueCode().embeddedField(t as ClassType)
@@ -916,7 +923,7 @@ export class Rendering<H extends CodegenHost> {
       return [x, f.type] as const;
     };
     const node = this.host.temp();
-    const line2 = `${node} = call ptr @fsh_rt_insp_error(ptr ${this.host.cString(this.host.tables.typing.rec(t).name.replace(/[@<].*$/, ""))}, ptr ${read(this.host, "name")[0]}, ptr ${read(this.host, "message")[0]})`;
+    const line2 = `${node} = call ptr @fsh_rt_insp_error(ptr ${this.host.cString(printedClassName(this.host.tables.typing.rec(t).name))}, ptr ${read(this.host, "name")[0]}, ptr ${read(this.host, "message")[0]})`;
     this.host.emit(line2);
     // A JsError's JS value is left out, as printing one isn't supported yet.
     const shown = fields.filter(
@@ -1041,10 +1048,10 @@ export class Rendering<H extends CodegenHost> {
       this.host.emit(
         `${node} = call ptr @fsh_rt_insp_list(i32 ${this.host.tables.typing.rec(embedded.type).set ? 5 : 4}, i64 ${size})`,
       );
-      const line2 = `call void @fsh_rt_insp_named(ptr ${node}, ptr ${this.host.cString(this.host.tables.typing.rec(t as ClassType).name.replace(/[@<].*$/, ""))})`;
+      const line2 = `call void @fsh_rt_insp_named(ptr ${node}, ptr ${this.host.cString(printedClassName(this.host.tables.typing.rec(t as ClassType).name))})`;
       this.host.emit(line2);
     } else {
-      const line3 = `${node} = call ptr @fsh_rt_insp_object(ptr ${this.host.cString(r.kind === "class" ? r.name.replace(/[@<].*$/, "") : "")})`;
+      const line3 = `${node} = call ptr @fsh_rt_insp_object(ptr ${this.host.cString(r.kind === "class" ? printedClassName(r.name) : "")})`;
       this.host.emit(line3);
     }
     for (const f of fields) {
@@ -2135,7 +2142,9 @@ export class Rendering<H extends CodegenHost> {
       this.host.emit(`br i1 ${was}, label %${join}, label %${absent}`);
       this.host.startBlock(absent);
       const lower6 = this.host.tables.typing.lower(f.type);
-      const empty = this.host.tables.typing.isOption(lower6);
+      const empty =
+        this.host.tables.typing.isOption(lower6) ||
+        (f.omit === true && lower6 === "null");
       if (f.skip !== true && (f.fallback !== undefined || f.omit !== true))
         this.host.emit(`call void @fsh_rt_json_empty(ptr ${r}, i32 1)`);
       if (f.fallback !== undefined) this.readFallback(r, f, f.slot, undo);
@@ -2233,11 +2242,19 @@ export class Rendering<H extends CodegenHost> {
         if (f.skip === true) continue;
         count++;
         const lower = this.host.tables.typing.lower(f.type);
-        const needed =
-          f.fallback === undefined && !this.host.tables.typing.isOption(lower);
+        const optional =
+          this.host.tables.typing.isOption(lower) ||
+          (f.omit === true && lower === "null");
+        const needed = f.fallback === undefined && !optional;
+        const absent = !needed && (f.fallback !== undefined || f.omit !== true);
         const literals = this.jsonLiterals(f.type);
         body +=
-          jsonCount(this.jsonStarts(f.type) | (needed ? JSON_NEEDED : 0)) +
+          jsonCount(
+            this.jsonStarts(f.type) |
+              (needed ? JSON_NEEDED : 0) |
+              (f.omit === true ? JSON_OMIT : 0) |
+              (absent ? JSON_ABSENT : 0),
+          ) +
           jsonCount(literals.length) +
           jsonNamed(f.name) +
           literals.join("");
@@ -2249,6 +2266,25 @@ export class Rendering<H extends CodegenHost> {
 
   // The fields readObject reads `t` by, when that is how it is read.
   jsonFieldsRead(this: Mut<this>, t: Type): JsonField[] {
+    if (typeof t === "string") return [];
+    const raw = this.host.tables.typing.rec(t);
+    if (raw.kind === "param" && raw.concrete !== undefined)
+      return this.jsonFieldsRead(raw.concrete);
+    if (raw.kind === "recursive") return this.jsonFieldsRead(raw.of);
+    if (raw.kind === "class")
+      return this.host.jsonFields(t as ClassType, true, true);
+    if (raw.kind === "object" && !this.host.tables.typing.isTuple(t)) {
+      const written = this.host.tables.typing.fieldsAsWritten(t as ObjectType);
+      let fields: JsonField[] = [];
+      for (let i: usize = 0; i < written.length; i++)
+        fields.push({
+          name: written[i]!.name,
+          type: written[i]!.type,
+          path: [i],
+          omit: written[i]!.optional !== undefined,
+        });
+      return fields;
+    }
     const type = this.host.tables.typing.lower(t);
     if (typeof type === "string") return [];
     const r = this.host.tables.typing.rec(type);
@@ -2256,13 +2292,18 @@ export class Rendering<H extends CodegenHost> {
     if (r.kind === "class")
       return this.host.jsonFields(type as ClassType, true, true);
     let fields: JsonField[] = [];
-    if (r.kind === "object" && !this.host.tables.typing.isTuple(type))
-      for (let i: usize = 0; i < r.fields.length; i++)
+    if (r.kind === "object" && !this.host.tables.typing.isTuple(type)) {
+      const written = this.host.tables.typing.fieldsAsWritten(
+        type as ObjectType,
+      );
+      for (let i: usize = 0; i < written.length; i++)
         fields.push({
-          name: r.fields[i]!.name,
-          type: r.fields[i]!.type,
+          name: written[i]!.name,
+          type: written[i]!.type,
           path: [i],
+          omit: written[i]!.optional !== undefined,
         });
+    }
     return fields;
   }
 

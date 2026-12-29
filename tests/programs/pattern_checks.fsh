@@ -326,3 +326,34 @@ async function main() {
   for (const k of keyed) console.log(k.v, k.same("abc"))
   console.log(await Promise.all([get(1), get(2)]))
 }
+
+
+// case: pattern_fn_field_and_promise
+// expect: /a /x
+type SlashPath = `/${string}`;
+class Holder {
+  f: (a: SlashPath) => SlashPath;
+  constructor(f: (a: SlashPath) => SlashPath) {
+    this.f = f;
+  }
+}
+async function main(): Promise<void> {
+  const h = new Holder((a) => a);
+  const p = new Promise<SlashPath>((ok) => ok("/x"));
+  const v = await p;
+  console.log(h.f("/a"), v);
+}
+
+// case: generic_bool_discriminated_union_with_pattern
+// expect: /ok /p
+type Res<X> = { ok: true; v: X } | { ok: false; e: string };
+type ApiPath = `/${string}`;
+function okRes<X>(v: X): Res<X> {
+  return { ok: true, v };
+}
+async function main(): Promise<void> {
+  const r = okRes<ApiPath>("/ok");
+  const p = new Promise<ApiPath>((ok) => ok("/p"));
+  const pv = await p;
+  if (r.ok === true) console.log(r.v, pv);
+}

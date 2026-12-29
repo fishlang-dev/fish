@@ -677,7 +677,7 @@ export interface Context {
   // read at a node takes no number out of one.
   numberRead(this: Mut<this>, l: LocalId, at: usize, read: Type): void;
   numberUnread(this: Mut<this>, at: usize): void;
-  lentUnknown(this: Mut<this>, e: Ref<Expr>): void;
+  lentUnknown(this: Mut<this>, e: Ref<Expr>, lent: boolean): Type | undefined;
   // A field's type where a check narrowed its path, noting the read; and a change at a path
   // inside a binding or `this`, which forgets what was known below it.
   narrowedField(this: Mut<this>, e: Ref<Expr>): Type | undefined;
@@ -948,6 +948,7 @@ export interface Context {
     action: string,
     setter: boolean,
   ): void;
+  keptOrRead(this: Mut<this>, given: Ref<Expr>): Type;
   // Whether `this` may change here. A closure changing it changes it where it was made.
   /** @throws {CompileError} */
   exprsChangesThis(
@@ -1274,6 +1275,10 @@ export class ExpressionsState {
   writing: usize | undefined = undefined;
   // That place, when the write reads it first, as `+=` and `++` do, keeping its member.
   updating: usize | undefined = undefined;
+  // Field path invalidations deferred during a plain `=` assignment until its RHS is checked.
+  deferredChanges:
+    | { root: LocalId | "this"; path: string; action: string; at: Expr }[]
+    | undefined = undefined;
   // The assignment an expression statement is, whose value nothing uses.
   statementAssign: usize | undefined = undefined;
   // `sort` and `reverse` calls, and the member reads naming other methods, that change a copy, by
@@ -2733,14 +2738,39 @@ export function basePart(
   type: Type | undefined,
   to: Type,
 ): Type | undefined {
-  return named &&
-    owner !== undefined &&
-    self !== undefined &&
-    type === self &&
-    typing.derives(self, owner) &&
-    typing.sameLowered(owner, to)
-    ? owner
-    : undefined;
+  if (
+    !named ||
+    owner === undefined ||
+    self === undefined ||
+    type !== self ||
+    !typing.derives(self, owner)
+  )
+    return undefined;
+  if (typing.sameLowered(owner, to)) return owner;
+  // In a generic subclass's copy of a base method, `owner` may hold `within`-placeholders
+  // (`B<T_within>`) while `to` holds concrete type arguments (`B<i64>`).
+  const ro = typing.rec(owner);
+  const rt = typing.recOf(to);
+  if (
+    ro.generic !== undefined &&
+    rt?.kind === "class" &&
+    rt.generic !== undefined &&
+    ro.name.split("<")[0]! === rt.name.split("<")[0]! &&
+    ro.generic.name === rt.generic.name &&
+    ro.generic.args.length === rt.generic.args.length
+  ) {
+    const oArgs = ro.generic.args.slice();
+    const tArgs = rt.generic.args.slice();
+    if (
+      oArgs.every((a, i) => {
+        const oa = typing.paramTarget(a);
+        const ta = typing.paramTarget(tArgs[i as usize]!);
+        return typing.sameLowered(oa, ta) && typing.sameLowered(ta, oa);
+      })
+    )
+      return to;
+  }
+  return undefined;
 }
 
 // Whether a type parameter stands for a plain value, as one bounded by a union or primitive

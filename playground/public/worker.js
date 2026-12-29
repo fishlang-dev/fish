@@ -13,6 +13,23 @@ self.onmessage = async (event) => {
     if (text.trim() === "") throw new Error(err.join("\n") || `the compiler exited with ${code} and gave no answer`);
     self.postMessage({ answer: JSON.parse(text) });
   } catch (e) {
+    const msg = e?.message ?? "";
+    if (
+      (e instanceof RangeError && /stack|recursion/i.test(msg)) ||
+      e?.name === "InternalError" ||
+      (e instanceof WebAssembly.RuntimeError && /stack/i.test(msg))
+    ) {
+      self.postMessage({
+        answer: {
+          diagnostics: [],
+          explain: "",
+          ran: false,
+          output: [],
+          note: "the playground ran out of call stack; a native build runs it",
+        },
+      });
+      return;
+    }
     self.postMessage({ failure: `${e.message ?? e}${err.length > 0 ? "\n" + err.join("\n") : ""}` });
   }
 };

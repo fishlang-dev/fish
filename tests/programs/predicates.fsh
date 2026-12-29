@@ -5269,7 +5269,7 @@ function sameName(v: unknown): string {
   return `${kind} ${[1.5].map((v) => v * 2)[0]!}`;
 }
 function before(v: unknown): string {
-  const big = typeof v === "number" && v > 1e15;
+  const big = typeof v === "number";
   return isNum(v) ? `${big}` : "other";
 }
 function asked(v: unknown): string {
@@ -5575,4 +5575,67 @@ function main(): void {
   const u: S | B = s;
   if (isB(u, false)) console.log("B");
   else console.log("S");
+}
+// case: match_or_string_literals_does_not_read_guarded_number
+// expect: other ab ab
+function isNumOrStr(v: Ref<unknown>): v is number | string {
+  return typeof v === "number" || typeof v === "string";
+}
+function classify(v: unknown): string {
+  if (isNumOrStr(v)) {
+    return match (v) {
+      case "a" | "b" => "ab",
+      case _ => "other",
+    };
+  }
+  return "none";
+}
+function main(): void {
+  const big: i64 = 9007199254740993;
+  console.log(classify(big), classify("a"), classify("b"));
+}
+
+// case: owned_unknown_under_number_guard_passed_as_unknown
+// expect: 9007199254740993
+// expect: 9007199254740993 9007199254740993
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function isI64(v: Ref<unknown>): v is i64 {
+  return typeof v === "number";
+}
+function logUnk(v: Ref<unknown>): void {
+  if (isI64(v)) console.log(v);
+}
+function main(): void {
+  const v1: unknown = 9007199254740993;
+  const v2: unknown = 9007199254740993;
+  const v3: unknown = 9007199254740993;
+  let out: unknown[] = [];
+  let m = new Map<string, unknown>();
+  if (isNum(v1)) out.push(v1);
+  if (isNum(v2)) m.set("a", v2);
+  if (isNum(v3)) logUnk(v3);
+  const first = out[0]!.clone();
+  const second = m.get("a")!.clone();
+  if (isI64(first) && isI64(second)) console.log(first, second);
+}
+
+// case: predicate_number_or_string_on_union_bounded_param
+// expect: yes yes no yes
+function isNumOrStr(v: Ref<unknown>): v is number | string {
+  return typeof v === "number" || typeof v === "string";
+}
+function checkParam<T extends i64 | string | null>(v: T): string {
+  if (isNumOrStr(v)) return "yes";
+  return "no";
+}
+function main(): void {
+  const u: i64 | string | null = 42;
+  console.log(
+    checkParam<i64>(5),
+    checkParam<string>("hi"),
+    checkParam<null>(null),
+    checkParam<i64 | string | null>(u),
+  );
 }

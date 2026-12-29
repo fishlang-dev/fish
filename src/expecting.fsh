@@ -71,6 +71,7 @@ import { unsupported } from "./unsupported.fsh";
 import type {
   BodyId,
   ClassId,
+  DynField,
   LocalId,
   Local,
   Body,
@@ -1046,6 +1047,17 @@ export class Expecting<C extends Context> {
         if (x.kind === "spread") this.ctx.expect(x.value, t);
         else this.ctx.expect(x, element);
       }
+    } else if (e.kind === "array") {
+      const iterable = this.ctx.tables().typing.iterableElement(t);
+      if (iterable !== undefined) {
+        this.ctx.exprsState.wanted.setId(e.id, iterable);
+        const arr = this.ctx.tables().typing.arrayType(iterable);
+        for (const x of e.elements) {
+          if (x === undefined) continue;
+          if (x.kind === "spread") this.ctx.expect(x.value, arr);
+          else this.ctx.expect(x, iterable);
+        }
+      }
     }
     // A literal where a fixed array is expected is that fixed array; an Option or union holding
     // one fixed array expects that one.
@@ -1080,6 +1092,7 @@ export class Expecting<C extends Context> {
         e.callee.name === "find" ||
         e.callee.name === "findLast" ||
         e.callee.name === "map" ||
+        e.callee.name === "flatMap" ||
         e.callee.name === "concat")
     )
       this.ctx.exprsState.wanted.setId(e.id, t);
@@ -1124,6 +1137,19 @@ export class Expecting<C extends Context> {
         }
       } else if (SHEDDING.has(kindOf(this.typing(), lent) ?? ""))
         this.ctx.exprsState.wanted.setId(e.id, t);
+    }
+    if (box === undefined && chooses(e)) {
+      const whole = this.typing().unfold(t);
+      const lent = isRefType(this.typing(), whole)
+        ? this.typing().unfold(this.typing().rec(whole).to)
+        : whole;
+      if (kindOf(this.typing(), lent) === "union") {
+        const numbers = membersOf(this.typing(), lent).filter((m) =>
+          isNumeric(m),
+        );
+        if (numbers.length === 1)
+          this.choicesCast(e, numbers[0]! as Numeric);
+      }
     }
     if (e.kind === "conditional") {
       this.ctx.expect(e.then, t);
@@ -2798,6 +2824,22 @@ export class Expecting<C extends Context> {
           p.end,
         );
     }
+    let wanted: DynField[] = [];
+    for (let i: usize = 0; i < p.props.length; i++) {
+      const val: Ref<Pattern> = p.props[i]!.value;
+      wanted.push({
+        name: keys[i]!,
+        literal: val.kind === "literal" ? literalOf(val.value) : undefined,
+      });
+    }
+    for (const m of members)
+      testsDyns(
+        this.ctx,
+        m,
+        { fields: wanted.map((w) => ({ ...w })) },
+        "expr.objectPatternDynHeld",
+        { start: p.start, end: p.end },
+      );
     let cantMove = noMove || shapes.length > 1;
     if (!cantMove && shapes.length === 1) {
       const lowShape = this.ctx.tables().typing.lower(shapes[0]!);
@@ -2818,8 +2860,11 @@ export class Expecting<C extends Context> {
           )!.type,
         );
       const written = this.ctx.tables().typing.unionType(held.slice());
+      const unfolded = looksInside(p.props[i]!.value)
+        ? this.ctx.tables().typing.unfold(written)
+        : written;
       const ft = looksInside(p.props[i]!.value)
-        ? openedUnion(this.ctx.tables().typing, written, held)
+        ? openedUnion(this.ctx.tables().typing, unfolded, held)
         : written;
       this.refuseRebuilt(shapes, keys[i]!, ft, p.props[i]!.value);
       // Below a type parameter the field may be stored as more than its bound reads.
@@ -2886,20 +2931,27 @@ export class Expecting<C extends Context> {
     for (const m of shapes) {
       const low = this.ctx.tables().typing.lower(m);
       const shape = this.ctx.tables().typing.unfold(low);
-      const kind = kindOf(this.typing(), shape);
-      if (kind !== "object" && kind !== "class") continue;
-      const stored = this.typing().field(shape as ObjectType | ClassType, key);
-      if (
-        stored !== undefined &&
-        this.ctx.tables().typing.rebuilds(stored.type, read)
-      )
-        throw catalogued(
-          "E0101",
-          "expr.neverRebuilt",
-          [this.typing().show(stored.type), this.typing().show(read)],
-          at.start,
-          at.end,
-        );
+      const parts =
+        kindOf(this.typing(), shape) === "union"
+          ? membersOf(this.typing(), shape)
+          : [shape];
+      for (const part of parts) {
+        const u = this.ctx.tables().typing.unfold(part);
+        const kind = kindOf(this.typing(), u);
+        if (kind !== "object" && kind !== "class") continue;
+        const stored = this.typing().field(u as ObjectType | ClassType, key);
+        if (
+          stored !== undefined &&
+          this.ctx.tables().typing.rebuilds(stored.type, read)
+        )
+          throw catalogued(
+            "E0101",
+            "expr.neverRebuilt",
+            [this.typing().show(stored.type), this.typing().show(read)],
+            at.start,
+            at.end,
+          );
+      }
     }
   }
 
@@ -4101,6 +4153,7 @@ export class Expecting<C extends Context> {
 // Whether a pattern takes no number out of what it is tried on, asking only what kind of value it is.
 function asksKind(p: Ref<Pattern>): boolean {
   if (p.kind === "wildcard") return true;
+  if (p.kind === "or") return p.patterns.every((q) => asksKind(q));
   if (p.kind !== "literal") return false;
   const kind = p.value.kind;
   return kind === "string" || kind === "bool" || kind === "null";

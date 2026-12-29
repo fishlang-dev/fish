@@ -738,6 +738,20 @@ export class Glue<H extends CodegenHost> {
       (rb.kind === "array" || rb.kind === "fixed")
     )
       return this.compareItems("%a", type, ra.element, "%b", other, rb.element);
+    if (
+      (ra.kind === "array" || ra.kind === "fixed") &&
+      rb.kind === "object" &&
+      rb.tuple === true &&
+      rb.rest === undefined
+    )
+      return this.compareArrayTuple("%a", type, ra.element, "%b", other);
+    if (
+      ra.kind === "object" &&
+      ra.tuple === true &&
+      ra.rest === undefined &&
+      (rb.kind === "array" || rb.kind === "fixed")
+    )
+      return this.compareArrayTuple("%b", other, rb.element, "%a", type);
     let names: string[] = [];
     for (const f of [...ra.fields, ...rb.fields])
       if (!names.includes(f.name)) names.push(f.name);
@@ -751,6 +765,49 @@ export class Glue<H extends CodegenHost> {
       all = next;
     }
     return all;
+  }
+
+  // Whether an array (or fixed array) and a tuple hold equal elements: checks length first before
+  // loading any elements from the array's buffer.
+  private compareArrayTuple(
+    this: Mut<this>,
+    arrVal: string,
+    arrType: Exclude<Type, string>,
+    arrElem: Type,
+    tupVal: string,
+    tupType: Exclude<Type, string>,
+  ): string {
+    const fields = this.host.tables.typing.rec(tupType).fields.slice();
+    const [data, length] = this.items(arrVal, arrType);
+    const sameLen = this.host.temp();
+    this.host.emit(`${sameLen} = icmp eq i64 ${length}, ${fields.length}`);
+    if (fields.length === 0) return sameLen;
+    const result = this.host.alloca("i1");
+    this.host.emit(`store i1 false, ptr ${result}`);
+    const body = this.host.label();
+    const done = this.host.label();
+    this.host.emit(`br i1 ${sameLen}, label %${body}, label %${done}`);
+    this.host.startBlock(body);
+    const elemLlvm = this.host.llvm(arrElem);
+    let all = "true";
+    for (let i: usize = 0; i < fields.length; i++) {
+      const name = String(i);
+      const slot = this.host.temp();
+      const x = this.host.temp();
+      this.host.emit(`${slot} = getelementptr ${elemLlvm}, ptr ${data}, i64 ${i}`);
+      this.host.emit(`${x} = load ${elemLlvm}, ptr ${slot}`);
+      const [y, u] = this.fieldOrEmpty(tupVal, tupType, name);
+      const same = new Conversions(this.host).equals(x, arrElem, y, u);
+      const next = this.host.temp();
+      this.host.emit(`${next} = and i1 ${all}, ${same}`);
+      all = next;
+    }
+    this.host.emit(`store i1 ${all}, ptr ${result}`);
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(done);
+    const out = this.host.temp();
+    this.host.emit(`${out} = load i1, ptr ${result}`);
+    return out;
   }
 
   // An object's field and its type, or an empty value where the type has none of that name.

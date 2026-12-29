@@ -1370,3 +1370,34 @@ async function work(): Promise<void> {
 async function main(): Promise<void> {
   await Promise.race([work(), sleep(10)]);
 }
+
+
+// case: yield_star_inner_finally_yields_leaves_outer_suspended
+// expect: inner-1
+// expect: inner-after
+// expect: done
+function* inner(): Generator<string> {
+  done: {
+    try {
+      yield "inner-1";
+    } finally {
+      break done;
+    }
+  }
+  yield "inner-after";
+}
+function* outer(): Generator<string> {
+  try {
+    yield* inner();
+  } finally {
+    console.log("outer-finally");
+  }
+}
+function main(): void {
+  let g = outer();
+  const a = g.next();
+  if (a.done === false) console.log(a.value);
+  const b = g.return();
+  if (b.done === false) console.log(b.value);
+  console.log("done");
+}

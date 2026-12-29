@@ -1,8 +1,9 @@
-import type { Tables } from "./compilation.fsh";
+import { checkStack, type Tables } from "./compilation.fsh";
 import assert from "std:assert";
 import {
   bodyOf,
   type Arenas,
+  type BodyId,
   type InstanceId,
   statementsOf,
   type LocalId,
@@ -33,6 +34,7 @@ import type {
   Stmt,
   TypeNode,
 } from "./parser.fsh";
+import { walk } from "./nodes.fsh";
 import { bindings } from "./match.fsh";
 import { readsMade } from "./bodies.fsh";
 import { rustClassOf } from "./rust.fsh";
@@ -1874,28 +1876,140 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // The places the drop of `d` may change: those its `Mut`s refer to, and those reached through
-  // the `Mut`s of a variable it holds by `Mut`.
+  // the `Mut`s of a variable it holds by `Mut`. When a class's disposer only mutates specific
+  // fields on its `Mut` referent (such as a counter), project to those fields instead of the whole
+  // referent so unrelated borrows remain valid.
   private changesOf(cx: Ref<MoveCx<T, B, I>>, d: LocalId): Set<string> {
     let places = new Set<string>();
     if (this.state === null) return places;
     let through: LocalId[] = [d];
-    for (let i: usize = 0; i < through.length; i++)
+    for (let i: usize = 0; i < through.length; i++) {
+      const cur = through[i]!;
+      const narrow = this.disposerFields(cx, cur);
       for (const loan of this.state.loans.values()) {
-        if (!loan.mutable || !loan.holders.has(through[i]!)) continue;
-        places.add(loan.place);
+        if (!loan.mutable || !loan.holders.has(cur)) continue;
+        if (narrow !== undefined) {
+          if (narrow.size === 0) continue;
+          for (const field of narrow) places.add(`${loan.place}.${field}`);
+        } else {
+          places.add(loan.place);
+        }
         const root = this.rootOf(loan.place);
         if (root !== undefined && !through.includes(root)) through.push(root);
       }
+    }
     // A place found through a parameter says more than what the parameter points at.
     for (let i: usize = 0; i < cx.f.params.length; i++) {
       const param = this.localAt(cx, cx.f.params[i]!);
       if (
         param !== undefined &&
         [...places].some((p) => this.rootOf(p) === param)
-      )
-        places.delete(`param ${i}`);
+      ) {
+        const prefix = `param ${i}`;
+        for (const p of [...places]) {
+          if (p === prefix || p.startsWith(`${prefix}.`)) places.delete(p);
+        }
+      }
     }
     return places;
+  }
+
+  // If `d` is a class whose disposers only touch named stored fields of its `Mut` referent
+  // fields (e.g. `this.pool.active--`) and its own Copy fields, returns those referent field
+  // names; otherwise returns undefined so the whole referent is treated as changed.
+  private disposerFields(
+    cx: Ref<MoveCx<T, B, I>>,
+    d: LocalId,
+  ): Set<string> | undefined {
+    const dt = cx.tables.arenas.localOf(d).type;
+    if (typeof dt === "string") return undefined;
+    const r = cx.tables.typing.rec(dt);
+    if (r.kind !== "class" || r.changesLate !== true) return undefined;
+    let mutFields = new Map<string, Type>();
+    for (const f of r.fields) {
+      if (typeof f.type === "string") continue;
+      const fr = cx.tables.typing.rec(f.type);
+      if (fr.kind === "ref" && fr.mutable) mutFields.set(f.name, fr.to);
+      else if (cx.tables.typing.changesWhenDropped(f.type)) return undefined;
+    }
+    if (mutFields.size === 0) return undefined;
+    let bodyIds: BodyId[] = [];
+    for (let i: usize = 1; i <= cx.tables.arenas.bodyCount(); i++) {
+      const b = cx.tables.arenas.bodyOf(i as BodyId);
+      if (
+        b.self?.type === dt &&
+        (b.name.endsWith(".[Symbol.dispose]") ||
+          b.name.endsWith(".[Symbol.asyncDispose]"))
+      ) {
+        bodyIds.push(i as BodyId);
+      }
+    }
+    if (bodyIds.length === 0) return undefined;
+    let touched = new Set<string>();
+    for (const bodyId of bodyIds) {
+      const stmts = cx.tables.arenas.treeOf(
+        cx.tables.arenas.bodyOf(bodyId).tree,
+      );
+      let allThis = new Set<usize>();
+      let allowedThis = new Set<usize>();
+      for (const s of stmts) {
+        walk({ of: "stmt", node: s }, (n) => {
+          if (n.of !== "expr") return;
+          const e = n.node;
+          if (e.kind === "this") {
+            allThis.add(e.id);
+          } else if (e.kind === "assign" || e.kind === "update") {
+            const t: Ref<Expr> = e.kind === "assign" ? e.target : e.operand;
+            if (
+              t.kind === "member" &&
+              t.object.kind === "member" &&
+              t.object.object.kind === "this" &&
+              mutFields.has(t.object.name)
+            ) {
+              const refType = mutFields.get(t.object.name)!;
+              if (
+                typeof refType !== "string" &&
+                cx.tables.typing.field(refType, t.name) !== undefined
+              ) {
+                touched.add(t.name);
+                allowedThis.add(t.object.object.id);
+              }
+            }
+          } else if (e.kind === "member") {
+            if (e.object.kind === "this" && !mutFields.has(e.name)) {
+              const ownField = cx.tables.typing.field(dt, e.name);
+              if (
+                ownField !== undefined &&
+                cx.tables.typing.isCopy(ownField.type)
+              ) {
+                allowedThis.add(e.object.id);
+              }
+            } else if (
+              e.object.kind === "member" &&
+              e.object.object.kind === "this" &&
+              mutFields.has(e.object.name)
+            ) {
+              const refType = mutFields.get(e.object.name)!;
+              const refField =
+                typeof refType !== "string"
+                  ? cx.tables.typing.field(refType, e.name)
+                  : undefined;
+              if (
+                refField !== undefined &&
+                cx.tables.typing.isCopy(refField.type)
+              ) {
+                touched.add(e.name);
+                allowedThis.add(e.object.object.id);
+              }
+            }
+          }
+        });
+      }
+      for (const id of allThis) {
+        if (!allowedThis.has(id)) return undefined;
+      }
+    }
+    return touched;
   }
 
   // Whether a change to what `place` names may free what a value of `type` refers to through this
@@ -1914,9 +2028,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         .includes("[]")
     )
       return true;
-    const whole = this.typeAt(cx, loan.place);
+    const narrower = place.startsWith(`${loan.place}.`);
+    const whole = this.typeAt(cx, narrower ? place : loan.place);
     if (whole === undefined) return true;
-    const parts = cx.tables.typing.partsOf(whole).slice(1);
+    const allParts = cx.tables.typing.partsOf(whole);
+    const parts = narrower ? allParts : allParts.slice(1);
     const hidden = parts.some((u) => this.hidesParts(cx, u));
     for (const u of cx.tables.typing.partsOf(type, true)) {
       if (!this.isRef(cx, u)) continue;
@@ -1936,10 +2052,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): boolean {
     if (this.freedBy(cx, place, loan, "void")) return true;
     if (!overlaps(place, loan.place)) return false;
-    const whole = this.typeAt(cx, loan.place)!;
+    const narrower = place.startsWith(`${loan.place}.`);
+    const whole = this.typeAt(cx, narrower ? place : loan.place);
+    if (whole === undefined) return true;
     if (whole === over)
       return (
-        this.record(cx, over)?.kind !== "fixed" && loan.place.startsWith(place)
+        this.record(cx, over)?.kind !== "fixed" &&
+        (narrower || loan.place.startsWith(place))
       );
     return cx.tables.typing
       .partsOf(whole)
@@ -2345,6 +2464,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Checks a statement, at whose end the temporaries it made are dropped.
   /** @throws {CompileError} */
   statement(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, s: Ref<Stmt>): void {
+    checkStack(cx.tables.checkFloor, s.start, s.end);
     const mark = this.undroppedTemporaries.length;
     this.statementIn(cx, s);
     this.dropTemporaries(cx, mark, s.end);
@@ -3313,6 +3433,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     consume?: Consumer,
     discarded = false,
   ): void {
+    checkStack(cx.tables.checkFloor, e.start, e.end);
     this.exprIn(cx, e, consume, discarded);
     if (this.leavesTemporary(cx, e, consume)) this.keepTemporary(cx, e);
     // A getter or a setter that throws raises where it is read or written.

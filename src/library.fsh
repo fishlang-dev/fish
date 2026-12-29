@@ -477,7 +477,7 @@ export class Library<C extends Context> {
       );
     if (name === "matchAll" && !typed) throw untypedMatches(what, e);
     if (name === "split" && e.args.length > 1) {
-      const t = this.ctx.value(e.args[1]!);
+      const t = this.ctx.read(e.args[1]!);
       if (
         t !== "i64" &&
         t !== "usize" &&
@@ -1174,13 +1174,23 @@ export class Library<C extends Context> {
         callback.params[params.length]!.end,
       );
     }
-    // An object the callback is known to give is what each of its returns is made.
+    // An object or array the callback is known to give is what each of its returns is made.
     const wanted =
-      name === "map" ? this.ctx.exprsState.wanted.get(e) : undefined;
+      name === "map" || name === "flatMap"
+        ? this.ctx.exprsState.wanted.get(e)
+        : undefined;
     const known =
       wanted !== undefined && isArray(this.typing(), wanted)
-        ? this.typing().rec(wanted).element
+        ? name === "flatMap"
+          ? wanted
+          : this.typing().rec(wanted).element
         : acc;
+    const expectedReturn =
+      known !== undefined &&
+      (kindOf(this.typing(), known) === "object" ||
+        (name === "flatMap" && isArray(this.typing(), known)))
+        ? known
+        : "void";
     const signature = this.ctx
       .tables()
       .typing.functionType(
@@ -1188,9 +1198,7 @@ export class Library<C extends Context> {
           ? ["accumulator", "value", "index"]
           : ["value", "index"],
         params.slice(),
-        known !== undefined && kindOf(this.typing(), known) === "object"
-          ? known
-          : "void",
+        expectedReturn,
       );
     this.ctx.tables().typing.openThrows.add(signature);
     if (name === "map" || reducing)
@@ -1296,7 +1304,7 @@ export class Library<C extends Context> {
         callback.start,
         callback.end,
       );
-    const many = this.ctx.tables().typing.lower(gives);
+    const many = this.ctx.tables().typing.lowerKeepingBrands(gives, true);
     if (
       name === "flatMap" &&
       (typeof many === "string" || this.typing().kindOf(many) !== "array")
@@ -2765,7 +2773,7 @@ export class Library<C extends Context> {
       );
     this.ctx.tables().fixedPrints.addId(e.id);
     if (e.args.length === 0) return { type: "string", what: "'toFixed'" };
-    const t = this.ctx.value(e.args[0]!);
+    const t = this.ctx.read(e.args[0]!);
     if (t !== "i64" && !this.ctx.takesNumber(e.args[0]!, "i64"))
       throw catalogued(
         "E0504",
@@ -2803,7 +2811,7 @@ export class Library<C extends Context> {
       );
     this.ctx.tables().precisionPrints.setId(e.id, name);
     if (e.args.length === 0) return { type: "string", what };
-    const t = this.ctx.value(e.args[0]!);
+    const t = this.ctx.read(e.args[0]!);
     if (t !== "i64" && !this.ctx.takesNumber(e.args[0]!, "i64"))
       throw catalogued(
         "E0504",
@@ -3044,7 +3052,7 @@ export class Library<C extends Context> {
     }
     if (t !== "string") this.ctx.coerce(e.args[0]!, t, "string", "");
     if (e.args.length > 1) {
-      const r = this.ctx.value(e.args[1]!);
+      const r = this.ctx.read(e.args[1]!);
       if (r !== "i64" && !this.ctx.takesNumber(e.args[1]!, "i64"))
         throw catalogued(
           "E0504",
@@ -3130,7 +3138,7 @@ export class Library<C extends Context> {
       );
     if (s !== "string") this.ctx.coerce(e.args[0]!, s, "string", "");
     if (at) {
-      const i = this.ctx.value(e.args[1]!);
+      const i = this.ctx.read(e.args[1]!);
       if (i !== "i64" && !this.ctx.takesNumber(e.args[1]!, "i64"))
         throw catalogued(
           "E0504",

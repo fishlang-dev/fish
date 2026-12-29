@@ -550,6 +550,53 @@ function main() {
   }
 });
 
+test("casting a union to a refinement checks the union member before the refinement", () => {
+  if (!nodeReady()) return;
+  const source = [
+    "type Digit = i64 & Range<0, 9>;",
+    "export function fromStr(x: Digit | string): Digit { return x as Digit; }",
+    "export function fromU64(x: Digit | u64): Digit { return x as Digit; }",
+  ].join("\n");
+  const okDir = builtJs(
+    `${source}\nfunction main() {\n  const d: Digit | string = 5 as Digit;\n  console.log(fromStr(d));\n}\n`,
+    [],
+  );
+  const js = contents(join(okDir, "main.js"));
+  assert(
+    js.includes("$fsh.refined($fsh.narrow("),
+    `expected union check inside refinement check:\n${js}`,
+  );
+  const ok = node(okDir, "main.js");
+  same(ok.out, "5\n", "valid Digit member passes");
+  same(ok.err, "", "valid Digit member does not panic");
+  assert(ok.code === 0, `valid Digit exited with ${ok.code}`);
+  removed(okDir);
+
+  const cases: [string, string, string][] = [
+    [
+      'fromStr("5")',
+      "2:60",
+      "'as i64 & Range<0, 9>' failed: union held another member",
+    ],
+    [
+      "fromU64(5 as u64)",
+      "3:57",
+      "'as i64 & Range<0, 9>' failed: union held another member",
+    ],
+  ];
+  for (const [call, at, reason] of cases) {
+    const dir = builtJs(
+      `${source}\nfunction main() {\n  console.log(${call});\n}\n`,
+      [],
+    );
+    const ran = node(dir, "main.js");
+    same(ran.out, "", `${call} prints nothing`);
+    same(ran.err, `panicked at main.fsh:${at}:\n${reason}\n`, `${call}'s panic`);
+    assert(ran.code === 101, `${call} exited with ${ran.code}`);
+    removed(dir);
+  }
+});
+
 test("a js module holds the checks of what a value is held as only where it asks", () => {
   const plain = builtJs('function main() {\n  console.log("hi");\n}\n', []);
   const small = contents(join(plain, "main.js"));
@@ -4086,5 +4133,39 @@ test("printing or JSON.stringify refuses unions of indistinguishable JS number t
 `,
     "0.1 5n [0.1]\n",
     "distinguishable numeric unions",
+  );
+});
+
+
+test("js target: Error subclass with stack field defines own property", () => {
+  runs(
+    `class MyErr extends Error {
+  stack: string;
+  constructor(msg: string, s: string) {
+    super(msg);
+    this.stack = s;
+  }
+}
+function main(): void {
+  const e = new MyErr("boom", "custom-stack");
+  console.log(e.message, e.stack);
+}
+`,
+    "boom custom-stack\n",
+    "Error subclass with stack field",
+  );
+});
+
+test("js target: unbound global before local shadow and numeric panics", () => {
+  runs(
+    `function main(): void {
+  const y = -5;
+  const a = Math.abs(y);
+  const Math = 3;
+  console.log(a, Math);
+}
+`,
+    "5 3\n",
+    "Math before local Math shadow",
   );
 });

@@ -701,3 +701,50 @@ async function main() {
   const after = await leave(5000);
   console.log(after - before < 4000000);
 }
+// case: std_async_stage_left_early_runs_source_finally
+// expect: 1 2 3 4 5 6 7
+import { buffered, mapStream } from "std:async";
+const closed = shared({ n: new Atomic(0) });
+async function* counting(): AsyncGenerator<i64> {
+  try {
+    for (let i = 0; ; i++) yield i;
+  } finally {
+    closed.n.add(1);
+  }
+}
+async function slowDouble(x: i64): Promise<i64> {
+  await sleep(50);
+  return x * 2;
+}
+async function leaveByReturn(s: AsyncGenerator<i64>): Promise<i64> {
+  for await (const x of s) return x;
+  return -1;
+}
+async function leaveByThrow(s: AsyncGenerator<i64>): Promise<void> throws Error {
+  for await (const _x of s) throw new Error("stop");
+}
+async function waitFor(want: i64): Promise<i64> {
+  for (let i = 0; i < 200 && closed.n.load() < want; i++) await sleep(2);
+  return closed.n.load();
+}
+async function main() {
+  for await (const _x of buffered(counting(), 4)) break;
+  const c1 = await waitFor(1);
+  await leaveByReturn(buffered(counting(), 4));
+  const c2 = await waitFor(2);
+  try {
+    await leaveByThrow(buffered(counting(), 4));
+  } catch (_e) {}
+  const c3 = await waitFor(3);
+  for await (const _x of mapStream(counting(), 2, slowDouble)) break;
+  const c4 = await waitFor(4);
+  await leaveByReturn(mapStream(counting(), 2, slowDouble));
+  const c5 = await waitFor(5);
+  try {
+    await leaveByThrow(mapStream(counting(), 2, slowDouble));
+  } catch (_e) {}
+  const c6 = await waitFor(6);
+  for await (const _x of mapStream(buffered(counting(), 2), 2, slowDouble)) break;
+  const c7 = await waitFor(7);
+  console.log(c1, c2, c3, c4, c5, c6, c7);
+}

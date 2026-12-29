@@ -1637,7 +1637,8 @@ export class Places<I extends Instance> {
     const object = shared?.kind === "shared" ? shared.of : holder;
     const common = sharedPlace(this.typing, object, e.name);
     if (common !== undefined) return common;
-    if (this.inPayload(e)) return this.typeOf(e);
+    if (this.inPayload(e) || (object === "null" && this.neverHeld(e)))
+      return this.typeOf(e);
     return kept ?? this.fieldIn(object, e.name, e) ?? this.typeOf(e);
   }
 

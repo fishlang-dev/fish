@@ -1380,12 +1380,12 @@ export class Conversions<H extends Slots> {
     const kind = typeofTest(this.host.tables.typeofChains, e);
     let result: string;
     if (kind !== undefined) {
-      const v = this.host.operandOf(kind.operand, e, guarded);
       const type = this.host.valueType(kind.operand);
       const name = textOf(kind.name);
       const to = this.refTo(type);
       const through = to !== undefined && this.host.tables.typing.isPlainJs(to);
       if (this.host.tables.typing.isPlainJs(type) || through) {
+        const v = this.host.operandOf(kind.operand, e, guarded);
         const box = through ? this.host.temp() : v;
         const found = this.host.temp();
         if (through) this.host.emit(`${box} = load ptr, ptr ${v}`);
@@ -1395,7 +1395,16 @@ export class Conversions<H extends Slots> {
         );
         result = this.host.temp();
         this.host.emit(`${result} = icmp ne i32 ${found}, 0`);
-      } else result = this.holdsWhere(v, type, { by: "category", name });
+      } else {
+        const needsValue =
+          this.isUnion(type) ||
+          (to !== undefined && this.isUnion(to)) ||
+          kind.operand.kind !== "ident";
+        const v = needsValue
+          ? this.host.operandOf(kind.operand, e, guarded)
+          : "";
+        result = this.holdsWhere(v, type, { by: "category", name });
+      }
     } else {
       const left = this.host.valueType(e.left);
       const right = this.host.valueType(e.right);
@@ -1625,8 +1634,38 @@ export class Conversions<H extends Slots> {
     if (typeof a === "string" || typeof b === "string") return false;
     const ra = this.host.tables.typing.rec(a);
     const rb = this.host.tables.typing.rec(b);
-    const listed = ra.kind === "array" || ra.kind === "fixed";
-    if (listed) return rb.kind === "array" || rb.kind === "fixed";
+    if (
+      (ra.kind === "array" || ra.kind === "fixed") &&
+      (rb.kind === "array" || rb.kind === "fixed")
+    )
+      return true;
+    if (
+      (ra.kind === "array" || ra.kind === "fixed") &&
+      rb.kind === "object" &&
+      rb.tuple === true &&
+      rb.rest === undefined
+    ) {
+      const elem = ra.element;
+      const fields = rb.fields.slice();
+      return fields.every((f) => this.mayEqual(elem, f.type));
+    }
+    if (
+      (rb.kind === "array" || rb.kind === "fixed") &&
+      ra.kind === "object" &&
+      ra.tuple === true &&
+      ra.rest === undefined
+    ) {
+      const elem = rb.element;
+      const fields = ra.fields.slice();
+      return fields.every((f) => this.mayEqual(f.type, elem));
+    }
+    if (
+      ra.kind === "array" ||
+      ra.kind === "fixed" ||
+      rb.kind === "array" ||
+      rb.kind === "fixed"
+    )
+      return false;
     if (ra.kind !== "object" || rb.kind !== "object") return false;
     if ((ra.tuple === true) !== (rb.tuple === true)) return false;
     for (const f of ra.fields) {
@@ -2414,10 +2453,35 @@ export class Conversions<H extends Slots> {
       }
       const part = this.arm(b, i, v, from);
       const held = this.convert(part, member, plain);
+      if (this.host.tables.typing.isUnknown(from))
+        this.checkExactNumber(part, member, to);
       const made = this.cast(held, plain, to);
       this.armDone(b, to, made);
     }
     return this.joined(b, to);
+  }
+
+  // Panics when a number read out of an `unknown` cannot be represented exactly as `to`.
+  private checkExactNumber(
+    this: Mut<this>,
+    part: string,
+    member: Type,
+    to: Numeric,
+  ): void {
+    const exact = this.exactly(part, member, to);
+    if (exact === "true") return;
+    const [ok, bad] = [this.host.label(), this.host.label()];
+    this.host.emit(`br i1 ${exact}, label %${ok}, label %${bad}`);
+    this.host.startBlock(bad);
+    const shownTo = this.host.tables.typing.show(to);
+    const shownFrom = this.host.tables.typing.show(
+      this.host.tables.typing.plainOf(member),
+    );
+    const message = `panicked:\nthe number has no exact '${shownTo}', as it is a '${shownFrom}'\n`;
+    const text = this.host.cString(message);
+    this.host.emit(`call void @fsh_rt_panic(ptr ${text})`);
+    this.host.emit("unreachable");
+    this.host.startBlock(ok);
   }
 
   // Whether a union holds `t` as one of its members.

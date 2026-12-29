@@ -34,6 +34,8 @@ import {
   type ModuleValue,
   type Tables,
   type Value,
+  defaultCheckFloor,
+  checkStack,
 } from "./compilation.fsh";
 import { linkErrors } from "./links.fsh";
 import {
@@ -104,7 +106,13 @@ import {
   suppressed,
   type Suppression,
 } from "./suppress.fsh";
-import { bindings, lowerPattern, made } from "./match.fsh";
+import {
+  bindings,
+  lowerPattern,
+  made,
+  objectFields,
+  type Shape,
+} from "./match.fsh";
 import { needsDrop, PlaceFaults, Places, type Given } from "./places.fsh";
 import {
   inferable,
@@ -290,6 +298,7 @@ import {
   type TreeId,
   type Body,
   type ClassInfo,
+  type DynField,
   type DynNarrower,
   type DynSet,
   type DynTable,
@@ -697,6 +706,32 @@ function namesFixed(
 }
 
 // A generator's frame, everything it keeps between `next()` calls: its state, its parameters
+// Handles whose drop releases an OS or sync resource, so an awaited call's temporaries
+// holding one must live in the frame until the call finishes.
+const DROP_EFFECT_BLOCKS: string[] = [
+  "Permit",
+  "TaskScope",
+  "FileDescriptor",
+  "TcpListener",
+  "TcpStream",
+  "UnixListener",
+  "UnixStream",
+  "UdpSocket",
+];
+
+function holdsDropEffect(typing: Ref<Typing>, t: Type): boolean {
+  return typing.holdsPart(
+    t,
+    (u) => {
+      if (typeof u === "string") return false;
+      const r = typing.rec(u);
+      return r.kind === "block" && DROP_EFFECT_BLOCKS.includes(r.which);
+    },
+    false,
+    true,
+  );
+}
+
 // in order, the buffers its copied pointers live in, then its variables, loops, awaited futures and
 // matches' subjects.
 function frameOf(
@@ -793,7 +828,8 @@ function frameOf(
           held.some(
             (t) =>
               tables.typing.holdsMoveOnly(t) ||
-              tables.typing.changesWhenDropped(t),
+              tables.typing.changesWhenDropped(t) ||
+              holdsDropEffect(tables.typing, t),
           )
         )
           fields.push(heldField(tables.typing, held));
@@ -2521,6 +2557,7 @@ function checkAll(
   module: boolean,
 ): { checked: Checked; parts: CheckerParts } {
   let tables = newTables(compilation);
+  tables.checkFloor = defaultCheckFloor();
   let decls = newDeclarations();
   let program: Stmt[] = [];
   let top: TopLevel | undefined = undefined;
@@ -4079,9 +4116,15 @@ class Checker
     scope: Ref<Map<string, Type>>,
     t: Ref<TypeNode>,
   ): Type {
+    const selfType = this.tables.arenas.bodyOf(f).self?.type;
     const sight = this.resolver().signatureSight(f);
     const outer = this.resolver().enterSight(sight);
     try {
+      if (selfType !== undefined && !scope.has("this")) {
+        let withThis = copyScope(scope);
+        withThis.set("this", selfType);
+        return this.resolveIn(withThis, t);
+      }
       return this.resolveIn(scope, t);
     } finally {
       this.resolverState.sight = outer;
@@ -4099,6 +4142,8 @@ class Checker
     const sight = this.resolver().signatureSight(f);
     const outerSight = this.resolver().enterSight(sight);
     const outerScope = this.resolver().enterScope(copyScope(scope));
+    if (sig.self !== undefined)
+      this.resolverState.scope.set("this", sig.self.type);
     try {
       // A C or Rust function's default is given at each call, so its parameter is its plain type.
       if (sig.foreign === true && sig.params[i]!.default !== undefined)
@@ -5582,13 +5627,15 @@ class Checker
     );
     for (const t of tests) {
       const dyn = this.tables.typing.lower(t.dyn);
-      const kind = t.kind;
+      const kind = t.kind.clone();
       const found = stored.find(
         (s) =>
           s.dyn === dyn &&
           (typeof kind === "string"
             ? ofKind(this.tables.typing, s.held, kind)
-            : this.tables.typing.isNamed(s.held, kind)),
+            : typeof kind === "object"
+              ? this.dynHoldsFields(s.held, kind.fields)
+              : this.tables.typing.isNamed(s.held, kind)),
       );
       if (found === undefined) continue;
       const shown = this.tables.typing.show(t.dyn);
@@ -5605,6 +5652,34 @@ class Checker
         );
       throw e;
     }
+  }
+
+  private dynHoldsFields(held: Type, wanted: Ref<DynField[]>): boolean {
+    const r =
+      typeof held === "string" ? undefined : this.tables.typing.rec(held);
+    const boxed =
+      r?.kind === "recursive" && typeof r.of !== "string"
+        ? this.tables.typing.rec(r.of)
+        : undefined;
+    if (
+      !(
+        r?.kind === "object" ||
+        r?.kind === "class" ||
+        boxed?.kind === "object" ||
+        boxed?.kind === "class"
+      )
+    )
+      return false;
+    const fields = objectFields(this.tables.typing, held as Shape);
+    for (const w of wanted) {
+      const field = fields.find((f) => f.name === w.name);
+      if (field === undefined) return false;
+      if (w.literal !== undefined && typeof field.type !== "string") {
+        const fr = this.tables.typing.rec(field.type);
+        if (fr.kind === "literal" && w.literal !== fr.value) return false;
+      }
+    }
+    return true;
   }
 
   // Whether a field written through one Dyn may be the field noted of another. One interface over
@@ -7769,6 +7844,10 @@ class Checker
   /** @throws {CompileError} */
   checkBody(this: Mut<this>, id: InstanceId): void {
     if (this.done.has(id)) return;
+    const bodySpan = this.tables.arenas.bodyOf(
+      this.tables.arenas.instanceOf(id).body,
+    );
+    checkStack(this.tables.checkFloor, bodySpan.start, bodySpan.end);
     if (this.marksWait(id)) {
       this.asWritten(id);
       if (this.done.has(id)) return;
@@ -8968,7 +9047,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const returnsNow = this.state.returned;
     if (generatorType !== undefined && returnsNow !== undefined) {
       const returns = this.instance().concrete
-        ? this.cx.tables.typing.lowerKeepingBrands(returnsNow)
+        ? this.cx.tables.typing.lowerKeepingBrands(returnsNow, true)
         : returnsNow;
       const r = { ...this.cx.tables.typing.rec(generatorType), returns };
       this.cx.tables.typing.setRec(generatorType, r);
@@ -9519,6 +9598,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     setter: boolean,
   ): void {
     this.exprs().changeable(given, action, setter);
+  }
+
+  keptOrRead(this: Mut<this>, given: Ref<Expr>): Type {
+    return this.exprs().keptOrRead(given);
   }
 
   /** @throws {CompileError} */
@@ -10233,7 +10316,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       const layConcrete = this.instance().concrete;
       let r = { ...this.cx.tables.typing.rec(generatorType) };
       r.yields = this.instance().concrete
-        ? this.cx.tables.typing.lowerKeepingBrands(yielded)
+        ? this.cx.tables.typing.lowerKeepingBrands(yielded, true)
         : yielded;
       const returns = this.state.returnedTrait;
       // One whose body never ends returns no value, but a caller's code may still use one: it is
@@ -10247,7 +10330,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
           : this.cx.tables.typing.dynType(returns));
       if (returns !== undefined)
         r.returns = this.instance().concrete
-          ? this.cx.tables.typing.lowerKeepingBrands(returned)
+          ? this.cx.tables.typing.lowerKeepingBrands(returned, true)
           : returned;
       r.params = this.f().params.map((p, i): Field => ({
         name: paramName(p),
@@ -10861,9 +10944,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const h = this.cx.tables.typing.unfold(holder);
     const hr = this.cx.recOf(h);
     // Through a parameter typed by an object type, a field is read with the type its bound gives.
-    const bound = hr?.kind === "param" ? hr.bound : h;
+    const bound =
+      hr?.kind === "param" && hr.bound !== undefined
+        ? this.cx.tables.typing.unfold(hr.bound)
+        : h;
     const kind = this.cx.kindOf(bound);
-    if (kind !== "object" && kind !== "class") return undefined;
+    if (kind !== "object" && kind !== "class" && kind !== "interface")
+      return undefined;
     const field = this.cx.tables.typing.field(
       bound as Exclude<Type, string>,
       e.name,
@@ -10951,6 +11038,15 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     action: string,
     at: Ref<Expr>,
   ): void {
+    if (this.exprsState.deferredChanges !== undefined && action === "assign to") {
+      this.exprsState.deferredChanges.push({
+        root: rootId,
+        path,
+        action,
+        at: cloneExpr(at),
+      });
+      return;
+    }
     const rootName = rootId === "this" ? rootId : this.cx.localOf(rootId).name;
     const cut = path.indexOf("[...]");
     const prefix = `${rootId === "this" ? rootId : String(rootId)}${cut < 0 ? path : path.slice(0, cut)}`;
@@ -11272,11 +11368,17 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       this.outerChecker().numberRead(outside, at, read);
   }
 
-  // `e` is lent as an `unknown`, which one declared as a reference to it is as it is held.
-  lentUnknown(this: Mut<this>, e: Ref<Expr>): void {
+  // `e` is passed or lent as an `unknown`: one declared as `unknown` hands on its held value
+  // without extracting a narrowed number, and a reference to it keeps the value as held.
+  lentUnknown(this: Mut<this>, e: Ref<Expr>, lent: boolean): Type | undefined {
     const declared = this.declaredAs(e);
-    if (declared !== undefined && this.cx.kindOf(declared) === "ref")
+    if (declared === undefined) return undefined;
+    if (this.cx.tables.typing.isUnknown(declared)) {
       this.numberUnread(e.id);
+      return declared;
+    }
+    if (lent && this.cx.kindOf(declared) === "ref") this.numberUnread(e.id);
+    return undefined;
   }
 
   // The read at `at` doesn't take the number out: it asks only what kind of value it is, hands it on
@@ -13625,7 +13727,27 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // Records what `at` raises and what that becomes. A build that keeps nothing for a later reader
   // stores it by id: nothing there reads the node but the error that points at a closure's first
   // raise it lets out, which `raisedAt` keeps.
+  /** @throws {CompileError} */
   raised(this: Mut<this>, at: Expr | Stmt, raise: Raise, caught = false): void {
+    const target = raise.param ?? raise.to;
+    if (
+      raise.from !== target &&
+      typeof raise.from !== "string" &&
+      typeof target !== "string" &&
+      !this.cx.tables.typing.takesWhole(raise.from, target) &&
+      this.cx.tables.typing.holdsMoveOnly(target) &&
+      this.cx.tables.typing.rebuilds(raise.from, target)
+    )
+      throw catalogued(
+        "E0101",
+        "expr.neverRebuilt",
+        [
+          this.cx.tables.typing.show(raise.from),
+          this.cx.tables.typing.show(target),
+        ],
+        at.start,
+        at.end,
+      );
     const plain = this.cx.tables.session.plain === true;
     let instance = this.instance();
     if (!caught && instance.raisedAt === undefined)
@@ -14387,6 +14509,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   /** @throws {CompileError} */
   statement(this: Mut<this>, written: Ref<Stmt>): Facts | undefined {
+    checkStack(this.cx.tables.checkFloor, written.start, written.end);
     return this.control().statement(written);
   }
 

@@ -998,7 +998,7 @@ export class Builtins<C extends Context> {
         e.end,
       );
     this.refuseSpread(e.args);
-    const bits = this.ctx.value(e.args[0]!);
+    const bits = this.ctx.read(e.args[0]!);
     if (bits !== "i64" && !this.ctx.takesNumber(e.args[0]!, "i64"))
       throw catalogued(
         "E0504",
@@ -2264,7 +2264,7 @@ export class Builtins<C extends Context> {
     }
     const sought: Ref<Expr> = e.args[0]!;
     this.ctx.expect(sought, element);
-    const read = this.ctx.value(sought);
+    const read = this.ctx.read(sought);
     const t =
       isNumeric(read) &&
       isNumeric(element) &&
@@ -3093,9 +3093,20 @@ export class Builtins<C extends Context> {
     const entry = this.typing().rec(t).value;
     const set = this.typing().rec(t).set;
     let params: Type[] = [];
-    if (name === "update")
-      params.push(this.ctx.tables().typing.refType(entry, true));
-    else if (computed) params.push(lentType(this.ctx.tables().typing, key));
+    if (name === "update") {
+      let mutEntry = entry;
+      const kept = this.ctx.keptOrRead(callee.object);
+      const holder = isRefType(this.typing(), kept)
+        ? this.typing().rec(kept).to
+        : kept;
+      const unfolded = this.typing().unfold(holder);
+      const kr =
+        typeof unfolded === "string"
+          ? undefined
+          : recOf(this.typing(), unfolded);
+      if (kr?.kind === "map") mutEntry = kr.value;
+      params.push(this.ctx.tables().typing.refType(mutEntry, true));
+    } else if (computed) params.push(lentType(this.ctx.tables().typing, key));
     else {
       params.push(lentType(this.ctx.tables().typing, set ? key : entry));
       params.push(lentType(this.ctx.tables().typing, key));

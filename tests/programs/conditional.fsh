@@ -114,3 +114,66 @@ function main(): void {
 // expect: a b
 // expect: soft b
 // expect: loud a
+
+// case: nested_choice_union_numeric_literal
+// expect: 4 x 9 4
+function pick(u: u8 | string | null, k: boolean): u8 | string {
+  const x: u8 | string = u ?? (k ? 4 : "x");
+  return x;
+}
+function main(): void {
+  console.log(pick(null, true), pick(null, false), pick(9 as u8, false), pick(null, true));
+}
+
+// case: ref_choice_and_nullish_structural
+// expect: 1 2
+// expect: 10 11
+type P = { x: i64 };
+function orRef(a: Ref<P> | null, b: Ref<P>): i64 {
+  const r = a ?? b;
+  return r.x;
+}
+function pickMut(k: i64, a: Mut<P>, b: Mut<P>): void {
+  const m: Mut<P> = k > 0 ? a : b;
+  m.x += 9;
+}
+function main(): void {
+  let p1: P = { x: 1 };
+  let p2: P = { x: 2 };
+  console.log(orRef(p1, p2), orRef(null, p2));
+  pickMut(1, p1, p2);
+  pickMut(0, p1, p2);
+  console.log(p1.x, p2.x);
+}
+
+// case: conditional_empty_array_spread
+// expect: [ 'a', 'b' ] [] [ 'a', 'b' ]
+function spreadIt(c: boolean, v: Ref<string[]>): string[] {
+  return [...(c ? [] : v)];
+}
+function spreadRev(c: boolean, v: Ref<string[]>): string[] {
+  return [...(c ? v : [])];
+}
+function main(): void {
+  const xs = ["a", "b"];
+  console.log(spreadIt(false, xs), spreadIt(true, xs), spreadRev(true, xs));
+}
+
+// case: conditional_between_plain_object_params
+// expect: 1 2 1 3
+type P = { v: i64 };
+type Q = { v: i64; w: i64 };
+function sameParam(k: boolean, a: P, b: P): i64 {
+  return (k ? a : b).v;
+}
+function diffParam(k: boolean, a: P, b: Q): i64 {
+  return (k ? a : b).v;
+}
+function main(): void {
+  console.log(
+    sameParam(true, { v: 1 }, { v: 2 }),
+    sameParam(false, { v: 1 }, { v: 2 }),
+    diffParam(true, { v: 1 }, { v: 3, w: 4 }),
+    diffParam(false, { v: 1 }, { v: 3, w: 4 }),
+  );
+}

@@ -737,6 +737,7 @@ export class Receivers<C extends Context> {
   /** @throws {CompileError} */
   unwrapped(this: Mut<this>, object: Ref<Expr>, written: boolean): Type {
     const option = this.ctx.value(object);
+    if (option === "never") return "never";
     if (!this.typing().isOption(option)) {
       if (written)
         throw catalogued(

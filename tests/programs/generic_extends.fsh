@@ -465,3 +465,29 @@ function main() {
   console.log(spread(1, { k: 1, ...{ k: 2 } }));
 }
 // error: does not satisfy the constraint '{ k: 1 }'
+
+// case: generic_base_copied_method_lends_this_and_callback
+// expect: 42 42
+class BaseBox<T> {
+  v: T;
+  constructor(v: T) {
+    this.v = v;
+  }
+  read(this: Ref<this>, f: (b: Ref<BaseBox<T>>) => T): T {
+    return f(this);
+  }
+  withSelf(this: Ref<this>, f: (b: Ref<this>) => T): T {
+    return f(this);
+  }
+}
+class SubBox<T> extends BaseBox<T> {
+  tag: string;
+  constructor(v: T, tag: string) {
+    super(v);
+    this.tag = tag;
+  }
+}
+function main() {
+  const s = new SubBox<i64>(42, "ok");
+  console.log(s.read((b) => b.v), s.withSelf((b) => b.v));
+}

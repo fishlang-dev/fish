@@ -642,7 +642,24 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       const s: Ref<Stmt> = peeked !== undefined ? peeked : list[i]!;
       let parts: Stmt[] = [];
       let pausedBy = new Map<usize, usize>();
-      const found = pausesBefore(s, awaits, yields, topics);
+      let stopping = new Set<usize>();
+      walk({ of: "stmt", node: s }, (n) => {
+        if (n.of !== "expr" || n.node.kind !== "as") return;
+        try {
+          const target = this.host.resolveType(n.node.type);
+          const members = this.host.cx.tables.typing.heldParts(target);
+          for (const m of members) {
+            const r = this.host.cx.tables.typing.recOf(m);
+            if (r?.kind === "brand" && r.refine !== undefined) {
+              stopping.add(n.node.id);
+              break;
+            }
+          }
+        } catch (_err) {
+          // Ignore unresolvable types before statement checking runs.
+        }
+      });
+      const found = pausesBefore(s, awaits, yields, topics, stopping);
       // A statement checked before has its pauses in the list already, and what they need kept with
       // them, but for one in a closure, whose list is copied again from the arrow as written.
       const again = found.some(
@@ -3504,7 +3521,11 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     entry: Ref<Facts[]>,
     branches: Ref<[boolean, Facts, Facts][]>,
   ): Facts | undefined {
-    const wrote = new Set(branches.flatMap(([, ends]) => [...ends.keys()]));
+    const wrote = new Set(
+      branches
+        .filter(([leaves]) => !leaves)
+        .flatMap(([, ends]) => [...ends.keys()]),
+    );
     if (wrote.size === 0) return after;
     let out: Facts = new Map();
     if (after !== undefined)

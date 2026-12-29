@@ -1624,7 +1624,7 @@ function main(): void {
 }
 
 // case: refined_elements_lent_by_loop_through_mut
-// error: cannot mutably borrow the elements of 'b.xs' here: this call's argument holds '{ v: i64 & Range<0, 100> }[]' there, and what is written as '{ v: i64 }[]' may not be one
+// error: 250 is not an integer from 0 to 100, which 'i64 & Range<0, 100>' holds
 type Low = i64 & Range<0, 100>;
 function f(b: Mut<{ xs: { v: i64 }[] }>): void {
   for (const x of mut b.xs) x.v = 250;
@@ -2407,4 +2407,150 @@ function main(): void {
   console.log(ratio(null), ratio(7 as Ratio), ratioOf(null, true), ratioOf(null, false), ratioOf(2 as Ratio, true));
   console.log(narrow(null), narrow(2 as Narrow));
   console.log(text(null, true), text(null, false), text("given" as Short, true));
+}
+
+// case: nullish_refined_string_and_nested_number_literal
+// expect: lit hi 4 9 7
+type ShortText = string & MaxLength<60>;
+type SmallU8 = u8 & Range<0, 20>;
+function pickText(u: ShortText | null): ShortText {
+  return u ?? "lit";
+}
+function pickNested(u: SmallU8 | null, c: boolean): SmallU8 {
+  return u ?? (c ? null : 4) ?? 9;
+}
+function main(): void {
+  console.log(
+    pickText(null),
+    pickText("hi" as ShortText),
+    pickNested(null, false),
+    pickNested(null, true),
+    pickNested(7 as SmallU8, true),
+  );
+}
+
+// case: narrowed_nullable_field_reassigned_with_own_read
+// expect: 6 11
+type Low = i64 & Range<0, 100>;
+type Holder = { v: Low | null; n: i64 | null };
+function bump(h: Mut<Holder>): void {
+  if (h.v !== null) h.v = (h.v + 1) as Low;
+  if (h.n !== null) h.n = h.n + 1;
+}
+function main(): void {
+  let h: Holder = { v: 5 as Low, n: 10 };
+  bump(h);
+  console.log(h.v ?? -1, h.n ?? -1);
+}
+
+// case: choice_plain_and_refined_usable_as_plain
+// expect: x a
+// expect: 6 11
+type ShortStr = string & MaxLength<10>;
+type SmallNum = i64 & Range<0, 100>;
+function pickStr(c: boolean, v: ShortStr): string {
+  let out: string[] = [];
+  for (const x of c ? ["x"] : [v]) out.push(x);
+  return out.join(",");
+}
+function pickNum(c: boolean, n: i64, v: SmallNum): i64 {
+  const k = c ? n : v;
+  return k + 1;
+}
+function main(): void {
+  console.log(pickStr(true, "a" as ShortStr), pickStr(false, "a" as ShortStr));
+  console.log(pickNum(true, 5, 10 as SmallNum), pickNum(false, 5, 10 as SmallNum));
+}
+
+// case: recursive_object_with_refined_field_holds_self
+// expect: 5 3
+type LowNum = i64 & Range<0, 10>;
+type RecLow = { v: LowNum; next: RecLow | null };
+function main(): void {
+  const c: RecLow = { v: 3 as LowNum, next: null };
+  const b: RecLow = { v: 5 as LowNum, next: c };
+  console.log(b.v, b.next!.v);
+}
+
+// case: refined_recursive_literal_flatmap_iterable_default
+// expect: 1 2
+// expect: 2,3
+// expect: 2
+// expect: 5
+type LowR = i64 & Range<0, 10>;
+type RNode = { v: LowR; next: RNode | null };
+function countIter(xs: Ref<Iterable<LowR>>): i64 {
+  let n: i64 = 0;
+  for (const _ of xs) n++;
+  return n;
+}
+function main(): void {
+  const node: RNode = { v: 1 as LowR, next: { v: 2 as LowR, next: null } };
+  console.log(node.v, node.next!.v);
+  const xs: i64[] = [1, 2];
+  const ys: LowR[] = xs.flatMap((x) => [(x + 1) as LowR]);
+  console.log(ys.map((y) => `${y}`).join(","));
+  console.log(countIter([1 as LowR, 2 as LowR]));
+  let x: LowR = 0 as LowR;
+  const o: { x: LowR | null } = { x: null };
+  ({ x = 5 as LowR } = o);
+  console.log(x);
+}
+
+// case: refinement_as_before_await_runs_first
+// error: E0801
+type ShortCode = string & MaxLength<3>;
+async function aid(s: string): Promise<string> {
+  console.log("should-not-run");
+  await sleep(1);
+  return s;
+}
+async function main(): Promise<void> {
+  const s = "toolong";
+  const out = `${s as ShortCode}${await aid(s)}`;
+  console.log(out);
+}
+
+// case: lent_plain_param_for_of_mut_and_partial_borrow
+// expect: true true 2
+type BrandId = Brand<string, "RowId">;
+type Row = { id: BrandId; done: boolean };
+type User = { id: BrandId; seen: boolean };
+type Entry = { id: BrandId; n: i64 };
+function touch(u: Mut<{ seen: boolean }>): void {
+  u.seen = true;
+}
+function markAll<T extends { rows: { id: string; done: boolean }[]; user: { id: string; seen: boolean }; m: Map<string, { id: string; n: i64 }> }>(
+  t: Mut<T>,
+): void {
+  for (const r of mut t.rows) r.done = true;
+  touch(t.user);
+  t.m.get("k")!.n += 1;
+}
+function main(): void {
+  let m = new Map<string, Entry>();
+  m.set("k", { id: "e1" as BrandId, n: 1 });
+  let state = {
+    rows: [{ id: "r1" as BrandId, done: false }],
+    user: { id: "u1" as BrandId, seen: false },
+    m,
+  };
+  markAll(state);
+  console.log(state.rows[0]!.done, state.user.seen, state.m.get("k")!.n);
+}
+
+// case: lent_plain_param_map_get_refined_write_refused
+// error: E0101
+type BrandId2 = Brand<string, "RowId2">;
+type Entry2 = { id: BrandId2; n: i64 };
+function badWrite<T extends { m: Map<string, { id: string; n: i64 }> }>(
+  t: Mut<T>,
+): void {
+  t.m.get("k")!.id = "bad";
+}
+function main(): void {
+  let m = new Map<string, Entry2>();
+  m.set("k", { id: "e1" as BrandId2, n: 1 });
+  let state = { m };
+  badWrite(state);
 }

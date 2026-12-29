@@ -9196,3 +9196,32 @@ function first(h: A | B | null): Res {
 function main() {
   console.log(first({ k: "a", x: new Res("x"), y: new Res("y") }).k);
 }
+
+// case: disposer_mutating_unrelated_field_keeps_loan
+// expect: a,b 0
+class Pool {
+  active: i64 = 0;
+  items: string[] = ["a", "b"];
+  acquire(this: Mut<this>): Guard {
+    this.active++;
+    return new Guard(this);
+  }
+}
+class Guard {
+  pool: Mut<Pool>;
+  constructor(pool: Mut<Pool>) {
+    this.pool = pool;
+  }
+  names(this: Ref<this>): Ref<string[]> {
+    return this.pool.items;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    this.pool.active--;
+  }
+}
+function main() {
+  let pool = new Pool();
+  let seen: string[] = [];
+  for (const r of pool.acquire().names()) seen.push(r);
+  console.log(seen.join(","), pool.active);
+}

@@ -220,18 +220,22 @@ function main() {
 }
 // expect: false true false true
 // case: unknown_type_exact_integer
-// typeof "number" reads any number as an f64, rounding a large integer as TypeScript does; a
-// type predicate gets the integer back exactly.
+// A type predicate gets a large integer back from an unknown exactly.
 function isI64(u: Ref<unknown>): u is i64 {
   return typeof u === "number"
 }
 function main() {
   const big: unknown = 9007199254740993
-  if (typeof big === "number") console.log(big)
   if (isI64(big)) console.log(big)
 }
-// expect: 9007199254740992
 // expect: 9007199254740993
+// case: unknown_type_inexact_number_panics
+// Reading an inexact integer as 'number' after typeof === "number" panics instead of rounding silently.
+function main() {
+  const big: unknown = 9007199254740993
+  if (typeof big === "number") console.log(big)
+}
+// panic: the number has no exact 'number'
 // case: unknown_type_inferred
 function put<T>(xs: Mut<T[]>, x: T) {
   xs.push(x)
@@ -1182,7 +1186,7 @@ async function main(): Promise<void> {
   console.log(lent, box)
   let small: unknown = 5 as i32
   let single: unknown = 1.5 as f32
-  let wide: unknown = 9007199254740993
+  let wide: unknown = 9007199254740992
   if (typeof small === "number") small += 1
   if (typeof single === "number") --single
   if (typeof wide === "number") show(wide)
@@ -1202,7 +1206,7 @@ async function main(): Promise<void> {
 // expect: 44
 // expect: 8 { v: 44 }
 // expect: show 9007199254740992
-// expect: 6 0.5 9007199254740993
+// expect: 6 0.5 9007199254740992
 // expect: text 3.5 -2.5 6.5
 
 // case: unknown_type_change_predicate

@@ -323,7 +323,7 @@ function main() {
   console.log(branded(true, v, "w" as Id), branded(false, v, "w" as Id));
 }
 // case: spread_choice_into_refined
-// error: type 'string | string & MaxLength<60>' is not assignable to type 'string & MaxLength<60>'
+// error: type 'string' is not assignable to type 'string & MaxLength<60>'
 type Short = string & MaxLength<60>;
 function made(c: boolean, xs: string[], v: Short): Short[] {
   return [...(c ? xs : [v])];

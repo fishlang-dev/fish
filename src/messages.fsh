@@ -854,6 +854,8 @@ export const ENGLISH: Record<string, string> = {
   "expr.lendReadOnly":
     "'{0}' is read-only here, so it can't be lent mutably as '{1}', which could change it",
   "expr.lendShorthand": "{0}: write '{1}: {1}' to lend '{1}' here",
+  "expr.lendThroughSetter":
+    "cannot mutably borrow the result of assigning to a setter, since a setter has no field in memory to change; store it in a 'let' variable first",
   "expr.lendThroughAccessor":
     "can't lend this mutably through the getter '{0}', which gives a value of its own, so a change to it would be lost; read it into a 'let', lend that, then assign it back to '{0}'",
   "expr.lendThroughChoice":
@@ -1123,6 +1125,8 @@ export const ENGLISH: Record<string, string> = {
     "a '{0}' keeps no record of its value's class, so a pattern naming a class can't test it; add a method to the interface that says",
   "expr.objectPatternDyn":
     "a '{0}' has the fields this pattern names, but a pattern can't read them through a Dyn; name the class the pattern is for, as in 'Circle({ radius })'",
+  "expr.objectPatternDynHeld":
+    "a '{0}' keeps no record of the fields its value adds beyond the interface, so an object pattern can't test it; add a method to the interface that says",
   "expr.patternNeverMatches": "this pattern can never match a '{0}'",
   "expr.pauseMayChange":
     "what this statement reads before this '{0}' may change while it waits, and can't be copied; give this value a name in a statement of its own first, as in 'const x = {0} ...;'",
@@ -3034,6 +3038,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' is only known when the program runs, so comptime code can't read it",
   "comptime.spliceName":
     "a splice where a name goes takes an identifier, as 'ident(\"name\")' makes",
+  "checker.stack":
+    "this code nests deeper than the compiler's stack holds; split it into smaller expressions or functions",
   "comptime.stack":
     "this comptime code nests deeper than the compiler's stack holds, {0} calls deep; is there a recursion that never ends? if it ends, write it as a loop or nest less in each call",
   "comptime.steps":

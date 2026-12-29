@@ -1,3 +1,4 @@
+import { target } from "std:build";
 import type { EarlyRead } from "./awaits.fsh";
 import type { Reads } from "./reads.fsh";
 import { spawnSync } from "std:child_process";
@@ -65,12 +66,39 @@ import {
 export const WASM_STACK: usize = 8 << 20;
 export const WORKER_STACK: usize = 64 << 20;
 // How much of its stack comptime may take on each. A worker keeps the rest for the compiler that
-// started the run and for what it calls between two steps, as a function's check. A module has much
-// less: its engine keeps calls on a stack of its own that the module can't see, 512 KiB in wasmtime
-// and about as much in a browser's worker, and that one runs out once the interpreter has taken some
-// 2.2 MiB of the module's.
-export const WASM_NESTING: usize = WASM_STACK / 4;
+// started the run and for what it calls between two steps, as a function's check. On WebAssembly,
+// the browser worker catches engine call-stack exhaustion cleanly, so comptime can use more of the
+// module's 8 MiB linear stack while checker recursion stays under the smaller 2 MiB budget.
+export const WASM_NESTING: usize = (WASM_STACK / 4) * 3;
 export const WORKER_NESTING: usize = (WORKER_STACK / 16) * 13;
+
+// Where this thread's stack ends for now, near enough, as an address; it grows downwards.
+export function stackEnd(): usize {
+  const here: u8 = 0;
+  return unsafe { ptrOf(here) as usize };
+}
+
+// The address a run starting now may not grow the stack past, when it may take `most` bytes of it.
+export function stackFloorFor(most: usize): usize {
+  const end = stackEnd();
+  return end > most ? end - most : 0;
+}
+
+// Default stack floor for checker recursion on the current host target: stays under the ~2.2 MiB
+// Wasm host stack limit on wasi and uses WORKER_NESTING on native worker threads.
+export function defaultCheckFloor(): usize {
+  return stackFloorFor(target.os === "wasi" ? WASM_STACK / 4 : WORKER_NESTING);
+}
+
+// Fails cleanly with a CompileError before the compiler's own stack overflows on wasm or worker threads.
+export function checkStack(
+  floor: usize | undefined,
+  start: usize,
+  end: usize,
+): void throws CompileError {
+  if (floor !== undefined && stackEnd() < floor)
+    throw catalogued("E0801", "checker.stack", [], start, end);
+}
 
 // A public static member of an exported class or a base of one: `signature` for one of an overloaded
 // method's, whose own is `overloaded`.
@@ -546,6 +574,7 @@ export type Tables = {
   fileNames?: Compilation["fileNames"];
   published?: Compilation["published"];
   editionWarnings?: Compilation["editionWarnings"];
+  checkFloor?: usize;
   syntax?: Compilation["syntax"];
   importWarnings?: Compilation["importWarnings"];
   // What turns warnings off, for those a js build finds once the program is checked.

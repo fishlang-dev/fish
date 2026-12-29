@@ -630,15 +630,16 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     const entry = [...this.host.state.facts];
     const thenEnds = this.host.scopedAssuming(proven.yes, s.id, "then", s.then);
     if (binds) this.host.popScope();
+    const thenLeaves = this.host.leaves(s.then);
+    if (thenLeaves) this.host.state.facts = [...entry];
+    const beforeElse = [...this.host.state.facts];
     const elseEnds =
       s.else !== undefined
         ? this.host.scopedAssuming(proven.no, s.id, "else", s.else!)
         : new Map<string, Type>();
     // A branch that never reaches its end leaves the other's facts for what follows.
-    const [thenLeaves, elseLeaves] = [
-      this.host.leaves(s.then),
-      s.else !== undefined ? this.host.leaves(s.else) : false,
-    ];
+    const elseLeaves = s.else !== undefined ? this.host.leaves(s.else) : false;
+    if (elseLeaves && !thenLeaves) this.host.state.facts = [...beforeElse];
     const after =
       thenLeaves && !elseLeaves
         ? new Map<string, Type>([...proven.no])
@@ -1971,7 +1972,17 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           );
         if (object !== through) this.host.coercions().set(s.right, object);
         this.host.pushScope(new Map<string, LocalId>());
-        const elementType = o.element;
+        let elementType = o.element;
+        if (s.mutable === true) {
+          const kept = this.exprs().coercion().keptOrRead(s.right);
+          const holder = this.host.cx.tables.typing.unfold(
+            isRefType(this.host.cx.tables.typing, kept)
+              ? this.host.cx.tables.typing.rec(kept).to
+              : kept,
+          );
+          const kr = recOf(this.host.cx.tables.typing, holder);
+          if (kr?.kind === "array") elementType = kr.element;
+        }
         const lentElement =
           s.mutable === true
             ? this.host.cx.tables.typing.refType(elementType, true)
