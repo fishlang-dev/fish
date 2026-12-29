@@ -645,6 +645,7 @@ type RequestInit = {
   keepalive?: boolean;
   redirect?: "follow" | "manual" | "error";
   cookieJar?: CookieJar;
+  maxResponseBytes?: i64;
 };
 
 // A body given as text or bytes, as the bytes sent.
@@ -1960,6 +1961,8 @@ class Response {
   // Trailers sent after the body over HTTP/2, which a streamed body may fill as it ends, as gRPC's
   // status is; HTTP/1.1 sends none.
   #trailers: shared<__trailerBox>;
+  // Optional cap on buffered reads (bytes()/text()/json()) of a streamed response, 0 for unlimited.
+  #maxBytes: i64 = 0;
 
   // A text or streamed body is typed 'text/plain;charset=UTF-8' unless the headers say
   // otherwise; bytes are given no type.
@@ -2237,6 +2240,10 @@ class Response {
     );
   }
 
+  __setMaxBytes(this: Mut<this>, limit: i64) {
+    this.#maxBytes = limit;
+  }
+
   // Replaces the body, as std:compress does with the body coded.
   __setBody(this: Mut<this>, body: u8[] | ReadableStream<u8[]>) {
     this.#used = shared<__bodyUse>({ n: new Atomic(0) });
@@ -2321,7 +2328,7 @@ class Response {
     if (given !== null) {
       this.#read.store(1);
       this.#used.n.store(1);
-      const bytes = await __streamWhole(given);
+      const bytes = await __streamWhole(given, this.#maxBytes);
       return new TextDecoder().decode(bytes);
     }
     const stream = this.__stream();
@@ -2352,7 +2359,7 @@ class Response {
     if (given !== null) {
       this.#read.store(1);
       this.#used.n.store(1);
-      return await __streamWhole(given);
+      return await __streamWhole(given, this.#maxBytes);
     }
     if (!this.#stream.update((s) => s.length > 0)) {
       const stored = this.#stored.clone();
@@ -2391,7 +2398,7 @@ class Response {
     if (given !== null) {
       this.#read.store(1);
       this.#used.n.store(1);
-      const bytes = await __streamJson(given);
+      const bytes = await __streamJson(given, this.#maxBytes);
       return JSON.parse<T>(new TextDecoder().decode(bytes));
     }
     const broken = __streamBroken(this.#origin);
@@ -2411,28 +2418,47 @@ async function* __streamDyn(
 }
 
 // A stream's chunks joined into one array of bytes, ending where its source failed, which the
-// caller looks at the origin for.
-async function __streamBytes(stream: ReadableStream<u8[]>): Promise<u8[]> {
+// caller looks at the origin for. When maxBytes > 0, stops once exceeded and returns null.
+async function __streamBytes(
+  stream: ReadableStream<u8[]>,
+  maxBytes: i64 = 0,
+): Promise<u8[] | null> {
   let out: u8[] = [];
-  for await (const chunk of stream.__values())
+  for await (const chunk of stream.__values()) {
+    if (maxBytes > 0 && ((out.length + chunk.length) as i64) > maxBytes)
+      return null;
     for (const b of chunk) out.push(b);
+  }
   return out;
 }
 
 // What reading a body's stream to its end gave, and the error its source failed with, if it did.
 type __bodyRead = { bytes: u8[]; broken: string | null };
 
-async function __bodyRest(stream: ReadableStream<u8[]>): Promise<__bodyRead> {
+async function __bodyRest(
+  stream: ReadableStream<u8[]>,
+  maxBytes: i64 = 0,
+): Promise<__bodyRead> {
   const origin = stream.__origin();
-  const bytes = await __streamBytes(stream);
+  const bytes = await __streamBytes(stream, maxBytes);
+  if (bytes === null)
+    return {
+      bytes: [],
+      broken: "the response's body is over " + String(maxBytes) + " bytes",
+    };
   return { bytes, broken: __streamBroken(origin) };
 }
 
 // A body's bytes for a reader that can't throw, as text() can't: a stream that failed panics
 // rather than pass a part of itself off as the whole.
-async function __streamWhole(stream: ReadableStream<u8[]>): Promise<u8[]> {
+async function __streamWhole(
+  stream: ReadableStream<u8[]>,
+  maxBytes: i64 = 0,
+): Promise<u8[]> {
   const origin = stream.__origin();
-  const bytes = await __streamBytes(stream);
+  const bytes = await __streamBytes(stream, maxBytes);
+  if (bytes === null)
+    panic("the response's body is over " + String(maxBytes) + " bytes");
   __bodyUnbroken(origin);
   return bytes;
 }
@@ -2452,8 +2478,9 @@ function __bodyUnbroken(origin: Ref<__streamOrigin>) {
 // A body's bytes for json(), which can throw where its stream failed.
 async function __streamJson(
   stream: ReadableStream<u8[]>,
+  maxBytes: i64 = 0,
 ): Promise<u8[]> throws JsonError {
-  const read = await __bodyRest(stream);
+  const read = await __bodyRest(stream, maxBytes);
   if (read.broken !== null)
     throw new JsonError("the body's stream failed: " + read.broken);
   return read.bytes;
@@ -3763,6 +3790,7 @@ async function serveConnection(
           limits.writeTimeout,
           stop,
         );
+        await Http1.linger(conn, limits.writeTimeout);
         return;
       }
       const spent = Http1.budgetSpent(budget);
@@ -3830,7 +3858,11 @@ async function serveConnection(
           limits.writeTimeout,
         );
         const early = await Http1.unwatched(watching);
-        if (!open) return;
+        if (!open) {
+          if (close || stop.aborted)
+            await Http1.linger(conn, limits.writeTimeout);
+          return;
+        }
         Http1.append(buffer, early);
         continue;
       }
@@ -3856,7 +3888,11 @@ async function serveConnection(
         );
         // The watcher holds the connection too, so it is stopped however the stream ended.
         const early = await Http1.unwatched(watching);
-        if (!open) return;
+        if (!open) {
+          if (close || stop.aborted)
+            await Http1.linger(conn, limits.writeTimeout);
+          return;
+        }
         Http1.append(buffer, early);
         continue;
       }
@@ -3877,7 +3913,10 @@ async function serveConnection(
           stop,
           limits.writeTimeout,
         );
-        if (close) return;
+        if (close) {
+          await Http1.linger(conn, limits.writeTimeout);
+          return;
+        }
         continue;
       }
       // A response that can't be sent as it stands, like a header value holding a line break,
@@ -3902,7 +3941,10 @@ async function serveConnection(
           limits.writeTimeout,
           stop,
         );
-      if (close) return;
+      if (close) {
+        await Http1.linger(conn, limits.writeTimeout);
+        return;
+      }
     }
   } catch (e) {
     return;
@@ -5609,12 +5651,22 @@ type __wsState = {
 // The permessage-deflate offer agreed to: the server's window in bits, and the header answering it.
 type __wsAgreed = { bits: i64; answer: string };
 
-// Rooms, as Bun's topics: each room's subscribers by connection, a message published to a room
-// going to each of them as a send would. Lazy, since a top-level const is otherwise computed while
-// compiling, and a Lock of senders can't be. One table for the process under one lock, so a
-// publish waits on every other; a lock per room would lift that if it ever contends.
-type __wsRoom = { name: string; members: WebSocketSender[] };
-const __wsRooms = lazy(() => new Lock<__wsRoom[]>([]));
+// Rooms, as Bun's topics: each room's subscribers keyed by connection id in a Map, plus a
+// reverse index by connection id so disconnect cleanup touches only the rooms that connection
+// joined. Publish snapshots members under the lock, then frames/compresses once and enqueues
+// outside the rooms lock.
+type __wsRoomEntry = shared<{ members: Lock<Map<i64, WebSocketSender>> }>;
+type __wsRoomTable = {
+  rooms: Map<string, __wsRoomEntry>;
+  byConn: Map<i64, Set<string>>;
+};
+const __wsRooms = lazy(
+  () =>
+    new Lock<__wsRoomTable>({
+      rooms: new Map<string, __wsRoomEntry>(),
+      byConn: new Map<i64, Set<string>>(),
+    }),
+);
 const __wsIds = new Atomic(0);
 
 // Sends a message to every connection subscribed to the room but the one with id skip, giving
@@ -5622,31 +5674,72 @@ const __wsIds = new Atomic(0);
 function __wsPublish(room: string, data: string | u8[], skip: i64): i64 {
   const opcode = typeof data === "string" ? 1 : 2;
   const payload = __httpBody(data);
-  let sent: i64 = 0;
-  __wsRooms.update((rooms) => {
-    for (const r of rooms) {
-      if (r.name !== room) continue;
-      for (const m of r.members) {
-        if (m.__wsId() === skip) continue;
-        __wsQueue(m.__wsState(), opcode, payload.clone());
-        sent++;
-      }
-    }
+  const entry = __wsRooms.update((table): __wsRoomEntry | null => {
+    const found = table.rooms.get(room);
+    return found === null ? null : found.clone();
   });
-  return sent;
+  if (entry === null) return 0;
+  const targets = entry.members.update((members): WebSocketSender[] => {
+    let out: WebSocketSender[] = [];
+    for (const m of members.values()) {
+      if (m.__wsId() !== skip) out.push(m.clone());
+    }
+    return out;
+  });
+  if (targets.length === 0) return 0;
+  let plain: u8[] | null = null;
+  let packed = new Map<i64, u8[]>();
+  for (const m of targets) {
+    const bits = m.__wsDeflate();
+    if (bits === 0) {
+      if (plain === null) plain = __wsFrame(opcode, payload);
+      __wsQueueFrame(m.__wsState(), opcode, plain);
+    } else {
+      let frame = packed.get(bits);
+      if (frame === null) {
+        const built = __wsPacked(opcode, payload, bits);
+        packed.set(bits, built.clone());
+        frame = built;
+      }
+      __wsQueueFrame(m.__wsState(), opcode, frame);
+    }
+  }
+  return targets.length as i64;
 }
 
 // Drops a connection from one room, or from every room for null, and rooms left empty.
 function __wsLeave(id: i64, room: string | null) {
-  __wsRooms.update((rooms) => {
-    for (let i = (rooms.length as i64) - 1; i >= 0; i--) {
-      const at = i as usize;
-      if (room !== null && rooms[at].name !== room) continue;
-      for (let k = (rooms[at].members.length as i64) - 1; k >= 0; k--)
-        if (rooms[at].members[k as usize].__wsId() === id)
-          rooms[at].members.splice(k, 1);
-      if (rooms[at].members.length === 0) rooms.splice(i, 1);
+  __wsRooms.update((table) => {
+    if (room !== null) {
+      const entry = table.rooms.get(room);
+      if (entry !== null) {
+        const empty = entry.members.update((members): boolean => {
+          members.delete(id);
+          return members.size === 0;
+        });
+        if (empty) table.rooms.delete(room);
+      }
+      let joined = table.byConn.get(id);
+      if (joined !== null) {
+        joined.delete(room);
+        if (joined.size === 0) table.byConn.delete(id);
+        else table.byConn.set(id, joined);
+      }
+      return;
     }
+    const joined = table.byConn.get(id);
+    if (joined === null) return;
+    for (const name of joined) {
+      const entry = table.rooms.get(name);
+      if (entry !== null) {
+        const empty = entry.members.update((members): boolean => {
+          members.delete(id);
+          return members.size === 0;
+        });
+        if (empty) table.rooms.delete(name);
+      }
+    }
+    table.byConn.delete(id);
   });
 }
 
@@ -5939,16 +6032,28 @@ class WebSocketSender {
   }
 
   subscribe(room: string) {
-    if (this.closed || this.isSubscribed(room.clone())) return;
+    if (this.closed) return;
+    const id = this.#state.id;
     const me = this.clone();
-    __wsRooms.update((rooms) => {
-      for (let i: usize = 0; i < rooms.length; i++) {
-        if (rooms[i].name === room) {
-          rooms[i].members.push(me.clone());
-          return;
-        }
+    __wsRooms.update((table) => {
+      let entry = table.rooms.get(room);
+      if (entry === null) {
+        entry = shared<{ members: Lock<Map<i64, WebSocketSender>> }>({
+          members: new Lock<Map<i64, WebSocketSender>>(
+            new Map<i64, WebSocketSender>(),
+          ),
+        });
+        table.rooms.set(room.clone(), entry.clone());
       }
-      rooms.push({ name: room.clone(), members: [me.clone()] });
+      const added = entry.members.update((members): boolean => {
+        if (members.has(id)) return false;
+        members.set(id, me.clone());
+        return true;
+      });
+      if (!added) return;
+      let joined = table.byConn.get(id) ?? new Set<string>();
+      joined.add(room.clone());
+      table.byConn.set(id, joined);
     });
   }
 
@@ -5958,11 +6063,12 @@ class WebSocketSender {
 
   isSubscribed(room: string): boolean {
     const id = this.#state.id;
-    return __wsRooms.update((rooms) =>
-      rooms.some(
-        (r) => r.name === room && r.members.some((m) => m.__wsId() === id),
-      ),
-    );
+    const entry = __wsRooms.update((table): __wsRoomEntry | null => {
+      const found = table.rooms.get(room);
+      return found === null ? null : found.clone();
+    });
+    if (entry === null) return false;
+    return entry.members.update((members): boolean => members.has(id));
   }
 
   publish(room: string, data: string | u8[]): i64 {
@@ -6175,14 +6281,12 @@ function __wsClosing(code: i64, reason: string): u8[] {
   return out;
 }
 
-// Queues a frame and wakes the writer. Nothing is queued once a close has been, and any other
-// frame that would take the queue past its limit, pongs to a client that pings and never reads
-// included, closes the connection with 1013 instead.
-function __wsQueue(state: shared<__wsState>, opcode: i64, payload: u8[]) {
-  const frame =
-    (opcode === 1 || opcode === 2) && state.deflate !== 0
-      ? __wsPacked(opcode, payload, state.deflate)
-      : __wsFrame(opcode, payload);
+// Queues a pre-framed message and wakes the writer.
+function __wsQueueFrame(
+  state: shared<__wsState>,
+  opcode: i64,
+  frame: Ref<u8[]>,
+) {
   const limit = state.maxBuffered;
   state.out.update((o) => {
     if (o.closing) return;
@@ -6196,6 +6300,17 @@ function __wsQueue(state: shared<__wsState>, opcode: i64, payload: u8[]) {
     }
     o.bell.abort();
   });
+}
+
+// Queues a frame and wakes the writer. Nothing is queued once a close has been, and any other
+// frame that would take the queue past its limit, pongs to a client that pings and never reads
+// included, closes the connection with 1013 instead.
+function __wsQueue(state: shared<__wsState>, opcode: i64, payload: u8[]) {
+  const frame =
+    (opcode === 1 || opcode === 2) && state.deflate !== 0
+      ? __wsPacked(opcode, payload, state.deflate)
+      : __wsFrame(opcode, payload);
+  __wsQueueFrame(state, opcode, frame);
 }
 
 // Writes what sends queue, from when the connection opens until the session ends.
@@ -6817,6 +6932,7 @@ class Http1 {
   // carry in it and every task it spawns, across awaits; the response echoes it. std:metrics counts
   // the request here, whether HTTP/1 or HTTP/2 carried it, and std:log's FISH_LOG may log it.
   static async handle(handler: ServeHandler, req: Request): Promise<Response> {
+    using _reqCtx = new __HttpRequestContext(req.signal.clone());
     const given = req.headers.get("x-request-id");
     const id =
       given !== null && __logUsable(given)
@@ -7000,13 +7116,42 @@ class Http1 {
   }
 
   // Writes bytes, giving up once the client has taken wait milliseconds to read them; 0 waits on.
+  // Uses the socket's write timeout directly instead of spawning a detached AbortSignal.timeout
+  // timer on every chunk.
   static async writeWithin(
     conn: Ref<TcpStream>,
     bytes: u8[],
     wait: i64,
   ): Promise<void> throws IoError | AbortError {
-    if (wait > 0) await conn.write(bytes, AbortSignal.timeout(wait));
-    else await conn.write(bytes);
+    if (wait > 0) {
+      conn.setWriteTimeout(wait);
+      using _reset = new __WriteTimeoutReset(conn.clone());
+      await conn.write(bytes);
+    } else {
+      await conn.write(bytes);
+    }
+  }
+
+  // Lingering close for HTTP/1.1: shuts down the write half so the client receives FIN, then
+  // drains unread pipelined bytes until the client closes or the deadline/byte cap passes, so
+  // closing the descriptor does not trigger a TCP RST that discards the end of the response.
+  static async linger(conn: Ref<TcpStream>, wait: i64): Promise<void> {
+    conn.shutdown("write");
+    const cap = Http1.stopWait(wait);
+    const limit = cap < 2000 ? cap : 2000;
+    const deadline = nowMs() + limit;
+    let drained: i64 = 0;
+    while (drained < 1048576) {
+      const left = deadline - nowMs();
+      if (left <= 0) return;
+      try {
+        const got = await conn.read(16384, AbortSignal.timeout(left));
+        if (got.length === 0) return;
+        drained += got.length as i64;
+      } catch (_e) {
+        return;
+      }
+    }
   }
 
   // writeWithin for a response's body, which gives up 5 seconds after the server stops when no wait
@@ -7253,15 +7398,18 @@ class Http1 {
     return got;
   }
 
-  // A response read whole from a connection that closes after it. Interim 1xx responses are
-  // skipped; the body is framed by chunks, by Content-Length, or by the connection's end. start is
-  // what was already read of it; old is whether the answer is HTTP/1.0.
-  static async receive(
-    conn: TcpStream,
-    head: boolean,
+  // Reads the response status line and headers, skipping interim 1xx responses.
+  static async receiveHead(
+    conn: Ref<TcpStream>,
     signal: AbortSignal,
     start?: u8[],
-  ): Promise<{ res: Response; old: boolean }> throws IoError | AbortError {
+  ): Promise<{
+    status: i64;
+    statusText: string;
+    headers: Headers;
+    rest: u8[];
+    old: boolean;
+  }> throws IoError | AbortError {
     let buffer = start ?? [];
     while (true) {
       let end = Http1.headEnd(buffer, 0);
@@ -7304,41 +7452,73 @@ class Http1 {
       if (headers === null)
         throw new IoError("the response's headers are malformed");
       if (status < 200 && status !== 101) continue;
-      let body: u8[] = [];
-      const coding = headers.get("transfer-encoding");
-      if (head || status < 200 || status === 204 || status === 304) {
-        body = [];
-      } else if (coding !== null && Http1.hasToken(coding, "chunked")) {
-        body = await Http1.chunked(conn, buffer, signal);
-      } else if (coding === null && headers.has("content-length")) {
-        const length = Http1.contentLength(headers);
-        if (length < 0)
-          throw new IoError("the response's Content-Length isn't a number");
-        while ((buffer.length as i64) < length) {
-          const got = await Http1.more(
-            conn,
-            signal,
-            "the response's body ended",
-          );
-          for (const b of got) buffer.push(b);
-        }
-        body = buffer;
-        body.splice(length);
-      } else {
-        body = buffer;
-        while (true) {
-          const got = await conn.read(16384, signal.clone());
-          if (got.length === 0) break;
-          for (const b of got) body.push(b);
-        }
-      }
-      let res = new Response(body, {
+      return {
         status: status,
         statusText: lines[0].split(" ").slice(2).join(" "),
         headers: headers,
-      });
-      return { res: res, old: parts[0] === "HTTP/1.0" };
+        rest: buffer,
+        old: parts[0] === "HTTP/1.0",
+      };
     }
+  }
+
+  // A response read whole from a connection that closes after it. Interim 1xx responses are
+  // skipped; the body is framed by chunks, by Content-Length, or by the connection's end. start is
+  // what was already read of it; old is whether the answer is HTTP/1.0. maxBytes bounds the body
+  // when positive.
+  static async receive(
+    conn: TcpStream,
+    head: boolean,
+    signal: AbortSignal,
+    start?: u8[],
+    maxBytes: i64 = 0,
+  ): Promise<{ res: Response; old: boolean }> throws IoError | AbortError {
+    const h = await Http1.receiveHead(conn, signal.clone(), start);
+    let buffer = h.rest;
+    const headers = h.headers;
+    const status = h.status;
+    let body: u8[] = [];
+    const coding = headers.get("transfer-encoding");
+    if (head || status < 200 || status === 204 || status === 304) {
+      body = [];
+    } else if (coding !== null && Http1.hasToken(coding, "chunked")) {
+      body = await Http1.chunked(conn, buffer, signal, maxBytes);
+    } else if (coding === null && headers.has("content-length")) {
+      const length = Http1.contentLength(headers);
+      if (length < 0)
+        throw new IoError("the response's Content-Length isn't a number");
+      if (maxBytes > 0 && length > maxBytes)
+        throw new IoError(
+          "the response's body is over " + String(maxBytes) + " bytes",
+        );
+      while ((buffer.length as i64) < length) {
+        const got = await Http1.more(conn, signal, "the response's body ended");
+        for (const b of got) buffer.push(b);
+      }
+      body = buffer;
+      body.splice(length);
+    } else {
+      body = buffer;
+      if (maxBytes > 0 && (body.length as i64) > maxBytes)
+        throw new IoError(
+          "the response's body is over " + String(maxBytes) + " bytes",
+        );
+      while (true) {
+        const got = await conn.read(16384, signal.clone());
+        if (got.length === 0) break;
+        if (maxBytes > 0 && ((body.length + got.length) as i64) > maxBytes)
+          throw new IoError(
+            "the response's body is over " + String(maxBytes) + " bytes",
+          );
+        for (const b of got) body.push(b);
+      }
+    }
+    let res = new Response(body, {
+      status: status,
+      statusText: h.statusText,
+      headers: headers,
+    });
+    return { res: res, old: h.old };
   }
 
   // A chunked body, decoded; trailers after the last chunk are read and dropped.
@@ -7346,6 +7526,7 @@ class Http1 {
     conn: Ref<TcpStream>,
     start: u8[],
     signal: Ref<AbortSignal>,
+    maxBytes: i64 = 0,
   ): Promise<u8[]> throws IoError | AbortError {
     let buffer = start;
     let body: u8[] = [];
@@ -7382,6 +7563,10 @@ class Http1 {
         await Http1.trailers(conn, buffer, at, signal);
         return body;
       }
+      if (maxBytes > 0 && (body.length as i64) + size > maxBytes)
+        throw new IoError(
+          "the response's body is over " + String(maxBytes) + " bytes",
+        );
       while ((buffer.length as i64) < at + size + 2) {
         const got = await Http1.more(
           conn,
@@ -7988,4 +8173,75 @@ class Http1 {
       case _ => "",
     };
   }
+}
+
+// Clears a socket's write timeout on scope exit, even on error or panic.
+class __WriteTimeoutReset {
+  private conn: TcpStream;
+  constructor(conn: TcpStream) {
+    this.conn = conn;
+  }
+  [Symbol.dispose](): void {
+    try {
+      this.conn.setWriteTimeout(0);
+    } catch (_e) {}
+  }
+}
+
+declare function fsh_rt_context_get(): i64;
+declare function fsh_rt_context_enter(): i64;
+declare function fsh_rt_context_leave(saved: i64): void;
+declare function fsh_rt_context_parent(id: i64): i64;
+declare function fsh_rt_context_live(id: i64): i32;
+
+const __httpRequestSignals = lazy(
+  () =>
+    new Lock<{ stores: Map<i64, AbortSignal>; swept: i64 }>({
+      stores: new Map<i64, AbortSignal>(),
+      swept: 0,
+    }),
+);
+
+// Binds the active HTTP handler's client AbortSignal to the current async context so outbound
+// fetch calls started inside the handler abort automatically if the client disconnects.
+class __HttpRequestContext {
+  private saved: i64;
+  private id: i64;
+  constructor(signal: AbortSignal) {
+    this.saved = unsafe { fsh_rt_context_get() };
+    this.id = unsafe { fsh_rt_context_enter() };
+    const id = this.id;
+    __httpRequestSignals.update((s) => {
+      s.stores.set(id, signal);
+    });
+  }
+  [Symbol.dispose](): void {
+    unsafe {
+      fsh_rt_context_leave(this.saved);
+    }
+    const id = this.id;
+    const live = unsafe { fsh_rt_context_live(id) } !== 0;
+    __httpRequestSignals.update((s) => {
+      if (!live) s.stores.delete(id);
+      if ((s.stores.size as i64) <= s.swept * 2 + 8) return;
+      let dead: i64[] = [];
+      for (const k of s.stores.keys())
+        if (unsafe { fsh_rt_context_live(k) } === 0) dead.push(k);
+      for (const k of dead) s.stores.delete(k);
+      s.swept = s.stores.size as i64;
+    });
+  }
+}
+
+function __httpRequestSignal(): AbortSignal | null {
+  let id = unsafe { fsh_rt_context_get() };
+  if (id === 0) return null;
+  return __httpRequestSignals.update((s): AbortSignal | null => {
+    while (id !== 0) {
+      const found = s.stores.get(id);
+      if (found !== null) return found.clone();
+      id = unsafe { fsh_rt_context_parent(id) };
+    }
+    return null;
+  });
 }

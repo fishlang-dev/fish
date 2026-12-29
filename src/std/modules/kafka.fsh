@@ -479,9 +479,12 @@ class Cluster {
     body: Ref<u8[]>,
     reply: boolean = true,
   ): Promise<Reader> throws KafkaError | IoError | AbortError {
-    const idle = this.idleOf(node);
-    if (idle !== null) {
+    while (true) {
+      const idle = this.idleOf(node);
+      if (idle === null) break;
       let kept = idle;
+      // Drop connections the broker already closed while idle before sending anything on them.
+      if (kept.buffer.length > 0 || !kept.stream.isQuiet()) continue;
       try {
         const r = await kept.request(
           key,
@@ -493,9 +496,10 @@ class Cluster {
         this.state.idle.update((cs) => cs.push(kept));
         return r;
       } catch (e) {
-        // A broker closes connections idle past connections.max.idle.ms, ten minutes by default,
-        // so a kept one that fails is tried once more on a new connection.
-        if (!(e instanceof IoError)) throw e;
+        // Non-idempotent PRODUCE is never retried after an I/O error on a live connection, because
+        // the broker may already have appended the batch before closing.
+        if (!(e instanceof IoError) || key === PRODUCE) throw e;
+        break;
       }
     }
     let conn = await this.open(node);

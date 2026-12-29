@@ -365,7 +365,7 @@ export function blockArity(
       ? 1
       : name === "startTls" && std
         ? 3
-        : (name === "protocol" || name === "tlsSession") && std
+        : (name === "protocol" || name === "tlsSession" || name === "isQuiet") && std
           ? 0
           : undefined;
   return undefined;

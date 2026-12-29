@@ -280,7 +280,7 @@ int32_t fsh_rt_tcp_bind(fsh_str *host, int64_t port, fsh_socket **out, fsh_str *
 #endif
   // "::" takes IPv4 clients too, unless asked for IPv6 only.
   if (at.ss_family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off);
-  if (bind(fd, (struct sockaddr *)&at, FSH_ADDRESS_SIZE(&at)) < 0 || listen(fd, 128) < 0) {
+  if (bind(fd, (struct sockaddr *)&at, FSH_ADDRESS_SIZE(&at)) < 0 || listen(fd, 4096) < 0) {
     int32_t failed = fsh_io_failed(message, "can't listen there", "listen");
     close(fd);
     return failed;
@@ -466,6 +466,29 @@ int32_t fsh_rt_tcp_option(fsh_socket *s, int32_t which, int64_t value, int64_t e
   if (setsockopt(s->fd, IPPROTO_TCP, TCP_KEEPALIVE, (const void *)&seconds, sizeof seconds) != 0) return fsh_io_failed(message, "can't set keepalive's initial delay", "setsockopt");
 #endif
   return 1;
+}
+
+// Non-blocking check that an idle kept stream is still open with nothing waiting to be read.
+_Bool fsh_rt_tcp_quiet(fsh_socket *s) {
+  if (!s) return 0;
+  if (s->sim) {
+    fsh_sim_sock *st = s->sim;
+    return !st->closed && !st->peer_reset && !st->peer_eof && st->peer != NULL && st->rx_len == 0;
+  }
+  char b;
+  ssize_t n;
+#ifdef MSG_DONTWAIT
+  do {
+    n = recv(s->fd, &b, 1, MSG_PEEK | MSG_DONTWAIT);
+  } while (n < 0 && errno == EINTR);
+#else
+  n = recv(s->fd, &b, 1, MSG_PEEK);
+#endif
+#ifdef _WIN32
+  return n < 0 && WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+  return n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+#endif
 }
 
 // A read or write past its stream's timeout fails with ETIMEDOUT, as Rust's set_read_timeout makes
@@ -884,7 +907,7 @@ int32_t fsh_rt_unix_bind(fsh_str *path, fsh_socket **out, fsh_str **message) {
   int fd = socket(AF_UNIX, SOCK_STREAM | FSH_SOCK_CLOEXEC, 0);
   int32_t failed = 0;
   if (fd < 0) failed = fsh_unix_failed(message, "can't make a socket", "socket", text);
-  else if (bind(fd, (struct sockaddr *)&at, sizeof at) < 0 || listen(fd, 128) < 0) {
+  else if (bind(fd, (struct sockaddr *)&at, sizeof at) < 0 || listen(fd, 4096) < 0) {
     failed = fsh_unix_failed(message, "can't listen there", "listen", text);
     close(fd);
   }
