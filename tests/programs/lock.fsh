@@ -334,3 +334,56 @@ function main() {
     names.each[1].update((q) => q.length),
   );
 }
+
+// case: lock_enum_nullable_ref
+// expect: 21
+enum Opt<V> {
+  Some(V, Lock<string[]>),
+  None,
+}
+function add(c: Ref<Lock<string[]>>): void {
+  c.update((l) => {
+    l.push("a long string that lives on the heap for sure");
+  });
+}
+function bump(o: Ref<Opt<string> | null>): void {
+  if (o === null) return;
+  match (o) {
+    case Some(_x, c) => add(c),
+    case None => {},
+  }
+}
+function main(): void {
+  const o: Opt<string> = Opt.Some(
+    "i",
+    new Lock<string[]>(["first long string that lives on the heap"]),
+  );
+  for (let i: i64 = 0; i < 20; i++) bump(o);
+  const n = match (o) {
+    case Some(_x, c) => c.update((l) => l.length),
+    case None => 0,
+  };
+  console.log(n);
+}
+// case: cell_enum_nullable_ref
+// expect: 5
+enum Held<V> {
+  One(V, Cell<i64>),
+  Empty,
+}
+function inc(o: Ref<Held<string> | null>): void {
+  if (o === null) return;
+  match (o) {
+    case One(_x, c) => c.set(c.get() + 1),
+    case Empty => {},
+  }
+}
+function main(): void {
+  const h: Held<string> = Held.One("k", new Cell<i64>(0));
+  for (let i: i64 = 0; i < 5; i++) inc(h);
+  const n = match (h) {
+    case One(_x, c) => c.get(),
+    case Empty => -1,
+  };
+  console.log(n);
+}

@@ -3117,13 +3117,35 @@ export class Statements<H extends CodegenHost> {
     }
     if (info.kind === "variant") {
       const inUnion = info.type !== info.variant;
-      const payload = inUnion
-        ? this.host.convert(v, info.type, info.variant)
-        : v;
+      let boxed: Type | undefined = undefined;
+      const unionRec =
+        inUnion && !move ? this.host.recOf(info.type) : undefined;
+      if (unionRec?.kind === "union") {
+        const members = unionRec.members.slice();
+        for (const m of members) {
+          const r = this.host.recOf(m);
+          if (r?.kind === "recursive" && r.of === info.variant) {
+            boxed = m;
+            break;
+          }
+        }
+      }
+      const blockPtr =
+        boxed !== undefined
+          ? this.host.convert(v, info.type, boxed)
+          : undefined;
+      const payload =
+        blockPtr !== undefined
+          ? this.host.loaded(blockPtr, this.host.llvm(info.variant))
+          : inUnion
+            ? this.host.convert(v, info.type, info.variant)
+            : v;
       const payloadAt =
-        at !== undefined && at !== "" && inUnion
-          ? this.partAt(this.host.llvm(info.type), at, 1)
-          : at;
+        blockPtr !== undefined
+          ? blockPtr
+          : at !== undefined && at !== "" && inUnion
+            ? this.host.narrowedPlace(at, info.type, info.variant)
+            : at;
       let iAt: usize = 0;
       for (const arg of info.args) {
         const i = iAt;

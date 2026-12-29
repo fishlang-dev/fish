@@ -903,3 +903,140 @@ function main(): void {
   const u = f(0) ?? { name: "u", id: 3 };
   console.log(JSON.stringify(f(1)), JSON.stringify(u));
 }
+
+// case: ref_method_on_narrowed_field_in_generic
+// expect: 0 t1 t2
+// expect: 0 t1 t2
+// expect: 0 t1 t2
+// expect: 0 t1 t2
+class S {
+  b: string[];
+  its: string[][];
+  constructor(b: string) {
+    this.b = [b];
+    this.its = [[b + "i"]];
+  }
+  get(): Ref<string[]> {
+    return this.b;
+  }
+  self(): Ref<S> {
+    return this;
+  }
+  get items(): Ref<string[]> {
+    return this.b;
+  }
+}
+type A = { next?: { s: S }; s: S };
+function mk(i: i64) {
+  return { x: { s: new S("s" + i), next: { s: new S("t" + i), extra: i } } };
+}
+function jMethod<T extends { x: A }>(t: Ref<T>): Ref<string[]> {
+  if (t.x.next !== undefined) return t.x.next.s.get();
+  return t.x.s.get();
+}
+function jSelf<T extends { x: A }>(t: Ref<T>): Ref<string[]> {
+  if (t.x.next !== undefined) return t.x.next.s.self().b;
+  return t.x.s.self().b;
+}
+function jGetter<T extends { x: A }>(t: Ref<T>): Ref<string[]> {
+  if (t.x.next !== undefined) return t.x.next.s.items;
+  return t.x.s.items;
+}
+function jLocal<T extends { x: A }>(t: Ref<T>): Ref<string[]> {
+  if (t.x.next !== undefined) {
+    const r = t.x.next.s.get();
+    return r;
+  }
+  return t.x.s.get();
+}
+function deep(n: i64): i64 {
+  let xs = [n, n + 1, n + 2];
+  return n === 0 ? 0 : deep(n - 1) + xs[1]! * 0;
+}
+function main(): void {
+  const x = mk(1);
+  const y = mk(2);
+  const p1 = jMethod(x);
+  const q1 = jMethod(y);
+  console.log(deep(30), p1.join(), q1.join());
+  const p2 = jSelf(x);
+  const q2 = jSelf(y);
+  console.log(deep(30), p2.join(), q2.join());
+  const p3 = jGetter(x);
+  const q3 = jGetter(y);
+  console.log(deep(30), p3.join(), q3.join());
+  const p4 = jLocal(x);
+  const q4 = jLocal(y);
+  console.log(deep(30), p4.join(), q4.join());
+}
+
+// case: ref_method_on_tag_checked_field_in_generic
+// expect: 0 a1 a2
+// expect: 0 a1 a2
+// expect: 0 u1 u2
+class S {
+  b: string[];
+  constructor(b: string) {
+    this.b = [b];
+  }
+  get(): Ref<string[]> {
+    return this.b;
+  }
+  get items(): Ref<string[]> {
+    return this.b;
+  }
+}
+type E = { k: "add"; left: { k: "lit"; s: S }; s: S } | { k: "lit"; s: S };
+function j<T extends { e: E }>(t: Ref<T>): Ref<string[]> {
+  if (t.e.k === "add") return t.e.s.get();
+  return t.e.s.get();
+}
+function jGet<T extends { e: E }>(t: Ref<T>): Ref<string[]> {
+  if (t.e.k === "add") return t.e.s.items;
+  return t.e.s.items;
+}
+function deep(n: i64): i64 {
+  let xs = [n, n + 1, n + 2];
+  return n === 0 ? 0 : deep(n - 1) + xs[1]! * 0;
+}
+function mkObj(i: i64) {
+  return {
+    e: {
+      k: "add" as const,
+      left: { k: "lit" as const, s: new S("l" + i), extra: i },
+      extra: i,
+      s: new S("a" + i),
+    },
+  };
+}
+function mkUnion(i: i64): {
+  e:
+    | { k: "add"; left: { k: "lit"; s: S }; extra: i64; s: S }
+    | { k: "lit"; s: S };
+} {
+  return i > 0
+    ? {
+        e: {
+          k: "add" as const,
+          left: { k: "lit" as const, s: new S("l" + i) },
+          extra: i,
+          s: new S("u" + i),
+        },
+      }
+    : { e: { k: "lit" as const, s: new S("z" + i) } };
+}
+function main(): void {
+  const x = mkObj(1);
+  const y = mkObj(2);
+  const p1 = j(x);
+  const q1 = j(y);
+  console.log(deep(30), p1.join(), q1.join());
+  const p2 = jGet(x);
+  const q2 = jGet(y);
+  console.log(deep(30), p2.join(), q2.join());
+  const u1 = mkUnion(1);
+  const u2 = mkUnion(2);
+  const p3 = j(u1);
+  const q3 = j(u2);
+  console.log(deep(30), p3.join(), q3.join());
+}
