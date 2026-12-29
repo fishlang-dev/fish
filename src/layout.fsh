@@ -1634,8 +1634,38 @@ export class Conversions<H extends Slots> {
     if (typeof a === "string" || typeof b === "string") return false;
     const ra = this.host.tables.typing.rec(a);
     const rb = this.host.tables.typing.rec(b);
-    const listed = ra.kind === "array" || ra.kind === "fixed";
-    if (listed) return rb.kind === "array" || rb.kind === "fixed";
+    if (
+      (ra.kind === "array" || ra.kind === "fixed") &&
+      (rb.kind === "array" || rb.kind === "fixed")
+    )
+      return true;
+    if (
+      (ra.kind === "array" || ra.kind === "fixed") &&
+      rb.kind === "object" &&
+      rb.tuple === true &&
+      rb.rest === undefined
+    ) {
+      const elem = ra.element;
+      const fields = rb.fields.slice();
+      return fields.every((f) => this.mayEqual(elem, f.type));
+    }
+    if (
+      (rb.kind === "array" || rb.kind === "fixed") &&
+      ra.kind === "object" &&
+      ra.tuple === true &&
+      ra.rest === undefined
+    ) {
+      const elem = rb.element;
+      const fields = ra.fields.slice();
+      return fields.every((f) => this.mayEqual(f.type, elem));
+    }
+    if (
+      ra.kind === "array" ||
+      ra.kind === "fixed" ||
+      rb.kind === "array" ||
+      rb.kind === "fixed"
+    )
+      return false;
     if (ra.kind !== "object" || rb.kind !== "object") return false;
     if ((ra.tuple === true) !== (rb.tuple === true)) return false;
     for (const f of ra.fields) {

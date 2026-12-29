@@ -8222,9 +8222,10 @@ export class Typing {
     if (from === to && this.kindOf(to) !== "param") return true;
     // A string literal fits a pattern it matches; a pattern is a string. Both are strings once
     // lowered, so this comes first.
+    const source = this.paramTarget(from);
     const target = this.paramTarget(to);
-    if (from !== target && this.kindOf(target) === "pattern") {
-      const fr = this.recOf(from);
+    if (source !== target && this.kindOf(target) === "pattern") {
+      const fr = this.recOf(source);
       if (fr?.kind === "union")
         return fr.members.every((m) => this.fits(m, target));
       return (

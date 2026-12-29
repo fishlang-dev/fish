@@ -1047,6 +1047,17 @@ export class Expecting<C extends Context> {
         if (x.kind === "spread") this.ctx.expect(x.value, t);
         else this.ctx.expect(x, element);
       }
+    } else if (e.kind === "array") {
+      const iterable = this.ctx.tables().typing.iterableElement(t);
+      if (iterable !== undefined) {
+        this.ctx.exprsState.wanted.setId(e.id, iterable);
+        const arr = this.ctx.tables().typing.arrayType(iterable);
+        for (const x of e.elements) {
+          if (x === undefined) continue;
+          if (x.kind === "spread") this.ctx.expect(x.value, arr);
+          else this.ctx.expect(x, iterable);
+        }
+      }
     }
     // A literal where a fixed array is expected is that fixed array; an Option or union holding
     // one fixed array expects that one.
@@ -1081,6 +1092,7 @@ export class Expecting<C extends Context> {
         e.callee.name === "find" ||
         e.callee.name === "findLast" ||
         e.callee.name === "map" ||
+        e.callee.name === "flatMap" ||
         e.callee.name === "concat")
     )
       this.ctx.exprsState.wanted.setId(e.id, t);

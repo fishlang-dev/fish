@@ -182,3 +182,37 @@ const ALL = comptime all();
 function main(): void {
   console.log(ALL);
 }
+
+
+// case: string_brand_beside_string_enum_equality
+// expect: true false true
+enum Lv {
+  Low = "low",
+  High = "high",
+}
+type PathTag = string & { readonly __brand: "PathTag" };
+function eqTag(a: Ref<PathTag | Lv>, b: Ref<PathTag | Lv>): boolean {
+  return a === b;
+}
+function main(): void {
+  const a: PathTag | Lv = Lv.Low;
+  const b: PathTag | Lv = "low" as PathTag;
+  const c: PathTag | Lv = Lv.High;
+  console.log(eqTag(a, b), eqTag(a, c), a === "low");
+}
+
+// case: array_and_tuple_equal_in_unions
+// expect: true false false
+function samePair(
+  a: Ref<i64[] | string>,
+  b: Ref<[i64, i64] | string>,
+): boolean {
+  return a === b;
+}
+function main(): void {
+  const arr: i64[] | string = [1, 2];
+  const tup: [i64, i64] | string = [1, 2];
+  const diff: [i64, i64] | string = [1, 3];
+  const shortArr: i64[] | string = [1];
+  console.log(samePair(arr, tup), samePair(arr, diff), samePair(shortArr, tup));
+}
