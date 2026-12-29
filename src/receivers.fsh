@@ -9,7 +9,7 @@ import {
 import { same as sameType, unsatisfied } from "./interfaces.fsh";
 import { catalogued, CompileError, withFixes, type Fix } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
-import type { Expr, MatchArm, Pattern, Span, TypeNode } from "./parser.fsh";
+import type { Expr, MatchArm, Pattern, Span, Stmt, TypeNode } from "./parser.fsh";
 import { bindings, made, missing } from "./match.fsh";
 import { fields, counted } from "./resolve.fsh";
 import { infer } from "./generics.fsh";
@@ -60,6 +60,7 @@ import { cloneExpr, cloneTypeNode } from "./rebuild.fsh";
 import {
   type Call,
   type Context,
+  boundFunction,
   chainedNow,
   cloneRefused,
   cloneTypeNodes,
@@ -86,6 +87,7 @@ import {
   rootName,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
+import { Calls } from "./calls.fsh";
 
 // The methods giving a copy of an element, and those giving a new collection of copies of them.
 const COPYING_ONE = new Set([
@@ -162,6 +164,10 @@ export class Receivers<C extends Context> {
 
   expecting(this: Mut<this>): Expecting<C> {
     return new Expecting(this.ctx);
+  }
+
+  calls(this: Mut<this>): Calls<C> {
+    return new Calls(this.ctx);
   }
 
   // A call through a generic function type, in a body checked before it knows the function: its
@@ -2191,13 +2197,60 @@ export class Receivers<C extends Context> {
     receiver: Type | undefined,
   ): { type: Type; what: string } | undefined {
     const r = recOf(this.typing(), receiver);
+    // A getter returning a callable or closure, called directly as `g.f()` when no method has that name.
+    const getterBody =
+      r !== undefined &&
+      r.kind === "class" &&
+      !e.optional &&
+      this.expecting().inheritedOf(
+        receiver as ClassType,
+        "methods",
+        callee.name,
+      ) === undefined
+        ? this.expecting().inheritedOf(
+            receiver as ClassType,
+            "getters",
+            callee.name,
+          )?.bodyId
+        : undefined;
+    if (getterBody !== undefined) {
+      this.ctx.exprsState.once.add(callee.object.id);
+      const given = this.ctx.value(callee);
+      const getterReturn = this.ctx
+        .members()
+        .returnOf(getterBody, { start: callee.start, end: callee.end });
+      const linked = this.linked(callee);
+      const target =
+        linked &&
+        !this.typing().isOption(getterReturn) &&
+        this.typing().isOption(given)
+          ? this.held(given)
+          : given;
+      const through = this.expecting().heldBy(target);
+      const tr = recOf(this.typing(), through);
+      const callable =
+        through !== undefined &&
+        (this.expecting().isCallable(through) ||
+          tr?.kind === "closure" ||
+          tr?.kind === "function" ||
+          boundFunction(this.typing(), target) !== undefined);
+      if (callable) {
+        if (linked && target !== given) this.ctx.coercions().set(callee, target);
+        return this.calls().closureCall(e, callee, target);
+      }
+      return undefined;
+    }
+    const linked = this.linked(callee);
     if (
       r === undefined ||
       r.kind !== "union" ||
       e.optional ||
-      this.linked(callee)
+      (linked && this.linkedRef(callee))
     )
       return undefined;
+    const option = linked ? this.ctx.held().types.get(callee.object) : undefined;
+    const optional =
+      linked && option !== undefined && this.typing().isOption(option);
     const members = r.members.slice();
     for (const m of members)
       if (!isClassType(this.typing(), m)) return undefined;
@@ -2263,6 +2316,11 @@ export class Receivers<C extends Context> {
     // The receiver was checked for its type already; the match reads it as checked.
     this.ctx.exprsState.once.add(callee.object.id);
     const at = { start: e.start, end: e.end };
+    const allVoid = gives.every((t) => t === "void");
+    if (optional) {
+      this.ctx.coercions().delete(callee.object);
+      for (const g of gives) if (g !== "void") this.optional(g, at);
+    }
     const bound = "union receiver";
     let arms: MatchArm[] = [];
     for (const m of members) {
@@ -2318,6 +2376,19 @@ export class Receivers<C extends Context> {
       };
       arms.push({ id: nextId(tb.ids), pattern, guard: undefined, body, ...at });
     }
+    if (optional) {
+      const tb = this.ctx.tables();
+      const pattern: Pattern = {
+        id: nextId(tb.ids),
+        kind: "literal",
+        value: { id: nextId(tb.ids), kind: "null", ...at },
+        ...at,
+      };
+      const body: Expr | Extract<Stmt, { kind: "block" }> = allVoid
+        ? { id: nextId(tb.ids), kind: "block", body: [], ...at }
+        : { id: nextId(tb.ids), kind: "null", ...at };
+      arms.push({ id: nextId(tb.ids), pattern, guard: undefined, body, ...at });
+    }
     const read: Expr = {
       id: nextId(this.ctx.tables().ids),
       kind: "match",
@@ -2326,9 +2397,9 @@ export class Receivers<C extends Context> {
       ...at,
     };
     const made = this.expecting().become(e, read);
-    if (agreeing && proves !== undefined)
+    if (!optional && agreeing && proves !== undefined)
       this.ctx.tables().thisPredicates.set(made.id, proves);
-    if (made.kind === "match" && gives.every((t) => t === "void")) {
+    if (made.kind === "match" && allVoid) {
       this.expecting().match(made, false);
       return { type: "void", what: `'${name}'` };
     }

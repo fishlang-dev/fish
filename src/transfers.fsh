@@ -323,7 +323,8 @@ export class Transfers<H extends CodegenHost> {
     // A shared callback has no slot to empty: its closure stays the caller's to drop.
     if (this.host.pairOf(e) !== undefined) return this.host.value(e, false);
     const to = this.host.coercionAt(e);
-    if (to !== undefined) this.partOfMember(e, this.host.typeAt(e)!, to);
+    if (to !== undefined && this.partOfMember(e, this.host.typeAt(e)!, to))
+      return "zeroinitializer";
     // Nothing only moved is copied out of a reference.
     if (
       to !== undefined &&
@@ -506,21 +507,26 @@ export class Transfers<H extends CodegenHost> {
       if (this.emptied(at, get2)) return v;
       // One held by a value read as a type with fewer fields, or as a union whose members keep it
       // apart, has no place found for it.
-      if (at.kind === "member" && this.host.cur().consumes.has(at.id)) {
+      if (at.kind === "member") {
         const holder = this.host.referent(this.host.typeAt(at.object)!);
         const whole = this.host.tables.typing.unfold(holder);
-        this.host.deferred(
-          catalogued(
-            "E0801",
-            this.host.kindOf(whole) === "union"
-              ? "transfers.movedFromUnion"
-              : "transfers.movedFromFewerFields",
-            [at.name],
-            e.start,
-            e.end,
-          ),
-        );
-        return v;
+        if (
+          this.host.cur().consumes.has(at.id) ||
+          this.host.kindOf(whole) === "union"
+        ) {
+          this.host.deferred(
+            catalogued(
+              "E0801",
+              this.host.kindOf(whole) === "union"
+                ? "transfers.movedFromUnion"
+                : "transfers.movedFromFewerFields",
+              [at.name],
+              e.start,
+              e.end,
+            ),
+          );
+          return v;
+        }
       }
     }
     return e.kind === "string"
@@ -1079,20 +1085,21 @@ export class Transfers<H extends CodegenHost> {
   // Refuses handing over `e` when converting it takes a union, its own or one a field holds, to a
   // type keeping only some fields of a member that is never copied: what the member leaves is
   // reached only by the union's tag.
-  partOfMember(this: Mut<this>, e: Ref<Expr>, from: Type, into: Type): void {
+  partOfMember(this: Mut<this>, e: Ref<Expr>, from: Type, into: Type): boolean {
     const to = this.madeInto(from, into);
-    if (from === to || this.host.isRef(to)) return;
+    if (from === to || this.host.isRef(to)) return false;
     const target = this.host.recOf(to);
     const union = this.host.recOf(from);
     if (union === undefined || union.kind !== "union") {
-      if (target === undefined || target.kind !== "object") return;
+      if (target === undefined || target.kind !== "object") return false;
       const fields = this.partFields(from);
-      if (fields === undefined) return;
+      if (fields === undefined) return false;
       for (const f of fields) {
         const kept = this.host.tables.typing.field(to as ObjectType, f.name);
-        if (kept !== undefined) this.partOfMember(e, f.type, kept.type);
+        if (kept !== undefined && this.partOfMember(e, f.type, kept.type))
+          return true;
       }
-      return;
+      return false;
     }
     const targets =
       target !== undefined && target.kind === "union"
@@ -1122,11 +1129,12 @@ export class Transfers<H extends CodegenHost> {
               e.end,
             ),
           );
-          return;
+          return true;
         }
-        this.partOfMember(e, whole, t);
+        if (this.partOfMember(e, whole, t)) return true;
       }
     }
+    return false;
   }
 
   // The place an assignment under `e`'s wrappers stored its value in, when the move check recorded
