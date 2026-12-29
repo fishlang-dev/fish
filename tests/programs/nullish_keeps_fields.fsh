@@ -1040,3 +1040,19 @@ function main(): void {
   const q3 = j(u2);
   console.log(deep(30), p3.join(), q3.join());
 }
+
+// case: class_in_union_passed_to_object_param_keeps_class
+// expect: Refused { reason: 'nope' }
+// expect: { reason: 'plain' }
+class Refused {
+  constructor(public reason: string) {}
+}
+function show(x: { reason: string }): void {
+  console.log(x);
+}
+function main(): void {
+  const a: Refused | { reason: string } = new Refused("nope");
+  const b: Refused | { reason: string } = { reason: "plain" };
+  show(a);
+  show(b);
+}
