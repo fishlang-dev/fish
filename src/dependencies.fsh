@@ -44,6 +44,8 @@ import {
   type Version,
 } from "./semver.fsh";
 import { untar, type TarFile } from "./tar.fsh";
+import { walkWhile } from "./nodes.fsh";
+import { parse, type Stmt } from "./parser.fsh";
 import type { Locking } from "./program.fsh";
 import {
   fieldError,
@@ -391,12 +393,13 @@ class Resolver {
             entry.name,
           );
       }
+      const actualUnsafe = entry.unsafe || hasUnsafeSource(dir);
       const at = this.add({
         manifest,
         dir,
         deps: new Map<string, string>(),
         devDeps: new Map<string, string>(),
-        registry: { url, version: entry.text, unsafe: entry.unsafe },
+        registry: { url, version: entry.text, unsafe: actualUnsafe },
       });
       made.set(entry.name, at);
       this.byName.set(entry.name, at);
@@ -445,6 +448,50 @@ class Resolver {
     visiting.pop();
     done.add(name);
   }
+}
+
+// Whether any .fsh file under `dir` uses `unsafe` or `declare`.
+/** @throws {IoError} */
+function hasUnsafeSource(dir: string): boolean {
+  let stack = [dir];
+  while (stack.length > 0) {
+    const at = stack.pop()!;
+    for (const name of readdirSync(at)) {
+      const full = join(at, name);
+      const info = lstatSync(full);
+      if (info.isDirectory()) {
+        stack.push(full);
+        continue;
+      }
+      if (!info.isFile() || !name.endsWith(".fsh")) continue;
+      const src = readFileSync(full, "utf8");
+      let program: Stmt[] = [];
+      try {
+        program = parse(src, { last: 0 });
+      } catch (e) {
+        if (e instanceof CompileError) continue;
+        throw e;
+      }
+      let found = false;
+      walkWhile({ of: "stmts", node: program }, (n) => {
+        if (found) return false;
+        if (
+          n.of === "stmt" &&
+          (n.node.kind === "unsafe" || n.node.kind === "declare")
+        ) {
+          found = true;
+          return false;
+        }
+        if (n.of === "expr" && n.node.kind === "unsafe") {
+          found = true;
+          return false;
+        }
+        return true;
+      });
+      if (found) return true;
+    }
+  }
+  return false;
 }
 
 // The packages a program whose entry is `entry` is built from, the one holding the entry first,

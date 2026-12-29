@@ -2553,16 +2553,69 @@ function functionDifference(clean: string, kept: string): string | undefined {
   return undefined;
 }
 
+// Drops unreferenced internal definitions and private/internal globals so a kept build that
+// omits dead generated methods or closures still matches a clean build.
+function reachablePieces(pieces: Ref<string[]>): string[] {
+  let byName = new Map<string, string>();
+  let roots: string[] = [];
+  for (const piece of pieces) {
+    const name = itemName(piece);
+    if (name !== undefined && (piece.startsWith("define ") || piece.startsWith("@")))
+      byName.set(name, piece);
+    if (piece.startsWith("define ") && !piece.startsWith("define internal "))
+      roots.push(piece);
+  }
+  if (roots.length === 0) return [...pieces];
+  let live = new Set<string>();
+  let queue: string[] = [];
+  for (const root of roots) {
+    const name = itemName(root);
+    if (name !== undefined && !live.has(name)) {
+      live.add(name);
+      queue.push(root);
+    }
+  }
+  while (queue.length > 0) {
+    const text = queue.pop()!;
+    for (const m of text.matchAll(/@(?:"(?:[^"\\]|\\.)*"|[\w.$-]+)/g)) {
+      const ref = m[0]!;
+      if (live.has(ref)) continue;
+      const target = byName.get(ref);
+      if (target === undefined) continue;
+      live.add(ref);
+      queue.push(target);
+    }
+  }
+  let kept: string[] = [];
+  for (const piece of pieces) {
+    const name = itemName(piece);
+    if (name !== undefined && piece.startsWith("define internal ") && !live.has(name))
+      continue;
+    if (
+      name !== undefined &&
+      piece.startsWith("@") &&
+      (piece.includes(" = private ") || piece.includes(" = internal ")) &&
+      !live.has(name)
+    )
+      continue;
+    kept.push(piece);
+  }
+  return kept;
+}
+
 // The IR's pieces, sorted, with each instance named by its code. Instances of one function given
 // closures shaped alike are numbered in the order they were checked, which an edit changes, so two
 // builds may give the same functions each other's numbers; what is made for one, an instance or a
 // helper, is named by a hash of a description holding that number.
 function namedByCode(ir: string): string[] {
-  const pieces = irPieces(ir);
+  const pieces = reachablePieces(irPieces(ir));
   const plain = (name: string): string =>
     name
       .replace(/#\w+(\.\d+)?/g, "#")
-      .replace(/^(@(?:fsh)?\.[\w.]*?\.)[0-9a-z]{9,13}(?:\.\d+)?(?=\.|$)/, "$1");
+      .replace(
+        /^(@"?(?:fsh)?\.[\w.]*?\.)[0-9a-z]{9,13}(?:\.\d+)?(?=\.|"|:|$)/,
+        "$1",
+      );
   let codes = new Map<string, string>();
   for (const piece of pieces) {
     const name = itemName(piece);
@@ -6735,87 +6788,94 @@ function replTried(
   run: boolean,
   want: "value" | "type" | "rich" = "value",
 ): "done" | "void" | "failed" {
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const made = program(state, above, before + line + after, true, awaits);
-    try {
-      writeFileSync(repl.file, made.source);
-      if (run) {
-        let looked: string[] = [];
-        built(
-          sessionWith(repl.locked, repl.timed, repl.checking),
-          repl.file,
-          repl.binary,
-          false,
-          "unwind",
-          [],
-          hostTarget(),
-          false,
-          false,
-          looked,
-        );
-        if (!repl.capture)
-          Bun.spawnSync([repl.binary], {
-            stdin: "ignore",
-            stdout: "inherit",
-            stderr: "inherit",
-          });
-        else {
-          const ran = Bun.spawnSync([repl.binary], {
-            stdin: "ignore",
-            stdout: "pipe",
-            stderr: "pipe",
-          });
-          replPrinted(repl, new TextDecoder().decode(ran.stdout));
-          repl.err += new TextDecoder().decode(ran.stderr);
-          const code = ran.exitCode ?? 1;
-          if (code !== 0) {
-            if (repl.err === "")
-              repl.err = `the cell's program ended with exit code ${code}\n`;
-            return "failed";
+  const priorThrows = [...state.throws];
+  let committed = false;
+  try {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const made = program(state, above, before + line + after, true, awaits);
+      try {
+        writeFileSync(repl.file, made.source);
+        if (run) {
+          let looked: string[] = [];
+          built(
+            sessionWith(repl.locked, repl.timed, repl.checking),
+            repl.file,
+            repl.binary,
+            false,
+            "unwind",
+            [],
+            hostTarget(),
+            false,
+            false,
+            looked,
+          );
+          if (!repl.capture)
+            Bun.spawnSync([repl.binary], {
+              stdin: "ignore",
+              stdout: "inherit",
+              stderr: "inherit",
+            });
+          else {
+            const ran = Bun.spawnSync([repl.binary], {
+              stdin: "ignore",
+              stdout: "pipe",
+              stderr: "pipe",
+            });
+            replPrinted(repl, new TextDecoder().decode(ran.stdout));
+            repl.err += new TextDecoder().decode(ran.stderr);
+            const code = ran.exitCode ?? 1;
+            if (code !== 0) {
+              if (repl.err === "")
+                repl.err = `the cell's program ended with exit code ${code}\n`;
+              return "failed";
+            }
           }
+        } else {
+          const typed = replComputed(
+            sessionWith(repl.locked, repl.timed, repl.checking),
+            repl.file,
+            [],
+            want,
+          );
+          if (want === "rich") repl.shows = typed ?? "";
+          else if (typed !== undefined) replSay(repl, typed);
         }
-      } else {
-        const typed = replComputed(
-          sessionWith(repl.locked, repl.timed, repl.checking),
-          repl.file,
-          [],
-          want,
+        committed = true;
+        return "done";
+      } catch (e) {
+        if (!(e instanceof CompileError)) {
+          replWarn(repl, (e as { message: string }).message);
+          return "failed";
+        }
+        let more: string[] = [];
+        if (e.code === "E0602")
+          for (const t of thrownBy(e.message))
+            if (!state.throws.includes(t)) more.push(t);
+        if (more.length > 0) {
+          for (const t of more) state.throws.push(t);
+          continue;
+        }
+        const nothing =
+          e.code === "E0118" ||
+          (e.code === "E0305" &&
+            e.message.includes("gives nothing once awaited"));
+        if (nothing && before !== "") return "void";
+        replWarn(
+          repl,
+          replError(
+            e,
+            made.source,
+            above !== "" ? made.at : made.at + before.length,
+            above !== "" ? above : line,
+          ),
         );
-        if (want === "rich") repl.shows = typed ?? "";
-        else if (typed !== undefined) replSay(repl, typed);
-      }
-      return "done";
-    } catch (e) {
-      if (!(e instanceof CompileError)) {
-        replWarn(repl, (e as { message: string }).message);
         return "failed";
       }
-      let more: string[] = [];
-      if (e.code === "E0602")
-        for (const t of thrownBy(e.message))
-          if (!state.throws.includes(t)) more.push(t);
-      if (more.length > 0) {
-        for (const t of more) state.throws.push(t);
-        continue;
-      }
-      const nothing =
-        e.code === "E0118" ||
-        (e.code === "E0305" &&
-          e.message.includes("gives nothing once awaited"));
-      if (nothing && before !== "") return "void";
-      replWarn(
-        repl,
-        replError(
-          e,
-          made.source,
-          above !== "" ? made.at : made.at + before.length,
-          above !== "" ? above : line,
-        ),
-      );
-      return "failed";
     }
+    return "failed";
+  } finally {
+    if (!committed) state.throws = priorThrows;
   }
-  return "failed";
 }
 
 // Answers one statement of a line; false when it failed, which drops the rest of the line. A
@@ -6852,8 +6912,13 @@ function replEntry(
     try {
       writeFileSync(
         repl.file,
-        program(state, `const ${REPL_VALUE} = ${entry.text};`, "", false, false)
-          .source,
+        program(
+          state,
+          `const ${REPL_VALUE} = ${entry.text}\n;`,
+          "",
+          false,
+          false,
+        ).source,
       );
       const text = replComputed(
         sessionWith(repl.locked, repl.timed, repl.checking),
@@ -6876,8 +6941,8 @@ function replEntry(
     ? `console.log(${JSON.stringify(VALUE_MARK)});\n`
     : "";
   const after = named
-    ? `;\n${mark}console.log(${REPL_VALUE});${replShows(repl, state, entry)}`
-    : ");";
+    ? `\n;\n${mark}console.log(${REPL_VALUE});${replShows(repl, state, entry)}`
+    : "\n);";
   const printed = replTried(
     repl,
     state,
@@ -6890,7 +6955,7 @@ function replEntry(
   );
   if (printed !== "void") return printed === "done";
   return (
-    replTried(repl, state, "", "", entry.text, ";", entry.awaits, true) ===
+    replTried(repl, state, "", "", entry.text, "\n;", entry.awaits, true) ===
     "done"
   );
 }
@@ -6912,7 +6977,7 @@ function replShows(
     "",
     `const ${REPL_VALUE} = `,
     entry.text,
-    ";",
+    "\n;",
     entry.awaits,
     false,
     "rich",

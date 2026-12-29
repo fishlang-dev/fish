@@ -238,21 +238,49 @@ export function partial(out: string): string {
   return `${out}.${randomUUID()}`;
 }
 
-// FISH_SHARED_CACHE: objects shared between machines, in a directory or under an http(s) base URL
+// FISH_SHARED_CACHE: objects shared between machines, in a directory or under an https base URL
 // that answers GET and PUT. The local cache stays first: the store is read for an object the local
 // cache lacks, and written with each object built here. Each object sits beside `<name>.sha256`,
 // its SHA-256 in hex, which a fetched object must match before it is used, so a torn upload or a
 // corrupted file is built again rather than linked. The digest catches corruption, not a store
 // that rewrites both files.
+const SHARED_CACHE_WARNED = new Lock<{ warned: boolean }>({ warned: false });
+
+function allowInsecureSharedHttp(): boolean {
+  return process.env.FISH_SHARED_CACHE_ALLOW_HTTP === "1";
+}
+
+/** @throws {Error} */
 function sharedStore(): string | undefined {
   const given = process.env.FISH_SHARED_CACHE;
-  return given === undefined || given === ""
-    ? undefined
-    : given.replace(/\/+$/, "");
+  if (given === undefined || given === "") return undefined;
+  const store = given.replace(/\/+$/, "");
+  if (store.startsWith("http://") && !allowInsecureSharedHttp())
+    throw new Error(
+      "FISH_SHARED_CACHE refuses plaintext http:// URLs because fetched objects are linked directly; use https://, or set FISH_SHARED_CACHE_ALLOW_HTTP=1 to allow http://",
+    );
+  return store;
 }
 
 const isHttp = (store: string): boolean =>
   store.startsWith("http://") || store.startsWith("https://");
+
+function warnRemoteSharedCache(store: string): void {
+  const first = SHARED_CACHE_WARNED.update((state): boolean => {
+    if (state.warned) return false;
+    state.warned = true;
+    return true;
+  });
+  if (!first) return;
+  if (store.startsWith("http://"))
+    console.error(
+      `warning: linking native objects over plaintext http:// from FISH_SHARED_CACHE (${store}); only use a trusted cache`,
+    );
+  else
+    console.error(
+      `warning: linking native objects from remote FISH_SHARED_CACHE (${store}); only use a cache you trust`,
+    );
+}
 
 // What a fetch from the store found: the object, none, or a store that can't be reached, which a
 // build stops asking.
@@ -265,11 +293,14 @@ function curl(args: string[]): string {
     throw new Error(
       "FISH_SHARED_CACHE names a URL, which needs the curl command; install curl",
     );
+  const protos = allowInsecureSharedHttp() ? "=https,http" : "=https";
   const got = spawnSync("curl", [
     "-q",
     "--silent",
     "--proto",
-    "=https,http",
+    protos,
+    "--proto-redir",
+    protos,
     "--max-time",
     "120",
     "--write-out",
@@ -290,6 +321,7 @@ export function fromShared(out: string): Shared {
   try {
     let digest = "";
     if (isHttp(store!)) {
+      warnRemoteSharedCache(store!);
       const code = curl(["-o", temp, "--", `${store!}/${name}`]);
       if (code === "404") return "miss";
       if (code !== "200") {

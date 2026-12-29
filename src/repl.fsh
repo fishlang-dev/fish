@@ -136,6 +136,55 @@ const DECLARATIONS = [
   "exportAssign",
 ];
 
+// Strips trailing whitespace and trailing line or block comments outside strings and templates.
+function stripTrailingComments(text: string): string {
+  let open: string[] = [];
+  const length = text.length as i64;
+  let i: i64 = 0;
+  let lastCode: i64 = 0;
+  while (i < length) {
+    const c = text.slice(i, i + 1);
+    const two = text.slice(i, i + 2);
+    const top = open.length > 0 ? open[open.length - 1] : "";
+    if (top === "'" || top === '"') {
+      if (c === "\\") i++;
+      else if (c === top || c === "\n") open.pop();
+      lastCode = i + 1;
+    } else if (top === "`") {
+      if (c === "\\") i++;
+      else if (c === "`") open.pop();
+      else if (two === "${") {
+        open.push("}");
+        i++;
+      }
+      lastCode = i + 1;
+    } else if (top === "*/") {
+      if (two === "*/") {
+        open.pop();
+        i++;
+      }
+    } else if (two === "//") {
+      while (i < length && text.slice(i, i + 1) !== "\n") i++;
+    } else if (two === "/*") {
+      open.push("*/");
+      i++;
+    } else if (c === "'" || c === '"' || c === "`") {
+      open.push(c);
+      lastCode = i + 1;
+    } else if (c === "{" && open.length > 0) {
+      open.push("}");
+      lastCode = i + 1;
+    } else if (c === "}" && top === "}") {
+      open.pop();
+      lastCode = i + 1;
+    } else if (c !== " " && c !== "\t" && c !== "\r" && c !== "\n") {
+      lastCode = i + 1;
+    }
+    i++;
+  }
+  return text.slice(0, lastCode);
+}
+
 // A line's statements, each as its own text.
 /** @throws {CompileError} */
 export function entries(text: string): Entry[] {
@@ -143,13 +192,13 @@ export function entries(text: string): Entry[] {
   const list = parse(text, { last: 0 });
   for (let k: usize = 0; k < list.length; k++) {
     const s: Ref<Stmt> = list[k];
-    // A statement's own span can leave out the brackets around it, so its text runs to the next.
-    let piece = text
-      .slice(
-        s.start as i64,
-        k + 1 < list.length ? (list[k + 1].start as i64) : (text.length as i64),
-      )
-      .trim();
+    // A statement's own span can leave out the brackets around it, so its text runs to the next;
+    // strip trailing comments only from the tail past s.end so tokens inside the statement (such
+    // as regex literals) are never truncated.
+    const rawEnd =
+      k + 1 < list.length ? (list[k + 1].start as i64) : (text.length as i64);
+    const tail = stripTrailingComments(text.slice(s.end as i64, rawEnd));
+    let piece = (text.slice(s.start as i64, s.end as i64) + tail).trim();
     while (piece.endsWith(";"))
       piece = piece.slice(0, (piece.length as i64) - 1).trim();
     const awaits = holdsPause({
