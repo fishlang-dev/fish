@@ -1312,6 +1312,11 @@ class Interpreter<H extends ComptimeHost> {
         p.at,
       );
     const keeps = this.host.tables.typing.field(self.type, p.name)?.type;
+    if (keeps === undefined)
+      this.panic(
+        `cannot set '${p.name}' through a Dyn: '${this.host.tables.typing.show(self.type)}' leaves it out`,
+        p.at,
+      );
     const given = retag(this.host.tables.typing, v, p.through, keeps);
     const at = this.extend(p.self, { kind: "field", name: p.name });
     this.write(at, given);

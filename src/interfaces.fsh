@@ -374,7 +374,24 @@ function check(
       }
       continue;
     }
-    if (own === undefined || (own.access ?? "public") !== "public")
+    if (own === undefined || (own.access ?? "public") !== "public") {
+      if (
+        own === undefined &&
+        f.optional !== undefined &&
+        getter === undefined &&
+        t !== undefined &&
+        ((t.kind === "object" && !members.typingView().isTuple(type)) ||
+          t.kind === "class")
+      ) {
+        const arenasAfter = members.arenas();
+        if (
+          c === undefined ||
+          (methodFor(arenasAfter, c, f.name) === undefined &&
+            accessorId(arenasAfter, arenasAfter.classOf(c), "setters", f.name) ===
+              undefined)
+        )
+          continue;
+      }
       return missing(
         members.typing(),
         type,
@@ -382,6 +399,7 @@ function check(
         "expr.missingProperty",
         f.name,
       );
+    }
     if (!members.typing().fits(own.type, f.type))
       return `types of property '${f.name}' are incompatible`;
   }
