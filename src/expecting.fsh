@@ -71,6 +71,7 @@ import { unsupported } from "./unsupported.fsh";
 import type {
   BodyId,
   ClassId,
+  DynField,
   LocalId,
   Local,
   Body,
@@ -2798,6 +2799,22 @@ export class Expecting<C extends Context> {
           p.end,
         );
     }
+    let wanted: DynField[] = [];
+    for (let i: usize = 0; i < p.props.length; i++) {
+      const val: Ref<Pattern> = p.props[i]!.value;
+      wanted.push({
+        name: keys[i]!,
+        literal: val.kind === "literal" ? literalOf(val.value) : undefined,
+      });
+    }
+    for (const m of members)
+      testsDyns(
+        this.ctx,
+        m,
+        { fields: wanted.map((w) => ({ ...w })) },
+        "expr.objectPatternDynHeld",
+        { start: p.start, end: p.end },
+      );
     let cantMove = noMove || shapes.length > 1;
     if (!cantMove && shapes.length === 1) {
       const lowShape = this.ctx.tables().typing.lower(shapes[0]!);

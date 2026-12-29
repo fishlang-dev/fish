@@ -477,6 +477,27 @@ function main() {
   console.log(name(new Named()), name(shape()));
   console.log(given(new Named()), given(shape()));
 }
+// case: dyn_object_pattern_held_class
+// error: a 'Dyn<Sh>' keeps no record of the fields its value adds beyond the interface, so an object pattern can't test it; add a method to the interface that says
+interface Sh {
+  area(): i64;
+}
+class Q {
+  q: i64 = 7;
+  area(): i64 {
+    return 1;
+  }
+}
+function pick(v: Dyn<Sh> | Q | null): i64 {
+  return match (v) {
+    case { q } => q,
+    case _ => 0,
+  };
+}
+function main() {
+  const d: Dyn<Sh> = new Q();
+  console.log(pick(d));
+}
 // case: dyn_interface_result
 // error: 'make' returns the interface type 'Shape', which each type implementing 'Factory' gives its own way, so a Dyn can't call it; have it return 'Dyn<Shape>'
 interface Shape {
