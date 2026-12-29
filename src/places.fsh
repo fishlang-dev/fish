@@ -924,7 +924,12 @@ export class Places<I extends Instance> {
     const read = this.typeOf(at);
     if (at.kind === "member" && this.typing.holdsRecursive(read)) {
       const stored = this.stored(at);
-      if (this.typing.rebuilds(stored, read)) return undefined;
+      const declared = this.instance.narrowedFields?.get(at);
+      if (
+        this.typing.remakes(stored, read) ||
+        (declared !== undefined && this.typing.remakes(stored, declared))
+      )
+        return undefined;
     }
     return at;
   }
@@ -1079,6 +1084,100 @@ export class Places<I extends Instance> {
       }
     }
     return false;
+  }
+
+  // Whether a field lives in a place whose holder is read as a copy in new blocks, so that it is read
+  // from the place. Undefined when a holder is no place, or is stored without the field read from it,
+  // which is then in the copy alone. `unwraps` is as `lendable` takes it.
+  partOfRemade(
+    this: Mut<this>,
+    given: Ref<Expr>,
+    unwraps: boolean,
+  ): boolean | undefined {
+    const e = this.seenThrough(given);
+    if (e.kind !== "member" || this.instance.calls.has(e)) {
+      if (this.lendable(e, true, unwraps)) return false;
+      // A reference a call gives points at a place.
+      const gives = this.instance.types.get(e);
+      return e.kind === "call" && this.typing.kindOf(gives) === "ref"
+        ? false
+        : undefined;
+    }
+    if (
+      e.optional ||
+      !this.instance.types.has(e.object) ||
+      this.instance.copiesOut.has(e)
+    )
+      return undefined;
+    // What stores the holder is asked first: where some type has no such field, asking what is
+    // stored there is an error.
+    const above = this.partOfRemade(e.object, unwraps);
+    if (above === undefined) return undefined;
+    const [held, read] = [this.stored(e.object), this.typeOf(e.object)];
+    const pointed = this.typing.kindOf(held) === "ref";
+    if (pointed !== (this.typing.kindOf(read) === "ref")) return undefined;
+    const whole = this.typing.unfold(this.referent(held));
+    const kept =
+      this.typing.kindOf(whole) === "union"
+        ? sharedPlace(this.typing, whole, e.name)
+        : hasFields(this.typing, whole)
+          ? this.typing.field(whole as ObjectType, e.name)?.type
+          : undefined;
+    if (kept === undefined) return undefined;
+    // Below a reference, only what it points at counts.
+    if (above && !pointed) return true;
+    // A holder a check narrowed is read as its declared type first.
+    const holder = this.seenThrough(e.object);
+    const declared = this.instance.narrowedFields?.get(holder);
+    const from = this.referent(held);
+    const to = this.referent(read);
+    return (
+      this.typing.makesBlocks(from, to) ||
+      (declared !== undefined &&
+        this.typing.makesBlocks(from, this.referent(declared)))
+    );
+  }
+
+  // Whether what is read out of `given` is in a copy codegen makes in new blocks, which the next
+  // read there replaces, rather than in the place it was copied from.
+  inRemade(this: Mut<this>, given: Ref<Expr>): boolean {
+    const e = this.seenThrough(given);
+    if (!this.instance.types.has(e)) return false;
+    const read = this.typeOf(e);
+    if (this.opens(e)) {
+      const inner = readsFrom(e);
+      if (this.inRemade(inner)) return true;
+      if (!this.instance.types.has(inner)) return false;
+      const from = this.typeOf(inner);
+      return this.copiesBlocks(from, read);
+    }
+    if (e.kind === "index") {
+      if (this.inRemade(e.object)) return true;
+      const held = this.placeType(e);
+      return this.copiesBlocks(held, read);
+    }
+    if (e.kind !== "member" || this.instance.calls.has(e)) return false;
+    // A reference read out of a copy points where it always did.
+    if (
+      this.typing.kindOf(read) !== "ref" &&
+      this.inRemade(e.object) &&
+      this.partOfRemade(e, false) !== true
+    )
+      return true;
+    const declared = this.instance.narrowedFields?.get(e);
+    const stored = this.stored(e);
+    return (
+      this.copiesBlocks(stored, read) ||
+      (declared !== undefined && this.copiesBlocks(stored, declared))
+    );
+  }
+
+  private copiesBlocks(this: Mut<this>, from: Type, to: Type): boolean {
+    return this.typing.makesBlocks(
+      this.referent(from),
+      this.referent(to),
+      false,
+    );
   }
 
   // Whether an expression names somewhere a value lives: a variable, `this`, or a field of one,

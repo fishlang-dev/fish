@@ -38,7 +38,7 @@ import {
   isNumeric,
   type Type,
 } from "./typing.fsh";
-import { heldAsSeveral, membersOf, sharedPlace } from "./places.fsh";
+import { heldAsSeveral, membersOf, partOf, sharedPlace } from "./places.fsh";
 import { bodyWritten, isDyn, MATH_CONSTANTS, REGEX_FLAGS } from "./context.fsh";
 import {
   COMPARISON,
@@ -1540,7 +1540,7 @@ export class Evaluation<H extends CodegenHost> {
       if (box !== undefined) return this.host.convert(at, box, type!);
       const v = this.host.temp();
       this.host.emit(`${v} = load ${this.host.llvm(element)}, ptr ${at}`);
-      const copy = this.transfers().readRebuilt(v, element, type!);
+      const copy = this.transfers().readRebuilt(e, v, element, type!);
       return copy ?? this.host.convert(v, element, type!);
     }
     const s = this.transfers().operandBefore(e.object, e.index);
@@ -1802,6 +1802,17 @@ export class Evaluation<H extends CodegenHost> {
     const root = this.host.places().root(eGiven, unwrapping);
     const unwraps = unwrapping && this.unwrapsInPlace(root);
     return this.host.places().lendable(eGiven, unwrapping, unwraps);
+  }
+
+  // Whether a field is read from its place, though its holder is read as a copy in new blocks. What
+  // was worked out ahead may no longer be what the place holds.
+  partOfRemade(this: Mut<this>, given: Ref<Expr>): boolean {
+    let e: Ref<Expr> = this.host.places().seenThrough(given);
+    while (e.kind === "member" && !this.host.known.has(e))
+      e = this.host.places().seenThrough(partOf(e));
+    if (this.host.known.has(e)) return false;
+    const unwraps = this.unwrapsInPlace(e);
+    return this.host.places().partOfRemade(given, unwraps) === true;
   }
 
   // The type a place is stored as. Read through a type parameter's bound, a field may have a

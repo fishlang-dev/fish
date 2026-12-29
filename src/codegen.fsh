@@ -379,6 +379,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // are evaluated, since code they emit may compare too.
   floats: FloatEquality;
   lending = false;
+  framing = false;
+  // Fields read only to look at, whose value nothing will drop or keep.
+  private looked = new Set<usize>();
+  // Those of them whose value nothing keeps past the statement.
+  private finished = new Set<usize>();
   reading = false;
   // While an expression lent as a copy across a pause is evaluated: the frame field of the buffer
   // that keeps the copy, what has taken it, the words it holds, and the last copy made from the
@@ -1005,6 +1010,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         this.numbered = new Map();
         this.block = "entry";
         this.pending = [];
+        this.looked.clear();
+        this.finished.clear();
         this.floor = 0;
         this.reserved.clear();
         this.scopes = [{ transient: false, held: [] }];
@@ -2059,9 +2066,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     e: Ref<Expr>,
     guarded: boolean,
   ): string {
-    return guarded && e.kind === "binary" && x.id === e.left.id
-      ? this.transfers().operandBefore(x, e.right)
-      : this.value(x, false);
+    if (guarded && e.kind === "binary" && x.id === e.left.id) {
+      if (!this.writes(e.right)) this.looksAt(x, true);
+      return this.transfers().operandBefore(x, e.right);
+    }
+    this.looksAt(x, true);
+    return this.value(x, false);
   }
 
   deep(
@@ -4172,7 +4182,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         this.emit(`store ${this.llvm(from)} ${found}, ptr ${at}`);
         return this.conversions().lend(at, from, held);
       }
-      if (this.evaluation().lendable(object, true)) {
+      if (
+        this.evaluation().lendable(object, true) ||
+        this.partOfRemade(object)
+      ) {
         const stored = this.evaluation().stored(object);
         if (
           this.tables.typing.lower(stored) === this.tables.typing.lower(held)
@@ -4746,7 +4759,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       if (this.arrays().fresh(e) && !this.known.has(e))
         this.pending.push({ v: from, type });
       const made = this.transfers().rebuiltAs(from, type, to);
-      if (!consume) this.pending.push({ v: made, type: to });
+      if (!consume) this.transfers().keepMade(e, made, to);
       return made;
     }
     // Read as a union that keeps it behind a pointer, a value a place holds is pointed at there.
@@ -5173,7 +5186,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       return this.conversions().lend(pointer, this.referent(given), to);
     }
     let direct = false;
-    if (this.evaluation().lendable(e, true)) {
+    // A field of a holder read as a copy in new blocks is lent from its own place, not the copy.
+    if (this.evaluation().lendable(e, true) || this.partOfRemade(e)) {
       const held = this.evaluation().stored(e);
       direct =
         held === to ||
@@ -5259,7 +5273,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     // whole body owns, since a name bound to it outlives the statement.
     if (this.evaluation().lendable(e, true)) {
       const stored = this.evaluation().stored(e);
-      if (this.transfers().rebuilds(stored, get2)) {
+      if (this.transfers().remakes(stored, get2)) {
         const place = this.evaluation().address(e);
         const v = this.temp();
         this.emit(`${v} = load ${this.llvm(stored)}, ptr ${place}`);
@@ -5268,6 +5282,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         return slot;
       }
     }
+    if (!mutable) this.looksAt(e, false);
     let made = this.evaluate(e);
     let fresh =
       this.arrays().fresh(e) || (shares && this.arrays().madeFresh(e));
@@ -5356,9 +5371,62 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   // `v` as a `to` nothing will drop, so the blocks codegen alone makes for it are in the frame.
   lentConvert(this: Mut<this>, v: string, from: Type, to: Type): string {
+    const lending = this.lending;
     this.lending = true;
     const lent = this.convert(v, from, to);
-    this.lending = false;
+    this.lending = lending;
+    return lent;
+  }
+
+  // Says `given` is evaluated next only to be looked at. Where a field of it is read as a type that
+  // puts it in new blocks, and `remakes` makes no copy to drop, they go in the frame, since nothing
+  // would free them. `finished` says nothing keeps any of it past the statement, so a copy made for
+  // it goes then.
+  looksAt(this: Mut<this>, given: Ref<Expr>, finished: boolean): void {
+    if (this.keeping !== undefined) return;
+    let read: Ref<Expr> = bare(given);
+    while (
+      (read.kind === "nonNull" || read.kind === "as") &&
+      !this.coerced(readsFrom(read))
+    )
+      read = bare(readsFrom(read));
+    const e: Ref<Expr> = read;
+    if (e.kind !== "member" || this.called(e) || !this.typed(e)) return;
+    const type = this.typeAt(e)!;
+    if (!this.tables.typing.holdsRecursive(type)) return;
+    this.looked.add(e.id);
+    if (finished) this.finished.add(e.id);
+    // So is what it is read out of, which a chain of links reads as a copy too.
+    this.looksAt(e.object, false);
+  }
+
+  // Whether what `e` reads is done with when the statement ends, when `looksAt` said so.
+  finishes(this: Mut<this>, e: Ref<Expr>): boolean {
+    this.looked.delete(e.id);
+    return this.finished.delete(e.id);
+  }
+
+  // `v`, a field held as a `from`, as the `to` it is looked at as, when `looksAt` said so.
+  lookedAt(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    v: string,
+    from: Type,
+    to: Type,
+  ): string | undefined {
+    if (
+      !this.looked.delete(e.id) ||
+      !this.tables.typing.makesBlocks(from, to, false)
+    )
+      return undefined;
+    return this.framedAs(v, from, to);
+  }
+
+  // `v` as a `to` nothing will drop or keep, all the blocks made for it in the frame.
+  framedAs(this: Mut<this>, v: string, from: Type, to: Type): string {
+    this.framing = true;
+    const lent = this.lentConvert(v, from, to);
+    this.framing = false;
     return lent;
   }
 
@@ -5955,6 +6023,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   inPayload(this: Mut<this>, e: Ref<Expr>): boolean {
     return this.evaluation().inPayload(e);
+  }
+
+  partOfRemade(this: Mut<this>, given: Ref<Expr>): boolean {
+    return this.evaluation().partOfRemade(given);
   }
 
   lendable(this: Mut<this>, eGiven: Ref<Expr>, unwrapping: boolean): boolean {
