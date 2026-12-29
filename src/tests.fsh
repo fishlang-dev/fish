@@ -2152,7 +2152,7 @@ export async function runTests(
       } catch (e) {
         done[at] = {
           passed: false,
-          output: `the test couldn't be run: ${e instanceof Error ? e.message : (e as IoError).message}\n`,
+          output: `the test couldn't be run: ${e.message}\n`,
         };
       }
     }
