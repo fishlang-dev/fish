@@ -200,3 +200,41 @@ function main() {
   let k: K = [new Map()];
   console.log(empty, m.size, k.length);
 }
+// case: recursive_alias_nested_containers_outside
+// expect: 2 1 1
+type T = {
+  name: string;
+  opts: (X | null)[];
+  pairs: [string, X][];
+  byName: Map<string, X | null>;
+};
+type X = T;
+
+function leaf(name: string): X {
+  return { name, opts: [], pairs: [], byName: new Map() };
+}
+
+function main() {
+  const opts: (X | null)[] = [leaf("a"), null];
+  const pairs: [string, X][] = [["k", leaf("b")]];
+  let byName = new Map<string, X | null>();
+  byName.set("c", leaf("c"));
+  const root: T = { name: "root", opts, pairs, byName };
+  console.log(root.opts.length, root.pairs.length, root.byName.size);
+}
+// case: recursive_alias_box_container_diagnostic
+// error: behind a recursive pointer
+class Box<V> {
+  v: V;
+  constructor(v: V) {
+    this.v = v;
+  }
+}
+type T = { name: string; b: Box<X | null> | null };
+type X = T;
+
+function main() {
+  const b: Box<X | null> = new Box<X | null>(null);
+  const root: T = { name: "root", b };
+  console.log(root.name);
+}

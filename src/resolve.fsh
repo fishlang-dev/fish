@@ -1526,7 +1526,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         members.push(this.member(m));
         at.push({ start: m.start, end: m.end });
       }
-      return this.host.tables.typing.objectType(fields(members, at));
+      return this.host.tables.typing.objectType(fields(members, at), true);
     }
     if (t.kind === "literal") return this.literal(t.value);
     if (t.kind === "union") return this.union(t.types);
@@ -2078,7 +2078,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
             shape as Exclude<Type, string>,
           );
           for (const f of record.fields) fields.push(copyField(f));
-          given.push(this.host.tables.typing.objectType(fields));
+          given.push(this.host.tables.typing.objectType(fields, true));
         }
         const made = this.typeFns().utility(t.name, given, spanOf(t), argAt);
         const r = this.recOf(made);
@@ -2672,7 +2672,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const record1 = this.host.tables.typing.rec(s as Exclude<Type, string>);
       for (const f of record1.fields) copied.push(copyField(f));
       const ordered = this.host.tables.typing.inDeclaredOrder(s, copied);
-      objects.push(this.host.tables.typing.objectType(ordered));
+      objects.push(this.host.tables.typing.objectType(ordered, true));
     }
     let fields = objects[0]!;
     for (let k: usize = 1; k < objects.length; k++)
@@ -3752,7 +3752,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         fields.push(field);
       }
     }
-    return this.host.tables.typing.objectType(fields);
+    return this.host.tables.typing.objectType(fields, true);
   }
 
   // A field a homomorphic mapped type keeps optional: its null is the one `?` added unless the
@@ -4490,7 +4490,7 @@ function merged(
       field.optional = f.optional;
     fields[i] = field;
   }
-  return typing.objectType(fields);
+  return typing.objectType(fields, true);
 }
 
 // A type, when it is an object type.
