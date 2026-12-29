@@ -95,7 +95,7 @@ async function reader(s: shared<{ rw: RwLock<i64>; inside: Atomic<i64> }>): Prom
   await yieldNow();
   return s.rw.read((v) => {
     s.inside.add(1);
-    for (let i = 0; i < 2000000000 && s.inside.load() < 2; i++) {}
+    for (let i = 0; i < 2000 && s.inside.load() < 2; i++) Bun.sleepSync(1);
     return s.inside.load() >= 2;
   });
 }
@@ -209,4 +209,28 @@ function main() {
     w += 1;
   }));
   console.log(ran);
+}
+// case: rwlock_update_in_update
+// panic: this lock is already held by a `read` or an `update` running here
+function main() {
+  const rw = new RwLock(0);
+  rw.update((v) => {
+    rw.update((w) => { w += 1; });
+  });
+}
+// case: rwlock_update_poisoned
+// expect: writer index out of bounds: the len is 1 but the index is 3
+// panic: a task panicked while holding this lock, so the value it guards may be half changed
+async function poison(s: shared<{ rw: RwLock<i64> }>): Promise<void> {
+  await yieldNow();
+  s.rw.update((v) => { const xs = [1]; v = xs[3]; });
+}
+async function main() {
+  const s = shared({ rw: new RwLock(0) });
+  try {
+    await spawn(poison(s.clone())).join();
+  } catch (e) {
+    console.log("writer", e.message);
+  }
+  s.rw.update((v) => { v += 1; });
 }

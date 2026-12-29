@@ -57,10 +57,18 @@ async function main(): Promise<void> {
 // case: fs_sync_in_async
 // expect: true fish
 // The blocking calls work inside async functions.
-import { writeFileSync, readFileSync, existsSync } from "node:fs";
+import { writeFileSync, readFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 async function main(): Promise<void> throws IoError {
-  writeFileSync("/tmp/fish-sync-in-async.txt", "fish");
-  console.log(existsSync("/tmp/fish-sync-in-async.txt"), readFileSync("/tmp/fish-sync-in-async.txt", "utf8"));
+  const dir = mkdtempSync(join(tmpdir(), "fish-sync-in-async-"));
+  const file = join(dir, "sync.txt");
+  try {
+    writeFileSync(file, "fish");
+    console.log(existsSync(file), readFileSync(file, "utf8"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 // case: fs_sync_unknown_member
 // error: 'std:fs' has no export named 'watchFile'

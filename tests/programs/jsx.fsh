@@ -292,3 +292,29 @@ function main() {
   console.log(<p class="anything at all">x</p>.toString());
   console.log("[" + Html.stylesheet() + "]");
 }
+// case: jsx_dynamic_escaping_and_html
+// expect: <p title="a&quot;b&#39;c">&lt;x&gt; &amp; &quot;y&quot; &#39;z&#39;</p>
+// expect: <p><em>raw</em></p>
+// Dynamic attributes escape double and single quotes, string-literal interpolations are escaped,
+// and new Html(...) inserts trusted raw markup.
+function main() {
+  const attr = 'a"b\'c';
+  console.log(<p title={attr}>{"<x> & \"y\" 'z'"}</p>.toString());
+  const raw = new Html("<em>raw</em>");
+  console.log(<p>{raw}</p>.toString());
+}
+// case: jsx_component_spread_and_shorthand
+// expect: <div class="card on" data-extra="ok"><h2>News</h2><p>body</p></div>
+// expect: <div class="card" data-extra=""><h2>Plain</h2></div>
+// A component accepts spread props and shorthand boolean props (equivalent to prop={true}).
+type CardProps = { title: string; active: boolean; extra?: string; children?: Html };
+function Card(props: CardProps): Html {
+  const cls = props.active ? "card on" : "card";
+  return <div class={cls} data-extra={props.extra ?? ""}><h2>{props.title}</h2>{props.children}</div>;
+}
+function main() {
+  const base = { title: "News", extra: "ok" };
+  console.log(<Card {...base} active><p>body</p></Card>.toString());
+  const plain = { title: "Plain", active: false };
+  console.log(<Card {...plain} />.toString());
+}

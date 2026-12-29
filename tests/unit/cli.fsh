@@ -2212,3 +2212,35 @@ test("a program's file named as std's modules are is none of them", () => {
   assert(plain.code === 0 && plain.out === "3\n", plain.err);
   removed(dir);
 });
+
+test(
+  "fishc build --emit-llvm --panic=abort emits no invoke or landingpad instructions",
+  () => {
+    const root = scratch("fish-cli-abort-ir-");
+    const at = dir(root, "abort-ir", [
+      [
+        "main.fsh",
+        'function work(n: i64): string {\n  const s = "a" + n;\n  return s + "!";\n}\nfunction main() {\n  const keep = "k" + 1;\n  console.log(work(2), keep);\n}\n',
+      ],
+    ]);
+    const unwind = fishcIn(at, ["build", "main.fsh", "--emit-llvm"]);
+    assert(unwind.code === 0, `unwind emit exited with ${unwind.code}: ${unwind.err}`);
+    assert(
+      unwind.out.includes("landingpad") && unwind.out.includes("invoke "),
+      "expected default unwind IR to contain invoke and landingpad",
+    );
+    const aborted = fishcIn(at, [
+      "build",
+      "main.fsh",
+      "--emit-llvm",
+      "--panic=abort",
+    ]);
+    assert(aborted.code === 0, `abort emit exited with ${aborted.code}: ${aborted.err}`);
+    assert(
+      !aborted.out.includes("landingpad") && !aborted.out.includes("invoke "),
+      "expected --panic=abort IR to contain no invoke or landingpad",
+    );
+    removed(root);
+  },
+  { timeout: 30_000 },
+);

@@ -81,7 +81,7 @@ function main(): void throws JwtError {
 // reference implementation's tests and scrypt from Python's hashlib; a malformed hash refused.
 // expect: $argon2id$v=19$m=19456,t=2,p=1$ 22 43
 // expect: true false
-// expect: true false
+// expect: true false false
 // expect: true false
 // expect: the hash isn't an argon2id or scrypt PHC string
 // expect: the argon2id hash's parameters are out of range
@@ -97,7 +97,9 @@ async function main(): Promise<void> throws PasswordError {
   const reference = "$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc";
   const a = await verifyPassword("password", reference);
   const b = await verifyPassword("Password", reference);
-  console.log(a, b);
+  const firstBad = "$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$DTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc";
+  const firstNo = await verifyPassword("password", firstBad);
+  console.log(a, b, firstNo);
   const scrypt = "$scrypt$ln=14,r=8,p=1$c2FsdHNhbHRzYWx0c2FsdA$5JKn5olKLcgKz87v9U92hFmVFTMZ+VhsM3rYatizw04";
   const c = await verifyPassword("hunter2", scrypt);
   const d = await verifyPassword("hunter", scrypt);
@@ -139,6 +141,7 @@ function main(): void throws PasswordError {
 // expect: 401 Basic realm="admin area", charset="UTF-8"
 // expect: 200 bob member
 // expect: 401 Basic realm="admin area", charset="UTF-8"
+// expect: 401 null
 // expect: 401 null
 // expect: 200 svc member
 // expect: 200 svc member
@@ -210,6 +213,7 @@ async function main(): Promise<void> {
   keyed.get("/me", me);
   const k = testClient(keyed);
   await ask(k, "/me", "", "");
+  await ask(k, "/me", "x-api-key", "wrong");
   await ask(k, "/me", "x-api-key", "k1");
   await ask(k, "/me?key=k1", "", "");
   let open = new Router();

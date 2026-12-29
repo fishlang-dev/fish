@@ -74,11 +74,12 @@ async function main() {
 async function main() {
   const sem = new Semaphore(2);
   const before = sem.available();
+  let during: i64 = -1;
   {
     const permit = await sem.acquire();
-    const during = sem.available();
-    console.log(before, during, before);
+    during = sem.available();
   }
+  console.log(before, during, sem.available());
   const p1 = await sem.acquire();
   const p2 = await sem.acquire();
   console.log(sem.available());
@@ -86,25 +87,28 @@ async function main() {
 // case: semaphore_waiting_at_exit
 // expect: holding
 // expect: main done
-async function hold(sem: shared<{ gate: Semaphore }>): Promise<i64> {
+async function hold(sem: shared<{ gate: Semaphore; held: Channel<i64>; waiting: Channel<i64> }>): Promise<i64> {
   const permit = await sem.gate.acquire();
   console.log("holding");
+  await sem.held.send(1);
   await sleep(100000);
   return 1;
 }
 
-async function wait(sem: shared<{ gate: Semaphore }>): Promise<i64> {
-  await sleep(20);
+async function wait(sem: shared<{ gate: Semaphore; held: Channel<i64>; waiting: Channel<i64> }>): Promise<i64> {
+  await sem.held.receive();
+  await sem.waiting.send(1);
   const permit = await sem.gate.acquire();
   console.log("never");
   return 2;
 }
 
 async function main() {
-  const state = shared({ gate: new Semaphore(1) });
+  const state = shared({ gate: new Semaphore(1), held: new Channel<i64>(1), waiting: new Channel<i64>(1) });
   const a = spawn(hold(state.clone()));
   const b = spawn(wait(state.clone()));
-  await sleep(60);
+  await state.waiting.receive();
+  await yieldNow();
   console.log("main done");
 }
 // case: semaphore_many

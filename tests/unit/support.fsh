@@ -185,7 +185,7 @@ export function linear(n: usize, run: (size: usize) => void): void {
     if (round === 0 || done - half < large) large = done - half;
   }
   assert(
-    large * 10 < small * 32,
+    small === 0 || large * 10 < small * 32,
     `size ${2 * n} took ${large / 1000}ms and size ${n} took ${small / 1000}ms, over 3.2 times as long`,
   );
 }
