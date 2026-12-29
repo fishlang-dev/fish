@@ -1125,6 +1125,19 @@ export class Expecting<C extends Context> {
       } else if (SHEDDING.has(kindOf(this.typing(), lent) ?? ""))
         this.ctx.exprsState.wanted.setId(e.id, t);
     }
+    if (box === undefined && chooses(e)) {
+      const whole = this.typing().unfold(t);
+      const lent = isRefType(this.typing(), whole)
+        ? this.typing().unfold(this.typing().rec(whole).to)
+        : whole;
+      if (kindOf(this.typing(), lent) === "union") {
+        const numbers = membersOf(this.typing(), lent).filter((m) =>
+          isNumeric(m),
+        );
+        if (numbers.length === 1)
+          this.choicesCast(e, numbers[0]! as Numeric);
+      }
+    }
     if (e.kind === "conditional") {
       this.ctx.expect(e.then, t);
       this.ctx.expect(e.else, t);
@@ -4101,6 +4114,7 @@ export class Expecting<C extends Context> {
 // Whether a pattern takes no number out of what it is tried on, asking only what kind of value it is.
 function asksKind(p: Ref<Pattern>): boolean {
   if (p.kind === "wildcard") return true;
+  if (p.kind === "or") return p.patterns.every((q) => asksKind(q));
   if (p.kind !== "literal") return false;
   const kind = p.value.kind;
   return kind === "string" || kind === "bool" || kind === "null";

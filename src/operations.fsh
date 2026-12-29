@@ -70,6 +70,7 @@ import {
   literalKey,
   membersOf,
   numberConstant,
+  paramBound,
   placeName,
   propertyKey,
   pathIds,
@@ -2439,13 +2440,36 @@ export class Operations<C extends Context> {
     }
     // An Option of a reference takes a place to lend as its fallback, and an array or object
     // literal, `[]` among them, takes the shape of what the Option holds.
+    if (
+      !this.ctx.instance().concrete &&
+      isRefType(this.typing(), inner) &&
+      isRefType(this.typing(), fallback) &&
+      this.typing().rec(inner).mutable &&
+      this.typing().rec(fallback).mutable
+    ) {
+      const bound = paramBound(this.typing(), this.typing().rec(fallback).to);
+      if (
+        bound !== undefined &&
+        this.ctx.tables().typing.lower(bound) ===
+          this.ctx.tables().typing.lower(this.typing().rec(inner).to)
+      )
+        return inner;
+    }
     const to =
       this.ctx.tables().typing.fits(fallback, inner) ||
       this.adaptable(e.right, inner) ||
       this.shapeable(e.right, inner) ||
       (isRefType(this.typing(), inner) &&
         (this.ctx.tables().typing.fits(fallback, this.typing().rec(inner).to) ||
-          this.shapeable(e.right, this.typing().rec(inner).to)))
+          this.shapeable(e.right, this.typing().rec(inner).to) ||
+          (!this.typing().rec(inner).mutable &&
+            isRefType(this.typing(), fallback) &&
+            this.ctx
+              .tables()
+              .typing.fits(
+                this.typing().rec(fallback).to,
+                this.typing().rec(inner).to,
+              ))))
         ? inner
         : option;
     // A fallback of another type makes the union of the two, as TypeScript types it. A default
