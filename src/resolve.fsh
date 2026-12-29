@@ -399,18 +399,25 @@ function writesFunction(t: Ref<TypeNode>): boolean {
   return t.kind === "function";
 }
 
-// The literal string a written object type, or an intersection holding one, declares for `name`.
-function writtenLiteral(node: Ref<TypeNode>, name: string): string | undefined {
+// The literal value a written object type, or an intersection holding one, declares for `name`.
+function writtenLiteral(
+  node: Ref<TypeNode>,
+  name: string,
+): string | bigint | boolean | undefined {
   if (node.kind === "object") {
     for (const m of node.members) {
       if (
         m.kind === "property" &&
         m.name === name &&
         m.type !== undefined &&
-        m.type.kind === "literal" &&
-        m.type.value.kind === "string"
-      )
-        return m.type.value.value;
+        m.type.kind === "literal"
+      ) {
+        const v: Ref<Expr> = m.type.value;
+        if (v.kind === "string" || v.kind === "bool") return v.value;
+        if (v.kind === "int") return v.value;
+        if (v.kind === "unary" && v.op === "-" && v.operand.kind === "int")
+          return -v.operand.value;
+      }
     }
     return undefined;
   }
@@ -423,20 +430,19 @@ function writtenLiteral(node: Ref<TypeNode>, name: string): string | undefined {
   return undefined;
 }
 
-// The fields of an object type that hold a literal string, as `kind` in `{ kind: "block" }`.
+// The fields of an object type that hold a literal value, as `kind` in `{ kind: "block" }`.
 function literalFields(
   typing: Ref<Typing>,
   t: Type,
-): { name: string; value: string }[] {
+): { name: string; value: string | bigint | boolean }[] {
   if (typeof t === "string") return [];
   const r = typing.rec(t);
   if (r.kind !== "object") return [];
-  let found: { name: string; value: string }[] = [];
+  let found: { name: string; value: string | bigint | boolean }[] = [];
   for (const f of r.fields) {
     if (typeof f.type === "string") continue;
     const k = typing.rec(f.type);
-    if (k.kind === "literal" && typeof k.value === "string")
-      found.push({ name: f.name, value: k.value });
+    if (k.kind === "literal") found.push({ name: f.name, value: k.value });
   }
   return found;
 }
@@ -552,7 +558,10 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (typeof from === "string") return undefined;
     const r = this.host.tables.typing.rec(from);
     if (r.kind !== "recursive" || r.of !== "never") return undefined;
-    const alias = this.host.decls.aliases.get(r.name);
+    const aliasName =
+      this.host.resolverState.recursiveAliases.get(from as RecursiveType) ??
+      r.name;
+    const alias = this.host.decls.aliases.get(aliasName);
     if (alias === undefined) return undefined;
     const wanted = literalFields(this.host.tables.typing, to);
     let settled = wanted.length > 0;
@@ -3503,6 +3512,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         given,
       );
       this.host.resolverState.recursives.set(key, back);
+      this.host.resolverState.recursiveAliases.set(back, a.name);
       return back;
     }
     // A type that branches as it recurses grows exponentially, so the whole program's type

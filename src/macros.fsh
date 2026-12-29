@@ -54,7 +54,6 @@ import type { Type } from "./typing.fsh";
 import {
   dup,
   nextId,
-  nodeIdOf,
   NodeMap,
   renumberStmts,
   renumberTypeNode,
@@ -66,6 +65,7 @@ import {
   type Ids,
   type MacroSite,
 } from "./nodes.fsh";
+import { forEachChild } from "./walk.fsh";
 import {
   cloneClassMember,
   cloneExpr,
@@ -834,7 +834,8 @@ function derivedFrom(
       // A base's fields compare through the base's own `equals`.
       let parts: string[] =
         d.extends !== undefined ? ["super.equals(other)"] : [];
-      for (const f of fields) parts.push(`this.${f} === other.${f}`);
+      for (const f of fields)
+        parts.push(`${fieldAccess("this", f)} === ${fieldAccess("other", f)}`);
       const test = parts.length === 0 ? "true" : parts.join(" && ");
       let made = parse(
         `class X { equals(other: Ref<this>): boolean { return ${test}; } }`,
@@ -1411,7 +1412,7 @@ function compareMethod(
       ? "const base = super.compare(other); if (base !== 0) return base; "
       : "";
   for (const f of fieldNames(d.members))
-    body += `if (this.${f} < other.${f}) return -1; if (other.${f} < this.${f}) return 1; `;
+    body += `if (${fieldAccess("this", f)} < ${fieldAccess("other", f)}) return -1; if (${fieldAccess("other", f)} < ${fieldAccess("this", f)}) return 1; `;
   let made = parse(
     `class X { compare(other: Ref<this>): i64 { ${body}return 0; } }`,
     compilation.ids,
@@ -2188,117 +2189,337 @@ function firstName(s: Ref<Stmt>): string | undefined {
   return names.length > 0 ? names[0]! : undefined;
 }
 
+// Accessing `name` on `recv`, bracketing names that are not plain identifiers.
+function fieldAccess(recv: string, name: string): string {
+  return /^[A-Za-z_$][\w$]*$/.test(name)
+    ? `${recv}.${name}`
+    : `${recv}[${JSON.stringify(name)}]`;
+}
+
 // The names a statement uses from outside it, as values or types: those it doesn't bind itself.
 function freeNames(s: Ref<Stmt>): Set<string> {
   let used = new Set<string>();
-  let bound = new Set<string>();
   const top = declOf(s);
-  const topId = top.id;
-  walk({ of: "stmt", node: top }, (n) => {
-    const inner = nodeIdOf(n) !== (topId as i64);
-    noteNames(n, inner, used, bound);
-  });
-  for (const b of bound) used.delete(b);
+  collectFree({ of: "stmt", node: top }, false, new Set<string>(), used);
   return used;
 }
 
-// What one node of a statement uses and binds, for `freeNames`: names it reads, the names of the
-// declarations inside it, and the names its declarations, parameters and type parameters bind.
-function noteNames(
+function copyNames(names: Ref<Set<string>>): Set<string> {
+  let out = new Set<string>();
+  for (const n of names) out.add(n);
+  return out;
+}
+
+function collectPattern(
+  p: Ref<Pattern | undefined>,
+  scope: Mut<Set<string>>,
+  used: Mut<Set<string>>,
+): void {
+  if (p === undefined) return;
+  if (p.kind === "ident") {
+    scope.add(p.name);
+    return;
+  }
+  if (p.kind === "default") {
+    collectFree({ of: "expr", node: p.value }, true, scope, used);
+    collectPattern(p.target, scope, used);
+    return;
+  }
+  if (p.kind === "object") {
+    for (const x of p.props) {
+      if (typeof x.key !== "string")
+        collectFree({ of: "expr", node: x.key }, true, scope, used);
+      collectPattern(x.value, scope, used);
+    }
+    collectPattern(p.rest, scope, used);
+    return;
+  }
+  if (p.kind === "array") {
+    for (const x of p.elements) collectPattern(x, scope, used);
+    collectPattern(p.rest, scope, used);
+    return;
+  }
+  if (p.kind === "expr") {
+    collectFree({ of: "expr", node: p.expr }, true, scope, used);
+    return;
+  }
+  if (p.kind === "literal") {
+    collectFree({ of: "expr", node: p.value }, true, scope, used);
+    return;
+  }
+  if (p.kind === "range") {
+    collectFree({ of: "expr", node: p.low }, true, scope, used);
+    collectFree({ of: "expr", node: p.high }, true, scope, used);
+    return;
+  }
+  if (p.kind === "template") {
+    for (const h of p.holes) collectPattern(h, scope, used);
+    return;
+  }
+  if (p.kind === "regex") {
+    collectFree({ of: "expr", node: p.value }, true, scope, used);
+    for (const h of p.holes) collectPattern(h, scope, used);
+    return;
+  }
+  if (p.kind === "typed") {
+    collectFree({ of: "typeNode", node: p.type }, true, scope, used);
+    collectPattern(p.target, scope, used);
+    return;
+  }
+  if (p.kind === "at") {
+    collectPattern(p.target, scope, used);
+    collectPattern(p.pattern, scope, used);
+    return;
+  }
+  if (p.kind === "variant") {
+    const root = p.name.split(".")[0]!;
+    if (!scope.has(root)) used.add(root);
+    if (p.args !== undefined)
+      for (const a of p.args) collectPattern(a, scope, used);
+    return;
+  }
+  if (p.kind === "or") {
+    for (const alt of p.patterns) collectPattern(alt, scope, used);
+  }
+}
+
+function collectBlock(
+  stmts: Ref<Stmt[]>,
+  outer: Ref<Set<string>>,
+  used: Mut<Set<string>>,
+): void {
+  let scope = copyNames(outer);
+  for (const st of stmts) {
+    if (st.kind === "function" || st.kind === "typeAlias" || st.kind === "interface" || st.kind === "enum")
+      scope.add(st.name);
+    else if (st.kind === "class" && st.name !== undefined)
+      scope.add(st.name);
+  }
+  for (const st of stmts) {
+    if (st.kind === "let") {
+      for (const x of st.declarations) {
+        if (x.type !== undefined)
+          collectFree({ of: "typeNode", node: x.type }, true, scope, used);
+        if (x.init !== undefined)
+          collectFree({ of: "expr", node: x.init }, true, scope, used);
+        collectPattern(x.target, scope, used);
+      }
+      continue;
+    }
+    collectFree({ of: "stmt", node: st }, true, scope, used);
+  }
+}
+
+// Walks `n` with the lexical `scope` of names bound around it, recording free uses in `used`.
+function collectFree(
   n: AnyNode,
   inner: boolean,
+  scope: Ref<Set<string>>,
   used: Mut<Set<string>>,
-  bound: Mut<Set<string>>,
-) {
+): void {
+  if (n.of === "stmts") {
+    collectBlock(n.node, scope, used);
+    return;
+  }
   if (n.of === "expr") {
     const e = n.node;
-    if (e.kind === "ident") used.add(e.name.split(".")[0]!);
-    if (inner && e.kind === "function") {
-      const name = e.name;
-      if (name !== undefined) bound.add(name);
+    if (e.kind === "ident") {
+      const root = e.name.split(".")[0]!;
+      if (!scope.has(root)) used.add(root);
+      return;
     }
-    if (inner && e.kind === "class") {
-      const name = e.name;
-      if (name !== undefined) bound.add(name);
+    if (e.kind === "function" || e.kind === "arrow" || e.kind === "class") {
+      let sub = copyNames(scope);
+      if (inner && (e.kind === "function" || e.kind === "class")) {
+        const name = e.name;
+        if (name !== undefined) sub.add(name);
+      }
+      if (e.kind === "function" || e.kind === "arrow") {
+        bindParams(e.params, sub);
+        bindTypeParams(e.typeParams, sub);
+      } else bindTypeParams(e.typeParams, sub);
+      forEachChild(n, (c) => collectFree(c, true, sub, used));
+      return;
     }
-    if (e.kind === "function") {
-      bindParams(e.params, bound);
-      bindTypeParams(e.typeParams, bound);
-    }
-    if (e.kind === "arrow") {
-      bindParams(e.params, bound);
-      bindTypeParams(e.typeParams, bound);
-    }
-    if (e.kind === "class") bindTypeParams(e.typeParams, bound);
   } else if (n.of === "typeNode") {
     const t = n.node;
-    if (t.kind === "ref") used.add(t.name.split(".")[0]!);
+    if (t.kind === "ref") {
+      const root = t.name.split(".")[0]!;
+      if (!scope.has(root)) used.add(root);
+    }
     if (t.kind === "function") {
-      bindParams(t.params, bound);
-      bindTypeParams(t.typeParams, bound);
+      let sub = copyNames(scope);
+      bindParams(t.params, sub);
+      bindTypeParams(t.typeParams, sub);
+      forEachChild(n, (c) => collectFree(c, true, sub, used));
+      return;
     }
   } else if (n.of === "pattern") {
     const p = n.node;
-    if (p.kind === "ident" || p.kind === "variant")
-      used.add(p.name.split(".")[0]!);
+    if (p.kind === "ident" || p.kind === "variant") {
+      const root = p.name.split(".")[0]!;
+      if (!scope.has(root)) used.add(root);
+    }
   } else if (n.of === "stmt") {
     const d = n.node;
-    if (inner && d.kind === "class") {
-      const name = d.name;
-      if (name !== undefined) bound.add(name);
+    if (d.kind === "block") {
+      collectBlock(d.body, scope, used);
+      return;
     }
-    if (inner && d.kind === "let")
-      for (const x of d.declarations) bindPattern(x.target, bound);
-    if (d.kind === "function") {
-      if (inner) bound.add(d.name);
-      bindParams(d.params, bound);
-      bindTypeParams(d.typeParams, bound);
+    if (d.kind === "for") {
+      let sub = copyNames(scope);
+      if (d.init !== undefined) {
+        if (d.init.kind === "let") {
+          for (const x of d.init.declarations) {
+            if (x.type !== undefined)
+              collectFree({ of: "typeNode", node: x.type }, true, sub, used);
+            if (x.init !== undefined)
+              collectFree({ of: "expr", node: x.init }, true, sub, used);
+            collectPattern(x.target, sub, used);
+          }
+        } else collectFree({ of: "stmt", node: d.init }, true, sub, used);
+      }
+      if (d.test !== undefined)
+        collectFree({ of: "expr", node: d.test }, true, sub, used);
+      if (d.update !== undefined)
+        collectFree({ of: "expr", node: d.update }, true, sub, used);
+      collectBlock(d.body, sub, used);
+      return;
     }
-    if (d.kind === "class") bindTypeParams(d.typeParams, bound);
-    if (d.kind === "typeAlias") {
-      if (inner) bound.add(d.name);
-      bindTypeParams(d.typeParams, bound);
+    if (d.kind === "forOf" || d.kind === "forIn") {
+      collectFree({ of: "expr", node: d.right }, true, scope, used);
+      let sub = copyNames(scope);
+      if (d.left.kind === "let") {
+        for (const x of d.left.declarations) {
+          if (x.type !== undefined)
+            collectFree({ of: "typeNode", node: x.type }, true, sub, used);
+          collectPattern(x.target, sub, used);
+        }
+      } else {
+        forEachChild(n, (c) => {
+          if (c.of === "pattern") collectFree(c, true, scope, used);
+        });
+      }
+      collectBlock(d.body, sub, used);
+      return;
     }
-    if (d.kind === "interface") {
-      if (inner) bound.add(d.name);
-      bindTypeParams(d.typeParams, bound);
+    if (d.kind === "try") {
+      collectBlock(d.block, scope, used);
+      if (d.handler !== undefined) {
+        let sub = copyNames(scope);
+        if (d.paramType !== undefined)
+          collectFree({ of: "typeNode", node: d.paramType }, true, scope, used);
+        collectPattern(d.param, sub, used);
+        collectBlock(d.handler, sub, used);
+      }
+      if (d.finalizer !== undefined) collectBlock(d.finalizer, scope, used);
+      return;
     }
-    if (d.kind === "enum") {
-      if (inner) bound.add(d.name);
-      bindTypeParams(d.typeParams, bound);
+    if (d.kind === "switch") {
+      collectFree({ of: "expr", node: d.discriminant }, true, scope, used);
+      for (const c of d.cases) {
+        if (c.test !== undefined)
+          collectFree({ of: "expr", node: c.test }, true, scope, used);
+        collectBlock(c.body, scope, used);
+      }
+      return;
     }
-    if (d.kind === "try") bindPattern(d.param, bound);
+    if (
+      d.kind === "function" ||
+      d.kind === "class" ||
+      d.kind === "typeAlias" ||
+      d.kind === "interface" ||
+      d.kind === "enum"
+    ) {
+      let sub = copyNames(scope);
+      if (d.kind === "function") {
+        if (inner) sub.add(d.name);
+        bindParams(d.params, sub);
+        bindTypeParams(d.typeParams, sub);
+      } else if (d.kind === "class") {
+        if (inner && d.name !== undefined) sub.add(d.name);
+        bindTypeParams(d.typeParams, sub);
+      } else {
+        if (inner) sub.add(d.name);
+        bindTypeParams(d.typeParams, sub);
+      }
+      forEachChild(n, (c) => collectFree(c, true, sub, used));
+      return;
+    }
   } else if (n.of === "func") {
     const f = n.node;
-    if (inner) bound.add(f.name);
-    bindParams(f.params, bound);
-    bindTypeParams(f.typeParams, bound);
+    let sub = copyNames(scope);
+    if (inner) sub.add(f.name);
+    bindParams(f.params, sub);
+    bindTypeParams(f.typeParams, sub);
+    forEachChild(n, (c) => collectFree(c, true, sub, used));
+    return;
   } else if (n.of === "typeAlias") {
-    if (inner) bound.add(n.node.name);
-    bindTypeParams(n.node.typeParams, bound);
+    let sub = copyNames(scope);
+    if (inner) sub.add(n.node.name);
+    bindTypeParams(n.node.typeParams, sub);
+    forEachChild(n, (c) => collectFree(c, true, sub, used));
+    return;
   } else if (n.of === "interface") {
-    if (inner) bound.add(n.node.name);
-    bindTypeParams(n.node.typeParams, bound);
+    let sub = copyNames(scope);
+    if (inner) sub.add(n.node.name);
+    bindTypeParams(n.node.typeParams, sub);
+    forEachChild(n, (c) => collectFree(c, true, sub, used));
+    return;
   } else if (n.of === "classNode") {
-    bindTypeParams(n.node.typeParams, bound);
+    let sub = copyNames(scope);
+    bindTypeParams(n.node.typeParams, sub);
+    forEachChild(n, (c) => collectFree(c, true, sub, used));
+    return;
   } else if (n.of === "classMember") {
     const m = n.node;
     const params = memberParams(m);
-    if (params !== undefined) bindParams(params, bound);
-    if (m.kind === "method") bindTypeParams(m.typeParams, bound);
+    if (params !== undefined || m.kind === "method") {
+      let sub = copyNames(scope);
+      if (params !== undefined) bindParams(params, sub);
+      if (m.kind === "method") bindTypeParams(m.typeParams, sub);
+      forEachChild(n, (c) => collectFree(c, true, sub, used));
+      return;
+    }
   } else if (n.of === "typeMember") {
     const m = n.node;
     const params = typeMemberParams(m);
-    if (params !== undefined) bindParams(params, bound);
-    if (m.kind === "method") bindTypeParams(m.typeParams, bound);
-    if (m.kind === "call" || m.kind === "construct")
-      bindTypeParams(m.typeParams, bound);
+    if (
+      params !== undefined ||
+      m.kind === "method" ||
+      m.kind === "call" ||
+      m.kind === "construct"
+    ) {
+      let sub = copyNames(scope);
+      if (params !== undefined) bindParams(params, sub);
+      if (m.kind === "method" || m.kind === "call" || m.kind === "construct")
+        bindTypeParams(m.typeParams, sub);
+      forEachChild(n, (c) => collectFree(c, true, sub, used));
+      return;
+    }
+  } else if (n.of === "matchArm") {
+    let sub = copyNames(scope);
+    collectPattern(n.node.pattern, sub, used);
+    if (n.node.guard !== undefined)
+      collectFree({ of: "expr", node: n.node.guard! }, true, sub, used);
+    if (n.node.body.kind === "block")
+      collectBlock(n.node.body.body, sub, used);
+    else collectFree({ of: "expr", node: n.node.body }, true, sub, used);
+    return;
   } else if (n.of === "objectProp") {
     const p = n.node;
-    if (p.kind === "method") bindParams(p.params, bound);
-    if (p.kind === "get" || p.kind === "set") bindParams(p.params, bound);
-    if (p.kind === "method") bindTypeParams(p.typeParams, bound);
+    if (p.kind === "shorthand") {
+      const root = p.name.split(".")[0]!;
+      if (!scope.has(root)) used.add(root);
+    } else if (p.kind === "method" || p.kind === "get" || p.kind === "set") {
+      let sub = copyNames(scope);
+      bindParams(p.params, sub);
+      if (p.kind === "method") bindTypeParams(p.typeParams, sub);
+      forEachChild(n, (c) => collectFree(c, true, sub, used));
+      return;
+    }
   }
+  forEachChild(n, (c) => collectFree(c, true, scope, used));
 }
 
 // A type member's parameters, for the kinds that have them.
