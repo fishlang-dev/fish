@@ -4136,6 +4136,8 @@ class Checker
     const sight = this.resolver().signatureSight(f);
     const outerSight = this.resolver().enterSight(sight);
     const outerScope = this.resolver().enterScope(copyScope(scope));
+    if (sig.self !== undefined)
+      this.resolverState.scope.set("this", sig.self.type);
     try {
       // A C or Rust function's default is given at each call, so its parameter is its plain type.
       if (sig.foreign === true && sig.params[i]!.default !== undefined)

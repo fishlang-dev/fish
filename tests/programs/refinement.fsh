@@ -2510,3 +2510,47 @@ async function main(): Promise<void> {
   const out = `${s as ShortCode}${await aid(s)}`;
   console.log(out);
 }
+
+// case: lent_plain_param_for_of_mut_and_partial_borrow
+// expect: true true 2
+type BrandId = Brand<string, "RowId">;
+type Row = { id: BrandId; done: boolean };
+type User = { id: BrandId; seen: boolean };
+type Entry = { id: BrandId; n: i64 };
+function touch(u: Mut<{ seen: boolean }>): void {
+  u.seen = true;
+}
+function markAll<T extends { rows: { id: string; done: boolean }[]; user: { id: string; seen: boolean }; m: Map<string, { id: string; n: i64 }> }>(
+  t: Mut<T>,
+): void {
+  for (const r of mut t.rows) r.done = true;
+  touch(t.user);
+  t.m.get("k")!.n += 1;
+}
+function main(): void {
+  let m = new Map<string, Entry>();
+  m.set("k", { id: "e1" as BrandId, n: 1 });
+  let state = {
+    rows: [{ id: "r1" as BrandId, done: false }],
+    user: { id: "u1" as BrandId, seen: false },
+    m,
+  };
+  markAll(state);
+  console.log(state.rows[0]!.done, state.user.seen, state.m.get("k")!.n);
+}
+
+// case: lent_plain_param_map_get_refined_write_refused
+// error: E0101
+type BrandId2 = Brand<string, "RowId2">;
+type Entry2 = { id: BrandId2; n: i64 };
+function badWrite<T extends { m: Map<string, { id: string; n: i64 }> }>(
+  t: Mut<T>,
+): void {
+  t.m.get("k")!.id = "bad";
+}
+function main(): void {
+  let m = new Map<string, Entry2>();
+  m.set("k", { id: "e1" as BrandId2, n: 1 });
+  let state = { m };
+  badWrite(state);
+}
