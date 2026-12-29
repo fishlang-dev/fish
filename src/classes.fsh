@@ -1463,9 +1463,6 @@ function namesClass(
 ): void {
   if (p.type === undefined) return;
   walkWhile({ of: "typeNode", node: p.type }, (n) => {
-    // Keep `this` inside callback parameter types (e.g. `(b: this) => R`) so copied base methods
-    // resolve `this` to the subclass rather than erasing it to the base class.
-    if (n.of === "typeNode" && n.node.kind === "function") return false;
     if (
       n.of !== "typeNode" ||
       n.node.kind !== "ref" ||

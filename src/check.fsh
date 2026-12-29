@@ -9600,6 +9600,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.exprs().changeable(given, action, setter);
   }
 
+  keptOrRead(this: Mut<this>, given: Ref<Expr>): Type {
+    return this.exprs().keptOrRead(given);
+  }
+
   /** @throws {CompileError} */
   exprsChangesThis(
     this: Mut<this>,

@@ -4969,6 +4969,10 @@ export class Expressions<C extends Context> implements Union<C> {
     else this.coercion().changeableNow(given, action, setter);
   }
 
+  keptOrRead(this: Mut<this>, given: Ref<Expr>): Type {
+    return this.coercion().keptOrRead(given);
+  }
+
   // Whether `this` may change here. A closure changing it changes it where it was made.
   /** @throws {CompileError} */
   changesThis(
