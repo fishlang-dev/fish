@@ -2,7 +2,6 @@
 // something, from what the move checker logged and the ownership errors the check gave.
 import {
   lineStarts,
-  locate,
   locateIn,
   shown,
   type BorrowEvent,
@@ -32,12 +31,13 @@ function shared(text: string): string {
 
 function mark(
   src: string,
+  starts: Ref<usize[]>,
   start: usize,
   end: usize,
   lines: string[],
   order: usize,
 ): Mark {
-  const at = locate(src, start);
+  const at = locateIn(src, starts, start);
   // A span running past its line is underlined to the line's end.
   const width = Math.max(1, Math.min(end, at.lineEnd) - start);
   return { start, line: at.line, col: at.col, width, lines, order };
@@ -77,8 +77,14 @@ export function lineRange(
 }
 
 // Where an offset is, as JSON members named `line` and `col`.
-function placed(src: string, offset: usize, line: string, col: string): string {
-  const at = locate(src, offset);
+function placed(
+  src: string,
+  starts: Ref<usize[]>,
+  offset: usize,
+  line: string,
+  col: string,
+): string {
+  const at = locateIn(src, starts, offset);
   return `"${line}":${at.line},"${col}":${at.col}`;
 }
 
@@ -92,23 +98,25 @@ export function explainJson(
   errors: Ref<CompileError[]>,
   only?: { start: usize; end: usize },
 ): string {
+  const starts = lineStarts(src);
   const names: Names = { local: new Set(), madeUp: new Map() };
   let found: { start: usize; order: usize; json: string }[] = [];
   const within = (start: usize): boolean =>
     only === undefined || (start >= only.start && start < only.end);
   for (const e of distinct(events)) {
     if (!within(e.start)) continue;
-    let json = `{"kind":"${e.kind === "move" ? "move" : "borrow"}",${placed(src, e.start, "line", "col")},${placed(src, e.end, "endLine", "endCol")},"start":${e.start},"end":${e.end},"message":${JSON.stringify(shown(e.text, names))}`;
+    let json = `{"kind":"${e.kind === "move" ? "move" : "borrow"}",${placed(src, starts, e.start, "line", "col")},${placed(src, starts, e.end, "endLine", "endCol")},"start":${e.start},"end":${e.end},"message":${JSON.stringify(shown(e.text, names))}`;
     if (e.kind === "lend") json += `,"mutable":${e.text !== shared(e.text)}`;
-    if (e.until !== undefined) json += `,"until":${locate(src, e.until).line}`;
+    if (e.until !== undefined)
+      json += `,"until":${locateIn(src, starts, e.until).line}`;
     found.push({ start: e.start, order: found.length, json: `${json}}` });
   }
   for (const e of errors) {
     if (!within(e.start)) continue;
-    let json = `{"kind":"conflict",${placed(src, e.start, "line", "col")},${placed(src, e.end, "endLine", "endCol")},"start":${e.start},"end":${e.end},"code":"${e.code}","message":${JSON.stringify(shown(e.message, names))}`;
+    let json = `{"kind":"conflict",${placed(src, starts, e.start, "line", "col")},${placed(src, starts, e.end, "endLine", "endCol")},"start":${e.start},"end":${e.end},"code":"${e.code}","message":${JSON.stringify(shown(e.message, names))}`;
     const notes = e.notes.map(
       (n) =>
-        `{${placed(src, n.start, "line", "col")},"message":${JSON.stringify(shown(n.message, names))}}`,
+        `{${placed(src, starts, n.start, "line", "col")},"message":${JSON.stringify(shown(n.message, names))}}`,
     );
     if (notes.length > 0)
       json += `,"note":${notes[0]!},"notes":[${notes.join(",")}]`;
@@ -135,6 +143,7 @@ export function explainBorrows(
   errors: Ref<CompileError[]>,
   only?: { start: usize; end: usize },
 ): string {
+  const starts = lineStarts(src);
   const kept = distinct(events);
   const names: Names = { local: new Set(), madeUp: new Map() };
   let marks: Mark[] = [];
@@ -143,13 +152,13 @@ export function explainBorrows(
       continue;
     let text = shown(e.text, names);
     if (e.until !== undefined) {
-      const ends = locate(src, e.until).line;
+      const ends = locateIn(src, starts, e.until).line;
       text +=
-        ends === locate(src, e.start).line
+        ends === locateIn(src, starts, e.start).line
           ? " to the end of this line"
           : ` until line ${ends}`;
     }
-    marks.push(mark(src, e.start, e.end, [text], marks.length));
+    marks.push(mark(src, starts, e.start, e.end, [text], marks.length));
   }
   for (const e of errors) {
     if (only !== undefined && (e.start < only.start || e.start >= only.end))
@@ -157,18 +166,18 @@ export function explainBorrows(
     let lines = [`error[${e.code}]: ${shown(e.message, names)}`];
     for (const n of e.notes)
       lines.push(
-        `line ${locate(src, n.start).line}: ${shown(n.message, names)}`,
+        `line ${locateIn(src, starts, n.start).line}: ${shown(n.message, names)}`,
       );
     lines.push(UNANALYSED);
-    marks.push(mark(src, e.start, e.end, lines, marks.length));
+    marks.push(mark(src, starts, e.start, e.end, lines, marks.length));
   }
   let text = src.split("\n");
   if (text.length > 0 && text[text.length - 1]! === "") text.pop();
-  const first = only === undefined ? 1 : locate(src, only.start).line;
+  const first = only === undefined ? 1 : locateIn(src, starts, only.start).line;
   const last =
     only === undefined
       ? text.length
-      : Math.min(text.length, locate(src, only.end).line);
+      : Math.min(text.length, locateIn(src, starts, only.end).line);
   if (marks.length === 0)
     return `nothing moves or is lent in ${only === undefined ? file : `lines ${first} to ${last} of ${file}`}`;
   marks.sort((a, b) =>

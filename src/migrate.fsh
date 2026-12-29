@@ -143,42 +143,107 @@ export function fix(
         (rules === undefined || rules.includes(h.rule)),
     );
     fixable.sort(byStart);
-    let taken: Edit[] = [];
+    let taken: { start: usize; end: usize; text: string; i: usize }[] = [];
+    let maxEnd: usize = 0;
+    let hasInsertAtMaxEnd = false;
+    let takenSorted = true;
+    let nextOrder: usize = 0;
     let count: usize = 0;
     for (const h of fixable) {
       const edits: Ref<Edit[] | undefined> = h.edits;
-      if (
-        edits === undefined ||
-        edits.some((e) => taken.some((t) => overlaps(e, t)))
-      )
-        continue;
-      for (const e of edits)
-        taken.push({ start: e.start, end: e.end, text: e.text });
+      if (edits === undefined) continue;
+      let conflict = false;
+      for (const e of edits) {
+        if (taken.length === 0) break;
+        if (
+          e.start > maxEnd ||
+          (e.start === maxEnd && e.start < e.end && !hasInsertAtMaxEnd)
+        )
+          continue;
+        if (!takenSorted) {
+          taken.sort((a, b) =>
+            a.start !== b.start
+              ? a.start < b.start
+                ? -1
+                : 1
+              : a.end !== b.end
+                ? a.end < b.end
+                  ? -1
+                  : 1
+                : a.i < b.i
+                  ? -1
+                  : a.i > b.i
+                    ? 1
+                    : 0,
+          );
+          takenSorted = true;
+        }
+        let lo: usize = 0;
+        let hi = taken.length;
+        while (lo < hi) {
+          const mid = lo + (hi - lo) / 2;
+          if (taken[mid]!.end < e.start) lo = mid + 1;
+          else hi = mid;
+        }
+        for (let k = lo; k < taken.length && taken[k]!.start <= e.end; k++) {
+          const tStart = taken[k]!.start;
+          const tEnd = taken[k]!.end;
+          if (
+            (e.start === tStart && (e.start === e.end || tStart === tEnd)) ||
+            (e.start < tEnd && tStart < e.end)
+          ) {
+            conflict = true;
+            break;
+          }
+        }
+        if (conflict) break;
+      }
+      if (conflict) continue;
+      for (const e of edits) {
+        if (taken.length > 0) {
+          const prevStart = taken[taken.length - 1]!.start;
+          const prevEnd = taken[taken.length - 1]!.end;
+          if (
+            e.start < prevStart ||
+            (e.start === prevStart && e.end < prevEnd)
+          )
+            takenSorted = false;
+        }
+        taken.push({ start: e.start, end: e.end, text: e.text, i: nextOrder });
+        nextOrder++;
+        if (e.end > maxEnd) {
+          maxEnd = e.end;
+          hasInsertAtMaxEnd = e.start === e.end;
+        } else if (e.end === maxEnd && e.start === e.end) {
+          hasInsertAtMaxEnd = true;
+        }
+      }
       count++;
     }
     edited = count > 0;
     if (!edited) break;
     // Edits at one place apply in the order their hit gave them.
-    let ordered: { start: usize; end: usize; text: string; i: usize }[] = [];
-    let i: usize = 0;
-    while (taken.length > 0) {
-      const e = taken.shift()!;
-      ordered.push({ start: e.start, end: e.end, text: e.text, i });
-      i++;
-    }
-    ordered.sort((a, b) =>
+    taken.sort((a, b) =>
       a.start !== b.start
-        ? a.start > b.start
+        ? a.start < b.start
           ? -1
           : 1
-        : a.i > b.i
+        : a.i < b.i
           ? -1
-          : a.i < b.i
+          : a.i > b.i
             ? 1
             : 0,
     );
-    for (const e of ordered)
-      text = text.slice(0, e.start as i64) + e.text + text.slice(e.end as i64);
+    let parts: string[] = [];
+    let cursor: usize = 0;
+    for (const e of taken) {
+      if (e.start > cursor)
+        parts.push(text.slice(cursor as i64, e.start as i64));
+      parts.push(e.text);
+      cursor = e.end;
+    }
+    if (cursor < text.length) parts.push(text.slice(cursor as i64));
+    text = parts.join("");
     fixed += count;
   }
   let ids: Ids = { last: 0 };
@@ -186,11 +251,21 @@ export function fix(
   return { text, fixed };
 }
 
-// Two edits over the same text, or one inside the other's, can't both apply in one round; nor
-// can two inserted at one place by different hits.
-const overlaps = (a: Ref<Edit>, b: Ref<Edit>) =>
-  (a.start === b.start && (a.start === a.end || b.start === b.end)) ||
-  (a.start < b.end && b.start < a.end);
+function hasCommentIn(
+  comments: Ref<Comment[]>,
+  start: usize,
+  end: usize,
+): boolean {
+  if (comments.length === 0 || start >= end) return false;
+  let lo: usize = 0;
+  let hi = comments.length;
+  while (lo < hi) {
+    const mid = lo + (hi - lo) / 2;
+    if (comments[mid]!.start < start) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < comments.length && comments[lo]!.end <= end;
+}
 
 export type Parsed = { program: Stmt[]; comments: Comment[]; tokens: Token[] };
 // What the tsconfig.json over a TS-compat file decides: whether `noUncheckedIndexedAccess` is on,
@@ -311,9 +386,7 @@ function hitsIn(
     const edits: Ref<Edit[] | undefined> = hits[i]!.edits;
     if (
       edits === undefined ||
-      !edits.some((e) =>
-        parsed.comments.some((c) => c.start >= e.start && c.end <= e.end),
-      )
+      !edits.some((e) => hasCommentIn(parsed.comments, e.start, e.end))
     )
       continue;
     const said = hits[i]!.message ?? "";
@@ -327,7 +400,8 @@ function hitsIn(
 
 function append(to: Mut<Hit[]>, more: Hit[]) {
   let rest = more;
-  while (rest.length > 0) to.push(rest.shift()!);
+  rest.reverse();
+  while (rest.length > 0) to.push(rest.pop()!);
 }
 
 // The hits `fishc survey` counts: the reject and guided rules, and A1, A3 and A8 wherever they
@@ -2906,6 +2980,12 @@ function counterEdits(
         end: h.end,
         text: `${name}.${h.op === "+=" ? "add" : "sub"}(${text(f, spanOf(f, value))})`,
       });
+    } else if (
+      f.items[use]!.of === "pattern" ||
+      (h.of === "pattern" && key !== "value") ||
+      ((h.kind === "forOf" || h.kind === "forIn") && key === "left")
+    ) {
+      return undefined;
     } else
       edits.push({
         start: f.items[use]!.start,

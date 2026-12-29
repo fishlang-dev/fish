@@ -199,24 +199,33 @@ function template(
   src: string,
   from: usize,
 ): [string, usize, boolean, CompileError | undefined] {
-  let value = "";
+  let parts: string[] | undefined = undefined;
   let i = from;
   let invalid: CompileError | undefined = undefined;
-  // Where the text not yet added to `value` starts, so plain runs are added in one piece.
+  // Where the text not yet added to `parts` starts, so plain runs are added in one piece.
   let run = i;
   for (;;) {
     if (i >= src.length)
       throw invalid ?? catalogued("E0002", "lexer.unterminatedTemplate", [], i);
     const c = src.charAt(i as i64);
-    if (c === "`")
-      return [value + src.slice(run as i64, i as i64), i + 1, false, invalid];
-    if (c === "$" && src.charAt((i + 1) as i64) === "{")
-      return [value + src.slice(run as i64, i as i64), i + 2, true, invalid];
+    if (c === "`") {
+      const tail = src.slice(run as i64, i as i64);
+      if (parts === undefined) return [tail, i + 1, false, invalid];
+      if (tail.length > 0) parts.push(tail);
+      return [parts.join(""), i + 1, false, invalid];
+    }
+    if (c === "$" && src.charAt((i + 1) as i64) === "{") {
+      const tail = src.slice(run as i64, i as i64);
+      if (parts === undefined) return [tail, i + 2, true, invalid];
+      if (tail.length > 0) parts.push(tail);
+      return [parts.join(""), i + 2, true, invalid];
+    }
     if (c === "\\") {
-      value += src.slice(run as i64, i as i64);
+      if (parts === undefined) parts = [];
+      if (i > run) parts.push(src.slice(run as i64, i as i64));
       try {
         const [escaped, end] = escape(src, i);
-        value += escaped;
+        if (escaped.length > 0) parts.push(escaped);
         i = end;
       } catch (e) {
         if (!(e instanceof CompileError)) throw e;
@@ -226,7 +235,9 @@ function template(
       run = i;
     } else if (c === "\r") {
       // JavaScript reads a template's CR and CRLF as LF.
-      value += src.slice(run as i64, i as i64) + "\n";
+      if (parts === undefined) parts = [];
+      if (i > run) parts.push(src.slice(run as i64, i as i64));
+      parts.push("\n");
       i += src.charAt((i + 1) as i64) === "\n" ? 2 : 1;
       run = i;
     } else {
@@ -601,8 +612,8 @@ export class Lexer {
   string(this: Mut<this>, quote: string): Token {
     const src = this.src;
     const start = this.i;
-    let value = "";
-    // Where the text not yet added to `value` starts, so plain runs are added in one piece.
+    let parts: string[] | undefined = undefined;
+    // Where the text not yet added to `parts` starts, so plain runs are added in one piece.
     let run = start + 1;
     // `this.i` keeps up with the scan, so an error leaves it where the scan stopped.
     for (this.i = run; src.charAt(this.i as i64) !== quote;) {
@@ -617,14 +628,21 @@ export class Lexer {
         );
       if (c === "\\") {
         const [escaped, end] = escape(src, this.i);
-        value += src.slice(run as i64, this.i as i64) + escaped;
+        if (parts === undefined) parts = [];
+        if (this.i > run) parts.push(src.slice(run as i64, this.i as i64));
+        if (escaped.length > 0) parts.push(escaped);
         this.i = end;
         run = end;
       } else {
         this.i++;
       }
     }
-    value += src.slice(run as i64, this.i as i64);
+    const tail = src.slice(run as i64, this.i as i64);
+    let value = tail;
+    if (parts !== undefined) {
+      if (tail.length > 0) parts.push(tail);
+      value = parts.join("");
+    }
     this.i++;
     return this.token("string", value, start);
   }

@@ -145,32 +145,20 @@ export function indentIfBreak(
 
 export function join(separator: Doc, docs: Doc[]): Doc[] {
   let parts: Doc[] = [];
-  let sep = separator;
   // Taken from a copy, since the caller may still read `docs`.
   let items = docs.slice();
   items.reverse();
   while (items.length > 0) {
-    if (parts.length > 0) {
-      const [one, rest] = dup(sep);
-      parts.push(one);
-      sep = rest;
-    }
+    if (parts.length > 0) parts.push(separator.clone());
     parts.push(items.pop()!);
   }
   return parts;
 }
 
-// Gives two owned handles to `x`: a copy in Fish, and the same object in JS, so a document
-// shared by two parents stays one, as Prettier's are.
-function dup<T>(x: T): [T, T] {
-  let m = new Map<usize, T>();
-  m.set(0, x);
-  return [m.get(0)!, m.get(0)!];
-}
-
 // `doc` as one document both handles hold, its breaks propagated.
 export function share(doc: Doc): [Doc, Doc] {
-  return dup(sharedDoc(doc));
+  const s = sharedDoc(doc);
+  return [s.clone(), s];
 }
 
 export function sharedDoc(doc: Doc): Doc {
@@ -201,7 +189,16 @@ const INFINITY: f64 = 1.0 / 0.0;
 // ponytail: width counts code points, not East Asian wide characters as two; Prettier's
 // getStringWidth does, so a line of wide characters may break later than Prettier's.
 function width(s: string): usize {
-  return [...s].length;
+  let count: usize = 0;
+  for (let i: usize = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      const next = s.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i++;
+    }
+    count++;
+  }
+  return count;
 }
 
 // Trailing spaces and tabs written so far, removed before a newline, giving how many went.
@@ -209,10 +206,15 @@ function trimEnd(out: Mut<string[]>): usize {
   let removed: usize = 0;
   while (out.length > 0) {
     const last = out[out.length - 1]!;
-    const kept = last.replace(/[ \t]*$/, "");
-    removed += last.length - kept.length;
-    if (kept.length > 0) {
-      out[out.length - 1] = kept;
+    let end = last.length;
+    while (end > 0) {
+      const c = last.charCodeAt(end - 1);
+      if (c === 32 || c === 9) end--;
+      else break;
+    }
+    removed += last.length - end;
+    if (end > 0) {
+      if (end < last.length) out[out.length - 1] = last.slice(0, end as i64);
       break;
     }
     out.pop();
