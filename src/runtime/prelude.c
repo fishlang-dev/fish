@@ -1193,12 +1193,23 @@ typedef struct fsh_awaited { struct fsh_awaited *next; int32_t by; int32_t *word
 static pthread_mutex_t fsh_awaited_lock = PTHREAD_MUTEX_INITIALIZER;
 static fsh_awaited *fsh_awaited_first = NULL;
 
-// Joins those waiting, unless holder waits, itself or through others, for a const or Lock this
-// thread holds, so no wait here would end. Checked under the lock each joins under, the last to
-// join sees the ring.
-static int fsh_await(fsh_awaited *mine, int32_t holder) {
+// Joins those waiting, unless the current holder of mine->word waits, itself or through others,
+// for a const or Lock this thread holds, so no wait here would end. Reading mine->word under
+// fsh_awaited_lock avoids acting on a stale holder that already released the word before waiting.
+// Returns 1 when linked, 0 on a cycle, or 2 when mine->word is no longer held by a thread.
+static int fsh_await(fsh_awaited *mine) {
   int ring = 0;
   pthread_mutex_lock(&fsh_awaited_lock);
+  int32_t first = __atomic_load_n(mine->word, __ATOMIC_ACQUIRE);
+  int32_t holder = mine->neg ? -first : first;
+  if (holder <= 0) {
+    pthread_mutex_unlock(&fsh_awaited_lock);
+    return 2;
+  }
+  if (fsh_mine(holder)) {
+    pthread_mutex_unlock(&fsh_awaited_lock);
+    return 0;
+  }
   int steps = 0;
   for (fsh_awaited *w = fsh_awaited_first; w && !ring && steps < 256;) {
     if (w->by != holder) {
@@ -1245,7 +1256,11 @@ int32_t fsh_rt_once_begin(int32_t *state) {
     if (fsh_mine(-seen) || fsh_poison_holder(-seen)) never = 1;
     else if (fsh_halted(state, -seen)) fsh_exit_give_up();
     else if (waits) sched_yield();
-    else never = !(waits = fsh_await(&mine, -seen));
+    else {
+      int awaited = fsh_await(&mine);
+      if (awaited == 0) never = 1;
+      else if (awaited == 1) waits = 1;
+    }
   }
   if (waits) fsh_unawait(&mine);
   return never || seen == 3 ? 2 : 0;
