@@ -4112,6 +4112,10 @@ export const ENGLISH: Record<string, string> = {
     "printing this value is not supported on the js target yet: it holds a 'Record', which is a Map there; print the 'Record' itself, or 'JSON.stringify' of the value",
   "jsgen.typedPrints":
     "printing this value is not supported on the js target yet: it holds a typed array, which is an ordinary array there; print that array's elements on their own, as in 'console.log([...bytes])'",
+  "jsgen.printNumbers":
+    "printing a value that may hold both '{0}' and '{1}' is not supported on the js target, where JavaScript holds them alike; narrow the value before printing it",
+  "jsgen.jsonNumbers":
+    "'JSON.stringify' of a value that may hold both '{0}' and '{1}' is not supported on the js target, where JavaScript holds them alike; narrow the value before writing it as JSON",
   "jsgen.chainedHelpers":
     "'await' and 'yield' in the arguments of '{0}' after '?.' are not supported on the js target yet; give the value a name first",
   "jsgen.bits":
