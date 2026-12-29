@@ -3452,10 +3452,30 @@ export class Expressions<C extends Context> implements Union<C> {
       const b = this.typing().rec(otherwise as RefType).to;
       if (
         this.typing().rec(then as RefType).mutable &&
-        this.typing().rec(otherwise as RefType).mutable &&
-        this.ctx.tables().typing.lower(a) === this.ctx.tables().typing.lower(b)
-      )
-        return then;
+        this.typing().rec(otherwise as RefType).mutable
+      ) {
+        if (
+          this.ctx.tables().typing.lower(a) === this.ctx.tables().typing.lower(b)
+        )
+          return then;
+        if (!this.ctx.instance().concrete) {
+          const ab = paramBound(this.typing(), a);
+          const bb = paramBound(this.typing(), b);
+          if (
+            ab !== undefined &&
+            bb !== undefined &&
+            this.ctx.tables().typing.lower(ab) ===
+              this.ctx.tables().typing.lower(bb)
+          ) {
+            const life =
+              this.typing().rec(then as RefType).life ===
+              this.typing().rec(otherwise as RefType).life
+                ? this.typing().rec(then as RefType).life
+                : undefined;
+            return this.ctx.tables().typing.refType(ab, true, life);
+          }
+        }
+      }
       const candidates = [
         a,
         b,

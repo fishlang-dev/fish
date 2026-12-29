@@ -114,3 +114,34 @@ function main(): void {
 // expect: a b
 // expect: soft b
 // expect: loud a
+
+// case: nested_choice_union_numeric_literal
+// expect: 4 x 9 4
+function pick(u: u8 | string | null, k: boolean): u8 | string {
+  const x: u8 | string = u ?? (k ? 4 : "x");
+  return x;
+}
+function main(): void {
+  console.log(pick(null, true), pick(null, false), pick(9 as u8, false), pick(null, true));
+}
+
+// case: ref_choice_and_nullish_structural
+// expect: 1 2
+// expect: 10 11
+type P = { x: i64 };
+function orRef(a: Ref<P> | null, b: Ref<P>): i64 {
+  const r = a ?? b;
+  return r.x;
+}
+function pickMut(k: i64, a: Mut<P>, b: Mut<P>): void {
+  const m: Mut<P> = k > 0 ? a : b;
+  m.x += 9;
+}
+function main(): void {
+  let p1: P = { x: 1 };
+  let p2: P = { x: 2 };
+  console.log(orRef(p1, p2), orRef(null, p2));
+  pickMut(1, p1, p2);
+  pickMut(0, p1, p2);
+  console.log(p1.x, p2.x);
+}

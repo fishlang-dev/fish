@@ -5576,3 +5576,21 @@ function main(): void {
   if (isB(u, false)) console.log("B");
   else console.log("S");
 }
+// case: match_or_string_literals_does_not_read_guarded_number
+// expect: other ab ab
+function isNumOrStr(v: Ref<unknown>): v is number | string {
+  return typeof v === "number" || typeof v === "string";
+}
+function classify(v: unknown): string {
+  if (isNumOrStr(v)) {
+    return match (v) {
+      case "a" | "b" => "ab",
+      case _ => "other",
+    };
+  }
+  return "none";
+}
+function main(): void {
+  const big: i64 = 9007199254740993;
+  console.log(classify(big), classify("a"), classify("b"));
+}
