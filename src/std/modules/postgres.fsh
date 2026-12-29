@@ -973,7 +973,7 @@ function decoded(text: string): string {
 // A postgres:// URL read as what to connect to and how: user, password, host, port and database,
 // then sslmode, sslrootcert, max, the pool's size, connect_timeout, application_name and
 // idle_timeout from its query.
-function config(url: string): Config throws TypeError | IoError {
+async function config(url: string): Promise<Config> throws TypeError | IoError {
   let u = new URL("postgres://localhost");
   try {
     u = new URL(url);
@@ -1007,7 +1007,10 @@ function config(url: string): Config throws TypeError | IoError {
   if (sslmode === "disable")
     __plainText(u.searchParams, "sslmode", "sslmode=require");
   const root = u.searchParams.get("sslrootcert");
-  const ca = root === null ? "" : new TextDecoder().decode(fileReadSync(root));
+  const ca =
+    root === null
+      ? ""
+      : new TextDecoder().decode(await spawnBlocking(() => fileReadSync(root)));
   const maxText = u.searchParams.get("max") ?? "10";
   const max = parseInt(maxText) ?? 0;
   if (max < 1)
@@ -1080,7 +1083,7 @@ export class Pool {
   static async connect(
     url: string,
   ): Promise<Pool> throws PostgresError | IoError | AbortError | TypeError {
-    const c = config(url);
+    const c = await config(url);
     let conn = await Conn.open(c);
     conn.idleSince = Date.now();
     const idle: Conn[] = [conn];
@@ -1654,6 +1657,7 @@ export class Transaction {
   ): Promise<Outcome> throws PostgresError | IoError | AbortError {
     let conn = this.conn.pop();
     if (conn === null) throw new IoError(ENDED);
+    const permit = this.permit.pop();
     let traced = __traceQuery("postgresql", sql.clone());
     let result: Outcome | PostgresError;
     try {
@@ -1664,6 +1668,7 @@ export class Transaction {
       throw e;
     }
     this.conn.push(conn);
+    if (permit !== null) this.permit.push(permit);
     if (result instanceof PostgresError) {
       __traceDone(traced, result.message);
       throw result;
@@ -1679,6 +1684,7 @@ export class Transaction {
   ): Promise<Outcome> throws PostgresError | IoError | AbortError {
     let conn = this.conn.pop();
     if (conn === null) throw new IoError(ENDED);
+    const _permit = this.permit.pop();
     let traced = __traceQuery("postgresql", sql.clone());
     let result: Outcome | PostgresError;
     try {
@@ -1688,7 +1694,6 @@ export class Transaction {
       __traceDone(traced, e.message);
       throw e;
     }
-    this.permit.pop();
     if (result instanceof PostgresError) {
       __traceDone(traced, result.message);
       throw result;
@@ -1998,7 +2003,7 @@ export class Replication {
       throw new TypeError(
         `a replication slot's name is 1 to 63 lowercase letters, digits and underscores, not '${slot}'`,
       );
-    let c = config(url);
+    let c = await config(url);
     c.replication = true;
     let conn = await Conn.open(c);
     const publication = options.publication ?? slot;
@@ -2219,7 +2224,7 @@ export class Replication {
       throw new TypeError(
         `a replication slot's name is 1 to 63 lowercase letters, digits and underscores, not '${slot}'`,
       );
-    let c = config(url);
+    let c = await config(url);
     c.replication = true;
     let conn = await Conn.open(c);
     const dropped = await conn.simple(`DROP_REPLICATION_SLOT ${slot} WAIT`);

@@ -399,6 +399,7 @@ export class NatsConnection {
     const answer = new Channel<Msg>(1);
     const p: Pending = { token: token.clone(), answer: answer.clone() };
     this.state.pending.update((ps) => ps.push(p));
+    using _pending = new PendingRequest(this.state.clone(), token.clone());
     // The reader may have ended while this waited its turn, and won't look at the list again.
     this.open();
     const timeout = options.timeout ?? 5000;
@@ -561,6 +562,20 @@ async function expire(
   await sleep(ms);
   const answer = taken(state, token);
   if (answer !== null) answer.close();
+}
+
+// Removes a pending request entry if the caller is cancelled or throws before receiving a reply.
+class PendingRequest {
+  state: shared<State>;
+  token: string;
+  constructor(state: shared<State>, token: string) {
+    this.state = state;
+    this.token = token;
+  }
+  [Symbol.dispose](): void {
+    const ch = taken(this.state, this.token);
+    if (ch !== null) ch.close();
+  }
 }
 
 function taken(state: Ref<shared<State>>, token: string): Channel<Msg> | null {

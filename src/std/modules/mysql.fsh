@@ -1366,6 +1366,7 @@ export class Transaction {
   ): Promise<Outcome> throws MysqlError | IoError | AbortError {
     let conn = this.conn.pop();
     if (conn === null) throw new IoError(ENDED);
+    const permit = this.permit.pop();
     let traced = __traceQuery("mysql", sql.clone());
     let result: Outcome | MysqlError;
     try {
@@ -1376,6 +1377,7 @@ export class Transaction {
       throw e;
     }
     this.conn.push(conn);
+    if (permit !== null) this.permit.push(permit);
     if (result instanceof MysqlError) {
       __traceDone(traced, result.message);
       throw result;
@@ -1391,6 +1393,7 @@ export class Transaction {
   ): Promise<void> throws MysqlError | IoError | AbortError {
     let conn = this.conn.pop();
     if (conn === null) throw new IoError(ENDED);
+    const _permit = this.permit.pop();
     let traced = __traceQuery("mysql", sql.clone());
     let result: Outcome | MysqlError;
     try {
@@ -1400,7 +1403,6 @@ export class Transaction {
       __traceDone(traced, e.message);
       throw e;
     }
-    this.permit.pop();
     if (result instanceof MysqlError) {
       __traceDone(traced, result.message);
       throw result;

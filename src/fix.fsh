@@ -13,6 +13,7 @@ import {
 import { parse, type Expr, type Stmt } from "./parser.fsh";
 import { Queries } from "./queries.fsh";
 import { STD_BASE } from "./std.fsh";
+import { type Session } from "./compilation.fsh";
 import { cachedSession } from "./mathlib.fsh";
 
 // Multi-round, trial-verifying auto-fixer for Fish borrow, move, and mutability errors.
@@ -84,9 +85,11 @@ function flattenErrors(err: CompileError): CompileError[] {
   return out;
 }
 
-// Runs a clean in-memory check over `entry` with unsaved buffers `open`.
+// Runs a clean in-memory check over `entry` with unsaved buffers `open`, reusing the
+// shared `std` parse cache in `session` across trials.
 /** @throws {Error | IoError} */
 function checkBuffers(
+  session: Mut<Session>,
   entry: string,
   manifest: string | undefined,
   open: Ref<Map<string, string>>,
@@ -94,10 +97,22 @@ function checkBuffers(
 ): CompileError[] {
   let looked: string[] = [];
   let queries = new Queries(entry, manifest, copyMap(open), editing);
-  let session = cachedSession();
-  session.checkCache = false;
+  let trial = cachedSession();
+  trial.checkCache = false;
+  trial.std = {
+    kept: session.std.kept.clone(),
+    times: session.std.times.clone(),
+    parses: session.std.parses,
+    last: session.std.last,
+  };
   try {
-    queries.checked(session, looked, undefined);
+    let made = queries.checked(trial, looked, undefined);
+    session.std = {
+      kept: made.checked.tables.session.std.kept.splice(0),
+      times: made.checked.tables.session.std.times.splice(0),
+      parses: made.checked.tables.session.std.parses,
+      last: made.checked.tables.session.std.last,
+    };
     return [];
   } catch (e) {
     if (e instanceof CompileError) return flattenErrors(e);
@@ -683,8 +698,10 @@ export function fixProgram(
   originals.set(entry, entryOrig);
   open.set(entry, entryOrig);
 
+  let session = cachedSession();
+  session.checkCache = false;
   let editing = false;
-  let errors = checkBuffers(entry, manifest, open, editing);
+  let errors = checkBuffers(session, entry, manifest, open, editing);
   // If a standalone file has no `main`, switch to editing mode so library modules and tests fix too.
   if (
     errors.length === 1 &&
@@ -693,7 +710,7 @@ export function fixProgram(
     errors[0]!.end === 0
   ) {
     editing = true;
-    errors = checkBuffers(entry, manifest, open, editing);
+    errors = checkBuffers(session, entry, manifest, open, editing);
   }
 
   let seen = new Set<string>();
@@ -735,7 +752,7 @@ export function fixProgram(
         if (trial === undefined) continue;
         const sig = stateSignature(trial.next);
         if (seen.has(sig)) continue;
-        const after = checkBuffers(entry, manifest, trial.next, editing);
+        const after = checkBuffers(session, entry, manifest, trial.next, editing);
         const targetGone = !hasErrorKey(entry, trial.next, after, key);
         if (!targetGone) continue;
 
@@ -787,7 +804,7 @@ export function fixProgram(
                   roundLines,
                 );
                 if (ct !== undefined) {
-                  cloneErrors = checkBuffers(entry, manifest, ct.next, editing);
+                  cloneErrors = checkBuffers(session, entry, manifest, ct.next, editing);
                   cloneOpen = ct.next;
                 }
                 break;
@@ -852,6 +869,7 @@ export function fixProgram(
               const sig2 = stateSignature(trial2.next);
               if (seen.has(sig2)) continue;
               const after2 = checkBuffers(
+                session,
                 entry,
                 manifest,
                 trial2.next,
@@ -915,6 +933,7 @@ export function fixProgram(
                     );
                     if (ct !== undefined) {
                       cloneErrors = checkBuffers(
+                        session,
                         entry,
                         manifest,
                         ct.next,

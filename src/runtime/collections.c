@@ -163,7 +163,11 @@ static double fsh_sim_next_f64(uint64_t s[4]) {
 static void fsh_sim_init(void) {
   if (fsh_sim_inited) return;
   fsh_sim_inited = 1;
+#if defined(FSH_RELEASE) && !defined(FSH_SIM_ENABLED)
+  const char *env = NULL;
+#else
   const char *env = getenv("FISH_SIM_SEED");
+#endif
 #ifdef __wasi__
   if (!env || !env[0]) {
     fsh_sim_active = 1;

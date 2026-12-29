@@ -1068,7 +1068,7 @@ void fsh_rt_json_u64(fsh_json_out *w, uint64_t v) {
 // JSON has no NaN or infinities, which JavaScript writes as null.
 void fsh_rt_json_f64(fsh_json_out *w, double x, int32_t single) {
   if (w->exact && (!isfinite(x) || (x == 0 && signbit(x)))) {
-    const char *text = isnan(x) ? "2e999" : x == 0 ? "-0" : x > 0 ? "1e999" : "-1e999";
+    const char *text = isnan(x) ? "2e999" : x == 0 ? "-0.0" : x > 0 ? "1e999" : "-1e999";
     fsh_rt_json_raw(w, text, strlen(text));
     return;
   }
@@ -1078,7 +1078,14 @@ void fsh_rt_json_f64(fsh_json_out *w, double x, int32_t single) {
   }
   char text[32];
   fsh_format(x, single, text);
-  fsh_rt_json_raw(w, text, strlen(text));
+  size_t len = strlen(text);
+  if (w->exact && !strchr(text, '.') && !strchr(text, 'e') && !strchr(text, 'E') && len + 2 < sizeof text) {
+    text[len] = '.';
+    text[len + 1] = '0';
+    text[len + 2] = '\0';
+    len += 2;
+  }
+  fsh_rt_json_raw(w, text, len);
 }
 
 // A string as JSON.stringify writes it: quotes, backslashes and control characters escaped, and
