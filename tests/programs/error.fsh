@@ -578,3 +578,54 @@ function main() {
   const k = new KeyError("short");
   console.log(k, k instanceof Error);
 }
+// case: error_builtin_subclasses
+// expect: io true true IoError
+// expect: json true true JsonError
+// expect: abort true true AbortError
+// expect: panic true true TaskPanic
+// expect: binary true true BinaryError
+// expect: args true true ParseArgsError
+// expect: problem true true Problem
+import { readFile } from "std:fs/promises";
+import { Problem } from "std:problem";
+@derive(Binary)
+class Num {
+  n: i64 = 0;
+}
+async function boom(): Promise<i64> {
+  const xs: i64[] = [];
+  return xs[1];
+}
+async function main() {
+  try {
+    await readFile("/nope/none/missing_file_f6545", "utf8");
+  } catch (e) {
+    console.log("io", e instanceof Error, Error.isError(e), e.name);
+  }
+  try {
+    const _v = JSON.parse<i64>("not json");
+  } catch (e) {
+    console.log("json", e instanceof Error, Error.isError(e), e.name);
+  }
+  try {
+    const c = new AbortController();
+    c.abort("stop");
+    c.signal.throwIfAborted();
+  } catch (e) {
+    console.log("abort", e instanceof Error, Error.isError(e), e.name);
+  }
+  try {
+    await spawn(boom()).join();
+  } catch (e) {
+    console.log("panic", e instanceof Error, Error.isError(e), e.name);
+  }
+  try {
+    const _b = Num.fromBinary([1 as u8]);
+  } catch (e) {
+    console.log("binary", e instanceof Error, Error.isError(e), e.name);
+  }
+  const pa = new ParseArgsError("ERR", "bad");
+  console.log("args", pa instanceof Error, Error.isError(pa), pa.name);
+  const pr = new Problem(404, { detail: "missing" });
+  console.log("problem", pr instanceof Error, Error.isError(pr), pr.name);
+}

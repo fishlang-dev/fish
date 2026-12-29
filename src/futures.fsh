@@ -2351,11 +2351,9 @@ export class Futures<H extends CodegenHost> {
     const base = joined.base;
     const panicked = joined.panic as ClassType;
     const make = (cg: Mut<H>) => {
-      const [reason, made] = [cg.temp(), cg.temp()];
+      const reason = cg.temp();
       cg.emit(`${reason} = load ptr, ptr ${why}`);
-      cg.emit(
-        `${made} = insertvalue ${cg.llvm(panicked)} zeroinitializer, ptr ${reason}, ${cg.tables.typing.rec(panicked).fields.findIndex((f) => f.name === "message")}`,
-      );
+      const made = cg.errorStruct(panicked, "TaskPanic", reason);
       return cg.convert(made, panicked, thrown);
     };
     if (this.host.tables.typing.rec(base).throws === undefined)

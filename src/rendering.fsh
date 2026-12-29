@@ -1293,11 +1293,13 @@ export class Rendering<H extends CodegenHost> {
     this.dropRead(v, type);
     this.host.emit(`br label %${bad}`);
     this.host.startBlock(bad);
-    const [message, error] = [this.host.temp(), this.host.temp()];
+    const message = this.host.temp();
     this.host.emit(`${message} = call ptr @fsh_rt_json_close(ptr ${r})`);
     const failure = this.host.cur().raises.get(e)!.from;
-    this.host.emit(
-      `${error} = insertvalue ${this.host.llvm(failure)} zeroinitializer, ptr ${message}, 0`,
+    const error = this.host.errorStruct(
+      failure as ClassType,
+      "JsonError",
+      message,
     );
     this.host.raised(e, error);
     this.host.startBlock(good);

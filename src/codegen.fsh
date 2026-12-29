@@ -3814,6 +3814,76 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return [this.mainHead(), "entry:", ...this.allocas, ...this.body, "}"];
   }
 
+  // Captures the current stack frames for an Error built directly in codegen, matching
+  // `__stackCapture` in std's prelude. Release builds keep no frames.
+  private stackFrames(this: Mut<this>): string {
+    if (this.release) return "zeroinitializer";
+    this.intrinsics.add("declare i64 @fsh_rt_stack_depth()");
+    this.intrinsics.add("declare void @fsh_rt_stack_fill(ptr, i64)");
+    const [count, has] = [this.temp(), this.temp()];
+    this.emit(`${count} = call i64 @fsh_rt_stack_depth()`);
+    this.emit(`${has} = icmp sgt i64 ${count}, 0`);
+    const [fill, skip, done] = [this.label(), this.label(), this.label()];
+    this.emit(`br i1 ${has}, label %${fill}, label %${skip}`);
+    this.startBlock(fill);
+    const [len, bytes, data, a0, a1, arr] = [
+      this.temp(),
+      this.temp(),
+      this.temp(),
+      this.temp(),
+      this.temp(),
+      this.temp(),
+    ];
+    this.emit(`${len} = shl i64 ${count}, 1`);
+    this.emit(`${bytes} = shl i64 ${count}, 4`);
+    this.emit(`${data} = call ptr @fsh_rt_array_alloc(i64 ${bytes})`);
+    this.emit(`call void @fsh_rt_stack_fill(ptr ${data}, i64 ${count})`);
+    this.emit(`${a0} = insertvalue ${ARRAY} undef, ptr ${data}, 0`);
+    this.emit(`${a1} = insertvalue ${ARRAY} ${a0}, i64 ${len}, 1`);
+    this.emit(`${arr} = insertvalue ${ARRAY} ${a1}, i64 ${len}, 2`);
+    this.emit(`br label %${done}`);
+    this.startBlock(skip);
+    this.emit(`br label %${done}`);
+    this.startBlock(done);
+    const out = this.temp();
+    this.emit(
+      `${out} = phi ${ARRAY} [ ${arr}, %${fill} ], [ zeroinitializer, %${skip} ]`,
+    );
+    return out;
+  }
+
+  // An Error subclass built directly in codegen: sets name, message, null cause, and stack frames.
+  errorStruct(
+    this: Mut<this>,
+    cls: Type,
+    name: string,
+    message: string,
+  ): string {
+    const c = cls as ClassType;
+    let made = "zeroinitializer";
+    const put = (cg: Mut<Codegen>, field: string, v: string) => {
+      const next = cg.temp();
+      cg.emit(
+        `${next} = insertvalue ${cg.llvm(c)} ${made}, ${cg.llvm(cg.tables.typing.field(c, field)!.type)} ${v}, ${cg.tables.typing.fieldPath(c, field).join(", ")}`,
+      );
+      made = next;
+    };
+    const text2 = this.text(name);
+    put(this, "name", text2);
+    put(this, "message", message);
+    const convert2 = this.convert(
+      "zeroinitializer",
+      "null",
+      this.tables.typing.field(c, "cause")!.type,
+    );
+    put(this, "cause", convert2);
+    if (this.tables.typing.field(c, "#frames") !== undefined) {
+      const frames = this.stackFrames();
+      put(this, "#frames", frames);
+    }
+    return made;
+  }
+
   // A JsError from the box of what JS threw at `thrown`: named, its message read from the value,
   // which it keeps.
   jsError(this: Mut<this>, thrown: string, error: ClassType): string {
@@ -3864,30 +3934,21 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       cg.emit(line);
       return given;
     };
-    const option = this.tables.typing
-      .rec(io)
-      .fields.find((f) => f.name === "path")!.type;
+    const option = this.tables.typing.field(io, "path")!.type;
     const [none, held] = [this.temp(), this.temp()];
     this.emit(`${none} = icmp eq ptr ${path}, null`);
     const line2 = `${held} = select i1 ${none}, ${this.llvm(option)} ${this.convert("zeroinitializer", "null", option)}, ${this.llvm(option)} ${this.convert(path, "string", option)}`;
     this.emit(line2);
-    let made = "zeroinitializer";
-    const names: string[] = ["message", "code", "syscall", "path"];
-    const vs: string[] = [
-      orEmpty(this, message),
-      orEmpty(this, code),
-      orEmpty(this, syscall),
-      held,
-    ];
+    const msg = orEmpty(this, message);
+    let made = this.errorStruct(io, "IoError", msg);
+    const names: string[] = ["code", "syscall", "path"];
+    const vs: string[] = [orEmpty(this, code), orEmpty(this, syscall), held];
     for (let k: usize = 0; k < names.length; k++) {
       const name = names[k]!;
       const v = vs[k]!;
-      const index = this.tables.typing
-        .rec(io)
-        .fields.findIndex((f) => f.name === name);
       const next = this.temp();
       this.emit(
-        `${next} = insertvalue ${this.llvm(io)} ${made}, ${this.llvm(this.tables.typing.rec(io).fields[index as usize]!.type)} ${v}, ${index}`,
+        `${next} = insertvalue ${this.llvm(io)} ${made}, ${this.llvm(this.tables.typing.field(io, name)!.type)} ${v}, ${this.tables.typing.fieldPath(io, name).join(", ")}`,
       );
       made = next;
     }

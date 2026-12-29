@@ -116,7 +116,7 @@ function sanitized(file: string, src: string): Ran {
     const objects = mathObjects(session);
     math = objects;
   } catch (e) {
-    assert(false, e instanceof Error ? e.message : (e as IoError).message);
+    assert(false, e.message);
   }
   const built = spawnSync("clang", [
     "-w",
