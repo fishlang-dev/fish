@@ -270,12 +270,27 @@ function runs(instance: Ref<Instance>, e: Ref<Expr>): boolean {
 }
 
 // What an expression reads an element out of, through indexes, `!` and casts.
-function readFrom(e: Ref<Expr>): Ref<Expr> {
+// The operand of a transparent wrapper (`!`, `as`, `satisfies`, `unsafe`), or undefined.
+function unwrapTransparent<A extends Lifetime>(
+  e: Ref<Named, A>,
+): Ref<Expr, A> | undefined {
+  if (
+    e.kind === "nonNull" ||
+    e.kind === "as" ||
+    e.kind === "satisfies" ||
+    e.kind === "unsafe"
+  )
+    return e.expr;
+  return undefined;
+}
+
+function isTransparent(e: Ref<Named>): boolean {
+  return unwrapTransparent(e) !== undefined;
+}
+
+function readFrom<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
   if (e.kind === "index") return readFrom(e.object);
-  if (e.kind === "nonNull") return readFrom(e.expr);
-  if (e.kind === "as") return readFrom(e.expr);
-  if (e.kind === "satisfies") return readFrom(e.expr);
-  if (e.kind === "unsafe") return readFrom(e.expr);
+  if (isTransparent(e)) return readFrom(readsFrom(e));
   return e;
 }
 
@@ -612,6 +627,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   generatorLoops = new Map<LocalId, boolean>();
   // Whether a generator has given a variable what may be a mutable reference.
   givesMut = false;
+  // Memoized inner-loop outcomes keyed by loop node id, for nested loops re-entered with the
+  // same entry state.
+  loopMemo = new Map<usize, { entry: State; left: State; quiet: boolean }>();
+  loopActive: usize[] = [];
+  loopEscaped = new Set<usize>();
 
   constructor(cx: Mut<MoveCx<T, B, I>>, origins: Origin[]) {
     const instance = cx.instance;
@@ -747,14 +767,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return this.rootLocal(cx, e.expr.callee.object);
     if (e.kind === "call" && e.callee.kind === "member" && this.popsRef(cx, e))
       return this.rootLocal(cx, e.callee.object);
+    const inner = unwrapTransparent(e);
     if (
-      projection(cx.tables.typing, cx.instance, this.coercions, e) &&
-      (e.kind === "nonNull" ||
-        e.kind === "as" ||
-        e.kind === "satisfies" ||
-        e.kind === "unsafe")
+      inner !== undefined &&
+      projection(cx.tables.typing, cx.instance, this.coercions, e)
     )
-      return this.rootLocal(cx, e.expr);
+      return this.rootLocal(cx, inner);
     if (e.kind === "member" || e.kind === "index")
       return this.rootLocal(cx, e.object);
     // An assignment read as a value is rooted where the owned place it stored into is, as `key` names it.
@@ -765,14 +783,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // Whether `this` is at the root of a place.
   rootIsThis(cx: Mut<MoveCx<T, B, I>>, e: Ref<Named>): boolean {
+    const inner = unwrapTransparent(e);
     if (
-      projection(cx.tables.typing, cx.instance, this.coercions, e) &&
-      (e.kind === "nonNull" ||
-        e.kind === "as" ||
-        e.kind === "satisfies" ||
-        e.kind === "unsafe")
+      inner !== undefined &&
+      projection(cx.tables.typing, cx.instance, this.coercions, e)
     )
-      return this.rootIsThis(cx, e.expr);
+      return this.rootIsThis(cx, inner);
     if (e.kind === "member" || e.kind === "index")
       return this.rootIsThis(cx, e.object);
     if (e.kind === "assign" && e.op === "=" && !this.repointed(cx, e.target))
@@ -786,14 +802,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     cx: Mut<MoveCx<T, B, I>>,
     e: Ref<Named>,
   ): { place: string | undefined; at: Spot } {
+    const inner = unwrapTransparent(e);
     if (
-      projection(cx.tables.typing, cx.instance, this.coercions, e) &&
-      (e.kind === "nonNull" ||
-        e.kind === "as" ||
-        e.kind === "satisfies" ||
-        e.kind === "unsafe")
+      inner !== undefined &&
+      projection(cx.tables.typing, cx.instance, this.coercions, e)
     )
-      return this.rootPlace(cx, e.expr);
+      return this.rootPlace(cx, inner);
     if (e.kind === "member" || e.kind === "index")
       return this.rootPlace(cx, e.object);
     return { place: this.key(cx, e), at: this.spot(cx, e) };
@@ -801,14 +815,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // Whether a value, through its projections, is one JS gives anew at each use.
   copiedOut(cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+    const inner = unwrapTransparent(e);
     if (
-      projection(cx.tables.typing, cx.instance, this.coercions, e) &&
-      (e.kind === "nonNull" ||
-        e.kind === "as" ||
-        e.kind === "satisfies" ||
-        e.kind === "unsafe")
+      inner !== undefined &&
+      projection(cx.tables.typing, cx.instance, this.coercions, e)
     )
-      return this.copiedOut(cx, e.expr);
+      return this.copiedOut(cx, inner);
     return cx.instance.copiesOut.has(e);
   }
 
@@ -820,14 +832,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     cx: Mut<MoveCx<T, B, I>>,
     e: Ref<Expr>,
   ): boolean {
-    if (
-      this.unwraps(cx, e) &&
-      (e.kind === "nonNull" ||
-        e.kind === "as" ||
-        e.kind === "satisfies" ||
-        e.kind === "unsafe")
-    )
-      return this.fromCallProjected(cx, e.expr);
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined && this.unwraps(cx, e))
+      return this.fromCallProjected(cx, inner);
     if (
       (e.kind === "member" && !cx.instance.calls.has(e)) ||
       e.kind === "index"
@@ -860,14 +867,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     holder: LocalId,
     e: Ref<Expr>,
   ): void {
-    if (
-      this.unwraps(cx, e) &&
-      (e.kind === "nonNull" ||
-        e.kind === "as" ||
-        e.kind === "satisfies" ||
-        e.kind === "unsafe")
-    ) {
-      this.holdProjected(cx, holder, e.expr);
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined && this.unwraps(cx, e)) {
+      this.holdProjected(cx, holder, inner);
       return;
     }
     if (
@@ -890,14 +892,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     e: Ref<Expr>,
     out: Mut<Part[]>,
   ): void {
-    if (
-      this.unwraps(cx, e) &&
-      (e.kind === "nonNull" ||
-        e.kind === "as" ||
-        e.kind === "satisfies" ||
-        e.kind === "unsafe")
-    ) {
-      this.lentProjected(cx, e.expr, out);
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined && this.unwraps(cx, e)) {
+      this.lentProjected(cx, inner, out);
       return;
     }
     if (
@@ -1344,13 +1341,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       e.kind === "index"
     )
       return this.madeByValue(cx, e.object);
-    if (
-      e.kind === "nonNull" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unsafe"
-    )
-      return this.madeByValue(cx, e.expr);
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined) return this.madeByValue(cx, inner);
     return true;
   }
 
@@ -1379,13 +1371,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     }
     if (e.kind === "index" || e.kind === "member")
       return this.inBuffer(cx, e.object);
-    if (
-      e.kind === "nonNull" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unsafe"
-    )
-      return this.inBuffer(cx, e.expr);
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined) return this.inBuffer(cx, inner);
     return false;
   }
 
@@ -3144,6 +3131,24 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): void {
     const bodyFirst = s.kind === "doWhile";
     const entry = join(this.state, null);
+    if (
+      this.frames.length === 0 &&
+      !this.gathering &&
+      !this.loopEscaped.has(s.id)
+    ) {
+      const cached = this.loopMemo.get(s.id);
+      if (
+        cached !== undefined &&
+        same(cached.entry, entry) &&
+        lateAlike(cached.entry, entry) &&
+        movesAlike(cached.entry, entry)
+      ) {
+        if (cached.quiet) this.preempts.add(s.id);
+        else this.preempts.delete(s.id);
+        this.state = join(cached.left, null);
+        return;
+      }
+    }
     let back: State = null;
     const shown =
       s.kind === "forOf"
@@ -3154,79 +3159,94 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             ? "while"
             : "for";
     this.loopHeads.set(s.id, { start: s.start, end: s.end, shown });
-    for (let pass: usize = 0; ; pass++) {
-      this.passes.set(s.id, pass);
-      this.state = join(entry, back);
-      this.exits.set(s.id, null);
-      this.nexts.set(s.id, null);
-      // Each pass of a `for await` loop waits for its next value.
-      if (s.kind === "forOf" && s.await)
-        this.canceling(cx, {
-          what: "await",
-          start: s.right.start,
-          end: s.right.end,
-        });
-      // The loop ends when its condition is false, or by a `break`.
-      let leaving: State = null;
-      if (!bodyFirst) leaving = this.loopTest(cx, s);
-      if (revived !== undefined) this.revive(cx, revived);
-      if (
-        s.kind === "while" ||
-        s.kind === "doWhile" ||
-        s.kind === "for" ||
-        s.kind === "forOf"
-      )
-        this.statements(cx, s.body);
-      this.state = join(this.state, this.nexts.get(s.id) ?? null);
-      // However a pass ended, `continue` included, its body's variables are gone, and a holder
-      // used anywhere in the loop is used again on the next pass.
-      const gone5 =
-        s.kind === "for" ? this.scopedList(cx, s.body) : this.scoped(cx, s);
-      this.dropped(cx, gone5, s.end - 1);
-      // References declared in the body are gone by the time the loop comes round or ends,
-      // however it left the body; a `for` loop's initializer outlives every pass.
-      for (const local of s.kind === "for"
-        ? this.insideList(cx, s.body)
-        : this.inside(cx, s))
-        this.release(cx, local);
-      if (bodyFirst) leaving = this.loopTest(cx, s);
-      else if (
-        s.kind === "for" &&
-        s.update !== undefined &&
-        s.update.kind === "sequence"
-      )
-        for (const part of s.update.exprs) {
+    this.loopActive.push(s.id);
+    try {
+      for (let pass: usize = 0; ; pass++) {
+        this.passes.set(s.id, pass);
+        this.state = join(entry, back);
+        this.exits.set(s.id, null);
+        this.nexts.set(s.id, null);
+        // Each pass of a `for await` loop waits for its next value.
+        if (s.kind === "forOf" && s.await)
+          this.canceling(cx, {
+            what: "await",
+            start: s.right.start,
+            end: s.right.end,
+          });
+        // The loop ends when its condition is false, or by a `break`.
+        let leaving: State = null;
+        if (!bodyFirst) leaving = this.loopTest(cx, s);
+        if (revived !== undefined) this.revive(cx, revived);
+        if (
+          s.kind === "while" ||
+          s.kind === "doWhile" ||
+          s.kind === "for" ||
+          s.kind === "forOf"
+        )
+          this.statements(cx, s.body);
+        this.state = join(this.state, this.nexts.get(s.id) ?? null);
+        // However a pass ended, `continue` included, its body's variables are gone, and a holder
+        // used anywhere in the loop is used again on the next pass.
+        const gone5 =
+          s.kind === "for" ? this.scopedList(cx, s.body) : this.scoped(cx, s);
+        this.dropped(cx, gone5, s.end - 1);
+        // References declared in the body are gone by the time the loop comes round or ends,
+        // however it left the body; a `for` loop's initializer outlives every pass.
+        for (const local of s.kind === "for"
+          ? this.insideList(cx, s.body)
+          : this.inside(cx, s))
+          this.release(cx, local);
+        if (bodyFirst) leaving = this.loopTest(cx, s);
+        else if (
+          s.kind === "for" &&
+          s.update !== undefined &&
+          s.update.kind === "sequence"
+        )
+          for (const part of s.update.exprs) {
+            const mark = this.undroppedTemporaries.length;
+            this.leads(cx, part);
+            this.expr(cx, part, undefined, true);
+            this.dropTemporaries(cx, mark, part.end);
+          }
+        else if (s.kind === "for" && s.update !== undefined) {
           const mark = this.undroppedTemporaries.length;
-          this.leads(cx, part);
-          this.expr(cx, part, undefined, true);
-          this.dropTemporaries(cx, mark, part.end);
+          this.leads(cx, s.update);
+          this.expr(cx, s.update, undefined, true);
+          this.dropTemporaries(cx, mark, s.update.end);
         }
-      else if (s.kind === "for" && s.update !== undefined) {
-        const mark = this.undroppedTemporaries.length;
-        this.leads(cx, s.update);
-        this.expr(cx, s.update, undefined, true);
-        this.dropTemporaries(cx, mark, s.update.end);
+        leaving = join(leaving, this.exits.get(s.id) ?? null);
+        const after = join(this.state, null);
+        const quiet = this.preemptible(cx, s.end - 1);
+        this.state = leaving;
+        // However the loop ended, `break` included, its variables are gone.
+        const gone6 = this.scoped(cx, s);
+        this.dropped(cx, gone6, s.end);
+        for (const local of this.inside(cx, s)) this.release(cx, local);
+        const left = join(this.state, null);
+        this.state = after;
+        const next = join(back, this.state);
+        if (same(next, back)) {
+          this.passes.delete(s.id);
+          // An enclosing loop's later pass may lend more here, and decides.
+          if (quiet) this.preempts.add(s.id);
+          else this.preempts.delete(s.id);
+          if (
+            this.frames.length === 0 &&
+            !this.gathering &&
+            !this.loopEscaped.has(s.id)
+          )
+            this.loopMemo.set(s.id, {
+              entry: join(entry, null),
+              left: join(left, null),
+              quiet,
+            });
+          this.state = left;
+          return;
+        }
+        back = next;
       }
-      leaving = join(leaving, this.exits.get(s.id) ?? null);
-      const after = join(this.state, null);
-      const quiet = this.preemptible(cx, s.end - 1);
-      this.state = leaving;
-      // However the loop ended, `break` included, its variables are gone.
-      const gone6 = this.scoped(cx, s);
-      this.dropped(cx, gone6, s.end);
-      for (const local of this.inside(cx, s)) this.release(cx, local);
-      const left = join(this.state, null);
-      this.state = after;
-      const next = join(back, this.state);
-      if (same(next, back)) {
-        this.passes.delete(s.id);
-        // An enclosing loop's later pass may lend more here, and decides.
-        if (quiet) this.preempts.add(s.id);
-        else this.preempts.delete(s.id);
-        this.state = left;
-        return;
-      }
-      back = next;
+    } finally {
+      this.loopActive.pop();
     }
   }
 
@@ -4647,13 +4667,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return this.text(cx, p);
     if (p.kind === "member" || p.kind === "index")
       return this.refThrough(cx, p.object);
-    if (
-      p.kind === "nonNull" ||
-      p.kind === "as" ||
-      p.kind === "satisfies" ||
-      p.kind === "unsafe"
-    )
-      return this.refThrough(cx, p.expr);
+    const inner = unwrapTransparent(p);
+    if (inner !== undefined) return this.refThrough(cx, inner);
     if (p.kind === "conditional") {
       const thenRef = cx.instance.types.has(p.then)
         ? this.refThrough(cx, p.then)
@@ -4967,13 +4982,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Whether `e` is read from a choice that gives a value of its own, taken before anything
   // after it runs, rather than one lent where it lives.
   choiceCopied(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
-    if (
-      e.kind === "nonNull" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unsafe"
-    )
-      return this.choiceCopied(cx, e.expr);
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined) return this.choiceCopied(cx, inner);
     if (e.kind === "member" || e.kind === "index")
       return this.choiceCopied(cx, e.object);
     const type = cx.instance.types.get(e);
@@ -4998,13 +5008,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (chosen) out.push({ place, at: this.spot(cx, e), mutable: false });
       return;
     }
-    if (
-      e.kind === "nonNull" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unsafe"
-    )
-      this.chosenInto(cx, e.expr, chosen, out);
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined) this.chosenInto(cx, inner, chosen, out);
     else if (e.kind === "member" || e.kind === "index")
       this.chosenInto(cx, e.object, chosen, out);
     else if (e.kind === "conditional") {
@@ -5037,14 +5042,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     lentAs: Type | undefined,
     out: Mut<Part[]>,
   ): void {
-    if (
-      this.unwraps(cx, e) &&
-      (e.kind === "nonNull" ||
-        e.kind === "as" ||
-        e.kind === "satisfies" ||
-        e.kind === "unsafe")
-    ) {
-      this.lentFrom(cx, e.expr, lentAs, out);
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined && this.unwraps(cx, e)) {
+      this.lentFrom(cx, inner, lentAs, out);
       return;
     }
     // An assignment passed on is the place it stored into: a reference there lends what it
@@ -5296,13 +5296,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): boolean | undefined {
     const read = this.refMutability(cx, cx.instance.types.get(e));
     if (read !== false) return read;
-    if (
-      e.kind === "nonNull" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unsafe"
-    )
-      return this.heldMutably(cx, e.expr) ?? read;
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined) return this.heldMutably(cx, inner) ?? read;
     const local = e.kind === "ident" ? this.localAt(cx, e) : undefined;
     const declared =
       local !== undefined
@@ -5574,13 +5569,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     captures: Ref<CallCapture[]>,
   ): boolean {
     if (at.id === id) return this.callOn(cx, e, name, at, captures, []);
-    if (
-      at.kind === "nonNull" ||
-      at.kind === "as" ||
-      at.kind === "satisfies" ||
-      at.kind === "unsafe"
-    )
-      return this.callWithin(cx, e, name, at.expr, id, captures);
+    const inner = unwrapTransparent(at);
+    if (inner !== undefined)
+      return this.callWithin(cx, e, name, inner, id, captures);
     if (at.kind === "member" || at.kind === "index")
       return this.callWithin(cx, e, name, at.object, id, captures);
     return this.callOn(cx, e, name, undefined, captures, []);
@@ -5782,11 +5773,25 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       cx.tables.typing.holdsRef(this.deref(cx, keeperType));
     if (!holder || !(selfMutable || e.callee.kind === "super")) return false;
     // A method whose body is known to store nothing holding references in `this` keeps none of
-    // what it is given.
-    return (
-      target === undefined ||
-      cx.tables.arenas.instanceOf(target).keeps !== false
-    );
+    // what it is given. A normal Fish method whose `keeps` is still unset failed its own check
+    // (reported in its own turn), so treating it as keeping would only flood callers with
+    // cascading E0204/E0209 errors.
+    if (target === undefined) return true;
+    const calleeInstance = cx.tables.arenas.instanceOf(target);
+    if (calleeInstance.keeps !== undefined) return calleeInstance.keeps;
+    const f = bodyOf(cx.tables.arenas, calleeInstance);
+    if (
+      f.self !== undefined &&
+      f.self.mutable &&
+      f.self.constructor !== true &&
+      f.foreign !== true &&
+      f.js === undefined &&
+      f.rust === undefined &&
+      f.abstract !== true &&
+      cx.tables.typing.holdsRef(f.self.type)
+    )
+      return false;
+    return true;
   }
 
   // A method that changes its object, or a base's constructor, may keep what it is given, held
@@ -5818,13 +5823,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       this.keep(cx, at, args, true);
       return;
     }
-    if (
-      at.kind === "nonNull" ||
-      at.kind === "as" ||
-      at.kind === "satisfies" ||
-      at.kind === "unsafe"
-    ) {
-      this.keepWithin(cx, at.expr, id, args);
+    const inner = unwrapTransparent(at);
+    if (inner !== undefined) {
+      this.keepWithin(cx, inner, id, args);
       return;
     }
     if (at.kind === "member" || at.kind === "index") {
@@ -5879,13 +5880,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     for (const p of this.pointsInto(cx, e)) if (!seen.includes(p)) seen.push(p);
     if (e.kind === "member" || e.kind === "index")
       this.collectProjectedPoints(cx, e.object, seen);
-    else if (
-      e.kind === "nonNull" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unsafe"
-    )
-      this.collectProjectedPoints(cx, e.expr, seen);
+    else {
+      const inner = unwrapTransparent(e);
+      if (inner !== undefined) this.collectProjectedPoints(cx, inner, seen);
+    }
   }
 
   // Walks statements inside a `match` arm block to lend any places returned as the arm's value
@@ -6041,13 +6039,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     idx: Mut<{ n: usize }>,
   ): void {
     if (this.state === null) return;
-    if (
-      e.kind === "nonNull" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unsafe"
-    ) {
-      this.lendReadPlaces(cx, e.expr, force, callName, callAt, ownerStart, idx);
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined) {
+      this.lendReadPlaces(cx, inner, force, callName, callAt, ownerStart, idx);
       return;
     }
     if (e.kind === "assign" && e.op === "=") {
@@ -7237,15 +7231,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // An `as` that checks a refinement gives a value of its own, unless what it checks is a place.
     const checked =
       cx.instance.refinedAs?.has(e) === true && this.key(cx, e) === undefined;
-    if (
-      !checked &&
-      this.unwraps(cx, e) &&
-      (e.kind === "nonNull" ||
-        e.kind === "as" ||
-        e.kind === "satisfies" ||
-        e.kind === "unsafe")
-    ) {
-      this.holdFrom(cx, holder, outer, e.expr, heldAs);
+    const inner = unwrapTransparent(e);
+    if (!checked && inner !== undefined && this.unwraps(cx, e)) {
+      this.holdFrom(cx, holder, outer, inner, heldAs);
       return;
     }
     // An assignment's value is the reference it stored, or the owned place it stored into,
@@ -7962,18 +7950,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     e: Ref<Expr>,
     inside: boolean,
   ): void {
+    const inner = unwrapTransparent(e);
     if (
       (e.kind === "member" && !cx.instance.calls.has(e)) ||
       e.kind === "index"
     )
       this.inheritTemporary(cx, holder, e.object, true);
-    else if (
-      e.kind === "nonNull" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unsafe"
-    )
-      this.inheritTemporary(cx, holder, e.expr, true);
+    else if (inner !== undefined)
+      this.inheritTemporary(cx, holder, inner, true);
     else if (
       inside &&
       e.kind !== "ident" &&
@@ -7996,13 +7980,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       e.kind === "index"
     )
       return this.pointsTemporary(cx, e.object, true);
-    if (
-      e.kind === "nonNull" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unsafe"
-    )
-      return this.pointsTemporary(cx, e.expr, true);
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined) return this.pointsTemporary(cx, inner, true);
     return inside &&
       e.kind !== "ident" &&
       e.kind !== "this" &&
@@ -8290,13 +8269,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     else if (s.kind === "member" || s.kind === "index") {
       if (!s.optional || this.borrowing(cx, s))
         this.awaitedMaker(cx, s.object, nested);
-    } else if (
-      s.kind === "nonNull" ||
-      s.kind === "as" ||
-      s.kind === "satisfies" ||
-      s.kind === "unsafe"
-    )
-      this.awaitedMaker(cx, s.expr, nested);
+    } else {
+      const inner = unwrapTransparent(s);
+      if (inner !== undefined) this.awaitedMaker(cx, inner, nested);
+    }
   }
 
   // `awaited` for what an array's own method gives, which holds what the array did and each
@@ -8371,7 +8347,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     return closure !== undefined && this.bodyApart(cx, closure, lent, result);
   }
 
-  // `givesApart` for the closure `of`, its own result included.
+  // `givesApart` for the closure `of`, its own result included: either one `return` or a block
+  // of `const` declarations followed by one `return`.
   bodyApart(
     this: Mut<this>,
     cx: Mut<MoveCx<T, B, I>>,
@@ -8383,13 +8360,34 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       cx.tables.arenas,
       cx.tables.arenas.instanceOf(of),
     ).clone();
-    if (body.length !== 1) return false;
-    const only: Ref<Stmt> = body[0]!;
-    if (only.kind !== "return" || only.value === undefined) return false;
-    const value: Ref<Expr> = only.value!;
+    if (body.length === 0) return false;
+    const last: Ref<Stmt> = body[body.length - 1]!;
+    if (last.kind !== "return" || last.value === undefined) return false;
+    let localLent = lent.clone();
+    for (let i: usize = 0; i < body.length - 1; i++) {
+      const st: Ref<Stmt> = body[i]!;
+      if (st.kind !== "let" || st.keyword !== "const") return false;
+      for (const d of st.declarations) {
+        if (d.target.kind !== "ident" || d.init === undefined) return false;
+        const init: Ref<Expr> = d.init!;
+        const initType = cx.tables.arenas.instanceOf(of).types.get(init);
+        const met = cx.tables.arenas.instanceOf(of).coercions.get(init);
+        if (this.readsLent(localLent, init)) {
+          if (!this.partApart(cx, of, localLent, result, init)) return false;
+          if (
+            typeof initType !== "string" ||
+            (met !== undefined && cx.tables.typing.holdsRef(met))
+          )
+            localLent.add(d.target.name);
+        } else if (!this.exprApart(cx, of, localLent, result, init)) {
+          return false;
+        }
+      }
+    }
+    const value: Ref<Expr> = last.value!;
     return (
-      !this.readsLent(lent, value) &&
-      this.exprApart(cx, of, lent, result, value)
+      !this.readsLent(localLent, value) &&
+      this.exprApart(cx, of, localLent, result, value)
     );
   }
 
@@ -8398,13 +8396,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (e.kind === "ident") return lent.has(e.name);
     if (e.kind === "member" || e.kind === "index")
       return this.readsLent(lent, e.object);
-    if (
-      e.kind === "nonNull" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unsafe"
-    )
-      return this.readsLent(lent, e.expr);
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined) return this.readsLent(lent, inner);
     if (e.kind === "conditional")
       return this.readsLent(lent, e.then) || this.readsLent(lent, e.else);
     if (e.kind === "binary")
@@ -8532,8 +8525,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // `exprApart` for a call. A method lent what `lent` names as `this` may give it back or keep it in
-  // another argument, so it takes and gives only primitives. A closure is followed only into an
-  // array's own method, which keeps none of it.
+  // another argument, so it takes and gives only primitives (or a nested arrow on an array's own
+  // method). A call giving a primitive may take an element when no other argument could store it.
   callApart(
     this: Mut<this>,
     cx: Mut<MoveCx<T, B, I>>,
@@ -8560,7 +8553,39 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return false;
     const gives = cx.tables.arenas.instanceOf(of).types.get(e);
     if (taken && typeof gives !== "string") return false;
+    // A call returning a primitive can't return a reference to an element; it is safe to pass an
+    // element when no other non-primitive argument (or non-lent receiver) could keep a reference.
+    let primCall =
+      typeof gives === "string" &&
+      (e.callee.kind === "ident" || taken);
+    if (primCall) {
+      for (const a of e.args) {
+        if (a.kind === "arrow" && own) continue;
+        if (this.readsLent(lent, a)) continue;
+        const given = cx.tables.arenas.instanceOf(of).types.get(a);
+        if (
+          a.kind !== "string" &&
+          a.kind !== "int" &&
+          typeof given !== "string"
+        ) {
+          primCall = false;
+          break;
+        }
+      }
+    }
     for (const a of e.args) {
+      if (a.kind === "arrow") {
+        const inner = cx.tables.arenas.instanceOf(of).calls.get(a);
+        if (!own || a.async || inner === undefined) return false;
+        let innerLent = lent.clone();
+        for (const p of a.params) {
+          if (p.pattern.kind !== "ident" || p.default !== undefined || p.rest)
+            return false;
+          innerLent.add(p.pattern.name);
+        }
+        if (!this.bodyApart(cx, inner, innerLent, result)) return false;
+        continue;
+      }
       if (taken) {
         const given = cx.tables.arenas.instanceOf(of).types.get(a);
         if (
@@ -8570,13 +8595,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         )
           return false;
       }
-      if (a.kind !== "arrow") {
-        if (!this.exprApart(cx, of, lent, result, a)) return false;
+      if (primCall && this.readsLent(lent, a)) {
+        if (!this.partApart(cx, of, lent, result, a)) return false;
         continue;
       }
-      const inner = cx.tables.arenas.instanceOf(of).calls.get(a);
-      if (!own || a.async || inner === undefined) return false;
-      if (!this.bodyApart(cx, inner, lent, result)) return false;
+      if (!this.exprApart(cx, of, lent, result, a)) return false;
     }
     return true;
   }
@@ -8750,13 +8773,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): boolean {
     const read = cx.tables.typing.lower(to);
     if (!isNumeric(read)) return false;
-    if (
-      e.kind === "nonNull" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unsafe"
-    )
-      return this.readsNumber(cx, e.expr, to);
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined) return this.readsNumber(cx, inner, to);
     const local = e.kind === "ident" ? this.localAt(cx, e) : undefined;
     const declared =
       local !== undefined
@@ -8843,13 +8861,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     cx: Mut<MoveCx<T, B, I>>,
     e: Ref<Expr>,
   ): boolean {
-    if (
-      e.kind === "nonNull" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unsafe"
-    )
-      return this.unwrapsCopy(cx, e) || this.unionOnPath(cx, e.expr);
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined)
+      return this.unwrapsCopy(cx, e) || this.unionOnPath(cx, inner);
     // A fixed array keeps its elements in itself, so one read out of a copy of the array is in
     // the copy; a growable array's stay in its buffer, wherever the array itself is read from,
     // unless that is a copy in new blocks, which has a buffer of its own.
@@ -9075,19 +9089,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     e: Ref<Expr>,
   ): Type | undefined {
     const read = cx.instance.types.get(e);
-    if (
-      e.kind === "nonNull" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unsafe"
-    ) {
-      const given = cx.instance.types.get(e.expr);
-      const inner = this.actual(cx, e.expr);
+    const unwrapped = unwrapTransparent(e);
+    if (unwrapped !== undefined) {
+      const given = cx.instance.types.get(unwrapped);
+      const inner = this.actual(cx, unwrapped);
       // A conversion makes a value of the type read.
       if (
         inner === undefined ||
         read === undefined ||
-        this.coercions.has(e.expr.id)
+        this.coercions.has(unwrapped.id)
       )
         return read;
       // Anything else names the type of the same value again, or the one of several it holds.
@@ -9327,14 +9337,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     e: Ref<Expr>,
     pointsAs: Type | undefined,
   ): string[] {
-    if (
-      this.unwraps(cx, e) &&
-      (e.kind === "nonNull" ||
-        e.kind === "as" ||
-        e.kind === "satisfies" ||
-        e.kind === "unsafe")
-    )
-      return this.pointsFrom(cx, e.expr, pointsAs);
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined && this.unwraps(cx, e))
+      return this.pointsFrom(cx, inner, pointsAs);
     if (e.kind === "assign" && e.op === "=") {
       const t = cx.instance.types.get(e.target);
       let out: string[] = !this.repointed(cx, e.target)
@@ -10125,11 +10130,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (this.copied.has(e.id) || this.emptying.has(e.id)) return;
     const read = cx.instance.types.get(e);
     if (read === undefined) return;
-    const wrapper =
-      e.kind === "nonNull" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unsafe";
+    const wrapper = isTransparent(e);
     // A value copied bit for bit moves nothing, unless it is read out of something that would.
     if (cx.tables.typing.isCopy(read) && !wrapper) return;
     const low = cx.tables.typing.lower(read);
@@ -10146,13 +10147,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     while (true) {
       if (at.id === from) this.emptying.add(at.id);
       else this.copied.add(at.id);
-      if (
-        at.kind !== "nonNull" &&
-        at.kind !== "as" &&
-        at.kind !== "satisfies" &&
-        at.kind !== "unsafe"
-      )
-        return;
+      if (!isTransparent(at)) return;
       at = readsFrom(at);
     }
   }
@@ -10496,13 +10491,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     name: string,
     by: usize,
   ): void {
-    if (
-      e.kind === "nonNull" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unsafe"
-    ) {
-      this.lendReached(cx, e.expr, followed, name, by);
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined) {
+      this.lendReached(cx, inner, followed, name, by);
       return;
     }
     if (e.kind === "member" || e.kind === "index") {
@@ -10602,13 +10593,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     given: Ref<Expr, A>,
   ): Ref<Expr, A> | undefined {
     const e: Ref<Expr, A> = bare(given);
-    if (
-      e.kind === "nonNull" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unsafe"
-    )
-      return this.openedOn(cx, readsFrom(e));
+    if (isTransparent(e)) return this.openedOn(cx, readsFrom(e));
     if (e.kind === "member" || e.kind === "index") {
       const before = this.openedOn(cx, partOf(e));
       if (before !== undefined) return before;
@@ -11266,6 +11251,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       });
       return;
     }
+    for (let i = this.loopActive.length; i > 0; i--) {
+      const id = this.loopActive[i - 1]!;
+      if (id === target.id) break;
+      this.loopEscaped.add(id);
+    }
     this.closed(cx, 0, { ...to }, which);
     if (which === "break")
       this.exits.set(
@@ -11337,10 +11327,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (e.kind === "assign") this.expr(cx, e);
     else if (e.kind === "member") this.assignedUnder(cx, e.object);
     else if (e.kind === "index") this.assignedUnder(cx, e.object);
-    else if (e.kind === "nonNull") this.assignedUnder(cx, e.expr);
-    else if (e.kind === "as") this.assignedUnder(cx, e.expr);
-    else if (e.kind === "satisfies") this.assignedUnder(cx, e.expr);
-    else if (e.kind === "unsafe") this.assignedUnder(cx, e.expr);
+    else {
+      const inner = unwrapTransparent(e);
+      if (inner !== undefined) this.assignedUnder(cx, inner);
+    }
   }
 
   // The place an expression names: a variable or `this`, then fields, but not through a getter.
@@ -11350,14 +11340,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     e: Ref<Named>,
   ): string | undefined {
     // `x!` is what `x` holds, so it is borrowed and changed as `x` is, as is `x as T`.
+    const inner = unwrapTransparent(e);
     if (
-      projection(cx.tables.typing, cx.instance, this.coercions, e) &&
-      (e.kind === "nonNull" ||
-        e.kind === "as" ||
-        e.kind === "satisfies" ||
-        e.kind === "unsafe")
+      inner !== undefined &&
+      projection(cx.tables.typing, cx.instance, this.coercions, e)
     )
-      return this.key(cx, e.expr);
+      return this.key(cx, inner);
     if (e.kind === "shorthand" || e.kind === "ident") {
       const local = cx.instance.locals.getById(e.id);
       return local !== undefined
@@ -11424,13 +11412,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         !out.includes(place)
       )
         out.push(place);
-    } else if (
-      e.kind === "nonNull" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unsafe"
-    )
-      this.choicePlaces(cx, e.expr, path, out);
+    } else if (unwrapTransparent(e) !== undefined)
+      this.choicePlaces(cx, unwrapTransparent(e)!, path, out);
     else if (e.kind === "conditional") {
       this.choicePlaces(cx, e.then, path, out);
       this.choicePlaces(cx, e.else, path, out);
@@ -11677,14 +11660,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     given: Ref<Expr>,
   ): boolean {
     const e = given;
-    if (
-      this.unwraps(cx, e) &&
-      (e.kind === "nonNull" ||
-        e.kind === "as" ||
-        e.kind === "satisfies" ||
-        e.kind === "unsafe")
-    )
-      return this.fromCall(cx, e.expr);
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined && this.unwraps(cx, e))
+      return this.fromCall(cx, inner);
     if (e.kind === "conditional") {
       if (cx.instance.types.has(e.then) && this.fromCallProjected(cx, e.then))
         return true;
@@ -11782,29 +11760,22 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): Type | undefined {
     const c = this.coercions.get(e.id);
     if (c !== undefined) return c;
-    if (
-      this.unwraps(cx, e) &&
-      (e.kind === "nonNull" ||
-        e.kind === "as" ||
-        e.kind === "satisfies" ||
-        e.kind === "unsafe")
-    )
-      return this.coercionOf(cx, e.expr);
+    const inner = unwrapTransparent(e);
+    if (inner !== undefined && this.unwraps(cx, e))
+      return this.coercionOf(cx, inner);
     return undefined;
   }
 
   // The indexes into arrays along a place's path, outermost first.
   /** @throws {CompileError} */
   indexes(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
+    const inner = unwrapTransparent(e);
     if (
-      (e.kind === "nonNull" && redundantBang(e)) ||
-      (projection(cx.tables.typing, cx.instance, this.coercions, e) &&
-        (e.kind === "nonNull" ||
-          e.kind === "as" ||
-          e.kind === "satisfies" ||
-          e.kind === "unsafe"))
+      inner !== undefined &&
+      ((e.kind === "nonNull" && redundantBang(e)) ||
+        projection(cx.tables.typing, cx.instance, this.coercions, e))
     ) {
-      this.indexes(cx, e.expr);
+      this.indexes(cx, inner);
       return;
     }
     if (e.kind !== "member" && e.kind !== "index") return;
@@ -12009,6 +11980,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     let types: Type[] = [root];
     let inline = whole;
     for (let i: usize = 1; i < parts.length; i++) {
+      // A step beyond a `Ref` (such as a Map entry's reference to its fixed-array value) reads
+      // where that reference points, not inside this frame's variable.
+      if (this.allThroughRef(cx, types)) return true;
       let next: Type[] = [];
       // Whether every collection this step may read keeps its elements on the heap, and
       // whether it may read one at all.
@@ -12064,6 +12038,29 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const held = this.deref(cx, type);
     if (!cx.tables.typing.holdsRef(held)) return loop || this.isRef(cx, type);
     return within && cx.tables.typing.shiftable(held);
+  }
+
+  // Whether every non-primitive alternative in `types` (unfolding unions without dereferencing)
+  // is a `Ref`, so any step beyond it reads where that reference points, not inside the frame.
+  private allThroughRef(cx: Ref<MoveCx<T, B, I>>, types: Ref<Type[]>): boolean {
+    let todo: Type[] = [...types];
+    let seen: Type[] = [];
+    let anyRef = false;
+    while (todo.length > 0) {
+      const t = cx.tables.typing.unfold(todo.pop()!);
+      if (seen.includes(t)) continue;
+      seen.push(t);
+      if (typeof t === "string") continue;
+      const r = cx.tables.typing.rec(t);
+      if (r.kind === "union") {
+        for (const m of r.members) todo.push(m);
+      } else if (r.kind === "ref") {
+        anyRef = true;
+      } else {
+        return false;
+      }
+    }
+    return anyRef;
   }
 
   // What a value of one of these types may be: each member of a union, and what a reference
@@ -12302,10 +12299,7 @@ function projectsAway(instance: Ref<Instance>, e: Ref<Expr>): boolean {
   return (
     (e.kind === "member" && !instance.calls.has(e)) ||
     e.kind === "index" ||
-    e.kind === "nonNull" ||
-    e.kind === "as" ||
-    e.kind === "satisfies" ||
-    e.kind === "unsafe"
+    isTransparent(e)
   );
 }
 
@@ -13044,6 +13038,21 @@ function lateAlike(a: Ref<State>, b: Ref<State>): boolean {
   for (const [k, v] of a.moves)
     if ((v.late === undefined) !== (b.moves.get(k)?.late === undefined))
       return false;
+  return true;
+}
+
+// Whether each move in two states with the same move keys has the same `maybe` and
+// `unassigned` flags.
+function movesAlike(a: Ref<State>, b: Ref<State>): boolean {
+  if (a === null || b === null) return true;
+  for (const [k, v] of a.moves) {
+    const other = b.moves.get(k);
+    if (
+      (v.maybe === true) !== (other?.maybe === true) ||
+      (v.unassigned === true) !== (other?.unassigned === true)
+    )
+      return false;
+  }
   return true;
 }
 
