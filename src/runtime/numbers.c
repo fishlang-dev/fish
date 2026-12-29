@@ -1068,7 +1068,7 @@ void fsh_rt_json_u64(fsh_json_out *w, uint64_t v) {
 // JSON has no NaN or infinities, which JavaScript writes as null.
 void fsh_rt_json_f64(fsh_json_out *w, double x, int32_t single) {
   if (w->exact && (!isfinite(x) || (x == 0 && signbit(x)))) {
-    const char *text = isnan(x) ? "2e999" : x == 0 ? "-0.0" : x > 0 ? "1e999" : "-1e999";
+    const char *text = isnan(x) ? "2e999" : x == 0 ? "-0" : x > 0 ? "1e999" : "-1e999";
     fsh_rt_json_raw(w, text, strlen(text));
     return;
   }

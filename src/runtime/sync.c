@@ -64,7 +64,9 @@ int32_t fsh_rt_lock(int32_t *word) {
         return 2;
       }
       if (!waits) {
-        if (!fsh_await(&mine, open)) return 1;
+        int awaited = fsh_await(&mine);
+        if (awaited == 0) return 1;
+        if (awaited == 2) continue;
         waits = 1;
       }
       fsh_lock_pause(word, open, open, spins);
@@ -407,7 +409,9 @@ int32_t fsh_rt_lock_at(int32_t *word, const char *at) {
         return 2;
       }
       if (!waits) {
-        if (!fsh_await(&mine, seen)) return 1;
+        int awaited = fsh_await(&mine);
+        if (awaited == 0) return 1;
+        if (awaited == 2) continue;
         waits = 1;
       }
       fsh_lock_pause(word, seen, seen, spins);

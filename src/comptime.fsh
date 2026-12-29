@@ -1538,10 +1538,8 @@ class Interpreter<H extends ComptimeHost> {
       for (const k of names) {
         const t = this.fieldTypeAs(a, tx, k);
         const u = this.fieldTypeAs(b, ty, k);
-        const p: Value =
-          t !== "null" && a.fields.has(k) ? a.fields.get(k)! : null;
-        const q: Value =
-          u !== "null" && b.fields.has(k) ? b.fields.get(k)! : null;
+        const p: Value = t === "null" ? null : (a.fields.get(k) ?? null);
+        const q: Value = u === "null" ? null : (b.fields.get(k) ?? null);
         if (!this.equal(p, t, q, u, at, floats)) return false;
       }
       return true;

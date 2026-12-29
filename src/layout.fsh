@@ -1881,7 +1881,7 @@ export class Conversions<H extends Slots> {
         this.host.startBlock(b.cases[i]!);
         const read = this.fieldInPayload(v, union, member, name);
         if (read !== undefined) {
-          const made = this.fieldAs(
+          const made = this.convert(
             read,
             this.host.tables.typing.field(
               member as ObjectType | ClassType,
@@ -1958,7 +1958,7 @@ export class Conversions<H extends Slots> {
         const box = this.linkedAs(type, to);
         if (box !== undefined) return this.convert(at, box, to);
         this.host.emit(`${read} = load ${this.ll(type)}, ptr ${at}`);
-        return this.fieldAs(read, type, to);
+        return this.convert(read, type, to);
       }
       const loaded = this.host.temp();
       this.host.emit(`${loaded} = load ${this.ll(of)}, ptr ${part}`);
@@ -1975,25 +1975,7 @@ export class Conversions<H extends Slots> {
       `${value} = extractvalue ${this.ll(member)} ${part}, ${path}`,
     );
     const type = this.host.tables.typing.field(holder, name)!.type;
-    return this.fieldAs(value, type, to);
-  }
-
-  // Converts a field read out of a union member, keeping any newly made box block in the frame
-  // so reads copied out of it do not leak a heap block.
-  private fieldAs(this: Mut<this>, v: string, from: Type, to: Type): string {
-    const [lending, framing, reading] = [
-      this.host.lending,
-      this.host.framing,
-      this.host.reading,
-    ];
-    this.host.lending = true;
-    this.host.framing = true;
-    this.host.reading = true;
-    const out = this.convert(v, from, to);
-    this.host.lending = lending;
-    this.host.framing = framing;
-    this.host.reading = reading;
-    return out;
+    return this.convert(value, type, to);
   }
 
   // Starts a value of `to` made from whichever member the union holds, branching on its tag.

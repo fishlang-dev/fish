@@ -406,7 +406,7 @@ int32_t fsh_rt_json_int(fsh_json_in *r, __int128 *out, int32_t bits, int32_t is_
     return fsh_json_error(r, message);
   }
   *out = negative ? (__int128)(0 - magnitude) : (__int128)magnitude;
-  if (r->retried && r->exact && !whole) r->lost += FSH_JSON_LOST;
+  if (r->retried && r->exact && (!whole || (negative && magnitude == 0))) r->lost += FSH_JSON_LOST;
   r->at += length;
   return 1;
 }
@@ -432,7 +432,8 @@ int32_t fsh_rt_json_float(fsh_json_in *r, double *out, const char *what) {
   }
   if (r->exact && length == 5 && memcmp(r->p + r->at, "2e999", 5) == 0) *out = NAN;
   else *out = fsh_js_strtod(r->p + r->at, length);
-  if (r->retried && ((r->exact && whole) || fsh_json_rounded(*out, what, r->p + r->at, length, whole))) r->lost += FSH_JSON_LOST;
+  int neg_zero = length == 2 && r->p[r->at] == '-' && r->p[r->at + 1] == '0';
+  if (r->retried && ((r->exact && whole && !neg_zero) || fsh_json_rounded(*out, what, r->p + r->at, length, whole))) r->lost += FSH_JSON_LOST;
   r->at += length;
   return 1;
 }

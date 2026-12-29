@@ -1007,10 +1007,11 @@ async function config(url: string): Promise<Config> throws TypeError | IoError {
   if (sslmode === "disable")
     __plainText(u.searchParams, "sslmode", "sslmode=require");
   const root = u.searchParams.get("sslrootcert");
-  const ca =
-    root === null
-      ? ""
-      : new TextDecoder().decode(await spawnBlocking(() => fileReadSync(root)));
+  let ca = "";
+  if (root !== null) {
+    const bytes = await spawnBlocking(() => fileReadSync(root));
+    ca = new TextDecoder().decode(bytes);
+  }
   const maxText = u.searchParams.get("max") ?? "10";
   const max = parseInt(maxText) ?? 0;
   if (max < 1)
