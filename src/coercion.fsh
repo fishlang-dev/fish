@@ -990,17 +990,20 @@ export class Coercion<C extends Context> {
     }
     if (typeof type !== "string" && this.typing().kindOf(type) === "ref")
       return this.ctx.tables().typing.fits(type, to);
-    const checkType = declared === undefined ? this.keptOrRead(e) : type;
+    const target = this.typing().rec(to).to;
+    if (
+      (this.ctx.tables().typing.sameLowered(type, target) &&
+        this.ctx.tables().typing.sameLowered(target, type)) ||
+      this.ctx.tables().typing.partOfItself(type, target)
+    )
+      return true;
+    if (declared !== undefined) return false;
+    const checkType = this.keptOrRead(e);
     return (
-      (this.ctx
-        .tables()
-        .typing.sameLowered(checkType, this.typing().rec(to).to) &&
-        this.ctx
-          .tables()
-          .typing.sameLowered(this.typing().rec(to).to, checkType)) ||
-      this.ctx
-        .tables()
-        .typing.partOfItself(checkType, this.typing().rec(to).to)
+      checkType !== type &&
+      ((this.ctx.tables().typing.sameLowered(checkType, target) &&
+        this.ctx.tables().typing.sameLowered(target, checkType)) ||
+        this.ctx.tables().typing.partOfItself(checkType, target))
     );
   }
 
@@ -4767,14 +4770,19 @@ export class Coercion<C extends Context> {
     if (own === read) return;
     if (
       action === "mutably borrow the elements of" ||
-      action === "call 'get' on"
+      action === "call 'get' on" ||
+      action === "update"
     ) {
       const raw = this.keptThrough(own);
       const kept = this.typing().unfold(raw);
       const kr = typeof kept === "string" ? undefined : recOf(this.typing(), kept);
       if (action === "mutably borrow the elements of" && kr?.kind === "array")
         return;
-      if (action === "call 'get' on" && kr?.kind === "map") return;
+      if (
+        (action === "call 'get' on" || action === "update") &&
+        kr?.kind === "map"
+      )
+        return;
     }
     const seen = this.keptThrough(read);
     throw catalogued(
