@@ -2342,6 +2342,34 @@ class Interpreter<H extends ComptimeHost> {
 
   // A value as the type it meets: a `Mut` stays a place, anything else reads through one; a float
   // where a literal meets one; a union's value tagged with the member its type says, in fields and
+  // Converts a number held inside an unknown/union to `t`, panicking when a bigint has no exact float.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private turnedChecked(
+    this: Mut<this>,
+    v: Ref<Value>,
+    t: Type | undefined,
+    at: Span,
+  ): Value {
+    if (
+      isMember(v) &&
+      t !== undefined &&
+      kindOf(this.host.tables.typing, t) !== "literal"
+    ) {
+      const inner = payload(v);
+      const kind = this.host.tables.typing.lower(t);
+      if (typeof inner === "bigint" && isFloat(kind)) {
+        const near = fit(toFloat(inner), kind);
+        if (near - near !== 0 || bigOf(near) !== inner)
+          this.panic(
+            `the number has no exact '${this.host.tables.typing.show(kind)}'`,
+            at,
+          );
+        return near;
+      }
+    }
+    return turned(this.host.tables.typing, v, t);
+  }
+
   // elements too; a member out of its union where a check narrowed it.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private typed(this: Mut<this>, f: usize, e: Ref<Expr>, value: Value): Value {
@@ -2353,11 +2381,12 @@ class Interpreter<H extends ComptimeHost> {
     const held =
       this.inst(f).dyns?.has(e) === true ? this.boxed(f, e, read) : read;
     const to = deref(this.host.tables.typing, target);
-    const given = turned(this.host.tables.typing, held, to);
+    const given = this.turnedChecked(held, to, { start: e.start, end: e.end });
     if (given !== undefined) return given;
     const from = deref(this.host.tables.typing, own);
     // It enters a union as the kind it is read as.
-    const v = turned(this.host.tables.typing, held, from) ?? held;
+    const v =
+      this.turnedChecked(held, from, { start: e.start, end: e.end }) ?? held;
     const x = floatIn(v);
     if (x !== undefined && to !== undefined && !isFloat(to)) {
       const literal = literalOfFloat(this.host.tables.typing, x, to);

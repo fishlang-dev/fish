@@ -734,8 +734,8 @@ function split<H extends GuardHost>(
   }
   if (
     test.kind === "fits" &&
-    source === undefined &&
-    p?.kind !== "param" &&
+    !open &&
+    (source === undefined || p?.kind === "param") &&
     readOut !== undefined
   ) {
     const equal = byValue(host.tables().typing, members, test);
@@ -765,8 +765,8 @@ function split<H extends GuardHost>(
   if (
     test.kind === "fits" &&
     at !== undefined &&
-    p?.kind !== "param" &&
-    source === undefined &&
+    !open &&
+    (source === undefined || p?.kind === "param") &&
     option === undefined &&
     readOut === undefined
   )
@@ -814,8 +814,8 @@ function split<H extends GuardHost>(
   }
   if (test.kind === "fits" && at !== undefined) {
     const taken: Type[] =
-      p?.kind === "param" ||
-      source !== undefined ||
+      open ||
+      (source !== undefined && p?.kind !== "param") ||
       option !== undefined ||
       readOut !== undefined
         ? []
@@ -2016,27 +2016,25 @@ function verdict(typing: Mut<Typing>, test: Ref<Test>, m: Type): Verdict {
           : typing.fieldsOf(held).find((f) => f.name === test.name);
       if (found === undefined) return "both";
       if (found.type === "null") return "yes";
-      // A nullable field may be either, and so may a JsValue or a field whose type isn't known yet.
-      if (typing.holdsPlainJs(found.type)) return "both";
-      if (typeof found.type === "string") return "no";
-      // A field holding the union again holds what that union does, `null` among it.
-      const whole = typing.unfolded(found.type);
-      if (typeof whole === "string") return "no";
-      const r = typing.rec(whole);
-      if (r.kind === "union") {
-        // A type parameter among the members may stand for a nullable type.
-        const open = r.members.some((x) => {
-          const kind = typeof x === "string" ? x : typing.kindOf(x);
-          return kind === "null" || kind === "param" || kind === "unknown";
-        });
-        return open ? "both" : "no";
-      }
-      return r.kind === "param" || r.kind === "unknown" || r.kind === "ref"
-        ? "both"
-        : "no";
+      return mayBeNull(typing, found.type) ? "both" : "no";
     }
   }
   return "both";
+}
+
+function mayBeNull(typing: Mut<Typing>, t: Type): boolean {
+  if (t === "null" || typing.holdsPlainJs(t)) return true;
+  if (typeof t === "string") return false;
+  const whole = typing.unfolded(t);
+  if (typeof whole === "string") return whole === "null";
+  const r = typing.rec(whole);
+  if (r.kind === "union") return r.members.some((x) => mayBeNull(typing, x));
+  if (r.kind === "param")
+    return (
+      r.bound === undefined &&
+      (r.concrete === undefined || mayBeNull(typing, r.concrete))
+    );
+  return r.kind === "unknown" || r.kind === "ref";
 }
 
 // What a check of a field that narrows itself leaves of the field, `own`, and of its object. A type

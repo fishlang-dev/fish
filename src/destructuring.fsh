@@ -3504,7 +3504,11 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     entry: Ref<Facts[]>,
     branches: Ref<[boolean, Facts, Facts][]>,
   ): Facts | undefined {
-    const wrote = new Set(branches.flatMap(([, ends]) => [...ends.keys()]));
+    const wrote = new Set(
+      branches
+        .filter(([leaves]) => !leaves)
+        .flatMap(([, ends]) => [...ends.keys()]),
+    );
     if (wrote.size === 0) return after;
     let out: Facts = new Map();
     if (after !== undefined)

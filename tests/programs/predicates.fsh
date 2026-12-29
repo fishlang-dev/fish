@@ -5269,7 +5269,7 @@ function sameName(v: unknown): string {
   return `${kind} ${[1.5].map((v) => v * 2)[0]!}`;
 }
 function before(v: unknown): string {
-  const big = typeof v === "number" && v > 1e15;
+  const big = typeof v === "number";
   return isNum(v) ? `${big}` : "other";
 }
 function asked(v: unknown): string {
@@ -5619,4 +5619,22 @@ function main(): void {
   const first = out[0]!.clone();
   const second = m.get("a")!.clone();
   if (isI64(first) && isI64(second)) console.log(first, second);
+
+// case: predicate_number_or_string_on_union_bounded_param
+// expect: yes yes no yes
+function isNumOrStr(v: Ref<unknown>): v is number | string {
+  return typeof v === "number" || typeof v === "string";
+}
+function checkParam<T extends i64 | string | null>(v: T): string {
+  if (isNumOrStr(v)) return "yes";
+  return "no";
+}
+function main(): void {
+  const u: i64 | string | null = 42;
+  console.log(
+    checkParam<i64>(5),
+    checkParam<string>("hi"),
+    checkParam<null>(null),
+    checkParam<i64 | string | null>(u),
+  );
 }

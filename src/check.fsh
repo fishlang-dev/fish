@@ -10927,7 +10927,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     // Through a parameter typed by an object type, a field is read with the type its bound gives.
     const bound = hr?.kind === "param" ? hr.bound : h;
     const kind = this.cx.kindOf(bound);
-    if (kind !== "object" && kind !== "class") return undefined;
+    if (kind !== "object" && kind !== "class" && kind !== "interface")
+      return undefined;
     const field = this.cx.tables.typing.field(
       bound as Exclude<Type, string>,
       e.name,

@@ -1194,3 +1194,48 @@ function main() {
   console.log(g<i64 | null>(a));
 }
 // error: other
+
+// case: null_field_bounded_param_or_string_rules_null_out
+// expect: ok none
+type Y<T extends i64 | boolean> =
+  | { k: 1; f: T | string; a: i64 }
+  | { k: 2; f: null; name: string };
+function pickY<T extends i64 | boolean>(x: Ref<Y<T>>): string {
+  if (x.f === null) return x.name;
+  return "none";
+}
+function main(): void {
+  const a: Y<i64> = { k: 2, f: null, name: "ok" };
+  const b: Y<i64> = { k: 1, f: 5, a: 1 };
+  console.log(pickY<i64>(a), pickY<i64>(b));
+}
+
+// case: field_stays_narrowed_after_leaving_branch_assigns_it
+// expect: 10 20
+type Boxed = { next: i64 | null };
+function readAfterLeave(t: Mut<Boxed>, x: i64): i64 {
+  if (t.next === null) {
+    t.next = x;
+    return x;
+  }
+  return t.next;
+}
+function main(): void {
+  let a: Boxed = { next: null };
+  let b: Boxed = { next: 20 };
+  console.log(readAfterLeave(a, 10), readAfterLeave(b, 99));
+}
+
+// case: field_narrowing_through_interface_parameter
+// expect: 7 0
+type Node = { next: i64 | null };
+interface HasNext {
+  next: Node | null;
+}
+function readNext(h: HasNext): i64 {
+  if (h.next === null) return 0;
+  return h.next.next ?? 0;
+}
+function main(): void {
+  console.log(readNext({ next: { next: 7 } }), readNext({ next: null }));
+}
