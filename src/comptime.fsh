@@ -90,7 +90,7 @@ const LONGEST: usize = 1 << 28;
 const INFINITY: f64 = 1.0 / 0.0;
 
 // Where this thread's stack ends for now, near enough, as an address; it grows downwards.
-function stackEnd(): usize {
+export function stackEnd(): usize {
   const here: u8 = 0;
   return unsafe { ptrOf(here) as usize };
 }
@@ -1494,6 +1494,12 @@ class Interpreter<H extends ComptimeHost> {
     at: Ref<S> | undefined,
     floats: FloatEquality,
   ): boolean {
+    if (stackEnd() < this.floor)
+      throw stopped(
+        "comptime.stack",
+        [`${this.depth}`],
+        at !== undefined ? span(at) : { start: 0 as usize, end: 0 as usize },
+      );
     const a = this.unwrap(x);
     const b = this.unwrap(y);
     if (isVariant(a) && isVariant(b)) {

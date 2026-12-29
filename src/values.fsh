@@ -1,3 +1,4 @@
+import { checkStack } from "./compilation.fsh";
 import { stdModuleAt, writtenSpan } from "./program.fsh";
 import { inherited, instantiated, isLifetime, shownName } from "./classes.fsh";
 import { openParam, collection } from "./typefns.fsh";
@@ -2738,6 +2739,7 @@ export class Expressions<C extends Context> implements Union<C> {
 
   /** @throws {CompileError} */
   typeOf(this: Mut<this>, e: Ref<Expr>): Type {
+    checkStack(this.ctx.tables().checkFloor, e.start, e.end);
     switch (e.kind) {
       // A literal is an i64 unless where it is written gives it another number type.
       case "int":
