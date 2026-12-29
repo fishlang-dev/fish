@@ -1811,10 +1811,15 @@ export class Expecting<C extends Context> {
     }
     // A getter run once per `%` would differ from JavaScript, which reads the value once; a field
     // of a type parameter's or an interface's value may be a getter in an instance, which shares
-    // the choice made here, as it does a right side already rewritten for a held value.
+    // the choice made here, as it does a right side already rewritten for a held value. A Copy
+    // left side that can change while the right side runs is held too, as when the right side waits.
+    const count = this.topicCount(e.body);
     const held =
       this.ctx.tables().rewrites.rewritten(e.body) !== undefined ||
-      (this.runsGetter(e.value, true) && this.topicCount(e.body) > 1);
+      (this.typing().isCopy(type) &&
+        !this.typing().holdsRef(type) &&
+        (count > 1 || this.mayCall(e.body))) ||
+      (this.runsGetter(e.value, true) && count > 1);
     if (!this.steady(e.value) || held || this.assigns(e.body, e.value)) {
       // A place the right side writes is read once, as JavaScript reads it: a copy, or else a
       // shared borrow, so the write must wait until the topic's last use.
@@ -2066,6 +2071,18 @@ export class Expecting<C extends Context> {
     )
       return true;
     return this.runsGetter(e.object, maybe);
+  }
+
+  // Whether an expression may run code that could mutate state read on the left side of a pipe.
+  private mayCall(this: Mut<this>, body: Ref<Expr>): boolean {
+    return someNode(
+      { of: "expr", node: body },
+      (n) =>
+        n.of === "expr" &&
+        (n.node.kind === "call" ||
+          n.node.kind === "new" ||
+          n.node.kind === "tagged"),
+    );
   }
 
   // How many times a pipe's right side reads `%`, nested pipes' left sides included.
