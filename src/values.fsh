@@ -2659,10 +2659,10 @@ export class Expressions<C extends Context> implements Union<C> {
   // instance the variable is what its type parameters stand for there.
   private narrowedShorthand(this: Mut<this>, p: Ref<ObjectProp>): boolean {
     if (p.kind !== "shorthand" || p.default !== undefined) return false;
-    if (this.ctx.exprsState.lentWhole.has(p.id)) return false;
     const local = this.ctx.lookup(p.name, undefined);
-    if (local === undefined || this.ctx.narrowed(local) === undefined)
-      return false;
+    if (local === undefined) return true;
+    if (this.ctx.exprsState.lentWhole.has(p.id)) return false;
+    if (this.ctx.narrowed(local) === undefined) return false;
     const declared = this.ctx.view().arenas.localOf(local).type;
     const held = this.ctx.tables().typing.lower(declared);
     return (

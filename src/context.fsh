@@ -2658,7 +2658,7 @@ export function isFutureOrHandle(
 export function chainedNow(e: Ref<Expr>): boolean {
   if (e.kind === "member" || e.kind === "index")
     return e.optional || chainedNow(e.object);
-  if (e.kind === "call") return chainedNow(e.callee);
+  if (e.kind === "call") return e.optional || chainedNow(e.callee);
   return false;
 }
 

@@ -617,10 +617,6 @@ export class Constants<H extends CodegenHost> {
         : this.host.tables.typing.rec(regexT).any === true
           ? -1
           : 0;
-    const it = this.host.temp();
-    this.host.emit(
-      `${it} = call ptr @fsh_rt_regex_iter(ptr ${re}, ptr ${s}, i32 ${global})`,
-    );
     const called = e.args.length > 1 && e.args[1]!.kind === "arrow";
     const closure = called
       ? (this.host.typeAt(e.args[1]!) as ClosureType)
@@ -634,6 +630,10 @@ export class Constants<H extends CodegenHost> {
       name.startsWith("replace") && !called
         ? this.host.value(e.args[1]!, false)
         : undefined;
+    const it = this.host.temp();
+    this.host.emit(
+      `${it} = call ptr @fsh_rt_regex_iter(ptr ${re}, ptr ${s}, i32 ${global})`,
+    );
     const list = name === "matchAll" ? this.host.alloca(ARRAY) : undefined;
     if (list !== undefined && list !== "")
       this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${list}`);

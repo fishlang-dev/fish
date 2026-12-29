@@ -1376,6 +1376,7 @@ export class Arrays<H extends CodegenHost> {
     }
     // `fill`: a copy of the value in each slot of the range, then the value itself dropped.
     const given = args[0]!;
+    this.host.pending.push({ v: given, type: element });
     const from = args.length > 1 ? this.position(args[1]!, length) : "0";
     const to = args.length > 2 ? this.position(args[2]!, length) : length;
     const index = this.host.alloca("i64");
@@ -1413,6 +1414,7 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`store i64 ${after}, ptr ${index}`);
     this.host.emit(`br label %${head}`);
     this.host.startBlock(done);
+    this.transfers().unpend(given, element);
     this.host.dispose(given, element);
     return undefined;
   }

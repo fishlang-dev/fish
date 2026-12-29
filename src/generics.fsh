@@ -212,24 +212,30 @@ function wrapsForever<H extends InstancingHost>(
 }
 
 // How many closures are held one in the next in a closure's captures, itself included.
-function closuresWithin(typing: Ref<Typing>, given: Type): usize {
-  let count: usize = 0;
-  let next: Type | undefined = given;
-  while (next !== undefined && count <= WRAPPED) {
-    const r = typing.recOf(next!);
-    next = undefined;
-    if (r?.kind === "ref") next = r.to;
-    else if (r?.kind === "param") next = r.concrete;
-    else if (r?.kind === "closure") {
-      count++;
-      for (const f of r.fields) {
-        const held = typing.recOf(f.type);
-        const kind = held?.kind === "ref" ? typing.kindOf(held.to) : held?.kind;
-        if (kind === "closure" || kind === "param") next = f.type;
-      }
-    }
+function closuresWithin(
+  typing: Ref<Typing>,
+  given: Type,
+  depth: usize = 0,
+): usize {
+  if (depth > WRAPPED) return depth;
+  const r = typing.recOf(given);
+  if (r?.kind === "ref") return closuresWithin(typing, r.to, depth);
+  if (r?.kind === "param")
+    return r.concrete !== undefined
+      ? closuresWithin(typing, r.concrete, depth)
+      : depth;
+  if (r?.kind !== "closure") return depth;
+  let best = depth + 1;
+  if (best > WRAPPED) return best;
+  for (const f of r.fields) {
+    const held = typing.recOf(f.type);
+    const kind = held?.kind === "ref" ? typing.kindOf(held.to) : held?.kind;
+    if (kind !== "closure" && kind !== "param") continue;
+    const nested = closuresWithin(typing, f.type, depth + 1);
+    if (nested > best) best = nested;
+    if (best > WRAPPED) return best;
   }
-  return count;
+  return best;
 }
 
 // The instances that led to `id`, innermost first, each as a note at the call that asked for

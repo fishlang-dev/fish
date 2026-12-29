@@ -462,6 +462,8 @@ function names(body: Ref<Stmt[]>): Use[] {
   walk({ of: "stmts", node: body }, (n) => {
     if (n.of === "expr" && n.node.kind === "ident")
       uses.push({ name: n.node.name, at: n.node.start });
+    else if (n.of === "objectProp" && n.node.kind === "shorthand")
+      uses.push({ name: n.node.name, at: n.node.start });
   });
   return uses;
 }

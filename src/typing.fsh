@@ -5426,7 +5426,10 @@ export class Typing {
       return (
         (kind !== "literal" ||
           !flat.includes(this.baseOf(t as LiteralType)!)) &&
-        (kind !== "pattern" || !flat.includes("string"))
+        (kind !== "pattern" || !flat.includes("string")) &&
+        (kind !== "array" ||
+          this.rec(t as ArrayType).element !== "never" ||
+          !flat.some((u) => u !== t && this.kindOf(u) === "array"))
       );
     });
     // Collapse `T | (T & refinement)` (and arrays of them) to `T` only when every member of the
@@ -5581,6 +5584,21 @@ export class Typing {
       for (const part of this.partsTaking(own, m))
         parts.push({ part, member: m });
     for (const p of parts) if (this.unfold(p.part) === own) return p.member;
+    // Prefer a class member that `own` extends over a structural object type member.
+    if (this.kindOf(own) === "class") {
+      let base = this.recClass(own as ClassType).base;
+      while (base !== undefined) {
+        let hit: Type | undefined = undefined;
+        let same = true;
+        for (const p of parts) {
+          if (this.unfold(p.part) !== base) continue;
+          if (hit === undefined) hit = p.member;
+          else if (hit !== p.member) same = false;
+        }
+        if (hit !== undefined) return same ? hit : undefined;
+        base = this.recClass(base).base;
+      }
+    }
     let best: { part: Type; member: Type }[] = [];
     let most: usize = 0;
     let fewest: usize = 0;
@@ -8147,7 +8165,9 @@ export class Typing {
 
   // Whether every value of `a` is already a value of `b` with the same representation.
   private subsumedBy(a: Type, b: Type): boolean {
-    if (typeof a === "string" || a === b) return false;
+    if (a === b) return false;
+    if (a === "never") return true;
+    if (typeof a === "string") return false;
     const ra = this.rec(a);
     if (ra.kind === "literal") return this.baseOf(a as LiteralType) === b;
     if (ra.kind === "pattern") return b === "string";
