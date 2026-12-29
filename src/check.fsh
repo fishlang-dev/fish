@@ -9032,7 +9032,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const returnsNow = this.state.returned;
     if (generatorType !== undefined && returnsNow !== undefined) {
       const returns = this.instance().concrete
-        ? this.cx.tables.typing.lowerKeepingBrands(returnsNow)
+        ? this.cx.tables.typing.lowerKeepingBrands(returnsNow, true)
         : returnsNow;
       const r = { ...this.cx.tables.typing.rec(generatorType), returns };
       this.cx.tables.typing.setRec(generatorType, r);
@@ -10297,7 +10297,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       const layConcrete = this.instance().concrete;
       let r = { ...this.cx.tables.typing.rec(generatorType) };
       r.yields = this.instance().concrete
-        ? this.cx.tables.typing.lowerKeepingBrands(yielded)
+        ? this.cx.tables.typing.lowerKeepingBrands(yielded, true)
         : yielded;
       const returns = this.state.returnedTrait;
       // One whose body never ends returns no value, but a caller's code may still use one: it is
@@ -10311,7 +10311,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
           : this.cx.tables.typing.dynType(returns));
       if (returns !== undefined)
         r.returns = this.instance().concrete
-          ? this.cx.tables.typing.lowerKeepingBrands(returned)
+          ? this.cx.tables.typing.lowerKeepingBrands(returned, true)
           : returned;
       r.params = this.f().params.map((p, i): Field => ({
         name: paramName(p),
