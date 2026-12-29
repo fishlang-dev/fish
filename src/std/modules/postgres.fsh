@@ -113,6 +113,15 @@ function putCString(out: Mut<u8[]>, s: string) {
   out.push(0);
 }
 
+function constantTimeEqual(a: string, b: string): boolean {
+  const ab = new TextEncoder().encode(a);
+  const bb = new TextEncoder().encode(b);
+  if (ab.length !== bb.length) return false;
+  let diff: u8 = 0 as u8;
+  for (let i: usize = 0; i < ab.length; i++) diff = diff | (ab[i] ^ bb[i]);
+  return diff === (0 as u8);
+}
+
 // A message of kind, or the untyped startup ones when kind is 0, with its length in front.
 function framed(kind: u8, body: Ref<u8[]>): u8[] {
   let out: u8[] = [];
@@ -307,8 +316,8 @@ class Conn {
     if (config.tls) {
       let request: u8[] = [];
       put32(request, 80877103);
-      await stream.write(framed(0, request));
-      const answer = await stream.read(1);
+      await stream.write(framed(0, request), signal.clone());
+      const answer = await stream.read(1, signal.clone());
       if (answer.length === 0 || answer[0] !== 83)
         throw new IoError(
           "the Postgres server doesn't take TLS connections, which sslmode=require asks for",
@@ -440,19 +449,31 @@ class Conn {
     const challenge = await this.saslStep(11);
     let serverNonce = "";
     let salt = "";
+    let roundsText = "";
     let rounds: i64 = 0;
     for (const part of challenge.split(",")) {
       if (part.startsWith("r=")) serverNonce = part.slice(2);
       else if (part.startsWith("s=")) salt = part.slice(2);
-      else if (part.startsWith("i=")) rounds = parseInt(part.slice(2)) ?? 0;
+      else if (part.startsWith("i=")) roundsText = part.slice(2);
     }
+    let roundsValid = roundsText.length > 0;
+    for (let i: usize = 0; roundsValid && i < roundsText.length; i++) {
+      const c = roundsText.charCodeAt(i) as i64;
+      if (c < 48 || c > 57) roundsValid = false;
+    }
+    if (roundsValid) rounds = parseInt(roundsText) ?? 0;
     let saltBytes: u8[] = [];
     try {
       saltBytes = u8.fromBase64(salt);
     } catch (e) {
       saltBytes = [];
     }
-    if (!serverNonce.startsWith(nonce) || saltBytes.length === 0 || rounds <= 0)
+    if (
+      !serverNonce.startsWith(nonce) ||
+      serverNonce.length <= nonce.length ||
+      saltBytes.length === 0 ||
+      rounds <= 0
+    )
       throw new IoError("the Postgres server sent a malformed SCRAM challenge");
     // Postgres's default is 4096. Ten million is far above any server's setting yet still under a
     // second of hashing; a count near INT_MAX would hold a worker thread for minutes, uncancellably.
@@ -483,7 +504,7 @@ class Conn {
     const verdict = await this.saslStep(12);
     const expected =
       "v=" + hmac(hmac(salted, "Server Key"), message).toBase64();
-    if (verdict.split(",")[0] !== expected)
+    if (!constantTimeEqual(verdict.split(",")[0], expected))
       throw new IoError(
         "the Postgres server's SCRAM signature doesn't match: it may not know the password",
       );
@@ -522,6 +543,11 @@ class Conn {
     putCString(parse, sql);
     put16(parse, 0);
     for (const b of framed(80, parse)) out.push(b);
+    if ((params.length as i64) > 65535)
+      throw new IoError(
+        "Postgres Bind allows at most 65535 parameters, not " +
+          String(params.length),
+      );
     let bind: u8[] = [];
     putCString(bind, "");
     putCString(bind, "");

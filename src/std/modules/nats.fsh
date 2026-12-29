@@ -852,10 +852,12 @@ async function reading(
   try {
     // A task of its own, so a panic over what the server sent still wakes everyone waiting.
     failure = await spawn(
-      dispatch(stream, buffer, writer, state.clone()),
+      dispatch(stream.clone(), buffer, writer, state.clone()),
     ).join();
   } catch (e) {
     failure = e.message;
+  } finally {
+    stream.shutdown("both");
   }
   state.failure.update((f) => f.push(failure.length > 0 ? failure : "closed"));
   const subs = state.subs.update((s) => {

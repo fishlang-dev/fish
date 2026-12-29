@@ -1,7 +1,7 @@
 // case: cors_allowed_origin
-// expect: * * - a.com
+// expect: * * - -
 // expect: - https://a.com https://a.com -
-// The origin a request gets: any for "*", echoed for "*" with credentials, and only listed ones
+// The origin a request gets: any for "*", refused for "*" with credentials, and only listed ones
 // otherwise.
 import { allowedOrigin } from "std:cors";
 function shown(s: string): string {
@@ -11,7 +11,7 @@ function shown(s: string): string {
 function main() {
   const any = ["*"];
   const listed = ["https://a.com", "https://b.com"];
-  console.log(allowedOrigin(any, "https://x.com", false), allowedOrigin(any, "", false), shown(allowedOrigin(any, "", true)), allowedOrigin(any, "a.com", true));
+  console.log(allowedOrigin(any, "https://x.com", false), allowedOrigin(any, "", false), shown(allowedOrigin(any, "", true)), shown(allowedOrigin(any, "a.com", true)));
   console.log(shown(allowedOrigin(listed, "https://x.com", false)), allowedOrigin(listed, "https://a.com", false), allowedOrigin(listed, "https://a.com", true), shown(allowedOrigin(listed, "https://A.com", false)));
 }
 // case: cors_any

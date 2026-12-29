@@ -1524,6 +1524,7 @@ class Request {
   async bytes(): Promise<u8[]> {
     const given = this.#bytes.s.update((s) => s.pop());
     if (given !== null) {
+      this.#bytes.taken.store(1);
       this.#used.n.store(1);
       const bytes = await __streamWhole(
         ReadableStream.__of(__streamDyn(given), this.#origin.clone()),
@@ -1534,6 +1535,10 @@ class Request {
     const kept = this.kept();
     if (kept !== null || this.#body.length > 0) this.#used.n.store(1);
     if (kept !== null) return kept;
+    assert(
+      this.#bytes.taken.load() === 0,
+      "this Request's body was already read",
+    );
     __bodyUnbroken(this.#origin);
     return this.#body.clone();
   }
@@ -1548,6 +1553,7 @@ class Request {
   async json<T>(): Promise<T> throws JsonError {
     const given = this.#bytes.s.update((s) => s.pop());
     if (given !== null) {
+      this.#bytes.taken.store(1);
       this.#used.n.store(1);
       const bytes = await __streamJson(
         ReadableStream.__of(__streamDyn(given), this.#origin.clone()),
@@ -1556,6 +1562,8 @@ class Request {
       this.keep(bytes);
       return JSON.parse<T>(sent);
     }
+    if (this.kept() === null && this.#bytes.taken.load() !== 0)
+      throw new JsonError("this Request's body was already read");
     const broken = __streamBroken(this.#origin);
     if (broken !== null)
       throw new JsonError("the body's stream failed: " + broken);
@@ -1581,6 +1589,7 @@ class Request {
     const type = this.headers.get("content-type") ?? "";
     const given = this.#bytes.s.update((s) => s.pop());
     if (given !== null) {
+      this.#bytes.taken.store(1);
       this.#used.n.store(1);
       const read = await __bodyRest(
         ReadableStream.__of(__streamDyn(given), this.#origin.clone()),
@@ -1590,6 +1599,8 @@ class Request {
       this.keep(read.bytes);
       return __formData(type, read.bytes);
     }
+    if (this.kept() === null && this.#bytes.taken.load() !== 0)
+      throw new TypeError("this Request's body was already read");
     const broken = __streamBroken(this.#origin);
     if (broken !== null)
       throw new TypeError("the body's stream failed: " + broken);
@@ -2253,11 +2264,13 @@ class Response {
   // once, as reading it consumes it; its bytes are read from the stream, not kept.
   get body(): ReadableStream<u8[]> | null {
     const chunks = this.#bytes.update((s) => s.pop());
-    if (chunks !== null)
+    if (chunks !== null) {
+      this.#read.store(1);
       return ReadableStream.__of(
         __streamUsed(chunks, this.#used.clone()),
         this.#origin.clone(),
       );
+    }
     const pieces = this.__stream();
     if (pieces !== null) {
       this.#read.store(1);
@@ -2301,8 +2314,9 @@ class Response {
   }
 
   // The body as UTF-8 text, each malformed sequence as U+FFFD. A streamed one is read to its
-  // end, once: a second read finds it empty.
+  // end, once: a second read fails.
   async text(): Promise<string> {
+    assert(this.#read.load() === 0, "this Response's body was already read");
     const given = this.__byteStream();
     if (given !== null) {
       this.#read.store(1);
@@ -2333,6 +2347,7 @@ class Response {
 
   // The body's bytes as they were sent; a streamed one's as text() reads it.
   async bytes(): Promise<u8[]> {
+    assert(this.#read.load() === 0, "this Response's body was already read");
     const given = this.__byteStream();
     if (given !== null) {
       this.#read.store(1);
@@ -2363,6 +2378,8 @@ class Response {
 
   // The body read as JSON into a T, a streamed one read to its end first.
   async json<T>(): Promise<T> throws JsonError {
+    if (this.#read.load() !== 0)
+      throw new JsonError("this Response's body was already read");
     const stored = this.#stored.clone();
     if (stored !== null) {
       this.#used.n.store(1);
@@ -4675,7 +4692,9 @@ class Router {
       other.pop();
     } else other.push("");
     if (Router.find(t, method, other, 0, host) === null) return null;
-    return other.join("/");
+    const target = other.join("/");
+    if (target.startsWith("//") || target.startsWith("/\\")) return null;
+    return target;
   }
 
   // The first route from index start taking a method and path, its handler cloned, with the

@@ -1279,7 +1279,12 @@ export class Consumer {
     topic: string,
     partition: i64,
   ): Promise<i64> throws KafkaError | IoError | AbortError {
-    const leaders = await cluster.partitions(topic);
+    let leaders = await cluster.partitions(topic);
+    if (partition >= (leaders.length as i64)) {
+      const names: string[] = [topic.clone()];
+      await cluster.refresh(names);
+      leaders = await cluster.partitions(topic);
+    }
     if (partition >= (leaders.length as i64))
       throw failed(3, "topic '" + topic + "' partition " + String(partition));
     let body: u8[] = [];
@@ -1446,14 +1451,18 @@ export class Consumer {
               "fetching '" + topic + "' partition " + String(partition),
             );
           }
-          if (records !== null)
-            readBatches(
+          if (records !== null) {
+            const before = out.length;
+            const next = readBatches(
               records,
               topic,
               partition,
               positions[at as usize].offset,
               out,
             );
+            if (out.length === before && next > positions[at as usize].offset)
+              positions[at as usize].offset = next;
+          }
         }
       }
     }
@@ -1469,12 +1478,13 @@ function readBatches(
   partition: i64,
   from: i64,
   out: Mut<EachMessagePayload[]>,
-): void throws KafkaError {
+): i64 throws KafkaError {
   let r = new Reader(bytes);
+  let next = from;
   while ((r.bytes.length as i64) - r.at >= 61) {
     const base = r.i64();
     const length = r.i32();
-    if ((r.bytes.length as i64) - r.at < length) return;
+    if ((r.bytes.length as i64) - r.at < length) return next;
     const end = r.at + length;
     r.i32();
     const magic = r.i8();
@@ -1492,13 +1502,20 @@ function readBatches(
     if (crc32c(r.bytes.slice(r.at, end), 0) !== crc)
       throw new KafkaError("a record batch fails its CRC-32C check", 2);
     const attributes = r.i16();
-    r.i32();
+    const lastOffsetDelta = r.i32();
     const firstTimestamp = r.i64();
     r.i64();
     r.i64();
     r.i16();
     r.i32();
     const count = r.i32();
+    if (
+      lastOffsetDelta >= 0 &&
+      base <= 9223372036854775807 - lastOffsetDelta - 1
+    ) {
+      const batchEnd = base + lastOffsetDelta + 1;
+      if (batchEnd > next) next = batchEnd;
+    }
     if ((attributes & 32) !== 0) {
       r.at = end;
       continue;
@@ -1542,4 +1559,5 @@ function readBatches(
       throw new KafkaError("the broker sent a response this client can't read");
     r.at = end;
   }
+  return next;
 }

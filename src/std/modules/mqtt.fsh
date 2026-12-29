@@ -728,10 +728,12 @@ async function reading(
   try {
     // A task of its own, so a panic over what the broker sent still wakes everyone waiting.
     failure = await spawn(
-      dispatch(into, link, state.clone(), incoming.clone()),
+      dispatch(into, link.clone(), state.clone(), incoming.clone()),
     ).join();
   } catch (e) {
     failure = e.message;
+  } finally {
+    link.stream.shutdown("both");
   }
   state.failure.update((f) => f.push(failure));
   incoming.close();

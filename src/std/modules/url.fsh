@@ -59,11 +59,16 @@ export function fileURLToPath(url: string | URL): string throws TypeError {
     const high = i + 2 < bytes.length ? hexDigit(bytes[i + 1]) : -1;
     const low = i + 2 < bytes.length ? hexDigit(bytes[i + 2]) : -1;
     if (bytes[i] !== 37) {
+      if (bytes[i] === 0)
+        throw new TypeError("File URL path must not include NUL bytes");
       out.push(bytes[i]);
       i += 1;
     } else if (high < 0 || low < 0) throw new TypeError("URI malformed");
     else {
-      out.push((high * 16 + low) as u8);
+      const b = (high * 16 + low) as u8;
+      if (b === 0)
+        throw new TypeError("File URL path must not include NUL bytes");
+      out.push(b);
       i += 3;
     }
   }
