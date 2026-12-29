@@ -486,11 +486,10 @@ function madeParams(
   selfName?: string,
 ): string[] {
   let made: string[] = [];
-  if (receiver) made.push("this");
-  const params = bodyOf(
-    tables.arenas,
-    tables.arenas.instanceOf(target),
-  ).params;
+  const targetInst = tables.arenas.instanceOf(target);
+  if (receiver && bodyOf(tables.arenas, targetInst).closure === undefined)
+    made.push("this");
+  const params = bodyOf(tables.arenas, targetInst).params;
   let spread = false;
   for (let k: usize = 0; k < args.length && k < params.length; k++) {
     const arg: Ref<Expr> = args[k];
@@ -933,10 +932,10 @@ function noteClosureArgs(
   )
     return;
   const receiver =
-    callee.kind !== "member" ||
-    (i.types.getById(callee.object.id) === undefined &&
+    callee.kind === "member" &&
+    ((i.types.getById(callee.object.id) === undefined &&
       callee.object.kind === "ident") ||
-    makes(tables, s, f, callee.object, true);
+      makes(tables, s, f, callee.object, true));
   const made = madeParams(tables, s, f, target, e.args, receiver);
   const targetFrame = called(tables, f, target, false, made);
   for (let k: usize = 0; k < e.args.length && k < b.params.length; k++) {
@@ -1002,7 +1001,19 @@ function lentMade(
     if (kind === "dyn" || kind === "class" || kind === "object") return false;
     return others;
   }
-  const made = madeParams(tables, s, f, target, args, receiver, name);
+  const hasThis =
+    e.kind === "new" ||
+    e.callee.kind === "member" ||
+    e.callee.kind === "super";
+  const made = madeParams(
+    tables,
+    s,
+    f,
+    target,
+    args,
+    hasThis && receiver,
+    name,
+  );
   const params = bodyOf(tables.arenas, tables.arenas.instanceOf(target)).params;
   for (let k: usize = 0; k < args.length; k++) {
     if (!passes(tables, i, args[k], name)) continue;

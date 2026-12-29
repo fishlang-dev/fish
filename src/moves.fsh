@@ -5770,25 +5770,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       cx.tables.typing.holdsRef(this.deref(cx, keeperType));
     if (!holder || !(selfMutable || e.callee.kind === "super")) return false;
     // A method whose body is known to store nothing holding references in `this` keeps none of
-    // what it is given. A normal Fish method whose `keeps` is still unset failed its own check
-    // (reported in its own turn), so treating it as keeping would only flood callers with
-    // cascading E0204/E0209 errors.
-    if (target === undefined) return true;
-    const calleeInstance = cx.tables.arenas.instanceOf(target);
-    if (calleeInstance.keeps !== undefined) return calleeInstance.keeps;
-    const f = bodyOf(cx.tables.arenas, calleeInstance);
-    if (
-      f.self !== undefined &&
-      f.self.mutable &&
-      f.self.constructor !== true &&
-      f.foreign !== true &&
-      f.js === undefined &&
-      f.rust === undefined &&
-      f.abstract !== true &&
-      cx.tables.typing.holdsRef(f.self.type)
-    )
-      return false;
-    return true;
+    // what it is given.
+    return (
+      target === undefined ||
+      cx.tables.arenas.instanceOf(target).keeps !== false
+    );
   }
 
   // A method that changes its object, or a base's constructor, may keep what it is given, held
