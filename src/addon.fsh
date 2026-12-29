@@ -593,6 +593,10 @@ function _fishaddon_settled(id: i64, ok: i32, text: Ref<string>): void {
   const bytes = new TextEncoder().encode(text);
   unsafe { fishaddon_settle(id, ok, bytes.length === 0 ? nullPtr<u8>() : ptrOf(bytes[0]), bytes.length as i64) };
 }
+
+function _fishaddon_settled_void(id: i64): void {
+  unsafe { fishaddon_settle(id, 2, nullPtr<u8>(), 0) };
+}
 `;
 
 function wrapper(e: Ref<Export>, conv: Mut<Converters>): string {
@@ -617,7 +621,7 @@ function wrapper(e: Ref<Export>, conv: Mut<Converters>): string {
       .join("");
     const done =
       e.returns.kind === "void"
-        ? [`    await ${call};`, `    _fishaddon_settled(id, 1, "null");`]
+        ? [`    await ${call};`, `    _fishaddon_settled_void(id);`]
         : [
             `    const r = await ${call};`,
             "    _fishaddon_settled(id, 1, JSON.stringify(r));",
@@ -702,6 +706,8 @@ napi_status napi_create_function(napi_env, const char *, size_t, napi_callback, 
 napi_status napi_create_threadsafe_function(napi_env, napi_value, napi_value, napi_value, size_t, size_t, void *, napi_finalize, void *, napi_threadsafe_function_call_js, napi_threadsafe_function *);
 napi_status napi_call_threadsafe_function(napi_threadsafe_function, void *, int);
 napi_status napi_release_threadsafe_function(napi_threadsafe_function, int);
+napi_status napi_add_env_cleanup_hook(napi_env, void (*)(void *), void *);
+napi_status napi_remove_env_cleanup_hook(napi_env, void (*)(void *), void *);
 
 napi_value fishaddon_arg(napi_env env, napi_callback_info info, int64_t i) {
   napi_value argv[16];
@@ -778,7 +784,7 @@ int64_t fishaddon_length(napi_env env, napi_value v) {
 
 napi_value fishaddon_element(napi_env env, napi_value v, int64_t i) {
   napi_value e;
-  napi_get_element(env, v, (uint32_t)i, &e);
+  if (napi_get_element(env, v, (uint32_t)i, &e) != 0) napi_get_undefined(env, &e);
   return e;
 }
 
@@ -869,7 +875,8 @@ napi_value fishaddon_throw(napi_env env, int32_t type, const char *text, int64_t
 }
 
 // A pending Promise: settled on the JavaScript thread through its own thread-safe function, with
-// the text its task gave, JSON for a result and a message for an error.
+// the text its task gave, JSON for a result (ok=1), undefined for void (ok=2), and a message for
+// an error (ok=0). An env cleanup hook aborts pending thread-safe functions on worker teardown.
 typedef struct {
   napi_deferred deferred;
   napi_value promise;
@@ -877,31 +884,82 @@ typedef struct {
   int32_t ok;
   char *text;
   size_t size;
+  int32_t lock;
+  int32_t closed;
+  int32_t cleanup_done;
+  int32_t refs;
 } fishaddon_pending;
 
+static void fishaddon_pending_drop(fishaddon_pending *p, int32_t n) {
+  if (__atomic_sub_fetch(&p->refs, n, __ATOMIC_ACQ_REL) == 0) {
+    free(p->text);
+    free(p);
+  }
+}
+
+static void fishaddon_lock(fishaddon_pending *p) {
+  while (__atomic_exchange_n(&p->lock, 1, __ATOMIC_ACQUIRE)) {}
+}
+
+static void fishaddon_unlock(fishaddon_pending *p) {
+  __atomic_store_n(&p->lock, 0, __ATOMIC_RELEASE);
+}
+
+static void fishaddon_cleanup(void *arg) {
+  fishaddon_pending *p = arg;
+  fishaddon_lock(p);
+  p->cleanup_done = 1;
+  napi_threadsafe_function tsfn = p->closed ? NULL : p->tsfn;
+  p->closed = 1;
+  p->tsfn = NULL;
+  fishaddon_unlock(p);
+  if (tsfn) napi_release_threadsafe_function(tsfn, 1);
+  fishaddon_pending_drop(p, 1);
+}
+
 static void fishaddon_settle_js(napi_env env, napi_value js, void *context, void *data) {
+  (void)js;
+  (void)context;
   fishaddon_pending *p = data;
+  int drop = 1;
   if (env) {
-    napi_value text;
-    napi_create_string_utf8(env, p->text, p->size, &text);
-    if (p->ok) napi_resolve_deferred(env, p->deferred, fishaddon_global_call(env, "JSON", "parse", text));
-    else {
-      napi_value error;
-      napi_create_error(env, NULL, text, &error);
-      napi_reject_deferred(env, p->deferred, error);
+    int drop_hook = 0;
+    fishaddon_lock(p);
+    if (!p->cleanup_done) {
+      p->cleanup_done = 1;
+      drop_hook = 1;
+    }
+    fishaddon_unlock(p);
+    if (drop_hook) {
+      napi_remove_env_cleanup_hook(env, fishaddon_cleanup, p);
+      if (p->ok == 2) {
+        napi_value undef;
+        napi_get_undefined(env, &undef);
+        napi_resolve_deferred(env, p->deferred, undef);
+      } else {
+        napi_value text;
+        napi_create_string_utf8(env, p->text ? p->text : "", p->text ? p->size : 0, &text);
+        if (p->ok) napi_resolve_deferred(env, p->deferred, fishaddon_global_call(env, "JSON", "parse", text));
+        else {
+          napi_value error;
+          napi_create_error(env, NULL, text, &error);
+          napi_reject_deferred(env, p->deferred, error);
+        }
+      }
+      drop = 2;
     }
   }
-  napi_release_threadsafe_function(p->tsfn, 0);
-  free(p->text);
-  free(p);
+  fishaddon_pending_drop(p, drop);
 }
 
 int64_t fishaddon_deferred(napi_env env) {
   fishaddon_pending *p = calloc(1, sizeof *p);
+  p->refs = 2;
   napi_create_promise(env, &p->deferred, &p->promise);
   napi_value name;
   napi_create_string_utf8(env, "fish", 4, &name);
   napi_create_threadsafe_function(env, NULL, NULL, name, 0, 1, NULL, NULL, NULL, fishaddon_settle_js, &p->tsfn);
+  napi_add_env_cleanup_hook(env, fishaddon_cleanup, p);
   return (int64_t)(intptr_t)p;
 }
 
@@ -911,12 +969,27 @@ napi_value fishaddon_promise(int64_t id) {
 
 void fishaddon_settle(int64_t id, int32_t ok, const char *text, int64_t size) {
   fishaddon_pending *p = (fishaddon_pending *)(intptr_t)id;
-  p->ok = ok;
-  p->size = (size_t)size;
-  p->text = malloc(p->size + 1);
-  if (size > 0) memcpy(p->text, text, p->size);
-  p->text[p->size] = 0;
-  napi_call_threadsafe_function(p->tsfn, p, 1);
+  int drop = 1;
+  fishaddon_lock(p);
+  if (!p->closed && p->tsfn) {
+    p->ok = ok;
+    p->size = (size_t)size;
+    if (size > 0) {
+      p->text = malloc(p->size + 1);
+      if (p->text) {
+        memcpy(p->text, text, p->size);
+        p->text[p->size] = 0;
+      }
+    }
+    __atomic_fetch_add(&p->refs, 1, __ATOMIC_RELAXED);
+    napi_status st = napi_call_threadsafe_function(p->tsfn, p, 1);
+    napi_release_threadsafe_function(p->tsfn, 0);
+    p->tsfn = NULL;
+    p->closed = 1;
+    if (st != 0) drop = 2;
+  }
+  fishaddon_unlock(p);
+  fishaddon_pending_drop(p, drop);
 }
 `;
 

@@ -460,7 +460,15 @@ fsh_js *fsh_rt_js_of_empty(int32_t undefined) {
 // the call giving null.
 static fsh_js *fsh_js_call(fsh_js *fn, fsh_js *self, int64_t argc, fsh_js **argv, const char *where, fsh_js **thrown) {
   JSContext *cx = fsh_js_enter_at(where);
-  JSValue args[argc > 0 ? argc : 1];
+  if (argc < 0 || argc > INT_MAX) {
+    fsh_js_drop(cx, fn);
+    if (self) fsh_js_drop(cx, self);
+    fsh_js_leave();
+    fsh_panic_at(where);
+    fsh_rt_panic("too many arguments\n");
+  }
+  JSValue small[16];
+  JSValue *args = argc > 16 ? fsh_xmalloc((size_t)argc * sizeof(JSValue)) : small;
   for (int64_t i = 0; i < argc; i++) {
     args[i] = JS_DupValue(cx, argv[i]->value);
     fsh_js_drop(cx, argv[i]);
@@ -469,10 +477,11 @@ static fsh_js *fsh_js_call(fsh_js *fn, fsh_js *self, int64_t argc, fsh_js **argv
   fsh_js_drop(cx, fn);
   JSValue me = self ? JS_DupValue(cx, self->value) : JS_UNDEFINED;
   if (self) fsh_js_drop(cx, self);
-  JSValue result = JS_Call(cx, f, me, argc, args);
+  JSValue result = JS_Call(cx, f, me, (int)argc, args);
   JS_FreeValue(cx, f);
   JS_FreeValue(cx, me);
   for (int64_t i = 0; i < argc; i++) JS_FreeValue(cx, args[i]);
+  if (args != small) free(args);
   JSContext *ran;
   for (int done; !JS_IsException(result) && (done = JS_ExecutePendingJob(fsh_js_runtime, &ran)) != 0;) {
     if (done < 0) {
@@ -503,15 +512,24 @@ fsh_js *fsh_rt_js_try_call(fsh_js *fn, fsh_js *self, int64_t argc, fsh_js **argv
 // *thrown, which a JsError keeps. The arguments' boxes are given up. A queued job that throws
 // still panics, as for fsh_rt_js_call: it isn't the call's own throw.
 static fsh_js *fsh_js_try_call(JSContext *cx, JSValue f, JSValue me, int64_t argc, fsh_js **argv, fsh_js **thrown, const char *where) {
-  JSValue args[argc > 0 ? argc : 1];
+  if (argc < 0 || argc > INT_MAX) {
+    JS_FreeValue(cx, f);
+    JS_FreeValue(cx, me);
+    fsh_js_leave();
+    fsh_panic_at(where);
+    fsh_rt_panic("too many arguments\n");
+  }
+  JSValue small[16];
+  JSValue *args = argc > 16 ? fsh_xmalloc((size_t)argc * sizeof(JSValue)) : small;
   for (int64_t i = 0; i < argc; i++) {
     args[i] = JS_DupValue(cx, argv[i]->value);
     fsh_js_drop(cx, argv[i]);
   }
-  JSValue result = JS_IsException(f) ? JS_EXCEPTION : JS_Call(cx, f, me, argc, args);
+  JSValue result = JS_IsException(f) ? JS_EXCEPTION : JS_Call(cx, f, me, (int)argc, args);
   JS_FreeValue(cx, f);
   JS_FreeValue(cx, me);
   for (int64_t i = 0; i < argc; i++) JS_FreeValue(cx, args[i]);
+  if (args != small) free(args);
   if (JS_IsException(result)) {
     *thrown = fsh_js_box(JS_GetException(cx));
     fsh_js_leave();
@@ -693,16 +711,24 @@ void fsh_rt_js_set_at(fsh_js *object, int64_t i, fsh_js *part, const char *where
 // new of a JS class, giving up its box and every argument's.
 fsh_js *fsh_rt_js_new(fsh_js *made, int64_t argc, fsh_js **argv, const char *where) {
   JSContext *cx = fsh_js_enter_at(where);
-  JSValue args[argc > 0 ? argc : 1];
+  if (argc < 0 || argc > INT_MAX) {
+    fsh_js_drop(cx, made);
+    fsh_js_leave();
+    fsh_panic_at(where);
+    fsh_rt_panic("too many arguments\n");
+  }
+  JSValue small[16];
+  JSValue *args = argc > 16 ? fsh_xmalloc((size_t)argc * sizeof(JSValue)) : small;
   for (int64_t i = 0; i < argc; i++) {
     args[i] = JS_DupValue(cx, argv[i]->value);
     fsh_js_drop(cx, argv[i]);
   }
   JSValue c = JS_DupValue(cx, made->value);
   fsh_js_drop(cx, made);
-  JSValue result = JS_CallConstructor(cx, c, argc, args);
+  JSValue result = JS_CallConstructor(cx, c, (int)argc, args);
   JS_FreeValue(cx, c);
   for (int64_t i = 0; i < argc; i++) JS_FreeValue(cx, args[i]);
+  if (args != small) free(args);
   if (JS_IsException(result)) fsh_js_throw(cx, where);
   fsh_js_leave();
   return fsh_js_box(result);
@@ -754,56 +780,109 @@ static void fsh_js_unwoken(void *task) {
   fsh_task_release(task);
 }
 
+// Adopted promises for shared (count > 1) thenables awaiting asynchronously, keyed by the
+// await site's waiting slot so subsequent polls read the adopted promise without mutating b->value.
+typedef struct fsh_js_adopted {
+  int32_t *waiting;
+  JSValue promise;
+  struct fsh_js_adopted *next;
+} fsh_js_adopted;
+static fsh_js_adopted *fsh_js_adopted_head = NULL;
+
+static fsh_js_adopted *fsh_js_adopted_find(int32_t *waiting) {
+  for (fsh_js_adopted *a = fsh_js_adopted_head; a; a = a->next) {
+    if (a->waiting == waiting) return a;
+  }
+  return NULL;
+}
+
+static void fsh_js_adopted_remove(JSContext *cx, int32_t *waiting) {
+  for (fsh_js_adopted **p = &fsh_js_adopted_head; *p; p = &(*p)->next) {
+    if ((*p)->waiting == waiting) {
+      fsh_js_adopted *dead = *p;
+      *p = dead->next;
+      JS_FreeValue(cx, dead->promise);
+      free(dead);
+      return;
+    }
+  }
+}
+
 // Awaits a JS value: 1 with what a promise fulfilled with, or anything else as itself, in out; 5
 // with what it rejected with; or 0 while it is pending, the task woken once it settles. waiting
 // says the task already waits for it.
 int32_t fsh_rt_js_await(fsh_js *b, int32_t *waiting, fsh_task *task, fsh_js **out) {
   JSContext *cx = fsh_js_enter();
-  // A thenable that isn't a promise is adopted by one, as JS's await does.
-  if (!*waiting && JS_PromiseState(cx, b->value) == JS_PROMISE_NOT_A_PROMISE && JS_IsObject(b->value)) {
-    JSValue then = JS_GetPropertyStr(cx, b->value, "then");
-    if (JS_IsException(then)) JS_FreeValue(cx, JS_GetException(cx));
-    else if (JS_IsFunction(cx, then)) {
-      JSValue settle[2];
-      JSValue adopted = JS_NewPromiseCapability(cx, settle);
-      JS_FreeValue(cx, JS_Call(cx, settle[0], JS_UNDEFINED, 1, &b->value));
-      JS_FreeValue(cx, settle[0]);
-      JS_FreeValue(cx, settle[1]);
-      JS_FreeValue(cx, b->value);
-      b->value = adopted;
+  JSValue target = b->value;
+  int owns_target = 0;
+  fsh_js_adopted *saved = NULL;
+  if (*waiting) {
+    saved = fsh_js_adopted_find(waiting);
+    if (saved) target = saved->promise;
+  } else {
+    fsh_js_adopted_remove(cx, waiting);
+    // A thenable that isn't a promise is adopted by one, as JS's await does.
+    if (JS_PromiseState(cx, target) == JS_PROMISE_NOT_A_PROMISE && JS_IsObject(target)) {
+      JSValue then = JS_GetPropertyStr(cx, target, "then");
+      if (JS_IsException(then)) JS_FreeValue(cx, JS_GetException(cx));
+      else if (JS_IsFunction(cx, then)) {
+        JSValue settle[2];
+        JSValue adopted = JS_NewPromiseCapability(cx, settle);
+        JS_FreeValue(cx, JS_Call(cx, settle[0], JS_UNDEFINED, 1, &target));
+        JS_FreeValue(cx, settle[0]);
+        JS_FreeValue(cx, settle[1]);
+        if (__atomic_load_n(&b->count, __ATOMIC_ACQUIRE) == 1) {
+          JS_FreeValue(cx, b->value);
+          b->value = adopted;
+          target = adopted;
+        } else {
+          target = adopted;
+          owns_target = 1;
+        }
+      }
+      JS_FreeValue(cx, then);
     }
-    JS_FreeValue(cx, then);
   }
   fsh_js_settle(cx);
   int32_t outcome = 0;
-  switch (JS_PromiseState(cx, b->value)) {
+  switch (JS_PromiseState(cx, target)) {
     case JS_PROMISE_NOT_A_PROMISE:
-      *out = fsh_js_box(JS_DupValue(cx, b->value));
+      *out = fsh_js_box(JS_DupValue(cx, target));
       outcome = 1;
       break;
     case JS_PROMISE_FULFILLED:
-      *out = fsh_js_box(JS_PromiseResult(cx, b->value));
+      *out = fsh_js_box(JS_PromiseResult(cx, target));
       outcome = 1;
       break;
     case JS_PROMISE_REJECTED:
-      *out = fsh_js_box(JS_PromiseResult(cx, b->value));
+      *out = fsh_js_box(JS_PromiseResult(cx, target));
       outcome = 5;
       break;
     default:
       if (*waiting) break;
       *waiting = 1;
+      if (owns_target) {
+        fsh_js_adopted *node = fsh_xmalloc(sizeof *node);
+        node->waiting = waiting;
+        node->promise = target;
+        node->next = fsh_js_adopted_head;
+        fsh_js_adopted_head = node;
+        owns_target = 0;
+      }
       __atomic_fetch_add(&task->refs, 2, __ATOMIC_RELAXED);
       JSValue handlers[2] = {
         JS_NewCClosure(cx, fsh_js_woken, "woken", fsh_js_unwoken, 1, 0, task),
         JS_NewCClosure(cx, fsh_js_woken, "woken", fsh_js_unwoken, 1, 0, task),
       };
-      JSValue then = JS_GetPropertyStr(cx, b->value, "then");
-      JS_FreeValue(cx, JS_Call(cx, then, b->value, 2, handlers));
+      JSValue then = JS_GetPropertyStr(cx, target, "then");
+      JS_FreeValue(cx, JS_Call(cx, then, target, 2, handlers));
       JS_FreeValue(cx, then);
       JS_FreeValue(cx, handlers[0]);
       JS_FreeValue(cx, handlers[1]);
       break;
   }
+  if (owns_target) JS_FreeValue(cx, target);
+  if (outcome != 0 && saved) fsh_js_adopted_remove(cx, waiting);
   if (outcome == 0) fsh_task_wait(task, "js.promise", 0);
   fsh_js_leave();
   return outcome;
@@ -932,6 +1011,12 @@ static void fsh_js_end(void) {
     if (c->dropped) continue;
     c->dropped = 1;
     c->run(c->data, c->table, -1, NULL);
+  }
+  while (fsh_js_adopted_head) {
+    fsh_js_adopted *next = fsh_js_adopted_head->next;
+    JS_FreeValue(cx, fsh_js_adopted_head->promise);
+    free(fsh_js_adopted_head);
+    fsh_js_adopted_head = next;
   }
   if (fsh_js_bundled) {
     JS_FreeValue(cx, fsh_js_packages);
@@ -1117,6 +1202,10 @@ static JSValue fsh_host_file(JSContext *cx, JSValueConst self, int argc, JSValue
   if (op == 0 && argc > 1) {
     // "utf8", or { encoding: "utf8" }, reads text.
     JSValue encoding = JS_IsObject(argv[1]) ? JS_GetPropertyStr(cx, argv[1], "encoding") : JS_DupValue(cx, argv[1]);
+    if (JS_IsException(encoding)) {
+      fsh_rt_str_release(f.path);
+      return JS_EXCEPTION;
+    }
     const char *name = JS_IsString(encoding) ? JS_ToCString(cx, encoding) : NULL;
     f.text = name && (strcmp(name, "utf8") == 0 || strcmp(name, "utf-8") == 0);
     JS_FreeCString(cx, name);

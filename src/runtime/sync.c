@@ -458,7 +458,7 @@ int32_t fsh_rt_read_lock(int32_t *word) {
   }
   if (fsh_reading_count == fsh_reading_capacity) {
     fsh_reading_capacity = fsh_reading_capacity ? fsh_reading_capacity * 2 : 8;
-    fsh_reading = realloc(fsh_reading, fsh_reading_capacity * sizeof(int32_t *));
+    fsh_reading = fsh_xrealloc(fsh_reading, fsh_reading_capacity * sizeof(int32_t *));
   }
   fsh_reading[fsh_reading_count++] = word;
   fsh_locks_held++;

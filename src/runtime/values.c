@@ -97,12 +97,28 @@ fsh_str *fsh_rt_str_replace_all(fsh_str *s, fsh_str *pattern, fsh_str *replaceme
   int64_t n = fsh_rt_str_units(s), m = fsh_rt_str_units(pattern);
   fsh_parts p = { 0 };
   int64_t last = 0;
-  for (int64_t at = fsh_rt_str_index_of(s, pattern, 0); at >= 0 && at <= n;) {
-    fsh_parts_add(&p, fsh_sub(s, last, at));
-    fsh_replacement(&p, s, replacement, at, at + m, n);
-    last = at + m;
-    if (m == 0 && at == n) break;
-    at = fsh_rt_str_index_of(s, pattern, m == 0 ? at + 1 : at + m);
+  if (m > 0 && fsh_has_lone(pattern)) {
+    uint16_t *a = fsh_utf16(s), *b = fsh_utf16(pattern);
+    for (int64_t i = 0; i + m <= n;) {
+      if (memcmp(a + i, b, (size_t)m * sizeof(uint16_t)) == 0) {
+        fsh_parts_add(&p, fsh_sub(s, last, i));
+        fsh_replacement(&p, s, replacement, i, i + m, n);
+        i += m;
+        last = i;
+      } else {
+        i++;
+      }
+    }
+    fsh_rt_free(a);
+    fsh_rt_free(b);
+  } else {
+    for (int64_t at = fsh_rt_str_index_of(s, pattern, 0); at >= 0 && at <= n;) {
+      fsh_parts_add(&p, fsh_sub(s, last, at));
+      fsh_replacement(&p, s, replacement, at, at + m, n);
+      last = at + m;
+      if (m == 0 && at == n) break;
+      at = fsh_rt_str_index_of(s, pattern, m == 0 ? at + 1 : at + m);
+    }
   }
   fsh_parts_add(&p, fsh_sub(s, last, n));
   return fsh_parts_join(&p);
@@ -120,15 +136,22 @@ static int fsh_put_point(char *out, uint32_t c) {
 // Code points as UTF-8, a high and a low surrogate side by side joining into their
 // character, as they do in JavaScript's UTF-16; the units they make are counted.
 static fsh_str *fsh_from_points(const uint32_t *points, int64_t n) {
-  fsh_str *s = fsh_str_new(n * 4);
-  char *at = (char *)s->own;
-  int64_t units = 0;
+  int64_t byte_len = 0, units = 0;
   for (int64_t i = 0; i < n; i++) {
     uint32_t c = points[i];
     if (c >= 0xD800 && c <= 0xDBFF && i + 1 < n && points[i + 1] >= 0xDC00 && points[i + 1] <= 0xDFFF) {
       c = 0x10000 + ((c - 0xD800) << 10) + (points[++i] - 0xDC00);
     }
     units += c >= 0x10000 ? 2 : 1;
+    byte_len += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+  }
+  fsh_str *s = fsh_str_new(byte_len);
+  char *at = (char *)s->own;
+  for (int64_t i = 0; i < n; i++) {
+    uint32_t c = points[i];
+    if (c >= 0xD800 && c <= 0xDBFF && i + 1 < n && points[i + 1] >= 0xDC00 && points[i + 1] <= 0xDFFF) {
+      c = 0x10000 + ((c - 0xD800) << 10) + (points[++i] - 0xDC00);
+    }
     at += fsh_put_point(at, c);
   }
   s->length = at - (char *)s->own;
@@ -257,11 +280,7 @@ typedef struct { size_t length; char bytes[]; } fsh_rust_message;
 
 // A panic a Rust function's shim caught: its message, kept where the call that raises it reads it.
 void fsh_rt_rust_panicked(fsh_rust_message **out, const char *message, size_t length) {
-  fsh_rust_message *copy = malloc(sizeof(fsh_rust_message) + length);
-  if (!copy) {
-    fputs("out of memory\n", stderr);
-    exit(101);
-  }
+  fsh_rust_message *copy = fsh_xmalloc(sizeof(fsh_rust_message) + length);
   copy->length = length;
   memcpy(copy->bytes, message, length);
   *out = copy;
@@ -353,12 +372,32 @@ char *fsh_rt_str_cstring(fsh_str *s) {
 // A string of n bytes of UTF-8, decoded as the web's TextDecoder does: each byte that can't
 // start a sequence, and each longest start of one that is cut short or broken, becomes U+FFFD.
 static fsh_str *fsh_from_utf8(const unsigned char *p, size_t n) {
-  if (n <= FSH_SMALL) {
-    size_t ascii = 0;
-    while (ascii < n && p[ascii] < 0x80) ascii++;
-    if (ascii == n) return fsh_small_of((const char *)p, n);
+  size_t out_len = 0;
+  int valid = 1;
+  for (size_t i = 0; i < n;) {
+    unsigned char b = p[i];
+    if (b < 0x80) {
+      out_len++;
+      i++;
+      continue;
+    }
+    int need = b >= 0xC2 && b <= 0xDF ? 1 : b >= 0xE0 && b <= 0xEF ? 2 : b >= 0xF0 && b <= 0xF4 ? 3 : -1;
+    // The second byte's range rules out overlong forms, surrogates and what is past U+10FFFF.
+    unsigned char low = b == 0xE0 ? 0xA0 : b == 0xF0 ? 0x90 : 0x80, high = b == 0xED ? 0x9F : b == 0xF4 ? 0x8F : 0xBF;
+    int k = 1;
+    while (need > 0 && k <= need && i + k < n && p[i + k] >= (k == 1 ? low : 0x80) && p[i + k] <= (k == 1 ? high : 0xBF)) k++;
+    if (need > 0 && k > need) {
+      out_len += (size_t)(need + 1);
+      i += (size_t)(need + 1);
+    } else {
+      valid = 0;
+      out_len += 3;
+      i += (size_t)(need < 0 ? 1 : k);
+    }
   }
-  fsh_str *s = fsh_str_new(n * 3);
+  if (valid) return fsh_str_of((const char *)p, (int64_t)n);
+  if (out_len > (size_t)INT64_MAX) fsh_rt_panic("capacity overflow\n");
+  fsh_str *s = fsh_str_new((int64_t)out_len);
   unsigned char *at = (unsigned char *)s->own;
   for (size_t i = 0; i < n;) {
     unsigned char b = p[i];
@@ -368,14 +407,14 @@ static fsh_str *fsh_from_utf8(const unsigned char *p, size_t n) {
     int k = 1;
     while (need > 0 && k <= need && i + k < n && p[i + k] >= (k == 1 ? low : 0x80) && p[i + k] <= (k == 1 ? high : 0xBF)) k++;
     if (need >= 0 && k > need) {
-      memcpy(at, p + i, need + 1);
+      memcpy(at, p + i, (size_t)(need + 1));
       at += need + 1;
-      i += need + 1;
+      i += (size_t)(need + 1);
     } else {
       *at++ = 0xEF;
       *at++ = 0xBF;
       *at++ = 0xBD;
-      i += need < 0 ? 1 : k;
+      i += (size_t)(need < 0 ? 1 : k);
     }
   }
   s->length = at - (unsigned char *)s->own;

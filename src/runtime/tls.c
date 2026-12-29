@@ -517,6 +517,7 @@ fsh_str *fsh_rt_tls_session(fsh_socket *s) {
 // and its private key in key. Gives why it can't, or an empty string.
 fsh_str *fsh_rt_tls_listen(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
   if (listener->sim) return fsh_tls_said("TLS is not supported in simulation mode (FISH_SIM_SEED)");
+  if (listener->tls) return fsh_tls_said("the listener already speaks TLS");
   const char *why;
   SSL_CTX *ctx = fsh_tls_server(cert, key, &why);
   if (!ctx) return fsh_tls_said(why);

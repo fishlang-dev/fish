@@ -1104,7 +1104,7 @@ void *fsh_rt_pprof_cpu_mark(void) {
 // ponytail: each stack's count before the mark is found by a scan of the mark; sort both by
 // pointer if profiles with tens of thousands of stacks are served.
 fsh_pb *fsh_rt_pprof_cpu(fsh_prof_mark *m, int64_t *length) {
-  fsh_pb *out = calloc(1, sizeof *out);
+  fsh_pb *out = fsh_xcalloc(1, sizeof *out);
   fsh_pb msg = { 0 }, inner = { 0 };
   fsh_pb_strings strings = { 0 };
   fsh_pb_string(&strings, "", 0);

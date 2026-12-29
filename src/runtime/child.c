@@ -701,7 +701,7 @@ static void fsh_sim_event_swap(int64_t a, int64_t b) {
 static void fsh_sim_event_push(fsh_sim_event ev) {
   if (fsh_sim_event_count == fsh_sim_event_cap) {
     int64_t cap = fsh_sim_event_cap ? fsh_sim_event_cap * 2 : 64;
-    fsh_sim_events = realloc(fsh_sim_events, (size_t)cap * sizeof(fsh_sim_event));
+    fsh_sim_events = fsh_xrealloc(fsh_sim_events, (size_t)cap * sizeof(fsh_sim_event));
     fsh_sim_event_cap = cap;
   }
   ev.seq = ++fsh_timer_seq;
@@ -822,7 +822,7 @@ static fsh_socket *fsh_sim_socket_new(int32_t kind, const char *host, uint16_t p
 static void fsh_sim_listener_add(fsh_sim_sock *l) {
   if (fsh_sim_listener_count == fsh_sim_listener_cap) {
     int64_t cap = fsh_sim_listener_cap ? fsh_sim_listener_cap * 2 : 16;
-    fsh_sim_listeners = realloc(fsh_sim_listeners, (size_t)cap * sizeof(fsh_sim_sock *));
+    fsh_sim_listeners = fsh_xrealloc(fsh_sim_listeners, (size_t)cap * sizeof(fsh_sim_sock *));
     fsh_sim_listener_cap = cap;
   }
   fsh_sim_listeners[fsh_sim_listener_count++] = l;
@@ -889,7 +889,7 @@ static void fsh_sim_deliver_event(fsh_sim_event ev) {
     } else {
       if (l->accept_count == l->accept_cap) {
         int64_t cap = l->accept_cap ? l->accept_cap * 2 : 16;
-        fsh_socket **q = malloc((size_t)cap * sizeof(fsh_socket *));
+        fsh_socket **q = fsh_xmalloc((size_t)cap * sizeof(fsh_socket *));
         for (int64_t i = 0; i < l->accept_count; i++) q[i] = l->accept_q[(l->accept_head + i) % l->accept_cap];
         free(l->accept_q);
         l->accept_q = q;
@@ -924,7 +924,7 @@ static void fsh_sim_deliver_event(fsh_sim_event ev) {
           if (dst->rx_len + ev.len > dst->rx_cap) {
             int64_t cap = dst->rx_cap ? dst->rx_cap * 2 : 4096;
             while (cap < dst->rx_len + ev.len) cap *= 2;
-            dst->rx = realloc(dst->rx, (size_t)cap);
+            dst->rx = fsh_xrealloc(dst->rx, (size_t)cap);
             dst->rx_cap = cap;
           }
         }
@@ -1073,7 +1073,7 @@ void fsh_rt_sim_partition(const char *a, const char *b) {
   }
   if (fsh_sim_partition_count == fsh_sim_partition_cap) {
     int64_t cap = fsh_sim_partition_cap ? fsh_sim_partition_cap * 2 : 8;
-    fsh_sim_partitions = realloc(fsh_sim_partitions, (size_t)cap * sizeof(fsh_sim_partition_rule));
+    fsh_sim_partitions = fsh_xrealloc(fsh_sim_partitions, (size_t)cap * sizeof(fsh_sim_partition_rule));
     fsh_sim_partition_cap = cap;
   }
   snprintf(fsh_sim_partitions[fsh_sim_partition_count].a, sizeof fsh_sim_partitions[0].a, "%s", ka);

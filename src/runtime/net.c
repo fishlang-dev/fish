@@ -592,7 +592,7 @@ static int32_t fsh_tcp_write_once(fsh_socket *s, fsh_array *bytes, int64_t *writ
         errno = ECONNRESET;
         return fsh_io_failed(message, "can't write", "write");
       }
-      uint8_t *buf = malloc((size_t)len);
+      uint8_t *buf = fsh_xmalloc((size_t)len);
       memcpy(buf, bytes->data + *written, (size_t)len);
       fsh_sim_sock_retain(st->peer);
       fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_DATA, 0, st->peer, NULL, buf, len });

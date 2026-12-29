@@ -63,7 +63,14 @@ function __arrayBufferText(
   const n = bytes.length as i64;
   const from = start < 0 ? 0 : start > n ? n : start;
   const to = end > n ? n : end < from ? from : end;
-  const part = from === 0 && to === n ? bytes.clone() : bytes.slice(from, to);
+  if (from === 0 && to === n) return __arrayBufferTextSlice(bytes, encoding);
+  const part = bytes.slice(from, to);
+  return __arrayBufferTextSlice(part, encoding);
+}
+function __arrayBufferTextSlice(
+  part: Ref<u8[]>,
+  encoding: BufferEncoding,
+): string {
   if (encoding === "hex") return part.toHex();
   if (encoding === "base64") return __arrayBase64Text(part, false, true);
   if (encoding === "base64url") return __arrayBase64Text(part, true, false);
