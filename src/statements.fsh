@@ -4166,18 +4166,34 @@ export class Statements<H extends CodegenHost> {
       FutureType | HandleType | DynType;
     const field = this.host.cur().frame!.awaits.get(e)!;
     const at = `%await${field}`;
+    const scope = this.host.scopes.length - 1;
     const holding = this.startHolding(field);
     const line = `store ${this.host.llvm(inner)} ${this.transfers().owned(e.operand)}, ptr ${at}`;
     this.host.emit(line);
     if (holding !== undefined) this.holdTemporaries(holding.clone());
     this.transfers().settle();
-    this.host.scopes[this.host.scopes.length - 1]!.held.push({
+    this.host.scopes[scope]!.held.push({
       slot: at,
       type: inner,
     });
     const v = this.futures().suspend(inner, at, field, e);
-    if (holding !== undefined) this.dropHeld(holding, v, inner);
+    // `suspend` already zeroed and dropped `at`; remove it so later unwind pads do not re-drop it.
+    this.releaseSlot(scope, at);
+    if (holding !== undefined) {
+      this.dropHeld(holding, v, inner);
+      this.releaseSlot(scope, holding.slot);
+    }
     return v;
+  }
+
+  private releaseSlot(this: Mut<this>, scope: usize, slot: string): void {
+    const length = this.host.scopes[scope]!.held.length;
+    for (let i: i64 = (length as i64) - 1; i >= 0; i--) {
+      if (this.host.scopes[scope]!.held[i as usize]!.slot === slot) {
+        this.host.scopes[scope]!.held.splice(i, 1);
+        return;
+      }
+    }
   }
 
   // Drops the temporaries kept for an awaited call now it is done, with `v`, what it gave, dropped
