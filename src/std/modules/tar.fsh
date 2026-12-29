@@ -77,14 +77,18 @@ async function* chunksOf(
   if (typeof source === "string") {
     // ponytail: a generator can't yield inside try...finally yet, so a reader that stops early
     // leaves the descriptor open until the program ends.
-    const fd = openSync(source, "r");
+    const path = source.clone();
+    const fd = await spawnBlocking(() => openSync(path, "r"));
     while (true) {
-      let buffer: u8[] = new Array<u8>(65536).fill(0);
-      const n = readSync(fd, buffer, 0, 65536, null);
-      if (n === 0) break;
-      yield buffer.slice(0, n);
+      const chunk = await spawnBlocking((): u8[] => {
+        let buffer: u8[] = new Array<u8>(65536).fill(0);
+        const n = readSync(fd, buffer, 0, 65536, null);
+        return buffer.slice(0, n);
+      });
+      if (chunk.length === 0) break;
+      yield chunk;
     }
-    closeSync(fd);
+    await spawnBlocking(() => closeSync(fd));
   } else if (Array.isArray(source)) yield source;
   else {
     const origin = source.__origin();
@@ -232,7 +236,9 @@ async function* inflated(
   const cap = most > 9007199254740991 ? 9007199254740991 : most < 1 ? 1 : most;
   let unpacked: u8[] = [];
   try {
-    unpacked = gunzipSync(packed, { maxOutputLength: cap });
+    unpacked = await spawnBlocking(() =>
+      gunzipSync(packed, { maxOutputLength: cap }),
+    );
   } catch (e) {
     throw new TarError(
       "this gzip archive unpacks past its limits, or isn't gzip: " +
@@ -580,7 +586,8 @@ export async function extract(
   options: TarExtractOptions = {},
 ): Promise<string[]> throws IoError | TarError {
   const root = resolve(dir);
-  mkdirSync(root, { recursive: true });
+  const rootInit = root.clone();
+  await spawnBlocking(() => mkdirSync(rootInit, { recursive: true }));
   let written: string[] = [];
   let links: { to: string; path: string; target: string }[] = [];
   let dirModes: { to: string; mode: i64 }[] = [];
@@ -610,48 +617,83 @@ export async function extract(
       const linked = e.type === "link" ? stripped(e.target, strip) : "";
       if (path === "" || (e.type === "link" && linked === "")) continue;
       const to = landing(root, path);
-      throughLinks(root, to, path);
+      const r0 = root.clone();
+      const t0 = to.clone();
+      const p0 = path.clone();
       if (e.type === "directory") {
-        mkdirSync(to, { recursive: true });
+        await spawnBlocking(() => {
+          throughLinks(r0, t0, p0);
+          mkdirSync(t0, { recursive: true });
+        });
         // An entry naming the target itself, as '.' does, leaves the target's mode as it was.
         if (e.mode !== 0 && to !== root)
-          dirModes.push({ to, mode: e.mode & 0o777 });
+          dirModes.push({ to: to.clone(), mode: e.mode & 0o777 });
         written.push(to);
         continue;
       }
-      mkdirSync(dirname(to), { recursive: true });
       if (e.type === "symlink") {
-        checkLinkEntry(root, to, path, e.target);
-        symlinkSync(e.target, to);
-        links.push({ to, path, target: e.target });
+        const target = e.target.clone();
+        await spawnBlocking(() => {
+          throughLinks(r0, t0, p0);
+          mkdirSync(dirname(t0), { recursive: true });
+          checkLinkEntry(r0, t0, p0, target);
+          symlinkSync(target, t0);
+        });
+        links.push({ to: to.clone(), path, target: e.target });
       } else if (e.type === "link") {
         const from = landing(root, linked);
-        throughLinks(root, from, path);
-        linkSync(from, to);
+        await spawnBlocking(() => {
+          throughLinks(r0, t0, p0);
+          mkdirSync(dirname(t0), { recursive: true });
+          throughLinks(r0, from, p0);
+          linkSync(from, t0);
+        });
       } else {
-        writeFileSync(to, e.data);
-        chmodSync(to, e.mode !== 0 ? e.mode & 0o777 : 0o644);
-        utimesSync(to, e.mtime as f64, e.mtime as f64);
+        const data = e.data;
+        const mode = e.mode !== 0 ? e.mode & 0o777 : 0o644;
+        const mtime = e.mtime as f64;
+        await spawnBlocking(() => {
+          throughLinks(r0, t0, p0);
+          mkdirSync(dirname(t0), { recursive: true });
+          writeFileSync(t0, data);
+          chmodSync(t0, mode);
+          utimesSync(t0, mtime, mtime);
+        });
       }
       written.push(to);
     }
     // Validate every created symlink once all entries exist so forward and reverse chains
     // (including under case- or normalization-insensitive filesystems) cannot escape root.
-    let budget: i64 = 200000;
-    for (const l of links)
-      budget = checkLinkTarget(root, l.to, l.path, l.target, budget);
+    if (links.length > 0) {
+      const checkLinks = links.clone();
+      const rootCheck = root.clone();
+      await spawnBlocking(() => {
+        let budget: i64 = 200000;
+        for (const l of checkLinks)
+          budget = checkLinkTarget(rootCheck, l.to, l.path, l.target, budget);
+      });
+    }
   } catch (err) {
-    for (const l of links) {
-      try {
-        rmSync(l.to, { force: true });
-      } catch (_e) {}
+    if (links.length > 0) {
+      const cleanup = links.clone();
+      await spawnBlocking(() => {
+        for (const l of cleanup) {
+          try {
+            rmSync(l.to, { force: true });
+          } catch (_e) {}
+        }
+      });
     }
     throw err;
   }
   // Apply directory modes deepest-first after validation succeeds so read-only directories
   // cannot block child writes or symlink cleanup on failure.
-  dirModes.sort((a, b) => (b.to.length as i64) - (a.to.length as i64));
-  for (const d of dirModes) chmodSync(d.to, d.mode);
+  if (dirModes.length > 0) {
+    dirModes.sort((a, b) => (b.to.length as i64) - (a.to.length as i64));
+    await spawnBlocking(() => {
+      for (const d of dirModes) chmodSync(d.to, d.mode);
+    });
+  }
   return written;
 }
 
@@ -832,8 +874,13 @@ export async function* pack(
   // ponytail: zlib in std deflates whole buffers, so a gzipped archive is gathered first.
   let gathered: u8[] = [];
   for (const given of paths) {
-    let found: string[] = [];
-    walked(cwd, given, found);
+    const cwdWalk = cwd.clone();
+    const givenWalk = given.clone();
+    const found = await spawnBlocking((): string[] => {
+      let out: string[] = [];
+      walked(cwdWalk, givenWalk, out);
+      return out;
+    });
     let dropped: string[] = [];
     for (const path of found) {
       if (dropped.some((d) => path.startsWith(d + "/"))) continue;
@@ -842,25 +889,36 @@ export async function* pack(
         continue;
       }
       const full = join(cwd, path);
-      const st = lstatSync(full);
-      const mtime = Math.floor(st.mtimeMs / 1000.0) as i64;
-      const mode = st.mode & 0o7777;
-      if (st.isSymbolicLink() || st.isDirectory()) {
-        const out = st.isSymbolicLink()
-          ? headerBlocks(path, 50, 0, mode, mtime, readlinkSync(full))
-          : headerBlocks(
-              path.endsWith("/") ? path : path + "/",
-              53,
-              0,
-              mode,
-              mtime,
-              "",
-            );
-        if (gzip) for (const b of out) gathered.push(b);
-        else yield out;
-      } else if (st.isFile()) {
-        const data = readFileSync(full);
-        const out = fileBlocks(path, data, mode, mtime);
+      const entryPath = path.clone();
+      const out = await spawnBlocking((): u8[] | null => {
+        const st = lstatSync(full);
+        const mtime = Math.floor(st.mtimeMs / 1000.0) as i64;
+        const mode = st.mode & 0o7777;
+        if (st.isSymbolicLink())
+          return headerBlocks(
+            entryPath,
+            50,
+            0,
+            mode,
+            mtime,
+            readlinkSync(full),
+          );
+        if (st.isDirectory())
+          return headerBlocks(
+            entryPath.endsWith("/") ? entryPath : entryPath + "/",
+            53,
+            0,
+            mode,
+            mtime,
+            "",
+          );
+        if (st.isFile()) {
+          const data = readFileSync(full);
+          return fileBlocks(entryPath, data, mode, mtime);
+        }
+        return null;
+      });
+      if (out !== null) {
         if (gzip) for (const b of out) gathered.push(b);
         else yield out;
       }
@@ -873,7 +931,7 @@ export async function* pack(
     return;
   }
   for (const b of end) gathered.push(b);
-  yield gzipSync(gathered);
+  yield await spawnBlocking(() => gzipSync(gathered));
 }
 
 // A file's header, its data and the zeros padding it to a block.

@@ -1187,23 +1187,29 @@ static void fsh_exit_give_up(void);
 // called, as making a const may.
 static _Thread_local int32_t fsh_making = 0;
 
-// The threads waiting for a lazy const another makes, and which.
-typedef struct fsh_awaited { struct fsh_awaited *next; int32_t by; int32_t *state; } fsh_awaited;
+// The threads waiting for a lazy const or Lock another holds, and which word.
+// When neg is 1, the word is a lazy const's state (holder is -*word); when 0, a Lock's word.
+typedef struct fsh_awaited { struct fsh_awaited *next; int32_t by; int32_t *word; int32_t neg; } fsh_awaited;
 static pthread_mutex_t fsh_awaited_lock = PTHREAD_MUTEX_INITIALIZER;
 static fsh_awaited *fsh_awaited_first = NULL;
 
-// Joins those waiting, unless holder waits, itself or through others, for a const this thread makes,
-// so no wait here would end. Checked under the lock each joins under, the last to join sees the ring.
+// Joins those waiting, unless holder waits, itself or through others, for a const or Lock this
+// thread holds, so no wait here would end. Checked under the lock each joins under, the last to
+// join sees the ring.
 static int fsh_await(fsh_awaited *mine, int32_t holder) {
   int ring = 0;
   pthread_mutex_lock(&fsh_awaited_lock);
-  for (fsh_awaited *w = fsh_awaited_first; w && !ring;) {
+  int steps = 0;
+  for (fsh_awaited *w = fsh_awaited_first; w && !ring && steps < 256;) {
     if (w->by != holder) {
       w = w->next;
       continue;
     }
-    holder = -__atomic_load_n(w->state, __ATOMIC_ACQUIRE);
+    int32_t raw = __atomic_load_n(w->word, __ATOMIC_ACQUIRE);
+    holder = w->neg ? -raw : raw;
+    if (holder <= 0) break;
     ring = fsh_mine(holder);
+    steps++;
     w = fsh_awaited_first;
   }
   if (!ring) {
@@ -1212,6 +1218,14 @@ static int fsh_await(fsh_awaited *mine, int32_t holder) {
   }
   pthread_mutex_unlock(&fsh_awaited_lock);
   return !ring;
+}
+
+static void fsh_unawait(fsh_awaited *mine) {
+  pthread_mutex_lock(&fsh_awaited_lock);
+  fsh_awaited **at = &fsh_awaited_first;
+  while (*at && *at != mine) at = &(*at)->next;
+  if (*at == mine) *at = mine->next;
+  pthread_mutex_unlock(&fsh_awaited_lock);
 }
 
 // A lazy const's state: 0 unmade, minus the token of the thread making it, 2 ready, 3 dropped. The
@@ -1225,7 +1239,7 @@ int32_t fsh_rt_once_begin(int32_t *state) {
     fsh_making++;
     return 1;
   }
-  fsh_awaited mine = { NULL, fsh_me(), state };
+  fsh_awaited mine = { NULL, fsh_me(), state, 1 };
   int waits = 0, never = 0;
   while (!never && (seen = __atomic_load_n(state, __ATOMIC_ACQUIRE)) < 2) {
     if (fsh_mine(-seen) || fsh_poison_holder(-seen)) never = 1;
@@ -1233,13 +1247,7 @@ int32_t fsh_rt_once_begin(int32_t *state) {
     else if (waits) sched_yield();
     else never = !(waits = fsh_await(&mine, -seen));
   }
-  if (waits) {
-    pthread_mutex_lock(&fsh_awaited_lock);
-    fsh_awaited **at = &fsh_awaited_first;
-    while (*at != &mine) at = &(*at)->next;
-    *at = mine.next;
-    pthread_mutex_unlock(&fsh_awaited_lock);
-  }
+  if (waits) fsh_unawait(&mine);
   return never || seen == 3 ? 2 : 0;
 }
 

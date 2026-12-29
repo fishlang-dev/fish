@@ -49,14 +49,24 @@ static void fsh_lock_pause(int32_t *word, int32_t seen, int32_t holder, int spin
 int32_t fsh_rt_lock(int32_t *word) {
   int32_t me = fsh_me();
   if (fsh_mine(__atomic_load_n(word, __ATOMIC_RELAXED))) return 1;
+  fsh_awaited mine = { NULL, me, word, 0 };
+  int waits = 0;
   for (int spins = 0;; spins++) {
     int32_t open = 0;
     if (__atomic_compare_exchange_n(word, &open, me, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+      if (waits) fsh_unawait(&mine);
       fsh_locks_held++;
       return 0;
     }
     if (spins >= 64 && open) {
-      if (fsh_poison_holder(open)) return 2;
+      if (fsh_poison_holder(open)) {
+        if (waits) fsh_unawait(&mine);
+        return 2;
+      }
+      if (!waits) {
+        if (!fsh_await(&mine, open)) return 1;
+        waits = 1;
+      }
       fsh_lock_pause(word, open, open, spins);
     }
   }
@@ -346,10 +356,15 @@ static void fsh_order_check(int32_t id, const char *at) {
 int32_t fsh_rt_lock_at(int32_t *word, const char *at) {
   int32_t me = fsh_me();
   if (fsh_mine(__atomic_load_n(word, __ATOMIC_RELAXED))) return 1;
-  int checked = 0;
+  fsh_awaited mine = { NULL, me, word, 0 };
+  int checked = 0, waits = 0;
   for (int spins = 0;; spins++) {
     int32_t seen = __atomic_load_n(word, __ATOMIC_ACQUIRE);
     if (seen <= 0) {
+      if (!checked && waits) {
+        fsh_unawait(&mine);
+        waits = 0;
+      }
       pthread_mutex_lock(&fsh_order_mutex);
       // A word of 0 is given its id by whoever first takes it, here under the mutex.
       int32_t id = seen < 0 ? -seen : fsh_order_new(NULL);
@@ -357,6 +372,7 @@ int32_t fsh_rt_lock_at(int32_t *word, const char *at) {
       checked = 1;
       pthread_mutex_unlock(&fsh_order_mutex);
       if (__atomic_compare_exchange_n(word, &seen, me, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        if (waits) fsh_unawait(&mine);
         pthread_mutex_lock(&fsh_order_mutex);
         fsh_order_place(word, id);
         pthread_mutex_unlock(&fsh_order_mutex);
@@ -373,6 +389,10 @@ int32_t fsh_rt_lock_at(int32_t *word, const char *at) {
     if (!checked) {
       // Held by another thread: the lock it waits on is known by its word, so a cycle that
       // would leave both threads waiting is reported rather than waited out.
+      if (waits) {
+        fsh_unawait(&mine);
+        waits = 0;
+      }
       pthread_mutex_lock(&fsh_order_mutex);
       fsh_order_slot *slot = fsh_order_size ? fsh_order_find(word) : NULL;
       if (slot && slot->word) {
@@ -382,7 +402,14 @@ int32_t fsh_rt_lock_at(int32_t *word, const char *at) {
       pthread_mutex_unlock(&fsh_order_mutex);
     }
     if (spins >= 64) {
-      if (fsh_poison_holder(seen)) return 2;
+      if (fsh_poison_holder(seen)) {
+        if (waits) fsh_unawait(&mine);
+        return 2;
+      }
+      if (!waits) {
+        if (!fsh_await(&mine, seen)) return 1;
+        waits = 1;
+      }
       fsh_lock_pause(word, seen, seen, spins);
     }
   }
