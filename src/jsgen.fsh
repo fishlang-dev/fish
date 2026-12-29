@@ -4533,6 +4533,12 @@ class JsEmitter {
         const dict = this.dictText(texts[i]!, written, held, all);
         if (dict === undefined && this.holdsDict(written))
           throw this.refused("recordPrints", { start: a.start, end: a.end });
+        const numPair = this.ambiguousNumbers(written, true, true);
+        if (numPair !== undefined)
+          throw this.refused("printNumbers", { start: a.start, end: a.end }, [
+            this.checked.tables.typing.show(numPair[0]),
+            this.checked.tables.typing.show(numPair[1]),
+          ]);
         if (this.checked.tables.spreadArgs.has(a)) {
           const listed = this.plain(written) ?? type;
           const element = this.elementOf(listed);
@@ -4966,6 +4972,42 @@ class JsEmitter {
     return `$fsh.join(${JSON.stringify(name)}, ${this.args(e.args)}${turns})`;
   }
 
+  // Whether `t` or any type nested in it contains a union of numeric types JavaScript holds alike
+  // (`bigint` beside a wide fixed-width integer when `big`, or `f32` beside `f64` when `float`).
+  private ambiguousNumbers(
+    t: Type,
+    big: boolean,
+    float: boolean,
+  ): [Type, Type] | undefined {
+    let pair: [Type, Type] | undefined = undefined;
+    const _ = this.checked.tables.typing.holdsPart(
+      t,
+      (u) => {
+        const members = this.membersOf(u);
+        if (members.length < 2) return false;
+        if (big) {
+          const wide = members.find((m) => this.numbered(m) === 2);
+          const bi = members.find((m) => this.plain(m) === "bigint");
+          if (wide !== undefined && bi !== undefined) {
+            pair = [bi, this.plain(wide) ?? wide];
+            return true;
+          }
+        }
+        if (float) {
+          const f32 = members.find((m) => this.plain(m) === "f32");
+          const f64 = members.find((m) => this.plain(m) === "f64");
+          if (f32 !== undefined && f64 !== undefined) {
+            pair = [this.plain(f32) ?? f32, this.plain(f64) ?? f64];
+            return true;
+          }
+        }
+        return false;
+      },
+      true,
+    );
+    return pair;
+  }
+
   // `JSON.stringify(x, keys, indent)`: x written by its type, as native code writes it. JavaScript's
   // own writes the names, the empty fields and the Maps as it holds them, and no BigInt.
   /** @throws {CompileError} */
@@ -4978,6 +5020,12 @@ class JsEmitter {
     const held = this.plain(type);
     if (e.args.length === 1 && (held === "string" || held === "boolean"))
       return `JSON.stringify(${this.args(e.args)})`;
+    const numPair = this.ambiguousNumbers(type, false, true);
+    if (numPair !== undefined)
+      throw this.refused("jsonNumbers", { start: x.start, end: x.end }, [
+        this.checked.tables.typing.show(numPair[0]),
+        this.checked.tables.typing.show(numPair[1]),
+      ]);
     this.writesJson = true;
     this.peek(x);
     const rest = e.args.slice(1).map((a) => this.value(a));
