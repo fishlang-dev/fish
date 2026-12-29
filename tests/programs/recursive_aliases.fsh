@@ -238,3 +238,21 @@ function main() {
   const root: T = { name: "root", b };
   console.log(root.name);
 }
+
+// case: recursive_alias_from_closure_and_union_field_null_check
+// expect: empty 7 42
+type Link = { v: i64; next: Link } | null;
+type Pair = { k: 1; next: Pair | null; v: i64 } | { k: 2; next: Pair | null; v: i64 };
+function main(): void {
+  const mk: (n: i64) => Link = (n) => (n === 0 ? null : { v: n, next: null });
+  const a = mk(0);
+  const b = mk(7);
+  const s1 = a === null ? "empty" : "some";
+  const s2 = match (b) {
+    case null => 0,
+    case { v } => v,
+  };
+  const p: Pair = { k: 1, next: null, v: 42 };
+  const s3 = p.next === null ? p.v : 0;
+  console.log(s1, s2, s3);
+}

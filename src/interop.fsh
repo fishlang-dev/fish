@@ -6885,8 +6885,11 @@ export class Interop<C extends Context> {
           : "this function",
       );
     // One returning a Promise gives its future boxed, owning what it holds.
+    const stored = this.ctx
+      .tables()
+      .typing.stored(this.typing().rec(fn).returns);
     return {
-      type: this.ctx.tables().typing.stored(this.typing().rec(fn).returns),
+      type: this.ctx.tables().typing.unfolded(stored),
       what: "this function",
     };
   }

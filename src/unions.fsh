@@ -1197,11 +1197,14 @@ function isUnion(typing: Mut<Typing>, t: Type): boolean {
 }
 
 function flat(typing: Mut<Typing>, t: Type): Type {
-  const u = unionOf(typing, t);
-  const r = typeof t === "string" ? undefined : typing.rec(t);
+  const unfolded = typing.unfolded(t);
+  const u = unionOf(typing, unfolded);
+  const r = typeof unfolded === "string" ? undefined : typing.rec(unfolded);
   if (r !== undefined && r.kind === "param" && r.concrete !== undefined)
     return typing.lower(r.concrete);
-  return u !== undefined && holdsArgument(typing, u) ? typing.lower(t) : t;
+  return u !== undefined && holdsArgument(typing, u)
+    ? typing.lower(unfolded)
+    : unfolded;
 }
 
 function isParam(typing: Ref<Typing>, t: Type): boolean {

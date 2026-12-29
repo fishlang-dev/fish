@@ -1904,6 +1904,14 @@ export class Dynamic<H extends CodegenHost> {
       return this.slotted(e, fn, m.returns, called);
     const v = called(this.host);
     const gives = this.host.tables.typing.stored(m.returns);
+    if (v !== undefined && v !== "" && this.host.typed(e)) {
+      const to = this.host.typeAt(e)!;
+      if (to !== gives)
+        return this.transfers().resultAs(v!, gives, to, {
+          start: e.start,
+          end: e.end,
+        });
+    }
     return this.transfers().chained(e, v, gives);
   }
 

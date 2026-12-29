@@ -2408,3 +2408,37 @@ function main(): void {
   console.log(narrow(null), narrow(2 as Narrow));
   console.log(text(null, true), text(null, false), text("given" as Short, true));
 }
+
+// case: nullish_refined_string_and_nested_number_literal
+// expect: lit hi 4 9 7
+type ShortText = string & MaxLength<60>;
+type SmallU8 = u8 & Range<0, 20>;
+function pickText(u: ShortText | null): ShortText {
+  return u ?? "lit";
+}
+function pickNested(u: SmallU8 | null, c: boolean): SmallU8 {
+  return u ?? (c ? null : 4) ?? 9;
+}
+function main(): void {
+  console.log(
+    pickText(null),
+    pickText("hi" as ShortText),
+    pickNested(null, false),
+    pickNested(null, true),
+    pickNested(7 as SmallU8, true),
+  );
+}
+
+// case: narrowed_nullable_field_reassigned_with_own_read
+// expect: 6 11
+type Low = i64 & Range<0, 100>;
+type Holder = { v: Low | null; n: i64 | null };
+function bump(h: Mut<Holder>): void {
+  if (h.v !== null) h.v = (h.v + 1) as Low;
+  if (h.n !== null) h.n = h.n + 1;
+}
+function main(): void {
+  let h: Holder = { v: 5 as Low, n: 10 };
+  bump(h);
+  console.log(h.v ?? -1, h.n ?? -1);
+}

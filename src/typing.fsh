@@ -2652,7 +2652,9 @@ export class Typing {
     const r = this.recRef(t);
     if (r.kind === "param") {
       if (r.bound === undefined) return undefined;
-      const bound = this.recRef(r.bound);
+      const u = this.unfold(r.bound);
+      if (typeof u === "string") return undefined;
+      const bound = this.recRef(u);
       for (const f of bound.fields) if (f.name === name) return { ...f };
       return undefined;
     }
