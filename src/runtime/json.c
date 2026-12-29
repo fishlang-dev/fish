@@ -41,6 +41,7 @@ fsh_json_in *fsh_rt_json_in(fsh_str *s) {
   r->weak = r->settled = r->forgot = r->quiet = r->unions = r->retried = r->dry = r->spent = 0;
   r->notes = NULL;
   r->noted = r->note_slots = 0;
+  r->indices = NULL;
   return r;
 }
 
@@ -91,6 +92,8 @@ static fsh_json_note *fsh_json_note_down(fsh_json_in *r, int64_t at, const char 
   return n;
 }
 
+static void fsh_json_free_indices(struct fsh_json_index *idx);
+
 // The error's message, or NULL when there was none, with the reader freed.
 fsh_str *fsh_rt_json_close(fsh_json_in *r) {
   fsh_str *message = r->error ? fsh_str_of(r->error, strlen(r->error)) : NULL;
@@ -102,6 +105,7 @@ fsh_str *fsh_rt_json_close(fsh_json_in *r) {
     fsh_rt_free(f);
   }
   fsh_rt_free(r->notes);
+  fsh_json_free_indices(r->indices);
   fsh_json_unsaid(r->error);
   fsh_rt_free(r->path);
   fsh_rt_free(r);
@@ -764,6 +768,8 @@ _Static_assert(sizeof(fsh_json_union) == 120, "Rendering.readMember reserves thi
 // each the kinds it starts with, with FSH_JSON_NEEDED when it can't be left out, how many literals
 // it must be one of, 0 for any value, its name, and each literal's kind and text.
 #define FSH_JSON_NEEDED 64
+#define FSH_JSON_OMIT 128
+#define FSH_JSON_ABSENT 256
 
 static int64_t fsh_json_count(const char **d) {
   int64_t n = 0;
@@ -835,15 +841,178 @@ static void fsh_json_rule_out(fsh_json_union *u, int64_t m) {
   u->left--;
 }
 
+typedef struct {
+  int32_t member;
+  int32_t flags;
+  int8_t req_bit;
+  int8_t opt_bit;
+  int32_t literals;
+  const char *lit_ptr;
+  int32_t next;
+} fsh_json_field_entry;
+
+typedef struct {
+  const char *name;
+  int64_t len;
+  uint64_t hash;
+  int32_t head;
+} fsh_json_key_slot;
+
+typedef struct fsh_json_index {
+  const char *of;
+  int64_t members;
+  uint8_t *has_fields;
+  uint64_t *req_mask;
+  uint64_t *absent_mask;
+  fsh_json_field_entry *entries;
+  int64_t entry_count;
+  fsh_json_key_slot *slots;
+  int64_t slot_mask;
+  struct fsh_json_index *next;
+} fsh_json_index;
+
+static void fsh_json_free_indices(fsh_json_index *idx) {
+  while (idx) {
+    fsh_json_index *next = idx->next;
+    fsh_rt_free(idx->has_fields);
+    fsh_rt_free(idx->req_mask);
+    fsh_rt_free(idx->absent_mask);
+    fsh_rt_free(idx->entries);
+    fsh_rt_free(idx->slots);
+    fsh_rt_free(idx);
+    idx = next;
+  }
+}
+
+static uint64_t fsh_json_key_hash(const char *p, int64_t len) {
+  uint64_t h = 14695981039346656037ull;
+  for (int64_t i = 0; i < len; i++) {
+    h ^= (unsigned char)p[i];
+    h *= 1099511628211ull;
+  }
+  return h ? h : 1;
+}
+
+static fsh_json_index *fsh_json_get_index(fsh_json_in *r, const char *of) {
+  for (fsh_json_index *cur = r->indices; cur; cur = cur->next)
+    if (cur->of == of) return cur;
+
+  const char *d = of;
+  int64_t members = fsh_json_count(&d);
+  fsh_json_index *idx = fsh_rt_alloc(sizeof(fsh_json_index));
+  idx->of = of;
+  idx->members = members;
+  idx->has_fields = fsh_rt_alloc(members ? members : 1);
+  idx->req_mask = fsh_rt_alloc((members ? members : 1) * sizeof(uint64_t));
+  idx->absent_mask = fsh_rt_alloc((members ? members : 1) * sizeof(uint64_t));
+  memset(idx->has_fields, 0, members ? members : 1);
+  memset(idx->req_mask, 0, (members ? members : 1) * sizeof(uint64_t));
+  memset(idx->absent_mask, 0, (members ? members : 1) * sizeof(uint64_t));
+
+  // Pass 1: count total field entries across all members.
+  int64_t total_entries = 0;
+  const char *p = d;
+  for (int64_t m = 0; m < members; m++) {
+    fsh_json_count(&p);
+    int64_t size = fsh_json_count(&p);
+    const char *body = p;
+    p += size;
+    int64_t fields = fsh_json_count(&body);
+    total_entries += fields;
+  }
+
+  int64_t cap = 16;
+  while (cap < total_entries * 2 + 4) cap *= 2;
+  idx->entries = fsh_rt_alloc((total_entries ? total_entries : 1) * sizeof(fsh_json_field_entry));
+  idx->entry_count = 0;
+  idx->slots = fsh_rt_alloc(cap * sizeof(fsh_json_key_slot));
+  memset(idx->slots, 0, cap * sizeof(fsh_json_key_slot));
+  for (int64_t i = 0; i < cap; i++) idx->slots[i].head = -1;
+  idx->slot_mask = cap - 1;
+
+  // Pass 2: populate per-member masks and key hash table.
+  p = d;
+  for (int64_t m = 0; m < members; m++) {
+    fsh_json_count(&p);
+    int64_t size = fsh_json_count(&p);
+    const char *body = p;
+    p += size;
+    int64_t fields = fsh_json_count(&body);
+    idx->has_fields[m] = fields > 0 ? 1 : 0;
+    int64_t needed = 0, absent = 0;
+    for (int64_t f = 0; f < fields; f++) {
+      int64_t flags = fsh_json_count(&body);
+      int64_t literals = fsh_json_count(&body);
+      int64_t nlen = fsh_json_count(&body);
+      const char *name = body;
+      body += nlen;
+      const char *lit_ptr = body;
+      for (int64_t l = 0; l < literals; l++) {
+        fsh_json_count(&body);
+        int64_t llen = fsh_json_count(&body);
+        body += llen;
+      }
+      int8_t req_bit = -1, opt_bit = -1;
+      if (flags & FSH_JSON_NEEDED) {
+        if (needed < 64) {
+          req_bit = (int8_t)needed;
+          idx->req_mask[m] |= 1ull << needed;
+        }
+        needed++;
+      }
+      if (flags & FSH_JSON_ABSENT) {
+        if (absent < 64) {
+          opt_bit = (int8_t)absent;
+          idx->absent_mask[m] |= 1ull << absent;
+        }
+        absent++;
+      }
+      uint64_t h = fsh_json_key_hash(name, nlen);
+      int64_t s = (int64_t)(h & (uint64_t)idx->slot_mask);
+      while (idx->slots[s].hash) {
+        if (idx->slots[s].hash == h && idx->slots[s].len == nlen &&
+            memcmp(idx->slots[s].name, name, nlen) == 0)
+          break;
+        s = (s + 1) & idx->slot_mask;
+      }
+      if (!idx->slots[s].hash) {
+        idx->slots[s].name = name;
+        idx->slots[s].len = nlen;
+        idx->slots[s].hash = h;
+        idx->slots[s].head = -1;
+      }
+      int32_t ei = (int32_t)idx->entry_count++;
+      idx->entries[ei] = (fsh_json_field_entry){
+        (int32_t)m, (int32_t)flags, req_bit, opt_bit, (int32_t)literals, lit_ptr, idx->slots[s].head
+      };
+      idx->slots[s].head = ei;
+    }
+  }
+  idx->next = r->indices;
+  r->indices = idx;
+  return idx;
+}
+
 // Rules out the members an object can't be, and finds the least the others lose, going over its keys once: a member with a field that
 // can't hold the value there, as a discriminant naming another member can't, or with a field the
 // object lacks. It stops as soon as one member at most is left.
 static void fsh_json_look(fsh_json_in *r, fsh_json_union *u, const char *of) {
-  uint64_t few[32] = {0}, *seen = few;
+  fsh_json_index *idx = fsh_json_get_index(r, of);
+  uint64_t few_req[32] = {0}, few_opt[32] = {0};
+  int64_t few_read[32] = {0}, few_empty[32] = {0};
+  uint64_t *seen_req = few_req, *seen_opt = few_opt;
+  int64_t *read_values = few_read, *empty = few_empty;
   if (u->members > 32) {
-    seen = fsh_rt_alloc(u->members * sizeof(uint64_t));
-    memset(seen, 0, u->members * sizeof(uint64_t));
+    seen_req = fsh_rt_alloc(u->members * sizeof(uint64_t));
+    seen_opt = fsh_rt_alloc(u->members * sizeof(uint64_t));
+    read_values = fsh_rt_alloc(u->members * sizeof(int64_t));
+    empty = fsh_rt_alloc(u->members * sizeof(int64_t));
+    memset(seen_req, 0, u->members * sizeof(uint64_t));
+    memset(seen_opt, 0, u->members * sizeof(uint64_t));
+    memset(read_values, 0, u->members * sizeof(int64_t));
+    memset(empty, 0, u->members * sizeof(int64_t));
   }
+  int64_t total_values = 0;
   int64_t i = u->start + 1;
   int whole = 0;
   while (u->left > 1) {
@@ -862,70 +1031,66 @@ static void fsh_json_look(fsh_json_in *r, fsh_json_union *u, const char *of) {
     }
     for (i++; i < r->n && fsh_json_blank(r->p[i]);) i++;
     int32_t kind = i < r->n ? fsh_json_kind(r->p[i]) : 0;
-    const char *d = of;
-    fsh_json_count(&d);
-    for (int64_t m = 0; m < u->members; m++) {
-      if (u->cost[m] < 0) {
-        fsh_json_kinds(&d);
-        continue;
+
+    uint64_t h = fsh_json_key_hash(key, length);
+    int64_t s = (int64_t)(h & (uint64_t)idx->slot_mask);
+    int32_t head = -1;
+    while (idx->slots[s].hash) {
+      if (idx->slots[s].hash == h && idx->slots[s].len == length &&
+          memcmp(idx->slots[s].name, key, length) == 0) {
+        head = idx->slots[s].head;
+        break;
       }
-      fsh_json_count(&d);
-      fsh_json_count(&d);
-      int64_t fields = fsh_json_count(&d), needed = 0;
-      int unread = fields > 0;
-      for (int64_t f = 0; f < fields; f++) {
-        int64_t flags = fsh_json_count(&d), literals = fsh_json_count(&d);
-        int here = fsh_json_named(&d, key, length) && u->cost[m] >= 0;
-        if (here) unread = 0;
-        if (here && flags & FSH_JSON_NEEDED && needed < 64) seen[m] |= 1ull << needed;
-        if (flags & FSH_JSON_NEEDED) needed++;
-        if (here && !(flags & kind)) {
-          fsh_json_rule_out(u, m);
-          here = 0;
-        }
-        if (here && literals) {
-          if (!fsh_json_literal(r, &d, literals, i, kind)) fsh_json_rule_out(u, m);
-        } else
-          for (int64_t l = 0; l < literals; l++) {
-            fsh_json_count(&d);
-            fsh_json_named(&d, "", 0);
-          }
-      }
-      // What a cost weighs leaves its lowest bit free to say that this key adds to it.
-      if (unread && u->cost[m] >= 0) u->cost[m]++;
+      s = (s + 1) & idx->slot_mask;
     }
     fsh_rt_free(block);
+
+    for (int32_t ei = head; ei >= 0; ei = idx->entries[ei].next) {
+      const fsh_json_field_entry *fe = &idx->entries[ei];
+      int32_t m = fe->member;
+      if (u->cost[m] < 0) continue;
+      if (fe->req_bit >= 0) seen_req[m] |= 1ull << fe->req_bit;
+      if (fe->opt_bit >= 0) seen_opt[m] |= 1ull << fe->opt_bit;
+      if (!(fe->flags & kind)) {
+        fsh_json_rule_out(u, m);
+        continue;
+      }
+      if (fe->literals) {
+        const char *lp = fe->lit_ptr;
+        if (!fsh_json_literal(r, &lp, fe->literals, i, kind)) {
+          fsh_json_rule_out(u, m);
+          continue;
+        }
+      }
+      if ((fe->flags & FSH_JSON_OMIT) && kind == FSH_JSON_NULL) empty[m]++;
+    }
     if (u->left <= 1) break;
     int64_t values;
     i = fsh_json_past(r, i, &values);
-    for (int64_t m = 0; m < u->members; m++) if (u->cost[m] & 1 && u->cost[m] > 0) u->cost[m] += FSH_JSON_LOST * values - 1;
+    total_values += values;
+    for (int32_t ei = head; ei >= 0; ei = idx->entries[ei].next) {
+      int32_t m = idx->entries[ei].member;
+      if (u->cost[m] >= 0) read_values[m] += values;
+    }
     for (; i < r->n && fsh_json_blank(r->p[i]);) i++;
     if (i < r->n && r->p[i] == ',') i++;
     else if (i >= r->n || r->p[i] != '}') break;
   }
-  if (whole) {
-    const char *d = of;
-    fsh_json_count(&d);
-    for (int64_t m = 0; m < u->members; m++) {
-      if (u->cost[m] < 0) {
-        fsh_json_kinds(&d);
-        continue;
-      }
-      fsh_json_count(&d);
-      fsh_json_count(&d);
-      int64_t fields = fsh_json_count(&d), needed = 0;
-      for (int64_t f = 0; f < fields; f++) {
-        int64_t flags = fsh_json_count(&d), literals = fsh_json_count(&d);
-        fsh_json_named(&d, "", 0);
-        for (int64_t l = 0; l < literals; l++) {
-          fsh_json_count(&d);
-          fsh_json_named(&d, "", 0);
-        }
-        if (flags & FSH_JSON_NEEDED && needed++ < 64 && u->cost[m] >= 0 && !(seen[m] >> (needed - 1) & 1)) fsh_json_rule_out(u, m);
-      }
+  for (int64_t m = 0; m < u->members; m++) {
+    if (u->cost[m] < 0 || !idx->has_fields[m]) continue;
+    if (whole && (seen_req[m] & idx->req_mask[m]) != idx->req_mask[m]) {
+      fsh_json_rule_out(u, m);
+      continue;
     }
+    int64_t absent_cost = whole ? __builtin_popcountll(idx->absent_mask[m] & ~seen_opt[m]) : 0;
+    u->cost[m] = FSH_JSON_LOST * (total_values - read_values[m]) + empty[m] + absent_cost;
   }
-  if (seen != few) fsh_rt_free(seen);
+  if (seen_req != few_req) {
+    fsh_rt_free(seen_req);
+    fsh_rt_free(seen_opt);
+    fsh_rt_free(read_values);
+    fsh_rt_free(empty);
+  }
 }
 
 // The next member to read: those that can lose least first, and of those that can lose as much the
@@ -1122,13 +1287,19 @@ int32_t fsh_rt_json_won(fsh_json_in *r, fsh_json_union *u, const char *of) {
       u->least = lost;
       u->end = r->at;
     }
-    fsh_rt_json_restore(r, u->mark);
-    r->lost = u->before;
     int32_t m = fsh_json_next(u);
-    if (m < 0) return fsh_json_best(r, u, of);
-    // The members left are only weighed against the one that read, so what is passed over is noted.
-    if (!r->dry && fsh_json_again(r, u)) r->dry = u->dry = 1;
-    return m;
+    if (m >= 0) {
+      fsh_rt_json_restore(r, u->mark);
+      r->lost = u->before;
+      // The members left are only weighed against the one that read, so what is passed over is noted.
+      if (!r->dry && fsh_json_again(r, u)) r->dry = u->dry = 1;
+      return m;
+    }
+    if (u->best != u->member) {
+      fsh_rt_json_restore(r, u->mark);
+      r->lost = u->before;
+      return fsh_json_best(r, u, of);
+    }
   }
   if (r->dry && fsh_json_again(r, u)) fsh_json_note_down(r, u->start, of, (int64_t)u->member << 1 | 1, r->at)->lost = lost;
   if (u->dry) {
