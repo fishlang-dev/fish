@@ -677,7 +677,7 @@ export interface Context {
   // read at a node takes no number out of one.
   numberRead(this: Mut<this>, l: LocalId, at: usize, read: Type): void;
   numberUnread(this: Mut<this>, at: usize): void;
-  lentUnknown(this: Mut<this>, e: Ref<Expr>): void;
+  lentUnknown(this: Mut<this>, e: Ref<Expr>, lent: boolean): Type | undefined;
   // A field's type where a check narrowed its path, noting the read; and a change at a path
   // inside a binding or `this`, which forgets what was known below it.
   narrowedField(this: Mut<this>, e: Ref<Expr>): Type | undefined;
