@@ -4894,6 +4894,23 @@ function fuzzSignalled(
   });
 }
 
+class FuzzChildGuard {
+  group: i32;
+  exited: Cell<boolean>;
+  constructor(group: i32) {
+    this.group = group;
+    this.exited = new Cell<boolean>(false);
+  }
+  [Symbol.dispose](): void {
+    if (this.exited.get()) return;
+    try {
+      process.kill(-(this.group as i64), "SIGKILL");
+    } catch {
+      // The process group is already gone.
+    }
+  }
+}
+
 // Runs one built libFuzzer binary with inherited stdio so progress streams live in O(1) memory,
 // detecting any saved crash artifact and printing the formatted reproducer.
 /** @throws {IoError} */
@@ -4905,7 +4922,6 @@ async function runFuzzBinary(
   fileArg: string | undefined,
   totalTargets: usize,
   options: Ref<FuzzOptions>,
-  running: Mut<Set<i32>>,
 ): Promise<i64> {
   let args: string[] = [];
   let artDir = process.cwd();
@@ -4936,10 +4952,9 @@ async function runFuzzBinary(
     stderr: "inherit",
     detached: true,
   });
-  const group = child.pid as i32;
-  running.add(group);
+  using guard = new FuzzChildGuard(child.pid as i32);
   const code = await child.exited;
-  running.delete(group);
+  guard.exited.set(true);
   if (code === 0) {
     console.log(`ok ${target.module.file} > ${target.name}`);
     return 0;
@@ -4987,7 +5002,6 @@ async function runFuzzLoop(
   isFile: boolean,
   fileArg: string | undefined,
   options: Ref<FuzzOptions>,
-  running: Mut<Set<i32>>,
 ): Promise<FuzzRace> {
   for (let i: usize = 0; i < chosen.length; i++) {
     const target: Ref<FuzzTarget> = chosen[i]!;
@@ -5023,7 +5037,6 @@ async function runFuzzLoop(
       fileArg,
       totalTargets,
       options,
-      running,
     );
     if (ran !== 0) return { kind: "exit", code: ran };
   }
@@ -5084,7 +5097,6 @@ async function runFuzz(
   }
   const cc = findFuzzerClang(options.asan);
   const scratch = scratchDir("fishc-fuzz-");
-  let running = new Set<i32>();
   let code: i64 = 0;
   try {
     const outcome = await Promise.race([
@@ -5098,18 +5110,15 @@ async function runFuzz(
         isFile,
         fileArg,
         options,
-        running,
       ),
       fuzzSignalled("SIGINT", 130),
       fuzzSignalled("SIGTERM", 143),
     ]);
     code = outcome.code;
   } catch (e) {
-    stopTests(running);
     rmSync(scratch, { recursive: true, force: true });
     throw e;
   }
-  stopTests(running);
   rmSync(scratch, { recursive: true, force: true });
   return code;
 }

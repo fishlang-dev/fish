@@ -3612,7 +3612,9 @@ export class Typing {
     returns: Type,
     throws: Type | undefined,
   ): string {
-    return `${f.rest === true ? "..." : ""}${params.map((t) => this.part(t)).join(", ")} => ${this.part(returns)}${throws !== undefined ? ` throws ${this.part(throws)}` : ""}`;
+    const least = leastArgs(f.names, f.params.length);
+    const min = least < params.length ? `/${least}` : "";
+    return `${f.rest === true ? "..." : ""}${params.map((t) => this.part(t)).join(", ")}${min} => ${this.part(returns)}${throws !== undefined ? ` throws ${this.part(throws)}` : ""}`;
   }
 
   // Whether two types are one once lowered, with the brands either holds the same.
@@ -7164,6 +7166,16 @@ export class Typing {
           );
         r.fields = r.fields.map((f) => this.fieldForCodegen(f));
         this.layAs(at, r);
+      } else if (r.kind === "variant") {
+        // A variant's payload fields are laid out as their lowered types, so a union of brands
+        // with one base is laid out as that base, as values placed into it are.
+        if (r.fields.some((f) => this.losesLowered(f.type)))
+          this.writtenFields.set(
+            (at + FIRST_ID) as VariantType,
+            r.fields.map(copyField),
+          );
+        r.fields = r.fields.map((f) => this.fieldForCodegen(f));
+        this.layAs(at, r);
       } else if (r.kind === "interface") {
         // A Dyn's table is read and called by its interface's members, and filled from a class's
         // or a closure's, which are laid out here too.
@@ -7262,6 +7274,25 @@ export class Typing {
         this.layAs((t as usize) - FIRST_ID, r);
       }
     }
+    // A recursive type whose body is a union that lowers to a single type (such as members
+    // differing only by brands) is laid out as that lowered type.
+    for (let at: usize = 0; at < this.arena.length; at++) {
+      let r = copyRecord(this.arena[at]!);
+      if (r.kind !== "recursive" || r.boxed === true) continue;
+      if (typeof r.of === "string" || this.kindOf(r.of) !== "union") continue;
+      const u = this.recUnion(r.of as UnionType);
+      if (u.members.length === 1) {
+        r.of = u.members[0]!;
+        this.layAs(at, r);
+        continue;
+      }
+      const low = this.lower(r.of);
+      if (this.kindOf(low) !== "union") {
+        r.of = low;
+        this.layAs(at, r);
+      }
+    }
+    this.recordsChanged();
   }
 
   // Whether lowering makes a brand or a pattern in `t` its base.
@@ -7294,7 +7325,11 @@ export class Typing {
     const t = (at + FIRST_ID) as ObjectType;
     const now = laidParts(laid);
     const held = laidParts(this.arena[at]!);
-    if (held.every((p, i) => p === now[i as usize])) return;
+    if (
+      held.length === now.length &&
+      held.every((p, i) => p === now[i as usize])
+    )
+      return;
     if (!this.checked.has(t)) this.checked.set(t, copyRecord(this.arena[at]!));
     this.arena[at] = laid;
     this.settled.clear();
@@ -9311,6 +9346,10 @@ function laidParts(r: Ref<TypeRecord>): Type[] {
     if (r.throws !== undefined) out.push(r.throws);
   } else if (r.kind === "class") {
     for (const f of r.fields) out.push(f.type);
+  } else if (r.kind === "variant") {
+    for (const f of r.fields) out.push(f.type);
+  } else if (r.kind === "recursive") {
+    out.push(r.of);
   } else if (r.kind === "object") {
     for (const f of r.fields) out.push(f.type);
     if (r.rest !== undefined) out.push(r.rest);
