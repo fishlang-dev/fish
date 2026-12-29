@@ -2073,19 +2073,9 @@ export class Coercion<C extends Context> {
     if (this.redundantMark(e) === undefined) this.ctx.asWritten();
     const known = this.redundantMark(e);
     if (known !== undefined) return known;
-    let held = isRefType(this.typing(), given)
+    const held = isRefType(this.typing(), given)
       ? this.typing().rec(given).to
       : given;
-    const param = recOf(this.typing(), held);
-    if (param?.kind === "param") {
-      if (param.concrete === undefined) return false;
-      held = isRefType(this.typing(), param.concrete)
-        ? this.typing().rec(param.concrete).to
-        : param.concrete;
-      if (held === "null")
-        throw catalogued("E0108", "expr.unwrapNull", [], e.start, e.end);
-      return !this.typing().isOption(held);
-    }
     if (held === "null")
       throw catalogued("E0108", "expr.unwrapNull", [], e.start, e.end);
     const redundant = !this.typing().isOption(held);

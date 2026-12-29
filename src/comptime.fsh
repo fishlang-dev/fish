@@ -3997,13 +3997,12 @@ class Interpreter<H extends ComptimeHost> {
       e.op === "=" &&
       this.host.tables.typing.optionRef(this.inst(f).types.get(e.target)) !==
         undefined;
+    const at = this.place(f, e.target, undefined, whole);
     if (e.op === "=") {
       const v = this.expr(f, e.value);
-      const at = this.place(f, e.target, undefined, whole);
       this.write(at, copyValue(v));
       return [at, v];
     }
-    const at = this.place(f, e.target, undefined, whole);
     const op = e.op.slice(0, -1);
     const old = this.read(at);
     if (op === "&&" || op === "||" || op === "??") {

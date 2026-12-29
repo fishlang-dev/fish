@@ -674,26 +674,8 @@ async function __fetchReused(
   return res;
 }
 
-// Whether Content-Encoding names a coding fetch decodes, so the body must be buffered and decoded.
-function __fetchHasEncoding(headers: Ref<Headers>): boolean {
-  const named = headers.get("content-encoding");
-  if (named === null) return false;
-  for (const part of named.split(",")) {
-    const coding = part.trim().toLowerCase();
-    if (
-      coding === "gzip" ||
-      coding === "x-gzip" ||
-      coding === "deflate" ||
-      coding === "br"
-    )
-      return true;
-  }
-  return false;
-}
-
-// Reads an HTTP/1.x response for fetch: headers first, then either buffers small/compressed
-// bodies (bounded by maxBytes) or streams chunked, close-delimited, and multi-read bodies on
-// demand so endless responses never grow in memory and stop when cancelled.
+// Reads an HTTP/1.x response for fetch: headers first, then the body bounded by maxBytes so
+// framing errors and aborts throw catchable IoError or AbortError from fetch().
 async function __fetchReceive(
   conn: TcpStream,
   head: boolean,
@@ -717,50 +699,10 @@ async function __fetchReceive(
     if (keepKey.length > 0) __fetchKeep(keepKey, conn, res, h.old, head);
     return res;
   }
-  if (__fetchHasEncoding(headers)) {
-    let body: u8[] = [];
-    if (chunked) {
-      body = await Http1.chunked(conn, h.rest, signal, maxBytes);
-    } else if (coding === null && headers.has("content-length")) {
-      const length = Http1.contentLength(headers);
-      if (length < 0)
-        throw new IoError("the response's Content-Length isn't a number");
-      if (maxBytes > 0 && length > maxBytes)
-        throw new IoError(
-          "the response's body is over " + String(maxBytes) + " bytes",
-        );
-      let buffer = h.rest;
-      while ((buffer.length as i64) < length) {
-        const got = await Http1.more(conn, signal, "the response's body ended");
-        for (const b of got) buffer.push(b);
-      }
-      body = buffer;
-      body.splice(length);
-    } else {
-      body = h.rest;
-      if (maxBytes > 0 && (body.length as i64) > maxBytes)
-        throw new IoError(
-          "the response's body is over " + String(maxBytes) + " bytes",
-        );
-      while (true) {
-        const got = await conn.read(16384, signal.clone());
-        if (got.length === 0) break;
-        if (maxBytes > 0 && ((body.length + got.length) as i64) > maxBytes)
-          throw new IoError(
-            "the response's body is over " + String(maxBytes) + " bytes",
-          );
-        for (const b of got) body.push(b);
-      }
-    }
-    let res = new Response(body, {
-      status: status,
-      statusText: h.statusText,
-      headers: headers,
-    });
-    if (keepKey.length > 0) __fetchKeep(keepKey, conn, res, h.old, head);
-    return res;
-  }
-  if (!chunked && coding === null && headers.has("content-length")) {
+  let body: u8[] = [];
+  if (chunked) {
+    body = await Http1.chunked(conn, h.rest, signal, maxBytes);
+  } else if (coding === null && headers.has("content-length")) {
     const length = Http1.contentLength(headers);
     if (length < 0)
       throw new IoError("the response's Content-Length isn't a number");
@@ -768,218 +710,36 @@ async function __fetchReceive(
       throw new IoError(
         "the response's body is over " + String(maxBytes) + " bytes",
       );
-    if ((h.rest.length as i64) >= length) {
-      let body = h.rest;
-      body.splice(length);
-      let res = new Response(body, {
-        status: status,
-        statusText: h.statusText,
-        headers: headers,
-      });
-      if (keepKey.length > 0) __fetchKeep(keepKey, conn, res, h.old, head);
-      return res;
+    let buffer = h.rest;
+    while ((buffer.length as i64) < length) {
+      const got = await Http1.more(conn, signal, "the response's body ended");
+      for (const b of got) buffer.push(b);
     }
-    const failure = __streamCell();
-    const stream = ReadableStream.__of(
-      __fetchLengthBody(
-        conn,
-        h.rest,
-        length,
-        signal,
-        keepKey,
-        status,
-        headers.clone(),
-        h.old,
-        head,
-        failure.clone(),
-      ),
-      { failed: [failure], ready: false },
-    );
-    let res = new Response(stream, {
-      status: status,
-      statusText: h.statusText,
-      headers: headers,
-    });
-    res.__setMaxBytes(maxBytes);
-    return res;
-  }
-  const failure = __streamCell();
-  const stream = chunked
-    ? ReadableStream.__of(
-        __fetchChunkedBody(
-          conn,
-          h.rest,
-          signal,
-          keepKey,
-          status,
-          headers.clone(),
-          h.old,
-          head,
-          failure.clone(),
-        ),
-        { failed: [failure], ready: false },
-      )
-    : ReadableStream.__of(
-        __fetchEofBody(conn, h.rest, signal, failure.clone()),
-        { failed: [failure], ready: false },
+    body = buffer;
+    body.splice(length);
+  } else {
+    body = h.rest;
+    if (maxBytes > 0 && (body.length as i64) > maxBytes)
+      throw new IoError(
+        "the response's body is over " + String(maxBytes) + " bytes",
       );
-  let res = new Response(stream, {
+    while (true) {
+      const got = await conn.read(16384, signal.clone());
+      if (got.length === 0) break;
+      if (maxBytes > 0 && ((body.length + got.length) as i64) > maxBytes)
+        throw new IoError(
+          "the response's body is over " + String(maxBytes) + " bytes",
+        );
+      for (const b of got) body.push(b);
+    }
+  }
+  let res = new Response(body, {
     status: status,
     statusText: h.statusText,
     headers: headers,
   });
-  res.__setMaxBytes(maxBytes);
+  if (keepKey.length > 0) __fetchKeep(keepKey, conn, res, h.old, head);
   return res;
-}
-
-async function* __fetchLengthBody(
-  conn: TcpStream,
-  start: u8[],
-  length: i64,
-  signal: AbortSignal,
-  keepKey: string,
-  status: i64,
-  headers: Headers,
-  old: boolean,
-  head: boolean,
-  failure: shared<{ failed: Lock<string[]> }>,
-): AsyncGenerator<u8[]> {
-  let left = length;
-  if (start.length > 0) {
-    let first = start;
-    if ((first.length as i64) > left) first.splice(left);
-    left -= first.length as i64;
-    if (first.length > 0) yield first;
-  }
-  try {
-    while (left > 0) {
-      const got = await Http1.more(
-        conn,
-        signal,
-        "the response's body ended",
-      );
-      let piece = got;
-      if ((piece.length as i64) > left) piece.splice(left);
-      left -= piece.length as i64;
-      if (piece.length > 0) yield piece;
-    }
-    if (keepKey.length > 0)
-      __fetchKeepHeaders(keepKey, conn, status, headers, old, head);
-  } catch (e) {
-    failure.failed.update((s) => s.push(e.message));
-  }
-}
-
-async function* __fetchChunkedBody(
-  conn: TcpStream,
-  start: u8[],
-  signal: AbortSignal,
-  keepKey: string,
-  status: i64,
-  headers: Headers,
-  old: boolean,
-  head: boolean,
-  failure: shared<{ failed: Lock<string[]> }>,
-): AsyncGenerator<u8[]> {
-  let buffer = start;
-  let at: i64 = 0;
-  try {
-    while (true) {
-      let line = Http1.lineEnd(buffer, at);
-      while (line < 0) {
-        if ((buffer.length as i64) - at > 1024)
-          throw new IoError("the response's chunk size line is over 1 KiB");
-        const from = (buffer.length as i64) - 1;
-        const got = await Http1.more(
-          conn,
-          signal,
-          "the response's chunked body ended",
-        );
-        for (const b of got) buffer.push(b);
-        line = Http1.lineEnd(buffer, from < at ? at : from);
-      }
-      if (line - at > 1024)
-        throw new IoError("the response's chunk size line is over 1 KiB");
-      let sizeText = new TextDecoder().decode(Http1.take(buffer, at, line));
-      const ext = sizeText.indexOf(";");
-      if (ext >= 0) sizeText = sizeText.slice(0, ext);
-      const size = Http1.hex(sizeText.trim());
-      if (size < 0)
-        throw new IoError(
-          "the response's chunk size '" +
-            sizeText +
-            "' isn't a hexadecimal number",
-        );
-      at = line + 2;
-      if (size === 0) {
-        await Http1.trailers(conn, buffer, at, signal);
-        if (keepKey.length > 0)
-          __fetchKeepHeaders(keepKey, conn, status, headers, old, head);
-        return;
-      }
-      let remaining = size;
-      while (remaining > 0) {
-        const avail = (buffer.length as i64) - at;
-        if (avail > 0) {
-          const take = avail < remaining ? avail : remaining;
-          const piece = Http1.take(buffer, at, at + take);
-          at += take;
-          remaining -= take;
-          if (at > 65536 && at === (buffer.length as i64)) {
-            buffer = [];
-            at = 0;
-          }
-          yield piece;
-        } else {
-          buffer = await Http1.more(
-            conn,
-            signal,
-            "the response's chunked body ended",
-          );
-          at = 0;
-        }
-      }
-      while ((buffer.length as i64) < at + 2) {
-        const got = await Http1.more(
-          conn,
-          signal,
-          "the response's chunked body ended",
-        );
-        for (const b of got) buffer.push(b);
-      }
-      if (buffer[at as usize] !== 13 || buffer[(at + 1) as usize] !== 10)
-        throw new IoError(
-          "the response's chunk of " +
-            String(size) +
-            " bytes isn't followed by CR LF",
-        );
-      at += 2;
-      if (at > 65536) {
-        buffer = buffer.splice(at);
-        at = 0;
-      }
-    }
-  } catch (e) {
-    failure.failed.update((s) => s.push(e.message));
-  }
-}
-
-async function* __fetchEofBody(
-  conn: TcpStream,
-  start: u8[],
-  signal: AbortSignal,
-  failure: shared<{ failed: Lock<string[]> }>,
-): AsyncGenerator<u8[]> {
-  if (start.length > 0) yield start;
-  try {
-    while (true) {
-      const got = await conn.read(16384, signal.clone());
-      if (got.length === 0) return;
-      yield got;
-    }
-  } catch (e) {
-    failure.failed.update((s) => s.push(e.message));
-  }
 }
 
 // The newest idle connection kept for key that is still open, or null.
