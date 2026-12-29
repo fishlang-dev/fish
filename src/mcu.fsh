@@ -35,6 +35,12 @@ SECTIONS
     *(.text .text.*)
     *(.rodata .rodata.* .srodata .srodata.*)
   } > CODE
+  .init_array : ALIGN(4) {
+    __init_array_start = .;
+    KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*) SORT_BY_INIT_PRIORITY(.ctors.*)))
+    KEEP(*(.init_array .ctors))
+    __init_array_end = .;
+  } > CODE
   .ARM.exidx : { *(.ARM.exidx*) } > CODE
   .data : {
     __data_start = .;
@@ -58,6 +64,7 @@ const BOARD = String.raw`#include <stddef.h>
 
 int main(int argc, char **argv);
 extern char __data_load[], __data_start[], __data_end[], __bss_start[], __bss_end[], __stack_top[];
+extern void (*__init_array_start[])(void), (*__init_array_end[])(void);
 
 void *memcpy(void *to, const void *from, size_t n) {
   unsigned char *d = to;
@@ -141,6 +148,9 @@ void fsh_rt_exit_hook(void *block, void **vtable, int32_t before) {
   (void)block;
   (void)vtable;
   (void)before;
+}
+void fsh_rt_constants(void (*drop)(void)) {
+  (void)drop;
 }
 
 // A program's arguments: a board has none.
@@ -227,6 +237,7 @@ static void fsh_mcu_start(void) {
   *(volatile uint32_t *)0xE000ED88 |= 0xFu << 20;
   __asm__ volatile("dsb\n\tisb");
 #endif
+  for (void (**f)(void) = __init_array_start; f < __init_array_end; f++) (*f)();
   main(0, 0);
   fsh_mcu_halt();
 }
