@@ -89,7 +89,7 @@ async function main(): Promise<void> throws Error | TypeError {
 // case: readable_stream_error_reaches_reader
 // expect: caught source failed
 // An error drops what was queued, as the web streams spec has it, so the 1 is never read.
-async function main(): Promise<void> throws TypeError {
+async function main(): Promise<void> throws Error | TypeError {
   const stream = new ReadableStream<i64>({
     start: (c: ReadableStreamDefaultController<i64>) => {
       c.enqueue(1);
@@ -141,6 +141,7 @@ async function main(): Promise<void> throws Error | TypeError {
   await source.pipeTo(dest);
 }
 // case: readable_stream_pipe_aborts_on_error
+// expect: wrote 1
 // expect: aborted broken
 // expect: caught broken
 async function main(): Promise<void> {
@@ -164,7 +165,7 @@ async function main(): Promise<void> {
 // expect: got x
 // expect: true
 // expect: false
-async function main(): Promise<void> throws TypeError {
+async function main(): Promise<void> throws Error | TypeError {
   const dest = new WritableStream<string>({ write: (chunk: string) => console.log("got", chunk) });
   let writer = dest.getWriter();
   await writer.write("x");
@@ -303,7 +304,7 @@ async function* one(): AsyncGenerator<i64> {
   yield 1;
 }
 
-async function main(): Promise<void> throws TypeError {
+async function main(): Promise<void> throws Error | TypeError {
   const source = ReadableStream.from(one());
   const dest = new WritableStream<i64>({});
   const _writer = dest.getWriter();
@@ -385,7 +386,7 @@ async function main() {
 // expect: caught boom
 // A close after an error leaves the stream errored, so what was queued stays dropped and every
 // read throws the error, as WHATWG has it.
-async function main(): Promise<void> throws TypeError {
+async function main(): Promise<void> throws Error | TypeError {
   const box = shared({ c: new Lock<ReadableStreamDefaultController<i64>[]>([]) });
   const held = box.clone();
   const stream = new ReadableStream<i64>({
@@ -424,7 +425,7 @@ async function main(): Promise<void> throws TypeError {
 // expect: caught boom
 // A close only asks the stream to close once its queue is read, so an error before then still
 // errors it and drops what was queued, as WHATWG has it.
-async function main(): Promise<void> throws TypeError {
+async function main(): Promise<void> throws Error | TypeError {
   const box = shared({ c: new Lock<ReadableStreamDefaultController<i64>[]>([]) });
   const held = box.clone();
   const stream = new ReadableStream<i64>({
@@ -461,7 +462,7 @@ async function main(): Promise<void> throws TypeError {
 // expect: done
 // expect: done
 // A close with nothing queued closes the stream at once, so a later error changes nothing.
-async function main(): Promise<void> throws TypeError {
+async function main(): Promise<void> throws Error | TypeError {
   const box = shared({ c: new Lock<ReadableStreamDefaultController<i64>[]>([]) });
   const held = box.clone();
   const stream = new ReadableStream<i64>({
@@ -553,7 +554,7 @@ async function drain(s: ReadableStream<string>, name: string): Promise<void> thr
   }
 }
 
-async function main(): Promise<void> throws TypeError {
+async function main(): Promise<void> throws Error | TypeError {
   const sent = new Atomic(0);
   const stream = new ReadableStream<string>({
     pull: (c: ReadableStreamDefaultController<string>) => {
@@ -1226,4 +1227,29 @@ async function main() {
   } catch (e) {
     console.log(e.message);
   }
+}
+
+
+// case: pull_enqueue_then_error_delivers_value_first
+// expect: ok
+async function main(): Promise<void> throws Error | TypeError {
+  for (let i: i64 = 0; i < 200; i++) {
+    const stream = new ReadableStream<i64>({
+      pull: (controller: ReadableStreamDefaultController<i64>) => {
+        controller.enqueue(42);
+        controller.error(new Error("boom"));
+      },
+    });
+    const reader = stream.getReader();
+    const first = await reader.read();
+    assert(first.done === false && first.value === 42, "first read must get enqueued value");
+    let caught = false;
+    try {
+      await reader.read();
+    } catch (_e) {
+      caught = true;
+    }
+    assert(caught, "second read must see error");
+  }
+  console.log("ok");
 }

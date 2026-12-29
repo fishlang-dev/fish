@@ -11,5 +11,6 @@ async function main(): Promise<void> throws IoError {
     const body = await req.bytes();
     return new Response(String(body.length));
   });
-  await serve({ port, hostname: "127.0.0.1" }, app.handler());
+  const server = await serve({ port, hostname: "127.0.0.1" }, app.handler());
+  await server.finished;
 }
