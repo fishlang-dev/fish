@@ -13,7 +13,7 @@ import {
 import { catalogued, CompileError, NOTE, noted, type Note } from "./diag.fsh";
 import { message as messageOf } from "./messages.fsh";
 import { nextId } from "./ids.fsh";
-import { clonePattern, cloneStmt, cloneStmts } from "./rebuild.fsh";
+import { clonePattern, cloneStmts } from "./rebuild.fsh";
 import { target } from "std:build";
 import { readFileSync } from "std:fs";
 import { replace } from "std:mem";
@@ -223,7 +223,8 @@ function span<S extends Span>(at: Ref<S>): Span {
 // in, and the local each value goes to.
 type Loop = {
   frame: usize;
-  loop: Extract<Stmt, { kind: "forIn" | "forOf" }>;
+  id: usize;
+  body: Stmt[];
   local: LocalId;
 };
 
@@ -1846,17 +1847,17 @@ class Interpreter<H extends ComptimeHost> {
         return;
       case "while":
         while (this.valueOf(f, s.cond) === true)
-          if (!this.loopBody(f, s, s.body)) break;
+          if (!this.loopBody(f, s.id, s.body)) break;
         return;
       case "doWhile":
-        do if (!this.loopBody(f, s, s.body)) break;
+        do if (!this.loopBody(f, s.id, s.body)) break;
         while (this.valueOf(f, s.cond) === true);
         return;
       case "for":
         if (s.init !== undefined) this.statement(f, s.init);
         while (s.test === undefined || this.valueOf(f, s.test) === true) {
           this.step(s);
-          if (!this.loopBody(f, s, s.body)) break;
+          if (!this.loopBody(f, s.id, s.body)) break;
           if (s.update !== undefined && s.update.kind === "sequence")
             for (const part of s.update.exprs) this.expr(f, part);
           else if (s.update !== undefined) this.expr(f, s.update);
@@ -1877,7 +1878,7 @@ class Interpreter<H extends ComptimeHost> {
         const items = this.iterated(over, s.right);
         for (let i: usize = 0; i < items.length; i++) {
           this.frames[f]!.locals.set(local, copyValue(items[i]));
-          if (!this.loopBody(f, s, s.body)) break;
+          if (!this.loopBody(f, s.id, s.body)) break;
         }
         return;
       }
@@ -1994,7 +1995,7 @@ class Interpreter<H extends ComptimeHost> {
     for (let i = 0n; i < length; i++) {
       const at = this.extend(array, { kind: "element", index: i });
       this.frames[f]!.locals.set(local, at);
-      if (!this.loopBody(f, s, s.body)) break;
+      if (!this.loopBody(f, s.id, s.body)) break;
     }
   }
 
@@ -2022,11 +2023,11 @@ class Interpreter<H extends ComptimeHost> {
       else this.eachYielded(f, s, right.else, local);
       return;
     }
-    const loop = cloneStmt(s);
-    if (loop.kind !== "forOf") return;
+    if (s.kind !== "forOf") return;
+    const body = cloneStmts(s.body);
     const next = this.serials;
     try {
-      this.readWhole(f, right, [{ frame: f, loop, local }]);
+      this.readWhole(f, right, [{ frame: f, id: s.id, body, local }]);
     } catch (e) {
       if (!(e instanceof Jump) || e.closes <= next) throw e;
       const left = e.left.pop();
@@ -2095,7 +2096,7 @@ class Interpreter<H extends ComptimeHost> {
     let on = false;
     let failed: Failure | undefined = undefined;
     try {
-      on = this.loopBody(by.frame, by.loop, by.loop.body);
+      on = this.loopBody(by.frame, by.id, by.body);
     } catch (e) {
       failed = e as Failure;
     }
@@ -2114,14 +2115,14 @@ class Interpreter<H extends ComptimeHost> {
   private loopBody(
     this: Mut<this>,
     f: usize,
-    loop: Ref<Stmt>,
+    target: usize,
     body: Ref<Stmt[]>,
   ): boolean {
     try {
       this.statements(f, body);
       return true;
     } catch (e) {
-      if (e instanceof Jump && e.target === loop.id) return e.again;
+      if (e instanceof Jump && e.target === target) return e.again;
       throw e;
     }
   }
