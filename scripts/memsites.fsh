@@ -162,10 +162,28 @@ function main(): void throws IoError {
     );
 
   // `env` adds the one variable to this process's environment, which fishc needs the rest of.
-  const ran = Bun.spawnSync(["env", `FISH_MEM_STOP=${stage}`, fishc, ...rest], {
+  // On macOS, `/usr/bin/time -l` also reports peak memory footprint (including compressed pages).
+  const timed = process.platform === "darwin" && existsSync("/usr/bin/time");
+  const cmd = timed
+    ? ["/usr/bin/time", "-l", "env", `FISH_MEM_STOP=${stage}`, fishc, ...rest]
+    : ["env", `FISH_MEM_STOP=${stage}`, fishc, ...rest];
+  const ran = Bun.spawnSync(cmd, {
     stdout: "inherit",
   });
-  const text = new TextDecoder().decode(ran.stderr);
+  let text = new TextDecoder().decode(ran.stderr);
+  let footprint: usize = 0;
+  if (timed) {
+    const match = /\n\s*\d+\.\d+\s+real\s+/.exec(text);
+    if (match !== null) {
+      const idx = text.indexOf(match[0]!);
+      if (idx >= 0) {
+        const tail = text.slice((idx + 1) as i64);
+        text = text.slice(0, idx as i64);
+        const fp = /^\s*(\d+)\s+peak memory footprint$/m.exec(tail);
+        if (fp !== null) footprint = Number(fp[1]!)! as usize;
+      }
+    }
+  }
   let report: Report | undefined = undefined;
   try {
     if (copying) {
@@ -174,6 +192,10 @@ function main(): void throws IoError {
       console.log(
         `copied by the end of ${stage}: ${copied.bytes} bytes (${mib(copied.bytes)}), at ${copied.rows.length} sites`,
       );
+      if (footprint > 0)
+        console.log(
+          `peak memory footprint: ${footprint} bytes (${mib(footprint)})`,
+        );
       process.stdout.write(
         copiesTable("by function", copiedByFunction(copied.rows), top),
       );
@@ -197,6 +219,10 @@ function main(): void throws IoError {
   console.log(
     `live after ${stage}: ${read.count} allocations, ${read.bytes} bytes (${mib(read.bytes)}), at ${read.rows.length} sites`,
   );
+  if (footprint > 0)
+    console.log(
+      `peak memory footprint: ${footprint} bytes (${mib(footprint)})`,
+    );
   const s = snapshot(stage, read);
   if (json !== "") writeFileSync(json, snapshotJson(s));
   process.stdout.write(table("by function", s.functions, top));

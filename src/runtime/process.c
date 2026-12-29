@@ -889,15 +889,22 @@ int64_t fsh_rt_ppid(void) {
 #endif
 }
 
-// process.memoryUsage(): out[0] the resident set size, out[1] the bytes malloc holds from the
-// system and out[2] those in use, as Node's rss, heapTotal and heapUsed. Fish has no separate
-// heap, so malloc's is the one reported; where it can't be read, both are 0.
+// process.memoryUsage(): out[0] the process footprint (phys_footprint on macOS so compressed pages
+// are counted, resident set size elsewhere), out[1] the bytes malloc holds from the system and
+// out[2] those in use, as Node's rss, heapTotal and heapUsed. Fish has no separate heap, so
+// malloc's is the one reported; where it can't be read, both are 0.
 void fsh_rt_memory_usage(int64_t *out) {
   out[0] = out[1] = out[2] = 0;
 #ifdef __APPLE__
-  struct mach_task_basic_info info;
-  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
-  if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) out[0] = (int64_t)info.resident_size;
+  task_vm_info_data_t vm;
+  mach_msg_type_number_t vm_count = TASK_VM_INFO_COUNT;
+  if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &vm_count) == KERN_SUCCESS) {
+    out[0] = (int64_t)vm.phys_footprint;
+  } else {
+    struct mach_task_basic_info info;
+    mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) out[0] = (int64_t)info.resident_size;
+  }
   malloc_statistics_t stats;
   malloc_zone_statistics(NULL, &stats);
   out[1] = (int64_t)stats.size_allocated;
