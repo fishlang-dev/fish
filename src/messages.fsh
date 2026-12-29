@@ -2816,6 +2816,8 @@ export const ENGLISH: Record<string, string> = {
   "fit.tupleLength": "'{0}' has {1} elements, where '{2}' has {3}",
   "fit.typeArgument":
     "its type argument {0} is '{1}', where '{2}' has '{3}': a generic class's instances are told apart by their type arguments",
+  "fit.recursiveContainer":
+    "one holds '{0}' behind a recursive pointer and '{1}' holds it inline; declare a type alias for the whole container before the recursive type, or construct it directly as '{1}'",
   "fit.unionClosest":
     "of the members of '{0}', only '{2}' is the same kind of type as '{1}'",
   "fit.unionNone": "no member of '{0}' takes '{1}'",

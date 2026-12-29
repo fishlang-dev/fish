@@ -1841,3 +1841,14 @@ function main(): void throws JsonError {
   console.log(t);
   console.log(JSON.stringify(JSON.parse<T>("null")));
 }
+
+// case: declared_key_order_not_overridden_by_literal
+// expect: {"a":1,"b":2} {"a":3,"b":4}
+// expect: {"d":2,"c":1}
+type Pair = { a: i64; b: i64 };
+function main(): void {
+  const flipped: Pair = { b: 2, a: 1 };
+  const normal: Pair = { a: 3, b: 4 };
+  console.log(JSON.stringify(flipped), JSON.stringify(normal));
+  console.log(JSON.stringify({ d: 2, c: 1 }));
+}
