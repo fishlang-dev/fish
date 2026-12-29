@@ -36,6 +36,7 @@ import {
   sharedPrefix,
   typeOwner,
 } from "./emit.fsh";
+import { rustClassOf } from "./rust.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Numbers } from "./numbers.fsh";
 import { Statements } from "./statements.fsh";
@@ -225,8 +226,30 @@ export class Glue<H extends CodegenHost> {
       this.host.emit(
         `${at} = getelementptr ${t}, ptr ${slot}, i64 0, i64 ${i}`,
       );
-      if (kind === "drop") this.statements().droppedAt(at, v, r.element);
-      else {
+      if (kind === "drop") {
+        if (
+          this.host.moveOnly(r.element) &&
+          rustClassOf(this.host.tables.typing, r.element) === undefined
+        ) {
+          // An element whose disposer panics leaves the rest for its pad to drop.
+          const element = r.element;
+          const size = r.size;
+          const glue = this.helper("drop", element as Exclude<Type, string>);
+          const line = this.arrays().elementDrop(element, glue, at);
+          this.transfers().unwinding(line, undefined, (cg: Mut<H>) => {
+            const [next, rest, left] = [cg.temp(), cg.temp(), cg.temp()];
+            cg.emit(`${next} = add i64 ${i}, 1`);
+            cg.emit(
+              `${rest} = getelementptr ${t}, ptr ${slot}, i64 0, i64 ${next}`,
+            );
+            cg.emit(`${left} = sub i64 ${size}, ${next}`);
+            new Arrays(cg).elements(element, rest, left, (cg, at, _i) => {
+              const line = new Arrays(cg).elementDrop(element, glue, at);
+              cg.emit(line);
+            });
+          });
+        } else this.statements().droppedAt(at, v, r.element);
+      } else {
         this.host.emit(`${v} = load ${this.host.llvm(r.element)}, ptr ${at}`);
         const made = each(this.host, v, r.element, false);
         const to = this.host.temp();
