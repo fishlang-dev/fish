@@ -988,13 +988,20 @@ export class Coercion<C extends Context> {
       )
         return false;
     }
-    return typeof type !== "string" && this.typing().kindOf(type) === "ref"
-      ? this.ctx.tables().typing.fits(type, to)
-      : (this.ctx.tables().typing.sameLowered(type, this.typing().rec(to).to) &&
-          this.ctx
-            .tables()
-            .typing.sameLowered(this.typing().rec(to).to, type)) ||
-          this.ctx.tables().typing.partOfItself(type, this.typing().rec(to).to);
+    if (typeof type !== "string" && this.typing().kindOf(type) === "ref")
+      return this.ctx.tables().typing.fits(type, to);
+    const checkType = declared === undefined ? this.keptOrRead(e) : type;
+    return (
+      (this.ctx
+        .tables()
+        .typing.sameLowered(checkType, this.typing().rec(to).to) &&
+        this.ctx
+          .tables()
+          .typing.sameLowered(this.typing().rec(to).to, checkType)) ||
+      this.ctx
+        .tables()
+        .typing.partOfItself(checkType, this.typing().rec(to).to)
+    );
   }
 
   // Whether each holder on the way to a place that a check narrowed is stored as the member it is
