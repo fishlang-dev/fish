@@ -2847,7 +2847,8 @@ export class Expecting<C extends Context> {
             (f) => f.name === keys[i],
           )!.type,
         );
-      const written = this.ctx.tables().typing.unionType(held.slice());
+      const u = this.ctx.tables().typing.unionType(held.slice());
+      const written = this.ctx.tables().typing.unfolded(u);
       const ft = looksInside(p.props[i]!.value)
         ? openedUnion(this.ctx.tables().typing, written, held)
         : written;

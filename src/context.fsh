@@ -1274,6 +1274,10 @@ export class ExpressionsState {
   writing: usize | undefined = undefined;
   // That place, when the write reads it first, as `+=` and `++` do, keeping its member.
   updating: usize | undefined = undefined;
+  // Field path invalidations deferred during a plain `=` assignment until its RHS is checked.
+  deferredChanges:
+    | { root: LocalId | "this"; path: string; action: string; at: Expr }[]
+    | undefined = undefined;
   // The assignment an expression statement is, whose value nothing uses.
   statementAssign: usize | undefined = undefined;
   // `sort` and `reverse` calls, and the member reads naming other methods, that change a copy, by

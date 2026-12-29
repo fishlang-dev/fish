@@ -10925,7 +10925,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const h = this.cx.tables.typing.unfold(holder);
     const hr = this.cx.recOf(h);
     // Through a parameter typed by an object type, a field is read with the type its bound gives.
-    const bound = hr?.kind === "param" ? hr.bound : h;
+    const bound =
+      hr?.kind === "param" && hr.bound !== undefined
+        ? this.cx.tables.typing.unfold(hr.bound)
+        : h;
     const kind = this.cx.kindOf(bound);
     if (kind !== "object" && kind !== "class" && kind !== "interface")
       return undefined;
@@ -11016,6 +11019,15 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     action: string,
     at: Ref<Expr>,
   ): void {
+    if (this.exprsState.deferredChanges !== undefined && action === "assign to") {
+      this.exprsState.deferredChanges.push({
+        root: rootId,
+        path,
+        action,
+        at: cloneExpr(at),
+      });
+      return;
+    }
     const rootName = rootId === "this" ? rootId : this.cx.localOf(rootId).name;
     const cut = path.indexOf("[...]");
     const prefix = `${rootId === "this" ? rootId : String(rootId)}${cut < 0 ? path : path.slice(0, cut)}`;

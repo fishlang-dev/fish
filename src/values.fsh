@@ -4507,6 +4507,19 @@ export class Expressions<C extends Context> implements Union<C> {
       this.coerce(e, type, refining.base, message);
       return;
     }
+    if (this.typing().isOption(to)) {
+      const innerOpt = this.receivers().held(to as UnionType);
+      const optRefining = recOf(this.typing(), innerOpt);
+      if (
+        optRefining?.kind === "brand" &&
+        optRefining.refine !== undefined &&
+        this.coercion().refinedLiteral(e, innerOpt)
+      ) {
+        this.coerce(e, type, optRefining.base, message);
+        this.ctx.coercions().set(e, to);
+        return;
+      }
+    }
     if (this.adapt(e, to)) return;
     type = this.operations().adaptFields(e, type, to);
     if (type === to) return;

@@ -35,7 +35,7 @@ import type {
 import { unsupported } from "./unsupported.fsh";
 import { unknownKey } from "./keys.fsh";
 import { holdsNull } from "./defaults.fsh";
-import type { Local } from "./arenas.fsh";
+import type { Local, LocalId } from "./arenas.fsh";
 import {
   declareAs,
   holdsArgument,
@@ -863,7 +863,8 @@ export class Operations<C extends Context> {
         : undefined;
     if (shared !== undefined) {
       this.loadThrough(e, object, through);
-      const read = this.expecting().readFrom(e.id, e.object, shared);
+      const unfoldedShared = this.ctx.tables().typing.unfolded(shared);
+      const read = this.expecting().readFrom(e.id, e.object, unfoldedShared);
       return this.receivers().linked(e)
         ? this.receivers().optional(read, { start: e.start, end: e.end })
         : read;
@@ -1547,7 +1548,25 @@ export class Operations<C extends Context> {
       const made = this.expecting().become(e, call);
       return this.receivers().callMade(made).type;
     }
-    const target = this.coercion().assignable(e.target, op !== "=");
+    let deferred: {
+      root: LocalId | "this";
+      path: string;
+      action: string;
+      at: Expr;
+    }[] = [];
+    const prevDeferred =
+      op === "=" ? this.ctx.exprsState.deferredChanges.clone() : undefined;
+    if (op === "=") this.ctx.exprsState.deferredChanges = [];
+    let target: Type = "void";
+    try {
+      target = this.coercion().assignable(e.target, op !== "=");
+    } finally {
+      if (op === "=") {
+        const saved = this.ctx.exprsState.deferredChanges.clone();
+        if (saved !== undefined) deferred = saved;
+        this.ctx.exprsState.deferredChanges = prevDeferred;
+      }
+    }
     const place = this.expecting().bare(e.target);
     this.coercion().setterRaises(e, e.target);
     const untyped = op === "=" ? this.ctx.untyped(place) : undefined;
@@ -1680,6 +1699,8 @@ export class Operations<C extends Context> {
     )
       this.ctx.rewritten(local.localId, e);
     if (local !== undefined && op === "=") this.ctx.forget(local.localId, e);
+    for (const d of deferred)
+      this.ctx.changesPath(d.root, d.path, d.action, d.at);
     return target;
   }
 
@@ -2375,7 +2396,9 @@ export class Operations<C extends Context> {
       this.ctx.view().unusedDefaults.has(e) ||
       (this.typing().kindOf(left) === "param" &&
         (this.typing().isOption(held) || held === "null"));
-    const option = part ? held : left;
+    const rawOption = part ? held : left;
+    const option = this.ctx.tables().typing.unfolded(rawOption);
+    if (option !== rawOption && !part) this.ctx.coercions().set(e.left, option);
     // A default a destructuring assignment adds is only for an Option's absence.
     // Its default is still checked, as TypeScript checks it.
     const loweredOption = this.ctx.tables().typing.lower(option);
@@ -2487,8 +2510,12 @@ export class Operations<C extends Context> {
       noteBelow(this.ctx, { of: "expr", node: e.right }, before);
       const stored = this.ctx.told().stores.size;
       try {
-        // An object literal is never empty, so it is made what the Option holds.
-        const into = e.right.kind === "object" ? inner : to;
+        // An object literal or any non-null fallback is checked against what the Option holds.
+        const into =
+          e.right.kind === "object" ||
+          !holdsNull(this.ctx.tables().typing, fallback)
+            ? inner
+            : to;
         this.ctx.coerceAs(
           e.right,
           fallback,

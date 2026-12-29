@@ -2347,7 +2347,7 @@ export class Calls<C extends Context> {
       this.typing().holdsRef(returns)
     )
       this.expecting().borrowsAt(e, [cloneExpr(callee)]);
-    return { type: returns, what: name };
+    return { type: this.ctx.tables().typing.unfolded(returns), what: name };
   }
 
   // `t[0]` on a tuple reads its field `0`: the index is a number written in place naming one of
