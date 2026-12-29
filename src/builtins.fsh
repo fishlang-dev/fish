@@ -3093,9 +3093,20 @@ export class Builtins<C extends Context> {
     const entry = this.typing().rec(t).value;
     const set = this.typing().rec(t).set;
     let params: Type[] = [];
-    if (name === "update")
-      params.push(this.ctx.tables().typing.refType(entry, true));
-    else if (computed) params.push(lentType(this.ctx.tables().typing, key));
+    if (name === "update") {
+      let mutEntry = entry;
+      const kept = this.ctx.keptOrRead(callee.object);
+      const holder = isRefType(this.typing(), kept)
+        ? this.typing().rec(kept).to
+        : kept;
+      const unfolded = this.typing().unfold(holder);
+      const kr =
+        typeof unfolded === "string"
+          ? undefined
+          : recOf(this.typing(), unfolded);
+      if (kr?.kind === "map") mutEntry = kr.value;
+      params.push(this.ctx.tables().typing.refType(mutEntry, true));
+    } else if (computed) params.push(lentType(this.ctx.tables().typing, key));
     else {
       params.push(lentType(this.ctx.tables().typing, set ? key : entry));
       params.push(lentType(this.ctx.tables().typing, key));
