@@ -1101,18 +1101,16 @@ export class Evaluation<H extends CodegenHost> {
         continue;
       }
       if (p.kind === "shorthand") {
-        const local = this.host.resolved(p);
-        const to = this.host.tables.typing.field(type, p.name)!.type;
-        const held = this.host.loc(local).type;
-        // A shorthand lent to a reference field points at its variable.
-        if (this.host.isRef(to) && !this.host.isRef(held)) {
-          const slot2 = this.host.slot(local);
-          put(this.host, p.name, slot2, to);
-          continue;
+        if (last.get(p.name) === p.id) {
+          const [, v] = this.property(p, type);
+          const to = this.host.tables.typing.field(type, p.name)!.type;
+          put(this.host, p.name, v, to);
+        } else {
+          const local = this.host.resolved(p);
+          const shorthand2 = this.shorthand(p, local);
+          const part2 = this.host.loc(local).type;
+          put(this.host, p.name, shorthand2, part2);
         }
-        const shorthand2 = this.shorthand(p, local);
-        const part2 = this.host.loc(local).type;
-        put(this.host, p.name, shorthand2, part2);
         continue;
       }
       if (p.kind !== "spread") {
@@ -1204,13 +1202,22 @@ export class Evaluation<H extends CodegenHost> {
       return [p.name, this.host.slot(local)];
     const part3 = this.host.loc(local).type;
     if (
-      this.host.moveOnly(part3) ||
-      (this.host.cur().consumes.has(p.id) &&
-        this.transfers().keepsAll(part3, to))
+      !this.transfers().rebuilds(part3, to) &&
+      (this.host.moveOnly(part3) ||
+        (this.host.cur().consumes.has(p.id) &&
+          this.transfers().keepsAll(part3, to)))
     ) {
       const shorthand2 = this.shorthand(p, local);
       const part = this.host.loc(local).type;
-      return [p.name, this.host.convert(shorthand2, part, to)];
+      return [
+        p.name,
+        !this.host.isRef(to) && this.transfers().givesUpBlocks(part, to)
+          ? this.transfers().outOfBlocks(shorthand2, part, to, {
+              start: p.start,
+              end: p.end,
+            })
+          : this.host.convert(shorthand2, part, to),
+      ];
     }
     const result = this.host.temp();
     const part4 = this.host.loc(local).type;
