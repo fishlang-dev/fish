@@ -1486,7 +1486,7 @@ class Request {
       if (kept !== null) this.#body = kept;
       return;
     }
-    const bytes = await __streamBytes(ReadableStream.from(__streamDyn(given)));
+    const bytes = (await __streamBytes(ReadableStream.from(__streamDyn(given)))) ?? [];
     this.keep(bytes);
     this.#body = bytes;
   }
