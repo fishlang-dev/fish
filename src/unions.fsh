@@ -805,10 +805,19 @@ export function bothSides<B extends UnionContext, H extends Union<B>>(
       start: e.start,
       end: e.end,
     });
+  const openParam = (t: Type) => {
+    if (typeof t === "string") return false;
+    const r = host.ctx.tables().typing.rec(t);
+    return (
+      r.kind === "param" &&
+      (r.bound === undefined ||
+        host.ctx.tables().typing.kindOf(r.bound) !== "object")
+    );
+  };
   if (
     kinds.includes("void") ||
     kinds.includes("interface") ||
-    (kinds.includes("param") && !kinds.includes("null"))
+    ((openParam(then) || openParam(otherwise)) && !kinds.includes("null"))
   ) {
     throw catalogued(
       "E0101",

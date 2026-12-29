@@ -460,9 +460,12 @@ function binaryAbove(c: Mut<Cursor>, minPrecedence: usize): Expr {
     unaryOperator(c.peek().text) !== undefined &&
     (c.peek().kind === "punct" || c.peek().kind === "ident");
   let left = unary(c);
+  let links: usize = 0;
   for (;;) {
     const found = binaryOperator(c);
     if (atTypeOperator(c) && minPrecedence < precedence("<")) {
+      c.enter(NEST_BINARY);
+      links++;
       const word = c.next().text;
       if (word === "matches" && atPattern(c)) {
         const pattern = matchPattern(c);
@@ -503,12 +506,20 @@ function binaryAbove(c: Mut<Cursor>, minPrecedence: usize): Expr {
       }
       continue;
     }
-    if (found === undefined) return left;
+    if (found === undefined) {
+      c.depth -= NEST_BINARY * links;
+      return left;
+    }
     const [op, width] = found!;
-    if (precedence(op) <= minPrecedence) return left;
+    if (precedence(op) <= minPrecedence) {
+      c.depth -= NEST_BINARY * links;
+      return left;
+    }
     // TypeScript rejects `-a ** b` rather than pick a meaning for it.
     if (op === "**" && startsUnary && left.kind === "unary")
       throw c.error("parser.parenthesisePower", []);
+    c.enter(NEST_BINARY);
+    links++;
     c.pos += width;
     // Right-associative: `a ** b ** c` is `a ** (b ** c)`.
     const right = binary(c, op === "**" ? precedence(op) - 1 : precedence(op));
