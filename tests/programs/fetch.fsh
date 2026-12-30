@@ -437,7 +437,7 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError {
 // expect: host: 127.0.0.1:PORT
 // expect: content-type: application/json
 // expect: x-trace: abc
-// expect: accept-encoding: gzip, deflate, br
+// expect: accept-encoding: gzip, deflate, br, zstd
 // expect: accept: */*
 // expect: user-agent: fish
 // expect: content-length: 13
@@ -445,7 +445,7 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError {
 // expect: body: {"name":"ok"}
 // expect: empty post content-length: 0
 // expect: own accept: text/plain
-// expect: own accept-encoding: gzip, deflate, br
+// expect: own accept-encoding: gzip, deflate, br, zstd
 // A POST's body and headers as the server sees them: the caller's, then Host, Accept,
 // User-Agent, Content-Length and Connection as fetch sets them, the codings it decodes, and the
 // connection kept alive.
