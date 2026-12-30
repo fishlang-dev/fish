@@ -10696,6 +10696,7 @@ async function main(): Promise<void> {
           linker: { type: "string" },
           backend: { type: "string" },
           runs: { type: "string" },
+          time: { type: "boolean" },
           "max-time": { type: "string" },
           corpus: { type: "string" },
           artifacts: { type: "string" },
@@ -11551,11 +11552,32 @@ async function main(): Promise<void> {
     if (
       positionals.length < 3 ||
       !positionals[2]!.endsWith(".fsh") ||
-      flags.some((k) => k !== "panic")
+      flags.some(
+        (k) =>
+          k !== "time" &&
+          k !== "runs" &&
+          k !== "release" &&
+          k !== "json" &&
+          k !== "panic",
+      )
     )
       fail(usageOf("compare"));
+    if (values.runs !== undefined && values.time !== true)
+      fail("fishc compare: '--runs' only applies with '--time'");
+    const runs: usize =
+      values.runs === undefined
+        ? 5
+        : (wholeNumber(values.runs) ??
+          fail(
+            `fishc compare: --runs takes a whole number above 0, not '${values.runs}'`,
+          ));
     process.exit(
-      compareRuns(positionals[1]!, positionals[2]!, positionals.slice(3)),
+      compareRuns(positionals[1]!, positionals[2]!, positionals.slice(3), {
+        time: values.time === true,
+        runs,
+        release: values.release === true || values.time === true,
+        json: values.json === true,
+      }),
     );
   }
   if (command === "unused") {
@@ -14535,6 +14557,7 @@ async function main(): Promise<void> {
     values.self !== undefined ||
     values.plan !== undefined ||
     values.compare !== undefined ||
+    values.time === true ||
     fuzzFlag ||
     (panicName !== "unwind" && panicName !== "abort") ||
     links.some((l) => l.trim() === "") ||
