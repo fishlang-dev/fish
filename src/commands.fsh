@@ -253,8 +253,10 @@ export const COMMANDS: Command[] = [
   {
     name: "compare",
     summary:
-      "run a TypeScript program under Bun and its Fish port alike, and compare what each prints and exits with",
-    usage: ["fishc compare <original.ts> <port.fsh> [-- <args>...]"],
+      "run a TypeScript program under Bun and its Fish port alike, comparing output, exit code, and with --time, wall time and peak memory",
+    usage: [
+      "fishc compare <original.ts> <port.fsh> [--time [--runs <n>]] [--release] [--json] [-- <args>...]",
+    ],
   },
   {
     name: "unused",
