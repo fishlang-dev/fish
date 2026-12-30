@@ -480,14 +480,16 @@ export function verifyProvenance(
     errors.push(
       `unexpected DSSE payloadType '${envelope.payloadType}'; expected '${DSSE_PAYLOAD_TYPE}'`,
     );
-  if (envelope.payload === "")
+  if (envelope.payload.trim() === "")
     errors.push("DSSE envelope has an empty payload");
   if (envelope.signatures.length === 0)
     errors.push("DSSE envelope has no signatures");
   let payloadBytes: u8[] = [];
-  if (envelope.payload !== "") {
+  if (envelope.payload.trim() !== "") {
     try {
       payloadBytes = u8.fromBase64(envelope.payload);
+      if (payloadBytes.length === 0)
+        errors.push("DSSE envelope decoded to an empty payload");
     } catch (_e) {
       errors.push("DSSE envelope payload is not valid base64");
     }
@@ -551,8 +553,18 @@ export function verifyProvenance(
         );
     }
   }
+  const artifactOk =
+    artifactBytes === undefined ||
+    (artifactSha256 !== undefined &&
+      statement !== undefined &&
+      statement!.subject.length > 0 &&
+      artifactSha256 === statement!.subject[0]!.digest.sha256);
   return {
-    ok: errors.length === 0,
+    ok:
+      errors.length === 0 &&
+      verifiedKeyId !== undefined &&
+      statement !== undefined &&
+      artifactOk,
     errors,
     statement,
     artifactSha256,

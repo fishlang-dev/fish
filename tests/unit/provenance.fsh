@@ -22,6 +22,7 @@ import {
   verifyProvenanceFile,
   writeProvenance,
   type DsseEnvelope,
+  type ProvenanceStatement,
 } from "../../src/provenance.fsh";
 import {
   INDEX_SCHEMA_VERSION,
@@ -284,20 +285,23 @@ test("registry index format has explicit schemaVersion and stays backward-compat
     assert(parsed[1]!.schemaVersion === INDEX_SCHEMA_VERSION, "v2 entry has schemaVersion 2");
     same(parsed[1]!.provenance ?? "", provSha, "v2 entry preserves provenance sha256");
 
-    // Unsupported future schemaVersion must be refused.
-    write(
-      join(idxDir, "fu", "future"),
-      `{"schemaVersion":99,"name":"future","version":"1.0.0","dependencies":{},"sha256":"${sha1}","yanked":false}\n`,
-    );
-    let refused = false;
-    try {
-      versions(`file://${idxDir}`, idxDir, "future");
-    } catch (e) {
-      refused = (e as { message: string }).message.includes(
-        "unsupported index schemaVersion 99",
+    // Unsupported future schemaVersion and non-positive schemaVersion must be refused.
+    for (const badVer of [99, 0, -1]) {
+      const pkgName = badVer > 0 ? "future" : badVer === 0 ? "zero" : "neg";
+      write(
+        join(idxDir, pkgName.slice(0, 2), pkgName),
+        `{"schemaVersion":${badVer},"name":"${pkgName}","version":"1.0.0","dependencies":{},"sha256":"${sha1}","yanked":false}\n`,
       );
+      let refused = false;
+      try {
+        versions(`file://${idxDir}`, idxDir, pkgName);
+      } catch (e) {
+        refused = (e as { message: string }).message.includes(
+          `unsupported index schemaVersion ${badVer}`,
+        );
+      }
+      assert(refused, `schemaVersion ${badVer} must be rejected`);
     }
-    assert(refused, "unsupported future schemaVersion must be rejected");
   } catch (e) {
     assert(false, `unexpected error: ${(e as { message: string }).message}`);
   } finally {
@@ -433,5 +437,160 @@ test("helpOf documents provenance flags for build, audit and publish", () => {
   assert(
     publishHelp.includes("--attest") && publishHelp.includes("--sign-key"),
     `publish help should document --attest and --sign-key:\n${publishHelp}`,
+  );
+});
+
+test("verifyProvenance fails closed on whitespace/empty payloads, invalid base64, missing signatures, and malformed statements", () => {
+  const pair = generateKeyPairSync("ed25519");
+  const fakeBytes = new TextEncoder().encode("artifact-bytes");
+  const fakeSha = createHash("sha256").update(fakeBytes.clone()).digest("hex");
+
+  // Whitespace-only payloads (" ", "\n") and empty payload ("") must never pass.
+  for (const badPayload of [" ", "\n", "\t\r\n", ""]) {
+    const envJson = JSON.stringify({
+      payloadType: DSSE_PAYLOAD_TYPE,
+      payload: badPayload,
+      signatures: [{ keyid: "deadbeef", sig: "AAAA" }],
+    });
+    const res = verifyProvenance(envJson, fakeBytes, pair.publicKey);
+    assert(
+      !res.ok && res.errors.length > 0,
+      `payload ${JSON.stringify(badPayload)} must fail verification`,
+    );
+  }
+
+  // Empty signatures list must fail.
+  const validStmt: ProvenanceStatement = {
+    _type: STATEMENT_TYPE,
+    predicateType: SLSA_PREDICATE_TYPE,
+    subject: [{ name: "bin", digest: { sha256: fakeSha } }],
+    predicate: {
+      sourceCommit: { commit: "", dirty: false },
+      fishcVersion: VERSION,
+      lock: { present: false },
+      sbom: {
+        bomFormat: "CycloneDX",
+        specVersion: "1.6",
+        sha256: "0".repeat(64),
+        components: 1 as i64,
+      },
+      capabilities: [],
+      unsafeBlocks: { count: 0 as i64, sites: [] },
+    },
+  };
+  const validEnv = signStatement(validStmt, pair.privateKey);
+  const noSigs = verifyProvenance(
+    JSON.stringify({
+      payloadType: DSSE_PAYLOAD_TYPE,
+      payload: validEnv.payload,
+      signatures: [],
+    }),
+    fakeBytes,
+    pair.publicKey,
+  );
+  assert(
+    !noSigs.ok && noSigs.errors.some((e) => e.includes("no signatures")),
+    `empty signatures must fail: ${noSigs.errors.join("; ")}`,
+  );
+
+  // Invalid base64 payload must fail.
+  const badB64Payload = verifyProvenance(
+    JSON.stringify({
+      payloadType: DSSE_PAYLOAD_TYPE,
+      payload: "!!!not-base64!!!",
+      signatures: validEnv.signatures.clone(),
+    }),
+    fakeBytes,
+    pair.publicKey,
+  );
+  assert(
+    !badB64Payload.ok &&
+      badB64Payload.errors.some((e) => e.includes("not valid base64")),
+    `invalid base64 payload must fail: ${badB64Payload.errors.join("; ")}`,
+  );
+
+  // Invalid base64 signature must fail.
+  const badB64Sig = verifyProvenance(
+    JSON.stringify({
+      payloadType: DSSE_PAYLOAD_TYPE,
+      payload: validEnv.payload,
+      signatures: [{ keyid: "abc", sig: "!!!not-base64!!!" }],
+    }),
+    fakeBytes,
+    pair.publicKey,
+  );
+  assert(
+    !badB64Sig.ok &&
+      badB64Sig.errors.some((e) =>
+        e.includes("Ed25519 signature verification failed"),
+      ),
+    `invalid base64 signature must fail: ${badB64Sig.errors.join("; ")}`,
+  );
+
+  // Wrong payloadType must fail.
+  const wrongType = verifyProvenance(
+    JSON.stringify({
+      payloadType: "application/json",
+      payload: validEnv.payload,
+      signatures: validEnv.signatures,
+    }),
+    fakeBytes,
+    pair.publicKey,
+  );
+  assert(
+    !wrongType.ok &&
+      wrongType.errors.some((e) => e.includes("unexpected DSSE payloadType")),
+    `wrong payloadType must fail: ${wrongType.errors.join("; ")}`,
+  );
+
+  // Wrong _type, wrong predicateType, and empty subject (even when validly signed) must fail.
+  const badStmtTypeStmt: ProvenanceStatement = {
+    ...validStmt.clone(),
+    _type: "https://example.com/Other/v1",
+  };
+  const badStmtType = signStatement(badStmtTypeStmt, pair.privateKey);
+  const badStmtTypeRes = verifyProvenance(
+    JSON.stringify(badStmtType),
+    fakeBytes,
+    pair.publicKey,
+  );
+  assert(
+    !badStmtTypeRes.ok &&
+      badStmtTypeRes.errors.some((e) => e.includes("unexpected statement _type")),
+    `wrong _type must fail: ${badStmtTypeRes.errors.join("; ")}`,
+  );
+
+  const badPredTypeStmt: ProvenanceStatement = {
+    ...validStmt.clone(),
+    predicateType: "https://example.com/other/v1",
+  };
+  const badPredType = signStatement(badPredTypeStmt, pair.privateKey);
+  const badPredTypeRes = verifyProvenance(
+    JSON.stringify(badPredType),
+    fakeBytes,
+    pair.publicKey,
+  );
+  assert(
+    !badPredTypeRes.ok &&
+      badPredTypeRes.errors.some((e) =>
+        e.includes("unexpected predicateType"),
+      ),
+    `wrong predicateType must fail: ${badPredTypeRes.errors.join("; ")}`,
+  );
+
+  const emptySubjectStmt: ProvenanceStatement = {
+    ...validStmt.clone(),
+    subject: [],
+  };
+  const emptySubject = signStatement(emptySubjectStmt, pair.privateKey);
+  const emptySubjectRes = verifyProvenance(
+    JSON.stringify(emptySubject),
+    fakeBytes,
+    pair.publicKey,
+  );
+  assert(
+    !emptySubjectRes.ok &&
+      emptySubjectRes.errors.some((e) => e.includes("no subject")),
+    `empty subject must fail: ${emptySubjectRes.errors.join("; ")}`,
   );
 });
