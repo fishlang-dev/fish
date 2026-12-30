@@ -113,6 +113,13 @@ export const LINT_RULES: LintRule[] = [
       "a parameter with no type under tsconfig's noImplicitAny off: give it the type it takes",
     lintOnly: true,
   },
+  {
+    id: "G14",
+    action: "guided",
+    title:
+      "child_process exec runs a command through a shell: prefer execFile(file, args)",
+    lintOnly: true,
+  },
   { id: "A1", action: "auto", title: "var: const or let" },
   { id: "A2", action: "auto", title: "null, undefined and ?: Option" },
   { id: "A3", action: "auto", title: "== and !=: === and !==" },
