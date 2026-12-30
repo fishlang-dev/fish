@@ -431,3 +431,99 @@ test("explicit triggerAsyncId options, validation, and idempotent emitDestroy", 
   zeroTrigger.emitDestroy();
   defaultByMinusOne.emitDestroy();
 });
+
+declare function fsh_rt_context_get(): i64;
+declare function fsh_rt_context_live(id: i64): i32;
+
+const lifecycleAls = new AsyncLocalStorage<string>();
+
+test("runInAsyncScope after emitDestroy is safe and dropping AsyncResource/bind releases captured context", () => {
+  let destroyedRes: AsyncResource | undefined = undefined;
+  let capturedCtx: i64 = 0;
+  lifecycleAls.run("before-destroy", () => {
+    capturedCtx = unsafe { fsh_rt_context_get() };
+    destroyedRes = makeResource("PostDestroy", 42);
+  });
+  const res = destroyedRes!;
+  assert(
+    unsafe { fsh_rt_context_live(capturedCtx) } !== 0,
+    "captured context stays live while AsyncResource is alive",
+  );
+
+  res.emitDestroy();
+  assert(
+    unsafe { fsh_rt_context_live(capturedCtx) } === 0,
+    "emitDestroy releases captured context",
+  );
+
+  // Calling runInAsyncScope after emitDestroy must not UAF, sees empty ALS store,
+  // preserves asyncId/triggerAsyncId, and restores outer ALS + async IDs on exit.
+  lifecycleAls.run("caller-outer", () => {
+    let seenStore = "";
+    let seenExec: i64 = 0;
+    let seenTrig: i64 = 0;
+    res.runInAsyncScope(() => {
+      seenStore = lifecycleAls.getStore() ?? "none";
+      seenExec = executionAsyncId();
+      seenTrig = triggerAsyncId();
+    });
+    same(seenStore, "none", "post-destroy runInAsyncScope sees empty ALS store");
+    sameId(seenExec, res.asyncId(), "post-destroy executionAsyncId preserved");
+    sameId(seenTrig, 42, "post-destroy triggerAsyncId preserved");
+    same(
+      lifecycleAls.getStore() ?? "none",
+      "caller-outer",
+      "caller ALS store restored after post-destroy runInAsyncScope",
+    );
+    sameId(executionAsyncId(), 1, "root executionAsyncId restored");
+  });
+
+  // Dropping an AsyncResource without calling emitDestroy automatically releases its snapshot.
+  let droppedResCtx: i64 = 0;
+  {
+    let temp: AsyncResource | undefined = undefined;
+    lifecycleAls.run("auto-drop-res", () => {
+      droppedResCtx = unsafe { fsh_rt_context_get() };
+      temp = makeResource("AutoDropResource");
+    });
+    assert(
+      unsafe { fsh_rt_context_live(droppedResCtx) } !== 0,
+      "context live while temp AsyncResource is in scope",
+    );
+    same(
+      temp!.runInAsyncScope(() => lifecycleAls.getStore() ?? "none"),
+      "auto-drop-res",
+      "temp resource reads snapshot before drop",
+    );
+  }
+  assert(
+    unsafe { fsh_rt_context_live(droppedResCtx) } === 0,
+    "dropping AsyncResource releases captured context automatically",
+  );
+
+  // Dropping a static AsyncResource.bind closure automatically releases its snapshot.
+  let droppedBindCtx: i64 = 0;
+  {
+    let fn: (() => string) | undefined = undefined;
+    lifecycleAls.run("auto-drop-bind", () => {
+      droppedBindCtx = unsafe { fsh_rt_context_get() };
+      try {
+        fn = AsyncResource.bind(
+          () => lifecycleAls.getStore() ?? "none",
+          "AutoDropBind",
+        );
+      } catch (e) {
+        panic(`unexpected bind error: ${e.message}`);
+      }
+    });
+    assert(
+      unsafe { fsh_rt_context_live(droppedBindCtx) } !== 0,
+      "context live while bound closure is in scope",
+    );
+    same(fn!(), "auto-drop-bind", "bound closure reads snapshot before drop");
+  }
+  assert(
+    unsafe { fsh_rt_context_live(droppedBindCtx) } === 0,
+    "dropping AsyncResource.bind closure releases captured context automatically",
+  );
+});

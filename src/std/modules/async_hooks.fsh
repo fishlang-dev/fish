@@ -307,19 +307,39 @@ function runInIdScope3<A, B, C, R = void>(
   }
 }
 
-type BoundIds = {
-  id: i64;
-  triggerId: i64;
-};
-
-function enterBoundScope(ids: Ref<shared<BoundIds>>): EnteredScope {
-  return enterResourceScope(ids.id, ids.triggerId);
+function destroyResource(id: i64): void {
+  HOOK_STATE.update((s) => {
+    const ctx = s.snapshots.get(id);
+    if (ctx === undefined) return;
+    s.snapshots.delete(id);
+    releaseContext(ctx);
+  });
 }
 
-function makeBound0<R = void>(id: i64, triggerId: i64, fn: () => R): () => R {
-  const ids = shared<BoundIds>({ id, triggerId });
+class ResourceHandle {
+  id: i64;
+  triggerId: i64;
+
+  constructor(id: i64, triggerId: i64) {
+    this.id = id;
+    this.triggerId = triggerId;
+  }
+
+  [Symbol.dispose](): void {
+    destroyResource(this.id);
+  }
+}
+
+function enterHandleScope(handle: Ref<shared<ResourceHandle>>): EnteredScope {
+  return enterResourceScope(handle.id, handle.triggerId);
+}
+
+function makeBound0<R = void>(
+  handle: shared<ResourceHandle>,
+  fn: () => R,
+): () => R {
   return (): R => {
-    const entered = enterBoundScope(ids);
+    const entered = enterHandleScope(handle);
     try {
       return fn();
     } finally {
@@ -329,13 +349,11 @@ function makeBound0<R = void>(id: i64, triggerId: i64, fn: () => R): () => R {
 }
 
 function makeBoundThrows<R = void, E = Error>(
-  id: i64,
-  triggerId: i64,
+  handle: shared<ResourceHandle>,
   fn: () => R throws E,
 ): () => R throws E {
-  const ids = shared<BoundIds>({ id, triggerId });
   return (): R throws E => {
-    const entered = enterBoundScope(ids);
+    const entered = enterHandleScope(handle);
     try {
       return fn();
     } finally {
@@ -345,13 +363,11 @@ function makeBoundThrows<R = void, E = Error>(
 }
 
 function makeBound1<A, R = void>(
-  id: i64,
-  triggerId: i64,
+  handle: shared<ResourceHandle>,
   fn: (a: A) => R,
 ): (a: A) => R {
-  const ids = shared<BoundIds>({ id, triggerId });
   return (a: A): R => {
-    const entered = enterBoundScope(ids);
+    const entered = enterHandleScope(handle);
     try {
       return fn(a);
     } finally {
@@ -361,13 +377,11 @@ function makeBound1<A, R = void>(
 }
 
 function makeBound2<A, B, R = void>(
-  id: i64,
-  triggerId: i64,
+  handle: shared<ResourceHandle>,
   fn: (a: A, b: B) => R,
 ): (a: A, b: B) => R {
-  const ids = shared<BoundIds>({ id, triggerId });
   return (a: A, b: B): R => {
-    const entered = enterBoundScope(ids);
+    const entered = enterHandleScope(handle);
     try {
       return fn(a, b);
     } finally {
@@ -377,13 +391,11 @@ function makeBound2<A, B, R = void>(
 }
 
 function makeBound3<A, B, C, R = void>(
-  id: i64,
-  triggerId: i64,
+  handle: shared<ResourceHandle>,
   fn: (a: A, b: B, c: C) => R,
 ): (a: A, b: B, c: C) => R {
-  const ids = shared<BoundIds>({ id, triggerId });
   return (a: A, b: B, c: C): R => {
-    const entered = enterBoundScope(ids);
+    const entered = enterHandleScope(handle);
     try {
       return fn(a, b, c);
     } finally {
@@ -395,8 +407,7 @@ function makeBound3<A, B, C, R = void>(
 // Node's AsyncResource: captures the current AsyncLocalStorage context snapshot and async IDs
 // at construction time and restores them whenever runInAsyncScope or a bound callback executes.
 export class AsyncResource {
-  private id: i64;
-  private triggerId: i64;
+  private handle: shared<ResourceHandle>;
 
   constructor(
     type: string,
@@ -411,34 +422,41 @@ export class AsyncResource {
       }
     }
     const created = registerResource(type, trigger);
-    this.id = created.id;
-    this.triggerId = created.triggerId;
+    this.handle = shared<ResourceHandle>(
+      new ResourceHandle(created.id, created.triggerId),
+    );
   }
 
   asyncId(): i64 {
-    return this.id;
+    return this.handle.id;
   }
 
   triggerAsyncId(): i64 {
-    return this.triggerId;
+    return this.handle.triggerId;
   }
 
   runInAsyncScope<R = void>(fn: () => R): R {
-    return runInIdScope<R>(this.id, this.triggerId, fn);
+    return runInIdScope<R>(this.handle.id, this.handle.triggerId, fn);
   }
 
   runInAsyncScopeThrows<R = void, E = Error>(
     fn: () => R throws E,
   ): R throws E {
-    return runInIdScopeThrows<R, E>(this.id, this.triggerId, fn);
+    return runInIdScopeThrows<R, E>(this.handle.id, this.handle.triggerId, fn);
   }
 
   runInAsyncScope1<A, R = void>(fn: (a: A) => R, a: A): R {
-    return runInIdScope1<A, R>(this.id, this.triggerId, fn, a);
+    return runInIdScope1<A, R>(this.handle.id, this.handle.triggerId, fn, a);
   }
 
   runInAsyncScope2<A, B, R = void>(fn: (a: A, b: B) => R, a: A, b: B): R {
-    return runInIdScope2<A, B, R>(this.id, this.triggerId, fn, a, b);
+    return runInIdScope2<A, B, R>(
+      this.handle.id,
+      this.handle.triggerId,
+      fn,
+      a,
+      b,
+    );
   }
 
   runInAsyncScope3<A, B, C, R = void>(
@@ -447,27 +465,34 @@ export class AsyncResource {
     b: B,
     c: C,
   ): R {
-    return runInIdScope3<A, B, C, R>(this.id, this.triggerId, fn, a, b, c);
+    return runInIdScope3<A, B, C, R>(
+      this.handle.id,
+      this.handle.triggerId,
+      fn,
+      a,
+      b,
+      c,
+    );
   }
 
   bind<R = void>(fn: () => R): () => R {
-    return makeBound0<R>(this.id, this.triggerId, fn);
+    return makeBound0<R>(this.handle.clone(), fn);
   }
 
   bindThrows<R = void, E = Error>(fn: () => R throws E): () => R throws E {
-    return makeBoundThrows<R, E>(this.id, this.triggerId, fn);
+    return makeBoundThrows<R, E>(this.handle.clone(), fn);
   }
 
   bind1<A, R = void>(fn: (a: A) => R): (a: A) => R {
-    return makeBound1<A, R>(this.id, this.triggerId, fn);
+    return makeBound1<A, R>(this.handle.clone(), fn);
   }
 
   bind2<A, B, R = void>(fn: (a: A, b: B) => R): (a: A, b: B) => R {
-    return makeBound2<A, B, R>(this.id, this.triggerId, fn);
+    return makeBound2<A, B, R>(this.handle.clone(), fn);
   }
 
   bind3<A, B, C, R = void>(fn: (a: A, b: B, c: C) => R): (a: A, b: B, c: C) => R {
-    return makeBound3<A, B, C, R>(this.id, this.triggerId, fn);
+    return makeBound3<A, B, C, R>(this.handle.clone(), fn);
   }
 
   static bind<R = void>(
@@ -475,7 +500,10 @@ export class AsyncResource {
     type: string = "bound-anonymous-fn",
   ): (() => R) throws TypeError {
     const created = registerBoundResource(type);
-    return makeBound0<R>(created.id, created.triggerId, fn);
+    const handle = shared<ResourceHandle>(
+      new ResourceHandle(created.id, created.triggerId),
+    );
+    return makeBound0<R>(handle, fn);
   }
 
   static bind1<A, R = void>(
@@ -483,7 +511,10 @@ export class AsyncResource {
     type: string = "bound-anonymous-fn",
   ): ((a: A) => R) throws TypeError {
     const created = registerBoundResource(type);
-    return makeBound1<A, R>(created.id, created.triggerId, fn);
+    const handle = shared<ResourceHandle>(
+      new ResourceHandle(created.id, created.triggerId),
+    );
+    return makeBound1<A, R>(handle, fn);
   }
 
   static bind2<A, B, R = void>(
@@ -491,7 +522,10 @@ export class AsyncResource {
     type: string = "bound-anonymous-fn",
   ): ((a: A, b: B) => R) throws TypeError {
     const created = registerBoundResource(type);
-    return makeBound2<A, B, R>(created.id, created.triggerId, fn);
+    const handle = shared<ResourceHandle>(
+      new ResourceHandle(created.id, created.triggerId),
+    );
+    return makeBound2<A, B, R>(handle, fn);
   }
 
   static bind3<A, B, C, R = void>(
@@ -499,17 +533,14 @@ export class AsyncResource {
     type: string = "bound-anonymous-fn",
   ): ((a: A, b: B, c: C) => R) throws TypeError {
     const created = registerBoundResource(type);
-    return makeBound3<A, B, C, R>(created.id, created.triggerId, fn);
+    const handle = shared<ResourceHandle>(
+      new ResourceHandle(created.id, created.triggerId),
+    );
+    return makeBound3<A, B, C, R>(handle, fn);
   }
 
   emitDestroy(): Ref<this> {
-    const id = this.id;
-    HOOK_STATE.update((s) => {
-      const ctx = s.snapshots.get(id);
-      if (ctx === undefined) return;
-      s.snapshots.delete(id);
-      releaseContext(ctx);
-    });
+    destroyResource(this.handle.id);
     return this;
   }
 }
