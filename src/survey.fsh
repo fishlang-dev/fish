@@ -766,9 +766,7 @@ const BUILTINS = new Map<string, Equivalent>([
   ["worker_threads", STD("spawn, spawnBlocking and parallel(items).map")],
   [
     "string_decoder",
-    STD(
-      "TextDecoder for utf-8, utf-16le and latin1 (windows-1252), with fatal, ignoreBOM and stream",
-    ),
+    STD("std:string_decoder, for StringDecoder"),
   ],
   [
     "timers/promises",
