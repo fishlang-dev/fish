@@ -38,63 +38,6 @@ export type Span = { start: usize; end: usize };
 // `id` is not part of `Span`, so spreading a span never copies one.
 export type { Id };
 
-export type TypeNode = Span &
-  Id &
-  // Keyword types are refs too; `name` is dotted for qualified names, e.g. "A.B".
-  (
-    | { kind: "ref"; name: string; args: TypeNode[] }
-    // A string, number, bigint or bool literal, or `-` applied to a number or bigint.
-    | { kind: "literal"; value: Expr }
-    | { kind: "array"; element: TypeNode }
-    | { kind: "tuple"; elements: TupleElement[] }
-    | { kind: "object"; members: TypeMember[] }
-    | {
-        kind: "function";
-        typeParams: TypeParam[];
-        params: Param[];
-        returns: TypeNode;
-        throws?: TypeNode;
-        construct: boolean;
-        abstract: boolean;
-      }
-    | { kind: "union" | "intersection"; types: TypeNode[] }
-    | { kind: "operator"; op: "keyof" | "readonly" | "unique"; type: TypeNode }
-    | { kind: "indexed"; object: TypeNode; index: TypeNode }
-    // `typeof x.y<T>`; target is a ref or import naming a value.
-    | { kind: "query"; target: TypeNode }
-    | {
-        kind: "import";
-        module: string;
-        name: string | undefined;
-        args: TypeNode[];
-      }
-    | {
-        kind: "conditional";
-        check: TypeNode;
-        extends: TypeNode;
-        then: TypeNode;
-        else: TypeNode;
-      }
-    | { kind: "infer"; name: string; constraint: TypeNode | undefined }
-    | { kind: "template"; quasis: string[]; types: TypeNode[] }
-    | {
-        kind: "mapped";
-        name: string;
-        constraint: TypeNode;
-        as: TypeNode | undefined;
-        type: TypeNode | undefined;
-        readonly: "+" | "-" | undefined;
-        optional: "+" | "-" | undefined;
-      }
-    // Only in return positions; name may be "this".
-    | {
-        kind: "predicate";
-        asserts: boolean;
-        name: string;
-        type: TypeNode | undefined;
-      }
-  );
-
 export type Expr = Span &
   Id &
   // Every integer form, in any base.
@@ -203,6 +146,63 @@ export type Expr = Span &
     | { kind: "matchesPattern"; expr: Expr; pattern: Pattern }
     // `<T>x`
     | { kind: "assertion"; type: TypeNode; expr: Expr }
+  );
+
+export type TypeNode = Span &
+  Id &
+  // Keyword types are refs too; `name` is dotted for qualified names, e.g. "A.B".
+  (
+    | { kind: "ref"; name: string; args: TypeNode[] }
+    // A string, number, bigint or bool literal, or `-` applied to a number or bigint.
+    | { kind: "literal"; value: Expr }
+    | { kind: "array"; element: TypeNode }
+    | { kind: "tuple"; elements: TupleElement[] }
+    | { kind: "object"; members: TypeMember[] }
+    | {
+        kind: "function";
+        typeParams: TypeParam[];
+        params: Param[];
+        returns: TypeNode;
+        throws?: TypeNode;
+        construct: boolean;
+        abstract: boolean;
+      }
+    | { kind: "union" | "intersection"; types: TypeNode[] }
+    | { kind: "operator"; op: "keyof" | "readonly" | "unique"; type: TypeNode }
+    | { kind: "indexed"; object: TypeNode; index: TypeNode }
+    // `typeof x.y<T>`; target is a ref or import naming a value.
+    | { kind: "query"; target: TypeNode }
+    | {
+        kind: "import";
+        module: string;
+        name: string | undefined;
+        args: TypeNode[];
+      }
+    | {
+        kind: "conditional";
+        check: TypeNode;
+        extends: TypeNode;
+        then: TypeNode;
+        else: TypeNode;
+      }
+    | { kind: "infer"; name: string; constraint: TypeNode | undefined }
+    | { kind: "template"; quasis: string[]; types: TypeNode[] }
+    | {
+        kind: "mapped";
+        name: string;
+        constraint: TypeNode;
+        as: TypeNode | undefined;
+        type: TypeNode | undefined;
+        readonly: "+" | "-" | undefined;
+        optional: "+" | "-" | undefined;
+      }
+    // Only in return positions; name may be "this".
+    | {
+        kind: "predicate";
+        asserts: boolean;
+        name: string;
+        type: TypeNode | undefined;
+      }
   );
 
 // `doc`, on a declaration or member, is the text of the last `/** ... */` comment written just

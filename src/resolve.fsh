@@ -1,4 +1,5 @@
 import type { Declarations, Tables } from "./compilation.fsh";
+import { fileIndexAt, writtenAt, type SourceFile } from "./program.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import { holdsNull } from "./defaults.fsh";
@@ -341,7 +342,10 @@ type Waiting = {
 // a type read inside one member while the group is still being made meets placeholders for the
 // others, so the group is always entered at one fixed member, the one declared first, and its
 // types don't depend on which alias a program reads first.
-function aliasRoots(aliases: Ref<Map<string, TypeAlias>>): Map<string, string> {
+function aliasRoots(
+  aliases: Ref<Map<string, TypeAlias>>,
+  files: Ref<SourceFile[]>,
+): Map<string, string> {
   let names: string[] = [];
   for (const n of aliases.keys()) names.push(n);
   let edges = new Map<string, string[]>();
@@ -381,13 +385,30 @@ function aliasRoots(aliases: Ref<Map<string, TypeAlias>>): Map<string, string> {
     let group: string[] = [n];
     for (const m of reached) if (m !== n && reach.get(m)!.has(n)) group.push(m);
     let root = n;
-    for (const m of group)
-      if (aliases.get(m)!.start < aliases.get(root)!.start) root = m;
-    // The compiler's own AST, where `Expr`, `Stmt` and `TypeNode` name one another, starts at `Expr`.
+    let rootIdx = fileIndexAt(files, aliases.get(root)!.start);
+    let rootPath = rootIdx < 0 ? "" : files[rootIdx as usize]!.file;
+    let rootOffset =
+      rootIdx < 0
+        ? aliases.get(root)!.start
+        : writtenAt(files, aliases.get(root)!.start) -
+          files[rootIdx as usize]!.base;
     for (const m of group) {
-      const suffix =
-        m === "Expr" ? "" : m.startsWith("Expr-fsh") ? m.slice(4) : undefined;
-      if (suffix !== undefined && group.includes(`Stmt${suffix}`)) root = m;
+      const mStart = aliases.get(m)!.start;
+      const mIdx = fileIndexAt(files, mStart);
+      const mPath = mIdx < 0 ? "" : files[mIdx as usize]!.file;
+      const mOffset =
+        mIdx < 0
+          ? mStart
+          : writtenAt(files, mStart) - files[mIdx as usize]!.base;
+      if (
+        mPath < rootPath ||
+        (mPath === rootPath && mOffset < rootOffset) ||
+        (mPath === rootPath && mOffset === rootOffset && m < root)
+      ) {
+        root = m;
+        rootPath = mPath;
+        rootOffset = mOffset;
+      }
     }
     if (root !== n) roots.set(n, root);
   }
@@ -3472,6 +3493,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (!this.host.resolverState.aliasRootsMade) {
         this.host.resolverState.aliasRoots = aliasRoots(
           this.host.decls.aliases,
+          this.host.tables.files,
         );
         this.host.resolverState.aliasRootsMade = true;
         for (const rooted of this.host.resolverState.aliasRoots.values())
