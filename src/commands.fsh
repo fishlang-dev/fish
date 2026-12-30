@@ -243,7 +243,7 @@ export const COMMANDS: Command[] = [
   {
     name: "port",
     summary:
-      "write a Fish skeleton of a TypeScript project, or its Jest, Vitest and bun:test suites as Fish tests, todo() where the checker refuses a body; converge todo() bodies with the auto-fixer; or a C file as unsafe Fish, checked against its C tests",
+      "write a Fish skeleton of a TypeScript project, or its Jest, Vitest and bun:test suites as Fish tests, todo() where the checker refuses a body; converge todo() bodies with the auto-fixer; check equivalence of ported pure functions against Bun; or port a C file as unsafe Fish, checked against its C tests",
     usage: [
       "fishc port --skeleton <dir> [-o <out>]",
       "fishc port --tests <dir> [-o <out>]",
@@ -251,6 +251,8 @@ export const COMMANDS: Command[] = [
       "fishc port --converge <dir> [-o <out>] [--max-steps <n>]",
       "fishc port --skeleton --converge <dir> [-o <out>] [--max-steps <n>]",
       "fishc port --tests --converge <dir> [-o <out>] [--max-steps <n>]",
+      "fishc port --equiv <dir> [-o <out>] [--samples <n>] [--seed <n>]",
+      "fishc port --converge --equiv <dir> [-o <out>] [--max-steps <n>] [--samples <n>] [--seed <n>]",
       "fishc port --from-c <lib.c> [-o <out.fsh>] [--compare <test.c>] [-- <clang flags>...]",
     ],
   },

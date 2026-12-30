@@ -419,6 +419,13 @@ import {
   portTests,
   skeleton,
 } from "./port.fsh";
+import {
+  DEFAULT_EQUIV_SAMPLES,
+  DEFAULT_EQUIV_SEED,
+  equivPassed,
+  equivPort,
+  formatEquiv,
+} from "./port_equiv.fsh";
 import { formatSketch, sketch } from "./sketch.fsh";
 import { formatTrial, trial } from "./trial.fsh";
 import { formatUnused, unused } from "./unused.fsh";
@@ -10922,6 +10929,8 @@ async function main(): Promise<void> {
           ownership: { type: "boolean" },
           skeleton: { type: "boolean" },
           converge: { type: "boolean" },
+          equiv: { type: "boolean" },
+          samples: { type: "string" },
           "max-steps": { type: "string" },
           "from-c": { type: "string" },
           tests: { type: "boolean" },
@@ -12383,17 +12392,27 @@ async function main(): Promise<void> {
   }
   if (command === "port") {
     const convergeMode = values.converge === true;
+    const equivMode = values.equiv === true;
     const maxStepsArg = values["max-steps"];
+    const samplesArg = values.samples;
+    const seedArg = values.seed;
     if (
       positionals.length !== 2 ||
-      (values.skeleton !== true && values.tests !== true && !convergeMode) ||
+      (values.skeleton !== true &&
+        values.tests !== true &&
+        !convergeMode &&
+        !equivMode) ||
       (maxStepsArg !== undefined && !convergeMode) ||
+      ((samplesArg !== undefined || seedArg !== undefined) && !equivMode) ||
       flags.some(
         (k) =>
           k !== "skeleton" &&
           k !== "tests" &&
           k !== "converge" &&
+          k !== "equiv" &&
           k !== "max-steps" &&
+          k !== "samples" &&
+          k !== "seed" &&
           k !== "out" &&
           k !== "panic",
       )
@@ -12413,8 +12432,33 @@ async function main(): Promise<void> {
         );
       maxSteps = parsed! as usize;
     }
+    let samples: usize = DEFAULT_EQUIV_SAMPLES;
+    if (samplesArg !== undefined) {
+      const raw = samplesArg!;
+      if (!/^[0-9]+$/.test(raw))
+        fail(`fishc port: --samples expects a positive integer, got '${raw}'`);
+      const parsed = parseInt(raw, 10);
+      if (parsed === null || parsed! <= 0)
+        fail(`fishc port: --samples expects a positive integer, got '${raw}'`);
+      samples = parsed! as usize;
+    }
+    let seed: u64 = DEFAULT_EQUIV_SEED;
+    if (seedArg !== undefined) {
+      const raw = seedArg!;
+      if (!/^[0-9]+$/.test(raw))
+        fail(
+          `fishc port: --seed expects a non-negative integer, got '${raw}'`,
+        );
+      const parsed = parseInt(raw, 10);
+      if (parsed === null || parsed! < 0)
+        fail(
+          `fishc port: --seed expects a non-negative integer, got '${raw}'`,
+        );
+      seed = parsed! as u64;
+    }
     const dir = positionals[1]!;
     checkProject(dir, false, [], "port");
+    let exitCode: i64 = 0;
     try {
       if (convergeMode) {
         if (values.tests !== true || values.skeleton === true)
@@ -12431,10 +12475,18 @@ async function main(): Promise<void> {
         if (values.tests === true)
           console.log(formatPort(portTests(dir, values.out)));
       }
+      if (equivMode) {
+        const eq = equivPort(dir, values.out, process.execPath, {
+          samples,
+          seed,
+        });
+        console.log(formatEquiv(eq));
+        if (!equivPassed(eq)) exitCode = 1;
+      }
     } catch (e) {
       fail(`fishc port: ${(e as { message: string }).message}`);
     }
-    process.exit(0);
+    process.exit(exitCode);
   }
   if (command === "fmt") {
     const usage = usageOf("fmt");
