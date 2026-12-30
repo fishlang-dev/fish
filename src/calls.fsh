@@ -39,9 +39,11 @@ import type {
   Field,
   CallbackType,
   FunctionType,
+  LiteralType,
   ObjectType,
   RefType,
   Type,
+  UnionType,
 } from "./typing.fsh";
 import { typeParamsOf } from "./generics.fsh";
 import { unsupported } from "./unsupported.fsh";
@@ -93,6 +95,7 @@ import {
   isRefType,
   keyText,
   kindOf,
+  literalKey,
   notByHand,
   optionalFunction,
   printable,
@@ -2753,6 +2756,136 @@ export class Calls<C extends Context> {
     return false;
   }
 
+  // The union of literal keys a type names, when it has at least two literal members.
+  literalKeyUnion(t: Type): UnionType | undefined {
+    const deref = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    const dr = recOf(this.typing(), deref);
+    const unwrapped =
+      dr?.kind === "param" ? (dr.concrete ?? dr.bound ?? deref) : deref;
+    const ur = recOf(this.typing(), unwrapped);
+    if (ur?.kind !== "union" || ur.members.length < 2) return undefined;
+    for (const m of ur.members) {
+      if (recOf(this.typing(), m)?.kind !== "literal") return undefined;
+    }
+    return unwrapped as UnionType;
+  }
+
+  // `o[k]` on an object or class with a finite union of literal keys reads the matching field
+  // through a switch, returning the union of field types, borrowed where a field doesn't copy.
+  /** @throws {CompileError} */
+  keyUnionIndex(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "index" }>>,
+    object: Type,
+    linked: boolean,
+  ): Type | undefined {
+    const r = recOf(this.typing(), object);
+    const shaped = (k: string | undefined) => k === "object" || k === "class";
+    if (
+      !shaped(r?.kind) &&
+      r?.kind !== "param" &&
+      !(
+        r?.kind === "union" &&
+        r.members.every((m) => shaped(kindOf(this.typing(), m)))
+      )
+    )
+      return undefined;
+    if (linked) throw unsupported("unsupported.optionalIndexExpressions", e);
+    const rawKey = this.ctx.value(e.index);
+    const keyUnion = this.literalKeyUnion(rawKey);
+    if (keyUnion === undefined) return undefined;
+    let resultTypes: Type[] = [];
+    const keyMembers = [...this.typing().rec(keyUnion).members];
+    for (const m of keyMembers) {
+      const mr = this.typing().rec(m as LiteralType);
+      const name = literalKey(mr.value);
+      if (name === "static" && this.mayRoute(object, e.start))
+        throw unknownKey(e.index, "keys.static", []);
+      if (name === DISPOSE || name === ASYNC_DISPOSE)
+        throw disposedByHand(e, name === ASYNC_DISPOSE);
+      if (name.startsWith("#"))
+        throw catalogued(
+          "E0502",
+          "expr.privateFieldName",
+          [name, this.receivers().placeText(e.object)],
+          e.index.start,
+          e.index.end,
+        );
+      const fieldType = this.fieldForKey(object, name, e);
+      const read = this.expecting().readFrom(e.id, e.object, fieldType);
+      if (this.typing().isCopy(read)) {
+        resultTypes.push(read);
+      } else if (
+        this.typing().isOption(read) &&
+        this.typing().rec(read).members.length === 2
+      ) {
+        const inner = this.typing()
+          .rec(read)
+          .members.find((x) => x !== "null")!;
+        const lent = this.ctx.tables().typing.refType(inner, false);
+        resultTypes.push(this.ctx.tables().typing.unionType([lent, "null"]));
+      } else {
+        resultTypes.push(this.ctx.tables().typing.refType(read, false));
+      }
+    }
+    const result = this.ctx.tables().typing.unionType(resultTypes);
+    if (this.typing().holdsRef(result))
+      this.expecting().borrowsAt(e, [cloneExpr(e.object)]);
+    return result;
+  }
+
+  /** @throws {CompileError} */
+  private fieldForKey(
+    this: Mut<this>,
+    owner: Type,
+    name: string,
+    e: Ref<Extract<Expr, { kind: "index" }>>,
+  ): Type {
+    const r = recOf(this.typing(), owner);
+    if (r?.kind === "union") {
+      let types: Type[] = [];
+      for (const m of r.members) types.push(this.fieldForKey(m, name, e));
+      return this.ctx.tables().typing.unionType(types);
+    }
+    if (r?.kind === "param") {
+      const f = this.typing()
+        .fieldsOf(owner as Exclude<Type, string>)
+        .find((x) => x.name === name);
+      if (f === undefined) {
+        const names = this.typing()
+          .fieldsOf(owner as Exclude<Type, string>)
+          .map((x) => x.name);
+        throw catalogued(
+          "E0502",
+          "expr.noProperty",
+          [name, this.typing().show(owner), didYouMean(name, names)],
+          e.index.start,
+          e.index.end,
+        );
+      }
+      return this.ctx.tables().typing.unfolded(f.type);
+    }
+    if (r?.kind === "class") this.expecting().cls(owner as ClassType);
+    const f = this.typing().field(owner as ObjectType | ClassType, name);
+    if (f === undefined) {
+      const names = this.typing()
+        .fieldsOf(owner as ObjectType | ClassType)
+        .map((x) => x.name);
+      throw catalogued(
+        "E0502",
+        "expr.noProperty",
+        [name, this.typing().show(owner), didYouMean(name, names)],
+        e.index.start,
+        e.index.end,
+      );
+    }
+    if (r?.kind === "class") {
+      const declaring = this.receivers().declaring(owner as ClassType, name);
+      this.expecting().visible(f.access, declaring, name, e);
+    }
+    return this.ctx.tables().typing.unfolded(f.type);
+  }
+
   // `o[K]` on an object or an instance, with a key known while compiling, reads the field it names.
   /** @throws {CompileError} */
   private keyRead(
@@ -2773,6 +2906,24 @@ export class Calls<C extends Context> {
     )
       return false;
     notByHand(e);
+    // Reading by a finite union of literal keys is checked as a key-union index rather than
+    // rewritten to a single member access.
+    if (
+      this.ctx.exprsState.writing !== e.id &&
+      e.index.kind !== "string" &&
+      e.index.kind !== "int" &&
+      e.index.kind !== "float" &&
+      e.index.kind !== "template" &&
+      !(
+        e.index.kind === "member" &&
+        e.index.object.kind === "ident" &&
+        e.index.object.name === "Symbol"
+      )
+    ) {
+      const rawKey = this.ctx.value(e.index);
+      this.ctx.exprsState.once.add(e.index.id);
+      if (this.literalKeyUnion(rawKey) !== undefined) return false;
+    }
     const name = this.ctx.knownKey(e.index);
     // What a dependency may do is read off the names it writes, so this one is written as a name.
     if (name === "static" && this.mayRoute(object, e.start))

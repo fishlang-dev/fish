@@ -3060,6 +3060,11 @@ export class Expressions<C extends Context> implements Union<C> {
           const arg7803_1 = this.typing().rec(object).element;
           return this.ctx.tables().typing.unfolded(arg7803_1);
         }
+        const keyUnionResult = this.calls().keyUnionIndex(e, object, linked);
+        if (keyUnionResult !== undefined) {
+          this.operations().stillNarrowed(e.object, e.index);
+          return keyUnionResult;
+        }
         const array = isArray(this.typing(), object);
         if (this.typing().isPlainJs(object))
           throw catalogued(

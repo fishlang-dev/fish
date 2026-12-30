@@ -906,6 +906,11 @@ function heldBy(
   if (r.kind === "fixed") return { kind: "fixed", size: BigInt(r.size) };
   if (r.kind === "object" || r.kind === "class")
     return { kind: "static", size: 0n };
+  if (
+    r.kind === "union" &&
+    r.members.every((m) => heldBy(tables, m).kind === "static")
+  )
+    return { kind: "static", size: 0n };
   return { kind: "other", size: 0n };
 }
 
