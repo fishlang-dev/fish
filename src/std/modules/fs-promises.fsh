@@ -5,39 +5,106 @@ import {
   cpSync,
   FileLock,
   lockFileSync,
+  lstatSync,
   mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
+  statSync,
+  unlinkSync,
   writeFileAtomicSync,
+  writeFileSync,
 } from "std:fs";
+import { platform } from "std:os";
 import { isAbsolute, matchesGlob } from "std:path";
 
-export async function readFile(path: string): Promise<u8[]> throws IoError {
-  return await fileRead(path);
+export async function readFile(
+  path: string,
+  options: ReadFileOptions | string | null = null,
+): Promise<u8[]> throws IoError {
+  let flag: string | undefined = undefined;
+  if (typeof options === "string") {
+    __fspNormalizeEncoding(options);
+  } else if (options !== null) {
+    if (options.signal !== undefined && options.signal.aborted)
+      throw __fspAbortError();
+    if (options.encoding !== undefined)
+      __fspNormalizeEncoding(options.encoding);
+    flag = options.flag;
+  }
+  if (flag === undefined || flag === "r") return await fileRead(path);
+  const useFlag = flag;
+  return await spawnBlocking(() => __fspReadWithFlag(path, useFlag));
 }
 
 export async function readFileText(
   path: string,
+  options: ReadFileOptions | string | null = null,
 ): Promise<string> throws IoError {
-  const bytes = await fileRead(path);
-  return new TextDecoder().decode(bytes);
+  let enc = "utf8";
+  let flag: string | undefined = undefined;
+  if (typeof options === "string") {
+    enc = __fspNormalizeEncoding(options);
+  } else if (options !== null) {
+    if (options.signal !== undefined && options.signal.aborted)
+      throw __fspAbortError();
+    if (options.encoding !== undefined)
+      enc = __fspNormalizeEncoding(options.encoding);
+    flag = options.flag;
+  }
+  let bytes: u8[] = [];
+  if (flag === undefined || flag === "r") {
+    bytes = await fileRead(path);
+  } else {
+    const useFlag = flag;
+    bytes = await spawnBlocking(() => __fspReadWithFlag(path, useFlag));
+  }
+  return __fspDecodeBytes(bytes, enc);
 }
 
 export async function writeFile(
   path: string,
   data: string | u8[],
+  options: WriteFileOptions | string | null = null,
 ): Promise<void> throws IoError {
-  const bytes =
-    typeof data === "string" ? new TextEncoder().encode(data) : data;
-  await fileWrite(path, bytes);
+  let enc = "utf8";
+  let flag: string | undefined = undefined;
+  let mode: i64 | undefined = undefined;
+  let flush = false;
+  if (typeof options === "string") {
+    enc = __fspNormalizeEncoding(options);
+  } else if (options !== null) {
+    if (options.signal !== undefined && options.signal.aborted)
+      throw __fspAbortError();
+    if (options.encoding !== undefined)
+      enc = __fspNormalizeEncoding(options.encoding);
+    flag = options.flag;
+    mode = options.mode;
+    flush = options.flush ?? false;
+  }
+  const bytes = __fspEncodeData(data, enc);
+  if ((flag === undefined || flag === "w") && mode === undefined && !flush) {
+    await fileWrite(path, bytes);
+    return;
+  }
+  const useFlag = flag ?? "w";
+  const useMode = mode ?? 0o666;
+  await spawnBlocking(() =>
+    __fspWriteWithOptions(path, bytes, useFlag, useMode, flush),
+  );
 }
 
-// appendFileSync on the blocking pool.
+// appendFileSync on the blocking pool, with Node's options argument.
 export async function appendFile(
   path: string,
   data: string | u8[],
+  options: AppendFileOptions | string | null = null,
 ): Promise<void> throws IoError {
-  await spawnBlocking(() => appendFileSync(path, data));
+  await __fspAppendFileSyncBacked(path, data, options);
 }
 
 // writeFileAtomicSync on the blocking pool.

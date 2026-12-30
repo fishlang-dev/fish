@@ -830,7 +830,7 @@ function stmt(
       stmts(tables, i, w, s.block);
       let thrown = w.thrown.pop()!;
       let after = w.state.clone();
-      if (s.handler !== undefined) {
+      if (s.handler !== undefined && i.caught.get(s) !== undefined) {
         // Something in the block throws, or the 'catch' would have been refused.
         if (!thrown.reached) thrown = join(before, after);
         w.state = thrown.clone();

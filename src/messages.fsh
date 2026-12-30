@@ -3687,7 +3687,7 @@ export const ENGLISH: Record<string, string> = {
   "modules.setTable":
     "setting '{0}' isn't supported yet; set it through the module, as in 'process.env.NAME = value'",
   "modules.streamMember":
-    "'{0}.{1}.{2}' isn't supported yet; Fish's streams have 'write(chunk)' and 'isTTY'",
+    "'{0}.{1}.{2}' isn't supported yet; Fish's streams have 'write(chunk)', 'isTTY', 'fd', 'columns', 'rows', 'getColorDepth', 'hasColors', 'getWindowSize', 'clearLine', 'clearScreenDown', 'cursorTo' and 'moveCursor'",
   "modules.tableOperator":
     "'{0}' on '{1}.{2}' isn't supported yet; set it with '='",
   "modules.textWhole":
@@ -5739,6 +5739,10 @@ export const ENGLISH: Record<string, string> = {
     "the loop only reads '{0}', so it needn't loop over a clone; loop over '{0}' itself, as 'fishc lint --fix' does",
   "needless.concurrentAwaits":
     "these {0} awaits don't depend on one another, so they could run together, as in '{1}'; if they need to run in order, put '// fish-ignore-next-line C1' above the first",
+  "needless.shellExec":
+    "'exec' runs a command string through a shell; prefer 'execFile(file, args)', which runs the executable directly without a shell, or put '// fish-ignore-next-line G14' above this line when a shell is intended",
+  "needless.shellExecDynamic":
+    "'exec' runs a dynamic command string through a shell, which can inject shell syntax; use 'execFile(file, args)' so each argument is passed without a shell, or put '// fish-ignore-next-line G14' above this line when a shell is intended",
   "needless.mutParameter":
     "nothing changes through this parameter, so it needn't be a mutable borrow; take it as a 'Ref', as 'fishc lint --fix' does",
   "memo.target":

@@ -1,5 +1,12 @@
-import { basename, dirname, isAbsolute, join, resolve } from "std:path";
-import { tmpdir } from "std:os";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  matchesGlob,
+  resolve,
+} from "std:path";
+import { platform, tmpdir } from "std:os";
 
 // A descriptor is read to its end from where it is. Standard input goes through readLine's
 // buffer, so what a line read took is still read here.

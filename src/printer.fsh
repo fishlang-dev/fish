@@ -3417,7 +3417,8 @@ class Printer {
         : "default:",
       dangling.length > 0 ? [" ", dangling] : "",
     ];
-    const consequent = c.body.filter((x) => x.kind !== "empty");
+    let consequent: Stmt[] = [];
+    for (const x of c.body) if (x.kind !== "empty") consequent.push(x.clone());
     if (consequent.length === 0) return this.commented(c.id, head, src);
     const up: Up | undefined = upOf(path);
     const printedBody = this.statements(consequent, up, src, false);

@@ -9,7 +9,13 @@ import {
   type AnyNode,
 } from "./nodes.fsh";
 import { rebuiltStmts } from "./rebuild.fsh";
-import { INTL_MEMBERS, lowerNamespaces, memberPath } from "./namespaces.fsh";
+import {
+  INTL_CORE_MEMBERS,
+  INTL_PLURAL_MEMBERS,
+  INTL_SEGMENTER_MEMBERS,
+  lowerNamespaces,
+  memberPath,
+} from "./namespaces.fsh";
 import {
   parseRange,
   type Pattern,
@@ -62,6 +68,12 @@ const ERRORS = readText("src/std/errors.fsh");
 // The hooks serve calls from ERRORS, as stubs, in a program that serves without std:sentry.
 const ERRORS_NONE = readText("src/std/errors-none.fsh");
 
+// Process-wide diagnostics channels backing node:diagnostics_channel, and fast-path HTTP hooks.
+const DIAG_CHANNEL = readText("src/std/diag-channel.fsh");
+
+// The hooks serve and fetch call from DIAG_CHANNEL, as stubs, in a program without diagnostics_channel.
+const DIAG_CHANNEL_NONE = readText("src/std/diag-channel-none.fsh");
+
 // fetch, whose URLs the URL library's parser reads, and the WebSocket and EventSource clients,
 // which read their URLs as fetch does.
 const FETCH = readText("src/std/fetch.fsh");
@@ -69,9 +81,15 @@ const FETCH = readText("src/std/fetch.fsh");
 // A request's path in a program without the URL library, whose requests all come from the server.
 const SERVED = readText("src/std/served.fsh");
 
+// Shared RFC 3492 Punycode encoder/decoder used by both std:url (URL_CORE) and node:punycode.
+const PUNYCODE_CORE = readText("src/std/punycode-core.fsh").replaceAll(
+  "export ",
+  "",
+);
+
 // The URL Standard's pieces the HTTP server reads requests with: hosts, paths and decoding; and
 // URLSearchParams, which a request's body may be.
-const URL_CORE = readText("src/std/url-core.fsh");
+const URL_CORE = PUNYCODE_CORE + "\n" + readText("src/std/url-core.fsh");
 
 // The URL Standard's parser and URL.
 const URL_LIB = readText("src/std/url-lib.fsh");
@@ -370,31 +388,109 @@ const TLS = readText("src/std/tls.fsh");
 // as a global, each Fish source loaded like a file of the program.
 // node:fs's Stats and descriptor calls, which fs exports and fs/promises' FileHandle runs on.
 const FILES = readText("src/std/files.fsh");
+const FS_PROMISES_OPS_RAW = readText("src/std/modules/fs-promises-ops.fsh");
+const FS_PROMISES_OPS_MARKER = 'from "std:os";';
+const FS_PROMISES_OPS_AT = FS_PROMISES_OPS_RAW.indexOf(FS_PROMISES_OPS_MARKER);
+const FS_PROMISES_OPS =
+  FS_PROMISES_OPS_AT >= 0
+    ? FS_PROMISES_OPS_RAW.slice(
+        FS_PROMISES_OPS_AT + (FS_PROMISES_OPS_MARKER.length as i64),
+      )
+    : FS_PROMISES_OPS_RAW;
+const FS_STREAMS_RAW = readText("src/std/modules/fs-streams.fsh");
+const FS_STREAMS_MARKER = 'from "std:path";';
+const FS_STREAMS_AT = FS_STREAMS_RAW.indexOf(FS_STREAMS_MARKER);
+const FS_STREAMS =
+  FS_STREAMS_AT >= 0
+    ? FS_STREAMS_RAW.slice(FS_STREAMS_AT + (FS_STREAMS_MARKER.length as i64))
+    : FS_STREAMS_RAW;
+const FS_CALLBACKS_RAW = readText("src/std/modules/fs-callbacks.fsh");
+const FS_CALLBACKS_MARKER = 'from "std:os";';
+const FS_CALLBACKS_AT = FS_CALLBACKS_RAW.indexOf(FS_CALLBACKS_MARKER);
+const FS_CALLBACKS =
+  FS_CALLBACKS_AT >= 0
+    ? FS_CALLBACKS_RAW.slice(
+        FS_CALLBACKS_AT + (FS_CALLBACKS_MARKER.length as i64),
+      )
+    : FS_CALLBACKS_RAW;
 
 // std:crypto's hashing, HMAC, random and UUID functions; the ciphers, signing keys and key
 // derivation after them call OpenSSL, and the loader keeps them out of a program naming none of
 // CRYPTO_OPENSSL_NAMES, as a build links OpenSSL whenever its IR calls them.
 export const CRYPTO = readText("src/std/modules/crypto.fsh");
+const CRYPTO_OPENSSL_RAW = readText("src/std/modules/crypto-openssl.fsh");
+const CRYPTO_OPENSSL_MARKER = 'from "./crypto.fsh";';
+const CRYPTO_OPENSSL_AT = CRYPTO_OPENSSL_RAW.indexOf(CRYPTO_OPENSSL_MARKER);
+const CRYPTO_OPENSSL =
+  CRYPTO_OPENSSL_AT >= 0
+    ? CRYPTO_OPENSSL_RAW.slice(
+        CRYPTO_OPENSSL_AT + (CRYPTO_OPENSSL_MARKER.length as i64),
+      )
+    : CRYPTO_OPENSSL_RAW;
+const CRYPTO_SUBTLE_RAW = readText("src/std/modules/crypto-subtle.fsh");
+const CRYPTO_SUBTLE_MARKER = 'from "./crypto-openssl.fsh";';
+const CRYPTO_SUBTLE_AT = CRYPTO_SUBTLE_RAW.indexOf(CRYPTO_SUBTLE_MARKER);
+const CRYPTO_SUBTLE =
+  CRYPTO_SUBTLE_AT >= 0
+    ? CRYPTO_SUBTLE_RAW.slice(
+        CRYPTO_SUBTLE_AT + (CRYPTO_SUBTLE_MARKER.length as i64),
+      )
+    : CRYPTO_SUBTLE_RAW;
 export const CRYPTO_OPENSSL_NAMES = new Set<string>([
   "AeadAlgorithm",
   "DecryptError",
   "encrypt",
   "decrypt",
+  "CipherGCM",
+  "DecipherGCM",
+  "createCipheriv",
+  "createDecipheriv",
   "KeyType",
   "JsonWebKey",
   "KeyError",
   "KeyObject",
+  "generateKeyPair",
   "generateKeyPairSync",
   "createPrivateKey",
   "createPublicKey",
   "sign",
   "verify",
+  "Sign",
+  "Verify",
+  "createSign",
+  "createVerify",
   "KdfDigest",
   "pbkdf2",
   "pbkdf2Sync",
   "hkdf",
   "hkdfSync",
+  "KeyUsage",
+  "KeyFormat",
+  "SubtleKeyType",
+  "SubtleHashAlgorithm",
+  "SubtleKeyAlgorithm",
+  "SubtleJsonWebKey",
+  "AesGcmParams",
+  "SubtleAlgorithmParam",
+  "SubtleDeriveParams",
+  "SubtleError",
+  "CryptoKey",
+  "CryptoKeyPair",
+  "SubtleCrypto",
+  "subtle",
+  "WebCrypto",
+  "webcrypto",
 ]);
+
+const PUNYCODE_MOD_RAW = readText("src/std/modules/punycode.fsh");
+const PUNYCODE_MOD_MARKER = 'from "../punycode-core.fsh";';
+const PUNYCODE_MOD_AT = PUNYCODE_MOD_RAW.indexOf(PUNYCODE_MOD_MARKER);
+const PUNYCODE_MOD =
+  PUNYCODE_MOD_AT >= 0
+    ? PUNYCODE_MOD_RAW.slice(
+        PUNYCODE_MOD_AT + (PUNYCODE_MOD_MARKER.length as i64),
+      )
+    : PUNYCODE_MOD_RAW;
 
 export const STD_MODULES: Record<string, string> = {
   // A microcontroller's peripherals, imported as std:mcu.
@@ -428,7 +524,7 @@ export const STD_MODULES: Record<string, string> = {
   os: readText("src/std/modules/os.fsh"),
   // Web Crypto's random functions, and Node's randomBytes, from the OS's secure random source. A
   // u8[] stands in for Uint8Array.
-  crypto: CRYPTO + readText("src/std/modules/crypto-openssl.fsh"),
+  crypto: CRYPTO + CRYPTO_OPENSSL + CRYPTO_SUBTLE,
   // The checker gives these their meaning, as each takes values of any type; a rest parameter
   // keeps them from being used as values.
   util: readText("src/std/modules/util.fsh"),
@@ -441,13 +537,17 @@ export const STD_MODULES: Record<string, string> = {
   "fs/promises":
     readText("src/std/modules/fs-promises.fsh") +
     FILES.replaceAll("export ", "") +
-    readText("src/std/modules/fs-promises-end.fsh"),
+    readText("src/std/modules/fs-promises-end.fsh") +
+    FS_PROMISES_OPS,
   fs:
     readText("src/std/modules/fs.fsh") +
     FILES +
-    readText("src/std/modules/fs-end.fsh"),
-  // Host names looked up on the blocking pool, as node:dns/promises' lookup. A call naming
-  // all: true is linked to lookupAll, which gives every address.
+    readText("src/std/modules/fs-end.fsh") +
+    FS_STREAMS +
+    FS_CALLBACKS,
+  // Host names looked up on the blocking pool and DNS record queries over UDP with TCP fallback,
+  // as node:dns and node:dns/promises. A lookup call naming all: true is linked to lookupAll.
+  dns: readText("src/std/modules/dns.fsh"),
   "dns/promises": readText("src/std/modules/dns-promises.fsh"),
   // Whole-buffer compression and decompression over the system zlib, which links into a program
   // only when it calls these. The async forms run the sync ones on the blocking pool.
@@ -478,6 +578,8 @@ export const STD_MODULES: Record<string, string> = {
   idempotency: readText("src/std/modules/idempotency.fsh"),
   // node:http's createServer, its requests answered by serve.
   http: readText("src/std/modules/http.fsh"),
+  // node:http2's connect, createServer and createSecureServer over std's HTTP/2.
+  http2: readText("src/std/modules/http2.fsh"),
   // An Express-compatible HTTP layer on Router and serve, imported as "express" or std:express.
   express: readText("src/std/modules/express.fsh"),
   // node:timers/promises: setTimeout and setInterval as a promise and an async iterator over sleep.
@@ -563,11 +665,20 @@ export const STD_MODULES: Record<string, string> = {
   // Security headers for a Router, imported as std:security: helmet's HSTS, nosniff,
   // Referrer-Policy and frame options, and an opt-in Content-Security-Policy.
   security: readText("src/std/modules/security.fsh"),
-  child_process: readText("src/std/modules/child_process.fsh"),
-  // Node's AsyncLocalStorage, over the runtime's per-task contexts.
+  child_process:
+    readText("src/std/modules/child_process.fsh") +
+    "\n" +
+    readText("src/std/modules/child_process-exec.fsh"),
+  // Node's AsyncLocalStorage and AsyncResource, over the runtime's per-task contexts.
   async_hooks: readText("src/std/modules/async_hooks.fsh"),
+  // Node's perf_hooks: performance, PerformanceObserver, createHistogram and monitorEventLoopDelay.
+  perf_hooks: readText("src/std/modules/perf_hooks.fsh"),
+  // Node's diagnostics_channel: Channel, subscribe, unsubscribe, hasSubscribers and TracingChannel.
+  diagnostics_channel: readText("src/std/modules/diagnostics_channel.fsh"),
   // Fish code run in a child process with a typed channel to it, imported as std:worker.
   worker: readText("src/std/modules/worker.fsh"),
+  // Node's node:worker_threads over process-isolated workers and Unix-socket JSON channels.
+  worker_threads: readText("src/std/modules/worker_threads.fsh"),
   // TLS client streams as a global module: tls.connect gives a TcpStream whose bytes are
   // encrypted, once the handshake has verified the server's certificate.
   tls: readText("src/std/modules/tls.fsh"),
@@ -652,6 +763,8 @@ export const STD_MODULES: Record<string, string> = {
   // Raw TCP servers with serve's connection limits and shutdown, and IP address types, imported as
   // std:net or, for code ported from Node, node:net.
   net: readText("src/std/modules/net.fsh"),
+  // node:dgram's createSocket and Socket over UdpSocket, with bind, send, connect and async reads.
+  dgram: readText("src/std/modules/dgram.fsh"),
   // JSON-RPC 2.0 servers with typed methods, over HTTP, WebSocket or standard input and output,
   // and clients over HTTP or WebSocket, imported as std:jsonrpc.
   jsonrpc: readText("src/std/modules/jsonrpc.fsh"),
@@ -715,14 +828,20 @@ export const STD_MODULES: Record<string, string> = {
   // Standard input as a global module, stdin.lines() and the rest, reading through readLine's
   // buffer so readers can be mixed.
   stdin: readText("src/std/modules/stdin.fsh"),
-  // node:readline's createInterface over standard input: question() and 'for await' over its
-  // lines, without history or cursor control.
+  // node:readline's createInterface over standard input, cursor control (clearLine,
+  // clearScreenDown, cursorTo, moveCursor) and emitKeypressEvents over std:cli.
   readline: readText("src/std/modules/readline.fsh"),
   process: readText("src/std/modules/process.fsh"),
+  // node:punycode's encode, decode, toASCII, toUnicode and ucs2 over the shared Punycode core.
+  punycode: PUNYCODE_CORE + "\n" + PUNYCODE_MOD,
   // node:querystring's parse and stringify, with Node's escaping and its custom separators.
   querystring: readText("src/std/modules/querystring.fsh"),
-  // node:url's file URL functions, for POSIX paths. URL and URLSearchParams are globals.
+  // node:string_decoder's StringDecoder for chunked UTF-8, UTF-16LE, base64, hex, latin1 and ascii.
+  string_decoder: readText("src/std/modules/string_decoder.fsh"),
+  // node:url's file URL, domain and legacy parse/format/resolve functions. URL and URLSearchParams are globals.
   url: readText("src/std/modules/url.fsh"),
+  // node:tty's isatty, WriteStream and ReadStream, over the runtime's isatty and terminal size.
+  tty: readText("src/std/modules/tty.fsh"),
   // Bun's global, as the subset this module documents: file, stdin, write, env, argv, sleep,
   // sleepSync, which, spawn, spawnSync, serve, version, hash's crc32, xxHash32 and xxHash64, and
   // CryptoHasher over SHA-1, SHA-256, SHA-384 and SHA-512, each as Bun 1.4.3 gives it for the
@@ -754,6 +873,13 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
   },
   Bun: { argv: "value", env: "table", stdin: "value", version: "value" },
   os: { constants: "value" },
+  worker_threads: {
+    isMainThread: "value",
+    threadId: "value",
+    workerData: "value",
+    parentPort: "value",
+    SHARE_ENV: "value",
+  },
 };
 
 // The compiler's own tests run JS through this module, which no program may import: Fish has no
@@ -965,9 +1091,26 @@ const PANIC_HOOK = readText("src/std/panic-hook.fsh");
 const RANGE = readText("src/std/range.fsh");
 // performance's marks and measures, in a program that names performance other than to call now().
 const PERFORMANCE = readText("src/std/performance.fsh");
-// Intl.NumberFormat, in a program that names it; its namespace is lowered as it loads, and a file
-// reaches it through the global Intl its modules give every file.
+// Intl.NumberFormat and Intl.DateTimeFormat, in a program that names them; their namespace is
+// lowered as it loads, and a file reaches them through the global Intl its modules give every file.
 const INTL = readText("src/std/intl.fsh");
+function indentLines(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => (line.length > 0 ? "  " + line : ""))
+    .join("\n");
+}
+
+const INTL_MODULE_SRC = readText("src/std/modules/intl.fsh");
+const INTL_PLURALS_SRC = readText("src/std/modules/plurals.fsh");
+
+// Intl.PluralRules and Intl.Segmenter, in a program that names them; shares std:intl's implementation and CLDR rules.
+const INTL_PLURALS =
+  "namespace Intl {\n" +
+  indentLines(INTL_MODULE_SRC) +
+  "\n" +
+  indentLines(INTL_PLURALS_SRC) +
+  "\n}\n";
 // parallel, in a program that names it and doesn't declare it: a map split over the worker pool.
 const PARALLEL = readText("src/std/parallel.fsh");
 // trusted, in a program that names it and doesn't declare it: a value request data may reach a sink through.
@@ -1027,6 +1170,8 @@ export const STD_SOURCE =
   METRICS_NONE +
   ERRORS +
   ERRORS_NONE +
+  DIAG_CHANNEL +
+  DIAG_CHANNEL_NONE +
   FETCH +
   SERVED +
   URL_CORE +
@@ -1085,7 +1230,8 @@ export const STD_SOURCE =
   WS_DEFLATE_NONE +
   RANGE +
   PERFORMANCE +
-  INTL;
+  INTL +
+  INTL_PLURALS;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -1121,6 +1267,8 @@ export function stdFor(
     METRICS_NONE,
     ERRORS,
     ERRORS_NONE,
+    DIAG_CHANNEL,
+    DIAG_CHANNEL_NONE,
     FETCH,
     SERVED,
     URL_CORE,
@@ -1179,6 +1327,7 @@ export function stdFor(
     RANGE,
     PERFORMANCE,
     INTL,
+    INTL_PLURALS,
   ]) {
     sections.push({
       index: sections.length,
@@ -1200,6 +1349,8 @@ export function stdFor(
   let noMetering = sections.shift()!;
   let reporting = sections.shift()!;
   let noReporting = sections.shift()!;
+  let diagChannel = sections.shift()!;
+  let noDiagChannel = sections.shift()!;
   let fetching = sections.shift()!;
   let served = sections.shift()!;
   let core = sections.shift()!;
@@ -1258,6 +1409,7 @@ export function stdFor(
   let ranges = sections.shift()!;
   let performances = sections.shift()!;
   let intl = sections.shift()!;
+  let intlPlurals = sections.shift()!;
   // A serverless or edge target's serve answers through its platform, which reads its requests
   // with fetch or from standard input.
   const target = compilation.session.build?.triple ?? "";
@@ -1300,6 +1452,16 @@ export function stdFor(
   const metered = uses(compilation, seen, metering, ["__metricsRender"]);
   // std:sentry's module names __errorsCapture, whose reports go out through fetch.
   const reported = uses(compilation, seen, reporting, ["__errorsCapture"]);
+  // std:diagnostics_channel's module names __diagChannelGet and __diagHasSubscribers.
+  const diagUsed = uses(compilation, seen, diagChannel, [
+    "__diagChannelGet",
+    "__diagHasSubscribers",
+    "__diagUnsubscribeByName",
+  ]);
+  if (diagUsed) {
+    load(compilation, diagChannel);
+    renamed(diagChannel.statements, { kind: "json" });
+  }
   // Shadowing compares JSON bodies as values, read under the name the json section gives them.
   const forwarded =
     httpUsed &&
@@ -1357,7 +1519,10 @@ export function stdFor(
     renamed(fuzzing.statements, { kind: "json" });
   }
   const jsonUsed =
-    fuzzed || forwarded || uses(compilation, seen, json, ["Json", "JSON"]);
+    fuzzed ||
+    forwarded ||
+    diagUsed ||
+    uses(compilation, seen, json, ["Json", "JSON"]);
   const jsonNameUsed = uses(compilation, seen, jsonName, ["Json"]);
   const astUsed = uses(compilation, seen, ast, [
     ...astNames,
@@ -1397,7 +1562,15 @@ export function stdFor(
     compilation,
     seen,
     intl,
-    INTL_MEMBERS.map((m) => memberPath("Intl", m)),
+    INTL_CORE_MEMBERS.map((m) => memberPath("Intl", m)),
+  );
+  const intlPluralsUsed = uses(
+    compilation,
+    seen,
+    intlPlurals,
+    [...INTL_PLURAL_MEMBERS, ...INTL_SEGMENTER_MEMBERS].map((m) =>
+      memberPath("Intl", m),
+    ),
   );
   const dated =
     httpUsed || scheduled || intlUsed || uses(compilation, seen, dates, ["Date"]);
@@ -1439,6 +1612,8 @@ export function stdFor(
   else if (httpUsed) take(compilation, chosen, noMetering);
   if (reported) take(compilation, chosen, reporting);
   else if (httpUsed) take(compilation, chosen, noReporting);
+  if (diagUsed) take(compilation, chosen, diagChannel);
+  else if (httpUsed) take(compilation, chosen, noDiagChannel);
   if (devHostUsed) take(compilation, chosen, devHost);
   if (fetchUsed) take(compilation, chosen, fetching);
   // std:postgres, std:mysql and std:sqlite's code calls __traceQuery.
@@ -1468,6 +1643,7 @@ export function stdFor(
   if (
     bufferUsed ||
     uriUsed ||
+    intlPluralsUsed ||
     uses(compilation, seen, errorClasses, ERROR_CLASS_NAMES)
   )
     take(compilation, chosen, errorClasses);
@@ -1529,9 +1705,23 @@ export function stdFor(
     take(compilation, chosen, weaks);
   if (uses(compilation, seen, ranges, ["range"]))
     take(compilation, chosen, ranges);
-  if (seen.timing && uses(compilation, seen, performances, ["performance"]))
+  if (
+    (seen.timing ||
+      seen.names.has("Performance") ||
+      seen.names.has("PerformanceEntry") ||
+      seen.names.has("PerformanceObserver") ||
+      seen.names.has("PerformanceObserverEntryList")) &&
+    uses(compilation, seen, performances, [
+      "performance",
+      "Performance",
+      "PerformanceEntry",
+      "PerformanceObserver",
+      "PerformanceObserverEntryList",
+    ])
+  )
     take(compilation, chosen, performances);
   if (intlUsed) take(compilation, chosen, intl);
+  if (intlPluralsUsed) take(compilation, chosen, intlPlurals);
   if (scheduled) take(compilation, chosen, scheduling);
   if (fuzzed) take(compilation, chosen, fuzzing);
   if (forwarded) take(compilation, chosen, forwarding);

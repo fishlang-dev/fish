@@ -190,6 +190,8 @@ struct fsh_task {
   fsh_budget *budget;
   // The worker it is kept on once it made a value that must stay on one thread, or -1.
   int64_t home;
+  // Monotonic timestamp when this task was last queued while event-loop delay monitoring was active.
+  int64_t queued_ns;
   char memory[];
 };
 

@@ -38,6 +38,7 @@ import {
   type Fn,
   type Member,
   type Typed,
+  type TypeItem,
 } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
 import { docText } from "./lexer.fsh";
@@ -63,6 +64,11 @@ import { checkManifest, loadManifest, readWorkspace } from "./workspace.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
 import { renameEdits, type Checks } from "./rename.fsh";
+import {
+  willRenameCapability,
+  willRenameWorkspaceEdit,
+  type FileRename,
+} from "./filerename.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { CODES, explain, explainShort } from "./codes.fsh";
 import {
@@ -84,14 +90,16 @@ import {
 import { STD_BASE } from "./std.fsh";
 import { Stuck, stuckFile } from "./stuck.fsh";
 import { suggestion } from "./suggest.fsh";
-import { formatLayouts, layoutsOf } from "./typelayout.fsh";
+import { formatHoverLayouts, layoutsOf } from "./typelayout.fsh";
 import type { Type, Typing } from "./typing.fsh";
 import {
   bodyOf,
   statementsOf,
   type Arenas,
+  type BorrowMarkerKind,
   type ClassId,
   type ClassInfo,
+  type DropKind,
   type InstanceId,
 } from "./arenas.fsh";
 import { walk } from "./nodes.fsh";
@@ -113,6 +121,7 @@ export type Params = {
   code?: string;
   newName?: string;
   query?: string;
+  files?: FileRename[];
   rootUri?: string | null;
   workspaceFolders?: { uri: string }[] | null;
   initializationOptions?: Options;
@@ -134,9 +143,21 @@ export type Params = {
 };
 // What the client turns on and off: in `initialize`'s options, and as the editor's `fsh` settings
 // in `workspace/didChangeConfiguration`. An empty logPath records nothing.
-type Options = { inlayHints?: boolean; codeLens?: boolean; logPath?: string };
+export type BorrowHintsMode = "all" | "mutAndMove" | "off";
+function borrowHintsMode(raw: string | undefined): BorrowHintsMode | undefined {
+  if (raw === "all") return "all";
+  if (raw === "mutAndMove") return "mutAndMove";
+  if (raw === "off") return "off";
+  return undefined;
+}
+type Options = {
+  inlayHints?: boolean;
+  borrowHints?: string;
+  codeLens?: boolean;
+  logPath?: string;
+};
 type Settings = {
-  inlayHints?: { enabled?: boolean };
+  inlayHints?: { enabled?: boolean; borrows?: string };
   codeLens?: { enabled?: boolean };
   lsp?: { logPath?: string };
 };
@@ -811,6 +832,160 @@ export function moveHints(
   return out;
 }
 
+function borrowHint(at: Position, kind: BorrowMarkerKind): Hint {
+  if (kind === "mut")
+    return {
+      position: at,
+      label: "mut",
+      paddingRight: true,
+      tooltip: "lent mutably (Mut)",
+    };
+  if (kind === "move")
+    return {
+      position: at,
+      label: "move",
+      paddingRight: true,
+      tooltip: "moved by value",
+    };
+  return {
+    position: at,
+    label: "ref",
+    paddingRight: true,
+    tooltip: "lent read-only (Ref)",
+  };
+}
+
+// A hint before each non-Copy call argument in `text` within `range`, showing whether it is lent
+// read-only (`ref`), lent mutably (`mut`), or moved (`move`). Deduplicates across generic
+// instances and skips moves already marked by `moveHints`.
+export function borrowHints(
+  checked: Ref<Checked>,
+  sources: Ref<Source[]>,
+  text: string,
+  range: Ref<Range>,
+  mode: BorrowHintsMode = "all",
+): Hint[] {
+  if (mode === "off") return [];
+  let moved = new Set<usize>();
+  for (const instance of compiledOf(checked)) {
+    if (instance.moves === undefined) continue;
+    for (const start of instance.moves!) {
+      const at = here(sources, start);
+      if (at < text.length) moved.add(at);
+    }
+  }
+  let found = new Map<usize, BorrowMarkerKind>();
+  for (const instance of compiledOf(checked)) {
+    if (instance.borrows === undefined) continue;
+    for (const b of instance.borrows!) {
+      if (mode === "mutAndMove" && b.kind === "read") continue;
+      const at = here(sources, b.at);
+      if (at >= text.length) continue;
+      if (b.kind === "move" && moved.has(at)) continue;
+      const prev = found.get(at);
+      if (prev === undefined) {
+        found.set(at, b.kind);
+      } else if (prev !== b.kind) {
+        if (b.kind === "move" || (b.kind === "mut" && prev === "read"))
+          found.set(at, b.kind);
+      }
+    }
+  }
+  let ats = [...found.keys()];
+  ats.sort((a, b) => (a as i64) - (b as i64));
+  let lines = new Lines();
+  let out: Hint[] = [];
+  for (const at of ats) {
+    const place = position(lines, "", text, at);
+    if (!before(range.start, place) || !before(place, range.end)) continue;
+    out.push(borrowHint(place, found.get(at)!));
+  }
+  return out;
+}
+
+function snapToBrace(text: string, at: usize): usize {
+  if (at > 0 && at <= text.length && text.charCodeAt(at - 1) === 125) return at;
+  let i = at;
+  while (i < text.length) {
+    const c = text.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) {
+      i++;
+    } else if (
+      c === 47 &&
+      i + 1 < text.length &&
+      text.charCodeAt(i + 1) === 47
+    ) {
+      i += 2;
+      while (i < text.length && text.charCodeAt(i) !== 10) i++;
+    } else {
+      break;
+    }
+  }
+  return i < text.length && text.charCodeAt(i) === 125 ? i + 1 : at;
+}
+
+function dropHint(at: Position, names: Ref<string[]>, kind: DropKind): Hint {
+  const joined = names.join(", ");
+  const why =
+    kind === "return"
+      ? "dropped on return"
+      : kind === "throw"
+        ? "dropped on throw"
+        : kind === "break"
+          ? "dropped on break"
+          : kind === "continue"
+            ? "dropped on continue"
+            : kind === "overwrite"
+              ? "previous value dropped before assignment"
+              : "dropped at end of scope";
+  return {
+    position: at,
+    label: `drop ${joined}`,
+    paddingLeft: true,
+    tooltip: `${joined}: ${why}`,
+  };
+}
+
+// A hint where live owned (non-Copy, drop-requiring) locals are dropped in `text` within `range`,
+// at scope exits, early returns/throws/jumps, and overwrites.
+export function dropHints(
+  checked: Ref<Checked>,
+  sources: Ref<Source[]>,
+  text: string,
+  range: Ref<Range>,
+): Hint[] {
+  let found = new Map<usize, { kind: DropKind; names: string[] }>();
+  for (const instance of compiledOf(checked)) {
+    if (instance.drops === undefined) continue;
+    for (const d of instance.drops!) {
+      const mapped = here(sources, d.at);
+      if (mapped > text.length) continue;
+      const at = d.kind === "scope" ? snapToBrace(text, mapped) : mapped;
+      if (at > text.length) continue;
+      const prev = found.get(at);
+      if (prev === undefined) {
+        found.set(at, { kind: d.kind, names: [...d.names] });
+      } else {
+        let merged = [...prev!.names];
+        for (const name of d.names)
+          if (!merged.includes(name)) merged.push(name);
+        found.set(at, { kind: prev!.kind, names: merged });
+      }
+    }
+  }
+  let ats = [...found.keys()];
+  ats.sort((a, b) => (a as i64) - (b as i64));
+  let lines = new Lines();
+  let out: Hint[] = [];
+  for (const at of ats) {
+    const place = position(lines, "", text, at);
+    if (!before(range.start, place) || !before(place, range.end)) continue;
+    const entry = found.get(at)!;
+    out.push(dropHint(place, entry.names, entry.kind));
+  }
+  return out;
+}
+
 // Each binding's name in `text`, as LSP's semantic tokens encode them: five numbers per name, its
 // line and start relative to the name before it, its length, its type and its modifiers' bits, by
 // their places in the legend `CAPABILITIES` sends. `mutable` marks a binding that can be assigned
@@ -949,13 +1124,15 @@ function plain(e: Ref<Expr>): boolean {
   ].includes(e.kind);
 }
 
-// The layout of the type `shown` names in the document, as `fishc layout` prints it, in a block
-// to append to a hover; empty when it names no type with a layout, such as a type parameter.
+// The layout, copy, and drop behavior of the type `shown` names in the document, in a block to
+// append to a hover; empty when it names no type with a layout, such as a type parameter.
 // It checks the document again, so it runs only when a hover asks.
 function layoutBlock(path: string, text: string, shown: string): string {
   try {
     return (
-      "\n\n```text\n" + formatLayouts(layoutsOf(path, text, shown)) + "```"
+      "\n\n```text\n" +
+      formatHoverLayouts(layoutsOf(path, text, shown)) +
+      "```"
     );
   } catch (e) {
     return "";
@@ -1249,6 +1426,75 @@ export function callHierarchy(
     );
   }
   return `[${out.join(",")}]`;
+}
+
+// A class or interface as a type hierarchy item, found in the check of the document at `uri`;
+// none for one in std.
+function typeItemOf(
+  lines: Mut<Lines>,
+  index: Ref<Index>,
+  uri: string,
+  path: string,
+  text: string,
+  t: Ref<TypeItem>,
+): Item | undefined {
+  const span = located(
+    lines,
+    path,
+    text,
+    index.files,
+    t.span.start,
+    t.span.end,
+  );
+  const name = located(
+    lines,
+    path,
+    text,
+    index.files,
+    t.decl.start,
+    t.decl.end,
+  );
+  if (span === undefined || name === undefined) return undefined;
+  return {
+    name: t.name,
+    kind: t.kind,
+    uri: span!.uri,
+    range: span!.range,
+    selectionRange: name!.range,
+    data: { uri, start: t.decl.start },
+  };
+}
+
+// The type hierarchy's answers: the class or interface at `offset`, for
+// `textDocument/prepareTypeHierarchy`, or the item's supertypes or subtypes.
+export function typeHierarchy(
+  index: Ref<Index>,
+  uri: string,
+  path: string,
+  text: string,
+  method: string,
+  offset: usize,
+  start: usize,
+): string {
+  let lines = new Lines();
+  if (method === "textDocument/prepareTypeHierarchy") {
+    const t = index.typeAt(offset);
+    const item =
+      t === undefined
+        ? undefined
+        : typeItemOf(lines, index, uri, path, text, t!);
+    return item === undefined ? "null" : JSON.stringify([item!]);
+  }
+  const list =
+    method === "typeHierarchy/supertypes"
+      ? index.supertypesOf(start)
+      : index.subtypesOf(start);
+  let out: Item[] = [];
+  for (const t of list) {
+    const item = typeItemOf(lines, index, uri, path, text, t);
+    if (item !== undefined) out.push(item!);
+  }
+  return JSON.stringify(out);
 }
 
 // The workspace edit renaming what is at `offset` of the first of `held`'s file to `to`, as
@@ -2670,6 +2916,7 @@ const CAPABILITIES = {
   definitionProvider: true,
   referencesProvider: true,
   callHierarchyProvider: true,
+  typeHierarchyProvider: true,
   implementationProvider: true,
   typeDefinitionProvider: true,
   documentHighlightProvider: true,
@@ -2688,6 +2935,11 @@ const CAPABILITIES = {
   signatureHelpProvider: { triggerCharacters: ["(", ","] },
   documentSymbolProvider: true,
   workspaceSymbolProvider: true,
+  workspace: {
+    fileOperations: {
+      willRename: willRenameCapability(),
+    },
+  },
   semanticTokensProvider: {
     legend: {
       tokenTypes: ["variable", "parameter"],
@@ -2751,6 +3003,7 @@ export class Server {
   // Whether inlay hints and code lenses are answered, and whether the client can be asked to ask
   // for them again when either is turned on or off.
   inlayHints: boolean;
+  borrowHints: BorrowHintsMode;
   codeLens: boolean;
   refreshHints: boolean;
   refreshLenses: boolean;
@@ -2782,6 +3035,7 @@ export class Server {
     this.published = new Map<string, Published>();
     this.changed = false;
     this.inlayHints = true;
+    this.borrowHints = "all";
     this.codeLens = true;
     this.refreshHints = false;
     this.refreshLenses = false;
@@ -2801,17 +3055,22 @@ export class Server {
   // changed and it said it can.
   configure(this: Mut<this>, options: Ref<Options>) {
     const hints = options.inlayHints ?? this.inlayHints;
+    const borrows = borrowHintsMode(options.borrowHints) ?? this.borrowHints;
     const lenses = options.codeLens ?? this.codeLens;
     const path = options.logPath;
     if (path !== undefined) {
       const refused = logTo(path!);
       if (refused !== undefined) failed(refused!);
     }
-    if (hints !== this.inlayHints && this.refreshHints)
+    if (
+      (hints !== this.inlayHints || borrows !== this.borrowHints) &&
+      this.refreshHints
+    )
       this.refresh("workspace/inlayHint/refresh");
     if (lenses !== this.codeLens && this.refreshLenses)
       this.refresh("workspace/codeLens/refresh");
     this.inlayHints = hints;
+    this.borrowHints = borrows;
     this.codeLens = lenses;
   }
 
@@ -3055,6 +3314,7 @@ export class Server {
       if (fsh !== undefined)
         this.configure({
           inlayHints: fsh!.inlayHints?.enabled,
+          borrowHints: fsh!.inlayHints?.borrows,
           codeLens: fsh!.codeLens?.enabled,
           logPath: fsh!.lsp?.logPath,
         });
@@ -3253,6 +3513,33 @@ export class Server {
     try {
       const offset = prepare ? offsetOf(held.text, at!) : 0;
       return callHierarchy(
+        held.index[0]!,
+        uri,
+        fileURLToPath(uri),
+        held.text,
+        method,
+        offset,
+        params.item?.data?.start ?? 0,
+      );
+    } catch (e) {
+      return prepare ? "null" : "[]";
+    }
+  }
+
+  // The type hierarchy: an item's supertypes and subtypes are read from the check of the document
+  // it was prepared in.
+  typeHierarchy(this: Mut<this>, method: string, params: Ref<Params>): string {
+    const prepare = method === "textDocument/prepareTypeHierarchy";
+    const uri = prepare
+      ? (params.textDocument?.uri ?? "")
+      : (params.item?.data?.uri ?? "");
+    const at: Ref<Position | undefined> = params.position;
+    if ((prepare && at === undefined) || !this.current(uri))
+      return prepare ? "null" : "[]";
+    const held: Ref<Held> = this.held[this.indexed(uri)]!;
+    try {
+      const offset = prepare ? offsetOf(held.text, at!) : 0;
+      return typeHierarchy(
         held.index[0]!,
         uri,
         fileURLToPath(uri),
@@ -3528,6 +3815,19 @@ export class Server {
         files.set(resolve(path!), t.clone());
     }
     return workspaceSymbols(files, query);
+  }
+
+  // `workspace/willRenameFiles`: rewrites every relative import, re-export, require and
+  // `fish.toml` reference affected by renaming or moving `.fsh` files or directories.
+  willRename(this: Ref<this>, params: Ref<Params>): string {
+    const files: Ref<FileRename[] | undefined> = params.files;
+    if (files === undefined || files!.length === 0) return "null";
+    let open = new Map<string, string>();
+    for (const [u, t] of this.documents) {
+      const p = pathOf(u);
+      if (p !== undefined) open.set(resolve(p!), t.clone());
+    }
+    return willRenameWorkspaceEdit(files!, open, this.roots);
   }
 
   // "Explain" for each diagnostic in the request's range whose code `fishc explain` knows, opening
@@ -3895,6 +4195,21 @@ export class Server {
         range,
       ))
         out.push({ ...m });
+      for (const b of borrowHints(
+        h.kept.checked,
+        h.kept.loaded.sources,
+        h.text,
+        range,
+        this.borrowHints,
+      ))
+        out.push({ ...b });
+      for (const d of dropHints(
+        h.kept.checked,
+        h.kept.loaded.sources,
+        h.text,
+        range,
+      ))
+        out.push({ ...d });
       return { result: JSON.stringify(out) };
     }
     if (method === "textDocument/semanticTokens/full") {
@@ -3936,6 +4251,12 @@ export class Server {
       method === "callHierarchy/outgoingCalls"
     )
       return { result: this.hierarchy(method, params) };
+    if (
+      method === "textDocument/prepareTypeHierarchy" ||
+      method === "typeHierarchy/supertypes" ||
+      method === "typeHierarchy/subtypes"
+    )
+      return { result: this.typeHierarchy(method, params) };
     if (method === "textDocument/documentHighlight")
       return { result: this.highlighted(params) };
     if (method === "textDocument/documentLink")
@@ -3953,6 +4274,8 @@ export class Server {
     }
     if (method === "workspace/symbol")
       return { result: this.symbols(params.query ?? "") };
+    if (method === "workspace/willRenameFiles")
+      return { result: this.willRename(params) };
     if (method === "textDocument/codeAction") return this.actions(params);
     if (method === "codeAction/resolve") return this.resolved(params);
     if (method === "initialize") {

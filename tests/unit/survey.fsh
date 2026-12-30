@@ -365,7 +365,7 @@ test("forms that look alike are told apart", () => {
   countsAre("const b = structuredClone(a);\n", ["structuredClone: 1"]);
   countsAre("const a = JSON.parse(s, revive) as User;\n", ["A8: 1"]);
   countsAre(
-    'import os from "node:os";\nimport { hostname } from "os";\nimport { networkInterfaces } from "os";\n',
+    'import os from "node:os";\nimport { hostname } from "os";\nimport { tmpDir } from "os";\n',
     ["nodeBuiltins: 1"],
   );
   countsAre('export { hostname } from "node:os";\nexport * from "os";\n', []);
@@ -1003,7 +1003,7 @@ test("imports wait on other files or Node built-ins by how they are written, and
     ["b.ts", 'import { z } from "zod";\nimport y from "@s/y";\n'],
     [
       "c.ts",
-      'import tty from "node:tty";\nimport crypto = require("crypto");\n',
+      'import { connect } from "node:tls";\nimport crypto = require("crypto");\n',
     ],
     ["d.ts", 'import * as m from "./x";\n'],
     [
@@ -1013,7 +1013,7 @@ test("imports wait on other files or Node built-ins by how they are written, and
   ]);
   same(
     features(first),
-    '[[],[],["Terminal detection and styled text"],[],[]]',
+    '[[],[],["node:tls"],[],[]]',
     "relative, npm and built-in imports",
   );
   done(first);
@@ -1074,7 +1074,7 @@ test("the ranking waits on what replaces each package a file imports, or on the 
         .filter((f) => f.file.endsWith(".ts"))
         .map((f) => f.packages.clone()),
     ),
-    '[["commander","express"],["mongoose"],["left-pad","@acme/rpc"],["nodemailer","cors"]]',
+    '[["commander"],["mongoose"],["left-pad","@acme/rpc"],["nodemailer","cors"]]',
     "the packages",
   );
   const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
@@ -2264,13 +2264,13 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
   const dir = project([
     [
       "a.ts",
-      'import { isatty } from "node:tty";\nimport { EventEmitter } from "node:events";\n',
+      'import { request } from "node:https";\nimport { EventEmitter } from "node:events";\n',
     ],
     ["b.ts", 'import { setTimeout } from "node:timers/promises";\n'],
-    ["c.ts", 'import vm from "vm";\nimport d = require("tty");\n'],
+    ["c.ts", 'import vm from "vm";\nimport d = require("https");\n'],
     [
       "plan.md",
-      "- [ ] 1. **Terminal detection and styled text**\n- [ ] 2. **EventTarget and EventEmitter**\n",
+      "- [ ] 1. **node:http server shim**\n- [ ] 2. **EventTarget and EventEmitter**\n",
     ],
   ]);
   // `timers/promises` is std's own, so b.ts waits on nothing.
@@ -2280,14 +2280,14 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
         .filter((f) => f.file.endsWith(".ts"))
         .map((f) => featuresOf(f)),
     ),
-    '[["EventTarget and EventEmitter","Terminal detection and styled text"],[],["Node built-ins","Terminal detection and styled text"]]',
+    '[["EventTarget and EventEmitter","node:http server shim"],[],["Node built-ins","node:http server shim"]]',
     "the features",
   );
   const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
   list(
     r.curve.steps.map((s) => `${planShown(s)} ${s.rules.join(",")}`),
     [
-      "Terminal detection and styled text: 1 false nodeBuiltins",
+      "node:http server shim: 1 false nodeBuiltins",
       // Each frees one 2-line file, so the tie goes by name.
       "EventTarget and EventEmitter: 2 false nodeBuiltins",
       "Node built-ins: null nodeBuiltins",
@@ -2299,12 +2299,12 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
     s.waiting[rule(s, "nodeBuiltins", true)]!.examples.map(
       (e) => e.module ?? "undefined",
     ).join(", "),
-    "tty, events, vm",
+    "https, events, vm",
     "the modules",
   );
   done(dir);
   const second = project([
-    ["a.ts", 'export * from "zlib";\nexport { isatty } from "node:tty";\n'],
+    ["a.ts", 'export * from "zlib";\nexport { connect } from "node:tls";\n'],
     [
       "b.ts",
       'import { test } from "node:test";\nimport http from "node:http";\nimport { Console } from "console";\n',
@@ -2313,7 +2313,7 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
   ]);
   same(
     features(second),
-    '[["Terminal detection and styled text"],["Jest-style test API","The rest of console"],[]]',
+    '[["node:tls"],["Jest-style test API","The rest of console"],[]]',
     "re-exports and other built-ins",
   );
   assert(scanFiles(second)[2]!.findings.length === 0, "c.ts has findings");
@@ -2328,8 +2328,7 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
   ]);
   same(features(zlib), "[[],[]]", "zlib");
   done(zlib);
-  // The global URL and URLSearchParams are std's, but Fish's url module has only the file URL
-  // functions, so importing URL from it is refused; querystring is std's.
+  // Global URL, URLSearchParams and URLPattern are also exported from node:url; querystring is std's.
   const url = project([
     [
       "a.ts",
@@ -2337,15 +2336,15 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
     ],
     [
       "b.ts",
-      'import { URL } from "node:url";\nimport qs from "querystring";\n',
+      'import { URL, URLSearchParams, URLPattern } from "node:url";\nimport qs from "querystring";\n',
     ],
   ]);
-  same(features(url), '[[],["Node built-ins"]]', "url");
+  same(features(url), "[[],[]]", "url");
   list(
     builtinsOf(survey(url)),
     [
-      "url 1 std:url, for fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode false",
       "querystring 0 std:querystring, for parse, stringify, escape and unescape false",
+      "url 0 std:url, for URL, URLSearchParams, URLPattern, parse, parseWithQuery, format, resolve, Url, fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode false",
     ],
     "the built-ins",
   );
@@ -2364,7 +2363,7 @@ test("child_process's sync calls and spawn are std's", () => {
   list(
     builtinsOf(survey(dir)),
     [
-      "child_process 0 std:child_process, for spawn, spawnSync, execFileSync and execSync false",
+      "child_process 0 std:child_process, for spawn, spawnSync, exec, execFile, execFileSync and execSync false",
     ],
     "the built-ins",
   );
@@ -2375,9 +2374,9 @@ test("the report lists each Node built-in with its files and what replaces it", 
   const dir = project([
     [
       "a.ts",
-      'import { isatty } from "node:tty";\nimport { EventEmitter } from "node:events";\n',
+      'import { connect } from "node:tls";\nimport { EventEmitter } from "node:events";\n',
     ],
-    ["b.ts", 'import tty from "node:tty";\nimport http from "node:http";\n'],
+    ["b.ts", 'import { connect } from "node:tls";\nimport http from "node:http";\n'],
     [
       "c.ts",
       'import vm from "vm";\nimport { createServer } from "node:net";\nimport { createSocket } from "node:dgram";\n',
@@ -2387,22 +2386,22 @@ test("the report lists each Node built-in with its files and what replaces it", 
   list(
     builtinsOf(r),
     [
-      "tty 2 Terminal detection and styled text true",
-      "dgram 1 UdpSocket false",
+      "tls 2 node:tls true",
       "events 1 EventTarget and EventEmitter true",
-      "net 1 std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream false",
       "vm 1",
+      "dgram 0 std:dgram, for createSocket and Socket over UdpSocket false",
       "http 0 std:http, for createServer with writeHead, setHeader, write and end, and listen, close and address false",
+      "net 0 std:net, for createServer, Server, connect, createConnection, Socket, BlockList, isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream false",
     ],
     "the built-ins",
   );
   const text = formatReport(r);
   for (const line of [
-    "  tty                 2 files  planned: Terminal detection and styled text",
-    "  dgram               1 file   in std: UdpSocket",
+    "  tls                 2 files  planned: node:tls",
+    "  dgram               1 file   in std: std:dgram, for createSocket and Socket over UdpSocket",
     "  http                1 file   in std: std:http, for createServer with writeHead, setHeader, write and end, and listen, close and address",
     "  vm                  1 file   nothing planned",
-    "  net                 1 file   in std: std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream",
+    "  net                 1 file   in std: std:net, for createServer, Server, connect, createConnection, Socket, BlockList, isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream",
   ])
     assert(text.includes(line), `missing ${line} in:\n${text}`);
   const out = cli(["survey", dir, "--json"]).out;
@@ -2454,15 +2453,16 @@ test("node:fs, fs/promises and util are std, and a util member std lacks waits o
   done(dir);
 });
 
-test("node:dns/promises' lookup is std; another member waits on Node built-ins", () => {
+test("node:dns and node:dns/promises record queries are std; another member waits on Node built-ins", () => {
   const dir = project([
     [
       "a.ts",
-      'import { lookup } from "node:dns/promises";\nlookup("x", { all: true });\n',
+      'import { lookup, resolve4, resolveMx, Resolver } from "node:dns/promises";\nlookup("x", { all: true });\n',
     ],
-    ["b.ts", 'import { resolveMx } from "dns/promises";\n'],
+    ["b.ts", 'import { resolveCname, resolveTxt } from "node:dns";\n'],
+    ["c.ts", 'import { resolveNaptr } from "dns/promises";\n'],
   ]);
-  same(features(dir), '[[],["Node built-ins"]]', "the features");
+  same(features(dir), '[[],[],["Node built-ins"]]', "the features");
   done(dir);
 });
 
@@ -2492,17 +2492,17 @@ test("each fs, fs/promises, path, util and os member std lacks waits on its own 
   const dir = project([
     [
       "a.ts",
-      'import { watchFile, readFileSync, createReadStream } from "node:fs";\nimport { opendir } from "fs/promises";\n',
+      'import { watchFile, readFileSync, unwatchFile } from "node:fs";\nimport { statfs } from "fs/promises";\n',
     ],
     [
       "b.ts",
-      'import path from "node:path";\nimport * as os from "os";\nexport const p = path.posix.join("a") + path.join("b") + os.networkInterfaces();\n',
+      'import path from "node:path";\nimport * as os from "os";\nexport const p = path.posix.join("a") + path.join("b") + os.tmpDir();\n',
     ],
     ["c.ts", 'import { callbackify, inspect } from "util";\n'],
   ]);
   same(
     features(dir),
-    '[["fs.createReadStream","fs.watchFile","fs/promises.opendir"],["os.networkInterfaces","path.posix, sep and delimiter"],["util.callbackify"]]',
+    '[["fs.unwatchFile","fs.watchFile","fs/promises.statfs"],["os.tmpDir","path.posix, sep and delimiter"],["util.callbackify"]]',
     "the features",
   );
   same(
@@ -2514,7 +2514,7 @@ test("each fs, fs/promises, path, util and os member std lacks waits on its own 
   const a = r.find((x) => x.file === "a.ts")!;
   same(
     a.blockers.map((b) => `${b.name} ${b.count}`).join(", "),
-    "fs.createReadStream 1, fs.watchFile 1, fs/promises.opendir 1",
+    "fs.unwatchFile 1, fs.watchFile 1, fs/promises.statfs 1",
     "the blockers",
   );
   const all = survey(dir).builtins;
@@ -2620,13 +2620,13 @@ test("randomUUIDv7, from crypto or Bun, and the ulid package port to std", () =>
   done(dir);
 });
 
-test("AsyncLocalStorage makes async_hooks imports of it portable, and only of it", () => {
+test("AsyncLocalStorage and AsyncResource make async_hooks imports of them portable, while createHook stays non-portable", () => {
   const dir = project([
     [
       "a.ts",
-      'import { AsyncLocalStorage } from "node:async_hooks";\nexport const als = new AsyncLocalStorage<string>();\n',
+      'import { AsyncLocalStorage, AsyncResource, executionAsyncId, triggerAsyncId } from "node:async_hooks";\nexport const als = new AsyncLocalStorage<string>();\nexport const res = new AsyncResource("job");\nexport const ids = [executionAsyncId(), triggerAsyncId()];\n',
     ],
-    ["b.ts", 'import { AsyncResource } from "async_hooks";\n'],
+    ["b.ts", 'import { createHook } from "async_hooks";\n'],
   ]);
   same(
     JSON.stringify(
@@ -2685,7 +2685,7 @@ test("randomBytes gives a Buffer, so Buffer methods called on it port", () => {
       "b.ts",
       'import crypto from "crypto";\nexport const b = crypto.randomBytes(8).readUInt32BE(0) + crypto.randomUUID().length;\n',
     ],
-    ["c.ts", 'import { randomBytes, createCipheriv } from "crypto";\n'],
+    ["c.ts", 'import { randomBytes, createDiffieHellman } from "crypto";\n'],
   ]);
   same(features(dir), '[[],[],["Node built-ins"]]', "the features");
   const all = survey(dir).builtins;
@@ -2728,7 +2728,7 @@ test("node:assert ports for its default export, ok and its comparisons, and its 
           )
           .join(", ")
       : "none",
-    "assert std:assert, for the default export, ok, equal, notEqual, strictEqual, deepStrictEqual and throws",
+    "assert std:assert, for the default export, ok, equal, notEqual, strictEqual, deepStrictEqual, throws, doesNotThrow, rejects, doesNotReject, match, doesNotMatch and fail",
     "the built-ins",
   );
   done(dir);
@@ -2738,7 +2738,7 @@ test("crypto names std lacks still wait when randomBytes beside them ports", () 
   const a = project([
     [
       "a.ts",
-      'import { randomBytes, createCipheriv } from "node:crypto";\nconsole.log(randomBytes(4), createCipheriv);\n',
+      'import { randomBytes, createDiffieHellman } from "node:crypto";\nconsole.log(randomBytes(4), createDiffieHellman);\n',
     ],
   ]);
   const b = project([
@@ -2750,7 +2750,7 @@ test("crypto names std lacks still wait when randomBytes beside them ports", () 
   const c = project([
     [
       "c.ts",
-      'import crypto from "crypto";\nconsole.log(crypto.randomBytes(4), crypto.createCipheriv, crypto.randomUUID());\n',
+      'import crypto from "crypto";\nconsole.log(crypto.randomBytes(4), crypto.createDiffieHellman, crypto.randomUUID());\n',
     ],
   ]);
   for (const dir of [a, c]) {

@@ -1,3 +1,13 @@
+import {
+  __bytesOf,
+  __decodeText,
+  __encodeBytes,
+  __keyBytesOf,
+  randomBytes,
+  SecretKeyObject,
+  type CryptoEncoding,
+} from "./crypto.fsh";
+
 declare function fsh_rt_crypto_aead(
   which: i64,
   seal: i64,
@@ -55,8 +65,8 @@ export function encrypt(
   aad: string | u8[] = "",
 ): u8[] {
   aeadKey("encrypt", algorithm, key);
-  const plain = bytesOf(data);
-  const extra = bytesOf(aad);
+  const plain = __bytesOf(data);
+  const extra = __bytesOf(aad);
   const length = plain.length as i64;
   const aadLength = extra.length as i64;
   let out = randomBytes(12);
@@ -98,7 +108,7 @@ export function decrypt(
         String(sealed.length) +
         " bytes, shorter than a nonce and a tag; it wasn't made by encrypt",
     );
-  const extra = bytesOf(aad);
+  const extra = __bytesOf(aad);
   const aadLength = extra.length as i64;
   const a = oneOrMore(extra);
   const length = (sealed.length as i64) - 28;
@@ -122,6 +132,343 @@ export function decrypt(
       "the data doesn't authenticate: the key, algorithm or associated data differ from encrypt's, or the data was changed",
     );
   return length === 0 ? [] : out;
+}
+
+function normalizeAeadAlgorithm(algorithm: string): i64 throws Error {
+  const norm = algorithm.toLowerCase();
+  if (norm === "aes-256-gcm") return 0;
+  if (norm === "chacha20-poly1305") return 1;
+  throw new Error(
+    "Unsupported cipher algorithm '" +
+      algorithm +
+      "'; supported algorithms are 'aes-256-gcm' and 'chacha20-poly1305'",
+  );
+}
+
+function validateAeadParams(
+  name: string,
+  algorithm: string,
+  key: Ref<u8[]>,
+  iv: Ref<u8[]>,
+  authTagLength?: i64,
+): i64 throws Error {
+  const which = normalizeAeadAlgorithm(algorithm);
+  if (key.length !== 32) {
+    throw new Error(
+      name +
+        " requires a 32-byte key for " +
+        algorithm.toLowerCase() +
+        ", got " +
+        String(key.length) +
+        " bytes",
+    );
+  }
+  if (iv.length !== 12) {
+    throw new Error(
+      name +
+        " requires a 12-byte IV for " +
+        algorithm.toLowerCase() +
+        ", got " +
+        String(iv.length) +
+        " bytes",
+    );
+  }
+  if (authTagLength !== undefined && authTagLength !== 16) {
+    throw new Error(
+      name +
+        " requires a 16-byte authTagLength for " +
+        algorithm.toLowerCase() +
+        ", got " +
+        String(authTagLength),
+    );
+  }
+  return which;
+}
+
+// Node's CipherGCM for AES-256-GCM and ChaCha20-Poly1305 over fsh_rt_crypto_aead.
+// Buffers plaintext across update() calls and seals with a 16-byte auth tag on final().
+export class CipherGCM {
+  #which: i64;
+  #algorithm: string;
+  #key: u8[];
+  #iv: u8[];
+  #aad: u8[];
+  #plain: u8[];
+  #tag: u8[] | null;
+  #started: boolean;
+  #finalized: boolean;
+
+  constructor(
+    algorithm: string,
+    key: string | u8[] | SecretKeyObject,
+    iv: string | u8[],
+    options?: { authTagLength?: i64 },
+  ) throws Error {
+    const keyBytes = __keyBytesOf(key);
+    const ivBytes = __bytesOf(iv);
+    this.#which = validateAeadParams(
+      "createCipheriv",
+      algorithm,
+      keyBytes,
+      ivBytes,
+      options?.authTagLength,
+    );
+    this.#algorithm = algorithm.toLowerCase();
+    this.#key = keyBytes;
+    this.#iv = ivBytes;
+    this.#aad = [];
+    this.#plain = [];
+    this.#tag = null;
+    this.#started = false;
+    this.#finalized = false;
+  }
+
+  setAAD(
+    this: Mut<this>,
+    buffer: string | u8[],
+    options?: { encoding?: CryptoEncoding; plaintextLength?: i64 },
+  ): Mut<this> throws Error {
+    if (this.#started || this.#finalized)
+      throw new Error("CipherGCM: setAAD() must be called before update() and final()");
+    const enc = options?.encoding;
+    const bytes = enc !== undefined ? __bytesOf(buffer, enc) : __bytesOf(buffer);
+    for (const b of bytes) this.#aad.push(b);
+    return this;
+  }
+
+  update(
+    this: Mut<this>,
+    data: string | u8[],
+    inputEncoding?: CryptoEncoding,
+  ): Buffer throws Error;
+  update(
+    this: Mut<this>,
+    data: string | u8[],
+    inputEncoding: CryptoEncoding | undefined,
+    outputEncoding: CryptoEncoding,
+  ): string throws Error;
+  update(
+    this: Mut<this>,
+    data: string | u8[],
+    inputEncoding?: CryptoEncoding,
+    outputEncoding?: CryptoEncoding,
+  ): Buffer | string throws Error {
+    if (this.#finalized)
+      throw new Error("CipherGCM: cannot call update() after final()");
+    this.#started = true;
+    const bytes = __bytesOf(data, inputEncoding);
+    for (const b of bytes) this.#plain.push(b);
+    const outEnc = outputEncoding;
+    if (outEnc === null) return [];
+    return "";
+  }
+
+  final(this: Mut<this>): Buffer throws Error;
+  final(this: Mut<this>, outputEncoding: CryptoEncoding): string throws Error;
+  final(
+    this: Mut<this>,
+    outputEncoding?: CryptoEncoding,
+  ): Buffer | string throws Error {
+    if (this.#finalized)
+      throw new Error("CipherGCM: final() has already been called");
+    this.#finalized = true;
+    const length = this.#plain.length as i64;
+    const aadLength = this.#aad.length as i64;
+    let sealed: u8[] = new Array(length + 16).fill(0 as u8);
+    const p = oneOrMore(this.#plain.clone());
+    const a = oneOrMore(this.#aad.clone());
+    const ok = unsafe {
+      fsh_rt_crypto_aead(
+        this.#which,
+        1,
+        ptrOf(this.#key[0]),
+        ptrOf(this.#iv[0]),
+        ptrOf(a[0]),
+        aadLength,
+        ptrOf(p[0]),
+        length,
+        mutPtrOf(sealed[0]),
+      )
+    };
+    if (ok === -2) aeadMissing("createCipheriv");
+    if (ok !== 1)
+      throw new Error("OpenSSL failed to encrypt with " + this.#algorithm);
+    const ciphertext = sealed.slice(0, length);
+    this.#tag = sealed.slice(length, length + 16);
+    const outEnc = outputEncoding;
+    if (outEnc === null) return ciphertext;
+    return __encodeBytes(ciphertext, outEnc);
+  }
+
+  getAuthTag(): Buffer throws Error {
+    const tag: Ref<u8[] | null> = this.#tag;
+    if (!this.#finalized || tag === null)
+      throw new Error("CipherGCM: getAuthTag() can only be called after final()");
+    return tag.clone();
+  }
+}
+
+// Node's DecipherGCM for AES-256-GCM and ChaCha20-Poly1305 over fsh_rt_crypto_aead.
+// Buffers ciphertext until final() so unauthenticated plaintext is never released.
+export class DecipherGCM {
+  #which: i64;
+  #algorithm: string;
+  #key: u8[];
+  #iv: u8[];
+  #aad: u8[];
+  #cipher: u8[];
+  #tag: u8[] | null;
+  #started: boolean;
+  #finalized: boolean;
+
+  constructor(
+    algorithm: string,
+    key: string | u8[] | SecretKeyObject,
+    iv: string | u8[],
+    options?: { authTagLength?: i64 },
+  ) throws Error {
+    const keyBytes = __keyBytesOf(key);
+    const ivBytes = __bytesOf(iv);
+    this.#which = validateAeadParams(
+      "createDecipheriv",
+      algorithm,
+      keyBytes,
+      ivBytes,
+      options?.authTagLength,
+    );
+    this.#algorithm = algorithm.toLowerCase();
+    this.#key = keyBytes;
+    this.#iv = ivBytes;
+    this.#aad = [];
+    this.#cipher = [];
+    this.#tag = null;
+    this.#started = false;
+    this.#finalized = false;
+  }
+
+  setAAD(
+    this: Mut<this>,
+    buffer: string | u8[],
+    options?: { encoding?: CryptoEncoding; plaintextLength?: i64 },
+  ): Mut<this> throws Error {
+    if (this.#started || this.#finalized)
+      throw new Error("DecipherGCM: setAAD() must be called before update() and final()");
+    const enc = options?.encoding;
+    const bytes = enc !== undefined ? __bytesOf(buffer, enc) : __bytesOf(buffer);
+    for (const b of bytes) this.#aad.push(b);
+    return this;
+  }
+
+  setAuthTag(
+    this: Mut<this>,
+    tag: string | u8[],
+    encoding?: CryptoEncoding,
+  ): Mut<this> throws Error {
+    if (this.#finalized)
+      throw new Error("DecipherGCM: cannot call setAuthTag() after final()");
+    const bytes = __bytesOf(tag, encoding);
+    if (bytes.length !== 16)
+      throw new Error(
+        "DecipherGCM: auth tag must be 16 bytes for " +
+          this.#algorithm +
+          ", got " +
+          String(bytes.length) +
+          " bytes",
+      );
+    this.#tag = bytes;
+    return this;
+  }
+
+  update(
+    this: Mut<this>,
+    data: string | u8[],
+    inputEncoding?: CryptoEncoding,
+  ): Buffer throws Error;
+  update(
+    this: Mut<this>,
+    data: string | u8[],
+    inputEncoding: CryptoEncoding | undefined,
+    outputEncoding: CryptoEncoding,
+  ): string throws Error;
+  update(
+    this: Mut<this>,
+    data: string | u8[],
+    inputEncoding?: CryptoEncoding,
+    outputEncoding?: CryptoEncoding,
+  ): Buffer | string throws Error {
+    if (this.#finalized)
+      throw new Error("DecipherGCM: cannot call update() after final()");
+    this.#started = true;
+    const bytes = __bytesOf(data, inputEncoding);
+    for (const b of bytes) this.#cipher.push(b);
+    const outEnc = outputEncoding;
+    if (outEnc === null) return [];
+    return "";
+  }
+
+  final(this: Mut<this>): Buffer throws DecryptError;
+  final(this: Mut<this>, outputEncoding: CryptoEncoding): string throws DecryptError;
+  final(
+    this: Mut<this>,
+    outputEncoding?: CryptoEncoding,
+  ): Buffer | string throws DecryptError {
+    if (this.#finalized)
+      throw new DecryptError("DecipherGCM: final() has already been called");
+    this.#finalized = true;
+    const tag: Ref<u8[] | null> = this.#tag;
+    if (tag === null)
+      throw new DecryptError(
+        "Unsupported state or unable to authenticate data: auth tag not set",
+      );
+    const length = this.#cipher.length as i64;
+    const aadLength = this.#aad.length as i64;
+    let combined: u8[] = [];
+    combined.reserve(length + 16);
+    for (const b of this.#cipher) combined.push(b);
+    for (const b of tag) combined.push(b);
+    const a = oneOrMore(this.#aad.clone());
+    let out: u8[] = new Array(length === 0 ? 1 : length).fill(0 as u8);
+    const ok = unsafe {
+      fsh_rt_crypto_aead(
+        this.#which,
+        0,
+        ptrOf(this.#key[0]),
+        ptrOf(this.#iv[0]),
+        ptrOf(a[0]),
+        aadLength,
+        ptrOf(combined[0]),
+        length,
+        mutPtrOf(out[0]),
+      )
+    };
+    if (ok === -2) aeadMissing("createDecipheriv");
+    if (ok !== 1)
+      throw new DecryptError(
+        "Unsupported state or unable to authenticate data",
+      );
+    const plain: u8[] = length === 0 ? [] : out;
+    const outEnc = outputEncoding;
+    if (outEnc === null) return plain;
+    return __encodeBytes(plain, outEnc);
+  }
+}
+
+export function createCipheriv(
+  algorithm: string,
+  key: string | u8[] | SecretKeyObject,
+  iv: string | u8[],
+  options?: { authTagLength?: i64 },
+): CipherGCM throws Error {
+  return new CipherGCM(algorithm, key, iv, options);
+}
+
+export function createDecipheriv(
+  algorithm: string,
+  key: string | u8[] | SecretKeyObject,
+  iv: string | u8[],
+  options?: { authTagLength?: i64 },
+): DecipherGCM throws Error {
+  return new DecipherGCM(algorithm, key, iv, options);
 }
 
 declare function fsh_rt_crypto_key(
@@ -258,7 +605,7 @@ const KEY_TYPES: KeyType[] = ["ed25519", "ec"];
 // A new key pair: "ed25519", or "ec" on the P-256 curve, which Node also names prime256v1.
 export function generateKeyPairSync(
   type: KeyType,
-  options?: { namedCurve: string },
+  options?: { namedCurve?: string },
 ): { publicKey: KeyObject; privateKey: KeyObject } {
   const curve = options?.namedCurve ?? "";
   assert(
@@ -275,6 +622,26 @@ export function generateKeyPairSync(
     publicKey: new KeyObject("public", type, textOf(pub)),
     privateKey: new KeyObject("private", type, textOf(pem)),
   };
+}
+
+// Asynchronous key pair generation on the blocking pool, matching Node's crypto.generateKeyPair.
+export async function generateKeyPair(
+  type: KeyType,
+  options?: { namedCurve?: string },
+): Promise<{ publicKey: KeyObject; privateKey: KeyObject }> {
+  const curve = options?.namedCurve ?? "";
+  assert(
+    type === "ed25519" || curve === "P-256" || curve === "prime256v1",
+    'generateKeyPair makes EC keys on P-256 only; give { namedCurve: "P-256" }, not \'' +
+      curve +
+      "'",
+  );
+  const pair = await spawnBlocking(() =>
+    type === "ed25519"
+      ? generateKeyPairSync("ed25519")
+      : generateKeyPairSync("ec", { namedCurve: curve }),
+  );
+  return pair;
 }
 
 function jwkPart(name: string, part: string | undefined): u8[] throws KeyError {
@@ -412,7 +779,7 @@ export function sign(
     "sign takes a private key, and this one is public",
   );
   const pem = new TextEncoder().encode(key.__pem());
-  const plain = bytesOf(data);
+  const plain = __bytesOf(data);
   const p = oneOrMore(plain.clone());
   let out: u8[] = new Array(80).fill(0 as u8);
   const n = unsafe {
@@ -448,7 +815,7 @@ export function verify(
           keyCall("verify", 2, 0, true, new TextEncoder().encode(key.__pem()))!,
         );
   const pem = new TextEncoder().encode(pub);
-  const plain = bytesOf(data);
+  const plain = __bytesOf(data);
   const p = oneOrMore(plain.clone());
   const s = oneOrMore(signature.clone());
   const ok = unsafe {
@@ -463,6 +830,103 @@ export function verify(
   };
   if (ok === -2) keyMissing("verify");
   return ok === 1;
+}
+
+// Node's Sign class for streaming ECDSA P-256 over SHA-256 signatures.
+export class Sign {
+  #chunks: u8[];
+  #finalized: boolean;
+
+  constructor(algorithm: string) {
+    const norm = algorithm.toLowerCase();
+    assert(
+      norm === "sha256" || norm === "ecdsa-with-sha256",
+      "Sign only supports 'sha256' (for P-256 ECDSA keys), not '" +
+        algorithm +
+        "'",
+    );
+    this.#chunks = [];
+    this.#finalized = false;
+  }
+
+  update(
+    this: Mut<this>,
+    data: string | u8[],
+    inputEncoding?: CryptoEncoding,
+  ): Mut<this> {
+    assert(!this.#finalized, "Sign: cannot call update() after sign()");
+    const bytes = __bytesOf(data, inputEncoding);
+    for (const b of bytes) this.#chunks.push(b);
+    return this;
+  }
+
+  sign(this: Mut<this>, key: Ref<KeyObject>): Buffer;
+  sign(
+    this: Mut<this>,
+    key: Ref<KeyObject>,
+    outputEncoding: CryptoEncoding,
+  ): string;
+  sign(
+    this: Mut<this>,
+    key: Ref<KeyObject>,
+    outputEncoding?: CryptoEncoding,
+  ): Buffer | string {
+    assert(!this.#finalized, "Sign: sign() has already been called");
+    this.#finalized = true;
+    const sig = sign("sha256", this.#chunks.clone(), key);
+    const enc = outputEncoding;
+    if (enc === null) return sig;
+    return __encodeBytes(sig, enc);
+  }
+}
+
+// Node's Verify class for streaming ECDSA P-256 over SHA-256 verification.
+export class Verify {
+  #chunks: u8[];
+  #finalized: boolean;
+
+  constructor(algorithm: string) {
+    const norm = algorithm.toLowerCase();
+    assert(
+      norm === "sha256" || norm === "ecdsa-with-sha256",
+      "Verify only supports 'sha256' (for P-256 ECDSA keys), not '" +
+        algorithm +
+        "'",
+    );
+    this.#chunks = [];
+    this.#finalized = false;
+  }
+
+  update(
+    this: Mut<this>,
+    data: string | u8[],
+    inputEncoding?: CryptoEncoding,
+  ): Mut<this> {
+    assert(!this.#finalized, "Verify: cannot call update() after verify()");
+    const bytes = __bytesOf(data, inputEncoding);
+    for (const b of bytes) this.#chunks.push(b);
+    return this;
+  }
+
+  verify(
+    this: Mut<this>,
+    key: Ref<KeyObject>,
+    signature: string | u8[],
+    signatureEncoding?: CryptoEncoding,
+  ): boolean {
+    assert(!this.#finalized, "Verify: verify() has already been called");
+    this.#finalized = true;
+    const sigBytes = __bytesOf(signature, signatureEncoding);
+    return verify("sha256", this.#chunks.clone(), key, sigBytes);
+  }
+}
+
+export function createSign(algorithm: string): Sign {
+  return new Sign(algorithm);
+}
+
+export function createVerify(algorithm: string): Verify {
+  return new Verify(algorithm);
 }
 
 declare function fsh_rt_crypto_derive(
@@ -545,8 +1009,8 @@ function pbkdf2Of(
     "pbkdf2",
     0,
     digest,
-    bytesOf(password),
-    bytesOf(salt),
+    __bytesOf(password),
+    __bytesOf(salt),
     none,
     iterations,
     keylen,
@@ -570,7 +1034,7 @@ function hkdfOf(
       " bytes, 255 times the digest's size, not " +
       String(keylen),
   );
-  const extra = bytesOf(info);
+  const extra = __bytesOf(info);
   assert(
     extra.length <= 1024,
     "RangeError: hkdf takes info of at most 1024 bytes, not " +
@@ -580,8 +1044,8 @@ function hkdfOf(
     "hkdf",
     1,
     digest,
-    bytesOf(ikm),
-    bytesOf(salt),
+    __bytesOf(ikm),
+    __bytesOf(salt),
     extra,
     0,
     keylen,

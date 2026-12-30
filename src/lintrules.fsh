@@ -235,6 +235,16 @@ using closing = new Closing(file);`,
     fixed: `function twice(x: i64) { return x * 2; }`,
   },
   {
+    id: "G14",
+    kind: "guided",
+    title: "child_process exec runs a shell command; prefer execFile",
+    text: `'exec' passes its command string to the platform shell, which interprets metacharacters, quoting and pipelines and risks shell injection when values are interpolated. Use 'execFile(file, args)' to run the executable directly with an argument array, or put '// fish-ignore-next-line G14' above the call when shell syntax is intended.`,
+    example: `import { exec } from "node:child_process";
+const { stdout } = await exec(\`git log -n \${count}\`);`,
+    fixed: `import { execFile } from "node:child_process";
+const { stdout } = await execFile("git", ["log", "-n", \`\${count}\`]);`,
+  },
+  {
     id: "R1",
     kind: "reject",
     title: "eval and new Function",

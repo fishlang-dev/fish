@@ -39,10 +39,10 @@ function main() {
   console.log(hostname(), os.hostname().length > 0);
 }
 // case: os_unknown_member
-// error: 'std:os' has no export named 'networkInterfaces'; it has 'hostname', 'tmpdir'
+// error: 'std:os' has no export named 'nope'; it has 'hostname', 'tmpdir'
 import os from "node:os";
 function main() {
-  console.log(os.networkInterfaces());
+  console.log(os.nope());
 }
 // case: os_unknown_import
 // error: 'std:os' has no export named 'nope'

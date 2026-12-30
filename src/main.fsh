@@ -30,6 +30,11 @@ import {
   namesText,
   plainName,
 } from "./demangle.fsh";
+import {
+  formatCrashJson,
+  formatCrashText,
+  symbolicateCrash,
+} from "./crash.fsh";
 import { analyze, expanded, sourced } from "./analysis.fsh";
 import {
   buildFor,
@@ -210,6 +215,8 @@ import {
   WASM_NATIVE,
   ZLIB_NATIVE,
   ZONES_NATIVE,
+  ZSTD_NATIVE,
+  zstdStub,
 } from "./native.fsh";
 import { objectOf } from "./macho.fsh";
 import { evaluate } from "./eval.fsh";
@@ -241,6 +248,7 @@ import {
   findFuzzerClang,
   findImageCodecs,
   findOpenSsl,
+  findZstd,
   fuzzerTarget,
   hostTarget,
   hostTriple,
@@ -287,6 +295,25 @@ import {
   type SandboxOs,
 } from "./sandbox.fsh";
 import { planAll, queriesOf, type PlannedQuery } from "./dbcheck.fsh";
+import {
+  cancelWorkflow,
+  formatCancelJson,
+  formatCancelText,
+  formatListJson,
+  formatListText,
+  formatRetryJson,
+  formatRetryText,
+  formatShowJson,
+  formatShowText,
+  listWorkflows,
+  retryWorkflow,
+  showWorkflow,
+} from "./durable_cli.fsh";
+import {
+  extractI18nCatalogs,
+  formatExtractJson,
+  formatExtractText,
+} from "./i18n.fsh";
 import {
   commandNamed,
   completionScript,
@@ -346,6 +373,7 @@ import {
   keepFailed,
   keepTimes,
   parseShard,
+  parseSimSeed,
   readFailed,
   readTimes,
   shardOf,
@@ -407,13 +435,21 @@ import {
   worse,
   type Report as SurveyReport,
 } from "./survey.fsh";
+import { surveyHtml } from "./surveyhtml.fsh";
 import { explain, explainAll } from "./codes.fsh";
 import { liftHelp } from "./lifts.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
 import { fishDeclarations } from "./dts.fsh";
-import { breakingChanges } from "./breaking.fsh";
+import {
+  breakingChanges,
+  diffOpenapiDocs,
+  formatOpenapiDiff,
+  openapiDiffJson,
+} from "./breaking.fsh";
 import { replaysOf, testFile, type Replay } from "./tracetest.fsh";
 import { stubsSource } from "./apistubs.fsh";
+import { schemaImportSource } from "./schemaimport.fsh";
+import { protoSchemaFromFile } from "./proto.fsh";
 import { parseYaml } from "./yaml.fsh";
 import {
   infoOf,
@@ -454,12 +490,15 @@ import {
   complete,
   entries,
   evalProgram,
-  isMain,
+  loadEntries,
+  mergeTop,
   program,
   REPL_VALUE,
   richCode,
+  savedProgram,
   shown,
   thrownBy,
+  typeExpression,
   without,
   type Entry,
   type ReplState,
@@ -513,11 +552,14 @@ import {
   bloat,
   bloatDiff,
   bloatJson,
+  bloatWhyJson,
   formatBloat,
+  formatBloatWhy,
   irFunctions,
   readBloat,
   type Sized,
 } from "./bloat.fsh";
+import { bloatWhyOf } from "./bloatwhy.fsh";
 import { LLDB_RULES, withDebugInfo } from "./debuginfo.fsh";
 import { coverageReport, withCoverage } from "./coverage.fsh";
 import { mutantsIn, mutated } from "./mutate.fsh";
@@ -1019,6 +1061,7 @@ function compiledIn(
   debug: boolean,
   looked: Mut<string[]>,
   profile: Profiling = false,
+  keep: boolean = false,
 ): Compiled {
   let program = compilation;
   program.session.build = buildFor(program.session.build, undefined, release);
@@ -1044,6 +1087,7 @@ function compiledIn(
     profile,
     debug,
     failed,
+    keep,
   });
 }
 
@@ -3896,6 +3940,8 @@ async function mutantRun(
   let running = new Set<i32>();
   let times = new Map<string, f64>();
   let failing = new Set<usize>();
+  let savedSeeds = new Map<usize, u64>();
+  let failingSeeds = new Map<usize, u64>();
   const order = startOrder(dir, chosen);
   const code = await Promise.race([
     runTests(
@@ -3908,6 +3954,8 @@ async function mutantRun(
       built.ran,
       times,
       failing,
+      savedSeeds,
+      failingSeeds,
     ),
     signalled("SIGINT", 130),
     signalled("SIGTERM", 143),
@@ -4036,19 +4084,6 @@ function watchPaths(given: string[]): string[] {
 function wholeNumber(text: string): usize | undefined {
   if (!/^[1-9][0-9]{0,8}$/.test(text)) return undefined;
   return (Number(text) ?? 0) as usize;
-}
-
-function parseSimSeed(text: string): u64 | undefined {
-  if (!/^[0-9]{1,20}$/.test(text)) return undefined;
-  let value: u64 = 0 as u64;
-  const maxDiv10: u64 = 1844674407370955161 as u64;
-  for (let i: usize = 0; i < text.length; i++) {
-    const d = (text.charCodeAt(i) - 48) as u64;
-    if (value > maxDiv10 || (value === maxDiv10 && d > (5 as u64)))
-      return undefined;
-    value = value * (10 as u64) + d;
-  }
-  return value;
 }
 
 // `testPackage`'s build and run, the build at `out`.
@@ -4215,6 +4250,7 @@ async function testsBuilt(
     // The keys of the tests that failed last time, with `--failed`; those the build no longer has are
     // named and forgotten.
     let last = new Set<string>();
+    let lastSeeds = new Map<string, u64>();
     if (options.failed) {
       let gone: TestKey[] = [];
       let have = new Set<string>();
@@ -4222,8 +4258,13 @@ async function testsBuilt(
         have.add(testKey(packageKey(dir, t.module.path), t.name));
       for (const t of readFailed(dir)) {
         const key = testKey(t.file, t.name);
-        if (have.has(key)) last.add(key);
-        else gone.push(t.clone());
+        if (have.has(key)) {
+          last.add(key);
+          if (t.seed !== undefined) {
+            const parsed = parseSimSeed(t.seed!);
+            if (parsed !== undefined) lastSeeds.set(key, parsed!);
+          }
+        } else gone.push(t.clone());
       }
       if (gone.length > 0) goneFrom(dir, gone);
       chosen = chosen.filter((t) =>
@@ -4239,6 +4280,16 @@ async function testsBuilt(
     if (chosen.length > 0) {
       let times = new Map<string, f64>();
       let failing = new Set<usize>();
+      let savedSeeds = new Map<usize, u64>();
+      let failingSeeds = new Map<usize, u64>();
+      if (options.failed && !options.sim) {
+        for (const t of chosen) {
+          const seed = lastSeeds.get(
+            testKey(packageKey(dir, t.module.path), t.name),
+          );
+          if (seed !== undefined) savedSeeds.set(t.index, seed!);
+        }
+      }
       stageSnapshots(snapshotsOf(out), chosen);
       const order = startOrder(dir, chosen);
       const code = await Promise.race([
@@ -4252,6 +4303,8 @@ async function testsBuilt(
           built.ran,
           times,
           failing,
+          savedSeeds,
+          failingSeeds,
         ),
         signalled("SIGINT", 130),
         signalled("SIGTERM", 143),
@@ -4273,9 +4326,10 @@ async function testsBuilt(
                 dir,
                 chosen.filter((t) => failing.has(t.index)),
                 failing,
+                failingSeeds,
                 false,
               )
-            : failedAfter(dir, chosen, failing, options.failed),
+            : failedAfter(dir, chosen, failing, failingSeeds, options.failed),
         );
       // Only a whole native run of each file says how long the file takes. A shard's run keeps none,
       // so the shards after it in the same cache slice the files as it did.
@@ -4285,7 +4339,8 @@ async function testsBuilt(
         wanted === undefined &&
         options.shard === undefined &&
         !options.interpret &&
-        !options.sim
+        !options.sim &&
+        savedSeeds.size === 0
       )
         keepTimes(dir, relativeTimes(dir, times));
       if (options.coverage === undefined || code > 1) return code;
@@ -4374,6 +4429,7 @@ function failedAfter(
   dir: string,
   ran: Ref<Test[]>,
   failing: Ref<Set<usize>>,
+  failingSeeds: Ref<Map<usize, u64>>,
   rerun: boolean,
 ): TestKey[] {
   let out: TestKey[] = [];
@@ -4381,7 +4437,14 @@ function failedAfter(
   for (const t of ran) {
     const file = packageKey(dir, t.module.path);
     seen.add(testKey(file, t.name));
-    if (failing.has(t.index)) out.push({ file, name: t.name });
+    if (failing.has(t.index)) {
+      const seed = failingSeeds.get(t.index);
+      out.push(
+        seed === undefined
+          ? { file, name: t.name }
+          : { file, name: t.name, seed: String(seed!) },
+      );
+    }
   }
   if (rerun) return out;
   for (const t of readFailed(dir))
@@ -6147,6 +6210,12 @@ export const callsBrotli = (ir: Ref<string[]>) =>
     /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_brotli_/.test(l),
   );
 
+// Whether the IR calls into the zstd half of the runtime, as the compress, fetch and zlib modules do.
+export const callsZstd = (ir: Ref<string[]>) =>
+  linesWith(ir, "fsh_rt_zstd_").some((l) =>
+    /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_zstd_/.test(l),
+  );
+
 // Whether the IR calls into the image half of the runtime, as the image module does.
 export const callsImage = (ir: Ref<string[]>) =>
   linesWith(ir, "fsh_rt_image_").some((l) =>
@@ -6316,6 +6385,10 @@ export function runtimeLinks(ir: Ref<string[]>, target: Ref<Target>): string[] {
   const brotli = callsBrotli(ir) ? findBrotli(target) : undefined;
   if (brotli !== undefined && "link" in brotli)
     for (const flag of brotli.link) libraries.push(flag);
+  // Where zstd is missing, runtimeUnits gives stubs that say so when called.
+  const zstd = callsZstd(ir) ? findZstd(target) : undefined;
+  if (zstd !== undefined && "link" in zstd)
+    for (const flag of zstd.link) libraries.push(flag);
   if (callsSqlite(ir)) libraries.push("-lsqlite3");
   const codecs = callsImage(ir) ? findImageCodecs(target) : undefined;
   if (codecs !== undefined && "link" in codecs)
@@ -6376,6 +6449,7 @@ export function runtimeUnits(
   if (allocator !== undefined && "missing" in allocator)
     throw new IoError(allocator.missing);
   const brotlienc = callsBrotli(ir) ? findBrotli(target) : undefined;
+  const zstdenc = callsZstd(ir) ? findZstd(target) : undefined;
   const codecs = callsImage(ir) ? findImageCodecs(target) : undefined;
   if (target.sanitize === "memory") {
     let linked: string[] = [];
@@ -6383,6 +6457,7 @@ export function runtimeUnits(
     if (callsZlib(ir) && !bundlesZlib(target.triple)) linked.push("zlib");
     if (brotlienc !== undefined && "compile" in brotlienc)
       linked.push("libbrotlienc");
+    if (zstdenc !== undefined && "compile" in zstdenc) linked.push("libzstd");
     if (codecs !== undefined && "compile" in codecs)
       linked.push("the image codecs");
     if (allocator !== undefined && "compile" in allocator)
@@ -6476,6 +6551,26 @@ export function runtimeUnits(
               inputs: [],
             },
           ];
+  const zstd: Unit[] =
+    zstdenc === undefined
+      ? []
+      : "compile" in zstdenc
+        ? [
+            {
+              name: "zstd",
+              args: ["-x", "c", "-", ...flags, ...zstdenc.compile],
+              stdin: ZSTD_NATIVE,
+              inputs: [],
+            },
+          ]
+        : [
+            {
+              name: "zstd-missing",
+              args: ["-x", "c", "-", ...flags],
+              stdin: zstdStub(zstdenc.missing),
+              inputs: [],
+            },
+          ];
   const image: Unit[] =
     codecs === undefined
       ? []
@@ -6559,6 +6654,7 @@ export function runtimeUnits(
     ...engine,
     ...zlib,
     ...brotli,
+    ...zstd,
     ...image,
     ...sqlite,
     ...unicode,
@@ -6883,12 +6979,13 @@ function replTried(
             false,
             looked,
           );
-          if (!repl.capture)
-            spawnSync(repl.binary, [], {
+          if (!repl.capture) {
+            const ran = spawnSync(repl.binary, [], {
               stdio: "inherit",
               input: "",
             });
-          else {
+            if ((ran.status ?? 1) !== 0) return "failed";
+          } else {
             const ran = spawnSync(repl.binary);
             replPrinted(repl, new TextDecoder().decode(ran.stdout));
             repl.err += new TextDecoder().decode(ran.stderr);
@@ -7094,6 +7191,91 @@ function replKept(
   return true;
 }
 
+// Loads a `.fsh` file into `state` atomically: parses it, skips its `main`, validates its
+// top-level declarations (and pure top-level constants) together so forward references and mutual
+// recursion work, then runs any remaining statements against a trial copy of `state`. Only when
+// every entry succeeds is `state` updated.
+function replLoad(
+  repl: Mut<Repl>,
+  state: Mut<ReplState>,
+  argument: string,
+): void {
+  let text = "";
+  try {
+    text = readFileSync(argument, "utf8");
+    const list = loadEntries(
+      text,
+      dirname(resolve(argument)),
+      dirname(resolve(repl.file)),
+    );
+    let decls: Entry[] = [];
+    let topConsts: Entry[] = [];
+    let rest: Entry[] = [];
+    for (const e of list) {
+      if (e.kind === "declaration") decls.push(e.clone());
+      else if (
+        e.kind === "binding" &&
+        e.constant &&
+        !e.awaits &&
+        e.names.length > 0
+      )
+        topConsts.push(e.clone());
+      else rest.push(e.clone());
+    }
+    let trial: ReplState = {
+      top: [...state.top],
+      bindings: [...state.bindings],
+      awaits: state.awaits,
+      throws: [...state.throws],
+    };
+    let constsAtTop = false;
+    if (topConsts.length > 0) {
+      let combined: Entry[] = [];
+      for (const d of decls) combined.push(d.clone());
+      for (const c of topConsts) combined.push(c.clone());
+      let candidate = mergeTop(trial, combined);
+      let constNames: string[] = [];
+      for (const c of topConsts)
+        for (const n of c.names) constNames.push(n);
+      try {
+        writeFileSync(
+          repl.file,
+          program(candidate, "", "", true, false).source,
+        );
+        replComputed(
+          sessionWith(repl.locked, repl.timed, repl.checking),
+          repl.file,
+          constNames,
+        );
+        trial = candidate;
+        constsAtTop = true;
+      } catch (_e) {}
+    }
+    if (!constsAtTop) {
+      if (decls.length > 0) {
+        trial = mergeTop(trial, decls);
+        if (replTried(repl, trial, "", "", "", "", false, false) !== "done")
+          return;
+      }
+      for (const e of list)
+        if (e.kind !== "declaration" && !replEntry(repl, trial, e)) return;
+    } else {
+      for (const e of rest) if (!replEntry(repl, trial, e)) return;
+    }
+    state.top = trial.top;
+    state.bindings = trial.bindings;
+    state.awaits = trial.awaits;
+    state.throws = trial.throws;
+  } catch (e) {
+    replWarn(
+      repl,
+      e instanceof CompileError
+        ? painted(e, argument, text)
+        : (e as { message: string }).message,
+    );
+  }
+}
+
 // Answers one of the repl's own commands.
 function replCommand(
   repl: Mut<Repl>,
@@ -7130,44 +7312,47 @@ function replCommand(
   }
   if (name === "save") {
     try {
-      writeFileSync(
-        argument,
-        program(state, "", "", true, state.awaits).source,
-      );
+      writeFileSync(argument, savedProgram(state));
     } catch (e) {
       replWarn(repl, (e as { message: string }).message);
     }
     return;
   }
-  let text = argument;
+  if (name === "load") {
+    replLoad(repl, state, argument);
+    return;
+  }
   try {
-    if (name === "load") text = readFileSync(argument, "utf8");
-    const list = entries(text);
-    if (name === "load") {
-      for (const entry of list)
-        if (!isMain(entry) && !replEntry(repl, state, entry)) return;
-    } else if (list.length !== 1 || list[0]!.kind !== "expression")
+    const expr = typeExpression(argument);
+    if (expr === undefined) {
       replWarn(repl, ".type takes one expression");
-    else {
-      // A `let`, so the type widens as a binding's would.
-      const shownType = replTried(
-        repl,
-        state,
-        "",
-        `let ${REPL_VALUE} = `,
-        list[0]!.text,
-        ";",
-        list[0]!.awaits,
-        false,
-        "type",
-      );
-      if (shownType === "void") replSay(repl, "void");
+      return;
     }
+    // Check against a copy of `state` so `.type` never mutates `state.throws` or anything else.
+    let trial: ReplState = {
+      top: [...state.top],
+      bindings: [...state.bindings],
+      awaits: state.awaits,
+      throws: [...state.throws],
+    };
+    // A `let`, so the type widens as a binding's would.
+    const shownType = replTried(
+      repl,
+      trial,
+      "",
+      `let ${REPL_VALUE} = `,
+      expr.text,
+      ";",
+      expr.awaits,
+      false,
+      "type",
+    );
+    if (shownType === "void") replSay(repl, "void");
   } catch (e) {
     replWarn(
       repl,
       e instanceof CompileError
-        ? painted(e, name === "load" ? argument : "repl", text)
+        ? painted(e, "repl", argument)
         : (e as { message: string }).message,
     );
   }
@@ -8074,6 +8259,122 @@ function openapiFile(
   return process.exit(0);
 }
 
+// Loads an OpenAPI document from either a Fish source file (`.fsh`, extracting its checked
+// routes) or a JSON/YAML OpenAPI document file.
+function loadOpenapiInput(
+  file: string,
+): { doc: Json; warnings: string[] } | { code: i64; err: string } {
+  let raw = "";
+  try {
+    raw = readFileSync(file, "utf8");
+  } catch (e) {
+    return {
+      code: 2,
+      err: `fishc openapi diff: can't read '${file}': ${(e as { message: string }).message}`,
+    };
+  }
+  if (/\.fsh$/i.test(file)) {
+    let title = basename(file);
+    let version = "0.0.0";
+    const manifest = findManifest(dirname(resolve(file)));
+    if (manifest !== undefined) {
+      try {
+        const pkg = loadManifest(manifest!);
+        title = pkg.name;
+        version = pkg.version;
+      } catch (e) {
+        if (!(e instanceof CompileError)) {
+          return {
+            code: 1,
+            err: (e as { message: string }).message,
+          };
+        }
+        let manifestSrc = "";
+        try {
+          manifestSrc = readFileSync(manifest!, "utf8");
+        } catch (_io) {}
+        return {
+          code: 1,
+          err: painted(
+            e,
+            relative(process.cwd(), manifest!),
+            manifestSrc,
+          ),
+        };
+      }
+    }
+    try {
+      let looked: string[] = [];
+      let queries = new Queries(file, undefined, new Map<string, string>());
+      const kept = queries.checked(
+        sessionWith(false, false, true),
+        looked,
+        undefined,
+      );
+      const made = openapiOf(kept.checked.tables, title, version);
+      let warnings: string[] = [];
+      for (const l of made.left) {
+        const skipped = sourced(
+          leftOutWarning(l, false),
+          undefined,
+          kept.loaded.sources,
+        );
+        warnings.push(painted(skipped, file, raw, "warning"));
+      }
+      return { doc: JSON.parse(made.document), warnings };
+    } catch (e) {
+      if (e instanceof CompileError) {
+        return { code: 1, err: painted(e, file, raw) };
+      }
+      return { code: 1, err: (e as { message: string }).message };
+    }
+  }
+  try {
+    const doc = /\.ya?ml$/i.test(file) ? parseYaml(raw) : JSON.parse(raw);
+    return { doc, warnings: [] };
+  } catch (e) {
+    return {
+      code: 2,
+      err: `fishc openapi diff: '${file}' isn't ${/\.ya?ml$/i.test(file) ? "YAML" : "JSON"}: ${(e as { message: string }).message}`,
+    };
+  }
+}
+
+// Runs `fishc openapi diff <oldPath> <newPath> [--json]` and returns its exit code, stdout, and
+// stderr so both the CLI entry point and unit tests exercise the exact same code path.
+export function runOpenapiDiff(
+  oldPath: string,
+  newPath: string,
+  json: boolean,
+): { code: i64; out: string; err: string } {
+  const loadedOld = loadOpenapiInput(oldPath);
+  if ("err" in loadedOld) return { code: loadedOld.code, out: "", err: loadedOld.err };
+  const loadedNew = loadOpenapiInput(newPath);
+  if ("err" in loadedNew) return { code: loadedNew.code, out: "", err: loadedNew.err };
+  let warnings: string[] = [];
+  for (const w of loadedOld.warnings) warnings.push(w);
+  for (const w of loadedNew.warnings) warnings.push(w);
+  const diff = diffOpenapiDocs(loadedOld.doc, loadedNew.doc);
+  const out = json
+    ? openapiDiffJson(diff)
+    : formatOpenapiDiff(diff, oldPath, newPath);
+  return {
+    code: diff.breaking.length > 0 ? 1 : 0,
+    out,
+    err: warnings.join("\n"),
+  };
+}
+
+// `fishc openapi diff`: reports breaking and non-breaking changes between two OpenAPI documents,
+// or between a Fish program's routes and an OpenAPI document, exiting 1 when any breaking change
+// is found.
+function openapiDiff(oldPath: string, newPath: string, json: boolean): never {
+  const res = runOpenapiDiff(oldPath, newPath, json);
+  if (res.err !== "") console.error(res.err);
+  if (res.out !== "") console.log(res.out);
+  return process.exit(res.code);
+}
+
 // `fishc openapi import`: the server stubs of the OpenAPI document at `file`, YAML unless its name
 // ends in `.json`, printed or written to `out`.
 function openapiImport(file: string, out: string | undefined): never {
@@ -8387,15 +8688,19 @@ function rowsOf(command: string, top: string | undefined): i64 {
   return rows!;
 }
 
-// A .fsh file's IR as `build --emit-llvm` gives it, for the reports that read it. A compile error
-// ends the process.
+// A .fsh file's compiled output as `build --emit-llvm` gives it, for reports that inspect it.
+// A compile error ends the process.
 /** @throws {Error | IoError} */
-function reportedIr(file: string, release: boolean): string {
+function reportedCompile(
+  file: string,
+  release: boolean,
+  keep: boolean = false,
+): { src: string; compiled: Compiled } {
   let src = "";
   try {
     src = readFileSync(file, "utf8");
     let looked: string[] = [];
-    return compiledIn(
+    const compiled = compiledIn(
       newCompilation(plain(sessionWith(false, false))),
       src,
       file,
@@ -8405,12 +8710,22 @@ function reportedIr(file: string, release: boolean): string {
       false,
       false,
       looked,
-    ).ir.join("\n");
+      false,
+      keep,
+    );
+    return { src, compiled };
   } catch (e) {
     if (e instanceof CompileError) console.error(painted(e, file, src));
     else console.error((e as { message: string }).message);
     return process.exit(1);
   }
+}
+
+// A .fsh file's IR as `build --emit-llvm` gives it, for the reports that read it. A compile error
+// ends the process.
+/** @throws {Error | IoError} */
+function reportedIr(file: string, release: boolean): string {
+  return reportedCompile(file, release).compiled.ir.join("\n");
 }
 
 // `fishc bloat`: a .fsh file's IR by function and generic body, or a binary's machine code.
@@ -8420,9 +8735,29 @@ function bloatReport(
   release: boolean,
   top: string | undefined,
   json: boolean,
+  why: boolean,
 ): never {
   const rows = rowsOf("bloat", top);
   if (!existsSync(file)) fail(`fishc bloat: '${file}' doesn't exist`);
+  if (why) {
+    if (!file.endsWith(".fsh"))
+      fail(
+        "fishc bloat: '--why' needs a .fsh source file to trace call sites and type arguments, not a binary",
+      );
+    const { src, compiled } = reportedCompile(file, release, true);
+    const sized = irFunctions(compiled.ir.join("\n"));
+    const report = bloatWhyOf(
+      compiled.checked,
+      sized,
+      src,
+      file,
+      compiled.loaded.sources,
+    );
+    process.stdout.write(
+      json ? bloatWhyJson(report) : formatBloatWhy(report, rows),
+    );
+    return process.exit(0);
+  }
   let sized: Sized[] = [];
   let unit = "IR text";
   if (file.endsWith(".fsh")) {
@@ -8524,6 +8859,26 @@ function demangleReport(
   process.stdout.write(
     demangled(new TextDecoder().decode(readFileSync(0)), table),
   );
+  return process.exit(0);
+}
+
+// `fishc crash`: resolve a crash report's backtrace addresses to Fish function names and source
+// lines using its build ID, split debug info (.dSYM / .debug) and `.fshnames` table.
+/** @throws {Error | IoError} */
+function crashReport(
+  reportPath: string,
+  binary: string | undefined,
+  symbols: string | undefined,
+  json: boolean,
+): never {
+  try {
+    const resolved = symbolicateCrash(reportPath, binary, symbols);
+    process.stdout.write(
+      json ? formatCrashJson(resolved) : formatCrashText(resolved),
+    );
+  } catch (e) {
+    fail(`fishc crash: ${(e as { message: string }).message}`);
+  }
   return process.exit(0);
 }
 
@@ -8805,6 +9160,116 @@ function traceToTest(
       writeFileSync(out!, text);
     } catch (e) {
       fail(`fishc trace-to-test: can't write '${out!}': ${e.message}`);
+    }
+  }
+  return process.exit(0);
+}
+
+// `fishc schema proto`: a proto3 file from a Fish gRPC service's types, keeping field numbers
+// stable when an existing `.proto` file is already at `out` or given via `--previous`.
+function schemaProto(
+  file: string,
+  out: string | undefined,
+  packageName: string | undefined,
+  previousPath: string | undefined,
+): never {
+  if (!file.endsWith(".fsh"))
+    fail(`fishc schema proto: '${file}' isn't a .fsh file`);
+  if (!existsSync(file)) fail(`fishc schema proto: '${file}' doesn't exist`);
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+  } catch (e) {
+    fail(
+      `fishc schema proto: can't read '${file}': ${(e as { message: string }).message}`,
+    );
+  }
+  let previous: string | undefined = undefined;
+  if (previousPath !== undefined) {
+    if (!existsSync(previousPath))
+      fail(`fishc schema proto: '${previousPath}' doesn't exist`);
+    try {
+      previous = readFileSync(previousPath, "utf8");
+    } catch (e) {
+      fail(
+        `fishc schema proto: can't read '${previousPath}': ${(e as { message: string }).message}`,
+      );
+    }
+  } else if (out !== undefined && existsSync(out!)) {
+    try {
+      previous = readFileSync(out!, "utf8");
+    } catch (e) {
+      fail(
+        `fishc schema proto: can't read existing '${out!}': ${(e as { message: string }).message}`,
+      );
+    }
+  }
+  const made = protoSchemaFromFile(
+    file,
+    src,
+    (p: string): string | undefined => {
+      if (!existsSync(p)) return undefined;
+      try {
+        return readFileSync(p, "utf8");
+      } catch {
+        return undefined;
+      }
+    },
+    { packageName, previous },
+  );
+  if ("problem" in made) {
+    console.error(`fishc schema proto: '${file}' ${made.problem}`);
+    return process.exit(1);
+  }
+  if (out === undefined) process.stdout.write(made.proto);
+  else {
+    try {
+      writeFileSync(out!, made.proto);
+    } catch (e) {
+      fail(
+        `fishc schema proto: can't write '${out!}': ${(e as { message: string }).message}`,
+      );
+    }
+  }
+  return process.exit(0);
+}
+
+// `fishc schema import`: Fish types for the JSON Schema at `file`, printed or written to `out`.
+function schemaImport(
+  file: string,
+  out: string | undefined,
+  name: string | undefined,
+): never {
+  let raw = "";
+  try {
+    raw = readFileSync(file, "utf8");
+  } catch (e) {
+    fail(
+      `fishc schema import: can't read '${file}': ${(e as { message: string }).message}`,
+    );
+  }
+  let doc: Json = null;
+  try {
+    doc = JSON.parse(raw);
+  } catch (e) {
+    console.error(
+      `fishc schema import: '${file}' isn't JSON: ${(e as { message: string }).message}`,
+    );
+    process.exit(1);
+  }
+  const made = schemaImportSource(doc, basename(file), name);
+  if ("problem" in made) {
+    console.error(`fishc schema import: '${file}' ${made.problem}`);
+    return process.exit(1);
+  }
+  if (out === undefined) process.stdout.write(made.source);
+  else {
+    try {
+      writeFileSync(out!, made.source);
+    } catch (e) {
+      fail(
+        `fishc schema import: can't write '${out!}': ${(e as { message: string }).message}`,
+      );
     }
   }
   return process.exit(0);
@@ -10527,11 +10992,16 @@ async function main(): Promise<void> {
           fn: { type: "string" },
           line: { type: "string" },
           top: { type: "string" },
+          why: { type: "boolean" },
           limit: { type: "string" },
+          name: { type: "string" },
           names: { type: "string" },
+          symbols: { type: "string" },
+          binary: { type: "string" },
           linker: { type: "string" },
           backend: { type: "string" },
           runs: { type: "string" },
+          time: { type: "boolean" },
           "max-time": { type: "string" },
           corpus: { type: "string" },
           artifacts: { type: "string" },
@@ -10550,12 +11020,16 @@ async function main(): Promise<void> {
           "show-output": { type: "boolean" },
           flag: { type: "string", multiple: true },
           package: { type: "string", short: "p" },
+          previous: { type: "string" },
           template: { type: "string" },
           learn: { type: "boolean" },
           os: { type: "string" },
           url: { type: "string" },
           app: { type: "string" },
           eval: { type: "string", short: "e" },
+          status: { type: "string" },
+          reason: { type: "string" },
+          force: { type: "boolean" },
         },
       });
     } catch (e) {
@@ -10794,7 +11268,9 @@ async function main(): Promise<void> {
   }
   throughWorkspace(
     command,
-    values.package,
+    command === "schema" && positionals.length > 1 && positionals[1] === "proto"
+      ? undefined
+      : values.package,
     command === "fmt"
       ? positionals.length > 1
       : (command === "build" || command === "check") && file !== undefined,
@@ -11103,6 +11579,18 @@ async function main(): Promise<void> {
   if (
     command === "openapi" &&
     positionals.length > 1 &&
+    positionals[1] === "diff"
+  ) {
+    if (
+      positionals.length !== 4 ||
+      flags.some((k) => k !== "panic" && k !== "json")
+    )
+      fail(usageOf("openapi"));
+    openapiDiff(positionals[2]!, positionals[3]!, values.json === true);
+  }
+  if (
+    command === "openapi" &&
+    positionals.length > 1 &&
     positionals[1] === "import"
   ) {
     if (
@@ -11160,7 +11648,12 @@ async function main(): Promise<void> {
     if (
       positionals.length !== 2 ||
       flags.some(
-        (k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json",
+        (k) =>
+          k !== "panic" &&
+          k !== "release" &&
+          k !== "top" &&
+          k !== "json" &&
+          k !== "why",
       )
     )
       fail(usageOf("bloat"));
@@ -11169,6 +11662,7 @@ async function main(): Promise<void> {
       values.release === true,
       values.top,
       values.json === true,
+      values.why === true,
     );
   }
   if (command === "allocs") {
@@ -11224,6 +11718,17 @@ async function main(): Promise<void> {
       fail("usage: fishc demangle [<binary>] [--names <file.fshnames>]");
     demangleReport(named, values.names);
   }
+  if (command === "crash") {
+    if (
+      positionals.length !== 2 ||
+      flags.some(
+        (k) =>
+          k !== "panic" && k !== "symbols" && k !== "binary" && k !== "json",
+      )
+    )
+      fail(usageOf("crash"));
+    crashReport(named!, values.binary, values.symbols, values.json === true);
+  }
   if (command === "trace-to-test") {
     if (
       positionals.length !== 2 ||
@@ -11231,6 +11736,30 @@ async function main(): Promise<void> {
     )
       fail(usageOf("trace-to-test"));
     traceToTest(named!, values.app ?? "src/main.fsh:app", values.out);
+  }
+  if (
+    command === "schema" &&
+    positionals.length > 1 &&
+    positionals[1] === "proto"
+  ) {
+    if (
+      positionals.length !== 3 ||
+      flags.some((k) => k !== "panic" && k !== "out" && k !== "previous")
+    )
+      fail(usageOf("schema"));
+    schemaProto(positionals[2]!, values.out, values.package, values.previous);
+  }
+  if (
+    command === "schema" &&
+    positionals.length > 1 &&
+    positionals[1] === "import"
+  ) {
+    if (
+      positionals.length !== 3 ||
+      flags.some((k) => k !== "panic" && k !== "out" && k !== "name")
+    )
+      fail(usageOf("schema"));
+    schemaImport(positionals[2]!, values.out, values.name);
   }
   if (command === "schema") {
     if (
@@ -11315,6 +11844,106 @@ async function main(): Promise<void> {
       fail(usageOf("db"));
     dbPull(positionals[2]!, values.out);
   }
+  if (command === "durable") {
+    if (positionals.length < 2) fail(usageOf("durable"));
+    const sub = positionals[1]!;
+    if (sub === "list") {
+      if (
+        positionals.length !== 3 ||
+        flags.some((k) => k !== "panic" && k !== "status" && k !== "json")
+      )
+        fail(usageOf("durable"));
+      try {
+        const res = await listWorkflows(positionals[2]!, values.status);
+        console.log(
+          values.json === true
+            ? formatListJson(res)
+            : formatListText(res, values.status),
+        );
+      } catch (e) {
+        fail(`fishc durable list: ${e.message}`);
+      }
+      process.exit(0);
+    }
+    if (sub === "show") {
+      if (
+        positionals.length !== 4 ||
+        flags.some((k) => k !== "panic" && k !== "json")
+      )
+        fail(usageOf("durable"));
+      try {
+        const res = await showWorkflow(positionals[2]!, positionals[3]!);
+        console.log(
+          values.json === true ? formatShowJson(res) : formatShowText(res),
+        );
+      } catch (e) {
+        fail(`fishc durable show: ${e.message}`);
+      }
+      process.exit(0);
+    }
+    if (sub === "retry") {
+      if (
+        positionals.length !== 4 ||
+        flags.some((k) => k !== "panic" && k !== "force" && k !== "json")
+      )
+        fail(usageOf("durable"));
+      try {
+        const res = await retryWorkflow(
+          positionals[2]!,
+          positionals[3]!,
+          values.force === true,
+        );
+        console.log(
+          values.json === true ? formatRetryJson(res) : formatRetryText(res),
+        );
+      } catch (e) {
+        fail(`fishc durable retry: ${e.message}`);
+      }
+      process.exit(0);
+    }
+    if (sub === "cancel") {
+      if (
+        positionals.length !== 4 ||
+        flags.some((k) => k !== "panic" && k !== "reason" && k !== "json")
+      )
+        fail(usageOf("durable"));
+      try {
+        const res = await cancelWorkflow(
+          positionals[2]!,
+          positionals[3]!,
+          values.reason,
+        );
+        console.log(
+          values.json === true ? formatCancelJson(res) : formatCancelText(res),
+        );
+      } catch (e) {
+        fail(`fishc durable cancel: ${e.message}`);
+      }
+      process.exit(0);
+    }
+    fail(usageOf("durable"));
+  }
+  if (command === "i18n") {
+    if (positionals.length < 2 || positionals.length > 3) fail(usageOf("i18n"));
+    const sub = positionals[1]!;
+    if (
+      sub !== "extract" ||
+      flags.some((k) => k !== "panic" && k !== "dry-run" && k !== "json")
+    )
+      fail(usageOf("i18n"));
+    const target = positionals.length === 3 ? positionals[2] : undefined;
+    try {
+      const res = extractI18nCatalogs(target, values["dry-run"] === true);
+      console.log(
+        values.json === true
+          ? formatExtractJson(res)
+          : formatExtractText(res),
+      );
+    } catch (e) {
+      fail(`fishc i18n extract: ${e.message}`);
+    }
+    process.exit(0);
+  }
   if (command === "site") {
     const sub = positionals.length > 1 ? positionals[1] : "";
     if (
@@ -11363,11 +11992,32 @@ async function main(): Promise<void> {
     if (
       positionals.length < 3 ||
       !positionals[2]!.endsWith(".fsh") ||
-      flags.some((k) => k !== "panic")
+      flags.some(
+        (k) =>
+          k !== "time" &&
+          k !== "runs" &&
+          k !== "release" &&
+          k !== "json" &&
+          k !== "panic",
+      )
     )
       fail(usageOf("compare"));
+    if (values.runs !== undefined && values.time !== true)
+      fail("fishc compare: '--runs' only applies with '--time'");
+    const runs: usize =
+      values.runs === undefined
+        ? 5
+        : (wholeNumber(values.runs) ??
+          fail(
+            `fishc compare: --runs takes a whole number above 0, not '${values.runs}'`,
+          ));
     process.exit(
-      compareRuns(positionals[1]!, positionals[2]!, positionals.slice(3)),
+      compareRuns(positionals[1]!, positionals[2]!, positionals.slice(3), {
+        time: values.time === true,
+        runs,
+        release: values.release === true || values.time === true,
+        json: values.json === true,
+      }),
     );
   }
   if (command === "unused") {
@@ -11469,6 +12119,8 @@ async function main(): Promise<void> {
       "profile",
       "json",
       "format",
+      "html",
+      "out",
       "exclude",
       "try",
       "ownership",
@@ -11558,6 +12210,27 @@ async function main(): Promise<void> {
       fail(
         "fishc survey: --ownership sketches one project alone, as text or json; leave out --rank, --try, --compare, --files and --format md",
       );
+    if (values.out !== undefined && values.html !== true)
+      fail("fishc survey: -o writes an HTML report; pass --html");
+    if (
+      values.html === true &&
+      (values.json === true || values.format !== undefined)
+    )
+      fail(
+        "fishc survey: --html writes a one-page HTML report; leave out --json and --format",
+      );
+    if (
+      values.html === true &&
+      (values.rank === true ||
+        values.compare !== undefined ||
+        values.files === true ||
+        profile !== undefined ||
+        values["try"] === true ||
+        values.ownership === true)
+    )
+      fail(
+        "fishc survey: --html writes a one-page report for one project; leave out --rank, --compare, --files, --profile, --try and --ownership",
+      );
     // `--compare old.json new.json` compares two saved reports, surveying nothing.
     const saved =
       values.compare !== undefined &&
@@ -11632,6 +12305,19 @@ async function main(): Promise<void> {
       console.log(
         format === "json" ? indented(JSON.stringify(t)) : formatTrial(t),
       );
+    } else if (values.html === true) {
+      const html = surveyHtml(file!, exclude);
+      if (values.out !== undefined) {
+        try {
+          writeFileSync(values.out!, html);
+        } catch (e) {
+          fail(
+            `fishc survey: can't write '${values.out!}': ${(e as { message: string }).message}`,
+          );
+        }
+      } else {
+        process.stdout.write(html);
+      }
     } else if (values.files === true) {
       const files = readiness(file!, exclude);
       console.log(
@@ -13309,9 +13995,10 @@ async function main(): Promise<void> {
       );
     // Beside a package.json, its name, version and dependencies carry over.
     const npm = command === "init" ? npmDependencies(dir) : undefined;
-    const kind = lib ? "library " : "";
+    const isLib = lib || (template !== undefined && template.lib === true);
+    const kind = isLib ? "library " : "";
     if (npm === undefined) {
-      createPackage(dir, name, lib, template);
+      createPackage(dir, name, isLib, template);
       console.log(
         `created the ${kind}package '${name}'${command === "new" ? ` in ${file ?? ""}/` : ""}`,
       );
@@ -13327,7 +14014,7 @@ async function main(): Promise<void> {
       createPackage(
         dir,
         name,
-        lib,
+        isLib,
         template,
         kept,
         notes.lines.map((l) => `${l}\n`).join(""),
@@ -14347,6 +15034,7 @@ async function main(): Promise<void> {
     values.self !== undefined ||
     values.plan !== undefined ||
     values.compare !== undefined ||
+    values.time === true ||
     fuzzFlag ||
     (panicName !== "unwind" && panicName !== "abort") ||
     links.some((l) => l.trim() === "") ||

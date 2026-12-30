@@ -2,12 +2,30 @@
 // locale, read while compiling into the source of a typed `Messages` class with a method per key.
 // The source locale's file, named under fish.toml's `[i18n] source`, gives each method's argument
 // types; every other `.json` file beside it is a translation checked against it.
+import { readdirSync, readFileSync, statSync, writeFileSync } from "std:fs";
+import { basename, dirname, join, resolve } from "std:path";
 import { catalogued, CompileError } from "./diag.fsh";
+import { i18nSourceOf } from "./manifest.fsh";
 import { message } from "./messages.fsh";
 
 // One locale's file: its locale, as its name gives it, the path as fish.toml's directory writes
 // it, and its text.
 export type LocaleText = { locale: string; written: string; text: string };
+
+export type ExtractedEntry = { key: string; value: string };
+export type ExtractedLocale = {
+  locale: string;
+  path: string;
+  written: string;
+  added: ExtractedEntry[];
+  text: string;
+};
+export type ExtractResult = {
+  source: string;
+  dryRun: boolean;
+  addedCount: usize;
+  locales: ExtractedLocale[];
+};
 
 // A message's parts. `#` is the number of the plural it is directly inside, less the offset.
 type Part =
@@ -22,25 +40,41 @@ type Arm = { key: string; parts: Part[] };
 // either, as a plain `{name}` prints a number or a string; one used only plainly is a string.
 type Kind = "number" | "string" | "either";
 
-type Message = { key: string; parts: Part[]; kinds: Map<string, Kind> };
+type Message = {
+  key: string;
+  raw: string;
+  parts: Part[];
+  kinds: Map<string, Kind>;
+};
 type Catalog = {
   locale: string;
   written: string;
   messages: Map<string, Message>;
 };
 
+type AnalyzedCatalogs = {
+  catalogs: Catalog[];
+  warnings: CompileError[];
+  missing: ExtractedEntry[][];
+};
+
 const PLURAL_KEYS = ["zero", "one", "two", "few", "many", "other"];
 const SPECIAL = new Set<string>(["for", "locale", "constructor"]);
 
-// The source of std:i18n for these locale files, the source locale's first, and the warnings
-// they give: a key a translation lacks, which falls back to the source's message, or one only a
-// translation has. Errors and warnings are at `start`..`end`, the import of std:i18n.
+// Marks a source locale message for translation, keeping its ICU placeholders intact so the
+// translation parses and checks with the same argument kinds as the source.
+export function markForTranslation(sourceValue: string): string {
+  return sourceValue === "" ? "[TODO]" : `[TODO] ${sourceValue}`;
+}
+
+// Validates locale catalogs against the source catalog (files[0]), collecting W0021 warnings and
+// each translation catalog's missing keys in the source catalog's key order.
 /** @throws {CompileError} */
-export function catalogModule(
+function analyzeCatalogs(
   files: Ref<LocaleText[]>,
   start: usize,
   end: usize,
-): { text: string; warnings: CompileError[] } {
+): AnalyzedCatalogs {
   let catalogs: Catalog[] = [];
   let methods = new Map<string, string>();
   for (const f of files) {
@@ -65,6 +99,7 @@ export function catalogModule(
     methods.set(name!, key);
   }
   let warnings: CompileError[] = [];
+  let missing: ExtractedEntry[][] = [];
   for (let i: usize = 1; i < catalogs.length; i++) {
     const c: Ref<Catalog> = catalogs[i]!;
     for (const [key, m] of c.messages) {
@@ -106,8 +141,9 @@ export function catalogModule(
           );
       }
     }
-    for (const key of source.messages.keys())
-      if (!c.messages.has(key))
+    let absent: ExtractedEntry[] = [];
+    for (const [key, srcMsg] of source.messages)
+      if (!c.messages.has(key)) {
         warnings.push(
           catalogued(
             "W0021",
@@ -117,8 +153,27 @@ export function catalogModule(
             end,
           ),
         );
+        absent.push({ key, value: markForTranslation(srcMsg.raw) });
+      }
+    missing.push(absent);
   }
-  return { text: moduleText(catalogs), warnings };
+  return { catalogs, warnings, missing };
+}
+
+// The source of std:i18n for these locale files, the source locale's first, and the warnings
+// they give: a key a translation lacks, which falls back to the source's message, or one only a
+// translation has. Errors and warnings are at `start`..`end`, the import of std:i18n.
+/** @throws {CompileError} */
+export function catalogModule(
+  files: Ref<LocaleText[]>,
+  start: usize,
+  end: usize,
+): { text: string; warnings: CompileError[] } {
+  const analyzed = analyzeCatalogs(files, start, end);
+  return {
+    text: moduleText(analyzed.catalogs),
+    warnings: analyzed.warnings,
+  };
 }
 
 /** @throws {CompileError} */
@@ -138,10 +193,11 @@ function catalogOf(f: Ref<LocaleText>, start: usize, end: usize): Catalog {
   let messages = new Map<string, Message>();
   for (const key of Object.keys(entries)) {
     try {
-      const parts = new IcuParser(entries[key]!).whole();
+      const raw = entries[key]!;
+      const parts = new IcuParser(raw).whole();
       let kinds = new Map<string, Kind>();
       kindsOf(parts, kinds);
-      messages.set(key, { key, parts, kinds });
+      messages.set(key, { key, raw, parts, kinds });
     } catch (e) {
       if (e instanceof CompileError)
         throw catalogued(
@@ -537,4 +593,328 @@ function rendered(
       out.push(`${indent}  }` + "\n" + `${indent}}`);
     }
   }
+}
+
+// Finds the opening `{` and matching closing `}` of a JSON object, skipping string literals so
+// braces inside ICU messages are ignored.
+function objectBounds(text: string): { open: usize; close: usize } | undefined {
+  let open: usize = 0;
+  let foundOpen = false;
+  let depth: i64 = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i: usize = 0; i < text.length; i++) {
+    const ch = text.charAt(i as i64);
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === "\"") inString = false;
+      continue;
+    }
+    if (ch === "\"") {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") {
+      if (!foundOpen) {
+        open = i;
+        foundOpen = true;
+      }
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (foundOpen && depth === 0) return { open, close: i };
+    }
+  }
+  return undefined;
+}
+
+// Detects the indentation of the first entry line inside a multiline JSON object, or "" if none.
+export function detectIndent(text: string): string {
+  const bounds = objectBounds(text);
+  if (bounds === undefined) return "";
+  let i = bounds!.open + 1;
+  while (i < bounds!.close) {
+    if (text.charAt(i as i64) === "\n") {
+      i++;
+      const lineStart = i;
+      while (
+        i < bounds!.close &&
+        (text.charAt(i as i64) === " " || text.charAt(i as i64) === "\t")
+      )
+        i++;
+      if (i < bounds!.close && text.charAt(i as i64) === "\"")
+        return text.slice(lineStart as i64, i as i64);
+      continue;
+    }
+    i++;
+  }
+  return "";
+}
+
+// Detects whether the first key-value pair uses `": "` or `":"`.
+function detectColonSep(text: string, open: usize, close: usize): string {
+  let i = open + 1;
+  while (i < close) {
+    const ch = text.charAt(i as i64);
+    if (ch === "\"") {
+      i++;
+      let escaped = false;
+      while (i < close) {
+        const c = text.charAt(i as i64);
+        if (escaped) escaped = false;
+        else if (c === "\\") escaped = true;
+        else if (c === "\"") {
+          i++;
+          break;
+        }
+        i++;
+      }
+      while (
+        i < close &&
+        (text.charAt(i as i64) === " " ||
+          text.charAt(i as i64) === "\t" ||
+          text.charAt(i as i64) === "\r" ||
+          text.charAt(i as i64) === "\n")
+      )
+        i++;
+      if (i < close && text.charAt(i as i64) === ":") {
+        const after = i + 1 < close ? text.charAt((i + 1) as i64) : "";
+        return after === " " || after === "\t" ? ": " : ":";
+      }
+      return ": ";
+    }
+    i++;
+  }
+  return ": ";
+}
+
+// Detects whether a single-line object separates entries with `", "` or `","`.
+function detectCommaSep(
+  text: string,
+  open: usize,
+  close: usize,
+  colonSep: string,
+): string {
+  let inString = false;
+  let escaped = false;
+  for (let i = open + 1; i < close; i++) {
+    const ch = text.charAt(i as i64);
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === "\"") inString = false;
+      continue;
+    }
+    if (ch === "\"") {
+      inString = true;
+      continue;
+    }
+    if (ch === ",") {
+      const after = i + 1 < close ? text.charAt((i + 1) as i64) : "";
+      return after === " " || after === "\t" ? ", " : ",";
+    }
+  }
+  return colonSep === ": " ? ", " : ",";
+}
+
+// Appends missing message entries to a flat JSON catalog without reordering existing keys or
+// reformatting untouched entries. Preserves indentation (2/4 spaces or tabs), colon/comma spacing,
+// line endings, and trailing newline.
+export function insertMissingEntries(
+  text: string,
+  entries: Ref<ExtractedEntry[]>,
+  fallbackIndent: string = "  ",
+): string {
+  if (entries.length === 0) return text;
+  const bounds = objectBounds(text);
+  if (bounds === undefined) return text;
+  const open = bounds!.open;
+  const close = bounds!.close;
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const colonSep = detectColonSep(text, open, close);
+
+  let lastNonWs = close;
+  while (lastNonWs > open) {
+    lastNonWs--;
+    const ch = text.charAt(lastNonWs as i64);
+    if (ch !== " " && ch !== "\t" && ch !== "\r" && ch !== "\n") break;
+  }
+
+  // Empty JSON object (`{}` or `{\n}`).
+  if (lastNonWs === open) {
+    const indent = fallbackIndent !== "" ? fallbackIndent : "  ";
+    let closeIndent = "";
+    const inside = text.slice((open + 1) as i64, close as i64);
+    const lastNl = inside.lastIndexOf("\n");
+    if (lastNl >= 0) closeIndent = inside.slice(lastNl + 1);
+    let lines: string[] = [];
+    for (const e of entries)
+      lines.push(
+        `${indent}${JSON.stringify(e.key)}${colonSep}${JSON.stringify(e.value)}`,
+      );
+    return (
+      text.slice(0, (open + 1) as i64) +
+      eol +
+      lines.join(`,${eol}`) +
+      eol +
+      closeIndent +
+      text.slice(close as i64)
+    );
+  }
+
+  const inside = text.slice(open as i64, close as i64);
+  if (!inside.includes("\n")) {
+    const commaSep = detectCommaSep(text, open, close, colonSep);
+    let added: string[] = [];
+    for (const e of entries)
+      added.push(`${JSON.stringify(e.key)}${colonSep}${JSON.stringify(e.value)}`);
+    return (
+      text.slice(0, (lastNonWs + 1) as i64) +
+      commaSep +
+      added.join(commaSep) +
+      text.slice((lastNonWs + 1) as i64)
+    );
+  }
+
+  const ownIndent = detectIndent(text);
+  const indent =
+    ownIndent !== "" ? ownIndent : fallbackIndent !== "" ? fallbackIndent : "  ";
+  let lines: string[] = [];
+  for (const e of entries)
+    lines.push(
+      `${indent}${JSON.stringify(e.key)}${colonSep}${JSON.stringify(e.value)}`,
+    );
+  const prefix = text.slice(0, (lastNonWs + 1) as i64);
+  const between = text.slice((lastNonWs + 1) as i64, close as i64);
+  const suffix = text.slice(close as i64);
+  return `${prefix},${eol}${lines.join(`,${eol}`)}${between}${suffix}`;
+}
+
+// Finds every missing key (from W0021) across translation catalogs and prepares each catalog's
+// updated JSON text with the missing entries marked for translation.
+/** @throws {CompileError} */
+export function extractCatalogs(
+  files: Ref<LocaleText[]>,
+  paths: Ref<string[]>,
+  dryRun: boolean,
+): ExtractResult {
+  const analyzed = analyzeCatalogs(files, 0, 0);
+  const sourceIndent = detectIndent(files[0]!.text);
+  let locales: ExtractedLocale[] = [];
+  let addedCount: usize = 0;
+  for (let i: usize = 1; i < files.length; i++) {
+    const f: Ref<LocaleText> = files[i]!;
+    const missing: Ref<ExtractedEntry[]> = analyzed.missing[i - 1]!;
+    let copied: ExtractedEntry[] = [];
+    for (const m of missing) copied.push({ key: m.key, value: m.value });
+    addedCount += copied.length;
+    const updated = insertMissingEntries(f.text, copied, sourceIndent);
+    locales.push({
+      locale: f.locale,
+      path: paths[i]!,
+      written: f.written,
+      added: copied,
+      text: updated,
+    });
+  }
+  return {
+    source: files[0]!.written,
+    dryRun,
+    addedCount,
+    locales,
+  };
+}
+
+// Loads the package's `[i18n] source` catalog and every sibling locale `.json` file, finds all
+// W0021 missing keys, and writes them marked for translation unless `dryRun` is true.
+/** @throws {CompileError | IoError} */
+export function extractI18nCatalogs(
+  target: string | undefined,
+  dryRun: boolean,
+): ExtractResult {
+  let entry = "";
+  if (target === undefined) {
+    entry = join(process.cwd(), "fish.toml");
+  } else {
+    const info = statSync(target!);
+    entry = info.isDirectory() ? join(target!, "fish.toml") : target!;
+  }
+  const named = i18nSourceOf(entry);
+  if (named === undefined)
+    throw catalogued("E1120", "i18n.noSource", [], 0, 0);
+  const dir = dirname(named!.path);
+  const own = basename(named!.path);
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir).filter((f) => f.endsWith(".json") && f !== own);
+  } catch (_e) {
+    throw catalogued("E1120", "i18n.unread", [named!.written], 0, 0);
+  }
+  names.sort();
+  names.unshift(own);
+  const at = dirname(named!.written);
+  let files: LocaleText[] = [];
+  let paths: string[] = [];
+  for (const name of names) {
+    const path = resolve(join(dir, name));
+    const written = at === "." ? name : `${at}/${name}`;
+    let text = "";
+    try {
+      text = readFileSync(path, "utf8");
+    } catch (_e) {
+      throw catalogued("E1120", "i18n.unread", [written], 0, 0);
+    }
+    files.push({ locale: name.slice(0, -5), written, text });
+    paths.push(path);
+  }
+  const result = extractCatalogs(files, paths, dryRun);
+  if (!dryRun) {
+    for (const loc of result.locales) {
+      if (loc.added.length > 0) writeFileSync(loc.path, loc.text);
+    }
+  }
+  return result;
+}
+
+export function formatExtractText(result: Ref<ExtractResult>): string {
+  if (result.addedCount === 0) return "all locale catalogs are up to date";
+  const verb = result.dryRun ? "would add" : "added";
+  let lines: string[] = [];
+  for (const loc of result.locales) {
+    if (loc.added.length === 0) continue;
+    const noun = loc.added.length === 1 ? "key" : "keys";
+    const keys = loc.added.map((e) => e.key).join(", ");
+    lines.push(`${loc.written}: ${verb} ${loc.added.length} ${noun}: ${keys}`);
+  }
+  return lines.join("\n");
+}
+
+type ExtractJsonLocale = {
+  locale: string;
+  path: string;
+  added: ExtractedEntry[];
+};
+
+type ExtractJsonOutput = {
+  source: string;
+  dryRun: boolean;
+  addedCount: usize;
+  locales: ExtractJsonLocale[];
+};
+
+export function formatExtractJson(result: Ref<ExtractResult>): string {
+  let locales: ExtractJsonLocale[] = [];
+  for (const loc of result.locales) {
+    let added: ExtractedEntry[] = [];
+    for (const e of loc.added) added.push({ key: e.key, value: e.value });
+    locales.push({ locale: loc.locale, path: loc.written, added });
+  }
+  const payload: ExtractJsonOutput = {
+    source: result.source,
+    dryRun: result.dryRun,
+    addedCount: result.addedCount,
+    locales,
+  };
+  return JSON.stringify(payload);
 }

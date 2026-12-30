@@ -4953,10 +4953,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     if (
       to !== undefined &&
       dyn !== undefined &&
+      isDyn(this.tables.typing, dyn) &&
       !isDyn(this.tables.typing, type)
     ) {
+      const same = to === dyn;
       let boxed: string;
-      if (to === dyn) {
+      if (same) {
         boxed = this.dynamic().box(result, type, dyn);
       } else {
         const box2 = this.dynamic().box(result, type, dyn);

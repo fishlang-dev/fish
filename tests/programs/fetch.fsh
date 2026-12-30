@@ -437,7 +437,7 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError {
 // expect: host: 127.0.0.1:PORT
 // expect: content-type: application/json
 // expect: x-trace: abc
-// expect: accept-encoding: gzip, deflate, br
+// expect: accept-encoding: gzip, deflate, br, zstd
 // expect: accept: */*
 // expect: user-agent: fish
 // expect: content-length: 13
@@ -445,7 +445,7 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError {
 // expect: body: {"name":"ok"}
 // expect: empty post content-length: 0
 // expect: own accept: text/plain
-// expect: own accept-encoding: gzip, deflate, br
+// expect: own accept-encoding: gzip, deflate, br, zstd
 // A POST's body and headers as the server sees them: the caller's, then Host, Accept,
 // User-Agent, Content-Length and Connection as fetch sets them, the codings it decodes, and the
 // connection kept alive.
@@ -771,15 +771,16 @@ async function main(): Promise<void> throws IoError | AbortError {
 // expect: deflate: hello hello hello null null
 // expect: raw: hello hello hello null null
 // expect: br: hello hello hello null null
+// expect: zstd: hello hello hello null null
 // expect: stacked: hello hello hello null null
-// expect: unknown: zstd abc
+// expect: unknown: lz4 abc
 // expect: own: identity
 // expect: empty head: 200 gzip 0
 // expect: broken: can't decode the response's gzip body
 // A coded body is decoded whatever coding the server chose, stacked codings last first, and its
 // Content-Encoding and Content-Length go; an unknown coding is left as it came, and a caller's
 // own Accept-Encoding is sent as given.
-import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from "std:zlib";
+import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync, zstdCompressSync } from "std:zlib";
 
 function coded(path: string): Response {
   const text = "hello hello hello";
@@ -790,9 +791,10 @@ function coded(path: string): Response {
     else if (path === "/deflate") bytes = deflateSync(text);
     else if (path === "/raw") bytes = deflateRawSync(text);
     else if (path === "/br") bytes = brotliCompressSync(text);
+    else if (path === "/zstd") bytes = zstdCompressSync(text);
     else if (path === "/stacked") bytes = gzipSync(brotliCompressSync(text));
     else if (path === "/broken") bytes = new TextEncoder().encode("not gzip");
-    const named = path === "/raw" ? "deflate" : path === "/stacked" ? "br, gzip" : path === "/zstd" ? "zstd" : path === "/broken" ? "gzip" : path.slice(1);
+    const named = path === "/raw" ? "deflate" : path === "/stacked" ? "br, gzip" : path === "/lz4" ? "lz4" : path === "/broken" ? "gzip" : path.slice(1);
     h.set("content-encoding", named);
     return new Response(bytes, { headers: h });
   } catch (e) {
@@ -810,14 +812,14 @@ async function main(): Promise<void> throws IoError | AbortError {
   }));
   while (found.port.load() === 0) await sleep(1);
   const base = "http://127.0.0.1:" + String(found.port.load());
-  for (const path of ["gzip", "x-gzip", "deflate", "raw", "br", "stacked"]) {
+  for (const path of ["gzip", "x-gzip", "deflate", "raw", "br", "zstd", "stacked"]) {
     const res = await fetch(base + "/" + path);
     const text = await res.text();
     console.log(path + ": " + text, res.headers.get("content-encoding"), res.headers.get("content-length"));
   }
-  const zstd = await fetch(base + "/zstd");
-  const raw = await zstd.text();
-  console.log("unknown:", zstd.headers.get("content-encoding"), raw);
+  const lz4 = await fetch(base + "/lz4");
+  const raw = await lz4.text();
+  console.log("unknown:", lz4.headers.get("content-encoding"), raw);
   let own = new Headers();
   own.set("accept-encoding", "identity");
   const echo = await fetch(base + "/echo", { headers: own });

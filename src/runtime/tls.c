@@ -16,6 +16,126 @@
 // mustn't overlap, so each call holds the lock; none holds it while waiting.
 typedef struct { SSL_CTX *ctx; SSL *ssl; pthread_mutex_t lock; } fsh_tls;
 
+// Custom OpenSSL BIO backed by an in-memory simulated TCP stream (fsh_sim_sock), so TLS runs
+// over the simulated network without touching OS sockets while honoring simulated latency,
+// drops, partitions, and deterministic replay.
+static int fsh_sim_bio_read_ex(BIO *b, char *buf, size_t dlen, size_t *readbytes) {
+  fsh_sim_sock *st = (fsh_sim_sock *)BIO_get_data(b);
+  BIO_clear_retry_flags(b);
+  *readbytes = 0;
+  if (!st || st->closed) return 0;
+  if (st->rx_len > 0) {
+    size_t n = (size_t)st->rx_len < dlen ? (size_t)st->rx_len : dlen;
+    memcpy(buf, st->rx + st->rx_head, n);
+    st->rx_head += (int64_t)n;
+    st->rx_len -= (int64_t)n;
+    if (st->rx_len == 0) st->rx_head = 0;
+    *readbytes = n;
+    return 1;
+  }
+  if (st->peer_reset) {
+    errno = ECONNRESET;
+    return 0;
+  }
+  if (st->peer_eof || !st->peer) {
+    return 0;
+  }
+  BIO_set_retry_read(b);
+  return 0;
+}
+
+static int fsh_sim_bio_write_ex(BIO *b, const char *buf, size_t dlen, size_t *written) {
+  fsh_sim_sock *st = (fsh_sim_sock *)BIO_get_data(b);
+  BIO_clear_retry_flags(b);
+  *written = 0;
+  if (!st || st->closed || st->peer_reset) {
+    errno = ECONNRESET;
+    return 0;
+  }
+  if (!st->peer || st->peer->closed || st->wr_shut) {
+    errno = EPIPE;
+    return 0;
+  }
+  if (dlen == 0) return 1;
+  if (dlen > (size_t)INT64_MAX) {
+    errno = EINVAL;
+    return 0;
+  }
+  int64_t len = (int64_t)dlen;
+  int64_t at = fsh_sim_next_deliver_at(st);
+  const char *sh = st->is_unix ? st->unix_path : st->host;
+  const char *ph = st->peer->is_unix ? st->peer->unix_path : st->peer->host;
+  if (fsh_sim_is_partitioned(sh, st->port, ph, st->peer->port)) {
+    st->peer_reset = 1;
+    fsh_sim_sock_retain(st->peer);
+    fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_RESET, 0, st->peer, NULL, NULL, 0, "", 0 });
+    errno = EHOSTUNREACH;
+    return 0;
+  }
+  if (fsh_sim_should_drop()) {
+    st->peer_reset = 1;
+    fsh_sim_sock_retain(st->peer);
+    fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_RESET, 0, st->peer, NULL, NULL, 0, "", 0 });
+    errno = ECONNRESET;
+    return 0;
+  }
+  uint8_t *copy = fsh_xmalloc(dlen);
+  memcpy(copy, buf, dlen);
+  fsh_sim_sock_retain(st->peer);
+  fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_DATA, 0, st->peer, NULL, copy, len, "", 0 });
+  *written = dlen;
+  return 1;
+}
+
+static long fsh_sim_bio_ctrl(BIO *b, int cmd, long num, void *ptr) {
+  fsh_sim_sock *st = (fsh_sim_sock *)BIO_get_data(b);
+  (void)ptr;
+  switch (cmd) {
+    case BIO_CTRL_FLUSH: return 1;
+    case BIO_CTRL_EOF: return (!st || st->closed || (st->rx_len == 0 && (st->peer_eof || !st->peer))) ? 1 : 0;
+    case BIO_CTRL_PENDING: return (st && st->rx_len > 0) ? (long)(st->rx_len > LONG_MAX ? LONG_MAX : st->rx_len) : 0;
+    case BIO_CTRL_WPENDING: return 0;
+    case BIO_CTRL_GET_CLOSE: return BIO_get_shutdown(b);
+    case BIO_CTRL_SET_CLOSE: BIO_set_shutdown(b, (int)num); return 1;
+    default: return 0;
+  }
+}
+
+static int fsh_sim_bio_destroy(BIO *b) {
+  if (!b) return 0;
+  fsh_sim_sock *st = (fsh_sim_sock *)BIO_get_data(b);
+  if (st) {
+    BIO_set_data(b, NULL);
+    fsh_sim_sock_release(st);
+  }
+  return 1;
+}
+
+static BIO_METHOD *fsh_sim_bio_method = NULL;
+static pthread_once_t fsh_sim_bio_once = PTHREAD_ONCE_INIT;
+
+static void fsh_sim_bio_init_method(void) {
+  BIO_METHOD *m = BIO_meth_new(BIO_TYPE_SOURCE_SINK | BIO_get_new_index(), "fish_sim_tcp");
+  if (!m) return;
+  BIO_meth_set_read_ex(m, fsh_sim_bio_read_ex);
+  BIO_meth_set_write_ex(m, fsh_sim_bio_write_ex);
+  BIO_meth_set_ctrl(m, fsh_sim_bio_ctrl);
+  BIO_meth_set_destroy(m, fsh_sim_bio_destroy);
+  fsh_sim_bio_method = m;
+}
+
+static BIO *fsh_sim_bio_new(fsh_sim_sock *st) {
+  pthread_once(&fsh_sim_bio_once, fsh_sim_bio_init_method);
+  if (!fsh_sim_bio_method || !st) return NULL;
+  BIO *b = BIO_new(fsh_sim_bio_method);
+  if (!b) return NULL;
+  fsh_sim_sock_retain(st);
+  BIO_set_data(b, st);
+  BIO_set_shutdown(b, 1);
+  BIO_set_init(b, 1);
+  return b;
+}
+
 // OpenSSL writes to the socket itself, without the MSG_NOSIGNAL Linux needs to keep a closed
 // peer from ending the program with SIGPIPE, so the signal is held back on this thread while it
 // works, and one that came is taken. macOS sockets are made with SO_NOSIGPIPE.
@@ -114,7 +234,10 @@ static int32_t fsh_tls_read(fsh_socket *s, int64_t max, fsh_task *task, fsh_arra
     return 1;
   }
   if (done == 1) *out = (fsh_array){NULL, 0, 0};
-  if (done == 0) fsh_io_wait(s->fd, writing, task);
+  if (done == 0) {
+    if (s->sim) fsh_wait_on(&s->sim->waiters, task, s);
+    else fsh_io_wait(s->fd, writing, task);
+  }
   return done;
 }
 
@@ -141,7 +264,10 @@ static int32_t fsh_tls_write(fsh_socket *s, fsh_array *bytes, int64_t *written, 
   }
   FSH_TLS_LOUD(before);
   pthread_mutex_unlock(&t->lock);
-  if (done == 0) fsh_io_wait(s->fd, writing, task);
+  if (done == 0) {
+    if (s->sim) fsh_wait_on(&s->sim->waiters, task, s);
+    else fsh_io_wait(s->fd, writing, task);
+  }
   return done;
 }
 
@@ -162,7 +288,16 @@ static int fsh_tls_accepted(fsh_socket *listener, fsh_socket *conn) {
   SSL *ssl = SSL_new(l->ctx);
   pthread_mutex_unlock(&l->lock);
   if (!ssl) return 0;
-  SSL_set_fd(ssl, conn->fd);
+  if (conn->sim) {
+    BIO *bio = fsh_sim_bio_new(conn->sim);
+    if (!bio) {
+      SSL_free(ssl);
+      return 0;
+    }
+    SSL_set_bio(ssl, bio, bio);
+  } else {
+    SSL_set_fd(ssl, conn->fd);
+  }
   SSL_set_accept_state(ssl);
   conn->tls = fsh_tls_new(NULL, ssl);
   conn->tls_ops = &fsh_tls_calls;
@@ -310,7 +445,6 @@ static const char *fsh_tls_identity(SSL_CTX *ctx, const char *cert, const char *
 // options follow the certificates in ca, each after a 0x01 byte, which PEM never holds: the
 // client's certificate chain and key for mutual TLS, then "1" when the server goes unverified.
 fsh_str *fsh_rt_tls_client(fsh_socket *s, fsh_str *name, fsh_str *packed, fsh_str *alpn) {
-  if (s->sim) return fsh_tls_said("TLS is not supported in simulation mode (FISH_SIM_SEED)");
   // A second session would replace the first, leaking it and racing a read through a clone.
   if (s->tls) return fsh_tls_said("the stream already speaks TLS");
   char *host = fsh_rt_str_cstring(name);
@@ -378,7 +512,19 @@ fsh_str *fsh_rt_tls_client(fsh_socket *s, fsh_str *name, fsh_str *packed, fsh_st
     ERR_clear_error();
     return fsh_tls_said("can't set up TLS");
   }
-  SSL_set_fd(ssl, s->fd);
+  if (s->sim) {
+    BIO *bio = fsh_sim_bio_new(s->sim);
+    if (!bio) {
+      SSL_free(ssl);
+      SSL_CTX_free(ctx);
+      fsh_rt_free(host);
+      ERR_clear_error();
+      return fsh_tls_said("can't set up TLS");
+    }
+    SSL_set_bio(ssl, bio, bio);
+  } else {
+    SSL_set_fd(ssl, s->fd);
+  }
   SSL_set_connect_state(ssl);
   // An absolute name's trailing dot names the same host. An address is checked
   // against the certificate's IP addresses and isn't sent as SNI, which takes only names. Any
@@ -540,7 +686,6 @@ fsh_str *fsh_rt_tls_session(fsh_socket *s) {
 // Has a listener's connections speak TLS as the server, with the PEM certificate chain in cert
 // and its private key in key. Gives why it can't, or an empty string.
 fsh_str *fsh_rt_tls_listen(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
-  if (listener->sim) return fsh_tls_said("TLS is not supported in simulation mode (FISH_SIM_SEED)");
   if (listener->tls) return fsh_tls_said("the listener already speaks TLS");
   const char *why;
   SSL_CTX *ctx = fsh_tls_server(cert, key, &why);
@@ -909,4 +1054,528 @@ int64_t fsh_rt_crypto_key_verify(const uint8_t *pem, int64_t pem_length, const u
 // Why the crypto calls can't work: nothing, with OpenSSL linked.
 const char *fsh_rt_crypto_missing(void) {
   return "";
+}
+
+// Variable-length byte buffer transferred from C to Fish via a two-step call: the operation
+// returns a handle and writes its length into *out_len (negative on error), then
+// fsh_rt_tls_buf_take copies the bytes into a Fish-owned array and frees the C buffer.
+typedef struct {
+  uint8_t *data;
+  int64_t length;
+} fsh_tls_buf;
+
+static fsh_tls_buf *fsh_tls_buf_make(const void *src, int64_t len) {
+  fsh_tls_buf *b = (fsh_tls_buf *)malloc(sizeof(fsh_tls_buf));
+  if (!b) {
+    fputs("out of memory\n", stderr);
+    exit(101);
+  }
+  b->data = NULL;
+  b->length = 0;
+  if (src && len > 0) {
+    b->data = (uint8_t *)malloc((size_t)len);
+    if (!b->data) {
+      free(b);
+      fputs("out of memory\n", stderr);
+      exit(101);
+    }
+    memcpy(b->data, src, (size_t)len);
+    b->length = len;
+  }
+  return b;
+}
+
+static fsh_tls_buf *fsh_tls_buf_err(const char *msg, int64_t *out_len) {
+  size_t n = strlen(msg);
+  *out_len = -(int64_t)n;
+  return fsh_tls_buf_make(msg, (int64_t)n);
+}
+
+static fsh_tls_buf *fsh_tls_buf_from_bio(BIO *bio, int64_t *out_len) {
+  if (!bio) {
+    *out_len = 0;
+    return fsh_tls_buf_make(NULL, 0);
+  }
+  char *ptr = NULL;
+  long n = BIO_get_mem_data(bio, &ptr);
+  if (n <= 0 || !ptr) {
+    *out_len = 0;
+    return fsh_tls_buf_make(NULL, 0);
+  }
+  *out_len = (int64_t)n;
+  return fsh_tls_buf_make(ptr, (int64_t)n);
+}
+
+void fsh_rt_tls_buf_take(void *handle, uint8_t *out) {
+  fsh_tls_buf *b = (fsh_tls_buf *)handle;
+  if (!b) return;
+  if (out && b->data && b->length > 0) memcpy(out, b->data, (size_t)b->length);
+  free(b->data);
+  free(b);
+}
+
+static X509 *fsh_tls_parse_x509(const uint8_t *data, int64_t len) {
+  if (!data || len <= 0 || len > INT_MAX) return NULL;
+  BIO *bio = BIO_new_mem_buf(data, (int)len);
+  if (!bio) return NULL;
+  X509 *cert = PEM_read_bio_X509(bio, NULL, fsh_key_no_password, NULL);
+  BIO_free(bio);
+  if (cert) return cert;
+  ERR_clear_error();
+  const unsigned char *p = (const unsigned char *)data;
+  cert = d2i_X509(NULL, &p, (long)len);
+  if (!cert) ERR_clear_error();
+  return cert;
+}
+
+static void fsh_tls_x509_digest_hex(BIO *out, const X509 *cert, const EVP_MD *md) {
+  unsigned char buf[EVP_MAX_MD_SIZE];
+  unsigned int len = 0;
+  if (X509_digest(cert, md, buf, &len)) {
+    for (unsigned int i = 0; i < len; i++) {
+      BIO_printf(out, i == 0 ? "%02X" : ":%02X", buf[i]);
+    }
+  }
+}
+
+static void fsh_tls_write_san_value(BIO *out, const char *val, long len) {
+  int needs_quote = 0;
+  for (long i = 0; i < len; i++) {
+    unsigned char ch = (unsigned char)val[i];
+    if (ch == ',' || ch == '"' || ch == '\\' || ch < 0x20 || ch >= 0x7f) {
+      needs_quote = 1;
+      break;
+    }
+  }
+  if (!needs_quote && len > 0 && (val[0] == ' ' || val[len - 1] == ' ')) {
+    needs_quote = 1;
+  }
+  if (!needs_quote) {
+    if (len > 0) BIO_write(out, val, (int)len);
+    return;
+  }
+  BIO_write(out, "\"", 1);
+  for (long i = 0; i < len; i++) {
+    unsigned char ch = (unsigned char)val[i];
+    if (ch == '"') BIO_write(out, "\\\"", 2);
+    else if (ch == '\\') BIO_write(out, "\\\\", 2);
+    else if (ch == '\n') BIO_write(out, "\\n", 2);
+    else if (ch == '\r') BIO_write(out, "\\r", 2);
+    else if (ch == '\t') BIO_write(out, "\\t", 2);
+    else if (ch < 0x20) BIO_printf(out, "\\u%04x", (unsigned int)ch);
+    else BIO_write(out, &val[i], 1);
+  }
+  BIO_write(out, "\"", 1);
+}
+
+static void fsh_tls_x509_san(BIO *out, const X509 *cert) {
+  GENERAL_NAMES *sans = (GENERAL_NAMES *)X509_get_ext_d2i(cert, NID_subject_alt_name, NULL, NULL);
+  if (!sans) return;
+  int count = sk_GENERAL_NAME_num(sans);
+  BIO *tmp = BIO_new(BIO_s_mem());
+  if (tmp) {
+    for (int i = 0; i < count; i++) {
+      GENERAL_NAME *gn = sk_GENERAL_NAME_value(sans, i);
+      if (!gn) continue;
+      if (i > 0) BIO_write(out, ", ", 2);
+      (void)BIO_reset(tmp);
+      GENERAL_NAME_print(tmp, gn);
+      char *text = NULL;
+      long n = BIO_get_mem_data(tmp, &text);
+      if (!text || n <= 0) continue;
+      long colon = -1;
+      for (long j = 0; j < n; j++) {
+        if (text[j] == ':') { colon = j; break; }
+      }
+      if (colon > 0) {
+        BIO_write(out, text, (int)(colon + 1));
+        fsh_tls_write_san_value(out, text + colon + 1, n - (colon + 1));
+      } else {
+        fsh_tls_write_san_value(out, text, n);
+      }
+    }
+    BIO_free(tmp);
+  }
+  GENERAL_NAMES_free(sans);
+}
+
+// Parses a PEM or DER X.509 certificate and returns 13 fields separated by \001:
+// subject, issuer, subjectAltName, validFrom, validTo, serialNumber, fingerprint (SHA-1),
+// fingerprint256 (SHA-256), fingerprint512 (SHA-512), ca ("1"/"0"), pem, publicKeyPem, rawHex.
+void *fsh_rt_tls_x509_parse(const uint8_t *data, int64_t len, int64_t *out_len) {
+  *out_len = 0;
+  X509 *cert = fsh_tls_parse_x509(data, len);
+  if (!cert) return fsh_tls_buf_err("invalid X.509 certificate", out_len);
+  BIO *out = BIO_new(BIO_s_mem());
+  if (!out) {
+    X509_free(cert);
+    ERR_clear_error();
+    return fsh_tls_buf_err("out of memory", out_len);
+  }
+  fsh_tls_name(out, (X509_NAME *)X509_get_subject_name(cert));
+  BIO_write(out, "\001", 1);
+  fsh_tls_name(out, (X509_NAME *)X509_get_issuer_name(cert));
+  BIO_write(out, "\001", 1);
+  fsh_tls_x509_san(out, cert);
+  BIO_write(out, "\001", 1);
+  ASN1_TIME_print(out, X509_get0_notBefore(cert));
+  BIO_write(out, "\001", 1);
+  ASN1_TIME_print(out, X509_get0_notAfter(cert));
+  BIO_write(out, "\001", 1);
+  const ASN1_INTEGER *serial = X509_get0_serialNumber(cert);
+  BIGNUM *bn = serial ? ASN1_INTEGER_to_BN(serial, NULL) : NULL;
+  if (bn) {
+    char *hex = BN_bn2hex(bn);
+    if (hex) {
+      BIO_puts(out, hex);
+      OPENSSL_free(hex);
+    }
+    BN_free(bn);
+  }
+  BIO_write(out, "\001", 1);
+  fsh_tls_x509_digest_hex(out, cert, EVP_sha1());
+  BIO_write(out, "\001", 1);
+  fsh_tls_x509_digest_hex(out, cert, EVP_sha256());
+  BIO_write(out, "\001", 1);
+  fsh_tls_x509_digest_hex(out, cert, EVP_sha512());
+  BIO_write(out, "\001", 1);
+  int is_ca = X509_check_ca(cert) == 1;
+  BIO_write(out, is_ca ? "1" : "0", 1);
+  BIO_write(out, "\001", 1);
+  PEM_write_bio_X509(out, cert);
+  BIO_write(out, "\001", 1);
+  EVP_PKEY *pkey = X509_get_pubkey(cert);
+  if (pkey) {
+    PEM_write_bio_PUBKEY(out, pkey);
+    EVP_PKEY_free(pkey);
+  }
+  BIO_write(out, "\001", 1);
+  unsigned char *der = NULL;
+  int der_len = i2d_X509(cert, &der);
+  if (der_len > 0 && der) {
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < der_len; i++) {
+      char pair[2] = { hex[(der[i] >> 4) & 0xf], hex[der[i] & 0xf] };
+      BIO_write(out, pair, 2);
+    }
+    OPENSSL_free(der);
+  }
+  fsh_tls_buf *buf = fsh_tls_buf_from_bio(out, out_len);
+  BIO_free(out);
+  X509_free(cert);
+  ERR_clear_error();
+  return buf;
+}
+
+// X.509 checks on a DER-encoded certificate:
+// op 0: checkHost(name), op 1: checkIP(ip), op 2: checkEmail(email),
+// op 3: checkIssued(otherDer), op 4: verify(publicKeyPemOrDer).
+// Returns 1 on match/valid, 0 on mismatch/invalid, -1 on parse error.
+int64_t fsh_rt_tls_x509_check(int64_t op, const uint8_t *der, int64_t der_len, const uint8_t *arg, int64_t arg_len) {
+  if (!der || der_len <= 0 || der_len > INT_MAX) return -1;
+  const unsigned char *p = (const unsigned char *)der;
+  X509 *cert = d2i_X509(NULL, &p, (long)der_len);
+  if (!cert) {
+    ERR_clear_error();
+    return -1;
+  }
+  int64_t result = 0;
+  if (op == 0) {
+    if (arg && arg_len > 0 && arg_len <= INT_MAX && memchr(arg, 0, (size_t)arg_len) == NULL) {
+      unsigned int flags = X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS | X509_CHECK_FLAG_SINGLE_LABEL_SUBDOMAINS;
+      result = X509_check_host(cert, (const char *)arg, (size_t)arg_len, flags, NULL) == 1 ? 1 : 0;
+    }
+  } else if (op == 1) {
+    if (arg && arg_len > 0 && arg_len < 128 && memchr(arg, 0, (size_t)arg_len) == NULL) {
+      char ip[128];
+      memcpy(ip, arg, (size_t)arg_len);
+      ip[arg_len] = '\0';
+      result = X509_check_ip_asc(cert, ip, 0) == 1 ? 1 : 0;
+    }
+  } else if (op == 2) {
+    if (arg && arg_len > 0 && arg_len <= INT_MAX && memchr(arg, 0, (size_t)arg_len) == NULL) {
+      result = X509_check_email(cert, (const char *)arg, (size_t)arg_len, 0) == 1 ? 1 : 0;
+    }
+  } else if (op == 3) {
+    if (arg && arg_len > 0 && arg_len <= INT_MAX) {
+      const unsigned char *q = (const unsigned char *)arg;
+      X509 *issuer = d2i_X509(NULL, &q, (long)arg_len);
+      if (issuer) {
+        result = X509_check_issued(issuer, cert) == X509_V_OK ? 1 : 0;
+        X509_free(issuer);
+      }
+    }
+  } else if (op == 4) {
+    if (arg && arg_len > 0 && arg_len <= INT_MAX) {
+      EVP_PKEY *pkey = NULL;
+      BIO *bio = BIO_new_mem_buf(arg, (int)arg_len);
+      if (bio) {
+        pkey = PEM_read_bio_PUBKEY(bio, NULL, fsh_key_no_password, NULL);
+        if (!pkey) {
+          ERR_clear_error();
+          (void)BIO_reset(bio);
+          X509 *holder = PEM_read_bio_X509(bio, NULL, fsh_key_no_password, NULL);
+          if (holder) {
+            pkey = X509_get_pubkey(holder);
+            X509_free(holder);
+          }
+        }
+        BIO_free(bio);
+      }
+      if (!pkey) {
+        ERR_clear_error();
+        const unsigned char *q = (const unsigned char *)arg;
+        pkey = d2i_PUBKEY(NULL, &q, (long)arg_len);
+      }
+      if (pkey) {
+        result = X509_verify(cert, pkey) == 1 ? 1 : 0;
+        EVP_PKEY_free(pkey);
+      }
+    }
+  }
+  X509_free(cert);
+  ERR_clear_error();
+  return result;
+}
+
+// Returns OpenSSL's TLS cipher suite names in lowercase, newline-separated.
+void *fsh_rt_tls_ciphers(int64_t *out_len) {
+  *out_len = 0;
+  SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+  if (!ctx) {
+    ERR_clear_error();
+    return fsh_tls_buf_make(NULL, 0);
+  }
+  SSL *ssl = SSL_new(ctx);
+  if (!ssl) {
+    SSL_CTX_free(ctx);
+    ERR_clear_error();
+    return fsh_tls_buf_make(NULL, 0);
+  }
+  BIO *out = BIO_new(BIO_s_mem());
+  STACK_OF(SSL_CIPHER) *ciphers = SSL_get_ciphers(ssl);
+  int count = ciphers ? sk_SSL_CIPHER_num(ciphers) : 0;
+  int written = 0;
+  for (int i = 0; out && i < count; i++) {
+    const SSL_CIPHER *c = sk_SSL_CIPHER_value(ciphers, i);
+    const char *name = c ? SSL_CIPHER_get_name(c) : NULL;
+    if (!name) continue;
+    if (written > 0) BIO_write(out, "\n", 1);
+    for (const char *p = name; *p; p++) {
+      char ch = (*p >= 'A' && *p <= 'Z') ? (char)(*p + ('a' - 'A')) : *p;
+      BIO_write(out, &ch, 1);
+    }
+    written++;
+  }
+  fsh_tls_buf *buf = fsh_tls_buf_from_bio(out, out_len);
+  BIO_free(out);
+  SSL_free(ssl);
+  SSL_CTX_free(ctx);
+  ERR_clear_error();
+  return buf;
+}
+
+static int fsh_tls_read_bundle(BIO *out, const char *path, int *count) {
+  if (!path || !path[0]) return 0;
+  BIO *in = BIO_new_file(path, "r");
+  if (!in) {
+    ERR_clear_error();
+    return 0;
+  }
+  int found = 0;
+  X509 *cert = NULL;
+  while ((cert = PEM_read_bio_X509(in, NULL, fsh_key_no_password, NULL)) != NULL) {
+    if (*count > 0) BIO_write(out, "\001", 1);
+    if (PEM_write_bio_X509(out, cert) == 1) {
+      (*count)++;
+      found++;
+    }
+    X509_free(cert);
+  }
+  BIO_free(in);
+  ERR_clear_error();
+  return found;
+}
+
+// Reads trusted system root CA PEM certificates from OpenSSL's default verify store or standard
+// platform CA bundles, separated by \001.
+void *fsh_rt_tls_root_certs(int64_t *out_len) {
+  *out_len = 0;
+  BIO *out = BIO_new(BIO_s_mem());
+  if (!out) return fsh_tls_buf_make(NULL, 0);
+  int count = 0;
+  const char *env_name = X509_get_default_cert_file_env();
+  const char *env_file = env_name ? getenv(env_name) : NULL;
+  if (env_file && env_file[0]) fsh_tls_read_bundle(out, env_file, &count);
+  if (count == 0) fsh_tls_read_bundle(out, X509_get_default_cert_file(), &count);
+  if (count == 0) {
+    static const char *fallbacks[] = {
+      "/etc/ssl/cert.pem",
+      "/etc/ssl/certs/ca-certificates.crt",
+      "/etc/pki/tls/certs/ca-bundle.crt",
+      "/etc/ssl/ca-bundle.pem",
+      NULL
+    };
+    for (int i = 0; fallbacks[i] && count == 0; i++) {
+      fsh_tls_read_bundle(out, fallbacks[i], &count);
+    }
+  }
+  fsh_tls_buf *buf = fsh_tls_buf_from_bio(out, out_len);
+  BIO_free(out);
+  ERR_clear_error();
+  return buf;
+}
+
+typedef struct {
+  const uint8_t *pass;
+  int64_t len;
+} fsh_tls_passphrase;
+
+static int fsh_tls_pass_cb(char *buf, int size, int rw, void *u) {
+  (void)rw;
+  fsh_tls_passphrase *p = (fsh_tls_passphrase *)u;
+  if (!p || !p->pass || p->len <= 0 || p->len > size) return -1;
+  memcpy(buf, p->pass, (size_t)p->len);
+  return (int)p->len;
+}
+
+static int fsh_tls_proto_version(int64_t code) {
+  switch (code) {
+    case 1: return TLS1_VERSION;
+    case 2: return TLS1_1_VERSION;
+    case 3: return TLS1_2_VERSION;
+    case 4: return TLS1_3_VERSION;
+    default: return 0;
+  }
+}
+
+// Validates createSecureContext options against a temporary OpenSSL SSL_CTX.
+// Returns an empty buffer on success, or an error message (negative *out_len) on failure.
+void *fsh_rt_tls_validate_context(
+    const uint8_t *cert, int64_t cert_len,
+    const uint8_t *key, int64_t key_len,
+    const uint8_t *ca, int64_t ca_len,
+    const uint8_t *passphrase, int64_t pass_len,
+    const uint8_t *ciphers, int64_t ciphers_len,
+    int64_t min_ver, int64_t max_ver,
+    int64_t *out_len) {
+  *out_len = 0;
+  SSL_CTX *ctx = SSL_CTX_new(TLS_method());
+  if (!ctx) {
+    ERR_clear_error();
+    return fsh_tls_buf_err("failed to create OpenSSL SSL_CTX", out_len);
+  }
+  const char *why = NULL;
+  int min_v = fsh_tls_proto_version(min_ver);
+  int max_v = fsh_tls_proto_version(max_ver);
+  if (min_v && !SSL_CTX_set_min_proto_version(ctx, min_v)) why = "invalid minVersion";
+  if (!why && max_v && !SSL_CTX_set_max_proto_version(ctx, max_v)) why = "invalid maxVersion";
+  if (!why && ca && ca_len > 0) {
+    if (ca_len > INT_MAX) why = "invalid ca certificate";
+    else {
+      int trusted = 0;
+      BIO *bio = BIO_new_mem_buf(ca, (int)ca_len);
+      if (bio) {
+        X509 *one = NULL;
+        while ((one = PEM_read_bio_X509(bio, NULL, fsh_key_no_password, NULL)) != NULL) {
+          X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), one);
+          X509_free(one);
+          trusted++;
+        }
+        BIO_free(bio);
+      }
+      ERR_clear_error();
+      if (trusted == 0) {
+        const unsigned char *p = (const unsigned char *)ca;
+        X509 *der = d2i_X509(NULL, &p, (long)ca_len);
+        if (der) {
+          X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), der);
+          X509_free(der);
+          trusted = 1;
+        }
+      }
+      if (trusted == 0) why = "invalid ca certificate";
+    }
+  }
+  if (!why && cert && cert_len > 0) {
+    if (cert_len > INT_MAX) why = "invalid certificate";
+    else {
+      int ok = 0;
+      BIO *bio = BIO_new_mem_buf(cert, (int)cert_len);
+      if (bio) {
+        X509 *leaf = PEM_read_bio_X509(bio, NULL, fsh_key_no_password, NULL);
+        if (leaf) {
+          ok = SSL_CTX_use_certificate(ctx, leaf) == 1;
+          X509_free(leaf);
+          X509 *more = NULL;
+          while (ok && (more = PEM_read_bio_X509(bio, NULL, fsh_key_no_password, NULL)) != NULL) {
+            if (!SSL_CTX_add_extra_chain_cert(ctx, more)) {
+              X509_free(more);
+              ok = 0;
+            }
+          }
+        }
+        BIO_free(bio);
+      }
+      ERR_clear_error();
+      if (!ok) {
+        const unsigned char *p = (const unsigned char *)cert;
+        X509 *der = d2i_X509(NULL, &p, (long)cert_len);
+        if (der) {
+          ok = SSL_CTX_use_certificate(ctx, der) == 1;
+          X509_free(der);
+        }
+      }
+      if (!ok) why = "invalid certificate";
+    }
+  }
+  if (!why && key && key_len > 0) {
+    if (key_len > INT_MAX) why = "invalid private key";
+    else {
+      EVP_PKEY *pkey = NULL;
+      fsh_tls_passphrase pp = { passphrase, pass_len };
+      BIO *bio = BIO_new_mem_buf(key, (int)key_len);
+      if (bio) {
+        pkey = PEM_read_bio_PrivateKey(
+          bio, NULL, pass_len > 0 ? fsh_tls_pass_cb : fsh_key_no_password, &pp);
+        BIO_free(bio);
+      }
+      ERR_clear_error();
+      if (!pkey) {
+        const unsigned char *p = (const unsigned char *)key;
+        pkey = d2i_AutoPrivateKey(NULL, &p, (long)key_len);
+      }
+      if (!pkey) {
+        why = "invalid private key";
+      } else {
+        int ok = SSL_CTX_use_PrivateKey(ctx, pkey) == 1;
+        EVP_PKEY_free(pkey);
+        if (!ok) {
+          why = (cert && cert_len > 0)
+            ? "private key does not match certificate"
+            : "invalid private key";
+        } else if (cert && cert_len > 0 && !SSL_CTX_check_private_key(ctx)) {
+          why = "private key does not match certificate";
+        }
+      }
+    }
+  }
+  if (!why && ciphers && ciphers_len > 0) {
+    if (ciphers_len > 4095 || memchr(ciphers, 0, (size_t)ciphers_len) != NULL) why = "invalid cipher list";
+    else {
+      char cbuf[4096];
+      memcpy(cbuf, ciphers, (size_t)ciphers_len);
+      cbuf[ciphers_len] = '\0';
+      int ok = SSL_CTX_set_cipher_list(ctx, cbuf) == 1;
+      if (!ok) {
+        ERR_clear_error();
+        ok = SSL_CTX_set_ciphersuites(ctx, cbuf) == 1;
+      }
+      if (!ok) why = "invalid cipher list";
+    }
+  }
+  SSL_CTX_free(ctx);
+  ERR_clear_error();
+  if (why) return fsh_tls_buf_err(why, out_len);
+  return fsh_tls_buf_make(NULL, 0);
 }

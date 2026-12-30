@@ -217,7 +217,12 @@ function equivalents(): Map<string, Equivalent> {
   add(
     m,
     ["make-plural", "plurals-cldr", "@formatjs/intl-pluralrules"],
-    IN_STD("std:intl's pluralCategory and ordinalCategory"),
+    IN_STD("Intl.PluralRules and std:intl's pluralCategory and ordinalCategory"),
+  );
+  add(
+    m,
+    ["graphemer", "grapheme-splitter", "@formatjs/intl-segmenter"],
+    IN_STD("Intl.Segmenter and string.graphemes()"),
   );
   add(
     m,

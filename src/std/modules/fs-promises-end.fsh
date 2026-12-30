@@ -630,6 +630,54 @@ export class FileHandle {
     });
   }
 
+  async utimes(
+    atime: f64 | Date,
+    mtime: f64 | Date,
+  ): Promise<void> throws IoError {
+    this.#open("futime");
+    const a = seconds(atime);
+    const m = seconds(mtime);
+    __fspCheckTime(a);
+    __fspCheckTime(m);
+    const [asec, ansec] = __fspUtimeSpec(a);
+    const [msec, mnsec] = __fspUtimeSpec(m);
+    const held = this.#held.clone();
+    await spawnBlocking(() => {
+      const fd = begin(held, "futime");
+      try {
+        const ts: i64[] = [asec, ansec, msec, mnsec];
+        const r = unsafe { futimens(fd as i32, ptrOf(ts[0])) };
+        if (r < 0) throw __fspFailedFd("futime");
+      } finally {
+        unsafe {
+          fsh_rt_fd_end(held);
+        }
+      }
+    });
+  }
+
+  async chown(uid: i64, gid: i64): Promise<void> throws IoError {
+    this.#open("fchown");
+    if (uid < -1 || uid > 4294967295)
+      throw __fspOutOfRange("uid", ">= -1 && <= 4294967295", uid);
+    if (gid < -1 || gid > 4294967295)
+      throw __fspOutOfRange("gid", ">= -1 && <= 4294967295", gid);
+    const held = this.#held.clone();
+    await spawnBlocking(() => {
+      const fd = begin(held, "fchown");
+      try {
+        const owner = (uid as i32) as u32;
+        const group = (gid as i32) as u32;
+        const r = unsafe { fchown(fd as i32, owner, group) };
+        if (r < 0) throw __fspFailedFd("fchown");
+      } finally {
+        unsafe {
+          fsh_rt_fd_end(held);
+        }
+      }
+    });
+  }
+
   // Waits for the writes asked for before it, one stuck on a full pipe too. Closing a closed handle does nothing. With calls in
   // flight, the last of them closes the file as it finishes; later calls throw "file closed" at once.
   async close(): Promise<void> throws IoError {
@@ -642,6 +690,10 @@ export class FileHandle {
       return w.count === 0;
     });
     if (!none) await written.receive();
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> throws IoError {
+    await this.close();
   }
 }
 
@@ -658,8 +710,13 @@ export async function open(
   });
 }
 
-export async function mkdtemp(prefix: string): Promise<string> throws IoError {
-  return await spawnBlocking(() => dirTemp(prefix));
+export async function mkdtemp(
+  prefix: string,
+  options: EncodingOptions | string | null = null,
+): Promise<string> throws IoError {
+  const enc = __fspExtractEncoding(options);
+  const made = await spawnBlocking(() => dirTemp(prefix));
+  return __fspEncodePath(made, enc);
 }
 
 // A temporary directory from mkdtempDisposable, removed with all it holds at the end of an
@@ -754,12 +811,22 @@ export async function link(
   await spawnBlocking(() => pathLink(existingPath, newPath, false));
 }
 
-export async function readlink(path: string): Promise<string> throws IoError {
-  return await spawnBlocking(() => pathReadLink(path));
+export async function readlink(
+  path: string,
+  options: EncodingOptions | string | null = null,
+): Promise<string> throws IoError {
+  const enc = __fspExtractEncoding(options);
+  const target = await spawnBlocking(() => pathReadLink(path));
+  return __fspEncodePath(target, enc);
 }
 
-export async function realpath(path: string): Promise<string> throws IoError {
-  return await spawnBlocking(() => pathRealNative(path));
+export async function realpath(
+  path: string,
+  options: EncodingOptions | string | null = null,
+): Promise<string> throws IoError {
+  const enc = __fspExtractEncoding(options);
+  const resolved = await spawnBlocking(() => pathRealNative(path));
+  return __fspEncodePath(resolved, enc);
 }
 
 export type FileChangeInfo = {

@@ -685,7 +685,7 @@ facts.set("exit", String(code));`,
     );
     same(
       fact(r, "init"),
-      `{"capabilities":{"callHierarchyProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix","refactor.extract","refactor.rewrite"],"resolveProvider":true},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"documentHighlightProvider":true,"documentLinkProvider":{"resolveProvider":false},"documentRangeFormattingProvider":true,"documentSymbolProvider":true,"foldingRangeProvider":true,"hoverProvider":true,"implementationProvider":true,"inlayHintProvider":true,"referencesProvider":true,"renameProvider":true,"selectionRangeProvider":true,"semanticTokensProvider":{"full":true,"legend":{"tokenModifiers":["declaration","readonly","mutable","mutableBorrow"],"tokenTypes":["variable","parameter"]}},"signatureHelpProvider":{"triggerCharacters":["(",","]},"textDocumentSync":1,"typeDefinitionProvider":true,"workspaceSymbolProvider":true},"serverInfo":{"name":"fishc"}}`,
+      `{"capabilities":{"callHierarchyProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix","refactor.extract","refactor.rewrite"],"resolveProvider":true},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"documentHighlightProvider":true,"documentLinkProvider":{"resolveProvider":false},"documentRangeFormattingProvider":true,"documentSymbolProvider":true,"foldingRangeProvider":true,"hoverProvider":true,"implementationProvider":true,"inlayHintProvider":true,"referencesProvider":true,"renameProvider":true,"selectionRangeProvider":true,"semanticTokensProvider":{"full":true,"legend":{"tokenModifiers":["declaration","readonly","mutable","mutableBorrow"],"tokenTypes":["variable","parameter"]}},"signatureHelpProvider":{"triggerCharacters":["(",","]},"textDocumentSync":1,"typeDefinitionProvider":true,"typeHierarchyProvider":true,"workspace":{"fileOperations":{"willRename":{"filters":[{"pattern":{"glob":"**/*.fsh","matches":"file"},"scheme":"file"},{"pattern":{"glob":"**/*","matches":"folder"},"scheme":"file"}]}}},"workspaceSymbolProvider":true},"serverInfo":{"name":"fishc"}}`,
       "initialize's result",
     );
     same(fact(r, "unknown"), "-32601", "an unknown request's error code");
@@ -1947,9 +1947,10 @@ facts.set("broken", canon(at(failed, "result")));
 const code = await finish(s);
 facts.set("exit", code);`,
     );
-    const want = `[{"label":"move","paddingRight":true,"position":${spot(src, "kept.push(b", 10)}}]`;
-    same(fact(r, "clean"), want, "the move hints");
-    same(fact(r, "broken"), want, "the move hint once a later use fails");
+    const move = `{"label":"move","paddingRight":true,"position":${spot(src, "kept.push(b", 10)}}`;
+    const drop = `{"label":"drop kept","paddingLeft":true,"position":${spot(src, "}\n", 1)},"tooltip":"kept: dropped at end of scope"}`;
+    same(fact(r, "clean"), `[${move},${drop}]`, "the move and drop hints");
+    same(fact(r, "broken"), `[${move}]`, "the move hint once a later use fails");
     exited(r, 0);
     removed(dir);
   },
@@ -2019,6 +2020,8 @@ facts.set("exit", code);`,
       typeHint(src, "1, b", ": string"),
       typeHint(src, "const copy", ": " + object.slice(0, 27) + "...", object),
       `{"label":"move","paddingRight":true,"position":${spot(src, "const copy = longer", 13)}}`,
+      `{"label":"drop items","paddingLeft":true,"position":{"character":14,"line":7},"tooltip":"items: dropped on return"}`,
+      `{"label":"drop copy","paddingLeft":true,"position":${spot(src, "doubled);\n}\n", 11)},"tooltip":"copy: dropped at end of scope"}`,
     ];
     same(fact(r, "all"), `[${want.join(",")}]`, "the hints");
     exited(r, 0);
@@ -2153,7 +2156,7 @@ facts.set("exit", code);`,
     );
     same(
       fact(r, "hover"),
-      "```fsh\ntotal: i64\n```\n\nDeclared in `nav.fsh:13`\n\n```text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n```",
+      "```fsh\ntotal: i64\n```\n\nDeclared in `nav.fsh:13`\n\n```text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n  value  Copy\n  drop   no drop\n```",
       "the hover",
     );
     same(
@@ -2179,7 +2182,7 @@ facts.set("exit", code);`,
     );
     same(
       fact(r, "edited hover"),
-      "```fsh\ndoubled: i64\n```\n\nDeclared in `nav.fsh:9`\n\n```text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n```",
+      "```fsh\ndoubled: i64\n```\n\nDeclared in `nav.fsh:9`\n\n```text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n  value  Copy\n  drop   no drop\n```",
       "the hover in the edited body",
     );
     same(
@@ -3129,7 +3132,7 @@ test(
       for (const n of names)
         same(
           fact(r, `${n} ${round}`),
-          `\`\`\`fsh\n${n}Total: i64\n\`\`\`\n\nDeclared in \`${n}.fsh:${6 + round}\`\n\n\`\`\`text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n\`\`\``,
+          `\`\`\`fsh\n${n}Total: i64\n\`\`\`\n\nDeclared in \`${n}.fsh:${6 + round}\`\n\n\`\`\`text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n  value  Copy\n  drop   no drop\n\`\`\``,
           `the hover in ${n} after edit ${round + 1}`,
         );
     }

@@ -521,6 +521,37 @@ void fsh_rt_file_job_release(fsh_file_job *job) {
 // Reads a whole file: open, read until the end, close. A failure
 // leaves its errno and system call.
 static void fsh_read_whole(const char *path, fsh_array *data, int *error, const char **syscall) {
+  if (FSH_VIRTUAL) {
+    int64_t fd = fsh_sim_fs_open(path, O_RDONLY, 0);
+    if (fd < 0) {
+      *error = (int)(-fd);
+      *syscall = "open";
+      return;
+    }
+    int64_t room = 4096;
+    data->data = fsh_rt_alloc(room);
+    data->length = 0;
+    for (;;) {
+      if (data->length == room) {
+        char *grown = fsh_rt_alloc(room * 2);
+        memcpy(grown, data->data, data->length);
+        fsh_rt_free(data->data);
+        data->data = grown;
+        room *= 2;
+      }
+      int64_t n = fsh_sim_fs_read(fd, (uint8_t *)data->data + data->length, room - data->length, -1);
+      if (n < 0) {
+        *error = (int)(-n);
+        *syscall = "read";
+        break;
+      }
+      if (n == 0) break;
+      data->length += n;
+    }
+    data->capacity = room;
+    fsh_sim_fs_fd_call(3, fd, 0);
+    return;
+  }
   int fd = open(path, O_RDONLY | O_CLOEXEC);
   if (fd < 0) {
     *error = errno;
@@ -554,6 +585,29 @@ static void fsh_read_whole(const char *path, fsh_array *data, int *error, const 
 
 // Writes a whole file, creating it or emptying it first.
 static void fsh_write_whole(const char *path, const fsh_array *data, int *error, const char **syscall) {
+  if (FSH_VIRTUAL) {
+    int64_t fd = fsh_sim_fs_open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) {
+      *error = (int)(-fd);
+      *syscall = "open";
+      return;
+    }
+    for (int64_t at = 0; at < data->length;) {
+      int64_t n = fsh_sim_fs_write(fd, (const uint8_t *)data->data + at, data->length - at, -1);
+      if (n < 0) {
+        *error = (int)(-n);
+        *syscall = "write";
+        break;
+      }
+      at += n;
+    }
+    int64_t cr = fsh_sim_fs_fd_call(3, fd, 0);
+    if (cr < 0 && !*error) {
+      *error = (int)(-cr);
+      *syscall = "close";
+    }
+    return;
+  }
   int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
   if (fd < 0) {
     *error = errno;
@@ -641,7 +695,7 @@ int32_t fsh_rt_fs_write_sync(fsh_str *path, const fsh_array *bytes, fsh_str **er
 int32_t fsh_rt_fs_exists(fsh_str *path) {
   char *c = fsh_rt_str_cstring(path);
   if (!c) return 0;
-  int found = access(c, F_OK) == 0;
+  int found = FSH_VIRTUAL ? (fsh_sim_fs_access_c(c, F_OK) == 0) : (access(c, F_OK) == 0);
   fsh_rt_free(c);
   return found;
 }
@@ -652,6 +706,22 @@ int32_t fsh_rt_fs_stat(fsh_str *path, int32_t follow, int64_t *out, double *mtim
   const char *syscall = follow ? "stat" : "lstat";
   char *c = fsh_rt_str_cstring(path);
   if (!c) return fsh_fs_failed(error, EINVAL, syscall, "");
+  if (FSH_VIRTUAL) {
+    int64_t full[8];
+    double times[4];
+    int64_t r = fsh_sim_fs_path_stat(c, follow, full, times);
+    if (r < 0) {
+      int32_t failed = fsh_fs_failed(error, (int)(-r), syscall, c);
+      fsh_rt_free(c);
+      return failed;
+    }
+    fsh_rt_free(c);
+    out[0] = full[0];
+    out[1] = full[1];
+    out[2] = full[2];
+    *mtime = times[0];
+    return 1;
+  }
   struct stat st;
   if ((follow ? stat(c, &st) : lstat(c, &st)) != 0) {
     int32_t failed = fsh_fs_failed(error, errno, syscall, c);
@@ -681,6 +751,31 @@ int32_t fsh_rt_fs_readdir(fsh_str *path, fsh_array *out, fsh_str **error) {
   out->length = out->capacity = 0;
   char *c = fsh_rt_str_cstring(path);
   if (!c) return fsh_fs_failed(error, EINVAL, "scandir", "");
+  if (FSH_VIRTUAL) {
+    fsh_sim_fs_ensure();
+    if (fsh_sim_fs_should_io_error()) {
+      int32_t failed = fsh_fs_failed(error, EIO, "scandir", c);
+      fsh_rt_free(c);
+      return failed;
+    }
+    fsh_sim_inode *node = NULL;
+    int r = fsh_sim_fs_resolve(c, 1, 0, &node, NULL, NULL, NULL);
+    if (r < 0 || node->kind != FSH_SIM_INODE_DIR) {
+      int32_t failed = fsh_fs_failed(error, r < 0 ? -r : ENOTDIR, "scandir", c);
+      fsh_rt_free(c);
+      return failed;
+    }
+    fsh_rt_free(c);
+    int64_t count = node->entry_count;
+    if (count > 0) {
+      char **names = fsh_rt_alloc(count * sizeof(char *));
+      for (int64_t i = 0; i < count; i++) names[i] = node->entries[i].name;
+      qsort(names, (size_t)count, sizeof(char *), fsh_by_name);
+      for (int64_t i = 0; i < count; i++) fsh_add(out, fsh_rt_str_from_cstring(names[i]));
+      fsh_rt_free(names);
+    }
+    return 1;
+  }
   DIR *dir = opendir(c);
   if (!dir) {
     int32_t failed = fsh_fs_failed(error, errno, "scandir", c);
@@ -721,6 +816,19 @@ int32_t fsh_rt_fs_readdir(fsh_str *path, fsh_array *out, fsh_str **error) {
 int32_t fsh_rt_fs_realpath(fsh_str *path, fsh_str **out, fsh_str **error) {
   char *c = fsh_rt_str_cstring(path);
   if (!c) return fsh_fs_failed(error, EINVAL, "lstat", "");
+  if (FSH_VIRTUAL) {
+    char *resolved = NULL;
+    int r = fsh_sim_fs_realpath_c(c, &resolved);
+    if (r < 0) {
+      int32_t failed = fsh_fs_failed(error, -r, "lstat", c);
+      fsh_rt_free(c);
+      return failed;
+    }
+    fsh_rt_free(c);
+    *out = fsh_rt_str_from_cstring(resolved);
+    free(resolved);
+    return 1;
+  }
   char cwd[PATH_MAX];
   if (c[0] != '/' && !getcwd(cwd, sizeof cwd)) {
     int failure = errno;

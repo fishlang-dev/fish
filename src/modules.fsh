@@ -116,9 +116,14 @@ import {
 import { unsupported } from "./unsupported.fsh";
 import { lowerDynamicImports, lowerImportTypes } from "./dynimports.fsh";
 import {
+  findNodeWorkerEntry,
+  lowerNodeWorkers,
   lowerWorkerSpawns,
+  nodeWorkerCalls,
+  startNodeWorkers,
   startWorkers,
   workerCalls,
+  type NodeWorkerEntry,
   type WorkerCall,
 } from "./workers.fsh";
 import {
@@ -314,6 +319,35 @@ export function load(
       throw e;
     }
   }
+  if (loader.nodeWorkers.length > 0) {
+    let entries: NodeWorkerEntry[] = [];
+    for (let num: usize = 0; num < loader.nodeWorkers.length; num++) {
+      const key = loader.nodeWorkers[num]!;
+      const mod = loader.modules.findIndex((m) => m.path === key) as usize;
+      const found = findNodeWorkerEntry(
+        loader.modules[mod]!.statements,
+        mod,
+        num,
+      );
+      if (found !== undefined) entries.push(found);
+    }
+    const std = loader.modules.findIndex(
+      (m) => m.path === "std:worker_threads",
+    ) as usize;
+    if (entries.length > 0 && std < loader.modules.length) {
+      try {
+        startNodeWorkers(
+          compilation.ids,
+          loader.modules[0]!.statements,
+          entries,
+          std,
+        );
+      } catch (e) {
+        if (e instanceof CompileError) e.sources = withStd(loader.sources);
+        throw e;
+      }
+    }
+  }
   for (const m of loader.modules) {
     const enabled =
       m.pkg === undefined || loader.fish === undefined
@@ -451,6 +485,8 @@ class Loader {
   rust: RustCrate[] = [];
   // The real path of each module a `spawnWorker` call runs, by its worker number.
   workers: string[] = [];
+  // The real path of each module a `new Worker(path)` call from node:worker_threads runs.
+  nodeWorkers: string[] = [];
 
   constructor(entry: string, fish: FishPackage[] | undefined) {
     this.entry = entry;
@@ -549,6 +585,14 @@ class Loader {
       let numbers: usize[] = [];
       for (const c of calls) numbers.push(this.workerNumber(cx, path, c));
       lowerWorkerSpawns(cx.ids, parsed, calls, numbers);
+    }
+    if (!std && /\bWorker\b/.test(text)) {
+      const calls = nodeWorkerCalls(parsed);
+      if (calls.length > 0) {
+        let numbers: usize[] = [];
+        for (const c of calls) numbers.push(this.nodeWorkerNumber(cx, path, c));
+        lowerNodeWorkers(cx.ids, parsed, calls, numbers);
+      }
     }
     if (!std) lowerZod(cx.ids, parsed);
     if (!std && !memory) lowerStaticEmbeds(cx.ids, parsed, key);
@@ -695,6 +739,23 @@ class Loader {
     if (known >= 0) return known as usize;
     this.workers.push(key);
     return this.workers.length - 1;
+  }
+
+  // The number of the worker module a `new Worker(path)` call in the file at `path` names.
+  /** @throws {CompileError | IoError} */
+  nodeWorkerNumber(
+    this: Mut<this>,
+    cx: Mut<Compilation>,
+    path: string,
+    c: Ref<WorkerCall>,
+  ): usize {
+    const key = realpathSync(
+      resolveSpecifier(path, c.path, { start: c.start, end: c.end }, cx.looked),
+    );
+    const known = this.nodeWorkers.indexOf(key);
+    if (known >= 0) return known as usize;
+    this.nodeWorkers.push(key);
+    return this.nodeWorkers.length - 1;
   }
 
   // What the Fish file an `export * as ns` names exports, through its own `export *`s; undefined
@@ -3788,6 +3849,12 @@ function linkOf(
             continue;
           }
           if (
+            (sp.alias === undefined || sp.alias === sp.name) &&
+            isStdGlobalExport(modules[to]!.path, sp.name)
+          ) {
+            continue;
+          }
+          if (
             (s.module === "bun:test" && BUN_TEST_FORMS.has(sp.name)) ||
             (s.module === "node:test" && NODE_TEST_FORMS.has(sp.name))
           ) {
@@ -4029,6 +4096,32 @@ function rewritable(
   );
 }
 
+// Prelude and std globals that a std module also exports under its own name, so named imports
+// (`import { URL } from "node:url"`) and namespace accesses (`url.URL`) resolve to the global.
+function isStdGlobalExport(path: string, name: string): boolean {
+  if (path === "std:buffer") return name === "Buffer";
+  if (path === "std:url")
+    return (
+      name === "URL" || name === "URLSearchParams" || name === "URLPattern"
+    );
+  if (path === "std:util")
+    return name === "TextEncoder" || name === "TextDecoder";
+  if (path === "std:perf_hooks")
+    return (
+      name === "Performance" ||
+      name === "PerformanceEntry" ||
+      name === "PerformanceMark" ||
+      name === "PerformanceMeasure" ||
+      name === "PerformanceMarkOptions" ||
+      name === "PerformanceMeasureOptions" ||
+      name === "PerformanceObserver" ||
+      name === "PerformanceObserverEntryList" ||
+      name === "PerformanceObserverOptions" ||
+      name === "PerformanceObserverCallback"
+    );
+  return false;
+}
+
 // Whether a function declaration has no name, as `export default function () {}` gives one.
 function unnamed(f: Ref<Func>): boolean {
   const name: Ref<string | undefined> = f.name;
@@ -4155,10 +4248,24 @@ class Spaces implements Scoping {
       if (dot < 0) return false;
       const owner = t.name.slice(0, dot);
       const space = this.spaces.get(owner);
-      if (space === undefined || !space.own || hidden.has(owner)) return false;
+      if (space === undefined || hidden.has(owner)) return false;
       const rest = t.name.slice(dot + 1);
       const next = rest.indexOf(".");
       const name = next < 0 ? rest : rest.slice(0, next);
+      if (isStdGlobalExport(space.path, name)) {
+        for (const a of t.args)
+          scopedWalk(this, { of: "typeNode", node: a }, hidden);
+        this.rewrites.replaceTypeNode(t, {
+          id: 0,
+          kind: "ref",
+          name: next < 0 ? name : name + rest.slice(next),
+          args: t.args.map((a) => cloneTypeNode(a)),
+          start: t.start,
+          end: t.end,
+        });
+        return true;
+      }
+      if (!space.own) return false;
       const alias = `${owner}:${name}`;
       this.bind(alias, space.from, name, t);
       for (const a of t.args)
@@ -4445,7 +4552,17 @@ class Spaces implements Scoping {
         object.kind === "member" &&
         (object.name === "stdout" || object.name === "stderr") &&
         n.name !== "write" &&
-        n.name !== "isTTY"
+        n.name !== "isTTY" &&
+        n.name !== "fd" &&
+        n.name !== "columns" &&
+        n.name !== "rows" &&
+        n.name !== "getColorDepth" &&
+        n.name !== "hasColors" &&
+        n.name !== "getWindowSize" &&
+        n.name !== "clearLine" &&
+        n.name !== "clearScreenDown" &&
+        n.name !== "cursorTo" &&
+        n.name !== "moveCursor"
       ) {
         const owner: Ref<Expr> = object.object;
         const name =
@@ -4546,6 +4663,16 @@ class Spaces implements Scoping {
     const space = this.spaces.get(owner);
     if (n.kind !== "member" || space === undefined) return false;
     const name = n.name;
+    if (isStdGlobalExport(space.path, name)) {
+      this.rewrites.replaceAt(n.id, {
+        id: 0,
+        kind: "ident",
+        name,
+        start: n.start,
+        end: n.end,
+      });
+      return true;
+    }
     // Refused here too, as linking's own import of the name would hide the program's.
     if (
       space.path.startsWith("std:") &&
@@ -4721,14 +4848,19 @@ class Encodings implements Scoping {
     if (at >= n.args.length) return false;
     const given: Ref<Expr> = n.args[at]!;
     const options = typeof role === "number";
+    const readWithOptions =
+      role === "read" &&
+      given.kind === "object" &&
+      target.name === "readFile";
     if (
-      options &&
+      (options || readWithOptions) &&
       (given.kind !== "object" || !given.props.some((p) => isEncoding(p)))
     )
       return false;
     let found: { name: string | null } | undefined = undefined;
     if (given.kind === "string" && !options) found = { name: given.value };
-    else if (given.kind === "object") found = encodingOf(given, options);
+    else if (given.kind === "object")
+      found = encodingOf(given, options || readWithOptions);
     if (found === undefined) {
       if (this.failure === undefined)
         this.failure = catalogued(
@@ -4742,7 +4874,7 @@ class Encodings implements Scoping {
     }
     let encoding = found.name;
     // Node's "buffer" asks for bytes, what no encoding gives.
-    if (options && encoding === "buffer") encoding = null;
+    if ((options || readWithOptions) && encoding === "buffer") encoding = null;
     if (encoding !== null && !/^utf-?8$/i.test(encoding)) {
       if (this.failure === undefined)
         this.failure = catalogued(
@@ -4754,7 +4886,7 @@ class Encodings implements Scoping {
         );
       return false;
     }
-    if (options) this.edits.unencoded.add(given.id);
+    if (options || readWithOptions) this.edits.unencoded.add(given.id);
     else this.edits.dropped.set(n.id, at);
     if (role === "write" || encoding === null) return false;
     const alias = `${callee.name}:text`;
@@ -4856,6 +4988,10 @@ const OPTION_LINKS = new Map<string, OptionLink>([
       target: "readdirEntries",
       gives: "names or Dirents",
     },
+  ],
+  [
+    "std:dns lookup",
+    { option: "all", target: "lookupAll", gives: "one address or all of them" },
   ],
   [
     "std:dns/promises lookup",
@@ -5082,11 +5218,7 @@ function fatalDecoders(body: Mut<Stmt[]>): void {
 const ENCODED = new Map<string, Map<string, "read" | "write" | usize>>([
   [
     "std:fs/promises",
-    new Map<string, "read" | "write" | usize>([
-      ["readFile", "read"],
-      ["writeFile", "write"],
-      ["appendFile", "write"],
-    ]),
+    new Map<string, "read" | "write" | usize>([["readFile", "read"]]),
   ],
   [
     "std:fs",

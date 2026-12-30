@@ -110,6 +110,23 @@ function nodeShape(
   );
 }
 
+// Global classes re-exported from a std module via `export { Name }`, whose declarations live in
+// Fish's std prelude or libraries rather than the module's own source.
+const STD_GLOBAL_CLASSES = new Set<string>([
+  "Buffer",
+  "URL",
+  "URLSearchParams",
+  "URLPattern",
+  "TextEncoder",
+  "TextDecoder",
+  "Performance",
+  "PerformanceEntry",
+  "PerformanceMark",
+  "PerformanceMeasure",
+  "PerformanceObserver",
+  "PerformanceObserverEntryList",
+]);
+
 // What a std module exports by name, as written in its source.
 function stdShapes(name: string): Map<string, Shape> {
   let out = new Map<string, Shape>();
@@ -125,8 +142,12 @@ function stdShapes(name: string): Map<string, Shape> {
     if (s.kind === "export")
       for (const n of declares(s.body)) out.set(n, shapeIn(program, n));
     if (s.kind === "exportNamed" && s.module === undefined)
-      for (const sp of s.specifiers)
-        out.set(sp.alias ?? sp.name, shapeIn(program, sp.name));
+      for (const sp of s.specifiers) {
+        let shape = shapeIn(program, sp.name);
+        if (shape.kind === "type" && STD_GLOBAL_CLASSES.has(sp.name))
+          shape = { kind: "class", arities: [] };
+        out.set(sp.alias ?? sp.name, shape);
+      }
   }
   return out;
 }

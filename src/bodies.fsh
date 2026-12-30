@@ -1012,22 +1012,65 @@ export function timersRunAsync(
 ) {
   let main: Declared | undefined = undefined;
   let declared = new Set<string>();
-  for (const s of written) {
+  let decls = new Map<string, usize[]>();
+  let roots: usize[] = [];
+  for (let i: usize = 0; i < written.length; i++) {
+    const s: Ref<Stmt> = written[i]!;
     const name = functionNamed(s);
-    if (name === undefined) continue;
-    declared.add(name);
-    if (main === undefined && name === "main") main = functionCopy(s);
+    if (name !== undefined) {
+      declared.add(name);
+      let list = decls.get(name) ?? [];
+      list.push(i);
+      decls.set(name, list);
+      if (main === undefined && name === "main") {
+        main = functionCopy(s);
+        roots.push(i);
+      }
+      continue;
+    }
+    if (s.kind === "class" && s.name !== undefined) {
+      let list = decls.get(s.name) ?? [];
+      list.push(i);
+      decls.set(s.name, list);
+      continue;
+    }
+    if (s.kind === "typeAlias" || s.kind === "interface" || s.kind === "enum")
+      continue;
+    roots.push(i);
   }
   if (main === undefined || main.async) return;
-  const timers = holdsNode(
-    { of: "stmts", node: written },
-    (n) =>
-      n.of === "expr" &&
-      n.node.kind === "call" &&
-      n.node.callee.kind === "ident" &&
-      TIMER_GLOBALS.has(n.node.callee.name) &&
-      !declared.has(n.node.callee.name),
-  );
+  let visited = new Set<usize>();
+  let queue: usize[] = roots;
+  let timers = false;
+  while (queue.length > 0 && !timers) {
+    const idx = queue.pop()!;
+    if (visited.has(idx)) continue;
+    visited.add(idx);
+    const stmt: Ref<Stmt> = written[idx]!;
+    walkWhile({ of: "stmt", node: stmt }, (n) => {
+      if (timers) return false;
+      if (
+        n.of === "expr" &&
+        n.node.kind === "call" &&
+        n.node.callee.kind === "ident" &&
+        ((TIMER_GLOBALS.has(n.node.callee.name) &&
+          !declared.has(n.node.callee.name)) ||
+          (n.node.callee.name.endsWith("__onExit") &&
+            n.node.args.some(
+              (a) => (a.kind === "arrow" || a.kind === "function") && a.async,
+            )))
+      ) {
+        timers = true;
+        return false;
+      }
+      if (n.of === "expr" && n.node.kind === "ident") {
+        const targets = decls.get(n.node.name);
+        if (targets !== undefined)
+          for (const t of targets) if (!visited.has(t)) queue.push(t);
+      }
+      return true;
+    });
+  }
   if (!timers) return;
   let returnType: TypeNode | undefined = undefined;
   if (main.returnType !== undefined) {

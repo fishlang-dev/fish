@@ -3,7 +3,6 @@ import { dirname, resolve } from "std:path";
 import {
   randomUUIDv7 as uuidV7,
   createHash,
-  createHmac,
   Hash,
   HashAlgorithm,
 } from "std:crypto";
@@ -933,8 +932,7 @@ class CryptoHasher {
           : algorithm === "sha384"
             ? 48
             : 64;
-    this.#hash =
-      key === undefined ? createHash(algorithm) : createHmac(algorithm, key);
+    this.#hash = new Hash(algorithm, key);
   }
 
   update(this: Mut<this>, data: string | u8[]): Mut<this> {

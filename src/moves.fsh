@@ -4,6 +4,10 @@ import {
   bodyOf,
   type Arenas,
   type BodyId,
+  type BorrowMarker,
+  type BorrowMarkerKind,
+  type DropKind,
+  type DropPoint,
   type InstanceId,
   statementsOf,
   type LocalId,
@@ -67,6 +71,7 @@ import {
   hasFields,
   holdsAll,
   membersOf,
+  needsDrop,
   PlaceFaults,
   Places,
   sharedPlace,
@@ -384,6 +389,13 @@ type Frame = {
   goesOn: boolean;
 };
 type Site = { id: usize; start: usize; end: usize };
+type DropScope = {
+  locals: LocalId[];
+  start: usize;
+  end: usize;
+  jumpId?: usize;
+  loopInit?: boolean;
+};
 
 // A loop over a generator whose `return()` may throw, at `late`, whether every way out runs it, as
 // that of one owning the generator and of a `for await` does, and how many frames enclose it.
@@ -422,6 +434,8 @@ export function checkMoves<
   preempts: Set<usize>;
   behind: Map<usize, usize>;
   moves: Set<usize>;
+  drops: DropPoint[];
+  borrows: BorrowMarker[];
   lentAcross: Set<usize>;
   pinned: Set<usize>;
   lasting: Set<usize>;
@@ -432,6 +446,12 @@ export function checkMoves<
   let checker = new MoveChecker<T, B, I>(cx, origins);
   checker.run(cx);
   if (checker.placeFaults.first !== undefined) throw checker.placeFaults.first;
+  let drops: DropPoint[] = [];
+  for (const d of checker.dropPoints.values())
+    drops.push({ at: d.at, kind: d.kind, names: [...d.names] });
+  let borrows: BorrowMarker[] = [];
+  for (const [at, kind] of checker.borrowMarkers.entries())
+    borrows.push({ at, kind });
   return {
     captures: checker.movedOut,
     consumes: checker.consumed,
@@ -439,6 +459,8 @@ export function checkMoves<
     preempts: checker.preempts,
     behind: checker.behind,
     moves: checker.moveStarts,
+    drops,
+    borrows,
     lentAcross: checker.lentAcross,
     pinned: checker.pinned,
     lasting: checker.lasting,
@@ -553,6 +575,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   consumed = new Set<usize>();
   // Where each use that moves a value out of its place starts, copied or not.
   moveStarts = new Set<usize>();
+  // Where live owned locals are dropped, keyed so loop re-checks update in place.
+  dropPoints = new Map<string, DropPoint>();
+  // How each non-Copy call argument is passed, keyed by argument start so loop re-checks update.
+  borrowMarkers = new Map<usize, BorrowMarkerKind>();
+  private dropScopes: DropScope[] = [];
   // What handing a value over does to each expression it is read through, by node id: the place
   // it leaves empty, and those it copies out of, which stay whole.
   emptying = new Set<usize>();
@@ -715,11 +742,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   run(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>): void {
     // A reference parameter holds a borrow its caller made, of something outside this function.
     const f = cx.f;
+    this.pushDropScope(cx, f.start, f.end);
     for (let i: usize = 0; i < f.params.length; i++) {
       const p: Ref<Param> = f.params[i]!;
       const id = this.localAt(cx, p);
       if (id === undefined) continue;
       this.declare(id);
+      this.addDropLocal(cx, id);
       const type = cx.tables.arenas.localOf(id).type;
       if (!cx.tables.typing.holdsRef(type) || this.state === null) continue;
       const mutable =
@@ -733,8 +762,141 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       });
     }
     const statements = cx.statements;
-    this.statements(cx, statements);
+    this.statementsInScope(cx, statements);
+    this.popDropScope(cx, f.end);
     this.mutParams(cx);
+  }
+
+  private isDroppableLocal(cx: Ref<MoveCx<T, B, I>>, l: LocalId): boolean {
+    if (this.forTemporary(cx, l)) return false;
+    const local = cx.tables.arenas.localOf(l);
+    if (!/^[A-Za-z_$][\w$]*$/.test(local.name)) return false;
+    const type = local.type;
+    return !cx.tables.typing.isCopy(type) && needsDrop(cx.tables.typing, type);
+  }
+
+  private pushDropScope(
+    this: Mut<this>,
+    cx: Ref<MoveCx<T, B, I>>,
+    start: usize,
+    end: usize,
+    jumpId?: usize,
+    loopInit?: boolean,
+  ): void {
+    if (cx.tables.session.plain === true) return;
+    this.dropScopes.push({ locals: [], start, end, jumpId, loopInit });
+  }
+
+  private addDropLocal(
+    this: Mut<this>,
+    cx: Ref<MoveCx<T, B, I>>,
+    l: LocalId,
+  ): void {
+    if (cx.tables.session.plain === true || this.dropScopes.length === 0) return;
+    const idx = this.dropScopes.length - 1;
+    if (!this.dropScopes[idx]!.locals.includes(l))
+      this.dropScopes[idx]!.locals.push(l);
+  }
+
+  private recordDropList(
+    this: Mut<this>,
+    cx: Ref<MoveCx<T, B, I>>,
+    key: string,
+    at: usize,
+    kind: DropKind,
+    locals: Ref<LocalId[]>,
+  ): void {
+    if (cx.tables.session.plain === true) return;
+    let names: string[] = [];
+    for (let i = locals.length; i > 0; i--) {
+      const l = locals[i - 1]!;
+      if (!this.isDroppableLocal(cx, l) || !this.undropped(cx, l)) continue;
+      const name = cx.tables.arenas.localOf(l).name;
+      if (!names.includes(name)) names.push(name);
+    }
+    if (names.length > 0) this.dropPoints.set(key, { at, kind, names });
+    else this.dropPoints.delete(key);
+  }
+
+  private popDropScope(
+    this: Mut<this>,
+    cx: Ref<MoveCx<T, B, I>>,
+    at: usize,
+  ): void {
+    if (cx.tables.session.plain === true || this.dropScopes.length === 0) return;
+    const scope = this.dropScopes.pop()!;
+    this.recordDropList(
+      cx,
+      `scope:${scope.start}:${scope.end}:${this.dropScopes.length}`,
+      at,
+      "scope",
+      scope.locals,
+    );
+  }
+
+  private recordExitDrops(
+    this: Mut<this>,
+    cx: Ref<MoveCx<T, B, I>>,
+    at: usize,
+    kind: DropKind,
+    fromIndex: usize,
+  ): void {
+    if (cx.tables.session.plain === true) return;
+    let locals: LocalId[] = [];
+    for (let i = fromIndex; i < this.dropScopes.length; i++) {
+      const scope: Ref<DropScope> = this.dropScopes[i]!;
+      for (const l of scope.locals) locals.push(l);
+    }
+    this.recordDropList(cx, `exit:${at}:${kind}`, at, kind, locals);
+  }
+
+  private recordThrowDrops(
+    this: Mut<this>,
+    cx: Ref<MoveCx<T, B, I>>,
+    at: usize,
+  ): void {
+    if (cx.tables.session.plain === true) return;
+    let fromIndex: usize = 0;
+    for (let i = this.frames.length; i > 0; i--) {
+      const frame: Ref<Frame> = this.frames[i - 1]!;
+      if (frame.kind !== "catch") continue;
+      fromIndex = this.dropScopes.length;
+      for (let j = this.dropScopes.length; j > 0; j--) {
+        const scope: Ref<DropScope> = this.dropScopes[j - 1]!;
+        if (scope.start >= frame.start && scope.end <= frame.end)
+          fromIndex = j - 1;
+        else break;
+      }
+      break;
+    }
+    this.recordExitDrops(cx, at, "throw", fromIndex);
+  }
+
+  private recordJumpDrops(
+    this: Mut<this>,
+    cx: Ref<MoveCx<T, B, I>>,
+    at: usize,
+    which: "break" | "continue",
+    targetId: usize,
+    kind: DropKind = which,
+  ): void {
+    if (cx.tables.session.plain === true) return;
+    let fromIndex: usize = this.dropScopes.length;
+    let matched = false;
+    for (let i = this.dropScopes.length; i > 0; i--) {
+      const scope: Ref<DropScope> = this.dropScopes[i - 1]!;
+      if (scope.jumpId === targetId) {
+        if (which === "continue" && scope.loopInit === true) break;
+        matched = true;
+        fromIndex = i - 1;
+        if (which === "continue") break;
+      } else if (matched) {
+        break;
+      } else {
+        fromIndex = i - 1;
+      }
+    }
+    if (matched) this.recordExitDrops(cx, at, kind, fromIndex);
   }
 
   // Each parameter written `Mut<T>`, for `fishc lint`, needed when the body changes through it.
@@ -1021,6 +1183,21 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // A reference declared in a list of statements lets go of what it holds as the list ends.
   /** @throws {CompileError} */
   statements(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    list: Ref<Stmt[]>,
+    end?: usize,
+  ): void {
+    const scopeStart = list.length > 0 ? list[0]!.start : 0;
+    const scopeEnd =
+      end ?? (list.length > 0 ? list[list.length - 1]!.end : 0);
+    this.pushDropScope(cx, scopeStart, scopeEnd);
+    this.statementsInScope(cx, list);
+    this.popDropScope(cx, scopeEnd);
+  }
+
+  /** @throws {CompileError} */
+  private statementsInScope(
     this: Mut<this>,
     cx: Mut<MoveCx<T, B, I>>,
     list: Ref<Stmt[]>,
@@ -2498,6 +2675,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         // A declaration run again by a loop makes a fresh variable, which holds nothing yet.
         this.release(cx, local);
         this.declaredAt.delete(local);
+        this.addDropLocal(cx, local);
         if (d.init === undefined) {
           if (this.state !== null)
             this.state.moves.set(place, {
@@ -2557,7 +2735,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "block":
       case "comptime":
       case "unsafe":
-        this.statements(cx, s.body);
+        this.statements(cx, s.body, s.end);
         return;
       // The catch runs from wherever the block raised, so from what all those points had in
       // common; after the try, either path may have run.
@@ -2614,9 +2792,21 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           );
           const caught =
             s.param !== undefined ? this.localAt(cx, s) : undefined;
-          if (caught !== undefined)
+          const handlerEnd =
+            s.handler.length > 0
+              ? s.handler[s.handler.length - 1]!.end
+              : s.end;
+          this.pushDropScope(
+            cx,
+            s.handler.length > 0 ? s.handler[0]!.start : s.start,
+            handlerEnd,
+          );
+          if (caught !== undefined) {
             this.revive(cx, String(cx.tables.arenas.localOf(caught).id));
-          this.statements(cx, s.handler);
+            this.addDropLocal(cx, caught);
+          }
+          this.statementsInScope(cx, s.handler);
+          this.popDropScope(cx, handlerEnd);
           if (caught !== undefined)
             this.dropped(
               cx,
@@ -2671,8 +2861,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         this.loop(cx, s);
         return;
       case "for":
+        this.pushDropScope(cx, s.start, s.end, s.id, true);
         if (s.init !== undefined) this.statement(cx, s.init);
         this.loop(cx, s);
+        this.popDropScope(cx, s.end);
         return;
       // The loop reads its array once and keeps it lent, shared, until it ends; its variable,
       // when it is a reference, borrows the array as well.
@@ -2877,7 +3069,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       }
       case "labeled": {
         this.exits.set(s.id, null);
+        this.pushDropScope(cx, s.start, s.end, s.id);
         this.statement(cx, s.body);
+        this.popDropScope(cx, s.end);
         this.state = join(this.state, this.exits.get(s.id) ?? null);
         const gone3 = this.scoped(cx, s.body);
         this.dropped(cx, gone3, s.end);
@@ -2920,6 +3114,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         const afterTests = join(this.state, null);
         let falling: State = null;
         let caseIdx: usize = 0;
+        this.pushDropScope(cx, s.start, s.end, s.id);
         for (const c of s.cases) {
           if (c.test !== undefined)
             this.state = join(caseEntries[caseIdx]!, falling);
@@ -2928,6 +3123,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.statements(cx, c.body);
           falling = join(this.state, null);
         }
+        this.popDropScope(cx, s.end);
         this.state = join(
           join(falling, this.exits.get(s.id) ?? null),
           s.cases.some((c) => c.test === undefined) ? null : afterTests,
@@ -2940,6 +3136,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "break":
       case "continue": {
         const target = cx.instance.jumps.get(s)!;
+        this.recordJumpDrops(cx, s.end, s.kind, target.id);
         this.jumping(
           cx,
           { id: target.id, start: target.start, end: target.end },
@@ -2952,6 +3149,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "throw":
         this.leads(cx, s.value);
         this.expr(cx, s.value, consumer("moves.movedThrow", [PLACE]));
+        this.recordThrowDrops(cx, s.end);
         this.raising(cx);
         this.state = null;
         return;
@@ -3079,6 +3277,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         this.rejectMatchTempReturn(cx, s.value, arm.start);
         this.givenPastDrops(cx, s.value, arm.start);
       }
+      this.recordJumpDrops(cx, s.end, "break", arm.id, "return");
       this.jumping(cx, { id: arm.id, start: arm.start, end: arm.end }, "break");
       this.state = null;
       return;
@@ -3092,6 +3291,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         this.givenPastDrops(cx, s.value, 0);
       }
     }
+    this.recordExitDrops(cx, s.end, "return", 0);
     this.returning(cx);
     this.state = null;
   }
@@ -3208,8 +3408,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           s.kind === "doWhile" ||
           s.kind === "for" ||
           s.kind === "forOf"
-        )
-          this.statements(cx, s.body);
+        ) {
+          this.pushDropScope(cx, s.start, s.end, s.id, false);
+          if (s.kind === "forOf" && revived !== undefined)
+            this.addDropLocal(cx, cx.instance.locals.getById(s.left.id)!);
+          this.statementsInScope(cx, s.body);
+          this.popDropScope(cx, s.end);
+        }
         this.state = join(this.state, this.nexts.get(s.id) ?? null);
         // However a pass ended, `continue` included, its body's variables are gone, and a holder
         // used anywhere in the loop is used again on the next pass.
@@ -3943,7 +4148,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         if (arm.body.kind === "block") {
           this.arms.set(arm.body.id, [consume, discarded]);
           this.exits.set(arm.body.id, null);
-          this.statement(cx, arm.body);
+          this.pushDropScope(cx, arm.start, arm.body.end, arm.body.id);
+          for (const b of bound) this.addDropLocal(cx, b);
+          this.statementsInScope(cx, arm.body.body);
+          this.popDropScope(cx, arm.body.end);
           this.state = join(this.state, this.exits.get(arm.body.id) ?? null);
           const gone9 = [...this.scoped(cx, arm.body), ...bound];
           this.dropped(cx, gone9, arm.body.end);
@@ -3958,8 +4166,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           );
           if (!partway) this.leads(cx, arm.body);
           const mark = this.undroppedTemporaries.length;
+          this.pushDropScope(cx, arm.start, arm.body.end);
+          for (const b of bound) this.addDropLocal(cx, b);
           this.expr(cx, arm.body, given, discarded);
           this.branchEnded(cx, e, mark);
+          this.popDropScope(cx, arm.body.end);
           if (freshSubject && !discarded)
             this.rejectMatchTempValue(cx, arm.body, subjectPlace, e.end);
           this.dropped(cx, bound, arm.body.end);
@@ -4505,6 +4716,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       // A throw expression hands its value on, and nothing after it runs.
       case "throw":
         this.expr(cx, e.value, consumer("moves.movedThrow", [PLACE]));
+        this.recordThrowDrops(cx, e.end);
         this.raising(cx);
         this.state = null;
         return;
@@ -4928,6 +5140,28 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         parts[i]!.at.start,
         partKey(parts[i]!.at.start, i),
       );
+    if (!helper) this.recordBorrowMarker(cx, a);
+  }
+
+  private recordBorrowMarker(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    a: Ref<Expr>,
+  ): void {
+    if (cx.tables.session.plain === true || a.kind === "spread") return;
+    const ownType = cx.instance.types.get(a);
+    if (ownType === undefined) return;
+    const lentAs = this.coercionOf(cx, a);
+    const effective =
+      lentAs !== undefined && this.isRef(cx, lentAs) ? lentAs : ownType;
+    if (this.isRef(cx, effective)) {
+      const rec = cx.tables.typing.rec(effective);
+      if (cx.tables.typing.isCopy(rec.to)) return;
+      this.borrowMarkers.set(a.start, rec.mutable ? "mut" : "read");
+      return;
+    }
+    if (cx.tables.typing.isCopy(ownType)) return;
+    if (this.moveStarts.has(a.start)) this.borrowMarkers.set(a.start, "move");
   }
 
   // The places an expression lends a reference to, and how: a place borrowed, a reference
@@ -10765,6 +10999,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const fixes: Fix[] =
         move.fix !== undefined ? this.fixesForMove(cx, move.fix!) : [];
       throw withFixes(out, fixes);
+    }
+    if (cx.tables.session.plain !== true && target.kind === "ident") {
+      const local = this.localAt(cx, target);
+      if (local !== undefined)
+        this.recordDropList(cx, `overwrite:${at}`, at, "overwrite", [local]);
     }
     this.revive(cx, place);
   }

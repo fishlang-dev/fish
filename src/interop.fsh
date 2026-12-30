@@ -1530,7 +1530,11 @@ export class Interop<C extends Context> {
         callee.end,
       );
     const name = `'${which}.${callee.name}'`;
-    if (!this.ctx.st.runtime && e.start < STD_BASE)
+    if (
+      !this.ctx.st.runtime &&
+      e.start < STD_BASE &&
+      stdModuleAt(this.ctx.tables().files, e.start) === undefined
+    )
       throw catalogued(
         "E0301",
         "expr.socketRuntime",

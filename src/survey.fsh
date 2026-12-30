@@ -486,6 +486,7 @@ export type FileScan = {
   findings: [string, Example][];
   uses: BuiltinUse[];
   packages: string[];
+  imports: string[];
 };
 
 export function scanFiles(
@@ -550,6 +551,7 @@ function scanFile(path: string, file: string, placed: Placed): FileScan {
       ],
       uses: [],
       packages: [],
+      imports: [],
     };
   }
   const starts = lineStarts(src);
@@ -558,10 +560,11 @@ function scanFile(path: string, file: string, placed: Placed): FileScan {
   let findings: [string, Example][] = [];
   let uses: BuiltinUse[] = [];
   let packages: string[] = [];
+  let imports: string[] = [];
   try {
     let ids: { last: usize } = { last: 0 };
     let program = parse(src, ids);
-    let found = scan(path, program, uses, packages);
+    let found = scan(path, program, uses, packages, imports);
     while (found.length > 0) {
       const f = found.shift()!;
       findings.push([f.id, example(file, src, starts, f.at, f.module, f.member)]);
@@ -600,13 +603,14 @@ function scanFile(path: string, file: string, placed: Placed): FileScan {
       findings: [["parse", { file, line, col, note }]],
       uses: [],
       packages: [],
+      imports: [],
     };
   }
   findings.sort((a, b) => {
     const byLine = (a[1].line as i64) - (b[1].line as i64);
     return byLine !== 0 ? byLine : (a[1].col as i64) - (b[1].col as i64);
   });
-  return { file, role, rule, lines, read: true, findings, uses, packages };
+  return { file, role, rule, lines, read: true, findings, uses, packages, imports };
 }
 
 // What the survey finds in one file's text that the migration lint's detector doesn't: each rule at
@@ -624,8 +628,9 @@ export function findingsIn(path: string, src: string): Finding[] {
   let program = parse(src, ids);
   let uses: BuiltinUse[] = [];
   let packages: string[] = [];
+  let imports: string[] = [];
   let found: Finding[] = [];
-  for (const h of scan(path, program, uses, packages))
+  for (const h of scan(path, program, uses, packages, imports))
     found.push(findingOf(h.id, h.at, h.module));
   for (const at of captures(program, ids.last))
     found.push(findingOf("localCaptures", at, undefined));
@@ -755,15 +760,18 @@ const BUILTINS = new Map<string, Equivalent>([
   [
     "net",
     STD(
-      "std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream",
+      "std:net, for createServer, Server, connect, createConnection, Socket, BlockList, isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream",
     ),
   ],
-  ["worker_threads", STD("spawn, spawnBlocking and parallel(items).map")],
+  [
+    "worker_threads",
+    STD(
+      "std:worker_threads, for Worker, MessageChannel, MessagePort, parentPort, workerData, isMainThread and threadId; and spawn, spawnBlocking and parallel(items).map",
+    ),
+  ],
   [
     "string_decoder",
-    STD(
-      "TextDecoder for utf-8, utf-16le and latin1 (windows-1252), with fatal, ignoreBOM and stream",
-    ),
+    STD("std:string_decoder, for StringDecoder"),
   ],
   [
     "timers/promises",
@@ -771,7 +779,18 @@ const BUILTINS = new Map<string, Equivalent>([
       "std:timers/promises, for setTimeout and setInterval with a value and a signal",
     ),
   ],
-  ["dns/promises", STD("std:dns/promises, for lookup with family and all")],
+  [
+    "dns",
+    STD(
+      "std:dns, for lookup, resolve4, resolve6, resolveMx, resolveTxt, resolveSrv, resolveCname, getServers, setServers and Resolver",
+    ),
+  ],
+  [
+    "dns/promises",
+    STD(
+      "std:dns/promises, for lookup, resolve4, resolve6, resolveMx, resolveTxt, resolveSrv, resolveCname, getServers, setServers and Resolver",
+    ),
+  ],
   [
     "http",
     STD(
@@ -788,26 +807,36 @@ const BUILTINS = new Map<string, Equivalent>([
   [
     "crypto",
     STD(
-      "crypto, for createHash, createHmac, randomBytes, randomInt, randomUUID, randomUUIDv7, getRandomValues, hash, timingSafeEqual, encrypt, decrypt, generateKeyPairSync, createPrivateKey, createPublicKey, sign, verify, pbkdf2, pbkdf2Sync, hkdf and hkdfSync",
+      "crypto, for createHash, createHmac, Hmac, randomBytes, randomInt, randomUUID, randomUUIDv7, getRandomValues, hash, timingSafeEqual, encrypt, decrypt, createCipheriv, createDecipheriv, generateKeyPair, generateKeyPairSync, createSecretKey, createPrivateKey, createPublicKey, sign, verify, createSign, createVerify, pbkdf2, pbkdf2Sync, hkdf, hkdfSync, subtle, SubtleCrypto, CryptoKey, CryptoKeyPair and webcrypto",
     ),
   ],
-  // fetch and serve speak HTTPS and HTTP/2, but importing `https` or `http2` needs the same shim
-  // as `http`, and `tls` Node's own connect and its sockets with events.
+  // fetch and serve speak HTTPS, but importing `https` needs the same shim as `http`, and `tls`
+  // Node's own connect and its sockets with events.
   ["https", PLANNED("node:http server shim")],
   ["tls", PLANNED("node:tls")],
-  ["http2", PLANNED("node:http server shim")],
+  [
+    "http2",
+    STD(
+      "std:http2, for connect, createServer, createSecureServer, ClientHttp2Session, ClientHttp2Stream, Http2Server, Http2ServerRequest, Http2ServerResponse and constants",
+    ),
+  ],
   [
     "child_process",
-    STD("std:child_process, for spawn, spawnSync, execFileSync and execSync"),
+    STD(
+      "std:child_process, for spawn, spawnSync, exec, execFile, execFileSync and execSync",
+    ),
   ],
   ["events", PLANNED("EventTarget and EventEmitter")],
   [
     "url",
     STD(
-      "std:url, for fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode",
+      "std:url, for URL, URLSearchParams, URLPattern, parse, parseWithQuery, format, resolve, Url, fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode",
     ),
   ],
-  ["punycode", STD("std:text's domainToASCII and domainToUnicode")],
+  [
+    "punycode",
+    STD("std:punycode, for encode, decode, toASCII, toUnicode and ucs2"),
+  ],
   [
     "querystring",
     STD("std:querystring, for parse, stringify, escape and unescape"),
@@ -816,7 +845,7 @@ const BUILTINS = new Map<string, Equivalent>([
   [
     "zlib",
     STD(
-      "std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, brotliCompressSync and brotliDecompressSync, and those nine as promises, and crc32",
+      "std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, brotliCompressSync, brotliDecompressSync, zstdCompressSync and zstdDecompressSync, their promise forms, streaming transforms (createGzip, createGunzip, createDeflate, createInflate, createDeflateRaw, createInflateRaw, createUnzip, createBrotliCompress, createBrotliDecompress, createZstdCompress, createZstdDecompress), and crc32",
     ),
   ],
   [
@@ -844,24 +873,32 @@ const BUILTINS = new Map<string, Equivalent>([
     "readline",
     STD("the readLine global and std:stdin, for lines, text and bytes"),
   ],
-  ["dgram", STD("UdpSocket")],
+  ["dgram", STD("std:dgram, for createSocket and Socket over UdpSocket")],
   [
     "process",
     STD(
-      "std:process, for argv, env, exit, nextTick, platform, arch, execPath, cwd, chdir, pid, hrtime, on, once, kill, signals, stdout.write, stderr.write and their isTTY",
+      "std:process, for argv, env, exit, nextTick, platform, arch, execPath, cwd, chdir, pid, hrtime, on, once, kill, signals, stdout and stderr write, isTTY, columns, rows, getColorDepth, hasColors, getWindowSize and cursor control",
     ),
   ],
   [
     "perf_hooks",
     STD(
-      "the global performance, for now(), mark(), measure(), getEntries() and timeOrigin",
+      "std:perf_hooks, for performance, PerformanceObserver, createHistogram and monitorEventLoopDelay",
     ),
   ],
   [
     "async_hooks",
-    STD("std:async_hooks, for AsyncLocalStorage's run and getStore"),
+    STD(
+      "std:async_hooks, for AsyncLocalStorage, AsyncResource, executionAsyncId and triggerAsyncId",
+    ),
   ],
-  ["tty", PLANNED("Terminal detection and styled text")],
+  [
+    "diagnostics_channel",
+    STD(
+      "std:diagnostics_channel, for channel, subscribe, unsubscribe, hasSubscribers and TracingChannel",
+    ),
+  ],
+  ["tty", STD("std:tty, for isatty, WriteStream and ReadStream")],
   ["cluster", REWRITE("one process, as the runtime uses every core")],
   ["util.promisify", REWRITE("awaitable std calls, or new Promise")],
   ["v8.serialize", REWRITE("@derive(Json) with JSON.stringify")],
@@ -893,6 +930,13 @@ function features(): Map<string, string> {
 type Found = { count: usize; examples: Example[] };
 
 export function survey(dir: string, exclude: string[] = []): Report {
+  return surveyWithScans(dir, exclude).report;
+}
+
+export function surveyWithScans(
+  dir: string,
+  exclude: string[] = [],
+): { report: Report; scans: FileScan[] } {
   let scans: FileScan[] = [];
   let counted = noRoles();
   let apart = new Map<string, Apart>();
@@ -959,7 +1003,7 @@ export function survey(dir: string, exclude: string[] = []): Report {
         ? -1
         : 1,
   );
-  return result;
+  return { report: result, scans };
 }
 
 // The Fish files under `dir` and their non-blank lines, found as the TypeScript files are.
@@ -1102,8 +1146,12 @@ export type Readiness = {
 // Every file under `dir` a port targets, by where to start: those waiting on nothing first, fewest rewrites
 // first, then those with fewest things to wait on, and of those the fewest found.
 export function readiness(dir: string, exclude: string[] = []): Readiness[] {
+  return readinessFromScans(targetedFiles(dir, exclude));
+}
+
+export function readinessFromScans(scans: Ref<FileScan[]>): Readiness[] {
   let out: Readiness[] = [];
-  for (const f of targetedFiles(dir, exclude)) {
+  for (const f of scans) {
     let counts = new Map<string, usize>();
     let rewrites: usize = 0;
     for (const [id, example] of f.findings) {
@@ -1530,6 +1578,7 @@ type Scan = {
   uses: BuiltinUse[];
   bound: Map<string, string>;
   packages: string[];
+  imports: string[];
 };
 
 function note(s: Mut<Scan>, id: string, at: usize) {
@@ -1546,6 +1595,7 @@ function scan(
   program: Ref<Stmt[]>,
   uses: Mut<BuiltinUse[]>,
   packages: Mut<string[]>,
+  imports: Mut<string[]>,
 ): Hit[] {
   let s: Scan = {
     path,
@@ -1565,6 +1615,7 @@ function scan(
     uses: [],
     bound: new Map<string, string>(),
     packages: [],
+    imports: [],
   };
   for (const st of program) {
     if (st.kind === "let" && st.keyword === "let") note(s, "A4", st.start);
@@ -1601,6 +1652,7 @@ function scan(
   while (late.length > 0) s.hits.push(late.shift()!);
   while (s.uses.length > 0) uses.push(s.uses.shift()!);
   while (s.packages.length > 0) packages.push(s.packages.shift()!);
+  while (s.imports.length > 0) imports.push(s.imports.shift()!);
   return s.hits;
 }
 
@@ -1609,8 +1661,9 @@ function scan(
 export function changedConsts(path: string, program: Ref<Stmt[]>): usize[] {
   let uses: BuiltinUse[] = [];
   let packages: string[] = [];
+  let imports: string[] = [];
   let out: usize[] = [];
-  for (const h of scan(path, program, uses, packages))
+  for (const h of scan(path, program, uses, packages, imports))
     if (h.id === "constMutation") out.push(h.at);
   return out;
 }
@@ -2012,7 +2065,18 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
 function memberRules(e: Ref<Extract<Expr, { kind: "member" }>>, s: Mut<Scan>) {
   const object: Ref<Expr> = e.object;
   if (
-    (e.name === "write" || e.name === "isTTY") &&
+    (e.name === "write" ||
+      e.name === "isTTY" ||
+      e.name === "fd" ||
+      e.name === "columns" ||
+      e.name === "rows" ||
+      e.name === "getColorDepth" ||
+      e.name === "hasColors" ||
+      e.name === "getWindowSize" ||
+      e.name === "clearLine" ||
+      e.name === "clearScreenDown" ||
+      e.name === "cursorTo" ||
+      e.name === "moveCursor") &&
     object.kind === "member" &&
     named(object.object, "process") &&
     STREAMS.includes(object.name)
@@ -2458,6 +2522,7 @@ function moduleRule(s: Mut<Scan>, at: usize, u: Ref<Use>) {
     return;
   }
   if (specifier.startsWith(".")) {
+    if (!s.imports.includes(specifier)) s.imports.push(specifier);
     if (u.form && !u.namespaced) note(s, "moduleForms", at);
     return;
   }

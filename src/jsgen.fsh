@@ -2608,8 +2608,13 @@ class JsEmitter {
         const raised = this.value(s.value);
         return `${pad}throw ${this.thrown(s.id, s, raised)};\n`;
       case "try": {
+        const hasHandler =
+          s.handler !== undefined &&
+          this.inst(this.current).caught.get(s) !== undefined;
+        if (!hasHandler && s.finalizer === undefined)
+          return this.block(s.block, pad);
         let text = `${pad}try {\n${this.block(s.block, inner)}${pad}}`;
-        if (s.handler !== undefined) {
+        if (hasHandler) {
           const param: Ref<Pattern | undefined> = s.param;
           const caught = this.hir(this.current).localOf(s.id);
           const named =
@@ -2628,7 +2633,7 @@ class JsEmitter {
           text += ` catch (${named}) {\n${head}${this.block(s.handler!, inner)}${pad}}`;
         }
         if (s.finalizer === undefined) return `${text}\n`;
-        if (s.handler !== undefined) text = `${pad}try {\n${text}\n${pad}}`;
+        if (hasHandler) text = `${pad}try {\n${text}\n${pad}}`;
         // A panic passes a `finally` by, and one that returns or continues would end it. A generator
         // the panic closes isn't passed by it, and runs its own, as natively.
         const over = `$fshOver${s.start}`;

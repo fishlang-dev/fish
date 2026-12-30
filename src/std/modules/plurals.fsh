@@ -826,3 +826,273 @@ function ordinal27(o: Ref<PluralOperands>): PluralCategory {
   if (o.n % 10 === 3 && o.n % 100 !== 13) return "few";
   return "other";
 }
+
+// The cardinal categories a locale's rules can return, in CLDR order.
+function cardinalCategories(locale: string): PluralCategory[] {
+  switch (locale) {
+    case "af":
+    case "ak":
+    case "am":
+    case "an":
+    case "as":
+    case "asa":
+    case "ast":
+    case "az":
+    case "bal":
+    case "bem":
+    case "bez":
+    case "bg":
+    case "bho":
+    case "bn":
+    case "brx":
+    case "ce":
+    case "ceb":
+    case "cgg":
+    case "chr":
+    case "ckb":
+    case "csw":
+    case "da":
+    case "de":
+    case "doi":
+    case "dv":
+    case "ee":
+    case "el":
+    case "en":
+    case "eo":
+    case "et":
+    case "eu":
+    case "fa":
+    case "ff":
+    case "fi":
+    case "fil":
+    case "fo":
+    case "fur":
+    case "fy":
+    case "gsw":
+    case "gu":
+    case "guw":
+    case "ha":
+    case "haw":
+    case "hi":
+    case "hu":
+    case "hy":
+    case "ia":
+    case "ie":
+    case "io":
+    case "is":
+    case "jgo":
+    case "jmc":
+    case "ka":
+    case "kab":
+    case "kaj":
+    case "kcg":
+    case "kk":
+    case "kkj":
+    case "kl":
+    case "kn":
+    case "kok":
+    case "kok-latn":
+    case "ks":
+    case "ksb":
+    case "ku":
+    case "ky":
+    case "lb":
+    case "lg":
+    case "lij":
+    case "ln":
+    case "mas":
+    case "mg":
+    case "mgo":
+    case "mk":
+    case "ml":
+    case "mn":
+    case "mr":
+    case "nah":
+    case "nb":
+    case "nd":
+    case "ne":
+    case "nl":
+    case "nn":
+    case "nnh":
+    case "no":
+    case "nr":
+    case "nso":
+    case "ny":
+    case "nyn":
+    case "om":
+    case "or":
+    case "os":
+    case "pa":
+    case "pap":
+    case "pcm":
+    case "ps":
+    case "rm":
+    case "rof":
+    case "rwk":
+    case "saq":
+    case "sc":
+    case "sd":
+    case "sdh":
+    case "seh":
+    case "si":
+    case "sn":
+    case "so":
+    case "sq":
+    case "ss":
+    case "ssy":
+    case "st":
+    case "sv":
+    case "sw":
+    case "syr":
+    case "ta":
+    case "te":
+    case "teo":
+    case "tg":
+    case "ti":
+    case "tig":
+    case "tk":
+    case "tl":
+    case "tn":
+    case "tr":
+    case "ts":
+    case "tzm":
+    case "ug":
+    case "ur":
+    case "uz":
+    case "ve":
+    case "vi":
+    case "vo":
+    case "vun":
+    case "wa":
+    case "wae":
+    case "xh":
+    case "xog":
+    case "yi":
+    case "zu":
+      return ["one", "other"];
+    case "ar":
+    case "ars":
+    case "cy":
+    case "kw":
+      return ["zero", "one", "two", "few", "many", "other"];
+    case "be":
+    case "cs":
+    case "lt":
+    case "pl":
+    case "ru":
+    case "sk":
+    case "uk":
+      return ["one", "few", "many", "other"];
+    case "blo":
+    case "cv":
+    case "ksh":
+    case "lag":
+    case "lv":
+    case "prg":
+      return ["zero", "one", "other"];
+    case "br":
+    case "ga":
+    case "gv":
+    case "mt":
+    case "sgs":
+      return ["one", "two", "few", "many", "other"];
+    case "bs":
+    case "hr":
+    case "mo":
+    case "ro":
+    case "sh":
+    case "shi":
+    case "sr":
+      return ["one", "few", "other"];
+    case "ca":
+    case "es":
+    case "fr":
+    case "gl":
+    case "it":
+    case "lld":
+    case "pt":
+    case "pt-pt":
+    case "scn":
+    case "vec":
+      return ["one", "many", "other"];
+    case "dsb":
+    case "gd":
+    case "hsb":
+    case "sl":
+      return ["one", "two", "few", "other"];
+    case "he":
+    case "iu":
+    case "naq":
+    case "sat":
+    case "se":
+    case "sma":
+    case "smi":
+    case "smj":
+    case "smn":
+    case "sms":
+      return ["one", "two", "other"];
+  }
+  return ["other"];
+}
+
+// The ordinal categories a locale's rules can return, in CLDR order.
+function ordinalCategories(locale: string): PluralCategory[] {
+  switch (locale) {
+    case "af":
+    case "be":
+    case "tk":
+    case "uk":
+      return ["few", "other"];
+    case "as":
+    case "bn":
+    case "gu":
+    case "hi":
+    case "or":
+      return ["one", "two", "few", "many", "other"];
+    case "az":
+      return ["one", "few", "many", "other"];
+    case "bal":
+    case "es":
+    case "fil":
+    case "fr":
+    case "ga":
+    case "hu":
+    case "hy":
+    case "lo":
+    case "mo":
+    case "ms":
+    case "ne":
+    case "ro":
+    case "sv":
+    case "tl":
+    case "vi":
+      return ["one", "other"];
+    case "bg":
+    case "ca":
+    case "en":
+    case "gd":
+    case "kok":
+    case "kok-latn":
+    case "mr":
+      return ["one", "two", "few", "other"];
+    case "blo":
+      return ["zero", "one", "few", "other"];
+    case "cy":
+      return ["zero", "one", "two", "few", "many", "other"];
+    case "it":
+    case "kk":
+    case "lij":
+    case "lld":
+    case "sc":
+    case "scn":
+    case "vec":
+      return ["many", "other"];
+    case "ka":
+    case "kw":
+    case "sq":
+      return ["one", "many", "other"];
+    case "mk":
+      return ["one", "two", "many", "other"];
+  }
+  return ["other"];
+}

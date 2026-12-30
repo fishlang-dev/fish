@@ -349,7 +349,7 @@ function stmtIn(
           : undefined;
       const after = finalizer !== undefined ? copy(finalizer) : copy(out);
       const handler =
-        s.handler !== undefined
+        s.handler !== undefined && i.caught.get(s) !== undefined
           ? stmts(tables, i, p, s.handler, after)
           : undefined;
       const saved = copy(p.caught);

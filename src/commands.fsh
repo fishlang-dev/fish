@@ -76,12 +76,12 @@ export const COMMANDS: Command[] = [
   {
     name: "new",
     summary: "make a package in a new directory",
-    usage: ["fishc new <name> [--lib] [--template api]"],
+    usage: ["fishc new <name> [--lib] [--template api|cli|worker|lib]"],
   },
   {
     name: "init",
     summary: "make a package in this directory",
-    usage: ["fishc init [<name>] [--lib] [--template api]"],
+    usage: ["fishc init [<name>] [--lib] [--template api|cli|worker|lib]"],
   },
   {
     name: "add",
@@ -228,6 +228,7 @@ export const COMMANDS: Command[] = [
     summary: "grade how much of a TypeScript project ports to Fish",
     usage: [
       "fishc survey <dir> [--compare <old.json> [--fail-on-worse]] [--format text|md|json] [--json] [--exclude <glob>]...",
+      "fishc survey <dir> --html [-o <out.html>] [--exclude <glob>]...",
       "fishc survey --compare <old.json> <new.json> [--fail-on-worse] [--format text|md|json] [--json]",
       "fishc survey <dir> --files [--json] [--exclude <glob>]...",
       "fishc survey [<dir>] --profile <cpu.cpuprofile> [--json]",
@@ -253,8 +254,10 @@ export const COMMANDS: Command[] = [
   {
     name: "compare",
     summary:
-      "run a TypeScript program under Bun and its Fish port alike, and compare what each prints and exits with",
-    usage: ["fishc compare <original.ts> <port.fsh> [-- <args>...]"],
+      "run a TypeScript program under Bun and its Fish port alike, comparing output, exit code, and with --time, wall time and peak memory",
+    usage: [
+      "fishc compare <original.ts> <port.fsh> [--time [--runs <n>]] [--release] [--json] [-- <args>...]",
+    ],
   },
   {
     name: "unused",
@@ -301,9 +304,10 @@ export const COMMANDS: Command[] = [
   {
     name: "openapi",
     summary:
-      "write the OpenAPI document of a program's routes, or a server's stubs from one",
+      "write the OpenAPI document of a program's routes, diff two documents, or write a server's stubs from one",
     usage: [
       "fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]",
+      "fishc openapi diff <old> <new> [--json]",
       "fishc openapi import <api.yaml|api.json> [-o <out.fsh>]",
     ],
   },
@@ -316,8 +320,13 @@ export const COMMANDS: Command[] = [
   },
   {
     name: "schema",
-    summary: "write the JSON Schema of a type",
-    usage: ["fishc schema <file.fsh> <TypeName> [--pretty] [-o <out>]"],
+    summary:
+      "write the JSON Schema of a type, Fish types from one, or a .proto file from gRPC services",
+    usage: [
+      "fishc schema <file.fsh> <TypeName> [--pretty] [-o <out>]",
+      "fishc schema import <file.json> [-o <out.fsh>] [--name <TypeName>]",
+      "fishc schema proto <file.fsh> [-o <out.proto>] [--package <pkg>] [--previous <old.proto>]",
+    ],
   },
   {
     name: "eval",
@@ -380,6 +389,23 @@ export const COMMANDS: Command[] = [
     ],
   },
   {
+    name: "durable",
+    summary:
+      "list, inspect, retry and cancel workflows recorded in std:durable's SQLite journal",
+    usage: [
+      "fishc durable list <db> [--status <status>] [--json]",
+      "fishc durable show <db> <id> [--json]",
+      "fishc durable retry <db> <id> [--force] [--json]",
+      "fishc durable cancel <db> <id> [--reason <text>] [--json]",
+    ],
+  },
+  {
+    name: "i18n",
+    summary:
+      "write each locale's missing std:i18n message keys into its catalog, marked for translation",
+    usage: ["fishc i18n extract [<file.fsh>] [--dry-run] [--json]"],
+  },
+  {
     name: "wit",
     summary:
       "print the WIT a wasm32-wasip2 build of a file exports and imports",
@@ -397,7 +423,7 @@ export const COMMANDS: Command[] = [
     name: "bloat",
     summary: "list a program's functions and generic instances by code size",
     usage: [
-      "fishc bloat <file.fsh> [--release] [--top <n>] [--json]",
+      "fishc bloat <file.fsh> [--release] [--top <n>] [--why] [--json]",
       "fishc bloat <binary> [--top <n>] [--json]",
       "fishc bloat --diff <before.json> <after.json> [--top <n>]",
     ],
@@ -427,6 +453,14 @@ export const COMMANDS: Command[] = [
     name: "demangle",
     summary: "rewrite the compiler's symbols in a tool's output as Fish names",
     usage: ["fishc demangle [<binary>] [--names <file.fshnames>]"],
+  },
+  {
+    name: "crash",
+    summary:
+      "resolve a crash report's backtrace to Fish function names and source lines",
+    usage: [
+      "fishc crash <report> [--symbols <dir>] [--binary <path>] [--json]",
+    ],
   },
   {
     name: "heap",

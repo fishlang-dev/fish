@@ -74,11 +74,11 @@ const MODULES: Row[] = [
   [["spawn"], "child_process services worker"],
   [
     ["net"],
-    "tls net http express dns/promises jsonrpc mcp oauth postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql smtp sentry proxy systemd",
+    "tls dgram express dns dns/promises jsonrpc mcp oauth postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql smtp sentry proxy systemd",
   ],
   [
     [],
-    "mcu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag problem zod decimal random math encoding text ulid secret date crdt csv toml ffi email peg xml markdown sanitize session csrf security async_hooks auth db admin jobs comptime log metrics pprof health collections webauthn search intl testclient load image wasm interp inspect compiler stdin readline querystring url",
+    "mcu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag problem zod decimal random math encoding text ulid secret date csv toml ffi email peg xml markdown sanitize session csrf security async_hooks perf_hooks diagnostics_channel auth db admin jobs comptime log metrics pprof health collections webauthn search intl testclient load image wasm interp inspect compiler stdin readline punycode querystring string_decoder url",
   ],
 ];
 
@@ -119,8 +119,15 @@ const MEMBERS = new Map<string, Row[]>([
       [["spawn"], "openExternal"],
       [
         [],
-        "OpenError ProgressBar PromptError RawMode Spinner appDirs appDirsFor confirm displayWidth formatTable input keys parseKeys password printTable rawMode select",
+        "OpenError ProgressBar PromptError RawMode Spinner appDirs appDirsFor confirm displayWidth formatTable input keys parseKeys password printTable rawMode select terminalSize",
       ],
+    ],
+  ],
+  [
+    "tty",
+    [
+      [["fs", "net"], "WriteStream"],
+      [[], "isatty ReadStream"],
     ],
   ],
   // loadEnv and liveEnv read the working directory's .env file.
@@ -135,7 +142,7 @@ const MEMBERS = new Map<string, Row[]>([
     "durable",
     [
       [["fs"], "SqliteStore"],
-      [[], "Durable"],
+      [[], "Durable JOURNAL_SCHEMA_VERSION"],
     ],
   ],
   [
@@ -164,6 +171,65 @@ const MEMBERS = new Map<string, Row[]>([
       ],
     ],
   ],
+  [
+    "http",
+    [
+      [
+        ["net"],
+        "createServer createServerAsync Server ServerResponse ClientRequest request get",
+      ],
+      [
+        [],
+        "METHODS STATUS_CODES validateHeaderName validateHeaderValue IncomingMessage",
+      ],
+    ],
+  ],
+  [
+    "http2",
+    [
+      [
+        ["net"],
+        "connect createServer createSecureServer ClientHttp2Session ClientHttp2Stream Http2Server Http2ServerResponse ServerHttp2Stream",
+      ],
+      [[], "constants Http2ServerRequest"],
+    ],
+  ],
+  [
+    "crdt",
+    [
+      [["net"], "SyncServer SyncClient connectDocument"],
+      [
+        [],
+        "CrdtError GCounter PNCounter LWWMap Text emptyDocSeen document MemoryDocStore docStateToDelta randomReplicaId",
+      ],
+    ],
+  ],
+  [
+    "net",
+    [
+      [
+        ["net"],
+        "TcpServer listen Socket Server createServer connect createConnection",
+      ],
+      [
+        [],
+        "AddrParseError IpAddr SocketAddr CidrRange BlockList isIP isIPv4 isIPv6",
+      ],
+    ],
+  ],
+  [
+    "worker_threads",
+    [
+      [
+        ["spawn"],
+        "Worker __nodeWorkerNumber __runNodeWorker __runNodeWorkerSync __runNodeWorkerPort __runNodeWorkerPortSync __noNodeWorker",
+      ],
+      [
+        [],
+        "MessageChannel MessagePort isMainThread threadId workerData parentPort SHARE_ENV receiveMessageOnPort getEnvironmentData setEnvironmentData markAsUntransferable isMarkedAsUntransferable moveMessagePortToContext SharedArrayBuffer",
+      ],
+    ],
+  ],
 ]);
 
 // What a file reaches without an import.
@@ -174,7 +240,7 @@ const PRELUDE: Row[] = [
   ],
   [
     [],
-    "AbortController AbortError AbortSignal AggregateError Arena Atomic BinaryCursor BinaryError Blob Broadcast BroadcastReceiver Buffer Cell Channel ChannelSocket ClientError CompressionStream ConcurrentMap CookieJar CookieMap DataView Date DecompressionStream Error EvalError File FormData Headers Html Http1 Http2 Http2Hpack Http2Pace Http2Stream HttpHead IoError JsError JsonError LaggedError Lock Notify Parallel ParseArgsError Permit Performance PerformanceEntry PropRandom RangeError RawJSON ReadableStream ReadableStreamDefaultController ReadableStreamDefaultReader ReferenceError Request RequestCookies Response RwLock Semaphore ServerWebSocket Session SyntaxError TaskGroup TaskPanic TextDecoder TextDecoderStream TextEncoder TextEncoderStream TypeError URIError URL URLPattern URLSearchParams WaitGroup WeakMap WeakSet WebSocketSender WritableStream WritableStreamDefaultWriter atob blackBox btoa decodeURI decodeURIComponent encodeURI encodeURIComponent expectType httpsRedirect ident lastError panic parallel performance print prompt range readLine schedule serveConnection setPanicHook skip sleep spawn supervise todo trusted unreachable yieldNow",
+    "AbortController AbortError AbortSignal AggregateError Arena Atomic BinaryCursor BinaryError Blob Broadcast BroadcastReceiver Buffer Cell Channel ChannelSocket ClientError CompressionStream ConcurrentMap CookieJar CookieMap DataView Date DecompressionStream Error EvalError File FormData Headers Html Http1 Http2 Http2Hpack Http2Pace Http2Stream HttpHead IoError JsError JsonError LaggedError Lock Notify Parallel ParseArgsError Permit Performance PerformanceEntry PerformanceObserver PerformanceObserverEntryList PropRandom RangeError RawJSON ReadableStream ReadableStreamDefaultController ReadableStreamDefaultReader ReferenceError Request RequestCookies Response RwLock Semaphore ServerWebSocket Session SyntaxError TaskGroup TaskPanic TextDecoder TextDecoderStream TextEncoder TextEncoderStream TypeError URIError URL URLPattern URLSearchParams WaitGroup WeakMap WeakSet WebSocketSender WritableStream WritableStreamDefaultWriter atob blackBox btoa decodeURI decodeURIComponent encodeURI encodeURIComponent expectType httpsRedirect ident lastError panic parallel performance print prompt range readLine schedule serveConnection setPanicHook skip sleep spawn supervise todo trusted unreachable yieldNow",
   ],
 ];
 

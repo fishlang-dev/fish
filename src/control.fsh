@@ -2472,6 +2472,17 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           s.param.kind === "ident" &&
           (s.param.name === "router error" ||
             s.param.name === "assert no throw");
+        // A generic function parameterized by an error type (e.g. throws E where this instantiation
+        // does not throw in this try block) needs no catch handler for this instantiation; leave
+        // the shared AST intact so other instantiations still lower their catch handler.
+        if (
+          sites.length === 0 &&
+          s.finalizer === undefined &&
+          this.host.f().throws !== undefined &&
+          this.host.instance().bindings.size > 0
+        ) {
+          return undefined;
+        }
         // The scope of an `await using` binding with nothing in it to throw needs no handler, and
         // is the block it would have been.
         if (sites.length === 0 && (awaited || routed)) {
