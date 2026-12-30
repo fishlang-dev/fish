@@ -2389,10 +2389,10 @@ test("the report lists each Node built-in with its files and what replaces it", 
     [
       "tty 2 Terminal detection and styled text true",
       "events 1 EventTarget and EventEmitter true",
-      "net 1 std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream false",
       "vm 1",
       "dgram 0 std:dgram, for createSocket and Socket over UdpSocket false",
       "http 0 std:http, for createServer with writeHead, setHeader, write and end, and listen, close and address false",
+      "net 0 std:net, for createServer, Server, connect, createConnection, Socket, BlockList, isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream false",
     ],
     "the built-ins",
   );
@@ -2402,7 +2402,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
     "  dgram               1 file   in std: std:dgram, for createSocket and Socket over UdpSocket",
     "  http                1 file   in std: std:http, for createServer with writeHead, setHeader, write and end, and listen, close and address",
     "  vm                  1 file   nothing planned",
-    "  net                 1 file   in std: std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream",
+    "  net                 1 file   in std: std:net, for createServer, Server, connect, createConnection, Socket, BlockList, isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream",
   ])
     assert(text.includes(line), `missing ${line} in:\n${text}`);
   const out = cli(["survey", dir, "--json"]).out;
