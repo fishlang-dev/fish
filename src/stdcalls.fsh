@@ -637,13 +637,17 @@ export class StdCalls<H extends CodegenHost> {
       );
     }
     const target = this.host.callOf(e);
-    // std:mcp's tool schemas: the JSON Schema of the type argument, written while compiling.
+    // std:mcp's and std:llm's schemas: the JSON Schema of the type argument, written while compiling.
     const calledAt =
       target !== undefined ? this.host.bodyAt(target).start : undefined;
     if (
       calledAt !== undefined &&
-      stdModuleAt(this.host.tables.files, calledAt) === "std:mcp" &&
-      this.host.bodyAt(target!).name.replace(/-fsh\d+$/, "") === "__mcpSchema"
+      ((stdModuleAt(this.host.tables.files, calledAt) === "std:mcp" &&
+        this.host.bodyAt(target!).name.replace(/-fsh\d+$/, "") ===
+          "__mcpSchema") ||
+        (stdModuleAt(this.host.tables.files, calledAt) === "std:llm" &&
+          this.host.bodyAt(target!).name.replace(/-fsh\d+$/, "") ===
+            "__llmSchema"))
     )
       return this.host.text(
         toolSchemaOf(
