@@ -74,7 +74,7 @@ const MODULES: Row[] = [
   [["spawn"], "child_process services worker"],
   [
     ["net"],
-    "tls net dgram express dns dns/promises jsonrpc mcp oauth postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql smtp sentry proxy systemd",
+    "tls dgram express dns dns/promises jsonrpc mcp oauth postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql smtp sentry proxy systemd",
   ],
   [
     [],
@@ -184,6 +184,19 @@ const MEMBERS = new Map<string, Row[]>([
       [
         [],
         "CrdtError GCounter PNCounter LWWMap Text emptyDocSeen document MemoryDocStore docStateToDelta randomReplicaId",
+      ],
+    ],
+  ],
+  [
+    "net",
+    [
+      [
+        ["net"],
+        "TcpServer listen Socket Server createServer connect createConnection",
+      ],
+      [
+        [],
+        "AddrParseError IpAddr SocketAddr CidrRange BlockList isIP isIPv4 isIPv6",
       ],
     ],
   ],

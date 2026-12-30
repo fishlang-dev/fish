@@ -533,3 +533,712 @@ function __netGroups(text: string, last: boolean): i64[] | null {
   }
   return out;
 }
+
+// Node's node:net API over TcpListener, TcpStream, and CidrRange: BlockList, Socket, Server,
+// createServer, connect, and createConnection.
+
+export type AddressInfo = { address: string; family: string; port: i64 };
+
+function __netFamily(host: Ref<string>): string {
+  return host.includes(":") ? "IPv6" : "IPv4";
+}
+
+function __netVersion(type: string): i64 throws AddrParseError {
+  const lower = type.toLowerCase();
+  if (lower === "ipv4") return 4;
+  if (lower === "ipv6") return 6;
+  throw new AddrParseError("invalid IP address type '" + type + "'");
+}
+
+function __netParseTyped(address: string, version: i64): IpAddr throws AddrParseError {
+  const ip = IpAddr.parse(address);
+  if (ip.version !== version)
+    throw new AddrParseError(
+      "'" + address + "' isn't an IPv" + String(version) + " address",
+    );
+  return ip;
+}
+
+function __netComparePieces(a: Ref<i64[]>, b: Ref<i64[]>): i64 {
+  for (let i: usize = 0; i < 8; i++) {
+    if (a[i] < b[i]) return -1;
+    if (a[i] > b[i]) return 1;
+  }
+  return 0;
+}
+
+function __netPrefixMatch(
+  a: Ref<i64[]>,
+  b: Ref<i64[]>,
+  prefix: i64,
+): boolean {
+  let left = prefix;
+  for (let i: usize = 0; i < 8 && left > 0; i++) {
+    const shift = left >= 16 ? 0 : 16 - left;
+    if (a[i] >> shift !== b[i] >> shift) return false;
+    left -= 16;
+  }
+  return true;
+}
+
+function __netMaskIp(ip: Ref<IpAddr>, prefix: i64): IpAddr {
+  const mapped = ip.__netPieces();
+  let left = ip.version === 4 ? prefix + 96 : prefix;
+  let masked: i64[] = [];
+  for (let i: usize = 0; i < 8; i++) {
+    const keep = left >= 16 ? 16 : left <= 0 ? 0 : left;
+    const mask = keep === 16 ? 65535 : keep === 0 ? 0 : 65535 - ((1 << (16 - keep)) - 1);
+    masked.push(mapped[i] & mask);
+    left -= 16;
+  }
+  if (ip.version === 4) return new IpAddr(4, [masked[6], masked[7]]);
+  return new IpAddr(6, masked);
+}
+
+type __netBlockRule = {
+  label: string;
+  version: i64;
+  cidr: CidrRange | null;
+  rangeStart: i64[];
+  rangeEnd: i64[];
+};
+
+// A list of IP addresses, ranges, and CIDR subnets to match against, as Node's net.BlockList.
+// IPv4 rules also match IPv4-mapped IPv6 addresses, and IPv6 rules match IPv4 addresses in their
+// IPv4-mapped IPv6 form (::ffff:a.b.c.d).
+export class BlockList {
+  #rules: Lock<__netBlockRule[]>;
+
+  constructor() {
+    const empty: __netBlockRule[] = [];
+    this.#rules = new Lock(empty);
+  }
+
+  addAddress(address: string, type: string = "ipv4"): void throws AddrParseError {
+    const version = __netVersion(type);
+    const ip = __netParseTyped(address, version);
+    const bits: i64 = version === 4 ? 32 : 128;
+    const cidrPieces =
+      version === 4
+        ? [ip.__netPieces()[6], ip.__netPieces()[7]]
+        : ip.__netPieces();
+    const label = "Address: IPv" + String(version) + " " + ip.toString();
+    this.#rules.update((rules) => {
+      rules.push({
+        label: label.clone(),
+        version: version,
+        cidr: new CidrRange(new IpAddr(version, cidrPieces.clone()), bits),
+        rangeStart: [],
+        rangeEnd: [],
+      });
+    });
+  }
+
+  addRange(
+    start: string,
+    end: string,
+    type: string = "ipv4",
+  ): void throws AddrParseError {
+    const version = __netVersion(type);
+    const startIp = __netParseTyped(start, version);
+    const endIp = __netParseTyped(end, version);
+    const startPieces = startIp.__netPieces();
+    const endPieces = endIp.__netPieces();
+    if (__netComparePieces(startPieces, endPieces) > 0)
+      throw new AddrParseError(
+        "start address '" + start + "' must not be greater than end address '" + end + "'",
+      );
+    const label =
+      "Range: IPv" +
+      String(version) +
+      " " +
+      startIp.toString() +
+      "-" +
+      endIp.toString();
+    this.#rules.update((rules) => {
+      rules.push({
+        label: label.clone(),
+        version: version,
+        cidr: null,
+        rangeStart: startPieces.clone(),
+        rangeEnd: endPieces.clone(),
+      });
+    });
+  }
+
+  addSubnet(
+    net: string,
+    prefix: i64,
+    type: string = "ipv4",
+  ): void throws AddrParseError {
+    const version = __netVersion(type);
+    const maxPrefix: i64 = version === 4 ? 32 : 128;
+    if (prefix < 0 || prefix > maxPrefix)
+      throw new AddrParseError(
+        "subnet prefix " +
+          String(prefix) +
+          " must be between 0 and " +
+          String(maxPrefix),
+      );
+    const ip = __netParseTyped(net, version);
+    const network = __netMaskIp(ip, prefix);
+    const cidrPieces =
+      version === 4
+        ? [network.__netPieces()[6], network.__netPieces()[7]]
+        : network.__netPieces();
+    const label =
+      "Subnet: IPv" +
+      String(version) +
+      " " +
+      network.toString() +
+      "/" +
+      String(prefix);
+    this.#rules.update((rules) => {
+      rules.push({
+        label: label.clone(),
+        version: version,
+        cidr: new CidrRange(new IpAddr(version, cidrPieces.clone()), prefix),
+        rangeStart: [],
+        rangeEnd: [],
+      });
+    });
+  }
+
+  check(address: string, type: string = "ipv4"): boolean throws AddrParseError {
+    const version = __netVersion(type);
+    const ip = __netParseTyped(address, version);
+    const canonical = ip.toCanonical();
+    const pieces128 = ip.__netPieces();
+    return this.#rules.update((rules): boolean => {
+      for (const rule of rules) {
+        if (rule.version === 4) {
+          if (canonical.version !== 4) continue;
+          if (rule.cidr !== null) {
+            if (rule.cidr.contains(canonical)) return true;
+          } else if (
+            __netComparePieces(pieces128, rule.rangeStart) >= 0 &&
+            __netComparePieces(pieces128, rule.rangeEnd) <= 0
+          ) {
+            return true;
+          }
+        } else {
+          if (rule.cidr !== null) {
+            if (
+              __netPrefixMatch(
+                pieces128,
+                rule.cidr.network.__netPieces(),
+                rule.cidr.prefix,
+              )
+            )
+              return true;
+          } else if (
+            __netComparePieces(pieces128, rule.rangeStart) >= 0 &&
+            __netComparePieces(pieces128, rule.rangeEnd) <= 0
+          ) {
+            return true;
+          }
+        }
+      }
+      return false;
+    });
+  }
+
+  get rules(): string[] {
+    return this.#rules.update((rules): string[] => {
+      let out: string[] = [];
+      for (const rule of rules) out.push(rule.label.clone());
+      return out;
+    });
+  }
+}
+
+type __netSocketState = shared<{
+  stream: TcpStream;
+  destroyed: Atomic<i64>;
+  ended: Atomic<i64>;
+}>;
+
+// A TCP socket wrapping TcpStream, read asynchronously with read() or `for await (const chunk of socket)`.
+export class Socket {
+  #state: __netSocketState;
+
+  constructor(stream: TcpStream) {
+    this.#state = shared({
+      stream: stream,
+      destroyed: new Atomic(0),
+      ended: new Atomic(0),
+    });
+  }
+
+  async read(size: i64 = 65536): Promise<u8[]> throws IoError {
+    if (this.#state.destroyed.load() !== 0) return [];
+    const n = size > 0 ? size : 65536;
+    return await this.#state.stream.read(n);
+  }
+
+  [Symbol.asyncIterator](): AsyncGenerator<u8[]> {
+    return __netSocketChunks(this.#state.clone());
+  }
+
+  async write(data: string | u8[]): Promise<boolean> throws IoError {
+    if (this.#state.destroyed.load() !== 0 || this.#state.ended.load() !== 0)
+      return false;
+    const bytes =
+      typeof data === "string" ? new TextEncoder().encode(data) : data;
+    if (bytes.length > 0) await this.#state.stream.write(bytes);
+    return true;
+  }
+
+  async end(data?: string | u8[]): Promise<void> throws IoError {
+    if (data !== undefined) await this.write(data);
+    if (
+      this.#state.ended.exchange(1) === 0 &&
+      this.#state.destroyed.load() === 0
+    ) {
+      this.#state.stream.shutdown("write");
+    }
+  }
+
+  destroy(): void {
+    if (this.#state.destroyed.exchange(1) === 0) {
+      this.#state.ended.store(1);
+      this.#state.stream.shutdown("both");
+    }
+  }
+
+  get destroyed(): boolean {
+    return this.#state.destroyed.load() !== 0;
+  }
+
+  address(): AddressInfo {
+    try {
+      const a = this.#state.stream.localAddr();
+      return { address: a.host.clone(), family: __netFamily(a.host), port: a.port };
+    } catch (_e) {
+      return { address: "", family: "IPv4", port: 0 };
+    }
+  }
+
+  get localAddress(): string {
+    try {
+      return this.#state.stream.localAddr().host;
+    } catch (_e) {
+      return "";
+    }
+  }
+
+  get localPort(): i64 {
+    try {
+      return this.#state.stream.localAddr().port;
+    } catch (_e) {
+      return 0;
+    }
+  }
+
+  get remoteAddress(): string {
+    try {
+      return this.#state.stream.peerAddr().host;
+    } catch (_e) {
+      return "";
+    }
+  }
+
+  get remotePort(): i64 {
+    try {
+      return this.#state.stream.peerAddr().port;
+    } catch (_e) {
+      return 0;
+    }
+  }
+
+  setTimeout(timeout: i64): void throws IoError {
+    const ms = timeout < 0 ? 0 : timeout;
+    this.#state.stream.setReadTimeout(ms);
+    this.#state.stream.setWriteTimeout(ms);
+  }
+
+  setNoDelay(noDelay: boolean = true): void throws IoError {
+    this.#state.stream.setNoDelay(noDelay);
+  }
+
+  setKeepAlive(enable: boolean = false, initialDelay: i64 = 0): void throws IoError {
+    this.#state.stream.setKeepAlive(enable, initialDelay);
+  }
+}
+
+export type NetConnectOptions = {
+  port: i64;
+  host?: string;
+  noDelay?: boolean;
+  keepAlive?: boolean;
+  keepAliveInitialDelay?: i64;
+  timeout?: i64;
+};
+
+export async function connect(
+  portOrOptions: i64 | NetConnectOptions,
+  hostOrListener?: string | (() => void),
+  connectionListener?: () => void,
+): Promise<Socket> throws IoError {
+  let port: i64 = 0;
+  let host = "127.0.0.1";
+  let onConnect: (() => void) | undefined = undefined;
+  let noDelay: boolean | undefined = undefined;
+  let keepAlive: boolean | undefined = undefined;
+  let keepAliveInitialDelay: i64 = 0;
+  let timeout: i64 | undefined = undefined;
+  if (typeof portOrOptions === "number") {
+    port = portOrOptions;
+    if (typeof hostOrListener === "string") {
+      host = hostOrListener;
+      onConnect = connectionListener;
+    } else if (hostOrListener !== undefined) {
+      onConnect = hostOrListener;
+    }
+  } else {
+    port = portOrOptions.port;
+    host = portOrOptions.host ?? "127.0.0.1";
+    noDelay = portOrOptions.noDelay;
+    keepAlive = portOrOptions.keepAlive;
+    keepAliveInitialDelay = portOrOptions.keepAliveInitialDelay ?? 0;
+    timeout = portOrOptions.timeout;
+    if (hostOrListener !== undefined && typeof hostOrListener !== "string") {
+      onConnect = hostOrListener;
+    } else if (connectionListener !== undefined) {
+      onConnect = connectionListener;
+    }
+  }
+  const stream = await TcpStream.connect(host, port);
+  const socket = new Socket(stream);
+  if (noDelay !== undefined) socket.setNoDelay(noDelay);
+  if (keepAlive !== undefined)
+    socket.setKeepAlive(keepAlive, keepAliveInitialDelay);
+  if (timeout !== undefined) socket.setTimeout(timeout);
+  if (onConnect !== undefined) onConnect();
+  return socket;
+}
+
+export async function createConnection(
+  portOrOptions: i64 | NetConnectOptions,
+  hostOrListener?: string | (() => void),
+  connectionListener?: () => void,
+): Promise<Socket> throws IoError {
+  return await connect(portOrOptions, hostOrListener, connectionListener);
+}
+
+export type ServerOptions = {
+  allowHalfOpen?: boolean;
+  pauseOnConnect?: boolean;
+  noDelay?: boolean;
+  keepAlive?: boolean;
+  keepAliveInitialDelay?: i64;
+  maxConnections?: i64;
+  gracePeriod?: i64;
+};
+
+export type ConnectionListener = (socket: Socket) => Promise<void>;
+
+export type NetListenOptions = {
+  port?: i64;
+  host?: string;
+  signal?: AbortSignal;
+};
+
+type __netServerRun = {
+  stopper: AbortController;
+  ended: Channel<boolean>;
+  addr: AddressInfo;
+};
+
+type __netServerState = shared<{
+  listening: Atomic<i64>;
+  run: Lock<__netServerRun[]>;
+  incoming: Channel<Socket>;
+}>;
+
+export class Server {
+  #noDelay: boolean;
+  #hasNoDelay: boolean;
+  #keepAlive: boolean;
+  #hasKeepAlive: boolean;
+  #keepAliveInitialDelay: i64;
+  #maxConnections: i64;
+  #gracePeriod: i64;
+  #hasListener: boolean;
+  #listener: ConnectionListener;
+  #state: __netServerState;
+
+  constructor(options: ServerOptions = {}, listener?: ConnectionListener) {
+    this.#hasNoDelay = options.noDelay !== undefined;
+    this.#noDelay = options.noDelay ?? true;
+    this.#hasKeepAlive = options.keepAlive !== undefined;
+    this.#keepAlive = options.keepAlive ?? false;
+    this.#keepAliveInitialDelay = options.keepAliveInitialDelay ?? 0;
+    this.#maxConnections = options.maxConnections ?? 1024;
+    this.#gracePeriod = options.gracePeriod ?? 10000;
+    this.#hasListener = listener !== undefined;
+    let fn: ConnectionListener = async (_s: Socket) => {};
+    if (listener !== undefined) fn = listener;
+    this.#listener = fn;
+    this.#state = shared({
+      listening: new Atomic(0),
+      run: new Lock<__netServerRun[]>([]),
+      incoming: new Channel<Socket>(64),
+    });
+  }
+
+  async listen(
+    portOrOptions?: i64 | NetListenOptions,
+    hostOrCallback?: string | (() => void),
+    callback?: () => void,
+  ): Promise<void> throws IoError {
+    let port: i64 = 0;
+    let host = "0.0.0.0";
+    let signal: AbortSignal | undefined = undefined;
+    let onListen: (() => void) | undefined = undefined;
+    if (typeof portOrOptions === "number") {
+      port = portOrOptions;
+      if (typeof hostOrCallback === "string") {
+        host = hostOrCallback;
+        onListen = callback;
+      } else if (hostOrCallback !== undefined) {
+        onListen = hostOrCallback;
+      }
+    } else if (portOrOptions !== undefined) {
+      port = portOrOptions.port ?? 0;
+      host = portOrOptions.host ?? "0.0.0.0";
+      signal = portOrOptions.signal;
+      if (hostOrCallback !== undefined && typeof hostOrCallback !== "string") {
+        onListen = hostOrCallback;
+      } else if (callback !== undefined) {
+        onListen = callback;
+      }
+    } else if (hostOrCallback !== undefined && typeof hostOrCallback !== "string") {
+      onListen = hostOrCallback;
+    } else if (callback !== undefined) {
+      onListen = callback;
+    }
+
+    if (this.#state.listening.exchange(1) !== 0)
+      throw new IoError("server is already listening");
+
+    let made: TcpListener;
+    try {
+      made = await TcpListener.bind(host, port);
+    } catch (e) {
+      this.#state.listening.store(0);
+      throw e;
+    }
+    const local = made.localAddr();
+    const info: AddressInfo = {
+      address: local.host.clone(),
+      family: __netFamily(local.host),
+      port: local.port,
+    };
+    const stopper = new AbortController();
+    const stop =
+      signal !== undefined
+        ? AbortSignal.any([signal, stopper.signal])
+        : stopper.signal;
+    const ended = new Channel<boolean>(1);
+    const runEnded = ended.clone();
+    this.#state.run.update((r) => {
+      r.length = 0;
+      r.push({
+        stopper: stopper,
+        ended: runEnded.clone(),
+        addr: {
+          address: info.address.clone(),
+          family: info.family.clone(),
+          port: info.port,
+        },
+      });
+    });
+    const hasListener = this.#hasListener;
+    const boxed: ConnectionListener = this.#listener.clone();
+    spawn(
+      __netServerAccept(
+        made,
+        hasListener,
+        boxed,
+        this.#state.clone(),
+        stop,
+        this.#maxConnections,
+        this.#gracePeriod,
+        this.#hasNoDelay,
+        this.#noDelay,
+        this.#hasKeepAlive,
+        this.#keepAlive,
+        this.#keepAliveInitialDelay,
+        ended,
+      ),
+    );
+    if (onListen !== undefined) onListen();
+  }
+
+  get listening(): boolean {
+    return this.#state.listening.load() !== 0;
+  }
+
+  address(): AddressInfo | null {
+    if (this.#state.listening.load() === 0) return null;
+    return this.#state.run.update((r): AddressInfo | null => {
+      if (r.length === 0) return null;
+      return r[0].addr.clone();
+    });
+  }
+
+  async close(callback?: () => void): Promise<void> {
+    const ended = this.#state.run.update((r): Channel<boolean> | null => {
+      if (r.length === 0) return null;
+      r[0].stopper.abort();
+      return r[0].ended.clone();
+    });
+    if (ended !== null) await ended.receive();
+    this.#state.incoming.close();
+    while (true) {
+      const buffered = this.#state.incoming.tryReceive();
+      if (buffered === null) break;
+      buffered.destroy();
+    }
+    this.#state.listening.store(0);
+    if (callback !== undefined) callback();
+  }
+
+  [Symbol.asyncIterator](): AsyncGenerator<Socket> {
+    return __netServerIncoming(this.#state.incoming.clone());
+  }
+}
+
+async function* __netSocketChunks(state: __netSocketState): AsyncGenerator<u8[]> {
+  while (state.destroyed.load() === 0) {
+    let chunk: u8[] = [];
+    try {
+      chunk = await state.stream.read(65536);
+    } catch (_e) {
+      return;
+    }
+    if (chunk.length === 0) return;
+    yield chunk;
+  }
+}
+
+async function* __netServerIncoming(
+  ch: Channel<Socket>,
+): AsyncGenerator<Socket> {
+  while (true) {
+    const next = await ch.receive();
+    if (next === null) return;
+    yield next;
+  }
+}
+
+export function createServer(
+  optionsOrListener?: ServerOptions | ConnectionListener,
+  connectionListener?: ConnectionListener,
+): Server {
+  if (typeof optionsOrListener === "function") {
+    return new Server({}, optionsOrListener);
+  }
+  return new Server(optionsOrListener ?? {}, connectionListener);
+}
+
+async function __netServerAccept(
+  listener: TcpListener,
+  hasListener: boolean,
+  handler: ConnectionListener,
+  state: __netServerState,
+  stop: AbortSignal,
+  most: i64,
+  grace: i64,
+  hasNoDelay: boolean,
+  noDelay: boolean,
+  hasKeepAlive: boolean,
+  keepAlive: boolean,
+  keepAliveInitialDelay: i64,
+  ended: Channel<boolean>,
+): Promise<void> {
+  const incoming = state.incoming.clone();
+  const live = shared<__netLive>({
+    count: new Atomic(0),
+    open: new Lock<__netOpen[]>([]),
+    ids: new Atomic(0),
+  });
+  {
+    const open = listener;
+    while (true) {
+      try {
+        const conn = await open.accept(stop.clone());
+        if (hasListener && live.count.load() >= most) {
+          conn.shutdown("both");
+          continue;
+        }
+        try {
+          if (hasNoDelay) conn.setNoDelay(noDelay);
+          if (hasKeepAlive) conn.setKeepAlive(keepAlive, keepAliveInitialDelay);
+        } catch (_e) {}
+        if (hasListener) {
+          live.count.add(1);
+          const id = live.ids.add(1);
+          const kept = conn.clone();
+          live.open.update((o) => {
+            o.push({ id: id, conn: kept.clone() });
+          });
+          spawn(
+            __netServerTracked(
+              new Socket(conn),
+              handler.clone(),
+              live.clone(),
+              id,
+            ),
+          );
+        } else {
+          const kept = conn.clone();
+          try {
+            await incoming.send(new Socket(conn), stop.clone());
+          } catch (e) {
+            kept.shutdown("both");
+            if (e instanceof AbortError) break;
+          }
+        }
+      } catch (e) {
+        if (e instanceof AbortError) break;
+        await sleep(50);
+      }
+    }
+  }
+  incoming.close();
+  if (hasListener) {
+    const deadline = Date.now() + grace;
+    while (live.count.load() > 0 && Date.now() < deadline) await sleep(10);
+    live.open.update((o) => {
+      for (const c of o) c.conn.shutdown("both");
+    });
+    while (live.count.load() > 0) await sleep(10);
+  }
+  state.listening.store(0);
+  ended.close();
+}
+
+async function __netServerTracked(
+  socket: Socket,
+  handler: ConnectionListener,
+  live: shared<__netLive>,
+  id: i64,
+): Promise<void> {
+  try {
+    await spawn(__netServerCall(handler, socket)).join();
+  } catch (_e) {}
+  live.open.update((o) => {
+    for (let i = (o.length as i64) - 1; i >= 0; i--)
+      if (o[i as usize].id === id) o.splice(i, 1);
+  });
+  live.count.sub(1);
+}
+
+async function __netServerCall(
+  handler: ConnectionListener,
+  socket: Socket,
+): Promise<void> {
+  await handler(socket);
+}
