@@ -364,14 +364,14 @@ export async function stat(
   path: string,
   _options: StatOptions = {},
 ): Promise<Stats> throws IoError {
-  return await spawnBlocking(() => statSync(path));
+  return await spawnBlocking(() => pathStats(path, false));
 }
 
 export async function lstat(
   path: string,
   _options: StatOptions = {},
 ): Promise<Stats> throws IoError {
-  return await spawnBlocking(() => lstatSync(path));
+  return await spawnBlocking(() => pathStats(path, true));
 }
 
 export async function unlink(path: string): Promise<void> throws IoError {
@@ -452,13 +452,7 @@ export async function opendir(
     __fspNormalizeEncoding(options.encoding);
   const recursive = options.recursive ?? false;
   const dirPath = path.clone();
-  const entries = await spawnBlocking(() => {
-    const opts: { withFileTypes: true; recursive: boolean } = {
-      withFileTypes: true,
-      recursive,
-    };
-    return readdirSync(path, opts);
-  });
+  const entries = await spawnBlocking(() => direntsIn(path, recursive));
   return new Dir(dirPath, entries);
 }
 
