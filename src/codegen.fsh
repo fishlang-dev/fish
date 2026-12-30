@@ -5549,6 +5549,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.finished.delete(e.id);
   }
 
+  // Whether `looksAt` marked `e` as read only to look at, consuming the mark.
+  wasLooked(this: Mut<this>, e: Ref<Expr>): boolean {
+    this.finished.delete(e.id);
+    return this.looked.delete(e.id);
+  }
+
   // `v`, a field held as a `from`, as the `to` it is looked at as, when `looksAt` said so.
   lookedAt(
     this: Mut<this>,

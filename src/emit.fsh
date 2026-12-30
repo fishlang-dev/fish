@@ -301,6 +301,8 @@ export interface CodegenHost extends PrintHost {
   looksAt(this: Mut<this>, given: Ref<Expr>, finished: boolean): void;
   // Whether what `e` reads is done with when the statement ends, when `looksAt` said so.
   finishes(this: Mut<this>, e: Ref<Expr>): boolean;
+  // Whether `looksAt` marked `e` as read only to look at, consuming the mark.
+  wasLooked(this: Mut<this>, e: Ref<Expr>): boolean;
   // A field held as a `from`, as the `to` it is looked at as, when `looksAt` said so.
   lookedAt(
     this: Mut<this>,
