@@ -2049,8 +2049,7 @@ export function propertyHolds(
   return p.kind === "property" && literalValue(p.value) === value;
 }
 
-// The operator a compound assignment applies, `=` for a plain one; `??=` has none, being
-// lowered to an `if` as a statement and refused as a value.
+// The operator a compound assignment applies, `=` for a plain one.
 export function assignedWith(op: AssignOp): BinaryOp | "=" | undefined {
   switch (op) {
     case "=":
@@ -2081,6 +2080,8 @@ export function assignedWith(op: AssignOp): BinaryOp | "=" | undefined {
       return "&&";
     case "||=":
       return "||";
+    case "??=":
+      return "??";
     case "**=":
       return "**";
   }

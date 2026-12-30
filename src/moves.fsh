@@ -53,6 +53,7 @@ import {
   type Field,
   type GeneratorType,
   type LateReads,
+  type MapType,
   type ObjectType,
   type RefType,
   type Type,
@@ -10597,6 +10598,65 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (e.kind !== "assign") return;
     // The value of `&&=`, `||=` and `??=`, and so the assignment, may not run.
     const short = e.op === "&&=" || e.op === "||=" || e.op === "??=";
+    // A dictionary entry `r[k] ??= v` or `r.k ??= v` mutates the backing Map and borrows from it.
+    if (e.op === "??=") {
+      const bareTarget = bare(target);
+      if (
+        (bareTarget.kind === "index" || bareTarget.kind === "member") &&
+        !bareTarget.optional
+      ) {
+        const objType = cx.instance.types.get(bareTarget.object);
+        const heldObj =
+          objType !== undefined && this.isRef(cx, objType)
+            ? cx.tables.typing.rec(objType).to
+            : objType;
+        if (
+          heldObj !== undefined &&
+          typeof heldObj !== "string" &&
+          cx.tables.typing.kindOf(heldObj) === "map" &&
+          cx.tables.typing.rec(heldObj as MapType).dict !== undefined
+        ) {
+          const shownDict = this.text(cx, target);
+          this.expr(cx, bareTarget.object);
+          if (bareTarget.kind === "index")
+            this.expr(
+              cx,
+              bareTarget.index,
+              consumer("moves.movedInto", [PLACE, shownDict]),
+            );
+          const beforeDict = join(this.state, null);
+          this.lendCalled(
+            cx,
+            bareTarget.object,
+            `${ASSIGNING}'${shownDict}'`,
+            e.id,
+          );
+          this.lendReached(
+            cx,
+            bareTarget.object,
+            false,
+            `${ASSIGNING}'${shownDict}'`,
+            e.id,
+          );
+          this.expr(
+            cx,
+            e.value,
+            consumer("moves.movedInto", [PLACE, shownDict]),
+          );
+          this.releaseCallAt(e.id);
+          this.change(cx, bareTarget.object, e.end);
+          if (
+            cx.tables.typing.holdsRef(
+              this.coercions.get(e.value.id) ??
+                cx.instance.types.get(e.value)!,
+            )
+          )
+            this.keepOne(cx, bareTarget.object, e.value);
+          this.state = join(beforeDict, this.state);
+          return;
+        }
+      }
+    }
     // A whole value written through a mutable reference changes everything it points to,
     // and can't keep references there, nor be handed on as well.
     if (
@@ -10623,6 +10683,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       )
         this.keepOne(cx, target, e.value);
       if (
+        e.op !== "??=" &&
         consume !== undefined &&
         !cx.tables.typing.isCopy(cx.instance.types.get(e)!)
       ) {
@@ -10732,6 +10793,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       );
     }
     if (
+      e.op !== "??=" &&
       consume !== undefined &&
       !cx.tables.typing.isCopy(cx.instance.types.get(e)!) &&
       this.key(cx, target) !== undefined

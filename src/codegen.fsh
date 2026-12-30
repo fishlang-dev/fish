@@ -5124,6 +5124,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       case "nonNull":
         return this.memberPlaced(e, e.expr, mutable);
       case "assign":
+        if (e.op === "??=") {
+          if (this.invocation().isDictAssign(e))
+            return this.invocation().nullishAssign(e, true);
+          return this.arrays().fixing(e.target, true, (cg) =>
+            cg.invocation().nullishAssign(e, true),
+          );
+        }
         return this.arrays().fixing(e.target, e.op !== "=", (cg) => {
           cg.invocation().assign(e);
           return cg.borrowed(e.target, type);

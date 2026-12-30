@@ -892,8 +892,12 @@ export class Evaluation<H extends CodegenHost> {
         return result;
       }
       case "assign":
+        if (e.op === "??=" && this.invocation().isDictAssign(e))
+          return this.invocation().nullishAssign(e, false);
         return this.arrays().fixing(e.target, e.op !== "=", (cg) =>
-          new Invocation(cg).assign(e),
+          e.op === "??="
+            ? new Invocation(cg).nullishAssign(e, false)
+            : new Invocation(cg).assign(e),
         );
       case "yield":
         return this.statements().yielded(e, true);

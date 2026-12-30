@@ -6,6 +6,7 @@ import {
   type SharedType,
   bare,
   type ClassType,
+  type MapType,
   type ObjectType,
   type UnionType,
   type Type,
@@ -55,6 +56,139 @@ export class Invocation<H extends CodegenHost> {
 
   cells(this: Mut<this>): Cells<H> {
     return new Cells(this.host);
+  }
+
+  // Whether `e`'s target is a dictionary entry (`r[k]` or `r.k`).
+  isDictAssign(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): boolean {
+    const target = bare(e.target);
+    if ((target.kind !== "index" && target.kind !== "member") || target.optional)
+      return false;
+    const objType = this.host.typeAt(target.object);
+    if (objType === undefined) return false;
+    const held = this.host.referent(objType);
+    return (
+      this.host.kindOf(held) === "map" &&
+      this.host.tables.typing.rec(held as MapType).dict !== undefined
+    );
+  }
+
+  // `target ??= value`: evaluates target once, stores value only when target is nullish, and
+  // returns a pointer to the non-null payload (when borrowed or `wantPtr`) or loads the Copy value.
+  nullishAssign(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "assign" }>>,
+    wantPtr: boolean,
+  ): string {
+    const target = bare(e.target);
+    if (
+      (target.kind === "index" || target.kind === "member") &&
+      !target.optional
+    ) {
+      const objType = this.host.typeAt(target.object);
+      if (objType !== undefined) {
+        const held = this.host.referent(objType);
+        if (
+          this.host.kindOf(held) === "map" &&
+          this.host.tables.typing.rec(held as MapType).dict !== undefined
+        )
+          return this.cells().dictNullishAssign(e, target, held as MapType, wantPtr);
+      }
+    }
+    const exprType = this.host.typeAt(e)!;
+    const isRef = this.host.isRef(exprType);
+    const resultType = isRef ? this.host.referent(exprType) : exprType;
+    const targetType = this.host.valueType(target);
+    const lowered = this.host.tables.typing.lower(targetType);
+    if (this.host.cur().setters.has(target)) {
+      const cur = this.host.value(target, false);
+      if (!this.host.tables.typing.isOption(lowered) && lowered !== "null")
+        return isRef ? "null" : cur;
+      const out = isRef ? "" : this.host.alloca(this.host.llvm(resultType));
+      const [empty, present, done] = [
+        this.host.label(),
+        this.host.label(),
+        this.host.label(),
+      ];
+      if (lowered === "null") {
+        this.host.emit(`br label %${empty}`);
+      } else {
+        const isNull = new Conversions(this.host).holds(
+          cur,
+          targetType as UnionType,
+          ["null"],
+        );
+        this.host.emit(`br i1 ${isNull}, label %${empty}, label %${present}`);
+        this.host.startBlock(present);
+        if (!isRef) {
+          const val = this.host.convert(cur, targetType, resultType);
+          this.host.emit(
+            `store ${this.host.llvm(resultType)} ${val}, ptr ${out}`,
+          );
+        }
+        this.host.emit(`br label %${done}`);
+      }
+      this.host.startBlock(empty);
+      const mark = this.host.pending.length;
+      const chosen = this.transfers().owned(e.value);
+      const stored = this.host.store(target, chosen, exprKey(e));
+      this.transfers().settle(mark);
+      if (!isRef) {
+        const val = this.host.convert(stored, targetType, resultType);
+        this.host.emit(
+          `store ${this.host.llvm(resultType)} ${val}, ptr ${out}`,
+        );
+      }
+      this.host.emit(`br label %${done}`);
+      this.host.startBlock(done);
+      if (isRef) return "null";
+      const loaded = this.host.temp();
+      this.host.emit(
+        `${loaded} = load ${this.host.llvm(resultType)}, ptr ${out}`,
+      );
+      return loaded;
+    }
+    if (lowered === "null") {
+      const chosen = this.transfers().owned(e.value);
+      this.host.store(target, chosen, exprKey(e));
+      if (isRef || wantPtr) return this.host.borrowed(target, resultType);
+      return "zeroinitializer";
+    }
+    if (this.host.tables.typing.isOption(lowered)) {
+      const at = this.host.borrowed(target, targetType);
+      const cur = this.host.temp();
+      this.host.emit(`${cur} = load ${this.host.llvm(targetType)}, ptr ${at}`);
+      const isNull = new Conversions(this.host).holds(
+        cur,
+        targetType as UnionType,
+        ["null"],
+      );
+      const [empty, done] = [this.host.label(), this.host.label()];
+      this.host.emit(`br i1 ${isNull}, label %${empty}, label %${done}`);
+      this.host.startBlock(empty);
+      const mark = this.host.pending.length;
+      const chosen = this.transfers().owned(e.value);
+      this.host.store(target, chosen, exprKey(e));
+      this.transfers().settle(mark);
+      this.host.emit(`br label %${done}`);
+      this.host.startBlock(done);
+    }
+    const finalAt = this.host.borrowed(target, targetType);
+    const payload = new Conversions(this.host).lend(
+      finalAt,
+      targetType,
+      resultType,
+    );
+    if (isRef || wantPtr) return payload;
+    const loaded = this.host.temp();
+    this.host.emit(
+      `${loaded} = load ${this.host.llvm(resultType)}, ptr ${payload}`,
+    );
+    if (this.host.needsDrop(resultType)) {
+      const copy = this.host.copied(loaded, resultType);
+      this.host.pending.push({ v: copy, type: resultType });
+      return copy;
+    }
+    return loaded;
   }
 
   assign(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): string {

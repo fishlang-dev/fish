@@ -1550,14 +1550,7 @@ export class Operations<C extends Context> {
     if (this.expecting().abortHandler(e))
       throw catalogued("E0801", "expr.onabortStatement", [], e.start, e.end);
     const op = assignedWith(e.op);
-    if (e.op === "??=")
-      throw catalogued(
-        "E0801",
-        "expr.nullishAssignStatement",
-        [],
-        e.start,
-        e.end,
-      );
+    if (e.op === "??=") return this.nullishAssignValue(e);
     if (op === undefined)
       throw catalogued(
         "E0801",
@@ -1758,6 +1751,132 @@ export class Operations<C extends Context> {
     for (const d of deferred)
       this.ctx.changesPath(d.root, d.path, d.action, d.at);
     return target;
+  }
+
+  // `target ??= value` as an expression: evaluates target once, evaluates and stores value only
+  // when target is nullish, and gives the non-null value (by value for Copy types, or borrowed
+  // mutably from the target place otherwise).
+  /** @throws {CompileError} */
+  private nullishAssignValue(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "assign" }>>,
+  ): Type {
+    const entry = this.receivers().dictEntry(e.target);
+    if (entry !== undefined) {
+      const held = this.ctx.held().types.get(entry.object)!;
+      const dict = this.expecting().dictOf(held)!;
+      if (isRefType(this.typing(), held))
+        this.ctx.coercions().set(entry.object, dict);
+      if (this.receivers().readCopy(entry.object))
+        throw catalogued(
+          "E0211",
+          "expr.collectionDynCopy",
+          ["set", "Map"],
+          entry.place.start,
+          entry.place.end,
+        );
+      const lent =
+        isRefType(this.typing(), held) && this.typing().rec(held).mutable;
+      if (!this.ctx.place(entry.object) && !lent)
+        throw catalogued(
+          "E0212",
+          "expr.collectionInPlace",
+          ["set", "Map"],
+          entry.place.start,
+          entry.place.end,
+        );
+      if (!lent) this.ctx.changeable(entry.object, "add to", false);
+      const valueType = this.typing().rec(dict).value;
+      const nonNull = this.typing().isOption(valueType)
+        ? this.receivers().held(valueType as UnionType)
+        : valueType;
+      this.ctx.expect(e.value, nonNull !== "never" ? nonNull : valueType);
+      const assigned = this.ctx.value(e.value);
+      this.ctx.readOnlySubarray(e.value);
+      this.ctx.coerceAs(
+        e.value,
+        assigned,
+        valueType,
+        "expr.typeNotAssignable",
+        [],
+      );
+      this.ctx.types().set(e.target, valueType);
+      const result =
+        valueType === "null"
+          ? "null"
+          : this.typing().isOption(valueType) &&
+              (this.typing().isOption(assigned) || assigned === "null")
+            ? valueType
+            : nonNull;
+      if (this.typing().isCopy(result)) return result;
+      this.expecting().borrowsAt(e, [cloneExpr(entry.object)]);
+      return this.ctx.tables().typing.refType(result, true);
+    }
+    let deferred: {
+      root: LocalId | "this";
+      path: string;
+      action: string;
+      at: Expr;
+    }[] = [];
+    const prevDeferred = this.ctx.exprsState.deferredChanges.clone();
+    this.ctx.exprsState.deferredChanges = [];
+    let target: Type = "void";
+    try {
+      target = this.coercion().assignable(e.target, false);
+    } finally {
+      const saved = this.ctx.exprsState.deferredChanges.clone();
+      if (saved !== undefined) deferred = saved;
+      this.ctx.exprsState.deferredChanges = prevDeferred;
+    }
+    const place = this.expecting().bare(e.target);
+    this.coercion().setterRaises(e, e.target);
+    const nonNull = this.typing().isOption(target)
+      ? this.receivers().held(target as UnionType)
+      : target;
+    this.ctx.expect(e.value, nonNull !== "never" ? nonNull : target);
+    const assigned = this.ctx.value(e.value);
+    this.ctx.readOnlySubarray(e.value);
+    this.ctx.coerceAs(e.value, assigned, target, "expr.typeNotAssignable", []);
+    if (this.ctx.view().jsMembers.has(place)) {
+      this.interop().givenToJs(e.value, assigned);
+      const kept = (t: Type) =>
+        this.typing().holdsPart(t, (u) => this.typing().keptByJs(u));
+      if (
+        (kept(target) || kept(assigned)) &&
+        this.ctx.exprsState.statementAssign !== e.id
+      )
+        throw catalogued(
+          "E1005",
+          "expr.jsCallbackStatement",
+          [placeName(place)],
+          e.start,
+          e.end,
+        );
+    }
+    this.stillNarrowed(place, e.value);
+    if (place.kind === "member" || place.kind === "index")
+      this.stillNarrowed(place.object, e.value);
+    const found =
+      place.kind === "ident"
+        ? this.ctx
+            .view()
+            .arenas.localOf(this.ctx.held().locals.getById(place.id))
+        : undefined;
+    const local: Local | undefined =
+      found !== undefined ? { ...found } : undefined;
+    if (local !== undefined) this.ctx.forget(local.localId, e);
+    for (const d of deferred)
+      this.ctx.changesPath(d.root, d.path, d.action, d.at);
+    const result =
+      target === "null"
+        ? "null"
+        : this.typing().isOption(target) &&
+            (this.typing().isOption(assigned) || assigned === "null")
+          ? target
+          : nonNull;
+    if (this.typing().isCopy(result)) return result;
+    this.expecting().borrowsAt(e, [cloneExpr(e.target)]);
+    return this.ctx.tables().typing.refType(result, true);
   }
 
   // `x += y` or `x++` on a brand, whose result `gives` is one only through `as`, with the
