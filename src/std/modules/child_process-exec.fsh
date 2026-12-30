@@ -15,6 +15,7 @@ declare function poll(fds: MutPtr<i32>, nfds: u32, timeout: i32): i32;
 declare function kill(pid: i32, sig: i32): i32;
 declare function waitpid(pid: i32, status: MutPtr<i32>, options: i32): i32;
 declare function access(path: Ptr<u8>, mode: i32): i32;
+declare function sysconf(name: i32): i64;
 
 export type ExecStdioMode = "pipe" | "inherit" | "ignore";
 
@@ -277,6 +278,8 @@ function runExecBlocking(
   const outMode: i32 = modes[1] === "pipe" ? 0 : modes[1] === "inherit" ? 1 : 2;
   const errMode: i32 = modes[2] === "pipe" ? 0 : modes[2] === "inherit" ? 1 : 2;
   const hasCwd = cwd !== "";
+  const rawMax = unsafe { sysconf(process.platform === "darwin" ? 5 : 4) };
+  const closeTop: i32 = rawMax > 3 && rawMax < 4096 ? (rawMax as i32) : 4096;
 
   const pid = unsafe { fork() };
   if (pid < 0) {
@@ -314,10 +317,12 @@ function runExecBlocking(
           if (dn > 2) close(dn);
         }
       }
-      if (outPipe[0]! > 2) close(outPipe[0]!);
-      if (outPipe[1]! > 2) close(outPipe[1]!);
-      if (errPipe[0]! > 2) close(errPipe[0]!);
-      if (errPipe[1]! > 2) close(errPipe[1]!);
+      // Close all descriptors >= 3 so concurrent spawns never inherit each other's pipe ends.
+      for (let fd: i32 = 3; fd < closeTop; fd++) close(fd);
+      if (outPipe[0]! >= closeTop) close(outPipe[0]!);
+      if (outPipe[1]! >= closeTop) close(outPipe[1]!);
+      if (errPipe[0]! >= closeTop) close(errPipe[0]!);
+      if (errPipe[1]! >= closeTop) close(errPipe[1]!);
       if (hasCwd && chdir(ptrOf(cwdBuf[0]!)) !== 0) _exit(127);
       execve(ptrOf(exeBuf[0]!), ptrOf(argvPtrs[0]!), ptrOf(envPtrs[0]!));
       _exit(127);
@@ -429,7 +434,7 @@ function runExecBlocking(
     if (w === pid) {
       reaped = true;
     } else if (w < 0) {
-      break;
+      if (unsafe { kill(pid, 0) } !== 0) break;
     } else {
       const left = deadline - (Date.now() as i64);
       if (left <= 0) {
@@ -446,11 +451,17 @@ function runExecBlocking(
     }
   }
 
-  if (!reaped) {
-    while (true) {
-      const w = unsafe { waitpid(pid, mutPtrOf(statusBox[0]!), 0) };
-      if (w === pid || w < 0) break;
+  while (!reaped) {
+    const w = unsafe { waitpid(pid, mutPtrOf(statusBox[0]!), 0) };
+    if (w === pid) {
+      reaped = true;
+    } else if (w < 0 && unsafe { kill(pid, 0) } !== 0) {
+      break;
     }
+  }
+
+  if (!reaped && !timedOut && maxBufferStream === "") {
+    return empty("ECHILD", "ECHILD: no child processes, waitpid", command);
   }
 
   const rawStatus = statusBox[0]!;

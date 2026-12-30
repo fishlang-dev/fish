@@ -73,6 +73,16 @@ test(
     ]);
     same(both.stdout, "out", "captured stdout");
     same(both.stderr, "err", "captured stderr");
+
+    // Concurrent execFile calls must not inherit each other's pipe write-ends or hang.
+    const [c1, c2, c3] = await Promise.all([
+      mustExecFile("/bin/sh", ["-c", "sleep 0.1; printf slow"]),
+      mustExecFile("printf", ["fast-1"]),
+      mustExecFile("printf", ["fast-2"]),
+    ]);
+    same(c1.stdout, "slow", "concurrent slow child");
+    same(c2.stdout, "fast-1", "concurrent fast-1 child");
+    same(c3.stdout, "fast-2", "concurrent fast-2 child");
   },
   { timeout: 30_000 },
 );
