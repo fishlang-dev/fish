@@ -3858,6 +3858,14 @@ class Interpreter<H extends ComptimeHost> {
     e: Ref<Extract<Expr, { kind: "unary" }>>,
   ): Value {
     if (e.op === "await") this.refuse("comptime.refusedAwait", e);
+    if (e.op === "delete") {
+      const whole =
+        this.host.tables.typing.optionRef(this.inst(f).types.get(e.operand)) !==
+        undefined;
+      const at = this.place(f, e.operand, undefined, whole);
+      this.write(at, null);
+      return true;
+    }
     let held = this.expr(f, e.operand);
     while (isPlace(held)) held = this.read(held);
     if (e.op === "typeof") {

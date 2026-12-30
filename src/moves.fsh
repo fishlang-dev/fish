@@ -4522,6 +4522,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           if (done !== undefined) this.release(cx, done);
           return;
         }
+        if (e.op === "delete") {
+          this.indexes(cx, e.operand);
+          this.assign(cx, e.operand, e.end, false);
+          return;
+        }
         this.expr(cx, e.operand);
         return;
       case "template":
