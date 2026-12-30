@@ -749,88 +749,105 @@ export class Producer {
     const acks = batch.acks ?? -1;
     if (acks !== -1 && acks !== 0 && acks !== 1)
       throw new KafkaError("acks is -1, 0 or 1, not " + String(acks));
-    const now = Date.now();
-    let entries: Entry[] = [];
-    for (const tm of batch.topicMessages) {
-      const leaders = await this.cluster.partitions(tm.topic);
-      const count = leaders.length as i64;
-      for (const m of tm.messages) {
-        const key = asBytes(m.key);
-        let p = m.partition ?? -1;
-        if (p < 0)
-          p =
-            key === null
-              ? this.cluster.turn(tm.topic, count)
-              : partitionForKey(key, count);
-        if (p >= count)
-          throw new KafkaError(
-            "topic '" +
-              tm.topic +
-              "' has " +
-              String(count) +
-              " partitions, so none numbered " +
-              String(p),
-            3,
-          );
-        let at = -1;
-        for (let i: usize = 0; i < entries.length; i++)
-          if (entries[i].topic === tm.topic && entries[i].partition === p)
-            at = i as i64;
-        if (at < 0) {
+    let destination = "";
+    if (batch.topicMessages.length === 1) {
+      destination = batch.topicMessages[0].topic.clone();
+    } else if (batch.topicMessages.length > 1) {
+      let seen: string[] = [];
+      for (const tm of batch.topicMessages) {
+        if (!seen.includes(tm.topic)) seen.push(tm.topic.clone());
+      }
+      destination = seen.join(",");
+    }
+    let traced = __traceMessaging("kafka", "publish", destination);
+    try {
+      const now = Date.now();
+      let entries: Entry[] = [];
+      for (const tm of batch.topicMessages) {
+        const leaders = await this.cluster.partitions(tm.topic);
+        const count = leaders.length as i64;
+        for (const m of tm.messages) {
+          const key = asBytes(m.key);
+          let p = m.partition ?? -1;
+          if (p < 0)
+            p =
+              key === null
+                ? this.cluster.turn(tm.topic, count)
+                : partitionForKey(key, count);
+          if (p >= count)
+            throw new KafkaError(
+              "topic '" +
+                tm.topic +
+                "' has " +
+                String(count) +
+                " partitions, so none numbered " +
+                String(p),
+              3,
+            );
+          let at = -1;
+          for (let i: usize = 0; i < entries.length; i++)
+            if (entries[i].topic === tm.topic && entries[i].partition === p)
+              at = i as i64;
+          if (at < 0) {
+            const ts = m.timestamp ?? now;
+            entries.push({
+              topic: tm.topic,
+              partition: p,
+              records: [],
+              count: 0,
+              first: ts,
+              last: ts,
+              done: false,
+              error: 0,
+              baseOffset: -1,
+            });
+            at = (entries.length as i64) - 1;
+          }
           const ts = m.timestamp ?? now;
-          entries.push({
-            topic: tm.topic,
-            partition: p,
-            records: [],
-            count: 0,
-            first: ts,
-            last: ts,
-            done: false,
-            error: 0,
-            baseOffset: -1,
-          });
-          at = (entries.length as i64) - 1;
+          const one = record(
+            m,
+            entries[at as usize].count,
+            ts,
+            entries[at as usize].first,
+          );
+          for (const b of one) entries[at as usize].records.push(b);
+          entries[at as usize].count += 1;
+          if (ts > entries[at as usize].last) entries[at as usize].last = ts;
         }
-        const ts = m.timestamp ?? now;
-        const one = record(
-          m,
-          entries[at as usize].count,
-          ts,
-          entries[at as usize].first,
-        );
-        for (const b of one) entries[at as usize].records.push(b);
-        entries[at as usize].count += 1;
-        if (ts > entries[at as usize].last) entries[at as usize].last = ts;
       }
-    }
-    for (let attempt = 0; attempt < 6; attempt++) {
-      let pending = false;
-      for (const e of entries) if (!e.done) pending = true;
-      if (!pending) break;
-      if (attempt > 0) {
-        await sleep(100 * attempt);
-        let names: string[] = [];
-        for (const e of entries)
-          if (!e.done && !names.includes(e.topic)) names.push(e.topic);
-        await this.cluster.refresh(names);
+      for (let attempt = 0; attempt < 6; attempt++) {
+        let pending = false;
+        for (const e of entries) if (!e.done) pending = true;
+        if (!pending) break;
+        if (attempt > 0) {
+          await sleep(100 * attempt);
+          let names: string[] = [];
+          for (const e of entries)
+            if (!e.done && !names.includes(e.topic)) names.push(e.topic);
+          await this.cluster.refresh(names);
+        }
+        await this.produce(entries, acks, batch.timeout ?? 30000, attempt === 5);
       }
-      await this.produce(entries, acks, batch.timeout ?? 30000, attempt === 5);
+      let out: RecordMetadata[] = [];
+      for (const e of entries) {
+        if (e.error !== 0)
+          throw failed(
+            e.error,
+            "producing to '" + e.topic + "' partition " + String(e.partition),
+          );
+        out.push({
+          topicName: e.topic,
+          partition: e.partition,
+          errorCode: 0,
+          baseOffset: e.baseOffset,
+        });
+      }
+      __traceDone(traced, null);
+      return out;
+    } catch (e) {
+      __traceDone(traced, e.message);
+      throw e;
     }
-    let out: RecordMetadata[] = [];
-    for (const e of entries) {
-      if (e.error !== 0)
-        throw failed(
-          e.error,
-          "producing to '" + e.topic + "' partition " + String(e.partition),
-        );
-      out.push({
-        topicName: e.topic,
-        partition: e.partition,
-        errorCode: 0,
-        baseOffset: e.baseOffset,
-      });
-    }
-    return out;
   }
 
   // One Produce request to each leader of the entries not yet done; a retriable error leaves its
@@ -1414,60 +1431,67 @@ export class Consumer {
           put32(body, maxBytes);
         }
       }
-      let r = await cluster.call(leader, FETCH, 4, body);
-      r.i32();
-      const nt = r.i32();
-      for (let i = 0; i < nt; i++) {
-        const topic = r.string();
-        const np = r.i32();
-        for (let j = 0; j < np; j++) {
-          const partition = r.i32();
-          const error = r.i16();
-          r.i64();
-          r.i64();
-          const aborted = r.i32();
-          for (let k = 0; k < aborted; k++) {
+      let traced = __traceMessaging("kafka", "receive", topics.join(","));
+      try {
+        let r = await cluster.call(leader, FETCH, 4, body);
+        r.i32();
+        const nt = r.i32();
+        for (let i = 0; i < nt; i++) {
+          const topic = r.string();
+          const np = r.i32();
+          for (let j = 0; j < np; j++) {
+            const partition = r.i32();
+            const error = r.i16();
             r.i64();
             r.i64();
-          }
-          const records = r.bytesOrNull();
-          let at: i64 = -1;
-          for (let x: usize = 0; x < positions.length; x++)
-            if (
-              positions[x].topic === topic &&
-              positions[x].partition === partition
-            )
-              at = x as i64;
-          if (at < 0) continue;
-          if (error === 1) {
-            const reset = await this.listOffset(cluster, topic, partition);
-            positions[at as usize].offset = reset;
-            continue;
-          }
-          if (error !== 0) {
-            if (RETRIABLE.includes(error)) {
-              const names: string[] = [topic.clone()];
-              await cluster.refresh(names);
+            const aborted = r.i32();
+            for (let k = 0; k < aborted; k++) {
+              r.i64();
+              r.i64();
+            }
+            const records = r.bytesOrNull();
+            let at: i64 = -1;
+            for (let x: usize = 0; x < positions.length; x++)
+              if (
+                positions[x].topic === topic &&
+                positions[x].partition === partition
+              )
+                at = x as i64;
+            if (at < 0) continue;
+            if (error === 1) {
+              const reset = await this.listOffset(cluster, topic, partition);
+              positions[at as usize].offset = reset;
               continue;
             }
-            throw failed(
-              error,
-              "fetching '" + topic + "' partition " + String(partition),
-            );
-          }
-          if (records !== null) {
-            const before = out.length;
-            const next = readBatches(
-              records,
-              topic,
-              partition,
-              positions[at as usize].offset,
-              out,
-            );
-            if (out.length === before && next > positions[at as usize].offset)
-              positions[at as usize].offset = next;
+            if (error !== 0) {
+              if (RETRIABLE.includes(error)) {
+                const names: string[] = [topic.clone()];
+                await cluster.refresh(names);
+                continue;
+              }
+              throw failed(
+                error,
+                "fetching '" + topic + "' partition " + String(partition),
+              );
+            }
+            if (records !== null) {
+              const before = out.length;
+              const next = readBatches(
+                records,
+                topic,
+                partition,
+                positions[at as usize].offset,
+                out,
+              );
+              if (out.length === before && next > positions[at as usize].offset)
+                positions[at as usize].offset = next;
+            }
           }
         }
+        __traceDone(traced, null);
+      } catch (e) {
+        __traceDone(traced, e.message);
+        throw e;
       }
     }
     return out;

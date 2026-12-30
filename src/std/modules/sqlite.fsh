@@ -773,7 +773,14 @@ async function scripted(
   turn: Turn,
   permit: Permit | null = null,
 ): Promise<void> throws SqliteError {
-  await spawnBlocking(() => script(db, statement, sql, whole, turn, permit));
+  let traced = __traceQuery("sqlite", sql.clone());
+  try {
+    await spawnBlocking(() => script(db, statement, sql, whole, turn, permit));
+    __traceDone(traced, null);
+  } catch (e) {
+    __traceDone(traced, e.message);
+    throw e;
+  }
 }
 
 // SQLite reads a script up to a NUL, which would drop what follows unsaid.

@@ -299,18 +299,26 @@ export class RedisClient {
     this: Ref<this>,
     args: string[],
   ): Promise<RedisReply> throws RedisError | IoError | AbortError {
-    const state = this.state.clone();
-    const _permit = await state.gate.acquire();
-    const idle = state.idle.update((cs) => cs.pop());
-    let conn: Conn;
-    if (idle === null) conn = await Conn.open(this.config);
-    else conn = idle;
-    await conn.stream.write(encode(args));
-    const reply = await conn.reply();
-    // The server answered, so the connection is whole and goes back to the pool.
-    state.idle.update((cs) => cs.push(conn));
-    if (reply instanceof RedisError) throw reply;
-    return reply;
+    const cmd = args.length > 0 ? args[0].clone() : "";
+    let traced = __traceCommand("redis", cmd);
+    try {
+      const state = this.state.clone();
+      const _permit = await state.gate.acquire();
+      const idle = state.idle.update((cs) => cs.pop());
+      let conn: Conn;
+      if (idle === null) conn = await Conn.open(this.config);
+      else conn = idle;
+      await conn.stream.write(encode(args));
+      const reply = await conn.reply();
+      // The server answered, so the connection is whole and goes back to the pool.
+      state.idle.update((cs) => cs.push(conn));
+      if (reply instanceof RedisError) throw reply;
+      __traceDone(traced, null);
+      return reply;
+    } catch (e) {
+      __traceDone(traced, e.message);
+      throw e;
+    }
   }
 
   async ping(

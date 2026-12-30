@@ -1752,11 +1752,13 @@ export function fixClones(
     initialErrors = checkBuffers(session, entry, manifest, open, editing);
   }
   if (initialErrors.length > 0) {
+    let emptyApplied: AppliedFix[] = [];
     return {
-      applied: [],
+      applied: emptyApplied,
       remaining: initialErrors,
       edited: new Map<string, string>(),
       originals,
+      hitLimit: false,
     };
   }
 
@@ -1937,5 +1939,12 @@ export function fixClones(
     const orig = originals.get(path);
     if (orig !== undefined && orig !== text) edited.set(path, text);
   }
-  return { applied, remaining: [], edited, originals };
+  let emptyRemaining: CompileError[] = [];
+  return {
+    applied,
+    remaining: emptyRemaining,
+    edited,
+    originals,
+    hitLimit: false,
+  };
 }
