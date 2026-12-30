@@ -1,3 +1,4 @@
+import { alwaysThrows } from "./flow.fsh";
 import { inherited, instantiated, selfTyped } from "./classes.fsh";
 import { catalogued, CompileError, named } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -1135,6 +1136,38 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         }
         if (s.expr.kind === "yield") {
           this.host.yielding(s.expr);
+          return undefined;
+        }
+        if (
+          s.expr.kind === "call" &&
+          s.expr.callee.kind === "ident" &&
+          s.expr.callee.name === "promise settle" &&
+          s.expr.args.length === 1
+        ) {
+          const arg: Ref<Expr> = s.expr.args[0]!;
+          const t = this.exprs().result(arg);
+          if (this.promises(t)) {
+            this.host.exprsState.once.add(arg.id);
+            const awaited: Expr = {
+              id: this.nodeId(),
+              kind: "unary",
+              op: "await",
+              operand: cloneExpr(arg),
+              start: s.expr.start,
+              end: s.expr.end,
+            };
+            const made = this.host.cx.tables.rewrites.replaceStmt(s, {
+              ...s,
+              expr: awaited,
+            });
+            return this.host.statement(made);
+          }
+          this.host.cx.tables.rewrites.replaceStmt(s, {
+            ...s,
+            expr: cloneExpr(arg),
+          });
+          if (t === "never") this.host.cx.exhaustive.add(standIn(s));
+          this.exprs().receivers().dropped(arg);
           return undefined;
         }
         if (s.expr.kind === "unary" && s.expr.op === "await")
@@ -2706,6 +2739,131 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         }
         if (
           s.value !== undefined &&
+          s.value.kind === "call" &&
+          s.value.callee.kind === "ident" &&
+          s.value.callee.name === "promise settle" &&
+          s.value.args.length === 1
+        ) {
+          const arg: Ref<Expr> = s.value.args[0]!;
+          const t = this.exprs().result(arg);
+          if (this.promises(t)) {
+            const r = recOf(this.host.cx.tables.typing, t);
+            const gives =
+              r?.kind === "future" || r?.kind === "handle"
+                ? r.gives
+                : r?.kind === "dyn"
+                  ? this.host.cx.tables.typing.promiseElement(r.of)
+                  : undefined;
+            this.host.exprsState.once.add(arg.id);
+            const awaited: Expr = {
+              id: this.nodeId(),
+              kind: "unary",
+              op: "await",
+              operand: cloneExpr(arg),
+              start: s.value.start,
+              end: s.value.end,
+            };
+            if (gives === "void") {
+              if (this.neverReturnsCall(arg)) {
+                const exprStmt: Stmt = {
+                  id: 0,
+                  kind: "expr",
+                  expr: awaited,
+                  start: s.start,
+                  end: s.end,
+                };
+                const made = this.host.cx.tables.rewrites.replaceStmt(
+                  s,
+                  exprStmt,
+                );
+                this.host.statement(made);
+                this.host.cx.exhaustive.add(standIn(made));
+                return undefined;
+              }
+              const block: Stmt = {
+                id: 0,
+                kind: "block",
+                body: [
+                  {
+                    id: this.nodeId(),
+                    kind: "expr",
+                    expr: awaited,
+                    start: s.start,
+                    end: s.end,
+                  },
+                  {
+                    id: this.nodeId(),
+                    kind: "return",
+                    value: undefined,
+                    start: s.start,
+                    end: s.end,
+                  },
+                ],
+                start: s.start,
+                end: s.end,
+              };
+              const made = this.host.cx.tables.rewrites.replaceStmt(s, block);
+              return this.host.statement(made);
+            }
+            const made = this.host.cx.tables.rewrites.replaceStmt(s, {
+              ...s,
+              value: awaited,
+            });
+            return this.host.statement(made);
+          }
+          if (t === "void") {
+            if (this.neverReturnsCall(arg)) {
+              const exprStmt: Stmt = {
+                id: 0,
+                kind: "expr",
+                expr: cloneExpr(arg),
+                start: s.start,
+                end: s.end,
+              };
+              const made = this.host.cx.tables.rewrites.replaceStmt(
+                s,
+                exprStmt,
+              );
+              this.exprs().receivers().dropped(arg);
+              this.host.cx.exhaustive.add(standIn(made));
+              return undefined;
+            }
+            const block: Stmt = {
+              id: 0,
+              kind: "block",
+              body: [
+                {
+                  id: this.nodeId(),
+                  kind: "expr",
+                  expr: cloneExpr(arg),
+                  start: s.start,
+                  end: s.end,
+                },
+                {
+                  id: this.nodeId(),
+                  kind: "return",
+                  value: undefined,
+                  start: s.start,
+                  end: s.end,
+                },
+              ],
+              start: s.start,
+              end: s.end,
+            };
+            const made = this.host.cx.tables.rewrites.replaceStmt(s, block);
+            this.exprs().receivers().dropped(arg);
+            if (made.kind === "block") return this.host.statement(made.body[1]!);
+            return undefined;
+          }
+          this.host.exprsState.once.add(arg.id);
+          const made = this.host.cx.tables.rewrites.replaceStmt(s, {
+            ...s,
+            value: cloneExpr(arg),
+          });
+          return this.host.statement(made);
+        }
+        if (
+          s.value !== undefined &&
           s.value.kind === "unary" &&
           s.value.op === "await"
         )
@@ -2940,6 +3098,22 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       }
     }
     return undefined;
+  }
+
+  // Whether a call's callee always diverges (throws/panics/loops forever without returning),
+  // used when a void-inferred callback in `.catch` / `.then` only throws.
+  private neverReturnsCall(this: Mut<this>, arg: Ref<Expr>): boolean {
+    const targetId = this.host.calls().get(arg);
+    if (targetId === undefined) return false;
+    const body = this.host.cx.tables.arenas.bodyOf(
+      this.host.cx.tables.arenas.instanceOf(targetId).body,
+    );
+    return alwaysThrows(
+      this.host.cx.tables.arenas.treeOf(body.tree),
+      this.host.cx.broken,
+      this.host.cx.continued,
+      this.host.cx.exhaustive,
+    );
   }
 
   // Whether an array's element is a stored `Promise<T>`, or the future one async function gives,

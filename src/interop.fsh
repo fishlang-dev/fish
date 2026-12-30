@@ -3621,6 +3621,735 @@ export class Interop<C extends Context> {
     return arrow;
   }
 
+  // `p.then(onFulfilled, onRejected?)`, `p.catch(onRejected)`, and `p.finally(onFinally)` lowered
+  // to an immediately called async arrow that awaits `p` and settles each callback's result.
+  /** @throws {CompileError} */
+  promiseChain(
+    this: Mut<this>,
+    e: Ref<Call>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+    receiver: Type,
+    name: "then" | "catch" | "finally",
+  ): { type: Type; what: string } {
+    if (this.receivers().linked(callee))
+      throw new CompileError(
+        "E0505",
+        `'${name}' can't be called through '?.' on a Promise`,
+        callee.start,
+        callee.end,
+      );
+    if (e.typeArgs.length > 0)
+      throw new CompileError(
+        "E0106",
+        `'${name}' takes no type arguments`,
+        e.start,
+        e.end,
+      );
+    const objectType = this.ctx.held().types.get(callee.object)!;
+    if (isRefType(this.typing(), objectType))
+      throw new CompileError(
+        "E0202",
+        `'${name}' awaits this Promise, so it can't be called on a reference to one`,
+        callee.object.start,
+        callee.object.end,
+      );
+    if (e.args.some((a) => a.kind === "spread"))
+      throw new CompileError(
+        "E0504",
+        `'${name}' doesn't take spread arguments`,
+        e.start,
+        e.end,
+      );
+    if (name === "then") {
+      if (e.args.length < 1 || e.args.length > 2)
+        throw new CompileError(
+          "E0504",
+          `'then' takes 1 or 2 callbacks, not ${e.args.length}`,
+          e.start,
+          e.end,
+        );
+    } else if (e.args.length !== 1) {
+      throw new CompileError(
+        "E0504",
+        `'${name}' takes 1 callback, not ${e.args.length}`,
+        e.start,
+        e.end,
+      );
+    }
+    const r = recOf(this.typing(), receiver)!;
+    const gives: Type =
+      r.kind === "future"
+        ? r.gives
+        : r.kind === "dyn"
+          ? this.typing().promiseElement(r.of)!
+          : "void";
+    const throws: Type | undefined =
+      r.kind === "future"
+        ? r.throws
+        : r.kind === "dyn"
+          ? this.typing().promiseThrows(receiver)
+          : undefined;
+    if (name === "catch" && throws === undefined)
+      throw new CompileError(
+        "E0603",
+        "this Promise can't throw, so 'catch' can never run",
+        e.start,
+        e.end,
+      );
+    if (name === "then" && e.args.length === 2 && throws === undefined)
+      throw new CompileError(
+        "E0603",
+        "this Promise can't throw, so the second callback to 'then' can never run",
+        e.args[1]!.start,
+        e.args[1]!.end,
+      );
+    const at: Span = { start: e.start, end: e.end };
+    const objAt: Span = { start: callee.object.start, end: callee.object.end };
+    const awaitPromise: Expr = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "unary",
+      op: "await",
+      operand: this.promiseIdent("% promise", objAt),
+      start: objAt.start,
+      end: objAt.end,
+    };
+    let stmts: Stmt[] = [];
+    if (name === "then" && e.args.length === 1) {
+      const onFulfilled: Ref<Expr> = e.args[0]!;
+      const needsValue =
+        gives !== "void" && !this.callbackTakesZero(onFulfilled);
+      const callFulfilled = this.promiseCallbackCall(
+        onFulfilled,
+        needsValue ? "% value" : undefined,
+        gives === "void" ? undefined : gives,
+        "then",
+      );
+      if (needsValue) {
+        stmts.push({
+          id: nextId(this.ctx.tables().ids),
+          kind: "let",
+          keyword: "const",
+          declarations: [
+            {
+              id: nextId(this.ctx.tables().ids),
+              target: {
+                id: nextId(this.ctx.tables().ids),
+                kind: "ident",
+                name: "% value",
+                start: callee.object.start,
+                end: callee.object.end,
+              },
+              type: undefined,
+              init: awaitPromise,
+              start: callee.object.start,
+              end: callee.object.end,
+            },
+          ],
+          start: callee.object.start,
+          end: callee.object.end,
+        });
+      } else {
+        stmts.push({
+          id: nextId(this.ctx.tables().ids),
+          kind: "expr",
+          expr: awaitPromise,
+          start: callee.object.start,
+          end: callee.object.end,
+        });
+      }
+      stmts.push({
+        id: nextId(this.ctx.tables().ids),
+        kind: "return",
+        value: this.promiseSettleCall(callFulfilled, { start: onFulfilled.start, end: onFulfilled.end }),
+        start: onFulfilled.start,
+        end: onFulfilled.end,
+      });
+    } else if (name === "then" && e.args.length === 2) {
+      const onFulfilled: Ref<Expr> = e.args[0]!;
+      const onRejected: Ref<Expr> = e.args[1]!;
+      const needsValue =
+        gives !== "void" && !this.callbackTakesZero(onFulfilled);
+      const needsError = !this.callbackTakesZero(onRejected);
+      const callFulfilled = this.promiseCallbackCall(
+        onFulfilled,
+        needsValue ? "% value" : undefined,
+        gives === "void" ? undefined : gives,
+        "then",
+      );
+      const callRejected = this.promiseCallbackCall(
+        onRejected,
+        needsError ? "% error" : undefined,
+        throws,
+        "then",
+      );
+      if (needsValue) {
+        stmts.push({
+          id: nextId(this.ctx.tables().ids),
+          kind: "let",
+          keyword: "let",
+          declarations: [
+            {
+              id: nextId(this.ctx.tables().ids),
+              target: {
+                id: nextId(this.ctx.tables().ids),
+                kind: "ident",
+                name: "% value",
+                start: callee.object.start,
+                end: callee.object.end,
+              },
+              type: this.presetNode(gives, objAt),
+              init: undefined,
+              start: callee.object.start,
+              end: callee.object.end,
+            },
+          ],
+          start: callee.object.start,
+          end: callee.object.end,
+        });
+      }
+      const tryBody: Stmt = needsValue
+        ? {
+            id: nextId(this.ctx.tables().ids),
+            kind: "expr",
+            expr: {
+              id: nextId(this.ctx.tables().ids),
+              kind: "assign",
+              op: "=",
+              target: this.promiseIdent("% value", objAt),
+              value: awaitPromise,
+              start: callee.object.start,
+              end: callee.object.end,
+            },
+            start: callee.object.start,
+            end: callee.object.end,
+          }
+        : {
+            id: nextId(this.ctx.tables().ids),
+            kind: "expr",
+            expr: awaitPromise,
+            start: callee.object.start,
+            end: callee.object.end,
+          };
+      const errParam: Pattern | undefined = needsError
+        ? {
+            id: nextId(this.ctx.tables().ids),
+            kind: "ident",
+            name: "% error",
+            start: onRejected.start,
+            end: onRejected.end,
+          }
+        : undefined;
+      const handler: Stmt[] = [
+        {
+          id: nextId(this.ctx.tables().ids),
+          kind: "return",
+          value: this.promiseSettleCall(callRejected, {
+            start: onRejected.start,
+            end: onRejected.end,
+          }),
+          start: onRejected.start,
+          end: onRejected.end,
+        },
+      ];
+      stmts.push({
+        id: nextId(this.ctx.tables().ids),
+        kind: "try",
+        block: [tryBody],
+        param: errParam,
+        paramType: undefined,
+        handler,
+        finalizer: undefined,
+        ...at,
+      });
+      stmts.push({
+        id: nextId(this.ctx.tables().ids),
+        kind: "return",
+        value: this.promiseSettleCall(callFulfilled, { start: onFulfilled.start, end: onFulfilled.end }),
+        start: onFulfilled.start,
+        end: onFulfilled.end,
+      });
+    } else if (name === "catch") {
+      const onRejected: Ref<Expr> = e.args[0]!;
+      const needsError = !this.callbackTakesZero(onRejected);
+      const callRejected = this.promiseCallbackCall(
+        onRejected,
+        needsError ? "% error" : undefined,
+        throws,
+        "catch",
+      );
+      const tryBlock: Stmt[] =
+        gives === "void"
+          ? [
+              {
+                id: nextId(this.ctx.tables().ids),
+                kind: "expr",
+                expr: awaitPromise,
+                start: callee.object.start,
+                end: callee.object.end,
+              },
+              {
+                id: nextId(this.ctx.tables().ids),
+                kind: "return",
+                value: undefined,
+                start: callee.object.start,
+                end: callee.object.end,
+              },
+            ]
+          : [
+              {
+                id: nextId(this.ctx.tables().ids),
+                kind: "return",
+                value: awaitPromise,
+                start: callee.object.start,
+                end: callee.object.end,
+              },
+            ];
+      const errParam: Pattern | undefined = needsError
+        ? {
+            id: nextId(this.ctx.tables().ids),
+            kind: "ident",
+            name: "% error",
+            start: onRejected.start,
+            end: onRejected.end,
+          }
+        : undefined;
+      const handler: Stmt[] = [
+        {
+          id: nextId(this.ctx.tables().ids),
+          kind: "return",
+          value: this.promiseSettleCall(callRejected, {
+            start: onRejected.start,
+            end: onRejected.end,
+          }),
+          start: onRejected.start,
+          end: onRejected.end,
+        },
+      ];
+      stmts.push({
+        id: nextId(this.ctx.tables().ids),
+        kind: "try",
+        block: tryBlock,
+        param: errParam,
+        paramType: undefined,
+        handler,
+        finalizer: undefined,
+        ...at,
+      });
+    } else {
+      const onFinally: Ref<Expr> = e.args[0]!;
+      this.checkZeroParamCallback(onFinally, "finally");
+      if (throws === undefined) {
+        const callFinally: Expr = {
+          id: nextId(this.ctx.tables().ids),
+          kind: "call",
+          callee: cloneExpr(onFinally),
+          typeArgs: [],
+          args: [],
+          optional: false,
+          start: onFinally.start,
+          end: onFinally.end,
+        };
+        if (gives === "void") {
+          stmts.push({
+            id: nextId(this.ctx.tables().ids),
+            kind: "expr",
+            expr: awaitPromise,
+            start: callee.object.start,
+            end: callee.object.end,
+          });
+          stmts.push({
+            id: nextId(this.ctx.tables().ids),
+            kind: "expr",
+            expr: this.promiseSettleCall(callFinally, { start: onFinally.start, end: onFinally.end }),
+            start: onFinally.start,
+            end: onFinally.end,
+          });
+        } else {
+          stmts.push({
+            id: nextId(this.ctx.tables().ids),
+            kind: "let",
+            keyword: "const",
+            declarations: [
+              {
+                id: nextId(this.ctx.tables().ids),
+                target: {
+                  id: nextId(this.ctx.tables().ids),
+                  kind: "ident",
+                  name: "% value",
+                  start: callee.object.start,
+                  end: callee.object.end,
+                },
+                type: undefined,
+                init: awaitPromise,
+                start: callee.object.start,
+                end: callee.object.end,
+              },
+            ],
+            start: callee.object.start,
+            end: callee.object.end,
+          });
+          stmts.push({
+            id: nextId(this.ctx.tables().ids),
+            kind: "expr",
+            expr: this.promiseSettleCall(callFinally, { start: onFinally.start, end: onFinally.end }),
+            start: onFinally.start,
+            end: onFinally.end,
+          });
+          stmts.push({
+            id: nextId(this.ctx.tables().ids),
+            kind: "return",
+            value: this.promiseIdent("% value", objAt),
+            ...at,
+          });
+        }
+      } else {
+        // Bind `onFinally` once so both the error and success paths invoke the same callback.
+        stmts.push({
+          id: nextId(this.ctx.tables().ids),
+          kind: "let",
+          keyword: "const",
+          declarations: [
+            {
+              id: nextId(this.ctx.tables().ids),
+              target: {
+                id: nextId(this.ctx.tables().ids),
+                kind: "ident",
+                name: "% finally",
+                start: onFinally.start,
+                end: onFinally.end,
+              },
+              type: undefined,
+              init: cloneExpr(onFinally),
+              start: onFinally.start,
+              end: onFinally.end,
+            },
+          ],
+          start: onFinally.start,
+          end: onFinally.end,
+        });
+        const finAt: Span = { start: onFinally.start, end: onFinally.end };
+        if (gives !== "void") {
+          stmts.push({
+            id: nextId(this.ctx.tables().ids),
+            kind: "let",
+            keyword: "let",
+            declarations: [
+              {
+                id: nextId(this.ctx.tables().ids),
+                target: {
+                  id: nextId(this.ctx.tables().ids),
+                  kind: "ident",
+                  name: "% value",
+                  start: callee.object.start,
+                  end: callee.object.end,
+                },
+                type: this.presetNode(gives, objAt),
+                init: undefined,
+                start: callee.object.start,
+                end: callee.object.end,
+              },
+            ],
+            start: callee.object.start,
+            end: callee.object.end,
+          });
+        }
+        const tryBody: Stmt =
+          gives !== "void"
+            ? {
+                id: nextId(this.ctx.tables().ids),
+                kind: "expr",
+                expr: {
+                  id: nextId(this.ctx.tables().ids),
+                  kind: "assign",
+                  op: "=",
+                  target: this.promiseIdent("% value", objAt),
+                  value: awaitPromise,
+                  start: callee.object.start,
+                  end: callee.object.end,
+                },
+                start: callee.object.start,
+                end: callee.object.end,
+              }
+            : {
+                id: nextId(this.ctx.tables().ids),
+                kind: "expr",
+                expr: awaitPromise,
+                start: callee.object.start,
+                end: callee.object.end,
+              };
+        const errParam: Pattern = {
+          id: nextId(this.ctx.tables().ids),
+          kind: "ident",
+          name: "% error",
+          start: onFinally.start,
+          end: onFinally.end,
+        };
+        const errCall = this.promiseCallZero("% finally", finAt);
+        const errSettle = this.promiseSettleCall(errCall, finAt);
+        const errThrow = this.promiseIdent("% error", finAt);
+        const handler: Stmt[] = [
+          {
+            id: nextId(this.ctx.tables().ids),
+            kind: "expr",
+            expr: errSettle,
+            start: onFinally.start,
+            end: onFinally.end,
+          },
+          {
+            id: nextId(this.ctx.tables().ids),
+            kind: "throw",
+            value: errThrow,
+            start: onFinally.start,
+            end: onFinally.end,
+          },
+        ];
+        stmts.push({
+          id: nextId(this.ctx.tables().ids),
+          kind: "try",
+          block: [tryBody],
+          param: errParam,
+          paramType: undefined,
+          handler,
+          finalizer: undefined,
+          ...at,
+        });
+        const okCall = this.promiseCallZero("% finally", finAt);
+        const okSettle = this.promiseSettleCall(okCall, finAt);
+        stmts.push({
+          id: nextId(this.ctx.tables().ids),
+          kind: "expr",
+          expr: okSettle,
+          start: onFinally.start,
+          end: onFinally.end,
+        });
+        if (gives !== "void") {
+          stmts.push({
+            id: nextId(this.ctx.tables().ids),
+            kind: "return",
+            value: this.promiseIdent("% value", objAt),
+            ...at,
+          });
+        }
+      }
+    }
+    const expected = this.ctx.exprsState.wanted.get(e);
+    const promised =
+      expected === undefined
+        ? undefined
+        : this.expecting().promiseMet(expected);
+    const met =
+      promised !== undefined ? promised : this.ctx.exprsState.awaitedAs.get(e);
+    const returnType: TypeNode | undefined =
+      name !== "finally" && met !== undefined
+        ? {
+            id: nextId(this.ctx.tables().ids),
+            kind: "ref",
+            name: "Promise",
+            args: [this.presetNode(met, at)],
+            ...at,
+          }
+        : undefined;
+    const promiseParam: Param = {
+      id: nextId(this.ctx.tables().ids),
+      pattern: {
+        id: nextId(this.ctx.tables().ids),
+        kind: "ident",
+        name: "% promise",
+        start: objAt.start,
+        end: objAt.end,
+      },
+      type: this.presetNode(objectType, objAt),
+      optional: false,
+      rest: false,
+      default: undefined,
+      modifiers: [],
+      decorators: [],
+      comptime: false,
+      start: callee.object.start,
+      end: callee.object.end,
+    };
+    const arrowId = nextId(this.ctx.tables().ids);
+    const arrow: Expr = {
+      id: arrowId,
+      kind: "arrow",
+      move: false,
+      async: true,
+      typeParams: [],
+      params: [promiseParam],
+      returnType,
+      throws: undefined,
+      body: stmts,
+      ...at,
+    };
+    this.ctx.tables().madeArrows.addId(arrowId);
+    this.ctx.exprsState.once.add(callee.object.id);
+    const call: Call = {
+      id: 0,
+      kind: "call",
+      callee: arrow,
+      typeArgs: [],
+      args: [cloneExpr(callee.object)],
+      optional: false,
+      ...at,
+    };
+    const made = this.ctx.tables().rewrites.replace(e, call);
+    return this.receivers().callMade(made);
+  }
+
+  private promiseIdent(this: Mut<this>, name: string, span: Ref<Span>): Expr {
+    return {
+      id: nextId(this.ctx.tables().ids),
+      kind: "ident",
+      name,
+      start: span.start,
+      end: span.end,
+    };
+  }
+
+  private promiseSettleCall(
+    this: Mut<this>,
+    callExpr: Expr,
+    span: Ref<Span>,
+  ): Expr {
+    return {
+      id: nextId(this.ctx.tables().ids),
+      kind: "call",
+      callee: this.promiseIdent("promise settle", span),
+      typeArgs: [],
+      args: [callExpr],
+      optional: false,
+      start: span.start,
+      end: span.end,
+    };
+  }
+
+  private promiseCallZero(
+    this: Mut<this>,
+    name: string,
+    span: Ref<Span>,
+  ): Expr {
+    return {
+      id: nextId(this.ctx.tables().ids),
+      kind: "call",
+      callee: this.promiseIdent(name, span),
+      typeArgs: [],
+      args: [],
+      optional: false,
+      start: span.start,
+      end: span.end,
+    };
+  }
+
+  private callbackTakesZero(this: Mut<this>, cb: Ref<Expr>): boolean {
+    if (cb.kind === "arrow") return cb.params.length === 0;
+    if (cb.kind !== "ident") return false;
+    const localId = this.ctx.lookup(cb.name, undefined);
+    if (localId !== undefined) {
+      const declared = this.ctx.view().arenas.localOf(localId).type;
+      const held = this.ctx.tables().typing.lower(declared);
+      const r = recOf(this.typing(), held);
+      const fn =
+        r?.kind === "closure" || r?.kind === "function"
+          ? r
+          : this.expecting().isCallable(held)
+            ? recOf(
+                this.typing(),
+                this.typing().callableOf.get(
+                  this.typing().rec(held as DynType).of,
+                ),
+              )
+            : undefined;
+      return fn !== undefined && fn.params.length === 0;
+    }
+    const f = this.ctx.view().arenas.bodyOf(this.ctx.byName().get(cb.name));
+    return f !== undefined && f.params.length === 0;
+  }
+
+  /** @throws {CompileError} */
+  private checkZeroParamCallback(
+    this: Ref<this>,
+    cb: Ref<Expr>,
+    method: "then" | "finally",
+  ): void {
+    if (
+      cb.kind === "arrow" &&
+      cb.params.length > 0 &&
+      !cb.params[0]!.optional &&
+      cb.params[0]!.default === undefined
+    ) {
+      throw new CompileError(
+        "E0504",
+        method === "finally"
+          ? "'finally' passes no arguments to its callback"
+          : "'then' on a 'Promise<void>' passes no value to its callback",
+        cb.params[0]!.start,
+        cb.params[0]!.end,
+      );
+    }
+  }
+
+  /** @throws {CompileError} */
+  private promiseCallbackCall(
+    this: Mut<this>,
+    cb: Ref<Expr>,
+    argName: string | undefined,
+    argType: Type | undefined,
+    method: "then" | "catch",
+  ): Expr {
+    if (argType === undefined) {
+      if (method === "then") this.checkZeroParamCallback(cb, "then");
+      return {
+        id: nextId(this.ctx.tables().ids),
+        kind: "call",
+        callee: cloneExpr(cb),
+        typeArgs: [],
+        args: [],
+        optional: false,
+        start: cb.start,
+        end: cb.end,
+      };
+    }
+    let calleeExpr: Expr = cloneExpr(cb);
+    if (
+      calleeExpr.kind === "arrow" &&
+      calleeExpr.params.length > 0 &&
+      calleeExpr.params[0]!.type === undefined
+    ) {
+      let params: Param[] = [];
+      for (let i: usize = 0; i < calleeExpr.params.length; i++) {
+        const p = cloneParam(calleeExpr.params[i]!);
+        params.push(
+          i === 0
+            ? { ...p, type: this.presetNode(argType, calleeExpr.params[0]!) }
+            : p,
+        );
+      }
+      calleeExpr = { ...calleeExpr, params };
+    }
+    const args: Expr[] =
+      argName !== undefined
+        ? [
+            {
+              id: nextId(this.ctx.tables().ids),
+              kind: "ident",
+              name: argName,
+              start: cb.start,
+              end: cb.end,
+            },
+          ]
+        : [];
+    return {
+      id: nextId(this.ctx.tables().ids),
+      kind: "call",
+      callee: calleeExpr,
+      typeArgs: [],
+      args,
+      optional: false,
+      start: cb.start,
+      end: cb.end,
+    };
+  }
+
   // The std `AbortError` class, which aborted work throws.
   abortError(this: Mut<this>): Type {
     return this.ctx.view().arenas.classOf(this.ctx.classes().get("AbortError")!)
