@@ -223,8 +223,6 @@ static SSL_CTX *fsh_tls_context(int server) {
   SSL_CTX *ctx = SSL_CTX_new(server ? TLS_server_method() : TLS_client_method());
   if (!ctx) return NULL;
   SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
-  // A peer that closes without close_notify ends the stream, as HTTP servers often do.
-  SSL_CTX_set_options(ctx, SSL_OP_IGNORE_UNEXPECTED_EOF);
   if (!server) SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
   return ctx;
 }
