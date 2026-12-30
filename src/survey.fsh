@@ -828,7 +828,10 @@ const BUILTINS = new Map<string, Equivalent>([
       "std:url, for fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode",
     ),
   ],
-  ["punycode", STD("std:text's domainToASCII and domainToUnicode")],
+  [
+    "punycode",
+    STD("std:punycode, for encode, decode, toASCII, toUnicode and ucs2"),
+  ],
   [
     "querystring",
     STD("std:querystring, for parse, stringify, escape and unescape"),
