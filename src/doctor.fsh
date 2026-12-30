@@ -1,4 +1,4 @@
-import { spawnSync } from "std:child_process";
+import { spawnSync, which } from "std:child_process";
 import { rmSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
 import {
@@ -53,9 +53,8 @@ function output(bytes: Ref<u8[]>): string {
   return new TextDecoder().decode(bytes);
 }
 
-/** @throws {Error | IoError} */
 function clangFinding(darwin: boolean): Finding {
-  const path = Bun.which("clang");
+  const path = which("clang");
   if (path === null)
     return {
       ok: false,
@@ -134,7 +133,7 @@ function toolFinding(
   package_: string,
   use: string,
 ): Finding {
-  const path = Bun.which(tool);
+  const path = which(tool);
   if (path !== null)
     return {
       ok: true,

@@ -1,8 +1,8 @@
 // `fishc codemod`: a macro function run over each file's statements, what it gives written back in
 // the formatter's style with the file's comments kept, or shown as a diff.
 
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { relative } from "node:path";
+import { lstatSync, readFileSync, realpathSync, statSync } from "std:fs";
+import { relative } from "std:path";
 import { sourced } from "./analysis.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import { check } from "./check.fsh";

@@ -1,4 +1,4 @@
-import { spawnSync } from "std:child_process";
+import { spawnSync, which } from "std:child_process";
 import { randomUUID } from "std:crypto";
 import {
   existsSync,
@@ -322,7 +322,7 @@ function readPackage(
 /** @throws {Error | IoError} */
 function fetchNpm(installed: Ref<Installed[]>): void {
   if (installed.length === 0) return;
-  if (Bun.which("curl") === null)
+  if (which("curl") === null)
     throw new Error(
       "reading npm's advisories needs the curl command, which isn't on PATH; install curl",
     );

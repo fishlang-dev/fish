@@ -5,9 +5,9 @@ import {
   realpathSync,
   rmSync,
   writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+} from "std:fs";
+import { tmpdir } from "std:os";
+import { dirname, join } from "std:path";
 import { SIGNATURE, unifiedDiff } from "../../src/codemod.fsh";
 import { usageOf } from "../../src/commands.fsh";
 import { fishc, ran, read, same } from "./support.fsh";

@@ -16,6 +16,7 @@
 // clang drops any it can do without; a string shared by a clone isn't one.
 //   build/fishc build src/main.fsh --release --copies -o build/fishc-copies
 //   fishc run scripts/memsites.fsh -- --copies <stage> [--fishc <path>] [--top <n>] <fishc arguments>
+import { spawn } from "std:child_process";
 import { existsSync, readFileSync, writeFileSync } from "std:fs";
 import { join, resolve } from "std:path";
 import {
@@ -121,7 +122,7 @@ function diff(before: string, after: string, top: usize): void throws IoError {
   process.stdout.write(diffTable("by site", changes(a.sites, b.sites), top));
 }
 
-function main(): void throws IoError {
+async function main(): Promise<void> throws IoError {
   const given = process.argv.slice(2);
   const copying = given.length > 0 && given[0]! === "--copies";
   const args = copying ? given.slice(1) : given;
@@ -167,10 +168,12 @@ function main(): void throws IoError {
   const cmd = timed
     ? ["/usr/bin/time", "-l", "env", `FISH_MEM_STOP=${stage}`, fishc, ...rest]
     : ["env", `FISH_MEM_STOP=${stage}`, fishc, ...rest];
-  const ran = Bun.spawnSync(cmd, {
-    stdout: "inherit",
+  const child = spawn(cmd[0]!, cmd.slice(1), {
+    stdio: ["ignore", "inherit", "pipe"],
   });
-  let text = new TextDecoder().decode(ran.stderr);
+  const errors = new Response(child.stderr);
+  const [_code, raw] = await Promise.all([child.exited, errors.text()]);
+  let text = raw;
   let footprint: usize = 0;
   if (timed) {
     const match = /\n\s*\d+\.\d+\s+real\s+/.exec(text);

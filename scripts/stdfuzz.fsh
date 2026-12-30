@@ -17,9 +17,9 @@
 // agrees with. `tests/stdfuzz.txt` lists the differences that are deliberate, as
 // `<call> : <bun> -> <fish>` patterns under a `## <why>` line; a difference no pattern allows fails
 // the run. `--json` prints the summary as one JSON object in place of the report.
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join, resolve } from "std:path";
 import { environment, ran } from "../tests/harness.fsh";
 import {
   agree,

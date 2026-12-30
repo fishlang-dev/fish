@@ -1,4 +1,4 @@
-import { spawnSync } from "std:child_process";
+import { spawnSync, which } from "std:child_process";
 import { createHash, randomUUID } from "std:crypto";
 import {
   closeSync,
@@ -1283,7 +1283,7 @@ function download(url: string, indexUrl: string): Uint8Array {
       `its archive's URL ${url} must use https (http is only allowed for loopback registries)`,
     );
   const proto = allowHttp ? "=https,http" : "=https";
-  if (Bun.which("curl") === null)
+  if (which("curl") === null)
     throw new Error(
       "downloading needs the curl command, which isn't on PATH; install curl",
     );
@@ -1500,7 +1500,7 @@ export function fetchGit(
       throw new Error(
         `'${url}' at '${rev}' isn't in the cache, and --offline keeps fishc from fetching it; build once without --offline to fetch it`,
       );
-    if (Bun.which("git") === null)
+    if (which("git") === null)
       throw new Error(
         `fetching '${url}' needs the git command, which isn't on PATH; install git`,
       );
@@ -1518,7 +1518,7 @@ export function fetchGit(
         url,
         ".",
       );
-      if (clone.exitCode !== 0)
+      if (clone.status !== 0)
         throw new Error(
           `can't fetch '${url}': ${firstLine(text(clone.stderr))}`,
         );
@@ -1549,7 +1549,7 @@ export function fetchGit(
           "--quiet",
           "--detach",
           `${commit}^{commit}`,
-        ).exitCode !== 0
+        ).status !== 0
       )
         throw new Error(`can't check out '${rev}' of '${url}'`);
       if (text(run(work, "rev-parse", "HEAD").stdout).trim() !== commit)
@@ -1624,7 +1624,7 @@ export function localDependency(
       );
     let pinned = rev ?? "";
     if (rev === undefined) {
-      if (Bun.which("git") === null)
+      if (which("git") === null)
         throw new Error(
           `fetching '${git}' needs the git command, which isn't on PATH; install git`,
         );
@@ -1637,7 +1637,7 @@ export function localDependency(
         "HEAD",
       );
       const said = new TextDecoder().decode(head.stdout).trim().split(/\s+/)[0];
-      if (head.exitCode !== 0)
+      if (head.status !== 0)
         throw new Error(
           `can't fetch '${git}': ${firstLine(new TextDecoder().decode(head.stderr))}`,
         );
@@ -1724,7 +1724,7 @@ function crateIndex(crate: string): string | undefined {
   ).replace(/\/+$/, "");
   if (base.startsWith("-"))
     throw new Error(`the crates index '${base}' can't start with '-'`);
-  if (Bun.which("curl") === null)
+  if (which("curl") === null)
     throw new Error(
       `looking '${crate}' up on crates.io needs the curl command, which isn't on PATH; install curl`,
     );
@@ -1732,34 +1732,30 @@ function crateIndex(crate: string): string | undefined {
   try {
     const file = join(work, "index");
     // A file:// index, as tests give, answers no HTTP status; curl's exit 37 is a file it can't read.
-    const got = Bun.spawnSync(
-      [
-        "curl",
-        "-q",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--proto",
-        "=https,http,file",
-        "--proto-redir",
-        "=https,http",
-        "--max-filesize",
-        "67108864",
-        "--max-time",
-        "60",
-        "-o",
-        file,
-        "-w",
-        "%{http_code}",
-        "--",
-        `${base}/${crateIndexPath(crate)}`,
-      ],
-      { stdout: "pipe", stderr: "pipe" },
-    );
+    const got = spawnSync("curl", [
+      "-q",
+      "--silent",
+      "--show-error",
+      "--location",
+      "--proto",
+      "=https,http,file",
+      "--proto-redir",
+      "=https,http",
+      "--max-filesize",
+      "67108864",
+      "--max-time",
+      "60",
+      "-o",
+      file,
+      "-w",
+      "%{http_code}",
+      "--",
+      `${base}/${crateIndexPath(crate)}`,
+    ]);
     const status = new TextDecoder().decode(got.stdout).trim();
-    if (status === "404" || status === "410" || got.exitCode === 37)
+    if (status === "404" || status === "410" || got.status === 37)
       return undefined;
-    if (got.exitCode !== 0 || (status !== "200" && status !== "000")) {
+    if (got.status !== 0 || (status !== "200" && status !== "000")) {
       const said = new TextDecoder()
         .decode(got.stderr)
         .trim()

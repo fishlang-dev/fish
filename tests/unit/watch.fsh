@@ -2,8 +2,7 @@
 // native fishc in the background. A Fish child's output comes whole once it ends, so the watcher's
 // stderr, which its program's output goes to as well, is written to a file and read as it grows.
 // Each test kills what it started before it checks anything.
-import type { Subprocess } from "bun";
-import { spawnSync } from "std:child_process";
+import { spawn, spawnSync, type ChildProcess } from "std:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -161,9 +160,12 @@ test(
   { timeout: 120_000 },
 );
 
-function spawned(cmd: string[], cwd: string = "."): Subprocess | null {
+function spawned(cmd: string[], cwd: string = "."): ChildProcess | null {
   try {
-    return Bun.spawn(cmd.clone(), { cwd, stdout: "ignore", stderr: "ignore" });
+    return spawn(cmd[0]!, cmd.slice(1), {
+      cwd,
+      stdio: ["ignore", "ignore", "ignore"],
+    });
   } catch (e) {
     assert(false, `can't run ${cmd[0]}: ${e.message}`);
     return null;
@@ -202,7 +204,7 @@ test(
 );
 
 // A `fishc watch` running in the background, its stderr going to the file `err`.
-type Watcher = { child: Subprocess; err: string; dir: string };
+type Watcher = { child: ChildProcess; err: string; dir: string };
 
 // Starts `fishc watch` with `args` in the package directory `d`.
 function watcher(d: string, args: string[], name: string): Watcher {

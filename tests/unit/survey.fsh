@@ -1,7 +1,7 @@
 // Each project is a fresh directory removed at the test's end, the CLI
 // is the native fishc, and an object Bun compares with toEqual is shown here as sorted lines or as
 // its JSON, so it prints in full when it differs.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import {
   chmodSync,
   mkdirSync,

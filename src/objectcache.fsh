@@ -9,9 +9,9 @@ import {
   rmSync,
   statSync,
   writeFileSync,
-} from "node:fs";
-import { tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+} from "std:fs";
+import { tmpdir, userInfo } from "std:os";
+import { join } from "std:path";
 import { cacheDir } from "./target.fsh";
 
 // `fishc cache`: the object cache's size, and its objects cleaned while no build uses them. A

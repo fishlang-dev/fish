@@ -1,6 +1,6 @@
 import { renameSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
-import type { Subprocess } from "bun";
+import { spawn, type ChildProcess } from "std:child_process";
 import {
   changed,
   changes,
@@ -692,7 +692,7 @@ function hostEnv(): { [name: string]: string } {
 async function quit(
   d: Ref<Developing>,
   s: Ref<Signals>,
-  child: Ref<Subprocess | undefined>,
+  child: Ref<ChildProcess | undefined>,
   stopping: boolean,
 ): Promise<void> {
   const code: i64 = s.interrupt.aborted ? 130 : 143;
@@ -729,7 +729,7 @@ export async function develop(d: Developing): Promise<never> {
   let n = 0;
   let files = watchedFiles([d.entry], d.manifest);
   let contents = snapshot(files);
-  let child: Subprocess | undefined = undefined;
+  let child: ChildProcess | undefined = undefined;
   let shapes = "";
   let building = true;
   let because = "";
@@ -778,7 +778,7 @@ export async function develop(d: Developing): Promise<never> {
         }
         if (interrupted) await quit(d, s, child, true);
         publish(control, out);
-        child = Bun.spawn([join(d.dir, "host")], {
+        child = spawn(join(d.dir, "host"), [], {
           stdio: ["inherit", "inherit", "inherit"],
           env: hostEnv(),
         });

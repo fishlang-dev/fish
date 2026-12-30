@@ -2,7 +2,7 @@ import { readableFiles, readsFor } from "./manifest.fsh";
 import { existsSync, readFileSync, realpathSync } from "std:fs";
 import { watch } from "std:fs/promises";
 import { basename, dirname, relative, resolve } from "std:path";
-import type { Subprocess } from "bun";
+import { spawn as spawnChild, type ChildProcess } from "std:child_process";
 import type { Kept } from "./incremental.fsh";
 
 // How long a burst of saves is let settle before rebuilding, and how long a program is given to
@@ -72,7 +72,7 @@ export function changed(
   return undefined;
 }
 
-async function exitOf(child: Ref<Subprocess>): Promise<boolean> {
+async function exitOf(child: Ref<ChildProcess>): Promise<boolean> {
   await child.exited;
   return true;
 }
@@ -84,7 +84,7 @@ async function late(ms: i64): Promise<boolean> {
 
 // Stops `child` with SIGTERM, killing it if it hasn't exited within `grace` milliseconds.
 export async function stop(
-  child: Ref<Subprocess>,
+  child: Ref<ChildProcess>,
   grace: i64 = GRACE_MS,
 ): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
@@ -172,7 +172,7 @@ export async function settled(
 }
 
 export async function exited(
-  child: Ref<Subprocess | undefined>,
+  child: Ref<ChildProcess | undefined>,
   s: Ref<Signals>,
   round: Ref<AbortSignal>,
 ): Promise<Event> {
@@ -181,7 +181,7 @@ export async function exited(
   return { kind: "exited", code };
 }
 
-export async function stopped(child: Ref<Subprocess>): Promise<Event> {
+export async function stopped(child: Ref<ChildProcess>): Promise<Event> {
   await stop(child);
   return { kind: "stopped" };
 }
@@ -246,7 +246,7 @@ export async function changes(
 type Started = {
   files: string[];
   contents: Map<string, string | undefined>;
-  child: Subprocess | undefined;
+  child: ChildProcess | undefined;
   kept: Kept | undefined;
 };
 
@@ -290,7 +290,7 @@ async function start(
     note("waiting for changes");
     return { files: watched, contents, child: undefined, kept: result.kept };
   }
-  const child = Bun.spawn([w.binary, ...w.args], {
+  const child = spawnChild(w.binary, w.args.clone(), {
     stdio: ["inherit", "inherit", "inherit"],
   });
   return { files: watched, contents, child, kept: result.kept };
@@ -301,7 +301,7 @@ async function start(
 async function quit(
   w: Ref<Watching>,
   s: Ref<Signals>,
-  child: Ref<Subprocess | undefined>,
+  child: Ref<ChildProcess | undefined>,
   stopping: boolean,
 ): Promise<void> {
   const code: i64 = s.interrupt.aborted ? 130 : 143;

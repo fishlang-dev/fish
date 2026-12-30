@@ -1,6 +1,6 @@
 // `fishc compare`: a TypeScript program run under Bun beside its Fish port, given the same
 // arguments, stdin and environment, and their stdout, stderr and exit codes compared.
-import { spawnSync } from "std:child_process";
+import { spawnSync, which } from "std:child_process";
 import { existsSync, readFileSync, rmSync } from "std:fs";
 import { join } from "std:path";
 import { scratchDir } from "./objectcache.fsh";
@@ -69,7 +69,7 @@ export function compareRuns(
   port: string,
   args: string[],
 ): i64 {
-  const bun = Bun.which("bun");
+  const bun = which("bun");
   if (bun === null) {
     console.error(
       "fishc compare: running the original needs Bun; install it so 'bun' is on PATH",
@@ -85,18 +85,18 @@ export function compareRuns(
   const dir = scratchDir("fishc-compare-");
   try {
     const binary = join(dir, "port");
-    const built = Bun.spawnSync(
-      [process.execPath, "build", port, "-o", binary],
-      { stdout: "inherit", stderr: "inherit" },
+    const built = spawnSync(
+      process.execPath,
+      ["build", port, "-o", binary],
+      { stdio: "inherit" },
     );
-    if (built.exitCode !== 0) {
+    if (built.status !== 0) {
       console.error(`fishc compare: the port '${port}' didn't build`);
       return 2;
     }
     // A terminal's input can't be given to both, so neither gets any.
     const terminal =
-      Bun.spawnSync(["sh", "-c", "test -t 0"], { stdin: "inherit" })
-        .exitCode === 0;
+      spawnSync("sh", ["-c", "test -t 0"], { stdio: "inherit" }).status === 0;
     const input: u8[] = terminal ? [] : readFileSync(0);
     const a = outcomeOf([bun!, "run", original, ...args], input.clone());
     const b = outcomeOf([binary, ...args], input);

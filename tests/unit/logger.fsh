@@ -1,5 +1,5 @@
 // std:logger behind serve: with no print function the lines go to stdout, uncolored off a terminal.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { logger } from "std:logger";

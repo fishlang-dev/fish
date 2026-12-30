@@ -11,7 +11,7 @@
 // build/fishc otherwise.
 // `<version> --dry-run` prints the version bump and the changelog section, writing nothing.
 //   fishc run scripts/release.fsh -- <version> [--dry-run] | --nightly | --pack <version>
-import { spawnSync } from "std:child_process";
+import { spawn, spawnSync } from "std:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -42,10 +42,9 @@ function run(command: string, args: string[]): string {
 // Runs `cmd` with its output shown as it goes, as a build's is.
 async function shown(cmd: string[]): Promise<void> throws IoError {
   const line = cmd.join(" ");
-  const child = Bun.spawn(cmd, {
+  const child = spawn(cmd[0]!, cmd.slice(1), {
     cwd: ROOT,
-    stdout: "inherit",
-    stderr: "inherit",
+    stdio: ["ignore", "inherit", "inherit"],
   });
   const code = await child.exited;
   if (code !== 0) fail(`'${line}' failed`);

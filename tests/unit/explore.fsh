@@ -1,6 +1,6 @@
 // `fishc explore`: the IR and assembly kept for a file and linked to its spans, the drops read off
 // the IR, the page, and the command run as the native fishc.
-import { join } from "node:path";
+import { join } from "std:path";
 import {
   exploredAsm,
   exploredIr,

@@ -1,4 +1,4 @@
-import { spawnSync } from "std:child_process";
+import { spawnSync, which } from "std:child_process";
 import { createHash, randomUUID } from "std:crypto";
 import {
   existsSync,
@@ -244,7 +244,7 @@ export function sparseBase(url: string): string | undefined {
 // doesn't have is removed, so a package unpublished there is no longer found.
 /** @throws {Error | IoError} */
 function fetchSparse(url: string, dir: string, path: string): void {
-  if (Bun.which("curl") === null)
+  if (which("curl") === null)
     throw new Error(
       `reading the registry '${url}' needs the curl command, which isn't on PATH; install curl`,
     );
@@ -293,7 +293,7 @@ function fetchSparse(url: string, dir: string, path: string): void {
 // A fresh clone beside the others, then `current` pointed at it; clones an hour old are removed.
 /** @throws {Error | IoError} */
 function clone(url: string, base: string) {
-  if (Bun.which("git") === null)
+  if (which("git") === null)
     throw new Error(
       `reading the registry '${url}' needs the git command, which isn't on PATH; install git`,
     );
@@ -310,7 +310,7 @@ function clone(url: string, base: string) {
     url,
     ".",
   );
-  if (done.exitCode !== 0) {
+  if (done.status !== 0) {
     rmSync(work, { recursive: true, force: true });
     throw new Error(
       `can't read the registry '${url}': ${firstLine(new TextDecoder().decode(done.stderr))}`,

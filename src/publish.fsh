@@ -1,4 +1,4 @@
-import { spawnSync } from "std:child_process";
+import { spawnSync, which } from "std:child_process";
 import { createHash } from "std:crypto";
 import {
   existsSync,
@@ -92,7 +92,7 @@ export function pack(file: string, dirty = false): Packed {
     throw new Error(
       `'${outside.name}' is a path or git dependency, and a published package depends only on the registry; give it a version range`,
     );
-  if (git(dir, "rev-parse", "--show-toplevel").exitCode !== 0)
+  if (git(dir, "rev-parse", "--show-toplevel").status !== 0)
     throw new Error(
       `the package at ${dir} isn't in a git repository; publishing packs the files git tracks`,
     );
@@ -118,7 +118,7 @@ export function pack(file: string, dirty = false): Packed {
     );
   }
   const listed = git(dir, "ls-files", "-s", "-z", "--", ".");
-  if (listed.exitCode !== 0)
+  if (listed.status !== 0)
     throw new Error(
       `git can't list the package's files: ${firstLine(text(listed.stderr))}`,
     );
@@ -245,7 +245,6 @@ export function pack(file: string, dirty = false): Packed {
 
 // HEAD's commit and the URL of the remote it can be fetched from, origin when there is one, with
 // any credentials an http URL holds left out; none when the repository has no remote.
-/** @throws {IoError} */
 function sourceOf(dir: string): string | undefined {
   const head = text(git(dir, "rev-parse", "HEAD").stdout).trim();
   const remotes = text(git(dir, "remote").stdout)
@@ -600,7 +599,7 @@ function inClone(
   allowFile: boolean = false,
 ): string {
   const done = gitWith(clone, allowFile, ...args);
-  if (done.exitCode !== 0)
+  if (done.status !== 0)
     throw new Error(
       `git ${args[0]} in the index's clone failed: ${firstLine(text(done.stderr))}`,
     );
@@ -616,7 +615,7 @@ function freshBranch(
   name: string,
   branch: string,
 ): { clone: string; earlier: string } {
-  if (Bun.which("git") === null)
+  if (which("git") === null)
     throw new Error(
       "publishing needs the git command, which isn't on PATH; install git",
     );
@@ -657,7 +656,7 @@ function freshBranch(
 /** @throws {Error | IoError} */
 function commitIn(clone: string, message: string): void {
   const committed = git(clone, "commit", "--quiet", "-m", message);
-  if (committed.exitCode !== 0)
+  if (committed.status !== 0)
     throw new Error(
       `can't commit in the index's clone: ${firstLine(text(committed.stderr))}; set git's user.name and user.email`,
     );
@@ -708,7 +707,6 @@ export function prepare(packed: Ref<Packed>): Prepared {
   // The same release prepared again keeps its earlier commit, even on an older base, so a branch
   // already pushed to the fork can be pushed again after a failed submit.
   // An earlier commit that never got the release, as when its commit failed, holds no archive.
-  /** @throws {IoError} */
   function blob(rev: string): string {
     return text(
       git(clone, "rev-parse", "--verify", "--quiet", `${rev}:${archive}`)
@@ -792,7 +790,7 @@ function toServer(
     );
   if (/[\r\n]/.test(token))
     throw new Error("FISH_REGISTRY_TOKEN holds a line break");
-  if (Bun.which("curl") === null)
+  if (which("curl") === null)
     throw new Error(
       "publishing needs the curl command, which isn't on PATH; install curl",
     );
@@ -906,7 +904,7 @@ export function submit(
   fork: string | undefined,
   confirm: (question: string) => boolean,
 ): string {
-  if (Bun.which("gh") === null)
+  if (which("gh") === null)
     throw new Error(
       "submitting needs GitHub's gh command, which isn't on PATH; install it, or push the prepared branch and open the pull request yourself",
     );
@@ -959,7 +957,7 @@ export function submit(
     target,
     `${prepared.branch}:${prepared.branch}`,
   );
-  if (pushed.exitCode !== 0)
+  if (pushed.status !== 0)
     throw new Error(
       `can't push to ${target}: ${firstLine(text(pushed.stderr))}; the change is still prepared on ${prepared.branch}`,
     );
