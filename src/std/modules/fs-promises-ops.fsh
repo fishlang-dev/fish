@@ -35,6 +35,7 @@ declare function fchownat(
 ): i32;
 declare function futimens(fd: i32, times: Ptr<i64>): i32;
 declare function fchown(fd: i32, owner: u32, group: u32): i32;
+declare function fsh_rt_errno_keep(): void;
 
 export type ReadFileOptions = {
   encoding?: string | null;
@@ -389,13 +390,23 @@ function __fspRmdirOnce(
     const st = lstatSync(path);
     if (!st.isDirectory()) {
       const r = unsafe { unlinkat(atFdCwd, cString(path), atRemoveDir) };
-      if (r < 0) throw __fspFailedLast("rmdir", path);
+      if (r < 0) {
+        unsafe {
+          fsh_rt_errno_keep();
+        }
+        throw __fspFailedLast("rmdir", path);
+      }
     }
     rmSync(path, { recursive: true, force: false });
     return;
   }
   const r = unsafe { unlinkat(atFdCwd, cString(path), atRemoveDir) };
-  if (r < 0) throw __fspFailedLast("rmdir", path);
+  if (r < 0) {
+    unsafe {
+      fsh_rt_errno_keep();
+    }
+    throw __fspFailedLast("rmdir", path);
+  }
 }
 
 export async function rmdir(
@@ -471,7 +482,12 @@ export async function chown(
     const owner = (uid as i32) as u32;
     const group = (gid as i32) as u32;
     const r = unsafe { fchownat(atFdCwd, cString(path), owner, group, 0) };
-    if (r < 0) throw __fspFailedLast("chown", path);
+    if (r < 0) {
+      unsafe {
+        fsh_rt_errno_keep();
+      }
+      throw __fspFailedLast("chown", path);
+    }
   });
 }
 
@@ -793,7 +809,12 @@ export class __FspFileHandle {
     await spawnBlocking(() => {
       const ts: i64[] = [asec, ansec, msec, mnsec];
       const r = unsafe { futimens(fd as i32, ptrOf(ts[0])) };
-      if (r < 0) throw __fspFailedFd("futime");
+      if (r < 0) {
+        unsafe {
+          fsh_rt_errno_keep();
+        }
+        throw __fspFailedFd("futime");
+      }
     });
   }
 
@@ -807,7 +828,12 @@ export class __FspFileHandle {
       const owner = (uid as i32) as u32;
       const group = (gid as i32) as u32;
       const r = unsafe { fchown(fd as i32, owner, group) };
-      if (r < 0) throw __fspFailedFd("fchown");
+      if (r < 0) {
+        unsafe {
+          fsh_rt_errno_keep();
+        }
+        throw __fspFailedFd("fchown");
+      }
     });
   }
 

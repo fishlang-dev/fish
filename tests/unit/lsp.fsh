@@ -970,9 +970,10 @@ test(
   "a document that can't be checked is logged, and the server keeps serving",
   () => {
     const dir = scratch("fishc-lsp-");
+    made(join(dir, "sub", "fish.toml"));
     const r = run(
       dir,
-      String.raw`const uri = uriOf(join(dir, "never-saved.fsh"));
+      String.raw`const uri = uriOf(join(dir, "sub", "never-saved.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, "function main() {}\n");
 const log = await s.next((m) => at(m, "method") === "window/logMessage");
