@@ -478,6 +478,8 @@ export const STD_MODULES: Record<string, string> = {
   idempotency: readText("src/std/modules/idempotency.fsh"),
   // node:http's createServer, its requests answered by serve.
   http: readText("src/std/modules/http.fsh"),
+  // An Express-compatible HTTP layer on Router and serve, imported as "express" or std:express.
+  express: readText("src/std/modules/express.fsh"),
   // node:timers/promises: setTimeout and setInterval as a promise and an async iterator over sleep.
   "timers/promises": readText("src/std/modules/timers-promises.fsh"),
   // Request deadlines for a Router, imported as std:timeout: the request's signal aborted and 503 answered.
@@ -771,6 +773,7 @@ export const STD_ONLY = new Set<string>([
   "etag",
   "problem",
   "zod",
+  "express",
   "webhook",
   "smtp",
   "session",
@@ -855,6 +858,7 @@ export function stdModule(specifier: string): string | undefined {
   }
   if (specifier.startsWith("node:bun:")) return undefined;
   if (specifier === "bun:test" || specifier === "node:test") return "test";
+  if (specifier === "express") return "express";
   const bare = specifier.startsWith("node:")
     ? specifier.slice("node:".length as i64)
     : specifier;
