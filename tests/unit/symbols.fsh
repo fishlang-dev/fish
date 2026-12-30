@@ -9,6 +9,7 @@ import { check } from "../../src/check.fsh";
 import { codegenChecked } from "../../src/codegen.fsh";
 import { newCompilation } from "../../src/compilation.fsh";
 import { CompileError } from "../../src/diag.fsh";
+import { memberText } from "../../src/jsgen.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { NATIVE } from "../../src/native.fsh";
 import { parse } from "../../src/parser.fsh";
@@ -66,11 +67,13 @@ function compileAndRun(src: string): string {
         cc.status === 0,
         `clang failed:\n${new TextDecoder().decode(cc.stderr)}`,
       );
-      const run = spawnSync(binPath, []);
+      const run = spawnSync("env", ["FISH_LEAKS=1", binPath]);
+      const errOut = new TextDecoder().decode(run.stderr);
       assert(
         run.status === 0,
-        `program exited with ${run.status ?? -1}:\n${new TextDecoder().decode(run.stderr)}`,
+        `program exited with ${run.status ?? -1}:\n${errOut}`,
       );
+      assert(errOut === "", `unexpected stderr / leak report:\n${errOut}`);
       out = new TextDecoder().decode(run.stdout);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -87,6 +90,9 @@ test("Symbol() uniqueness, description, toString, valueOf, typeof, and global re
     '  if (typeof x === "symbol") return `sym:${x.description ?? "none"}`;',
     '  if (typeof x === "string") return `str:${x}`;',
     "  return `num:${x}`;",
+    "}",
+    "function typeofGeneric<T>(x: T): string {",
+    "  return typeof x;",
     "}",
     "function main() {",
     '  const a = Symbol("a");',
@@ -116,6 +122,10 @@ test("Symbol() uniqueness, description, toString, valueOf, typeof, and global re
     '  assert(String(a) === "Symbol(a)");',
     "  assert(a.valueOf() === a);",
     '  assert(typeof a === "symbol");',
+    '  const unk: unknown = Symbol("u");',
+    '  assert(typeof unk === "symbol");',
+    '  assert(typeofGeneric(a) === "symbol");',
+    '  assert(typeofGeneric(empty) === "symbol");',
     '  assert(classify(a) === "sym:a");',
     '  assert(classify(empty) === "sym:none");',
     '  assert(classify("hi") === "str:hi");',
@@ -305,4 +315,19 @@ test("compile-time errors for invalid and dynamic symbol usages", () => {
       `${name}: expected message containing ${JSON.stringify(expected)}, got: ${err!.message}`,
     );
   }
+});
+
+test("jsgen memberText formats well-known, global-registry, and internal symbol keys cleanly", () => {
+  assert(
+    memberText("[Symbol.iterator]", false) === "[Symbol.iterator]",
+    "well-known symbol",
+  );
+  assert(
+    memberText('[Symbol.for:"k"]', false) === '[Symbol.for("k")]',
+    "global registry symbol",
+  );
+  assert(
+    memberText("[Symbol#42]", false) === '["[Symbol#42]"]',
+    "internal symbol key quoted",
+  );
 });
