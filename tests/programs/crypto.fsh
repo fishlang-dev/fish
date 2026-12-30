@@ -68,10 +68,10 @@ const ID = comptime randomUUID();
 const N = comptime randomBytes(3);
 function main() { console.log(ID, N); }
 // case: crypto_unknown_member
-// error: 'std:crypto' has no export named 'createCipheriv'
+// error: 'std:crypto' has no export named 'createDiffieHellman'
 import crypto from "node:crypto";
 function main() {
-  console.log(crypto.createCipheriv("aes-256-gcm"));
+  console.log(crypto.createDiffieHellman(256));
 }
 // case: crypto_sha
 // expect: a9993e364706816aba3e25717850c26c9cd0d89d

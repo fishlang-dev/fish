@@ -116,6 +116,7 @@ const RANDOM = new Set([
   "randomUUID",
   "randomUUIDv7",
   "encrypt",
+  "generateKeyPair",
   "generateKeyPairSync",
 ]);
 

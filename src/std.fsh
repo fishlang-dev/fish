@@ -375,20 +375,38 @@ const FILES = readText("src/std/files.fsh");
 // derivation after them call OpenSSL, and the loader keeps them out of a program naming none of
 // CRYPTO_OPENSSL_NAMES, as a build links OpenSSL whenever its IR calls them.
 export const CRYPTO = readText("src/std/modules/crypto.fsh");
+const CRYPTO_OPENSSL_RAW = readText("src/std/modules/crypto-openssl.fsh");
+const CRYPTO_OPENSSL_MARKER = 'from "./crypto.fsh";';
+const CRYPTO_OPENSSL_AT = CRYPTO_OPENSSL_RAW.indexOf(CRYPTO_OPENSSL_MARKER);
+const CRYPTO_OPENSSL =
+  CRYPTO_OPENSSL_AT >= 0
+    ? CRYPTO_OPENSSL_RAW.slice(
+        CRYPTO_OPENSSL_AT + (CRYPTO_OPENSSL_MARKER.length as i64),
+      )
+    : CRYPTO_OPENSSL_RAW;
 export const CRYPTO_OPENSSL_NAMES = new Set<string>([
   "AeadAlgorithm",
   "DecryptError",
   "encrypt",
   "decrypt",
+  "CipherGCM",
+  "DecipherGCM",
+  "createCipheriv",
+  "createDecipheriv",
   "KeyType",
   "JsonWebKey",
   "KeyError",
   "KeyObject",
+  "generateKeyPair",
   "generateKeyPairSync",
   "createPrivateKey",
   "createPublicKey",
   "sign",
   "verify",
+  "Sign",
+  "Verify",
+  "createSign",
+  "createVerify",
   "KdfDigest",
   "pbkdf2",
   "pbkdf2Sync",
@@ -428,7 +446,7 @@ export const STD_MODULES: Record<string, string> = {
   os: readText("src/std/modules/os.fsh"),
   // Web Crypto's random functions, and Node's randomBytes, from the OS's secure random source. A
   // u8[] stands in for Uint8Array.
-  crypto: CRYPTO + readText("src/std/modules/crypto-openssl.fsh"),
+  crypto: CRYPTO + CRYPTO_OPENSSL,
   // The checker gives these their meaning, as each takes values of any type; a rest parameter
   // keeps them from being used as values.
   util: readText("src/std/modules/util.fsh"),
