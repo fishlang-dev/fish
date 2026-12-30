@@ -78,7 +78,11 @@ static int32_t fsh_tls_failed(fsh_tls *t, int ret, int number, int reading, cons
   } else if (error == SSL_ERROR_SYSCALL && number != 0) {
     errno = number;
     failed = fsh_io_failed(message, reading ? "can't read" : "can't write", syscall);
-  } else if (error == SSL_ERROR_SYSCALL || error == SSL_ERROR_ZERO_RETURN) {
+  } else if (error == SSL_ERROR_SYSCALL || error == SSL_ERROR_ZERO_RETURN
+#ifdef SSL_R_UNEXPECTED_EOF_WHILE_READING
+             || (handshake && error == SSL_ERROR_SSL && ERR_GET_REASON(ERR_peek_last_error()) == SSL_R_UNEXPECTED_EOF_WHILE_READING)
+#endif
+  ) {
     failed = fsh_io_parts(message, handshake ? "the connection closed during the TLS handshake" : "the peer closed the TLS connection", "ECONNRESET", syscall, NULL);
   } else {
     const char *why = ERR_reason_error_string(ERR_peek_last_error());
