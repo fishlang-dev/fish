@@ -120,17 +120,15 @@ function instanceSymbol<H extends InstancingHost>(
   host: Mut<H>,
   name: string,
   bindings: Ref<Map<string, Type>>,
-  others: Ref<Map<string, InstanceId>>,
+  symbols: Mut<Set<string>>,
 ): string {
   let parts: string[] = [];
   for (const [k, t] of bindings)
     parts.push(`${k}=${host.tables.typing.described(t)}`);
   const stem = `${name}#${digest(parts.join(","))}`;
-  let symbols = new Set<string>();
-  for (const i of others.values())
-    symbols.add(host.tables.arenas.instanceOf(i).symbol);
   let symbol = stem;
   for (let n = 1; symbols.has(symbol); n++) symbol = `${stem}.${n}`;
+  symbols.add(symbol);
   return symbol;
 }
 
@@ -1088,74 +1086,83 @@ export function isConcrete(typing: Ref<Typing>, t: Type): boolean {
   return c.concrete(typing, t);
 }
 
-// Whether a type has no type parameter in it, so its instance can be compiled. A class's
-// fields come from its type arguments and base, so those decide it, and an object type's
-// answer is kept, since its fields never change: walking nested types afresh at every level
-// would take time exponential in their depth. Each variant's answer is kept too.
+// Whether a type has no type parameter in it, so its instance can be compiled. Results for
+// compound types are cached so nested types are not re-walked; recursive class cycles avoid
+// caching tentative `true` results while an enclosing cycle is still open.
 class Concreteness {
-  private concreteVariants = new TypeMap<VariantType, boolean>();
-  private concreteObjects = new TypeMap<ObjectType, boolean>();
+  private cache = new TypeMap<Type, boolean>();
   private visiting = new TypeSet<ClassType>();
+  private cycleHits: usize = 0;
+
+  invalidate(this: Mut<this>): void {
+    this.cache.clear();
+  }
 
   concrete(this: Mut<this>, typing: Ref<Typing>, t: Type): boolean {
     if (typeof t === "string") return true;
+    const cached = this.cache.get(t);
+    if (cached !== undefined) return cached;
     const r = typing.rec(t);
     if (r.kind === "literal" || r.kind === "pattern") return true;
     // An interface describes values without being one, so only a definition check holds one.
     if (r.kind === "param" || r.kind === "interface" || r.kind === "function")
       return false;
-    if (r.kind === "class") {
-      // A class may name itself in its base's type arguments, as `N extends Base<N>` does.
-      if (this.visiting.has(t as ClassType)) return true;
-      this.visiting.add(t as ClassType);
-      try {
-        if (r.generic !== undefined)
-          for (const a of r.generic.args)
-            if (!this.concrete(typing, a)) return false;
-        return r.base === undefined || this.concrete(typing, r.base);
-      } finally {
-        this.visiting.delete(t as ClassType);
-      }
-    }
-    // A type holding itself through an array is as concrete as the type arguments it was made with.
-    const tied = typing.tiedBy(t);
-    if (tied !== undefined)
-      return this.allConcrete(typing, typing.rec(tied).args);
-    if (r.kind === "union") return this.allConcrete(typing, r.members);
-    if (r.kind === "ref" || r.kind === "pointer")
-      return this.concrete(typing, r.to);
-    if (r.kind === "handle")
-      return (
-        this.concrete(typing, r.gives) &&
-        (r.throws === undefined || this.concrete(typing, r.throws))
-      );
-    if (r.kind === "interior" || r.kind === "shared" || r.kind === "block")
-      return this.concrete(typing, r.of);
     if (r.kind === "dyn" || r.kind === "regex") return true;
     if (r.kind === "closure" || r.kind === "generator" || r.kind === "future")
       return r.concrete;
-    if (r.kind === "array" || r.kind === "fixed")
-      return this.concrete(typing, r.element);
-    if (r.kind === "map")
-      return this.concrete(typing, r.key) && this.concrete(typing, r.value);
-    if (r.kind === "recursive") return this.allConcrete(typing, r.args);
-    if (r.kind === "variant") {
-      const known = this.concreteVariants.get(t as VariantType);
-      if (known !== undefined) return known;
-      let all = true;
-      for (const a of r.args) if (all && !this.concrete(typing, a)) all = false;
-      for (const f of r.fields)
-        if (all && !this.concrete(typing, f.type)) all = false;
-      this.concreteVariants.set(t as VariantType, all);
-      return all;
+    if (r.kind === "class") {
+      // A class may name itself in its base's type arguments, as `N extends Base<N>` does.
+      if (this.visiting.has(t as ClassType)) {
+        this.cycleHits++;
+        return true;
+      }
+      const before = this.cycleHits;
+      this.visiting.add(t as ClassType);
+      let res = true;
+      try {
+        if (r.generic !== undefined) {
+          for (const a of r.generic.args)
+            if (res && !this.concrete(typing, a)) res = false;
+        }
+        if (res && r.base !== undefined && !this.concrete(typing, r.base))
+          res = false;
+      } finally {
+        this.visiting.delete(t as ClassType);
+      }
+      if (!res || this.cycleHits === before || this.visiting.size === 0)
+        this.cache.set(t, res);
+      return res;
     }
-    const known = this.concreteObjects.get(t as ObjectType);
-    if (known !== undefined) return known;
-    let all = true;
-    for (const f of r.fields)
-      if (all && !this.concrete(typing, f.type)) all = false;
-    this.concreteObjects.set(t as ObjectType, all);
-    return all;
+    const before = this.cycleHits;
+    let res = true;
+    // A type holding itself through an array is as concrete as the type arguments it was made with.
+    const tied = typing.tiedBy(t);
+    if (tied !== undefined) res = this.allConcrete(typing, typing.rec(tied).args);
+    else if (r.kind === "union") res = this.allConcrete(typing, r.members);
+    else if (r.kind === "ref" || r.kind === "pointer")
+      res = this.concrete(typing, r.to);
+    else if (r.kind === "handle")
+      res =
+        this.concrete(typing, r.gives) &&
+        (r.throws === undefined || this.concrete(typing, r.throws));
+    else if (r.kind === "interior" || r.kind === "shared" || r.kind === "block")
+      res = this.concrete(typing, r.of);
+    else if (r.kind === "array" || r.kind === "fixed")
+      res = this.concrete(typing, r.element);
+    else if (r.kind === "map")
+      res = this.concrete(typing, r.key) && this.concrete(typing, r.value);
+    else if (r.kind === "recursive") res = this.allConcrete(typing, r.args);
+    else if (r.kind === "variant") {
+      for (const a of r.args) if (res && !this.concrete(typing, a)) res = false;
+      for (const f of r.fields)
+        if (res && !this.concrete(typing, f.type)) res = false;
+    } else {
+      for (const f of r.fields)
+        if (res && !this.concrete(typing, f.type)) res = false;
+    }
+    if (!res || this.cycleHits === before || this.visiting.size === 0)
+      this.cache.set(t, res);
+    return res;
   }
 
   private allConcrete(
@@ -1272,8 +1279,11 @@ export class InstancingState {
   // Class members so checked, by where they are written, which every instance of a generic class
   // shares, so each instance's own body for the member sees its class's type arguments too.
   perInstanceMembers = new Set<usize>();
-  // Instances still to check.
+  // Instances still to check, drained via `pendingHead` so dequeue is O(1).
   pending: InstanceId[] = [];
+  pendingHead: usize = 0;
+  // Instance symbols already taken per body, avoiding O(K^2) scans when naming new instances.
+  instanceSymbols = new Map<BodyId, Set<string>>();
   // What a call made inside an instance passed for each type parameter, where that was one of
   // the instance's own.
   sites = new NodeMap<Span & Id, Map<string, Type>>();
@@ -1767,10 +1777,15 @@ export class Instancing<H extends InstancingHost> {
     const generic = bindings.size > 0;
     // The arena's own body, by its id: `f` may be a copy taken before an earlier check rebuilt it.
     const body = f.bodyId;
+    if (!this.host.instancingState.instanceSymbols.has(body))
+      this.host.instancingState.instanceSymbols.set(body, new Set<string>());
+    let symbols = this.host.instancingState.instanceSymbols.get(body)!;
     const symbol =
       generic && isConcrete
-        ? instanceSymbol(this.host, f.name, bindings, byKey)
+        ? instanceSymbol(this.host, f.name, bindings, symbols)
         : f.name;
+    if (!(generic && isConcrete)) symbols.add(symbol);
+    this.host.instancingState.instanceSymbols.set(body, symbols);
     const checking = this.host.checking();
     const depth =
       generic && checking !== undefined

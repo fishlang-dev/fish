@@ -32,7 +32,7 @@ import {
   type MacroCode,
   refuseStdNames,
 } from "./modules.fsh";
-import { FILE_SPAN, writtenAt, writtenError } from "./program.fsh";
+import { FILE_SPAN, stdModuleAt, writtenAt, writtenError } from "./program.fsh";
 import {
   parse,
   type ClassMember,
@@ -234,6 +234,18 @@ export function expandMacros(
     if (checked === undefined)
       throw new Error("internal error: the macro code gave no check");
     let host: MacroHost = checked;
+    let roundMembers = new Set<string>();
+    let roundFiles = new Map<usize, Set<string>>();
+    for (let i: usize = 0; i < loaded.modules.length; i++) {
+      const m: Ref<Module> = loaded.modules[i]!;
+      roundFiles.set(i, namesIn(m));
+      for (const s of m.statements) {
+        const d = declOf(s);
+        if (d.kind === "enum")
+          for (const x of d.members) roundMembers.add(x.name);
+      }
+    }
+    let declaredCache = new Map<string, string[]>();
     for (let k = sites.length; k > 0; k--) {
       const site: Ref<Site> = sites[k - 1]!;
       // What the site's macros give stands in its file as each one runs, so a later one sees it.
@@ -248,7 +260,13 @@ export function expandMacros(
         if (at < 0) break;
         const s: Ref<Stmt> =
           loaded.modules[site.module]!.statements[site.index + (at as usize)]!;
-        const pending = pendingOf(declOf(s));
+        const prevNames = namesOf(s);
+        const prevDecl = declOf(s);
+        const prevEnumMembers: string[] =
+          prevDecl.kind === "enum"
+            ? prevDecl.members.map((em) => em.name)
+            : [];
+        const pending = pendingOf(prevDecl);
         const ready = prepared.get(pending.decorator);
         if (ready === undefined) break;
         let out: Stmt[] = [];
@@ -301,9 +319,14 @@ export function expandMacros(
             compilation,
             loaded,
             pins,
+            roundMembers,
+            roundFiles,
+            declaredCache,
             library,
           );
           pins = ran.pins;
+          roundMembers = ran.members;
+          roundFiles = ran.files;
           out = ran.out;
           if (theirs) {
             const code = out.map((x) => cloneStmt(x));
@@ -321,6 +344,18 @@ export function expandMacros(
             else loaded.written.push(made);
           }
         }
+        let outNames = new Set<string>();
+        let outEnumMembers = new Set<string>();
+        for (const x of out) {
+          for (const n of namesOf(x)) outNames.add(n);
+          const d = declOf(x);
+          if (d.kind === "enum") {
+            for (const em of d.members) {
+              outEnumMembers.add(em.name);
+              roundMembers.add(em.name);
+            }
+          }
+        }
         count = count + out.length - 1;
         placeExpansion(
           compilation,
@@ -329,6 +364,32 @@ export function expandMacros(
           (site.index as i64) + at,
           out,
         );
+        if (prevEnumMembers.some((em) => !outEnumMembers.has(em))) {
+          roundMembers = new Set<string>();
+          for (const m of loaded.modules) {
+            for (const st of m.statements) {
+              const d = declOf(st);
+              if (d.kind === "enum")
+                for (const em of d.members) roundMembers.add(em.name);
+            }
+          }
+        }
+        const removed = prevNames.some((n) => !outNames.has(n));
+        if (removed)
+          roundFiles.set(site.module, namesIn(loaded.modules[site.module]!));
+        else {
+          let existing = roundFiles.get(site.module);
+          if (existing !== undefined) {
+            let changed = false;
+            for (const n of outNames) {
+              if (!existing.has(n)) {
+                existing.add(n);
+                changed = true;
+              }
+            }
+            if (changed) roundFiles.set(site.module, existing);
+          }
+        }
       }
     }
   }
@@ -531,6 +592,14 @@ function placeExpansion(
   index: i64,
   out: Stmt[],
 ) {
+  if (out.length === 1) {
+    loaded.modules[module]!.statements[index as usize] = ordered(
+      out.pop()!,
+      compilation.files,
+      loaded.sources,
+    );
+    return;
+  }
   let at = index;
   let next: Stmt[] = [];
   loaded.modules[module]!.statements.reverse();
@@ -540,8 +609,9 @@ function placeExpansion(
       next.push(s);
       continue;
     }
+    out.reverse();
     while (out.length > 0)
-      next.push(ordered(out.shift()!, compilation.files, loaded.sources));
+      next.push(ordered(out.pop()!, compilation.files, loaded.sources));
     // Every statement after it is kept, though an empty expansion leaves as many as before.
     at = -1;
   }
@@ -669,10 +739,25 @@ type Prepared = { linked: Expr; args: Argument[]; builtin: boolean };
 export class MacroHost implements ComptimeHost {
   tables: Tables;
   instances: InstanceId[];
+  byName = new Map<string, InstanceId>();
+  byNameAndStart = new Map<string, InstanceId>();
+  usesDeclarationOf = false;
 
   constructor(checked: Checked) {
     this.tables = checked.tables;
     this.instances = checked.instances;
+    for (const id of this.instances) {
+      const b = bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id));
+      if (!this.byName.has(b.name)) this.byName.set(b.name, id);
+      const key = `${b.name}@${b.start}`;
+      if (!this.byNameAndStart.has(key)) this.byNameAndStart.set(key, id);
+      if (
+        !this.usesDeclarationOf &&
+        stdModuleAt(this.tables.files, b.start) === "std:comptime" &&
+        (b.name === "declarationOf" || b.name.startsWith("declarationOf-fsh"))
+      )
+        this.usesDeclarationOf = true;
+    }
   }
 
   ensureChecked(this: Mut<this>, _id: InstanceId): boolean {
@@ -1809,14 +1894,31 @@ function namesIn(module: Ref<Module>): Set<string> {
 
 // The declaration each name a file declares or imports refers to, as written so far: an import
 // is followed to the file declaring the name.
-// ponytail: each macro run copies every declaration its file names; a lookup made when
-// declarationOf asks, if files with many macros show up in profiles.
 function declarationsIn(loaded: Ref<Loaded>, module: usize): Map<string, Stmt> {
   let out = new Map<string, Stmt>();
   const m: Ref<Module> = loaded.modules[module]!;
-  for (const n of namesIn(m)) {
-    const d = declarationIn(loaded, m, n, 0);
-    if (d !== undefined) out.set(n, d);
+  for (const s of m.statements) {
+    const d = declOf(s);
+    for (const n of namesOf(s)) {
+      if (!out.has(n)) out.set(n, cloneStmt(d));
+    }
+  }
+  for (const s of m.statements) {
+    if (s.kind !== "import") continue;
+    const named: Ref<Specifier[] | undefined> = s.named;
+    if (named === undefined) continue;
+    const target = m.targets.get(s);
+    if (target === undefined) continue;
+    for (const t of loaded.modules) {
+      if (t.base !== target.base) continue;
+      for (const x of named) {
+        const local = x.alias !== undefined ? x.alias : x.name;
+        if (out.has(local)) continue;
+        const d = declarationIn(loaded, t, x.name, 1);
+        if (d !== undefined) out.set(local, d);
+      }
+      break;
+    }
   }
   return out;
 }
@@ -2608,9 +2710,11 @@ export function macroProgram(
     i++;
   }
   let out = std;
-  while (own.length > 0) out.push(own.shift()!);
+  own.reverse();
+  while (own.length > 0) out.push(own.pop()!);
   let args = constants;
-  while (args.length > 0) out.push(args.shift()!);
+  args.reverse();
+  while (args.length > 0) out.push(args.pop()!);
   return out;
 }
 
@@ -2709,8 +2813,13 @@ function quoteDeclarations(tables: Mut<Tables>, s: Ref<Stmt>): string[] {
 }
 
 // What running a macro gives: the declarations that replace the one it was applied to, and the
-// pinned names, which its hygiene held while it ran.
-type Ran = { out: Stmt[]; pins: Set<string> };
+// pinned names, enum members, and module name tables returned from its hygiene.
+type Ran = {
+  out: Stmt[];
+  pins: Set<string>;
+  members: Set<string>;
+  files: Map<usize, Set<string>>;
+};
 
 // Runs the decorator that applies next to a declaration and gives what replaces it. The macro
 // takes the declaration without any decorators; those still to apply go back on what it gives,
@@ -2729,6 +2838,9 @@ function run(
   compilation: Mut<Compilation>,
   loaded: Ref<Loaded>,
   pins: Set<string>,
+  members: Set<string>,
+  files: Map<usize, Set<string>>,
+  declaredCache: Mut<Map<string, string[]>>,
   library: boolean,
 ): Ran {
   const nearest: Ref<Expr> = ready.linked;
@@ -2775,19 +2887,15 @@ function run(
   const suffix = `@m${compilation.counts.expansions++}`;
   // The declarations this macro's quotes make are known from the start, so a quote naming one
   // made by a quote it builds later means it.
-  let declared: string[] = [];
-  for (const i of reached(code, macro.name))
-    for (const n of quoteDeclarations(host.tables, code[i]!)) declared.push(n);
-  let members = new Set<string>();
-  for (const m of loaded.modules) {
-    for (const s of m.statements) {
-      const d = declOf(s);
-      if (d.kind === "enum") for (const x of d.members) members.add(x.name);
-    }
+  let cachedDeclared = declaredCache.get(macro.name);
+  if (cachedDeclared === undefined) {
+    let found: string[] = [];
+    for (const i of reached(code, macro.name))
+      for (const n of quoteDeclarations(host.tables, code[i]!)) found.push(n);
+    declaredCache.set(macro.name, found);
+    cachedDeclared = declaredCache.get(macro.name);
   }
-  let files = new Map<usize, Set<string>>();
-  for (let i: usize = 0; i < loaded.modules.length; i++)
-    files.set(i, namesIn(loaded.modules[i]!));
+  const declared: Ref<string[]> = cachedDeclared!;
   let hygiene: Hygiene = {
     declared: new Map(),
     namesIn: files,
@@ -2795,7 +2903,9 @@ function run(
     members,
     suffix,
     made: new Set(),
-    declarations: declarationsIn(loaded, module),
+    declarations: host.usesDeclarationOf
+      ? declarationsIn(loaded, module)
+      : new Map<string, Stmt>(),
   };
   for (const n of declared) {
     const fresh = freshName(hygiene, n);
@@ -2953,7 +3063,12 @@ function run(
       });
     } else out.push(d);
   }
-  return { out, pins: kept };
+  return {
+    out,
+    pins: kept,
+    members: restored.members,
+    files: restored.namesIn,
+  };
 }
 
 // The instance the checked macro code compiles a macro to, found by where it is written.
@@ -2961,11 +3076,7 @@ export function macroInstance(
   host: Ref<MacroHost>,
   macro: Ref<Func>,
 ): InstanceId | undefined {
-  for (const id of host.instances) {
-    const b = bodyOf(host.tables.arenas, host.tables.arenas.instanceOf(id));
-    if (b.name === macro.name && b.start === macro.start) return id;
-  }
-  return undefined;
+  return host.byNameAndStart.get(`${macro.name}@${macro.start}`);
 }
 
 // The type of a parameter of a checked instance.
@@ -3076,12 +3187,8 @@ function argumentValue(
 // The instance of a constant the macro code checked, by its body's name.
 /** @throws {Error} */
 function constantInstance(host: Ref<MacroHost>, name: string): InstanceId {
-  for (const id of host.instances)
-    if (
-      bodyOf(host.tables.arenas, host.tables.arenas.instanceOf(id)).name ===
-      name
-    )
-      return id;
+  const found = host.byName.get(name);
+  if (found !== undefined) return found;
   throw new Error(`internal error: no instance computes '${name}'`);
 }
 
