@@ -2099,7 +2099,10 @@ export class Statements<H extends CodegenHost> {
             });
           else cg.emit(`br label %${after}`);
         };
-        if (s.handler === undefined) {
+        if (
+          s.handler === undefined ||
+          this.host.cur().caught.get(s) === undefined
+        ) {
           this.transfers().scoped(s.block);
           done(this.host);
         } else {
