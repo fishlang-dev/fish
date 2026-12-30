@@ -737,6 +737,7 @@ fsh_task *fsh_rt_spawn_now(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_
     // Not done, so both references are still held.
     FSH_ANALYZER_MEANT fsh_unlink(t);
     __atomic_store_n(&t->state, FSH_DONE, __ATOMIC_RELEASE);
+    fsh_rt_alloc_budget_drop(t->memory);
     t->drop(t->memory);
     fsh_task_release(t);
   }

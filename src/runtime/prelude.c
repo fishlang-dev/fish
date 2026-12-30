@@ -999,7 +999,7 @@ typedef struct fsh_alloc_budget {
 } fsh_alloc_budget;
 static _Thread_local fsh_alloc_budget *fsh_alloc_budget_now = NULL;
 static _Thread_local int32_t fsh_in_alloc_budget_panic = 0;
-static void fsh_alloc_budget_charge(int64_t size);
+static void fsh_alloc_budget_charge(int64_t size, void *free_on_panic);
 static void fsh_alloc_budget_uncharge(int64_t size);
 
 // What fsh_rt_alloc's blocks come from: the system's malloc, or the allocator --allocator names.
@@ -1041,8 +1041,10 @@ static void fsh_stats_alloc(void *raw) {
 }
 
 void *fsh_rt_alloc(int64_t size) {
+#if defined(FSH_LEAK_SITES) || defined(FSH_HEAP_PROFILE) || defined(FSH_CHECK_OWNERSHIP)
   if (fsh_alloc_budget_now && !fsh_in_alloc_budget_panic && size > 0)
-    fsh_alloc_budget_charge(size);
+    fsh_alloc_budget_charge(size, NULL);
+#endif
 #ifdef FSH_LEAK_SITES
   // A size the header would overflow fails as one malloc can't give.
   fsh_block *b = size < 0 || size > INT64_MAX - (int64_t)sizeof(fsh_block) ? NULL : fsh_malloc(sizeof(fsh_block) + size);
@@ -1068,6 +1070,12 @@ void *fsh_rt_alloc(int64_t size) {
     fputs("out of memory\n", stderr);
     exit(101);
   }
+#if !defined(FSH_LEAK_SITES) && !defined(FSH_HEAP_PROFILE) && !defined(FSH_CHECK_OWNERSHIP)
+  if (fsh_alloc_budget_now && !fsh_in_alloc_budget_panic) {
+    int64_t charged = fsh_block_bytes(p);
+    if (charged > 0) fsh_alloc_budget_charge(charged, p);
+  }
+#endif
   if (fsh_counts()) {
     __atomic_fetch_add(&fsh_live, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&fsh_allocated, 1, __ATOMIC_RELAXED);

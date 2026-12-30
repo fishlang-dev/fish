@@ -110,6 +110,7 @@ static int32_t fsh_sim_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_
     fsh_unlink(t);
     __atomic_store_n(&t->state, FSH_DONE, __ATOMIC_RELEASE);
     fsh_tasks_left++;
+    fsh_rt_alloc_budget_drop(t->memory);
     t->drop(t->memory);
     if (t->joiner) fsh_task_release(t->joiner);
     t->joiner = NULL;
@@ -287,6 +288,7 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
     }
     if (!t) break;
     fsh_tasks_left++;
+    fsh_rt_alloc_budget_drop(t->memory);
     // A kept task's frame may hold a value only its own worker, now gone, may touch, so it is
     // left to the process's end rather than dropped on this thread.
     if (t->home < 0) t->drop(t->memory);

@@ -1822,7 +1822,10 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   if (noPanic && s.kind !== "function")
     throw catalogued("E1104", "parser.noPanic", [], start, s.end);
   const badBudget2 = budgetExpr(marks);
-  if (badBudget2 !== undefined && (s.kind !== "function" || s.body === undefined))
+  if (
+    badBudget2 !== undefined &&
+    (s.kind !== "function" || s.body === undefined || s.generator)
+  )
     throw catalogued(
       "E1104",
       "parser.budgetFunction",

@@ -684,7 +684,7 @@ void fsh_rt_alloc_budget_leave(void *frame, int8_t tag) {
   }
 }
 
-static void fsh_rt_alloc_budget_drop(void *frame) {
+void fsh_rt_alloc_budget_drop(void *frame) {
   fsh_alloc_budget *done = NULL;
   pthread_mutex_lock(&fsh_ab_async_lock);
   for (int64_t i = 0; i < fsh_ab_async_count; i++) {
@@ -701,15 +701,17 @@ static void fsh_rt_alloc_budget_drop(void *frame) {
   }
 }
 
-static void fsh_alloc_budget_charge(int64_t size) {
+static void fsh_alloc_budget_charge(int64_t size, void *free_on_panic) {
   fsh_alloc_budget *over = NULL;
   for (fsh_alloc_budget *b = fsh_alloc_budget_now; b; b = b->parent) {
-    int64_t next = b->current + size;
+    int64_t next = 0;
+    if (__builtin_add_overflow(b->current, size, &next)) next = INT64_MAX;
     b->current = next;
     if (next > b->peak) b->peak = next;
     if (!over && next > b->limit) over = b;
   }
   if (!over) return;
+  if (free_on_panic) fsh_free(free_on_panic);
   fsh_ab_record_peak(over->name, over->limit, over->peak);
   const char *site = fsh_rt_frames && fsh_rt_frames->site ? fsh_rt_frames->site : NULL;
   const char *fn = fsh_rt_frames && fsh_rt_frames->name ? fsh_rt_frames->name : NULL;

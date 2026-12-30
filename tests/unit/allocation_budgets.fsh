@@ -352,4 +352,88 @@ type T = i64;
 `,
     "@budget",
   );
+  refuses(
+    "on_generator",
+    `
+@budget({ bytes: 64 })
+function* gen(): Generator<i64> {
+  yield 1;
+}
+`,
+    "@budget",
+  );
+});
+
+test("temporary alloc and free loop does not drain live bytes below actual usage", () => {
+  const res = compileAndRun(
+    "temp_churn_no_drift",
+    `
+@budget({ bytes: 512 })
+function churnAndHold(): i64 {
+  let held: i64[] = [];
+  for (let i: i64 = 0; i < 40; i++) held.push(i);
+  for (let j: i64 = 0; j < 200; j++) {
+    let tmp = "a" + "b";
+    if (tmp.length === 0) return 0;
+  }
+  let more: i64[] = [];
+  for (let k: i64 = 0; k < 40; k++) more.push(k);
+  return (held.length + more.length) as i64;
+}
+
+function main(): void {
+  console.log(churnAndHold());
+}
+main();
+`,
+    false,
+    [],
+  );
+  assert(res.status !== 0, `expected panic exit, got ${res.status}`);
+  assert(
+    res.stderr.includes("allocation budget exceeded in 'churnAndHold'"),
+    `expected function name in panic:\n${res.stderr}`,
+  );
+  assert(
+    res.stderr.includes("limit 512 bytes"),
+    `expected budget limit in panic:\n${res.stderr}`,
+  );
+});
+
+test("cancelled async @budget sub-future in Promise.race cleans up with zero leaks", () => {
+  const res = compileAndRun(
+    "async_race_cancel",
+    `
+@budget({ bytes: 4096 })
+async function slowBudgeted(): Promise<i64> {
+  let xs: i64[] = [1, 2, 3, 4];
+  await sleep(500);
+  return xs.length as i64;
+}
+
+async function fast(): Promise<i64> {
+  await yieldNow();
+  return 42;
+}
+
+async function main(): Promise<void> {
+  const won = await Promise.race([slowBudgeted(), fast()]);
+  console.log(won);
+}
+await main();
+`,
+    false,
+    ["FISH_LEAKS=1", "FISH_BUDGET_REPORT=1"],
+  );
+  assert(res.status === 0, `expected exit 0, got ${res.status}\nstderr:\n${res.stderr}`);
+  same(res.stdout, "42\n", "stdout");
+  assert(
+    !res.stderr.includes("fish: leaked"),
+    `expected no leaks, got:\n${res.stderr}`,
+  );
+  assert(
+    res.stderr.includes("fish: budget slowBudgeted peak ") &&
+      res.stderr.includes(" / 4096 bytes"),
+    `expected cancelled sub-future budget peak report, got:\n${res.stderr}`,
+  );
 });

@@ -399,7 +399,7 @@ function classMember(c: Mut<Cursor>): ClassMember {
     const throws = written ?? doc;
     const body = memberBody(c);
     const badBudget = budgetExpr(member.marks);
-    if (badBudget !== undefined && body === undefined)
+    if (badBudget !== undefined && (body === undefined || generator))
       throw catalogued(
         "E1104",
         "parser.budgetFunction",

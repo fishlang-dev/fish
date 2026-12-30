@@ -926,6 +926,7 @@ export const QUIET = new Set<string>([
   "@fsh_rt_alloc_budget_exit",
   "@fsh_rt_alloc_budget_resume",
   "@fsh_rt_alloc_budget_leave",
+  "@fsh_rt_alloc_budget_drop",
 ]);
 
 // The helper families made for one type, which `fishc demangle` names by that type.
