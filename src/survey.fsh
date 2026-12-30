@@ -327,7 +327,7 @@ const RULES: Rule[] = withLintRules([
     id: "bunGlobals",
     action: "unsupported",
     title:
-      "Bun members besides file, stdin, write, env, argv, sleep, sleepSync, which, spawn, spawnSync, serve and version",
+      "Bun members besides file, stdin, write, env, argv, sleep, sleepSync, which, spawn, spawnSync, serve, version, hash, randomUUIDv7, CryptoHasher and Glob",
   },
   {
     id: "importMeta",
@@ -1754,6 +1754,7 @@ const BUN_MEMBERS = [
   "hash",
   "randomUUIDv7",
   "CryptoHasher",
+  "Glob",
 ];
 const PROCESS_MEMBERS = [
   "argv",

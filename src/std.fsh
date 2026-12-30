@@ -415,6 +415,13 @@ const FS_CALLBACKS =
         FS_CALLBACKS_AT + (FS_CALLBACKS_MARKER.length as i64),
       )
     : FS_CALLBACKS_RAW;
+const BUN_GLOB_RAW = readText("src/std/modules/bun-glob.fsh");
+const BUN_GLOB_MARKER = 'from "std:path";';
+const BUN_GLOB_AT = BUN_GLOB_RAW.indexOf(BUN_GLOB_MARKER);
+const BUN_GLOB =
+  BUN_GLOB_AT >= 0
+    ? BUN_GLOB_RAW.slice(BUN_GLOB_AT + (BUN_GLOB_MARKER.length as i64))
+    : BUN_GLOB_RAW;
 
 // std:crypto's hashing, HMAC, random and UUID functions; the ciphers, signing keys and key
 // derivation after them call OpenSSL, and the loader keeps them out of a program naming none of
@@ -845,11 +852,11 @@ export const STD_MODULES: Record<string, string> = {
   // node:tty's isatty, WriteStream and ReadStream, over the runtime's isatty and terminal size.
   tty: readText("src/std/modules/tty.fsh"),
   // Bun's global, as the subset this module documents: file, stdin, write, env, argv, sleep,
-  // sleepSync, which, spawn, spawnSync, serve, version, hash's crc32, xxHash32 and xxHash64, and
-  // CryptoHasher over SHA-1, SHA-256, SHA-384 and SHA-512, each as Bun 1.4.3 gives it for the
-  // shapes here. Bun.build isn't here. spawnSync's stdout and stderr are u8[], empty when not
-  // piped, where Bun gives a Buffer, or undefined.
-  Bun: readText("src/std/modules/bun.fsh"),
+  // sleepSync, which, spawn, spawnSync, serve, version, hash's crc32, xxHash32 and xxHash64,
+  // CryptoHasher over SHA-1, SHA-256, SHA-384 and SHA-512, and Glob, each as Bun 1.4.3 gives it
+  // for the shapes here. Bun.build isn't here. spawnSync's stdout and stderr are u8[], empty when
+  // not piped, where Bun gives a Buffer, or undefined.
+  Bun: readText("src/std/modules/bun.fsh") + "\n" + BUN_GLOB,
   // Bun's synchronous SQLite API over std:sqlite's binding, reached only as bun:sqlite.
   "bun:sqlite": readText("src/std/modules/bun-sqlite.fsh"),
 };
