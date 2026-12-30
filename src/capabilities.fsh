@@ -152,6 +152,18 @@ const MEMBERS = new Map<string, Row[]>([
       [[], "verifyWebhook webhook"],
     ],
   ],
+  [
+    "updater",
+    [
+      [["net"], "checkForUpdate"],
+      [["fs"], "replaceExecutable"],
+      [["fs", "net"], "applyUpdate"],
+      [
+        [],
+        "UpdateError currentPlatform compareVersions parseManifest verifyArtifact",
+      ],
+    ],
+  ],
 ]);
 
 // What a file reaches without an import.

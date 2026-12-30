@@ -697,6 +697,9 @@ export const STD_MODULES: Record<string, string> = {
   services: readText("src/std/modules/services.fsh"),
   // proxyTo(url), a handler forwarding requests to another service, imported as std:proxy.
   proxy: readText("src/std/modules/proxy.fsh"),
+  // Signed single-binary self-updater, imported as std:updater: manifest checking, Ed25519
+  // signature verification and atomic replacement of process.execPath.
+  updater: readText("src/std/modules/updater.fsh"),
   // Live snapshot of active async tasks, imported as std:inspect.
   inspect: readText("src/std/modules/inspect.fsh"),
   // Deterministic simulation controls, imported as std:sim. Active when FISH_SIM_SEED is set.
@@ -842,6 +845,7 @@ export const STD_ONLY = new Set<string>([
   "i18n",
   "wasm",
   "worker",
+  "updater",
 ]);
 
 // Exports of a std module that Node's module of the same name lacks, as `<module>.<name>`: only

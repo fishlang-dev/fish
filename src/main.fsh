@@ -576,6 +576,7 @@ import {
   type Output,
 } from "./checkcache.fsh";
 import { sbomOf } from "./sbom.fsh";
+import { loadSigningKey, signBinaryFile } from "./sign.fsh";
 import {
   compiledOf,
   definesIn,
@@ -10198,7 +10199,7 @@ async function main(): Promise<void> {
   const { values, positionals } = (() => {
     try {
       return parseArgs({
-        args: given.flatMap((a) =>
+        args: given.flatMap((a, i) =>
           a === "--lib"
             ? ["--lib=static"]
             : a === "--release=size"
@@ -10207,7 +10208,11 @@ async function main(): Promise<void> {
                 ? ["--diff="]
                 : !linting && a === "--explain"
                   ? ["--explain-errors"]
-                  : [a],
+                  : a === "--sign" &&
+                      (i + 1 >= (given.length as i64) ||
+                        given[(i + 1) as usize]!.startsWith("-"))
+                    ? ["--sign="]
+                    : [a],
         ),
         allowPositionals: true,
         options: {
@@ -10218,6 +10223,8 @@ async function main(): Promise<void> {
           "emit-ast": { type: "boolean" },
           "emit-types": { type: "boolean" },
           sbom: { type: "boolean" },
+          sign: { type: "string" },
+          "sign-out": { type: "string" },
           release: { type: "boolean" },
           "release-size": { type: "boolean" },
           "target-cpu": { type: "string" },
@@ -13360,6 +13367,29 @@ async function main(): Promise<void> {
     fail(
       "fishc build: '--sbom' writes a bill of materials beside the binary or library a build links; leave it out of other builds and commands",
     );
+  const signingRequested = values.sign !== undefined;
+  const signOut = values["sign-out"];
+  if (signOut !== undefined && !signingRequested)
+    fail(
+      "fishc build: '--sign-out' chooses where '--sign' writes its signature; add '--sign <key>'",
+    );
+  if (
+    signingRequested &&
+    (command !== "build" ||
+      llvm ||
+      values["emit-asm"] === true ||
+      values["emit-obj"] === true ||
+      values["emit-ast"] === true ||
+      values["emit-types"] === true ||
+      values.mobile !== undefined ||
+      values.addon === true ||
+      values.python === true ||
+      values.target === "js" ||
+      values.target === "wasm32-wasip2")
+  )
+    fail(
+      "fishc build: '--sign' signs a compiled binary with Ed25519; leave it out of other builds and commands",
+    );
   const deny = values["deny-warnings"] === true;
   if (deny && command !== "build")
     fail(
@@ -13417,6 +13447,8 @@ async function main(): Promise<void> {
       "expose",
       "ca-certs",
       "sbom",
+      "sign",
+      "sign-out",
       "deny-warnings",
       "json",
       "emit-llvm",
@@ -14386,6 +14418,17 @@ async function main(): Promise<void> {
         values.dockerfile === true
           ? dockerfilePath(binary, container)
           : undefined;
+      const signingKeyPath = signingRequested
+        ? values.sign !== ""
+          ? values.sign!
+          : (process.env.FISH_SIGNING_KEY ?? "")
+        : undefined;
+      if (signingRequested && (signingKeyPath === undefined || signingKeyPath === ""))
+        fail(
+          "fishc build: '--sign' needs an Ed25519 private key path, or FISH_SIGNING_KEY set in the environment",
+        );
+      const signingKey =
+        signingKeyPath !== undefined ? loadSigningKey(signingKeyPath) : undefined;
       try {
         let warnings: CompileError[] = [];
         let npm: NpmPart[] = [];
@@ -14454,6 +14497,8 @@ async function main(): Promise<void> {
             `${named}.cdx.json`,
             `${indented(sbomOf(target!, process.env.SOURCE_DATE_EPOCH, npm))}\n`,
           );
+        if (signingKey !== undefined)
+          signBinaryFile(named, signingKey, signOut);
         reportWarnings(warnings, target!, asJson, deny, [
           ...advisoryWarnings(target!),
           ...npmAdvisoryWarnings(npm),
