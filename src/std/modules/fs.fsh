@@ -6,7 +6,7 @@ import {
   matchesGlob,
   resolve,
 } from "std:path";
-import { tmpdir } from "std:os";
+import { platform, tmpdir } from "std:os";
 
 // A descriptor is read to its end from where it is. Standard input goes through readLine's
 // buffer, so what a line read took is still read here.
