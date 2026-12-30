@@ -14,7 +14,7 @@ const SCHEMAS = "#/components/schemas/";
 export const VERBS = ["get", "post", "put", "patch", "delete"];
 // Names the client's own code reads, or std's HTTP library declares, which a schema's type would
 // take from it; such a schema's type is named with `Schema` after.
-const TAKEN = new Set<string>([
+export const TAKEN = new Set<string>([
   "Client",
   "ClientError",
   "Promise",
@@ -38,7 +38,7 @@ const TAKEN = new Set<string>([
   "Router",
   "fetch",
 ]);
-const KEYWORDS = new Set<string>([
+export const KEYWORDS = new Set<string>([
   "break",
   "case",
   "catch",
@@ -87,7 +87,12 @@ const KEYWORDS = new Set<string>([
   "query",
 ]);
 
-export type Field = { name: string; type: string; optional: boolean };
+export type Field = {
+  name: string;
+  type: string;
+  optional: boolean;
+  doc?: string;
+};
 // One operation's method as written: its name, parameters, and the lines of its body.
 type Operation = {
   name: string;
@@ -113,8 +118,21 @@ export function key(name: string): string {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : JSON.stringify(name);
 }
 
+// Formats a schema description as a Fish doc comment, escaping any closing comment delimiter.
+export function docComment(raw: string, indent: string = ""): string {
+  const cleaned = raw.replaceAll("*/", "* /").trim();
+  const lines = cleaned.split(/\r?\n/);
+  if (lines.length === 1) return `${indent}/** ${lines[0]!} */`;
+  let out = `${indent}/**\n`;
+  for (const line of lines) {
+    const t = line.trimEnd();
+    out += t === "" ? `${indent} *\n` : `${indent} * ${t}\n`;
+  }
+  return `${out}${indent} */`;
+}
+
 // The value at a JSON pointer's `/`-separated path, its `~1` and `~0` escapes read.
-function pointer(v: Ref<Json>, path: string): Ref<Json> | undefined {
+export function pointer(v: Ref<Json>, path: string): Ref<Json> | undefined {
   const slash = path.indexOf("/");
   const part = (slash < 0 ? path : path.slice(0, slash))
     .replaceAll("~1", "/")
@@ -124,6 +142,13 @@ function pointer(v: Ref<Json>, path: string): Ref<Json> | undefined {
   return pointer(next, path.slice(slash + 1));
 }
 
+// The value a local JSON pointer (`#` or `#/...`) targets inside `doc`, or undefined.
+export function pointerAt(doc: Ref<Json>, ref: string): Ref<Json> | undefined {
+  if (ref === "#") return doc;
+  if (!ref.startsWith("#/")) return undefined;
+  return pointer(doc, ref.slice(2));
+}
+
 // A copy of what a local `$ref` such as `#/components/parameters/limit` points at, followed until
 // it is not one, or of `v` when it is none; undefined for a reference outside the document or one
 // going round.
@@ -131,14 +156,24 @@ export function resolved(doc: Ref<Json>, v: Ref<Json>): Json | undefined {
   let ref = text(member(v, "$ref"));
   if (ref === "") return v.clone();
   for (let hops = 0; hops < 32; hops++) {
-    if (!ref.startsWith("#/")) return undefined;
-    const found = pointer(doc, ref.slice(2));
+    const found = pointerAt(doc, ref);
     if (found === undefined) return undefined;
     const next = text(member(found, "$ref"));
     if (next === "") return found.clone();
     ref = next;
   }
   return undefined;
+}
+
+// A JSON value written as a Fish literal type when Fish supports it, else a widening type.
+function literalType(v: Ref<Json>): string {
+  if (v === null) return "null";
+  if (typeof v === "string" || typeof v === "boolean") return JSON.stringify(v);
+  if (typeof v === "number") {
+    const s = JSON.stringify(v);
+    return /^-?[0-9]+$/.test(s) ? s : "f64";
+  }
+  return "Json";
 }
 
 function joined(parts: Ref<string[]>): string {
@@ -154,8 +189,12 @@ function element(t: string): string {
 
 export class Types {
   doc: Json;
-  // Each named schema's type name.
+  // Each named OpenAPI schema's type name (under `#/components/schemas/`).
   names = new Map<string, string>();
+  // Exact local JSON pointer (`#`, `#/$defs/...`, `#/definitions/...`) -> Fish type name.
+  refs = new Map<string, string>();
+  // When true, emit field `description` values as doc comments in object types.
+  docs: boolean = false;
 
   constructor(doc: Json) {
     this.doc = doc;
@@ -167,17 +206,26 @@ export class Types {
     if (depth > 64) return "Json";
     const ref = text(member(schema, "$ref"));
     if (ref !== "") {
-      const named = ref.startsWith(SCHEMAS)
-        ? this.names.get(
-            ref
-              .slice(SCHEMAS.length as i64)
-              .replaceAll("~1", "/")
-              .replaceAll("~0", "~"),
-          )
-        : undefined;
-      if (named !== undefined) return named!;
+      let named = this.refs.get(ref);
+      if (named === undefined && ref.startsWith(SCHEMAS))
+        named = this.names.get(
+          ref
+            .slice(SCHEMAS.length as i64)
+            .replaceAll("~1", "/")
+            .replaceAll("~0", "~"),
+        );
+      if (named !== undefined) {
+        const nullable = member(schema, "nullable");
+        return nullable !== undefined && nullable! === true
+          ? joined([named!, "null"])
+          : named!;
+      }
       const target = resolved(this.doc, schema);
-      return target === undefined ? "Json" : this.of(target!, depth + 1);
+      const t = target === undefined ? "Json" : this.of(target!, depth + 1);
+      const nullable = member(schema, "nullable");
+      return nullable !== undefined && nullable! === true && t !== "Json"
+        ? joined([t, "null"])
+        : t;
     }
     let t = this.shape(schema, depth);
     const nullable = member(schema, "nullable");
@@ -189,10 +237,13 @@ export class Types {
   shape(this: Ref<this>, schema: Ref<Json>, depth: usize): string {
     const all = member(schema, "allOf");
     if (all !== undefined && Array.isArray(all)) {
-      if (all.length === 1) return this.of(all[0]!, depth + 1);
+      const ownProps = member(schema, "properties");
+      if (all.length === 1 && ownProps === undefined)
+        return this.of(all[0]!, depth + 1);
       let fields: Field[] = [];
       for (const m of all)
         if (!this.gather(m, fields, depth + 1)) return "Json";
+      if (ownProps !== undefined) this.gatherProperties(schema, fields, depth);
       return this.objectText(fields);
     }
     for (const word of ["anyOf", "oneOf"]) {
@@ -204,11 +255,11 @@ export class Types {
       }
     }
     const constant = member(schema, "const");
-    if (constant !== undefined) return JSON.stringify(constant!);
+    if (constant !== undefined) return literalType(constant!);
     const values = member(schema, "enum");
     if (values !== undefined && Array.isArray(values)) {
       let parts: string[] = [];
-      for (const v of values) parts.push(JSON.stringify(v));
+      for (const v of values) parts.push(literalType(v));
       return joined(parts);
     }
     const type = member(schema, "type");
@@ -223,6 +274,12 @@ export class Types {
         member(schema, "additionalProperties") !== undefined)
     )
       return this.typed(schema, "object", depth);
+    if (
+      type === undefined &&
+      (member(schema, "items") !== undefined ||
+        member(schema, "prefixItems") !== undefined)
+    )
+      return this.typed(schema, "array", depth);
     return this.typed(schema, text(member(schema, "type")), depth);
   }
 
@@ -243,6 +300,11 @@ export class Types {
         return `[${parts.join(", ")}]`;
       }
       const items = member(schema, "items");
+      if (items !== undefined && Array.isArray(items)) {
+        let parts: string[] = [];
+        for (const s of items) parts.push(this.of(s, depth + 1));
+        return `[${parts.join(", ")}]`;
+      }
       return element(items === undefined ? "Json" : this.of(items!, depth + 1));
     }
     if (type !== "object") return "Json";
@@ -251,6 +313,41 @@ export class Types {
     if (fields.length > 0) return this.objectText(fields);
     const rest = member(schema, "additionalProperties");
     return `Map<string, ${rest === undefined || rest! === true ? "Json" : this.of(rest!, depth + 1)}>`;
+  }
+
+  // Adds `target`'s own `properties` and `required` fields into `fields`.
+  gatherProperties(
+    this: Ref<this>,
+    target: Ref<Json>,
+    fields: Mut<Field[]>,
+    depth: usize,
+  ): void {
+    const properties = member(target, "properties");
+    let required: string[] = [];
+    const listed = member(target, "required");
+    if (listed !== undefined && Array.isArray(listed))
+      for (const r of listed) if (typeof r === "string") required.push(`${r}`);
+    if (properties !== undefined && properties instanceof Map) {
+      for (const [name, s] of properties) {
+        const desc = this.docs ? text(member(s, "description")).trim() : "";
+        const field: Field =
+          desc !== ""
+            ? {
+                name,
+                type: this.of(s, depth + 1),
+                optional: !required.includes(name),
+                doc: desc,
+              }
+            : {
+                name,
+                type: this.of(s, depth + 1),
+                optional: !required.includes(name),
+              };
+        const at = fields.findIndex((f) => f.name === name);
+        if (at >= 0) fields[at as usize] = field;
+        else fields.push(field);
+      }
+    }
   }
 
   // Adds the properties of the object `schema` describes, through `$ref`s and `allOf`, to `fields`;
@@ -267,36 +364,40 @@ export class Types {
     const all = member(target!, "allOf");
     if (all !== undefined && Array.isArray(all)) {
       for (const m of all) if (!this.gather(m, fields, depth + 1)) return false;
+      if (member(target!, "properties") !== undefined)
+        this.gatherProperties(target!, fields, depth);
       return true;
     }
     const properties = member(target!, "properties");
     const type = text(member(target!, "type"));
     if (properties === undefined && type !== "object") return false;
-    let required: string[] = [];
-    const listed = member(target!, "required");
-    if (listed !== undefined && Array.isArray(listed))
-      for (const r of listed) if (typeof r === "string") required.push(`${r}`);
-    if (properties !== undefined && properties instanceof Map) {
-      for (const [name, s] of properties) {
-        const field: Field = {
-          name,
-          type: this.of(s, depth + 1),
-          optional: !required.includes(name),
-        };
-        const at = fields.findIndex((f) => f.name === name);
-        if (at >= 0) fields[at as usize] = field;
-        else fields.push(field);
-      }
-    }
+    this.gatherProperties(target!, fields, depth);
     return true;
   }
 
   objectText(this: Ref<this>, fields: Ref<Field[]>): string {
     if (fields.length === 0) return "Map<string, Json>";
-    let parts: string[] = [];
-    for (const f of fields)
-      parts.push(`${key(f.name)}${f.optional ? "?" : ""}: ${f.type}`);
-    return `{ ${parts.join("; ")} }`;
+    const multiline =
+      this.docs &&
+      fields.some(
+        (f) =>
+          (f.doc !== undefined && f.doc!.trim() !== "") ||
+          f.type.includes("\n"),
+      );
+    if (!multiline) {
+      let parts: string[] = [];
+      for (const f of fields)
+        parts.push(`${key(f.name)}${f.optional ? "?" : ""}: ${f.type}`);
+      return `{ ${parts.join("; ")} }`;
+    }
+    let lines: string[] = [];
+    for (const f of fields) {
+      if (f.doc !== undefined && f.doc!.trim() !== "")
+        lines.push(docComment(f.doc!, "  "));
+      const rendered = f.type.replaceAll("\n", "\n  ");
+      lines.push(`  ${key(f.name)}${f.optional ? "?" : ""}: ${rendered};`);
+    }
+    return `{\n${lines.join("\n")}\n}`;
   }
 }
 

@@ -316,8 +316,11 @@ export const COMMANDS: Command[] = [
   },
   {
     name: "schema",
-    summary: "write the JSON Schema of a type",
-    usage: ["fishc schema <file.fsh> <TypeName> [--pretty] [-o <out>]"],
+    summary: "write the JSON Schema of a type, or Fish types from one",
+    usage: [
+      "fishc schema <file.fsh> <TypeName> [--pretty] [-o <out>]",
+      "fishc schema import <file.json> [-o <out.fsh>] [--name <TypeName>]",
+    ],
   },
   {
     name: "eval",

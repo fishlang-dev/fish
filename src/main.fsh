@@ -414,6 +414,7 @@ import { fishDeclarations } from "./dts.fsh";
 import { breakingChanges } from "./breaking.fsh";
 import { replaysOf, testFile, type Replay } from "./tracetest.fsh";
 import { stubsSource } from "./apistubs.fsh";
+import { schemaImportSource } from "./schemaimport.fsh";
 import { parseYaml } from "./yaml.fsh";
 import {
   infoOf,
@@ -8810,6 +8811,47 @@ function traceToTest(
   return process.exit(0);
 }
 
+// `fishc schema import`: Fish types for the JSON Schema at `file`, printed or written to `out`.
+function schemaImport(
+  file: string,
+  out: string | undefined,
+  name: string | undefined,
+): never {
+  let raw = "";
+  try {
+    raw = readFileSync(file, "utf8");
+  } catch (e) {
+    fail(
+      `fishc schema import: can't read '${file}': ${(e as { message: string }).message}`,
+    );
+  }
+  let doc: Json = null;
+  try {
+    doc = JSON.parse(raw);
+  } catch (e) {
+    console.error(
+      `fishc schema import: '${file}' isn't JSON: ${(e as { message: string }).message}`,
+    );
+    process.exit(1);
+  }
+  const made = schemaImportSource(doc, basename(file), name);
+  if ("problem" in made) {
+    console.error(`fishc schema import: '${file}' ${made.problem}`);
+    return process.exit(1);
+  }
+  if (out === undefined) process.stdout.write(made.source);
+  else {
+    try {
+      writeFileSync(out!, made.source);
+    } catch (e) {
+      fail(
+        `fishc schema import: can't write '${out!}': ${(e as { message: string }).message}`,
+      );
+    }
+  }
+  return process.exit(0);
+}
+
 // `fishc schema`: the JSON Schema of the type `named` stands for in `file`, resolved as an
 // annotation at the file's end would resolve it, printed or written to `out`.
 function schemaFile(
@@ -10528,6 +10570,7 @@ async function main(): Promise<void> {
           line: { type: "string" },
           top: { type: "string" },
           limit: { type: "string" },
+          name: { type: "string" },
           names: { type: "string" },
           linker: { type: "string" },
           backend: { type: "string" },
@@ -11231,6 +11274,18 @@ async function main(): Promise<void> {
     )
       fail(usageOf("trace-to-test"));
     traceToTest(named!, values.app ?? "src/main.fsh:app", values.out);
+  }
+  if (
+    command === "schema" &&
+    positionals.length > 1 &&
+    positionals[1] === "import"
+  ) {
+    if (
+      positionals.length !== 3 ||
+      flags.some((k) => k !== "panic" && k !== "out" && k !== "name")
+    )
+      fail(usageOf("schema"));
+    schemaImport(positionals[2]!, values.out, values.name);
   }
   if (command === "schema") {
     if (
