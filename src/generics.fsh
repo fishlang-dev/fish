@@ -3220,6 +3220,7 @@ function rebound<H extends InstancingHost>(
   }
   const b = host.tables.typing.rec(bound);
   return b.kind === "function" ||
+    b.kind === "object" ||
     (b.kind === "interface" && b.generic !== undefined)
     ? (host.replaced(bound, decided) as Bound)
     : bound;
