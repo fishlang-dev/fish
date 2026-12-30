@@ -86,7 +86,7 @@ function isExistingDir(path: string): boolean {
   }
 }
 
-function readText(path: string): string | undefined {
+function readSourceText(path: string): string | undefined {
   if (isSymlink(path)) return undefined;
   try {
     return readFileSync(path, "utf8");
@@ -476,12 +476,12 @@ export function willRenameEdits(
   for (const root of allowedRoots) walkWorkspace(root, diskFsh, diskToml);
   for (const p of diskFsh) {
     if (!allowedRoots.some((r) => isWithin(p, r))) continue;
-    const t = readText(p);
+    const t = readSourceText(p);
     if (t !== undefined) fshFiles.set(p, t!);
   }
   for (const p of diskToml) {
     if (!allowedRoots.some((r) => isWithin(p, r))) continue;
-    const t = readText(p);
+    const t = readSourceText(p);
     if (t !== undefined) tomlFiles.set(p, t!);
   }
   for (const [rawPath, text] of open) {
