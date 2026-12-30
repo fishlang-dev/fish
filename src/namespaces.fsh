@@ -17,6 +17,7 @@ export type MergedKind = "function" | "class" | "enum";
 export type Space = {
   members: Set<string>;
   exported: Set<string>;
+  exportedSpaces?: Set<string>;
   merged?: MergedKind;
   own?: Set<string>;
 };
@@ -32,6 +33,8 @@ export function copySpace(space: Ref<Space>): Space {
     members: new Set<string>([...space.members]),
     exported: new Set<string>([...space.exported]),
   };
+  if (space.exportedSpaces !== undefined)
+    out.exportedSpaces = new Set<string>([...space.exportedSpaces]);
   if (space.merged !== undefined) out.merged = space.merged;
   if (space.own !== undefined) out.own = new Set<string>([...space.own]);
   return out;
@@ -169,7 +172,12 @@ function recordDecl(
   s: Ref<Stmt>,
 ): void {
   const isExport = s.kind === "export";
-  const inner: Ref<Stmt> = s.kind === "export" ? s.body : s;
+  const inner: Ref<Stmt> =
+    s.kind === "export"
+      ? s.body
+      : s.kind === "exportDefault" && s.declaration !== undefined
+        ? s.declaration
+        : s;
   if (inner.kind === "function") {
     const prev = decls.get(inner.name);
     if (prev === undefined)
@@ -274,6 +282,7 @@ function flattened(
 ): Stmt[][] {
   let members = new Set<string>();
   let exported = new Set<string>();
+  let exportedSpaces = new Set<string>();
   let owns: Set<string>[] = [];
   let decls = new Map<string, MergeDecl>();
   let unmergeable = new Set<string>();
@@ -294,7 +303,10 @@ function flattened(
       if (space !== undefined) {
         members.add(space.name);
         own.add(space.name);
-        if (space.exported) exported.add(space.name);
+        if (space.exported) {
+          exported.add(space.name);
+          exportedSpaces.add(space.name);
+        }
         if (!nestedAt.has(space.name)) {
           nestedAt.set(space.name, nested.length);
           nested.push({
@@ -379,7 +391,11 @@ function flattened(
     );
     out.push(joined);
   }
-  spaces.set(path, { members, exported });
+  spaces.set(path, {
+    members,
+    exported,
+    exportedSpaces: exportedSpaces.size > 0 ? exportedSpaces : undefined,
+  });
   return out;
 }
 
@@ -583,8 +599,14 @@ function reachable(spaces: Ref<Spaces>, path: string): boolean {
   let at = parts[0]!;
   for (let i: usize = 1; i < parts.length; i++) {
     const space = spaces.get(at);
-    if (space === undefined || !space.exported.has(parts[i]!)) return false;
-    at = memberPath(at, parts[i]!);
+    const part = parts[i]!;
+    if (
+      space === undefined ||
+      space.exportedSpaces === undefined ||
+      !space.exportedSpaces.has(part)
+    )
+      return false;
+    at = memberPath(at, part);
   }
   return true;
 }
@@ -745,7 +767,12 @@ class Qualify implements Scoping {
           ),
         );
       const next = memberPath(path, part);
-      if (!this.spaces.has(next)) return { name: next, used: i + 1 };
+      if (
+        !this.spaces.has(next) ||
+        space.exportedSpaces === undefined ||
+        !space.exportedSpaces.has(part)
+      )
+        return { name: next, used: i + 1 };
       path = next;
     }
     if (this.spaces.get(path)!.merged !== undefined)
@@ -873,9 +900,16 @@ export function reexportSpaces(
         end: s.end,
       });
     }
-    for (const [path, space] of theirs.spaces)
+    let exportedSpaces = new Set<string>();
+    for (const [path, space] of theirs.spaces) {
+      if (!path.includes("::")) exportedSpaces.add(path);
       out.set(memberPath(ns, path), copySpace(space));
-    out.set(ns, { members: new Set<string>([...top]), exported: top });
+    }
+    out.set(ns, {
+      members: new Set<string>([...top]),
+      exported: top,
+      exportedSpaces: exportedSpaces.size > 0 ? exportedSpaces : undefined,
+    });
     const made: Stmt = {
       id: s.id,
       kind: "exportNamed",

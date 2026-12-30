@@ -126,6 +126,44 @@ function refuses(name: string, src: string, fragment: string): void {
   }
 }
 
+// Asserts that compiling a multi-file program fails with a CompileError containing `fragment`.
+function refusesMulti(
+  name: string,
+  files: [string, string][],
+  fragment: string,
+): void {
+  let dir = "";
+  try {
+    dir = mkdtempSync(join(tmpdir(), `fish-ns-merge-err-${name}-`));
+    for (const [rel, content] of files) writeFileSync(join(dir, rel), content);
+    const entry = join(dir, files[0]![0]);
+    const out = join(dir, name);
+    let got = "";
+    try {
+      build(cachedSession(), entry, out);
+    } catch (e) {
+      if (e instanceof CompileError) got = `${e.code}: ${e.message}`;
+      else assert(false, `${name}: unexpected error: ${e.message}`);
+    }
+    assert(
+      got !== "",
+      `${name}: expected compile error containing '${fragment}', but it compiled`,
+    );
+    assert(
+      got.includes(fragment),
+      `${name}: expected error containing '${fragment}', got '${got}'`,
+    );
+  } catch (e) {
+    assert(false, e.message);
+  } finally {
+    if (dir !== "") {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch (_e) {}
+    }
+  }
+}
+
 test("function merged with namespace in both orders and multiple blocks", () => {
   runs(
     "fn_ns",
@@ -486,5 +524,139 @@ namespace f {
 function main() {}
 `,
     "E",
+  );
+
+  refusesMulti(
+    "unexported_nested_ns_not_leaked_cross_module",
+    [
+      [
+        "main.fsh",
+        `import { Outer } from "./lib.fsh";
+function main() {
+  console.log(Outer.add.base);
+}
+`,
+      ],
+      [
+        "lib.fsh",
+        `export namespace Outer {
+  export function add(a: i64, b: i64): i64 {
+    return a + b;
+  }
+  namespace add {
+    export const base = 10;
+  }
+}
+`,
+      ],
+    ],
+    "E",
+  );
+
+  refuses(
+    "unexported_nested_ns_not_leaked_same_file",
+    `namespace Outer {
+  export function add(a: i64, b: i64): i64 {
+    return a + b;
+  }
+  namespace add {
+    export const base = 10;
+  }
+}
+function main() {
+  console.log(Outer.add.base);
+}
+`,
+    "E",
+  );
+});
+
+test("unexported nested namespace with exported function imports cleanly", () => {
+  runsMulti(
+    "unexported_nested_ns_import",
+    [
+      [
+        "main.fsh",
+        `import { Outer } from "./lib.fsh";
+
+function main() {
+  console.log(Outer.add(2, 3));
+  console.log(Outer.withBase(4));
+}
+`,
+      ],
+      [
+        "lib.fsh",
+        `export namespace Outer {
+  export function add(a: i64, b: i64): i64 {
+    return a + b;
+  }
+  namespace add {
+    export const base = 10;
+  }
+  export function withBase(x: i64): i64 {
+    return add(x, add.base);
+  }
+}
+`,
+      ],
+    ],
+    "5\n14\n",
+  );
+});
+
+test("local variable and parameter shadow a top-level merged function", () => {
+  runs(
+    "shadow_merged_fn",
+    `function f(n: i64): i64 {
+  return n + 1;
+}
+namespace f {
+  export const x = 100;
+}
+
+function withParam(f: { x: i64 }): i64 {
+  return f.x;
+}
+
+function main() {
+  console.log(f(1));
+  console.log(f.x);
+  console.log(withParam({ x: 7 }));
+  {
+    const f = { x: 9 };
+    console.log(f.x);
+  }
+}
+`,
+    "2\n100\n7\n9\n",
+  );
+});
+
+test("export default function merged with namespace", () => {
+  runsMulti(
+    "export_default_fn_ns",
+    [
+      [
+        "main.fsh",
+        `import f from "./lib.fsh";
+
+function main() {
+  console.log(f(5));
+}
+`,
+      ],
+      [
+        "lib.fsh",
+        `export default function f(n: i64): i64 {
+  return n + f.bonus;
+}
+namespace f {
+  export const bonus = 3;
+}
+`,
+      ],
+    ],
+    "8\n",
   );
 });
