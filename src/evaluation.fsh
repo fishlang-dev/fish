@@ -399,24 +399,14 @@ export class Evaluation<H extends CodegenHost> {
           ? this.host.tables.typing.rec(raw as RefType).to
           : raw;
         const lowered = this.host.tables.typing.lower(unwrapped);
-        const candidate = takenFrom(e);
-        const candType =
-          candidate !== undefined
-            ? (this.host.coercionAt(candidate) ?? this.host.typeAt(candidate))
-            : undefined;
-        const array =
-          candidate !== undefined &&
-          candType !== undefined &&
-          this.host.kindOf(this.host.referent(candType)) === "array"
-            ? candidate
-            : undefined;
         if (
           redundantBang(e) ||
-          (array === undefined &&
+          (takenFrom(e) === undefined &&
             unwrapped !== "null" &&
             !this.host.tables.typing.isOption(lowered))
         )
           return this.host.value(e.expr, true);
+        const array = takenFrom(e);
         const element = this.host.tables.typing.lower(this.host.typeAt(e)!);
         // An element that may be null can't say by being null that there was none.
         if (
@@ -425,7 +415,7 @@ export class Evaluation<H extends CodegenHost> {
             element === "void" ||
             this.host.tables.typing.isOption(element))
         ) {
-          const at = this.host.receiver(array, false);
+          const at = this.address(array);
           const [lengthAt, length, none] = [
             this.host.temp(),
             this.host.temp(),
@@ -436,14 +426,10 @@ export class Evaluation<H extends CodegenHost> {
           );
           this.host.emit(`${length} = load i64, ptr ${lengthAt}`);
           this.host.emit(`${none} = icmp eq i64 ${length}, 0`);
-          new Lowering(this.host).panicIf(
-            none,
-            e.reason ?? "called `Option::unwrap()` on a `None` value",
-            {
-              start: e.start,
-              end: e.end,
-            },
-          );
+          new Lowering(this.host).panicIf(none, e.reason!, {
+            start: e.start,
+            end: e.end,
+          });
           const fresh = this.host.fresh(e.expr);
           const v = this.host.value(e.expr, fresh);
           const [from, to] = [
