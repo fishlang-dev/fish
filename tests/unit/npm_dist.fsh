@@ -139,11 +139,54 @@ test("cjsLoader and esmLoader emit prebuild resolution, fallback, and named expo
   assert(cjs.includes(`return require(optionalPkg);`), "optional package fallback");
   assert(cjs.includes(`Unsupported platform`), "unsupported platform error");
 
-  const esm = esmLoader(["add", "mid"]);
-  assert(esm.includes(`createRequire(import.meta.url)`), "createRequire");
-  assert(esm.includes(`export const add = addon.add;`), "named export add");
-  assert(esm.includes(`export const mid = addon.mid;`), "named export mid");
-  assert(esm.includes(`export default addon;`), "default export");
+  const esm = esmLoader(["add", "mid", "addon", "require", "createRequire"]);
+  assert(
+    esm.includes(`import { createRequire as __fishCreateRequire } from "node:module";`),
+    "prefixed createRequire import",
+  );
+  assert(esm.includes(`export const add = __fishAddon.add;`), "named export add");
+  assert(esm.includes(`export const mid = __fishAddon.mid;`), "named export mid");
+  assert(esm.includes(`export const addon = __fishAddon.addon;`), "collision-free export addon");
+  assert(esm.includes(`export const require = __fishAddon.require;`), "collision-free export require");
+  assert(
+    esm.includes(`export const createRequire = __fishAddon.createRequire;`),
+    "collision-free export createRequire",
+  );
+  assert(esm.includes(`export default __fishAddon;`), "default export");
+});
+
+test("writeNpmPackage rejects invalid package names and empty versions", () => {
+  const root = scratch("fish-npm-invalid-");
+  let badNameErr = "";
+  try {
+    const badName: NpmPackageMeta = {
+      name: "../escape",
+      version: "0.1.0",
+      platform: "darwin",
+      arch: "arm64",
+      platformPkg: false,
+    };
+    writeNpmPackage(root, badName, "", NPM_PLATFORMS);
+  } catch (e) {
+    badNameErr = e.message;
+  }
+  assert(badNameErr.includes("invalid npm package name"), `bad name error: ${badNameErr}`);
+
+  let emptyVerErr = "";
+  try {
+    const emptyVer: NpmPackageMeta = {
+      name: "valid-pkg",
+      version: "   ",
+      platform: "darwin",
+      arch: "arm64",
+      platformPkg: false,
+    };
+    writeNpmPackage(root, emptyVer, "", NPM_PLATFORMS);
+  } catch (e) {
+    emptyVerErr = e.message;
+  }
+  assert(emptyVerErr.includes("version must not be empty"), `empty version error: ${emptyVerErr}`);
+  removed(root);
 });
 
 test(
@@ -160,7 +203,7 @@ test(
   { timeout: 180_000 },
 );
 
-/** @throws {IoError} */
+/** @throws {Error | IoError} */
 function verifyEndToEnd(root: string): void {
   const srcPath = join(root, "math.fsh");
   writeFileSync(srcPath, SAMPLE);

@@ -9272,7 +9272,13 @@ function buildNpm(
     );
     return 1;
   }
-  const version = pkgVersion ?? "0.1.0";
+  const version = (pkgVersion ?? "0.1.0").trim();
+  if (version === "") {
+    console.error(
+      "fishc build --npm: '--npm-version' must be a non-empty version string",
+    );
+    return 1;
+  }
   const platform = process.platform;
   const arch = process.arch;
   const outDir = resolve(out ?? join(dirname(file), `${binaryNameOf(name)}-npm`));
@@ -13387,7 +13393,8 @@ async function main(): Promise<void> {
       command === "dev" ||
       command === "debug") &&
     file === undefined &&
-    lib === undefined
+    lib === undefined &&
+    values.npm !== true
   ) {
     const found =
       findManifest(process.cwd()) ??

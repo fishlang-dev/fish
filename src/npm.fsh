@@ -242,22 +242,22 @@ module.exports = loadAddon(process.platform, process.arch);
 // ESM loader (`index.mjs`): loads `./index.js` via `createRequire` and re-exports every function.
 export function esmLoader(exportNames: Ref<string[]>): string {
   let lines: string[] = [
-    `import { createRequire } from "node:module";`,
+    `import { createRequire as __fishCreateRequire } from "node:module";`,
     "",
-    `const require = createRequire(import.meta.url);`,
-    `const addon = require("./index.js");`,
+    `const __fishRequire = __fishCreateRequire(import.meta.url);`,
+    `const __fishAddon = __fishRequire("./index.js");`,
     "",
   ];
   for (const name of exportNames) {
-    lines.push(`export const ${name} = addon.${name};`);
+    lines.push(`export const ${name} = __fishAddon.${name};`);
   }
-  lines.push(`export default addon;`);
+  lines.push(`export default __fishAddon;`);
   return `${lines.join("\n")}\n`;
 }
 
 // Writes the complete npm package layout into `outDir`. When `addonSourcePath` is given and
 // differs from the destination prebuild path, the built `.node` addon is copied into place.
-/** @throws {IoError} */
+/** @throws {Error | IoError} */
 export function writeNpmPackage(
   outDir: string,
   meta: Ref<NpmPackageMeta>,
@@ -265,6 +265,10 @@ export function writeNpmPackage(
   platforms: Ref<NpmPlatform[]>,
   addonSourcePath?: string,
 ): NpmPackageResult {
+  if (!validNpmName(meta.name))
+    throw new Error(`invalid npm package name '${meta.name}'`);
+  if (meta.version.trim() === "")
+    throw new Error("npm package version must not be empty");
   mkdirSync(outDir, { recursive: true });
   const addonPath = join(
     outDir,
