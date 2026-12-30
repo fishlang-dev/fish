@@ -1571,7 +1571,14 @@ export class Calls<C extends Context> {
       const want =
         r?.kind === "function" && r.generic !== undefined
           ? undefined
-          : this.ctx.callbackType(targetId, e.typeArgs, given.slice(), i, e);
+          : this.ctx.callbackType(
+              targetId,
+              e.typeArgs,
+              e.args,
+              given.slice(),
+              i,
+              e,
+            );
       given[i] = this.arrowArg(e.args[i]!, want);
     }
     let argTypes: Type[] = [];
