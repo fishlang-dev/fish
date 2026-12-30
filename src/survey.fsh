@@ -875,7 +875,9 @@ const BUILTINS = new Map<string, Equivalent>([
   ],
   [
     "async_hooks",
-    STD("std:async_hooks, for AsyncLocalStorage's run and getStore"),
+    STD(
+      "std:async_hooks, for AsyncLocalStorage, AsyncResource, executionAsyncId and triggerAsyncId",
+    ),
   ],
   ["tty", PLANNED("Terminal detection and styled text")],
   ["cluster", REWRITE("one process, as the runtime uses every core")],

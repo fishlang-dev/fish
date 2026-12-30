@@ -2621,13 +2621,13 @@ test("randomUUIDv7, from crypto or Bun, and the ulid package port to std", () =>
   done(dir);
 });
 
-test("AsyncLocalStorage makes async_hooks imports of it portable, and only of it", () => {
+test("AsyncLocalStorage and AsyncResource make async_hooks imports of them portable, while createHook stays non-portable", () => {
   const dir = project([
     [
       "a.ts",
-      'import { AsyncLocalStorage } from "node:async_hooks";\nexport const als = new AsyncLocalStorage<string>();\n',
+      'import { AsyncLocalStorage, AsyncResource, executionAsyncId, triggerAsyncId } from "node:async_hooks";\nexport const als = new AsyncLocalStorage<string>();\nexport const res = new AsyncResource("job");\nexport const ids = [executionAsyncId(), triggerAsyncId()];\n',
     ],
-    ["b.ts", 'import { AsyncResource } from "async_hooks";\n'],
+    ["b.ts", 'import { createHook } from "async_hooks";\n'],
   ]);
   same(
     JSON.stringify(
