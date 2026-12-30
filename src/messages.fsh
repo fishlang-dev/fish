@@ -2365,6 +2365,20 @@ export const ENGLISH: Record<string, string> = {
   "resolve.interfaceDuplicateStatic":
     "duplicate static member '{0}' in interface '{1}'",
   "resolve.interfaceExtends": "an interface can only extend interfaces",
+  "resolve.interfaceMergeMemberConflict":
+    "member '{0}' in merged interface '{1}' is declared with conflicting types: '{2}' and '{3}'",
+  "resolve.interfaceMergeStaticConflict":
+    "static member '{0}' in merged interface '{1}' is declared with conflicting types: '{2}' and '{3}'",
+  "resolve.interfaceMergeTypeParamConstraint":
+    "merged declarations of interface '{0}' have different constraints on type parameter '{1}': '{2}' and '{3}'",
+  "resolve.interfaceMergeTypeParamCount":
+    "merged declarations of interface '{0}' have different type parameter counts: {1} and {2}",
+  "resolve.interfaceMergeTypeParamDefault":
+    "merged declarations of interface '{0}' have different defaults on type parameter '{1}': '{2}' and '{3}'",
+  "resolve.interfaceMergeTypeParamModifier":
+    "merged declarations of interface '{0}' have different modifiers on type parameter '{1}'",
+  "resolve.interfaceMergeTypeParamName":
+    "merged declarations of interface '{0}' have different type parameter names: '{1}' and '{2}'",
   "resolve.interfaceNeverEnds":
     "instantiating interface '{0}' never ends: each instance needs another with larger type arguments",
   "resolve.interfaceOneTypeArg":

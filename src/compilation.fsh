@@ -1526,6 +1526,8 @@ function now(timings: Ref<Timings>): f64 {
 export type Declarations = {
   aliases: Map<string, TypeAlias>;
   interfaces: Map<string, Interface>;
+  mergedInterfaces: Map<string, Map<usize, usize>>;
+  mergedTypeParams: Map<string, TypeParam[][]>;
   slots: Map<string, boolean[]>;
 };
 
@@ -1533,6 +1535,8 @@ export function newDeclarations(): Declarations {
   return {
     aliases: new Map<string, TypeAlias>(),
     interfaces: new Map<string, Interface>(),
+    mergedInterfaces: new Map<string, Map<usize, usize>>(),
+    mergedTypeParams: new Map<string, TypeParam[][]>(),
     slots: new Map<string, boolean[]>(),
   };
 }

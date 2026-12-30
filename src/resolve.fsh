@@ -82,6 +82,7 @@ import {
   copyMethod,
 } from "./typing.fsh";
 import { rustClassOf } from "./rust.fsh";
+import { same } from "./interfaces.fsh";
 import { typeForm, unsupported } from "./unsupported.fsh";
 import { symbolKey } from "./keys.fsh";
 import { byteSize } from "./sizes.fsh";
@@ -901,7 +902,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         undefined,
         true,
       );
-      checkVariance(a.typeParams, [{ of: "typeNode", node: a.type }]);
+      let aliasRoots: AnyNode[] = [{ of: "typeNode", node: a.type }];
+      checkVariance(a.typeParams, aliasRoots);
       let args: Type[] = [];
       for (const t of scope.values()) args.push(t);
       if (a.typeParams.length > 0) this.host.resolverState.deferring++;
@@ -924,6 +926,61 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         undefined,
         true,
       );
+      const extraParams = this.host.decls.mergedTypeParams.get(name);
+      if (extraParams !== undefined) {
+        let copies: TypeParam[][] = [];
+        for (const entry of extraParams)
+          copies.push(entry.map((p) => cloneTypeParam(p)));
+        let scopeCopy = new Map<string, Type>();
+        for (const [k, v] of scope) scopeCopy.set(k, v);
+        const outer = this.enterScope(scopeCopy);
+        try {
+          for (const otherParams of copies) {
+            for (let k: usize = 0; k < i.typeParams.length; k++) {
+              const p1: Ref<TypeParam> = i.typeParams[k]!;
+              const p2: Ref<TypeParam> = otherParams[k]!;
+              if (p1.constraint !== undefined && p2.constraint !== undefined) {
+                const c1 = this.resolveType(p1.constraint!);
+                const c2 = this.resolveType(p2.constraint!);
+                if (!same(this.host.tables.typing, c1, c2)) {
+                  throw catalogued(
+                    "E0402",
+                    "resolve.interfaceMergeTypeParamConstraint",
+                    [
+                      name,
+                      p1.name,
+                      this.host.tables.typing.show(c1),
+                      this.host.tables.typing.show(c2),
+                    ],
+                    p2.start,
+                    p2.end,
+                  );
+                }
+              }
+              if (p1.default !== undefined && p2.default !== undefined) {
+                const d1 = this.resolveType(p1.default!);
+                const d2 = this.resolveType(p2.default!);
+                if (!same(this.host.tables.typing, d1, d2)) {
+                  throw catalogued(
+                    "E0402",
+                    "resolve.interfaceMergeTypeParamDefault",
+                    [
+                      name,
+                      p1.name,
+                      this.host.tables.typing.show(d1),
+                      this.host.tables.typing.show(d2),
+                    ],
+                    p2.start,
+                    p2.end,
+                  );
+                }
+              }
+            }
+          }
+        } finally {
+          this.host.resolverState.scope = outer;
+        }
+      }
       let roots: AnyNode[] = [];
       for (const m of i.members) roots.push({ of: "typeMember", node: m });
       for (const t of i.extends) roots.push({ of: "typeNode", node: t });
@@ -3074,7 +3131,17 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     // A package's interface or class may declare again what it inherits, narrowing it, as
     // TypeScript lets a derived member replace its base's.
     let inherited = new Set<string>();
+    const rawOrigins = this.host.decls.mergedInterfaces.get(i.name);
+    let origins: Map<usize, usize> | undefined = undefined;
+    if (rawOrigins !== undefined) {
+      let copy = new Map<usize, usize>();
+      for (const [id, idx] of rawOrigins) copy.set(id, idx);
+      origins = copy;
+    }
+    let memberOrigin = new Map<string, usize>();
+    let staticOrigin = new Map<string, usize>();
     for (const node of i.extends) {
+      const declIdx = origins === undefined ? undefined : origins.get(node.id);
       // A package's interface or class extends another's shape, which a JS handle holds.
       const resolved = this.resolveType(node);
       const shape = this.host.tables.typing.jsShape(resolved);
@@ -3103,31 +3170,74 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         baseSelf = b.self;
       }
       for (const f of fields) {
+        if (
+          declIdx !== undefined &&
+          memberOrigin.has(f.name) &&
+          memberOrigin.get(f.name)! !== declIdx
+        ) {
+          this.mergeExistingField(i, t, f.name, f, node);
+          continue;
+        }
         this.noteMember(i, t, inherited, f.name, node, false, false);
         let r = this.host.tables.typing.rec(t);
         r.fields.push(copyField(f));
         this.host.tables.typing.setRec(t, r);
         inherited.add(f.name);
+        if (declIdx !== undefined) memberOrigin.set(f.name, declIdx);
       }
       for (const m of methods) {
         const name = m.name;
+        if (
+          declIdx !== undefined &&
+          memberOrigin.has(name) &&
+          memberOrigin.get(name)! !== declIdx
+        ) {
+          this.mergeExistingMethod(i, t, name, m, node);
+          continue;
+        }
         this.noteMember(i, t, inherited, name, node, false, false);
         let r = this.host.tables.typing.rec(t);
         r.methods.push(copyMethod(m));
         this.host.tables.typing.setRec(t, r);
         inherited.add(name);
+        if (declIdx !== undefined) memberOrigin.set(name, declIdx);
       }
       if (baseSelf !== undefined)
-        this.inheritStatics(i, t, statics, baseSelf, node);
+        this.inheritStatics(
+          i,
+          t,
+          statics,
+          baseSelf,
+          node,
+          declIdx,
+          staticOrigin,
+        );
     }
     for (const m of i.members) {
+      const declIdx = origins === undefined ? undefined : origins.get(m.id);
       // A package's member Fish can't type is refused only where a program uses it.
       if (i.js === undefined) {
-        this.addMember(i, t, inherited, m);
+        this.addMember(
+          i,
+          t,
+          inherited,
+          m,
+          declIdx,
+          memberOrigin,
+          staticOrigin,
+        );
         continue;
       }
       try {
-        this.addMember(i, t, inherited, m);
+        this.addMember(
+          i,
+          t,
+          inherited,
+          m,
+          declIdx,
+          memberOrigin,
+          staticOrigin,
+        );
       } catch (e) {
         if (!(e instanceof CompileError)) throw e;
         // A member without a name, as an index or call signature, is never reached by one, but
@@ -3155,6 +3265,127 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       }
     }
     return t;
+  }
+
+  // Checks an incoming field from a merged interface declaration against an already-declared
+  // member of the same name from an earlier declaration.
+  /** @throws {CompileError} */
+  private mergeExistingField<S extends Span>(
+    this: Mut<this>,
+    i: Ref<Interface>,
+    t: InterfaceType,
+    name: string,
+    incoming: Ref<Field>,
+    at: Ref<S>,
+  ): void {
+    const r = this.host.tables.typing.rec(t);
+    for (const prev of r.fields) {
+      if (prev.name !== name) continue;
+      if (sameField(this.host.tables.typing, prev, incoming)) return;
+      throw catalogued(
+        "E0402",
+        "resolve.interfaceMergeMemberConflict",
+        [
+          name,
+          i.name,
+          showField(this.host.tables.typing, prev),
+          showField(this.host.tables.typing, incoming),
+        ],
+        at.start,
+        at.end,
+      );
+    }
+    for (const prev of r.methods) {
+      if (prev.name !== name) continue;
+      throw catalogued(
+        "E0402",
+        "resolve.interfaceMergeMemberConflict",
+        [
+          name,
+          i.name,
+          showMethod(this.host.tables.typing, prev),
+          showField(this.host.tables.typing, incoming),
+        ],
+        at.start,
+        at.end,
+      );
+    }
+  }
+
+  // Checks an incoming method from a merged interface declaration against an already-declared
+  // member of the same name from an earlier declaration.
+  /** @throws {CompileError} */
+  private mergeExistingMethod<S extends Span>(
+    this: Mut<this>,
+    i: Ref<Interface>,
+    t: InterfaceType,
+    name: string,
+    incoming: Ref<Method>,
+    at: Ref<S>,
+  ): void {
+    const r = this.host.tables.typing.rec(t);
+    for (const prev of r.methods) {
+      if (prev.name !== name) continue;
+      if (sameMethod(this.host.tables.typing, prev, incoming)) return;
+      throw catalogued(
+        "E0402",
+        "resolve.interfaceMergeMemberConflict",
+        [
+          name,
+          i.name,
+          showMethod(this.host.tables.typing, prev),
+          showMethod(this.host.tables.typing, incoming),
+        ],
+        at.start,
+        at.end,
+      );
+    }
+    for (const prev of r.fields) {
+      if (prev.name !== name) continue;
+      throw catalogued(
+        "E0402",
+        "resolve.interfaceMergeMemberConflict",
+        [
+          name,
+          i.name,
+          showField(this.host.tables.typing, prev),
+          showMethod(this.host.tables.typing, incoming),
+        ],
+        at.start,
+        at.end,
+      );
+    }
+  }
+
+  // Checks an incoming static method from a merged interface declaration against an
+  // already-declared static of the same name from an earlier declaration.
+  /** @throws {CompileError} */
+  private mergeExistingStatic<S extends Span>(
+    this: Mut<this>,
+    i: Ref<Interface>,
+    t: InterfaceType,
+    name: string,
+    incoming: Ref<Method>,
+    at: Ref<S>,
+  ): void {
+    const statics = this.host.tables.typing.rec(t).statics;
+    if (statics === undefined) return;
+    for (const prev of statics) {
+      if (prev.name !== name) continue;
+      if (sameMethod(this.host.tables.typing, prev, incoming)) return;
+      throw catalogued(
+        "E0402",
+        "resolve.interfaceMergeStaticConflict",
+        [
+          name,
+          i.name,
+          showMethod(this.host.tables.typing, prev),
+          showMethod(this.host.tables.typing, incoming),
+        ],
+        at.start,
+        at.end,
+      );
+    }
   }
 
   // Records a member an interface declares or inherits, written at `at`: an interface may
@@ -3223,9 +3454,12 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     t: InterfaceType,
     inherited: Mut<Set<string>>,
     m: Ref<TypeMember>,
+    declIdx: usize | undefined,
+    memberOrigin: Mut<Map<string, usize>>,
+    staticOrigin: Mut<Map<string, usize>>,
   ): void {
     if (m.kind === "method" && m.static === true) {
-      this.addStatic(i, t, m);
+      this.addStatic(i, t, m, declIdx, staticOrigin);
       return;
     }
     if (m.kind === "method") {
@@ -3240,7 +3474,12 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
           m.start,
           m.end,
         );
-      this.noteMember(i, t, inherited, m.name, m, true, m.optional);
+      const fromOther =
+        declIdx !== undefined &&
+        memberOrigin.has(m.name) &&
+        memberOrigin.get(m.name)! !== declIdx;
+      if (!fromOther)
+        this.noteMember(i, t, inherited, m.name, m, true, m.optional);
       const self = m.params.length > 0 && isThisParam(m.params[0]!);
       const rest = restLast(m.params);
       if (rest && m.typeParams.length > 0)
@@ -3332,19 +3571,33 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         for (const x of own.values()) placeholdersOwn.push(x);
         method.generic = { names, node, scope: around, own: placeholdersOwn };
       }
+      if (fromOther) {
+        this.mergeExistingMethod(i, t, m.name, method, m);
+        return;
+      }
       let r = this.host.tables.typing.rec(t);
       r.methods.push(method);
       this.host.tables.typing.setRec(t, r);
+      if (declIdx !== undefined) memberOrigin.set(m.name, declIdx);
     } else {
       const f =
         m.kind === "get" || m.kind === "set"
           ? this.member(getterAsField(m))
           : this.member(m);
       const name = f.name;
+      if (
+        declIdx !== undefined &&
+        memberOrigin.has(name) &&
+        memberOrigin.get(name)! !== declIdx
+      ) {
+        this.mergeExistingField(i, t, name, f, m);
+        return;
+      }
       this.noteMember(i, t, inherited, name, m, false, false);
       let r = this.host.tables.typing.rec(t);
       r.fields.push(f);
       this.host.tables.typing.setRec(t, r);
+      if (declIdx !== undefined) memberOrigin.set(name, declIdx);
     }
   }
 
@@ -3367,6 +3620,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     i: Ref<Interface>,
     t: InterfaceType,
     m: Ref<Extract<TypeMember, { kind: "method" }>>,
+    declIdx: usize | undefined,
+    staticOrigin: Mut<Map<string, usize>>,
   ): void {
     if (typeof m.name !== "string") throw symbolKey(m.name);
     const name = m.name;
@@ -3390,8 +3645,16 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         m.start,
         m.end,
       );
+    const fromOther =
+      declIdx !== undefined &&
+      staticOrigin.has(name) &&
+      staticOrigin.get(name)! !== declIdx;
     const declared = this.host.tables.typing.rec(t).statics;
-    if (declared !== undefined && declared.some((x) => x.name === name))
+    if (
+      !fromOther &&
+      declared !== undefined &&
+      declared.some((x) => x.name === name)
+    )
       throw catalogued(
         "E0402",
         "resolve.interfaceDuplicateStatic",
@@ -3435,12 +3698,17 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (throws !== undefined) method.throws = throws;
     const least = leastMethodArgs(m.params, 0);
     if (least !== undefined) method.least = least;
+    if (fromOther) {
+      this.mergeExistingStatic(i, t, name, method, m);
+      return;
+    }
     let r = this.host.tables.typing.rec(t);
     let statics: Method[] =
       r.statics !== undefined ? r.statics.map((x) => copyMethod(x)) : [];
     statics.push(method);
     r.statics = statics;
     this.host.tables.typing.setRec(t, r);
+    if (declIdx !== undefined) staticOrigin.set(name, declIdx);
   }
 
   // The static members a base interface declares, `this` in them now standing for what satisfies
@@ -3453,21 +3721,12 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     from: Ref<Method[]>,
     base: ParamType,
     at: Ref<S>,
+    declIdx: usize | undefined,
+    staticOrigin: Mut<Map<string, usize>>,
   ): void {
     let swap = new TypeMap<Type, Type>();
     swap.set(base, this.selfOf(t));
-    let r = this.host.tables.typing.rec(t);
-    let statics: Method[] =
-      r.statics !== undefined ? r.statics.map((x) => copyMethod(x)) : [];
     for (const m of from) {
-      if (statics.some((x) => x.name === m.name))
-        throw catalogued(
-          "E0402",
-          "resolve.interfaceDuplicateStatic",
-          [m.name, i.name],
-          at.start,
-          at.end,
-        );
       let method: Method = {
         name: m.name,
         params: m.params.map((p) => this.host.tables.typing.replaced(p, swap)),
@@ -3476,11 +3735,30 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (m.throws !== undefined)
         method.throws = this.host.tables.typing.replaced(m.throws, swap);
       if (m.least !== undefined) method.least = m.least;
+      if (
+        declIdx !== undefined &&
+        staticOrigin.has(m.name) &&
+        staticOrigin.get(m.name)! !== declIdx
+      ) {
+        this.mergeExistingStatic(i, t, m.name, method, at);
+        continue;
+      }
+      let r = this.host.tables.typing.rec(t);
+      let statics: Method[] =
+        r.statics !== undefined ? r.statics.map((x) => copyMethod(x)) : [];
+      if (statics.some((x) => x.name === m.name))
+        throw catalogued(
+          "E0402",
+          "resolve.interfaceDuplicateStatic",
+          [m.name, i.name],
+          at.start,
+          at.end,
+        );
       statics.push(method);
+      r.statics = statics;
+      this.host.tables.typing.setRec(t, r);
+      if (declIdx !== undefined) staticOrigin.set(m.name, declIdx);
     }
-    r = this.host.tables.typing.rec(t);
-    r.statics = statics;
-    this.host.tables.typing.setRec(t, r);
   }
 
   // An alias met again while its own type is made leads back to itself: that is where the
@@ -5344,4 +5622,82 @@ export function withDefaults<R extends BoundResolver>(
     scope.set(params[i]!.name, out[i]!);
   }
   return out;
+}
+
+function sameField(
+  typing: Mut<Typing>,
+  a: Ref<Field>,
+  b: Ref<Field>,
+): boolean {
+  return (
+    same(typing, a.type, b.type) &&
+    a.optional === b.optional &&
+    (a.readonly === true) === (b.readonly === true)
+  );
+}
+
+function showField(typing: Mut<Typing>, f: Ref<Field>): string {
+  let s = typing.show(f.type);
+  if (f.readonly === true) s = `readonly ${s}`;
+  if (f.optional !== undefined) s = `${s} (optional)`;
+  return s;
+}
+
+function sameMethod(
+  typing: Mut<Typing>,
+  a: Ref<Method>,
+  b: Ref<Method>,
+): boolean {
+  if (
+    a.params.length !== b.params.length ||
+    (a.mutable === true) !== (b.mutable === true) ||
+    (a.owned === true) !== (b.owned === true) ||
+    (a.omittable === true) !== (b.omittable === true) ||
+    (a.rest === true) !== (b.rest === true) ||
+    a.least !== b.least ||
+    (a.throws === undefined) !== (b.throws === undefined) ||
+    (a.generic === undefined) !== (b.generic === undefined)
+  )
+    return false;
+  let swap: TypeMap<Type, Type> | undefined = undefined;
+  if (a.generic !== undefined && b.generic !== undefined) {
+    if (a.generic.names.length !== b.generic.names.length) return false;
+    let map = new TypeMap<Type, Type>();
+    for (let k: usize = 0; k < a.generic.own.length; k++)
+      map.set(b.generic.own[k]!, a.generic.own[k]!);
+    swap = map;
+  }
+  for (let k: usize = 0; k < a.params.length; k++) {
+    const bp =
+      swap !== undefined
+        ? typing.replaced(b.params[k]!, swap)
+        : b.params[k]!;
+    if (!same(typing, a.params[k]!, bp)) return false;
+  }
+  const br =
+    swap !== undefined ? typing.replaced(b.returns, swap) : b.returns;
+  if (!same(typing, a.returns, br)) return false;
+  if (a.throws !== undefined && b.throws !== undefined) {
+    const bt =
+      swap !== undefined ? typing.replaced(b.throws, swap) : b.throws;
+    if (!same(typing, a.throws, bt)) return false;
+  }
+  return true;
+}
+
+function showMethod(typing: Mut<Typing>, m: Ref<Method>): string {
+  let parts: string[] = [];
+  if (m.mutable === true) parts.push("this: Mut<this>");
+  else if (m.owned === true) parts.push("this: Own<this>");
+  for (let k: usize = 0; k < m.params.length; k++) {
+    const p = typing.show(m.params[k]!);
+    const isRest = m.rest === true && k + 1 === m.params.length;
+    parts.push(isRest ? `...${p}` : p);
+  }
+  const gen =
+    m.generic !== undefined ? `<${m.generic.names.join(", ")}>` : "";
+  const opt = m.omittable === true ? "?" : "";
+  const thr =
+    m.throws !== undefined ? ` throws ${typing.show(m.throws)}` : "";
+  return `${opt}${gen}(${parts.join(", ")}) => ${typing.show(m.returns)}${thr}`;
 }
