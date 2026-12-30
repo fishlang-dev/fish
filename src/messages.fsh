@@ -329,6 +329,8 @@ export const ENGLISH: Record<string, string> = {
   "expr.changeRc":
     "cannot {0} '{1}' because '{2}' is an 'Rc', whose value every clone of it reads; change it inside '{2}.update(...)'",
   "expr.changeReadOnly": "cannot {0} '{1}' because it is a read-only property",
+  "expr.changeReadOnlyValue":
+    "cannot {0} '{1}' because '{2}' is read-only",
   "expr.changeShared":
     "cannot {0} '{1}' because '{2}' is shared between threads; change it inside '{2}.update(...)'",
   "expr.changeHeldAs":
@@ -1067,12 +1069,14 @@ export const ENGLISH: Record<string, string> = {
     "'Object.assign' writes into its target as a statement of its own and gives no value; to build a new object, use a spread, as in '{ ...a, ...b }'",
   "expr.objectAssignWidens":
     "'Object.assign' would write a '{1}' into the field '{0}', which holds '{2}'; a field's type doesn't widen, so build a new object with a spread instead",
+  "expr.objectFixedShape":
+    "'Object.{0}' isn't supported; Fish objects already have a fixed shape while compiling, and 'Object.freeze' makes a value deeply read-only",
   "expr.objectHasOwnArgs":
     "'Object.hasOwn' takes the object and the key to look for",
   "expr.objectIsIdentity":
     "'Object.is' compares by identity, which Fish's values don't have; compare '{0}' by value with '==='",
   "expr.objectNoStatic":
-    "'Object' has no '{0}' yet; it has 'keys', 'values', 'entries', 'fromEntries', 'assign', 'is', 'hasOwn' and 'groupBy'",
+    "'Object' has no '{0}' yet; it has 'keys', 'values', 'entries', 'fromEntries', 'assign', 'is', 'hasOwn', 'groupBy', 'freeze' and 'isFrozen'",
   "expr.objectReadArgs": "'Object.{0}' takes the object to read",
   "expr.objectReadEmpty":
     "'{0}' has no fields, so 'Object.{1}' would give an array of nothing",
