@@ -1667,7 +1667,7 @@ test(
     assert(sweep.code === 1, `sweep failed as expected:\n${shown(sweep)}`);
     assert(
       sweep.out.includes(
-        'reproduce: fishc test --sim --seed 7 "seeded race"\n',
+        "reproduce: fishc test --sim --seed 7 'seeded race'\n",
       ),
       `missing reproduce command:\n${shown(sweep)}`,
     );
@@ -1693,7 +1693,7 @@ test(
     assert(
       rerunFail.out.includes("FAIL src/main.fsh > seeded race (seed 7)\n") &&
         rerunFail.out.includes(
-          'reproduce: fishc test --sim --seed 7 "seeded race"\n',
+          "reproduce: fishc test --sim --seed 7 'seeded race'\n",
         ) &&
         !rerunFail.out.includes("src/main.fsh > good"),
       `--failed rerun output:\n${shown(rerunFail)}`,

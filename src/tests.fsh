@@ -2061,9 +2061,11 @@ function outcome(
   };
 }
 
-// The command that reproduces a simulation failure for `name` under `seed`.
+// The command that reproduces a simulation failure for `name` under `seed`, using POSIX
+// single-quote escaping so shell metacharacters in `name` cannot expand or execute.
 export function simReproduceCommand(seed: u64, name: string): string {
-  return `fishc test --sim --seed ${seed} ${JSON.stringify(name)}`;
+  const quoted = `'${name.replaceAll("'", "'\\''")}'`;
+  return `fishc test --sim --seed ${seed} ${quoted}`;
 }
 
 // Runs each of `tests` in the program `binary`, as many at once as `options.jobs`, starting them in

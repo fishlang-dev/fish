@@ -94,17 +94,20 @@ test("test cache reads legacy failed entries without seeds and round-trips saved
   }
 });
 
-test("simReproduceCommand formats exact fishc test --sim --seed command", () => {
+test("simReproduceCommand formats exact fishc test --sim --seed command with safe shell quoting", () => {
   same(
     simReproduceCommand(7 as u64, "concurrent order race"),
-    'fishc test --sim --seed 7 "concurrent order race"',
+    "fishc test --sim --seed 7 'concurrent order race'",
     "basic reproduce command",
   );
   const maxU64: u64 = (1844674407370955161 as u64) * (10 as u64) + (5 as u64);
   same(
-    simReproduceCommand(maxU64, 'handles "quotes"'),
-    'fishc test --sim --seed 18446744073709551615 "handles \\"quotes\\""',
-    "quoted name and u64 max seed",
+    simReproduceCommand(
+      maxU64,
+      "handles $HOME, `id`, $(uname) and 'quotes'",
+    ),
+    "fishc test --sim --seed 18446744073709551615 'handles $HOME, `id`, $(uname) and '\\''quotes'\\'''",
+    "shell metacharacters and single quotes",
   );
 });
 
