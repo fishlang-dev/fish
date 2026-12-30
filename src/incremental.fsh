@@ -9,7 +9,7 @@ import type { InstanceId } from "./arenas.fsh";
 import { walkWhile, type NodeSet } from "./nodes.fsh";
 import { benchOf } from "./benches.fsh";
 import { fuzzOf } from "./fuzz.fsh";
-import { groupOf, hookOf, testOf } from "./tests.fsh";
+import { groupOf, hasNodeTest, hookOf, testOf } from "./tests.fsh";
 import type { Emitted } from "./emit.fsh";
 
 // What `fishc watch` keeps from one build for the next: the checked program, what its checker held
@@ -114,14 +114,15 @@ export function reloaded(
       kept.loaded.sources,
       u,
     );
+  const nodeTest = hasNodeTest(parsed.statements);
   let statements: Stmt[] = [];
   parsed.statements.reverse();
   while (parsed.statements.length > 0) {
     const s = parsed.statements.pop()!;
     if (
-      !groupOf(s) &&
+      !groupOf(s, nodeTest) &&
       testOf(s) === undefined &&
-      hookOf(s) === undefined &&
+      hookOf(s, nodeTest) === undefined &&
       fuzzOf(s) === undefined &&
       benchOf(s) === undefined
     )

@@ -2411,3 +2411,111 @@ test("async test", async () => {
   },
   { timeout: 60_000 },
 );
+
+test(
+  "node:test imports resolve to Fish's test runner",
+  () => {
+    const root = scratch("fish-test-node-");
+    const dir = pkg(root, "nodetest", [
+      [
+        "src/math.test.fsh",
+        `import {
+  test,
+  it,
+  describe,
+  suite,
+  before,
+  after,
+  beforeEach,
+  afterEach,
+} from "node:test";
+import assert from "node:assert";
+
+let log: string[] = [];
+
+describe("math", () => {
+  before(() => {
+    log.push("before");
+  });
+  beforeEach(() => {
+    log.push("beforeEach");
+  });
+  afterEach(() => {
+    log.push("afterEach");
+  });
+  after(() => {
+    log.push("after");
+  });
+
+  test("adds", () => {
+    assert.strictEqual(1 + 2, 3);
+    assert.deepStrictEqual(log, ["before", "beforeEach"]);
+  });
+
+  it("subtracts", () => {
+    assert.strictEqual(5 - 2, 3);
+  });
+
+  test.skip("skipped", () => {
+    assert.strictEqual(1, 2);
+  });
+
+  test.each([
+    [2, 3, 5],
+    [4, 5, 9],
+  ])("%d + %d = %d", (a: i64, b: i64, sum: i64) => {
+    assert.strictEqual(a + b, sum);
+  });
+});
+
+suite("extra", () => {
+  it("multiplies", () => {
+    assert.strictEqual(2 * 3, 6);
+  });
+});
+
+test("async test", async () => {
+  await sleep(1);
+  assert.strictEqual("ok", "ok");
+});
+`,
+      ],
+      [
+        "src/default.test.fsh",
+        `import test from "node:test";
+import assert from "node:assert";
+
+test("default import", () => {
+  assert.strictEqual(2 + 2, 4);
+});
+`,
+      ],
+    ]);
+    for (const file of ["src/math.test.fsh", "src/default.test.fsh"]) {
+      const checked = spawnSync(fishcPath(), ["check", file], { cwd: dir });
+      same(checked.status ?? -1, 0, `fishc check ${file}:\n${text(checked.stderr)}`);
+      same(text(checked.stderr), "", `fishc check ${file} emits no warnings`);
+    }
+    const ran = fishcTest(dir, []);
+    equal(
+      ran,
+      {
+        code: 0,
+        out:
+          "ok src/default.test.fsh > default import\n" +
+          "ok src/math.test.fsh > math adds\n" +
+          "ok src/math.test.fsh > math subtracts\n" +
+          "skip src/math.test.fsh > math skipped\n" +
+          "ok src/math.test.fsh > math 2 + 3 = 5\n" +
+          "ok src/math.test.fsh > math 4 + 5 = 9\n" +
+          "ok src/math.test.fsh > extra multiplies\n" +
+          "ok src/math.test.fsh > async test\n" +
+          "7 passed, 0 failed, 1 skipped\n",
+        err: "",
+      },
+      "node:test suite",
+    );
+    removed(root);
+  },
+  { timeout: 60_000 },
+);
