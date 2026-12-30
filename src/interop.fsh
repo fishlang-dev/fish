@@ -3683,7 +3683,12 @@ export class Interop<C extends Context> {
         : r.kind === "dyn"
           ? this.typing().promiseElement(r.of)!
           : "void";
-    const throws: Type | undefined = r.kind === "future" ? r.throws : undefined;
+    const throws: Type | undefined =
+      r.kind === "future"
+        ? r.throws
+        : r.kind === "dyn"
+          ? this.typing().promiseThrows(receiver)
+          : undefined;
     if (name === "catch" && throws === undefined)
       throw new CompileError(
         "E0603",

@@ -253,3 +253,104 @@ async function give(n: i64): Promise<i64> { return n; }
 async function main(): Promise<void> {
   give(1).then((v) => v * 2);
 }
+// case: promise_boxed_throwing_chain
+// expect: 4
+// expect: 5
+// expect: cleaned
+// expect: caught bad
+class Boom {
+  message: string;
+  constructor(m: string) { this.message = m; }
+}
+async function fail(msg: string): Promise<i64> throws Boom {
+  await sleep(1);
+  throw new Boom(msg);
+}
+async function main(): Promise<void> {
+  const loader: (msg: string) => Promise<i64> throws Boom = fail;
+  const a = await loader("boom").catch((e) => e.message.length as i64);
+  console.log(a);
+  const b = await loader("hello").then((v) => v * 2, (e) => e.message.length as i64);
+  console.log(b);
+  try {
+    const c = await loader("bad").finally(() => { console.log("cleaned"); });
+    console.log(c);
+  } catch (e) {
+    console.log("caught", e.message);
+  }
+}
+// case: promise_catch_void_explicit_return_error
+// error: type 'void' is not assignable to return type 'i64'
+class Boom {
+  message: string;
+  constructor(m: string) { this.message = m; }
+}
+async function fail(msg: string): Promise<i64> throws Boom {
+  await sleep(1);
+  throw new Boom(msg);
+}
+async function main(): Promise<void> {
+  const a = await fail("oops").catch((e) => {
+    console.log(e.message);
+    return;
+  });
+  console.log(a);
+}
+// case: promise_then_void_explicit_return
+// expect: logged 5
+// expect: caught-void oops
+class Boom {
+  message: string;
+  constructor(m: string) { this.message = m; }
+}
+async function give(n: i64): Promise<i64> {
+  await sleep(1);
+  return n;
+}
+async function failVoid(msg: string): Promise<void> throws Boom {
+  await sleep(1);
+  throw new Boom(msg);
+}
+async function main(): Promise<void> {
+  await give(5).then((v) => {
+    console.log("logged", v);
+    return;
+  });
+  await failVoid("oops").catch((e) => {
+    console.log("caught-void", e.message);
+    return;
+  });
+}
+// case: promise_finally_move_only_closure
+// expect: consumed token-ok
+// expect: 10
+// expect: consumed token-err
+// expect: err boom
+class Boom {
+  message: string;
+  constructor(m: string) { this.message = m; }
+}
+class Token {
+  label: string;
+  constructor(l: string) { this.label = l; }
+}
+function consume(t: Token): void {
+  console.log("consumed", t.label);
+}
+async function maybe(n: i64): Promise<i64> throws Boom {
+  await sleep(1);
+  if (n < 0) throw new Boom("boom");
+  return n;
+}
+async function main(): Promise<void> throws Boom {
+  const t1 = new Token("token-ok");
+  const a = await maybe(10).finally(() => { consume(t1); });
+  console.log(a);
+  const t2 = new Token("token-err");
+  try {
+    const b = await maybe(-1).finally(() => { consume(t2); });
+    console.log(b);
+  } catch (e) {
+    console.log("err", e.message);
+  }
+}

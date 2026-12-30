@@ -1,4 +1,4 @@
-import { alwaysReturns } from "./flow.fsh";
+import { alwaysThrows } from "./flow.fsh";
 import { inherited, instantiated, selfTyped } from "./classes.fsh";
 import { catalogued, CompileError, named } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -3100,15 +3100,15 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     return undefined;
   }
 
-  // Whether a call's callee always exits by throwing or returning, used when a void-inferred
-  // callback in `.catch` / `.then` only throws.
+  // Whether a call's callee always diverges (throws/panics/loops forever without returning),
+  // used when a void-inferred callback in `.catch` / `.then` only throws.
   private neverReturnsCall(this: Mut<this>, arg: Ref<Expr>): boolean {
     const targetId = this.host.calls().get(arg);
     if (targetId === undefined) return false;
     const body = this.host.cx.tables.arenas.bodyOf(
       this.host.cx.tables.arenas.instanceOf(targetId).body,
     );
-    return alwaysReturns(
+    return alwaysThrows(
       this.host.cx.tables.arenas.treeOf(body.tree),
       this.host.cx.broken,
       this.host.cx.continued,
