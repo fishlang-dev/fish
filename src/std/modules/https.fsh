@@ -79,7 +79,15 @@ export class Agent {
   options: AgentOptions;
   #destroyed: Atomic<i64>;
 
-  constructor(options: AgentOptions = {}) {
+  constructor(options: AgentOptions = {}) throws TypeError {
+    if (options.servername !== null && options.servername!.length > 0) {
+      throw new TypeError("https.Agent servername override is not supported");
+    }
+    if (options.passphrase !== null && options.passphrase!.length > 0) {
+      throw new TypeError(
+        "https.Agent encrypted private key passphrase is not supported",
+      );
+    }
     this.protocol = "https:";
     this.defaultPort = 443;
     this.keepAlive = options.keepAlive ?? false;
@@ -96,7 +104,33 @@ export class Agent {
   }
 }
 
-export const globalAgent: Agent = new Agent({ keepAlive: true });
+function __httpsMakeGlobalAgent(): Agent {
+  try {
+    return new Agent({ keepAlive: true });
+  } catch (e) {
+    panic(e.message);
+  }
+}
+
+export const globalAgent: Agent = __httpsMakeGlobalAgent();
+
+function __httpsValidateServerOptions(
+  options: Ref<HttpsServerOptions>,
+): void throws TypeError {
+  if (options.requestCert === true) {
+    throw new TypeError(
+      "https server requestCert (client certificate verification) is not supported",
+    );
+  }
+  if (
+    (options.pass !== null && options.pass!.length > 0) ||
+    (options.passphrase !== null && options.passphrase!.length > 0)
+  ) {
+    throw new TypeError(
+      "https server encrypted private key passphrase is not supported",
+    );
+  }
+}
 
 function __httpsPemOf(input: Ref<string | u8[] | null>): string {
   if (input === null) return "";
@@ -158,6 +192,7 @@ export class Server {
   #idleTimeout: i64;
 
   constructor(options: HttpsServerOptions) throws TypeError {
+    __httpsValidateServerOptions(options);
     const cert = __httpsPemOf(options.cert);
     const key = __httpsPemOf(options.key);
     if (cert.length === 0 || key.length === 0) {
@@ -239,6 +274,7 @@ export class Server {
 
   // Updates the server's TLS certificate and private key, reloading live if listening.
   setSecureContext(options: HttpsServerOptions): void throws TypeError | IoError {
+    __httpsValidateServerOptions(options);
     const cert = __httpsPemOf(options.cert);
     const key = __httpsPemOf(options.key);
     if (cert.length === 0 || key.length === 0) {
@@ -354,15 +390,18 @@ export class Server {
     if (this.#idleTimeout > 0) serveOpts.idleTimeout = this.#idleTimeout;
 
     const handlerLive = live.clone();
-    const server = await serve(serveOpts, async (req: Request) => {
-      return await __httpsAnswer(handlerLive.clone(), req);
-    });
-    await server.finished;
-    live.listening.store(0);
-    live.port.store(0);
-    live.tlsListener.update((list) => {
-      list.pop();
-    });
+    try {
+      const server = await serve(serveOpts, async (req: Request) => {
+        return await __httpsAnswer(handlerLive.clone(), req);
+      });
+      await server.finished;
+    } finally {
+      live.listening.store(0);
+      live.port.store(0);
+      live.tlsListener.update((list) => {
+        list.pop();
+      });
+    }
     const closeCbs = live.closeListeners.update((list): (() => void)[] => {
       let out: (() => void)[] = [];
       for (let i: usize = 0; i < list.length; i++) out.push(list[i].clone());
@@ -504,7 +543,6 @@ type __httpsClientDraft = {
   cert: string;
   key: string;
   rejectUnauthorized: boolean;
-  servername: string;
   keepalive: boolean;
   ended: boolean;
   destroyed: boolean;
@@ -717,7 +755,6 @@ async function __httpsSend(
     cert: d.cert.clone(),
     key: d.key.clone(),
     rejectUnauthorized: d.rejectUnauthorized,
-    servername: d.servername.clone(),
     keepalive: d.keepalive,
   }));
   let headers = new Headers();
@@ -910,21 +947,36 @@ export function request(
   let agentCert = "";
   let agentKey = "";
   let agentReject: boolean | null = null;
-  let agentServername = "";
   let agentTimeout: i64 = 0;
   let keepalive = true;
+
+  if (opts.servername !== null && opts.servername!.length > 0) {
+    throw new TypeError("https.request servername override is not supported");
+  }
+  if (opts.passphrase !== null && opts.passphrase!.length > 0) {
+    throw new TypeError(
+      "https.request encrypted private key passphrase is not supported",
+    );
+  }
 
   if (opts.agent !== null) {
     const a = opts.agent!;
     if (typeof a === "boolean") {
       keepalive = a;
     } else {
+      if (a.options.servername !== null && a.options.servername!.length > 0) {
+        throw new TypeError("https.request servername override is not supported");
+      }
+      if (a.options.passphrase !== null && a.options.passphrase!.length > 0) {
+        throw new TypeError(
+          "https.request encrypted private key passphrase is not supported",
+        );
+      }
       keepalive = a.keepAlive;
       agentCa = __httpsPemOf(a.options.ca);
       agentCert = __httpsPemOf(a.options.cert);
       agentKey = __httpsPemOf(a.options.key);
       agentReject = a.options.rejectUnauthorized;
-      agentServername = a.options.servername ?? "";
       agentTimeout = a.timeout;
     }
   }
@@ -941,8 +993,6 @@ export function request(
       : agentReject !== null
         ? agentReject!
         : true;
-  const servername =
-    opts.servername !== null ? opts.servername! : agentServername;
   const timeout =
     opts.timeout !== null ? opts.timeout! : agentTimeout;
 
@@ -962,7 +1012,6 @@ export function request(
       cert: cert,
       key: key,
       rejectUnauthorized: rejectUnauthorized,
-      servername: servername,
       keepalive: keepalive,
       ended: false,
       destroyed: false,

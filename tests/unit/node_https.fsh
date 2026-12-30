@@ -80,18 +80,111 @@ test("Agent and globalAgent defaults", () => {
   same(String(globalAgent.defaultPort), "443", "globalAgent defaultPort");
   assert(globalAgent.keepAlive, "globalAgent keepAlive default");
 
-  const custom = new Agent({
-    keepAlive: false,
-    maxSockets: 16,
-    timeout: 5000,
-    rejectUnauthorized: true,
-  });
-  same(custom.protocol, "https:", "Agent protocol");
-  same(String(custom.defaultPort), "443", "Agent defaultPort");
-  assert(!custom.keepAlive, "Agent keepAlive false");
-  same(String(custom.maxSockets), "16", "Agent maxSockets");
-  same(String(custom.timeout), "5000", "Agent timeout");
-  custom.destroy();
+  try {
+    const custom = new Agent({
+      keepAlive: false,
+      maxSockets: 16,
+      timeout: 5000,
+      rejectUnauthorized: true,
+    });
+    same(custom.protocol, "https:", "Agent protocol");
+    same(String(custom.defaultPort), "443", "Agent defaultPort");
+    assert(!custom.keepAlive, "Agent keepAlive false");
+    same(String(custom.maxSockets), "16", "Agent maxSockets");
+    same(String(custom.timeout), "5000", "Agent timeout");
+    custom.destroy();
+  } catch (e) {
+    assert(false, "new Agent threw unexpectedly: " + e.message);
+  }
+});
+
+test("unsupported TLS security options fail closed with TypeError", () => {
+  const cert = tlsFixture("server.pem");
+  const key = tlsFixture("server-key.pem");
+
+  let reqCertThrew = false;
+  try {
+    const _s = createServer({ key: key, cert: cert, requestCert: true });
+  } catch (e) {
+    reqCertThrew = e instanceof TypeError;
+  }
+  assert(reqCertThrew, "createServer with requestCert: true must throw TypeError");
+
+  let passThrew = false;
+  try {
+    const _s = createServer({ key: key, cert: cert, pass: "secret" });
+  } catch (e) {
+    passThrew = e instanceof TypeError;
+  }
+  assert(passThrew, "createServer with pass must throw TypeError");
+
+  let passphraseThrew = false;
+  try {
+    const _s = createServer({ key: key, cert: cert, passphrase: "secret" });
+  } catch (e) {
+    passphraseThrew = e instanceof TypeError;
+  }
+  assert(passphraseThrew, "createServer with passphrase must throw TypeError");
+
+  let setCtxReqCertThrew = false;
+  let setCtxPassThrew = false;
+  try {
+    const s = createServer({ key: key, cert: cert });
+    try {
+      s.setSecureContext({ key: key, cert: cert, requestCert: true });
+    } catch (e) {
+      setCtxReqCertThrew = e instanceof TypeError;
+    }
+    try {
+      s.setSecureContext({ key: key, cert: cert, passphrase: "secret" });
+    } catch (e) {
+      setCtxPassThrew = e instanceof TypeError;
+    }
+  } catch (e) {
+    assert(false, "createServer failed unexpectedly: " + e.message);
+  }
+  assert(
+    setCtxReqCertThrew,
+    "setSecureContext with requestCert: true must throw TypeError",
+  );
+  assert(
+    setCtxPassThrew,
+    "setSecureContext with passphrase must throw TypeError",
+  );
+
+  let agentServernameThrew = false;
+  try {
+    const _a = new Agent({ servername: "other.example" });
+  } catch (e) {
+    agentServernameThrew = e instanceof TypeError;
+  }
+  assert(agentServernameThrew, "new Agent with servername must throw TypeError");
+
+  let agentPassphraseThrew = false;
+  try {
+    const _a = new Agent({ passphrase: "secret" });
+  } catch (e) {
+    agentPassphraseThrew = e instanceof TypeError;
+  }
+  assert(agentPassphraseThrew, "new Agent with passphrase must throw TypeError");
+
+  let reqServernameThrew = false;
+  try {
+    const _r = request("https://127.0.0.1:443/", {
+      servername: "other.example",
+    });
+  } catch (e) {
+    reqServernameThrew = e instanceof TypeError;
+  }
+  assert(reqServernameThrew, "request with servername must throw TypeError");
+
+  let reqPassphraseThrew = false;
+  try {
+    const _r = request("https://127.0.0.1:443/", { passphrase: "secret" });
+  } catch (e) {
+    reqPassphraseThrew = e instanceof TypeError;
+  }
+  assert(reqPassphraseThrew, "request with passphrase must throw TypeError");
 });
 
 test("createServer validates cert and key, and request validates headers", () => {
@@ -304,7 +397,18 @@ test(
       same(r4.headers["x-echo"] ?? "", "via-agent", "Agent GET header");
       same(await r4.text(), "hello https", "Agent GET body");
 
-      // 5. Bad TLS cert rejection when rejectUnauthorized is true (default) without CA
+      // 5. Bad TLS cert rejection when rejectUnauthorized is omitted (defaults to true) and when true
+      let rejectedDefault = false;
+      try {
+        const _r = await get(base + "/hello?a=1");
+      } catch (e) {
+        rejectedDefault = e instanceof IoError;
+      }
+      assert(
+        rejectedDefault,
+        "untrusted self-signed cert must be rejected by default when rejectUnauthorized is omitted",
+      );
+
       let rejected = false;
       try {
         const _r = await get(base + "/hello?a=1", {
