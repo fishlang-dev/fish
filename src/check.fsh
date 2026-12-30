@@ -9527,12 +9527,18 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const scope = this.cx.instancing().scopeOf(id);
     for (const p of this.cx.instancing().paramTypes(id, scope)) {
       const r = this.cx.recOf(p);
-      const error =
-        r?.kind === "param" && r.concrete !== undefined
-          ? this.cx.recOf(r.concrete)
-          : r;
+      const inner =
+        r?.kind === "param" && r.concrete !== undefined ? r.concrete : p;
+      const error = this.cx.recOf(inner);
       if (error?.kind === "future" && error.throws !== undefined)
         thrown.push(error.throws);
+      else if (error?.kind === "param" && error.bound !== undefined) {
+        const pt = this.cx.tables.typing.promiseThrows(error.bound);
+        if (pt !== undefined) thrown.push(pt);
+      } else {
+        const pt = this.cx.tables.typing.promiseThrows(inner);
+        if (pt !== undefined) thrown.push(pt);
+      }
     }
     return thrown.length === 0
       ? undefined

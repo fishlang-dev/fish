@@ -2,7 +2,7 @@
 // checks it against the expectations its comments state.
 //   fishc run tests/run.fsh -- [--fishc <path>] [--jobs <n>] [--list] [--wine <llvm-mingw>]
 //                               [--fail-fast] [--no-retry] [--slowest [<n>]] [--no-cache]
-//                               [--update] [--spec] [<pattern>]
+//                               [--update] [--spec] [--release] [<pattern>]
 //
 // Each program states its expectations in comments:
 //   // expect: <line>   the next line of stdout, in order
@@ -187,7 +187,7 @@ function nothing(): Outcome {
   return { failed: false, printed: "", warnings: [], notes: [], stdout: "", stderr: "", exitCode: 0, signal: "", timedOut: false };
 }
 
-async function outcome(fishc: string, tmp: string, p: Program, wine: string, cache: string): Promise<Outcome> {
+async function outcome(fishc: string, tmp: string, p: Program, wine: string, cache: string, release: boolean): Promise<Outcome> {
   const empty = nothing();
   const buildEnv = environment("NO_COLOR");
   try {
@@ -198,7 +198,7 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string, cac
     else {
       args = llvm ? [fishc, "build", basename(p.file), "--emit-llvm"] : [fishc, "build", basename(p.file), "-o", out];
       if (wine !== "") for (const a of ["--target", "x86_64-w64-windows-gnu", "--sysroot", wine]) args.push(a);
-      if (p.src.includes("// mode: release")) args.push("--release");
+      if (p.src.includes("// mode: release") || (release && !llvm)) args.push("--release");
       if (p.src.includes("// mode: overflow-checks")) args.push("--overflow-checks");
       if (p.src.includes("// mode: abort")) args.push("--panic=abort");
       if (p.src.includes("// mode: all-errors")) args.push("--all-errors");
@@ -360,7 +360,7 @@ function outcomeVerdict(p: Ref<Program>, run: Ref<Outcome>): string {
 }
 
 // `stop` is set once a program fails under `--fail-fast`, `started` counts the programs taken.
-type Queue = { programs: Program[]; next: Atomic<i64>; fishc: string; tmp: string; wine: string; cache: string; failFast: boolean; update: boolean; spec: boolean; stop: Atomic<i64>; started: Atomic<i64> };
+type Queue = { programs: Program[]; next: Atomic<i64>; fishc: string; tmp: string; wine: string; cache: string; failFast: boolean; update: boolean; spec: boolean; release: boolean; stop: Atomic<i64>; started: Atomic<i64> };
 
 // A program's place in the queue and how long it took, in milliseconds.
 type Timed = { at: i64; ms: f64 };
@@ -387,7 +387,7 @@ async function worker(q: shared<Queue>): Promise<Seen> {
     q.started.add(1);
     const p = q.programs[i as usize]!.clone();
     const began = performance.now();
-    const seen = await checked(q.fishc, q.tmp, p.clone(), q.wine, q.cache, q.spec);
+    const seen = await checked(q.fishc, q.tmp, p.clone(), q.wine, q.cache, q.spec, q.release);
     let why = seen.why;
     times.push({ at: i, ms: performance.now() - began });
     if (why !== "" && q.update && p.problem === "") {
@@ -423,7 +423,7 @@ function retryable(p: Ref<Program>): boolean {
   );
 }
 
-async function checked(fishc: string, tmp: string, p: Program, wine: string, cache: string, spec: boolean): Promise<Checked> {
+async function checked(fishc: string, tmp: string, p: Program, wine: string, cache: string, spec: boolean, release: boolean): Promise<Checked> {
   if (p.problem !== "") return { why: p.problem, run: nothing() };
   const mode = modeProblem(p.src);
   if (mode !== "") return { why: mode, run: nothing() };
@@ -433,13 +433,13 @@ async function checked(fishc: string, tmp: string, p: Program, wine: string, cac
   if (os !== "") return { why: os, run: nothing() };
   const allocs = allocsProblem(p.src);
   if (allocs !== "") return { why: allocs, run: nothing() };
-  const run = await outcome(fishc, tmp, p.clone(), wine, cache);
+  const run = await outcome(fishc, tmp, p.clone(), wine, cache, release);
   return { why: verdict(p.clone(), run.clone(), spec), run };
 }
 
 // Why a program fails, or "" when it passes.
-async function failure(fishc: string, tmp: string, p: Program, wine: string, cache: string, spec: boolean): Promise<string> {
-  const seen = await checked(fishc, tmp, p, wine, cache, spec);
+async function failure(fishc: string, tmp: string, p: Program, wine: string, cache: string, spec: boolean, release: boolean): Promise<string> {
+  const seen = await checked(fishc, tmp, p, wine, cache, spec, release);
   return seen.why;
 }
 
@@ -475,6 +475,7 @@ async function main(): Promise<void> throws IoError {
   let caching = true;
   let update = false;
   let spec = false;
+  let release = false;
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -504,6 +505,7 @@ async function main(): Promise<void> throws IoError {
     else if (a === "--no-cache") caching = false;
     else if (a === "--update") update = true;
     else if (a === "--spec") spec = true;
+    else if (a === "--release") release = true;
     else if (a === "--slowest") {
       slowest = 10;
       if (i + 1 < args.length && /^[1-9][0-9]*$/.test(args[i + 1]!)) slowest = parseInt(args[++i]!) ?? slowest;
@@ -555,7 +557,7 @@ async function main(): Promise<void> throws IoError {
         }
         const started = performance.now();
         const total = programs.length as i64;
-        const q = shared<Queue>({ programs: programs.clone(), next: new Atomic(0), fishc, tmp, wine, cache, failFast, update, spec, stop: new Atomic(0), started: new Atomic(0) });
+        const q = shared<Queue>({ programs: programs.clone(), next: new Atomic(0), fishc, tmp, wine, cache, failFast, update, spec, release, stop: new Atomic(0), started: new Atomic(0) });
         let workers: JoinHandle<Seen>[] = [];
         for (let w = 0; w < jobs; w++) workers.push(spawn(worker(q.clone())));
         let again: i64[] = [];
@@ -583,7 +585,7 @@ async function main(): Promise<void> throws IoError {
           for (const i of again) {
             const p = programs[i as usize]!.clone();
             if (p.problem !== "" || !retryable(p)) continue;
-            const why = await failure(fishc, tmp, p.clone(), wine, cache, spec);
+            const why = await failure(fishc, tmp, p.clone(), wine, cache, spec, release);
             if (why === "") {
               failed--;
               second++;
