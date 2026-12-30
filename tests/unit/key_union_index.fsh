@@ -420,10 +420,48 @@ function main() {
     const n = pair[k];
     print(n.val, sumNode(n));
   }
+
+  const root: Node = { val: 7, next: { val: 11 } };
+  const nodeKeys: ("val" | "next")[] = ["val", "next"];
+  for (const k of nodeKeys) {
+    const v = root[k];
+    if (typeof v === "number") print("val:" + String(v));
+    else if (v !== undefined) print("next:" + String(v.val));
+    else print("none");
+  }
 }
 `,
   );
-  same(out, "1 3\n10 60\n", "recursive field indexed by key union");
+  same(
+    out,
+    "1 3\n10 60\nval:7\nnext:11\n",
+    "recursive field indexed by key union",
+  );
+});
+
+test("Mut<T> field read through shared Ref<Obj> via key union", () => {
+  const out = runProgram(
+    "mut_field_shared_ref",
+    `
+type Holders = { a: Mut<i64>; b: Mut<i64> };
+
+function readHeld(h: Ref<Holders>, k: "a" | "b"): i64 {
+  const r = h[k];
+  return r;
+}
+
+function main() {
+  let x: i64 = 100;
+  let y: i64 = 200;
+  const h: Holders = { a: x, b: y };
+  const ks: ("a" | "b")[] = ["a", "b"];
+  for (const k of ks) {
+    print(readHeld(h, k));
+  }
+}
+`,
+  );
+  same(out, "100\n200\n", "Mut<T> field through shared Ref<Obj>");
 });
 
 test("class instance indexed by key union", () => {

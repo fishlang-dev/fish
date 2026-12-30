@@ -1792,7 +1792,7 @@ export class Evaluation<H extends CodegenHost> {
     }
     const objType = unwrapped as ObjectType | ClassType;
     const fieldInfo = this.host.tables.typing.field(objType, name)!;
-    const fieldType = this.host.tables.typing.unfolded(fieldInfo.type);
+    const fieldType = this.host.tables.typing.unfold(fieldInfo.type);
     const path = this.host.tables.typing
       .fieldPath(objType, name)
       .map((j) => `i32 ${j}`)
