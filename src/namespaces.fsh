@@ -316,7 +316,12 @@ export function lowerNamespaces(
 }
 
 // The global Intl's members, which std declares under their paths in a namespace of its own.
-export const INTL_MEMBERS = ["NumberFormat", "NumberFormatOptions"];
+export const INTL_MEMBERS = [
+  "NumberFormat",
+  "NumberFormatOptions",
+  "DateTimeFormat",
+  "DateTimeFormatOptions",
+];
 
 // Rewrites a file's `Intl.NumberFormat` to std's member, as a namespace's members are reached,
 // unless the file has an Intl of its own, as `spaced` says one of its namespaces is. Gives whether

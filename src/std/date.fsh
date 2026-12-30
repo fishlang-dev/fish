@@ -364,10 +364,15 @@ class Date {
   }
 
   toLocaleDateString(
-    _locales?: string,
-    options?: { timeZone?: string },
+    locales?: string | string[],
+    options?: __dateFormatOptions,
   ): string {
-    return __dateLocaleDay(__dateZoned(this.#time, options?.timeZone));
+    const gb = __dateEnglishLocale(locales);
+    const given: __dateFormatOptions = options ?? {};
+    if (given.timeStyle !== undefined)
+      panic("Date.prototype.toLocaleDateString can't take timeStyle");
+    __dateTimeCheck(given);
+    return __dateTimeFormat(this.#time, gb, given, true);
   }
 
   toLocaleTimeString(
@@ -442,13 +447,437 @@ function __dateLocal(ms: i64): [i64, i64, i64, i64, i64, i64, i64, i64] {
   return __dateCivil(ms + __dateLocalOffset(ms));
 }
 
+// Whether a zone name is UTC (handled directly without consulting zoneinfo).
+function __dateIsUtc(zone: string | undefined): boolean {
+  if (zone === undefined) return false;
+  const z = zone.toLowerCase();
+  return z === "utc" || z === "etc/utc" || z === "gmt" || z === "etc/gmt";
+}
+
+// Offset from UTC in milliseconds in local time or in the IANA zone named.
+function __dateOffsetMs(ms: i64, zone: string | undefined): i64 {
+  if (zone === undefined) return __dateLocalOffset(ms);
+  if (__dateIsUtc(zone)) return 0;
+  return __dateZoneOffset(zone, ms);
+}
+
 // A time's parts in local time, or in the IANA zone named.
 function __dateZoned(
   ms: i64,
   zone: string | undefined,
 ): [i64, i64, i64, i64, i64, i64, i64, i64] {
-  if (zone === undefined) return __dateLocal(ms);
-  return __dateCivil(ms + __dateZoneOffset(zone, ms));
+  return __dateCivil(ms + __dateOffsetMs(ms, zone));
+}
+
+type __dateFormatOptions = {
+  weekday?: string;
+  year?: string;
+  month?: string;
+  day?: string;
+  hour?: string;
+  minute?: string;
+  second?: string;
+  hour12?: boolean;
+  timeZone?: string;
+  dateStyle?: string;
+  timeStyle?: string;
+};
+
+const __dateFullDays: string[] = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
+const __dateNarrowDays: string[] = ["S", "M", "T", "W", "T", "F", "S"];
+const __dateFullMonths: string[] = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+const __dateNarrowMonths: string[] = [
+  "J",
+  "F",
+  "M",
+  "A",
+  "M",
+  "J",
+  "J",
+  "A",
+  "S",
+  "O",
+  "N",
+  "D",
+];
+
+// Validates an English locale tag for Intl.DateTimeFormat and toLocaleDateString.
+// Returns true for en-GB (DMY, 24-hour default) and false for en / en-US / default.
+function __dateEnglishLocale(
+  locales: Ref<string | string[] | undefined>,
+): boolean {
+  let tag: string;
+  if (typeof locales === "string") tag = locales.clone();
+  else if (locales !== undefined && locales.length > 0) tag = locales[0]!.clone();
+  else return false;
+  const t = tag.toLowerCase().replace("_", "-");
+  if (t === "en" || t === "en-us") return false;
+  if (t === "en-gb") return true;
+  panic(
+    `Intl.DateTimeFormat formats English only, "en", "en-US" or "en-GB"; "${tag}" isn't supported`,
+  );
+}
+
+function __dateCheckOption(
+  name: string,
+  value: string | undefined,
+  allowed: Ref<string[]>,
+): void {
+  if (value === undefined) return;
+  for (const a of allowed) {
+    if (value === a) return;
+  }
+  panic(
+    `Intl.DateTimeFormat's ${name} must be ${allowed.join(", ")}, not "${value}"`,
+  );
+}
+
+function __dateTimeCheck(options: Ref<__dateFormatOptions>): void {
+  __dateCheckOption("weekday", options.weekday, ["narrow", "short", "long"]);
+  __dateCheckOption("year", options.year, ["numeric", "2-digit"]);
+  __dateCheckOption("month", options.month, [
+    "numeric",
+    "2-digit",
+    "narrow",
+    "short",
+    "long",
+  ]);
+  __dateCheckOption("day", options.day, ["numeric", "2-digit"]);
+  __dateCheckOption("hour", options.hour, ["numeric", "2-digit"]);
+  __dateCheckOption("minute", options.minute, ["numeric", "2-digit"]);
+  __dateCheckOption("second", options.second, ["numeric", "2-digit"]);
+  __dateCheckOption("dateStyle", options.dateStyle, [
+    "full",
+    "long",
+    "medium",
+    "short",
+  ]);
+  __dateCheckOption("timeStyle", options.timeStyle, [
+    "full",
+    "long",
+    "medium",
+    "short",
+  ]);
+  const hasStyle =
+    options.dateStyle !== undefined || options.timeStyle !== undefined;
+  const hasField =
+    options.weekday !== undefined ||
+    options.year !== undefined ||
+    options.month !== undefined ||
+    options.day !== undefined ||
+    options.hour !== undefined ||
+    options.minute !== undefined ||
+    options.second !== undefined;
+  if (hasStyle && hasField)
+    panic(
+      "Intl.DateTimeFormat's dateStyle and timeStyle can't be used with individual date or time fields",
+    );
+  if (options.timeZone !== undefined && !__dateIsUtc(options.timeZone)) {
+    __dateZoneOffset(options.timeZone, 0);
+  }
+}
+
+function __dateGmtOffset(offsetMs: i64, longForm: boolean): string {
+  if (offsetMs === 0) return "GMT";
+  const sign = offsetMs < 0 ? "-" : "+";
+  const absMin = (offsetMs < 0 ? -offsetMs : offsetMs) / 60000;
+  const h = absMin / 60;
+  const m = absMin % 60;
+  if (longForm)
+    return "GMT" + sign + __datePad(h, 2) + ":" + __datePad(m, 2);
+  return m === 0
+    ? "GMT" + sign + String(h)
+    : "GMT" + sign + String(h) + ":" + __datePad(m, 2);
+}
+
+// Formats an epoch millisecond timestamp in English (en-US or en-GB) matching Bun/ICU output.
+function __dateTimeFormat(
+  ms: i64,
+  gb: boolean,
+  options: Ref<__dateFormatOptions>,
+  forceDate: boolean,
+): string {
+  const offsetMs = __dateOffsetMs(ms, options.timeZone);
+  const c = __dateCivil(ms + offsetMs);
+  const year = c[0];
+  const month = c[1];
+  const day = c[2];
+  const weekday = c[3];
+  const hours = c[4];
+  const minutes = c[5];
+  const seconds = c[6];
+  const isUtc = __dateIsUtc(options.timeZone);
+
+  const ds = options.dateStyle;
+  const ts = options.timeStyle;
+  if (ds !== undefined || ts !== undefined) {
+    let dateStr = "";
+    if (ds !== undefined) {
+      const y2 = __datePad(((year % 100) + 100) % 100, 2);
+      if (ds === "full") {
+        dateStr = gb
+          ? __dateFullDays[weekday as usize]! +
+            ", " +
+            String(day) +
+            " " +
+            __dateFullMonths[month as usize]! +
+            " " +
+            String(year)
+          : __dateFullDays[weekday as usize]! +
+            ", " +
+            __dateFullMonths[month as usize]! +
+            " " +
+            String(day) +
+            ", " +
+            String(year);
+      } else if (ds === "long") {
+        dateStr = gb
+          ? String(day) +
+            " " +
+            __dateFullMonths[month as usize]! +
+            " " +
+            String(year)
+          : __dateFullMonths[month as usize]! +
+            " " +
+            String(day) +
+            ", " +
+            String(year);
+      } else if (ds === "medium") {
+        dateStr = gb
+          ? String(day) +
+            " " +
+            __dateMonths[month as usize]! +
+            " " +
+            String(year)
+          : __dateMonths[month as usize]! +
+            " " +
+            String(day) +
+            ", " +
+            String(year);
+      } else {
+        dateStr = gb
+          ? __datePad(day, 2) + "/" + __datePad(month + 1, 2) + "/" + String(year)
+          : String(month + 1) + "/" + String(day) + "/" + y2;
+      }
+    }
+    let timeStr = "";
+    if (ts !== undefined) {
+      const h12 = options.hour12 ?? !gb;
+      const hVal = h12 ? (hours % 12 === 0 ? 12 : hours % 12) : hours;
+      const hStr = !h12 || gb ? __datePad(hVal, 2) : String(hVal);
+      const secPart = ts === "short" ? "" : ":" + __datePad(seconds, 2);
+      const period = h12
+        ? gb
+          ? hours < 12
+            ? " am"
+            : " pm"
+          : hours < 12
+            ? " AM"
+            : " PM"
+        : "";
+      let tzPart = "";
+      if (ts === "long")
+        tzPart = isUtc ? " UTC" : " " + __dateGmtOffset(offsetMs, false);
+      else if (ts === "full")
+        tzPart = isUtc
+          ? " Coordinated Universal Time"
+          : " " + __dateGmtOffset(offsetMs, true);
+      timeStr = hStr + ":" + __datePad(minutes, 2) + secPart + period + tzPart;
+    }
+    if (dateStr.length > 0 && timeStr.length > 0) {
+      return ds === "short"
+        ? dateStr + ", " + timeStr
+        : dateStr + " at " + timeStr;
+    }
+    return dateStr.length > 0 ? dateStr : timeStr;
+  }
+
+  let optWeekday = options.weekday;
+  let optYear = options.year;
+  let optMonth = options.month;
+  let optDay = options.day;
+  const optHour = options.hour;
+  const optMinute = options.minute;
+  const optSecond = options.second;
+
+  const hasDate =
+    optWeekday !== undefined ||
+    optYear !== undefined ||
+    optMonth !== undefined ||
+    optDay !== undefined;
+  const hasTime =
+    optHour !== undefined || optMinute !== undefined || optSecond !== undefined;
+  if (!hasDate && (!hasTime || forceDate)) {
+    optYear = "numeric";
+    optMonth = "numeric";
+    optDay = "numeric";
+  }
+
+  let dateStr = "";
+  const alphaMonth =
+    optMonth === "long" || optMonth === "short" || optMonth === "narrow";
+  if (
+    optWeekday !== undefined ||
+    optYear !== undefined ||
+    optMonth !== undefined ||
+    optDay !== undefined
+  ) {
+    const yStr =
+      optYear === "2-digit"
+        ? __datePad(((year % 100) + 100) % 100, 2)
+        : optYear === "numeric"
+          ? String(year)
+          : "";
+    const wStr =
+      optWeekday === "long"
+        ? __dateFullDays[weekday as usize]!
+        : optWeekday === "short"
+          ? __dateDays[weekday as usize]!
+          : optWeekday === "narrow"
+            ? __dateNarrowDays[weekday as usize]!
+            : "";
+
+    if (optMonth !== undefined) {
+      if (alphaMonth) {
+        const mStr =
+          optMonth === "long"
+            ? __dateFullMonths[month as usize]!
+            : optMonth === "short"
+              ? __dateMonths[month as usize]!
+              : __dateNarrowMonths[month as usize]!;
+        const dStr =
+          optDay === "2-digit"
+            ? __datePad(day, 2)
+            : optDay === "numeric"
+              ? String(day)
+              : "";
+        let core: string;
+        if (dStr.length > 0 && yStr.length > 0) {
+          core = gb
+            ? dStr + " " + mStr + " " + yStr
+            : mStr + " " + dStr + ", " + yStr;
+        } else if (dStr.length > 0) {
+          core = gb ? dStr + " " + mStr : mStr + " " + dStr;
+        } else if (yStr.length > 0) {
+          core = mStr + " " + yStr;
+        } else {
+          core = mStr;
+        }
+        if (wStr.length > 0) {
+          dateStr =
+            gb && yStr.length === 0 ? wStr + " " + core : wStr + ", " + core;
+        } else {
+          dateStr = core;
+        }
+      } else {
+        const slashGroup = optDay !== undefined || optYear !== undefined;
+        const padSlash = gb && slashGroup;
+        const mStr =
+          optMonth === "2-digit" || padSlash
+            ? __datePad(month + 1, 2)
+            : String(month + 1);
+        const dStr =
+          optDay === "2-digit" || (optDay === "numeric" && padSlash)
+            ? __datePad(day, 2)
+            : optDay === "numeric"
+              ? String(day)
+              : "";
+        let core: string;
+        if (dStr.length > 0 && yStr.length > 0) {
+          core = gb
+            ? dStr + "/" + mStr + "/" + yStr
+            : mStr + "/" + dStr + "/" + yStr;
+        } else if (dStr.length > 0) {
+          core = gb ? dStr + "/" + mStr : mStr + "/" + dStr;
+        } else if (yStr.length > 0) {
+          core = mStr + "/" + yStr;
+        } else {
+          core = mStr;
+        }
+        if (wStr.length > 0) {
+          dateStr =
+            gb && yStr.length === 0 ? wStr + " " + core : wStr + ", " + core;
+        } else {
+          dateStr = core;
+        }
+      }
+    } else {
+      const dStr =
+        optDay === "2-digit"
+          ? __datePad(day, 2)
+          : optDay === "numeric"
+            ? String(day)
+            : "";
+      let parts: string[] = [];
+      if (wStr.length > 0) parts.push(wStr);
+      if (dStr.length > 0) parts.push(dStr);
+      if (yStr.length > 0) parts.push(yStr);
+      dateStr = parts.join(" ");
+    }
+  }
+
+  let timeStr = "";
+  if (hasTime) {
+    const h12 = options.hour12 ?? !gb;
+    if (optHour !== undefined) {
+      const hVal = h12 ? (hours % 12 === 0 ? 12 : hours % 12) : hours;
+      const padHour =
+        optHour === "2-digit" ||
+        (!h12 &&
+          (!gb ||
+            (optMinute === undefined && optSecond === undefined) ||
+            optMinute === "numeric"));
+      const hStr = padHour ? __datePad(hVal, 2) : String(hVal);
+      let clock = hStr;
+      if (optMinute !== undefined) clock += ":" + __datePad(minutes, 2);
+      if (optSecond !== undefined) clock += ":" + __datePad(seconds, 2);
+      const period = h12
+        ? gb
+          ? hours < 12
+            ? " am"
+            : " pm"
+          : hours < 12
+            ? " AM"
+            : " PM"
+        : "";
+      timeStr = clock + period;
+    } else if (optMinute !== undefined && optSecond !== undefined) {
+      timeStr = __datePad(minutes, 2) + ":" + __datePad(seconds, 2);
+    } else if (optMinute !== undefined) {
+      timeStr = String(minutes);
+    } else if (optSecond !== undefined) {
+      timeStr = String(seconds);
+    }
+  }
+
+  if (dateStr.length > 0 && timeStr.length > 0) {
+    if (alphaMonth) return dateStr + " at " + timeStr;
+    if (optYear === undefined && optMonth === undefined && optDay === undefined)
+      return dateStr + " " + timeStr;
+    return dateStr + ", " + timeStr;
+  }
+  return dateStr.length > 0 ? dateStr : timeStr;
 }
 
 // ECMAScript's UTC(t): the time a local date and time names, the earlier of the two when the
