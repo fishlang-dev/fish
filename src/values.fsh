@@ -1,7 +1,7 @@
 import { checkStack } from "./compilation.fsh";
 import { stdModuleAt, writtenSpan } from "./program.fsh";
-import { inherited, instantiated, isLifetime, shownName } from "./classes.fsh";
-import { openParam, collection } from "./typefns.fsh";
+import { inherited, instantiated, shownName } from "./classes.fsh";
+import { openParam } from "./typefns.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { catalogued, CompileError, noted, withFixes } from "./diag.fsh";
 import { message as messageOf } from "./messages.fsh";
@@ -15,7 +15,7 @@ import type {
   TypeNode,
 } from "./parser.fsh";
 import { bindings, made } from "./match.fsh";
-import { fields, interior } from "./resolve.fsh";
+import { fields } from "./resolve.fsh";
 import {
   ASYNC_ITERATOR,
   EMBEDDED,
@@ -54,7 +54,7 @@ import {
   unsupported,
 } from "./unsupported.fsh";
 import { keyParts, leafOf } from "./keys.fsh";
-import { isRegexEscape, parsePattern } from "./regex.fsh";
+import { isRegexEscape } from "./regex.fsh";
 import { STD_BASE } from "./std.fsh";
 import { inferredRef, takesLocal } from "./ownership.fsh";
 import type { BodyId, ClassId, InstanceId, LocalId } from "./arenas.fsh";
@@ -84,7 +84,6 @@ import {
 } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, typedNamed } from "./typing.fsh";
 import {
-  FIXED_METHODS,
   BYTE_DECODERS,
   COMBINERS,
   type Call,

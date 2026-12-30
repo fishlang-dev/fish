@@ -16,11 +16,10 @@ import type {
   TypeNode,
   TypeParam,
 } from "./parser.fsh";
-import { made, missing } from "./match.fsh";
+import { made } from "./match.fsh";
 import {
   fields,
   counted,
-  interior,
   shareable,
   unsentPart,
 } from "./resolve.fsh";

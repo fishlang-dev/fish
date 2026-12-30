@@ -21,7 +21,7 @@ import type {
   Typing,
   UnionType,
 } from "./typing.fsh";
-import { NodeMap, type SiteTable } from "./nodes.fsh";
+import { type SiteTable } from "./nodes.fsh";
 import { cloneExpr, cloneOneOf2 } from "./rebuild.fsh";
 
 // The checker's rules for unions: what goes into one, and what comparing one means.

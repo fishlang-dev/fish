@@ -23,7 +23,6 @@ import {
   isInteger,
   isNumeric,
   redundantBang,
-  range,
   type HandleType,
   type BlockType,
   type InteriorType,
