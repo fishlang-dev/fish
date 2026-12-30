@@ -2806,7 +2806,11 @@ export const ENGLISH: Record<string, string> = {
   "namespaces.onlyDeclarations":
     "a namespace holds only declarations here: functions, classes, enums, types, interfaces, constants and namespaces; move this into a function",
   "namespaces.sharedName":
-    "namespace '{0}' can't share its name with another declaration yet; give one of them another name",
+    "namespace '{0}' can only merge with a function, class, or enum; give one of them another name",
+  "namespaces.classMemberCollision":
+    "namespace '{0}' can't export '{1}' because class '{0}' already has a static member '{1}'",
+  "namespaces.enumMemberCollision":
+    "namespace '{0}' can't export '{1}' because enum '{0}' already has a member '{1}'",
   "locals.classBeforeDeclaration": "class '{0}' is used before its declaration",
   "locals.classOuterName":
     "the local class '{0}' can't use '{1}' from the function around it, which it may outlive; pass it to its constructor",
