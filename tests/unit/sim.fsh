@@ -2,7 +2,7 @@
 // seeded PRNG/scheduling, virtual TCP + fault injection (std:sim), deadlock detection, and
 // `fishc test --sim [--seed <n>] [--seeds <count>]`.
 import { spawnSync } from "std:child_process";
-import { writeFileSync } from "std:fs";
+import { existsSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
 import { fishc, removed, scratch, text } from "./support.fsh";
 
@@ -532,6 +532,339 @@ async function main(): Promise<void> throws IoError | AbortError {
       assert(
         ovf.code === 2,
         `expected exit 2 on u64 seed overflow, got ${ovf.code}`,
+      );
+    } finally {
+      removed(dir);
+    }
+  },
+  { timeout: 60_000 },
+);
+
+test(
+  "simulated filesystem stays in memory with POSIX semantics and deterministic replay",
+  () => {
+    const dir = scratch("fish-sim-fs-");
+    try {
+      const hostProbe = join(dir, "never-on-host.txt");
+      const file = join(dir, "simfs.fsh");
+      write(
+        file,
+        `import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  ftruncateSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSyncText,
+  readlinkSync,
+  readSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileAtomicSync,
+  writeFileSync,
+  writeSync,
+} from "std:fs";
+import { readFileText, writeFile } from "std:fs/promises";
+
+async function main(): Promise<void> throws IoError {
+  // Recursive mkdir and relative/absolute file operations stay in memory.
+  const firstMade = mkdirSync("/work/sub/deep", { recursive: true });
+  console.log("mkdir", firstMade ?? "none");
+
+  const hostPath = ${JSON.stringify(hostProbe)};
+  mkdirSync(${JSON.stringify(dir)}, { recursive: true });
+  writeFileSync(hostPath, "in-memory-only");
+  console.log("hostProbeInSim", existsSync(hostPath), readFileSyncText(hostPath));
+
+  // Async fs/promises readFile/writeFile also use the simulated filesystem.
+  await writeFile("/work/async.txt", "async-ok");
+  console.log("async", await readFileText("/work/async.txt"));
+
+  // File descriptors: open, write, pwrite, pread, fstat, ftruncate, unlink-while-open.
+  const fd = openSync("/work/fd.txt", "wx+");
+  let exclCode = "";
+  try {
+    const _dup = openSync("/work/fd.txt", "wx");
+  } catch (e) {
+    exclCode = e.code;
+  }
+  writeSync(fd, "hello world");
+  writeSync(fd, "FISH!", 6);
+  let buf: u8[] = new Array(16).fill(0 as u8);
+  const got = readSync(fd, buf, 0, 11, 0);
+  const txt = new TextDecoder().decode(buf.slice(0, got));
+  unlinkSync("/work/fd.txt");
+  const stillThere = existsSync("/work/fd.txt");
+  ftruncateSync(fd, 5);
+  const st = fstatSync(fd);
+  closeSync(fd);
+  console.log("fd", exclCode, txt, stillThere, st.size, st.nlink);
+
+  // Symlinks, lstat vs stat, readlink, realpath, ELOOP.
+  writeFileSync("/work/target.txt", "pointed");
+  symlinkSync("/work/target.txt", "/work/link");
+  const ls = lstatSync("/work/link");
+  const fs = statSync("/work/link");
+  console.log(
+    "sym",
+    ls.isSymbolicLink(),
+    fs.isFile(),
+    readlinkSync("/work/link"),
+    realpathSync("/work/link"),
+  );
+  symlinkSync("/work/loop_b", "/work/loop_a");
+  symlinkSync("/work/loop_a", "/work/loop_b");
+  let loopCode = "";
+  try {
+    const _s = statSync("/work/loop_a");
+  } catch (e) {
+    loopCode = e.code;
+  }
+  console.log("eloop", loopCode);
+
+  // Atomic rename replace and POSIX error semantics (EISDIR, ENOTDIR, ENOTEMPTY).
+  writeFileAtomicSync("/work/target.txt", "atomic-v2");
+  console.log("atomic", readFileSyncText("/work/target.txt"));
+  let eisdir = "";
+  try {
+    renameSync("/work/target.txt", "/work/sub");
+  } catch (e) {
+    eisdir = e.code;
+  }
+  let enotdir = "";
+  try {
+    renameSync("/work/sub", "/work/target.txt");
+  } catch (e) {
+    enotdir = e.code;
+  }
+  mkdirSync("/work/empty");
+  let enotempty = "";
+  try {
+    renameSync("/work/empty", "/work/sub");
+  } catch (e) {
+    enotempty = e.code;
+  }
+  console.log("renameErrs", eisdir, enotdir, enotempty);
+
+  // Deterministic mkdtemp and sorted readdir.
+  const tmp = mkdtempSync("/tmp/sim-");
+  const names = readdirSync("/work");
+  rmSync("/work/sub", { recursive: true });
+  console.log("tmp", tmp, "entries", names.join(","), "subGone", !existsSync("/work/sub"));
+}
+`,
+      );
+      const bin = join(dir, "simfs");
+      const built = fishc(dir, ["build", file, "-o", bin]);
+      assert(built.code === 0, `simfs build failed: ${built.err}`);
+
+      const r1 = runBin(bin, dir, [
+        ["FISH_SIM_SEED", "42"],
+        ["FISH_LEAKS", "1"],
+      ]);
+      const r2 = runBin(bin, dir, [
+        ["FISH_SIM_SEED", "42"],
+        ["FISH_LEAKS", "1"],
+      ]);
+      assert(r1.code === 0, `simfs run 1 failed: ${r1.err}`);
+      assert(r2.code === 0, `simfs run 2 failed: ${r2.err}`);
+      assert(r1.err === "", `expected 0 leaks in simfs, got:\n${r1.err}`);
+      assert(
+        r1.out === r2.out,
+        `simfs diverged on same seed:\n--- run 1 ---\n${r1.out}\n--- run 2 ---\n${r2.out}`,
+      );
+      // Verify host filesystem was untouched.
+      assert(
+        !existsSync(hostProbe),
+        `simulated write leaked onto host disk at ${hostProbe}`,
+      );
+      assert(r1.out.includes("mkdir /work"), `unexpected mkdir:\n${r1.out}`);
+      assert(
+        r1.out.includes("hostProbeInSim true in-memory-only"),
+        `unexpected hostProbeInSim:\n${r1.out}`,
+      );
+      assert(r1.out.includes("async async-ok"), `unexpected async:\n${r1.out}`);
+      assert(
+        r1.out.includes("fd EEXIST hello FISH! false 5 0"),
+        `unexpected fd output:\n${r1.out}`,
+      );
+      assert(
+        r1.out.includes("sym true true /work/target.txt /work/target.txt"),
+        `unexpected sym output:\n${r1.out}`,
+      );
+      assert(r1.out.includes("eloop ELOOP"), `unexpected eloop:\n${r1.out}`);
+      assert(
+        r1.out.includes("atomic atomic-v2"),
+        `unexpected atomic:\n${r1.out}`,
+      );
+      assert(
+        r1.out.includes("renameErrs EISDIR ENOTDIR ENOTEMPTY"),
+        `unexpected renameErrs:\n${r1.out}`,
+      );
+      assert(r1.out.includes("subGone true"), `unexpected rmSync:\n${r1.out}`);
+    } finally {
+      removed(dir);
+    }
+  },
+  { timeout: 60_000 },
+);
+
+test(
+  "simulated filesystem fault injection triggers ENOSPC, EIO, partial writes, and slow fsync deterministically",
+  () => {
+    const dir = scratch("fish-sim-fs-faults-");
+    try {
+      const file = join(dir, "faults.fsh");
+      write(
+        file,
+        `import {
+  closeSync,
+  existsSync,
+  fdatasyncSync,
+  fsyncSync,
+  openSync,
+  readFileSyncText,
+  writeFileSync,
+  writeSync,
+} from "std:fs";
+import { now, resetFaults, resetFs, resetFsFaults, setFsFaults } from "std:sim";
+
+async function main(): Promise<void> throws IoError {
+  // 1. diskFull -> ENOSPC
+  setFsFaults({ diskFull: true });
+  let fullCode = "";
+  try {
+    writeFileSync("/blocked.txt", "data");
+  } catch (e) {
+    fullCode = e.code;
+  }
+  resetFsFaults();
+  console.log("diskFull", fullCode, existsSync("/blocked.txt"));
+
+  // 2. diskLimitBytes -> partial write up to limit then ENOSPC
+  resetFs();
+  setFsFaults({ diskLimitBytes: 10 });
+  const lfd = openSync("/limited.txt", "w+");
+  const bytes = new TextEncoder().encode("0123456789abcdef");
+  const wLim = writeSync(lfd, bytes, 0, bytes.length as i64, null);
+  let limCode = "";
+  try {
+    writeSync(lfd, "extra");
+  } catch (e) {
+    limCode = e.code;
+  }
+  closeSync(lfd);
+  resetFsFaults();
+  console.log("limit", wLim, limCode, readFileSyncText("/limited.txt"));
+
+  // 3. ioErrorRate: 1.0 -> EIO
+  setFsFaults({ ioErrorRate: 1.0 });
+  let ioCode = "";
+  try {
+    const _txt = readFileSyncText("/limited.txt");
+  } catch (e) {
+    ioCode = e.code;
+  }
+  resetFsFaults();
+  console.log("ioError", ioCode);
+
+  // 4. partialWriteRate: 1.0 -> short writeSync and full writeFileSync
+  setFsFaults({ partialWriteRate: 1.0 });
+  const pfd = openSync("/partial.txt", "w+");
+  const payload = new TextEncoder().encode("abcdefghijklmnopqrstuvwxyz");
+  const first = writeSync(pfd, payload, 0, payload.length as i64, null);
+  let done = first;
+  while (done < (payload.length as i64)) {
+    done += writeSync(pfd, payload, done, (payload.length as i64) - done, null);
+  }
+  closeSync(pfd);
+  writeFileSync("/whole.txt", "written-through-partial-writes");
+  resetFsFaults();
+  console.log(
+    "partial",
+    first,
+    first >= 1 && first < 26,
+    readFileSyncText("/partial.txt"),
+    readFileSyncText("/whole.txt"),
+  );
+
+  // 5. slowFsyncMs -> advances virtual clock cleanly and fires timers
+  const fired = shared({ at: new Atomic(-1) });
+  const firedSeen = fired.clone();
+  setTimeout(() => {
+    firedSeen.at.store(now());
+  }, 100);
+  const t0 = now();
+  setFsFaults({ slowFsyncMs: 120 });
+  const sfd = openSync("/whole.txt", "r+");
+  fsyncSync(sfd);
+  const t1 = now();
+  fdatasyncSync(sfd);
+  const t2 = now();
+  closeSync(sfd);
+  resetFaults();
+  await sleep(1);
+  console.log("slowFsync", t1 - t0, t2 - t1, fired.at.load() >= 100);
+}
+`,
+      );
+      const bin = join(dir, "faults");
+      const built = fishc(dir, ["build", file, "-o", bin]);
+      assert(built.code === 0, `faults build failed: ${built.err}`);
+
+      const wallStart = performance.now();
+      const r1 = runBin(bin, dir, [
+        ["FISH_SIM_SEED", "42"],
+        ["FISH_LEAKS", "1"],
+      ]);
+      const wallMs = performance.now() - wallStart;
+      const r2 = runBin(bin, dir, [
+        ["FISH_SIM_SEED", "42"],
+        ["FISH_LEAKS", "1"],
+      ]);
+      const r3 = runBin(bin, dir, [["FISH_SIM_SEED", "99"]]);
+      assert(r1.code === 0, `faults run 1 failed: ${r1.err}`);
+      assert(r2.code === 0, `faults run 2 failed: ${r2.err}`);
+      assert(r3.code === 0, `faults run 3 failed: ${r3.err}`);
+      assert(r1.err === "", `expected 0 leaks in faults, got:\n${r1.err}`);
+      assert(
+        wallMs < 5000,
+        `expected slowFsync virtual advance to finish instantly, took ${wallMs}ms`,
+      );
+      assert(
+        r1.out === r2.out,
+        `faults diverged on same seed:\n--- run 1 ---\n${r1.out}\n--- run 2 ---\n${r2.out}`,
+      );
+      assert(
+        r1.out !== r3.out,
+        `expected different partial write split on different seed:\n${r1.out}`,
+      );
+      assert(
+        r1.out.includes("diskFull ENOSPC false"),
+        `unexpected diskFull:\n${r1.out}`,
+      );
+      assert(
+        r1.out.includes("limit 10 ENOSPC 0123456789"),
+        `unexpected limit:\n${r1.out}`,
+      );
+      assert(r1.out.includes("ioError EIO"), `unexpected ioError:\n${r1.out}`);
+      assert(
+        r1.out.includes(
+          "true abcdefghijklmnopqrstuvwxyz written-through-partial-writes",
+        ),
+        `unexpected partial:\n${r1.out}`,
+      );
+      assert(
+        r1.out.includes("slowFsync 120 120 true"),
+        `unexpected slowFsync:\n${r1.out}`,
       );
     } finally {
       removed(dir);

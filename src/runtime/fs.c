@@ -2,6 +2,19 @@
 int32_t fsh_rt_fs_mkdtemp(fsh_str *prefix, fsh_str **out, fsh_str **error) {
   char *c = fsh_rt_str_cstring(prefix);
   if (!c) return fsh_fs_failed(error, EINVAL, "mkdtemp", "");
+  if (FSH_VIRTUAL) {
+    char *made = NULL;
+    int err = fsh_sim_fs_mkdtemp_c(c, &made);
+    int32_t result = 1;
+    if (err == 0) {
+      *out = fsh_rt_str_from_cstring(made);
+      free(made);
+    } else {
+      result = fsh_fs_failed(error, err, "mkdtemp", c);
+    }
+    fsh_rt_free(c);
+    return result;
+  }
   size_t n = strlen(c);
   char *pattern = fsh_rt_alloc(n + 7);
   memcpy(pattern, c, n);
@@ -34,12 +47,12 @@ int32_t fsh_rt_fs_mkdir(fsh_str *path, int32_t recursive, int64_t mode, fsh_str 
     size_t length = pending[--count];
     memcpy(at, c, length);
     at[length] = 0;
-    int made = mkdir(at, (mode_t)mode) == 0 ? 0 : errno;
+    int made = FSH_VIRTUAL ? fsh_sim_fs_mkdir_one(at, (uint32_t)mode) : (mkdir(at, (mode_t)mode) == 0 ? 0 : errno);
     char *slash = strrchr(at, '/');
     if (!recursive) failure = made;
     else if (made == 0) {
       if (!*out) *out = fsh_rt_str_from_cstring(at);
-    } else if (made == EACCES || made == ENOSPC || made == ENOTDIR || made == EPERM) failure = made;
+    } else if (made == EACCES || made == EIO || made == ENOSPC || made == ENOTDIR || made == EPERM) failure = made;
     else if (made == ENOENT && slash) {
       if (count + 2 > room) {
         size_t *grown = fsh_rt_alloc(room * 2 * sizeof(size_t));
@@ -51,9 +64,17 @@ int32_t fsh_rt_fs_mkdir(fsh_str *path, int32_t recursive, int64_t mode, fsh_str 
       pending[count++] = length;
       pending[count++] = (size_t)(slash - at);
     } else if (made != ENOENT || count == 0) {
-      struct stat st;
-      if (stat(at, &st) != 0) failure = errno;
-      else if (!S_ISDIR(st.st_mode)) failure = made == EEXIST && count > 0 ? ENOTDIR : EEXIST;
+      if (FSH_VIRTUAL) {
+        int64_t so[8];
+        double st_t[4];
+        int64_t sr = fsh_sim_fs_path_stat(at, 1, so, st_t);
+        if (sr < 0) failure = (int)(-sr);
+        else if (so[2] != FSH_SIM_INODE_DIR) failure = made == EEXIST && count > 0 ? ENOTDIR : EEXIST;
+      } else {
+        struct stat st;
+        if (stat(at, &st) != 0) failure = errno;
+        else if (!S_ISDIR(st.st_mode)) failure = made == EEXIST && count > 0 ? ENOTDIR : EEXIST;
+      }
     }
   }
   int32_t result = failure ? fsh_fs_failed(error, failure, "mkdir", c) : 1;
@@ -83,8 +104,15 @@ static int32_t fsh_fs_failed_two(fsh_str **error, int number, const char *syscal
 // renameSync.
 int32_t fsh_rt_fs_rename(fsh_str *from, fsh_str *to, fsh_str **error) {
   char *a = fsh_rt_str_cstring(from), *b = fsh_rt_str_cstring(to);
-  int32_t result = !a || !b ? fsh_fs_failed_two(error, EINVAL, "rename", a ? a : "", b ? b : "")
-    : rename(a, b) != 0 ? fsh_fs_failed_two(error, errno, "rename", a, b) : 1;
+  int32_t result;
+  if (!a || !b) {
+    result = fsh_fs_failed_two(error, EINVAL, "rename", a ? a : "", b ? b : "");
+  } else if (FSH_VIRTUAL) {
+    int err = fsh_sim_fs_rename_c(a, b);
+    result = err ? fsh_fs_failed_two(error, err, "rename", a, b) : 1;
+  } else {
+    result = rename(a, b) != 0 ? fsh_fs_failed_two(error, errno, "rename", a, b) : 1;
+  }
   fsh_rt_free(a);
   fsh_rt_free(b);
   return result;
@@ -179,7 +207,7 @@ static int fsh_copy_file(const char *from, const char *to, int64_t mode) {
 int32_t fsh_rt_fs_copyfile(fsh_str *from, fsh_str *to, int64_t mode, fsh_str **error) {
   if (mode < 0 || mode > 7) return fsh_io_parts(error, "mode is out of range: >= 0 && <= 7", "ERR_OUT_OF_RANGE", "", NULL);
   char *a = fsh_rt_str_cstring(from), *b = fsh_rt_str_cstring(to);
-  int failure = !a || !b ? EINVAL : fsh_copy_file(a, b, mode);
+  int failure = !a || !b ? EINVAL : FSH_VIRTUAL ? fsh_sim_fs_copy_file_c(a, b, mode) : fsh_copy_file(a, b, mode);
   int32_t result = failure ? fsh_fs_failed_two(error, failure, "copyfile", a ? a : "", b ? b : "") : 1;
   fsh_rt_free(a);
   fsh_rt_free(b);
@@ -190,7 +218,13 @@ int32_t fsh_rt_fs_copyfile(fsh_str *from, fsh_str *to, int64_t mode, fsh_str **e
 int32_t fsh_rt_fs_unlink(fsh_str *path, fsh_str **error) {
   char *c = fsh_rt_str_cstring(path);
   if (!c) return fsh_fs_failed(error, EINVAL, "unlink", "");
-  int32_t result = unlink(c) == 0 ? 1 : fsh_fs_failed(error, errno, "unlink", c);
+  int32_t result;
+  if (FSH_VIRTUAL) {
+    int err = fsh_sim_fs_unlink_c(c);
+    result = err == 0 ? 1 : fsh_fs_failed(error, err, "unlink", c);
+  } else {
+    result = unlink(c) == 0 ? 1 : fsh_fs_failed(error, errno, "unlink", c);
+  }
   fsh_rt_free(c);
   return result;
 }
@@ -245,6 +279,7 @@ int64_t fsh_rt_fd_flags(const char *s) {
 
 // openSync: the new descriptor, or -errno.
 int64_t fsh_rt_fd_open(const char *path, int64_t flags, int64_t mode) {
+  if (FSH_VIRTUAL) return fsh_sim_fs_open(path, flags, mode);
   int fd;
   do fd = open(path, (int)flags | O_CLOEXEC, (int)mode);
   while (fd < 0 && errno == EINTR);
@@ -253,6 +288,7 @@ int64_t fsh_rt_fd_open(const char *path, int64_t flags, int64_t mode) {
 
 // readSync and writeSync: the count moved, or -errno; a position below 0 is the file's own.
 int64_t fsh_rt_fd_read(int64_t fd, uint8_t *at, int64_t length, int64_t position) {
+  if (FSH_VIRTUAL && fd >= FSH_SIM_FD_BASE) return fsh_sim_fs_read(fd, at, length, position);
   ssize_t n;
   do n = position < 0 ? read((int)fd, at, (size_t)length) : pread((int)fd, at, (size_t)length, (off_t)position);
   while (n < 0 && errno == EINTR);
@@ -274,6 +310,7 @@ void fsh_rt_fd_append(int64_t fd, int64_t position, int64_t count, fsh_array *a)
 }
 
 int64_t fsh_rt_fd_write(int64_t fd, const uint8_t *at, int64_t length, int64_t position) {
+  if (FSH_VIRTUAL && fd >= FSH_SIM_FD_BASE) return fsh_sim_fs_write(fd, at, length, position);
   ssize_t n;
   do n = position < 0 ? write((int)fd, at, (size_t)length) : pwrite((int)fd, at, (size_t)length, (off_t)position);
   while (n < 0 && errno == EINTR);
@@ -286,6 +323,7 @@ static double fsh_stat_ms(struct timespec t) {
 
 // Whether a descriptor's file keeps a position a read can leave where it was, as a pipe doesn't.
 int32_t fsh_rt_fd_seekable(int64_t fd) {
+  if (FSH_VIRTUAL && fd >= FSH_SIM_FD_BASE) return fsh_sim_fs_fd_seekable(fd);
   struct stat st;
   return fstat((int)fd, &st) == 0 && (S_ISREG(st.st_mode) || S_ISBLK(st.st_mode));
 }
@@ -318,6 +356,7 @@ static void fsh_stat_fill(const struct stat *st, int64_t *out, double *times) {
 
 // fstatSync: 0 with what Stats holds, or -errno.
 int64_t fsh_rt_fd_stat(int64_t fd, int64_t *out, double *times) {
+  if (FSH_VIRTUAL && fd >= FSH_SIM_FD_BASE) return fsh_sim_fs_fd_stat(fd, out, times);
   struct stat st;
   if (fstat((int)fd, &st) != 0) return -errno;
   fsh_stat_fill(&st, out, times);
@@ -326,6 +365,7 @@ int64_t fsh_rt_fd_stat(int64_t fd, int64_t *out, double *times) {
 
 // statSync and lstatSync: 0 with what Stats holds, or -errno.
 int64_t fsh_rt_path_stat(const char *path, int64_t follow, int64_t *out, double *times) {
+  if (FSH_VIRTUAL) return fsh_sim_fs_path_stat(path, follow, out, times);
   struct stat st;
   if ((follow ? stat(path, &st) : lstat(path, &st)) != 0) return -errno;
   fsh_stat_fill(&st, out, times);
@@ -344,7 +384,8 @@ int64_t fsh_rt_fd_open_file(const char *path, int64_t *out, double *times) {
 #endif
   if (fd < 0) return fd == -EMFILE || fd == -ENFILE ? -2 : -1;
   if (fsh_rt_fd_stat(fd, out, times) == 0 && out[2] == 1) return fd;
-  close((int)fd);
+  if (FSH_VIRTUAL && fd >= FSH_SIM_FD_BASE) fsh_sim_fs_fd_call(3, fd, 0);
+  else close((int)fd);
   return -1;
 }
 
@@ -430,6 +471,48 @@ int64_t fsh_rt_fd_open_static(
       p = slash + 1;
       if (p == end) return -1;
     }
+  }
+  if (FSH_VIRTUAL) {
+    fsh_sim_fs_ensure();
+    fsh_sim_inode *cur = NULL;
+    if (fsh_sim_fs_resolve(root, 1, 0, &cur, NULL, NULL, NULL) < 0 || !cur || cur->kind != FSH_SIM_INODE_DIR) return -1;
+    if (walk_len > 0) {
+      const char *p = rel;
+      const char *end = rel + walk_len;
+      while (p < end) {
+        const char *slash = memchr(p, '/', (size_t)(end - p));
+        const char *seg_end = slash ? slash : end;
+        int64_t idx = fsh_sim_dir_find_idx(cur, p, (size_t)(seg_end - p));
+        if (idx < 0) return -1;
+        fsh_sim_inode *child = cur->entries[idx].node;
+        if (child->kind == FSH_SIM_INODE_LINK) return -1;
+        int is_last = (slash == NULL);
+        if (!is_last || want_dir) {
+          if (child->kind != FSH_SIM_INODE_DIR) return -1;
+          cur = child;
+        } else {
+          if (child->kind == FSH_SIM_INODE_FILE) {
+            fsh_sim_stat_fill(child, out, times);
+            return fsh_sim_fd_alloc(child, O_RDONLY);
+          }
+          if (child->kind == FSH_SIM_INODE_DIR) {
+            cur = child;
+            break;
+          }
+          return -1;
+        }
+        if (is_last) break;
+        p = slash + 1;
+      }
+    }
+    if (ilen == 0) return -1;
+    int64_t idx = fsh_sim_dir_find_idx(cur, index, ilen);
+    if (idx < 0) return -1;
+    fsh_sim_inode *leaf = cur->entries[idx].node;
+    if (leaf->kind != FSH_SIM_INODE_FILE) return -1;
+    fsh_sim_stat_fill(leaf, out, times);
+    if (used_index) *used_index = 1;
+    return fsh_sim_fd_alloc(leaf, O_RDONLY);
   }
 #ifdef _WIN32
   size_t rlen = strlen(root);
@@ -594,6 +677,7 @@ static int fsh_full_fsync(int fd) {
 // close's EINTR has still closed it, as libuv takes it. Which 5 is lockFileSync's flock, value
 // 1 for shared, 2 for exclusive and 3 to unlock, plus 4 not to wait; Windows and WASI have none.
 int64_t fsh_rt_fd_call(int64_t which, int64_t fd, int64_t value) {
+  if (FSH_VIRTUAL && fd >= FSH_SIM_FD_BASE) return fsh_sim_fs_fd_call(which, fd, value);
   int r;
   switch (which) {
     case 0: do r = ftruncate((int)fd, (off_t)value); while (r < 0 && errno == EINTR); break;
@@ -715,7 +799,13 @@ fsh_fd *fsh_rt_fd_hold(int64_t fd) {
 // is elsewhere, and -1 for a file closed or with no position.
 int64_t fsh_rt_fd_move(fsh_fd **f, int64_t by, int64_t from) {
   pthread_mutex_lock(&(*f)->lock);
-  int fd = (int)(*f)->fd;
+  int64_t raw = (*f)->fd;
+  if (FSH_VIRTUAL && raw >= FSH_SIM_FD_BASE) {
+    int64_t at = fsh_sim_fs_fd_move(raw, by, from);
+    pthread_mutex_unlock(&(*f)->lock);
+    return at;
+  }
+  int fd = (int)raw;
   off_t at = fd < 0 ? -1 : lseek(fd, 0, SEEK_CUR);
   if (at >= 0 && from >= 0 && at != (off_t)from) at = -2;
   else if (at >= 0 && by != 0) at = lseek(fd, (off_t)by, SEEK_CUR);
@@ -1190,7 +1280,13 @@ int32_t fsh_rt_fs_access(fsh_str *path, int64_t mode, fsh_str **error) {
   if (mode < 0 || mode > 7) return fsh_io_parts(error, "mode is out of range: >= 0 && <= 7", "ERR_OUT_OF_RANGE", "", NULL);
   char *c = fsh_rt_str_cstring(path);
   if (!c) return fsh_fs_failed(error, EINVAL, "access", "");
-  int32_t result = access(c, (int)mode) == 0 ? 1 : fsh_fs_failed(error, errno, "access", c);
+  int32_t result;
+  if (FSH_VIRTUAL) {
+    int err = fsh_sim_fs_access_c(c, mode);
+    result = err == 0 ? 1 : fsh_fs_failed(error, err, "access", c);
+  } else {
+    result = access(c, (int)mode) == 0 ? 1 : fsh_fs_failed(error, errno, "access", c);
+  }
   fsh_rt_free(c);
   return result;
 }
@@ -1199,7 +1295,13 @@ int32_t fsh_rt_fs_access(fsh_str *path, int64_t mode, fsh_str **error) {
 int32_t fsh_rt_fs_chmod(fsh_str *path, int64_t mode, fsh_str **error) {
   char *c = fsh_rt_str_cstring(path);
   if (!c) return fsh_fs_failed(error, EINVAL, "chmod", "");
-  int32_t result = chmod(c, (mode_t)mode) == 0 ? 1 : fsh_fs_failed(error, errno, "chmod", c);
+  int32_t result;
+  if (FSH_VIRTUAL) {
+    int err = fsh_sim_fs_chmod_c(c, mode);
+    result = err == 0 ? 1 : fsh_fs_failed(error, err, "chmod", c);
+  } else {
+    result = chmod(c, (mode_t)mode) == 0 ? 1 : fsh_fs_failed(error, errno, "chmod", c);
+  }
   fsh_rt_free(c);
   return result;
 }
@@ -1208,8 +1310,15 @@ int32_t fsh_rt_fs_chmod(fsh_str *path, int64_t mode, fsh_str **error) {
 int32_t fsh_rt_fs_link(fsh_str *target, fsh_str *path, int32_t symbolic, fsh_str **error) {
   const char *syscall = symbolic ? "symlink" : "link";
   char *a = fsh_rt_str_cstring(target), *b = fsh_rt_str_cstring(path);
-  int32_t result = !a || !b ? fsh_fs_failed_two(error, EINVAL, syscall, a ? a : "", b ? b : "")
-    : (symbolic ? symlink(a, b) : link(a, b)) != 0 ? fsh_fs_failed_two(error, errno, syscall, a, b) : 1;
+  int32_t result;
+  if (!a || !b) {
+    result = fsh_fs_failed_two(error, EINVAL, syscall, a ? a : "", b ? b : "");
+  } else if (FSH_VIRTUAL) {
+    int err = symbolic ? fsh_sim_fs_symlink_c(a, b) : fsh_sim_fs_link_c(a, b);
+    result = err != 0 ? fsh_fs_failed_two(error, err, syscall, a, b) : 1;
+  } else {
+    result = (symbolic ? symlink(a, b) : link(a, b)) != 0 ? fsh_fs_failed_two(error, errno, syscall, a, b) : 1;
+  }
   fsh_rt_free(a);
   fsh_rt_free(b);
   return result;
@@ -1219,6 +1328,19 @@ int32_t fsh_rt_fs_link(fsh_str *target, fsh_str *path, int32_t symbolic, fsh_str
 int32_t fsh_rt_fs_readlink(fsh_str *path, fsh_str **out, fsh_str **error) {
   char *c = fsh_rt_str_cstring(path);
   if (!c) return fsh_fs_failed(error, EINVAL, "readlink", "");
+  if (FSH_VIRTUAL) {
+    char *target = NULL;
+    int err = fsh_sim_fs_readlink_c(c, &target);
+    int32_t result = 1;
+    if (err == 0) {
+      *out = fsh_rt_str_from_cstring(target);
+      free(target);
+    } else {
+      result = fsh_fs_failed(error, err, "readlink", c);
+    }
+    fsh_rt_free(c);
+    return result;
+  }
   for (size_t room = 256;; room *= 2) {
     char *text = fsh_rt_alloc(room);
     ssize_t n = readlink(c, text, room);
@@ -1244,6 +1366,19 @@ int32_t fsh_rt_fs_readlink(fsh_str *path, fsh_str **out, fsh_str **error) {
 int32_t fsh_rt_fs_realpath_native(fsh_str *path, fsh_str **out, fsh_str **error) {
   char *c = fsh_rt_str_cstring(path);
   if (!c) return fsh_fs_failed(error, EINVAL, "realpath", "");
+  if (FSH_VIRTUAL) {
+    char *resolved = NULL;
+    int r = fsh_sim_fs_realpath_c(c, &resolved);
+    if (r < 0) {
+      int32_t failed = fsh_fs_failed(error, -r, "realpath", c);
+      fsh_rt_free(c);
+      return failed;
+    }
+    fsh_rt_free(c);
+    *out = fsh_rt_str_from_cstring(resolved);
+    free(resolved);
+    return 1;
+  }
   char *resolved = realpath(c, NULL);
   if (!resolved) {
     int32_t failed = fsh_fs_failed(error, errno, "realpath", c);
@@ -1282,6 +1417,12 @@ int32_t fsh_rt_fs_utimes(fsh_str *path, double atime, double mtime, int32_t foll
   const char *syscall = follow ? "utime" : "lutime";
   char *c = fsh_rt_str_cstring(path);
   if (!c) return fsh_fs_failed(error, EINVAL, syscall, "");
+  if (FSH_VIRTUAL) {
+    int err = fsh_sim_fs_utimes_c(c, atime, mtime, follow);
+    int32_t result = err == 0 ? 1 : fsh_fs_failed(error, err, syscall, c);
+    fsh_rt_free(c);
+    return result;
+  }
   struct timespec ts[2] = {fsh_utime_spec(atime), fsh_utime_spec(mtime)};
   int32_t result = utimensat(AT_FDCWD, c, ts, follow ? 0 : AT_SYMLINK_NOFOLLOW) == 0 ? 1 : fsh_fs_failed(error, errno, syscall, c);
   fsh_rt_free(c);
@@ -1521,6 +1662,40 @@ static int fsh_linked(char *path) {
 int32_t fsh_rt_fs_rm(fsh_str *path, int32_t recursive, int32_t force, fsh_str **error) {
   char *c = fsh_rt_str_cstring(path);
   if (!c) return fsh_fs_failed(error, EINVAL, "lstat", "");
+  if (FSH_VIRTUAL) {
+    fsh_sim_fs_ensure();
+    fsh_sim_inode *node = NULL, *parent = NULL;
+    char *leaf = NULL;
+    int trailing = 0;
+    int r = fsh_sim_fs_resolve(c, 0, 1, &node, &parent, &leaf, &trailing);
+    int32_t result = 1;
+    if (r < 0 || !node) {
+      int err = r < 0 ? -r : ENOENT;
+      if (!(force && err == ENOENT)) result = fsh_fs_failed(error, err, "lstat", c);
+    } else if (node->kind == FSH_SIM_INODE_DIR && !recursive) {
+      size_t size = strlen(c) + 64;
+      char *message = fsh_rt_alloc(size);
+      snprintf(message, size, "Path is a directory: rm returned EISDIR (is a directory) %s", c);
+      result = fsh_io_parts(error, message, "ERR_FS_EISDIR", "rm", c);
+      fsh_rt_free(message);
+    } else if (node->kind == FSH_SIM_INODE_DIR) {
+      if (fsh_sim_fs_should_io_error()) {
+        result = fsh_fs_failed(error, EIO, "rm", c);
+      } else if (node == fsh_sim_fs_root || !leaf || strcmp(leaf, ".") == 0 || strcmp(leaf, "..") == 0) {
+        result = fsh_fs_failed(error, EBUSY, "rm", c);
+      } else {
+        fsh_sim_fs_remove_recursive(node);
+        int64_t idx = fsh_sim_dir_find_idx(parent, leaf, strlen(leaf));
+        if (idx >= 0) fsh_sim_dir_remove_idx(parent, idx);
+      }
+    } else {
+      int err = fsh_sim_fs_unlink_c(c);
+      if (err != 0) result = fsh_fs_failed(error, err, "rm", c);
+    }
+    free(leaf);
+    fsh_rt_free(c);
+    return result;
+  }
   struct stat st;
   int32_t result = 1;
   int link = fsh_linked(c);
