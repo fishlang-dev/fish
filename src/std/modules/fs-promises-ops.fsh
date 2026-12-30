@@ -3,6 +3,9 @@ import {
   closeSync,
   constants,
   Dirent,
+  fchmodSync,
+  fdatasyncSync,
+  fstatSync,
   ftruncateSync,
   fsyncSync,
   lstatSync,
@@ -30,6 +33,8 @@ declare function fchownat(
   group: u32,
   flags: i32,
 ): i32;
+declare function futimens(fd: i32, times: Ptr<i64>): i32;
+declare function fchown(fd: i32, owner: u32, group: u32): i32;
 
 export type ReadFileOptions = {
   encoding?: string | null;
@@ -609,4 +614,241 @@ export async function __fspRealpathSyncBacked(
   const enc = __fspExtractEncoding(options);
   const resolved = await spawnBlocking(() => realpathSync(path));
   return __fspEncodePath(resolved, enc);
+}
+
+function __fspCheckTime(t: f64): void throws IoError {
+  if (t - t === 0.0) return;
+  const label = t !== t ? "NaN" : t > 0.0 ? "Infinity" : "-Infinity";
+  let e = new IoError(
+    'The "time" argument must be an instance of Date or an Time in seconds. Received type number (' +
+      label +
+      ")",
+  );
+  e.code = "ERR_INVALID_ARG_TYPE";
+  throw e;
+}
+
+function __fspUtimeSpec(time: f64): [i64, i64] {
+  let sec = time as i64;
+  let nsec = ((time - (sec as f64)) * 1000000000.0) as i64;
+  nsec -= nsec % 1000;
+  if (nsec < 0) {
+    nsec += 1000000000;
+    sec -= 1;
+  }
+  return [sec, nsec];
+}
+
+function __fspFailedFd(syscall: string): IoError {
+  const raw = lastError();
+  const code = raw.code;
+  const detail = raw.message;
+  let e = new IoError(code + ": " + detail.toLowerCase() + ", " + syscall);
+  e.code = code;
+  e.syscall = syscall;
+  return e;
+}
+
+function __fspSeconds(time: f64 | Date): f64 {
+  if (time instanceof Date) return (time.getTime() as f64) / 1000;
+  return time < 0 && time - time === 0 ? (Date.now() as f64) / 1000 : time;
+}
+
+function __fspClosedHandle(syscall: string): IoError {
+  let e = new IoError("file closed");
+  e.code = "EBADF";
+  e.syscall = syscall;
+  return e;
+}
+
+type __FspFdState = {
+  fd: i64;
+};
+
+type __FspFdBox = {
+  lock: Lock<__FspFdState>;
+};
+
+// Standalone-testable RAII FileHandle backed by Lock<__FspFdState>, supporting `using`,
+// `await using`, drop-safe idempotent close, utimes, and chown.
+export class __FspFileHandle {
+  #box: shared<__FspFdBox>;
+
+  constructor(fd: i64) {
+    this.#box = shared<__FspFdBox>({
+      lock: new Lock<__FspFdState>({ fd }),
+    });
+  }
+
+  get fd(): i64 {
+    return this.#box.lock.update((s: Mut<__FspFdState>) => s.fd);
+  }
+
+  #currentFd(syscall: string): i64 throws IoError {
+    const fd = this.fd;
+    if (fd < 0) throw __fspClosedHandle(syscall);
+    return fd;
+  }
+
+  async read(
+    buffer: Mut<u8[]>,
+    offset?: i64 | null,
+    length?: i64 | null,
+    position?: i64 | null,
+  ): Promise<{ bytesRead: i64 }> throws IoError {
+    const fd = this.#currentFd("read");
+    const size = buffer.length as i64;
+    const from = offset ?? 0;
+    if (from < 0 || from > __FSP_SAFE)
+      throw __fspOutOfRange("offset", ">= 0 && <= 9007199254740991", from);
+    const n = length ?? size - from;
+    if (n === 0) return { bytesRead: 0 };
+    if (n < 0) throw __fspOutOfRange("length", ">= 0", n);
+    if (from > size) throw __fspOutOfRange("offset", "<= " + String(size), from);
+    if (n > size - from)
+      throw __fspOutOfRange("length", "<= " + String(size - from), n);
+    const at = position ?? null;
+    const bytes = await spawnBlocking((): u8[] throws IoError => {
+      let tmp: u8[] = new Array(n).fill(0 as u8);
+      const got = readSync(fd, tmp, 0, n, at);
+      if (got < n) tmp.splice(got);
+      return tmp;
+    });
+    const got = bytes.length as i64;
+    for (let i: i64 = 0; i < got; i++)
+      buffer[(from + i) as usize] = bytes[i as usize];
+    return { bytesRead: got };
+  }
+
+  async write(
+    data: string | u8[],
+    second?: i64 | null,
+    third?: i64 | "utf8" | "utf-8" | null,
+    position?: i64 | null,
+  ): Promise<{ bytesWritten: i64 }> throws IoError {
+    const fd = this.#currentFd("write");
+    const len = typeof third === "number" ? third : null;
+    const wrote = await spawnBlocking((): i64 throws IoError => {
+      if (typeof data === "string") return writeSync(fd, data, second);
+      return writeSync(fd, data, second, len, position);
+    });
+    return { bytesWritten: wrote };
+  }
+
+  async readFile(): Promise<u8[]> throws IoError {
+    const fd = this.#currentFd("read");
+    return await spawnBlocking((): u8[] throws IoError => {
+      let all: u8[] = [];
+      let chunk: u8[] = new Array(65536).fill(0 as u8);
+      while (true) {
+        const n = readSync(fd, chunk, 0, 65536, null);
+        if (n === 0) return all;
+        for (let i: i64 = 0; i < n; i++) all.push(chunk[i as usize]);
+      }
+    });
+  }
+
+  async writeFile(data: string | u8[]): Promise<void> throws IoError {
+    const fd = this.#currentFd("write");
+    const bytes =
+      typeof data === "string" ? new TextEncoder().encode(data) : data;
+    await spawnBlocking(() => {
+      const total = bytes.length as i64;
+      let done: i64 = 0;
+      while (done < total)
+        done += writeSync(fd, bytes, done, total - done, null);
+    });
+  }
+
+  async stat(): Promise<Stats> throws IoError {
+    const fd = this.#currentFd("fstat");
+    return await spawnBlocking(() => fstatSync(fd));
+  }
+
+  async sync(): Promise<void> throws IoError {
+    const fd = this.#currentFd("fsync");
+    await spawnBlocking(() => fsyncSync(fd));
+  }
+
+  async datasync(): Promise<void> throws IoError {
+    const fd = this.#currentFd("fdatasync");
+    await spawnBlocking(() => fdatasyncSync(fd));
+  }
+
+  async truncate(len: i64 = 0): Promise<void> throws IoError {
+    const fd = this.#currentFd("ftruncate");
+    await spawnBlocking(() => ftruncateSync(fd, len));
+  }
+
+  async chmod(mode: i64): Promise<void> throws IoError {
+    const fd = this.#currentFd("fchmod");
+    await spawnBlocking(() => fchmodSync(fd, mode));
+  }
+
+  async utimes(
+    atime: f64 | Date,
+    mtime: f64 | Date,
+  ): Promise<void> throws IoError {
+    const fd = this.#currentFd("futime");
+    const a = __fspSeconds(atime);
+    const m = __fspSeconds(mtime);
+    __fspCheckTime(a);
+    __fspCheckTime(m);
+    const [asec, ansec] = __fspUtimeSpec(a);
+    const [msec, mnsec] = __fspUtimeSpec(m);
+    await spawnBlocking(() => {
+      const ts: i64[] = [asec, ansec, msec, mnsec];
+      const r = unsafe { futimens(fd as i32, ptrOf(ts[0])) };
+      if (r < 0) throw __fspFailedFd("futime");
+    });
+  }
+
+  async chown(uid: i64, gid: i64): Promise<void> throws IoError {
+    const fd = this.#currentFd("fchown");
+    if (uid < -1 || uid > 4294967295)
+      throw __fspOutOfRange("uid", ">= -1 && <= 4294967295", uid);
+    if (gid < -1 || gid > 4294967295)
+      throw __fspOutOfRange("gid", ">= -1 && <= 4294967295", gid);
+    await spawnBlocking(() => {
+      const owner = (uid as i32) as u32;
+      const group = (gid as i32) as u32;
+      const r = unsafe { fchown(fd as i32, owner, group) };
+      if (r < 0) throw __fspFailedFd("fchown");
+    });
+  }
+
+  #takeFd(): i64 {
+    return this.#box.lock.update((s: Mut<__FspFdState>) => {
+      const fd = s.fd;
+      s.fd = -1;
+      return fd;
+    });
+  }
+
+  async close(): Promise<void> throws IoError {
+    const fd = this.#takeFd();
+    if (fd >= 0) await spawnBlocking(() => closeSync(fd));
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> throws IoError {
+    await this.close();
+  }
+
+  [Symbol.dispose](): void {
+    const fd = this.#takeFd();
+    if (fd >= 0) {
+      try {
+        closeSync(fd);
+      } catch (_e) {}
+    }
+  }
+}
+
+export async function __fspOpenHandle(
+  path: string,
+  flags: string | i64 = "r",
+  mode: i64 = 0o666,
+): Promise<__FspFileHandle> throws IoError {
+  const fd = await spawnBlocking(() => openSync(path, flags, mode));
+  return new __FspFileHandle(fd);
 }

@@ -630,6 +630,54 @@ export class FileHandle {
     });
   }
 
+  async utimes(
+    atime: f64 | Date,
+    mtime: f64 | Date,
+  ): Promise<void> throws IoError {
+    this.#open("futime");
+    const a = seconds(atime);
+    const m = seconds(mtime);
+    __fspCheckTime(a);
+    __fspCheckTime(m);
+    const [asec, ansec] = __fspUtimeSpec(a);
+    const [msec, mnsec] = __fspUtimeSpec(m);
+    const held = this.#held.clone();
+    await spawnBlocking(() => {
+      const fd = begin(held, "futime");
+      try {
+        const ts: i64[] = [asec, ansec, msec, mnsec];
+        const r = unsafe { futimens(fd as i32, ptrOf(ts[0])) };
+        if (r < 0) throw __fspFailedFd("futime");
+      } finally {
+        unsafe {
+          fsh_rt_fd_end(held);
+        }
+      }
+    });
+  }
+
+  async chown(uid: i64, gid: i64): Promise<void> throws IoError {
+    this.#open("fchown");
+    if (uid < -1 || uid > 4294967295)
+      throw __fspOutOfRange("uid", ">= -1 && <= 4294967295", uid);
+    if (gid < -1 || gid > 4294967295)
+      throw __fspOutOfRange("gid", ">= -1 && <= 4294967295", gid);
+    const held = this.#held.clone();
+    await spawnBlocking(() => {
+      const fd = begin(held, "fchown");
+      try {
+        const owner = (uid as i32) as u32;
+        const group = (gid as i32) as u32;
+        const r = unsafe { fchown(fd as i32, owner, group) };
+        if (r < 0) throw __fspFailedFd("fchown");
+      } finally {
+        unsafe {
+          fsh_rt_fd_end(held);
+        }
+      }
+    });
+  }
+
   // Waits for the writes asked for before it, one stuck on a full pipe too. Closing a closed handle does nothing. With calls in
   // flight, the last of them closes the file as it finishes; later calls throw "file closed" at once.
   async close(): Promise<void> throws IoError {
@@ -642,6 +690,19 @@ export class FileHandle {
       return w.count === 0;
     });
     if (!none) await written.receive();
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> throws IoError {
+    await this.close();
+  }
+
+  [Symbol.dispose](): void {
+    const fd = unsafe { fsh_rt_fd_take(this.#held) };
+    if (fd >= 0) {
+      try {
+        closeSync(fd);
+      } catch (_e) {}
+    }
   }
 }
 
