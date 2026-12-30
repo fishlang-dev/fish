@@ -174,6 +174,14 @@ import {
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
 import { addonOf } from "./addon.fsh";
+import {
+  binaryNameOf,
+  NPM_PLATFORMS,
+  prebuildRelPath,
+  validNpmName,
+  writeNpmPackage,
+  type NpmPackageMeta,
+} from "./npm.fsh";
 import { pythonOf } from "./python.fsh";
 import { componentOf } from "./component.fsh";
 import { mobileOf, typeName, type Mobile } from "./mobile.fsh";
@@ -9224,6 +9232,105 @@ function buildAddon(
   }
 }
 
+// `fishc build --npm`: a ready-to-publish npm package for a Fish file's exports, with a prebuilt
+// Node-API addon for the host platform, TypeScript declarations, CommonJS and ESM loaders, and
+// optional per-platform sub-package scaffolds. Gives the exit code.
+/** @throws {IoError} */
+function buildNpm(
+  session: BuildSession,
+  file: string,
+  out: string | undefined,
+  release: boolean,
+  debug: boolean,
+  npmName: string | undefined,
+  npmVersion: string | undefined,
+  platformPkg: boolean,
+): i64 {
+  const src = readFileSync(file, "utf8");
+  let pkgName = npmName;
+  let pkgVersion = npmVersion;
+  let description: string | undefined = undefined;
+  let license: string | undefined = undefined;
+  let repository: string | undefined = undefined;
+  const manifestPath = findManifest(dirname(resolve(file)));
+  if (manifestPath !== undefined) {
+    try {
+      const m = loadManifest(manifestPath!);
+      if (pkgName === undefined) pkgName = m.name;
+      if (pkgVersion === undefined) pkgVersion = m.version;
+      description = m.description;
+      license = m.license;
+      repository = m.repository;
+    } catch (_e) {
+      // A standalone file outside a valid fish.toml falls back to its own stem and default version.
+    }
+  }
+  const name = pkgName ?? stem(file).toLowerCase();
+  if (!validNpmName(name)) {
+    console.error(
+      `fishc build --npm: '${name}' is not a valid npm package name; pass a lowercase name or @scope/name with --npm-name`,
+    );
+    return 1;
+  }
+  const version = (pkgVersion ?? "0.1.0").trim();
+  if (version === "") {
+    console.error(
+      "fishc build --npm: '--npm-version' must be a non-empty version string",
+    );
+    return 1;
+  }
+  const platform = process.platform;
+  const arch = process.arch;
+  const outDir = resolve(out ?? join(dirname(file), `${binaryNameOf(name)}-npm`));
+  const addonPath = join(outDir, prebuildRelPath(name, platform, arch));
+  const dir = scratchDir("fishc-npm-");
+  const entry = join(dir, "addon.fsh");
+  try {
+    const from = relative(dir, resolve(file));
+    const made = addonOf(src, from.startsWith(".") ? from : `./${from}`);
+    writeFileSync(entry, made.fish);
+    writeFileSync(join(dir, "glue.c"), made.glue);
+    mkdirSync(dirname(addonPath), { recursive: true });
+    const built = buildLibrary(
+      session,
+      entry,
+      addonPath,
+      "shared",
+      release,
+      "unwind",
+      [],
+      hostTarget(),
+      debug,
+      join(dir, "glue.c"),
+    );
+    for (const w of built.warnings)
+      console.error(painted(w, file, src, "warning"));
+    const meta: NpmPackageMeta = {
+      name,
+      version,
+      description,
+      license,
+      repository,
+      platform,
+      arch,
+      platformPkg,
+    };
+    writeNpmPackage(outDir, meta, made.dts, NPM_PLATFORMS);
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError)
+      console.error(
+        existsSync(entry)
+          ? painted(e, entry, readFileSync(entry, "utf8"))
+          : painted(e, file, src),
+      );
+    else console.error((e as { message: string }).message);
+    return 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // `fishc build --python`: the file's exports as a CPython extension module on the stable ABI,
 // `<name>.abi3.so` beside it unless `out` says where, with the `<name>.pyi` stub beside that. The
 // module is named by the output's file name up to its first dot. Gives the exit code.
@@ -10241,6 +10348,10 @@ async function main(): Promise<void> {
           "ca-certs": { type: "boolean" },
           addon: { type: "boolean" },
           cache: { type: "boolean" },
+          npm: { type: "boolean" },
+          "npm-name": { type: "string" },
+          "npm-version": { type: "string" },
+          "npm-platform-pkg": { type: "boolean" },
           python: { type: "boolean" },
           mobile: { type: "string" },
           arena: { type: "string" },
@@ -13282,7 +13393,8 @@ async function main(): Promise<void> {
       command === "dev" ||
       command === "debug") &&
     file === undefined &&
-    lib === undefined
+    lib === undefined &&
+    values.npm !== true
   ) {
     const found =
       findManifest(process.cwd()) ??
@@ -13345,6 +13457,7 @@ async function main(): Promise<void> {
     (llvm ||
       values.mobile !== undefined ||
       values.addon === true ||
+      values.npm === true ||
       values.python === true ||
       values.target === "js")
   )
@@ -13361,6 +13474,7 @@ async function main(): Promise<void> {
       llvm ||
       values.mobile !== undefined ||
       values.addon === true ||
+      values.npm === true ||
       values.python === true ||
       values.target === "js")
   )
@@ -13383,6 +13497,7 @@ async function main(): Promise<void> {
       values["emit-types"] === true ||
       values.mobile !== undefined ||
       values.addon === true ||
+      values.npm === true ||
       values.python === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
@@ -13395,7 +13510,12 @@ async function main(): Promise<void> {
     fail(
       `fishc ${command ?? ""}: '--deny-warnings' fails a build that reports a warning; build with 'fishc build --deny-warnings'`,
     );
-  if (deny && (values.mobile !== undefined || values.addon === true))
+  if (
+    deny &&
+    (values.mobile !== undefined ||
+      values.addon === true ||
+      values.npm === true)
+  )
     fail(
       "fishc build: '--deny-warnings' fails a build that reports a warning, and mobile and addon builds don't report through it yet; leave it out",
     );
@@ -13408,6 +13528,7 @@ async function main(): Promise<void> {
       values["emit-types"] === true ||
       values.mobile !== undefined ||
       values.addon === true ||
+      values.npm === true ||
       values.python === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
@@ -13460,6 +13581,10 @@ async function main(): Promise<void> {
       "python",
       "addon",
       "cache",
+      "npm",
+      "npm-name",
+      "npm-version",
+      "npm-platform-pkg",
       "arena",
       "locked",
       "offline",
@@ -13987,6 +14112,7 @@ async function main(): Promise<void> {
         platform !== "android" &&
         platform !== "react-native") ||
       values.addon === true ||
+      values.npm === true ||
       values.python === true ||
       lib !== undefined ||
       llvm ||
@@ -14018,6 +14144,7 @@ async function main(): Promise<void> {
     if (
       file === undefined ||
       values.addon === true ||
+      values.npm === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -14042,6 +14169,56 @@ async function main(): Promise<void> {
       values.debug === true)
   )
     fail(usageOf("build"));
+  if (
+    (values["npm-name"] !== undefined ||
+      values["npm-version"] !== undefined ||
+      values["npm-platform-pkg"] === true) &&
+    (command !== "build" || values.npm !== true)
+  )
+    fail(usageOf("build"));
+  if (command === "build" && values.npm === true) {
+    let entryFile = file;
+    if (entryFile === undefined) {
+      const found = findManifest(process.cwd());
+      if (found !== undefined) {
+        try {
+          const m = loadManifest(found!);
+          const candidate = join(m.dir, m.lib);
+          if (existsSync(candidate)) entryFile = candidate;
+        } catch (e) {
+          fail((e as { message: string }).message);
+        }
+      }
+    }
+    if (
+      entryFile === undefined ||
+      values.addon === true ||
+      lib !== undefined ||
+      llvm ||
+      values.static === true ||
+      values.target !== undefined ||
+      values.sanitize !== undefined ||
+      values["pgo-instrument"] === true ||
+      values.pgo !== undefined ||
+      cpu !== undefined ||
+      leaks ||
+      profile !== false ||
+      links.length > 0
+    )
+      fail(usageOf("build"));
+    process.exit(
+      buildNpm(
+        sessionFor(),
+        entryFile!,
+        values.out,
+        release,
+        debugInfo,
+        values["npm-name"],
+        values["npm-version"],
+        values["npm-platform-pkg"] === true,
+      ),
+    );
+  }
   if (command === "build" && values.addon === true) {
     if (
       file === undefined ||
