@@ -53,8 +53,28 @@ test("node:tty registration, capabilities, and survey", () => {
   same(stdModule("std:tty") ?? "", "tty", "std:tty resolves to tty");
   same(stdModule("tty") ?? "", "tty", "bare tty resolves to tty");
 
-  const ttyCaps = moduleNeeds("tty", "*");
-  assert(ttyCaps !== undefined && ttyCaps.length === 0, "tty requires no capabilities");
+  const isattyCaps = moduleNeeds("tty", "isatty");
+  assert(
+    isattyCaps !== undefined && isattyCaps.length === 0,
+    "tty.isatty requires no capabilities",
+  );
+  const readCaps = moduleNeeds("tty", "ReadStream");
+  assert(
+    readCaps !== undefined && readCaps.length === 0,
+    "tty.ReadStream requires no capabilities",
+  );
+  const writeCaps = moduleNeeds("tty", "WriteStream");
+  same(
+    JSON.stringify(writeCaps ?? []),
+    '["fs","net"]',
+    "tty.WriteStream requires fs and net capabilities",
+  );
+  const allCaps = moduleNeeds("tty", "*");
+  same(
+    JSON.stringify(allCaps ?? []),
+    '["fs","net"]',
+    "tty.* requires fs and net capabilities",
+  );
 
   const cliSizeCaps = moduleNeeds("cli", "terminalSize");
   assert(
@@ -230,6 +250,9 @@ function main(): void {
   badWs.cursorTo(4, 2, () => { c4.n.add(1); });
   badWs.moveCursor(0, 0, () => { c5.n.add(1); });
   badWs.moveCursor(2, -1, () => { c6.n.add(1); });
+  // Extreme i64 values clamp safely without signed overflow
+  badWs.cursorTo(9223372036854775807, 9223372036854775807);
+  badWs.moveCursor(-9223372036854775807 - 1, -9223372036854775807 - 1);
   assert(calls.n.load() === 6, "all cursor control callbacks ran");
 
   // ReadStream construction, isTTY, isRaw, setRawMode, and RAII disposal

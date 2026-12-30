@@ -500,7 +500,7 @@ declare function fsh_rt_stream_write(
   bytes: Ptr<u8>,
   length: i64,
 ): void;
-declare function isatty(fd: i32): i32;
+declare function fsh_rt_isatty(fd: i64): i64;
 declare function fsh_rt_tty_size(
   fd: i64,
   cols: MutPtr<i64>,
@@ -643,11 +643,7 @@ export class WriteStream {
 
   get isTTY(): boolean {
     if (this.#fd < 0) return false;
-    let tty: i32 = 0;
-    unsafe {
-      tty = isatty(this.#fd);
-    }
-    return tty === 1;
+    return unsafe { fsh_rt_isatty(this.#fd as i64) } === 1;
   }
 
   get columns(): i64 | undefined {
@@ -723,7 +719,7 @@ export class WriteStream {
     y?: i64 | null | (() => void),
     callback?: () => void,
   ): boolean {
-    const col = x < 0 ? 0 : x;
+    const col = x < 0 ? 0 : x > 2147483647 ? 2147483647 : x;
     if (typeof y === "function") {
       const ok = this.write(`\x1b[${col + 1}G`);
       y();
@@ -733,7 +729,7 @@ export class WriteStream {
     if (y === undefined || y === null) {
       seq = `\x1b[${col + 1}G`;
     } else {
-      const row = y < 0 ? 0 : y;
+      const row = y < 0 ? 0 : y > 2147483647 ? 2147483647 : y;
       seq = `\x1b[${row + 1};${col + 1}H`;
     }
     const ok = this.write(seq);
@@ -742,11 +738,15 @@ export class WriteStream {
   }
 
   moveCursor(dx: i64, dy: i64, callback?: () => void): boolean {
+    const cx =
+      dx < -2147483647 ? -2147483647 : dx > 2147483647 ? 2147483647 : dx;
+    const cy =
+      dy < -2147483647 ? -2147483647 : dy > 2147483647 ? 2147483647 : dy;
     let data = "";
-    if (dx < 0) data += `\x1b[${-dx}D`;
-    else if (dx > 0) data += `\x1b[${dx}C`;
-    if (dy < 0) data += `\x1b[${-dy}A`;
-    else if (dy > 0) data += `\x1b[${dy}B`;
+    if (cx < 0) data += `\x1b[${-cx}D`;
+    else if (cx > 0) data += `\x1b[${cx}C`;
+    if (cy < 0) data += `\x1b[${-cy}A`;
+    else if (cy > 0) data += `\x1b[${cy}B`;
     const ok = data === "" ? true : this.write(data);
     if (callback !== undefined) callback();
     return ok;

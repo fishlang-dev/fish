@@ -1423,16 +1423,20 @@ int64_t fsh_rt_tty_set(int64_t mode) {
 }
 #endif
 
-// Whether fd refers to a terminal: 1 when it does, 0 otherwise or when fd is out of i32 range.
+// Whether fd refers to a terminal: 1 when it does, 0 otherwise, under simulation, or when fd is
+// out of signed 32-bit range.
 int64_t fsh_rt_isatty(int64_t fd) {
+  if (FSH_VIRTUAL) return 0;
   if (fd < 0 || fd > 2147483647) return 0;
-  return isatty((int)fd) == 1 ? 1 : 0;
+  return isatty((int)fd) != 0 ? 1 : 0;
 }
 
 // Terminal dimensions for fd: writes columns and rows and returns 0 when fd is a terminal with
-// positive dimensions; -1 otherwise.
+// positive dimensions; -1 otherwise or under simulation.
 #if defined(_WIN32)
 int64_t fsh_rt_tty_size(int64_t fd, int64_t *cols, int64_t *rows) {
+  if (FSH_VIRTUAL) return -1;
+  if (!cols || !rows) return -1;
   if (fd < 0 || fd > 2147483647) return -1;
   HANDLE h = (HANDLE)_get_osfhandle((int)fd);
   if (h == INVALID_HANDLE_VALUE) return -1;
@@ -1447,15 +1451,17 @@ int64_t fsh_rt_tty_size(int64_t fd, int64_t *cols, int64_t *rows) {
 }
 #elif defined(__wasi__)
 int64_t fsh_rt_tty_size(int64_t fd, int64_t *cols, int64_t *rows) {
+  if (FSH_VIRTUAL) return -1;
+  if (!cols || !rows) return -1;
   (void)fd;
-  (void)cols;
-  (void)rows;
   return -1;
 }
 #else
 int64_t fsh_rt_tty_size(int64_t fd, int64_t *cols, int64_t *rows) {
+  if (FSH_VIRTUAL) return -1;
+  if (!cols || !rows) return -1;
   if (fd < 0 || fd > 2147483647) return -1;
-  if (!isatty((int)fd)) return -1;
+  if (isatty((int)fd) == 0) return -1;
   struct winsize ws;
   if (ioctl((int)fd, TIOCGWINSZ, &ws) != 0) return -1;
   if (ws.ws_col == 0 || ws.ws_row == 0) return -1;
