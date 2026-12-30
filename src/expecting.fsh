@@ -1093,7 +1093,8 @@ export class Expecting<C extends Context> {
         e.callee.name === "findLast" ||
         e.callee.name === "map" ||
         e.callee.name === "flatMap" ||
-        e.callee.name === "concat")
+        e.callee.name === "concat" ||
+        e.callee.name === "from")
     )
       this.ctx.exprsState.wanted.setId(e.id, t);
     // `Object.fromEntries(...)` where a dictionary is expected makes that dictionary.
