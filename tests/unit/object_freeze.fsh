@@ -235,6 +235,49 @@ test("Object.freeze refuses writes to properties, nested properties, and arrays 
 function main() { let p = Object.freeze(new Point(1)); p.x = 2; }`,
     "read-only",
   );
+  refused(
+    "writable_field_frozen_array_push",
+    `function main() { let o = { tags: Object.freeze(["a", "b"]) }; o.tags.push("c"); }`,
+    "read-only",
+  );
+  refused(
+    "outer_array_frozen_inner_push",
+    `function main() { let a = [Object.freeze([1, 2])]; a[0]!.push(3); }`,
+    "read-only",
+  );
+  refused(
+    "writable_field_frozen_map_set",
+    `function main() { let o = { m: Object.freeze(new Map<string, i64>([["a", 1]])) }; o.m.set("b", 2); }`,
+    "read-only",
+  );
+  refused(
+    "writable_field_frozen_map_delete",
+    `function main() { let o = { m: Object.freeze(new Map<string, i64>([["a", 1]])) }; o.m.delete("a"); }`,
+    "read-only",
+  );
+  refused(
+    "writable_field_frozen_map_clear",
+    `function main() { let o = { m: Object.freeze(new Map<string, i64>([["a", 1]])) }; o.m.clear(); }`,
+    "read-only",
+  );
+  refused(
+    "mut_borrow_frozen_array",
+    `function add(xs: Mut<i64[]>) { xs.push(1); }
+function main() { let arr = Object.freeze([1, 2]); add(arr); }`,
+    "read-only",
+  );
+  refused(
+    "mut_borrow_object_with_frozen_array",
+    `function add(o: Mut<{ tags: string[] }>) { o.tags.push("c"); }
+function main() { let o = { tags: Object.freeze(["a", "b"]) }; add(o); }`,
+    "read-only",
+  );
+  refused(
+    "mut_borrow_array_of_frozen_arrays",
+    `function add(a: Mut<i64[][]>) { a[0]!.push(3); }
+function main() { let a = [Object.freeze([1, 2])]; add(a); }`,
+    "read-only",
+  );
 });
 
 test("Object.freeze and Object.isFrozen handle recursive types without hanging", () => {
@@ -248,12 +291,26 @@ function main() {
   const fn = Object.freeze(n);
   const t: Tree = { value: 10, children: [{ value: 20, children: [] }] };
   const ft = Object.freeze(t);
-  console.log(fn.value, fn.next!.value, Object.isFrozen(fn));
-  console.log(ft.value, ft.children[0]!.value, Object.isFrozen(ft));
+  const n2: Node = { value: 3, next: { value: 4, next: null } };
+  const fn2 = Object.freeze(n2.next!);
+  console.log(
+    fn.value,
+    fn.next!.value,
+    Object.isFrozen(fn),
+    Object.isFrozen(fn.next!),
+    fn2.value,
+    Object.isFrozen(fn2),
+  );
+  console.log(
+    ft.value,
+    ft.children[0]!.value,
+    Object.isFrozen(ft),
+    Object.isFrozen(ft.children[0]!),
+  );
 }
 `,
   );
-  same(out, "1 2 true\n10 20 true\n", "recursive output");
+  same(out, "1 2 true true 4 true\n10 20 true true\n", "recursive output");
 
   refused(
     "recursive_write_node",
@@ -268,12 +325,33 @@ function main() {
     "read-only",
   );
   refused(
+    "recursive_freeze_next_write",
+    `type Node = { value: i64; next: Node | null };
+function main() {
+  const n: Node = { value: 1, next: { value: 2, next: null } };
+  let fn = Object.freeze(n.next!);
+  fn.value = 9;
+}`,
+    "read-only",
+  );
+  refused(
     "recursive_write_tree",
     `type Tree = { value: i64; children: Tree[] };
 function main() {
   const t: Tree = { value: 10, children: [{ value: 20, children: [] }] };
   let ft = Object.freeze(t);
   ft.children[0]!.value = 9;
+}`,
+    "read-only",
+  );
+  refused(
+    "recursive_write_tree_child_extracted",
+    `type Tree = { value: i64; children: Tree[] };
+function main() {
+  const t: Tree = { value: 10, children: [{ value: 20, children: [] }] };
+  const ft = Object.freeze(t);
+  let child = ft.children[0]!;
+  child.value = 9;
 }`,
     "read-only",
   );

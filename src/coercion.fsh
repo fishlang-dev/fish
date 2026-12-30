@@ -2847,6 +2847,28 @@ export class Coercion<C extends Context> {
       throw heldAsSeveral(field.kind === "member" ? field.name : "", target);
     }
     let cur = this.expecting().bare(target);
+    if (action !== "assign to") {
+      let direct = this.expecting().bare(target);
+      while (direct.kind === "nonNull")
+        direct = this.expecting().bare(direct.expr);
+      const whole = this.ctx.held().types.get(direct);
+      const wr = whole !== undefined ? recOf(this.typing(), whole) : undefined;
+      const targetType = wr?.kind === "ref" ? wr.to : whole;
+      if (
+        targetType !== undefined &&
+        this.typing().isReadonlyContainer(targetType)
+      ) {
+        const shownTarget = this.receivers().placeText(target);
+        const shownDirect = this.receivers().placeText(direct);
+        throw catalogued(
+          "E0208",
+          "expr.changeReadOnlyValue",
+          [action, shownTarget, shownDirect],
+          target.start,
+          target.end,
+        );
+      }
+    }
     let path = "";
     // The part of the path naming the field the setter is for.
     let named: string | undefined = undefined;
@@ -2958,26 +2980,6 @@ export class Coercion<C extends Context> {
       cur = this.expecting().bare(root.object);
     }
     const root = cur;
-    if (path === "" && action !== "assign to") {
-      const whole = this.ctx.held().types.get(root);
-      const wr = whole !== undefined ? recOf(this.typing(), whole) : undefined;
-      const targetType = wr?.kind === "ref" ? wr.to : whole;
-      if (
-        targetType !== undefined &&
-        this.typing().isReadonlyContainer(targetType)
-      )
-        throw catalogued(
-          "E0208",
-          "expr.changeReadOnlyValue",
-          [
-            action,
-            this.receivers().placeText(target),
-            this.receivers().placeText(root),
-          ],
-          target.start,
-          target.end,
-        );
-    }
     if (
       this.ctx.st.sharing &&
       (path === "" || (calling && path === named)) &&
