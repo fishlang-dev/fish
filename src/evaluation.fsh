@@ -592,7 +592,9 @@ export class Evaluation<H extends CodegenHost> {
         const get10 = this.host.typeAt(e)!;
         return this.host.convert(t, part3, get10);
       }
-      case "member":
+      case "member": {
+        const newTarget = this.host.cur().newTargets?.get(e);
+        if (typeof newTarget === "string") return this.host.text(newTarget);
         if (this.host.tables.maths.has(e))
           return floatConstant(MATH_CONSTANTS[e.name]!, "f64");
         if (this.host.tables.finishedReads.has(e)) {
@@ -650,6 +652,7 @@ export class Evaluation<H extends CodegenHost> {
               new Invocation(cg).member(e),
             )!
           : this.invocation().member(e);
+      }
       // A closure's value is each variable it holds, and a pointer to each it borrows, or to `this`.
       case "arrow": {
         const inner = this.host.callOf(e)!;
@@ -1010,6 +1013,8 @@ export class Evaluation<H extends CodegenHost> {
         return result;
       }
       case "binary": {
+        const newTarget = this.host.cur().newTargets?.get(e);
+        if (typeof newTarget === "boolean") return newTarget ? "1" : "0";
         if (this.host.tables.presenceTests.has(e))
           return this.dynamic().presence(e);
         if (e.op === "&&" || e.op === "||") {

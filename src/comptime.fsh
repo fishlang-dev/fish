@@ -2983,6 +2983,8 @@ class Interpreter<H extends ComptimeHost> {
     e: Ref<Extract<Expr, { kind: "member" }>>,
     type: Type,
   ): Value | Short {
+    const newTarget = this.inst(f).newTargets?.get(e);
+    if (typeof newTarget === "string") return newTarget;
     // An enum's member, as `Color.Red`, is known from its type alone.
     const literal = literalValue(this.host.tables.typing, type);
     if (literal !== undefined) return literal;
@@ -3913,6 +3915,8 @@ class Interpreter<H extends ComptimeHost> {
     f: usize,
     e: Ref<Extract<Expr, { kind: "binary" }>>,
   ): Value {
+    const newTarget = this.inst(f).newTargets?.get(e);
+    if (typeof newTarget === "boolean") return newTarget;
     if (e.op === "&&")
       return this.valueOf(f, e.left) === true ? this.expr(f, e.right) : false;
     if (e.op === "||")

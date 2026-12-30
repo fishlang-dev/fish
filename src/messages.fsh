@@ -1028,6 +1028,9 @@ export const ENGLISH: Record<string, string> = {
   "expr.newMapType":
     "'new Map()' needs its key and value types, as in 'new Map<string, i64>()'",
   "expr.newNotClass": "only a class can be constructed with 'new'{0}",
+  "expr.newTargetNotClass": "'new.target' can only be compared with a class",
+  "expr.newTargetOutside": "'new.target' can only be used inside a class constructor",
+  "expr.newTargetUse": "'new.target' can only be compared with a class or read for its 'name'",
   "expr.newSetArgs":
     "'new Set' takes an array of members, as in 'new Set([\"a\", \"b\"])', or nothing",
   "expr.newSetFrom":

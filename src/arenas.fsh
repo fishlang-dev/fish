@@ -32,6 +32,9 @@ import type {
 
 export type { BodyId, ClassId, InstanceId, LocalId, TreeId } from "./ids.fsh";
 
+// The binding key under which a constructor's instance records the most-derived class being constructed.
+export const NEW_TARGET = "new.target";
+
 // The body an instance checks, from its compilation's arena.
 export function bodyOf<A extends Lifetime>(
   arenas: Ref<Arenas, A>,
@@ -591,6 +594,8 @@ export type Instance = {
   jsonArgs?: NodeSet<Expr>;
   // The `v === null` and `v === undefined` tests of a JsValue: what is tested, and for which.
   jsEmptyTests?: NodeMap<Expr, [Expr, "null" | "undefined"]>;
+  // Each `new.target === C` / `!==` comparison and `new.target.name` read resolved for this instance.
+  newTargets?: NodeMap<Expr, boolean | string>;
   // A closure's own type.
   closure?: ClosureType;
   // A C function's parameter types, for its declaration.
