@@ -32,6 +32,7 @@ export type FixReport = {
   remaining: CompileError[];
   edited: Map<string, string>;
   originals: Map<string, string>;
+  hitLimit: boolean;
 };
 
 type FileEdit = { path: string; start: usize; end: usize; text: string };
@@ -724,19 +725,47 @@ export function fixProgram(
   projectRoot: string,
 ): FixReport {
   const entry = realpathSync(resolve(entryFile));
+  let initial = new Map<string, string>();
+  initial.set(entry, readFileSync(entry, "utf8"));
+  return fixBuffers(entry, manifest, projectRoot, initial, false, MAX_ROUNDS);
+}
+
+// Runs the multi-round trial-verifying fix loop over `entryFile` starting from in-memory
+// buffers `initialOpen`, bounded to at most `maxSteps` applied fixes.
+/** @throws {Error | IoError} */
+export function fixBuffers(
+  entryFile: string,
+  manifest: string | undefined,
+  projectRoot: string,
+  initialOpen: Ref<Map<string, string>>,
+  editingMode: boolean,
+  maxSteps: usize,
+): FixReport {
+  const entry = realpathSync(resolve(entryFile));
   const root = realpathSync(resolve(projectRoot));
   let open = new Map<string, string>();
   let originals = new Map<string, string>();
-  const entryOrig = readFileSync(entry, "utf8");
-  originals.set(entry, entryOrig);
-  open.set(entry, entryOrig);
+  for (const [k, v] of initialOpen) {
+    let canon = resolve(k);
+    try {
+      canon = realpathSync(canon);
+    } catch (_e) {
+      // Keep resolved path if file is not yet canonicalizable.
+    }
+    originals.set(canon, v);
+    open.set(canon, v);
+  }
+  const entryOrig = open.get(entry) ?? readFileSync(entry, "utf8");
+  if (!originals.has(entry)) originals.set(entry, entryOrig);
+  if (!open.has(entry)) open.set(entry, entryOrig);
 
   let session = cachedSession();
   session.checkCache = false;
-  let editing = false;
+  let editing = editingMode;
   let errors = checkBuffers(session, entry, manifest, open, editing);
   // If a standalone file has no `main`, switch to editing mode so library modules and tests fix too.
   if (
+    !editing &&
     errors.length === 1 &&
     errors[0]!.code === "E0405" &&
     errors[0]!.start === 0 &&
@@ -750,7 +779,12 @@ export function fixProgram(
   seen.add(stateSignature(open));
 
   let applied: AppliedFix[] = [];
-  for (let round: usize = 0; round < MAX_ROUNDS && errors.length > 0; round++) {
+  let stoppedImproving = false;
+  for (
+    let round: usize = 0;
+    round < maxSteps && applied.length < maxSteps && errors.length > 0;
+    round++
+  ) {
     let nextErrors: CompileError[] | undefined = undefined;
     const entrySrc = open.get(entry) ?? entryOrig;
     let roundLines = new Lines();
@@ -882,7 +916,8 @@ export function fixProgram(
         if (
           calleeBorrow &&
           candidate.kind === "mut" &&
-          after.length === errors.length
+          after.length === errors.length &&
+          applied.length + 2 <= maxSteps
         ) {
           let paired = false;
           let trialLines = new Lines();
@@ -1020,14 +1055,18 @@ export function fixProgram(
         }
       }
     }
-    if (nextErrors === undefined) break;
+    if (nextErrors === undefined) {
+      stoppedImproving = true;
+      break;
+    }
     errors = nextErrors!;
   }
+  const hitLimit = errors.length > 0 && !stoppedImproving;
 
   // Once there are no compile errors, apply machine-applicable fixes attached to warnings
   // (such as hidden deep-copy warnings), verifying each trial compiles with 0 errors and removes
   // the warning.
-  if (errors.length === 0) {
+  if (errors.length === 0 && applied.length < maxSteps) {
     let checked = checkBuffersWithWarnings(
       session,
       entry,
@@ -1039,7 +1078,7 @@ export function fixProgram(
     let sources = checked.sources;
     for (
       let round: usize = 0;
-      round < MAX_ROUNDS && warnings.length > 0;
+      round < maxSteps && applied.length < maxSteps && warnings.length > 0;
       round++
     ) {
       let nextWarnings: CompileError[] | undefined = undefined;
@@ -1104,7 +1143,7 @@ export function fixProgram(
     const orig = originals.get(path);
     if (orig !== undefined && orig !== text) edited.set(path, text);
   }
-  return { applied, remaining: errors, edited, originals };
+  return { applied, remaining: errors, edited, originals, hitLimit };
 }
 
 // Formats a relative file display path for CLI output.
