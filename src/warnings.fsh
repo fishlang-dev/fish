@@ -13,6 +13,7 @@ import type { Tables } from "./compilation.fsh";
 import type { Type } from "./typing.fsh";
 import { cancelHazards } from "./cancels.fsh";
 import { deadStores } from "./deadstores.fsh";
+import { deepCopies } from "./deepcopies.fsh";
 import { lostCopies } from "./lostcopies.fsh";
 import { staleCopies } from "./stalecopies.fsh";
 import { catalogued, CompileError, noted } from "./diag.fsh";
@@ -208,6 +209,7 @@ export function warnings(
   all = all.concat(rustBorrows(tables, compiled));
   all = all.concat(cancelHazards(tables, compiled));
   all = all.concat(deadStores(tables, compiled));
+  all = all.concat(deepCopies(tables, compiled));
   all = all.concat(lostCopies(tables, compiled));
   all = all.concat(staleCopies(tables, compiled));
   all.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));

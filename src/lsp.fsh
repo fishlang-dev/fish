@@ -79,6 +79,7 @@ import {
   written,
   type BorrowEvent,
   type Source,
+  type TextEdit,
 } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
 import { Stuck, stuckFile } from "./stuck.fsh";
@@ -325,7 +326,9 @@ export function diagnose(
         message: said(w, w.names),
       };
       if (w.code === "W0001" || w.code === "W0002") d.tags = [1];
-      const fix = quickFix(lines, text, d);
+      const fix =
+        fixQuick(lines, path, text, made.loaded.sources, uri, w) ??
+        quickFix(lines, text, d);
       if (fix !== undefined) d.data = fix;
       warnings.push(d);
     }
@@ -612,6 +615,29 @@ function diagnostic(
     },
     related,
   );
+}
+
+// Converts a single-edit machine-applicable Fix on a diagnostic into an LSP Quick fix when its
+// edit lies in the open document `uri`.
+function fixQuick(
+  lines: Mut<Lines>,
+  path: string,
+  text: string,
+  sources: Ref<Source[]>,
+  uri: string,
+  e: Ref<CompileError>,
+): Quick | undefined {
+  for (const f of e.fixes) {
+    if (f.edits.length !== 1) continue;
+    const ed: Ref<TextEdit> = f.edits[0]!;
+    const at = located(lines, path, text, sources, ed.start, ed.end);
+    if (at === undefined || at.uri !== uri) continue;
+    return {
+      title: f.message,
+      edit: { range: at.range, newText: ed.text },
+    };
+  }
+  return undefined;
 }
 
 // The quick fix of a diagnostic of the document `text`: an unused name renamed to start with `_`,
