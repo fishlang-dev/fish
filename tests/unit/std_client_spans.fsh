@@ -1,7 +1,7 @@
 // OpenTelemetry client spans from fetch, std:postgres, std:mysql, std:redis, std:kafka and
 // std:sqlite: child spans with semantic conventions when tracing is on, free when it is off,
 // statements recorded without bound parameters, and no secrets or payloads in span attributes.
-import { writeFileSync } from "std:fs";
+import { readFileSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
 import { spawnSync } from "std:child_process";
 import { CompileError, formatError } from "../../src/diag.fsh";
@@ -194,12 +194,24 @@ async function main(): Promise<void> throws IoError | AbortError {
     const err = await fetch(base + "/err");
     assert(err.status === 500, "err status");
     await err.text();
+
+    const withQuery = await fetch(base + "/users?email=a@b.com");
+    assert(withQuery.status === 200, "query status");
+    await withQuery.text();
+
+    let rejectedCreds = false;
+    try {
+      const _bad = await fetch("http://user:secret@127.0.0.1:" + String(port) + "/users?email=a@b.com");
+    } catch (_e) {
+      rejectedCreds = true;
+    }
+    assert(rejectedCreds, "fetch should reject userinfo URL");
   }
   srv.stop();
   await srv.finished;
 
   const spans = takeSpans();
-  assert(spans.length === 4, "expected 4 spans, got " + String(spans.length));
+  assert(spans.length === 5, "expected 5 spans, got " + String(spans.length));
   const okSpan = spans[1].clone();
   assert(okSpan.name === "GET", "okSpan name: " + okSpan.name);
   assert(okSpan.kind === 3, "okSpan kind");
@@ -218,6 +230,17 @@ async function main(): Promise<void> throws IoError | AbortError {
   const errSpan = spans[3].clone();
   assert(errSpan.attributes.get("http.response.status_code") === "500", "500 status attr");
   assert(errSpan.attributes.get("error.type") === "500", "500 error.type attr");
+
+  const querySpan = spans[4].clone();
+  assert(
+    querySpan.attributes.get("url.full") === base + "/users?email=a@b.com",
+    "query with @ should be preserved: " + (querySpan.attributes.get("url.full") ?? ""),
+  );
+  for (const s of spans) {
+    for (const [_k, v] of s.attributes) {
+      assert(!v.includes("secret"), "credential leaked in attr: " + v);
+    }
+  }
   console.log("ok-fetch");
 }
 `,
@@ -257,24 +280,32 @@ async function main(): Promise<void> throws SqliteError | RowError {
     assert(rows.length === 1, "expected 1 row");
     const st = await db.prepare("UPDATE secrets SET token = ? WHERE id = ?");
     await st.run(["ANOTHER_SECRET_999", 1]);
+    const r1 = await db.query<{ n: i64 }>("-- load user\\nSELECT 1 AS n");
+    assert(r1.length === 1 && r1[0]!.n === 1, "line comment select");
+    const r2 = await db.query<{ n: i64 }>("/*user=alice*/SELECT 1 AS n");
+    assert(r2.length === 1 && r2[0]!.n === 1, "block comment select");
+    await db.exec("BEGIN; COMMIT;");
   }
   const spans = takeSpans();
-  assert(spans.length === 5, "expected 5 spans, got " + String(spans.length));
-  const wantOps = ["CREATE", "INSERT", "SELECT", "UPDATE"];
+  assert(spans.length === 8, "expected 8 spans, got " + String(spans.length));
+  const wantOps = ["CREATE", "INSERT", "SELECT", "UPDATE", "SELECT", "SELECT", "BEGIN"];
   for (let i: usize = 0; i < wantOps.length; i++) {
     const s = spans[i + 1].clone();
     assert(s.name === wantOps[i], "span name: " + s.name);
     assert(s.kind === 3, "span kind");
     assert(s.parentSpanId === rootId, "span parent");
     assert(s.attributes.get("db.system") === "sqlite", "db.system");
-    assert(s.attributes.get("db.operation.name") === wantOps[i], "db.operation.name");
+    assert(s.attributes.get("db.operation.name") === wantOps[i], "db.operation.name: " + (s.attributes.get("db.operation.name") ?? ""));
     assert((s.attributes.get("db.query.text") ?? "").length > 0, "db.query.text present");
   }
   for (const s of spans) {
     assert(!s.name.includes("SQLITE_SUPER_SECRET_TOKEN"), "secret in name");
-    for (const [_k, v] of s.attributes) {
+    assert(!s.name.includes("alice"), "comment leaked into span name: " + s.name);
+    for (const [k, v] of s.attributes) {
       assert(!v.includes("SQLITE_SUPER_SECRET_TOKEN"), "secret param leaked: " + v);
       assert(!v.includes("ANOTHER_SECRET_999"), "prepared param leaked: " + v);
+      if (k === "db.operation.name")
+        assert(!v.includes("alice") && !v.includes(";"), "dirty db.operation.name: " + v);
     }
   }
   console.log("ok-sqlite");
@@ -576,6 +607,55 @@ async function main(): Promise<void> throws PostgresError | MysqlError | IoError
 `,
       );
       assert(out.trim() === "ok-pg-mysql-kafka", `unexpected stdout: ${out}`);
+    } finally {
+      removed(dir);
+    }
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "userinfo stripping removes user:secret@ while preserving ?email=a@b.com",
+  () => {
+    const dir = scratch("fish-client-spans-userinfo-");
+    try {
+      let spansSrc = "";
+      try {
+        spansSrc = readFileSync("../../src/std/trace-spans.fsh", "utf8");
+      } catch (e) {
+        assert(false, `can't read trace-spans.fsh: ${e.message}`);
+      }
+      const start = spansSrc.indexOf("function __traceStripUserinfo(");
+      const end = spansSrc.indexOf("// fetch's client span", start);
+      assert(start >= 0 && end > start, "could not locate __traceStripUserinfo");
+      const fnSrc = spansSrc
+        .slice(start, end)
+        .replace("__traceStripUserinfo", "traceStripUserinfo");
+      const out = ran(
+        dir,
+        "userinfo",
+        `${fnSrc}
+function main(): void {
+  assert(
+    traceStripUserinfo("http://user:secret@127.0.0.1:8080/users?email=a@b.com") ===
+      "http://127.0.0.1:8080/users?email=a@b.com",
+    "strip user:secret@ while keeping query @",
+  );
+  assert(
+    traceStripUserinfo("http://127.0.0.1:8080/users?email=a@b.com") ===
+      "http://127.0.0.1:8080/users?email=a@b.com",
+    "no userinfo unchanged",
+  );
+  assert(
+    traceStripUserinfo("https://u:p@w@api.example.com:8443/v1") ===
+      "https://api.example.com:8443/v1",
+    "password with @ stripped",
+  );
+  console.log("ok-userinfo");
+}
+`,
+      );
+      assert(out.trim() === "ok-userinfo", `unexpected stdout: ${out}`);
     } finally {
       removed(dir);
     }

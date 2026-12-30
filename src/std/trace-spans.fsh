@@ -86,15 +86,63 @@ function __traceHeader(open: Ref<__traceOpen>): string {
   );
 }
 
-// A query's client span, named by its statement's first word, the operation, as OpenTelemetry's
+// Extracts the leading SQL verb, skipping ASCII whitespace, -- line comments, /* */ block
+// comments and optional leading '(', and scanning only the ASCII identifier token.
+function __traceSqlOp(sql: string, fallback: string): string {
+  const n = sql.length;
+  let i: usize = 0;
+  while (i < n) {
+    const c = sql.charCodeAt(i) as i64;
+    if (c <= 32 || c === 40) {
+      i++;
+      continue;
+    }
+    if (c === 45 && i + 1 < n && (sql.charCodeAt(i + 1) as i64) === 45) {
+      i += 2;
+      while (i < n && (sql.charCodeAt(i) as i64) !== 10) i++;
+      continue;
+    }
+    if (c === 47 && i + 1 < n && (sql.charCodeAt(i + 1) as i64) === 42) {
+      i += 2;
+      while (i + 1 < n) {
+        if (
+          (sql.charCodeAt(i) as i64) === 42 &&
+          (sql.charCodeAt(i + 1) as i64) === 47
+        ) {
+          i += 2;
+          break;
+        }
+        i++;
+      }
+      if (i + 1 >= n) i = n;
+      continue;
+    }
+    break;
+  }
+  const start = i;
+  while (i < n) {
+    const c = sql.charCodeAt(i) as i64;
+    if (
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      (c >= 48 && c <= 57) ||
+      c === 95
+    ) {
+      i++;
+    } else {
+      break;
+    }
+  }
+  return i > start
+    ? sql.slice(start as i64, i as i64).toUpperCase()
+    : fallback.clone();
+}
+
+// A query's client span, named by its statement's leading SQL verb, as OpenTelemetry's
 // database conventions name one when nothing finer is known.
 function __traceQuery(system: string, sql: string): __traceOpen {
   if (!__traceOn()) return [];
-  const text = sql.trim();
-  let end: usize = 0;
-  while (end < text.length && (text.charCodeAt(end) as i64) > 32) end++;
-  const op =
-    end > 0 ? text.slice(0, end as i64).toUpperCase() : system.clone();
+  const op = __traceSqlOp(sql, system);
   let open = __traceChild(op.clone(), 3);
   if (open.length === 0) return open;
   __traceSet(open, "db.system", system);
