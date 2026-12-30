@@ -4,28 +4,43 @@
 // rewritten to that name, and a member a namespace doesn't export is reached only from inside it.
 // Two blocks of one name merge, each seeing all of its own members and the ones the others export.
 import { catalogued, CompileError } from "./diag.fsh";
-import type { Expr, Specifier, Stmt } from "./parser.fsh";
+import type { Expr, PropertyName, Specifier, Stmt } from "./parser.fsh";
 import { nextId, Rewrites, type AnyNode, type Ids } from "./nodes.fsh";
 import { clonePattern, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
 import { namesOf, renameIn, scopedWalk, type Scoping } from "./scoping.fsh";
 
 // A namespace's members by the names written in it, and the ones it exports. A file's `Spaces`
-// holds each namespace by its path, `Util` or `Util::Inner`.
-export type Space = { members: Set<string>; exported: Set<string> };
+// holds each namespace by its path, `Util` or `Util::Inner`. When a namespace merges with a
+// function, class, or enum of the same name, `merged` records that kind and `own` records the
+// class's static members or the enum's variants.
+export type MergedKind = "function" | "class" | "enum";
+export type Space = {
+  members: Set<string>;
+  exported: Set<string>;
+  merged?: MergedKind;
+  own?: Set<string>;
+};
 export type Spaces = Map<string, Space>;
 
 // What lowering a file's own namespaces gives: every namespace by its path, and the ones the
 // file exports, as an importing file reaches them.
 export type Lowered = { spaces: Spaces; exported: Spaces };
 
+// A copy of one `space`.
+export function copySpace(space: Ref<Space>): Space {
+  let out: Space = {
+    members: new Set<string>([...space.members]),
+    exported: new Set<string>([...space.exported]),
+  };
+  if (space.merged !== undefined) out.merged = space.merged;
+  if (space.own !== undefined) out.own = new Set<string>([...space.own]);
+  return out;
+}
+
 // A copy of `spaces`.
 export function copied(spaces: Ref<Spaces>): Spaces {
   let out: Spaces = new Map<string, Space>();
-  for (const [path, space] of spaces)
-    out.set(path, {
-      members: new Set<string>([...space.members]),
-      exported: new Set<string>([...space.exported]),
-    });
+  for (const [path, space] of spaces) out.set(path, copySpace(space));
   return out;
 }
 
@@ -113,6 +128,120 @@ function declaredIn(s: Ref<Stmt>): string[] {
   }
 }
 
+// A non-namespace declaration that a namespace of the same name may merge with.
+type MergeDecl = {
+  kind: MergedKind;
+  exported: boolean;
+  own?: Set<string>;
+};
+
+// The static member names declared directly on a class.
+function staticMembersOf(s: Ref<Stmt>): Set<string> {
+  let out = new Set<string>();
+  if (s.kind !== "class") return out;
+  for (const m of s.members) {
+    if (!m.modifiers.includes("static")) continue;
+    if (
+      m.kind === "field" ||
+      m.kind === "method" ||
+      m.kind === "get" ||
+      m.kind === "set"
+    ) {
+      const prop: Ref<PropertyName> = m.name;
+      if (typeof prop === "string") out.add(prop);
+    }
+  }
+  return out;
+}
+
+// The variant names declared on an enum.
+function enumMembersOf(s: Ref<Stmt>): Set<string> {
+  let out = new Set<string>();
+  if (s.kind !== "enum") return out;
+  for (const m of s.members) out.add(m.name);
+  return out;
+}
+
+// Records a non-namespace declaration as either mergeable with a namespace or conflicting with one.
+function recordDecl(
+  decls: Mut<Map<string, MergeDecl>>,
+  unmergeable: Mut<Set<string>>,
+  s: Ref<Stmt>,
+): void {
+  const isExport = s.kind === "export";
+  const inner: Ref<Stmt> = s.kind === "export" ? s.body : s;
+  if (inner.kind === "function") {
+    const prev = decls.get(inner.name);
+    if (prev === undefined)
+      decls.set(inner.name, { kind: "function", exported: isExport });
+    else if (prev.kind === "function" && isExport)
+      decls.set(inner.name, { kind: "function", exported: true });
+    return;
+  }
+  if (inner.kind === "class" && inner.name !== undefined) {
+    if (!decls.has(inner.name))
+      decls.set(inner.name, {
+        kind: "class",
+        exported: isExport,
+        own: staticMembersOf(inner),
+      });
+    return;
+  }
+  if (inner.kind === "enum") {
+    if (!decls.has(inner.name))
+      decls.set(inner.name, {
+        kind: "enum",
+        exported: isExport,
+        own: enumMembersOf(inner),
+      });
+    return;
+  }
+  for (const name of namesOf(inner)) unmergeable.add(name);
+}
+
+// The span of the flattened declaration matching `target`, or `fallback` when none matches.
+function memberSpan(
+  blocks: Ref<Stmt[][]>,
+  target: string,
+  fallback: Ref<Stmt>,
+): { start: usize; end: usize } {
+  for (const block of blocks) {
+    for (const s of block) {
+      const inner: Ref<Stmt> = s.kind === "export" ? s.body : s;
+      if (namesOf(inner).includes(target))
+        return { start: s.start, end: s.end };
+    }
+  }
+  return { start: fallback.start, end: fallback.end };
+}
+
+// Marks `path` as merged with `decl` and refuses exported namespace members that collide with
+// a class's static members or an enum's variants.
+/** @throws {CompileError} */
+function applyMerge(
+  spaces: Mut<Spaces>,
+  path: string,
+  decl: Ref<MergeDecl>,
+  blocks: Ref<Stmt[][]>,
+  fallback: Ref<Stmt>,
+): void {
+  let space = copySpace(spaces.get(path)!);
+  space.merged = decl.kind;
+  if (decl.own !== undefined) {
+    space.own = new Set<string>([...decl.own]);
+    for (const m of space.exported) {
+      if (!decl.own.has(m)) continue;
+      const at = memberSpan(blocks, memberPath(path, m), fallback);
+      const key =
+        decl.kind === "class"
+          ? "namespaces.classMemberCollision"
+          : "namespaces.enumMemberCollision";
+      throw catalogued("E0907", key, [shownPath(path), m], at.start, at.end);
+    }
+  }
+  spaces.set(path, space);
+}
+
 // One nested namespace's blocks, each with the block of its parent it was written in and its
 // place among that block's pieces.
 type Nested = {
@@ -121,6 +250,8 @@ type Nested = {
   from: usize[];
   at: usize[];
   exported: boolean;
+  start: usize;
+  end: usize;
 };
 
 // Moves every statement of `from` onto the end of `to`.
@@ -136,6 +267,7 @@ function append(to: Mut<Stmt[]>, from: Stmt[]): void {
 function flattened(
   ids: Mut<Ids>,
   spaces: Mut<Spaces>,
+  mergedExported: Mut<Set<string>>,
   path: string,
   blocks: Stmt[][],
   exporting: boolean,
@@ -143,6 +275,8 @@ function flattened(
   let members = new Set<string>();
   let exported = new Set<string>();
   let owns: Set<string>[] = [];
+  let decls = new Map<string, MergeDecl>();
+  let unmergeable = new Set<string>();
   // Each block as pieces: its own statements, with an empty piece where each nested block goes.
   let pieces: Stmt[][][] = [];
   let nested: Nested[] = [];
@@ -169,6 +303,8 @@ function flattened(
             from: [],
             at: [],
             exported: false,
+            start: s.start,
+            end: s.end,
           });
         }
         const k = nestedAt.get(space.name)!;
@@ -181,6 +317,7 @@ function flattened(
         continue;
       }
       const names = declaredIn(s);
+      recordDecl(decls, unmergeable, s);
       const isExport = s.kind === "export";
       for (const name of names) {
         members.add(name);
@@ -196,14 +333,35 @@ function flattened(
     pieces.push(parts);
   }
   for (let k: usize = 0; k < nested.length; k++) {
-    const inner = memberPath(path, nested[k]!.name);
+    const name = nested[k]!.name;
+    if (unmergeable.has(name))
+      throw catalogued(
+        "E0801",
+        "namespaces.sharedName",
+        [name],
+        nested[k]!.start,
+        nested[k]!.end,
+      );
+    const inner = memberPath(path, name);
     let made = flattened(
       ids,
       spaces,
+      mergedExported,
       inner,
       nested[k]!.bodies.splice(0),
       exporting && nested[k]!.exported,
     );
+    const decl = decls.get(name);
+    if (decl !== undefined) {
+      const fallback: Stmt = {
+        id: 0,
+        kind: "empty",
+        start: nested[k]!.start,
+        end: nested[k]!.end,
+      };
+      applyMerge(spaces, inner, decl, made, fallback);
+      if (exporting && decl.exported) mergedExported.add(inner);
+    }
     for (let j: usize = 0; j < made.length; j++)
       append(
         pieces[nested[k]!.from[j]!]![nested[k]!.at[j]!]!,
@@ -240,14 +398,14 @@ export function lowerNamespaces(
   let kept: Stmt[] = [];
   let groups: Group[] = [];
   let groupAt = new Map<string, usize>();
-  let names = new Set<string>();
+  let decls = new Map<string, MergeDecl>();
+  let unmergeable = new Set<string>();
   taken.reverse();
   while (taken.length > 0) {
     const s = taken.pop()!;
     const space = spaceOf(s);
     if (space === undefined) {
-      for (const name of namesOf(s.kind === "export" ? s.body : s))
-        names.add(name);
+      recordDecl(decls, unmergeable, s);
       kept.push(s);
       continue;
     }
@@ -262,13 +420,14 @@ export function lowerNamespaces(
     groups[g]!.bodies.push(blockOf(ids, s));
   }
   let spaces: Spaces = new Map<string, Space>();
+  let mergedExported = new Set<string>();
   // Each block flattened, and which of them goes where each namespace was.
   let flat: Stmt[][] = [];
   let slots = new Map<usize, usize>();
   let fileExported: string[] = [];
   for (let k: usize = 0; k < groups.length; k++) {
     const name = groups[k]!.name;
-    if (names.has(name)) {
+    if (unmergeable.has(name)) {
       const at: Ref<Stmt> = kept[groups[k]!.at[0]!]!;
       throw catalogued(
         "E0801",
@@ -282,10 +441,16 @@ export function lowerNamespaces(
     let blocks = flattened(
       ids,
       spaces,
+      mergedExported,
       name,
       groups[k]!.bodies.splice(0),
       groups[k]!.exported,
     );
+    const decl = decls.get(name);
+    if (decl !== undefined) {
+      applyMerge(spaces, name, decl, blocks, kept[groups[k]!.at[0]!]!);
+      if (decl.exported) mergedExported.add(name);
+    }
     for (let j: usize = 0; j < blocks.length; j++) {
       slots.set(groups[k]!.at[j]!, flat.length);
       flat.push(blocks[j]!.splice(0));
@@ -306,11 +471,14 @@ export function lowerNamespaces(
         (name) => path === name || path.startsWith(`${name}::`),
       ) &&
       reachable(spaces, path)
-    )
-      exported.set(path, {
-        members: new Set<string>([...space.members]),
-        exported: new Set<string>([...space.exported]),
-      });
+    ) {
+      let c = copySpace(space);
+      if (c.merged !== undefined && !mergedExported.has(path)) {
+        c.merged = undefined;
+        c.own = undefined;
+      }
+      exported.set(path, c);
+    }
   }
   return { spaces, exported };
 }
@@ -452,15 +620,23 @@ export function importNamespaces(
       }
       changed = true;
       const local = sp.alias !== undefined ? sp.alias! : sp.name;
+      if (theirs.get(sp.name)!.merged !== undefined) {
+        named.push({
+          id: sp.id,
+          name: sp.name,
+          alias: sp.alias,
+          typeOnly: sp.typeOnly,
+          start: sp.start,
+          end: sp.end,
+        });
+      }
       for (const [path, space] of theirs) {
         if (path !== sp.name && !path.startsWith(`${sp.name}::`)) continue;
         const here = local + path.slice(sp.name.length as i64);
-        spaces.set(here, {
-          members: new Set<string>([...space.members]),
-          exported: new Set<string>([...space.exported]),
-        });
+        spaces.set(here, copySpace(space));
         for (const m of space.exported) {
-          if (theirs.has(memberPath(path, m))) continue;
+          const child = theirs.get(memberPath(path, m));
+          if (child !== undefined && child.merged === undefined) continue;
           named.push({
             id: nextId(ids),
             name: memberPath(path, m),
@@ -492,7 +668,8 @@ function qualify(
   let q = new Qualify();
   q.spaces = copied(spaces);
   q.ids = { last: ids.last };
-  scopedWalk(q, { of: "stmts", node: statements }, new Set<string>());
+  const empty = new Set<string>();
+  for (const s of statements) scopedWalk(q, { of: "stmt", node: s }, empty);
   ids.last = q.ids.last;
   if (q.failure !== undefined) throw q.failure;
   rebuiltStmts(statements, q.rewrites);
@@ -526,8 +703,8 @@ class Qualify implements Scoping {
   }
 
   // The member a dotted name reaches through namespaces, as its own name, and how many of the
-  // name's parts it took; undefined, with the walk failed, when it reaches a member not
-  // exported, or none.
+  // name's parts it took; undefined when no rewrite is needed (a merged declaration's own name or
+  // member) or with the walk failed when it reaches a member not exported or none.
   resolved(
     this: Mut<this>,
     name: string,
@@ -539,7 +716,14 @@ class Qualify implements Scoping {
     for (let i: usize = 1; i < parts.length; i++) {
       const space = this.spaces.get(path)!;
       const part = parts[i]!;
-      if (!space.members.has(part))
+      if (
+        !space.members.has(part) ||
+        (space.own !== undefined &&
+          space.own.has(part) &&
+          !space.exported.has(part))
+      ) {
+        if (space.merged !== undefined)
+          return i === 1 ? undefined : { name: path, used: i };
         return this.failed(
           catalogued(
             "E0902",
@@ -549,6 +733,7 @@ class Qualify implements Scoping {
             end,
           ),
         );
+      }
       if (!space.exported.has(part))
         return this.failed(
           catalogued(
@@ -563,6 +748,10 @@ class Qualify implements Scoping {
       if (!this.spaces.has(next)) return { name: next, used: i + 1 };
       path = next;
     }
+    if (this.spaces.get(path)!.merged !== undefined)
+      return parts.length === 1
+        ? undefined
+        : { name: path, used: parts.length };
     return this.failed(
       catalogued(
         "E0801",
@@ -586,7 +775,7 @@ class Qualify implements Scoping {
       const head = t.name.split(".")[0]!;
       if (!this.spaces.has(head)) return false;
       const r = this.resolved(t.name, t.start, t.end);
-      if (r === undefined) return true;
+      if (r === undefined) return this.failure !== undefined;
       const rest = t.name.split(".").slice(r.used as i64);
       const name = rest.length > 0 ? `${r.name}.${rest.join(".")}` : r.name;
       let made = cloneTypeNode(t);
@@ -599,7 +788,7 @@ class Qualify implements Scoping {
       if (p.kind !== "variant" || !this.spaces.has(p.name.split(".")[0]!))
         return false;
       const r = this.resolved(p.name, p.start, p.end);
-      if (r === undefined) return true;
+      if (r === undefined) return this.failure !== undefined;
       const rest = p.name.split(".").slice(r.used as i64);
       let made = clonePattern(p);
       if (made.kind === "variant")
@@ -611,6 +800,7 @@ class Qualify implements Scoping {
     const n = x.node;
     if (n.kind === "ident") {
       if (!this.spaces.has(n.name) || hidden.has(n.name)) return false;
+      if (this.spaces.get(n.name)!.merged !== undefined) return false;
       return this.fail(
         catalogued(
           "E0801",
@@ -627,7 +817,7 @@ class Qualify implements Scoping {
     const head = name.split(".")[0]!;
     if (!this.spaces.has(head) || hidden.has(head)) return false;
     const r = this.resolved(name, n.start, n.end);
-    if (r === undefined) return true;
+    if (r === undefined) return this.failure !== undefined;
     // A longer chain, as `Util.Point.origin`, reaches the member on the way and goes on from it.
     if (r.used < name.split(".").length) return false;
     this.rewrites.replaceAt(n.id, {
@@ -684,10 +874,7 @@ export function reexportSpaces(
       });
     }
     for (const [path, space] of theirs.spaces)
-      out.set(memberPath(ns, path), {
-        members: new Set<string>([...space.members]),
-        exported: new Set<string>([...space.exported]),
-      });
+      out.set(memberPath(ns, path), copySpace(space));
     out.set(ns, { members: new Set<string>([...top]), exported: top });
     const made: Stmt = {
       id: s.id,

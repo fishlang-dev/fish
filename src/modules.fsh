@@ -92,6 +92,7 @@ import { lowerRcEdition } from "./refcounted.fsh";
 import { lowerZod } from "./zod.fsh";
 import {
   copied,
+  copySpace,
   importNamespaces,
   INTL_MEMBERS,
   lowerNamespaces,
@@ -100,6 +101,7 @@ import {
   reexportSpaces,
   shownPath,
   type Reexported,
+  type Space as NamespaceSpace,
   type Spaces as Namespaces,
 } from "./namespaces.fsh";
 import {
@@ -673,7 +675,7 @@ class Loader {
       let spaces: Namespaces =
         this.modules[index]!.spaces !== undefined
           ? copied(this.modules[index]!.spaces!)
-          : new Map<string, { members: Set<string>; exported: Set<string> }>();
+          : new Map<string, NamespaceSpace>();
       const taken = exportedHere(statements, spaces);
       const reexported = reexportSpaces(cx.ids, statements, taken, (s) =>
         this.reexportsOf(targets, s),
@@ -685,10 +687,7 @@ class Loader {
               memberPath(path, m),
               `'${shownPath(memberPath(path, m))}'`,
             );
-          spaces.set(path, {
-            members: new Set<string>([...space.members]),
-            exported: new Set<string>([...space.exported]),
-          });
+          spaces.set(path, copySpace(space));
         }
         this.modules[index]!.spaces = spaces;
         this.modules[index]!.spaced = true;
@@ -770,10 +769,7 @@ class Loader {
     let names = new Set<string>();
     let out: Reexported = {
       names: [],
-      spaces: new Map<
-        string,
-        { members: Set<string>; exported: Set<string> }
-      >(),
+      spaces: new Map<string, NamespaceSpace>(),
     };
     this.gather(target.path, true, names, out, new Set<string>());
     for (const name of names) out.names.push(name);
@@ -799,11 +795,7 @@ class Loader {
     if (top && m.statements.some((s) => s.kind === "exportDefault"))
       names.add("default");
     if (m.spaces !== undefined)
-      for (const [p, space] of m.spaces!)
-        out.spaces.set(p, {
-          members: new Set<string>([...space.members]),
-          exported: new Set<string>([...space.exported]),
-        });
+      for (const [p, space] of m.spaces!) out.spaces.set(p, copySpace(space));
     for (const s of m.statements) {
       if (s.kind !== "exportAll" || s.alias !== undefined) continue;
       const t = m.targets.get(s);
@@ -5517,8 +5509,8 @@ function decide(
 }
 
 // TypeScript's CommonJS forms read as ES ones, keeping their ids: `import x = require("m")` as
-// `import x from "m"`, and `export = value` as `export default value`. A namespace isn't a value,
-// so `export = N` of one is refused, as a namespace merged with a function already is.
+// `import x from "m"`, and `export = value` as `export default value`. A standalone namespace
+// isn't a value, so `export = N` of one is refused.
 /** @throws {CompileError} */
 function lowerCommonJs(statements: Mut<Stmt[]>): void {
   for (let i: usize = 0; i < statements.length; i++) {
@@ -5546,7 +5538,7 @@ function commonJsOf(statements: Ref<Stmt[]>, s: Ref<Stmt>): Stmt | undefined {
   }
   if (s.kind !== "exportAssign") return undefined;
   const v: Ref<Expr> = s.value;
-  // A namespace sharing its name with a function is refused where namespaces are lowered.
+  // A standalone namespace isn't a value; a namespace merged with a declaration exports that value.
   if (
     v.kind === "ident" &&
     statements.some((d) => namespaceNamed(d, v.name)) &&
