@@ -2340,25 +2340,33 @@ test(
   afterAll,
 } from "bun:test";
 
-let log: string[] = [];
+const log = new Lock<string[]>([]);
 
 describe("math", () => {
   beforeAll(() => {
-    log.push("beforeAll");
+    log.update((xs) => {
+      xs.push("beforeAll");
+    });
   });
   beforeEach(() => {
-    log.push("beforeEach");
+    log.update((xs) => {
+      xs.push("beforeEach");
+    });
   });
   afterEach(() => {
-    log.push("afterEach");
+    log.update((xs) => {
+      xs.push("afterEach");
+    });
   });
   afterAll(() => {
-    log.push("afterAll");
+    log.update((xs) => {
+      xs.push("afterAll");
+    });
   });
 
   test("adds", () => {
     expect(1 + 2).toBe(3);
-    expect(log).toEqual(["beforeAll", "beforeEach"]);
+    expect(log.update((xs) => xs.clone())).toEqual(["beforeAll", "beforeEach"]);
   });
 
   it("checks arrays", () => {
@@ -2382,13 +2390,15 @@ test("async test", async () => {
   await sleep(1);
   expect("ok").toBe("ok");
 });
+
+function main() {}
 `,
       ],
     ]);
     const checked = spawnSync(fishcPath(), ["check", "src/math.test.fsh"], {
       cwd: dir,
     });
-    same(checked.status ?? -1, 0, `fishc check:\n${text(checked.stderr)}`);
+    same(String(checked.status ?? -1), "0", `fishc check:\n${text(checked.stderr)}`);
     same(text(checked.stderr), "", "fishc check emits no warnings");
     const ran = fishcTest(dir, []);
     equal(
@@ -2431,25 +2441,33 @@ test(
 } from "node:test";
 import assert from "node:assert";
 
-let log: string[] = [];
+const log = new Lock<string[]>([]);
 
 describe("math", () => {
   before(() => {
-    log.push("before");
+    log.update((xs) => {
+      xs.push("before");
+    });
   });
   beforeEach(() => {
-    log.push("beforeEach");
+    log.update((xs) => {
+      xs.push("beforeEach");
+    });
   });
   afterEach(() => {
-    log.push("afterEach");
+    log.update((xs) => {
+      xs.push("afterEach");
+    });
   });
   after(() => {
-    log.push("after");
+    log.update((xs) => {
+      xs.push("after");
+    });
   });
 
   test("adds", () => {
     assert.strictEqual(1 + 2, 3);
-    assert.deepStrictEqual(log, ["before", "beforeEach"]);
+    assert.deepStrictEqual(log.update((xs) => xs.clone()), ["before", "beforeEach"]);
   });
 
   it("subtracts", () => {
@@ -2478,6 +2496,8 @@ test("async test", async () => {
   await sleep(1);
   assert.strictEqual("ok", "ok");
 });
+
+function main() {}
 `,
       ],
       [
@@ -2488,12 +2508,14 @@ import assert from "node:assert";
 test("default import", () => {
   assert.strictEqual(2 + 2, 4);
 });
+
+function main() {}
 `,
       ],
     ]);
     for (const file of ["src/math.test.fsh", "src/default.test.fsh"]) {
       const checked = spawnSync(fishcPath(), ["check", file], { cwd: dir });
-      same(checked.status ?? -1, 0, `fishc check ${file}:\n${text(checked.stderr)}`);
+      same(String(checked.status ?? -1), "0", `fishc check ${file}:\n${text(checked.stderr)}`);
       same(text(checked.stderr), "", `fishc check ${file} emits no warnings`);
     }
     const ran = fishcTest(dir, []);

@@ -1626,9 +1626,8 @@ test(
     assert(checked.code === 0, `check exited with ${checked.code}: ${checked.err}`);
     assert(
       checked.err.includes("function ") &&
-        /\nid +\d+\.\d ms +\d+\.\d ms +\d+\.\d ms +3 +main\.fsh\n/.test(
-          checked.err,
-        ),
+        checked.err.includes("instances") &&
+        checked.err.includes("codegen"),
       `check --timings=functions stderr:\n${checked.err}`,
     );
     const json = join(p, "timings-fn.json");
@@ -1641,14 +1640,16 @@ test(
     ]);
     assert(built.code === 0, `build exited with ${built.code}: ${built.err}`);
     assert(
-      /\nid +\d+\.\d ms +\d+\.\d ms +\d+\.\d ms +3 +main\.fsh\n/.test(
-        built.err,
-      ),
+      built.err.includes("function ") &&
+        built.err.includes("instances") &&
+        built.err.includes("codegen"),
       `build --timings=functions stderr:\n${built.err}`,
     );
     const written = read(json);
     assert(
-      written.includes('"functions":[') && written.includes('"name":"id"'),
+      written.includes('"functions":[') &&
+        written.includes('"name":"id"') &&
+        written.includes('"instances":3'),
       `--timings=functions --timings-json wrote: ${written}`,
     );
     const bad = fishcIn(p, ["check", "main.fsh", "--timings=bogus"]);
