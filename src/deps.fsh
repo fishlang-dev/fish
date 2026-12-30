@@ -318,7 +318,11 @@ function equivalents(): Map<string, Equivalent> {
     ),
   );
   m.set("amqplib", IN_STD("std:amqp's connect"));
-  add(m, ["glob", "fast-glob", "globby"], PLANNED("Glob"));
+  add(
+    m,
+    ["glob", "fast-glob", "globby"],
+    IN_STD("fs.glob, fs.globSync and Bun.Glob"),
+  );
   m.set("fs-extra", PLANNED("Directory operations"));
   m.set("chokidar", PLANNED("File watching"));
   m.set("tmp", PLANNED("Temporary files and directories"));

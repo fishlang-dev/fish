@@ -87,7 +87,7 @@ const MEMBERS = new Map<string, Row[]>([
   [
     "Bun",
     [
-      [["fs"], "file write BunFile"],
+      [["fs"], "file write BunFile Glob"],
       [["spawn"], "$ ShellPromise spawn spawnSync Subprocess SyncSubprocess"],
       [["net"], "serve"],
       [
