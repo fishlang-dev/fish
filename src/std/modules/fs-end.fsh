@@ -122,6 +122,7 @@ export type CopySyncOptions = {
   force?: boolean;
   errorOnExist?: boolean;
   preserveTimestamps?: boolean;
+  dereference?: boolean;
 };
 
 // An error cp gives, worded as Node words it: what went wrong, the system's code and why.
@@ -140,6 +141,30 @@ function cpError(
   return e;
 }
 
+@blocking
+function cpResolveReal(path: string): string {
+  const abs = resolve(path);
+  try {
+    return realpathSync(abs);
+  } catch (_e) {}
+  let cur = abs;
+  let tail: string[] = [];
+  while (true) {
+    const parent = dirname(cur);
+    if (parent === cur) return abs;
+    tail.push(basename(cur));
+    cur = parent;
+    try {
+      let real = realpathSync(cur);
+      for (let i: i64 = (tail.length as i64) - 1; i >= 0; i--) {
+        const part = tail[i as usize]!;
+        real = real.endsWith("/") ? real + part : real + "/" + part;
+      }
+      return real;
+    } catch (_e) {}
+  }
+}
+
 // Copies src to dest as Node's cpSync does: a directory only with recursive, merging into one
 // already there; over an existing file only with force, the default, errorOnExist throwing where
 // it is off; a link as a link, a relative target resolved against src's directory. A directory
@@ -150,8 +175,8 @@ export function cpSync(
   dest: string,
   options: CopySyncOptions = {},
 ): void throws IoError {
-  const from = resolve(src);
-  const to = resolve(dest);
+  const from = cpResolveReal(src);
+  const to = cpResolveReal(dest);
   if (from === to)
     throw cpError(
       "ERR_FS_CP_EINVAL",
@@ -160,7 +185,8 @@ export function cpSync(
       "src and dest cannot be the same",
       dest,
     );
-  const stat = lstatSync(src);
+  const dereference = options.dereference ?? false;
+  const stat = dereference ? statSync(src) : lstatSync(src);
   if (stat.isDirectory()) {
     if (!(options.recursive ?? false))
       throw cpError(
@@ -179,12 +205,18 @@ export function cpSync(
         dest,
       );
   }
+  let visited = new Set<string>();
+  const destExisting = lstatSync(dest, { throwIfNoEntry: false });
+  if (destExisting !== undefined && destExisting.isDirectory())
+    visited.add(String(destExisting.dev) + ":" + String(destExisting.ino));
   copyEntry(
     src,
     dest,
     options.force ?? true,
     options.errorOnExist ?? false,
     options.preserveTimestamps ?? false,
+    dereference,
+    visited,
   );
 }
 
@@ -197,10 +229,21 @@ function copyEntry(
   force: boolean,
   errorOnExist: boolean,
   preserve: boolean,
+  dereference: boolean,
+  visited: Mut<Set<string>>,
 ): void throws IoError {
-  const s = lstatSync(src);
+  const s = dereference ? statSync(src) : lstatSync(src);
   const d = lstatSync(dest, { throwIfNoEntry: false });
   if (s.isDirectory()) {
+    const key = String(s.dev) + ":" + String(s.ino);
+    if (visited.has(key))
+      throw cpError(
+        "ERR_FS_CP_EINVAL",
+        "Invalid src or dest",
+        "ELOOP",
+        "cannot copy cyclic symlink directory " + src,
+        src,
+      );
     if (d !== undefined && !d.isDirectory())
       throw cpError(
         "ERR_FS_CP_DIR_TO_NON_DIR",
@@ -209,16 +252,29 @@ function copyEntry(
         "cannot overwrite non-directory " + dest + " with directory " + src,
         dest,
       );
-    if (d === undefined) mkdirSync(dest);
-    for (const name of readdirSync(src))
-      copyEntry(
-        src + "/" + name,
-        dest + "/" + name,
-        force,
-        errorOnExist,
-        preserve,
-      );
-    if (d === undefined) chmodSync(dest, s.mode & 0o7777);
+    visited.add(key);
+    try {
+      if (d === undefined) {
+        mkdirSync(dest);
+        const created = lstatSync(dest);
+        visited.add(String(created.dev) + ":" + String(created.ino));
+      } else {
+        visited.add(String(d.dev) + ":" + String(d.ino));
+      }
+      for (const name of readdirSync(src))
+        copyEntry(
+          src + "/" + name,
+          dest + "/" + name,
+          force,
+          errorOnExist,
+          preserve,
+          dereference,
+          visited,
+        );
+      if (d === undefined) chmodSync(dest, s.mode & 0o7777);
+    } finally {
+      visited.delete(key);
+    }
     return;
   }
   if (d !== undefined) {

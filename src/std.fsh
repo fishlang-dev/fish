@@ -379,6 +379,13 @@ const FS_PROMISES_OPS =
         FS_PROMISES_OPS_AT + (FS_PROMISES_OPS_MARKER.length as i64),
       )
     : FS_PROMISES_OPS_RAW;
+const FS_STREAMS_RAW = readText("src/std/modules/fs-streams.fsh");
+const FS_STREAMS_MARKER = 'from "std:path";';
+const FS_STREAMS_AT = FS_STREAMS_RAW.indexOf(FS_STREAMS_MARKER);
+const FS_STREAMS =
+  FS_STREAMS_AT >= 0
+    ? FS_STREAMS_RAW.slice(FS_STREAMS_AT + (FS_STREAMS_MARKER.length as i64))
+    : FS_STREAMS_RAW;
 
 // std:crypto's hashing, HMAC, random and UUID functions; the ciphers, signing keys and key
 // derivation after them call OpenSSL, and the loader keeps them out of a program naming none of
@@ -473,7 +480,8 @@ export const STD_MODULES: Record<string, string> = {
   fs:
     readText("src/std/modules/fs.fsh") +
     FILES +
-    readText("src/std/modules/fs-end.fsh"),
+    readText("src/std/modules/fs-end.fsh") +
+    FS_STREAMS,
   // Host names looked up on the blocking pool and DNS record queries over UDP with TCP fallback,
   // as node:dns and node:dns/promises. A lookup call naming all: true is linked to lookupAll.
   dns: readText("src/std/modules/dns.fsh"),
