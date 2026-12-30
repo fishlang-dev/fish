@@ -422,6 +422,20 @@ export type Narrowing = {
   receiver?: { holds: boolean; place: string; held: string };
 };
 
+export type DropKind =
+  | "scope"
+  | "return"
+  | "throw"
+  | "break"
+  | "continue"
+  | "overwrite";
+
+export type DropPoint = {
+  at: usize;
+  kind: DropKind;
+  names: string[];
+};
+
 export type Instance = {
   // Its place in the compilation's arena, which tables of instances key on.
   id: InstanceId;
@@ -487,6 +501,9 @@ export type Instance = {
   // Where each use that moves a value out of its place starts, set by its move check unless the
   // build keeps nothing for a later reader.
   moves?: Set<usize>;
+  // Where live owned locals are dropped, set by its move check unless the build keeps nothing for
+  // a later reader.
+  drops?: DropPoint[];
   // Whether the body stores a value holding references into `this`, set by its move check; a
   // call of a method that doesn't can't keep what it lends, so its arguments may be anything.
   keeps?: boolean;

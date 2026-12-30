@@ -1947,9 +1947,10 @@ facts.set("broken", canon(at(failed, "result")));
 const code = await finish(s);
 facts.set("exit", code);`,
     );
-    const want = `[{"label":"move","paddingRight":true,"position":${spot(src, "kept.push(b", 10)}}]`;
-    same(fact(r, "clean"), want, "the move hints");
-    same(fact(r, "broken"), want, "the move hint once a later use fails");
+    const move = `{"label":"move","paddingRight":true,"position":${spot(src, "kept.push(b", 10)}}`;
+    const drop = `{"label":"drop kept","paddingLeft":true,"position":${spot(src, "}\n", 1)},"tooltip":"kept: dropped at end of scope"}`;
+    same(fact(r, "clean"), `[${move},${drop}]`, "the move and drop hints");
+    same(fact(r, "broken"), `[${move}]`, "the move hint once a later use fails");
     exited(r, 0);
     removed(dir);
   },
@@ -2019,6 +2020,7 @@ facts.set("exit", code);`,
       typeHint(src, "1, b", ": string"),
       typeHint(src, "const copy", ": " + object.slice(0, 27) + "...", object),
       `{"label":"move","paddingRight":true,"position":${spot(src, "const copy = longer", 13)}}`,
+      `{"label":"drop copy","paddingLeft":true,"position":${spot(src, "doubled);\n}\n", 11)},"tooltip":"copy: dropped at end of scope"}`,
     ];
     same(fact(r, "all"), `[${want.join(",")}]`, "the hints");
     exited(r, 0);

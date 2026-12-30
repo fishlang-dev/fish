@@ -93,6 +93,7 @@ import {
   type Arenas,
   type ClassId,
   type ClassInfo,
+  type DropKind,
   type InstanceId,
 } from "./arenas.fsh";
 import { walk } from "./nodes.fsh";
@@ -808,6 +809,89 @@ export function moveHints(
     const place = position(lines, "", text, start);
     if (before(range.start, place) && before(place, range.end))
       out.push(moveHint(place));
+  }
+  return out;
+}
+
+function snapToBrace(text: string, at: usize): usize {
+  if (at > 0 && at <= text.length && text.charCodeAt(at - 1) === 125) return at;
+  let i = at;
+  while (i < text.length) {
+    const c = text.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) {
+      i++;
+    } else if (
+      c === 47 &&
+      i + 1 < text.length &&
+      text.charCodeAt(i + 1) === 47
+    ) {
+      i += 2;
+      while (i < text.length && text.charCodeAt(i) !== 10) i++;
+    } else {
+      break;
+    }
+  }
+  return i < text.length && text.charCodeAt(i) === 125 ? i + 1 : at;
+}
+
+function dropHint(at: Position, names: Ref<string[]>, kind: DropKind): Hint {
+  const joined = names.join(", ");
+  const why =
+    kind === "return"
+      ? "dropped on return"
+      : kind === "throw"
+        ? "dropped on throw"
+        : kind === "break"
+          ? "dropped on break"
+          : kind === "continue"
+            ? "dropped on continue"
+            : kind === "overwrite"
+              ? "previous value dropped before assignment"
+              : "dropped at end of scope";
+  return {
+    position: at,
+    label: `drop ${joined}`,
+    paddingLeft: true,
+    tooltip: `${joined}: ${why}`,
+  };
+}
+
+// A hint where live owned (non-Copy, drop-requiring) locals are dropped in `text` within `range`,
+// at scope exits, early returns/throws/jumps, and overwrites.
+export function dropHints(
+  checked: Ref<Checked>,
+  sources: Ref<Source[]>,
+  text: string,
+  range: Ref<Range>,
+): Hint[] {
+  let found = new Map<usize, { kind: DropKind; names: string[] }>();
+  for (const instance of compiledOf(checked)) {
+    if (instance.drops === undefined) continue;
+    for (const d of instance.drops!) {
+      const mapped = here(sources, d.at);
+      if (mapped > text.length) continue;
+      const at = d.kind === "scope" ? snapToBrace(text, mapped) : mapped;
+      if (at > text.length) continue;
+      const prev = found.get(at);
+      if (prev === undefined) {
+        found.set(at, { kind: d.kind, names: [...d.names] });
+      } else {
+        let merged = [...prev!.names];
+        for (const name of d.names)
+          if (!merged.includes(name)) merged.push(name);
+        found.set(at, { kind: prev!.kind, names: merged });
+      }
+    }
+  }
+  let ats = [...found.keys()];
+  ats.sort((a, b) => (a as i64) - (b as i64));
+  let lines = new Lines();
+  let out: Hint[] = [];
+  for (const at of ats) {
+    const place = position(lines, "", text, at);
+    if (!before(range.start, place) || !before(place, range.end)) continue;
+    const entry = found.get(at)!;
+    out.push(dropHint(place, entry.names, entry.kind));
   }
   return out;
 }
@@ -3993,6 +4077,13 @@ export class Server {
         range,
       ))
         out.push({ ...m });
+      for (const d of dropHints(
+        h.kept.checked,
+        h.kept.loaded.sources,
+        h.text,
+        range,
+      ))
+        out.push({ ...d });
       return { result: JSON.stringify(out) };
     }
     if (method === "textDocument/semanticTokens/full") {

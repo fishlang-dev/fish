@@ -302,6 +302,7 @@ import {
   type TreeId,
   type Body,
   type ClassInfo,
+  type DropPoint,
   type DynField,
   type DynNarrower,
   type DynSet,
@@ -10720,9 +10721,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.instance().pinned = moved.pinned.size > 0 ? moved.pinned : undefined;
     this.instance().lasting =
       moved.lasting.size > 0 ? moved.lasting : undefined;
-    // Only the language server reads where values move, so a build keeps none.
-    if (this.cx.tables.session.plain !== true)
+    // Only the language server reads where values move or drop, so a build keeps none.
+    if (this.cx.tables.session.plain !== true) {
       this.instance().moves = moved.moves.size > 0 ? moved.moves : undefined;
+      this.instance().drops = moved.drops.length > 0 ? moved.drops : undefined;
+    }
     // A class's own `clone()` replaces the compiler's copy, so it has to make one.
     const selfType = this.st.self?.type;
     if (
@@ -14270,6 +14273,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     preempts: Set<usize>;
     behind: Map<usize, usize>;
     moves: Set<usize>;
+    drops: DropPoint[];
     lentAcross: Set<usize>;
     pinned: Set<usize>;
     lasting: Set<usize>;
@@ -14301,6 +14305,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     preempts: Set<usize>;
     behind: Map<usize, usize>;
     moves: Set<usize>;
+    drops: DropPoint[];
     lentAcross: Set<usize>;
     pinned: Set<usize>;
     lasting: Set<usize>;
