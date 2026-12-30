@@ -191,8 +191,8 @@ export const COMMANDS: Command[] = [
   {
     name: "fix",
     summary:
-      "apply the fixes the compiler suggests for borrow, move and mutability errors",
-    usage: ["fishc fix [<file.fsh>] [--dry-run] [--check]"],
+      "apply the fixes the compiler suggests for borrow, move and mutability errors, or remove needless clones",
+    usage: ["fishc fix [<file.fsh>] [--clones] [--dry-run] [--check]"],
   },
   {
     name: "reduce",
