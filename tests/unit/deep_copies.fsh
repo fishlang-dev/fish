@@ -256,10 +256,16 @@ function capturedBinding(r: Ref<Bag>): () => i64 {
   return () => items.length as i64;
 }
 
+function shorthandBinding(r: Ref<Bag>): Bag {
+  const items = bagView(r).items;
+  return { items };
+}
+
 function main() {
   const b: Bag = { items: [1, 2] };
   const f = capturedBinding(b);
-  console.log(movedBinding(b), f());
+  const s = shorthandBinding(b);
+  console.log(movedBinding(b), f(), s.items.length);
 }
 `;
       write(file, src);
@@ -268,8 +274,8 @@ function main() {
       const res = diagnose(cachedSession(), file, src, open, undefined);
       const ds = res.diagnostics.filter((x) => x.code === "W0025");
       assert(
-        ds.length === 2,
-        `expected 2 W0025 diagnostics, got ${ds.length}`,
+        ds.length === 3,
+        `expected 3 W0025 diagnostics, got ${ds.length}`,
       );
       for (const d of ds) {
         assert(

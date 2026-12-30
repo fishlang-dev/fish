@@ -167,6 +167,15 @@ function visit(
       if (r !== undefined) p.disqualified.add(r);
     }
   }
+  if (n.of === "objectProp" && n.node.kind === "shorthand") {
+    if (
+      i.consumes.has(n.node.id) ||
+      (i.moves !== undefined && i.moves!.has(n.node.start))
+    ) {
+      const local = i.locals.getById(n.node.id);
+      if (local !== undefined) p.disqualified.add(local);
+    }
+  }
   if (n.of === "expr") {
     const e = n.node;
     if (
