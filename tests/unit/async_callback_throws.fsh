@@ -326,3 +326,105 @@ async function main(): Promise<void> {
 `;
   checkFails(src, "E0602", "unhandled inferred error from async callback");
 });
+
+test("recover with non-throwing first callback and error handler using E", () => {
+  const src = `
+class MyErr {
+  msg: string;
+  constructor(msg: string) {
+    this.msg = msg;
+  }
+}
+
+async function recover<T, E>(
+  first: () => Promise<T> throws E,
+  onError: (e: E) => Promise<T>,
+): Promise<T> {
+  try {
+    return await first();
+  } catch (e) {
+    return await onError(e);
+  }
+}
+
+async function failJob(): Promise<i64> throws MyErr {
+  throw new MyErr("recovered");
+}
+
+async function main(): Promise<void> {
+  const a = await recover(async () => 1, async (_e) => 2);
+  const b = await recover(
+    async () => await failJob(),
+    async (e) => {
+      console.log(e.msg);
+      return 3;
+    },
+  );
+  console.log(a, b);
+}
+`;
+  const out = runCompiled("recover_callback", src);
+  same(out, "recovered\n1 3\n", "recover callback output");
+});
+
+test("explicit never rejects throwing async callback and mismatched Promise throws is rejected", () => {
+  const explicitNever = `
+class MyErr {
+  msg: string;
+  constructor(msg: string) {
+    this.msg = msg;
+  }
+}
+
+async function retry<T, E>(fn: () => Promise<T> throws E): Promise<T> throws E {
+  return await fn();
+}
+
+async function main(): Promise<void> {
+  await retry<i64, never>(async () => {
+    throw new MyErr("nope");
+  });
+}
+`;
+  checkFails(
+    explicitNever,
+    "E0602",
+    "explicit <i64, never> rejects throwing async callback",
+  );
+
+  const mismatchedThrows = `
+class Err1 {
+  a: i64;
+  constructor(a: i64) {
+    this.a = a;
+  }
+}
+
+class Err2 {
+  b: i64;
+  constructor(b: i64) {
+    this.b = b;
+  }
+}
+
+async function take(fn: () => Promise<i64> throws Err2): Promise<i64> throws Err2 {
+  return await fn();
+}
+
+async function fail1(): Promise<i64> throws Err1 {
+  throw new Err1(1);
+}
+
+async function main(): Promise<void> {
+  const f1: () => Promise<i64> throws Err1 = fail1;
+  try {
+    await take(f1);
+  } catch (_e) {}
+}
+`;
+  checkFails(
+    mismatchedThrows,
+    "E0101",
+    "Promise<T> throws Err1 rejected where Promise<T> throws Err2 is expected",
+  );
+});

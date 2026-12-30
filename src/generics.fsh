@@ -1647,7 +1647,7 @@ export class Instancing<H extends InstancingHost> {
     if (t?.kind !== "function") return undefined;
     // A parameter only the callback itself could decide is left for the call to report.
     const undecided = [...this.explicitPlaceholders(f.bodyId)]
-      .filter(([n]) => !bindings.has(n))
+      .filter(([n, p]) => scope.get(n) === p)
       .map(([, p]) => p);
     if (
       t.params.some((p) =>
@@ -1671,15 +1671,37 @@ export class Instancing<H extends InstancingHost> {
         true,
       );
     const open = undecidedIn(t.returns);
-    // So is what it throws, which the arrow then infers.
+    // So is what it throws, which the arrow then infers. A tentative `never` inferred from an
+    // earlier non-throwing callback stays open for a later callback whose `throws` names that
+    // type parameter, while parameter positions still see `never` rather than a placeholder.
     const thrown = t.throws ?? this.host.tables.typing.promiseThrows(t.returns);
-    const openError = thrown !== undefined && undecidedIn(thrown);
+    const tentativeNever =
+      !explicit &&
+      thrown === "never" &&
+      written.throws !== undefined &&
+      holdsNode(
+        { of: "typeNode", node: written.throws },
+        (x) =>
+          x.of === "typeNode" &&
+          x.node.kind === "ref" &&
+          bindings.get(x.node.name) === "never",
+      );
+    const openError =
+      thrown !== undefined && (undecidedIn(thrown) || tentativeNever);
+    const returns = open
+      ? "void"
+      : openError &&
+          this.host.tables.typing.promiseThrows(t.returns) !== undefined
+        ? this.host.tables.typing.promiseInterface(
+            this.host.tables.typing.promiseElement(t.returns)!,
+          )
+        : t.returns;
     const made = this.host.tables.typing.functionType(
       written.params.map((p, k) =>
         p.pattern.kind === "ident" ? p.pattern.name : `p${k}`,
       ),
       t.params,
-      open ? "void" : t.returns,
+      returns,
       openError ? undefined : t.throws,
       t.rest === true,
       t.construct === true,
