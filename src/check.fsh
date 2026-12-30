@@ -4416,6 +4416,34 @@ class Checker
     );
   }
 
+  /** @throws {CompileError} */
+  classInstanceType(
+    this: Mut<this>,
+    name: string,
+    at: Span,
+  ): ClassType | undefined {
+    if (this.templates.has(name))
+      throw catalogued(
+        "E0801",
+        "check.typeofGenericClass",
+        [name],
+        at.start,
+        at.end,
+      );
+    const id = this.classes.get(name);
+    if (id === undefined) return undefined;
+    const c = this.tables.arenas.classOf(id);
+    if (this.tables.arenas.classNodeOf(c.classId).abstract === true)
+      throw catalogued(
+        "E0701",
+        "resolve.abstractClassType",
+        [name],
+        at.start,
+        at.end,
+      );
+    return c.type;
+  }
+
   // `typeof C`: the constructor type of the class C named as a value, taking its constructor's
   // parameters and giving a C.
   /** @throws {CompileError} */

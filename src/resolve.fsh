@@ -305,6 +305,13 @@ export interface ResolverHost {
     name: string,
     at: Span,
   ): Type[] | undefined;
+  // A class's instance type, or undefined when no class has the name.
+  /** @throws {CompileError} */
+  classInstanceType(
+    this: Mut<this>,
+    name: string,
+    at: Span,
+  ): ClassType | undefined;
   typeNames(at: usize): string[];
   /** @throws {CompileError} */
   replaced(this: Mut<this>, t: Type, swap: Ref<TypeMap<Type, Type>>): Type;
@@ -2021,6 +2028,23 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
             "ConstructorParameters",
             spanOf(t),
           );
+      }
+    }
+    if (
+      t.name === "InstanceType" &&
+      t.args.length === 1 &&
+      !this.host.decls.aliases.has(t.name)
+    ) {
+      const of: Ref<TypeNode> = t.args[0]!;
+      if (
+        of.kind === "query" &&
+        of.target.kind === "ref" &&
+        of.target.args.length === 0 &&
+        !of.target.name.includes(".") &&
+        !this.inSight(of.target.name, of)
+      ) {
+        const inst = this.host.classInstanceType(of.target.name, spanOf(of));
+        if (inst !== undefined) return inst;
       }
     }
     // A class's lifetimes, written or left out, are no type arguments.
