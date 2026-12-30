@@ -1,3 +1,5 @@
+import { randomBytes } from "std:crypto";
+
 // Conflict-free replicated data types, imported as std:crdt: counters, a map, text, and typed
 // @document classes that reach the same value on every replica however often and in whatever order
 // replicas merge or exchange deltas. Each replica is named by a string unique among the replicas;
@@ -1434,4 +1436,934 @@ export macro function document(input: AstStmt): AstStmt {
   };
   if (out.kind === "class" && docComment !== null) out.doc = docComment;
   return out;
+}
+
+// --- WebSocket document sync ---
+
+// Access level returned by a sync server's authorize callback.
+export type SyncAccess = "none" | "read" | "write";
+
+// Connection lifecycle state of a SyncClient.
+export type SyncStatus = "connecting" | "connected" | "reconnecting" | "closed";
+
+// Authorization callback required by SyncServer: runs before upgrading a WebSocket (or before
+// serving a direct ServerWebSocket). Returning "none" rejects the client with 403 / 4403.
+export type SyncAuthorize = (
+  req: Request,
+  docId: string,
+) => Promise<SyncAccess>;
+
+// Persistence interface for SyncServer documents.
+export interface DocStore {
+  load(docId: string): Promise<DocState | null>;
+  save(docId: string, state: DocState): Promise<void>;
+  delete(docId: string): Promise<void>;
+}
+
+// In-memory DocStore, safe to share across concurrent sync sessions.
+export class MemoryDocStore {
+  #docs: shared<{ map: Lock<Map<string, DocState>> }>;
+
+  constructor() {
+    this.#docs = shared({
+      map: new Lock<Map<string, DocState>>(new Map<string, DocState>()),
+    });
+  }
+
+  async load(docId: string): Promise<DocState | null> {
+    return this.#docs.map.update((m): DocState | null => {
+      const found = m.get(docId);
+      return found === undefined ? null : found.clone();
+    });
+  }
+
+  async save(docId: string, state: DocState): Promise<void> {
+    this.#docs.map.update((m) => {
+      m.set(docId.clone(), state.clone());
+    });
+  }
+
+  async delete(docId: string): Promise<void> {
+    this.#docs.map.update((m) => {
+      m.delete(docId);
+    });
+  }
+
+  has(docId: string): boolean {
+    return this.#docs.map.update((m) => m.has(docId));
+  }
+
+  keys(): string[] {
+    return this.#docs.map.update((m) => {
+      let out: string[] = [];
+      for (const [k, _v] of m) out.push(k.clone());
+      out.sort();
+      return out;
+    });
+  }
+
+  clone(): MemoryDocStore {
+    let copy = new MemoryDocStore();
+    copy.#docs = this.#docs.clone();
+    return copy;
+  }
+}
+
+// Wire messages sent from a sync client to a sync server.
+export type SyncClientMessage =
+  | { type: "hello"; replica: string; seen: DocSeen }
+  | { type: "delta"; delta: DocDelta };
+
+// Wire messages sent from a sync server to a sync client.
+export type SyncServerMessage =
+  | { type: "delta"; delta: DocDelta }
+  | { type: "ack"; seen: DocSeen }
+  | { type: "error"; code: string; message: string };
+
+// Converts a persisted DocState into a DocDelta so a fresh SyncDocument can restore via apply().
+export function docStateToDelta(state: Ref<DocState>): DocDelta {
+  let fields = new Map<string, FieldChange>();
+  for (const [k, f] of state.fields) {
+    if (f.kind === "gcounter") {
+      fields.set(k.clone(), { kind: "gcounter", delta: f.state.clone() });
+    } else if (f.kind === "pncounter") {
+      fields.set(k.clone(), { kind: "pncounter", delta: f.state.clone() });
+    } else if (f.kind === "lwwmap") {
+      fields.set(k.clone(), { kind: "lwwmap", json: f.json.clone() });
+    } else if (f.kind === "text") {
+      fields.set(k.clone(), {
+        kind: "text",
+        delta: {
+          clock: f.state.clock,
+          items: f.state.items.clone(),
+          deletions: [],
+        },
+      });
+    }
+  }
+  return { fields };
+}
+
+// Generates a 128-bit random replica identifier.
+export function randomReplicaId(): string {
+  const bytes = randomBytes(16);
+  const hex = "0123456789abcdef";
+  let out = "r_";
+  for (const b of bytes) {
+    out += hex.charAt(((b as i64) >> 4) & 15);
+    out += hex.charAt((b as i64) & 15);
+  }
+  return out;
+}
+
+export type SyncServerOptions = {
+  store?: Dyn<DocStore>;
+  replica?: string;
+};
+
+type __SyncRoom<D extends SyncDocument> = {
+  doc: Lock<D>;
+  peers: Lock<Map<i64, WebSocketSender>>;
+};
+
+type __SyncServerState<D extends SyncDocument> = {
+  store: Dyn<DocStore>;
+  replica: string;
+  rooms: Lock<Map<string, shared<__SyncRoom<D>>>>;
+  roomsLoad: Semaphore;
+  nextPeer: Atomic<i64>;
+};
+
+function __extractDocId(req: Ref<Request>): string {
+  const param = req.param("docId");
+  if (param.length > 0) return param;
+  const parts = req.path.split("/");
+  for (let i = (parts.length as i64) - 1; i >= 0; i--) {
+    const seg = parts[i as usize]!;
+    if (seg.length > 0) return seg.clone();
+  }
+  return "";
+}
+
+// Keeps @document instances in step across connected WebSocket peers, backed by a DocStore and
+// gated by an authorize(req, docId) callback returning "none", "read", or "write".
+export class SyncServer<D extends SyncDocument> {
+  #inner: shared<__SyncServerState<D>>;
+  #create: (replica: string) => D;
+  #authorize: SyncAuthorize;
+
+  constructor(
+    create: (replica: string) => D,
+    authorize: SyncAuthorize,
+    options?: SyncServerOptions,
+  ) {
+    let store: Dyn<DocStore> = new MemoryDocStore();
+    let replica = randomReplicaId();
+    if (options !== null) {
+      if (options.store !== null) store = options.store!;
+      if (options.replica !== null) replica = options.replica!;
+    }
+    this.#create = create;
+    this.#authorize = authorize;
+    this.#inner = shared<__SyncServerState<D>>({
+      store,
+      replica,
+      rooms: new Lock<Map<string, shared<__SyncRoom<D>>>>(
+        new Map<string, shared<__SyncRoom<D>>>(),
+      ),
+      roomsLoad: new Semaphore(1),
+      nextPeer: new Atomic<i64>(0),
+    });
+  }
+
+  // Creates a SyncServer backed by an explicit DocStore implementation.
+  static withStore<T extends SyncDocument>(
+    create: (replica: string) => T,
+    authorize: SyncAuthorize,
+    store: Dyn<DocStore>,
+    replica?: string,
+  ): SyncServer<T> {
+    let opts: SyncServerOptions = { store };
+    if (replica !== null) opts.replica = replica!;
+    return new SyncServer<T>(create, authorize, opts);
+  }
+
+  // Another handle sharing the same live rooms and store.
+  clone(): SyncServer<D> {
+    let copy = new SyncServer<D>(
+      this.#create.clone(),
+      this.#authorize.clone(),
+      {
+        store: this.#inner.store.clone(),
+        replica: this.#inner.replica.clone(),
+      },
+    );
+    copy.#inner = this.#inner.clone();
+    return copy;
+  }
+
+  // HTTP/WebSocket handler for serve() or a Router GET route (e.g. router.get("/docs/:docId", server.handler())).
+  // Checks authorize(req, docId) before upgrading; "none" is rejected with 403 Forbidden.
+  handler(): (req: Request) => Promise<Response> {
+    const inner = this.#inner.clone();
+    const create = this.#create.clone();
+    const authorize = this.#authorize.clone();
+    return async (req: Request): Promise<Response> => {
+      const docId = __extractDocId(req);
+      if (docId.length === 0)
+        return new Response("Missing document id\n", { status: 400 });
+      const access = await authorize(req.clone(), docId.clone());
+      if (access === "none")
+        return new Response("Forbidden\n", { status: 403 });
+      let room: shared<__SyncRoom<D>>;
+      try {
+        room = await __loadSyncRoom<D>(inner.clone(), create.clone(), docId.clone());
+      } catch (e) {
+        return new Response("Document load failed: " + e.message + "\n", {
+          status: 500,
+        });
+      }
+      let router = new Router();
+      const targetDoc = docId.clone();
+      const sessionInner = inner.clone();
+      const sessionRoom = room.clone();
+      router.ws(req.path.clone(), async (ws: ServerWebSocket, _r: Request) => {
+        await __syncSession<D>(
+          sessionInner.clone(),
+          sessionRoom.clone(),
+          ws,
+          targetDoc.clone(),
+          access,
+        );
+      });
+      return await router.handle(req);
+    };
+  }
+
+  // Mounts this sync server on a Router at path (default "/:docId").
+  mount(router: Mut<Router>, path: string = "/:docId"): void {
+    router.get(path, this.handler());
+  }
+
+  // Serves an already-upgraded ServerWebSocket, enforcing authorize(req, docId).
+  async serveWebSocket(
+    ws: ServerWebSocket,
+    req: Request,
+    docId: string,
+  ): Promise<void> {
+    const access = await (this.#authorize)(req, docId.clone());
+    if (access === "none") {
+      ws.close(4403, "Forbidden");
+      return;
+    }
+    let room: shared<__SyncRoom<D>>;
+    try {
+      room = await __loadSyncRoom<D>(
+        this.#inner.clone(),
+        this.#create.clone(),
+        docId.clone(),
+      );
+    } catch (e) {
+      const errMsg: SyncServerMessage = {
+        type: "error",
+        code: "load_failed",
+        message: e.message,
+      };
+      ws.send(JSON.stringify(errMsg));
+      ws.close(1011, "Document load failed");
+      return;
+    }
+    await __syncSession<D>(this.#inner.clone(), room, ws, docId, access);
+  }
+
+  // Returns the current persisted or live state for docId, or null if not yet created.
+  async getState(docId: string): Promise<DocState | null> {
+    const existing = this.#inner.rooms.update(
+      (rooms): shared<__SyncRoom<D>> | null => {
+        const found = rooms.get(docId);
+        return found === undefined ? null : found.clone();
+      },
+    );
+    if (existing !== null) {
+      return existing.doc.update((d) => d.state());
+    }
+    return await this.#inner.store.load(docId);
+  }
+
+  // Closes active peer connections for docId, or for all documents when docId is omitted.
+  disconnectAll(docId: string | null = null): void {
+    let targets: shared<__SyncRoom<D>>[] = [];
+    this.#inner.rooms.update((rooms) => {
+      if (docId !== null) {
+        const found = rooms.get(docId);
+        if (found !== undefined) targets.push(found.clone());
+      } else {
+        for (const [_k, room] of rooms) targets.push(room.clone());
+      }
+    });
+    for (const room of targets) {
+      room.peers.update((peers) => {
+        for (const [_id, sender] of peers) sender.close(1000, "Server disconnect");
+      });
+    }
+  }
+
+}
+
+async function __loadSyncRoom<D extends SyncDocument>(
+  inner: shared<__SyncServerState<D>>,
+  create: (replica: string) => D,
+  docId: string,
+): Promise<shared<__SyncRoom<D>>> throws CrdtError | JsonError {
+  const cached = inner.rooms.update(
+    (rooms): shared<__SyncRoom<D>> | null => {
+      const found = rooms.get(docId);
+      return found === undefined ? null : found.clone();
+    },
+  );
+  if (cached !== null) return cached;
+  const _permit = await inner.roomsLoad.acquire();
+  const again = inner.rooms.update(
+    (rooms): shared<__SyncRoom<D>> | null => {
+      const found = rooms.get(docId);
+      return found === undefined ? null : found.clone();
+    },
+  );
+  if (again !== null) return again;
+  let doc = create(inner.replica.clone());
+  const saved = await inner.store.load(docId.clone());
+  if (saved !== null) {
+    doc.apply(docStateToDelta(saved));
+  }
+  const room = shared<__SyncRoom<D>>({
+    doc: new Lock<D>(doc),
+    peers: new Lock<Map<i64, WebSocketSender>>(new Map<i64, WebSocketSender>()),
+  });
+  inner.rooms.update((rooms) => {
+    rooms.set(docId.clone(), room.clone());
+  });
+  return room;
+}
+
+async function __syncSession<D extends SyncDocument>(
+  inner: shared<__SyncServerState<D>>,
+  room: shared<__SyncRoom<D>>,
+  ws: ServerWebSocket,
+  docId: string,
+  access: SyncAccess,
+): Promise<void> {
+  const peerId = inner.nextPeer.add(1) + 1;
+  const sender = ws.sender();
+  room.peers.update((peers) => {
+    peers.set(peerId, sender.clone());
+  });
+
+  for await (const raw of ws) {
+    if (typeof raw !== "string") continue;
+    let msg: SyncClientMessage;
+    try {
+      msg = JSON.parse<SyncClientMessage>(raw);
+    } catch (e) {
+      const errMsg: SyncServerMessage = {
+        type: "error",
+        code: "invalid_message",
+        message: e.message,
+      };
+      ws.send(JSON.stringify(errMsg));
+      continue;
+    }
+
+    if (msg.type === "hello") {
+      const peerSeen = msg.seen;
+      let delta: DocDelta = { fields: new Map<string, FieldChange>() };
+      let serverSeen: DocSeen = emptyDocSeen();
+      let errText = "";
+      room.doc.update((doc) => {
+        try {
+          delta = doc.changes(peerSeen);
+          serverSeen = doc.seen();
+        } catch (e) {
+          errText = e.message;
+        }
+      });
+      if (errText.length > 0) {
+        const errMsg: SyncServerMessage = {
+          type: "error",
+          code: "invalid_seen",
+          message: errText,
+        };
+        ws.send(JSON.stringify(errMsg));
+        continue;
+      }
+      if (delta.fields.size > 0) {
+        const deltaMsg: SyncServerMessage = { type: "delta", delta };
+        ws.send(JSON.stringify(deltaMsg));
+      }
+      const ackMsg: SyncServerMessage = { type: "ack", seen: serverSeen };
+      ws.send(JSON.stringify(ackMsg));
+    } else if (msg.type === "delta") {
+      if (access !== "write") {
+        const errMsg: SyncServerMessage = {
+          type: "error",
+          code: "forbidden",
+          message: "read-only access cannot apply changes",
+        };
+        ws.send(JSON.stringify(errMsg));
+        continue;
+      }
+      const incomingDelta = msg.delta;
+      let changed = false;
+      let newState: DocState | null = null;
+      let serverSeen: DocSeen = emptyDocSeen();
+      let errText = "";
+      room.doc.update((doc) => {
+        try {
+          changed = doc.apply(incomingDelta);
+          if (changed) newState = doc.state();
+          serverSeen = doc.seen();
+        } catch (e) {
+          errText = e.message;
+        }
+      });
+      if (errText.length > 0) {
+        const errMsg: SyncServerMessage = {
+          type: "error",
+          code: "invalid_delta",
+          message: errText,
+        };
+        ws.send(JSON.stringify(errMsg));
+        continue;
+      }
+      if (changed && newState !== null) {
+        await inner.store.save(docId.clone(), newState!);
+        const broadcastMsg: SyncServerMessage = {
+          type: "delta",
+          delta: incomingDelta.clone(),
+        };
+        const wire = JSON.stringify(broadcastMsg);
+        let others: WebSocketSender[] = [];
+        room.peers.update((peers) => {
+          for (const [id, peer] of peers) {
+            if (id !== peerId) others.push(peer.clone());
+          }
+        });
+        for (const peer of others) peer.send(wire.clone());
+      }
+      const ackMsg: SyncServerMessage = { type: "ack", seen: serverSeen };
+      ws.send(JSON.stringify(ackMsg));
+    }
+  }
+
+  room.peers.update((peers) => {
+    peers.delete(peerId);
+  });
+}
+
+export type SyncClientOptions = {
+  replica?: string;
+  headers?: Headers;
+  onChange?: (delta: DocDelta) => void;
+  onStatus?: (status: SyncStatus) => void;
+  onError?: (code: string, message: string) => void;
+  reconnectDelayMs?: i64;
+  maxReconnectDelayMs?: i64;
+};
+
+type __SyncClientMeta = {
+  status: SyncStatus;
+  started: boolean;
+  closed: boolean;
+  serverSeen: DocSeen | null;
+  inFlight: boolean;
+  activeWs: WebSocket[];
+};
+
+type __SyncClientState<D extends SyncDocument> = {
+  url: string;
+  replica: string;
+  headers: Headers | null;
+  doc: Lock<D>;
+  meta: Lock<__SyncClientMeta>;
+  wake: Notify;
+  statusChanged: Notify;
+  synced: Notify;
+  stop: AbortController;
+  ended: Channel<boolean>;
+  onChange: ((delta: DocDelta) => void) | null;
+  onStatus: ((status: SyncStatus) => void) | null;
+  onError: ((code: string, message: string) => void) | null;
+  reconnectDelayMs: i64;
+  maxReconnectDelayMs: i64;
+};
+
+function __setSyncStatus<D extends SyncDocument>(
+  state: Ref<shared<__SyncClientState<D>>>,
+  next: SyncStatus,
+): void {
+  const changed = state.meta.update((m): boolean => {
+    if (m.status === next) return false;
+    m.status = next;
+    return true;
+  });
+  if (changed) {
+    state.statusChanged.notifyAll();
+    if (state.onStatus !== null) {
+      const cb = state.onStatus!.clone();
+      cb(next);
+    }
+  }
+}
+
+function __tryPushDelta<D extends SyncDocument>(
+  state: Ref<shared<__SyncClientState<D>>>,
+  ws: Ref<WebSocket>,
+): void {
+  let serverSeen: DocSeen | null = null;
+  const canSend = state.meta.update((m): boolean => {
+    if (m.closed || m.inFlight || m.serverSeen === null) return false;
+    serverSeen = m.serverSeen!.clone();
+    return true;
+  });
+  if (!canSend || serverSeen === null) return;
+  const seenArg: DocSeen = serverSeen!;
+  let delta: DocDelta = { fields: new Map<string, FieldChange>() };
+  let failed = false;
+  state.doc.update((doc) => {
+    try {
+      delta = doc.changes(seenArg);
+    } catch (_e) {
+      failed = true;
+    }
+  });
+  if (failed || delta.fields.size === 0) {
+    state.synced.notifyAll();
+    return;
+  }
+  const claimed = state.meta.update((m): boolean => {
+    if (m.closed || m.inFlight || m.serverSeen === null) return false;
+    m.inFlight = true;
+    return true;
+  });
+  if (!claimed) return;
+  const outMsg: SyncClientMessage = { type: "delta", delta };
+  ws.send(JSON.stringify(outMsg));
+}
+
+async function __syncClientSleep(
+  ms: i64,
+  stop: AbortSignal,
+): Promise<void> {
+  if (ms <= 0 || stop.aborted) return;
+  try {
+    await sleep(ms, stop);
+  } catch (_e) {}
+}
+
+async function __syncClientSender<D extends SyncDocument>(
+  state: shared<__SyncClientState<D>>,
+  ws: WebSocket,
+  connEnded: AbortSignal,
+): Promise<void> {
+  while (!connEnded.aborted && !state.stop.signal.aborted) {
+    await state.wake.notified();
+    if (connEnded.aborted || state.stop.signal.aborted) return;
+    __tryPushDelta(state, ws);
+  }
+}
+
+async function __syncClientLoop<D extends SyncDocument>(
+  state: shared<__SyncClientState<D>>,
+): Promise<void> {
+  let delay = state.reconnectDelayMs;
+  const maxDelay = state.maxReconnectDelayMs;
+  let everConnected = false;
+
+  while (!state.stop.signal.aborted) {
+    __setSyncStatus(state, everConnected ? "reconnecting" : "connecting");
+    let init: WebSocketInit = {};
+    if (state.headers !== null) init.headers = state.headers!.clone();
+    let ws = new WebSocket(state.url.clone(), init);
+    state.meta.update((m) => {
+      m.activeWs = [ws.clone()];
+    });
+
+    let openErr = "";
+    try {
+      await ws.opened();
+    } catch (e) {
+      openErr = e.message;
+    }
+
+    if (state.stop.signal.aborted) {
+      ws.close();
+      break;
+    }
+
+    if (openErr.length > 0) {
+      state.meta.update((m) => {
+        m.activeWs = [];
+      });
+      if (openErr.includes(" 403 ") || openErr.includes(" 401 ")) {
+        if (state.onError !== null) {
+          const errCb = state.onError!.clone();
+          errCb("forbidden", openErr);
+        }
+        state.meta.update((m) => {
+          m.closed = true;
+        });
+        __setSyncStatus(state, "closed");
+        state.ended.close();
+        return;
+      }
+      __setSyncStatus(state, "reconnecting");
+      await __syncClientSleep(delay, state.stop.signal.clone());
+      delay = delay * 2 > maxDelay ? maxDelay : delay * 2;
+      continue;
+    }
+
+    everConnected = true;
+    delay = state.reconnectDelayMs;
+    state.meta.update((m) => {
+      m.serverSeen = null;
+      m.inFlight = false;
+    });
+    __setSyncStatus(state, "connected");
+
+    const connEnd = new AbortController();
+    const senderTask = spawn(
+      __syncClientSender(state.clone(), ws.clone(), connEnd.signal.clone()),
+    );
+
+    const initialSeen = state.doc.update((doc) => doc.seen());
+    const hello: SyncClientMessage = {
+      type: "hello",
+      replica: state.replica.clone(),
+      seen: initialSeen,
+    };
+    ws.send(JSON.stringify(hello));
+
+    for await (const raw of ws) {
+      if (state.stop.signal.aborted) break;
+      if (typeof raw !== "string") continue;
+      let msg: SyncServerMessage;
+      try {
+        msg = JSON.parse<SyncServerMessage>(raw);
+      } catch (_e) {
+        continue;
+      }
+      if (msg.type === "delta") {
+        const incomingDelta = msg.delta;
+        let changed = false;
+        let errText = "";
+        state.doc.update((doc) => {
+          try {
+            changed = doc.apply(incomingDelta);
+          } catch (e) {
+            errText = e.message;
+          }
+        });
+        if (errText.length > 0) {
+          if (state.onError !== null) {
+            const errCb = state.onError!.clone();
+            errCb("apply_failed", errText);
+          }
+        } else if (changed) {
+          if (state.onChange !== null) {
+            const cb = state.onChange!.clone();
+            cb(incomingDelta.clone());
+          }
+        }
+      } else if (msg.type === "ack") {
+        const ackSeen = msg.seen;
+        state.meta.update((m) => {
+          m.serverSeen = ackSeen.clone();
+          m.inFlight = false;
+        });
+        __tryPushDelta(state, ws);
+      } else if (msg.type === "error") {
+        state.meta.update((m) => {
+          m.inFlight = false;
+        });
+        if (state.onError !== null) {
+          const errCb = state.onError!.clone();
+          errCb(msg.code.clone(), msg.message.clone());
+        }
+      }
+    }
+
+    connEnd.abort();
+    state.wake.notifyAll();
+    await senderTask;
+
+    const closeCode = ws.closeCode;
+    const closeReason = ws.closeReason;
+    state.meta.update((m) => {
+      m.activeWs = [];
+      m.serverSeen = null;
+      m.inFlight = false;
+    });
+
+    if (state.stop.signal.aborted) break;
+    if (closeCode === 4403 || closeCode === 4401) {
+      if (state.onError !== null) {
+        const errCb = state.onError!.clone();
+        errCb("forbidden", closeReason.length > 0 ? closeReason : "Forbidden");
+      }
+      state.meta.update((m) => {
+        m.closed = true;
+      });
+      __setSyncStatus(state, "closed");
+      state.ended.close();
+      return;
+    }
+
+    __setSyncStatus(state, "reconnecting");
+    await __syncClientSleep(delay, state.stop.signal.clone());
+    delay = delay * 2 > maxDelay ? maxDelay : delay * 2;
+  }
+
+  state.meta.update((m) => {
+    m.closed = true;
+    m.activeWs = [];
+  });
+  __setSyncStatus(state, "closed");
+  state.ended.close();
+}
+
+async function __syncClientFinished(ended: Channel<boolean>): Promise<void> {
+  await ended.receive();
+}
+
+// Keeps a local @document synced with a SyncServer over WebSocket in the background, reconnecting
+// with exponential backoff until close() is called, and preserving a random replica name.
+export class SyncClient<D extends SyncDocument> {
+  #inner: shared<__SyncClientState<D>>;
+
+  constructor(
+    url: string,
+    create: (replica: string) => D,
+    options?: SyncClientOptions,
+  ) {
+    const replica =
+      options !== null && options.replica !== null
+        ? options.replica!
+        : randomReplicaId();
+    const doc = create(replica.clone());
+    const reconnectDelayMs =
+      options !== null && options.reconnectDelayMs !== null
+        ? options.reconnectDelayMs!
+        : 100;
+    const maxReconnectDelayMs =
+      options !== null && options.maxReconnectDelayMs !== null
+        ? options.maxReconnectDelayMs!
+        : 5000;
+    assert(
+      reconnectDelayMs >= 0 && maxReconnectDelayMs >= reconnectDelayMs,
+      "reconnectDelayMs must be non-negative and at most maxReconnectDelayMs",
+    );
+    const state = shared<__SyncClientState<D>>({
+      url: url.clone(),
+      replica,
+      headers:
+        options !== null && options.headers !== null
+          ? options.headers!.clone()
+          : null,
+      doc: new Lock<D>(doc),
+      meta: new Lock<__SyncClientMeta>({
+        status: "connecting",
+        started: false,
+        closed: false,
+        serverSeen: null,
+        inFlight: false,
+        activeWs: [],
+      }),
+      wake: new Notify(),
+      statusChanged: new Notify(),
+      synced: new Notify(),
+      stop: new AbortController(),
+      ended: new Channel<boolean>(1),
+      onChange:
+        options !== null && options.onChange !== null
+          ? options.onChange!.clone()
+          : null,
+      onStatus:
+        options !== null && options.onStatus !== null
+          ? options.onStatus!.clone()
+          : null,
+      onError:
+        options !== null && options.onError !== null
+          ? options.onError!.clone()
+          : null,
+      reconnectDelayMs,
+      maxReconnectDelayMs,
+    });
+    this.#inner = state.clone();
+  }
+
+  // Starts the background sync and reconnect loop.
+  async start(): Promise<void> {
+    const shouldStart = this.#inner.meta.update((m): boolean => {
+      if (m.started || m.closed) return false;
+      m.started = true;
+      return true;
+    });
+    if (shouldStart) spawn(__syncClientLoop(this.#inner.clone()));
+  }
+
+  // Creates a SyncClient and starts syncing in the background.
+  static async connect<T extends SyncDocument>(
+    url: string,
+    create: (replica: string) => T,
+    options?: SyncClientOptions,
+  ): Promise<SyncClient<T>> {
+    const client = new SyncClient<T>(url, create, options);
+    await client.start();
+    return client;
+  }
+
+  // Persistent random replica name used by this client across reconnects.
+  get replica(): string {
+    return this.#inner.replica.clone();
+  }
+
+  // Current connection status: "connecting", "connected", "reconnecting", or "closed".
+  get status(): SyncStatus {
+    return this.#inner.meta.update((m) => m.status);
+  }
+
+  // Reads the local document safely under its lock.
+  read<R>(fn: (doc: Ref<D>) => R): R {
+    return this.#inner.doc.update((doc) => fn(doc));
+  }
+
+  // Mutates the local document and schedules a background delta push.
+  update<R>(fn: (doc: Mut<D>) => R): R {
+    const out = this.#inner.doc.update((doc) => fn(doc));
+    this.#inner.wake.notifyOne();
+    return out;
+  }
+
+  // Nudges the background sync task to push any unacked local changes.
+  sync(): void {
+    this.#inner.wake.notifyOne();
+  }
+
+  // Waits until status reaches target, or returns false if timeoutMs elapses first.
+  async waitForStatus(
+    target: SyncStatus,
+    timeoutMs: i64 = 5000,
+  ): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      if (this.status === target) return true;
+      const left = deadline - Date.now();
+      if (left <= 0) return false;
+      const wait = left < 20 ? left : 20;
+      await sleep(wait);
+    }
+  }
+
+  // Waits until connected and all local changes have been acknowledged by the server.
+  async waitForSync(timeoutMs: i64 = 5000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      let ready = false;
+      let serverSeen: DocSeen | null = null;
+      this.#inner.meta.update((m) => {
+        if (m.status === "connected" && !m.inFlight && m.serverSeen !== null) {
+          ready = true;
+          serverSeen = m.serverSeen!.clone();
+        }
+      });
+      if (ready && serverSeen !== null) {
+        const seenArg: DocSeen = serverSeen!;
+        const pending = this.#inner.doc.update((doc): boolean => {
+          try {
+            return doc.changes(seenArg).fields.size > 0;
+          } catch (_e) {
+            return false;
+          }
+        });
+        if (!pending) return true;
+        this.#inner.wake.notifyOne();
+      }
+      const left = deadline - Date.now();
+      if (left <= 0) return false;
+      const wait = left < 15 ? left : 15;
+      await sleep(wait);
+    }
+  }
+
+  // Stops background sync and reconnection, closing any open WebSocket.
+  close(): void {
+    let sockets: WebSocket[] = [];
+    let wasStarted = false;
+    this.#inner.meta.update((m) => {
+      m.closed = true;
+      wasStarted = m.started;
+      sockets = m.activeWs.clone();
+      m.activeWs = [];
+    });
+    this.#inner.stop.abort();
+    for (const ws of sockets) ws.close(1000, "Client closed");
+    this.#inner.wake.notifyAll();
+    __setSyncStatus(this.#inner, "closed");
+    if (!wasStarted) this.#inner.ended.close();
+  }
+
+  // Settles once the background sync loop has stopped and closed its socket.
+  get finished(): Promise<void> {
+    return __syncClientFinished(this.#inner.ended.clone());
+  }
+}
+
+// Convenience helper creating and starting a background SyncClient for a @document.
+export async function connectDocument<D extends SyncDocument>(
+  url: string,
+  create: (replica: string) => D,
+  options?: SyncClientOptions,
+): Promise<SyncClient<D>> {
+  const client = new SyncClient<D>(url, create, options);
+  await client.start();
+  return client;
 }
