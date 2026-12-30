@@ -288,6 +288,20 @@ import {
 } from "./sandbox.fsh";
 import { planAll, queriesOf, type PlannedQuery } from "./dbcheck.fsh";
 import {
+  cancelWorkflow,
+  formatCancelJson,
+  formatCancelText,
+  formatListJson,
+  formatListText,
+  formatRetryJson,
+  formatRetryText,
+  formatShowJson,
+  formatShowText,
+  listWorkflows,
+  retryWorkflow,
+  showWorkflow,
+} from "./durable_cli.fsh";
+import {
   commandNamed,
   completionScript,
   flagSuggestion,
@@ -10721,6 +10735,9 @@ async function main(): Promise<void> {
           url: { type: "string" },
           app: { type: "string" },
           eval: { type: "string", short: "e" },
+          status: { type: "string" },
+          reason: { type: "string" },
+          force: { type: "boolean" },
         },
       });
     } catch (e) {
@@ -11503,6 +11520,85 @@ async function main(): Promise<void> {
     )
       fail(usageOf("db"));
     dbPull(positionals[2]!, values.out);
+  }
+  if (command === "durable") {
+    if (positionals.length < 2) fail(usageOf("durable"));
+    const sub = positionals[1]!;
+    if (sub === "list") {
+      if (
+        positionals.length !== 3 ||
+        flags.some((k) => k !== "panic" && k !== "status" && k !== "json")
+      )
+        fail(usageOf("durable"));
+      try {
+        const res = await listWorkflows(positionals[2]!, values.status);
+        console.log(
+          values.json === true
+            ? formatListJson(res)
+            : formatListText(res, values.status),
+        );
+      } catch (e) {
+        fail(`fishc durable list: ${e.message}`);
+      }
+      process.exit(0);
+    }
+    if (sub === "show") {
+      if (
+        positionals.length !== 4 ||
+        flags.some((k) => k !== "panic" && k !== "json")
+      )
+        fail(usageOf("durable"));
+      try {
+        const res = await showWorkflow(positionals[2]!, positionals[3]!);
+        console.log(
+          values.json === true ? formatShowJson(res) : formatShowText(res),
+        );
+      } catch (e) {
+        fail(`fishc durable show: ${e.message}`);
+      }
+      process.exit(0);
+    }
+    if (sub === "retry") {
+      if (
+        positionals.length !== 4 ||
+        flags.some((k) => k !== "panic" && k !== "force" && k !== "json")
+      )
+        fail(usageOf("durable"));
+      try {
+        const res = await retryWorkflow(
+          positionals[2]!,
+          positionals[3]!,
+          values.force === true,
+        );
+        console.log(
+          values.json === true ? formatRetryJson(res) : formatRetryText(res),
+        );
+      } catch (e) {
+        fail(`fishc durable retry: ${e.message}`);
+      }
+      process.exit(0);
+    }
+    if (sub === "cancel") {
+      if (
+        positionals.length !== 4 ||
+        flags.some((k) => k !== "panic" && k !== "reason" && k !== "json")
+      )
+        fail(usageOf("durable"));
+      try {
+        const res = await cancelWorkflow(
+          positionals[2]!,
+          positionals[3]!,
+          values.reason,
+        );
+        console.log(
+          values.json === true ? formatCancelJson(res) : formatCancelText(res),
+        );
+      } catch (e) {
+        fail(`fishc durable cancel: ${e.message}`);
+      }
+      process.exit(0);
+    }
+    fail(usageOf("durable"));
   }
   if (command === "site") {
     const sub = positionals.length > 1 ? positionals[1] : "";

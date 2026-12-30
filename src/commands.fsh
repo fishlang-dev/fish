@@ -386,6 +386,17 @@ export const COMMANDS: Command[] = [
     ],
   },
   {
+    name: "durable",
+    summary:
+      "list, inspect, retry and cancel workflows recorded in std:durable's SQLite journal",
+    usage: [
+      "fishc durable list <db> [--status <status>] [--json]",
+      "fishc durable show <db> <id> [--json]",
+      "fishc durable retry <db> <id> [--force] [--json]",
+      "fishc durable cancel <db> <id> [--reason <text>] [--json]",
+    ],
+  },
+  {
     name: "wit",
     summary:
       "print the WIT a wasm32-wasip2 build of a file exports and imports",
