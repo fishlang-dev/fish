@@ -375,3 +375,37 @@ function main(): void {
   const two = one?.clone();
   console.log(one?.size() ?? 0, two?.size() ?? 0);
 }
+
+// case: clone_large_record_by_pointer
+// A record larger than 1024 bytes with heap fields copies and returns through a pointer.
+// expect: head tail 1 9
+// expect: copy tail 1 9
+type Row = FixedArray<i64, 8>;
+type Huge = {
+  label: string;
+  rows: FixedArray<Row, 18>;
+  tail: string;
+};
+
+function makeHuge(label: string): Huge {
+  const z: Row = [0, 0, 0, 0, 0, 0, 0, 0];
+  let rows: FixedArray<Row, 18> = [
+    z, z, z, z, z, z, z, z, z,
+    z, z, z, z, z, z, z, z, z,
+  ];
+  rows[0][0] = 1;
+  rows[17][7] = 9;
+  return { label, rows, tail: "tail" };
+}
+
+function echoHuge(h: Huge): Huge {
+  return h;
+}
+
+function main(): void {
+  const a = makeHuge("head");
+  let b = echoHuge(a.clone());
+  b.label = "copy";
+  console.log(a.label, a.tail, a.rows[0][0], a.rows[17][7]);
+  console.log(b.label, b.tail, b.rows[0][0], b.rows[17][7]);
+}

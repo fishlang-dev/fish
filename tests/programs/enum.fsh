@@ -849,3 +849,18 @@ function show(x: Only) {
 function main() {
   show("a");
 }
+
+// case: enum_bare_tag_union_phi
+// Tag-only unions joined across branches keep the exact selected tag.
+// expect: a b c none
+type Tag = "a" | "b" | "c" | null;
+
+function pick(n: i64): Tag {
+  const t: Tag = n === 0 ? "a" : n === 1 ? "b" : n === 2 ? "c" : null;
+  return t;
+}
+
+function main() {
+  const out = [pick(0), pick(1), pick(2), pick(3)].map((t) => t ?? "none");
+  console.log(out.join(" "));
+}
