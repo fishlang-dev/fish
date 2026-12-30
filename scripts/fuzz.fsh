@@ -130,6 +130,7 @@ async function main(): Promise<void> throws IoError {
   try {
     const corpus = loadCorpus(corpusDir, join(tmp, "corpus"));
     if (corpus.length === 0) {
+      rmSync(tmp, { recursive: true, force: true });
       console.error(`fuzz: no seed programs found in '${corpusDir}'`);
       process.exit(2);
     }
@@ -172,6 +173,8 @@ async function main(): Promise<void> throws IoError {
             workDir,
             mutated.src,
             verdict.kind,
+            timeoutMs,
+            env,
           );
         }
         summary.failures.push(failure);

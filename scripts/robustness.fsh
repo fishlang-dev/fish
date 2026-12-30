@@ -20,6 +20,18 @@ import {
   writeFileSync,
 } from "std:fs";
 import { dirname, join, resolve } from "std:path";
+import { expanded } from "../src/analysis.fsh";
+import {
+  bodyOf,
+  type Arenas,
+  type BodyId,
+  type InstanceId,
+} from "../src/arenas.fsh";
+import { check, type Checked } from "../src/check.fsh";
+import { buildFor, newCompilation, newSession } from "../src/compilation.fsh";
+import { CompileError } from "../src/diag.fsh";
+import type { TreeId } from "../src/ids.fsh";
+import { load } from "../src/modules.fsh";
 import {
   nextId,
   nodeIdOf,
@@ -30,7 +42,7 @@ import {
 } from "../src/nodes.fsh";
 import { parse, type Expr, type Stmt } from "../src/parser.fsh";
 import { format, programShape } from "../src/printer.fsh";
-import { cloneExpr, rebuiltStmts } from "../src/rebuild.fsh";
+import { cloneStmt, rebuiltStmts } from "../src/rebuild.fsh";
 import { closing, reduce } from "../src/reduce.fsh";
 import { nodeSpanKey } from "../src/walk.fsh";
 import { environment, programsOf, ran } from "../tests/harness.fsh";
@@ -810,6 +822,59 @@ export function classifyCheckRun(
   };
 }
 
+// Classifies a `fishc build <file> --emit-llvm` outcome against the compiler's error contract.
+export function classifyCodegenRun(
+  exitCode: i64,
+  signal: string,
+  timedOut: boolean,
+  stdout: string,
+  stderr: string,
+  diagnostics: i64,
+): ContractVerdict {
+  if (timedOut) {
+    return {
+      ok: false,
+      kind: "timeout",
+      detail: "codegen (--emit-llvm) hung past timeout",
+      diagnostics,
+    };
+  }
+  if (signal !== "") {
+    return {
+      ok: false,
+      kind: "signal",
+      detail: `codegen killed by ${signal}`,
+      diagnostics,
+    };
+  }
+  if (
+    stderr.includes("panicked at ") ||
+    stderr.includes("internal error:") ||
+    stdout.includes("internal error:")
+  ) {
+    const text = stderr !== "" ? stderr : stdout;
+    return {
+      ok: false,
+      kind: "ice",
+      detail: text.split("\n").slice(0, 4).join("\n").trim(),
+      diagnostics,
+    };
+  }
+  if (
+    exitCode !== 0 &&
+    !stderr.includes("error[") &&
+    !stderr.includes("error:")
+  ) {
+    return {
+      ok: false,
+      kind: "ice",
+      detail: `codegen exited ${exitCode} without compile error: ${stderr.trim().slice(0, 400)}`,
+      diagnostics,
+    };
+  }
+  return { ok: true, kind: "compiled", detail: "", diagnostics };
+}
+
 // Runs `fishc check --json` (and `fishc build --emit-llvm` when `check` passes) under `timeoutMs`.
 export async function checkErrorContract(
   fishc: string,
@@ -848,46 +913,14 @@ export async function checkErrorContract(
     null,
     timeoutMs,
   );
-  if (ir.timedOut) {
-    return {
-      ok: false,
-      kind: "timeout",
-      detail: "codegen (--emit-llvm) hung past timeout",
-      diagnostics: verdict.diagnostics,
-    };
-  }
-  if (ir.signal !== "") {
-    return {
-      ok: false,
-      kind: "signal",
-      detail: `codegen killed by ${ir.signal}`,
-      diagnostics: verdict.diagnostics,
-    };
-  }
-  if (
-    ir.stderr.includes("panicked at ") ||
-    ir.stderr.includes("internal error:")
-  ) {
-    return {
-      ok: false,
-      kind: "ice",
-      detail: ir.stderr.split("\n").slice(0, 4).join("\n").trim(),
-      diagnostics: verdict.diagnostics,
-    };
-  }
-  if (
-    ir.exitCode !== 0 &&
-    !ir.stderr.includes("error[") &&
-    !ir.stderr.includes("error:")
-  ) {
-    return {
-      ok: false,
-      kind: "ice",
-      detail: `codegen exited ${ir.exitCode} without compile error: ${ir.stderr.trim().slice(0, 400)}`,
-      diagnostics: verdict.diagnostics,
-    };
-  }
-  return verdict;
+  return classifyCodegenRun(
+    ir.exitCode,
+    ir.signal,
+    ir.timedOut,
+    ir.stdout,
+    ir.stderr,
+    verdict.diagnostics,
+  );
 }
 
 // Shrinks a failing program using the compiler's delta reducer.
@@ -898,12 +931,15 @@ export function reduceFailure(
   return reduce(src, reproduces);
 }
 
-// Synchronous reduction of a contract-failing program against `fishc check --json`.
+// Synchronous reduction of a contract-failing program against `fishc check --json` (and
+// `fishc build --emit-llvm` when checking succeeds), bounded by `timeoutMs`.
 export function reduceContractFailure(
   fishc: string,
   dir: string,
   src: string,
   expectedKind: string,
+  timeoutMs: i64,
+  env: Ref<{ [name: string]: string }>,
 ): string {
   const candidateFile = join(dir, "reduce_candidate.fsh");
   const absFile = resolve(candidateFile);
@@ -917,19 +953,36 @@ export function reduceContractFailure(
     const r = spawnSync(
       fishc,
       ["check", absFile, "--json", "--no-check-cache"],
-      { cwd: dir },
+      { cwd: dir, timeout: timeoutMs, env: env.clone() },
     );
+    const timedOut = r.error !== null && r.error!.code === "ETIMEDOUT";
     let known = new Map<string, string>();
     known.set(absFile, tried);
-    const verdict = classifyCheckRun(
+    let verdict = classifyCheckRun(
       r.status ?? -1,
       r.signal ?? "",
-      false,
+      timedOut,
       decoder.decode(r.stdout),
       decoder.decode(r.stderr),
       known,
       absFile,
     );
+    if (verdict.ok && verdict.kind === "compiled") {
+      const ir = spawnSync(fishc, ["build", absFile, "--emit-llvm"], {
+        cwd: dir,
+        timeout: timeoutMs,
+        env: env.clone(),
+      });
+      const irTimedOut = ir.error !== null && ir.error!.code === "ETIMEDOUT";
+      verdict = classifyCodegenRun(
+        ir.status ?? -1,
+        ir.signal ?? "",
+        irTimedOut,
+        decoder.decode(ir.stdout),
+        decoder.decode(ir.stderr),
+        verdict.diagnostics,
+      );
+    }
     return !verdict.ok && verdict.kind === expectedKind;
   });
   try {
@@ -1059,58 +1112,132 @@ export function checkPrintParseInvariant(src: string): InvariantResult {
   return { name: "print-parse", ok: true, skipped: false, detail: "" };
 }
 
-// Builds a non-trivial Rewrites table over real nodes in `stmts` (replacing expressions and
-// statements with fresh lowered nodes) without introducing cycles.
-function buildSampleRewrites(stmts: Ref<Stmt[]>, ids: Mut<Ids>): Rewrites {
-  let rewrites = new Rewrites();
-  let replacedExprs: i64 = 0;
-  let replacedStmts: i64 = 0;
-  walk({ of: "stmts", node: stmts }, (n) => {
-    if (n.of === "expr" && replacedExprs < 8) {
-      const e: Ref<Expr> = n.node;
-      if (e.kind === "int") {
-        rewrites.replace(e, { ...e, value: e.value });
-        replacedExprs++;
-      } else if (e.kind === "ident") {
-        rewrites.replace(e, { ...e, name: e.name });
-        replacedExprs++;
-      } else if (e.kind === "binary") {
-        const left = cloneExpr(e.left);
-        const right = cloneExpr(e.right);
-        rewrites.replace(e, {
-          id: nextId(ids),
-          kind: "binary",
-          op: e.op,
-          left,
-          right,
-          start: e.start,
-          end: e.end,
-        });
-        replacedExprs++;
-      }
-    } else if (n.of === "stmt" && replacedStmts < 4) {
-      const s: Ref<Stmt> = n.node;
-      if (s.kind === "expr") {
-        rewrites.replaceStmt(s, {
-          id: nextId(ids),
-          kind: "expr",
-          expr: cloneExpr(s.expr),
-          start: s.start,
-          end: s.end,
-        });
-        replacedStmts++;
-      }
+// Result of running the real in-memory compiler front-end pipeline (load -> expand -> check).
+type PipelineResult = {
+  // "ok" | "compile-error" | "ice"
+  status: string;
+  detail: string;
+  expandedProgram: Stmt[];
+  checked: Checked | undefined;
+};
+
+function runCompilerPipeline(file: string, src: string): PipelineResult {
+  let session = newSession();
+  session.build = buildFor(session.build, undefined, false);
+  let compilation = newCompilation(session);
+  try {
+    let loaded = load(compilation, file, src);
+    const program = expanded(compilation, loaded, false);
+    const expandedCopy = program.map((s) => cloneStmt(s));
+    const checked = check(compilation, program, false, false, true);
+    return {
+      status: "ok",
+      detail: "",
+      expandedProgram: expandedCopy,
+      checked,
+    };
+  } catch (e) {
+    if (e instanceof CompileError) {
+      return {
+        status: "compile-error",
+        detail: e.message,
+        expandedProgram: [],
+        checked: undefined,
+      };
     }
-  });
-  return rewrites;
+    return {
+      status: "ice",
+      detail: e.message,
+      expandedProgram: [],
+      checked: undefined,
+    };
+  }
 }
 
-// Invariant 2: Applying a rewrite table twice produces the exact same AST as applying it once.
-export function checkRewriteIdempotencyInvariant(src: string): InvariantResult {
+// Collects unique TreeIds across all bodies and lowered instance bodies in `arenas`.
+function collectArenaTrees(arenas: Ref<Arenas>): TreeId[] {
+  let seen = new Set<usize>();
+  let trees: TreeId[] = [];
+  const bodies = arenas.bodyCount();
+  for (let i: usize = 1; i <= bodies; i++) {
+    const t = arenas.bodyOf(i as BodyId).tree;
+    if (!seen.has(t as usize)) {
+      seen.add(t as usize);
+      trees.push(t);
+    }
+  }
+  const instances = arenas.instanceCount();
+  for (let i: usize = 1; i <= instances; i++) {
+    const t = bodyOf(arenas, arenas.instanceOf(i as InstanceId)).tree;
+    if (!seen.has(t as usize)) {
+      seen.add(t as usize);
+      trees.push(t);
+    }
+  }
+  return trees;
+}
+
+// Builds a non-identity structural Rewrites table over real nodes in `stmts` (replacing a literal
+// or expression with a genuinely different AST node whose children carry fresh IDs).
+function buildStructuralRewrites(
+  stmts: Ref<Stmt[]>,
+  ids: Mut<Ids>,
+): { rewrites: Rewrites; replaced: i64 } {
+  let rewrites = new Rewrites();
+  let replaced: i64 = 0;
+  walk({ of: "stmts", node: stmts }, (n) => {
+    if (n.of !== "expr" || replaced >= 4) return;
+    const e: Ref<Expr> = n.node;
+    if (e.kind === "int") {
+      const left: Expr = { ...e, id: nextId(ids) };
+      const right: Expr = { ...e, id: nextId(ids), value: 0n };
+      rewrites.replace(e, {
+        id: 0,
+        kind: "binary",
+        op: "+",
+        left,
+        right,
+        start: e.start,
+        end: e.end,
+      });
+      replaced++;
+    } else if (e.kind === "string") {
+      const left: Expr = { ...e, id: nextId(ids) };
+      const right: Expr = { ...e, id: nextId(ids), value: "" };
+      rewrites.replace(e, {
+        id: 0,
+        kind: "binary",
+        op: "+",
+        left,
+        right,
+        start: e.start,
+        end: e.end,
+      });
+      replaced++;
+    } else if (e.kind === "bool") {
+      const inner: Expr = { ...e, id: nextId(ids), value: !e.value };
+      rewrites.replace(e, {
+        id: 0,
+        kind: "unary",
+        op: "!",
+        operand: inner,
+        start: e.start,
+        end: e.end,
+      });
+      replaced++;
+    }
+  });
+  return { rewrites, replaced };
+}
+
+function checkRewriteIdempotencyWith(
+  src: string,
+  pipe: Mut<PipelineResult>,
+): InvariantResult {
   let ids: Ids = { last: 0 };
-  let stmts: Stmt[];
+  let parsed: Stmt[];
   try {
-    stmts = parse(src, ids);
+    parsed = parse(src, ids);
   } catch (_e) {
     return {
       name: "rewrite-idempotent",
@@ -1119,26 +1246,124 @@ export function checkRewriteIdempotencyInvariant(src: string): InvariantResult {
       detail: "source does not parse",
     };
   }
-  const rewrites = buildSampleRewrites(stmts, ids);
-  rebuiltStmts(stmts, rewrites);
-  const onceShape = programShape(stmts);
-  rebuiltStmts(stmts, rewrites);
-  const twiceShape = programShape(stmts);
-  if (onceShape !== twiceShape) {
+  if (pipe.status === "ice") {
     return {
       name: "rewrite-idempotent",
       ok: false,
       skipped: false,
-      detail: "applying rewrite table twice changed AST shape",
+      detail: `compiler pipeline threw internal error: ${pipe.detail}`,
     };
+  }
+
+  // Test the real compiler's `checked.tables.rewrites` applied a second time to every lowered tree.
+  let checkedRealRewrites = false;
+  if (pipe.status === "ok" && pipe.checked !== undefined) {
+    let checked: Mut<Checked> = pipe.checked!;
+    if (!checked.tables.rewrites.isEmpty()) {
+      checkedRealRewrites = true;
+      const trees = collectArenaTrees(checked.tables.arenas);
+      for (const t of trees) {
+        const once = checked.tables.arenas
+          .treeOf(t)
+          .map((s) => cloneStmt(s));
+        const onceShape = programShape(once);
+        let twice = once.map((s) => cloneStmt(s));
+        checked.tables.rewrites.startRebuild(t as usize);
+        rebuiltStmts(twice, checked.tables.rewrites);
+        checked.tables.rewrites.endRebuild();
+        const twiceShape = programShape(twice);
+        if (onceShape !== twiceShape) {
+          return {
+            name: "rewrite-idempotent",
+            ok: false,
+            skipped: false,
+            detail: `compiler rewrite table was not idempotent on tree ${t}`,
+          };
+        }
+      }
+    }
+  }
+
+  // Also test a non-identity structural rewrite so programs with an empty compiler rewrite table
+  // still prove `onceShape !== beforeShape` and `twiceShape === onceShape`.
+  if (!checkedRealRewrites) {
+    const beforeShape = programShape(parsed);
+    const built = buildStructuralRewrites(parsed, ids);
+    if (built.replaced > 0) {
+      rebuiltStmts(parsed, built.rewrites);
+      const onceShape = programShape(parsed);
+      if (onceShape === beforeShape) {
+        return {
+          name: "rewrite-idempotent",
+          ok: false,
+          skipped: false,
+          detail: "non-identity structural rewrite did not change AST shape",
+        };
+      }
+      rebuiltStmts(parsed, built.rewrites);
+      const twiceShape = programShape(parsed);
+      if (onceShape !== twiceShape) {
+        return {
+          name: "rewrite-idempotent",
+          ok: false,
+          skipped: false,
+          detail: "applying structural rewrite table twice changed AST shape",
+        };
+      }
+    }
   }
   return { name: "rewrite-idempotent", ok: true, skipped: false, detail: "" };
 }
 
-// Invariant 3: Node IDs are positive and unique after lowering and macro expansion.
-export function checkUniqueNodeIdsInvariant(
+// Invariant 2: Applying the real compiler's rewrite table (and a non-identity structural rewrite)
+// twice produces the exact same AST as applying it once.
+export function checkRewriteIdempotencyInvariant(
   src: string,
-  expandedSrc?: string,
+  file = "<memory>.fsh",
+): InvariantResult {
+  let pipe = runCompilerPipeline(file, src);
+  return checkRewriteIdempotencyWith(src, pipe);
+}
+
+// Audits a tree against a shared `globalIds` map so duplicate IDs across lowered trees are caught.
+function auditInto(
+  roots: AnyNode,
+  globalIds: Mut<Map<i64, string>>,
+  where: string,
+): string[] {
+  let problems: string[] = [];
+  let seen = new Map<i64, string>();
+  walk(roots, (n) => {
+    if (n.of === "stmts" || n.of === "jsName") return;
+    const id = nodeIdOf(n);
+    const kind = nodeKindOf(n);
+    const span = nodeSpanKey(n);
+    const shown = `${kind} ${span}`;
+    if (id < 1) {
+      problems.push(`${where}: node ${kind === "" ? n.of : kind} has id ${id}`);
+    } else if (seen.has(id) && seen.get(id)! !== shown) {
+      problems.push(
+        `${where}: duplicate id ${id} (${seen.get(id)!} vs ${shown})`,
+      );
+    } else {
+      seen.set(id, shown);
+    }
+  });
+  for (const [id, shown] of seen) {
+    if (globalIds.has(id) && globalIds.get(id)! !== shown) {
+      problems.push(
+        `${where}: id ${id} collides across trees (${globalIds.get(id)!} vs ${shown})`,
+      );
+    } else {
+      globalIds.set(id, shown);
+    }
+  }
+  return problems;
+}
+
+function checkUniqueNodeIdsWith(
+  src: string,
+  pipe: Ref<PipelineResult>,
 ): InvariantResult {
   let ids: Ids = { last: 0 };
   let stmts: Stmt[];
@@ -1161,33 +1386,18 @@ export function checkUniqueNodeIdsInvariant(
       detail: parsedProblems.slice(0, 5).join("; "),
     };
   }
-  const rewrites = buildSampleRewrites(stmts, ids);
-  rebuiltStmts(stmts, rewrites);
-  const loweredProblems = auditNodeIds({ of: "stmts", node: stmts }, "lowered");
-  if (loweredProblems.length > 0) {
+  if (pipe.status === "ice") {
     return {
       name: "unique-node-ids",
       ok: false,
       skipped: false,
-      detail: loweredProblems.slice(0, 5).join("; "),
+      detail: `compiler pipeline threw internal error: ${pipe.detail}`,
     };
   }
-  if (expandedSrc !== undefined && expandedSrc!.trim() !== "") {
-    let expIds: Ids = { last: 0 };
-    let expStmts: Stmt[];
-    try {
-      expStmts = parse(expandedSrc!, expIds);
-    } catch (e) {
-      return {
-        name: "unique-node-ids",
-        ok: false,
-        skipped: false,
-        detail: `macro-expanded output failed to parse: ${e.message}`,
-      };
-    }
+  if (pipe.status === "ok" && pipe.checked !== undefined) {
     const expProblems = auditNodeIds(
-      { of: "stmts", node: expStmts },
-      "expanded",
+      { of: "stmts", node: pipe.expandedProgram },
+      "macro-expanded",
     );
     if (expProblems.length > 0) {
       return {
@@ -1197,8 +1407,35 @@ export function checkUniqueNodeIdsInvariant(
         detail: expProblems.slice(0, 5).join("; "),
       };
     }
+    const arenas: Ref<Arenas> = pipe.checked!.tables.arenas;
+    const trees = collectArenaTrees(arenas);
+    let globalIds = new Map<i64, string>();
+    for (const t of trees) {
+      const loweredProblems = auditInto(
+        { of: "stmts", node: arenas.treeOf(t) },
+        globalIds,
+        `lowered-tree(${t})`,
+      );
+      if (loweredProblems.length > 0) {
+        return {
+          name: "unique-node-ids",
+          ok: false,
+          skipped: false,
+          detail: loweredProblems.slice(0, 5).join("; "),
+        };
+      }
+    }
   }
   return { name: "unique-node-ids", ok: true, skipped: false, detail: "" };
+}
+
+// Invariant 3: Node IDs are positive and unique in-memory after macro expansion and lowering.
+export function checkUniqueNodeIdsInvariant(
+  src: string,
+  file = "<memory>.fsh",
+): InvariantResult {
+  const pipe = runCompilerPipeline(file, src);
+  return checkUniqueNodeIdsWith(src, pipe);
 }
 
 // Extracts LLVM `define` bodies keyed by function name for concise IR diff reporting.
@@ -1267,7 +1504,11 @@ export async function checkIrDeterminismInvariant(
       detail: "first --emit-llvm run timed out",
     };
   }
-  if (r1.signal !== "" || r1.stderr.includes("panicked at ")) {
+  if (
+    r1.signal !== "" ||
+    r1.stderr.includes("panicked at ") ||
+    r1.stderr.includes("internal error:")
+  ) {
     return {
       name: "ir-determinism",
       ok: false,
@@ -1298,7 +1539,11 @@ export async function checkIrDeterminismInvariant(
       detail: "second --emit-llvm run timed out",
     };
   }
-  if (r2.signal !== "" || r2.stderr.includes("panicked at ")) {
+  if (
+    r2.signal !== "" ||
+    r2.stderr.includes("panicked at ") ||
+    r2.stderr.includes("internal error:")
+  ) {
     return {
       name: "ir-determinism",
       ok: false,
@@ -1336,20 +1581,9 @@ export async function checkAllInvariants(
 ): Promise<InvariantReport> throws IoError {
   const absFile = resolve(file);
   const c1 = checkPrintParseInvariant(src);
-  const c2 = checkRewriteIdempotencyInvariant(src);
-
-  let expandedSrc: string | undefined = undefined;
-  const exp = await ran(
-    [fishc, "expand", absFile],
-    dirname(absFile),
-    env.clone(),
-    null,
-    timeoutMs,
-  );
-  if (!exp.timedOut && exp.signal === "" && exp.exitCode === 0) {
-    expandedSrc = exp.stdout;
-  }
-  const c3 = checkUniqueNodeIdsInvariant(src, expandedSrc);
+  let pipe = runCompilerPipeline(absFile, src);
+  const c2 = checkRewriteIdempotencyWith(src, pipe);
+  const c3 = checkUniqueNodeIdsWith(src, pipe);
   const c4 = await checkIrDeterminismInvariant(fishc, absFile, timeoutMs, env);
   const checks = [c1, c2, c3, c4];
   const ok = checks.every((c) => c.ok);

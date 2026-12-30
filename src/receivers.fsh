@@ -1281,7 +1281,7 @@ export class Receivers<C extends Context> {
       for (const a of ci.abstracts) accessors.add(a.name);
       cur = ci.base;
     }
-    const stmts = this.ctx.tables().arenas.treeOf(body.tree);
+    const stmts = this.ctx.view().arenas.treeOf(body.tree);
     let touched = new Set<string>();
     let safeThis = new Set<usize>();
     let escapes = false;

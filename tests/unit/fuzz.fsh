@@ -2,6 +2,7 @@
 // and run to find panics and uncaught errors with reproducing inputs.
 import { spawnSync } from "std:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -18,10 +19,12 @@ import {
   checkRewriteIdempotencyInvariant,
   checkUniqueNodeIdsInvariant,
   classifyCheckRun,
+  classifyCodegenRun,
   defaultEnv,
   firstIrDiff,
   loadCorpus,
   mutateProgram,
+  reduceContractFailure,
   reduceFailure,
   Rng,
   validateDiagnosticsJson,
@@ -718,10 +721,10 @@ function main() {
       const c1 = checkPrintParseInvariant(program);
       assert(c1.ok && !c1.skipped, `print-parse failed: ${c1.detail}`);
 
-      const c2 = checkRewriteIdempotencyInvariant(program);
+      const c2 = checkRewriteIdempotencyInvariant(program, file);
       assert(c2.ok && !c2.skipped, `rewrite-idempotent failed: ${c2.detail}`);
 
-      const c3 = checkUniqueNodeIdsInvariant(program);
+      const c3 = checkUniqueNodeIdsInvariant(program, file);
       assert(c3.ok && !c3.skipped, `unique-node-ids failed: ${c3.detail}`);
 
       const env = defaultEnv();
@@ -777,6 +780,108 @@ function unrelated() {
     reduced.length < src.length && reduced.includes("triggerBug("),
     `expected reduced program to shrink while keeping triggerBug: ${reduced}`,
   );
+});
+
+test("reduceContractFailure shrinks check ICEs, codegen ICEs, and respects timeouts", () => {
+  const dir = scratch("fish-reduce-contract-");
+  try {
+    // Fake compiler shell script that simulates:
+    // - check ICE on CHECK_BOOM
+    // - clean check + codegen ICE on CODEGEN_BOOM
+    // - hang (timeout) on HANG_BOOM
+    const fakeFishc = join(dir, "fake_fishc.sh");
+    write(
+      fakeFishc,
+      `#!/bin/sh
+cmd="$1"
+file="$2"
+if [ "$cmd" = "check" ]; then
+  if grep -q "HANG_BOOM" "$file"; then
+    sleep 5
+    exit 0
+  fi
+  if grep -q "CHECK_BOOM" "$file"; then
+    echo "panicked at src/check.fsh:1:1:" >&2
+    echo "internal error: synthetic check panic" >&2
+    exit 101
+  fi
+  exit 0
+fi
+if [ "$cmd" = "build" ]; then
+  if grep -q "CODEGEN_BOOM" "$file"; then
+    echo "panicked at src/codegen.fsh:1:1:" >&2
+    echo "internal error: synthetic codegen panic" >&2
+    exit 101
+  fi
+  echo "; empty ir"
+  exit 0
+fi
+exit 0
+`,
+    );
+    try {
+      chmodSync(fakeFishc, 0o755);
+    } catch (e) {
+      assert(false, `can't chmod ${fakeFishc}: ${e.message}`);
+    }
+
+    const env = defaultEnv();
+
+    // 1. Reduces a check-phase ICE.
+    const checkSrc = `function a() {\n  const x = 1;\n}\nfunction b() {\n  CHECK_BOOM();\n}\n`;
+    const reducedCheck = reduceContractFailure(
+      fakeFishc,
+      dir,
+      checkSrc,
+      "ice",
+      2000,
+      env,
+    );
+    assert(
+      reducedCheck.length < checkSrc.length &&
+        reducedCheck.includes("CHECK_BOOM"),
+      `expected reduced check ICE, got:\n${reducedCheck}`,
+    );
+
+    // 2. Reduces a codegen-phase ICE (check succeeds, build --emit-llvm panics).
+    const codegenSrc = `function a() {\n  const x = 1;\n}\nfunction b() {\n  CODEGEN_BOOM();\n}\n`;
+    const reducedCodegen = reduceContractFailure(
+      fakeFishc,
+      dir,
+      codegenSrc,
+      "ice",
+      2000,
+      env,
+    );
+    assert(
+      reducedCodegen.length < codegenSrc.length &&
+        reducedCodegen.includes("CODEGEN_BOOM"),
+      `expected reduced codegen ICE, got:\n${reducedCodegen}`,
+    );
+
+    // 3. Respects timeoutMs without hanging indefinitely on a stalling candidate.
+    const hangSrc = `const pad = 1;\nHANG_BOOM();\n`;
+    const reducedHang = reduceContractFailure(
+      fakeFishc,
+      dir,
+      hangSrc,
+      "timeout",
+      300,
+      env,
+    );
+    assert(
+      reducedHang.includes("HANG_BOOM"),
+      `expected reduced timeout reproducer, got:\n${reducedHang}`,
+    );
+
+    // Direct classifyCodegenRun coverage.
+    const cgIce = classifyCodegenRun(101, "", false, "", "internal error: bad ir", 0);
+    assert(!cgIce.ok && cgIce.kind === "ice", "expected codegen ICE");
+    const cgTo = classifyCodegenRun(-1, "", true, "", "", 0);
+    assert(!cgTo.ok && cgTo.kind === "timeout", "expected codegen timeout");
+  } finally {
+    removed(dir);
+  }
 });
 
 test(
