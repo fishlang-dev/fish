@@ -504,6 +504,56 @@ export function typeParamsOf(f: Ref<Body>): TypeParam[] {
   return out;
 }
 
+// Binds the type parameters a function type names against a callable's parameters, return type,
+// and error type (from its `throws` or the future/Promise it returns, inferring `never` for a
+// non-throwing async callable).
+/** @throws {CompileError} */
+function inferCallable(
+  tables: Mut<Tables>,
+  declared: Ref<Declarations>,
+  nodeParams: Ref<Param[]>,
+  nodeReturns: Ref<TypeNode>,
+  nodeThrows: Ref<TypeNode | undefined>,
+  params: Ref<Type[]>,
+  returns: Type,
+  thrownIn: Type | undefined,
+  names: Ref<Set<string>>,
+  bindings: Mut<Map<string, Type>>,
+  at: Ref<Span>,
+): void {
+  for (let i: usize = 0; i < nodeParams.length && i < params.length; i++) {
+    if (nodeParams[i]!.type !== undefined)
+      infer(
+        tables,
+        declared,
+        nodeParams[i]!.type!,
+        params[i]!,
+        names,
+        bindings,
+        at,
+      );
+  }
+  infer(tables, declared, nodeReturns, returns, names, bindings, at);
+  let thrown = thrownIn;
+  let isAsync = false;
+  if (thrown === undefined) {
+    const ret = tables.typing.recOf(returns);
+    if (ret?.kind === "future") {
+      isAsync = true;
+      thrown = ret.throws;
+    } else if (tables.typing.promiseElement(returns) !== undefined) {
+      isAsync = true;
+      thrown = tables.typing.promiseThrows(returns);
+    }
+  }
+  if (nodeThrows !== undefined) {
+    if (thrown !== undefined)
+      infer(tables, declared, nodeThrows, thrown, names, bindings, at);
+    else if (isAsync)
+      infer(tables, declared, nodeThrows, "never", names, bindings, at);
+  }
+}
+
 // Binds the type parameters `node` names by matching it against an argument's type, looking
 // through the check's type aliases.
 /** @throws {CompileError} */
@@ -572,6 +622,12 @@ export function infer(
       );
       return;
     }
+    // `never` yields to any other type given beside it, as the bottom type fits every type.
+    if (earlier === "never") {
+      bindings.set(node.name, arg);
+      return;
+    }
+    if (earlier !== undefined && arg === "never") return;
     // An `unknown` takes whatever else is given beside it, as TypeScript infers it.
     if (
       earlier !== undefined &&
@@ -674,32 +730,58 @@ export function infer(
     );
     return;
   }
-  // A function type against a closure binds through its parameters and what it gives.
-  if (node.kind === "function" && a?.kind === "closure") {
-    for (let i: usize = 0; i < node.params.length && i < a.params.length; i++) {
-      if (node.params[i]!.type !== undefined)
-        infer(
-          tables,
-          declared,
-          node.params[i]!.type!,
-          a.params[i]!,
-          names,
-          bindings,
-          at,
-        );
+  // A function type against a closure, function type, or boxed callable binds through its
+  // parameters, what it gives, and what it throws.
+  if (node.kind === "function") {
+    if (a?.kind === "closure") {
+      inferCallable(
+        tables,
+        declared,
+        node.params,
+        node.returns,
+        node.throws,
+        a.params,
+        a.returns,
+        a.throws,
+        names,
+        bindings,
+        at,
+      );
+      return;
     }
-    infer(tables, declared, node.returns, a.returns, names, bindings, at);
-    let thrown = a.throws;
-    if (thrown === undefined) {
-      const ret = tables.typing.recOf(a.returns);
-      thrown =
-        ret?.kind === "future"
-          ? ret.throws
-          : tables.typing.promiseThrows(a.returns);
+    if (a?.kind === "function") {
+      inferCallable(
+        tables,
+        declared,
+        node.params,
+        node.returns,
+        node.throws,
+        a.params,
+        a.returns,
+        a.throws,
+        names,
+        bindings,
+        at,
+      );
+      return;
     }
-    if (node.throws !== undefined && thrown !== undefined)
-      infer(tables, declared, node.throws, thrown, names, bindings, at);
-    return;
+    if (a?.kind === "dyn" && tables.typing.callableOf.has(a.of)) {
+      const fn = tables.typing.rec(tables.typing.callableOf.get(a.of)!);
+      inferCallable(
+        tables,
+        declared,
+        node.params,
+        node.returns,
+        node.throws,
+        fn.params,
+        fn.returns,
+        fn.throws,
+        names,
+        bindings,
+        at,
+      );
+      return;
+    }
   }
   // `Ptr<T>` against a raw pointer points at a T.
   if (
@@ -1179,7 +1261,8 @@ class Concreteness {
     let res = true;
     // A type holding itself through an array is as concrete as the type arguments it was made with.
     const tied = typing.tiedBy(t);
-    if (tied !== undefined) res = this.allConcrete(typing, typing.rec(tied).args);
+    if (tied !== undefined)
+      res = this.allConcrete(typing, typing.rec(tied).args);
     else if (r.kind === "union") res = this.allConcrete(typing, r.members);
     else if (r.kind === "ref" || r.kind === "pointer")
       res = this.concrete(typing, r.to);

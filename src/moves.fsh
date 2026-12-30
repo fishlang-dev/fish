@@ -59,12 +59,7 @@ import {
   type Typing,
   type UnionType,
 } from "./typing.fsh";
-import {
-  holdsNode,
-  pausesHere,
-  walkWhile,
-  type AnyNode,
-} from "./nodes.fsh";
+import { holdsNode, pausesHere, walkWhile, type AnyNode } from "./nodes.fsh";
 import {
   choiceCopied,
   givesOne,
@@ -792,7 +787,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     cx: Ref<MoveCx<T, B, I>>,
     l: LocalId,
   ): void {
-    if (cx.tables.session.plain === true || this.dropScopes.length === 0) return;
+    if (cx.tables.session.plain === true || this.dropScopes.length === 0)
+      return;
     const idx = this.dropScopes.length - 1;
     if (!this.dropScopes[idx]!.locals.includes(l))
       this.dropScopes[idx]!.locals.push(l);
@@ -823,7 +819,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     cx: Ref<MoveCx<T, B, I>>,
     at: usize,
   ): void {
-    if (cx.tables.session.plain === true || this.dropScopes.length === 0) return;
+    if (cx.tables.session.plain === true || this.dropScopes.length === 0)
+      return;
     const scope = this.dropScopes.pop()!;
     this.recordDropList(
       cx,
@@ -1189,8 +1186,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     end?: usize,
   ): void {
     const scopeStart = list.length > 0 ? list[0]!.start : 0;
-    const scopeEnd =
-      end ?? (list.length > 0 ? list[list.length - 1]!.end : 0);
+    const scopeEnd = end ?? (list.length > 0 ? list[list.length - 1]!.end : 0);
     this.pushDropScope(cx, scopeStart, scopeEnd);
     this.statementsInScope(cx, list);
     this.popDropScope(cx, scopeEnd);
@@ -2766,7 +2762,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             goesOn,
           });
         }
-        if (s.handler !== undefined) {
+        if (
+          s.handler !== undefined &&
+          cx.instance.caught.get(s) !== undefined
+        ) {
           // The `try` made for an `await using` spans its declaration alone, before its block.
           const last =
             s.block.length > 0 ? s.block[s.block.length - 1]!.end : s.end;
@@ -2793,9 +2792,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           const caught =
             s.param !== undefined ? this.localAt(cx, s) : undefined;
           const handlerEnd =
-            s.handler.length > 0
-              ? s.handler[s.handler.length - 1]!.end
-              : s.end;
+            s.handler.length > 0 ? s.handler[s.handler.length - 1]!.end : s.end;
           this.pushDropScope(
             cx,
             s.handler.length > 0 ? s.handler[0]!.start : s.start,
@@ -8853,8 +8850,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // A call returning a primitive can't return a reference to an element; it is safe to pass an
     // element when no other non-primitive argument (or non-lent receiver) could keep a reference.
     let primCall =
-      typeof gives === "string" &&
-      (e.callee.kind === "ident" || taken);
+      typeof gives === "string" && (e.callee.kind === "ident" || taken);
     if (primCall) {
       for (const a of e.args) {
         if (a.kind === "arrow" && own) continue;
@@ -11248,10 +11244,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // Takes out loans held by `for...of` loops that control exits, and puts them back once noted.
-  abandonExitedLoops(
-    this: Mut<this>,
-    exited: Ref<LoopTemp[]>,
-  ): [f64, Loan][] {
+  abandonExitedLoops(this: Mut<this>, exited: Ref<LoopTemp[]>): [f64, Loan][] {
     let out: [f64, Loan][] = [];
     if (this.state === null || exited.length === 0) return out;
     let saved = new Set<f64>();

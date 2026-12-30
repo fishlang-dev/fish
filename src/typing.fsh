@@ -5440,8 +5440,7 @@ export class Typing {
       if (typeof t === "string") return true;
       const kind = this.kindOf(t);
       return (
-        (kind !== "literal" ||
-          !flatSet.has(this.baseOf(t as LiteralType)!)) &&
+        (kind !== "literal" || !flatSet.has(this.baseOf(t as LiteralType)!)) &&
         (kind !== "pattern" || !flatSet.has("string")) &&
         (kind !== "array" ||
           this.rec(t as ArrayType).element !== "never" ||
@@ -7569,9 +7568,7 @@ export class Typing {
       const oldElements = this.elementsOf(t as ObjectType);
       const elements = oldElements.map((e) => this.concreteKeepingSpelling(e));
       const rest =
-        r.rest === undefined
-          ? undefined
-          : this.concreteKeepingSpelling(r.rest);
+        r.rest === undefined ? undefined : this.concreteKeepingSpelling(r.rest);
       const oldTail = this.tailOf(t as ObjectType);
       const tail = oldTail.map((u) => this.concreteKeepingSpelling(u));
       if (
@@ -8555,6 +8552,24 @@ export class Typing {
         (fr.throws === undefined ||
           (thrown !== undefined && this.fits(fr.throws, thrown))) &&
         this.pointsAs(fr.gives, this.promised.get(to as InterfaceType)!)
+      );
+    }
+    // A `Promise<T>` fits a `Promise<T> throws E` whose error type covers what it throws.
+    if (
+      tk === "interface" &&
+      fk === "interface" &&
+      this.promised.has(to as InterfaceType) &&
+      this.promised.has(from as InterfaceType)
+    ) {
+      const fromThrown = this.promiseErrors.get(from as InterfaceType);
+      const toThrown = this.promiseErrors.get(to as InterfaceType);
+      return (
+        (fromThrown === undefined ||
+          (toThrown !== undefined && this.fits(fromThrown, toThrown))) &&
+        this.pointsAs(
+          this.promised.get(from as InterfaceType)!,
+          this.promised.get(to as InterfaceType)!,
+        )
       );
     }
     // A reference reads the value where it lives, so it fits only a reference to the same type;
