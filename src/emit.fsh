@@ -1307,6 +1307,8 @@ export function assignedWith(op: AssignOp): BinaryOp | "=" {
       return "&&";
     case "||=":
       return "||";
+    case "??=":
+      return "??";
     case "**=":
       return "**";
     default:

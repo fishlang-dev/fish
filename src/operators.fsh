@@ -57,6 +57,7 @@ export const ASSIGNMENTS: Partial<Record<AssignOp, BinaryOp | "=">> = {
   ">>>=": ">>>",
   "&&=": "&&",
   "||=": "||",
+  "??=": "??",
   "**=": "**",
 };
 

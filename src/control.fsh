@@ -18,7 +18,6 @@ import {
   holdsPause,
   nextId,
   nodeIdOf,
-  renumberExpr,
 } from "./nodes.fsh";
 import {
   cloneDeclarator,
@@ -92,7 +91,6 @@ import {
   lowered,
   objectOf,
   patternText,
-  quietPlace,
   standIn,
   startedName,
   thrownName,
@@ -896,61 +894,6 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     return method?.self?.owned === true;
   }
 
-  // `x ??= y` as a statement is `if (x === null) x = y;`, so `y` runs only when `x` is empty and
-  // `x` is left in place otherwise. The place is written twice, so finding it must do nothing.
-  /** @throws {CompileError} */
-  nullishAssign(
-    this: Mut<this>,
-    s: Ref<Stmt>,
-    e: Ref<Extract<Expr, { kind: "assign" }>>,
-  ): Stmt {
-    if (!quietPlace(e.target))
-      throw catalogued(
-        "E0801",
-        "control.nullishAssignTarget",
-        [],
-        e.target.start,
-        e.target.end,
-      );
-    const { start, end } = e;
-    const read = renumberExpr(cloneExpr(e.target), () =>
-      nextId(this.host.cx.tables.ids),
-    );
-    const cond: Expr = {
-      id: nextId(this.host.cx.tables.ids),
-      kind: "binary",
-      op: "===",
-      left: read,
-      right: { id: nextId(this.host.cx.tables.ids), kind: "null", start, end },
-      start,
-      end,
-    };
-    const write: Stmt = {
-      id: nextId(this.host.cx.tables.ids),
-      kind: "expr",
-      expr: {
-        id: nextId(this.host.cx.tables.ids),
-        kind: "assign",
-        op: "=",
-        target: cloneExpr(e.target),
-        value: cloneExpr(e.value),
-        start,
-        end,
-      },
-      start,
-      end,
-    };
-    return this.host.cx.tables.rewrites.replaceStmt(s, {
-      id: 0,
-      kind: "if",
-      cond,
-      then: [write],
-      else: undefined,
-      start: s.start,
-      end: s.end,
-    });
-  }
-
   // `for (x of xs)` over a variable, field or pattern written before the loop is
   // `for (const each of xs) { x = each; ... }`: each pass assigns the element, dropping the old
   // value, and the variable keeps the last one after the loop, as in JavaScript.
@@ -1047,10 +990,6 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     if (declaration !== undefined) throw declaration;
     switch (s.kind) {
       case "expr":
-        if (s.expr.kind === "assign" && s.expr.op === "??=") {
-          const lowered = this.nullishAssign(s, s.expr);
-          return this.host.statement(lowered);
-        }
         // `void f();` runs f and drops what it gives, as a statement of f's call would, on purpose.
         if (s.expr.kind === "unary" && s.expr.op === "void") {
           const run = this.host.cx.tables.rewrites.replaceStmt(s, {
@@ -1276,7 +1215,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return this.host.proves(s.expr).yes;
         const now = this.host.cx.tables.rewrites.rewritten(s.expr);
         const assigned: Ref<Expr> = now !== undefined ? now : s.expr;
-        return assigned.kind === "assign" && assigned.op === "="
+        return assigned.kind === "assign" &&
+          (assigned.op === "=" || assigned.op === "??=")
           ? this.host.settles(assigned)
           : undefined;
       case "let": {

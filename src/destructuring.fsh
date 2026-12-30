@@ -3799,6 +3799,17 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     const l = { localId: id, type: lType };
     const r = recOf(this.host.cx.tables.typing, given);
     const parts = r?.kind === "union" ? r.members : [given];
+    if (e.op === "??=") {
+      if (parts.some((p) => p === "null")) return undefined;
+      const kept = declared.members.filter((m) => m !== "null");
+      if (kept.length === 0 || kept.length === declared.members.length)
+        return undefined;
+      const t = this.host.cx.tables.typing.unionType(kept);
+      if (t === l.type) return undefined;
+      let out: Facts = new Map();
+      out.set(bindingKey(l.localId), t);
+      return out;
+    }
     const kept = declared.members.filter((m) =>
       parts.some((p) => this.host.cx.tables.typing.fits(p, m)),
     );

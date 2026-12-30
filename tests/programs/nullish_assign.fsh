@@ -49,15 +49,15 @@ function main() {
 // expect: 5
 // expect: 7 2
 // case: nullish_assign_value
-// A '??=' assignment used as a value is refused for now.
+// A '??=' assignment gives the place's value.
 function main() {
   let a: i64 | null = null
   const b = (a ??= 1)
   print(b)
 }
-// error: a '??=' assignment gives no value to use yet, so write it as a statement of its own
+// expect: 1
 // case: nullish_assign_call
-// A place found through a call would run the call twice, so it is refused.
+// A place found through a call evaluates the call once.
 class Box {
   v: i64 | null = null
 }
@@ -69,4 +69,4 @@ function main() {
   box(b).v ??= 1
   print(b.v)
 }
-// error: '??=' can only assign to a variable, or a field or element reached through variables, for now
+// expect: 1

@@ -1286,6 +1286,110 @@ export class Cells<H extends CodegenHost> {
     return v2;
   }
 
+  // `r[k] ??= v` or `r.k ??= v` on a dictionary: looks up `k` once, evaluates and inserts `v`
+  // only when the entry is missing or holds `null`, and returns a pointer to the entry's value
+  // (or loads it when the expression gives a Copy value).
+  dictNullishAssign(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "assign" }>>,
+    target: Ref<Extract<Expr, { kind: "index" | "member" }>>,
+    t: MapType,
+    wantPtr: boolean,
+  ): string {
+    const entry = this.host.entryType(t);
+    const keyType = this.host.tables.typing.rec(t).key;
+    const valueType = this.host.tables.typing.rec(t).value;
+    const exprType = this.host.typeAt(e)!;
+    const isRef = this.host.isRef(exprType);
+    const resultType = isRef ? this.host.referent(exprType) : exprType;
+    const at = this.host.receiver(target.object, false);
+    const map = this.host.temp();
+    this.host.emit(`${map} = load ptr, ptr ${at}`);
+    const key =
+      target.kind === "index"
+        ? this.transfers().delivered<string>((cg) => {
+            const owned = new Transfers(cg).owned(target.index);
+            return new Transfers(cg).hand(owned, keyType);
+          })
+        : this.host.text(target.name);
+    const [i, there, out] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.alloca("ptr"),
+    ];
+    const [hit, miss, done] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
+    const bits = this.keyBits(key, keyType);
+    this.host.emit(`${i} = call i64 @fsh_rt_map_find(ptr ${map}, i64 ${bits})`);
+    this.host.emit(`${there} = icmp sge i64 ${i}, 0`);
+    this.host.emit(`br i1 ${there}, label %${hit}, label %${miss}`);
+    this.host.startBlock(hit);
+    const [found, slot] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${found} = call ptr @fsh_rt_map_at(ptr ${map}, i64 ${i})`);
+    this.host.emit(
+      `${slot} = getelementptr ${entry}, ptr ${found}, i64 0, i32 4`,
+    );
+    const loweredValue = this.host.tables.typing.lower(valueType);
+    if (this.host.tables.typing.isOption(loweredValue)) {
+      const present = this.host.label();
+      const cur = this.host.temp();
+      this.host.emit(`${cur} = load ${this.host.llvm(valueType)}, ptr ${slot}`);
+      const isNull = new Conversions(this.host).holds(
+        cur,
+        valueType as UnionType,
+        ["null"],
+      );
+      this.host.emit(`br i1 ${isNull}, label %${miss}, label %${present}`);
+      this.host.startBlock(present);
+      this.host.dispose(key, keyType);
+      this.host.emit(`store ptr ${slot}, ptr ${out}`);
+      this.host.emit(`br label %${done}`);
+    } else if (loweredValue === "null") {
+      this.host.emit(`br label %${miss}`);
+    } else {
+      this.host.dispose(key, keyType);
+      this.host.emit(`store ptr ${slot}, ptr ${out}`);
+      this.host.emit(`br label %${done}`);
+    }
+    this.host.startBlock(miss);
+    const mark = this.host.pending.length;
+    const v = this.transfers().delivered<string>((cg) => {
+      new Transfers(cg).hand(key, keyType);
+      const owned = new Transfers(cg).owned(e.value);
+      return new Transfers(cg).hand(owned, valueType);
+    });
+    const fresh = this.inserted(t, map, key, v, false);
+    this.transfers().settle(mark);
+    const madeSlot = this.host.temp();
+    this.host.emit(
+      `${madeSlot} = getelementptr ${entry}, ptr ${fresh}, i64 0, i32 4`,
+    );
+    this.host.emit(`store ptr ${madeSlot}, ptr ${out}`);
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(done);
+    const slotPtr = this.host.temp();
+    this.host.emit(`${slotPtr} = load ptr, ptr ${out}`);
+    const payload = new Conversions(this.host).lend(
+      slotPtr,
+      valueType,
+      resultType,
+    );
+    if (isRef || wantPtr) return payload;
+    const loaded = this.host.temp();
+    this.host.emit(
+      `${loaded} = load ${this.host.llvm(resultType)}, ptr ${payload}`,
+    );
+    if (this.host.needsDrop(resultType)) {
+      const copy = this.host.copied(loaded, resultType);
+      this.host.pending.push({ v: copy, type: resultType });
+      return copy;
+    }
+    return loaded;
+  }
+
   // `for...of` over a Map's entries or a Set's members, in insertion order. The table's pointer
   // and the entry reached live in slots, so a generator's loop may stop at a `yield`; the loop
   // owns the table only when it was made for it.

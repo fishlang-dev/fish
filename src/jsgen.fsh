@@ -5761,6 +5761,20 @@ class JsEmitter {
       );
     }
     let left = "";
+    if (
+      op === "??=" &&
+      (target.kind === "index" || target.kind === "member") &&
+      !target.optional &&
+      this.kind(this.typeOf(target.object)) === "map"
+    ) {
+      const obj = this.expr(target.object);
+      const key =
+        target.kind === "index"
+          ? this.value(target.index)
+          : JSON.stringify(target.name);
+      const val = this.value(e.value);
+      return `(($fshM, $fshK) => { let $fshV = $fshM.get($fshK); if ($fshV == null) { $fshV = ${val}; $fshM.set($fshK, $fshV); } return $fshV; })(${obj}, ${key})`;
+    }
     if (target.kind === "index") {
       this.writes(target);
       const held = this.kind(this.typeOf(target.object));
