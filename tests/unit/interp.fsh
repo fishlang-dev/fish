@@ -288,3 +288,139 @@ test("reports parse and runtime errors cleanly without panicking host", () => {
   expectErrorCode("const x = null; x.foo;", "RUNTIME_ERROR");
   expectErrorCode('throw "custom failure";', "RUNTIME_ERROR");
 });
+
+test("enforces parser DEPTH_LIMIT on deeply nested expressions, literals, and JSON.parse", () => {
+  const deepArrays = "[".repeat(120) + "1" + "]".repeat(120);
+  expectErrorCode(deepArrays, "DEPTH_LIMIT", 100_000, 4 * 1024 * 1024, 64);
+
+  const deepNot = "!".repeat(120) + "true";
+  expectErrorCode(deepNot, "DEPTH_LIMIT", 100_000, 4 * 1024 * 1024, 64);
+
+  const deepPow = "2 ** ".repeat(120) + "2";
+  expectErrorCode(deepPow, "DEPTH_LIMIT", 100_000, 4 * 1024 * 1024, 64);
+
+  const deepParens = "(".repeat(120) + "1" + ")".repeat(120);
+  expectErrorCode(deepParens, "DEPTH_LIMIT", 100_000, 4 * 1024 * 1024, 64);
+
+  const deepJson = `JSON.parse('${"[".repeat(120)}1${"]".repeat(120)}');`;
+  expectErrorCode(deepJson, "DEPTH_LIMIT", 100_000, 4 * 1024 * 1024, 64);
+});
+
+test("blocks DAG explosion and circular structures in JSON.stringify and return values", () => {
+  // 30-level DAG in JSON.stringify hits STEP_LIMIT or MEMORY_LIMIT
+  try {
+    evalScript(
+      "let a = [1, 1]; for (let i = 0; i < 30; i++) a = [a, a]; JSON.stringify(a);",
+      { maxSteps: 20_000, maxMemoryBytes: 512 * 1024 },
+    );
+    assert(false, "expected limit error on DAG JSON.stringify");
+  } catch (e) {
+    assert(
+      e.code === "STEP_LIMIT" || e.code === "MEMORY_LIMIT",
+      `expected STEP_LIMIT or MEMORY_LIMIT, got ${e.code}`,
+    );
+  }
+
+  // 30-level DAG returned directly to host (toPublic) hits STEP_LIMIT or MEMORY_LIMIT
+  try {
+    evalScript(
+      "let a = [1, 1]; for (let i = 0; i < 30; i++) a = [a, a]; return a;",
+      { maxSteps: 20_000, maxMemoryBytes: 512 * 1024 },
+    );
+    assert(false, "expected limit error on DAG return");
+  } catch (e) {
+    assert(
+      e.code === "STEP_LIMIT" || e.code === "MEMORY_LIMIT",
+      `expected STEP_LIMIT or MEMORY_LIMIT, got ${e.code}`,
+    );
+  }
+
+  // Cyclic JSON.stringify throws catchable TypeError
+  try {
+    const caught = evalScript(`
+      const o = {};
+      o.self = o;
+      try {
+        JSON.stringify(o);
+        return "missed";
+      } catch (e) {
+        return e.message;
+      }
+    `);
+    assert(
+      caught.asString().includes("TypeError") &&
+        caught.asString().includes("circular"),
+      `got ${caught.asString()}`,
+    );
+  } catch (e) {
+    assert(false, `unexpected error: ${e.code}: ${e.message}`);
+  }
+
+  // Cyclic return value to host throws RUNTIME_ERROR cleanly
+  expectErrorCode("const a = []; a.push(a); return a;", "RUNTIME_ERROR");
+});
+
+test("enforces MEMORY_LIMIT on replaceAll, split, concat, and large/non-finite array indices", () => {
+  // replaceAll non-empty bomb
+  expectErrorCode(
+    'const big = "a".repeat(2000); const s = "x".repeat(2000); s.replaceAll("x", big);',
+    "MEMORY_LIMIT",
+    500_000,
+    128 * 1024,
+  );
+  // replaceAll empty-needle bomb
+  expectErrorCode(
+    'const big = "a".repeat(2000); const s = "x".repeat(2000); s.replaceAll("", big);',
+    "MEMORY_LIMIT",
+    500_000,
+    128 * 1024,
+  );
+  // split bomb
+  expectErrorCode(
+    'const s = "a".repeat(5000); s.split("");',
+    "MEMORY_LIMIT",
+    500_000,
+    64 * 1024,
+  );
+  // concat bomb
+  expectErrorCode(
+    "let a = []; for (let i = 0; i < 200; i++) a.push(i); let b = a; for (let i = 0; i < 20; i++) b = b.concat(b); b.length;",
+    "MEMORY_LIMIT",
+    500_000,
+    64 * 1024,
+  );
+  // Huge array index (would overflow grow * 24 without pre-check)
+  expectErrorCode("const a = []; a[4e17] = 1;", "MEMORY_LIMIT", 100_000, 64 * 1024);
+  // Non-finite array indices raise RangeError cleanly without UB
+  expectErrorCode("const a = []; a[Infinity] = 1;", "RUNTIME_ERROR");
+  expectErrorCode("const a = []; a[NaN] = 1;", "RUNTIME_ERROR");
+});
+
+test("preserves registered host functions if Interpreter.eval fails during setup", () => {
+  let interp = new Interpreter({ maxSteps: 50_000, maxMemoryBytes: 16 * 1024 });
+  interp.registerFunction(
+    "hostSum",
+    (args: Ref<InterpValue[]>): InterpValue throws InterpError => {
+      return InterpValue.number(args[0]!.asNumber() + args[1]!.asNumber());
+    },
+  );
+  // Oversized global triggers MEMORY_LIMIT during VM setup (before execProgram).
+  interp.setGlobal("huge", InterpValue.string("x".repeat(32 * 1024)));
+  let threwSetup = false;
+  try {
+    interp.eval("1");
+  } catch (e) {
+    assert(e.code === "MEMORY_LIMIT", `expected MEMORY_LIMIT, got ${e.code}`);
+    threwSetup = true;
+  }
+  assert(threwSetup, "setup should have thrown MEMORY_LIMIT");
+
+  // Replace huge global and verify host function is still intact and callable.
+  interp.setGlobal("huge", InterpValue.string("small"));
+  try {
+    const res = interp.eval("hostSum(19, 23)");
+    assert(res.asInt() === 42, `expected 42, got ${res.toString()}`);
+  } catch (e) {
+    assert(false, `host function lost after setup error: ${e.code}: ${e.message}`);
+  }
+});

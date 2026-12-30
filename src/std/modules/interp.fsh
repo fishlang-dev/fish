@@ -232,10 +232,32 @@ function interpFormatNum(n: f64): string {
   if (n === 1.0 / 0.0) return "Infinity";
   if (n === -1.0 / 0.0) return "-Infinity";
   if (n === 0.0) return "0";
-  const i = n as i64;
-  if ((i as f64) === n && n >= -9007199254740991.0 && n <= 9007199254740991.0)
-    return String(i);
+  if (n >= -9007199254740991.0 && n <= 9007199254740991.0) {
+    const i = n as i64;
+    if ((i as f64) === n) return String(i);
+  }
   return String(n);
+}
+
+// Safely converts an f64 to i64 without float-to-int UB on NaN/Infinity/out-of-range values.
+function interpSafeInt(n: f64, fallback: i64): i64 {
+  if (n !== n) return fallback;
+  if (n >= 9007199254740991.0) return 9007199254740991;
+  if (n <= -9007199254740991.0) return -9007199254740991;
+  return Math.trunc(n) as i64;
+}
+
+function interpToInt32(n: f64): i32 {
+  if (n !== n || n - n !== 0.0 || n === 0.0) return 0;
+  const m = Math.trunc(n) % 4294967296.0;
+  return (m as i64) as i32;
+}
+
+function interpToUint32(n: f64): u32 {
+  if (n !== n || n - n !== 0.0 || n === 0.0) return 0;
+  let m = Math.trunc(n) % 4294967296.0;
+  if (m < 0.0) m += 4294967296.0;
+  return (m as i64) as u32;
 }
 
 // --- Lexer ---
@@ -949,6 +971,7 @@ class InterpParser {
   }
 
   parseBlock(this: Mut<this>): i64 throws InterpError {
+    this.enter();
     const start = this.tok.start;
     this.expect("{");
     let stmts: i64[] = [];
@@ -959,7 +982,9 @@ class InterpParser {
     s.kind = "block";
     s.stmts = stmts;
     s.start = start;
-    return this.addStmt(s);
+    const id = this.addStmt(s);
+    this.leave();
+    return id;
   }
 
   parseVarDecl(this: Mut<this>, consumeSemi: boolean): i64 throws InterpError {
@@ -1189,13 +1214,11 @@ class InterpParser {
   // --- Expressions ---
 
   parseExpr(this: Mut<this>): i64 throws InterpError {
-    this.enter();
-    const id = this.parseAssign();
-    this.leave();
-    return id;
+    return this.parseAssign();
   }
 
   parseAssign(this: Mut<this>): i64 throws InterpError {
+    this.enter();
     // Check for single-ident arrow function: x => ...
     if (this.tok.kind === "ident") {
       const savedAt = this.lex.at;
@@ -1205,7 +1228,9 @@ class InterpParser {
       this.advance();
       if (this.tok.kind === "=>") {
         this.advance();
-        return this.finishArrow([name], [-1], start);
+        const res = this.finishArrow([name], [-1], start);
+        this.leave();
+        return res;
       }
       this.lex.at = savedAt;
       this.tok = savedTok;
@@ -1232,8 +1257,11 @@ class InterpParser {
       e.a = left;
       e.b = right;
       e.start = start;
-      return this.addExpr(e);
+      const res = this.addExpr(e);
+      this.leave();
+      return res;
     }
+    this.leave();
     return left;
   }
 
@@ -1486,6 +1514,7 @@ class InterpParser {
   }
 
   parsePow(this: Mut<this>): i64 throws InterpError {
+    this.enter();
     const left = this.parseUnary();
     if (this.tok.kind === "**") {
       const start = this.tok.start;
@@ -1497,12 +1526,16 @@ class InterpParser {
       e.a = left;
       e.b = right;
       e.start = start;
-      return this.addExpr(e);
+      const res = this.addExpr(e);
+      this.leave();
+      return res;
     }
+    this.leave();
     return left;
   }
 
   parseUnary(this: Mut<this>): i64 throws InterpError {
+    this.enter();
     const k = this.tok.kind;
     if (
       k === "!" ||
@@ -1520,7 +1553,9 @@ class InterpParser {
       e.op = k;
       e.a = arg;
       e.start = start;
-      return this.addExpr(e);
+      const res = this.addExpr(e);
+      this.leave();
+      return res;
     }
     if (k === "++" || k === "--") {
       const start = this.tok.start;
@@ -1532,9 +1567,13 @@ class InterpParser {
       e.a = arg;
       e.flag = true;
       e.start = start;
-      return this.addExpr(e);
+      const res = this.addExpr(e);
+      this.leave();
+      return res;
     }
-    return this.parsePostfix();
+    const res = this.parsePostfix();
+    this.leave();
+    return res;
   }
 
   parsePostfix(this: Mut<this>): i64 throws InterpError {
@@ -1630,8 +1669,62 @@ class InterpParser {
     return expr;
   }
 
+  // Scans ahead in O(N) tokens without recursive AST construction to test whether '(' begins an
+  // arrow parameter list followed by '=>' (with an optional ': ReturnType' annotation).
+  looksLikeArrowFromParen(this: Ref<this>): boolean throws InterpError {
+    let scan = new InterpLexer(this.lex.src);
+    scan.at = this.lex.at;
+    let depth: i64 = 1;
+    while (depth > 0) {
+      const t = scan.next();
+      if (t.kind === "eof") return false;
+      if (t.kind === "(" || t.kind === "[" || t.kind === "{") depth += 1;
+      else if (t.kind === ")" || t.kind === "]" || t.kind === "}") depth -= 1;
+    }
+    let next = scan.next();
+    if (next.kind === "=>") return true;
+    if (next.kind === ":") {
+      let angle: i64 = 0;
+      let paren: i64 = 0;
+      let bracket: i64 = 0;
+      let brace: i64 = 0;
+      while (true) {
+        next = scan.next();
+        const k = next.kind;
+        if (k === "eof") return false;
+        if (angle === 0 && paren === 0 && bracket === 0 && brace === 0) {
+          if (k === "=>") return true;
+          if (k === ";" || k === "," || k === ")" || k === "]" || k === "}")
+            return false;
+        }
+        if (k === "<") angle += 1;
+        else if (k === ">") {
+          if (angle > 0) angle -= 1;
+        } else if (k === ">>") {
+          if (angle >= 2) angle -= 2;
+        } else if (k === "(") paren += 1;
+        else if (k === ")") {
+          if (paren > 0) paren -= 1;
+        } else if (k === "[") bracket += 1;
+        else if (k === "]") {
+          if (bracket > 0) bracket -= 1;
+        } else if (k === "{") brace += 1;
+        else if (k === "}") {
+          if (brace > 0) brace -= 1;
+        }
+      }
+    }
+    return false;
+  }
+
   tryParseArrowFromParen(this: Mut<this>): i64 throws InterpError {
     const start = this.tok.start;
+    if (!this.looksLikeArrowFromParen()) {
+      this.advance(); // consume '('
+      const inner = this.parseExpr();
+      this.expect(")");
+      return inner;
+    }
     const savedAt = this.lex.at;
     const savedTok = this.tok.clone();
     this.advance(); // consume '('
@@ -1727,6 +1820,13 @@ class InterpParser {
   }
 
   parsePrimary(this: Mut<this>): i64 throws InterpError {
+    this.enter();
+    const res = this.parsePrimaryInner();
+    this.leave();
+    return res;
+  }
+
+  parsePrimaryInner(this: Mut<this>): i64 throws InterpError {
     const k = this.tok.kind;
     const start = this.tok.start;
     if (k === "undefined") {
@@ -2268,6 +2368,7 @@ class InterpVm {
       let parts: string[] = [];
       let totalLen: i64 = 0;
       for (let i: usize = 0; i < n; i++) {
+        this.step();
         const item = vmClone(this.arrays[v.refId as usize]!.items[i]!);
         const s = this.valToString(item, depth + 1);
         totalLen += (s.length as i64) + 1;
@@ -2331,7 +2432,20 @@ class InterpVm {
     return vmUndef();
   }
 
-  toPublic(this: Ref<this>, v: Ref<VmVal>, depth: i64 = 0): InterpValue throws InterpError {
+  toPublic(this: Mut<this>, v: Ref<VmVal>): InterpValue throws InterpError {
+    let seenArr = new Set<i64>();
+    let seenObj = new Set<i64>();
+    return this.toPublicInner(v, 0, seenArr, seenObj);
+  }
+
+  toPublicInner(
+    this: Mut<this>,
+    v: Ref<VmVal>,
+    depth: i64,
+    seenArr: Mut<Set<i64>>,
+    seenObj: Mut<Set<i64>>,
+  ): InterpValue throws InterpError {
+    this.step();
     if (depth > this.maxDepth)
       throw new InterpError(
         "DEPTH_LIMIT",
@@ -2341,27 +2455,140 @@ class InterpVm {
     if (v.kind === VM_NULL) return InterpValue.null();
     if (v.kind === VM_BOOL) return InterpValue.bool(v.boolVal);
     if (v.kind === VM_NUM) return InterpValue.number(v.numVal);
-    if (v.kind === VM_STR) return InterpValue.string(v.strVal);
+    if (v.kind === VM_STR) {
+      this.chargeMem(32 + (v.strVal.length as i64));
+      return InterpValue.string(v.strVal);
+    }
     if (v.kind === VM_ARR) {
+      if (seenArr.has(v.refId))
+        throw new InterpError("RUNTIME_ERROR", "circular reference in result");
+      seenArr.add(v.refId);
+      const n = this.arrays[v.refId as usize]!.items.length;
+      this.chargeMem(64);
       let items: InterpValue[] = [];
-      for (const item of this.arrays[v.refId as usize]!.items)
-        items.push(this.toPublic(item, depth + 1));
+      for (let i: usize = 0; i < n; i++) {
+        this.chargeMem(24);
+        const item = vmClone(this.arrays[v.refId as usize]!.items[i]!);
+        items.push(this.toPublicInner(item, depth + 1, seenArr, seenObj));
+      }
+      seenArr.delete(v.refId);
       return InterpValue.array(items);
     }
     if (v.kind === VM_OBJ) {
+      if (seenObj.has(v.refId))
+        throw new InterpError("RUNTIME_ERROR", "circular reference in result");
+      seenObj.add(v.refId);
+      this.chargeMem(64);
       let entries = new Map<string, InterpValue>();
       const n = this.objects[v.refId as usize]!.keys.length;
       for (let i: usize = 0; i < n; i++) {
         const k = this.objects[v.refId as usize]!.keys[i]!;
-        const val = this.toPublic(
-          this.objects[v.refId as usize]!.vals[i]!,
-          depth + 1,
-        );
-        entries.set(k, val);
+        this.chargeMem(48 + (k.length as i64));
+        const val = vmClone(this.objects[v.refId as usize]!.vals[i]!);
+        entries.set(k, this.toPublicInner(val, depth + 1, seenArr, seenObj));
       }
+      seenObj.delete(v.refId);
       return InterpValue.object(entries);
     }
     return new InterpValue("function");
+  }
+
+  // Serializes a VM value directly to JSON with cycle detection, step limits, and pre-allocation
+  // memory accounting so cyclic objects and exponential DAGs cannot hang or OOM the host.
+  stringifyJson(
+    this: Mut<this>,
+    v: Ref<VmVal>,
+    depth: i64,
+    seenArr: Mut<Set<i64>>,
+    seenObj: Mut<Set<i64>>,
+    start: i64,
+  ): string throws InterpError {
+    this.step(start);
+    if (depth > this.maxDepth)
+      throw new InterpError(
+        "DEPTH_LIMIT",
+        `JSON.stringify nesting depth limit exceeded (${this.maxDepth})`,
+        start,
+      );
+    if (v.kind === VM_NULL || v.kind === VM_UNDEF) return "null";
+    if (v.kind === VM_BOOL) return v.boolVal ? "true" : "false";
+    if (v.kind === VM_NUM) {
+      if (v.numVal - v.numVal !== 0.0) return "null";
+      return interpFormatNum(v.numVal);
+    }
+    if (v.kind === VM_STR) {
+      this.chargeMem(32 + (v.strVal.length as i64) * 2, start);
+      return JSON.stringify(v.strVal);
+    }
+    if (v.kind === VM_ARR) {
+      if (seenArr.has(v.refId)) {
+        this.raiseRuntime("TypeError: Converting circular structure to JSON", start);
+        return "";
+      }
+      seenArr.add(v.refId);
+      const n = this.arrays[v.refId as usize]!.items.length;
+      let out = "[";
+      this.chargeMem(2, start);
+      for (let i: usize = 0; i < n; i++) {
+        const item = vmClone(this.arrays[v.refId as usize]!.items[i]!);
+        const piece =
+          item.kind === VM_UNDEF ||
+          item.kind === VM_CLOSURE ||
+          item.kind === VM_HOST_FN ||
+          item.kind === VM_BUILTIN
+            ? "null"
+            : this.stringifyJson(item, depth + 1, seenArr, seenObj, start);
+        if (this.sigKind !== SIG_NONE) {
+          seenArr.delete(v.refId);
+          return "";
+        }
+        const addLen = (piece.length as i64) + (i > 0 ? 1 : 0);
+        this.chargeMem(addLen, start);
+        if (i > 0) out += ",";
+        out += piece;
+      }
+      seenArr.delete(v.refId);
+      out += "]";
+      return out;
+    }
+    if (v.kind === VM_OBJ) {
+      if (seenObj.has(v.refId)) {
+        this.raiseRuntime("TypeError: Converting circular structure to JSON", start);
+        return "";
+      }
+      seenObj.add(v.refId);
+      const n = this.objects[v.refId as usize]!.keys.length;
+      let out = "{";
+      this.chargeMem(2, start);
+      let wrote: i64 = 0;
+      for (let i: usize = 0; i < n; i++) {
+        const val = vmClone(this.objects[v.refId as usize]!.vals[i]!);
+        if (
+          val.kind === VM_UNDEF ||
+          val.kind === VM_CLOSURE ||
+          val.kind === VM_HOST_FN ||
+          val.kind === VM_BUILTIN
+        )
+          continue;
+        const k = this.objects[v.refId as usize]!.keys[i]!;
+        this.chargeMem(4 + (k.length as i64) * 2, start);
+        const keyJson = JSON.stringify(k);
+        const valJson = this.stringifyJson(val, depth + 1, seenArr, seenObj, start);
+        if (this.sigKind !== SIG_NONE) {
+          seenObj.delete(v.refId);
+          return "";
+        }
+        const addLen = (keyJson.length as i64) + (valJson.length as i64) + 2;
+        this.chargeMem(addLen, start);
+        if (wrote > 0) out += ",";
+        out += keyJson + ":" + valJson;
+        wrote += 1;
+      }
+      seenObj.delete(v.refId);
+      out += "}";
+      return out;
+    }
+    return "null";
   }
 
   seedBuiltins(this: Mut<this>, envId: i64): void throws InterpError {
@@ -2658,27 +2885,41 @@ class InterpVm {
       const bodyId = this.ast.stmts[sid as usize]!.b;
       const iter = this.evalExpr(iterId, envId);
       if (this.sigKind !== SIG_NONE) return vmUndef();
-      let keys: string[] = [];
-      if (iter.kind === VM_OBJ)
-        keys = this.objects[iter.refId as usize]!.keys.clone();
-      else if (iter.kind === VM_ARR) {
-        const n = this.arrays[iter.refId as usize]!.items.length as i64;
-        for (let i: i64 = 0; i < n; i++) keys.push(String(i));
-      }
-      for (const k of keys) {
-        this.step(start);
-        const kv = this.allocStr(k, start);
-        const iterEnv = this.allocEnv(envId, start);
-        this.envDefine(iterEnv, varName, kv, isConst, start);
-        this.execStmt(bodyId, iterEnv);
-        if (this.sigKind === SIG_BREAK) {
-          this.sigKind = SIG_NONE;
-          break;
+      if (iter.kind === VM_OBJ) {
+        const keys = this.objects[iter.refId as usize]!.keys.clone();
+        for (const k of keys) {
+          this.step(start);
+          const kv = this.allocStr(k, start);
+          const iterEnv = this.allocEnv(envId, start);
+          this.envDefine(iterEnv, varName, kv, isConst, start);
+          this.execStmt(bodyId, iterEnv);
+          if (this.sigKind === SIG_BREAK) {
+            this.sigKind = SIG_NONE;
+            break;
+          }
+          if (this.sigKind === SIG_CONTINUE) {
+            this.sigKind = SIG_NONE;
+          } else if (this.sigKind !== SIG_NONE) {
+            return vmUndef();
+          }
         }
-        if (this.sigKind === SIG_CONTINUE) {
-          this.sigKind = SIG_NONE;
-        } else if (this.sigKind !== SIG_NONE) {
-          return vmUndef();
+      } else if (iter.kind === VM_ARR) {
+        const n = this.arrays[iter.refId as usize]!.items.length as i64;
+        for (let i: i64 = 0; i < n; i++) {
+          this.step(start);
+          const kv = this.allocStr(String(i), start);
+          const iterEnv = this.allocEnv(envId, start);
+          this.envDefine(iterEnv, varName, kv, isConst, start);
+          this.execStmt(bodyId, iterEnv);
+          if (this.sigKind === SIG_BREAK) {
+            this.sigKind = SIG_NONE;
+            break;
+          }
+          if (this.sigKind === SIG_CONTINUE) {
+            this.sigKind = SIG_NONE;
+          } else if (this.sigKind !== SIG_NONE) {
+            return vmUndef();
+          }
         }
       }
       return vmUndef();
@@ -2795,9 +3036,18 @@ class InterpVm {
         if (spreads[i]!) {
           if (v.kind === VM_ARR) {
             const srcLen = this.arrays[v.refId as usize]!.items.length;
+            const remMem = this.maxMemoryBytes - this.memBytes;
+            if ((srcLen as i64) > remMem / 24)
+              throw new InterpError(
+                "MEMORY_LIMIT",
+                `memory limit exceeded (${this.maxMemoryBytes} bytes)`,
+                start,
+              );
             this.chargeMem((srcLen as i64) * 24, start);
-            for (let j: usize = 0; j < srcLen; j++)
+            for (let j: usize = 0; j < srcLen; j++) {
+              this.step(start);
               items.push(vmClone(this.arrays[v.refId as usize]!.items[j]!));
+            }
           } else {
             this.raiseRuntime("TypeError: spread target is not an array", start);
             return vmUndef();
@@ -2821,6 +3071,7 @@ class InterpVm {
           if (v.kind === VM_OBJ) {
             const n = this.objects[v.refId as usize]!.keys.length;
             for (let j: usize = 0; j < n; j++) {
+              this.step(start);
               const sk = this.objects[v.refId as usize]!.keys[j]!;
               const sv = vmClone(this.objects[v.refId as usize]!.vals[j]!);
               this.objSet(objId, sk, sv, start);
@@ -2859,7 +3110,7 @@ class InterpVm {
       if (op === "!") return vmBool(!this.truthy(v));
       if (op === "-") return vmNum(-this.toNumber(v));
       if (op === "+") return vmNum(this.toNumber(v));
-      if (op === "~") return vmNum(~((this.toNumber(v) as i64) as i32) as f64);
+      if (op === "~") return vmNum(~interpToInt32(this.toNumber(v)) as f64);
       if (op === "void") return vmUndef();
       if (op === "typeof") {
         if (v.kind === VM_UNDEF) return this.allocStr("undefined", start);
@@ -3025,8 +3276,18 @@ class InterpVm {
         if (spreads[i]!) {
           if (a.kind === VM_ARR) {
             const n = this.arrays[a.refId as usize]!.items.length;
-            for (let j: usize = 0; j < n; j++)
+            const remMem = this.maxMemoryBytes - this.memBytes;
+            if ((n as i64) > remMem / 24)
+              throw new InterpError(
+                "MEMORY_LIMIT",
+                `memory limit exceeded (${this.maxMemoryBytes} bytes)`,
+                start,
+              );
+            this.chargeMem((n as i64) * 24, start);
+            for (let j: usize = 0; j < n; j++) {
+              this.step(start);
               args.push(vmClone(this.arrays[a.refId as usize]!.items[j]!));
+            }
           } else {
             this.raiseRuntime("TypeError: spread argument is not an array", start);
             return vmUndef();
@@ -3090,33 +3351,33 @@ class InterpVm {
     }
     if (op === "&")
       return vmNum(
-        (((this.toNumber(left) as i64) as i32) &
-          ((this.toNumber(right) as i64) as i32)) as f64,
+        (interpToInt32(this.toNumber(left)) &
+          interpToInt32(this.toNumber(right))) as f64,
       );
     if (op === "|")
       return vmNum(
-        (((this.toNumber(left) as i64) as i32) |
-          ((this.toNumber(right) as i64) as i32)) as f64,
+        (interpToInt32(this.toNumber(left)) |
+          interpToInt32(this.toNumber(right))) as f64,
       );
     if (op === "^")
       return vmNum(
-        (((this.toNumber(left) as i64) as i32) ^
-          ((this.toNumber(right) as i64) as i32)) as f64,
+        (interpToInt32(this.toNumber(left)) ^
+          interpToInt32(this.toNumber(right))) as f64,
       );
     if (op === "<<")
       return vmNum(
-        (((this.toNumber(left) as i64) as i32) <<
-          (((this.toNumber(right) as i64) & 31) as i32)) as f64,
+        (interpToInt32(this.toNumber(left)) <<
+          ((interpToUint32(this.toNumber(right)) & 31) as i32)) as f64,
       );
     if (op === ">>")
       return vmNum(
-        (((this.toNumber(left) as i64) as i32) >>
-          (((this.toNumber(right) as i64) & 31) as i32)) as f64,
+        (interpToInt32(this.toNumber(left)) >>
+          ((interpToUint32(this.toNumber(right)) & 31) as i32)) as f64,
       );
     if (op === ">>>")
       return vmNum(
-        ((((this.toNumber(left) as i64) as u32) >>
-          (((this.toNumber(right) as i64) & 31) as u32)) as i64) as f64,
+        ((interpToUint32(this.toNumber(left)) >>
+          (interpToUint32(this.toNumber(right)) & 31)) as i64) as f64,
       );
     if (op === "in") {
       const key = this.valToString(left);
@@ -3260,13 +3521,19 @@ class InterpVm {
     start: i64,
   ): VmVal throws InterpError {
     if (target.kind === VM_ARR) {
-      const i = this.toNumber(idx) as i64;
+      const n = this.toNumber(idx);
+      if (n !== n || n - n !== 0.0 || n < 0.0 || n > 9007199254740991.0)
+        return vmUndef();
+      const i = Math.trunc(n) as i64;
       const len = this.arrays[target.refId as usize]!.items.length as i64;
       if (i < 0 || i >= len) return vmUndef();
       return vmClone(this.arrays[target.refId as usize]!.items[i as usize]!);
     }
     if (target.kind === VM_STR) {
-      const i = this.toNumber(idx) as i64;
+      const n = this.toNumber(idx);
+      if (n !== n || n - n !== 0.0 || n < 0.0 || n > 9007199254740991.0)
+        return vmUndef();
+      const i = Math.trunc(n) as i64;
       const len = target.strVal.length as i64;
       if (i < 0 || i >= len) return vmUndef();
       return this.allocStr(target.strVal.charAt(i), start);
@@ -3286,14 +3553,39 @@ class InterpVm {
     start: i64,
   ): void throws InterpError {
     if (target.kind === VM_ARR) {
-      const i = this.toNumber(idx) as i64;
-      if (i < 0) return;
+      const n = this.toNumber(idx);
+      if (n !== n || n - n !== 0.0 || n < 0.0) {
+        this.raiseRuntime("RangeError: invalid array index", start);
+        return;
+      }
+      if (n > 9007199254740991.0)
+        throw new InterpError(
+          "MEMORY_LIMIT",
+          `memory limit exceeded (${this.maxMemoryBytes} bytes)`,
+          start,
+        );
+      const i = Math.trunc(n) as i64;
       const len = this.arrays[target.refId as usize]!.items.length as i64;
       if (i >= len) {
         const grow = i - len + 1;
+        const remMem = this.maxMemoryBytes - this.memBytes;
+        if (grow > remMem / 24)
+          throw new InterpError(
+            "MEMORY_LIMIT",
+            `memory limit exceeded (${this.maxMemoryBytes} bytes)`,
+            start,
+          );
+        if (grow > this.maxSteps - this.steps)
+          throw new InterpError(
+            "STEP_LIMIT",
+            `step limit exceeded (${this.maxSteps})`,
+            start,
+          );
         this.chargeMem(grow * 24, start);
-        for (let k: i64 = 0; k < grow - 1; k++)
+        for (let k: i64 = 0; k < grow - 1; k++) {
+          this.step(start);
           this.arrays[target.refId as usize]!.items.push(vmUndef());
+        }
         this.arrays[target.refId as usize]!.items.push(val);
       } else {
         this.arrays[target.refId as usize]!.items[i as usize] = val;
@@ -3419,16 +3711,28 @@ class InterpVm {
         return vmArr(this.allocArray([], start));
       const keys = this.objects[args[0]!.refId as usize]!.keys.clone();
       let items: VmVal[] = [];
-      for (const k of keys) items.push(this.allocStr(k, start));
+      for (const k of keys) {
+        this.step(start);
+        items.push(this.allocStr(k, start));
+      }
       return vmArr(this.allocArray(items, start));
     }
     if (name === "Object.values") {
       if (args.length === 0 || args[0]!.kind !== VM_OBJ)
         return vmArr(this.allocArray([], start));
       const n = this.objects[args[0]!.refId as usize]!.vals.length;
+      const remMem = this.maxMemoryBytes - this.memBytes;
+      if ((n as i64) > remMem / 24)
+        throw new InterpError(
+          "MEMORY_LIMIT",
+          `memory limit exceeded (${this.maxMemoryBytes} bytes)`,
+          start,
+        );
       let items: VmVal[] = [];
-      for (let i: usize = 0; i < n; i++)
+      for (let i: usize = 0; i < n; i++) {
+        this.step(start);
         items.push(vmClone(this.objects[args[0]!.refId as usize]!.vals[i]!));
+      }
       return vmArr(this.allocArray(items, start));
     }
     if (name === "Object.entries") {
@@ -3438,6 +3742,7 @@ class InterpVm {
       const n = this.objects[objId as usize]!.keys.length;
       let items: VmVal[] = [];
       for (let i: usize = 0; i < n; i++) {
+        this.step(start);
         const k = this.allocStr(this.objects[objId as usize]!.keys[i]!, start);
         const v = vmClone(this.objects[objId as usize]!.vals[i]!);
         items.push(vmArr(this.allocArray([k, v], start)));
@@ -3455,6 +3760,7 @@ class InterpVm {
         const srcId = args[s]!.refId;
         const n = this.objects[srcId as usize]!.keys.length;
         for (let i: usize = 0; i < n; i++) {
+          this.step(start);
           const k = this.objects[srcId as usize]!.keys[i]!;
           const v = vmClone(this.objects[srcId as usize]!.vals[i]!);
           this.objSet(targetId, k, v, start);
@@ -3464,9 +3770,19 @@ class InterpVm {
     }
     if (name === "JSON.stringify") {
       if (args.length === 0) return vmUndef();
-      const pub = this.toPublic(args[0]!);
-      const s = pub.toJson();
-      return this.allocStr(s, start);
+      const first = vmClone(args[0]!);
+      if (
+        first.kind === VM_UNDEF ||
+        first.kind === VM_CLOSURE ||
+        first.kind === VM_HOST_FN ||
+        first.kind === VM_BUILTIN
+      )
+        return vmUndef();
+      let seenArr = new Set<i64>();
+      let seenObj = new Set<i64>();
+      const s = this.stringifyJson(first, 0, seenArr, seenObj, start);
+      if (this.sigKind !== SIG_NONE) return vmUndef();
+      return vmStr(s);
     }
     if (name === "JSON.parse") {
       if (args.length === 0) {
@@ -3490,7 +3806,8 @@ class InterpVm {
       if (args.length === 0) return vmNum(0.0 / 0.0);
       const s = this.valToString(args[0]!).trim();
       const radix: i64 =
-        args.length > 1 ? (this.toNumber(args[1]!) as i64) : 10;
+        args.length > 1 ? interpSafeInt(this.toNumber(args[1]!), 10) : 10;
+      if (radix < 2 || radix > 36) return vmNum(0.0 / 0.0);
       const parsed = parseInt(s, radix);
       return vmNum(parsed === null ? 0.0 / 0.0 : (parsed! as f64));
     }
@@ -3567,17 +3884,25 @@ class InterpVm {
     start: i64,
   ): VmVal throws InterpError {
     if (m === "slice") {
-      const a = args.length > 0 ? (this.toNumber(args[0]!) as i64) : 0;
-      const out =
-        args.length > 1
-          ? s.slice(a, this.toNumber(args[1]!) as i64)
-          : s.slice(a);
-      return this.allocStr(out, start);
+      const len = s.length as i64;
+      let a = args.length > 0 ? interpSafeInt(this.toNumber(args[0]!), 0) : 0;
+      let b =
+        args.length > 1 ? interpSafeInt(this.toNumber(args[1]!), len) : len;
+      if (a < 0) a = len + a;
+      if (b < 0) b = len + b;
+      if (a < 0) a = 0;
+      if (b < 0) b = 0;
+      if (a > len) a = len;
+      if (b > len) b = len;
+      const outLen = b > a ? b - a : 0;
+      this.chargeMem(32 + outLen, start);
+      return vmStr(b > a ? s.slice(a, b) : "");
     }
     if (m === "substring") {
       const len = s.length as i64;
-      let a = args.length > 0 ? (this.toNumber(args[0]!) as i64) : 0;
-      let b = args.length > 1 ? (this.toNumber(args[1]!) as i64) : len;
+      let a = args.length > 0 ? interpSafeInt(this.toNumber(args[0]!), 0) : 0;
+      let b =
+        args.length > 1 ? interpSafeInt(this.toNumber(args[1]!), len) : len;
       if (a < 0) a = 0;
       if (b < 0) b = 0;
       if (a > len) a = len;
@@ -3587,12 +3912,14 @@ class InterpVm {
         a = b;
         b = tmp;
       }
-      return this.allocStr(s.slice(a, b), start);
+      this.chargeMem(32 + (b - a), start);
+      return vmStr(s.slice(a, b));
     }
     if (m === "indexOf") {
       const sub = args.length > 0 ? this.valToString(args[0]!) : "undefined";
-      const from = args.length > 1 ? (this.toNumber(args[1]!) as i64) : 0;
-      return vmNum(s.indexOf(sub, from) as f64);
+      const from =
+        args.length > 1 ? interpSafeInt(this.toNumber(args[1]!), 0) : 0;
+      return vmNum(s.indexOf(sub, from < 0 ? 0 : from) as f64);
     }
     if (m === "lastIndexOf") {
       const sub = args.length > 0 ? this.valToString(args[0]!) : "undefined";
@@ -3610,39 +3937,117 @@ class InterpVm {
       const sub = args.length > 0 ? this.valToString(args[0]!) : "undefined";
       return vmBool(s.endsWith(sub));
     }
-    if (m === "toUpperCase") return this.allocStr(s.toUpperCase(), start);
-    if (m === "toLowerCase") return this.allocStr(s.toLowerCase(), start);
-    if (m === "trim") return this.allocStr(s.trim(), start);
-    if (m === "trimStart") return this.allocStr(s.trimStart(), start);
-    if (m === "trimEnd") return this.allocStr(s.trimEnd(), start);
+    if (m === "toUpperCase") {
+      this.chargeMem(32 + (s.length as i64), start);
+      return vmStr(s.toUpperCase());
+    }
+    if (m === "toLowerCase") {
+      this.chargeMem(32 + (s.length as i64), start);
+      return vmStr(s.toLowerCase());
+    }
+    if (m === "trim") {
+      this.chargeMem(32 + (s.length as i64), start);
+      return vmStr(s.trim());
+    }
+    if (m === "trimStart") {
+      this.chargeMem(32 + (s.length as i64), start);
+      return vmStr(s.trimStart());
+    }
+    if (m === "trimEnd") {
+      this.chargeMem(32 + (s.length as i64), start);
+      return vmStr(s.trimEnd());
+    }
     if (m === "split") {
-      const sep = args.length > 0 ? this.valToString(args[0]!) : "";
-      const parts = args.length === 0 ? [s] : s.split(sep);
+      if (args.length === 0) {
+        const whole = this.allocStr(s, start);
+        return vmArr(this.allocArray([whole], start));
+      }
+      const sep = this.valToString(args[0]!);
       let items: VmVal[] = [];
-      for (const p of parts) items.push(this.allocStr(p, start));
-      return vmArr(this.allocArray(items, start));
+      this.chargeMem(64, start);
+      const len = s.length as i64;
+      if (sep === "") {
+        for (let i: i64 = 0; i < len; i++) {
+          this.step(start);
+          this.chargeMem(56 + 1, start);
+          items.push(vmStr(s.charAt(i)));
+        }
+      } else {
+        let pos: i64 = 0;
+        const sepLen = sep.length as i64;
+        while (true) {
+          this.step(start);
+          const idx = s.indexOf(sep, pos);
+          if (idx < 0) {
+            const tailLen = len - pos;
+            this.chargeMem(56 + tailLen, start);
+            items.push(vmStr(s.slice(pos)));
+            break;
+          }
+          const partLen = idx - pos;
+          this.chargeMem(56 + partLen, start);
+          items.push(vmStr(s.slice(pos, idx)));
+          pos = idx + sepLen;
+        }
+      }
+      const id = this.arrays.length as i64;
+      let a = new VmArray();
+      a.items = items;
+      this.arrays.push(a);
+      return vmArr(id);
     }
     if (m === "replace") {
       const from = args.length > 0 ? this.valToString(args[0]!) : "undefined";
       const to = args.length > 1 ? this.valToString(args[1]!) : "undefined";
-      return this.allocStr(s.replace(from, to), start);
+      this.chargeMem(32 + (s.length as i64) + (to.length as i64), start);
+      return vmStr(s.replace(from, to));
     }
     if (m === "replaceAll") {
       const from = args.length > 0 ? this.valToString(args[0]!) : "undefined";
       const to = args.length > 1 ? this.valToString(args[1]!) : "undefined";
-      const out = s.replaceAll(from, to);
-      return this.allocStr(out, start);
+      const len = s.length as i64;
+      const toLen = to.length as i64;
+      this.chargeMem(32, start);
+      let out = "";
+      if (from === "") {
+        for (let i: i64 = 0; i < len; i++) {
+          this.step(start);
+          this.chargeMem(toLen + 1, start);
+          out += to + s.charAt(i);
+        }
+        this.step(start);
+        this.chargeMem(toLen, start);
+        out += to;
+        return vmStr(out);
+      }
+      let pos: i64 = 0;
+      const fromLen = from.length as i64;
+      while (true) {
+        this.step(start);
+        const idx = s.indexOf(from, pos);
+        if (idx < 0) {
+          this.chargeMem(len - pos, start);
+          out += s.slice(pos);
+          break;
+        }
+        this.chargeMem((idx - pos) + toLen, start);
+        out += s.slice(pos, idx) + to;
+        pos = idx + fromLen;
+      }
+      return vmStr(out);
     }
     if (m === "repeat") {
-      const count = args.length > 0 ? (this.toNumber(args[0]!) as i64) : 0;
-      if (count < 0) {
+      const raw = args.length > 0 ? this.toNumber(args[0]!) : 0.0;
+      if (raw < 0.0 || raw === 1.0 / 0.0) {
         this.raiseRuntime("RangeError: invalid repeat count", start);
         return vmUndef();
       }
+      const count = interpSafeInt(raw, 0);
       if (count === 0 || s.length === 0) return this.allocStr("", start);
       const unitLen = s.length as i64;
-      // Guard overflow and check memory BEFORE allocating repeated string.
-      if (count > this.maxMemoryBytes || unitLen * count > this.maxMemoryBytes)
+      const remMem = this.maxMemoryBytes - this.memBytes;
+      // Guard overflow and check remaining budget BEFORE allocating repeated string.
+      if (remMem < 32 || count > (remMem - 32) / unitLen)
         throw new InterpError(
           "MEMORY_LIMIT",
           `memory limit exceeded (${this.maxMemoryBytes} bytes)`,
@@ -3652,37 +4057,44 @@ class InterpVm {
       return vmStr(s.repeat(count as usize));
     }
     if (m === "charAt") {
-      const i = args.length > 0 ? (this.toNumber(args[0]!) as i64) : 0;
+      const i = args.length > 0 ? interpSafeInt(this.toNumber(args[0]!), 0) : 0;
+      if (i < 0 || i >= (s.length as i64)) return this.allocStr("", start);
       return this.allocStr(s.charAt(i), start);
     }
     if (m === "charCodeAt") {
-      const i = args.length > 0 ? (this.toNumber(args[0]!) as i64) : 0;
+      const i = args.length > 0 ? interpSafeInt(this.toNumber(args[0]!), 0) : 0;
       if (i < 0 || i >= (s.length as i64)) return vmNum(0.0 / 0.0);
       return vmNum(s.charCodeAt(i as usize) as f64);
     }
     if (m === "padStart") {
-      const target = args.length > 0 ? (this.toNumber(args[0]!) as i64) : 0;
+      const target =
+        args.length > 0 ? interpSafeInt(this.toNumber(args[0]!), 0) : 0;
       const pad = args.length > 1 ? this.valToString(args[1]!) : " ";
-      if (target > this.maxMemoryBytes)
+      const remMem = this.maxMemoryBytes - this.memBytes;
+      if (target > remMem - 32)
         throw new InterpError(
           "MEMORY_LIMIT",
           `memory limit exceeded (${this.maxMemoryBytes} bytes)`,
           start,
         );
       const len: usize = target > 0 ? (target as usize) : 0;
-      return this.allocStr(s.padStart(len, pad), start);
+      const out = s.padStart(len, pad);
+      return this.allocStr(out, start);
     }
     if (m === "padEnd") {
-      const target = args.length > 0 ? (this.toNumber(args[0]!) as i64) : 0;
+      const target =
+        args.length > 0 ? interpSafeInt(this.toNumber(args[0]!), 0) : 0;
       const pad = args.length > 1 ? this.valToString(args[1]!) : " ";
-      if (target > this.maxMemoryBytes)
+      const remMem = this.maxMemoryBytes - this.memBytes;
+      if (target > remMem - 32)
         throw new InterpError(
           "MEMORY_LIMIT",
           `memory limit exceeded (${this.maxMemoryBytes} bytes)`,
           start,
         );
       const len: usize = target > 0 ? (target as usize) : 0;
-      return this.allocStr(s.padEnd(len, pad), start);
+      const out = s.padEnd(len, pad);
+      return this.allocStr(out, start);
     }
     this.raiseRuntime(`TypeError: string has no method '${m}'`, start);
     return vmUndef();
@@ -3706,54 +4118,117 @@ class InterpVm {
       return this.arrays[arrId as usize]!.items.pop()!;
     }
     if (m === "shift") {
-      if (this.arrays[arrId as usize]!.items.length === 0) return vmUndef();
+      const len = this.arrays[arrId as usize]!.items.length as i64;
+      if (len === 0) return vmUndef();
+      if (len > this.maxSteps - this.steps)
+        throw new InterpError(
+          "STEP_LIMIT",
+          `step limit exceeded (${this.maxSteps})`,
+          start,
+        );
+      this.steps += len;
       return this.arrays[arrId as usize]!.items.shift()!;
     }
     if (m === "unshift") {
       this.chargeMem((args.length as i64) * 24, start);
       let next: VmVal[] = [];
-      for (const a of args) next.push(vmClone(a));
+      for (const a of args) {
+        this.step(start);
+        next.push(vmClone(a));
+      }
       const n = this.arrays[arrId as usize]!.items.length;
-      for (let i: usize = 0; i < n; i++)
+      for (let i: usize = 0; i < n; i++) {
+        this.step(start);
         next.push(vmClone(this.arrays[arrId as usize]!.items[i]!));
+      }
       this.arrays[arrId as usize]!.items = next;
       return vmNum(this.arrays[arrId as usize]!.items.length as f64);
     }
     if (m === "at") {
       const len = this.arrays[arrId as usize]!.items.length as i64;
-      let i = args.length > 0 ? (this.toNumber(args[0]!) as i64) : 0;
+      let i = args.length > 0 ? interpSafeInt(this.toNumber(args[0]!), 0) : 0;
       if (i < 0) i = len + i;
       if (i < 0 || i >= len) return vmUndef();
       return vmClone(this.arrays[arrId as usize]!.items[i as usize]!);
     }
     if (m === "slice") {
       const len = this.arrays[arrId as usize]!.items.length as i64;
-      let from = args.length > 0 ? (this.toNumber(args[0]!) as i64) : 0;
-      let to = args.length > 1 ? (this.toNumber(args[1]!) as i64) : len;
+      let from =
+        args.length > 0 ? interpSafeInt(this.toNumber(args[0]!), 0) : 0;
+      let to =
+        args.length > 1 ? interpSafeInt(this.toNumber(args[1]!), len) : len;
       if (from < 0) from = len + from;
       if (to < 0) to = len + to;
       if (from < 0) from = 0;
       if (to > len) to = len;
+      const count = to > from ? to - from : 0;
+      const remMem = this.maxMemoryBytes - this.memBytes;
+      if (remMem < 64 || count > (remMem - 64) / 24)
+        throw new InterpError(
+          "MEMORY_LIMIT",
+          `memory limit exceeded (${this.maxMemoryBytes} bytes)`,
+          start,
+        );
+      this.chargeMem(64 + count * 24, start);
       let out: VmVal[] = [];
-      for (let i = from; i < to; i++)
+      for (let i = from; i < to; i++) {
+        this.step(start);
         out.push(vmClone(this.arrays[arrId as usize]!.items[i as usize]!));
-      return vmArr(this.allocArray(out, start));
+      }
+      const id = this.arrays.length as i64;
+      let a = new VmArray();
+      a.items = out;
+      this.arrays.push(a);
+      return vmArr(id);
     }
     if (m === "concat") {
+      const n = this.arrays[arrId as usize]!.items.length as i64;
+      let total: i64 = n;
+      const remMem = this.maxMemoryBytes - this.memBytes;
+      const maxItems = remMem >= 64 ? (remMem - 64) / 24 : -1;
+      if (total > maxItems)
+        throw new InterpError(
+          "MEMORY_LIMIT",
+          `memory limit exceeded (${this.maxMemoryBytes} bytes)`,
+          start,
+        );
+      for (const a of args) {
+        this.step(start);
+        const add: i64 =
+          a.kind === VM_ARR
+            ? (this.arrays[a.refId as usize]!.items.length as i64)
+            : 1;
+        if (add > maxItems - total)
+          throw new InterpError(
+            "MEMORY_LIMIT",
+            `memory limit exceeded (${this.maxMemoryBytes} bytes)`,
+            start,
+          );
+        total += add;
+      }
+      this.chargeMem(64 + total * 24, start);
       let out: VmVal[] = [];
-      const n = this.arrays[arrId as usize]!.items.length;
-      for (let i: usize = 0; i < n; i++)
+      for (let i: usize = 0; i < (n as usize); i++) {
+        this.step(start);
         out.push(vmClone(this.arrays[arrId as usize]!.items[i]!));
+      }
       for (const a of args) {
         if (a.kind === VM_ARR) {
           const sn = this.arrays[a.refId as usize]!.items.length;
-          for (let j: usize = 0; j < sn; j++)
+          for (let j: usize = 0; j < sn; j++) {
+            this.step(start);
             out.push(vmClone(this.arrays[a.refId as usize]!.items[j]!));
+          }
         } else {
+          this.step(start);
           out.push(vmClone(a));
         }
       }
-      return vmArr(this.allocArray(out, start));
+      const id = this.arrays.length as i64;
+      let arr = new VmArray();
+      arr.items = out;
+      this.arrays.push(arr);
+      return vmArr(id);
     }
     if (m === "join") {
       const sep = args.length > 0 ? this.valToString(args[0]!) : ",";
@@ -3783,6 +4258,7 @@ class InterpVm {
       const needle = args.length > 0 ? vmClone(args[0]!) : vmUndef();
       const n = this.arrays[arrId as usize]!.items.length;
       for (let i: usize = 0; i < n; i++) {
+        this.step(start);
         if (this.strictEq(this.arrays[arrId as usize]!.items[i]!, needle))
           return vmNum(i as f64);
       }
@@ -3792,6 +4268,7 @@ class InterpVm {
       const needle = args.length > 0 ? vmClone(args[0]!) : vmUndef();
       const n = this.arrays[arrId as usize]!.items.length;
       for (let i: usize = 0; i < n; i++) {
+        this.step(start);
         if (this.strictEq(this.arrays[arrId as usize]!.items[i]!, needle))
           return vmBool(true);
       }
@@ -3803,6 +4280,7 @@ class InterpVm {
       if (n > 1) {
         let right: usize = n - 1;
         while (left < right) {
+          this.step(start);
           const tmp = vmClone(this.arrays[arrId as usize]!.items[left]!);
           this.arrays[arrId as usize]!.items[left] = vmClone(
             this.arrays[arrId as usize]!.items[right]!,
@@ -3972,16 +4450,25 @@ class InterpVm {
     return vmUndef();
   }
 
-  // Parses JSON text into VM values while charging memory and depth limits.
+  // Parses JSON text into VM values while sharing the VM's remaining memory and depth limits.
   parseJsonVal(this: Mut<this>, text: string, start: i64): VmVal throws InterpError {
-    let p = new InterpParser(text, this.maxDepth, this.maxMemoryBytes);
+    const remainingMem = this.maxMemoryBytes - this.memBytes;
+    if (remainingMem <= 0)
+      throw new InterpError(
+        "MEMORY_LIMIT",
+        `memory limit exceeded (${this.maxMemoryBytes} bytes)`,
+        start,
+      );
+    let p = new InterpParser(text, this.maxDepth, remainingMem);
     try {
+      p.charge(0);
       p.advance();
       const expr = p.parseExpr();
       if (p.tok.kind !== "eof") {
         this.raiseRuntime("SyntaxError: unexpected token in JSON", start);
         return vmUndef();
       }
+      this.chargeMem(p.memBytes, start);
       return this.evalJsonExpr(p.ast, expr, start, 0);
     } catch (e) {
       if (e instanceof InterpError && e.code === "PARSE_ERROR") {
@@ -4104,26 +4591,27 @@ export class Interpreter {
     movedFns.reverse();
     vm.hostFns = movedFns;
 
-    const rootEnv = vm.allocEnv(-1);
-    vm.seedBuiltins(rootEnv);
-
-    for (const [name, val] of this.#globals) {
-      const converted = vm.fromPublic(val);
-      vm.envDefine(rootEnv, name, converted, false);
-    }
-
-    for (let i: usize = 0; i < this.#hostFnNames.length; i++)
-      vm.envDefine(rootEnv, this.#hostFnNames[i]!, vmHostFn(i as i64), true);
-
     try {
+      const rootEnv = vm.allocEnv(-1);
+      vm.seedBuiltins(rootEnv);
+
+      for (const [name, val] of this.#globals) {
+        const converted = vm.fromPublic(val);
+        vm.envDefine(rootEnv, name, converted, false);
+      }
+
+      for (let i: usize = 0; i < this.#hostFnNames.length; i++)
+        vm.envDefine(rootEnv, this.#hostFnNames[i]!, vmHostFn(i as i64), true);
+
       const result = vm.execProgram(rootEnv);
+      const out = vm.toPublic(result);
       this.#stepsUsed = vm.steps;
       this.#memoryUsed = vm.memBytes;
       let back: InterpHostFn[] = [];
       while (vm.hostFns.length > 0) back.push(vm.hostFns.pop()!);
       back.reverse();
       this.#hostFns = back;
-      return vm.toPublic(result);
+      return out;
     } catch (e) {
       this.#stepsUsed = vm.steps;
       this.#memoryUsed = vm.memBytes;
