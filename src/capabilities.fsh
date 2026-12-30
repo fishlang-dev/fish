@@ -92,7 +92,7 @@ const MEMBERS = new Map<string, Row[]>([
       [["net"], "serve"],
       [
         [],
-        "stdin env argv sleep sleepSync randomUUIDv7 version which hash BunHash CryptoHasher FileSink ShellOutput ShellError __envObject",
+        "stdin env argv sleep sleepSync randomUUIDv7 version which hash BunHash CryptoHasher password BunPassword FileSink ShellOutput ShellError __envObject",
       ],
       [["fs", "net", "spawn"], "__envSet __envDelete"],
     ],

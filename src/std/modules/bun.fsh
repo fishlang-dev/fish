@@ -1,10 +1,12 @@
 import { Dirent, readdirSync, statSync } from "std:fs";
 import { dirname, isAbsolute, matchesGlob, resolve } from "std:path";
 import {
+  randomBytes,
   randomUUIDv7 as uuidV7,
   createHash,
   Hash,
   HashAlgorithm,
+  timingSafeEqual,
 } from "std:crypto";
 import { bytes as stdinBytes } from "stdin";
 

@@ -751,7 +751,7 @@ function equivalents(): Map<string, Equivalent> {
     m,
     ["bcryptjs", "bcrypt"],
     IN_STD(
-      "std:auth's hashPassword, which hashes with argon2id rather than bcrypt",
+      "Bun.password (argon2id and bcrypt) and std:auth's hashPassword",
     ),
   );
   m.set(
