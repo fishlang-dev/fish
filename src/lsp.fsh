@@ -144,14 +144,20 @@ export type Params = {
 // What the client turns on and off: in `initialize`'s options, and as the editor's `fsh` settings
 // in `workspace/didChangeConfiguration`. An empty logPath records nothing.
 export type BorrowHintsMode = "all" | "mutAndMove" | "off";
+function borrowHintsMode(raw: string | undefined): BorrowHintsMode | undefined {
+  if (raw === "all") return "all";
+  if (raw === "mutAndMove") return "mutAndMove";
+  if (raw === "off") return "off";
+  return undefined;
+}
 type Options = {
   inlayHints?: boolean;
-  borrowHints?: BorrowHintsMode;
+  borrowHints?: string;
   codeLens?: boolean;
   logPath?: string;
 };
 type Settings = {
-  inlayHints?: { enabled?: boolean; borrows?: BorrowHintsMode };
+  inlayHints?: { enabled?: boolean; borrows?: string };
   codeLens?: { enabled?: boolean };
   lsp?: { logPath?: string };
 };
@@ -3047,7 +3053,7 @@ export class Server {
   // changed and it said it can.
   configure(this: Mut<this>, options: Ref<Options>) {
     const hints = options.inlayHints ?? this.inlayHints;
-    const borrows = options.borrowHints ?? this.borrowHints;
+    const borrows = borrowHintsMode(options.borrowHints) ?? this.borrowHints;
     const lenses = options.codeLens ?? this.codeLens;
     const path = options.logPath;
     if (path !== undefined) {

@@ -220,9 +220,10 @@ test("mutAndMove and off settings filter read-only borrow hints via initializati
 
   // Initialize directly in mutAndMove mode via initializationOptions.
   let server = new Server();
-  const initReply = server.request("initialize", {
+  const initParams: Params = {
     initializationOptions: { borrowHints: "mutAndMove" },
-  });
+  };
+  const initReply = server.request("initialize", initParams);
   assert("result" in initReply, "initialize succeeded");
   openDoc(server, uri, src);
 
@@ -239,9 +240,10 @@ test("mutAndMove and off settings filter read-only borrow hints via initializati
 
   // Switch to "off" via workspace/didChangeConfiguration: borrow hints disappear, move hint stays.
   try {
-    server.notified("workspace/didChangeConfiguration", {
+    const offParams: Params = {
       settings: { fsh: { inlayHints: { borrows: "off" } } },
-    });
+    };
+    server.notified("workspace/didChangeConfiguration", offParams);
   } catch (e) {
     assert(false, `didChangeConfiguration failed: ${e.message}`);
   }
@@ -257,9 +259,10 @@ test("mutAndMove and off settings filter read-only borrow hints via initializati
 
   // Switch back to "all" via workspace/didChangeConfiguration.
   try {
-    server.notified("workspace/didChangeConfiguration", {
+    const allParams: Params = {
       settings: { fsh: { inlayHints: { borrows: "all" } } },
-    });
+    };
+    server.notified("workspace/didChangeConfiguration", allParams);
   } catch (e) {
     assert(false, `didChangeConfiguration failed: ${e.message}`);
   }
@@ -345,4 +348,56 @@ test("range filtering and generic deduplication for borrow hints", () => {
     "range filtering returns only second()'s borrow hint",
   );
   removed(dir);
+});
+
+test("invalid borrowHints wire strings are ignored without parse error and valid changes trigger refresh", () => {
+  let server = new Server();
+  // Initialize with an unrecognized borrowHints value alongside codeLens=false and refreshSupport=true.
+  server.receive(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        capabilities: { workspace: { inlayHint: { refreshSupport: true } } },
+        initializationOptions: { borrowHints: "bogus", codeLens: false },
+      },
+    }),
+  );
+  assert(server.refreshHints === true, "initialize succeeded with refreshSupport");
+  same(server.borrowHints, "all", "invalid initializationOptions.borrowHints keeps default");
+  assert(server.codeLens === false, "other initializationOptions still apply");
+  assert(server.refreshes === 0, "no refresh sent during initialize");
+
+  // Valid change via workspace/didChangeConfiguration triggers workspace/inlayHint/refresh.
+  server.receive(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      method: "workspace/didChangeConfiguration",
+      params: {
+        settings: { fsh: { inlayHints: { borrows: "mutAndMove" } } },
+      },
+    }),
+  );
+  same(server.borrowHints, "mutAndMove", "valid borrows setting applied");
+  assert(server.refreshes === 1, "changing borrows triggers workspace/inlayHint/refresh");
+
+  // Invalid borrows string via workspace/didChangeConfiguration does not fail or clobber state.
+  server.receive(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      method: "workspace/didChangeConfiguration",
+      params: {
+        settings: {
+          fsh: {
+            inlayHints: { borrows: "invalid-mode" },
+            codeLens: { enabled: true },
+          },
+        },
+      },
+    }),
+  );
+  same(server.borrowHints, "mutAndMove", "invalid borrows string preserves existing mode");
+  assert(server.codeLens === true, "other settings in the same notification still apply");
+  assert(server.refreshes === 1, "unchanged borrows does not trigger another refresh");
 });
