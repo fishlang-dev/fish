@@ -284,9 +284,9 @@ function autoEscape(str: string): string {
       c === 124 ||
       c === 125
     ) {
-      out = out + "%" + hex[(c >> 4) as usize] + hex[(c & 15) as usize];
+      out += "%" + hex[(c >> 4) as usize] + hex[(c & 15) as usize];
     } else {
-      out = out + str.slice(i, i + 1);
+      out += str.slice(i, i + 1);
     }
   }
   return out;
@@ -318,7 +318,7 @@ function encodeAuth(auth: string): string {
     const c = b as i64;
     if (c === 58 && !keptColon) {
       keptColon = true;
-      out = out + ":";
+      out += ":";
       continue;
     }
     const kept =
@@ -331,9 +331,11 @@ function encodeAuth(auth: string): string {
       c === 46 ||
       c === 95 ||
       c === 126;
-    out = kept
-      ? out + String.fromCharCode(c as u16)
-      : out + "%" + hex[(c >> 4) as usize] + hex[(c & 15) as usize];
+    if (kept) {
+      out += String.fromCharCode(c as u16);
+    } else {
+      out += "%" + hex[(c >> 4) as usize] + hex[(c & 15) as usize];
+    }
   }
   return out;
 }
@@ -343,7 +345,7 @@ function stripHostTabsAndNewlines(s: string): string {
   const n = s.length as i64;
   for (let i: i64 = 0; i < n; i++) {
     const c = s.charCodeAt(i as usize) as i64;
-    if (c !== 9 && c !== 10 && c !== 13) out = out + s.slice(i, i + 1);
+    if (c !== 9 && c !== 10 && c !== 13) out += s.slice(i, i + 1);
   }
   return out;
 }
@@ -418,7 +420,7 @@ function parseCore(
     }
   }
 
-  if (!hostless && (slashes || lowerProto.length > 0)) {
+  if (!hostless && (slashes || (lowerProto.length > 0 && !slashedProto))) {
     // Find host end: first '/', '?', '#' (or '\' for slashed protocols).
     let hostEnd: i64 = rest.length as i64;
     for (let i: i64 = 0; i < (rest.length as i64); i++) {
@@ -727,11 +729,12 @@ function formatWhatwgUrl(u: Ref<URL>, options?: FormatOptions): string {
       if (u.password.length > 0) out = out + ":" + u.password;
       out = out + "@";
     }
-    const h =
-      showUnicode && u.hostname.length > 0
-        ? domainToUnicode(u.hostname)
-        : u.hostname;
-    out = out + h;
+    let h = u.hostname;
+    if (showUnicode && u.hostname.length > 0) {
+      const unicodeHost = domainToUnicode(u.hostname);
+      if (unicodeHost.length > 0) h = unicodeHost;
+    }
+    out += h;
     if (u.port.length > 0) out = out + ":" + u.port;
   }
   out = out + u.pathname;

@@ -314,6 +314,30 @@ test("url.parse matches Node behavior on malformed URLs without panicking", () =
   const unclosed2 = parse("http://[::1/path");
   same(str(unclosed2.protocol), "http:", "unclosed ipv6 protocol");
   same(str(unclosed2.pathname), "/path", "unclosed ipv6 pathname");
+
+  // Slashed protocol without '//' keeps host null and puts remainder in pathname
+  const noSlashesHttp = parse("http:example.com/path");
+  same(str(noSlashesHttp.protocol), "http:", "http: no-slashes protocol");
+  same(flag(noSlashesHttp.slashes), "<null>", "http: no-slashes slashes");
+  same(str(noSlashesHttp.host), "<null>", "http: no-slashes host");
+  same(str(noSlashesHttp.hostname), "<null>", "http: no-slashes hostname");
+  same(
+    str(noSlashesHttp.pathname),
+    "example.com/path",
+    "http: no-slashes pathname",
+  );
+  same(noSlashesHttp.href, "http:example.com/path", "http: no-slashes href");
+
+  // Malformed percent escapes in auth and parsed query degrade safely without panicking
+  const badAuthPct = parse("http://user%ZZ:pass%@example.com/p");
+  same(str(badAuthPct.auth), "user%ZZ:pass%", "malformed % in auth preserved");
+  same(str(badAuthPct.hostname), "example.com", "malformed % auth hostname");
+
+  const badQueryPct = parseWithQuery("http://example.com/p?a=%ZZ&b=foo%");
+  const qa = badQueryPct.query["a"];
+  const qb = badQueryPct.query["b"];
+  same(typeof qa === "string" ? qa : "", "%ZZ", "malformed %ZZ in query");
+  same(typeof qb === "string" ? qb : "", "foo%", "trailing % in query");
 });
 
 test("url.format handles Url objects, UrlFormatInput precedence and WHATWG URL", () => {
@@ -438,6 +462,12 @@ test("url.format handles Url objects, UrlFormatInput precedence and WHATWG URL",
       format(whatwg, { auth: false, fragment: false, search: false }),
       "https://example.com:8443/path",
       "WHATWG URL options format",
+    );
+    const whatwgV6 = new URL("http://[::1]:8080/p");
+    same(
+      format(whatwgV6, { unicode: true }),
+      "http://[::1]:8080/p",
+      "WHATWG URL unicode fallback for IPv6",
     );
   } catch (e) {
     panic("unexpected URL parse error: " + e.message);
