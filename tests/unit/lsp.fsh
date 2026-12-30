@@ -2155,7 +2155,7 @@ facts.set("exit", code);`,
     );
     same(
       fact(r, "hover"),
-      "```fsh\ntotal: i64\n```\n\nDeclared in `nav.fsh:13`\n\n```text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n```",
+      "```fsh\ntotal: i64\n```\n\nDeclared in `nav.fsh:13`\n\n```text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n  value  Copy\n  drop   no drop\n```",
       "the hover",
     );
     same(
@@ -2181,7 +2181,7 @@ facts.set("exit", code);`,
     );
     same(
       fact(r, "edited hover"),
-      "```fsh\ndoubled: i64\n```\n\nDeclared in `nav.fsh:9`\n\n```text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n```",
+      "```fsh\ndoubled: i64\n```\n\nDeclared in `nav.fsh:9`\n\n```text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n  value  Copy\n  drop   no drop\n```",
       "the hover in the edited body",
     );
     same(
@@ -3131,7 +3131,7 @@ test(
       for (const n of names)
         same(
           fact(r, `${n} ${round}`),
-          `\`\`\`fsh\n${n}Total: i64\n\`\`\`\n\nDeclared in \`${n}.fsh:${6 + round}\`\n\n\`\`\`text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n\`\`\``,
+          `\`\`\`fsh\n${n}Total: i64\n\`\`\`\n\nDeclared in \`${n}.fsh:${6 + round}\`\n\n\`\`\`text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n  value  Copy\n  drop   no drop\n\`\`\``,
           `the hover in ${n} after edit ${round + 1}`,
         );
     }

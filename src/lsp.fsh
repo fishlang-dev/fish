@@ -90,7 +90,7 @@ import {
 import { STD_BASE } from "./std.fsh";
 import { Stuck, stuckFile } from "./stuck.fsh";
 import { suggestion } from "./suggest.fsh";
-import { formatLayouts, layoutsOf } from "./typelayout.fsh";
+import { formatHoverLayouts, layoutsOf } from "./typelayout.fsh";
 import type { Type, Typing } from "./typing.fsh";
 import {
   bodyOf,
@@ -1124,13 +1124,15 @@ function plain(e: Ref<Expr>): boolean {
   ].includes(e.kind);
 }
 
-// The layout of the type `shown` names in the document, as `fishc layout` prints it, in a block
-// to append to a hover; empty when it names no type with a layout, such as a type parameter.
+// The layout, copy, and drop behavior of the type `shown` names in the document, in a block to
+// append to a hover; empty when it names no type with a layout, such as a type parameter.
 // It checks the document again, so it runs only when a hover asks.
 function layoutBlock(path: string, text: string, shown: string): string {
   try {
     return (
-      "\n\n```text\n" + formatLayouts(layoutsOf(path, text, shown)) + "```"
+      "\n\n```text\n" +
+      formatHoverLayouts(layoutsOf(path, text, shown)) +
+      "```"
     );
   } catch (e) {
     return "";
