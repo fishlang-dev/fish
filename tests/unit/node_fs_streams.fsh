@@ -153,7 +153,23 @@ test("createReadStream for await, highWaterMark, start/end range, and encoding",
     }
     same(hexOut, "61626364", "text() decodes with configured encoding");
 
-    // Invalid ranges throw ERR_OUT_OF_RANGE.
+    // end === i64::MAX must not overflow remaining-byte arithmetic.
+    const maxEnd = createReadStream(file, {
+      start: 0,
+      end: 9223372036854775807,
+      highWaterMark: 10,
+    });
+    let maxEndText = "";
+    for await (const chunk of maxEnd) {
+      maxEndText += new TextDecoder().decode(chunk);
+    }
+    same(
+      maxEndText,
+      "abcdefghijklmnopqrstuvwxyz",
+      "end: i64::MAX reads full file without overflow",
+    );
+
+    // Invalid ranges and negative sentinels throw ERR_OUT_OF_RANGE.
     let badRange = "";
     try {
       const _bad = createReadStream(file, { start: 10, end: 5 });
@@ -161,6 +177,62 @@ test("createReadStream for await, highWaterMark, start/end range, and encoding",
       badRange = e.code;
     }
     same(badRange, "ERR_OUT_OF_RANGE", "start > end throws ERR_OUT_OF_RANGE");
+
+    let negEnd = "";
+    try {
+      const _bad = createReadStream(file, { end: -1 });
+    } catch (e) {
+      negEnd = e.code;
+    }
+    same(negEnd, "ERR_OUT_OF_RANGE", "negative end throws ERR_OUT_OF_RANGE");
+
+    let negReadStart = "";
+    try {
+      const _bad = createReadStream(file, { start: -1 });
+    } catch (e) {
+      negReadStart = e.code;
+    }
+    same(
+      negReadStart,
+      "ERR_OUT_OF_RANGE",
+      "negative ReadStream start throws ERR_OUT_OF_RANGE",
+    );
+
+    let negReadFd = "";
+    try {
+      const _bad = createReadStream(file, { fd: -1 });
+    } catch (e) {
+      negReadFd = e.code;
+    }
+    same(
+      negReadFd,
+      "ERR_OUT_OF_RANGE",
+      "negative ReadStream fd throws ERR_OUT_OF_RANGE",
+    );
+
+    let negWriteStart = "";
+    try {
+      const _bad = createWriteStream(join(dir, "bad-ws.txt"), { start: -1 });
+    } catch (e) {
+      negWriteStart = e.code;
+    }
+    same(
+      negWriteStart,
+      "ERR_OUT_OF_RANGE",
+      "negative WriteStream start throws ERR_OUT_OF_RANGE",
+    );
+
+    let negWriteFd = "";
+    try {
+      const _bad = createWriteStream(join(dir, "bad-ws2.txt"), { fd: -1 });
+    } catch (e) {
+      negWriteFd = e.code;
+    }
+    same(
+      negWriteFd,
+      "ERR_OUT_OF_RANGE",
+      "negative WriteStream fd throws ERR_OUT_OF_RANGE",
+    );
 
     removed(dir);
   });
@@ -417,6 +489,37 @@ test("copyFile, cp (file, recursive, force/errorOnExist, symlink cycle safety)",
       cycleCode = e.code;
     }
     same(cycleCode, "ERR_FS_CP_EINVAL", "dereference detects symlink cycle");
+
+    // Symlink-mediated copy-into-self: cp("real", "link/sub", { recursive: true }) where link -> real.
+    const realDir = join(dir, "real");
+    mkdirSync(realDir);
+    writeFileSync(join(realDir, "item.txt"), "data");
+    const linkToReal = join(dir, "link");
+    symlinkSync(realDir, linkToReal);
+
+    let symlinkSubCode = "";
+    try {
+      await cp(realDir, join(linkToReal, "sub"), { recursive: true });
+    } catch (e) {
+      symlinkSubCode = e.code;
+    }
+    same(
+      symlinkSubCode,
+      "ERR_FS_CP_EINVAL",
+      "symlink-mediated copy into self throws ERR_FS_CP_EINVAL",
+    );
+
+    let symlinkSameCode = "";
+    try {
+      await cp(realDir, linkToReal, { recursive: true });
+    } catch (e) {
+      symlinkSameCode = e.code;
+    }
+    same(
+      symlinkSameCode,
+      "ERR_FS_CP_EINVAL",
+      "symlink-mediated copy onto self throws ERR_FS_CP_EINVAL",
+    );
 
     removed(dir);
   });

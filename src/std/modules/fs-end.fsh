@@ -141,6 +141,30 @@ function cpError(
   return e;
 }
 
+@blocking
+function cpResolveReal(path: string): string {
+  const abs = resolve(path);
+  try {
+    return realpathSync(abs);
+  } catch (_e) {}
+  let cur = abs;
+  let tail: string[] = [];
+  while (true) {
+    const parent = dirname(cur);
+    if (parent === cur) return abs;
+    tail.push(basename(cur));
+    cur = parent;
+    try {
+      let real = realpathSync(cur);
+      for (let i: i64 = (tail.length as i64) - 1; i >= 0; i--) {
+        const part = tail[i as usize]!;
+        real = real.endsWith("/") ? real + part : real + "/" + part;
+      }
+      return real;
+    } catch (_e) {}
+  }
+}
+
 // Copies src to dest as Node's cpSync does: a directory only with recursive, merging into one
 // already there; over an existing file only with force, the default, errorOnExist throwing where
 // it is off; a link as a link, a relative target resolved against src's directory. A directory
@@ -151,8 +175,8 @@ export function cpSync(
   dest: string,
   options: CopySyncOptions = {},
 ): void throws IoError {
-  const from = resolve(src);
-  const to = resolve(dest);
+  const from = cpResolveReal(src);
+  const to = cpResolveReal(dest);
   if (from === to)
     throw cpError(
       "ERR_FS_CP_EINVAL",
@@ -182,6 +206,9 @@ export function cpSync(
       );
   }
   let visited = new Set<string>();
+  const destExisting = lstatSync(dest, { throwIfNoEntry: false });
+  if (destExisting !== undefined && destExisting.isDirectory())
+    visited.add(String(destExisting.dev) + ":" + String(destExisting.ino));
   copyEntry(
     src,
     dest,
@@ -227,7 +254,13 @@ function copyEntry(
       );
     visited.add(key);
     try {
-      if (d === undefined) mkdirSync(dest);
+      if (d === undefined) {
+        mkdirSync(dest);
+        const created = lstatSync(dest);
+        visited.add(String(created.dev) + ":" + String(created.ino));
+      } else {
+        visited.add(String(d.dev) + ":" + String(d.ino));
+      }
       for (const name of readdirSync(src))
         copyEntry(
           src + "/" + name,

@@ -13,13 +13,14 @@ import {
   readdirSync,
   readlinkSync,
   readSync,
+  realpathSync,
   statSync,
   symlinkSync,
   unlinkSync,
   utimesSync,
   writeSync,
 } from "std:fs";
-import { dirname, isAbsolute, matchesGlob, resolve } from "std:path";
+import { basename, dirname, isAbsolute, matchesGlob, resolve } from "std:path";
 
 export type ReadStreamOptions = {
   flags?: string;
@@ -197,9 +198,9 @@ async function* __fsReadChunks(box: shared<__FsReadBox>): AsyncGenerator<u8[]> {
         if (s.closed || s.fd < 0) return { fd: -1, pos: 0, size: 0 };
         let want = s.highWaterMark;
         if (s.end >= 0) {
-          const rem = s.end - s.pos + 1;
-          if (rem <= 0) return { fd: -1, pos: 0, size: 0 };
-          if (rem < want) want = rem;
+          if (s.pos > s.end) return { fd: -1, pos: 0, size: 0 };
+          const diff = s.end - s.pos;
+          if (diff < want - 1) want = diff + 1;
         }
         return { fd: s.fd, pos: s.pos, size: want };
       },
@@ -247,9 +248,13 @@ type __FsWriteBox = {
   lock: Lock<__FsWriteState>;
 };
 
-function __fsCloseWriteBox(box: Ref<shared<__FsWriteBox>>): void {
+function __fsCloseWriteBox(
+  box: Ref<shared<__FsWriteBox>>,
+  onlyAuto: boolean = false,
+): void {
   const fd = box.lock.update((s: Mut<__FsWriteState>): i64 => {
     if (s.closed) return -1;
+    if (onlyAuto && !s.autoClose) return -1;
     s.closed = true;
     const f = s.fd;
     s.fd = -1;
@@ -352,7 +357,13 @@ export class WriteStream {
     const fd = work.fd;
     const pos = work.pos;
     const bytes = work.bytes;
-    const wrote = await spawnBlocking(() => __fsWriteAll(fd, bytes, pos));
+    let wrote: i64 = 0;
+    try {
+      wrote = await spawnBlocking(() => __fsWriteAll(fd, bytes, pos));
+    } catch (e) {
+      __fsCloseWriteBox(this.#box, true);
+      throw e;
+    }
     this.#box.lock.update((s: Mut<__FsWriteState>) => {
       s.bytesWritten += wrote;
     });
@@ -419,14 +430,21 @@ export class WriteStream {
       const doFlush = finish.doFlush;
       const doClose = finish.doClose;
       await spawnBlocking(() => {
-        if (doFlush) fsyncSync(fd);
-        if (doClose) closeSync(fd);
+        try {
+          if (doFlush) fsyncSync(fd);
+        } finally {
+          if (doClose) closeSync(fd);
+        }
       });
     }
   }
 
+  __autoClose(): void {
+    __fsCloseWriteBox(this.#box, true);
+  }
+
   close(): void {
-    __fsCloseWriteBox(this.#box);
+    __fsCloseWriteBox(this.#box, false);
   }
 
   destroy(): void {
@@ -611,10 +629,15 @@ export class ReadStream {
     using _guard = new __FsReadAutoClose(this.#box.clone());
     const endDest = options.end ?? true;
     const stream = this.readable();
-    for await (const chunk of stream) {
-      await dest.write(chunk);
+    try {
+      for await (const chunk of stream) {
+        await dest.write(chunk);
+      }
+      if (endDest) await dest.end();
+    } catch (e) {
+      dest.__autoClose();
+      throw e;
     }
-    if (endDest) await dest.end();
   }
 
   close(): void {
@@ -702,15 +725,24 @@ export function createReadStream(
     if (options.flags !== undefined) flags = options.flags;
     if (options.mode !== undefined) mode = options.mode;
     if (options.autoClose !== undefined) autoClose = options.autoClose;
-    if (options.start !== undefined) start = options.start;
-    if (options.end !== undefined) end = options.end;
+    if (options.start !== undefined) {
+      if (options.start < 0)
+        throw __fsOutOfRange("start", ">= 0", options.start);
+      start = options.start;
+    }
+    if (options.end !== undefined) {
+      if (options.end < 0) throw __fsOutOfRange("end", ">= 0", options.end);
+      end = options.end;
+    }
     if (options.highWaterMark !== undefined)
       highWaterMark = options.highWaterMark;
     if (options.encoding !== undefined)
       encoding = __fsNormalizeEncoding(options.encoding);
-    if (options.fd !== undefined) givenFd = options.fd;
+    if (options.fd !== undefined) {
+      if (options.fd < 0) throw __fsOutOfRange("fd", ">= 0", options.fd);
+      givenFd = options.fd;
+    }
   }
-  if (start < 0) throw __fsOutOfRange("start", ">= 0", start);
   if (end >= 0 && end < start)
     throw __fsOutOfRange("start", "<= " + String(end), start);
   if (highWaterMark <= 0)
@@ -746,15 +778,21 @@ export function createWriteStream(
     if (options.flags !== undefined) flags = options.flags;
     if (options.mode !== undefined) mode = options.mode;
     if (options.autoClose !== undefined) autoClose = options.autoClose;
-    if (options.start !== undefined) start = options.start;
+    if (options.start !== undefined) {
+      if (options.start < 0)
+        throw __fsOutOfRange("start", ">= 0", options.start);
+      start = options.start;
+    }
     if (options.highWaterMark !== undefined)
       highWaterMark = options.highWaterMark;
     if (options.flush !== undefined) flush = options.flush;
     if (options.encoding !== undefined)
       encoding = __fsNormalizeEncoding(options.encoding);
-    if (options.fd !== undefined) givenFd = options.fd;
+    if (options.fd !== undefined) {
+      if (options.fd < 0) throw __fsOutOfRange("fd", ">= 0", options.fd);
+      givenFd = options.fd;
+    }
   }
-  if (start < -1) throw __fsOutOfRange("start", ">= 0", start);
   if (highWaterMark <= 0)
     throw __fsOutOfRange("highWaterMark", "> 0", highWaterMark);
   const fd = givenFd >= 0 ? givenFd : openSync(path, flags, mode);
@@ -878,7 +916,13 @@ function __fsCopyEntry(
       );
     visited.add(key);
     try {
-      if (d === undefined) mkdirSync(dest);
+      if (d === undefined) {
+        mkdirSync(dest);
+        const created = lstatSync(dest);
+        visited.add(String(created.dev) + ":" + String(created.ino));
+      } else {
+        visited.add(String(d.dev) + ":" + String(d.ino));
+      }
       for (const name of readdirSync(src))
         __fsCopyEntry(
           src + "/" + name,
@@ -938,13 +982,37 @@ function __fsCopyEntry(
 }
 
 @blocking
+function __fsResolveReal(path: string): string {
+  const abs = resolve(path);
+  try {
+    return realpathSync(abs);
+  } catch (_e) {}
+  let cur = abs;
+  let tail: string[] = [];
+  while (true) {
+    const parent = dirname(cur);
+    if (parent === cur) return abs;
+    tail.push(basename(cur));
+    cur = parent;
+    try {
+      let real = realpathSync(cur);
+      for (let i: i64 = (tail.length as i64) - 1; i >= 0; i--) {
+        const part = tail[i as usize]!;
+        real = real.endsWith("/") ? real + part : real + "/" + part;
+      }
+      return real;
+    } catch (_e) {}
+  }
+}
+
+@blocking
 function __fsCpRun(
   src: string,
   dest: string,
   options: CopyOptions = {},
 ): void throws IoError {
-  const from = resolve(src);
-  const to = resolve(dest);
+  const from = __fsResolveReal(src);
+  const to = __fsResolveReal(dest);
   if (from === to)
     throw __fsCpError(
       "ERR_FS_CP_EINVAL",
@@ -974,6 +1042,9 @@ function __fsCpRun(
       );
   }
   let visited = new Set<string>();
+  const destExisting = lstatSync(dest, { throwIfNoEntry: false });
+  if (destExisting !== undefined && destExisting.isDirectory())
+    visited.add(String(destExisting.dev) + ":" + String(destExisting.ino));
   __fsCopyEntry(
     src,
     dest,
