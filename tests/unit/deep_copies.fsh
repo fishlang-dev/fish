@@ -231,3 +231,57 @@ function main() {
   },
   { timeout: 120_000 },
 );
+
+test(
+  "W0025 warns on moved or closure-captured bindings without attaching a Ref<T> LSP quick fix",
+  () => {
+    const dir = scratch("fish-deepcopy-moved-");
+    try {
+      const file = join(dir, "app.fsh");
+      const src = `type Bag = { items: i64[] };
+
+function bagView(r: Ref<Bag>): Ref<Bag> { return r; }
+
+function takeOwned(xs: i64[]): i64[] {
+  return xs;
+}
+
+function movedBinding(r: Ref<Bag>): i64 {
+  const items = bagView(r).items;
+  return takeOwned(items).length as i64;
+}
+
+function capturedBinding(r: Ref<Bag>): () => i64 {
+  const items = bagView(r).items;
+  return () => items.length as i64;
+}
+
+function main() {
+  const b: Bag = { items: [1, 2] };
+  const f = capturedBinding(b);
+  console.log(movedBinding(b), f());
+}
+`;
+      write(file, src);
+      let open = new Map<string, string>();
+      open.set(file, src);
+      const res = diagnose(cachedSession(), file, src, open, undefined);
+      const ds = res.diagnostics.filter((x) => x.code === "W0025");
+      assert(
+        ds.length === 2,
+        `expected 2 W0025 diagnostics, got ${ds.length}`,
+      );
+      for (const d of ds) {
+        assert(
+          d.data === undefined,
+          `expected no Ref<T> quick fix for moved/captured binding at line ${d.range.start.line + 1}, got '${d.data?.title ?? ""}'`,
+        );
+      }
+    } catch (e) {
+      assert(false, `diagnose threw: ${(e as { message: string }).message}`);
+    } finally {
+      removed(dir);
+    }
+  },
+  { timeout: 120_000 },
+);

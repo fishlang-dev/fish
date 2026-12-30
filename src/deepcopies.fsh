@@ -74,6 +74,10 @@ export function deepCopies(
   tables: Ref<Tables>,
   compiled: Ref<InstanceId[]>,
 ): CompileError[] {
+  let captured = new Set<LocalId>();
+  let visitedClosures = new Set<InstanceId>();
+  for (const id of compiled)
+    collectCaptured(tables, id, visitedClosures, captured);
   let found = new Map<usize, Found>();
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
@@ -90,6 +94,7 @@ export function deepCopies(
     for (const c of p.candidates) {
       const fix: Fix | undefined =
         c.canBorrow &&
+        !captured.has(c.local) &&
         !p.disqualified.has(c.local) &&
         !tables.changed.has(c.local) &&
         spellable(c.shownType)
@@ -164,10 +169,41 @@ function visit(
   }
   if (n.of === "expr") {
     const e = n.node;
+    if (
+      i.consumes.has(e.id) ||
+      (i.moves !== undefined && i.moves!.has(e.start))
+    ) {
+      const consumed = rootOf(i, e);
+      if (consumed !== undefined) p.disqualified.add(consumed);
+    }
     const mutated = mutatedLocal(i, e);
     if (mutated !== undefined) p.disqualified.add(mutated);
   }
   forEachChild(n, (c) => visit(tables, i, p, c));
+}
+
+function collectCaptured(
+  tables: Ref<Tables>,
+  id: InstanceId,
+  visited: Mut<Set<InstanceId>>,
+  captured: Mut<Set<LocalId>>,
+): void {
+  if (visited.has(id)) return;
+  visited.add(id);
+  const i = tables.arenas.instanceOf(id);
+  if (i.retired === true) return;
+  if (i.captures !== undefined)
+    for (const from of i.captures.values())
+      if (from !== "this") captured.add(from);
+  if (i.envs !== undefined)
+    for (const e of i.envs.values()) for (const l of e.env) captured.add(l);
+  if (i.made !== undefined) {
+    const lists = [...i.made.values()];
+    for (const list of lists)
+      for (const e of list) for (const l of e.env) captured.add(l);
+  }
+  if (i.inner !== undefined)
+    for (const c of i.inner) collectCaptured(tables, c, visited, captured);
 }
 
 function declared(
