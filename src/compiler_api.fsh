@@ -262,12 +262,13 @@ export function makeSpan(
     targetFile = displayFileName(resolved.file);
     targetSrc = resolved.src;
     sOffset = resolved.offset;
+    const len: usize = end > start ? end - start : 0;
     const resolvedEnd = sourceOf(src, file, end, sources);
     eOffset =
       resolvedEnd.file === resolved.file
         ? resolvedEnd.offset
-        : sOffset <= targetSrc.length
-          ? sOffset
+        : sOffset + len <= targetSrc.length
+          ? sOffset + len
           : targetSrc.length;
   }
 
@@ -1041,11 +1042,15 @@ function findVariableType(
   name: string,
   start: usize,
 ): InternalType | undefined {
-  // Top-level `const` declarations are compiled as `comptime: "const"` bodies.
+  // Top-level `const` declarations are compiled as `comptime: "const"` bodies named `const <name>`.
   for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
     const inst = arenas.instanceOf(i as InstanceId);
     const body = arenas.bodyOf(inst.body);
-    if (body.comptime === "const" && cleanName(body.name) === name) {
+    if (body.comptime !== "const") continue;
+    const rawName = body.name.startsWith("const ")
+      ? body.name.slice("const ".length as i64)
+      : body.name;
+    if (cleanName(rawName) === name && body.start === start) {
       return inst.returns;
     }
   }
@@ -1697,16 +1702,17 @@ function inspectInternal(
     };
   } catch (e) {
     if (e instanceof CompileError) {
-      const sources: Ref<Source[]> = e.sources;
       if (e.errors.length > 0) {
         for (const x of e.errors) {
+          const xSources: Ref<Source[]> =
+            x.sources.length > 0 ? x.sources : e.sources;
           diagnostics.push(
-            projectDiagnostic(displayFile, source, x, "error", lines, sources),
+            projectDiagnostic(displayFile, source, x, "error", lines, xSources),
           );
         }
       } else {
         diagnostics.push(
-          projectDiagnostic(displayFile, source, e, "error", lines, sources),
+          projectDiagnostic(displayFile, source, e, "error", lines, e.sources),
         );
       }
     } else {

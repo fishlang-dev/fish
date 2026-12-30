@@ -106,6 +106,7 @@ test("inspectSource extracts functions, classes, interfaces, types, enums, varia
     "}",
     "",
     "export const ORIGIN_X: i64 = 0;",
+    "export const INFERRED = 42;",
     "",
     "export function greet(name: string): string {",
     "  return `hi ${name}`;",
@@ -160,6 +161,12 @@ test("inspectSource extracts functions, classes, interfaces, types, enums, varia
   assert(originSym !== undefined, "ORIGIN_X variable symbol");
   assert(originSym!.exported, "ORIGIN_X exported");
   same(originSym!.type.display, "i64", "ORIGIN_X display");
+
+  const inferredSym = findSymbol(view.symbols, "INFERRED", "variable");
+  assert(inferredSym !== undefined, "INFERRED unannotated const symbol");
+  assert(inferredSym!.exported, "INFERRED exported");
+  same(inferredSym!.type.kind, "primitive", "INFERRED primitive kind");
+  same(inferredSym!.type.display, "i64", "INFERRED resolved to i64");
 
   const greetSym = findSymbol(view.symbols, "greet", "function");
   assert(greetSym !== undefined, "greet function symbol");
