@@ -92,7 +92,7 @@ function main() {
   console.log(x.xs.join(","));
 }
 // case: assigning_in_a_dead_branch_refused
-// stdout: string
+// expect: string
 type G = { n: i64; s: string };
 function go(v: Mut<{ a: { w: G | string } | i64 }>): void {
   if (typeof v.a === "number") return;
