@@ -774,7 +774,18 @@ const BUILTINS = new Map<string, Equivalent>([
       "std:timers/promises, for setTimeout and setInterval with a value and a signal",
     ),
   ],
-  ["dns/promises", STD("std:dns/promises, for lookup with family and all")],
+  [
+    "dns",
+    STD(
+      "std:dns, for lookup, resolve4, resolve6, resolveMx, resolveTxt, resolveSrv, resolveCname, getServers, setServers and Resolver",
+    ),
+  ],
+  [
+    "dns/promises",
+    STD(
+      "std:dns/promises, for lookup, resolve4, resolve6, resolveMx, resolveTxt, resolveSrv, resolveCname, getServers, setServers and Resolver",
+    ),
+  ],
   [
     "http",
     STD(

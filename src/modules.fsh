@@ -4863,6 +4863,10 @@ const OPTION_LINKS = new Map<string, OptionLink>([
     },
   ],
   [
+    "std:dns lookup",
+    { option: "all", target: "lookupAll", gives: "one address or all of them" },
+  ],
+  [
     "std:dns/promises lookup",
     { option: "all", target: "lookupAll", gives: "one address or all of them" },
   ],
