@@ -700,6 +700,9 @@ export const STD_MODULES: Record<string, string> = {
   // Signed single-binary self-updater, imported as std:updater: manifest checking, Ed25519
   // signature verification and atomic replacement of process.execPath.
   updater: readText("src/std/modules/updater.fsh"),
+  // Admin UI derived from table types, imported as std:admin: list, create, edit and delete
+  // pages over any std:db Database, gated by auth, roles and CSRF tokens.
+  admin: readText("src/std/modules/admin.fsh"),
   // Live snapshot of active async tasks, imported as std:inspect.
   inspect: readText("src/std/modules/inspect.fsh"),
   // Deterministic simulation controls, imported as std:sim. Active when FISH_SIM_SEED is set.
@@ -846,6 +849,7 @@ export const STD_ONLY = new Set<string>([
   "wasm",
   "worker",
   "updater",
+  "admin",
 ]);
 
 // Exports of a std module that Node's module of the same name lacks, as `<module>.<name>`: only
