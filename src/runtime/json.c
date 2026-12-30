@@ -1332,9 +1332,11 @@ int32_t fsh_rt_json_end(fsh_json_in *r) {
 // but not a positive integer.
 int64_t fsh_rt_json_peek_version(fsh_json_in *r) {
   int64_t mark[3];
+  int64_t saved_lost = r->lost;
   fsh_rt_json_save(r, mark);
   if (fsh_rt_json_peek(r) != '{') {
     fsh_rt_json_restore(r, mark);
+    r->lost = saved_lost;
     return -1;
   }
   char *saved_err = r->error;
@@ -1367,13 +1369,20 @@ int64_t fsh_rt_json_peek_version(fsh_json_in *r) {
       int32_t is_ver = fsh_rt_json_same(key, "__v", 3);
       fsh_rt_str_release(key);
       if (is_ver) {
+        int64_t val_mark[3];
+        fsh_rt_json_save(r, val_mark);
         __int128 val = 0;
         if (!fsh_rt_json_int(r, &val, 64, 1, "version") || val < 1) {
           found = -2;
-        } else {
+          fsh_rt_json_restore(r, val_mark);
+          if (!fsh_rt_json_skip(r)) {
+            found = -1;
+            break;
+          }
+        } else if (found != -2) {
           found = (int64_t)val;
         }
-        break;
+        continue;
       }
       if (!fsh_rt_json_skip(r)) {
         found = -1;
@@ -1388,10 +1397,12 @@ int64_t fsh_rt_json_peek_version(fsh_json_in *r) {
   r->weak = saved_weak;
   r->settled = saved_settled;
   fsh_rt_json_restore(r, mark);
+  r->lost = saved_lost;
   return found;
 }
 
 int32_t fsh_rt_json_version_error(fsh_json_in *r, int64_t found, int64_t expected) {
+  if (r->quiet) return 0;
   char *message = fsh_json_message(128);
   if (found == -2) {
     snprintf(message, 128, "Invalid version tag '__v': expected a positive integer");

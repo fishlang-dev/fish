@@ -4823,7 +4823,18 @@ class Checker
       }
       const made = this.instancing().instanceOf(b, bindings);
       migInstanceId = made.id;
-      this.checkBody(migInstanceId);
+      try {
+        this.checkBody(migInstanceId);
+      } catch (e) {
+        if (e instanceof CompileError && e.code === "E0602")
+          throw new CompileError(
+            "E1104",
+            `'@version(${n})' on '${entry.name}': migration '${migrateName}' cannot throw`,
+            migStart,
+            migEnd,
+          );
+        throw e;
+      }
     }
     let steps: VersionStep[] = prevInfo.steps.map((s) => ({ ...s }));
     const lastIdx = (steps.length - 1) as usize;
@@ -4914,6 +4925,32 @@ class Checker
     }
     let visiting = new TypeSet<Type>();
     for (const t of orderedTypes) this.buildVersionChain(t, byType, visiting);
+  }
+
+  // Ensures no versioned migration function inferred a `throws` clause while its body was checked.
+  /** @throws {CompileError} */
+  private verifyVersionedMigrations(this: Mut<this>): void {
+    if (this.tables.versionedTypes.size === 0) return;
+    for (const info of this.tables.versionedTypes.values()) {
+      for (const step of info.steps) {
+        if (step.migrate === undefined) continue;
+        const inst = this.tables.arenas.instanceOf(step.migrate);
+        const b = bodyOf(this.tables.arenas, inst);
+        const threwInBody =
+          inst.throws !== undefined ||
+          this.errors.some(
+            (e) => e.code === "E0602" && e.start >= b.start && e.end <= b.end,
+          );
+        if (threwInBody) {
+          throw new CompileError(
+            "E1104",
+            `'@version(${info.version})' on '${info.name}': migration '${b.name}' cannot throw`,
+            b.start,
+            b.end,
+          );
+        }
+      }
+    }
   }
 
   /** @throws {CompileError} */
@@ -5068,6 +5105,7 @@ class Checker
     }
     if (this.errors.length === 0) this.moduleValues();
     this.drain();
+    this.verifyVersionedMigrations();
     if (this.tables.moduleValues.length > 0) this.handedMembers();
     stopAfter(this.tables.session, "moves");
     // What follows reads every body's results.

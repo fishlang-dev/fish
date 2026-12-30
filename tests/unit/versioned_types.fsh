@@ -152,6 +152,21 @@ function main() {
   } catch (e) {
     console.log(e.message.includes("Invalid version tag '__v'"));
   }
+
+  // Duplicate "__v" keys: later invalid or future version must not be ignored.
+  try {
+    const _dupFuture = JSON.parse<UserV3>('{"__v":1,"name":"Dup","__v":99}');
+    console.log("unexpected success");
+  } catch (e) {
+    console.log(e.message.includes("Unsupported record version 99"));
+  }
+
+  try {
+    const _dupBad = JSON.parse<UserV3>('{"__v":1,"name":"Dup","__v":"bad"}');
+    console.log("unexpected success");
+  } catch (e) {
+    console.log(e.message.includes("Invalid version tag '__v'"));
+  }
 }
 `,
   );
@@ -169,9 +184,69 @@ function main() {
       "true",
       "true",
       "true",
+      "true",
+      "true",
       "",
     ].join("\n"),
     "chain_v1_v2_v3 stdout",
+  );
+});
+
+test("union scoring, empty versioned object, and nested __v field", () => {
+  const out = runProgram(
+    "union_and_edge_cases",
+    `
+@version(1)
+type EmptyV1 = {};
+
+@version(2, upgradeEmpty)
+type EmptyV2 = { tag: string };
+
+function upgradeEmpty(_old: EmptyV1): EmptyV2 {
+  return { tag: "upgraded" };
+}
+
+@version(1)
+type ItemV1 = { name: string };
+
+@version(2, upgradeItem)
+type ItemV2 = { name: string; count: i64 };
+
+function upgradeItem(old: ItemV1): ItemV2 {
+  return { name: old.name, count: 1 };
+}
+
+type Other = { code: i64 };
+
+function main() {
+  try {
+    const e1 = JSON.parse<EmptyV2>("{}");
+    console.log(e1.tag);
+
+    // Union parsing with versioned type when "__v" appears after other fields or is absent.
+    const u1 = JSON.parse<ItemV2 | Other>('{"name":"x","__v":1}');
+    console.log("name" in u1 ? u1.name + ":" + String(u1.count) : "other");
+
+    const u2 = JSON.parse<ItemV2 | Other>('{"code":42}');
+    console.log("code" in u2 ? String(u2.code) : "item");
+
+    // Nested object containing its own "__v" must not confuse outer version peeking.
+    const u3 = JSON.parse<ItemV2>('{"meta":{"__v":99},"name":"nested","__v":1}');
+    console.log(u3.name, u3.count);
+
+    // Future version on first union member falls through cleanly to matching second member.
+    const u4 = JSON.parse<ItemV2 | Other>('{"__v":99,"code":7}');
+    console.log("code" in u4 ? String(u4.code) : "item");
+  } catch (e) {
+    assert(false, e.message);
+  }
+}
+`,
+  );
+  same(
+    out,
+    ["upgraded", "x:1", "42", "nested 1", "7", ""].join("\n"),
+    "union_and_edge_cases stdout",
   );
 });
 
@@ -440,5 +515,20 @@ class PlainClass {
 function main() {}
 `,
     "requires '@derive(Json)'",
+  );
+  expectError(
+    "inferred_throwing_migrate",
+    `
+@version(1)
+type V1 = { a: string };
+@version(2, badThrow)
+type V2 = { a: string; b: i64 };
+function badThrow(old: V1): V2 {
+  if (old.a === "") throw new Error("empty");
+  return { a: old.a, b: 1 };
+}
+function main() {}
+`,
+    "cannot throw",
   );
 });
