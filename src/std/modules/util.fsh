@@ -778,3 +778,734 @@ export function styleText(
   }
   return open + inner + close;
 }
+
+// Glob matching for NODE_DEBUG patterns: case-insensitive, '*' matches zero or more characters.
+function debugPatternMatches(pattern: string, section: string): boolean {
+  const p = pattern.toLowerCase();
+  const s = section.toLowerCase();
+  const pn = size(p);
+  const sn = size(s);
+  if (pn === 0) return false;
+  let pi: i64 = 0;
+  let si: i64 = 0;
+  let star: i64 = -1;
+  let matchSi: i64 = 0;
+  while (si < sn) {
+    if (pi < pn && p.charAt(pi) === "*") {
+      star = pi;
+      matchSi = si;
+      pi += 1;
+    } else if (pi < pn && p.charAt(pi) === s.charAt(si)) {
+      pi += 1;
+      si += 1;
+    } else if (star >= 0) {
+      pi = star + 1;
+      matchSi += 1;
+      si = matchSi;
+    } else {
+      return false;
+    }
+  }
+  while (pi < pn && p.charAt(pi) === "*") pi += 1;
+  return pi === pn;
+}
+
+function debugSectionEnabled(section: string): boolean {
+  const raw = envText("NODE_DEBUG");
+  if (raw === "") return false;
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (trimmed !== "" && debugPatternMatches(trimmed, section)) return true;
+  }
+  return false;
+}
+
+function formatDebugMessage(msg: string, args: Ref<string[]>): string {
+  if (args.length === 0) return msg;
+  let out = "";
+  let argIndex: usize = 0;
+  const n = size(msg);
+  let i: i64 = 0;
+  while (i < n) {
+    const ch = msg.charAt(i);
+    if (ch === "%" && i + 1 < n) {
+      const next = msg.charAt(i + 1);
+      if (next === "%") {
+        out += "%";
+        i += 2;
+        continue;
+      }
+      if (next === "s" && argIndex < args.length) {
+        out += args[argIndex];
+        argIndex += 1;
+        i += 2;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  while (argIndex < args.length) {
+    out += " " + args[argIndex];
+    argIndex += 1;
+  }
+  return out;
+}
+
+// A section logger returned by debuglog(). Writes "SECTION PID: message\n" to stderr when
+// enabled by NODE_DEBUG, and is a no-op when disabled.
+export class DebugLogger {
+  readonly section: string;
+  readonly enabled: boolean;
+
+  constructor(section: string, enabled: boolean) {
+    this.section = section;
+    this.enabled = enabled;
+  }
+
+  log(msg: string, ...args: string[]): void {
+    if (!this.enabled) return;
+    const text = formatDebugMessage(msg, args);
+    process.stderr.write(
+      this.section + " " + String(process.pid) + ": " + text + "\n",
+    );
+  }
+}
+
+// Node's util.debuglog: returns a logger enabled when section matches a comma-separated pattern
+// in NODE_DEBUG (case-insensitive, supporting '*' wildcards).
+export function debuglog(section: string): DebugLogger {
+  const upper = section.toUpperCase();
+  return new DebugLogger(upper, debugSectionEnabled(upper));
+}
+
+const DEPRECATED_CODES = lazy(
+  () => new Lock<Set<string>>(new Set<string>()),
+);
+
+function emitDeprecationOnce(
+  warned: Ref<shared<{ done: Atomic<boolean> }>>,
+  msg: string,
+  code?: string,
+): void {
+  if (warned.done.exchange(true)) return;
+  if (code !== undefined && code !== "") {
+    const first = DEPRECATED_CODES.update((seen): boolean => {
+      if (seen.has(code)) return false;
+      seen.add(code);
+      return true;
+    });
+    if (!first) return;
+    process.stderr.write("[" + code + "] DeprecationWarning: " + msg + "\n");
+    return;
+  }
+  process.stderr.write("DeprecationWarning: " + msg + "\n");
+}
+
+// Node's util.deprecate for zero-argument functions returning a value: writes a DeprecationWarning
+// to stderr once per wrapped function (and once per deprecation code), then calls fn.
+export function deprecate<R>(
+  fn: () => R,
+  msg: string,
+  code?: string,
+): () => R {
+  const warned = shared({ done: new Atomic<boolean>(false) });
+  return (): R => {
+    emitDeprecationOnce(warned, msg, code);
+    return fn();
+  };
+}
+
+// Node's util.deprecate for zero-argument void functions.
+export function deprecateVoid(
+  fn: () => void,
+  msg: string,
+  code?: string,
+): () => void {
+  const warned = shared({ done: new Atomic<boolean>(false) });
+  return (): void => {
+    emitDeprecationOnce(warned, msg, code);
+    fn();
+  };
+}
+
+// Node's util.deprecate for one-argument functions.
+export function deprecate1<A, R>(
+  fn: (a: A) => R,
+  msg: string,
+  code?: string,
+): (a: A) => R {
+  const warned = shared({ done: new Atomic<boolean>(false) });
+  return (a: A): R => {
+    emitDeprecationOnce(warned, msg, code);
+    return fn(a);
+  };
+}
+
+// Node's util.deprecate for two-argument functions.
+export function deprecate2<A, B, R>(
+  fn: (a: A, b: B) => R,
+  msg: string,
+  code?: string,
+): (a: A, b: B) => R {
+  const warned = shared({ done: new Atomic<boolean>(false) });
+  return (a: A, b: B): R => {
+    emitDeprecationOnce(warned, msg, code);
+    return fn(a, b);
+  };
+}
+
+// Node's util.deprecate for three-argument functions.
+export function deprecate3<A, B, C, R>(
+  fn: (a: A, b: B, c: C) => R,
+  msg: string,
+  code?: string,
+): (a: A, b: B, c: C) => R {
+  const warned = shared({ done: new Atomic<boolean>(false) });
+  return (a: A, b: B, c: C): R => {
+    emitDeprecationOnce(warned, msg, code);
+    return fn(a, b, c);
+  };
+}
+
+declare function fsh_rt_errno_name(index: i64): Ptr<u8>;
+declare function fsh_rt_errno_number(index: i64): i64;
+declare function fsh_rt_errno_words(
+  number: i64,
+  code: MutPtr<u8>,
+  codeSize: i64,
+  text: MutPtr<u8>,
+  textSize: i64,
+): void;
+
+// Libuv / Node.js descriptions for POSIX errno names.
+const SYSTEM_ERROR_MESSAGES: Record<string, string> = {
+  E2BIG: "argument list too long",
+  EACCES: "permission denied",
+  EADDRINUSE: "address already in use",
+  EADDRNOTAVAIL: "address not available",
+  EAFNOSUPPORT: "address family not supported",
+  EAGAIN: "resource temporarily unavailable",
+  EALREADY: "connection already in progress",
+  EBADF: "bad file descriptor",
+  EBADMSG: "bad message",
+  EBUSY: "resource busy or locked",
+  ECANCELED: "operation canceled",
+  ECHILD: "no child processes",
+  ECONNABORTED: "software caused connection abort",
+  ECONNREFUSED: "connection refused",
+  ECONNRESET: "connection reset by peer",
+  EDEADLK: "resource deadlock avoided",
+  EDESTADDRREQ: "destination address required",
+  EDOM: "numerical argument out of domain",
+  EDQUOT: "disk quota exceeded",
+  EEXIST: "file already exists",
+  EFAULT: "bad address in system call argument",
+  EFBIG: "file too large",
+  EHOSTUNREACH: "host is unreachable",
+  EIDRM: "identifier removed",
+  EILSEQ: "illegal byte sequence",
+  EINPROGRESS: "operation now in progress",
+  EINTR: "interrupted system call",
+  EINVAL: "invalid argument",
+  EIO: "i/o error",
+  EISCONN: "socket is already connected",
+  EISDIR: "illegal operation on a directory",
+  ELOOP: "too many symbolic links encountered",
+  EMFILE: "too many open files",
+  EMLINK: "too many links",
+  EMSGSIZE: "message too long",
+  EMULTIHOP: "multihop attempted",
+  ENAMETOOLONG: "name too long",
+  ENETDOWN: "network is down",
+  ENETRESET: "network dropped connection on reset",
+  ENETUNREACH: "network is unreachable",
+  ENFILE: "file table overflow",
+  ENOBUFS: "no buffer space available",
+  ENODATA: "no data available",
+  ENODEV: "no such device",
+  ENOENT: "no such file or directory",
+  ENOEXEC: "exec format error",
+  ENOLCK: "no locks available",
+  ENOLINK: "link has been severed",
+  ENOMEM: "not enough memory",
+  ENOMSG: "no message of desired type",
+  ENOPROTOOPT: "protocol not available",
+  ENOSPC: "no space left on device",
+  ENOSR: "out of streams resources",
+  ENOSTR: "device not a stream",
+  ENOSYS: "function not implemented",
+  ENOTCONN: "socket is not connected",
+  ENOTDIR: "not a directory",
+  ENOTEMPTY: "directory not empty",
+  ENOTSOCK: "socket operation on non-socket",
+  ENOTSUP: "operation not supported on socket",
+  ENOTTY: "inappropriate ioctl for device",
+  ENXIO: "no such device or address",
+  EOPNOTSUPP: "operation not supported on socket",
+  EOVERFLOW: "value too large for defined data type",
+  EPERM: "operation not permitted",
+  EPIPE: "broken pipe",
+  EPROTO: "protocol error",
+  EPROTONOSUPPORT: "protocol not supported",
+  EPROTOTYPE: "protocol wrong type for socket",
+  ERANGE: "result too large",
+  EROFS: "read-only file system",
+  ESPIPE: "invalid seek",
+  ESRCH: "no such process",
+  ESTALE: "stale file handle",
+  ETIME: "timer expired",
+  ETIMEDOUT: "connection timed out",
+  ETXTBSY: "text file is busy",
+  EWOULDBLOCK: "resource temporarily unavailable",
+  EXDEV: "cross-device link not permitted",
+};
+
+function systemErrorMessageFor(name: string, positiveErrno: i64): string {
+  const known = SYSTEM_ERROR_MESSAGES[name];
+  if (known !== null) return known;
+  let code: u8[] = new Array(32).fill(0 as u8);
+  let text: u8[] = new Array(200).fill(0 as u8);
+  unsafe {
+    fsh_rt_errno_words(
+      positiveErrno,
+      mutPtrOf(code[0]),
+      32,
+      mutPtrOf(text[0]),
+      200,
+    );
+  }
+  return unsafe { fromCString(ptrOf(text[0])) };
+}
+
+// Node's util.getSystemErrorMap(): maps each negative POSIX errno on this platform to [name, message].
+export function getSystemErrorMap(): Map<i64, [string, string]> {
+  let out = new Map<i64, [string, string]>();
+  for (let i: i64 = 0; unsafe { !fsh_rt_errno_name(i).isNull() }; i++) {
+    const name = unsafe { fromCString(fsh_rt_errno_name(i)) };
+    const num = unsafe { fsh_rt_errno_number(i) };
+    const neg = -num;
+    if (!out.has(neg)) {
+      out.set(neg, [name, systemErrorMessageFor(name, num)]);
+    }
+  }
+  return out;
+}
+
+// Node's util.getSystemErrorName(err): returns the string name for a negative numeric system error code.
+export function getSystemErrorName(err: i64): string throws RangeError {
+  if (err >= 0) {
+    throw new RangeError(
+      'The value of "err" is out of range. It must be a negative integer. Received ' +
+        String(err),
+    );
+  }
+  const map = getSystemErrorMap();
+  const entry = map.get(err);
+  if (entry !== undefined) return entry[0];
+  return "Unknown system error " + String(err);
+}
+
+// Node's util.getSystemErrorMessage(err): returns the description for a negative numeric system error code.
+export function getSystemErrorMessage(err: i64): string throws RangeError {
+  if (err >= 0) {
+    throw new RangeError(
+      'The value of "err" is out of range. It must be a negative integer. Received ' +
+        String(err),
+    );
+  }
+  const map = getSystemErrorMap();
+  const entry = map.get(err);
+  if (entry !== undefined) return entry[1];
+  return "Unknown system error " + String(err);
+}
+
+// Node's util.parseEnv: parses .env content into a Record<string, string>.
+// Supports KEY=VALUE, optional leading `export `, single/double/backtick quoted values,
+// multiline quoted values, double-quote escapes (\n, \r, \t, \", \\), inline # comments
+// on unquoted values, blank lines, and CRLF line endings.
+export function parseEnv(content: string): Record<string, string> {
+  const s = content.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  const len = size(s);
+  let out: Record<string, string> = {};
+  let i: i64 = 0;
+
+  while (i < len) {
+    // Skip leading blank lines and horizontal whitespace.
+    while (i < len) {
+      const c = s.charAt(i);
+      if (c === " " || c === "\t" || c === "\n") i += 1;
+      else break;
+    }
+    if (i >= len) break;
+
+    // Skip full-line comments.
+    if (s.charAt(i) === "#") {
+      while (i < len && s.charAt(i) !== "\n") i += 1;
+      continue;
+    }
+
+    // Optional `export ` prefix (only when followed by space or tab, so `export=1` stays a key).
+    if (
+      i + 7 <= len &&
+      s.slice(i, i + 6) === "export" &&
+      (s.charAt(i + 6) === " " || s.charAt(i + 6) === "\t")
+    ) {
+      i += 6;
+      while (i < len && (s.charAt(i) === " " || s.charAt(i) === "\t")) i += 1;
+    }
+
+    // Read key up to '=' or '\n'.
+    const keyStart = i;
+    while (i < len && s.charAt(i) !== "=" && s.charAt(i) !== "\n") i += 1;
+    if (i >= len || s.charAt(i) !== "=") {
+      // Line without '=': ignore.
+      if (i < len) i += 1;
+      continue;
+    }
+    const key = s.slice(keyStart, i).trim();
+    i += 1; // skip '='
+    if (key === "") {
+      while (i < len && s.charAt(i) !== "\n") i += 1;
+      continue;
+    }
+
+    // Skip horizontal whitespace after '='.
+    while (i < len && (s.charAt(i) === " " || s.charAt(i) === "\t")) i += 1;
+
+    let value = "";
+    if (i >= len || s.charAt(i) === "\n") {
+      value = "";
+    } else {
+      const first = s.charAt(i);
+      if (first === '"' || first === "'" || first === "`") {
+        const quote = first;
+        i += 1;
+        while (i < len) {
+          const ch = s.charAt(i);
+          if (quote === '"' && ch === "\\" && i + 1 < len) {
+            const next = s.charAt(i + 1);
+            if (next === "n") value += "\n";
+            else if (next === "r") value += "\r";
+            else if (next === "t") value += "\t";
+            else if (next === '"') value += '"';
+            else if (next === "\\") value += "\\";
+            else value += "\\" + next;
+            i += 2;
+            continue;
+          }
+          if (ch === quote) {
+            i += 1;
+            break;
+          }
+          value += ch;
+          i += 1;
+        }
+        // Skip any trailing whitespace or comment on the line after the closing quote.
+        while (i < len && s.charAt(i) !== "\n") i += 1;
+      } else {
+        const valStart = i;
+        while (i < len && s.charAt(i) !== "\n" && s.charAt(i) !== "#") i += 1;
+        value = s.slice(valStart, i).trim();
+        while (i < len && s.charAt(i) !== "\n") i += 1;
+      }
+    }
+    out[key] = value;
+  }
+
+  return out;
+}
+
+// WHATWG MIME Sniffing Standard character predicates.
+function isHttpWhitespace(code: i64): boolean {
+  return code === 0x09 || code === 0x0a || code === 0x0d || code === 0x20;
+}
+
+function isHttpTokenCodePoint(code: i64): boolean {
+  if (code >= 0x30 && code <= 0x39) return true; // 0-9
+  if (code >= 0x41 && code <= 0x5a) return true; // A-Z
+  if (code >= 0x61 && code <= 0x7a) return true; // a-z
+  return (
+    code === 0x21 || // !
+    code === 0x23 || // #
+    code === 0x24 || // $
+    code === 0x25 || // %
+    code === 0x26 || // &
+    code === 0x27 || // '
+    code === 0x2a || // *
+    code === 0x2b || // +
+    code === 0x2d || // -
+    code === 0x2e || // .
+    code === 0x5e || // ^
+    code === 0x5f || // _
+    code === 0x60 || // `
+    code === 0x7c || // |
+    code === 0x7e // ~
+  );
+}
+
+function isHttpQuotedStringTokenCodePoint(code: i64): boolean {
+  return (
+    code === 0x09 ||
+    (code >= 0x20 && code <= 0x7e) ||
+    (code >= 0x80 && code <= 0xff)
+  );
+}
+
+function isValidHttpToken(s: string): boolean {
+  const n = size(s);
+  if (n === 0) return false;
+  for (let i: i64 = 0; i < n; i++) {
+    if (!isHttpTokenCodePoint(s.charCodeAt(i as usize) as i64)) return false;
+  }
+  return true;
+}
+
+function isValidHttpQuotedValue(s: string): boolean {
+  const n = size(s);
+  for (let i: i64 = 0; i < n; i++) {
+    if (!isHttpQuotedStringTokenCodePoint(s.charCodeAt(i as usize) as i64))
+      return false;
+  }
+  return true;
+}
+
+function trimHttpWhitespace(s: string): string {
+  const n = size(s);
+  let start: i64 = 0;
+  let end: i64 = n;
+  while (start < end && isHttpWhitespace(s.charCodeAt(start as usize) as i64))
+    start += 1;
+  while (
+    end > start &&
+    isHttpWhitespace(s.charCodeAt((end - 1) as usize) as i64)
+  )
+    end -= 1;
+  return s.slice(start, end);
+}
+
+function trimTrailingHttpWhitespace(s: string): string {
+  let end = size(s);
+  while (end > 0 && isHttpWhitespace(s.charCodeAt((end - 1) as usize) as i64))
+    end -= 1;
+  return s.slice(0, end);
+}
+
+function serializeMimeParamValue(value: string): string {
+  if (value !== "" && isValidHttpToken(value)) return value;
+  let out = '"';
+  const n = size(value);
+  for (let i: i64 = 0; i < n; i++) {
+    const ch = value.charAt(i);
+    if (ch === "\\" || ch === '"') out += "\\";
+    out += ch;
+  }
+  return out + '"';
+}
+
+// WHATWG MIME Sniffing Standard MIMEParams map.
+export class MIMEParams {
+  #entries: Lock<Map<string, string>>;
+
+  constructor() {
+    this.#entries = new Lock<Map<string, string>>(new Map<string, string>());
+  }
+
+  get(name: string): string | null {
+    return this.#entries.update((m): string | null => m.get(name) ?? null);
+  }
+
+  has(name: string): boolean {
+    return this.#entries.update((m): boolean => m.has(name));
+  }
+
+  delete(name: string): void {
+    this.#entries.update((m): void => {
+      m.delete(name);
+    });
+  }
+
+  set(name: string, value: string): void throws TypeError {
+    if (!isValidHttpToken(name)) {
+      throw new TypeError(
+        'The MIME syntax for a parameter name in "' + name + '" is invalid',
+      );
+    }
+    if (!isValidHttpQuotedValue(value)) {
+      throw new TypeError(
+        'The MIME syntax for a parameter value in "' + value + '" is invalid',
+      );
+    }
+    this.#entries.update((m): void => {
+      m.set(name, value);
+    });
+  }
+
+  keys(): string[] {
+    return this.#entries.update((m): string[] => {
+      let out: string[] = [];
+      for (const [k, _v] of m) out.push(k);
+      return out;
+    });
+  }
+
+  values(): string[] {
+    return this.#entries.update((m): string[] => {
+      let out: string[] = [];
+      for (const [_k, v] of m) out.push(v);
+      return out;
+    });
+  }
+
+  entries(): [string, string][] {
+    return this.#entries.update((m): [string, string][] => {
+      let out: [string, string][] = [];
+      for (const [k, v] of m) out.push([k, v]);
+      return out;
+    });
+  }
+
+  *[Symbol.iterator](): Generator<[string, string]> {
+    for (const [k, v] of this.entries()) yield [k, v];
+  }
+
+  toString(): string {
+    let parts: string[] = [];
+    for (const [k, v] of this.entries()) {
+      parts.push(k + "=" + serializeMimeParamValue(v));
+    }
+    return parts.join(";");
+  }
+}
+
+// WHATWG MIME Sniffing Standard MIMEType.
+export class MIMEType {
+  #type: string;
+  #subtype: string;
+  readonly params: MIMEParams;
+
+  constructor(input: string) throws TypeError {
+    const trimmed = trimHttpWhitespace(input);
+    const len = size(trimmed);
+    let i: i64 = 0;
+
+    // Parse type up to '/'.
+    const typeStart = i;
+    while (i < len && trimmed.charAt(i) !== "/") i += 1;
+    const rawType = trimmed.slice(typeStart, i);
+    if (!isValidHttpToken(rawType) || i >= len) {
+      throw new TypeError('Invalid MIME type "' + input + '"');
+    }
+    i += 1; // skip '/'
+
+    // Parse subtype up to ';'.
+    const subtypeStart = i;
+    while (i < len && trimmed.charAt(i) !== ";") i += 1;
+    const rawSubtype = trimTrailingHttpWhitespace(
+      trimmed.slice(subtypeStart, i),
+    );
+    if (!isValidHttpToken(rawSubtype)) {
+      throw new TypeError('Invalid MIME type "' + input + '"');
+    }
+
+    const params = new MIMEParams();
+    while (i < len) {
+      // Advance past ';'.
+      i += 1;
+      // Skip leading HTTP whitespace.
+      while (i < len && isHttpWhitespace(trimmed.charCodeAt(i as usize) as i64))
+        i += 1;
+      const nameStart = i;
+      while (
+        i < len &&
+        trimmed.charAt(i) !== ";" &&
+        trimmed.charAt(i) !== "="
+      ) {
+        i += 1;
+      }
+      const paramName = trimmed.slice(nameStart, i).toLowerCase();
+      if (i < len && trimmed.charAt(i) === ";") continue;
+      if (i >= len) break;
+      i += 1; // skip '='
+
+      let paramValue = "";
+      if (i < len && trimmed.charAt(i) === '"') {
+        // HTTP quoted string.
+        i += 1;
+        while (i < len) {
+          const ch = trimmed.charAt(i);
+          if (ch === '"') {
+            i += 1;
+            break;
+          }
+          if (ch === "\\") {
+            i += 1;
+            if (i >= len) {
+              paramValue += "\\";
+              break;
+            }
+            paramValue += trimmed.charAt(i);
+            i += 1;
+            continue;
+          }
+          paramValue += ch;
+          i += 1;
+        }
+        // Skip anything after the closing quote up to the next ';'.
+        while (i < len && trimmed.charAt(i) !== ";") i += 1;
+      } else {
+        const valStart = i;
+        while (i < len && trimmed.charAt(i) !== ";") i += 1;
+        paramValue = trimTrailingHttpWhitespace(trimmed.slice(valStart, i));
+        if (paramValue === "") continue;
+      }
+
+      if (
+        isValidHttpToken(paramName) &&
+        isValidHttpQuotedValue(paramValue) &&
+        !params.has(paramName)
+      ) {
+        params.set(paramName, paramValue);
+      }
+    }
+
+    this.#type = rawType.toLowerCase();
+    this.#subtype = rawSubtype.toLowerCase();
+    this.params = params;
+  }
+
+  get type(): string {
+    return this.#type;
+  }
+
+  set type(value: string) throws TypeError {
+    if (!isValidHttpToken(value)) {
+      throw new TypeError('Invalid MIME type "' + value + '"');
+    }
+    this.#type = value.toLowerCase();
+  }
+
+  get subtype(): string {
+    return this.#subtype;
+  }
+
+  set subtype(value: string) throws TypeError {
+    if (!isValidHttpToken(value)) {
+      throw new TypeError('Invalid MIME subtype "' + value + '"');
+    }
+    this.#subtype = value.toLowerCase();
+  }
+
+  get essence(): string {
+    return this.#type + "/" + this.#subtype;
+  }
+
+  toString(): string {
+    const p = this.params.toString();
+    return p === "" ? this.essence : this.essence + ";" + p;
+  }
+
+  toJSON(): string {
+    return this.toString();
+  }
+}
