@@ -2493,7 +2493,7 @@ test("each fs, fs/promises, path, util and os member std lacks waits on its own 
   const dir = project([
     [
       "a.ts",
-      'import { watchFile, readFileSync, createReadStream } from "node:fs";\nimport { statfs } from "fs/promises";\n',
+      'import { watchFile, readFileSync, unwatchFile } from "node:fs";\nimport { statfs } from "fs/promises";\n',
     ],
     [
       "b.ts",
@@ -2503,7 +2503,7 @@ test("each fs, fs/promises, path, util and os member std lacks waits on its own 
   ]);
   same(
     features(dir),
-    '[["fs.createReadStream","fs.watchFile","fs/promises.statfs"],["os.tmpDir","path.posix, sep and delimiter"],["util.callbackify"]]',
+    '[["fs.unwatchFile","fs.watchFile","fs/promises.statfs"],["os.tmpDir","path.posix, sep and delimiter"],["util.callbackify"]]',
     "the features",
   );
   same(
@@ -2515,7 +2515,7 @@ test("each fs, fs/promises, path, util and os member std lacks waits on its own 
   const a = r.find((x) => x.file === "a.ts")!;
   same(
     a.blockers.map((b) => `${b.name} ${b.count}`).join(", "),
-    "fs.createReadStream 1, fs.watchFile 1, fs/promises.statfs 1",
+    "fs.unwatchFile 1, fs.watchFile 1, fs/promises.statfs 1",
     "the blockers",
   );
   const all = survey(dir).builtins;
