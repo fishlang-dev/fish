@@ -3498,6 +3498,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' is a setter, which keeps the value assigned to it, so this assignment can't also be used as a value; assign a clone",
   "moves.stillUsedHere":
     "'{0}' is still used here, so the borrow of '{1}' is live until then",
+  "moves.copyReferenceHint":
+    "'{0}' keeps a reference here; to take an independent copy instead, write its type (as in 'const {0}: {1} = ...') or use '.clone()'",
   "moves.storeLocal":
     "can't store in 'this' a reference to '{0}', which belongs to this function and is gone once it returns; store an owned value instead",
   "moves.storeTemporary":

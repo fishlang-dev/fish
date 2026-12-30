@@ -1279,6 +1279,8 @@ export class ExpressionsState {
   deferredChanges:
     | { root: LocalId | "this"; path: string; action: string; at: Expr }[]
     | undefined = undefined;
+  // Fields of `this` touched by a `Mut<this>` method being called on `this`, when known.
+  mutatedThisFields: string[] | undefined = undefined;
   // The assignment an expression statement is, whose value nothing uses.
   statementAssign: usize | undefined = undefined;
   // `sort` and `reverse` calls, and the member reads naming other methods, that change a copy, by

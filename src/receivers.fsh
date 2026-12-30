@@ -53,7 +53,7 @@ import {
 import { armReturns, patternNames } from "./flow.fsh";
 import { typeofTest } from "./narrow.fsh";
 import { declareAs, intoMember } from "./unions.fsh";
-import { nextId, NodeSet } from "./nodes.fsh";
+import { nextId, NodeSet, walk } from "./nodes.fsh";
 import { stdModuleAt, writtenSpan } from "./program.fsh";
 import { declaredIn as declaredInBlock, wrapped } from "./places.fsh";
 import { cloneExpr, cloneTypeNode } from "./rebuild.fsh";
@@ -1215,12 +1215,106 @@ export class Receivers<C extends Context> {
       tb.arenas.instanceOf(checking).types,
       `call '${name}' on`,
     );
-    if (this.ctx.place(object))
-      this.ctx.changeable(object, `call '${name}' on`, false);
-    else {
+    if (this.ctx.place(object)) {
+      const touched =
+        object.kind === "this"
+          ? this.thisTouchedFields(this.ctx.held().types.get(object), name)
+          : undefined;
+      if (touched !== undefined) {
+        this.ctx.exprsState.mutatedThisFields = touched;
+        try {
+          this.ctx.changeable(object, `call '${name}' on`, false);
+        } finally {
+          this.ctx.exprsState.mutatedThisFields = undefined;
+        }
+      } else {
+        this.ctx.changeable(object, `call '${name}' on`, false);
+      }
+    } else {
       this.expecting().throughUnion(object, `call '${name}' on`);
       this.changesUnder(object, `call '${name}' on`);
     }
+  }
+
+  // Returns the field names of `this` referenced by a concrete method on `this`, or `undefined`
+  // when `this` may escape, call another method or accessor on itself, or be indexed dynamically.
+  /** @throws {CompileError} */
+  private thisTouchedFields(
+    this: Mut<this>,
+    type: Type | undefined,
+    name: string,
+  ): string[] | undefined {
+    if (type === undefined) return undefined;
+    const unwrapped = isRefType(this.typing(), type)
+      ? this.typing().rec(type).to
+      : type;
+    if (!isClassType(this.typing(), unwrapped)) return undefined;
+    const cid = this.ctx.classOf(unwrapped);
+    const info = this.ctx.view().arenas.classOf(cid);
+    if (info.abstracts.some((a) => a.name === name)) return undefined;
+    const methodId = info.methods.get(name);
+    if (methodId === undefined) return undefined;
+    const body = this.ctx.view().arenas.bodyOf(methodId);
+    if (
+      body.foreign === true ||
+      body.async === true ||
+      body.generator === true
+    )
+      return undefined;
+    let accessors = new Set<string>();
+    let cur: ClassId | undefined = cid;
+    while (cur !== undefined) {
+      const ci = this.ctx.view().arenas.classOf(cur);
+      for (const g of ci.getters.keys()) accessors.add(g);
+      for (const s of ci.setters.keys()) accessors.add(s);
+      for (const m of ci.methods.keys()) accessors.add(m);
+      for (const a of ci.abstracts) accessors.add(a.name);
+      cur = ci.base;
+    }
+    const stmts = this.ctx.tables().arenas.treeOf(body.tree);
+    let touched = new Set<string>();
+    let safeThis = new Set<usize>();
+    let escapes = false;
+    walk({ of: "stmts", node: stmts }, (n) => {
+      if (escapes) return;
+      if (n.of === "expr") {
+        const e: Ref<Expr> = n.node;
+        if (e.kind === "super") {
+          escapes = true;
+          return;
+        }
+        if (
+          e.kind === "call" &&
+          e.callee.kind === "member" &&
+          e.callee.object.kind === "this"
+        ) {
+          escapes = true;
+          return;
+        }
+        if (e.kind === "member" && e.object.kind === "this") {
+          if (accessors.has(e.name)) {
+            escapes = true;
+            return;
+          }
+          safeThis.add(e.object.id);
+          touched.add(e.name);
+        }
+      }
+    });
+    if (escapes) return undefined;
+    walk({ of: "stmts", node: stmts }, (n) => {
+      if (escapes) return;
+      if (
+        n.of === "expr" &&
+        n.node.kind === "this" &&
+        !safeThis.has(n.node.id)
+      )
+        escapes = true;
+    });
+    if (escapes) return undefined;
+    let out: string[] = [];
+    for (const f of touched) out.push(f);
+    return out;
   }
 
   // Notes a change to what a getter gives, refused later if that is a copy of something held.
