@@ -35,6 +35,12 @@ import {
   formatCrashText,
   symbolicateCrash,
 } from "./crash.fsh";
+import {
+  bisectBench,
+  defaultNoiseRules,
+  formatBisectJson,
+  formatBisectText,
+} from "./bisect.fsh";
 import { analyze, expanded, sourced } from "./analysis.fsh";
 import {
   buildFor,
@@ -11038,6 +11044,13 @@ async function main(): Promise<void> {
           linker: { type: "string" },
           backend: { type: "string" },
           runs: { type: "string" },
+          bench: { type: "boolean" },
+          good: { type: "string" },
+          bad: { type: "string" },
+          cmd: { type: "string" },
+          "bench-name": { type: "string" },
+          threshold: { type: "string" },
+          confidence: { type: "string" },
           time: { type: "boolean" },
           "max-time": { type: "string" },
           corpus: { type: "string" },
@@ -13207,6 +13220,75 @@ async function main(): Promise<void> {
       );
     } catch (e) {
       console.error((e as { message: string }).message);
+      process.exit(1);
+    }
+  }
+  if (command === "bisect") {
+    const usage = usageOf("bisect");
+    const allowed = new Set([
+      "panic",
+      "bench",
+      "good",
+      "bad",
+      "cmd",
+      "bench-name",
+      "runs",
+      "threshold",
+      "confidence",
+      "json",
+    ]);
+    if (
+      positionals.length > 1 ||
+      flags.some((k) => !allowed.has(k)) ||
+      values.panic !== "unwind" ||
+      values.bench !== true ||
+      values.good === undefined ||
+      values.bad === undefined ||
+      (values.cmd !== undefined && values["bench-name"] !== undefined)
+    )
+      fail(usage);
+    let rules = defaultNoiseRules();
+    if (values.runs !== undefined) {
+      const parsed = parseInt(values.runs!);
+      if (parsed === null || parsed! < 1)
+        fail(`fishc bisect: '--runs ${values.runs!}' must be a positive integer`);
+      rules.runs = parsed! as usize;
+      rules.maxRuns = rules.runs * 2 > 10 ? rules.runs * 2 : 10;
+    }
+    if (values.threshold !== undefined) {
+      const parsed = parseFloat(values.threshold!);
+      if (parsed === null || !(parsed! >= 0.0))
+        fail(
+          `fishc bisect: '--threshold ${values.threshold!}' must be a non-negative number`,
+        );
+      rules.thresholdPct = parsed!;
+    }
+    if (values.confidence !== undefined) {
+      const parsed = parseFloat(values.confidence!);
+      if (parsed === null || !(parsed! > 0.0 && parsed! < 100.0))
+        fail(
+          `fishc bisect: '--confidence ${values.confidence!}' must be between 0 and 100`,
+        );
+      rules.confidencePct = parsed!;
+    }
+    try {
+      const report = bisectBench({
+        cwd: process.cwd(),
+        good: values.good!,
+        bad: values.bad!,
+        cmd: values.cmd,
+        benchName: values["bench-name"],
+        fishcBin: process.execPath,
+        rules,
+      });
+      console.log(
+        values.json === true
+          ? formatBisectJson(report)
+          : formatBisectText(report),
+      );
+      process.exit(0);
+    } catch (e) {
+      console.error(`fishc bisect: ${(e as { message: string }).message}`);
       process.exit(1);
     }
   }
