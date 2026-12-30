@@ -1526,7 +1526,7 @@ test("bun:test resolves to Fish's test module and runner forms", () => {
   assert(stdModule("bun:test") === "test", "bun:test maps to test");
   assert(stdModule("std:test") === "test", "std:test maps to test");
   assert(stdModule("test") === undefined, "bare test is not std");
-  assert(stdModule("node:test") === undefined, "node:test is not std");
+  assert(stdModule("node:test") === "test", "node:test maps to test");
   assert(stdModule("node:bun:test") === undefined, "node:bun:test is not std");
 
   const src = `import {
@@ -1613,4 +1613,167 @@ function main() {}
     if (e instanceof CompileError) missingCode = e.code;
   }
   assert(missingCode === "E0902", `expected E0902, got '${missingCode}'`);
+});
+
+test("node:test resolves to Fish's test module and runner forms", () => {
+  assert(stdModule("node:test") === "test", "node:test maps to test");
+  assert(stdModule("test") === undefined, "bare test is not std");
+
+  const src = `import {
+  test,
+  it,
+  describe,
+  suite,
+  before,
+  after,
+  beforeEach,
+  afterEach,
+} from "node:test";
+let n: i64 = 0;
+describe("math", () => {
+  before(() => { n = 1; });
+  beforeEach(() => { n += 1; });
+  afterEach(() => { n -= 1; });
+  after(() => { n = 0; });
+  test("adds", () => { assert(1 + 1 === 2); });
+  it("subtracts", () => { assert(3 - 1 === 2); });
+});
+suite("extra", () => {
+  it("multiplies", () => { assert(2 * 3 === 6); });
+});
+function main() {}
+`;
+  let cx = newCompilation(newSession());
+  cx.tests = true;
+  const path = MEMORY + "node_test.fsh";
+  try {
+    let loaded = load(cx, path, src);
+    const tests = liftTests(cx, loaded.modules, [path]);
+    assert(tests.length === 3, `expected 3 lifted tests, got ${tests.length}`);
+    assert(tests[0]!.name === "math adds", `got ${tests[0]!.name}`);
+    assert(tests[1]!.name === "math subtracts", `got ${tests[1]!.name}`);
+    assert(tests[2]!.name === "extra multiplies", `got ${tests[2]!.name}`);
+    flatten(cx, loaded, false);
+    const warnings = cx.importWarnings ?? [];
+    assert(
+      warnings.length === 0,
+      `unexpected import warnings: ${warnings.map((w) => w.message).join("; ")}`,
+    );
+  } catch (e) {
+    assert(false, `node:test lift+flatten failed: ${e.message}`);
+  }
+
+  // Default import `import test from "node:test"` also lifts and flattens cleanly.
+  const defSrc = `import test from "node:test";
+test("default", () => { assert(true); });
+function main() {}
+`;
+  let cxDef = newCompilation(newSession());
+  cxDef.tests = true;
+  const defPath = MEMORY + "node_test_default.fsh";
+  try {
+    let loaded = load(cxDef, defPath, defSrc);
+    const tests = liftTests(cxDef, loaded.modules, [defPath]);
+    assert(tests.length === 1, `expected 1 lifted test, got ${tests.length}`);
+    assert(tests[0]!.name === "default", `got ${tests[0]!.name}`);
+    flatten(cxDef, loaded, false);
+    const warnings = cxDef.importWarnings ?? [];
+    assert(
+      warnings.length === 0,
+      `unexpected default import warnings: ${warnings.map((w) => w.message).join("; ")}`,
+    );
+  } catch (e) {
+    assert(false, `node:test default lift+flatten failed: ${e.message}`);
+  }
+
+  // Stripping tests (as fishc build does) also leaves no import errors or warnings.
+  let cxBuild = newCompilation(newSession());
+  try {
+    let loaded = load(cxBuild, MEMORY + "node_test_build.fsh", src);
+    stripTests(loaded);
+    flatten(cxBuild, loaded, false);
+    const buildWarnings = cxBuild.importWarnings ?? [];
+    assert(
+      buildWarnings.length === 0,
+      `unexpected build import warnings: ${buildWarnings.map((w) => w.message).join("; ")}`,
+    );
+  } catch (e) {
+    assert(false, `node:test strip+flatten failed: ${e.message}`);
+  }
+
+  // Stripping tests with default import leaves no import errors or warnings.
+  let cxDefBuild = newCompilation(newSession());
+  try {
+    let loaded = load(cxDefBuild, MEMORY + "node_test_def_build.fsh", defSrc);
+    stripTests(loaded);
+    flatten(cxDefBuild, loaded, false);
+    const buildWarnings = cxDefBuild.importWarnings ?? [];
+    assert(
+      buildWarnings.length === 0,
+      `unexpected default build import warnings: ${buildWarnings.map((w) => w.message).join("; ")}`,
+    );
+  } catch (e) {
+    assert(false, `node:test default strip+flatten failed: ${e.message}`);
+  }
+
+  // Aliasing a named runner form is refused with E0907.
+  let aliasCode = "";
+  let cxAlias = newCompilation(newSession());
+  try {
+    let loaded = load(
+      cxAlias,
+      MEMORY + "node_test_alias.fsh",
+      'import { test as t } from "node:test";\nfunction main() {}\n',
+    );
+    flatten(cxAlias, loaded, false);
+  } catch (e) {
+    if (e instanceof CompileError) aliasCode = e.code;
+  }
+  assert(aliasCode === "E0907", `expected E0907, got '${aliasCode}'`);
+
+  // Aliasing the default import is refused with E0907.
+  let defAliasCode = "";
+  let cxDefAlias = newCompilation(newSession());
+  try {
+    let loaded = load(
+      cxDefAlias,
+      MEMORY + "node_test_def_alias.fsh",
+      'import t from "node:test";\nfunction main() {}\n',
+    );
+    flatten(cxDefAlias, loaded, false);
+  } catch (e) {
+    if (e instanceof CompileError) defAliasCode = e.code;
+  }
+  assert(defAliasCode === "E0907", `expected E0907, got '${defAliasCode}'`);
+
+  // Unknown node:test export is refused with E0902.
+  let missingCode = "";
+  let cxMissing = newCompilation(newSession());
+  try {
+    let loaded = load(
+      cxMissing,
+      MEMORY + "node_test_missing.fsh",
+      'import { mock } from "node:test";\nfunction main() {}\n',
+    );
+    flatten(cxMissing, loaded, false);
+  } catch (e) {
+    if (e instanceof CompileError) missingCode = e.code;
+  }
+  assert(missingCode === "E0902", `expected E0902, got '${missingCode}'`);
+
+  // Outside a node:test file, `before` and `suite` are not treated as test runner forms.
+  let cxPlain = newCompilation(newSession());
+  cxPlain.tests = true;
+  const plainPath = MEMORY + "plain_before.fsh";
+  try {
+    let loaded = load(
+      cxPlain,
+      plainPath,
+      'function before(a: i64, b: i64): i64 { return a + b; }\nbefore(1, 2);\nfunction main() {}\n',
+    );
+    const tests = liftTests(cxPlain, loaded.modules, [plainPath]);
+    assert(tests.length === 0, `expected 0 tests, got ${tests.length}`);
+  } catch (e) {
+    assert(false, `plain file before() call failed: ${e.message}`);
+  }
 });

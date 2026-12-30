@@ -2769,6 +2769,18 @@ const BUN_TEST_FORMS = new Set<string>([
   "afterAll",
 ]);
 
+// Test-runner forms that Node imports from "node:test" and Fish lifts before checking.
+const NODE_TEST_FORMS = new Set<string>([
+  "test",
+  "it",
+  "describe",
+  "suite",
+  "before",
+  "after",
+  "beforeEach",
+  "afterEach",
+]);
+
 // The largest file an import embeds as JSON, text or bytes: past this, it is data to read while running.
 const JSON_LIMIT: usize = 1024 * 1024;
 
@@ -3700,7 +3712,22 @@ function linkOf(
     if (s.kind === "import") {
       // A std module, a package or a file imported whole is reached through its name, as
       // `os.hostname()` or `m.f()`.
-      const whole = s.namespace !== undefined ? s.namespace : s.default;
+      const nodeTestDefault =
+        s.module === "node:test" && s.default !== undefined;
+      if (nodeTestDefault && s.default !== "test")
+        throw catalogued(
+          "E0907",
+          "modules.nodeTestDefault",
+          [],
+          s.start,
+          s.end,
+        );
+      const whole =
+        s.namespace !== undefined
+          ? s.namespace
+          : nodeTestDefault
+            ? undefined
+            : s.default;
       const spaced =
         from !== undefined &&
         (s.namespace !== undefined ||
@@ -3715,7 +3742,7 @@ function linkOf(
           s.start,
           s.end,
         );
-      else if (s.default !== undefined) {
+      else if (s.default !== undefined && !nodeTestDefault) {
         bindIn(l.imports, s.default, to, "default", {
           start: s.start,
           end: s.end,
@@ -3746,11 +3773,16 @@ function linkOf(
               );
             continue;
           }
-          if (s.module === "bun:test" && BUN_TEST_FORMS.has(sp.name)) {
+          if (
+            (s.module === "bun:test" && BUN_TEST_FORMS.has(sp.name)) ||
+            (s.module === "node:test" && NODE_TEST_FORMS.has(sp.name))
+          ) {
             if (sp.alias !== undefined && sp.alias !== sp.name)
               throw catalogued(
                 "E0907",
-                "modules.bunTestForm",
+                s.module === "node:test"
+                  ? "modules.nodeTestForm"
+                  : "modules.bunTestForm",
                 [sp.name],
                 sp.start,
                 sp.end,

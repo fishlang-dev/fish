@@ -3627,6 +3627,10 @@ export const ENGLISH: Record<string, string> = {
   "modules.noStdModule": "std has no module named '{0}'; it has {1}",
   "modules.nodeModuleMissing":
     "'{0}' is a Node module Fish's std doesn't have yet",
+  "modules.nodeTestDefault":
+    "'test' is a form of Fish's test runner, so import it under its own name, as in 'import test from \"node:test\"'",
+  "modules.nodeTestForm":
+    "'{0}' is a form of Fish's test runner, so import it under its own name, as in 'import { {0} } from \"node:test\"'",
   "modules.notAPath":
     "'{0}' isn't a path to a file; imports of packages aren't supported yet, so import another file with a relative path like './{0}'",
   "modules.notExported":
