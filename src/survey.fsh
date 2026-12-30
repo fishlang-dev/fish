@@ -860,7 +860,7 @@ const BUILTINS = new Map<string, Equivalent>([
     "readline",
     STD("the readLine global and std:stdin, for lines, text and bytes"),
   ],
-  ["dgram", STD("UdpSocket")],
+  ["dgram", STD("std:dgram, for createSocket and Socket over UdpSocket")],
   [
     "process",
     STD(

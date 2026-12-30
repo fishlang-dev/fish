@@ -684,6 +684,8 @@ export const STD_MODULES: Record<string, string> = {
   // Raw TCP servers with serve's connection limits and shutdown, and IP address types, imported as
   // std:net or, for code ported from Node, node:net.
   net: readText("src/std/modules/net.fsh"),
+  // node:dgram's createSocket and Socket over UdpSocket, with bind, send, connect and async reads.
+  dgram: readText("src/std/modules/dgram.fsh"),
   // JSON-RPC 2.0 servers with typed methods, over HTTP, WebSocket or standard input and output,
   // and clients over HTTP or WebSocket, imported as std:jsonrpc.
   jsonrpc: readText("src/std/modules/jsonrpc.fsh"),
