@@ -99,11 +99,12 @@ export class Invocation<H extends CodegenHost> {
     const resultType = isRef ? this.host.referent(exprType) : exprType;
     const targetType = this.host.valueType(target);
     const lowered = this.host.tables.typing.lower(targetType);
+    const skipValue = isRef || !this.host.tables.typing.isCopy(resultType);
     if (this.host.tables.jsMembers.has(target) && target.kind === "member") {
       const [handle, cur] = this.jsRead(target);
       const span = { start: e.start, end: e.end };
       if (!this.host.tables.typing.isOption(lowered) && lowered !== "null") {
-        if (isRef) return "null";
+        if (skipValue) return "zeroinitializer";
         if (this.host.needsDrop(resultType)) {
           const copy = this.host.copied(cur, resultType);
           this.host.pending.push({ v: copy, type: resultType });
@@ -111,7 +112,7 @@ export class Invocation<H extends CodegenHost> {
         }
         return cur;
       }
-      const out = isRef ? "" : this.host.alloca(this.host.llvm(resultType));
+      const out = skipValue ? "" : this.host.alloca(this.host.llvm(resultType));
       const [empty, present, done] = [
         this.host.label(),
         this.host.label(),
@@ -127,7 +128,7 @@ export class Invocation<H extends CodegenHost> {
         );
         this.host.emit(`br i1 ${isNull}, label %${empty}, label %${present}`);
         this.host.startBlock(present);
-        if (!isRef) {
+        if (!skipValue) {
           const val = this.host.convert(cur, targetType, resultType);
           const kept = this.host.needsDrop(resultType)
             ? this.host.copied(val, resultType)
@@ -142,20 +143,27 @@ export class Invocation<H extends CodegenHost> {
       const mark = this.host.pending.length;
       const v = this.jsValues().jsOperand(e.value);
       const valType = this.host.typeAt(e.value)!;
-      this.jsWrite(handle, target, v, valType, span);
-      if (!isRef) {
+      let keptForResult = "";
+      if (!skipValue) {
         const val = this.host.convert(v, valType, resultType);
-        const kept = this.host.needsDrop(resultType)
+        keptForResult = this.host.needsDrop(resultType)
           ? this.host.copied(val, resultType)
           : val;
+        if (this.host.needsDrop(resultType))
+          this.host.pending.push({ v: keptForResult, type: resultType });
+      }
+      this.jsWrite(handle, target, v, valType, span);
+      if (!skipValue) {
+        if (this.host.needsDrop(resultType))
+          this.transfers().unpend(keptForResult, resultType);
         this.host.emit(
-          `store ${this.host.llvm(resultType)} ${kept}, ptr ${out}`,
+          `store ${this.host.llvm(resultType)} ${keptForResult}, ptr ${out}`,
         );
       }
       this.transfers().settle(mark);
       this.host.emit(`br label %${done}`);
       this.host.startBlock(done);
-      if (isRef) return "null";
+      if (skipValue) return "zeroinitializer";
       const loaded = this.host.temp();
       this.host.emit(
         `${loaded} = load ${this.host.llvm(resultType)}, ptr ${out}`,
@@ -173,7 +181,7 @@ export class Invocation<H extends CodegenHost> {
     if (this.host.cur().setters.has(target) || isDynMember) {
       const cur = this.host.value(target, false);
       if (!this.host.tables.typing.isOption(lowered) && lowered !== "null") {
-        if (isRef) return "null";
+        if (skipValue) return "zeroinitializer";
         if (this.host.needsDrop(resultType)) {
           const copy = this.host.copied(cur, resultType);
           this.host.pending.push({ v: copy, type: resultType });
@@ -181,7 +189,7 @@ export class Invocation<H extends CodegenHost> {
         }
         return cur;
       }
-      const out = isRef ? "" : this.host.alloca(this.host.llvm(resultType));
+      const out = skipValue ? "" : this.host.alloca(this.host.llvm(resultType));
       const [empty, present, done] = [
         this.host.label(),
         this.host.label(),
@@ -197,7 +205,7 @@ export class Invocation<H extends CodegenHost> {
         );
         this.host.emit(`br i1 ${isNull}, label %${empty}, label %${present}`);
         this.host.startBlock(present);
-        if (!isRef) {
+        if (!skipValue) {
           const val = this.host.convert(cur, targetType, resultType);
           const kept = this.host.needsDrop(resultType)
             ? this.host.copied(val, resultType)
@@ -211,20 +219,28 @@ export class Invocation<H extends CodegenHost> {
       this.host.startBlock(empty);
       const mark = this.host.pending.length;
       const chosen = this.transfers().owned(e.value);
-      const stored = this.host.store(target, chosen, exprKey(e));
-      if (!isRef) {
-        const val = this.host.convert(stored, targetType, resultType);
-        const kept = this.host.needsDrop(resultType)
+      const chosenType = this.host.valueType(e.value);
+      let keptForResult = "";
+      if (!skipValue) {
+        const val = this.host.convert(chosen, chosenType, resultType);
+        keptForResult = this.host.needsDrop(resultType)
           ? this.host.copied(val, resultType)
           : val;
+        if (this.host.needsDrop(resultType))
+          this.host.pending.push({ v: keptForResult, type: resultType });
+      }
+      this.host.store(target, chosen, exprKey(e));
+      if (!skipValue) {
+        if (this.host.needsDrop(resultType))
+          this.transfers().unpend(keptForResult, resultType);
         this.host.emit(
-          `store ${this.host.llvm(resultType)} ${kept}, ptr ${out}`,
+          `store ${this.host.llvm(resultType)} ${keptForResult}, ptr ${out}`,
         );
       }
       this.transfers().settle(mark);
       this.host.emit(`br label %${done}`);
       this.host.startBlock(done);
-      if (isRef) return "null";
+      if (skipValue) return "zeroinitializer";
       const loaded = this.host.temp();
       this.host.emit(
         `${loaded} = load ${this.host.llvm(resultType)}, ptr ${out}`,

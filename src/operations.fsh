@@ -67,6 +67,7 @@ import {
   indexText,
   integerNamed,
   isArray,
+  isDyn,
   isFixed,
   isObjectType,
   isRefType,
@@ -1829,14 +1830,40 @@ export class Operations<C extends Context> {
       this.ctx.exprsState.deferredChanges = prevDeferred;
     }
     const place = this.expecting().bare(e.target);
-    // A place narrowed to `null` (for instance inside `if (o.x === null)`) still stores its
-    // declared Option type, so `??=` writes into the declared type rather than `null`.
+    // A place narrowed to `null` (for instance inside `if (x === null)` or `if (o.x === null)`)
+    // still stores its declared Option type, so `??=` writes into the declared type rather than
+    // `null`.
     if (target === "null") {
-      const declared = this.ctx.instance().narrowedFields?.get(place);
-      if (declared !== undefined && this.typing().isOption(declared)) {
-        this.ctx.types().set(place, declared);
-        this.ctx.instance().narrowedFields?.delete(place);
-        target = declared;
+      if (place.kind === "ident") {
+        const localId = this.ctx.held().locals.getById(place.id);
+        const declared =
+          localId !== undefined
+            ? this.ctx.view().arenas.localOf(localId).type
+            : undefined;
+        if (declared !== undefined) {
+          if (
+            isRefType(this.typing(), declared) &&
+            this.typing().rec(declared).mutable
+          ) {
+            const to = this.typing().rec(declared).to;
+            if (this.typing().isOption(to)) {
+              this.ctx.types().set(place, declared);
+              this.ctx.coercions().set(place, to);
+              target = to;
+            }
+          } else if (this.typing().isOption(declared)) {
+            this.ctx.types().set(place, declared);
+            this.ctx.copiesOut().delete(place);
+            target = declared;
+          }
+        }
+      } else {
+        const declared = this.ctx.instance().narrowedFields?.get(place);
+        if (declared !== undefined && this.typing().isOption(declared)) {
+          this.ctx.types().set(place, declared);
+          this.ctx.instance().narrowedFields?.delete(place);
+          target = declared;
+        }
       }
     }
     this.coercion().setterRaises(e, e.target);
@@ -1884,6 +1911,28 @@ export class Operations<C extends Context> {
             (this.typing().isOption(assigned) || assigned === "null")
           ? target
           : nonNull;
+    const isSetter = this.ctx.held().setters.has(place);
+    const isJs = this.ctx.view().jsMembers.has(place);
+    const isDynMember =
+      place.kind === "member" &&
+      isDyn(
+        this.ctx.tables().typing,
+        this.pointee(this.ctx.held().types.get(place.object) ?? "void"),
+      );
+    if (isSetter || isJs || isDynMember) {
+      if (
+        !this.typing().isCopy(result) &&
+        this.ctx.exprsState.statementAssign !== e.id
+      )
+        throw catalogued(
+          "E0201",
+          "moves.setterKeeps",
+          [this.receivers().placeText(e.target)],
+          e.start,
+          e.end,
+        );
+      return result;
+    }
     if (this.typing().isCopy(result)) return result;
     this.expecting().borrowsAt(e, [cloneExpr(e.target)]);
     return this.ctx.tables().typing.refType(result, true);

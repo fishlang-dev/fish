@@ -460,6 +460,88 @@ function main() {
 `,
       "setter",
     );
+
+    runClean(
+      "noncopy_setter_statement",
+      `class ListHolder {
+  _items: i64[] | null = null;
+  sets: i64 = 0;
+
+  get items(): i64[] | null {
+    return this._items === null ? null : this._items.clone();
+  }
+  set items(v: i64[] | null) {
+    this.sets += 1;
+    this._items = v;
+  }
+}
+
+function main() {
+  let h = new ListHolder();
+  h.items ??= [1, 2];
+  h.items ??= [3, 4];
+  console.log(h.sets, h._items!.join(","));
+}
+`,
+      "1 1,2\n",
+    );
+
+    refuses(
+      "noncopy_setter_value_refused",
+      `class ListHolder {
+  _items: i64[] | null = null;
+  get items(): i64[] | null {
+    return this._items === null ? null : this._items.clone();
+  }
+  set items(v: i64[] | null) {
+    this._items = v;
+  }
+}
+function main() {
+  let h = new ListHolder();
+  const a = (h.items ??= [1, 2]);
+  console.log(a.length);
+}
+`,
+      "setter",
+    );
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "narrowed local and Dyn member ??= under FISH_LEAKS=1",
+  () => {
+    runClean(
+      "narrowed_local_and_dyn_nullish_assign",
+      `interface Named {
+  name: string | null;
+}
+
+class Entry implements Named {
+  name: string | null = null;
+}
+
+function fillDyn(d: Mut<Dyn<Named>>): void {
+  const s1 = (d.name ??= "first".repeat(8));
+  const s2 = (d.name ??= "second".repeat(8));
+  d.name = "third".repeat(8);
+  console.log(s1.length, s2.length, d.name!.length);
+}
+
+function main() {
+  let x: i64 | null = null;
+  if (x === null) {
+    const y = (x ??= 5);
+    console.log(y, x);
+  }
+  let entry = new Entry();
+  let d: Dyn<Named> = entry;
+  fillDyn(d);
+}
+`,
+      "5 5\n40 40 40\n",
+    );
   },
   { timeout: 120_000 },
 );
