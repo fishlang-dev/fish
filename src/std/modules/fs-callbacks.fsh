@@ -401,18 +401,28 @@ function __fscbSeconds(time: f64 | Date): f64 {
   return time < 0 && time - time === 0 ? (Date.now() as f64) / 1000 : time;
 }
 
+async function __fscbDeliverErrAsync(
+  cb: FsErrCallback,
+  err: IoError,
+): Promise<void> {
+  cb(err);
+}
+
 // Delivers an error asynchronously to a void callback.
 function __fscbDeliverErr(cb: FsErrCallback, err: IoError): void {
-  setTimeout(() => {
-    cb(err);
-  }, 0);
+  spawn(__fscbDeliverErrAsync(cb, err));
+}
+
+async function __fscbDeliverValErrAsync<T>(
+  cb: FsDataCallback<T>,
+  err: IoError,
+): Promise<void> {
+  cb(err, undefined);
 }
 
 // Delivers an error asynchronously to a value callback.
 function __fscbDeliverValErr<T>(cb: FsDataCallback<T>, err: IoError): void {
-  setTimeout(() => {
-    cb(err, undefined);
-  }, 0);
+  spawn(__fscbDeliverValErrAsync(cb, err));
 }
 
 async function __fscbRunVoidAsync(

@@ -935,18 +935,13 @@ class CryptoHasher {
           : algorithm === "sha384"
             ? 48
             : 64;
-    if (key === undefined) {
-      this.#hash = createHash(algorithm);
-      this.#hmac = null;
-    } else {
-      this.#hash = null;
-      this.#hmac = createHmac(algorithm, key);
-    }
+    this.#hash = key === undefined ? createHash(algorithm) : null;
+    this.#hmac = key === undefined ? null : createHmac(algorithm, key);
   }
 
   update(this: Mut<this>, data: string | u8[]): Mut<this> {
     if (this.#hash !== null) this.#hash.update(data);
-    else this.#hmac!.update(data);
+    else if (this.#hmac !== null) this.#hmac.update(data);
     return this;
   }
 
@@ -958,8 +953,11 @@ class CryptoHasher {
       if (e === null) return this.#hash.digest();
       return this.#hash.digest(e);
     }
-    if (e === null) return this.#hmac!.digest();
-    return this.#hmac!.digest(e);
+    if (this.#hmac !== null) {
+      if (e === null) return this.#hmac.digest();
+      return this.#hmac.digest(e);
+    }
+    panic("CryptoHasher has neither hash nor hmac");
   }
 
   copy(): CryptoHasher {
@@ -967,9 +965,9 @@ class CryptoHasher {
     if (this.#hash !== null) {
       c.#hash = this.#hash.copy();
       c.#hmac = null;
-    } else {
+    } else if (this.#hmac !== null) {
       c.#hash = null;
-      c.#hmac = this.#hmac!.copy();
+      c.#hmac = this.#hmac.copy();
     }
     return c;
   }
