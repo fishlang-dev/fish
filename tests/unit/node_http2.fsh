@@ -386,3 +386,159 @@ test(
   },
   { timeout: 30_000 },
 );
+
+// Raw HTTP/2 loopback peer for deterministic framing regression tests:
+// - >64 DATA frames on stream 1 while stream 3 completes without head-of-line blocking
+// - client stream.close() mid-DATA stream without panicking on a closed channel
+// - END_STREAM without final (>= 200) headers rejects stream.response() instead of hanging
+async function rawH2ReadExact(
+  conn: Ref<TcpStream>,
+  buf: Mut<u8[]>,
+  need: i64,
+  sig: Ref<AbortSignal>,
+): Promise<boolean> {
+  while ((buf.length as i64) < need) {
+    try {
+      const got = await conn.read(65536, sig.clone());
+      if (got.length === 0) return false;
+      for (const b of got) buf.push(b);
+    } catch (_e) {
+      return false;
+    }
+  }
+  return true;
+}
+
+test(
+  "regression: stream.close() mid-DATA, >64 DATA frames without HOL deadlock, and END_STREAM without final headers",
+  async () => {
+    let listener: TcpListener;
+    try {
+      listener = await TcpListener.bind("127.0.0.1", 0);
+    } catch (e) {
+      panic("bind failed: " + e.message);
+      return;
+    }
+    const port = listener.port;
+    const stop = new AbortController();
+    const stopSig = stop.signal.clone();
+    const serverTask = spawn(async () => {
+      try {
+        const conn = await listener.accept(stopSig.clone());
+        let buf: u8[] = [];
+        // Read 24-byte HTTP/2 client preface
+        if (!(await rawH2ReadExact(conn, buf, 24, stopSig))) return;
+        buf.splice(0, 24);
+        // Send empty server SETTINGS
+        const emptyPairs: i64[] = [];
+        await conn.write(Http2.settings(emptyPairs));
+
+        let responded1 = false;
+        let responded3 = false;
+        let responded5 = false;
+        let responded7 = false;
+        while (!stopSig.aborted) {
+          if (!(await rawH2ReadExact(conn, buf, 9, stopSig))) break;
+          const len = Http2.frameLength(buf);
+          if (!(await rawH2ReadExact(conn, buf, 9 + len, stopSig))) break;
+          const f = Http2.take(buf);
+          if (f.kind === 4 && (f.flags & 1) === 0) {
+            const ack: u8[] = [];
+            await conn.write(Http2.frame(4, 1, 0, ack));
+          } else if (f.kind === 1) {
+            // Stream 1: send 200 headers + 80 small DATA frames (80 * 16 = 1280 bytes)
+            if (f.id === 1 && !responded1) {
+              responded1 = true;
+              let blk: u8[] = [];
+              Http2.putStatus(blk, 200);
+              await conn.write(Http2.headers(1, blk, false, 16384));
+              const chunk = new TextEncoder().encode("0123456789abcdef");
+              for (let i: i64 = 0; i < 80; i++) {
+                const flags = i === 79 ? 1 : 0;
+                await conn.write(Http2.frame(0, flags, 1, chunk));
+              }
+            } else if (f.id === 3 && !responded3) {
+              // Stream 3: fast response while stream 1 has 80 unread DATA frames queued
+              responded3 = true;
+              let blk: u8[] = [];
+              Http2.putStatus(blk, 200);
+              await conn.write(Http2.headers(3, blk, false, 16384));
+              const okBytes = new TextEncoder().encode("fast-ok");
+              await conn.write(Http2.frame(0, 1, 3, okBytes));
+            } else if (f.id === 5 && !responded5) {
+              // Stream 5: actively stream 40 DATA frames while client calls stream.close()
+              responded5 = true;
+              let blk: u8[] = [];
+              Http2.putStatus(blk, 200);
+              await conn.write(Http2.headers(5, blk, false, 16384));
+              const chunk = new TextEncoder().encode("stream-chunk");
+              for (let i: i64 = 0; i < 40; i++) {
+                await conn.write(Http2.frame(0, 0, 5, chunk));
+                await sleep(1);
+              }
+              const empty: u8[] = [];
+              await conn.write(Http2.frame(0, 1, 5, empty));
+            } else if (f.id === 7 && !responded7) {
+              // Stream 7: send 103 interim headers with END_STREAM (no >= 200 status)
+              responded7 = true;
+              let blk: u8[] = [];
+              Http2.putStatus(blk, 103);
+              await conn.write(Http2.headers(7, blk, true, 16384));
+            }
+          } else if (f.kind === 7) {
+            break;
+          }
+        }
+        conn.shutdown("both");
+      } catch (_e) {}
+    });
+
+    let failure = "";
+    try {
+      const session = await connect("http://127.0.0.1:" + String(port));
+
+      // 1. Open stream 1 (>64 DATA frames) and do NOT drain it yet; open stream 3 and read it.
+      const s1 = session.request({ ":path": "/many-chunks" });
+      const s3 = session.request({ ":path": "/fast" });
+      const r3 = await s3.response();
+      same(String(r3.status), "200", "stream 3 status not blocked by stream 1");
+      same(await s3.text(), "fast-ok", "stream 3 body not blocked by stream 1");
+
+      // Now drain stream 1 (all 80 chunks = 1280 bytes)
+      const r1 = await s1.response();
+      same(String(r1.status), "200", "stream 1 status");
+      const b1 = await s1.bytes();
+      same(String(b1.length), "1280", "stream 1 received all 80 DATA frames");
+
+      // 2. Open stream 5 and call close() while server is actively streaming DATA frames
+      const s5 = session.request({ ":path": "/active-stream" });
+      const r5 = await s5.response();
+      same(String(r5.status), "200", "stream 5 headers received");
+      s5.close();
+      await sleep(20);
+      assert(s5.closed, "stream 5 marked closed");
+
+      // 3. Open stream 7 where server sends END_STREAM without final (>= 200) headers
+      const s7 = session.request({ ":path": "/no-final-headers" });
+      let s7Rejected = false;
+      try {
+        const _r7 = await s7.response();
+      } catch (e) {
+        s7Rejected = e instanceof IoError;
+      }
+      assert(s7Rejected, "stream.response() rejects on END_STREAM without final headers");
+
+      // Clean session.close() without deadlock
+      await session.close();
+      assert(session.closed, "session closed cleanly");
+    } catch (e) {
+      failure = e.message;
+    }
+
+    stop.abort();
+    await serverTask;
+    if (failure !== "") panic("regression test failed: " + failure);
+  },
+  { timeout: 30_000 },
+);
+

@@ -247,6 +247,14 @@ type __h2cRespState = {
   aborted: boolean;
 };
 
+type __h2cBodyState = {
+  chunks: u8[][];
+  closed: boolean;
+  error: string;
+  recvRoom: i64;
+  recvOwed: i64;
+};
+
 type __h2cSendState = {
   chunks: u8[][];
   ended: boolean;
@@ -257,8 +265,8 @@ type __h2cStreamState = shared<{
   id: i64;
   resp: Lock<__h2cRespState>;
   headDone: Channel<boolean>;
-  body: Channel<u8[]>;
-  bodyError: Lock<string[]>;
+  body: Lock<__h2cBodyState>;
+  bodyWake: Channel<boolean>;
   send: Lock<__h2cSendState>;
   sendWake: Channel<boolean>;
   closed: Atomic<i64>;
@@ -341,12 +349,14 @@ function __h2cFailStream(
     }
   });
   st.headDone.close();
-  if (st.remoteEnded.load() === 0) {
-    st.bodyError.update((errs) => {
-      if (errs.length === 0) errs.push(message.clone());
-    });
-  }
-  st.body.close();
+  const endedRemotely = st.remoteEnded.load() !== 0;
+  st.body.update((b) => {
+    b.closed = true;
+    if (!endedRemotely && b.error.length === 0) {
+      b.error = message.clone();
+    }
+  });
+  st.bodyWake.close();
 }
 
 function __h2cMaybeDrainClose(session: Ref<__h2cSessionState>): void {
@@ -552,7 +562,12 @@ function __h2cFault(kind: i64, flags: i64, id: i64, length: i64): i64 {
 }
 
 function __h2cCost(kind: i64, flags: i64, payload: Ref<u8[]>): i64 {
-  if (kind === 1 || kind === 8) return 0;
+  if (kind === 1) return 0;
+  if (kind === 8) {
+    if (payload.length >= 4 && (Http2.u32(payload, 0) & 2147483647) === 0)
+      return 1;
+    return 0;
+  }
   if (kind === 3) return 20;
   if (kind !== 0 && kind !== 9) return 1;
   if ((flags & (kind === 0 ? 1 : 4)) !== 0) return 0;
@@ -584,7 +599,6 @@ async function __h2cReader(session: __h2cSessionState): Promise<void> {
   let continuingEnds = false;
   let fragments: u8[] = [];
   let connOwed: i64 = 0;
-  let streamOwed = new Map<i64, i64>();
   let failReason = "HTTP/2 session closed";
 
   const readSig = session.readStopper.signal;
@@ -666,6 +680,10 @@ async function __h2cReader(session: __h2cSessionState): Promise<void> {
     } else if (f.kind === 8) {
       // WINDOW_UPDATE
       const inc = Http2.u32(f.payload, 0) & 2147483647;
+      if (inc === 0) {
+        failReason = "protocol error: WINDOW_UPDATE increment of 0";
+        break;
+      }
       const id = f.id;
       const res = session.windows.update(
         (w): { overflow: boolean; existed: boolean } => {
@@ -704,7 +722,6 @@ async function __h2cReader(session: __h2cSessionState): Promise<void> {
       });
       for (const st of refused) {
         __h2cForgetWindow(session, st.id);
-        streamOwed.delete(st.id);
         __h2cFailStream(
           st,
           "server sent GOAWAY (code " + String(errCode) + ")",
@@ -722,7 +739,6 @@ async function __h2cReader(session: __h2cSessionState): Promise<void> {
         return found;
       });
       __h2cForgetWindow(session, f.id);
-      streamOwed.delete(f.id);
       if (st !== null) {
         __h2cFailStream(
           st,
@@ -747,10 +763,7 @@ async function __h2cReader(session: __h2cSessionState): Promise<void> {
         fragments = [];
       }
       Http1.append(fragments, frag);
-      if (
-        (fragments.length as i64) > 65536 &&
-        (fragments.length as i64) > session.maxHeaderListSize
-      ) {
+      if ((fragments.length as i64) > session.maxHeaderListSize) {
         failReason = "response header block exceeded limit";
         break;
       }
@@ -761,6 +774,14 @@ async function __h2cReader(session: __h2cSessionState): Promise<void> {
       const decoded = hpack.decode(fragments.splice(0), 4096);
       if (decoded === null) {
         failReason = "invalid HPACK in response headers";
+        break;
+      }
+      let listed: i64 = 0;
+      for (let i: usize = 0; i + 1 < decoded.length; i += 2) {
+        listed += ((decoded[i].length + decoded[i + 1].length) as i64) + 32;
+      }
+      if (listed > session.maxHeaderListSize) {
+        failReason = "response header list exceeded maxHeaderListSize";
         break;
       }
       const st = session.streams.update((m): __h2cStreamState | null => {
@@ -799,14 +820,25 @@ async function __h2cReader(session: __h2cSessionState): Promise<void> {
         }
       }
       if (ends) {
-        st.remoteEnded.store(1);
-        st.closed.store(1);
-        st.body.close();
+        const headed = st.resp.update((r): boolean => r.ready);
         session.streams.update((m) => {
           m.delete(sid);
         });
         __h2cForgetWindow(session, sid);
-        streamOwed.delete(sid);
+        if (!headed) {
+          __h2cFailStream(
+            st,
+            "HTTP/2 stream ended before response headers",
+            false,
+          );
+        } else {
+          st.remoteEnded.store(1);
+          st.closed.store(1);
+          st.body.update((b) => {
+            b.closed = true;
+          });
+          st.bodyWake.close();
+        }
         __h2cMaybeDrainClose(session);
       }
     } else if (f.kind === 0) {
@@ -818,40 +850,63 @@ async function __h2cReader(session: __h2cSessionState): Promise<void> {
         failReason = "malformed DATA frame";
         break;
       }
-      const st = session.streams.update((m): __h2cStreamState | null => {
-        const found = m.get(sid);
-        return found !== null ? found.clone() : null;
-      });
-      if (st !== null && piece.length > 0) {
-        try {
-          await st.body.send(piece, session.stopper.signal.clone());
-        } catch (_e) {}
-      }
       connOwed += length;
       if (connOwed >= 32768) {
         __h2cEnqueue(session, Http2.windowUpdate(0, connOwed));
         connOwed = 0;
       }
+      const st = session.streams.update((m): __h2cStreamState | null => {
+        const found = m.get(sid);
+        return found !== null ? found.clone() : null;
+      });
       if (st !== null) {
-        if (ends) {
-          st.remoteEnded.store(1);
-          st.closed.store(1);
-          st.body.close();
+        const hasBytes = piece.length > 0;
+        const pushed = st.body.update(
+          (b): { wake: boolean; flowErr: boolean } => {
+            if (b.closed) return { wake: false, flowErr: false };
+            b.recvRoom -= length;
+            if (b.recvRoom < 0) {
+              b.closed = true;
+              return { wake: false, flowErr: true };
+            }
+            b.recvOwed += length;
+            if (hasBytes) b.chunks.push(piece);
+            if (ends) b.closed = true;
+            return { wake: hasBytes || ends, flowErr: false };
+          },
+        );
+        if (pushed.flowErr) {
           session.streams.update((m) => {
             m.delete(sid);
           });
           __h2cForgetWindow(session, sid);
-          streamOwed.delete(sid);
+          __h2cEnqueue(session, Http2.reset(sid, 3));
+          __h2cFailStream(
+            st,
+            "peer exceeded HTTP/2 stream flow-control window",
+            false,
+          );
           __h2cMaybeDrainClose(session);
-        } else if (length > 0) {
-          const prev = streamOwed.get(sid) ?? 0;
-          const next = prev + length;
-          if (next >= 32768) {
-            __h2cEnqueue(session, Http2.windowUpdate(sid, next));
-            streamOwed.set(sid, 0);
+        } else if (ends) {
+          const headed = st.resp.update((r): boolean => r.ready);
+          session.streams.update((m) => {
+            m.delete(sid);
+          });
+          __h2cForgetWindow(session, sid);
+          if (!headed) {
+            __h2cFailStream(
+              st,
+              "HTTP/2 stream ended before response headers",
+              false,
+            );
           } else {
-            streamOwed.set(sid, next);
+            st.remoteEnded.store(1);
+            st.closed.store(1);
+            st.bodyWake.close();
           }
+          __h2cMaybeDrainClose(session);
+        } else if (pushed.wake) {
+          st.bodyWake.trySend(true);
         }
       }
     }
@@ -978,14 +1033,42 @@ export class ClientHttp2Stream {
   // Iterates over incoming response body DATA chunks as they arrive.
   async *[Symbol.asyncIterator](): AsyncGenerator<u8[]> throws IoError | AbortError {
     while (true) {
-      const chunk = await this.#state.body.receive();
-      if (chunk === null) break;
-      yield chunk;
+      const snap = this.#state.body.update(
+        (b): {
+          chunks: u8[][];
+          closed: boolean;
+          err: string;
+          grant: i64;
+        } => {
+          const out = b.chunks.splice(0);
+          let grant: i64 = 0;
+          if (!b.closed && b.recvOwed >= 32768) {
+            grant = b.recvOwed;
+            b.recvRoom += grant;
+            b.recvOwed = 0;
+          }
+          return {
+            chunks: out,
+            closed: b.closed,
+            err: b.error.clone(),
+            grant: grant,
+          };
+        },
+      );
+      if (snap.grant > 0 && this.#state.closed.load() === 0) {
+        __h2cEnqueue(this.#session, Http2.windowUpdate(this.id, snap.grant));
+      }
+      for (const chunk of snap.chunks) {
+        yield chunk.clone();
+      }
+      if (snap.closed) {
+        if (snap.err.length > 0) throw new IoError(snap.err);
+        break;
+      }
+      if (snap.chunks.length === 0) {
+        const _w = await this.#state.bodyWake.receive();
+      }
     }
-    const err = this.#state.bodyError.update((errs): string =>
-      errs.length > 0 ? errs[0].clone() : "",
-    );
-    if (err.length > 0) throw new IoError(err);
   }
 
   // Reads the entire response body into a byte array.
@@ -1196,8 +1279,14 @@ function __h2cNewStreamState(id: i64, endStream: boolean): __h2cStreamState {
       aborted: false,
     }),
     headDone: new Channel<boolean>(1),
-    body: new Channel<u8[]>(64),
-    bodyError: new Lock<string[]>([]),
+    body: new Lock<__h2cBodyState>({
+      chunks: [],
+      closed: false,
+      error: "",
+      recvRoom: 65535,
+      recvOwed: 0,
+    }),
+    bodyWake: new Channel<boolean>(1),
     send: new Lock<__h2cSendState>({
       chunks: [],
       ended: endStream,
