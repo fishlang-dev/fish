@@ -359,12 +359,22 @@ export const INTL_LIST_FORMAT_MEMBERS = [
   "ListFormatPart",
 ];
 
+export const INTL_COLLATOR_MEMBERS = [
+  "Collator",
+  "CollatorUsage",
+  "CollatorSensitivity",
+  "CollatorCaseFirst",
+  "CollatorOptions",
+  "ResolvedCollatorOptions",
+];
+
 export const INTL_MEMBERS = [
   ...INTL_CORE_MEMBERS,
   ...INTL_PLURAL_MEMBERS,
   ...INTL_SEGMENTER_MEMBERS,
   ...INTL_RELATIVE_TIME_MEMBERS,
   ...INTL_LIST_FORMAT_MEMBERS,
+  ...INTL_COLLATOR_MEMBERS,
 ];
 
 // Rewrites a file's `Intl.NumberFormat` to std's member, as a namespace's members are reached,

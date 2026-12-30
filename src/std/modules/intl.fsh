@@ -1,7 +1,8 @@
 // Internationalization helpers, imported as std:intl and exposed on the global Intl namespace:
 // Intl.PluralRules (CLDR cardinal and ordinal categories, generated into plurals.fsh by
 // scripts/plurals.fsh), Intl.Segmenter (grapheme cluster segmentation over Unicode UAX #29
-// tables), Intl.RelativeTimeFormat (English), and Intl.ListFormat (English).
+// tables), Intl.RelativeTimeFormat (English), Intl.ListFormat (English), and Intl.Collator
+// (Unicode root ordering over NFD and case folding without per-locale CLDR tailoring).
 
 export type PluralCategory = "zero" | "one" | "two" | "few" | "many" | "other";
 
@@ -85,6 +86,31 @@ export type ResolvedListFormatOptions = {
 export type ListFormatPart = {
   type: "element" | "literal";
   value: string;
+};
+
+export type CollatorUsage = "sort" | "search";
+
+export type CollatorSensitivity = "base" | "accent" | "case" | "variant";
+
+export type CollatorCaseFirst = "upper" | "lower" | "false";
+
+export type CollatorOptions = {
+  usage?: string;
+  localeMatcher?: string;
+  numeric?: boolean;
+  caseFirst?: string;
+  sensitivity?: string;
+  ignorePunctuation?: boolean;
+};
+
+export type ResolvedCollatorOptions = {
+  locale: string;
+  usage: CollatorUsage;
+  sensitivity: CollatorSensitivity;
+  ignorePunctuation: boolean;
+  collation: string;
+  numeric: boolean;
+  caseFirst: CollatorCaseFirst;
 };
 
 export type PluralRulesOptions = {
@@ -642,6 +668,151 @@ export class ListFormat {
   }
 }
 
+// String comparison using Unicode root ordering (localeCompare with NFD decomposition and
+// case folding), plus sensitivity, ignorePunctuation, caseFirst, and numeric natural sort.
+// Per-locale CLDR collation tailoring (such as Swedish or German phonebook order) is not
+// implemented; all canonicalized BCP-47 locales share this root ordering.
+export class Collator {
+  #locale: string;
+  #usage: CollatorUsage;
+  #sensitivity: CollatorSensitivity;
+  #ignorePunctuation: boolean;
+  #numeric: boolean;
+  #caseFirst: CollatorCaseFirst;
+
+  // std isn't lowered as a program is, so its constructor takes no default parameter values.
+  constructor(
+    locales?: string | string[],
+    written?: CollatorOptions,
+  ) throws RangeError {
+    const options: CollatorOptions = written ?? {};
+    const matcher = options.localeMatcher ?? "best fit";
+    if (matcher !== "lookup" && matcher !== "best fit")
+      throw new RangeError(
+        `Intl.Collator's localeMatcher must be "lookup" or "best fit", not "${matcher}"`,
+      );
+    const rawUsage = options.usage ?? "sort";
+    let usage: CollatorUsage = "sort";
+    if (rawUsage === "search") usage = "search";
+    else if (rawUsage !== "sort")
+      throw new RangeError(
+        `Intl.Collator's usage must be "sort" or "search", not "${rawUsage}"`,
+      );
+    const rawSensitivity = options.sensitivity ?? "variant";
+    let sensitivity: CollatorSensitivity = "variant";
+    if (rawSensitivity === "base") sensitivity = "base";
+    else if (rawSensitivity === "accent") sensitivity = "accent";
+    else if (rawSensitivity === "case") sensitivity = "case";
+    else if (rawSensitivity !== "variant")
+      throw new RangeError(
+        `Intl.Collator's sensitivity must be "base", "accent", "case", or "variant", not "${rawSensitivity}"`,
+      );
+    const rawCaseFirst = options.caseFirst ?? "false";
+    let caseFirst: CollatorCaseFirst = "false";
+    if (rawCaseFirst === "upper") caseFirst = "upper";
+    else if (rawCaseFirst === "lower") caseFirst = "lower";
+    else if (rawCaseFirst !== "false")
+      throw new RangeError(
+        `Intl.Collator's caseFirst must be "upper", "lower", or "false", not "${rawCaseFirst}"`,
+      );
+    const requested = canonicalizeIntlLocales(locales);
+    let resolved = "en";
+    if (requested.length > 0) {
+      resolved = stripLocaleExtensions(requested[0]!);
+    }
+    this.#locale = resolved.clone();
+    this.#usage = usage;
+    this.#sensitivity = sensitivity;
+    this.#ignorePunctuation = options.ignorePunctuation ?? false;
+    this.#numeric = options.numeric ?? false;
+    this.#caseFirst = caseFirst;
+  }
+
+  compare(a: string, b: string): i64 {
+    const left = this.#ignorePunctuation ? stripCollatorPunctuation(a) : a;
+    const right = this.#ignorePunctuation ? stripCollatorPunctuation(b) : b;
+    const nfdA = left.normalize("NFD");
+    const nfdB = right.normalize("NFD");
+
+    // Level 1: base characters (combining marks stripped, case-folded).
+    const strippedA = stripCombiningMarks(nfdA);
+    const strippedB = stripCombiningMarks(nfdB);
+    const baseCmp = compareCollationLevel(
+      strippedA.toLowerCase(),
+      strippedB.toLowerCase(),
+      this.#numeric,
+      false,
+      false,
+    );
+    if (baseCmp !== 0) return baseCmp;
+
+    // Level 2: diacritics/accents (NFD preserved, case-folded).
+    if (this.#sensitivity === "accent" || this.#sensitivity === "variant") {
+      const accentCmp = compareCollationLevel(
+        nfdA.toLowerCase(),
+        nfdB.toLowerCase(),
+        this.#numeric,
+        false,
+        false,
+      );
+      if (accentCmp !== 0) return accentCmp;
+    }
+
+    // Level 3: case (marks stripped for "case", preserved for "variant").
+    if (this.#sensitivity === "case" || this.#sensitivity === "variant") {
+      const upperFirst = this.#caseFirst === "upper";
+      const caseA = this.#sensitivity === "case" ? strippedA : nfdA;
+      const caseB = this.#sensitivity === "case" ? strippedB : nfdB;
+      const caseCmp = compareCollationLevel(
+        caseA,
+        caseB,
+        this.#numeric,
+        true,
+        upperFirst,
+      );
+      if (caseCmp !== 0) return caseCmp;
+    }
+
+    // Deterministic tie-break for numerically equal digit runs with different leading zeros
+    // (e.g. "1" < "01" < "001").
+    if (this.#numeric) {
+      return compareNumericTieBreak(strippedA, strippedB);
+    }
+    return 0;
+  }
+
+  resolvedOptions(): ResolvedCollatorOptions {
+    return {
+      locale: this.#locale.clone(),
+      usage: this.#usage,
+      sensitivity: this.#sensitivity,
+      ignorePunctuation: this.#ignorePunctuation,
+      collation: "default",
+      numeric: this.#numeric,
+      caseFirst: this.#caseFirst,
+    };
+  }
+
+  static supportedLocalesOf(
+    locales: string | string[],
+    options?: CollatorOptions,
+  ): string[] throws RangeError {
+    if (options !== undefined && options!.localeMatcher !== undefined) {
+      const matcher = options!.localeMatcher!;
+      if (matcher !== "lookup" && matcher !== "best fit")
+        throw new RangeError(
+          `Intl.Collator's localeMatcher must be "lookup" or "best fit", not "${matcher}"`,
+        );
+    }
+    const requested = canonicalizeIntlLocales(locales);
+    let out: string[] = [];
+    for (const tag of requested) {
+      if (!out.includes(tag)) out.push(tag);
+    }
+    return out;
+  }
+}
+
 function isEnglishLocale(base: string): boolean {
   return base === "en" || base.startsWith("en-");
 }
@@ -933,6 +1104,124 @@ function checkPluralDigitRange(
     throw new RangeError(
       `Intl.PluralRules's ${name} must be between ${least} and ${most}, not ${value!}`,
     );
+}
+
+function isAsciiDigit(code: i64): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function signOrder(n: i64): i64 {
+  if (n < 0) return -1;
+  if (n > 0) return 1;
+  return 0;
+}
+
+function stripCollatorPunctuation(s: string): string {
+  return s.replace(/\p{P}+/gu, "");
+}
+
+function stripCombiningMarks(s: string): string {
+  return s.replace(/\p{Mn}+/gu, "");
+}
+
+// Compares two non-empty ASCII digit runs by numeric value without integer overflow.
+function compareDigitRuns(a: string, b: string): i64 {
+  let ia: usize = 0;
+  while (ia < a.length && a.charCodeAt(ia) === 48) ia++;
+  let ib: usize = 0;
+  while (ib < b.length && b.charCodeAt(ib) === 48) ib++;
+  const lenA = a.length - ia;
+  const lenB = b.length - ib;
+  if (lenA !== lenB) return lenA < lenB ? -1 : 1;
+  for (let i: usize = 0; i < lenA; i++) {
+    const ca = a.charCodeAt(ia + i);
+    const cb = b.charCodeAt(ib + i);
+    if (ca !== cb) return ca < cb ? -1 : 1;
+  }
+  return 0;
+}
+
+function compareCollationLevel(
+  a: string,
+  b: string,
+  numeric: boolean,
+  checkCase: boolean,
+  upperFirst: boolean,
+): i64 {
+  if (!numeric && !checkCase) return signOrder(a.localeCompare(b));
+  let ia: usize = 0;
+  let ib: usize = 0;
+  while (ia < a.length && ib < b.length) {
+    if (
+      numeric &&
+      isAsciiDigit(a.charCodeAt(ia) as i64) &&
+      isAsciiDigit(b.charCodeAt(ib) as i64)
+    ) {
+      let ea = ia + 1;
+      while (ea < a.length && isAsciiDigit(a.charCodeAt(ea) as i64)) ea++;
+      let eb = ib + 1;
+      while (eb < b.length && isAsciiDigit(b.charCodeAt(eb) as i64)) eb++;
+      const numCmp = compareDigitRuns(
+        a.slice(ia as i64, ea as i64),
+        b.slice(ib as i64, eb as i64),
+      );
+      if (numCmp !== 0) return numCmp;
+      ia = ea;
+      ib = eb;
+      continue;
+    }
+    const cpA = a.codePointAt(ia)!;
+    const cpB = b.codePointAt(ib)!;
+    const stepA: usize = cpA > 0xffff ? 2 : 1;
+    const stepB: usize = cpB > 0xffff ? 2 : 1;
+    if (cpA !== cpB) {
+      if (checkCase) {
+        const chA = a.slice(ia as i64, (ia + stepA) as i64);
+        const chB = b.slice(ib as i64, (ib + stepB) as i64);
+        if (chA.toLowerCase() === chB.toLowerCase()) {
+          const aUpper = chA !== chA.toLowerCase();
+          const bUpper = chB !== chB.toLowerCase();
+          if (aUpper !== bUpper) {
+            if (upperFirst) return aUpper ? -1 : 1;
+            return aUpper ? 1 : -1;
+          }
+        }
+      }
+      return cpA < cpB ? -1 : 1;
+    }
+    ia += stepA;
+    ib += stepB;
+  }
+  if (ia < a.length) return 1;
+  if (ib < b.length) return -1;
+  return 0;
+}
+
+function compareNumericTieBreak(a: string, b: string): i64 {
+  let ia: usize = 0;
+  let ib: usize = 0;
+  while (ia < a.length && ib < b.length) {
+    if (
+      isAsciiDigit(a.charCodeAt(ia) as i64) &&
+      isAsciiDigit(b.charCodeAt(ib) as i64)
+    ) {
+      let ea = ia + 1;
+      while (ea < a.length && isAsciiDigit(a.charCodeAt(ea) as i64)) ea++;
+      let eb = ib + 1;
+      while (eb < b.length && isAsciiDigit(b.charCodeAt(eb) as i64)) eb++;
+      const lenA = ea - ia;
+      const lenB = eb - ib;
+      if (lenA !== lenB) return lenA < lenB ? -1 : 1;
+      ia = ea;
+      ib = eb;
+      continue;
+    }
+    const cpA = a.codePointAt(ia)!;
+    const cpB = b.codePointAt(ib)!;
+    ia += cpA > 0xffff ? 2 : 1;
+    ib += cpB > 0xffff ? 2 : 1;
+  }
+  return 0;
 }
 
 function isAsciiLetter(code: i64): boolean {
