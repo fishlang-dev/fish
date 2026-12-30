@@ -671,3 +671,50 @@ function main(): void {
   h.name ??= "z" as Other;
   console.log(h);
 }
+// case: brand_generator_yields_sends_returns
+// expect: 1 2 5
+type A = Brand<usize, "A">;
+type B = Brand<usize, "B">;
+type Id = A | B;
+
+function* pipe(): Generator<Id, Id, Id> {
+  const got = yield (1 as A);
+  const next = yield got;
+  return ((next as usize) + 1) as B;
+}
+
+function main() {
+  let g = pipe();
+  const r1 = g.next();
+  const r2 = g.next(2 as B);
+  const r3 = g.next(4 as A);
+  console.log(r1.value, r2.value, r3.value);
+}
+// case: brand_closure_returns_throws
+// expect: 10 21
+// expect: caught boom
+type A = Brand<usize, "A">;
+type B = Brand<usize, "B">;
+type Id = A | B;
+type ErrA = Brand<string, "ErrA">;
+type ErrB = Brand<string, "ErrB">;
+type Err = ErrA | ErrB;
+
+function main() {
+  const fn: (x: Id) => Id throws Err = (x: Id): Id throws Err => {
+    if ((x as usize) === 0) throw ("boom" as ErrA);
+    return ((x as usize) + 1) as B;
+  };
+  try {
+    const a = fn(9 as A);
+    const b = fn(20 as B);
+    console.log(a, b);
+  } catch (e) {
+    console.log("unexpected", e);
+  }
+  try {
+    const _c = fn(0 as A);
+  } catch (e) {
+    console.log("caught", e);
+  }
+}

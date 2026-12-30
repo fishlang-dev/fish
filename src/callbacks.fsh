@@ -14,14 +14,21 @@ import type { Expr, Param } from "./parser.fsh";
 import { type Typing } from "./typing.fsh";
 
 // What a closure parameter's uses in one instance come to: whether each is a call of it or a
-// hand-over to a plain function, and the instances it is handed to with the place each takes it.
-export type Uses = { ok: boolean; to: [InstanceId, usize][] };
+// hand-over to a plain function, the instances it is handed to with the place each takes it, and
+// the closure body called directly here when there is one.
+export type Uses = {
+  ok: boolean;
+  to: [InstanceId, usize][];
+  runs: InstanceId | undefined;
+};
 
-// What `callbacksOnlyCalled` found: the parameters, the instances each is handed to, and whether
-// an instance it needed wasn't ready to read, so the answer may grow once it is.
+// What `callbacksOnlyCalled` found: the parameters, the instances each is handed to, the closure
+// body a call through each runs, and whether an instance it needed wasn't ready to read, so the
+// answer may grow once it is.
 export type OnlyCalled = {
   at: Set<usize>;
   to: Map<usize, InstanceId[]>;
+  code: Map<usize, InstanceId | undefined>;
   waiting: boolean;
 };
 
@@ -50,7 +57,7 @@ export function callbacksOnlyCalled(
     const [t, j] = todo.pop()!;
     const key = `${t}:${j}`;
     if (found.has(key) || known.has(key)) continue;
-    let uses: Uses = { ok: false, to: [] };
+    let uses: Uses = { ok: false, to: [], runs: undefined };
     if (!ready(t)) waiting = true;
     else uses = usesOf(arenas, typing, t, j);
     for (const [u, m] of uses.to) todo.push([u, m]);
@@ -77,6 +84,7 @@ export function callbacksOnlyCalled(
   let out: OnlyCalled = {
     at: new Set<usize>(),
     to: new Map<usize, InstanceId[]>(),
+    code: new Map<usize, InstanceId | undefined>(),
     waiting,
   };
   const params = bodyOf(arenas, arenas.instanceOf(i)).params.length;
@@ -89,11 +97,36 @@ export function callbacksOnlyCalled(
       k,
       uses.to.map(([u]) => u),
     );
+    out.code.set(k, targetOf(found, known, key));
   }
   if (!waiting)
     for (const [key, uses] of found)
-      known.set(key, { ok: !failed.has(key), to: [...uses.to] });
+      known.set(key, {
+        ok: !failed.has(key),
+        to: [...uses.to],
+        runs: uses.runs,
+      });
   return out;
+}
+
+// The closure body a call of `start` runs, directly or in a function it hands the parameter on to.
+function targetOf(
+  found: Ref<Map<string, Uses>>,
+  known: Ref<Map<string, Uses>>,
+  start: string,
+): InstanceId | undefined {
+  let seen = new Set<string>();
+  let todo: string[] = [start];
+  while (todo.length > 0) {
+    const key = todo.shift()!;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const uses = found.has(key) ? found.get(key) : known.get(key);
+    if (uses === undefined) continue;
+    if (uses.runs !== undefined) return uses.runs;
+    for (const [u, m] of uses.to) todo.push(`${u}:${m}`);
+  }
+  return undefined;
 }
 
 // Whether `i` is a plain function, the kind whose closure parameters can be taken as an address and
@@ -124,7 +157,7 @@ function usesOf(
   k: usize,
 ): Uses {
   let to: [InstanceId, usize][] = [];
-  const no: Uses = { ok: false, to: [] };
+  const no: Uses = { ok: false, to: [], runs: undefined };
   if (!plainFunction(arenas, i)) return no;
   const b = bodyOf(arenas, arenas.instanceOf(i));
   if (k >= b.params.length) return no;
@@ -143,7 +176,8 @@ function usesOf(
   let uses = 0;
   let calls = 0;
   // A generic function value runs another instance for each type it is called with.
-  let runs = new Set<InstanceId>();
+  let runs: InstanceId | undefined = undefined;
+  let multi = false;
   // A nested arrow is checked as a closure of its own, which uses the parameter by capturing it.
   for (const st of statementsOf(arenas, arenas.instanceOf(i))) {
     walkWhile({ of: "stmt", node: st }, (n) => {
@@ -193,7 +227,10 @@ function usesOf(
         const spread = e.args.some((a) => a.kind === "spread");
         if (isIt(e.callee) && !spread) {
           calls++;
-          if (target !== undefined) runs.add(target);
+          if (target !== undefined) {
+            if (runs !== undefined && runs !== target) multi = true;
+            runs = target;
+          }
         }
         let j: usize = 0;
         for (const a of e.args) {
@@ -216,16 +253,16 @@ function usesOf(
   }
   // A call through the pair passes an environment and builds no frame, so it can only run a
   // plain closure: a generic function value's instance takes no environment.
-  const plain = [...runs].every((r) => {
-    const called = bodyOf(arenas, arenas.instanceOf(r));
-    return (
+  let plain = true;
+  if (runs !== undefined) {
+    const called = bodyOf(arenas, arenas.instanceOf(runs!));
+    plain =
       called.closure !== undefined &&
       called.async !== true &&
-      called.generator !== true
-    );
-  });
+      called.generator !== true;
+  }
   // A parameter nothing uses is only dropped, which its pair does as well.
-  return { ok: uses === calls && runs.size <= 1 && plain, to };
+  return { ok: uses === calls && !multi && plain, to, runs };
 }
 
 // Whether a call of `target` names `name` in an argument computed while compiling.
@@ -266,51 +303,4 @@ function holdsName(n: AnyNode, name: string): boolean {
       found = true;
   });
   return found;
-}
-
-// The closure's body a call of the parameter `p` runs, in `i`, or in a function `i` hands it on
-// to when `i` doesn't call it itself.
-export function calledThrough(
-  arenas: Ref<Arenas>,
-  i: InstanceId,
-  p: Ref<Param>,
-): InstanceId | undefined {
-  const first = arenas.instanceOf(i).locals.get(p);
-  if (first === undefined) return undefined;
-  let seen = new Set<string>();
-  let todo: [InstanceId, LocalId][] = [[i, first!]];
-  while (todo.length > 0) {
-    const [at, param] = todo.shift()!;
-    const key = `${at}:${param}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    let found: InstanceId | undefined = undefined;
-    for (const st of statementsOf(arenas, arenas.instanceOf(at))) {
-      walkWhile({ of: "stmt", node: st }, (n) => {
-        if (found !== undefined) return false;
-        if (n.of !== "expr" || n.node.kind !== "call") return true;
-        const target = arenas.instanceOf(at).calls.get(n.node);
-        if (target === undefined) return true;
-        if (arenas.instanceOf(at).locals.get(n.node.callee) === param) {
-          found = target;
-          return false;
-        }
-        let j: usize = 0;
-        for (const a of n.node.args) {
-          const into = bodyOf(arenas, arenas.instanceOf(target)).params;
-          if (
-            j < into.length &&
-            arenas.instanceOf(at).locals.get(a) === param
-          ) {
-            const there = arenas.instanceOf(target).locals.get(into[j]!);
-            if (there !== undefined) todo.push([target, there!]);
-          }
-          j++;
-        }
-        return true;
-      });
-    }
-    if (found !== undefined) return found;
-  }
-  return undefined;
 }
