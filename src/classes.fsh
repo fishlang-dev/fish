@@ -210,6 +210,7 @@ export function declareClass(
     getters: new Map(),
     setters: new Map(),
   };
+  let autoBackings = new Map<string, string>();
   for (const m of node.members) {
     if (m.kind === "constructor") continue;
     if ("modifiers" in m && m.modifiers.includes("abstract")) {
@@ -235,6 +236,10 @@ export function declareClass(
     if (m.kind !== "field")
       throw unsupported(memberForm(m.kind), { start: m.start, end: m.end });
     if (typeof m.name !== "string") throw symbolKey(m.name);
+    if (m.modifiers.includes("accessor")) {
+      autoAccessor(tables, node, d, m, m.name, autoBackings);
+      continue;
+    }
     if (m.modifiers.includes("static")) {
       staticField(tables, node, d, m, m.name);
       continue;
@@ -458,9 +463,33 @@ export function declareClass(
       body.push(cloneStmt(ctor.body[from++]!));
   }
   for (const s of prelude) body.push(cloneStmt(s));
-  if (ctor !== undefined && ctor.body !== undefined)
-    for (let i = from; i < ctor.body.length; i++)
-      body.push(cloneStmt(ctor.body[i]!));
+  if (ctor !== undefined && ctor.body !== undefined) {
+    for (let i = from; i < ctor.body.length; i++) {
+      const cloned = cloneStmt(ctor.body[i]!);
+      if (
+        autoBackings.size > 0 &&
+        cloned.kind === "expr" &&
+        cloned.expr.kind === "assign" &&
+        cloned.expr.op === "=" &&
+        cloned.expr.target.kind === "member" &&
+        cloned.expr.target.object.kind === "this" &&
+        autoBackings.has(cloned.expr.target.name)
+      ) {
+        const targetName = cloned.expr.target.name;
+        const backing = autoBackings.get(targetName)!;
+        autoBackings.delete(targetName);
+        body.push({
+          ...cloned,
+          expr: {
+            ...cloned.expr,
+            target: { ...cloned.expr.target, name: backing },
+          },
+        });
+        continue;
+      }
+      body.push(cloned);
+    }
+  }
   const at =
     ctor !== undefined
       ? { start: ctor.start, end: ctor.end }
@@ -947,7 +976,9 @@ function abstractField(
       m.end,
     );
   const type: Ref<TypeNode> = m.type;
-  const kept = m.modifiers.filter((x) => x !== "abstract" && x !== "readonly");
+  const kept = m.modifiers.filter(
+    (x) => x !== "abstract" && x !== "readonly" && x !== "accessor",
+  );
   const access = modifiers(kept, { start: m.start, end: m.end }, name);
   const get: Extract<ClassMember, { kind: "get" | "set" }> = {
     id: m.id,
@@ -1016,6 +1047,500 @@ function abstractField(
     start: m.start,
     end: m.end,
   });
+}
+
+// An auto-accessor (`accessor x = 1`) lowers to a private backing field plus a getter and
+// (unless `readonly`) a setter. A static auto-accessor uses a `static readonly` Lock backing
+// field so it can be mutated safely, or a plain `static readonly` field when `readonly`.
+/** @throws {CompileError} */
+function autoAccessor(
+  tables: Mut<Tables>,
+  node: Ref<ClassNode & { name: string }>,
+  d: Mut<Declaring>,
+  m: Ref<Extract<ClassMember, { kind: "field" }>>,
+  name: string,
+  autoBackings: Mut<Map<string, string>>,
+): void {
+  const at = { start: m.start, end: m.end };
+  const isStatic = m.modifiers.includes("static");
+  const isReadonly = m.modifiers.includes("readonly");
+  const kept = m.modifiers.filter((x) => x !== "accessor" && x !== "readonly");
+  // Validate modifiers (accessibility, override, etc.) up front.
+  modifiers(
+    kept.filter((x) => x !== "static"),
+    { start: m.start, end: m.end },
+    name,
+  );
+  const backing = `#__accessor_${name}@${node.name}`;
+  const span = { start: m.start, end: m.end };
+
+  const valueType: TypeNode | undefined =
+    m.type === undefined
+      ? undefined
+      : m.optional
+        ? {
+            id: nextId(tables.ids),
+            kind: "union",
+            types: [
+              cloneTypeNode(m.type),
+              { id: nextId(tables.ids), kind: "ref", name: "null", args: [], ...span },
+            ],
+            ...span,
+          }
+        : cloneTypeNode(m.type);
+
+  if (isStatic) {
+    if (m.definite)
+      throw unsupported("unsupported.definiteAssignmentAssertions", at);
+    if (node.typeParams.length > 0) classParamIn(node, m, name);
+    if (m.optional && m.init === undefined && m.type === undefined)
+      throw catalogued(
+        "E0104",
+        "resolve.propertyImplicitAny",
+        [shownName(name)],
+        m.start,
+        m.end,
+      );
+    if (m.init === undefined && !m.optional)
+      throw catalogued(
+        "E0706",
+        "classes.staticReadonlyNeedsValue",
+        [shownName(name)],
+        m.start,
+        m.end,
+      );
+    const rawInit: Expr =
+      m.init !== undefined
+        ? cloneExpr(m.init)
+        : { id: nextId(tables.ids), kind: "null", ...span };
+    const backingInit: Expr = isReadonly
+      ? rawInit
+      : {
+          id: nextId(tables.ids),
+          kind: "new",
+          callee: {
+            id: nextId(tables.ids),
+            kind: "ident",
+            name: "Lock",
+            ...span,
+          },
+          typeArgs: valueType !== undefined ? [cloneTypeNode(valueType)] : [],
+          args: [rawInit],
+          ...span,
+        };
+    const backingType: TypeNode | undefined = isReadonly
+      ? valueType !== undefined
+        ? cloneTypeNode(valueType)
+        : undefined
+      : valueType !== undefined
+        ? {
+            id: nextId(tables.ids),
+            kind: "ref",
+            name: "Lock",
+            args: [cloneTypeNode(valueType)],
+            ...span,
+          }
+        : undefined;
+    d.staticFields.set(backing, {
+      name: backing,
+      type: backingType,
+      init: backingInit,
+      access: "private",
+      readonly: true,
+      start: m.start,
+      end: m.end,
+    });
+    const backingRef: Expr = {
+      id: nextId(tables.ids),
+      kind: "member",
+      object: {
+        id: nextId(tables.ids),
+        kind: "ident",
+        name: node.name,
+        ...span,
+      },
+      name: backing,
+      optional: false,
+      ...span,
+    };
+    const getExpr: Expr = isReadonly
+      ? {
+          id: nextId(tables.ids),
+          kind: "call",
+          callee: {
+            id: nextId(tables.ids),
+            kind: "member",
+            object: backingRef,
+            name: "clone",
+            optional: false,
+            ...span,
+          },
+          typeArgs: [],
+          args: [],
+          optional: false,
+          ...span,
+        }
+      : {
+          id: nextId(tables.ids),
+          kind: "call",
+          callee: {
+            id: nextId(tables.ids),
+            kind: "member",
+            object: backingRef,
+            name: "update",
+            optional: false,
+            ...span,
+          },
+          typeArgs: [],
+          args: [
+            {
+              id: nextId(tables.ids),
+              kind: "arrow",
+              move: false,
+              async: false,
+              typeParams: [],
+              params: [
+                {
+                  id: nextId(tables.ids),
+                  pattern: {
+                    id: nextId(tables.ids),
+                    kind: "ident",
+                    name: "v",
+                    ...span,
+                  },
+                  type: undefined,
+                  optional: false,
+                  rest: false,
+                  default: undefined,
+                  modifiers: [],
+                  decorators: [],
+                  comptime: false,
+                  ...span,
+                },
+              ],
+              returnType: undefined,
+              body: {
+                id: nextId(tables.ids),
+                kind: "call",
+                callee: {
+                  id: nextId(tables.ids),
+                  kind: "member",
+                  object: {
+                    id: nextId(tables.ids),
+                    kind: "ident",
+                    name: "v",
+                    ...span,
+                  },
+                  name: "clone",
+                  optional: false,
+                  ...span,
+                },
+                typeArgs: [],
+                args: [],
+                optional: false,
+                ...span,
+              },
+              ...span,
+            },
+          ],
+          optional: false,
+          ...span,
+        };
+    const getMember: Extract<ClassMember, { kind: "get" | "set" }> = {
+      id: nextId(tables.ids),
+      kind: "get",
+      name,
+      params: [],
+      returnType: valueType !== undefined ? cloneTypeNode(valueType) : undefined,
+      body: [
+        {
+          id: nextId(tables.ids),
+          kind: "return",
+          value: getExpr,
+          ...span,
+        },
+      ],
+      modifiers: kept.clone(),
+      decorators: [],
+      doc: m.doc,
+      ...span,
+    };
+    accessor(tables, node, d, getMember);
+    if (isReadonly) return;
+    const setParam: Param = {
+      id: nextId(tables.ids),
+      pattern: {
+        id: nextId(tables.ids),
+        kind: "ident",
+        name: "value",
+        ...span,
+      },
+      type: valueType !== undefined ? cloneTypeNode(valueType) : undefined,
+      optional: false,
+      rest: false,
+      default: undefined,
+      modifiers: [],
+      decorators: [],
+      comptime: false,
+      ...span,
+    };
+    const setMember: Extract<ClassMember, { kind: "get" | "set" }> = {
+      id: nextId(tables.ids),
+      kind: "set",
+      name,
+      params: [setParam],
+      returnType: undefined,
+      body: [
+        {
+          id: nextId(tables.ids),
+          kind: "expr",
+          expr: {
+            id: nextId(tables.ids),
+            kind: "call",
+            callee: {
+              id: nextId(tables.ids),
+              kind: "member",
+              object: {
+                id: nextId(tables.ids),
+                kind: "member",
+                object: {
+                  id: nextId(tables.ids),
+                  kind: "ident",
+                  name: node.name,
+                  ...span,
+                },
+                name: backing,
+                optional: false,
+                ...span,
+              },
+              name: "update",
+              optional: false,
+              ...span,
+            },
+            typeArgs: [],
+            args: [
+              {
+                id: nextId(tables.ids),
+                kind: "arrow",
+                move: false,
+                async: false,
+                typeParams: [],
+                params: [
+                  {
+                    id: nextId(tables.ids),
+                    pattern: {
+                      id: nextId(tables.ids),
+                      kind: "ident",
+                      name: "v",
+                      ...span,
+                    },
+                    type: undefined,
+                    optional: false,
+                    rest: false,
+                    default: undefined,
+                    modifiers: [],
+                    decorators: [],
+                    comptime: false,
+                    ...span,
+                  },
+                ],
+                returnType: undefined,
+                body: [
+                  {
+                    id: nextId(tables.ids),
+                    kind: "expr",
+                    expr: {
+                      id: nextId(tables.ids),
+                      kind: "assign",
+                      op: "=",
+                      target: {
+                        id: nextId(tables.ids),
+                        kind: "ident",
+                        name: "v",
+                        ...span,
+                      },
+                      value: {
+                        id: nextId(tables.ids),
+                        kind: "ident",
+                        name: "value",
+                        ...span,
+                      },
+                      ...span,
+                    },
+                    ...span,
+                  },
+                ],
+                ...span,
+              },
+            ],
+            optional: false,
+            ...span,
+          },
+          ...span,
+        },
+      ],
+      modifiers: kept,
+      decorators: [],
+      doc: m.doc,
+      ...span,
+    };
+    const setterId = accessor(tables, node, d, setMember);
+    if (valueType === undefined) {
+      let body = tables.arenas.bodyMut(setterId);
+      body.backingField = backing;
+    }
+    return;
+  }
+
+  // Instance auto-accessor.
+  if (m.definite && m.init !== undefined)
+    throw new CompileError(
+      "E0703",
+      `'${shownName(name)}' has an initializer, so it is assigned already; remove the '!'`,
+      m.start,
+      m.end,
+    );
+  if (m.definite && m.type === undefined)
+    throw new CompileError(
+      "E0104",
+      `a field declared with '!' needs its type written, as in '${shownName(name)}!: T'`,
+      m.start,
+      m.end,
+    );
+  if (m.type === undefined && m.init === undefined)
+    throw catalogued(
+      "E0104",
+      "resolve.propertyImplicitAny",
+      [shownName(name)],
+      m.start,
+      m.end,
+    );
+  const init: Expr | undefined =
+    m.init !== undefined
+      ? cloneExpr(m.init)
+      : m.optional || m.definite
+        ? { id: nextId(tables.ids), kind: "null", ...span }
+        : undefined;
+  if (init === undefined) autoBackings.set(name, backing);
+  add(
+    d,
+    fieldOf(
+      tables.ids,
+      backing,
+      m.type !== undefined ? cloneTypeNode(m.type) : undefined,
+      m.optional,
+      init,
+      "private",
+      isReadonly,
+      at,
+      m.definite,
+    ),
+  );
+
+  const getMember: Extract<ClassMember, { kind: "get" | "set" }> = {
+    id: nextId(tables.ids),
+    kind: "get",
+    name,
+    params: [],
+    returnType: valueType !== undefined ? cloneTypeNode(valueType) : undefined,
+    body: [
+      {
+        id: nextId(tables.ids),
+        kind: "return",
+        value: {
+          id: nextId(tables.ids),
+          kind: "call",
+          callee: {
+            id: nextId(tables.ids),
+            kind: "member",
+            object: {
+              id: nextId(tables.ids),
+              kind: "member",
+              object: { id: nextId(tables.ids), kind: "this", ...span },
+              name: backing,
+              optional: false,
+              ...span,
+            },
+            name: "clone",
+            optional: false,
+            ...span,
+          },
+          typeArgs: [],
+          args: [],
+          optional: false,
+          ...span,
+        },
+        ...span,
+      },
+    ],
+    modifiers: kept.clone(),
+    decorators: [],
+    doc: m.doc,
+    ...span,
+  };
+  accessor(tables, node, d, getMember);
+  if (isReadonly) return;
+
+  const setParam: Param = {
+    id: nextId(tables.ids),
+    pattern: {
+      id: nextId(tables.ids),
+      kind: "ident",
+      name: "value",
+      ...span,
+    },
+    type: valueType !== undefined ? cloneTypeNode(valueType) : undefined,
+    optional: false,
+    rest: false,
+    default: undefined,
+    modifiers: [],
+    decorators: [],
+    comptime: false,
+    ...span,
+  };
+  const setMember: Extract<ClassMember, { kind: "get" | "set" }> = {
+    id: nextId(tables.ids),
+    kind: "set",
+    name,
+    params: [setParam],
+    returnType: undefined,
+    body: [
+      {
+        id: nextId(tables.ids),
+        kind: "expr",
+        expr: {
+          id: nextId(tables.ids),
+          kind: "assign",
+          op: "=",
+          target: {
+            id: nextId(tables.ids),
+            kind: "member",
+            object: { id: nextId(tables.ids), kind: "this", ...span },
+            name: backing,
+            optional: false,
+            ...span,
+          },
+          value: {
+            id: nextId(tables.ids),
+            kind: "ident",
+            name: "value",
+            ...span,
+          },
+          ...span,
+        },
+        ...span,
+      },
+    ],
+    modifiers: kept,
+    decorators: [],
+    doc: m.doc,
+    ...span,
+  };
+  const setterId = accessor(tables, node, d, setMember);
+  if (valueType === undefined) {
+    let body = tables.arenas.bodyMut(setterId);
+    body.backingField = backing;
+  }
 }
 
 // A member's statements for its body, or none when those of a generic class's member are already
@@ -1592,9 +2117,14 @@ function renamePrivate(
   }
 }
 
-// A private name as written, without the class a subclass's own copy of it is renamed for.
+// A private name as written, without the class a subclass's own copy of it is renamed for, or
+// the synthetic prefix of an auto-accessor's backing field.
 export const shownName = (name: string) =>
-  name.startsWith("#") ? name.replace(/@.*$/, "") : name;
+  name.startsWith("#__accessor_")
+    ? name.slice(12).replace(/@.*$/, "")
+    : name.startsWith("#")
+      ? name.replace(/@.*$/, "")
+      : name;
 
 // Links a derived class to the base it embeds. Its constructor must start with
 // `super(...)`, which fills the embedded base, and then assigns its own initializers. Without
@@ -2904,6 +3434,7 @@ export function cloneSignature(f: Ref<Body>): Body {
     out.typeParams = typeParams;
   }
   if (f.accessor !== undefined) out.accessor = f.accessor;
+  if (f.backingField !== undefined) out.backingField = f.backingField;
   if (f.scope !== undefined) {
     let scope = new Map<string, Type>();
     for (const [n, t] of f.scope) scope.set(n, t);
