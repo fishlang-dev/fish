@@ -22,6 +22,9 @@ type ProgramTime = { name: string; ms: f64 };
 // Stored golden program timings under the golden cache root.
 type StoredTimings = { version: i64; times: ProgramTime[] };
 
+// A parsed `--shard <i>/<n>` specification, 1-based `index` from 1 to `count`.
+export type Shard = { index: usize; count: usize };
+
 export function cacheRoot(): string {
   const given = process.env.FISH_CACHE_DIR ?? "";
   if (given !== "") return join(given, "goldens");
@@ -255,4 +258,41 @@ export function heaviestFirst(names: Ref<string[]>, weights: Ref<f64[]>): usize[
 // programs weighed at the mean of the known ones and ties broken deterministically by name.
 export function slowestFirst(names: Ref<string[]>, times: Ref<Map<string, f64>>): usize[] {
   return heaviestFirst(names, weightsOf(names, times));
+}
+
+// `<i>/<n>` as `--shard` takes it, `i` from 1 to `n`, or undefined.
+export function parseShard(text: string): Shard | undefined {
+  const m = /^([1-9][0-9]{0,5})\/([1-9][0-9]{0,5})$/.exec(text);
+  if (m === null) return undefined;
+  const index = (Number(m[1]!) ?? 0) as usize;
+  const count = (Number(m[2]!) ?? 0) as usize;
+  return index <= count ? { index, count } : undefined;
+}
+
+// The indexes of `names` belonging to shard `index` of `count`, in their given order.
+// Heaviest first, each program goes to the lightest shard, the lowest on a tie; a program's weight
+// is its stored time, the mean of the stored ones when it has none, or 1 for all when none has one.
+// Every job given the same names and times picks the same slices.
+export function shardIndices(names: Ref<string[]>, index: usize, count: usize, times: Ref<Map<string, f64>>): usize[] {
+  if (index < 1 || index > count) return [];
+  const weights = weightsOf(names, times);
+  let loads: f64[] = [];
+  for (let s: usize = 0; s < count; s++) loads.push(0);
+  let picked = new Set<usize>();
+  for (const i of heaviestFirst(names, weights)) {
+    let lightest: usize = 0;
+    for (let s: usize = 1; s < count; s++) if (loads[s]! < loads[lightest]!) lightest = s;
+    loads[lightest] = loads[lightest]! + weights[i]!;
+    if (lightest + 1 === index) picked.add(i);
+  }
+  let out: usize[] = [];
+  for (let i: usize = 0; i < names.length; i++) if (picked.has(i)) out.push(i);
+  return out;
+}
+
+// The names belonging to shard `index` of `count`, in their given order.
+export function shardOf(names: Ref<string[]>, index: usize, count: usize, times: Ref<Map<string, f64>>): string[] {
+  let out: string[] = [];
+  for (const i of shardIndices(names, index, count, times)) out.push(names[i]!.clone());
+  return out;
 }

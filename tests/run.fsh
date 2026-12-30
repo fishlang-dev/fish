@@ -1,8 +1,8 @@
 // The golden runner: builds and runs every program in tests/programs with a fishc binary and
 // checks it against the expectations its comments state.
-//   fishc run tests/run.fsh -- [--fishc <path>] [--jobs <n>] [--list] [--wine <llvm-mingw>]
-//                               [--fail-fast] [--no-retry] [--slowest [<n>]] [--no-cache]
-//                               [--update] [--spec] [--release] [<pattern>]
+//   fishc run tests/run.fsh -- [--fishc <path>] [--jobs <n>] [--shard <i>/<n>] [--list]
+//                               [--wine <llvm-mingw>] [--fail-fast] [--no-retry] [--slowest [<n>]]
+//                               [--no-cache] [--update] [--spec] [--release] [<pattern>]
 //
 // Each program states its expectations in comments:
 //   // expect: <line>   the next line of stdout, in order
@@ -65,8 +65,8 @@
 // Each build is kept, by the fishc, the clang, its arguments and the program's files, under the
 // cache directory's `goldens`, and a later run with the same fishc runs the kept binary instead of
 // building again (`tests/goldencache.fsh`). Each program's duration is also kept there so the
-// slowest programs start first on the next run. `--no-cache` builds everything; `--wine` keeps
-// nothing.
+// slowest programs start first on the next run and `--shard <i>/<n>` partitions the programs into
+// `n` balanced slices. `--no-cache` builds everything; `--wine` keeps nothing.
 //
 // `--update`, which needs a pattern, rewrites the `// expect:` and `// error:` lines of each failing
 // program that no longer hold from what it printed, writes them back, a case in its place in its
@@ -82,7 +82,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { binaryName, directive, environment, noteProblem, programsOf, ran, type Outcome, type Program } from "./harness.fsh";
-import { buildKey, cacheable, cacheRoot, generation, keep, keepTimings, keptBinary, keptBuild, readTimings, slowestFirst } from "./goldencache.fsh";
+import { buildKey, cacheable, cacheRoot, generation, keep, keepTimings, keptBinary, keptBuild, parseShard, readTimings, shardIndices, slowestFirst, type Shard } from "./goldencache.fsh";
 import { caseReplaced, rewritten } from "./goldenupdate.fsh";
 
 // How many errors a build's printed output names.
@@ -478,6 +478,7 @@ async function main(): Promise<void> throws IoError {
   let update = false;
   let spec = false;
   let release = false;
+  let shard: Shard | undefined = undefined;
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -495,6 +496,14 @@ async function main(): Promise<void> throws IoError {
         process.exit(2);
       }
       jobs = parsed;
+    } else if (a === "--shard" || a.startsWith("--shard=")) {
+      const raw = a === "--shard" ? (i + 1 < args.length ? args[++i]! : "") : a.slice(8);
+      const parsed = parseShard(raw);
+      if (parsed === undefined) {
+        console.error(`--shard takes <index>/<count>, the index from 1 to the count, as in '--shard 2/4', not '${raw}'`);
+        process.exit(2);
+      }
+      shard = parsed;
     } else if (a === "--list") list = true;
     else if (a === "--wine") {
       if (i + 1 >= args.length) {
@@ -529,12 +538,25 @@ async function main(): Promise<void> throws IoError {
     let entries = readdirSync(dir).filter((f) => f.endsWith(".fsh") || existsSync(join(dir, f, "main.fsh")));
     entries.sort();
     for (const entry of entries) for (const p of programsOf(dir, tmp, entry)) if (p.name.includes(pattern) && (!spec || directive(p.src, "spec").length > 0)) programs.push(p.clone());
+    const matched = programs.length;
+    const timingsDir = cacheRoot();
+    const savedTimings = shard !== undefined || !list ? readTimings(timingsDir) : new Map<string, f64>();
+    if (shard !== undefined && matched > 0) {
+      let names: string[] = [];
+      for (const p of programs) names.push(p.name.clone());
+      const picked = shardIndices(names, shard!.index, shard!.count, savedTimings);
+      let sliced: Program[] = [];
+      for (const idx of picked) sliced.push(programs[idx]!.clone());
+      programs = sliced;
+    }
     if (list) {
       for (const p of programs) console.log(p.name);
-      if (pattern !== "" && programs.length === 0) {
+      if (pattern !== "" && matched === 0) {
         console.error(`no programs matched '${pattern}'`);
         exitCode = 1;
       }
+    } else if (shard !== undefined && matched > 0 && programs.length === 0) {
+      console.log(`shard ${shard!.index}/${shard!.count} has no programs`);
     } else {
       // A program for another system is skipped, not failed; one whose `// os:` can't be read runs, to fail.
       const here = wine === "" ? process.platform : "win32";
@@ -557,11 +579,10 @@ async function main(): Promise<void> throws IoError {
             if (clang.exitCode === 0) cache = generation(fishc, clang.stdout);
           } catch (_e) {}
         }
-        const timingsDir = cacheRoot();
         if (programs.length > 1) {
           let names: string[] = [];
           for (const p of programs) names.push(p.name.clone());
-          const order = slowestFirst(names, readTimings(timingsDir));
+          const order = slowestFirst(names, savedTimings);
           let ordered: Program[] = [];
           for (const idx of order) ordered.push(programs[idx]!.clone());
           programs = ordered;
@@ -581,7 +602,9 @@ async function main(): Promise<void> throws IoError {
           for (const t of saw.times) times.push({ at: t.at, ms: t.ms });
           for (const u of saw.updates) updates.push(u.clone());
         }
-        if (wine === "" && !update && times.length > 0) {
+        // Only a whole run writes timings; a shard run leaves them untouched so sibling shards
+        // sharing the same cache compute the exact same partition.
+        if (wine === "" && !update && shard === undefined && times.length > 0) {
           let measured = new Map<string, f64>();
           for (const t of times) measured.set(programs[t.at as usize]!.name.clone(), t.ms);
           keepTimings(timingsDir, measured);
