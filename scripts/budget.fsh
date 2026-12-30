@@ -7,14 +7,19 @@
 // per OS since each reads its peak its own way. A target missed is reported; the exit code is 1
 // only when a build's totals are worse than the baseline by more than budget.json's noise. A
 // stage's own numbers are marked, not gated, since an item may move work from one stage to
-// another. `--record` writes this run as the baseline. The baseline is one machine's: a run on
-// another says so and compares nothing. A fishc that takes --timings-json also gives the files each
-// build's time went to, the costliest printed after its table and not gated, since an item may move
-// work from one file to another.
+// another. `--record` writes this run as the baseline, appends it to this machine's history under
+// benchmarks/budget-history/ (or `--history <dir>`), and writes the static HTML report to
+// build/budget/index.html (or `--out <dir>`). `--render-only` regenerates the HTML report from the
+// recorded history without building. The baseline is one machine's: a run on another says so and
+// compares nothing. A fishc that takes --timings-json also gives the files each build's time went
+// to, the costliest printed after its table and not gated, since an item may move work from one
+// file to another.
 //   fishc run scripts/budget.fsh -- [--fishc <path>] [--build dev|release] [--record]
+//     [--history <dir>] [--out <dir>] [--machine <name>] [--render-only]
 import { spawnSync } from "std:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -23,19 +28,17 @@ import {
 } from "std:fs";
 import { availableParallelism, tmpdir } from "std:os";
 import { join, resolve } from "std:path";
+import {
+  appendHistory,
+  readAllHistories,
+  renderPage,
+  type Build,
+  type HistoryEntry,
+  type Phase,
+} from "./budget-history.fsh";
 import { measuredBy, timeFlag } from "./measure.fsh";
 import { cacheDir, hostKey } from "./stage0.fsh";
 
-type Phase = { stage: string; ms: f64; cpu: f64; peak: i64; children: i64 };
-type Build = {
-  kind: string;
-  wall: f64;
-  cpu: f64;
-  peak: i64;
-  footprint: i64;
-  size: i64;
-  phases: Phase[];
-};
 type FileRow = {
   file: string;
   parse: f64;
@@ -351,7 +354,29 @@ function written(all: Ref<Baseline[]>): string {
   return `{\n  "baselines": [\n${all.map((b) => one(b)).join(",\n")}\n  ]\n}\n`;
 }
 
+function writeReport(historyDir: string, outDir: string): void throws IoError {
+  const histories = readAllHistories(historyDir);
+  mkdirSync(outDir, { recursive: true });
+  const htmlPath = join(outDir, "index.html");
+  writeFileSync(htmlPath, renderPage(histories));
+  console.log(
+    `wrote the budget history page for ${histories.length} machine${histories.length === 1 ? "" : "s"} to ${htmlPath}`,
+  );
+}
+
 function main(): void throws IoError | Error | JsonError {
+  const args = process.argv.slice(2);
+  const root = join(import.meta.dir, "..");
+  const historyDir = resolve(
+    option(args, "--history") ?? join(root, "benchmarks", "budget-history"),
+  );
+  const outDir = resolve(
+    option(args, "--out") ?? join(root, "build", "budget"),
+  );
+  if (args.includes("--render-only")) {
+    writeReport(historyDir, outDir);
+    return;
+  }
   const os = process.platform;
   if (os !== "darwin" && os !== "linux")
     fail(`the budget reads macOS's or GNU's /usr/bin/time, and this is ${os}`);
@@ -359,8 +384,6 @@ function main(): void throws IoError | Error | JsonError {
     fail(
       "the budget reads GNU time's -v report, and /usr/bin/time isn't GNU time; install it, as in 'sudo apt install time'",
     );
-  const args = process.argv.slice(2);
-  const root = join(import.meta.dir, "..");
   const fishc = resolve(
     option(args, "--fishc") ?? join(root, "build", "fishc"),
   );
@@ -375,7 +398,7 @@ function main(): void throws IoError | Error | JsonError {
     readFileSync(join(root, "benchmarks", "budget.json"), "utf8"),
   );
   const baselineFile = join(root, "benchmarks", "budget-baseline.json");
-  const here = machine();
+  const here = option(args, "--machine") ?? machine();
   const all: Baseline[] = existsSync(baselineFile)
     ? JSON.parse<Baselines>(readFileSync(baselineFile, "utf8")).baselines
     : [];
@@ -409,16 +432,35 @@ function main(): void throws IoError | Error | JsonError {
         if (!builds.some((b) => b.kind === x.kind)) kept.push(x.clone());
     for (const b of builds) kept.push(b.clone());
     const commit = output("git", ["rev-parse", "--short", "HEAD"], root);
+    const branch = output(
+      "git",
+      ["rev-parse", "--abbrev-ref", "HEAD"],
+      root,
+    );
+    const message = output("git", ["log", "-1", "--format=%s"], root);
+    const recorded = new Date().toISOString();
     let others: Baseline[] = all.filter((b) => b.os !== os);
     others.push({
       os,
       machine: here,
       commit,
-      recorded: new Date().toISOString(),
+      recorded,
       builds: kept,
     });
     writeFileSync(baselineFile, written(others));
     console.log(`\nrecorded the baseline in ${baselineFile}`);
+    const entry: HistoryEntry = {
+      recorded,
+      commit: commit === "" ? "unknown" : commit,
+      branch: branch === "" ? "HEAD" : branch,
+      message,
+      machine: here,
+      os,
+      builds,
+    };
+    const histFile = appendHistory(historyDir, entry);
+    console.log(`appended run to ${histFile}`);
+    writeReport(historyDir, outDir);
     return;
   }
   if (worse.length === 0) return;
