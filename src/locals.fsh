@@ -335,15 +335,47 @@ class Hoister {
       for (const s of stmts)
         viewed.push(rebuiltStmt(cloneStmt(s), this.rewrites));
     const uses = generics(viewed, localIndices, ctx.typeParams);
+    // Multiple `interface A` declarations in one block share a mangled name and outer type
+    // parameters so they merge as one interface when hoisted.
+    let interfaceParams = new Map<string, TypeParam[]>();
+    for (let idx: usize = 0; idx < localIndices.length; idx++) {
+      const local: Ref<Stmt> = stmts[localIndices[idx]!]!;
+      if (local.kind !== "interface") continue;
+      const name = local.name;
+      const used = uses.get(local.id)!;
+      const prev = interfaceParams.get(name);
+      if (prev === undefined) {
+        interfaceParams.set(
+          name,
+          used.map((p) => cloneTypeParam(p)),
+        );
+      } else {
+        let held = new Set<string>(prev.map((p) => p.name));
+        for (const p of used) held.add(p.name);
+        let combined: TypeParam[] = [];
+        for (const p of ctx.typeParams)
+          if (held.has(p.name)) combined.push(cloneTypeParam(p));
+        interfaceParams.set(name, combined);
+      }
+    }
+    let interfaceMangled = new Map<string, string>();
     let renames: Rename[] = [];
     for (let idx: usize = 0; idx < localIndices.length; idx++) {
       const pos = localIndices[idx]!;
       const local: Ref<Stmt> = stmts[pos]!;
       const name = localName(local);
+      const merged = local.kind === "interface" && interfaceMangled.has(name);
       // Its name holds no '.', which would read as an enum's member.
-      const mangled = `${name}@${this.count++}`;
+      const mangled = merged
+        ? interfaceMangled.get(name)!
+        : `${name}@${this.count++}`;
+      if (local.kind === "interface" && !merged)
+        interfaceMangled.set(name, mangled);
       this.localNames.add(mangled);
-      const params = uses.get(local.id)!;
+      const params =
+        local.kind === "interface"
+          ? interfaceParams.get(name)!.map((p) => cloneTypeParam(p))
+          : uses.get(local.id)!.map((p) => cloneTypeParam(p));
       const isClassOrEnum = local.kind === "class" || local.kind === "enum";
       if (isClassOrEnum) {
         const own = declaredWithin(local);
@@ -415,14 +447,16 @@ class Hoister {
           end: local.end,
         },
       ]);
-      renames.push({
-        name,
-        mangled,
-        paramNames: params.map((p) => p.name),
-        at: { start: local.start, end: local.start },
-        own,
-        values: local.kind === "class" || local.kind === "enum",
-      });
+      if (!merged) {
+        renames.push({
+          name,
+          mangled,
+          paramNames: params.map((p) => p.name),
+          at: { start: local.start, end: local.start },
+          own,
+          values: local.kind === "class" || local.kind === "enum",
+        });
+      }
     }
     for (const r of renames)
       for (const s of stmts)

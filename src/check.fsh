@@ -154,6 +154,7 @@ import {
   cloneStmt,
   cloneStmts,
   cloneTypeAlias,
+  cloneTypeMember,
   cloneTypeNode,
   cloneTypeParam,
   rebuiltExpr,
@@ -1861,6 +1862,8 @@ function declareTop(
     errors: [],
     unending: false,
   };
+  let traitAliases = new Set<string>();
+  let mergedCount = new Map<string, usize>();
   for (const s of program) {
     try {
       // A `declare const enum` writes its values, so it is an enum like any other.
@@ -1891,10 +1894,106 @@ function declareTop(
           { start: s.start, end: s.end },
           decls.aliases.has(trait.name) || namedIn(top, decls, trait.name),
         );
+        traitAliases.add(trait.name);
         decls.interfaces.set(trait.name, trait);
         continue;
       }
       if (s.kind === "interface") {
+        const existing = decls.interfaces.get(s.name);
+        if (
+          existing !== undefined &&
+          !traitAliases.has(s.name) &&
+          existing.js === undefined &&
+          s.js === undefined
+        ) {
+          let merged = cloneInterface(existing);
+          if (merged.typeParams.length !== s.typeParams.length) {
+            throw catalogued(
+              "E0402",
+              "resolve.interfaceMergeTypeParamCount",
+              [s.name, `${merged.typeParams.length}`, `${s.typeParams.length}`],
+              s.start,
+              s.end,
+            );
+          }
+          let checkParams = false;
+          for (let k: usize = 0; k < merged.typeParams.length; k++) {
+            const p1: Ref<TypeParam> = merged.typeParams[k]!;
+            const p2: Ref<TypeParam> = s.typeParams[k]!;
+            if (p1.name !== p2.name) {
+              throw catalogued(
+                "E0402",
+                "resolve.interfaceMergeTypeParamName",
+                [s.name, p1.name, p2.name],
+                p2.start,
+                p2.end,
+              );
+            }
+            if (
+              p1.modifiers.length !== p2.modifiers.length ||
+              p1.modifiers.some((m, j) => m !== p2.modifiers[j as usize])
+            ) {
+              throw catalogued(
+                "E0402",
+                "resolve.interfaceMergeTypeParamModifier",
+                [s.name, p1.name],
+                p2.start,
+                p2.end,
+              );
+            }
+            if ((p1.constraint === undefined) !== (p2.constraint === undefined)) {
+              throw catalogued(
+                "E0402",
+                "resolve.interfaceMergeTypeParamConstraint",
+                [
+                  s.name,
+                  p1.name,
+                  p1.constraint === undefined ? "none" : "a constraint",
+                  p2.constraint === undefined ? "none" : "a constraint",
+                ],
+                p2.start,
+                p2.end,
+              );
+            }
+            if (p1.default === undefined && p2.default !== undefined) {
+              merged.typeParams[k]!.default = cloneTypeNode(p2.default!);
+            } else if (p2.default !== undefined) {
+              checkParams = true;
+            }
+            if (p2.constraint !== undefined) checkParams = true;
+          }
+          if (checkParams) {
+            let list: TypeParam[][] = [];
+            const prevList = decls.mergedTypeParams.get(s.name);
+            if (prevList !== undefined) {
+              for (const entry of prevList)
+                list.push(entry.map((p) => cloneTypeParam(p)));
+            }
+            list.push(s.typeParams.map((p) => cloneTypeParam(p)));
+            decls.mergedTypeParams.set(s.name, list);
+          }
+          let origins = new Map<usize, usize>();
+          const prevOrigins = decls.mergedInterfaces.get(s.name);
+          if (prevOrigins !== undefined) {
+            for (const [id, idx] of prevOrigins) origins.set(id, idx);
+          } else {
+            for (const ext of merged.extends) origins.set(ext.id, 0);
+            for (const mem of merged.members) origins.set(mem.id, 0);
+          }
+          const declIdx: usize = mergedCount.get(s.name) ?? 1;
+          mergedCount.set(s.name, declIdx + 1);
+          for (const ext of s.extends) {
+            origins.set(ext.id, declIdx);
+            merged.extends.push(cloneTypeNode(ext));
+          }
+          for (const mem of s.members) {
+            origins.set(mem.id, declIdx);
+            merged.members.push(cloneTypeMember(mem));
+          }
+          decls.mergedInterfaces.set(s.name, origins);
+          decls.interfaces.set(s.name, merged);
+          continue;
+        }
         typeName(
           s.name,
           s,
