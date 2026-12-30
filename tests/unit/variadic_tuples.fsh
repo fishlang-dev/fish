@@ -332,4 +332,66 @@ function main() {
 `,
     "rest",
   );
+
+  expectError(
+    "readonly_array_to_mutable_bound",
+    `
+function takesMutable<T extends i64[]>(xs: T): i64 {
+  return 0;
+}
+function main() {
+  const xs: i64[] = [1, 2];
+  takesMutable<readonly i64[]>(xs);
+}
+`,
+    "does not satisfy",
+  );
+
+  expectError(
+    "heterogeneous_tuple_to_typed_array_bound",
+    `
+function intsOnly<T extends i64[]>(...xs: T): T { return xs; }
+function main() {
+  const x = intsOnly(1, "bad");
+}
+`,
+    "does not satisfy",
+  );
+
+  expectError(
+    "rest_tuple_to_typed_array_bound",
+    `
+function intsOnly<T extends i64[]>(...xs: T): T { return xs; }
+function main() {
+  const x = intsOnly<[i64, ...string[]]>(1, "bad");
+}
+`,
+    "does not satisfy",
+  );
+});
+
+test("concrete arrays satisfy unknown[] and readonly unknown[] bounds", () => {
+  const out = runProgram(
+    "array_bounds",
+    `
+type Push<T extends unknown[], U> = [...T, U];
+
+function takeAnyArray<T extends unknown[]>(xs: T): T {
+  return xs;
+}
+
+function takeReadonlyArray<T extends readonly unknown[]>(xs: T): T {
+  return xs;
+}
+
+function main() {
+  const arr: i64[] = [1, 2, 3];
+  const a = takeAnyArray(arr);
+  const b = takeReadonlyArray(a);
+  const pushed: Push<i64[], string> = [10, 20, "end"];
+  console.log(b.length, b[2], pushed.at(-1));
+}
+`,
+  );
+  same(out, "3 3 end\n", "array_bounds stdout");
 });

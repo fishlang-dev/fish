@@ -1284,24 +1284,31 @@ export function substituted(
 function fitsBound(typing: Mut<Typing>, type: Type, bound: Type): boolean {
   if (typing.fits(type, bound)) return true;
   let target = bound;
+  let boundReadonly = false;
   const br = typing.recOf(target);
   if (br?.kind === "ref" && !br.mutable) {
     const inner = typing.recOf(br.to);
     if (inner?.kind === "array") {
       target = br.to;
+      boundReadonly = true;
       if (typing.fits(type, target)) return true;
     }
+  } else if (br?.kind === "array" && br.readonly === true) {
+    boundReadonly = true;
   }
   const tr = typing.recOf(type);
   const effectiveTarget = typing.recOf(target);
-  if (
-    tr?.kind === "ref" &&
-    !tr.mutable &&
-    effectiveTarget?.kind === "array"
-  ) {
-    const inner = typing.recOf(tr.to);
-    if (inner?.kind === "array")
-      return typing.fits(inner.element, effectiveTarget.element);
+  if (effectiveTarget?.kind === "array") {
+    if (tr?.kind === "array") {
+      if (tr.readonly === true && !boundReadonly) return false;
+      return typing.fits(tr.element, effectiveTarget.element);
+    }
+    if (tr?.kind === "ref" && !tr.mutable) {
+      if (!boundReadonly) return false;
+      const inner = typing.recOf(tr.to);
+      if (inner?.kind === "array")
+        return typing.fits(inner.element, effectiveTarget.element);
+    }
   }
   if (!typing.isTuple(type)) return false;
   const tup = type as ObjectType;
