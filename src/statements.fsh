@@ -452,13 +452,21 @@ export class Statements<H extends CodegenHost> {
       this.host.emit(`br label %${end}`);
     }
     this.host.startBlock(loop);
-    // Every way out of a synchronous generator loop closes it through `return()`, so its
-    // `finally` blocks run (and any generator it borrows is closed in turn). For an owned
-    // generator, an error leaves closing to its drop so the body's error wins.
+    // A `break` ends an owned non-throwing generator through `return()`, so its `finally` blocks
+    // run. Where a generator is borrowed or may throw when closed, every way out of a synchronous
+    // loop uses a region that ends it on the way (for an owned generator, an error leaves closing
+    // to its drop so the body's error wins).
     const g = this.host.tables.typing.rec(generator);
     const borrowed = this.host.isRef(iterated);
-    const regionCloses = g.async !== true;
-    const broken = end;
+    const throws =
+      !borrowed &&
+      this.host.tables.typing.throwsWhenClosed(generator, {
+        start: s.start,
+        end: s.end,
+      }) !== undefined;
+    const regionCloses = throws || (borrowed && g.async !== true);
+    const closes = !regionCloses && g.async !== true && g.returns === undefined;
+    const broken = closes ? this.host.label() : end;
     if (regionCloses) this.futures().enter();
     const next = regionCloses ? this.host.label() : test;
     this.host.exits.set(stmtKey(s), {
@@ -512,6 +520,11 @@ export class Statements<H extends CodegenHost> {
         );
         this.host.scopes.pop();
       }
+    }
+    if (closes) {
+      this.host.startBlock(broken);
+      this.closeLeft(generator, held, right, false);
+      this.host.emit(`br label %${end}`);
     }
     this.host.startBlock(end);
     this.transfers().drop(this.host.scopes.length - 1);

@@ -7110,8 +7110,8 @@ export class Typing {
     return out;
   }
 
-  // A class's or an object's fields as written, brands kept, for those whose layout lowered a brand.
-  fieldsAsWritten(t: ClassType | ObjectType): Field[] {
+  // A class's, an object's, or a variant's fields as written, brands kept, for those whose layout lowered a brand.
+  fieldsAsWritten(t: ClassType | ObjectType | VariantType): Field[] {
     return this.writtenFields.get(t) ?? this.recRef(t).fields.map(copyField);
   }
   private writtenFields = new TypeMap<Exclude<Type, string>, Field[]>();

@@ -18,6 +18,7 @@ import {
   type Field,
   type ObjectType,
   type UnionType,
+  type VariantType,
   type Type,
   type Typing,
 } from "./typing.fsh";
@@ -324,9 +325,10 @@ function shapeOf(
     }
     case "variant": {
       // A data enum's member is its name alone, or an object of its name and what it holds.
-      if (r.fields.length === 0) return `{"const":${JSON.stringify(r.member)}}`;
+      const fields = typing.fieldsAsWritten(t as VariantType);
+      if (fields.length === 0) return `{"const":${JSON.stringify(r.member)}}`;
       let held: string[] = [];
-      for (const f of r.fields) held.push(schemaOf(typing, f.type, components));
+      for (const f of fields) held.push(schemaOf(typing, f.type, components));
       const value =
         held.length === 1
           ? held[0]!

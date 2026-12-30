@@ -2522,32 +2522,31 @@ export class Rendering<H extends CodegenHost> {
     );
     pick(this.host, key, false, (cg, v) => {
       const member = cg.tables.typing.lower(v);
+      const written = cg.tables.typing.fieldsAsWritten(v);
       let payload: string;
-      if (cg.tables.typing.rec(v).fields.length === 1) {
-        const only = cg.tables.typing.rec(v).fields[0]!.type;
+      if (written.length === 1) {
+        const only = written[0]!.type;
         const read = jsonReadAs(cg.tables.typing, only);
         payload = new Rendering(cg).readParts(r, read);
       } else {
         const tupleType2 = cg.tables.typing.tupleType(
-          cg.tables.typing.rec(v).fields.map((f) => f.type),
+          written.map((f) => f.type),
         );
         payload = new Rendering(cg).readTuple(r, tupleType2);
       }
       const made =
-        cg.tables.typing.rec(v).fields.length === 1
+        written.length === 1
           ? (() => {
               const one = cg.temp();
-              const lower2 = cg.tables.typing.lower(
-                cg.tables.typing.rec(v).fields[0]!.type,
-              );
+              const lower2 = cg.tables.typing.lower(written[0]!.type);
               const line5 = `${one} = insertvalue ${cg.llvm(member)} undef, ${cg.llvm(lower2)} ${payload}, 0`;
               cg.emit(line5);
               return one;
             })()
-          : cg.tables.typing.rec(v).fields.reduce((agg, f, i) => {
+          : written.reduce((agg, f, i) => {
               const [part, next] = [cg.temp(), cg.temp()];
               const tuple = cg.tables.typing.tupleType(
-                cg.tables.typing.rec(v).fields.map((f) => f.type),
+                written.map((f) => f.type),
               );
               const laid = cg.tables.typing.lower(tuple);
               cg.emit(
@@ -2867,7 +2866,8 @@ function readsAsWritten(
   else if (r.kind === "array" || r.kind === "fixed") parts = [r.element];
   else if (r.kind === "map") parts = [r.key, r.value];
   else if (r.kind === "union") parts = typing.membersAsWritten(t as UnionType);
-  else if (r.kind === "variant") parts = r.fields.map((f) => f.type);
+  else if (r.kind === "variant")
+    parts = typing.fieldsAsWritten(t as VariantType).map((f) => f.type);
   else if (r.kind === "class")
     parts = r.generic !== undefined ? r.generic.args.slice() : [];
   else if (r.kind === "object" && r.match !== true) {
