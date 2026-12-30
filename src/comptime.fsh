@@ -4171,6 +4171,24 @@ class Interpreter<H extends ComptimeHost> {
             ? object
             : this.temp(f, object);
       const held = this.outlined(base);
+      if (isRecord(held)) {
+        const keyVal = this.valueOf(f, target.index);
+        const key =
+          typeof keyVal === "string"
+            ? keyVal
+            : typeof keyVal === "bigint"
+              ? keyVal.toString()
+              : typeof keyVal === "number"
+                ? String(keyVal)
+                : typeof keyVal === "boolean"
+                  ? keyVal
+                    ? "true"
+                    : "false"
+                  : this.unsupported("comptime.unsupportedIndexingThis", target);
+        const got = held.fields.get(key);
+        if (isPlace(got) && !whole) return got;
+        return this.extend(base, { kind: "field", name: key });
+      }
       const i = bigOfValue(this.valueOf(f, target.index));
       const length =
         typeof held === "string"
