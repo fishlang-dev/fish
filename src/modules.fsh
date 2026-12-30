@@ -3849,18 +3849,8 @@ function linkOf(
             continue;
           }
           if (
-            modules[to]!.path === "std:perf_hooks" &&
             (sp.alias === undefined || sp.alias === sp.name) &&
-            (sp.name === "Performance" ||
-              sp.name === "PerformanceEntry" ||
-              sp.name === "PerformanceMark" ||
-              sp.name === "PerformanceMeasure" ||
-              sp.name === "PerformanceMarkOptions" ||
-              sp.name === "PerformanceMeasureOptions" ||
-              sp.name === "PerformanceObserver" ||
-              sp.name === "PerformanceObserverEntryList" ||
-              sp.name === "PerformanceObserverOptions" ||
-              sp.name === "PerformanceObserverCallback")
+            isStdGlobalExport(modules[to]!.path, sp.name)
           ) {
             continue;
           }
@@ -4106,6 +4096,32 @@ function rewritable(
   );
 }
 
+// Prelude and std globals that a std module also exports under its own name, so named imports
+// (`import { URL } from "node:url"`) and namespace accesses (`url.URL`) resolve to the global.
+function isStdGlobalExport(path: string, name: string): boolean {
+  if (path === "std:buffer") return name === "Buffer";
+  if (path === "std:url")
+    return (
+      name === "URL" || name === "URLSearchParams" || name === "URLPattern"
+    );
+  if (path === "std:util")
+    return name === "TextEncoder" || name === "TextDecoder";
+  if (path === "std:perf_hooks")
+    return (
+      name === "Performance" ||
+      name === "PerformanceEntry" ||
+      name === "PerformanceMark" ||
+      name === "PerformanceMeasure" ||
+      name === "PerformanceMarkOptions" ||
+      name === "PerformanceMeasureOptions" ||
+      name === "PerformanceObserver" ||
+      name === "PerformanceObserverEntryList" ||
+      name === "PerformanceObserverOptions" ||
+      name === "PerformanceObserverCallback"
+    );
+  return false;
+}
+
 // Whether a function declaration has no name, as `export default function () {}` gives one.
 function unnamed(f: Ref<Func>): boolean {
   const name: Ref<string | undefined> = f.name;
@@ -4232,10 +4248,24 @@ class Spaces implements Scoping {
       if (dot < 0) return false;
       const owner = t.name.slice(0, dot);
       const space = this.spaces.get(owner);
-      if (space === undefined || !space.own || hidden.has(owner)) return false;
+      if (space === undefined || hidden.has(owner)) return false;
       const rest = t.name.slice(dot + 1);
       const next = rest.indexOf(".");
       const name = next < 0 ? rest : rest.slice(0, next);
+      if (isStdGlobalExport(space.path, name)) {
+        for (const a of t.args)
+          scopedWalk(this, { of: "typeNode", node: a }, hidden);
+        this.rewrites.replaceTypeNode(t, {
+          id: 0,
+          kind: "ref",
+          name: next < 0 ? name : name + rest.slice(next),
+          args: t.args.map((a) => cloneTypeNode(a)),
+          start: t.start,
+          end: t.end,
+        });
+        return true;
+      }
+      if (!space.own) return false;
       const alias = `${owner}:${name}`;
       this.bind(alias, space.from, name, t);
       for (const a of t.args)
@@ -4633,6 +4663,16 @@ class Spaces implements Scoping {
     const space = this.spaces.get(owner);
     if (n.kind !== "member" || space === undefined) return false;
     const name = n.name;
+    if (isStdGlobalExport(space.path, name)) {
+      this.rewrites.replaceAt(n.id, {
+        id: 0,
+        kind: "ident",
+        name,
+        start: n.start,
+        end: n.end,
+      });
+      return true;
+    }
     // Refused here too, as linking's own import of the name would hide the program's.
     if (
       space.path.startsWith("std:") &&

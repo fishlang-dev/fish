@@ -37,7 +37,15 @@ declare function fsh_rt_eld_now_ns(): i64;
 // Stateless handle backed by the same process-wide marks, measures and observers as the
 // global `performance`.
 const perfHooksPerformance = new Performance();
-export { perfHooksPerformance as performance };
+export {
+  perfHooksPerformance as performance,
+  Performance,
+  PerformanceEntry,
+  PerformanceMark,
+  PerformanceMeasure,
+  PerformanceObserver,
+  PerformanceObserverEntryList,
+};
 
 const MAX_SAFE_INT: i64 = 9007199254740991;
 const INT64_MAX: i64 = 9223372036854775807;

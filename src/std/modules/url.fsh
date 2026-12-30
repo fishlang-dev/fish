@@ -917,3 +917,6 @@ export function resolve(from: string, to: string): string {
   base.href = formatLegacyUrl(base);
   return base.href;
 }
+
+// Global WHATWG URL classes, also exported from node:url.
+export { URL, URLSearchParams, URLPattern };

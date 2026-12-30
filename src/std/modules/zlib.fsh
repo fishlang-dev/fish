@@ -84,8 +84,61 @@ export type ZstdOptions = {
   maxOutputLength?: i64;
 };
 
+// Top-level Z_* constants, matching Node's node:zlib exports alongside constants.Z_*.
+export const Z_NO_FLUSH: i64 = 0;
+export const Z_PARTIAL_FLUSH: i64 = 1;
+export const Z_SYNC_FLUSH: i64 = 2;
+export const Z_FULL_FLUSH: i64 = 3;
+export const Z_FINISH: i64 = 4;
+export const Z_BLOCK: i64 = 5;
+export const Z_OK: i64 = 0;
+export const Z_STREAM_END: i64 = 1;
+export const Z_NEED_DICT: i64 = 2;
+export const Z_ERRNO: i64 = -1;
+export const Z_STREAM_ERROR: i64 = -2;
+export const Z_DATA_ERROR: i64 = -3;
+export const Z_MEM_ERROR: i64 = -4;
+export const Z_BUF_ERROR: i64 = -5;
+export const Z_VERSION_ERROR: i64 = -6;
+export const Z_NO_COMPRESSION: i64 = 0;
+export const Z_BEST_SPEED: i64 = 1;
+export const Z_BEST_COMPRESSION: i64 = 9;
+export const Z_DEFAULT_COMPRESSION: i64 = -1;
+export const Z_FILTERED: i64 = 1;
+export const Z_HUFFMAN_ONLY: i64 = 2;
+export const Z_RLE: i64 = 3;
+export const Z_FIXED: i64 = 4;
+export const Z_DEFAULT_STRATEGY: i64 = 0;
+export const Z_DEFAULT_WINDOWBITS: i64 = 15;
+export const Z_MIN_WINDOWBITS: i64 = 8;
+export const Z_MAX_WINDOWBITS: i64 = 15;
+export const Z_MIN_CHUNK: i64 = 64;
+export const Z_MAX_CHUNK: f64 = 1.0 / 0.0;
+export const Z_DEFAULT_CHUNK: i64 = 16384;
+export const Z_MIN_MEMLEVEL: i64 = 1;
+export const Z_MAX_MEMLEVEL: i64 = 9;
+export const Z_DEFAULT_MEMLEVEL: i64 = 8;
+export const Z_MIN_LEVEL: i64 = -1;
+export const Z_MAX_LEVEL: i64 = 9;
+export const Z_DEFAULT_LEVEL: i64 = -1;
+
 // Literal types, so a BROTLI_PARAM_* id can be a computed key.
 export const constants = {
+  Z_NO_FLUSH: 0,
+  Z_PARTIAL_FLUSH: 1,
+  Z_SYNC_FLUSH: 2,
+  Z_FULL_FLUSH: 3,
+  Z_FINISH: 4,
+  Z_BLOCK: 5,
+  Z_OK: 0,
+  Z_STREAM_END: 1,
+  Z_NEED_DICT: 2,
+  Z_ERRNO: -1,
+  Z_STREAM_ERROR: -2,
+  Z_DATA_ERROR: -3,
+  Z_MEM_ERROR: -4,
+  Z_BUF_ERROR: -5,
+  Z_VERSION_ERROR: -6,
   Z_NO_COMPRESSION: 0,
   Z_BEST_SPEED: 1,
   Z_BEST_COMPRESSION: 9,
@@ -95,6 +148,18 @@ export const constants = {
   Z_RLE: 3,
   Z_FIXED: 4,
   Z_DEFAULT_STRATEGY: 0,
+  Z_DEFAULT_WINDOWBITS: 15,
+  Z_MIN_WINDOWBITS: 8,
+  Z_MAX_WINDOWBITS: 15,
+  Z_MIN_CHUNK: 64,
+  Z_MAX_CHUNK: 1.0 / 0.0,
+  Z_DEFAULT_CHUNK: 16384,
+  Z_MIN_MEMLEVEL: 1,
+  Z_MAX_MEMLEVEL: 9,
+  Z_DEFAULT_MEMLEVEL: 8,
+  Z_MIN_LEVEL: -1,
+  Z_MAX_LEVEL: 9,
+  Z_DEFAULT_LEVEL: -1,
   BROTLI_PARAM_MODE: 0,
   BROTLI_PARAM_QUALITY: 1,
   BROTLI_PARAM_LGWIN: 2,

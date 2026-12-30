@@ -2328,8 +2328,7 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
   ]);
   same(features(zlib), "[[],[]]", "zlib");
   done(zlib);
-  // The global URL and URLSearchParams are std's, but Fish's url module has only the file URL
-  // functions, so importing URL from it is refused; querystring is std's.
+  // Global URL, URLSearchParams and URLPattern are also exported from node:url; querystring is std's.
   const url = project([
     [
       "a.ts",
@@ -2337,14 +2336,14 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
     ],
     [
       "b.ts",
-      'import { URL } from "node:url";\nimport qs from "querystring";\n',
+      'import { URL, URLSearchParams, URLPattern } from "node:url";\nimport qs from "querystring";\n',
     ],
   ]);
-  same(features(url), '[[],["Node built-ins"]]', "url");
+  same(features(url), "[[],[]]", "url");
   list(
     builtinsOf(survey(url)),
     [
-      "url 1 std:url, for parse, parseWithQuery, format, resolve, Url, fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode false",
+      "url 0 std:url, for URL, URLSearchParams, URLPattern, parse, parseWithQuery, format, resolve, Url, fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode false",
       "querystring 0 std:querystring, for parse, stringify, escape and unescape false",
     ],
     "the built-ins",

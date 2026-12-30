@@ -830,7 +830,7 @@ const BUILTINS = new Map<string, Equivalent>([
   [
     "url",
     STD(
-      "std:url, for parse, parseWithQuery, format, resolve, Url, fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode",
+      "std:url, for URL, URLSearchParams, URLPattern, parse, parseWithQuery, format, resolve, Url, fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode",
     ),
   ],
   [
