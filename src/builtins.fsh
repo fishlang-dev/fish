@@ -1223,6 +1223,80 @@ export class Builtins<C extends Context> {
     return { type: "bigint", what };
   }
 
+  // `Symbol.for(key)` and `Symbol.keyFor(sym)`.
+  /** @throws {CompileError} */
+  symbolStatic(
+    this: Mut<this>,
+    e: Ref<Call>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+  ): { type: Type; what: string } {
+    if (callee.name === "for") {
+      if (e.args.length !== 1)
+        throw catalogued("E0504", "expr.symbolForArgs", [], e.start, e.end);
+      const key = this.ctx.value(e.args[0]!);
+      if (!stringLike(this.ctx.tables().typing, key))
+        throw catalogued(
+          "E0504",
+          "expr.symbolForKey",
+          [this.typing().show(key)],
+          e.args[0]!.start,
+          e.args[0]!.end,
+        );
+      this.ctx.tables().symbolCalls.addId(e.id);
+      return { type: "symbol", what: "'Symbol.for'" };
+    }
+    if (e.args.length !== 1)
+      throw catalogued("E0504", "expr.symbolKeyForArgs", [], e.start, e.end);
+    const sym = this.ctx.operand(e.args[0]!);
+    if (sym !== "symbol")
+      throw catalogued(
+        "E0504",
+        "expr.symbolKeyForSym",
+        [this.typing().show(sym)],
+        e.args[0]!.start,
+        e.args[0]!.end,
+      );
+    this.ctx.tables().symbolCalls.addId(e.id);
+    return {
+      type: this.ctx.tables().typing.unionType(["string", "null"]),
+      what: "'Symbol.keyFor'",
+    };
+  }
+
+  // `Symbol(description?)`: a new unique symbol value.
+  /** @throws {CompileError} */
+  symbolNew(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.args.length > 1)
+      throw catalogued("E0504", "expr.symbolArgs", [], e.start, e.end);
+    if (e.args.length === 1) {
+      const t = this.ctx.operand(e.args[0]!);
+      if (stringLike(this.ctx.tables().typing, t)) {
+        // Converted to `string` in codegen.
+      } else if (t !== "null" && !isNumeric(t)) {
+        const r = recOf(this.typing(), t);
+        let optStr = r?.kind === "union";
+        if (r?.kind === "union") {
+          for (const m of r.members) {
+            if (m !== "null" && !stringLike(this.ctx.tables().typing, m)) {
+              optStr = false;
+              break;
+            }
+          }
+        }
+        if (!optStr)
+          throw catalogued(
+            "E0504",
+            "expr.symbolDesc",
+            [this.typing().show(t)],
+            e.args[0]!.start,
+            e.args[0]!.end,
+          );
+      }
+    }
+    this.ctx.tables().symbolCalls.addId(e.id);
+    return { type: "symbol", what: "'Symbol'" };
+  }
+
   // `Object.is(a, b)`: the `===` Fish's values already have, but with floats compared as SameValue
   // does, NaN equal to NaN and -0 apart from 0. JavaScript's compares objects by identity, which
   // Fish values don't have, so they are refused rather than compared by value.

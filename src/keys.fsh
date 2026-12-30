@@ -23,14 +23,24 @@ import { unsupported } from "./unsupported.fsh";
 /** @throws {CompileError} */
 export type KeyLeaf = (e: Ref<Expr>) => string;
 
+// Whether a member name is an internal compile-time symbol field key.
+export const isSymbolFieldName = (name: string): boolean =>
+  name.startsWith("[Symbol#") || name.startsWith("[Symbol.for:");
+
 // The name a computed key gives, from its literal parts; `leaf` gives the name of anything else,
 // or throws. `Symbol.iterator` and the other well-known symbols aren't names, and are refused.
 /** @throws {CompileError} */
 export function knownKey(key: Ref<Expr>, leaf: KeyLeaf): string {
+  const parts = keyParts(key);
   let out = "";
-  for (const part of keyParts(key)) {
+  for (const part of parts) {
     if (typeof part === "string") out += part;
-    else out += leaf(leafOf(part));
+    else {
+      const piece = leaf(leafOf(part));
+      if (parts.length > 1 && isSymbolFieldName(piece))
+        throw unknownKey(key, "keys.symbolTemplate", []);
+      out += piece;
+    }
   }
   return out;
 }
@@ -245,6 +255,47 @@ function readLeaf(
     if (reading.has(e.name)) throw unknownKey(e, "keys.selfDefined", [e.name]);
     // A const holding a template with values in it is a string, as the checker types it.
     const init = consts.get(e.name)!;
+    const unwrapped: Ref<Expr> =
+      init.kind === "as" &&
+      ((init.type.kind === "ref" && init.type.name === "const") ||
+        (init.type.kind === "operator" &&
+          init.type.op === "unique" &&
+          init.type.type.kind === "ref" &&
+          init.type.type.name === "symbol"))
+        ? init.expr
+        : init;
+    if (
+      unwrapped.kind === "call" &&
+      unwrapped.callee.kind === "ident" &&
+      unwrapped.callee.name === "Symbol" &&
+      !consts.has("Symbol")
+    )
+      return `[Symbol#${unwrapped.id}]`;
+    if (
+      unwrapped.kind === "call" &&
+      unwrapped.callee.kind === "member" &&
+      unwrapped.callee.object.kind === "ident" &&
+      unwrapped.callee.object.name === "Symbol" &&
+      unwrapped.callee.name === "for" &&
+      unwrapped.args.length === 1 &&
+      !consts.has("Symbol")
+    ) {
+      reading.add(e.name);
+      try {
+        const keyStr = knownKey(unwrapped.args[0]!, (inner) =>
+          readLeaf(inner, consts, enums, reading),
+        );
+        if (isSymbolFieldName(keyStr))
+          throw unknownKey(e, "keys.dynamicSymbol", []);
+        return `[Symbol.for:${JSON.stringify(keyStr)}]`;
+      } catch (err) {
+        if (err instanceof CompileError && err.code === "E0120")
+          throw unknownKey(e, "keys.dynamicSymbol", []);
+        throw err;
+      } finally {
+        reading.delete(e.name);
+      }
+    }
     const isOpenTemplate =
       init.kind === "as"
         ? init.expr.kind === "template" && init.expr.exprs.length > 0
@@ -305,28 +356,25 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
         m.kind === "index"
       )
         return;
-      const quoted =
-        typeof m.name === "string" && m.name === ITERATOR
-          ? ITERATOR
-          : typeof m.name === "string" && m.name === ASYNC_ITERATOR
-            ? ASYNC_ITERATOR
-            : typeof m.name === "string" && m.name === DISPOSE
-              ? DISPOSE
-              : typeof m.name === "string" && m.name === ASYNC_DISPOSE
-                ? ASYNC_DISPOSE
-                : undefined;
-      if (quoted !== undefined) {
-        failure = catalogued(
-          "E0120",
-          "keys.quotedName",
-          [quoted],
-          m.start,
-          m.end,
-        );
+      const key = cloneOneOf2(m.name);
+      if (typeof key === "string") {
+        if (
+          key === ITERATOR ||
+          key === ASYNC_ITERATOR ||
+          key === DISPOSE ||
+          key === ASYNC_DISPOSE ||
+          isSymbolFieldName(key)
+        ) {
+          failure = catalogued(
+            "E0120",
+            "keys.quotedName",
+            [key],
+            m.start,
+            m.end,
+          );
+        }
         return;
       }
-      const key = cloneOneOf2(m.name);
-      if (typeof key === "string") return;
       if (isIteratorKey(key) && m.kind === "method") {
         rewrites.replaceClassMember(m, { ...m, name: ITERATOR });
         return;
@@ -373,28 +421,25 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
         m.kind === "get" ||
         m.kind === "set"
       ) {
-        const quoted =
-          typeof m.name === "string" && m.name === ITERATOR
-            ? ITERATOR
-            : typeof m.name === "string" && m.name === ASYNC_ITERATOR
-              ? ASYNC_ITERATOR
-              : typeof m.name === "string" && m.name === DISPOSE
-                ? DISPOSE
-                : typeof m.name === "string" && m.name === ASYNC_DISPOSE
-                  ? ASYNC_DISPOSE
-                  : undefined;
-        if (quoted !== undefined) {
-          failure = catalogued(
-            "E0120",
-            "keys.quotedName",
-            [quoted],
-            m.start,
-            m.end,
-          );
+        const key = cloneOneOf2(m.name);
+        if (typeof key === "string") {
+          if (
+            key === ITERATOR ||
+            key === ASYNC_ITERATOR ||
+            key === DISPOSE ||
+            key === ASYNC_DISPOSE ||
+            isSymbolFieldName(key)
+          ) {
+            failure = catalogued(
+              "E0120",
+              "keys.quotedName",
+              [key],
+              m.start,
+              m.end,
+            );
+          }
           return;
         }
-        const key = cloneOneOf2(m.name);
-        if (typeof key === "string") return;
         if (isIteratorKey(key) && m.kind === "method") {
           rewrites.replaceTypeMember({ id: m.id }, { ...m, name: ITERATOR });
           return;

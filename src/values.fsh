@@ -53,7 +53,7 @@ import {
   IMPORT_META_MEMBERS,
   unsupported,
 } from "./unsupported.fsh";
-import { keyParts, leafOf } from "./keys.fsh";
+import { isSymbolFieldName, keyParts, leafOf, unknownKey } from "./keys.fsh";
 import { isRegexEscape } from "./regex.fsh";
 import { STD_BASE } from "./std.fsh";
 import { inferredRef, takesLocal } from "./ownership.fsh";
@@ -882,6 +882,17 @@ export class Expressions<C extends Context> implements Union<C> {
       !this.ctx.byName().has("const BigInt")
     )
       return this.builtins().bigWrap(e, callee);
+    if (
+      callee.kind === "member" &&
+      callee.object.kind === "ident" &&
+      callee.object.name === "Symbol" &&
+      (callee.name === "for" || callee.name === "keyFor") &&
+      this.ctx.lookup("Symbol", undefined) === undefined &&
+      !this.ctx.classes().has("Symbol") &&
+      !this.ctx.byName().has("Symbol") &&
+      !this.ctx.byName().has("const Symbol")
+    )
+      return this.builtins().symbolStatic(e, callee);
     if (callee.kind === "member" && this.expecting().isString(callee.object))
       return this.library().stringStatic(e, callee);
     if (
@@ -1146,6 +1157,28 @@ export class Expressions<C extends Context> implements Union<C> {
         this.coerceAs(e.args[0]!, radix, "i64", "expr.radixI64", []);
       }
       return { type: "string", what: "'toString'" };
+    }
+    if (callee.kind === "member" && receiver === "symbol") {
+      if (callee.name !== "toString" && callee.name !== "valueOf")
+        throw catalogued(
+          "E0502",
+          "expr.symbolNoMethod",
+          [callee.name],
+          callee.start,
+          callee.end,
+        );
+      if (e.args.length !== 0)
+        throw catalogued(
+          "E0504",
+          "expr.symbolMethodArgs",
+          [callee.name],
+          e.start,
+          e.end,
+        );
+      return {
+        type: callee.name === "toString" ? "string" : "symbol",
+        what: `'${callee.name}'`,
+      };
     }
     if (
       callee.kind === "member" &&
@@ -2250,6 +2283,16 @@ export class Expressions<C extends Context> implements Union<C> {
         );
       return { type: "bigint", what: "'BigInt'" };
     }
+    // `Symbol(description?)`: a new unique symbol value.
+    if (
+      callee.kind === "ident" &&
+      callee.name === "Symbol" &&
+      this.ctx.lookup("Symbol", undefined) === undefined &&
+      !this.ctx.classes().has("Symbol") &&
+      !this.ctx.byName().has("Symbol") &&
+      !this.ctx.byName().has("const Symbol")
+    )
+      return this.builtins().symbolNew(e);
     // `String(x)`: a string, number or boolean written as JavaScript writes it.
     if (
       callee.kind === "ident" &&
@@ -2259,6 +2302,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (e.args.length !== 1)
         throw catalogued("E0504", "expr.stringArgs", [], e.start, e.end);
       const given = this.operand(e.args[0]!);
+      if (given === "symbol") return { type: "string", what: "'String'" };
       if (this.operations().displays(given)) {
         const shown = this.operations().displayed(e.args[0]!, given);
         const made = this.ctx.tables().rewrites.replace(e, shown);
@@ -2762,16 +2806,73 @@ export class Expressions<C extends Context> implements Union<C> {
     });
   }
 
-  // The name a computed key gives: a literal's, or one a const, an `as const` value or an enum
-  // member holds, as its literal type says.
+  // The name a computed key gives: a literal's, or one a const, an `as const` value, a
+  // compile-time-known symbol const, or an enum member holds.
   /** @throws {CompileError} */
   knownKey(this: Mut<this>, key: Ref<Expr>): string {
+    const parts = keyParts(key);
     let out = "";
-    for (const part of keyParts(key)) {
+    for (const part of parts) {
       if (typeof part === "string") out += part;
-      else out += this.operations().keyLeaf(leafOf(part));
+      else {
+        const piece = this.operations().keyLeaf(leafOf(part));
+        if (parts.length > 1 && isSymbolFieldName(piece))
+          throw unknownKey(key, "keys.symbolTemplate", []);
+        out += piece;
+      }
     }
     return out;
+  }
+
+  // The compile-time symbol field key of a `const` initializer, if it is `Symbol(...)`,
+  // `Symbol.for(<known string>)`, or an alias of another compile-time symbol `const`.
+  symbolKeyOf(this: Mut<this>, e: Ref<Expr>): string | undefined {
+    const unwrapped: Ref<Expr> =
+      e.kind === "as" &&
+      ((e.type.kind === "ref" && e.type.name === "const") ||
+        (e.type.kind === "operator" &&
+          e.type.op === "unique" &&
+          e.type.type.kind === "ref" &&
+          e.type.type.name === "symbol"))
+        ? e.expr
+        : e;
+    if (
+      unwrapped.kind === "call" &&
+      unwrapped.callee.kind === "ident" &&
+      unwrapped.callee.name === "Symbol" &&
+      this.ctx.tables().symbolCalls.hasId(unwrapped.id)
+    )
+      return `[Symbol#${unwrapped.id}]`;
+    if (
+      unwrapped.kind === "call" &&
+      unwrapped.callee.kind === "member" &&
+      unwrapped.callee.object.kind === "ident" &&
+      unwrapped.callee.object.name === "Symbol" &&
+      unwrapped.callee.name === "for" &&
+      unwrapped.args.length === 1 &&
+      this.ctx.tables().symbolCalls.hasId(unwrapped.id)
+    ) {
+      try {
+        const k = this.knownKey(unwrapped.args[0]!);
+        if (!isSymbolFieldName(k)) return `[Symbol.for:${JSON.stringify(k)}]`;
+      } catch (_err) {
+        return undefined;
+      }
+      return undefined;
+    }
+    if (unwrapped.kind === "ident") {
+      const local = this.ctx.lookup(unwrapped.name, undefined);
+      if (local !== undefined) return this.ctx.view().symbolKeys.get(local);
+      if (this.ctx.tables().topKeys !== undefined) {
+        try {
+          const k = this.ctx.tables().topKeys!.read(unwrapped);
+          if (isSymbolFieldName(k)) return k;
+        } catch (_err) {
+          return undefined;
+        }
+      }
+    }
+    return undefined;
   }
 
   /** @throws {CompileError} */

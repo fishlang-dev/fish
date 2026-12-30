@@ -3827,6 +3827,19 @@ export class Coercion<C extends Context> {
     }
     if (
       e.callee.kind === "ident" &&
+      e.callee.name === "Symbol" &&
+      this.ctx.lookup("Symbol", undefined) === undefined &&
+      !this.ctx.classes().has("Symbol")
+    )
+      throw catalogued(
+        "E0502",
+        "expr.symbolNotConstructor",
+        [],
+        e.start,
+        e.end,
+      );
+    if (
+      e.callee.kind === "ident" &&
       (e.callee.name === "Map" || e.callee.name === "Set") &&
       this.ctx.lookup(e.callee.name, undefined) === undefined
     )

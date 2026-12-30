@@ -67,7 +67,7 @@ function len(s: string): i64 {
 // Each type form that parses but has no meaning yet, and the rejection it gets.
 const TYPES: [string, string][] = [
   ["readonly i64", "'readonly' types"],
-  ["unique symbol", "'unique' types"],
+  ["unique i64", "'unique' types"],
   [
     "typeof x.y",
     "'typeof' types other than of a variable, a top-level function or const",

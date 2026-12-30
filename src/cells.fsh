@@ -575,6 +575,7 @@ export class Cells<H extends CodegenHost> {
       this.host.emit(`${bits} = ptrtoint ptr ${v} to i64`);
       return bits;
     }
+    if (k === "symbol") return v;
     if (isInteger(k)) {
       if (integerInfo(k).bits === 64) return v;
       const bits = this.host.temp();
@@ -729,6 +730,10 @@ export class Cells<H extends CodegenHost> {
       const x = this.host.temp();
       this.host.emit(`${x} = zext i1 ${v} to i64`);
       this.mixed(x);
+      return;
+    }
+    if (t === "symbol") {
+      this.mixed(v);
       return;
     }
     if (isInteger(t)) {

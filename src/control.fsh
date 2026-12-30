@@ -1419,6 +1419,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const numbered = this.host.locals().get(s);
         if (number !== undefined)
           this.host.cx.tables.numberKeys.set(numbered!, number);
+        if (s.keyword === "const") {
+          const symKey = this.exprs().symbolKeyOf(d.init);
+          if (symKey !== undefined)
+            this.host.cx.tables.symbolKeys.set(numbered!, symKey);
+        }
         // A nested function's declaration, met as this `const` again when a body is checked anew.
         const declaredHere = this.host.locals().get(s);
         if (this.host.cx.tables.nestedFunctions.has(d.init))
@@ -3589,6 +3594,37 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       return undefined;
     // This runs before the statement is checked; a `!` here that can unwrap is refused there.
     const target = unwrapped(s.expr.target);
+    if (
+      target.kind === "index" &&
+      !target.optional &&
+      target.object.kind === "this"
+    ) {
+      let name = "";
+      try {
+        name = this.exprs().knownKey(target.index);
+      } catch (_err) {
+        return undefined;
+      }
+      const ownType = this.host.f().self!.type;
+      const { base } = this.host.cx.tables.typing.rec(ownType);
+      const inherited =
+        !this.host.state.unset.has(SUPER) &&
+        base !== undefined &&
+        this.host.cx.tables.typing.field(base, name) !== undefined;
+      return new Registry<X>(this.host.cx)
+        .classOf(ownType)
+        .fields.some((d) => d.name === name) || inherited
+        ? {
+            id: target.id,
+            kind: "member",
+            object: cloneExpr(target.object),
+            name,
+            optional: false,
+            start: target.start,
+            end: target.end,
+          }
+        : undefined;
+    }
     if (target.kind !== "member" || target.object.kind !== "this")
       return undefined;
     // Once `super(...)` has run, the base's fields are set, and may be set again before the

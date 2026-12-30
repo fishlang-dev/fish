@@ -979,6 +979,7 @@ export function simpleKey(typing: Mut<Typing>, t: Type): boolean {
   // A key is hashed as 64 bits, which a 128-bit integer doesn't fit.
   if (
     lowered === "string" ||
+    lowered === "symbol" ||
     isFloat(lowered) ||
     (isInteger(lowered) && lowered !== "i128" && lowered !== "u128")
   )
@@ -1038,6 +1039,7 @@ function hashable(
       lowered === "string" ||
       lowered === "boolean" ||
       lowered === "null" ||
+      lowered === "symbol" ||
       isInteger(lowered)
     );
   if (seen.has(lowered)) return true;

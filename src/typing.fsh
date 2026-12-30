@@ -818,6 +818,7 @@ export type Type =
   | "never"
   | "string"
   | "bigint"
+  | "symbol"
   | ObjectType
   | ClassType
   | InterfaceType
@@ -875,7 +876,7 @@ export type TypeRecord =
   | UnknownRecord;
 
 // The record a type of `T` has, from its brand's tag: a type that isn't a primitive is its
-// record's index in its program's arena, from 21 up, since 1 to 20 are the primitives' ids.
+// record's index in its program's arena, from 22 up, since 1 to 21 are the primitives' ids.
 export type RecordOf<T> = T extends ObjectType
   ? ObjectRecord
   : T extends ClassType
@@ -1011,6 +1012,7 @@ const PRIMITIVES: Extract<Type, string>[] = [
   "never",
   "string",
   "bigint",
+  "symbol",
 ];
 function primitiveIds(): Map<string, usize> {
   let ids = new Map<string, usize>();
@@ -1288,7 +1290,7 @@ export type FutureRecord = {
 export type FutureType = Brand<usize, "future">;
 
 // `sleep(ms)`'s future: its state, then the delay, then the deadline the runtime sets.
-export const SLEEP = 21 as FutureType;
+export const SLEEP = 22 as FutureType;
 
 // A future awaiting several at once in its task, made for one `Promise.all` or `Promise.race`
 // call: `all` gives each one's value as a tuple, `race` the first to settle's. Its frame is its
@@ -1311,7 +1313,7 @@ export type Combined = {
 };
 
 // `yieldNow()`'s future, which is pending once, then done.
-export const YIELD_NOW = 22 as FutureType;
+export const YIELD_NOW = 23 as FutureType;
 
 // A raw pointer, `Ptr<T>` or `MutPtr<T>`: an address the borrow checker doesn't follow, used
 // only inside `unsafe`. It copies like a number and owns nothing.
@@ -1340,7 +1342,7 @@ export type RegexType = Brand<usize, "regex">;
 
 // The `RegExp` annotation: any regex. A parameter of it is an implicit type parameter, so each
 // instance knows its regex; elsewhere it holds one whose pattern isn't known there.
-export const ANY_REGEX = 23 as RegexType;
+export const ANY_REGEX = 24 as RegexType;
 
 // Where a type leads back to itself, as `next` does in `type Node = { next: Node | null }`: a
 // pointer to a block holding `of`, the type it stands for, which is set once that is made. It
@@ -1489,8 +1491,8 @@ function numberAt(key: string, at: usize): [usize, usize] {
 
 // One program's types: the tables its types are interned in, so `===` is identity within it, and
 // the operations over them. Each compilation makes its own, so no type of one meets another's.
-// The first type id a record has; 1 to 20 are the primitives'.
-const FIRST_ID: usize = 21;
+// The first type id a record has; 1 to 21 are the primitives'.
+const FIRST_ID: usize = 22;
 
 // The number of each module constant's key, which `Typing.keyTexts` starts with.
 function constantNumbers(): TypeMap<Exclude<Type, string>, usize> {
@@ -4579,9 +4581,10 @@ export class Typing {
     let stack: Type[] = [start];
     while (stack.length > 0) {
       const t = stack.pop()!;
-      // JavaScript throws for a bigint, which JSON has no number for.
+      // JavaScript throws for a bigint, and JSON has no form for symbols.
       if (typeof t === "string") {
-        if (t === "void" || t === "never" || t === "bigint") return t;
+        if (t === "void" || t === "never" || t === "bigint" || t === "symbol")
+          return t;
         continue;
       }
       if (seen.has(t)) continue;

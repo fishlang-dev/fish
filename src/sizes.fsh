@@ -194,7 +194,7 @@ function measured(
   if (t === "f64") return [8, 8];
   if (t === "boolean") return [1, 1];
   if (t === "null" || t === "never" || t === "void") return [0, 1];
-  if (t === "string" || t === "bigint") return [8, 8];
+  if (t === "string" || t === "bigint" || t === "symbol") return [8, 8];
   if (r === undefined) return [0, 1];
   if (
     r.kind === "ref" ||

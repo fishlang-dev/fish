@@ -637,6 +637,7 @@ export type Tables = {
   // The name each local const holding a number literal gives as a computed key, which its type,
   // a plain number type, doesn't say; and the names top-level consts and enums give.
   numberKeys: Map<LocalId, string>;
+  symbolKeys: Map<LocalId, string>;
   // Where each `x[key]` read as a member whose name starts `__` ends.
   keyed: Set<usize>;
   topKeys?: TopKeys;
@@ -979,6 +980,7 @@ export type Tables = {
   ownKeyTests: NodeSet<Expr>;
   // `BigInt.asIntN` and `BigInt.asUintN` calls.
   bigWraps: NodeSet<Expr>;
+  symbolCalls: NodeSet<Expr>;
 
   // Each lowered parameter: its name as written, and whether its default is `null`.
   defaulted: NodeMap<Param, { name: string; empty: boolean }>;
@@ -1113,6 +1115,7 @@ export function newTables({
     declarations: new Set<usize>(),
     loopParts: new NodeSet<Declarator>(),
     numberKeys: new Map<LocalId, string>(),
+    symbolKeys: new Map<LocalId, string>(),
     keyed: new Set<usize>(),
     nestedFunctions: new NodeMap<Expr, string>(),
     nestedMarks: new Map<usize, Marks>(),
@@ -1276,6 +1279,7 @@ export function newTables({
     keyTests: new NodeMap<Expr, TypeMap<Type, Verdict>>(),
     ownKeyTests: new NodeSet<Expr>(),
     bigWraps: new NodeSet<Expr>(),
+    symbolCalls: new NodeSet<Expr>(),
     defaulted: new NodeMap<Param, { name: string; empty: boolean }>(),
     fallbacks: new NodeMap<Expr, TypeNode>(),
     declaredTypes: new NodeMap<Param, Type>(),

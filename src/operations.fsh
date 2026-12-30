@@ -425,6 +425,9 @@ export class Operations<C extends Context> {
     const number =
       local !== undefined ? this.ctx.view().numberKeys.get(local) : undefined;
     if (number !== undefined) return number;
+    const sym =
+      local !== undefined ? this.ctx.view().symbolKeys.get(local) : undefined;
+    if (sym !== undefined) return sym;
     if (
       leaf.kind === "ident" &&
       local === undefined &&
@@ -432,6 +435,15 @@ export class Operations<C extends Context> {
       this.ctx.tables().topKeys !== undefined
     )
       return this.ctx.tables().topKeys!.read(leaf);
+    if (
+      leaf.kind === "ident" &&
+      local === undefined &&
+      t === "symbol" &&
+      this.ctx.tables().topKeys !== undefined
+    )
+      return this.ctx.tables().topKeys!.read(leaf);
+    if (t === "symbol")
+      throw unknownKey(leaf, "keys.dynamicSymbol", []);
     throw unknownKey(leaf, "keys.ofType", [this.typing().show(t)]);
   }
 
@@ -886,6 +898,42 @@ export class Operations<C extends Context> {
       };
       const made = this.receivers().dictCall(e, e.object, "get", [key]);
       return this.ctx.typeOf(made);
+    }
+    // A symbol's one property is its read-only `description`: `string | undefined`.
+    if (object === "symbol") {
+      if (e.name === "toString" || e.name === "valueOf")
+        throw catalogued(
+          "E0503",
+          "expr.symbolMethodCalled",
+          [e.name],
+          e.start,
+          e.end,
+        );
+      if (e.name !== "description")
+        throw catalogued(
+          "E0502",
+          "expr.noProperty",
+          [
+            shownName(e.name),
+            this.typing().show(object),
+            didYouMean(e.name, ["description", "toString", "valueOf"]),
+          ],
+          e.start,
+          e.end,
+        );
+      if (this.ctx.exprsState.writing === e.id)
+        throw catalogued(
+          "E0110",
+          "expr.symbolDescriptionReadOnly",
+          [],
+          e.start,
+          e.end,
+        );
+      this.loadThrough(e, object, through);
+      const opt = this.ctx.tables().typing.unionType(["string", "null"]);
+      return this.receivers().linked(e)
+        ? this.receivers().optional(opt, { start: e.start, end: e.end })
+        : opt;
     }
     // A Map's or a Set's one property is its size, the number of entries it holds.
     if (orKind === "map") {
