@@ -127,9 +127,66 @@ export function needlessIn(
     shared = back;
   }
   const hits = confirmed(entry, manifest, src, found, shared);
-  return wanted("C1")
+  let out = wanted("C1")
     ? hits.concat(concurrentAwaits(entry, manifest, src, shared))
     : hits;
+  if (wanted("G14")) out = out.concat(shellExecIn(src));
+  return out;
+}
+
+function isChildProcessModule(specifier: string): boolean {
+  return (
+    specifier === "node:child_process" ||
+    specifier === "std:child_process" ||
+    specifier === "child_process"
+  );
+}
+
+// A G14 hit, guided, for each call to `exec(...)` imported from `node:child_process`,
+// `std:child_process`, or `child_process`, steering callers toward `execFile(file, args)`.
+export function shellExecHits(program: Ref<Stmt[]>): Hit[] {
+  let direct = new Set<string>();
+  let namespaces = new Set<string>();
+  for (const s of program) {
+    if (s.kind !== "import" || !isChildProcessModule(s.module)) continue;
+    if (s.named !== undefined)
+      for (const sp of s.named)
+        if (sp.name === "exec") direct.add(sp.alias ?? sp.name);
+    if (s.namespace !== undefined) namespaces.add(s.namespace);
+    if (s.default !== undefined) namespaces.add(s.default);
+  }
+  if (direct.size === 0 && namespaces.size === 0) return [];
+  let found: Hit[] = [];
+  walk({ of: "stmts", node: program }, (n) => {
+    if (n.of !== "expr" || n.node.kind !== "call") return;
+    const e = n.node;
+    const isDirect = e.callee.kind === "ident" && direct.has(e.callee.name);
+    const isMember =
+      e.callee.kind === "member" &&
+      e.callee.name === "exec" &&
+      e.callee.object.kind === "ident" &&
+      namespaces.has(e.callee.object.name);
+    if (!isDirect && !isMember) return;
+    const dynamic = e.args.length > 0 && e.args[0]!.kind !== "string";
+    const key = dynamic ? "needless.shellExecDynamic" : "needless.shellExec";
+    found.push({
+      rule: "G14",
+      action: "guided",
+      start: e.start,
+      end: e.end,
+      message: message(key, []),
+      key,
+      args: [],
+    });
+  });
+  return found;
+}
+
+/** @throws {CompileError} */
+function shellExecIn(src: string): Hit[] {
+  if (!src.includes("child_process")) return [];
+  let ids: Ids = { last: 0 };
+  return shellExecHits(parse(src, ids));
 }
 
 // One `const` or `let` binding a single name to an awaited call, with the names the call reads.
@@ -283,13 +340,7 @@ function confirmed(
     hits.slice(0, mid as i64),
     shared,
   );
-  const right = confirmed(
-    entry,
-    manifest,
-    src,
-    hits.slice(mid as i64),
-    shared,
-  );
+  const right = confirmed(entry, manifest, src, hits.slice(mid as i64), shared);
   return left.concat(right);
 }
 

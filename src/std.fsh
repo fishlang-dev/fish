@@ -592,7 +592,10 @@ export const STD_MODULES: Record<string, string> = {
   // Security headers for a Router, imported as std:security: helmet's HSTS, nosniff,
   // Referrer-Policy and frame options, and an opt-in Content-Security-Policy.
   security: readText("src/std/modules/security.fsh"),
-  child_process: readText("src/std/modules/child_process.fsh"),
+  child_process:
+    readText("src/std/modules/child_process.fsh") +
+    "\n" +
+    readText("src/std/modules/child_process-exec.fsh"),
   // Node's AsyncLocalStorage, over the runtime's per-task contexts.
   async_hooks: readText("src/std/modules/async_hooks.fsh"),
   // Fish code run in a child process with a typed channel to it, imported as std:worker.

@@ -812,7 +812,9 @@ const BUILTINS = new Map<string, Equivalent>([
   ["http2", PLANNED("node:http server shim")],
   [
     "child_process",
-    STD("std:child_process, for spawn, spawnSync, execFileSync and execSync"),
+    STD(
+      "std:child_process, for spawn, spawnSync, exec, execFile, execFileSync and execSync",
+    ),
   ],
   ["events", PLANNED("EventTarget and EventEmitter")],
   [
