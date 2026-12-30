@@ -3788,6 +3788,22 @@ function linkOf(
             continue;
           }
           if (
+            modules[to]!.path === "std:perf_hooks" &&
+            (sp.alias === undefined || sp.alias === sp.name) &&
+            (sp.name === "Performance" ||
+              sp.name === "PerformanceEntry" ||
+              sp.name === "PerformanceMark" ||
+              sp.name === "PerformanceMeasure" ||
+              sp.name === "PerformanceMarkOptions" ||
+              sp.name === "PerformanceMeasureOptions" ||
+              sp.name === "PerformanceObserver" ||
+              sp.name === "PerformanceObserverEntryList" ||
+              sp.name === "PerformanceObserverOptions" ||
+              sp.name === "PerformanceObserverCallback")
+          ) {
+            continue;
+          }
+          if (
             (s.module === "bun:test" && BUN_TEST_FORMS.has(sp.name)) ||
             (s.module === "node:test" && NODE_TEST_FORMS.has(sp.name))
           ) {

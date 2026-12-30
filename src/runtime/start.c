@@ -323,6 +323,8 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
   fsh_queue_unlock(&fsh_injected);
   free(fsh_queues);
   free(fsh_threads);
+  free(fsh_eld_ring);
+  fsh_eld_ring = NULL;
 
   if (fsh_panicked) {
     fsh_task_release(fsh_main_task);

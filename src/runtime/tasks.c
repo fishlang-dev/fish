@@ -38,6 +38,96 @@ static void fsh_sim_ready_push(fsh_task *t) {
   fsh_sim_ready[fsh_sim_ready_count++] = t;
 }
 
+// Per-worker event-loop delay instrumentation for node:perf_hooks' monitorEventLoopDelay.
+// Unlike Node's single-threaded libuv loop, Fish runs N worker threads pulling tasks from
+// per-worker queues and a shared queue. When at least one monitor is active, each worker
+// measures per poll:
+//   1. Queue wait: time between the task being scheduled and starting its poll.
+//   2. Poll duration: time the worker spent executing the poll without yielding.
+// Each worker aggregates the peak of max(queue_wait, poll_duration) over its sampling window
+// (the minimum resolution across active monitors) and pushes that nanosecond delay into a
+// shared ring buffer; it also flushes before parking so idle sleep is never counted as delay.
+// Across workers, samples from all active workers share this ring buffer, so a monitor's
+// histogram reflects the combined distribution of per-worker scheduler delays across the pool.
+#define FSH_ELD_CAP 8192
+typedef struct {
+  int64_t seq;
+  int64_t delay_ns;
+} fsh_eld_sample;
+static pthread_mutex_t fsh_eld_lock = PTHREAD_MUTEX_INITIALIZER;
+static int32_t fsh_eld_active = 0;
+static int64_t fsh_eld_min_res_ns = 10000000;
+static int64_t fsh_eld_enabled_ns = 0;
+static int64_t fsh_eld_seq = 0;
+static fsh_eld_sample *fsh_eld_ring = NULL;
+
+static void fsh_eld_record(int64_t delay_ns) {
+  if (delay_ns < 0) delay_ns = 0;
+  pthread_mutex_lock(&fsh_eld_lock);
+  if (fsh_eld_active > 0) {
+    if (!fsh_eld_ring) fsh_eld_ring = fsh_xcalloc(FSH_ELD_CAP, sizeof(fsh_eld_sample));
+    int64_t seq = ++fsh_eld_seq;
+    fsh_eld_ring[(uint64_t)(seq - 1) % FSH_ELD_CAP] = (fsh_eld_sample){ seq, delay_ns };
+  }
+  pthread_mutex_unlock(&fsh_eld_lock);
+}
+
+int64_t fsh_rt_eld_enable(int64_t resolution_ns) {
+  if (resolution_ns < 1000000) resolution_ns = 1000000;
+  pthread_mutex_lock(&fsh_eld_lock);
+  if (!fsh_eld_ring) fsh_eld_ring = fsh_xcalloc(FSH_ELD_CAP, sizeof(fsh_eld_sample));
+  int32_t prev = fsh_eld_active;
+  if (prev == 0 || resolution_ns < fsh_eld_min_res_ns) {
+    __atomic_store_n(&fsh_eld_min_res_ns, resolution_ns, __ATOMIC_RELAXED);
+  }
+  __atomic_store_n(&fsh_eld_enabled_ns, fsh_now(), __ATOMIC_RELAXED);
+  __atomic_store_n(&fsh_eld_active, prev + 1, __ATOMIC_RELEASE);
+  int64_t seq = fsh_eld_seq;
+  pthread_mutex_unlock(&fsh_eld_lock);
+  return seq;
+}
+
+void fsh_rt_eld_disable(void) {
+  pthread_mutex_lock(&fsh_eld_lock);
+  if (fsh_eld_active > 0) {
+    __atomic_store_n(&fsh_eld_active, fsh_eld_active - 1, __ATOMIC_RELEASE);
+  }
+  pthread_mutex_unlock(&fsh_eld_lock);
+}
+
+int64_t fsh_rt_eld_seq(void) {
+  pthread_mutex_lock(&fsh_eld_lock);
+  int64_t seq = fsh_eld_seq;
+  pthread_mutex_unlock(&fsh_eld_lock);
+  return seq;
+}
+
+// Drains up to cap samples with seq > *cursor into out, updating *cursor to the last read seq.
+int64_t fsh_rt_eld_drain(int64_t *cursor, int64_t *out, int64_t cap) {
+  if (!cursor || !out || cap <= 0) return 0;
+  pthread_mutex_lock(&fsh_eld_lock);
+  int64_t latest = fsh_eld_seq;
+  int64_t from = *cursor + 1;
+  if (!fsh_eld_ring || latest < from) {
+    pthread_mutex_unlock(&fsh_eld_lock);
+    return 0;
+  }
+  if (latest - from + 1 > FSH_ELD_CAP) from = latest - FSH_ELD_CAP + 1;
+  int64_t n = 0;
+  while (from <= latest && n < cap) {
+    fsh_eld_sample s = fsh_eld_ring[(uint64_t)(from - 1) % FSH_ELD_CAP];
+    out[n++] = s.delay_ns;
+    from++;
+  }
+  *cursor = from - 1;
+  pthread_mutex_unlock(&fsh_eld_lock);
+  return n;
+}
+
+int64_t fsh_rt_eld_now_ns(void) {
+  return fsh_now();
+}
+
 // Queues a task: on the waking worker's own queue, or from any other thread on the shared
 // one, then lets a parked worker know. A blocking task goes to the blocking pool instead.
 static void fsh_schedule(fsh_task *t) {
@@ -46,6 +136,8 @@ static void fsh_schedule(fsh_task *t) {
     return;
   }
   if (t->blocking) return fsh_pool_task(t);
+  if (__atomic_load_n(&fsh_eld_active, __ATOMIC_RELAXED) > 0)
+    __atomic_store_n(&t->queued_ns, fsh_now(), __ATOMIC_RELAXED);
   // A kept task goes to its own worker, which every parked worker is woken to find, since the
   // park has one condition for all of them.
   // ponytail: a broadcast per wake of a kept task from another thread; give each worker its own
@@ -74,6 +166,8 @@ static void fsh_schedule_behind(fsh_task *t) {
   int32_t kept = __atomic_load_n(&t->home, __ATOMIC_RELAXED) >= 0;
   if (kept) fsh_kept_stopped = 1;
   if (kept || fsh_sim_active || t->blocking || fsh_worker < 0) return fsh_schedule(t);
+  if (__atomic_load_n(&fsh_eld_active, __ATOMIC_RELAXED) > 0)
+    __atomic_store_n(&t->queued_ns, fsh_now(), __ATOMIC_RELAXED);
   if (!fsh_push_checked(&fsh_injected, t, 1)) return;
   __atomic_fetch_add(&fsh_queued, 1, __ATOMIC_SEQ_CST);
   fsh_notify();
@@ -436,6 +530,8 @@ static void *fsh_work(void *arg) {
   fsh_worker = (int64_t)arg;
   int32_t searching = 0, pick = 0;
   int64_t last_shared = fsh_now();
+  int64_t eld_win_start = 0, eld_win_max = 0;
+  int32_t eld_win_has = 0;
 #ifdef FSH_PROFILE
   int prof_slot = fsh_prof_register();
 #endif
@@ -467,9 +563,47 @@ static void *fsh_work(void *arg) {
       if (__atomic_sub_fetch(&fsh_searching, 1, __ATOMIC_SEQ_CST) == 0 && t && __atomic_load_n(&fsh_queued, __ATOMIC_SEQ_CST) > 0) fsh_notify();
     }
     if (t) {
+      int32_t eld = __atomic_load_n(&fsh_eld_active, __ATOMIC_ACQUIRE) > 0;
+      int64_t eld_start = 0, eld_q = 0;
+      if (eld) {
+        eld_start = fsh_now();
+        int64_t q = __atomic_exchange_n(&t->queued_ns, 0, __ATOMIC_RELAXED);
+        if (q > 0 && eld_start > q) eld_q = eld_start - q;
+      }
       fsh_run(t);
+      if (__atomic_load_n(&fsh_eld_active, __ATOMIC_ACQUIRE) > 0) {
+        int64_t eld_end = fsh_now();
+        int64_t ref_start = eld_start > 0 ? eld_start : __atomic_load_n(&fsh_eld_enabled_ns, __ATOMIC_RELAXED);
+        int64_t poll_ns = ref_start > 0 && eld_end > ref_start ? eld_end - ref_start : 0;
+        int64_t delay_ns = poll_ns > eld_q ? poll_ns : eld_q;
+        if (!eld_win_has) {
+          eld_win_start = ref_start > 0 ? ref_start : eld_end;
+          eld_win_max = delay_ns;
+          eld_win_has = 1;
+        } else if (delay_ns > eld_win_max) {
+          eld_win_max = delay_ns;
+        }
+        int64_t res = __atomic_load_n(&fsh_eld_min_res_ns, __ATOMIC_RELAXED);
+        if (eld_end - eld_win_start >= res) {
+          fsh_eld_record(eld_win_max);
+          eld_win_start = eld_end;
+          eld_win_max = 0;
+          eld_win_has = 0;
+        }
+      } else if (eld_win_has) {
+        eld_win_start = 0;
+        eld_win_max = 0;
+        eld_win_has = 0;
+      }
       if (shared_pick) last_shared = fsh_now();
       continue;
+    }
+    if (eld_win_has) {
+      if (__atomic_load_n(&fsh_eld_active, __ATOMIC_RELAXED) > 0)
+        fsh_eld_record(eld_win_max);
+      eld_win_start = 0;
+      eld_win_max = 0;
+      eld_win_has = 0;
     }
     pthread_mutex_lock(&fsh_park);
     __atomic_fetch_add(&fsh_idle, 1, __ATOMIC_SEQ_CST);
@@ -509,6 +643,7 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   t->blocking = blocking;
   t->started = 0;
   t->home = -1;
+  t->queued_ns = 0;
   t->aborted = 0;
   t->refs = 2;
   t->joiner = NULL;

@@ -870,7 +870,7 @@ const BUILTINS = new Map<string, Equivalent>([
   [
     "perf_hooks",
     STD(
-      "the global performance, for now(), mark(), measure(), getEntries() and timeOrigin",
+      "std:perf_hooks, for performance, PerformanceObserver, createHistogram and monitorEventLoopDelay",
     ),
   ],
   [
