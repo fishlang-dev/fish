@@ -175,6 +175,153 @@ test("fishc port --skeleton writes Hono, Express and Fastify routes as Router ha
   }
 });
 
+const KOA = `import Koa from "koa";
+import Router from "@koa/router";
+
+const app = new Koa();
+const router = new Router({ prefix: "/api" });
+
+app.use(async (ctx, next) => {
+  const path = ctx.path;
+  await next();
+  console.log(path);
+});
+
+router.get("/users/:id", async (ctx) => {
+  const id = ctx.params.id;
+  const q = ctx.query.q;
+  const token = ctx.get("x-token");
+  const trace = ctx.headers["x-trace"];
+  ctx.body = { id, q, token, trace };
+});
+
+router.post("/items", async (ctx) => {
+  const body = ctx.request.body;
+  ctx.status = 201;
+  ctx.body = { body };
+});
+
+router.delete("/items/:id", async (ctx) => {
+  if (ctx.params.id === "0") {
+    ctx.throw(404, "missing");
+  }
+  ctx.status = 204;
+});
+
+router.get("/old", (ctx) => {
+  ctx.redirect("/new");
+});
+
+app.use(router.routes());
+app.use(router.allowedMethods());
+app.use(async (ctx) => {
+  ctx.status = 404;
+  ctx.body = "nope";
+});
+app.listen(3000);
+`;
+
+const KOA_ROUTER = `import Router from "koa-router";
+
+export function make(): Router {
+  const r = new Router({ prefix: "/v1/" });
+  r.get("/", (ctx) => {
+    if (ctx.query.empty === "1") {
+      ctx.body = { empty: true };
+      ctx.status = 200;
+      return;
+    }
+    ctx.body = "ok";
+  });
+  r.del("/items/:id", (ctx) => {
+    ctx.status = 204;
+  });
+  return r;
+}
+`;
+
+test("fishc port --skeleton writes Koa and @koa/router routes and ctx handlers as Router handlers", () => {
+  const dir = scratch("port-koa-");
+  try {
+    writeFileSync(join(dir, "koa.ts"), KOA);
+    writeFileSync(join(dir, "koa_router.ts"), KOA_ROUTER);
+    const p = skeleton(dir, undefined);
+    const report = formatPort(p);
+    assert(p.unparsed.length === 0 && p.skeletons.length === 2, report);
+    for (const s of p.skeletons)
+      assert(
+        s.unchecked === undefined && s.stubbed.length === 0,
+        `${s.file}: ${report}`,
+      );
+    const koa = readFileSync(join(dir, "koa.fsh"), "utf8");
+    assert(!koa.includes(`from "koa"`) && !koa.includes(`from "@koa/router"`), koa);
+    assert(
+      koa.includes("function app(): Router {\n  let app = new Router();\n") &&
+        koa.includes(
+          "function router(): Router {\n  let router = new Router();\n",
+        ),
+      koa,
+    );
+    assert(koa.includes(`router.get("/api/users/:id", async (req) =>`), koa);
+    assert(
+      koa.includes(`req.param("id")`) &&
+        koa.includes(`new URL(req.url).searchParams.get("q")`) &&
+        koa.includes(`req.headers.get("x-token")`) &&
+        koa.includes(`req.headers.get("x-trace")`),
+      koa,
+    );
+    assert(
+      koa.includes(`const body = await req.text();`) &&
+        koa.includes(`return Response.json({ body }, { status: 201 });`),
+      koa,
+    );
+    assert(
+      koa.includes(`return new Response("missing", { status: 404 });`) &&
+        koa.includes(`return new Response("", { status: 204 });`),
+      koa,
+    );
+    assert(koa.includes(`return Response.redirect("/new");`), koa);
+    assert(
+      koa.includes(`app.use(async (req, next) =>`) &&
+        koa.includes(`const __res = await next(req);`) &&
+        koa.includes(`return __res;`),
+      koa,
+    );
+    assert(
+      koa.includes(`app.route("/", router());`) &&
+        !koa.includes("allowedMethods"),
+      koa,
+    );
+    assert(
+      koa.includes(`app.all("/*", async (_req) =>`) &&
+        koa.includes(`return new Response("nope", { status: 404 });`),
+      koa,
+    );
+    assert(
+      koa.includes(`await serve({ port: 3000 }, app().handler());`),
+      koa,
+    );
+    const checkedKoa = fishc(root(), ["check", join(dir, "koa.fsh")]);
+    assert(checkedKoa.code === 0, checkedKoa.err);
+
+    const kr = readFileSync(join(dir, "koa_router.fsh"), "utf8");
+    assert(!kr.includes(`from "koa-router"`), kr);
+    assert(
+      kr.includes(`r.get("/v1", async (req) =>`) &&
+        kr.includes(`return Response.json({ empty: true }, { status: 200 });`) &&
+        kr.includes(`return new Response("ok");`) &&
+        kr.includes(`r.delete("/v1/items/:id", async (_req) =>`),
+      kr,
+    );
+    const checkedKr = checkedAsProgram(dir, "koa_router.fsh");
+    assert(checkedKr.code === 0, checkedKr.err);
+  } catch (e) {
+    assert(false, `port throws ${e.message}`);
+  } finally {
+    removed(dir);
+  }
+});
+
 const MATH = `export function add(a: number, b: number): number {
   return a + b;
 }

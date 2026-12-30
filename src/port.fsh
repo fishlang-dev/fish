@@ -23,7 +23,7 @@ import { RULES } from "./suppress.fsh";
 import { changedConsts, sources } from "./survey.fsh";
 
 // `fishc port --skeleton`: a `.fsh` file written for each TypeScript file of a project, with Hono,
-// Express and Fastify routes written as Router handlers, the lint's automatic fixes, consts changed later made `let`, and the ownership sketch's borrows on
+// Express, Fastify and Koa routes written as Router handlers, the lint's automatic fixes, consts changed later made `let`, and the ownership sketch's borrows on
 // parameters. The files are then checked together as written, and each body the checker refuses
 // becomes `todo()` with the refusal, until every file checks; a refusal outside any body leaves its
 // top-level statement as comments. `fishc port --tests` writes a project's Jest, Vitest and bun:test

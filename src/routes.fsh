@@ -2,13 +2,14 @@ import type { Edit } from "./migrate.fsh";
 import { forEachChild, type AnyNode } from "./nodes.fsh";
 import type { Expr, Param, Pattern, Stmt, TypeNode } from "./parser.fsh";
 
-// Hono, Express and Fastify apps, known by the framework's import, and their route registrations
-// written for std's Router: the app made with `new Router()`, each handler an async function taking
-// the Request and giving a Response, and the context's, `res`'s or `reply`'s calls the Response they
-// stand for. A top-level app with routes becomes a function building it, since Fish allows only
-// declarations at the top level. What isn't recognised is left as written, for the checker to refuse.
+// Hono, Express, Fastify and Koa apps, known by the framework's import, and their route
+// registrations written for std's Router: the app made with `new Router()`, each handler an async
+// function taking the Request and giving a Response, and the context's, `res`'s or `reply`'s calls
+// the Response they stand for. A top-level app with routes becomes a function building it, since
+// Fish allows only declarations at the top level. What isn't recognised is left as written, for
+// the checker to refuse.
 
-type Framework = "hono" | "express" | "fastify";
+type Framework = "hono" | "express" | "fastify" | "koa";
 
 // The methods a registration names, which Router has under the same names.
 export const ROUTE_METHODS = new Set([
@@ -28,11 +29,18 @@ type Apps = {
   types: Set<string>;
   imports: [usize, usize][];
   apps: Map<string, Framework>;
+  prefixes: Map<string, string>;
   top: Set<string>;
 };
-// A handler being rewritten: `ctx` is Hono's context, `req` the request's name, `res` Express's
-// `res` or Fastify's `reply`.
-type Handler = { framework: Framework; ctx: string; req: string; res: string };
+// A handler being rewritten: `ctx` is Hono's or Koa's context, `req` the request's name, `res`
+// Express's `res` or Fastify's `reply`, and `next` Koa middleware's continuation.
+type Handler = {
+  framework: Framework;
+  ctx: string;
+  req: string;
+  res: string;
+  next: string;
+};
 
 const HTML = `"content-type": "text/html; charset=utf-8"`;
 
@@ -50,10 +58,17 @@ function sites(a: Ref<Apps>, n: AnyNode, out: Mut<usize[]>): void {
     const e: Ref<Expr> = n.node;
     if (e.kind === "call") {
       const callee: Ref<Expr> = e.callee;
-      if (callee.kind === "member" && ROUTE_METHODS.has(callee.name)) {
+      if (callee.kind === "member") {
         const target: Ref<Expr> = callee.object;
-        if (target.kind === "ident" && a.apps.has(target.name))
-          out.push(e.start);
+        if (target.kind === "ident") {
+          const fw = a.apps.get(target.name);
+          if (
+            fw !== undefined &&
+            (ROUTE_METHODS.has(callee.name) ||
+              (fw === "koa" && callee.name === "del"))
+          )
+            out.push(e.start);
+        }
       }
     }
   }
@@ -91,12 +106,23 @@ export function migrateRoutes(
   let moved: [string, string][] = [];
   for (const st of program) {
     const call = topCall(st);
-    if (call === undefined || !a.top.has(targetOf(call!))) continue;
+    if (call === undefined) continue;
+    if (isDroppedKoaCall(a, call!)) {
+      edits.push({ start: st.start, end: lineEnd(src, st.end), text: "" });
+      count++;
+      continue;
+    }
+    if (!a.top.has(targetOf(call!))) continue;
     const text = registration(a, call!);
     if (text === undefined) continue;
     moved.push([targetOf(call!), text!]);
     edits.push({ start: st.start, end: lineEnd(src, st.end), text: "" });
     count++;
+  }
+  let hasMain = false;
+  for (const st of program) {
+    const decl: Ref<Stmt> = st.kind === "export" ? st.body : st;
+    if (decl.kind === "function" && decl.name === "main") hasMain = true;
   }
   for (const st of program) {
     const decl: Ref<Stmt> = st.kind === "export" ? st.body : st;
@@ -113,8 +139,23 @@ export function migrateRoutes(
     } else if (
       st.kind !== "import" &&
       !(st.kind === "expr" && edits.some((e) => e.start === st.start))
-    )
-      count += rewrite(a, { of: "stmt", node: st }, edits, false);
+    ) {
+      const call = topCall(st);
+      const served =
+        call !== undefined ? listenCall(a, call!) : undefined;
+      if (served !== undefined) {
+        const fnName = hasMain ? "start" : "main";
+        hasMain = true;
+        edits.push({
+          start: st.start,
+          end: st.end,
+          text: `async function ${fnName}(): Promise<void> throws IoError {\n  await ${served!};\n}`,
+        });
+        count++;
+      } else {
+        count += rewrite(a, { of: "stmt", node: st }, edits, false);
+      }
+    }
   }
   return { text: applied(src, 0, src.length, edits), count };
 }
@@ -127,6 +168,7 @@ function appsOf(src: string, program: Ref<Stmt[]>): Apps {
     types: new Set<string>(),
     imports: [],
     apps: new Map<string, Framework>(),
+    prefixes: new Map<string, string>(),
     top: new Set<string>(),
   };
   for (const st of program) {
@@ -134,8 +176,10 @@ function appsOf(src: string, program: Ref<Stmt[]>): Apps {
     const framework = frameworkOf(st.module);
     if (framework === undefined) continue;
     a.imports.push([st.start, st.end]);
-    if (st.default !== undefined && framework !== "hono")
+    if (st.default !== undefined && framework !== "hono") {
       a.factories.set(st.default!, framework!);
+      if (framework === "koa") a.types.add(st.default!);
+    }
     if (st.named === undefined) continue;
     for (const s of st.named!) {
       const local = s.alias ?? s.name;
@@ -143,7 +187,8 @@ function appsOf(src: string, program: Ref<Stmt[]>): Apps {
         s.name === "Hono" ||
         (framework === "fastify" &&
           (s.name === "fastify" || s.name === "Fastify")) ||
-        (framework === "express" && s.name === "Router")
+        (framework === "express" && s.name === "Router") ||
+        (framework === "koa" && (s.name === "Koa" || s.name === "Router"))
       )
         a.factories.set(local, framework!);
       if (
@@ -151,7 +196,8 @@ function appsOf(src: string, program: Ref<Stmt[]>): Apps {
         s.name === "Express" ||
         s.name === "Application" ||
         s.name === "Router" ||
-        s.name === "FastifyInstance"
+        s.name === "FastifyInstance" ||
+        s.name === "Koa"
       )
         a.types.add(local);
     }
@@ -165,6 +211,8 @@ function frameworkOf(module: string): Framework | undefined {
   if (module === "hono" || module.startsWith("hono/")) return "hono";
   if (module === "express") return "express";
   if (module === "fastify") return "fastify";
+  if (module === "koa" || module === "@koa/router" || module === "koa-router")
+    return "koa";
   return undefined;
 }
 
@@ -174,20 +222,52 @@ function bindings(a: Mut<Apps>, n: AnyNode): void {
     const init: Ref<Expr | undefined> = d.init;
     if (d.target.kind === "ident" && init !== undefined) {
       const framework = factory(a, init);
-      if (framework !== undefined) a.apps.set(d.target.name, framework!);
+      if (framework !== undefined) {
+        a.apps.set(d.target.name, framework!);
+        if (framework === "koa") {
+          const prefix = routerPrefix(init);
+          if (prefix !== undefined) a.prefixes.set(d.target.name, prefix!);
+        }
+      }
     }
   }
   forEachChild(n, (c) => bindings(a, c));
 }
 
-// The framework whose app `e` makes: `new Hono()`, `express()`, `express.Router()`, `Router()` or
-// `Fastify()`.
+// Extracts `{ prefix: "/api" }` from `new Router({ prefix: "/api" })` or `Router({ prefix: ... })`.
+function routerPrefix(e: Ref<Expr>): string | undefined {
+  if (e.kind === "new")
+    return e.args === undefined ? undefined : prefixFromArgs(e.args!);
+  if (e.kind === "call") return prefixFromArgs(e.args);
+  return undefined;
+}
+
+function prefixFromArgs(args: Ref<Expr[]>): string | undefined {
+  if (args.length < 1) return undefined;
+  const first: Ref<Expr> = args[0]!;
+  if (first.kind !== "object") return undefined;
+  for (const p of first.props) {
+    if (
+      p.kind === "property" &&
+      typeof p.key === "string" &&
+      p.key === "prefix" &&
+      p.value.kind === "string"
+    )
+      return p.value.value;
+  }
+  return undefined;
+}
+
+// The framework whose app `e` makes: `new Hono()`, `express()`, `express.Router()`, `Router()`,
+// `Fastify()`, `new Koa()`, or `new Router(...)`.
 function factory(a: Ref<Apps>, e: Ref<Expr>): Framework | undefined {
   if (e.kind === "new") {
     const callee: Ref<Expr> = e.callee;
-    return callee.kind === "ident" && a.factories.get(callee.name) === "hono"
-      ? "hono"
-      : undefined;
+    if (callee.kind === "ident") {
+      const f = a.factories.get(callee.name);
+      if (f === "hono" || f === "koa") return f;
+    }
+    return undefined;
   }
   if (e.kind !== "call") return undefined;
   const callee: Ref<Expr> = e.callee;
@@ -243,6 +323,14 @@ function rewrite(
   const below = nested || !(n.of === "stmt" && n.node.kind === "export");
   if (n.of === "stmt") {
     const st: Ref<Stmt> = n.node;
+    if (st.kind === "expr" && isDroppedKoaCall(a, st.expr)) {
+      out.push({
+        start: stmtRemovalStart(a.src, st.start),
+        end: stmtRemovalEnd(a.src, st.end),
+        text: "",
+      });
+      return 1;
+    }
     if (
       nested &&
       st.kind === "let" &&
@@ -274,6 +362,11 @@ function rewrite(
       out.push({ start: e.start, end: e.end, text: text! });
       return 1;
     }
+    const served = listenCall(a, e);
+    if (served !== undefined) {
+      out.push({ start: e.start, end: e.end, text: `await ${served!}` });
+      return 1;
+    }
   }
   let count: usize = 0;
   forEachChild(n, (c) => {
@@ -283,18 +376,35 @@ function rewrite(
 }
 
 // A registration on a known app written for a Router: `app.get(path, handler)` and the other
-// methods, and a sub-app mounted with Hono's `route` or Express's `use`.
+// methods, a sub-app mounted with Hono's `route`, Express's `use`, or Koa's `use(router.routes())`,
+// and Koa's `app.use(async (ctx, next) => ...)` middleware or fallback handler.
 function registration(a: Ref<Apps>, e: Ref<Expr>): string | undefined {
-  if (e.kind !== "call" || e.args.length !== 2) return undefined;
+  if (e.kind !== "call") return undefined;
   const callee: Ref<Expr> = e.callee;
   if (callee.kind !== "member") return undefined;
   const target: Ref<Expr> = callee.object;
   if (target.kind !== "ident") return undefined;
   const framework = a.apps.get(target.name);
-  const path: Ref<Expr> = e.args[0]!;
-  if (framework === undefined || path.kind === "spread") return undefined;
-  const pathText = a.src.slice(path.start as i64, path.end as i64);
-  const second: Ref<Expr> = e.args[1]!;
+  if (framework === undefined) return undefined;
+  if (framework === "koa" && callee.name === "use" && e.args.length === 1)
+    return koaUse(a, target.name, e.args[0]!);
+  let pathIdx: usize = 0;
+  let handlerIdx: usize = 1;
+  if (
+    framework === "koa" &&
+    e.args.length === 3 &&
+    e.args[0]!.kind === "string" &&
+    e.args[1]!.kind === "string"
+  ) {
+    pathIdx = 1;
+    handlerIdx = 2;
+  } else if (e.args.length !== 2) {
+    return undefined;
+  }
+  const path: Ref<Expr> = e.args[pathIdx]!;
+  if (path.kind === "spread") return undefined;
+  const pathText = prefixedPath(a, target.name, path);
+  const second: Ref<Expr> = e.args[handlerIdx]!;
   if (
     callee.name === "route" ||
     (framework === "express" && callee.name === "use")
@@ -302,11 +412,116 @@ function registration(a: Ref<Apps>, e: Ref<Expr>): string | undefined {
     if (second.kind !== "ident" || !a.apps.has(second.name)) return undefined;
     return `${target.name}.route(${pathText}, ${second.name}${a.top.has(second.name) ? "()" : ""})`;
   }
-  if (!ROUTE_METHODS.has(callee.name)) return undefined;
-  const h = handler(a, framework!, second);
+  const method =
+    framework === "koa" && callee.name === "del" ? "delete" : callee.name;
+  if (!ROUTE_METHODS.has(method)) return undefined;
+  const h = handler(a, framework!, second, false);
   return h === undefined
     ? undefined
-    : `${target.name}.${callee.name}(${pathText}, ${h!})`;
+    : `${target.name}.${method}(${pathText}, ${h!})`;
+}
+
+// Prepends a Koa router's `{ prefix }` option to a route path when present.
+function prefixedPath(a: Ref<Apps>, appName: string, path: Ref<Expr>): string {
+  const raw = a.src.slice(path.start as i64, path.end as i64);
+  const prefix = a.prefixes.get(appName);
+  if (prefix === undefined || prefix! === "") return raw;
+  if (path.kind === "string") {
+    const base = prefix!.replace(/\/+$/, "");
+    const tail = path.value;
+    const joined =
+      tail === "/" || tail === ""
+        ? base === ""
+          ? "/"
+          : base
+        : `${base}${tail.startsWith("/") ? tail : `/${tail}`}`;
+    return JSON.stringify(joined);
+  }
+  return `${JSON.stringify(prefix!.replace(/\/+$/, ""))} + ${raw}`;
+}
+
+// Koa's `app.use(...)`: mounting a Koa router via `router.routes()`, middleware `(ctx, next) => ...`,
+// or a single-argument fallback handler `(ctx) => ...`.
+function koaUse(
+  a: Ref<Apps>,
+  appName: string,
+  arg: Ref<Expr>,
+): string | undefined {
+  if (arg.kind === "call" && arg.args.length === 0) {
+    const c: Ref<Expr> = arg.callee;
+    if (
+      c.kind === "member" &&
+      c.name === "routes" &&
+      c.object.kind === "ident" &&
+      a.apps.has(c.object.name)
+    )
+      return `${appName}.route("/", ${c.object.name}${a.top.has(c.object.name) ? "()" : ""})`;
+    return undefined;
+  }
+  if (arg.kind !== "arrow" && arg.kind !== "function") return undefined;
+  let names: string[] = [];
+  if (arg.kind === "arrow") {
+    if (!paramNames(arg.params, names)) return undefined;
+  } else if (arg.kind === "function") {
+    if (arg.generator || !paramNames(arg.params, names)) return undefined;
+  }
+  if (names.length === 2) {
+    const mw = handler(a, "koa", arg, true);
+    return mw === undefined ? undefined : `${appName}.use(${mw!})`;
+  }
+  if (names.length <= 1) {
+    const h = handler(a, "koa", arg, false);
+    return h === undefined ? undefined : `${appName}.all("/*", ${h!})`;
+  }
+  return undefined;
+}
+
+// `app.use(router.allowedMethods())`: Router handles method mismatches directly, so drop it.
+function isDroppedKoaCall(a: Ref<Apps>, e: Ref<Expr>): boolean {
+  if (e.kind !== "call" || e.args.length !== 1) return false;
+  const callee: Ref<Expr> = e.callee;
+  if (callee.kind !== "member" || callee.name !== "use") return false;
+  const target: Ref<Expr> = callee.object;
+  if (target.kind !== "ident" || a.apps.get(target.name) !== "koa")
+    return false;
+  const arg: Ref<Expr> = e.args[0]!;
+  if (arg.kind !== "call") return false;
+  const c: Ref<Expr> = arg.callee;
+  return (
+    c.kind === "member" &&
+    c.name === "allowedMethods" &&
+    c.object.kind === "ident" &&
+    a.apps.has(c.object.name)
+  );
+}
+
+// `app.listen(port, ...)` on a Koa app rewritten as `serve({ port, ... }, app.handler())`.
+function listenCall(a: Ref<Apps>, e: Ref<Expr>): string | undefined {
+  if (e.kind !== "call" || e.args.length < 1 || e.args.length > 3)
+    return undefined;
+  const callee: Ref<Expr> = e.callee;
+  if (callee.kind !== "member" || callee.name !== "listen") return undefined;
+  const target: Ref<Expr> = callee.object;
+  if (target.kind !== "ident" || a.apps.get(target.name) !== "koa")
+    return undefined;
+  const first: Ref<Expr> = e.args[0]!;
+  if (first.kind === "spread") return undefined;
+  const port = a.src.slice(first.start as i64, first.end as i64);
+  let opts = [`port: ${port}`];
+  for (let i: usize = 1; i < e.args.length; i++) {
+    const arg: Ref<Expr> = e.args[i]!;
+    if (arg.kind === "string" || arg.kind === "template") {
+      opts.push(`hostname: ${a.src.slice(arg.start as i64, arg.end as i64)}`);
+    } else if (arg.kind === "arrow" && arg.params.length === 0) {
+      const arrow = a.src.indexOf("=>", arg.start as i64);
+      if (arrow >= 0) {
+        const rest = a.src.slice((arrow as usize) as i64, arg.end as i64);
+        opts.push(`onListen: (_info: ServeInfo) ${rest}`);
+      }
+    }
+  }
+  const appRef = `${target.name}${a.top.has(target.name) ? "()" : ""}`;
+  return `serve({ ${opts.join(", ")} }, ${appRef}.handler())`;
 }
 
 // The handler `fn` as a Router's: async, taking the request, its body's context calls rewritten.
@@ -314,6 +529,7 @@ function handler(
   a: Ref<Apps>,
   framework: Framework,
   fn: Ref<Expr>,
+  middleware: boolean,
 ): string | undefined {
   let names: string[] = [];
   let after = fn.start;
@@ -325,10 +541,13 @@ function handler(
     after = signatureEnd(fn.start, fn.params, fn.returnType);
   } else return undefined;
   const written = a.src.slice(fn.start as i64, fn.end as i64);
-  let h: Handler = { framework, ctx: "", req: "", res: "" };
-  if (framework === "hono") {
-    if (names.length > 1) return undefined;
+  let h: Handler = { framework, ctx: "", req: "", res: "", next: "" };
+  if (framework === "hono" || framework === "koa") {
+    const maxParams: usize = framework === "koa" ? 2 : 1;
+    if (names.length > maxParams) return undefined;
     h.ctx = names.length > 0 ? names[0]! : "";
+    if (framework === "koa" && middleware && names.length > 1)
+      h.next = names[1]!;
     h.req = !mentions(written, "req")
       ? "req"
       : !mentions(written, "request")
@@ -351,7 +570,18 @@ function handler(
     // Fastify sends an object or array a handler gives as JSON.
     if (framework === "fastify" && (e.kind === "object" || e.kind === "array"))
       body = `Response.json(${sub(a, h, e)})`;
-    else {
+    else if (framework === "koa") {
+      const assigned = koaAssign(e, h.ctx, "body");
+      if (assigned !== undefined) {
+        body = koaBodyResponse(a, h, assigned!, undefined);
+      } else {
+        let edits: Edit[] = [];
+        walk(a, h, { of: "expr", node: e }, edits);
+        const arrow = a.src.indexOf("=>", after as i64);
+        if (arrow < 0) return undefined;
+        body = applied(a.src, (arrow as usize) + 2, fn.end, edits).trim();
+      }
+    } else {
       let edits: Edit[] = [];
       walk(a, h, { of: "expr", node: e }, edits);
       const arrow = a.src.indexOf("=>", after as i64);
@@ -362,13 +592,289 @@ function handler(
     const open = a.src.indexOf("{", after as i64);
     if (open < 0) return undefined;
     let edits: Edit[] = [];
-    if (fn.kind === "arrow" && Array.isArray(fn.body))
-      for (const st of fn.body) walk(a, h, { of: "stmt", node: st }, edits);
-    else if (fn.kind === "function")
-      for (const st of fn.body) walk(a, h, { of: "stmt", node: st }, edits);
+    if (framework === "koa") {
+      const close = fn.end > 0 ? fn.end - 1 : fn.end;
+      if (fn.kind === "arrow" && Array.isArray(fn.body))
+        walkKoaBlock(a, h, fn.body, edits, close);
+      else if (fn.kind === "function")
+        walkKoaBlock(a, h, fn.body, edits, close);
+    } else {
+      if (fn.kind === "arrow" && Array.isArray(fn.body))
+        for (const st of fn.body) walk(a, h, { of: "stmt", node: st }, edits);
+      else if (fn.kind === "function")
+        for (const st of fn.body) walk(a, h, { of: "stmt", node: st }, edits);
+    }
     body = applied(a.src, open as usize, fn.end, edits);
   }
-  return `async (${mentions(body, h.req) ? h.req : `_${h.req}`}) => ${body}`;
+  const reqParam = mentions(body, h.req) ? h.req : `_${h.req}`;
+  if (middleware && h.next !== "") {
+    const nextParam = mentions(body, h.next) ? h.next : `_${h.next}`;
+    return `async (${reqParam}, ${nextParam}) => ${body}`;
+  }
+  return `async (${reqParam}) => ${body}`;
+}
+
+type PendingStatus = {
+  stmtStart: usize;
+  stmtEnd: usize;
+  exprStart: usize;
+  exprEnd: usize;
+  expr: string;
+};
+
+// Rewrites a Koa statement block: pairs `ctx.status = code` with `ctx.body = value` into
+// `return Response.json(...)` / `return new Response(...)`, rewrites `ctx.throw` and `ctx.redirect`
+// into returns, drops redundant bare `return;` after them, and threads `req` through `next()`.
+function walkKoaBlock(
+  a: Ref<Apps>,
+  h: Ref<Handler>,
+  stmts: Ref<Stmt[]>,
+  out: Mut<Edit[]>,
+  closeBrace: usize | undefined,
+): void {
+  let pending: PendingStatus | undefined = undefined;
+  let justReturned = false;
+  let savedNext = false;
+  let returnedAtEnd = false;
+  for (let i: usize = 0; i < stmts.length; i++) {
+    const st: Ref<Stmt> = stmts[i]!;
+    if (st.kind === "return" && st.value === undefined) {
+      if (pending !== undefined) {
+        const p = pending!;
+        out.push({
+          start: p.exprStart,
+          end: p.exprEnd,
+          text: `return new Response("", { status: ${p.expr} })`,
+        });
+        out.push({
+          start: stmtRemovalStart(a.src, st.start),
+          end: stmtRemovalEnd(a.src, st.end),
+          text: "",
+        });
+        pending = undefined;
+        justReturned = false;
+        returnedAtEnd = true;
+        continue;
+      }
+      if (justReturned) {
+        out.push({
+          start: stmtRemovalStart(a.src, st.start),
+          end: stmtRemovalEnd(a.src, st.end),
+          text: "",
+        });
+        justReturned = false;
+        continue;
+      }
+    }
+    justReturned = false;
+    if (st.kind === "expr") {
+      const e: Ref<Expr> = st.expr;
+      const statusVal = koaAssign(e, h.ctx, "status");
+      if (statusVal !== undefined) {
+        pending = {
+          stmtStart: st.start,
+          stmtEnd: st.end,
+          exprStart: e.start,
+          exprEnd: e.end,
+          expr: sub(a, h, statusVal!),
+        };
+        continue;
+      }
+      const bodyVal = koaAssign(e, h.ctx, "body");
+      if (bodyVal !== undefined) {
+        let status: string | undefined = undefined;
+        if (pending !== undefined) {
+          const p = pending!;
+          status = p.expr;
+          out.push({
+            start: stmtRemovalStart(a.src, p.stmtStart),
+            end: stmtRemovalEnd(a.src, p.stmtEnd),
+            text: "",
+          });
+          pending = undefined;
+        } else if (i + 1 < stmts.length && stmts[i + 1]!.kind === "expr") {
+          const nextSt: Ref<Stmt> = stmts[i + 1]!;
+          const afterStatus =
+            nextSt.kind === "expr"
+              ? koaAssign(nextSt.expr, h.ctx, "status")
+              : undefined;
+          if (afterStatus !== undefined) {
+            status = sub(a, h, afterStatus!);
+            out.push({
+              start: stmtRemovalStart(a.src, nextSt.start),
+              end: stmtRemovalEnd(a.src, nextSt.end),
+              text: "",
+            });
+            i++;
+          }
+        }
+        out.push({
+          start: e.start,
+          end: e.end,
+          text: `return ${koaBodyResponse(a, h, bodyVal!, status)}`,
+        });
+        justReturned = true;
+        returnedAtEnd = true;
+        continue;
+      }
+      const r = response(a, h, e);
+      if (r !== undefined) {
+        let text = r!;
+        if (pending !== undefined) {
+          const p = pending!;
+          if (text.startsWith("Response.redirect(") && !text.includes(",")) {
+            text = `${text.slice(0, -1)}, ${p.expr})`;
+          }
+          out.push({
+            start: stmtRemovalStart(a.src, p.stmtStart),
+            end: stmtRemovalEnd(a.src, p.stmtEnd),
+            text: "",
+          });
+          pending = undefined;
+        }
+        out.push({ start: e.start, end: e.end, text: `return ${text}` });
+        justReturned = true;
+        returnedAtEnd = true;
+        continue;
+      }
+      if (h.next !== "" && isNextCall(e, h.next)) {
+        let trailingBareReturn = false;
+        if (i + 1 === stmts.length - 1) {
+          const nextSt: Ref<Stmt> = stmts[i + 1]!;
+          if (nextSt.kind === "return" && nextSt.value === undefined)
+            trailingBareReturn = true;
+        }
+        if (i === stmts.length - 1 || trailingBareReturn) {
+          out.push({
+            start: e.start,
+            end: e.end,
+            text: `return await ${h.next}(${h.req})`,
+          });
+          justReturned = true;
+          returnedAtEnd = true;
+        } else {
+          out.push({
+            start: e.start,
+            end: e.end,
+            text: `const __res = await ${h.next}(${h.req})`,
+          });
+          savedNext = true;
+        }
+        continue;
+      }
+      walk(a, h, { of: "stmt", node: st }, out);
+      continue;
+    }
+    if (st.kind === "if") {
+      walk(a, h, { of: "expr", node: st.cond }, out);
+      walkKoaBlock(a, h, st.then, out, undefined);
+      if (st.else !== undefined) walkKoaBlock(a, h, st.else!, out, undefined);
+    } else if (st.kind === "block") {
+      walkKoaBlock(a, h, st.body, out, undefined);
+    } else if (st.kind === "try") {
+      walkKoaBlock(a, h, st.block, out, undefined);
+      if (st.handler !== undefined)
+        walkKoaBlock(a, h, st.handler!, out, undefined);
+      if (st.finalizer !== undefined)
+        walkKoaBlock(a, h, st.finalizer!, out, undefined);
+    } else if (st.kind === "while" || st.kind === "doWhile") {
+      walk(a, h, { of: "expr", node: st.cond }, out);
+      walkKoaBlock(a, h, st.body, out, undefined);
+    } else if (st.kind === "for") {
+      if (st.init !== undefined) walk(a, h, { of: "stmt", node: st.init! }, out);
+      if (st.test !== undefined) walk(a, h, { of: "expr", node: st.test! }, out);
+      if (st.update !== undefined)
+        walk(a, h, { of: "expr", node: st.update! }, out);
+      walkKoaBlock(a, h, st.body, out, undefined);
+    } else if (st.kind === "forIn" || st.kind === "forOf") {
+      walk(a, h, { of: "expr", node: st.right }, out);
+      walkKoaBlock(a, h, st.body, out, undefined);
+    } else {
+      if (st.kind === "return") returnedAtEnd = true;
+      walk(a, h, { of: "stmt", node: st }, out);
+    }
+  }
+  if (pending !== undefined) {
+    const p = pending!;
+    out.push({
+      start: p.exprStart,
+      end: p.exprEnd,
+      text: `return new Response("", { status: ${p.expr} })`,
+    });
+    returnedAtEnd = true;
+  }
+  if (savedNext && !returnedAtEnd && closeBrace !== undefined) {
+    const lineStart = a.src.lastIndexOf("\n", closeBrace! as i64);
+    const indent =
+      lineStart >= 0
+        ? a.src.slice(lineStart + 1, closeBrace! as i64).replace(/\S.*$/, "")
+        : "";
+    out.push({
+      start: closeBrace!,
+      end: closeBrace!,
+      text: `  return __res;\n${indent}`,
+    });
+  }
+}
+
+// The RHS of `ctx.<field> = value` or `ctx.response.<field> = value`.
+function koaAssign(
+  e: Ref<Expr>,
+  ctx: string,
+  field: string,
+): Ref<Expr> | undefined {
+  if (ctx === "" || e.kind !== "assign" || e.op !== "=") return undefined;
+  const t: Ref<Expr> = e.target;
+  if (t.kind !== "member" || t.name !== field) return undefined;
+  if (isIdent(t.object, ctx)) return e.value;
+  if (
+    t.object.kind === "member" &&
+    t.object.name === "response" &&
+    isIdent(t.object.object, ctx)
+  )
+    return e.value;
+  return undefined;
+}
+
+function koaBodyResponse(
+  a: Ref<Apps>,
+  h: Ref<Handler>,
+  val: Ref<Expr>,
+  status: string | undefined,
+): string {
+  const init = status === undefined ? "" : `, { status: ${status!} }`;
+  if (val.kind === "object" || val.kind === "array")
+    return `Response.json(${sub(a, h, val)}${init})`;
+  if (val.kind === "null") return `new Response(""${init})`;
+  return `new Response(${sub(a, h, val)}${init})`;
+}
+
+// Whether `e` is `await next()` or `next()`.
+function isNextCall(e: Ref<Expr>, nextName: string): boolean {
+  const inner: Ref<Expr> =
+    e.kind === "unary" && e.op === "await" ? e.operand : e;
+  return (
+    inner.kind === "call" &&
+    inner.args.length === 0 &&
+    isIdent(inner.callee, nextName)
+  );
+}
+
+function stmtRemovalStart(src: string, start: usize): usize {
+  let at = start;
+  while (at > 0) {
+    const ch = src.slice((at - 1) as i64, at as i64);
+    if (ch === " " || ch === "\t") at--;
+    else if (ch === "\n") return at;
+    else return start;
+  }
+  return at;
+}
+
+function stmtRemovalEnd(src: string, end: usize): usize {
+  const next = src.slice(end as i64, (end + 1) as i64);
+  if (next === "\n" || next === " ") return end + 1;
+  return end;
 }
 
 function paramNames(params: Ref<Param[]>, out: Mut<string[]>): boolean {
@@ -460,6 +966,8 @@ function response(
   const inner: Ref<Expr> = callee.object;
   if (h.framework === "hono")
     return isIdent(inner, h.ctx) ? hono(callee.name, args) : undefined;
+  if (h.framework === "koa")
+    return isIdent(inner, h.ctx) ? koaResponse(callee.name, args) : undefined;
   let status: string | undefined = undefined;
   if (!isIdent(inner, h.res)) {
     if (inner.kind !== "call" || inner.args.length !== 1) return undefined;
@@ -531,9 +1039,24 @@ function hono(name: string, args: Ref<string[]>): string | undefined {
   }
 }
 
+function koaResponse(name: string, args: Ref<string[]>): string | undefined {
+  if (name === "throw") {
+    if (args.length === 1) return `new Response("", { status: ${args[0]!} })`;
+    if (args.length >= 2)
+      return `new Response(${args[1]!}, { status: ${args[0]!} })`;
+    return undefined;
+  }
+  if (name === "redirect") {
+    if (args.length >= 1 && args.length <= 2)
+      return `Response.redirect(${args[0]!})`;
+    return undefined;
+  }
+  return undefined;
+}
+
 // A read of the request written for Fish's Request: Hono's `c.req`, `c.req.raw`, `c.req.header(n)`
-// and `c.req.query(n)`, or Express's and Fastify's `req.params.x`, `req.query.x`, `req.headers.x`
-// and Express's `req.get(n)`.
+// and `c.req.query(n)`, Koa's `ctx.params`, `ctx.query`, `ctx.request.body`, `ctx.get`, `ctx.headers`,
+// or Express's and Fastify's `req.params.x`, `req.query.x`, `req.headers.x` and Express's `req.get(n)`.
 function request(
   a: Ref<Apps>,
   h: Ref<Handler>,
@@ -555,6 +1078,7 @@ function request(
       return `new URL(${h.req}.url).searchParams.get(${arg})`;
     return undefined;
   }
+  if (h.framework === "koa") return koaRequest(a, h, e);
   if (e.kind === "member") {
     const o: Ref<Expr> = e.object;
     if (o.kind !== "member" || !isIdent(o.object, h.req)) return undefined;
@@ -575,6 +1099,62 @@ function request(
   )
     return undefined;
   return `${h.req}.headers.get(${sub(a, h, e.args[0]!)})`;
+}
+
+function koaRequest(
+  a: Ref<Apps>,
+  h: Ref<Handler>,
+  e: Ref<Expr>,
+): string | undefined {
+  if (e.kind === "member") {
+    const o: Ref<Expr> = e.object;
+    if (isKoaRequest(o, h) && e.name === "body") return `await ${h.req}.text()`;
+    if (isIdent(o, h.ctx) || isKoaRequest(o, h)) {
+      if (e.name === "path") return `${h.req}.path`;
+      if (e.name === "method") return `${h.req}.method`;
+      if (e.name === "url") return `${h.req}.url`;
+    }
+    if (o.kind === "member" && (isIdent(o.object, h.ctx) || isKoaRequest(o.object, h))) {
+      const key = JSON.stringify(e.name);
+      if (o.name === "params") return `${h.req}.param(${key})`;
+      if (o.name === "query")
+        return `new URL(${h.req}.url).searchParams.get(${key})`;
+      if (o.name === "headers" || o.name === "header")
+        return `${h.req}.headers.get(${key})`;
+    }
+    return undefined;
+  }
+  if (e.kind === "index") {
+    const o: Ref<Expr> = e.object;
+    if (o.kind === "member" && (isIdent(o.object, h.ctx) || isKoaRequest(o.object, h))) {
+      const key = sub(a, h, e.index);
+      if (o.name === "params") return `${h.req}.param(${key})`;
+      if (o.name === "query")
+        return `new URL(${h.req}.url).searchParams.get(${key})`;
+      if (o.name === "headers" || o.name === "header")
+        return `${h.req}.headers.get(${key})`;
+    }
+    return undefined;
+  }
+  if (e.kind === "call" && e.args.length === 1) {
+    const callee: Ref<Expr> = e.callee;
+    if (
+      callee.kind === "member" &&
+      callee.name === "get" &&
+      (isIdent(callee.object, h.ctx) || isKoaRequest(callee.object, h))
+    )
+      return `${h.req}.headers.get(${sub(a, h, e.args[0]!)})`;
+  }
+  if (e.kind === "call" && e.args.length === 0 && h.next !== "" && isIdent(e.callee, h.next))
+    return `${h.next}(${h.req})`;
+  return undefined;
+}
+
+// Whether `e` is Koa's `ctx.request`.
+function isKoaRequest(e: Ref<Expr>, h: Ref<Handler>): boolean {
+  return (
+    e.kind === "member" && e.name === "request" && isIdent(e.object, h.ctx)
+  );
 }
 
 function isIdent(e: Ref<Expr>, name: string): boolean {
