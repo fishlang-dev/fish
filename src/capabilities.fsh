@@ -74,7 +74,7 @@ const MODULES: Row[] = [
   [["spawn"], "child_process services worker"],
   [
     ["net"],
-    "tls net http express dns/promises jsonrpc mcp oauth postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql smtp sentry proxy systemd",
+    "tls net express dns/promises jsonrpc mcp oauth postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql smtp sentry proxy systemd",
   ],
   [
     [],
@@ -161,6 +161,19 @@ const MEMBERS = new Map<string, Row[]>([
       [
         [],
         "UpdateError currentPlatform compareVersions parseManifest verifyArtifact",
+      ],
+    ],
+  ],
+  [
+    "http",
+    [
+      [
+        ["net"],
+        "createServer createServerAsync Server ServerResponse ClientRequest request get",
+      ],
+      [
+        [],
+        "METHODS STATUS_CODES validateHeaderName validateHeaderValue IncomingMessage",
       ],
     ],
   ],
