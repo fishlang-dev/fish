@@ -1,9 +1,32 @@
-// Plural rules, imported as std:intl: the CLDR category a number takes in a locale, as
-// Intl.PluralRules' select gives it, for cardinals ("1 item", "2 items") and ordinals ("1st",
-// "2nd"). The rules are CLDR's for every locale, generated into plurals.fsh by
+// Plural rules, imported as std:intl and exposed on the global Intl namespace as Intl.PluralRules:
+// the CLDR category a number takes in a locale, for cardinals ("1 item", "2 items") and ordinals
+// ("1st", "2nd"). The rules are CLDR's for every locale, generated into plurals.fsh by
 // scripts/plurals.fsh.
 
 export type PluralCategory = "zero" | "one" | "two" | "few" | "many" | "other";
+
+export type PluralRuleType = "cardinal" | "ordinal";
+
+export type PluralRulesOptions = {
+  localeMatcher?: string;
+  type?: string;
+  minimumIntegerDigits?: i64;
+  minimumFractionDigits?: i64;
+  maximumFractionDigits?: i64;
+  minimumSignificantDigits?: i64;
+  maximumSignificantDigits?: i64;
+};
+
+export type ResolvedPluralRulesOptions = {
+  locale: string;
+  type: PluralRuleType;
+  minimumIntegerDigits: i64;
+  minimumFractionDigits?: i64;
+  maximumFractionDigits?: i64;
+  minimumSignificantDigits?: i64;
+  maximumSignificantDigits?: i64;
+  pluralCategories: PluralCategory[];
+};
 
 // CLDR's operands of a decimal number: its absolute value n, integer digits i, visible fraction
 // digit count v and those digits f, the same with trailing zeros dropped (w and t), and the
@@ -54,6 +77,388 @@ export function ordinalCategory(
     if (cut < 0) return "other";
     tag = tag.slice(0, cut);
   }
+}
+
+export class PluralRules {
+  #locale: string;
+  #ruleTag: string;
+  #type: PluralRuleType;
+  #minInt: i64;
+  #useSig: boolean;
+  #minFrac: i64;
+  #maxFrac: i64;
+  #minSig: i64;
+  #maxSig: i64;
+
+  // std isn't lowered as a program is, so its constructor takes no default parameter values.
+  constructor(
+    locales?: string | string[],
+    written?: PluralRulesOptions,
+  ) throws RangeError {
+    const options: PluralRulesOptions = written ?? {};
+    const matcher = options.localeMatcher ?? "best fit";
+    if (matcher !== "lookup" && matcher !== "best fit")
+      throw new RangeError(
+        `Intl.PluralRules's localeMatcher must be "lookup" or "best fit", not "${matcher}"`,
+      );
+    const rawType = options.type ?? "cardinal";
+    let kind: PluralRuleType = "cardinal";
+    if (rawType === "ordinal") kind = "ordinal";
+    else if (rawType !== "cardinal")
+      throw new RangeError(
+        `Intl.PluralRules's type must be "cardinal" or "ordinal", not "${rawType}"`,
+      );
+    checkPluralDigitRange(
+      "minimumIntegerDigits",
+      options.minimumIntegerDigits,
+      1,
+      21,
+    );
+    checkPluralDigitRange(
+      "minimumFractionDigits",
+      options.minimumFractionDigits,
+      0,
+      100,
+    );
+    checkPluralDigitRange(
+      "maximumFractionDigits",
+      options.maximumFractionDigits,
+      0,
+      100,
+    );
+    checkPluralDigitRange(
+      "minimumSignificantDigits",
+      options.minimumSignificantDigits,
+      1,
+      21,
+    );
+    checkPluralDigitRange(
+      "maximumSignificantDigits",
+      options.maximumSignificantDigits,
+      1,
+      21,
+    );
+    const givenMinFrac = options.minimumFractionDigits;
+    const givenMaxFrac = options.maximumFractionDigits;
+    const givenMinSig = options.minimumSignificantDigits;
+    const givenMaxSig = options.maximumSignificantDigits;
+    if (
+      givenMinFrac !== undefined &&
+      givenMaxFrac !== undefined &&
+      givenMinFrac! > givenMaxFrac!
+    )
+      throw new RangeError(
+        `Intl.PluralRules's minimumFractionDigits ${givenMinFrac!} is more than its maximumFractionDigits ${givenMaxFrac!}`,
+      );
+    const useSig = givenMinSig !== undefined || givenMaxSig !== undefined;
+    let minFrac: i64 = 0;
+    let maxFrac: i64 = 3;
+    let minSig: i64 = 1;
+    let maxSig: i64 = 21;
+    if (useSig) {
+      minSig = givenMinSig ?? 1;
+      maxSig = givenMaxSig ?? 21;
+      if (minSig > maxSig)
+        throw new RangeError(
+          `Intl.PluralRules's minimumSignificantDigits ${minSig} is more than its maximumSignificantDigits ${maxSig}`,
+        );
+    } else if (givenMinFrac !== undefined && givenMaxFrac !== undefined) {
+      minFrac = givenMinFrac!;
+      maxFrac = givenMaxFrac!;
+    } else if (givenMinFrac !== undefined) {
+      minFrac = givenMinFrac!;
+      if (maxFrac < minFrac) maxFrac = minFrac;
+    } else if (givenMaxFrac !== undefined) {
+      maxFrac = givenMaxFrac!;
+      if (minFrac > maxFrac) minFrac = maxFrac;
+    }
+    const requested = canonicalizePluralLocales(locales);
+    let resolved = "en";
+    for (const tag of requested) {
+      const base = stripLocaleExtensions(tag);
+      if (isSupportedPluralLocale(base)) {
+        resolved = base;
+        break;
+      }
+    }
+    this.#locale = resolved.clone();
+    this.#ruleTag =
+      findPluralRuleTag(resolved, kind === "ordinal") ?? "";
+    this.#type = kind;
+    this.#minInt = options.minimumIntegerDigits ?? 1;
+    this.#useSig = useSig;
+    this.#minFrac = minFrac;
+    this.#maxFrac = maxFrac;
+    this.#minSig = minSig;
+    this.#maxSig = maxSig;
+  }
+
+  select(n: f64): PluralCategory {
+    if (Number.isNaN(n) || !Number.isFinite(n)) return "other";
+    const x = n === 0 ? 0.0 : Math.abs(n);
+    const formatted = this.#useSig
+      ? formatPluralSignificant(x, this.#minSig, this.#maxSig)
+      : formatPluralFraction(x, this.#minInt, this.#minFrac, this.#maxFrac);
+    const o = operandsOf(formatted);
+    if (o === null) return "other";
+    if (this.#ruleTag === "") return "other";
+    if (this.#type === "ordinal")
+      return ordinalRule(this.#ruleTag, o) ?? "other";
+    return cardinalRule(this.#ruleTag, o) ?? "other";
+  }
+
+  resolvedOptions(): ResolvedPluralRulesOptions {
+    const kind: PluralRuleType =
+      this.#type === "ordinal" ? "ordinal" : "cardinal";
+    const cats: PluralCategory[] =
+      this.#ruleTag === ""
+        ? ["other"]
+        : kind === "ordinal"
+          ? ordinalCategories(this.#ruleTag)
+          : cardinalCategories(this.#ruleTag);
+    if (this.#useSig) {
+      return {
+        locale: this.#locale.clone(),
+        type: kind,
+        minimumIntegerDigits: this.#minInt,
+        minimumSignificantDigits: this.#minSig,
+        maximumSignificantDigits: this.#maxSig,
+        pluralCategories: cats,
+      };
+    }
+    return {
+      locale: this.#locale.clone(),
+      type: kind,
+      minimumIntegerDigits: this.#minInt,
+      minimumFractionDigits: this.#minFrac,
+      maximumFractionDigits: this.#maxFrac,
+      pluralCategories: cats,
+    };
+  }
+
+  static supportedLocalesOf(
+    locales: string | string[],
+    options?: PluralRulesOptions,
+  ): string[] throws RangeError {
+    if (options !== undefined && options!.localeMatcher !== undefined) {
+      const matcher = options!.localeMatcher!;
+      if (matcher !== "lookup" && matcher !== "best fit")
+        throw new RangeError(
+          `Intl.PluralRules's localeMatcher must be "lookup" or "best fit", not "${matcher}"`,
+        );
+    }
+    const requested = canonicalizePluralLocales(locales);
+    let out: string[] = [];
+    for (const tag of requested) {
+      const base = stripLocaleExtensions(tag);
+      if (isSupportedPluralLocale(base) && !out.includes(tag)) out.push(tag);
+    }
+    return out;
+  }
+}
+
+function checkPluralDigitRange(
+  name: string,
+  value: i64 | undefined,
+  least: i64,
+  most: i64,
+): void throws RangeError {
+  if (value !== undefined && (value! < least || value! > most))
+    throw new RangeError(
+      `Intl.PluralRules's ${name} must be between ${least} and ${most}, not ${value!}`,
+    );
+}
+
+function isAsciiLetter(code: i64): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiAlnum(code: i64): boolean {
+  return isAsciiLetter(code) || (code >= 48 && code <= 57);
+}
+
+function allAsciiLetters(s: string): boolean {
+  for (let i: usize = 0; i < s.length; i++)
+    if (!isAsciiLetter(s.charCodeAt(i) as i64)) return false;
+  return s.length > 0;
+}
+
+function allAsciiAlnum(s: string): boolean {
+  for (let i: usize = 0; i < s.length; i++)
+    if (!isAsciiAlnum(s.charCodeAt(i) as i64)) return false;
+  return s.length > 0;
+}
+
+function canonicalizePluralLocale(raw: string): string throws RangeError {
+  const normalized = raw.replaceAll("_", "-");
+  if (normalized.length === 0)
+    throw new RangeError(`Invalid language tag: "${raw}"`);
+  const parts = normalized.split("-");
+  const first = parts[0]!;
+  if (first.length < 2 || first.length > 8 || !allAsciiLetters(first))
+    throw new RangeError(`Invalid language tag: "${raw}"`);
+  let out: string[] = [first.toLowerCase()];
+  let afterSingleton = false;
+  for (let i: usize = 1; i < parts.length; i++) {
+    const part = parts[i]!;
+    if (part.length < 1 || part.length > 8 || !allAsciiAlnum(part))
+      throw new RangeError(`Invalid language tag: "${raw}"`);
+    if (part.length === 1) {
+      afterSingleton = true;
+      out.push(part.toLowerCase());
+    } else if (afterSingleton) {
+      out.push(part.toLowerCase());
+    } else if (part.length === 4 && allAsciiLetters(part)) {
+      out.push(part.slice(0, 1).toUpperCase() + part.slice(1).toLowerCase());
+    } else if (part.length === 2 && allAsciiLetters(part)) {
+      out.push(part.toUpperCase());
+    } else {
+      out.push(part.toLowerCase());
+    }
+  }
+  return out.join("-");
+}
+
+function canonicalizePluralLocales(
+  locales: Ref<string | string[] | undefined>,
+): string[] throws RangeError {
+  let out: string[] = [];
+  if (typeof locales === "string") {
+    out.push(canonicalizePluralLocale(locales));
+  } else if (locales !== undefined) {
+    for (const tag of locales!) out.push(canonicalizePluralLocale(tag));
+  }
+  return out;
+}
+
+function stripLocaleExtensions(tag: string): string {
+  const parts = tag.split("-");
+  let end: usize = parts.length;
+  for (let i: usize = 1; i < parts.length; i++) {
+    if (parts[i]!.length === 1) {
+      end = i;
+      break;
+    }
+  }
+  return parts.slice(0, end as i64).join("-");
+}
+
+function findPluralRuleTag(
+  locale: string,
+  ordinal: boolean,
+): string | undefined {
+  const zero: PluralOperands = { n: 0.0, i: 0, v: 0, w: 0, f: 0, t: 0, e: 0 };
+  let tag = locale.toLowerCase();
+  while (true) {
+    const found = ordinal ? ordinalRule(tag, zero) : cardinalRule(tag, zero);
+    if (found !== undefined) return tag;
+    const cut = tag.lastIndexOf("-");
+    if (cut < 0) return undefined;
+    tag = tag.slice(0, cut);
+  }
+}
+
+function isSupportedPluralLocale(locale: string): boolean {
+  return (
+    findPluralRuleTag(locale, false) !== undefined ||
+    findPluralRuleTag(locale, true) !== undefined
+  );
+}
+
+// Formats finite non-negative x with fraction digit bounds (half away from zero).
+function formatPluralFraction(
+  x: f64,
+  minInt: i64,
+  minFrac: i64,
+  maxFrac: i64,
+): string {
+  const text = String(x);
+  const e = text.indexOf("e");
+  const mantissa = e < 0 ? text : text.slice(0, e);
+  const dot = mantissa.indexOf(".");
+  let d =
+    dot < 0 ? mantissa : mantissa.slice(0, dot) + mantissa.slice(dot + 1);
+  let point: i64 = dot < 0 ? (mantissa.length as i64) : dot;
+  if (e >= 0) point += parseInt(text.slice(e + 1).replace("+", "")) ?? 0;
+  if (point < 1) {
+    d = "0".repeat((1 - point) as usize) + d;
+    point = 1;
+  }
+  const total = point + maxFrac;
+  let kept: i64[] = [];
+  for (let i: i64 = 0; i < total; i++)
+    kept.push(
+      i < (d.length as i64) ? (d.charCodeAt(i as usize) as i64) - 48 : 0,
+    );
+  if ((d.length as i64) > total && d.charCodeAt(total as usize) >= 53) {
+    let i = total - 1;
+    while (i >= 0 && kept[i as usize]! === 9) {
+      kept[i as usize] = 0;
+      i--;
+    }
+    if (i < 0) {
+      kept.unshift(1);
+      point++;
+    } else kept[i as usize] = kept[i as usize]! + 1;
+  }
+  let first: i64 = 0;
+  while (first < point - 1 && kept[first as usize]! === 0) first++;
+  let whole = "";
+  for (let i = point - first; i < minInt; i++) whole += "0";
+  for (let i = first; i < point; i++) whole += String(kept[i as usize]!);
+  let end = kept.length as i64;
+  while (end > point + minFrac && kept[(end - 1) as usize]! === 0) end--;
+  let fraction = "";
+  for (let i = point; i < end; i++) fraction += String(kept[i as usize]!);
+  return fraction.length > 0 ? whole + "." + fraction : whole;
+}
+
+// Formats finite non-negative x with significant digit bounds (half away from zero).
+function formatPluralSignificant(x: f64, minSig: i64, maxSig: i64): string {
+  if (x === 0) {
+    if (minSig <= 1) return "0";
+    return "0." + "0".repeat((minSig - 1) as usize);
+  }
+  const text = String(x);
+  const e = text.indexOf("e");
+  const mantissa = e < 0 ? text : text.slice(0, e);
+  const dot = mantissa.indexOf(".");
+  const raw =
+    dot < 0 ? mantissa : mantissa.slice(0, dot) + mantissa.slice(dot + 1);
+  let point: i64 = dot < 0 ? (mantissa.length as i64) : dot;
+  if (e >= 0) point += parseInt(text.slice(e + 1).replace("+", "")) ?? 0;
+  let lead: i64 = 0;
+  while (lead < (raw.length as i64) && raw.charCodeAt(lead as usize) === 48)
+    lead++;
+  const sig = raw.slice(lead);
+  let exp = point - 1 - lead;
+  const take = (sig.length as i64) < maxSig ? (sig.length as i64) : maxSig;
+  let kept: i64[] = [];
+  for (let i: i64 = 0; i < take; i++)
+    kept.push((sig.charCodeAt(i as usize) as i64) - 48);
+  if ((sig.length as i64) > maxSig && sig.charCodeAt(maxSig as usize) >= 53) {
+    let i = take - 1;
+    while (i >= 0 && kept[i as usize]! === 9) {
+      kept[i as usize] = 0;
+      i--;
+    }
+    if (i < 0) {
+      kept.unshift(1);
+      kept.pop();
+      exp++;
+    } else kept[i as usize] = kept[i as usize]! + 1;
+  }
+  while ((kept.length as i64) > minSig && kept[kept.length - 1]! === 0)
+    kept.pop();
+  while ((kept.length as i64) < minSig) kept.push(0);
+  let sDigits = "";
+  for (let i: usize = 0; i < kept.length; i++) sDigits += String(kept[i]!);
+  const len = kept.length as i64;
+  if (exp >= len - 1)
+    return sDigits + "0".repeat((exp - (len - 1)) as usize);
+  if (exp >= 0)
+    return sDigits.slice(0, exp + 1) + "." + sDigits.slice(exp + 1);
+  return "0." + "0".repeat((-exp - 1) as usize) + sDigits;
 }
 
 function operandsOf(n: i64 | f64 | string): PluralOperands | null {
