@@ -403,24 +403,16 @@ function __fscbSeconds(time: f64 | Date): f64 {
 
 // Delivers an error asynchronously to a void callback.
 function __fscbDeliverErr(cb: FsErrCallback, err: IoError): void {
-  setTimeout(
-    (e: IoError) => {
-      cb(e);
-    },
-    0,
-    err,
-  );
+  setTimeout(() => {
+    cb(err);
+  }, 0);
 }
 
 // Delivers an error asynchronously to a value callback.
 function __fscbDeliverValErr<T>(cb: FsDataCallback<T>, err: IoError): void {
-  setTimeout(
-    (e: IoError) => {
-      cb(e, undefined);
-    },
-    0,
-    err,
-  );
+  setTimeout(() => {
+    cb(err, undefined);
+  }, 0);
 }
 
 async function __fscbRunVoidAsync(

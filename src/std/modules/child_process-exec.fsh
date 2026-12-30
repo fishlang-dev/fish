@@ -10,7 +10,7 @@ declare function execve(
   envp: Ptr<Ptr<u8>>,
 ): i32;
 declare function _exit(status: i32): void;
-declare function read(fd: i32, buf: MutPtr<u8>, count: usize): isize;
+declare function read(fd: i32, buf: MutPtr<u8>, count: i64): i64;
 declare function poll(fds: MutPtr<i32>, nfds: u32, timeout: i32): i32;
 declare function kill(pid: i32, sig: i32): i32;
 declare function waitpid(pid: i32, status: MutPtr<i32>, options: i32): i32;
@@ -371,7 +371,7 @@ function runExecBlocking(
 
     if (outFd >= 0 && ((pfds[1]! >> 16) & 0xffff) !== 0) {
       const n = unsafe {
-        read(outFd, mutPtrOf(scratch[0]!), scratch.length as usize)
+        read(outFd, mutPtrOf(scratch[0]!), scratch.length as i64)
       };
       if (n > 0) {
         if (
@@ -400,7 +400,7 @@ function runExecBlocking(
 
     if (errFd >= 0 && ((pfds[3]! >> 16) & 0xffff) !== 0) {
       const n = unsafe {
-        read(errFd, mutPtrOf(scratch[0]!), scratch.length as usize)
+        read(errFd, mutPtrOf(scratch[0]!), scratch.length as i64)
       };
       if (n > 0) {
         if (
