@@ -8,6 +8,7 @@ import { forEachChild, type AnyNode } from "./nodes.fsh";
 import {
   parse,
   type ClassMember,
+  type Declarator,
   type Expr,
   type Param,
   type PropertyName,
@@ -499,6 +500,259 @@ function signatureEnd(
 
 function plural(n: usize, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
+}
+
+export function siblingFshPath(path: string): string {
+  return path.replace(/\.(tsx|mts|ts)$/, ".fsh");
+}
+
+// A single TypeScript function ported to Fish syntax, ready to write into the sibling `.fsh` file.
+export type PortedFunction = {
+  name: string;
+  text: string;
+};
+
+type FunctionTarget = {
+  name: string;
+  stmtIndex: usize;
+  memberIndex: i64;
+  text: string;
+};
+
+// Whether the cursor or selection `[start, end]` sits inside a TypeScript function or method that
+// can be ported into a sibling `.fsh` file.
+export function hasPortableFunction(
+  src: string,
+  start: usize,
+  end: usize,
+): boolean {
+  let ids: { last: usize } = { last: 0 };
+  let program: Stmt[] = [];
+  try {
+    program = parse(src, ids);
+  } catch (_e) {
+    return false;
+  }
+  return findFunctionTarget(src, program, start, end) !== undefined;
+}
+
+// Ports the TypeScript function or method covering `[start, end]` in `src` (at `path`) into Fish
+// syntax, bringing along any local type declarations and imports it references that aren't already
+// declared in `existing` (the sibling `.fsh` file's current text, if any).
+export function portFunction(
+  path: string,
+  src: string,
+  start: usize,
+  end: usize,
+  existing: string | undefined,
+): PortedFunction | undefined {
+  let ids: { last: usize } = { last: 0 };
+  let program: Stmt[] = [];
+  try {
+    program = parse(src, ids);
+  } catch (_e) {
+    return undefined;
+  }
+  const target = findFunctionTarget(src, program, start, end);
+  if (target === undefined) return undefined;
+  const found = target!;
+  let needed = new Set<string>();
+  const st: Ref<Stmt> = program[found.stmtIndex]!;
+  if (found.memberIndex >= 0) {
+    const cls: Ref<Stmt> =
+      st.kind === "export"
+        ? st.body
+        : st.kind === "exportDefault" && st.declaration !== undefined
+          ? st.declaration!
+          : st;
+    if (cls.kind === "class") {
+      const m: Ref<ClassMember> = cls.members[found.memberIndex as usize]!;
+      collectReferenced({ of: "classMember", node: m }, needed);
+    }
+  } else {
+    collectReferenced({ of: "stmt", node: st }, needed);
+  }
+  const already = declaredTopNames(existing);
+  let included = new Set<usize>();
+  // Transitively include local type/interface/enum declarations referenced by the function.
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let i: usize = 0; i < program.length; i++) {
+      if (i === found.stmtIndex || included.has(i)) continue;
+      const top: Ref<Stmt> = program[i]!;
+      const inner: Ref<Stmt> = top.kind === "export" ? top.body : top;
+      if (
+        inner.kind !== "typeAlias" &&
+        inner.kind !== "interface" &&
+        inner.kind !== "enum"
+      )
+        continue;
+      if (!needed.has(inner.name) || already.has(inner.name)) continue;
+      included.add(i);
+      collectReferenced({ of: "stmt", node: top }, needed);
+      changed = true;
+    }
+  }
+  // Include import statements whose bindings the function or its local types reference.
+  for (let i: usize = 0; i < program.length; i++) {
+    if (i === found.stmtIndex || included.has(i)) continue;
+    const top: Ref<Stmt> = program[i]!;
+    if (top.kind !== "import") continue;
+    let uses = false;
+    if (
+      top.default !== undefined &&
+      needed.has(top.default!) &&
+      !already.has(top.default!)
+    )
+      uses = true;
+    if (
+      top.namespace !== undefined &&
+      needed.has(top.namespace!) &&
+      !already.has(top.namespace!)
+    )
+      uses = true;
+    if (top.named !== undefined) {
+      for (const spec of top.named!) {
+        const local = spec.alias ?? spec.name;
+        if (needed.has(local) && !already.has(local)) uses = true;
+      }
+    }
+    if (uses) included.add(i);
+  }
+  let parts: string[] = [];
+  for (let i: usize = 0; i < program.length; i++) {
+    if (!included.has(i)) continue;
+    const top: Ref<Stmt> = program[i]!;
+    parts.push(src.slice(top.start as i64, top.end as i64).trim());
+  }
+  parts.push(found.text.trim());
+  const combined = parts.join("\n\n");
+  let ported = combined;
+  try {
+    ported = skeletonText(path, combined).text;
+  } catch (_e) {
+    // Keep the raw combined text if a migration rule cannot rewrite an unsupported construct;
+    // the checker will report the exact remaining errors on it.
+  }
+  return { name: found.name, text: ported };
+}
+
+function findFunctionTarget(
+  src: string,
+  program: Ref<Stmt[]>,
+  start: usize,
+  end: usize,
+): FunctionTarget | undefined {
+  for (let i: usize = 0; i < program.length; i++) {
+    const st: Ref<Stmt> = program[i]!;
+    if (start < st.start || end > st.end) continue;
+    const inner: Ref<Stmt> =
+      st.kind === "export"
+        ? st.body
+        : st.kind === "exportDefault" && st.declaration !== undefined
+          ? st.declaration!
+          : st;
+    if (inner.kind === "function" && inner.body !== undefined) {
+      return {
+        name: inner.name !== "" ? inner.name : "default",
+        stmtIndex: i,
+        memberIndex: -1,
+        text: src.slice(st.start as i64, st.end as i64),
+      };
+    }
+    if (inner.kind === "let" && inner.declarations.length === 1) {
+      const d: Ref<Declarator> = inner.declarations[0]!;
+      const init: Ref<Expr | undefined> = d.init;
+      if (
+        d.target.kind === "ident" &&
+        init !== undefined &&
+        (init!.kind === "arrow" || init!.kind === "function")
+      ) {
+        return {
+          name: d.target.name,
+          stmtIndex: i,
+          memberIndex: -1,
+          text: src.slice(st.start as i64, st.end as i64),
+        };
+      }
+    }
+    if (inner.kind === "class") {
+      for (let j: usize = 0; j < inner.members.length; j++) {
+        const m: Ref<ClassMember> = inner.members[j]!;
+        if (m.kind !== "method" || m.body === undefined) continue;
+        if (start < m.start || end > m.end) continue;
+        const raw = src.slice(m.start as i64, m.end as i64);
+        const isAsync = m.modifiers.includes("async");
+        const stripped = raw.replace(
+          /^(?:(?:public|private|protected|static|override|abstract|readonly|async)\s+)+/,
+          "",
+        );
+        const prefix = `export ${isAsync ? "async " : ""}${m.generator ? "function* " : "function "}`;
+        return {
+          name: typeof m.name === "string" ? m.name : "method",
+          stmtIndex: i,
+          memberIndex: j as i64,
+          text: prefix + stripped,
+        };
+      }
+    }
+  }
+  return undefined;
+}
+
+function collectReferenced(n: AnyNode, out: Mut<Set<string>>): void {
+  if (n.of === "expr") {
+    const e: Ref<Expr> = n.node;
+    if (e.kind === "ident") out.add(e.name);
+  } else if (n.of === "typeNode") {
+    const t: Ref<TypeNode> = n.node;
+    if (t.kind === "ref") {
+      const dot = t.name.indexOf(".");
+      out.add(dot < 0 ? t.name : t.name.slice(0, dot));
+    }
+  }
+  forEachChild(n, (c) => collectReferenced(c, out));
+}
+
+function declaredTopNames(src: string | undefined): Set<string> {
+  let names = new Set<string>();
+  if (src === undefined || src!.trim() === "") return names;
+  let ids: { last: usize } = { last: 0 };
+  let program: Stmt[] = [];
+  try {
+    program = parse(src!, ids);
+  } catch (_e) {
+    return names;
+  }
+  for (const st of program) {
+    const inner: Ref<Stmt> =
+      st.kind === "export"
+        ? st.body
+        : st.kind === "exportDefault" && st.declaration !== undefined
+          ? st.declaration!
+          : st;
+    if (
+      inner.kind === "typeAlias" ||
+      inner.kind === "interface" ||
+      inner.kind === "enum"
+    ) {
+      names.add(inner.name);
+    } else if (inner.kind === "function" && inner.name !== "") {
+      names.add(inner.name);
+    } else if (inner.kind === "class" && inner.name !== undefined) {
+      names.add(inner.name!);
+    } else if (inner.kind === "let") {
+      for (const d of inner.declarations)
+        if (d.target.kind === "ident") names.add(d.target.name);
+    } else if (inner.kind === "import") {
+      if (inner.default !== undefined) names.add(inner.default!);
+      if (inner.namespace !== undefined) names.add(inner.namespace!);
+      if (inner.named !== undefined)
+        for (const spec of inner.named!) names.add(spec.alias ?? spec.name);
+    }
+  }
+  return names;
 }
 
 export function formatPort(p: Ref<Port>): string {

@@ -417,6 +417,20 @@ function withStd(sources: Ref<Source[]>): Source[] {
 
 // A program's files as loading finds them, each by the key it is known by: its real path, or
 // `std:`, `dts:`, `pkg:` or `rust:` and a name for one that isn't a file of the program.
+// Canonical path of `path`, falling back to canonicalizing its parent directory when `path` is
+// an unsaved file that does not exist on disk yet.
+function realPathOr(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch (_e) {
+    try {
+      return join(realpathSync(dirname(path)), basename(path));
+    } catch (_e2) {
+      return resolve(path);
+    }
+  }
+}
+
 class Loader {
   entry: string;
   fish: FishPackage[] | undefined;
@@ -489,7 +503,7 @@ class Loader {
     const file = !std && name.startsWith("std:") ? `./${name}` : name;
     const memory = path.startsWith(MEMORY) || path === BUILD_MODULE;
     if (!std && !memory) cx.looked.push(resolve(path));
-    const key = std || memory ? path : realpathSync(path);
+    const key = std || memory ? path : realPathOr(path);
     const known = this.byPath.get(key);
     if (known !== undefined) return known;
     const base = this.modules.length * (FILE_SPAN as usize);
@@ -998,7 +1012,7 @@ class Loader {
         s.start,
         s.end,
       );
-    if (realpathSync(this.entry) === realpathSync(script))
+    if (realPathOr(this.entry) === realPathOr(script))
       throw new CompileError(
         "E0913",
         `a build script can't import '${BUILD_MODULE}', since that is the module it gives`,
@@ -1382,7 +1396,7 @@ class Loader {
         ? this.untypedExports(cx, reader, from, specifier, s, importing)
         : undefined) ??
       packageExports(cx.ids, reader, from, specifier, s, this.entry, file);
-    const dir = dirname(realpathSync(from));
+    const dir = dirname(realPathOr(from));
     let found: usize | undefined = undefined;
     for (let i: usize = 0; i < this.packages.length; i++) {
       if (
@@ -1732,7 +1746,7 @@ class Loader {
     read: Ref<Reader>,
     file: string,
   ): Namespace[] {
-    const key = realpathSync(file);
+    const key = realPathOr(file);
     const known = this.rustBlocks.get(key);
     if (known !== undefined) return known;
     const text = readWith(read, file);
@@ -1896,7 +1910,7 @@ function testFile(
   const pkg = packageOf(fish, file);
   if (
     pkg !== undefined &&
-    realpathSync(file).startsWith(join(pkg.dir, "tests") + "/")
+    realPathOr(file).startsWith(join(pkg.dir, "tests") + "/")
   )
     return true;
   for (const s of statements) {

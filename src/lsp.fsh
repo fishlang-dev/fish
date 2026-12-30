@@ -20,6 +20,11 @@ import {
   functionsIn,
 } from "./explain.fsh";
 import { extractable, extractFunction } from "./extract.fsh";
+import {
+  hasPortableFunction,
+  portFunction,
+  siblingFshPath,
+} from "./port.fsh";
 import { throwFixes } from "./throwfix.fsh";
 import { textIn, unchanged, type Kept } from "./incremental.fsh";
 import { Importable, offered } from "./completion.fsh";
@@ -96,7 +101,7 @@ import { findingsIn, type Action } from "./survey.fsh";
 
 // The parameters of the methods served, each of which names a document; the methods that take
 // none name nothing.
-type Params = {
+export type Params = {
   textDocument?: { uri: string; text?: string };
   contentChanges?: { text: string }[];
   range?: Range;
@@ -121,7 +126,7 @@ type Params = {
     };
   };
   // A code action being resolved, as `textDocument/codeAction` gave it.
-  data?: { uri: string; range: Range };
+  data?: { uri: string; range: Range; action?: string };
   // A call hierarchy item, as `textDocument/prepareCallHierarchy` gave it: the document whose check
   // it was found in, and where the function's name starts in that check.
   item?: { data?: { uri: string; start: usize } };
@@ -468,9 +473,12 @@ function portingHint(
 }
 
 // Whether the document at `uri` is a TypeScript file, which answers no request made of Fish source
-// and, unless it is a declaration file, gets the migration hints.
+// except porting code actions and, unless it is a declaration file, gets the migration hints.
 function isPorted(uri: string): boolean {
-  return uri.startsWith("file:") && uri.endsWith(".ts");
+  return (
+    uri.startsWith("file:") &&
+    (uri.endsWith(".ts") || uri.endsWith(".tsx") || uri.endsWith(".mts"))
+  );
 }
 
 // Whether the document at `uri` is a package's manifest, which is checked as one and answers no
@@ -2648,7 +2656,7 @@ const CAPABILITIES = {
   foldingRangeProvider: true,
   selectionRangeProvider: true,
   codeActionProvider: {
-    codeActionKinds: ["quickfix", "refactor.extract"],
+    codeActionKinds: ["quickfix", "refactor.extract", "refactor.rewrite"],
     resolveProvider: true,
   },
   signatureHelpProvider: { triggerCharacters: ["(", ","] },
@@ -2665,6 +2673,8 @@ const CAPABILITIES = {
 
 const EXTRACT = "Extract function";
 const EXTRACT_KIND = "refactor.extract.function";
+const PORT_FUNCTION = "Port this function to Fish";
+const PORT_KIND = "refactor.rewrite";
 const QUICKFIX = "quickfix";
 // The client's command opening a code's whole explanation, which it reads with `fish/explain`.
 const EXPLAIN = "fsh.explain";
@@ -2700,7 +2710,7 @@ const HELD: usize = 4;
 // The server's state: the open documents' text, by URI, and the last clean checks of the most
 // recently checked of them. A change is checked once the input that has arrived is read, so a
 // burst of edits read together is checked once, and that check starts from the one before it.
-class Server {
+export class Server {
   shutdown: boolean;
   documents: Map<string, string>;
   held: Held[];
@@ -2729,6 +2739,8 @@ class Server {
   resolvesEdits: boolean;
   // Which errors outlive edit after edit, recorded on this machine only.
   stuck: Stuck;
+  // Optional notification recorder used by in-process tests; defaults to stdout JSON-RPC.
+  notifications?: { method: string; params: string }[];
 
   constructor() {
     this.roots = [];
@@ -2750,6 +2762,13 @@ class Server {
     this.refreshes = 0;
     this.resolvesEdits = false;
     this.stuck = new Stuck(stuckFile());
+    this.notifications = undefined;
+  }
+
+  emit(this: Mut<this>, method: string, params: string) {
+    if (this.notifications !== undefined)
+      this.notifications!.push({ method, params });
+    else notify(method, params);
   }
 
   // Applies what the client turned on or off, asking it to fetch hints and lenses again when they
@@ -3602,9 +3621,146 @@ class Server {
     return out;
   }
 
+  // "Port this function to Fish" for a TypeScript function, writing its Fish version into the
+  // sibling `.fsh` file and publishing the checker's remaining diagnostics for that file.
+  portActions(this: Mut<this>, params: Ref<Params>): Reply {
+    const uri = params.textDocument?.uri ?? "";
+    const text = this.documents.get(uri);
+    const range: Ref<Range | undefined> = params.range;
+    if (text === undefined || range === undefined || !uri.startsWith("file:"))
+      return { result: "[]" };
+    const start = offsetOf(text!, range!.start);
+    const end = offsetOf(text!, range!.end);
+    if (!hasPortableFunction(text!, start, end)) return { result: "[]" };
+    if (this.resolvesEdits)
+      return {
+        result:
+          "[" +
+          JSON.stringify({
+            title: PORT_FUNCTION,
+            kind: PORT_KIND,
+            data: { action: "port", uri, range: range!.clone() },
+          }) +
+          "]",
+      };
+    const made = this.buildPortAction(uri, start, end);
+    if ("reason" in made)
+      return {
+        result:
+          "[" +
+          JSON.stringify({
+            title: PORT_FUNCTION,
+            kind: PORT_KIND,
+            disabled: { reason: made.reason },
+          }) +
+          "]",
+      };
+    return { result: "[" + made.action + "]" };
+  }
+
+  // Ports the TypeScript function covering `[start, end]` in `uri` into its sibling `.fsh` file,
+  // returning the `CodeAction` JSON with its `WorkspaceEdit`, and publishes the checker's
+  // remaining diagnostics for the sibling `.fsh` URI.
+  buildPortAction(
+    this: Mut<this>,
+    uri: string,
+    start: usize,
+    end: usize,
+  ): { action: string } | { reason: string } {
+    const text = this.documents.get(uri) ?? "";
+    try {
+      const tsPath = resolve(fileURLToPath(uri));
+      const fshPath = siblingFshPath(tsPath);
+      const fshUri = pathToFileURL(fshPath).href;
+      const openFsh = this.documents.get(fshUri);
+      const existing =
+        openFsh !== undefined
+          ? openFsh
+          : existsSync(fshPath)
+            ? textOf(fshPath)
+            : undefined;
+      const ported = portFunction(tsPath, text, start, end, existing);
+      if (ported === undefined)
+        return { reason: "place the cursor inside a function to port it" };
+      const body = ported!.text.endsWith("\n")
+        ? ported!.text
+        : ported!.text + "\n";
+      let resulting = "";
+      let changes = "";
+      if (existing === undefined) {
+        resulting = body;
+        const createOp = JSON.stringify({
+          kind: "create",
+          uri: fshUri,
+          options: { ignoreIfExists: true },
+        });
+        const editOp = JSON.stringify({
+          textDocument: { uri: fshUri, version: null },
+          edits: [
+            {
+              range: {
+                start: { line: 0, character: 0 },
+                end: { line: 0, character: 0 },
+              },
+              newText: body,
+            },
+          ],
+        });
+        changes = `[${createOp},${editOp}]`;
+      } else {
+        const current = existing!;
+        const sep =
+          current === ""
+            ? ""
+            : current.endsWith("\n\n")
+              ? ""
+              : current.endsWith("\n")
+                ? "\n"
+                : "\n\n";
+        const added = sep + body;
+        resulting = current + added;
+        let lines = new Lines();
+        const at = position(lines, fshPath, current, current.length);
+        const editOp = JSON.stringify({
+          textDocument: { uri: fshUri, version: null },
+          edits: [{ range: { start: at.clone(), end: at }, newText: added }],
+        });
+        changes = `[${editOp}]`;
+      }
+      let open = this.openFiles();
+      open.set(fshPath, resulting);
+      const found = diagnose(
+        cachedSession(),
+        fshPath,
+        resulting,
+        open,
+        undefined,
+      );
+      this.emit(
+        "textDocument/publishDiagnostics",
+        JSON.stringify({
+          uri: fshUri,
+          diagnostics: found.diagnostics.clone(),
+        }),
+      );
+      this.published.set(fshUri, {
+        text: resulting,
+        diagnostics: found.diagnostics,
+      });
+      return {
+        action: `{"title":${JSON.stringify(PORT_FUNCTION)},"kind":${JSON.stringify(PORT_KIND)},"edit":{"documentChanges":${changes}}}`,
+      };
+    } catch (e) {
+      return {
+        reason: `fishc couldn't port the function: ${(e as { message: string }).message}`,
+      };
+    }
+  }
+
   // `codeAction/resolve`: the picked action with its edit, or why it can't be made.
-  resolved(params: Ref<Params>): Reply {
-    const data: Ref<{ uri: string; range: Range } | undefined> = params.data;
+  resolved(this: Mut<this>, params: Ref<Params>): Reply {
+    const data: Ref<{ uri: string; range: Range; action?: string } | undefined> =
+      params.data;
     if (data === undefined)
       return {
         code: -32602,
@@ -3613,6 +3769,15 @@ class Server {
     const text = this.documents.get(data!.uri);
     if (text === undefined)
       return { code: -32602, message: `'${data!.uri}' isn't an open document` };
+    if (data!.action === "port") {
+      const made = this.buildPortAction(
+        data!.uri,
+        offsetOf(text!, data!.range.start),
+        offsetOf(text!, data!.range.end),
+      );
+      if ("reason" in made) return { code: -32803, message: made.reason };
+      return { result: made.action };
+    }
     const made = this.extracted(
       data!.uri,
       offsetOf(text!, data!.range.start),
@@ -3667,10 +3832,16 @@ class Server {
   }
 
   request(this: Mut<this>, method: string, params: Ref<Params>): Reply {
+    const reqUri = params.textDocument?.uri ?? "";
+    if (
+      method === "textDocument/codeAction" &&
+      isPorted(reqUri) &&
+      !reqUri.endsWith(".d.ts")
+    )
+      return this.portActions(params);
     if (
       method.startsWith("textDocument/") &&
-      (isManifest(params.textDocument?.uri ?? "") ||
-        isPorted(params.textDocument?.uri ?? ""))
+      (isManifest(reqUri) || isPorted(reqUri))
     )
       return {
         result:
