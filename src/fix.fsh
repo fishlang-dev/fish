@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, realpathSync } from "std:fs";
-import { dirname, relative, resolve, sep } from "std:path";
+import { basename, dirname, join, relative, resolve, sep } from "std:path";
 import {
   CompileError,
   copyNames,
@@ -414,12 +414,14 @@ function resolveFileEdit(
   if (s.file !== e.file || s.offset > e.offset) return undefined;
   if (isNonProjectSource(s.file)) return undefined;
   const rawPath = s.file === entry ? entry : resolve(dirname(entry), s.file);
-  if (!existsSync(rawPath)) return undefined;
   let path = rawPath;
-  try {
-    path = realpathSync(rawPath);
-  } catch (_e) {
-    return undefined;
+  if (!open.has(rawPath)) {
+    if (!existsSync(rawPath)) return undefined;
+    try {
+      path = realpathSync(rawPath);
+    } catch (_e) {
+      return undefined;
+    }
   }
   const rootPrefix = projectRoot.endsWith(sep)
     ? projectRoot
@@ -762,8 +764,18 @@ export function fixBuffers(
   editingMode: boolean,
   maxSteps: usize,
 ): FixReport {
-  const entry = realpathSync(resolve(entryFile));
-  const root = realpathSync(resolve(projectRoot));
+  let entry = resolve(entryFile);
+  try {
+    entry = realpathSync(entry);
+  } catch (_e) {
+    try {
+      entry = join(realpathSync(dirname(entry)), basename(entry));
+    } catch (_e2) {}
+  }
+  let root = resolve(projectRoot);
+  try {
+    root = realpathSync(root);
+  } catch (_e) {}
   let open = new Map<string, string>();
   let originals = new Map<string, string>();
   for (const [k, v] of initialOpen) {

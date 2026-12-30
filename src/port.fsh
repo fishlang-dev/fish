@@ -137,7 +137,7 @@ function ported(dir: string, out: string | undefined, tests: boolean): Port {
 // The file's text with the fixes made: the sketch's borrows and the changed consts first, on the
 // text as written, then the lint's fixes over that. Throws when the file doesn't parse.
 /** @throws {CompileError} */
-function skeletonText(
+export function skeletonText(
   path: string,
   written: string,
 ): { text: string; fixed: usize; guided: usize } {

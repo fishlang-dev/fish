@@ -25,6 +25,13 @@ import {
   portFunction,
   siblingFshPath,
 } from "./port.fsh";
+import {
+  analyzeTsOwnership,
+  tsHoverAt,
+  tsInlayHints,
+  tsRefusalDiagnostics,
+  type TsAnalysis,
+} from "./lsp_ts_hints.fsh";
 import { throwFixes } from "./throwfix.fsh";
 import { textIn, unchanged, type Kept } from "./incremental.fsh";
 import { Importable, offered } from "./completion.fsh";
@@ -120,7 +127,7 @@ import { findingsIn, type Action } from "./survey.fsh";
 // The parameters of the methods served, each of which names a document; the methods that take
 // none name nothing.
 export type Params = {
-  textDocument?: { uri: string; text?: string };
+  textDocument?: { uri: string; text?: string; version?: i64 };
   contentChanges?: { text: string }[];
   range?: Range;
   position?: Position;
@@ -2999,6 +3006,12 @@ const HELD: usize = 4;
 // The server's state: the open documents' text, by URI, and the last clean checks of the most
 // recently checked of them. A change is checked once the input that has arrived is read, so a
 // burst of edits read together is checked once, and that check starts from the one before it.
+type TsHintsCache = {
+  text: string;
+  version: i64;
+  analysis: TsAnalysis;
+};
+
 export class Server {
   shutdown: boolean;
   documents: Map<string, string>;
@@ -3033,6 +3046,10 @@ export class Server {
   tutor: OwnershipTutor;
   // Optional notification recorder used by in-process tests; defaults to stdout JSON-RPC.
   notifications?: { method: string; params: string }[];
+  // Cached ownership analysis for open `.ts` files, keyed by URI and validated by `(text, version)`.
+  tsHints: Map<string, TsHintsCache>;
+  tsVersions: Map<string, i64>;
+  tsAnalysisRuns: usize;
 
   constructor() {
     this.roots = [];
@@ -3057,6 +3074,9 @@ export class Server {
     this.stuck = new Stuck(stuckFile());
     this.tutor = new OwnershipTutor();
     this.notifications = undefined;
+    this.tsHints = new Map<string, TsHintsCache>();
+    this.tsVersions = new Map<string, i64>();
+    this.tsAnalysisRuns = 0;
   }
 
   emit(this: Mut<this>, method: string, params: string) {
@@ -3167,12 +3187,26 @@ export class Server {
         return;
       }
       if (isPorted(uri)) {
-        notify(
+        const path = fileURLToPath(uri);
+        let diags = migrationDiagnostics(path, now);
+        if (!uri.endsWith(".d.ts") && !uri.endsWith(".d.mts")) {
+          const analysis = settling
+            ? this.tsAnalysisFor(uri, false)
+            : this.cachedTsAnalysis(uri);
+          if (analysis !== undefined) {
+            for (const r of tsRefusalDiagnostics(analysis!))
+              diags.push({
+                range: r.range.clone(),
+                severity: r.severity,
+                code: r.code,
+                source: r.source,
+                message: r.message,
+              });
+          }
+        }
+        this.emit(
           "textDocument/publishDiagnostics",
-          JSON.stringify({
-            uri,
-            diagnostics: migrationDiagnostics(fileURLToPath(uri), now),
-          }),
+          JSON.stringify({ uri, diagnostics: diags }),
         );
         return;
       }
@@ -3372,6 +3406,10 @@ export class Server {
         });
     } else if (method === "textDocument/didOpen") {
       this.documents.set(uri, params.textDocument?.text ?? "");
+      if (isPorted(uri)) {
+        this.tsVersions.set(uri, params.textDocument?.version ?? 0);
+        this.tsHints.delete(uri);
+      }
       this.changed = true;
     } else if (method === "textDocument/didChange") {
       const changes: Ref<{ text: string }[] | undefined> =
@@ -3379,10 +3417,18 @@ export class Server {
       if (changes === undefined || changes.length === 0)
         throw new Error("a change gave no contentChanges");
       this.documents.set(uri, changes[changes.length - 1]!.text);
+      if (isPorted(uri)) {
+        const nextVer =
+          params.textDocument?.version ?? ((this.tsVersions.get(uri) ?? 0) + 1);
+        this.tsVersions.set(uri, nextVer);
+        this.tsHints.delete(uri);
+      }
       this.changed = true;
     } else if (method === "textDocument/didSave") this.changed = true;
     else if (method === "textDocument/didClose") {
       this.documents.delete(uri);
+      this.tsHints.delete(uri);
+      this.tsVersions.delete(uri);
       const _dropped = this.taken(uri);
       this.settled.delete(uri);
       this.stuck.closed(uri);
@@ -3390,13 +3436,76 @@ export class Server {
       this.broken.delete(uri);
       this.published.delete(uri);
       const none: Diagnostic[] = [];
-      notify(
+      this.emit(
         "textDocument/publishDiagnostics",
         JSON.stringify({ uri, diagnostics: none }),
       );
       // Its importers now read it from disk.
       this.changed = true;
     }
+  }
+
+  // Returns the cached TypeScript ownership analysis for `uri` if it matches the current
+  // buffer text and version, without running any analysis.
+  cachedTsAnalysis(uri: string): TsAnalysis | undefined {
+    const text = this.documents.get(uri);
+    if (text === undefined) return undefined;
+    const version = this.tsVersions.get(uri) ?? 0;
+    const cached = this.tsHints.get(uri);
+    if (
+      cached !== undefined &&
+      cached!.text === text! &&
+      cached!.version === version
+    )
+      return cached!.analysis.clone();
+    return undefined;
+  }
+
+  // Lazily computes and caches TypeScript ownership hints for `uri` on demand or while idle.
+  // When `publish` is true and a fresh analysis ran, publishes the combined `.ts` diagnostics
+  // (migration hints plus Fish checker refusals).
+  tsAnalysisFor(
+    this: Mut<this>,
+    uri: string,
+    publish: boolean = true,
+  ): TsAnalysis | undefined {
+    if (!isPorted(uri) || uri.endsWith(".d.ts") || uri.endsWith(".d.mts"))
+      return undefined;
+    const text = this.documents.get(uri);
+    if (text === undefined) return undefined;
+    const version = this.tsVersions.get(uri) ?? 0;
+    const cached = this.tsHints.get(uri);
+    if (
+      cached !== undefined &&
+      cached!.text === text! &&
+      cached!.version === version
+    )
+      return cached!.analysis.clone();
+    let path = "";
+    try {
+      path = fileURLToPath(uri);
+    } catch (_e) {
+      return undefined;
+    }
+    const analysis = analyzeTsOwnership(path, text!);
+    this.tsAnalysisRuns += 1;
+    this.tsHints.set(uri, { text: text!, version, analysis: analysis.clone() });
+    if (publish) {
+      let diags = migrationDiagnostics(path, text!);
+      for (const r of tsRefusalDiagnostics(analysis))
+        diags.push({
+          range: r.range.clone(),
+          severity: r.severity,
+          code: r.code,
+          source: r.source,
+          message: r.message,
+        });
+      this.emit(
+        "textDocument/publishDiagnostics",
+        JSON.stringify({ uri, diagnostics: diags }),
+      );
+    }
+    return analysis;
   }
 
   // Whether the held check is of the document at `uri` as it reads now, checking it first when it
@@ -4286,6 +4395,41 @@ export class Server {
       !reqUri.endsWith(".d.mts")
     )
       return this.portActions(params);
+    if (
+      method === "textDocument/inlayHint" &&
+      isPorted(reqUri) &&
+      !reqUri.endsWith(".d.ts") &&
+      !reqUri.endsWith(".d.mts")
+    ) {
+      const range: Ref<Range | undefined> = params.range;
+      if (!this.inlayHints || range === undefined) return { result: "[]" };
+      const analysis = this.tsAnalysisFor(reqUri, true);
+      if (analysis === undefined) return { result: "[]" };
+      return {
+        result: JSON.stringify(
+          tsInlayHints(analysis!, range!, this.borrowHints),
+        ),
+      };
+    }
+    if (
+      method === "textDocument/hover" &&
+      isPorted(reqUri) &&
+      !reqUri.endsWith(".d.ts") &&
+      !reqUri.endsWith(".d.mts")
+    ) {
+      const at: Ref<Position | undefined> = params.position;
+      if (at === undefined) return { result: "null" };
+      const analysis = this.tsAnalysisFor(reqUri, true);
+      if (analysis === undefined) return { result: "null" };
+      const found = tsHoverAt(analysis!, at!);
+      if (found === undefined) return { result: "null" };
+      return {
+        result: JSON.stringify({
+          contents: { kind: "markdown", value: found!.value },
+          range: found!.range,
+        }),
+      };
+    }
     if (
       method.startsWith("textDocument/") &&
       (isManifest(reqUri) || isPorted(reqUri))
