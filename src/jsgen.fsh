@@ -150,14 +150,21 @@ const WELL_KNOWN_SYMBOL_KEYS = new Set<string>([
   ASYNC_DISPOSE,
 ]);
 
+// The unbracketed JS expression for a well-known or global-registry symbol key, e.g.
+// `Symbol.iterator` or `Symbol.for("k")`.
+function symbolKeyExpr(name: string): string | undefined {
+  if (WELL_KNOWN_SYMBOL_KEYS.has(name)) return name.slice(1, -1);
+  if (name.startsWith("[Symbol.for:") && name.endsWith("]"))
+    return `Symbol.for(${name.slice(12, -1)})`;
+  return undefined;
+}
+
 // Formats a compile-time symbol member name for JS/TS output: well-known symbols pass through
 // as `[Symbol.iterator]` etc.; `[Symbol.for:"k"]` becomes `[Symbol.for("k")]`; internal
 // `[Symbol#id]` keys are quoted as strings so emitted JS/TS stays syntactically valid.
 function symbolMemberSyntax(name: string): string | undefined {
-  if (WELL_KNOWN_SYMBOL_KEYS.has(name)) return name;
-  if (name.startsWith("[Symbol.for:") && name.endsWith("]"))
-    return `[Symbol.for(${name.slice(12, -1)})]`;
-  return undefined;
+  const expr = symbolKeyExpr(name);
+  return expr !== undefined ? `[${expr}]` : undefined;
 }
 
 // A member's name after `.`: one that isn't an identifier is read with brackets, a string in them
@@ -2362,7 +2369,8 @@ class JsEmitter {
     }
     if (names.some((n) => accessors.has(n)))
       return names.map(
-        (n) => `  ${IDENTIFIER.test(n) ? n : JSON.stringify(n)};`,
+        (n) =>
+          `  ${symbolMemberSyntax(n) ?? (IDENTIFIER.test(n) ? n : JSON.stringify(n))};`,
       );
     const plainNames = names.filter((n) => IDENTIFIER.test(n));
     for (const id of this.members.get(idOf(c)) ?? []) {
@@ -2804,8 +2812,11 @@ class JsEmitter {
   key(this: Mut<this>, k: Ref<PropertyName>): string {
     // `__proto__: x` would set the object's prototype.
     if (k === "__proto__") return `["__proto__"]`;
-    if (typeof k === "string")
+    if (typeof k === "string") {
+      const sym = symbolMemberSyntax(k);
+      if (sym !== undefined) return sym;
       return IDENTIFIER.test(k) ? k : JSON.stringify(k);
+    }
     return `[${this.expr(k)}]`;
   }
 
@@ -5488,7 +5499,8 @@ class JsEmitter {
           : `(${at} = ${step(at)})`;
         return object === "this" ? text : `(($fshO) => ${text})(${object})`;
       }
-      return `$fsh.upd(${object}, ${JSON.stringify(own)}, ($fshOld) => ${step("$fshOld")}, ${post ? "true" : "false"})`;
+      const keyArg = symbolKeyExpr(own) ?? JSON.stringify(own);
+      return `$fsh.upd(${object}, ${keyArg}, ($fshOld) => ${step("$fshOld")}, ${post ? "true" : "false"})`;
     }
     if (target.kind === "index") {
       const held = this.kind(this.typeOf(target.object));

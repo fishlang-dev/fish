@@ -9,7 +9,7 @@ import { check } from "../../src/check.fsh";
 import { codegenChecked } from "../../src/codegen.fsh";
 import { newCompilation } from "../../src/compilation.fsh";
 import { CompileError } from "../../src/diag.fsh";
-import { memberText } from "../../src/jsgen.fsh";
+import { jsModule, memberText } from "../../src/jsgen.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { NATIVE } from "../../src/native.fsh";
 import { parse } from "../../src/parser.fsh";
@@ -317,7 +317,7 @@ test("compile-time errors for invalid and dynamic symbol usages", () => {
   }
 });
 
-test("jsgen memberText formats well-known, global-registry, and internal symbol keys cleanly", () => {
+test("jsgen memberText and jsModule emit consistent Symbol.for keys across literals, reads, and updates", () => {
   assert(
     memberText("[Symbol.iterator]", false) === "[Symbol.iterator]",
     "well-known symbol",
@@ -329,5 +329,41 @@ test("jsgen memberText formats well-known, global-registry, and internal symbol 
   assert(
     memberText("[Symbol#42]", false) === '["[Symbol#42]"]',
     "internal symbol key quoted",
+  );
+
+  const src = [
+    'const G = Symbol.for("shared");',
+    "function main() {",
+    "  let o = { [G]: 42 };",
+    "  o[G] += 1;",
+    "  console.log(o[G]);",
+    "}",
+  ].join("\n");
+  let js = "";
+  try {
+    let compilation = newCompilation(cachedSession());
+    const program = parse(src, compilation.ids);
+    const checked = check(compilation, program, false);
+    js = jsModule(checked, {
+      src,
+      file: "symbols_js.fsh",
+      sources: [],
+      release: false,
+      library: false,
+    }).js;
+  } catch (e) {
+    assert(false, `jsModule failed: ${e.message}`);
+  }
+  assert(
+    !js.includes('[Symbol.for:"shared"]'),
+    `emitted JS leaked internal key syntax:\n${js}`,
+  );
+  assert(
+    js.includes('[Symbol.for("shared")]') || js.includes("Symbol.for(\"shared\")"),
+    `emitted JS missing Symbol.for("shared"):\n${js}`,
+  );
+  assert(
+    js.includes('$fsh.upd(o, Symbol.for("shared")'),
+    `emitted JS missing Symbol.for("shared") in $fsh.upd:\n${js}`,
   );
 });
