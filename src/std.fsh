@@ -1101,12 +1101,15 @@ function indentLines(text: string): string {
     .join("\n");
 }
 
+const INTL_MODULE_SRC = readText("src/std/modules/intl.fsh");
+const INTL_PLURALS_SRC = readText("src/std/modules/plurals.fsh");
+
 // Intl.PluralRules and Intl.Segmenter, in a program that names them; shares std:intl's implementation and CLDR rules.
 const INTL_PLURALS =
   "namespace Intl {\n" +
-  indentLines(readText("src/std/modules/intl.fsh")) +
+  indentLines(INTL_MODULE_SRC) +
   "\n" +
-  indentLines(readText("src/std/modules/plurals.fsh")) +
+  indentLines(INTL_PLURALS_SRC) +
   "\n}\n";
 // parallel, in a program that names it and doesn't declare it: a map split over the worker pool.
 const PARALLEL = readText("src/std/parallel.fsh");

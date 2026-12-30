@@ -142,7 +142,7 @@ const MEMBERS = new Map<string, Row[]>([
     "durable",
     [
       [["fs"], "SqliteStore"],
-      [[], "Durable"],
+      [[], "Durable JOURNAL_SCHEMA_VERSION"],
     ],
   ],
   [
