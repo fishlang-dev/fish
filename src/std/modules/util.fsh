@@ -1509,3 +1509,6 @@ export class MIMEType {
     return this.toString();
   }
 }
+
+// Global encoding classes, also exported from node:util.
+export { TextEncoder, TextDecoder };
