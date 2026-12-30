@@ -360,6 +360,7 @@ import {
   keepFailed,
   keepTimes,
   parseShard,
+  parseSimSeed,
   readFailed,
   readTimes,
   shardOf,
@@ -3922,6 +3923,8 @@ async function mutantRun(
   let running = new Set<i32>();
   let times = new Map<string, f64>();
   let failing = new Set<usize>();
+  let savedSeeds = new Map<usize, u64>();
+  let failingSeeds = new Map<usize, u64>();
   const order = startOrder(dir, chosen);
   const code = await Promise.race([
     runTests(
@@ -3934,6 +3937,8 @@ async function mutantRun(
       built.ran,
       times,
       failing,
+      savedSeeds,
+      failingSeeds,
     ),
     signalled("SIGINT", 130),
     signalled("SIGTERM", 143),
@@ -4062,19 +4067,6 @@ function watchPaths(given: string[]): string[] {
 function wholeNumber(text: string): usize | undefined {
   if (!/^[1-9][0-9]{0,8}$/.test(text)) return undefined;
   return (Number(text) ?? 0) as usize;
-}
-
-function parseSimSeed(text: string): u64 | undefined {
-  if (!/^[0-9]{1,20}$/.test(text)) return undefined;
-  let value: u64 = 0 as u64;
-  const maxDiv10: u64 = 1844674407370955161 as u64;
-  for (let i: usize = 0; i < text.length; i++) {
-    const d = (text.charCodeAt(i) - 48) as u64;
-    if (value > maxDiv10 || (value === maxDiv10 && d > (5 as u64)))
-      return undefined;
-    value = value * (10 as u64) + d;
-  }
-  return value;
 }
 
 // `testPackage`'s build and run, the build at `out`.
@@ -4241,6 +4233,7 @@ async function testsBuilt(
     // The keys of the tests that failed last time, with `--failed`; those the build no longer has are
     // named and forgotten.
     let last = new Set<string>();
+    let lastSeeds = new Map<string, u64>();
     if (options.failed) {
       let gone: TestKey[] = [];
       let have = new Set<string>();
@@ -4248,8 +4241,13 @@ async function testsBuilt(
         have.add(testKey(packageKey(dir, t.module.path), t.name));
       for (const t of readFailed(dir)) {
         const key = testKey(t.file, t.name);
-        if (have.has(key)) last.add(key);
-        else gone.push(t.clone());
+        if (have.has(key)) {
+          last.add(key);
+          if (t.seed !== undefined) {
+            const parsed = parseSimSeed(t.seed!);
+            if (parsed !== undefined) lastSeeds.set(key, parsed!);
+          }
+        } else gone.push(t.clone());
       }
       if (gone.length > 0) goneFrom(dir, gone);
       chosen = chosen.filter((t) =>
@@ -4265,6 +4263,16 @@ async function testsBuilt(
     if (chosen.length > 0) {
       let times = new Map<string, f64>();
       let failing = new Set<usize>();
+      let savedSeeds = new Map<usize, u64>();
+      let failingSeeds = new Map<usize, u64>();
+      if (options.failed && !options.sim) {
+        for (const t of chosen) {
+          const seed = lastSeeds.get(
+            testKey(packageKey(dir, t.module.path), t.name),
+          );
+          if (seed !== undefined) savedSeeds.set(t.index, seed!);
+        }
+      }
       stageSnapshots(snapshotsOf(out), chosen);
       const order = startOrder(dir, chosen);
       const code = await Promise.race([
@@ -4278,6 +4286,8 @@ async function testsBuilt(
           built.ran,
           times,
           failing,
+          savedSeeds,
+          failingSeeds,
         ),
         signalled("SIGINT", 130),
         signalled("SIGTERM", 143),
@@ -4299,9 +4309,10 @@ async function testsBuilt(
                 dir,
                 chosen.filter((t) => failing.has(t.index)),
                 failing,
+                failingSeeds,
                 false,
               )
-            : failedAfter(dir, chosen, failing, options.failed),
+            : failedAfter(dir, chosen, failing, failingSeeds, options.failed),
         );
       // Only a whole native run of each file says how long the file takes. A shard's run keeps none,
       // so the shards after it in the same cache slice the files as it did.
@@ -4311,7 +4322,8 @@ async function testsBuilt(
         wanted === undefined &&
         options.shard === undefined &&
         !options.interpret &&
-        !options.sim
+        !options.sim &&
+        savedSeeds.size === 0
       )
         keepTimes(dir, relativeTimes(dir, times));
       if (options.coverage === undefined || code > 1) return code;
@@ -4400,6 +4412,7 @@ function failedAfter(
   dir: string,
   ran: Ref<Test[]>,
   failing: Ref<Set<usize>>,
+  failingSeeds: Ref<Map<usize, u64>>,
   rerun: boolean,
 ): TestKey[] {
   let out: TestKey[] = [];
@@ -4407,7 +4420,14 @@ function failedAfter(
   for (const t of ran) {
     const file = packageKey(dir, t.module.path);
     seen.add(testKey(file, t.name));
-    if (failing.has(t.index)) out.push({ file, name: t.name });
+    if (failing.has(t.index)) {
+      const seed = failingSeeds.get(t.index);
+      out.push(
+        seed === undefined
+          ? { file, name: t.name }
+          : { file, name: t.name, seed: String(seed!) },
+      );
+    }
   }
   if (rerun) return out;
   for (const t of readFailed(dir))

@@ -9,15 +9,30 @@ import { cacheDir } from "./target.fsh";
 // relative to its package.
 type FileTime = { file: string; ms: f64 };
 
-// A test by its file, relative to its package, and its name.
-export type TestKey = { file: string; name: string };
+// A test by its file, relative to its package, its name, and the simulation seed it failed under
+// when it failed in simulation mode (stored as a decimal string for full 64-bit precision).
+export type TestKey = { file: string; name: string; seed?: string };
 
 // The package's test cache as stored: file times, and the tests that failed when they last ran.
 type Stored = { times: FileTime[]; failed?: TestKey[] };
 
+// Parses an unsigned 64-bit decimal simulation seed, or undefined when invalid or out of range.
+export function parseSimSeed(text: string): u64 | undefined {
+  if (!/^[0-9]{1,20}$/.test(text)) return undefined;
+  let value: u64 = 0 as u64;
+  const maxDiv10: u64 = 1844674407370955161 as u64;
+  for (let i: usize = 0; i < text.length; i++) {
+    const d = (text.charCodeAt(i) - 48) as u64;
+    if (value > maxDiv10 || (value === maxDiv10 && d > (5 as u64)))
+      return undefined;
+    value = value * (10 as u64) + d;
+  }
+  return value;
+}
+
 // Where the package at `dir` keeps its test cache, named by the package's real path.
 /** @throws {IoError} */
-function cachePath(dir: string): string {
+export function cachePath(dir: string): string {
   let hash = createHash("sha256");
   hash.update(realpathSync(dir));
   return join(cacheDir(), "tests", `${hash.digest("hex").slice(0, 16)}.json`);

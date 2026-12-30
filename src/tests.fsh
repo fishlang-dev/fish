@@ -2061,6 +2061,13 @@ function outcome(
   };
 }
 
+// The command that reproduces a simulation failure for `name` under `seed`, using POSIX
+// single-quote escaping so shell metacharacters in `name` cannot expand or execute.
+export function simReproduceCommand(seed: u64, name: string): string {
+  const quoted = `'${name.replaceAll("'", "'\\''")}'`;
+  return `fishc test --sim --seed ${seed} ${quoted}`;
+}
+
 // Runs each of `tests` in the program `binary`, as many at once as `options.jobs`, starting them in
 // `first`, every test's index in `tests` once, and reports them in their own order: `ok`, `FAIL` or
 // `skip`, the file and the name, a failed test's output or a skipped test's reason, then the counts; with `options.repeat` above 1, one line per test after all its runs,
@@ -2071,7 +2078,9 @@ function outcome(
 // its index already ran in the interpreter and isn't started, outside simulation; with
 // `options.interpret` each line says which way its test ran. `times` gets how long each file's tests
 // started natively ran together, by the file's path, and `failing` the index of each test that failed
-// in any run. With `options.shuffle` the tests run and are reported in the order its seed draws, the
+// in any run. `savedSeeds` gives per-test simulation seeds to replay when not in `--sim` mode, and
+// `failingSeeds` records the first failing simulation seed for each test that failed under a seed.
+// With `options.shuffle` the tests run and are reported in the order its seed draws, the
 // seed printed first so the order can be had again; with `options.bail` the run stops at the first
 // failing or flaky test reported, counting the tests it never reported as not run.
 // Gives the exit code, 1 when any failed, or with `options.failOnSkip` when any skipped.
@@ -2085,6 +2094,8 @@ export async function runTests(
   known: Ref<Map<usize, Outcome>>,
   times: Mut<Map<string, f64>>,
   failing: Mut<Set<usize>>,
+  savedSeeds: Ref<Map<usize, u64>>,
+  failingSeeds: Mut<Map<usize, u64>>,
 ): Promise<i64> {
   const begun = performance.now();
   let order: usize[] = [];
@@ -2105,13 +2116,18 @@ export async function runTests(
           cases.push({ testAt: ti, seed: options.seed + (k as u64) });
     }
   } else {
-    for (const ti of order)
+    for (const ti of order) {
+      const saved =
+        tests[ti]!.mark !== undefined
+          ? undefined
+          : savedSeeds.get(tests[ti]!.index);
       for (
         let k: usize = 0;
         k < (tests[ti]!.mark !== undefined ? 1 : options.repeat);
         k++
       )
-        cases.push({ testAt: ti, seed: undefined });
+        cases.push({ testAt: ti, seed: saved });
+    }
   }
   // A test's cases sit together in `cases`, from `caseAt` by its index, a marked test's one alone.
   let caseAt: usize[] = [];
@@ -2213,13 +2229,21 @@ export async function runTests(
         break;
       let fails: usize = 0;
       let first = "";
+      let failSeed: u64 | undefined = undefined;
       for (let k = shown; k < shown + per; k++) {
         const o: Ref<Outcome> = done[k]!;
         if (o.passed) continue;
-        if (fails === 0) first = o.output;
+        if (fails === 0) {
+          first = o.output;
+          failSeed = cases[k]!.seed;
+        }
         fails++;
       }
-      if (fails > 0) failing.add(test.index);
+      if (fails > 0) {
+        failing.add(test.index);
+        if (failSeed !== undefined && !failingSeeds.has(test.index))
+          failingSeeds.set(test.index, failSeed!);
+      }
       const why = fails === 0 ? done[shown]!.skip : undefined;
       if (why !== undefined) {
         skipped++;
@@ -2263,10 +2287,17 @@ export async function runTests(
             why ??
             (status === "flaky" ? `failed ${fails} of ${per} runs` : undefined),
         });
-      } else if (options.quiet !== true)
+      } else if (options.quiet !== true) {
+        const body =
+          first === "" || first.endsWith("\n") ? first : `${first}\n`;
+        const reproduce =
+          fails > 0 && failSeed !== undefined
+            ? `reproduce: ${simReproduceCommand(failSeed!, test.name)}\n`
+            : "";
         process.stdout.write(
-          `${verdict} ${test.module.file} > ${test.name}${counted}\n${first}`,
+          `${verdict} ${test.module.file} > ${test.name}${counted}\n${body}${reproduce}`,
         );
+      }
       shown += per;
       bailed = options.bail && fails > 0;
     }
@@ -2279,6 +2310,8 @@ export async function runTests(
       if (!o.passed) {
         failed++;
         failing.add(test.index);
+        if (c.seed !== undefined && !failingSeeds.has(test.index))
+          failingSeeds.set(test.index, c.seed!);
       }
       const why = o.skip;
       if (why !== undefined) {
@@ -2297,13 +2330,20 @@ export async function runTests(
         !options.showOutput || ms === undefined
           ? ""
           : ` (${Math.round(ms) as i64} ms)`;
-      const output = !o.passed
-        ? o.output
+      const body = !o.passed
+        ? o.output === "" || o.output.endsWith("\n")
+          ? o.output
+          : `${o.output}\n`
         : !options.showOutput || o.output === ""
           ? ""
           : o.output.endsWith("\n")
             ? o.output
             : `${o.output}\n`;
+      const reproduce =
+        !o.passed && c.seed !== undefined
+          ? `reproduce: ${simReproduceCommand(c.seed!, test.name)}\n`
+          : "";
+      const output = `${body}${reproduce}`;
       const status: TestStatus =
         why !== undefined ? "skipped" : o.passed ? "passed" : "failed";
       if (reporting)
