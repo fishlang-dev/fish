@@ -126,6 +126,44 @@ function refuses(name: string, src: string, fragment: string): void {
   }
 }
 
+// Asserts that compiling a multi-file program fails with a CompileError containing `fragment`.
+function refusesMulti(
+  name: string,
+  files: [string, string][],
+  fragment: string,
+): void {
+  let dir = "";
+  try {
+    dir = mkdtempSync(join(tmpdir(), `fish-fn-expando-err-${name}-`));
+    for (const [rel, content] of files) writeFileSync(join(dir, rel), content);
+    const entry = join(dir, files[0]![0]);
+    const out = join(dir, name);
+    let got = "";
+    try {
+      build(cachedSession(), entry, out);
+    } catch (e) {
+      if (e instanceof CompileError) got = `${e.code}: ${e.message}`;
+      else assert(false, `${name}: unexpected error: ${e.message}`);
+    }
+    assert(
+      got !== "",
+      `${name}: expected compile error containing '${fragment}', but it compiled`,
+    );
+    assert(
+      got.includes(fragment),
+      `${name}: expected error containing '${fragment}', got '${got}'`,
+    );
+  } catch (e) {
+    assert(false, e.message);
+  } finally {
+    if (dir !== "") {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch (_e) {}
+    }
+  }
+}
+
 test("top-level expando properties on a function", () => {
   runs(
     "basic",
@@ -273,6 +311,66 @@ mixed.pub = 7;
       ],
     ],
     "13\n1\n2\n45\n10\n5\n107\n7\n",
+  );
+});
+
+test("unexported function expando does not leak through export namespace", () => {
+  runsMulti(
+    "unexported_fn_export_ns",
+    [
+      [
+        "main.fsh",
+        `import { f } from "./lib.fsh";
+
+function main() {
+  console.log(f.a);
+  console.log(f.run());
+}
+`,
+      ],
+      [
+        "lib.fsh",
+        `function f(): i64 {
+  return f.a + f.b;
+}
+export namespace f {
+  export const a = 1;
+  export function run(): i64 {
+    return f();
+  }
+}
+f.b = 2;
+`,
+      ],
+    ],
+    "1\n3\n",
+  );
+
+  refusesMulti(
+    "unexported_fn_export_ns_leak",
+    [
+      [
+        "main.fsh",
+        `import { f } from "./lib.fsh";
+
+function main() {
+  console.log(f.b);
+}
+`,
+      ],
+      [
+        "lib.fsh",
+        `function f(): i64 {
+  return f.a + f.b;
+}
+export namespace f {
+  export const a = 1;
+}
+f.b = 2;
+`,
+      ],
+    ],
+    "has no member 'b'",
   );
 });
 

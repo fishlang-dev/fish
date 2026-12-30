@@ -613,6 +613,7 @@ export function lowerNamespaces(
     }
   }
   let expandoOnlyExported = new Map<string, Set<string>>();
+  let expandoNotExported = new Map<string, Set<string>>();
   for (let ei: usize = 0; ei < expandos.length; ei++) {
     const fn = expandos[ei]!.fn;
     const decl = decls.get(fn)!;
@@ -639,6 +640,10 @@ export function lowerNamespaces(
         let only = new Set<string>();
         for (const e of expandos[ei]!.entries) only.add(e.prop);
         expandoOnlyExported.set(fn, only);
+      } else if (!decl.exported && fileExported.includes(fn)) {
+        let hidden = new Set<string>();
+        for (const e of expandos[ei]!.entries) hidden.add(e.prop);
+        expandoNotExported.set(fn, hidden);
       }
     } else {
       let members = new Set<string>();
@@ -685,6 +690,13 @@ export function lowerNamespaces(
               merged: space.merged,
             }
           : copySpace(space);
+      const hidden = expandoNotExported.get(path);
+      if (hidden !== undefined) {
+        for (const name of hidden) {
+          c.members.delete(name);
+          c.exported.delete(name);
+        }
+      }
       if (c.merged !== undefined && !mergedExported.has(path)) {
         c.merged = undefined;
         c.own = undefined;
