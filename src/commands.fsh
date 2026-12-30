@@ -400,6 +400,12 @@ export const COMMANDS: Command[] = [
     ],
   },
   {
+    name: "i18n",
+    summary:
+      "write each locale's missing std:i18n message keys into its catalog, marked for translation",
+    usage: ["fishc i18n extract [<file.fsh>] [--dry-run] [--json]"],
+  },
+  {
     name: "wit",
     summary:
       "print the WIT a wasm32-wasip2 build of a file exports and imports",
