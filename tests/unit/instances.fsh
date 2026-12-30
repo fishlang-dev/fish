@@ -170,6 +170,104 @@ function main() {
   );
 });
 
+// Two instances share code only when every part of their sharing key agrees: the callback's
+// parameter types and thrown type, the instance's own throws, its non-callback type bindings,
+// and its other parameters' types.
+test("sharing key separates instances when callee params, throws, bindings, or other params differ", () => {
+  const file = program("callback_shared.fsh");
+  // Callee parameter types: a closure taking x: i64 vs one taking no parameters.
+  const calleeParams = compiled(
+    `
+function run(f: (x: i64) => i64): i64 { return f(1); }
+function main() {
+  const a = 1;
+  const b = 2;
+  console.log(run((x) => x + a), run(() => b));
+}`,
+    file,
+  );
+  const byCalleeParams = count(
+    calleeParams,
+    calleeParams.match(/^define .*@"fsh\.run#[0-9a-z.]+"/gm),
+  );
+  assert(
+    byCalleeParams === 2,
+    `${byCalleeParams} instances of run with different callee parameter counts`,
+  );
+  // Instance throws: different thrown types on a throwing generic function.
+  const instThrows = compiled(
+    `
+class ErrA extends Error {}
+class ErrB extends Error {}
+function run<E>(f: () => i64 throws E): i64 throws E { return f(); }
+function main() {
+  const a = 1;
+  const b = 2;
+  try {
+    console.log(run<ErrA>((): i64 throws ErrA => { if (a < 0) throw new ErrA("a"); return a; }));
+  } catch (_e) {}
+  try {
+    console.log(run<ErrB>((): i64 throws ErrB => { if (b < 0) throw new ErrB("b"); return b; }));
+  } catch (_e) {}
+}`,
+    file,
+  );
+  const byInstThrows = count(
+    instThrows,
+    instThrows.match(/^define .*@"fsh\.run#[0-9a-z.]+"/gm),
+  );
+  assert(
+    byInstThrows === 2,
+    `${byInstThrows} instances of run with different instance throws`,
+  );
+  // Non-callback type bindings: T only appears inside the body, not in params or return.
+  const byBindingsIr = compiled(
+    `
+function pick<T>(f: () => i64): i64 {
+  const _xs: T[] = [];
+  return f();
+}
+function main() {
+  const a = 1;
+  const b = 2;
+  console.log(pick<i64>(() => a), pick<string>(() => b));
+}`,
+    file,
+  );
+  const byBindings = count(
+    byBindingsIr,
+    byBindingsIr.match(/^define .*@"fsh\.pick#[0-9a-z.]+"/gm),
+  );
+  assert(
+    byBindings === 2,
+    `${byBindings} instances of pick with different type bindings`,
+  );
+  // Other parameter types: a non-shared closure parameter alongside a shared callback.
+  const byOtherParamIr = compiled(
+    `
+function pair(f: () => i64, g: () => i64): i64 {
+  const h = g;
+  return f() + h();
+}
+function main() {
+  const a = 1;
+  const b = 2;
+  const c = 3;
+  const d = "xy";
+  console.log(pair(() => a, () => c), pair(() => b, () => d.length as i64));
+}`,
+    file,
+  );
+  const byOtherParam = count(
+    byOtherParamIr,
+    byOtherParamIr.match(/^define .*@"fsh\.pair#[0-9a-z.]+"/gm),
+  );
+  assert(
+    byOtherParam === 2,
+    `${byOtherParam} instances of pair with different non-shared parameter types`,
+  );
+});
+
 // A body with no code, named `name`, owned by `owner`.
 function body(arenas: Mut<Arenas>, name: string, owner?: ClassType): BodyId {
   return arenas.addBody({

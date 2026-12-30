@@ -105,7 +105,7 @@ import {
   wrapped,
 } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
-import { callbacksOnlyCalled, calledThrough, type Uses } from "./callbacks.fsh";
+import { callbacksOnlyCalled, type Uses } from "./callbacks.fsh";
 import {
   fileEnd,
   fileStart,
@@ -1202,7 +1202,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           this.resuming === undefined ? this.pointers(instance) : none;
         let params = written.flatMap((p, k) => {
           const local = p.local;
-          if (shared !== undefined && shared.at.has(k as usize)) {
+          if (shared !== undefined && shared.code.has(k as usize)) {
             // Named by the parameter's place, not the program's count of locals, so it reads the
             // same however many locals the rest of the program declares.
             const at = `%"${this.loc(local).name}.pair.${k}"`;
@@ -1646,7 +1646,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       const local = this.loc(
         this.inst(i).locals.get(this.bodyAt(i).params[p]!)!,
       );
-      const value = `${share !== undefined && share.at.has(p) ? PAIR : this.llvm(local.type)} %"${local.name}.arg"`;
+      const value = `${share !== undefined && share.code.has(p) ? PAIR : this.llvm(local.type)} %"${local.name}.arg"`;
       taken.push(value);
       if (pointers.lent[p]!)
         lent.push(
@@ -1735,7 +1735,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         if (
           !plain ||
           p.comptime ||
-          (share !== undefined && share.at.has(k as usize))
+          (share !== undefined && share.code.has(k as usize))
         )
           return "";
         const t = this.loc(x.locals.get(p)!).type;
@@ -2449,7 +2449,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // returns. A walker given a different closure by every caller is otherwise copied for each.
   sharing(): Map<InstanceId, Share> {
     let groups = new Map<string, InstanceId[]>();
-    let found = new Map<InstanceId, Set<usize>>();
+    let found = new Map<InstanceId, Map<usize, InstanceId | undefined>>();
     let handed = new Map<InstanceId, InstanceId[]>();
     let known = new Map<string, Uses>();
     for (const i of this.instances) {
@@ -2461,7 +2461,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         known,
       );
       if (only.at.size === 0) continue;
-      found.set(i, new Set([...only.at]));
+      found.set(i, only.code.clone());
       let to: InstanceId[] = [];
       for (const ts of only.to.values()) for (const t of ts) to.push(t);
       handed.set(i, to);
@@ -2486,7 +2486,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         }
         // What calling it gives and takes, which every instance sharing the code must agree on: as
         // types, since one IR shape can hold values that are dropped or dispatched differently.
-        const target = this.calledThrough(i, p);
+        const target = only.code.get(k);
         parts.push(
           target === undefined
             ? "*"
@@ -2520,8 +2520,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       for (const id of group)
         out.set(id, {
           template,
-          at: found.get(id)!,
-          code: this.sharedCode(id, found.get(id)!),
+          code: found.get(id)!,
         });
     }
     // A shared instance hands on the closures it takes as it was given them, so a function it
@@ -2534,28 +2533,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         if (out.has(t) || !found.has(t)) continue;
         out.set(t, {
           template: t,
-          at: found.get(t)!,
-          code: this.sharedCode(t, found.get(t)!),
+          code: found.get(t)!,
         });
         todo.push(t);
       }
     }
     return out;
-  }
-
-  // The closure body each call through a shared parameter of `id` runs.
-  sharedCode(
-    id: InstanceId,
-    at: Ref<Set<usize>>,
-  ): Map<usize, InstanceId | undefined> {
-    const b = this.bodyAt(id);
-    let code = new Map<usize, InstanceId | undefined>();
-    for (const k of at) code.set(k, this.calledThrough(id, b.params[k]!));
-    return code;
-  }
-
-  calledThrough(i: InstanceId, p: Ref<Param>): InstanceId | undefined {
-    return calledThrough(this.tables.arenas, i, p);
   }
 
   // Where `at` is, as a generated name may say it: the function it is in, without a generic

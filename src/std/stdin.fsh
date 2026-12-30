@@ -18,7 +18,8 @@ function __stdinTake(mode: i64): u8[] | null {
       fsh_rt_stdin_take(mutPtrOf(out[0]), out.length as i64, mode, 1)
     };
     if (n < 0) return null;
-    if (n <= (out.length as i64)) return out.slice(0, n);
+    if (n === (out.length as i64)) return out;
+    if (n < (out.length as i64)) return out.slice(0, n);
     out = new Array(n).fill(0 as u8);
   }
 }
@@ -69,7 +70,8 @@ async function __stdinNext(mode: i64): Promise<u8[] | null> {
       );
       if (start) spawn(__stdinFill(-2 - n));
       await arrived.receive();
-    } else if (n <= (out.length as i64)) return out.slice(0, n);
+    } else if (n === (out.length as i64)) return out;
+    else if (n < (out.length as i64)) return out.slice(0, n);
     else out = new Array(n).fill(0 as u8);
   }
 }
