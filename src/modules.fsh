@@ -5104,9 +5104,9 @@ function optionLinks(
 // as a function type can't be either sync or async.
 // std:process's on and once given "exit" or "beforeExit" as a literal are linked to __onExit.
 class TimerShapes implements Scoping {
-  files: Map<string, { from: usize; name: string }> = new Map<
+  files: Map<string, { from: usize; name: string; module: string }> = new Map<
     string,
-    { from: usize; name: string }
+    { from: usize; name: string; module: string }
   >();
   taken: Set<string> = new Set<string>();
   binds: Bind[] = [];
@@ -5135,12 +5135,15 @@ class TimerShapes implements Scoping {
     if (target === undefined) return false;
     let name = target.name;
     if (target.name === "createServer") {
-      const listener: Ref<Expr> = n.args[0]!;
-      if (
-        (listener.kind === "arrow" || listener.kind === "function") &&
-        listener.async
-      )
-        name = "createServerAsync";
+      const idx: usize = target.module === "std:https" ? 1 : 0;
+      if (n.args.length > idx) {
+        const listener: Ref<Expr> = n.args[idx]!;
+        if (
+          (listener.kind === "arrow" || listener.kind === "function") &&
+          listener.async
+        )
+          name = "createServerAsync";
+      }
     } else if (target.name === "on" || target.name === "once") {
       const signal: Ref<Expr> = n.args[0]!;
       if (
@@ -5187,13 +5190,23 @@ function timerShapes(
       modules[imp.from]!.path === "std:timers/promises" &&
       (imp.name === "setTimeout" || imp.name === "setInterval")
     )
-      w.files.set(alias, { from: imp.from, name: imp.name });
+      w.files.set(alias, {
+        from: imp.from,
+        name: imp.name,
+        module: modules[imp.from]!.path,
+      });
     if (
-      (modules[imp.from]!.path === "std:http" && imp.name === "createServer") ||
+      ((modules[imp.from]!.path === "std:http" ||
+        modules[imp.from]!.path === "std:https") &&
+        imp.name === "createServer") ||
       (modules[imp.from]!.path === "std:process" &&
         (imp.name === "on" || imp.name === "once"))
     )
-      w.files.set(alias, { from: imp.from, name: imp.name });
+      w.files.set(alias, {
+        from: imp.from,
+        name: imp.name,
+        module: modules[imp.from]!.path,
+      });
   }
   if (w.files.size === 0) return;
   scopedWalk(w, { of: "stmts", node: body }, new Set<string>());

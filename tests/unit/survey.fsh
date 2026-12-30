@@ -376,11 +376,11 @@ test("forms that look alike are told apart", () => {
   );
   countsAre(
     'import { connect } from "node:tls";\nimport * as tls from "tls";\nexport const s = tls.connect(443, "x");\nimport https from "node:https";\n',
-    ["nodeBuiltins: 3"],
+    ["nodeBuiltins: 2"],
   );
   same(
     `${featureOf("nodeBuiltins", "tls") ?? "undefined"}, ${featureOf("nodeBuiltins", "https") ?? "undefined"}`,
-    "node:tls, node:http server shim",
+    "node:tls, Node built-ins",
     "featureOf",
   );
   countsAre(
@@ -2264,13 +2264,13 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
   const dir = project([
     [
       "a.ts",
-      'import { request } from "node:https";\nimport { EventEmitter } from "node:events";\n',
+      'import { Console } from "node:console";\nimport { EventEmitter } from "node:events";\n',
     ],
     ["b.ts", 'import { setTimeout } from "node:timers/promises";\n'],
-    ["c.ts", 'import vm from "vm";\nimport d = require("https");\n'],
+    ["c.ts", 'import vm from "vm";\nimport d = require("console");\n'],
     [
       "plan.md",
-      "- [ ] 1. **node:http server shim**\n- [ ] 2. **EventTarget and EventEmitter**\n",
+      "- [ ] 1. **The rest of console**\n- [ ] 2. **EventTarget and EventEmitter**\n",
     ],
   ]);
   // `timers/promises` is std's own, so b.ts waits on nothing.
@@ -2280,14 +2280,14 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
         .filter((f) => f.file.endsWith(".ts"))
         .map((f) => featuresOf(f)),
     ),
-    '[["EventTarget and EventEmitter","node:http server shim"],[],["Node built-ins","node:http server shim"]]',
+    '[["EventTarget and EventEmitter","The rest of console"],[],["Node built-ins","The rest of console"]]',
     "the features",
   );
   const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
   list(
     r.curve.steps.map((s) => `${planShown(s)} ${s.rules.join(",")}`),
     [
-      "node:http server shim: 1 false nodeBuiltins",
+      "The rest of console: 1 false nodeBuiltins",
       // Each frees one 2-line file, so the tie goes by name.
       "EventTarget and EventEmitter: 2 false nodeBuiltins",
       "Node built-ins: null nodeBuiltins",
@@ -2299,7 +2299,7 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
     s.waiting[rule(s, "nodeBuiltins", true)]!.examples.map(
       (e) => e.module ?? "undefined",
     ).join(", "),
-    "https, events, vm",
+    "console, events, vm",
     "the modules",
   );
   done(dir);
