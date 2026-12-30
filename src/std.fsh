@@ -669,6 +669,8 @@ export const STD_MODULES: Record<string, string> = {
   perf_hooks: readText("src/std/modules/perf_hooks.fsh"),
   // Fish code run in a child process with a typed channel to it, imported as std:worker.
   worker: readText("src/std/modules/worker.fsh"),
+  // Node's node:worker_threads over process-isolated workers and Unix-socket JSON channels.
+  worker_threads: readText("src/std/modules/worker_threads.fsh"),
   // TLS client streams as a global module: tls.connect gives a TcpStream whose bytes are
   // encrypted, once the handshake has verified the server's certificate.
   tls: readText("src/std/modules/tls.fsh"),
@@ -863,6 +865,13 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
   },
   Bun: { argv: "value", env: "table", stdin: "value", version: "value" },
   os: { constants: "value" },
+  worker_threads: {
+    isMainThread: "value",
+    threadId: "value",
+    workerData: "value",
+    parentPort: "value",
+    SHARE_ENV: "value",
+  },
 };
 
 // The compiler's own tests run JS through this module, which no program may import: Fish has no

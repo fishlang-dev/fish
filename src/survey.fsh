@@ -763,7 +763,12 @@ const BUILTINS = new Map<string, Equivalent>([
       "std:net, for createServer, Server, connect, createConnection, Socket, BlockList, isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream",
     ),
   ],
-  ["worker_threads", STD("spawn, spawnBlocking and parallel(items).map")],
+  [
+    "worker_threads",
+    STD(
+      "std:worker_threads, for Worker, MessageChannel, MessagePort, parentPort, workerData, isMainThread and threadId; and spawn, spawnBlocking and parallel(items).map",
+    ),
+  ],
   [
     "string_decoder",
     STD("std:string_decoder, for StringDecoder"),

@@ -1034,6 +1034,62 @@ export class Calls<C extends Context> {
       });
       return this.receivers().callMade(made);
     }
+    // node:worker_threads' Worker and MessagePort event listeners: dispatch literal event names
+    // with distinct callback signatures to their typed methods so parameter types are inferred.
+    const wtEventArg: Ref<Expr> | undefined =
+      callee.kind === "member" &&
+      (callee.name === "on" ||
+        callee.name === "once" ||
+        callee.name === "addListener") &&
+      e.args.length === 2 &&
+      stdModuleAt(this.ctx.tables().files, target.start) ===
+        "std:worker_threads"
+        ? e.args[0]!
+        : undefined;
+    if (
+      callee.kind === "member" &&
+      wtEventArg !== undefined &&
+      wtEventArg.kind === "string"
+    ) {
+      const ev = wtEventArg.value;
+      const isOnce = callee.name === "once";
+      const mapped =
+        ev === "exit"
+          ? isOnce
+            ? "onceExit"
+            : "onExit"
+          : ev === "error"
+            ? isOnce
+              ? "onceError"
+              : "onError"
+            : ev === "online"
+              ? isOnce
+                ? "onceOnline"
+                : "onOnline"
+              : ev === "close"
+                ? isOnce
+                  ? "onceClose"
+                  : "onClose"
+                : undefined;
+      if (mapped !== undefined) {
+        const method: Expr = {
+          id: nextId(this.ctx.tables().ids),
+          kind: "member",
+          object: cloneExpr(callee.object),
+          name: mapped,
+          optional: callee.optional,
+          start: callee.start,
+          end: callee.end,
+        };
+        const tb = this.ctx.tables();
+        const made = tb.rewrites.replace(e, {
+          ...callNode(e),
+          callee: method,
+          args: [cloneExpr(e.args[1]!)],
+        });
+        return this.receivers().callMade(made);
+      }
+    }
     // std:test's matchers needing the value's own type, and `.not` before a matcher.
     if (
       callee.kind === "member" &&
