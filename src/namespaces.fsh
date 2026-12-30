@@ -331,7 +331,20 @@ export const INTL_PLURAL_MEMBERS = [
   "PluralRuleType",
 ];
 
-export const INTL_MEMBERS = [...INTL_CORE_MEMBERS, ...INTL_PLURAL_MEMBERS];
+export const INTL_SEGMENTER_MEMBERS = [
+  "Segmenter",
+  "Segments",
+  "SegmentData",
+  "SegmenterOptions",
+  "ResolvedSegmenterOptions",
+  "SegmenterGranularity",
+];
+
+export const INTL_MEMBERS = [
+  ...INTL_CORE_MEMBERS,
+  ...INTL_PLURAL_MEMBERS,
+  ...INTL_SEGMENTER_MEMBERS,
+];
 
 // Rewrites a file's `Intl.NumberFormat` to std's member, as a namespace's members are reached,
 // unless the file has an Intl of its own, as `spaced` says one of its namespaces is. Gives whether

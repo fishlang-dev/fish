@@ -1,11 +1,29 @@
-// Plural rules, imported as std:intl and exposed on the global Intl namespace as Intl.PluralRules:
-// the CLDR category a number takes in a locale, for cardinals ("1 item", "2 items") and ordinals
-// ("1st", "2nd"). The rules are CLDR's for every locale, generated into plurals.fsh by
-// scripts/plurals.fsh.
+// Internationalization helpers, imported as std:intl and exposed on the global Intl namespace:
+// Intl.PluralRules (CLDR cardinal and ordinal categories, generated into plurals.fsh by
+// scripts/plurals.fsh) and Intl.Segmenter (grapheme cluster segmentation over Unicode UAX #29
+// tables).
 
 export type PluralCategory = "zero" | "one" | "two" | "few" | "many" | "other";
 
 export type PluralRuleType = "cardinal" | "ordinal";
+
+export type SegmenterGranularity = "grapheme" | "word" | "sentence";
+
+export type SegmenterOptions = {
+  localeMatcher?: string;
+  granularity?: string;
+};
+
+export type ResolvedSegmenterOptions = {
+  locale: string;
+  granularity: SegmenterGranularity;
+};
+
+export type SegmentData = {
+  segment: string;
+  index: i64;
+  input: string;
+};
 
 export type PluralRulesOptions = {
   localeMatcher?: string;
@@ -172,7 +190,7 @@ export class PluralRules {
       maxFrac = givenMaxFrac!;
       if (minFrac > maxFrac) minFrac = maxFrac;
     }
-    const requested = canonicalizePluralLocales(locales);
+    const requested = canonicalizeIntlLocales(locales);
     let resolved = "en";
     for (const tag of requested) {
       const base = stripLocaleExtensions(tag);
@@ -247,13 +265,143 @@ export class PluralRules {
           `Intl.PluralRules's localeMatcher must be "lookup" or "best fit", not "${matcher}"`,
         );
     }
-    const requested = canonicalizePluralLocales(locales);
+    const requested = canonicalizeIntlLocales(locales);
     let out: string[] = [];
     for (const tag of requested) {
       const base = stripLocaleExtensions(tag);
       if (isSupportedPluralLocale(base) && !out.includes(tag)) out.push(tag);
     }
     return out;
+  }
+}
+
+export class Segments {
+  #input: string;
+  #segments: string[];
+  #indices: i64[];
+
+  constructor(input: string) {
+    const clusters = input.graphemes();
+    let indices: i64[] = [];
+    let offset: i64 = 0;
+    for (let i: usize = 0; i < clusters.length; i++) {
+      indices.push(offset);
+      offset += clusters[i]!.length as i64;
+    }
+    this.#input = input.clone();
+    this.#segments = clusters;
+    this.#indices = indices;
+  }
+
+  [Symbol.iterator](): Generator<SegmentData> {
+    let segs: string[] = [];
+    for (let i: usize = 0; i < this.#segments.length; i++)
+      segs.push(this.#segments[i]!.clone());
+    let idxs: i64[] = [];
+    for (let i: usize = 0; i < this.#indices.length; i++)
+      idxs.push(this.#indices[i]!);
+    return yieldSegments(this.#input.clone(), segs, idxs);
+  }
+
+  containing(index?: i64): SegmentData | undefined {
+    const raw = index ?? 0;
+    const len = this.#input.length as i64;
+    if (raw < 0 || raw >= len) return undefined;
+    let lo: i64 = 0;
+    let hi: i64 = (this.#indices.length as i64) - 1;
+    let found: i64 = 0;
+    while (lo <= hi) {
+      const mid = lo + ((hi - lo) >> 1);
+      if (this.#indices[mid as usize]! <= raw) {
+        found = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return {
+      segment: this.#segments[found as usize]!.clone(),
+      index: this.#indices[found as usize]!,
+      input: this.#input.clone(),
+    };
+  }
+}
+
+export class Segmenter {
+  #locale: string;
+  #granularity: SegmenterGranularity;
+
+  // std isn't lowered as a program is, so its constructor takes no default parameter values.
+  constructor(
+    locales?: string | string[],
+    written?: SegmenterOptions,
+  ) throws RangeError {
+    const options: SegmenterOptions = written ?? {};
+    const matcher = options.localeMatcher ?? "best fit";
+    if (matcher !== "lookup" && matcher !== "best fit")
+      throw new RangeError(
+        `Intl.Segmenter's localeMatcher must be "lookup" or "best fit", not "${matcher}"`,
+      );
+    const rawGranularity = options.granularity ?? "grapheme";
+    if (rawGranularity === "word" || rawGranularity === "sentence")
+      throw new RangeError(
+        `Intl.Segmenter granularity "${rawGranularity}" is not supported until word and sentence break tables are generated; only "grapheme" is supported`,
+      );
+    if (rawGranularity !== "grapheme")
+      throw new RangeError(
+        `Intl.Segmenter's granularity must be "grapheme", "word", or "sentence", not "${rawGranularity}"`,
+      );
+    const requested = canonicalizeIntlLocales(locales);
+    let resolved = "en";
+    if (requested.length > 0) {
+      resolved = stripLocaleExtensions(requested[0]!);
+    }
+    this.#locale = resolved.clone();
+    this.#granularity = "grapheme";
+  }
+
+  segment(input: string): Segments {
+    return new Segments(input);
+  }
+
+  resolvedOptions(): ResolvedSegmenterOptions {
+    return {
+      locale: this.#locale.clone(),
+      granularity: this.#granularity,
+    };
+  }
+
+  static supportedLocalesOf(
+    locales: string | string[],
+    options?: SegmenterOptions,
+  ): string[] throws RangeError {
+    if (options !== undefined && options!.localeMatcher !== undefined) {
+      const matcher = options!.localeMatcher!;
+      if (matcher !== "lookup" && matcher !== "best fit")
+        throw new RangeError(
+          `Intl.Segmenter's localeMatcher must be "lookup" or "best fit", not "${matcher}"`,
+        );
+    }
+    const requested = canonicalizeIntlLocales(locales);
+    let out: string[] = [];
+    for (const tag of requested) {
+      if (!out.includes(tag)) out.push(tag);
+    }
+    return out;
+  }
+}
+
+function* yieldSegments(
+  input: string,
+  segments: string[],
+  indices: i64[],
+): Generator<SegmentData> {
+  for (let i: usize = 0; i < segments.length; i++) {
+    yield {
+      segment: segments[i]!.clone(),
+      index: indices[i]!,
+      input: input.clone(),
+    };
   }
 }
 
@@ -289,7 +437,7 @@ function allAsciiAlnum(s: string): boolean {
   return s.length > 0;
 }
 
-function canonicalizePluralLocale(raw: string): string throws RangeError {
+function canonicalizeIntlLocale(raw: string): string throws RangeError {
   const normalized = raw.replaceAll("_", "-");
   if (normalized.length === 0)
     throw new RangeError(`Invalid language tag: "${raw}"`);
@@ -319,14 +467,14 @@ function canonicalizePluralLocale(raw: string): string throws RangeError {
   return out.join("-");
 }
 
-function canonicalizePluralLocales(
+function canonicalizeIntlLocales(
   locales: Ref<string | string[] | undefined>,
 ): string[] throws RangeError {
   let out: string[] = [];
   if (typeof locales === "string") {
-    out.push(canonicalizePluralLocale(locales));
+    out.push(canonicalizeIntlLocale(locales));
   } else if (locales !== undefined) {
-    for (const tag of locales!) out.push(canonicalizePluralLocale(tag));
+    for (const tag of locales!) out.push(canonicalizeIntlLocale(tag));
   }
   return out;
 }
