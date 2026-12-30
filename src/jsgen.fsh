@@ -5,6 +5,7 @@
 // Math, closures, generators and promises, is written as it was; integers go through `$fsh`
 // (`src/jsruntime.fsh`). A form that needs the native runtime is refused at its span.
 import {
+  NEW_TARGET,
   bodyOf,
   type BodyId,
   type InstanceId,
@@ -1761,7 +1762,8 @@ class JsEmitter {
     for (const p of this.bodyAt(id).typeParams ?? []) own.add(p.name);
     let out: string[] = [];
     for (const [name, t] of this.inst(id).bindings)
-      if (name.startsWith("#") || own.has(name)) out.push(typeKey(t));
+      if (name.startsWith("#") || own.has(name) || name === NEW_TARGET)
+        out.push(typeKey(t));
     return out.join(",");
   }
 
@@ -4280,6 +4282,8 @@ class JsEmitter {
 
   /** @throws {CompileError} */
   member(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): string {
+    const newTarget = this.inst(this.current).newTargets?.get(e);
+    if (typeof newTarget === "string") return JSON.stringify(newTarget);
     if (
       e.object.kind === "ident" &&
       this.hir(this.current).localOf(e.object.id) === undefined
@@ -5517,6 +5521,8 @@ class JsEmitter {
 
   /** @throws {CompileError} */
   binary(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): string {
+    const newTarget = this.inst(this.current).newTargets?.get(e);
+    if (typeof newTarget === "boolean") return newTarget ? "true" : "false";
     const op = e.op;
     if (op === "===" || op === "!==" || op === "==" || op === "!=")
       return this.equality(e);

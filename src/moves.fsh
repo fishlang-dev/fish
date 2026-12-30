@@ -4714,6 +4714,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "bigint":
       case "regex":
       case "null":
+      case "meta":
         return;
       // A throw expression hands its value on, and nothing after it runs.
       case "throw":
@@ -13169,6 +13170,7 @@ function exprUses(
     case "null":
     case "this":
     case "super":
+    case "meta":
       return;
     default:
       assert(

@@ -293,6 +293,7 @@ import { Expressions } from "./values.fsh";
 import {
   bodyOf,
   changesIn,
+  NEW_TARGET,
   lentOnOf,
   statementsOf,
   type Arenas,
@@ -7039,7 +7040,11 @@ class Checker
       ordered.set(p.name, bindings.get(p.name)!);
     for (const name of implicit) ordered.set(name, bindings.get(name)!);
     for (const [name, t] of bindings)
-      if (name.startsWith("comptime ")) ordered.set(name, t);
+      if (name.startsWith("comptime ") || name === NEW_TARGET)
+        ordered.set(
+          name,
+          name === NEW_TARGET ? this.tables.typing.lower(t) : t,
+        );
     return this.instancing().instanceOf(body, ordered).id;
   }
 
@@ -8801,6 +8806,7 @@ class Checker
     instance.jsonArgs = undefined;
     instance.getterChanges = undefined;
     instance.jsEmptyTests = undefined;
+    instance.newTargets = undefined;
     instance.absent = undefined;
     instance.unreached = undefined;
     instance.unrun = undefined;
@@ -10049,6 +10055,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     args: Ref<Expr[]>,
     argTypes: Type[],
     at: Ref<Span & Id>,
+    newTarget?: ClassType,
   ): InstanceId {
     const sig = cloneSignature(this.cx.tables.arenas.bodyOf(f));
     const owner = this.st.owner;
@@ -10070,16 +10077,19 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
           based![i] = owner;
         }
     if (based === undefined)
-      return this.cx.instancing().instantiate(sig, typeArgs, args, argTypes, at)
-        .id;
+      return this.cx
+        .instancing()
+        .instantiate(sig, typeArgs, args, argTypes, at, newTarget).id;
     try {
-      return this.cx.instancing().instantiate(sig, typeArgs, args, argTypes, at)
-        .id;
+      return this.cx
+        .instancing()
+        .instantiate(sig, typeArgs, args, argTypes, at, newTarget).id;
     } catch (err) {
       // What a class's own copy of a base's method lends may be known only as the base.
       if (!(err instanceof CompileError) || err.code !== "E0104") throw err;
-      return this.cx.instancing().instantiate(sig, typeArgs, args, based, at)
-        .id;
+      return this.cx
+        .instancing()
+        .instantiate(sig, typeArgs, args, based, at, newTarget).id;
     }
   }
 

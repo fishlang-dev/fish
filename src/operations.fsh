@@ -35,7 +35,13 @@ import type {
 import { unsupported } from "./unsupported.fsh";
 import { unknownKey } from "./keys.fsh";
 import { holdsNull } from "./defaults.fsh";
-import type { Local, LocalId } from "./arenas.fsh";
+import {
+  NEW_TARGET,
+  bodyOf,
+  type InstanceId,
+  type Local,
+  type LocalId,
+} from "./arenas.fsh";
 import {
   declareAs,
   holdsArgument,
@@ -682,6 +688,8 @@ export class Operations<C extends Context> {
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "member" }>>,
   ): Type {
+    if (e.object.kind === "meta" && e.object.name === "new.target")
+      return this.newTargetMember(e);
     if (e.object.kind === "super" && this.receivers().superDelegated(e.name)) {
       const through = this.receivers().throughEmbedded(e);
       const made = this.expecting().become(e, through);
@@ -2705,6 +2713,110 @@ export class Operations<C extends Context> {
       instance.jsEmptyTests = new NodeMap<Expr, [Expr, "null" | "undefined"]>();
     instance.jsEmptyTests?.setId(e.id, test);
     return "boolean";
+  }
+
+  // The class `new.target` stands for in the current body, or undefined outside a constructor.
+  // Arrow functions inside a constructor inherit the enclosing constructor's `new.target`.
+  newTargetClass(this: Mut<this>): ClassType | undefined {
+    const arenas = this.ctx.view().arenas;
+    let cur: InstanceId | undefined = this.ctx.instance().id;
+    while (cur !== undefined) {
+      const inst = arenas.instanceOf(cur);
+      const body = bodyOf(arenas, inst);
+      if (body.self !== undefined) {
+        if (!body.self.constructor) return undefined;
+        return (
+          (inst.bindings.get(NEW_TARGET) as ClassType | undefined) ??
+          body.self.type
+        );
+      }
+      if (body.closure !== undefined && body.closure.self === undefined) {
+        cur = body.closure.parent;
+        continue;
+      }
+      return undefined;
+    }
+    return undefined;
+  }
+
+  // `new.target === C`, `C === new.target`, and their `!==` forms, resolved while compiling.
+  /** @throws {CompileError} */
+  newTargetComparison(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "binary" }>>,
+  ): Type | undefined {
+    const leftMeta = e.left.kind === "meta" && e.left.name === "new.target";
+    const rightMeta = e.right.kind === "meta" && e.right.name === "new.target";
+    if (!leftMeta && !rightMeta) return undefined;
+    const meta: Ref<Expr> = leftMeta ? e.left : e.right;
+    const other: Ref<Expr> = leftMeta ? e.right : e.left;
+    const target = this.newTargetClass();
+    if (target === undefined)
+      throw catalogued(
+        "E0407",
+        "expr.newTargetOutside",
+        [],
+        meta.start,
+        meta.end,
+      );
+    if (
+      other.kind !== "ident" ||
+      this.ctx.lookup(other.name, undefined) !== undefined
+    )
+      throw catalogued(
+        "E0109",
+        "expr.newTargetNotClass",
+        [],
+        other.start,
+        other.end,
+      );
+    const concrete = this.ctx.classes().get(other.name);
+    const generic =
+      concrete === undefined ? this.ctx.definedClass(other.name) : undefined;
+    if (concrete === undefined && generic === undefined)
+      throw catalogued(
+        "E0109",
+        "expr.newTargetNotClass",
+        [],
+        other.start,
+        other.end,
+      );
+    const same =
+      concrete !== undefined
+        ? target === this.ctx.view().arenas.classOf(concrete).type
+        : this.typing().rec(target).generic?.name === other.name;
+    const result = e.op === "===" ? same : !same;
+    let instance = this.ctx.instance();
+    if (instance.newTargets === undefined)
+      instance.newTargets = new NodeMap<Expr, boolean | string>();
+    instance.newTargets?.setId(e.id, result);
+    return "boolean";
+  }
+
+  // `new.target.name`, resolved to the most-derived class's name while compiling.
+  /** @throws {CompileError} */
+  private newTargetMember(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "member" }>>,
+  ): Type {
+    const target = this.newTargetClass();
+    if (target === undefined)
+      throw catalogued(
+        "E0407",
+        "expr.newTargetOutside",
+        [],
+        e.object.start,
+        e.object.end,
+      );
+    if (e.optional || e.name !== "name")
+      throw catalogued("E0801", "expr.newTargetUse", [], e.start, e.end);
+    const rec = this.typing().rec(target);
+    const name = rec.generic !== undefined ? rec.generic.name : rec.name;
+    let instance = this.ctx.instance();
+    if (instance.newTargets === undefined)
+      instance.newTargets = new NodeMap<Expr, boolean | string>();
+    instance.newTargets?.setId(e.id, name);
+    return "string";
   }
 
   // A compared value's type, unfolded, through a reference to it.

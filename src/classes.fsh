@@ -2303,12 +2303,17 @@ function inheritConstructor(
   ];
   for (const st of c.prelude) body.push(cloneStmt(st));
   const { access, accessOf } = tables.arenas.bodyOf(base.constructor);
+  const baseThrows =
+    tables.arenas.bodyOf(base.constructor).throws !== undefined
+      ? cloneTypeNode(tables.arenas.bodyOf(base.constructor).throws!)
+      : undefined;
   const declaring = accessOf ?? base.type;
   let ctor = tables.arenas.bodyMut(ctorId);
   if (access !== undefined) {
     ctor.access = access;
     ctor.accessOf = declaring;
   }
+  if (baseThrows !== undefined) ctor.throws = baseThrows;
   if (scope !== undefined) ctor.scope = scope;
   ctor.params = params;
   const tree = ctor.tree;
@@ -3732,7 +3737,7 @@ function hasBody(m: Ref<ClassMember>): boolean {
 }
 
 // A class and the bases it embeds, nearest first, starting from `from`.
-function chainFrom(arenas: Ref<Arenas>, from: ClassId | undefined): ClassId[] {
+export function chainFrom(arenas: Ref<Arenas>, from: ClassId | undefined): ClassId[] {
   let out: ClassId[] = [];
   let at = from;
   while (at !== undefined) {

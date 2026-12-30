@@ -1313,6 +1313,17 @@ export function lowerFunctionExpressions(
           own.start,
           own.end,
         );
+      // A function expression has its own `new.target`; lowering it to an arrow would inherit the
+      // enclosing constructor's instead.
+      const nt = ownNewTarget(e.body);
+      if (nt !== undefined)
+        throw catalogued(
+          "E0407",
+          "expr.newTargetOutside",
+          [],
+          nt.start,
+          nt.end,
+        );
       const name = e.name;
       if (name !== undefined) tables.arrowNames.setId(e.id, name);
       const holder = held.get(e.id);
@@ -1386,6 +1397,42 @@ export function ownThis(body: Ref<Stmt[]>): Span | undefined {
   walkWhile({ of: "stmts", node: body }, (n) => {
     if (found.length > 0) return false;
     if (n.of === "expr" && n.node.kind === "this") {
+      found.push({ start: n.node.start, end: n.node.end });
+      return false;
+    }
+    if (
+      n.of === "expr" &&
+      (n.node.kind === "function" || n.node.kind === "class")
+    )
+      return false;
+    if (
+      n.of === "stmt" &&
+      (n.node.kind === "function" || n.node.kind === "class")
+    )
+      return false;
+    if (
+      n.of === "objectProp" &&
+      (n.node.kind === "method" ||
+        n.node.kind === "get" ||
+        n.node.kind === "set")
+    )
+      return false;
+    return true;
+  });
+  return found.pop();
+}
+
+// The first `new.target` a function's body reads as its own (including inside arrows within it),
+// outside nested functions, classes, and object methods, which have their own.
+export function ownNewTarget(body: Ref<Stmt[]>): Span | undefined {
+  let found: Span[] = [];
+  walkWhile({ of: "stmts", node: body }, (n) => {
+    if (found.length > 0) return false;
+    if (
+      n.of === "expr" &&
+      n.node.kind === "meta" &&
+      n.node.name === "new.target"
+    ) {
       found.push({ start: n.node.start, end: n.node.end });
       return false;
     }

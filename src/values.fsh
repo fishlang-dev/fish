@@ -3438,6 +3438,17 @@ export class Expressions<C extends Context> implements Union<C> {
             e.start,
             e.end,
           );
+        if (e.name === "new.target") {
+          if (this.operations().newTargetClass() === undefined)
+            throw catalogued(
+              "E0407",
+              "expr.newTargetOutside",
+              [],
+              e.start,
+              e.end,
+            );
+          throw catalogued("E0801", "expr.newTargetUse", [], e.start, e.end);
+        }
         throw unsupported(EXPRESSION_FORMS.meta, e);
       default:
         throw unsupported(expressionForm(e.kind), e);
@@ -5224,6 +5235,7 @@ export class Expressions<C extends Context> implements Union<C> {
   /** @throws {CompileError} */
   compared(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): Type {
     const special =
+      this.operations().newTargetComparison(e) ??
       this.operations().jsEmpty(e) ??
       typeofComparison<C, Expressions<C>>(e, this) ??
       this.equality(e) ??

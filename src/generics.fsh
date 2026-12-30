@@ -1,4 +1,5 @@
 import {
+  NEW_TARGET,
   bodyOf,
   type Arenas,
   type BodyId,
@@ -2101,6 +2102,7 @@ export class Instancing<H extends InstancingHost> {
     args: Ref<Expr[]>,
     argTypes: Type[],
     at: Ref<Span & Id>,
+    newTarget?: ClassType,
   ): Ref<Instance> {
     // A call of a body whose signature failed, or whose result only its body could tell, would
     // report the same mistake again in other words; one with a written signature is typed by it.
@@ -2132,7 +2134,14 @@ export class Instancing<H extends InstancingHost> {
         at.end,
       );
     }
-    if (!this.generic(f.bodyId)) return this.instanceOf(f);
+    if (!this.generic(f.bodyId)) {
+      if (newTarget !== undefined) {
+        let given = scopeCopy(f);
+        given.set(NEW_TARGET, newTarget);
+        return this.instanceOf(f, given);
+      }
+      return this.instanceOf(f);
+    }
     // Optional parameters may be left out at the end.
     const required = f.params.filter((p) => !p.optional).length;
     if (args.length < required || args.length > f.params.length) {
@@ -2509,6 +2518,7 @@ export class Instancing<H extends InstancingHost> {
         own,
       );
     else this.host.instancingState.sites.delete(at);
+    if (newTarget !== undefined) lowered.set(NEW_TARGET, newTarget);
     const id = this.instanceOf(f, merged(scopeCopy(f), lowered)).id;
     this.ends(f, id, at);
     return this.host.tables.arenas.instanceOf(id);

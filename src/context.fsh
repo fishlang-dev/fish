@@ -574,6 +574,7 @@ export interface Context {
     args: Ref<Expr[]>,
     argTypes: Type[],
     at: Ref<Span & Id>,
+    newTarget?: ClassType,
   ): InstanceId;
   /** @throws {CompileError} */
   paramTypes(this: Mut<this>, instance: InstanceId): Type[];

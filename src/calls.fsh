@@ -7,7 +7,7 @@ import {
 import { checkQuery, parseSchema, type SqlType } from "./sql.fsh";
 import { FILE_SPAN, stdModuleAt, textAt, writtenAt } from "./program.fsh";
 import { rustClassOf } from "./rust.fsh";
-import { cloneSignature, inheritedId } from "./classes.fsh";
+import { chainFrom, cloneSignature, inheritedId } from "./classes.fsh";
 import { catalogued, CompileError, noted } from "./diag.fsh";
 import { didYouMean, suggestion } from "./suggest.fsh";
 import type { BinaryOp, Expr, Param, Span, Stmt, TypeNode } from "./parser.fsh";
@@ -63,13 +63,16 @@ import {
 import { holesOf, quoted } from "./quote.fsh";
 import { foreignDefaults, holdsNull } from "./defaults.fsh";
 import {
+  NEW_TARGET,
+  type Arenas,
   type BodyId,
+  type ClassId,
   type LocalId,
   type Body,
   changesIn,
   lentOnOf,
 } from "./arenas.fsh";
-import { nextId, NodeSet } from "./nodes.fsh";
+import { nextId, NodeSet, walkWhile } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
 import {
   type Call,
@@ -254,12 +257,23 @@ export class Calls<C extends Context> {
     let argTypes: Type[] = [];
     for (const a of e.args) argTypes.push(this.ctx.value(a));
     const noTypeArgs: TypeNode[] = [];
+    const baseType = this.ctx.view().arenas.bodyOf(constructor).self!.type;
+    const baseId = this.ctx.classOf(baseType);
+    const currentTarget =
+      (this.ctx.instance().bindings.get(NEW_TARGET) as ClassType | undefined) ??
+      this.ctx.st.self!.type;
+    const target =
+      currentTarget !== baseType &&
+      constructorUsesNewTarget(this.ctx.view().arenas, baseId)
+        ? currentTarget
+        : undefined;
     const instance = this.ctx.instantiate(
       constructor,
       noTypeArgs,
       e.args,
       argTypes.slice(),
       e,
+      target,
     );
     this.ctx.args(e.args, argTypes, instance, e);
     this.ctx.calls().set(e, instance);
@@ -4371,4 +4385,29 @@ export class Calls<C extends Context> {
           );
     }
   }
+}
+
+// Whether `classId`'s constructor or any ancestor constructor in its `extends` chain reads `new.target`.
+function constructorUsesNewTarget(
+  arenas: Ref<Arenas>,
+  classId: ClassId,
+): boolean {
+  for (const cid of chainFrom(arenas, classId)) {
+    const ctor = arenas.bodyOf(arenas.classOf(cid).constructor);
+    let found = false;
+    walkWhile({ of: "stmts", node: arenas.treeOf(ctor.tree) }, (n) => {
+      if (found) return false;
+      if (
+        n.of === "expr" &&
+        n.node.kind === "meta" &&
+        n.node.name === "new.target"
+      ) {
+        found = true;
+        return false;
+      }
+      return true;
+    });
+    if (found) return true;
+  }
+  return false;
 }
