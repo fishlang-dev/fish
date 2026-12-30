@@ -4347,6 +4347,26 @@ class Spaces implements Scoping {
           scopedWalk(this, { of: "expr", node: a }, hidden);
         return true;
       }
+      // Calling a std module namespace directly (as `express()`) invokes its default export.
+      if (
+        callee.kind === "ident" &&
+        !hidden.has(callee.name) &&
+        this.exportsHave(callee.name, "default")
+      ) {
+        const on = this.spaces.get(callee.name)!;
+        const alias = `${callee.name}:default`;
+        this.bind(alias, on.from, "default", callee);
+        for (const a of n.args)
+          scopedWalk(this, { of: "expr", node: a }, hidden);
+        this.rewrites.replaceAt(callee.id, {
+          id: 0,
+          kind: "ident",
+          name: alias,
+          start: callee.start,
+          end: callee.end,
+        });
+        return true;
+      }
       if (callee.kind === "member") {
         const owner: Ref<Expr> = callee.object;
         const posix = this.posixOf(owner, hidden);
@@ -5510,6 +5530,7 @@ function exportNames(from: Ref<Module>): string[] {
     else if (s.kind === "exportNamed")
       for (const sp of s.specifiers)
         out.push(sp.alias !== undefined ? sp.alias : sp.name);
+    else if (s.kind === "exportDefault") out.push("default");
   }
   return out;
 }
