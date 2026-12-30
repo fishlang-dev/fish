@@ -99,7 +99,7 @@ class Http2Hpack {
   statics: string[];
   codes: Map<i64, i64> = new Map();
 
-  constructor(most: i64) {
+  constructor(most: i64 = 65536) {
     this.most = most;
     this.statics = Http2.statics();
     const codes = Http2.huffmanCodes();
