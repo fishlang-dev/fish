@@ -515,6 +515,8 @@ export const STD_MODULES: Record<string, string> = {
   idempotency: readText("src/std/modules/idempotency.fsh"),
   // node:http's createServer, its requests answered by serve.
   http: readText("src/std/modules/http.fsh"),
+  // node:http2's connect, createServer and createSecureServer over std's HTTP/2.
+  http2: readText("src/std/modules/http2.fsh"),
   // An Express-compatible HTTP layer on Router and serve, imported as "express" or std:express.
   express: readText("src/std/modules/express.fsh"),
   // node:timers/promises: setTimeout and setInterval as a promise and an async iterator over sleep.

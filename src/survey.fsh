@@ -805,11 +805,16 @@ const BUILTINS = new Map<string, Equivalent>([
       "crypto, for createHash, createHmac, Hmac, randomBytes, randomInt, randomUUID, randomUUIDv7, getRandomValues, hash, timingSafeEqual, encrypt, decrypt, createCipheriv, createDecipheriv, generateKeyPair, generateKeyPairSync, createSecretKey, createPrivateKey, createPublicKey, sign, verify, createSign, createVerify, pbkdf2, pbkdf2Sync, hkdf and hkdfSync",
     ),
   ],
-  // fetch and serve speak HTTPS and HTTP/2, but importing `https` or `http2` needs the same shim
-  // as `http`, and `tls` Node's own connect and its sockets with events.
+  // fetch and serve speak HTTPS, but importing `https` needs the same shim as `http`, and `tls`
+  // Node's own connect and its sockets with events.
   ["https", PLANNED("node:http server shim")],
   ["tls", PLANNED("node:tls")],
-  ["http2", PLANNED("node:http server shim")],
+  [
+    "http2",
+    STD(
+      "std:http2, for connect, createServer, createSecureServer, ClientHttp2Session, ClientHttp2Stream, Http2Server, Http2ServerRequest, Http2ServerResponse and constants",
+    ),
+  ],
   [
     "child_process",
     STD(

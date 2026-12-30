@@ -178,6 +178,16 @@ const MEMBERS = new Map<string, Row[]>([
     ],
   ],
   [
+    "http2",
+    [
+      [
+        ["net"],
+        "connect createServer createSecureServer ClientHttp2Session ClientHttp2Stream Http2Server Http2ServerResponse ServerHttp2Stream",
+      ],
+      [[], "constants Http2ServerRequest"],
+    ],
+  ],
+  [
     "crdt",
     [
       [["net"], "SyncServer SyncClient connectDocument"],
