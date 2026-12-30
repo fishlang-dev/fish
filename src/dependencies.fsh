@@ -18,7 +18,7 @@ import {
   statSync,
   writeFileSync,
 } from "std:fs";
-import { dirname, join, relative, resolve } from "std:path";
+import { basename, dirname, join, relative, resolve } from "std:path";
 import { tmpdir } from "std:os";
 import { fileURLToPath } from "std:url";
 import { gunzipSync } from "std:zlib";
@@ -1807,7 +1807,16 @@ export function packageOf(
   packages: Ref<Package[]>,
   file: string,
 ): Ref<Package> | undefined {
-  const real = realpathSync(file);
+  let real = "";
+  try {
+    real = realpathSync(file);
+  } catch (_e) {
+    try {
+      real = join(realpathSync(dirname(file)), basename(file));
+    } catch (_e2) {
+      real = resolve(file);
+    }
+  }
   let best: usize | undefined = undefined;
   for (let i: usize = 0; i < packages.length; i++) {
     const dir = packages[i]!.dir;
