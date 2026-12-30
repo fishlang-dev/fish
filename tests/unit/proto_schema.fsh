@@ -476,6 +476,25 @@ message Reply {
 `,
     "non-zero-first enum moves 0 value to first position",
   );
+
+  // Idempotent re-run on an enum without a 0 member must not emit `reserved 0;`.
+  const noZeroSrc = `
+enum Status {
+  OK = 1,
+  ERR = 2,
+}
+
+@message class CheckReply {
+  status: Status = Status.OK;
+}
+`;
+  const run1 = expectProto(noZeroSrc);
+  const run2 = expectProto(noZeroSrc, { previous: run1 });
+  assert(
+    !run2.includes("reserved 0"),
+    `idempotent re-run must not reserve 0, got:\n${run2}`,
+  );
+  same(run2, run1, "idempotent re-run of enum without 0 member");
 });
 
 test("refuses swapping or conflicting @field re-pins in the same edit", () => {

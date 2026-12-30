@@ -1137,16 +1137,17 @@ class ProtoBuilder {
     for (const m of decl.members) currentNames.add(m.name);
 
     if (prev !== undefined) {
-      for (const r of prev.reserved) reserved.add(r);
+      for (const r of prev.reserved) if (r !== 0) reserved.add(r);
       for (const [oldName, oldNum] of prev.values) {
-        if (!currentNames.has(oldName)) reserved.add(oldNum);
+        if (!currentNames.has(oldName) && oldNum !== 0) reserved.add(oldNum);
       }
       for (const m of decl.members) {
         if (m.init !== undefined) {
           const iv = intValueOf(m.init);
           if (iv !== undefined) {
             const oldNum = prev.values.get(m.name);
-            if (oldNum !== undefined && oldNum !== iv) reserved.add(oldNum);
+            if (oldNum !== undefined && oldNum !== iv && oldNum !== 0)
+              reserved.add(oldNum);
           }
         }
       }
