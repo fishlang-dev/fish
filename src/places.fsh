@@ -1514,27 +1514,55 @@ export class Places<I extends Instance> {
     if (held === undefined) return false;
     const type = this.typeOf(e);
     const read = membersOf(this.typing, this.typing.unfold(type));
-    return !membersOf(this.typing, this.typing.unfold(held)).some((h) =>
-      read.some((r) => this.memberCanHold(h, r)),
-    );
+    let seen = new Set<string>();
+    for (const h of membersOf(this.typing, this.typing.unfold(held))) {
+      for (const r of read)
+        if (this.memberCanHold(h, r, seen)) return false;
+    }
+    return true;
   }
 
   // Whether a stored member `h` can hold a value read as `r`, looking inside references
-  // whose referent is a union (including recursive unions).
-  private memberCanHold(this: Mut<this>, h: Type, r: Type): boolean {
-    const uh = this.typing.unboxed(h);
-    const ur = this.typing.unboxed(r);
-    if (this.typing.fits(uh, ur)) return true;
+  // and boxed unions (including recursive unions).
+  private memberCanHold(
+    this: Mut<this>,
+    h: Type,
+    r: Type,
+    seen: Mut<Set<string>>,
+  ): boolean {
+    const uh = this.typing.unfold(this.typing.unboxed(h));
+    const ur = this.typing.unfold(this.typing.unboxed(r));
     if (
-      this.typing.kindOf(uh) === "ref" &&
-      this.typing.kindOf(ur) === "ref"
-    ) {
+      this.typing.fits(uh, ur) ||
+      this.typing.unknownGives(uh, ur) ||
+      this.typing.numberInto(uh, ur) !== undefined
+    )
+      return true;
+    const rKind = this.typing.kindOf(ur);
+    if (rKind === "dyn" || rKind === "interface") return true;
+    if (rKind === "literal" && this.typing.fits(ur, uh)) return true;
+    const pair = `${this.typing.keyId(uh)} ${this.typing.keyId(ur)}`;
+    if (seen.has(pair)) return false;
+    seen.add(pair);
+    if (this.typing.kindOf(uh) === "union") {
+      for (const hm of membersOf(this.typing, uh))
+        if (this.memberCanHold(hm, ur, seen)) return true;
+      return false;
+    }
+    if (rKind === "union") {
+      for (const rm of membersOf(this.typing, ur))
+        if (this.memberCanHold(uh, rm, seen)) return true;
+      return false;
+    }
+    if (this.typing.kindOf(uh) === "ref" && rKind === "ref") {
       const hTo = this.typing.unfold(this.referent(uh));
       const rTo = this.typing.unfold(this.referent(ur));
       const rMembers = membersOf(this.typing, rTo);
-      return membersOf(this.typing, hTo).some((hm) =>
-        rMembers.some((rm) => this.memberCanHold(hm, rm)),
-      );
+      for (const hm of membersOf(this.typing, hTo)) {
+        for (const rm of rMembers)
+          if (this.memberCanHold(hm, rm, seen)) return true;
+      }
+      return false;
     }
     return false;
   }
@@ -1675,12 +1703,12 @@ export class Places<I extends Instance> {
     if (e.kind === "index") return this.placeType(e);
     if (e.kind !== "member" || this.instance.calls.has(e))
       return this.typeOf(e);
+    const from = this.seenThrough(e.object);
+    if (this.neverHeld(from)) return this.typeOf(e);
     const kept = this.referenceKept(e);
     const holders: Type[] = kept !== undefined ? this.keptIn(e.object) : [];
     if (kept !== undefined && holders.length > 1)
       return this.inPayload(e) ? this.typeOf(e) : kept;
-    const from = this.seenThrough(e.object);
-    if (this.neverHeld(from)) return this.typeOf(e);
     const within =
       holders.length === 1
         ? holders[0]!

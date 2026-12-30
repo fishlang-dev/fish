@@ -1340,6 +1340,12 @@ export class Evaluation<H extends CodegenHost> {
       this.replace(pointer, this.host.referent(type), result);
       return result;
     }
+    // A narrowed target the caller's value never holds is only reached in dead code.
+    if (this.host.places().neverHeld(target)) {
+      const nowhere = this.host.alloca(this.host.llvm(type));
+      this.host.emit(`store ${this.host.llvm(type)} ${result}, ptr ${nowhere}`);
+      return result;
+    }
     // An element or a field kept in a recursive type's block takes the value into a new block.
     const place = this.transfers().placeType(target);
     const held4 = this.holding(result, type);
@@ -1735,6 +1741,14 @@ export class Evaluation<H extends CodegenHost> {
       const part = this.host.loc(local).type;
       const get2 = this.host.typeAt(target)!;
       return this.narrowedPlace(slot2, part, get2);
+    }
+    // A field below a holder the caller's value never holds is only reached in dead code.
+    if (this.host.places().neverHeld(target.object)) {
+      const read = this.host.typeAt(target)!;
+      const empty = new Conversions(this.host).noField(read);
+      const nowhere = this.host.alloca(this.host.llvm(read));
+      this.host.emit(`store ${this.host.llvm(read)} ${empty}, ptr ${nowhere}`);
+      return nowhere;
     }
     const get4 = this.host.typeAt(target.object)!;
     const referent2 = this.host.referent(get4);
