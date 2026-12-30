@@ -1340,6 +1340,9 @@ const char *fsh_rt_getenv(const char *name);
 
 // TMPDIR, TMP or TEMP, else /tmp, without a trailing slash.
 const char *fsh_rt_os_tmpdir(void) {
+#ifdef FSH_VIRTUAL
+  return "/tmp";
+#endif
   const char *names[] = {"TMPDIR", "TMP", "TEMP"};
   const char *dir = NULL;
   for (int i = 0; i < 3 && (!dir || !*dir); i++) dir = fsh_rt_getenv(names[i]);

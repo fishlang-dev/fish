@@ -695,15 +695,6 @@ export class FileHandle {
   async [Symbol.asyncDispose](): Promise<void> throws IoError {
     await this.close();
   }
-
-  [Symbol.dispose](): void {
-    const fd = unsafe { fsh_rt_fd_take(this.#held) };
-    if (fd >= 0) {
-      try {
-        closeSync(fd);
-      } catch (_e) {}
-    }
-  }
 }
 
 // The string flags, as "r" or "a+", or a number given to open as it is. The handle is made in
