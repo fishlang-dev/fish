@@ -29,6 +29,7 @@ import {
   TypeMap,
   idOf,
   type ClassType,
+  type LiteralType,
   type Type,
   type Typing,
 } from "./typing.fsh";
@@ -47,6 +48,14 @@ export type Typed = { start: usize; end: usize; type: Type; name?: string };
 // A named function as the call hierarchy shows it: its name, its LSP symbol kind (12 a function, 6 a
 // method, 9 a constructor), where its name is written and its whole span.
 export type Fn = { name: string; kind: usize; decl: Declared; span: Declared };
+// A class or interface as the type hierarchy shows it: its name, its LSP symbol kind (5 a class,
+// 11 an interface), where its name is written and its whole span.
+export type TypeItem = {
+  name: string;
+  kind: usize;
+  decl: Declared;
+  span: Declared;
+};
 // A call from one function to another, each by where its name starts, and where the callee is named.
 export type Call = { caller: usize; callee: usize; at: Declared };
 // An interface, or one of its members, and a class, or that class's member, satisfying it; `used`
@@ -59,12 +68,17 @@ type Wanted = {
   params: usize;
   optional: boolean;
   decl: Declared;
+  returns?: TypeNode;
+  paramTypes?: (TypeNode | undefined)[];
 };
 type Shape = {
   name: string;
   decl: Declared;
+  span: Declared;
   members: Wanted[];
   bases: string[];
+  baseDecls: usize[];
+  typeParams: Set<string>;
 };
 
 export class Index {
@@ -78,6 +92,10 @@ export class Index {
   fns: Map<usize, Fn>;
   calls: Call[];
   links: Link[];
+  // The program's own classes and interfaces by where their names start, and their hierarchy edges.
+  types: Map<usize, TypeItem>;
+  supertypes: Map<usize, usize[]>;
+  subtypes: Map<usize, usize[]>;
   // The declaration of each class the program declares, and of each type it spells by a name it
   // declares, by the type's id.
   typeDecls: Map<usize, Declared>;
@@ -125,6 +143,9 @@ export class Index {
     this.fns = new Map<usize, Fn>();
     this.calls = [];
     this.links = [];
+    this.types = new Map<usize, TypeItem>();
+    this.supertypes = new Map<usize, usize[]>();
+    this.subtypes = new Map<usize, usize[]>();
     this.typeDecls = new Map<usize, Declared>();
     this.shorthands = new Set<usize>();
     this.others = new Set<usize>();
@@ -489,12 +510,27 @@ export class Index {
       : undefined;
   }
 
-  // Each interface the program declares, linked to every registry class satisfying it by shape, and
-  // each of its members to the class's member, through the classes it extends. A class written
-  // `implements I` was checked against it; any other is matched by its public members' names and
-  // its methods' parameter counts.
-  // ponytail: names and counts only, not member types; comparing types needs the checker's
-  // `unsatisfied`, which can instantiate bodies, so it can't run on a finished check.
+  // Records a direct subtype -> supertype edge in the type hierarchy, deduplicating both directions.
+  private relate(this: Mut<this>, sub: usize, sup: usize) {
+    if (sub === sup || !this.types.has(sub) || !this.types.has(sup)) return;
+    let supers: usize[] = [];
+    const hadSup = this.supertypes.get(sub);
+    if (hadSup !== undefined) supers = hadSup!.clone();
+    if (!supers.includes(sup)) {
+      supers.push(sup);
+      this.supertypes.set(sub, supers);
+    }
+    let subs: usize[] = [];
+    const hadSub = this.subtypes.get(sup);
+    if (hadSub !== undefined) subs = hadSub!.clone();
+    if (!subs.includes(sub)) {
+      subs.push(sub);
+      this.subtypes.set(sup, subs);
+    }
+  }
+
+  // Each interface and class the program declares, with class inheritance, interface inheritance,
+  // and every class satisfying an interface explicitly or structurally by shape and member types.
   implementations(
     this: Mut<this>,
     checked: Ref<Checked>,
@@ -507,31 +543,118 @@ export class Index {
       if (m.path.startsWith("std:")) continue;
       for (const s of m.statements) {
         const i = interfaceIn(s);
-        if (i !== undefined) shapes.push(shapeOf(modules, sources, i!));
+        if (i === undefined) continue;
+        const shape = shapeOf(modules, sources, m, i!);
+        if (shape.decl.start >= STD_BASE) continue;
+        this.types.set(shape.decl.start, {
+          name: plainName(shape.name),
+          kind: 11,
+          decl: shape.decl.clone(),
+          span: shape.span.clone(),
+        });
+        shapes.push(shape);
+      }
+    }
+    for (const shape of shapes) {
+      if (shape.baseDecls.length > 0) {
+        for (const baseStart of shape.baseDecls)
+          this.relate(shape.decl.start, baseStart);
+      } else {
+        for (const b of shape.bases) {
+          const found = shapes.find((s) => s.name === b);
+          if (found !== undefined)
+            this.relate(shape.decl.start, found!.decl.start);
+        }
+      }
+    }
+    const arenas: Ref<Arenas> = checked.tables.arenas;
+    const typing: Ref<Typing> = checked.tables.typing;
+    // First body instance per BodyId (preferring definitions) for reading resolved return types.
+    let bodyInstances = new Map<BodyId, InstanceId>();
+    for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
+      const instance = arenas.instanceOf(i as InstanceId);
+      const id = arenas.bodyOf(instance.body).copyOf ?? instance.body;
+      const had = bodyInstances.get(id);
+      if (had === undefined || !instance.concrete)
+        bodyInstances.set(id, i as InstanceId);
+    }
+    // Register every user-declared class in the hierarchy before relating bases and interfaces.
+    let classDecls: [ClassId, Declared][] = [];
+    let done = new Set<usize>();
+    for (let c: usize = 1; c <= arenas.classCount(); c++) {
+      const node = arenas.classNodeOf(c as ClassId);
+      if (node.name === undefined) continue;
+      const name = plainName(node.name!);
+      const decl = named(modules, sources, node.start, node.end, name);
+      if (decl.start >= STD_BASE || done.has(decl.start)) continue;
+      done.add(decl.start);
+      this.types.set(decl.start, {
+        name,
+        kind: 5,
+        decl: decl.clone(),
+        span: { start: here(sources, node.start), end: here(sources, node.end) },
+      });
+      classDecls.push([c as ClassId, decl]);
+    }
+    // Direct class `extends` edges.
+    for (const [c, decl] of classDecls) {
+      const info: Ref<ClassInfo> = arenas.classOf(c);
+      if (info.base !== undefined) {
+        const baseNode = arenas.classNodeOf(info.base!);
+        if (baseNode.name !== undefined) {
+          const baseDecl = named(
+            modules,
+            sources,
+            baseNode.start,
+            baseNode.end,
+            plainName(baseNode.name!),
+          );
+          if (baseDecl.start < STD_BASE) this.relate(decl.start, baseDecl.start);
+        }
+      } else if (info.baseName !== undefined) {
+        const m = moduleAt(modules, placeOf(sources, arenas.classNodeOf(c).start));
+        const baseDecl =
+          m === undefined
+            ? undefined
+            : declaredFor(modules, sources, m!, plainName(info.baseName!));
+        if (baseDecl !== undefined && baseDecl!.start < STD_BASE)
+          this.relate(decl.start, baseDecl!.start);
       }
     }
     if (shapes.length === 0) return;
     const used = usedAs(checked, classes);
-    const arenas: Ref<Arenas> = checked.tables.arenas;
-    let done = new Set<usize>();
-    for (let c: usize = 1; c <= arenas.classCount(); c++) {
-      const info: Ref<ClassInfo> = arenas.classOf(c as ClassId);
-      const node = arenas.classNodeOf(c as ClassId);
-      if (node.name === undefined) continue;
-      const decl = named(modules, sources, node.start, node.end, node.name!);
-      if (decl.start >= STD_BASE || done.has(decl.start)) continue;
-      done.add(decl.start);
+    for (const [c, decl] of classDecls) {
+      const info: Ref<ClassInfo> = arenas.classOf(c);
+      const node = arenas.classNodeOf(c);
+      const m = moduleAt(modules, placeOf(sources, node.start));
       let claimed = new Set<string>();
-      for (const t of node.implements)
-        if (t.kind === "ref") claimed.add(t.name);
+      let claimedDecls = new Set<usize>();
+      for (const t of node.implements) {
+        if (t.kind !== "ref") continue;
+        claimed.add(t.name);
+        if (m !== undefined) {
+          const resolved = declaredFor(modules, sources, m!, t.name);
+          if (resolved !== undefined) claimedDecls.add(resolved!.start);
+        }
+      }
       for (const shape of shapes) {
         const members = membersWanted(shapes, shape.name, 0);
-        const explicit = claimed.has(shape.name);
+        const explicit =
+          claimedDecls.has(shape.decl.start) || claimed.has(shape.name);
         if (!explicit && members.length === 0) continue;
         let found: [Declared, Declared][] = [];
         let fits = true;
         for (const w of members) {
-          const at = memberOf(arenas, modules, sources, info, w);
+          const at = memberOf(
+            arenas,
+            typing,
+            bodyInstances,
+            modules,
+            sources,
+            info,
+            w,
+            shape.typeParams,
+          );
           if (at === undefined) {
             if (!w.optional) fits = false;
           } else found.push([w.decl.clone(), at!]);
@@ -545,6 +668,7 @@ export class Index {
         });
         for (const [from, to] of found)
           this.links.push({ from: from.clone(), to: to.clone(), used: isUsed });
+        this.relate(decl.start, shape.decl.start);
       }
     }
   }
@@ -1045,6 +1169,53 @@ export class Index {
     return rest;
   }
 
+  // The class or interface whose name is written at `offset`, or which the name there refers to.
+  typeAt(offset: usize): TypeItem | undefined {
+    for (const t of this.types.values())
+      if (t.decl.start <= offset && offset <= t.decl.end) return t.clone();
+    let best: TypeItem | undefined = undefined;
+    let size: usize = 0;
+    for (const u of this.uses) {
+      if (u.start > offset || offset > u.end) continue;
+      const t = this.types.get(u.decl.start);
+      if (t === undefined) continue;
+      const long = u.end - u.start;
+      if (best === undefined || long < size) {
+        size = long;
+        best = t!.clone();
+      }
+    }
+    if (best !== undefined) return best;
+    const decl = this.declAt(offset);
+    if (decl === undefined) return undefined;
+    const t = this.types.get(decl!.start);
+    return t === undefined ? undefined : t!.clone();
+  }
+
+  // The direct supertypes of the class or interface declared at `start`.
+  supertypesOf(start: usize): TypeItem[] {
+    let out: TypeItem[] = [];
+    const list = this.supertypes.get(start);
+    if (list === undefined) return out;
+    for (const id of list!) {
+      const t = this.types.get(id);
+      if (t !== undefined) out.push(t!.clone());
+    }
+    return out;
+  }
+
+  // The direct subtypes of the class or interface declared at `start`.
+  subtypesOf(start: usize): TypeItem[] {
+    let out: TypeItem[] = [];
+    const list = this.subtypes.get(start);
+    if (list === undefined) return out;
+    for (const id of list!) {
+      const t = this.types.get(id);
+      if (t !== undefined) out.push(t!.clone());
+    }
+    return out;
+  }
+
   // Every place naming `decl`.
   usesOf(decl: Ref<Declared>): Declared[] {
     let out: Declared[] = [];
@@ -1065,37 +1236,65 @@ function interfaceIn(s: Ref<Stmt>): Interface | undefined {
 function shapeOf(
   modules: Ref<Module[]>,
   sources: Ref<Source[]>,
+  m: Ref<Module>,
   i: Ref<Interface>,
 ): Shape {
   let members: Wanted[] = [];
-  for (const m of i.members) {
-    if (m.kind === "property" || m.kind === "get" || m.kind === "method") {
+  for (const mem of i.members) {
+    if (mem.kind === "property" || mem.kind === "get" || mem.kind === "method") {
       if (
-        typeof m.name !== "string" ||
-        (m.kind === "method" && m.static === true)
+        typeof mem.name !== "string" ||
+        (mem.kind === "method" && mem.static === true)
       )
         continue;
-      const name = (m.name as string).clone();
-      const method = m.kind === "method";
-      const params = m.kind === "method" ? arity(m.params) : 0;
+      const name = (mem.name as string).clone();
+      const method = mem.kind === "method";
+      const params = mem.kind === "method" ? arity(mem.params) : 0;
       const optional =
-        m.kind === "property" || m.kind === "method" ? m.optional : false;
-      members.push({
+        mem.kind === "property" || mem.kind === "method" ? mem.optional : false;
+      let w: Wanted = {
         name,
         method,
         params,
         optional,
-        decl: named(modules, sources, m.start, m.end, name),
-      });
+        decl: named(modules, sources, mem.start, mem.end, name),
+      };
+      if (mem.kind === "property" && mem.type !== undefined)
+        w.returns = mem.type!.clone();
+      else if (
+        (mem.kind === "get" || mem.kind === "method") &&
+        mem.returns !== undefined
+      )
+        w.returns = mem.returns!.clone();
+      if (mem.kind === "method") {
+        let pts: (TypeNode | undefined)[] = [];
+        for (const p of mem.params) {
+          if (p.pattern.kind === "ident" && p.pattern.name === "this") continue;
+          pts.push(p.type === undefined ? undefined : p.type!.clone());
+        }
+        w.paramTypes = pts;
+      }
+      members.push(w);
     }
   }
   let bases: string[] = [];
-  for (const b of i.extends) if (b.kind === "ref") bases.push(b.name);
+  let baseDecls: usize[] = [];
+  for (const b of i.extends) {
+    if (b.kind !== "ref") continue;
+    bases.push(b.name);
+    const resolved = declaredFor(modules, sources, m, b.name);
+    if (resolved !== undefined) baseDecls.push(resolved!.start);
+  }
+  let typeParams = new Set<string>();
+  for (const tp of i.typeParams) typeParams.add(tp.name);
   return {
     name: i.name,
     decl: named(modules, sources, i.start, i.end, i.name),
+    span: { start: here(sources, i.start), end: here(sources, i.end) },
     members,
     bases,
+    baseDecls,
+    typeParams,
   };
 }
 
@@ -1105,6 +1304,71 @@ function arity(params: Ref<Param[]>): usize {
   for (const p of params)
     if (p.pattern.kind !== "ident" || p.pattern.name !== "this") n++;
   return n;
+}
+
+// A function's required parameters, `this` left out.
+function requiredArity(params: Ref<Param[]>): usize {
+  let n: usize = 0;
+  for (const p of params) {
+    if (p.pattern.kind === "ident" && p.pattern.name === "this") continue;
+    if (!p.optional && p.default === undefined) n++;
+  }
+  return n;
+}
+
+// A simple normalized key for a written TypeNode, or undefined when open/complex.
+function typeNodeKey(
+  t: Ref<TypeNode>,
+  typeParams: Ref<Set<string>>,
+): string | undefined {
+  if (t.kind === "ref") {
+    if (typeParams.has(t.name) || t.name === "unknown" || t.name === "any")
+      return undefined;
+    if (t.name === "f64") return "number";
+    if ((t.name === "Ref" || t.name === "Mut") && t.args.length > 0)
+      return typeNodeKey(t.args[0]!, typeParams);
+    if (t.args.length === 0) return plainName(t.name);
+    return undefined;
+  }
+  if (t.kind === "array") {
+    const el = typeNodeKey(t.element, typeParams);
+    return el === undefined ? undefined : `${el}[]`;
+  }
+  return undefined;
+}
+
+// Whether a resolved Type (or fallback TypeNode) is compatible with an interface member's written TypeNode.
+function typeFits(
+  typing: Ref<Typing>,
+  want: Ref<TypeNode | undefined>,
+  actualType: Type | undefined,
+  actualNode: Ref<TypeNode | undefined>,
+  typeParams: Ref<Set<string>>,
+): boolean {
+  if (want === undefined) return true;
+  const wantKey = typeNodeKey(want!, typeParams);
+  if (wantKey === undefined) return true;
+  if (actualType !== undefined) {
+    let at: Type = actualType!;
+    const r = typing.recOf(at);
+    if (r?.kind === "ref") at = r.to;
+    const r2 = typing.recOf(at);
+    if (r2?.kind === "literal") at = typing.baseOf(at as LiteralType);
+    if (typing.kindOf(at) === "class") {
+      let cur: ClassType | undefined = at as ClassType;
+      while (cur !== undefined) {
+        const cr = typing.recClass(cur!);
+        if (plainName(cr.generic?.name ?? cr.name) === wantKey) return true;
+        cur = cr.base;
+      }
+    }
+    const shown = plainName(typing.show(at));
+    if (shown === wantKey) return true;
+    return false;
+  }
+  if (actualNode === undefined) return true;
+  const actualKey = typeNodeKey(actualNode!, new Set<string>());
+  return actualKey === undefined || actualKey === wantKey;
 }
 
 // The members of the interface named `name` with those of the interfaces it extends.
@@ -1122,37 +1386,80 @@ function membersWanted(
   return out;
 }
 
-// Where class `info` or a class it extends declares a public member standing for `w`.
+// Where class `info` or a class it extends declares a public member standing for `w`, checking
+// member types against the checker's resolved types when available.
 function memberOf(
   arenas: Ref<Arenas>,
+  typing: Ref<Typing>,
+  bodyInstances: Ref<Map<BodyId, InstanceId>>,
   modules: Ref<Module[]>,
   sources: Ref<Source[]>,
   info: Ref<ClassInfo>,
   w: Ref<Wanted>,
+  typeParams: Ref<Set<string>>,
 ): Declared | undefined {
   if (w.method) {
     const id = inheritedId(arenas, info, "methods", w.name);
     if (id === undefined) return undefined;
     const body = arenas.bodyOf(id!);
-    if (
-      (body.access ?? "public") !== "public" ||
-      arity(body.params) !== w.params
-    )
+    if ((body.access ?? "public") !== "public") return undefined;
+    if (w.params < requiredArity(body.params) || w.params > arity(body.params))
       return undefined;
+    const instId = bodyInstances.get(body.copyOf ?? id!);
+    const retType: Type | undefined =
+      instId === undefined ? undefined : arenas.instanceOf(instId!).returns;
+    if (!typeFits(typing, w.returns, retType, body.returnType, typeParams))
+      return undefined;
+    if (w.paramTypes !== undefined) {
+      let classParams: (TypeNode | undefined)[] = [];
+      for (const p of body.params) {
+        if (p.pattern.kind === "ident" && p.pattern.name === "this") continue;
+        classParams.push(p.type === undefined ? undefined : p.type!.clone());
+      }
+      for (
+        let i: usize = 0;
+        i < w.paramTypes!.length && i < classParams.length;
+        i++
+      ) {
+        if (
+          !typeFits(
+            typing,
+            w.paramTypes![i]!,
+            undefined,
+            classParams[i]!,
+            typeParams,
+          )
+        )
+          return undefined;
+      }
+    }
     return fnOf(arenas, id!, modules, sources)?.decl;
   }
   const getter = inheritedId(arenas, info, "getters", w.name);
   if (
     getter !== undefined &&
     (arenas.bodyOf(getter!).access ?? "public") === "public"
-  )
+  ) {
+    const body = arenas.bodyOf(getter!);
+    const instId = bodyInstances.get(body.copyOf ?? getter!);
+    const retType: Type | undefined =
+      instId === undefined ? undefined : arenas.instanceOf(instId!).returns;
+    if (!typeFits(typing, w.returns, retType, body.returnType, typeParams))
+      return undefined;
     return fnOf(arenas, getter!, modules, sources)?.decl;
+  }
   let at: ClassId | undefined = info.classId;
   while (at !== undefined) {
     const c: Ref<ClassInfo> = arenas.classOf(at!);
     for (const f of c.fields) {
       if (f.name !== w.name) continue;
       if (f.access !== "public") return undefined;
+      const cr = typing.recClass(c.type);
+      const resolved = cr.fields.find((cf) => cf.name === f.name);
+      const fieldType: Type | undefined =
+        resolved === undefined ? undefined : resolved!.type;
+      if (!typeFits(typing, w.returns, fieldType, f.type, typeParams))
+        return undefined;
       const start = here(sources, f.start);
       return { start, end: start + f.name.length };
     }

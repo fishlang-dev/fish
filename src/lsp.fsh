@@ -38,6 +38,7 @@ import {
   type Fn,
   type Member,
   type Typed,
+  type TypeItem,
 } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
 import { docText } from "./lexer.fsh";
@@ -1249,6 +1250,75 @@ export function callHierarchy(
     );
   }
   return `[${out.join(",")}]`;
+}
+
+// A class or interface as a type hierarchy item, found in the check of the document at `uri`;
+// none for one in std.
+function typeItemOf(
+  lines: Mut<Lines>,
+  index: Ref<Index>,
+  uri: string,
+  path: string,
+  text: string,
+  t: Ref<TypeItem>,
+): Item | undefined {
+  const span = located(
+    lines,
+    path,
+    text,
+    index.files,
+    t.span.start,
+    t.span.end,
+  );
+  const name = located(
+    lines,
+    path,
+    text,
+    index.files,
+    t.decl.start,
+    t.decl.end,
+  );
+  if (span === undefined || name === undefined) return undefined;
+  return {
+    name: t.name,
+    kind: t.kind,
+    uri: span!.uri,
+    range: span!.range,
+    selectionRange: name!.range,
+    data: { uri, start: t.decl.start },
+  };
+}
+
+// The type hierarchy's answers: the class or interface at `offset`, for
+// `textDocument/prepareTypeHierarchy`, or the item's supertypes or subtypes.
+export function typeHierarchy(
+  index: Ref<Index>,
+  uri: string,
+  path: string,
+  text: string,
+  method: string,
+  offset: usize,
+  start: usize,
+): string {
+  let lines = new Lines();
+  if (method === "textDocument/prepareTypeHierarchy") {
+    const t = index.typeAt(offset);
+    const item =
+      t === undefined
+        ? undefined
+        : typeItemOf(lines, index, uri, path, text, t!);
+    return item === undefined ? "null" : JSON.stringify([item!]);
+  }
+  const list =
+    method === "typeHierarchy/supertypes"
+      ? index.supertypesOf(start)
+      : index.subtypesOf(start);
+  let out: Item[] = [];
+  for (const t of list) {
+    const item = typeItemOf(lines, index, uri, path, text, t);
+    if (item !== undefined) out.push(item!);
+  }
+  return JSON.stringify(out);
 }
 
 // The workspace edit renaming what is at `offset` of the first of `held`'s file to `to`, as
@@ -2670,6 +2740,7 @@ const CAPABILITIES = {
   definitionProvider: true,
   referencesProvider: true,
   callHierarchyProvider: true,
+  typeHierarchyProvider: true,
   implementationProvider: true,
   typeDefinitionProvider: true,
   documentHighlightProvider: true,
@@ -3253,6 +3324,33 @@ export class Server {
     try {
       const offset = prepare ? offsetOf(held.text, at!) : 0;
       return callHierarchy(
+        held.index[0]!,
+        uri,
+        fileURLToPath(uri),
+        held.text,
+        method,
+        offset,
+        params.item?.data?.start ?? 0,
+      );
+    } catch (e) {
+      return prepare ? "null" : "[]";
+    }
+  }
+
+  // The type hierarchy: an item's supertypes and subtypes are read from the check of the document
+  // it was prepared in.
+  typeHierarchy(this: Mut<this>, method: string, params: Ref<Params>): string {
+    const prepare = method === "textDocument/prepareTypeHierarchy";
+    const uri = prepare
+      ? (params.textDocument?.uri ?? "")
+      : (params.item?.data?.uri ?? "");
+    const at: Ref<Position | undefined> = params.position;
+    if ((prepare && at === undefined) || !this.current(uri))
+      return prepare ? "null" : "[]";
+    const held: Ref<Held> = this.held[this.indexed(uri)]!;
+    try {
+      const offset = prepare ? offsetOf(held.text, at!) : 0;
+      return typeHierarchy(
         held.index[0]!,
         uri,
         fileURLToPath(uri),
@@ -3936,6 +4034,12 @@ export class Server {
       method === "callHierarchy/outgoingCalls"
     )
       return { result: this.hierarchy(method, params) };
+    if (
+      method === "textDocument/prepareTypeHierarchy" ||
+      method === "typeHierarchy/supertypes" ||
+      method === "typeHierarchy/subtypes"
+    )
+      return { result: this.typeHierarchy(method, params) };
     if (method === "textDocument/documentHighlight")
       return { result: this.highlighted(params) };
     if (method === "textDocument/documentLink")
