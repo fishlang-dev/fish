@@ -96,6 +96,7 @@ import {
   bodyOf,
   statementsOf,
   type Arenas,
+  type BorrowMarkerKind,
   type ClassId,
   type ClassInfo,
   type DropKind,
@@ -142,9 +143,21 @@ export type Params = {
 };
 // What the client turns on and off: in `initialize`'s options, and as the editor's `fsh` settings
 // in `workspace/didChangeConfiguration`. An empty logPath records nothing.
-type Options = { inlayHints?: boolean; codeLens?: boolean; logPath?: string };
+export type BorrowHintsMode = "all" | "mutAndMove" | "off";
+function borrowHintsMode(raw: string | undefined): BorrowHintsMode | undefined {
+  if (raw === "all") return "all";
+  if (raw === "mutAndMove") return "mutAndMove";
+  if (raw === "off") return "off";
+  return undefined;
+}
+type Options = {
+  inlayHints?: boolean;
+  borrowHints?: string;
+  codeLens?: boolean;
+  logPath?: string;
+};
 type Settings = {
-  inlayHints?: { enabled?: boolean };
+  inlayHints?: { enabled?: boolean; borrows?: string };
   codeLens?: { enabled?: boolean };
   lsp?: { logPath?: string };
 };
@@ -815,6 +828,77 @@ export function moveHints(
     const place = position(lines, "", text, start);
     if (before(range.start, place) && before(place, range.end))
       out.push(moveHint(place));
+  }
+  return out;
+}
+
+function borrowHint(at: Position, kind: BorrowMarkerKind): Hint {
+  if (kind === "mut")
+    return {
+      position: at,
+      label: "mut",
+      paddingRight: true,
+      tooltip: "lent mutably (Mut)",
+    };
+  if (kind === "move")
+    return {
+      position: at,
+      label: "move",
+      paddingRight: true,
+      tooltip: "moved by value",
+    };
+  return {
+    position: at,
+    label: "ref",
+    paddingRight: true,
+    tooltip: "lent read-only (Ref)",
+  };
+}
+
+// A hint before each non-Copy call argument in `text` within `range`, showing whether it is lent
+// read-only (`ref`), lent mutably (`mut`), or moved (`move`). Deduplicates across generic
+// instances and skips moves already marked by `moveHints`.
+export function borrowHints(
+  checked: Ref<Checked>,
+  sources: Ref<Source[]>,
+  text: string,
+  range: Ref<Range>,
+  mode: BorrowHintsMode = "all",
+): Hint[] {
+  if (mode === "off") return [];
+  let moved = new Set<usize>();
+  for (const instance of compiledOf(checked)) {
+    if (instance.moves === undefined) continue;
+    for (const start of instance.moves!) {
+      const at = here(sources, start);
+      if (at < text.length) moved.add(at);
+    }
+  }
+  let found = new Map<usize, BorrowMarkerKind>();
+  for (const instance of compiledOf(checked)) {
+    if (instance.borrows === undefined) continue;
+    for (const b of instance.borrows!) {
+      if (mode === "mutAndMove" && b.kind === "read") continue;
+      const at = here(sources, b.at);
+      if (at >= text.length) continue;
+      if (b.kind === "move" && moved.has(at)) continue;
+      const prev = found.get(at);
+      if (prev === undefined) {
+        found.set(at, b.kind);
+      } else if (prev !== b.kind) {
+        if (b.kind === "move" || (b.kind === "mut" && prev === "read"))
+          found.set(at, b.kind);
+      }
+    }
+  }
+  let ats = [...found.keys()];
+  ats.sort((a, b) => (a as i64) - (b as i64));
+  let lines = new Lines();
+  let out: Hint[] = [];
+  for (const at of ats) {
+    const place = position(lines, "", text, at);
+    if (!before(range.start, place) || !before(place, range.end)) continue;
+    out.push(borrowHint(place, found.get(at)!));
   }
   return out;
 }
@@ -2917,6 +3001,7 @@ export class Server {
   // Whether inlay hints and code lenses are answered, and whether the client can be asked to ask
   // for them again when either is turned on or off.
   inlayHints: boolean;
+  borrowHints: BorrowHintsMode;
   codeLens: boolean;
   refreshHints: boolean;
   refreshLenses: boolean;
@@ -2948,6 +3033,7 @@ export class Server {
     this.published = new Map<string, Published>();
     this.changed = false;
     this.inlayHints = true;
+    this.borrowHints = "all";
     this.codeLens = true;
     this.refreshHints = false;
     this.refreshLenses = false;
@@ -2967,17 +3053,22 @@ export class Server {
   // changed and it said it can.
   configure(this: Mut<this>, options: Ref<Options>) {
     const hints = options.inlayHints ?? this.inlayHints;
+    const borrows = borrowHintsMode(options.borrowHints) ?? this.borrowHints;
     const lenses = options.codeLens ?? this.codeLens;
     const path = options.logPath;
     if (path !== undefined) {
       const refused = logTo(path!);
       if (refused !== undefined) failed(refused!);
     }
-    if (hints !== this.inlayHints && this.refreshHints)
+    if (
+      (hints !== this.inlayHints || borrows !== this.borrowHints) &&
+      this.refreshHints
+    )
       this.refresh("workspace/inlayHint/refresh");
     if (lenses !== this.codeLens && this.refreshLenses)
       this.refresh("workspace/codeLens/refresh");
     this.inlayHints = hints;
+    this.borrowHints = borrows;
     this.codeLens = lenses;
   }
 
@@ -3221,6 +3312,7 @@ export class Server {
       if (fsh !== undefined)
         this.configure({
           inlayHints: fsh!.inlayHints?.enabled,
+          borrowHints: fsh!.inlayHints?.borrows,
           codeLens: fsh!.codeLens?.enabled,
           logPath: fsh!.lsp?.logPath,
         });
@@ -4101,6 +4193,14 @@ export class Server {
         range,
       ))
         out.push({ ...m });
+      for (const b of borrowHints(
+        h.kept.checked,
+        h.kept.loaded.sources,
+        h.text,
+        range,
+        this.borrowHints,
+      ))
+        out.push({ ...b });
       for (const d of dropHints(
         h.kept.checked,
         h.kept.loaded.sources,

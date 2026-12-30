@@ -4,6 +4,8 @@ import {
   bodyOf,
   type Arenas,
   type BodyId,
+  type BorrowMarker,
+  type BorrowMarkerKind,
   type DropKind,
   type DropPoint,
   type InstanceId,
@@ -433,6 +435,7 @@ export function checkMoves<
   behind: Map<usize, usize>;
   moves: Set<usize>;
   drops: DropPoint[];
+  borrows: BorrowMarker[];
   lentAcross: Set<usize>;
   pinned: Set<usize>;
   lasting: Set<usize>;
@@ -446,6 +449,9 @@ export function checkMoves<
   let drops: DropPoint[] = [];
   for (const d of checker.dropPoints.values())
     drops.push({ at: d.at, kind: d.kind, names: [...d.names] });
+  let borrows: BorrowMarker[] = [];
+  for (const [at, kind] of checker.borrowMarkers.entries())
+    borrows.push({ at, kind });
   return {
     captures: checker.movedOut,
     consumes: checker.consumed,
@@ -454,6 +460,7 @@ export function checkMoves<
     behind: checker.behind,
     moves: checker.moveStarts,
     drops,
+    borrows,
     lentAcross: checker.lentAcross,
     pinned: checker.pinned,
     lasting: checker.lasting,
@@ -570,6 +577,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   moveStarts = new Set<usize>();
   // Where live owned locals are dropped, keyed so loop re-checks update in place.
   dropPoints = new Map<string, DropPoint>();
+  // How each non-Copy call argument is passed, keyed by argument start so loop re-checks update.
+  borrowMarkers = new Map<usize, BorrowMarkerKind>();
   private dropScopes: DropScope[] = [];
   // What handing a value over does to each expression it is read through, by node id: the place
   // it leaves empty, and those it copies out of, which stay whole.
@@ -5131,6 +5140,28 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         parts[i]!.at.start,
         partKey(parts[i]!.at.start, i),
       );
+    if (!helper) this.recordBorrowMarker(cx, a);
+  }
+
+  private recordBorrowMarker(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    a: Ref<Expr>,
+  ): void {
+    if (cx.tables.session.plain === true || a.kind === "spread") return;
+    const ownType = cx.instance.types.get(a);
+    if (ownType === undefined) return;
+    const lentAs = this.coercionOf(cx, a);
+    const effective =
+      lentAs !== undefined && this.isRef(cx, lentAs) ? lentAs : ownType;
+    if (this.isRef(cx, effective)) {
+      const rec = cx.tables.typing.rec(effective);
+      if (cx.tables.typing.isCopy(rec.to)) return;
+      this.borrowMarkers.set(a.start, rec.mutable ? "mut" : "read");
+      return;
+    }
+    if (cx.tables.typing.isCopy(ownType)) return;
+    if (this.moveStarts.has(a.start)) this.borrowMarkers.set(a.start, "move");
   }
 
   // The places an expression lends a reference to, and how: a place borrowed, a reference
