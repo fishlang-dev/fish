@@ -921,7 +921,8 @@ export { hashing as hash };
 class CryptoHasher {
   readonly algorithm: HashAlgorithm;
   readonly byteLength: i64;
-  #hash: Hash;
+  #hash: Hash | null;
+  #hmac: Hmac | null;
 
   constructor(algorithm: HashAlgorithm, key?: string | u8[]) {
     this.algorithm = algorithm;
@@ -933,12 +934,18 @@ class CryptoHasher {
           : algorithm === "sha384"
             ? 48
             : 64;
-    this.#hash =
-      key === undefined ? createHash(algorithm) : createHmac(algorithm, key);
+    if (key === undefined) {
+      this.#hash = createHash(algorithm);
+      this.#hmac = null;
+    } else {
+      this.#hash = null;
+      this.#hmac = createHmac(algorithm, key);
+    }
   }
 
   update(this: Mut<this>, data: string | u8[]): Mut<this> {
-    this.#hash.update(data);
+    if (this.#hash !== null) this.#hash.update(data);
+    else this.#hmac!.update(data);
     return this;
   }
 
@@ -946,13 +953,23 @@ class CryptoHasher {
   digest(encoding: "hex" | "base64" | "base64url"): string;
   digest(encoding?: "hex" | "base64" | "base64url"): Buffer | string {
     const e = encoding;
-    if (e === null) return this.#hash.digest();
-    return this.#hash.digest(e);
+    if (this.#hash !== null) {
+      if (e === null) return this.#hash.digest();
+      return this.#hash.digest(e);
+    }
+    if (e === null) return this.#hmac!.digest();
+    return this.#hmac!.digest(e);
   }
 
   copy(): CryptoHasher {
     let c = new CryptoHasher(this.algorithm);
-    c.#hash = this.#hash.copy();
+    if (this.#hash !== null) {
+      c.#hash = this.#hash.copy();
+      c.#hmac = null;
+    } else {
+      c.#hash = null;
+      c.#hmac = this.#hmac!.copy();
+    }
     return c;
   }
 
