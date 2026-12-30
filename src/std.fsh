@@ -564,6 +564,7 @@ const PUNYCODE_MOD =
     : PUNYCODE_MOD_RAW;
 
 const BUN_PASSWORD_RAW = readText("src/std/modules/bun-password.fsh");
+const LLM = readText("src/std/modules/llm.fsh");
 const BUN_PASSWORD_MARKER = 'from "std:crypto";';
 const BUN_PASSWORD_AT = BUN_PASSWORD_RAW.indexOf(BUN_PASSWORD_MARKER);
 const BUN_PASSWORD =
@@ -854,6 +855,9 @@ export const STD_MODULES: Record<string, string> = {
   // Model Context Protocol servers whose tools' JSON Schemas are written from their argument and
   // result types, over standard input and output or Streamable HTTP, imported as std:mcp.
   mcp: readText("src/std/modules/mcp.fsh"),
+  // Typed LLM provider client (OpenAI-compatible and Anthropic) with structured output, SSE
+  // streaming, and tool schemas derived from Fish types, imported as std:llm.
+  llm: LLM,
   // An OAuth 2.0 authorization code client with PKCE, and OpenID Connect, imported as std:oauth.
   oauth: readText("src/std/modules/oauth.fsh"),
   // WebAuthn passkeys verified on the server, with 'none' attestation, imported as std:webauthn.
@@ -1032,6 +1036,7 @@ export const STD_ONLY = new Set<string>([
   "collections",
   "jsonrpc",
   "mcp",
+  "llm",
   "oauth",
   "cli",
   "webauthn",

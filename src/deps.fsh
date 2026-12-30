@@ -140,6 +140,19 @@ function equivalents(): Map<string, Equivalent> {
   );
   add(
     m,
+    [
+      "openai",
+      "@anthropic-ai/sdk",
+      "ai",
+      "@ai-sdk/openai",
+      "@ai-sdk/anthropic",
+    ],
+    IN_STD(
+      "std:llm's LlmClient, with OpenAI-compatible and Anthropic providers, structured output, streaming and typed tools",
+    ),
+  );
+  add(
+    m,
     ["simple-oauth2", "arctic"],
     IN_STD("std:oauth's OAuthClient, with PKCE and GitHub and Google presets"),
   );
