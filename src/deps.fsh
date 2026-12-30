@@ -221,6 +221,11 @@ function equivalents(): Map<string, Equivalent> {
   );
   add(
     m,
+    ["graphemer", "grapheme-splitter", "@formatjs/intl-segmenter"],
+    IN_STD("Intl.Segmenter and string.graphemes()"),
+  );
+  add(
+    m,
     [
       "intl-messageformat",
       "@formatjs/intl",

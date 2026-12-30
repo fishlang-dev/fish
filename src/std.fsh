@@ -12,6 +12,7 @@ import { rebuiltStmts } from "./rebuild.fsh";
 import {
   INTL_CORE_MEMBERS,
   INTL_PLURAL_MEMBERS,
+  INTL_SEGMENTER_MEMBERS,
   lowerNamespaces,
   memberPath,
 } from "./namespaces.fsh";
@@ -1083,7 +1084,7 @@ function indentLines(text: string): string {
     .join("\n");
 }
 
-// Intl.PluralRules, in a program that names it; shares std:intl's implementation and CLDR rules.
+// Intl.PluralRules and Intl.Segmenter, in a program that names them; shares std:intl's implementation and CLDR rules.
 const INTL_PLURALS =
   "namespace Intl {\n" +
   indentLines(readText("src/std/modules/intl.fsh")) +
@@ -1528,7 +1529,9 @@ export function stdFor(
     compilation,
     seen,
     intlPlurals,
-    INTL_PLURAL_MEMBERS.map((m) => memberPath("Intl", m)),
+    [...INTL_PLURAL_MEMBERS, ...INTL_SEGMENTER_MEMBERS].map((m) =>
+      memberPath("Intl", m),
+    ),
   );
   const dated =
     httpUsed || scheduled || intlUsed || uses(compilation, seen, dates, ["Date"]);
