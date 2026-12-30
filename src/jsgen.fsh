@@ -58,7 +58,6 @@ import {
   isNumeric,
   type Integer,
   type ObjectType,
-  type RefType,
   type UnionType,
   type ArrayType,
   type Type,
@@ -3356,21 +3355,8 @@ class JsEmitter {
             "the implementation returned a value this overload signature doesn't declare",
           );
         const array = takenFrom(e);
-        if (array !== undefined) {
-          const at = this.typeOf(array);
-          const unwrapped =
-            at !== undefined &&
-            typeof at !== "string" &&
-            this.checked.tables.typing.kindOf(at) === "ref"
-              ? this.checked.tables.typing.rec(at as RefType).to
-              : at;
-          if (
-            unwrapped !== undefined &&
-            typeof unwrapped !== "string" &&
-            this.checked.tables.typing.kindOf(unwrapped) === "array"
-          )
-            return `(${this.expr(array)}.length === 0 ? $fsh.some(null, ${JSON.stringify(e.reason ?? "called `Option::unwrap()` on a `None` value")}, ${this.place(e)}) : ${inner})`;
-        }
+        if (array !== undefined)
+          return `(${this.expr(array)}.length === 0 ? $fsh.some(null, ${JSON.stringify(e.reason!)}, ${this.place(e)}) : ${inner})`;
         const t = this.typeOf(e.expr);
         if (
           e.redundant === true ||
