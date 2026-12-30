@@ -375,6 +375,57 @@ async function main(): Promise<void> throws LlmError | IoError | AbortError {
   }
   assert(unknownToolCode === "unknown_tool", "unknown_tool: " + unknownToolCode);
 
+  // Multi-turn Anthropic tool call replay: valid JSON object arguments succeed,
+  // malformed/injected arguments are rejected before sending.
+  const replayRes = await ant.message({
+    messages: [
+      { role: "user", content: "What is 100 + 23?" },
+      {
+        role: "assistant",
+        content: "Computing...",
+        toolCalls: antToolRes.toolCalls.clone(),
+      },
+      antDispatched,
+    ],
+  });
+  assert(replayRes.text === "Hello from Anthropic", "ant replay text: " + replayRes.text);
+
+  let injectedErr = "";
+  try {
+    await ant.message({
+      messages: [
+        { role: "user", content: "Hi" },
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: "toolu_bad",
+              name: "add",
+              arguments: '{"a":1},"injected":true',
+            },
+          ],
+        },
+      ],
+    });
+    assert(false, "expected invalid_json on injected toolCalls.arguments");
+  } catch (e) {
+    if (e instanceof LlmError) injectedErr = e.code + ":" + e.provider;
+  }
+  assert(injectedErr === "invalid_json:anthropic", "injectedErr: " + injectedErr);
+
+  let badParamsErr = "";
+  try {
+    await oai.message({
+      messages: [{ role: "user", content: "Hi" }],
+      tools: [{ name: "bad", description: "bad", parameters: "not-json" }],
+    });
+    assert(false, "expected invalid_json on malformed tool parameters");
+  } catch (e) {
+    if (e instanceof LlmError) badParamsErr = e.code + ":" + e.provider;
+  }
+  assert(badParamsErr === "invalid_json:openai", "badParamsErr: " + badParamsErr);
+
   // 6. HTTP 4xx / 5xx error handling
   const err401 = createClient({ provider: "openai", baseUrl: base + "/err401", model: "gpt-4o" });
   let got401 = "";
@@ -419,6 +470,11 @@ async function main(): Promise<void> throws LlmError | IoError | AbortError {
   assert(bodies[1]!.includes('"system":"You are helpful."'), "ant system field");
   assert(bodies[2]!.includes('"response_format":{"type":"json_schema"'), "oai structured response_format");
   assert(bodies[3]!.includes('"tool_choice":{"type":"tool","name":"weather_report"}'), "ant structured tool_choice");
+  let sawReplay = false;
+  for (const b of bodies) {
+    if (b.includes('"type":"tool_use"') && b.includes('"type":"tool_result"')) sawReplay = true;
+  }
+  assert(sawReplay, "expected Anthropic tool_use + tool_result replay body");
 
   stopper.abort();
   await server.finished;

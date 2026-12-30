@@ -370,6 +370,7 @@ export class LlmClient {
         try {
           step = await reader.read();
         } catch (e) {
+          if (e instanceof AbortError) throw e;
           throw new LlmError(
             "stream read failed: " + e.message,
             0,
@@ -620,7 +621,8 @@ function __llmHandleSseEvent(
               const tcObj = __llmAsObject(tcVal);
               if (tcObj === null) continue;
               const idx = __llmGetInt(tcObj, "index");
-              const uIdx: usize = idx >= 0 ? (idx as usize) : 0;
+              if (idx < 0 || idx > 1024) continue;
+              const uIdx: usize = idx as usize;
               while (state.oaiToolIds.length <= uIdx) {
                 state.oaiToolIds.push("");
                 state.oaiToolNames.push("");
@@ -734,7 +736,7 @@ function __llmBuildOpenAIBody(
   stream: boolean,
   structuredSchema: Ref<string | null>,
   schemaName: Ref<string | null>,
-): string {
+): string throws LlmError {
   let fields: string[] = [];
   fields.push('"model":' + JSON.stringify(model));
 
@@ -778,13 +780,18 @@ function __llmBuildOpenAIBody(
   if (tools !== null && tools!.length > 0) {
     let tParts: string[] = [];
     for (const t of tools!) {
+      const paramsJson = __llmRequireJsonObject(
+        t.parameters,
+        "tool parameters schema for '" + t.name + "'",
+        "openai",
+      );
       tParts.push(
         '{"type":"function","function":{"name":' +
           JSON.stringify(t.name) +
           ',"description":' +
           JSON.stringify(t.description) +
           ',"parameters":' +
-          t.parameters +
+          paramsJson +
           "}}",
       );
     }
@@ -830,7 +837,7 @@ function __llmBuildAnthropicBody(
   stream: boolean,
   structuredSchema: Ref<string | null>,
   schemaName: Ref<string | null>,
-): string {
+): string throws LlmError {
   let fields: string[] = [];
   fields.push('"model":' + JSON.stringify(model));
   fields.push('"max_tokens":' + String(maxTokens));
@@ -865,8 +872,15 @@ function __llmBuildAnthropicBody(
         blocks.push('{"type":"text","text":' + JSON.stringify(m.content) + "}");
       }
       for (const tc of m.toolCalls!) {
+        const trimmedArgs = tc.arguments.trim();
         const inputJson =
-          tc.arguments.trim().length > 0 ? tc.arguments : "{}";
+          trimmedArgs.length > 0
+            ? __llmRequireJsonObject(
+                trimmedArgs,
+                "tool call arguments for '" + tc.name + "'",
+                "anthropic",
+              )
+            : "{}";
         blocks.push(
           '{"type":"tool_use","id":' +
             JSON.stringify(tc.id) +
@@ -916,13 +930,18 @@ function __llmBuildAnthropicBody(
     if (tools !== null && tools!.length > 0) {
       let tParts: string[] = [];
       for (const t of tools!) {
+        const paramsJson = __llmRequireJsonObject(
+          t.parameters,
+          "tool parameters schema for '" + t.name + "'",
+          "anthropic",
+        );
         tParts.push(
           '{"name":' +
             JSON.stringify(t.name) +
             ',"description":' +
             JSON.stringify(t.description) +
             ',"input_schema":' +
-            t.parameters +
+            paramsJson +
             "}",
         );
       }
@@ -1129,6 +1148,23 @@ function __llmRootType(schema: string): string {
   const obj = __llmParseJsonObject(schema);
   if (obj === null) return "";
   return __llmGetString(obj, "type");
+}
+
+function __llmRequireJsonObject(
+  raw: string,
+  label: string,
+  provider: string,
+): string throws LlmError {
+  const obj = __llmParseJsonObject(raw);
+  if (obj === null) {
+    throw new LlmError(
+      label + " must be a valid JSON object",
+      0,
+      "invalid_json",
+      provider,
+    );
+  }
+  return JSON.stringify(obj);
 }
 
 function __llmParseJsonObject(text: string): Map<string, Json> | null {
