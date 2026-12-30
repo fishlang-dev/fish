@@ -218,6 +218,14 @@ export const COMMANDS: Command[] = [
     usage: ["fishc bench [<file.fsh>] [<filter>] [--list]"],
   },
   {
+    name: "bisect",
+    summary:
+      "bisect a benchmark or budget regression across git commits with confidence bounds",
+    usage: [
+      "fishc bisect --bench --good <rev> --bad <rev> [--cmd <command> | --bench-name <name>] [--runs <n>] [--threshold <pct>] [--confidence <pct>] [--json]",
+    ],
+  },
+  {
     name: "fuzz",
     summary:
       "run a package's fuzz blocks, or send its routes requests made from their types",
