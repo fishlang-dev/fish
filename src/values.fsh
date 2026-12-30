@@ -3208,6 +3208,7 @@ export class Expressions<C extends Context> implements Union<C> {
           const made = this.expecting().become(e, or);
           return this.typeOf(made);
         }
+        if (e.op === "delete") return this.deleteOptional(e);
         if (e.op === "typeof") return this.typeofValue(e);
         if (e.op === "void") return this.voidValue(e);
         if (e.op !== "-" && e.op !== "!" && e.op !== "~")
@@ -3466,6 +3467,64 @@ export class Expressions<C extends Context> implements Union<C> {
       for (const name of this.typeofNames(m))
         if (!out.includes(name)) out.push(name);
     return out;
+  }
+
+  // `delete t.a` or `delete t["a"]` on an optional field makes it absent and gives `true`.
+  /** @throws {CompileError} */
+  private deleteOptional(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "unary" }>>,
+  ): Type {
+    const raw = this.expecting().bare(e.operand);
+    if ((raw.kind !== "member" && raw.kind !== "index") || raw.optional)
+      throw catalogued("E0801", "expr.deleteTarget", [], e.start, e.end);
+    if (raw.kind === "index") {
+      this.calls().untuple(raw);
+      const rewritten = this.ctx.tables().rewrites.rewritten(raw);
+      if (rewritten === undefined || rewritten.kind !== "member")
+        throw catalogued("E0801", "expr.deleteTarget", [], e.start, e.end);
+    }
+    this.coercion().assignable(e.operand, false);
+    const place = this.ctx.tables().rewrites.rewritten(raw) ?? raw;
+    if (place.kind !== "member")
+      throw catalogued("E0801", "expr.deleteTarget", [], e.start, e.end);
+    const holder = this.ctx.held().types.get(place.object);
+    const through =
+      holder !== undefined && isRefType(this.typing(), holder)
+        ? this.typing().rec(holder).to
+        : holder;
+    const owner =
+      through !== undefined
+        ? this.ctx.tables().typing.unfolded(through)
+        : undefined;
+    if (owner !== undefined && this.typing().isTuple(owner))
+      throw catalogued("E0801", "expr.deleteTarget", [], e.start, e.end);
+    let field: Field | undefined = undefined;
+    if (owner !== undefined && typeof owner !== "string") {
+      const r = this.typing().rec(owner);
+      if (r.kind === "dyn") {
+        const iface = this.typing().recOf(r.of);
+        if (iface?.kind === "interface")
+          field = iface.fields.find((f) => f.name === place.name);
+      } else if (r.kind === "param" && r.concrete !== undefined) {
+        const concrete = this.ctx.tables().typing.unfolded(r.concrete);
+        if (typeof concrete !== "string")
+          field = this.typing().field(concrete, place.name);
+      } else {
+        field = this.typing().field(owner, place.name);
+      }
+    }
+    if (field === undefined)
+      throw catalogued("E0801", "expr.deleteTarget", [], e.start, e.end);
+    if (field.optional === undefined || field.optional === "undefined")
+      throw catalogued(
+        "E0101",
+        "expr.deleteRequired",
+        [place.name],
+        e.start,
+        e.end,
+      );
+    return "boolean";
   }
 
   // `void x` as a value gives `undefined`; one whose operand does something runs as a statement.

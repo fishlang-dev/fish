@@ -806,6 +806,15 @@ export class Evaluation<H extends CodegenHost> {
       case "unary": {
         if (e.op === "await")
           return this.statements().awaitFuture(e) ?? "zeroinitializer";
+        if (e.op === "delete") {
+          return this.arrays().fixing(e.operand, false, (cg) => {
+            const target = bare(e.operand);
+            const targetType = cg.typeAt(target)!;
+            const empty = cg.convert("zeroinitializer", "null", targetType);
+            cg.store(target, empty, exprKey(e));
+            return "true";
+          });
+        }
         const type = this.host.typeAt(e)!;
         // A negative literal is a constant, which may be the type's minimum.
         if (
