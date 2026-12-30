@@ -476,6 +476,18 @@ const BUN_GLOB =
 // std:crypto's hashing, HMAC, random and UUID functions; the ciphers, signing keys and key
 // derivation after them call OpenSSL, and the loader keeps them out of a program naming none of
 // CRYPTO_OPENSSL_NAMES, as a build links OpenSSL whenever its IR calls them.
+const SQLITE_REPLICATE_RAW = readText("src/std/modules/sqlite-replicate.fsh");
+const SQLITE_REPLICATE_MARKER = 'from "std:sqlite";';
+const SQLITE_REPLICATE_AT = SQLITE_REPLICATE_RAW.indexOf(
+  SQLITE_REPLICATE_MARKER,
+);
+const SQLITE_REPLICATE =
+  SQLITE_REPLICATE_AT >= 0
+    ? SQLITE_REPLICATE_RAW.slice(
+        SQLITE_REPLICATE_AT + (SQLITE_REPLICATE_MARKER.length as i64),
+      )
+    : SQLITE_REPLICATE_RAW;
+
 export const CRYPTO = readText("src/std/modules/crypto.fsh");
 const CRYPTO_OPENSSL_RAW = readText("src/std/modules/crypto-openssl.fsh");
 const CRYPTO_OPENSSL_MARKER = 'from "./crypto.fsh";';
@@ -783,7 +795,7 @@ export const STD_MODULES: Record<string, string> = {
   // SQLite through the system's library, which links into a program only when it imports this:
   // statements with parameters bound apart from their text, and rows read by column name into a
   // type, as the postgres module reads them.
-  sqlite: readText("src/std/modules/sqlite.fsh"),
+  sqlite: readText("src/std/modules/sqlite.fsh") + "\n" + SQLITE_REPLICATE,
   // A database whichever of std's drivers it is, imported as std:db: an interface std:postgres's
   // and std:mysql's Pool and std:sqlite's Database implement, and query, execute and exec over it.
   db: readText("src/std/modules/db.fsh"),
