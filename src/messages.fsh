@@ -4772,6 +4772,8 @@ export const ENGLISH: Record<string, string> = {
     "this regex has quantifiers whose characters overlap, as '(\\w|\\d)+' or '\\d+\\d+' do, so a failing match can backtrack through every way of splitting the text; match each character one way",
   "warnings.deadStore":
     "the value assigned to '{0}' here is overwritten before anything reads it; remove the assignment",
+  "warnings.deepCopy":
+    "'{0}' deep-copies '{1}' read through a reference; bind it as 'Ref<{1}>' to borrow, or write '.clone()' if a copy is intended",
   "warnings.lostCopy":
     "'{0}' is a copy of the value in the Map, and its changes are lost; change the value in place, as 'm.get(key)!.field = value' does, or put it back with 'set'",
   "warnings.staleCopy":

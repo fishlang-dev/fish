@@ -767,3 +767,66 @@ function main() {
   const run = make();
   console.log(run());
 }
+
+// case: warn_deep_copy
+// expect: 3 3 3 1 3 3 3 3
+// warning: warn_deep_copy.fsh:15:11: warning[W0025]: 'arenas' deep-copies 'i64[]' read through a reference
+// warning: warn_deep_copy.fsh:21:9: warning[W0025]: 'items' deep-copies 'i64[]' read through a reference
+// warning: warn_deep_copy.fsh:27:7: warning[W0025]: 'copy' deep-copies 'i64[]' read through a reference
+type Bag = { items: i64[]; count: i64; pair: { x: i64; y: i64 } };
+class View {
+  arenas: i64[];
+  constructor(arenas: i64[]) { this.arenas = arenas; }
+}
+class Holder {
+  v: View;
+  constructor(v: View) { this.v = v; }
+  view(this: Ref<this>): Ref<View> { return this.v; }
+  bad(this: Ref<this>): i64 {
+    const arenas = this.view().arenas;
+    return arenas.length as i64;
+  }
+}
+function bagView(r: Ref<Bag>): Ref<Bag> { return r; }
+function readBag(r: Ref<Bag>): i64 {
+  const items = bagView(r).items;
+  const count = bagView(r).count;
+  const pair = bagView(r).pair;
+  return (items.length as i64) + count - count + pair.x - pair.x;
+}
+function readLet(r: Ref<Bag>): i64 {
+  let copy = bagView(r).items;
+  return copy.length as i64;
+}
+function quietRef(r: Ref<Bag>): i64 {
+  const items: Ref<i64[]> = bagView(r).items;
+  return items.length as i64;
+}
+function quietClone(r: Ref<Bag>): i64 {
+  const items = bagView(r).items.clone();
+  return items.length as i64;
+}
+function quietIgnore(r: Ref<Bag>): i64 {
+  // fish-ignore-next-line deep-copy
+  const items = bagView(r).items;
+  return items.length as i64;
+}
+@allow("deep-copy")
+function quietAllow(r: Ref<Bag>): i64 {
+  const items = bagView(r).items;
+  return items.length as i64;
+}
+function main() {
+  const h = new Holder(new View([1, 2, 3]));
+  const bag: Bag = { items: [1, 2, 3], count: 7, pair: { x: 1, y: 2 } };
+  console.log(
+    h.bad(),
+    readBag(bag),
+    readLet(bag),
+    bag.pair.x,
+    quietRef(bag),
+    quietClone(bag),
+    quietIgnore(bag),
+    quietAllow(bag),
+  );
+}
