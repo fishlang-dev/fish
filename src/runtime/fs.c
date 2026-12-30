@@ -288,7 +288,7 @@ int64_t fsh_rt_fd_open(const char *path, int64_t flags, int64_t mode) {
 
 // readSync and writeSync: the count moved, or -errno; a position below 0 is the file's own.
 int64_t fsh_rt_fd_read(int64_t fd, uint8_t *at, int64_t length, int64_t position) {
-  if (FSH_VIRTUAL && fd >= FSH_SIM_FD_BASE) return fsh_sim_fs_read(fd, at, length, position);
+  if (FSH_VIRTUAL && (fd < 0 || fd >= FSH_SIM_FD_BASE)) return fsh_sim_fs_read(fd, at, length, position);
   ssize_t n;
   do n = position < 0 ? read((int)fd, at, (size_t)length) : pread((int)fd, at, (size_t)length, (off_t)position);
   while (n < 0 && errno == EINTR);
@@ -310,7 +310,7 @@ void fsh_rt_fd_append(int64_t fd, int64_t position, int64_t count, fsh_array *a)
 }
 
 int64_t fsh_rt_fd_write(int64_t fd, const uint8_t *at, int64_t length, int64_t position) {
-  if (FSH_VIRTUAL && fd >= FSH_SIM_FD_BASE) return fsh_sim_fs_write(fd, at, length, position);
+  if (FSH_VIRTUAL && (fd < 0 || fd >= FSH_SIM_FD_BASE)) return fsh_sim_fs_write(fd, at, length, position);
   ssize_t n;
   do n = position < 0 ? write((int)fd, at, (size_t)length) : pwrite((int)fd, at, (size_t)length, (off_t)position);
   while (n < 0 && errno == EINTR);
@@ -323,7 +323,7 @@ static double fsh_stat_ms(struct timespec t) {
 
 // Whether a descriptor's file keeps a position a read can leave where it was, as a pipe doesn't.
 int32_t fsh_rt_fd_seekable(int64_t fd) {
-  if (FSH_VIRTUAL && fd >= FSH_SIM_FD_BASE) return fsh_sim_fs_fd_seekable(fd);
+  if (FSH_VIRTUAL && (fd < 0 || fd >= FSH_SIM_FD_BASE)) return fsh_sim_fs_fd_seekable(fd);
   struct stat st;
   return fstat((int)fd, &st) == 0 && (S_ISREG(st.st_mode) || S_ISBLK(st.st_mode));
 }
@@ -356,7 +356,7 @@ static void fsh_stat_fill(const struct stat *st, int64_t *out, double *times) {
 
 // fstatSync: 0 with what Stats holds, or -errno.
 int64_t fsh_rt_fd_stat(int64_t fd, int64_t *out, double *times) {
-  if (FSH_VIRTUAL && fd >= FSH_SIM_FD_BASE) return fsh_sim_fs_fd_stat(fd, out, times);
+  if (FSH_VIRTUAL && (fd < 0 || fd >= FSH_SIM_FD_BASE)) return fsh_sim_fs_fd_stat(fd, out, times);
   struct stat st;
   if (fstat((int)fd, &st) != 0) return -errno;
   fsh_stat_fill(&st, out, times);
@@ -677,7 +677,7 @@ static int fsh_full_fsync(int fd) {
 // close's EINTR has still closed it, as libuv takes it. Which 5 is lockFileSync's flock, value
 // 1 for shared, 2 for exclusive and 3 to unlock, plus 4 not to wait; Windows and WASI have none.
 int64_t fsh_rt_fd_call(int64_t which, int64_t fd, int64_t value) {
-  if (FSH_VIRTUAL && fd >= FSH_SIM_FD_BASE) return fsh_sim_fs_fd_call(which, fd, value);
+  if (FSH_VIRTUAL && (fd < 0 || fd >= FSH_SIM_FD_BASE)) return fsh_sim_fs_fd_call(which, fd, value);
   int r;
   switch (which) {
     case 0: do r = ftruncate((int)fd, (off_t)value); while (r < 0 && errno == EINTR); break;
@@ -708,7 +708,7 @@ int64_t fsh_rt_fd_call(int64_t which, int64_t fd, int64_t value) {
 // range is in fsh_maps, so the fault handler turns a fault inside one into a panic; a fault
 // anywhere else gets the action that was there before, and repeats as it would have.
 #if defined(_WIN32) || defined(__wasi__)
-int64_t fsh_rt_mmap_map(int64_t fd, int64_t length) { return -ENOSYS; }
+int64_t fsh_rt_mmap_map(int64_t fd, int64_t length) { return FSH_VIRTUAL ? -ENOTSUP : -ENOSYS; }
 void fsh_rt_mmap_unmap(int64_t at, int64_t length) {}
 #else
 #include <sys/mman.h>
@@ -748,6 +748,7 @@ static void fsh_maps_start(void) {
 // The mapping's address, or -errno. A mapping past the table's room still works; a truncation
 // under it crashes with SIGBUS rather than panicking.
 int64_t fsh_rt_mmap_map(int64_t fd, int64_t length) {
+  if (FSH_VIRTUAL) return -ENOTSUP;
   pthread_once(&fsh_maps_once, fsh_maps_start);
   void *at = mmap(NULL, (size_t)length, PROT_READ, MAP_SHARED, (int)fd, 0);
   if (at == MAP_FAILED) return -errno;
@@ -800,7 +801,7 @@ fsh_fd *fsh_rt_fd_hold(int64_t fd) {
 int64_t fsh_rt_fd_move(fsh_fd **f, int64_t by, int64_t from) {
   pthread_mutex_lock(&(*f)->lock);
   int64_t raw = (*f)->fd;
-  if (FSH_VIRTUAL && raw >= FSH_SIM_FD_BASE) {
+  if (FSH_VIRTUAL && (raw < 0 || raw >= FSH_SIM_FD_BASE)) {
     int64_t at = fsh_sim_fs_fd_move(raw, by, from);
     pthread_mutex_unlock(&(*f)->lock);
     return at;
@@ -1212,6 +1213,7 @@ static int64_t fsh_watch_take(fsh_watch *w, uint8_t *out, int64_t size, int64_t 
 
 // The watcher for a path, or -errno: ENOENT for a missing one.
 int64_t fsh_rt_watch_open(const char *path, int64_t recursive) {
+  if (FSH_VIRTUAL) return -ENOTSUP;
   struct stat st;
   if (stat(path, &st) != 0) return -errno;
   fsh_watch *w = fsh_xcalloc(1, sizeof *w);

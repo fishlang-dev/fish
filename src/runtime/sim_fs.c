@@ -82,7 +82,8 @@ static void fsh_sim_fs_apply_fsync_delay(void) {
   int64_t hi = fsh_sim_fs_slow_fsync_max_ms < lo ? lo : fsh_sim_fs_slow_fsync_max_ms;
   int64_t delay = lo;
   if (hi > lo) {
-    delay = lo + (int64_t)(fsh_sim_next_u64(fsh_sim_fs_rng) % (uint64_t)(hi - lo + 1));
+    uint64_t span = (uint64_t)(hi - lo) + 1ULL;
+    delay = lo + (int64_t)(fsh_sim_next_u64(fsh_sim_fs_rng) % span);
   }
   if (delay > 0) fsh_rt_sim_advance(delay);
 }
@@ -157,6 +158,7 @@ static void fsh_sim_dir_remove_idx(fsh_sim_inode *dir, int64_t idx) {
   free(dir->entries[idx].name);
   dir->entries[idx] = dir->entries[--dir->entry_count];
   if (child->kind == FSH_SIM_INODE_DIR) {
+    child->parent = NULL;
     if (dir->nlink > 0) dir->nlink--;
     if (child->nlink > 0) child->nlink--;
   }
@@ -383,8 +385,9 @@ static int fsh_sim_fs_is_ancestor(const fsh_sim_inode *anc, const fsh_sim_inode 
 }
 
 static fsh_sim_fd *fsh_sim_fd_get(int64_t fd) {
+  if (fd < FSH_SIM_FD_BASE) return NULL;
   int64_t slot = fd - FSH_SIM_FD_BASE;
-  if (slot < 0 || slot >= fsh_sim_fs_fd_cap) return NULL;
+  if (slot >= fsh_sim_fs_fd_cap) return NULL;
   if (!fsh_sim_fs_fds[slot].used) return NULL;
   return &fsh_sim_fs_fds[slot];
 }
@@ -718,12 +721,16 @@ static int64_t fsh_sim_fs_write(int64_t fd, const uint8_t *at, int64_t length, i
 
   int64_t pos = (f->flags & O_APPEND) ? f->inode->size : (position < 0 ? f->offset : position);
   if (pos < 0) return -EINVAL;
-  int64_t new_size = pos + to_write > f->inode->size ? pos + to_write : f->inode->size;
+  if (pos > INT64_MAX - to_write) return -EFBIG;
+  int64_t end = pos + to_write;
+  int64_t new_size = end > f->inode->size ? end : f->inode->size;
   int64_t delta = new_size - f->inode->size;
 
-  if (fsh_sim_fs_disk_limit >= 0 && fsh_sim_fs_total_bytes + delta > fsh_sim_fs_disk_limit) {
+  if (fsh_sim_fs_disk_limit >= 0 && delta > fsh_sim_fs_disk_limit - fsh_sim_fs_total_bytes) {
     int64_t room = fsh_sim_fs_disk_limit - fsh_sim_fs_total_bytes;
-    int64_t max_end = f->inode->size + (room > 0 ? room : 0);
+    int64_t max_end = room > 0 && f->inode->size <= INT64_MAX - room
+      ? f->inode->size + room
+      : (room > 0 ? INT64_MAX : f->inode->size);
     if (pos >= max_end) return -ENOSPC;
     int64_t fit = max_end - pos;
     if (fit <= 0) return -ENOSPC;
@@ -734,7 +741,13 @@ static int64_t fsh_sim_fs_write(int64_t fd, const uint8_t *at, int64_t length, i
 
   if (new_size > f->inode->cap) {
     int64_t cap = f->inode->cap ? f->inode->cap : 64;
-    while (cap < new_size) cap *= 2;
+    while (cap < new_size) {
+      if (cap > INT64_MAX / 2) {
+        cap = new_size;
+        break;
+      }
+      cap *= 2;
+    }
     f->inode->data = fsh_xrealloc(f->inode->data, (size_t)cap);
     f->inode->cap = cap;
   }
@@ -775,10 +788,16 @@ static int64_t fsh_sim_fs_fd_call(int64_t which, int64_t fd, int64_t value) {
       if (value > node->size) {
         if (fsh_sim_fs_disk_full) return -ENOSPC;
         int64_t delta = value - node->size;
-        if (fsh_sim_fs_disk_limit >= 0 && fsh_sim_fs_total_bytes + delta > fsh_sim_fs_disk_limit) return -ENOSPC;
+        if (fsh_sim_fs_disk_limit >= 0 && delta > fsh_sim_fs_disk_limit - fsh_sim_fs_total_bytes) return -ENOSPC;
         if (value > node->cap) {
           int64_t cap = node->cap ? node->cap : 64;
-          while (cap < value) cap *= 2;
+          while (cap < value) {
+            if (cap > INT64_MAX / 2) {
+              cap = value;
+              break;
+            }
+            cap *= 2;
+          }
           node->data = fsh_xrealloc(node->data, (size_t)cap);
           node->cap = cap;
         }
@@ -871,7 +890,7 @@ static int64_t fsh_sim_fs_fd_move(int64_t fd, int64_t by, int64_t from) {
   int64_t at = f->offset;
   if (from >= 0 && at != from) return -2;
   if (by != 0) {
-    if (at + by < 0) return -1;
+    if (by > 0 ? at > INT64_MAX - by : by < -at) return -1;
     at += by;
     f->offset = at;
   }
