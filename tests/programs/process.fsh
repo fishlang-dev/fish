@@ -229,9 +229,9 @@ async function main(): Promise<void> {
   process.stdout.write("done\n");
 }
 // case: process_stdout_unsupported
-// error: 'process.stdout.columns' isn't supported yet; Fish's streams have 'write(chunk)' and 'isTTY'
+// error: 'process.stdout.cork' isn't supported yet; Fish's streams have 'write(chunk)', 'isTTY', 'fd', 'columns', 'rows', 'getColorDepth', 'hasColors', 'getWindowSize', 'clearLine', 'clearScreenDown', 'cursorTo' and 'moveCursor'
 function main() {
-  const width = process.stdout.columns;
+  process.stdout.cork();
 }
 // case: process_stream_is_tty
 // expect: false

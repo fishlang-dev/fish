@@ -4461,7 +4461,17 @@ class Spaces implements Scoping {
         object.kind === "member" &&
         (object.name === "stdout" || object.name === "stderr") &&
         n.name !== "write" &&
-        n.name !== "isTTY"
+        n.name !== "isTTY" &&
+        n.name !== "fd" &&
+        n.name !== "columns" &&
+        n.name !== "rows" &&
+        n.name !== "getColorDepth" &&
+        n.name !== "hasColors" &&
+        n.name !== "getWindowSize" &&
+        n.name !== "clearLine" &&
+        n.name !== "clearScreenDown" &&
+        n.name !== "cursorTo" &&
+        n.name !== "moveCursor"
       ) {
         const owner: Ref<Expr> = object.object;
         const name =

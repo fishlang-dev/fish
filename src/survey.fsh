@@ -872,7 +872,7 @@ const BUILTINS = new Map<string, Equivalent>([
   [
     "process",
     STD(
-      "std:process, for argv, env, exit, nextTick, platform, arch, execPath, cwd, chdir, pid, hrtime, on, once, kill, signals, stdout.write, stderr.write and their isTTY",
+      "std:process, for argv, env, exit, nextTick, platform, arch, execPath, cwd, chdir, pid, hrtime, on, once, kill, signals, stdout and stderr write, isTTY, columns, rows, getColorDepth, hasColors, getWindowSize and cursor control",
     ),
   ],
   [
@@ -887,7 +887,7 @@ const BUILTINS = new Map<string, Equivalent>([
       "std:async_hooks, for AsyncLocalStorage, AsyncResource, executionAsyncId and triggerAsyncId",
     ),
   ],
-  ["tty", PLANNED("Terminal detection and styled text")],
+  ["tty", STD("std:tty, for isatty, WriteStream and ReadStream")],
   ["cluster", REWRITE("one process, as the runtime uses every core")],
   ["util.promisify", REWRITE("awaitable std calls, or new Promise")],
   ["v8.serialize", REWRITE("@derive(Json) with JSON.stringify")],
@@ -2054,7 +2054,18 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
 function memberRules(e: Ref<Extract<Expr, { kind: "member" }>>, s: Mut<Scan>) {
   const object: Ref<Expr> = e.object;
   if (
-    (e.name === "write" || e.name === "isTTY") &&
+    (e.name === "write" ||
+      e.name === "isTTY" ||
+      e.name === "fd" ||
+      e.name === "columns" ||
+      e.name === "rows" ||
+      e.name === "getColorDepth" ||
+      e.name === "hasColors" ||
+      e.name === "getWindowSize" ||
+      e.name === "clearLine" ||
+      e.name === "clearScreenDown" ||
+      e.name === "cursorTo" ||
+      e.name === "moveCursor") &&
     object.kind === "member" &&
     named(object.object, "process") &&
     STREAMS.includes(object.name)

@@ -119,8 +119,15 @@ const MEMBERS = new Map<string, Row[]>([
       [["spawn"], "openExternal"],
       [
         [],
-        "OpenError ProgressBar PromptError RawMode Spinner appDirs appDirsFor confirm displayWidth formatTable input keys parseKeys password printTable rawMode select",
+        "OpenError ProgressBar PromptError RawMode Spinner appDirs appDirsFor confirm displayWidth formatTable input keys parseKeys password printTable rawMode select terminalSize",
       ],
+    ],
+  ],
+  [
+    "tty",
+    [
+      [["fs", "net"], "WriteStream"],
+      [[], "isatty ReadStream"],
     ],
   ],
   // loadEnv and liveEnv read the working directory's .env file.
