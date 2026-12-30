@@ -444,12 +444,167 @@ test(
       fishcIn(here, ["new", "other", "--template", "web"]),
       2,
       "",
-      "fishc new: there is no template 'web'; the templates are api\n",
+      "fishc new: there is no template 'web'; the templates are api, cli, worker, lib\n",
       "an unknown template",
     );
     assert(
       !existsSync(join(here, "other")),
       "an unknown template made a directory",
+    );
+    removed(root);
+  },
+  { timeout: 300_000 },
+);
+
+test(
+  "fishc new --template cli makes a parseArgs CLI package that builds, runs and passes its tests",
+  () => {
+    const root = scratch("fish-cli-");
+    const here = dir(root, "templates");
+    ran(
+      fishcIn(here, ["new", "greeter", "--template", "cli"]),
+      0,
+      "created the package 'greeter' in greeter/\n",
+      "",
+      "fishc new --template cli",
+    );
+    const p = join(here, "greeter");
+    for (const f of [
+      "fish.toml",
+      "README.md",
+      "src/main.fsh",
+      "src/format.fsh",
+      "tests/cli.fsh",
+    ]) {
+      assert(existsSync(join(p, f)), `no ${f}`);
+    }
+    assert(
+      read(join(p, "README.md")).startsWith("# greeter\n"),
+      "the README's name",
+    );
+    same(read(join(p, ".gitignore")), "/target\n", "the .gitignore");
+    const built = fishcIn(p, ["build"]);
+    assert(built.code === 0, `the build failed: ${built.err}`);
+    const bin = join(p, "target", "debug", "greeter");
+    const help = spawnSync(bin, ["--help"], { cwd: p });
+    assert(
+      help.status === 0 &&
+        text(help.stdout).includes("--name <text>") &&
+        text(help.stdout).includes("--shout"),
+      `--help failed: ${text(help.stdout)}${text(help.stderr)}`,
+    );
+    const greeted = spawnSync(
+      bin,
+      ["--name", "Fish", "--count", "2", "--shout", "aboard"],
+      { cwd: p },
+    );
+    assert(
+      greeted.status === 0 &&
+        text(greeted.stdout) === "HELLO, FISH! ABOARD\nHELLO, FISH! ABOARD\n",
+      `cli run failed: ${text(greeted.stdout)}${text(greeted.stderr)}`,
+    );
+    const tested = fishcIn(p, ["test"]);
+    assert(
+      tested.code === 0 && tested.out.includes("2 passed, 0 failed"),
+      `the tests: ${tested.out}${tested.err}`,
+    );
+    removed(root);
+  },
+  { timeout: 300_000 },
+);
+
+test(
+  "fishc new --template worker makes a spawnWorker package that builds, runs and passes its tests",
+  () => {
+    const root = scratch("fish-cli-");
+    const here = dir(root, "templates");
+    ran(
+      fishcIn(here, ["new", "jobs", "--template", "worker"]),
+      0,
+      "created the package 'jobs' in jobs/\n",
+      "",
+      "fishc new --template worker",
+    );
+    const p = join(here, "jobs");
+    for (const f of [
+      "fish.toml",
+      "README.md",
+      "src/main.fsh",
+      "src/job.fsh",
+      "tests/worker.fsh",
+    ]) {
+      assert(existsSync(join(p, f)), `no ${f}`);
+    }
+    assert(
+      read(join(p, "README.md")).startsWith("# jobs\n"),
+      "the README's name",
+    );
+    same(read(join(p, ".gitignore")), "/target\n", "the .gitignore");
+    const built = fishcIn(p, ["build"]);
+    assert(built.code === 0, `the build failed: ${built.err}`);
+    const bin = join(p, "target", "debug", "jobs");
+    const exec = spawnSync(bin, [], { cwd: p });
+    assert(
+      exec.status === 0 &&
+        text(exec.stdout).includes("job 1: 3 words, 15 bytes") &&
+        text(exec.stdout).includes("job 2: 6 words, 34 bytes"),
+      `worker run failed: ${text(exec.stdout)}${text(exec.stderr)}`,
+    );
+    const tested = fishcIn(p, ["test"]);
+    assert(
+      tested.code === 0 && tested.out.includes("2 passed, 0 failed"),
+      `the tests: ${tested.out}${tested.err}`,
+    );
+    removed(root);
+  },
+  { timeout: 300_000 },
+);
+
+test(
+  "fishc new --template lib makes a library package with tests and bench() blocks",
+  () => {
+    const root = scratch("fish-cli-");
+    const here = dir(root, "templates");
+    ran(
+      fishcIn(here, ["new", "mathkit", "--template", "lib"]),
+      0,
+      "created the library package 'mathkit' in mathkit/\n",
+      "",
+      "fishc new --template lib",
+    );
+    const p = join(here, "mathkit");
+    for (const f of [
+      "fish.toml",
+      "README.md",
+      "src/lib.fsh",
+      "tests/lib.fsh",
+      "benches/lib.fsh",
+    ]) {
+      assert(existsSync(join(p, f)), `no ${f}`);
+    }
+    assert(!existsSync(join(p, "src", "main.fsh")), "a library got a main.fsh");
+    assert(
+      read(join(p, "README.md")).startsWith("# mathkit\n"),
+      "the README's name",
+    );
+    assert(
+      read(join(p, "fish.toml")).includes(`lib = "src/lib.fsh"`),
+      "the manifest's lib field",
+    );
+    same(read(join(p, ".gitignore")), "/target\n", "the .gitignore");
+    const built = fishcIn(p, ["build", "src/lib.fsh", "--lib"]);
+    assert(built.code === 0, `the library build failed: ${built.err}`);
+    const tested = fishcIn(p, ["test"]);
+    assert(
+      tested.code === 0 && tested.out.includes("3 passed, 0 failed"),
+      `the tests: ${tested.out}${tested.err}`,
+    );
+    const listed = fishcIn(p, ["bench", "--list"]);
+    assert(
+      listed.code === 0 &&
+        listed.out.includes("benches/lib.fsh > gcd 1071 and 462") &&
+        listed.out.includes("benches/lib.fsh > sumTo 1000"),
+      `bench --list failed: ${listed.out}${listed.err}`,
     );
     removed(root);
   },

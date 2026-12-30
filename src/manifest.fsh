@@ -1660,11 +1660,12 @@ export function inManifest(
 }
 
 // What a template adds to a new package: its files, the manifest's tables between [package] and
-// [dependencies], and its `.gitignore`.
+// [dependencies], its `.gitignore`, and whether it is a library package.
 export type PackageTemplate = {
   files: { path: string; text: string }[];
   manifest: string;
   ignore: string;
+  lib?: boolean;
 };
 
 // A new package named `name` in `dir`: its manifest, with `notes` under its [dependencies], and
