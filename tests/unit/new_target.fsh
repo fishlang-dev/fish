@@ -442,4 +442,96 @@ function main() {
 `,
     "compared with a class or read for its 'name'",
   );
+
+  expectError(
+    "function_expr_in_ctor",
+    `
+class A {
+  ok: boolean;
+  constructor() {
+    const fn = function () {
+      return new.target === A;
+    };
+    this.ok = fn();
+  }
+}
+function main() {
+  const a = new A();
+  print(a.ok);
+}
+`,
+    "inside a class constructor",
+  );
+
+  expectError(
+    "arrow_inside_function_expr_in_ctor",
+    `
+class A {
+  who: string;
+  constructor() {
+    const fn = function () {
+      const inner = () => new.target.name;
+      return inner();
+    };
+    this.who = fn();
+  }
+}
+function main() {
+  const a = new A();
+  print(a.who);
+}
+`,
+    "inside a class constructor",
+  );
+
+  expectError(
+    "nested_function_decl_in_ctor",
+    `
+class A {
+  ok: boolean;
+  constructor() {
+    function f(): boolean {
+      return new.target === A;
+    }
+    this.ok = f();
+  }
+}
+function main() {
+  const a = new A();
+  print(a.ok);
+}
+`,
+    "inside a class constructor",
+  );
+
+  expectError(
+    "static_method",
+    `
+class A {
+  static check(): boolean {
+    return new.target === A;
+  }
+}
+function main() {
+  print(A.check());
+}
+`,
+    "inside a class constructor",
+  );
+
+  expectError(
+    "getter",
+    `
+class A {
+  get label(): string {
+    return new.target.name;
+  }
+}
+function main() {
+  const a = new A();
+  print(a.label);
+}
+`,
+    "inside a class constructor",
+  );
 });
