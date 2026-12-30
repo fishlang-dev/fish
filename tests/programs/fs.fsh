@@ -22,10 +22,10 @@ async function main(): Promise<void> {
   }
 }
 // case: fs_unknown_member
-// error: 'std:fs/promises' has no export named 'opendir'
+// error: 'std:fs/promises' has no export named 'statfs'
 import * as fs from "node:fs/promises";
 async function main(): Promise<void> {
-  fs.opendir(".");
+  fs.statfs(".");
 }
 // case: fs_encoding_shadowed
 // expect: x:utf8

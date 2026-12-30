@@ -4721,14 +4721,19 @@ class Encodings implements Scoping {
     if (at >= n.args.length) return false;
     const given: Ref<Expr> = n.args[at]!;
     const options = typeof role === "number";
+    const readWithOptions =
+      role === "read" &&
+      given.kind === "object" &&
+      target.name === "readFile";
     if (
-      options &&
+      (options || readWithOptions) &&
       (given.kind !== "object" || !given.props.some((p) => isEncoding(p)))
     )
       return false;
     let found: { name: string | null } | undefined = undefined;
     if (given.kind === "string" && !options) found = { name: given.value };
-    else if (given.kind === "object") found = encodingOf(given, options);
+    else if (given.kind === "object")
+      found = encodingOf(given, options || readWithOptions);
     if (found === undefined) {
       if (this.failure === undefined)
         this.failure = catalogued(
@@ -4742,7 +4747,7 @@ class Encodings implements Scoping {
     }
     let encoding = found.name;
     // Node's "buffer" asks for bytes, what no encoding gives.
-    if (options && encoding === "buffer") encoding = null;
+    if ((options || readWithOptions) && encoding === "buffer") encoding = null;
     if (encoding !== null && !/^utf-?8$/i.test(encoding)) {
       if (this.failure === undefined)
         this.failure = catalogued(
@@ -4754,7 +4759,7 @@ class Encodings implements Scoping {
         );
       return false;
     }
-    if (options) this.edits.unencoded.add(given.id);
+    if (options || readWithOptions) this.edits.unencoded.add(given.id);
     else this.edits.dropped.set(n.id, at);
     if (role === "write" || encoding === null) return false;
     const alias = `${callee.name}:text`;
@@ -5082,11 +5087,7 @@ function fatalDecoders(body: Mut<Stmt[]>): void {
 const ENCODED = new Map<string, Map<string, "read" | "write" | usize>>([
   [
     "std:fs/promises",
-    new Map<string, "read" | "write" | usize>([
-      ["readFile", "read"],
-      ["writeFile", "write"],
-      ["appendFile", "write"],
-    ]),
+    new Map<string, "read" | "write" | usize>([["readFile", "read"]]),
   ],
   [
     "std:fs",
