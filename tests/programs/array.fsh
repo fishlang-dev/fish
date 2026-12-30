@@ -2016,3 +2016,22 @@ function main(): void {
   const b: i64 = 99;
   console.log(hasIt(xs, a), hasIt(xs, b), findIt(xs, a));
 }
+
+// case: const_list_shared_reads
+// Repeated reads of top-level constant lists preserve their elements across mutations of copies.
+// expect: 3 alpha,beta,gamma
+// expect: 4 alpha,beta,gamma,delta
+// expect: 3 alpha,beta,gamma
+const WORDS = ["alpha", "beta", "gamma"];
+
+function pick(): string {
+  return `${WORDS.length} ${WORDS.join(",")}`;
+}
+
+function main(): void {
+  console.log(pick());
+  let copy = WORDS.clone();
+  copy.push("delta");
+  console.log(copy.length, copy.join(","));
+  console.log(pick());
+}

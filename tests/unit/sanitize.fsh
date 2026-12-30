@@ -17,6 +17,7 @@ import {
   resolveTarget,
   sanitizedTarget,
   staticTarget,
+  vendoredFlags,
   type Target,
 } from "../../src/target.fsh";
 import {
@@ -1236,3 +1237,25 @@ async function main(): Promise<void> {
   },
   { timeout: 120_000 },
 );
+
+test("vendored C flags disable UBSan when undefined sanitizer is active", () => {
+  const withUbsan = vendoredFlags([
+    "-fsanitize=undefined",
+    "-fno-omit-frame-pointer",
+  ]);
+  same(
+    withUbsan.join(" "),
+    "-fsanitize=undefined -fno-omit-frame-pointer -fno-sanitize=undefined",
+    "UBSan vendored flags",
+  );
+  const withAsan = vendoredFlags([
+    "-fsanitize=address",
+    "-fno-omit-frame-pointer",
+  ]);
+  same(
+    withAsan.join(" "),
+    "-fsanitize=address -fno-omit-frame-pointer",
+    "ASan vendored flags",
+  );
+  same(vendoredFlags([]).join(" "), "", "empty vendored flags");
+});
