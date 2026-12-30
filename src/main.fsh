@@ -302,6 +302,11 @@ import {
   showWorkflow,
 } from "./durable_cli.fsh";
 import {
+  extractI18nCatalogs,
+  formatExtractJson,
+  formatExtractText,
+} from "./i18n.fsh";
+import {
   commandNamed,
   completionScript,
   flagSuggestion,
@@ -11751,6 +11756,27 @@ async function main(): Promise<void> {
       process.exit(0);
     }
     fail(usageOf("durable"));
+  }
+  if (command === "i18n") {
+    if (positionals.length < 2 || positionals.length > 3) fail(usageOf("i18n"));
+    const sub = positionals[1]!;
+    if (
+      sub !== "extract" ||
+      flags.some((k) => k !== "panic" && k !== "dry-run" && k !== "json")
+    )
+      fail(usageOf("i18n"));
+    const target = positionals.length === 3 ? positionals[2] : undefined;
+    try {
+      const res = extractI18nCatalogs(target, values["dry-run"] === true);
+      console.log(
+        values.json === true
+          ? formatExtractJson(res)
+          : formatExtractText(res),
+      );
+    } catch (e) {
+      fail(`fishc i18n extract: ${e.message}`);
+    }
+    process.exit(0);
   }
   if (command === "site") {
     const sub = positionals.length > 1 ? positionals[1] : "";
