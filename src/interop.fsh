@@ -5757,8 +5757,9 @@ export class Interop<C extends Context> {
       );
   }
 
-  // A call given a callback that throws throws a JsError: JS gets the callback's error as an
-  // exception, and one it lets out of the call comes back as the call's.
+  // A call given a callback that throws raises each callback's error types alongside JsError:
+  // a Fish error escaping JS comes back as its original type, while any other JS exception is a
+  // JsError.
   /** @throws {CompileError} */
   jsThrown(
     this: Mut<this>,
@@ -5766,17 +5767,20 @@ export class Interop<C extends Context> {
     args: Ref<Expr[]>,
     what: string,
   ): void {
+    let thrown: Type[] = [];
     for (const a of args) {
       if (!this.ctx.tables().jsThrowing.has(a)) continue;
       const r = recOf(this.typing(), this.ctx.held().types.get(a));
       if (
         (r?.kind === "closure" || r?.kind === "function") &&
         r.throws !== undefined
-      ) {
-        this.ctx.raise(e, this.typing().jsErrorType()!, what);
-        return;
-      }
+      )
+        thrown.push(r.throws!);
     }
+    if (thrown.length === 0) return;
+    thrown.push(this.typing().jsErrorType()!);
+    const combined = this.ctx.tables().typing.unionType(thrown);
+    this.ctx.raise(e, combined, what);
   }
 
   // An argument given to a JS declaration's parameter.

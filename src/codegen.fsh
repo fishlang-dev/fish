@@ -467,6 +467,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   elementDrops: TypeMap<Type, string>;
   callbacks: Map<string, string>;
   settlers: Map<string, [string, string]>;
+  jsErrorTags: Map<string, string>;
+  jsErrorDrops: Map<string, string>;
   jsSite: Span | undefined;
   jsDeclared: string | undefined;
   vtables: Map<string, string>;
@@ -737,6 +739,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.callbacks = new Map<string, string>();
 
     this.settlers = new Map<string, [string, string]>();
+    this.jsErrorTags = new Map<string, string>();
+    this.jsErrorDrops = new Map<string, string>();
 
     // Where a value going to JS is given, for a callback's panics to name.
 

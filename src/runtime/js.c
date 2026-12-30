@@ -4,10 +4,41 @@
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "quickjs.h"
 
+typedef void (*fsh_js_error_drop)(void *data);
+
+typedef struct fsh_js_carried {
+  const void *tag;
+  void *data;
+  fsh_js_error_drop drop;
+  struct fsh_js_carried *prev, *next;
+} fsh_js_carried;
+
 typedef struct {
   int64_t count;
   JSValue value;
+  fsh_js_carried *carried;
 } fsh_js;
+
+static JSClassID fsh_js_carried_class = 0;
+static JSAtom fsh_js_carried_atom = JS_ATOM_NULL;
+static fsh_js_carried *fsh_js_carried_head = NULL;
+
+typedef struct {
+  JSValue js_val;
+  fsh_js_carried *carried;
+} fsh_js_prim_carried;
+
+static _Thread_local fsh_js_prim_carried fsh_js_prim = { JS_UNDEFINED, NULL };
+
+static void fsh_js_carried_drop_node(fsh_js_carried *c) {
+  if (!c) return;
+  if (c->data) {
+    if (c->drop) c->drop(c->data);
+    fsh_rt_free(c->data);
+    c->data = NULL;
+  }
+  fsh_rt_free(c);
+}
 
 // 0, or the token of the thread inside the engine.
 static int32_t fsh_js_lock = 0;
@@ -71,6 +102,10 @@ static JSContext *fsh_js_enter(void) {
     fsh_js_deferred_count = fsh_js_deferred_room = 0;
     pthread_mutex_unlock(&fsh_js_deferred_lock);
     for (int64_t i = 0; i < count; i++) {
+      if (taken[i]->carried) {
+        fsh_js_carried_drop_node(taken[i]->carried);
+        taken[i]->carried = NULL;
+      }
       JS_FreeValueRT(fsh_js_runtime, taken[i]->value);
       fsh_rt_free(taken[i]);
     }
@@ -101,6 +136,7 @@ static fsh_js *fsh_js_box(JSValue value) {
   fsh_js *b = fsh_rt_alloc(sizeof(fsh_js));
   b->count = 1;
   b->value = value;
+  b->carried = NULL;
   return b;
 }
 
@@ -108,6 +144,10 @@ static fsh_js *fsh_js_box(JSValue value) {
 // is torn down at exit lets go of what it holds after the context is gone.
 void fsh_rt_js_release(fsh_js *b) {
   if (!b || __atomic_sub_fetch(&b->count, 1, __ATOMIC_ACQ_REL) > 0) return;
+  if (b->carried) {
+    fsh_js_carried_drop_node(b->carried);
+    b->carried = NULL;
+  }
   // Under a Fish lock, waiting for the engine could wait forever, so the value waits instead.
   if (fsh_locks_held > 0 && fsh_js_mine == 0) {
     pthread_mutex_lock(&fsh_js_deferred_lock);
@@ -132,6 +172,10 @@ void fsh_rt_js_release(fsh_js *b) {
 // The same, inside the engine.
 static void fsh_js_drop(JSContext *cx, fsh_js *b) {
   if (__atomic_sub_fetch(&b->count, 1, __ATOMIC_ACQ_REL) > 0) return;
+  if (b->carried) {
+    fsh_js_carried_drop_node(b->carried);
+    b->carried = NULL;
+  }
   JS_FreeValueRT(fsh_js_runtime, b->value);
   fsh_rt_free(b);
 }
@@ -477,6 +521,9 @@ static fsh_js *fsh_js_call(fsh_js *fn, fsh_js *self, int64_t argc, fsh_js **argv
   fsh_js_drop(cx, fn);
   JSValue me = self ? JS_DupValue(cx, self->value) : JS_UNDEFINED;
   if (self) fsh_js_drop(cx, self);
+  fsh_js_prim_carried saved_prim = fsh_js_prim;
+  fsh_js_prim.js_val = JS_UNDEFINED;
+  fsh_js_prim.carried = NULL;
   JSValue result = JS_Call(cx, f, me, (int)argc, args);
   JS_FreeValue(cx, f);
   JS_FreeValue(cx, me);
@@ -490,11 +537,38 @@ static fsh_js *fsh_js_call(fsh_js *fn, fsh_js *self, int64_t argc, fsh_js **argv
     }
   }
   if (JS_IsException(result)) {
-    if (!thrown) fsh_js_throw(cx, where);
-    *thrown = fsh_js_box(JS_GetException(cx));
+    if (!thrown) {
+      if (fsh_js_prim.carried) {
+        fsh_js_carried_drop_node(fsh_js_prim.carried);
+        fsh_js_prim.carried = NULL;
+      }
+      JS_FreeValue(cx, fsh_js_prim.js_val);
+      fsh_js_prim = saved_prim;
+      fsh_js_throw(cx, where);
+    }
+    JSValue exc = JS_GetException(cx);
+    fsh_js *err_box = fsh_js_box(exc);
+    if (fsh_js_prim.carried) {
+      if (JS_IsSameValue(cx, exc, fsh_js_prim.js_val)) {
+        err_box->carried = fsh_js_prim.carried;
+        fsh_js_prim.carried = NULL;
+      } else {
+        fsh_js_carried_drop_node(fsh_js_prim.carried);
+        fsh_js_prim.carried = NULL;
+      }
+    }
+    JS_FreeValue(cx, fsh_js_prim.js_val);
+    fsh_js_prim = saved_prim;
+    *thrown = err_box;
     fsh_js_leave();
     return NULL;
   }
+  if (fsh_js_prim.carried) {
+    fsh_js_carried_drop_node(fsh_js_prim.carried);
+    fsh_js_prim.carried = NULL;
+  }
+  JS_FreeValue(cx, fsh_js_prim.js_val);
+  fsh_js_prim = saved_prim;
   fsh_js_leave();
   return fsh_js_box(result);
 }
@@ -525,16 +599,38 @@ static fsh_js *fsh_js_try_call(JSContext *cx, JSValue f, JSValue me, int64_t arg
     args[i] = JS_DupValue(cx, argv[i]->value);
     fsh_js_drop(cx, argv[i]);
   }
+  fsh_js_prim_carried saved_prim = fsh_js_prim;
+  fsh_js_prim.js_val = JS_UNDEFINED;
+  fsh_js_prim.carried = NULL;
   JSValue result = JS_IsException(f) ? JS_EXCEPTION : JS_Call(cx, f, me, (int)argc, args);
   JS_FreeValue(cx, f);
   JS_FreeValue(cx, me);
   for (int64_t i = 0; i < argc; i++) JS_FreeValue(cx, args[i]);
   if (args != small) free(args);
   if (JS_IsException(result)) {
-    *thrown = fsh_js_box(JS_GetException(cx));
+    JSValue exc = JS_GetException(cx);
+    fsh_js *err_box = fsh_js_box(exc);
+    if (fsh_js_prim.carried) {
+      if (JS_IsSameValue(cx, exc, fsh_js_prim.js_val)) {
+        err_box->carried = fsh_js_prim.carried;
+        fsh_js_prim.carried = NULL;
+      } else {
+        fsh_js_carried_drop_node(fsh_js_prim.carried);
+        fsh_js_prim.carried = NULL;
+      }
+    }
+    JS_FreeValue(cx, fsh_js_prim.js_val);
+    fsh_js_prim = saved_prim;
+    *thrown = err_box;
     fsh_js_leave();
     return NULL;
   }
+  if (fsh_js_prim.carried) {
+    fsh_js_carried_drop_node(fsh_js_prim.carried);
+    fsh_js_prim.carried = NULL;
+  }
+  JS_FreeValue(cx, fsh_js_prim.js_val);
+  fsh_js_prim = saved_prim;
   JSContext *ran;
   for (int done; (done = JS_ExecutePendingJob(fsh_js_runtime, &ran)) != 0;) {
     if (done < 0) {
@@ -951,6 +1047,86 @@ fsh_js *fsh_rt_js_error(fsh_str *name, fsh_str *message) {
   return fsh_js_box(error);
 }
 
+static void fsh_js_carried_finalize(JSRuntime *rt, JSValueConst val) {
+  (void)rt;
+  fsh_js_carried *c = JS_GetOpaque(val, fsh_js_carried_class);
+  if (!c) return;
+  JS_SetOpaque(val, NULL);
+  if (c->data) {
+    if (c->drop) c->drop(c->data);
+    fsh_rt_free(c->data);
+    c->data = NULL;
+  }
+  if (fsh_js_tearing) return;
+  if (c->prev) c->prev->next = c->next;
+  else fsh_js_carried_head = c->next;
+  if (c->next) c->next->prev = c->prev;
+  fsh_rt_free(c);
+}
+
+// Attaches a heap-boxed Fish error to the JS exception value so Fish can recover its original type
+// if the exception escapes JS, and the GC finalizer drops it if JS catches and discards it.
+void fsh_rt_js_attach_error(fsh_js *b, const void *tag, void *data, fsh_js_error_drop drop) {
+  if (!b) return;
+  fsh_js_carried *c = fsh_rt_alloc(sizeof(fsh_js_carried));
+  c->tag = tag;
+  c->data = data;
+  c->drop = drop;
+  c->prev = NULL;
+  c->next = NULL;
+  if (!JS_IsObject(b->value)) {
+    b->carried = c;
+    return;
+  }
+  JSContext *cx = fsh_js_enter();
+  JSValue holder = JS_NewObjectClass(cx, fsh_js_carried_class);
+  JS_SetOpaque(holder, c);
+  c->next = fsh_js_carried_head;
+  if (fsh_js_carried_head) fsh_js_carried_head->prev = c;
+  fsh_js_carried_head = c;
+  if (JS_DefinePropertyValue(cx, b->value, fsh_js_carried_atom, holder, 0) < 0) {
+    JS_FreeValue(cx, JS_GetException(cx));
+  }
+  fsh_js_leave();
+}
+
+// Takes ownership of a carried Fish error matching `tag` from `b`, returning its heap pointer or
+// NULL if `b` does not carry an error of that type.
+void *fsh_rt_js_take_error(fsh_js *b, const void *tag) {
+  if (!b) return NULL;
+  if (b->carried) {
+    fsh_js_carried *c = b->carried;
+    if (c->data && c->tag == tag) {
+      void *data = c->data;
+      c->data = NULL;
+      c->drop = NULL;
+      b->carried = NULL;
+      fsh_rt_free(c);
+      return data;
+    }
+    return NULL;
+  }
+  if (!JS_IsObject(b->value)) return NULL;
+  JSContext *cx = fsh_js_enter();
+  void *data = NULL;
+  if (fsh_js_carried_atom != JS_ATOM_NULL) {
+    JSValue holder = JS_GetProperty(cx, b->value, fsh_js_carried_atom);
+    if (JS_IsException(holder)) {
+      JS_FreeValue(cx, JS_GetException(cx));
+    } else {
+      fsh_js_carried *c = JS_GetOpaque(holder, fsh_js_carried_class);
+      if (c && c->data && c->tag == tag) {
+        data = c->data;
+        c->data = NULL;
+        c->drop = NULL;
+      }
+      JS_FreeValue(cx, holder);
+    }
+  }
+  fsh_js_leave();
+  return data;
+}
+
 // JS calling a Fish callback, with undefined for each parameter it left out.
 static JSValue fsh_js_called(JSContext *cx, JSValueConst self, int argc, JSValueConst *argv, int magic, void *opaque) {
   fsh_js_callback *c = opaque;
@@ -963,6 +1139,13 @@ static JSValue fsh_js_called(JSContext *cx, JSValueConst self, int argc, JSValue
     fsh_js *raised = fsh_js_raised;
     fsh_js_raised = NULL;
     JSValue thrown = JS_DupValue(cx, raised->value);
+    if (raised->carried) {
+      if (fsh_js_prim.carried) fsh_js_carried_drop_node(fsh_js_prim.carried);
+      JS_FreeValue(cx, fsh_js_prim.js_val);
+      fsh_js_prim.carried = raised->carried;
+      raised->carried = NULL;
+      fsh_js_prim.js_val = JS_DupValue(cx, thrown);
+    }
     fsh_js_drop(cx, raised);
     return JS_Throw(cx, thrown);
   }
@@ -1012,6 +1195,17 @@ static void fsh_js_end(void) {
     c->dropped = 1;
     c->run(c->data, c->table, -1, NULL);
   }
+  for (fsh_js_carried *c = fsh_js_carried_head; c; c = c->next) {
+    if (c->data) {
+      if (c->drop) c->drop(c->data);
+      fsh_rt_free(c->data);
+      c->data = NULL;
+    }
+  }
+  if (fsh_js_carried_atom != JS_ATOM_NULL) {
+    JS_FreeAtom(cx, fsh_js_carried_atom);
+    fsh_js_carried_atom = JS_ATOM_NULL;
+  }
   while (fsh_js_adopted_head) {
     fsh_js_adopted *next = fsh_js_adopted_head->next;
     JS_FreeValue(cx, fsh_js_adopted_head->promise);
@@ -1034,6 +1228,12 @@ static void fsh_js_end(void) {
     fsh_rt_free(fsh_js_callbacks);
     fsh_js_callbacks = next;
   }
+  while (fsh_js_carried_head) {
+    fsh_js_carried *next = fsh_js_carried_head->next;
+    fsh_rt_free(fsh_js_carried_head);
+    fsh_js_carried_head = next;
+  }
+  fsh_js_carried_class = 0;
   fsh_js_leave();
   free(fsh_js_deferred);
   fsh_js_deferred = NULL;
@@ -1240,6 +1440,17 @@ static JSValue fsh_host_file(JSContext *cx, JSValueConst self, int argc, JSValue
 }
 
 static void fsh_js_host(JSContext *cx) {
+  if (fsh_js_carried_class == 0) {
+    JS_NewClassID(fsh_js_runtime, &fsh_js_carried_class);
+    JSClassDef def = {
+      .class_name = "FishErrorCarrier",
+      .finalizer = fsh_js_carried_finalize,
+    };
+    JS_NewClass(fsh_js_runtime, fsh_js_carried_class, &def);
+  }
+  JSValue sym = JS_NewSymbol(cx, "fish.error", false);
+  fsh_js_carried_atom = JS_ValueToAtom(cx, sym);
+  JS_FreeValue(cx, sym);
   JSValue host = JS_NewObject(cx);
   JS_SetPropertyStr(cx, host, "readFile", JS_NewCFunctionMagic(cx, (JSCFunctionMagic *)fsh_host_file, "readFile", 2, JS_CFUNC_generic_magic, 0));
   JS_SetPropertyStr(cx, host, "writeFile", JS_NewCFunctionMagic(cx, (JSCFunctionMagic *)fsh_host_file, "writeFile", 2, JS_CFUNC_generic_magic, 1));
