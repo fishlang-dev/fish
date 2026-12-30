@@ -1474,13 +1474,61 @@ export class Builtins<C extends Context> {
     const at = { start: e.start, end: e.end };
     let elements: Elements = [];
     for (const f of fields) {
-      if (name === "keys") elements.push(this.fieldKey(f, at));
-      else if (name === "values") elements.push(this.fieldRead(o, f, at));
+      let item: Expr;
+      if (name === "keys") item = this.fieldKey(f, at);
+      else if (name === "values") item = this.fieldRead(o, f, at);
       else {
         const id = nextId(this.ctx.tables().ids);
         const key = this.fieldKey(f, at);
         const value = this.fieldRead(o, f, at);
-        elements.push({ id, kind: "array", elements: [key, value], ...at });
+        item = { id, kind: "array", elements: [key, value], ...at };
+      }
+      if (
+        f.optional !== undefined &&
+        f.optional !== "undefined" &&
+        !this.typing().holdsMut(f.type)
+      ) {
+        const cond: Expr = {
+          id: nextId(this.ctx.tables().ids),
+          kind: "binary",
+          op: "!==",
+          left: {
+            id: nextId(this.ctx.tables().ids),
+            kind: "member",
+            object: this.spannedCopy(o),
+            name: f.name,
+            optional: false,
+            ...at,
+          },
+          right: { id: nextId(this.ctx.tables().ids), kind: "null", ...at },
+          ...at,
+        };
+        const chosen: Expr = {
+          id: nextId(this.ctx.tables().ids),
+          kind: "conditional",
+          cond,
+          then: {
+            id: nextId(this.ctx.tables().ids),
+            kind: "array",
+            elements: [item],
+            ...at,
+          },
+          else: {
+            id: nextId(this.ctx.tables().ids),
+            kind: "array",
+            elements: [],
+            ...at,
+          },
+          ...at,
+        };
+        elements.push({
+          id: nextId(this.ctx.tables().ids),
+          kind: "spread",
+          value: chosen,
+          ...at,
+        });
+      } else {
+        elements.push(item);
       }
     }
     const array = this.ctx

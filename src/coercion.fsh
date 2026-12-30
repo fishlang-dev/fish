@@ -1492,6 +1492,27 @@ export class Coercion<C extends Context> {
     return type;
   }
 
+  // Whether any field of `from` can relay into the corresponding throwing callable field of `to`.
+  hasRelayingField(
+    this: Mut<this>,
+    from: ObjectType,
+    to: ObjectType,
+  ): boolean {
+    const fields = this.typing().rec(from).fields.slice();
+    for (const f of fields) {
+      const want = this.typing().field(to, f.name)?.type;
+      if (
+        want !== undefined &&
+        !this.ctx.tables().typing.fits(f.type, want) &&
+        typeof want !== "string" &&
+        kindOf(this.typing(), want) === "dyn" &&
+        this.relaying(f.type, want as DynType)
+      )
+        return true;
+    }
+    return false;
+  }
+
   /** @throws {CompileError} */
   private lentField(
     this: Mut<this>,
@@ -1502,12 +1523,23 @@ export class Coercion<C extends Context> {
   ): Field {
     const want = this.typing().field(to, f.name)?.type;
     const i = this.winner(e, f.name);
+    const relays =
+      want !== undefined &&
+      i !== undefined &&
+      e.props[i]!.kind === "property" &&
+      typeof want !== "string" &&
+      kindOf(this.typing(), want) === "dyn" &&
+      this.relaying(f.type, want as DynType);
     if (
       want === undefined ||
       i === undefined ||
       e.props[i]!.kind === "spread" ||
       this.ctx.tables().typing.fits(f.type, want) ||
-      !(this.typing().holdsRef(want) || this.readsAs(e.props[i]!, want))
+      !(
+        this.typing().holdsRef(want) ||
+        this.readsAs(e.props[i]!, want) ||
+        relays
+      )
     )
       return { ...f };
     this.lendProp(e.props[i]!, want, message);
@@ -1533,6 +1565,7 @@ export class Coercion<C extends Context> {
   ): void {
     if (p.kind === "property") {
       const t = this.ctx.held().types.get(p.value)!;
+      this.ctx.coercions().delete(p.value);
       this.ctx.coerce(p.value, t, want, message);
       return;
     }
