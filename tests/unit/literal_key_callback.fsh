@@ -199,6 +199,25 @@ test("unconstrained type parameter still widens string literal beside callback",
   );
 });
 
+test("interface-constrained type parameter still widens string literal beside callback", () => {
+  accepts(
+    "interface bound widens string literal to string",
+    `interface Any {}
+    function apply<T extends Any>(x: T, f: (v: T) => T): T {
+      return f(x);
+    }
+    function main() {
+      let out = apply("hi", (s) => {
+        let copy: string = s;
+        copy = "other";
+        return copy;
+      });
+      out = "changed";
+      console.log(out);
+    }`,
+  );
+});
+
 test("invalid literal key and mismatched callback usage are rejected cleanly", () => {
   rejects(
     "invalid key in generic class method",
@@ -246,5 +265,16 @@ test("invalid literal key and mismatched callback usage are rejected cleanly", (
       });
     }`,
     "E0502",
+  );
+  const narrowErr = checkSource(
+    `function take<T>(_x: T, _f: (v: T) => void): void {}
+    function main() {
+      const n: i64 = 1;
+      take(n, (_v: 1) => {});
+    }`,
+  );
+  assert(
+    narrowErr !== undefined,
+    "non-literal i64 variable with (v: 1) => void callback should be rejected",
   );
 });

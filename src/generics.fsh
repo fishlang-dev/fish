@@ -1438,6 +1438,7 @@ export class Instancing<H extends InstancingHost> {
           continue;
         }
         if (
+          undecidedNames.size > 0 &&
           holdsNode(
             { of: "typeNode", node: p.constraint },
             (x) =>
@@ -1460,6 +1461,14 @@ export class Instancing<H extends InstancingHost> {
           bound === undefined ||
           perInstanceStandIn(this.host.tables.typing, bound)
         ) {
+          scope.set(p.name, widened);
+          continue;
+        }
+        const trait =
+          typeof bound === "string"
+            ? undefined
+            : this.host.tables.typing.rec(bound);
+        if (trait !== undefined && trait.kind === "interface") {
           scope.set(p.name, widened);
           continue;
         }
@@ -1514,14 +1523,8 @@ export class Instancing<H extends InstancingHost> {
           scope.set(p.name, fielded);
           continue;
         }
-        const trait =
-          typeof bound === "string"
-            ? undefined
-            : this.host.tables.typing.rec(bound);
-        if (trait === undefined || trait.kind !== "interface") {
-          let members = this.host.members();
-          checkBound(lowered, bound, members, at);
-        }
+        let members = this.host.members();
+        checkBound(lowered, bound, members, at);
       }
     }
     const resolved = this.host.resolveIn(scope, written);
