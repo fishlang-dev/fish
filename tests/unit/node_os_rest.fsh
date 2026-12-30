@@ -210,6 +210,39 @@ test("getPriority() and setPriority() read, validate, and map errors", () => {
   }
   assert(rangeTwoArg, "setPriority(0, 25) throws RangeError");
 
+  // Out-of-range PIDs must throw RangeError rather than truncating to u32.
+  let getPidHigh = false;
+  try {
+    const _bad = getPriority(4294967296);
+  } catch (e) {
+    if (e instanceof RangeError) getPidHigh = true;
+  }
+  assert(getPidHigh, "getPriority(4294967296) throws RangeError");
+
+  let getPidLow = false;
+  try {
+    const _bad = getPriority(-2147483649);
+  } catch (e) {
+    if (e instanceof RangeError) getPidLow = true;
+  }
+  assert(getPidLow, "getPriority(-2147483649) throws RangeError");
+
+  let setPidHigh = false;
+  try {
+    setPriority(4294967296, 0);
+  } catch (e) {
+    if (e instanceof RangeError) setPidHigh = true;
+  }
+  assert(setPidHigh, "setPriority(4294967296, 0) throws RangeError");
+
+  let setPidLow = false;
+  try {
+    setPriority(-2147483649, 0);
+  } catch (e) {
+    if (e instanceof RangeError) setPidLow = true;
+  }
+  assert(setPidLow, "setPriority(-2147483649, 0) throws RangeError");
+
   // Non-existent PID throws IoError with ESRCH.
   let getCode = "";
   try {

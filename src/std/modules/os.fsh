@@ -277,10 +277,12 @@ function hexByte(b: u8): string {
 function readMacAddress(addr: Ptr<u8>, isDarwin: boolean): string | undefined {
   let offset: i64 = 0;
   if (isDarwin) {
-    // struct sockaddr_dl: sdl_nlen at 5, sdl_alen at 6, sdl_data at 8.
+    // struct sockaddr_dl: sdl_len at 0, sdl_nlen at 5, sdl_alen at 6, sdl_data at 8.
+    const sdlLen = unsafe { addr.offset(0).read() } as i64;
     const nlen = unsafe { addr.offset(5).read() } as i64;
     const alen = unsafe { addr.offset(6).read() } as i64;
     if (alen !== 6) return undefined;
+    if (8 + nlen + 6 > sdlLen) return "00:00:00:00:00:00";
     offset = 8 + nlen;
   } else {
     // struct sockaddr_ll: sll_halen at 11, sll_addr at 12.
@@ -510,7 +512,12 @@ function priorityIoError(syscall: string): IoError {
 }
 
 // Scheduling priority for `pid` (0 for the current process), in -20..19.
-export function getPriority(pid: i64 = 0): i64 throws IoError {
+export function getPriority(pid: i64 = 0): i64 throws IoError | RangeError {
+  if (pid < -2147483648 || pid > 2147483647) {
+    throw new RangeError(
+      `The value of "pid" is out of range. It must be >= -2147483648 and <= 2147483647. Received ${pid}`,
+    );
+  }
   // Set errno to EBADF before getpriority so a legitimate -1 return can be distinguished
   // from an error (getpriority never sets EBADF).
   unsafe {
@@ -546,6 +553,11 @@ export function setPriority(
 ): void throws IoError | RangeError {
   const pid = priority === undefined ? 0 : pidOrPriority;
   const prio = priority === undefined ? pidOrPriority : priority;
+  if (pid < -2147483648 || pid > 2147483647) {
+    throw new RangeError(
+      `The value of "pid" is out of range. It must be >= -2147483648 and <= 2147483647. Received ${pid}`,
+    );
+  }
   if (prio < -20 || prio > 19) {
     throw new RangeError(
       `The value of "priority" is out of range. It must be >= -20 and <= 19. Received ${prio}`,
