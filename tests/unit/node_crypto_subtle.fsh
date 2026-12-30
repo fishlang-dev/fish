@@ -684,6 +684,18 @@ test("deriveBits for PBKDF2 and HKDF against RFC test vectors and validation", a
   }
   same(err, "OperationError", "deriveBits negative length rejected");
 
+  err = "";
+  try {
+    const _x = await subtle.deriveBits(
+      { name: "PBKDF2", salt: utf8("s"), iterations: 1, hash: "SHA-256" },
+      pbkdfKey,
+      2147483648 * 8,
+    );
+  } catch (e) {
+    err = e.name;
+  }
+  same(err, "OperationError", "PBKDF2 excessive length rejected with OperationError");
+
   // Missing deriveBits usage rejected
   const deriveKeyOnly = await subtle.importKey("raw", utf8("pw"), "PBKDF2", false, [
     "deriveKey",

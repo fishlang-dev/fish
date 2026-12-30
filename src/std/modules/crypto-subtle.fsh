@@ -97,6 +97,9 @@ export class SubtleError extends Error {
   }
 }
 
+// Constructs an Error carrying a standard Web Crypto DOMException name. Returns Error rather
+// than SubtleError because Fish class inheritance embeds the superclass (E0704), so async
+// callers and test() blocks expecting Error can propagate SubtleCrypto throws directly.
 function subtleErr(name: string, message: string): Error {
   let err = new Error(message);
   err.name = name;
@@ -1518,6 +1521,12 @@ export class SubtleCrypto {
     if (upper === "PBKDF2") {
       subtleRequireAlg(baseKey, "PBKDF2");
       const hash = subtleNormalizeHash(algorithm.hash.clone());
+      if (byteLen > 2147483647) {
+        throw subtleErr(
+          "OperationError",
+          "PBKDF2 derived length exceeds maximum supported bytes",
+        );
+      }
       const iterations = algorithm.iterations ?? 0;
       if (iterations < 1 || iterations > 2147483647) {
         throw subtleErr(
