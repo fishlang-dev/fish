@@ -89,6 +89,15 @@ import {
 } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
 import { Stuck, stuckFile } from "./stuck.fsh";
+import {
+  formatTutorHover,
+  formatTutorNote,
+  LEARN_COMMAND,
+  OwnershipTutor,
+  type TutorDiagInput,
+  type TutorOptions,
+  type TutorRelated,
+} from "./lsp_tutor.fsh";
 import { suggestion } from "./suggest.fsh";
 import { formatHoverLayouts, layoutsOf } from "./typelayout.fsh";
 import type { Type, Typing } from "./typing.fsh";
@@ -155,10 +164,12 @@ type Options = {
   borrowHints?: string;
   codeLens?: boolean;
   logPath?: string;
+  ownershipTutor?: TutorOptions;
 };
 type Settings = {
   inlayHints?: { enabled?: boolean; borrows?: string };
   codeLens?: { enabled?: boolean };
+  ownershipTutor?: TutorOptions;
   lsp?: { logPath?: string };
 };
 type Message = { id?: i64 | string | null; method?: string; params?: Params };
@@ -3018,6 +3029,8 @@ export class Server {
   resolvesEdits: boolean;
   // Which errors outlive edit after edit, recorded on this machine only.
   stuck: Stuck;
+  // Session-scoped ownership tutor tracking repeated ownership diagnostics.
+  tutor: OwnershipTutor;
   // Optional notification recorder used by in-process tests; defaults to stdout JSON-RPC.
   notifications?: { method: string; params: string }[];
 
@@ -3042,6 +3055,7 @@ export class Server {
     this.refreshes = 0;
     this.resolvesEdits = false;
     this.stuck = new Stuck(stuckFile());
+    this.tutor = new OwnershipTutor();
     this.notifications = undefined;
   }
 
@@ -3072,6 +3086,8 @@ export class Server {
     this.inlayHints = hints;
     this.borrowHints = borrows;
     this.codeLens = lenses;
+    const tutor: Ref<TutorOptions | undefined> = options.ownershipTutor;
+    if (tutor !== undefined) this.tutor.configure(tutor!);
   }
 
   // A request to the client, whose empty reply is read and dropped like any message with no method.
@@ -3180,6 +3196,7 @@ export class Server {
         kept,
       );
       this.noteStuck(uri, now, found.diagnostics);
+      this.noteTutor(uri, now, found.diagnostics);
       notify(
         "textDocument/publishDiagnostics",
         JSON.stringify({ uri, diagnostics: found.diagnostics.clone() }),
@@ -3219,6 +3236,34 @@ export class Server {
       const note = this.stuck.note(diagnostics[i]!.code);
       if (note !== undefined)
         diagnostics[i]!.message = `${diagnostics[i]!.message}\n\n${note!}`;
+    }
+  }
+
+  // Records ownership diagnostics seen for `uri` at `text` and attaches the tutor note and inline
+  // borrow diagram to each diagnostic whose code has reached the configured threshold.
+  noteTutor(
+    this: Mut<this>,
+    uri: string,
+    text: string,
+    diagnostics: Mut<Diagnostic[]>,
+  ) {
+    let codes: string[] = [];
+    for (const d of diagnostics) if (d.severity === 1) codes.push(d.code);
+    this.tutor.record(uri, text, codes);
+    if (!this.tutor.enabled) return;
+    for (let i: usize = 0; i < diagnostics.length; i++) {
+      if (diagnostics[i]!.severity !== 1) continue;
+      const offer = this.tutor.offer(uri, text, tutorInputOf(diagnostics[i]!));
+      if (offer === undefined) continue;
+      let rel: Related[] = [];
+      if (diagnostics[i]!.relatedInformation !== undefined)
+        for (const r of diagnostics[i]!.relatedInformation!)
+          rel.push({ location: r.location.clone(), message: r.message });
+      rel.push({
+        location: { uri, range: diagnostics[i]!.range.clone() },
+        message: formatTutorNote(offer!),
+      });
+      diagnostics[i]!.relatedInformation = rel;
     }
   }
 
@@ -3316,6 +3361,13 @@ export class Server {
           inlayHints: fsh!.inlayHints?.enabled,
           borrowHints: fsh!.inlayHints?.borrows,
           codeLens: fsh!.codeLens?.enabled,
+          ownershipTutor:
+            fsh!.ownershipTutor !== undefined
+              ? {
+                  enabled: fsh!.ownershipTutor!.enabled,
+                  threshold: fsh!.ownershipTutor!.threshold,
+                }
+              : undefined,
           logPath: fsh!.lsp?.logPath,
         });
     } else if (method === "textDocument/didOpen") {
@@ -3334,6 +3386,7 @@ export class Server {
       const _dropped = this.taken(uri);
       this.settled.delete(uri);
       this.stuck.closed(uri);
+      this.tutor.closed(uri);
       this.broken.delete(uri);
       this.published.delete(uri);
       const none: Diagnostic[] = [];
@@ -3432,6 +3485,13 @@ export class Server {
             range: typed!.range,
           });
     let parts = notes.map((d) => explainShort(d.code)!);
+    const docTextNow = this.documents.get(uri);
+    if (this.tutor.enabled && docTextNow !== undefined) {
+      for (const d of notes) {
+        const offer = this.tutor.offer(uri, docTextNow!, tutorInputOf(d));
+        if (offer !== undefined) parts.push(formatTutorHover(offer!));
+      }
+    }
     if (typed !== undefined) parts.push(typed!.value);
     const range = typed === undefined ? notes[0]!.range.clone() : typed!.range;
     return JSON.stringify({
@@ -3754,16 +3814,76 @@ export class Server {
     }
   }
 
-  // The code actions for the request's range: quick fixes, "Explain" for each diagnostic there, the
-  // quick fixes for an unhandled error, then "Extract function".
+  // The code actions for the request's range: quick fixes, "Explain" for each diagnostic there,
+  // ownership tutor offers for repeated ownership errors, quick fixes for an unhandled error, then
+  // "Extract function".
   actions(this: Mut<this>, params: Ref<Params>): Reply {
     const all = [
       ...this.quickFixes(params),
       ...this.explanations(params),
+      ...this.tutorActions(params),
       ...this.throwActions(params),
       ...this.extraction(params),
     ];
     return { result: "[" + all.join(",") + "]" };
+  }
+
+  // Ownership tutor code actions for repeated ownership diagnostics in the request's range.
+  tutorActions(params: Ref<Params>): string[] {
+    if (!this.tutor.enabled) return [];
+    const uri = params.textDocument?.uri ?? "";
+    const text = this.documents.get(uri);
+    const range: Ref<Range | undefined> = params.range;
+    if (text === undefined || range === undefined || !uri.startsWith("file:"))
+      return [];
+    let out: string[] = [];
+    for (const d of this.explainable(uri, range!.start, range!.end)) {
+      const offer = this.tutor.offer(uri, text!, tutorInputOf(d));
+      if (offer === undefined) continue;
+      const title = `Practice ${offer!.title}: ${offer!.command}`;
+      out.push(
+        JSON.stringify({
+          title,
+          kind: "quickfix",
+          diagnostics: [d.clone()],
+          command: {
+            title,
+            command: LEARN_COMMAND,
+            arguments: [offer!.exercise, offer!.code],
+          },
+          data: { tutor: offer! },
+        }),
+      );
+    }
+    return out;
+  }
+
+  // `fish/ownershipTutor` and `fish/borrowDiagram`: returns the active tutor offer and inline
+  // borrow diagram for an open document when an ownership diagnostic has reached the threshold.
+  tutorReport(this: Mut<this>, params: Ref<Params>): Reply {
+    const uri = params.textDocument?.uri ?? "";
+    const text = this.documents.get(uri);
+    if (text === undefined || !uri.startsWith("file:"))
+      return { code: -32602, message: `'${uri}' isn't an open document` };
+    const now = text!;
+    if (this.published.get(uri)?.text !== now) this.check(uri, false);
+    if (!this.tutor.enabled) return { result: "null" };
+    const last = this.published.get(uri);
+    if (last === undefined || last!.text !== now) return { result: "null" };
+    const at: Ref<Position | undefined> = params.position;
+    const wantCode = params.code;
+    for (const d of last!.diagnostics) {
+      if (d.severity !== 1) continue;
+      if (wantCode !== undefined && d.code !== wantCode!) continue;
+      if (
+        at !== undefined &&
+        (!before(d.range.start, at!) || !before(at!, d.range.end))
+      )
+        continue;
+      const offer = this.tutor.offer(uri, now, tutorInputOf(d));
+      if (offer !== undefined) return { result: JSON.stringify(offer!) };
+    }
+    return { result: "null" };
   }
 
   // The quick fixes of the diagnostics published for the document at `uri` that touch the request's
@@ -4262,6 +4382,8 @@ export class Server {
     if (method === "textDocument/documentLink")
       return { result: this.linked(params) };
     if (method === "fish/explainBorrows") return this.explained(params);
+    if (method === "fish/ownershipTutor" || method === "fish/borrowDiagram")
+      return this.tutorReport(params);
     if (method === "fish/explain") {
       const code = params.code ?? "";
       const text = explain(code);
@@ -4383,6 +4505,42 @@ export async function serveLsp(log?: string): Promise<void> {
     }
   }
   server.exit();
+}
+
+// Adapts a published diagnostic for the ownership tutor, omitting any prior tutor note so
+// diagram generation uses only compiler-emitted related locations.
+function tutorInputOf(d: Ref<Diagnostic>): TutorDiagInput {
+  let related: TutorRelated[] = [];
+  if (d.relatedInformation !== undefined) {
+    for (const r of d.relatedInformation!) {
+      if (r.message.startsWith("Ownership tutor (")) continue;
+      related.push({
+        location: {
+          uri: r.location.uri,
+          range: {
+            start: {
+              line: r.location.range.start.line,
+              character: r.location.range.start.character,
+            },
+            end: {
+              line: r.location.range.end.line,
+              character: r.location.range.end.character,
+            },
+          },
+        },
+        message: r.message,
+      });
+    }
+  }
+  return {
+    code: d.code,
+    message: d.message,
+    range: {
+      start: { line: d.range.start.line, character: d.range.start.character },
+      end: { line: d.range.end.line, character: d.range.end.character },
+    },
+    related,
+  };
 }
 
 // The errors `e` stands for, each with its group's sources when it has none of its own, and the
