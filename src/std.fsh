@@ -708,6 +708,8 @@ export const STD_MODULES: Record<string, string> = {
   admin: readText("src/std/modules/admin.fsh"),
   // Live snapshot of active async tasks, imported as std:inspect.
   inspect: readText("src/std/modules/inspect.fsh"),
+  // Stable compiler API types for reading Fish programs, imported as std:compiler.
+  compiler: readText("src/std/modules/compiler.fsh"),
   // Deterministic simulation controls, imported as std:sim. Active when FISH_SIM_SEED is set.
   sim: readText("src/std/modules/sim.fsh"),
   // Standard input as a global module, stdin.lines() and the rest, reading through readLine's
@@ -764,6 +766,7 @@ export const STD_ONLY = new Set<string>([
   "zip",
   "trace",
   "inspect",
+  "compiler",
   "sim",
   "grpc",
   "redis",
