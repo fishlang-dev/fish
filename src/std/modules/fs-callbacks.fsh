@@ -42,9 +42,19 @@ declare function fchownat(
   group: u32,
   flags: i32,
 ): i32;
+declare function futimens(fd: i32, times: Ptr<i64>): i32;
 
 export type FsErrCallback = (err: IoError | null) => void;
 export type FsDataCallback<T> = (err: IoError | null, value?: T) => void;
+export type FsReadCallback = (
+  err: IoError | null,
+  bytesRead: i64,
+  buffer: u8[],
+) => void;
+export type FsWriteCallback = (
+  err: IoError | null,
+  bytesWritten?: i64,
+) => void;
 
 export type ReadFileCallbackOptions = {
   encoding?: string | null;
@@ -1165,6 +1175,207 @@ export function fsync(fd: i64, cb: FsErrCallback): void {
 // Flushes an open file descriptor's data on the blocking pool, calling cb(err).
 export function fdatasync(fd: i64, cb: FsErrCallback): void {
   __fscbRunVoid(move () => fdatasyncSync(fd), cb);
+}
+
+function __fscbCheckTime(t: f64): void throws IoError {
+  if (t - t === 0.0) return;
+  const label = t !== t ? "NaN" : t > 0.0 ? "Infinity" : "-Infinity";
+  let e = new IoError(
+    'The "time" argument must be an instance of Date or an Time in seconds. Received type number (' +
+      label +
+      ")",
+  );
+  e.code = "ERR_INVALID_ARG_TYPE";
+  throw e;
+}
+
+function __fscbUtimeSpec(time: f64): [i64, i64] {
+  let sec = time as i64;
+  let nsec = ((time - (sec as f64)) * 1000000000.0) as i64;
+  nsec -= nsec % 1000;
+  if (nsec < 0) {
+    nsec += 1000000000;
+    sec -= 1;
+  }
+  return [sec, nsec];
+}
+
+function __fscbFailedFd(syscall: string): IoError {
+  const raw = lastError();
+  const code = raw.code;
+  const detail = raw.message;
+  let e = new IoError(code + ": " + detail.toLowerCase() + ", " + syscall);
+  e.code = code;
+  e.syscall = syscall;
+  return e;
+}
+
+// Updates access and modification timestamps of an open file descriptor synchronously.
+@blocking
+export function futimesSync(
+  fd: i64,
+  atime: f64 | Date,
+  mtime: f64 | Date,
+): void throws IoError {
+  if (fd < 0 || fd > 2147483647)
+    throw __fscbOutOfRange("fd", ">= 0 && <= 2147483647", fd);
+  const a = __fscbSeconds(atime);
+  const m = __fscbSeconds(mtime);
+  __fscbCheckTime(a);
+  __fscbCheckTime(m);
+  const [asec, ansec] = __fscbUtimeSpec(a);
+  const [msec, mnsec] = __fscbUtimeSpec(m);
+  const ts: i64[] = [asec, ansec, msec, mnsec];
+  const r = unsafe { futimens(fd as i32, ptrOf(ts[0])) };
+  if (r < 0) throw __fscbFailedFd("futime");
+}
+
+// Updates access and modification timestamps of an open file descriptor on the blocking pool,
+// calling cb(err).
+export function futimes(
+  fd: i64,
+  atime: f64 | Date,
+  mtime: f64 | Date,
+  cb: FsErrCallback,
+): void {
+  const a = __fscbSeconds(atime);
+  const m = __fscbSeconds(mtime);
+  __fscbRunVoid(move () => futimesSync(fd, a, m), cb);
+}
+
+async function __fscbReadAsync(
+  fd: i64,
+  buffer: u8[],
+  offset: i64,
+  length: i64,
+  position: i64 | null,
+  cb: FsReadCallback,
+): Promise<void> {
+  const res = await spawnBlocking(
+    (): { err: IoError | null; bytesRead: i64; buf: u8[] } => {
+      let b = buffer;
+      try {
+        const n = readSync(fd, b, offset, length, position);
+        return { err: null, bytesRead: n, buf: b };
+      } catch (e) {
+        return { err: e, bytesRead: 0, buf: b };
+      }
+    },
+  );
+  cb(res.err, res.bytesRead, res.buf);
+}
+
+// Reads bytes from an open file descriptor into buffer on the blocking pool, calling
+// cb(err, bytesRead, buffer).
+export function read(
+  fd: i64,
+  buffer: u8[],
+  offsetOrCb: i64 | FsReadCallback,
+  length?: i64,
+  position?: i64 | null,
+  cb?: FsReadCallback,
+): void {
+  let offset: i64 = 0;
+  let len: i64 = buffer.length as i64;
+  let pos: i64 | null = null;
+  let done: FsReadCallback | undefined = cb;
+  if (typeof offsetOrCb === "function") {
+    done = offsetOrCb;
+  } else {
+    offset = offsetOrCb;
+    len = length ?? (buffer.length as i64) - offset;
+    pos = position ?? null;
+  }
+  if (done === undefined) return;
+  const callback = done;
+  const arg = { fd, buffer, offset, len, pos };
+  setTimeout(
+    (
+      a: {
+        fd: i64;
+        buffer: u8[];
+        offset: i64;
+        len: i64;
+        pos: i64 | null;
+      },
+      c: FsReadCallback,
+    ) => __fscbReadAsync(a.fd, a.buffer, a.offset, a.len, a.pos, c),
+    0,
+    arg,
+    callback,
+  );
+}
+
+// Writes buffer or string data to an open file descriptor on the blocking pool, calling
+// cb(err, bytesWritten?).
+export function write(
+  fd: i64,
+  data: string | u8[],
+  second: i64 | FsWriteCallback | null,
+  third?: i64 | string | FsWriteCallback | null,
+  fourth?: i64 | FsWriteCallback | null,
+  cb?: FsWriteCallback,
+): void {
+  if (typeof second === "function") {
+    const done = second;
+    __fscbRunValue<i64>(move () => {
+      if (typeof data === "string") return writeSync(fd, data);
+      return writeSync(fd, data, 0, data.length as i64, null);
+    }, done);
+    return;
+  }
+  if (typeof third === "function") {
+    const done = third;
+    const at = second;
+    __fscbRunValue<i64>(move () => {
+      if (typeof data === "string") return writeSync(fd, data, at);
+      return writeSync(fd, data, at ?? 0, null, null);
+    }, done);
+    return;
+  }
+  if (typeof fourth === "function") {
+    const done = fourth;
+    if (typeof data === "string") {
+      let enc = "utf8";
+      let badErr: IoError | null = null;
+      if (typeof third === "string") {
+        try {
+          enc = __fscbNormalizeEncoding(third);
+        } catch (e) {
+          badErr = e;
+        }
+      }
+      if (badErr !== null) {
+        __fscbDeliverValErr<i64>(done, badErr);
+        return;
+      }
+      const pos = second;
+      const useEnc = enc;
+      __fscbRunValue<i64>(move () => {
+        const bytes = __fscbEncodeText(data, useEnc);
+        return writeSync(fd, bytes, 0, bytes.length as i64, pos);
+      }, done);
+      return;
+    }
+    const offset = second ?? 0;
+    const len = typeof third === "number" ? third : null;
+    __fscbRunValue<i64>(
+      move () => writeSync(fd, data, offset, len, null),
+      done,
+    );
+    return;
+  }
+  if (cb === undefined) return;
+  const done = cb;
+  if (typeof data === "string") {
+    const pos = second;
+    __fscbRunValue<i64>(move () => writeSync(fd, data, pos), done);
+    return;
+  }
+  const offset = second ?? 0;
+  const len = typeof third === "number" ? third : null;
+  const pos = fourth ?? null;
+  __fscbRunValue<i64>(move () => writeSync(fd, data, offset, len, pos), done);
 }
 
 // Tests whether path exists on the blocking pool, calling cb(exists).
