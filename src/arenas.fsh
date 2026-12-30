@@ -436,6 +436,13 @@ export type DropPoint = {
   names: string[];
 };
 
+export type BorrowMarkerKind = "read" | "mut" | "move";
+
+export type BorrowMarker = {
+  at: usize;
+  kind: BorrowMarkerKind;
+};
+
 export type Instance = {
   // Its place in the compilation's arena, which tables of instances key on.
   id: InstanceId;
@@ -504,6 +511,9 @@ export type Instance = {
   // Where live owned locals are dropped, set by its move check unless the build keeps nothing for
   // a later reader.
   drops?: DropPoint[];
+  // How each non-Copy call argument is passed (read-only loan, mutable loan, or move), set by
+  // its move check unless the build keeps nothing for a later reader.
+  borrows?: BorrowMarker[];
   // Whether the body stores a value holding references into `this`, set by its move check; a
   // call of a method that doesn't can't keep what it lends, so its arguments may be anything.
   keeps?: boolean;
