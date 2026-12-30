@@ -64,7 +64,9 @@
 //
 // Each build is kept, by the fishc, the clang, its arguments and the program's files, under the
 // cache directory's `goldens`, and a later run with the same fishc runs the kept binary instead of
-// building again (`tests/goldencache.fsh`). `--no-cache` builds everything; `--wine` keeps nothing.
+// building again (`tests/goldencache.fsh`). Each program's duration is also kept there so the
+// slowest programs start first on the next run. `--no-cache` builds everything; `--wine` keeps
+// nothing.
 //
 // `--update`, which needs a pattern, rewrites the `// expect:` and `// error:` lines of each failing
 // program that no longer hold from what it printed, writes them back, a case in its place in its
@@ -80,7 +82,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { binaryName, directive, environment, noteProblem, programsOf, ran, type Outcome, type Program } from "./harness.fsh";
-import { buildKey, cacheable, generation, keep, keptBinary, keptBuild } from "./goldencache.fsh";
+import { buildKey, cacheable, cacheRoot, generation, keep, keepTimings, keptBinary, keptBuild, readTimings, slowestFirst } from "./goldencache.fsh";
 import { caseReplaced, rewritten } from "./goldenupdate.fsh";
 
 // How many errors a build's printed output names.
@@ -555,6 +557,15 @@ async function main(): Promise<void> throws IoError {
             if (clang.exitCode === 0) cache = generation(fishc, clang.stdout);
           } catch (_e) {}
         }
+        const timingsDir = cacheRoot();
+        if (programs.length > 1) {
+          let names: string[] = [];
+          for (const p of programs) names.push(p.name.clone());
+          const order = slowestFirst(names, readTimings(timingsDir));
+          let ordered: Program[] = [];
+          for (const idx of order) ordered.push(programs[idx]!.clone());
+          programs = ordered;
+        }
         const started = performance.now();
         const total = programs.length as i64;
         const q = shared<Queue>({ programs: programs.clone(), next: new Atomic(0), fishc, tmp, wine, cache, failFast, update, spec, release, stop: new Atomic(0), started: new Atomic(0) });
@@ -569,6 +580,11 @@ async function main(): Promise<void> throws IoError {
           for (const i of saw.failed) again.push(i);
           for (const t of saw.times) times.push({ at: t.at, ms: t.ms });
           for (const u of saw.updates) updates.push(u.clone());
+        }
+        if (wine === "" && !update && times.length > 0) {
+          let measured = new Map<string, f64>();
+          for (const t of times) measured.set(programs[t.at as usize]!.name.clone(), t.ms);
+          keepTimings(timingsDir, measured);
         }
         // Written here, one at a time, since two cases of one file may both have changed.
         updates.sort((a, b) => a.at - b.at);
