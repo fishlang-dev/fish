@@ -1,4 +1,9 @@
-import { spawn, spawnSync, which } from "std:child_process";
+import {
+  spawn,
+  spawnSync,
+  which,
+  type ChildProcess,
+} from "std:child_process";
 import { createHash, randomUUID } from "std:crypto";
 import {
   closeSync,
@@ -723,6 +728,18 @@ function claimed(lock: string): boolean {
   }
 }
 
+/** @throws {IoError} */
+async function feedStdin(
+  child: Ref<ChildProcess>,
+  data: string | u8[] | null,
+): Promise<void> {
+  try {
+    await child.stdin.end(data);
+  } catch (e) {
+    if ((e as IoError).code !== "EPIPE") throw e;
+  }
+}
+
 /** @throws {Error | IoError} */
 async function compiledAsync(
   cc: string,
@@ -741,7 +758,7 @@ async function compiledAsync(
     const [code, stderr] = await Promise.all([
       clang.exited,
       errors.text(),
-      clang.stdin.end(input(u)),
+      feedStdin(clang, input(u) ?? null),
     ]);
     finish(u, code, stderr, temp, out);
   } catch (e) {

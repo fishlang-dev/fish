@@ -1,4 +1,9 @@
-import { spawn, spawnSync, which } from "std:child_process";
+import {
+  spawn,
+  spawnSync,
+  which,
+  type ChildProcess,
+} from "std:child_process";
 import {
   closeSync,
   existsSync,
@@ -3355,10 +3360,22 @@ export async function buildAsync(
   const [code, stderr] = await Promise.all([
     compiler.exited,
     errors.text(),
-    compiler.stdin.end(halves.program),
+    feedStdin(compiler, halves.program),
   ]);
   if (code !== 0) throw new Error(`clang failed:\n${stderr}`);
   return made.checked.warnings;
+}
+
+/** @throws {IoError} */
+async function feedStdin(
+  child: Ref<ChildProcess>,
+  data: string | u8[] | null,
+): Promise<void> {
+  try {
+    await child.stdin.end(data);
+  } catch (e) {
+    if ((e as IoError).code !== "EPIPE") throw e;
+  }
 }
 
 // The tests a build found, in declaration order, and the outcomes of those that ran in the
@@ -6869,6 +6886,7 @@ function replTried(
           if (!repl.capture)
             spawnSync(repl.binary, [], {
               stdio: "inherit",
+              input: "",
             });
           else {
             const ran = spawnSync(repl.binary);
