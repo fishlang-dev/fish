@@ -604,7 +604,7 @@ export const STD_MODULES: Record<string, string> = {
     readText("src/std/modules/child_process.fsh") +
     "\n" +
     readText("src/std/modules/child_process-exec.fsh"),
-  // Node's AsyncLocalStorage, over the runtime's per-task contexts.
+  // Node's AsyncLocalStorage and AsyncResource, over the runtime's per-task contexts.
   async_hooks: readText("src/std/modules/async_hooks.fsh"),
   // Node's perf_hooks: performance, PerformanceObserver, createHistogram and monitorEventLoopDelay.
   perf_hooks: readText("src/std/modules/perf_hooks.fsh"),
