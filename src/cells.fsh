@@ -1289,6 +1289,28 @@ export class Cells<H extends CodegenHost> {
     s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
     t: MapType,
   ): void {
+    this.mapLoopOver(s, s.right, t, undefined);
+  }
+
+  // `for...of` over `m.keys()`, `m.values()` or `m.entries()` using the same lazy cursor as
+  // `for...of m`, when the loop body cannot mutate the Map or Set.
+  mapViewLoop(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    right: Ref<Expr>,
+    t: MapType,
+    view: "keys" | "values" | "entries",
+  ): void {
+    this.mapLoopOver(s, right, t, view);
+  }
+
+  private mapLoopOver(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    right: Ref<Expr>,
+    t: MapType,
+    view: "keys" | "values" | "entries" | undefined,
+  ): void {
     const local = this.host.resolved(s.left as Stmt);
     const entry = this.host.entryType(t);
     this.host.scopes.push({ transient: false, held: [] });
@@ -1297,7 +1319,7 @@ export class Cells<H extends CodegenHost> {
       this.statements().loopSlot(s, 1, "i64"),
     ];
     const kept = this.statements().frameKept(s);
-    const chosen = this.statements().loopChosen(s, s.right);
+    const chosen = this.statements().loopChosen(s, right);
     if (chosen !== undefined) {
       const v = this.host.temp();
       this.host.emit(`${v} = load ptr, ptr ${chosen}`);
@@ -1305,13 +1327,13 @@ export class Cells<H extends CodegenHost> {
     } else if (
       kept !== undefined
         ? this.host.kindOf(kept) === "map"
-        : loopOwns(this.host.tables, this.host.current, s.right)
+        : loopOwns(this.host.tables, this.host.current, right)
     ) {
       this.transfers().own(held, t);
-      const line = `store ptr ${this.transfers().owned(s.right)}, ptr ${held}`;
+      const line = `store ptr ${this.transfers().owned(right)}, ptr ${held}`;
       this.host.emit(line);
     } else {
-      const line2 = `store ptr ${this.host.value(s.right, false)}, ptr ${held}`;
+      const line2 = `store ptr ${this.host.value(right, false)}, ptr ${held}`;
       this.host.emit(line2);
     }
     this.transfers().settle();
@@ -1359,8 +1381,8 @@ export class Cells<H extends CodegenHost> {
     this.host.scopes.push({ transient: false, held: [] });
     this.statements().reserve(local);
     const slot2 = this.host.slot(local);
-    const part6 = this.host.loc(local).type;
-    this.transfers().own(slot2, part6);
+    const localType = this.host.loc(local).type;
+    this.transfers().own(slot2, localType);
     // Each part is a pointer into the entry, or a copy when it copies.
     const piece = (cg: Mut<H>, i: 3 | 4, type: Type, given: Type) => {
       const part = cg.temp();
@@ -1370,27 +1392,43 @@ export class Cells<H extends CodegenHost> {
       cg.emit(`${v} = load ${cg.llvm(type)}, ptr ${part}`);
       return cg.copied(v, type);
     };
-    if (this.host.tables.typing.rec(t).set) {
-      const part2 = this.host.tables.typing.rec(t).key;
-      const part3 = this.host.loc(local).type;
-      const part7 = this.host.loc(local).type;
-      const line3 = `store ${this.host.llvm(part7)} ${piece(this.host, 3, part2, part3)}, ptr ${this.host.slot(local)}`;
+    const isSet = this.host.tables.typing.rec(t).set === true;
+    const keyType = this.host.tables.typing.rec(t).key;
+    const valType = this.host.tables.typing.rec(t).value;
+    if (
+      view === "keys" ||
+      (view === "values" && isSet) ||
+      (view === undefined && isSet)
+    ) {
+      const line3 = `store ${this.host.llvm(localType)} ${piece(this.host, 3, keyType, localType)}, ptr ${slot2}`;
+      this.host.emit(line3);
+    } else if (view === "values") {
+      const line3 = `store ${this.host.llvm(localType)} ${piece(this.host, 4, valType, localType)}, ptr ${slot2}`;
       this.host.emit(line3);
     } else {
-      const entry = this.host.loc(local).type as ObjectType;
-      const [k, v] = this.host.tables.typing.elementsOf(entry);
-      const [first, pair] = [this.host.temp(), this.host.temp()];
-      const part4 = this.host.tables.typing.rec(t).key;
-      const part8 = this.host.loc(local).type;
-      const line5 = `${first} = insertvalue ${this.host.llvm(part8)} undef, ${this.host.llvm(k!)} ${piece(this.host, 3, part4, k!)}, 0`;
+      // `entries()` on a non-Copy pair binds `local` as `Ref<[K, V]>`, so materialize the pair
+      // in an owned stack slot for this iteration and lend its address.
+      const pairIsRef = this.host.isRef(localType);
+      const pairType = (
+        pairIsRef ? this.host.referent(localType) : localType
+      ) as ObjectType;
+      const [k, v] = this.host.tables.typing.elementsOf(pairType);
+      const [firstVal, pair] = [this.host.temp(), this.host.temp()];
+      const pairLlvm = this.host.llvm(pairType);
+      const secondField: 3 | 4 = isSet ? 3 : 4;
+      const secondType = isSet ? keyType : valType;
+      const line5 = `${firstVal} = insertvalue ${pairLlvm} undef, ${this.host.llvm(k!)} ${piece(this.host, 3, keyType, k!)}, 0`;
       this.host.emit(line5);
-      const part5 = this.host.tables.typing.rec(t).value;
-      const part9 = this.host.loc(local).type;
-      const line6 = `${pair} = insertvalue ${this.host.llvm(part9)} ${first}, ${this.host.llvm(v!)} ${piece(this.host, 4, part5, v!)}, 1`;
+      const line6 = `${pair} = insertvalue ${pairLlvm} ${firstVal}, ${this.host.llvm(v!)} ${piece(this.host, secondField, secondType, v!)}, 1`;
       this.host.emit(line6);
-      const part10 = this.host.loc(local).type;
-      const line4 = `store ${this.host.llvm(part10)} ${pair}, ptr ${this.host.slot(local)}`;
-      this.host.emit(line4);
+      if (pairIsRef) {
+        const pairSlot = this.host.alloca(pairLlvm);
+        this.transfers().own(pairSlot, pairType);
+        this.host.emit(`store ${pairLlvm} ${pair}, ptr ${pairSlot}`);
+        this.host.emit(`store ptr ${pairSlot}, ptr ${slot2}`);
+      } else {
+        this.host.emit(`store ${pairLlvm} ${pair}, ptr ${slot2}`);
+      }
     }
     for (const each of s.body) this.host.statement(each);
     this.transfers().drop(this.host.scopes.length - 1);

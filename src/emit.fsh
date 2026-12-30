@@ -533,6 +533,13 @@ export interface CodegenHost extends PrintHost {
     s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
     t: MapType,
   ): void;
+  mapViewLoop(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    right: Ref<Expr>,
+    t: MapType,
+    view: "keys" | "values" | "entries",
+  ): void;
   // A method of a JS object called with it as `this`, its result read as `gives` says, or
   // dropped when the call's value goes unused.
   jsMethod(
