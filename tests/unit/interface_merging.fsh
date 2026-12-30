@@ -498,6 +498,34 @@ function main(): void {}
 `,
     ["run", "Runner", "HasA", "<T>(T) => T"],
   );
+
+  expectCheckError(
+    "generic_method_value_bound_conflict",
+    `
+interface Runner {
+  run<T extends string>(x: T): T;
+}
+interface Runner {
+  run<T extends i64>(x: T): T;
+}
+function main(): void {}
+`,
+    ["run", "Runner", "T extends string", "T extends i64"],
+  );
+
+  expectCheckError(
+    "generic_method_value_bound_vs_unconstrained",
+    `
+interface Runner {
+  run<T extends string>(x: T): T;
+}
+interface Runner {
+  run<T>(x: T): T;
+}
+function main(): void {}
+`,
+    ["run", "Runner", "T extends string", "<T>(T) => T"],
+  );
 });
 
 test("cross-module exported merged interface imports all merged members", () => {

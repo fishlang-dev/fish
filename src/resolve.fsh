@@ -5682,10 +5682,12 @@ function sameMethod(
           const rbBound = typing.replaced(rb.bound, map);
           if (!same(typing, ra.bound, rbBound)) return false;
         }
-        if ((ra.among === undefined) !== (rb.among === undefined)) return false;
-        if (ra.among !== undefined && rb.among !== undefined) {
-          const rbAmong = typing.replaced(rb.among, map);
-          if (!same(typing, ra.among, rbAmong)) return false;
+        const va = ra.within === true ? ra.concrete : ra.among;
+        const vb = rb.within === true ? rb.concrete : rb.among;
+        if ((va === undefined) !== (vb === undefined)) return false;
+        if (va !== undefined && vb !== undefined) {
+          const vbRep = typing.replaced(vb, map);
+          if (!same(typing, va, vbRep)) return false;
         }
       } else if (ra?.kind === "param" || rb?.kind === "param") {
         return false;
@@ -5733,6 +5735,8 @@ function showMethod(typing: Mut<Typing>, m: Ref<Method>): string {
       if (r?.kind === "param") {
         if (r.bound !== undefined)
           gparts.push(`${name} extends ${typing.show(r.bound)}`);
+        else if (r.within === true && r.concrete !== undefined)
+          gparts.push(`${name} extends ${typing.show(r.concrete)}`);
         else if (r.among !== undefined)
           gparts.push(`${name} extends ${typing.show(r.among)}`);
         else gparts.push(name);
