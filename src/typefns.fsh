@@ -142,6 +142,7 @@ export const UTILITIES = new Map<string, [usize, string, usize[], boolean]>([
     "ConstructorParameters",
     [1, "ConstructorParameters<typeof Point>", [0], false],
   ],
+  ["InstanceType", [1, "InstanceType<typeof Point>", [0], false]],
   ["Awaited", [1, "Awaited<Promise<i64>>", [0], false]],
   ["Uppercase", [1, 'Uppercase<"a">', [0], false]],
   ["Lowercase", [1, 'Lowercase<"A">', [0], false]],
@@ -522,6 +523,8 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
           at.start,
           at.end,
         );
+      case "InstanceType":
+        return this.instanceType(first, at);
       case "Awaited":
         return this.awaitedType(first);
       case "Equal": {
@@ -783,6 +786,27 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     let params: Type[] = [];
     for (const p of r.params) params.push(p);
     return this.parameterTuple(params, "Parameters", at);
+  }
+
+  // `InstanceType<T>`: the instance type a constructor type T constructs.
+  /** @throws {CompileError} */
+  private instanceType(this: Mut<this>, f: Type, at: Ref<Span>): Type {
+    const concrete = this.concreteOf(f);
+    if (concrete !== undefined) return this.instanceType(concrete, at);
+    const r = this.recOf(f);
+    if (
+      r !== undefined &&
+      (r.kind === "function" || r.kind === "closure") &&
+      r.construct === true
+    )
+      return r.returns;
+    throw catalogued(
+      "E0114",
+      "typefns.instanceTypeConstructor",
+      [this.typing().show(f)],
+      at.start,
+      at.end,
+    );
   }
 
   // A function's parameter types as a tuple. A borrowed parameter would put a borrow of the

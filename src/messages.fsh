@@ -2511,6 +2511,8 @@ export const ENGLISH: Record<string, string> = {
     "{0} of '{1}' is needed while the field types of '{1}' are being worked out, so it can't be computed yet",
   "typefns.fixedArrayIndex":
     "a 'FixedArray' type is indexed by 'number', which gives its element type, here '{0}'",
+  "typefns.instanceTypeConstructor":
+    "'InstanceType' takes a constructor type or a class named with 'typeof', like 'InstanceType<typeof Point>', not '{0}'",
   "typefns.interfaceNotObject":
     "{0} takes an object type or a class, not the interface '{1}', whose methods aren't values in Fish; any type with a method is an interface, so move its fields into a 'type' with no methods and use that",
   "typefns.keyofNoFields":
