@@ -44,7 +44,13 @@ function primitive(t: string): string {
   if (t === "i8" || t === "u8") return "i8";
   if (t === "i16" || t === "u16") return "i16";
   if (t === "i32" || t === "u32") return "i32";
-  if (t === "i64" || t === "u64" || t === "isize" || t === "usize")
+  if (
+    t === "i64" ||
+    t === "u64" ||
+    t === "isize" ||
+    t === "usize" ||
+    t === "symbol"
+  )
     return "i64";
   if (t === "i128" || t === "u128") return "i128";
   if (t === "f32") return "float";

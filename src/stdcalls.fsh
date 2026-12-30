@@ -1374,6 +1374,125 @@ export class StdCalls<H extends CodegenHost> {
           this.host.pending.push({ v: made, type: "bigint" });
         return made;
       }
+      if (e.callee.kind === "member" && this.host.tables.symbolCalls.has(e)) {
+        if (e.callee.name === "for") {
+          const rawKey = this.host.value(e.args[0]!, false);
+          const key = this.host.convert(
+            rawKey,
+            this.host.valueType(e.args[0]!),
+            "string",
+          );
+          const made = this.host.temp();
+          this.host.emit(`${made} = call i64 @fsh_rt_symbol_for(ptr ${key})`);
+          return made;
+        }
+        let sym = this.host.value(e.args[0]!, false);
+        if (this.host.isRef(this.host.valueType(e.args[0]!))) {
+          const at = sym;
+          sym = this.host.temp();
+          this.host.emit(`${sym} = load i64, ptr ${at}`);
+        }
+        const [raw, none, result] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+        ];
+        this.host.emit(`${raw} = call ptr @fsh_rt_symbol_key_for(i64 ${sym})`);
+        this.host.emit(`${none} = icmp eq ptr ${raw}, null`);
+        const option = this.host.tables.typing.unionType(["string", "null"]);
+        const line = `${result} = select i1 ${none}, ${this.host.llvm(option)} ${this.host.convert("zeroinitializer", "null", option)}, ${this.host.llvm(option)} ${this.host.convert(raw, "string", option)}`;
+        this.host.emit(line);
+        if (!this.host.typed(e))
+          this.host.pending.push({ v: result, type: option });
+        return result;
+      }
+      if (e.callee.kind === "ident" && this.host.tables.symbolCalls.has(e)) {
+        const made = this.host.temp();
+        if (e.args.length === 0) {
+          this.host.emit(
+            `${made} = call i64 @fsh_rt_symbol_new(i32 0, ptr null)`,
+          );
+          return made;
+        }
+        const arg: Ref<Expr> = e.args[0]!;
+        const argType = this.host.tables.typing.lower(this.host.valueType(arg));
+        if (argType === "null") {
+          this.host.value(arg, false);
+          this.host.emit(
+            `${made} = call i64 @fsh_rt_symbol_new(i32 0, ptr null)`,
+          );
+          return made;
+        }
+        const v = this.host.value(arg, false);
+        if (
+          argType === "string" ||
+          (typeof argType !== "string" &&
+            (this.host.tables.typing.rec(argType).kind === "literal" ||
+              this.host.tables.typing.rec(argType).kind === "pattern"))
+        ) {
+          const text = this.host.convert(v, this.host.valueType(arg), "string");
+          this.host.emit(
+            `${made} = call i64 @fsh_rt_symbol_new(i32 1, ptr ${text})`,
+          );
+          return made;
+        }
+        if (isNumeric(argType)) {
+          const text = this.host.written(v, argType);
+          this.host.emit(
+            `${made} = call i64 @fsh_rt_symbol_new(i32 1, ptr ${text})`,
+          );
+          return made;
+        }
+        let u = new Conversions(this.host).branch(
+          v,
+          argType as UnionType,
+          "symbol",
+        );
+        for (let i: usize = 0; i < u.members.length; i++) {
+          const m = u.members[i]!;
+          if (m === "null") {
+            this.host.startBlock(u.cases[i]!);
+            const id = this.host.temp();
+            this.host.emit(
+              `${id} = call i64 @fsh_rt_symbol_new(i32 0, ptr null)`,
+            );
+            new Conversions(this.host).armDone(u, "symbol", id);
+          } else {
+            const part = new Conversions(this.host).arm(
+              u,
+              i,
+              v,
+              argType as UnionType,
+            );
+            const text = this.host.convert(part, m, "string");
+            const id = this.host.temp();
+            this.host.emit(
+              `${id} = call i64 @fsh_rt_symbol_new(i32 1, ptr ${text})`,
+            );
+            new Conversions(this.host).armDone(u, "symbol", id);
+          }
+        }
+        return new Conversions(this.host).joined(u, "symbol");
+      }
+      if (
+        e.callee.kind === "member" &&
+        (e.callee.name === "toString" || e.callee.name === "valueOf") &&
+        this.host.referent(this.host.valueType(e.callee.object)) === "symbol"
+      ) {
+        let sym = this.host.value(e.callee.object, false);
+        if (this.host.isRef(this.host.valueType(e.callee.object))) {
+          const at = sym;
+          sym = this.host.temp();
+          this.host.emit(`${sym} = load i64, ptr ${at}`);
+        }
+        if (e.callee.name === "valueOf")
+          return this.transfers().chained(e, sym, "symbol");
+        const made = this.host.temp();
+        this.host.emit(`${made} = call ptr @fsh_rt_symbol_to_string(i64 ${sym})`);
+        if (!this.host.typed(e))
+          this.host.pending.push({ v: made, type: "string" });
+        return this.transfers().chained(e, made, "string");
+      }
       if (
         e.callee.kind === "member" &&
         this.host.kindOf(this.host.valueType(e.callee.object)) === "pointer"

@@ -610,6 +610,31 @@ export class Evaluation<H extends CodegenHost> {
         const held = this.host.typed(e.object)
           ? this.host.tables.typing.lower(this.host.valueType(e.object))
           : undefined;
+        if (
+          e.name === "description" &&
+          this.host.typed(e.object) &&
+          this.host.referent(this.host.valueType(e.object)) === "symbol"
+        ) {
+          const emitDesc = (cg: Mut<H>): string => {
+            let sym = cg.value(e.object, false);
+            if (cg.isRef(cg.valueType(e.object))) {
+              const at = sym;
+              sym = cg.temp();
+              cg.emit(`${sym} = load i64, ptr ${at}`);
+            }
+            const [raw, none, result] = [cg.temp(), cg.temp(), cg.temp()];
+            cg.emit(`${raw} = call ptr @fsh_rt_symbol_description(i64 ${sym})`);
+            cg.emit(`${none} = icmp eq ptr ${raw}, null`);
+            const option = cg.tables.typing.unionType(["string", "null"]);
+            const line = `${result} = select i1 ${none}, ${cg.llvm(option)} ${cg.convert("zeroinitializer", "null", option)}, ${cg.llvm(option)} ${cg.convert(raw, "string", option)}`;
+            cg.emit(line);
+            if (!cg.typed(e)) cg.pending.push({ v: result, type: option });
+            return result;
+          };
+          return this.host.unwraps(e.object)
+            ? this.transfers().link(e, e.object, emitDesc)!
+            : emitDesc(this.host);
+        }
         const pattern = this.host.recOf(held);
         if (pattern?.kind === "regex") {
           const t = pattern;
@@ -2179,6 +2204,12 @@ export class Evaluation<H extends CodegenHost> {
       this.host.emit(`${digits} = call ptr @fsh_rt_big_text(ptr ${v}, i64 10)`);
       this.host.pending.push({ v: digits, type: "string" });
       return digits;
+    }
+    if (type === "symbol") {
+      const text = this.host.temp();
+      this.host.emit(`${text} = call ptr @fsh_rt_symbol_to_string(i64 ${v})`);
+      this.host.pending.push({ v: text, type: "string" });
+      return text;
     }
     if (type === "boolean") {
       const result = this.host.temp();

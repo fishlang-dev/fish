@@ -1414,6 +1414,14 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const of = this.resolveType(t.type);
       return this.typeFns().keyofType(of, spanOf(t));
     }
+    if (
+      t.kind === "operator" &&
+      t.op === "unique" &&
+      t.type.kind === "ref" &&
+      t.type.name === "symbol" &&
+      t.type.args.length === 0
+    )
+      return "symbol";
     if (t.kind === "operator")
       throw unsupported("unsupported.operatorTypes", t, [t.op]);
     if (t.kind === "indexed") {
@@ -1677,9 +1685,16 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (bound !== undefined && t.args.length === 0) return bound;
     if (
       INTEGER_NAMES.includes(t.name) ||
-      ["boolean", "void", "number", "f32", "f64", "string", "bigint"].includes(
-        t.name,
-      )
+      [
+        "boolean",
+        "void",
+        "number",
+        "f32",
+        "f64",
+        "string",
+        "bigint",
+        "symbol",
+      ].includes(t.name)
     ) {
       if (t.args.length > 0)
         throw catalogued(
@@ -4331,6 +4346,7 @@ const PRIMITIVES: Type[] = [
   "void",
   "string",
   "bigint",
+  "symbol",
 ];
 function primitiveNamed(name: string): Type {
   if (name === "number") return "f64";

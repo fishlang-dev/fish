@@ -228,6 +228,19 @@ export const ENGLISH: Record<string, string> = {
   "expr.bigWrapValue": "'BigInt.{0}' wraps a bigint, not '{1}'",
   "expr.bigintNoMethod": "'bigint' has no method '{0}'",
   "expr.bigintToStringArgs": "'toString' takes at most a radix",
+  "expr.symbolArgs": "'Symbol' takes at most 1 argument",
+  "expr.symbolDesc":
+    "'Symbol' description must be a string, number, or undefined, not '{0}'",
+  "expr.symbolForArgs": "'Symbol.for' takes 1 argument",
+  "expr.symbolForKey": "'Symbol.for' takes a string key, not '{0}'",
+  "expr.symbolKeyForArgs": "'Symbol.keyFor' takes 1 argument",
+  "expr.symbolKeyForSym": "'Symbol.keyFor' takes a symbol, not '{0}'",
+  "expr.symbolNoMethod": "'symbol' has no method '{0}'",
+  "expr.symbolMethodArgs": "'symbol.{0}' takes no arguments",
+  "expr.symbolMethodCalled": "'symbol.{0}' is a method; call it with '()'",
+  "expr.symbolNotConstructor":
+    "'Symbol' is not a constructor; call 'Symbol()' without 'new'",
+  "expr.symbolDescriptionReadOnly": "'symbol.description' is read-only",
   "expr.binarySearchArgs":
     "'binarySearch' takes the value to find and an optional comparator like '(a, b) => a - b'",
   "expr.binarySearchNeedsComparator":
@@ -3137,6 +3150,10 @@ export const ENGLISH: Record<string, string> = {
     "a computed key has to be known while compiling, and '{0}' doesn't hold a literal; use a literal, a const holding one, an enum member or a template of those, or a Map for keys known only at run time",
   "keys.ofType":
     "a computed key has to be known while compiling, and this is a '{0}'; use a literal, a const holding one, an enum member or a template of those, or a Map for keys known only at run time",
+  "keys.dynamicSymbol":
+    "a symbol-keyed field needs a symbol key known while compiling (a 'const' initialized with 'Symbol(...)' or 'Symbol.for(\"...\")'); use a 'Map<symbol, ...>' for dynamic symbol keys",
+  "keys.symbolTemplate":
+    "a symbol key cannot be used inside a template literal property name",
   "keys.outerVariable":
     "a computed key has to be known while compiling, and '{0}' is a variable of the function around it; a class's or a type's member name can only read a top-level const or enum; use a literal, a const holding one, an enum member or a template of those, or a Map for keys known only at run time",
   "keys.privateName":

@@ -42,6 +42,10 @@ import {
   type Tables,
 } from "./compilation.fsh";
 import {
+  ASYNC_DISPOSE,
+  ASYNC_ITERATOR,
+  DISPOSE,
+  ITERATOR,
   idOf,
   isFloat,
   isInteger,
@@ -139,13 +143,38 @@ function privateName(name: string): string {
   return `#${rest.replace(/[^\w$\u{80}-\u{10ffff}]/gu, "$")}`;
 }
 
+const WELL_KNOWN_SYMBOL_KEYS = new Set<string>([
+  ITERATOR,
+  ASYNC_ITERATOR,
+  DISPOSE,
+  ASYNC_DISPOSE,
+]);
+
+// The unbracketed JS expression for a well-known or global-registry symbol key, e.g.
+// `Symbol.iterator` or `Symbol.for("k")`.
+function symbolKeyExpr(name: string): string | undefined {
+  if (WELL_KNOWN_SYMBOL_KEYS.has(name)) return name.slice(1, -1);
+  if (name.startsWith("[Symbol.for:") && name.endsWith("]"))
+    return `Symbol.for(${name.slice(12, -1)})`;
+  return undefined;
+}
+
+// Formats a compile-time symbol member name for JS/TS output: well-known symbols pass through
+// as `[Symbol.iterator]` etc.; `[Symbol.for:"k"]` becomes `[Symbol.for("k")]`; internal
+// `[Symbol#id]` keys are quoted as strings so emitted JS/TS stays syntactically valid.
+function symbolMemberSyntax(name: string): string | undefined {
+  const expr = symbolKeyExpr(name);
+  return expr !== undefined ? `[${expr}]` : undefined;
+}
+
 // A member's name after `.`: one that isn't an identifier is read with brackets, a string in them
-// unless it is a symbol, as `[Symbol.iterator]` is.
+// unless it is a well-known or global-registry symbol.
 export function memberText(name: string, optional: boolean): string {
   const shown = privateName(name);
   if (IDENTIFIER.test(shown) || shown.startsWith("#"))
     return `${optional ? "?." : "."}${shown}`;
-  if (shown.startsWith("[Symbol.")) return `${optional ? "?." : ""}${shown}`;
+  const sym = symbolMemberSyntax(shown);
+  if (sym !== undefined) return `${optional ? "?." : ""}${sym}`;
   return `${optional ? "?." : ""}[${JSON.stringify(shown)}]`;
 }
 
@@ -158,11 +187,12 @@ const lentName = (className: string, name: string): string =>
 // A function's name as its file writes it, where linking told it from a built-in's or another file's.
 const shownAs = (name: string): string => name.replace(/-fsh\d+$/, "");
 
-// A method's name as a class body declares it: a computed one, as `[Symbol.iterator]`, as written.
+// A method's name as a class body declares it: a well-known or global-registry symbol as computed.
 function declaredName(name: string): string {
   const shown = privateName(name);
-  if (shown.startsWith("[") || IDENTIFIER.test(shown) || shown.startsWith("#"))
-    return shown;
+  const sym = symbolMemberSyntax(shown);
+  if (sym !== undefined) return sym;
+  if (IDENTIFIER.test(shown) || shown.startsWith("#")) return shown;
   return JSON.stringify(shown);
 }
 
@@ -310,10 +340,12 @@ type Declared = {
 };
 
 // A member's name as a type writes it.
-const memberKey = (name: string): string =>
-  IDENTIFIER.test(name) || name.startsWith("[Symbol.")
-    ? name
-    : JSON.stringify(name);
+function memberKey(name: string): string {
+  if (IDENTIFIER.test(name)) return name;
+  const sym = symbolMemberSyntax(name);
+  if (sym !== undefined) return sym;
+  return JSON.stringify(name);
+}
 
 const typeKey = (t: Type): string => (typeof t === "string" ? t : `${idOf(t)}`);
 
@@ -416,7 +448,7 @@ const GLOBALS = new Map<string, Set<string>>([
   ["Date", words("UTC now parse")],
   ["JSON", words("parse stringify")],
   ["Promise", words("all allSettled any race reject resolve")],
-  ["Symbol", words("asyncIterator iterator")],
+  ["Symbol", words("asyncIterator for iterator keyFor")],
   ["performance", words("now timeOrigin")],
   [
     "console",
@@ -436,6 +468,7 @@ const METHODS = new Map<string, Set<string>>([
   ],
   ["number", words("toExponential toFixed toPrecision toString")],
   ["bigint", words("toString")],
+  ["symbol", words("toString valueOf")],
   [
     "Array",
     words(
@@ -2336,7 +2369,8 @@ class JsEmitter {
     }
     if (names.some((n) => accessors.has(n)))
       return names.map(
-        (n) => `  ${IDENTIFIER.test(n) ? n : JSON.stringify(n)};`,
+        (n) =>
+          `  ${symbolMemberSyntax(n) ?? (IDENTIFIER.test(n) ? n : JSON.stringify(n))};`,
       );
     const plainNames = names.filter((n) => IDENTIFIER.test(n));
     for (const id of this.members.get(idOf(c)) ?? []) {
@@ -2778,8 +2812,11 @@ class JsEmitter {
   key(this: Mut<this>, k: Ref<PropertyName>): string {
     // `__proto__: x` would set the object's prototype.
     if (k === "__proto__") return `["__proto__"]`;
-    if (typeof k === "string")
+    if (typeof k === "string") {
+      const sym = symbolMemberSyntax(k);
+      if (sym !== undefined) return sym;
       return IDENTIFIER.test(k) ? k : JSON.stringify(k);
+    }
     return `[${this.expr(k)}]`;
   }
 
@@ -5462,7 +5499,8 @@ class JsEmitter {
           : `(${at} = ${step(at)})`;
         return object === "this" ? text : `(($fshO) => ${text})(${object})`;
       }
-      return `$fsh.upd(${object}, ${JSON.stringify(own)}, ($fshOld) => ${step("$fshOld")}, ${post ? "true" : "false"})`;
+      const keyArg = symbolKeyExpr(own) ?? JSON.stringify(own);
+      return `$fsh.upd(${object}, ${keyArg}, ($fshOld) => ${step("$fshOld")}, ${post ? "true" : "false"})`;
     }
     if (target.kind === "index") {
       const held = this.kind(this.typeOf(target.object));

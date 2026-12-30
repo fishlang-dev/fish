@@ -198,7 +198,7 @@ export type ProgramView = {
   ok: boolean;
 };
 
-const FIRST_TYPE_ID: usize = 21;
+const FIRST_TYPE_ID: usize = 22;
 
 const PRIMITIVE_NAMES = new Set<string>([
   "number",
@@ -209,6 +209,7 @@ const PRIMITIVE_NAMES = new Set<string>([
   "undefined",
   "never",
   "bigint",
+  "symbol",
   "i8",
   "i16",
   "i32",

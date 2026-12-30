@@ -186,6 +186,12 @@ export class Rendering<H extends CodegenHost> {
       }
       whole(this.host, FARG_KINDS.float as i32, t === "f32" ? "1" : "0");
       put(this.host, 2, "double", x);
+    } else if (t === "symbol") {
+      put(this.host, 0, "i32", String(FARG_KINDS.digits));
+      const text = this.host.temp();
+      this.host.emit(`${text} = call ptr @fsh_rt_symbol_to_string(i64 ${v})`);
+      put(this.host, 3, "ptr", text);
+      put(this.host, 4, "ptr", "null");
     } else if (
       t === "bigint" ||
       (isInteger(t) && integerInfo(t).bits === 128)
@@ -281,6 +287,13 @@ export class Rendering<H extends CodegenHost> {
       this.host.emit(`${digits} = call ptr @fsh_rt_big_text(ptr ${v}, i64 10)`);
       this.host.emit(`call void @fsh_rt_text_add(ptr ${b}, ptr ${digits})`);
       this.host.emit(`call void @fsh_rt_str_release(ptr ${digits})`);
+      return;
+    }
+    if (t === "symbol") {
+      const text = this.host.temp();
+      this.host.emit(`${text} = call ptr @fsh_rt_symbol_to_string(i64 ${v})`);
+      this.host.emit(`call void @fsh_rt_text_add(ptr ${b}, ptr ${text})`);
+      this.host.emit(`call void @fsh_rt_str_release(ptr ${text})`);
       return;
     }
     if (isInteger(t)) {
@@ -566,6 +579,11 @@ export class Rendering<H extends CodegenHost> {
       this.host.emit(`${node} = call ptr @fsh_rt_insp_string(ptr ${v})`);
     else if (t === "bigint")
       this.host.emit(`${node} = call ptr @fsh_rt_insp_bigint(ptr ${v})`);
+    else if (t === "symbol") {
+      const text = this.host.temp();
+      this.host.emit(`${text} = call ptr @fsh_rt_symbol_to_string(i64 ${v})`);
+      this.host.emit(`${node} = call ptr @fsh_rt_insp_raw(ptr ${text})`);
+    }
     else if (t === "boolean") {
       const word = this.host.temp();
       const line4 = `${word} = select i1 ${v}, ptr ${this.host.cString("true")}, ptr ${this.host.cString("false")}`;

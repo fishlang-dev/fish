@@ -352,6 +352,11 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_big_to_string(ptr, i64, ptr)",
   "declare i128 @fsh_rt_big_low(ptr)",
   "declare double @fsh_rt_big_f64(ptr)",
+  "declare i64 @fsh_rt_symbol_new(i32, ptr)",
+  "declare i64 @fsh_rt_symbol_for(ptr)",
+  "declare ptr @fsh_rt_symbol_description(i64)",
+  "declare ptr @fsh_rt_symbol_key_for(i64)",
+  "declare ptr @fsh_rt_symbol_to_string(i64)",
   "declare ptr @fsh_rt_str_from_u128(i128)",
   "declare ptr @fsh_rt_str_from_f64(double)",
   "declare ptr @fsh_rt_str_from_f32(float)",
@@ -603,6 +608,14 @@ export class Printer<H extends PrintHost> {
       );
       this.host.emit(`call void @fsh_rt_str_release(ptr ${digits})`);
       this.format += "n";
+    } else if (type === "symbol") {
+      this.flush();
+      const text = this.host.temp();
+      this.host.emit(`${text} = call ptr @fsh_rt_symbol_to_string(i64 ${v})`);
+      this.host.emit(
+        `call void @fsh_rt_str_print(i32 ${this.stream}, ptr ${text})`,
+      );
+      this.host.emit(`call void @fsh_rt_str_release(ptr ${text})`);
     } else if (type === "never") {
       // Printing never happens: the value's throw has left already.
     } else if (type === "null") {

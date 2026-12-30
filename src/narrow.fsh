@@ -116,6 +116,7 @@ export const TYPEOF = new Set([
   "boolean",
   "string",
   "bigint",
+  "symbol",
   "object",
   "function",
   "undefined",
@@ -2434,9 +2435,11 @@ function unknownRead(name: string): Type | undefined {
         ? "boolean"
         : name === "bigint"
           ? "bigint"
-          : name === "undefined"
-            ? "null"
-            : undefined;
+          : name === "symbol"
+            ? "symbol"
+            : name === "undefined"
+              ? "null"
+              : undefined;
 }
 
 // `null`, or `undefined` where no variable takes the name.

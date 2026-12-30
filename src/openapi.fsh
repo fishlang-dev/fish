@@ -126,7 +126,13 @@ function formScalar(typing: Ref<Typing>, t: Type): string | undefined {
   if (typeof t === "string") {
     if (t === "string") return "s";
     if (t === "boolean") return "b";
-    if (t === "void" || t === "null" || t === "never" || t === "bigint")
+    if (
+      t === "void" ||
+      t === "null" ||
+      t === "never" ||
+      t === "bigint" ||
+      t === "symbol"
+    )
       return undefined;
     return "n";
   }
@@ -203,7 +209,8 @@ export function schemaOf(
       return `{"type":"${t}"}`;
     if (isFloat(t)) return `{"type":"number"}`;
     // Nothing JSON writes: a handler's types are refused before they reach here.
-    if (t === "void" || t === "never" || t === "bigint") return "{}";
+    if (t === "void" || t === "never" || t === "bigint" || t === "symbol")
+      return "{}";
     return `{"type":"integer"}`;
   }
   // A type reaching itself through an array or a Map holds itself with nothing between.
