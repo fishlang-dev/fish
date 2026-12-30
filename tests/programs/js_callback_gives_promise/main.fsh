@@ -9,7 +9,7 @@ async function work(): Promise<void> {
   console.log("worked");
 }
 
-async function main(): Promise<void> throws JsError {
+async function main(): Promise<void> throws Error | JsError {
   const late = [1].length > 5;
   const given = (early: boolean) =>
     run(() => {

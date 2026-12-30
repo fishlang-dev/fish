@@ -1386,7 +1386,6 @@ export class Dynamic<H extends CodegenHost> {
     this.host.emit(`${error} = extractvalue ${shape} ${raw}, 2`);
     const box = this.host.thrownToJs(error, thrown);
     this.host.emit(`call void @fsh_rt_js_raise(ptr ${box})`);
-    this.host.dispose(error, thrown);
     this.host.emit(
       returns === "void" ? "ret void" : `ret ${returns} zeroinitializer`,
     );

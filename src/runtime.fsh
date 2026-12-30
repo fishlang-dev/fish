@@ -211,6 +211,8 @@ export const RUNTIME = [
   "declare void @fsh_rt_js_raise(ptr)",
   "declare i32 @fsh_rt_js_raising()",
   "declare ptr @fsh_rt_js_error(ptr, ptr)",
+  "declare void @fsh_rt_js_attach_error(ptr, ptr, ptr, ptr)",
+  "declare ptr @fsh_rt_js_take_error(ptr, ptr)",
   "declare ptr @fsh_rt_js_apply(ptr, i64, ptr, ptr, ptr)",
   "declare ptr @fsh_rt_js_invoke(ptr, ptr, i64, ptr, ptr, ptr)",
   "declare ptr @fsh_rt_js_of_string(ptr)",
