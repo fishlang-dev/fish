@@ -14,7 +14,30 @@ declare function fsh_rt_stream_write(
 ): void;
 declare function fsh_rt_tty_set(mode: i64): i64;
 declare function fsh_rt_tty_restore(): void;
+declare function fsh_rt_tty_size(
+  fd: i64,
+  cols: MutPtr<i64>,
+  rows: MutPtr<i64>,
+): i64;
 declare function fsh_rt_status_set(bytes: Ptr<u8>, length: i64): void;
+
+export type TerminalSize = {
+  columns: i64;
+  rows: i64;
+};
+
+// The terminal's width and height in cells for `fd` (standard output by default), or null when
+// `fd` isn't a terminal or its size isn't known.
+export function terminalSize(fd: i64 = 1): TerminalSize | null {
+  if (fd < 0 || fd > 2147483647) return null;
+  let cols: i64[] = [0];
+  let rows: i64[] = [0];
+  const ok = unsafe {
+    fsh_rt_tty_size(fd, mutPtrOf(cols[0]), mutPtrOf(rows[0]))
+  };
+  if (ok !== 0) return null;
+  return { columns: cols[0], rows: rows[0] };
+}
 
 // Why a prompt got no answer: standard input isn't a terminal, or it ended.
 export class PromptError extends Error {

@@ -799,6 +799,8 @@ export const STD_MODULES: Record<string, string> = {
   string_decoder: readText("src/std/modules/string_decoder.fsh"),
   // node:url's file URL, domain and legacy parse/format/resolve functions. URL and URLSearchParams are globals.
   url: readText("src/std/modules/url.fsh"),
+  // node:tty's isatty, WriteStream and ReadStream, over the runtime's isatty and terminal size.
+  tty: readText("src/std/modules/tty.fsh"),
   // Bun's global, as the subset this module documents: file, stdin, write, env, argv, sleep,
   // sleepSync, which, spawn, spawnSync, serve, version, hash's crc32, xxHash32 and xxHash64, and
   // CryptoHasher over SHA-1, SHA-256, SHA-384 and SHA-512, each as Bun 1.4.3 gives it for the

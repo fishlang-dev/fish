@@ -1003,7 +1003,7 @@ test("imports wait on other files or Node built-ins by how they are written, and
     ["b.ts", 'import { z } from "zod";\nimport y from "@s/y";\n'],
     [
       "c.ts",
-      'import tty from "node:tty";\nimport crypto = require("crypto");\n',
+      'import tls from "node:tls";\nimport crypto = require("crypto");\n',
     ],
     ["d.ts", 'import * as m from "./x";\n'],
     [
@@ -1013,7 +1013,7 @@ test("imports wait on other files or Node built-ins by how they are written, and
   ]);
   same(
     features(first),
-    '[[],[],["Terminal detection and styled text"],[],[]]',
+    '[[],[],["node:tls"],[],[]]',
     "relative, npm and built-in imports",
   );
   done(first);
@@ -2264,13 +2264,13 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
   const dir = project([
     [
       "a.ts",
-      'import { isatty } from "node:tty";\nimport { EventEmitter } from "node:events";\n',
+      'import { connect } from "node:tls";\nimport { EventEmitter } from "node:events";\n',
     ],
     ["b.ts", 'import { setTimeout } from "node:timers/promises";\n'],
-    ["c.ts", 'import vm from "vm";\nimport d = require("tty");\n'],
+    ["c.ts", 'import vm from "vm";\nimport d = require("tls");\n'],
     [
       "plan.md",
-      "- [ ] 1. **Terminal detection and styled text**\n- [ ] 2. **EventTarget and EventEmitter**\n",
+      "- [ ] 1. **node:tls**\n- [ ] 2. **EventTarget and EventEmitter**\n",
     ],
   ]);
   // `timers/promises` is std's own, so b.ts waits on nothing.
@@ -2280,14 +2280,14 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
         .filter((f) => f.file.endsWith(".ts"))
         .map((f) => featuresOf(f)),
     ),
-    '[["EventTarget and EventEmitter","Terminal detection and styled text"],[],["Node built-ins","Terminal detection and styled text"]]',
+    '[["EventTarget and EventEmitter","node:tls"],[],["Node built-ins","node:tls"]]',
     "the features",
   );
   const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
   list(
     r.curve.steps.map((s) => `${planShown(s)} ${s.rules.join(",")}`),
     [
-      "Terminal detection and styled text: 1 false nodeBuiltins",
+      "node:tls: 1 false nodeBuiltins",
       // Each frees one 2-line file, so the tie goes by name.
       "EventTarget and EventEmitter: 2 false nodeBuiltins",
       "Node built-ins: null nodeBuiltins",
@@ -2299,12 +2299,12 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
     s.waiting[rule(s, "nodeBuiltins", true)]!.examples.map(
       (e) => e.module ?? "undefined",
     ).join(", "),
-    "tty, events, vm",
+    "tls, events, vm",
     "the modules",
   );
   done(dir);
   const second = project([
-    ["a.ts", 'export * from "zlib";\nexport { isatty } from "node:tty";\n'],
+    ["a.ts", 'export * from "zlib";\nexport { connect } from "node:tls";\n'],
     [
       "b.ts",
       'import { test } from "node:test";\nimport http from "node:http";\nimport { Console } from "console";\n',
@@ -2313,7 +2313,7 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
   ]);
   same(
     features(second),
-    '[["Terminal detection and styled text"],["Jest-style test API","The rest of console"],[]]',
+    '[["node:tls"],["Jest-style test API","The rest of console"],[]]',
     "re-exports and other built-ins",
   );
   assert(scanFiles(second)[2]!.findings.length === 0, "c.ts has findings");
@@ -2375,9 +2375,9 @@ test("the report lists each Node built-in with its files and what replaces it", 
   const dir = project([
     [
       "a.ts",
-      'import { isatty } from "node:tty";\nimport { EventEmitter } from "node:events";\n',
+      'import { connect } from "node:tls";\nimport { EventEmitter } from "node:events";\n',
     ],
-    ["b.ts", 'import tty from "node:tty";\nimport http from "node:http";\n'],
+    ["b.ts", 'import tls from "node:tls";\nimport http from "node:http";\n'],
     [
       "c.ts",
       'import vm from "vm";\nimport { createServer } from "node:net";\nimport { createSocket } from "node:dgram";\n',
@@ -2387,7 +2387,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
   list(
     builtinsOf(r),
     [
-      "tty 2 Terminal detection and styled text true",
+      "tls 2 node:tls true",
       "events 1 EventTarget and EventEmitter true",
       "vm 1",
       "dgram 0 std:dgram, for createSocket and Socket over UdpSocket false",
@@ -2398,7 +2398,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
   );
   const text = formatReport(r);
   for (const line of [
-    "  tty                 2 files  planned: Terminal detection and styled text",
+    "  tls                 2 files  planned: node:tls",
     "  dgram               1 file   in std: std:dgram, for createSocket and Socket over UdpSocket",
     "  http                1 file   in std: std:http, for createServer with writeHead, setHeader, write and end, and listen, close and address",
     "  vm                  1 file   nothing planned",

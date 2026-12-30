@@ -501,14 +501,140 @@ declare function fsh_rt_stream_write(
   length: i64,
 ): void;
 declare function isatty(fd: i32): i32;
+declare function fsh_rt_tty_size(
+  fd: i64,
+  cols: MutPtr<i64>,
+  rows: MutPtr<i64>,
+): i64;
 
-// process.stdout and process.stderr, of which Fish has isTTY and write: the chunk as it is, with no
-// newline added, giving true.
+function envLookup(
+  vars: Ref<{ [name: string]: string } | undefined>,
+  key: string,
+): string | null {
+  if (vars !== undefined) {
+    for (const [k, v] of Object.entries(vars)) if (k === key) return v;
+    return null;
+  }
+  return env(key);
+}
+
+// Node.js-compatible terminal color depth detection: 1 (2 colors), 4 (16), 8 (256), or 24 (16m).
+function detectColorDepth(
+  vars: Ref<{ [name: string]: string } | undefined>,
+): i64 {
+  const force = envLookup(vars, "FORCE_COLOR");
+  if (force !== null) {
+    if (force === "" || force === "1" || force === "true") return 4;
+    if (force === "2") return 8;
+    if (force === "3") return 24;
+    return 1;
+  }
+
+  const disable = envLookup(vars, "NODE_DISABLE_COLORS");
+  if (disable !== null && disable !== "") return 1;
+  const noColor = envLookup(vars, "NO_COLOR");
+  if (noColor !== null && noColor !== "") return 1;
+
+  const term = envLookup(vars, "TERM");
+  if (term === "dumb") return 1;
+
+  const ci = envLookup(vars, "CI");
+  if (ci !== null) {
+    if (
+      envLookup(vars, "GITHUB_ACTIONS") !== null ||
+      envLookup(vars, "GITEA_ACTIONS") !== null ||
+      envLookup(vars, "CIRCLECI") !== null
+    )
+      return 24;
+    if (
+      envLookup(vars, "TRAVIS") !== null ||
+      envLookup(vars, "APPVEYOR") !== null ||
+      envLookup(vars, "GITLAB_CI") !== null ||
+      envLookup(vars, "BUILDKITE") !== null ||
+      envLookup(vars, "DRONE") !== null ||
+      envLookup(vars, "CI_NAME") === "codeship"
+    )
+      return 8;
+    return 1;
+  }
+
+  const teamcity = envLookup(vars, "TEAMCITY_VERSION");
+  if (teamcity !== null) {
+    return /^(9\.(0*[1-9]\d*)\.|\d{2,}\.)/.test(teamcity) ? 4 : 1;
+  }
+
+  const colorterm = envLookup(vars, "COLORTERM");
+  if (colorterm !== null) {
+    const ct = colorterm.toLowerCase();
+    if (ct === "truecolor" || ct === "24bit") return 24;
+  }
+
+  const termProgram = envLookup(vars, "TERM_PROGRAM");
+  if (termProgram !== null) {
+    if (
+      termProgram === "Hyper" ||
+      termProgram === "WezTerm" ||
+      termProgram === "vscode"
+    )
+      return 24;
+    if (termProgram === "iTerm.app") {
+      const ver = envLookup(vars, "TERM_PROGRAM_VERSION") ?? "";
+      const dot = ver.indexOf(".");
+      const major = parseInt(dot >= 0 ? ver.slice(0, dot) : ver) ?? 0;
+      return major >= 3 ? 24 : 8;
+    }
+    if (termProgram === "Apple_Terminal") return 8;
+  }
+
+  if (term !== null) {
+    const lower = term.toLowerCase();
+    if (
+      lower === "xterm-direct" ||
+      lower === "xterm-kitty" ||
+      lower === "xterm-ghostty" ||
+      lower === "alacritty" ||
+      lower === "wezterm" ||
+      lower === "foot" ||
+      lower === "ghostty" ||
+      lower === "kitty"
+    )
+      return 24;
+    if (lower.endsWith("-256color") || lower.endsWith("-256") || lower.includes("256color"))
+      return 8;
+    if (
+      lower.startsWith("xterm") ||
+      lower.startsWith("screen") ||
+      lower.startsWith("vt100") ||
+      lower.startsWith("vt220") ||
+      lower.startsWith("rxvt") ||
+      lower.startsWith("tmux") ||
+      lower.startsWith("st-") ||
+      lower.startsWith("konsole") ||
+      lower.startsWith("gnome") ||
+      lower.startsWith("putty") ||
+      lower.startsWith("eterm") ||
+      lower.includes("color") ||
+      lower.includes("ansi") ||
+      lower === "cygwin" ||
+      lower === "linux" ||
+      lower === "fbterm"
+    )
+      return 4;
+  }
+
+  if (colorterm !== null && colorterm !== "") return 4;
+  if (envLookup(vars, "TMUX") !== null) return 8;
+  return 1;
+}
+
+// process.stdout, process.stderr and tty.WriteStream: writes chunks directly to the descriptor
+// without adding a newline, and exposes TTY detection, terminal dimensions, color depth and
+// ANSI cursor control.
 export class WriteStream {
   // Private, so code given standard output can't turn it to another descriptor.
   #fd: i32;
-  constructor(fd: i32) {
-    this.#fd = fd;
+  constructor(fd: i64) {
+    this.#fd = fd < 0 || fd > 2147483647 ? (-1 as i32) : (fd as i32);
   }
 
   get fd(): i32 {
@@ -516,6 +642,7 @@ export class WriteStream {
   }
 
   get isTTY(): boolean {
+    if (this.#fd < 0) return false;
     let tty: i32 = 0;
     unsafe {
       tty = isatty(this.#fd);
@@ -523,7 +650,110 @@ export class WriteStream {
     return tty === 1;
   }
 
+  get columns(): i64 | undefined {
+    if (this.#fd < 0) return undefined;
+    let cols: i64[] = [0];
+    let rows: i64[] = [0];
+    const ok = unsafe {
+      fsh_rt_tty_size(this.#fd as i64, mutPtrOf(cols[0]), mutPtrOf(rows[0]))
+    };
+    return ok === 0 ? cols[0] : undefined;
+  }
+
+  get rows(): i64 | undefined {
+    if (this.#fd < 0) return undefined;
+    let cols: i64[] = [0];
+    let rows: i64[] = [0];
+    const ok = unsafe {
+      fsh_rt_tty_size(this.#fd as i64, mutPtrOf(cols[0]), mutPtrOf(rows[0]))
+    };
+    return ok === 0 ? rows[0] : undefined;
+  }
+
+  getWindowSize(): [i64, i64] {
+    if (this.#fd < 0) return [0, 0];
+    let cols: i64[] = [0];
+    let rows: i64[] = [0];
+    const ok = unsafe {
+      fsh_rt_tty_size(this.#fd as i64, mutPtrOf(cols[0]), mutPtrOf(rows[0]))
+    };
+    return ok === 0 ? [cols[0], rows[0]] : [0, 0];
+  }
+
+  getColorDepth(envVars?: { [name: string]: string }): i64 {
+    return detectColorDepth(envVars);
+  }
+
+  hasColors(
+    countOrEnv?: i64 | { [name: string]: string },
+    envVars?: { [name: string]: string },
+  ): boolean {
+    let count: i64 = 16;
+    let depth: i64 = 1;
+    if (countOrEnv === undefined) {
+      depth = detectColorDepth(envVars);
+    } else if (typeof countOrEnv === "number") {
+      count = countOrEnv;
+      depth = detectColorDepth(envVars);
+    } else {
+      depth = detectColorDepth(countOrEnv);
+    }
+    if (count <= 2) return true;
+    if (count <= 16) return depth >= 4;
+    if (count <= 256) return depth >= 8;
+    if (count <= 16777216) return depth >= 24;
+    return false;
+  }
+
+  clearLine(dir: i64, callback?: () => void): boolean {
+    const seq = dir < 0 ? "\x1b[1K" : dir > 0 ? "\x1b[0K" : "\x1b[2K";
+    const ok = this.write(seq);
+    if (callback !== undefined) callback();
+    return ok;
+  }
+
+  clearScreenDown(callback?: () => void): boolean {
+    const ok = this.write("\x1b[0J");
+    if (callback !== undefined) callback();
+    return ok;
+  }
+
+  cursorTo(
+    x: i64,
+    y?: i64 | null | (() => void),
+    callback?: () => void,
+  ): boolean {
+    const col = x < 0 ? 0 : x;
+    if (typeof y === "function") {
+      const ok = this.write(`\x1b[${col + 1}G`);
+      y();
+      return ok;
+    }
+    let seq = "";
+    if (y === undefined || y === null) {
+      seq = `\x1b[${col + 1}G`;
+    } else {
+      const row = y < 0 ? 0 : y;
+      seq = `\x1b[${row + 1};${col + 1}H`;
+    }
+    const ok = this.write(seq);
+    if (callback !== undefined) callback();
+    return ok;
+  }
+
+  moveCursor(dx: i64, dy: i64, callback?: () => void): boolean {
+    let data = "";
+    if (dx < 0) data += `\x1b[${-dx}D`;
+    else if (dx > 0) data += `\x1b[${dx}C`;
+    if (dy < 0) data += `\x1b[${-dy}A`;
+    else if (dy > 0) data += `\x1b[${dy}B`;
+    const ok = data === "" ? true : this.write(data);
+    if (callback !== undefined) callback();
+    return ok;
+  }
+
   write(chunk: string | u8[]): boolean {
+    if (this.#fd < 0) return false;
     if (typeof chunk === "string")
       streamWrite(this.#fd, new TextEncoder().encode(chunk));
     else streamWrite(this.#fd, chunk);

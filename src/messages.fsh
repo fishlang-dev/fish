@@ -3687,7 +3687,7 @@ export const ENGLISH: Record<string, string> = {
   "modules.setTable":
     "setting '{0}' isn't supported yet; set it through the module, as in 'process.env.NAME = value'",
   "modules.streamMember":
-    "'{0}.{1}.{2}' isn't supported yet; Fish's streams have 'write(chunk)' and 'isTTY'",
+    "'{0}.{1}.{2}' isn't supported yet; Fish's streams have 'write(chunk)', 'isTTY', 'fd', 'columns', 'rows', 'getColorDepth', 'hasColors', 'getWindowSize', 'clearLine', 'clearScreenDown', 'cursorTo' and 'moveCursor'",
   "modules.tableOperator":
     "'{0}' on '{1}.{2}' isn't supported yet; set it with '='",
   "modules.textWhole":
