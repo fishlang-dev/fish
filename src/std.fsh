@@ -69,9 +69,15 @@ const FETCH = readText("src/std/fetch.fsh");
 // A request's path in a program without the URL library, whose requests all come from the server.
 const SERVED = readText("src/std/served.fsh");
 
+// Shared RFC 3492 Punycode encoder/decoder used by both std:url (URL_CORE) and node:punycode.
+const PUNYCODE_CORE = readText("src/std/punycode-core.fsh").replaceAll(
+  "export ",
+  "",
+);
+
 // The URL Standard's pieces the HTTP server reads requests with: hosts, paths and decoding; and
 // URLSearchParams, which a request's body may be.
-const URL_CORE = readText("src/std/url-core.fsh");
+const URL_CORE = PUNYCODE_CORE + "\n" + readText("src/std/url-core.fsh");
 
 // The URL Standard's parser and URL.
 const URL_LIB = readText("src/std/url-lib.fsh");
@@ -439,6 +445,16 @@ export const CRYPTO_OPENSSL_NAMES = new Set<string>([
   "hkdfSync",
 ]);
 
+const PUNYCODE_MOD_RAW = readText("src/std/modules/punycode.fsh");
+const PUNYCODE_MOD_MARKER = 'from "../punycode-core.fsh";';
+const PUNYCODE_MOD_AT = PUNYCODE_MOD_RAW.indexOf(PUNYCODE_MOD_MARKER);
+const PUNYCODE_MOD =
+  PUNYCODE_MOD_AT >= 0
+    ? PUNYCODE_MOD_RAW.slice(
+        PUNYCODE_MOD_AT + (PUNYCODE_MOD_MARKER.length as i64),
+      )
+    : PUNYCODE_MOD_RAW;
+
 export const STD_MODULES: Record<string, string> = {
   // A microcontroller's peripherals, imported as std:mcu.
   mcu: readText("src/std/modules/mcu.fsh"),
@@ -775,6 +791,8 @@ export const STD_MODULES: Record<string, string> = {
   // clearScreenDown, cursorTo, moveCursor) and emitKeypressEvents over std:cli.
   readline: readText("src/std/modules/readline.fsh"),
   process: readText("src/std/modules/process.fsh"),
+  // node:punycode's encode, decode, toASCII, toUnicode and ucs2 over the shared Punycode core.
+  punycode: PUNYCODE_CORE + "\n" + PUNYCODE_MOD,
   // node:querystring's parse and stringify, with Node's escaping and its custom separators.
   querystring: readText("src/std/modules/querystring.fsh"),
   // node:string_decoder's StringDecoder for chunked UTF-8, UTF-16LE, base64, hex, latin1 and ascii.
