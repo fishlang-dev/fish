@@ -683,6 +683,14 @@ function assignFieldNumbers(
     for (const [oldName, oldNum] of prev.fields) {
       if (!currentNames.has(oldName)) reserved.add(oldNum);
     }
+    // Pre-collect old numbers of fields being re-pinned to a different number so
+    // swapping or re-pinning in the same edit cannot both assign and reserve a number.
+    for (const f of fields) {
+      if (f.pinned !== undefined) {
+        const oldNum = prev.fields.get(f.name);
+        if (oldNum !== undefined && oldNum !== f.pinned!) reserved.add(oldNum);
+      }
+    }
   }
 
   // First pass: validate explicit @field(n) / @proto(n) pins and collect all pinned numbers.
@@ -703,14 +711,6 @@ function assignFieldNumbers(
         };
       pinnedByField.set(f.name, n);
       used.add(n);
-      // If this field previously had a different number, reserve the old one so it is never reused.
-      if (prev !== undefined) {
-        const oldNum = prev.fields.get(f.name);
-        if (oldNum !== undefined && oldNum !== n) {
-          reserved.add(oldNum);
-          used.add(oldNum);
-        }
-      }
     }
   }
 
@@ -1132,40 +1132,108 @@ class ProtoBuilder {
   buildEnum(this: Mut<this>, decl: Ref<EnumDecl>): { protoEnum: ProtoEnum } | { problem: string } {
     const prev = this.snapshot.enums.get(decl.name);
     let reserved = new Set<i64>();
-    let values: ProtoEnumValue[] = [];
     let used = new Set<i64>();
-    let next: i64 = 0;
-    let hasZero = false;
     let currentNames = new Set<string>();
-
-    for (const m of decl.members) {
-      let num = next;
-      if (m.init !== undefined) {
-        const iv = intValueOf(m.init);
-        if (iv !== undefined) num = iv;
-      } else if (prev !== undefined) {
-        const prevNum = prev.values.get(m.name);
-        if (prevNum !== undefined) num = prevNum;
-      }
-      if (num === 0) hasZero = true;
-      used.add(num);
-      currentNames.add(m.name);
-      values.push({ name: m.name, number: num, doc: m.doc });
-      next = num + 1;
-    }
+    for (const m of decl.members) currentNames.add(m.name);
 
     if (prev !== undefined) {
       for (const r of prev.reserved) reserved.add(r);
       for (const [oldName, oldNum] of prev.values) {
-        if (!currentNames.has(oldName) && !used.has(oldNum))
-          reserved.add(oldNum);
+        if (!currentNames.has(oldName)) reserved.add(oldNum);
+      }
+      for (const m of decl.members) {
+        if (m.init !== undefined) {
+          const iv = intValueOf(m.init);
+          if (iv !== undefined) {
+            const oldNum = prev.values.get(m.name);
+            if (oldNum !== undefined && oldNum !== iv) reserved.add(oldNum);
+          }
+        }
+      }
+    }
+    for (const r of reserved) used.add(r);
+
+    // First pass: explicit numeric initializers.
+    let pinnedByMember = new Map<string, i64>();
+    for (const m of decl.members) {
+      if (m.init !== undefined) {
+        const iv = intValueOf(m.init);
+        if (iv !== undefined) {
+          if (reserved.has(iv))
+            return {
+              problem: `enum value '${decl.name}.${m.name}' uses reserved number ${iv}`,
+            };
+          if (used.has(iv))
+            return {
+              problem: `two values of enum '${decl.name}' have the number ${iv}`,
+            };
+          pinnedByMember.set(m.name, iv);
+          used.add(iv);
+        }
       }
     }
 
-    if (!hasZero) {
+    // Second pass: surviving uninitialized members keep their previous numbers.
+    if (prev !== undefined) {
+      for (const m of decl.members) {
+        if (pinnedByMember.has(m.name)) continue;
+        const oldNum = prev.values.get(m.name);
+        if (oldNum !== undefined) {
+          if (used.has(oldNum))
+            return {
+              problem: `enum value '${decl.name}.${m.name}' conflicts with number ${oldNum}`,
+            };
+          pinnedByMember.set(m.name, oldNum);
+          used.add(oldNum);
+        }
+      }
+    }
+
+    let next: i64 = 0;
+    if (prev !== undefined) {
+      let hasUsed = false;
+      let maxSeen: i64 = 0;
+      for (const n of used) {
+        if (!hasUsed || n > maxSeen) {
+          maxSeen = n;
+          hasUsed = true;
+        }
+      }
+      next = hasUsed ? maxSeen + 1 : 0;
+    }
+
+    let values: ProtoEnumValue[] = [];
+    for (const m of decl.members) {
+      let num = pinnedByMember.get(m.name);
+      if (num === undefined) {
+        while (used.has(next)) next += 1;
+        num = next;
+        used.add(num);
+        next += 1;
+      } else if (prev === undefined) {
+        next = num + 1;
+      }
+      values.push({ name: m.name, number: num, doc: m.doc });
+    }
+
+    // Proto3 requires the first enum value to be 0.
+    let zeroIdx: i64 = -1;
+    for (let i: usize = 0; i < values.length; i++) {
+      if (values[i]!.number === 0) {
+        zeroIdx = i as i64;
+        break;
+      }
+    }
+    if (zeroIdx < 0) {
       const zeroName = `${upperSnake(decl.name)}_UNSPECIFIED`;
       let withZero: ProtoEnumValue[] = [{ name: zeroName, number: 0 }];
       values = withZero.concat(values);
+    } else if (zeroIdx > 0) {
+      let reordered: ProtoEnumValue[] = [values[zeroIdx as usize]!.clone()];
+      for (let i: usize = 0; i < values.length; i++) {
+        if ((i as i64) !== zeroIdx) reordered.push(values[i]!.clone());
+      }
+      values = reordered;
     }
 
     let reservedList: i64[] = [];

@@ -394,6 +394,153 @@ message Order {
   assert(!order!.reserved.has(3), "3 not reserved");
 });
 
+test("enum evolution preserves surviving values, reserves removed values, and keeps 0 first", () => {
+  const prev = `syntax = "proto3";
+
+enum State {
+  reserved 4;
+  STATE_UNSPECIFIED = 0;
+  STATE_PENDING = 1;
+  STATE_ACTIVE = 2;
+  STATE_CLOSED = 3;
+}
+
+message Job {
+  State state = 1;
+}
+`;
+  // Remove STATE_PENDING (1), reorder STATE_CLOSED before STATE_ACTIVE,
+  // and add new uninitialized STATE_ARCHIVED and STATE_FAILED.
+  // Neither may reuse reserved 1 or 4 or collide with surviving 2 or 3.
+  const evolved = expectProto(
+    `
+enum State {
+  STATE_CLOSED,
+  STATE_ARCHIVED,
+  STATE_UNSPECIFIED,
+  STATE_ACTIVE,
+  STATE_FAILED,
+}
+
+@message class Job {
+  state: State = State.STATE_UNSPECIFIED;
+}
+`,
+    { previous: prev },
+  );
+  same(
+    evolved,
+    `syntax = "proto3";
+
+enum State {
+  reserved 1, 4;
+  STATE_UNSPECIFIED = 0;
+  STATE_CLOSED = 3;
+  STATE_ARCHIVED = 5;
+  STATE_ACTIVE = 2;
+  STATE_FAILED = 6;
+}
+
+message Job {
+  State state = 1;
+}
+`,
+    "evolved enum keeps 0 first, reserves removed/old numbers, and assigns fresh numbers",
+  );
+
+  // Fresh enum where 0 is declared after non-zero values still emits 0 first.
+  const nonZeroFirst = expectProto(`
+enum Code {
+  CODE_OK = 1,
+  CODE_UNKNOWN = 0,
+  CODE_ERR = 2,
+}
+
+@message class Reply {
+  code: Code = Code.CODE_UNKNOWN;
+}
+`);
+  same(
+    nonZeroFirst,
+    `syntax = "proto3";
+
+enum Code {
+  CODE_UNKNOWN = 0;
+  CODE_OK = 1;
+  CODE_ERR = 2;
+}
+
+message Reply {
+  Code code = 1;
+}
+`,
+    "non-zero-first enum moves 0 value to first position",
+  );
+});
+
+test("refuses swapping or conflicting @field re-pins in the same edit", () => {
+  const prev = `syntax = "proto3";
+
+message Pair {
+  string a = 1;
+  string b = 2;
+}
+`;
+  // Swapping a (1 -> 2) and b (2 -> 1) in one edit must be refused rather than emitting
+  // a number as both assigned and reserved.
+  const swapErr = expectProblem(
+    `
+@message class Pair {
+  @field(2) a: string = "";
+  @field(1) b: string = "";
+}
+`,
+    { previous: prev },
+  );
+  assert(
+    swapErr.includes("reserved field number 2"),
+    `expected swap re-pin refusal, got: ${swapErr}`,
+  );
+
+  // Re-pinning b (2 -> 1) while a still owns 1 must also be refused.
+  const stealErr = expectProblem(
+    `
+@message class Pair {
+  a: string = "";
+  @field(1) b: string = "";
+}
+`,
+    { previous: prev },
+  );
+  assert(
+    stealErr.includes("conflicts with field number 1"),
+    `expected re-pin conflict refusal, got: ${stealErr}`,
+  );
+
+  // Re-pinning a (1 -> 5) while b stays 2 is valid and reserves 1 cleanly.
+  const validRepin = expectProto(
+    `
+@message class Pair {
+  @field(5) a: string = "";
+  b: string = "";
+}
+`,
+    { previous: prev },
+  );
+  same(
+    validRepin,
+    `syntax = "proto3";
+
+message Pair {
+  reserved 1;
+  string a = 5;
+  string b = 2;
+}
+`,
+    "valid re-pin reserves old number without conflict",
+  );
+});
+
 test("commands.fsh advertises fishc schema proto usage and flags", () => {
   const cmd = commandNamed("schema");
   assert(cmd !== undefined, "schema command exists");
