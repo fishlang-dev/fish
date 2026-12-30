@@ -30,6 +30,11 @@ import {
   namesText,
   plainName,
 } from "./demangle.fsh";
+import {
+  formatCrashJson,
+  formatCrashText,
+  symbolicateCrash,
+} from "./crash.fsh";
 import { analyze, expanded, sourced } from "./analysis.fsh";
 import {
   buildFor,
@@ -8729,6 +8734,26 @@ function demangleReport(
   return process.exit(0);
 }
 
+// `fishc crash`: resolve a crash report's backtrace addresses to Fish function names and source
+// lines using its build ID, split debug info (.dSYM / .debug) and `.fshnames` table.
+/** @throws {Error | IoError} */
+function crashReport(
+  reportPath: string,
+  binary: string | undefined,
+  symbols: string | undefined,
+  json: boolean,
+): never {
+  try {
+    const resolved = symbolicateCrash(reportPath, binary, symbols);
+    process.stdout.write(
+      json ? formatCrashJson(resolved) : formatCrashText(resolved),
+    );
+  } catch (e) {
+    fail(`fishc crash: ${(e as { message: string }).message}`);
+  }
+  return process.exit(0);
+}
+
 // `fishc allocs`: the heap allocation sites in a .fsh file's IR, through the runtime functions
 // that may allocate, by function and generic body.
 /** @throws {Error | IoError} */
@@ -10843,6 +10868,8 @@ async function main(): Promise<void> {
           limit: { type: "string" },
           name: { type: "string" },
           names: { type: "string" },
+          symbols: { type: "string" },
+          binary: { type: "string" },
           linker: { type: "string" },
           backend: { type: "string" },
           runs: { type: "string" },
@@ -11562,6 +11589,17 @@ async function main(): Promise<void> {
     )
       fail("usage: fishc demangle [<binary>] [--names <file.fshnames>]");
     demangleReport(named, values.names);
+  }
+  if (command === "crash") {
+    if (
+      positionals.length !== 2 ||
+      flags.some(
+        (k) =>
+          k !== "panic" && k !== "symbols" && k !== "binary" && k !== "json",
+      )
+    )
+      fail(usageOf("crash"));
+    crashReport(named!, values.binary, values.symbols, values.json === true);
   }
   if (command === "trace-to-test") {
     if (

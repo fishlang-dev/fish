@@ -455,6 +455,14 @@ export const COMMANDS: Command[] = [
     usage: ["fishc demangle [<binary>] [--names <file.fshnames>]"],
   },
   {
+    name: "crash",
+    summary:
+      "resolve a crash report's backtrace to Fish function names and source lines",
+    usage: [
+      "fishc crash <report> [--symbols <dir>] [--binary <path>] [--json]",
+    ],
+  },
+  {
     name: "heap",
     summary: "compare two heap profiles",
     usage: ["fishc heap diff <before.pb> <after.pb>"],
