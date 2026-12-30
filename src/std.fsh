@@ -598,6 +598,8 @@ export const STD_MODULES: Record<string, string> = {
     readText("src/std/modules/child_process-exec.fsh"),
   // Node's AsyncLocalStorage, over the runtime's per-task contexts.
   async_hooks: readText("src/std/modules/async_hooks.fsh"),
+  // Node's perf_hooks: performance, PerformanceObserver, createHistogram and monitorEventLoopDelay.
+  perf_hooks: readText("src/std/modules/perf_hooks.fsh"),
   // Fish code run in a child process with a typed channel to it, imported as std:worker.
   worker: readText("src/std/modules/worker.fsh"),
   // TLS client streams as a global module: tls.connect gives a TcpStream whose bytes are
@@ -1565,7 +1567,20 @@ export function stdFor(
     take(compilation, chosen, weaks);
   if (uses(compilation, seen, ranges, ["range"]))
     take(compilation, chosen, ranges);
-  if (seen.timing && uses(compilation, seen, performances, ["performance"]))
+  if (
+    (seen.timing ||
+      seen.names.has("Performance") ||
+      seen.names.has("PerformanceEntry") ||
+      seen.names.has("PerformanceObserver") ||
+      seen.names.has("PerformanceObserverEntryList")) &&
+    uses(compilation, seen, performances, [
+      "performance",
+      "Performance",
+      "PerformanceEntry",
+      "PerformanceObserver",
+      "PerformanceObserverEntryList",
+    ])
+  )
     take(compilation, chosen, performances);
   if (intlUsed) take(compilation, chosen, intl);
   if (scheduled) take(compilation, chosen, scheduling);

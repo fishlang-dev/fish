@@ -78,7 +78,7 @@ const MODULES: Row[] = [
   ],
   [
     [],
-    "mcu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag problem zod decimal random math encoding text ulid secret date csv toml ffi email peg xml markdown sanitize session csrf security async_hooks auth db admin jobs comptime log metrics pprof health collections webauthn search intl testclient load image wasm interp inspect compiler stdin readline querystring string_decoder url",
+    "mcu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag problem zod decimal random math encoding text ulid secret date csv toml ffi email peg xml markdown sanitize session csrf security async_hooks perf_hooks auth db admin jobs comptime log metrics pprof health collections webauthn search intl testclient load image wasm interp inspect compiler stdin readline querystring string_decoder url",
   ],
 ];
 
@@ -210,7 +210,7 @@ const PRELUDE: Row[] = [
   ],
   [
     [],
-    "AbortController AbortError AbortSignal AggregateError Arena Atomic BinaryCursor BinaryError Blob Broadcast BroadcastReceiver Buffer Cell Channel ChannelSocket ClientError CompressionStream ConcurrentMap CookieJar CookieMap DataView Date DecompressionStream Error EvalError File FormData Headers Html Http1 Http2 Http2Hpack Http2Pace Http2Stream HttpHead IoError JsError JsonError LaggedError Lock Notify Parallel ParseArgsError Permit Performance PerformanceEntry PropRandom RangeError RawJSON ReadableStream ReadableStreamDefaultController ReadableStreamDefaultReader ReferenceError Request RequestCookies Response RwLock Semaphore ServerWebSocket Session SyntaxError TaskGroup TaskPanic TextDecoder TextDecoderStream TextEncoder TextEncoderStream TypeError URIError URL URLPattern URLSearchParams WaitGroup WeakMap WeakSet WebSocketSender WritableStream WritableStreamDefaultWriter atob blackBox btoa decodeURI decodeURIComponent encodeURI encodeURIComponent expectType httpsRedirect ident lastError panic parallel performance print prompt range readLine schedule serveConnection setPanicHook skip sleep spawn supervise todo trusted unreachable yieldNow",
+    "AbortController AbortError AbortSignal AggregateError Arena Atomic BinaryCursor BinaryError Blob Broadcast BroadcastReceiver Buffer Cell Channel ChannelSocket ClientError CompressionStream ConcurrentMap CookieJar CookieMap DataView Date DecompressionStream Error EvalError File FormData Headers Html Http1 Http2 Http2Hpack Http2Pace Http2Stream HttpHead IoError JsError JsonError LaggedError Lock Notify Parallel ParseArgsError Permit Performance PerformanceEntry PerformanceObserver PerformanceObserverEntryList PropRandom RangeError RawJSON ReadableStream ReadableStreamDefaultController ReadableStreamDefaultReader ReferenceError Request RequestCookies Response RwLock Semaphore ServerWebSocket Session SyntaxError TaskGroup TaskPanic TextDecoder TextDecoderStream TextEncoder TextEncoderStream TypeError URIError URL URLPattern URLSearchParams WaitGroup WeakMap WeakSet WebSocketSender WritableStream WritableStreamDefaultWriter atob blackBox btoa decodeURI decodeURIComponent encodeURI encodeURIComponent expectType httpsRedirect ident lastError panic parallel performance print prompt range readLine schedule serveConnection setPanicHook skip sleep spawn supervise todo trusted unreachable yieldNow",
   ],
 ];
 
