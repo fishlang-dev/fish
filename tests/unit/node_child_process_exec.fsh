@@ -168,6 +168,37 @@ test(
       }
     }
     assert(exceeded, "maxBuffer overflow should throw maxBuffer IoError");
+
+    // Unbounded noisy child without a timeout must be killed promptly once maxBuffer is exceeded.
+    let noisyExceeded = false;
+    const startMs = Date.now();
+    try {
+      await execFile(
+        "/bin/sh",
+        ["-c", "while true; do printf '0123456789'; done"],
+        { maxBuffer: 128 },
+      );
+    } catch (e) {
+      if (e instanceof IoError) {
+        noisyExceeded = e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+      }
+    }
+    const elapsedMs = Date.now() - startMs;
+    assert(noisyExceeded, "noisy child should throw maxBuffer IoError");
+    assert(
+      elapsedMs < 5000,
+      `noisy child took too long to terminate: ${elapsedMs}ms`,
+    );
+
+    // Empty shell option must not invoke a shell.
+    const emptyShell = await mustExecFile("printf", ["%s", "$(echo nope)"], {
+      shell: "",
+    });
+    same(
+      emptyShell.stdout,
+      "$(echo nope)",
+      "empty shell string does not invoke shell",
+    );
   },
   { timeout: 30_000 },
 );
