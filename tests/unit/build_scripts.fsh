@@ -69,7 +69,7 @@ function pkg(script: string = SCRIPT): string {
 
 test("a build script's source is imported from build:, made from the files it reads", () => {
   const dir = pkg();
-  const binary = built(dir, "main", MAIN);
+  const binary = built(dir, "main", MAIN, true);
   const run = spawnSync(binary, []);
   same(text(run.stdout), "1.2.3 2 hello ada\n", "the program's output");
   removed(dir);

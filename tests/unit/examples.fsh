@@ -4,16 +4,32 @@
 import { spawnSync, spawn, type ChildProcess } from "std:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
-import { fishc, ran, removed, root, same, scratch, text } from "./support.fsh";
+import {
+  cachedBuild,
+  ran,
+  removed,
+  root,
+  same,
+  scratch,
+  text,
+} from "./support.fsh";
 
 const SMOKED = ["greeter", "hello", "search", "wordcount"];
 
-// Builds the example `name` into `dir`, failing the test on any output.
+// Builds the example `name` into `dir` through the shared unit cache, failing the test on any output.
 function built(name: string, dir: string): string {
-  const out = join(dir, name);
-  const run = fishc(join(root(), "examples", name), ["build", "-o", out]);
-  ran(run, 0, "", "", `building examples/${name}`);
-  return out;
+  const run = cachedBuild(join(root(), "examples", name), {
+    name,
+    out: join(dir, name),
+  });
+  ran(
+    { code: run.code, out: run.out, err: run.err },
+    0,
+    "",
+    "",
+    `building examples/${name}`,
+  );
+  return run.binary;
 }
 
 function exec(

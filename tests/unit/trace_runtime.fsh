@@ -3,7 +3,7 @@
 import { spawnSync } from "std:child_process";
 import { writeFileSync } from "std:fs";
 import { join } from "std:path";
-import { fishc, read, removed, scratch, text } from "./support.fsh";
+import { cachedBuild, fishc, read, removed, scratch, text } from "./support.fsh";
 
 function write(path: string, contents: string): void {
   try {
@@ -36,12 +36,11 @@ test("trace runtime: spawns, polls, wakes and socket waits as Trace Event JSON",
   const root = scratch("trace-runtime");
   try {
     const file = join(root, "main.fsh");
-    const bin = join(root, "main");
     const trace = join(root, "trace.json");
     write(file, SERVING);
-    const built = fishc(root, ["build", file, "--trace-runtime", "-o", bin]);
+    const built = cachedBuild(file, { flags: ["--trace-runtime"] });
     assert(built.code === 0, `build failed:\n${built.err}`);
-    const run = spawnSync("env", [`FISH_TRACE_RUNTIME=${trace}`, bin], {
+    const run = spawnSync("env", [`FISH_TRACE_RUNTIME=${trace}`, built.binary], {
       cwd: root,
     });
     const err = text(run.stderr);
