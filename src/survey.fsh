@@ -802,7 +802,7 @@ const BUILTINS = new Map<string, Equivalent>([
   [
     "crypto",
     STD(
-      "crypto, for createHash, createHmac, Hmac, randomBytes, randomInt, randomUUID, randomUUIDv7, getRandomValues, hash, timingSafeEqual, encrypt, decrypt, createCipheriv, createDecipheriv, generateKeyPair, generateKeyPairSync, createSecretKey, createPrivateKey, createPublicKey, sign, verify, createSign, createVerify, pbkdf2, pbkdf2Sync, hkdf and hkdfSync",
+      "crypto, for createHash, createHmac, Hmac, randomBytes, randomInt, randomUUID, randomUUIDv7, getRandomValues, hash, timingSafeEqual, encrypt, decrypt, createCipheriv, createDecipheriv, generateKeyPair, generateKeyPairSync, createSecretKey, createPrivateKey, createPublicKey, sign, verify, createSign, createVerify, pbkdf2, pbkdf2Sync, hkdf, hkdfSync, subtle, SubtleCrypto, CryptoKey, CryptoKeyPair and webcrypto",
     ),
   ],
   // fetch and serve speak HTTPS, but importing `https` needs the same shim as `http`, and `tls`

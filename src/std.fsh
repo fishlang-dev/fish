@@ -420,6 +420,15 @@ const CRYPTO_OPENSSL =
         CRYPTO_OPENSSL_AT + (CRYPTO_OPENSSL_MARKER.length as i64),
       )
     : CRYPTO_OPENSSL_RAW;
+const CRYPTO_SUBTLE_RAW = readText("src/std/modules/crypto-subtle.fsh");
+const CRYPTO_SUBTLE_MARKER = 'from "./crypto-openssl.fsh";';
+const CRYPTO_SUBTLE_AT = CRYPTO_SUBTLE_RAW.indexOf(CRYPTO_SUBTLE_MARKER);
+const CRYPTO_SUBTLE =
+  CRYPTO_SUBTLE_AT >= 0
+    ? CRYPTO_SUBTLE_RAW.slice(
+        CRYPTO_SUBTLE_AT + (CRYPTO_SUBTLE_MARKER.length as i64),
+      )
+    : CRYPTO_SUBTLE_RAW;
 export const CRYPTO_OPENSSL_NAMES = new Set<string>([
   "AeadAlgorithm",
   "DecryptError",
@@ -448,6 +457,22 @@ export const CRYPTO_OPENSSL_NAMES = new Set<string>([
   "pbkdf2Sync",
   "hkdf",
   "hkdfSync",
+  "KeyUsage",
+  "KeyFormat",
+  "SubtleKeyType",
+  "SubtleHashAlgorithm",
+  "SubtleKeyAlgorithm",
+  "SubtleJsonWebKey",
+  "AesGcmParams",
+  "SubtleAlgorithmParam",
+  "SubtleDeriveParams",
+  "SubtleError",
+  "CryptoKey",
+  "CryptoKeyPair",
+  "SubtleCrypto",
+  "subtle",
+  "WebCrypto",
+  "webcrypto",
 ]);
 
 const PUNYCODE_MOD_RAW = readText("src/std/modules/punycode.fsh");
@@ -492,7 +517,7 @@ export const STD_MODULES: Record<string, string> = {
   os: readText("src/std/modules/os.fsh"),
   // Web Crypto's random functions, and Node's randomBytes, from the OS's secure random source. A
   // u8[] stands in for Uint8Array.
-  crypto: CRYPTO + CRYPTO_OPENSSL,
+  crypto: CRYPTO + CRYPTO_OPENSSL + CRYPTO_SUBTLE,
   // The checker gives these their meaning, as each takes values of any type; a rest parameter
   // keeps them from being used as values.
   util: readText("src/std/modules/util.fsh"),
