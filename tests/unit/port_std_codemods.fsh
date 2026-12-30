@@ -331,3 +331,132 @@ export function useWidget(): string {
     removed(dir);
   }
 });
+
+test("shadowed locals, type-only imports, generic type args and nested calls in options/unmapped calls", () => {
+  // 1. Shadowed parameter and local variable must not be rewritten as imported package calls.
+  const shadowSrc = `import { v4 } from "uuid";
+
+export function useReal(): string {
+  return v4();
+}
+
+export function useParam(v4: () => string): string {
+  return v4();
+}
+
+export function useLocal(): string {
+  const v4 = () => "local";
+  return v4();
+}
+`;
+  const shadowRes = runMigrate(shadowSrc);
+  assert(
+    shadowRes.text.includes("export function useReal(): string {\n  return crypto.randomUUID();\n}"),
+    shadowRes.text,
+  );
+  assert(
+    shadowRes.text.includes("export function useParam(v4: () => string): string {\n  return v4();\n}"),
+    shadowRes.text,
+  );
+  assert(
+    shadowRes.text.includes('const v4 = () => "local";\n  return v4();'),
+    shadowRes.text,
+  );
+
+  // 2. Unmapped `import type` alongside a value import from the same package is commented with
+  // the std replacement rather than silently deleted, and type-only bindings never rewrite calls.
+  const typeOnlySrc = `import { Pool } from "pg";
+import type { PoolConfig } from "pg";
+
+export async function connect(url: string): Promise<Pool> {
+  return new Pool({ connectionString: url });
+}
+
+export function keepType(cfg: PoolConfig): PoolConfig {
+  return cfg;
+}
+`;
+  const typeOnlyRes = runMigrate(typeOnlySrc);
+  assert(
+    typeOnlyRes.text.includes(`import { Pool } from "std:postgres";`),
+    typeOnlyRes.text,
+  );
+  assert(
+    typeOnlyRes.text.includes(
+      `// port: replaced by std: the postgres module's Pool\n// import type { PoolConfig } from "pg";`,
+    ),
+    typeOnlyRes.text,
+  );
+
+  // 3. Generic type arguments are preserved on both type annotations and `new`, and aliased
+  // class imports (like `import Big from "big.js"`) rename type annotations cleanly.
+  const genericSrc = `import { LRUCache } from "lru-cache";
+import Big from "big.js";
+
+export function makeCache(): LRUCache<string, Big> {
+  return new LRUCache<string, Big>({ max: 100 });
+}
+
+export function price(x: Big): Big {
+  return new Big(x);
+}
+`;
+  const genericRes = runMigrate(genericSrc);
+  assert(
+    genericRes.text.includes(`import { Cache } from "std:cache";`),
+    genericRes.text,
+  );
+  assert(
+    genericRes.text.includes(`import { Decimal } from "std:decimal";`),
+    genericRes.text,
+  );
+  assert(
+    genericRes.text.includes(`export function makeCache(): Cache<string, Decimal>`),
+    genericRes.text,
+  );
+  assert(
+    genericRes.text.includes(`return new Cache<string, Decimal>({ max: 100 });`),
+    genericRes.text,
+  );
+  assert(
+    genericRes.text.includes(`export function price(x: Decimal): Decimal`),
+    genericRes.text,
+  );
+  assert(genericRes.text.includes(`return new Decimal(x);`), genericRes.text);
+
+  // 4. Nested package calls inside option objects (`new Pool({ connectionString: ... })`) and
+  // inside unmapped calls (`v5(v4(), ns)`) are rewritten cleanly once.
+  const nestedSrc = `import { Pool } from "pg";
+import { v4, v5 } from "uuid";
+import slugify from "slugify";
+
+export async function connectTagged(): Promise<Pool> {
+  return new Pool({ connectionString: slugify("my db") });
+}
+
+export function nestedUnmapped(ns: string): string {
+  return v5(v4(), ns);
+}
+`;
+  const nestedRes = runMigrate(nestedSrc);
+  assert(
+    nestedRes.text.includes(`import { Pool } from "std:postgres";`),
+    nestedRes.text,
+  );
+  assert(
+    nestedRes.text.includes(`import { slugify } from "std:text";`),
+    nestedRes.text,
+  );
+  assert(
+    nestedRes.text.includes(`await Pool.connect(slugify("my db"))`),
+    nestedRes.text,
+  );
+  assert(
+    nestedRes.text.includes(`// port: review: uuid.v5`),
+    nestedRes.text,
+  );
+  assert(
+    nestedRes.text.includes(`return v5(crypto.randomUUID(), ns);`),
+    nestedRes.text,
+  );
+});

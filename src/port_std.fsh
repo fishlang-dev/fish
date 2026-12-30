@@ -1,7 +1,14 @@
 import { packageNameOf, stdReplacement } from "./deps.fsh";
 import { MARKER, type Edit } from "./migrate.fsh";
 import { forEachChild, type AnyNode } from "./nodes.fsh";
-import type { Expr, Stmt, TypeNode } from "./parser.fsh";
+import type {
+  ClassMember,
+  Expr,
+  Param,
+  Pattern,
+  Stmt,
+  TypeNode,
+} from "./parser.fsh";
 import { applied, lineEnd } from "./routes.fsh";
 
 // Package-to-std codemods run during `fishc port`: imports and calls of npm packages that
@@ -49,15 +56,18 @@ type PackageSpec = {
 };
 
 type Binding = {
+  importId: usize;
   pkg: string;
   group: GroupId;
   stdMod: string;
   // "default", "namespace", or the imported export name (e.g. "v4", "sign", "Pool").
   imported: string;
   local: string;
+  typeOnly: boolean;
 };
 
 type CodemodImport = {
+  id: usize;
   start: usize;
   end: usize;
   module: string;
@@ -65,6 +75,7 @@ type CodemodImport = {
   group: GroupId;
   stdMod: string;
   sideEffect: boolean;
+  typeOnly: boolean;
 };
 
 // Simple one-to-one function/constructor call rename rule: maps a package export or member name to
@@ -75,16 +86,20 @@ type DirectRule = {
   review: boolean;
 };
 
+type Scope = {
+  shadowed: Set<string>;
+  pgPools: Set<string>;
+};
+
 type Ctx = {
   src: string;
   edits: Edit[];
   bindings: Map<string, Binding>;
-  pgPools: Set<string>;
   needed: Map<string, Set<string>>;
   existingStd: Map<string, Set<string>>;
   guidedKeys: Set<string>;
-  rewrittenImports: Set<string>;
-  unmappedImports: Set<string>;
+  rewrittenImportIds: Set<usize>;
+  unmappedImportIds: Set<usize>;
   count: usize;
   guided: usize;
 };
@@ -226,12 +241,11 @@ export function migratePackages(
     src,
     edits: [],
     bindings: new Map<string, Binding>(),
-    pgPools: new Set<string>(),
     needed: new Map<string, Set<string>>(),
     existingStd: new Map<string, Set<string>>(),
     guidedKeys: new Set<string>(),
-    rewrittenImports: new Set<string>(),
-    unmappedImports: new Set<string>(),
+    rewrittenImportIds: new Set<usize>(),
+    unmappedImportIds: new Set<usize>(),
     count: 0,
     guided: 0,
   };
@@ -259,7 +273,9 @@ export function migratePackages(
         spec!.group === "middleware"
           ? (MIDDLEWARE_RULES.get(pkg!)?.stdMod ?? "")
           : spec!.stdMod;
+      const importId = codemodImports.length;
       codemodImports.push({
+        id: importId,
         start: st.start,
         end: st.end,
         module: st.module,
@@ -267,6 +283,7 @@ export function migratePackages(
         group: spec!.group,
         stdMod,
         sideEffect,
+        typeOnly: st.typeOnly,
       });
       if (sideEffect) {
         if (pkg! === "dotenv") {
@@ -284,31 +301,37 @@ export function migratePackages(
       }
       if (st.default !== undefined) {
         ctx.bindings.set(st.default!, {
+          importId,
           pkg: pkg!,
           group: spec!.group,
           stdMod,
           imported: "default",
           local: st.default!,
+          typeOnly: st.typeOnly,
         });
       }
       if (st.namespace !== undefined) {
         ctx.bindings.set(st.namespace!, {
+          importId,
           pkg: pkg!,
           group: spec!.group,
           stdMod,
           imported: "namespace",
           local: st.namespace!,
+          typeOnly: st.typeOnly,
         });
       }
       if (st.named !== undefined) {
         for (const item of st.named!) {
           const local = item.alias ?? item.name;
           ctx.bindings.set(local, {
+            importId,
             pkg: pkg!,
             group: spec!.group,
             stdMod,
             imported: item.name,
             local,
+            typeOnly: st.typeOnly || item.typeOnly,
           });
         }
       }
@@ -324,14 +347,12 @@ export function migratePackages(
     return { text: src, count: 0, guided: 0 };
   }
 
-  // First pass: find variables bound to `new Pool(...)` from `pg` so `pool.end()` -> `pool.close()`.
   if (ctx.bindings.size > 0) {
-    for (const st of program) {
-      if (st.kind !== "import") collectPgPools(ctx, { of: "stmt", node: st });
-    }
-    for (const st of program) {
-      if (st.kind !== "import") walkNode(ctx, { of: "stmt", node: st }, st.start);
-    }
+    const emptyScope: Scope = {
+      shadowed: new Set<string>(),
+      pgPools: new Set<string>(),
+    };
+    walkBlock(ctx, program, emptyScope);
   }
 
   // Rewrite or remove codemodded import statements.
@@ -339,7 +360,12 @@ export function migratePackages(
   for (const imp of codemodImports) {
     if (imp.sideEffect) continue;
     const mod = imp.stdMod;
-    if (mod !== "" && !emittedMods.has(mod)) {
+    if (
+      !imp.typeOnly &&
+      mod !== "" &&
+      !emittedMods.has(mod) &&
+      ctx.rewrittenImportIds.has(imp.id)
+    ) {
       const wanted = ctx.needed.get(mod);
       if (wanted !== undefined && wanted!.size > 0) {
         const existing = ctx.existingStd.get(mod);
@@ -367,33 +393,50 @@ export function migratePackages(
         continue;
       }
     }
-    // No std import emitted at this position: either all calls became globals / were rewritten,
-    // another import already emitted this std module, or the import had only unmapped usages.
     if (
-      ctx.rewrittenImports.has(imp.pkg) ||
-      (mod !== "" && emittedMods.has(mod))
+      imp.typeOnly &&
+      mod !== "" &&
+      !emittedMods.has(mod) &&
+      ctx.rewrittenImportIds.has(imp.id)
     ) {
+      const wanted = ctx.needed.get(mod);
+      if (wanted !== undefined && wanted!.size > 0) {
+        const existing = ctx.existingStd.get(mod);
+        let list: string[] = [];
+        for (const name of wanted!) {
+          if (existing === undefined || !existing!.has(name)) list.push(name);
+        }
+        list.sort();
+        emittedMods.add(mod);
+        if (list.length > 0) {
+          ctx.edits.push({
+            start: imp.start,
+            end: imp.end,
+            text: `import { ${list.join(", ")} } from "${mod}";`,
+          });
+          ctx.count++;
+        } else {
+          ctx.edits.push({
+            start: imp.start,
+            end: lineEnd(src, imp.end),
+            text: "",
+          });
+          ctx.count++;
+        }
+        continue;
+      }
+    }
+    // No std import emitted at this position: remove only if this specific import was rewritten
+    // (either to globals or merged into an already-emitted std import). Unmapped or unused imports
+    // (including unmapped `import type` statements) are commented with the std replacement.
+    if (ctx.rewrittenImportIds.has(imp.id)) {
       ctx.edits.push({
         start: imp.start,
         end: lineEnd(src, imp.end),
         text: "",
       });
       ctx.count++;
-    } else if (ctx.unmappedImports.has(imp.pkg)) {
-      const rep = stdReplacement(imp.module) ?? imp.stdMod;
-      const raw = src.slice(imp.start as i64, imp.end as i64);
-      const commented = raw
-        .split("\n")
-        .map((l) => `// ${l}`)
-        .join("\n");
-      ctx.edits.push({
-        start: imp.start,
-        end: imp.end,
-        text: `// port: replaced by std: ${rep}\n${commented}`,
-      });
-      ctx.guided++;
     } else {
-      // Unused import of a std-replaced package: comment it out naming the std replacement.
       const rep = stdReplacement(imp.module) ?? imp.stdMod;
       const raw = src.slice(imp.start as i64, imp.end as i64);
       const commented = raw
@@ -431,122 +474,357 @@ function commentStdImport(ctx: Mut<Ctx>, st: Ref<Stmt>, pkg: string): void {
   ctx.guided++;
 }
 
-function collectPgPools(ctx: Mut<Ctx>, n: AnyNode): void {
-  if (n.of === "declarator") {
-    const d = n.node;
-    const init: Ref<Expr | undefined> = d.init;
-    if (d.target.kind === "ident" && init !== undefined) {
-      const expr: Ref<Expr> = init!;
-      if (expr.kind === "new") {
-        const callee: Ref<Expr> = expr.callee;
-        if (isPgPoolCallee(ctx, callee)) ctx.pgPools.add(d.target.name);
-      }
-    }
-  }
-  forEachChild(n, (c) => collectPgPools(ctx, c));
+function lookupBinding(
+  ctx: Ref<Ctx>,
+  name: string,
+  shadowed: Ref<Set<string>>,
+): Binding | undefined {
+  if (shadowed.has(name)) return undefined;
+  return ctx.bindings.get(name);
 }
 
-function isPgPoolCallee(ctx: Ref<Ctx>, callee: Ref<Expr>): boolean {
+function lookupValueBinding(
+  ctx: Ref<Ctx>,
+  name: string,
+  shadowed: Ref<Set<string>>,
+): Binding | undefined {
+  const b = lookupBinding(ctx, name, shadowed);
+  if (b === undefined || b!.typeOnly) return undefined;
+  return b;
+}
+
+function mappedTypeTarget(
+  b: Ref<Binding>,
+): { stdMod: string; name: string } | undefined {
+  if (b.group === "cache") return { stdMod: "std:cache", name: "Cache" };
+  if (b.group === "pg" && b.imported === "Pool")
+    return { stdMod: "std:postgres", name: "Pool" };
+  if (b.group === "sqlite" && (b.imported === "default" || b.imported === "Database"))
+    return { stdMod: "std:sqlite", name: "Database" };
+  if (b.group === "decimal" && (b.imported === "default" || b.imported === "Decimal"))
+    return { stdMod: "std:decimal", name: "Decimal" };
+  if (
+    b.group === "async" &&
+    b.pkg === "dataloader" &&
+    (b.imported === "default" || b.imported === "DataLoader")
+  )
+    return { stdMod: "std:async", name: "DataLoader" };
+  return undefined;
+}
+
+function cloneScope(scope: Ref<Scope>): Scope {
+  let shadowed = new Set<string>();
+  for (const name of scope.shadowed) shadowed.add(name);
+  let pgPools = new Set<string>();
+  for (const name of scope.pgPools) pgPools.add(name);
+  return { shadowed, pgPools };
+}
+
+function bindScopeName(scope: Mut<Scope>, name: string): void {
+  scope.shadowed.add(name);
+  scope.pgPools.delete(name);
+}
+
+function collectPatternNames(p: Ref<Pattern>, out: Mut<Scope>): void {
+  switch (p.kind) {
+    case "ident":
+      bindScopeName(out, p.name);
+      return;
+    case "object":
+      for (const prop of p.props) collectPatternNames(prop.value, out);
+      if (p.rest !== undefined) collectPatternNames(p.rest!, out);
+      return;
+    case "array":
+      for (const el of p.elements)
+        if (el !== undefined) collectPatternNames(el!, out);
+      if (p.rest !== undefined) collectPatternNames(p.rest!, out);
+      return;
+    case "default":
+      collectPatternNames(p.target, out);
+      return;
+    case "typed":
+      collectPatternNames(p.target, out);
+      return;
+    case "at":
+      collectPatternNames(p.target, out);
+      collectPatternNames(p.pattern, out);
+      return;
+    default:
+      return;
+  }
+}
+
+function collectParamNames(params: Ref<Param[]>, out: Mut<Scope>): void {
+  for (const p of params) collectPatternNames(p.pattern, out);
+}
+
+function isPgPoolInit(
+  ctx: Ref<Ctx>,
+  init: Ref<Expr | undefined>,
+  shadowed: Ref<Set<string>>,
+): boolean {
+  if (init === undefined) return false;
+  const expr: Ref<Expr> = init!;
+  if (expr.kind !== "new") return false;
+  const callee: Ref<Expr> = expr.callee;
   if (callee.kind === "ident") {
-    const b = ctx.bindings.get(callee.name);
+    const b = lookupValueBinding(ctx, callee.name, shadowed);
     return b !== undefined && b!.group === "pg" && b!.imported === "Pool";
   }
-  if (callee.kind === "member" && callee.name === "Pool" && callee.object.kind === "ident") {
-    const b = ctx.bindings.get(callee.object.name);
+  if (
+    callee.kind === "member" &&
+    callee.name === "Pool" &&
+    callee.object.kind === "ident"
+  ) {
+    const b = lookupValueBinding(ctx, callee.object.name, shadowed);
     return b !== undefined && b!.group === "pg";
   }
   return false;
 }
 
-function walkNode(ctx: Mut<Ctx>, n: AnyNode, stmtStart: usize): void {
+function walkBlock(
+  ctx: Mut<Ctx>,
+  stmts: Ref<Stmt[]>,
+  outer: Ref<Scope>,
+): void {
+  let scope = cloneScope(outer);
+  // Hoist block-level function and class names so mutually recursive or forward-referenced local
+  // declarations shadow imported names throughout the block.
+  for (const st of stmts) {
+    const inner: Ref<Stmt> = st.kind === "export" ? st.body : st;
+    if (inner.kind === "function" && inner.name !== "")
+      bindScopeName(scope, inner.name);
+    else if (inner.kind === "class" && inner.name !== undefined)
+      bindScopeName(scope, inner.name!);
+  }
+  for (const st of stmts) {
+    if (st.kind === "import") continue;
+    walkNode(ctx, { of: "stmt", node: st }, st.start, scope);
+    const inner: Ref<Stmt> = st.kind === "export" ? st.body : st;
+    if (inner.kind === "let") {
+      for (const d of inner.declarations) {
+        const isPool =
+          d.target.kind === "ident" &&
+          isPgPoolInit(ctx, d.init, scope.shadowed);
+        collectPatternNames(d.target, scope);
+        if (isPool && d.target.kind === "ident")
+          scope.pgPools.add(d.target.name);
+      }
+    }
+  }
+}
+
+function walkNode(
+  ctx: Mut<Ctx>,
+  n: AnyNode,
+  stmtStart: usize,
+  scope: Ref<Scope>,
+): void {
   let atStmt = stmtStart;
   if (n.of === "stmt") {
     const st: Ref<Stmt> = n.node;
     atStmt = st.start;
     // Statement-level `dotenv.config(...)` or `config(...)`: replace the whole statement with a
     // port comment so top-level or block calls don't leave a dangling expression or fail checking.
-    if (st.kind === "expr" && isDotenvConfigCall(ctx, st.expr)) {
+    if (st.kind === "expr" && isDotenvConfigCall(ctx, st.expr, scope.shadowed)) {
+      const importId = dotenvConfigImportId(ctx, st.expr, scope.shadowed);
       ctx.edits.push({
         start: st.start,
         end: st.end,
         text: `// port: dotenv.config() removed; use loadEnv<T>() from "std:env" to read .env into a typed config`,
       });
-      ctx.rewrittenImports.add("dotenv");
+      if (importId !== undefined) ctx.rewrittenImportIds.add(importId!);
       ctx.count++;
       ctx.guided++;
+      return;
+    }
+    if (st.kind === "block") {
+      walkBlock(ctx, st.body, scope);
+      return;
+    }
+    if (st.kind === "function") {
+      for (const tp of st.typeParams)
+        walkNode(ctx, { of: "typeParam", node: tp }, atStmt, scope);
+      for (const p of st.params)
+        walkNode(ctx, { of: "param", node: p }, atStmt, scope);
+      if (st.returnType !== undefined)
+        walkNode(ctx, { of: "typeNode", node: st.returnType! }, atStmt, scope);
+      if (st.body !== undefined) {
+        let fnScope = cloneScope(scope);
+        collectParamNames(st.params, fnScope);
+        walkBlock(ctx, st.body!, fnScope);
+      }
+      return;
+    }
+    if (st.kind === "if") {
+      walkNode(ctx, { of: "expr", node: st.cond }, atStmt, scope);
+      walkBlock(ctx, st.then, scope);
+      if (st.else !== undefined) walkBlock(ctx, st.else!, scope);
+      return;
+    }
+    if (st.kind === "while" || st.kind === "doWhile") {
+      walkNode(ctx, { of: "expr", node: st.cond }, atStmt, scope);
+      walkBlock(ctx, st.body, scope);
+      return;
+    }
+    if (st.kind === "for") {
+      let loopScope = cloneScope(scope);
+      if (st.init !== undefined) {
+        const init: Ref<Stmt> = st.init!;
+        walkNode(ctx, { of: "stmt", node: init }, atStmt, loopScope);
+        if (init.kind === "let") {
+          for (const d of init.declarations)
+            collectPatternNames(d.target, loopScope);
+        }
+      }
+      if (st.test !== undefined)
+        walkNode(ctx, { of: "expr", node: st.test! }, atStmt, loopScope);
+      if (st.update !== undefined)
+        walkNode(ctx, { of: "expr", node: st.update! }, atStmt, loopScope);
+      walkBlock(ctx, st.body, loopScope);
+      return;
+    }
+    if (st.kind === "forIn" || st.kind === "forOf") {
+      walkNode(ctx, { of: "expr", node: st.right }, atStmt, scope);
+      let loopScope = cloneScope(scope);
+      const left: Ref<Stmt | Pattern> = st.left;
+      if (left.kind === "let") {
+        for (const d of left.declarations)
+          collectPatternNames(d.target, loopScope);
+      }
+      walkBlock(ctx, st.body, loopScope);
+      return;
+    }
+    if (st.kind === "try") {
+      walkBlock(ctx, st.block, scope);
+      if (st.handler !== undefined) {
+        let catchScope = cloneScope(scope);
+        if (st.param !== undefined) collectPatternNames(st.param!, catchScope);
+        walkBlock(ctx, st.handler!, catchScope);
+      }
+      if (st.finalizer !== undefined) walkBlock(ctx, st.finalizer!, scope);
+      return;
+    }
+  } else if (n.of === "classMember") {
+    const m: Ref<ClassMember> = n.node;
+    if (
+      (m.kind === "method" ||
+        m.kind === "constructor" ||
+        m.kind === "get" ||
+        m.kind === "set") &&
+      m.body !== undefined
+    ) {
+      for (const p of m.params)
+        walkNode(ctx, { of: "param", node: p }, atStmt, scope);
+      if (m.kind !== "constructor" && m.returnType !== undefined)
+        walkNode(ctx, { of: "typeNode", node: m.returnType! }, atStmt, scope);
+      let memberScope = cloneScope(scope);
+      collectParamNames(m.params, memberScope);
+      walkBlock(ctx, m.body!, memberScope);
       return;
     }
   } else if (n.of === "typeNode") {
     const t: Ref<TypeNode> = n.node;
     if (t.kind === "ref") {
-      const b = ctx.bindings.get(t.name);
+      const b = lookupBinding(ctx, t.name, scope.shadowed);
       if (b !== undefined) {
-        if (b!.group === "cache") {
-          ctx.edits.push({ start: t.start, end: t.end, text: "Cache" });
-          needImport(ctx, "std:cache", "Cache");
-          ctx.rewrittenImports.add(b!.pkg);
-          ctx.count++;
-          return;
-        }
-        if (b!.group === "pg" && b!.imported === "Pool") {
-          needImport(ctx, "std:postgres", "Pool");
-          ctx.rewrittenImports.add(b!.pkg);
-          return;
-        }
-        if (b!.group === "sqlite") {
-          needImport(ctx, "std:sqlite", "Database");
-          ctx.rewrittenImports.add(b!.pkg);
-          return;
-        }
-        if (b!.group === "decimal") {
-          needImport(ctx, "std:decimal", "Decimal");
-          ctx.rewrittenImports.add(b!.pkg);
-          return;
-        }
-        if (b!.group === "async" && b!.pkg === "dataloader") {
-          needImport(ctx, "std:async", "DataLoader");
-          ctx.rewrittenImports.add(b!.pkg);
-          return;
+        const mapped = mappedTypeTarget(b!);
+        if (mapped !== undefined) {
+          if (t.name !== mapped!.name) {
+            ctx.edits.push({
+              start: t.start,
+              end: t.start + t.name.length,
+              text: mapped!.name,
+            });
+            ctx.count++;
+          }
+          needImport(ctx, mapped!.stdMod, mapped!.name);
+          ctx.rewrittenImportIds.add(b!.importId);
         }
       }
     }
   } else if (n.of === "expr") {
     const e: Ref<Expr> = n.node;
+    if (e.kind === "arrow") {
+      for (const tp of e.typeParams)
+        walkNode(ctx, { of: "typeParam", node: tp }, atStmt, scope);
+      for (const p of e.params)
+        walkNode(ctx, { of: "param", node: p }, atStmt, scope);
+      if (e.returnType !== undefined)
+        walkNode(ctx, { of: "typeNode", node: e.returnType! }, atStmt, scope);
+      let fnScope = cloneScope(scope);
+      collectParamNames(e.params, fnScope);
+      if (Array.isArray(e.body)) {
+        walkBlock(ctx, e.body, fnScope);
+      } else {
+        walkNode(ctx, { of: "expr", node: e.body }, atStmt, fnScope);
+      }
+      return;
+    }
+    if (e.kind === "function") {
+      for (const tp of e.typeParams)
+        walkNode(ctx, { of: "typeParam", node: tp }, atStmt, scope);
+      for (const p of e.params)
+        walkNode(ctx, { of: "param", node: p }, atStmt, scope);
+      if (e.returnType !== undefined)
+        walkNode(ctx, { of: "typeNode", node: e.returnType! }, atStmt, scope);
+      let fnScope = cloneScope(scope);
+      if (e.name !== undefined && e.name! !== "")
+        bindScopeName(fnScope, e.name!);
+      collectParamNames(e.params, fnScope);
+      walkBlock(ctx, e.body, fnScope);
+      return;
+    }
     if (e.kind === "call") {
-      if (tryRewriteCall(ctx, e, atStmt)) return;
+      if (tryRewriteCall(ctx, e, atStmt, scope)) return;
     } else if (e.kind === "new") {
-      if (tryRewriteNew(ctx, e, atStmt)) return;
+      if (tryRewriteNew(ctx, e, atStmt, scope)) return;
     }
   }
-  forEachChild(n, (c) => walkNode(ctx, c, atStmt));
+  forEachChild(n, (c) => walkNode(ctx, c, atStmt, scope));
 }
 
-function isDotenvConfigCall(ctx: Ref<Ctx>, e: Ref<Expr>): boolean {
-  if (e.kind !== "call") return false;
+function isDotenvConfigCall(
+  ctx: Ref<Ctx>,
+  e: Ref<Expr>,
+  shadowed: Ref<Set<string>>,
+): boolean {
+  return dotenvConfigImportId(ctx, e, shadowed) !== undefined;
+}
+
+function dotenvConfigImportId(
+  ctx: Ref<Ctx>,
+  e: Ref<Expr>,
+  shadowed: Ref<Set<string>>,
+): usize | undefined {
+  if (e.kind !== "call") return undefined;
   const callee: Ref<Expr> = e.callee;
   if (callee.kind === "ident") {
-    const b = ctx.bindings.get(callee.name);
-    return b !== undefined && b!.group === "dotenv" && b!.imported === "config";
+    const b = lookupValueBinding(ctx, callee.name, shadowed);
+    return b !== undefined && b!.group === "dotenv" && b!.imported === "config"
+      ? b!.importId
+      : undefined;
   }
   if (
     callee.kind === "member" &&
     callee.name === "config" &&
     callee.object.kind === "ident"
   ) {
-    const b = ctx.bindings.get(callee.object.name);
-    return (
-      b !== undefined &&
+    const b = lookupValueBinding(ctx, callee.object.name, shadowed);
+    return b !== undefined &&
       b!.group === "dotenv" &&
       (b!.imported === "default" || b!.imported === "namespace")
-    );
+      ? b!.importId
+      : undefined;
   }
-  return false;
+  return undefined;
 }
 
 function tryRewriteCall(
   ctx: Mut<Ctx>,
   e: Ref<Expr>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
   if (e.kind !== "call") return false;
   const callee: Ref<Expr> = e.callee;
@@ -556,7 +834,7 @@ function tryRewriteCall(
     callee.kind === "member" &&
     callee.name === "end" &&
     callee.object.kind === "ident" &&
-    ctx.pgPools.has(callee.object.name) &&
+    scope.pgPools.has(callee.object.name) &&
     e.args.length === 0
   ) {
     ctx.edits.push({
@@ -571,9 +849,9 @@ function tryRewriteCall(
   let binding: Binding | undefined = undefined;
   let memberName: string | undefined = undefined;
   if (callee.kind === "ident") {
-    binding = ctx.bindings.get(callee.name);
+    binding = lookupValueBinding(ctx, callee.name, scope.shadowed);
   } else if (callee.kind === "member" && callee.object.kind === "ident") {
-    binding = ctx.bindings.get(callee.object.name);
+    binding = lookupValueBinding(ctx, callee.object.name, scope.shadowed);
     memberName = callee.name;
   }
   if (binding === undefined) return false;
@@ -588,47 +866,45 @@ function tryRewriteCall(
         ? "default"
         : b.imported;
 
-  const args = e.args.map((a) => subExpr(ctx, a, stmtStart));
-
   switch (b.group) {
     case "uuid":
-      return rewriteUuid(ctx, b, op, e, args, stmtStart);
+      return rewriteUuid(ctx, b, op, e, e.args, stmtStart, scope);
     case "ulid":
-      return rewriteUlid(ctx, b, op, e, args, stmtStart);
+      return rewriteUlid(ctx, b, op, e, e.args, stmtStart, scope);
     case "dotenv":
-      return rewriteDotenv(ctx, b, op, e, args, stmtStart);
+      return rewriteDotenv(ctx, b, op, e, e.args, stmtStart, scope);
     case "jwt":
-      return rewriteJwt(ctx, b, op, e, args, stmtStart);
+      return rewriteJwt(ctx, b, op, e, e.args, stmtStart, scope);
     case "bcrypt":
-      return rewriteBcrypt(ctx, b, op, e, args, stmtStart);
+      return rewriteBcrypt(ctx, b, op, e, e.args, stmtStart, scope);
     case "argon2":
-      return rewriteArgon2(ctx, b, op, e, args, stmtStart);
+      return rewriteArgon2(ctx, b, op, e, e.args, stmtStart, scope);
     case "node_fetch":
-      return rewriteNodeFetch(ctx, b, op, e, args, stmtStart);
+      return rewriteNodeFetch(ctx, b, op, e, e.args, stmtStart, scope);
     case "axios":
-      return rewriteAxios(ctx, b, op, e, args, stmtStart);
+      return rewriteAxios(ctx, b, op, e, e.args, stmtStart, scope);
     case "redis":
-      return rewriteRedisCall(ctx, b, op, e, args, stmtStart);
+      return rewriteRedisCall(ctx, b, op, e, e.args, stmtStart, scope);
     case "marked":
-      return rewriteMarked(ctx, b, op, e, args, stmtStart);
+      return rewriteMarked(ctx, b, op, e, e.args, stmtStart, scope);
     case "sanitize":
-      return rewriteSanitize(ctx, b, op, e, args, stmtStart);
+      return rewriteSanitize(ctx, b, op, e, e.args, stmtStart, scope);
     case "toml":
-      return rewriteToml(ctx, b, op, e, args, stmtStart);
+      return rewriteToml(ctx, b, op, e, e.args, stmtStart, scope);
     case "text":
-      return rewriteText(ctx, b, op, e, args, stmtStart);
+      return rewriteText(ctx, b, op, e, e.args, stmtStart, scope);
     case "encoding":
-      return rewriteEncoding(ctx, b, op, e, args, stmtStart);
+      return rewriteEncoding(ctx, b, op, e, e.args, stmtStart, scope);
     case "date_fns":
-      return rewriteDateFns(ctx, b, op, e, args, stmtStart);
+      return rewriteDateFns(ctx, b, op, e, e.args, stmtStart, scope);
     case "async":
-      return rewriteAsyncCall(ctx, b, op, e, args, stmtStart);
+      return rewriteAsyncCall(ctx, b, op, e, e.args, stmtStart, scope);
     case "middleware":
-      return rewriteMiddleware(ctx, b, op, e, args, stmtStart);
+      return rewriteMiddleware(ctx, b, op, e, e.args, stmtStart, scope);
     case "smtp":
-      return rewriteSmtp(ctx, b, op, e, args, stmtStart);
+      return rewriteSmtp(ctx, b, op, e, e.args, stmtStart, scope);
     case "pino":
-      return rewritePino(ctx, b, op, e, args, stmtStart);
+      return rewritePino(ctx, b, op, e, e.args, stmtStart, scope);
     default:
       markUnmapped(
         ctx,
@@ -645,15 +921,16 @@ function tryRewriteNew(
   ctx: Mut<Ctx>,
   e: Ref<Expr>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
   if (e.kind !== "new") return false;
   const callee: Ref<Expr> = e.callee;
   let binding: Binding | undefined = undefined;
   let memberName: string | undefined = undefined;
   if (callee.kind === "ident") {
-    binding = ctx.bindings.get(callee.name);
+    binding = lookupValueBinding(ctx, callee.name, scope.shadowed);
   } else if (callee.kind === "member" && callee.object.kind === "ident") {
-    binding = ctx.bindings.get(callee.object.name);
+    binding = lookupValueBinding(ctx, callee.object.name, scope.shadowed);
     memberName = callee.name;
   }
   if (binding === undefined) return false;
@@ -666,20 +943,23 @@ function tryRewriteNew(
         : b.imported;
   const empty: Expr[] = [];
   const rawArgs: Ref<Expr[]> = e.args === undefined ? empty : e.args!;
-  const args = rawArgs.map((a) => subExpr(ctx, a, stmtStart));
 
   switch (b.group) {
     case "pg": {
       if (op === "Pool") {
         needImport(ctx, "std:postgres", "Pool");
-        const connUrl =
-          rawArgs.length === 1 ? objectStringProp(ctx.src, rawArgs[0]!, "connectionString") : undefined;
-        if (connUrl !== undefined) {
-          replaceExpr(ctx, e, `await Pool.connect(${connUrl!})`, b.pkg);
+        const connProp =
+          rawArgs.length === 1
+            ? objectPropExpr(rawArgs[0]!, "connectionString")
+            : undefined;
+        if (connProp !== undefined) {
+          const urlText = subExpr(ctx, connProp!, stmtStart, scope);
+          replaceExpr(ctx, e, `await Pool.connect(${urlText})`, b.importId);
           return true;
         }
         if (rawArgs.length === 1 && rawArgs[0]!.kind !== "object") {
-          replaceExpr(ctx, e, `await Pool.connect(${args[0]!})`, b.pkg);
+          const urlText = subExpr(ctx, rawArgs[0]!, stmtStart, scope);
+          replaceExpr(ctx, e, `await Pool.connect(${urlText})`, b.importId);
           return true;
         }
         markUnmapped(
@@ -703,16 +983,18 @@ function tryRewriteNew(
     case "sqlite": {
       if (op === "default" || op === "Database") {
         needImport(ctx, "std:sqlite", "Database");
-        if (args.length === 1) {
-          replaceExpr(ctx, e, `await Database.open(${args[0]!})`, b.pkg);
+        if (rawArgs.length === 1) {
+          const pathText = subExpr(ctx, rawArgs[0]!, stmtStart, scope);
+          replaceExpr(ctx, e, `await Database.open(${pathText})`, b.importId);
           return true;
         }
-        if (args.length >= 2) {
+        if (rawArgs.length >= 2) {
+          const pathText = subExpr(ctx, rawArgs[0]!, stmtStart, scope);
           replaceExpr(
             ctx,
             e,
-            `await Database.open(${args[0]!}) ${MARKER}`,
-            b.pkg,
+            `await Database.open(${pathText}) ${MARKER}`,
+            b.importId,
           );
           guideAt(
             ctx,
@@ -735,11 +1017,12 @@ function tryRewriteNew(
       if (b.pkg === "ioredis" && (op === "default" || op === "Redis")) {
         needImport(ctx, "std:redis", "createClient");
         if (rawArgs.length === 0) {
-          replaceExpr(ctx, e, "createClient()", b.pkg);
+          replaceExpr(ctx, e, "createClient()", b.importId);
           return true;
         }
         if (rawArgs.length === 1 && rawArgs[0]!.kind !== "object") {
-          replaceExpr(ctx, e, `createClient({ url: ${args[0]!} })`, b.pkg);
+          const urlText = subExpr(ctx, rawArgs[0]!, stmtStart, scope);
+          replaceExpr(ctx, e, `createClient({ url: ${urlText} })`, b.importId);
           return true;
         }
         markUnmapped(
@@ -755,24 +1038,34 @@ function tryRewriteNew(
     }
     case "cache": {
       needImport(ctx, "std:cache", "Cache");
-      replaceExpr(ctx, e, `new Cache(${args.join(", ")})`, b.pkg);
+      const ta = formatTypeArgs(ctx, e.typeArgs, stmtStart, scope);
+      const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
+      replaceExpr(ctx, e, `new Cache${ta}(${args.join(", ")})`, b.importId);
       return true;
     }
     case "decimal": {
       needImport(ctx, "std:decimal", "Decimal");
-      replaceExpr(ctx, e, `new Decimal(${args.join(", ")})`, b.pkg);
+      const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
+      replaceExpr(ctx, e, `new Decimal(${args.join(", ")})`, b.importId);
       return true;
     }
     case "async": {
       if (b.pkg === "dataloader" && (op === "default" || op === "DataLoader")) {
         needImport(ctx, "std:async", "DataLoader");
-        replaceExpr(ctx, e, `new DataLoader(${args.join(", ")})`, b.pkg);
+        const ta = formatTypeArgs(ctx, e.typeArgs, stmtStart, scope);
+        const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
+        replaceExpr(
+          ctx,
+          e,
+          `new DataLoader${ta}(${args.join(", ")})`,
+          b.importId,
+        );
         return true;
       }
       return false;
     }
     case "abort": {
-      replaceExpr(ctx, e, `new AbortController()`, b.pkg);
+      replaceExpr(ctx, e, `new AbortController()`, b.importId);
       return true;
     }
     default:
@@ -792,15 +1085,16 @@ function rewriteUuid(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  _scope: Ref<Scope>,
 ): boolean {
-  if (op === "v4" && args.length === 0) {
-    replaceExpr(ctx, e, "crypto.randomUUID()", b.pkg);
+  if (op === "v4" && rawArgs.length === 0) {
+    replaceExpr(ctx, e, "crypto.randomUUID()", b.importId);
     return true;
   }
-  if (op === "v7" && args.length === 0) {
-    replaceExpr(ctx, e, "crypto.randomUUIDv7()", b.pkg);
+  if (op === "v7" && rawArgs.length === 0) {
+    replaceExpr(ctx, e, "crypto.randomUUIDv7()", b.importId);
     return true;
   }
   markUnmapped(
@@ -818,17 +1112,20 @@ function rewriteUlid(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
   if (op === "ulid" || op === "default") {
     needImport(ctx, "std:ulid", "ulid");
-    replaceExpr(ctx, e, `ulid(${args.join(", ")})`, b.pkg);
+    const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
+    replaceExpr(ctx, e, `ulid(${args.join(", ")})`, b.importId);
     return true;
   }
   if (op === "decodeTime") {
     needImport(ctx, "std:ulid", "decodeTime");
-    replaceExpr(ctx, e, `decodeTime(${args.join(", ")})`, b.pkg);
+    const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
+    replaceExpr(ctx, e, `decodeTime(${args.join(", ")})`, b.importId);
     return true;
   }
   markUnmapped(
@@ -846,12 +1143,14 @@ function rewriteDotenv(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
-  if (op === "parse" && args.length === 1) {
+  if (op === "parse" && rawArgs.length === 1) {
     needImport(ctx, "std:env", "parseDotenv");
-    replaceExpr(ctx, e, `parseDotenv(${args[0]!})`, b.pkg);
+    const arg0 = subExpr(ctx, rawArgs[0]!, stmtStart, scope);
+    replaceExpr(ctx, e, `parseDotenv(${arg0})`, b.importId);
     return true;
   }
   markUnmapped(
@@ -869,20 +1168,22 @@ function rewriteJwt(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
-  if (op === "sign" && (args.length === 2 || args.length === 3)) {
+  if (op === "sign" && (rawArgs.length === 2 || rawArgs.length === 3)) {
     needImport(ctx, "std:auth", "signJwt");
+    const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
     if (args.length === 2) {
-      replaceExpr(ctx, e, `signJwt(${args[0]!}, ${args[1]!})`, b.pkg);
+      replaceExpr(ctx, e, `signJwt(${args[0]!}, ${args[1]!})`, b.importId);
       return true;
     }
     replaceExpr(
       ctx,
       e,
       `signJwt(${args[0]!}, ${args[1]!}, ${args[2]!}) ${MARKER}`,
-      b.pkg,
+      b.importId,
     );
     guideAt(
       ctx,
@@ -891,14 +1192,15 @@ function rewriteJwt(
     );
     return true;
   }
-  if (op === "verify" && (args.length === 2 || args.length === 3)) {
+  if (op === "verify" && (rawArgs.length === 2 || rawArgs.length === 3)) {
     needImport(ctx, "std:auth", "verifyJwt");
+    const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
     const opts = args.length === 3 ? args[2]! : `{ algorithms: ["HS256"] }`;
     replaceExpr(
       ctx,
       e,
       `verifyJwt(${args[0]!}, ${args[1]!}, ${opts}) ${MARKER}`,
-      b.pkg,
+      b.importId,
     );
     guideAt(
       ctx,
@@ -922,35 +1224,50 @@ function rewriteBcrypt(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
-  if (op === "hash" && (args.length === 1 || args.length === 2)) {
+  if (op === "hash" && (rawArgs.length === 1 || rawArgs.length === 2)) {
+    const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
     const opts =
       args.length === 2
         ? `{ algorithm: "bcrypt", cost: ${args[1]!} }`
         : `"bcrypt"`;
-    replaceExpr(ctx, e, `Bun.password.hash(${args[0]!}, ${opts})`, b.pkg);
+    replaceExpr(ctx, e, `Bun.password.hash(${args[0]!}, ${opts})`, b.importId);
     return true;
   }
-  if (op === "hashSync" && (args.length === 1 || args.length === 2)) {
+  if (op === "hashSync" && (rawArgs.length === 1 || rawArgs.length === 2)) {
+    const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
     const opts =
       args.length === 2
         ? `{ algorithm: "bcrypt", cost: ${args[1]!} }`
         : `"bcrypt"`;
-    replaceExpr(ctx, e, `Bun.password.hashSync(${args[0]!}, ${opts})`, b.pkg);
+    replaceExpr(
+      ctx,
+      e,
+      `Bun.password.hashSync(${args[0]!}, ${opts})`,
+      b.importId,
+    );
     return true;
   }
-  if (op === "compare" && args.length === 2) {
-    replaceExpr(ctx, e, `Bun.password.verify(${args[0]!}, ${args[1]!})`, b.pkg);
+  if (op === "compare" && rawArgs.length === 2) {
+    const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
+    replaceExpr(
+      ctx,
+      e,
+      `Bun.password.verify(${args[0]!}, ${args[1]!})`,
+      b.importId,
+    );
     return true;
   }
-  if (op === "compareSync" && args.length === 2) {
+  if (op === "compareSync" && rawArgs.length === 2) {
+    const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
     replaceExpr(
       ctx,
       e,
       `Bun.password.verifySync(${args[0]!}, ${args[1]!})`,
-      b.pkg,
+      b.importId,
     );
     return true;
   }
@@ -969,18 +1286,21 @@ function rewriteArgon2(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
-  if (op === "hash" && args.length === 1) {
+  if (op === "hash" && rawArgs.length === 1) {
     needImport(ctx, "std:auth", "hashPassword");
-    replaceExpr(ctx, e, `hashPassword(${args[0]!})`, b.pkg);
+    const arg0 = subExpr(ctx, rawArgs[0]!, stmtStart, scope);
+    replaceExpr(ctx, e, `hashPassword(${arg0})`, b.importId);
     return true;
   }
-  if (op === "verify" && args.length === 2) {
+  if (op === "verify" && rawArgs.length === 2) {
     // argon2.verify takes (hash, plain); std:auth's verifyPassword takes (password, hash).
     needImport(ctx, "std:auth", "verifyPassword");
-    replaceExpr(ctx, e, `verifyPassword(${args[1]!}, ${args[0]!})`, b.pkg);
+    const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
+    replaceExpr(ctx, e, `verifyPassword(${args[1]!}, ${args[0]!})`, b.importId);
     return true;
   }
   markUnmapped(
@@ -998,11 +1318,13 @@ function rewriteNodeFetch(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
   if (op === "default" || op === "fetch") {
-    replaceExpr(ctx, e, `fetch(${args.join(", ")})`, b.pkg);
+    const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
+    replaceExpr(ctx, e, `fetch(${args.join(", ")})`, b.importId);
     return true;
   }
   markUnmapped(
@@ -1020,34 +1342,44 @@ function rewriteAxios(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
-  if (op === "get" && args.length === 1) {
-    replaceExpr(ctx, e, `fetch(${args[0]!})`, b.pkg);
+  if (op === "get" && rawArgs.length === 1) {
+    const arg0 = subExpr(ctx, rawArgs[0]!, stmtStart, scope);
+    replaceExpr(ctx, e, `fetch(${arg0})`, b.importId);
     return true;
   }
-  if (op === "delete" && args.length === 1) {
-    replaceExpr(ctx, e, `fetch(${args[0]!}, { method: "DELETE" })`, b.pkg);
+  if (op === "delete" && rawArgs.length === 1) {
+    const arg0 = subExpr(ctx, rawArgs[0]!, stmtStart, scope);
+    replaceExpr(ctx, e, `fetch(${arg0}, { method: "DELETE" })`, b.importId);
     return true;
   }
-  if (op === "head" && args.length === 1) {
-    replaceExpr(ctx, e, `fetch(${args[0]!}, { method: "HEAD" })`, b.pkg);
+  if (op === "head" && rawArgs.length === 1) {
+    const arg0 = subExpr(ctx, rawArgs[0]!, stmtStart, scope);
+    replaceExpr(ctx, e, `fetch(${arg0}, { method: "HEAD" })`, b.importId);
     return true;
   }
   if (
     (op === "post" || op === "put" || op === "patch") &&
-    (args.length === 1 || args.length === 2)
+    (rawArgs.length === 1 || rawArgs.length === 2)
   ) {
     const method = op.toUpperCase();
+    const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
     if (args.length === 1) {
-      replaceExpr(ctx, e, `fetch(${args[0]!}, { method: "${method}" })`, b.pkg);
+      replaceExpr(
+        ctx,
+        e,
+        `fetch(${args[0]!}, { method: "${method}" })`,
+        b.importId,
+      );
     } else {
       replaceExpr(
         ctx,
         e,
         `fetch(${args[0]!}, { method: "${method}", headers: { "content-type": "application/json" }, body: JSON.stringify(${args[1]!}) })`,
-        b.pkg,
+        b.importId,
       );
     }
     return true;
@@ -1067,12 +1399,14 @@ function rewriteRedisCall(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
   if (op === "createClient") {
     needImport(ctx, "std:redis", "createClient");
-    replaceExpr(ctx, e, `createClient(${args.join(", ")})`, b.pkg);
+    const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
+    replaceExpr(ctx, e, `createClient(${args.join(", ")})`, b.importId);
     return true;
   }
   markUnmapped(
@@ -1090,12 +1424,17 @@ function rewriteMarked(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
-  if ((op === "default" || op === "marked" || op === "parse") && args.length === 1) {
+  if (
+    (op === "default" || op === "marked" || op === "parse") &&
+    rawArgs.length === 1
+  ) {
     needImport(ctx, "std:markdown", "markdownToHtml");
-    replaceExpr(ctx, e, `markdownToHtml(${args[0]!})`, b.pkg);
+    const arg0 = subExpr(ctx, rawArgs[0]!, stmtStart, scope);
+    replaceExpr(ctx, e, `markdownToHtml(${arg0})`, b.importId);
     return true;
   }
   markUnmapped(
@@ -1113,16 +1452,18 @@ function rewriteSanitize(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
   if (
     ((b.pkg === "sanitize-html" && op === "default") ||
       (b.pkg === "dompurify" && op === "sanitize")) &&
-    args.length === 1
+    rawArgs.length === 1
   ) {
     needImport(ctx, "std:sanitize", "sanitizeHtml");
-    replaceExpr(ctx, e, `sanitizeHtml(${args[0]!})`, b.pkg);
+    const arg0 = subExpr(ctx, rawArgs[0]!, stmtStart, scope);
+    replaceExpr(ctx, e, `sanitizeHtml(${arg0})`, b.importId);
     return true;
   }
   markUnmapped(
@@ -1140,12 +1481,14 @@ function rewriteToml(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
-  if (op === "parse" && args.length === 1) {
+  if (op === "parse" && rawArgs.length === 1) {
     needImport(ctx, "std:toml", "parseToml");
-    replaceExpr(ctx, e, `parseToml(${args[0]!}) ${MARKER}`, b.pkg);
+    const arg0 = subExpr(ctx, rawArgs[0]!, stmtStart, scope);
+    replaceExpr(ctx, e, `parseToml(${arg0}) ${MARKER}`, b.importId);
     guideAt(
       ctx,
       stmtStart,
@@ -1168,8 +1511,9 @@ function rewriteText(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
   const target =
     op === "default"
@@ -1177,7 +1521,8 @@ function rewriteText(
       : TEXT_NAMED_RENAMES.get(op);
   if (target !== undefined) {
     needImport(ctx, "std:text", target!);
-    replaceExpr(ctx, e, `${target!}(${args.join(", ")})`, b.pkg);
+    const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
+    replaceExpr(ctx, e, `${target!}(${args.join(", ")})`, b.importId);
     return true;
   }
   markUnmapped(
@@ -1195,23 +1540,30 @@ function rewriteEncoding(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
-  if (b.pkg === "bs58" && (op === "encode" || op === "decode") && args.length === 1) {
+  if (
+    b.pkg === "bs58" &&
+    (op === "encode" || op === "decode") &&
+    rawArgs.length === 1
+  ) {
     const fn = op === "encode" ? "toBase58" : "fromBase58";
     needImport(ctx, "std:encoding", fn);
-    replaceExpr(ctx, e, `${fn}(${args[0]!})`, b.pkg);
+    const arg0 = subExpr(ctx, rawArgs[0]!, stmtStart, scope);
+    replaceExpr(ctx, e, `${fn}(${arg0})`, b.importId);
     return true;
   }
   if (
     b.pkg === "hi-base32" &&
     (op === "encode" || op === "decode") &&
-    args.length === 1
+    rawArgs.length === 1
   ) {
     const fn = op === "encode" ? "toBase32" : "fromBase32";
     needImport(ctx, "std:encoding", fn);
-    replaceExpr(ctx, e, `${fn}(${args[0]!})`, b.pkg);
+    const arg0 = subExpr(ctx, rawArgs[0]!, stmtStart, scope);
+    replaceExpr(ctx, e, `${fn}(${arg0})`, b.importId);
     return true;
   }
   markUnmapped(
@@ -1229,12 +1581,14 @@ function rewriteDateFns(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
-  if (op === "format" && args.length === 2) {
+  if (op === "format" && rawArgs.length === 2) {
     needImport(ctx, "std:date", "format");
-    replaceExpr(ctx, e, `format(${args[0]!}, ${args[1]!})`, b.pkg);
+    const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
+    replaceExpr(ctx, e, `format(${args[0]!}, ${args[1]!})`, b.importId);
     return true;
   }
   markUnmapped(
@@ -1252,34 +1606,43 @@ function rewriteAsyncCall(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
-  if (b.pkg === "p-timeout" && op === "default" && e.kind === "call" && args.length === 2) {
+  if (b.pkg === "p-timeout" && op === "default" && rawArgs.length === 2) {
     needImport(ctx, "std:async", "withTimeout");
+    const arg0 = subExpr(ctx, rawArgs[0]!, stmtStart, scope);
+    const msProp = objectPropExpr(rawArgs[1]!, "milliseconds");
     const ms =
-      objectAnyProp(ctx.src, e.args[1]!, "milliseconds") ?? args[1]!;
-    replaceExpr(ctx, e, `withTimeout(${args[0]!}, ${ms})`, b.pkg);
+      msProp !== undefined
+        ? subExpr(ctx, msProp!, stmtStart, scope)
+        : subExpr(ctx, rawArgs[1]!, stmtStart, scope);
+    replaceExpr(ctx, e, `withTimeout(${arg0}, ${ms})`, b.importId);
     return true;
   }
   if (
     (b.pkg === "debounce" || b.pkg === "lodash.debounce") &&
     op === "default" &&
-    args.length === 2
+    rawArgs.length === 2
   ) {
     needImport(ctx, "std:async", "debounce");
-    replaceExpr(ctx, e, `debounce(${args[0]!}, ${args[1]!})`, b.pkg);
+    const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
+    replaceExpr(ctx, e, `debounce(${args[0]!}, ${args[1]!})`, b.importId);
     return true;
   }
-  if (b.pkg === "p-map" && op === "default" && e.kind === "call" && args.length === 3) {
-    const conc = objectAnyProp(ctx.src, e.args[2]!, "concurrency");
-    if (conc !== undefined) {
+  if (b.pkg === "p-map" && op === "default" && rawArgs.length === 3) {
+    const concProp = objectPropExpr(rawArgs[2]!, "concurrency");
+    if (concProp !== undefined) {
       needImport(ctx, "std:async", "mapConcurrent");
+      const arg0 = subExpr(ctx, rawArgs[0]!, stmtStart, scope);
+      const arg1 = subExpr(ctx, rawArgs[1]!, stmtStart, scope);
+      const conc = subExpr(ctx, concProp!, stmtStart, scope);
       replaceExpr(
         ctx,
         e,
-        `mapConcurrent(${args[0]!}, ${conc!}, ${args[1]!})`,
-        b.pkg,
+        `mapConcurrent(${arg0}, ${conc}, ${arg1})`,
+        b.importId,
       );
       return true;
     }
@@ -1299,13 +1662,15 @@ function rewriteMiddleware(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
   const rule = MIDDLEWARE_RULES.get(b.pkg);
   if (rule !== undefined && (op === "default" || op === b.pkg)) {
     needImport(ctx, rule!.stdMod, rule!.target);
-    replaceExpr(ctx, e, `${rule!.target}(${args.join(", ")})`, b.pkg);
+    const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
+    replaceExpr(ctx, e, `${rule!.target}(${args.join(", ")})`, b.importId);
     return true;
   }
   markUnmapped(
@@ -1323,12 +1688,14 @@ function rewriteSmtp(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
   if (op === "createTransport") {
     needImport(ctx, "std:smtp", "createTransport");
-    replaceExpr(ctx, e, `createTransport(${args.join(", ")})`, b.pkg);
+    const args = rewriteArgs(ctx, rawArgs, stmtStart, scope);
+    replaceExpr(ctx, e, `createTransport(${args.join(", ")})`, b.importId);
     return true;
   }
   markUnmapped(
@@ -1346,19 +1713,22 @@ function rewritePino(
   b: Ref<Binding>,
   op: string,
   e: Ref<Expr>,
-  args: Ref<string[]>,
+  rawArgs: Ref<Expr[]>,
   stmtStart: usize,
+  scope: Ref<Scope>,
 ): boolean {
-  if (op === "default" && e.kind === "call") {
-    needImport(ctx, "std:log", "logger");
-    if (args.length === 0) {
-      replaceExpr(ctx, e, `logger("app")`, b.pkg);
+  if (op === "default") {
+    if (rawArgs.length === 0) {
+      needImport(ctx, "std:log", "logger");
+      replaceExpr(ctx, e, `logger("app")`, b.importId);
       return true;
     }
-    if (args.length === 1) {
-      const name = objectStringProp(ctx.src, e.args[0]!, "name");
-      if (name !== undefined) {
-        replaceExpr(ctx, e, `logger(${name!})`, b.pkg);
+    if (rawArgs.length === 1) {
+      const nameProp = objectPropExpr(rawArgs[0]!, "name");
+      if (nameProp !== undefined) {
+        needImport(ctx, "std:log", "logger");
+        const nameText = subExpr(ctx, nameProp!, stmtStart, scope);
+        replaceExpr(ctx, e, `logger(${nameText})`, b.importId);
         return true;
       }
     }
@@ -1377,10 +1747,10 @@ function replaceExpr(
   ctx: Mut<Ctx>,
   e: Ref<Expr>,
   text: string,
-  pkg: string,
+  importId: usize,
 ): void {
   ctx.edits.push({ start: e.start, end: e.end, text });
-  ctx.rewrittenImports.add(pkg);
+  ctx.rewrittenImportIds.add(importId);
   ctx.count++;
 }
 
@@ -1391,7 +1761,7 @@ function markUnmapped(
   stmtStart: usize,
   note: string,
 ): void {
-  ctx.unmappedImports.add(b.pkg);
+  ctx.unmappedImportIds.add(b.importId);
   guideAt(ctx, stmtStart, `review: ${note}`);
 }
 
@@ -1429,11 +1799,25 @@ function sliceExpr(src: string, e: Ref<Expr>): string {
   return src.slice(e.start as i64, e.end as i64);
 }
 
+function rewriteArgs(
+  ctx: Mut<Ctx>,
+  rawArgs: Ref<Expr[]>,
+  stmtStart: usize,
+  scope: Ref<Scope>,
+): string[] {
+  return rawArgs.map((a) => subExpr(ctx, a, stmtStart, scope));
+}
+
 // Rewrites any nested package calls inside `e` and returns the rewritten source text for `e`,
 // keeping any statement-level `// port:` guide edits outside `e`'s span on `ctx.edits`.
-function subExpr(ctx: Mut<Ctx>, e: Ref<Expr>, stmtStart: usize): string {
+function subExpr(
+  ctx: Mut<Ctx>,
+  e: Ref<Expr>,
+  stmtStart: usize,
+  scope: Ref<Scope>,
+): string {
   const saved = ctx.edits.length;
-  walkNode(ctx, { of: "expr", node: e }, stmtStart);
+  walkNode(ctx, { of: "expr", node: e }, stmtStart, scope);
   if (ctx.edits.length === saved) return sliceExpr(ctx.src, e);
   let inside: Edit[] = [];
   let outside: Edit[] = [];
@@ -1451,29 +1835,49 @@ function subExpr(ctx: Mut<Ctx>, e: Ref<Expr>, stmtStart: usize): string {
   return applied(ctx.src, e.start, e.end, inside);
 }
 
-function objectStringProp(
-  src: string,
-  e: Ref<Expr>,
-  key: string,
-): string | undefined {
-  if (e.kind !== "object") return undefined;
-  for (const p of e.props) {
-    if (p.kind === "property" && typeof p.key === "string" && p.key === key) {
-      return sliceExpr(src, p.value);
+function subType(
+  ctx: Mut<Ctx>,
+  t: Ref<TypeNode>,
+  stmtStart: usize,
+  scope: Ref<Scope>,
+): string {
+  const saved = ctx.edits.length;
+  walkNode(ctx, { of: "typeNode", node: t }, stmtStart, scope);
+  if (ctx.edits.length === saved)
+    return ctx.src.slice(t.start as i64, t.end as i64);
+  let inside: Edit[] = [];
+  let outside: Edit[] = [];
+  for (let i = saved; i < ctx.edits.length; i++) {
+    const ed: Ref<Edit> = ctx.edits[i]!;
+    if (ed.start >= t.start && ed.end <= t.end) {
+      inside.push({ start: ed.start, end: ed.end, text: ed.text });
+    } else {
+      outside.push({ start: ed.start, end: ed.end, text: ed.text });
     }
   }
-  return undefined;
+  while (ctx.edits.length > saved) ctx.edits.pop();
+  for (const ed of outside)
+    ctx.edits.push({ start: ed.start, end: ed.end, text: ed.text });
+  return applied(ctx.src, t.start, t.end, inside);
 }
 
-function objectAnyProp(
-  src: string,
-  e: Ref<Expr>,
-  key: string,
-): string | undefined {
+function formatTypeArgs(
+  ctx: Mut<Ctx>,
+  typeArgs: Ref<TypeNode[]>,
+  stmtStart: usize,
+  scope: Ref<Scope>,
+): string {
+  if (typeArgs.length === 0) return "";
+  let parts: string[] = [];
+  for (const t of typeArgs) parts.push(subType(ctx, t, stmtStart, scope));
+  return `<${parts.join(", ")}>`;
+}
+
+function objectPropExpr(e: Ref<Expr>, key: string): Expr | undefined {
   if (e.kind !== "object") return undefined;
   for (const p of e.props) {
     if (p.kind === "property" && typeof p.key === "string" && p.key === key) {
-      return sliceExpr(src, p.value);
+      return p.value.clone();
     }
   }
   return undefined;
