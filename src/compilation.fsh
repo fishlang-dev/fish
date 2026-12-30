@@ -1322,6 +1322,7 @@ export type Timings = {
   files: Map<usize, FileCost>;
   names: Map<usize, string>;
   fileInner: f64;
+  functions?: FunctionTimings;
   json?: string;
 };
 
@@ -1334,6 +1335,40 @@ export type FileCost = {
   codegen: f64;
   instances: usize;
 };
+
+// One function's accumulated check and codegen times and instance counts, keyed by file base and
+// normalized name.
+export type FunctionEntry = {
+  name: string;
+  base: usize;
+  check: f64;
+  codegen: f64;
+  checked: usize;
+  emitted: usize;
+};
+
+// Per-function check and codegen timings, allocated only when `--timings=functions` asks.
+export type FunctionTimings = {
+  costs: Map<string, FunctionEntry>;
+  inner: f64;
+};
+
+// A function's reported cost in ms, with its file and how many instances it made.
+export type FunctionCost = {
+  name: string;
+  file: string;
+  check: f64;
+  codegen: f64;
+  total: f64;
+  instances: usize;
+};
+
+export function newFunctionTimings(): FunctionTimings {
+  return {
+    costs: new Map<string, FunctionEntry>(),
+    inner: 0,
+  };
+}
 
 // Each stage's own CPU time in ms, fishc's and its children's, left out of the stage around it as
 // `ms` is; the most fishc and the largest of its children had been resident as it last ended, in
@@ -1685,6 +1720,129 @@ export function formatFiles(timings: Ref<Timings>, shown: usize): string {
   }
   if (costs.length > shown)
     out += `${costs.length - shown} more files; --timings-json <path> lists every one\n`;
+  return out;
+}
+
+// Strips generic type arguments (`<...>`) from a function or method name so instantiations of a
+// generic class method (e.g. `Box<i64>.get` and `Box<string>.get`) aggregate under `Box.get`.
+export function functionDisplayName(name: string): string {
+  if (!name.includes("<")) return name.clone();
+  let out = "";
+  let depth: i64 = 0;
+  let from: i64 = 0;
+  const len = name.length as i64;
+  for (let i: i64 = 0; i < len; i++) {
+    const c = name.charCodeAt(i as usize);
+    if (c === 60) {
+      if (depth === 0) out += name.slice(from, i);
+      depth++;
+    } else if (c === 62 && depth > 0) {
+      depth--;
+      if (depth === 0) from = i + 1;
+    }
+  }
+  if (depth === 0 && from < len) out += name.slice(from);
+  return out;
+}
+
+// Starts timing a function's share of check or codegen when `--timings=functions` is active.
+// Costs nothing (no clock call, no allocation) when `session.timings.functions` is undefined.
+export function fnStart(session: Mut<Session>): Started {
+  if (session.timings === undefined || session.timings.functions === undefined)
+    return { timing: false, outer: 0, start: 0, cpuOuter: 0, cpuStart: 0 };
+  const outer = session.timings.functions.inner;
+  session.timings.functions.inner = 0;
+  return {
+    timing: true,
+    outer,
+    start: now(session.timings),
+    cpuOuter: 0,
+    cpuStart: 0,
+  };
+}
+
+// Adds the time since `started`, less any inner functions timed inside it, to `name` in the file
+// holding source offset `at`, counting an instance for `part`.
+export function fnEnd(
+  session: Mut<Session>,
+  at: usize,
+  name: string,
+  part: "check" | "codegen",
+  started: Ref<Started>,
+  countInstance = true,
+) {
+  if (
+    !started.timing ||
+    session.timings === undefined ||
+    session.timings.functions === undefined
+  )
+    return;
+  const spent = now(session.timings) - started.start;
+  const own = spent - session.timings.functions.inner;
+  session.timings.functions.inner = started.outer + spent;
+  const base = at - (at % (FILE_SPAN as usize));
+  const fnName = functionDisplayName(name);
+  const key = `${base}:${fnName}`;
+  const was = session.timings.functions.costs.get(key);
+  let entry: FunctionEntry =
+    was === undefined
+      ? {
+          name: fnName,
+          base,
+          check: 0,
+          codegen: 0,
+          checked: 0,
+          emitted: 0,
+        }
+      : {
+          name: was!.name.clone(),
+          base: was!.base,
+          check: was!.check,
+          codegen: was!.codegen,
+          checked: was!.checked,
+          emitted: was!.emitted,
+        };
+  if (part === "check") {
+    entry.check += own;
+    if (countInstance) entry.checked++;
+  } else {
+    entry.codegen += own;
+    if (countInstance) entry.emitted++;
+  }
+  session.timings.functions.costs.set(key, entry);
+}
+
+// Each function's costs, costliest first by check + codegen time.
+export function functionCosts(timings: Ref<Timings>): FunctionCost[] {
+  if (timings.functions === undefined) return [];
+  let out: FunctionCost[] = [];
+  for (const [_, c] of timings.functions!.costs) {
+    const instances = c.checked > c.emitted ? c.checked : c.emitted;
+    out.push({
+      name: c.name.clone(),
+      file: timings.names.get(c.base) ?? "<fish std>",
+      check: c.check,
+      codegen: c.codegen,
+      total: c.check + c.codegen,
+      instances,
+    });
+  }
+  out.sort((a, b) => b.total - a.total);
+  return out;
+}
+
+// The `shown` costliest functions, one line each, and how many more there are.
+export function formatFunctions(timings: Ref<Timings>, shown: usize): string {
+  const costs = functionCosts(timings);
+  if (costs.length === 0) return "";
+  const ms = (n: f64) => `${n.toFixed(1)} ms`.padStart(13);
+  let out = `${"function".padEnd(32)}${"check".padStart(13)}${"codegen".padStart(13)}${"total".padStart(13)}${"instances".padStart(11)}  file\n`;
+  for (let i: usize = 0; i < costs.length && i < shown; i++) {
+    const c: Ref<FunctionCost> = costs[i]!;
+    out += `${c.name.padEnd(32)}${ms(c.check)}${ms(c.codegen)}${ms(c.total)}${`${c.instances}`.padStart(11)}  ${c.file}\n`;
+  }
+  if (costs.length > shown)
+    out += `${costs.length - shown} more functions; --timings-json <path> lists every one\n`;
   return out;
 }
 

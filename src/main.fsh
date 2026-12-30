@@ -30,12 +30,15 @@ import {
   buildFor,
   fileCosts,
   formatFiles,
+  formatFunctions,
   formatMemory,
   formatTimings,
   formatUsage,
   FRONT_END,
+  functionCosts,
   NATIVE_STAGES,
   newCompilation,
+  newFunctionTimings,
   newSession,
   newTimings,
   objectsNote,
@@ -5753,6 +5756,7 @@ function sessionWith(
   json?: string,
   backend?: string,
   flags: BuildFlag[] = [],
+  timingsFunctions = false,
 ): BuildSession {
   let made = cachedSession();
   if (flags.length > 0) made.build = { triple: "", release: false, flags };
@@ -5772,6 +5776,7 @@ function sessionWith(
   if (timed || json !== undefined || memory || stop !== undefined) {
     let timings = newTimings();
     timings.report = timed;
+    if (timingsFunctions) timings.functions = newFunctionTimings();
     if (json !== undefined) timings.json = json!;
     if (memory || stop !== undefined)
       timings.memory = new Map<string, Reading>();
@@ -8227,7 +8232,9 @@ function reportTimings(
   if (session.timings.report)
     process.stderr.write(
       formatTimings(session.timings, stages, total) +
-        formatFiles(session.timings, 10),
+        (session.timings.functions !== undefined
+          ? formatFunctions(session.timings, 20)
+          : formatFiles(session.timings, 10)),
     );
   if (session.timings.json !== undefined) {
     try {
@@ -8273,12 +8280,35 @@ function timingsJson(
         children: p!.children,
       });
   }
-  if (timings.usage === undefined)
+  const functions =
+    timings.functions !== undefined ? functionCosts(timings) : undefined;
+  if (timings.usage === undefined) {
+    if (functions === undefined)
+      return (
+        JSON.stringify({
+          version: 1,
+          total,
+          stages: staged,
+          files: fileCosts(timings),
+        }) + "\n"
+      );
     return (
       JSON.stringify({
         version: 1,
         total,
         stages: staged,
+        files: fileCosts(timings),
+        functions,
+      }) + "\n"
+    );
+  }
+  if (functions === undefined)
+    return (
+      JSON.stringify({
+        version: 1,
+        total,
+        stages: staged,
+        usage,
         files: fileCosts(timings),
       }) + "\n"
     );
@@ -8289,8 +8319,24 @@ function timingsJson(
       stages: staged,
       usage,
       files: fileCosts(timings),
+      functions,
     }) + "\n"
   );
+}
+
+// Validates and expands `--timings=functions` into `--timings` and `--timings-functions`.
+export function expandTimingsArg(arg: string): {
+  args: string[];
+  error?: string;
+} {
+  if (arg === "--timings=functions")
+    return { args: ["--timings", "--timings-functions"] };
+  if (arg.startsWith("--timings="))
+    return {
+      args: [],
+      error: `fishc: '${arg}' isn't a timings view; give '--timings' or '--timings=functions'`,
+    };
+  return { args: [arg] };
 }
 
 // A report's `--top`, 20 rows unless given.
@@ -10303,11 +10349,18 @@ async function main(): Promise<void> {
     fail(
       `fishc: '${releaseProfile}' isn't a release profile; give '--release' or '--release=size'`,
     );
+  for (const a of given) {
+    const expanded = expandTimingsArg(a);
+    if (expanded.error !== undefined) fail(expanded.error!);
+  }
   const { values, positionals } = (() => {
     try {
       return parseArgs({
-        args: given.flatMap((a, i) =>
-          a === "--lib"
+        args: given.flatMap((a, i) => {
+          const expanded = expandTimingsArg(a);
+          if (expanded.error === undefined && expanded.args.length !== 1)
+            return expanded.args;
+          return a === "--lib"
             ? ["--lib=static"]
             : a === "--release=size"
               ? ["--release", "--release-size"]
@@ -10319,8 +10372,8 @@ async function main(): Promise<void> {
                       (i + 1 >= (given.length as i64) ||
                         given[(i + 1) as usize]!.startsWith("-"))
                     ? ["--sign="]
-                    : [a],
-        ),
+                    : [a];
+        }),
         allowPositionals: true,
         options: {
           out: { type: "string", short: "o" },
@@ -10405,6 +10458,7 @@ async function main(): Promise<void> {
           "trace-runtime": { type: "boolean" },
           debug: { type: "boolean", short: "g" },
           timings: { type: "boolean" },
+          "timings-functions": { type: "boolean" },
           "timings-json": { type: "string" },
           "error-format": { type: "string" },
           "all-errors": { type: "boolean" },
@@ -10513,6 +10567,7 @@ async function main(): Promise<void> {
   // Each build compiles within a session of its own, since a check uses up the one it is given.
   const locked = values.locked === true;
   const timed = values.timings === true;
+  const timingsFunctions = values["timings-functions"] === true;
   const checking = values["no-check-cache"] === true;
   const json = values["timings-json"];
   const buildFlags = buildFlagsOf(
@@ -10608,6 +10663,7 @@ async function main(): Promise<void> {
       json,
       values.backend,
       flagsCopy(buildFlags),
+      timingsFunctions,
     );
     made.locking.offline = offline;
     made.comptimeSteps = comptimeSteps;
@@ -10615,8 +10671,8 @@ async function main(): Promise<void> {
     // A check made under other limits may have ended otherwise, so none is read or kept.
     if (comptimeSteps !== undefined || comptimeDepth !== undefined)
       made.checkCache = false;
-    // A check or a build read from the cache runs no comptime code to trace.
-    if (tracing) made.checkCache = false;
+    // A check or a build read from the cache runs no comptime code to trace or bodies to time.
+    if (tracing || timingsFunctions) made.checkCache = false;
     // Debug builds check overflow unless a profile says not to; the flag keeps the checks in a release build.
     if (overflowChecks !== undefined)
       made.build = {
@@ -13589,6 +13645,7 @@ async function main(): Promise<void> {
       "locked",
       "offline",
       "timings",
+      "timings-functions",
       "timings-json",
       "no-check-cache",
       "backend",
@@ -13745,6 +13802,7 @@ async function main(): Promise<void> {
       "locked",
       "offline",
       "timings",
+      "timings-functions",
       "timings-json",
       "no-check-cache",
       "backend",
@@ -13810,6 +13868,7 @@ async function main(): Promise<void> {
       "locked",
       "offline",
       "timings",
+      "timings-functions",
       "timings-json",
       "no-check-cache",
       "backend",
@@ -13965,6 +14024,7 @@ async function main(): Promise<void> {
       "locked",
       "offline",
       "timings",
+      "timings-functions",
       "timings-json",
       "no-check-cache",
       "backend",
@@ -13998,6 +14058,7 @@ async function main(): Promise<void> {
       "locked",
       "offline",
       "timings",
+      "timings-functions",
       "timings-json",
       "no-check-cache",
       "backend",
