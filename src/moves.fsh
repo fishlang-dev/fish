@@ -8765,7 +8765,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         );
       case "unary":
         return (
-          (e.op === "!" || e.op === "-") &&
+          (e.op === "!" || e.op === "-" || e.op === "+") &&
           this.exprApart(cx, of, lent, result, e.operand)
         );
       case "template":

@@ -239,6 +239,14 @@ export class Expressions<C extends Context> implements Union<C> {
   }
 
   /** @throws {CompileError} */
+  adaptFields(this: Mut<this>, given: Ref<Expr>, type: Type, to: Type): Type {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    return now !== undefined
+      ? this.operations().adaptFields(now, type, to)
+      : this.operations().adaptFields(given, type, to);
+  }
+
+  /** @throws {CompileError} */
   takesNumber(this: Mut<this>, given: Ref<Expr>, to: Type): boolean {
     return this.adapt(given, to) || this.numberBeside(given, to) !== undefined;
   }
@@ -3330,7 +3338,7 @@ export class Expressions<C extends Context> implements Union<C> {
         if (e.op === "delete") return this.deleteOptional(e);
         if (e.op === "typeof") return this.typeofValue(e);
         if (e.op === "void") return this.voidValue(e);
-        if (e.op !== "-" && e.op !== "!" && e.op !== "~")
+        if (e.op !== "-" && e.op !== "+" && e.op !== "!" && e.op !== "~")
           throw catalogued(
             "E0801",
             "expr.operatorUnsupported",
@@ -3357,7 +3365,9 @@ export class Expressions<C extends Context> implements Union<C> {
               ? e.op === "!"
               : e.op === "-"
                 ? isFloat(lane) || (isInteger(lane) && integerInfo(lane).signed)
-                : e.op === "~" && isInteger(lane)
+                : e.op === "+"
+                  ? isNumeric(lane)
+                  : e.op === "~" && isInteger(lane)
           )
             return type;
           throw catalogued(
@@ -3373,8 +3383,10 @@ export class Expressions<C extends Context> implements Union<C> {
         if (
           e.op === "!"
             ? type !== "boolean"
-            : type !== "bigint" &&
-              (e.op === "~" ? !isInteger(type) : !isNumeric(type))
+            : e.op === "+"
+              ? !isNumeric(type)
+              : type !== "bigint" &&
+                (e.op === "~" ? !isInteger(type) : !isNumeric(type))
         ) {
           throw catalogued(
             "E0103",
@@ -3394,7 +3406,7 @@ export class Expressions<C extends Context> implements Union<C> {
           );
         }
         const brand = recOf(this.typing(), operand);
-        return e.op === "-" &&
+        return (e.op === "-" || e.op === "+") &&
           brand?.kind === "brand" &&
           brand.unit !== undefined
           ? operand
