@@ -382,6 +382,21 @@ static int fsh_static_open_leaf(int dirfd, const char *name, struct stat *st, in
   *err_out = 0;
   return fd;
 }
+
+// Move fd onto the lowest free descriptor after closing dirfd so opening through a directory fd
+// does not leave a hole below the returned descriptor.
+static int fsh_static_collapse(int dirfd, int fd) {
+  close(dirfd);
+  int low = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+  if (low >= 0) {
+    if (low < fd) {
+      close(fd);
+      return low;
+    }
+    close(low);
+  }
+  return fd;
+}
 #endif
 
 // A regular file below root opened segment by segment with O_NOFOLLOW so symlinks inside root
@@ -493,15 +508,20 @@ int64_t fsh_rt_fd_open_static(
         while (next < 0 && errno == EINTR);
         int err = errno;
         if (seg != seg_stack) fsh_rt_free(seg);
-        close(dirfd);
-        if (next < 0) return err == EMFILE || err == ENFILE ? -2 : -1;
-        dirfd = next;
+        if (next < 0) {
+          close(dirfd);
+          return err == EMFILE || err == ENFILE ? -2 : -1;
+        }
+        dirfd = fsh_static_collapse(dirfd, next);
       } else {
         int err = 0;
         int fd = fsh_static_open_leaf(dirfd, seg, &st, &err);
         if (seg != seg_stack) fsh_rt_free(seg);
-        close(dirfd);
-        if (fd < 0) return err == EMFILE || err == ENFILE ? -2 : -1;
+        if (fd < 0) {
+          close(dirfd);
+          return err == EMFILE || err == ENFILE ? -2 : -1;
+        }
+        fd = fsh_static_collapse(dirfd, fd);
         if (S_ISREG(st.st_mode)) {
           fsh_stat_fill(&st, out, times);
           return fd;
@@ -523,8 +543,11 @@ int64_t fsh_rt_fd_open_static(
   }
   int err = 0;
   int fd = fsh_static_open_leaf(dirfd, index, &st, &err);
-  close(dirfd);
-  if (fd < 0) return err == EMFILE || err == ENFILE ? -2 : -1;
+  if (fd < 0) {
+    close(dirfd);
+    return err == EMFILE || err == ENFILE ? -2 : -1;
+  }
+  fd = fsh_static_collapse(dirfd, fd);
   if (!S_ISREG(st.st_mode)) {
     close(fd);
     return -1;

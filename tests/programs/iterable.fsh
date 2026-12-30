@@ -483,7 +483,7 @@ class Box<T> {
 function main() {
   for (const x of new Box("a")) console.log(x);
 }
-// error: error[E0119]: '[Symbol.iterator]' of 'Box<"a">' has to give a generator, not 'Box<"a">'
+// error: error[E0119]: '[Symbol.iterator]' of 'Box<string>' has to give a generator, not 'Box<string>'
 // case: iterable_inherited_gives_itself
 class R {
   i: i64 = 0;
