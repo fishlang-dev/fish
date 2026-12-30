@@ -77,6 +77,20 @@ export function brotliStub(why: string): string {
 // zlib half's deflate streams are, and each chunk's output is copied out as a zlib run's is.
 export const BROTLI_NATIVE = readText("src/runtime/brotli.c");
 
+// The zstd half where libzstd wasn't found: std:zlib's zstd functions are compiled into every
+// program importing it, so only a call of one says how to install it.
+const ZSTD_STUB = readText("src/runtime/zstd_stub.c");
+
+export function zstdStub(why: string): string {
+  const said = JSON.stringify(why + "\n");
+  return ZSTD_STUB.split("FSH_STUB_REASON").join(said);
+}
+
+// The zstd half of the runtime, a unit of its own compiled into a program, with libzstd linked,
+// only when its IR calls it. An encoder is kept open across a body's chunks, as the brotli and
+// zlib halves are, and each chunk's output is copied out as a run's is.
+export const ZSTD_NATIVE = readText("src/runtime/zstd.c");
+
 // The image half of the runtime, a unit of its own compiled into a program only when its IR calls
 // it: resizing and cropping in plain C, and decoding and encoding over the system's libjpeg-turbo,
 // libpng and libwebp, or, where one wasn't found, a stub whose calls say how to install them.
