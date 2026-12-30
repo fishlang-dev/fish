@@ -2,7 +2,7 @@
 // everything the build reads, so a run with an unchanged fishc reruns binaries instead of building
 // them. Case programs are written to a fresh temporary directory every run, which the compiler's
 // own caches key by, so without this every run rebuilds all of them.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -10,9 +10,17 @@ import { binaryName, type Outcome, type Program } from "./harness.fsh";
 
 const FORMAT = "1";
 const DAY_MS = 86400000.0;
+const TIMINGS_FILE = "timings.json";
+const TIMINGS_VERSION: i64 = 1;
 
 // What a kept build gave, as `result.json` holds it.
 type Kept = { stdout: string; stderr: string; exitCode: i64 };
+
+// How long a golden program took to build and run, in milliseconds.
+type ProgramTime = { name: string; ms: f64 };
+
+// Stored golden program timings under the golden cache root.
+type StoredTimings = { version: i64; times: ProgramTime[] };
 
 export function cacheRoot(): string {
   const given = process.env.FISH_CACHE_DIR ?? "";
@@ -49,6 +57,7 @@ export function generation(fishc: string, clang: string): string throws IoError 
   // keeps one generation per build until then.
   const now = Date.now() as f64;
   for (const name of readdirSync(root)) {
+    if (name === TIMINGS_FILE || name.startsWith(`${TIMINGS_FILE}.`)) continue;
     const other = join(root, name);
     if (other === dir) continue;
     const used = statSync(join(other, "used"), { throwIfNoEntry: false });
@@ -146,4 +155,104 @@ export function keep(entry: string, built: Ref<Outcome>, out: string, p: Ref<Pro
 // Where a program's kept binary lives in its entry.
 export function keptBinary(entry: string, p: Ref<Program>): string {
   return join(entry, binaryName(p.name));
+}
+
+// Where golden program timings live under `root`.
+export function timingsPath(root: string): string {
+  return join(root, TIMINGS_FILE);
+}
+
+// Each golden program's stored duration in milliseconds, by program name.
+// Missing or unreadable timing files return an empty map.
+export function readTimings(root: string): Map<string, f64> {
+  let times = new Map<string, f64>();
+  try {
+    const kept = JSON.parse<StoredTimings>(readFileSync(timingsPath(root), "utf8"));
+    if (kept.version !== TIMINGS_VERSION) return times;
+    for (const t of kept.times) {
+      if (t.name !== "" && t.ms >= 0 && Number.isFinite(t.ms)) times.set(t.name.clone(), t.ms);
+    }
+  } catch (_e) {}
+  return times;
+}
+
+// Merges `ran`'s measured durations over those already stored under `root`, writing through a
+// unique temporary file and rename so concurrent readers or runners never see a partial file.
+// Write failures are ignored because timings are advisory cache data.
+export function keepTimings(root: string, ran: Ref<Map<string, f64>>): void {
+  if (ran.size === 0) return;
+  let times = readTimings(root);
+  let added = false;
+  for (const [name, ms] of ran) {
+    if (name !== "" && ms >= 0 && Number.isFinite(ms)) {
+      times.set(name.clone(), ms);
+      added = true;
+    }
+  }
+  if (!added) return;
+  let entries: ProgramTime[] = [];
+  for (const [name, ms] of times) entries.push({ name: name.clone(), ms });
+  entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const payload: StoredTimings = { version: TIMINGS_VERSION, times: entries };
+  const path = timingsPath(root);
+  const temp = `${path}.${process.pid}.${randomUUID()}`;
+  try {
+    mkdirSync(root, { recursive: true });
+    writeFileSync(temp, JSON.stringify(payload));
+    renameSync(temp, path);
+  } catch (_e) {
+    try {
+      rmSync(temp, { force: true });
+    } catch (_e2) {}
+  }
+}
+
+// Each of `names`' weight: its stored time, the mean of the stored ones when it has none, or 1 for
+// all when none has one.
+export function weightsOf(names: Ref<string[]>, times: Ref<Map<string, f64>>): f64[] {
+  let sum: f64 = 0;
+  let known: usize = 0;
+  for (const name of names) {
+    const ms = times.get(name);
+    if (ms !== undefined && ms! >= 0 && Number.isFinite(ms!)) {
+      sum += ms!;
+      known++;
+    }
+  }
+  const fallback: f64 = known === 0 ? 1 : sum / (known as f64);
+  let weights: f64[] = [];
+  for (const name of names) {
+    const ms = times.get(name);
+    weights.push(known === 0 ? 1 : ms !== undefined && ms! >= 0 && Number.isFinite(ms!) ? ms! : fallback);
+  }
+  return weights;
+}
+
+// The indexes of `names` heaviest first by `weights`, by name ascending on a tie, then in their
+// given order.
+export function heaviestFirst(names: Ref<string[]>, weights: Ref<f64[]>): usize[] {
+  let order: usize[] = [];
+  for (let i: usize = 0; i < names.length; i++) order.push(i);
+  order.sort((a, b) =>
+    weights[a]! !== weights[b]!
+      ? weights[b]! > weights[a]!
+        ? 1
+        : -1
+      : names[a]! !== names[b]!
+        ? names[a]! < names[b]!
+          ? -1
+          : 1
+        : a < b
+          ? -1
+          : a > b
+            ? 1
+            : 0,
+  );
+  return order;
+}
+
+// The order to start golden programs in, by index: slowest first from `times`, with unseen
+// programs weighed at the mean of the known ones and ties broken deterministically by name.
+export function slowestFirst(names: Ref<string[]>, times: Ref<Map<string, f64>>): usize[] {
+  return heaviestFirst(names, weightsOf(names, times));
 }
