@@ -372,6 +372,94 @@ test(
 `,
       "borrows",
     );
+
+    refuses(
+      "nullish_dict_replace_in_key",
+      `function main() {
+  let r: Record<string, i64[]> = {};
+  function replaceR(): string {
+    r = {};
+    return "a";
+  }
+  (r[replaceR()] ??= []).push(1);
+}
+`,
+      "lent mutably",
+    );
+
+    refuses(
+      "nullish_dict_replace_in_rhs",
+      `function main() {
+  let r: Record<string, i64[]> = {};
+  function replaceR(): i64[] {
+    r = {};
+    return [];
+  }
+  (r["a"] ??= replaceR()).push(1);
+}
+`,
+      "lent mutably",
+    );
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "getter/setter ??= preserves refcounts under FISH_LEAKS=1 and refuses setter-only",
+  () => {
+    runClean(
+      "getter_setter_nullish_assign",
+      `class Holder {
+  _num: i64 | null = null;
+  _name: string | null = null;
+  sets: i64 = 0;
+
+  get num(): i64 | null {
+    return this._num;
+  }
+  set num(v: i64 | null) {
+    this.sets += 1;
+    this._num = v;
+  }
+
+  get name(): string | null {
+    return this._name;
+  }
+  set name(v: string | null) {
+    this.sets += 1;
+    this._name = v;
+  }
+}
+
+function main() {
+  let h = new Holder();
+  const n1 = (h.num ??= 10);
+  const n2 = (h.num ??= 20);
+  const s1 = (h.name ??= "alpha".repeat(8));
+  const s2 = (h.name ??= "beta".repeat(8));
+  h.name = "gamma".repeat(8);
+  console.log(h.sets, n1, n2, s1.length, s2.length, h.name!.length);
+}
+`,
+      "3 10 10 40 40 40\n",
+    );
+
+    refuses(
+      "nullish_setter_only",
+      `class WriteOnly {
+  _v: i64 | null = null;
+  set v(x: i64 | null) {
+    this._v = x;
+  }
+}
+function main() {
+  let w = new WriteOnly();
+  const x = (w.v ??= 1);
+  console.log(x);
+}
+`,
+      "setter",
+    );
   },
   { timeout: 120_000 },
 );

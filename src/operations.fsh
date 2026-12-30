@@ -1822,13 +1822,23 @@ export class Operations<C extends Context> {
     this.ctx.exprsState.deferredChanges = [];
     let target: Type = "void";
     try {
-      target = this.coercion().assignable(e.target, false);
+      target = this.coercion().assignable(e.target, true);
     } finally {
       const saved = this.ctx.exprsState.deferredChanges.clone();
       if (saved !== undefined) deferred = saved;
       this.ctx.exprsState.deferredChanges = prevDeferred;
     }
     const place = this.expecting().bare(e.target);
+    // A place narrowed to `null` (for instance inside `if (o.x === null)`) still stores its
+    // declared Option type, so `??=` writes into the declared type rather than `null`.
+    if (target === "null") {
+      const declared = this.ctx.instance().narrowedFields?.get(place);
+      if (declared !== undefined && this.typing().isOption(declared)) {
+        this.ctx.types().set(place, declared);
+        this.ctx.instance().narrowedFields?.delete(place);
+        target = declared;
+      }
+    }
     this.coercion().setterRaises(e, e.target);
     const nonNull = this.typing().isOption(target)
       ? this.receivers().held(target as UnionType)

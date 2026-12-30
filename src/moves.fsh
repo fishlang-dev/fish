@@ -10617,27 +10617,46 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           cx.tables.typing.rec(heldObj as MapType).dict !== undefined
         ) {
           const shownDict = this.text(cx, target);
+          const dictAction = `${ASSIGNING}'${shownDict}'`;
           this.expr(cx, bareTarget.object);
-          if (bareTarget.kind === "index")
+          const dictPlace = this.key(cx, bareTarget.object);
+          if (bareTarget.kind === "index") {
+            if (dictPlace !== undefined) {
+              const dictSpot = this.spot(cx, bareTarget.object);
+              this.lend(
+                cx,
+                dictPlace,
+                true,
+                dictSpot,
+                undefined,
+                dictAction,
+                e.id,
+              );
+            }
+            this.lendCalled(cx, bareTarget.object, dictAction, e.id);
+            this.lendReached(cx, bareTarget.object, true, dictAction, e.id);
             this.expr(
               cx,
               bareTarget.index,
               consumer("moves.movedInto", [PLACE, shownDict]),
             );
+            this.releaseCallAt(e.id);
+          }
           const beforeDict = join(this.state, null);
-          this.lendCalled(
-            cx,
-            bareTarget.object,
-            `${ASSIGNING}'${shownDict}'`,
-            e.id,
-          );
-          this.lendReached(
-            cx,
-            bareTarget.object,
-            false,
-            `${ASSIGNING}'${shownDict}'`,
-            e.id,
-          );
+          if (dictPlace !== undefined) {
+            const dictSpot = this.spot(cx, bareTarget.object);
+            this.lend(
+              cx,
+              dictPlace,
+              true,
+              dictSpot,
+              undefined,
+              dictAction,
+              e.id,
+            );
+          }
+          this.lendCalled(cx, bareTarget.object, dictAction, e.id);
+          this.lendReached(cx, bareTarget.object, true, dictAction, e.id);
           this.expr(
             cx,
             e.value,
