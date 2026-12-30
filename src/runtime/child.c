@@ -675,19 +675,32 @@ static int fsh_address(fsh_str *host, int64_t port, struct sockaddr_storage *at,
   return !reason[0];
 }
 
-// In-memory virtual TCP network and fault injection for deterministic simulation mode.
-// Active only when FISH_SIM_SEED is set; zero impact on real sockets.
+// In-memory virtual network (TCP, UDP, Unix sockets) and fault injection for deterministic
+// simulation mode. Active only when FISH_SIM_SEED is set; zero impact on real sockets.
 enum {
   FSH_SIM_EV_ACCEPT = 1,
   FSH_SIM_EV_CONN_FAIL = 2,
   FSH_SIM_EV_DATA = 3,
   FSH_SIM_EV_EOF = 4,
   FSH_SIM_EV_RESET = 5,
+  FSH_SIM_EV_UDP_DGRAM = 6,
 };
+
+#define FSH_SIM_UDP_QUEUE_MAX 1024
+
+typedef struct {
+  uint8_t *data;
+  int64_t len;
+  char from_host[64];
+  uint16_t from_port;
+} fsh_sim_dgram;
 
 typedef struct fsh_sim_sock {
   int64_t refs;
-  int32_t kind; // 0 listener, 1 stream
+  int32_t kind; // 0 listener (TCP or Unix), 1 stream (TCP or Unix), 2 UDP
+  int32_t is_unix;
+  int64_t unix_ino;
+  char unix_path[128];
   int32_t closed;
   int32_t peer_eof;
   int32_t peer_reset;
@@ -695,6 +708,10 @@ typedef struct fsh_sim_sock {
   int32_t wr_shut;
   int32_t connect_state; // 0 connected, 1 connecting, 2 failed
   int connect_errno;
+  int32_t udp_connected;
+  int32_t udp_broadcast;
+  int32_t udp_mcast_ttl;
+  int32_t udp_mcast_loop;
   char host[64];
   uint16_t port;
   char peer_host[64];
@@ -708,6 +725,9 @@ typedef struct fsh_sim_sock {
   // Stream receive buffer.
   uint8_t *rx;
   int64_t rx_head, rx_len, rx_cap;
+  // UDP datagram receive queue.
+  fsh_sim_dgram *udp_q;
+  int64_t udp_head, udp_count, udp_cap;
 } fsh_sim_sock;
 
 typedef struct {
@@ -719,6 +739,8 @@ typedef struct {
   fsh_socket *conn;
   uint8_t *data;
   int64_t len;
+  char from_host[64];
+  uint16_t from_port;
 } fsh_sim_event;
 
 typedef struct {
@@ -728,6 +750,8 @@ typedef struct {
 
 static fsh_sim_sock **fsh_sim_listeners = NULL;
 static int64_t fsh_sim_listener_count = 0, fsh_sim_listener_cap = 0;
+static fsh_sim_sock **fsh_sim_udp_sockets = NULL;
+static int64_t fsh_sim_udp_count = 0, fsh_sim_udp_cap = 0;
 static fsh_sim_event *fsh_sim_events = NULL;
 static int64_t fsh_sim_event_count = 0, fsh_sim_event_cap = 0;
 static fsh_sim_partition_rule *fsh_sim_partitions = NULL;
@@ -735,15 +759,26 @@ static int64_t fsh_sim_partition_count = 0, fsh_sim_partition_cap = 0;
 static int64_t fsh_sim_delay_min_ms = 0, fsh_sim_delay_max_ms = 0;
 static double fsh_sim_drop_rate = 0.0;
 static uint16_t fsh_sim_next_port = 10000;
+static uint16_t fsh_sim_udp_next_port = 10000;
 static int32_t fsh_sim_stopping = 0;
 
 static void fsh_sim_sock_retain(fsh_sim_sock *s) {
   if (s) s->refs++;
 }
 
+static void fsh_sim_udp_drain(fsh_sim_sock *s) {
+  while (s->udp_count > 0) {
+    free(s->udp_q[s->udp_head].data);
+    s->udp_head = (s->udp_head + 1) % s->udp_cap;
+    s->udp_count--;
+  }
+}
+
 static void fsh_sim_sock_release(fsh_sim_sock *s) {
   if (!s || --s->refs > 0) return;
   fsh_waiters_free(&s->waiters);
+  fsh_sim_udp_drain(s);
+  free(s->udp_q);
   free(s->accept_q);
   free(s->rx);
   fsh_rt_free(s);
@@ -855,7 +890,7 @@ static int fsh_sim_host_matches(const char *listener_host, const char *target_ho
 static int fsh_sim_port_in_use(const char *host, uint16_t port) {
   for (int64_t i = 0; i < fsh_sim_listener_count; i++) {
     fsh_sim_sock *l = fsh_sim_listeners[i];
-    if (!l->closed && l->port == port && (fsh_sim_host_matches(l->host, host) || fsh_sim_host_matches(host, l->host))) return 1;
+    if (!l->closed && !l->is_unix && l->port == port && (fsh_sim_host_matches(l->host, host) || fsh_sim_host_matches(host, l->host))) return 1;
   }
   return 0;
 }
@@ -867,6 +902,52 @@ static uint16_t fsh_sim_alloc_port(const char *host) {
     if (!fsh_sim_port_in_use(host, p)) return p;
   }
   return 0;
+}
+
+static int fsh_sim_udp_port_in_use(const char *host, uint16_t port) {
+  for (int64_t i = 0; i < fsh_sim_udp_count; i++) {
+    fsh_sim_sock *u = fsh_sim_udp_sockets[i];
+    if (!u->closed && u->port == port && (fsh_sim_host_matches(u->host, host) || fsh_sim_host_matches(host, u->host))) return 1;
+  }
+  return 0;
+}
+
+static uint16_t fsh_sim_udp_alloc_port(const char *host) {
+  for (int tries = 0; tries < 50000; tries++) {
+    uint16_t p = fsh_sim_udp_next_port++;
+    if (fsh_sim_udp_next_port > 60000) fsh_sim_udp_next_port = 10000;
+    if (!fsh_sim_udp_port_in_use(host, p)) return p;
+  }
+  return 0;
+}
+
+static void fsh_sim_udp_add(fsh_sim_sock *u) {
+  if (fsh_sim_udp_count == fsh_sim_udp_cap) {
+    int64_t cap = fsh_sim_udp_cap ? fsh_sim_udp_cap * 2 : 16;
+    fsh_sim_udp_sockets = fsh_xrealloc(fsh_sim_udp_sockets, (size_t)cap * sizeof(fsh_sim_sock *));
+    fsh_sim_udp_cap = cap;
+  }
+  fsh_sim_udp_sockets[fsh_sim_udp_count++] = u;
+}
+
+static void fsh_sim_udp_remove(fsh_sim_sock *u) {
+  for (int64_t i = 0; i < fsh_sim_udp_count; i++) {
+    if (fsh_sim_udp_sockets[i] == u) {
+      fsh_sim_udp_sockets[i] = fsh_sim_udp_sockets[--fsh_sim_udp_count];
+      return;
+    }
+  }
+}
+
+static fsh_sim_sock *fsh_sim_udp_find(const char *host, uint16_t port) {
+  fsh_sim_sock *wild = NULL;
+  for (int64_t i = 0; i < fsh_sim_udp_count; i++) {
+    fsh_sim_sock *u = fsh_sim_udp_sockets[i];
+    if (u->closed || u->port != port) continue;
+    if (strcmp(u->host, host) == 0) return u;
+    if (!wild && fsh_sim_host_matches(u->host, host)) wild = u;
+  }
+  return wild;
 }
 
 static fsh_socket *fsh_sim_socket_new(int32_t kind, const char *host, uint16_t port) {
@@ -905,7 +986,15 @@ static void fsh_sim_listener_remove(fsh_sim_sock *l) {
 static fsh_sim_sock *fsh_sim_listener_find(const char *host, uint16_t port) {
   for (int64_t i = 0; i < fsh_sim_listener_count; i++) {
     fsh_sim_sock *l = fsh_sim_listeners[i];
-    if (!l->closed && l->port == port && fsh_sim_host_matches(l->host, host)) return l;
+    if (!l->closed && !l->is_unix && l->port == port && fsh_sim_host_matches(l->host, host)) return l;
+  }
+  return NULL;
+}
+
+static fsh_sim_sock *fsh_sim_unix_listener_find(int64_t ino) {
+  for (int64_t i = 0; i < fsh_sim_listener_count; i++) {
+    fsh_sim_sock *l = fsh_sim_listeners[i];
+    if (!l->closed && l->is_unix && l->unix_ino == ino) return l;
   }
   return NULL;
 }
@@ -921,6 +1010,10 @@ static void fsh_sim_sock_close(fsh_sim_sock *s) {
       fsh_rt_socket_release(conn);
     }
     fsh_sim_wake_all(&s->waiters);
+  } else if (s->kind == 2) {
+    fsh_sim_udp_remove(s);
+    fsh_sim_udp_drain(s);
+    fsh_sim_wake_all(&s->waiters);
   } else {
     fsh_sim_wake_all(&s->waiters);
     fsh_sim_sock *peer = s->peer;
@@ -929,7 +1022,7 @@ static void fsh_sim_sock_close(fsh_sim_sock *s) {
       if (!peer->closed && !fsh_sim_stopping) {
         int64_t at = fsh_sim_next_deliver_at(s);
         fsh_sim_sock_retain(peer);
-        fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_EOF, 0, peer, NULL, NULL, 0 });
+        fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_EOF, 0, peer, NULL, NULL, 0, "", 0 });
       }
       fsh_sim_sock_release(peer);
     }
@@ -943,7 +1036,11 @@ static void fsh_sim_deliver_event(fsh_sim_event ev) {
     fsh_socket *srv_sock = ev.conn;
     fsh_sim_sock *srv = srv_sock->sim;
     fsh_sim_sock *cli = srv->peer;
-    int part = cli ? (fsh_sim_is_partitioned(cli->host, cli->port, l->host, l->port) || fsh_sim_is_partitioned(cli->host, cli->port, srv->host, srv->port)) : 0;
+    int part = 0;
+    if (cli) {
+      if (l->is_unix) part = fsh_sim_is_partitioned(cli->unix_path, 0, l->unix_path, 0);
+      else part = fsh_sim_is_partitioned(cli->host, cli->port, l->host, l->port) || fsh_sim_is_partitioned(cli->host, cli->port, srv->host, srv->port);
+    }
     if (l->closed || part || !cli || cli->closed) {
       if (cli && !cli->closed && cli->connect_state == 1) {
         cli->connect_state = 2;
@@ -979,16 +1076,22 @@ static void fsh_sim_deliver_event(fsh_sim_event ev) {
   } else if (ev.kind == FSH_SIM_EV_DATA) {
     fsh_sim_sock *dst = ev.dst;
     if (!dst->closed && !dst->peer_reset && ev.len > 0) {
-      if (fsh_sim_is_partitioned(dst->peer_host, dst->peer_port, dst->host, dst->port)) {
+      const char *dh = dst->is_unix ? dst->unix_path : dst->host;
+      const char *ph = dst->is_unix ? dst->unix_path : dst->peer_host;
+      if (fsh_sim_is_partitioned(ph, dst->peer_port, dh, dst->port)) {
         dst->peer_reset = 1;
         fsh_sim_wake_all(&dst->waiters);
-      } else {
-        if (dst->rx_head + dst->rx_len + ev.len > dst->rx_cap) {
+      } else if (dst->rx_len <= INT64_MAX - ev.len) {
+        if (dst->rx_head > INT64_MAX - dst->rx_len || dst->rx_head + dst->rx_len > dst->rx_cap - ev.len) {
           if (dst->rx_head > 0 && dst->rx_len > 0) memmove(dst->rx, dst->rx + dst->rx_head, (size_t)dst->rx_len);
           dst->rx_head = 0;
           if (dst->rx_len + ev.len > dst->rx_cap) {
-            int64_t cap = dst->rx_cap ? dst->rx_cap * 2 : 4096;
-            while (cap < dst->rx_len + ev.len) cap *= 2;
+            int64_t need = dst->rx_len + ev.len;
+            int64_t cap = dst->rx_cap ? dst->rx_cap : 4096;
+            while (cap < need) {
+              if (cap > INT64_MAX / 2) { cap = need; break; }
+              cap *= 2;
+            }
             dst->rx = fsh_xrealloc(dst->rx, (size_t)cap);
             dst->rx_cap = cap;
           }
@@ -999,6 +1102,35 @@ static void fsh_sim_deliver_event(fsh_sim_event ev) {
       }
     }
     free(ev.data);
+    fsh_sim_sock_release(dst);
+  } else if (ev.kind == FSH_SIM_EV_UDP_DGRAM) {
+    fsh_sim_sock *dst = ev.dst;
+    int keep = 0;
+    if (!dst->closed && dst->kind == 2 && dst->udp_count < FSH_SIM_UDP_QUEUE_MAX) {
+      int part = fsh_sim_is_partitioned(ev.from_host, ev.from_port, dst->host, dst->port);
+      int peer_ok = !dst->udp_connected ||
+        (dst->peer_port == ev.from_port && (strcmp(dst->peer_host, ev.from_host) == 0 || fsh_sim_host_matches(dst->peer_host, ev.from_host)));
+      if (!part && peer_ok) {
+        if (dst->udp_count == dst->udp_cap) {
+          int64_t cap = dst->udp_cap ? dst->udp_cap * 2 : 16;
+          fsh_sim_dgram *q = fsh_xmalloc((size_t)cap * sizeof(fsh_sim_dgram));
+          for (int64_t i = 0; i < dst->udp_count; i++) q[i] = dst->udp_q[(dst->udp_head + i) % dst->udp_cap];
+          free(dst->udp_q);
+          dst->udp_q = q;
+          dst->udp_head = 0;
+          dst->udp_cap = cap;
+        }
+        int64_t slot = (dst->udp_head + dst->udp_count) % dst->udp_cap;
+        dst->udp_q[slot].data = ev.data;
+        dst->udp_q[slot].len = ev.len;
+        snprintf(dst->udp_q[slot].from_host, sizeof dst->udp_q[slot].from_host, "%s", ev.from_host);
+        dst->udp_q[slot].from_port = ev.from_port;
+        dst->udp_count++;
+        keep = 1;
+        fsh_sim_wake_all(&dst->waiters);
+      }
+    }
+    if (!keep) free(ev.data);
     fsh_sim_sock_release(dst);
   } else if (ev.kind == FSH_SIM_EV_EOF) {
     fsh_sim_sock *dst = ev.dst;
@@ -1072,6 +1204,9 @@ static void fsh_sim_free_globals(void) {
   free(fsh_sim_listeners);
   fsh_sim_listeners = NULL;
   fsh_sim_listener_count = fsh_sim_listener_cap = 0;
+  free(fsh_sim_udp_sockets);
+  fsh_sim_udp_sockets = NULL;
+  fsh_sim_udp_count = fsh_sim_udp_cap = 0;
   free(fsh_sim_partitions);
   fsh_sim_partitions = NULL;
   fsh_sim_partition_count = fsh_sim_partition_cap = 0;

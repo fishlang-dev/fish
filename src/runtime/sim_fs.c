@@ -6,6 +6,7 @@
 #define FSH_SIM_INODE_FILE 1
 #define FSH_SIM_INODE_DIR  2
 #define FSH_SIM_INODE_LINK 3
+#define FSH_SIM_INODE_SOCK 4
 
 void fsh_rt_sim_advance(int64_t ms);
 
@@ -420,10 +421,11 @@ static int64_t fsh_sim_fd_alloc(fsh_sim_inode *node, int64_t flags) {
 static void fsh_sim_stat_fill(const fsh_sim_inode *node, int64_t *out, double *times) {
   uint32_t ft = node->kind == FSH_SIM_INODE_FILE ? S_IFREG
     : node->kind == FSH_SIM_INODE_DIR ? S_IFDIR
-    : node->kind == FSH_SIM_INODE_LINK ? S_IFLNK : 0;
+    : node->kind == FSH_SIM_INODE_LINK ? S_IFLNK
+    : node->kind == FSH_SIM_INODE_SOCK ? S_IFSOCK : 0;
   out[0] = node->size;
   out[1] = (int64_t)(ft | (node->mode & 07777));
-  out[2] = node->kind;
+  out[2] = node->kind == FSH_SIM_INODE_SOCK ? 0 : node->kind;
   out[3] = node->nlink;
   out[4] = 1; // deterministic dev
   out[5] = node->ino;
@@ -664,6 +666,7 @@ static int64_t fsh_sim_fs_open(const char *path, int64_t flags, int64_t mode) {
   }
   free(leaf);
 
+  if (node->kind == FSH_SIM_INODE_SOCK) return -ENXIO;
   if (node->kind == FSH_SIM_INODE_DIR) {
     if (want_write || trunc) return -EISDIR;
   }
@@ -1276,6 +1279,55 @@ static int fsh_sim_fs_copy_file_c(const char *from, const char *to, int64_t mode
   fsh_sim_fs_fd_call(3, out, 0);
   if (failure && created) fsh_sim_fs_unlink_c(to);
   return failure;
+}
+
+static int fsh_sim_fs_mksock_c(const char *path, uint32_t mode, int64_t *out_ino) {
+  fsh_sim_fs_ensure();
+  if (fsh_sim_fs_should_io_error()) return -EIO;
+  fsh_sim_inode *node = NULL;
+  fsh_sim_inode *parent = NULL;
+  char *leaf = NULL;
+  int trailing = 0;
+  int r = fsh_sim_fs_resolve(path, 0, 1, &node, &parent, &leaf, &trailing);
+  if (r < 0) return r;
+  if (node != NULL) {
+    free(leaf);
+    return -EADDRINUSE;
+  }
+  if (trailing || !leaf || strcmp(leaf, ".") == 0 || strcmp(leaf, "..") == 0) {
+    free(leaf);
+    return -EADDRINUSE;
+  }
+  if (fsh_sim_fs_disk_full) {
+    free(leaf);
+    return -ENOSPC;
+  }
+  fsh_sim_inode *sock = fsh_sim_inode_new(FSH_SIM_INODE_SOCK, mode & 0777 & ~0022);
+  fsh_sim_dir_add(parent, leaf, sock);
+  free(leaf);
+  if (out_ino) *out_ino = sock->ino;
+  return 0;
+}
+
+static int fsh_sim_fs_sock_ino_c(const char *path, int64_t *out_ino) {
+  fsh_sim_fs_ensure();
+  if (fsh_sim_fs_should_io_error()) return -EIO;
+  fsh_sim_inode *node = NULL;
+  int r = fsh_sim_fs_resolve(path, 1, 0, &node, NULL, NULL, NULL);
+  if (r < 0) return r;
+  if (node->kind != FSH_SIM_INODE_SOCK) return -ECONNREFUSED;
+  if (out_ino) *out_ino = node->ino;
+  return 0;
+}
+
+static int fsh_sim_fs_lstat_sock_ino_c(const char *path, int64_t *out_dev, int64_t *out_ino) {
+  fsh_sim_fs_ensure();
+  fsh_sim_inode *node = NULL;
+  int r = fsh_sim_fs_resolve(path, 0, 0, &node, NULL, NULL, NULL);
+  if (r < 0 || !node || node->kind != FSH_SIM_INODE_SOCK) return 0;
+  if (out_dev) *out_dev = 1;
+  if (out_ino) *out_ino = node->ino;
+  return 1;
 }
 
 // Public C entry points for std:sim filesystem fault injection.

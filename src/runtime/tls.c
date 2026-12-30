@@ -16,6 +16,126 @@
 // mustn't overlap, so each call holds the lock; none holds it while waiting.
 typedef struct { SSL_CTX *ctx; SSL *ssl; pthread_mutex_t lock; } fsh_tls;
 
+// Custom OpenSSL BIO backed by an in-memory simulated TCP stream (fsh_sim_sock), so TLS runs
+// over the simulated network without touching OS sockets while honoring simulated latency,
+// drops, partitions, and deterministic replay.
+static int fsh_sim_bio_read_ex(BIO *b, char *buf, size_t dlen, size_t *readbytes) {
+  fsh_sim_sock *st = (fsh_sim_sock *)BIO_get_data(b);
+  BIO_clear_retry_flags(b);
+  *readbytes = 0;
+  if (!st || st->closed) return 0;
+  if (st->rx_len > 0) {
+    size_t n = (size_t)st->rx_len < dlen ? (size_t)st->rx_len : dlen;
+    memcpy(buf, st->rx + st->rx_head, n);
+    st->rx_head += (int64_t)n;
+    st->rx_len -= (int64_t)n;
+    if (st->rx_len == 0) st->rx_head = 0;
+    *readbytes = n;
+    return 1;
+  }
+  if (st->peer_reset) {
+    errno = ECONNRESET;
+    return 0;
+  }
+  if (st->peer_eof || !st->peer) {
+    return 0;
+  }
+  BIO_set_retry_read(b);
+  return 0;
+}
+
+static int fsh_sim_bio_write_ex(BIO *b, const char *buf, size_t dlen, size_t *written) {
+  fsh_sim_sock *st = (fsh_sim_sock *)BIO_get_data(b);
+  BIO_clear_retry_flags(b);
+  *written = 0;
+  if (!st || st->closed || st->peer_reset) {
+    errno = ECONNRESET;
+    return 0;
+  }
+  if (!st->peer || st->peer->closed || st->wr_shut) {
+    errno = EPIPE;
+    return 0;
+  }
+  if (dlen == 0) return 1;
+  if (dlen > (size_t)INT64_MAX) {
+    errno = EINVAL;
+    return 0;
+  }
+  int64_t len = (int64_t)dlen;
+  int64_t at = fsh_sim_next_deliver_at(st);
+  const char *sh = st->is_unix ? st->unix_path : st->host;
+  const char *ph = st->peer->is_unix ? st->peer->unix_path : st->peer->host;
+  if (fsh_sim_is_partitioned(sh, st->port, ph, st->peer->port)) {
+    st->peer_reset = 1;
+    fsh_sim_sock_retain(st->peer);
+    fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_RESET, 0, st->peer, NULL, NULL, 0, "", 0 });
+    errno = EHOSTUNREACH;
+    return 0;
+  }
+  if (fsh_sim_should_drop()) {
+    st->peer_reset = 1;
+    fsh_sim_sock_retain(st->peer);
+    fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_RESET, 0, st->peer, NULL, NULL, 0, "", 0 });
+    errno = ECONNRESET;
+    return 0;
+  }
+  uint8_t *copy = fsh_xmalloc(dlen);
+  memcpy(copy, buf, dlen);
+  fsh_sim_sock_retain(st->peer);
+  fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_DATA, 0, st->peer, NULL, copy, len, "", 0 });
+  *written = dlen;
+  return 1;
+}
+
+static long fsh_sim_bio_ctrl(BIO *b, int cmd, long num, void *ptr) {
+  fsh_sim_sock *st = (fsh_sim_sock *)BIO_get_data(b);
+  (void)ptr;
+  switch (cmd) {
+    case BIO_CTRL_FLUSH: return 1;
+    case BIO_CTRL_EOF: return (!st || st->closed || (st->rx_len == 0 && (st->peer_eof || !st->peer))) ? 1 : 0;
+    case BIO_CTRL_PENDING: return (st && st->rx_len > 0) ? (long)(st->rx_len > LONG_MAX ? LONG_MAX : st->rx_len) : 0;
+    case BIO_CTRL_WPENDING: return 0;
+    case BIO_CTRL_GET_CLOSE: return BIO_get_shutdown(b);
+    case BIO_CTRL_SET_CLOSE: BIO_set_shutdown(b, (int)num); return 1;
+    default: return 0;
+  }
+}
+
+static int fsh_sim_bio_destroy(BIO *b) {
+  if (!b) return 0;
+  fsh_sim_sock *st = (fsh_sim_sock *)BIO_get_data(b);
+  if (st) {
+    BIO_set_data(b, NULL);
+    fsh_sim_sock_release(st);
+  }
+  return 1;
+}
+
+static BIO_METHOD *fsh_sim_bio_method = NULL;
+static pthread_once_t fsh_sim_bio_once = PTHREAD_ONCE_INIT;
+
+static void fsh_sim_bio_init_method(void) {
+  BIO_METHOD *m = BIO_meth_new(BIO_TYPE_SOURCE_SINK | BIO_get_new_index(), "fish_sim_tcp");
+  if (!m) return;
+  BIO_meth_set_read_ex(m, fsh_sim_bio_read_ex);
+  BIO_meth_set_write_ex(m, fsh_sim_bio_write_ex);
+  BIO_meth_set_ctrl(m, fsh_sim_bio_ctrl);
+  BIO_meth_set_destroy(m, fsh_sim_bio_destroy);
+  fsh_sim_bio_method = m;
+}
+
+static BIO *fsh_sim_bio_new(fsh_sim_sock *st) {
+  pthread_once(&fsh_sim_bio_once, fsh_sim_bio_init_method);
+  if (!fsh_sim_bio_method || !st) return NULL;
+  BIO *b = BIO_new(fsh_sim_bio_method);
+  if (!b) return NULL;
+  fsh_sim_sock_retain(st);
+  BIO_set_data(b, st);
+  BIO_set_shutdown(b, 1);
+  BIO_set_init(b, 1);
+  return b;
+}
+
 // OpenSSL writes to the socket itself, without the MSG_NOSIGNAL Linux needs to keep a closed
 // peer from ending the program with SIGPIPE, so the signal is held back on this thread while it
 // works, and one that came is taken. macOS sockets are made with SO_NOSIGPIPE.
@@ -114,7 +234,10 @@ static int32_t fsh_tls_read(fsh_socket *s, int64_t max, fsh_task *task, fsh_arra
     return 1;
   }
   if (done == 1) *out = (fsh_array){NULL, 0, 0};
-  if (done == 0) fsh_io_wait(s->fd, writing, task);
+  if (done == 0) {
+    if (s->sim) fsh_wait_on(&s->sim->waiters, task, s);
+    else fsh_io_wait(s->fd, writing, task);
+  }
   return done;
 }
 
@@ -141,7 +264,10 @@ static int32_t fsh_tls_write(fsh_socket *s, fsh_array *bytes, int64_t *written, 
   }
   FSH_TLS_LOUD(before);
   pthread_mutex_unlock(&t->lock);
-  if (done == 0) fsh_io_wait(s->fd, writing, task);
+  if (done == 0) {
+    if (s->sim) fsh_wait_on(&s->sim->waiters, task, s);
+    else fsh_io_wait(s->fd, writing, task);
+  }
   return done;
 }
 
@@ -162,7 +288,16 @@ static int fsh_tls_accepted(fsh_socket *listener, fsh_socket *conn) {
   SSL *ssl = SSL_new(l->ctx);
   pthread_mutex_unlock(&l->lock);
   if (!ssl) return 0;
-  SSL_set_fd(ssl, conn->fd);
+  if (conn->sim) {
+    BIO *bio = fsh_sim_bio_new(conn->sim);
+    if (!bio) {
+      SSL_free(ssl);
+      return 0;
+    }
+    SSL_set_bio(ssl, bio, bio);
+  } else {
+    SSL_set_fd(ssl, conn->fd);
+  }
   SSL_set_accept_state(ssl);
   conn->tls = fsh_tls_new(NULL, ssl);
   conn->tls_ops = &fsh_tls_calls;
@@ -310,7 +445,6 @@ static const char *fsh_tls_identity(SSL_CTX *ctx, const char *cert, const char *
 // options follow the certificates in ca, each after a 0x01 byte, which PEM never holds: the
 // client's certificate chain and key for mutual TLS, then "1" when the server goes unverified.
 fsh_str *fsh_rt_tls_client(fsh_socket *s, fsh_str *name, fsh_str *packed, fsh_str *alpn) {
-  if (s->sim) return fsh_tls_said("TLS is not supported in simulation mode (FISH_SIM_SEED)");
   // A second session would replace the first, leaking it and racing a read through a clone.
   if (s->tls) return fsh_tls_said("the stream already speaks TLS");
   char *host = fsh_rt_str_cstring(name);
@@ -378,7 +512,19 @@ fsh_str *fsh_rt_tls_client(fsh_socket *s, fsh_str *name, fsh_str *packed, fsh_st
     ERR_clear_error();
     return fsh_tls_said("can't set up TLS");
   }
-  SSL_set_fd(ssl, s->fd);
+  if (s->sim) {
+    BIO *bio = fsh_sim_bio_new(s->sim);
+    if (!bio) {
+      SSL_free(ssl);
+      SSL_CTX_free(ctx);
+      fsh_rt_free(host);
+      ERR_clear_error();
+      return fsh_tls_said("can't set up TLS");
+    }
+    SSL_set_bio(ssl, bio, bio);
+  } else {
+    SSL_set_fd(ssl, s->fd);
+  }
   SSL_set_connect_state(ssl);
   // An absolute name's trailing dot names the same host. An address is checked
   // against the certificate's IP addresses and isn't sent as SNI, which takes only names. Any
@@ -540,7 +686,6 @@ fsh_str *fsh_rt_tls_session(fsh_socket *s) {
 // Has a listener's connections speak TLS as the server, with the PEM certificate chain in cert
 // and its private key in key. Gives why it can't, or an empty string.
 fsh_str *fsh_rt_tls_listen(fsh_socket *listener, fsh_str *cert, fsh_str *key) {
-  if (listener->sim) return fsh_tls_said("TLS is not supported in simulation mode (FISH_SIM_SEED)");
   if (listener->tls) return fsh_tls_said("the listener already speaks TLS");
   const char *why;
   SSL_CTX *ctx = fsh_tls_server(cert, key, &why);
