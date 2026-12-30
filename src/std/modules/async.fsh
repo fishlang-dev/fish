@@ -737,3 +737,302 @@ export class DataLoader<K, V> {
     }
   }
 }
+
+// Wait schedule between retry attempts in milliseconds: a fixed number, or `{ initial, max }`
+// doubling up to `max`.
+export type Backoff = i64 | { initial: i64; max: i64 };
+
+export type RetryOptions<E> = {
+  attempts?: i64;
+  backoff?: Backoff;
+  jitter?: boolean;
+  retryIf?: (error: Ref<E>) => boolean;
+  signal?: AbortSignal;
+};
+
+async function retryAttempt<T, E>(
+  fn: () => Promise<T> throws E,
+): Promise<{ ok: true; value: T } | { ok: false; error: E }> {
+  try {
+    return { ok: true, value: await fn() };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
+function nextRetryDelay(delay: i64, cap: i64): i64 {
+  if (delay >= cap) return cap;
+  if (delay > cap / 2) return cap;
+  return delay * 2;
+}
+
+function pickRetryWait(delay: i64, jitter: boolean): i64 {
+  if (delay <= 0) return 0;
+  if (!jitter) return delay;
+  let wait = Math.floor(Math.random() * ((delay as f64) + 1.0)) as i64;
+  if (wait < 0) wait = 0;
+  if (wait > delay) wait = delay;
+  return wait;
+}
+
+// Runs `fn`, retrying on failure up to `attempts` total calls (3 by default). `backoff` sets the
+// wait limit between attempts (a fixed number or `{ initial, max }` doubling up to `max`); each
+// wait is chosen uniformly at random in `[0, limit]` unless `jitter: false`. `retryIf` decides
+// whether a thrown error warrants another try. Aborting `signal` stops any wait or drops the
+// in-flight call and throws `AbortError`.
+export async function retry<T, E = never>(
+  fn: () => Promise<T> throws E,
+  options?: RetryOptions<E>,
+): Promise<T> throws E | AbortError {
+  const attempts = options?.attempts ?? 3;
+  assert(attempts >= 1, "retry's attempts must be at least 1");
+  const jitter = options?.jitter ?? true;
+  const retryIf = options?.retryIf;
+  const signal = options?.signal;
+  let delay: i64 = 0;
+  let cap: i64 = 0;
+  const backoff = options?.backoff;
+  if (backoff !== undefined) {
+    if (typeof backoff === "number") {
+      assert(backoff >= 0, "retry's backoff must be non-negative");
+      delay = backoff;
+      cap = backoff;
+    } else {
+      assert(
+        backoff.initial >= 0,
+        "retry's backoff.initial must be non-negative",
+      );
+      assert(backoff.max >= 0, "retry's backoff.max must be non-negative");
+      delay = backoff.initial;
+      cap = backoff.max;
+      if (delay > cap) delay = cap;
+    }
+  }
+  let attempt: i64 = 0;
+  while (true) {
+    if (signal !== undefined) signal.throwIfAborted();
+    attempt += 1;
+    let outcome: { ok: true; value: T } | { ok: false; error: E };
+    if (signal !== undefined) {
+      const r = await select([retryAttempt<T, E>(fn.clone()), signal]);
+      outcome = r.value;
+    } else {
+      outcome = await retryAttempt<T, E>(fn.clone());
+    }
+    if (outcome.ok) return outcome.value;
+    const err = outcome.error;
+    if (signal !== undefined) signal.throwIfAborted();
+    if (attempt >= attempts) throw err;
+    if (retryIf !== undefined && !retryIf(err)) throw err;
+    const wait = pickRetryWait(delay, jitter);
+    delay = nextRetryDelay(delay, cap);
+    if (wait > 0) {
+      if (signal !== undefined) await sleep(wait, signal.clone());
+      else await sleep(wait);
+    }
+  }
+}
+
+// Thrown by a circuit breaker when the circuit is open or a half-open trial is already running.
+export class CircuitOpenError extends Error {
+  constructor(message?: string) {
+    super(message ?? "Circuit breaker is open");
+    this.name = "CircuitOpenError";
+  }
+}
+
+export type CircuitState = "closed" | "open" | "half-open";
+
+export type CircuitBreakerOptions<E> = {
+  failures: i64;
+  cooldown: i64;
+  failIf?: (error: Ref<E>) => boolean;
+};
+
+type CircuitInner = shared<{
+  lock: Lock<{
+    status: CircuitState;
+    consecutiveFailures: i64;
+    openedAt: f64;
+    trialInFlight: boolean;
+    generation: i64;
+  }>;
+}>;
+
+// Releases the half-open trial slot if the trial call is dropped or exits with an uncounted error,
+// so the breaker cannot wedge in half-open.
+class CircuitTrialGuard {
+  private inner: CircuitInner;
+  private gen: i64;
+  private settled: boolean = false;
+  constructor(inner: CircuitInner, gen: i64) {
+    this.inner = inner;
+    this.gen = gen;
+  }
+  settle(this: Mut<this>): void {
+    this.settled = true;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    if (this.settled) return;
+    const gen = this.gen;
+    this.inner.lock.update((s) => {
+      if (s.generation === gen && s.status === "half-open" && s.trialInFlight) {
+        s.trialInFlight = false;
+      }
+    });
+  }
+}
+
+// Wraps a fallible async function in a three-state circuit breaker: opens after `failures`
+// consecutive counted failures, fails fast with `CircuitOpenError` for `cooldown` milliseconds,
+// then lets one trial call decide whether to close or re-open.
+export class CircuitBreaker<T, E = never> {
+  private fn: () => Promise<T> throws E;
+  private failures: i64;
+  private cooldown: i64;
+  private failIf: (error: Ref<E>) => boolean;
+  private inner: CircuitInner;
+
+  constructor(
+    fn: () => Promise<T> throws E,
+    failures: i64,
+    cooldown: i64,
+    failIf?: (error: Ref<E>) => boolean,
+  ) {
+    assert(failures >= 1, "circuitBreaker's failures must be at least 1");
+    assert(cooldown >= 0, "circuitBreaker's cooldown must be non-negative");
+    this.fn = fn;
+    this.failures = failures;
+    this.cooldown = cooldown;
+    this.failIf = failIf ?? ((_err: Ref<E>): boolean => true);
+    this.inner = shared({
+      lock: new Lock<{
+        status: CircuitState;
+        consecutiveFailures: i64;
+        openedAt: f64;
+        trialInFlight: boolean;
+        generation: i64;
+      }>({
+        status: "closed",
+        consecutiveFailures: 0,
+        openedAt: 0,
+        trialInFlight: false,
+        generation: 0,
+      }),
+    });
+  }
+
+  get state(): CircuitState {
+    const cooldown = this.cooldown as f64;
+    return this.inner.lock.update((s): CircuitState => {
+      if (s.status === "open" && performance.now() - s.openedAt >= cooldown) {
+        s.status = "half-open";
+        s.trialInFlight = false;
+      }
+      return s.status;
+    });
+  }
+
+  reset(): void {
+    this.inner.lock.update((s) => {
+      s.status = "closed";
+      s.consecutiveFailures = 0;
+      s.openedAt = 0;
+      s.trialInFlight = false;
+      s.generation += 1;
+    });
+  }
+
+  async run(): Promise<T> throws E | CircuitOpenError {
+    const cooldown = this.cooldown as f64;
+    const entered = this.inner.lock.update(
+      (s): { allowed: boolean; isTrial: boolean; gen: i64 } => {
+        if (s.status === "open") {
+          if (performance.now() - s.openedAt < cooldown) {
+            return { allowed: false, isTrial: false, gen: s.generation };
+          }
+          s.status = "half-open";
+          s.trialInFlight = true;
+          return { allowed: true, isTrial: true, gen: s.generation };
+        }
+        if (s.status === "half-open") {
+          if (s.trialInFlight) {
+            return { allowed: false, isTrial: false, gen: s.generation };
+          }
+          s.trialInFlight = true;
+          return { allowed: true, isTrial: true, gen: s.generation };
+        }
+        return { allowed: true, isTrial: false, gen: s.generation };
+      },
+    );
+    if (!entered.allowed) throw new CircuitOpenError();
+
+    if (entered.isTrial) {
+      using guard = new CircuitTrialGuard(this.inner.clone(), entered.gen);
+      try {
+        const value = await this.fn();
+        this.inner.lock.update((s) => {
+          if (s.generation === entered.gen) {
+            s.status = "closed";
+            s.consecutiveFailures = 0;
+            s.openedAt = 0;
+            s.trialInFlight = false;
+          }
+        });
+        guard.settle();
+        return value;
+      } catch (err) {
+        const counted = this.failIf(err);
+        if (counted) {
+          this.inner.lock.update((s) => {
+            if (s.generation === entered.gen) {
+              s.status = "open";
+              s.openedAt = performance.now();
+              s.trialInFlight = false;
+            }
+          });
+          guard.settle();
+        }
+        throw err;
+      }
+    }
+
+    try {
+      const value = await this.fn();
+      this.inner.lock.update((s) => {
+        if (s.generation === entered.gen && s.status === "closed") {
+          s.consecutiveFailures = 0;
+        }
+      });
+      return value;
+    } catch (err) {
+      const counted = this.failIf(err);
+      if (counted) {
+        const threshold = this.failures;
+        this.inner.lock.update((s) => {
+          if (s.generation === entered.gen && s.status === "closed") {
+            s.consecutiveFailures += 1;
+            if (s.consecutiveFailures >= threshold) {
+              s.status = "open";
+              s.openedAt = performance.now();
+              s.trialInFlight = false;
+            }
+          }
+        });
+      }
+      throw err;
+    }
+  }
+}
+
+export function circuitBreaker<T, E = never>(
+  fn: () => Promise<T> throws E,
+  options: CircuitBreakerOptions<E>,
+): CircuitBreaker<T, E> {
+  return new CircuitBreaker<T, E>(
+    fn,
+    options.failures,
+    options.cooldown,
+    options.failIf,
+  );
+}

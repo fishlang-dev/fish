@@ -23,6 +23,7 @@ import {
   leastArgs,
   literalBase,
   TypeMap,
+  TypeSet,
   type DynType,
   type FutureType,
   type InterfaceType,
@@ -107,6 +108,49 @@ import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { definedClasses, readStylesheet } from "./css.fsh";
 import { expectationCall } from "./matchers.fsh";
+
+// Whether a type still holds an unsubstituted type parameter anywhere inside it, including
+// inside references and function signatures.
+function hasOpenParam(typing: Ref<Typing>, start: Type): boolean {
+  let seen = new TypeSet<Type>();
+  let stack: Type[] = [start];
+  while (stack.length > 0) {
+    const t = stack.pop()!;
+    if (typeof t === "string") continue;
+    if (seen.has(t)) continue;
+    seen.add(t);
+    const r = typing.recRef(t);
+    if (r.kind === "param") {
+      if (r.concrete === undefined) return true;
+      stack.push(r.concrete);
+    } else if (r.kind === "ref") stack.push(r.to);
+    else if (r.kind === "union") {
+      for (const m of r.members) stack.push(m);
+    } else if (r.kind === "array" || r.kind === "fixed") stack.push(r.element);
+    else if (r.kind === "map") {
+      stack.push(r.key);
+      stack.push(r.value);
+    } else if (r.kind === "object" || r.kind === "variant") {
+      for (const f of r.fields) stack.push(f.type);
+    } else if (r.kind === "dyn") {
+      const callable = typing.callableOf.get(r.of);
+      if (callable !== undefined) stack.push(callable);
+      else stack.push(r.of);
+    } else if (r.kind === "function") {
+      for (const p of r.params) stack.push(p);
+      stack.push(r.returns);
+      if (r.throws !== undefined) stack.push(r.throws);
+    } else if (r.kind === "interface") {
+      for (const f of r.fields) stack.push(f.type);
+      for (const m of r.methods) {
+        for (const p of m.params) stack.push(p);
+        stack.push(m.returns);
+        if (m.throws !== undefined) stack.push(m.throws);
+      }
+    }
+  }
+  return false;
+}
 
 // Calls: what a callee is and what it returns, arrows given where a function is wanted, generic
 // functions as values, nested functions and closures.
@@ -2016,7 +2060,11 @@ export class Calls<C extends Context> {
       makesPromise(a) &&
       typing.holdsPart(promised, (u) => typing.kindOf(u) === "param");
     if (promised !== undefined && !open) this.ctx.expect(a, t as InterfaceType);
-    if (t !== undefined && (r?.kind === "object" || r?.kind === "interface"))
+    if (
+      t !== undefined &&
+      (r?.kind === "object" || r?.kind === "interface") &&
+      !hasOpenParam(this.typing(), t)
+    )
       this.expecting().meetsDeclared(a, t);
     // An arrow in an object literal given for an object-typed parameter takes its field's type,
     // and a value for a Dyn field is boxed into it.
@@ -2027,6 +2075,8 @@ export class Calls<C extends Context> {
           t as ObjectType,
           keyText(p.key),
         )?.type;
+        const fieldOpen =
+          declared !== undefined && hasOpenParam(this.typing(), declared);
         const boxes =
           declared !== undefined &&
           this.expecting().boxedIn(declared) !== undefined;
@@ -2037,6 +2087,7 @@ export class Calls<C extends Context> {
             this.expecting().optionalDict(declared) !== undefined);
         if (
           declared !== undefined &&
+          !fieldOpen &&
           (p.value.kind === "arrow" ||
             boxes ||
             dict ||

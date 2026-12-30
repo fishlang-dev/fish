@@ -663,8 +663,8 @@ export const STD_MODULES: Record<string, string> = {
   // fetch's record and replay for tests, imported as std:cassette: exchanges recorded once into a
   // JSON file and replayed offline, with secrets scrubbed.
   cassette: readText("src/std/modules/cassette.fsh"),
-  // Helpers around futures, imported as std:async: withTimeout, mapConcurrent, debounce
-  // and throttle, Singleflight and DataLoader.
+  // Helpers around futures, imported as std:async: withTimeout, mapConcurrent, debounce,
+  // throttle, Singleflight, DataLoader, retry and circuitBreaker.
   async: readText("src/std/modules/async.fsh"),
   // ETags for a Router's dynamic responses, imported as std:etag: body hashes, and 304 for a match.
   etag: readText("src/std/modules/etag.fsh"),
