@@ -1053,8 +1053,12 @@ export function timersRunAsync(
         n.of === "expr" &&
         n.node.kind === "call" &&
         n.node.callee.kind === "ident" &&
-        TIMER_GLOBALS.has(n.node.callee.name) &&
-        !declared.has(n.node.callee.name)
+        ((TIMER_GLOBALS.has(n.node.callee.name) &&
+          !declared.has(n.node.callee.name)) ||
+          (n.node.callee.name.endsWith("__onExit") &&
+            n.node.args.some(
+              (a) => (a.kind === "arrow" || a.kind === "function") && a.async,
+            )))
       ) {
         timers = true;
         return false;

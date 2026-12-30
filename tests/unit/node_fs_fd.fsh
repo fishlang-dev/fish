@@ -134,8 +134,8 @@ test("survey --node-std coverage for fd sync, callback, and FileHandle exports",
     "std:fs/promises FileHandle defines chown",
   );
   assert(
-    fspSrc.includes("[Symbol.dispose](): void"),
-    "std:fs/promises FileHandle defines Symbol.dispose",
+    fspSrc.includes("async [Symbol.asyncDispose](): Promise<void>"),
+    "std:fs/promises FileHandle defines Symbol.asyncDispose",
   );
   assert(
     fspSrc.includes("async [Symbol.asyncDispose](): Promise<void>"),
@@ -475,18 +475,18 @@ test("std:fs/promises open() FileHandle methods, idempotent close, and RAII drop
   });
 });
 
-test("FileHandle utimes, chown, using (Symbol.dispose), and await using (Symbol.asyncDispose)", async () => {
+test("FileHandle utimes, chown, RAII drop, and await using (Symbol.asyncDispose)", async () => {
   await run(async () => {
     const dir = scratch("fish-fs-fd-using-");
     const file = join(dir, "using.txt");
     writeFileSync(file, "initial");
 
-    // `using` automatically closes fd via [Symbol.dispose]()
-    let syncDisposedFd: i64 = -1;
+    // Dropping a FileHandle automatically closes fd via __FileDescriptor RAII
+    let droppedFd: i64 = -1;
     {
-      using fh = await __fspOpenHandle(file, "r+");
-      syncDisposedFd = fh.fd;
-      assert(syncDisposedFd >= 0, "using handle opened valid fd");
+      const fh = await __fspOpenHandle(file, "r+");
+      droppedFd = fh.fd;
+      assert(droppedFd >= 0, "handle opened valid fd");
 
       await fh.write("UPDATED", 0);
       await fh.sync();
@@ -508,8 +508,8 @@ test("FileHandle utimes, chown, using (Symbol.dispose), and await using (Symbol.
       same(chownCode, "ERR_OUT_OF_RANGE", "FileHandle.chown rejects uid < -1");
     }
     assertFdClosed(
-      syncDisposedFd,
-      "exiting `using` block automatically closed FileHandle fd",
+      droppedFd,
+      "exiting block automatically closed FileHandle fd on drop",
     );
 
     // `await using` automatically closes fd via [Symbol.asyncDispose]()

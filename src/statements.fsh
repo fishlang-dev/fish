@@ -2173,12 +2173,13 @@ export class Statements<H extends CodegenHost> {
         this.host.boxed = undefined;
         const given =
           init !== undefined ? this.transfers().owned(init) : "zeroinitializer";
+        const boxed = this.host.boxed.clone();
         if (
           s.keyword === "const" &&
-          this.host.boxed !== undefined &&
-          this.host.boxed!.dyn === given
+          boxed !== undefined &&
+          boxed.dyn === given
         )
-          this.host.knownTables.set(local, this.host.boxed!.vtable);
+          this.host.knownTables.set(local, boxed.vtable);
         const line6 = `store ${this.host.llvm(part8)} ${given}, ptr ${this.slot(local)}`;
         this.host.emit(line6);
         this.transfers().settle();
