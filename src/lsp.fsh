@@ -64,6 +64,11 @@ import { checkManifest, loadManifest, readWorkspace } from "./workspace.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
 import { renameEdits, type Checks } from "./rename.fsh";
+import {
+  willRenameCapability,
+  willRenameWorkspaceEdit,
+  type FileRename,
+} from "./filerename.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { CODES, explain, explainShort } from "./codes.fsh";
 import {
@@ -115,6 +120,7 @@ export type Params = {
   code?: string;
   newName?: string;
   query?: string;
+  files?: FileRename[];
   rootUri?: string | null;
   workspaceFolders?: { uri: string }[] | null;
   initializationOptions?: Options;
@@ -2843,6 +2849,11 @@ const CAPABILITIES = {
   signatureHelpProvider: { triggerCharacters: ["(", ","] },
   documentSymbolProvider: true,
   workspaceSymbolProvider: true,
+  workspace: {
+    fileOperations: {
+      willRename: willRenameCapability(),
+    },
+  },
   semanticTokensProvider: {
     legend: {
       tokenTypes: ["variable", "parameter"],
@@ -3712,6 +3723,19 @@ export class Server {
     return workspaceSymbols(files, query);
   }
 
+  // `workspace/willRenameFiles`: rewrites every relative import, re-export, require and
+  // `fish.toml` reference affected by renaming or moving `.fsh` files or directories.
+  willRename(this: Ref<this>, params: Ref<Params>): string {
+    const files: Ref<FileRename[] | undefined> = params.files;
+    if (files === undefined || files!.length === 0) return "null";
+    let open = new Map<string, string>();
+    for (const [u, t] of this.documents) {
+      const p = pathOf(u);
+      if (p !== undefined) open.set(resolve(p!), t.clone());
+    }
+    return willRenameWorkspaceEdit(files!, open, this.roots);
+  }
+
   // "Explain" for each diagnostic in the request's range whose code `fishc explain` knows, opening
   // its whole explanation.
   explanations(params: Ref<Params>): string[] {
@@ -4148,6 +4172,8 @@ export class Server {
     }
     if (method === "workspace/symbol")
       return { result: this.symbols(params.query ?? "") };
+    if (method === "workspace/willRenameFiles")
+      return { result: this.willRename(params) };
     if (method === "textDocument/codeAction") return this.actions(params);
     if (method === "codeAction/resolve") return this.resolved(params);
     if (method === "initialize") {
