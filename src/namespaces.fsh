@@ -402,25 +402,165 @@ function flattened(
 // One top-level namespace's blocks, and where each was in the file.
 type Group = { name: string; bodies: Stmt[][]; at: usize[]; exported: boolean };
 
+// One expando property assigned to a top-level function, e.g. `f.label = "x"`.
+type ExpandoEntry = { prop: string; start: usize; end: usize };
+type ExpandoGroup = {
+  fn: string;
+  seen: Set<string>;
+  entries: ExpandoEntry[];
+};
+
+// Top-level `f.prop = expr;` (simple assignment to a non-optional member of an identifier).
+function expandoOf(s: Ref<Stmt>): { fn: string; prop: string } | undefined {
+  if (s.kind !== "expr" || s.expr.kind !== "assign" || s.expr.op !== "=")
+    return undefined;
+  const target: Ref<Expr> = s.expr.target;
+  if (
+    target.kind !== "member" ||
+    target.optional ||
+    target.object.kind !== "ident"
+  )
+    return undefined;
+  return { fn: target.object.name, prop: target.name };
+}
+
+// The name of a top-level function declaration, `export` or `export default` taken off.
+function topFuncName(s: Ref<Stmt>): string | undefined {
+  const inner: Ref<Stmt> =
+    s.kind === "export"
+      ? s.body
+      : s.kind === "exportDefault" && s.declaration !== undefined
+        ? s.declaration
+        : s;
+  return inner.kind === "function" ? inner.name : undefined;
+}
+
+// Turns a top-level `f.prop = expr;` into `[export] const f::prop = expr;`, keeping `expr`
+// in the file's own scope rather than inside `f`'s namespace.
+function expandoDecl(
+  ids: Mut<Ids>,
+  s: Stmt,
+  fn: string,
+  prop: string,
+  exported: boolean,
+): Stmt {
+  if (s.kind !== "expr" || s.expr.kind !== "assign") return s;
+  const start = s.start;
+  const end = s.end;
+  const tStart = s.expr.target.start;
+  const tEnd = s.expr.target.end;
+  const init = s.expr.value;
+  const decl: Stmt = {
+    id: nextId(ids),
+    kind: "let",
+    keyword: "const",
+    declarations: [
+      {
+        id: nextId(ids),
+        target: {
+          id: nextId(ids),
+          kind: "ident",
+          name: memberPath(fn, prop),
+          start: tStart,
+          end: tEnd,
+        },
+        type: undefined,
+        init,
+        start,
+        end,
+      },
+    ],
+    start,
+    end,
+  };
+  if (!exported) return decl;
+  return {
+    id: nextId(ids),
+    kind: "export",
+    body: decl,
+    start,
+    end,
+  };
+}
+
 // Flattens the namespaces a file declares at its top level into the file's own declarations, and
-// rewrites what reaches their members by name. Gives undefined when the file declares none.
+// rewrites what reaches their members by name. Also lowers top-level `f.prop = expr` expando
+// property assignments after `function f()`. Gives undefined when the file has neither.
 /** @throws {CompileError} */
 export function lowerNamespaces(
   ids: Mut<Ids>,
   statements: Mut<Stmt[]>,
 ): Lowered | undefined {
-  if (!statements.some((s) => spaceOf(s) !== undefined)) return undefined;
+  let topFuncs = new Set<string>();
+  let hasSpace = false;
+  for (const s of statements) {
+    if (spaceOf(s) !== undefined) hasSpace = true;
+    const fn = topFuncName(s);
+    if (fn !== undefined) topFuncs.add(fn);
+  }
+  let hasExpando = false;
+  if (topFuncs.size > 0) {
+    for (const s of statements) {
+      const exp = expandoOf(s);
+      if (exp !== undefined && topFuncs.has(exp.fn)) {
+        hasExpando = true;
+        break;
+      }
+    }
+  }
+  if (!hasSpace && !hasExpando) return undefined;
   let taken = statements.splice(0);
   let kept: Stmt[] = [];
   let groups: Group[] = [];
   let groupAt = new Map<string, usize>();
   let decls = new Map<string, MergeDecl>();
   let unmergeable = new Set<string>();
+  let expandos: ExpandoGroup[] = [];
+  let expandoAt = new Map<string, usize>();
   taken.reverse();
   while (taken.length > 0) {
     const s = taken.pop()!;
     const space = spaceOf(s);
     if (space === undefined) {
+      const exp = expandoOf(s);
+      if (exp !== undefined && topFuncs.has(exp.fn)) {
+        const decl = decls.get(exp.fn);
+        if (decl === undefined || decl.kind !== "function") {
+          throw catalogued(
+            "E0801",
+            "namespaces.expandoBeforeFunction",
+            [exp.fn, exp.prop],
+            s.start,
+            s.end,
+          );
+        }
+        if (!expandoAt.has(exp.fn)) {
+          expandoAt.set(exp.fn, expandos.length);
+          expandos.push({
+            fn: exp.fn,
+            seen: new Set<string>(),
+            entries: [],
+          });
+        }
+        const ei = expandoAt.get(exp.fn)!;
+        if (expandos[ei]!.seen.has(exp.prop)) {
+          throw catalogued(
+            "E0907",
+            "namespaces.expandoDuplicate",
+            [exp.fn, exp.prop],
+            s.start,
+            s.end,
+          );
+        }
+        expandos[ei]!.seen.add(exp.prop);
+        expandos[ei]!.entries.push({
+          prop: exp.prop,
+          start: s.start,
+          end: s.end,
+        });
+        kept.push(expandoDecl(ids, s, exp.fn, exp.prop, decl.exported));
+        continue;
+      }
       recordDecl(decls, unmergeable, s);
       kept.push(s);
       continue;
@@ -472,6 +612,52 @@ export function lowerNamespaces(
       flat.push(blocks[j]!.splice(0));
     }
   }
+  let expandoOnlyExported = new Map<string, Set<string>>();
+  for (let ei: usize = 0; ei < expandos.length; ei++) {
+    const fn = expandos[ei]!.fn;
+    const decl = decls.get(fn)!;
+    const existing = spaces.get(fn);
+    if (existing !== undefined) {
+      let updated = copySpace(existing);
+      for (const e of expandos[ei]!.entries) {
+        if (updated.members.has(e.prop)) {
+          throw catalogued(
+            "E0907",
+            "namespaces.expandoNamespaceCollision",
+            [fn, e.prop],
+            e.start,
+            e.end,
+          );
+        }
+        updated.members.add(e.prop);
+        updated.exported.add(e.prop);
+      }
+      spaces.set(fn, updated);
+      if (decl.exported && !fileExported.includes(fn)) {
+        fileExported.push(fn);
+        mergedExported.add(fn);
+        let only = new Set<string>();
+        for (const e of expandos[ei]!.entries) only.add(e.prop);
+        expandoOnlyExported.set(fn, only);
+      }
+    } else {
+      let members = new Set<string>();
+      let exportedSet = new Set<string>();
+      for (const e of expandos[ei]!.entries) {
+        members.add(e.prop);
+        exportedSet.add(e.prop);
+      }
+      spaces.set(fn, {
+        members,
+        exported: exportedSet,
+        merged: "function",
+      });
+      if (decl.exported) {
+        fileExported.push(fn);
+        mergedExported.add(fn);
+      }
+    }
+  }
   kept.reverse();
   for (let i: usize = 0; kept.length > 0; i++) {
     const s = kept.pop()!;
@@ -482,13 +668,23 @@ export function lowerNamespaces(
   qualify(ids, statements, spaces);
   let exported: Spaces = new Map<string, Space>();
   for (const [path, space] of spaces) {
+    const root = path.split("::")[0]!;
+    if (path !== root && expandoOnlyExported.has(root)) continue;
     if (
       fileExported.some(
         (name) => path === name || path.startsWith(`${name}::`),
       ) &&
       reachable(spaces, path)
     ) {
-      let c = copySpace(space);
+      const only = expandoOnlyExported.get(path);
+      let c: Space =
+        only !== undefined
+          ? {
+              members: new Set<string>([...only]),
+              exported: new Set<string>([...only]),
+              merged: space.merged,
+            }
+          : copySpace(space);
       if (c.merged !== undefined && !mergedExported.has(path)) {
         c.merged = undefined;
         c.own = undefined;

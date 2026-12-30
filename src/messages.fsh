@@ -2830,6 +2830,12 @@ export const ENGLISH: Record<string, string> = {
     "namespace '{0}' can't export '{1}' because class '{0}' already has a static member '{1}'",
   "namespaces.enumMemberCollision":
     "namespace '{0}' can't export '{1}' because enum '{0}' already has a member '{1}'",
+  "namespaces.expandoBeforeFunction":
+    "property '{1}' can only be assigned to function '{0}' after its declaration",
+  "namespaces.expandoDuplicate":
+    "property '{1}' is already assigned to function '{0}'",
+  "namespaces.expandoNamespaceCollision":
+    "property '{1}' on function '{0}' conflicts with a member of namespace '{0}'",
   "locals.classBeforeDeclaration": "class '{0}' is used before its declaration",
   "locals.classOuterName":
     "the local class '{0}' can't use '{1}' from the function around it, which it may outlive; pass it to its constructor",
