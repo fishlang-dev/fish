@@ -60,3 +60,39 @@ int64_t fsh_rt_crypto_key_verify(const uint8_t *pem, int64_t pem_length, const u
 const char *fsh_rt_crypto_missing(void) {
   return FSH_STUB_REASON;
 }
+
+void fsh_rt_tls_buf_take(void *handle, uint8_t *out) {
+  (void)handle;
+  (void)out;
+}
+
+void *fsh_rt_tls_x509_parse(const uint8_t *data, int64_t len, int64_t *out_len) {
+  *out_len = -1;
+  return NULL;
+}
+
+int64_t fsh_rt_tls_x509_check(int64_t op, const uint8_t *der, int64_t der_len, const uint8_t *arg, int64_t arg_len) {
+  return -2;
+}
+
+void *fsh_rt_tls_ciphers(int64_t *out_len) {
+  *out_len = 0;
+  return NULL;
+}
+
+void *fsh_rt_tls_root_certs(int64_t *out_len) {
+  *out_len = 0;
+  return NULL;
+}
+
+void *fsh_rt_tls_validate_context(
+    const uint8_t *cert, int64_t cert_len,
+    const uint8_t *key, int64_t key_len,
+    const uint8_t *ca, int64_t ca_len,
+    const uint8_t *passphrase, int64_t pass_len,
+    const uint8_t *ciphers, int64_t ciphers_len,
+    int64_t min_ver, int64_t max_ver,
+    int64_t *out_len) {
+  *out_len = -1;
+  return NULL;
+}
