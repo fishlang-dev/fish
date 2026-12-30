@@ -782,6 +782,7 @@ export interface Context {
     this: Mut<this>,
     f: BodyId,
     typeArgs: Ref<TypeNode[]>,
+    args: Ref<Expr[]>,
     argTypes: (Type | undefined)[],
     i: usize,
     at: Ref<Span>,

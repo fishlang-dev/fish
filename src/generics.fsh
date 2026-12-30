@@ -53,6 +53,7 @@ import {
   TypeMap,
   digest,
   isNumeric,
+  literalBase,
   type RegexType,
   type CallbackType,
   type FunctionType,
@@ -535,9 +536,13 @@ export function infer(
     if (
       earlier !== undefined &&
       earlier !== arg &&
-      tables.typing.widenLet(earlier) === tables.typing.widenLet(arg)
+      tables.typing.widenLet(literalBase(tables.typing, earlier)) ===
+        tables.typing.widenLet(literalBase(tables.typing, arg))
     ) {
-      bindings.set(node.name, tables.typing.widenLet(arg));
+      bindings.set(
+        node.name,
+        tables.typing.widenLet(literalBase(tables.typing, arg)),
+      );
       return;
     }
     // An `unknown` takes whatever else is given beside it, as TypeScript infers it.
@@ -1348,6 +1353,7 @@ export class Instancing<H extends InstancingHost> {
     this: Mut<this>,
     f: Ref<Body>,
     typeArgs: Ref<TypeNode[]>,
+    args: Ref<Expr[]>,
     argTypes: (Type | undefined)[],
     i: usize,
     at: Ref<Span>,
@@ -1409,18 +1415,117 @@ export class Instancing<H extends InstancingHost> {
           );
       }
     }
-    // Inferred from a literal, a type parameter types the arrow as its base type; written, as the
-    // instance has it, so a callable the arrow is given fits the instance's own.
+    // Inferred from a literal, a type parameter types the arrow as its base type unless its bound
+    // refuses the widened type, as `K extends keyof M` does; written, as the instance has it, so a
+    // callable the arrow is given fits the instance's own.
     const explicit = typeArgs.length === params.length;
     let scope = new Map<string, Type>();
     if (f.scope !== undefined) for (const [n, t] of f.scope) scope.set(n, t);
     for (const [n, t] of this.explicitPlaceholders(f.bodyId)) scope.set(n, t);
     for (const [n, t] of bindings) {
-      const lowered = this.host.tables.typing.lowerKeepingBrands(t, true);
-      scope.set(
-        n,
-        explicit ? lowered : this.host.tables.typing.widenLet(lowered),
-      );
+      scope.set(n, this.host.tables.typing.lowerKeepingBrands(t, true));
+    }
+    if (!explicit) {
+      let undecidedNames = new Set<string>();
+      for (const p of params)
+        if (!bindings.has(p.name)) undecidedNames.add(p.name);
+      for (const p of params) {
+        if (!bindings.has(p.name)) continue;
+        const lowered = scope.get(p.name)!;
+        const widened = this.host.tables.typing.widenLet(lowered);
+        if (p.constraint === undefined) {
+          scope.set(p.name, widened);
+          continue;
+        }
+        if (
+          undecidedNames.size > 0 &&
+          holdsNode(
+            { of: "typeNode", node: p.constraint },
+            (x) =>
+              x.of === "typeNode" &&
+              x.node.kind === "ref" &&
+              undecidedNames.has(x.node.name),
+          )
+        ) {
+          scope.set(p.name, widened);
+          continue;
+        }
+        let bound: Type | undefined = undefined;
+        try {
+          bound = this.host.resolveIn(scope, p.constraint);
+        } catch (e) {
+          if (e instanceof CompileError && perInstance(e)) bound = undefined;
+          else throw e;
+        }
+        if (
+          bound === undefined ||
+          perInstanceStandIn(this.host.tables.typing, bound)
+        ) {
+          scope.set(p.name, widened);
+          continue;
+        }
+        const trait =
+          typeof bound === "string"
+            ? undefined
+            : this.host.tables.typing.rec(bound);
+        if (trait !== undefined && trait.kind === "interface") {
+          scope.set(p.name, widened);
+          continue;
+        }
+        if (this.host.tables.typing.fits(widened, bound)) {
+          scope.set(p.name, widened);
+          continue;
+        }
+        if (this.host.tables.typing.fits(lowered, bound)) {
+          scope.set(p.name, lowered);
+          continue;
+        }
+        const literal = literalArgument(
+          this.host.tables.typing,
+          f,
+          p.name,
+          args,
+        );
+        if (
+          literal !== undefined &&
+          this.host.tables.typing.fits(literal, bound)
+        ) {
+          scope.set(p.name, literal);
+          continue;
+        }
+        const listed = literalElementsArgument(
+          this.host.tables.typing,
+          f,
+          p.name,
+          args,
+        );
+        if (
+          listed !== undefined &&
+          this.host.tables.typing.fits(listed, bound)
+        ) {
+          scope.set(p.name, listed);
+          continue;
+        }
+        const caller = this.host.checking();
+        const fielded =
+          caller !== undefined
+            ? literalFieldsArgument(
+                this.host.tables.typing,
+                f,
+                p.name,
+                args,
+                lowered,
+                bound,
+                this.host.tables.arenas.instanceOf(caller).types,
+              )
+            : undefined;
+        if (fielded !== undefined) {
+          scope.set(p.name, fielded);
+          continue;
+        }
+        let members = this.host.members();
+        checkBound(lowered, bound, members, at);
+      }
     }
     const resolved = this.host.resolveIn(scope, written);
     const t =

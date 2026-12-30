@@ -10246,12 +10246,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this: Mut<this>,
     fId: BodyId,
     typeArgs: Ref<TypeNode[]>,
+    args: Ref<Expr[]>,
     argTypes: (Type | undefined)[],
     i: usize,
     at: Ref<Span>,
   ): CallbackType | undefined {
     const f = cloneSignature(this.cx.tables.arenas.bodyOf(fId));
-    return this.cx.instancing().callbackType(f, typeArgs, argTypes, i, at);
+    return this.cx.instancing().callbackType(f, typeArgs, args, argTypes, i, at);
   }
 
   /** @throws {CompileError} */
