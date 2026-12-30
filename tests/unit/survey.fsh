@@ -424,7 +424,7 @@ test("forms that look alike are told apart", () => {
     [],
   );
   countsAre(
-    'import { which, sleep, serve, $ } from "bun";\nimport { password } from "bun";\n',
+    'import { which, sleep, serve, $, password } from "bun";\nimport { plugin } from "bun";\n',
     ["bunModules: 1"],
   );
   countsAre(
@@ -1891,7 +1891,7 @@ test("dependency classification ignores dev helpers, odd names and odd manifests
       "crypto: native undefined false",
       "shared: pure undefined false",
       "async-mutex: std Semaphore false",
-      "bcryptjs: std std:auth's hashPassword, which hashes with argon2id rather than bcrypt false",
+      "bcryptjs: std Bun.password (argon2id and bcrypt) and std:auth's hashPassword false",
       "query-string: std URL and URLSearchParams false",
       "socket.io: pure undefined true",
     ]),

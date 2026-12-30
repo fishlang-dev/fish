@@ -1755,6 +1755,7 @@ const BUN_MEMBERS = [
   "randomUUIDv7",
   "CryptoHasher",
   "Glob",
+  "password",
 ];
 const PROCESS_MEMBERS = [
   "argv",

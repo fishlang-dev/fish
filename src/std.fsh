@@ -501,6 +501,16 @@ const PUNYCODE_MOD =
       )
     : PUNYCODE_MOD_RAW;
 
+const BUN_PASSWORD_RAW = readText("src/std/modules/bun-password.fsh");
+const BUN_PASSWORD_MARKER = 'from "std:crypto";';
+const BUN_PASSWORD_AT = BUN_PASSWORD_RAW.indexOf(BUN_PASSWORD_MARKER);
+const BUN_PASSWORD =
+  BUN_PASSWORD_AT >= 0
+    ? BUN_PASSWORD_RAW.slice(
+        BUN_PASSWORD_AT + (BUN_PASSWORD_MARKER.length as i64),
+      )
+    : BUN_PASSWORD_RAW;
+
 export const STD_MODULES: Record<string, string> = {
   // A microcontroller's peripherals, imported as std:mcu.
   mcu: readText("src/std/modules/mcu.fsh"),
@@ -853,10 +863,15 @@ export const STD_MODULES: Record<string, string> = {
   tty: readText("src/std/modules/tty.fsh"),
   // Bun's global, as the subset this module documents: file, stdin, write, env, argv, sleep,
   // sleepSync, which, spawn, spawnSync, serve, version, hash's crc32, xxHash32 and xxHash64,
-  // CryptoHasher over SHA-1, SHA-256, SHA-384 and SHA-512, and Glob, each as Bun 1.4.3 gives it
-  // for the shapes here. Bun.build isn't here. spawnSync's stdout and stderr are u8[], empty when
-  // not piped, where Bun gives a Buffer, or undefined.
-  Bun: readText("src/std/modules/bun.fsh") + "\n" + BUN_GLOB,
+  // CryptoHasher over SHA-1, SHA-256, SHA-384 and SHA-512, Glob, and password (argon2id and
+  // bcrypt), each as Bun 1.4.3 gives it for the shapes here. Bun.build isn't here. spawnSync's
+  // stdout and stderr are u8[], empty when not piped, where Bun gives a Buffer, or undefined.
+  Bun:
+    readText("src/std/modules/bun.fsh") +
+    "\n" +
+    BUN_GLOB +
+    "\n" +
+    BUN_PASSWORD,
   // Bun's synchronous SQLite API over std:sqlite's binding, reached only as bun:sqlite.
   "bun:sqlite": readText("src/std/modules/bun-sqlite.fsh"),
 };
