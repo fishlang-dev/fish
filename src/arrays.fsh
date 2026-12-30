@@ -61,6 +61,62 @@ export class Arrays<H extends CodegenHost> {
     return new Statements(this.host);
   }
 
+  isHalf(this: Mut<this>, type: Type): boolean {
+    return this.host.tables.typing.typedName(type) === "Float16Array";
+  }
+
+  storageType(this: Mut<this>, type: ArrayType): string {
+    return this.isHalf(type)
+      ? "half"
+      : this.host.llvm(this.host.tables.typing.rec(type).element);
+  }
+
+  storageBytes(this: Mut<this>, type: ArrayType, count: string): string {
+    const st = this.storageType(type);
+    const [end, size] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${end} = getelementptr ${st}, ptr null, i64 ${count}`);
+    this.host.emit(`${size} = ptrtoint ptr ${end} to i64`);
+    return size;
+  }
+
+  loadHalf(this: Mut<this>, at: string): string {
+    const [h, bits, v] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(`${h} = load half, ptr ${at}`);
+    this.host.emit(`${bits} = bitcast half ${h} to i16`);
+    this.host.emit(`${v} = call double @fsh_rt_f16_to_f64(i16 ${bits})`);
+    return v;
+  }
+
+  storeHalf(this: Mut<this>, value: string, at: string): void {
+    const [bits, h] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${bits} = call i16 @fsh_rt_f64_to_f16(double ${value})`);
+    this.host.emit(`${h} = bitcast i16 ${bits} to half`);
+    this.host.emit(`store half ${h}, ptr ${at}`);
+  }
+
+  loadSlot(this: Mut<this>, type: ArrayType, at: string): string {
+    if (this.isHalf(type)) return this.loadHalf(at);
+    const v = this.host.temp();
+    this.host.emit(
+      `${v} = load ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${at}`,
+    );
+    return v;
+  }
+
+  storeSlot(this: Mut<this>, type: ArrayType, value: string, at: string): void {
+    if (this.isHalf(type)) {
+      this.storeHalf(value, at);
+      return;
+    }
+    this.host.emit(
+      `store ${this.host.llvm(this.host.tables.typing.rec(type).element)} ${value}, ptr ${at}`,
+    );
+  }
+
   // In an array's drop function: drops each element, then frees the buffer.
   // A recursive type's block, or a copy of it holding copies of what it owns. A block moved out
   // of its place left it empty, with nothing to drop or copy.
@@ -323,39 +379,51 @@ export class Arrays<H extends CodegenHost> {
     ];
     this.host.emit(`${data} = extractvalue ${ARRAY} %v, 0`);
     this.host.emit(`${length} = extractvalue ${ARRAY} %v, 1`);
-    const line = `${copy} = call ptr @fsh_rt_array_alloc(i64 ${this.bytes(this.host.tables.typing.rec(type).element, length)})`;
+    const half = this.isHalf(type);
+    const line = `${copy} = call ptr @fsh_rt_array_alloc(i64 ${this.storageBytes(type, length)})`;
     this.host.emit(line);
     this.host.cloned(this.host.tables.typing.rec(type).element, length);
-    const t = this.host.llvm(this.host.tables.typing.rec(type).element);
+    const t = this.storageType(type);
     const element = this.host.tables.typing.rec(type).element;
     const held = this.host.recOf(element);
     const glued =
+      !half &&
       held !== undefined &&
       held.kind !== "handle" &&
       held.kind !== "interior" &&
       held.kind !== "pattern" &&
       held.kind !== "brand" &&
       this.host.needsDrop(element);
-    this.elements(element, data, length, (cg, at, i) => {
-      const [v, to] = [cg.temp(), cg.temp()];
-      cg.emit(`${v} = load ${t}, ptr ${at}`);
-      cg.emit(`${to} = getelementptr ${t}, ptr ${copy}, i64 ${i}`);
-      if (!glued) {
-        const line2 = `store ${t} ${cg.copied(v, element)}, ptr ${to}`;
-        cg.emit(line2);
-        return;
-      }
-      // An element's copy may panic: the elements copied so far, and the buffer, go with it.
-      const made = new Statements(cg).copiedWhole(
-        v,
-        element as Exclude<Type, string>,
-        (cg: Mut<H>) => {
-          const built2 = new Arrays(cg).built(copy, i, i);
-          cg.dispose(built2, type);
-        },
-      );
-      cg.emit(`store ${t} ${made}, ptr ${to}`);
-    });
+    this.elements(
+      element,
+      data,
+      length,
+      (cg, at, i) => {
+        const [v, to] = [cg.temp(), cg.temp()];
+        cg.emit(`${v} = load ${t}, ptr ${at}`);
+        cg.emit(`${to} = getelementptr ${t}, ptr ${copy}, i64 ${i}`);
+        if (half) {
+          cg.emit(`store half ${v}, ptr ${to}`);
+          return;
+        }
+        if (!glued) {
+          const line2 = `store ${t} ${cg.copied(v, element)}, ptr ${to}`;
+          cg.emit(line2);
+          return;
+        }
+        // An element's copy may panic: the elements copied so far, and the buffer, go with it.
+        const made = new Statements(cg).copiedWhole(
+          v,
+          element as Exclude<Type, string>,
+          (cg: Mut<H>) => {
+            const built2 = new Arrays(cg).built(copy, i, i);
+            cg.dispose(built2, type);
+          },
+        );
+        cg.emit(`store ${t} ${made}, ptr ${to}`);
+      },
+      half,
+    );
     return this.built(copy, length, length);
   }
 
@@ -372,36 +440,55 @@ export class Arrays<H extends CodegenHost> {
     this.host.scopes.push({ transient: false, behind: NEWEST, held: [] });
     this.transfers().own(out, type);
     this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${out}`);
+    const half = this.isHalf(type);
     for (const x of written.elements) {
       if (x === undefined) continue;
       if (x.kind !== "spread") {
         const owned2 = this.transfers().owned(x);
-        this.appended(out, this.host.tables.typing.rec(type).element, owned2);
+        this.appended(
+          out,
+          this.host.tables.typing.rec(type).element,
+          owned2,
+          half,
+        );
         continue;
       }
       const taken = this.fresh(x.value);
       const from = this.host.typeAt(x)!;
+      const fromHalf = this.isHalf(this.host.valueType(x.value));
       const whole = taken
         ? this.transfers().owned(x.value)
         : this.host.value(x.value, false);
       const [data, length] = [this.host.temp(), this.host.temp()];
       this.host.emit(`${data} = extractvalue ${ARRAY} ${whole}, 0`);
       this.host.emit(`${length} = extractvalue ${ARRAY} ${whole}, 1`);
-      this.elements(from, data, length, (cg, at, _i) => {
-        const v = cg.temp();
-        cg.emit(`${v} = load ${cg.llvm(from)}, ptr ${at}`);
-        const chosen = taken ? v : cg.copied(v, from);
-        const convert2 = cg.convert(
-          chosen,
-          from,
-          cg.tables.typing.rec(type).element,
-        );
-        new Arrays(cg).appended(
-          out,
-          cg.tables.typing.rec(type).element,
-          convert2,
-        );
-      });
+      this.elements(
+        from,
+        data,
+        length,
+        (cg, at, _i) => {
+          let v: string;
+          if (fromHalf) {
+            v = new Arrays(cg).loadHalf(at);
+          } else {
+            v = cg.temp();
+            cg.emit(`${v} = load ${cg.llvm(from)}, ptr ${at}`);
+          }
+          const chosen = taken ? v : cg.copied(v, from);
+          const convert2 = cg.convert(
+            chosen,
+            from,
+            cg.tables.typing.rec(type).element,
+          );
+          new Arrays(cg).appended(
+            out,
+            cg.tables.typing.rec(type).element,
+            convert2,
+            half,
+          );
+        },
+        fromHalf,
+      );
       if (taken) this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
     }
     const v = this.host.temp();
@@ -439,9 +526,10 @@ export class Arrays<H extends CodegenHost> {
   }
 
   // Puts `v` at the end of the array at `at`, growing it when it is full.
-  appended(this: Mut<this>, at: string, element: Type, v: string) {
-    const t = this.host.llvm(element);
-    const line = `call void @fsh_rt_array_reserve(ptr ${at}, i64 ${this.bytes(element, "1")})`;
+  appended(this: Mut<this>, at: string, element: Type, v: string, half = false) {
+    const t = half ? "half" : this.host.llvm(element);
+    const size = half ? "2" : this.bytes(element, "1");
+    const line = `call void @fsh_rt_array_reserve(ptr ${at}, i64 ${size})`;
     this.host.emit(line);
     const [lengthAt, dataAt, length, data, slot, more] = [
       this.host.temp(),
@@ -460,7 +548,8 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`${length} = load i64, ptr ${lengthAt}`);
     this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
     this.host.emit(`${slot} = getelementptr ${t}, ptr ${data}, i64 ${length}`);
-    this.host.emit(`store ${t} ${v}, ptr ${slot}`);
+    if (half) this.storeHalf(v, slot);
+    else this.host.emit(`store ${t} ${v}, ptr ${slot}`);
     this.host.emit(`${more} = add i64 ${length}, 1`);
     this.host.emit(`store i64 ${more}, ptr ${lengthAt}`);
   }
@@ -612,7 +701,8 @@ export class Arrays<H extends CodegenHost> {
     const init: Ref<Expr> | undefined =
       e.args.length > 1 ? e.args[1]! : undefined;
     const element = this.host.tables.typing.rec(array).element;
-    const t = this.host.llvm(element);
+    const half = this.isHalf(array);
+    const t = this.storageType(array);
     const closure = this.host.typeAt(callback) as ClosureType;
     const target = this.host.callOf(callback)!;
     // The callback and what the loop builds are owned by a scope of their own, so a panic part
@@ -676,6 +766,7 @@ export class Arrays<H extends CodegenHost> {
       return slot;
     };
     const load = (cg: Mut<H>, slot: string) => {
+      if (half) return new Arrays(cg).loadHalf(slot);
       const v = cg.temp();
       cg.emit(`${v} = load ${t}, ptr ${slot}`);
       return v;
@@ -798,7 +889,8 @@ export class Arrays<H extends CodegenHost> {
         isDyn(this.host.tables.typing, kept)
           ? this.host.box(gives!, returns, kept as DynType)
           : gives!;
-      this.appended(out, kept, v);
+      const resultHalf = this.isHalf(result);
+      this.appended(out, kept, v, resultHalf);
     } else if (method === "forEach") {
       // What the callback gives is dropped; JavaScript's forEach ignores it.
       if (
@@ -810,7 +902,7 @@ export class Arrays<H extends CodegenHost> {
       const many = this.host.alloca(ARRAY);
       const line6 = `store ${ARRAY} ${this.host.convert(gives!, this.host.tables.typing.rec(closure).returns, result)}, ptr ${many}`;
       this.host.emit(line6);
-      const line7 = `call void @fsh_rt_array_extend(ptr ${out}, ptr ${many}, i64 ${this.bytes(this.host.tables.typing.rec(result as ArrayType).element, "1")})`;
+      const line7 = `call void @fsh_rt_array_extend(ptr ${out}, ptr ${many}, i64 ${this.storageBytes(result as ArrayType, "1")})`;
       this.host.emit(line7);
     } else if (reducing) {
       if (!takesAcc && this.host.needsDrop(result)) {
@@ -841,7 +933,8 @@ export class Arrays<H extends CodegenHost> {
         const kept = this.host.tables.typing.rec(result as ArrayType).element;
         this.keptCheck(e, written, load3, element, kept);
         const made3 = this.keptAs(load3, element, kept);
-        this.appended(out, kept, made3);
+        const resultHalf = this.isHalf(result);
+        this.appended(out, kept, made3, resultHalf);
         this.host.emit(`br label %${next}`);
       } else {
         if (method === "find") {
@@ -922,8 +1015,7 @@ export class Arrays<H extends CodegenHost> {
     ];
     this.host.emit(`br i1 ${outside}, label %${none}, label %${some}`);
     this.host.startBlock(some);
-    const [dataAt, data, slot, v] = [
-      this.host.temp(),
+    const [dataAt, data, slot] = [
       this.host.temp(),
       this.host.temp(),
       this.host.temp(),
@@ -931,11 +1023,10 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(
       `${dataAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 0`,
     );
+    const st = this.storageType(array);
     this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
-    this.host.emit(
-      `${slot} = getelementptr ${this.host.llvm(element)}, ptr ${data}, i64 ${k}`,
-    );
-    this.host.emit(`${v} = load ${this.host.llvm(element)}, ptr ${slot}`);
+    this.host.emit(`${slot} = getelementptr ${st}, ptr ${data}, i64 ${k}`);
+    const v = this.loadSlot(array, slot);
     const copied2 = this.host.copied(v, element);
     const held = this.host.convert(copied2, element, option);
     const someEnd = this.host.block;
@@ -966,6 +1057,7 @@ export class Arrays<H extends CodegenHost> {
     at: string,
   ): undefined {
     const element = this.host.tables.typing.rec(array).element;
+    const half = this.isHalf(array);
     const compare: Ref<Expr> | undefined =
       e.args.length > 0 ? e.args[0]! : undefined;
     const closure =
@@ -1022,8 +1114,13 @@ export class Arrays<H extends CodegenHost> {
           ): { arg: string; copied?: string; type?: Type } => {
             if (cg.isRef(given) && !cg.isRef(element))
               return { arg: `ptr ${p}` };
-            const v = cg.temp();
-            cg.emit(`${v} = load ${cg.llvm(element)}, ptr ${p}`);
+            let v: string;
+            if (half) {
+              v = new Arrays(cg).loadHalf(p);
+            } else {
+              v = cg.temp();
+              cg.emit(`${v} = load ${cg.llvm(element)}, ptr ${p}`);
+            }
             const copied2 = copyGuarded(cg, v, element, cleanup);
             const conv = cg.convert(copied2, element, given);
             return {
@@ -1078,7 +1175,7 @@ export class Arrays<H extends CodegenHost> {
         },
         ["ptr %a", "ptr %b"],
       );
-    } else through = this.order(element);
+    } else through = this.order(element, half);
     const [lengthAt, dataAt, length, data] = [
       this.host.temp(),
       this.host.temp(),
@@ -1095,14 +1192,14 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
     // The scratch buffer is codegen's, so a comparator's panic frees it too.
     const [size, room, buffer] = [
-      this.bytes(element, "1"),
+      this.storageBytes(array, "1"),
       this.host.temp(),
       this.host.temp(),
     ];
     this.host.emit(`${room} = mul i64 ${length}, ${size}`);
     this.host.emit(`${buffer} = call ptr @fsh_rt_array_alloc(i64 ${room})`);
     const comparing: Type | undefined = closure;
-    const sorting = this.sortThrough(through, element);
+    const sorting = this.sortThrough(through, element, half);
     this.transfers().unwinding(
       `call void ${sorting}(ptr ${data}, i64 ${length}, ptr ${env}, ptr ${buffer})`,
       undefined,
@@ -1123,14 +1220,19 @@ export class Arrays<H extends CodegenHost> {
   // exactly once whenever the comparator runs, so a panic in it leaves the array whole for its
   // drop. The right element goes first only when it orders strictly before, keeping equal ones in
   // their order.
-  sortThrough(this: Mut<this>, through: string, element: Type): string {
+  sortThrough(
+    this: Mut<this>,
+    through: string,
+    element: Type,
+    half = false,
+  ): string {
     const name = `${through}.sort`;
     if (this.host.sorts.has(name)) return name;
     this.host.sorts.add(name);
     this.host.intrinsics.add(
       "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
     );
-    const t = this.host.llvm(element);
+    const t = half ? "half" : this.host.llvm(element);
     const cmp = (r: string, x: string, y: string) =>
       `  ${r} = call i32 ${through}(ptr %env, ptr ${x}, ptr ${y})`;
     const lines = [
@@ -1304,20 +1406,29 @@ export class Arrays<H extends CodegenHost> {
   }
 
   // The default order for an element type: numbers by value, strings by UTF-16 code units.
-  order(this: Mut<this>, element: Type): string {
+  order(this: Mut<this>, element: Type, half = false): string {
     const t = this.host.tables.typing.lower(element);
-    const known = this.host.orders.get(this.host.tables.typing.keyId(t));
+    const key = half ? "f16" : this.host.tables.typing.keyId(t);
+    const known = this.host.orders.get(key);
     if (known !== undefined && known !== "") return known;
-    const described2 = this.host.tables.typing.described(t);
-    const name = `@fsh.sort.order.${this.host.stableId("sort.order", described2, this.host.tables.typing.keyId(t))}`;
-    this.host.orders.set(this.host.tables.typing.keyId(t), name);
+    const described2 = half ? "f16" : this.host.tables.typing.described(t);
+    const name = `@fsh.sort.order.${this.host.stableId("sort.order", described2, key)}`;
+    this.host.orders.set(key, name);
     this.dynamic().thunk(
       name,
       "i32",
       (cg) => {
-        const [a, b] = [cg.temp(), cg.temp()];
-        cg.emit(`${a} = load ${cg.llvm(t)}, ptr %a`);
-        cg.emit(`${b} = load ${cg.llvm(t)}, ptr %b`);
+        let a: string;
+        let b: string;
+        if (half) {
+          a = new Arrays(cg).loadHalf("%a");
+          b = new Arrays(cg).loadHalf("%b");
+        } else {
+          a = cg.temp();
+          b = cg.temp();
+          cg.emit(`${a} = load ${cg.llvm(t)}, ptr %a`);
+          cg.emit(`${b} = load ${cg.llvm(t)}, ptr %b`);
+        }
         if (t === "string") {
           const result = cg.temp();
           cg.emit(
@@ -1366,7 +1477,8 @@ export class Arrays<H extends CodegenHost> {
     at: string,
   ): string {
     const element = this.host.tables.typing.rec(array).element;
-    const t = this.host.llvm(element);
+    const half = this.isHalf(array);
+    const t = this.storageType(array);
     const [lengthAt, length] = [this.host.temp(), this.host.temp()];
     this.host.emit(
       `${lengthAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 1`,
@@ -1442,9 +1554,13 @@ export class Arrays<H extends CodegenHost> {
       );
       this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
       this.host.emit(`${slot} = getelementptr ${t}, ptr ${data}, i64 ${index}`);
-      this.host.emit(`${old} = load ${t}, ptr ${slot}`);
-      this.host.emit(`store ${t} ${given!}, ptr ${slot}`);
-      this.host.dispose(old, element);
+      if (half) {
+        this.storeHalf(given!, slot);
+      } else {
+        this.host.emit(`${old} = load ${t}, ptr ${slot}`);
+        this.host.emit(`store ${t} ${given!}, ptr ${slot}`);
+        this.host.dispose(old, element);
+      }
     }
     const v = this.host.temp();
     this.host.emit(`${v} = load ${ARRAY}, ptr ${copy}`);
@@ -1463,8 +1579,9 @@ export class Arrays<H extends CodegenHost> {
     at: string,
   ): string | undefined {
     const element = this.host.tables.typing.rec(array).element;
-    const t = this.host.llvm(element);
-    const size = this.bytes(element, "1");
+    const half = this.isHalf(array);
+    const t = this.storageType(array);
+    const size = this.storageBytes(array, "1");
     // What the call takes over is dropped if a later argument panics before the call.
     const args = this.transfers().delivered((cg) => {
       let given: string[] = [];
@@ -1498,7 +1615,8 @@ export class Arrays<H extends CodegenHost> {
         const [index, slot] = [cg.temp(), cg.temp()];
         cg.emit(`${index} = add i64 ${from}, ${i}`);
         cg.emit(`${slot} = getelementptr ${t}, ptr ${data}, i64 ${index}`);
-        cg.emit(`store ${t} ${v}, ptr ${slot}`);
+        if (half) new Arrays(cg).storeHalf(v, slot);
+        else cg.emit(`store ${t} ${v}, ptr ${slot}`);
       }
     };
     if (method === "reverse") {
@@ -1528,16 +1646,12 @@ export class Arrays<H extends CodegenHost> {
       this.host.emit(
         `call void @fsh_rt_array_take(ptr ${at}, i64 0, i64 1, i64 ${size}, ptr ${taken})`,
       );
-      const [dataAt, data, v] = [
-        this.host.temp(),
-        this.host.temp(),
-        this.host.temp(),
-      ];
+      const [dataAt, data] = [this.host.temp(), this.host.temp()];
       this.host.emit(
         `${dataAt} = getelementptr ${ARRAY}, ptr ${taken}, i32 0, i32 0`,
       );
       this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
-      this.host.emit(`${v} = load ${t}, ptr ${data}`);
+      const v = this.loadSlot(array, data);
       this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
       const held = this.host.convert(v, element, option);
       const someEnd = this.host.block;
@@ -1598,7 +1712,7 @@ export class Arrays<H extends CodegenHost> {
       return v;
     }
     if (method === "copyWithin") {
-      this.copiedWithin(args, element, length, at);
+      this.copiedWithin(args, element, length, at, half);
       return undefined;
     }
     // `fill`: a copy of the value in each slot of the range, then the value itself dropped.
@@ -1634,9 +1748,13 @@ export class Arrays<H extends CodegenHost> {
     );
     this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
     this.host.emit(`${slot} = getelementptr ${t}, ptr ${data}, i64 ${i}`);
-    this.host.emit(`${old} = load ${t}, ptr ${slot}`);
-    this.host.emit(`store ${t} ${copy}, ptr ${slot}`);
-    this.host.dispose(old, element);
+    if (half) {
+      this.storeHalf(copy, slot);
+    } else {
+      this.host.emit(`${old} = load ${t}, ptr ${slot}`);
+      this.host.emit(`store ${t} ${copy}, ptr ${slot}`);
+      this.host.dispose(old, element);
+    }
     this.host.emit(`${after} = add i64 ${i}, 1`);
     this.host.emit(`store i64 ${after}, ptr ${index}`);
     this.host.emit(`br label %${head}`);
@@ -1655,8 +1773,9 @@ export class Arrays<H extends CodegenHost> {
     element: Type,
     length: string,
     at: string,
+    half = false,
   ) {
-    const t = this.host.llvm(element);
+    const t = half ? "half" : this.host.llvm(element);
     const to = this.position(args[0]!, length);
     const from = this.position(args[1]!, length);
     const end = args.length > 2 ? this.position(args[2]!, length) : length;
@@ -1719,10 +1838,14 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`${source} = getelementptr ${t}, ptr ${data}, i64 ${i}`);
     this.host.emit(`${target} = getelementptr ${t}, ptr ${data}, i64 ${o}`);
     this.host.emit(`${v} = load ${t}, ptr ${source}`);
-    const copy = this.host.copied(v, element);
-    this.host.emit(`${old} = load ${t}, ptr ${target}`);
-    this.host.emit(`store ${t} ${copy}, ptr ${target}`);
-    this.host.dispose(old, element);
+    if (half) {
+      this.host.emit(`store half ${v}, ptr ${target}`);
+    } else {
+      const copy = this.host.copied(v, element);
+      this.host.emit(`${old} = load ${t}, ptr ${target}`);
+      this.host.emit(`store ${t} ${copy}, ptr ${target}`);
+      this.host.dispose(old, element);
+    }
     this.host.emit(`${next} = add i64 ${k}, 1`);
     this.host.emit(`store i64 ${next}, ptr ${index}`);
     this.host.emit(`br label %${head}`);
@@ -1810,10 +1933,41 @@ export class Arrays<H extends CodegenHost> {
         return snap;
       });
       const part3 = this.host.tables.typing.rec(array).element;
-      this.host.cloneAll(out, baseAt, part3, []);
-      for (const from of sources) {
-        const part4 = this.host.tables.typing.rec(array).element;
-        this.host.cloneAll(out, from, part4, []);
+      if (this.isHalf(array)) {
+        const copyHalf = (fromAt: string) => {
+          const [lenAt, dAt, len, d] = [
+            this.host.temp(),
+            this.host.temp(),
+            this.host.temp(),
+            this.host.temp(),
+          ];
+          this.host.emit(
+            `${lenAt} = getelementptr ${ARRAY}, ptr ${fromAt}, i32 0, i32 1`,
+          );
+          this.host.emit(
+            `${dAt} = getelementptr ${ARRAY}, ptr ${fromAt}, i32 0, i32 0`,
+          );
+          this.host.emit(`${len} = load i64, ptr ${lenAt}`);
+          this.host.emit(`${d} = load ptr, ptr ${dAt}`);
+          this.elements(
+            part3,
+            d,
+            len,
+            (cg, slot, _i) => {
+              const v = new Arrays(cg).loadHalf(slot);
+              new Arrays(cg).appended(out, part3, v, true);
+            },
+            true,
+          );
+        };
+        copyHalf(baseAt);
+        for (const from of sources) copyHalf(from);
+      } else {
+        this.host.cloneAll(out, baseAt, part3, []);
+        for (const from of sources) {
+          const part4 = this.host.tables.typing.rec(array).element;
+          this.host.cloneAll(out, from, part4, []);
+        }
       }
     }
     const v = this.host.temp();
@@ -1856,7 +2010,8 @@ export class Arrays<H extends CodegenHost> {
     at: string,
   ): string | undefined {
     const element = this.host.tables.typing.rec(array).element;
-    const t = this.host.llvm(element);
+    const half = this.isHalf(array);
+    const t = this.storageType(array);
     const searching =
       method === "includes" || method === "indexOf" || method === "lastIndexOf";
     const args = e.args.map((a, i) => {
@@ -1993,9 +2148,9 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`${more} = icmp slt i64 ${i}, ${end}`);
     this.host.emit(`br i1 ${more}, label %${body}, label %${done}`);
     this.host.startBlock(body);
-    const [slot, v] = [this.host.temp(), this.host.temp()];
+    const slot = this.host.temp();
     this.host.emit(`${slot} = getelementptr ${t}, ptr ${data}, i64 ${i}`);
-    this.host.emit(`${v} = load ${t}, ptr ${slot}`);
+    const v = this.loadSlot(array, slot);
     if (searching) {
       const hit = this.host.label();
       // `includes` finds NaN, as JavaScript's SameValueZero does; `indexOf` never does.
@@ -2044,7 +2199,7 @@ export class Arrays<H extends CodegenHost> {
       this.host.emit(`br label %${next}`);
     } else {
       const copied2 = this.host.copied(v, element);
-      this.appended(out, element, copied2);
+      this.appended(out, element, copied2, half);
       this.host.emit(`br label %${next}`);
     }
     this.host.startBlock(next);
@@ -2148,6 +2303,7 @@ export class Arrays<H extends CodegenHost> {
     data: string,
     length: string,
     each: (cg: Mut<H>, at: string, i: string) => void,
+    half = false,
   ) {
     const counter = this.host.alloca("i64");
     this.host.emit(`store i64 0, ptr ${counter}`);
@@ -2165,7 +2321,7 @@ export class Arrays<H extends CodegenHost> {
     this.host.startBlock(loop);
     const at = this.host.temp();
     this.host.emit(
-      `${at} = getelementptr ${this.host.llvm(element)}, ptr ${data}, i64 ${i}`,
+      `${at} = getelementptr ${half ? "half" : this.host.llvm(element)}, ptr ${data}, i64 ${i}`,
     );
     each(this.host, at, i);
     const next = this.host.temp();
@@ -2183,6 +2339,7 @@ export class Arrays<H extends CodegenHost> {
     front: boolean,
     element: Type,
     at: string,
+    half = false,
   ): undefined {
     const gathered = this.transfers().owned(e.args[0]!);
     const [data, length] = [this.host.temp(), this.host.temp()];
@@ -2197,7 +2354,8 @@ export class Arrays<H extends CodegenHost> {
       );
       this.host.emit(`${from} = load i64, ptr ${lengthAt}`);
     }
-    const size = this.bytes(element, "1");
+    const t = half ? "half" : this.host.llvm(element);
+    const size = half ? "2" : this.bytes(element, "1");
     this.host.emit(
       `call void @fsh_rt_array_open(ptr ${at}, i64 ${from}, i64 ${length}, i64 ${size})`,
     );
@@ -2210,13 +2368,15 @@ export class Arrays<H extends CodegenHost> {
       `${dataAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 0`,
     );
     this.host.emit(`${buffer} = load ptr, ptr ${dataAt}`);
-    this.host.emit(
-      `${to} = getelementptr ${this.host.llvm(element)}, ptr ${buffer}, i64 ${from}`,
-    );
+    this.host.emit(`${to} = getelementptr ${t}, ptr ${buffer}, i64 ${from}`);
     this.host.intrinsics.add(
       "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
     );
-    const moved = this.bytes(element, length);
+    let moved: string;
+    if (half) {
+      moved = this.host.temp();
+      this.host.emit(`${moved} = mul i64 ${length}, 2`);
+    } else moved = this.bytes(element, length);
     this.host.emit(
       `call void @llvm.memcpy.p0.p0.i64(ptr ${to}, ptr ${data}, i64 ${moved}, i1 false)`,
     );
@@ -2232,7 +2392,8 @@ export class Arrays<H extends CodegenHost> {
     callee: Ref<Extract<Expr, { kind: "member" }>>,
   ): string | undefined {
     const type = this.host.valueType(callee.object) as ArrayType;
-    const t = this.host.llvm(this.host.tables.typing.rec(type).element);
+    const half = this.isHalf(type);
+    const t = this.storageType(type);
     const at = this.host.receiver(callee.object, false);
     const [lengthAt, dataAt] = [this.host.temp(), this.host.temp()];
     const field = (cg: Mut<H>, to: string, i: usize) =>
@@ -2246,10 +2407,11 @@ export class Arrays<H extends CodegenHost> {
         callee.name === "unshift",
         this.host.tables.typing.rec(type).element,
         at,
+        half,
       );
     if (callee.name === "push") {
       const owned2 = this.transfers().owned(e.args[0]!);
-      this.appended(at, this.host.tables.typing.rec(type).element, owned2);
+      this.appended(at, this.host.tables.typing.rec(type).element, owned2, half);
       return undefined;
     }
     if (callee.name === "sort") return this.sorted(e, type, at);
@@ -2260,12 +2422,12 @@ export class Arrays<H extends CodegenHost> {
     if (callee.name === "at") return this.elementAt(e, type, at);
     if (callee.name === "reserve") {
       // A count below zero panics, which drops what is live here.
-      const line = `call void @fsh_rt_array_grow(ptr ${at}, i64 ${this.host.value(e.args[0]!, false)}, i64 ${this.bytes(this.host.tables.typing.rec(type).element, "1")}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
+      const line = `call void @fsh_rt_array_grow(ptr ${at}, i64 ${this.host.value(e.args[0]!, false)}, i64 ${this.storageBytes(type, "1")}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
       this.transfers().unwinding(line);
       return undefined;
     }
     if (callee.name === "shrinkToFit") {
-      const line2 = `call void @fsh_rt_array_shrink(ptr ${at}, i64 ${this.bytes(this.host.tables.typing.rec(type).element, "1")})`;
+      const line2 = `call void @fsh_rt_array_shrink(ptr ${at}, i64 ${this.storageBytes(type, "1")})`;
       this.host.emit(line2);
       return undefined;
     }
@@ -2306,8 +2468,7 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`${empty} = icmp eq i64 ${length}, 0`);
     this.host.emit(`br i1 ${empty}, label %${none}, label %${some}`);
     this.host.startBlock(some);
-    const [last, data, slot, v] = [
-      this.host.temp(),
+    const [last, data, slot] = [
       this.host.temp(),
       this.host.temp(),
       this.host.temp(),
@@ -2317,7 +2478,7 @@ export class Arrays<H extends CodegenHost> {
     field(this.host, dataAt, 0);
     this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
     this.host.emit(`${slot} = getelementptr ${t}, ptr ${data}, i64 ${last}`);
-    this.host.emit(`${v} = load ${t}, ptr ${slot}`);
+    const v = this.loadSlot(type, slot);
     const held = this.host.convert(
       v,
       this.host.tables.typing.rec(type).element,
@@ -2474,9 +2635,8 @@ export class Arrays<H extends CodegenHost> {
         (this.host.tables.restStarts.get(e.object) ?? 0) as i64,
       );
     this.host.emit(`${data} = extractvalue ${ARRAY} ${array}, 0`);
-    this.host.emit(
-      `${at} = getelementptr ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${data}, i64 ${index}`,
-    );
+    const st = this.storageType(type);
+    this.host.emit(`${at} = getelementptr ${st}, ptr ${data}, i64 ${index}`);
     return at;
   }
 

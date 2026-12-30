@@ -1124,6 +1124,7 @@ export const MATH_FLOAT: Record<string, usize> = {
   acosh: 1,
   atanh: 1,
   fround: 1,
+  f16round: 1,
   pow: 2,
   atan2: 2,
   hypot: 2,

@@ -1867,8 +1867,10 @@ export class Statements<H extends CodegenHost> {
         this.transfers().own(slot2, part2);
         const at = this.host.temp();
         this.host.emit(`${data} = extractvalue ${ARRAY} ${array}, 0`);
+        const halfLoop =
+          this.host.tables.typing.typedName(type) === "Float16Array";
         this.host.emit(
-          `${at} = getelementptr ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${data}, i64 ${i}`,
+          `${at} = getelementptr ${halfLoop ? "half" : this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${data}, i64 ${i}`,
         );
         // A reference element is itself the loop's value; any other reference borrows the slot.
         const part6 = this.host.loc(local).type;
@@ -1879,10 +1881,21 @@ export class Statements<H extends CodegenHost> {
           const line3 = `store ptr ${at}, ptr ${this.slot(local)}`;
           this.host.emit(line3);
         } else {
-          const v = this.host.temp();
-          this.host.emit(
-            `${v} = load ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${at}`,
-          );
+          let v: string;
+          if (halfLoop) {
+            const [h, bits] = [this.host.temp(), this.host.temp()];
+            v = this.host.temp();
+            this.host.emit(`${h} = load half, ptr ${at}`);
+            this.host.emit(`${bits} = bitcast half ${h} to i16`);
+            this.host.emit(
+              `${v} = call double @fsh_rt_f16_to_f64(i16 ${bits})`,
+            );
+          } else {
+            v = this.host.temp();
+            this.host.emit(
+              `${v} = load ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${at}`,
+            );
+          }
           const part7 = this.host.loc(local).type;
           const line4 = `store ${this.host.llvm(part7)} ${this.copied(v, this.host.tables.typing.rec(type).element)}, ptr ${this.slot(local)}`;
           this.host.emit(line4);

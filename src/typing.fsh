@@ -517,6 +517,7 @@ export const TYPED_ARRAYS = {
   Int16Array: "i16",
   Uint32Array: "u32",
   Int32Array: "i32",
+  Float16Array: "f64",
   Float32Array: "f32",
   Float64Array: "f64",
   ArrayBuffer: "u8",
@@ -530,6 +531,7 @@ const TYPED_ARRAY_KEYS: (keyof typeof TYPED_ARRAYS)[] = [
   "Int16Array",
   "Uint32Array",
   "Int32Array",
+  "Float16Array",
   "Float32Array",
   "Float64Array",
   "ArrayBuffer",
@@ -549,6 +551,7 @@ const TYPED_ARRAY_MAP = new Map<string, Numeric>([
   ["Int16Array", "i16"],
   ["Uint32Array", "u32"],
   ["Int32Array", "i32"],
+  ["Float16Array", "f64"],
   ["Float32Array", "f32"],
   ["Float64Array", "f64"],
   ["ArrayBuffer", "u8"],
@@ -565,6 +568,7 @@ export type TypedName =
   | "Int16Array"
   | "Uint32Array"
   | "Int32Array"
+  | "Float16Array"
   | "Float32Array"
   | "Float64Array"
   | "ArrayBuffer"
@@ -573,6 +577,7 @@ export const isTypedName = (name: string): name is TypedName =>
   TYPED_ARRAY_MAP.has(name);
 // The bytes each element of a typed array takes, its BYTES_PER_ELEMENT.
 export const typedSize = (name: TypedName): usize => {
+  if (name === "Float16Array") return 2;
   const e = typedElement(name);
   return e === "f32" ? 4 : e === "f64" ? 8 : integerInfo(e).bits / 8;
 };
@@ -7114,7 +7119,10 @@ export class Typing {
         found = this.refType(to, r.mutable, r.life);
       } else if (r.kind === "array") {
         const element = this.lower(r.element);
-        found = this.arrayType(element);
+        found =
+          r.typed === "Float16Array"
+            ? this.arrayType(element, "Float16Array")
+            : this.arrayType(element);
       } else if (r.kind === "fixed") {
         const element = this.lower(r.element);
         found = this.fixedType(element, r.size, r.simd === true);
@@ -8490,7 +8498,11 @@ export class Typing {
       return ra.base === b || this.subsumedBy(ra.base, b);
     if (ra.kind === "array" && typeof b !== "string") {
       const rb = this.rec(b);
-      return rb.kind === "array" && this.subsumedBy(ra.element, rb.element);
+      return (
+        rb.kind === "array" &&
+        (ra.typed === "Float16Array") === (rb.typed === "Float16Array") &&
+        this.subsumedBy(ra.element, rb.element)
+      );
     }
     return false;
   }

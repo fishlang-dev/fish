@@ -256,6 +256,8 @@ export class Numbers<H extends CodegenHost> {
       const narrow = op(this.host, `fptrunc double ${args[0]!} to float`);
       return op(this.host, `fpext float ${narrow} to double`);
     }
+    if (name === "f16round")
+      return call(this.host, "@fsh_rt_f16round", args);
     if (name in MATH_FLOAT && name !== "round")
       return call(this.host, `@fsh_math_${name}`, args);
     const x = args[0]!;

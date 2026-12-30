@@ -289,6 +289,14 @@ export class Coercion<C extends Context> {
     const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
     if (isInteger(t) && rest === 0) {
       const length = this.builtins().arrayLength(source, false);
+      if (name === "Float16Array") {
+        const zeros = this.builtins().typedCall(
+          "array typed zeros f16",
+          [length],
+          at,
+        );
+        return this.typedAs(e, zeros, typed);
+      }
       const zero = this.typedZero(name, {
         start: source.start,
         end: source.end,
@@ -305,7 +313,10 @@ export class Coercion<C extends Context> {
       name !== "ArrayBuffer"
     ) {
       const size = BigInt(typedSize(name));
-      const helper = `array from buffer ${typedElement(this.typing(), element)}`;
+      const helper =
+        name === "Float16Array"
+          ? "array from buffer f16"
+          : `array from buffer ${typedElement(this.typing(), element)}`;
       const offset =
         rest >= 1
           ? this.builtins().arrayLength(list[1]!, false)
@@ -344,6 +355,17 @@ export class Coercion<C extends Context> {
           source.start,
           source.end,
         );
+      if (
+        name === "Float16Array" &&
+        this.ctx.tables().typing.typedName(held) !== "Float16Array"
+      ) {
+        const copied = this.builtins().typedCall(
+          "array typed copy f16",
+          [cloneExpr(source)],
+          at,
+        );
+        return this.typedAs(e, copied, typed);
+      }
       const callId = nextId(this.ctx.tables().ids);
       const memberId = nextId(this.ctx.tables().ids);
       const sliced: Expr = {
