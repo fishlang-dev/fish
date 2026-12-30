@@ -774,7 +774,10 @@ export class JsValues<H extends CodegenHost> {
       this.host.emit(
         `${box} = call ptr @fsh_rt_js_error(ptr ${name}, ptr ${message})`,
       );
-    } else if (this.host.tables.typing.jsConverts(type)) {
+    } else if (
+      this.host.tables.typing.jsConverts(type) &&
+      !this.holdsKept(type)
+    ) {
       box = this.toJs(v, type, "null");
     } else {
       box = this.host.temp();

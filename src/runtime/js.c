@@ -33,11 +33,23 @@ static _Thread_local fsh_js_prim_carried fsh_js_prim = { JS_UNDEFINED, NULL };
 static void fsh_js_carried_drop_node(fsh_js_carried *c) {
   if (!c) return;
   if (c->data) {
-    if (c->drop) c->drop(c->data);
-    fsh_rt_free(c->data);
+    void *d = c->data;
+    fsh_js_error_drop drop = c->drop;
     c->data = NULL;
+    c->drop = NULL;
+    if (drop) drop(d);
+    fsh_rt_free(d);
   }
   fsh_rt_free(c);
+}
+
+static void fsh_js_prim_clear(JSContext *cx) {
+  if (fsh_js_prim.carried) {
+    fsh_js_carried_drop_node(fsh_js_prim.carried);
+    fsh_js_prim.carried = NULL;
+  }
+  JS_FreeValue(cx, fsh_js_prim.js_val);
+  fsh_js_prim.js_val = JS_UNDEFINED;
 }
 
 // 0, or the token of the thread inside the engine.
@@ -625,19 +637,17 @@ static fsh_js *fsh_js_try_call(JSContext *cx, JSValue f, JSValue me, int64_t arg
     fsh_js_leave();
     return NULL;
   }
-  if (fsh_js_prim.carried) {
-    fsh_js_carried_drop_node(fsh_js_prim.carried);
-    fsh_js_prim.carried = NULL;
-  }
-  JS_FreeValue(cx, fsh_js_prim.js_val);
-  fsh_js_prim = saved_prim;
   JSContext *ran;
   for (int done; (done = JS_ExecutePendingJob(fsh_js_runtime, &ran)) != 0;) {
     if (done < 0) {
       JS_FreeValue(cx, result);
+      fsh_js_prim_clear(cx);
+      fsh_js_prim = saved_prim;
       fsh_js_throw(cx, where);
     }
   }
+  fsh_js_prim_clear(cx);
+  fsh_js_prim = saved_prim;
   fsh_js_leave();
   return fsh_js_box(result);
 }
@@ -821,10 +831,15 @@ fsh_js *fsh_rt_js_new(fsh_js *made, int64_t argc, fsh_js **argv, const char *whe
   }
   JSValue c = JS_DupValue(cx, made->value);
   fsh_js_drop(cx, made);
+  fsh_js_prim_carried saved_prim = fsh_js_prim;
+  fsh_js_prim.js_val = JS_UNDEFINED;
+  fsh_js_prim.carried = NULL;
   JSValue result = JS_CallConstructor(cx, c, (int)argc, args);
   JS_FreeValue(cx, c);
   for (int64_t i = 0; i < argc; i++) JS_FreeValue(cx, args[i]);
   if (args != small) free(args);
+  fsh_js_prim_clear(cx);
+  fsh_js_prim = saved_prim;
   if (JS_IsException(result)) fsh_js_throw(cx, where);
   fsh_js_leave();
   return fsh_js_box(result);
@@ -859,10 +874,15 @@ int64_t fsh_rt_js_count(fsh_js *b) {
 // Runs the jobs JS has queued, as it would once its own call stack emptied; one that throws is
 // dropped, as nothing awaits it.
 static void fsh_js_settle(JSContext *cx) {
+  fsh_js_prim_carried saved_prim = fsh_js_prim;
+  fsh_js_prim.js_val = JS_UNDEFINED;
+  fsh_js_prim.carried = NULL;
   JSContext *ran;
   for (int done; (done = JS_ExecutePendingJob(fsh_js_runtime, &ran)) != 0;) {
     if (done < 0) JS_FreeValue(cx, JS_GetException(ran));
   }
+  fsh_js_prim_clear(cx);
+  fsh_js_prim = saved_prim;
 }
 
 // What a promise's settling runs: it wakes the task awaiting it. Each of the two functions holds
@@ -1067,7 +1087,13 @@ static void fsh_js_carried_finalize(JSRuntime *rt, JSValueConst val) {
 // Attaches a heap-boxed Fish error to the JS exception value so Fish can recover its original type
 // if the exception escapes JS, and the GC finalizer drops it if JS catches and discards it.
 void fsh_rt_js_attach_error(fsh_js *b, const void *tag, void *data, fsh_js_error_drop drop) {
-  if (!b) return;
+  if (!b) {
+    if (data) {
+      if (drop) drop(data);
+      fsh_rt_free(data);
+    }
+    return;
+  }
   fsh_js_carried *c = fsh_rt_alloc(sizeof(fsh_js_carried));
   c->tag = tag;
   c->data = data;
@@ -1197,11 +1223,15 @@ static void fsh_js_end(void) {
   }
   for (fsh_js_carried *c = fsh_js_carried_head; c; c = c->next) {
     if (c->data) {
-      if (c->drop) c->drop(c->data);
-      fsh_rt_free(c->data);
+      void *d = c->data;
+      fsh_js_error_drop drop = c->drop;
       c->data = NULL;
+      c->drop = NULL;
+      if (drop) drop(d);
+      fsh_rt_free(d);
     }
   }
+  fsh_js_prim_clear(cx);
   if (fsh_js_carried_atom != JS_ATOM_NULL) {
     JS_FreeAtom(cx, fsh_js_carried_atom);
     fsh_js_carried_atom = JS_ATOM_NULL;
