@@ -82,7 +82,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { binaryName, directive, environment, noteProblem, programsOf, ran, type Outcome, type Program } from "./harness.fsh";
-import { buildKey, cacheable, cacheRoot, generation, keep, keepTimings, keptBinary, keptBuild, parseShard, readTimings, shardIndices, slowestFirst, type Shard } from "./goldencache.fsh";
+import { buildKey, cacheable, cacheRoot, compilerRuntimeHash, contentHash, generation, irCacheDir, irKey, keep, keepIr, keepTimings, keptBinary, keptBuild, keptIr, parseShard, readTimings, runInputsOf, shardIndices, slowestFirst, type Shard } from "./goldencache.fsh";
 import { caseReplaced, rewritten } from "./goldenupdate.fsh";
 
 // How many errors a build's printed output names.
@@ -189,52 +189,124 @@ function nothing(): Outcome {
   return { failed: false, printed: "", warnings: [], notes: [], stdout: "", stderr: "", exitCode: 0, signal: "", timedOut: false };
 }
 
-async function outcome(fishc: string, tmp: string, p: Program, wine: string, cache: string, release: boolean): Promise<Outcome> {
+// Details needed to record a passing run in the IR-reuse cache once verdict() confirms it passed.
+type PendingIr = {
+  entry: string;
+  irHash: string;
+  rtHash: string;
+  flags: string[];
+  target: string;
+  runInputs: string;
+  buildStderr: string;
+  binary: string;
+};
+
+// What building and running a program gave, and how the cache handled it:
+// 0 = built, 1 = primary cache hit, 2 = IR-reuse hit, -1 = not cached.
+type OutcomeResult = { run: Outcome; cacheKind: i64; pendingIr: PendingIr | undefined };
+
+async function outcome(fishc: string, tmp: string, p: Program, wine: string, cache: string, irCache: string, rtHash: string, irTarget: string, release: boolean): Promise<OutcomeResult> {
   const empty = nothing();
   const buildEnv = environment("NO_COLOR");
   try {
-    let args = [fishc];
+    const parseOnly = p.src.includes("// mode: parse");
     const llvm = p.src.includes("// mode: llvm");
-    const out = p.src.includes("// mode: parse") || llvm ? "" : join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe"));
-    if (p.src.includes("// mode: parse")) args = [fishc, "parse", basename(p.file)];
-    else {
-      args = llvm ? [fishc, "build", basename(p.file), "--emit-llvm"] : [fishc, "build", basename(p.file), "-o", out];
-      if (wine !== "") for (const a of ["--target", "x86_64-w64-windows-gnu", "--sysroot", wine]) args.push(a);
-      if (p.src.includes("// mode: release") || (release && !llvm)) args.push("--release");
-      if (p.src.includes("// mode: overflow-checks")) args.push("--overflow-checks");
-      if (p.src.includes("// mode: abort")) args.push("--panic=abort");
-      if (p.src.includes("// mode: all-errors")) args.push("--all-errors");
+    const out = parseOnly || llvm ? "" : join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe"));
+    let extraFlags: string[] = [];
+    if (!parseOnly) {
+      if (wine !== "") for (const a of ["--target", "x86_64-w64-windows-gnu", "--sysroot", wine]) extraFlags.push(a);
+      if (p.src.includes("// mode: release") || (release && !llvm)) extraFlags.push("--release");
+      if (p.src.includes("// mode: overflow-checks")) extraFlags.push("--overflow-checks");
+      if (p.src.includes("// mode: abort")) extraFlags.push("--panic=abort");
+      if (p.src.includes("// mode: all-errors")) extraFlags.push("--all-errors");
       for (const l of directive(p.src, "link")) {
-        args.push("--link");
-        args.push(l.split(" ")[0]!);
+        extraFlags.push("--link");
+        extraFlags.push(l.split(" ")[0]!);
       }
       for (const f of directive(p.src, "flag")) {
-        args.push("--flag");
-        args.push(f.split(" ")[0]!);
+        extraFlags.push("--flag");
+        extraFlags.push(f.split(" ")[0]!);
       }
     }
+    let args = parseOnly
+      ? [fishc, "parse", basename(p.file)]
+      : llvm
+        ? [fishc, "build", basename(p.file), "--emit-llvm", ...extraFlags]
+        : [fishc, "build", basename(p.file), "-o", out, ...extraFlags];
     const entry = cache === "" || !cacheable(p.src) ? "" : join(cache, buildKey(args.filter((a) => a !== fishc && a !== out), p));
     const hit = entry === "" ? undefined : keptBuild(entry);
     let binary = hit === undefined || out === "" ? out : keptBinary(entry, p);
     const missed = hit === undefined;
     let built = hit ?? empty.clone();
+    let cacheKind: i64 = missed ? 0 : 1;
+    let irEntry = "";
+    let irHash = "";
+    let irFlags: string[] = [];
+    let runIn = "";
     if (missed) {
+      const canIrReuse = irCache !== "" && rtHash !== "" && wine === "" && !parseOnly && !llvm && cacheable(p.src) && directive(p.src, "error").length === 0;
+      if (canIrReuse) {
+        const irArgs = [fishc, "build", basename(p.file), "--emit-llvm", ...extraFlags];
+        const irBuilt = await ran(irArgs, dirname(p.file), buildEnv.clone(), null, 300000);
+        if (irBuilt.exitCode !== 0 || irBuilt.timedOut) {
+          if (entry !== "") keep(entry, irBuilt, "", p);
+          const text = `${irBuilt.stderr}${irBuilt.stdout}`;
+          return {
+            run: {
+              ...empty,
+              failed: true,
+              printed: text === "" ? `fishc exited with ${irBuilt.signal === "" ? String(irBuilt.exitCode) : irBuilt.signal}` : text,
+              exitCode: irBuilt.exitCode,
+              signal: irBuilt.signal,
+              timedOut: irBuilt.timedOut,
+            },
+            cacheKind: 0,
+            pendingIr: undefined,
+          };
+        }
+        irHash = contentHash(irBuilt.stdout);
+        irFlags = ["build", basename(p.file), ...extraFlags];
+        runIn = runInputsOf(p);
+        irEntry = join(irCache, irKey(irBuilt.stdout, rtHash, irFlags, irTarget, runIn));
+        const reused = keptIr(irEntry, irHash, rtHash, irFlags, irTarget, runIn);
+        if (reused !== undefined) {
+          return {
+            run: {
+              failed: false,
+              printed: "",
+              warnings: reportedOf(irBuilt.stderr, "warning"),
+              notes: reportedOf(irBuilt.stderr, "note:"),
+              stdout: reused!.stdout,
+              stderr: reused!.stderr,
+              exitCode: reused!.exitCode,
+              signal: reused!.signal,
+              timedOut: false,
+            },
+            cacheKind: 2,
+            pendingIr: undefined,
+          };
+        }
+      }
       built = await ran(args, dirname(p.file), buildEnv, null, 300000);
       if (entry !== "") binary = keep(entry, built, out, p);
     }
     if (built.exitCode !== 0 || built.timedOut) {
       const text = `${built.stderr}${built.stdout}`;
       return {
-        ...empty,
-        failed: true,
-        printed: text === "" ? `fishc exited with ${built.signal === "" ? String(built.exitCode) : built.signal}` : text,
-        exitCode: built.exitCode,
-        signal: built.signal,
-        timedOut: built.timedOut,
+        run: {
+          ...empty,
+          failed: true,
+          printed: text === "" ? `fishc exited with ${built.signal === "" ? String(built.exitCode) : built.signal}` : text,
+          exitCode: built.exitCode,
+          signal: built.signal,
+          timedOut: built.timedOut,
+        },
+        cacheKind,
+        pendingIr: undefined,
       };
     }
-    if (p.src.includes("// mode: parse")) return empty;
-    if (llvm) return { ...empty, stdout: built.stdout, warnings: reportedOf(built.stderr, "warning"), notes: reportedOf(built.stderr, "note:") };
+    if (parseOnly) return { run: empty, cacheKind, pendingIr: undefined };
+    if (llvm) return { run: { ...empty, stdout: built.stdout, warnings: reportedOf(built.stderr, "warning"), notes: reportedOf(built.stderr, "note:") }, cacheKind, pendingIr: undefined };
     const input = directive(p.src, "stdin");
     let joined = "";
     for (const i of input) joined += JSON.parse<string>(i);
@@ -253,9 +325,13 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string, cac
       if (at > 0) env[e.slice(0, at)] = e.slice(at + 1);
     }
     const run = await ran(cmd, process.cwd(), env, stdin, limit(p) * (wine === "" ? 1 : 3));
-    return { ...run, warnings: reportedOf(built.stderr, "warning"), notes: reportedOf(built.stderr, "note:") };
+    const pendingIr: PendingIr | undefined =
+      irEntry !== "" && !run.timedOut
+        ? { entry: irEntry, irHash, rtHash, flags: irFlags, target: irTarget, runInputs: runIn, buildStderr: built.stderr, binary }
+        : undefined;
+    return { run: { ...run, warnings: reportedOf(built.stderr, "warning"), notes: reportedOf(built.stderr, "note:") }, cacheKind, pendingIr };
   } catch (e) {
-    return { ...empty, failed: true, printed: `the runner failed: ${e.message}` };
+    return { run: { ...empty, failed: true, printed: `the runner failed: ${e.message}` }, cacheKind: -1, pendingIr: undefined };
   }
 }
 
@@ -362,7 +438,7 @@ function outcomeVerdict(p: Ref<Program>, run: Ref<Outcome>): string {
 }
 
 // `stop` is set once a program fails under `--fail-fast`, `started` counts the programs taken.
-type Queue = { programs: Program[]; next: Atomic<i64>; fishc: string; tmp: string; wine: string; cache: string; failFast: boolean; update: boolean; spec: boolean; release: boolean; stop: Atomic<i64>; started: Atomic<i64> };
+type Queue = { programs: Program[]; next: Atomic<i64>; fishc: string; tmp: string; wine: string; cache: string; irCache: string; rtHash: string; irTarget: string; failFast: boolean; update: boolean; spec: boolean; release: boolean; stop: Atomic<i64>; started: Atomic<i64> };
 
 // A program's place in the queue and how long it took, in milliseconds.
 type Timed = { at: i64; ms: f64 };
@@ -370,9 +446,9 @@ type Timed = { at: i64; ms: f64 };
 // A program's text rewritten by `--update`, the lines changed, and why it fails still, or "".
 type Update = { at: i64; src: string; changes: string[]; still: string };
 
-// What a worker saw: the programs that failed, by their place in the queue, each one's time, and
-// under `--update` the programs it rewrote.
-type Seen = { failed: i64[]; times: Timed[]; updates: Update[] };
+// What a worker saw: the programs that failed, by their place in the queue, each one's time,
+// under `--update` the programs it rewrote, and cache hit counts.
+type Seen = { failed: i64[]; times: Timed[]; updates: Update[]; primaryHits: i64; irHits: i64; builtCount: i64 };
 
 // More failures than this are no accident of timing, and running each again alone would take longer
 // than the run did.
@@ -382,14 +458,20 @@ async function worker(q: shared<Queue>): Promise<Seen> {
   let failed: i64[] = [];
   let times: Timed[] = [];
   let updates: Update[] = [];
+  let primaryHits: i64 = 0;
+  let irHits: i64 = 0;
+  let builtCount: i64 = 0;
   while (true) {
-    if (q.stop.load() === 1) return { failed, times, updates };
+    if (q.stop.load() === 1) return { failed, times, updates, primaryHits, irHits, builtCount };
     const i = q.next.add(1);
-    if (i >= (q.programs.length as i64)) return { failed, times, updates };
+    if (i >= (q.programs.length as i64)) return { failed, times, updates, primaryHits, irHits, builtCount };
     q.started.add(1);
     const p = q.programs[i as usize]!.clone();
     const began = performance.now();
-    const seen = await checked(q.fishc, q.tmp, p.clone(), q.wine, q.cache, q.spec, q.release);
+    const seen = await checked(q.fishc, q.tmp, p.clone(), q.wine, q.cache, q.irCache, q.rtHash, q.irTarget, q.spec, q.release);
+    if (seen.cacheKind === 1) primaryHits++;
+    else if (seen.cacheKind === 2) irHits++;
+    else if (seen.cacheKind === 0) builtCount++;
     let why = seen.why;
     times.push({ at: i, ms: performance.now() - began });
     if (why !== "" && q.update && p.problem === "") {
@@ -410,8 +492,8 @@ async function worker(q: shared<Queue>): Promise<Seen> {
   }
 }
 
-// Why a program fails, or "" when it passes, and what its run gave.
-type Checked = { why: string; run: Outcome };
+// Why a program fails, or "" when it passes, what its run gave, and how the cache handled it.
+type Checked = { why: string; run: Outcome; cacheKind: i64 };
 
 // Whether a program uses timers, timeouts, or network servers that can miss a deadline under load.
 function retryable(p: Ref<Program>): boolean {
@@ -425,23 +507,28 @@ function retryable(p: Ref<Program>): boolean {
   );
 }
 
-async function checked(fishc: string, tmp: string, p: Program, wine: string, cache: string, spec: boolean, release: boolean): Promise<Checked> {
-  if (p.problem !== "") return { why: p.problem, run: nothing() };
+async function checked(fishc: string, tmp: string, p: Program, wine: string, cache: string, irCache: string, rtHash: string, irTarget: string, spec: boolean, release: boolean): Promise<Checked> {
+  if (p.problem !== "") return { why: p.problem, run: nothing(), cacheKind: -1 };
   const mode = modeProblem(p.src);
-  if (mode !== "") return { why: mode, run: nothing() };
+  if (mode !== "") return { why: mode, run: nothing(), cacheKind: -1 };
   const timing = timeoutProblem(p.src);
-  if (timing !== "") return { why: timing, run: nothing() };
+  if (timing !== "") return { why: timing, run: nothing(), cacheKind: -1 };
   const os = osProblem(p.src);
-  if (os !== "") return { why: os, run: nothing() };
+  if (os !== "") return { why: os, run: nothing(), cacheKind: -1 };
   const allocs = allocsProblem(p.src);
-  if (allocs !== "") return { why: allocs, run: nothing() };
-  const run = await outcome(fishc, tmp, p.clone(), wine, cache, release);
-  return { why: verdict(p.clone(), run.clone(), spec), run };
+  if (allocs !== "") return { why: allocs, run: nothing(), cacheKind: -1 };
+  const res = await outcome(fishc, tmp, p.clone(), wine, cache, irCache, rtHash, irTarget, release);
+  const why = verdict(p.clone(), res.run.clone(), spec);
+  if (why === "" && res.pendingIr !== undefined && !res.run.timedOut) {
+    const pi = res.pendingIr!;
+    keepIr(pi.entry, pi.irHash, pi.rtHash, pi.flags, pi.target, pi.runInputs, pi.buildStderr, res.run, pi.binary, p);
+  }
+  return { why, run: res.run, cacheKind: res.cacheKind };
 }
 
 // Why a program fails, or "" when it passes.
-async function failure(fishc: string, tmp: string, p: Program, wine: string, cache: string, spec: boolean, release: boolean): Promise<string> {
-  const seen = await checked(fishc, tmp, p, wine, cache, spec, release);
+async function failure(fishc: string, tmp: string, p: Program, wine: string, cache: string, irCache: string, rtHash: string, irTarget: string, spec: boolean, release: boolean): Promise<string> {
+  const seen = await checked(fishc, tmp, p, wine, cache, irCache, rtHash, irTarget, spec, release);
   return seen.why;
 }
 
@@ -573,10 +660,20 @@ async function main(): Promise<void> throws IoError {
       } else {
         // A kept build can't stand in for one when the compiler or clang can't be named; then nothing is kept.
         let cache = "";
+        let irCache = "";
+        let rtHash = "";
+        let irTarget = "";
         if (caching && wine === "") {
           try {
             const clang = await ran(["clang", "--version"], process.cwd(), environment("NO_COLOR"), null, 30000);
-            if (clang.exitCode === 0) cache = generation(fishc, clang.stdout);
+            if (clang.exitCode === 0) {
+              cache = generation(fishc, clang.stdout);
+              rtHash = compilerRuntimeHash(fishc);
+              if (rtHash !== "") {
+                irCache = irCacheDir();
+                irTarget = `${process.platform}-${process.arch}\0${clang.stdout}`;
+              }
+            }
           } catch (_e) {}
         }
         if (programs.length > 1) {
@@ -589,18 +686,24 @@ async function main(): Promise<void> throws IoError {
         }
         const started = performance.now();
         const total = programs.length as i64;
-        const q = shared<Queue>({ programs: programs.clone(), next: new Atomic(0), fishc, tmp, wine, cache, failFast, update, spec, release, stop: new Atomic(0), started: new Atomic(0) });
+        const q = shared<Queue>({ programs: programs.clone(), next: new Atomic(0), fishc, tmp, wine, cache, irCache, rtHash, irTarget, failFast, update, spec, release, stop: new Atomic(0), started: new Atomic(0) });
         let workers: JoinHandle<Seen>[] = [];
         for (let w = 0; w < jobs; w++) workers.push(spawn(worker(q.clone())));
         let again: i64[] = [];
         let times: Timed[] = [];
         let updates: Update[] = [];
+        let primaryHits: i64 = 0;
+        let irHits: i64 = 0;
+        let builtCount: i64 = 0;
         while (workers.length > 0) {
           const w = workers.pop()!;
           const saw = await w;
           for (const i of saw.failed) again.push(i);
           for (const t of saw.times) times.push({ at: t.at, ms: t.ms });
           for (const u of saw.updates) updates.push(u.clone());
+          primaryHits += saw.primaryHits;
+          irHits += saw.irHits;
+          builtCount += saw.builtCount;
         }
         // Only a whole run writes timings; a shard run leaves them untouched so sibling shards
         // sharing the same cache compute the exact same partition.
@@ -624,7 +727,7 @@ async function main(): Promise<void> throws IoError {
           for (const i of again) {
             const p = programs[i as usize]!.clone();
             if (p.problem !== "" || !retryable(p)) continue;
-            const why = await failure(fishc, tmp, p.clone(), wine, cache, spec, release);
+            const why = await failure(fishc, tmp, p.clone(), wine, cache, "", "", "", spec, release);
             if (why === "") {
               failed--;
               second++;
@@ -648,7 +751,8 @@ async function main(): Promise<void> throws IoError {
         const unrun = skipped === 0 ? "" : `, ${skipped} not run`;
         const away = elsewhere.length === 0 ? "" : `, ${elsewhere.length} skipped`;
         const rewrote = update ? `, ${updates.length} updated` : "";
-        console.log(`${total - failed - skipped} pass${seconds}, ${failed} fail${unrun}${away}${rewrote}, ${total + (elsewhere.length as i64)} programs in ${((performance.now() - started) / 1000).toFixed(0)}s`);
+        const cacheNote = cache === "" ? "" : ` (${primaryHits} cached, ${irHits} ir-reused, ${builtCount} built)`;
+        console.log(`${total - failed - skipped} pass${seconds}, ${failed} fail${unrun}${away}${rewrote}, ${total + (elsewhere.length as i64)} programs${cacheNote} in ${((performance.now() - started) / 1000).toFixed(0)}s`);
         if (failed > 0 || ((process.env.CI ?? "") !== "" && second > 0)) exitCode = 1;
       }
     }
