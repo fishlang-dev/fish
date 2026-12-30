@@ -2344,7 +2344,7 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
   list(
     builtinsOf(survey(url)),
     [
-      "url 1 std:url, for fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode false",
+      "url 1 std:url, for parse, parseWithQuery, format, resolve, Url, fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode false",
       "querystring 0 std:querystring, for parse, stringify, escape and unescape false",
     ],
     "the built-ins",
