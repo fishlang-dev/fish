@@ -331,7 +331,7 @@ import {
   pageName,
   type Documented,
 } from "./docs.fsh";
-import { displayFixPath, fixProgram } from "./fix.fsh";
+import { displayFixPath, fixClones, fixProgram } from "./fix.fsh";
 import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import {
   formatReproducer,
@@ -10943,6 +10943,7 @@ async function main(): Promise<void> {
           rev: { type: "string" },
           rust: { type: "boolean" },
           "dry-run": { type: "boolean" },
+          clones: { type: "boolean" },
           dialect: { type: "string" },
           since: { type: "string" },
           "allow-dirty": { type: "boolean" },
@@ -12552,7 +12553,7 @@ async function main(): Promise<void> {
   }
   if (command === "fix") {
     const usage = usageOf("fix");
-    const allowed = new Set(["panic", "dry-run", "check"]);
+    const allowed = new Set(["panic", "dry-run", "check", "clones"]);
     if (
       positionals.length > 2 ||
       flags.some((k) => !allowed.has(k)) ||
@@ -12561,6 +12562,7 @@ async function main(): Promise<void> {
       fail(usage);
     const dryRun = values["dry-run"] === true;
     const checkOnly = values.check === true;
+    const clones = values.clones === true;
     let entry = file;
     let manifest: string | undefined = undefined;
     let projectRoot = "";
@@ -12597,7 +12599,9 @@ async function main(): Promise<void> {
       }
     }
     try {
-      const report = fixProgram(entry!, manifest, projectRoot);
+      const report = clones
+        ? fixClones(entry!, manifest, projectRoot)
+        : fixProgram(entry!, manifest, projectRoot);
       const cwd = process.cwd();
       let writeFailed = false;
       let failedPaths = new Set<string>();
