@@ -18,6 +18,7 @@ import {
   type Free,
   type Hygiene,
   type Quote,
+  type VersionSpec,
 } from "./compilation.fsh";
 import { catalogued, CompileError, noted, placeOf } from "./diag.fsh";
 import { binaryClass, binaryOptions, type BinaryOptions } from "./binary.fsh";
@@ -72,6 +73,7 @@ import {
   cloneFunc,
   cloneStmt,
   cloneStmts,
+  cloneTypeMember,
   cloneTypeNode,
   rebuiltStmts,
 } from "./rebuild.fsh";
@@ -886,6 +888,7 @@ function builtin(d: Ref<Expr>, macros: Ref<Map<string, Func>>): boolean {
     callee.kind === "ident" &&
     (callee.name === "derive" ||
       callee.name === "binary" ||
+      callee.name === "version" ||
       ((callee.name === "c" || callee.name === "durable") &&
         d.kind === "ident") ||
       callee.name === "actor") &&
@@ -931,6 +934,8 @@ function derivedFrom(
   if (named.kind === "ident" && named.name === "actor")
     return actor(compilation, d, exported, pending);
   const callee: Ref<Expr> = at.kind === "call" ? at.callee : at;
+  if (callee.kind === "ident" && callee.name === "version")
+    return versionedType(compilation, d, exported, pending);
   if (callee.kind === "ident" && callee.name === "binary")
     return binaryField(compilation, d, exported, pending);
   if (jsonAttribute(callee) !== undefined)
@@ -1297,6 +1302,221 @@ function binaryField(
     members,
     derives: derivesWith(d.derives, [mark]),
   };
+  if (!exported) return [decl];
+  const start = decl.start;
+  const end = decl.end;
+  return [
+    { id: nextId(compilation.ids), kind: "export", body: decl, start, end },
+  ];
+}
+
+// `@version(n)` or `@version(n, migrateFn)` / `@version(n, { from?: PrevType, migrate: fn })`:
+// marks a type alias, data-only interface, or class as a versioned stored record. The checker
+// verifies the migration chain `1 -> 2 -> ... -> n` and codegen tags JSON with `"__v": n` and
+// upgrades older records on `JSON.parse<T>`.
+/** @throws {CompileError} */
+function versionedType(
+  compilation: Mut<Compilation>,
+  d: Ref<Stmt>,
+  exported: boolean,
+  pending: Ref<Pending>,
+): Stmt[] {
+  const at: Ref<Expr> = pending.decorator;
+  if (
+    pending.where !== "own" ||
+    (d.kind !== "typeAlias" && d.kind !== "interface" && d.kind !== "class")
+  )
+    throw new CompileError(
+      "E1104",
+      "'@version' applies to a type, interface, or class declaration",
+      at.start,
+      at.end,
+    );
+  if (d.typeParams.length > 0)
+    throw new CompileError(
+      "E1104",
+      "'@version' cannot be placed on a generic declaration",
+      at.start,
+      at.end,
+    );
+  if (at.kind !== "call" || at.args.length === 0 || at.args.length > 2)
+    throw new CompileError(
+      "E1104",
+      "'@version' takes a positive integer version number, as in '@version(1)' or '@version(2, migrateFn)'",
+      at.start,
+      at.end,
+    );
+  const arg0: Ref<Expr> = at.args[0]!;
+  if (arg0.kind !== "int" || arg0.value < 1n || arg0.value > 9007199254740991n)
+    throw new CompileError(
+      "E1104",
+      "'@version' requires a positive integer version number (>= 1)",
+      arg0.start,
+      arg0.end,
+    );
+  const version = (Number(arg0.value.toString()) ?? 0.0) as i64;
+  if (version < 1)
+    throw new CompileError(
+      "E1104",
+      "'@version' requires a positive integer version number (>= 1)",
+      arg0.start,
+      arg0.end,
+    );
+  let spec: VersionSpec = {
+    version,
+    start: at.start,
+    end: at.end,
+  };
+  if (version === 1) {
+    if (at.args.length > 1)
+      throw new CompileError(
+        "E1104",
+        "'@version(1)' does not take a migration function; version 1 is the initial version",
+        at.args[1]!.start,
+        at.args[1]!.end,
+      );
+  } else {
+    if (at.args.length < 2)
+      throw new CompileError(
+        "E1104",
+        `'@version(${version})' requires a migration function from version ${version - 1}, as in '@version(${version}, migrateFn)' or '@version(${version}, { from: PrevType, migrate: migrateFn })'`,
+        at.start,
+        at.end,
+      );
+    const arg1: Ref<Expr> = at.args[1]!;
+    if (arg1.kind === "ident") {
+      spec.migrate = arg1.name;
+      spec.migrateStart = arg1.start;
+      spec.migrateEnd = arg1.end;
+    } else if (arg1.kind === "object") {
+      for (const p of arg1.props) {
+        if (p.kind === "shorthand") {
+          if (p.name === "migrate") {
+            spec.migrate = p.name;
+            spec.migrateStart = p.start;
+            spec.migrateEnd = p.end;
+          } else if (p.name === "from") {
+            spec.from = p.name;
+            spec.fromStart = p.start;
+            spec.fromEnd = p.end;
+          } else {
+            throw new CompileError(
+              "E1104",
+              `unknown '@version' option '${p.name}'; expected 'from' or 'migrate'`,
+              p.start,
+              p.end,
+            );
+          }
+        } else if (p.kind === "property" && typeof p.key === "string") {
+          if (p.key === "migrate") {
+            if (p.value.kind !== "ident")
+              throw new CompileError(
+                "E1104",
+                "'@version' 'migrate' option must name a top-level function",
+                p.value.start,
+                p.value.end,
+              );
+            spec.migrate = p.value.name;
+            spec.migrateStart = p.value.start;
+            spec.migrateEnd = p.value.end;
+          } else if (p.key === "from") {
+            if (p.value.kind !== "ident")
+              throw new CompileError(
+                "E1104",
+                "'@version' 'from' option must name the previous version's type",
+                p.value.start,
+                p.value.end,
+              );
+            spec.from = p.value.name;
+            spec.fromStart = p.value.start;
+            spec.fromEnd = p.value.end;
+          } else {
+            throw new CompileError(
+              "E1104",
+              `unknown '@version' option '${p.key}'; expected 'from' or 'migrate'`,
+              p.start,
+              p.end,
+            );
+          }
+        } else {
+          throw new CompileError(
+            "E1104",
+            "'@version' options object only accepts 'from' and 'migrate' properties",
+            p.start,
+            p.end,
+          );
+        }
+      }
+      if (spec.migrate === undefined)
+        throw new CompileError(
+          "E1104",
+          `'@version(${version})' options object must specify a 'migrate' function`,
+          arg1.start,
+          arg1.end,
+        );
+    } else {
+      throw new CompileError(
+        "E1104",
+        "'@version' migration argument must be a function name or '{ from?: PrevType, migrate: fn }'",
+        arg1.start,
+        arg1.end,
+      );
+    }
+  }
+  if (compilation.versionSpecs.has(d.start))
+    throw new CompileError(
+      "E1104",
+      `duplicate '@version' decorator on '${d.name ?? "class"}'`,
+      at.start,
+      at.end,
+    );
+  compilation.versionSpecs.set(d.start, spec);
+  let decl: Stmt;
+  if (d.kind === "interface") {
+    if (
+      d.extends.length > 0 ||
+      d.members.some((m) => m.kind !== "property" || typeof m.name !== "string")
+    )
+      throw new CompileError(
+        "E1104",
+        "'@version' on an interface requires a data-only interface with property fields",
+        at.start,
+        at.end,
+      );
+    const members: TypeMember[] = d.members.map((m) => cloneTypeMember(m));
+    const rest =
+      d.decorators !== undefined ? withoutLast(d.decorators) : [];
+    decl = {
+      id: nextId(compilation.ids),
+      kind: "typeAlias",
+      name: d.name,
+      typeParams: [],
+      type: {
+        id: nextId(compilation.ids),
+        kind: "object",
+        members,
+        start: d.start,
+        end: d.end,
+      },
+      decorators: rest.length > 0 ? rest : undefined,
+      start: d.start,
+      end: d.end,
+    };
+  } else if (d.kind === "typeAlias") {
+    const rest =
+      d.decorators !== undefined ? withoutLast(d.decorators) : [];
+    decl = {
+      ...d,
+      id: nextId(compilation.ids),
+      decorators: rest.length > 0 ? rest : undefined,
+    };
+  } else {
+    decl = {
+      ...d,
+      id: nextId(compilation.ids),
+      decorators: withoutLast(d.decorators),
+    };
+  }
   if (!exported) return [decl];
   const start = decl.start;
   const end = decl.end;

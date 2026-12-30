@@ -181,6 +181,35 @@ export function leftOutOf(name: string, e: Ref<CompileError>): CompileError {
 // `tests`: the program is compiled with its tests, so its test files may import dev-dependencies.
 // `moduleExports`: in a js build, every name the entry file exports, through its re-exports.
 export type SqlSchemaFile = { written: string; path: string; text?: string };
+// A `@version(n)` or `@version(n, migrateFn)` decorator parsed on a type, interface, or class.
+export type VersionSpec = {
+  version: i64;
+  migrate?: string;
+  from?: string;
+  start: usize;
+  end: usize;
+  migrateStart?: usize;
+  migrateEnd?: usize;
+  fromStart?: usize;
+  fromEnd?: usize;
+};
+
+// One verified step in a versioned type's migration chain: reads `type` (version `version`)
+// and upgrades it to version `version + 1` by calling `migrate`.
+export type VersionStep = {
+  version: i64;
+  type: Type;
+  migrate?: InstanceId;
+  migrateTakesRef?: boolean;
+};
+
+// The compile-time-verified version metadata for a versioned stored type (object or class).
+export type VersionInfo = {
+  version: i64;
+  name: string;
+  steps: VersionStep[];
+};
+
 export type Compilation = {
   session: Session;
   ids: Ids;
@@ -194,6 +223,7 @@ export type Compilation = {
   files: SourceFile[];
   rust: RustTables;
   enumInits: [usize, usize, string][];
+  versionSpecs: Map<usize, VersionSpec>;
   fileNames?: Map<usize, Map<string, string>>;
   generated: Generated;
   looked: string[];
@@ -409,6 +439,7 @@ export function newCompilation(session: Session): Compilation {
       classNodes: new NodeMap<ClassNode, RustClass>(),
     },
     enumInits: [],
+    versionSpecs: new Map<usize, VersionSpec>(),
     generated: new Generated(),
     looked: [],
   };
@@ -471,6 +502,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
       b,
       name,
     ]),
+    versionSpecs: new Map<usize, VersionSpec>(),
     fileNames,
     generated: c.generated.copy(),
     looked: [...c.looked],
@@ -585,6 +617,8 @@ export type Tables = {
   session: Session;
   names: Names;
   enumInits: Compilation["enumInits"];
+  versionSpecs: Map<usize, VersionSpec>;
+  versionedTypes: TypeMap<Type, VersionInfo>;
   fileNames?: Compilation["fileNames"];
   published?: Compilation["published"];
   editionWarnings?: Compilation["editionWarnings"];
@@ -1053,6 +1087,7 @@ export function newTables({
   session,
   names,
   enumInits,
+  versionSpecs,
   fileNames,
   published,
   editionWarnings,
@@ -1082,6 +1117,8 @@ export function newTables({
     session,
     names,
     enumInits,
+    versionSpecs,
+    versionedTypes: new TypeMap<Type, VersionInfo>(),
     fileNames,
     published,
     editionWarnings,

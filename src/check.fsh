@@ -36,6 +36,9 @@ import {
   type ModuleValue,
   type Tables,
   type Value,
+  type VersionInfo,
+  type VersionSpec,
+  type VersionStep,
   defaultCheckFloor,
   checkStack,
 } from "./compilation.fsh";
@@ -4618,6 +4621,338 @@ class Checker
     return this.comptimeLiteral(arg);
   }
 
+  private hasReservedVersionField(t: Type): boolean {
+    const r = this.recOf(t);
+    if (r === undefined) return false;
+    if (r.kind === "object") {
+      return this.tables.typing
+        .fieldsAsWritten(t as ObjectType)
+        .some((f) => f.name === "__v");
+    }
+    if (r.kind === "class") {
+      let cur: ClassType | undefined = t as ClassType;
+      while (cur !== undefined) {
+        const cr = this.tables.typing.rec(cur);
+        if (cr.fields.some((f) => f.name === "__v")) return true;
+        cur = cr.base;
+      }
+    }
+    return false;
+  }
+
+  private findVersionMigrateFn(
+    migrateName: string,
+    declStart: usize,
+  ): BodyId | undefined {
+    const declFile = fileIndexAt(this.tables.files, declStart);
+    let fallback: BodyId | undefined = undefined;
+    for (const fid of this.funcs) {
+      const b = this.tables.arenas.bodyOf(fid);
+      if (b.name === migrateName) {
+        if (fileIndexAt(this.tables.files, b.start) === declFile) return fid;
+        if (fallback === undefined) fallback = fid;
+      } else if (
+        b.name.startsWith(`${migrateName}-fsh`) &&
+        fileIndexAt(this.tables.files, b.start) === declFile
+      ) {
+        return fid;
+      }
+    }
+    return fallback;
+  }
+
+  /** @throws {CompileError} */
+  private buildVersionChain(
+    this: Mut<this>,
+    type: Type,
+    byType: Ref<
+      TypeMap<
+        Type,
+        { name: string; spec: VersionSpec; start: usize; end: usize }
+      >
+    >,
+    visiting: Mut<TypeSet<Type>>,
+  ): VersionInfo {
+    const existing = this.tables.versionedTypes.get(type);
+    if (existing !== undefined) return existing;
+    const entry = byType.get(type)!;
+    if (visiting.has(type))
+      throw new CompileError(
+        "E1104",
+        `cyclic '@version' migration chain involving '${entry.name}'`,
+        entry.spec.start,
+        entry.spec.end,
+      );
+    visiting.add(type);
+    const n = entry.spec.version;
+    if (n === 1) {
+      const info: VersionInfo = {
+        version: 1,
+        name: entry.name,
+        steps: [{ version: 1, type }],
+      };
+      this.tables.versionedTypes.set(type, info.clone());
+      visiting.delete(type);
+      return info;
+    }
+    const migrateName = entry.spec.migrate!;
+    const migStart = entry.spec.migrateStart ?? entry.spec.start;
+    const migEnd = entry.spec.migrateEnd ?? entry.spec.end;
+    const bodyId = this.findVersionMigrateFn(migrateName, entry.start);
+    if (bodyId === undefined)
+      throw new CompileError(
+        "E1104",
+        `'@version(${n})' on '${entry.name}': migration '${migrateName}' must be a top-level function`,
+        migStart,
+        migEnd,
+      );
+    const b = cloneSignature(this.tables.arenas.bodyOf(bodyId));
+    const hasExplicitTypeParams =
+      (b.typeParams !== undefined &&
+        b.typeParams.some((p) => !isLifetime(p))) ||
+      b.params.some((p) => p.comptime);
+    if (hasExplicitTypeParams)
+      throw new CompileError(
+        "E1104",
+        `'@version(${n})' on '${entry.name}': migration '${migrateName}' cannot be generic`,
+        migStart,
+        migEnd,
+      );
+    if (b.async === true)
+      throw new CompileError(
+        "E1104",
+        `'@version(${n})' on '${entry.name}': migration '${migrateName}' cannot be async`,
+        migStart,
+        migEnd,
+      );
+    if (b.generator === true)
+      throw new CompileError(
+        "E1104",
+        `'@version(${n})' on '${entry.name}': migration '${migrateName}' cannot be a generator`,
+        migStart,
+        migEnd,
+      );
+    if (b.throws !== undefined)
+      throw new CompileError(
+        "E1104",
+        `'@version(${n})' on '${entry.name}': migration '${migrateName}' cannot throw`,
+        migStart,
+        migEnd,
+      );
+    if (b.params.length !== 1 || b.params[0]!.type === undefined)
+      throw new CompileError(
+        "E1104",
+        `'@version(${n})' on '${entry.name}': migration '${migrateName}' must take exactly 1 typed parameter`,
+        migStart,
+        migEnd,
+      );
+    if (b.returnType === undefined)
+      throw new CompileError(
+        "E1104",
+        `'@version(${n})' on '${entry.name}': migration '${migrateName}' must declare return type '${entry.name}'`,
+        migStart,
+        migEnd,
+      );
+    const paramType = this.resolveType(b.params[0]!.type!.clone());
+    const retType = this.resolveType(b.returnType!.clone());
+    if (retType !== type)
+      throw new CompileError(
+        "E1104",
+        `'@version(${n})' on '${entry.name}': migration '${migrateName}' must return '${entry.name}', not '${this.tables.typing.show(retType)}'`,
+        b.returnType!.start,
+        b.returnType!.end,
+      );
+    const pr = this.recOf(paramType);
+    let takesRef = false;
+    let prevType: Type = paramType;
+    if (pr?.kind === "ref") {
+      if (pr.mutable)
+        throw new CompileError(
+          "E1104",
+          `'@version(${n})' on '${entry.name}': migration '${migrateName}' parameter cannot be 'Mut<...>'`,
+          b.params[0]!.start,
+          b.params[0]!.end,
+        );
+      takesRef = true;
+      prevType = pr.to;
+    }
+    if (entry.spec.from !== undefined) {
+      const fromStart = entry.spec.fromStart ?? entry.spec.start;
+      const fromEnd = entry.spec.fromEnd ?? entry.spec.end;
+      const fromRefId = nextId(this.tables.ids);
+      const fromType = this.resolveType({
+        id: fromRefId,
+        kind: "ref",
+        name: entry.spec.from!.clone(),
+        args: [],
+        start: fromStart,
+        end: fromEnd,
+      });
+      if (prevType !== fromType)
+        throw new CompileError(
+          "E1104",
+          `'@version(${n})' on '${entry.name}': migration '${migrateName}' parameter type '${this.tables.typing.show(prevType)}' does not match 'from' type '${entry.spec.from}'`,
+          fromStart,
+          fromEnd,
+        );
+    }
+    const prevEntry = byType.get(prevType);
+    if (prevEntry === undefined)
+      throw new CompileError(
+        "E1104",
+        `'@version(${n})' on '${entry.name}': migration '${migrateName}' parameter type '${this.tables.typing.show(prevType)}' must be annotated with '@version(${n - 1})'`,
+        migStart,
+        migEnd,
+      );
+    if (prevEntry.spec.version !== n - 1)
+      throw new CompileError(
+        "E1104",
+        `'@version(${n})' on '${entry.name}': expected migration from version ${n - 1}, but '${prevEntry.name}' is version ${prevEntry.spec.version}`,
+        entry.spec.start,
+        entry.spec.end,
+      );
+    const prevInfo = this.buildVersionChain(prevType, byType, visiting);
+    const implicit = [...this.instancing().implicitOf(bodyId).entries()];
+    let migInstanceId: InstanceId;
+    if (implicit.length === 0) {
+      migInstanceId = this.definition(bodyId);
+    } else {
+      let bindings = new Map<string, Type>();
+      for (const [i, bound] of implicit) {
+        bindings.set(`#${i}`, this.tables.typing.heldArgument(bound));
+      }
+      const made = this.instancing().instanceOf(b, bindings);
+      migInstanceId = made.id;
+      try {
+        this.checkBody(migInstanceId);
+      } catch (e) {
+        if (e instanceof CompileError && e.code === "E0602")
+          throw new CompileError(
+            "E1104",
+            `'@version(${n})' on '${entry.name}': migration '${migrateName}' cannot throw`,
+            migStart,
+            migEnd,
+          );
+        throw e;
+      }
+    }
+    let steps: VersionStep[] = prevInfo.steps.map((s) => ({ ...s }));
+    const lastIdx = (steps.length - 1) as usize;
+    steps[lastIdx] = {
+      ...steps[lastIdx]!,
+      migrate: migInstanceId,
+      migrateTakesRef: takesRef,
+    };
+    steps.push({ version: n, type });
+    const info: VersionInfo = { version: n, name: entry.name, steps };
+    this.tables.versionedTypes.set(type, info.clone());
+    visiting.delete(type);
+    return info;
+  }
+
+  // Verifies every `@version(n)` type and its `1 -> 2 -> ... -> n` migration chain, recording
+  // the resolved `VersionInfo` in `tables.versionedTypes` for JSON codegen.
+  /** @throws {CompileError} */
+  private checkVersionedTypes(this: Mut<this>): void {
+    if (this.tables.versionSpecs.size === 0) return;
+    let byType = new TypeMap<
+      Type,
+      { name: string; spec: VersionSpec; start: usize; end: usize }
+    >();
+    let orderedTypes: Type[] = [];
+    let aliasWork: {
+      name: string;
+      spec: VersionSpec;
+      start: usize;
+      end: usize;
+    }[] = [];
+    for (const [name, alias] of this.decls.aliases) {
+      const spec = this.tables.versionSpecs.get(alias.start);
+      if (spec === undefined) continue;
+      aliasWork.push({
+        name,
+        spec: { ...spec },
+        start: alias.start,
+        end: alias.end,
+      });
+    }
+    for (const item of aliasWork) {
+      const aliasRefId = nextId(this.tables.ids);
+      const t = this.resolver().resolveType({
+        id: aliasRefId,
+        kind: "ref",
+        name: item.name,
+        args: [],
+        start: item.start,
+        end: item.end,
+      });
+      if (this.hasReservedVersionField(t))
+        throw new CompileError(
+          "E1104",
+          `versioned type '${item.name}' cannot declare a field named '__v' (reserved for the version tag)`,
+          item.start,
+          item.end,
+        );
+      byType.set(t, item.clone());
+      orderedTypes.push(t);
+    }
+    for (const [name, cid] of this.classes) {
+      const node = this.tables.arenas.classNodeOf(cid);
+      const spec = this.tables.versionSpecs.get(node.start);
+      if (spec === undefined) continue;
+      if (node.derives === undefined || !node.derives.includes("Json"))
+        throw new CompileError(
+          "E1104",
+          `'@version' on class '${name}' requires '@derive(Json)'`,
+          spec.start,
+          spec.end,
+        );
+      const t = this.tables.arenas.classOf(cid).type;
+      if (this.hasReservedVersionField(t))
+        throw new CompileError(
+          "E1104",
+          `versioned type '${name}' cannot declare a field named '__v' (reserved for the version tag)`,
+          node.start,
+          node.end,
+        );
+      byType.set(t, {
+        name,
+        spec: { ...spec },
+        start: node.start,
+        end: node.end,
+      });
+      orderedTypes.push(t);
+    }
+    let visiting = new TypeSet<Type>();
+    for (const t of orderedTypes) this.buildVersionChain(t, byType, visiting);
+  }
+
+  // Ensures no versioned migration function inferred a `throws` clause while its body was checked.
+  /** @throws {CompileError} */
+  private verifyVersionedMigrations(this: Mut<this>): void {
+    if (this.tables.versionedTypes.size === 0) return;
+    for (const info of this.tables.versionedTypes.values()) {
+      for (const step of info.steps) {
+        if (step.migrate === undefined) continue;
+        const inst = this.tables.arenas.instanceOf(step.migrate);
+        const b = bodyOf(this.tables.arenas, inst);
+        const threwInBody =
+          inst.throws !== undefined ||
+          this.errors.some(
+            (e) => e.code === "E0602" && e.start >= b.start && e.end <= b.end,
+          );
+        if (threwInBody) {
+          throw new CompileError(
+            "E1104",
+            `'@version(${info.version})' on '${info.name}': migration '${b.name}' cannot throw`,
+            b.start,
+            b.end,
+          );
+        }
+      }
+    }
+  }
+
   /** @throws {CompileError} */
   run(this: Mut<this>): { instances: InstanceId[]; warnings: CompileError[] } {
     for (const c of [...this.classes.values()])
@@ -4672,6 +5007,7 @@ class Checker
       }
     }
     this.inferBorrows();
+    this.checkVersionedTypes();
     if (this.tables.session.plain === true) this.dropWritten();
     for (const id of [...this.funcs]) {
       const reported = this.errors.length;
@@ -4769,6 +5105,7 @@ class Checker
     }
     if (this.errors.length === 0) this.moduleValues();
     this.drain();
+    this.verifyVersionedMigrations();
     if (this.tables.moduleValues.length > 0) this.handedMembers();
     stopAfter(this.tables.session, "moves");
     // What follows reads every body's results.

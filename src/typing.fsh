@@ -159,6 +159,7 @@ export type ObjectRecord = {
   required?: usize;
   rest?: Type;
   shape?: ObjectType;
+  version?: string;
 };
 export type ObjectType = Brand<usize, "object">;
 
@@ -8357,6 +8358,7 @@ export class Typing {
     fields: Field[],
     declared = false,
     frozen = false,
+    version?: string,
   ): ObjectType {
     const sorted = fields.toSorted((a, b) =>
       a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
@@ -8368,7 +8370,11 @@ export class Typing {
           `${f.readonly === true ? "readonly " : ""}${JSON.stringify(f.name)}${f.optional !== undefined ? `?${f.optional}` : ""}:${this.part(f.type)}`,
       )
       .join(",");
-    const key = frozen ? `frozen ${body}` : body;
+    const baseKey = frozen ? `frozen ${body}` : body;
+    const key =
+      version !== undefined
+        ? `version ${JSON.stringify(version)} ${baseKey}`
+        : baseKey;
     let t = this.interned.get(key);
     if (t === undefined) {
       // Its fields are its own, so no other type holds one of them.
@@ -8377,6 +8383,7 @@ export class Typing {
         fields: sorted.map((f) => ({ ...f })),
       };
       if (frozen) rec.readonly = true;
+      if (version !== undefined) rec.version = version;
       t = this.made<ObjectType>(rec, key, true);
       this.interned.set(key, t);
     }
@@ -8397,6 +8404,26 @@ export class Typing {
     }
     if (declared) this.orderLocked.add(t);
     return t;
+  }
+
+  // An object type carrying a `@version` identity distinct from unversioned objects of the same
+  // shape, preserving its declared field order and readonly flag while lowering to the plain shape.
+  versionedObject(
+    this: Mut<this>,
+    t: ObjectType,
+    version: string,
+  ): ObjectType {
+    const r = this.rec(t);
+    const ordered = this.inDeclaredOrder(
+      t,
+      r.fields.map((f) => ({ ...f })),
+    );
+    return this.objectType(
+      ordered,
+      this.orderLocked.has(t),
+      r.readonly === true,
+      version,
+    );
   }
 
   // The order an object type's fields were declared in, where it isn't sorted by name as the
@@ -9839,9 +9866,14 @@ export class Typing {
         ];
       return `${this.readonlyTuple(t as ObjectType) ? "readonly " : ""}[${[...elems, ...restPart].join(", ")}]`;
     }
-    if (r.fields.length === 0) return r.readonly === true ? "Readonly<{}>" : "{}";
+    const prefix =
+      this.describing.get() && r.version !== undefined
+        ? `@version(${r.version}) `
+        : "";
+    if (r.fields.length === 0)
+      return `${prefix}${r.readonly === true ? "Readonly<{}>" : "{}"}`;
     const name = (n: string) => (plainName(n) ? n : JSON.stringify(n));
-    return `{ ${r.fields
+    return `${prefix}{ ${r.fields
       .map((f) => {
         const shown =
           f.optional === "added"

@@ -1326,6 +1326,92 @@ int32_t fsh_rt_json_end(fsh_json_in *r) {
   return fsh_json_error(r, message);
 }
 
+// Peeks the top-level "__v" integer field of the JSON object at r->at without advancing r.
+// Returns >= 1 when "__v" is a positive integer, 0 when the object has no "__v" field,
+// -1 when the value is not a JSON object or has a syntax error, and -2 when "__v" is present
+// but not a positive integer.
+int64_t fsh_rt_json_peek_version(fsh_json_in *r) {
+  int64_t mark[3];
+  int64_t saved_lost = r->lost;
+  fsh_rt_json_save(r, mark);
+  if (fsh_rt_json_peek(r) != '{') {
+    fsh_rt_json_restore(r, mark);
+    r->lost = saved_lost;
+    return -1;
+  }
+  char *saved_err = r->error;
+  int64_t saved_err_at = r->error_at;
+  int32_t saved_weak = r->weak;
+  int32_t saved_settled = r->settled;
+  r->error = NULL;
+  r->error_at = -1;
+  r->weak = 0;
+  r->settled = 0;
+  r->quiet++;
+  int64_t found = 0;
+  if (!fsh_rt_json_open(r, '{', "object")) {
+    found = -1;
+  } else {
+    int32_t first = 1;
+    for (;;) {
+      int32_t more = fsh_rt_json_more(r, '}', first);
+      first = 0;
+      if (more < 0) {
+        found = -1;
+        break;
+      }
+      if (more == 0) break;
+      fsh_str *key = NULL;
+      if (!fsh_rt_json_key(r, &key)) {
+        found = -1;
+        break;
+      }
+      int32_t is_ver = fsh_rt_json_same(key, "__v", 3);
+      fsh_rt_str_release(key);
+      if (is_ver) {
+        int64_t val_mark[3];
+        fsh_rt_json_save(r, val_mark);
+        __int128 val = 0;
+        if (!fsh_rt_json_int(r, &val, 64, 1, "version") || val < 1) {
+          found = -2;
+          fsh_rt_json_restore(r, val_mark);
+          if (!fsh_rt_json_skip(r)) {
+            found = -1;
+            break;
+          }
+        } else if (found != -2) {
+          found = (int64_t)val;
+        }
+        continue;
+      }
+      if (!fsh_rt_json_skip(r)) {
+        found = -1;
+        break;
+      }
+    }
+  }
+  r->quiet--;
+  fsh_json_unsaid(r->error);
+  r->error = saved_err;
+  r->error_at = saved_err_at;
+  r->weak = saved_weak;
+  r->settled = saved_settled;
+  fsh_rt_json_restore(r, mark);
+  r->lost = saved_lost;
+  return found;
+}
+
+int32_t fsh_rt_json_version_error(fsh_json_in *r, int64_t found, int64_t expected) {
+  if (r->quiet) return 0;
+  char *message = fsh_json_message(128);
+  if (found == -2) {
+    snprintf(message, 128, "Invalid version tag '__v': expected a positive integer");
+  } else {
+    snprintf(message, 128, "Unsupported record version %lld (expected at most %lld)", (long long)found, (long long)expected);
+  }
+  return fsh_json_error(r, message);
+}
+
 // The os module, over libc. Each string is written to a buffer of the calling thread's,
 // which the Fish side copies at once.
 static __thread char fsh_os_text[4096];

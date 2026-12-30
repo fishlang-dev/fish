@@ -1,4 +1,5 @@
 import type { Expr } from "./parser.fsh";
+import type { VersionInfo } from "./compilation.fsh";
 import { ARRAY, DYN, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -1606,16 +1607,29 @@ export class Rendering<H extends CodegenHost> {
       return this.readFixed(r, t as Exclude<Type, string> as FixedType);
     if (c.kind === "object" && this.host.tables.typing.isTuple(t))
       return this.readTuple(r, t as Exclude<Type, string> as ObjectType);
+    const ver = this.host.tables.versionedTypes.get(t);
+    if (ver !== undefined)
+      return this.readVersioned(r, t as Exclude<Type, string>, ver);
+    return this.readRawObject(r, t as Exclude<Type, string>);
+  }
+
+  // Reads an object or class's own fields directly without version dispatch.
+  readRawObject(
+    this: Mut<this>,
+    r: string,
+    t: Exclude<Type, string>,
+  ): string {
+    const c = this.host.tables.typing.rec(t);
     let fields: JsonField[] = [];
     if (c.kind === "class")
       fields = this.host.jsonFields(
-        t as Exclude<Type, string> as ClassType,
+        t as ClassType,
         true,
         true,
       );
     else {
       const written = this.host.tables.typing.fieldsAsWritten(
-        t as Exclude<Type, string> as ObjectType,
+        t as ObjectType,
       );
       for (let i: usize = 0; i < written.length; i++)
         fields.push({
@@ -1625,7 +1639,100 @@ export class Rendering<H extends CodegenHost> {
           omit: written[i]!.optional !== undefined,
         });
     }
-    return this.readObject(r, t as Exclude<Type, string>, fields);
+    return this.readObject(r, t, fields);
+  }
+
+  // Reads a `@version(n)` object or class: peeks `"__v"` (defaulting to 1 if absent), rejects
+  // invalid or future versions, and upgrades older versions through the compile-time-verified
+  // `migrate` chain `v -> v+1 -> ... -> n`.
+  readVersioned(
+    this: Mut<this>,
+    r: string,
+    t: Exclude<Type, string>,
+    ver: VersionInfo,
+  ): string {
+    const targetLow = this.host.tables.typing.lower(t);
+    const targetLlvm = this.host.llvm(targetLow);
+    const resultSlot = this.host.alloca(targetLlvm);
+    const got = this.host.temp();
+    this.host.emit(`${got} = call i64 @fsh_rt_json_peek_version(ptr ${r})`);
+    const [notObj, checkBounds, fallback, errBlock, dispatch, done] = [
+      this.host.temp(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
+    this.host.emit(`${notObj} = icmp eq i64 ${got}, -1`);
+    this.host.emit(`br i1 ${notObj}, label %${fallback}, label %${checkBounds}`);
+    this.host.startBlock(fallback);
+    const rawFallback = this.readRawObject(r, t);
+    this.host.emit(`store ${targetLlvm} ${rawFallback}, ptr ${resultSlot}`);
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(checkBounds);
+    const [isInvalid, isTooNew, isBad] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(`${isInvalid} = icmp eq i64 ${got}, -2`);
+    this.host.emit(`${isTooNew} = icmp sgt i64 ${got}, ${ver.version}`);
+    this.host.emit(`${isBad} = or i1 ${isInvalid}, ${isTooNew}`);
+    this.host.emit(`br i1 ${isBad}, label %${errBlock}, label %${dispatch}`);
+    this.host.startBlock(errBlock);
+    const ignored = this.host.temp();
+    this.host.emit(
+      `${ignored} = call i32 @fsh_rt_json_version_error(ptr ${r}, i64 ${got}, i64 ${ver.version})`,
+    );
+    this.host.emit("ret i1 false");
+    this.host.startBlock(dispatch);
+    const [isZero, eff] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${isZero} = icmp eq i64 ${got}, 0`);
+    this.host.emit(`${eff} = select i1 ${isZero}, i64 1, i64 ${got}`);
+    let caseLabels: string[] = [];
+    for (let k: usize = 0; k < ver.steps.length; k++)
+      caseLabels.push(this.host.label());
+    let cases = "";
+    for (let k: usize = 0; k < ver.steps.length; k++)
+      cases += ` i64 ${ver.steps[k]!.version}, label %${caseLabels[k]!}`;
+    this.host.emit(`switch i64 ${eff}, label %${errBlock} [${cases} ]`);
+    for (let k: usize = 0; k < ver.steps.length; k++) {
+      this.host.startBlock(caseLabels[k]!);
+      const stepType = ver.steps[k]!.type as Exclude<Type, string>;
+      let curVal = this.readRawObject(r, stepType);
+      for (let s: usize = k; s + 1 < ver.steps.length; s++) {
+        const curType = ver.steps[s]!.type;
+        const curMig = ver.steps[s]!.migrate!;
+        const curTakesRef = ver.steps[s]!.migrateTakesRef === true;
+        const nextType = ver.steps[s + 1]!.type;
+        const curLow = this.host.tables.typing.lower(curType);
+        const curLlvm = this.host.llvm(curLow);
+        const nextLow = this.host.tables.typing.lower(nextType);
+        const nextLlvm = this.host.llvm(nextLow);
+        const fnSym = this.host.valueSymbol(curMig);
+        const nextVal = this.host.temp();
+        if (curTakesRef) {
+          const refSlot = this.host.alloca(curLlvm);
+          this.host.emit(`store ${curLlvm} ${curVal}, ptr ${refSlot}`);
+          this.host.emit(
+            `${nextVal} = call ${nextLlvm} ${fnSym}(ptr ${refSlot})`,
+          );
+          this.dropRead(curVal, curType);
+        } else {
+          this.host.emit(
+            `${nextVal} = call ${nextLlvm} ${fnSym}(${curLlvm} ${curVal})`,
+          );
+        }
+        curVal = nextVal;
+      }
+      this.host.emit(`store ${targetLlvm} ${curVal}, ptr ${resultSlot}`);
+      this.host.emit(`br label %${done}`);
+    }
+    this.host.startBlock(done);
+    const out = this.host.temp();
+    this.host.emit(`${out} = load ${targetLlvm}, ptr ${resultSlot}`);
+    return out;
   }
 
   // A missing field's `@json.default`, read from its JSON text as the field's type, which the
@@ -2896,6 +3003,7 @@ function readsAsWritten(
   else if (r.kind === "class")
     parts = r.generic !== undefined ? r.generic.args.slice() : [];
   else if (r.kind === "object" && r.match !== true) {
+    if (r.version !== undefined) return true;
     const fields = typing.fieldsAsWritten(t as ObjectType);
     if (fields.some((f) => f.optional !== undefined)) return true;
     parts = fields.map((f) => f.type);
