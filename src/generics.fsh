@@ -2267,6 +2267,10 @@ export class Instancing<H extends InstancingHost> {
       const given = scope.get(name);
       if (given !== undefined && given !== held) decided.set(held, given);
     }
+    for (const [name, held] of this.explicitPlaceholders(f.bodyId)) {
+      const given = scope.get(name);
+      if (given !== undefined && given !== held) decided.set(held, given);
+    }
     let out: Type[] = [];
     for (let i: usize = 0; i < f.params.length; i++) {
       const given = scope.get(`#${i}`);
@@ -2342,19 +2346,15 @@ export class Instancing<H extends InstancingHost> {
       ...typeParamsOf(f).map((p) => p.name),
       ...[...this.implicitOf(f.bodyId).keys()].map((i) => `#${i}`),
     ];
-    // A function-typed parameter of a class's member is seen in terms of the class's parameters
-    // as this body holds them, even while the parameter itself is still open.
+    // An implicit parameter of a class's member is seen in terms of the class's and method's
+    // parameters as this body holds them, even while some parameters are still open.
     if (!this.known(bindings, names)) {
       if (outerCount === 0) return merged(bindings, undefined);
       // A generic method's own parameters are open here too, offering their bounds.
       for (const [name, t] of this.explicitPlaceholders(f.bodyId))
         if (!scope.has(name)) scope.set(name, bindings.get(name) ?? t);
       for (const [i, bound] of this.implicitOf(f.bodyId)) {
-        if (
-          this.host.tables.typing.kindOf(bound) !== "function" ||
-          !bindings.has(`#${i}`)
-        )
-          continue;
+        if (!bindings.has(`#${i}`)) continue;
         const shown = this.host.tables.typing.show(bound);
         const same = this.sameParams(
           f.bodyId,
