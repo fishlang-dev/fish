@@ -10,6 +10,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "std:fs";
 import { join } from "std:path";
@@ -267,6 +268,39 @@ test(
       assert(b1.code !== 0 && !b1.hit, "failing build 1");
       assert(b2.code !== 0 && !b2.hit, "failing build 2 is not cached");
       assert(readCount(counter) === 4, `expected 4, got ${readCount(counter)}`);
+
+      // Directory containing a POSIX FIFO: must not hang and must be marked non-cacheable.
+      const fifoDir = join(work, "with-fifo");
+      mkdir(fifoDir);
+      const fifoFile = join(fifoDir, "main.fsh");
+      write(fifoFile, `function main() {\n  console.log("fifo ok");\n}\n`);
+      const mk = spawnSync("mkfifo", [join(fifoDir, "pipe")]);
+      assert(mk.status === 0, "mkfifo failed");
+      const fRes = cachedBuild(fifoFile, {
+        fishc: wrapper,
+        out: join(work, "fifo-bin"),
+      });
+      assert(fRes.code === 0, `fifo dir build failed: ${fRes.err}`);
+      assert(!fRes.cacheable && !fRes.hit, "directory with FIFO is not cacheable");
+      same(text(spawnSync(fRes.binary, []).stdout), "fifo ok\n", "fifo output");
+
+      // Directory containing a symlink: must be marked non-cacheable without following it.
+      const linkDir = join(work, "with-link");
+      mkdir(linkDir);
+      const linkFile = join(linkDir, "main.fsh");
+      write(linkFile, `function main() {\n  console.log("link ok");\n}\n`);
+      try {
+        symlinkSync(metaFile, join(linkDir, "ext.fsh"));
+      } catch (e) {
+        assert(false, `can't create symlink: ${e.message}`);
+      }
+      const lRes = cachedBuild(linkFile, {
+        fishc: wrapper,
+        out: join(work, "link-bin"),
+      });
+      assert(lRes.code === 0, `symlink dir build failed: ${lRes.err}`);
+      assert(!lRes.cacheable && !lRes.hit, "directory with symlink is not cacheable");
+      same(text(spawnSync(lRes.binary, []).stdout), "link ok\n", "link output");
     } finally {
       cleanupWrapperGen(wrapper);
       removed(work);

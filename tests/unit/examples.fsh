@@ -16,9 +16,12 @@ import {
 
 const SMOKED = ["greeter", "hello", "search", "wordcount"];
 
-// Builds the example `name` through the shared unit cache, failing the test on any output.
-function built(name: string): string {
-  const run = cachedBuild(join(root(), "examples", name), { name });
+// Builds the example `name` into `dir` through the shared unit cache, failing the test on any output.
+function built(name: string, dir: string): string {
+  const run = cachedBuild(join(root(), "examples", name), {
+    name,
+    out: join(dir, name),
+  });
   ran(
     { code: run.code, out: run.out, err: run.err },
     0,
@@ -60,10 +63,10 @@ test(
   "the hello, wordcount and search examples build and run",
   () => {
     const dir = scratch("fish-examples-");
-    ran(exec(built("hello"), []), 0, "Hello from Fish!\n", "", "hello");
+    ran(exec(built("hello", dir), []), 0, "Hello from Fish!\n", "", "hello");
     ran(
       exec(
-        built("wordcount"),
+        built("wordcount", dir),
         [],
         "the cat and the hat\nThe end, the END.\n",
       ),
@@ -72,7 +75,7 @@ test(
       "",
       "wordcount",
     );
-    const search = built("search");
+    const search = built("search", dir);
     try {
       writeFileSync(join(dir, "t.txt"), "alpha\nbeta fish\nfish gamma\n");
     } catch (e) {
@@ -141,7 +144,7 @@ test(
   "the greeter example serves a greeting and a health check",
   async () => {
     const dir = scratch("fish-examples-");
-    const greeter = built("greeter");
+    const greeter = built("greeter", dir);
     const err = join(dir, "greeter.err");
     let child: ChildProcess | null = null;
     try {

@@ -7,6 +7,7 @@ import { spawnSync } from "std:child_process";
 import {
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -90,16 +91,19 @@ function cacheableFlags(flags: Ref<string[]>): boolean {
   return true;
 }
 
-// Whether every file under `dir` avoids escaping paths (`../`) and `import.meta`.
+// Whether every file under `dir` is a regular file or directory avoiding escaping paths (`../`)
+// and `import.meta`. Non-regular entries (FIFOs, sockets, symlinks, device nodes) return false
+// without opening them so `readFileSync` never blocks or follows external links.
 function directoryCacheable(dir: string): boolean {
   try {
     const decoder = new TextDecoder();
     const names = readdirSync(dir);
     for (const name of names) {
       const full = join(dir, name);
-      if (statSync(full).isDirectory()) {
+      const st = lstatSync(full);
+      if (st.isDirectory()) {
         if (!directoryCacheable(full)) return false;
-      } else {
+      } else if (st.isFile()) {
         const text = decoder.decode(readFileSync(full));
         if (
           text.includes('"../') ||
@@ -108,6 +112,8 @@ function directoryCacheable(dir: string): boolean {
         ) {
           return false;
         }
+      } else {
+        return false;
       }
     }
     return true;
