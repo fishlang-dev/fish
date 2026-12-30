@@ -488,11 +488,14 @@ import {
   entries,
   evalProgram,
   isMain,
+  mergeTop,
   program,
   REPL_VALUE,
   richCode,
+  savedProgram,
   shown,
   thrownBy,
+  typeExpression,
   without,
   type Entry,
   type ReplState,
@@ -7151,6 +7154,87 @@ function replKept(
   return true;
 }
 
+// Loads a `.fsh` file into `state` atomically: parses it, skips its `main`, validates its
+// top-level declarations (and pure top-level constants) together so forward references and mutual
+// recursion work, then runs any remaining statements against a trial copy of `state`. Only when
+// every entry succeeds is `state` updated.
+function replLoad(
+  repl: Mut<Repl>,
+  state: Mut<ReplState>,
+  argument: string,
+): void {
+  let text = "";
+  try {
+    text = readFileSync(argument, "utf8");
+    const list = entries(text).filter((e) => !isMain(e));
+    let decls: Entry[] = [];
+    let topConsts: Entry[] = [];
+    let rest: Entry[] = [];
+    for (const e of list) {
+      if (e.kind === "declaration") decls.push(e.clone());
+      else if (
+        e.kind === "binding" &&
+        e.constant &&
+        !e.awaits &&
+        e.names.length > 0
+      )
+        topConsts.push(e.clone());
+      else rest.push(e.clone());
+    }
+    let trial: ReplState = {
+      top: [...state.top],
+      bindings: [...state.bindings],
+      awaits: state.awaits,
+      throws: [...state.throws],
+    };
+    let constsAtTop = false;
+    if (topConsts.length > 0) {
+      let combined: Entry[] = [];
+      for (const d of decls) combined.push(d.clone());
+      for (const c of topConsts) combined.push(c.clone());
+      let candidate = mergeTop(trial, combined);
+      let constNames: string[] = [];
+      for (const c of topConsts)
+        for (const n of c.names) constNames.push(n);
+      try {
+        writeFileSync(
+          repl.file,
+          program(candidate, "", "", true, false).source,
+        );
+        replComputed(
+          sessionWith(repl.locked, repl.timed, repl.checking),
+          repl.file,
+          constNames,
+        );
+        trial = candidate;
+        constsAtTop = true;
+      } catch (_e) {}
+    }
+    if (!constsAtTop) {
+      if (decls.length > 0) {
+        trial = mergeTop(trial, decls);
+        if (replTried(repl, trial, "", "", "", "", false, false) !== "done")
+          return;
+      }
+      for (const e of list)
+        if (e.kind !== "declaration" && !replEntry(repl, trial, e)) return;
+    } else {
+      for (const e of rest) if (!replEntry(repl, trial, e)) return;
+    }
+    state.top = trial.top;
+    state.bindings = trial.bindings;
+    state.awaits = trial.awaits;
+    state.throws = trial.throws;
+  } catch (e) {
+    replWarn(
+      repl,
+      e instanceof CompileError
+        ? painted(e, argument, text)
+        : (e as { message: string }).message,
+    );
+  }
+}
+
 // Answers one of the repl's own commands.
 function replCommand(
   repl: Mut<Repl>,
@@ -7187,44 +7271,47 @@ function replCommand(
   }
   if (name === "save") {
     try {
-      writeFileSync(
-        argument,
-        program(state, "", "", true, state.awaits).source,
-      );
+      writeFileSync(argument, savedProgram(state));
     } catch (e) {
       replWarn(repl, (e as { message: string }).message);
     }
     return;
   }
-  let text = argument;
+  if (name === "load") {
+    replLoad(repl, state, argument);
+    return;
+  }
   try {
-    if (name === "load") text = readFileSync(argument, "utf8");
-    const list = entries(text);
-    if (name === "load") {
-      for (const entry of list)
-        if (!isMain(entry) && !replEntry(repl, state, entry)) return;
-    } else if (list.length !== 1 || list[0]!.kind !== "expression")
+    const expr = typeExpression(argument);
+    if (expr === undefined) {
       replWarn(repl, ".type takes one expression");
-    else {
-      // A `let`, so the type widens as a binding's would.
-      const shownType = replTried(
-        repl,
-        state,
-        "",
-        `let ${REPL_VALUE} = `,
-        list[0]!.text,
-        ";",
-        list[0]!.awaits,
-        false,
-        "type",
-      );
-      if (shownType === "void") replSay(repl, "void");
+      return;
     }
+    // Check against a copy of `state` so `.type` never mutates `state.throws` or anything else.
+    let trial: ReplState = {
+      top: [...state.top],
+      bindings: [...state.bindings],
+      awaits: state.awaits,
+      throws: [...state.throws],
+    };
+    // A `let`, so the type widens as a binding's would.
+    const shownType = replTried(
+      repl,
+      trial,
+      "",
+      `let ${REPL_VALUE} = `,
+      expr.text,
+      ";",
+      expr.awaits,
+      false,
+      "type",
+    );
+    if (shownType === "void") replSay(repl, "void");
   } catch (e) {
     replWarn(
       repl,
       e instanceof CompileError
-        ? painted(e, name === "load" ? argument : "repl", text)
+        ? painted(e, "repl", argument)
         : (e as { message: string }).message,
     );
   }
