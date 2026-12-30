@@ -1220,6 +1220,26 @@ export class Expressions<C extends Context> implements Union<C> {
       return this.builtins().handleCall(e, callee, receiver as HandleType);
     if (
       callee.kind === "member" &&
+      (callee.name === "then" ||
+        callee.name === "catch" ||
+        callee.name === "finally") &&
+      recv !== undefined &&
+      (recv.kind === "future" ||
+        (recv.kind === "dyn" &&
+          this.typing().promiseElement(recv.of) !== undefined))
+    )
+      return this.interop().promiseChain(
+        e,
+        callee,
+        receiver!,
+        callee.name === "then"
+          ? "then"
+          : callee.name === "catch"
+            ? "catch"
+            : "finally",
+      );
+    if (
+      callee.kind === "member" &&
       callee.name !== "clone" &&
       recv?.kind === "dyn"
     )
