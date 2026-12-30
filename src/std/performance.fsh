@@ -43,12 +43,24 @@ type __performanceRecord = {
 // Every mark and measure, in the order they were made, shared by every thread.
 const __performanceEntries = new Lock<__performanceRecord[]>([]);
 
+type __performanceObserverHandle = {
+  id: i64;
+  callbacks: PerformanceObserverCallback[];
+};
+
+type __performanceObserverOwner = shared<{
+  inner: Lock<__performanceObserverHandle>;
+}>;
+
 type __performanceObserverState = {
   id: i64;
   callbacks: PerformanceObserverCallback[];
   types: string[];
   active: boolean;
-  records: __performanceRecord[];
+  delivering: boolean;
+  disconnected: boolean;
+  pending: __performanceRecord[];
+  owner: __performanceObserverOwner;
 };
 
 const __performanceObservers = lazy(
@@ -115,54 +127,94 @@ class PerformanceObserverEntryList {
   }
 }
 
-type __performanceObserverHandle = {
-  id: i64;
-  callbacks: PerformanceObserverCallback[];
-};
-
 class PerformanceObserver {
-  private handle: Lock<__performanceObserverHandle>;
+  private handle: __performanceObserverOwner;
   constructor(callback: PerformanceObserverCallback) {
-    this.handle = new Lock<__performanceObserverHandle>({
-      id: 0,
-      callbacks: [callback],
+    this.handle = shared({
+      inner: new Lock<__performanceObserverHandle>({
+        id: 0,
+        callbacks: [callback],
+      }),
     });
   }
-  static __handle(id: i64): PerformanceObserver {
-    const h = new PerformanceObserver((_l, _o) => {});
-    h.handle.update((s) => {
-      s.id = id;
-      s.callbacks = [];
-    });
+  static __fromOwner(owner: __performanceObserverOwner): PerformanceObserver {
+    let h = new PerformanceObserver((_l, _o) => {});
+    h.handle = owner;
     return h;
   }
-  static __deliver(id: i64, batch: __performanceRecord[]): void {
-    let taken = __performanceObservers.update(
-      (s): PerformanceObserverCallback[] => {
-        for (let i: usize = 0; i < s.items.length; i++) {
-          if (s.items[i].id === id && s.items[i].active) {
-            const cb = s.items[i].callbacks.pop();
-            if (cb !== undefined) return [cb];
-            return [];
-          }
-        }
-        return [];
-      },
-    );
-    const cb = taken.pop();
-    if (cb !== undefined) {
-      const list = new PerformanceObserverEntryList(batch);
-      try {
-        cb(list, PerformanceObserver.__handle(id));
-      } finally {
-        __performanceObservers.update((s) => {
+  static __deliver(id: i64): void {
+    for (;;) {
+      let checkedOut = __performanceObservers.update(
+        (
+          s,
+        ): {
+          callbacks: PerformanceObserverCallback[];
+          owners: __performanceObserverOwner[];
+        } => {
           for (let i: usize = 0; i < s.items.length; i++) {
             if (s.items[i].id === id) {
-              s.items[i].callbacks.push(cb);
-              break;
+              if (!s.items[i].active || s.items[i].pending.length === 0) {
+                s.items[i].delivering = false;
+                return { callbacks: [], owners: [] };
+              }
+              const cb = s.items[i].callbacks.pop();
+              if (cb === undefined) return { callbacks: [], owners: [] };
+              return {
+                callbacks: [cb],
+                owners: [s.items[i].owner.clone()],
+              };
             }
           }
+          return { callbacks: [], owners: [] };
+        },
+      );
+      const cb = checkedOut.callbacks.pop();
+      const owner = checkedOut.owners.pop();
+      if (cb === undefined || owner === undefined) return;
+      try {
+        for (;;) {
+          const batch = __performanceObservers.update(
+            (s): __performanceRecord[] => {
+              for (let i: usize = 0; i < s.items.length; i++) {
+                if (s.items[i].id === id) {
+                  if (!s.items[i].active || s.items[i].pending.length === 0)
+                    return [];
+                  let out: __performanceRecord[] = [];
+                  for (const r of s.items[i].pending)
+                    out.push(__performanceCloneRecord(r));
+                  s.items[i].pending = [];
+                  return out;
+                }
+              }
+              return [];
+            },
+          );
+          if (batch.length === 0) break;
+          const list = new PerformanceObserverEntryList(batch);
+          cb(list, PerformanceObserver.__fromOwner(owner.clone()));
+        }
+      } finally {
+        const more = __performanceObservers.update((s): boolean => {
+          for (let i: usize = 0; i < s.items.length; i++) {
+            if (s.items[i].id === id) {
+              if (s.items[i].disconnected) {
+                s.items.splice(i as i64, 1);
+                owner.inner.update((h) => {
+                  h.id = 0;
+                  h.callbacks.push(cb);
+                });
+                return false;
+              }
+              s.items[i].callbacks.push(cb);
+              if (s.items[i].active && s.items[i].pending.length > 0)
+                return true;
+              s.items[i].delivering = false;
+              return false;
+            }
+          }
+          return false;
         });
+        if (!more) return;
       }
     }
   }
@@ -188,12 +240,15 @@ class PerformanceObserver {
       types.push(options.type.clone());
     }
     const buffered = options.buffered ?? false;
-    let id = this.handle.update((h): i64 => h.id);
+    let id = this.handle.inner.update((h): i64 => h.id);
     if (id === 0) {
-      const cbs = this.handle.update((h): PerformanceObserverCallback[] => {
-        const cb = h.callbacks.pop();
-        return cb !== undefined ? [cb] : [];
-      });
+      const cbs = this.handle.inner.update(
+        (h): PerformanceObserverCallback[] => {
+          const cb = h.callbacks.pop();
+          return cb !== undefined ? [cb] : [];
+        },
+      );
+      const owner = this.handle.clone();
       id = __performanceObservers.update((s): i64 => {
         const assigned = s.nextId;
         s.nextId += 1;
@@ -202,11 +257,14 @@ class PerformanceObserver {
           callbacks: cbs,
           types,
           active: true,
-          records: [],
+          delivering: false,
+          disconnected: false,
+          pending: [],
+          owner,
         });
         return assigned;
       });
-      this.handle.update((h) => {
+      this.handle.inner.update((h) => {
         h.id = id;
       });
     } else {
@@ -215,6 +273,7 @@ class PerformanceObserver {
           if (s.items[i].id === id) {
             s.items[i].types = types;
             s.items[i].active = true;
+            s.items[i].disconnected = false;
             break;
           }
         }
@@ -241,42 +300,63 @@ class PerformanceObserver {
         },
       );
       if (existing.length > 0) {
-        __performanceObservers.update((s) => {
+        const startDeliver = __performanceObservers.update((s): boolean => {
           for (let i: usize = 0; i < s.items.length; i++) {
             if (s.items[i].id === id && s.items[i].active) {
               for (const r of existing)
-                s.items[i].records.push(__performanceCloneRecord(r));
-              break;
+                s.items[i].pending.push(__performanceCloneRecord(r));
+              if (!s.items[i].delivering) {
+                s.items[i].delivering = true;
+                return true;
+              }
+              return false;
             }
           }
+          return false;
         });
-        PerformanceObserver.__deliver(id, existing);
+        if (startDeliver) PerformanceObserver.__deliver(id);
       }
     }
   }
   disconnect(): void {
-    const id = this.handle.update((h): i64 => h.id);
+    const id = this.handle.inner.update((h): i64 => h.id);
     if (id === 0) return;
-    __performanceObservers.update((s) => {
-      for (let i: usize = 0; i < s.items.length; i++) {
-        if (s.items[i].id === id) {
-          s.items[i].active = false;
-          s.items[i].records = [];
-          break;
+    let restored = __performanceObservers.update(
+      (s): PerformanceObserverCallback[] => {
+        for (let i: usize = 0; i < s.items.length; i++) {
+          if (s.items[i].id === id) {
+            if (s.items[i].delivering) {
+              s.items[i].active = false;
+              s.items[i].disconnected = true;
+              s.items[i].pending = [];
+              return [];
+            }
+            const cb = s.items[i].callbacks.pop();
+            s.items.splice(i as i64, 1);
+            return cb !== undefined ? [cb] : [];
+          }
         }
-      }
-    });
+        return [];
+      },
+    );
+    const cb = restored.pop();
+    if (cb !== undefined) {
+      this.handle.inner.update((h) => {
+        h.id = 0;
+        h.callbacks.push(cb);
+      });
+    }
   }
   takeRecords(): PerformanceEntry[] {
-    const id = this.handle.update((h): i64 => h.id);
+    const id = this.handle.inner.update((h): i64 => h.id);
     if (id === 0) return [];
     const taken = __performanceObservers.update((s): __performanceRecord[] => {
       for (let i: usize = 0; i < s.items.length; i++) {
         if (s.items[i].id === id) {
           let out: __performanceRecord[] = [];
-          for (const r of s.items[i].records)
+          for (const r of s.items[i].pending)
             out.push(__performanceCloneRecord(r));
-          s.items[i].records = [];
+          s.items[i].pending = [];
           return out;
         }
       }
@@ -291,14 +371,17 @@ function __performanceNotify(record: Ref<__performanceRecord>): void {
     let ids: i64[] = [];
     for (let i: usize = 0; i < s.items.length; i++) {
       if (s.items[i].active && s.items[i].types.includes(record.entryType)) {
-        s.items[i].records.push(__performanceCloneRecord(record));
-        ids.push(s.items[i].id);
+        s.items[i].pending.push(__performanceCloneRecord(record));
+        if (!s.items[i].delivering) {
+          s.items[i].delivering = true;
+          ids.push(s.items[i].id);
+        }
       }
     }
     return ids;
   });
   for (const id of targets) {
-    PerformanceObserver.__deliver(id, [__performanceCloneRecord(record)]);
+    PerformanceObserver.__deliver(id);
   }
 }
 

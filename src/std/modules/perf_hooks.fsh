@@ -347,7 +347,9 @@ export class RecordableHistogram {
       let addedMean: f64 = 0.0;
       let addedM2: f64 = 0.0;
       const canCombineExact =
-        snap.totalCount > 0 && snap.maxVal <= s.highestVal;
+        snap.totalCount > 0 &&
+        snap.minVal >= s.lowestVal &&
+        snap.maxVal <= s.highestVal;
 
       for (const cell of snap.cells) {
         const v = cell[0];
@@ -409,9 +411,9 @@ export function createHistogram(
       `The value of "options.lowest" is out of range. It must be >= 1. Received ${lowest}`,
     );
   }
-  if (highest < lowest * 2) {
+  if (lowest > 4611686018427387903 || highest < lowest * 2) {
     throw new RangeError(
-      `The value of "options.highest" is out of range. It must be >= ${lowest * 2}. Received ${highest}`,
+      `The value of "options.highest" is out of range. It must be >= 2 * lowest. Received ${highest}`,
     );
   }
   if (figures < 1 || figures > 5) {
@@ -559,9 +561,9 @@ export function monitorEventLoopDelay(
   options?: EventLoopMonitorOptions,
 ): IntervalHistogram throws RangeError {
   const resolution = options?.resolution ?? 10;
-  if (resolution < 1) {
+  if (resolution < 1 || resolution > 2147483647) {
     throw new RangeError(
-      `The value of "options.resolution" is out of range. It must be >= 1. Received ${resolution}`,
+      `The value of "options.resolution" is out of range. It must be >= 1 and <= 2147483647. Received ${resolution}`,
     );
   }
   return new IntervalHistogram(resolution);

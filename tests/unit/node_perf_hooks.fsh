@@ -128,15 +128,26 @@ function main(): void {
 
   const liveNames = shared({ items: new Lock<string[]>([]) });
   const liveSink = liveNames.clone();
+  const drainedNames = shared({ items: new Lock<string[]>([]) });
+  const drainSink = drainedNames.clone();
   const liveObs = new PerformanceObserver(
     move (list, obs) => {
       let shouldStop = false;
+      let shouldTriggerNested = false;
       liveSink.items.update((arr) => {
         for (const e of list.getEntries()) {
           arr.push(e.entryType + ":" + e.name);
+          if (e.name === "a") shouldTriggerNested = true;
           if (e.name === "stop") shouldStop = true;
         }
       });
+      if (shouldTriggerNested) {
+        performance.mark("nested", { startTime: 6.0 });
+        const pending = obs.takeRecords();
+        drainSink.items.update((arr) => {
+          for (const e of pending) arr.push(e.name);
+        });
+      }
       if (shouldStop) obs.disconnect();
     },
   );
@@ -144,9 +155,10 @@ function main(): void {
 
   performance.mark("a", { startTime: 5.0 });
   performance.measure("m", { start: 5.0, end: 15.0 });
-  const taken = liveObs.takeRecords();
-  assert(taken.length === 2, "takeRecords captured 2");
-  assert(liveObs.takeRecords().length === 0, "takeRecords drained");
+  // Already-delivered entries are not retained in takeRecords()
+  assert(liveObs.takeRecords().length === 0, "takeRecords empty after delivery");
+  const drainedGot = drainedNames.items.update((arr): string => arr.join(","));
+  assert(drainedGot === "nested", "takeRecords drained pending nested mark: " + drainedGot);
 
   // Trigger self-disconnect inside callback
   performance.mark("stop", { startTime: 20.0 });
@@ -155,6 +167,16 @@ function main(): void {
   assert(
     liveGot === "mark:a,measure:m,mark:stop",
     "live names after self-disconnect: " + liveGot,
+  );
+
+  // Re-observing after disconnect works cleanly (callback restored, no leak)
+  liveObs.observe({ type: "mark" });
+  performance.mark("resumed", { startTime: 26.0 });
+  liveObs.disconnect();
+  const resumedGot = liveNames.items.update((arr): string => arr.join(","));
+  assert(
+    resumedGot === "mark:a,measure:m,mark:stop,mark:resumed",
+    "re-observe after disconnect: " + resumedGot,
   );
 
   // Buffered observer also received live marks until disconnected
@@ -267,6 +289,7 @@ function main(): void throws RangeError {
   let threw = 0;
   try { createHistogram({ lowest: 0 }); } catch (e) { if (e instanceof RangeError) threw++; }
   try { createHistogram({ lowest: 10, highest: 15 }); } catch (e) { if (e instanceof RangeError) threw++; }
+  try { createHistogram({ lowest: 4611686018427387904, highest: 9223372036854775807 }); } catch (e) { if (e instanceof RangeError) threw++; }
   try { createHistogram({ figures: 0 }); } catch (e) { if (e instanceof RangeError) threw++; }
   try { createHistogram({ figures: 6 }); } catch (e) { if (e instanceof RangeError) threw++; }
   try { h.record(0); } catch (e) { if (e instanceof RangeError) threw++; }
@@ -274,7 +297,7 @@ function main(): void throws RangeError {
   try { h.percentile(0.0); } catch (e) { if (e instanceof RangeError) threw++; }
   try { h.percentile(101.0); } catch (e) { if (e instanceof RangeError) threw++; }
   try { h.percentile(0.0 / 0.0); } catch (e) { if (e instanceof RangeError) threw++; }
-  assert(threw === 9, "all 9 RangeErrors thrown, got " + String(threw));
+  assert(threw === 10, "all 10 RangeErrors thrown, got " + String(threw));
 
   console.log("ok");
 }
@@ -298,13 +321,18 @@ function busySpin(ms: f64): void {
 }
 
 async function main(): Promise<void> throws RangeError {
-  let threw = false;
+  let threw = 0;
   try {
     monitorEventLoopDelay({ resolution: 0 });
   } catch (e) {
-    if (e instanceof RangeError) threw = true;
+    if (e instanceof RangeError) threw++;
   }
-  assert(threw, "resolution < 1 throws RangeError");
+  try {
+    monitorEventLoopDelay({ resolution: 2147483648 });
+  } catch (e) {
+    if (e instanceof RangeError) threw++;
+  }
+  assert(threw === 2, "invalid resolution throws RangeError");
 
   const h = monitorEventLoopDelay({ resolution: 10 });
   assert(h.disable() === false, "disable when already disabled returns false");

@@ -77,11 +77,11 @@ int64_t fsh_rt_eld_enable(int64_t resolution_ns) {
   pthread_mutex_lock(&fsh_eld_lock);
   if (!fsh_eld_ring) fsh_eld_ring = fsh_xcalloc(FSH_ELD_CAP, sizeof(fsh_eld_sample));
   int32_t prev = fsh_eld_active;
-  __atomic_store_n(&fsh_eld_active, prev + 1, __ATOMIC_RELEASE);
   if (prev == 0 || resolution_ns < fsh_eld_min_res_ns) {
     __atomic_store_n(&fsh_eld_min_res_ns, resolution_ns, __ATOMIC_RELAXED);
   }
   __atomic_store_n(&fsh_eld_enabled_ns, fsh_now(), __ATOMIC_RELAXED);
+  __atomic_store_n(&fsh_eld_active, prev + 1, __ATOMIC_RELEASE);
   int64_t seq = fsh_eld_seq;
   pthread_mutex_unlock(&fsh_eld_lock);
   return seq;
@@ -563,7 +563,7 @@ static void *fsh_work(void *arg) {
       if (__atomic_sub_fetch(&fsh_searching, 1, __ATOMIC_SEQ_CST) == 0 && t && __atomic_load_n(&fsh_queued, __ATOMIC_SEQ_CST) > 0) fsh_notify();
     }
     if (t) {
-      int32_t eld = __atomic_load_n(&fsh_eld_active, __ATOMIC_RELAXED) > 0;
+      int32_t eld = __atomic_load_n(&fsh_eld_active, __ATOMIC_ACQUIRE) > 0;
       int64_t eld_start = 0, eld_q = 0;
       if (eld) {
         eld_start = fsh_now();
@@ -571,7 +571,7 @@ static void *fsh_work(void *arg) {
         if (q > 0 && eld_start > q) eld_q = eld_start - q;
       }
       fsh_run(t);
-      if (eld || __atomic_load_n(&fsh_eld_active, __ATOMIC_RELAXED) > 0) {
+      if (__atomic_load_n(&fsh_eld_active, __ATOMIC_ACQUIRE) > 0) {
         int64_t eld_end = fsh_now();
         int64_t ref_start = eld_start > 0 ? eld_start : __atomic_load_n(&fsh_eld_enabled_ns, __ATOMIC_RELAXED);
         int64_t poll_ns = ref_start > 0 && eld_end > ref_start ? eld_end - ref_start : 0;
@@ -590,6 +590,10 @@ static void *fsh_work(void *arg) {
           eld_win_max = 0;
           eld_win_has = 0;
         }
+      } else if (eld_win_has) {
+        eld_win_start = 0;
+        eld_win_max = 0;
+        eld_win_has = 0;
       }
       if (shared_pick) last_shared = fsh_now();
       continue;
