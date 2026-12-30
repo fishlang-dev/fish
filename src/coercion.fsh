@@ -2877,6 +2877,18 @@ export class Coercion<C extends Context> {
         typeof holder !== "string" && kindOf(this.typing(), holder) === "ref"
           ? this.typing().rec(holder as RefType).to
           : holder;
+      if (referred !== undefined && this.typing().isReadonlyContainer(referred)) {
+        const shownTarget = this.receivers().placeText(target);
+        const rootObject = this.expecting().bare(root.object);
+        const shownRoot = this.receivers().placeText(rootObject);
+        throw catalogued(
+          "E0208",
+          "expr.changeReadOnlyValue",
+          [action, shownTarget, shownRoot],
+          target.start,
+          target.end,
+        );
+      }
       if (
         typeof referred !== "string" &&
         kindOf(this.typing(), referred) === "shared"
@@ -2946,6 +2958,26 @@ export class Coercion<C extends Context> {
       cur = this.expecting().bare(root.object);
     }
     const root = cur;
+    if (path === "" && action !== "assign to") {
+      const whole = this.ctx.held().types.get(root);
+      const wr = whole !== undefined ? recOf(this.typing(), whole) : undefined;
+      const targetType = wr?.kind === "ref" ? wr.to : whole;
+      if (
+        targetType !== undefined &&
+        this.typing().isReadonlyContainer(targetType)
+      )
+        throw catalogued(
+          "E0208",
+          "expr.changeReadOnlyValue",
+          [
+            action,
+            this.receivers().placeText(target),
+            this.receivers().placeText(root),
+          ],
+          target.start,
+          target.end,
+        );
+    }
     if (
       this.ctx.st.sharing &&
       (path === "" || (calling && path === named)) &&

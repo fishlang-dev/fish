@@ -845,13 +845,23 @@ export class Builtins<C extends Context> {
     if (name === "groupBy") return this.groupBy(e, callee, "Object");
     if (name === "assign")
       throw catalogued("E0504", "expr.objectAssignValue", [], e.start, e.end);
+    if (name === "seal" || name === "preventExtensions")
+      throw catalogued(
+        "E0502",
+        "expr.objectFixedShape",
+        [name],
+        callee.start,
+        callee.end,
+      );
     if (
       name !== "keys" &&
       name !== "values" &&
       name !== "entries" &&
       name !== "fromEntries" &&
       name !== "is" &&
-      name !== "hasOwn"
+      name !== "hasOwn" &&
+      name !== "freeze" &&
+      name !== "isFrozen"
     )
       throw catalogued(
         "E0502",
@@ -879,6 +889,8 @@ export class Builtins<C extends Context> {
     if (name === "is") return this.objectIs(e);
     if (name === "hasOwn") return this.objectHasOwn(e);
     if (name === "fromEntries") return this.fromEntries(e);
+    if (name === "freeze") return this.objectFreeze(e);
+    if (name === "isFrozen") return this.objectIsFrozen(e);
     if (e.args.length !== 1 || e.args[0]!.kind === "spread")
       throw catalogued("E0504", "expr.objectReadArgs", [name], e.start, e.end);
     const listed = this.enumListed(e, name, e.args[0]!);
@@ -1245,6 +1257,60 @@ export class Builtins<C extends Context> {
       this.identityless(equality.right);
     }
     return { type, what: "'Object.is'" };
+  }
+
+  // `Object.freeze(x)`: returns x unchanged at runtime, typed deeply read-only so any later
+  // write is refused while compiling.
+  /** @throws {CompileError} */
+  private objectFreeze(
+    this: Mut<this>,
+    e: Ref<Call>,
+  ): { type: Type; what: string } {
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+      throw catalogued(
+        "E0504",
+        "expr.oneArg",
+        ["Object.freeze"],
+        e.start,
+        e.end,
+      );
+    const made = this.ctx.tables().rewrites.replace(e, cloneExpr(e.args[0]!));
+    const wanted = this.ctx.exprsState.wanted.get(e);
+    if (wanted !== undefined)
+      this.ctx.exprsState.wanted.setId(made.id, wanted);
+    const given = this.ctx.value(made);
+    const frozen = this.ctx.tables().typing.deepReadonly(given);
+    if (frozen !== given)
+      this.ctx.coerceAs(made, given, frozen, "expr.typeNotAssignable", []);
+    return { type: frozen, what: "'Object.freeze'" };
+  }
+
+  // `Object.isFrozen(x)`: statically answered from x's type while compiling.
+  /** @throws {CompileError} */
+  private objectIsFrozen(
+    this: Mut<this>,
+    e: Ref<Call>,
+  ): { type: Type; what: string } {
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+      throw catalogued(
+        "E0504",
+        "expr.oneArg",
+        ["Object.isFrozen"],
+        e.start,
+        e.end,
+      );
+    const arg: Ref<Expr> = e.args[0]!;
+    const given = this.ctx.read(arg);
+    lookedAt(this.ctx, arg, given);
+    const frozen = this.ctx.tables().typing.isFrozenType(given);
+    const made = this.ctx.tables().rewrites.replace(e, {
+      id: 0,
+      kind: "bool",
+      value: frozen,
+      start: e.start,
+      end: e.end,
+    });
+    return { type: this.ctx.value(made), what: "'Object.isFrozen'" };
   }
 
   // `Object.hasOwn(o, key)` is `key in o`: a dictionary's `has`, or, on an object or a class
