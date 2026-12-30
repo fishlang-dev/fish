@@ -31,6 +31,11 @@ const NAMES = ["a", "b", "c"];
   settings: LWWMap<string>;
 };
 
+@document interface InterfaceDoc {
+  body: Text;
+  likes: GCounter;
+}
+
 // Each replica makes a few random edits, then every replica merges every other's state in a
 // shuffled order, twice over; afterwards all hold the same text, map and count.
 function round(seed: i64): boolean {
@@ -248,6 +253,60 @@ test("type-alias @document, minimal deltas, deletion stamps, and legacy TextStat
     const legacyDelta = legacy.changes(c.seen());
     assert(c.apply(legacyDelta), "legacy deletion propagates via delta");
     assert(c.toString() === "i", "c reflects legacy deletion");
+  } catch (e) {
+    assert(false, e.message);
+  }
+});
+
+test("pendingDeletes propagate transitively, interface @document, doc.merge, and atomic apply", () => {
+  try {
+    // P1 regression: C buffers an out-of-order deletion before the insert, then syncs with D
+    // (which has the insert); C's changes(d.seen()) must carry the pending deletion so D deletes it.
+    let a = new Text("a");
+    a.insert(0, "ab");
+    let b = new Text("b");
+    b.apply(a.changes());
+    b.delete(0, 1);
+
+    let c = new Text("c");
+    c.apply(b.changes(a.seen())); // out-of-order deletion buffered in c.#pendingDeletes
+
+    let d = new Text("d");
+    d.apply(a.changes()); // d has "ab", has not seen b's deletion
+
+    const cToD = c.changes(d.seen());
+    const dToC = d.changes(c.seen());
+    assert(d.apply(cToD), "d must receive buffered deletion from c");
+    assert(c.apply(dToC), "c must receive insert from d");
+    assert(d.toString() === "b", "d converges to b");
+    assert(c.toString() === "b", "c converges to b");
+
+    // @document interface + generated merge(other).
+    let i1 = new InterfaceDoc("i1");
+    let i2 = new InterfaceDoc("i2");
+    i1.body.insert(0, "hi");
+    i1.likes.increment(2);
+    i2.body.insert(0, "yo");
+    i2.likes.increment(3);
+    i1.merge(i2);
+    i2.merge(i1);
+    assert(i1.body.toString() === i2.body.toString(), "interface docs converge via merge");
+    assert(i1.likes.value === 5 && i2.likes.value === 5, "interface likes converge via merge");
+
+    // Atomic apply(delta): valid change + unknown field in same delta must throw with zero mutation.
+    let src = new InterfaceDoc("src");
+    src.body.insert(0, "mutated");
+    let badDelta = src.changes();
+    badDelta.fields.set("unknown", { kind: "gcounter", delta: { counts: [] } });
+    let dst = new InterfaceDoc("dst");
+    let threw = false;
+    try {
+      dst.apply(badDelta);
+    } catch (e) {
+      threw = e.name === "CrdtError";
+    }
+    assert(threw, "apply with unknown field must throw CrdtError");
+    assert(dst.body.toString() === "", "dst.body must remain unmodified on failed apply");
   } catch (e) {
     assert(false, e.message);
   }

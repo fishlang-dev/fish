@@ -249,7 +249,7 @@ function main(): void throws CrdtError | JsonError {
 }
 // case: crdt_text_deletion_stamps_and_legacy
 // expect: 0 5 true hello  11
-// expect: b
+// expect: b b
 // expect: i 1 2 i
 // Text stamps deletions so deltas carry only deletions without re-sending items, handles
 // out-of-order deletion deltas, and still loads and syncs text saved in the earlier format.
@@ -267,7 +267,8 @@ function main(): void throws CrdtError | JsonError {
   a.apply(delDelta);
   console.log(delDelta.items.length, delDelta.deletions.length, allStamped, a.toString(), a.state().items.length);
 
-  // Out-of-order deletion delta applied before the insert delta still converges.
+  // Out-of-order deletion delta applied before the insert delta still converges, and
+  // propagates transitively to another replica that already has the insert.
   let p = new Text("p");
   p.insert(0, "ab");
   let q = new Text("q");
@@ -277,8 +278,13 @@ function main(): void throws CrdtError | JsonError {
   const deleteOnly = q.changes(p.seen());
   let r = new Text("r");
   r.apply(deleteOnly);
-  r.apply(insertOnly);
-  console.log(r.toString());
+  let s = new Text("s");
+  s.apply(insertOnly);
+  const rToS = r.changes(s.seen());
+  const sToR = s.changes(r.seen());
+  s.apply(rToS);
+  r.apply(sToR);
+  console.log(r.toString(), s.toString());
 
   // Text saved without deletedAt still loads, keeps tombstones, and syncs its deletion.
   const legacyJson = `{"clock":2,"items":[{"id":{"clock":1,"replica":"a"},"after":{"clock":0,"replica":""},"char":"h","deleted":true},{"id":{"clock":2,"replica":"a"},"after":{"clock":1,"replica":"a"},"char":"i","deleted":false}]}`;
@@ -289,9 +295,11 @@ function main(): void throws CrdtError | JsonError {
 }
 // case: crdt_document_errors
 // expect: CrdtError unknown field 'extra' in document 'SmallDoc'
+// expect: 0
 // expect: CrdtError field 'title' expects text change, got gcounter
 // expect: CrdtError document state is missing field 'title'
-// Unknown fields, mismatched field kinds, and missing fields in state throw CrdtError.
+// Unknown fields, mismatched field kinds, and missing fields in state throw CrdtError without
+// partially mutating earlier fields in the same delta.
 import {
   CrdtError,
   type DocDelta,
@@ -306,16 +314,18 @@ import {
   title: Text;
 }
 
-function main(): void throws JsonError {
+function main(): void throws CrdtError | JsonError {
   let d = new SmallDoc("a");
+  let src = new SmallDoc("s");
+  src.title.insert(0, "nope");
   try {
-    let fields = new Map<string, FieldChange>();
-    fields.set("extra", { kind: "gcounter", delta: { counts: [] } });
-    const bad: DocDelta = { fields };
+    let bad = src.changes();
+    bad.fields.set("extra", { kind: "gcounter", delta: { counts: [] } });
     d.apply(bad);
   } catch (e) {
     console.log(e.name, e.message);
   }
+  console.log(d.title.length);
   try {
     let fields = new Map<string, FieldChange>();
     fields.set("title", { kind: "gcounter", delta: { counts: [] } });
@@ -331,6 +341,27 @@ function main(): void throws JsonError {
     console.log(e.name, e.message);
   }
 }
+// case: crdt_document_interface_and_merge
+// expect: true 5
+// @document works on an interface declaration and generates merge(other).
+import { CrdtError, document, GCounter, Text } from "std:crdt";
+
+@document interface Post {
+  body: Text;
+  likes: GCounter;
+}
+
+function main(): void throws CrdtError {
+  let a = new Post("a");
+  let b = new Post("b");
+  a.body.insert(0, "hello");
+  a.likes.increment(2);
+  b.body.insert(0, "world");
+  b.likes.increment(3);
+  a.merge(b);
+  b.merge(a);
+  console.log(a.body.toString() === b.body.toString(), a.likes.value);
+}
 // case: crdt_document_bad_field_type
 // error: 'name' has type 'string'; a @document field must be GCounter, PNCounter, LWWMap<V>, or Text
 import { document } from "std:crdt";
@@ -341,4 +372,15 @@ import { document } from "std:crdt";
 
 function main() {
   const _d = new BadDoc("a");
+}
+// case: crdt_document_reserved_field
+// error: 'replica' is reserved by '@document'
+import { document, Text } from "std:crdt";
+
+@document class ReservedDoc {
+  replica: Text;
+}
+
+function main() {
+  const _d = new ReservedDoc("a");
 }
