@@ -303,10 +303,12 @@ void fsh_rt_file_job_release(struct fsh_file_job *job);
 struct fsh_tls_ops;
 struct fsh_sim_sock;
 static void fsh_sim_sock_close(struct fsh_sim_sock *s);
-// Per-(task, direction) read/write timeout deadline on a socket, so concurrent tasks reading or
-// writing the same socket each keep their own deadline and cancelling one leaves the others intact.
+// Per-(task, waiter, direction) read/write timeout deadline on a socket, so concurrent reads or
+// writes on the same socket (across tasks or within one task) each keep their own deadline and
+// cancelling one leaves the others intact.
 typedef struct fsh_sock_deadline {
   fsh_task *task;
+  const void *waiter;
   int32_t writing;
   int64_t deadline;
   struct fsh_sock_deadline *next;
