@@ -4740,7 +4740,8 @@ class JsEmitter {
     // header alone.
     if (target !== undefined && this.bodyAt(target!).start >= STD_BASE) {
       const named = this.bodyAt(target!).name;
-      if (named === "__stackCapture") return "[]";
+      if (named === "__stackCapture" || named === "__stackCaptureFrom")
+        return "[]";
       if (named === "__stackShort") return "false";
       if (named === "__stackText") {
         const [name, message] = [this.expr(e.args[0]!), this.expr(e.args[1]!)];

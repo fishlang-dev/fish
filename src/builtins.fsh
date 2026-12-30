@@ -50,6 +50,7 @@ import {
   objectsMeet,
   testsDyns,
 } from "./unions.fsh";
+import { isError } from "./narrow.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr, withIdExpr } from "./rebuild.fsh";
 import {
@@ -215,6 +216,179 @@ export class Builtins<C extends Context> {
     });
     this.ctx.tables().kindTests.setId(e.id, "Error");
     return { type: "boolean", what: "'Error.isError'" };
+  }
+
+  // `Error.captureStackTrace(e, fn?)`: records the current stack onto `e` (an Error or subclass),
+  // omitting `fn` and all frames above it when `fn` is given. Rewritten to `e.__captureStack(skip)`
+  // so mutability, subclass inheritance, and downstream passes work directly.
+  /** @throws {CompileError} */
+  errorCaptureStackTrace(
+    this: Mut<this>,
+    e: Ref<Call>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+  ): { type: Type; what: string } {
+    if (callee.optional || e.optional)
+      throw catalogued(
+        "E0505",
+        "expr.alwaysThere",
+        ["Error.captureStackTrace"],
+        e.start,
+        e.end,
+      );
+    if (e.typeArgs.length > 0)
+      throw catalogued(
+        "E0106",
+        "expr.noTypeArgs",
+        ["Error.captureStackTrace"],
+        e.start,
+        e.end,
+      );
+    if (
+      e.args.length < 1 ||
+      e.args.length > 2 ||
+      e.args.some((a) => a.kind === "spread")
+    )
+      throw catalogued(
+        "E0504",
+        "expr.errorCaptureStackArgs",
+        [],
+        e.start,
+        e.end,
+      );
+    const target: Ref<Expr> = e.args[0]!;
+    let targetType: Type;
+    if (target.kind === "this" && this.ctx.st.self !== undefined)
+      targetType = this.ctx.st.self!.type;
+    else {
+      const probe = this.spannedCopy(target);
+      targetType = this.ctx.read(probe);
+    }
+    const held = isRefType(this.typing(), targetType)
+      ? this.typing().rec(targetType).to
+      : targetType;
+    const unfolded = this.ctx.tables().typing.unfolded(held);
+    if (!isError(this.typing(), unfolded))
+      throw catalogued(
+        "E0504",
+        "expr.errorCaptureStackTarget",
+        [this.typing().show(held)],
+        target.start,
+        target.end,
+      );
+    const skip = e.args.length === 2 ? this.captureSkipName(e.args[1]!) : "";
+    const at = { start: e.start, end: e.end };
+    const call: Expr = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "call",
+      callee: {
+        id: nextId(this.ctx.tables().ids),
+        kind: "member",
+        object: cloneExpr(target),
+        name: "__captureStack",
+        optional: false,
+        ...at,
+      },
+      args: [
+        {
+          id: nextId(this.ctx.tables().ids),
+          kind: "string",
+          value: skip,
+          ...at,
+        },
+      ],
+      typeArgs: [],
+      optional: false,
+      ...at,
+    };
+    const made = this.expecting().become(e, call);
+    return this.receivers().callMade(made);
+  }
+
+  // The shadow-stack frame name to omit from `Error.captureStackTrace(e, fn)`: empty for
+  // `undefined`, `Class.constructor` for a class, `fn` for a function, or `Class.method` for a
+  // static or instance method.
+  /** @throws {CompileError} */
+  private captureSkipName(this: Mut<this>, fn: Ref<Expr>): string {
+    if (fn.kind === "ident") {
+      const local = this.ctx.lookup(fn.name, undefined);
+      if (local === undefined && fn.name === "undefined") return "";
+      if (local !== undefined) {
+        const lt = this.ctx.tables().arenas.localOf(local).type;
+        const lower = this.ctx.tables().typing.lower(lt);
+        const r = recOf(this.typing(), lower);
+        if (r?.kind === "closure") return fn.name;
+        throw catalogued(
+          "E0504",
+          "expr.errorCaptureStackFn",
+          [],
+          fn.start,
+          fn.end,
+        );
+      }
+      const cid = this.ctx.classes().get(fn.name);
+      if (cid !== undefined) {
+        const clsType = this.ctx.tables().arenas.classOf(cid).type;
+        const name = this.typing()
+          .rec(clsType)
+          .name.replace(/(?<=[\w$])-fsh\d+\b/g, "");
+        return `${name}.constructor`;
+      }
+      const bid = this.ctx.byName().get(fn.name);
+      if (bid !== undefined) {
+        const body = this.ctx.tables().arenas.bodyOf(bid);
+        return body.name.replace(/(?<=[\w$])-fsh\d+\b/g, "");
+      }
+      throw catalogued(
+        "E0504",
+        "expr.errorCaptureStackFn",
+        [],
+        fn.start,
+        fn.end,
+      );
+    }
+    if (fn.kind === "member" && !fn.optional) {
+      if (
+        fn.object.kind === "ident" &&
+        this.ctx.lookup(fn.object.name, undefined) === undefined
+      ) {
+        const cid = this.ctx.classes().get(fn.object.name);
+        if (cid !== undefined) {
+          const clsType = this.ctx.tables().arenas.classOf(cid).type;
+          const name = this.typing()
+            .rec(clsType)
+            .name.replace(/(?<=[\w$])-fsh\d+\b/g, "");
+          return fn.name === "constructor"
+            ? `${name}.constructor`
+            : `${name}.static ${fn.name}`;
+        }
+      }
+      if (fn.object.kind === "this" && this.ctx.st.self !== undefined) {
+        const name = this.typing()
+          .rec(this.ctx.st.self!.type)
+          .name.replace(/(?<=[\w$])-fsh\d+\b/g, "");
+        return `${name}.${fn.name}`;
+      }
+      if (fn.object.kind === "ident") {
+        const local = this.ctx.lookup(fn.object.name, undefined);
+        if (local !== undefined) {
+          const lt = this.ctx.tables().arenas.localOf(local).type;
+          const held = isRefType(this.typing(), lt)
+            ? this.typing().rec(lt).to
+            : lt;
+          const unfolded = this.ctx.tables().typing.unfolded(held);
+        const r = recOf(this.typing(), unfolded);
+          if (r?.kind === "class")
+            return `${r.name.replace(/(?<=[\w$])-fsh\d+\b/g, "")}.${fn.name}`;
+        }
+      }
+    }
+    throw catalogued(
+      "E0504",
+      "expr.errorCaptureStackFn",
+      [],
+      fn.start,
+      fn.end,
+    );
   }
 
   // `Iterator.from(xs)`: a generator over what `for...of` reads from xs. A named array is lent, as

@@ -585,6 +585,12 @@ export const ENGLISH: Record<string, string> = {
   "expr.enumValue": "an enum can't be used as a value; name one of its members",
   "expr.equalsShape":
     "'{0}.equals' is what '===' compares instances with, so it takes 'other: Ref<this>' and returns a boolean",
+  "expr.errorCaptureStackArgs":
+    "'Error.captureStackTrace' takes an Error and an optional function or class to omit above",
+  "expr.errorCaptureStackFn":
+    "the second argument to 'Error.captureStackTrace' must be a function, method, or class",
+  "expr.errorCaptureStackTarget":
+    "'Error.captureStackTrace' takes an Error, not '{0}'",
   "expr.errorIsErrorArgs": "'Error.isError' takes the value to test",
   "expr.errorIsErrorUnknown":
     "a '{0}' keeps no record of its value's class, so 'Error.isError' can't test it",

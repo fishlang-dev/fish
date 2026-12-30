@@ -756,6 +756,14 @@ export class Expressions<C extends Context> implements Union<C> {
     if (
       callee.kind === "member" &&
       callee.object.kind === "ident" &&
+      callee.object.name === "Error" &&
+      callee.name === "captureStackTrace" &&
+      this.ctx.lookup("Error", undefined) === undefined
+    )
+      return this.builtins().errorCaptureStackTrace(e, callee);
+    if (
+      callee.kind === "member" &&
+      callee.object.kind === "ident" &&
       callee.object.name === "Iterator" &&
       callee.name === "from" &&
       this.library().unhidden("Iterator")

@@ -4015,6 +4015,8 @@ export class Expecting<C extends Context> {
     if (
       name === EMBEDDED ||
       name === LIVE ||
+      (name === "__captureStack" &&
+        this.typing().rec(declaring).name === "Error") ||
       (!kept && this.accessible(access, declaring, name))
     )
       return;

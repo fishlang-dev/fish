@@ -1654,7 +1654,10 @@ class Interpreter<H extends ComptimeHost> {
       const body = this.body(callee);
       const name = body.name;
       // An Error made while compiling has no frames of the program to record.
-      if (name === "__stackCapture" && body.start >= STD_BASE)
+      if (
+        (name === "__stackCapture" || name === "__stackCaptureFrom") &&
+        body.start >= STD_BASE
+      )
         return { kind: "array", items: [] };
       if (name === "__stackShort" && body.start >= STD_BASE) return false;
       const crypto =
