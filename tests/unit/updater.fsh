@@ -471,6 +471,251 @@ test(
   { timeout: 60_000, leaks: false },
 );
 
+test(
+  "HTTPS is enforced by default, allowInsecureHttp opts in, and cross-origin downloads strip sensitive headers",
+  async () => {
+    const dir = scratch("fish-updater-sec-");
+    try {
+      const kp = generateKeyPairSync("ed25519");
+      const pubPem = kp.publicKey.export({ format: "pem" });
+      const newBytes = new TextEncoder().encode("#!/bin/sh\necho secure-v2\n");
+      const validSig = signBinaryBytes(newBytes, kp.privateKey);
+
+      // 1. Non-HTTPS remote manifest URL is rejected by default.
+      let manifestHttpCode = "";
+      try {
+        await checkForUpdate({
+          manifestUrl: "http://example.com/manifest.json",
+          currentVersion: "1.0.0",
+        });
+      } catch (e) {
+        if (e instanceof UpdateError) manifestHttpCode = e.code;
+      }
+      same(
+        manifestHttpCode,
+        "MANIFEST_INVALID",
+        "non-HTTPS remote manifestUrl must be rejected by default",
+      );
+
+      // 2. Non-HTTP(S) scheme in parseManifest is rejected.
+      let badSchemeCode = "";
+      try {
+        parseManifest(
+          '{"version":"2.0.0","url":"file:///etc/passwd","signature":"sig"}',
+        );
+      } catch (e) {
+        if (e instanceof UpdateError) badSchemeCode = e.code;
+      }
+      same(
+        badSchemeCode,
+        "MANIFEST_INVALID",
+        "file:// artifact URL in manifest must be rejected",
+      );
+
+      // 3. Non-HTTPS remote release.url in applyUpdate is rejected by default.
+      let releaseHttpCode = "";
+      try {
+        await applyUpdate({
+          release: {
+            version: "2.0.0",
+            url: "http://example.com/app-v2",
+            signature: validSig,
+          },
+          currentVersion: "1.0.0",
+          publicKey: pubPem,
+          targetPath: join(dir, "app"),
+        });
+      } catch (e) {
+        if (e instanceof UpdateError) releaseHttpCode = e.code;
+      }
+      same(
+        releaseHttpCode,
+        "MANIFEST_INVALID",
+        "non-HTTPS remote release.url must be rejected by default",
+      );
+
+      // 4. Non-loopback http://0.0.0.0:1 is rejected by default, and allowInsecureHttp: true
+      //    permits it past URL validation (failing only on TCP connect, not MANIFEST_INVALID).
+      let nonLoopbackCode = "";
+      try {
+        await checkForUpdate({
+          manifestUrl: "http://0.0.0.0:1/manifest.json",
+          currentVersion: "1.0.0",
+        });
+      } catch (e) {
+        if (e instanceof UpdateError) nonLoopbackCode = e.code;
+      }
+      same(
+        nonLoopbackCode,
+        "MANIFEST_INVALID",
+        "non-loopback http://0.0.0.0 rejected by default",
+      );
+
+      let optInErrCode = "";
+      try {
+        await checkForUpdate({
+          manifestUrl: "http://0.0.0.0:1/manifest.json",
+          currentVersion: "1.0.0",
+          allowInsecureHttp: true,
+        });
+      } catch (e) {
+        if (e instanceof UpdateError) optInErrCode = e.code;
+      }
+      assert(
+        optInErrCode !== "MANIFEST_INVALID",
+        "allowInsecureHttp: true must allow non-loopback http:// URLs past validation",
+      );
+
+      // 5. Cross-origin download (server A manifest -> server B binary on different port)
+      //    forwards Authorization/Cookie to manifestUrl, but strips them on cross-origin download.
+      const seenHeaders = shared({
+        state: new Lock({
+          manifestAuth: "",
+          manifestCookie: "",
+          downloadAuth: "unset",
+          downloadCookie: "unset",
+          downloadCustom: "",
+        }),
+      });
+      const portA = shared({ port: new Atomic(0) });
+      const portB = shared({ port: new Atomic(0) });
+      const portAStore = portA.clone();
+      const portBStore = portB.clone();
+      const portBForA = portB.clone();
+      const hForA = seenHeaders.clone();
+      const hForB = seenHeaders.clone();
+      const sigForA = validSig.clone();
+
+      let appA = new Router();
+      appA.get("/manifest.json", async (req) => {
+        const auth = req.headers.get("authorization") ?? "";
+        const cookie = req.headers.get("cookie") ?? "";
+        hForA.state.update((s) => {
+          s.manifestAuth = auth;
+          s.manifestCookie = cookie;
+        });
+        const bPort = portBForA.port.load();
+        const body = JSON.stringify({
+          version: "2.0.0",
+          url: `http://127.0.0.1:${String(bPort)}/bin/v2`,
+          signature: sigForA,
+        });
+        return new Response(body);
+      });
+
+      let appB = new Router();
+      appB.get("/bin/v2", async (req) => {
+        const auth = req.headers.get("authorization") ?? "";
+        const cookie = req.headers.get("cookie") ?? "";
+        const custom = req.headers.get("x-updater-test") ?? "";
+        hForB.state.update((s) => {
+          s.downloadAuth = auth;
+          s.downloadCookie = cookie;
+          s.downloadCustom = custom;
+        });
+        return new Response(newBytes.clone());
+      });
+
+      const stopA = new AbortController();
+      const stopB = new AbortController();
+      const taskA = spawn(
+        serve(
+          {
+            port: 0,
+            hostname: "127.0.0.1",
+            signal: stopA.signal,
+            onListen: (info) => {
+              portAStore.port.store(info.port);
+            },
+          },
+          appA.handler(),
+        ),
+      );
+      const taskB = spawn(
+        serve(
+          {
+            port: 0,
+            hostname: "127.0.0.1",
+            signal: stopB.signal,
+            onListen: (info) => {
+              portBStore.port.store(info.port);
+            },
+          },
+          appB.handler(),
+        ),
+      );
+      while (portA.port.load() === 0 || portB.port.load() === 0) await sleep(1);
+
+      let testErr = "";
+      try {
+        const target = join(dir, "app");
+        writeFileSync(target, "#!/bin/sh\necho v1\n");
+        chmodSync(target, 0o755);
+
+        let reqHeaders: Record<string, string> = {};
+        reqHeaders["Authorization"] = "Bearer secret-token";
+        reqHeaders["Cookie"] = "session=abc";
+        reqHeaders["X-Updater-Test"] = "keep-me";
+
+        const applied = await applyUpdate({
+          manifestUrl: `http://127.0.0.1:${String(portA.port.load())}/manifest.json`,
+          currentVersion: "1.0.0",
+          publicKey: pubPem,
+          targetPath: target,
+          headers: reqHeaders,
+        });
+        assert(applied.updated, "cross-origin loopback update applied");
+        const snap = seenHeaders.state.update((s) => ({
+          manifestAuth: s.manifestAuth.clone(),
+          manifestCookie: s.manifestCookie.clone(),
+          downloadAuth: s.downloadAuth.clone(),
+          downloadCookie: s.downloadCookie.clone(),
+          downloadCustom: s.downloadCustom.clone(),
+        }));
+        same(
+          snap.manifestAuth,
+          "Bearer secret-token",
+          "manifest request received Authorization",
+        );
+        same(
+          snap.manifestCookie,
+          "session=abc",
+          "manifest request received Cookie",
+        );
+        same(
+          snap.downloadAuth,
+          "",
+          "cross-origin download stripped Authorization",
+        );
+        same(
+          snap.downloadCookie,
+          "",
+          "cross-origin download stripped Cookie",
+        );
+        same(
+          snap.downloadCustom,
+          "keep-me",
+          "cross-origin download preserved non-sensitive header",
+        );
+      } catch (e) {
+        testErr = e.message;
+      }
+      stopA.abort();
+      stopB.abort();
+      try {
+        await taskA;
+      } catch (_e) {}
+      try {
+        await taskB;
+      } catch (_e) {}
+      if (testErr !== "") assert(false, `unexpected error: ${testErr}`);
+    } finally {
+      removed(dir);
+    }
+  },
+  { timeout: 60_000, leaks: false },
+);
+
 test("CLI flags, std:updater registration, and capabilities are wired", () => {
   const buildFlags = flagsOf("build");
   assert(buildFlags.includes("--sign"), "build flags include --sign");

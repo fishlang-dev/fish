@@ -79,6 +79,7 @@ export type CheckUpdateOptions = {
   currentVersion: string;
   platform?: string;
   headers?: Record<string, string>;
+  allowInsecureHttp?: boolean;
 };
 
 export type UpdateCheckResult = {
@@ -101,6 +102,7 @@ export type ApplyUpdateOptions = {
   platform?: string;
   mode?: i64;
   headers?: Record<string, string>;
+  allowInsecureHttp?: boolean;
 };
 
 export type ApplyUpdateResult = {
@@ -271,6 +273,7 @@ export function parseManifest(
       "MANIFEST_INVALID",
       "release manifest is missing artifact 'url'",
     );
+  parseHttpUrl(url, "artifact URL");
   if (signature === "")
     throw new UpdateError(
       "MANIFEST_INVALID",
@@ -451,10 +454,64 @@ export function replaceExecutable(
   }
 }
 
-function requestHeaders(extra?: Record<string, string>): Headers {
+function parseHttpUrl(raw: string, label: string): URL throws UpdateError {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch (_e) {
+    throw new UpdateError(
+      "MANIFEST_INVALID",
+      label + " is not a valid URL: '" + raw + "'",
+    );
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:")
+    throw new UpdateError(
+      "MANIFEST_INVALID",
+      label +
+        " must use https:// or http://, not '" +
+        parsed.protocol +
+        "'",
+    );
+  return parsed;
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === "localhost" || lower === "127.0.0.1" || lower === "[::1]" || lower === "::1";
+}
+
+function validateUpdateUrl(
+  url: string,
+  allowInsecureHttp: boolean,
+): URL throws UpdateError {
+  const parsed = parseHttpUrl(url, "update URL");
+  if (
+    parsed.protocol === "http:" &&
+    !allowInsecureHttp &&
+    !isLoopbackHost(parsed.hostname)
+  )
+    throw new UpdateError(
+      "MANIFEST_INVALID",
+      "refusing insecure http:// update URL '" +
+        url +
+        "'; use https:// or pass allowInsecureHttp: true",
+    );
+  return parsed;
+}
+
+function requestHeaders(
+  extra?: Record<string, string>,
+  stripSensitive: boolean = false,
+): Headers {
   let headers = new Headers();
   if (extra !== undefined) {
-    for (const [k, v] of Object.entries(extra)) headers.set(k, v);
+    for (const [k, v] of Object.entries(extra)) {
+      if (stripSensitive) {
+        const lower = k.toLowerCase();
+        if (lower === "authorization" || lower === "cookie") continue;
+      }
+      headers.set(k, v);
+    }
   }
   return headers;
 }
@@ -464,6 +521,7 @@ function requestHeaders(extra?: Record<string, string>): Headers {
 export async function checkForUpdate(
   options: CheckUpdateOptions,
 ): Promise<UpdateCheckResult> throws UpdateError | IoError | AbortError {
+  validateUpdateUrl(options.manifestUrl, options.allowInsecureHttp ?? false);
   const headers = requestHeaders(options.headers);
   const res = await fetch(options.manifestUrl, { headers });
   if (!res.ok)
@@ -501,8 +559,10 @@ export async function applyUpdate(
   // Validate the public key before doing network I/O.
   const key = parsePublicKey(options.publicKey);
   const target = options.targetPath ?? execPath();
+  const allowInsecure = options.allowInsecureHttp ?? false;
 
   let release = options.release;
+  let manifestOrigin: string | undefined = undefined;
   if (release === undefined) {
     if (options.manifestUrl === undefined || options.manifestUrl === "")
       throw new UpdateError(
@@ -514,11 +574,13 @@ export async function applyUpdate(
         "MANIFEST_INVALID",
         "applyUpdate with 'manifestUrl' requires 'currentVersion'",
       );
+    manifestOrigin = validateUpdateUrl(options.manifestUrl, allowInsecure).origin;
     const check = await checkForUpdate({
       manifestUrl: options.manifestUrl,
       currentVersion: options.currentVersion,
       platform: options.platform,
       headers: options.headers.clone(),
+      allowInsecureHttp: allowInsecure,
     });
     if (!check.updateAvailable || check.release === undefined) {
       return {
@@ -544,7 +606,10 @@ export async function applyUpdate(
     };
   }
 
-  const headers = requestHeaders(options.headers);
+  const downloadUrl = validateUpdateUrl(release.url, allowInsecure);
+  const crossOrigin =
+    manifestOrigin !== undefined && downloadUrl.origin !== manifestOrigin;
+  const headers = requestHeaders(options.headers, crossOrigin);
   const res = await fetch(release.url, { headers });
   if (!res.ok)
     throw new UpdateError(
