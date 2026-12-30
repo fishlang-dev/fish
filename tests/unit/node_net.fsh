@@ -344,19 +344,26 @@ test("Server.close drains unconsumed buffered connections and rejects double lis
     }
     assert(doubleThrew, "double listen throws IoError");
 
-    // Open unconsumed connections (nobody iterates `server`), then close() must not deadlock
-    // and must close the buffered sockets so clients observe EOF.
+    // Open 66 unconsumed connections (filling the 64-slot incoming channel and blocking the
+    // accept loop in incoming.send), then close() must unblock cleanly without panicking and
+    // close every buffered socket so clients observe EOF.
     let clients: Socket[] = [];
-    for (let i: i64 = 0; i < 4; i++) {
+    for (let i: i64 = 0; i < 66; i++) {
       clients.push(await connect(addr!.port, "127.0.0.1"));
     }
-    await sleep(30);
+    await sleep(50);
     await server.close();
     assert(!server.listening, "not listening after close");
 
     for (const c of clients) {
-      const got = await c.read(16);
-      same(`${got.length}`, "0", "buffered connection closed on server.close()");
+      let closed = false;
+      try {
+        const got = await c.read(16);
+        closed = got.length === 0;
+      } catch (e) {
+        if (e instanceof IoError) closed = true;
+      }
+      assert(closed, "buffered connection closed on server.close()");
     }
 
     // External AbortSignal clears listening state when triggered

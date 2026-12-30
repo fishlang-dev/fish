@@ -1089,18 +1089,13 @@ export class Server {
   }
 
   async close(callback?: () => void): Promise<void> {
-    this.#state.incoming.close();
     const ended = this.#state.run.update((r): Channel<boolean> | null => {
       if (r.length === 0) return null;
       r[0].stopper.abort();
       return r[0].ended.clone();
     });
-    while (true) {
-      const buffered = this.#state.incoming.tryReceive();
-      if (buffered === null) break;
-      buffered.destroy();
-    }
     if (ended !== null) await ended.receive();
+    this.#state.incoming.close();
     while (true) {
       const buffered = this.#state.incoming.tryReceive();
       if (buffered === null) break;
