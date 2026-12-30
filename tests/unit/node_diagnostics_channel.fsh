@@ -333,6 +333,28 @@ async function main(): Promise<void> {
     "tracePromise reject order: " + afterRej.join(","),
   );
 
+  // Immediate rejection before any await inside an async callback.
+  let immCtx = new Map<string, Json>();
+  immCtx.set("op", "imm-rej");
+  let caughtImm = false;
+  try {
+    await tc.tracePromise(async (): Promise<string> throws Error => {
+      throw new Error("immediate failure in tracePromise");
+    }, immCtx);
+  } catch (e) {
+    caughtImm = e.message === "immediate failure in tracePromise";
+  }
+  assert(caughtImm, "tracePromise re-threw immediate async error");
+  const afterImm = trace.events.update((items) => {
+    const copy = items.clone();
+    items.splice(0, items.length as i64);
+    return copy;
+  });
+  assert(
+    afterImm.join(",") === "start:imm-rej,end:imm-rej,error:imm-rej,asyncStart:imm-rej,asyncEnd:imm-rej",
+    "tracePromise immediate reject order: " + afterImm.join(","),
+  );
+
   tc.unsubscribe({
     start: onStart,
     end: onEnd,

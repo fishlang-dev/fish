@@ -2809,7 +2809,9 @@ function statement(
       const [breaks, continues] = [p.breaks.length, p.continues.length];
       const trying = p.trying.clone();
       const thrown = p.thrown.clone();
-      if (stmt.handler !== undefined) {
+      const hasHandler =
+        stmt.handler !== undefined && i.caught.get(stmt) !== undefined;
+      if (hasHandler) {
         p.trying = [...before.held];
         p.thrown = undefined;
       }
@@ -2817,7 +2819,7 @@ function statement(
       const raised = p.thrown.clone();
       p.trying = trying;
       p.thrown = thrown;
-      if (stmt.handler !== undefined) {
+      if (hasHandler) {
         // An error may come after any of the block's changes, or before them all.
         let caught = interrupted(p, before, mark);
         if (raised !== undefined) caught.gone = [...raised!.gone];

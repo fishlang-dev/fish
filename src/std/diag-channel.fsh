@@ -76,9 +76,9 @@ function __diagSubscribeState(
   state.subs.update((subs) => {
     subs.push({ data, vtable, fn: boxed });
     state.count.store(subs.length as i64);
+    __diagTotalSubs.add(1);
+    __diagBumpBuiltin(state.name, 1);
   });
-  __diagTotalSubs.add(1);
-  __diagBumpBuiltin(state.name, 1);
 }
 
 function __diagUnsubscribeState(
@@ -89,7 +89,7 @@ function __diagUnsubscribeState(
   const p = unsafe { ptrOf(held[0]) as Ptr<u64> };
   const data = unsafe { p.read() };
   const vtable = unsafe { p.offset(1).read() };
-  const removed = state.subs.update((subs): boolean => {
+  return state.subs.update((subs): boolean => {
     let at: i64 = -1;
     for (let i: usize = 0; i < subs.length; i++) {
       if (subs[i].data === data && subs[i].vtable === vtable) {
@@ -100,13 +100,10 @@ function __diagUnsubscribeState(
     if (at < 0) return false;
     subs.splice(at, 1);
     state.count.store(subs.length as i64);
-    return true;
-  });
-  if (removed) {
     __diagTotalSubs.add(-1);
     __diagBumpBuiltin(state.name, -1);
-  }
-  return removed;
+    return true;
+  });
 }
 
 // Snapshots subscribers and releases the lock before invoking any listener, so re-entrant

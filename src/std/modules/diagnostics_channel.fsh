@@ -180,9 +180,11 @@ export class TracingChannel {
     }
     let ctx = context !== null ? context : new Map<string, Json>();
     this.start.publish(ctx.clone());
-    const job = fn();
-    this.end.publish(ctx.clone());
+    let syncDone = false;
     try {
+      const job = fn();
+      syncDone = true;
+      this.end.publish(ctx.clone());
       const value = await job;
       this.asyncStart.publish(ctx.clone());
       this.asyncEnd.publish(ctx.clone());
@@ -190,8 +192,12 @@ export class TracingChannel {
     } catch (e) {
       ctx.set("error", true);
       this.error.publish(ctx.clone());
-      this.asyncStart.publish(ctx.clone());
-      this.asyncEnd.publish(ctx.clone());
+      if (!syncDone) {
+        this.end.publish(ctx.clone());
+      } else {
+        this.asyncStart.publish(ctx.clone());
+        this.asyncEnd.publish(ctx.clone());
+      }
       throw e;
     }
   }
