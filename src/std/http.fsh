@@ -1777,10 +1777,13 @@ type __trailerBox = { fields: Lock<Headers[]> };
 // Whether a Request's or Response's body was read, shared with the stream its body hands out.
 type __bodyUse = { n: Atomic<i64> };
 
-declare function fsh_rt_fd_open_file(
-  path: Ptr<u8>,
+declare function fsh_rt_fd_open_static(
+  root: Ptr<u8>,
+  rel: Ptr<u8>,
+  index: Ptr<u8>,
   out: MutPtr<i64>,
   times: MutPtr<f64>,
+  usedIndex: MutPtr<i32>,
 ): i64;
 declare function fsh_rt_fd_low(fd: i64): i64;
 declare function fsh_rt_fd_append(
@@ -1794,20 +1797,28 @@ declare function fsh_rt_fd_call(which: i64, fd: i64, value: i64): i64;
 // A regular file to be sent, as it was when opened. fd is closed when this is dropped, and is -1
 // when the file isn't kept open or couldn't be opened, or -2 when no descriptor was left for it.
 class __storedFile {
-  path: string;
+  root: string;
+  rel: string;
+  index: string;
   fd: i64;
+  usedIndex: i32 = 0;
   // What the runtime's stat gives: the size at 0, and at 4 and 5 the device and inode.
   stat: i64[] = new Array(8).fill(0);
   times: f64[] = new Array(4).fill(0.0);
 
-  constructor(path: string) {
-    this.path = path;
+  constructor(root: string, rel: string, index: string) {
+    this.root = root;
+    this.rel = rel;
+    this.index = index;
     this.fd = -1;
     this.fd = unsafe {
-      fsh_rt_fd_open_file(
-        cString(this.path),
+      fsh_rt_fd_open_static(
+        cString(this.root),
+        cString(this.rel),
+        cString(this.index),
         mutPtrOf(this.stat[0]),
         mutPtrOf(this.times[0]),
+        mutPtrOf(this.usedIndex),
       )
     };
   }
@@ -1864,8 +1875,10 @@ async function __storedPiece(
 @blocking
 function __storedTry(file: shared<__storedFile>, at: i64, n: i64): u8[] | null {
   if (file.fd >= 0) return __storedRead(file.fd, at, n);
-  const path = file.path.clone();
-  const again = new __storedFile(path);
+  const root = file.root.clone();
+  const rel = file.rel.clone();
+  const index = file.index.clone();
+  const again = new __storedFile(root, rel, index);
   if (again.fd === -2) return null;
   const same =
     again.fd >= 0 &&
@@ -4368,7 +4381,7 @@ class Router {
   }
 
   // Serves the files under root at the paths below prefix, for GET and HEAD. A path that isn't
-  // a readable regular file inside root, after symlinks are resolved, is answered 404.
+  // a readable regular file inside root, or traverses any symlink below root, is answered 404.
   // Serves at path the OpenAPI document of the program's routes, as fishc openapi writes it,
   // made while the program is compiled, so it describes the handlers this binary holds.
   openapi(this: Mut<this>, path: string) {
@@ -5446,59 +5459,59 @@ async function __staticResponse(
   options: __staticOptions,
 ): Promise<Response> {
   const parts = __staticParts(req.path, skip);
-  let found: [string, i64, i64] | null = null;
-  try {
-    if (parts !== null) {
-      const wanted: string[] = parts;
-      const index = options.index.clone();
-      const kept = root.clone();
-      found = await spawnBlocking(() => __staticFind(kept, wanted, index));
-    }
-    const fallback = options.fallback;
-    if (found === null && fallback !== null) {
-      let named: string[] = [];
-      for (const part of fallback.split("/")) {
-        if (part !== "") named.push(part);
-      }
-      const index = options.index.clone();
-      found = await spawnBlocking(() => __staticFind(root, named, index));
-    }
-  } catch (e) {
-    return __staticBusy();
-  }
-  // A let that was assigned isn't narrowed, so the null check is on a constant.
-  const hit = found;
-  if (hit === null) return __staticMissing();
-  const [path, size, mtime] = hit;
-  const tag = __staticTag(size, mtime);
-  let headers = new Headers();
-  headers.set("etag", tag);
-  headers.set("last-modified", new Date(mtime).toUTCString());
-  const cache = options.cacheControl;
-  if (cache !== null) headers.set("cache-control", cache);
-  const asked = req.headers.get("if-none-match");
-  if (asked !== null && __staticMatches(asked, tag))
-    return new Response(null, { status: 304, headers: headers });
-  const since = req.headers.get("if-modified-since");
-  if (asked === null && since !== null) {
-    const at = __staticDate(since);
-    // Last-Modified is in whole seconds, so the file's time is compared at that precision.
-    if (at !== null && mtime - (((mtime % 1000) + 1000) % 1000) <= at)
-      return new Response(null, { status: 304, headers: headers });
-  }
-  headers.set("content-type", __staticType(path));
-  headers.set("accept-ranges", "bytes");
   const whole = req.method !== "HEAD";
-  const opened = await spawnBlocking(() => __staticOpen(path, whole));
-  if (typeof opened === "number") {
-    return opened === -2 ? __staticBusy() : __staticMissing();
+  const asked = req.headers.get("if-none-match");
+  const since = req.headers.get("if-modified-since");
+  const sinceMs = asked === null && since !== null ? __staticDate(since) : null;
+  let opened: __staticOpened | i64 = -1;
+  if (parts !== null) {
+    const rel = parts.join("/");
+    const index = options.index.clone();
+    const kept = root.clone();
+    const ifNone = asked === null ? null : asked.clone();
+    opened = await spawnBlocking(() =>
+      __staticOpen(kept, rel, index, whole, ifNone, sinceMs),
+    );
   }
-  const { file, bytes } = opened;
+  const fallback = options.fallback;
+  const missing = typeof opened === "number" && opened === -1;
+  if (missing && fallback !== null) {
+    let named: string[] = [];
+    let ok = true;
+    for (const part of fallback.split("/")) {
+      if (part === "") continue;
+      if (part.startsWith(".")) {
+        ok = false;
+        break;
+      }
+      named.push(part);
+    }
+    if (ok) {
+      const rel = named.join("/");
+      const index = options.index.clone();
+      const ifNone = asked === null ? null : asked.clone();
+      opened = await spawnBlocking(() =>
+        __staticOpen(root, rel, index, whole, ifNone, sinceMs),
+      );
+    }
+  }
+  // A let that was assigned isn't narrowed, so the type check is on a constant.
+  const result = opened;
+  if (typeof result === "number") {
+    return result === -2 ? __staticBusy() : __staticMissing();
+  }
+  const { file, bytes, name, unchanged } = result;
   const length = file.stat[0];
   const changed = Math.floor(file.times[0]) as i64;
-  // The file may have been replaced since it was found, so its headers are the opened one's.
-  headers.set("etag", __staticTag(length, changed));
+  const tag = __staticTag(length, changed);
+  let headers = new Headers();
+  headers.set("etag", tag);
   headers.set("last-modified", new Date(changed).toUTCString());
+  const cache = options.cacheControl;
+  if (cache !== null) headers.set("cache-control", cache);
+  if (unchanged) return new Response(null, { status: 304, headers: headers });
+  headers.set("content-type", __staticType(name));
+  headers.set("accept-ranges", "bytes");
   if (bytes !== null) return new Response(bytes, { headers: headers });
   let res = new Response(null, { headers: headers });
   res.__setStored({
@@ -5513,23 +5526,44 @@ function __staticTag(size: i64, mtime: i64): string {
   return 'W/"' + __staticHex(size) + "-" + __staticHex(mtime) + '"';
 }
 
-// A file opened for a response, and its bytes when it is small and they are wanted.
+// A file opened for a response, its bytes when it is small and they are wanted, the name its
+// Content-Type comes from, and whether a conditional request matched it for a 304.
 type __staticOpened = {
   file: shared<__storedFile>;
   bytes: u8[] | null;
+  name: string;
+  unchanged: boolean;
 };
 
-// The regular file at a path, or __storedFile's -1 or -2 when it can't be opened. It is kept open only for a body to
+// The regular file below root that rel (or its index) names, opened per segment without following
+// symlinks, or __storedFile's -1 or -2 when it can't be opened. It is kept open only for a body to
 // be sent, and only while the process has descriptors to spare; each piece opens it again otherwise.
 @blocking
-function __staticOpen(path: string, whole: boolean): __staticOpened | i64 {
-  let file = new __storedFile(path);
+function __staticOpen(
+  root: string,
+  rel: string,
+  index: string,
+  whole: boolean,
+  ifNoneMatch: string | null,
+  ifModifiedSince: i64 | null,
+): __staticOpened | i64 {
+  let file = new __storedFile(root, rel, index);
   if (file.fd < 0) return file.fd;
+  const size = file.stat[0];
+  const mtime = Math.floor(file.times[0]) as i64;
+  const name = file.usedIndex !== 0 ? file.index.clone() : file.rel.clone();
+  const tag = __staticTag(size, mtime);
+  const unchanged =
+    (ifNoneMatch !== null && __staticMatches(ifNoneMatch, tag)) ||
+    (ifNoneMatch === null &&
+      ifModifiedSince !== null &&
+      mtime - (((mtime % 1000) + 1000) % 1000) <= ifModifiedSince);
   let bytes: u8[] | null = null;
-  const small = whole && file.stat[0] <= __STORED_PIECE;
-  if (small) bytes = __storedRead(file.fd, 0, file.stat[0]);
-  if (small || !whole || unsafe { fsh_rt_fd_low(file.fd) } === 0) file.close();
-  return { file: shared(file), bytes };
+  const small = !unchanged && whole && size <= __STORED_PIECE;
+  if (small) bytes = __storedRead(file.fd, 0, size);
+  if (unchanged || small || !whole || unsafe { fsh_rt_fd_low(file.fd) } === 0)
+    file.close();
+  return { file: shared(file), bytes, name, unchanged };
 }
 
 // A file Router.static embeds: its path below the directory, its ETag, and its contents.
@@ -5641,39 +5675,6 @@ function __staticHex(n: i64): string {
     out = digits[(rest % 16) as usize] + out;
     rest = rest / 16;
     if (rest === 0) return out;
-  }
-}
-
-// The real path, size and modification time in milliseconds of the regular file root and parts
-// name, or of the index file of the directory they name, or null when there is none inside root.
-// Resolving a path can take a descriptor, so running out of them throws rather than hiding a file.
-// ponytail: the file is checked, then opened by its real path; a symlink swapped in between could
-// still be followed, which opening each segment with O_NOFOLLOW would close.
-function __staticFind(
-  root: string,
-  parts: Ref<string[]>,
-  index: string,
-): [string, i64, i64] | null throws IoError {
-  try {
-    const base = pathReal(root);
-    const inside = base.endsWith("/") ? base : base + "/";
-    let path = inside + parts.join("/");
-    let stat = pathStat(path, true);
-    if (stat[3] === 2) {
-      path = (path.endsWith("/") ? path : path + "/") + index;
-      stat = pathStat(path, true);
-    }
-    if (stat[3] !== 1) return null;
-    const real = pathReal(path);
-    if (!real.startsWith(inside)) return null;
-    // A link inside root can name a hidden file the request's own segments never spelled.
-    for (const part of real.slice(inside.length as i64).split("/")) {
-      if (part.startsWith(".")) return null;
-    }
-    return [real, stat[0], Math.floor(stat[2]) as i64];
-  } catch (e) {
-    if (e.code === "EMFILE" || e.code === "ENFILE") throw e;
-    return null;
   }
 }
 
