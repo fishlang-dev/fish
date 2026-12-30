@@ -9466,7 +9466,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
           ? this.cx.tables.typing.rec(this.state.contextual).throws
           : undefined;
     this.state.errorType =
-      thrown !== undefined ? this.cx.tables.typing.stored(thrown) : undefined;
+      thrown !== undefined && thrown !== "never"
+        ? this.cx.tables.typing.stored(thrown)
+        : undefined;
     // What std's async functions await of the futures they are given, they throw as their own.
     if (this.f().async === true && this.f().closure === undefined)
       this.state.errorType = this.futuresThrow(this.state.errorType);
@@ -13988,6 +13990,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   raisePast(this: Mut<this>, at: Ref<Expr>, type: Type): void {
     if (this.cx.tables.typing.holdsRef(type))
       throw unsupported("unsupported.errorsHoldingReferences", at);
+    if (type === "never" && this.state.errorType === undefined) return;
     if (this.state.inferring !== undefined) {
       this.state.inferring!.push([cloneExpr(at), type]);
       return;
@@ -14063,6 +14066,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         span.start,
         span.end,
       );
+    if (type === "never" && this.state.errorType === undefined) return;
     if (this.state.inferring !== undefined) {
       this.state.inferring!.push([at, type]);
       return;

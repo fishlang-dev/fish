@@ -47,13 +47,28 @@ export async function withTimeoutVoid(
 // The items a mapConcurrent hands out, last first, and how many it has handed out.
 type MapQueue<T> = shared<{ queue: Lock<{ left: T[]; taken: i64 }> }>;
 
-// Takes the next item until none is left, giving each result with its item's index.
-async function mapWorker<T, R>(
+// The first error a mapConcurrent worker threw, and the stop signal that drops the rest.
+type MapFailure<E> = shared<{
+  stopped: Atomic<boolean>;
+  error: Lock<{ value: E }[]>;
+  stop: Channel<boolean>;
+}>;
+
+async function mapStopOn(stop: Channel<boolean>): Promise<null> {
+  await stop.receive();
+  return null;
+}
+
+// Takes the next item until none is left or a sibling throws, giving each result with its item's
+// index.
+async function mapWorker<T, R, E>(
   work: MapQueue<T>,
-  fn: (item: T) => Promise<R>,
+  failure: MapFailure<E>,
+  fn: (item: T) => Promise<R> throws E,
 ): Promise<{ index: i64; value: R }[]> {
   let done: { index: i64; value: R }[] = [];
   while (true) {
+    if (failure.stopped.load()) break;
     const next = work.queue.update((q): { index: i64; item: T } | null => {
       if (q.left.length === 0) return null;
       // Not '!', which would panic on an item that is null.
@@ -63,31 +78,65 @@ async function mapWorker<T, R>(
       return { index, item };
     });
     if (next === null) break;
-    const value = await fn(next.item);
-    done.push({ index: next.index, value });
+    try {
+      const value = await fn(next.item);
+      done.push({ index: next.index, value });
+    } catch (err) {
+      if (!failure.stopped.exchange(true)) {
+        failure.error.update((es) => {
+          es.push({ value: err });
+        });
+        failure.stop.close();
+      }
+      break;
+    }
   }
   return done;
 }
 
+async function runMapWorkers<T, R, E>(
+  work: MapQueue<T>,
+  failure: MapFailure<E>,
+  n: i64,
+  total: i64,
+  fn: (item: T) => Promise<R> throws E,
+): Promise<{ index: i64; value: R }[][]> {
+  let workers: Promise<{ index: i64; value: R }[]>[] = [];
+  for (let w = 0; w < n && w < total; w++)
+    workers.push(mapWorker<T, R, E>(work.clone(), failure.clone(), fn.clone()));
+  return await Promise.all(workers);
+}
+
 // fn's results for items, in the items' order, with at most n calls running at once, as p-map's
 // concurrency option does: n workers each take the next item as their last call ends. They run as
-// one task, interleaved at their awaits; spawn inside fn for work across threads.
-export async function mapConcurrent<T, R>(
+// one task, interleaved at their awaits; spawn inside fn for work across threads. When one call
+// throws, the calls still running are dropped where they wait, no further items are started, and
+// the first error is thrown.
+export async function mapConcurrent<T, R, E = never>(
   items: T[],
   n: i64,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> {
+  fn: (item: T) => Promise<R> throws E,
+): Promise<R[]> throws E {
   assert(n >= 1, "mapConcurrent's concurrency must be at least 1");
   const total = items.length as i64;
   let left = items;
   left.reverse();
+  const stop = new Channel<boolean>(1);
   const work: MapQueue<T> = shared({
     queue: new Lock<{ left: T[]; taken: i64 }>({ left, taken: 0 }),
   });
-  let workers: Promise<{ index: i64; value: R }[]>[] = [];
-  for (let w = 0; w < n && w < total; w++)
-    workers.push(mapWorker<T, R>(work.clone(), fn.clone()));
-  const parts = await Promise.all(workers);
+  const failure: MapFailure<E> = shared({
+    stopped: new Atomic<boolean>(false),
+    error: new Lock<{ value: E }[]>([]),
+    stop: stop.clone(),
+  });
+  const parts = await Promise.race([
+    runMapWorkers<T, R, E>(work, failure.clone(), n, total, fn),
+    mapStopOn(stop),
+  ]);
+  const failed = failure.error.update((es) => es.pop());
+  if (failed !== undefined) throw failed.value;
+  if (parts === null) return [];
   let all = parts.flat();
   all.sort((a, b) => b.index - a.index);
   let out: R[] = [];

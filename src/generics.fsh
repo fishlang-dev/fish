@@ -657,8 +657,16 @@ export function infer(
         );
     }
     infer(tables, declared, node.returns, a.returns, names, bindings, at);
-    if (node.throws !== undefined && a.throws !== undefined)
-      infer(tables, declared, node.throws, a.throws, names, bindings, at);
+    let thrown = a.throws;
+    if (thrown === undefined) {
+      const ret = tables.typing.recOf(a.returns);
+      thrown =
+        ret?.kind === "future"
+          ? ret.throws
+          : tables.typing.promiseThrows(a.returns);
+    }
+    if (node.throws !== undefined && thrown !== undefined)
+      infer(tables, declared, node.throws, thrown, names, bindings, at);
     return;
   }
   // `Ptr<T>` against a raw pointer points at a T.
@@ -1447,7 +1455,8 @@ export class Instancing<H extends InstancingHost> {
       );
     const open = undecidedIn(t.returns);
     // So is what it throws, which the arrow then infers.
-    const openError = t.throws !== undefined && undecidedIn(t.throws);
+    const thrown = t.throws ?? this.host.tables.typing.promiseThrows(t.returns);
+    const openError = thrown !== undefined && undecidedIn(thrown);
     const made = this.host.tables.typing.functionType(
       written.params.map((p, k) =>
         p.pattern.kind === "ident" ? p.pattern.name : `p${k}`,
