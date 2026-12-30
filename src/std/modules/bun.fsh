@@ -5,6 +5,7 @@ import {
   createHash,
   createHmac,
   Hash,
+  Hmac,
   HashAlgorithm,
 } from "std:crypto";
 import { bytes as stdinBytes } from "stdin";
