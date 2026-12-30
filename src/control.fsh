@@ -2432,11 +2432,13 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           s.param !== undefined &&
           s.param.kind === "ident" &&
           s.param.name.startsWith(thrownName(""));
-        // The try made around a route's handler catches whatever it throws, which may be nothing.
+        // The try made around a route's handler or a doesNotThrow/doesNotReject assertion
+        // catches whatever it throws, which may be nothing.
         const routed =
           s.param !== undefined &&
           s.param.kind === "ident" &&
-          s.param.name === "router error";
+          (s.param.name === "router error" ||
+            s.param.name === "assert no throw");
         // The scope of an `await using` binding with nothing in it to throw needs no handler, and
         // is the block it would have been.
         if (sites.length === 0 && (awaited || routed)) {

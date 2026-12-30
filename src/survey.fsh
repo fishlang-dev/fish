@@ -834,7 +834,7 @@ const BUILTINS = new Map<string, Equivalent>([
   [
     "assert",
     STD(
-      "std:assert, for the default export, ok, equal, notEqual, strictEqual, deepStrictEqual and throws",
+      "std:assert, for the default export, ok, equal, notEqual, strictEqual, deepStrictEqual, throws, doesNotThrow, rejects, doesNotReject, match, doesNotMatch and fail",
     ),
   ],
   ["timers", STD("the setTimeout and setInterval globals")],

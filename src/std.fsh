@@ -858,8 +858,15 @@ export function stdModule(specifier: string): string | undefined {
   const bare = specifier.startsWith("node:")
     ? specifier.slice("node:".length as i64)
     : specifier;
-  // "path/posix" is "path", which is POSIX's here.
-  const name = bare === "path/posix" ? "path" : bare === "bun" ? "Bun" : bare;
+  // "path/posix" is "path", which is POSIX's here; "assert/strict" is "assert", which is strict here.
+  const name =
+    bare === "path/posix"
+      ? "path"
+      : bare === "assert/strict"
+        ? "assert"
+        : bare === "bun"
+          ? "Bun"
+          : bare;
   return STD_MODULES[name] !== undefined && !STD_ONLY.has(name)
     ? name
     : undefined;
