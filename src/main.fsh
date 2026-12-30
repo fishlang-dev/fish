@@ -411,7 +411,14 @@ import {
   readPlan,
   type Plan,
 } from "./rank.fsh";
-import { formatPort, portTests, skeleton } from "./port.fsh";
+import {
+  convergePort,
+  DEFAULT_CONVERGE_STEPS,
+  formatConverge,
+  formatPort,
+  portTests,
+  skeleton,
+} from "./port.fsh";
 import { formatSketch, sketch } from "./sketch.fsh";
 import { formatTrial, trial } from "./trial.fsh";
 import { formatUnused, unused } from "./unused.fsh";
@@ -10914,6 +10921,8 @@ async function main(): Promise<void> {
           try: { type: "boolean" },
           ownership: { type: "boolean" },
           skeleton: { type: "boolean" },
+          converge: { type: "boolean" },
+          "max-steps": { type: "string" },
           "from-c": { type: "string" },
           tests: { type: "boolean" },
           "node-std": { type: "boolean" },
@@ -12372,22 +12381,55 @@ async function main(): Promise<void> {
     );
   }
   if (command === "port") {
+    const convergeMode = values.converge === true;
+    const maxStepsArg = values["max-steps"];
     if (
       positionals.length !== 2 ||
-      (values.skeleton !== true && values.tests !== true) ||
+      (values.skeleton !== true && values.tests !== true && !convergeMode) ||
+      (maxStepsArg !== undefined && !convergeMode) ||
       flags.some(
         (k) =>
-          k !== "skeleton" && k !== "tests" && k !== "out" && k !== "panic",
+          k !== "skeleton" &&
+          k !== "tests" &&
+          k !== "converge" &&
+          k !== "max-steps" &&
+          k !== "out" &&
+          k !== "panic",
       )
     )
       fail(usageOf("port"));
+    let maxSteps: usize = DEFAULT_CONVERGE_STEPS;
+    if (maxStepsArg !== undefined) {
+      const raw = maxStepsArg!;
+      if (!/^[0-9]+$/.test(raw))
+        fail(
+          `fishc port: --max-steps expects a non-negative integer, got '${raw}'`,
+        );
+      const parsed = parseInt(raw, 10);
+      if (parsed === null || parsed! < 0)
+        fail(
+          `fishc port: --max-steps expects a non-negative integer, got '${raw}'`,
+        );
+      maxSteps = parsed! as usize;
+    }
     const dir = positionals[1]!;
     checkProject(dir, false, [], "port");
     try {
-      if (values.skeleton === true)
-        console.log(formatPort(skeleton(dir, values.out)));
-      if (values.tests === true)
-        console.log(formatPort(portTests(dir, values.out)));
+      if (convergeMode) {
+        if (values.tests !== true || values.skeleton === true)
+          console.log(
+            formatConverge(convergePort(dir, values.out, false, maxSteps)),
+          );
+        if (values.tests === true)
+          console.log(
+            formatConverge(convergePort(dir, values.out, true, maxSteps)),
+          );
+      } else {
+        if (values.skeleton === true)
+          console.log(formatPort(skeleton(dir, values.out)));
+        if (values.tests === true)
+          console.log(formatPort(portTests(dir, values.out)));
+      }
     } catch (e) {
       fail(`fishc port: ${(e as { message: string }).message}`);
     }
