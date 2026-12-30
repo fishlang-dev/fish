@@ -692,6 +692,9 @@ export const STD_MODULES: Record<string, string> = {
   // interpreter, their exports called with i32, i64, f32 and f64 values under a memory cap and a
   // per-call fuel bound.
   wasm: readText("src/std/modules/wasm.fsh"),
+  // Embeddable sandboxed Fish script interpreter, imported as std:interp: runs user scripts with
+  // step, memory and call-depth limits, and zero host I/O unless explicitly exposed.
+  interp: readText("src/std/modules/interp.fsh"),
   // Throwaway Postgres, Redis and other containers started for a test's scope, torn down when
   // dropped or when the process is gone, imported as std:services.
   services: readText("src/std/modules/services.fsh"),
@@ -847,6 +850,7 @@ export const STD_ONLY = new Set<string>([
   "intl",
   "i18n",
   "wasm",
+  "interp",
   "worker",
   "updater",
   "admin",
