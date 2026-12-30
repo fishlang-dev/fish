@@ -11145,6 +11145,20 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       });
       return;
     }
+    if (
+      rootId === "this" &&
+      path === "" &&
+      this.exprsState.mutatedThisFields !== undefined
+    ) {
+      const fields = this.exprsState.mutatedThisFields.clone();
+      this.exprsState.mutatedThisFields = undefined;
+      for (const field of fields) {
+        const prefix = `this.${field}`;
+        if (!this.loopChange(prefix, action, prefix, at, false)) continue;
+        this.forgetPaths(prefix, { start: at.start, end: at.end });
+      }
+      return;
+    }
     const rootName = rootId === "this" ? rootId : this.cx.localOf(rootId).name;
     const cut = path.indexOf("[...]");
     const prefix = `${rootId === "this" ? rootId : String(rootId)}${cut < 0 ? path : path.slice(0, cut)}`;
@@ -12606,12 +12620,33 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         : brandedReturns !== undefined
           ? brandedReturns
           : this.cx.tables.arenas.instanceOf(innerId).returns;
-    const movedName =
+    let movedName: string | undefined =
       moved.length > 0
         ? moved[0]!.name
         : movesIn !== undefined
           ? movesIn[0].name
           : undefined;
+    if (movedName === "%") {
+      const movedType =
+        moved.length > 0 ? moved[0]!.type : movesIn![0].type;
+      const raw = this.cx.recOf(movedType);
+      const inner = raw?.kind === "ref" ? this.cx.recOf(raw.to) : raw;
+      if (inner?.kind === "closure") {
+        if (
+          inner.once !== undefined &&
+          inner.once !== "" &&
+          inner.once !== "%"
+        ) {
+          movedName = inner.once;
+        } else {
+          const moveField = inner.fields.find(
+            (f) =>
+              f.name !== "%" && this.cx.tables.typing.holdsMoveOnly(f.type),
+          );
+          if (moveField !== undefined) movedName = moveField.name;
+        }
+      }
+    }
     const rest = e.params.length > 0 && e.params[e.params.length - 1]!.rest;
     const closureType = this.cx.tables.typing.closureType(
       names,
