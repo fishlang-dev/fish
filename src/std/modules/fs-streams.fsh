@@ -810,15 +810,51 @@ export function createWriteStream(
 export async function copyFile(
   src: string,
   dest: string,
-  mode: i64 = 0,
+  modeOrCb?: i64 | ((err: IoError | null) => void),
+  cb?: (err: IoError | null) => void,
 ): Promise<void> throws IoError {
+  let mode: i64 = 0;
+  let callback: ((err: IoError | null) => void) | undefined = cb;
+  if (typeof modeOrCb === "function") {
+    callback = modeOrCb;
+  } else if (modeOrCb !== undefined) {
+    mode = modeOrCb;
+  }
+  if (callback !== undefined) {
+    const done = callback;
+    try {
+      await spawnBlocking(() => copyFileSync(src, dest, mode));
+      done(null);
+    } catch (e) {
+      done(e);
+    }
+    return;
+  }
   await spawnBlocking(() => copyFileSync(src, dest, mode));
 }
 
 export async function access(
   path: string,
-  mode: i64 = 0,
+  modeOrCb?: i64 | ((err: IoError | null) => void),
+  cb?: (err: IoError | null) => void,
 ): Promise<void> throws IoError {
+  let mode: i64 = 0;
+  let callback: ((err: IoError | null) => void) | undefined = cb;
+  if (typeof modeOrCb === "function") {
+    callback = modeOrCb;
+  } else if (modeOrCb !== undefined) {
+    mode = modeOrCb;
+  }
+  if (callback !== undefined) {
+    const done = callback;
+    try {
+      await spawnBlocking(() => accessSync(path, mode));
+      done(null);
+    } catch (e) {
+      done(e);
+    }
+    return;
+  }
   await spawnBlocking(() => accessSync(path, mode));
 }
 
@@ -842,28 +878,77 @@ function __fsWriteAppendOptions(
 export async function appendFile(
   path: string,
   data: string | u8[],
-  options: AppendFileOptions | string | null = null,
+  optionsOrCb?:
+    | AppendFileOptions
+    | string
+    | ((err: IoError | null) => void)
+    | null,
+  cb?: (err: IoError | null) => void,
 ): Promise<void> throws IoError {
+  let callback: ((err: IoError | null) => void) | undefined = cb;
   let enc = "utf8";
   let flag: string | undefined = undefined;
   let mode: i64 | undefined = undefined;
   let flush = false;
-  if (typeof options === "string") {
-    enc = __fsNormalizeEncoding(options);
-  } else if (options !== null) {
-    if (options.encoding !== undefined)
-      enc = __fsNormalizeEncoding(options.encoding);
-    flag = options.flag;
-    mode = options.mode;
-    flush = options.flush ?? false;
+  let optErr: IoError | null = null;
+  if (typeof optionsOrCb === "function") {
+    callback = optionsOrCb;
+  } else {
+    try {
+      if (typeof optionsOrCb === "string") {
+        enc = __fsNormalizeEncoding(optionsOrCb);
+      } else if (optionsOrCb !== null) {
+        if (optionsOrCb.encoding !== undefined)
+          enc = __fsNormalizeEncoding(optionsOrCb.encoding);
+        flag = optionsOrCb.flag;
+        mode = optionsOrCb.mode;
+        flush = optionsOrCb.flush ?? false;
+      }
+    } catch (e) {
+      optErr = e;
+    }
   }
-  const bytes = __fsEncodeData(data, enc);
-  if ((flag === undefined || flag === "a") && mode === undefined && !flush) {
-    await spawnBlocking(() => appendFileSync(path, bytes));
-    return;
+  if (optErr !== null) {
+    if (callback !== undefined) {
+      callback(optErr);
+      return;
+    }
+    throw optErr;
+  }
+  let bytes: u8[] = [];
+  try {
+    bytes = __fsEncodeData(data, enc);
+  } catch (e) {
+    if (callback !== undefined) {
+      callback(e);
+      return;
+    }
+    throw e;
   }
   const useFlag = flag ?? "a";
   const useMode = mode ?? 0o666;
+  const simple =
+    (flag === undefined || flag === "a") && mode === undefined && !flush;
+  if (callback !== undefined) {
+    const done = callback;
+    try {
+      if (simple) {
+        await spawnBlocking(() => appendFileSync(path, bytes));
+      } else {
+        await spawnBlocking(() =>
+          __fsWriteAppendOptions(path, bytes, useFlag, useMode, flush),
+        );
+      }
+      done(null);
+    } catch (e) {
+      done(e);
+    }
+    return;
+  }
+  if (simple) {
+    await spawnBlocking(() => appendFileSync(path, bytes));
+    return;
+  }
   await spawnBlocking(() =>
     __fsWriteAppendOptions(path, bytes, useFlag, useMode, flush),
   );
@@ -1059,9 +1144,27 @@ function __fsCpRun(
 export async function cp(
   src: string,
   dest: string,
-  options: CopyOptions = {},
+  optionsOrCb?: CopyOptions | ((err: IoError | null) => void),
+  cb?: (err: IoError | null) => void,
 ): Promise<void> throws IoError {
-  await spawnBlocking(() => __fsCpRun(src, dest, options));
+  let opts: CopyOptions = {};
+  let callback: ((err: IoError | null) => void) | undefined = cb;
+  if (typeof optionsOrCb === "function") {
+    callback = optionsOrCb;
+  } else if (optionsOrCb !== undefined) {
+    opts = optionsOrCb;
+  }
+  if (callback !== undefined) {
+    const done = callback;
+    try {
+      await spawnBlocking(() => __fsCpRun(src, dest, opts));
+      done(null);
+    } catch (e) {
+      done(e);
+    }
+    return;
+  }
+  await spawnBlocking(() => __fsCpRun(src, dest, opts));
 }
 
 function __fsHasMagic(segment: string): boolean {
