@@ -1606,7 +1606,8 @@ export class Expressions<C extends Context> implements Union<C> {
             : obj;
         isHalfIndex =
           held !== undefined &&
-          this.ctx.tables().typing.typedName(held) === "Float16Array";
+          this.ctx.tables().typing.typedName(this.typing().unfold(held)) ===
+            "Float16Array";
       }
       if (isHalfIndex) this.ctx.coercions().set(a, lent);
       else this.coerce(a, t, lent, "");

@@ -270,6 +270,50 @@ function main() {
     errRef.includes("cannot borrow an element of 'Float16Array'"),
     `expected Float16Array Ref borrow error, got: ${errRef}`,
   );
+
+  const errSatMut = compileErr(
+    dir,
+    "satmut",
+    `function bump(x: Mut<f64>): void { x += 1; }
+function main() {
+  let a = new Float16Array([1.0]);
+  bump(a[0] satisfies f64);
+}
+`,
+  );
+  assert(
+    errSatMut.includes("cannot borrow an element of 'Float16Array'"),
+    `expected Float16Array satisfies Mut borrow error, got: ${errSatMut}`,
+  );
+
+  const errSatRef = compileErr(
+    dir,
+    "satref",
+    `function peek(x: Ref<f64>): f64 { return x; }
+function main() {
+  const a = new Float16Array([1.0]);
+  console.log(peek(a[0] satisfies f64));
+}
+`,
+  );
+  assert(
+    errSatRef.includes("cannot borrow an element of 'Float16Array'"),
+    `expected Float16Array satisfies Ref borrow error, got: ${errSatRef}`,
+  );
+
+  const errForMut = compileErr(
+    dir,
+    "formut",
+    `function main() {
+  let a = new Float16Array([1.0, 2.0]);
+  for (const x of mut a) x += 1;
+}
+`,
+  );
+  assert(
+    errForMut.includes("cannot mutably iterate over 'Float16Array'"),
+    `expected Float16Array mut iteration error, got: ${errForMut}`,
+  );
   removed(dir);
 });
 

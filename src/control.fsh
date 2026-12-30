@@ -1744,6 +1744,17 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
               s.right.start,
               s.right.end,
             );
+          if (
+            this.host.cx.tables.typing.typedName(
+              this.host.cx.tables.typing.unfold(referred),
+            ) === "Float16Array"
+          )
+            throw new CompileError(
+              "E0206",
+              "cannot mutably iterate over 'Float16Array'; half-precision elements are converted on read and write",
+              s.right.start,
+              s.right.end,
+            );
           this.exprs().lendsElements(s.right);
         }
         const element = this.host.cx.tables.typing.iterableElement(referred);

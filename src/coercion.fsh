@@ -739,23 +739,13 @@ export class Coercion<C extends Context> {
       if (declared !== undefined && !this.hasRoom(declared, type))
         throw new CompileError("E0101", message, e.start, e.end);
     }
-    if (e.kind === "index") {
-      const indexedObj = this.ctx.held().types.get(e.object);
-      const indexedHeld =
-        indexedObj !== undefined && isRefType(this.typing(), indexedObj)
-          ? this.typing().rec(indexedObj).to
-          : indexedObj;
-      if (
-        indexedHeld !== undefined &&
-        this.ctx.tables().typing.typedName(indexedHeld) === "Float16Array"
-      )
-        throw new CompileError(
-          "E0206",
-          "cannot borrow an element of 'Float16Array' as a reference; half-precision elements are converted on read and write",
-          e.start,
-          e.end,
-        );
-    }
+    if (this.halfArrayIndex(e))
+      throw new CompileError(
+        "E0206",
+        "cannot borrow an element of 'Float16Array' as a reference; half-precision elements are converted on read and write",
+        e.start,
+        e.end,
+      );
     const unlocked = this.typing().rec(to).mutable
       ? this.ctx.tables().typing.unlocks(type, this.typing().rec(to).to)
       : undefined;
@@ -849,6 +839,26 @@ export class Coercion<C extends Context> {
     if (e.kind === "member" || e.kind === "index")
       return this.assignedSetter(e.object);
     return false;
+  }
+
+  // Whether `e` indexes a Float16Array, through any transparent wrapper, whose 2-byte `half`
+  // elements cannot be lent as `Ref<f64>` or `Mut<f64>`.
+  private halfArrayIndex(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "nonNull" ||
+      e.kind === "unsafe"
+    )
+      return this.halfArrayIndex(e.expr);
+    if (e.kind !== "index") return false;
+    const obj = this.ctx.held().types.get(e.object);
+    if (obj === undefined) return false;
+    const held = isRefType(this.typing(), obj) ? this.typing().rec(obj).to : obj;
+    return (
+      this.ctx.tables().typing.typedName(this.typing().unfold(held)) ===
+      "Float16Array"
+    );
   }
 
   // Whether `e` is a `Mut<unknown>` a check found to hold one of a union's members, `read`, each
