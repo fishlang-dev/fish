@@ -255,9 +255,58 @@ function __arrayTypedSet${name}(source: Ref<${t}[]>, target: Mut<${t}[]>, offset
 }
 const TYPED = String.raw`
 declare function fsh_rt_bytes_copy(to: MutPtr<u8>, from: Ptr<u8>, count: i64): void;
+declare function fsh_rt_f64_to_f16(x: f64): u16;
+declare function fsh_rt_f16_to_f64(bits: u16): f64;
 function __arrayTypedZeros<T>(length: i64, zero: T): T[] {
   assert(length >= 0, "RangeError: Invalid typed array length: " + String(length));
   return new Array(length).fill(zero);
+}
+function __arrayTypedZerosF16(length: i64): Float16Array {
+  assert(length >= 0, "RangeError: Invalid typed array length: " + String(length));
+  let out: Float16Array = [];
+  if (length > 0) {
+    out.reserve(length);
+    for (let i: i64 = 0; i < length; i++) out.push(0);
+  }
+  return out;
+}
+function __arrayFromBufferF16(buffer: ArrayBuffer, byteOffset: i64, length: i64, size: i64, name: string): Float16Array {
+  const total = buffer.length as i64;
+  assert(byteOffset % size === 0, "RangeError: start offset of " + name + " should be a multiple of " + String(size));
+  assert(byteOffset >= 0 && byteOffset <= total, "RangeError: Start offset " + String(byteOffset) + " is outside the bounds of the buffer");
+  let n = length;
+  if (n < 0) {
+    assert((total - byteOffset) % size === 0, "RangeError: byte length of " + name + " should be a multiple of " + String(size));
+    n = (total - byteOffset) / size;
+  }
+  assert(n <= (total - byteOffset) / size, "RangeError: Invalid typed array length: " + String(n));
+  let out: Float16Array = [];
+  if (n > 0) {
+    out.reserve(n);
+    for (let i: i64 = 0; i < n; i++) out.push(0);
+    unsafe { fsh_rt_bytes_copy(mutPtrOf(out[0]) as MutPtr<u8>, ptrOf(buffer[byteOffset as usize]), n * size) };
+  }
+  return out;
+}
+function __arrayTypedBufferF16(xs: Ref<Float16Array>, size: i64): ArrayBuffer {
+  const n = (xs.length as i64) * size;
+  let out: ArrayBuffer = new Array(n).fill(0 as u8);
+  if (n > 0) unsafe { fsh_rt_bytes_copy(mutPtrOf(out[0]), ptrOf(xs[0]) as Ptr<u8>, n) };
+  return out;
+}
+function __arrayTypedSetF16(source: Ref<Float16Array>, target: Mut<Float16Array>, offset: i64, size: i64): void {
+  const n = source.length as i64;
+  assert(offset >= 0 && offset <= (target.length as i64) - n, "RangeError: offset is out of bounds");
+  if (n > 0) unsafe { fsh_rt_bytes_copy(mutPtrOf(target[offset as usize]) as MutPtr<u8>, ptrOf(source[0]) as Ptr<u8>, n * size) };
+}
+function __arrayTypedCopyF16(source: Ref<f64[]>): Float16Array {
+  const n = source.length as i64;
+  let out: Float16Array = [];
+  if (n > 0) {
+    out.reserve(n);
+    for (let i: i64 = 0; i < n; i++) out.push(source[i as usize]);
+  }
+  return out;
 }
 ${typedFunctions()}
 `;

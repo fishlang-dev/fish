@@ -289,6 +289,14 @@ export class Coercion<C extends Context> {
     const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
     if (isInteger(t) && rest === 0) {
       const length = this.builtins().arrayLength(source, false);
+      if (name === "Float16Array") {
+        const zeros = this.builtins().typedCall(
+          "array typed zeros f16",
+          [length],
+          at,
+        );
+        return this.typedAs(e, zeros, typed);
+      }
       const zero = this.typedZero(name, {
         start: source.start,
         end: source.end,
@@ -305,7 +313,10 @@ export class Coercion<C extends Context> {
       name !== "ArrayBuffer"
     ) {
       const size = BigInt(typedSize(name));
-      const helper = `array from buffer ${typedElement(this.typing(), element)}`;
+      const helper =
+        name === "Float16Array"
+          ? "array from buffer f16"
+          : `array from buffer ${typedElement(this.typing(), element)}`;
       const offset =
         rest >= 1
           ? this.builtins().arrayLength(list[1]!, false)
@@ -344,6 +355,17 @@ export class Coercion<C extends Context> {
           source.start,
           source.end,
         );
+      if (
+        name === "Float16Array" &&
+        this.ctx.tables().typing.typedName(held) !== "Float16Array"
+      ) {
+        const copied = this.builtins().typedCall(
+          "array typed copy f16",
+          [cloneExpr(source)],
+          at,
+        );
+        return this.typedAs(e, copied, typed);
+      }
       const callId = nextId(this.ctx.tables().ids);
       const memberId = nextId(this.ctx.tables().ids);
       const sliced: Expr = {
@@ -717,6 +739,13 @@ export class Coercion<C extends Context> {
       if (declared !== undefined && !this.hasRoom(declared, type))
         throw new CompileError("E0101", message, e.start, e.end);
     }
+    if (this.halfArrayIndex(e))
+      throw new CompileError(
+        "E0206",
+        "cannot borrow an element of 'Float16Array' as a reference; half-precision elements are converted on read and write",
+        e.start,
+        e.end,
+      );
     const unlocked = this.typing().rec(to).mutable
       ? this.ctx.tables().typing.unlocks(type, this.typing().rec(to).to)
       : undefined;
@@ -810,6 +839,26 @@ export class Coercion<C extends Context> {
     if (e.kind === "member" || e.kind === "index")
       return this.assignedSetter(e.object);
     return false;
+  }
+
+  // Whether `e` indexes a Float16Array, through any transparent wrapper, whose 2-byte `half`
+  // elements cannot be lent as `Ref<f64>` or `Mut<f64>`.
+  private halfArrayIndex(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "nonNull" ||
+      e.kind === "unsafe"
+    )
+      return this.halfArrayIndex(e.expr);
+    if (e.kind !== "index") return false;
+    const obj = this.ctx.held().types.get(e.object);
+    if (obj === undefined) return false;
+    const held = isRefType(this.typing(), obj) ? this.typing().rec(obj).to : obj;
+    return (
+      this.ctx.tables().typing.typedName(this.typing().unfold(held)) ===
+      "Float16Array"
+    );
   }
 
   // Whether `e` is a `Mut<unknown>` a check found to hold one of a union's members, `read`, each

@@ -169,9 +169,9 @@ function main() {
 function seed(): f64 { return Math.random(); }
 function main() { console.log(comptime seed()); }
 // case: math_unknown
-// error: 'Math' has no 'f16round' in Fish yet
+// error: 'Math' has no 'noSuchFn' in Fish yet
 function main() {
-  console.log(Math.f16round(1));
+  console.log(Math.noSuchFn(1));
 }
 // case: math_strings
 // error: 'Math.max' takes numbers, not '"a"'

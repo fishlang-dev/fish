@@ -1,3 +1,76 @@
+// IEEE 754 binary64 to binary16 conversion, round-to-nearest ties-to-even, in pure software
+// so x86-64 targets without F16C convert identically with no double rounding.
+uint16_t fsh_rt_f64_to_f16(double x) {
+  uint64_t u;
+  memcpy(&u, &x, 8);
+  uint16_t sign = (uint16_t)((u >> 48) & 0x8000u);
+  int exp = (int)((u >> 52) & 0x7ffu);
+  uint64_t frac = u & 0x000fffffffffffffULL;
+  if (exp == 0x7ff) {
+    if (frac != 0) return 0x7e00u;
+    return (uint16_t)(sign | 0x7c00u);
+  }
+  if (exp == 0) return sign;
+  int e = exp - 1023;
+  if (e > 15) return (uint16_t)(sign | 0x7c00u);
+  if (e >= -14) {
+    int hexp = e + 15;
+    uint16_t mant = (uint16_t)(frac >> 42);
+    uint64_t rem = frac & 0x000003ffffffffffULL;
+    uint64_t half_ulp = 1ULL << 41;
+    if (rem > half_ulp || (rem == half_ulp && (mant & 1u))) {
+      mant++;
+      if (mant == 0x400u) {
+        mant = 0;
+        hexp++;
+        if (hexp == 31) return (uint16_t)(sign | 0x7c00u);
+      }
+    }
+    return (uint16_t)(sign | ((uint16_t)hexp << 10) | mant);
+  }
+  if (e < -25) return sign;
+  uint64_t sig = (1ULL << 52) | frac;
+  int shift = 28 - e;
+  uint16_t mant = (uint16_t)(sig >> shift);
+  uint64_t mask = (1ULL << shift) - 1ULL;
+  uint64_t rem = sig & mask;
+  uint64_t half_ulp = 1ULL << (shift - 1);
+  if (rem > half_ulp || (rem == half_ulp && (mant & 1u))) mant++;
+  return (uint16_t)(sign | mant);
+}
+
+// IEEE 754 binary16 to binary64 exact widening in pure software.
+double fsh_rt_f16_to_f64(uint16_t bits) {
+  uint64_t sign = (uint64_t)(bits & 0x8000u) << 48;
+  int exp = (bits >> 10) & 0x1fu;
+  uint64_t frac = bits & 0x03ffu;
+  uint64_t u;
+  if (exp == 0) {
+    if (frac == 0) {
+      u = sign;
+    } else {
+      int e = -14;
+      while ((frac & 0x0400u) == 0) {
+        frac <<= 1;
+        e--;
+      }
+      frac &= 0x03ffu;
+      u = sign | ((uint64_t)(e + 1023) << 52) | (frac << 42);
+    }
+  } else if (exp == 31) {
+    u = frac == 0 ? (sign | 0x7ff0000000000000ULL) : 0x7ff8000000000000ULL;
+  } else {
+    u = sign | ((uint64_t)(exp - 15 + 1023) << 52) | (frac << 42);
+  }
+  double out;
+  memcpy(&out, &u, 8);
+  return out;
+}
+
+double fsh_rt_f16round(double x) {
+  return fsh_rt_f16_to_f64(fsh_rt_f64_to_f16(x));
+}
+
 // The bytes of JavaScript white space or a line terminator starting at p, or 0: what parseInt,
 // parseFloat and Number skip.
 static int64_t fsh_js_space(const unsigned char *p, int64_t n) {

@@ -746,6 +746,7 @@ export class Rendering<H extends CodegenHost> {
         part2,
         next,
         typed === "Float32Array",
+        typed === "Float16Array",
       );
       return named(this.host, inspectElements2);
     }
@@ -1103,11 +1104,12 @@ export class Rendering<H extends CodegenHost> {
     written: Type,
     depth: string,
     wide = false,
+    half = false,
   ): string {
     const lower2 = this.host.tables.typing.lower(
       this.host.tables.typing.rec(t).element,
     );
-    const element = this.host.llvm(lower2);
+    const element = half ? "half" : this.host.llvm(lower2);
     const [length, data] = [this.host.temp(), this.host.temp()];
     if (this.host.tables.typing.kindOf(t) === "array") {
       this.host.emit(`${length} = extractvalue ${ARRAY} ${v}, 1`);
@@ -1150,9 +1152,14 @@ export class Rendering<H extends CodegenHost> {
     ];
     this.host.emit(`${at} = getelementptr ${element}, ptr ${data}, i64 ${i}`);
     this.host.emit(`${x} = load ${element}, ptr ${at}`);
-    // A Float32Array's elements print as the doubles JavaScript reads them as.
+    // A Float32Array's or Float16Array's elements print as the doubles JavaScript reads them as.
     let shown = x;
-    if (wide) {
+    if (half) {
+      const bits = this.host.temp();
+      shown = this.host.temp();
+      this.host.emit(`${bits} = bitcast half ${x} to i16`);
+      this.host.emit(`${shown} = call double @fsh_rt_f16_to_f64(i16 ${bits})`);
+    } else if (wide) {
       shown = this.host.temp();
       this.host.emit(`${shown} = fpext float ${x} to double`);
     }

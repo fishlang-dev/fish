@@ -303,7 +303,8 @@ export class Evaluation<H extends CodegenHost> {
           }, "undef");
         }
         const type = made as ArrayType;
-        const t = this.host.llvm(this.host.tables.typing.rec(type).element);
+        const half = this.arrays().isHalf(type);
+        const t = this.arrays().storageType(type);
         if (e.elements.some((x) => x !== undefined && x.kind === "spread"))
           return this.arrays().spreadArray(e, type);
         const values = this.transfers().delivered((cg) =>
@@ -317,7 +318,7 @@ export class Evaluation<H extends CodegenHost> {
         );
         const n = String(values.length);
         const data = this.host.temp();
-        const line4 = `${data} = call ptr @fsh_rt_array_alloc(i64 ${this.arrays().bytes(this.host.tables.typing.rec(type).element, n)})`;
+        const line4 = `${data} = call ptr @fsh_rt_array_alloc(i64 ${this.arrays().storageBytes(type, n)})`;
         this.host.emit(line4);
         let iAt: usize = 0;
         for (const v of values) {
@@ -325,7 +326,8 @@ export class Evaluation<H extends CodegenHost> {
           iAt++;
           const at = this.host.temp();
           this.host.emit(`${at} = getelementptr ${t}, ptr ${data}, i64 ${i}`);
-          this.host.emit(`store ${t} ${v}, ptr ${at}`);
+          if (half) this.arrays().storeHalf(v, at);
+          else this.host.emit(`store ${t} ${v}, ptr ${at}`);
         }
         return this.arrays().built(data, n, n);
       }
@@ -1386,6 +1388,16 @@ export class Evaluation<H extends CodegenHost> {
       return result;
     }
     // An element or a field kept in a recursive type's block takes the value into a new block.
+    if (target.kind === "index") {
+      const objType = this.host.referent(this.host.valueType(target.object));
+      if (this.arrays().isHalf(objType)) {
+        const heldHalf = this.holding(result, type);
+        const addressHalf = this.arrays().element(target);
+        this.letGo(result, heldHalf);
+        this.arrays().storeHalf(result, addressHalf);
+        return result;
+      }
+    }
     const place = this.transfers().placeType(target);
     const held4 = this.holding(result, type);
     const address2 = this.address(target);
@@ -1599,6 +1611,11 @@ export class Evaluation<H extends CodegenHost> {
       const held = this.host.referent(object) as ArrayType | FixedType;
       const element = this.host.tables.typing.rec(held).element;
       const at = this.arrays().element(e);
+      if (this.arrays().isHalf(held)) {
+        const v = this.arrays().loadHalf(at);
+        const copy = this.transfers().readRebuilt(e, v, element, type!);
+        return copy ?? this.host.convert(v, element, type!);
+      }
       const box = new Conversions(this.host).linkedAs(element, type!);
       if (box !== undefined) return this.host.convert(at, box, type!);
       const v = this.host.temp();
