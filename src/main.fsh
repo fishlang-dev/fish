@@ -290,6 +290,11 @@ import {
   rewrite,
   unifiedDiff,
 } from "./fmt.fsh";
+import {
+  installMergeDriver,
+  mergeDriverConfigSnippet,
+  runMergeDriver,
+} from "./merge_driver.fsh";
 import { EXERCISES, exerciseText, FOLDER } from "./learn.fsh";
 import {
   derivedOf,
@@ -11112,6 +11117,11 @@ async function main(): Promise<void> {
           status: { type: "string" },
           reason: { type: "string" },
           force: { type: "boolean" },
+          "label-ours": { type: "string" },
+          "label-theirs": { type: "string" },
+          "marker-size": { type: "string" },
+          install: { type: "boolean" },
+          "print-config": { type: "boolean" },
         },
       });
     } catch (e) {
@@ -11580,6 +11590,52 @@ async function main(): Promise<void> {
     } catch (e) {
       fail(`fishc review: ${e.message}`);
     }
+  }
+  if (command === "merge-driver") {
+    const allowed = new Set([
+      "panic",
+      "label-ours",
+      "label-theirs",
+      "marker-size",
+      "check",
+      "install",
+      "print-config",
+    ]);
+    if (flags.some((k) => !allowed.has(k))) fail(usageOf("merge-driver"));
+    if (values["print-config"] === true) {
+      if (positionals.length !== 1 || values.install === true)
+        fail(usageOf("merge-driver"));
+      process.stdout.write(mergeDriverConfigSnippet());
+      process.exit(0);
+    }
+    if (values.install === true) {
+      if (positionals.length !== 1) fail(usageOf("merge-driver"));
+      const res = installMergeDriver(process.cwd());
+      if (!res.ok) fail(res.message);
+      console.log(res.message);
+      process.exit(0);
+    }
+    if (positionals.length !== 4) fail(usageOf("merge-driver"));
+    const markerRaw = values["marker-size"];
+    let markerSize: i64 | undefined = undefined;
+    if (markerRaw !== undefined) {
+      const parsed = wholeNumber(markerRaw!);
+      if (parsed === undefined)
+        fail(
+          `fishc merge-driver: --marker-size takes a positive integer, not '${markerRaw!}'`,
+        );
+      markerSize = parsed! as i64;
+    }
+    const baseFile = positionals[1]!;
+    const oursFile = positionals[2]!;
+    const theirsFile = positionals[3]!;
+    const code = runMergeDriver(baseFile, oursFile, theirsFile, {
+      labelOurs: values["label-ours"],
+      labelTheirs: values["label-theirs"],
+      markerSize,
+      checkFile: values.check === true ? oursFile : undefined,
+    });
+    process.exit(code);
   }
   if (command === "explore") {
     if (
