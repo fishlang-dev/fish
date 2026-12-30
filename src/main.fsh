@@ -421,6 +421,7 @@ import {
   worse,
   type Report as SurveyReport,
 } from "./survey.fsh";
+import { surveyHtml } from "./surveyhtml.fsh";
 import { explain, explainAll } from "./codes.fsh";
 import { liftHelp } from "./lifts.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
@@ -11775,6 +11776,8 @@ async function main(): Promise<void> {
       "profile",
       "json",
       "format",
+      "html",
+      "out",
       "exclude",
       "try",
       "ownership",
@@ -11864,6 +11867,27 @@ async function main(): Promise<void> {
       fail(
         "fishc survey: --ownership sketches one project alone, as text or json; leave out --rank, --try, --compare, --files and --format md",
       );
+    if (values.out !== undefined && values.html !== true)
+      fail("fishc survey: -o writes an HTML report; pass --html");
+    if (
+      values.html === true &&
+      (values.json === true || values.format !== undefined)
+    )
+      fail(
+        "fishc survey: --html writes a one-page HTML report; leave out --json and --format",
+      );
+    if (
+      values.html === true &&
+      (values.rank === true ||
+        values.compare !== undefined ||
+        values.files === true ||
+        profile !== undefined ||
+        values["try"] === true ||
+        values.ownership === true)
+    )
+      fail(
+        "fishc survey: --html writes a one-page report for one project; leave out --rank, --compare, --files, --profile, --try and --ownership",
+      );
     // `--compare old.json new.json` compares two saved reports, surveying nothing.
     const saved =
       values.compare !== undefined &&
@@ -11938,6 +11962,19 @@ async function main(): Promise<void> {
       console.log(
         format === "json" ? indented(JSON.stringify(t)) : formatTrial(t),
       );
+    } else if (values.html === true) {
+      const html = surveyHtml(file!, exclude);
+      if (values.out !== undefined) {
+        try {
+          writeFileSync(values.out!, html);
+        } catch (e) {
+          fail(
+            `fishc survey: can't write '${values.out!}': ${(e as { message: string }).message}`,
+          );
+        }
+      } else {
+        process.stdout.write(html);
+      }
     } else if (values.files === true) {
       const files = readiness(file!, exclude);
       console.log(
