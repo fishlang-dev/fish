@@ -13,10 +13,10 @@ class PunycodeUcs2 {
     return __punycodePoints(str);
   }
 
-  // Encodes an array of Unicode code points (0..0x10FFFF) into a string.
+  // Encodes an array of Unicode scalar values (0..0x10FFFF, excluding surrogates) into a string.
   encode(codePoints: Ref<i64[]>): string throws RangeError {
     for (const c of codePoints) {
-      if (c < 0 || c > 0x10ffff)
+      if (c < 0 || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff))
         throw new RangeError("Invalid code point: " + String(c));
     }
     return __punycodePointsText(codePoints);

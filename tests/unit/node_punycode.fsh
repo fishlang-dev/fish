@@ -227,7 +227,7 @@ test("ucs2.decode and ucs2.encode handle BMP, astral code points, and invalid va
     "ucs2.encode astral round-trip",
   );
 
-  for (const bad of [-1, 0x110000, 0x200000]) {
+  for (const bad of [-1, 0xd800, 0xdfff, 0x110000, 0x200000]) {
     let threw = false;
     try {
       const _s = ucs2.encode([bad]);
