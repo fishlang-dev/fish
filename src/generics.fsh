@@ -3047,11 +3047,13 @@ function implicitArgument<H extends InstancingHost>(
     return type;
   }
   if (b.kind === "interface") {
+    const concrete =
+      t !== undefined && t.kind === "param" && t.concrete !== undefined;
     const reason = unsatisfied(
-      t !== undefined && t.kind === "param" && t.concrete !== undefined
-        ? host.tables.typing.lower(type)
-        : type,
-      bound as InterfaceType,
+      concrete ? host.tables.typing.lowerKeepingBrands(type, true) : type,
+      concrete
+        ? host.tables.typing.lowerInterface(bound as InterfaceType, true)
+        : (bound as InterfaceType),
       host.members(),
       { start: arg.start, end: arg.end },
     );
@@ -3490,14 +3492,19 @@ export class GenericClasses<H extends GenericClassesHost> {
       { start: at.start, end: at.end },
       new NodeSet<ClassNode>(),
     );
-    let args: Type[] = [];
+    let defaultedNames = new Set<string>();
     for (const p of template.typeParams) {
       if (!bindings.has(p.name) && p.default !== undefined) {
         const d = this.host.resolveIn(bindings, p.default);
         bindings.set(p.name, this.host.tables.typing.heldArgument(d));
+        defaultedNames.add(p.name);
+      } else if (bindings.has(p.name) && p.constraint === undefined) {
+        bindings.set(
+          p.name,
+          this.host.tables.typing.widenLet(bindings.get(p.name)!),
+        );
       }
-      const type = bindings.get(p.name);
-      if (type === undefined)
+      if (!bindings.has(p.name))
         throw catalogued(
           "E0104",
           "generics.cantInfer",
@@ -3505,6 +3512,20 @@ export class GenericClasses<H extends GenericClassesHost> {
           at.start,
           at.end,
         );
+    }
+    let args: Type[] = [];
+    for (const p of template.typeParams) {
+      let type = bindings.get(p.name)!;
+      if (!defaultedNames.has(p.name) && p.constraint !== undefined) {
+        const widened = this.host.tables.typing.widenLet(type);
+        if (widened !== type) {
+          const bound = this.host.resolveIn(bindings, p.constraint);
+          if (this.host.tables.typing.fits(widened, bound)) {
+            type = widened;
+            bindings.set(p.name, type);
+          }
+        }
+      }
       args.push(type);
     }
     const made = this.classInstance(

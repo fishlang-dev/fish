@@ -4044,7 +4044,10 @@ export class Coercion<C extends Context> {
             ? ctor.scope.get(name)
             : this.ctx.view().arenas.classOf(classId).scope.get(name);
       if (i >= list.length) continue;
-      const made = madeLiteral(list[i]!);
+      const made =
+        madeLiteral(list[i]!) ||
+        list[i]!.kind === "array" ||
+        list[i]!.kind === "object";
       if (list[i]!.kind !== "arrow" && !made) continue;
       const type =
         ctor.params[i]!.type !== undefined

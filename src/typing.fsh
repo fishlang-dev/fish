@@ -6479,11 +6479,31 @@ export class Typing {
     of: Type,
   ): Type {
     if (t === back) return of;
-    if (typeof t === "string" || t === of || this.ties.has(t)) return t;
+    if (
+      typeof t === "string" ||
+      t === of ||
+      this.ties.has(t) ||
+      this.members.has(t)
+    )
+      return t;
     const r = this.rec(t);
     if (r.kind === "union") {
-      // Flattening a UnionType `of` into an outer union erases `of` from `this.ties`.
-      if (this.kindOf(of) === "union") return t;
+      // Flattening a generic UnionType `of` into an outer union erases `of` from `this.ties`,
+      // which generic remaking needs; a non-generic union whose compound members are all objects
+      // is guarded by `this.members` instead.
+      if (this.kindOf(of) === "union") {
+        if (this.rec(back).args.length > 0) return t;
+        const ur = this.rec(of as UnionType);
+        if (
+          !ur.members.every(
+            (m) =>
+              typeof m === "string" ||
+              this.kindOf(m) === "object" ||
+              this.kindOf(m) === "literal",
+          )
+        )
+          return t;
+      }
       let changed = false;
       const members = r.members.map((m) => {
         const next = this.inlineBack(m, back, of);
@@ -6520,6 +6540,24 @@ export class Typing {
     // A Map that leads back holds the type inline too, as an array does, so a Map written with
     // the type is the one the type holds.
     const r = this.recOf(of);
+    let addedTie = false;
+    let addedMembers: Exclude<Type, string>[] = [];
+    if (typeof of !== "string") {
+      if (!this.ties.has(of)) {
+        this.ties.set(of, back);
+        addedTie = true;
+      }
+      if (r?.kind === "union")
+        for (const m of r.members)
+          if (
+            typeof m !== "string" &&
+            this.kindOf(m) === "object" &&
+            !this.members.has(m)
+          ) {
+            this.members.set(m, back);
+            addedMembers.push(m);
+          }
+    }
     let tied = false;
     if (typeof of !== "string" && r?.kind !== "map") {
       let seenMaps = new TypeSet<MapType>();
@@ -6559,13 +6597,20 @@ export class Typing {
         let ar = this.rec(array);
         const next = this.inlineBack(ar.element, back, of);
         if (next === ar.element) continue;
+        const plain = ar.typed === undefined;
         ar.element = next;
         this.setRec(array, ar);
         this.arrays.set(`[${this.part(next)}]`, array);
+        if (plain) this.plainArrays.set(next, array);
         tied = true;
       }
     }
-    if (!tied || typeof of === "string") return;
+    if (!tied) {
+      if (addedTie && typeof of !== "string") this.ties.delete(of);
+      for (const m of addedMembers) this.members.delete(m);
+      return;
+    }
+    if (typeof of === "string") return;
     this.ties.set(of, back);
     // Its members stay as they are too, so one narrowed to is still a member of it.
     if (r?.kind === "union")
@@ -7615,6 +7660,24 @@ export class Typing {
     return this.lowerKeepingBrands(t, true);
   }
 
+  // An interface with its type arguments standing for what they are, brands kept, and
+  // refinements and patterns too with `patterns`.
+  lowerInterface(
+    this: Mut<this>,
+    of: InterfaceType,
+    patterns: boolean = true,
+  ): InterfaceType {
+    const r = this.rec(of);
+    if (r.generic === undefined)
+      return this.generatorLowered(of, true, patterns) ?? of;
+    const args = r.generic.args.map((a) =>
+      this.lowerKeepingBrands(a, patterns),
+    );
+    return args.some((a, i) => a !== r.generic!.args[i as usize])
+      ? this.instanceInterface(of, args)
+      : of;
+  }
+
   // The interface of a Dyn, its type arguments standing for what they are, brands kept, and
   // refinements and patterns too with `patterns`.
   dynInterface(
@@ -7622,15 +7685,7 @@ export class Typing {
     t: DynType,
     patterns: boolean = true,
   ): InterfaceType {
-    const of = this.rec(t).of;
-    const r = this.rec(of);
-    if (r.generic === undefined) return of;
-    const args = r.generic.args.map((a) =>
-      this.lowerKeepingBrands(a, patterns),
-    );
-    return args.some((a, i) => a !== r.generic!.args[i as usize])
-      ? this.instanceInterface(of, args)
-      : of;
+    return this.lowerInterface(this.rec(t).of, patterns);
   }
 
   // Whether `replaced` would give `t` back unchanged under any swap of type parameters alone: it
@@ -7643,7 +7698,7 @@ export class Typing {
     if (known !== undefined) return known;
     const r = this.rec(t);
     let found: boolean;
-    if (this.ties.has(t)) found = false;
+    if (this.ties.has(t) || this.members.has(t)) found = false;
     else if (r.kind === "object")
       found =
         r.match === true ||
@@ -7737,6 +7792,12 @@ export class Typing {
       const inst = this.instanceRecursive(tied, args);
       return this.rec(inst).of;
     }
+    const loop = this.members.get(t);
+    if (
+      loop !== undefined &&
+      !this.rec(loop).args.some((a) => this.replaced(a, swap) !== a)
+    )
+      return t;
     if (r.kind === "class") {
       if (r.generic === undefined) return t;
       const args = r.generic.args.map((a) => {
@@ -8325,7 +8386,7 @@ export class Typing {
   // itself, whose shape is its key, has the shape of an object written like it.
   shapeKey(this: Mut<this>, t: Type): string {
     if (typeof t === "string") return t;
-    if (this.ties.has(t)) return this.part(t);
+    if (this.ties.has(t) || this.members.has(t)) return this.part(t);
     let found = this.shapeKeys.get(t);
     if (found === undefined) {
       const r = this.rec(t);
@@ -9179,6 +9240,9 @@ export class Typing {
   // How `console.log` prints each closure, as Node does inside its brackets: `Function: f`.
   functionLabels = new TypeMap<ClosureType, string>();
   private describing: Cell<boolean> = new Cell(false);
+  private showing: Cell<TypeSet<RecursiveType>> = new Cell(
+    new TypeSet<RecursiveType>(),
+  );
 
   // `show`, but with closures, futures and generators anywhere in the type named by the instance
   // each is made for, for naming what is generated for a type the same way in every program.
@@ -9201,6 +9265,28 @@ export class Typing {
       return this.describing.get()
         ? `part of ${this.rec(tied).name}`
         : this.rec(tied).name;
+    const loop = this.members.get(t);
+    if (loop !== undefined) {
+      let seen = this.showing.replace(new TypeSet<RecursiveType>());
+      const active = seen.has(loop);
+      if (!active) seen.add(loop);
+      this.showing.set(seen);
+      if (active)
+        return this.describing.get()
+          ? `part of ${this.rec(loop).name}`
+          : this.rec(loop).name;
+      try {
+        return this.showRecord(t);
+      } finally {
+        let after = this.showing.replace(new TypeSet<RecursiveType>());
+        after.delete(loop);
+        this.showing.set(after);
+      }
+    }
+    return this.showRecord(t);
+  }
+
+  private showRecord(t: Exclude<Type, string>): string {
     const r = this.recRef(t);
     if (r.kind === "literal" && r.owner !== undefined)
       return `${r.owner.enum}.${r.owner.member}`;

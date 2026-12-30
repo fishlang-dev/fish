@@ -3176,6 +3176,14 @@ export class Calls<C extends Context> {
     type: Type,
     p: Ref<Param>,
   ): Type | undefined {
+    // A synthesized inherited constructor forwards its own defaulted parameter
+    // (already lowered to an Option under a hidden name) directly to super().
+    if (
+      a.kind === "ident" &&
+      a.name.endsWith(" given") &&
+      this.ctx.st.superCall !== undefined
+    )
+      return undefined;
     const declared = this.ctx.view().declaredTypes.get(p);
     if (declared === undefined || holdsNull(this.ctx.tables().typing, declared))
       return declared;
