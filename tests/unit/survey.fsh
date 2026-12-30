@@ -1003,7 +1003,7 @@ test("imports wait on other files or Node built-ins by how they are written, and
     ["b.ts", 'import { z } from "zod";\nimport y from "@s/y";\n'],
     [
       "c.ts",
-      'import tls from "node:tls";\nimport crypto = require("crypto");\n',
+      'import { connect } from "node:tls";\nimport crypto = require("crypto");\n',
     ],
     ["d.ts", 'import * as m from "./x";\n'],
     [
@@ -1074,7 +1074,7 @@ test("the ranking waits on what replaces each package a file imports, or on the 
         .filter((f) => f.file.endsWith(".ts"))
         .map((f) => f.packages.clone()),
     ),
-    '[["commander","express"],["mongoose"],["left-pad","@acme/rpc"],["nodemailer","cors"]]',
+    '[["commander"],["mongoose"],["left-pad","@acme/rpc"],["nodemailer","cors"]]',
     "the packages",
   );
   const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
@@ -2264,13 +2264,13 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
   const dir = project([
     [
       "a.ts",
-      'import { connect } from "node:tls";\nimport { EventEmitter } from "node:events";\n',
+      'import { request } from "node:https";\nimport { EventEmitter } from "node:events";\n',
     ],
     ["b.ts", 'import { setTimeout } from "node:timers/promises";\n'],
-    ["c.ts", 'import vm from "vm";\nimport d = require("tls");\n'],
+    ["c.ts", 'import vm from "vm";\nimport d = require("https");\n'],
     [
       "plan.md",
-      "- [ ] 1. **node:tls**\n- [ ] 2. **EventTarget and EventEmitter**\n",
+      "- [ ] 1. **node:http server shim**\n- [ ] 2. **EventTarget and EventEmitter**\n",
     ],
   ]);
   // `timers/promises` is std's own, so b.ts waits on nothing.
@@ -2280,14 +2280,14 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
         .filter((f) => f.file.endsWith(".ts"))
         .map((f) => featuresOf(f)),
     ),
-    '[["EventTarget and EventEmitter","node:tls"],[],["Node built-ins","node:tls"]]',
+    '[["EventTarget and EventEmitter","node:http server shim"],[],["Node built-ins","node:http server shim"]]',
     "the features",
   );
   const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
   list(
     r.curve.steps.map((s) => `${planShown(s)} ${s.rules.join(",")}`),
     [
-      "node:tls: 1 false nodeBuiltins",
+      "node:http server shim: 1 false nodeBuiltins",
       // Each frees one 2-line file, so the tie goes by name.
       "EventTarget and EventEmitter: 2 false nodeBuiltins",
       "Node built-ins: null nodeBuiltins",
@@ -2299,7 +2299,7 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
     s.waiting[rule(s, "nodeBuiltins", true)]!.examples.map(
       (e) => e.module ?? "undefined",
     ).join(", "),
-    "tls, events, vm",
+    "https, events, vm",
     "the modules",
   );
   done(dir);
@@ -2343,8 +2343,8 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
   list(
     builtinsOf(survey(url)),
     [
-      "url 0 std:url, for URL, URLSearchParams, URLPattern, parse, parseWithQuery, format, resolve, Url, fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode false",
       "querystring 0 std:querystring, for parse, stringify, escape and unescape false",
+      "url 0 std:url, for URL, URLSearchParams, URLPattern, parse, parseWithQuery, format, resolve, Url, fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode false",
     ],
     "the built-ins",
   );
@@ -2363,7 +2363,7 @@ test("child_process's sync calls and spawn are std's", () => {
   list(
     builtinsOf(survey(dir)),
     [
-      "child_process 0 std:child_process, for spawn, spawnSync, execFileSync and execSync false",
+      "child_process 0 std:child_process, for spawn, spawnSync, exec, execFile, execFileSync and execSync false",
     ],
     "the built-ins",
   );
@@ -2376,7 +2376,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
       "a.ts",
       'import { connect } from "node:tls";\nimport { EventEmitter } from "node:events";\n',
     ],
-    ["b.ts", 'import tls from "node:tls";\nimport http from "node:http";\n'],
+    ["b.ts", 'import { connect } from "node:tls";\nimport http from "node:http";\n'],
     [
       "c.ts",
       'import vm from "vm";\nimport { createServer } from "node:net";\nimport { createSocket } from "node:dgram";\n',
@@ -2685,7 +2685,7 @@ test("randomBytes gives a Buffer, so Buffer methods called on it port", () => {
       "b.ts",
       'import crypto from "crypto";\nexport const b = crypto.randomBytes(8).readUInt32BE(0) + crypto.randomUUID().length;\n',
     ],
-    ["c.ts", 'import { randomBytes, createCipheriv } from "crypto";\n'],
+    ["c.ts", 'import { randomBytes, createDiffieHellman } from "crypto";\n'],
   ]);
   same(features(dir), '[[],[],["Node built-ins"]]', "the features");
   const all = survey(dir).builtins;
@@ -2728,7 +2728,7 @@ test("node:assert ports for its default export, ok and its comparisons, and its 
           )
           .join(", ")
       : "none",
-    "assert std:assert, for the default export, ok, equal, notEqual, strictEqual, deepStrictEqual and throws",
+    "assert std:assert, for the default export, ok, equal, notEqual, strictEqual, deepStrictEqual, throws, doesNotThrow, rejects, doesNotReject, match, doesNotMatch and fail",
     "the built-ins",
   );
   done(dir);
@@ -2738,7 +2738,7 @@ test("crypto names std lacks still wait when randomBytes beside them ports", () 
   const a = project([
     [
       "a.ts",
-      'import { randomBytes, createCipheriv } from "node:crypto";\nconsole.log(randomBytes(4), createCipheriv);\n',
+      'import { randomBytes, createDiffieHellman } from "node:crypto";\nconsole.log(randomBytes(4), createDiffieHellman);\n',
     ],
   ]);
   const b = project([
@@ -2750,7 +2750,7 @@ test("crypto names std lacks still wait when randomBytes beside them ports", () 
   const c = project([
     [
       "c.ts",
-      'import crypto from "crypto";\nconsole.log(crypto.randomBytes(4), crypto.createCipheriv, crypto.randomUUID());\n',
+      'import crypto from "crypto";\nconsole.log(crypto.randomBytes(4), crypto.createDiffieHellman, crypto.randomUUID());\n',
     ],
   ]);
   for (const dir of [a, c]) {

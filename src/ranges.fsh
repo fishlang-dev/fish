@@ -102,11 +102,10 @@ function holding(
   forEachChild(n, (c) => {
     if (!found) found = holding(c, offset, start, end, chain);
   });
-  const last = chain.length - 1;
   if (
     chain.length === 0 ||
-    chain[last]!.start !== start ||
-    chain[last]!.end !== end
+    chain[chain.length - 1]!.start !== start ||
+    chain[chain.length - 1]!.end !== end
   )
     chain.push({ start, end });
   return true;
