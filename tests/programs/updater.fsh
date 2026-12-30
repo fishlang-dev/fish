@@ -4,10 +4,11 @@ import { generateKeyPairSync, hash, sign } from "std:crypto";
 import {
   compareVersions,
   parseManifest,
+  type UpdateError,
   verifyArtifact,
 } from "std:updater";
 
-function main() {
+function main(): void throws UpdateError {
   const kp = generateKeyPairSync("ed25519");
   const other = generateKeyPairSync("ed25519");
   const payload = new TextEncoder().encode("release-binary-v2");

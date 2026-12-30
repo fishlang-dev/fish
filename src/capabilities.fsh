@@ -74,7 +74,7 @@ const MODULES: Row[] = [
   [["spawn"], "child_process services worker"],
   [
     ["net"],
-    "tls net http dns/promises jsonrpc mcp oauth postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql smtp sentry proxy systemd",
+    "tls net http express dns/promises jsonrpc mcp oauth postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql smtp sentry proxy systemd",
   ],
   [
     [],

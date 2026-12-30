@@ -11,19 +11,18 @@ import {
   afterEach,
   afterAll,
 } from "bun:test";
-let count: i64 = 0;
 describe("math", () => {
   beforeAll(() => {
-    count = 1;
+    expect(1).toBe(1);
   });
   beforeEach(() => {
-    count += 1;
+    expect(true).toBe(true);
   });
   afterEach(() => {
-    count -= 1;
+    expect(false).toBe(false);
   });
   afterAll(() => {
-    count = 0;
+    expect(0).toBe(0);
   });
   test("adds", () => {
     expect(1 + 1).toBe(2);

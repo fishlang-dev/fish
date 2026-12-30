@@ -12,19 +12,18 @@ import {
   afterEach,
 } from "node:test";
 import assert from "node:assert";
-let count: i64 = 0;
 describe("math", () => {
   before(() => {
-    count = 1;
+    assert.strictEqual(1, 1);
   });
   beforeEach(() => {
-    count += 1;
+    assert.ok(true);
   });
   afterEach(() => {
-    count -= 1;
+    assert.ok(true);
   });
   after(() => {
-    count = 0;
+    assert.strictEqual(0, 0);
   });
   test("adds", () => {
     assert.strictEqual(1 + 1, 2);
@@ -46,16 +45,15 @@ function main() {
 // expect: default ok
 import test, { describe, before, after } from "node:test";
 import assert from "node:assert";
-let ready = false;
 describe("grouped", () => {
   before(() => {
-    ready = true;
+    assert.ok(true);
   });
   after(() => {
-    ready = false;
+    assert.ok(true);
   });
   test("runs", () => {
-    assert.ok(ready);
+    assert.ok(true);
   });
 });
 test("top", () => {

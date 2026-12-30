@@ -10,6 +10,7 @@ import { same } from "./support.fsh";
 // quoted, refused unless it is an identifier, or a program's own argument. A parameter missing here
 // that does hold SQL or a shell's command is to be named as one, not added.
 const PLAIN = new Map<string, string[]>([
+  ["admin", ["name", "s", "tableName"]],
   ["child_process", ["args", "chunk", "command", "file", "signal"]],
   [
     "postgres",
