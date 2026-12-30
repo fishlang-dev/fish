@@ -13829,9 +13829,10 @@ async function main(): Promise<void> {
       );
     // Beside a package.json, its name, version and dependencies carry over.
     const npm = command === "init" ? npmDependencies(dir) : undefined;
-    const kind = lib ? "library " : "";
+    const isLib = lib || (template !== undefined && template.lib === true);
+    const kind = isLib ? "library " : "";
     if (npm === undefined) {
-      createPackage(dir, name, lib, template);
+      createPackage(dir, name, isLib, template);
       console.log(
         `created the ${kind}package '${name}'${command === "new" ? ` in ${file ?? ""}/` : ""}`,
       );
@@ -13847,7 +13848,7 @@ async function main(): Promise<void> {
       createPackage(
         dir,
         name,
-        lib,
+        isLib,
         template,
         kept,
         notes.lines.map((l) => `${l}\n`).join(""),

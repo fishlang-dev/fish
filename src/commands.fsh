@@ -76,12 +76,12 @@ export const COMMANDS: Command[] = [
   {
     name: "new",
     summary: "make a package in a new directory",
-    usage: ["fishc new <name> [--lib] [--template api]"],
+    usage: ["fishc new <name> [--lib] [--template api|cli|worker|lib]"],
   },
   {
     name: "init",
     summary: "make a package in this directory",
-    usage: ["fishc init [<name>] [--lib] [--template api]"],
+    usage: ["fishc init [<name>] [--lib] [--template api|cli|worker|lib]"],
   },
   {
     name: "add",
