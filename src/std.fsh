@@ -797,7 +797,7 @@ export const STD_MODULES: Record<string, string> = {
   querystring: readText("src/std/modules/querystring.fsh"),
   // node:string_decoder's StringDecoder for chunked UTF-8, UTF-16LE, base64, hex, latin1 and ascii.
   string_decoder: readText("src/std/modules/string_decoder.fsh"),
-  // node:url's file URL functions, for POSIX paths. URL and URLSearchParams are globals.
+  // node:url's file URL, domain and legacy parse/format/resolve functions. URL and URLSearchParams are globals.
   url: readText("src/std/modules/url.fsh"),
   // Bun's global, as the subset this module documents: file, stdin, write, env, argv, sleep,
   // sleepSync, which, spawn, spawnSync, serve, version, hash's crc32, xxHash32 and xxHash64, and
