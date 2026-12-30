@@ -370,6 +370,15 @@ const TLS = readText("src/std/tls.fsh");
 // as a global, each Fish source loaded like a file of the program.
 // node:fs's Stats and descriptor calls, which fs exports and fs/promises' FileHandle runs on.
 const FILES = readText("src/std/files.fsh");
+const FS_PROMISES_OPS_RAW = readText("src/std/modules/fs-promises-ops.fsh");
+const FS_PROMISES_OPS_MARKER = 'from "std:os";';
+const FS_PROMISES_OPS_AT = FS_PROMISES_OPS_RAW.indexOf(FS_PROMISES_OPS_MARKER);
+const FS_PROMISES_OPS =
+  FS_PROMISES_OPS_AT >= 0
+    ? FS_PROMISES_OPS_RAW.slice(
+        FS_PROMISES_OPS_AT + (FS_PROMISES_OPS_MARKER.length as i64),
+      )
+    : FS_PROMISES_OPS_RAW;
 
 // std:crypto's hashing, HMAC, random and UUID functions; the ciphers, signing keys and key
 // derivation after them call OpenSSL, and the loader keeps them out of a program naming none of
@@ -459,7 +468,8 @@ export const STD_MODULES: Record<string, string> = {
   "fs/promises":
     readText("src/std/modules/fs-promises.fsh") +
     FILES.replaceAll("export ", "") +
-    readText("src/std/modules/fs-promises-end.fsh"),
+    readText("src/std/modules/fs-promises-end.fsh") +
+    FS_PROMISES_OPS,
   fs:
     readText("src/std/modules/fs.fsh") +
     FILES +

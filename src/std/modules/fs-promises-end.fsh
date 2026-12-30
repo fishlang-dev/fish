@@ -658,8 +658,13 @@ export async function open(
   });
 }
 
-export async function mkdtemp(prefix: string): Promise<string> throws IoError {
-  return await spawnBlocking(() => dirTemp(prefix));
+export async function mkdtemp(
+  prefix: string,
+  options: EncodingOptions | string | null = null,
+): Promise<string> throws IoError {
+  const enc = __fspExtractEncoding(options);
+  const made = await spawnBlocking(() => dirTemp(prefix));
+  return __fspEncodePath(made, enc);
 }
 
 // A temporary directory from mkdtempDisposable, removed with all it holds at the end of an
@@ -754,12 +759,22 @@ export async function link(
   await spawnBlocking(() => pathLink(existingPath, newPath, false));
 }
 
-export async function readlink(path: string): Promise<string> throws IoError {
-  return await spawnBlocking(() => pathReadLink(path));
+export async function readlink(
+  path: string,
+  options: EncodingOptions | string | null = null,
+): Promise<string> throws IoError {
+  const enc = __fspExtractEncoding(options);
+  const target = await spawnBlocking(() => pathReadLink(path));
+  return __fspEncodePath(target, enc);
 }
 
-export async function realpath(path: string): Promise<string> throws IoError {
-  return await spawnBlocking(() => pathRealNative(path));
+export async function realpath(
+  path: string,
+  options: EncodingOptions | string | null = null,
+): Promise<string> throws IoError {
+  const enc = __fspExtractEncoding(options);
+  const resolved = await spawnBlocking(() => pathRealNative(path));
+  return __fspEncodePath(resolved, enc);
 }
 
 export type FileChangeInfo = {
