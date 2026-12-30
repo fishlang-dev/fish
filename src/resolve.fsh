@@ -20,7 +20,6 @@ import type {
 import {
   forEachChild,
   nextId,
-  NodeMap,
   reborrowNode,
   walkWhile,
   type AnyNode,
@@ -55,7 +54,6 @@ import {
   isInteger,
   typedNamed,
   type MapType,
-  INTEGERS,
   type Integer,
   type ClassType,
   type Field,

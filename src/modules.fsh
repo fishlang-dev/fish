@@ -126,14 +126,12 @@ import {
   forEachChild,
   nextId,
   someNode,
-  nodeIdOf,
   reborrowNode,
   NodeMap,
   Rewrites,
   shiftSpansStmt,
   shiftSpansStmts,
   walk,
-  walkWhile,
   type AnyNode,
   type Ids,
 } from "./nodes.fsh";
@@ -145,7 +143,7 @@ import {
   rebuiltStmts,
   type Replacements,
 } from "./rebuild.fsh";
-import { forEachNamedChild, quoteTree, type QuoteValue } from "./walk.fsh";
+import { quoteTree, type QuoteValue } from "./walk.fsh";
 import { FILE_SPAN } from "./program.fsh";
 import {
   callsMain,

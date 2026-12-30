@@ -11,7 +11,7 @@ import { unsatisfied } from "./interfaces.fsh";
 import { catalogued, CompileError, withFixes, type Fix } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type { Expr, ObjectProp, Param, Span, TypeNode } from "./parser.fsh";
-import { made, missing } from "./match.fsh";
+import { made } from "./match.fsh";
 import {
   keptAsRead,
   heldAsSeveral,
@@ -20,7 +20,7 @@ import {
   PlaceFaults,
   Places,
 } from "./places.fsh";
-import { fields, interior } from "./resolve.fsh";
+import { fields } from "./resolve.fsh";
 import {
   type ParamRecord,
   type FunctionRecord,

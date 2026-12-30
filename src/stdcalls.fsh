@@ -33,15 +33,13 @@ import {
   type Type,
   shortened,
 } from "./typing.fsh";
-import { isArray, isDyn, printStream } from "./context.fsh";
+import { isArray, isDyn } from "./context.fsh";
 import {
   type CodegenHost,
   Emitted,
-  FARG,
   UNWINDS,
   Hooks,
   PAIR,
-  Placed,
   brief,
   crossed,
   crossing,

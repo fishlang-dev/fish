@@ -11,8 +11,7 @@ import { catalogued, CompileError, withFixes, type Fix } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type { Expr, MatchArm, Pattern, Span, Stmt, TypeNode } from "./parser.fsh";
 import { bindings, made, missing } from "./match.fsh";
-import { fields, counted } from "./resolve.fsh";
-import { infer } from "./generics.fsh";
+import { fields } from "./resolve.fsh";
 import {
   EMBEDDED,
   TypeMap,

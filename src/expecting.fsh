@@ -37,7 +37,7 @@ import {
   type PatternTest,
   type Shape,
 } from "./match.fsh";
-import { fields, interior, tagStrings } from "./resolve.fsh";
+import { fields, tagStrings } from "./resolve.fsh";
 import {
   EMBEDDED,
   LIVE,
@@ -122,7 +122,6 @@ import {
   makesPromise,
   membersOf,
   newNode,
-  placeRoot,
   propName,
   rawTemplate,
   recOf,

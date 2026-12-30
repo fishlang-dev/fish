@@ -5,8 +5,8 @@ import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import { binaryType } from "./operators.fsh";
 import type { Expr, ObjectProp, PropertyName, TypeNode } from "./parser.fsh";
-import { made, missing } from "./match.fsh";
-import { fields, interior } from "./resolve.fsh";
+import { made } from "./match.fsh";
+import { fields } from "./resolve.fsh";
 import {
   MAP_METHODS,
   SET_METHODS,

@@ -11,7 +11,7 @@ import {
   type Type,
 } from "./typing.fsh";
 import { walk } from "./nodes.fsh";
-import { partOf, sharedPlace } from "./places.fsh";
+import { partOf } from "./places.fsh";
 import { isDyn } from "./context.fsh";
 import {
   type CodegenHost,
@@ -20,7 +20,6 @@ import {
   crossing,
   declared,
   exprKey,
-  plain,
   pointerSymbol,
 } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";

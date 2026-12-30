@@ -56,7 +56,6 @@ import {
   type UnionType,
 } from "./typing.fsh";
 import {
-  nextId,
   holdsNode,
   pausesHere,
   walkWhile,
