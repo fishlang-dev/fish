@@ -99,9 +99,19 @@ export class KeypressInput {
   }
 
   keypressEventsMark(): boolean {
-    if (this.#state.wired.load() !== 0) return false;
-    this.#state.wired.store(1);
-    return true;
+    return this.#state.wired.exchange(1) === 0;
+  }
+}
+
+class RawRestore {
+  #raw: shared<RawMode[]>;
+  constructor(raw: shared<RawMode[]>) {
+    this.#raw = raw;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    this.#raw.update((rs: Mut<RawMode[]>) => {
+      while (rs.length > 0) rs.pop();
+    });
   }
 }
 
@@ -197,9 +207,10 @@ export class Interface {
 
   // Reads standard input through std:cli's rawMode() (when stdin is a TTY) and keys(),
   // delivering each key through any registered data listeners (wired by emitKeypressEvents) until
-  // standard input ends or close() is called, then restores the terminal.
+  // standard input ends or close() is called, then restores the terminal even on error or cancel.
   async readKeypresses(): Promise<void> {
     this.#enterRawMode();
+    using _restore = new RawRestore(this.#raw.clone());
     for await (const k of keys()) {
       if (this.#state.closed.load() !== 0) break;
       const seq = k.sequence;
@@ -214,15 +225,10 @@ export class Interface {
         }
       });
     }
-    this.#raw.update((rs: Mut<RawMode[]>) => {
-      while (rs.length > 0) rs.pop();
-    });
   }
 
   keypressEventsMark(): boolean {
-    if (this.#state.wired.load() !== 0) return false;
-    this.#state.wired.store(1);
-    return true;
+    return this.#state.wired.exchange(1) === 0;
   }
 
   close(): void {
@@ -325,9 +331,12 @@ export function moveCursor<S extends Writable>(
   return ok;
 }
 
+const MAX_ESCAPE_LEN: i64 = 64;
+
 // Splits off a trailing incomplete CSI (`\x1b[` + parameter bytes) or SS3 (`\x1bO`) sequence so
 // escape sequences split across separate writes decode into one Key. A lone `\x1b` is emitted at
-// once as escape.
+// once as escape, and an incomplete CSI sequence at or past MAX_ESCAPE_LEN is flushed rather than
+// buffered unboundedly.
 function splitIncompleteEscape(text: string): [string, string] {
   const n = text.length as i64;
   let i = n - 1;
@@ -340,6 +349,7 @@ function splitIncompleteEscape(text: string): [string, string] {
     break;
   }
   if (i >= 1 && text.charAt(i) === "[" && text.charAt(i - 1) === "\x1b") {
+    if (n - (i - 1) >= MAX_ESCAPE_LEN) return [text, ""];
     return [text.slice(0, i - 1), text.slice(i - 1)];
   }
   if (n >= 2 && text.charAt(n - 1) === "O" && text.charAt(n - 2) === "\x1b") {
@@ -363,9 +373,12 @@ export function emitKeypressEvents<S extends KeypressStream>(
   if (!stream.keypressEventsMark()) return;
   const forwarded = iface !== undefined ? iface : null;
   const pending = shared({ buf: new Lock<string[]>([""]) });
+  const decoder = new TextDecoder();
   stream.onData(move (chunk: string | u8[], emit: KeypressEmit) => {
     const piece =
-      typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
+      typeof chunk === "string"
+        ? chunk
+        : decoder.decode(chunk, { stream: true });
     let ready = "";
     pending.buf.update((b: Mut<string[]>) => {
       const combined = b[0] + piece;

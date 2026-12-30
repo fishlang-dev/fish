@@ -309,6 +309,65 @@ test("emitKeypressEvents buffers incomplete CSI and SS3 escape sequences across 
   same(got, "up:false,right:true,f1:false", "split escape sequences");
 });
 
+test("emitKeypressEvents flushes overly long incomplete CSI sequences instead of buffering unboundedly", () => {
+  const input = new KeypressInput();
+  const seen = shared({ count: new Atomic(0), last: new Lock<string[]>([]) });
+  const sink = seen.clone();
+  input.on("keypress", move (_str: string | undefined, key: Key) => {
+    sink.count.add(1);
+    sink.last.update((ls: Mut<string[]>) => {
+      ls.push(key.name);
+    });
+  });
+
+  emitKeypressEvents(input);
+  // 2 bytes ("\x1b[") + 62 parameter bytes = 64 bytes -> hits MAX_ESCAPE_LEN and flushes immediately.
+  input.push("\x1b[" + "1".repeat(62));
+  assert(
+    seen.count.load() === 1,
+    `expected oversized incomplete CSI to flush immediately, got count ${seen.count.load()}`,
+  );
+  // Subsequent normal keys still decode cleanly after the flush.
+  input.push("a");
+  let got = "";
+  seen.last.update((ls: Mut<string[]>) => {
+    got = ls.join(",");
+  });
+  same(got, "undefined,a", "flushed incomplete CSI followed by normal key");
+});
+
+test("emitKeypressEvents decodes multi-byte UTF-8 characters split across u8[] chunks", () => {
+  const input = new KeypressInput();
+  const seen = shared({ list: new Lock<RecordedKey[]>([]) });
+  const sink = seen.clone();
+  input.on("keypress", move (str: string | undefined, key: Key) => {
+    sink.list.update((items: Mut<RecordedKey[]>) => {
+      items.push({ str, key });
+    });
+  });
+
+  emitKeypressEvents(input);
+  const emoji = new TextEncoder().encode("😀");
+  input.push(emoji.slice(0, 2));
+  input.push(emoji.slice(2));
+  const accented = new TextEncoder().encode("é");
+  input.push(accented.slice(0, 1));
+  input.push(accented.slice(1));
+
+  let got: string[] = [];
+  seen.list.update((items: Mut<RecordedKey[]>) => {
+    for (const r of items) got.push(describeKey(r));
+  });
+  same(
+    got.join("\n"),
+    [
+      `"😀"|😀|c=false|m=false|s=false`,
+      `"é"|é|c=false|m=false|s=false`,
+    ].join("\n"),
+    "split multi-byte UTF-8 characters",
+  );
+});
+
 test("emitKeypressEvents is idempotent when called twice on the same stream and forwards to iface", () => {
   const input = new KeypressInput();
   const rl = createInterface({ input: process.stdin });
@@ -381,9 +440,7 @@ class CustomStream {
     return true;
   }
   keypressEventsMark(): boolean {
-    if (this.#state.wired.load() !== 0) return false;
-    this.#state.wired.store(1);
-    return true;
+    return this.#state.wired.exchange(1) === 0;
   }
   feed(chunk: string): void {
     this.#state.data.update((ls: Mut<DataListener[]>) => {
