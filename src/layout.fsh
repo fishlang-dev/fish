@@ -1840,7 +1840,36 @@ export class Conversions<H extends Slots> {
   }
 
   // A field read from whichever member the union holds, empty for one that leaves it out.
+  // When `framed` is true, any new box block created while converting the field into `to`
+  // is placed in the current frame because the caller only reads or copies out of it.
   unionField(
+    this: Mut<this>,
+    v: string,
+    union: UnionType,
+    name: string,
+    to: Type,
+    framed = false,
+  ): string {
+    const [lending, wasFraming, reading] = [
+      this.host.lending,
+      this.host.framing,
+      this.host.reading,
+    ];
+    if (framed) {
+      this.host.lending = true;
+      this.host.framing = true;
+      this.host.reading = true;
+    }
+    const out = this.unionFieldBody(v, union, name, to);
+    if (framed) {
+      this.host.lending = lending;
+      this.host.framing = wasFraming;
+      this.host.reading = reading;
+    }
+    return out;
+  }
+
+  private unionFieldBody(
     this: Mut<this>,
     v: string,
     union: UnionType,
