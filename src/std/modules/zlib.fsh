@@ -708,31 +708,43 @@ type TransformState = {
   spec: TransformSpec;
   input: u8[];
   output: u8[][];
+  finishing: boolean;
   ended: boolean;
   closed: boolean;
   failed: TransformError[];
   downstream: shared<TransformNode>[];
+  waiters: Channel<boolean>[];
 };
 
 class TransformNode {
   state: Lock<TransformState>;
-  notify: Notify;
 
   constructor(spec: TransformSpec) {
     this.state = new Lock<TransformState>({
       spec,
       input: [],
       output: [],
+      finishing: false,
       ended: false,
       closed: false,
       failed: [],
       downstream: [],
+      waiters: [],
     });
-    this.notify = new Notify();
   }
 }
 
 type TransformBox = shared<TransformNode>;
+
+function wakeAll(waiters: Ref<Channel<boolean>[]>): void {
+  for (const w of waiters) w.close();
+}
+
+function drainWaiters(waiters: Mut<Channel<boolean>[]>): Channel<boolean>[] {
+  let out: Channel<boolean>[] = [];
+  while (waiters.length > 0) out.push(waiters.pop()!);
+  return out;
+}
 
 function cloneSpec(spec: Ref<TransformSpec>): TransformSpec {
   return {
@@ -779,24 +791,49 @@ function transformRun(
 
 function pushChunk(box: Ref<TransformBox>, data: Ref<u8[]>): boolean {
   return box.state.update((s): boolean => {
-    if (s.ended || s.closed || s.failed.length > 0) return false;
+    if (s.finishing || s.ended || s.closed || s.failed.length > 0) return false;
     for (const b of data) s.input.push(b);
     return true;
   });
 }
 
-function failBox(box: Ref<TransformBox>, err: Ref<TransformError>): void {
-  const targets = box.state.update((s): TransformBox[] => {
-    if (s.closed) return [];
-    if (s.failed.length === 0) s.failed.push(cloneError(err));
+function closeBox(box: Ref<TransformBox>): void {
+  const drained = box.state.update((s): {
+    targets: TransformBox[];
+    waiters: Channel<boolean>[];
+  } => {
+    if (s.closed) return { targets: [], waiters: [] };
+    s.closed = true;
+    s.finishing = true;
     s.ended = true;
     s.input = [];
-    const next = s.downstream.clone();
+    s.output = [];
+    const targets = s.downstream.clone();
     s.downstream = [];
-    return next;
+    const waiters = drainWaiters(s.waiters);
+    return { targets, waiters };
   });
-  box.notify.notifyAll();
-  for (const target of targets) failBox(target, err);
+  wakeAll(drained.waiters);
+  for (const target of drained.targets) closeBox(target);
+}
+
+function failBox(box: Ref<TransformBox>, err: Ref<TransformError>): void {
+  const drained = box.state.update((s): {
+    targets: TransformBox[];
+    waiters: Channel<boolean>[];
+  } => {
+    if (s.closed) return { targets: [], waiters: [] };
+    if (s.failed.length === 0) s.failed.push(cloneError(err));
+    s.finishing = true;
+    s.ended = true;
+    s.input = [];
+    const targets = s.downstream.clone();
+    s.downstream = [];
+    const waiters = drainWaiters(s.waiters);
+    return { targets, waiters };
+  });
+  wakeAll(drained.waiters);
+  for (const target of drained.targets) failBox(target, err);
 }
 
 function finishBox(box: Ref<TransformBox>): void {
@@ -806,8 +843,8 @@ function finishBox(box: Ref<TransformBox>): void {
     spec: TransformSpec;
   } => {
     const spec = cloneSpec(s.spec);
-    if (s.ended || s.closed) return { run: false, input: [], spec };
-    s.ended = true;
+    if (s.finishing || s.ended || s.closed) return { run: false, input: [], spec };
+    s.finishing = true;
     const input = s.input.clone();
     s.input = [];
     return { run: true, input, spec };
@@ -832,17 +869,20 @@ function finishBox(box: Ref<TransformBox>): void {
   const delivery = box.state.update((s): {
     targets: TransformBox[];
     bytes: u8[];
+    waiters: Channel<boolean>[];
   } => {
-    if (s.closed) return { targets: [], bytes: [] };
+    if (s.closed) return { targets: [], bytes: [], waiters: [] };
+    s.ended = true;
+    const waiters = drainWaiters(s.waiters);
     if (s.downstream.length > 0) {
       const targets = s.downstream.clone();
       s.downstream = [];
-      return { targets, bytes: out.clone() };
+      return { targets, bytes: out.clone(), waiters };
     }
     if (out.length > 0) s.output.push(out.clone());
-    return { targets: [], bytes: [] };
+    return { targets: [], bytes: [], waiters };
   });
-  box.notify.notifyAll();
+  wakeAll(delivery.waiters);
   for (const target of delivery.targets) {
     if (delivery.bytes.length > 0) pushChunk(target, delivery.bytes);
     finishBox(target);
@@ -870,23 +910,20 @@ export class ZlibTransform {
   }
 
   close(this: Ref<this>): void {
-    this.#box.state.update((s) => {
-      s.closed = true;
-      s.ended = true;
-      s.input = [];
-      s.output = [];
-      s.downstream = [];
-    });
-    this.#box.notify.notifyAll();
+    closeBox(this.#box);
   }
 
   pipe(this: Ref<this>, dest: ZlibTransform): ZlibTransform {
     const target = dest.#box.clone();
     const ready = this.#box.state.update((s): {
+      closed: boolean;
       ended: boolean;
       failed: TransformError[];
       chunks: u8[][];
     } => {
+      if (s.closed) {
+        return { closed: true, ended: false, failed: [], chunks: [] };
+      }
       if (s.ended) {
         let failed: TransformError[] = [];
         if (s.failed.length > 0) failed.push(cloneError(s.failed[0]));
@@ -895,12 +932,14 @@ export class ZlibTransform {
           for (const c of s.output) chunks.push(c.clone());
           s.output = [];
         }
-        return { ended: true, failed, chunks };
+        return { closed: false, ended: true, failed, chunks };
       }
-      if (!s.closed) s.downstream.push(target.clone());
-      return { ended: false, failed: [], chunks: [] };
+      s.downstream.push(target.clone());
+      return { closed: false, ended: false, failed: [], chunks: [] };
     });
-    if (ready.ended) {
+    if (ready.closed) {
+      closeBox(target);
+    } else if (ready.ended) {
       if (ready.failed.length > 0) {
         failBox(target, ready.failed[0]);
       } else {
@@ -918,18 +957,21 @@ export class ZlibTransform {
         kind: i64;
         chunk: u8[];
         err: TransformError[];
+        waiter: Channel<boolean>[];
       } => {
         if (s.output.length > 0) {
           const chunk = s.output.shift()!;
-          return { kind: 1, chunk, err: [] };
+          return { kind: 1, chunk, err: [], waiter: [] };
         }
         if (s.failed.length > 0) {
-          return { kind: 2, chunk: [], err: [cloneError(s.failed[0])] };
+          return { kind: 2, chunk: [], err: [cloneError(s.failed[0])], waiter: [] };
         }
         if (s.ended || s.closed) {
-          return { kind: 3, chunk: [], err: [] };
+          return { kind: 3, chunk: [], err: [], waiter: [] };
         }
-        return { kind: 0, chunk: [], err: [] };
+        const bell = new Channel<boolean>(1);
+        s.waiters.push(bell.clone());
+        return { kind: 0, chunk: [], err: [], waiter: [bell] };
       });
       if (next.kind === 1) {
         yield next.chunk;
@@ -938,7 +980,7 @@ export class ZlibTransform {
       } else if (next.kind === 3) {
         return;
       } else {
-        await box.notify.notified();
+        await next.waiter[0].receive();
       }
     }
   }
@@ -951,18 +993,21 @@ export class ZlibTransform {
         kind: i64;
         chunk: u8[];
         err: TransformError[];
+        waiter: Channel<boolean>[];
       } => {
         if (s.output.length > 0) {
           const chunk = s.output.shift()!;
-          return { kind: 1, chunk, err: [] };
+          return { kind: 1, chunk, err: [], waiter: [] };
         }
         if (s.failed.length > 0) {
-          return { kind: 2, chunk: [], err: [cloneError(s.failed[0])] };
+          return { kind: 2, chunk: [], err: [cloneError(s.failed[0])], waiter: [] };
         }
         if (s.ended || s.closed) {
-          return { kind: 3, chunk: [], err: [] };
+          return { kind: 3, chunk: [], err: [], waiter: [] };
         }
-        return { kind: 0, chunk: [], err: [] };
+        const bell = new Channel<boolean>(1);
+        s.waiters.push(bell.clone());
+        return { kind: 0, chunk: [], err: [], waiter: [bell] };
       });
       if (next.kind === 1) {
         for (const b of next.chunk) out.push(b);
@@ -971,7 +1016,7 @@ export class ZlibTransform {
       } else if (next.kind === 3) {
         return out;
       } else {
-        await box.notify.notified();
+        await next.waiter[0].receive();
       }
     }
   }

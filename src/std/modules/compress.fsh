@@ -28,17 +28,17 @@ declare function fsh_rt_zstd_push(
 ): Ptr<u8>;
 declare function fsh_rt_zstd_take(run: Ptr<u8>, out: MutPtr<u8>): void;
 declare function fsh_rt_zstd_close(stream: i64): void;
+declare function fsh_rt_zstd_ready(): i64;
 
 // threshold is the fewest bytes a body that isn't streamed needs to be compressed; a streamed
 // body's size isn't known, so it always is.
 export type CompressOptions = { threshold?: i64 };
 
-// The coding an Accept-Encoding value prefers of br, gzip, deflate and zstd, or "" for none of
-// them: the highest q above 0, a tie going to the first of those, and * giving its q to any not
-// named.
-export function negotiate(accept: string): string {
-  const offered = ["br", "gzip", "deflate", "zstd"];
-  let named: f64[] = [-1.0, -1.0, -1.0, -1.0];
+function negotiateOffered(accept: string, allowZstd: boolean): string {
+  const offered = allowZstd
+    ? ["br", "gzip", "deflate", "zstd"]
+    : ["br", "gzip", "deflate"];
+  let named: f64[] = allowZstd ? [-1.0, -1.0, -1.0, -1.0] : [-1.0, -1.0, -1.0];
   let any: f64 = -1.0;
   for (const part of accept.split(",")) {
     const fields = part.split(";");
@@ -62,6 +62,13 @@ export function negotiate(accept: string): string {
     }
   }
   return best;
+}
+
+// The coding an Accept-Encoding value prefers of br, gzip, deflate and zstd, or "" for none of
+// them: the highest q above 0, a tie going to the first of those, and * giving its q to any not
+// named.
+export function negotiate(accept: string): string {
+  return negotiateOffered(accept, true);
 }
 
 // A type whose bodies come compressed already: images but SVG, audio, video, archives, web fonts
@@ -246,7 +253,10 @@ export function compress(
     const coding =
       req.method === "HEAD"
         ? ""
-        : negotiate(req.headers.get("accept-encoding") ?? "");
+        : negotiateOffered(
+            req.headers.get("accept-encoding") ?? "",
+            unsafe { fsh_rt_zstd_ready() } === 1,
+          );
     let res = await next(req);
     if (!codable(res)) return res;
     const vary = res.headers.get("vary");

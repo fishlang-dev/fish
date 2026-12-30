@@ -354,13 +354,58 @@ async function main(): Promise<void> throws ZlibError {
     assert(zStreamCode === "ERR_BUFFER_TOO_LARGE", "zstd stream bomb cap: " + zStreamCode);
   }
 
-  // 11. close() ends stream cleanly
+  // 11. close() ends stream cleanly and propagates through pipe without deadlock
   {
     const s = createGzip();
     s.write("ignored");
     s.close();
     assert(!s.write("after close"), "write after close returns false");
     assert((await s.bytes()).length === 0, "closed stream yields empty");
+
+    // Closing upstream wakes and terminates downstream pipe
+    const up = createGzip();
+    const down = up.pipe(createGunzip());
+    spawn(async () => {
+      await sleep(5);
+      up.close();
+    });
+    assert((await down.bytes()).length === 0, "pipe close terminates downstream");
+
+    // Piping from an already-closed stream closes destination cleanly
+    const closedSrc = createGzip();
+    closedSrc.close();
+    const lateDst = closedSrc.pipe(createGunzip());
+    assert((await lateDst.bytes()).length === 0, "pipe from closed source terminates");
+  }
+
+  // 12. Concurrent reader awaiting bytes() while end() runs on large input
+  {
+    const big = "concurrent-zlib-payload-".repeat(2000);
+    const src = createGzip();
+    const dst = src.pipe(createGunzip());
+    src.write(big);
+    spawn(async () => {
+      await sleep(2);
+      src.end();
+    });
+    const got = await dst.bytes();
+    assert(decode(got) === big, "concurrent bytes() while end() runs");
+  }
+
+  // 13. Out-of-range zstd parameter rejected cleanly
+  {
+    let paramCode = "";
+    try {
+      zstdCompressSync("hello", {
+        params: { [constants.ZSTD_c_compressionLevel]: 5000000000 },
+      });
+    } catch (e) {
+      paramCode = e.code;
+    }
+    assert(
+      paramCode === "ERR_ZLIB_INITIALIZATION_FAILED",
+      "zstd out-of-range param code: " + paramCode,
+    );
   }
 
   console.log("all-streams-ok");
@@ -473,6 +518,10 @@ test("compress and fetch wire Content-Encoding: zstd cleanly", () => {
   assert(
     compressSrc.includes('"br", "gzip", "deflate", "zstd"'),
     "compress negotiate includes zstd",
+  );
+  assert(
+    compressSrc.includes("fsh_rt_zstd_ready"),
+    "compress checks zstd runtime availability before negotiating zstd",
   );
   assert(
     compressSrc.includes("fsh_rt_zstd_open"),

@@ -1,4 +1,5 @@
 
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,7 +37,8 @@ int64_t fsh_rt_zstd_open(int64_t level) {
     fputs("out of memory\n", stderr);
     exit(101);
   }
-  ZSTD_CCtx_setParameter(s, ZSTD_c_compressionLevel, (int)level);
+  int lvl = level < INT_MIN ? INT_MIN : level > INT_MAX ? INT_MAX : (int)level;
+  ZSTD_CCtx_setParameter(s, ZSTD_c_compressionLevel, lvl);
   return (int64_t)(intptr_t)s;
 }
 
@@ -100,9 +102,19 @@ fsh_zstd_run *fsh_rt_zstd_run(int64_t decoding, const int64_t *params, int64_t c
   for (int64_t i = 0; i < count; i++) {
     int64_t key = params[i * 2];
     int64_t val = params[i * 2 + 1];
+    if (key < INT_MIN || key > INT_MAX || val < INT_MIN || val > INT_MAX) {
+      const char *msg = "Parameter out of range";
+      size_t n = strlen(msg);
+      r->data = fsh_zstd_grow(r->data, n);
+      memcpy(r->data, msg, n);
+      r->length = (int64_t)n;
+      result[0] = 4;
+      result[1] = 0;
+      goto done;
+    }
     size_t rc = decoding
-      ? ZSTD_DCtx_setParameter(dctx, (ZSTD_dParameter)key, (int)val)
-      : ZSTD_CCtx_setParameter(cctx, (ZSTD_cParameter)key, (int)val);
+      ? ZSTD_DCtx_setParameter(dctx, (ZSTD_dParameter)(int)key, (int)val)
+      : ZSTD_CCtx_setParameter(cctx, (ZSTD_cParameter)(int)key, (int)val);
     if (ZSTD_isError(rc)) {
       fsh_zstd_fail(r, rc, 4, result);
       goto done;
