@@ -319,26 +319,32 @@ function fmtBaseline(b: Ref<LoopBaseline>): string {
   return `{ "wall": ${b.wall}, "cpu": ${b.cpu}, "peak": ${b.peak}, "footprint": ${b.footprint} }`;
 }
 
+export function formatLoopBlock(loop: Ref<LoopBudget>): string {
+  return [
+    `  "loop": {`,
+    `    "machine": ${JSON.stringify(loop.machine)},`,
+    `    "commit": ${JSON.stringify(loop.commit)},`,
+    `    "recorded": ${JSON.stringify(loop.recorded)},`,
+    `    "noise": ${fmtNoise(loop.noise)},`,
+    `    "rebuild": {`,
+    `      "target": ${fmtTarget(loop.rebuild.target)},`,
+    `      "baseline": ${fmtBaseline(loop.rebuild.baseline)}`,
+    `    },`,
+    `    "check": {`,
+    `      "target": ${fmtTarget(loop.check.target)},`,
+    `      "baseline": ${fmtBaseline(loop.check.baseline)}`,
+    `    }`,
+    `  }`,
+  ].join("\n");
+}
+
 export function formatBudgetJson(b: Ref<Budget>): string {
   return [
     "{",
     `  "wall": [${b.wall[0]!}, ${b.wall[1]!}],`,
     `  "peak": [${b.peak[0]!}, ${b.peak[1]!}],`,
     `  "noise": ${fmtNoise(b.noise)},`,
-    `  "loop": {`,
-    `    "machine": ${JSON.stringify(b.loop.machine)},`,
-    `    "commit": ${JSON.stringify(b.loop.commit)},`,
-    `    "recorded": ${JSON.stringify(b.loop.recorded)},`,
-    `    "noise": ${fmtNoise(b.loop.noise)},`,
-    `    "rebuild": {`,
-    `      "target": ${fmtTarget(b.loop.rebuild.target)},`,
-    `      "baseline": ${fmtBaseline(b.loop.rebuild.baseline)}`,
-    `    },`,
-    `    "check": {`,
-    `      "target": ${fmtTarget(b.loop.check.target)},`,
-    `      "baseline": ${fmtBaseline(b.loop.check.baseline)}`,
-    `    }`,
-    `  }`,
+    formatLoopBlock(b.loop),
     "}",
     "",
   ].join("\n");
