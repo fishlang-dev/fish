@@ -3888,6 +3888,7 @@ class Interpreter<H extends ComptimeHost> {
         : e.op === "~"
           ? ~bigOfValue(v)
           : this.unsupported("comptime.unsupportedOperator", e, [e.op]);
+    if (e.op === "+") return v;
     if (e.op === "-")
       return typeof v === "number"
         ? fit(-v, type)

@@ -5282,12 +5282,14 @@ export class Coercion<C extends Context> {
   /** @throws {CompileError} */
   refinedLiteral(this: Mut<this>, e: Ref<Expr>, to: Type): boolean {
     const r = this.typing().rec(to as BrandType);
+    const signed = e.kind === "unary" && (e.op === "-" || e.op === "+");
     const negated = e.kind === "unary" && e.op === "-";
-    const of: Ref<Expr> = e.kind === "unary" && e.op === "-" ? e.operand : e;
+    const of: Ref<Expr> =
+      e.kind === "unary" && (e.op === "-" || e.op === "+") ? e.operand : e;
     let value: bigint | f64 | string;
     if (of.kind === "int") value = negated ? -of.value : of.value;
     else if (of.kind === "float") value = negated ? -of.value : of.value;
-    else if (of.kind === "string" && !negated) value = of.value;
+    else if (of.kind === "string" && !signed) value = of.value;
     else return false;
     if (!refinementHolds(r.refine!, value)) {
       const shown =

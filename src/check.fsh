@@ -10101,6 +10101,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   }
 
   /** @throws {CompileError} */
+  adaptFields(this: Mut<this>, given: Ref<Expr>, type: Type, to: Type): Type {
+    return this.exprs().adaptFields(given, type, to);
+  }
+
+  /** @throws {CompileError} */
   takesNumber(this: Mut<this>, given: Ref<Expr>, to: Type): boolean {
     return this.exprs().takesNumber(given, to);
   }

@@ -869,6 +869,7 @@ export class Evaluation<H extends CodegenHost> {
               : String(-written);
         }
         const operand = this.host.value(e.operand, false);
+        if (e.op === "+") return operand;
         if (this.host.tables.typing.simd(type) !== undefined)
           return this.numbers().simdUnary(e.op, operand, type);
         if (type === "bigint") {
@@ -2473,7 +2474,8 @@ const FOLD_STEPS: i64 = 100_000;
 function literal(a: Ref<Expr>): boolean {
   if (a.kind === "unary")
     return (
-      a.op === "-" && (a.operand.kind === "int" || a.operand.kind === "float")
+      (a.op === "-" || a.op === "+") &&
+      (a.operand.kind === "int" || a.operand.kind === "float")
     );
   return (
     a.kind === "int" ||

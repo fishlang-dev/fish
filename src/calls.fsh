@@ -1717,6 +1717,12 @@ export class Calls<C extends Context> {
           argTypes[i] = kept;
         }
       }
+      const implicitBounds = this.ctx.implicitOf(targetId);
+      for (let i: usize = 0; i < e.args.length && i < argTypes.length; i++) {
+        const bound = implicitBounds.get(i);
+        if (bound === undefined || e.args[i]!.kind !== "object") continue;
+        argTypes[i] = this.ctx.adaptFields(e.args[i]!, argTypes[i]!, bound);
+      }
     }
     const instance = this.ctx.instantiate(
       targetId,

@@ -29,6 +29,7 @@ import type {
   UnionType,
   ClassType,
   Field,
+  InterfaceType,
   ObjectType,
   Type,
 } from "./typing.fsh";
@@ -46,6 +47,7 @@ import {
   declareAs,
   holdsArgument,
   literalShape,
+  numberMembers,
   unionField,
 } from "./unions.fsh";
 import { forEachChild, nextId, NodeMap, type AnyNode } from "./nodes.fsh";
@@ -2335,10 +2337,31 @@ export class Operations<C extends Context> {
     // An object literal meeting a union adapts to the member it names, then joins the union.
     const named = this.expecting().memberNamed(e, to);
     if (named !== undefined) to = named;
+    else {
+      const u = recOf(this.typing(), to);
+      if (u?.kind === "union") {
+        let matching: InterfaceType[] = [];
+        for (const member of u.members) {
+          const m = this.typing().unfold(member);
+          if (
+            kindOf(this.typing(), m) === "interface" &&
+            e.props.every(
+              (p) =>
+                p.kind !== "property" ||
+                typeof p.key !== "string" ||
+                this.typing().field(m as InterfaceType, p.key) !== undefined,
+            )
+          )
+            matching.push(m as InterfaceType);
+        }
+        if (matching.length === 1) to = matching[0]!;
+      }
+    }
     if (
       typeof to === "string" ||
       (this.typing().kindOf(to) !== "object" &&
-        this.typing().kindOf(to) !== "class")
+        this.typing().kindOf(to) !== "class" &&
+        this.typing().kindOf(to) !== "interface")
     )
       return type;
     return this.adaptProps(e, type, to, keeping);
@@ -2467,12 +2490,35 @@ export class Operations<C extends Context> {
     // An array literal meeting a union becomes the union's array, which then joins the union.
     const adapted = this.ctx.adapt(p.value, want)
       ? want
-      : this.builtins().literalArray(p.value, have, want)
-        ? this.ctx.held().types.get(p.value)!
-        : this.adaptFields(p.value, have, want, keeping);
+      : (this.adaptUnionNumber(p.value, have, want) ??
+        (this.builtins().literalArray(p.value, have, want)
+          ? this.ctx.held().types.get(p.value)!
+          : this.adaptFields(p.value, have, want, keeping)));
     if (adapted === have) return false;
     this.ctx.types().set(p.value, adapted);
     return true;
+  }
+
+  // A number literal meeting a union with a single numeric member adopts that member's type.
+  /** @throws {CompileError} */
+  private adaptUnionNumber(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    have: Type,
+    want: Type,
+  ): Type | undefined {
+    const unfolded = this.ctx.tables().typing.unfolded(want);
+    const pr = recOf(this.typing(), unfolded);
+    const target =
+      pr !== undefined && pr.kind === "param" && pr.concrete !== undefined
+        ? this.ctx.tables().typing.lower(unfolded)
+        : unfolded;
+    const r = recOf(this.typing(), target);
+    if (r === undefined || r.kind !== "union") return undefined;
+    if (r.members.includes(have)) return undefined;
+    const numbers = numberMembers(this.ctx.tables().typing, target);
+    if (numbers.length !== 1) return undefined;
+    return this.ctx.adapt(e, numbers[0]!) ? numbers[0]! : undefined;
   }
 
   // Whether `have` differs from `want`, or from a member of it, only in its numbers' kinds and what
@@ -2524,6 +2570,11 @@ export class Operations<C extends Context> {
       const have = this.ctx.held().types.get(e)!;
       if (this.ctx.adapt(e, want)) {
         this.ctx.types().set(e, want);
+        return true;
+      }
+      const unionNumber = this.adaptUnionNumber(e, have, want);
+      if (unionNumber !== undefined) {
+        this.ctx.types().set(e, unionNumber);
         return true;
       }
       if (this.builtins().literalArray(e, have, want)) return true;

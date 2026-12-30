@@ -5414,6 +5414,7 @@ class JsEmitter {
         ? this.either(e.operand)
         : this.value(e.operand);
     const t = this.integer(this.typeOf(e));
+    if (e.op === "+") return operand;
     if (e.op === "-" && t !== undefined) {
       const zero = heldAs(t!) === "big" ? "0n" : "0";
       return `$fsh.ar("-", ${zero}, ${operand}, ${JSON.stringify(t)}, ${this.place(e)}, "negate")`;

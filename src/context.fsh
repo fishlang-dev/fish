@@ -814,6 +814,8 @@ export interface Context {
   // A float literal only becomes a float type.
   /** @throws {CompileError} */
   adapt(this: Mut<this>, given: Ref<Expr>, to: Type): boolean;
+  /** @throws {CompileError} */
+  adaptFields(this: Mut<this>, given: Ref<Expr>, type: Type, to: Type): Type;
   // As `adapt`, for a number a parameter takes, or one a guard turned into another kind but that is
   // held as a `to`.
   /** @throws {CompileError} */
