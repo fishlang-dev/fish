@@ -634,6 +634,13 @@ import {
   ownershipOf,
   type Owned,
 } from "./ownerdiff.fsh";
+import {
+  formatReviewJson,
+  formatReviewMarkdown,
+  formatReviewText,
+  parseReviewRange,
+  reviewCommits,
+} from "./review.fsh";
 import { programMade, STD_BASE } from "./std.fsh";
 import {
   serveDaemon,
@@ -10942,6 +10949,8 @@ async function main(): Promise<void> {
           arena: { type: "string" },
           types: { type: "boolean" },
           json: { type: "boolean" },
+          markdown: { type: "boolean" },
+          md: { type: "boolean" },
           format: { type: "string" },
           html: { type: "boolean" },
           pretty: { type: "boolean" },
@@ -11519,6 +11528,35 @@ async function main(): Promise<void> {
       positionals.length > 3 ? positionals[3] : undefined,
       values.json === true,
     );
+  }
+  if (command === "review") {
+    if (
+      positionals.length < 2 ||
+      positionals.length > 3 ||
+      flags.some(
+        (k) => k !== "panic" && k !== "json" && k !== "markdown" && k !== "md",
+      )
+    )
+      fail(usageOf("review"));
+    const wantJson = values.json === true;
+    const wantMd = values.markdown === true || values.md === true;
+    if (wantJson && wantMd)
+      fail("fishc review: cannot combine '--json' with '--markdown'");
+    try {
+      const range = parseReviewRange(positionals[1]!);
+      const report = reviewCommits(
+        process.cwd(),
+        range.base,
+        range.head,
+        positionals.length > 2 ? positionals[2] : undefined,
+      );
+      if (wantJson) console.log(formatReviewJson(report));
+      else if (wantMd) console.log(formatReviewMarkdown(report));
+      else console.log(formatReviewText(report));
+      process.exit(0);
+    } catch (e) {
+      fail(`fishc review: ${e.message}`);
+    }
   }
   if (command === "explore") {
     if (

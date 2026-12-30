@@ -301,6 +301,15 @@ export const COMMANDS: Command[] = [
     usage: ["fishc ownership-diff <base> <head> [<file.fsh>] [--json]"],
   },
   {
+    name: "review",
+    summary:
+      "summarize exported API changes, newly moving parameters, new unsafe blocks and C calls, capabilities gained, and new hidden copies between two commits",
+    usage: [
+      "fishc review <base>..<head> [<file.fsh>] [--markdown | --md] [--json]",
+      "fishc review <base> [<file.fsh>] [--markdown | --md] [--json]",
+    ],
+  },
+  {
     name: "explain-borrows",
     summary: "show where ownership moves and lends values, line by line",
     usage: [
