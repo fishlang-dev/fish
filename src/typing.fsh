@@ -130,6 +130,8 @@ export function copyMethod(m: Ref<Method>): Method {
     out.optional = optional;
   }
   if (m.omittable !== undefined) out.omittable = m.omittable;
+  if (m.rest !== undefined) out.rest = m.rest;
+  if (m.least !== undefined) out.least = m.least;
   return out;
 }
 
@@ -224,6 +226,7 @@ export type Method = {
   optional?: boolean[];
   omittable?: true;
   rest?: boolean;
+  least?: usize;
 };
 // A generic interface's instance knows the interface and the type arguments it was made from.
 // `statics`: the static methods a declared interface writes, which a class satisfies with its own

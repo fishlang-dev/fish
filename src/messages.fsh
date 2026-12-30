@@ -5565,7 +5565,7 @@ export const ENGLISH: Record<string, string> = {
   "unsupported.receiversOtherThanThisRefThis":
     "receivers other than 'this: Ref<this>', 'this: Mut<this>' and 'this: Own<this>' are not supported yet",
   "unsupported.referencesConvertValueInsideAsyncFunctions":
-    "references that convert their value inside async functions are not supported yet",
+    "references that convert their value inside async functions are not supported yet; move the expression (such as JSX markup) into a synchronous helper function",
   "unsupported.referencesPassedIntoGenerators":
     "references passed into generators are not supported yet",
   "unsupported.referencesSentIntoGenerators":

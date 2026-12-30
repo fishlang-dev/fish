@@ -9077,7 +9077,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     } else
       this.state.declared =
         given !== undefined &&
-        ((isNumeric(given) && this.f().async !== true) ||
+        (((isNumeric(given) ||
+          (this.f().closure?.givesRefs === true &&
+            (given === "string" || given === "boolean"))) &&
+          this.f().async !== true) ||
           this.givesEither(given))
           ? given
           : undefined;
