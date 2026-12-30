@@ -306,14 +306,18 @@ function named(
   return { ...cloneClassNode(t), name: t.name };
 }
 
-// std's WeakMap and WeakSet, written over their key's Rc, `WeakMap<Rc<K>, V>`, and declared over
-// what that Rc holds, so their methods take the key's Rc and find its entry by its identity.
+// std's WeakMap, WeakSet and WeakRef, written over their target's Rc (`WeakMap<Rc<K>, V>`,
+// `WeakSet<Rc<K>>`, `WeakRef<Rc<T>>`) and declared over what that Rc holds, so their methods
+// take the target's Rc and track its lifetime by its control block.
 function weakKeyed(t: Ref<ClassNode & { name: string }>): boolean {
-  return t.start >= STD_BASE && (t.name === "WeakMap" || t.name === "WeakSet");
+  return (
+    t.start >= STD_BASE &&
+    (t.name === "WeakMap" || t.name === "WeakSet" || t.name === "WeakRef")
+  );
 }
 
-// A weak collection's type arguments as written, its key's Rc taken off; a key that isn't an Rc
-// has no identity to hold it by.
+// A weak collection's or WeakRef's type arguments as written, its target's Rc taken off; a value
+// that isn't an Rc has no counted control block to track weakly.
 /** @throws {CompileError} */
 function rcKeyed(
   typing: Ref<Typing>,
@@ -325,7 +329,15 @@ function rcKeyed(
   let out = args;
   const key = out[0]!;
   const r = typeof key === "string" ? undefined : typing.rec(key);
-  if (r === undefined || r.kind !== "shared" || r.which !== "Rc")
+  if (r === undefined || r.kind !== "shared" || r.which !== "Rc") {
+    if (template.name === "WeakRef")
+      throw catalogued(
+        "E0107",
+        "generics.weakRefTarget",
+        [typing.show(key)],
+        at.start,
+        at.end,
+      );
     throw catalogued(
       "E0107",
       "generics.weakKey",
@@ -333,8 +345,23 @@ function rcKeyed(
       at.start,
       at.end,
     );
+  }
   out[0] = r.of;
   return out;
+}
+
+// Unwraps a Ref/Mut borrow to its target type, for checking whether an argument is an Rc.
+function unwrappedRc(typing: Ref<Typing>, t: Type): Type {
+  if (typeof t === "string") return t;
+  const r = typing.rec(t);
+  return r.kind === "ref" ? r.to : t;
+}
+
+function isRcType(typing: Ref<Typing>, t: Type): boolean {
+  const inner = unwrappedRc(typing, t);
+  if (typeof inner === "string") return false;
+  const r = typing.rec(inner);
+  return r.kind === "shared" && r.which === "Rc";
 }
 
 // A copy of `a` with `b`'s entries over it, either of which may be missing.
@@ -767,10 +794,12 @@ export function infer(
     ) {
       const n: Ref<TypeNode> = node.args[i]!;
       const given = a.generic!.args[i]!;
-      // A weak collection holds the type its key's Rc holds.
+      // A weak collection or WeakRef holds the type its target's Rc holds.
       const unkeyed =
         i === 0 &&
-        (node.name === "WeakMap" || node.name === "WeakSet") &&
+        (node.name === "WeakMap" ||
+          node.name === "WeakSet" ||
+          node.name === "WeakRef") &&
         n.kind === "ref" &&
         n.name === "Rc" &&
         n.args.length === 1 &&
@@ -2062,6 +2091,65 @@ export class Instancing<H extends InstancingHost> {
             bindings,
             at,
           );
+      }
+    }
+    // FinalizationRegistry.register and .unregister require Rc targets and unregister tokens;
+    // report a dedicated error rather than a generic inference failure when given a non-Rc value.
+    if (f.start >= STD_BASE && f.owner !== undefined) {
+      const ownerRec = this.host.tables.typing.rec(f.owner);
+      if (
+        ownerRec.kind === "class" &&
+        ownerRec.generic?.name === "FinalizationRegistry"
+      ) {
+        if (f.name.endsWith(".register")) {
+          if (
+            argTypes.length >= 1 &&
+            !isRcType(this.host.tables.typing, argTypes[0]!)
+          )
+            throw catalogued(
+              "E0107",
+              "generics.finalizationTarget",
+              [
+                this.host.tables.typing.show(
+                  unwrappedRc(this.host.tables.typing, argTypes[0]!),
+                ),
+              ],
+              at.start,
+              at.end,
+            );
+          if (
+            argTypes.length >= 3 &&
+            argTypes[2]! !== "null" &&
+            !isRcType(this.host.tables.typing, argTypes[2]!)
+          )
+            throw catalogued(
+              "E0107",
+              "generics.finalizationToken",
+              [
+                this.host.tables.typing.show(
+                  unwrappedRc(this.host.tables.typing, argTypes[2]!),
+                ),
+              ],
+              at.start,
+              at.end,
+            );
+        } else if (
+          f.name.endsWith(".unregister") &&
+          argTypes.length >= 1 &&
+          !isRcType(this.host.tables.typing, argTypes[0]!)
+        ) {
+          throw catalogued(
+            "E0107",
+            "generics.finalizationToken",
+            [
+              this.host.tables.typing.show(
+                unwrappedRc(this.host.tables.typing, argTypes[0]!),
+              ),
+            ],
+            at.start,
+            at.end,
+          );
+        }
       }
     }
     // A parameter neither written nor inferred takes its default, seeing those before it.
@@ -3600,6 +3688,7 @@ export class GenericClasses<H extends GenericClassesHost> {
       );
       return this.host.tables.arenas.classOf(made);
     }
+    const firstArg = argTypes.length >= 1 ? argTypes[0]! : undefined;
     let bindings = this.inferred(
       named(template),
       argTypes,
@@ -3618,7 +3707,24 @@ export class GenericClasses<H extends GenericClassesHost> {
           this.host.tables.typing.widenLet(bindings.get(p.name)!),
         );
       }
-      if (!bindings.has(p.name))
+      if (!bindings.has(p.name)) {
+        if (
+          template.start >= STD_BASE &&
+          template.name === "WeakRef" &&
+          firstArg !== undefined &&
+          !isRcType(this.host.tables.typing, firstArg)
+        )
+          throw catalogued(
+            "E0107",
+            "generics.weakRefArg",
+            [
+              this.host.tables.typing.show(
+                unwrappedRc(this.host.tables.typing, firstArg),
+              ),
+            ],
+            at.start,
+            at.end,
+          );
         throw catalogued(
           "E0104",
           "generics.cantInfer",
@@ -3626,6 +3732,7 @@ export class GenericClasses<H extends GenericClassesHost> {
           at.start,
           at.end,
         );
+      }
     }
     let args: Type[] = [];
     for (const p of template.typeParams) {

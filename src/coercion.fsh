@@ -5398,12 +5398,13 @@ export class Coercion<C extends Context> {
   }
 }
 
-// std's weak collections keep a Dyn of a hook holding a Weak to their table in a process-wide
-// registry; a hook is made, run and dropped only on the thread its table and keys belong to.
+// std's weak collections and FinalizationRegistry keep a Dyn of a hook holding a Weak to their
+// table in a process-wide registry; a hook is made, run and dropped only on the thread its table
+// and keys belong to.
 function weakHook(typing: Ref<Typing>, held: Type, e: Ref<Expr>): boolean {
   if (e.start < STD_BASE || typeof held === "string") return false;
   const r = typing.rec(held);
-  return (
-    r.kind === "class" && (r.generic?.name ?? r.name) === "__WeakTableHook"
-  );
+  if (r.kind !== "class") return false;
+  const name = r.generic?.name ?? r.name;
+  return name === "__WeakTableHook" || name === "__FinalizationHook";
 }

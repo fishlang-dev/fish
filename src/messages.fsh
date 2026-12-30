@@ -2880,6 +2880,14 @@ export const ENGLISH: Record<string, string> = {
     "a setter's parameter can't have the interface type '{0}'",
   "generics.weakKey":
     "'{0}' finds its entries by their key's identity and lets each go with its key, so its key is an Rc: write 'Rc<{1}>' in place of '{1}'",
+  "generics.weakRefTarget":
+    "'WeakRef' tracks an Rc so it can observe when its last strong handle drops: write 'Rc<{0}>' in place of '{0}'",
+  "generics.weakRefArg":
+    "'WeakRef' tracks an Rc<T> so it can observe when its last strong handle drops, but got '{0}': wrap it in 'new Rc(...)' first",
+  "generics.finalizationTarget":
+    "'FinalizationRegistry.register' tracks an Rc<T> target so its callback runs when the last strong handle drops, but got '{0}': wrap it in 'new Rc(...)' first",
+  "generics.finalizationToken":
+    "'FinalizationRegistry' unregister tokens must be an Rc<T>, but got '{0}': wrap it in 'new Rc(...)' first",
   "registry.cStructField":
     "a '@c' struct's field can't be a '{0}'; C structs hold numbers, booleans, raw pointers, fixed-size arrays of those and other '@c' structs",
   "registry.cannotFindClass": "cannot find class '{0}'{1}",

@@ -1733,7 +1733,14 @@ export function stdFor(
     take(compilation, chosen, parallels);
   if (uses(compilation, seen, trusting, ["trusted"]))
     take(compilation, chosen, trusting);
-  if (uses(compilation, seen, weaks, ["WeakMap", "WeakSet"]))
+  if (
+    uses(compilation, seen, weaks, [
+      "WeakMap",
+      "WeakSet",
+      "WeakRef",
+      "FinalizationRegistry",
+    ])
+  )
     take(compilation, chosen, weaks);
   if (uses(compilation, seen, ranges, ["range"]))
     take(compilation, chosen, ranges);
