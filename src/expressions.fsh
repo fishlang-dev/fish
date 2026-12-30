@@ -1045,8 +1045,8 @@ export function primary(c: Mut<Cursor>): Expr {
     c.topicUsed = true;
     return { id: nextId(c.ids), kind: "topic", start: t.start, end: t.end };
   }
-  if (c.at("/") || c.at("/=")) {
-    const t = c.regex();
+  if (c.at("/") || c.at("/=") || c.peek().kind === "regex") {
+    const t = c.peek().kind === "regex" ? c.next() : c.regex();
     const close = t.text.lastIndexOf("/");
     return {
       id: nextId(c.ids),

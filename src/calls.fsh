@@ -10,7 +10,7 @@ import { rustClassOf } from "./rust.fsh";
 import { cloneSignature, inheritedId } from "./classes.fsh";
 import { catalogued, CompileError, noted } from "./diag.fsh";
 import { didYouMean, suggestion } from "./suggest.fsh";
-import type { BinaryOp, Expr, Param, Span, TypeNode } from "./parser.fsh";
+import type { BinaryOp, Expr, Param, Span, Stmt, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
 import {
@@ -496,8 +496,13 @@ export class Calls<C extends Context> {
         ? target.name.replace(/-fsh\d+$/, "")
         : undefined;
     if (asserting === "ok") return this.assertion(e);
-    // `__threw`, the helper `throws` is lowered to, is an ordinary call.
-    if (asserting !== undefined && asserting !== "__threw")
+    if (asserting === "fail") return this.assertFail(e);
+    // Helpers `throws` and `rejects` lower to are ordinary calls.
+    if (
+      asserting !== undefined &&
+      asserting !== "__threw" &&
+      asserting !== "__checkErr"
+    )
       return this.assertionOf(e, asserting, target!.name);
     const memName =
       target !== undefined &&
@@ -3011,6 +3016,923 @@ export class Calls<C extends Context> {
     return { type: "void", what: "'assert'" };
   }
 
+  // `assert.fail(message?)`: unconditionally panics at the call site, typed `never`.
+  /** @throws {CompileError} */
+  private assertFail(
+    this: Mut<this>,
+    e: Ref<Call>,
+  ): { type: Type; what: string } {
+    if (
+      e.typeArgs.length > 0 ||
+      e.args.length > 1 ||
+      e.args.some((a) => a.kind === "spread")
+    )
+      throw new CompileError(
+        "E0504",
+        "'fail' takes an optional message, as in 'fail(\"unreachable\")'",
+        e.start,
+        e.end,
+      );
+    if (e.args.length > 0) {
+      const t = this.ctx.read(e.args[0]!);
+      if (t !== "never" && !stringLike(this.ctx.tables().typing, t))
+        throw catalogued(
+          "E0504",
+          "expr.assertMessage",
+          [this.typing().show(t)],
+          e.args[0]!.start,
+          e.args[0]!.end,
+        );
+      if (t !== "string" && t !== "never")
+        this.ctx.coerce(e.args[0]!, t, "string", "");
+    }
+    this.ctx.tables().panics.setId(e.id, e.args.length > 0 ? "" : "Failed");
+    return { type: "never", what: "'fail'" };
+  }
+
+  // `assert.match(str, pattern, message?)` and `assert.doesNotMatch(str, pattern, message?)`.
+  /** @throws {CompileError} */
+  private assertMatch(
+    this: Mut<this>,
+    e: Ref<Call>,
+    name: string,
+  ): { type: Type; what: string } {
+    if (
+      e.typeArgs.length > 0 ||
+      e.args.length < 2 ||
+      e.args.length > 3 ||
+      e.args.some((a) => a.kind === "spread")
+    )
+      throw new CompileError(
+        "E0504",
+        `'${name}' takes a string, a regular expression and an optional message, as in '${name}(text, /pattern/)'`,
+        e.start,
+        e.end,
+      );
+    const first: Ref<Expr> = e.args[0]!;
+    const second: Ref<Expr> = e.args[1]!;
+    const given: Ref<Expr> | undefined =
+      e.args.length > 2 ? e.args[2]! : undefined;
+    const tested: Expr = {
+      id: this.nextNode(),
+      kind: "call",
+      callee: {
+        id: this.nextNode(),
+        kind: "member",
+        object: cloneExpr(second),
+        name: "test",
+        optional: false,
+        start: second.start,
+        end: second.end,
+      },
+      typeArgs: [],
+      args: [cloneExpr(first)],
+      optional: false,
+      start: first.start,
+      end: second.end,
+    };
+    const cond: Expr =
+      name === "doesNotMatch"
+        ? {
+            id: this.nextNode(),
+            kind: "unary",
+            op: "!",
+            operand: tested,
+            start: first.start,
+            end: second.end,
+          }
+        : tested;
+    const regexShown =
+      second.kind === "regex" ? ` /${second.pattern}/${second.flags}` : "";
+    const defaultMsg: Expr = {
+      id: this.nextNode(),
+      kind: "string",
+      value:
+        name === "doesNotMatch"
+          ? `The input was expected to not match the regular expression${regexShown}.`
+          : `The input did not match the regular expression${regexShown}.`,
+      start: e.start,
+      end: e.end,
+    };
+    const made = this.ctx.tables().rewrites.replace(e, {
+      id: 0,
+      kind: "call",
+      callee: cloneExpr(e.callee),
+      typeArgs: [],
+      args: [cond, given === undefined ? defaultMsg : cloneExpr(given)],
+      optional: e.optional,
+      start: e.start,
+      end: e.end,
+    });
+    if (made.kind !== "call")
+      throw new CompileError(
+        "E0504",
+        `'${name}' matches a string against a regular expression`,
+        e.start,
+        e.end,
+      );
+    return this.assertion(made);
+  }
+
+  // `assert.doesNotThrow(fn, message?)`: runs `fn` inside a try/catch that also handles
+  // functions that cannot throw, panicking at the call site if `fn` throws.
+  /** @throws {CompileError} */
+  private assertDoesNotThrow(
+    this: Mut<this>,
+    e: Ref<Call>,
+    stdName: string,
+  ): { type: Type; what: string } {
+    if (
+      e.typeArgs.length > 0 ||
+      e.args.length < 1 ||
+      e.args.length > 2 ||
+      e.args.some((a) => a.kind === "spread")
+    )
+      throw new CompileError(
+        "E0504",
+        "'doesNotThrow' takes a function and an optional message, as in 'doesNotThrow(() => parse(\"ok\"))'",
+        e.start,
+        e.end,
+      );
+    const first: Ref<Expr> = e.args[0]!;
+    const given: Ref<Expr> | undefined =
+      e.args.length > 1 ? e.args[1]! : undefined;
+    const at: Span = { start: e.start, end: e.end };
+    const callFn: Expr = {
+      id: this.nextNode(),
+      kind: "call",
+      callee: cloneExpr(first),
+      typeArgs: [],
+      args: [],
+      optional: false,
+      start: first.start,
+      end: first.end,
+    };
+    const msgExpr = this.assertPrefixedMessage(
+      "Got unwanted exception",
+      given,
+      at,
+    );
+    const notThrew: Expr = {
+      id: this.nextNode(),
+      kind: "unary",
+      op: "!",
+      operand: {
+        id: this.nextNode(),
+        kind: "ident",
+        name: "__assert_threw",
+        ...at,
+      },
+      ...at,
+    };
+    const okCall = this.assertOkCall(
+      stdName.replace("doesNotThrow", "ok"),
+      notThrew,
+      msgExpr,
+      at,
+    );
+    const body: Stmt[] = [
+      this.letBoolStmt("__assert_threw", false, at),
+      {
+        id: this.nextNode(),
+        kind: "try",
+        block: [
+          {
+            id: this.nextNode(),
+            kind: "expr",
+            expr: callFn,
+            start: first.start,
+            end: first.end,
+          },
+        ],
+        param: {
+          id: this.nextNode(),
+          kind: "ident",
+          name: "assert no throw",
+          ...at,
+        },
+        paramType: undefined,
+        handler: [this.assignBoolStmt("__assert_threw", true, at)],
+        finalizer: undefined,
+        ...at,
+      },
+      {
+        id: this.nextNode(),
+        kind: "expr",
+        expr: okCall,
+        ...at,
+      },
+    ];
+    const iife: Expr = {
+      id: 0,
+      kind: "call",
+      callee: {
+        id: this.nextNode(),
+        kind: "arrow",
+        move: false,
+        async: false,
+        typeParams: [],
+        params: [],
+        returnType: {
+          id: this.nextNode(),
+          kind: "ref",
+          name: "void",
+          args: [],
+          ...at,
+        },
+        body,
+        ...at,
+      },
+      typeArgs: [],
+      args: [],
+      optional: false,
+      ...at,
+    };
+    const made = this.ctx.tables().rewrites.replace(e, iife);
+    return this.receivers().callMade(made);
+  }
+
+  // `assert.rejects(asyncFnOrPromise, expected?, message?)` and
+  // `assert.doesNotReject(asyncFnOrPromise, message?)`: lowered to an async IIFE returning
+  // `Promise<void>` so both async functions and promises of any value type (including `void`)
+  // work, and panics report the call site.
+  /** @throws {CompileError} */
+  private assertAsync(
+    this: Mut<this>,
+    e: Ref<Call>,
+    name: string,
+    stdName: string,
+  ): { type: Type; what: string } {
+    const maxArgs: usize = name === "rejects" ? 3 : 2;
+    if (
+      e.typeArgs.length > 0 ||
+      e.args.length < 1 ||
+      e.args.length > maxArgs ||
+      e.args.some((a) => a.kind === "spread")
+    ) {
+      const usage =
+        name === "rejects"
+          ? "an async function or promise, an optional expected pattern or predicate, and an optional message, as in 'await rejects(fetchData(), /timeout/)'"
+          : "an async function or promise and an optional message, as in 'await doesNotReject(fetchData())'";
+      throw new CompileError("E0504", `'${name}' takes ${usage}`, e.start, e.end);
+    }
+    const first: Ref<Expr> = e.args[0]!;
+    const at: Span = { start: e.start, end: e.end };
+    const callable = this.isAsyncCallableTarget(first);
+    const targetExpr: Expr = callable
+      ? {
+          id: this.nextNode(),
+          kind: "call",
+          callee: cloneExpr(first),
+          typeArgs: [],
+          args: [],
+          optional: false,
+          start: first.start,
+          end: first.end,
+        }
+      : cloneExpr(first);
+    const awaited: Expr = {
+      id: this.nextNode(),
+      kind: "unary",
+      op: "await",
+      operand: targetExpr,
+      start: first.start,
+      end: first.end,
+    };
+    const okName = stdName.replace(name, "ok");
+
+    if (name === "doesNotReject") {
+      const given: Ref<Expr> | undefined =
+        e.args.length > 1 ? e.args[1]! : undefined;
+      const msgExpr = this.assertPrefixedMessage(
+        "Got unwanted rejection",
+        given,
+        at,
+      );
+      const notRejected: Expr = {
+        id: this.nextNode(),
+        kind: "unary",
+        op: "!",
+        operand: {
+          id: this.nextNode(),
+          kind: "ident",
+          name: "__assert_rejected",
+          ...at,
+        },
+        ...at,
+      };
+      const okCall = this.assertOkCall(okName, notRejected, msgExpr, at);
+      const body: Stmt[] = [
+        this.letBoolStmt("__assert_rejected", false, at),
+        {
+          id: this.nextNode(),
+          kind: "try",
+          block: [
+            {
+              id: this.nextNode(),
+              kind: "expr",
+              expr: awaited,
+              start: first.start,
+              end: first.end,
+            },
+          ],
+          param: {
+            id: this.nextNode(),
+            kind: "ident",
+            name: "assert no throw",
+            ...at,
+          },
+          paramType: undefined,
+          handler: [this.assignBoolStmt("__assert_rejected", true, at)],
+          finalizer: undefined,
+          ...at,
+        },
+        {
+          id: this.nextNode(),
+          kind: "expr",
+          expr: okCall,
+          ...at,
+        },
+      ];
+      const iife = this.asyncVoidIife(body, at);
+      const made = this.ctx.tables().rewrites.replace(e, iife);
+      return { type: this.ctx.read(made), what: "'doesNotReject'" };
+    }
+
+    // `rejects`: determine whether arg 2 is an expected matcher or a message.
+    let expected: Ref<Expr> | undefined = undefined;
+    let given: Ref<Expr> | undefined = undefined;
+    if (e.args.length === 3) {
+      expected = e.args[1]!;
+      given = e.args[2]!;
+    } else if (e.args.length === 2) {
+      const second: Ref<Expr> = e.args[1]!;
+      const kind = this.expectedKindOf(second);
+      if (kind === "regex" || kind === "fn") expected = second;
+      else given = second;
+    }
+
+    let body: Stmt[] = [this.letBoolStmt("__assert_rejected", false, at)];
+    if (expected === undefined) {
+      body.push({
+        id: this.nextNode(),
+        kind: "try",
+        block: [
+          {
+            id: this.nextNode(),
+            kind: "expr",
+            expr: awaited,
+            start: first.start,
+            end: first.end,
+          },
+        ],
+        param: undefined,
+        paramType: undefined,
+        handler: [this.assignBoolStmt("__assert_rejected", true, at)],
+        finalizer: undefined,
+        ...at,
+      });
+      const rejIdent: Expr = {
+        id: this.nextNode(),
+        kind: "ident",
+        name: "__assert_rejected",
+        ...at,
+      };
+      const rejMsg = this.assertPrefixedMessage(
+        "Missing expected rejection",
+        given,
+        at,
+      );
+      const okCall = this.assertOkCall(okName, rejIdent, rejMsg, at);
+      body.push({
+        id: this.nextNode(),
+        kind: "expr",
+        expr: okCall,
+        ...at,
+      });
+    } else {
+      const exp: Ref<Expr> = expected!;
+      const expKind = this.expectedKindOf(exp);
+      const throwsStr = this.targetThrowsString(first);
+      const errIdent: Expr = {
+        id: this.nextNode(),
+        kind: "ident",
+        name: "__assert_err",
+        ...at,
+      };
+      let matchExpr: Expr;
+      if (expKind === "fn") {
+        matchExpr = {
+          id: this.nextNode(),
+          kind: "call",
+          callee: {
+            id: this.nextNode(),
+            kind: "ident",
+            name: stdName.replace("rejects", "__checkErr"),
+            start: exp.start,
+            end: exp.end,
+          },
+          typeArgs: [],
+          args: [errIdent, cloneExpr(exp)],
+          optional: false,
+          start: exp.start,
+          end: exp.end,
+        };
+      } else {
+        const errText: Expr = throwsStr
+          ? errIdent
+          : {
+              id: this.nextNode(),
+              kind: "member",
+              object: errIdent,
+              name: "message",
+              optional: false,
+              ...at,
+            };
+        if (expKind === "regex") {
+          matchExpr = {
+            id: this.nextNode(),
+            kind: "call",
+            callee: {
+              id: this.nextNode(),
+              kind: "member",
+              object: cloneExpr(exp),
+              name: "test",
+              optional: false,
+              start: exp.start,
+              end: exp.end,
+            },
+            typeArgs: [],
+            args: [errText],
+            optional: false,
+            start: exp.start,
+            end: exp.end,
+          };
+        } else {
+          matchExpr = {
+            id: this.nextNode(),
+            kind: "call",
+            callee: {
+              id: this.nextNode(),
+              kind: "member",
+              object: errText,
+              name: "includes",
+              optional: false,
+              start: exp.start,
+              end: exp.end,
+            },
+            typeArgs: [],
+            args: [cloneExpr(exp)],
+            optional: false,
+            start: exp.start,
+            end: exp.end,
+          };
+        }
+      }
+
+      body.push(this.letBoolStmt("__assert_matched", false, at));
+      body.push({
+        id: this.nextNode(),
+        kind: "try",
+        block: [
+          {
+            id: this.nextNode(),
+            kind: "expr",
+            expr: awaited,
+            start: first.start,
+            end: first.end,
+          },
+        ],
+        param: {
+          id: this.nextNode(),
+          kind: "ident",
+          name: "__assert_err",
+          ...at,
+        },
+        paramType: undefined,
+        handler: [
+          this.assignBoolStmt("__assert_rejected", true, at),
+          {
+            id: this.nextNode(),
+            kind: "expr",
+            expr: {
+              id: this.nextNode(),
+              kind: "assign",
+              op: "=",
+              target: {
+                id: this.nextNode(),
+                kind: "ident",
+                name: "__assert_matched",
+                ...at,
+              },
+              value: matchExpr,
+              ...at,
+            },
+            ...at,
+          },
+        ],
+        finalizer: undefined,
+        ...at,
+      });
+
+      if (given === undefined) {
+        const rejIdent: Expr = {
+          id: this.nextNode(),
+          kind: "ident",
+          name: "__assert_rejected",
+          ...at,
+        };
+        const missingMsg: Expr = {
+          id: this.nextNode(),
+          kind: "string",
+          value: "Missing expected rejection.",
+          ...at,
+        };
+        const rejOk = this.assertOkCall(okName, rejIdent, missingMsg, at);
+        body.push({
+          id: this.nextNode(),
+          kind: "expr",
+          expr: rejOk,
+          ...at,
+        });
+        const matchIdent: Expr = {
+          id: this.nextNode(),
+          kind: "ident",
+          name: "__assert_matched",
+          ...at,
+        };
+        const mismatchMsg: Expr = {
+          id: this.nextNode(),
+          kind: "string",
+          value: "The rejection did not match the expected error.",
+          ...at,
+        };
+        const matchOk = this.assertOkCall(okName, matchIdent, mismatchMsg, at);
+        body.push({
+          id: this.nextNode(),
+          kind: "expr",
+          expr: matchOk,
+          ...at,
+        });
+      } else {
+        const msg: Ref<Expr> = given!;
+        // Evaluate `msg` once on failure and move it into at most one branch.
+        const msgIdent: Expr = {
+          id: this.nextNode(),
+          kind: "ident",
+          name: "__assert_msg",
+          start: msg.start,
+          end: msg.end,
+        };
+        const msgDecl: Stmt = {
+          id: this.nextNode(),
+          kind: "let",
+          keyword: "const",
+          declarations: [
+            {
+              id: this.nextNode(),
+              target: {
+                id: this.nextNode(),
+                kind: "ident",
+                name: "__assert_msg",
+                start: msg.start,
+                end: msg.end,
+              },
+              type: {
+                id: this.nextNode(),
+                kind: "ref",
+                name: "string",
+                args: [],
+                start: msg.start,
+                end: msg.end,
+              },
+              init: cloneExpr(msg),
+              start: msg.start,
+              end: msg.end,
+            },
+          ],
+          start: msg.start,
+          end: msg.end,
+        };
+        const missingFalse: Expr = {
+          id: this.nextNode(),
+          kind: "bool",
+          value: false,
+          ...at,
+        };
+        const missingText: Expr = {
+          id: this.nextNode(),
+          kind: "binary",
+          op: "+",
+          left: {
+            id: this.nextNode(),
+            kind: "string",
+            value: "Missing expected rejection: ",
+            ...at,
+          },
+          right: msgIdent,
+          start: msg.start,
+          end: msg.end,
+        };
+        const missingOk = this.assertOkCall(
+          okName,
+          missingFalse,
+          missingText,
+          at,
+        );
+        const mismatchFalse: Expr = {
+          id: this.nextNode(),
+          kind: "bool",
+          value: false,
+          ...at,
+        };
+        const mismatchText: Expr = {
+          id: this.nextNode(),
+          kind: "ident",
+          name: "__assert_msg",
+          start: msg.start,
+          end: msg.end,
+        };
+        const mismatchOk = this.assertOkCall(
+          okName,
+          mismatchFalse,
+          mismatchText,
+          at,
+        );
+        const failBranch: Stmt = {
+          id: this.nextNode(),
+          kind: "if",
+          cond: {
+            id: this.nextNode(),
+            kind: "unary",
+            op: "!",
+            operand: {
+              id: this.nextNode(),
+              kind: "ident",
+              name: "__assert_rejected",
+              ...at,
+            },
+            ...at,
+          },
+          then: [
+            {
+              id: this.nextNode(),
+              kind: "expr",
+              expr: missingOk,
+              ...at,
+            },
+          ],
+          else: [
+            {
+              id: this.nextNode(),
+              kind: "expr",
+              expr: mismatchOk,
+              ...at,
+            },
+          ],
+          ...at,
+        };
+        body.push({
+          id: this.nextNode(),
+          kind: "if",
+          cond: {
+            id: this.nextNode(),
+            kind: "binary",
+            op: "||",
+            left: {
+              id: this.nextNode(),
+              kind: "unary",
+              op: "!",
+              operand: {
+                id: this.nextNode(),
+                kind: "ident",
+                name: "__assert_rejected",
+                ...at,
+              },
+              ...at,
+            },
+            right: {
+              id: this.nextNode(),
+              kind: "unary",
+              op: "!",
+              operand: {
+                id: this.nextNode(),
+                kind: "ident",
+                name: "__assert_matched",
+                ...at,
+              },
+              ...at,
+            },
+            ...at,
+          },
+          then: [msgDecl, failBranch],
+          else: undefined,
+          ...at,
+        });
+      }
+    }
+
+    const iife = this.asyncVoidIife(body, at);
+    const made = this.ctx.tables().rewrites.replace(e, iife);
+    try {
+      return { type: this.ctx.read(made), what: "'rejects'" };
+    } catch (err) {
+      if (err instanceof CompileError && err.code === "E0603")
+        throw new CompileError(
+          "E0504",
+          "'rejects' takes an async function or promise that can reject, and this one can't, so the assertion would always fail",
+          first.start,
+          first.end,
+        );
+      throw err;
+    }
+  }
+
+  private asyncVoidIife(this: Mut<this>, body: Stmt[], at: Ref<Span>): Expr {
+    return {
+      id: 0,
+      kind: "call",
+      callee: {
+        id: this.nextNode(),
+        kind: "arrow",
+        move: false,
+        async: true,
+        typeParams: [],
+        params: [],
+        returnType: {
+          id: this.nextNode(),
+          kind: "ref",
+          name: "Promise",
+          args: [
+            { id: this.nextNode(), kind: "ref", name: "void", args: [], ...at },
+          ],
+          ...at,
+        },
+        body,
+        ...at,
+      },
+      typeArgs: [],
+      args: [],
+      optional: false,
+      ...at,
+    };
+  }
+
+  private letBoolStmt(
+    this: Mut<this>,
+    name: string,
+    initial: boolean,
+    at: Ref<Span>,
+  ): Stmt {
+    return {
+      id: this.nextNode(),
+      kind: "let",
+      keyword: "let",
+      declarations: [
+        {
+          id: this.nextNode(),
+          target: { id: this.nextNode(), kind: "ident", name, ...at },
+          type: undefined,
+          init: { id: this.nextNode(), kind: "bool", value: initial, ...at },
+          ...at,
+        },
+      ],
+      ...at,
+    };
+  }
+
+  private assignBoolStmt(
+    this: Mut<this>,
+    name: string,
+    value: boolean,
+    at: Ref<Span>,
+  ): Stmt {
+    return {
+      id: this.nextNode(),
+      kind: "expr",
+      expr: {
+        id: this.nextNode(),
+        kind: "assign",
+        op: "=",
+        target: { id: this.nextNode(), kind: "ident", name, ...at },
+        value: { id: this.nextNode(), kind: "bool", value, ...at },
+        ...at,
+      },
+      ...at,
+    };
+  }
+
+  private assertOkCall(
+    this: Mut<this>,
+    okName: string,
+    cond: Expr,
+    message: Expr,
+    at: Ref<Span>,
+  ): Expr {
+    return {
+      id: this.nextNode(),
+      kind: "call",
+      callee: { id: this.nextNode(), kind: "ident", name: okName, ...at },
+      typeArgs: [],
+      args: [cond, message],
+      optional: false,
+      ...at,
+    };
+  }
+
+  private assertPrefixedMessage(
+    this: Mut<this>,
+    prefix: string,
+    given: Ref<Expr> | undefined,
+    at: Ref<Span>,
+  ): Expr {
+    const base: Expr = {
+      id: this.nextNode(),
+      kind: "string",
+      value: given === undefined ? `${prefix}.` : `${prefix}: `,
+      ...at,
+    };
+    return given === undefined
+      ? base
+      : {
+          id: this.nextNode(),
+          kind: "binary",
+          op: "+",
+          left: base,
+          right: cloneExpr(given),
+          start: given.start,
+          end: given.end,
+        };
+  }
+
+  private isAsyncCallableTarget(this: Mut<this>, first: Ref<Expr>): boolean {
+    if (first.kind === "arrow") return true;
+    if (first.kind === "ident") {
+      const local = this.ctx.lookup(first.name, undefined);
+      if (local !== undefined) {
+        const t = this.ctx.view().arenas.localOf(local).type;
+        const k = kindOf(this.ctx.tables().typing, t);
+        return k === "function" || k === "closure";
+      }
+      return this.ctx.byName().has(first.name);
+    }
+    return false;
+  }
+
+  private expectedKindOf(
+    this: Mut<this>,
+    expr: Ref<Expr>,
+  ): "regex" | "fn" | "string" {
+    if (expr.kind === "regex") return "regex";
+    if (expr.kind === "arrow") return "fn";
+    if (
+      expr.kind === "new" &&
+      expr.callee.kind === "ident" &&
+      expr.callee.name === "RegExp"
+    )
+      return "regex";
+    if (expr.kind === "ident") {
+      const local = this.ctx.lookup(expr.name, undefined);
+      if (local !== undefined) {
+        const t = this.ctx.view().arenas.localOf(local).type;
+        const k = kindOf(this.ctx.tables().typing, t);
+        if (k === "regex") return "regex";
+        if (k === "function" || k === "closure") return "fn";
+        return "string";
+      }
+      if (this.ctx.byName().has(expr.name)) return "fn";
+    }
+    return "string";
+  }
+
+  private targetThrowsString(this: Mut<this>, first: Ref<Expr>): boolean {
+    if (first.kind === "arrow" && first.throws !== undefined)
+      return first.throws.kind === "ref" && first.throws.name === "string";
+    if (first.kind === "ident") {
+      const local = this.ctx.lookup(first.name, undefined);
+      if (local !== undefined) {
+        const t = this.ctx.view().arenas.localOf(local).type;
+        const r = recOf(this.ctx.tables().typing, t);
+        if (r !== undefined && r.kind === "future") return r.throws === "string";
+      }
+      const fn = this.ctx.byName().get(first.name);
+      if (fn !== undefined) {
+        const body = this.ctx.view().arenas.bodyOf(fn);
+        if (body.throws !== undefined)
+          return body.throws.kind === "ref" && body.throws.name === "string";
+      }
+    }
+    if (first.kind === "call" && first.callee.kind === "ident") {
+      const fn = this.ctx.byName().get(first.callee.name);
+      if (fn !== undefined) {
+        const body = this.ctx.view().arenas.bodyOf(fn);
+        if (body.throws !== undefined)
+          return body.throws.kind === "ref" && body.throws.name === "string";
+      }
+    }
+    return false;
+  }
+
   // node:assert's comparisons and `throws`, made assertions so they panic at the call. Each
   // comparison is `===` (`!==` for notEqual), Fish's value equality; the strict ones compare floats
   // as SameValue, as Node's do. `throws` asserts std's `__threw(fn)`, failing as Node words it.
@@ -3021,6 +3943,11 @@ export class Calls<C extends Context> {
     name: string,
     stdName: string,
   ): { type: Type; what: string } {
+    if (name === "match" || name === "doesNotMatch")
+      return this.assertMatch(e, name);
+    if (name === "doesNotThrow") return this.assertDoesNotThrow(e, stdName);
+    if (name === "rejects" || name === "doesNotReject")
+      return this.assertAsync(e, name, stdName);
     const takes: usize = name === "throws" ? 1 : 2;
     if (
       e.typeArgs.length > 0 ||
