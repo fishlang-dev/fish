@@ -2354,6 +2354,11 @@ export class Instancing<H extends InstancingHost> {
       for (const [name, t] of this.explicitPlaceholders(f.bodyId))
         if (!scope.has(name)) scope.set(name, bindings.get(name) ?? t);
       for (const [i, bound] of this.implicitOf(f.bodyId)) {
+        if (
+          this.host.tables.typing.kindOf(bound) !== "function" &&
+          this.host.tables.typing.promiseElement(bound) === undefined
+        )
+          continue;
         if (!bindings.has(`#${i}`)) continue;
         const shown = this.host.tables.typing.show(bound);
         const same = this.sameParams(
