@@ -567,6 +567,20 @@ function __netComparePieces(a: Ref<i64[]>, b: Ref<i64[]>): i64 {
   return 0;
 }
 
+function __netPrefixMatch(
+  a: Ref<i64[]>,
+  b: Ref<i64[]>,
+  prefix: i64,
+): boolean {
+  let left = prefix;
+  for (let i: usize = 0; i < 8 && left > 0; i++) {
+    const shift = left >= 16 ? 0 : 16 - left;
+    if (a[i] >> shift !== b[i] >> shift) return false;
+    left -= 16;
+  }
+  return true;
+}
+
 function __netMaskIp(ip: Ref<IpAddr>, prefix: i64): IpAddr {
   const mapped = ip.__netPieces();
   let left = ip.version === 4 ? prefix + 96 : prefix;
@@ -583,15 +597,15 @@ function __netMaskIp(ip: Ref<IpAddr>, prefix: i64): IpAddr {
 
 type __netBlockRule = {
   label: string;
+  version: i64;
   cidr: CidrRange | null;
-  mappedCidr: CidrRange | null;
-  rangeVersion: i64;
   rangeStart: i64[];
   rangeEnd: i64[];
 };
 
 // A list of IP addresses, ranges, and CIDR subnets to match against, as Node's net.BlockList.
-// IPv4 rules also match IPv4-mapped IPv6 addresses, and IPv4-mapped IPv6 rules match IPv4.
+// IPv4 rules also match IPv4-mapped IPv6 addresses, and IPv6 rules match IPv4 addresses in their
+// IPv4-mapped IPv6 form (::ffff:a.b.c.d).
 export class BlockList {
   #rules: Lock<__netBlockRule[]>;
 
@@ -603,26 +617,17 @@ export class BlockList {
   addAddress(address: string, type: string = "ipv4"): void throws AddrParseError {
     const version = __netVersion(type);
     const ip = __netParseTyped(address, version);
-    const canonical = ip.toCanonical();
-    const bits: i64 = canonical.version === 4 ? 32 : 128;
-    const cidr = new CidrRange(canonical, bits);
+    const bits: i64 = version === 4 ? 32 : 128;
     const cidrPieces =
-      cidr.network.version === 4
-        ? [cidr.network.__netPieces()[6], cidr.network.__netPieces()[7]]
-        : cidr.network.__netPieces();
-    const cidrVer = cidr.network.version;
-    const cidrPrefix = cidr.prefix;
-    const label =
-      "Address: IPv" + String(version) + " " + ip.toString();
+      version === 4
+        ? [ip.__netPieces()[6], ip.__netPieces()[7]]
+        : ip.__netPieces();
+    const label = "Address: IPv" + String(version) + " " + ip.toString();
     this.#rules.update((rules) => {
       rules.push({
         label: label.clone(),
-        cidr: new CidrRange(
-          new IpAddr(cidrVer, cidrPieces.clone()),
-          cidrPrefix,
-        ),
-        mappedCidr: null,
-        rangeVersion: 0,
+        version: version,
+        cidr: new CidrRange(new IpAddr(version, cidrPieces.clone()), bits),
         rangeStart: [],
         rangeEnd: [],
       });
@@ -637,16 +642,12 @@ export class BlockList {
     const version = __netVersion(type);
     const startIp = __netParseTyped(start, version);
     const endIp = __netParseTyped(end, version);
-    const startCanon = startIp.toCanonical();
-    const endCanon = endIp.toCanonical();
-    const startPieces = startCanon.__netPieces();
-    const endPieces = endCanon.__netPieces();
+    const startPieces = startIp.__netPieces();
+    const endPieces = endIp.__netPieces();
     if (__netComparePieces(startPieces, endPieces) > 0)
       throw new AddrParseError(
         "start address '" + start + "' must not be greater than end address '" + end + "'",
       );
-    const rangeVersion =
-      startCanon.version === endCanon.version ? startCanon.version : version;
     const label =
       "Range: IPv" +
       String(version) +
@@ -657,9 +658,8 @@ export class BlockList {
     this.#rules.update((rules) => {
       rules.push({
         label: label.clone(),
+        version: version,
         cidr: null,
-        mappedCidr: null,
-        rangeVersion: rangeVersion,
         rangeStart: startPieces.clone(),
         rangeEnd: endPieces.clone(),
       });
@@ -682,49 +682,22 @@ export class BlockList {
       );
     const ip = __netParseTyped(net, version);
     const network = __netMaskIp(ip, prefix);
-    const cidr = new CidrRange(network, prefix);
-    let mapped: CidrRange | null = null;
-    if (version === 6 && prefix >= 96) {
-      const pieces = cidr.network.__netPieces();
-      if (__netZeros(pieces, 0, 5) && pieces[5] === 65535) {
-        mapped = new CidrRange(
-          new IpAddr(4, [pieces[6], pieces[7]]),
-          prefix - 96,
-        );
-      }
-    }
     const cidrPieces =
-      cidr.network.version === 4
-        ? [cidr.network.__netPieces()[6], cidr.network.__netPieces()[7]]
-        : cidr.network.__netPieces();
-    const cidrVer = cidr.network.version;
-    const cidrPrefix = cidr.prefix;
+      version === 4
+        ? [network.__netPieces()[6], network.__netPieces()[7]]
+        : network.__netPieces();
     const label =
       "Subnet: IPv" +
       String(version) +
       " " +
-      cidr.network.toString() +
+      network.toString() +
       "/" +
       String(prefix);
     this.#rules.update((rules) => {
-      const mappedCopy =
-        mapped === null
-          ? null
-          : new CidrRange(
-              new IpAddr(4, [
-                mapped.network.__netPieces()[6],
-                mapped.network.__netPieces()[7],
-              ]),
-              mapped.prefix,
-            );
       rules.push({
         label: label.clone(),
-        cidr: new CidrRange(
-          new IpAddr(cidrVer, cidrPieces.clone()),
-          cidrPrefix,
-        ),
-        mappedCidr: mappedCopy,
-        rangeVersion: 0,
+        version: version,
+        cidr: new CidrRange(new IpAddr(version, cidrPieces.clone()), prefix),
         rangeStart: [],
         rangeEnd: [],
       });
@@ -735,24 +708,35 @@ export class BlockList {
     const version = __netVersion(type);
     const ip = __netParseTyped(address, version);
     const canonical = ip.toCanonical();
-    const pieces = canonical.__netPieces();
+    const pieces128 = ip.__netPieces();
     return this.#rules.update((rules): boolean => {
       for (const rule of rules) {
-        if (rule.cidr !== null) {
-          if (rule.cidr.contains(ip) || rule.cidr.contains(canonical))
+        if (rule.version === 4) {
+          if (canonical.version !== 4) continue;
+          if (rule.cidr !== null) {
+            if (rule.cidr.contains(canonical)) return true;
+          } else if (
+            __netComparePieces(pieces128, rule.rangeStart) >= 0 &&
+            __netComparePieces(pieces128, rule.rangeEnd) <= 0
+          ) {
             return true;
-          if (
-            rule.mappedCidr !== null &&
-            (rule.mappedCidr.contains(ip) || rule.mappedCidr.contains(canonical))
-          )
+          }
+        } else {
+          if (rule.cidr !== null) {
+            if (
+              __netPrefixMatch(
+                pieces128,
+                rule.cidr.network.__netPieces(),
+                rule.cidr.prefix,
+              )
+            )
+              return true;
+          } else if (
+            __netComparePieces(pieces128, rule.rangeStart) >= 0 &&
+            __netComparePieces(pieces128, rule.rangeEnd) <= 0
+          ) {
             return true;
-        } else if (rule.rangeVersion !== 0) {
-          if (
-            canonical.version === rule.rangeVersion &&
-            __netComparePieces(pieces, rule.rangeStart) >= 0 &&
-            __netComparePieces(pieces, rule.rangeEnd) <= 0
-          )
-            return true;
+          }
         }
       }
       return false;
@@ -1035,7 +1019,16 @@ export class Server {
       onListen = callback;
     }
 
-    const made = await TcpListener.bind(host, port);
+    if (this.#state.listening.exchange(1) !== 0)
+      throw new IoError("server is already listening");
+
+    let made: TcpListener;
+    try {
+      made = await TcpListener.bind(host, port);
+    } catch (e) {
+      this.#state.listening.store(0);
+      throw e;
+    }
     const local = made.localAddr();
     const info: AddressInfo = {
       address: local.host.clone(),
@@ -1061,7 +1054,6 @@ export class Server {
         },
       });
     });
-    this.#state.listening.store(1);
     const hasListener = this.#hasListener;
     const boxed: ConnectionListener = this.#listener.clone();
     spawn(
@@ -1069,7 +1061,7 @@ export class Server {
         made,
         hasListener,
         boxed,
-        this.#state.incoming.clone(),
+        this.#state.clone(),
         stop,
         this.#maxConnections,
         this.#gracePeriod,
@@ -1097,12 +1089,23 @@ export class Server {
   }
 
   async close(callback?: () => void): Promise<void> {
+    this.#state.incoming.close();
     const ended = this.#state.run.update((r): Channel<boolean> | null => {
       if (r.length === 0) return null;
       r[0].stopper.abort();
       return r[0].ended.clone();
     });
+    while (true) {
+      const buffered = this.#state.incoming.tryReceive();
+      if (buffered === null) break;
+      buffered.destroy();
+    }
     if (ended !== null) await ended.receive();
+    while (true) {
+      const buffered = this.#state.incoming.tryReceive();
+      if (buffered === null) break;
+      buffered.destroy();
+    }
     this.#state.listening.store(0);
     if (callback !== undefined) callback();
   }
@@ -1149,7 +1152,7 @@ async function __netServerAccept(
   listener: TcpListener,
   hasListener: boolean,
   handler: ConnectionListener,
-  incoming: Channel<Socket>,
+  state: __netServerState,
   stop: AbortSignal,
   most: i64,
   grace: i64,
@@ -1160,6 +1163,7 @@ async function __netServerAccept(
   keepAliveInitialDelay: i64,
   ended: Channel<boolean>,
 ): Promise<void> {
+  const incoming = state.incoming.clone();
   const live = shared<__netLive>({
     count: new Atomic(0),
     open: new Lock<__netOpen[]>([]),
@@ -1194,7 +1198,13 @@ async function __netServerAccept(
             ),
           );
         } else {
-          await incoming.send(new Socket(conn));
+          const kept = conn.clone();
+          try {
+            await incoming.send(new Socket(conn), stop.clone());
+          } catch (e) {
+            kept.shutdown("both");
+            if (e instanceof AbortError) break;
+          }
         }
       } catch (e) {
         if (e instanceof AbortError) break;
@@ -1211,6 +1221,7 @@ async function __netServerAccept(
     });
     while (live.count.load() > 0) await sleep(10);
   }
+  state.listening.store(0);
   ended.close();
 }
 

@@ -290,3 +290,86 @@ test("Server without listener supports async iteration with for await", async ()
     panic(`unexpected async-iterator server error: ${e.message}`);
   }
 });
+
+test("BlockList IPv6 wide subnets and mixed ranges match IPv4 and IPv4-mapped IPv6", () => {
+  try {
+    const wideSubnet = new BlockList();
+    wideSubnet.addSubnet("::", 0, "ipv6");
+    assert(wideSubnet.check("::1", "ipv6"), "::/0 matches native ipv6");
+    assert(wideSubnet.check("::ffff:127.0.0.1", "ipv6"), "::/0 matches mapped ipv6");
+    assert(wideSubnet.check("127.0.0.1", "ipv4"), "::/0 matches ipv4");
+
+    const halfSubnet = new BlockList();
+    halfSubnet.addSubnet("::", 64, "ipv6");
+    assert(halfSubnet.check("::ffff:127.0.0.1", "ipv6"), "::/64 matches mapped ipv6");
+    assert(halfSubnet.check("127.0.0.1", "ipv4"), "::/64 matches ipv4");
+    assert(!halfSubnet.check("2001:db8::1", "ipv6"), "::/64 excludes 2001:db8::1");
+
+    const fullRange = new BlockList();
+    fullRange.addRange("::", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "ipv6");
+    assert(fullRange.check("::ffff:127.0.0.1", "ipv6"), "full ipv6 range matches mapped ipv6");
+    assert(fullRange.check("127.0.0.1", "ipv4"), "full ipv6 range matches ipv4");
+
+    const mixedRange = new BlockList();
+    mixedRange.addRange("::1", "::ffff:10.0.0.10", "ipv6");
+    assert(mixedRange.check("::1", "ipv6"), "mixed range start");
+    assert(mixedRange.check("::ffff:10.0.0.10", "ipv6"), "mixed range end");
+    assert(mixedRange.check("10.0.0.5", "ipv4"), "mixed range matches ipv4 inside");
+    assert(!mixedRange.check("10.0.0.11", "ipv4"), "mixed range excludes ipv4 past end");
+    assert(!mixedRange.check("::", "ipv6"), "mixed range excludes :: before start");
+
+    const v4All = new BlockList();
+    v4All.addSubnet("0.0.0.0", 0, "ipv4");
+    assert(v4All.check("127.0.0.1", "ipv4"), "0.0.0.0/0 matches ipv4");
+    assert(v4All.check("::ffff:127.0.0.1", "ipv6"), "0.0.0.0/0 matches mapped ipv6");
+    assert(!v4All.check("2001:db8::1", "ipv6"), "0.0.0.0/0 excludes native ipv6");
+  } catch (e) {
+    panic(`unexpected BlockList regression error: ${e.message}`);
+  }
+});
+
+test("Server.close drains unconsumed buffered connections and rejects double listen", async () => {
+  try {
+    const server = createServer();
+    await server.listen(0, "127.0.0.1");
+    const addr = server.address();
+    assert(addr !== null, "server bound");
+
+    // Second listen while already listening throws IoError
+    let doubleThrew = false;
+    try {
+      await server.listen(0, "127.0.0.1");
+    } catch (e) {
+      if (e instanceof IoError) doubleThrew = true;
+    }
+    assert(doubleThrew, "double listen throws IoError");
+
+    // Open unconsumed connections (nobody iterates `server`), then close() must not deadlock
+    // and must close the buffered sockets so clients observe EOF.
+    let clients: Socket[] = [];
+    for (let i: i64 = 0; i < 4; i++) {
+      clients.push(await connect(addr!.port, "127.0.0.1"));
+    }
+    await sleep(30);
+    await server.close();
+    assert(!server.listening, "not listening after close");
+
+    for (const c of clients) {
+      const got = await c.read(16);
+      same(`${got.length}`, "0", "buffered connection closed on server.close()");
+    }
+
+    // External AbortSignal clears listening state when triggered
+    const ac = new AbortController();
+    const s2 = createServer();
+    await s2.listen({ port: 0, host: "127.0.0.1", signal: ac.signal });
+    assert(s2.listening, "s2 listening");
+    ac.abort();
+    await sleep(30);
+    assert(!s2.listening, "s2 not listening after signal abort");
+    assert(s2.address() === null, "s2 address null after signal abort");
+    await s2.close();
+  } catch (e) {
+    panic(`unexpected Server.close regression error: ${e.message}`);
+  }
+});
