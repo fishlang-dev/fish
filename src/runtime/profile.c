@@ -498,20 +498,56 @@ static void fsh_backtrace(void) {
   }
   if (fsh_spawned_at) fprintf(stderr, "spawned at %s\n", fsh_spawned_at);
 }
-// An Error's frames: how many of the program's own are running, at most 10 as V8 keeps, then
-// each one's site and name, both static strings, so formatting can wait until stack is read.
-int64_t fsh_rt_stack_depth(void) {
+// How many frames an Error keeps: V8's default of 10, readable and writable through
+// Error.stackTraceLimit. Stored atomically so concurrent tasks never race on it.
+static int64_t fsh_stack_trace_limit = 10;
+
+int64_t fsh_rt_stack_limit_get(void) {
+  return __atomic_load_n(&fsh_stack_trace_limit, __ATOMIC_RELAXED);
+}
+
+void fsh_rt_stack_limit_set(int64_t limit) {
+  __atomic_store_n(&fsh_stack_trace_limit, limit, __ATOMIC_RELAXED);
+}
+
+// Where an Error's captured frames begin: the innermost frame when skip is empty, or the frame
+// just below the innermost frame matching skip (omitting skip and everything above it). If skip
+// is not on the stack, returns NULL so no frames are kept.
+static fsh_frame *fsh_error_stack_start(const char *skip) {
+  fsh_frame *f = fsh_rt_frames;
+  if (!skip || !skip[0]) return f;
+  while (f) {
+    if (f->name && strcmp(f->name, skip) == 0) return f->prev;
+    f = f->prev;
+  }
+  return NULL;
+}
+
+// An Error's frames: how many of the program's own are running from the starting frame, capped at
+// Error.stackTraceLimit (0 when the limit is <= 0), then each one's site and name, both static
+// strings, so formatting can wait until stack is read.
+int64_t fsh_rt_stack_depth_from(const char *skip) {
+  int64_t limit = __atomic_load_n(&fsh_stack_trace_limit, __ATOMIC_RELAXED);
+  if (limit <= 0) return 0;
   int64_t n = 0;
-  for (fsh_frame *f = fsh_rt_frames; f && n < 10; f = f->prev) n++;
+  for (fsh_frame *f = fsh_error_stack_start(skip); f && n < limit; f = f->prev) n++;
   return n;
 }
 
-void fsh_rt_stack_fill(uint64_t *out, int64_t count) {
-  fsh_frame *f = fsh_rt_frames;
+void fsh_rt_stack_fill_from(const char *skip, uint64_t *out, int64_t count) {
+  fsh_frame *f = fsh_error_stack_start(skip);
   for (int64_t i = 0; i < count && f; i++, f = f->prev) {
     out[2 * i] = (uint64_t)(uintptr_t)f->site;
     out[2 * i + 1] = (uint64_t)(uintptr_t)f->name;
   }
+}
+
+int64_t fsh_rt_stack_depth(void) {
+  return fsh_rt_stack_depth_from(NULL);
+}
+
+void fsh_rt_stack_fill(uint64_t *out, int64_t count) {
+  fsh_rt_stack_fill_from(NULL, out, count);
 }
 
 // The frames as V8 writes them, a line each after the header, into out as snprintf does: the

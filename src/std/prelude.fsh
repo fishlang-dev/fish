@@ -761,21 +761,40 @@ interface ErrorLike {
 type ErrorOptions = { cause?: Dyn<ErrorLike> };
 declare function fsh_rt_stack_depth(): i64;
 declare function fsh_rt_stack_fill(out: MutPtr<u64>, count: i64): void;
+declare function fsh_rt_stack_depth_from(skip: Ptr<u8>): i64;
+declare function fsh_rt_stack_fill_from(
+  skip: Ptr<u8>,
+  out: MutPtr<u64>,
+  count: i64,
+): void;
+declare function fsh_rt_stack_limit_get(): i64;
+declare function fsh_rt_stack_limit_set(limit: i64): void;
 declare function fsh_rt_stack_text(
   frames: Ptr<u64>,
   count: i64,
   out: MutPtr<u8>,
   room: i64,
 ): i64;
-// Where an Error is made: the program's innermost frames, at most 10 as V8 keeps, each a pair of
-// the runtime's static site and name, so nothing is formatted until stack is read. A release build
-// keeps no frames, and comptime and a js build, which can't call C, are given none.
+// Where an Error is made: the program's innermost frames, capped at Error.stackTraceLimit (10 by
+// default), each a pair of the runtime's static site and name, so nothing is formatted until stack
+// is read. A release build keeps no frames, and comptime and a js build, which can't call C, are
+// given none.
 function __stackCapture(): u64[] {
   const count = unsafe { fsh_rt_stack_depth() };
   if (count === 0) return [];
   let out: u64[] = new Array(count * 2).fill(0 as u64);
   unsafe {
     fsh_rt_stack_fill(mutPtrOf(out[0]), count);
+  }
+  return out;
+}
+function __stackCaptureFrom(skip: Ref<string>): u64[] {
+  if (skip.length === 0) return __stackCapture();
+  const count = unsafe { fsh_rt_stack_depth_from(cString(skip)) };
+  if (count === 0) return [];
+  let out: u64[] = new Array(count * 2).fill(0 as u64);
+  unsafe {
+    fsh_rt_stack_fill_from(cString(skip), mutPtrOf(out[0]), count);
   }
   return out;
 }
@@ -809,12 +828,21 @@ class Error {
   message: string;
   cause: Dyn<ErrorLike> | null = null;
   #frames: u64[] = __stackCapture();
+  static get stackTraceLimit(): i64 {
+    return unsafe { fsh_rt_stack_limit_get() };
+  }
+  static set stackTraceLimit(limit: i64) {
+    unsafe { fsh_rt_stack_limit_set(limit) };
+  }
   constructor(message?: string, options?: ErrorOptions) {
     this.message = message ?? "";
     this.cause = options?.cause ?? null;
   }
   get stack(): string {
     return __stackText(this.name, this.message, this.#frames);
+  }
+  __captureStack(this: Mut<this>, skip: string): void {
+    this.#frames = __stackCaptureFrom(skip);
   }
 }
 class AbortError extends Error {
