@@ -182,6 +182,7 @@ import {
   bindingKey,
   covers,
   guard,
+  isDigits,
   isPath,
   presentKey,
   type Facts,
@@ -406,7 +407,7 @@ function parentOf(arenas: Ref<Arenas>, at: InstanceId): InstanceId | undefined {
 
 // The key of a field below `root`, as a change to it is shown.
 function fieldKey(root: string, name: string): string {
-  return `${root}${/^\d+$/.test(name) ? `[${name}]` : `.${shownName(name)}`}`;
+  return `${root}${isDigits(name) ? `[${name}]` : `.${shownName(name)}`}`;
 }
 
 // The function declarations of a list, with bodies, that aren't async, by id.
@@ -3964,10 +3965,19 @@ class Checker
         this.tables.arenas.bodyOf(id).start,
       );
     const made = this.instancingState.definitions.get(id);
-    if (made !== undefined)
-      this.instancingState.pending = this.instancingState.pending.filter(
-        (p) => p !== made,
-      );
+    if (made !== undefined) {
+      let kept: InstanceId[] = [];
+      for (
+        let i = this.instancingState.pendingHead;
+        i < this.instancingState.pending.length;
+        i++
+      ) {
+        const p = this.instancingState.pending[i]!;
+        if (p !== made) kept.push(p);
+      }
+      this.instancingState.pending = kept;
+      this.instancingState.pendingHead = 0;
+    }
   }
 
   recover(this: Mut<this>, e: CompileError): void {
@@ -4891,12 +4901,12 @@ class Checker
       }
       if (
         unsettledAt >= unsettledQueue.length &&
-        this.instancingState.pending.length === 0
+        this.instancingState.pendingHead >= this.instancingState.pending.length
       )
         break;
       if (this.errors.length > 0) {
-        while (this.instancingState.pending.length > 0)
-          this.instancingState.pending.pop();
+        this.instancingState.pending = [];
+        this.instancingState.pendingHead = 0;
         let kept: ClassId[] = [];
         for (let ui = unsettledAt; ui < unsettledQueue.length; ui++) {
           const c = unsettledQueue[ui]!;
@@ -4906,7 +4916,8 @@ class Checker
         unsettledAt = 0;
         if (
           unsettledQueue.length === 0 &&
-          this.instancingState.pending.length === 0
+          this.instancingState.pendingHead >=
+            this.instancingState.pending.length
         )
           break;
       }
@@ -5001,7 +5012,16 @@ class Checker
           }
           this.settling = undefined;
         } else {
-          const pending = this.instancingState.pending.shift()!;
+          const pending =
+            this.instancingState.pending[this.instancingState.pendingHead]!;
+          this.instancingState.pendingHead++;
+          if (
+            this.instancingState.pendingHead >=
+            this.instancingState.pending.length
+          ) {
+            this.instancingState.pending = [];
+            this.instancingState.pendingHead = 0;
+          }
           if (!this.onlyAsked(pending)) {
             try {
               this.checkBody(pending);
@@ -8173,11 +8193,17 @@ class Checker
       if (this.instancingState.requestFrom[k]! !== (root as usize))
         others.add(this.instancingState.requestTo[k]!);
     let kept: InstanceId[] = [];
-    const waiting = this.instancingState.pending.slice();
-    for (const p of waiting)
+    for (
+      let i = this.instancingState.pendingHead;
+      i < this.instancingState.pending.length;
+      i++
+    ) {
+      const p = this.instancingState.pending[i]!;
       if ((p as usize) <= madeBefore || others.has(p as usize)) kept.push(p);
       else this.instancingState.abandoned.add(p);
+    }
     this.instancingState.pending = kept;
+    this.instancingState.pendingHead = 0;
   }
 
   // Has the next pass over a body decide everything again: what the pass before it replaced and
@@ -8236,13 +8262,22 @@ class Checker
     this.funcs = funcs;
     for (const body of gone) {
       this.instancingState.instances.delete(body);
+      this.instancingState.instanceSymbols.delete(body);
       this.instancingState.definitions.delete(body);
       this.failed.delete(body);
     }
-    const pending = this.instancingState.pending.filter(
-      (p) => !gone.includes(this.tables.arenas.instanceOf(p).body),
-    );
+    let pending: InstanceId[] = [];
+    for (
+      let i = this.instancingState.pendingHead;
+      i < this.instancingState.pending.length;
+      i++
+    ) {
+      const p = this.instancingState.pending[i]!;
+      if (!gone.includes(this.tables.arenas.instanceOf(p).body))
+        pending.push(p);
+    }
     this.instancingState.pending = pending;
+    this.instancingState.pendingHead = 0;
   }
 
   // Gives an instance a copy of its body as written, with what the body's definition decided for

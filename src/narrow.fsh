@@ -28,8 +28,17 @@ import { cloneExpr } from "./rebuild.fsh";
 // A binding is keyed by its id, written as a string, so both kinds of key share one table.
 export type Facts = Map<string, Type>;
 export const bindingKey = (id: LocalId): string => String(id);
+// Whether a string is one or more ASCII digits.
+export function isDigits(s: string): boolean {
+  if (s.length === 0) return false;
+  for (let i: usize = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 48 || c > 57) return false;
+  }
+  return true;
+}
 // Whether a key is a field path's, or `this` as the root of some, rather than a binding's.
-export const isPath = (key: string): boolean => !/^\d+$/.test(key);
+export const isPath = (key: string): boolean => !isDigits(key);
 export type Guard = { yes: Facts; no: Facts };
 // That a check found an interface's optional method on a value is kept under a key below the
 // value's, so a change to the value forgets it. The type stored there only marks it.

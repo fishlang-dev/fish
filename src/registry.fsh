@@ -259,6 +259,13 @@ export class Registry<H extends RegistryHost> {
       globals.set(name, resolved);
     }
     extend(this.host.tables, c, base, globals, failed);
+    if (
+      !this.host.instancingState.concreteness.concrete(
+        this.host.tables.typing,
+        this.host.tables.arenas.classOf(base).type,
+      )
+    )
+      this.host.instancingState.concreteness.invalidate();
     implementAbstracts(this.host.tables, c);
     copySelfTyped(this.host.tables, c);
     checkOverrides(
