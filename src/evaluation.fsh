@@ -1777,11 +1777,6 @@ export class Evaluation<H extends CodegenHost> {
         this.host.startBlock(labels[i]!);
         const m = members[i]!;
         let mPtr = this.narrowedPlace(objPtr, union, m);
-        if (this.host.tables.typing.keptWhole(m)) {
-          const unboxed = this.host.temp();
-          this.host.emit(`${unboxed} = load ptr, ptr ${mPtr}`);
-          mPtr = unboxed;
-        }
         mPtr = this.transfers().blockOf(mPtr, m);
         const armVal = this.readKeyUnionField(mPtr, m, name, resultType);
         const armEnd = this.host.block;
@@ -1806,6 +1801,11 @@ export class Evaluation<H extends CodegenHost> {
     this.host.emit(
       `${fieldPtr} = getelementptr ${this.host.llvm(objType)}, ptr ${objPtr}, i32 0, ${path}`,
     );
+    if (this.host.isRef(fieldType)) {
+      const val = this.host.temp();
+      this.host.emit(`${val} = load ptr, ptr ${fieldPtr}`);
+      return this.host.convert(val, fieldType, resultType);
+    }
     if (this.host.tables.typing.isCopy(fieldType)) {
       let val = this.host.temp();
       this.host.emit(
@@ -1844,13 +1844,9 @@ export class Evaluation<H extends CodegenHost> {
       this.host.emit(`br label %${doneLabel}`);
       this.host.startBlock(someLabel);
       let innerPtr = this.narrowedPlace(fieldPtr, optUnion, inner);
-      if (this.host.tables.typing.keptWhole(inner)) {
-        const unboxed = this.host.temp();
-        this.host.emit(`${unboxed} = load ptr, ptr ${innerPtr}`);
-        innerPtr = unboxed;
-      }
       innerPtr = this.transfers().blockOf(innerPtr, inner);
-      const refInner = this.host.tables.typing.refType(inner, false);
+      const innerUnfolded = this.host.tables.typing.unfolded(inner);
+      const refInner = this.host.tables.typing.refType(innerUnfolded, false);
       const someVal = this.host.convert(innerPtr, refInner, resultType);
       const someEnd = this.host.block;
       this.host.emit(`br label %${doneLabel}`);
@@ -1861,8 +1857,9 @@ export class Evaluation<H extends CodegenHost> {
       );
       return merged;
     }
+    const targetPtr = this.transfers().blockOf(fieldPtr, fieldInfo.type);
     const refType = this.host.tables.typing.refType(fieldType, false);
-    return this.host.convert(fieldPtr, refType, resultType);
+    return this.host.convert(targetPtr, refType, resultType);
   }
 
   // Whether a `!` or a narrowing `as` gives one member of a place where it lives in the place,

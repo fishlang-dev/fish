@@ -330,3 +330,159 @@ function main() {
     "",
   );
 });
+
+test("optional non-Copy object field indexed by key union", () => {
+  const out = runProgram(
+    "optional_noncopy_object",
+    `
+type Box = { x: string[] };
+type OptBoxes = { a: Box; b?: Box };
+
+function main() {
+  const o1: OptBoxes = { a: { x: ["one", "two"] } };
+  const o2: OptBoxes = { a: { x: ["a"] }, b: { x: ["b1", "b2", "b3"] } };
+  const ks: ("a" | "b")[] = ["a", "b"];
+  for (const k of ks) {
+    const v = o1[k];
+    print(v !== undefined ? (v.x.length as i64) : -1);
+  }
+  for (const k of ks) {
+    const v = o2[k];
+    print(v !== undefined ? (v.x.length as i64) : -1);
+  }
+}
+`,
+  );
+  same(out, "2\n-1\n1\n3\n", "optional non-Copy object field");
+});
+
+test("union of objects indexed by key union (homogeneous non-Copy and heterogeneous)", () => {
+  const out = runProgram(
+    "union_of_objects",
+    `
+type HomoA = { a: string[]; b: string[]; tag: "a" };
+type HomoB = { a: string[]; b: string[]; tag: "b" };
+type Homo = HomoA | HomoB;
+
+type HeteroA = { a: i64; b: i64 };
+type HeteroB = { a: string[]; b: string[] };
+type Hetero = HeteroA | HeteroB;
+
+function readHomo(u: Ref<Homo>, k: "a" | "b"): usize {
+  return u[k].length;
+}
+
+function describeHetero(u: Ref<Hetero>, k: "a" | "b"): string {
+  const v = u[k];
+  if (typeof v === "number") return "num:" + String(v);
+  return "arr:" + String(v.length);
+}
+
+function main() {
+  const h1: Homo = { a: ["x"], b: ["y", "z"], tag: "a" };
+  const h2: Homo = { a: ["p", "q", "r"], b: [], tag: "b" };
+  const ks: ("a" | "b")[] = ["a", "b"];
+  for (const k of ks) print(readHomo(h1, k));
+  for (const k of ks) print(readHomo(h2, k));
+
+  const u1: Hetero = { a: 7, b: 9 };
+  const u2: Hetero = { a: ["one"], b: ["two", "three"] };
+  for (const k of ks) print(describeHetero(u1, k));
+  for (const k of ks) print(describeHetero(u2, k));
+}
+`,
+  );
+  same(
+    out,
+    "1\n2\n3\n0\nnum:7\nnum:9\narr:1\narr:2\n",
+    "union of objects indexed by key union",
+  );
+});
+
+test("recursive field indexed by key union", () => {
+  const out = runProgram(
+    "recursive_field",
+    `
+type Node = { val: i64; next?: Node };
+type Pair = { left: Node; right: Node };
+
+function sumNode(n: Ref<Node>): i64 {
+  return n.next !== undefined ? n.val + sumNode(n.next) : n.val;
+}
+
+function main() {
+  const pair: Pair = {
+    left: { val: 1, next: { val: 2 } },
+    right: { val: 10, next: { val: 20, next: { val: 30 } } },
+  };
+  const ks: ("left" | "right")[] = ["left", "right"];
+  for (const k of ks) {
+    const n = pair[k];
+    print(n.val, sumNode(n));
+  }
+}
+`,
+  );
+  same(out, "1 3\n10 60\n", "recursive field indexed by key union");
+});
+
+test("class instance indexed by key union", () => {
+  const out = runProgram(
+    "class_instance",
+    `
+class Stats {
+  hits: i64;
+  misses: i64;
+  tags: string[];
+
+  constructor(hits: i64, misses: i64, tags: string[]) {
+    this.hits = hits;
+    this.misses = misses;
+    this.tags = tags;
+  }
+}
+
+function main() {
+  const s = new Stats(12, 3, ["fast", "warm"]);
+  const numKeys: ("hits" | "misses")[] = ["hits", "misses"];
+  for (const k of numKeys) {
+    print(s[k]);
+  }
+  const mixKeys: ("hits" | "tags")[] = ["hits", "tags"];
+  for (const k of mixKeys) {
+    const v = s[k];
+    if (typeof v === "number") print("n:" + String(v));
+    else print("t:" + String(v.length));
+  }
+}
+`,
+  );
+  same(out, "12\n3\nn:12\nt:2\n", "class instance indexed by key union");
+});
+
+test("compile error: compound assignment obj[k] += 1 and delete obj[k] are refused", () => {
+  expectError(
+    "compound_assign_key_union",
+    `
+function main() {
+  let obj = { a: 1, b: 2 };
+  const k: "a" | "b" = "a";
+  obj[k] += 1;
+}
+`,
+    "E0120",
+    "",
+  );
+  expectError(
+    "delete_key_union",
+    `
+function main() {
+  let obj: { a?: i64; b?: i64 } = { a: 1, b: 2 };
+  const k: "a" | "b" = "a";
+  delete obj[k];
+}
+`,
+    "E0801",
+    "",
+  );
+});

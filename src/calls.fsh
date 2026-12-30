@@ -2786,7 +2786,9 @@ export class Calls<C extends Context> {
       r?.kind !== "param" &&
       !(
         r?.kind === "union" &&
-        r.members.every((m) => shaped(kindOf(this.typing(), m)))
+        r.members.every((m) =>
+          shaped(kindOf(this.typing(), this.typing().unboxed(m))),
+        )
       )
     )
       return undefined;
@@ -2811,21 +2813,25 @@ export class Calls<C extends Context> {
           e.index.start,
           e.index.end,
         );
-      const fieldType = this.fieldForKey(object, name, e);
-      const read = this.expecting().readFrom(e.id, e.object, fieldType);
-      if (this.typing().isCopy(read)) {
-        resultTypes.push(read);
-      } else if (
-        this.typing().isOption(read) &&
-        this.typing().rec(read).members.length === 2
-      ) {
-        const inner = this.typing()
-          .rec(read)
-          .members.find((x) => x !== "null")!;
-        const lent = this.ctx.tables().typing.refType(inner, false);
-        resultTypes.push(this.ctx.tables().typing.unionType([lent, "null"]));
-      } else {
-        resultTypes.push(this.ctx.tables().typing.refType(read, false));
+      let leafTypes: Type[] = [];
+      this.fieldsForKey(object, name, e, leafTypes);
+      for (const fieldType of leafTypes) {
+        const read = this.expecting().readFrom(e.id, e.object, fieldType);
+        if (this.typing().isCopy(read)) {
+          resultTypes.push(read);
+        } else if (
+          this.typing().isOption(read) &&
+          this.typing().rec(read).members.length === 2
+        ) {
+          const rawInner = this.typing()
+            .rec(read)
+            .members.find((x) => x !== "null")!;
+          const inner = this.ctx.tables().typing.unfolded(rawInner);
+          const lent = this.ctx.tables().typing.refType(inner, false);
+          resultTypes.push(this.ctx.tables().typing.unionType([lent, "null"]));
+        } else {
+          resultTypes.push(this.ctx.tables().typing.refType(read, false));
+        }
       }
     }
     const result = this.ctx.tables().typing.unionType(resultTypes);
@@ -2835,55 +2841,61 @@ export class Calls<C extends Context> {
   }
 
   /** @throws {CompileError} */
-  private fieldForKey(
+  private fieldsForKey(
     this: Mut<this>,
     owner: Type,
     name: string,
     e: Ref<Extract<Expr, { kind: "index" }>>,
-  ): Type {
-    const r = recOf(this.typing(), owner);
+    out: Mut<Type[]>,
+  ): void {
+    const unwrapped = this.ctx.tables().typing.unfolded(owner);
+    const r = recOf(this.typing(), unwrapped);
     if (r?.kind === "union") {
-      let types: Type[] = [];
-      for (const m of r.members) types.push(this.fieldForKey(m, name, e));
-      return this.ctx.tables().typing.unionType(types);
+      const members = [...r.members];
+      for (const m of members) this.fieldsForKey(m, name, e, out);
+      return;
     }
     if (r?.kind === "param") {
       const f = this.typing()
-        .fieldsOf(owner as Exclude<Type, string>)
+        .fieldsOf(unwrapped as Exclude<Type, string>)
         .find((x) => x.name === name);
       if (f === undefined) {
         const names = this.typing()
-          .fieldsOf(owner as Exclude<Type, string>)
+          .fieldsOf(unwrapped as Exclude<Type, string>)
           .map((x) => x.name);
         throw catalogued(
           "E0502",
           "expr.noProperty",
-          [name, this.typing().show(owner), didYouMean(name, names)],
+          [name, this.typing().show(unwrapped), didYouMean(name, names)],
           e.index.start,
           e.index.end,
         );
       }
-      return this.ctx.tables().typing.unfolded(f.type);
+      out.push(this.ctx.tables().typing.unfolded(f.type));
+      return;
     }
-    if (r?.kind === "class") this.expecting().cls(owner as ClassType);
-    const f = this.typing().field(owner as ObjectType | ClassType, name);
+    if (r?.kind === "class") this.expecting().cls(unwrapped as ClassType);
+    const f = this.typing().field(unwrapped as ObjectType | ClassType, name);
     if (f === undefined) {
       const names = this.typing()
-        .fieldsOf(owner as ObjectType | ClassType)
+        .fieldsOf(unwrapped as ObjectType | ClassType)
         .map((x) => x.name);
       throw catalogued(
         "E0502",
         "expr.noProperty",
-        [name, this.typing().show(owner), didYouMean(name, names)],
+        [name, this.typing().show(unwrapped), didYouMean(name, names)],
         e.index.start,
         e.index.end,
       );
     }
     if (r?.kind === "class") {
-      const declaring = this.receivers().declaring(owner as ClassType, name);
+      const declaring = this.receivers().declaring(
+        unwrapped as ClassType,
+        name,
+      );
       this.expecting().visible(f.access, declaring, name, e);
     }
-    return this.ctx.tables().typing.unfolded(f.type);
+    out.push(this.ctx.tables().typing.unfolded(f.type));
   }
 
   // `o[K]` on an object or an instance, with a key known while compiling, reads the field it names.
@@ -2901,7 +2913,9 @@ export class Calls<C extends Context> {
       r?.kind !== "param" &&
       !(
         r?.kind === "union" &&
-        r.members.every((m) => shaped(kindOf(this.typing(), m)))
+        r.members.every((m) =>
+          shaped(kindOf(this.typing(), this.typing().unboxed(m))),
+        )
       )
     )
       return false;

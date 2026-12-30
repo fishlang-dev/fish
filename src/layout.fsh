@@ -2722,6 +2722,10 @@ export class Conversions<H extends Slots> {
     }
     if (
       fromTo !== undefined &&
+      !(
+        tk === "union" &&
+        this.host.tables.typing.membersFor(from, to as UnionType).length > 0
+      ) &&
       (toOptionRef === undefined ||
         (this.host.tables.typing.optionRef(fromTo) !== undefined &&
           this.host.tables.typing.membersFor(from, to as UnionType).length ===
