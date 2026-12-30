@@ -1,6 +1,7 @@
+import { relative, resolve } from "std:path";
 import type { Checked } from "./check.fsh";
 import { isItems, isRecord } from "./comptime.fsh";
-import type { CompileError } from "./diag.fsh";
+import { CompileError } from "./diag.fsh";
 import { membersOf } from "./navigate.fsh";
 import { holdsPause } from "./nodes.fsh";
 import { parse, type Stmt } from "./parser.fsh";
@@ -131,9 +132,10 @@ const DECLARATIONS = [
   "importEquals",
   "export",
   "exportDefault",
-  "exportFrom",
+  "exportNamed",
   "exportAll",
   "exportAssign",
+  "exportAsNamespace",
 ];
 
 // Strips trailing whitespace and trailing line or block comments outside strings and templates.
@@ -263,7 +265,201 @@ function declaredName(s: Ref<Stmt>): string[] {
   if (s.kind === "class") return s.name === undefined ? [] : [s.name!];
   if (s.kind === "typeAlias" || s.kind === "interface" || s.kind === "enum")
     return [s.name];
+  if (s.kind === "export") return declaredName(s.body);
+  if (s.kind === "let") {
+    let names: string[] = [];
+    for (const d of s.declarations)
+      if (d.target.kind === "ident") names.push(d.target.name);
+    return names.length === s.declarations.length ? names : [];
+  }
+  if (s.kind === "import") {
+    let names: string[] = [];
+    if (s.default !== undefined) names.push(s.default!);
+    if (s.namespace !== undefined) names.push(s.namespace!);
+    if (s.named !== undefined)
+      for (const sp of s.named!) names.push(sp.alias ?? sp.name);
+    return names;
+  }
+  if (s.kind === "importEquals") return [s.name];
   return [];
+}
+
+// Bucket for ordering top-level entries in a saved file:
+// 0 = imports, 1 = types/interfaces/enums/classes, 2 = functions/other declarations, 3 = const/let.
+function topBucket(text: string): i64 {
+  try {
+    const list = parse(text, { last: 0 });
+    if (list.length === 0) return 2;
+    const first: Ref<Stmt> = list[0]!;
+    const s: Ref<Stmt> = first.kind === "export" ? first.body : first;
+    if (s.kind === "import" || s.kind === "importEquals") return 0;
+    if (
+      s.kind === "typeAlias" ||
+      s.kind === "interface" ||
+      s.kind === "enum" ||
+      s.kind === "class"
+    )
+      return 1;
+    if (s.kind === "let") return 3;
+    return 2;
+  } catch (_e) {
+    return 2;
+  }
+}
+
+// `kept` with its top-level entries ordered for a standalone file: imports first, then types,
+// interfaces, enums and classes, then functions and other declarations, then top-level bindings.
+export function orderedState(kept: Ref<ReplState>): ReplState {
+  let b0: string[] = [];
+  let b1: string[] = [];
+  let b2: string[] = [];
+  let b3: string[] = [];
+  for (const t of kept.top) {
+    const bucket = topBucket(t);
+    if (bucket === 0) b0.push(t);
+    else if (bucket === 1) b1.push(t);
+    else if (bucket === 3) b3.push(t);
+    else b2.push(t);
+  }
+  let top: string[] = [];
+  for (const t of b0) top.push(t);
+  for (const t of b1) top.push(t);
+  for (const t of b2) top.push(t);
+  for (const t of b3) top.push(t);
+  return {
+    top,
+    bindings: [...kept.bindings],
+    awaits: kept.awaits,
+    throws: [...kept.throws],
+  };
+}
+
+// Applies a batch of top-level entries to `kept` without mutating it, replacing any existing
+// entries whose declared names are all redeclared by the batch and deduplicating identical lines.
+export function mergeTop(
+  kept: Ref<ReplState>,
+  loaded: Ref<Entry[]>,
+): ReplState {
+  let next: ReplState = {
+    top: [...kept.top],
+    bindings: [...kept.bindings],
+    awaits: kept.awaits,
+    throws: [...kept.throws],
+  };
+  for (const e of loaded) {
+    if (e.names.length > 0) next = without(next, e.names);
+    if (!next.top.includes(e.text)) next.top.push(e.text);
+  }
+  return orderedState(next);
+}
+
+// The session written out as a runnable `.fsh` file by `.save`, with top-level declarations
+// ordered so imports come first, followed by type/class declarations, functions, constants, and
+// `main` holding the kept bindings.
+export function savedProgram(kept: Ref<ReplState>): string {
+  return program(orderedState(kept), "", "", true, kept.awaits).source;
+}
+
+// Rewrites a relative `./` or `../` module specifier in a single import or re-export statement
+// from `fromDir` so it resolves to the same target from `toDir`.
+export function rewriteRelativeImport(
+  text: string,
+  fromDir: string,
+  toDir: string,
+): string {
+  let spec: string | undefined = undefined;
+  try {
+    const list = parse(text, { last: 0 });
+    if (list.length !== 1) return text;
+    const s: Ref<Stmt> = list[0]!;
+    if (s.kind === "import") spec = s.module;
+    else if (s.kind === "exportNamed" && s.module !== undefined)
+      spec = s.module!;
+    else if (s.kind === "exportAll") spec = s.module;
+    else if (s.kind === "importEquals" && s.require !== undefined)
+      spec = s.require!;
+  } catch (_e) {
+    return text;
+  }
+  if (spec === undefined) return text;
+  const raw = spec!;
+  if (!raw.startsWith("./") && !raw.startsWith("../")) return text;
+  const target = resolve(fromDir, raw);
+  let rel = relative(toDir, target).replaceAll("\\", "/");
+  if (!rel.startsWith("./") && !rel.startsWith("../")) rel = "./" + rel;
+  const dq = JSON.stringify(raw);
+  const sq = `'${raw}'`;
+  const dqAt = text.lastIndexOf(dq);
+  const sqAt = text.lastIndexOf(sq);
+  if (dqAt >= sqAt && dqAt >= 0) {
+    return (
+      text.slice(0, dqAt) +
+      JSON.stringify(rel) +
+      text.slice(dqAt + (dq.length as i64))
+    );
+  }
+  if (sqAt >= 0) {
+    return (
+      text.slice(0, sqAt) +
+      `'${rel}'` +
+      text.slice(sqAt + (sq.length as i64))
+    );
+  }
+  return text;
+}
+
+// Extracts the entries `.load <file>` brings in: drops `main()` and rewrites relative `./` and
+// `../` imports in declarations from `fromDir` to `toDir`.
+/** @throws {CompileError} */
+export function loadEntries(
+  text: string,
+  fromDir: string,
+  toDir: string,
+): Entry[] {
+  let out: Entry[] = [];
+  for (const e of entries(text)) {
+    if (isMain(e)) continue;
+    if (e.kind === "declaration") {
+      out.push({
+        kind: e.kind,
+        text: rewriteRelativeImport(e.text, fromDir, toDir),
+        constant: e.constant,
+        awaits: e.awaits,
+        names: [...e.names],
+      });
+    } else {
+      out.push(e.clone());
+    }
+  }
+  return out;
+}
+
+// Parses `.type <expr>`'s argument as a single expression, accepting a bare object literal such as
+// `{ x: 1, y: 2 }` without requiring outer parentheses.
+/** @throws {CompileError} */
+export function typeExpression(argument: string): Entry | undefined {
+  const trimmed = argument.trim();
+  if (trimmed === "") return undefined;
+  let firstErr: CompileError | undefined = undefined;
+  try {
+    const list = entries(trimmed);
+    if (list.length === 1 && list[0]!.kind === "expression")
+      return list[0]!.clone();
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
+    if (!trimmed.startsWith("{")) throw e;
+    firstErr = e;
+  }
+  if (trimmed.startsWith("{")) {
+    try {
+      const wrapped = entries(`(${trimmed})`);
+      if (wrapped.length === 1 && wrapped[0]!.kind === "expression")
+        return wrapped[0]!.clone();
+    } catch (_e) {
+      if (firstErr !== undefined) throw firstErr;
+    }
+  }
+  return undefined;
 }
 
 // `kept` without the lines a line declaring `names` replaces: each whose every name it declares
