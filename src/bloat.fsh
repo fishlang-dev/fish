@@ -324,3 +324,118 @@ export function bloatDiff(
   );
   return out;
 }
+
+// One specialization of a generic or closure-taking function: its IR symbol, size, the type
+// arguments or closures that set it apart, and the call sites (`file:line:col`) that asked for it.
+export type WhyInstance = {
+  symbol: string;
+  bytes: i64;
+  args: string[];
+  sites: string[];
+};
+
+// One generic or closure-taking function, its total size across emitted instances, and each
+// specialization largest first.
+export type WhyGroup = {
+  name: string;
+  instances: i64;
+  bytes: i64;
+  specializations: WhyInstance[];
+};
+
+// `fishc bloat --why`: generic and closure-taking functions with what set each instance apart.
+export type BloatWhy = {
+  unit: string;
+  total: i64;
+  functions: i64;
+  groups: WhyGroup[];
+};
+
+// Builds a sorted `BloatWhy` report from `sized` functions and pre-grouped specializations.
+export function bloatWhy(
+  unit: string,
+  sized: Ref<Sized[]>,
+  rawGroups: Ref<WhyGroup[]>,
+): BloatWhy {
+  let total: i64 = 0;
+  for (const f of sized) total += f.bytes;
+  let groups: WhyGroup[] = [];
+  for (const g of rawGroups) {
+    let specs: WhyInstance[] = [];
+    let bytes: i64 = 0;
+    for (const s of g.specializations) {
+      let sites = [...s.sites];
+      sites.sort();
+      specs.push({
+        symbol: s.symbol,
+        bytes: s.bytes,
+        args: [...s.args],
+        sites,
+      });
+      bytes += s.bytes;
+    }
+    specs.sort((a, b) =>
+      b.bytes !== a.bytes
+        ? b.bytes - a.bytes
+        : a.symbol < b.symbol
+          ? -1
+          : a.symbol > b.symbol
+            ? 1
+            : 0,
+    );
+    groups.push({
+      name: g.name,
+      instances: specs.length as i64,
+      bytes,
+      specializations: specs,
+    });
+  }
+  groups.sort((a, b) =>
+    b.bytes !== a.bytes
+      ? b.bytes - a.bytes
+      : a.name < b.name
+        ? -1
+        : a.name > b.name
+          ? 1
+          : 0,
+  );
+  return {
+    unit,
+    total,
+    functions: sized.length as i64,
+    groups,
+  };
+}
+
+// `top` generic and closure-taking functions, each followed by its specializations and call sites.
+export function formatBloatWhy(w: Ref<BloatWhy>, top: i64): string {
+  let out = `${w.total} bytes of ${w.unit} in ${w.functions} functions, ${w.groups.length} generic and closure-taking functions\n`;
+  if (w.groups.length === 0)
+    return `${out}\nno generic or closure-taking functions\n`;
+  out += `\ngeneric and closure-taking functions, largest first:\n`;
+  out += `${"bytes".padStart(12)}${"".padStart(7)}${"instances".padStart(11)}  name\n`;
+  for (const g of w.groups.slice(0, top)) {
+    out += `${`${g.bytes}`.padStart(12)}${share(g.bytes, w.total)}${`${g.instances}`.padStart(11)}  ${g.name}\n`;
+    for (const s of g.specializations) {
+      out += `  ${`${s.bytes}`.padStart(10)}${share(s.bytes, w.total)}  ${s.args.join(", ")}  (${s.symbol})\n`;
+      for (const site of s.sites) out += `                      at ${site}\n`;
+    }
+  }
+  return out;
+}
+
+export function bloatWhyJson(w: Ref<BloatWhy>): string {
+  const gs = w.groups
+    .map((g) => {
+      const specs = g.specializations
+        .map((s) => {
+          const args = s.args.map((a) => JSON.stringify(a)).join(", ");
+          const sites = s.sites.map((p) => JSON.stringify(p)).join(", ");
+          return `        { "symbol": ${JSON.stringify(s.symbol)}, "bytes": ${s.bytes}, "args": [${args}], "sites": [${sites}] }`;
+        })
+        .join(",\n");
+      return `    {\n      "name": ${JSON.stringify(g.name)},\n      "instances": ${g.instances},\n      "bytes": ${g.bytes},\n      "specializations": [\n${specs}\n      ]\n    }`;
+    })
+    .join(",\n");
+  return `{\n  "unit": ${JSON.stringify(w.unit)},\n  "total": ${w.total},\n  "functions": ${w.functions},\n  "groups": [\n${gs}\n  ]\n}\n`;
+}
