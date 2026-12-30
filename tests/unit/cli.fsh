@@ -1657,6 +1657,28 @@ test(
       bad.err.includes("isn't a timings view"),
       `invalid --timings stderr: ${bad.err}`,
     );
+    const echoArgs = dir(root, "timings-child-args", [
+      [
+        "args.fsh",
+        `function main() { console.log(Bun.argv.slice(2).join(",")); }\n`,
+      ],
+    ]);
+    const passed = fishcIn(echoArgs, [
+      "run",
+      "args.fsh",
+      "--",
+      "--timings=bogus",
+      "--timings=functions",
+    ]);
+    assert(
+      passed.code === 0,
+      `run with child --timings=* exited with ${passed.code}: ${passed.err}`,
+    );
+    same(
+      passed.out,
+      "--timings=bogus,--timings=functions\n",
+      "child args after -- passed verbatim",
+    );
     removed(root);
   },
   { timeout: 30_000 },

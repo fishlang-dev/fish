@@ -10,7 +10,11 @@ import {
   newTimings,
   type Session,
 } from "../../src/compilation.fsh";
-import { compiledKept, expandTimingsArg } from "../../src/main.fsh";
+import {
+  compiledKept,
+  expandTimingsArg,
+  expandTimingsArgs,
+} from "../../src/main.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { FILE_SPAN } from "../../src/program.fsh";
 import { removed, same, scratch, write } from "./support.fsh";
@@ -44,6 +48,69 @@ test("expandTimingsArg accepts --timings and --timings=functions and rejects unk
   const other = expandTimingsArg("--release");
   assert(other.error === undefined, "unrelated flag passes through");
   same(JSON.stringify(other.args), '["--release"]', "unrelated flag");
+});
+
+test("expandTimingsArgs ignores --timings=* arguments after --", () => {
+  const bogusChild = expandTimingsArgs([
+    "run",
+    "foo.fsh",
+    "--",
+    "--timings=bogus",
+  ]);
+  assert(
+    bogusChild.error === undefined,
+    "--timings=bogus after -- should not fail",
+  );
+  same(
+    JSON.stringify(bogusChild.args),
+    '["run","foo.fsh","--","--timings=bogus"]',
+    "child --timings=bogus preserved verbatim",
+  );
+
+  const fnChild = expandTimingsArgs([
+    "run",
+    "foo.fsh",
+    "--",
+    "--timings=functions",
+  ]);
+  assert(
+    fnChild.error === undefined,
+    "--timings=functions after -- should not fail",
+  );
+  same(
+    JSON.stringify(fnChild.args),
+    '["run","foo.fsh","--","--timings=functions"]',
+    "child --timings=functions not expanded",
+  );
+
+  const both = expandTimingsArgs([
+    "run",
+    "--timings=functions",
+    "foo.fsh",
+    "--",
+    "--timings=bogus",
+  ]);
+  assert(
+    both.error === undefined,
+    "compiler --timings=functions before -- and child --timings=bogus after --",
+  );
+  same(
+    JSON.stringify(both.args),
+    '["run","--timings","--timings-functions","foo.fsh","--","--timings=bogus"]',
+    "expands before -- and preserves after --",
+  );
+
+  const badCompiler = expandTimingsArgs([
+    "run",
+    "--timings=bogus",
+    "foo.fsh",
+    "--",
+    "--timings=functions",
+  ]);
+  assert(
+    badCompiler.error !== undefined,
+    "invalid --timings=bogus before -- still fails",
+  );
 });
 
 test("functionDisplayName strips generic type arguments from class method names", () => {

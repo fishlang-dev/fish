@@ -8339,6 +8339,31 @@ export function expandTimingsArg(arg: string): {
   return { args: [arg] };
 }
 
+// Applies `expandTimingsArg` only to compiler options before `--`, leaving child program arguments untouched.
+export function expandTimingsArgs(args: Ref<string[]>): {
+  args: string[];
+  error?: string;
+} {
+  let out: string[] = [];
+  let afterDash = false;
+  for (const a of args) {
+    if (a === "--") {
+      afterDash = true;
+      out.push(a.clone());
+      continue;
+    }
+    if (afterDash) {
+      out.push(a.clone());
+      continue;
+    }
+    const expanded = expandTimingsArg(a);
+    if (expanded.error !== undefined)
+      return { args: [], error: expanded.error };
+    for (const x of expanded.args) out.push(x);
+  }
+  return { args: out };
+}
+
 // A report's `--top`, 20 rows unless given.
 function rowsOf(command: string, top: string | undefined): i64 {
   const rows = top === undefined ? 20 : parseInt(top);
@@ -10349,18 +10374,14 @@ async function main(): Promise<void> {
     fail(
       `fishc: '${releaseProfile}' isn't a release profile; give '--release' or '--release=size'`,
     );
-  for (const a of given) {
-    const expanded = expandTimingsArg(a);
-    if (expanded.error !== undefined) fail(expanded.error!);
-  }
+  const timingsExpanded = expandTimingsArgs(given);
+  if (timingsExpanded.error !== undefined) fail(timingsExpanded.error!);
+  const argsWithTimings = timingsExpanded.args;
   const { values, positionals } = (() => {
     try {
       return parseArgs({
-        args: given.flatMap((a, i) => {
-          const expanded = expandTimingsArg(a);
-          if (expanded.error === undefined && expanded.args.length !== 1)
-            return expanded.args;
-          return a === "--lib"
+        args: argsWithTimings.flatMap((a, i) =>
+          a === "--lib"
             ? ["--lib=static"]
             : a === "--release=size"
               ? ["--release", "--release-size"]
@@ -10369,11 +10390,11 @@ async function main(): Promise<void> {
                 : !linting && a === "--explain"
                   ? ["--explain-errors"]
                   : a === "--sign" &&
-                      (i + 1 >= (given.length as i64) ||
-                        given[(i + 1) as usize]!.startsWith("-"))
+                      (i + 1 >= (argsWithTimings.length as i64) ||
+                        argsWithTimings[(i + 1) as usize]!.startsWith("-"))
                     ? ["--sign="]
-                    : [a];
-        }),
+                    : [a],
+        ),
         allowPositionals: true,
         options: {
           out: { type: "string", short: "o" },
