@@ -846,13 +846,15 @@ export const STD_ONLY = new Set<string>([
 export const STD_NAME_ONLY = new Set<string>(["child_process.which"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
-// for code ported from Node, as `bun` names Bun's module and `bun:sqlite` its SQLite one.
+// for code ported from Node, as `bun` names Bun's module, `bun:sqlite` its SQLite one, and
+// `bun:test` Fish's test module.
 export function stdModule(specifier: string): string | undefined {
   if (specifier.startsWith("std:")) {
     const own = specifier.slice("std:".length as i64);
     return STD_MODULES[own] !== undefined && !bunOnly(own) ? own : undefined;
   }
   if (specifier.startsWith("node:bun:")) return undefined;
+  if (specifier === "bun:test") return "test";
   const bare = specifier.startsWith("node:")
     ? specifier.slice("node:".length as i64)
     : specifier;

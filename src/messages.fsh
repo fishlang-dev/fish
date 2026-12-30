@@ -3540,6 +3540,8 @@ export const ENGLISH: Record<string, string> = {
   "modules.alreadyImported": "'{0}' is already imported in this file",
   "modules.bufferGlobal":
     "Buffer is a global, so import it under its own name, as in 'import { Buffer } from \"std:buffer\"'",
+  "modules.bunTestForm":
+    "'{0}' is a form of Fish's test runner, so import it under its own name, as in 'import { {0} } from \"bun:test\"'",
   "modules.bunSubset":
     "'Bun.{0}' isn't in Fish's subset of Bun yet; it has {1}",
   "modules.bytesWhole":

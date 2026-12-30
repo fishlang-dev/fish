@@ -5,7 +5,9 @@ import { readdirSync } from "std:fs";
 import { join } from "std:path";
 import { newCompilation, newSession } from "../../src/compilation.fsh";
 import { CompileError } from "../../src/diag.fsh";
-import { load, MEMORY } from "../../src/modules.fsh";
+import { flatten, load, MEMORY } from "../../src/modules.fsh";
+import { stdModule } from "../../src/std.fsh";
+import { liftTests, stripTests } from "../../src/tests.fsh";
 import {
   forEachChild,
   walk,
@@ -1510,8 +1512,7 @@ test("no file in src imports one that leads back to it, but among the parser's g
 });
 
 test("a source at the 16 MiB FILE_SPAN cap is refused with E0909", () => {
-  let session = newSession();
-  let cx = newCompilation(session);
+  let cx = newCompilation(newSession());
   let code = "";
   try {
     load(cx, MEMORY + "huge.fsh", " ".repeat(FILE_SPAN as usize));
@@ -1519,4 +1520,97 @@ test("a source at the 16 MiB FILE_SPAN cap is refused with E0909", () => {
     if (e instanceof CompileError) code = e.code;
   }
   assert(code === "E0909", `expected E0909, got '${code}'`);
+});
+
+test("bun:test resolves to Fish's test module and runner forms", () => {
+  assert(stdModule("bun:test") === "test", "bun:test maps to test");
+  assert(stdModule("std:test") === "test", "std:test maps to test");
+  assert(stdModule("test") === undefined, "bare test is not std");
+  assert(stdModule("node:test") === undefined, "node:test is not std");
+  assert(stdModule("node:bun:test") === undefined, "node:bun:test is not std");
+
+  const src = `import {
+  test,
+  it,
+  describe,
+  expect,
+  beforeAll,
+  beforeEach,
+  afterEach,
+  afterAll,
+} from "bun:test";
+let n: i64 = 0;
+describe("math", () => {
+  beforeAll(() => { n = 1; });
+  beforeEach(() => { n += 1; });
+  afterEach(() => { n -= 1; });
+  afterAll(() => { n = 0; });
+  test("adds", () => { expect(1 + 1).toBe(2); });
+  it("subtracts", () => { expect(3 - 1).toBe(2); });
+});
+function main() {}
+`;
+  let cx = newCompilation(newSession());
+  cx.tests = true;
+  const path = MEMORY + "bun_test.fsh";
+  try {
+    let loaded = load(cx, path, src);
+    const tests = liftTests(cx, loaded.modules, [path]);
+    assert(tests.length === 2, `expected 2 lifted tests, got ${tests.length}`);
+    assert(tests[0]!.name === "math adds", `got ${tests[0]!.name}`);
+    assert(tests[1]!.name === "math subtracts", `got ${tests[1]!.name}`);
+    flatten(cx, loaded, false);
+    const warnings = cx.importWarnings ?? [];
+    assert(
+      warnings.length === 0,
+      `unexpected import warnings: ${warnings.map((w) => w.message).join("; ")}`,
+    );
+  } catch (e) {
+    assert(false, `bun:test lift+flatten failed: ${e.message}`);
+  }
+
+  // Stripping tests (as fishc build does) also leaves no import errors or warnings.
+  let cxBuild = newCompilation(newSession());
+  try {
+    let loaded = load(cxBuild, MEMORY + "bun_test_build.fsh", src);
+    stripTests(loaded);
+    flatten(cxBuild, loaded, false);
+    const buildWarnings = cxBuild.importWarnings ?? [];
+    assert(
+      buildWarnings.length === 0,
+      `unexpected build import warnings: ${buildWarnings.map((w) => w.message).join("; ")}`,
+    );
+  } catch (e) {
+    assert(false, `bun:test strip+flatten failed: ${e.message}`);
+  }
+
+  // Aliasing a runner form is refused with E0907.
+  let aliasCode = "";
+  let cxAlias = newCompilation(newSession());
+  try {
+    let loaded = load(
+      cxAlias,
+      MEMORY + "bun_test_alias.fsh",
+      'import { test as t } from "bun:test";\nfunction main() {}\n',
+    );
+    flatten(cxAlias, loaded, false);
+  } catch (e) {
+    if (e instanceof CompileError) aliasCode = e.code;
+  }
+  assert(aliasCode === "E0907", `expected E0907, got '${aliasCode}'`);
+
+  // Unknown bun:test export is refused with E0902.
+  let missingCode = "";
+  let cxMissing = newCompilation(newSession());
+  try {
+    let loaded = load(
+      cxMissing,
+      MEMORY + "bun_test_missing.fsh",
+      'import { mock } from "bun:test";\nfunction main() {}\n',
+    );
+    flatten(cxMissing, loaded, false);
+  } catch (e) {
+    if (e instanceof CompileError) missingCode = e.code;
+  }
+  assert(missingCode === "E0902", `expected E0902, got '${missingCode}'`);
 });
