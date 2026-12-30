@@ -772,6 +772,35 @@ function equivalents(): Map<string, Equivalent> {
   return m;
 }
 
+// The npm package name an import specifier refers to, or undefined for relative, absolute or
+// protocol specifiers (`std:`, `node:`, `bun:`, `http:`, `https:`).
+export function packageNameOf(specifier: string): string | undefined {
+  if (
+    specifier === "" ||
+    specifier.startsWith(".") ||
+    specifier.startsWith("/") ||
+    specifier.includes(":")
+  )
+    return undefined;
+  if (specifier.startsWith("@")) {
+    const first = specifier.indexOf("/");
+    if (first < 0) return undefined;
+    const second = specifier.indexOf("/", first + 1);
+    return second < 0 ? specifier : specifier.slice(0, second);
+  }
+  const slash = specifier.indexOf("/");
+  return slash < 0 ? specifier : specifier.slice(0, slash);
+}
+
+// What in Fish's std replaces the package `specifier` imports, or undefined when std doesn't
+// replace it (including planned features not in std yet).
+export function stdReplacement(specifier: string): string | undefined {
+  const pkg = packageNameOf(specifier);
+  if (pkg === undefined) return undefined;
+  const e = EQUIVALENTS.get(pkg!);
+  return e !== undefined && !e.planned ? e.name : undefined;
+}
+
 // What a file importing the package waits on before it ports: the planned feature replacing it,
 // nothing when std does, or the package itself when nothing is mapped.
 export function waitOf(name: string): string | undefined {

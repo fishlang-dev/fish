@@ -8,6 +8,7 @@ import {
 import { dirname, join, relative, resolve } from "std:path";
 import { analyze } from "./analysis.fsh";
 import { newSession } from "./compilation.fsh";
+import { stdReplacement } from "./deps.fsh";
 import { CompileError, locate, sourceOf } from "./diag.fsh";
 import { fixBuffers } from "./fix.fsh";
 import { findManifest } from "./manifest.fsh";
@@ -24,6 +25,7 @@ import {
   type TypeNode,
   type TypeParam,
 } from "./parser.fsh";
+import { migratePackages } from "./port_std.fsh";
 import { typedModes } from "./sketch.fsh";
 import { migrateRoutes, ROUTE_METHODS } from "./routes.fsh";
 import { isTestFile, portSuite, type Suite } from "./suites.fsh";
@@ -117,7 +119,7 @@ function ported(dir: string, out: string | undefined, tests: boolean): Port {
         file,
         to: targets[i]!,
         fixed: made.fixed + suite.rewritten,
-        guided: suite.guided,
+        guided: suite.guided + made.guided,
         stubbed: [],
       });
     } catch (_e) {
@@ -138,16 +140,17 @@ function ported(dir: string, out: string | undefined, tests: boolean): Port {
 function skeletonText(
   path: string,
   written: string,
-): { text: string; fixed: usize } {
+): { text: string; fixed: usize; guided: usize } {
   let ids: { last: usize } = { last: 0 };
   const routes = migrateRoutes(written, parse(written, ids));
-  const src = routes.text;
+  const pkgs = migratePackages(routes.text, parse(routes.text, ids));
+  const src = pkgs.text;
   const program = parse(src, ids);
   let edits: Edit[] = [];
   for (const at of changedConsts(path, program))
     if (src.slice(at as i64, (at + 5) as i64) === "const")
       edits.push({ start: at, end: at + 5, text: "let" });
-  let fixed: usize = edits.length + routes.count;
+  let fixed: usize = edits.length + routes.count + pkgs.count;
   for (const t of typedModes(src, program)) {
     edits.push({ start: t.start, end: t.start, text: `${t.mode}<` });
     edits.push({ start: t.end, end: t.end, text: `> ${MARKER}` });
@@ -159,7 +162,7 @@ function skeletonText(
   for (const e of edits)
     text = text.slice(0, e.start as i64) + e.text + text.slice(e.end as i64);
   const linted = fix(text, undefined, fixedRules());
-  return { text: linted.text, fixed: fixed + linted.fixed };
+  return { text: linted.text, fixed: fixed + linted.fixed, guided: pkgs.guided };
 }
 
 // Checks the `i`th skeleton until it checks clean, replacing what each error lands in, in whichever
@@ -249,7 +252,7 @@ function stubbed(
     const was = text.slice(inner.start as i64, inner.end as i64);
     if (/^(\{\s*)?todo\(/.test(was)) continue;
     const kept =
-      keep && inner.block
+      (keep || was.includes("// port:")) && inner.block
         ? was
             .slice(1, -1)
             .split("\n")
@@ -274,7 +277,15 @@ function stubbed(
   for (const st of program) {
     if (offset < st.start || offset >= st.end) continue;
     const written = text.slice(st.start as i64, st.end as i64);
-    const commented = `// todo: ${message}\n${written
+    const stdNote =
+      st.kind === "import" && message.includes("can't find the package")
+        ? stdReplacement(st.module)
+        : undefined;
+    const header =
+      stdNote !== undefined
+        ? `// port: replaced by std: ${stdNote!}`
+        : `// todo: ${message}`;
+    const commented = `${header}\n${written
       .split("\n")
       .map((l) => `// ${l}`)
       .join("\n")}`;
