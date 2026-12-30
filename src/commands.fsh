@@ -310,6 +310,16 @@ export const COMMANDS: Command[] = [
     ],
   },
   {
+    name: "merge-driver",
+    summary:
+      "semantic 3-way git merge driver for .fsh files, merging imports, declarations and object-literal entries",
+    usage: [
+      "fishc merge-driver <base> <ours> <theirs> [--label-ours <label>] [--label-theirs <label>] [--marker-size <n>] [--check]",
+      "fishc merge-driver --install",
+      "fishc merge-driver --print-config",
+    ],
+  },
+  {
     name: "explain-borrows",
     summary: "show where ownership moves and lends values, line by line",
     usage: [
