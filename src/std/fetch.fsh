@@ -53,6 +53,7 @@ async function fetch(
   if (parent.length > 0) req.headers.set("traceparent", parent);
   if (!req.headers.has("accept-encoding"))
     req.headers.set("accept-encoding", __fetchCodings());
+  __diagUndiciCreate(method, to.url, to.secure, to.authority, to.path);
   try {
     let res = await __fetchFollow(req, unix, ca, keep, jar, maxBytes);
     res.type = "basic";
@@ -65,9 +66,34 @@ async function fetch(
       __fetchRecord(method, asked, res);
     }
     __traceFetched(traced, res.status);
+    __diagUndiciHeaders(
+      method,
+      to.url,
+      to.secure,
+      to.authority,
+      to.path,
+      res.status,
+      res.statusText,
+    );
+    __diagUndiciTrailers(
+      method,
+      to.url,
+      to.secure,
+      to.authority,
+      to.path,
+      res.status,
+    );
     return res;
   } catch (e) {
     __traceDone(traced, e.message);
+    __diagUndiciError(
+      method,
+      to.url,
+      to.secure,
+      to.authority,
+      to.path,
+      e.message,
+    );
     throw e;
   }
 }

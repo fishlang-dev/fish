@@ -7067,14 +7067,18 @@ class Http1 {
     const slot = __logBegin(id.clone());
     const method = req.method.clone();
     const path = req.path.clone();
+    const diagFinish = __diagHttpFinishOn();
+    const diagUrl = diagFinish ? req.url.clone() : "";
     const began = __metricsStart();
     const at = performance.now();
+    __diagHttpServerStart(req.method, req.url, req.path);
     let res = await handler(req);
     unsafe {
       fsh_rt_budget_answer(fsh_rt_budget_current());
     }
     const cost = __costNow();
     __metricsServed(method.clone(), res.status, began, cost);
+    if (diagFinish) __diagHttpServerFinish(method, diagUrl, path, res.status);
     __logServed(method, path, res.status, at, cost);
     __logEnd(slot);
     res.headers.set("x-request-id", id);

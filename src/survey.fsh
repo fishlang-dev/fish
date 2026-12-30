@@ -892,6 +892,12 @@ const BUILTINS = new Map<string, Equivalent>([
       "std:async_hooks, for AsyncLocalStorage, AsyncResource, executionAsyncId and triggerAsyncId",
     ),
   ],
+  [
+    "diagnostics_channel",
+    STD(
+      "std:diagnostics_channel, for channel, subscribe, unsubscribe, hasSubscribers and TracingChannel",
+    ),
+  ],
   ["tty", STD("std:tty, for isatty, WriteStream and ReadStream")],
   ["cluster", REWRITE("one process, as the runtime uses every core")],
   ["util.promisify", REWRITE("awaitable std calls, or new Promise")],

@@ -68,6 +68,12 @@ const ERRORS = readText("src/std/errors.fsh");
 // The hooks serve calls from ERRORS, as stubs, in a program that serves without std:sentry.
 const ERRORS_NONE = readText("src/std/errors-none.fsh");
 
+// Process-wide diagnostics channels backing node:diagnostics_channel, and fast-path HTTP hooks.
+const DIAG_CHANNEL = readText("src/std/diag-channel.fsh");
+
+// The hooks serve and fetch call from DIAG_CHANNEL, as stubs, in a program without diagnostics_channel.
+const DIAG_CHANNEL_NONE = readText("src/std/diag-channel-none.fsh");
+
 // fetch, whose URLs the URL library's parser reads, and the WebSocket and EventSource clients,
 // which read their URLs as fetch does.
 const FETCH = readText("src/std/fetch.fsh");
@@ -667,6 +673,8 @@ export const STD_MODULES: Record<string, string> = {
   async_hooks: readText("src/std/modules/async_hooks.fsh"),
   // Node's perf_hooks: performance, PerformanceObserver, createHistogram and monitorEventLoopDelay.
   perf_hooks: readText("src/std/modules/perf_hooks.fsh"),
+  // Node's diagnostics_channel: Channel, subscribe, unsubscribe, hasSubscribers and TracingChannel.
+  diagnostics_channel: readText("src/std/modules/diagnostics_channel.fsh"),
   // Fish code run in a child process with a typed channel to it, imported as std:worker.
   worker: readText("src/std/modules/worker.fsh"),
   // Node's node:worker_threads over process-isolated workers and Unix-socket JSON channels.
@@ -1159,6 +1167,8 @@ export const STD_SOURCE =
   METRICS_NONE +
   ERRORS +
   ERRORS_NONE +
+  DIAG_CHANNEL +
+  DIAG_CHANNEL_NONE +
   FETCH +
   SERVED +
   URL_CORE +
@@ -1254,6 +1264,8 @@ export function stdFor(
     METRICS_NONE,
     ERRORS,
     ERRORS_NONE,
+    DIAG_CHANNEL,
+    DIAG_CHANNEL_NONE,
     FETCH,
     SERVED,
     URL_CORE,
@@ -1334,6 +1346,8 @@ export function stdFor(
   let noMetering = sections.shift()!;
   let reporting = sections.shift()!;
   let noReporting = sections.shift()!;
+  let diagChannel = sections.shift()!;
+  let noDiagChannel = sections.shift()!;
   let fetching = sections.shift()!;
   let served = sections.shift()!;
   let core = sections.shift()!;
@@ -1435,6 +1449,16 @@ export function stdFor(
   const metered = uses(compilation, seen, metering, ["__metricsRender"]);
   // std:sentry's module names __errorsCapture, whose reports go out through fetch.
   const reported = uses(compilation, seen, reporting, ["__errorsCapture"]);
+  // std:diagnostics_channel's module names __diagChannelGet and __diagHasSubscribers.
+  const diagUsed = uses(compilation, seen, diagChannel, [
+    "__diagChannelGet",
+    "__diagHasSubscribers",
+    "__diagUnsubscribeByName",
+  ]);
+  if (diagUsed) {
+    load(compilation, diagChannel);
+    renamed(diagChannel.statements, { kind: "json" });
+  }
   // Shadowing compares JSON bodies as values, read under the name the json section gives them.
   const forwarded =
     httpUsed &&
@@ -1492,7 +1516,10 @@ export function stdFor(
     renamed(fuzzing.statements, { kind: "json" });
   }
   const jsonUsed =
-    fuzzed || forwarded || uses(compilation, seen, json, ["Json", "JSON"]);
+    fuzzed ||
+    forwarded ||
+    diagUsed ||
+    uses(compilation, seen, json, ["Json", "JSON"]);
   const jsonNameUsed = uses(compilation, seen, jsonName, ["Json"]);
   const astUsed = uses(compilation, seen, ast, [
     ...astNames,
@@ -1582,6 +1609,8 @@ export function stdFor(
   else if (httpUsed) take(compilation, chosen, noMetering);
   if (reported) take(compilation, chosen, reporting);
   else if (httpUsed) take(compilation, chosen, noReporting);
+  if (diagUsed) take(compilation, chosen, diagChannel);
+  else if (httpUsed) take(compilation, chosen, noDiagChannel);
   if (devHostUsed) take(compilation, chosen, devHost);
   if (fetchUsed) take(compilation, chosen, fetching);
   // std:postgres, std:mysql and std:sqlite's code calls __traceQuery.
