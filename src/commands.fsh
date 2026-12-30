@@ -228,6 +228,7 @@ export const COMMANDS: Command[] = [
     summary: "grade how much of a TypeScript project ports to Fish",
     usage: [
       "fishc survey <dir> [--compare <old.json> [--fail-on-worse]] [--format text|md|json] [--json] [--exclude <glob>]...",
+      "fishc survey <dir> --html [-o <out.html>] [--exclude <glob>]...",
       "fishc survey --compare <old.json> <new.json> [--fail-on-worse] [--format text|md|json] [--json]",
       "fishc survey <dir> --files [--json] [--exclude <glob>]...",
       "fishc survey [<dir>] --profile <cpu.cpuprofile> [--json]",

@@ -486,6 +486,7 @@ export type FileScan = {
   findings: [string, Example][];
   uses: BuiltinUse[];
   packages: string[];
+  imports: string[];
 };
 
 export function scanFiles(
@@ -550,6 +551,7 @@ function scanFile(path: string, file: string, placed: Placed): FileScan {
       ],
       uses: [],
       packages: [],
+      imports: [],
     };
   }
   const starts = lineStarts(src);
@@ -558,10 +560,11 @@ function scanFile(path: string, file: string, placed: Placed): FileScan {
   let findings: [string, Example][] = [];
   let uses: BuiltinUse[] = [];
   let packages: string[] = [];
+  let imports: string[] = [];
   try {
     let ids: { last: usize } = { last: 0 };
     let program = parse(src, ids);
-    let found = scan(path, program, uses, packages);
+    let found = scan(path, program, uses, packages, imports);
     while (found.length > 0) {
       const f = found.shift()!;
       findings.push([f.id, example(file, src, starts, f.at, f.module, f.member)]);
@@ -600,13 +603,14 @@ function scanFile(path: string, file: string, placed: Placed): FileScan {
       findings: [["parse", { file, line, col, note }]],
       uses: [],
       packages: [],
+      imports: [],
     };
   }
   findings.sort((a, b) => {
     const byLine = (a[1].line as i64) - (b[1].line as i64);
     return byLine !== 0 ? byLine : (a[1].col as i64) - (b[1].col as i64);
   });
-  return { file, role, rule, lines, read: true, findings, uses, packages };
+  return { file, role, rule, lines, read: true, findings, uses, packages, imports };
 }
 
 // What the survey finds in one file's text that the migration lint's detector doesn't: each rule at
@@ -624,8 +628,9 @@ export function findingsIn(path: string, src: string): Finding[] {
   let program = parse(src, ids);
   let uses: BuiltinUse[] = [];
   let packages: string[] = [];
+  let imports: string[] = [];
   let found: Finding[] = [];
-  for (const h of scan(path, program, uses, packages))
+  for (const h of scan(path, program, uses, packages, imports))
     found.push(findingOf(h.id, h.at, h.module));
   for (const at of captures(program, ids.last))
     found.push(findingOf("localCaptures", at, undefined));
@@ -893,6 +898,13 @@ function features(): Map<string, string> {
 type Found = { count: usize; examples: Example[] };
 
 export function survey(dir: string, exclude: string[] = []): Report {
+  return surveyWithScans(dir, exclude).report;
+}
+
+export function surveyWithScans(
+  dir: string,
+  exclude: string[] = [],
+): { report: Report; scans: FileScan[] } {
   let scans: FileScan[] = [];
   let counted = noRoles();
   let apart = new Map<string, Apart>();
@@ -959,7 +971,7 @@ export function survey(dir: string, exclude: string[] = []): Report {
         ? -1
         : 1,
   );
-  return result;
+  return { report: result, scans };
 }
 
 // The Fish files under `dir` and their non-blank lines, found as the TypeScript files are.
@@ -1102,8 +1114,12 @@ export type Readiness = {
 // Every file under `dir` a port targets, by where to start: those waiting on nothing first, fewest rewrites
 // first, then those with fewest things to wait on, and of those the fewest found.
 export function readiness(dir: string, exclude: string[] = []): Readiness[] {
+  return readinessFromScans(targetedFiles(dir, exclude));
+}
+
+export function readinessFromScans(scans: Ref<FileScan[]>): Readiness[] {
   let out: Readiness[] = [];
-  for (const f of targetedFiles(dir, exclude)) {
+  for (const f of scans) {
     let counts = new Map<string, usize>();
     let rewrites: usize = 0;
     for (const [id, example] of f.findings) {
@@ -1530,6 +1546,7 @@ type Scan = {
   uses: BuiltinUse[];
   bound: Map<string, string>;
   packages: string[];
+  imports: string[];
 };
 
 function note(s: Mut<Scan>, id: string, at: usize) {
@@ -1546,6 +1563,7 @@ function scan(
   program: Ref<Stmt[]>,
   uses: Mut<BuiltinUse[]>,
   packages: Mut<string[]>,
+  imports: Mut<string[]>,
 ): Hit[] {
   let s: Scan = {
     path,
@@ -1565,6 +1583,7 @@ function scan(
     uses: [],
     bound: new Map<string, string>(),
     packages: [],
+    imports: [],
   };
   for (const st of program) {
     if (st.kind === "let" && st.keyword === "let") note(s, "A4", st.start);
@@ -1601,6 +1620,7 @@ function scan(
   while (late.length > 0) s.hits.push(late.shift()!);
   while (s.uses.length > 0) uses.push(s.uses.shift()!);
   while (s.packages.length > 0) packages.push(s.packages.shift()!);
+  while (s.imports.length > 0) imports.push(s.imports.shift()!);
   return s.hits;
 }
 
@@ -1609,8 +1629,9 @@ function scan(
 export function changedConsts(path: string, program: Ref<Stmt[]>): usize[] {
   let uses: BuiltinUse[] = [];
   let packages: string[] = [];
+  let imports: string[] = [];
   let out: usize[] = [];
-  for (const h of scan(path, program, uses, packages))
+  for (const h of scan(path, program, uses, packages, imports))
     if (h.id === "constMutation") out.push(h.at);
   return out;
 }
@@ -2458,6 +2479,7 @@ function moduleRule(s: Mut<Scan>, at: usize, u: Ref<Use>) {
     return;
   }
   if (specifier.startsWith(".")) {
+    if (!s.imports.includes(specifier)) s.imports.push(specifier);
     if (u.form && !u.namespaced) note(s, "moduleForms", at);
     return;
   }
