@@ -336,6 +336,93 @@ test("fishc_format_source formats valid Fish source and returns NULL on syntax e
   assert(bad === null, "syntax error returns NULL");
 });
 
+test("C-ABI entrypoints reject oversized lengths and NULL pointers with non-zero length safely", () => {
+  const session = fishc_session_new();
+  const nullP = unsafe { nullPtr<u8>() };
+  const sample = Buffer.from("a.fsh", "utf8");
+  const sampleP = unsafe { ptrOf(sample[0]) };
+  const tooBig: usize = 64 * 1024 * 1024 + 1;
+  const wrapped: usize = (-1 as i64) as usize;
+
+  // (NULL, non-zero len) fails safely across all 5 entrypoints.
+  assert(
+    !fishc_session_set_file(session, nullP, 5, sampleP, 5),
+    "set_file rejects null path with non-zero len",
+  );
+  assert(
+    !fishc_session_set_file(session, sampleP, 5, nullP, 5),
+    "set_file rejects null source with non-zero len",
+  );
+  assert(
+    !fishc_session_remove_file(session, nullP, 5),
+    "remove_file rejects null path with non-zero len",
+  );
+  assert(
+    fishc_check_source(session, nullP, 5, sampleP, 5) === 0,
+    "check_source rejects null filename with non-zero len",
+  );
+  assert(
+    fishc_check_source(session, sampleP, 5, nullP, 5) === 0,
+    "check_source rejects null source with non-zero len",
+  );
+  assert(
+    fishc_check_file(session, nullP, 5) === 0,
+    "check_file rejects null path with non-zero len",
+  );
+  assert(
+    takeCString(fishc_format_source(nullP, 5, 80)) === null,
+    "format_source rejects null source with non-zero len",
+  );
+
+  // Oversized (MAX_INPUT_BYTES + 1) and wrapped usize max lengths fail safely without panicking.
+  for (const badLen of [tooBig, wrapped]) {
+    assert(
+      !fishc_session_set_file(session, sampleP, badLen, sampleP, 5),
+      "set_file rejects oversized path len",
+    );
+    assert(
+      !fishc_session_set_file(session, sampleP, 5, sampleP, badLen),
+      "set_file rejects oversized source len",
+    );
+    assert(
+      !fishc_session_remove_file(session, sampleP, badLen),
+      "remove_file rejects oversized path len",
+    );
+    assert(
+      fishc_check_source(session, sampleP, badLen, sampleP, 5) === 0,
+      "check_source rejects oversized filename len",
+    );
+    assert(
+      fishc_check_source(session, sampleP, 5, sampleP, badLen) === 0,
+      "check_source rejects oversized source len",
+    );
+    assert(
+      fishc_check_file(session, sampleP, badLen) === 0,
+      "check_file rejects oversized path len",
+    );
+    assert(
+      takeCString(fishc_format_source(sampleP, badLen, 80)) === null,
+      "format_source rejects oversized source len",
+    );
+  }
+
+  // Invalid session handle is rejected before touching C pointers.
+  assert(
+    !fishc_session_set_file(999999, nullP, 5, nullP, 5),
+    "invalid session rejected before reading pointers in set_file",
+  );
+  assert(
+    !fishc_session_remove_file(999999, nullP, 5),
+    "invalid session rejected before reading pointer in remove_file",
+  );
+
+  // Session remains usable after rejected calls.
+  const okRes = checkSource(session, "ok.fsh", "export function f(): i64 { return 1; }\n");
+  assert(okRes > 0 && fishc_result_ok(okRes), "session still works after rejected inputs");
+  assert(fishc_result_free(okRes), "free okRes");
+  assert(fishc_session_free(session), "free session");
+});
+
 test("--lib generates a C header with the embeddable C-ABI signatures and compiles cleanly with clang", () => {
   const dir = scratch("fish-embed-hdr-");
   const stub = join(dir, "fishc_stub.fsh");

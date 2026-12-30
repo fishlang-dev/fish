@@ -104,9 +104,13 @@ const RESULTS = lazy(() =>
   }),
 );
 
+const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
+
 // Reads `len` UTF-8 bytes from a C pointer into a Fish string.
-function readUtf8(ptr: Ptr<u8>, len: usize): string {
-  if (len === 0 || unsafe { ptr.isNull() }) return "";
+// Returns undefined if `len` exceeds MAX_INPUT_BYTES or `ptr` is null with non-zero `len`.
+function readUtf8(ptr: Ptr<u8>, len: usize): string | undefined {
+  if (len === 0) return "";
+  if (len > MAX_INPUT_BYTES || unsafe { ptr.isNull() }) return undefined;
   let buf = Buffer.alloc(len as i64);
   for (let i: usize = 0; i < len; i++) {
     buf[i] = unsafe { ptr.offset(i as i64).read() };
@@ -477,7 +481,7 @@ export function fishc_session_is_valid(session: i64): boolean {
 }
 
 // Sets an in-memory file overlay on `session` for import resolution before disk.
-// Returns false if `session` is invalid.
+// Returns false if `session` is invalid or either input buffer is invalid.
 export function fishc_session_set_file(
   session: i64,
   path: Ptr<u8>,
@@ -485,26 +489,31 @@ export function fishc_session_set_file(
   source: Ptr<u8>,
   source_len: usize,
 ): boolean {
-  if (session <= 0) return false;
-  const resolved = resolve(readUtf8(path, path_len));
+  if (!fishc_session_is_valid(session)) return false;
+  const rawPath = readUtf8(path, path_len);
   const text = readUtf8(source, source_len);
+  if (rawPath === undefined || text === undefined) return false;
+  const resolved = resolve(rawPath!);
   return SESSIONS.update((table): boolean => {
     let entry = popSession(table, session);
     if (entry === undefined) return false;
-    entry!.open.set(resolved, text);
+    entry!.open.set(resolved, text!);
     table.entries.push(entry!);
     return true;
   });
 }
 
-// Removes an in-memory file overlay from `session`. Returns false if `session` is invalid.
+// Removes an in-memory file overlay from `session`.
+// Returns false if `session` is invalid or `path` is invalid.
 export function fishc_session_remove_file(
   session: i64,
   path: Ptr<u8>,
   path_len: usize,
 ): boolean {
-  if (session <= 0) return false;
-  const resolved = resolve(readUtf8(path, path_len));
+  if (!fishc_session_is_valid(session)) return false;
+  const rawPath = readUtf8(path, path_len);
+  if (rawPath === undefined) return false;
+  const resolved = resolve(rawPath!);
   return SESSIONS.update((table): boolean => {
     let entry = popSession(table, session);
     if (entry === undefined) return false;
@@ -515,7 +524,7 @@ export function fishc_session_remove_file(
 }
 
 // Checks in-memory Fish source under `filename` within `session`.
-// Returns a result handle (> 0), or 0 if `session` is invalid.
+// Returns a result handle (> 0), or 0 if `session` or any input buffer is invalid.
 // Free the returned handle with `fishc_result_free`.
 export function fishc_check_source(
   session: i64,
@@ -524,14 +533,16 @@ export function fishc_check_source(
   source: Ptr<u8>,
   source_len: usize,
 ): i64 {
-  const taken = takeSession(session);
-  if (taken === undefined) return 0;
+  if (!fishc_session_is_valid(session)) return 0;
   const name = readUtf8(filename, filename_len);
   const src = readUtf8(source, source_len);
+  if (name === undefined || src === undefined) return 0;
+  const taken = takeSession(session);
+  if (taken === undefined) return 0;
   const checked = checkWithSession(
     taken!.session,
-    name === "" ? "input.fsh" : name,
-    src,
+    name! === "" ? "input.fsh" : name!,
+    src!,
     taken!.open,
   );
   returnSession(session, checked.session);
@@ -539,16 +550,19 @@ export function fishc_check_source(
 }
 
 // Checks a Fish source file at `path` (reading from session overlays before disk).
-// Returns a result handle (> 0), or 0 if `session` is invalid.
+// Returns a result handle (> 0), or 0 if `session` or `path` is invalid.
 // Free the returned handle with `fishc_result_free`.
 export function fishc_check_file(
   session: i64,
   path: Ptr<u8>,
   path_len: usize,
 ): i64 {
+  if (!fishc_session_is_valid(session)) return 0;
+  const rawPath = readUtf8(path, path_len);
+  if (rawPath === undefined) return 0;
   const taken = takeSession(session);
   if (taken === undefined) return 0;
-  const file = resolve(readUtf8(path, path_len));
+  const file = resolve(rawPath!);
   const overlaid = taken!.open.get(file);
   let src = "";
   let readErr: string | undefined = undefined;
@@ -760,16 +774,17 @@ export function fishc_result_type_at(result: i64, offset: usize): MutPtr<u8> {
 }
 
 // Formats Fish source at `width` columns (defaults to 80 when `width <= 0`).
-// Returns a newly allocated C string, or NULL if parsing fails.
+// Returns a newly allocated C string, or NULL if input is invalid or parsing fails.
 export function fishc_format_source(
   source: Ptr<u8>,
   source_len: usize,
   width: i64,
 ): MutPtr<u8> {
   const src = readUtf8(source, source_len);
+  if (src === undefined) return nullMut();
   const cols = width > 0 ? width : 80;
   try {
-    return allocCString(format(src, cols));
+    return allocCString(format(src!, cols));
   } catch (e) {
     return nullMut();
   }
