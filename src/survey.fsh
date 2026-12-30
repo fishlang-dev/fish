@@ -265,9 +265,9 @@ const RULES: Rule[] = withLintRules([
   },
   {
     id: "decorators",
-    action: "unsupported",
+    action: "guided",
     title:
-      "decorators, which Fish runs as macros, so a framework's decorators need a Fish macro of the same name",
+      "decorators: Fish runs plain TC39 (value, context) => ... decorators and macro decorators at compile time; ones needing runtime reflection (context.access, context.metadata, addInitializer, Reflect.metadata) are refused",
   },
   {
     id: "namespaces",

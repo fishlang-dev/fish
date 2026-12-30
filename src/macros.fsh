@@ -84,6 +84,12 @@ import {
   traceResult,
 } from "./comptrace.fsh";
 import { markGenerated } from "./warnings.fsh";
+import {
+  applyTc39,
+  finalizeTc39Decorators,
+  resolveTc39,
+  type Tc39Prepared,
+} from "./decorators.fsh";
 
 // Macros on declarations: `@name` before a top-level declaration runs `macro function name` on
 // it while compiling, and what the macro gives replaces it in its file, before the files are
@@ -129,9 +135,17 @@ export function expandMacros(
 ) {
   // The pinned names every round's quotes made, which a later round's macro may give back.
   let pins = new Set<string>();
+  let tc39DefStarts = new Set<usize>();
+  let tc39UsedNames = new Map<usize, Set<string>>();
   for (let round = 0; ; round++) {
     const sites = decorated(loaded);
     if (sites.length === 0) {
+      finalizeTc39Decorators(
+        compilation.ids,
+        loaded,
+        tc39DefStarts,
+        tc39UsedNames,
+      );
       if (!compilation.session.engineHook) refuseInternals(compilation, loaded);
       return;
     }
@@ -167,6 +181,7 @@ export function expandMacros(
     let prepared = new NodeMap<Expr, Prepared>();
     let constants: Stmt[] = [];
     let linked = new Set<usize>();
+    let hasMacro = false;
     for (const site of sites) {
       const written: Ref<Stmt> =
         loaded.modules[site.module]!.statements[site.index]!;
@@ -185,21 +200,49 @@ export function expandMacros(
         const t = twins.shift()!;
         const isBuiltin = builtin(t.decorator, macros);
         let args: Argument[] = [];
-        if (!isBuiltin)
-          args = argumentsOf(
-            compilation,
+        let tc39: Tc39Prepared | undefined = undefined;
+        if (!isBuiltin) {
+          tc39 = resolveTc39(
+            d.decorator,
             t.decorator,
-            macros,
+            declOf(written),
             d.where,
-            constants,
+            program,
+            loaded,
           );
+          if (tc39 !== undefined) {
+            for (const ds of tc39.defStarts) tc39DefStarts.add(ds);
+            let modNames = tc39UsedNames.get(site.module);
+            if (modNames === undefined) {
+              let fresh = new Set<string>();
+              for (const ln of tc39.localNames) fresh.add(ln);
+              tc39UsedNames.set(site.module, fresh);
+            } else {
+              for (const ln of tc39.localNames) modNames.add(ln);
+            }
+          } else {
+            hasMacro = true;
+            args = argumentsOf(
+              compilation,
+              t.decorator,
+              macros,
+              d.where,
+              constants,
+            );
+          }
+        }
         prepared.set(d.decorator, {
           linked: t.decorator,
           args,
           builtin: isBuiltin,
+          tc39,
         });
       }
       linked.add(declOf(twin).id);
+    }
+    if (!hasMacro) {
+      applyBuiltinsAndTc39(compilation, loaded, sites, prepared);
+      continue;
     }
     const spans: Span[] = constants.map((c) => ({
       start: c.start,
@@ -277,6 +320,15 @@ export function expandMacros(
             s.kind === "export",
             pending,
             loaded.modules[site.module]!.statements,
+          );
+        else if (ready.tc39 !== undefined)
+          out = applyTc39(
+            compilation,
+            declOf(s),
+            s.kind === "export",
+            pending.where,
+            pending.index,
+            ready.tc39!,
           );
         else {
           const macro = macroOf(ready.linked, macros);
@@ -732,7 +784,65 @@ function argumentError(e: CompileError, constants: Ref<Span[]>): CompileError {
   return e;
 }
 
-type Prepared = { linked: Expr; args: Argument[]; builtin: boolean };
+type Prepared = {
+  linked: Expr;
+  args: Argument[];
+  builtin: boolean;
+  tc39?: Tc39Prepared;
+};
+
+// A round with only builtin and TC39 decorators (no macro functions): runs without invoking
+// the macro checker.
+/** @throws {CompileError | Error} */
+function applyBuiltinsAndTc39(
+  compilation: Mut<Compilation>,
+  loaded: Mut<Loaded>,
+  sites: Ref<Site[]>,
+  prepared: Ref<NodeMap<Expr, Prepared>>,
+): void {
+  for (let k = sites.length; k > 0; k--) {
+    const site: Ref<Site> = sites[k - 1]!;
+    let count: usize = 1;
+    for (;;) {
+      const at = nextPrepared(
+        loaded.modules[site.module]!.statements,
+        site.index,
+        count,
+        prepared,
+      );
+      if (at < 0) break;
+      const s: Ref<Stmt> =
+        loaded.modules[site.module]!.statements[site.index + (at as usize)]!;
+      const pending = pendingOf(declOf(s));
+      const ready = prepared.get(pending.decorator);
+      if (ready === undefined) break;
+      let out: Stmt[] = ready.builtin
+        ? derived(
+            compilation,
+            declOf(s),
+            s.kind === "export",
+            pending,
+            loaded.modules[site.module]!.statements,
+          )
+        : applyTc39(
+            compilation,
+            declOf(s),
+            s.kind === "export",
+            pending.where,
+            pending.index,
+            ready.tc39!,
+          );
+      count = count + out.length - 1;
+      placeExpansion(
+        compilation,
+        loaded,
+        site.module,
+        (site.index as i64) + at,
+        out,
+      );
+    }
+  }
+}
 
 // The checked macro code, as the host comptime runs the macros in: every function in it is
 // checked already.

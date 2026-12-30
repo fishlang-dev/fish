@@ -4704,6 +4704,30 @@ export const ENGLISH: Record<string, string> = {
     "a macro took away what these decorators were waiting to apply to",
   "macros.methodParamGaveNone":
     "a macro on a method's parameter gives the class back, changed as it likes, but '{0}' gave none",
+  "decorators.notCallable":
+    "'{0}' isn't a callable decorator function; a TC39 decorator is a plain '(value, context) => ...' function or a factory returning one",
+  "decorators.dynamic":
+    "a decorator expression must resolve to a compile-time function or macro; dynamic runtime decorator expressions aren't supported",
+  "decorators.target":
+    "'{0}' is a TC39 decorator function, which applies to classes, methods, getters, setters, and fields; use a 'macro function' to decorate other declarations",
+  "decorators.memberTarget":
+    "TC39 decorator '{0}' can't decorate a class '{1}'; apply it to a method, getter, setter, or field",
+  "decorators.noBody":
+    "TC39 decorator '{0}' needs a method body to wrap; abstract or overload signatures can't be decorated",
+  "decorators.factoryArgs":
+    "decorator factory '{0}' expects at least {1} argument(s), got {2}",
+  "decorators.factoryReturn":
+    "decorator factory '{0}' must return a decorator function '(value, context) => ...'",
+  "decorators.signature":
+    "TC39 decorator '{0}' requires {1} parameters, but a standard decorator receives at most 2: '(value, context)'",
+  "decorators.reflection":
+    "TC39 decorator uses '{0}', which requires runtime reflection; Fish runs decorators at compile time without runtime reflection",
+  "decorators.methodReturn":
+    "method decorator '{0}' must return a wrapper function, the original value, or undefined",
+  "decorators.fieldReturn":
+    "field decorator '{0}' must return an initializer function '(initialValue) => ...' or undefined",
+  "decorators.classReturn":
+    "class decorator '{0}' must return a class extending the decorated class, the original class, or undefined",
   "quote.count":
     "a quote holds one expression, statement or declaration, not {0}",
   "quote.fieldHolds": "internal error: an Ast field of type '{0}' holds a {1}",
