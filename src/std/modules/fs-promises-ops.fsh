@@ -364,14 +364,14 @@ export async function stat(
   path: string,
   _options: StatOptions = {},
 ): Promise<Stats> throws IoError {
-  return await spawnBlocking(() => pathStats(path, false));
+  return await spawnBlocking(() => pathStats(path, true, true)!);
 }
 
 export async function lstat(
   path: string,
   _options: StatOptions = {},
 ): Promise<Stats> throws IoError {
-  return await spawnBlocking(() => pathStats(path, true));
+  return await spawnBlocking(() => pathStats(path, false, true)!);
 }
 
 export async function unlink(path: string): Promise<void> throws IoError {
