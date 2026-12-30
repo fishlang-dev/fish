@@ -1136,7 +1136,13 @@ export class Expecting<C extends Context> {
           if (chooses(e.left)) this.ctx.expect(e.left, t);
           if (chooses(e.right)) this.ctx.expect(e.right, t);
         }
-      } else if (SHEDDING.has(kindOf(this.typing(), lent) ?? ""))
+      } else if (
+        SHEDDING.has(kindOf(this.typing(), lent) ?? "") ||
+        (e.kind === "conditional" &&
+          typeof lent !== "string" &&
+          this.typing().kindOf(lent) === "dyn" &&
+          this.typing().callableOf.has(this.typing().rec(lent as DynType).of))
+      )
         this.ctx.exprsState.wanted.setId(e.id, t);
     }
     if (box === undefined && chooses(e)) {

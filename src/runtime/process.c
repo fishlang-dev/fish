@@ -759,6 +759,15 @@ static void fsh_stdin_drop(size_t n) {
   fsh_stdin_start += n;
   fsh_stdin_taken += (int64_t)n;
   if (n > 0) fsh_stdin_scanned = 0;
+  if (fsh_stdin_start == fsh_stdin_len && !fsh_stdin_reading) {
+    fsh_stdin_start = 0;
+    fsh_stdin_len = 0;
+    if (fsh_stdin_cap > 65536) {
+      free(fsh_stdin_buf);
+      fsh_stdin_buf = NULL;
+      fsh_stdin_cap = 0;
+    }
+  }
 }
 
 // The next line's length with its newline, with whole 1 everything left, and with whole 2 what

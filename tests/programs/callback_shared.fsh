@@ -285,3 +285,14 @@ function main() {
   const word = "ab";
   console.log(only(2, (x) => (word.length as i64) === x));
 }
+// case: callback_shared_captured_by_nested_closure
+// expect: 11 13
+function wrap(n: i64, f: (x: i64) => i64): i64 {
+  const run = () => f(n);
+  return run();
+}
+function main() {
+  const k = 10;
+  const s = "a".repeat(3);
+  console.log(wrap(1, (x) => x + k), wrap(10, (x) => x + (s.length as i64)));
+}

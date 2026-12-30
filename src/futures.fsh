@@ -1520,7 +1520,7 @@ export class Futures<H extends CodegenHost> {
         leaf.method,
       )
     ) {
-      const line5 = `call void @fsh_rt_socket_leave(ptr ${load(this.host, 1, "ptr")[1]}, ptr %cx, i32 ${sending(leaf.method)})`;
+      const line5 = `call void @fsh_rt_socket_leave(ptr ${load(this.host, 1, "ptr")[1]}, ptr %cx, ptr ${at}, i32 ${sending(leaf.method)})`;
       this.host.emit(line5);
     } else if (leaf?.method === "next") {
       const instance = this.host.generatorOf.get(leaf.of as GeneratorType)!;
@@ -1903,7 +1903,7 @@ export class Futures<H extends CodegenHost> {
           this.host.emit(`call void @fsh_rt_sleep_cancel(ptr %cx, ptr ${at})`);
         if (socket)
           this.host.emit(
-            `call void @fsh_rt_socket_leave(ptr ${handle}, ptr %cx, i32 ${sending(leaf.method)})`,
+            `call void @fsh_rt_socket_leave(ptr ${handle}, ptr %cx, ptr ${at}, i32 ${sending(leaf.method)})`,
           );
         this.host.emit(
           `call void @fsh_rt_signal_leave(ptr ${sig}, ptr ${flag}, ptr %cx)`,
@@ -1978,13 +1978,13 @@ export class Futures<H extends CodegenHost> {
           const [maxAt, max] = this.host.taskField(inner, at, 2);
           this.host.emit(`${max} = load i64, ptr ${maxAt}`);
           this.host.emit(
-            `${outcome} = call i32 @fsh_rt_tcp_read(ptr ${handle}, i64 ${max}, ptr %cx, ptr ${made}, ptr ${reason})`,
+            `${outcome} = call i32 @fsh_rt_tcp_read(ptr ${handle}, i64 ${max}, ptr %cx, ptr ${at}, ptr ${made}, ptr ${reason})`,
           );
         } else if (leaf.method === "write") {
           const [bytesAt] = this.host.taskField(inner, at, 2);
           const [writtenAt] = this.host.taskField(inner, at, 3);
           this.host.emit(
-            `${outcome} = call i32 @fsh_rt_tcp_write(ptr ${handle}, ptr ${bytesAt}, ptr ${writtenAt}, ptr %cx, ptr ${reason})`,
+            `${outcome} = call i32 @fsh_rt_tcp_write(ptr ${handle}, ptr ${bytesAt}, ptr ${writtenAt}, ptr %cx, ptr ${at}, ptr ${reason})`,
           );
         } else {
           const first = leaf.method === "bind" ? 1 : 2;

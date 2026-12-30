@@ -3645,6 +3645,51 @@ export class Expressions<C extends Context> implements Union<C> {
       otherwise = this.coercion().copiedOut(e.else, otherwise);
     }
     if (then === otherwise) return then;
+    if (
+      wanted !== undefined &&
+      isDyn(this.typing(), wanted) &&
+      this.typing().callableOf.has(this.typing().rec(wanted).of)
+    ) {
+      const fitsBranch = (b: Type): boolean =>
+        b === wanted ||
+        kindOf(this.typing(), b) === "closure" ||
+        this.coercion().relaying(b, wanted);
+      if (fitsBranch(then) && fitsBranch(otherwise)) {
+        this.coerceAs(e.then, then, wanted, "expr.typeNotAssignable", []);
+        this.coerceAs(e.else, otherwise, wanted, "expr.typeNotAssignable", []);
+        return wanted;
+      }
+    }
+    if (
+      isDyn(this.typing(), otherwise) &&
+      this.typing().callableOf.has(this.typing().rec(otherwise).of) &&
+      (this.coercion().relaying(then, otherwise) ||
+        (kindOf(this.typing(), then) === "closure" &&
+          this.ctx
+            .tables()
+            .typing.fits(
+              then,
+              this.typing().callableOf.get(this.typing().rec(otherwise).of)!,
+            )))
+    ) {
+      this.coerceAs(e.then, then, otherwise, "expr.typeNotAssignable", []);
+      return otherwise;
+    }
+    if (
+      isDyn(this.typing(), then) &&
+      this.typing().callableOf.has(this.typing().rec(then).of) &&
+      (this.coercion().relaying(otherwise, then) ||
+        (kindOf(this.typing(), otherwise) === "closure" &&
+          this.ctx
+            .tables()
+            .typing.fits(
+              otherwise,
+              this.typing().callableOf.get(this.typing().rec(then).of)!,
+            )))
+    ) {
+      this.coerceAs(e.else, otherwise, then, "expr.typeNotAssignable", []);
+      return then;
+    }
     if (this.operations().meetsApart(e, then, otherwise))
       return bothSides<C, Expressions<C>>(this, e, then, otherwise);
     // A tuple of literals, as `as const` writes one, beside a tuple it fits is that tuple, since a
@@ -4718,8 +4763,13 @@ export class Expressions<C extends Context> implements Union<C> {
       return;
     }
     // A reference gives its value where one is wanted only by copying it: nothing moves out of
-    // a borrow.
-    if (isRefType(this.typing(), type) && tk !== "ref" && lent === undefined) {
+    // a borrow. When the target union already accepts the reference as a member, keep it as one.
+    if (
+      isRefType(this.typing(), type) &&
+      tk !== "ref" &&
+      lent === undefined &&
+      !(tk === "union" && this.ctx.tables().typing.fits(type, to))
+    ) {
       const target = this.typing().rec(type).to;
       if (
         !this.typing().isCopy(target) &&
@@ -4769,7 +4819,11 @@ export class Expressions<C extends Context> implements Union<C> {
       e.kind === "object" &&
       isObjectType(this.typing(), to) &&
       (this.typing().holdsRef(to) ||
-        (this.typing().readsOthers && !this.ctx.tables().typing.fits(type, to)))
+        (this.typing().readsOthers &&
+          !this.ctx.tables().typing.fits(type, to)) ||
+        (isObjectType(this.typing(), type) &&
+          !this.ctx.tables().typing.fits(type, to) &&
+          this.coercion().hasRelayingField(type, to)))
     )
       type = this.coercion().lendFields(e, to, message);
     const checking = this.ctx.checking();

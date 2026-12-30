@@ -3105,6 +3105,71 @@ export class Interop<C extends Context> {
       : "router failed";
   }
 
+  // Whether an expression is manifestly a string value (string literal, template literal, or `+`
+  // with one).
+  private isStringExpr(e: Ref<Expr>): boolean {
+    if (e.kind === "string" || e.kind === "template") return true;
+    if (e.kind === "binary" && e.op === "+")
+      return this.isStringExpr(e.left) || this.isStringExpr(e.right);
+    return false;
+  }
+
+  // Synthesizes a return type node when an unannotated route handler arrow returns a string
+  // expression, so it is wrapped as a string response instead of being stamped as Response.
+  private inferredStringReturn(
+    this: Mut<this>,
+    handler: Ref<Extract<Expr, { kind: "arrow" }>>,
+  ): TypeNode | undefined {
+    let returnsString = false;
+    if (!Array.isArray(handler.body)) {
+      returnsString = this.isStringExpr(handler.body);
+    } else {
+      const root = handler.id;
+      let sawReturn = false;
+      let allString = true;
+      walkWhile({ of: "expr", node: handler }, (n) => {
+        if (
+          n.of === "expr" &&
+          (n.node.kind === "arrow" ||
+            n.node.kind === "function" ||
+            n.node.kind === "class") &&
+          n.node.id !== root
+        )
+          return false;
+        if (
+          n.of === "stmt" &&
+          (n.node.kind === "function" || n.node.kind === "class")
+        )
+          return false;
+        if (n.of === "stmt" && n.node.kind === "return") {
+          sawReturn = true;
+          if (n.node.value === undefined || !this.isStringExpr(n.node.value!))
+            allString = false;
+        }
+        return true;
+      });
+      returnsString = sawReturn && allString;
+    }
+    if (!returnsString) return undefined;
+    const strNode: TypeNode = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "ref",
+      name: "string",
+      args: [],
+      start: handler.start,
+      end: handler.end,
+    };
+    if (!handler.async) return strNode;
+    return {
+      id: nextId(this.ctx.tables().ids),
+      kind: "ref",
+      name: "Promise",
+      args: [strNode],
+      start: handler.start,
+      end: handler.end,
+    };
+  }
+
   // What a route's handler says, for an arrow written in place or a function named there, or
   // undefined for one that says nothing a wrapper is needed for. `skip` is how many parameters
   // come before the body's when they are written with no type: the request, then the state.
@@ -3119,7 +3184,7 @@ export class Interop<C extends Context> {
       if (handler.typeParams.length > 0) return undefined;
       const returns =
         handler.returnType === undefined
-          ? undefined
+          ? this.inferredStringReturn(handler)
           : cloneTypeNode(handler.returnType);
       return this.handlerTypes(
         handler.params,

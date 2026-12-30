@@ -1798,28 +1798,28 @@ export class StdCalls<H extends CodegenHost> {
     // body's code, and leaves dropping it to the caller.
     const share = this.host.shares.get(target);
     let lent: { slot: string; type: Type }[] = [];
-    for (const k of share?.at ?? new Set<usize>()) {
-      const a: Ref<Expr> = e.args[k]!;
-      if (this.host.pairOf(a) !== undefined) {
-        values[k] = values[k]!.replace(/^.*? (%\S+)$/, `${PAIR} $1`);
-        continue;
+    if (share !== undefined)
+      for (const [k, code] of share.code) {
+        const a: Ref<Expr> = e.args[k]!;
+        if (this.host.pairOf(a) !== undefined) {
+          values[k] = values[k]!.replace(/^.*? (%\S+)$/, `${PAIR} $1`);
+          continue;
+        }
+        const type = this.host.valueType(a);
+        const v = values[k]!.slice((this.host.llvm(type).length + 1) as i64);
+        const slot = this.host.alloca(this.host.llvm(type));
+        this.host.emit(`store ${this.host.llvm(type)} ${v}, ptr ${slot}`);
+        const [half, both] = [this.host.temp(), this.host.temp()];
+        this.host.emit(`${half} = insertvalue ${PAIR} undef, ptr ${slot}, 0`);
+        const named =
+          code === undefined
+            ? undefined
+            : this.host.tables.arenas.instanceOf(code).id;
+        const line24 = `${both} = insertvalue ${PAIR} ${half}, ptr ${named === undefined ? "null" : this.host.valueSymbol(named)}, 1`;
+        this.host.emit(line24);
+        values[k] = `${PAIR} ${both}`;
+        lent.push({ slot, type });
       }
-      const type = this.host.valueType(a);
-      const v = values[k]!.slice((this.host.llvm(type).length + 1) as i64);
-      const slot = this.host.alloca(this.host.llvm(type));
-      this.host.emit(`store ${this.host.llvm(type)} ${v}, ptr ${slot}`);
-      const code = share!.code.get(k);
-      const [half, both] = [this.host.temp(), this.host.temp()];
-      this.host.emit(`${half} = insertvalue ${PAIR} undef, ptr ${slot}, 0`);
-      const named =
-        code === undefined
-          ? undefined
-          : this.host.tables.arenas.instanceOf(code).id;
-      const line24 = `${both} = insertvalue ${PAIR} ${half}, ptr ${named === undefined ? "null" : this.host.valueSymbol(named)}, 1`;
-      this.host.emit(line24);
-      values[k] = `${PAIR} ${both}`;
-      lent.push({ slot, type });
-    }
     const leftovers =
       mine.length === 0 && lent.length === 0
         ? undefined
@@ -2720,9 +2720,10 @@ export class StdCalls<H extends CodegenHost> {
     const share = this.host.shares.get(i);
     if (share === undefined) return "";
     const code = [...share.code]
+      .toSorted(([a], [b]) => (a as i64) - (b as i64))
       .map(([k, v]) => `${k}=${v === undefined ? "" : `${v}`}`)
       .join(",");
-    return `${share.template} ${[...share.at].toSorted((a, b) => (a as i64) - (b as i64)).join(",")} ${code}`;
+    return `${share.template} ${code}`;
   }
 
   // The instance a closure is written in, through every closure around it.

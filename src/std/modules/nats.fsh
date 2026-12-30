@@ -933,7 +933,7 @@ async function dispatch(
       });
       if (waiter !== null) {
         for (const c of waiter.ending) c.close();
-        await waiter.pong.send(true);
+        waiter.pong.trySend(true);
       }
       continue;
     }
@@ -979,7 +979,7 @@ async function dispatch(
     if (sid === state.inboxSid.load()) {
       const token = msg.subject.slice((state.prefix.length as i64) + 1);
       const answer = taken(state, token);
-      if (answer !== null) await answer.send(msg);
+      if (answer !== null) answer.trySend(msg);
       continue;
     }
     const to = state.subs.update((s): Delivery | null => {
@@ -997,9 +997,9 @@ async function dispatch(
       return null;
     });
     if (to === null) continue;
-    // ponytail: a full subscription stalls the reader, and with it every other subscription; a
-    // per-subscription limit that drops and reports would keep the others going.
-    await to.inbox.send(msg);
+    // Drop messages when a slow subscription's queue is full so it cannot stall the reader,
+    // other subscriptions, PING/PONG, or unsubscribe on the same connection.
+    to.inbox.trySend(msg);
     // A subscription that reached its max ends after its last message; one unsubscribed ends at
     // its PING's PONG instead.
     if (to.last) to.inbox.close();

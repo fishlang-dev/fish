@@ -1,4 +1,5 @@
 import type { Declarations, Tables } from "./compilation.fsh";
+import { fileIndexAt, writtenAt, type SourceFile } from "./program.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import { holdsNull } from "./defaults.fsh";
@@ -341,7 +342,10 @@ type Waiting = {
 // a type read inside one member while the group is still being made meets placeholders for the
 // others, so the group is always entered at one fixed member, the one declared first, and its
 // types don't depend on which alias a program reads first.
-function aliasRoots(aliases: Ref<Map<string, TypeAlias>>): Map<string, string> {
+function aliasRoots(
+  aliases: Ref<Map<string, TypeAlias>>,
+  files: Ref<SourceFile[]>,
+): Map<string, string> {
   let names: string[] = [];
   for (const n of aliases.keys()) names.push(n);
   let edges = new Map<string, string[]>();
@@ -381,13 +385,30 @@ function aliasRoots(aliases: Ref<Map<string, TypeAlias>>): Map<string, string> {
     let group: string[] = [n];
     for (const m of reached) if (m !== n && reach.get(m)!.has(n)) group.push(m);
     let root = n;
-    for (const m of group)
-      if (aliases.get(m)!.start < aliases.get(root)!.start) root = m;
-    // The compiler's own AST, where `Expr`, `Stmt` and `TypeNode` name one another, starts at `Expr`.
+    let rootIdx = fileIndexAt(files, aliases.get(root)!.start);
+    let rootPath = rootIdx < 0 ? "" : files[rootIdx as usize]!.file;
+    let rootOffset =
+      rootIdx < 0
+        ? aliases.get(root)!.start
+        : writtenAt(files, aliases.get(root)!.start) -
+          files[rootIdx as usize]!.base;
     for (const m of group) {
-      const suffix =
-        m === "Expr" ? "" : m.startsWith("Expr-fsh") ? m.slice(4) : undefined;
-      if (suffix !== undefined && group.includes(`Stmt${suffix}`)) root = m;
+      const mStart = aliases.get(m)!.start;
+      const mIdx = fileIndexAt(files, mStart);
+      const mPath = mIdx < 0 ? "" : files[mIdx as usize]!.file;
+      const mOffset =
+        mIdx < 0
+          ? mStart
+          : writtenAt(files, mStart) - files[mIdx as usize]!.base;
+      if (
+        mPath < rootPath ||
+        (mPath === rootPath && mOffset < rootOffset) ||
+        (mPath === rootPath && mOffset === rootOffset && m < root)
+      ) {
+        root = m;
+        rootPath = mPath;
+        rootOffset = mOffset;
+      }
     }
     if (root !== n) roots.set(n, root);
   }
@@ -2667,11 +2688,27 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         combos = next;
       }
       let members: Type[] = [];
-      for (const c of combos) {
-        let acc = c[0]!;
-        for (let k: usize = 1; k < c.length; k++)
-          acc = merged(this.host.tables.typing, acc, c[k]!, from, to);
+      let skipped: usize | undefined = undefined;
+      for (let ci: usize = 0; ci < combos.length; ci++) {
+        if (comboDisjoint(this.host.tables.typing, combos[ci]!)) {
+          if (skipped === undefined) skipped = ci;
+          continue;
+        }
+        let acc = combos[ci]![0]!;
+        for (let k: usize = 1; k < combos[ci]!.length; k++)
+          acc = merged(this.host.tables.typing, acc, combos[ci]![k]!, from, to);
         members.push(acc);
+      }
+      if (members.length === 0 && skipped !== undefined) {
+        let acc = combos[skipped]![0]!;
+        for (let k: usize = 1; k < combos[skipped]!.length; k++)
+          acc = merged(
+            this.host.tables.typing,
+            acc,
+            combos[skipped]![k]!,
+            from,
+            to,
+          );
       }
       return this.host.tables.typing.unionType(members);
     }
@@ -3456,6 +3493,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (!this.host.resolverState.aliasRootsMade) {
         this.host.resolverState.aliasRoots = aliasRoots(
           this.host.decls.aliases,
+          this.host.tables.files,
         );
         this.host.resolverState.aliasRootsMade = true;
         for (const rooted of this.host.resolverState.aliasRoots.values())
@@ -4506,6 +4544,60 @@ function merged(
     fields[i] = field;
   }
   return typing.objectType(fields, true);
+}
+
+// Whether a distributed intersection combination has two sides whose shared literal discriminant
+// property is disjoint, making that combination impossible.
+function comboDisjoint(typing: Ref<Typing>, combo: Ref<ObjectType[]>): boolean {
+  for (let i: usize = 0; i < combo.length; i++) {
+    for (let j: usize = i + 1; j < combo.length; j++) {
+      if (disjointLiterals(typing, combo[i]!, combo[j]!)) return true;
+    }
+  }
+  return false;
+}
+
+function disjointLiterals(
+  typing: Ref<Typing>,
+  a: ObjectType,
+  b: ObjectType,
+): boolean {
+  const ra = typing.recRef(a);
+  const rb = typing.recRef(b);
+  if (ra.kind !== "object" || rb.kind !== "object") return false;
+  for (const fa of ra.fields) {
+    const la = literalParts(typing, fa.type);
+    if (la === undefined) continue;
+    for (const fb of rb.fields) {
+      if (fb.name !== fa.name) continue;
+      const lb = literalParts(typing, fb.type);
+      if (lb === undefined) continue;
+      let shared = false;
+      for (const x of la)
+        if (lb.includes(x)) {
+          shared = true;
+          break;
+        }
+      if (!shared) return true;
+    }
+  }
+  return false;
+}
+
+function literalParts(typing: Ref<Typing>, t: Type): Type[] | undefined {
+  if (typeof t === "string") return undefined;
+  const r = typing.recRef(t);
+  if (r.kind === "literal") return [t];
+  if (r.kind === "union" && r.members.length > 0) {
+    let parts: Type[] = [];
+    for (const m of r.members) {
+      if (typeof m === "string" || typing.kindOf(m) !== "literal")
+        return undefined;
+      parts.push(m);
+    }
+    return parts;
+  }
+  return undefined;
 }
 
 // A type, when it is an object type.

@@ -1537,7 +1537,6 @@ export const rustGiven = (
 // address and code, and the closure body each of this instance's calls of them runs.
 export type Share = {
   template: InstanceId;
-  at: Set<usize>;
   code: Map<usize, InstanceId | undefined>;
 };
 
