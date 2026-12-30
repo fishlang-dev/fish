@@ -1274,7 +1274,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       type = this.host.tables.typing.unionType([member, "null"]);
     } else type = this.resolveType(p.type!);
     const r = this.recOf(type);
-    if (p.rest && r?.kind !== "array")
+    if (p.rest && !isRestParamType(this.host.tables.typing, type))
       throw catalogued(
         "E0408",
         "resolve.restParamArray",
@@ -1586,6 +1586,11 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       for (const p of t.params) names.push(signatureName(p));
       let params: Type[] = [];
       for (const p of t.params) params.push(this.callbackParam(p));
+      const expanded = this.host.tables.typing.expandFunctionRest(
+        names,
+        params,
+        rest,
+      );
       const thrown = this.thrownBy(t);
       // An async function's error comes at the `await`, with its future, not from the call: the
       // Promise it gives carries it.
@@ -1597,19 +1602,19 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const fn =
         promise !== undefined
           ? this.host.tables.typing.functionType(
-              names,
-              params,
+              expanded.names,
+              expanded.params,
               promise,
               undefined,
-              rest,
+              expanded.rest,
               t.construct,
             )
           : this.host.tables.typing.functionType(
-              names,
-              params,
+              expanded.names,
+              expanded.params,
               returns,
               thrown,
-              rest,
+              expanded.rest,
               t.construct,
             );
       return fn;
@@ -1636,16 +1641,117 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       return this.array(element, t);
     }
     if (t.kind === "tuple") {
+      let flat: FlatTupleItem[] = [];
+      let deferred: ParamType | undefined = undefined;
+      for (let k: usize = 0; k < t.elements.length; k++) {
+        const e: Ref<TupleElement> = t.elements[k]!;
+        if (!e.rest) {
+          const element = this.resolveType(e.type);
+          const held = storable(this.host.tables.typing, element, e);
+          flat.push({
+            kind: "elem",
+            type: e.optional
+              ? this.host.tables.typing.unionType([held, "null"])
+              : held,
+            optional: e.optional,
+            start: e.start,
+            end: e.end,
+          });
+          continue;
+        }
+        const many = this.resolveType(e.type);
+        const mr = this.recOf(many);
+        if (
+          mr?.kind === "param" &&
+          (mr.concrete === undefined || mr.within === true)
+        ) {
+          if (this.host.resolverState.deferring > 0) {
+            if (deferred === undefined) deferred = many as ParamType;
+            continue;
+          }
+          throw catalogued(
+            "E0114",
+            "typefns.typeParamNotYet",
+            ["tuple spread", mr.name],
+            e.start,
+            e.end,
+          );
+        }
+        const lowered = this.host.tables.typing.lower(many);
+        if (this.host.tables.typing.isTuple(lowered)) {
+          const xt = lowered as ObjectType;
+          const xr = this.host.tables.typing.rec(xt);
+          const xElems = this.host.tables.typing.elementsOf(xt);
+          const xReq = xr.required ?? xElems.length;
+          for (let j: usize = 0; j < xElems.length; j++) {
+            flat.push({
+              kind: "elem",
+              type: xElems[j]!,
+              optional: j >= xReq,
+              start: e.start,
+              end: e.end,
+            });
+          }
+          if (xr.rest !== undefined) {
+            flat.push({
+              kind: "rest",
+              element: xr.rest,
+              start: e.start,
+              end: e.end,
+            });
+          }
+          for (const tailElem of this.host.tables.typing.tailOf(xt)) {
+            flat.push({
+              kind: "elem",
+              type: tailElem,
+              optional: false,
+              start: e.start,
+              end: e.end,
+            });
+          }
+          continue;
+        }
+        const m = this.recOf(lowered);
+        if (m?.kind === "array") {
+          flat.push({
+            kind: "rest",
+            element: m.element,
+            start: e.start,
+            end: e.end,
+          });
+          continue;
+        }
+        if (m?.kind === "ref" && !m.mutable) {
+          const inner = this.recOf(m.to);
+          if (inner?.kind === "array") {
+            flat.push({
+              kind: "rest",
+              element: inner.element,
+              start: e.start,
+              end: e.end,
+            });
+            continue;
+          }
+        }
+        throw catalogued(
+          "E0117",
+          "resolve.tupleRestArray",
+          [this.host.tables.typing.show(many)],
+          e.start,
+          e.end,
+        );
+      }
+      if (deferred !== undefined) return deferred;
       let rest: usize | undefined = undefined;
-      for (let k: usize = 0; k < t.elements.length; k++)
-        if (rest === undefined && t.elements[k]!.rest) rest = k;
+      for (let k: usize = 0; k < flat.length; k++)
+        if (rest === undefined && flat[k]!.kind === "rest") rest = k;
       for (
-        let k: usize = (rest ?? t.elements.length) + 1;
-        k < t.elements.length;
+        let k: usize = (rest ?? flat.length) + 1;
+        k < flat.length;
         k++
       ) {
-        const late: Ref<TupleElement> = t.elements[k]!;
-        if (late.rest)
+        const late: Ref<FlatTupleItem> = flat[k]!;
+        if (late.kind === "rest")
           throw catalogued(
             "E0117",
             "resolve.tupleTwoRests",
@@ -1662,14 +1768,17 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
             late.end,
           );
       }
-      const fixed: usize = rest === undefined ? t.elements.length : rest;
+      const fixed: usize = rest === undefined ? flat.length : rest;
       let required: usize | undefined = undefined;
-      for (let k: usize = 0; k < fixed; k++)
-        if (required === undefined && t.elements[k]!.optional) required = k;
+      for (let k: usize = 0; k < fixed; k++) {
+        const item: Ref<FlatTupleItem> = flat[k]!;
+        if (required === undefined && item.kind === "elem" && item.optional)
+          required = k;
+      }
       if (required !== undefined) {
         for (let k: usize = required; k < fixed; k++) {
-          const late: Ref<TupleElement> = t.elements[k]!;
-          if (!late.optional)
+          const late: Ref<FlatTupleItem> = flat[k]!;
+          if (late.kind === "elem" && !late.optional)
             throw catalogued(
               "E0117",
               "resolve.tupleRequiredAfterOptional",
@@ -1679,45 +1788,32 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
             );
         }
       }
-      if (rest !== undefined && required !== undefined)
-        throw unsupported(
-          "unsupported.tupleTypesWithBothOptionalAnd",
-          t.elements[rest]!,
-        );
-      const many =
-        rest === undefined
-          ? undefined
-          : this.resolveType(t.elements[rest]!.type);
-      const m = this.recOf(many);
-      if (many !== undefined && m?.kind !== "array")
-        throw catalogued(
-          "E0117",
-          "resolve.tupleRestArray",
-          [this.host.tables.typing.show(many)],
-          t.elements[rest!]!.start,
-          t.elements[rest!]!.end,
-        );
-      const restOf = m?.kind === "array" ? m.element : undefined;
+      if (rest !== undefined && required !== undefined) {
+        const at: Ref<FlatTupleItem> = flat[rest]!;
+        throw unsupported("unsupported.tupleTypesWithBothOptionalAnd", {
+          start: at.start,
+          end: at.end,
+        });
+      }
+      let restOf: Type | undefined = undefined;
+      if (rest !== undefined) {
+        const restItem: Ref<FlatTupleItem> = flat[rest]!;
+        if (restItem.kind === "rest") restOf = restItem.element;
+      }
       let elements: Type[] = [];
       for (let k: usize = 0; k < fixed; k++) {
-        const e: Ref<TupleElement> = t.elements[k]!;
-        const element = this.resolveType(e.type);
-        const held = storable(this.host.tables.typing, element, e);
-        elements.push(
-          e.optional ? this.host.tables.typing.unionType([held, "null"]) : held,
-        );
+        const item: Ref<FlatTupleItem> = flat[k]!;
+        if (item.kind === "elem") elements.push(item.type);
       }
       // The elements after a rest, as in `[A, ...B[], C]`, are counted from the end.
       let tail: Type[] = [];
       for (
-        let k: usize = (rest ?? t.elements.length) + 1;
-        k < t.elements.length;
+        let k: usize = (rest ?? flat.length) + 1;
+        k < flat.length;
         k++
       ) {
-        const e: Ref<TupleElement> = t.elements[k]!;
-        const element = this.resolveType(e.type);
-        const held = storable(this.host.tables.typing, element, e);
-        tail.push(held);
+        const item: Ref<FlatTupleItem> = flat[k]!;
+        if (item.kind === "elem") tail.push(item.type);
       }
       const count = elements.length;
       return this.host.tables.typing.tupleType(
@@ -5499,8 +5595,42 @@ export interface BoundResolver {
   ): Type;
 }
 
-// A bound naming values rather than members: a primitive, literal, pattern or brand, or a union
-// with no interface or type parameter in it.
+type FlatTupleItem =
+  | {
+      kind: "elem";
+      type: Type;
+      optional: boolean;
+      start: usize;
+      end: usize;
+    }
+  | { kind: "rest"; element: Type; start: usize; end: usize };
+
+// Whether `t` is valid as a rest parameter's type: an array, a tuple, or a type parameter
+// constrained to an array, readonly array, or tuple.
+function isRestParamType(typing: Ref<Typing>, t: Type): boolean {
+  if (typeof t === "string") return false;
+  if (typing.isTuple(t)) return true;
+  const r = typing.rec(t);
+  if (r.kind === "array") return true;
+  if (r.kind === "param") {
+    if (r.concrete !== undefined && r.within !== true)
+      return isRestParamType(typing, r.concrete);
+    if (r.within === true && r.concrete !== undefined) {
+      if (isRestParamType(typing, r.concrete)) return true;
+      const cr = typing.recOf(r.concrete);
+      return (
+        cr?.kind === "ref" &&
+        !cr.mutable &&
+        typing.recOf(cr.to)?.kind === "array"
+      );
+    }
+    if (r.bound !== undefined) return typing.isTuple(r.bound);
+  }
+  return false;
+}
+
+// A bound naming values rather than members: a primitive, literal, pattern or brand, an array or
+// readonly array (for variadic tuple constraints), or a union with no interface or type parameter in it.
 function valueBound(typing: Ref<Typing>, t: Type): boolean {
   if (typeof t === "string") return t !== "void" && t !== "never";
   const r = typing.rec(t);
@@ -5512,6 +5642,9 @@ function valueBound(typing: Ref<Typing>, t: Type): boolean {
     }
     return true;
   }
+  if (r.kind === "array") return true;
+  if (r.kind === "ref" && !r.mutable && typing.recOf(r.to)?.kind === "array")
+    return true;
   return r.kind === "literal" || r.kind === "pattern" || r.kind === "brand";
 }
 

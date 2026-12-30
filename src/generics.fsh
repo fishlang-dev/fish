@@ -505,6 +505,17 @@ export function typeParamsOf(f: Ref<Body>): TypeParam[] {
   return out;
 }
 
+function isArrayNode(n: Ref<TypeNode>): boolean {
+  if (n.kind === "array") return true;
+  if (n.kind === "operator" && n.op === "readonly")
+    return isArrayNode(n.type);
+  return (
+    n.kind === "ref" &&
+    (n.name === "Array" || n.name === "ReadonlyArray") &&
+    n.args.length === 1
+  );
+}
+
 // Binds the type parameters a function type names against a callable's parameters, return type,
 // and error type (from its `throws` or the future/Promise it returns, inferring `never` for a
 // non-throwing async callable).
@@ -521,8 +532,16 @@ function inferCallable(
   names: Ref<Set<string>>,
   bindings: Mut<Map<string, Type>>,
   at: Ref<Span>,
+  argRest = false,
 ): void {
-  for (let i: usize = 0; i < nodeParams.length && i < params.length; i++) {
+  const hasRest =
+    nodeParams.length > 0 && nodeParams[nodeParams.length - 1]!.rest;
+  const variadicRest =
+    hasRest &&
+    nodeParams[nodeParams.length - 1]!.type !== undefined &&
+    !isArrayNode(nodeParams[nodeParams.length - 1]!.type!);
+  const fixed: usize = variadicRest ? nodeParams.length - 1 : nodeParams.length;
+  for (let i: usize = 0; i < fixed && i < params.length; i++) {
     if (nodeParams[i]!.type !== undefined)
       infer(
         tables,
@@ -533,6 +552,27 @@ function inferCallable(
         bindings,
         at,
       );
+  }
+  if (variadicRest && fixed <= params.length) {
+    let restTuple: ObjectType;
+    if (argRest && params.length > fixed) {
+      const lastArg = tables.typing.recOf(params[params.length - 1]!);
+      const restElem = lastArg?.kind === "array" ? lastArg.element : undefined;
+      const head = params.slice(fixed as i64, -1);
+      const headLen = head.length;
+      restTuple = tables.typing.tupleType(head, headLen, restElem);
+    } else {
+      restTuple = tables.typing.tupleType(params.slice(fixed as i64));
+    }
+    infer(
+      tables,
+      declared,
+      nodeParams[nodeParams.length - 1]!.type!,
+      restTuple,
+      names,
+      bindings,
+      at,
+    );
   }
   infer(tables, declared, nodeReturns, returns, names, bindings, at);
   let thrown = thrownIn;
@@ -747,6 +787,7 @@ export function infer(
         names,
         bindings,
         at,
+        a.rest === true,
       );
       return;
     }
@@ -763,6 +804,7 @@ export function infer(
         names,
         bindings,
         at,
+        a.rest === true,
       );
       return;
     }
@@ -780,6 +822,7 @@ export function infer(
         names,
         bindings,
         at,
+        fn.rest === true,
       );
       return;
     }
@@ -994,16 +1037,125 @@ export function infer(
     return;
   }
   // `[A, B]` against a tuple of its length matches element by element.
-  // An optional element matches what it holds when there, and a rest element the tuple's array.
+  // An optional element matches what it holds when there, and a rest element the tuple's array
+  // or, for a variadic tuple spread `[...T, U]`, the corresponding slice of the tuple.
   if (node.kind === "tuple" && tables.typing.isTuple(arg)) {
     let fixed: usize = 0;
+    let restCount: usize = 0;
     let restAt: usize | undefined = undefined;
     for (let i: usize = 0; i < node.elements.length; i++) {
       if (!node.elements[i]!.rest) fixed++;
-      else if (restAt === undefined) restAt = i;
+      else {
+        restCount++;
+        if (restAt === undefined) restAt = i;
+      }
     }
     const elements = tables.typing.elementsOf(arg as ObjectType);
     const tupleRest = tables.typing.rec(arg as ObjectType).rest;
+    const tail = tables.typing.tailOf(arg as ObjectType);
+    if (
+      restCount === 1 &&
+      restAt !== undefined &&
+      !isArrayNode(node.elements[restAt]!.type)
+    ) {
+      const lead = restAt;
+      const trail = node.elements.length - 1 - restAt;
+      if (
+        tupleRest === undefined &&
+        tail.length === 0 &&
+        elements.length >= lead + trail
+      ) {
+        for (let i: usize = 0; i < lead; i++) {
+          const e = elements[i]!;
+          if (node.elements[i]!.optional && e === "null") continue;
+          const given = node.elements[i]!.optional
+            ? tables.typing.withoutNull(e)
+            : e;
+          infer(
+            tables,
+            declared,
+            node.elements[i]!.type,
+            given,
+            names,
+            bindings,
+            at,
+          );
+        }
+        const midEnd = elements.length - trail;
+        for (let i: usize = 0; i < trail; i++) {
+          infer(
+            tables,
+            declared,
+            node.elements[restAt + 1 + i]!.type,
+            elements[midEnd + i]!,
+            names,
+            bindings,
+            at,
+          );
+        }
+        const middle = elements.slice(lead as i64, midEnd as i64);
+        const midTuple = tables.typing.tupleType(middle);
+        infer(
+          tables,
+          declared,
+          node.elements[restAt]!.type,
+          midTuple,
+          names,
+          bindings,
+          at,
+        );
+        return;
+      }
+      if (
+        tupleRest !== undefined &&
+        elements.length >= lead &&
+        tail.length >= trail
+      ) {
+        for (let i: usize = 0; i < lead; i++) {
+          infer(
+            tables,
+            declared,
+            node.elements[i]!.type,
+            elements[i]!,
+            names,
+            bindings,
+            at,
+          );
+        }
+        const tailMidEnd = tail.length - trail;
+        for (let i: usize = 0; i < trail; i++) {
+          infer(
+            tables,
+            declared,
+            node.elements[restAt + 1 + i]!.type,
+            tail[tailMidEnd + i]!,
+            names,
+            bindings,
+            at,
+          );
+        }
+        const midElems = elements.slice(lead as i64);
+        const midLen = midElems.length;
+        const midTail = tail.slice(0, tailMidEnd as i64);
+        const midTuple = tables.typing.tupleType(
+          midElems,
+          midLen,
+          tupleRest,
+          false,
+          midTail,
+        );
+        infer(
+          tables,
+          declared,
+          node.elements[restAt]!.type,
+          midTuple,
+          names,
+          bindings,
+          at,
+        );
+        return;
+      }
+    }
     if (
       elements.length === fixed &&
       fixed < node.elements.length === (tupleRest !== undefined)
@@ -1127,6 +1279,79 @@ export function substituted(
   return rebuiltTypeNode(copy, rewrites);
 }
 
+// Whether `type` satisfies a non-interface constraint `bound`, allowing tuples to satisfy
+// `E[]`, `readonly E[]`, and rest-tuple bounds such as `[i64, ...unknown[]]`.
+function fitsBound(typing: Mut<Typing>, type: Type, bound: Type): boolean {
+  if (typing.fits(type, bound)) return true;
+  let target = bound;
+  const br = typing.recOf(target);
+  if (br?.kind === "ref" && !br.mutable) {
+    const inner = typing.recOf(br.to);
+    if (inner?.kind === "array") {
+      target = br.to;
+      if (typing.fits(type, target)) return true;
+    }
+  }
+  const tr = typing.recOf(type);
+  const effectiveTarget = typing.recOf(target);
+  if (
+    tr?.kind === "ref" &&
+    !tr.mutable &&
+    effectiveTarget?.kind === "array"
+  ) {
+    const inner = typing.recOf(tr.to);
+    if (inner?.kind === "array")
+      return typing.fits(inner.element, effectiveTarget.element);
+  }
+  if (!typing.isTuple(type)) return false;
+  const tup = type as ObjectType;
+  const tupRec = typing.rec(tup);
+  const elems = typing.elementsOf(tup);
+  const tail = typing.tailOf(tup);
+  if (effectiveTarget?.kind === "array") {
+    const elem = effectiveTarget.element;
+    for (const e of elems) if (!typing.fits(e, elem)) return false;
+    if (tupRec.rest !== undefined && !typing.fits(tupRec.rest, elem))
+      return false;
+    for (const e of tail) if (!typing.fits(e, elem)) return false;
+    return true;
+  }
+  if (typing.isTuple(target)) {
+    const bTup = target as ObjectType;
+    const bRec = typing.rec(bTup);
+    if (bRec.rest === undefined) return false;
+    const bElems = typing.elementsOf(bTup);
+    const bTail = typing.tailOf(bTup);
+    if (tupRec.rest === undefined) {
+      if (elems.length < bElems.length + bTail.length) return false;
+      const req = tupRec.required ?? elems.length;
+      if (req < (bRec.required ?? bElems.length) + bTail.length) return false;
+      for (let i: usize = 0; i < bElems.length; i++)
+        if (!typing.fits(elems[i]!, bElems[i]!)) return false;
+      const tailStart = elems.length - bTail.length;
+      for (let i: usize = bElems.length; i < tailStart; i++)
+        if (!typing.fits(elems[i]!, bRec.rest)) return false;
+      for (let i: usize = 0; i < bTail.length; i++)
+        if (!typing.fits(elems[tailStart + i]!, bTail[i]!)) return false;
+      return true;
+    }
+    if (elems.length < bElems.length || tail.length < bTail.length)
+      return false;
+    for (let i: usize = 0; i < bElems.length; i++)
+      if (!typing.fits(elems[i]!, bElems[i]!)) return false;
+    for (let i: usize = bElems.length; i < elems.length; i++)
+      if (!typing.fits(elems[i]!, bRec.rest)) return false;
+    if (!typing.fits(tupRec.rest, bRec.rest)) return false;
+    const tailKeep = tail.length - bTail.length;
+    for (let i: usize = 0; i < tailKeep; i++)
+      if (!typing.fits(tail[i]!, bRec.rest)) return false;
+    for (let i: usize = 0; i < bTail.length; i++)
+      if (!typing.fits(tail[tailKeep + i]!, bTail[i]!)) return false;
+    return true;
+  }
+  return false;
+}
+
 // A type argument must satisfy its parameter's bound: an interface by shape, an object type
 // by fitting it.
 /** @throws {CompileError} */
@@ -1144,7 +1369,7 @@ export function checkBound(
         start: at.start,
         end: at.end,
       })
-    : members.typing().fits(type, bound)
+    : fitsBound(members.typing(), type, bound)
       ? undefined
       : "";
   if (reason === undefined) return;
@@ -1698,9 +1923,7 @@ export class Instancing<H extends InstancingHost> {
           )
         : t.returns;
     const made = this.host.tables.typing.functionType(
-      written.params.map((p, k) =>
-        p.pattern.kind === "ident" ? p.pattern.name : `p${k}`,
-      ),
+      t.names.slice(),
       t.params,
       returns,
       openError ? undefined : t.throws,

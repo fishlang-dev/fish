@@ -45,7 +45,7 @@ import type {
   Type,
   UnionType,
 } from "./typing.fsh";
-import { typeParamsOf } from "./generics.fsh";
+import { substituted, typeParamsOf } from "./generics.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { isAsyncIteratorKey, isIteratorKey, unknownKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -1968,6 +1968,7 @@ export class Calls<C extends Context> {
 
   // A `Promise.resolve(...)` or `new Promise` given for a `Promise<T>` parameter of a call that
   // writes T, as `id<string>(Promise.resolve("hi"))`, takes that T rather than its own argument's.
+  // A packed variadic rest argument with explicit type arguments takes the resolved tuple type.
   /** @throws {CompileError} */
   private expectWritten(this: Mut<this>, target: BodyId, e: Ref<Call>): void {
     if (e.typeArgs.length === 0) return;
@@ -1995,6 +1996,35 @@ export class Calls<C extends Context> {
       );
       const want = this.ctx.tables().typing.promiseInterface(given);
       this.ctx.expect(e.args[i]!, want);
+    }
+    let restNode: TypeNode | undefined = undefined;
+    let last: usize = 0;
+    {
+      const body = this.ctx.view().arenas.bodyOf(target);
+      last = body.params.length;
+      if (
+        last > 0 &&
+        body.params[last - 1]!.rest &&
+        body.params[last - 1]!.type !== undefined &&
+        e.args.length === last &&
+        e.args[last - 1]!.kind === "array"
+      ) {
+        restNode = cloneTypeNode(body.params[last - 1]!.type!);
+      }
+    }
+    if (restNode !== undefined) {
+      let map = new Map<string, TypeNode>();
+      for (let j: usize = 0; j < params.length; j++)
+        map.set(params[j]!.name, cloneTypeNode(e.typeArgs[j]!));
+      const sub = substituted(this.ctx.tables().ids, restNode, map);
+      let resolved: Type | undefined = undefined;
+      try {
+        resolved = this.ctx.resolveType(sub);
+      } catch (err) {
+        if (!(err instanceof CompileError)) throw err;
+      }
+      if (resolved !== undefined && this.typing().isTuple(resolved))
+        this.ctx.expect(e.args[last - 1]!, resolved);
     }
   }
 
@@ -2043,7 +2073,12 @@ export class Calls<C extends Context> {
     const js = this.ctx.view().arenas.bodyOf(target).js !== undefined;
     const t = bounds.get(i);
     const r = recOf(this.typing(), t);
-    if (r?.kind === "function") {
+    const variadicCallback =
+      r?.kind === "function" &&
+      r.rest === true &&
+      r.params.length > 0 &&
+      recOf(this.typing(), r.params[r.params.length - 1]!)?.kind === "param";
+    if (r?.kind === "function" && !variadicCallback) {
       const want = js
         ? this.ctx.tables().typing.jsTakes(t as FunctionType)
         : t!;
@@ -2165,18 +2200,59 @@ export class Calls<C extends Context> {
       if (taken && (async || (keeps && this.interop().fromStd(start))))
         this.ctx.exprsState.owning.add(a.id);
     }
-    // A literal for a tuple parameter is a tuple of its parts, in the parameter's shape.
+    // A literal for a tuple parameter or variadic tuple rest parameter is a tuple of its parts.
     if (
       !isKnown &&
       (a.kind === "array" || this.ctx.view().tupleLiterals.has(a))
     ) {
-      const params = this.ctx.view().arenas.bodyOf(target).params;
-      const written =
-        i < params.length && params[i]!.type !== undefined
-          ? cloneTypeNode(params[i]!.type!)
-          : undefined;
-      if (written !== undefined) this.expectShaped(a, written);
+      let written: TypeNode | undefined = undefined;
+      let shapeVariadic = false;
+      {
+        const calleeBody = this.ctx.view().arenas.bodyOf(target);
+        if (
+          i < calleeBody.params.length &&
+          calleeBody.params[i]!.type !== undefined
+        ) {
+          written = cloneTypeNode(calleeBody.params[i]!.type!);
+          const isRest = calleeBody.params[i]!.rest;
+          if (written.kind === "ref" && written.args.length === 0) {
+            const refName = written.name;
+            if (isRest) {
+              shapeVariadic = typeParamsOf(calleeBody).some(
+                (tp) => tp.name === refName,
+              );
+            } else {
+              shapeVariadic = this.isTupleConstrainedParam(
+                calleeBody,
+                refName,
+              );
+            }
+          }
+        }
+      }
+      if (shapeVariadic) this.ctx.exprsState.shaped.add(a.id);
+      else if (written !== undefined) this.expectShaped(a, written);
     }
+  }
+
+  // Whether `name` is a type parameter of `body` constrained to `unknown[]`, `readonly unknown[]`,
+  // or a tuple type.
+  private isTupleConstrainedParam(body: Ref<Body>, name: string): boolean {
+    for (const tp of typeParamsOf(body)) {
+      if (tp.name !== name || tp.constraint === undefined) continue;
+      const c: Ref<TypeNode> =
+        tp.constraint.kind === "operator" && tp.constraint.op === "readonly"
+          ? tp.constraint.type
+          : tp.constraint;
+      if (c.kind === "tuple") return true;
+      if (
+        c.kind === "array" &&
+        c.element.kind === "ref" &&
+        c.element.name === "unknown"
+      )
+        return true;
+    }
+    return false;
   }
 
   // A literal given for a parameter written as a tuple, `readonly` or not, takes its shape.
@@ -2192,8 +2268,20 @@ export class Calls<C extends Context> {
     if (written.kind !== "tuple") return;
     this.ctx.exprsState.shaped.add(a.id);
     let odd = false;
-    for (const n of written.elements) if (n.optional || n.rest) odd = true;
-    if (odd)
+    let variadicSpread = false;
+    for (const n of written.elements) {
+      if (n.optional || n.rest) odd = true;
+      if (
+        n.rest &&
+        n.type.kind !== "array" &&
+        !(
+          n.type.kind === "ref" &&
+          (n.type.name === "Array" || n.type.name === "ReadonlyArray")
+        )
+      )
+        variadicSpread = true;
+    }
+    if (odd && !variadicSpread)
       this.ctx.exprsState.shapedBy.setId(a.id, {
         id: written.id,
         kind: "tuple",
