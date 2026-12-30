@@ -197,6 +197,7 @@ export function startWorkers(
 
 // A node:worker_threads worker module's entry function, found in its statements.
 export type NodeWorkerEntry = {
+  num: usize;
   mod: usize;
   name: string;
   async: boolean;
@@ -349,6 +350,7 @@ export function lowerNodeWorkers(
 export function findNodeWorkerEntry(
   statements: Ref<Stmt[]>,
   mod: usize,
+  num: usize,
 ): NodeWorkerEntry | undefined {
   let mainEntry: NodeWorkerEntry | undefined = undefined;
   for (const s of statements) {
@@ -356,6 +358,7 @@ export function findNodeWorkerEntry(
     if (f.kind !== "function" || f.body === undefined) continue;
     if (f.name === "worker")
       return {
+        num,
         mod,
         name: f.name,
         async: f.async,
@@ -363,6 +366,7 @@ export function findNodeWorkerEntry(
       };
     if (f.name === "main" && mainEntry === undefined)
       mainEntry = {
+        num,
         mod,
         name: f.name,
         async: f.async,
@@ -400,7 +404,7 @@ export function startNodeWorkers(
           ? "__runNodeWorkerPort"
           : "__runNodeWorkerPortSync";
     lines.push(
-      `  if (__nodeWorkerNumber() === ${n}) await ${runner}(__nworker${n});\n`,
+      `  if (__nodeWorkerNumber() === ${w.num}) await ${runner}(__nworker${n});\n`,
     );
     to.set(`__nworker${n}`, `${w.name}-fsh${w.mod}`);
   }

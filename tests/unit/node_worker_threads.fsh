@@ -165,11 +165,20 @@ test("MessageChannel bidirectional postMessage, on, once, receiveMessageOnPort, 
       "empty transferList allowed",
     );
 
-    // close() is idempotent and postMessage on a closed port never panics.
+    // close() is idempotent, fires peer close listeners, and postMessage on a closed port never panics.
+    const peerClosedCount = shared<{ count: Atomic<i64> }>({
+      count: new Atomic<i64>(0),
+    });
     const closedRef = closedCount.clone();
     ch.port1.onClose(
       move () => {
         closedRef.count.add(1);
+      },
+    );
+    const peerClosedRef = peerClosedCount.clone();
+    ch.port2.onClose(
+      move () => {
+        peerClosedRef.count.add(1);
       },
     );
     ch.port1.close();
@@ -178,6 +187,10 @@ test("MessageChannel bidirectional postMessage, on, once, receiveMessageOnPort, 
     ch.port2.close();
     ch.port2.close();
     assert(closedCount.count.load() === 1, "close listener fires once");
+    assert(
+      peerClosedCount.count.load() === 1,
+      "peer close listener fires once when port1 closes",
+    );
 
     // for await drains messages and terminates cleanly on peer close.
     const ch2 = new MessageChannel<i64>();
@@ -289,16 +302,37 @@ async function main(): Promise<void> {
 `,
       ids,
     );
-    const entry = findNodeWorkerEntry(workerStmts, 2);
+    const entry = findNodeWorkerEntry(workerStmts, 2, 5);
     assert(
       entry !== undefined &&
+        entry.num === 5 &&
         entry.name === "main" &&
         entry.async === true &&
         entry.params === 0,
-      "findNodeWorkerEntry finds async main()",
+      "findNodeWorkerEntry preserves assigned worker number num",
     );
 
     startNodeWorkers(ids, mainStmts, [entry!], 1);
+    let sawNum5 = false;
+    for (const s of mainStmts) {
+      if (s.kind === "function" && s.name === "main" && s.body !== undefined) {
+        for (const firstBody of s.body!) {
+          if (
+            firstBody.kind === "if" &&
+            firstBody.cond.kind === "binary" &&
+            firstBody.cond.right.kind === "int" &&
+            firstBody.cond.right.value === 5n
+          ) {
+            sawNum5 = true;
+          }
+          break;
+        }
+      }
+    }
+    assert(
+      sawNum5,
+      "startNodeWorkers dispatches against entry.num rather than array index",
+    );
   } catch (e) {
     assert(false, `unexpected error: ${e.message}`);
   }

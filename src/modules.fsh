@@ -321,9 +321,14 @@ export function load(
   }
   if (loader.nodeWorkers.length > 0) {
     let entries: NodeWorkerEntry[] = [];
-    for (const key of loader.nodeWorkers) {
+    for (let num: usize = 0; num < loader.nodeWorkers.length; num++) {
+      const key = loader.nodeWorkers[num]!;
       const mod = loader.modules.findIndex((m) => m.path === key) as usize;
-      const found = findNodeWorkerEntry(loader.modules[mod]!.statements, mod);
+      const found = findNodeWorkerEntry(
+        loader.modules[mod]!.statements,
+        mod,
+        num,
+      );
       if (found !== undefined) entries.push(found);
     }
     const std = loader.modules.findIndex(

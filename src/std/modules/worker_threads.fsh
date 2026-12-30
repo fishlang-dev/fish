@@ -232,6 +232,8 @@ function __wtMarkPeerClosed(
   const closeFns = pair.lock.update(
     (st: Mut<{ sides: __WtSide[] }>): (() => void)[] => {
       st.sides[sideIndex]!.peerClosed = true;
+      st.sides[sideIndex]!.listeners = [];
+      st.sides[sideIndex]!.onceListeners = [];
       while (st.sides[sideIndex]!.waiters.length > 0)
         st.sides[sideIndex]!.waiters.pop()!.close();
       let fns: (() => void)[] = [];
@@ -358,31 +360,29 @@ export class MessagePort<T = Json> {
   on(event: string, listener: (msg: T) => void): MessagePort<T> {
     if (event !== "message") return this.clone();
     const mySide = this.#mySide;
-    const buffered = this.#pair.lock.update(
-      (st: Mut<{ sides: __WtSide[] }>): string[] => {
-        let drained: string[] = [];
-        while (st.sides[mySide]!.queue.length > 0)
-          drained.push(st.sides[mySide]!.queue.shift()!);
-        return drained;
-      },
-    );
-    for (const raw of buffered) {
-      try {
-        listener(JSON.parse<T>(raw));
-      } catch (_e) {}
-    }
     const cb = listener;
-    this.#pair.lock.update((st: Mut<{ sides: __WtSide[] }>) => {
-      if (!st.sides[mySide]!.closed) {
-        st.sides[mySide]!.listeners.push(
-          move (raw: string): void => {
-            try {
-              cb(JSON.parse<T>(raw));
-            } catch (_e) {}
-          },
-        );
-      }
-    });
+    const wrapped: (raw: string) => void = move (raw: string): void => {
+      try {
+        cb(JSON.parse<T>(raw));
+      } catch (_e) {}
+    };
+    while (true) {
+      const batch = this.#pair.lock.update(
+        (st: Mut<{ sides: __WtSide[] }>): string[] | null => {
+          if (st.sides[mySide]!.queue.length > 0) {
+            let drained: string[] = [];
+            while (st.sides[mySide]!.queue.length > 0)
+              drained.push(st.sides[mySide]!.queue.shift()!);
+            return drained;
+          }
+          if (!st.sides[mySide]!.closed)
+            st.sides[mySide]!.listeners.push(wrapped.clone());
+          return null;
+        },
+      );
+      if (batch === null) break;
+      for (const raw of batch) wrapped(raw);
+    }
     return this.clone();
   }
 
@@ -393,31 +393,22 @@ export class MessagePort<T = Json> {
   once(event: string, listener: (msg: T) => void): MessagePort<T> {
     if (event !== "message") return this.clone();
     const mySide = this.#mySide;
+    const cb = listener;
+    const wrapped: (raw: string) => void = move (raw: string): void => {
+      try {
+        cb(JSON.parse<T>(raw));
+      } catch (_e) {}
+    };
     const first = this.#pair.lock.update(
       (st: Mut<{ sides: __WtSide[] }>): string | null => {
         if (st.sides[mySide]!.queue.length > 0)
           return st.sides[mySide]!.queue.shift()!;
+        if (!st.sides[mySide]!.closed)
+          st.sides[mySide]!.onceListeners.push(wrapped.clone());
         return null;
       },
     );
-    if (first !== null) {
-      try {
-        listener(JSON.parse<T>(first));
-      } catch (_e) {}
-      return this.clone();
-    }
-    const cb = listener;
-    this.#pair.lock.update((st: Mut<{ sides: __WtSide[] }>) => {
-      if (!st.sides[mySide]!.closed) {
-        st.sides[mySide]!.onceListeners.push(
-          move (raw: string): void => {
-            try {
-              cb(JSON.parse<T>(raw));
-            } catch (_e) {}
-          },
-        );
-      }
-    });
+    if (first !== null) wrapped(first);
     return this.clone();
   }
 
@@ -525,6 +516,7 @@ export class MessagePort<T = Json> {
   close(cb?: () => void): void {
     const mySide = this.#mySide;
     const peerSide = this.#peerSide;
+    const isInProcess = this.#ipc === null;
     const closeFns = this.#pair.lock.update(
       (st: Mut<{ sides: __WtSide[] }>): (() => void)[] => {
         st.sides[mySide]!.closed = true;
@@ -543,6 +535,18 @@ export class MessagePort<T = Json> {
           while (st.sides[mySide]!.onceCloseListeners.length > 0)
             fns.push(st.sides[mySide]!.onceCloseListeners.shift()!);
           st.sides[mySide]!.closeListeners = [];
+        }
+        if (isInProcess) {
+          st.sides[peerSide]!.listeners = [];
+          st.sides[peerSide]!.onceListeners = [];
+          if (!st.sides[peerSide]!.closeFired) {
+            st.sides[peerSide]!.closeFired = true;
+            for (const fn of st.sides[peerSide]!.closeListeners)
+              fns.push(fn.clone());
+            while (st.sides[peerSide]!.onceCloseListeners.length > 0)
+              fns.push(st.sides[peerSide]!.onceCloseListeners.shift()!);
+            st.sides[peerSide]!.closeListeners = [];
+          }
         }
         return fns;
       },
@@ -880,14 +884,14 @@ async function __wtSpawnAndRun(
   const exitedForAbort = spawned.exited;
   const exitedPromise = spawned.exited;
   const killNow = state.lock.update((s: Mut<__WtWorkerInner>): boolean => {
-    if (s.terminated) return true;
+    if (s.terminated) {
+      spawned.kill("SIGTERM");
+      return true;
+    }
     s.child = spawned;
     return false;
   });
   if (killNow) {
-    state.lock.update((s: Mut<__WtWorkerInner>) => {
-      if (s.child !== null) s.child.kill("SIGTERM");
-    });
     const code = await exitedPromise;
     try {
       rmSync(dir, { recursive: true, force: true });
@@ -1017,31 +1021,29 @@ export class Worker<T = Json, D = Json> {
 
   on(event: string, listener: (msg: T) => void): void {
     if (event !== "message") return;
-    const buffered = this.#state.pair.lock.update(
-      (st: Mut<{ sides: __WtSide[] }>): string[] => {
-        let drained: string[] = [];
-        while (st.sides[0]!.queue.length > 0)
-          drained.push(st.sides[0]!.queue.shift()!);
-        return drained;
-      },
-    );
-    for (const raw of buffered) {
-      try {
-        listener(JSON.parse<T>(raw));
-      } catch (_e) {}
-    }
     const cb = listener;
-    this.#state.pair.lock.update((st: Mut<{ sides: __WtSide[] }>) => {
-      if (!st.sides[0]!.closed) {
-        st.sides[0]!.listeners.push(
-          move (raw: string): void => {
-            try {
-              cb(JSON.parse<T>(raw));
-            } catch (_e) {}
-          },
-        );
-      }
-    });
+    const wrapped: (raw: string) => void = move (raw: string): void => {
+      try {
+        cb(JSON.parse<T>(raw));
+      } catch (_e) {}
+    };
+    while (true) {
+      const batch = this.#state.pair.lock.update(
+        (st: Mut<{ sides: __WtSide[] }>): string[] | null => {
+          if (st.sides[0]!.queue.length > 0) {
+            let drained: string[] = [];
+            while (st.sides[0]!.queue.length > 0)
+              drained.push(st.sides[0]!.queue.shift()!);
+            return drained;
+          }
+          if (!st.sides[0]!.closed)
+            st.sides[0]!.listeners.push(wrapped.clone());
+          return null;
+        },
+      );
+      if (batch === null) break;
+      for (const raw of batch) wrapped(raw);
+    }
   }
 
   addListener(event: string, listener: (msg: T) => void): void {
@@ -1050,31 +1052,22 @@ export class Worker<T = Json, D = Json> {
 
   once(event: string, listener: (msg: T) => void): void {
     if (event !== "message") return;
+    const cb = listener;
+    const wrapped: (raw: string) => void = move (raw: string): void => {
+      try {
+        cb(JSON.parse<T>(raw));
+      } catch (_e) {}
+    };
     const first = this.#state.pair.lock.update(
       (st: Mut<{ sides: __WtSide[] }>): string | null => {
         if (st.sides[0]!.queue.length > 0)
           return st.sides[0]!.queue.shift()!;
+        if (!st.sides[0]!.closed)
+          st.sides[0]!.onceListeners.push(wrapped.clone());
         return null;
       },
     );
-    if (first !== null) {
-      try {
-        listener(JSON.parse<T>(first));
-      } catch (_e) {}
-      return;
-    }
-    const cb = listener;
-    this.#state.pair.lock.update((st: Mut<{ sides: __WtSide[] }>) => {
-      if (!st.sides[0]!.closed) {
-        st.sides[0]!.onceListeners.push(
-          move (raw: string): void => {
-            try {
-              cb(JSON.parse<T>(raw));
-            } catch (_e) {}
-          },
-        );
-      }
-    });
+    if (first !== null) wrapped(first);
   }
 
   onExit(listener: (code: i64) => void): void {
