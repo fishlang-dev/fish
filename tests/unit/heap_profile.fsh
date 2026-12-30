@@ -3,7 +3,7 @@
 import { spawnSync } from "std:child_process";
 import { existsSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
-import { fishc, removed, scratch, text } from "./support.fsh";
+import { cachedBuild, fishc, removed, scratch, text } from "./support.fsh";
 
 function write(path: string, contents: string): void {
   try {
@@ -33,13 +33,12 @@ test("heap profile: snapshots on SIGUSR1 and at exit, and a diff naming what gre
   const root = scratch("heap-profile");
   try {
     const file = join(root, "main.fsh");
-    const bin = join(root, "main");
     write(file, GROWING);
-    const built = fishc(root, ["build", file, "--heap-profile", "-o", bin]);
+    const built = cachedBuild(file, { flags: ["--heap-profile"] });
     assert(built.code === 0, `build failed:\n${built.err}`);
     const run = spawnSync(
       "env",
-      [`FISH_HEAP_PROFILE=${join(root, "heap")}`, bin],
+      [`FISH_HEAP_PROFILE=${join(root, "heap")}`, built.binary],
       { cwd: root },
     );
     const err = text(run.stderr);

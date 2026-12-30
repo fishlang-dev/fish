@@ -4,16 +4,29 @@
 import { spawnSync, spawn, type ChildProcess } from "std:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
-import { fishc, ran, removed, root, same, scratch, text } from "./support.fsh";
+import {
+  cachedBuild,
+  ran,
+  removed,
+  root,
+  same,
+  scratch,
+  text,
+} from "./support.fsh";
 
 const SMOKED = ["greeter", "hello", "search", "wordcount"];
 
-// Builds the example `name` into `dir`, failing the test on any output.
-function built(name: string, dir: string): string {
-  const out = join(dir, name);
-  const run = fishc(join(root(), "examples", name), ["build", "-o", out]);
-  ran(run, 0, "", "", `building examples/${name}`);
-  return out;
+// Builds the example `name` through the shared unit cache, failing the test on any output.
+function built(name: string): string {
+  const run = cachedBuild(join(root(), "examples", name), { name });
+  ran(
+    { code: run.code, out: run.out, err: run.err },
+    0,
+    "",
+    "",
+    `building examples/${name}`,
+  );
+  return run.binary;
 }
 
 function exec(
@@ -47,10 +60,10 @@ test(
   "the hello, wordcount and search examples build and run",
   () => {
     const dir = scratch("fish-examples-");
-    ran(exec(built("hello", dir), []), 0, "Hello from Fish!\n", "", "hello");
+    ran(exec(built("hello"), []), 0, "Hello from Fish!\n", "", "hello");
     ran(
       exec(
-        built("wordcount", dir),
+        built("wordcount"),
         [],
         "the cat and the hat\nThe end, the END.\n",
       ),
@@ -59,7 +72,7 @@ test(
       "",
       "wordcount",
     );
-    const search = built("search", dir);
+    const search = built("search");
     try {
       writeFileSync(join(dir, "t.txt"), "alpha\nbeta fish\nfish gamma\n");
     } catch (e) {
@@ -128,7 +141,7 @@ test(
   "the greeter example serves a greeting and a health check",
   async () => {
     const dir = scratch("fish-examples-");
-    const greeter = built("greeter", dir);
+    const greeter = built("greeter");
     const err = join(dir, "greeter.err");
     let child: ChildProcess | null = null;
     try {
