@@ -702,6 +702,9 @@ export type Body = Span &
     typeParams?: TypeParam[];
     // An accessor's parameter is the property's type, so it is never generic.
     accessor?: boolean;
+    // The backing private field of a synthesized auto-accessor setter whose parameter type is
+    // inferred from the field's initializer.
+    backingField?: string;
     // For a member of a generic class's instance: what the class's type parameters stand for.
     // For a function lifted out of a body, the type of each local it takes from there.
     scope?: Map<string, Type>;

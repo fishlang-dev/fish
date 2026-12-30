@@ -4182,6 +4182,42 @@ class Checker
           { ...sig.params[i]!, default: undefined },
           sig.self !== undefined && sig.self.constructor,
         );
+      // An auto-accessor setter whose type was inferred from its initializer takes the backing
+      // field's inferred type.
+      if (sig.backingField !== undefined && sig.params[i]!.type === undefined) {
+        if (sig.self !== undefined) {
+          const owner = sig.self.type;
+          this.registry().layout(this.registryState.infoOf.get(owner)!);
+          const found = this.tables.typing
+            .rec(owner)
+            .fields.find((field) => field.name === sig.backingField);
+          if (found !== undefined)
+            return this.tables.typing.heldArgument(found.type);
+        } else if (sig.owner !== undefined) {
+          const classId = this.registry().classOf(sig.owner).classId;
+          const className = this.tables.arenas.classNodeOf(classId).name!;
+          const constId = this.byName.get(
+            `const ${className}.${sig.backingField}`,
+          );
+          if (constId !== undefined) {
+            const constInstance = this.instanceOf(constId);
+            const lockType = this.returnOf(constInstance, {
+              start: sig.start,
+              end: sig.end,
+            });
+            const low = this.tables.typing.lower(lockType);
+            const rec = this.tables.typing.recOf(low);
+            if (
+              rec !== undefined &&
+              rec.kind === "interior" &&
+              rec.which === "Lock"
+            ) {
+              const inner = this.tables.typing.lowerKeepingBrands(rec.of);
+              return this.tables.typing.heldArgument(inner);
+            }
+          }
+        }
+      }
       const type = this.paramType(
         sig.params[i]!,
         sig.self !== undefined && sig.self.constructor,
