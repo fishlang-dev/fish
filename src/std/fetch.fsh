@@ -1004,13 +1004,27 @@ declare function fsh_rt_brotli_run(
 ): Ptr<u8>;
 declare function fsh_rt_brotli_take(run: Ptr<u8>, out: MutPtr<u8>): void;
 declare function fsh_rt_brotli_ready(): i64;
+declare function fsh_rt_zstd_run(
+  decoding: i64,
+  params: Ptr<i64>,
+  count: i64,
+  data: Ptr<u8>,
+  length: i64,
+  limit: i64,
+  result: MutPtr<i64>,
+): Ptr<u8>;
+declare function fsh_rt_zstd_take(run: Ptr<u8>, out: MutPtr<u8>): void;
+declare function fsh_rt_zstd_ready(): i64;
 
-// The codings fetch asks for when a request names none, as undici does: br only where libbrotli
-// was linked, since a program built without it can't decode br.
+// The codings fetch asks for when a request names none, as undici does: br and zstd only where
+// libbrotli and libzstd were linked, since a program built without them can't decode them.
 function __fetchCodings(): string {
-  return unsafe { fsh_rt_brotli_ready() } === 1
-    ? "gzip, deflate, br"
-    : "gzip, deflate";
+  const br = unsafe { fsh_rt_brotli_ready() } === 1;
+  const zstd = unsafe { fsh_rt_zstd_ready() } === 1;
+  if (br && zstd) return "gzip, deflate, br, zstd";
+  if (br) return "gzip, deflate, br";
+  if (zstd) return "gzip, deflate, zstd";
+  return "gzip, deflate";
 }
 
 // A response's body decoded from the codings its Content-Encoding names, the last applied first.
@@ -1029,7 +1043,8 @@ function __fetchDecode(res: Mut<Response>, limit: i64): void throws IoError {
       coding !== "gzip" &&
       coding !== "x-gzip" &&
       coding !== "deflate" &&
-      coding !== "br"
+      coding !== "br" &&
+      coding !== "zstd"
     )
       return;
     if (body.length > 0) body = __fetchDecoded(coding, body, limit);
@@ -1053,12 +1068,20 @@ function __fetchDecoded(
       );
     return __fetchRun(coding, -1, body, limit);
   }
+  if (coding === "zstd") {
+    if (unsafe { fsh_rt_zstd_ready() } !== 1)
+      throw new IoError(
+        "can't decode the response's zstd body: this program was built without libzstd",
+      );
+    return __fetchRun(coding, -2, body, limit);
+  }
   if (coding !== "deflate") return __fetchRun(coding, 47, body, limit);
   const zlib = __fetchTry(15, body, limit);
   return zlib !== null ? zlib : __fetchRun(coding, -15, body, limit);
 }
 
-// zlib's inflate with windowBits bits, or brotli's decoder for -1, over the whole body.
+// zlib's inflate with windowBits bits, brotli's decoder for -1, or zstd's decoder for -2, over
+// the whole body.
 function __fetchRun(
   coding: string,
   bits: i64,
@@ -1106,25 +1129,41 @@ function __fetchInflate(
             mutPtrOf(result[0]),
           )
         }
-      : unsafe {
-          fsh_rt_zlib_run(
-            1,
-            bits,
-            -1,
-            8,
-            0,
-            ptrOf(none[0]),
-            0,
-            ptrOf(body[0]),
-            body.length as i64,
-            cap,
-            mutPtrOf(result[0]),
-          )
-        };
+      : bits === -2
+        ? unsafe {
+            fsh_rt_zstd_run(
+              1,
+              ptrOf(params[0]),
+              0,
+              ptrOf(body[0]),
+              body.length as i64,
+              cap,
+              mutPtrOf(result[0]),
+            )
+          }
+        : unsafe {
+            fsh_rt_zlib_run(
+              1,
+              bits,
+              -1,
+              8,
+              0,
+              ptrOf(none[0]),
+              0,
+              ptrOf(body[0]),
+              body.length as i64,
+              cap,
+              mutPtrOf(result[0]),
+            )
+          };
   let out: u8[] = new Array(result[2] === 0 ? 1 : result[2]).fill(0 as u8);
   if (bits === -1) {
     unsafe {
       fsh_rt_brotli_take(done, mutPtrOf(out[0]));
+    }
+  } else if (bits === -2) {
+    unsafe {
+      fsh_rt_zstd_take(done, mutPtrOf(out[0]));
     }
   } else {
     unsafe {

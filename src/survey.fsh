@@ -837,7 +837,7 @@ const BUILTINS = new Map<string, Equivalent>([
   [
     "zlib",
     STD(
-      "std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, brotliCompressSync and brotliDecompressSync, and those nine as promises, and crc32",
+      "std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, brotliCompressSync, brotliDecompressSync, zstdCompressSync and zstdDecompressSync, their promise forms, streaming transforms (createGzip, createGunzip, createDeflate, createInflate, createDeflateRaw, createInflateRaw, createUnzip, createBrotliCompress, createBrotliDecompress, createZstdCompress, createZstdDecompress), and crc32",
     ),
   ],
   [

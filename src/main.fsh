@@ -215,6 +215,8 @@ import {
   WASM_NATIVE,
   ZLIB_NATIVE,
   ZONES_NATIVE,
+  ZSTD_NATIVE,
+  zstdStub,
 } from "./native.fsh";
 import { objectOf } from "./macho.fsh";
 import { evaluate } from "./eval.fsh";
@@ -246,6 +248,7 @@ import {
   findFuzzerClang,
   findImageCodecs,
   findOpenSsl,
+  findZstd,
   fuzzerTarget,
   hostTarget,
   hostTriple,
@@ -6207,6 +6210,12 @@ export const callsBrotli = (ir: Ref<string[]>) =>
     /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_brotli_/.test(l),
   );
 
+// Whether the IR calls into the zstd half of the runtime, as the compress, fetch and zlib modules do.
+export const callsZstd = (ir: Ref<string[]>) =>
+  linesWith(ir, "fsh_rt_zstd_").some((l) =>
+    /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_zstd_/.test(l),
+  );
+
 // Whether the IR calls into the image half of the runtime, as the image module does.
 export const callsImage = (ir: Ref<string[]>) =>
   linesWith(ir, "fsh_rt_image_").some((l) =>
@@ -6376,6 +6385,10 @@ export function runtimeLinks(ir: Ref<string[]>, target: Ref<Target>): string[] {
   const brotli = callsBrotli(ir) ? findBrotli(target) : undefined;
   if (brotli !== undefined && "link" in brotli)
     for (const flag of brotli.link) libraries.push(flag);
+  // Where zstd is missing, runtimeUnits gives stubs that say so when called.
+  const zstd = callsZstd(ir) ? findZstd(target) : undefined;
+  if (zstd !== undefined && "link" in zstd)
+    for (const flag of zstd.link) libraries.push(flag);
   if (callsSqlite(ir)) libraries.push("-lsqlite3");
   const codecs = callsImage(ir) ? findImageCodecs(target) : undefined;
   if (codecs !== undefined && "link" in codecs)
@@ -6436,6 +6449,7 @@ export function runtimeUnits(
   if (allocator !== undefined && "missing" in allocator)
     throw new IoError(allocator.missing);
   const brotlienc = callsBrotli(ir) ? findBrotli(target) : undefined;
+  const zstdenc = callsZstd(ir) ? findZstd(target) : undefined;
   const codecs = callsImage(ir) ? findImageCodecs(target) : undefined;
   if (target.sanitize === "memory") {
     let linked: string[] = [];
@@ -6443,6 +6457,7 @@ export function runtimeUnits(
     if (callsZlib(ir) && !bundlesZlib(target.triple)) linked.push("zlib");
     if (brotlienc !== undefined && "compile" in brotlienc)
       linked.push("libbrotlienc");
+    if (zstdenc !== undefined && "compile" in zstdenc) linked.push("libzstd");
     if (codecs !== undefined && "compile" in codecs)
       linked.push("the image codecs");
     if (allocator !== undefined && "compile" in allocator)
@@ -6536,6 +6551,26 @@ export function runtimeUnits(
               inputs: [],
             },
           ];
+  const zstd: Unit[] =
+    zstdenc === undefined
+      ? []
+      : "compile" in zstdenc
+        ? [
+            {
+              name: "zstd",
+              args: ["-x", "c", "-", ...flags, ...zstdenc.compile],
+              stdin: ZSTD_NATIVE,
+              inputs: [],
+            },
+          ]
+        : [
+            {
+              name: "zstd-missing",
+              args: ["-x", "c", "-", ...flags],
+              stdin: zstdStub(zstdenc.missing),
+              inputs: [],
+            },
+          ];
   const image: Unit[] =
     codecs === undefined
       ? []
@@ -6619,6 +6654,7 @@ export function runtimeUnits(
     ...engine,
     ...zlib,
     ...brotli,
+    ...zstd,
     ...image,
     ...sqlite,
     ...unicode,

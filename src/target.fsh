@@ -1063,6 +1063,65 @@ export function findBrotli(target: Ref<Target>): OpenSsl {
   };
 }
 
+const ZSTD = ["-lzstd"];
+
+// What links zstd's static archive in `dir` into a macOS program, when it is there. Every
+// program importing std:zlib holds its zstd functions, called or not, and macOS has no zstd of
+// its own, so linked as a library it would keep a program that only gzips from starting on another
+// Mac. Archived, it goes into the programs that use it and is stripped from the rest.
+function zstdArchives(dir: string): string[] | undefined {
+  if (process.platform !== "darwin") return undefined;
+  const archive = join(dir, "libzstd.a");
+  if (!existsSync(archive)) return undefined;
+  return [archive, "-Wl,-dead_strip"];
+}
+
+// libzstd for `target`, which std:compress's, fetch's and std:zlib's zstd runtime is compiled and
+// linked with: found as brotli is, through pkg-config, Homebrew's prefix or the system's headers,
+// and only in the sysroot for another target; or why it isn't there.
+export function findZstd(target: Ref<Target>): OpenSsl {
+  const at = target.compile.indexOf("--sysroot");
+  const sysroot = at >= 0 ? target.compile[(at + 1) as usize] : undefined;
+  if (sysroot !== undefined || target.compile.includes("-target")) {
+    if (
+      sysroot !== undefined &&
+      existsSync(join(sysroot, "usr", "include", "zstd.h"))
+    )
+      return { compile: [], link: [...ZSTD] };
+    const where =
+      sysroot === undefined
+        ? "no sysroot was given"
+        : `the sysroot ${sysroot} has no zstd headers`;
+    return {
+      missing: `fishc build: zstd, in std:compress and std:zlib, needs libzstd built for ${target.triple}, and ${where}; install zstd's headers and libraries into a sysroot for that target and build the program again`,
+    };
+  }
+  const flags = pkgConfigFlags("libzstd");
+  if (flags !== undefined) {
+    const link = flags.filter((f) => !f.startsWith("-I"));
+    const at = link.find((f) => f.startsWith("-L"));
+    return {
+      compile: flags.filter((f) => f.startsWith("-I")),
+      link: (at !== undefined ? zstdArchives(at.slice(2)) : undefined) ?? link,
+    };
+  }
+  for (const dir of ["/opt/homebrew/opt/zstd", "/usr/local/opt/zstd"]) {
+    if (existsSync(join(dir, "include", "zstd.h"))) {
+      const lib = join(dir, "lib");
+      return {
+        compile: ["-I", join(dir, "include")],
+        link: zstdArchives(lib) ?? ["-L", lib, ...ZSTD],
+      };
+    }
+  }
+  if (existsSync("/usr/include/zstd.h"))
+    return { compile: [], link: [...ZSTD] };
+  return {
+    missing:
+      "fishc build: zstd, in std:compress and std:zlib, needs libzstd, which wasn't found; install zstd (brew install zstd on macOS, apt install libzstd-dev on Debian and Ubuntu, apk add zstd-dev on Alpine) and build the program again",
+  };
+}
+
 const IMAGE_LIBS = ["-lturbojpeg", "-lpng16", "-lwebp"];
 
 // libjpeg-turbo, libpng and libwebp for `target`, which std:image's codecs are compiled and linked

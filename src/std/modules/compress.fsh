@@ -18,16 +18,27 @@ declare function fsh_rt_brotli_push(
 ): Ptr<u8>;
 declare function fsh_rt_brotli_take(run: Ptr<u8>, out: MutPtr<u8>): void;
 declare function fsh_rt_brotli_close(stream: i64): void;
+declare function fsh_rt_zstd_open(level: i64): i64;
+declare function fsh_rt_zstd_push(
+  stream: i64,
+  data: Ptr<u8>,
+  length: i64,
+  finish: i64,
+  result: MutPtr<i64>,
+): Ptr<u8>;
+declare function fsh_rt_zstd_take(run: Ptr<u8>, out: MutPtr<u8>): void;
+declare function fsh_rt_zstd_close(stream: i64): void;
 
 // threshold is the fewest bytes a body that isn't streamed needs to be compressed; a streamed
 // body's size isn't known, so it always is.
 export type CompressOptions = { threshold?: i64 };
 
-// The coding an Accept-Encoding value prefers of br, gzip and deflate, or "" for none of them:
-// the highest q above 0, a tie going to the first of those, and * giving its q to any not named.
+// The coding an Accept-Encoding value prefers of br, gzip, deflate and zstd, or "" for none of
+// them: the highest q above 0, a tie going to the first of those, and * giving its q to any not
+// named.
 export function negotiate(accept: string): string {
-  const offered = ["br", "gzip", "deflate"];
-  let named: f64[] = [-1.0, -1.0, -1.0];
+  const offered = ["br", "gzip", "deflate", "zstd"];
+  let named: f64[] = [-1.0, -1.0, -1.0, -1.0];
   let any: f64 = -1.0;
   for (const part of accept.split(",")) {
     const fields = part.split(";");
@@ -97,20 +108,22 @@ function varies(value: string): boolean {
   return false;
 }
 
-// An open deflate stream or brotli encoder, freed when dropped, however its body ended.
+// An open deflate stream, brotli encoder or zstd encoder, freed when dropped, however its body
+// ended.
 class Coder {
-  #brotli: boolean;
+  #kind: i64;
   #state: i64;
 
-  // gzip and deflate as HTTP names them, deflate being zlib's format; zlib's default level, and
-  // brotli's quality 4, which compresses about as well as gzip's default but faster, as dynamic
-  // responses want.
+  // gzip and deflate as HTTP names them, deflate being zlib's format; zlib's default level,
+  // brotli's quality 4, and zstd's default level 3, which compress fast for dynamic responses.
   constructor(coding: string) {
-    this.#brotli = coding === "br";
+    this.#kind = coding === "br" ? 1 : coding === "zstd" ? 2 : 0;
     this.#state =
       coding === "br"
         ? unsafe { fsh_rt_brotli_open(4) }
-        : unsafe { fsh_rt_zlib_open(coding === "gzip" ? 31 : 15, -1) };
+        : coding === "zstd"
+          ? unsafe { fsh_rt_zstd_open(3) }
+          : unsafe { fsh_rt_zlib_open(coding === "gzip" ? 31 : 15, -1) };
   }
 
   // The coded bytes of the next chunk, flushed so they can be sent at once, or with finish of
@@ -125,29 +138,44 @@ class Coder {
   feed(this: Ref<this>, input: Ref<u8[]>, length: i64, finish: boolean): u8[] {
     let result: i64[] = [0, 0, 0];
     const last = finish ? 1 : 0;
-    const done = this.#brotli
-      ? unsafe {
-          fsh_rt_brotli_push(
-            this.#state,
-            ptrOf(input[0]),
-            length,
-            last,
-            mutPtrOf(result[0]),
-          )
-        }
-      : unsafe {
-          fsh_rt_zlib_push(
-            this.#state,
-            ptrOf(input[0]),
-            length,
-            last,
-            mutPtrOf(result[0]),
-          )
-        };
+    const done =
+      this.#kind === 1
+        ? unsafe {
+            fsh_rt_brotli_push(
+              this.#state,
+              ptrOf(input[0]),
+              length,
+              last,
+              mutPtrOf(result[0]),
+            )
+          }
+        : this.#kind === 2
+          ? unsafe {
+              fsh_rt_zstd_push(
+                this.#state,
+                ptrOf(input[0]),
+                length,
+                last,
+                mutPtrOf(result[0]),
+              )
+            }
+          : unsafe {
+              fsh_rt_zlib_push(
+                this.#state,
+                ptrOf(input[0]),
+                length,
+                last,
+                mutPtrOf(result[0]),
+              )
+            };
     let out: u8[] = new Array(result[2] === 0 ? 1 : result[2]).fill(0 as u8);
-    if (this.#brotli) {
+    if (this.#kind === 1) {
       unsafe {
         fsh_rt_brotli_take(done, mutPtrOf(out[0]));
+      }
+    } else if (this.#kind === 2) {
+      unsafe {
+        fsh_rt_zstd_take(done, mutPtrOf(out[0]));
       }
     } else {
       unsafe {
@@ -160,9 +188,13 @@ class Coder {
   }
 
   [Symbol.dispose](this: Mut<this>): void {
-    if (this.#brotli) {
+    if (this.#kind === 1) {
       unsafe {
         fsh_rt_brotli_close(this.#state);
+      }
+    } else if (this.#kind === 2) {
+      unsafe {
+        fsh_rt_zstd_close(this.#state);
       }
     } else {
       unsafe {
