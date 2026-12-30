@@ -371,7 +371,7 @@ test(
       );
     }
 
-    // Declaration files never offer port actions.
+    // Declaration files (.d.ts and .d.mts) never offer port actions.
     const dtsPath = writeDoc(dir, "types.d.ts", "export function f(): void;\n");
     const dtsUri = pathToFileURL(dtsPath).href;
     openDoc(server, dtsUri, "export function f(): void;\n");
@@ -379,6 +379,100 @@ test(
       String(codeActionAt(server, dtsUri, 0, 5).length),
       "0",
       "no port action on .d.ts",
+    );
+    const dmtsPath = writeDoc(
+      dir,
+      "types.d.mts",
+      "export function g(): void;\n",
+    );
+    const dmtsUri = pathToFileURL(dmtsPath).href;
+    openDoc(server, dmtsUri, "export function g(): void;\n");
+    same(
+      String(codeActionAt(server, dmtsUri, 0, 5).length),
+      "0",
+      "no port action on .d.mts",
+    );
+    removed(dir);
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "LSP port function: ports into a new sibling .fsh inside a fish.toml package with relative imports",
+  () => {
+    const dir = scratch("fishc-lsp-port-pkg-");
+    writeDoc(
+      dir,
+      "fish.toml",
+      '[package]\nname = "demo"\nversion = "0.1.0"\nentry = "main.fsh"\n',
+    );
+    writeDoc(
+      dir,
+      "util.fsh",
+      "export function helper(n: f64): f64 {\n  return n * 2;\n}\n",
+    );
+    const tsSrc = [
+      'import { helper } from "./util.ts";',
+      "",
+      "export function compute(n: number): number {",
+      "  return helper(n) + 1;",
+      "}",
+      "",
+      "export class Stream {",
+      "  *items(): Generator<number> {",
+      "    yield 1;",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+    const tsPath = writeDoc(dir, "app.ts", tsSrc);
+    const tsUri = pathToFileURL(tsPath).href;
+    const fshUri = pathToFileURL(join(dir, "app.fsh")).href;
+
+    let server = new Server();
+    server.notifications = [];
+    openDoc(server, tsUri, tsSrc);
+
+    // Port `compute` into brand-new `app.fsh` inside a `fish.toml` package.
+    const actions = codeActionAt(server, tsUri, 3, 6);
+    same(String(actions.length), "1", "one port action in fish.toml package");
+    assert(actions[0]!.edit !== undefined, "edit created without ENOENT");
+    const changes: DocChange[] =
+      actions[0]!.edit!.documentChanges !== undefined
+        ? actions[0]!.edit!.documentChanges!.clone()
+        : [];
+    same(String(changes.length), "2", "CreateFile + TextDocumentEdit");
+    const newText = changes[1]!.edits![0]!.newText;
+    assert(
+      newText.includes('from "./util.fsh"') ||
+        newText.includes('from "./util.ts"'),
+      `expected relative import in ported snippet:\n${newText}`,
+    );
+    assert(
+      newText.includes("export function compute("),
+      `expected compute in ported snippet:\n${newText}`,
+    );
+    const fshNotices = publishedFor(server, fshUri);
+    assert(
+      fshNotices.length > 0,
+      "expected publishDiagnostics for new app.fsh",
+    );
+    same(
+      String(fshNotices[fshNotices.length - 1]!.diagnostics.length),
+      "0",
+      "clean diagnostics for relative import inside fish.toml package",
+    );
+
+    // Generator method `*items()` does not emit a duplicate `*`.
+    const genActions = codeActionAt(server, tsUri, 8, 6);
+    same(String(genActions.length), "1", "one port action on generator method");
+    assert(genActions[0]!.edit !== undefined, "generator method edit built");
+    const genText =
+      genActions[0]!.edit!.documentChanges![1]!.edits![0]!.newText;
+    assert(
+      genText.includes("export function* items(") &&
+        !genText.includes("function* *items("),
+      `generator method should not duplicate '*':\n${genText}`,
     );
     removed(dir);
   },

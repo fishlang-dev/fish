@@ -389,7 +389,7 @@ export function manifestDiagnostics(path: string, text: string): Diagnostic[] {
 // warning, and a rewrite to make, by hand or by `fishc lint --fix`, information.
 export function migrationDiagnostics(path: string, text: string): Diagnostic[] {
   let out: Diagnostic[] = [];
-  if (path.endsWith(".d.ts")) return out;
+  if (path.endsWith(".d.ts") || path.endsWith(".d.mts")) return out;
   let lines = new Lines();
   try {
     let ids: Ids = { last: 0 };
@@ -3836,7 +3836,8 @@ export class Server {
     if (
       method === "textDocument/codeAction" &&
       isPorted(reqUri) &&
-      !reqUri.endsWith(".d.ts")
+      !reqUri.endsWith(".d.ts") &&
+      !reqUri.endsWith(".d.mts")
     )
       return this.portActions(params);
     if (

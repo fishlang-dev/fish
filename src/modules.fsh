@@ -905,7 +905,7 @@ class Loader {
         : undefined;
     const ownerDir = owner !== undefined ? owner.dir : undefined;
     const ownerName = owner !== undefined ? owner.manifest.name : "";
-    if (outside(ownerDir, join(dirname(realpathSync(path)), specifier)))
+    if (outside(ownerDir, join(dirname(realPathOr(path)), specifier)))
       throw escaped(specifier, ownerName, s);
     const attributed = attributeType(s);
     if (
@@ -966,7 +966,7 @@ class Loader {
       return this.packageModule(
         cx,
         path,
-        `./${relative(dirname(realpathSync(path)), real)}`,
+        `./${relative(dirname(realPathOr(path)), real)}`,
         s,
         importing,
         real,

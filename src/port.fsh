@@ -684,10 +684,12 @@ function findFunctionTarget(
         if (start < m.start || end > m.end) continue;
         const raw = src.slice(m.start as i64, m.end as i64);
         const isAsync = m.modifiers.includes("async");
-        const stripped = raw.replace(
-          /^(?:(?:public|private|protected|static|override|abstract|readonly|async)\s+)+/,
-          "",
-        );
+        const stripped = raw
+          .replace(
+            /^(?:(?:public|private|protected|static|override|abstract|readonly|async)\s+)+/,
+            "",
+          )
+          .replace(/^\*\s*/, "");
         const prefix = `export ${isAsync ? "async " : ""}${m.generator ? "function* " : "function "}`;
         return {
           name: typeof m.name === "string" ? m.name : "method",
