@@ -504,10 +504,12 @@ function positional(s: string): string {
 // Digits as an i64. Past 18 digits only the last 17 are kept, above 10^17 so the value stays
 // nonzero and large, which every rule's comparisons and moduli (at most 10^6) still read right.
 function digits(text: string): i64 {
-  if (text.length === 0) return 0;
-  if (text.length <= 18) return parseInt(text) ?? 0;
+  const trimmed = text.replace(/^0+/, "");
+  if (trimmed.length === 0) return 0;
+  if (trimmed.length <= 18) return parseInt(trimmed) ?? 0;
   return (
-    100000000000000000 + (parseInt(text.slice((text.length as i64) - 17)) ?? 0)
+    100000000000000000 +
+    (parseInt(trimmed.slice((trimmed.length as i64) - 17)) ?? 0)
   );
 }
 

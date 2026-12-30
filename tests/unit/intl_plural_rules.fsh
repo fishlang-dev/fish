@@ -275,6 +275,31 @@ test("digit formatting options affect CLDR v, f, t operands", () => {
 
   const enMaxSig1 = makePR("en", { maximumSignificantDigits: 1 });
   sameStr(enMaxSig1.select(1.2), "one", "en 1.2 with maxSig=1 -> 1 -> one");
+
+  const enMinInt19 = makePR("en", { minimumIntegerDigits: 19 });
+  sameStr(enMinInt19.select(1), "one", "en 1 with minInt=19 strips leading zeros -> one");
+  sameStr(enMinInt19.select(0), "other", "en 0 with minInt=19 -> other");
+  sameStr(enMinInt19.select(2), "other", "en 2 with minInt=19 -> other");
+
+  const ruMinInt19 = makePR("ru", { minimumIntegerDigits: 19 });
+  sameStr(ruMinInt19.select(21), "one", "ru 21 with minInt=19 -> one");
+
+  const enMinFrac19 = makePR("en", { minimumFractionDigits: 19 });
+  sameStr(enMinFrac19.select(1), "other", "en 1 with minFrac=19 -> other");
+  const srMinFrac19 = makePR("sr", { minimumFractionDigits: 19 });
+  sameStr(srMinFrac19.select(0), "other", "sr 0 with minFrac=19 has f=0 -> other");
+  sameStr(srMinFrac19.select(0.0000000000000000001), "one", "sr 1e-19 with minFrac=19 has f=1 -> one");
+
+  const frDef = makePR("fr");
+  sameStr(frDef.select(1e25), "many", "fr 1e25 -> many");
+  sameStr(enDefault.select(1e25), "other", "en 1e25 -> other");
+  sameStr(enDefault.select(1e-7), "other", "en 1e-7 default maxFrac=3 -> other");
+  const arDef = makePR("ar");
+  sameStr(arDef.select(1e-7), "zero", "ar 1e-7 rounded to 0 -> zero");
+  const arMaxFrac7 = makePR("ar", { maximumFractionDigits: 7 });
+  sameStr(arMaxFrac7.select(1e-7), "other", "ar 1e-7 with maxFrac=7 -> other");
+  const srMaxFrac7 = makePR("sr", { maximumFractionDigits: 7 });
+  sameStr(srMaxFrac7.select(1e-7), "one", "sr 1e-7 with maxFrac=7 has f=1 -> one");
 });
 
 test("supportedLocalesOf and locale negotiation", () => {

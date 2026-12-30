@@ -1051,12 +1051,19 @@ const PERFORMANCE = readText("src/std/performance.fsh");
 // Intl.NumberFormat and Intl.DateTimeFormat, in a program that names them; their namespace is
 // lowered as it loads, and a file reaches them through the global Intl its modules give every file.
 const INTL = readText("src/std/intl.fsh");
+function indentLines(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => (line.length > 0 ? "  " + line : ""))
+    .join("\n");
+}
+
 // Intl.PluralRules, in a program that names it; shares std:intl's implementation and CLDR rules.
 const INTL_PLURALS =
   "namespace Intl {\n" +
-  readText("src/std/modules/intl.fsh") +
+  indentLines(readText("src/std/modules/intl.fsh")) +
   "\n" +
-  readText("src/std/modules/plurals.fsh") +
+  indentLines(readText("src/std/modules/plurals.fsh")) +
   "\n}\n";
 // parallel, in a program that names it and doesn't declare it: a map split over the worker pool.
 const PARALLEL = readText("src/std/parallel.fsh");
