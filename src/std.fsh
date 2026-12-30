@@ -10,6 +10,7 @@ import {
 } from "./nodes.fsh";
 import { rebuiltStmts } from "./rebuild.fsh";
 import {
+  INTL_COLLATOR_MEMBERS,
   INTL_CORE_MEMBERS,
   INTL_LIST_FORMAT_MEMBERS,
   INTL_PLURAL_MEMBERS,
@@ -1130,8 +1131,8 @@ function indentLines(text: string): string {
 const INTL_MODULE_SRC = readText("src/std/modules/intl.fsh");
 const INTL_PLURALS_SRC = readText("src/std/modules/plurals.fsh");
 
-// Intl.PluralRules, Intl.Segmenter, Intl.RelativeTimeFormat and Intl.ListFormat, in a program
-// that names them; shares std:intl's implementation and CLDR rules.
+// Intl.PluralRules, Intl.Segmenter, Intl.RelativeTimeFormat, Intl.ListFormat and Intl.Collator,
+// in a program that names them; shares std:intl's implementation and CLDR rules.
 const INTL_PLURALS =
   "namespace Intl {\n" +
   indentLines(INTL_MODULE_SRC) +
@@ -1600,6 +1601,7 @@ export function stdFor(
       ...INTL_SEGMENTER_MEMBERS,
       ...INTL_RELATIVE_TIME_MEMBERS,
       ...INTL_LIST_FORMAT_MEMBERS,
+      ...INTL_COLLATOR_MEMBERS,
     ].map((m) => memberPath("Intl", m)),
   );
   const dated =
