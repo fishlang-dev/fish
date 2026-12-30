@@ -4,34 +4,31 @@
 // - Promise FileHandle: open(), fd, read, write, readFile, writeFile, stat, sync, datasync,
 //   truncate, utimes, chmod, chown, close (idempotent), and RAII close on drop / using / await using.
 import {
+  close,
   closeSync,
   constants,
+  fstat,
   fstatSync,
+  fsync,
   fsyncSync,
+  ftruncate,
   ftruncateSync,
+  futimes,
+  futimesSync,
   mkdirSync,
+  open,
   openSync,
+  read,
   readFileSync,
   readSync,
   Stats,
   statSync,
+  write,
   writeFileSync,
   writeSync,
 } from "std:fs";
 import { open as openPromise } from "std:fs/promises";
 import { dirname, join } from "std:path";
-import {
-  close,
-  fstat,
-  fsync,
-  ftruncate,
-  futimes,
-  futimesSync,
-  open,
-  read,
-  write,
-} from "../../src/std/modules/fs-callbacks.fsh";
-import { __fspOpenHandle } from "../../src/std/modules/fs-promises-ops.fsh";
 import { nodeCoverage } from "../../src/nodestd.fsh";
 import { STD_MODULES, stdModule } from "../../src/std.fsh";
 import { removed, same, scratch } from "./support.fsh";
@@ -484,7 +481,7 @@ test("FileHandle utimes, chown, RAII drop, and await using (Symbol.asyncDispose)
     // Dropping a FileHandle automatically closes fd via __FileDescriptor RAII
     let droppedFd: i64 = -1;
     {
-      const fh = await __fspOpenHandle(file, "r+");
+      const fh = await openPromise(file, "r+");
       droppedFd = fh.fd;
       assert(droppedFd >= 0, "handle opened valid fd");
 
@@ -515,7 +512,7 @@ test("FileHandle utimes, chown, RAII drop, and await using (Symbol.asyncDispose)
     // `await using` automatically closes fd via [Symbol.asyncDispose]()
     let asyncDisposedFd: i64 = -1;
     {
-      await using fh = await __fspOpenHandle(file, "r+");
+      await using fh = await openPromise(file, "r+");
       asyncDisposedFd = fh.fd;
       assert(asyncDisposedFd >= 0, "await using handle opened valid fd");
       await fh.truncate(3);

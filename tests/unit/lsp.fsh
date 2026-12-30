@@ -2020,6 +2020,7 @@ facts.set("exit", code);`,
       typeHint(src, "1, b", ": string"),
       typeHint(src, "const copy", ": " + object.slice(0, 27) + "...", object),
       `{"label":"move","paddingRight":true,"position":${spot(src, "const copy = longer", 13)}}`,
+      `{"label":"drop items","paddingLeft":true,"position":{"character":14,"line":7},"tooltip":"items: dropped on return"}`,
       `{"label":"drop copy","paddingLeft":true,"position":${spot(src, "doubled);\n}\n", 11)},"tooltip":"copy: dropped at end of scope"}`,
     ];
     same(fact(r, "all"), `[${want.join(",")}]`, "the hints");
