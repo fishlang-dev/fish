@@ -1612,6 +1612,78 @@ test(
   { timeout: 30_000 },
 );
 
+test(
+  "fishc --timings=functions prints per-function check, codegen and instance counts",
+  () => {
+    const root = scratch("fish-cli-");
+    const p = dir(root, "timings-functions", [
+      [
+        "main.fsh",
+        `function id<T>(x: T): T { return x; }\nfunction main() { console.log(id(1), id("a"), id(true)); }\n`,
+      ],
+    ]);
+    const checked = fishcIn(p, ["check", "main.fsh", "--timings=functions"]);
+    assert(checked.code === 0, `check exited with ${checked.code}: ${checked.err}`);
+    assert(
+      checked.err.includes("function ") &&
+        /\nid +\d+\.\d ms +\d+\.\d ms +\d+\.\d ms +3 +main\.fsh\n/.test(
+          checked.err,
+        ),
+      `check --timings=functions stderr:\n${checked.err}`,
+    );
+    const json = join(p, "timings-fn.json");
+    const built = fishcIn(p, [
+      "build",
+      "main.fsh",
+      "--timings=functions",
+      "--timings-json",
+      json,
+    ]);
+    assert(built.code === 0, `build exited with ${built.code}: ${built.err}`);
+    assert(
+      /\nid +\d+\.\d ms +\d+\.\d ms +\d+\.\d ms +3 +main\.fsh\n/.test(
+        built.err,
+      ),
+      `build --timings=functions stderr:\n${built.err}`,
+    );
+    const written = read(json);
+    assert(
+      written.includes('"functions":[') && written.includes('"name":"id"'),
+      `--timings=functions --timings-json wrote: ${written}`,
+    );
+    const bad = fishcIn(p, ["check", "main.fsh", "--timings=bogus"]);
+    assert(bad.code === 2, `invalid --timings exited with ${bad.code}`);
+    assert(
+      bad.err.includes("isn't a timings view"),
+      `invalid --timings stderr: ${bad.err}`,
+    );
+    const echoArgs = dir(root, "timings-child-args", [
+      [
+        "args.fsh",
+        `function main() { console.log(Bun.argv.slice(2).join(",")); }\n`,
+      ],
+    ]);
+    const passed = fishcIn(echoArgs, [
+      "run",
+      "args.fsh",
+      "--",
+      "--timings=bogus",
+      "--timings=functions",
+    ]);
+    assert(
+      passed.code === 0,
+      `run with child --timings=* exited with ${passed.code}: ${passed.err}`,
+    );
+    same(
+      passed.out,
+      "--timings=bogus,--timings=functions\n",
+      "child args after -- passed verbatim",
+    );
+    removed(root);
+  },
+  { timeout: 30_000 },
+);
+
 // Node's `JSON.stringify(JSON.parse(s), null, 2)` for each of `inputs`.
 function nodeIndented(inputs: Ref<string[]>): string[] {
   const script = `console.log(JSON.stringify(JSON.parse(process.argv[1]).map((s) => JSON.stringify(JSON.parse(s), null, 2))));`;

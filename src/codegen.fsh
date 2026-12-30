@@ -109,6 +109,8 @@ import { callbacksOnlyCalled, type Uses } from "./callbacks.fsh";
 import {
   fileEnd,
   fileStart,
+  fnEnd,
+  fnStart,
   partEnd,
   partStart,
   tookNotes,
@@ -937,14 +939,29 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       cpuStart: 0,
     };
     let turnAt: usize = 0;
+    let fnTurn: Started = {
+      timing: false,
+      outer: 0,
+      start: 0,
+      cpuOuter: 0,
+      cpuStart: 0,
+    };
+    let fnTurnName = "";
     // The instance emitted last, whose tables only its own emission reads go as the next is entered.
     // The last of all keeps them until every table goes: it is still the current instance while
     // what follows the functions is made.
     let entered: InstanceId | undefined = undefined;
     for (const instance of [...this.instances]) {
       fileEnd(this.tables.session, turnAt, "codegen", turn, true);
+      if (fnTurn.timing)
+        fnEnd(this.tables.session, turnAt, fnTurnName, "codegen", fnTurn);
       turn = fileStart(this.tables.session);
-      if (turn.timing) turnAt = this.bodyAt(instance).start;
+      fnTurn = fnStart(this.tables.session);
+      if (turn.timing || fnTurn.timing) {
+        const b = this.bodyAt(instance);
+        turnAt = b.start;
+        if (fnTurn.timing) fnTurnName = b.name.clone();
+      }
       if (prior === undefined) {
         this.pack(mark);
         mark = this.out.length;
@@ -1447,6 +1464,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     }
 
     fileEnd(this.tables.session, turnAt, "codegen", turn, true);
+    if (fnTurn.timing)
+      fnEnd(this.tables.session, turnAt, fnTurnName, "codegen", fnTurn);
     if (prior === undefined) this.pack(mark);
     partEnd(this.tables.session, "codegen functions", timer);
     timer = partStart(this.tables.session);
