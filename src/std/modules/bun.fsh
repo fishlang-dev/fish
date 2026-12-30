@@ -3,9 +3,7 @@ import { dirname, resolve } from "std:path";
 import {
   randomUUIDv7 as uuidV7,
   createHash,
-  createHmac,
   Hash,
-  Hmac,
   HashAlgorithm,
 } from "std:crypto";
 import { bytes as stdinBytes } from "stdin";
@@ -922,8 +920,7 @@ export { hashing as hash };
 class CryptoHasher {
   readonly algorithm: HashAlgorithm;
   readonly byteLength: i64;
-  #hash: Hash | null;
-  #hmac: Hmac | null;
+  #hash: Hash;
 
   constructor(algorithm: HashAlgorithm, key?: string | u8[]) {
     this.algorithm = algorithm;
@@ -935,13 +932,11 @@ class CryptoHasher {
           : algorithm === "sha384"
             ? 48
             : 64;
-    this.#hash = key === undefined ? createHash(algorithm) : null;
-    this.#hmac = key === undefined ? null : createHmac(algorithm, key);
+    this.#hash = new Hash(algorithm, key);
   }
 
   update(this: Mut<this>, data: string | u8[]): Mut<this> {
-    if (this.#hash !== null) this.#hash.update(data);
-    else if (this.#hmac !== null) this.#hmac.update(data);
+    this.#hash.update(data);
     return this;
   }
 
@@ -949,26 +944,13 @@ class CryptoHasher {
   digest(encoding: "hex" | "base64" | "base64url"): string;
   digest(encoding?: "hex" | "base64" | "base64url"): Buffer | string {
     const e = encoding;
-    if (this.#hash !== null) {
-      if (e === null) return this.#hash.digest();
-      return this.#hash.digest(e);
-    }
-    if (this.#hmac !== null) {
-      if (e === null) return this.#hmac.digest();
-      return this.#hmac.digest(e);
-    }
-    panic("CryptoHasher has neither hash nor hmac");
+    if (e === null) return this.#hash.digest();
+    return this.#hash.digest(e);
   }
 
   copy(): CryptoHasher {
     let c = new CryptoHasher(this.algorithm);
-    if (this.#hash !== null) {
-      c.#hash = this.#hash.copy();
-      c.#hmac = null;
-    } else if (this.#hmac !== null) {
-      c.#hash = null;
-      c.#hmac = this.#hmac.copy();
-    }
+    c.#hash = this.#hash.copy();
     return c;
   }
 

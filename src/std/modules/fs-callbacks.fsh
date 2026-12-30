@@ -401,28 +401,54 @@ function __fscbSeconds(time: f64 | Date): f64 {
   return time < 0 && time - time === 0 ? (Date.now() as f64) / 1000 : time;
 }
 
-async function __fscbDeliverErrAsync(
-  cb: FsErrCallback,
-  err: IoError,
-): Promise<void> {
-  cb(err);
+function __fscbRebuildErr(
+  message: string,
+  code: string,
+  syscall: string,
+  path: string | null,
+): IoError {
+  let e = new IoError(message);
+  e.code = code;
+  e.syscall = syscall;
+  e.path = path;
+  return e;
 }
 
 // Delivers an error asynchronously to a void callback.
 function __fscbDeliverErr(cb: FsErrCallback, err: IoError): void {
-  spawn(__fscbDeliverErrAsync(cb, err));
-}
-
-async function __fscbDeliverValErrAsync<T>(
-  cb: FsDataCallback<T>,
-  err: IoError,
-): Promise<void> {
-  cb(err, undefined);
+  const msg = err.message;
+  const code = err.code;
+  const syscall = err.syscall;
+  const path = err.path;
+  setTimeout(() => {
+    cb(
+      __fscbRebuildErr(
+        msg.clone(),
+        code.clone(),
+        syscall.clone(),
+        path.clone(),
+      ),
+    );
+  }, 0);
 }
 
 // Delivers an error asynchronously to a value callback.
 function __fscbDeliverValErr<T>(cb: FsDataCallback<T>, err: IoError): void {
-  spawn(__fscbDeliverValErrAsync(cb, err));
+  const msg = err.message;
+  const code = err.code;
+  const syscall = err.syscall;
+  const path = err.path;
+  setTimeout(() => {
+    cb(
+      __fscbRebuildErr(
+        msg.clone(),
+        code.clone(),
+        syscall.clone(),
+        path.clone(),
+      ),
+      undefined,
+    );
+  }, 0);
 }
 
 async function __fscbRunVoidAsync(
