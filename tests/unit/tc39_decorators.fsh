@@ -552,3 +552,67 @@ function main(): void { const _c = new C(); }
     "field decorator 'badField' must return an initializer function",
   );
 });
+
+test("regression: no-replacement method decorator with prelude on two methods, multi-declarator const, and lint function exclusion", () => {
+  const out = runProgram(
+    "regressions",
+    `
+function traceEnter(tag: string) {
+  return (
+    _value: unknown,
+    context: { kind: string; name: string; static: boolean; private: boolean },
+  ) => {
+    console.log(\`\${tag}:\${context.name}\`);
+  };
+}
+
+const doubleDec = (
+  value: (x: i64) => i64,
+  _context: { kind: string; name: string; static: boolean; private: boolean },
+) => (x: i64): i64 => value(x) * 2, keep: i64 = 42;
+
+class Multi {
+  @traceEnter("enter")
+  first(): i64 {
+    return 1;
+  }
+
+  @traceEnter("enter")
+  second(): i64 {
+    return 2;
+  }
+
+  @doubleDec
+  twice(x: i64): i64 {
+    return x;
+  }
+}
+
+function main(): void {
+  const m = new Multi();
+  console.log(m.first());
+  console.log(m.second());
+  console.log(m.twice(3));
+  console.log(keep);
+}
+`,
+  );
+  same(
+    out,
+    "enter:first\n1\nenter:second\n2\n6\n42\n",
+    "no-replacement prelude on two methods and multi-declarator const",
+  );
+
+  expectError(
+    "lint-function-not-a-decorator",
+    `
+lint function checked(_input: AstStmt): AstLint[] {
+  return [];
+}
+@checked
+function f(): void {}
+function main(): void { f(); }
+`,
+    "isn't a macro",
+  );
+});

@@ -157,7 +157,12 @@ function callableFromDecl(
   decl: Ref<Stmt>,
   wantName: string,
 ): Tc39Callable | undefined {
-  if (decl.kind === "function" && !decl.macro && decl.body !== undefined) {
+  if (
+    decl.kind === "function" &&
+    !decl.macro &&
+    decl.lint !== true &&
+    decl.body !== undefined
+  ) {
     return {
       params: decl.params.map((p) => cloneParam(p)),
       body: cloneStmts(decl.body),
@@ -237,8 +242,9 @@ export function resolveTc39(
   if (targetExpr.kind === "ident") {
     const found = findLinkedDecl(program, targetExpr.name);
     if (found === undefined) return undefined;
-    // Macro functions are handled by the macro pipeline.
-    if (found.kind === "function" && found.macro) return undefined;
+    // Macro and lint functions are handled by the macro/lint pipeline.
+    if (found.kind === "function" && (found.macro || found.lint === true))
+      return undefined;
     const orig = findOriginalByStart(loaded, found.start);
     const localName =
       writtenTarget.kind === "ident"
@@ -1107,7 +1113,12 @@ function applyMethodDecorator(
       const nextDecs = m.decorators.slice(0, -1);
       const nextBody =
         unwrapped.prelude.length > 0
-          ? [...unwrapped.prelude, ...cloneStmts(m.body!)]
+          ? [
+              ...renumberStmts(cloneStmts(unwrapped.prelude), () =>
+                nextId(compilation.ids),
+              ),
+              ...cloneStmts(m.body!),
+            ]
           : cloneStmts(m.body!);
       members.push(withMemberBodyAndDecorators(m, nextBody, nextDecs));
     }
@@ -2003,7 +2014,7 @@ export function finalizeTc39Decorators(
         const d0: Ref<Declarator> = d.declarations[0]!;
         if (d0.target.kind === "ident") name = d0.target.name;
       }
-      if (name !== undefined && referenced.has(name)) {
+      if (name === undefined || referenced.has(name)) {
         next.push(cloneStmt(s));
         continue;
       }
