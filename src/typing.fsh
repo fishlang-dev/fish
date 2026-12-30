@@ -743,14 +743,26 @@ export function redundantBang(e: Ref<Expr>): boolean {
   return e.kind === "nonNull" && e.redundant === true;
 }
 
-// The array a destructuring takes its next element out of with `x.shift()!`, the one `!` on a call
-// given a reason. The element is there while the array holds any, even one that is null.
+function isTakenTarget(e: Ref<Expr>): boolean {
+  if (e.kind === "ident" || e.kind === "this") return true;
+  if (e.kind === "member" && !e.optional) return isTakenTarget(e.object);
+  return false;
+}
+
+// The array a destructuring or a user-written `xs.pop()!` / `xs.shift()!` takes an element out of.
+// The element is there while the array holds any, even one that is null.
 export function takenFrom<A extends Lifetime>(
   e: Ref<Expr, A>,
 ): Ref<Expr, A> | undefined {
-  if (e.kind !== "nonNull" || e.reason === undefined) return undefined;
+  if (e.kind !== "nonNull") return undefined;
   if (e.expr.kind !== "call" || e.expr.callee.kind !== "member")
     return undefined;
+  if (e.reason !== undefined) return e.expr.callee.object;
+  if (e.expr.optional || e.expr.callee.optional) return undefined;
+  if (e.expr.args.length !== 0) return undefined;
+  if (e.expr.callee.name !== "pop" && e.expr.callee.name !== "shift")
+    return undefined;
+  if (!isTakenTarget(e.expr.callee.object)) return undefined;
   return e.expr.callee.object;
 }
 

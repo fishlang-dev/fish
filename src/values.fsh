@@ -2862,9 +2862,20 @@ export class Expressions<C extends Context> implements Union<C> {
         if (this.coercion().redundant(e, given)) return given;
         const array = takenFrom(e);
         if (array !== undefined) {
-          const held = this.ctx.held().types.get(array)!;
-          const element = this.typing().rec(held as ArrayType).element;
-          return this.ctx.tables().typing.unfolded(element);
+          const held = this.ctx.held().types.get(array);
+          if (held !== undefined) {
+            const unwrapped =
+              typeof held !== "string" && this.typing().kindOf(held) === "ref"
+                ? this.typing().rec(held as RefType).to
+                : held;
+            if (
+              typeof unwrapped !== "string" &&
+              this.typing().kindOf(unwrapped) === "array"
+            ) {
+              const element = this.typing().rec(unwrapped as ArrayType).element;
+              return this.ctx.tables().typing.unfolded(element);
+            }
+          }
         }
         const loaded = this.coercion().loaded(e.expr, given);
         // A value narrowed here past what its written check saw holds no Option to open.

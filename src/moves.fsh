@@ -351,6 +351,7 @@ const IN_SUBJECT: f64 = 1 / 32768;
 // A `for...of` loop's span and its temporary iterable's, the key of the loan on it, and the
 // loop's own variable, which goes with it.
 type LoopTemp = {
+  id: usize;
   key: f64;
   start: usize;
   end: usize;
@@ -2846,6 +2847,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           ? String(cx.tables.arenas.localOf(each).id)
           : undefined;
         const temp = {
+          id: s.id,
           key: -(s.start as f64) - 1,
           start: s.start,
           end: s.end,
@@ -10995,11 +10997,70 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (t.start >= from && t.end <= to) this.loopTempKept(cx, t);
     this.changedByDrops(cx, this.temporariesIn(from, to), to);
     const abandoned = this.abandon(from, to);
+    let exitedLoops: LoopTemp[] = [];
+    for (const t of this.loopTemps)
+      if (t.start >= from && t.end <= to) exitedLoops.push(t.clone());
+    const abandonedLoops = this.abandonExitedLoops(exitedLoops);
     if (this.frames[i]!.kind === "catch") {
       const acc = join(this.frames[i]!.acc, this.state);
       this.frames[i]!.acc = acc;
     } else this.note(cx, i, { kind: "raise", acc: null });
+    this.takeBack(abandonedLoops);
     this.takeBack(abandoned);
+  }
+
+  // Takes out loans held by `for...of` loops that control exits, and puts them back once noted.
+  abandonExitedLoops(
+    this: Mut<this>,
+    exited: Ref<LoopTemp[]>,
+  ): [f64, Loan][] {
+    let out: [f64, Loan][] = [];
+    if (this.state === null || exited.length === 0) return out;
+    let saved = new Set<f64>();
+    let dropped: f64[] = [];
+    for (const t of exited) {
+      for (const [at, loan] of this.state.loans) {
+        if (loan.loop === true && Math.floor(at) === (t.at as f64)) {
+          if (!saved.has(at)) {
+            saved.add(at);
+            out.push([at, copyLoan(loan)]);
+          }
+          dropped.push(at);
+        }
+      }
+    }
+    for (const at of dropped) this.state.loans.delete(at);
+    let holders = new Set<LocalId>();
+    for (const t of exited) {
+      const holder = this.loopHolders.get(t.id);
+      if (holder !== undefined) holders.add(holder);
+    }
+    if (holders.size > 0) {
+      let remove: f64[] = [];
+      let updates: [f64, Loan][] = [];
+      for (const [at, loan] of this.state.loans) {
+        let changed = false;
+        for (const h of holders) if (loan.holders.has(h)) changed = true;
+        if (!changed) continue;
+        if (!saved.has(at)) {
+          saved.add(at);
+          out.push([at, copyLoan(loan)]);
+        }
+        let next = copyLoan(loan);
+        for (const h of holders) next.holders.delete(h);
+        if (
+          next.holders.size === 0 &&
+          next.call === undefined &&
+          next.yielded !== true
+        )
+          remove.push(at);
+        else updates.push([at, next]);
+      }
+      for (const at of remove) this.state.loans.delete(at);
+      for (const [at, loan] of updates)
+        this.state.loans.set(at, copyLoan(loan));
+    }
+    return out;
   }
 
   // Takes out what the calls and literals running between `from` and `to` were lent, for a way out
@@ -11321,12 +11382,18 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const frame: Ref<Frame> = this.frames[i - 1]!;
       if (frame.kind === "catch") continue;
       if (target.start >= frame.start && target.end <= frame.end) break;
+      let frameExited: LoopTemp[] = [];
+      for (const t of this.loopTemps)
+        if (t.start >= frame.start && t.end <= frame.end)
+          frameExited.push(t.clone());
+      const frameAbandoned = this.abandonExitedLoops(frameExited);
       this.note(cx, i - 1, {
         kind: "jump",
         target: { id: target.id, start: target.start, end: target.end },
         which,
         acc: null,
       });
+      this.takeBack(frameAbandoned);
       return;
     }
     for (let i = this.loopActive.length; i > 0; i--) {
@@ -11335,6 +11402,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       this.loopEscaped.add(id);
     }
     this.closed(cx, 0, { ...to }, which);
+    let jumpExited: LoopTemp[] = [];
+    for (const t of this.loopTemps) {
+      const leaves =
+        t.id === target.id
+          ? which === "break"
+          : t.start >= target.start && t.end <= target.end;
+      if (leaves) jumpExited.push(t.clone());
+    }
+    const jumpAbandoned = this.abandonExitedLoops(jumpExited);
     if (which === "break")
       this.exits.set(
         target.id,
@@ -11345,6 +11421,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         target.id,
         join(this.nexts.get(target.id) ?? null, this.state),
       );
+    this.takeBack(jumpAbandoned);
   }
 
   // A `return` passes first through the innermost finally, if any.
