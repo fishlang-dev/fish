@@ -497,6 +497,7 @@ export class Calls<C extends Context> {
         : undefined;
     if (asserting === "ok") return this.assertion(e);
     if (asserting === "fail") return this.assertFail(e);
+    if (asserting === "__errText") return this.assertErrText(e);
     // Helpers `throws` and `rejects` lower to are ordinary calls.
     if (
       asserting !== undefined &&
@@ -3016,6 +3017,39 @@ export class Calls<C extends Context> {
     return { type: "void", what: "'assert'" };
   }
 
+  // Extracts error text for `rejects` regex/substring matching once the caught error's
+  // inferred type is known: a string-like error is used directly, others read `.message`.
+  /** @throws {CompileError} */
+  private assertErrText(
+    this: Mut<this>,
+    e: Ref<Call>,
+  ): { type: Type; what: string } {
+    const arg: Ref<Expr> = e.args[0]!;
+    let isStr = false;
+    if (arg.kind === "ident") {
+      const local = this.ctx.lookup(arg.name, undefined);
+      if (local !== undefined) {
+        const t = this.ctx.view().arenas.localOf(local).type;
+        isStr = t === "string" || stringLike(this.ctx.tables().typing, t);
+      }
+    }
+    if (isStr) {
+      const made = this.ctx.tables().rewrites.replace(e, cloneExpr(arg));
+      return { type: this.ctx.read(made), what: "'rejects'" };
+    }
+    const member: Expr = {
+      id: 0,
+      kind: "member",
+      object: cloneExpr(arg),
+      name: "message",
+      optional: false,
+      start: arg.start,
+      end: arg.end,
+    };
+    const made = this.ctx.tables().rewrites.replace(e, member);
+    return { type: this.ctx.read(made), what: "'rejects'" };
+  }
+
   // `assert.fail(message?)`: unconditionally panics at the call site, typed `never`.
   /** @throws {CompileError} */
   private assertFail(
@@ -3413,7 +3447,6 @@ export class Calls<C extends Context> {
     } else {
       const exp: Ref<Expr> = expected!;
       const expKind = this.expectedKindOf(exp);
-      const throwsStr = this.targetThrowsString(first);
       const errIdent: Expr = {
         id: this.nextNode(),
         kind: "ident",
@@ -3439,16 +3472,20 @@ export class Calls<C extends Context> {
           end: exp.end,
         };
       } else {
-        const errText: Expr = throwsStr
-          ? errIdent
-          : {
-              id: this.nextNode(),
-              kind: "member",
-              object: errIdent,
-              name: "message",
-              optional: false,
-              ...at,
-            };
+        const errText: Expr = {
+          id: this.nextNode(),
+          kind: "call",
+          callee: {
+            id: this.nextNode(),
+            kind: "ident",
+            name: stdName.replace("rejects", "__errText"),
+            ...at,
+          },
+          typeArgs: [],
+          args: [errIdent],
+          optional: false,
+          ...at,
+        };
         if (expKind === "regex") {
           matchExpr = {
             id: this.nextNode(),
@@ -3737,7 +3774,11 @@ export class Calls<C extends Context> {
     try {
       return { type: this.ctx.read(made), what: "'rejects'" };
     } catch (err) {
-      if (err instanceof CompileError && err.code === "E0603")
+      if (
+        err instanceof CompileError &&
+        err.code === "E0603" &&
+        err.start === at.start
+      )
         throw new CompileError(
           "E0504",
           "'rejects' takes an async function or promise that can reject, and this one can't, so the assertion would always fail",
@@ -3866,7 +3907,7 @@ export class Calls<C extends Context> {
   }
 
   private isAsyncCallableTarget(this: Mut<this>, first: Ref<Expr>): boolean {
-    if (first.kind === "arrow") return true;
+    if (first.kind === "arrow" || first.kind === "function") return true;
     if (first.kind === "ident") {
       const local = this.ctx.lookup(first.name, undefined);
       if (local !== undefined) {
@@ -3884,7 +3925,7 @@ export class Calls<C extends Context> {
     expr: Ref<Expr>,
   ): "regex" | "fn" | "string" {
     if (expr.kind === "regex") return "regex";
-    if (expr.kind === "arrow") return "fn";
+    if (expr.kind === "arrow" || expr.kind === "function") return "fn";
     if (
       expr.kind === "new" &&
       expr.callee.kind === "ident" &&
@@ -3903,34 +3944,6 @@ export class Calls<C extends Context> {
       if (this.ctx.byName().has(expr.name)) return "fn";
     }
     return "string";
-  }
-
-  private targetThrowsString(this: Mut<this>, first: Ref<Expr>): boolean {
-    if (first.kind === "arrow" && first.throws !== undefined)
-      return first.throws.kind === "ref" && first.throws.name === "string";
-    if (first.kind === "ident") {
-      const local = this.ctx.lookup(first.name, undefined);
-      if (local !== undefined) {
-        const t = this.ctx.view().arenas.localOf(local).type;
-        const r = recOf(this.ctx.tables().typing, t);
-        if (r !== undefined && r.kind === "future") return r.throws === "string";
-      }
-      const fn = this.ctx.byName().get(first.name);
-      if (fn !== undefined) {
-        const body = this.ctx.view().arenas.bodyOf(fn);
-        if (body.throws !== undefined)
-          return body.throws.kind === "ref" && body.throws.name === "string";
-      }
-    }
-    if (first.kind === "call" && first.callee.kind === "ident") {
-      const fn = this.ctx.byName().get(first.callee.name);
-      if (fn !== undefined) {
-        const body = this.ctx.view().arenas.bodyOf(fn);
-        if (body.throws !== undefined)
-          return body.throws.kind === "ref" && body.throws.name === "string";
-      }
-    }
-    return false;
   }
 
   // node:assert's comparisons and `throws`, made assertions so they panic at the call. Each

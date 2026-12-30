@@ -138,6 +138,8 @@ async function main(): Promise<void> {
   await rejects(failError("needle in haystack"), "needle", "must include needle");
   await rejects(failStr, /bad input/);
   await rejects(failStr(), /bad/);
+  await rejects(async () => { throw "inferred bad"; }, /inferred bad/);
+  await rejects(async () => { throw "inferred sub"; }, "sub", "must match inferred string");
   await rejects(failError("boom"), "custom message ignored on pass");
   console.log("rejected ok");
 }
@@ -186,6 +188,29 @@ async function failError(): Promise<void> throws Error {
 }
 async function main(): Promise<void> {
   await assert.rejects(failError(), (e) => e.message === "other", "wrong error message");
+}
+
+// case: assert_rejects_three_arg_resolves
+// panic: assert_rejects_three_arg_resolves.fsh:9:9:
+// panic: Missing expected rejection: expected boom
+import { rejects } from "std:assert";
+async function maybeFail(bad: boolean): Promise<i64> throws Error {
+  if (bad) throw new Error("boom");
+  return 1;
+}
+async function main(): Promise<void> {
+  await rejects(maybeFail(false), /boom/, "expected boom");
+}
+
+// case: assert_rejects_substring_mismatch
+// panic: assert_rejects_substring_mismatch.fsh:8:9:
+// panic: expected needle
+import { rejects } from "node:assert";
+async function failError(): Promise<void> throws Error {
+  throw new Error("haystack only");
+}
+async function main(): Promise<void> {
+  await rejects(failError(), "needle", "expected needle");
 }
 
 // case: assert_rejects_cannot_reject

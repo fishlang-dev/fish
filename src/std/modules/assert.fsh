@@ -55,3 +55,7 @@ function __threw<E>(fn: () => void throws E): boolean {
 function __checkErr<E>(err: E, pred: (e: E) => boolean): boolean {
   return pred(err);
 }
+
+function __errText<E>(_err: E): string {
+  return "";
+}
