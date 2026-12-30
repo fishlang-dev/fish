@@ -422,47 +422,136 @@ function __isIpLiteral(host: string): boolean {
 
 type ParsedSans = { dns: string[]; ips: string[]; any: boolean };
 
+function __unescapeSanValue(raw: string): string {
+  if (raw.length < 2 || !raw.startsWith('"') || !raw.endsWith('"')) return raw;
+  const inner = raw.slice(1, (raw.length as i64) - 1);
+  let out = "";
+  let i: usize = 0;
+  while (i < inner.length) {
+    const ch = inner.charCodeAt(i) as i64;
+    if (ch === 92 && i + 1 < inner.length) {
+      const next = inner.charCodeAt(i + 1) as i64;
+      if (next === 34) {
+        out += '"';
+        i += 2;
+      } else if (next === 92) {
+        out += "\\";
+        i += 2;
+      } else if (next === 110) {
+        out += "\n";
+        i += 2;
+      } else if (next === 114) {
+        out += "\r";
+        i += 2;
+      } else if (next === 116) {
+        out += "\t";
+        i += 2;
+      } else {
+        out += inner.slice((i + 1) as i64, (i + 2) as i64);
+        i += 2;
+      }
+    } else {
+      out += inner.slice(i as i64, (i + 1) as i64);
+      i += 1;
+    }
+  }
+  return out;
+}
+
 function __parseSans(san: string): ParsedSans {
   let dns: string[] = [];
   let ips: string[] = [];
   let any = false;
-  for (const rawEntry of san.split(", ")) {
+  let entries: string[] = [];
+  let start: i64 = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (let i: usize = 0; i < san.length; i++) {
+    const ch = san.charCodeAt(i) as i64;
+    if (inQuotes) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === 92) {
+        escaped = true;
+      } else if (ch === 34) {
+        inQuotes = false;
+      }
+    } else if (ch === 34) {
+      inQuotes = true;
+    } else if (ch === 44) {
+      entries.push(san.slice(start, i as i64));
+      start = (i as i64) + 1;
+    }
+  }
+  entries.push(san.slice(start));
+
+  for (const rawEntry of entries) {
     const entry = rawEntry.trim();
     if (entry.length === 0) continue;
     any = true;
-    if (entry.startsWith("DNS:")) {
-      dns.push(entry.slice(4));
-    } else if (entry.startsWith("IP Address:")) {
-      ips.push(entry.slice(11));
-    } else if (entry.startsWith("IP:")) {
-      ips.push(entry.slice(3));
+    const colon = entry.indexOf(":");
+    if (colon <= 0) continue;
+    const prefix = entry.slice(0, colon);
+    const val = __unescapeSanValue(entry.slice(colon + 1));
+    if (prefix === "DNS") {
+      dns.push(val);
+    } else if (prefix === "IP Address" || prefix === "IP") {
+      ips.push(val);
     }
   }
   return { dns, ips, any };
 }
 
 // RFC 6125 / Node.js DNS matching: wildcard is permitted only as the entire leftmost label
-// (e.g. "*.example.com") with at least two dots, and matches exactly one label.
+// (e.g. "*.example.com") with at least two dots, and matches exactly one non-empty label.
 function __matchDnsPattern(hostLower: string, patternLower: string): boolean {
   const pat = __stripTrailingDot(patternLower);
-  if (pat.length === 0 || hostLower.length === 0) return false;
+  if (
+    pat.length === 0 ||
+    hostLower.length === 0 ||
+    pat.startsWith(".") ||
+    pat.includes("..") ||
+    hostLower.startsWith(".") ||
+    hostLower.includes("..")
+  )
+    return false;
   if (!pat.includes("*")) return hostLower === pat;
   if (!pat.startsWith("*.")) return false;
   const rest = pat.slice(2);
-  if (rest.includes("*") || !rest.includes(".")) return false;
+  if (rest.includes("*") || !rest.includes(".") || rest.startsWith(".") || rest.includes(".."))
+    return false;
   const dot = hostLower.indexOf(".");
   if (dot <= 0) return false;
   return hostLower.slice(dot + 1) === rest;
 }
 
+function __splitEscaped(s: string, delim: i64): string[] {
+  let parts: string[] = [];
+  let start: i64 = 0;
+  let escaped = false;
+  for (let i: usize = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i) as i64;
+    if (escaped) {
+      escaped = false;
+    } else if (ch === 92) {
+      escaped = true;
+    } else if (ch === delim) {
+      parts.push(s.slice(start, i as i64));
+      start = (i as i64) + 1;
+    }
+  }
+  parts.push(s.slice(start));
+  return parts;
+}
+
 function __extractCommonNames(subject: string): string[] {
   let out: string[] = [];
-  const sep = subject.includes("\n")
-    ? "\n"
-    : subject.includes(", ")
-      ? ", "
-      : "/";
-  for (const rawPart of subject.split(sep)) {
+  const parts = subject.includes("\n")
+    ? subject.split("\n")
+    : subject.startsWith("/")
+      ? __splitEscaped(subject.slice(1), 47)
+      : __splitEscaped(subject, 44);
+  for (const rawPart of parts) {
     const part = rawPart.trim();
     if (part.startsWith("CN=")) out.push(part.slice(3));
   }

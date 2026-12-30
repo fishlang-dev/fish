@@ -1118,7 +1118,7 @@ static X509 *fsh_tls_parse_x509(const uint8_t *data, int64_t len) {
   if (!data || len <= 0 || len > INT_MAX) return NULL;
   BIO *bio = BIO_new_mem_buf(data, (int)len);
   if (!bio) return NULL;
-  X509 *cert = PEM_read_bio_X509(bio, NULL, NULL, NULL);
+  X509 *cert = PEM_read_bio_X509(bio, NULL, fsh_key_no_password, NULL);
   BIO_free(bio);
   if (cert) return cert;
   ERR_clear_error();
@@ -1138,6 +1138,36 @@ static void fsh_tls_x509_digest_hex(BIO *out, const X509 *cert, const EVP_MD *md
   }
 }
 
+static void fsh_tls_write_san_value(BIO *out, const char *val, long len) {
+  int needs_quote = 0;
+  for (long i = 0; i < len; i++) {
+    unsigned char ch = (unsigned char)val[i];
+    if (ch == ',' || ch == '"' || ch == '\\' || ch < 0x20 || ch >= 0x7f) {
+      needs_quote = 1;
+      break;
+    }
+  }
+  if (!needs_quote && len > 0 && (val[0] == ' ' || val[len - 1] == ' ')) {
+    needs_quote = 1;
+  }
+  if (!needs_quote) {
+    if (len > 0) BIO_write(out, val, (int)len);
+    return;
+  }
+  BIO_write(out, "\"", 1);
+  for (long i = 0; i < len; i++) {
+    unsigned char ch = (unsigned char)val[i];
+    if (ch == '"') BIO_write(out, "\\\"", 2);
+    else if (ch == '\\') BIO_write(out, "\\\\", 2);
+    else if (ch == '\n') BIO_write(out, "\\n", 2);
+    else if (ch == '\r') BIO_write(out, "\\r", 2);
+    else if (ch == '\t') BIO_write(out, "\\t", 2);
+    else if (ch < 0x20) BIO_printf(out, "\\u%04x", (unsigned int)ch);
+    else BIO_write(out, &val[i], 1);
+  }
+  BIO_write(out, "\"", 1);
+}
+
 static void fsh_tls_x509_san(BIO *out, const X509 *cert) {
   GENERAL_NAMES *sans = (GENERAL_NAMES *)X509_get_ext_d2i(cert, NID_subject_alt_name, NULL, NULL);
   if (!sans) return;
@@ -1152,9 +1182,16 @@ static void fsh_tls_x509_san(BIO *out, const X509 *cert) {
       GENERAL_NAME_print(tmp, gn);
       char *text = NULL;
       long n = BIO_get_mem_data(tmp, &text);
-      for (long j = 0; text && j < n; j++) {
-        char ch = text[j] == '\001' ? ' ' : text[j];
-        BIO_write(out, &ch, 1);
+      if (!text || n <= 0) continue;
+      long colon = -1;
+      for (long j = 0; j < n; j++) {
+        if (text[j] == ':') { colon = j; break; }
+      }
+      if (colon > 0) {
+        BIO_write(out, text, (int)(colon + 1));
+        fsh_tls_write_san_value(out, text + colon + 1, n - (colon + 1));
+      } else {
+        fsh_tls_write_san_value(out, text, n);
       }
     }
     BIO_free(tmp);
@@ -1244,18 +1281,19 @@ int64_t fsh_rt_tls_x509_check(int64_t op, const uint8_t *der, int64_t der_len, c
   }
   int64_t result = 0;
   if (op == 0) {
-    if (arg && arg_len > 0 && arg_len <= INT_MAX) {
-      result = X509_check_host(cert, (const char *)arg, (size_t)arg_len, 0, NULL) == 1 ? 1 : 0;
+    if (arg && arg_len > 0 && arg_len <= INT_MAX && memchr(arg, 0, (size_t)arg_len) == NULL) {
+      unsigned int flags = X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS | X509_CHECK_FLAG_SINGLE_LABEL_SUBDOMAINS;
+      result = X509_check_host(cert, (const char *)arg, (size_t)arg_len, flags, NULL) == 1 ? 1 : 0;
     }
   } else if (op == 1) {
-    if (arg && arg_len > 0 && arg_len < 128) {
+    if (arg && arg_len > 0 && arg_len < 128 && memchr(arg, 0, (size_t)arg_len) == NULL) {
       char ip[128];
       memcpy(ip, arg, (size_t)arg_len);
       ip[arg_len] = '\0';
       result = X509_check_ip_asc(cert, ip, 0) == 1 ? 1 : 0;
     }
   } else if (op == 2) {
-    if (arg && arg_len > 0 && arg_len <= INT_MAX) {
+    if (arg && arg_len > 0 && arg_len <= INT_MAX && memchr(arg, 0, (size_t)arg_len) == NULL) {
       result = X509_check_email(cert, (const char *)arg, (size_t)arg_len, 0) == 1 ? 1 : 0;
     }
   } else if (op == 3) {
@@ -1276,7 +1314,7 @@ int64_t fsh_rt_tls_x509_check(int64_t op, const uint8_t *der, int64_t der_len, c
         if (!pkey) {
           ERR_clear_error();
           (void)BIO_reset(bio);
-          X509 *holder = PEM_read_bio_X509(bio, NULL, NULL, NULL);
+          X509 *holder = PEM_read_bio_X509(bio, NULL, fsh_key_no_password, NULL);
           if (holder) {
             pkey = X509_get_pubkey(holder);
             X509_free(holder);
@@ -1346,7 +1384,7 @@ static int fsh_tls_read_bundle(BIO *out, const char *path, int *count) {
   }
   int found = 0;
   X509 *cert = NULL;
-  while ((cert = PEM_read_bio_X509(in, NULL, NULL, NULL)) != NULL) {
+  while ((cert = PEM_read_bio_X509(in, NULL, fsh_key_no_password, NULL)) != NULL) {
     if (*count > 0) BIO_write(out, "\001", 1);
     if (PEM_write_bio_X509(out, cert) == 1) {
       (*count)++;
@@ -1439,7 +1477,7 @@ void *fsh_rt_tls_validate_context(
       BIO *bio = BIO_new_mem_buf(ca, (int)ca_len);
       if (bio) {
         X509 *one = NULL;
-        while ((one = PEM_read_bio_X509(bio, NULL, NULL, NULL)) != NULL) {
+        while ((one = PEM_read_bio_X509(bio, NULL, fsh_key_no_password, NULL)) != NULL) {
           X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), one);
           X509_free(one);
           trusted++;
@@ -1465,12 +1503,12 @@ void *fsh_rt_tls_validate_context(
       int ok = 0;
       BIO *bio = BIO_new_mem_buf(cert, (int)cert_len);
       if (bio) {
-        X509 *leaf = PEM_read_bio_X509(bio, NULL, NULL, NULL);
+        X509 *leaf = PEM_read_bio_X509(bio, NULL, fsh_key_no_password, NULL);
         if (leaf) {
           ok = SSL_CTX_use_certificate(ctx, leaf) == 1;
           X509_free(leaf);
           X509 *more = NULL;
-          while (ok && (more = PEM_read_bio_X509(bio, NULL, NULL, NULL)) != NULL) {
+          while (ok && (more = PEM_read_bio_X509(bio, NULL, fsh_key_no_password, NULL)) != NULL) {
             if (!SSL_CTX_add_extra_chain_cert(ctx, more)) {
               X509_free(more);
               ok = 0;
@@ -1523,7 +1561,7 @@ void *fsh_rt_tls_validate_context(
     }
   }
   if (!why && ciphers && ciphers_len > 0) {
-    if (ciphers_len > 4095) why = "invalid cipher list";
+    if (ciphers_len > 4095 || memchr(ciphers, 0, (size_t)ciphers_len) != NULL) why = "invalid cipher list";
     else {
       char cbuf[4096];
       memcpy(cbuf, ciphers, (size_t)ciphers_len);

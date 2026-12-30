@@ -94,18 +94,57 @@ test(
       `openssl req failed: ${text(gen.stderr)}`,
     );
 
+    // Cert with partial wildcard DNS SAN and comma-containing URI SAN (injection test)
+    const evilCertPath = join(tmp, "evil.pem");
+    const evilKeyPath = join(tmp, "evil-key.pem");
+    const evilConfPath = join(tmp, "evil.cnf");
+    try {
+      writeFileSync(
+        evilConfPath,
+        "[req]\ndistinguished_name = dn\nx509_extensions = ext\nprompt = no\n" +
+          "[dn]\nCN = evil.example.com\n" +
+          "[ext]\nbasicConstraints = critical,CA:FALSE\nsubjectAltName = @san\n" +
+          "[san]\nDNS.0 = f*.example.com\nURI.0 = https://attacker.test/x, DNS:victim.com\n",
+      );
+    } catch (e) {
+      assert(false, `can't write ${evilConfPath}: ${e.message}`);
+    }
+    const genEvil = spawnSync("openssl", [
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:prime256v1",
+      "-keyout",
+      evilKeyPath,
+      "-out",
+      evilCertPath,
+      "-days",
+      "30",
+      "-nodes",
+      "-config",
+      evilConfPath,
+    ]);
+    assert(
+      genEvil.status === 0,
+      `openssl req evil failed: ${text(genEvil.stderr)}`,
+    );
+
     const fixtures = join(root(), "tests", "fixtures", "tls");
     const prog = `import { readFileSync } from "node:fs";
-import { X509Certificate } from "node:tls";
+import { checkServerIdentity, X509Certificate } from "node:tls";
 
 function main(): void throws IoError | Error {
   const caPem = readFileSync(process.argv[2], "utf8");
   const srvPem = readFileSync(process.argv[3], "utf8");
   const emailPem = readFileSync(process.argv[4], "utf8");
+  const evilPem = readFileSync(process.argv[5], "utf8");
 
   const ca = new X509Certificate(caPem);
   const srv = new X509Certificate(srvPem);
   const emailCert = new X509Certificate(emailPem);
+  const evilCert = new X509Certificate(evilPem);
 
   // Subject, issuer, SAN, validity, serial, CA flag
   assert(srv.subject === "CN=localhost", "subject: " + srv.subject);
@@ -186,6 +225,25 @@ function main(): void throws IoError | Error {
   assert(!srv.verify(srv.publicKey), "server not verified by own public key");
   assert(ca.verify(ca.publicKey), "ca self-verified");
 
+  // Security regressions: partial-label wildcard rejected by checkHost, embedded NUL rejected by
+  // checkIP/checkHost/checkEmail, and comma-bearing URI SAN cannot inject a forged DNS SAN
+  assert(
+    evilCert.checkHost("foo.example.com") === undefined,
+    "checkHost rejects partial-label wildcard f*.example.com",
+  );
+  assert(
+    checkServerIdentity("victim.com", evilCert) !== undefined,
+    "URI SAN containing ', DNS:victim.com' must not match victim.com",
+  );
+  assert(
+    srv.checkIP("127.0.0.1\\x00.evil") === undefined,
+    "checkIP rejects embedded NUL",
+  );
+  assert(
+    srv.checkHost("localhost\\x00.evil") === undefined,
+    "checkHost rejects embedded NUL",
+  );
+
   // Invalid PEM and DER are rejected cleanly
   let badPemRejected = false;
   try {
@@ -219,6 +277,7 @@ function main(): void throws IoError | Error {
       join(fixtures, "ca.pem"),
       join(fixtures, "server.pem"),
       emailCertPath,
+      evilCertPath,
     ]);
     removed(tmp);
     same(out, "OK\n", "x509 program output");
@@ -277,6 +336,33 @@ function main(): void throws IoError | Error {
   assert(checkServerIdentity("cn.example.com", cnOnly) === undefined, "CN fallback exact match");
   assert(checkServerIdentity("wrong.example.com", cnOnly) !== undefined, "CN fallback mismatch");
   assert(checkServerIdentity("127.0.0.1", makePeer("CN=127.0.0.1")) !== undefined, "IP never matches CN");
+
+  // Single-RDN CN with slash must not be split on "/"
+  const slashCn = makePeer("CN=victim.com/attacker");
+  assert(
+    checkServerIdentity("victim.com", slashCn) !== undefined,
+    "single-RDN CN=victim.com/attacker must not match victim.com",
+  );
+  // OpenSSL one-line format starting with "/" is split properly
+  const opensslOneLine = makePeer("/O=Test/CN=oneline.example.com");
+  assert(
+    checkServerIdentity("oneline.example.com", opensslOneLine) === undefined,
+    "OpenSSL one-line /O=.../CN=... matches",
+  );
+
+  // Empty DNS labels must be rejected
+  const emptyLabel = makePeer("CN=x", "DNS:*..com");
+  assert(
+    checkServerIdentity("a..com", emptyLabel) !== undefined,
+    "reject empty label wildcard *..com",
+  );
+
+  // Quoted URI SAN containing ", DNS:victim.com" must not inject a DNS SAN
+  const quotedSan = makePeer("CN=x", 'URI:"https://a, DNS:victim.com"');
+  assert(
+    checkServerIdentity("victim.com", quotedSan) !== undefined,
+    "quoted URI SAN must not inject DNS:victim.com",
+  );
 
   // CN ignored when SANs exist
   const sanOverridesCn = makePeer("CN=ignored.example.com", "DNS:actual.example.com");
