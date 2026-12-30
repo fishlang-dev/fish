@@ -99,6 +99,7 @@ function __dgramSamePeer(
 class SocketInner {
   udp: UdpSocket | null = null;
   bound: boolean = false;
+  pumping: boolean = false;
   localHost: string = "";
   localPort: i64 = 0;
   remoteHost: string | null = null;
@@ -112,9 +113,7 @@ class SocketInner {
 class SocketState {
   type: SocketType;
   closed: Atomic<i64> = new Atomic(0);
-  pumping: Atomic<i64> = new Atomic(0);
   stopper: AbortController = new AbortController();
-  wake: Channel<boolean> = new Channel(1);
   externalSignal: AbortSignal | null;
   inner: Lock<SocketInner> = new Lock(new SocketInner());
 
@@ -130,10 +129,10 @@ function __dgramIsClosed(state: Ref<shared<SocketState>>): boolean {
   if (ext !== null && ext.aborted) {
     if (state.closed.exchange(1) === 0) {
       state.stopper.abort();
-      state.wake.close();
       state.inner.update((s: Mut<SocketInner>) => {
         s.udp = null;
         s.bound = false;
+        s.pumping = false;
         s.remoteHost = null;
         s.remotePort = 0;
         s.listeners = [];
@@ -152,30 +151,35 @@ function __dgramStopSignal(state: Ref<shared<SocketState>>): AbortSignal {
 }
 
 async function __dgramPump(state: shared<SocketState>): Promise<void> {
-  // Wait without reading from the socket until a "message" listener is attached, so receive() and
-  // for await never contend with the listener pump when no listener is registered.
-  const hasListeners = state.inner.update(
-    (s: Mut<SocketInner>): boolean =>
-      s.listeners.length > 0 || s.onceListeners.length > 0,
-  );
-  if (!hasListeners) {
-    await state.wake.receive();
-  }
   while (!__dgramIsClosed(state)) {
-    const udp = state.inner.update((s: Mut<SocketInner>): UdpSocket | null =>
-      s.udp !== null ? s.udp.clone() : null,
-    );
-    if (udp === null) break;
+    const udp = state.inner.update((s: Mut<SocketInner>): UdpSocket | null => {
+      if (
+        s.udp === null ||
+        (s.listeners.length === 0 && s.onceListeners.length === 0)
+      ) {
+        s.pumping = false;
+        return null;
+      }
+      return s.udp.clone();
+    });
+    if (udp === null) {
+      __dgramIsClosed(state);
+      return;
+    }
     try {
       const got = await udp.receiveFrom(__dgramStopSignal(state));
       let matched = true;
       let dispatch: MessageListener[] = [];
+      let moreListeners = false;
       state.inner.update((s: Mut<SocketInner>) => {
         if (
           s.remoteHost !== null &&
           !__dgramSamePeer(got.host, got.port, s.remoteHost!, s.remotePort)
         ) {
           matched = false;
+          moreListeners =
+            s.listeners.length > 0 || s.onceListeners.length > 0;
+          if (!moreListeners) s.pumping = false;
           return;
         }
         for (const fn of s.listeners) dispatch.push(fn.clone());
@@ -183,20 +187,46 @@ async function __dgramPump(state: shared<SocketState>): Promise<void> {
           const fn = s.onceListeners.shift()!;
           dispatch.push(fn);
         }
+        moreListeners = s.listeners.length > 0 || s.onceListeners.length > 0;
+        if (!moreListeners) s.pumping = false;
       });
-      if (!matched) continue;
+      if (!matched) {
+        if (!moreListeners) break;
+        continue;
+      }
+      const size = got.bytes.length as i64;
       const rinfo: RemoteInfo = {
         address: got.host.clone(),
         family: __dgramFamily(got.host, state.type),
         port: got.port,
-        size: got.bytes.length as i64,
+        size: size,
       };
       for (const fn of dispatch) fn(got.bytes.clone(), rinfo.clone());
+      if (!moreListeners) break;
     } catch (_e) {
       break;
     }
   }
-  state.pumping.store(0);
+  state.inner.update((s: Mut<SocketInner>) => {
+    s.pumping = false;
+  });
+  __dgramIsClosed(state);
+}
+
+async function __dgramMaybeStartPump(state: shared<SocketState>): Promise<void> {
+  if (__dgramIsClosed(state)) return;
+  const shouldStart = state.inner.update((s: Mut<SocketInner>): boolean => {
+    if (
+      s.pumping ||
+      !s.bound ||
+      s.udp === null ||
+      (s.listeners.length === 0 && s.onceListeners.length === 0)
+    )
+      return false;
+    s.pumping = true;
+    return true;
+  });
+  if (shouldStart) spawn(__dgramPump(state));
 }
 
 // A UDP socket wrapping Fish's UdpSocket with Node's node:dgram API.
@@ -284,8 +314,7 @@ export class Socket {
     if (conflict)
       throw __dgramError("Socket is already bound", "EINVAL", "bind");
 
-    if (this.#state.pumping.exchange(1) === 0)
-      spawn(__dgramPump(this.#state.clone()));
+    await __dgramMaybeStartPump(this.#state.clone());
     if (cb !== undefined) cb();
   }
 
@@ -370,7 +399,7 @@ export class Socket {
     if (hasSlice) {
       if (offset < 0 || offset > total)
         throw new RangeError("Offset is out of bounds: " + String(offset));
-      if (length < 0 || offset + length > total)
+      if (length < 0 || length > total - offset)
         throw new RangeError("Length is out of bounds: " + String(length));
     }
     const payload: u8[] = hasSlice ? data.slice(offset, offset + length) : data;
@@ -423,6 +452,7 @@ export class Socket {
       throw e;
     }
     if (cb !== undefined) cb(null, sent);
+    await __dgramMaybeStartPump(this.#state.clone());
     return sent;
   }
 
@@ -504,6 +534,7 @@ export class Socket {
     if (conflict)
       throw __dgramError("Socket is already connected", "EISCONN", "connect");
 
+    await __dgramMaybeStartPump(this.#state.clone());
     if (cb !== undefined) cb();
   }
 
@@ -642,10 +673,10 @@ export class Socket {
   close(callback?: VoidListener): void {
     if (this.#state.closed.exchange(1) !== 0) return;
     this.#state.stopper.abort();
-    this.#state.wake.close();
     this.#state.inner.update((s: Mut<SocketInner>) => {
       s.udp = null;
       s.bound = false;
+      s.pumping = false;
       s.remoteHost = null;
       s.remotePort = 0;
       s.listeners = [];
@@ -654,14 +685,13 @@ export class Socket {
     if (callback !== undefined) callback();
   }
 
-  // Registers a listener for incoming datagrams ("message"). Wakes the background
-  // receive loop if the socket is already bound.
+  // Registers a listener for incoming datagrams ("message"). Attach before bind() so the
+  // background receive loop starts lazily when listeners are present.
   on(event: string, listener: MessageListener): void {
     if (event !== "message" || __dgramIsClosed(this.#state)) return;
     this.#state.inner.update((s: Mut<SocketInner>) => {
       s.listeners.push(listener);
     });
-    this.#state.wake.close();
   }
 
   // Registers a one-shot listener for the next incoming datagram ("message").
@@ -670,7 +700,6 @@ export class Socket {
     this.#state.inner.update((s: Mut<SocketInner>) => {
       s.onceListeners.push(listener);
     });
-    this.#state.wake.close();
   }
 
   // Reads the next incoming datagram asynchronously.

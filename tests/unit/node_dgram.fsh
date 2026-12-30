@@ -330,7 +330,7 @@ test("close callback and error handling for closed sockets and invalid offset/le
     }
     assert(doubleBind, "bind() after auto-bind throws");
 
-    // Invalid offset and length throw RangeError
+    // Invalid offset and length throw RangeError (including values that would overflow offset + length)
     const targetPort = sock.address().port;
     const badRanges: [i64, i64][] = [
       [-1, 1],
@@ -338,6 +338,9 @@ test("close callback and error handling for closed sockets and invalid offset/le
       [0, -1],
       [2, 4],
       [5, 1],
+      [1, 9223372036854775807],
+      [5, 9223372036854775807],
+      [9223372036854775807, 1],
     ];
     for (const pair of badRanges) {
       let threwRange = false;
@@ -381,6 +384,42 @@ test("close callback and error handling for closed sockets and invalid offset/le
       recvAfterClose = e instanceof IoError;
     }
     assert(recvAfterClose, "receive after close throws IoError");
+
+    // once("message") stops the pump after firing so subsequent datagrams go to receive()
+    const onceSock = createSocket("udp4");
+    const firstDone = new Channel<string>(1);
+    const fd = firstDone.clone();
+    onceSock.once("message", move (msg: u8[], _rinfo: RemoteInfo) => {
+      const _ = fd.trySend(new TextDecoder().decode(msg));
+    });
+    await onceSock.bind(0, "127.0.0.1");
+    const oncePort = onceSock.address().port;
+    const peer = createSocket("udp4");
+    await peer.send("first-once", oncePort, "127.0.0.1");
+    const gotFirst = await firstDone.receive();
+    same(gotFirst ?? "", "first-once", "once listener received first datagram");
+    await peer.send("second-recv", oncePort, "127.0.0.1");
+    const gotSecond = await onceSock.receive();
+    same(
+      new TextDecoder().decode(gotSecond.msg),
+      "second-recv",
+      "receive() works after once() pump exits",
+    );
+    onceSock.close();
+    peer.close();
+
+    // Aborting external signal closes socket and drops underlying UdpSocket
+    const ac = new AbortController();
+    const sigSock = createSocket({ type: "udp4", signal: ac.signal });
+    await sigSock.bind(0, "127.0.0.1");
+    ac.abort();
+    let abortedSend = false;
+    try {
+      await sigSock.send("nope", oncePort, "127.0.0.1");
+    } catch (e) {
+      abortedSend = e instanceof IoError;
+    }
+    assert(abortedSend, "send fails after external signal abort");
   } catch (e) {
     panic(`unexpected error: ${e.message}`);
   }
