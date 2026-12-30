@@ -365,7 +365,7 @@ test("forms that look alike are told apart", () => {
   countsAre("const b = structuredClone(a);\n", ["structuredClone: 1"]);
   countsAre("const a = JSON.parse(s, revive) as User;\n", ["A8: 1"]);
   countsAre(
-    'import os from "node:os";\nimport { hostname } from "os";\nimport { networkInterfaces } from "os";\n',
+    'import os from "node:os";\nimport { hostname } from "os";\nimport { tmpDir } from "os";\n',
     ["nodeBuiltins: 1"],
   );
   countsAre('export { hostname } from "node:os";\nexport * from "os";\n', []);
@@ -2497,13 +2497,13 @@ test("each fs, fs/promises, path, util and os member std lacks waits on its own 
     ],
     [
       "b.ts",
-      'import path from "node:path";\nimport * as os from "os";\nexport const p = path.posix.join("a") + path.join("b") + os.networkInterfaces();\n',
+      'import path from "node:path";\nimport * as os from "os";\nexport const p = path.posix.join("a") + path.join("b") + os.tmpDir();\n',
     ],
     ["c.ts", 'import { callbackify, inspect } from "util";\n'],
   ]);
   same(
     features(dir),
-    '[["fs.createReadStream","fs.watchFile","fs/promises.statfs"],["os.networkInterfaces","path.posix, sep and delimiter"],["util.callbackify"]]',
+    '[["fs.createReadStream","fs.watchFile","fs/promises.statfs"],["os.tmpDir","path.posix, sep and delimiter"],["util.callbackify"]]',
     "the features",
   );
   same(
