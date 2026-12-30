@@ -419,6 +419,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // Each place a function's code names as `file:line:col`, by the function, which a later build
   // compares to tell a function whose lines moved.
   wheres: Map<InstanceId, Placed[]>;
+  // O(1) dedup set for places already noted in `notedFor`, avoiding linear rescans of `wheres`.
+  private notedFor: InstanceId = 0 as InstanceId;
+  private notedSet: Set<string> = new Set<string>();
+  // Cached site string for consecutive calls at the same span in the same instance.
+  private lastSiteFor: InstanceId = 0 as InstanceId;
+  private lastSiteStart: usize = 0;
+  private lastSiteEnd: usize = 0;
+  private lastSiteText: string = "";
   // The top-level consts each function reads, and the functions that ran comptime while emitted.
   reads: Map<InstanceId, Set<InstanceId>>;
   ranComptime: Set<InstanceId>;
@@ -2377,7 +2385,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       const written = this.bodyAt(i);
       const start = written.start;
       const place = this.placeOf({ start, end: written.end });
-      this.stdCalls().noted(start, place);
+      this.notePlace(start, place);
     }
     const name = this.cString(this.frameName(i));
     if (this.profile) {
@@ -2501,8 +2509,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         parts.push(`${name}=${this.tables.typing.keyId(t)}`);
       }
       const key = parts.join("|");
-      if (!groups.has(key)) groups.set(key, []);
-      groups.set(key, [...groups.get(key)!, i]);
+      groups.getOrInsert(key, []).push(i);
     }
     let out = new Map<InstanceId, Share>();
     for (const group of groups.values()) {
@@ -3304,8 +3311,22 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         start = this.site.start;
         end = this.site.end;
       }
-      const at = this.where({ start, end });
-      const text = this.cString(at);
+      let text: string;
+      if (
+        this.lastSiteFor === this.current &&
+        this.lastSiteStart === start &&
+        this.lastSiteEnd === end &&
+        this.lastSiteText !== ""
+      ) {
+        text = this.lastSiteText;
+      } else {
+        const at = this.where({ start, end });
+        text = this.cString(at);
+        this.lastSiteFor = this.current;
+        this.lastSiteStart = start;
+        this.lastSiteEnd = end;
+        this.lastSiteText = text;
+      }
       this.body.push(`  store ptr ${text}, ptr %fsh.site`);
     }
     this.body.push(`  ${line}`);
@@ -3677,10 +3698,26 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return `${place.file}:${low + 1}:${place.offset - lineStart + 1}`;
   }
 
+  // Records `(at, shown)` in `wheres` for the current instance in O(1) amortized time.
+  private notePlace(this: Mut<this>, at: usize, shown: string): void {
+    if (this.notedFor !== this.current) {
+      this.notedFor = this.current;
+      this.notedSet.clear();
+      const existing = this.wheres.get(this.current);
+      if (existing !== undefined) {
+        for (const p of existing) this.notedSet.add(`${p.at}\0${p.shown}`);
+      }
+    }
+    const key = `${at}\0${shown}`;
+    if (this.notedSet.has(key)) return;
+    this.notedSet.add(key);
+    this.wheres.getOrInsert(this.current, []).push({ at, shown });
+  }
+
   // Where `at` is in its file, recorded under the instance being emitted, whose define reads it.
   where(this: Mut<this>, at: Ref<Span>): string {
     const shown = this.placeOf(at);
-    this.stdCalls().noted(at.start, shown);
+    this.notePlace(at.start, shown);
     return shown;
   }
 
@@ -4033,7 +4070,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     if (written.closure !== undefined && written.closure.self === undefined) {
       const start = written.start;
       const place = this.placeOf({ start, end: written.end });
-      this.stdCalls().noted(start, place);
+      this.notePlace(start, place);
     }
     return this.cString(this.frameName(inst));
   }

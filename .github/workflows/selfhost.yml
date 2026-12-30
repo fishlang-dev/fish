@@ -36,6 +36,11 @@ jobs:
         run: sh scripts/bootstrap.sh
       - name: Golden programs
         run: build/fishc run tests/run.fsh -- --fishc "$PWD/build/fishc"
+      - name: Release golden programs
+        run: |
+          for p in array.fsh buffer.fsh drops.fsh closure.fsh rc.fsh arena.fsh channel.fsh union.fsh; do
+            build/fishc run tests/run.fsh -- --fishc "$PWD/build/fishc" --release "$p"
+          done
 
   selfhost:
     # A fork's pull request never runs here: a fork can name a branch release/v* too.
@@ -75,6 +80,11 @@ jobs:
         run: sh scripts/bootstrap.sh
       - name: Golden programs
         run: build/fishc run tests/run.fsh -- --fishc "$PWD/build/fishc"
+      - name: Release golden programs
+        run: |
+          for p in array.fsh buffer.fsh drops.fsh closure.fsh rc.fsh arena.fsh channel.fsh union.fsh; do
+            build/fishc run tests/run.fsh -- --fishc "$PWD/build/fishc" --release "$p"
+          done
       # Run whatever the golden programs did, so one run shows every failure. A test with no limit
       # of its own gets a minute, not ten seconds: the slowest runner takes several times as long
       # as the machine the tests are written on. The Intel runner runs two at a time, as four
