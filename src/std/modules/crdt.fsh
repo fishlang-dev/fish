@@ -1564,6 +1564,7 @@ export type SyncServerOptions = {
 type __SyncRoom<D extends SyncDocument> = {
   doc: Lock<D>;
   peers: Lock<Map<i64, WebSocketSender>>;
+  saveLock: Semaphore;
 };
 
 type __SyncServerState<D extends SyncDocument> = {
@@ -1667,7 +1668,7 @@ export class SyncServer<D extends SyncDocument> {
       const targetDoc = docId.clone();
       const sessionInner = inner.clone();
       const sessionRoom = room.clone();
-      router.ws(req.path.clone(), async (ws: ServerWebSocket, _r: Request) => {
+      router.ws("/*", async (ws: ServerWebSocket, _r: Request) => {
         await __syncSession<D>(
           sessionInner.clone(),
           sessionRoom.clone(),
@@ -1778,6 +1779,7 @@ async function __loadSyncRoom<D extends SyncDocument>(
   const room = shared<__SyncRoom<D>>({
     doc: new Lock<D>(doc),
     peers: new Lock<Map<i64, WebSocketSender>>(new Map<i64, WebSocketSender>()),
+    saveLock: new Semaphore(1),
   });
   inner.rooms.update((rooms) => {
     rooms.set(docId.clone(), room.clone());
@@ -1853,13 +1855,11 @@ async function __syncSession<D extends SyncDocument>(
       }
       const incomingDelta = msg.delta;
       let changed = false;
-      let newState: DocState | null = null;
       let serverSeen: DocSeen = emptyDocSeen();
       let errText = "";
       room.doc.update((doc) => {
         try {
           changed = doc.apply(incomingDelta);
-          if (changed) newState = doc.state();
           serverSeen = doc.seen();
         } catch (e) {
           errText = e.message;
@@ -1874,8 +1874,12 @@ async function __syncSession<D extends SyncDocument>(
         ws.send(JSON.stringify(errMsg));
         continue;
       }
-      if (changed && newState !== null) {
-        await inner.store.save(docId.clone(), newState!);
+      if (changed) {
+        {
+          const _savePermit = await room.saveLock.acquire();
+          const latestState = room.doc.update((doc) => doc.state());
+          await inner.store.save(docId.clone(), latestState);
+        }
         const broadcastMsg: SyncServerMessage = {
           type: "delta",
           delta: incomingDelta.clone(),
@@ -1941,7 +1945,7 @@ function __setSyncStatus<D extends SyncDocument>(
   next: SyncStatus,
 ): void {
   const changed = state.meta.update((m): boolean => {
-    if (m.status === next) return false;
+    if ((m.closed && next !== "closed") || m.status === next) return false;
     m.status = next;
     return true;
   });
@@ -2023,9 +2027,15 @@ async function __syncClientLoop<D extends SyncDocument>(
     let init: WebSocketInit = {};
     if (state.headers !== null) init.headers = state.headers!.clone();
     let ws = new WebSocket(state.url.clone(), init);
-    state.meta.update((m) => {
+    const alreadyClosed = state.meta.update((m): boolean => {
+      if (m.closed) return true;
       m.activeWs = [ws.clone()];
+      return false;
     });
+    if (alreadyClosed) {
+      ws.close(1000, "Client closed");
+      break;
+    }
 
     let openErr = "";
     try {

@@ -14,6 +14,7 @@ import {
   type SyncAccess,
   SyncClient,
   SyncServer,
+  type SyncServerMessage,
   type SyncStatus,
   Text,
 } from "../../src/std/modules/crdt.fsh";
@@ -547,6 +548,74 @@ test(
     await c2.finished;
     server2.stop();
     await server2.finished;
+  },
+  { timeout: 30_000, leaks: false },
+);
+
+test(
+  "sync server handles router-metacharacter paths safely and reports malformed JSON and invalid deltas",
+  async () => {
+    const sync = new SyncServer<CollabDoc>(
+      (r: string) => new CollabDoc(r),
+      async (_req: Request, _docId: string): Promise<SyncAccess> => "write",
+    );
+    let app = new Router();
+    sync.mount(app, "/docs/:docId");
+    const server = await startServer(app.handler());
+
+    // Path containing router metacharacters (e.g. ":a{b}") must not panic the server.
+    const trickyUrl = `ws://127.0.0.1:${server.port}/docs/:a%7Bb%7D`;
+    const client = await connectDocument<CollabDoc>(
+      trickyUrl.clone(),
+      (r: string) => new CollabDoc(r),
+    );
+    assert(
+      await client.waitForStatus("connected", 3000),
+      "client connected on path with router metacharacters",
+    );
+    client.update((d) => {
+      d.votes.increment(2);
+    });
+    assert(await client.waitForSync(3000), "client synced on tricky path");
+    client.close();
+    await client.finished;
+
+    // Raw WebSocket sending malformed JSON and an unknown-field delta gets structured error replies.
+    const ws = new WebSocket(`ws://127.0.0.1:${server.port}/docs/err-doc`);
+    try {
+      await ws.opened();
+    } catch (e) {
+      assert(false, e.message);
+    }
+
+    ws.send("{not valid json");
+    ws.send(
+      `{"type":"delta","delta":{"fields":{"unknownField":{"kind":"gcounter","delta":{"counts":[]}}}}}`,
+    );
+
+    let gotInvalidMsg = false;
+    let gotInvalidDelta = false;
+    for await (const raw of ws) {
+      if (typeof raw !== "string") continue;
+      try {
+        const reply = JSON.parse<SyncServerMessage>(raw);
+        if (reply.type === "error") {
+          if (reply.code === "invalid_message") gotInvalidMsg = true;
+          if (reply.code === "invalid_delta") gotInvalidDelta = true;
+        }
+      } catch (e) {
+        assert(false, e.message);
+      }
+      if (gotInvalidMsg && gotInvalidDelta) {
+        ws.close(1000, "done");
+        break;
+      }
+    }
+    assert(gotInvalidMsg, "server reported invalid_message for malformed JSON");
+    assert(gotInvalidDelta, "server reported invalid_delta for unknown field");
+
+    server.stop();
+    await server.finished;
   },
   { timeout: 30_000, leaks: false },
 );
