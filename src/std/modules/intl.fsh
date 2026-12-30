@@ -1,7 +1,7 @@
 // Internationalization helpers, imported as std:intl and exposed on the global Intl namespace:
 // Intl.PluralRules (CLDR cardinal and ordinal categories, generated into plurals.fsh by
-// scripts/plurals.fsh) and Intl.Segmenter (grapheme cluster segmentation over Unicode UAX #29
-// tables).
+// scripts/plurals.fsh), Intl.Segmenter (grapheme cluster segmentation over Unicode UAX #29
+// tables), Intl.RelativeTimeFormat (English), and Intl.ListFormat (English).
 
 export type PluralCategory = "zero" | "one" | "two" | "few" | "many" | "other";
 
@@ -23,6 +23,68 @@ export type SegmentData = {
   segment: string;
   index: i64;
   input: string;
+};
+
+export type RelativeTimeFormatStyle = "long" | "short" | "narrow";
+
+export type RelativeTimeFormatNumeric = "always" | "auto";
+
+export type RelativeTimeFormatUnit =
+  | "year"
+  | "years"
+  | "quarter"
+  | "quarters"
+  | "month"
+  | "months"
+  | "week"
+  | "weeks"
+  | "day"
+  | "days"
+  | "hour"
+  | "hours"
+  | "minute"
+  | "minutes"
+  | "second"
+  | "seconds";
+
+export type RelativeTimeFormatOptions = {
+  localeMatcher?: string;
+  numeric?: string;
+  style?: string;
+};
+
+export type ResolvedRelativeTimeFormatOptions = {
+  locale: string;
+  style: RelativeTimeFormatStyle;
+  numeric: RelativeTimeFormatNumeric;
+  numberingSystem: string;
+};
+
+export type RelativeTimeFormatPart = {
+  type: string;
+  value: string;
+  unit?: string;
+};
+
+export type ListFormatType = "conjunction" | "disjunction" | "unit";
+
+export type ListFormatStyle = "long" | "short" | "narrow";
+
+export type ListFormatOptions = {
+  localeMatcher?: string;
+  type?: string;
+  style?: string;
+};
+
+export type ResolvedListFormatOptions = {
+  locale: string;
+  type: ListFormatType;
+  style: ListFormatStyle;
+};
+
+export type ListFormatPart = {
+  type: "element" | "literal";
+  value: string;
 };
 
 export type PluralRulesOptions = {
@@ -389,6 +451,462 @@ export class Segmenter {
     }
     return out;
   }
+}
+
+export class RelativeTimeFormat {
+  #locale: string;
+  #style: RelativeTimeFormatStyle;
+  #numeric: RelativeTimeFormatNumeric;
+
+  // std isn't lowered as a program is, so its constructor takes no default parameter values.
+  constructor(
+    locales?: string | string[],
+    written?: RelativeTimeFormatOptions,
+  ) throws RangeError {
+    const options: RelativeTimeFormatOptions = written ?? {};
+    const matcher = options.localeMatcher ?? "best fit";
+    if (matcher !== "lookup" && matcher !== "best fit")
+      throw new RangeError(
+        `Intl.RelativeTimeFormat's localeMatcher must be "lookup" or "best fit", not "${matcher}"`,
+      );
+    const rawNumeric = options.numeric ?? "always";
+    let numeric: RelativeTimeFormatNumeric = "always";
+    if (rawNumeric === "auto") numeric = "auto";
+    else if (rawNumeric !== "always")
+      throw new RangeError(
+        `Intl.RelativeTimeFormat's numeric must be "always" or "auto", not "${rawNumeric}"`,
+      );
+    const rawStyle = options.style ?? "long";
+    let style: RelativeTimeFormatStyle = "long";
+    if (rawStyle === "short") style = "short";
+    else if (rawStyle === "narrow") style = "narrow";
+    else if (rawStyle !== "long")
+      throw new RangeError(
+        `Intl.RelativeTimeFormat's style must be "long", "short", or "narrow", not "${rawStyle}"`,
+      );
+    this.#locale = resolveEnglishIntlLocale("RelativeTimeFormat", locales);
+    this.#style = style;
+    this.#numeric = numeric;
+  }
+
+  format(value: f64, unit: string): string throws RangeError {
+    const parts = this.formatToParts(value, unit);
+    let out = "";
+    for (const part of parts) out += part.value;
+    return out;
+  }
+
+  formatToParts(
+    value: f64,
+    unit: string,
+  ): RelativeTimeFormatPart[] throws RangeError {
+    if (Number.isNaN(value) || !Number.isFinite(value))
+      throw new RangeError(
+        `Value need to be finite number for Intl.RelativeTimeFormat`,
+      );
+    const singular = normalizeRelativeTimeUnit(unit);
+    if (this.#numeric === "auto") {
+      const autoWord = autoRelativeWord(singular, this.#style, value);
+      if (autoWord !== undefined) {
+        return [{ type: "literal", value: autoWord! }];
+      }
+    }
+    const past = value < 0 || (value === 0 && 1 / value < 0);
+    const absVal = value === 0 ? 0.0 : Math.abs(value);
+    const formatted = formatPluralFraction(absVal, 1, 0, 3);
+    const dot = formatted.indexOf(".");
+    const whole = dot < 0 ? formatted : formatted.slice(0, dot);
+    const fraction = dot < 0 ? "" : formatted.slice(dot + 1);
+    const isOne = whole === "1" && fraction.length === 0;
+    const label = relativeUnitLabel(singular, this.#style, isOne);
+    const space = this.#style === "narrow" ? "" : " ";
+    let parts: RelativeTimeFormatPart[] = [];
+    if (!past) {
+      parts.push({ type: "literal", value: "in " });
+      appendRelativeNumberParts(parts, whole, fraction, singular);
+      parts.push({ type: "literal", value: space + label });
+    } else {
+      appendRelativeNumberParts(parts, whole, fraction, singular);
+      parts.push({ type: "literal", value: space + label + " ago" });
+    }
+    return parts;
+  }
+
+  resolvedOptions(): ResolvedRelativeTimeFormatOptions {
+    return {
+      locale: this.#locale.clone(),
+      style: this.#style,
+      numeric: this.#numeric,
+      numberingSystem: "latn",
+    };
+  }
+
+  static supportedLocalesOf(
+    locales: string | string[],
+    options?: RelativeTimeFormatOptions,
+  ): string[] throws RangeError {
+    return supportedEnglishIntlLocales(
+      "RelativeTimeFormat",
+      locales,
+      options !== undefined ? options!.localeMatcher : undefined,
+    );
+  }
+}
+
+export class ListFormat {
+  #locale: string;
+  #type: ListFormatType;
+  #style: ListFormatStyle;
+
+  // std isn't lowered as a program is, so its constructor takes no default parameter values.
+  constructor(
+    locales?: string | string[],
+    written?: ListFormatOptions,
+  ) throws RangeError {
+    const options: ListFormatOptions = written ?? {};
+    const matcher = options.localeMatcher ?? "best fit";
+    if (matcher !== "lookup" && matcher !== "best fit")
+      throw new RangeError(
+        `Intl.ListFormat's localeMatcher must be "lookup" or "best fit", not "${matcher}"`,
+      );
+    const rawType = options.type ?? "conjunction";
+    let kind: ListFormatType = "conjunction";
+    if (rawType === "disjunction") kind = "disjunction";
+    else if (rawType === "unit") kind = "unit";
+    else if (rawType !== "conjunction")
+      throw new RangeError(
+        `Intl.ListFormat's type must be "conjunction", "disjunction", or "unit", not "${rawType}"`,
+      );
+    const rawStyle = options.style ?? "long";
+    let style: ListFormatStyle = "long";
+    if (rawStyle === "short") style = "short";
+    else if (rawStyle === "narrow") style = "narrow";
+    else if (rawStyle !== "long")
+      throw new RangeError(
+        `Intl.ListFormat's style must be "long", "short", or "narrow", not "${rawStyle}"`,
+      );
+    this.#locale = resolveEnglishIntlLocale("ListFormat", locales);
+    this.#type = kind;
+    this.#style = style;
+  }
+
+  format(list: Ref<string[]>): string {
+    const parts = this.formatToParts(list);
+    let out = "";
+    for (const part of parts) out += part.value;
+    return out;
+  }
+
+  formatToParts(list: Ref<string[]>): ListFormatPart[] {
+    const n = list.length;
+    if (n === 0) return [];
+    if (n === 1) return [{ type: "element", value: list[0]!.clone() }];
+    if (n === 2) {
+      return [
+        { type: "element", value: list[0]!.clone() },
+        { type: "literal", value: listPairSeparator(this.#type, this.#style) },
+        { type: "element", value: list[1]!.clone() },
+      ];
+    }
+    const midSep = listMiddleSeparator(this.#type, this.#style);
+    const endSep = listEndSeparator(this.#type, this.#style);
+    let parts: ListFormatPart[] = [];
+    for (let i: usize = 0; i < n; i++) {
+      parts.push({ type: "element", value: list[i]!.clone() });
+      if (i + 2 < n) {
+        parts.push({ type: "literal", value: midSep.clone() });
+      } else if (i + 1 < n) {
+        parts.push({ type: "literal", value: endSep.clone() });
+      }
+    }
+    return parts;
+  }
+
+  resolvedOptions(): ResolvedListFormatOptions {
+    return {
+      locale: this.#locale.clone(),
+      type: this.#type,
+      style: this.#style,
+    };
+  }
+
+  static supportedLocalesOf(
+    locales: string | string[],
+    options?: ListFormatOptions,
+  ): string[] throws RangeError {
+    return supportedEnglishIntlLocales(
+      "ListFormat",
+      locales,
+      options !== undefined ? options!.localeMatcher : undefined,
+    );
+  }
+}
+
+function isEnglishLocale(base: string): boolean {
+  return base === "en" || base.startsWith("en-");
+}
+
+function resolveEnglishIntlLocale(
+  className: string,
+  locales: Ref<string | string[] | undefined>,
+): string throws RangeError {
+  const requested = canonicalizeIntlLocales(locales);
+  if (requested.length === 0) return "en";
+  for (const tag of requested) {
+    const base = stripLocaleExtensions(tag);
+    if (isEnglishLocale(base)) return base;
+  }
+  throw new RangeError(
+    `Intl.${className} formats English only ("en", "en-US", "en-GB", etc.); "${requested[0]!}" isn't supported`,
+  );
+}
+
+function supportedEnglishIntlLocales(
+  className: string,
+  locales: string | string[],
+  localeMatcher: string | undefined,
+): string[] throws RangeError {
+  if (
+    localeMatcher !== undefined &&
+    localeMatcher !== "lookup" &&
+    localeMatcher !== "best fit"
+  )
+    throw new RangeError(
+      `Intl.${className}'s localeMatcher must be "lookup" or "best fit", not "${localeMatcher}"`,
+    );
+  const requested = canonicalizeIntlLocales(locales);
+  let out: string[] = [];
+  for (const tag of requested) {
+    const base = stripLocaleExtensions(tag);
+    if (isEnglishLocale(base) && !out.includes(tag)) out.push(tag);
+  }
+  return out;
+}
+
+function normalizeRelativeTimeUnit(raw: string): string throws RangeError {
+  switch (raw) {
+    case "year":
+    case "years":
+      return "year";
+    case "quarter":
+    case "quarters":
+      return "quarter";
+    case "month":
+    case "months":
+      return "month";
+    case "week":
+    case "weeks":
+      return "week";
+    case "day":
+    case "days":
+      return "day";
+    case "hour":
+    case "hours":
+      return "hour";
+    case "minute":
+    case "minutes":
+      return "minute";
+    case "second":
+    case "seconds":
+      return "second";
+    default:
+      throw new RangeError(
+        `Invalid unit argument for Intl.RelativeTimeFormat: "${raw}"`,
+      );
+  }
+}
+
+function autoRelativeWord(
+  unit: string,
+  style: RelativeTimeFormatStyle,
+  value: f64,
+): string | undefined {
+  if (value === 0) {
+    switch (unit) {
+      case "second":
+        return "now";
+      case "minute":
+        return "this minute";
+      case "hour":
+        return "this hour";
+      case "day":
+        return "today";
+      case "week":
+        return style === "long" ? "this week" : "this wk.";
+      case "month":
+        return style === "long" ? "this month" : "this mo.";
+      case "quarter":
+        return style === "long" ? "this quarter" : "this qtr.";
+      case "year":
+        return style === "long" ? "this year" : "this yr.";
+      default:
+        return undefined;
+    }
+  }
+  if (value === -1) {
+    switch (unit) {
+      case "day":
+        return "yesterday";
+      case "week":
+        return style === "long" ? "last week" : "last wk.";
+      case "month":
+        return style === "long" ? "last month" : "last mo.";
+      case "quarter":
+        return style === "long" ? "last quarter" : "last qtr.";
+      case "year":
+        return style === "long" ? "last year" : "last yr.";
+      default:
+        return undefined;
+    }
+  }
+  if (value === 1) {
+    switch (unit) {
+      case "day":
+        return "tomorrow";
+      case "week":
+        return style === "long" ? "next week" : "next wk.";
+      case "month":
+        return style === "long" ? "next month" : "next mo.";
+      case "quarter":
+        return style === "long" ? "next quarter" : "next qtr.";
+      case "year":
+        return style === "long" ? "next year" : "next yr.";
+      default:
+        return undefined;
+    }
+  }
+  return undefined;
+}
+
+function relativeUnitLabel(
+  unit: string,
+  style: RelativeTimeFormatStyle,
+  isOne: boolean,
+): string {
+  if (style === "narrow") {
+    switch (unit) {
+      case "year":
+        return "y";
+      case "quarter":
+        return "q";
+      case "month":
+        return "mo";
+      case "week":
+        return "w";
+      case "day":
+        return "d";
+      case "hour":
+        return "h";
+      case "minute":
+        return "m";
+      default:
+        return "s";
+    }
+  }
+  if (style === "short") {
+    switch (unit) {
+      case "year":
+        return "yr.";
+      case "quarter":
+        return isOne ? "qtr." : "qtrs.";
+      case "month":
+        return "mo.";
+      case "week":
+        return "wk.";
+      case "day":
+        return isOne ? "day" : "days";
+      case "hour":
+        return "hr.";
+      case "minute":
+        return "min.";
+      default:
+        return "sec.";
+    }
+  }
+  switch (unit) {
+    case "year":
+      return isOne ? "year" : "years";
+    case "quarter":
+      return isOne ? "quarter" : "quarters";
+    case "month":
+      return isOne ? "month" : "months";
+    case "week":
+      return isOne ? "week" : "weeks";
+    case "day":
+      return isOne ? "day" : "days";
+    case "hour":
+      return isOne ? "hour" : "hours";
+    case "minute":
+      return isOne ? "minute" : "minutes";
+    default:
+      return isOne ? "second" : "seconds";
+  }
+}
+
+function appendRelativeNumberParts(
+  parts: Mut<RelativeTimeFormatPart[]>,
+  whole: string,
+  fraction: string,
+  unit: string,
+): void {
+  const len = whole.length;
+  if (len <= 3) {
+    parts.push({ type: "integer", value: whole.clone(), unit: unit.clone() });
+  } else {
+    const rem = len % 3;
+    const firstLen: usize = rem === 0 ? 3 : rem;
+    parts.push({
+      type: "integer",
+      value: whole.slice(0, firstLen as i64),
+      unit: unit.clone(),
+    });
+    for (let pos: usize = firstLen; pos < len; pos += 3) {
+      parts.push({ type: "group", value: ",", unit: unit.clone() });
+      parts.push({
+        type: "integer",
+        value: whole.slice(pos as i64, (pos + 3) as i64),
+        unit: unit.clone(),
+      });
+    }
+  }
+  if (fraction.length > 0) {
+    parts.push({ type: "decimal", value: ".", unit: unit.clone() });
+    parts.push({
+      type: "fraction",
+      value: fraction.clone(),
+      unit: unit.clone(),
+    });
+  }
+}
+
+function listPairSeparator(
+  kind: ListFormatType,
+  style: ListFormatStyle,
+): string {
+  if (kind === "disjunction") return " or ";
+  if (kind === "unit") return style === "narrow" ? " " : ", ";
+  if (style === "long") return " and ";
+  if (style === "short") return " & ";
+  return ", ";
+}
+
+function listMiddleSeparator(
+  kind: ListFormatType,
+  style: ListFormatStyle,
+): string {
+  if (kind === "unit" && style === "narrow") return " ";
+  return ", ";
+}
+
+function listEndSeparator(
+  kind: ListFormatType,
+  style: ListFormatStyle,
+): string {
+  if (kind === "disjunction") return ", or ";
+  if (kind === "unit") return style === "narrow" ? " " : ", ";
+  if (style === "long") return ", and ";
+  if (style === "short") return ", & ";
+  return ", ";
 }
 
 function* yieldSegments(
