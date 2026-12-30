@@ -161,10 +161,10 @@ import {
 import {
   alwaysReturns,
   assignedNames,
-  assignsOwn,
-  assignsOwnIn,
   closureAssigned,
   fieldRootsIn,
+  freeAssignedNames,
+  freeAssignedNamesIn,
   onlyReads,
   patternNames,
 } from "./flow.fsh";
@@ -1613,18 +1613,22 @@ function membersWith(
 ): void {
   for (let i: usize = 0; i < members.length; i++) {
     if (memberKey(members[i]!) !== key) continue;
-    let m: Mut<ClassMember> = members[i]!;
-    switch (m.kind) {
-      case "method":
-        m.body = cloneStmts(statements);
-        break;
-      case "get":
-        m.body = cloneStmts(statements);
-        break;
-      case "set":
-        m.body = cloneStmts(statements);
-        break;
+    let updated: ClassMember | undefined = undefined;
+    {
+      const m: Ref<ClassMember> = members[i]!;
+      switch (m.kind) {
+        case "method":
+          updated = { ...m.clone(), body: cloneStmts(statements) };
+          break;
+        case "get":
+          updated = { ...m.clone(), body: cloneStmts(statements) };
+          break;
+        case "set":
+          updated = { ...m.clone(), body: cloneStmts(statements) };
+          break;
+      }
     }
+    if (updated !== undefined) members[i] = updated;
   }
 }
 
@@ -2850,6 +2854,8 @@ class Checker
     EnumHost
 {
   library: boolean;
+  private asyncMainCached: boolean = false;
+  private asyncMainCount: usize = 0;
   // The C names a library's exports can't take.
   takenInC: Set<string>;
   macros: boolean;
@@ -3233,18 +3239,26 @@ class Checker
   private programWith(this: Mut<this>, r: Ref<Replaced>): boolean {
     const statements = cloneStmts(r.statements);
     for (let i: usize = 0; i < this.program.length; i++) {
-      let s: Mut<Stmt> = this.program[i]!;
-      if (
-        r.owner === undefined &&
-        s.kind === "export" &&
-        s.body.kind === "function" &&
-        s.body.name === r.name
-      )
-        return false;
-      if (r.owner === undefined && s.kind === "function" && s.name === r.name)
-        s.body = cloneStmts(statements);
-      if (r.owner !== undefined && s.kind === "class" && s.name === r.owner)
-        membersWith(s.members, r.name, statements);
+      let updated: Stmt | undefined = undefined;
+      {
+        let s: Mut<Stmt> = this.program[i]!;
+        if (
+          r.owner === undefined &&
+          s.kind === "export" &&
+          s.body.kind === "function" &&
+          s.body.name === r.name
+        )
+          return false;
+        if (r.owner === undefined && s.kind === "function" && s.name === r.name)
+          updated = { ...s.clone(), body: cloneStmts(statements) };
+        else if (
+          r.owner !== undefined &&
+          s.kind === "class" &&
+          s.name === r.owner
+        )
+          membersWith(s.members, r.name, statements);
+      }
+      if (updated !== undefined) this.program[i] = updated;
     }
     return true;
   }
@@ -4340,14 +4354,32 @@ class Checker
     return this.genericClasses().classNamed(name, args, at, true)!;
   }
 
+  // Cached check for whether this program has an `async function main`, invalidated if `funcs` grows.
+  hasAsyncMain(this: Mut<this>): boolean {
+    if (this.library) return false;
+    if (this.asyncMainCount !== this.funcs.length) {
+      this.asyncMainCached = this.funcs.some(
+        (g) =>
+          this.tables.arenas.bodyOf(g).name === "main" &&
+          this.tables.arenas.bodyOf(g).async === true,
+      );
+      this.asyncMainCount = this.funcs.length;
+    }
+    return this.asyncMainCached;
+  }
+
   /** @throws {CompileError} */
   makeNeededInstances(this: Mut<this>) {
     while (this.tables.typing.needed.length > 0) {
-      const n = this.tables.typing.needed.shift()!;
-      if (n.kind === "class") this.classInstance(n.c, n.args);
-      else if (n.kind === "interface") this.interfaceInstance(n.t, n.args);
-      else if (n.kind === "variant") this.variantInstance(n.v, n.args);
-      else this.resolver().remakeRecursive(n.t, n.args);
+      const batch = this.tables.typing.needed.splice(0);
+      for (const n of batch) {
+        if (n.kind === "class") this.classInstance(n.c, n.args.clone());
+        else if (n.kind === "interface")
+          this.interfaceInstance(n.t, n.args.clone());
+        else if (n.kind === "variant")
+          this.variantInstance(n.v, n.args.clone());
+        else this.resolver().remakeRecursive(n.t, n.args.clone());
+      }
     }
   }
 
@@ -4503,7 +4535,9 @@ class Checker
       }
     }
     while (this.typedArrows.length > 0) {
-      const { body, type, arrow, name } = this.typedArrows.shift()!;
+      const arrows = this.typedArrows.splice(0);
+      for (let ai: usize = 0; ai < arrows.length; ai++) {
+        const { body, type, arrow, name } = arrows[ai]!.clone();
       try {
         const want = this.resolveType(type);
         const got = this.functionTypeOf(
@@ -4550,6 +4584,7 @@ class Checker
       } catch (e) {
         if (!(e instanceof CompileError)) throw e;
         this.recover(e);
+      }
       }
     }
     if (this.errors.length === 0) this.moduleValues();
@@ -4844,33 +4879,46 @@ class Checker
   /** @throws {CompileError} */
   drain(this: Mut<this>): void {
     const declaredClasses = new Set<ClassId>([...this.declaredClasses]);
+    let unsettledQueue: ClassId[] = [];
+    let unsettledAt: usize = 0;
     // Once a body has failed, a generic body's or class's instances aren't checked: their
     // definitions were, and an instance's error then is most often one a refused call already
     // reported.
-    while (
-      !this.unending &&
-      (this.registryState.unsettled.length > 0 ||
-        this.instancingState.pending.length > 0)
-    ) {
+    while (!this.unending) {
+      if (this.registryState.unsettled.length > 0) {
+        for (const c of this.registryState.unsettled.splice(0))
+          unsettledQueue.push(c);
+      }
+      if (
+        unsettledAt >= unsettledQueue.length &&
+        this.instancingState.pending.length === 0
+      )
+        break;
       if (this.errors.length > 0) {
         while (this.instancingState.pending.length > 0)
           this.instancingState.pending.pop();
-        const kept = this.registryState.unsettled.filter((c) =>
-          declaredClasses.has(c),
-        );
-        while (this.registryState.unsettled.length > 0)
-          this.registryState.unsettled.pop();
-        for (const c of kept) this.registryState.unsettled.push(c);
+        let kept: ClassId[] = [];
+        for (let ui = unsettledAt; ui < unsettledQueue.length; ui++) {
+          const c = unsettledQueue[ui]!;
+          if (declaredClasses.has(c)) kept.push(c);
+        }
+        unsettledQueue = kept;
+        unsettledAt = 0;
         if (
-          this.registryState.unsettled.length === 0 &&
+          unsettledQueue.length === 0 &&
           this.instancingState.pending.length === 0
         )
           break;
       }
       this.settling = undefined;
       try {
-        if (this.registryState.unsettled.length > 0) {
-          const next = this.registryState.unsettled.shift()!;
+        if (unsettledAt < unsettledQueue.length) {
+          const next = unsettledQueue[unsettledAt]!;
+          unsettledAt++;
+          if (unsettledAt === unsettledQueue.length) {
+            unsettledQueue = [];
+            unsettledAt = 0;
+          }
           this.settling = next;
           // A generic class's definition, like a generic function's, leaves a member needing types
           // only each instance can compute to be checked in each instance of the class; so does an
@@ -9029,7 +9077,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     } else
       this.state.declared =
         given !== undefined &&
-        ((isNumeric(given) && this.f().async !== true) ||
+        (((isNumeric(given) ||
+          (this.f().closure?.givesRefs === true &&
+            (given === "string" || given === "boolean"))) &&
+          this.f().async !== true) ||
           this.givesEither(given))
           ? given
           : undefined;
@@ -9293,13 +9344,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.st.syncMain = this.cx.tables.timerMains.hasId(this.f().id);
     this.st.closing = this.f().closure !== undefined;
     this.st.generator = this.f().generator === true;
-    this.st.runtime =
-      !this.cx.library &&
-      this.cx.funcs.some(
-        (g) =>
-          this.cx.tables.arenas.bodyOf(g).name === "main" &&
-          this.cx.tables.arenas.bodyOf(g).async === true,
-      );
+    this.st.runtime = this.cx.hasAsyncMain();
     this.st.locked =
       this.f().closure?.expected === undefined
         ? undefined
@@ -9408,6 +9453,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     // An owned parameter is the body's own, as a `let` is; one holding a reference keeps the
     // caller's lifetime, which a new value could outlive.
     const count = this.f().params.length;
+    const assigned =
+      count > 0 ? freeAssignedNames(this.statementsHere()) : undefined;
     for (let i: usize = 0; i < count; i++) {
       const p = cloneParam(this.f().params[i]!);
       const type = this.state.params[i]!;
@@ -9422,7 +9469,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         undefined,
         undefined,
       );
-      if (assignsOwn(this.statementsHere(), paramName(p))) {
+      if (assigned !== undefined && assigned.has(paramName(p))) {
         const id = this.locals().get(p)!;
         this.state.assignedParams.add(id);
       }
@@ -10798,12 +10845,16 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   // Forgets what was known of the field paths at or below `prefix`.
   forgetPaths(this: Mut<this>, prefix: string, at: Ref<Span>): void {
-    if (
-      !this.state.facts.some((f) =>
-        [...f.keys()].some((k) => covers(prefix, k)),
-      )
-    )
-      return;
+    let has = false;
+    for (const f of this.state.facts) {
+      for (const k of f.keys())
+        if (covers(prefix, k)) {
+          has = true;
+          break;
+        }
+      if (has) break;
+    }
+    if (!has) return;
     this.state.written.push({ local: prefix, at: at.start });
     this.drop((k) => isPath(k) && covers(prefix, k), at.start, at.end);
   }
@@ -10815,15 +10866,14 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     end: usize,
   ) {
     for (let i: usize = 0; i < this.state.facts.length; i++) {
-      const dropped = [...this.state.facts[i]!]
-        .filter(([k, t]) => gone(goesWith(k, t)))
-        .map(([k]) => k);
+      let dropped: string[] = [];
+      for (const [k, t] of this.state.facts[i]!)
+        if (gone(goesWith(k, t))) dropped.push(k);
       if (dropped.length === 0) continue;
-      for (const key of dropped)
+      for (const key of dropped) {
         this.state.lost.push({ key, level: i, start, end });
-      this.state.facts[i] = new Map(
-        [...this.state.facts[i]!].filter(([k, t]) => !gone(goesWith(k, t))),
-      );
+        this.state.facts[i]!.delete(key);
+      }
     }
   }
 
@@ -10831,17 +10881,19 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // could reach any read in it with another member.
   forgetLoop(this: Mut<this>, loop: Ref<Stmt>): void {
     const known = new Set(this.state.facts.flatMap((f) => [...f.keys()]));
+    if (known.size === 0) return;
     const roots = fieldRootsIn(loop);
+    const assigned = freeAssignedNamesIn(loop);
     for (const id of known) {
       if (isPath(id)) {
         const root = id.split(/[.[]/)[0]!;
         const name = root === "this" ? root : this.cx.localOf(keyId(root)).name;
-        if (roots.has(name) || (root !== "this" && assignsOwnIn(loop, name)))
+        if (roots.has(name) || (root !== "this" && assigned.has(name)))
           this.forgetPaths(root, { start: loop.start, end: loop.end });
         continue;
       }
       const named = this.cx.localOf(keyId(id)).name;
-      if (assignsOwnIn(loop, named))
+      if (assigned.has(named))
         this.forget(keyId(id), { start: loop.start, end: loop.end });
     }
   }
@@ -11094,6 +11146,20 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         action,
         at: cloneExpr(at),
       });
+      return;
+    }
+    if (
+      rootId === "this" &&
+      path === "" &&
+      this.exprsState.mutatedThisFields !== undefined
+    ) {
+      const fields = this.exprsState.mutatedThisFields.clone();
+      this.exprsState.mutatedThisFields = undefined;
+      for (const field of fields) {
+        const prefix = `this.${field}`;
+        if (!this.loopChange(prefix, action, prefix, at, false)) continue;
+        this.forgetPaths(prefix, { start: at.start, end: at.end });
+      }
       return;
     }
     const rootName = rootId === "this" ? rootId : this.cx.localOf(rootId).name;
@@ -12557,12 +12623,33 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         : brandedReturns !== undefined
           ? brandedReturns
           : this.cx.tables.arenas.instanceOf(innerId).returns;
-    const movedName =
+    let movedName: string | undefined =
       moved.length > 0
         ? moved[0]!.name
         : movesIn !== undefined
           ? movesIn[0].name
           : undefined;
+    if (movedName === "%") {
+      const movedType =
+        moved.length > 0 ? moved[0]!.type : movesIn![0].type;
+      const raw = this.cx.recOf(movedType);
+      const inner = raw?.kind === "ref" ? this.cx.recOf(raw.to) : raw;
+      if (inner?.kind === "closure") {
+        if (
+          inner.once !== undefined &&
+          inner.once !== "" &&
+          inner.once !== "%"
+        ) {
+          movedName = inner.once;
+        } else {
+          const moveField = inner.fields.find(
+            (f) =>
+              f.name !== "%" && this.cx.tables.typing.holdsMoveOnly(f.type),
+          );
+          if (moveField !== undefined) movedName = moveField.name;
+        }
+      }
+    }
     const rest = e.params.length > 0 && e.params[e.params.length - 1]!.rest;
     const closureType = this.cx.tables.typing.closureType(
       names,

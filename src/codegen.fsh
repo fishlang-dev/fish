@@ -851,6 +851,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         continue;
       if (
         this.bodyAt(instance).comptime === "const" &&
+        this.bodyAt(instance).owner === undefined &&
         making.has(this.bodyAt(instance).name) &&
         // One that awaits is always made there; its waits are statements of their own by now.
         (this.bodyAt(instance).async === true ||
@@ -5385,11 +5386,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     let made = this.evaluate(e);
     let fresh =
       this.arrays().fresh(e) || (shares && this.arrays().madeFresh(e));
-    // A narrowed field the checker let be changed without a place is in a branch that never runs.
+    // A narrowed field (or a part below one) the checker let be changed without a place is in a
+    // branch that never runs.
     if (
       mutable &&
       !fresh &&
       this.cur().narrowedFields?.has(bare(e)) !== true &&
+      !this.places().neverHeld(e) &&
       this.places().lentMut(e, this.coercionAt(e)) === "place"
     ) {
       const met = this.recOf(this.coercionAt(e));

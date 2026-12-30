@@ -1499,18 +1499,44 @@ export class Places<I extends Instance> {
   }
 
   // Whether a check found in a field what its storage never holds, as an instance's caller may
-  // store it: what reads the field there never runs.
-  neverHeld(this: Mut<this>, e: Ref<Expr>): boolean {
+  // store it, or a part below such a place: what reads there never runs.
+  neverHeld(this: Mut<this>, given: Ref<Expr>): boolean {
+    const e = this.seenThrough(given);
+    if (
+      e.kind === "member" &&
+      !this.instance.calls.has(e) &&
+      this.neverHeld(e.object)
+    )
+      return true;
+    if (e.kind === "index" && this.neverHeld(e.object)) return true;
     if (this.instance.narrowedFields?.has(e) !== true) return false;
     const held = this.heldAs(e);
     if (held === undefined) return false;
     const type = this.typeOf(e);
-    const read = membersOf(this.typing, type);
-    return !membersOf(this.typing, held).some((h) =>
-      read.some((r) =>
-        this.typing.fits(this.typing.unboxed(h), this.typing.unboxed(r)),
-      ),
+    const read = membersOf(this.typing, this.typing.unfold(type));
+    return !membersOf(this.typing, this.typing.unfold(held)).some((h) =>
+      read.some((r) => this.memberCanHold(h, r)),
     );
+  }
+
+  // Whether a stored member `h` can hold a value read as `r`, looking inside references
+  // whose referent is a union (including recursive unions).
+  private memberCanHold(this: Mut<this>, h: Type, r: Type): boolean {
+    const uh = this.typing.unboxed(h);
+    const ur = this.typing.unboxed(r);
+    if (this.typing.fits(uh, ur)) return true;
+    if (
+      this.typing.kindOf(uh) === "ref" &&
+      this.typing.kindOf(ur) === "ref"
+    ) {
+      const hTo = this.typing.unfold(this.referent(uh));
+      const rTo = this.typing.unfold(this.referent(ur));
+      const rMembers = membersOf(this.typing, rTo);
+      return membersOf(this.typing, hTo).some((hm) =>
+        rMembers.some((rm) => this.memberCanHold(hm, rm)),
+      );
+    }
+    return false;
   }
 
   // What a variable or a field holds, `null` with it, where a check left out only that and it is read
@@ -1532,6 +1558,7 @@ export class Places<I extends Instance> {
   // What a field read is stored as, in the type its holder is stored as.
   private heldAs(this: Mut<this>, e: Ref<Expr>): Type | undefined {
     if (e.kind !== "member") return undefined;
+    if (this.neverHeld(e.object)) return undefined;
     const reference = this.referenceKept(e);
     if (reference !== undefined) return this.typing.unfolded(reference);
     const within = this.stored(e.object);
@@ -1653,6 +1680,7 @@ export class Places<I extends Instance> {
     if (kept !== undefined && holders.length > 1)
       return this.inPayload(e) ? this.typeOf(e) : kept;
     const from = this.seenThrough(e.object);
+    if (this.neverHeld(from)) return this.typeOf(e);
     const within =
       holders.length === 1
         ? holders[0]!

@@ -3248,6 +3248,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (throws !== undefined) method.throws = throws;
       if (m.optional) method.omittable = true;
       if (rest) method.rest = true;
+      const least = leastMethodArgs(m.params, self ? 1 : 0);
+      if (least !== undefined) method.least = least;
       if (i.js !== undefined) {
         let optional: boolean[] = [];
         for (let k: usize = self ? 1 : 0; k < m.params.length; k++)
@@ -3373,6 +3375,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       throw unsupported("unsupported.errorsHoldingReferences", m.throws!);
     let method: Method = { name, params, returns: result };
     if (throws !== undefined) method.throws = throws;
+    const least = leastMethodArgs(m.params, 0);
+    if (least !== undefined) method.least = least;
     let r = this.host.tables.typing.rec(t);
     let statics: Method[] =
       r.statics !== undefined ? r.statics.map((x) => copyMethod(x)) : [];
@@ -3413,6 +3417,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       };
       if (m.throws !== undefined)
         method.throws = this.host.tables.typing.replaced(m.throws, swap);
+      if (m.least !== undefined) method.least = m.least;
       statics.push(method);
     }
     r = this.host.tables.typing.rec(t);
@@ -5051,6 +5056,17 @@ export function placeholders<R extends BoundResolver>(
     );
   }
   return scope;
+}
+
+// Minimum required argument count for an interface method, or undefined when all parameters are required.
+function leastMethodArgs(params: Ref<Param[]>, skip: usize): usize | undefined {
+  let least: usize = 0;
+  let count: usize = 0;
+  for (let k: usize = skip; k < params.length; k++) {
+    count++;
+    if (!params[k]!.optional) least = count;
+  }
+  return least < count ? least : undefined;
 }
 
 // A use of a type parameter against its variance annotation: one marked `out` may only be used

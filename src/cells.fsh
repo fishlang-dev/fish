@@ -929,7 +929,9 @@ export class Cells<H extends CodegenHost> {
     ];
     this.host.emit(`${copy} = call ptr @fsh_rt_map_copy(ptr %v)`);
     this.host.emit(`${used} = call i64 @fsh_rt_map_used(ptr ${copy})`);
-    this.host.emit(`store i64 0, ptr ${index}`);
+    const first = this.host.temp();
+    this.host.emit(`${first} = call i64 @fsh_rt_map_first(ptr ${copy})`);
+    this.host.emit(`store i64 ${first}, ptr ${index}`);
     const [head, body, live, next, done] = [
       this.host.label(),
       this.host.label(),
@@ -1313,7 +1315,11 @@ export class Cells<H extends CodegenHost> {
       this.host.emit(line2);
     }
     this.transfers().settle();
-    this.host.emit(`store i64 0, ptr ${counter}`);
+    const firstMap = this.host.temp();
+    const first = this.host.temp();
+    this.host.emit(`${firstMap} = load ptr, ptr ${held}`);
+    this.host.emit(`${first} = call i64 @fsh_rt_map_first(ptr ${firstMap})`);
+    this.host.emit(`store i64 ${first}, ptr ${counter}`);
     const [test, live, loop, next, end] = [
       this.host.label(),
       this.host.label(),
@@ -1411,7 +1417,13 @@ export class Cells<H extends CodegenHost> {
     const [used, index] = [this.host.temp(), this.host.alloca("i64")];
     const order = this.dictOrder(t, map);
     this.host.emit(`${used} = call i64 @fsh_rt_map_used(ptr ${map})`);
-    this.host.emit(`store i64 0, ptr ${index}`);
+    if (order === undefined) {
+      const first = this.host.temp();
+      this.host.emit(`${first} = call i64 @fsh_rt_map_first(ptr ${map})`);
+      this.host.emit(`store i64 ${first}, ptr ${index}`);
+    } else {
+      this.host.emit(`store i64 0, ptr ${index}`);
+    }
     const [head, body, live, next, done] = [
       this.host.label(),
       this.host.label(),

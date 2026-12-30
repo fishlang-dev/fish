@@ -82,6 +82,54 @@ export function callsMain(s: Ref<Stmt>): boolean {
 // `lazy(...)` one, and one of literals alone have none.
 export function makings(ids: Mut<Ids>, s: Ref<Stmt>): Stmt[] {
   const d: Ref<Stmt> = s.kind === "export" ? s.body : s;
+  if (d.kind === "class") {
+    if (d.name === undefined || d.typeParams.length > 0) return [];
+    let out: Stmt[] = [];
+    for (const m of d.members) {
+      if (
+        m.kind !== "field" ||
+        typeof m.name !== "string" ||
+        !m.modifiers.includes("static") ||
+        !m.modifiers.includes("readonly") ||
+        m.init === undefined ||
+        !madeAtStartUp(m.init!)
+      )
+        continue;
+      const target: Pattern = {
+        id: 0,
+        kind: "ident",
+        name: `const ${d.name!}.${m.name!}`,
+        start: m.start,
+        end: m.end,
+      };
+      // Placeholder so start-up checks without class scope; makeConst runs the field's own body.
+      const placeholder: Expr = {
+        id: 0,
+        kind: "bool",
+        value: false,
+        start: m.start,
+        end: m.end,
+      };
+      const declared: Declarator = {
+        id: 0,
+        target,
+        type: undefined,
+        init: placeholder,
+        start: m.start,
+        end: m.end,
+      };
+      const making: Stmt = {
+        id: 0,
+        kind: "let",
+        keyword: "const",
+        declarations: [declared],
+        start: m.start,
+        end: m.end,
+      };
+      out.push(renumberStmt(making, () => nextId(ids)));
+    }
+    return out;
+  }
   if (d.kind !== "let" || d.keyword !== "const") return [];
   let out: Stmt[] = [];
   for (const one of d.declarations) {
@@ -206,6 +254,20 @@ export function partsObject(
 // Whether a top-level statement declares a const start-up may make.
 export function makesAny(s: Ref<Stmt>): boolean {
   const d: Ref<Stmt> = s.kind === "export" ? s.body : s;
+  if (d.kind === "class")
+    return (
+      d.name !== undefined &&
+      d.typeParams.length === 0 &&
+      d.members.some(
+        (m) =>
+          m.kind === "field" &&
+          typeof m.name === "string" &&
+          m.modifiers.includes("static") &&
+          m.modifiers.includes("readonly") &&
+          m.init !== undefined &&
+          madeAtStartUp(m.init!),
+      )
+    );
   return (
     d.kind === "let" &&
     d.keyword === "const" &&

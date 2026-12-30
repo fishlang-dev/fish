@@ -396,6 +396,9 @@ export class Builtins<C extends Context> {
         for (let i: usize = 1; i < e.args.length; i++)
           args.push(cloneExpr(e.args[i]!));
         const replaced = this.ctx.tables().rewrites.replace(e, { ...e, args });
+        const wanted = this.ctx.exprsState.wanted.get(e);
+        if (wanted !== undefined)
+          this.ctx.exprsState.wanted.setId(replaced.id, wanted);
         return this.receivers().callMade(replaced);
       }
       if (this.typing().iterableElement(held) !== undefined)
@@ -467,6 +470,9 @@ export class Builtins<C extends Context> {
     const replaced = this.ctx
       .tables()
       .rewrites.replace(e, withIdExpr(made, madeId, 0, [e.start, e.end]));
+    const wanted = this.ctx.exprsState.wanted.get(e);
+    if (wanted !== undefined)
+      this.ctx.exprsState.wanted.setId(replaced.id, wanted);
     const given = this.receivers().callMade(replaced);
     this.collects(replaced, given.type, e);
     return given;
@@ -647,6 +653,9 @@ export class Builtins<C extends Context> {
       start: e.start,
       end: e.end,
     });
+    const wanted = this.ctx.exprsState.wanted.get(e);
+    if (wanted !== undefined)
+      this.ctx.exprsState.wanted.setId(made.id, wanted);
     return this.receivers().callMade(made);
   }
 

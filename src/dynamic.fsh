@@ -637,14 +637,11 @@ export class Dynamic<H extends CodegenHost> {
           (r.kind === "block" &&
             (r.which === "Semaphore" || r.which === "Permit")) ||
           r.kind === "handle" ||
-          r.kind === "generator"
+          r.kind === "generator" ||
+          r.kind === "future"
         );
       });
-      const copies =
-        !pinned ||
-        this.host.tables.typing.promiseElement(
-          this.host.tables.typing.rec(to).of,
-        ) !== undefined;
+      const copies = !pinned;
       // The compiler's copy is made only for a slot that holds it, so no helper goes unused.
       const copied =
         copies || table.clone === "copy"

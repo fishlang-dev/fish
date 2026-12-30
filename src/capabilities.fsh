@@ -287,6 +287,9 @@ function usesAt(
   unlisted: Ref<Set<string>>,
   router: boolean,
   hits: Mut<Hit[]>,
+  nonRouters: Ref<Set<string>>,
+  ownClasses: Ref<Set<string>>,
+  inOwnClass = false,
 ): void {
   if (n.of === "stmt") {
     const s = n.node;
@@ -324,7 +327,11 @@ function usesAt(
         const name = e.object.name;
         const needs = moduleNeeds(name, e.name);
         hit(hits, m, needs, e.start, e.end, "Name", `${name}.${e.name}`);
-      } else if (e.name === "static" && router)
+      } else if (
+        e.name === "static" &&
+        router &&
+        !notARouterExpr(e.object, nonRouters, ownClasses, inOwnClass)
+      )
         // Router's, which answers with the files of a directory.
         hit(hits, m, ["fs"], e.start, e.end, "Name", "static");
     }
@@ -352,7 +359,7 @@ function walkUses(
   top: Ref<Set<string>>,
   hits: Mut<Hit[]>,
 ): void {
-  usesAt(n, mod, 0, top, NOTHING, NOTHING, true, hits);
+  usesAt(n, mod, 0, top, NOTHING, NOTHING, true, hits, NOTHING, NOTHING);
   forEachChild(n, (c) => walkUses(c, mod, top, hits));
 }
 
@@ -494,6 +501,7 @@ type Reaching = {
   asked: Set<string>;
   unlisted: Set<string>;
   routers: boolean;
+  ownClasses: Set<string>[];
 };
 
 // A type member's name, or undefined for a key that can't be told here and so may be any name. This
@@ -582,23 +590,99 @@ const PRIMITIVES = new Set<string>([
   "usize",
 ]);
 
+function isRouterNamed(name: string): boolean {
+  return /(^|\.)(State)?Router$/.test(name);
+}
+
+// Whether a property's written type cannot hold Router's `static` method.
+function nonRouterPropertyType(t: Ref<TypeNode>): boolean {
+  if (t.kind === "ref") return PRIMITIVES.has(t.name);
+  if (t.kind === "literal" || t.kind === "array" || t.kind === "tuple")
+    return true;
+  if (t.kind === "object")
+    return t.members.every((m) => m.kind !== "call" && m.kind !== "construct");
+  if (t.kind === "union") return t.types.every((m) => nonRouterPropertyType(m));
+  return false;
+}
+
+// Whether a type annotation cannot hold a Router: a primitive, an object literal type whose
+// `static` property (if any) isn't callable, a local non-Router class, or Ref/Mut of one.
+function nonRouterHolderType(
+  t: Ref<TypeNode>,
+  ownClasses: Ref<Set<string>>,
+): boolean {
+  if (t.kind === "ref") {
+    if ((t.name === "Ref" || t.name === "Mut") && t.args.length === 1)
+      return nonRouterHolderType(t.args[0]!, ownClasses);
+    return PRIMITIVES.has(t.name) || ownClasses.has(t.name);
+  }
+  if (t.kind === "object")
+    return t.members.every(
+      (m) =>
+        m.kind !== "index" &&
+        m.kind !== "call" &&
+        m.kind !== "construct" &&
+        (m.kind === "property"
+          ? typeof m.name === "string" &&
+            (m.name !== "static" ||
+              (m.type !== undefined && nonRouterPropertyType(m.type!)))
+          : (m.kind === "method" || m.kind === "get" || m.kind === "set") &&
+            typeof m.name === "string" &&
+            m.name !== "static"),
+    );
+  return false;
+}
+
+// Whether an expression is provably not a Router.
+function notARouterExpr(
+  e: Ref<Expr>,
+  nonRouters: Ref<Set<string>>,
+  ownClasses: Ref<Set<string>>,
+  inOwnClass: boolean,
+): boolean {
+  if (e.kind === "object") return true;
+  if (e.kind === "this") return inOwnClass;
+  if (e.kind === "ident") return nonRouters.has(e.name);
+  if (e.kind === "new" && e.callee.kind === "ident")
+    return ownClasses.has(e.callee.name);
+  return false;
+}
+
+function addSafeParams(
+  params: Ref<Param[]>,
+  ownClasses: Ref<Set<string>>,
+  into: Mut<Set<string>>,
+): void {
+  for (const p of params) {
+    if (p.pattern.kind === "ident") {
+      if (p.type !== undefined && nonRouterHolderType(p.type!, ownClasses))
+        into.add(p.pattern.name);
+      else into.delete(p.pattern.name);
+    } else for (const b of bindings(p.pattern)) into.delete(b);
+  }
+}
+
+// Only a class with no superclass can be known not to inherit from Router.
+function isNonRouterSuper(sup: Ref<Expr | undefined>): boolean {
+  return sup === undefined;
+}
+
 // Whether code may hold a Router: it names one, or a type with a member `static` that a Router's
 // could be, or a type whose members can't be read off it.
 function mayHoldRouter(n: AnyNode, file: Ref<Stmt[]>, top: boolean): boolean {
-  const named = (name: string) => /(^|\.)(State)?Router$/.test(name);
-  if (n.of === "expr" && n.node.kind === "ident" && named(n.node.name))
+  if (n.of === "expr" && n.node.kind === "ident" && isRouterNamed(n.node.name))
     return true;
   if (n.of === "typeNode") {
     const t = n.node;
-    if (t.kind === "ref" ? named(t.name) : COMPUTED_TYPES.has(t.kind))
+    if (t.kind === "ref" ? isRouterNamed(t.name) : COMPUTED_TYPES.has(t.kind))
       return true;
   }
   if (n.of === "typeMember") {
     const t = n.node;
     const typed =
       t.kind === "property" &&
-      t.type?.kind === "ref" &&
-      PRIMITIVES.has(t.type!.name);
+      t.type !== undefined &&
+      nonRouterPropertyType(t.type!);
     if (
       !typed &&
       (t.kind === "property" ||
@@ -746,8 +830,8 @@ function reachLocal(
 }
 
 // Reaches what module `m` exports as `name`, its own private names left out, as the linker finds it:
-// an export naming it, else one of the modules it re-exports whole. All of `m` is reached when
-// nothing there says what it is.
+// an export naming it, else only the re-exported modules that export `name`. All of `m` is reached
+// when nothing there says what it is.
 function reachExport(
   loaded: Ref<Loaded>,
   r: Ref<Reaching>,
@@ -760,11 +844,31 @@ function reachExport(
   queue: Mut<Slot[]>,
   hits: Mut<Hit[]>,
 ): void {
+  if (
+    !tryReachExport(loaded, r, m, name, asType, start, end, depth, queue, hits)
+  )
+    whole(loaded, m, queue);
+}
+
+// Reaches `name` exported by module `m` without falling back to all of `m` when it isn't exported.
+function tryReachExport(
+  loaded: Ref<Loaded>,
+  r: Ref<Reaching>,
+  m: usize,
+  name: string,
+  asType: boolean,
+  start: usize,
+  end: usize,
+  depth: usize,
+  queue: Mut<Slot[]>,
+  hits: Mut<Hit[]>,
+): boolean {
   if (depth > 32) {
     whole(loaded, m, queue);
-    return;
+    return true;
   }
-  const statements: Ref<Stmt[]> = loaded.modules[m]!.statements;
+  const mod: Ref<Module> = loaded.modules[m]!;
+  const statements: Ref<Stmt[]> = mod.statements;
   let found = false;
   for (let i: usize = 0; i < statements.length; i++) {
     const s: Ref<Stmt> = statements[i]!;
@@ -800,6 +904,22 @@ function reachExport(
             hits,
           );
       }
+    } else if (s.kind === "exportAll" && s.alias !== undefined) {
+      if (s.alias !== name) continue;
+      found = true;
+      reachImport(
+        loaded,
+        r,
+        m,
+        i,
+        "*",
+        asType,
+        s.start,
+        s.end,
+        depth + 1,
+        queue,
+        hits,
+      );
     } else if (
       s.kind === "exportDefault"
         ? name === "default"
@@ -809,26 +929,48 @@ function reachExport(
       queue.push({ m, s: i });
     }
   }
-  if (found) return;
+  if (found) return true;
   for (let i: usize = 0; i < statements.length; i++) {
     const s: Ref<Stmt> = statements[i]!;
-    if (s.kind !== "exportAll" || name === "default") continue;
-    found = true;
-    reachImport(
-      loaded,
-      r,
-      m,
-      i,
-      s.alias === undefined ? name : "*",
-      asType,
-      s.start,
-      s.end,
-      depth + 1,
-      queue,
-      hits,
-    );
+    if (s.kind !== "exportAll" || s.alias !== undefined || name === "default")
+      continue;
+    const target = mod.targets.get(s);
+    if (target === undefined) continue;
+    const file = r.index.get(target.path);
+    if (file !== undefined) {
+      if (
+        tryReachExport(
+          loaded,
+          r,
+          file,
+          name,
+          asType,
+          s.start,
+          s.end,
+          depth + 1,
+          queue,
+          hits,
+        )
+      )
+        found = true;
+    } else {
+      found = true;
+      reachImport(
+        loaded,
+        r,
+        m,
+        i,
+        name,
+        asType,
+        s.start,
+        s.end,
+        depth + 1,
+        queue,
+        hits,
+      );
+    }
   }
-  if (!found) whole(loaded, m, queue);
+  return found;
 }
 
 // What `name` of the std module at `path` needs. Named as a type it needs that only when the type
@@ -1033,9 +1175,13 @@ function walkReach(
   hidden: Ref<Set<string>>,
   queue: Mut<Slot[]>,
   hits: Mut<Hit[]>,
+  nonRouters: Ref<Set<string>>,
+  inOwnClass = false,
 ): void {
+  const ownClasses: Ref<Set<string>> = r.ownClasses[m]!;
   if (n.of === "stmts") {
     let before = joined(hidden, []);
+    let safe = joined(nonRouters, []);
     for (const s of n.node) {
       walkReach(
         { of: "stmt", node: s },
@@ -1046,15 +1192,44 @@ function walkReach(
         before,
         queue,
         hits,
+        safe,
+        inOwnClass,
       );
       if (s.kind === "let" || s.kind === "function")
         for (const x of stdAmong(r, namesBound(s))) before.add(x);
+      if (s.kind === "let") {
+        for (const d of s.declarations) {
+          if (d.target.kind === "ident") {
+            const isSafe =
+              (d.type !== undefined &&
+                nonRouterHolderType(d.type!, ownClasses)) ||
+              (s.keyword === "const" &&
+                d.init !== undefined &&
+                notARouterExpr(d.init!, safe, ownClasses, inOwnClass));
+            if (isSafe) safe.add(d.target.name);
+            else safe.delete(d.target.name);
+          } else for (const b of bindings(d.target)) safe.delete(b);
+        }
+      } else if (s.kind === "function" || s.kind === "class")
+        for (const x of namesBound(s)) safe.delete(x);
     }
     return;
   }
   const scope: Ref<Scope> = r.scopes[m]!;
   const router = r.routers || loaded.modules[m]!.pkg === loaded.modules[0]!.pkg;
-  usesAt(n, loaded.modules[m]!, m, scope.top, hidden, r.unlisted, router, hits);
+  usesAt(
+    n,
+    loaded.modules[m]!,
+    m,
+    scope.top,
+    hidden,
+    r.unlisted,
+    router,
+    hits,
+    nonRouters,
+    ownClasses,
+    inOwnClass,
+  );
   if (n.of === "expr") {
     const e = n.node;
     const table = envSet(e);
@@ -1110,16 +1285,101 @@ function walkReach(
   const bound = boundBy(r, n);
   let inner = new Set<string>();
   if (bound.length > 0) inner = joined(hidden, bound);
+  let innerSafe = joined(nonRouters, []);
+  let bodySafe = false;
+  let allSafe = false;
+  if (n.of === "stmt") {
+    const s = n.node;
+    if (s.kind === "function") {
+      bodySafe = true;
+      addSafeParams(s.params, ownClasses, innerSafe);
+    } else if (s.kind === "for" && s.init !== undefined && s.init!.kind === "let") {
+      allSafe = true;
+      for (const b of namesBound(s.init!)) innerSafe.delete(b);
+    } else if (
+      (s.kind === "forOf" || s.kind === "forIn") &&
+      s.left.kind === "let"
+    ) {
+      bodySafe = true;
+      for (const b of namesBound(s.left)) innerSafe.delete(b);
+    } else if (s.kind === "try" && s.param !== undefined) {
+      allSafe = true;
+      for (const b of bindings(s.param!)) innerSafe.delete(b);
+    }
+  } else if (
+    n.of === "expr" &&
+    (n.node.kind === "arrow" || n.node.kind === "function")
+  ) {
+    bodySafe = true;
+    addSafeParams(n.node.params, ownClasses, innerSafe);
+  } else if (
+    n.of === "classMember" &&
+    (n.node.kind === "method" ||
+      n.node.kind === "constructor" ||
+      n.node.kind === "set")
+  ) {
+    bodySafe = true;
+    addSafeParams(n.node.params, ownClasses, innerSafe);
+  } else if (n.of === "matchArm") {
+    allSafe = true;
+    for (const b of bindings(n.node.pattern)) innerSafe.delete(b);
+  }
+  let nextOwnClass = inOwnClass;
+  if (n.of === "stmt" && n.node.kind === "class")
+    nextOwnClass = isNonRouterSuper(n.node.extends);
+  else if (n.of === "expr" && n.node.kind === "class")
+    nextOwnClass = isNonRouterSuper(n.node.extends);
+  else if (
+    (n.of === "stmt" && n.node.kind === "function") ||
+    (n.of === "expr" && n.node.kind === "function")
+  )
+    nextOwnClass = false;
   // `new` finds a class whatever a local of its name holds.
   const made =
     n.of === "expr" && n.node.kind === "new" ? n.node.callee.id : undefined;
   forEachChild(n.clone(), (c) => {
     if (letOff(c, skip)) return;
+    const safeHere: Ref<Set<string>> =
+      allSafe || (bodySafe && inBody(n, c)) ? innerSafe : nonRouters;
     if (made !== undefined && c.of === "expr" && c.node.id === made)
-      walkReach(c, loaded, r, m, skip, NOTHING, queue, hits);
+      walkReach(
+        c,
+        loaded,
+        r,
+        m,
+        skip,
+        NOTHING,
+        queue,
+        hits,
+        safeHere,
+        nextOwnClass,
+      );
     else if (bound.length > 0 && inBody(n, c))
-      walkReach(c, loaded, r, m, skip, inner, queue, hits);
-    else walkReach(c, loaded, r, m, skip, hidden, queue, hits);
+      walkReach(
+        c,
+        loaded,
+        r,
+        m,
+        skip,
+        inner,
+        queue,
+        hits,
+        safeHere,
+        nextOwnClass,
+      );
+    else
+      walkReach(
+        c,
+        loaded,
+        r,
+        m,
+        skip,
+        hidden,
+        queue,
+        hits,
+        safeHere,
+        nextOwnClass,
+      );
   });
 }
 
@@ -1813,6 +2073,7 @@ function reachedHits(loaded: Ref<Loaded>): Hit[] {
     asked: new Set(),
     unlisted: new Set(),
     routers: false,
+    ownClasses: [],
   };
   let someLazy = false;
   let lazies: Set<string>[] = [];
@@ -1821,6 +2082,7 @@ function reachedHits(loaded: Ref<Loaded>): Hit[] {
     r.index.set(m.path.clone(), i);
     r.scopes.push(scopeOf(m));
     let names = new Set<string>();
+    let classes = new Set<string>();
     if (isFile(m)) {
       for (const s of m.statements) {
         const top = topType(s);
@@ -1828,6 +2090,12 @@ function reachedHits(loaded: Ref<Loaded>): Hit[] {
         if (m.pkg !== loaded.modules[0]!.pkg && !r.routers)
           r.routers = mayHoldRouter({ of: "stmt", node: s }, m.statements, top);
         const d = bare(s);
+        if (
+          d.kind === "class" &&
+          d.name !== undefined &&
+          isNonRouterSuper(d.extends)
+        )
+          classes.add(d.name!);
         if (d.kind !== "let") continue;
         for (const x of d.declarations)
           if (
@@ -1837,6 +2105,7 @@ function reachedHits(loaded: Ref<Loaded>): Hit[] {
             for (const b of bindings(x.target)) names.add(b);
       }
     }
+    r.ownClasses.push(classes);
     if (names.size > 0) someLazy = true;
     lazies.push(names);
   }
@@ -1965,6 +2234,7 @@ function drain(
         NOTHING,
         queue,
         hits,
+        NOTHING,
       );
   }
 }
@@ -1992,7 +2262,7 @@ function walkMade(
       if (at !== undefined) for (const i of at) seen.add(`${w.at}:${i}`);
     }
   const walked = (n: AnyNode) => {
-    walkReach(n.clone(), loaded, r, w.at, skip, NOTHING, queue, made);
+    walkReach(n.clone(), loaded, r, w.at, skip, NOTHING, queue, made, NOTHING);
     typeStatics(n, loaded, r, w.at, true, NOTHING, made);
   };
   // Each apart, since they may stand in different functions.

@@ -3688,7 +3688,14 @@ export class Interop<C extends Context> {
       for (const g of fields)
         if (found === undefined && g.name === f.name) found = { ...g };
       if (found === undefined) {
-        if (this.typing().isOption(f.type)) continue;
+        if (
+          this.typing().isOption(f.type) ||
+          (f.optional !== undefined &&
+            f.optional !== "undefined" &&
+            (this.typing().isUnknown(f.type) ||
+              this.ctx.tables().typing.lower(f.type) === "null"))
+        )
+          continue;
         return `property '${f.name}' is missing`;
       }
       if (!this.ctx.passesJs(found.type, f.type))
@@ -3733,6 +3740,8 @@ export class Interop<C extends Context> {
       return true;
     const r = recOf(this.typing(), held);
     if (r?.kind === "array") return this.handleHeld(r.element);
+    if (r?.kind === "map")
+      return r.fields.length === 0 && this.handleHeld(r.value);
     if (r?.kind === "union") return r.members.every((m) => this.handleHeld(m));
     return false;
   }
@@ -3762,13 +3771,25 @@ export class Interop<C extends Context> {
       return (
         source?.kind === "array" && this.ctx.passesJs(source.element, r.element)
       );
+    if (r.kind === "map")
+      return (
+        source?.kind === "map" &&
+        source.set === r.set &&
+        source.dict === r.dict &&
+        source.fields.length === 0 &&
+        r.fields.length === 0 &&
+        this.ctx.passesJs(source.key, r.key) &&
+        this.ctx.passesJs(source.value, r.value)
+      );
     // A nested object becomes a new JS object as the one holding it does, so it takes a Fish value
     // of its shape the same way.
     const shape =
       this.typing().jsShape(to) ??
-      (r.kind === "object" && r.tuple === undefined
-        ? (to as ObjectType)
-        : undefined);
+      (r.kind === "interface"
+        ? (to as InterfaceType)
+        : r.kind === "object" && r.tuple === undefined
+          ? (to as ObjectType)
+          : undefined);
     if (shape !== undefined) return this.takesShape(from, shape);
     return (
       r.kind === "block" &&

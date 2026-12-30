@@ -92,6 +92,7 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_dict_order(ptr)",
   "declare ptr @fsh_rt_dict_at(ptr, ptr, i64)",
   "declare i64 @fsh_rt_map_used(ptr)",
+  "declare i64 @fsh_rt_map_first(ptr)",
   "declare i64 @fsh_rt_map_size(ptr)",
   "declare void @fsh_rt_map_clear(ptr)",
   "declare void @fsh_rt_map_free(ptr)",

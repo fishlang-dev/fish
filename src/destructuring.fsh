@@ -895,7 +895,33 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       early.use = "value";
     }
     if (early.use === "callee") {
-      if (assigned)
+      if (early.e.kind === "member") {
+        const root = rootOf(early.e);
+        const rootName =
+          root.kind === "ident"
+            ? root.name
+            : root.kind === "this"
+              ? "this"
+              : "";
+        if (
+          rootName !== "" &&
+          this.fieldAssignedAcross(rootName, early.e.name, copyEarly(early))
+        ) {
+          const shown =
+            early.e.object.kind === "ident"
+              ? `${early.e.object.name}.${early.e.name}`
+              : early.e.object.kind === "this"
+                ? `this.${early.e.name}`
+                : early.e.name;
+          throw catalogued(
+            "E0801",
+            "expr.pauseReassignsCallee",
+            [shown, yields ? "yield" : "await"],
+            early.pause.start,
+            early.pause.end,
+          );
+        }
+      } else if (assigned)
         throw catalogued(
           "E0801",
           "expr.pauseReassignsCallee",
@@ -1344,6 +1370,65 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       if (body.env?.includes(name) !== true) continue;
       const code: Ref<Stmt[]> = this.host.cx.tables.arenas.treeOf(body.tree);
       if (assignsOwn(code, name)) return true;
+      const byName: Ref<Map<string, BodyId>> = this.host.cx.byName;
+      walk({ of: "stmts", node: code }, (n) => {
+        if (n.of !== "expr" || n.node.kind !== "ident") return;
+        const called = byName.get(n.node.name);
+        if (called !== undefined && !lifted.includes(called))
+          lifted.push(called);
+      });
+    }
+    return false;
+  }
+
+  // Whether the pauses after `early`, a callable field read such as `h.cb`, may assign that field
+  // in code written in the pauses or in closures and nested functions they name.
+  private fieldAssignedAcross(
+    this: Mut<this>,
+    rootName: string,
+    field: string,
+    early: EarlyRead,
+  ): boolean {
+    if (early.assignedFields.has(`${rootName}.${field}`)) return true;
+    const read = rootName === "this" ? undefined : this.host.peek(rootName);
+    if (rootName !== "this" && read === undefined) return false;
+    const of = read !== undefined ? this.host.originOf(read) : undefined;
+    let lifted: BodyId[] = [];
+    for (const n of early.names) {
+      const local = this.host.peek(n);
+      if (local === undefined) continue;
+      const { type, generic } = this.host.cx.tables.arenas.localOf(local);
+      if (generic !== undefined) lifted.push(generic);
+      const held = this.host.cx.tables.typing.lower(this.referred(type));
+      if (kindOf(this.host.cx.tables.typing, held) !== "closure") continue;
+      const run = this.host.cx.closureBodies.get(held as ClosureType);
+      if (run === undefined) continue;
+      const arenas: Ref<Arenas> = this.host.cx.tables.arenas;
+      let from: LocalId[] = [];
+      let touchesThis = false;
+      for (const [alias, outer] of arenas.instanceOf(run).captures!) {
+        if (!changesIn(arenas, run, alias).includes(false)) continue;
+        if (outer === "this") touchesThis = true;
+        else from.push(outer);
+      }
+      const touches =
+        rootName === "this"
+          ? touchesThis
+          : from.some((l) => this.host.originOf(l) === of);
+      if (touches) {
+        const body = this.host.cx.tables.arenas.bodyOf(
+          this.host.cx.tables.arenas.instanceOf(run).body,
+        );
+        const code: Ref<Stmt[]> = this.host.cx.tables.arenas.treeOf(body.tree);
+        if (assignsField(code, rootName, field)) return true;
+      }
+    }
+    for (let k: usize = 0; k < lifted.length; k++) {
+      const body = this.host.cx.tables.arenas.bodyOf(lifted[k]!);
+      if (rootName !== "this" && body.env?.includes(rootName) !== true)
+        continue;
+      const code: Ref<Stmt[]> = this.host.cx.tables.arenas.treeOf(body.tree);
+      if (assignsField(code, rootName, field)) return true;
       const byName: Ref<Map<string, BodyId>> = this.host.cx.byName;
       walk({ of: "stmts", node: code }, (n) => {
         if (n.of !== "expr" || n.node.kind !== "ident") return;
@@ -3857,4 +3942,26 @@ function rootExprId(e: Ref<Expr>): usize {
   if (e.kind === "as") return rootExprId(e.expr);
   if (e.kind === "satisfies") return rootExprId(e.expr);
   return e.id;
+}
+
+// Whether any statement in `code` assigns the field `field` on a target rooted at `rootName`.
+function assignsField(
+  code: Ref<Stmt[]>,
+  rootName: string,
+  field: string,
+): boolean {
+  let found = false;
+  walk({ of: "stmts", node: code }, (n) => {
+    if (found || n.of !== "expr" || n.node.kind !== "assign") return;
+    if (n.node.target.kind !== "member" || n.node.target.name !== field) return;
+    const root = rootOf(n.node.target);
+    const name =
+      root.kind === "ident"
+        ? root.name
+        : root.kind === "this"
+          ? "this"
+          : "";
+    if (name === rootName) found = true;
+  });
+  return found;
 }

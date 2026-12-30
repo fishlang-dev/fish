@@ -130,6 +130,8 @@ export function copyMethod(m: Ref<Method>): Method {
     out.optional = optional;
   }
   if (m.omittable !== undefined) out.omittable = m.omittable;
+  if (m.rest !== undefined) out.rest = m.rest;
+  if (m.least !== undefined) out.least = m.least;
   return out;
 }
 
@@ -224,6 +226,7 @@ export type Method = {
   optional?: boolean[];
   omittable?: true;
   rest?: boolean;
+  least?: usize;
 };
 // A generic interface's instance knows the interface and the type arguments it was made from.
 // `statics`: the static methods a declared interface writes, which a class satisfies with its own
@@ -3612,7 +3615,9 @@ export class Typing {
     returns: Type,
     throws: Type | undefined,
   ): string {
-    return `${f.rest === true ? "..." : ""}${params.map((t) => this.part(t)).join(", ")} => ${this.part(returns)}${throws !== undefined ? ` throws ${this.part(throws)}` : ""}`;
+    const least = leastArgs(f.names, f.params.length);
+    const min = least < params.length ? `/${least}` : "";
+    return `${f.rest === true ? "..." : ""}${params.map((t) => this.part(t)).join(", ")}${min} => ${this.part(returns)}${throws !== undefined ? ` throws ${this.part(throws)}` : ""}`;
   }
 
   // Whether two types are one once lowered, with the brands either holds the same.
@@ -7105,8 +7110,8 @@ export class Typing {
     return out;
   }
 
-  // A class's or an object's fields as written, brands kept, for those whose layout lowered a brand.
-  fieldsAsWritten(t: ClassType | ObjectType): Field[] {
+  // A class's, an object's, or a variant's fields as written, brands kept, for those whose layout lowered a brand.
+  fieldsAsWritten(t: ClassType | ObjectType | VariantType): Field[] {
     return this.writtenFields.get(t) ?? this.recRef(t).fields.map(copyField);
   }
   private writtenFields = new TypeMap<Exclude<Type, string>, Field[]>();
@@ -7160,6 +7165,16 @@ export class Typing {
         if (r.fields.some((f) => this.losesLowered(f.type)))
           this.writtenFields.set(
             (at + FIRST_ID) as ClassType,
+            r.fields.map(copyField),
+          );
+        r.fields = r.fields.map((f) => this.fieldForCodegen(f));
+        this.layAs(at, r);
+      } else if (r.kind === "variant") {
+        // A variant's payload fields are laid out as their lowered types, so a union of brands
+        // with one base is laid out as that base, as values placed into it are.
+        if (r.fields.some((f) => this.losesLowered(f.type)))
+          this.writtenFields.set(
+            (at + FIRST_ID) as VariantType,
             r.fields.map(copyField),
           );
         r.fields = r.fields.map((f) => this.fieldForCodegen(f));
@@ -7262,6 +7277,25 @@ export class Typing {
         this.layAs((t as usize) - FIRST_ID, r);
       }
     }
+    // A recursive type whose body is a union that lowers to a single type (such as members
+    // differing only by brands) is laid out as that lowered type.
+    for (let at: usize = 0; at < this.arena.length; at++) {
+      let r = copyRecord(this.arena[at]!);
+      if (r.kind !== "recursive" || r.boxed === true) continue;
+      if (typeof r.of === "string" || this.kindOf(r.of) !== "union") continue;
+      const u = this.recUnion(r.of as UnionType);
+      if (u.members.length === 1) {
+        r.of = u.members[0]!;
+        this.layAs(at, r);
+        continue;
+      }
+      const low = this.lower(r.of);
+      if (this.kindOf(low) !== "union") {
+        r.of = low;
+        this.layAs(at, r);
+      }
+    }
+    this.recordsChanged();
   }
 
   // Whether lowering makes a brand or a pattern in `t` its base.
@@ -7294,7 +7328,11 @@ export class Typing {
     const t = (at + FIRST_ID) as ObjectType;
     const now = laidParts(laid);
     const held = laidParts(this.arena[at]!);
-    if (held.every((p, i) => p === now[i as usize])) return;
+    if (
+      held.length === now.length &&
+      held.every((p, i) => p === now[i as usize])
+    )
+      return;
     if (!this.checked.has(t)) this.checked.set(t, copyRecord(this.arena[at]!));
     this.arena[at] = laid;
     this.settled.clear();
@@ -8678,11 +8716,13 @@ export class Typing {
     // that name, which would be lost without a word.
     return this.rec(to as ObjectType).fields.every((f) => {
       const found = this.field(from, f.name);
-      // An optional `unknown` holds null when left out, as its `| null` is part of it.
+      // An optional `unknown` or `null` holds null when left out, as its `| null` is part of it.
       if (found === undefined)
         return (
           (this.isOption(f.type) ||
-            (f.optional !== undefined && this.isUnknown(f.type))) &&
+            (f.optional !== undefined &&
+              f.optional !== "undefined" &&
+              (this.isUnknown(f.type) || this.lower(f.type) === "null"))) &&
           !this.hasMember(from, f.name)
         );
       return (
@@ -8868,7 +8908,9 @@ export class Typing {
             };
           if (
             this.isOption(f.type) ||
-            (f.optional !== undefined && this.isUnknown(f.type))
+            (f.optional !== undefined &&
+              f.optional !== "undefined" &&
+              (this.isUnknown(f.type) || this.lower(f.type) === "null"))
           )
             continue;
           return {
@@ -9311,6 +9353,10 @@ function laidParts(r: Ref<TypeRecord>): Type[] {
     if (r.throws !== undefined) out.push(r.throws);
   } else if (r.kind === "class") {
     for (const f of r.fields) out.push(f.type);
+  } else if (r.kind === "variant") {
+    for (const f of r.fields) out.push(f.type);
+  } else if (r.kind === "recursive") {
+    out.push(r.of);
   } else if (r.kind === "object") {
     for (const f of r.fields) out.push(f.type);
     if (r.rest !== undefined) out.push(r.rest);

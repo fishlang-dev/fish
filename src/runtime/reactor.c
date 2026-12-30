@@ -303,9 +303,25 @@ void fsh_rt_file_job_release(struct fsh_file_job *job);
 struct fsh_tls_ops;
 struct fsh_sim_sock;
 static void fsh_sim_sock_close(struct fsh_sim_sock *s);
-// A stream's read and write timeouts are in nanoseconds, 0 for none, and each deadline the time a
-// read or write waiting now gives up, 0 when none waits.
-typedef struct { int64_t count; int fd; int32_t tried; int64_t deadline; struct fsh_file_job *lookup; void *tls; const struct fsh_tls_ops *tls_ops; struct fsh_sim_sock *sim; int64_t read_timeout, write_timeout, read_deadline, write_deadline; } fsh_socket;
+// Per-(task, direction) read/write timeout deadline on a socket, so concurrent tasks reading or
+// writing the same socket each keep their own deadline and cancelling one leaves the others intact.
+typedef struct fsh_sock_deadline {
+  fsh_task *task;
+  int32_t writing;
+  int64_t deadline;
+  struct fsh_sock_deadline *next;
+} fsh_sock_deadline;
+
+#define FSH_DEADLINE_LOCKS 64
+static pthread_mutex_t fsh_deadline_locks[FSH_DEADLINE_LOCKS] = { [0 ... FSH_DEADLINE_LOCKS - 1] = PTHREAD_MUTEX_INITIALIZER };
+
+static pthread_mutex_t *fsh_deadline_lock_of(const void *s) {
+  return &fsh_deadline_locks[((uintptr_t)s >> 4) % FSH_DEADLINE_LOCKS];
+}
+
+// A stream's read and write timeouts are in nanoseconds, 0 for none, and deadlines holds one entry
+// per waiting (task, direction).
+typedef struct { int64_t count; int fd; int32_t tried; int64_t deadline; struct fsh_file_job *lookup; void *tls; const struct fsh_tls_ops *tls_ops; struct fsh_sim_sock *sim; int64_t read_timeout, write_timeout; fsh_sock_deadline *deadlines; } fsh_socket;
 typedef struct fsh_tls_ops {
   int32_t (*read)(fsh_socket *s, int64_t max, fsh_task *task, fsh_array *out, fsh_str **message);
   int32_t (*write)(fsh_socket *s, fsh_array *bytes, int64_t *written, fsh_task *task, fsh_str **message);
@@ -345,7 +361,8 @@ static fsh_socket *fsh_socket_new(int fd) {
   s->tls = NULL;
   s->tls_ops = NULL;
   s->sim = NULL;
-  s->read_timeout = s->write_timeout = s->read_deadline = s->write_deadline = 0;
+  s->read_timeout = s->write_timeout = 0;
+  s->deadlines = NULL;
   return s;
 }
 
@@ -359,6 +376,13 @@ static void fsh_tcp_prompt(int fd) {
 
 void fsh_rt_socket_release(fsh_socket *s) {
   if (!s || __atomic_sub_fetch(&s->count, 1, __ATOMIC_ACQ_REL) > 0) return;
+  for (fsh_sock_deadline *d = s->deadlines; d;) {
+    fsh_sock_deadline *next = d->next;
+    fsh_timer_cancel(d->task, d, NULL);
+    fsh_rt_free(d);
+    d = next;
+  }
+  s->deadlines = NULL;
   if (s->tls) s->tls_ops->release(s);
   if (s->sim) fsh_sim_sock_close(s->sim);
   if (s->fd >= 0) {

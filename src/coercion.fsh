@@ -1064,8 +1064,8 @@ export class Coercion<C extends Context> {
     return this.heldWhere(given)?.length === 0 && !this.readsEndlessly(given);
   }
 
-  // Whether reading a place converts another member of a union to one that holds itself, which has
-  // no end: codegen writes that read out even where it never runs.
+  // Whether reading a place converts another member of a union to a recursive type that differs
+  // from its own, which has no end: codegen writes that read out even where it never runs.
   private readsEndlessly(this: Mut<this>, given: Ref<Expr>): boolean {
     const at = bareOf(given);
     const read = this.ctx.instance().types.get(at);
@@ -1073,12 +1073,81 @@ export class Coercion<C extends Context> {
     if (declared !== undefined && read !== undefined) {
       const to = this.standing(read);
       if (to.length === 1 && this.holdsItself(to[0]!, new TypeSet<Type>()))
-        for (const m of this.standing(declared))
-          if (m !== to[0]! && this.ctx.tables().typing.fits(m, to[0]!))
-            return true;
+        for (const m of this.standing(declared)) {
+          if (m !== to[0]! && this.ctx.tables().typing.fits(m, to[0]!)) {
+            let active = new TypeSet<Type>();
+            if (this.convertsEndlessly(m, to[0]!, active)) return true;
+          }
+        }
     }
     if (at.kind !== "member" && at.kind !== "index") return false;
     return this.readsEndlessly(partOf(at));
+  }
+
+  // Whether converting `from` to `to` converts a recursive part to a different recursive type.
+  private convertsEndlessly(
+    this: Mut<this>,
+    from: Type,
+    to: Type,
+    active: Mut<TypeSet<Type>>,
+  ): boolean {
+    const fl = this.ctx.tables().typing.lower(from);
+    const tl = this.ctx.tables().typing.lower(to);
+    if (fl === tl) return false;
+    if (typeof fl === "string" || typeof tl === "string") return false;
+    if (!this.holdsItself(fl, new TypeSet<Type>())) return false;
+    if (active.has(tl)) return true;
+    const trKind = this.ctx.typing().rec(tl).kind;
+    if (trKind === "recursive") return true;
+    const frKind = this.ctx.typing().rec(fl).kind;
+    const fu =
+      frKind === "recursive" ? this.ctx.tables().typing.unfold(fl) : fl;
+    if (typeof fu === "string") return false;
+    const fuKind = this.ctx.typing().rec(fu).kind;
+    active.add(tl);
+    let endless = false;
+    if (trKind === "union") {
+      const fr = this.ctx.typing().rec(fu);
+      const fms: Type[] = fr.kind === "union" ? fr.members.slice() : [fu];
+      const tms: Type[] = this.ctx.typing().rec(tl as UnionType).members.slice();
+      for (const fm of fms) {
+        if (endless) break;
+        for (const tm of tms)
+          if (
+            fm !== tm &&
+            this.ctx.tables().typing.fits(fm, tm) &&
+            this.convertsEndlessly(fm, tm, active)
+          ) {
+            endless = true;
+            break;
+          }
+      }
+    } else if (trKind === "array" && fuKind === "array") {
+      const fe = this.ctx.typing().rec(fu as ArrayType).element;
+      const te = this.ctx.typing().rec(tl as ArrayType).element;
+      endless = this.convertsEndlessly(fe, te, active);
+    } else if (
+      (trKind === "object" || trKind === "class") &&
+      (fuKind === "object" || fuKind === "class")
+    ) {
+      let tfields: { name: string; type: Type }[] = [];
+      const trRec = this.ctx.typing().rec(tl);
+      for (const f of trRec.fields)
+        tfields.push({ name: f.name, type: f.type });
+      let ffields = new Map<string, Type>();
+      const frRec = this.ctx.typing().rec(fu);
+      for (const f of frRec.fields)
+        ffields.set(f.name, f.type);
+      for (const tf of tfields) {
+        const ft = ffields.get(tf.name);
+        if (ft !== undefined && this.convertsEndlessly(ft, tf.type, active)) {
+          endless = true;
+          break;
+        }
+      }
+    }
+    active.delete(tl);
+    return endless;
   }
 
   // Whether a type's fields, at any depth, hold one that holds itself.
@@ -1087,6 +1156,7 @@ export class Coercion<C extends Context> {
     seen.add(t);
     const r = this.ctx.typing().rec(t);
     if (r.kind === "recursive") return true;
+    if (r.kind === "array") return this.holdsItself(r.element, seen);
     if (r.kind === "union")
       return r.members.some((m) => this.holdsItself(m, seen));
     if (r.kind !== "object" && r.kind !== "class") return false;
@@ -4192,11 +4262,22 @@ export class Coercion<C extends Context> {
       )
         return this.dynCall(packed, packed.callee, t);
     }
-    if (e.args.length !== m.params.length)
+    const count = m.params.length;
+    const least = m.least ?? count;
+    if (e.args.length < count && e.args.length >= least) {
+      const filled = this.expecting().fillNulls(e, count);
+      if (
+        filled !== undefined &&
+        filled.kind === "call" &&
+        filled.callee.kind === "member"
+      )
+        return this.dynCall(filled, filled.callee, t);
+    }
+    if (e.args.length !== count)
       throw catalogued(
         "E0501",
-        m.params.length === 1 ? "expr.expectedOneArg" : "expr.expectedArgs",
-        [`${m.params.length}`, `${e.args.length}`],
+        count === 1 ? "expr.expectedOneArg" : "expr.expectedArgs",
+        [`${count}`, `${e.args.length}`],
         e.start,
         e.end,
       );

@@ -397,18 +397,38 @@ int32_t fsh_rt_tcp_accept(fsh_socket *listener, fsh_task *task, fsh_socket **out
   return fsh_io_failed(message, "can't accept a connection", "accept");
 }
 
+// Unlinks and returns the deadline entry for (task, writing) on s, or NULL if none exists.
+static fsh_sock_deadline *fsh_socket_deadline_take(fsh_socket *s, fsh_task *task, int32_t writing) {
+  pthread_mutex_t *lock = fsh_deadline_lock_of(s);
+  pthread_mutex_lock(lock);
+  fsh_sock_deadline **at = &s->deadlines;
+  fsh_sock_deadline *found = NULL;
+  while (*at) {
+    if ((*at)->task == task && (*at)->writing == writing) {
+      found = *at;
+      *at = found->next;
+      found->next = NULL;
+      break;
+    }
+    at = &(*at)->next;
+  }
+  pthread_mutex_unlock(lock);
+  return found;
+}
+
 // A task's wait on a socket was aborted, a write's or one that reads, accepts or connects: it is no
-// longer woken when the socket is ready, and that direction's deadline is dropped. A connect aborted
-// before its first poll has no socket yet. The task may wait on the same socket elsewhere, as in a
-// Promise.all of a write and a read, and its waits aren't told apart: two reads share one, and a TLS
-// read can wait to write. So all of them go, and the task is polled again for the others to wait anew.
+// longer woken when the socket is ready, and that task's deadline for that direction is dropped. A
+// connect aborted before its first poll has no socket yet. The task may wait on the same socket
+// elsewhere, as in a Promise.all of a write and a read, and its waits aren't told apart: two reads
+// share one, and a TLS read can wait to write. So all of them go, and the task is polled again for
+// the others to wait anew.
 void fsh_rt_socket_leave(fsh_socket *s, fsh_task *task, int32_t writing) {
   if (!s) return;
   fsh_connect_untimed(s, task);
-  int64_t *deadline = writing ? &s->write_deadline : &s->read_deadline;
-  if (*deadline) {
-    fsh_timer_cancel(task, deadline, NULL);
-    *deadline = 0;
+  fsh_sock_deadline *d = fsh_socket_deadline_take(s, task, writing);
+  if (d) {
+    fsh_timer_cancel(task, d, NULL);
+    fsh_rt_free(d);
   }
   int32_t count = 0;
   if (s->sim) {
@@ -494,29 +514,46 @@ _Bool fsh_rt_tcp_quiet(fsh_socket *s) {
 }
 
 // A read or write past its stream's timeout fails with ETIMEDOUT, as Rust's set_read_timeout makes
-// a blocking one fail: its first wait sets the deadline and a timer to wake the task by it, and a
-// poll past the deadline leaves the socket's waiters. r is the poll's outcome, 0 while it waits;
-// once it is done the timer is taken off.
-static int32_t fsh_socket_timed(fsh_socket *s, int32_t r, int64_t timeout, int64_t *deadline, fsh_task *task, const char *doing, const char *call, fsh_str **message) {
+// a blocking one fail: its first wait records a per-(task, direction) deadline and a timer to wake
+// the task by it, and a poll past the deadline leaves the socket's waiters. r is the poll's
+// outcome, 0 while it waits; once it is done the timer is taken off.
+static int32_t fsh_socket_timed(fsh_socket *s, int32_t r, int64_t timeout, int32_t writing, fsh_task *task, const char *doing, const char *call, fsh_str **message) {
   if (r != 0 || !timeout) {
-    if (*deadline) {
-      fsh_timer_cancel(task, deadline, NULL);
-      *deadline = 0;
+    fsh_sock_deadline *d = fsh_socket_deadline_take(s, task, writing);
+    if (d) {
+      fsh_timer_cancel(task, d, NULL);
+      fsh_rt_free(d);
     }
     return r;
   }
   int64_t now = fsh_now();
-  if (!*deadline) {
-    *deadline = timeout > INT64_MAX - now ? INT64_MAX : now + timeout;
+  pthread_mutex_t *lock = fsh_deadline_lock_of(s);
+  pthread_mutex_lock(lock);
+  fsh_sock_deadline *d = s->deadlines;
+  while (d && (d->task != task || d->writing != writing)) d = d->next;
+  if (!d) {
+    d = fsh_rt_alloc(sizeof(fsh_sock_deadline));
+    d->task = task;
+    d->writing = writing;
+    d->deadline = timeout > INT64_MAX - now ? INT64_MAX : now + timeout;
+    d->next = s->deadlines;
+    s->deadlines = d;
+    int64_t until = d->deadline;
+    pthread_mutex_unlock(lock);
     __atomic_fetch_add(&task->refs, 1, __ATOMIC_RELAXED);
-    fsh_timer_add(*deadline, task, NULL, deadline);
+    fsh_timer_add(until, task, NULL, d);
     return 0;
   }
-  if (now < *deadline) return 0;
-  fsh_timer_cancel(task, deadline, NULL);
-  *deadline = 0;
+  int64_t until = d->deadline;
+  pthread_mutex_unlock(lock);
+  if (now < until) return 0;
+  d = fsh_socket_deadline_take(s, task, writing);
+  if (d) {
+    fsh_timer_cancel(task, d, NULL);
+    fsh_rt_free(d);
+  }
   // The cancel gave up the timer's reference to the task; the poll still holds its own.
-  FSH_ANALYZER_MEANT fsh_rt_socket_leave(s, task, deadline == &s->write_deadline);
+  FSH_ANALYZER_MEANT fsh_rt_socket_leave(s, task, writing);
   errno = ETIMEDOUT;
   return fsh_io_failed(message, doing, call);
 }
@@ -580,7 +617,7 @@ static int32_t fsh_tcp_read_once(fsh_socket *s, int64_t max, fsh_task *task, fsh
 
 int32_t fsh_rt_tcp_read(fsh_socket *s, int64_t max, fsh_task *task, fsh_array *out, fsh_str **message) {
   int32_t r = fsh_tcp_read_once(s, max, task, out, message);
-  return fsh_socket_timed(s, r, s->read_timeout, &s->read_deadline, task, "can't read", "read", message);
+  return fsh_socket_timed(s, r, s->read_timeout, 0, task, "can't read", "read", message);
 }
 
 // Polls 'write(bytes)': sends what is left past *written, waiting while the socket is full.
@@ -648,7 +685,7 @@ static int32_t fsh_tcp_write_once(fsh_socket *s, fsh_array *bytes, int64_t *writ
 
 int32_t fsh_rt_tcp_write(fsh_socket *s, fsh_array *bytes, int64_t *written, fsh_task *task, fsh_str **message) {
   int32_t r = fsh_tcp_write_once(s, bytes, written, task, message);
-  return fsh_socket_timed(s, r, s->write_timeout, &s->write_deadline, task, "can't write", "write", message);
+  return fsh_socket_timed(s, r, s->write_timeout, 1, task, "can't write", "write", message);
 }
 
 // Starts connecting a new socket to an address, into *socket_at, or 5 with the reason.

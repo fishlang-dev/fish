@@ -96,7 +96,7 @@ typedef struct {
 
 typedef struct {
   uint8_t *entries;
-  int64_t used, live, cap;
+  int64_t used, live, cap, first_live;
   int64_t *index;
   int64_t slots;
   int64_t size, key_at, value_at;
@@ -373,7 +373,7 @@ static void fsh_map_reindex(fsh_map *m) {
 fsh_map *fsh_rt_map_new(int64_t size, int64_t key_at, int64_t value_at, int32_t strings, void (*drop_key)(void *), void (*drop_value)(void *)) {
   fsh_map_keying();
   fsh_map *m = fsh_rt_alloc(sizeof(fsh_map));
-  *m = (fsh_map){NULL, 0, 0, 0, NULL, 0, size, key_at, value_at, strings, drop_key, drop_value, NULL, NULL};
+  *m = (fsh_map){NULL, 0, 0, 0, 0, NULL, 0, size, key_at, value_at, strings, drop_key, drop_value, NULL, NULL};
   return m;
 }
 
@@ -400,12 +400,13 @@ void *fsh_rt_map_insert(fsh_map *m, int64_t bits, int32_t *found) {
   if (m->used == m->cap) {
     if (m->live <= m->used / 2 && m->used > 0) {
       int64_t to = 0;
-      for (int64_t from = 0; from < m->used; from++) {
+      for (int64_t from = m->first_live; from < m->used; from++) {
         if (fsh_map_entry(m, from)->state != 1) continue;
         if (to != from) memcpy(fsh_map_entry(m, to), fsh_map_entry(m, from), m->size);
         to++;
       }
       m->used = to;
+      m->first_live = 0;
     } else {
       m->cap = m->cap ? m->cap * 2 : 4;
       uint8_t *grown = fsh_rt_alloc(m->cap * m->size);
@@ -419,6 +420,7 @@ void *fsh_rt_map_insert(fsh_map *m, int64_t bits, int32_t *found) {
   *e = (fsh_entry){1, (int64_t)h, bits};
   uint64_t at = h & (m->slots - 1);
   while (m->index[at]) at = (at + 1) & (m->slots - 1);
+  if (m->live == 0) m->first_live = m->used;
   m->index[at] = ++m->used;
   m->live++;
   return e;
@@ -431,6 +433,13 @@ void *fsh_rt_map_remove(fsh_map *m, int64_t bits) {
   fsh_entry *e = fsh_map_entry(m, i);
   e->state = 2;
   m->live--;
+  if (i == m->first_live) {
+    if (m->live == 0) {
+      m->first_live = m->used;
+    } else {
+      while (m->first_live < m->used && fsh_map_entry(m, m->first_live)->state != 1) m->first_live++;
+    }
+  }
   return e;
 }
 
@@ -494,6 +503,10 @@ int64_t fsh_rt_map_used(fsh_map *m) {
   return m ? m->used : 0;
 }
 
+int64_t fsh_rt_map_first(fsh_map *m) {
+  return m ? m->first_live : 0;
+}
+
 int64_t fsh_rt_map_size(fsh_map *m) {
   return m->live;
 }
@@ -509,7 +522,7 @@ void fsh_rt_map_clear(fsh_map *m) {
     if (m->drop_key) m->drop_key(e + m->key_at);
     if (m->drop_value) m->drop_value(e + m->value_at);
   }
-  m->used = m->live = 0;
+  m->used = m->live = m->first_live = 0;
 }
 
 // What a table holds, moved to one of its own, leaving it empty.
@@ -518,7 +531,7 @@ fsh_map *fsh_rt_map_take(fsh_map *m) {
   *t = *m;
   m->entries = NULL;
   m->index = NULL;
-  m->used = m->live = m->cap = m->slots = 0;
+  m->used = m->live = m->cap = m->slots = m->first_live = 0;
   return t;
 }
 

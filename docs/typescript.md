@@ -252,6 +252,18 @@ may change. What the statement changes or looks into is reached once the wait is
 `this.items.push(await next())`, `xs[0] = await next()` and `xs[await next()]` use the array that is
 there then, where TypeScript would use the one from before.
 
+When an async function is cancelled at an `await` (by an abort, a lost `Promise.race`,
+`withTimeout`, or dropping the future), any synchronous `using` disposer (`[Symbol.dispose]`) and
+`try`/`finally` still run, while an `await using` value is freed without awaiting its
+`[Symbol.asyncDispose]` (unlike a `throw` at the same `await`, which does await it). Put cleanup
+that must run on cancellation in a synchronous `[Symbol.dispose]` or a `finally` block.
+
+In a plain assignment (`=`) whose target contains a call, such as `t.view().n = v()`,
+`f().v = g()`, or `t.a.me().ar()[k(0)][k(1)] = v()`, Fish evaluates the right-hand side (and any
+index expressions after the last call) before running the call in the target, where JavaScript runs
+the call first. Compound assignments (`+=`, etc.) evaluate the target before the right-hand side,
+as in JavaScript.
+
 ## Errors are values, declared with `throws`
 
 `throw`, `try` and `catch` look the same, but a function that can throw says what in its
@@ -365,6 +377,14 @@ shares the caller's, which also saves the copy of a large one. An exported const
 Objects from JavaScript are otherwise taken as they are, unchecked, so read ones you don't trust with
 `JSON.parse<T>`. For a `Ref<A>`, pass an `A` itself: Fish refuses an instance of a class extending
 `A` there, and the module doesn't check, so which of its overrides run isn't settled.
+
+A few rarer edges also follow the host JavaScript engine rather than native builds: `i128` and
+`u128` are both JavaScript `BigInt` values, so comparing them in a union compares numeric value
+rather than distinguishing the two types; `instanceof` on a union holding an interface (`Dyn`)
+tests the underlying instance's class; generators resumed with `next()` without a value receive
+`undefined` instead of panicking, and `next()` after a generator returns gives `undefined`;
+and `asserts` functions that return without throwing, `Array.prototype.sort` comparator call order,
+and the last decimal digit of `Math` functions follow JavaScript.
 
 ## Where to go next
 

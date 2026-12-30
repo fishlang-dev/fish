@@ -6915,12 +6915,31 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (keeper !== undefined) {
         const end = keeper.at as usize;
         const name = cx.tables.arenas.localOf(keeper.id).name;
-        if (!name.startsWith(PART))
+        if (!name.startsWith(PART)) {
           out.notes.push(
             name.startsWith("lent ")
               ? noted("moves.readBeforePause", [lent], end - 1, end)
               : noted("moves.stillUsedHere", [name, lent], end - 1, end),
           );
+          if (!name.startsWith("lent ")) {
+            const keeperType = cx.tables.arenas.localOf(keeper.id).type;
+            if (this.isRef(cx, keeperType)) {
+              const target = cx.tables.typing.rec(keeperType).to;
+              if (
+                cx.tables.typing.isCopy(target) &&
+                !cx.tables.typing.holdsMut(target)
+              )
+                out.notes.push(
+                  noted(
+                    "moves.copyReferenceHint",
+                    [name, cx.tables.typing.show(target)],
+                    loan.start,
+                    loan.end,
+                  ),
+                );
+            }
+          }
+        }
       }
     }
     // A loan made on an earlier pass names the innermost loop that brought it round again.

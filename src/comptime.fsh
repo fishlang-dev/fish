@@ -4012,12 +4012,39 @@ class Interpreter<H extends ComptimeHost> {
       e.op === "=" &&
       this.host.tables.typing.optionRef(this.inst(f).types.get(e.target)) !==
         undefined;
-    const at = this.place(f, e.target, undefined, whole);
     if (e.op === "=") {
+      const target = unwrapBang(e.target);
+      if (target.kind === "index") {
+        // Evaluate object and index before the right side, then check bounds after it.
+        const base = this.holder(f, target.object);
+        const i = bigOfValue(this.valueOf(f, target.index));
+        const v = this.expr(f, e.value);
+        const held = this.outlined(base);
+        const length =
+          typeof held === "string"
+            ? BigInt(held.length)
+            : typeof held === "bigint"
+              ? held
+              : this.unsupported("comptime.unsupportedIndexingThis", target);
+        const before = BigInt(
+          this.host.tables.restStarts.get(target.object) ?? 0,
+        );
+        checkedIndex(i, length, before, target);
+        if (typeof held === "string")
+          return this.unsupported(
+            "comptime.unsupportedChangingStringCharacter",
+            target,
+          );
+        const at = this.extend(base, { kind: "element", index: i });
+        this.write(at, copyValue(v));
+        return [at, v];
+      }
+      const at = this.place(f, e.target, undefined, whole);
       const v = this.expr(f, e.value);
       this.write(at, copyValue(v));
       return [at, v];
     }
+    const at = this.place(f, e.target, undefined, whole);
     const op = e.op.slice(0, -1);
     const old = this.read(at);
     if (op === "&&" || op === "||" || op === "??") {
@@ -6691,4 +6718,9 @@ function quoteOf(v: Ref<Value>): usize | undefined {
 // The value inside a union's tag, for baking.
 export function untagged(v: Value): Value {
   return unwrapped(v);
+}
+
+// Strips redundant non-null assertions around a target expression.
+function unwrapBang<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
+  return e.kind === "nonNull" && redundantBang(e) ? unwrapBang(e.expr) : e;
 }

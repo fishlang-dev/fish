@@ -34,6 +34,7 @@ import { markGenerated } from "./warnings.fsh";
 
 const STATE = "__ActorState";
 const RETURN = "__ActorReturn";
+const ARG = "__ActorArg";
 
 // A public method the handle forwards: what its callers await, whether it gives a Promise the job
 // awaits, and its arguments as the job passes them on.
@@ -223,23 +224,67 @@ function isThis(p: Ref<Param>): boolean {
 }
 
 // The source of the handle's method forwarding `f`, the `i`th, its parameters given after parsing.
-// One giving nothing replies `true`.
+// One giving nothing replies `true`. Typed arguments are placed in a one-slot channel so the job
+// closure takes ownership of them once rather than borrowing from a repeatable closure.
 function forwardSource(f: Ref<Forwarded>, i: usize): string {
-  const call = `${f.awaited ? "await " : ""}__actorSelf.${f.name}(${f.args})`;
+  let fields: string[] = [];
+  let sent: string[] = [];
+  let taken: string[] = [];
+  let callArgs: string[] = [];
+  for (let j: usize = 0; j < f.params.length; j++) {
+    const p: Ref<Param> = f.params[j]!;
+    const n = p.pattern.kind === "ident" ? p.pattern.name : "";
+    if (p.type !== undefined) {
+      fields.push(`a${j}: ${ARG}${i}_${j}`);
+      sent.push(`a${j}: ${n}`);
+      taken.push(`a${j}: __actorArg${j}`);
+      callArgs.push(p.rest ? `...__actorArg${j}` : `__actorArg${j}`);
+    } else callArgs.push(p.rest ? `...${n}` : n);
+  }
+  const hasArgs = fields.length > 0;
+  const pack = hasArgs
+    ? `const __actorArgs = new Channel<{ ${fields.join("; ")} }>(1);\n    __actorArgs.trySend({ ${sent.join(", ")} });\n    `
+    : "";
+  const unpack = hasArgs
+    ? `const __actorFrom = __actorArgs.clone();\n      const { ${taken.join(", ")} } = (await __actorFrom.receive())!;\n      `
+    : "";
+  const call = `${f.awaited ? "await " : ""}__actorSelf.${f.name}(${callArgs.join(", ")})`;
   const nothing = f.gives === undefined;
   const gives = nothing ? "boolean" : `${RETURN}${i}`;
   return `async ${f.name}(): Promise<${nothing ? "void" : gives}> {
     const __actorGot = new Channel<{ value: ${gives} }>(1);
     const __actorReply = shared(new __ActorReply<${gives}>(__actorGot.clone()));
-    await this.__actorJobs.send(async (__actorTaken: ${STATE}): Promise<${STATE}> => {
+    ${pack}await this.__actorJobs.send(async (__actorTaken: ${STATE}): Promise<${STATE}> => {
       const __actorBack = __actorReply.clone();
-      let __actorSelf = __actorTaken;
+      ${unpack}let __actorSelf = __actorTaken;
       ${nothing ? `${call};\n      const __actorValue = true` : `const __actorValue = ${call}`};
       __actorBack.ch.trySend({ value: __actorValue });
       return __actorSelf;
     });
     ${nothing ? "" : "return "}await __actorReplied<${gives}>(__actorGot, this.__actorEnd.clone());
   }`;
+}
+
+function paramTypeNode(compilation: Mut<Compilation>, p: Ref<Param>): TypeNode {
+  const base = renumberTypeNode(cloneTypeNode(p.type!), () =>
+    nextId(compilation.ids),
+  );
+  if (!p.optional || p.default !== undefined) return base;
+  const missing: TypeNode = {
+    id: nextId(compilation.ids),
+    kind: "ref",
+    name: "undefined",
+    args: [],
+    start: p.start,
+    end: p.end,
+  };
+  return {
+    id: nextId(compilation.ids),
+    kind: "union",
+    types: [base, missing],
+    start: p.start,
+    end: p.end,
+  };
 }
 
 /** @throws {CompileError | Error} */
@@ -289,6 +334,10 @@ function handleClass(
               nextId(compilation.ids),
             ),
           );
+        const params: Ref<Param[]> = forwarded[i]!.params;
+        for (let j: usize = 0; j < params.length; j++)
+          if (t.name === `${ARG}${i}_${j}` && params[j]!.type !== undefined)
+            rewrites.replaceTypeNode(t, paramTypeNode(compilation, params[j]!));
       }
     }
   });

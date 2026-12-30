@@ -2827,11 +2827,22 @@ export class Calls<C extends Context> {
       );
     if (e.typeArgs.length > 0)
       throw catalogued("E0106", "expr.noTypeArgsExpected", [], e.start, e.end);
-    if (e.args.length !== found.params.length)
+    const count = found.params.length;
+    const least = found.least ?? count;
+    if (e.args.length < count && e.args.length >= least) {
+      const filled = this.expecting().fillNulls(e, count);
+      if (
+        filled !== undefined &&
+        filled.kind === "call" &&
+        filled.callee.kind === "member"
+      )
+        return this.typeStatic(filled, filled.callee, name);
+    }
+    if (e.args.length !== count)
       throw catalogued(
         "E0501",
-        found.params.length === 1 ? "expr.expectedOneArg" : "expr.expectedArgs",
-        [`${found.params.length}`, `${e.args.length}`],
+        count === 1 ? "expr.expectedOneArg" : "expr.expectedArgs",
+        [`${count}`, `${e.args.length}`],
         e.start,
         e.end,
       );
