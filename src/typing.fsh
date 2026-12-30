@@ -8713,11 +8713,13 @@ export class Typing {
     // that name, which would be lost without a word.
     return this.rec(to as ObjectType).fields.every((f) => {
       const found = this.field(from, f.name);
-      // An optional `unknown` holds null when left out, as its `| null` is part of it.
+      // An optional `unknown` or `null` holds null when left out, as its `| null` is part of it.
       if (found === undefined)
         return (
           (this.isOption(f.type) ||
-            (f.optional !== undefined && this.isUnknown(f.type))) &&
+            (f.optional !== undefined &&
+              f.optional !== "undefined" &&
+              (this.isUnknown(f.type) || this.lower(f.type) === "null"))) &&
           !this.hasMember(from, f.name)
         );
       return (
@@ -8903,7 +8905,9 @@ export class Typing {
             };
           if (
             this.isOption(f.type) ||
-            (f.optional !== undefined && this.isUnknown(f.type))
+            (f.optional !== undefined &&
+              f.optional !== "undefined" &&
+              (this.isUnknown(f.type) || this.lower(f.type) === "null"))
           )
             continue;
           return {
