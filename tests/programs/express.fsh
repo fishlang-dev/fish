@@ -214,3 +214,66 @@ async function main(): Promise<void> throws IoError | AbortError {
   await server.finished;
   console.log("stopped");
 }
+// case: express_headers_security_and_fetch_request
+// expect: 200 ok-val missing
+// expect: 302 /safeX-Evil: 1
+// expect: 201 first {"ok":true}
+// expect: 201 secret {"name":"req-obj"}
+// Header names with whitespace/colon/CRLF are ignored, CRLF/NUL in values and redirect Location
+// are stripped, status()/set() after headersSent are ignored, and app.fetch(new Request(...))
+// preserves method, headers, and body.
+import express from "express";
+
+async function main(): Promise<void> {
+  const app = express();
+  app.use(express.json());
+
+  app.get("/crlf", (_req, res) => {
+    res.set("X-Good", "ok-\r\nval\0");
+    res.set("Bad Name", "ignored");
+    res.set("Bad:Name", "ignored");
+    res.set("Bad\r\nName", "ignored");
+    res.send("done");
+  });
+
+  app.get("/redir", (_req, res) => {
+    res.redirect("/safe\r\nX-Evil: 1");
+  });
+
+  app.get("/double", (_req, res) => {
+    res.status(201).set("X-Order", "first").json({ ok: true });
+    res.status(500).set("X-Order", "second").send("ignored");
+  });
+
+  app.post("/echo-req", (req, res) => {
+    res.status(201).set("X-Seen", req.get("x-auth") ?? "").json(req.body);
+  });
+
+  const c = await app.fetch("/crlf");
+  console.log(
+    c.status,
+    c.headers.get("x-good") ?? "",
+    c.headers.get("bad name") ?? "missing",
+  );
+
+  const rd = await app.fetch("/redir");
+  console.log(rd.status, rd.headers.get("location") ?? "");
+
+  const dbl = await app.fetch("/double");
+  console.log(dbl.status, dbl.headers.get("x-order") ?? "", await dbl.text());
+
+  const req = new Request("http://localhost/echo-req", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Auth": "secret",
+    },
+    body: '{"name":"req-obj"}',
+  });
+  const fromReq = await app.fetch(req);
+  console.log(
+    fromReq.status,
+    fromReq.headers.get("x-seen") ?? "",
+    await fromReq.text(),
+  );
+}

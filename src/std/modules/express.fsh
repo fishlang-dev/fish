@@ -192,6 +192,7 @@ export class ExpressResponse {
 
   status(code: i64): ExpressResponse {
     this.#state.reply.update((r) => {
+      if (r.ended) return;
       r.status = code;
     });
     return new ExpressResponse(this.#state.clone());
@@ -203,6 +204,7 @@ export class ExpressResponse {
     else if (Array.isArray(value)) values = value;
     else values.push(String(value));
     this.#state.reply.update((r) => {
+      if (r.ended) return;
       __expressSetHeader(r, name.clone(), values.clone());
     });
     return new ExpressResponse(this.#state.clone());
@@ -501,7 +503,9 @@ export class ExpressApp {
   ): Promise<Response> {
     const req =
       input instanceof Request
-        ? new Request(input.url, init)
+        ? init === null
+          ? input
+          : new Request(input.url, init)
         : new Request(
             input.startsWith("/") ? "http://localhost" + input : input,
             init,
@@ -933,21 +937,40 @@ function __expressHasHeader(
   return false;
 }
 
+function __expressValidHeaderName(name: string): boolean {
+  if (name.length === 0) return false;
+  for (let i: usize = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    if (c <= 0x20 || c >= 0x7f || c === 0x3a) return false;
+  }
+  return true;
+}
+
+function __expressSanitizeHeaderValue(value: string): string {
+  return value
+    .replaceAll("\r", "")
+    .replaceAll("\n", "")
+    .replaceAll("\0", "");
+}
+
 function __expressSetHeader(
   r: Mut<__expressReply>,
   name: string,
   values: string[],
 ): void {
+  if (!__expressValidHeaderName(name)) return;
+  let clean: string[] = [];
+  for (const v of values) clean.push(__expressSanitizeHeaderValue(v));
   const key = name.toLowerCase();
   for (let i: usize = 0; i < r.names.length; i++) {
     if (r.names[i].toLowerCase() === key) {
       r.names[i] = name;
-      r.values[i] = values;
+      r.values[i] = clean;
       return;
     }
   }
   r.names.push(name);
-  r.values.push(values);
+  r.values.push(clean);
 }
 
 function __expressContentType(input: string): string {

@@ -4354,18 +4354,20 @@ class Spaces implements Scoping {
         this.exportsHave(callee.name, "default")
       ) {
         const on = this.spaces.get(callee.name)!;
-        const alias = `${callee.name}:default`;
-        this.bind(alias, on.from, "default", callee);
-        for (const a of n.args)
-          scopedWalk(this, { of: "expr", node: a }, hidden);
-        this.rewrites.replaceAt(callee.id, {
-          id: 0,
-          kind: "ident",
-          name: alias,
-          start: callee.start,
-          end: callee.end,
-        });
-        return true;
+        if (on.path.startsWith("std:")) {
+          const alias = `${callee.name}:default`;
+          this.bind(alias, on.from, "default", callee);
+          for (const a of n.args)
+            scopedWalk(this, { of: "expr", node: a }, hidden);
+          this.rewrites.replaceAt(callee.id, {
+            id: 0,
+            kind: "ident",
+            name: alias,
+            start: callee.start,
+            end: callee.end,
+          });
+          return true;
+        }
       }
       if (callee.kind === "member") {
         const owner: Ref<Expr> = callee.object;
