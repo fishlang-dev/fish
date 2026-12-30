@@ -1635,6 +1635,93 @@ test(
 );
 
 test(
+  "fishc test --sim saves its failing seed for --failed, prints the reproduce command, and clears it once fixed",
+  () => {
+    const root = scratch("fish-test-");
+    const broken = [
+      'import { enabled } from "std:sim";',
+      'test("good", () => {});',
+      'test("seeded race", () => {',
+      '  assert(enabled(), "expected sim mode");',
+      '  const seed = process.env.FISH_SIM_SEED ?? "";',
+      '  assert(seed !== "7", "failed on seed 7");',
+      "});",
+      "",
+    ].join("\n");
+    const fixed = [
+      'import { enabled } from "std:sim";',
+      'test("good", () => {});',
+      'test("seeded race", () => {',
+      '  assert(enabled(), "expected sim mode");',
+      '  assert(process.env.FISH_SIM_SEED === "7", "expected saved seed 7");',
+      "});",
+      "",
+    ].join("\n");
+    const dir = pkg(root, "simfailed", [["src/main.fsh", broken]]);
+    const cache = [`FISH_CACHE_DIR=${join(root, "cache")}`];
+    const sweep = fishcTest(
+      dir,
+      ["--sim", "--seed", "6", "--seeds", "3"],
+      cache.clone(),
+    );
+    assert(sweep.code === 1, `sweep failed as expected:\n${shown(sweep)}`);
+    assert(
+      sweep.out.includes(
+        'reproduce: fishc test --sim --seed 7 "seeded race"\n',
+      ),
+      `missing reproduce command:\n${shown(sweep)}`,
+    );
+
+    // The printed reproduce command reproduces the failure deterministically.
+    const repro = fishcTest(
+      dir,
+      ["--sim", "--seed", "7", "seeded race"],
+      cache.clone(),
+    );
+    assert(repro.code === 1, `reproduce command failed:\n${shown(repro)}`);
+    assert(
+      repro.out.includes("FAIL src/main.fsh > seeded race (seed 7)\n"),
+      `reproduce output:\n${shown(repro)}`,
+    );
+
+    // --failed replays only the failing test with its saved seed without needing --sim or --seed.
+    const rerunFail = fishcTest(dir, ["--failed"], cache.clone());
+    assert(
+      rerunFail.code === 1,
+      `--failed rerun failed as expected:\n${shown(rerunFail)}`,
+    );
+    assert(
+      rerunFail.out.includes("FAIL src/main.fsh > seeded race (seed 7)\n") &&
+        rerunFail.out.includes(
+          'reproduce: fishc test --sim --seed 7 "seeded race"\n',
+        ) &&
+        !rerunFail.out.includes("src/main.fsh > good"),
+      `--failed rerun output:\n${shown(rerunFail)}`,
+    );
+
+    // Once fixed, --failed still runs with seed 7, passes, and clears the saved seed.
+    write(join(dir, "src/main.fsh"), fixed);
+    const rerunPass = fishcTest(dir, ["--failed"], cache.clone());
+    equal(
+      rerunPass,
+      {
+        code: 0,
+        out: "ok src/main.fsh > seeded race (seed 7)\n1 passed, 0 failed\n",
+        err: "",
+      },
+      "--failed after fix",
+    );
+    equal(
+      fishcTest(dir, ["--failed"], cache.clone()),
+      { code: 0, out: "no test failed in the last run\n", err: "" },
+      "--failed after passing clears cache",
+    );
+    removed(root);
+  },
+  { timeout: 60_000 },
+);
+
+test(
   "expect().toMatchSnapshot() writes a snapshot the first run, fails on a change and is rewritten by --update",
   () => {
     const root = scratch("fish-test-");
