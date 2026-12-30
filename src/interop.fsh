@@ -3688,7 +3688,14 @@ export class Interop<C extends Context> {
       for (const g of fields)
         if (found === undefined && g.name === f.name) found = { ...g };
       if (found === undefined) {
-        if (this.typing().isOption(f.type)) continue;
+        if (
+          this.typing().isOption(f.type) ||
+          (f.optional !== undefined &&
+            f.optional !== "undefined" &&
+            (this.typing().isUnknown(f.type) ||
+              this.ctx.tables().typing.lower(f.type) === "null"))
+        )
+          continue;
         return `property '${f.name}' is missing`;
       }
       if (!this.ctx.passesJs(found.type, f.type))

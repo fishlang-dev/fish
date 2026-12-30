@@ -419,8 +419,12 @@ export class Glue<H extends CodegenHost> {
       this.host.emit(`store ${t} ${result}, ptr %v.at`);
     const gives = kind === "drop" || indirect ? "void" : t;
     this.host.emit(gives === "void" ? "ret void" : `ret ${t} ${result}`);
+    const attrs =
+      kind === "copy" && r.kind === "future"
+        ? `noinline ${this.host.unwinds}`
+        : this.host.unwinds;
     this.host.out.push(
-      `define internal ${gives} ${name}(${indirect ? "ptr %v.at" : `${t} %v`}) ${this.host.unwinds} {`,
+      `define internal ${gives} ${name}(${indirect ? "ptr %v.at" : `${t} %v`}) ${attrs} {`,
     );
     this.host.out.push("entry:");
     if (indirect && !inPlace) this.host.out.push(`  %v = load ${t}, ptr %v.at`);

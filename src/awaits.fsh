@@ -54,6 +54,7 @@ export type EarlyRead = {
   method?: string;
   names: Set<string>;
   assigned: Set<string>;
+  assignedFields: Set<string>;
   last: usize;
   pause: Span;
 };
@@ -136,6 +137,7 @@ export function copyEarly(x: Ref<EarlyRead>): EarlyRead {
     method: x.method,
     names: new Set([...x.names]),
     assigned: new Set([...x.assigned]),
+    assignedFields: new Set([...x.assignedFields]),
     last: x.last,
     pause: { start: x.pause.start, end: x.pause.end },
   };
@@ -183,6 +185,7 @@ function beforePauses(early: Ref<Early[]>): Early[] {
   let out: Early[] = [];
   let names = new Set<string>();
   let assigned = new Set<string>();
+  let assignedFields = new Set<string>();
   let last: usize | undefined = undefined;
   let pause: Span = { start: 0, end: 0 };
   for (let k = early.length; k > 0; k--) {
@@ -205,6 +208,10 @@ function beforePauses(early: Ref<Early[]>): Early[] {
         if (n.node.kind === "ident") used.add(n.node.name);
         if (n.node.kind === "this" || n.node.kind === "super")
           names.add("this");
+        if (n.node.kind === "assign" && n.node.target.kind === "member") {
+          const root = memberRoot(n.node.target.object);
+          if (root !== "") assignedFields.add(`${root}.${n.node.target.name}`);
+        }
       });
       // A closure's own variable may share its name with one outside it.
       for (const name of used)
@@ -224,6 +231,7 @@ function beforePauses(early: Ref<Early[]>): Early[] {
         method: x.method,
         names: new Set([...names]),
         assigned: new Set([...assigned]),
+        assignedFields: new Set([...assignedFields]),
         last,
         pause: { start: pause.start, end: pause.end },
       });
@@ -279,6 +287,7 @@ function reads(
     method,
     names: new Set<string>(),
     assigned: new Set<string>(),
+    assignedFields: new Set<string>(),
     last: 0,
     pause: { start: 0, end: 0 },
   });
@@ -600,9 +609,10 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
     case "call":
       // A function called by name isn't kept, so it is read only to see whether a pause gives
       // the name another. A method's object is reached as it is.
-      if (e.callee.kind === "member")
+      if (e.callee.kind === "member") {
         visitExpr(found, e.callee.object, "object", e.callee.name);
-      else if (e.callee.kind === "index") assigned(found, e.callee);
+        if (pure(e.callee, found.stopping)) reads(found, e.callee, "callee");
+      } else if (e.callee.kind === "index") assigned(found, e.callee);
       else if (e.callee.kind === "ident") reads(found, e.callee, "callee");
       else visit(found, { of: "expr", node: e.callee }, undefined);
       if (!chained(e)) for (const a of e.args) argument(found, a);
@@ -631,4 +641,16 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
       break;
   }
   forEachChild(n, (c) => visit(found, c, undefined));
+}
+
+// The root variable name (or "this") of a member assignment target, or "".
+function memberRoot(e: Ref<Expr>): string {
+  if (e.kind === "ident") return e.name;
+  if (e.kind === "this") return "this";
+  if (e.kind === "member") return memberRoot(e.object);
+  if (e.kind === "index") return memberRoot(e.object);
+  if (e.kind === "nonNull") return memberRoot(e.expr);
+  if (e.kind === "as") return memberRoot(e.expr);
+  if (e.kind === "satisfies") return memberRoot(e.expr);
+  return "";
 }
