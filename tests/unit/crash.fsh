@@ -7,9 +7,11 @@ import { join } from "std:path";
 import {
   buildIdsFromBytes,
   buildIdsMatch,
+  findNamesTable,
   fishSymbolName,
   formatCrashJson,
   formatCrashText,
+  isValidBuildId,
   locateSymbols,
   normalizeBuildId,
   parseAtosLine,
@@ -19,6 +21,7 @@ import {
   readBuildIds,
   relativeAddress,
   reportBinaryStem,
+  resolveAddresses,
   symbolicateCrash,
 } from "../../src/crash.fsh";
 import { helperName, namesFrom, namesText } from "../../src/demangle.fsh";
@@ -259,6 +262,129 @@ test("relativeAddress and parseHexU64 handle PIE slides and non-PIE bases", () =
     "0x1000",
     "address below base kept",
   );
+  // 64-bit addresses > 2^53 (high-bit / kernel-space or large PIE addresses)
+  const hiAddr = parseHexU64("0xffffffff80102030");
+  assert(hiAddr !== undefined, "parse high 64-bit address");
+  same(
+    relativeAddress("0xffffffff80102030", "0xffffffff80100000"),
+    "0x2030",
+    "64-bit subtraction > 2^53",
+  );
+});
+
+test("security: rejects path-traversal buildId, flag-injecting addresses/loadAddress, and gives --symbols precedence over report.binary", () => {
+  // 1. Path traversal in buildId must be rejected by isValidBuildId and skipped in findNamesTable
+  assert(!isValidBuildId("../../etc/passwd"), "traversal buildId rejected");
+  assert(!isValidBuildId("ab/cd"), "slash in buildId rejected");
+  assert(
+    isValidBuildId("058EF42C-63B0-3F62-ABFE-0E8DB3CA7486"),
+    "valid UUID accepted",
+  );
+  assert(isValidBuildId("deadbeef0123456789ab"), "valid GNU build ID accepted");
+
+  const root = scratch("fish-crash-sec-");
+  try {
+    const symDir = join(root, "symbols");
+    mkdirSync(symDir, { recursive: true });
+    // Put a `.fshnames` file outside `symbols/` that `../escaped` would reach if unvalidated
+    writeFileSync(
+      join(root, "escaped.fshnames"),
+      namesText([["fsh.x#111111", "x"]]),
+    );
+    const leaked = findNamesTable(
+      undefined,
+      join(symDir, "none"),
+      symDir,
+      "../escaped",
+      undefined,
+    );
+    assert(
+      leaked === undefined,
+      `expected traversal buildId not to escape symbolsDir, got: ${leaked ?? ""}`,
+    );
+
+    // 2. Non-hex / flag-injecting loadAddress rejected by parseCrashReport and resolveAddresses
+    let badLoadErr = "";
+    try {
+      parseCrashReport(
+        "fish crash report\nload address: --evil-flag\nmessage:\nboom\nbacktrace:\n  0x1000\n",
+      );
+    } catch (e) {
+      badLoadErr = (e as { message: string }).message;
+    }
+    assert(
+      badLoadErr.includes("invalid load address"),
+      `expected invalid load address error, got: ${badLoadErr}`,
+    );
+
+    let badAddrErr = "";
+    try {
+      resolveAddresses(
+        join(root, "dummy"),
+        "0x1000",
+        ["-p", "1234"],
+        new Map<string, string>(),
+      );
+    } catch (e) {
+      badAddrErr = (e as { message: string }).message;
+    }
+    assert(
+      badAddrErr.includes("invalid backtrace address"),
+      `expected invalid backtrace address error, got: ${badAddrErr}`,
+    );
+
+    let badResolveLoadErr = "";
+    try {
+      resolveAddresses(
+        join(root, "dummy"),
+        "-o",
+        ["0x1000"],
+        new Map<string, string>(),
+      );
+    } catch (e) {
+      badResolveLoadErr = (e as { message: string }).message;
+    }
+    assert(
+      badResolveLoadErr.includes("invalid load address"),
+      `expected invalid load address error from resolveAddresses, got: ${badResolveLoadErr}`,
+    );
+
+    // 3. Explicit --symbols must take precedence over untrusted `binary:` in crash report
+    const uuid: u8[] = [
+      0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x11, 0x22, 0x33, 0x44,
+      0x55, 0x66, 0x77, 0x88,
+    ];
+    const reportBin = join(root, "untrusted-bin");
+    writeFileSync(reportBin, syntheticMachO(uuid));
+    const trustedDwarfDir = join(
+      symDir,
+      "app.dSYM",
+      "Contents",
+      "Resources",
+      "DWARF",
+    );
+    mkdirSync(trustedDwarfDir, { recursive: true });
+    const trustedDwarf = join(trustedDwarfDir, "app");
+    writeFileSync(trustedDwarf, syntheticMachO(uuid));
+
+    const craftedReport = parseCrashReport(
+      `fish crash report\nbuild id: 12345678-9ABC-DEF0-1122-334455667788\nbinary: ${reportBin}\nload address: 0x100000000\nmessage:\nboom\nbacktrace:\n  0x100001000\n`,
+    );
+    const located = locateSymbols(
+      craftedReport,
+      join(root, "app-1-1.crash"),
+      undefined,
+      symDir,
+    );
+    same(
+      located.debugPath,
+      trustedDwarf,
+      "--symbols must override untrusted report.binary",
+    );
+  } catch (e) {
+    assert(false, (e as { message: string }).message);
+  }
+  removed(root);
 });
 
 test("buildIdsFromBytes extracts Mach-O UUID and ELF GNU build IDs (SHT_NOTE and PT_NOTE)", () => {

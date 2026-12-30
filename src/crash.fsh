@@ -92,9 +92,13 @@ export function parseCrashReport(text: string): CrashReport {
         if (key === "fishc") fishc = val === "" ? undefined : val;
         else if (key === "build id")
           buildId = val === "" || val === "none" ? undefined : val;
-        else if (key === "load address")
-          loadAddress = val === "" ? undefined : val;
-        else if (key === "binary") binary = val === "" ? undefined : val;
+        else if (key === "load address") {
+          if (val !== "") {
+            if (parseHexU64(val) === undefined)
+              throw new Error(`invalid load address '${val}'`);
+            loadAddress = val;
+          }
+        } else if (key === "binary") binary = val === "" ? undefined : val;
         else if (key === "signal") signal = val === "" ? undefined : val;
       }
     } else if (section === 1) {
@@ -130,6 +134,14 @@ export function parseCrashReport(text: string): CrashReport {
 // Normalizes a build ID or Mach-O UUID for comparison: lowercase hex without hyphens.
 export function normalizeBuildId(id: string): string {
   return id.trim().replaceAll("-", "").toLowerCase();
+}
+
+// Whether a build ID or UUID contains only valid hex digits (and optional hyphens).
+export function isValidBuildId(id: string): boolean {
+  const raw = id.trim();
+  if (!/^[0-9a-fA-F-]+$/.test(raw)) return false;
+  const norm = normalizeBuildId(raw);
+  return /^[0-9a-f]+$/.test(norm);
 }
 
 // Whether two build IDs or UUIDs denote the same build.
@@ -278,8 +290,8 @@ function parseElfNoteRegion(
   le: boolean,
   out: Mut<string[]>,
 ): void {
+  if (start > b.length || size > b.length - start) return;
   const end = start + size;
-  if (start > b.length || end > b.length) return;
   let pos = start;
   while (pos + 12 <= end) {
     const namesz = le ? u32le(b, pos) : u32be(b, pos);
@@ -580,8 +592,8 @@ export function findNamesTable(
       candidates.push(join(symbolsDir!, `${basename(binaryPath!)}.fshnames`));
     if (stem !== undefined)
       candidates.push(join(symbolsDir!, `${stem!}.fshnames`));
-    if (buildId !== undefined) {
-      candidates.push(join(symbolsDir!, `${buildId!}.fshnames`));
+    if (buildId !== undefined && isValidBuildId(buildId!)) {
+      candidates.push(join(symbolsDir!, `${buildId!.trim()}.fshnames`));
       candidates.push(
         join(symbolsDir!, `${normalizeBuildId(buildId!)}.fshnames`),
       );
@@ -594,6 +606,7 @@ export function findNamesTable(
 }
 
 function buildIdDebugPaths(dir: string, buildId: string): string[] {
+  if (!isValidBuildId(buildId)) return [];
   const norm = normalizeBuildId(buildId);
   if ((norm.length as i64) < 3) return [];
   const head = norm.slice(0, 2);
@@ -762,15 +775,20 @@ export function locateSymbols(
     let debugPath = binSym!;
     let foundId = binCheck.id;
     const adjDsym = symbolFileOf(`${binaryOpt!}.dSYM`);
-    if (adjDsym !== undefined && matchedBuildId(adjDsym!, report.buildId).ok) {
+    const adjDsymMatch =
+      adjDsym !== undefined
+        ? matchedBuildId(adjDsym!, report.buildId)
+        : undefined;
+    if (adjDsym !== undefined && adjDsymMatch!.ok) {
       debugPath = adjDsym!;
-      foundId = matchedBuildId(adjDsym!, report.buildId).id ?? foundId;
-    } else if (
-      isRegularFile(`${binaryOpt!}.debug`) &&
-      matchedBuildId(`${binaryOpt!}.debug`, report.buildId).ok
-    ) {
-      debugPath = `${binaryOpt!}.debug`;
-      foundId = matchedBuildId(debugPath, report.buildId).id ?? foundId;
+      foundId = adjDsymMatch!.id ?? foundId;
+    } else if (isRegularFile(`${binaryOpt!}.debug`)) {
+      const adjDebugPath = `${binaryOpt!}.debug`;
+      const adjDebugMatch = matchedBuildId(adjDebugPath, report.buildId);
+      if (adjDebugMatch.ok) {
+        debugPath = adjDebugPath;
+        foundId = adjDebugMatch.id ?? foundId;
+      }
     } else if (symbolsDir !== undefined) {
       const fromSymDir = searchDirectoryForDebug(
         symbolsDir!,
@@ -795,38 +813,7 @@ export function locateSymbols(
     return { debugPath, binaryPath: binPath, namesPath, buildId: foundId };
   }
 
-  // Case 2: report itself names a binary path
-  if (report.binary !== undefined && existsSync(report.binary!)) {
-    const repBin = report.binary!;
-    const repSym = symbolFileOf(repBin);
-    if (repSym !== undefined && matchedBuildId(repSym!, report.buildId).ok) {
-      let debugPath = repSym!;
-      const adjDsym = symbolFileOf(`${repBin}.dSYM`);
-      if (adjDsym !== undefined && matchedBuildId(adjDsym!, report.buildId).ok)
-        debugPath = adjDsym!;
-      else if (
-        isRegularFile(`${repBin}.debug`) &&
-        matchedBuildId(`${repBin}.debug`, report.buildId).ok
-      )
-        debugPath = `${repBin}.debug`;
-      const id = matchedBuildId(debugPath, report.buildId).id;
-      const namesPath = findNamesTable(
-        isDirectory(repBin) ? undefined : repBin,
-        debugPath,
-        symbolsDir,
-        report.buildId ?? id,
-        basename(repBin),
-      );
-      return {
-        debugPath,
-        binaryPath: isDirectory(repBin) ? undefined : repBin,
-        namesPath,
-        buildId: id,
-      };
-    }
-  }
-
-  // Case 3: `--symbols <dir>`
+  // Case 2: explicit `--symbols <dir>` (takes precedence over untrusted report.binary)
   if (symbolsDir !== undefined) {
     const found = searchDirectoryForDebug(
       symbolsDir!,
@@ -847,6 +834,49 @@ export function locateSymbols(
         binaryPath: found!.binaryPath,
         namesPath,
         buildId: found!.id,
+      };
+    }
+  }
+
+  // Case 3: report itself names a binary path
+  if (report.binary !== undefined && existsSync(report.binary!)) {
+    const repBin = report.binary!;
+    const repSym = symbolFileOf(repBin);
+    const repMatch =
+      repSym !== undefined
+        ? matchedBuildId(repSym!, report.buildId)
+        : undefined;
+    if (repSym !== undefined && repMatch!.ok) {
+      let debugPath = repSym!;
+      let id = repMatch!.id;
+      const adjDsym = symbolFileOf(`${repBin}.dSYM`);
+      const adjDsymMatch =
+        adjDsym !== undefined
+          ? matchedBuildId(adjDsym!, report.buildId)
+          : undefined;
+      if (adjDsym !== undefined && adjDsymMatch!.ok) {
+        debugPath = adjDsym!;
+        id = adjDsymMatch!.id ?? id;
+      } else if (isRegularFile(`${repBin}.debug`)) {
+        const adjDebugPath = `${repBin}.debug`;
+        const adjDebugMatch = matchedBuildId(adjDebugPath, report.buildId);
+        if (adjDebugMatch.ok) {
+          debugPath = adjDebugPath;
+          id = adjDebugMatch.id ?? id;
+        }
+      }
+      const namesPath = findNamesTable(
+        isDirectory(repBin) ? undefined : repBin,
+        debugPath,
+        symbolsDir,
+        report.buildId ?? id,
+        basename(repBin),
+      );
+      return {
+        debugPath,
+        binaryPath: isDirectory(repBin) ? undefined : repBin,
+        namesPath,
+        buildId: id,
       };
     }
   }
@@ -901,7 +931,7 @@ export function locateSymbols(
   }
 
   // Case 6: standard system build-id cache paths
-  if (report.buildId !== undefined) {
+  if (report.buildId !== undefined && isValidBuildId(report.buildId!)) {
     const norm = normalizeBuildId(report.buildId!);
     if ((norm.length as i64) >= 3) {
       const head = norm.slice(0, 2);
@@ -1092,14 +1122,31 @@ export function resolveAddresses(
 ): ResolvedFrame[] {
   if (addresses.length === 0) return [];
   const decoder = new TextDecoder();
+  const resolvedDebug = resolve(debugPath);
+
+  let canonicalLoad: string | undefined = undefined;
+  if (loadAddress !== undefined) {
+    const parsedLoad = parseHexU64(loadAddress!);
+    if (parsedLoad === undefined)
+      throw new Error(`invalid load address '${loadAddress!}'`);
+    canonicalLoad = `0x${parsedLoad!.toString(16)}`;
+  }
+
+  let canonicalAddrs: string[] = [];
+  for (const a of addresses) {
+    const parsed = parseHexU64(a);
+    if (parsed === undefined)
+      throw new Error(`invalid backtrace address '${a}'`);
+    canonicalAddrs.push(`0x${parsed!.toString(16)}`);
+  }
 
   if (process.platform === "darwin" && which("atos") !== null) {
-    let args: string[] = ["-o", debugPath];
-    if (loadAddress !== undefined) {
+    let args: string[] = ["-o", resolvedDebug];
+    if (canonicalLoad !== undefined) {
       args.push("-l");
-      args.push(loadAddress!);
+      args.push(canonicalLoad!);
     }
-    for (const a of addresses) args.push(a);
+    for (const a of canonicalAddrs) args.push(a);
     const run = spawnSync("atos", args);
     if (run.error !== null)
       throw new Error(`failed to run atos: ${run.error!.message}`);
@@ -1122,15 +1169,17 @@ export function resolveAddresses(
   }
 
   let relAddrs: string[] = [];
-  for (const a of addresses) relAddrs.push(relativeAddress(a, loadAddress));
+  for (const a of canonicalAddrs)
+    relAddrs.push(relativeAddress(a, canonicalLoad));
 
   const llvmSym = which("llvm-symbolizer");
   if (llvmSym !== null) {
     let args: string[] = [
-      `--obj=${debugPath}`,
+      `--obj=${resolvedDebug}`,
       "--no-demangle",
       "--inlining=false",
       "--output-style=GNU",
+      "--",
     ];
     for (const a of relAddrs) args.push(a);
     const run = spawnSync(llvmSym!, args);
@@ -1151,7 +1200,7 @@ export function resolveAddresses(
 
   const addr2line = which("addr2line");
   if (addr2line !== null) {
-    let args: string[] = ["-f", "-e", debugPath];
+    let args: string[] = ["-f", "-e", resolvedDebug, "--"];
     for (const a of relAddrs) args.push(a);
     const run = spawnSync(addr2line!, args);
     if (run.error !== null)
