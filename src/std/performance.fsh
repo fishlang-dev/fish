@@ -153,6 +153,16 @@ class PerformanceObserver {
         } => {
           for (let i: usize = 0; i < s.items.length; i++) {
             if (s.items[i].id === id) {
+              if (s.items[i].disconnected) {
+                const savedCb = s.items[i].callbacks.pop();
+                const savedOwner = s.items[i].owner.clone();
+                s.items.splice(i as i64, 1);
+                savedOwner.inner.update((h) => {
+                  h.id = 0;
+                  if (savedCb !== undefined) h.callbacks.push(savedCb);
+                });
+                return { callbacks: [], owners: [] };
+              }
               if (!s.items[i].active || s.items[i].pending.length === 0) {
                 s.items[i].delivering = false;
                 return { callbacks: [], owners: [] };
@@ -249,9 +259,13 @@ class PerformanceObserver {
         },
       );
       const owner = this.handle.clone();
+      const ownerRef = this.handle.clone();
       id = __performanceObservers.update((s): i64 => {
         const assigned = s.nextId;
         s.nextId += 1;
+        ownerRef.inner.update((h) => {
+          h.id = assigned;
+        });
         s.items.push({
           id: assigned,
           callbacks: cbs,
@@ -263,9 +277,6 @@ class PerformanceObserver {
           owner,
         });
         return assigned;
-      });
-      this.handle.inner.update((h) => {
-        h.id = id;
       });
     } else {
       __performanceObservers.update((s) => {
