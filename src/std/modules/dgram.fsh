@@ -170,16 +170,12 @@ async function __dgramPump(state: shared<SocketState>): Promise<void> {
       const got = await udp.receiveFrom(__dgramStopSignal(state));
       let matched = true;
       let dispatch: MessageListener[] = [];
-      let moreListeners = false;
       state.inner.update((s: Mut<SocketInner>) => {
         if (
           s.remoteHost !== null &&
           !__dgramSamePeer(got.host, got.port, s.remoteHost!, s.remotePort)
         ) {
           matched = false;
-          moreListeners =
-            s.listeners.length > 0 || s.onceListeners.length > 0;
-          if (!moreListeners) s.pumping = false;
           return;
         }
         for (const fn of s.listeners) dispatch.push(fn.clone());
@@ -187,22 +183,31 @@ async function __dgramPump(state: shared<SocketState>): Promise<void> {
           const fn = s.onceListeners.shift()!;
           dispatch.push(fn);
         }
-        moreListeners = s.listeners.length > 0 || s.onceListeners.length > 0;
-        if (!moreListeners) s.pumping = false;
       });
-      if (!matched) {
-        if (!moreListeners) break;
-        continue;
+      if (matched) {
+        const size = got.bytes.length as i64;
+        const rinfo: RemoteInfo = {
+          address: got.host.clone(),
+          family: __dgramFamily(got.host, state.type),
+          port: got.port,
+          size: size,
+        };
+        for (const fn of dispatch) fn(got.bytes.clone(), rinfo.clone());
       }
-      const size = got.bytes.length as i64;
-      const rinfo: RemoteInfo = {
-        address: got.host.clone(),
-        family: __dgramFamily(got.host, state.type),
-        port: got.port,
-        size: size,
-      };
-      for (const fn of dispatch) fn(got.bytes.clone(), rinfo.clone());
-      if (!moreListeners) break;
+      const keepGoing = state.inner.update((s: Mut<SocketInner>): boolean => {
+        if (
+          s.udp === null ||
+          (s.listeners.length === 0 && s.onceListeners.length === 0)
+        ) {
+          s.pumping = false;
+          return false;
+        }
+        return true;
+      });
+      if (!keepGoing) {
+        __dgramIsClosed(state);
+        return;
+      }
     } catch (_e) {
       break;
     }
