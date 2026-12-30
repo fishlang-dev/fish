@@ -1649,6 +1649,7 @@ export class Typing {
     if (this.pairsKnown.size > 0) this.pairsKnown.clear();
     this.splitKnown.forget();
     this.apartKnown.forget();
+    this.refCache.set(undefined);
     if (this.unionMemberSets.size > 0) this.unionMemberSets.clear();
     if (this.membersForCache.size > 0) this.membersForCache.clear();
   }
@@ -4380,6 +4381,7 @@ export class Typing {
       this.lent.set(key, found);
       this.promised.set(found, t);
       this.borrowing.add(found);
+      this.refCache.set(undefined);
     }
     return this.dynType(found);
   }
@@ -6758,9 +6760,28 @@ export class Typing {
   // Whether a value of `t` holds a reference anywhere, which only lifetimes could keep valid. A
   // class met again inside itself adds nothing; one that contains itself is refused elsewhere.
   // Kept by id, and forgotten whenever a record changes or an interface is found to borrow.
+  private refCache: Cell<TypeMap<Exclude<Type, string>, boolean> | undefined> =
+    new Cell(undefined);
+
   holdsRef(this: Ref<this>, t: Type): boolean {
+    if (typeof t === "string") return false;
+    let known = this.refCache.replace(undefined);
+    if (known !== undefined) {
+      const was = known.get(t);
+      if (was !== undefined) {
+        this.refCache.set(known);
+        return was;
+      }
+      this.refCache.set(known);
+    }
     let seen = new TypeSet<Type>();
-    return this.holdsRefIn(t, seen);
+    const found = this.holdsRefIn(t, seen);
+    let after =
+      this.refCache.replace(undefined) ??
+      new TypeMap<Exclude<Type, string>, boolean>();
+    after.set(t, found);
+    this.refCache.set(after);
+    return found;
   }
 
   private holdsRefIn(t: Type, seen: Mut<TypeSet<Type>>): boolean {

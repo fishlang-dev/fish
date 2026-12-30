@@ -7679,13 +7679,31 @@ class Checker
       throw why("check.abstractMustTake", [
         want.map((t) => this.tables.typing.show(t)).join(", "),
       ]);
-    if ((f.async === true) !== (declared.async === true))
-      throw why(
-        declared.async === true
-          ? "check.abstractMustBeAsync"
-          : "check.abstractCantBeAsync",
-        [],
-      );
+    if ((f.async === true) !== (declared.async === true)) {
+      const promised =
+        f.async === true
+          ? this.returnOf(declaredFor, {
+              start: declared.start,
+              end: declared.end,
+            })
+          : undefined;
+      const pr =
+        promised !== undefined
+          ? this.tables.typing.recOf(promised)
+          : undefined;
+      const isPromise =
+        promised !== undefined &&
+        this.tables.typing.promiseElement(
+          pr !== undefined && pr.kind === "dyn" ? pr.of : promised,
+        ) !== undefined;
+      if (!isPromise)
+        throw why(
+          declared.async === true
+            ? "check.abstractMustBeAsync"
+            : "check.abstractCantBeAsync",
+          [],
+        );
+    }
     if ((f.generator === true) !== (declared.generator === true))
       throw why(
         declared.generator === true
