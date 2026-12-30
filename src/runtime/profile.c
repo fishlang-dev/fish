@@ -799,6 +799,8 @@ _Noreturn void fsh_rt_panic(const char *message) {
   // An unwind pops no frame, and a drop it runs may panic again: that panic starts from nothing,
   // rather than walking frames the unwind already left. A task's poller gets its own stack back.
   fsh_rt_frames = NULL;
+  fsh_alloc_budget_now = NULL;
+  fsh_in_alloc_budget_panic = 0;
 #ifdef __wasi__
   // A module can't unwind, and WASI has no signal to abort with, so a panic ends it as one that
   // unwound to the end of the stack does.

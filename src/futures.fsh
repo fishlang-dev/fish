@@ -1752,6 +1752,12 @@ export class Futures<H extends CodegenHost> {
       this.host.emit(`br label %${done}`);
     }
     this.host.startBlock(done);
+    if (
+      !this.host.release &&
+      this.host.inst(i).future !== undefined &&
+      this.host.bodyAt(i).budget !== undefined
+    )
+      this.host.emit("call void @fsh_rt_alloc_budget_drop(ptr %frame)");
     this.host.emit("ret void");
     const line = `define internal void ${this.cancelSymbol(i)}(ptr %frame, ptr %cx) ${this.host.unwinds} {`;
     this.host.out.push(line);

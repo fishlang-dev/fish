@@ -691,6 +691,8 @@ export type Body = Span &
     deprecated?: Deprecation;
     // `@mustUse`'s note, "" for none: a call whose result goes unused warns.
     mustUse?: string;
+    // `@budget({ bytes })`'s byte limit, enforced in debug builds.
+    budget?: bigint;
     // The JSDoc `@unstable` tag on it, the same way, so a use from another package that hasn't
     // enabled its feature is refused.
     unstable?: Unstable;
@@ -774,6 +776,7 @@ export type Marks = {
   noPanic?: true;
   hints?: string[];
   mustUse?: string;
+  budget?: bigint;
 };
 
 // A field as declared: its annotation, its initializer, or both give its type.

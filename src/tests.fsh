@@ -1772,7 +1772,12 @@ export const snapshotsOf = (binary: string): string =>
   join(dirname(binary), "snapshots");
 
 // `skip` is why a test that called `skip` skipped itself; it counts as neither passed nor failed.
-export type Outcome = { passed: boolean; output: string; skip?: string };
+export type Outcome = {
+  passed: boolean;
+  output: string;
+  skip?: string;
+  budgets?: string[];
+};
 
 type RunCase = { testAt: usize; seed: u64 | undefined };
 
@@ -1841,6 +1846,8 @@ function started(
   // The runtime reports what the test left behind at its end, and takes this out of its own
   // environment so a program the test runs isn't checked as the test is.
   if (test.leaks) own["FISH_LEAK_CHECK"] = "1";
+  // Report each `@budget` function's peak live bytes on stderr at test exit.
+  own["FISH_BUDGET_REPORT"] = "1";
   for (const [k, v] of Object.entries(own)) env[k] = v;
   const limit = test.timeout ?? timeout;
   const command =
@@ -2025,6 +2032,21 @@ function skippedWith(stdout: string, text: string): Outcome {
   let why = "";
   for (const line of lines) if (line.startsWith("skip: ")) why = line.slice(6);
   return { passed: true, output: text, skip: why };
+}
+
+// Separates `fish: budget ...` peak lines emitted under FISH_BUDGET_REPORT=1 from the rest of
+// stderr so they are shown in the test summary without polluting failure or leak checks.
+function splitBudgets(stderr: string): { stderr: string; budgets: string[] } {
+  if (!stderr.includes("fish: budget ")) return { stderr, budgets: [] };
+  let kept: string[] = [];
+  let budgets: string[] = [];
+  for (const line of stderr.split("\n")) {
+    if (line.startsWith("fish: budget "))
+      budgets.push(line.slice("fish: ".length as i64));
+    else kept.push(line);
+  }
+  const joined = kept.join("\n");
+  return { stderr: joined === "\n" ? "" : joined, budgets };
 }
 
 // Whether a test's stderr holds the runtime's report of what it left behind at its end: live
@@ -2343,7 +2365,11 @@ export async function runTests(
         !o.passed && c.seed !== undefined
           ? `reproduce: ${simReproduceCommand(c.seed!, test.name)}\n`
           : "";
-      const output = `${body}${reproduce}`;
+      const budgetLines =
+        o.budgets !== undefined && o.budgets!.length > 0
+          ? o.budgets!.map((b) => `  ${b}\n`).join("")
+          : "";
+      const output = `${budgetLines}${body}${reproduce}`;
       const status: TestStatus =
         why !== undefined ? "skipped" : o.passed ? "passed" : "failed";
       if (reporting)
@@ -2396,22 +2422,25 @@ export async function runTests(
     const both = await exited.output;
     const signal = exited.child.signalCode;
     const ran: Ref<Test> = tests[cases[event.at]!.testAt]!;
+    const split = splitBudgets(both[1]);
     let o =
       event.code === SKIPPED && !exited.late
-        ? skippedWith(both[0], both[0] + both[1])
+        ? skippedWith(both[0], both[0] + split.stderr)
         : outcome(
-            both[0] + both[1],
+            both[0] + split.stderr,
             event.code,
             exited.late,
             signal === null ? null : `${signal}`,
             exited.limit,
           );
-    if (o.passed && o.skip === undefined && ran.leaks && leftBehind(both[1]))
+    if (o.passed && o.skip === undefined && ran.leaks && leftBehind(split.stderr))
       o = leaked(o);
-    done[event.at] =
+    let final =
       o.passed && o.skip === undefined && ran.expect !== undefined
         ? printed(both[0], ran.expect!)
         : o;
+    if (split.budgets.length > 0) final.budgets = split.budgets;
+    done[event.at] = final;
   }
   const total = options.showOutput
     ? ` in ${Math.round(performance.now() - begun) as i64} ms`

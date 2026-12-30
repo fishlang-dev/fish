@@ -97,7 +97,7 @@ import type {
   TypeNode,
   TypeParam,
 } from "./parser.fsh";
-import { markNote } from "./parser.fsh";
+import { budgetMark, markNote } from "./parser.fsh";
 import {
   allowsOf,
   commentOptIns,
@@ -2516,10 +2516,12 @@ function clearRequired(tables: Mut<Tables>, id: ClassId): void {
 function addBodyTo(tables: Mut<Tables>, f: Func): BodyId {
   const deprecated = deprecation(f.name, f.doc);
   const mustUse = markNote(f.marks, "mustUse");
+  const budget = budgetMark(f.marks);
   const unstable = unstability(f.name, f.doc);
   let body = tables.arenas.addBody(f);
   if (deprecated !== undefined) body.deprecated = deprecated;
   if (mustUse !== undefined) body.mustUse = mustUse;
+  if (budget !== undefined) body.budget = budget;
   if (unstable !== undefined) body.unstable = unstable;
   return body.bodyId;
 }
@@ -12597,6 +12599,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       noPanic: marks?.noPanic,
       hints: marks?.hints?.slice(),
       mustUse: marks?.mustUse,
+      budget: marks?.budget,
       closure: {
         value,
         parent,
