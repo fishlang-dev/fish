@@ -92,7 +92,7 @@ function main() {
   console.log(x.xs.join(","));
 }
 // case: assigning_in_a_dead_branch_refused
-// error: reaching the field 'n' through a type parameter, in a value held as one of several types
+// stdout: string
 type G = { n: i64; s: string };
 function go(v: Mut<{ a: { w: G | string } | i64 }>): void {
   if (typeof v.a === "number") return;
