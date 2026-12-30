@@ -9,7 +9,12 @@ import {
   type AnyNode,
 } from "./nodes.fsh";
 import { rebuiltStmts } from "./rebuild.fsh";
-import { INTL_MEMBERS, lowerNamespaces, memberPath } from "./namespaces.fsh";
+import {
+  INTL_CORE_MEMBERS,
+  INTL_PLURAL_MEMBERS,
+  lowerNamespaces,
+  memberPath,
+} from "./namespaces.fsh";
 import {
   parseRange,
   type Pattern,
@@ -1043,9 +1048,23 @@ const PANIC_HOOK = readText("src/std/panic-hook.fsh");
 const RANGE = readText("src/std/range.fsh");
 // performance's marks and measures, in a program that names performance other than to call now().
 const PERFORMANCE = readText("src/std/performance.fsh");
-// Intl.NumberFormat, in a program that names it; its namespace is lowered as it loads, and a file
-// reaches it through the global Intl its modules give every file.
+// Intl.NumberFormat and Intl.DateTimeFormat, in a program that names them; their namespace is
+// lowered as it loads, and a file reaches them through the global Intl its modules give every file.
 const INTL = readText("src/std/intl.fsh");
+function indentLines(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => (line.length > 0 ? "  " + line : ""))
+    .join("\n");
+}
+
+// Intl.PluralRules, in a program that names it; shares std:intl's implementation and CLDR rules.
+const INTL_PLURALS =
+  "namespace Intl {\n" +
+  indentLines(readText("src/std/modules/intl.fsh")) +
+  "\n" +
+  indentLines(readText("src/std/modules/plurals.fsh")) +
+  "\n}\n";
 // parallel, in a program that names it and doesn't declare it: a map split over the worker pool.
 const PARALLEL = readText("src/std/parallel.fsh");
 // trusted, in a program that names it and doesn't declare it: a value request data may reach a sink through.
@@ -1163,7 +1182,8 @@ export const STD_SOURCE =
   WS_DEFLATE_NONE +
   RANGE +
   PERFORMANCE +
-  INTL;
+  INTL +
+  INTL_PLURALS;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -1257,6 +1277,7 @@ export function stdFor(
     RANGE,
     PERFORMANCE,
     INTL,
+    INTL_PLURALS,
   ]) {
     sections.push({
       index: sections.length,
@@ -1336,6 +1357,7 @@ export function stdFor(
   let ranges = sections.shift()!;
   let performances = sections.shift()!;
   let intl = sections.shift()!;
+  let intlPlurals = sections.shift()!;
   // A serverless or edge target's serve answers through its platform, which reads its requests
   // with fetch or from standard input.
   const target = compilation.session.build?.triple ?? "";
@@ -1475,7 +1497,13 @@ export function stdFor(
     compilation,
     seen,
     intl,
-    INTL_MEMBERS.map((m) => memberPath("Intl", m)),
+    INTL_CORE_MEMBERS.map((m) => memberPath("Intl", m)),
+  );
+  const intlPluralsUsed = uses(
+    compilation,
+    seen,
+    intlPlurals,
+    INTL_PLURAL_MEMBERS.map((m) => memberPath("Intl", m)),
   );
   const dated =
     httpUsed || scheduled || intlUsed || uses(compilation, seen, dates, ["Date"]);
@@ -1546,6 +1574,7 @@ export function stdFor(
   if (
     bufferUsed ||
     uriUsed ||
+    intlPluralsUsed ||
     uses(compilation, seen, errorClasses, ERROR_CLASS_NAMES)
   )
     take(compilation, chosen, errorClasses);
@@ -1623,6 +1652,7 @@ export function stdFor(
   )
     take(compilation, chosen, performances);
   if (intlUsed) take(compilation, chosen, intl);
+  if (intlPluralsUsed) take(compilation, chosen, intlPlurals);
   if (scheduled) take(compilation, chosen, scheduling);
   if (fuzzed) take(compilation, chosen, fuzzing);
   if (forwarded) take(compilation, chosen, forwarding);

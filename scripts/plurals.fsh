@@ -81,10 +81,23 @@ function body(rules: Ref<Map<string, string>>): string throws Error {
   return lines.join("\n");
 }
 
+// The categories a locale's rules can return, in CLDR order, ending with "other".
+function categoriesOf(rules: Ref<Map<string, string>>): string {
+  let cats: string[] = [];
+  for (const category of CATEGORIES) {
+    if (rules.has(`pluralRule-count-${category}`))
+      cats.push(JSON.stringify(category));
+  }
+  cats.push(`"other"`);
+  return `[${cats.join(", ")}]`;
+}
+
 // The rule functions for one kind, cardinal or ordinal, and the function naming each locale's.
 function emit(kind: string, all: Ref<Rules>): string throws Error {
   let bodies: string[] = [];
   let locales: string[][] = [];
+  let catLists: string[] = [];
+  let catLocales: string[][] = [];
   let names: string[] = [];
   for (const name of all.keys()) names.push(name);
   names.sort();
@@ -97,6 +110,16 @@ function emit(kind: string, all: Ref<Rules>): string throws Error {
       locales.push([]);
     }
     locales[at as usize]!.push(name.toLowerCase());
+    const c = categoriesOf(all.get(name)!);
+    if (c !== `["other"]`) {
+      let catAt = catLists.indexOf(c);
+      if (catAt < 0) {
+        catAt = catLists.length as i64;
+        catLists.push(c);
+        catLocales.push([]);
+      }
+      catLocales[catAt as usize]!.push(name.toLowerCase());
+    }
   }
   let out = `// The ${kind} category of a locale's rules, or undefined for a locale CLDR doesn't name.\nfunction ${kind}Rule(locale: string, o: Ref<PluralOperands>): PluralCategory | undefined {\n  switch (locale) {\n`;
   for (let k: usize = 0; k < bodies.length; k++) {
@@ -111,6 +134,12 @@ function emit(kind: string, all: Ref<Rules>): string throws Error {
     if (bodies[k]! !== `  return "other";`)
       out += `\nfunction ${kind}${k}(o: Ref<PluralOperands>): PluralCategory {\n${bodies[k]!}\n}\n`;
   }
+  out += `\n// The ${kind} categories a locale's rules can return, in CLDR order.\nfunction ${kind}Categories(locale: string): PluralCategory[] {\n  switch (locale) {\n`;
+  for (let k: usize = 0; k < catLists.length; k++) {
+    for (const l of catLocales[k]!) out += `    case ${JSON.stringify(l)}:\n`;
+    out += `      return ${catLists[k]!};\n`;
+  }
+  out += `  }\n  return ["other"];\n}\n`;
   return out;
 }
 
