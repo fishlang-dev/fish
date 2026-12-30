@@ -379,7 +379,7 @@ function measuredCheck(
   fishc: string,
   src: string,
   quiet: boolean,
-): LoopRun throws IoError {
+): LoopRun throws IoError | Error {
   const tmp = mkdtempSync(join(tmpdir(), "fish-budget-check-"));
   try {
     const log = join(tmp, "stderr.txt");
@@ -397,7 +397,7 @@ function measuredCheck(
     );
     const err = readFileSync(log, "utf8");
     if (r.status !== 0)
-      fail(
+      throw new Error(
         `fishc check exited with ${r.status ?? -1}:\n${err.slice(-4000)}`,
       );
     if (!quiet)
@@ -431,7 +431,7 @@ function measuredWarmRebuild(
     const stage0 = join(cacheDir(), "stage0");
     if (existsSync(stage0)) {
       if (spawnSync("cp", ["-R", stage0, join(cache, "stage0")]).status !== 0)
-        fail(`can't copy stage 0 from ${cacheDir()}`);
+        throw new Error(`can't copy stage 0 from ${cacheDir()}`);
     }
     const warmLog = join(cache, "warm.txt");
     const log = join(cache, "stderr.txt");
@@ -451,7 +451,7 @@ function measuredWarmRebuild(
     );
     if (warm.status !== 0) {
       const warmErr = readFileSync(warmLog, "utf8");
-      fail(
+      throw new Error(
         `the warm-up build exited with ${warm.status ?? -1}:\n${warmErr.slice(-4000)}`,
       );
     }
@@ -476,7 +476,7 @@ function measuredWarmRebuild(
       );
       const err = readFileSync(log, "utf8");
       if (r.status !== 0)
-        fail(
+        throw new Error(
           `the warm rebuild exited with ${r.status ?? -1}:\n${err.slice(-4000)}`,
         );
       if (!quiet)
@@ -500,6 +500,21 @@ function measuredWarmRebuild(
   }
 }
 
+function measureLoopRuns(
+  fishc: string,
+  root: string,
+  src: string,
+  quiet: boolean,
+): [LoopRun, LoopRun] {
+  try {
+    const check = measuredCheck(fishc, src, quiet);
+    const rebuild = measuredWarmRebuild(fishc, root, src, quiet);
+    return [check, rebuild];
+  } catch (e) {
+    return fail(e.message);
+  }
+}
+
 function runLoop(
   opts: Ref<BudgetOptions>,
   root: string,
@@ -509,8 +524,7 @@ function runLoop(
   const budgetFile = join(root, "benchmarks", "budget.json");
   const budget = JSON.parse<Budget>(readFileSync(budgetFile, "utf8"));
   const src = join(root, "src");
-  const check = measuredCheck(fishc, src, opts.json);
-  const rebuild = measuredWarmRebuild(fishc, root, src, opts.json);
+  const [check, rebuild] = measureLoopRuns(fishc, root, src, opts.json);
 
   const recordedMachine = budget.loop.machine;
   let useBaseline = true;
