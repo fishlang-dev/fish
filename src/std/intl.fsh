@@ -1,8 +1,46 @@
-// Intl.NumberFormat for English alone: "en" and "en-US", which CLDR formats alike, or no locale.
-// Another locale panics rather than being formatted as English under its name, as does an option
-// value JavaScript throws a RangeError or TypeError for, or one outside what's here. Numbers round
-// half away from zero on their shortest decimal form, as ICU rounds, so 1.005 to two digits is 1.01.
+// Intl.NumberFormat and Intl.DateTimeFormat for English alone ("en", "en-US", and "en-GB" for
+// DateTimeFormat), or no locale. Another locale panics rather than being formatted as English
+// under its name, as does an option value JavaScript throws a RangeError or TypeError for, or one
+// outside what's here. Numbers round half away from zero on their shortest decimal form, as ICU
+// rounds, so 1.005 to two digits is 1.01.
 namespace Intl {
+  export type DateTimeFormatOptions = {
+    weekday?: string;
+    year?: string;
+    month?: string;
+    day?: string;
+    hour?: string;
+    minute?: string;
+    second?: string;
+    hour12?: boolean;
+    timeZone?: string;
+    dateStyle?: string;
+    timeStyle?: string;
+  };
+
+  export class DateTimeFormat {
+    #gb: boolean;
+    #options: DateTimeFormatOptions;
+
+    // std isn't lowered as a program is, so its constructor takes no default parameter values.
+    constructor(locales?: string | string[], written?: DateTimeFormatOptions) {
+      const options: DateTimeFormatOptions = written ?? {};
+      this.#gb = __dateEnglishLocale(locales);
+      __dateTimeCheck(options);
+      this.#options = options;
+    }
+
+    format(date: Ref<Date | i64 | undefined>): string {
+      const ms =
+        date === undefined
+          ? Date.now()
+          : date instanceof Date
+            ? date.getTime()
+            : date;
+      return __dateTimeFormat(ms, this.#gb, this.#options, false);
+    }
+  }
+
   export type NumberFormatOptions = {
     style?: string;
     currency?: string;

@@ -1365,8 +1365,14 @@ export function stdFor(
     "__cronParse",
     "__cronNext",
   ]);
+  const intlUsed = uses(
+    compilation,
+    seen,
+    intl,
+    INTL_MEMBERS.map((m) => memberPath("Intl", m)),
+  );
   const dated =
-    httpUsed || scheduled || uses(compilation, seen, dates, ["Date"]);
+    httpUsed || scheduled || intlUsed || uses(compilation, seen, dates, ["Date"]);
   // serve takes a TlsListener.
   const secure =
     fetchUsed ||
@@ -1497,15 +1503,7 @@ export function stdFor(
     take(compilation, chosen, ranges);
   if (seen.timing && uses(compilation, seen, performances, ["performance"]))
     take(compilation, chosen, performances);
-  if (
-    uses(
-      compilation,
-      seen,
-      intl,
-      INTL_MEMBERS.map((m) => memberPath("Intl", m)),
-    )
-  )
-    take(compilation, chosen, intl);
+  if (intlUsed) take(compilation, chosen, intl);
   if (scheduled) take(compilation, chosen, scheduling);
   if (fuzzed) take(compilation, chosen, fuzzing);
   if (forwarded) take(compilation, chosen, forwarding);
