@@ -15,5 +15,27 @@
       "target": { "wall": [2, 10], "peak": [1073741824, 2147483648] },
       "baseline": { "wall": -1, "cpu": -1, "peak": -1, "footprint": -1 }
     }
+  },
+  "suites": {
+    "darwin": {
+      "golden": {
+        "target": { "wall": [60, 120], "peak": [1073741824, 2147483648] },
+        "baseline": { "wall": 120, "peak": 1610612736 }
+      },
+      "unit": {
+        "target": { "wall": [900, 1800], "peak": [2147483648, 4294967296] },
+        "baseline": { "wall": 1860, "peak": 3758096384 }
+      }
+    },
+    "linux": {
+      "golden": {
+        "target": { "wall": [60, 120], "peak": [1073741824, 2147483648] },
+        "baseline": { "wall": 120, "peak": 1610612736 }
+      },
+      "unit": {
+        "target": { "wall": [900, 1800], "peak": [2147483648, 4294967296] },
+        "baseline": { "wall": 1860, "peak": 3758096384 }
+      }
+    }
   }
 }
