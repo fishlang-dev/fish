@@ -50,7 +50,8 @@ async function fetch(
     to.port,
   );
   const parent = __traceHeader(traced);
-  if (parent.length > 0) req.headers.set("traceparent", parent);
+  if (parent.length > 0 && !req.headers.has("traceparent"))
+    req.headers.set("traceparent", parent);
   if (!req.headers.has("accept-encoding"))
     req.headers.set("accept-encoding", __fetchCodings());
   __diagUndiciCreate(method, to.url, to.secure, to.authority, to.path);

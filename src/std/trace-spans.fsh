@@ -33,6 +33,28 @@ function __traceDone(open: Mut<__traceOpen>, failure: string | null): void {
   __traceFinish(done);
 }
 
+// Strips any userinfo (user:pass@) from a URL's authority so credentials are never recorded in
+// url.full. Returns the original string without allocating when there is no userinfo.
+function __traceStripUserinfo(url: string): string {
+  const schemeEnd = url.indexOf("://");
+  if (schemeEnd < 0) return url;
+  const authStart = schemeEnd + 3;
+  let authEnd = url.length as i64;
+  for (let i = authStart; i < authEnd; i++) {
+    const c = url.charCodeAt(i as usize) as i64;
+    if (c === 47 || c === 63 || c === 35) {
+      authEnd = i;
+      break;
+    }
+  }
+  let at: i64 = -1;
+  for (let i = authStart; i < authEnd; i++) {
+    if ((url.charCodeAt(i as usize) as i64) === 64) at = i;
+  }
+  if (at < 0) return url;
+  return url.slice(0, authStart) + url.slice(at + 1);
+}
+
 // fetch's client span, named by its method as OpenTelemetry's HTTP conventions name one.
 function __traceFetch(
   method: string,
@@ -40,9 +62,11 @@ function __traceFetch(
   host: string,
   port: i64,
 ): __traceOpen {
+  if (!__traceOn()) return [];
   let open = __traceChild(method.clone(), 3);
+  if (open.length === 0) return open;
   __traceSet(open, "http.request.method", method);
-  __traceSet(open, "url.full", url);
+  __traceSet(open, "url.full", __traceStripUserinfo(url));
   __traceSet(open, "server.address", host);
   __traceSet(open, "server.port", port);
   return open;
@@ -69,17 +93,53 @@ function __traceQuery(system: string, sql: string): __traceOpen {
   const text = sql.trim();
   let end: usize = 0;
   while (end < text.length && (text.charCodeAt(end) as i64) > 32) end++;
-  let open = __traceChild(
-    end > 0 ? text.slice(0, end as i64).toUpperCase() : system.clone(),
-    3,
-  );
+  const op =
+    end > 0 ? text.slice(0, end as i64).toUpperCase() : system.clone();
+  let open = __traceChild(op.clone(), 3);
+  if (open.length === 0) return open;
   __traceSet(open, "db.system", system);
+  __traceSet(open, "db.operation.name", op);
   __traceSet(open, "db.query.text", sql);
+  return open;
+}
+
+// A command-based datastore client span (such as Redis), recording only the command name and
+// never its arguments or values.
+function __traceCommand(system: string, command: string): __traceOpen {
+  if (!__traceOn()) return [];
+  const op = command.trim().toUpperCase();
+  const name = op.length > 0 ? op.clone() : system.clone();
+  let open = __traceChild(name, 3);
+  if (open.length === 0) return open;
+  __traceSet(open, "db.system", system);
+  __traceSet(open, "db.operation.name", op.length > 0 ? op : system);
+  return open;
+}
+
+// A messaging client span (such as Kafka), recording system, operation type ("publish" or
+// "receive") and destination name, never message payloads.
+function __traceMessaging(
+  system: string,
+  operation: string,
+  destination: string,
+): __traceOpen {
+  if (!__traceOn()) return [];
+  const kind: i64 =
+    operation === "publish" ? 4 : operation === "receive" ? 5 : 3;
+  const name =
+    destination.length > 0 ? operation + " " + destination : operation.clone();
+  let open = __traceChild(name, kind);
+  if (open.length === 0) return open;
+  __traceSet(open, "messaging.system", system);
+  __traceSet(open, "messaging.operation.type", operation);
+  if (destination.length > 0)
+    __traceSet(open, "messaging.destination.name", destination);
   return open;
 }
 
 // Ends fetch's span with the response's status; a 4xx or 5xx is a failed request.
 function __traceFetched(open: Mut<__traceOpen>, status: i64): void {
+  if (open.length === 0) return;
   __traceSet(open, "http.response.status_code", status);
   if (status >= 400) __traceSet(open, "error.type", String(status));
   __traceDone(open, status >= 400 ? "" : null);

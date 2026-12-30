@@ -1709,8 +1709,13 @@ export function stdFor(
   else if (httpUsed) take(compilation, chosen, noDiagChannel);
   if (devHostUsed) take(compilation, chosen, devHost);
   if (fetchUsed) take(compilation, chosen, fetching);
-  // std:postgres, std:mysql and std:sqlite's code calls __traceQuery.
-  if (fetchUsed || seen.names.has("__traceQuery")) {
+  // std:postgres, std:mysql, std:sqlite, std:mongodb, std:redis and std:kafka call trace span hooks.
+  if (
+    fetchUsed ||
+    seen.names.has("__traceQuery") ||
+    seen.names.has("__traceCommand") ||
+    seen.names.has("__traceMessaging")
+  ) {
     if (traced) take(compilation, chosen, spans);
     else take(compilation, chosen, noSpans);
   }
