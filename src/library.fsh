@@ -1099,7 +1099,10 @@ export class Library<C extends Context> {
       false,
     );
     const element = this.typing().rec(array).element;
-    const many = this.ctx.tables().typing.arrayType(element);
+    const many =
+      this.ctx.tables().typing.typedName(array) === "Float16Array"
+        ? this.ctx.tables().typing.arrayType(element, "Float16Array")
+        : this.ctx.tables().typing.arrayType(element);
     this.gather(e, many, `'${name}'`);
     return { type: "void", what: `'${name}'` };
   }

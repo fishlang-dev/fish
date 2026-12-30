@@ -1597,7 +1597,19 @@ export class Expressions<C extends Context> implements Union<C> {
         );
       if (mutable) this.changeable(a, "point mutably at");
       const lent = this.ctx.tables().typing.refType(t, mutable);
-      this.coerce(a, t, lent, "");
+      let isHalfIndex = false;
+      if (a.kind === "index") {
+        const obj = this.ctx.held().types.get(a.object);
+        const held =
+          obj !== undefined && isRefType(this.typing(), obj)
+            ? this.typing().rec(obj).to
+            : obj;
+        isHalfIndex =
+          held !== undefined &&
+          this.ctx.tables().typing.typedName(held) === "Float16Array";
+      }
+      if (isHalfIndex) this.ctx.coercions().set(a, lent);
+      else this.coerce(a, t, lent, "");
       return {
         type: this.ctx.tables().typing.pointerType(t, mutable),
         what: `'${callee.name}'`,

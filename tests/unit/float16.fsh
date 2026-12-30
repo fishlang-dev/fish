@@ -168,3 +168,108 @@ test("Float16Array constructors, indexing, methods, buffer, and DataView float16
   same(out, want, "Float16Array and DataView float16 output");
   removed(dir);
 });
+
+function compileErr(dir: string, name: string, src: string): string {
+  const file = join(dir, `${name}.fsh`);
+  try {
+    writeFileSync(file, src);
+    compile(cachedSession(), src, file);
+  } catch (e) {
+    if (e instanceof CompileError) return formatError(e, file, src);
+    return (e as { message: string }).message;
+  }
+  return "";
+}
+
+test("Float16Array spread push/unshift, match, destructuring, sort, and union distinctness", () => {
+  const dir = scratch("fish-f16-reg-");
+  const out = ran(
+    dir,
+    "f16reg",
+    `function main() {
+  // push(...xs) and unshift(...xs) from f64[] and from Float16Array
+  let a = new Float16Array([2.0]);
+  const plain: f64[] = [0.1, 3.5];
+  const other = new Float16Array([-1.5, 4.0]);
+  a.push(...plain);
+  a.unshift(...other);
+  console.log(a);
+  // sort with comparator and default sort
+  let s = new Float16Array([3.0, -1.5, 0.5, 2.0]);
+  s.sort((x, y) => y - x);
+  console.log(s);
+  s.sort();
+  console.log(s);
+  // match array pattern and destructuring
+  const pair = new Float16Array([1.5, 0.1]);
+  const matched = match (pair) {
+    case [x, y] => x + y,
+    case _ => -1.0,
+  };
+  const [dx, dy] = pair;
+  console.log(matched, dx, dy);
+  // Float16Array | f64[] union stays distinct
+  const u1: Float16Array | f64[] = new Float16Array([0.1]);
+  const u2: Float16Array | f64[] = [0.1];
+  console.log(u1, u2);
+}
+`,
+  );
+  const want = [
+    "Float16Array(5) [ -1.5, 4, 2, 0.0999755859375, 3.5 ]",
+    "Float16Array(4) [ 3, 2, 0.5, -1.5 ]",
+    "Float16Array(4) [ -1.5, 0.5, 2, 3 ]",
+    "1.5999755859375 1.5 0.0999755859375",
+    "Float16Array(1) [ 0.0999755859375 ] [ 0.1 ]",
+    "",
+  ].join("\n");
+  same(out, want, "Float16Array regression tests output");
+  removed(dir);
+});
+
+test("Float16Array rejects f64[] aliasing and Ref/Mut element borrows", () => {
+  const dir = scratch("fish-f16-err-");
+  const errAlias = compileErr(
+    dir,
+    "alias",
+    `function take(xs: f64[]): f64 { return xs[0]; }
+function main() {
+  const a = new Float16Array([1.0]);
+  console.log(take(a));
+}
+`,
+  );
+  assert(errAlias !== "", "expected compile error passing Float16Array to f64[]");
+
+  const errMut = compileErr(
+    dir,
+    "mutborrow",
+    `function bump(x: Mut<f64>): void { x += 1; }
+function main() {
+  let a = new Float16Array([1.0]);
+  bump(a[0]);
+}
+`,
+  );
+  assert(
+    errMut.includes("cannot borrow an element of 'Float16Array'"),
+    `expected Float16Array Mut borrow error, got: ${errMut}`,
+  );
+
+  const errRef = compileErr(
+    dir,
+    "refborrow",
+    `function peek(x: Ref<f64>): f64 { return x; }
+function main() {
+  const a = new Float16Array([1.0]);
+  console.log(peek(a[0]));
+}
+`,
+  );
+  assert(
+    errRef.includes("cannot borrow an element of 'Float16Array'"),
+    `expected Float16Array Ref borrow error, got: ${errRef}`,
+  );
+  removed(dir);
+});
+

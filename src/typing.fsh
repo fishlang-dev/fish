@@ -7488,7 +7488,9 @@ export class Typing {
     }
     if (r.kind === "array") {
       const element = this.lowerKeepingBrands(r.element, patterns);
-      return this.arrayType(element);
+      return r.typed === "Float16Array"
+        ? this.arrayType(element, "Float16Array")
+        : this.arrayType(element);
     }
     if (r.kind === "fixed") {
       const element = this.lowerKeepingBrands(r.element, patterns);
@@ -8421,7 +8423,11 @@ export class Typing {
           )
           .join(",");
         found = `\u0001${this.numbered(fields, true)}\u0002`;
-      } else if (r.kind === "array") found = `${this.shapeKey(r.element)}[]`;
+      } else if (r.kind === "array")
+        found =
+          r.typed === "Float16Array"
+            ? "Float16Array"
+            : `${this.shapeKey(r.element)}[]`;
       else if (r.kind === "fixed")
         found =
           r.simd === true

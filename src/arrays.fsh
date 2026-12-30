@@ -843,9 +843,14 @@ export class Arrays<H extends CodegenHost> {
     if (given === undefined) {
       passed = [];
     } else {
-      if (this.host.isRef(given) && !this.host.isRef(element))
-        passed = [`ptr ${slot}`];
-      else {
+      if (this.host.isRef(given) && !this.host.isRef(element)) {
+        if (half) {
+          const loaded = load(this.host, slot);
+          const tmp = this.host.alloca("double");
+          this.host.emit(`store double ${loaded}, ptr ${tmp}`);
+          passed = [`ptr ${tmp}`];
+        } else passed = [`ptr ${slot}`];
+      } else {
         const loaded = load(this.host, slot);
         const copy = this.host.copied(loaded, element);
         passed = [
@@ -1112,8 +1117,15 @@ export class Arrays<H extends CodegenHost> {
             given: Type,
             cleanup?: (cg: Mut<H>) => void,
           ): { arg: string; copied?: string; type?: Type } => {
-            if (cg.isRef(given) && !cg.isRef(element))
+            if (cg.isRef(given) && !cg.isRef(element)) {
+              if (half) {
+                const v = new Arrays(cg).loadHalf(p);
+                const tmp = cg.alloca("double");
+                cg.emit(`store double ${v}, ptr ${tmp}`);
+                return { arg: `ptr ${tmp}` };
+              }
               return { arg: `ptr ${p}` };
+            }
             let v: string;
             if (half) {
               v = new Arrays(cg).loadHalf(p);
@@ -2369,17 +2381,39 @@ export class Arrays<H extends CodegenHost> {
     );
     this.host.emit(`${buffer} = load ptr, ptr ${dataAt}`);
     this.host.emit(`${to} = getelementptr ${t}, ptr ${buffer}, i64 ${from}`);
-    this.host.intrinsics.add(
-      "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
-    );
-    let moved: string;
-    if (half) {
-      moved = this.host.temp();
-      this.host.emit(`${moved} = mul i64 ${length}, 2`);
-    } else moved = this.bytes(element, length);
-    this.host.emit(
-      `call void @llvm.memcpy.p0.p0.i64(ptr ${to}, ptr ${data}, i64 ${moved}, i1 false)`,
-    );
+    const srcHalf = this.isHalf(this.host.valueType(e.args[0]!));
+    if (half !== srcHalf) {
+      this.elements(
+        element,
+        data,
+        length,
+        (cg, srcAt, i) => {
+          const dstAt = cg.temp();
+          cg.emit(`${dstAt} = getelementptr ${t}, ptr ${to}, i64 ${i}`);
+          if (half) {
+            const v = cg.temp();
+            cg.emit(`${v} = load double, ptr ${srcAt}`);
+            new Arrays(cg).storeHalf(v, dstAt);
+          } else {
+            const v = new Arrays(cg).loadHalf(srcAt);
+            cg.emit(`store double ${v}, ptr ${dstAt}`);
+          }
+        },
+        srcHalf,
+      );
+    } else {
+      this.host.intrinsics.add(
+        "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
+      );
+      let moved: string;
+      if (half) {
+        moved = this.host.temp();
+        this.host.emit(`${moved} = mul i64 ${length}, 2`);
+      } else moved = this.bytes(element, length);
+      this.host.emit(
+        `call void @llvm.memcpy.p0.p0.i64(ptr ${to}, ptr ${data}, i64 ${moved}, i1 false)`,
+      );
+    }
     this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
     return undefined;
   }

@@ -739,6 +739,23 @@ export class Coercion<C extends Context> {
       if (declared !== undefined && !this.hasRoom(declared, type))
         throw new CompileError("E0101", message, e.start, e.end);
     }
+    if (e.kind === "index") {
+      const indexedObj = this.ctx.held().types.get(e.object);
+      const indexedHeld =
+        indexedObj !== undefined && isRefType(this.typing(), indexedObj)
+          ? this.typing().rec(indexedObj).to
+          : indexedObj;
+      if (
+        indexedHeld !== undefined &&
+        this.ctx.tables().typing.typedName(indexedHeld) === "Float16Array"
+      )
+        throw new CompileError(
+          "E0206",
+          "cannot borrow an element of 'Float16Array' as a reference; half-precision elements are converted on read and write",
+          e.start,
+          e.end,
+        );
+    }
     const unlocked = this.typing().rec(to).mutable
       ? this.ctx.tables().typing.unlocks(type, this.typing().rec(to).to)
       : undefined;
