@@ -457,7 +457,7 @@ function decodeDnsName(
         );
       }
       const ptr = (((tag & 0x3f) << 8) | (packet[pos + 1] as i64)) as usize;
-      if (ptr >= len) {
+      if (ptr < 12 || ptr >= len) {
         throw dnsError(
           "EBADRESP",
           "query",
@@ -891,57 +891,67 @@ async function queryServerUdpWithFallback(
 ): Promise<DnsResponse> throws IoError {
   const syscall = querySyscall(qtype);
   const bindHost = server.family === 6 ? "::" : "0.0.0.0";
-  const sock = await UdpSocket.bind(bindHost, 0);
   const deadline = Date.now() + timeoutMs;
+  let needTcp = false;
 
-  const sendWait = deadline - Date.now();
-  if (sendWait <= 0) {
-    throw dnsError("ETIMEOUT", syscall, `${syscall} ETIMEOUT ${hostname}`);
-  }
-  try {
-    await sock.sendTo(
-      query.clone(),
-      server.host.clone(),
-      server.port,
-      AbortSignal.timeout(sendWait),
-    );
-  } catch (e) {
-    if (e instanceof AbortError) {
+  {
+    const sock = await UdpSocket.bind(bindHost, 0);
+    // Connecting the UDP socket lets the OS kernel enforce both source IP and source port.
+    await sock.connect(server.host.clone(), server.port);
+
+    const sendWait = deadline - Date.now();
+    if (sendWait <= 0) {
       throw dnsError("ETIMEOUT", syscall, `${syscall} ETIMEOUT ${hostname}`);
     }
-    throw e;
-  }
-
-  // Loop on receiveFrom so stray/spoofed datagrams with mismatched port/ID/question are ignored.
-  while (true) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      throw dnsError("ETIMEOUT", syscall, `${syscall} ETIMEOUT ${hostname}`);
-    }
-    let got: { bytes: u8[]; host: string; port: i64 };
     try {
-      got = await sock.receiveFrom(AbortSignal.timeout(remaining));
+      await sock.send(query.clone(), AbortSignal.timeout(sendWait));
     } catch (e) {
       if (e instanceof AbortError) {
         throw dnsError("ETIMEOUT", syscall, `${syscall} ETIMEOUT ${hostname}`);
       }
       throw e;
     }
-    if (got.port !== server.port) continue;
-    let resp: DnsResponse;
-    try {
-      resp = decodeDnsResponse(got.bytes);
-    } catch (_e) {
-      // Ignore malformed UDP datagrams until timeout.
-      continue;
+
+    // Loop on receive so stray/spoofed datagrams with mismatched ID/question are ignored.
+    while (true) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw dnsError("ETIMEOUT", syscall, `${syscall} ETIMEOUT ${hostname}`);
+      }
+      let bytes: u8[];
+      try {
+        bytes = await sock.receive(AbortSignal.timeout(remaining));
+      } catch (e) {
+        if (e instanceof AbortError) {
+          throw dnsError("ETIMEOUT", syscall, `${syscall} ETIMEOUT ${hostname}`);
+        }
+        throw e;
+      }
+      let resp: DnsResponse;
+      try {
+        resp = decodeDnsResponse(bytes);
+      } catch (_e) {
+        // Ignore malformed UDP datagrams until timeout.
+        continue;
+      }
+      if (!responseMatchesQuery(resp, id, hostname, qtype)) continue;
+      // RFC 1035: if TC (truncation) bit is set, close UDP socket and retry over TCP.
+      if (resp.tc) {
+        needTcp = true;
+        break;
+      }
+      return resp;
     }
-    if (!responseMatchesQuery(resp, id, hostname, qtype)) continue;
-    // RFC 1035: if TC (truncation) bit is set, retry over TCP.
-    if (resp.tc) {
-      return await queryServerTcp(server, query, id, hostname, qtype, timeoutMs);
-    }
-    return resp;
   }
+
+  if (needTcp) {
+    const tcpRemaining = deadline - Date.now();
+    if (tcpRemaining <= 0) {
+      throw dnsError("ETIMEOUT", syscall, `${syscall} ETIMEOUT ${hostname}`);
+    }
+    return await queryServerTcp(server, query, id, hostname, qtype, tcpRemaining);
+  }
+  throw dnsError("ETIMEOUT", syscall, `${syscall} ETIMEOUT ${hostname}`);
 }
 
 export class Resolver {

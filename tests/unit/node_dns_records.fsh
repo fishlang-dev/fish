@@ -321,6 +321,19 @@ test("decodeDnsResponse rejects malformed packets, truncation, and compression p
   const mutualMsg = expectDecodeThrows(mutualLoop, "mutual compression loop");
   assert(mutualMsg.includes("loop"), `expected loop error, got ${mutualMsg}`);
 
+  // Compression pointer into the 12-byte DNS header (ptr < 12)
+  const headerPtr: u8[] = [
+    0x00 as u8, 0x01 as u8, 0x81 as u8, 0x80 as u8,
+    0x00 as u8, 0x01 as u8, 0x00 as u8, 0x00 as u8,
+    0x00 as u8, 0x00 as u8, 0x00 as u8, 0x00 as u8,
+    0xc0 as u8, 0x04 as u8, 0x00 as u8, 0x01 as u8,
+    0x00 as u8, 0x01 as u8,
+  ];
+  assert(
+    expectDecodeThrows(headerPtr, "pointer into DNS header").startsWith("EBADRESP:"),
+    "pointer into DNS header rejected",
+  );
+
   // Compression pointer out of bounds
   const oobPtr: u8[] = [
     0x00 as u8, 0x01 as u8, 0x81 as u8, 0x80 as u8,
@@ -488,6 +501,27 @@ async function runMockUdpServer(
       const got = await sock.receiveFrom(stop.clone());
       const req = decodeDnsResponse(got.bytes);
       const qname = req.questions[0]!.name.toLowerCase();
+      // For stranger.example.test, a different UDP socket sends a valid-ID spoofed reply first;
+      // the connected client socket must drop it and only accept the real server's answer.
+      if (qname === "stranger.example.test") {
+        const stranger = await UdpSocket.bind("127.0.0.1", 0);
+        const spoof = buildResponsePacket(
+          req.id,
+          0x8180,
+          req.questions[0]!.name.clone(),
+          TYPE_A,
+          [
+            {
+              nameBytes: [0xc0 as u8, 0x0c as u8],
+              rtype: TYPE_A,
+              ttl: 60,
+              rdata: [6 as u8, 6 as u8, 6 as u8, 6 as u8],
+            },
+          ],
+        );
+        await stranger.sendTo(spoof, got.host.clone(), got.port);
+        await sleep(10);
+      }
       // For spoof.example.test, send a spoofed wrong-ID packet first, then the valid reply.
       if (qname === "spoof.example.test") {
         const spoofId = (req.id + 1) & 0xffff;
@@ -619,6 +653,10 @@ test("Resolver queries mock loopback UDP+TCP DNS server for all record types, TC
     // Spoofing resistance: wrong-ID datagram ignored, real answer accepted
     const unspoofed = await resolver.resolve4("spoof.example.test");
     same(unspoofed.join(","), "10.0.0.1,10.0.0.2", "spoofed datagram ignored");
+
+    // Source peer enforcement: valid-ID datagram from a different source socket dropped
+    const fromPeerOnly = await resolver.resolve4("stranger.example.test");
+    same(fromPeerOnly.join(","), "10.0.0.1,10.0.0.2", "stranger valid-ID datagram ignored");
 
     // NXDOMAIN -> ENOTFOUND
     let nxCode = "";
