@@ -415,7 +415,7 @@ export const COMMANDS: Command[] = [
     name: "bloat",
     summary: "list a program's functions and generic instances by code size",
     usage: [
-      "fishc bloat <file.fsh> [--release] [--top <n>] [--json]",
+      "fishc bloat <file.fsh> [--release] [--top <n>] [--why] [--json]",
       "fishc bloat <binary> [--top <n>] [--json]",
       "fishc bloat --diff <before.json> <after.json> [--top <n>]",
     ],

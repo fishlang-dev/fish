@@ -4,13 +4,18 @@ import {
   bloat,
   bloatDiff,
   bloatJson,
+  bloatWhy,
+  bloatWhyJson,
   changes,
   formatBloat,
+  formatBloatWhy,
   groupOf,
   irFunctions,
   readBloat,
   unnumbered,
+  type BloatWhy,
 } from "../../src/bloat.fsh";
+import { flagsOf, usageOf } from "../../src/commands.fsh";
 
 function same(got: string, want: string): void {
   assert(got === want, `got ${got}, want ${want}`);
@@ -171,4 +176,67 @@ test("a saved report that doesn't add up, or one of another unit, is refused", (
     refused = e.message;
   }
   assert(refused.includes("measure different things"), refused);
+});
+
+test("bloat --why sorts groups and specializations largest first and formats text and json", () => {
+  const sized = irFunctions(ir());
+  const w = bloatWhy("IR text", sized, [
+    {
+      name: "fsh.id",
+      instances: 0,
+      bytes: 0,
+      specializations: [
+        {
+          symbol: '"fsh.id#rv34vv"',
+          bytes: sized[0]!.bytes,
+          args: ["T = i64"],
+          sites: ["app.fsh:8:13", "app.fsh:5:13"],
+        },
+        {
+          symbol: '"fsh.id#0sdgx7"',
+          bytes: sized[1]!.bytes,
+          args: ["T = string"],
+          sites: ["app.fsh:6:13"],
+        },
+      ],
+    },
+  ]);
+  same(`${w.groups.length}`, "1");
+  same(`${w.groups[0]!.instances}`, "2");
+  same(`${w.groups[0]!.bytes}`, `${sized[0]!.bytes + sized[1]!.bytes}`);
+  // Call sites are sorted deterministically.
+  same(
+    w.groups[0]!.specializations.find(
+      (s) => s.symbol === '"fsh.id#rv34vv"',
+    )!.sites.join("|"),
+    "app.fsh:5:13|app.fsh:8:13",
+  );
+  const text = formatBloatWhy(w, 20);
+  assert(
+    text.includes("generic and closure-taking functions, largest first:"),
+    text,
+  );
+  assert(text.includes('T = i64  ("fsh.id#rv34vv")'), text);
+  assert(text.includes("at app.fsh:5:13"), text);
+  assert(text.includes("at app.fsh:8:13"), text);
+  assert(text.includes('T = string  ("fsh.id#0sdgx7")'), text);
+  assert(text.includes("at app.fsh:6:13"), text);
+
+  let parsed: BloatWhy | undefined = undefined;
+  try {
+    parsed = JSON.parse<BloatWhy>(bloatWhyJson(w));
+  } catch (e) {
+    assert(false, e.message);
+  }
+  same(parsed!.unit, "IR text");
+  same(`${parsed!.total}`, `${w.total}`);
+  same(`${parsed!.functions}`, `${sized.length}`);
+  same(`${parsed!.groups.length}`, "1");
+  same(parsed!.groups[0]!.name, "fsh.id");
+  same(`${parsed!.groups[0]!.specializations.length}`, "2");
+});
+
+test("bloat command usage advertises --why", () => {
+  assert(flagsOf("bloat").includes("--why"), usageOf("bloat"));
+  assert(usageOf("bloat").includes("[--why]"), usageOf("bloat"));
 });

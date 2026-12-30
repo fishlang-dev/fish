@@ -534,11 +534,14 @@ import {
   bloat,
   bloatDiff,
   bloatJson,
+  bloatWhyJson,
   formatBloat,
+  formatBloatWhy,
   irFunctions,
   readBloat,
   type Sized,
 } from "./bloat.fsh";
+import { bloatWhyOf } from "./bloatwhy.fsh";
 import { LLDB_RULES, withDebugInfo } from "./debuginfo.fsh";
 import { coverageReport, withCoverage } from "./coverage.fsh";
 import { mutantsIn, mutated } from "./mutate.fsh";
@@ -1040,6 +1043,7 @@ function compiledIn(
   debug: boolean,
   looked: Mut<string[]>,
   profile: Profiling = false,
+  keep: boolean = false,
 ): Compiled {
   let program = compilation;
   program.session.build = buildFor(program.session.build, undefined, release);
@@ -1065,6 +1069,7 @@ function compiledIn(
     profile,
     debug,
     failed,
+    keep,
   });
 }
 
@@ -8524,15 +8529,19 @@ function rowsOf(command: string, top: string | undefined): i64 {
   return rows!;
 }
 
-// A .fsh file's IR as `build --emit-llvm` gives it, for the reports that read it. A compile error
-// ends the process.
+// A .fsh file's compiled output as `build --emit-llvm` gives it, for reports that inspect it.
+// A compile error ends the process.
 /** @throws {Error | IoError} */
-function reportedIr(file: string, release: boolean): string {
+function reportedCompile(
+  file: string,
+  release: boolean,
+  keep: boolean = false,
+): { src: string; compiled: Compiled } {
   let src = "";
   try {
     src = readFileSync(file, "utf8");
     let looked: string[] = [];
-    return compiledIn(
+    const compiled = compiledIn(
       newCompilation(plain(sessionWith(false, false))),
       src,
       file,
@@ -8542,12 +8551,22 @@ function reportedIr(file: string, release: boolean): string {
       false,
       false,
       looked,
-    ).ir.join("\n");
+      false,
+      keep,
+    );
+    return { src, compiled };
   } catch (e) {
     if (e instanceof CompileError) console.error(painted(e, file, src));
     else console.error((e as { message: string }).message);
     return process.exit(1);
   }
+}
+
+// A .fsh file's IR as `build --emit-llvm` gives it, for the reports that read it. A compile error
+// ends the process.
+/** @throws {Error | IoError} */
+function reportedIr(file: string, release: boolean): string {
+  return reportedCompile(file, release).compiled.ir.join("\n");
 }
 
 // `fishc bloat`: a .fsh file's IR by function and generic body, or a binary's machine code.
@@ -8557,9 +8576,29 @@ function bloatReport(
   release: boolean,
   top: string | undefined,
   json: boolean,
+  why: boolean,
 ): never {
   const rows = rowsOf("bloat", top);
   if (!existsSync(file)) fail(`fishc bloat: '${file}' doesn't exist`);
+  if (why) {
+    if (!file.endsWith(".fsh"))
+      fail(
+        "fishc bloat: '--why' needs a .fsh source file to trace call sites and type arguments, not a binary",
+      );
+    const { src, compiled } = reportedCompile(file, release, true);
+    const sized = irFunctions(compiled.ir.join("\n"));
+    const report = bloatWhyOf(
+      compiled.checked,
+      sized,
+      src,
+      file,
+      compiled.loaded.sources,
+    );
+    process.stdout.write(
+      json ? bloatWhyJson(report) : formatBloatWhy(report, rows),
+    );
+    return process.exit(0);
+  }
   let sized: Sized[] = [];
   let unit = "IR text";
   if (file.endsWith(".fsh")) {
@@ -10705,6 +10744,7 @@ async function main(): Promise<void> {
           fn: { type: "string" },
           line: { type: "string" },
           top: { type: "string" },
+          why: { type: "boolean" },
           limit: { type: "string" },
           name: { type: "string" },
           names: { type: "string" },
@@ -11355,7 +11395,12 @@ async function main(): Promise<void> {
     if (
       positionals.length !== 2 ||
       flags.some(
-        (k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json",
+        (k) =>
+          k !== "panic" &&
+          k !== "release" &&
+          k !== "top" &&
+          k !== "json" &&
+          k !== "why",
       )
     )
       fail(usageOf("bloat"));
@@ -11364,6 +11409,7 @@ async function main(): Promise<void> {
       values.release === true,
       values.top,
       values.json === true,
+      values.why === true,
     );
   }
   if (command === "allocs") {
