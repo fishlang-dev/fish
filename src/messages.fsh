@@ -80,6 +80,9 @@ export const ENGLISH: Record<string, string> = {
   "parser.hintsBody": "'@inline' and '@cold' mark a function with a body",
   "parser.mustUseNote":
     "'@mustUse' takes at most a note, as in '@mustUse(\"why\")'",
+  "parser.budgetArg":
+    "'@budget' takes '{ bytes: <non-negative integer> }', as in '@budget({ bytes: 4096 })'",
+  "parser.budgetFunction": "'@budget' marks a function or method with a body",
   "parser.markNames":
     "'@{0}' takes the names of warnings as strings, as in '@{0}(\"unused\")'",
   "parser.inlineArg":

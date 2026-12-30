@@ -1599,15 +1599,57 @@ function isMark(d: Ref<Expr>, name: string): boolean {
   return d.kind === "ident" && d.name === name;
 }
 
-// The decorators the checker reads: `@mustUse`, or `@mustUse("note")`, `@allow("name", ...)` and
-// `@warn("name", ...)`.
-const MARKS = new Set(["mustUse", "allow", "warn"]);
+// The decorators the checker reads: `@mustUse`, or `@mustUse("note")`, `@allow("name", ...)`,
+// `@warn("name", ...)` and `@budget({ bytes: N })`.
+const MARKS = new Set(["mustUse", "allow", "warn", "budget"]);
 
 function markName(d: Ref<Expr>): string | undefined {
   const callee: Ref<Expr> = d.kind === "call" ? d.callee : d;
   return callee.kind === "ident" && MARKS.has(callee.name)
     ? callee.name
     : undefined;
+}
+
+const MAX_I64: bigint = 9_223_372_036_854_775_807n;
+
+// Extracts the byte limit from `@budget({ bytes: N })`, refusing anything else.
+/** @throws {CompileError} */
+function parseBudgetMark(d: Ref<Expr>): bigint {
+  if (d.kind !== "call" || d.args.length !== 1)
+    throw catalogued("E1104", "parser.budgetArg", [], d.start, d.end);
+  const arg: Ref<Expr> = d.args[0]!;
+  if (arg.kind !== "object" || arg.props.length !== 1)
+    throw catalogued("E1104", "parser.budgetArg", [], d.start, d.end);
+  const prop: Ref<ObjectProp> = arg.props[0]!;
+  if (prop.kind !== "property" || prop.key !== "bytes")
+    throw catalogued("E1104", "parser.budgetArg", [], d.start, d.end);
+  const value: Ref<Expr> = prop.value;
+  if (value.kind !== "int" || value.value < 0n || value.value > MAX_I64)
+    throw catalogued("E1104", "parser.budgetArg", [], d.start, d.end);
+  return value.value;
+}
+
+// The byte limit a `@budget` mark gives, or undefined when no `@budget` mark is present.
+export function budgetMark(marks: Ref<Expr[] | undefined>): bigint | undefined {
+  if (marks === undefined) return undefined;
+  for (const d of marks) {
+    if (markName(d) !== "budget") continue;
+    if (d.kind !== "call" || d.args.length !== 1) return undefined;
+    const arg: Ref<Expr> = d.args[0]!;
+    if (arg.kind !== "object" || arg.props.length !== 1) return undefined;
+    const prop: Ref<ObjectProp> = arg.props[0]!;
+    if (prop.kind !== "property" || prop.key !== "bytes") return undefined;
+    const value: Ref<Expr> = prop.value;
+    return value.kind === "int" ? value.value : undefined;
+  }
+  return undefined;
+}
+
+// The first `@budget` mark in `marks`, for error spans.
+export function budgetExpr(marks: Ref<Expr[] | undefined>): Ref<Expr> | undefined {
+  if (marks === undefined) return undefined;
+  for (const d of marks) if (markName(d) === "budget") return d;
+  return undefined;
 }
 
 // `decorators` split into the macros to run and the marks the checker reads, which are kept as
@@ -1621,6 +1663,7 @@ export function splitMarks(
     return { macros: decorators, marks: undefined };
   let macros: Expr[] = [];
   let marks: Expr[] = [];
+  let sawBudget = false;
   let rest = decorators;
   rest.reverse();
   while (rest.length > 0) {
@@ -1630,6 +1673,14 @@ export function splitMarks(
       continue;
     }
     const name = markName(d)!;
+    if (name === "budget") {
+      if (sawBudget)
+        throw catalogued("E1104", "parser.budgetArg", [], d.start, d.end);
+      parseBudgetMark(d);
+      sawBudget = true;
+      marks.push(d);
+      continue;
+    }
     const strings =
       d.kind !== "call" || d.args.every((a) => a.kind === "string");
     if (
@@ -1748,6 +1799,15 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     if (noPanic) throw catalogued("E1104", "parser.noPanic", [], start, s.end);
     if (hints.length > 0)
       throw catalogued("E1104", "parser.hintsBody", [], start, s.end);
+    const badBudget = budgetExpr(marks);
+    if (badBudget !== undefined)
+      throw catalogued(
+        "E1104",
+        "parser.budgetFunction",
+        [],
+        badBudget.start,
+        badBudget.end,
+      );
     s.start = start;
     if (marks !== undefined) s.body.marks = marks;
     if (blocking) s.body.blocking = true;
@@ -1761,6 +1821,15 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     throw catalogued("E1104", "parser.blocking", [], start, s.end);
   if (noPanic && s.kind !== "function")
     throw catalogued("E1104", "parser.noPanic", [], start, s.end);
+  const badBudget2 = budgetExpr(marks);
+  if (badBudget2 !== undefined && (s.kind !== "function" || s.body === undefined))
+    throw catalogued(
+      "E1104",
+      "parser.budgetFunction",
+      [],
+      badBudget2.start,
+      badBudget2.end,
+    );
   if (marks !== undefined && s.kind !== "function")
     throw catalogued(
       "E1104",

@@ -2200,7 +2200,7 @@ function macroOf(d: Ref<Expr>, macros: Ref<Map<string, Func>>): Func {
       written(callee.name),
       [...macros.keys()]
         .map(written)
-        .concat(["derive", "durable", "actor", "blocking", "noPanic", "probe"]),
+        .concat(["derive", "durable", "actor", "blocking", "noPanic", "probe", "budget"]),
     );
     throw hint !== ""
       ? catalogued(

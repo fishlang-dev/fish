@@ -1,4 +1,4 @@
-import type { CompileError } from "./diag.fsh";
+import { catalogued, type CompileError } from "./diag.fsh";
 import { expression, leftHandSide, sequence } from "./expressions.fsh";
 import { isToken, type Token } from "./lexer.fsh";
 import {
@@ -12,6 +12,7 @@ import {
   modifierOf,
   endStatement,
   func,
+  budgetExpr,
   splitMarks,
   statement,
   type ClassMember,
@@ -215,6 +216,15 @@ export function classNode(
     if (!c.eat(";")) members.push(classMember(c));
   }
   const { macros, marks } = splitMarks(c, decorators);
+  const badBudget = budgetExpr(marks);
+  if (badBudget !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.budgetFunction",
+      [],
+      badBudget.start,
+      badBudget.end,
+    );
   let node: ClassNode & { kind: "class" } = {
     kind: "class",
     id: nextId(c.ids),
@@ -272,6 +282,15 @@ function classMember(c: Mut<Cursor>): ClassMember {
     modifiers.push(modifierOf(c.next().text));
   }
   if (modifiers.length === 1 && modifiers[0] === "static" && c.at("{")) {
+    const badBudget = budgetExpr(marks);
+    if (badBudget !== undefined)
+      throw catalogued(
+        "E1104",
+        "parser.budgetFunction",
+        [],
+        badBudget.start,
+        badBudget.end,
+      );
     return {
       id: nextId(c.ids),
       modifiers: [],
@@ -284,6 +303,15 @@ function classMember(c: Mut<Cursor>): ClassMember {
   }
   const member = { modifiers, decorators, start, doc: jsdoc, marks };
   if (c.at("[") && c.peek(1).kind === "ident" && isToken(c.peek(2), ":")) {
+    const badBudget = budgetExpr(member.marks);
+    if (badBudget !== undefined)
+      throw catalogued(
+        "E1104",
+        "parser.budgetFunction",
+        [],
+        badBudget.start,
+        badBudget.end,
+      );
     c.next();
     const params = parameters(c, "]");
     const valueType = annotation(c);
@@ -309,6 +337,16 @@ function classMember(c: Mut<Cursor>): ClassMember {
     const written = throwsClause(c);
     const doc = documentedThrows(c, start, written);
     const throws = written ?? doc;
+    const body = memberBody(c);
+    const badBudget = budgetExpr(member.marks);
+    if (badBudget !== undefined && body === undefined)
+      throw catalogued(
+        "E1104",
+        "parser.budgetFunction",
+        [],
+        badBudget.start,
+        badBudget.end,
+      );
     let accessor: Extract<ClassMember, { kind: "get" | "set" }> = {
       id: nextId(c.ids),
       ...member,
@@ -316,7 +354,7 @@ function classMember(c: Mut<Cursor>): ClassMember {
       name,
       params,
       returnType,
-      body: memberBody(c),
+      body,
       end: c.end(),
     };
     if (throws !== undefined) accessor.throws = throws;
@@ -328,12 +366,22 @@ function classMember(c: Mut<Cursor>): ClassMember {
     const written = throwsClause(c);
     const doc = documentedThrows(c, start, written);
     const throws = written ?? doc;
+    const body = memberBody(c);
+    const badBudget = budgetExpr(member.marks);
+    if (badBudget !== undefined && body === undefined)
+      throw catalogued(
+        "E1104",
+        "parser.budgetFunction",
+        [],
+        badBudget.start,
+        badBudget.end,
+      );
     let ctor: Extract<ClassMember, { kind: "constructor" }> = {
       id: nextId(c.ids),
       ...member,
       kind: "constructor",
       params,
-      body: memberBody(c),
+      body,
       end: c.end(),
     };
     if (throws !== undefined) ctor.throws = throws;
@@ -349,6 +397,16 @@ function classMember(c: Mut<Cursor>): ClassMember {
     const written = throwsClause(c);
     const doc = documentedThrows(c, start, written);
     const throws = written ?? doc;
+    const body = memberBody(c);
+    const badBudget = budgetExpr(member.marks);
+    if (badBudget !== undefined && body === undefined)
+      throw catalogued(
+        "E1104",
+        "parser.budgetFunction",
+        [],
+        badBudget.start,
+        badBudget.end,
+      );
     let method: Extract<ClassMember, { kind: "method" }> = {
       id: nextId(c.ids),
       ...member,
@@ -359,12 +417,21 @@ function classMember(c: Mut<Cursor>): ClassMember {
       typeParams,
       params,
       returnType,
-      body: memberBody(c),
+      body,
       end: c.end(),
     };
     if (throws !== undefined) method.throws = throws;
     return method;
   }
+  const badBudget = budgetExpr(member.marks);
+  if (badBudget !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.budgetFunction",
+      [],
+      badBudget.start,
+      badBudget.end,
+    );
   const definite = !optional && c.eat("!");
   const fieldType = c.at(":") ? annotation(c) : undefined;
   let init: Expr | undefined = undefined;

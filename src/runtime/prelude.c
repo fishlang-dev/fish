@@ -988,6 +988,20 @@ static void fsh_budget_charge(fsh_budget *b, int64_t size) {
   if (__atomic_add_fetch(&b->bytes, size, __ATOMIC_RELAXED) > b->max_bytes && b->max_bytes > 0) fsh_budget_over(b, 1);
 }
 
+// A debug-build `@budget({ bytes })` frame on a function or async task. Sync functions keep their
+// frame on the stack; async functions keep theirs in a per-frame map across `await` suspends.
+typedef struct fsh_alloc_budget {
+  const char *name;
+  int64_t limit;
+  int64_t current;
+  int64_t peak;
+  struct fsh_alloc_budget *parent;
+} fsh_alloc_budget;
+static _Thread_local fsh_alloc_budget *fsh_alloc_budget_now = NULL;
+static _Thread_local int32_t fsh_in_alloc_budget_panic = 0;
+static void fsh_alloc_budget_charge(int64_t size);
+static void fsh_alloc_budget_uncharge(int64_t size);
+
 // What fsh_rt_alloc's blocks come from: the system's malloc, or the allocator --allocator names.
 // jemalloc's mallocx is taken over its malloc, which on macOS may not be the one a call binds to;
 // it refuses a size of 0, which malloc allows.
@@ -1027,6 +1041,8 @@ static void fsh_stats_alloc(void *raw) {
 }
 
 void *fsh_rt_alloc(int64_t size) {
+  if (fsh_alloc_budget_now && !fsh_in_alloc_budget_panic && size > 0)
+    fsh_alloc_budget_charge(size);
 #ifdef FSH_LEAK_SITES
   // A size the header would overflow fails as one malloc can't give.
   fsh_block *b = size < 0 || size > INT64_MAX - (int64_t)sizeof(fsh_block) ? NULL : fsh_malloc(sizeof(fsh_block) + size);
@@ -1085,6 +1101,7 @@ void fsh_rt_free(void *p) {
   if (counted) __atomic_fetch_sub(&fsh_live, 1, __ATOMIC_RELAXED);
 #ifdef FSH_LEAK_SITES
   fsh_block *b = (fsh_block *)p - 1;
+  int64_t freed_bytes = b->size;
   pthread_mutex_lock(&fsh_blocks_lock);
   b->prev->next = b->next;
   b->next->prev = b->prev;
@@ -1092,14 +1109,20 @@ void fsh_rt_free(void *p) {
   p = b;
 #elif defined(FSH_HEAP_PROFILE)
   fsh_hblock *h = (fsh_hblock *)p - 1;
+  int64_t freed_bytes = h->size;
   if (h->stack != 0) fsh_heap_free(h);
   p = h;
 #elif defined(FSH_CHECK_OWNERSHIP)
   fsh_check_live(p, "a value was dropped twice");
   fsh_oblock *o = (fsh_oblock *)p - 1;
+  int64_t freed_bytes = o->size;
   o->state = FSH_DEAD;
   p = o;
+#else
+  int64_t freed_bytes = fsh_alloc_budget_now ? fsh_block_bytes(p) : 0;
 #endif
+  if (fsh_alloc_budget_now && !fsh_in_alloc_budget_panic && freed_bytes > 0)
+    fsh_alloc_budget_uncharge(freed_bytes);
   if (counted && fsh_stats_on()) __atomic_sub_fetch(&fsh_heap_bytes, fsh_block_bytes(p), __ATOMIC_RELAXED);
 #ifdef FSH_CHECK_OWNERSHIP
   p = fsh_quarantined(o);

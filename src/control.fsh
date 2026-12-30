@@ -11,7 +11,7 @@ import type {
   Span,
   Stmt,
 } from "./parser.fsh";
-import { markNote } from "./parser.fsh";
+import { budgetMark, markNote } from "./parser.fsh";
 import { bindings } from "./match.fsh";
 import {
   holdsNode,
@@ -1444,6 +1444,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           noPanic: s.noPanic,
           hints: s.hints === undefined ? undefined : s.hints!.slice(),
           mustUse: markNote(s.marks, "mustUse"),
+          budget: budgetMark(s.marks),
         });
         // The body is the arrow's now; the statement holds nothing else, or walks over it would find
         // the body twice, as an async function's frame did, taking the function's loops and awaits

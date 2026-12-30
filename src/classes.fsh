@@ -15,7 +15,7 @@ import type {
   TypeNode,
   TypeParam,
 } from "./parser.fsh";
-import { markNote } from "./parser.fsh";
+import { budgetMark, markNote } from "./parser.fsh";
 import {
   cloneExpr,
   cloneJsName,
@@ -516,6 +516,10 @@ export function declareClass(
   }
   if (ctor !== undefined && ctor.throws !== undefined)
     ctorBody.throws = cloneTypeNode(ctor.throws);
+  if (ctor !== undefined) {
+    const budget = budgetMark(ctor.marks);
+    if (budget !== undefined) ctorBody.budget = budget;
+  }
   for (const m of node.members)
     if (m.kind === "constructor")
       if (m.modifiers.includes("private")) ctorBody.access = "private";
@@ -1651,6 +1655,8 @@ function accessor(
   if (m.throws !== undefined) added.throws = cloneTypeNode(m.throws);
   const deprecated = deprecation(`${node.name ?? d.name}.${name}`, m.doc);
   if (deprecated !== undefined) added.deprecated = deprecated;
+  const budget = budgetMark(m.marks);
+  if (budget !== undefined) added.budget = budget;
   const unstable = unstability(`${node.name ?? d.name}.${name}`, m.doc);
   if (unstable !== undefined) added.unstable = unstable;
   if (isStatic) d.statics.set(key, made);
@@ -1805,6 +1811,8 @@ function method(
   if (deprecated !== undefined) body.deprecated = deprecated;
   const mustUse = markNote(m.marks, "mustUse");
   if (mustUse !== undefined) body.mustUse = mustUse;
+  const budget = budgetMark(m.marks);
+  if (budget !== undefined) body.budget = budget;
   const unstable = unstability(`${node.name ?? d.name}.${name}`, m.doc);
   if (unstable !== undefined) body.unstable = unstable;
   if (m.modifiers.includes("async")) body.async = true;
@@ -3454,6 +3462,7 @@ export function cloneSignature(f: Ref<Body>): Body {
   if (f.deprecated !== undefined)
     out.deprecated = { name: f.deprecated.name, note: f.deprecated.note };
   if (f.mustUse !== undefined) out.mustUse = f.mustUse;
+  if (f.budget !== undefined) out.budget = f.budget;
   if (f.unstable !== undefined)
     out.unstable = {
       name: f.unstable.name,

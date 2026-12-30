@@ -563,6 +563,201 @@ static int fsh_prof_is_active(void);
 static _Thread_local const char *fsh_spawned_at = NULL;
 static _Thread_local const char *fsh_panic_line = NULL;
 
+// Allocation budget peak reporting (FISH_BUDGET_REPORT=1, set by `fishc test`).
+typedef struct {
+  const char *name;
+  int64_t limit;
+  int64_t peak;
+} fsh_ab_peak;
+static pthread_mutex_t fsh_ab_report_lock = PTHREAD_MUTEX_INITIALIZER;
+static int32_t fsh_ab_report_on = 0;
+static fsh_ab_peak *fsh_ab_peaks = NULL;
+static int64_t fsh_ab_peak_count = 0;
+static int64_t fsh_ab_peak_cap = 0;
+
+__attribute__((constructor)) static void fsh_ab_report_start(void) {
+  const char *asked = getenv("FISH_BUDGET_REPORT");
+  if (!asked || asked[0] != '1') return;
+  unsetenv("FISH_BUDGET_REPORT");
+  fsh_ab_report_on = 1;
+}
+
+static void fsh_ab_record_peak(const char *name, int64_t limit, int64_t peak) {
+  if (!fsh_ab_report_on || !name) return;
+  pthread_mutex_lock(&fsh_ab_report_lock);
+  for (int64_t i = 0; i < fsh_ab_peak_count; i++) {
+    if (fsh_ab_peaks[i].limit == limit && strcmp(fsh_ab_peaks[i].name, name) == 0) {
+      if (peak > fsh_ab_peaks[i].peak) fsh_ab_peaks[i].peak = peak;
+      pthread_mutex_unlock(&fsh_ab_report_lock);
+      return;
+    }
+  }
+  if (fsh_ab_peak_count == fsh_ab_peak_cap) {
+    int64_t cap = fsh_ab_peak_cap ? fsh_ab_peak_cap * 2 : 16;
+    fsh_ab_peaks = fsh_xrealloc(fsh_ab_peaks, (size_t)cap * sizeof(fsh_ab_peak));
+    fsh_ab_peak_cap = cap;
+  }
+  fsh_ab_peaks[fsh_ab_peak_count++] = (fsh_ab_peak){ name, limit, peak };
+  pthread_mutex_unlock(&fsh_ab_report_lock);
+}
+
+// Per-future-frame map of active async `@budget` states, keyed by the pinned future frame pointer.
+typedef struct {
+  void *key;
+  fsh_alloc_budget *budget;
+} fsh_ab_async_entry;
+static pthread_mutex_t fsh_ab_async_lock = PTHREAD_MUTEX_INITIALIZER;
+static fsh_ab_async_entry *fsh_ab_async = NULL;
+static int64_t fsh_ab_async_count = 0;
+static int64_t fsh_ab_async_cap = 0;
+
+void fsh_rt_alloc_budget_enter(fsh_alloc_budget *b, const char *name, int64_t limit) {
+  b->name = name;
+  b->limit = limit;
+  b->current = 0;
+  b->peak = 0;
+  b->parent = fsh_alloc_budget_now;
+  fsh_alloc_budget_now = b;
+}
+
+void fsh_rt_alloc_budget_exit(fsh_alloc_budget *b) {
+  fsh_alloc_budget_now = b->parent;
+  b->parent = NULL;
+  fsh_ab_record_peak(b->name, b->limit, b->peak);
+}
+
+void fsh_rt_alloc_budget_resume(void *frame, const char *name, int64_t limit, int32_t state) {
+  fsh_alloc_budget *b = NULL;
+  pthread_mutex_lock(&fsh_ab_async_lock);
+  for (int64_t i = 0; i < fsh_ab_async_count; i++) {
+    if (fsh_ab_async[i].key == frame) {
+      b = fsh_ab_async[i].budget;
+      if (state == 0) {
+        b->name = name;
+        b->limit = limit;
+        b->current = 0;
+        b->peak = 0;
+        b->parent = NULL;
+      }
+      break;
+    }
+  }
+  if (!b) {
+    b = fsh_xmalloc(sizeof(fsh_alloc_budget));
+    b->name = name;
+    b->limit = limit;
+    b->current = 0;
+    b->peak = 0;
+    b->parent = NULL;
+    if (fsh_ab_async_count == fsh_ab_async_cap) {
+      int64_t cap = fsh_ab_async_cap ? fsh_ab_async_cap * 2 : 16;
+      fsh_ab_async = fsh_xrealloc(fsh_ab_async, (size_t)cap * sizeof(fsh_ab_async_entry));
+      fsh_ab_async_cap = cap;
+    }
+    fsh_ab_async[fsh_ab_async_count++] = (fsh_ab_async_entry){ frame, b };
+  }
+  pthread_mutex_unlock(&fsh_ab_async_lock);
+  b->parent = fsh_alloc_budget_now;
+  fsh_alloc_budget_now = b;
+}
+
+void fsh_rt_alloc_budget_leave(void *frame, int8_t tag) {
+  fsh_alloc_budget *b = fsh_alloc_budget_now;
+  if (b) {
+    fsh_alloc_budget_now = b->parent;
+    b->parent = NULL;
+  }
+  if (tag == 0) return;
+  fsh_alloc_budget *done = NULL;
+  pthread_mutex_lock(&fsh_ab_async_lock);
+  for (int64_t i = 0; i < fsh_ab_async_count; i++) {
+    if (fsh_ab_async[i].key == frame) {
+      done = fsh_ab_async[i].budget;
+      fsh_ab_async[i] = fsh_ab_async[--fsh_ab_async_count];
+      break;
+    }
+  }
+  pthread_mutex_unlock(&fsh_ab_async_lock);
+  if (done) {
+    fsh_ab_record_peak(done->name, done->limit, done->peak);
+    free(done);
+  }
+}
+
+static void fsh_rt_alloc_budget_drop(void *frame) {
+  fsh_alloc_budget *done = NULL;
+  pthread_mutex_lock(&fsh_ab_async_lock);
+  for (int64_t i = 0; i < fsh_ab_async_count; i++) {
+    if (fsh_ab_async[i].key == frame) {
+      done = fsh_ab_async[i].budget;
+      fsh_ab_async[i] = fsh_ab_async[--fsh_ab_async_count];
+      break;
+    }
+  }
+  pthread_mutex_unlock(&fsh_ab_async_lock);
+  if (done) {
+    fsh_ab_record_peak(done->name, done->limit, done->peak);
+    free(done);
+  }
+}
+
+static void fsh_alloc_budget_charge(int64_t size) {
+  fsh_alloc_budget *over = NULL;
+  for (fsh_alloc_budget *b = fsh_alloc_budget_now; b; b = b->parent) {
+    int64_t next = b->current + size;
+    b->current = next;
+    if (next > b->peak) b->peak = next;
+    if (!over && next > b->limit) over = b;
+  }
+  if (!over) return;
+  fsh_ab_record_peak(over->name, over->limit, over->peak);
+  const char *site = fsh_rt_frames && fsh_rt_frames->site ? fsh_rt_frames->site : NULL;
+  const char *fn = fsh_rt_frames && fsh_rt_frames->name ? fsh_rt_frames->name : NULL;
+  char reason[512];
+  if (site && fn) {
+    snprintf(
+      reason,
+      sizeof reason,
+      "panicked at %s:\nallocation budget exceeded in '%s': %lld bytes live (limit %lld bytes) at %s (%s)\n",
+      site,
+      over->name,
+      (long long)over->current,
+      (long long)over->limit,
+      fn,
+      site
+    );
+  } else if (site) {
+    snprintf(
+      reason,
+      sizeof reason,
+      "panicked at %s:\nallocation budget exceeded in '%s': %lld bytes live (limit %lld bytes)\n",
+      site,
+      over->name,
+      (long long)over->current,
+      (long long)over->limit
+    );
+  } else {
+    snprintf(
+      reason,
+      sizeof reason,
+      "allocation budget exceeded in '%s': %lld bytes live (limit %lld bytes)\n",
+      over->name,
+      (long long)over->current,
+      (long long)over->limit
+    );
+  }
+  fsh_in_alloc_budget_panic = 1;
+  fsh_alloc_budget_now = NULL;
+  fsh_rt_panic(reason);
+}
+
+static void fsh_alloc_budget_uncharge(int64_t size) {
+  for (fsh_alloc_budget *b = fsh_alloc_budget_now; b; b = b->parent) {
+    if (b->current > size) b->current -= size;
+    else b->current = 0;
+  }
+}
+
 #ifdef FSH_LEAK_SITES
 // A block's site: the innermost of the program's own frames, so a block std makes is charged to
 // the program's call into std, and <runtime> when there is none.

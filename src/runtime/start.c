@@ -406,3 +406,18 @@ __attribute__((destructor)) static void fsh_stats_report(void) {
   fprintf(stderr, "fish: tasks spawned %lld\n", (long long)(tasks > 0 ? tasks : 0));
   fprintf(stderr, "fish: worker threads %lld\n", (long long)fsh_workers);
 }
+
+__attribute__((destructor)) static void fsh_ab_report(void) {
+  if (!fsh_ab_report_on) return;
+  pthread_mutex_lock(&fsh_ab_report_lock);
+  for (int64_t i = 0; i < fsh_ab_peak_count; i++) {
+    fprintf(
+      stderr,
+      "fish: budget %s peak %lld / %lld bytes\n",
+      fsh_ab_peaks[i].name,
+      (long long)fsh_ab_peaks[i].peak,
+      (long long)fsh_ab_peaks[i].limit
+    );
+  }
+  pthread_mutex_unlock(&fsh_ab_report_lock);
+}
