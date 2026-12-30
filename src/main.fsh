@@ -10854,6 +10854,29 @@ async function main(): Promise<void> {
     console.log(`fishc ${VERSION}`);
     process.exit(0);
   }
+  if (own.length === 1 && own[0]! === "--runtime-hash") {
+    let hash = createHash("sha256");
+    for (const part of [
+      NATIVE,
+      TLS_NATIVE,
+      ZLIB_NATIVE,
+      BROTLI_NATIVE,
+      ZSTD_NATIVE,
+      PIXELS_NATIVE,
+      IMAGE_NATIVE,
+      WASM_NATIVE,
+      SQLITE_NATIVE,
+      UNICODE_NATIVE,
+      ZONES_NATIVE,
+      JS_NATIVE,
+      MATH_RUNTIME.join("\0"),
+    ]) {
+      hash.update(part);
+      hash.update("\0");
+    }
+    console.log(hash.digest("hex"));
+    process.exit(0);
+  }
   if (
     own.length > 0 &&
     (own[0]! === "help" || own.some((a) => a === "--help" || a === "-h"))

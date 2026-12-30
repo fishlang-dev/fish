@@ -2,13 +2,15 @@
 // everything the build reads, so a run with an unchanged fishc reruns binaries instead of building
 // them. Case programs are written to a fresh temporary directory every run, which the compiler's
 // own caches key by, so without this every run rebuilds all of them.
+import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { binaryName, type Outcome, type Program } from "./harness.fsh";
+import { binaryName, directive, environment, type Outcome, type Program } from "./harness.fsh";
 
 const FORMAT = "1";
+const IR_FORMAT = "1";
 const DAY_MS = 86400000.0;
 const TIMINGS_FILE = "timings.json";
 const TIMINGS_VERSION: i64 = 1;
@@ -24,6 +26,22 @@ type StoredTimings = { version: i64; times: ProgramTime[] };
 
 // A parsed `--shard <i>/<n>` specification, 1-based `index` from 1 to `count`.
 export type Shard = { index: usize; count: usize };
+
+// What an IR-keyed kept build holds in `meta.json`, reused across fishc rebuilds when the
+// emitted LLVM IR, runtime hash, build flags, target and run inputs all match.
+export type KeptIr = {
+  irHash: string;
+  runtimeHash: string;
+  buildFlags: string[];
+  target: string;
+  runInputs: string;
+  buildStderr: string;
+  stdout: string;
+  stderr: string;
+  exitCode: i64;
+  signal: string;
+  binaryPath: string;
+};
 
 export function cacheRoot(): string {
   const given = process.env.FISH_CACHE_DIR ?? "";
@@ -60,7 +78,7 @@ export function generation(fishc: string, clang: string): string throws IoError 
   // keeps one generation per build until then.
   const now = Date.now() as f64;
   for (const name of readdirSync(root)) {
-    if (name === TIMINGS_FILE || name.startsWith(`${TIMINGS_FILE}.`)) continue;
+    if (name === TIMINGS_FILE || name.startsWith(`${TIMINGS_FILE}.`) || name === "ir") continue;
     const other = join(root, name);
     if (other === dir) continue;
     const used = statSync(join(other, "used"), { throwIfNoEntry: false });
@@ -133,12 +151,17 @@ export function keptBuild(entry: string): Outcome | undefined {
   }
 }
 
+function uniqueStaging(entry: string): string {
+  const rand = Math.floor(Math.random() * 1000000000.0) as i64;
+  return `${entry}.${process.pid}.${rand}`;
+}
+
 // Keeps a finished build in `entry`, with the binary at `out` when it made one, giving where the
 // binary now is (`out` when nothing was kept). Written aside and renamed into place, so a runner
 // reading it never sees half of it; another runner keeping the same build first wins.
 export function keep(entry: string, built: Ref<Outcome>, out: string, p: Ref<Program>): string {
   if (built.timedOut || built.signal !== "") return out;
-  const staging = `${entry}.${process.pid}`;
+  const staging = uniqueStaging(entry);
   try {
     mkdirSync(staging, { recursive: true });
     const made = out !== "" && built.exitCode === 0 && existsSync(out);
@@ -295,4 +318,166 @@ export function shardOf(names: Ref<string[]>, index: usize, count: usize, times:
   let out: string[] = [];
   for (const i of shardIndices(names, index, count, times)) out.push(names[i]!.clone());
   return out;
+}
+
+// SHA-256 hex digest of `text`.
+export function contentHash(text: string): string {
+  return sha(text);
+}
+
+// Where IR-keyed builds are kept across fishc generations.
+export function irCacheDir(): string throws IoError {
+  const dir = join(cacheRoot(), "ir");
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+// Content hash of the C/C++ runtime sources and the Fish modules that assemble them under `root`.
+// Returns "" when `src/runtime` is absent under `root`.
+export function runtimeHash(root: string): string throws IoError {
+  const rtDir = join(root, "src", "runtime");
+  if (!existsSync(rtDir)) return "";
+  let files: string[] = [];
+  filesUnder(rtDir, "", files);
+  let hash = createHash("sha256");
+  hash.update(`${IR_FORMAT}\0`);
+  for (const f of files) {
+    hash.update(`runtime/${f}\0`);
+    hash.update(readFileSync(join(rtDir, f)));
+    hash.update("\0");
+  }
+  const extras = ["src/native.fsh", "src/js_native.fsh", "src/casemap.fsh", "src/unicode.fsh", "src/mathlib.fsh"];
+  for (const rel of extras) {
+    const full = join(root, rel);
+    if (!existsSync(full)) continue;
+    hash.update(`${rel}\0`);
+    hash.update(readFileSync(full));
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
+// Queries `fishc --runtime-hash` for the hash of the runtime embedded in that compiler binary.
+// If the binary does not support `--runtime-hash` (for example an older fishc), falls back to
+// hashing the compiler binary itself so an older compiler never poisons a newer compiler's cache.
+export function compilerRuntimeHash(fishc: string): string {
+  const res = spawnSync(fishc, ["--runtime-hash"], { env: environment("NO_COLOR") });
+  if (res.error === null && (res.status ?? -1) === 0) {
+    const out = new TextDecoder().decode(res.stdout).trim();
+    if (/^[0-9a-f]{64}$/.test(out)) return out;
+  }
+  try {
+    const path = located(fishc);
+    let hash = createHash("sha256");
+    hash.update(readFileSync(path));
+    return `bin:${hash.digest("hex")}`;
+  } catch (_e) {
+    return "";
+  }
+}
+
+// What affects a program's build/run beyond its emitted IR: stdin, args, env, allocs, abort mode,
+// and any nearest fish.toml manifest for non-case programs.
+export function runInputsOf(p: Ref<Program>): string {
+  let manifest = "";
+  if (!p.name.includes(" > ")) {
+    const path = manifestAbove(dirname(p.file));
+    if (path !== "") {
+      try {
+        manifest = readFileSync(path, "utf8");
+      } catch (_e) {}
+    }
+  }
+  const parts: string[] = [
+    `stdin:${directive(p.src, "stdin").join("\0")}`,
+    `args:${directive(p.src, "args").join("\0")}`,
+    `env:${directive(p.src, "env").join("\0")}`,
+    `allocs:${directive(p.src, "allocs").join("\0")}`,
+    `abort:${p.src.includes("// mode: abort") ? "1" : "0"}`,
+    `manifest:${manifest === "" ? "" : sha(manifest)}`,
+  ];
+  return parts.join("\n");
+}
+
+// Key for an IR-reused golden build: emitted LLVM IR, runtime hash, build flags, target and run inputs.
+export function irKey(ir: string, rtHash: string, flags: Ref<string[]>, target: string, runInputs: string): string {
+  let hash = createHash("sha256");
+  hash.update(`${IR_FORMAT}\0${rtHash}\0${target}\0${flags.join("\0")}\0${runInputs}\0`);
+  hash.update(ir);
+  return hash.digest("hex").slice(0, 32);
+}
+
+function sameFlags(a: Ref<string[]>, b: Ref<string[]>): boolean {
+  if (a.length !== b.length) return false;
+  for (let i: usize = 0; i < a.length; i++) if (a[i]! !== b[i]!) return false;
+  return true;
+}
+
+// Looks up a kept IR-keyed build in `entry`, verifying all key components match.
+export function keptIr(
+  entry: string,
+  irHash: string,
+  rtHash: string,
+  flags: Ref<string[]>,
+  target: string,
+  runInputs: string,
+): KeptIr | undefined {
+  try {
+    const k = JSON.parse<KeptIr>(readFileSync(join(entry, "meta.json"), "utf8"));
+    if (k.irHash !== irHash) return undefined;
+    if (k.runtimeHash !== rtHash) return undefined;
+    if (k.target !== target) return undefined;
+    if (k.runInputs !== runInputs) return undefined;
+    if (!sameFlags(k.buildFlags, flags)) return undefined;
+    return k;
+  } catch (_e) {
+    return undefined;
+  }
+}
+
+// Atomically stores an IR-keyed build result (and its binary when present) into `entry`.
+export function keepIr(
+  entry: string,
+  irHash: string,
+  rtHash: string,
+  flags: Ref<string[]>,
+  target: string,
+  runInputs: string,
+  buildStderr: string,
+  run: Ref<Outcome>,
+  binary: string,
+  p: Ref<Program>,
+): boolean {
+  if (run.timedOut) return false;
+  const staging = uniqueStaging(entry);
+  try {
+    mkdirSync(staging, { recursive: true });
+    let keptPath = "";
+    if (binary !== "" && existsSync(binary)) {
+      const name = binaryName(p.name);
+      copyFileSync(binary, join(staging, name));
+      keptPath = join(entry, name);
+    }
+    const kept: KeptIr = {
+      irHash,
+      runtimeHash: rtHash,
+      buildFlags: flags.clone(),
+      target,
+      runInputs,
+      buildStderr,
+      stdout: run.stdout,
+      stderr: run.stderr,
+      exitCode: run.exitCode,
+      signal: run.signal,
+      binaryPath: keptPath,
+    };
+    writeFileSync(join(staging, "meta.json"), JSON.stringify(kept));
+    renameSync(staging, entry);
+    return true;
+  } catch (_e) {
+    try {
+      rmSync(staging, { recursive: true, force: true });
+    } catch (_e2) {}
+    return false;
+  }
 }
