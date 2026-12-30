@@ -7849,18 +7849,21 @@ export class Typing {
       const returns = this.replaced(r.returns, swap);
       const throws =
         r.throws !== undefined ? this.replaced(r.throws, swap) : undefined;
+      const expanded = this.expandFunctionRest(r.names, params, r.rest === true);
       if (
-        !params.some((p, i) => p !== r.params[i as usize]) &&
+        expanded.params.length === r.params.length &&
+        !expanded.params.some((p, i) => p !== r.params[i as usize]) &&
+        expanded.rest === (r.rest === true) &&
         returns === r.returns &&
         throws === r.throws
       )
         return t;
       const made = this.functionType(
-        r.names,
-        params,
+        expanded.names,
+        expanded.params,
         returns,
         throws,
-        r.rest === true,
+        expanded.rest,
         r.construct === true,
       );
       // A generic one stays generic, the types around it it was written among replaced too.
@@ -8129,6 +8132,40 @@ export class Typing {
   // follows the order types are made in, so it is never part of what is emitted.
   keyId(t: Type): string {
     return typeof t === "string" ? t : `#${this.keyNumbers.get(t)!}`;
+  }
+
+  // Expands a function type's tuple-typed rest parameter into its positional parameters,
+  // preserving any trailing array rest element on the tuple.
+  expandFunctionRest(
+    this: Mut<this>,
+    names: Ref<string[]>,
+    params: Type[],
+    rest: boolean,
+  ): { names: string[]; params: Type[]; rest: boolean } {
+    if (!rest || params.length === 0)
+      return { names: names.slice(), params, rest };
+    const last = params[params.length - 1]!;
+    const lowered = this.lower(last);
+    if (!this.isTuple(lowered)) return { names: names.slice(), params, rest };
+    const tuple = lowered as ObjectType;
+    if (this.tailOf(tuple).length > 0)
+      return { names: names.slice(), params, rest };
+    const tr = this.rec(tuple);
+    let outNames: string[] = names.slice(0, -1);
+    let outParams: Type[] = params.slice(0, -1);
+    const baseName = names[names.length - 1]!;
+    const elems = this.elementsOf(tuple);
+    const req = tr.required ?? elems.length;
+    for (let i: usize = 0; i < elems.length; i++) {
+      outNames.push(i >= req ? `${baseName}${i}?` : `${baseName}${i}`);
+      outParams.push(elems[i]!);
+    }
+    if (tr.rest !== undefined) {
+      outNames.push(baseName);
+      outParams.push(this.arrayType(tr.rest));
+      return { names: outNames, params: outParams, rest: true };
+    }
+    return { names: outNames, params: outParams, rest: false };
   }
 
   // `[A, B]`: laid out as an object of fields `0` and `1`, but a type of its own.

@@ -2468,6 +2468,16 @@ export class Builtins<C extends Context> {
     const t = this.ctx.value(source);
     this.ctx.exprsState.once.add(source.id);
     const held = this.expecting().heldBy(t)!;
+    const r = recOf(this.typing(), held);
+    if (r?.kind === "param" && (r.concrete === undefined || r.within === true)) {
+      throw catalogued(
+        "E0114",
+        "typefns.typeParamNotYet",
+        ["tuple spread", r.name],
+        source.start,
+        source.end,
+      );
+    }
     return this.typing().isTuple(held) &&
       this.typing().rec(held as ObjectType).match !== true
       ? (held as ObjectType)
