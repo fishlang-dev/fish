@@ -519,6 +519,7 @@ type __httpClientDraft = {
   signal: AbortSignal | null;
   ended: boolean;
   destroyed: boolean;
+  settled: __httpClientOutcome | null;
   onResponse: ResponseCallback[];
   onError: ((err: Error) => void)[];
 };
@@ -526,7 +527,7 @@ type __httpClientDraft = {
 type __httpClientState = shared<{
   draft: Lock<__httpClientDraft>;
   stopper: AbortController;
-  outcome: Channel<__httpClientOutcome>;
+  outcome: Channel<boolean>;
 }>;
 
 // An outgoing HTTP client request backed by fetch. Buffers writes until end() dispatches the
@@ -626,12 +627,35 @@ export class ClientRequest {
     this.destroy();
   }
 
-  // Destroys the request and aborts any in-flight fetch.
+  // Destroys the request and aborts any in-flight fetch. If end() has not yet dispatched,
+  // settles immediately with AbortError so awaiting response() or end() never hangs.
   destroy(): void {
-    this.#state.draft.update((d) => {
+    const preEnd = this.#state.draft.update((d): {
+      settledNow: boolean;
+      errCallbacks: ((err: Error) => void)[];
+    } => {
       d.destroyed = true;
+      if (!d.ended && d.settled === null) {
+        d.ended = true;
+        d.settled = {
+          response: null,
+          aborted: true,
+          message: "request aborted",
+        };
+        let out: ((err: Error) => void)[] = [];
+        for (let i: usize = 0; i < d.onError.length; i++)
+          out.push(d.onError[i].clone());
+        d.onError = [];
+        d.onResponse = [];
+        return { settledNow: true, errCallbacks: out };
+      }
+      return { settledNow: false, errCallbacks: [] };
     });
     this.#state.stopper.abort();
+    if (preEnd.settledNow) {
+      for (const cb of preEnd.errCallbacks) cb(new Error("request aborted"));
+      this.#state.outcome.close();
+    }
   }
 
   // Registers a callback invoked when the response headers arrive.
@@ -650,7 +674,10 @@ export class ClientRequest {
 
   // Awaits the IncomingMessage once end() has been called and the server responds.
   async response(): Promise<IncomingMessage> throws IoError | AbortError {
-    const got = await this.#state.outcome.receive();
+    const _done = await this.#state.outcome.receive();
+    const got = this.#state.draft.update((d): __httpClientOutcome | null =>
+      d.settled !== null ? d.settled!.clone() : null,
+    );
     if (got === null) throw new AbortError();
     if (got.response !== null) return got.response!;
     if (got.aborted) throw new AbortError();
@@ -711,35 +738,43 @@ async function __httpSend(
     const res = await fetch(snap.url, init);
     const msg = __httpIncomingFromResponse(res);
     const callbacks = state.draft.update((d): ResponseCallback[] => {
+      if (d.settled === null) {
+        d.settled = {
+          response: msg.clone(),
+          aborted: false,
+          message: "",
+        };
+      }
       let out: ResponseCallback[] = [];
       for (let i: usize = 0; i < d.onResponse.length; i++)
         out.push(d.onResponse[i].clone());
       d.onResponse = [];
+      d.onError = [];
       return out;
     });
     for (const cb of callbacks) cb(msg.clone());
-    await state.outcome.send({
-      response: msg.clone(),
-      aborted: false,
-      message: "",
-    });
+    state.outcome.close();
     return msg;
   } catch (e) {
     const aborted = e instanceof AbortError;
     const message = e.message.clone();
     const errCallbacks = state.draft.update((d): ((err: Error) => void)[] => {
+      if (d.settled === null) {
+        d.settled = {
+          response: null,
+          aborted: aborted,
+          message: message.clone(),
+        };
+      }
       let out: ((err: Error) => void)[] = [];
       for (let i: usize = 0; i < d.onError.length; i++)
         out.push(d.onError[i].clone());
       d.onError = [];
+      d.onResponse = [];
       return out;
     });
     for (const cb of errCallbacks) cb(new Error(message.clone()));
-    await state.outcome.send({
-      response: null,
-      aborted: aborted,
-      message: message.clone(),
-    });
+    state.outcome.close();
     if (aborted) throw new AbortError();
     throw new IoError(message);
   }
@@ -749,7 +784,7 @@ function __httpBuildUrl(options: Ref<RequestOptions>): string {
   let protocol = options.protocol ?? "http:";
   if (!protocol.endsWith(":")) protocol = protocol + ":";
   let authority = "";
-  if (options.hostname !== null) {
+  if (options.hostname !== null && options.hostname!.length > 0) {
     const host = options.hostname!;
     authority =
       host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host;
@@ -758,7 +793,7 @@ function __httpBuildUrl(options: Ref<RequestOptions>): string {
       authority =
         authority + ":" + (typeof p === "string" ? p : String(p));
     }
-  } else if (options.host !== null) {
+  } else if (options.host !== null && options.host!.length > 0) {
     authority = options.host!;
     if (options.port !== null && !authority.includes(":")) {
       const p = options.port!;
@@ -817,8 +852,20 @@ export function request(
     for (const [k, v] of Object.entries(opts.headers!)) {
       validateHeaderName(k.clone());
       validateHeaderValue(k.clone(), v.clone());
-      names.push(k.clone());
-      values.push([v.clone()]);
+      const lower = k.toLowerCase();
+      let replaced = false;
+      for (let i: usize = 0; i < names.length; i++) {
+        if (names[i].toLowerCase() === lower) {
+          names[i] = k.clone();
+          values[i] = [v.clone()];
+          replaced = true;
+          break;
+        }
+      }
+      if (!replaced) {
+        names.push(k.clone());
+        values.push([v.clone()]);
+      }
     }
   }
 
@@ -842,11 +889,12 @@ export function request(
       signal: opts.signal,
       ended: false,
       destroyed: false,
+      settled: null,
       onResponse: callbacks,
       onError: [],
     }),
     stopper: new AbortController(),
-    outcome: new Channel<__httpClientOutcome>(1),
+    outcome: new Channel<boolean>(1),
   });
   return new ClientRequest(state);
 }

@@ -137,6 +137,8 @@ test("validateHeaderValue accepts valid values and rejects CRLF, NUL, and contro
     "foo\x0bbar",
     "foo\x1fbar",
     "foo\x7fbar",
+    "caf\u0100",
+    "hello \u2603",
   ]) {
     let threwTypeError = false;
     try {
@@ -189,6 +191,21 @@ test("request() and ClientRequest.setHeader() validate headers synchronously", (
     setHeaderRejected = e instanceof TypeError;
   }
   assert(setHeaderRejected, "setHeader() should reject CRLF in header value");
+
+  // Case-insensitive header deduplication in request() options
+  let dedupHeaders: Record<string, string> = {};
+  dedupHeaders["X-Dup"] = "first";
+  dedupHeaders["x-dup"] = "second";
+  try {
+    const dedupReq = request("http://127.0.0.1:1/", { headers: dedupHeaders });
+    same(
+      dedupReq.getHeader("X-DUP") ?? "",
+      "second",
+      "case-differing headers deduplicated in request() options",
+    );
+  } catch (e) {
+    panic("unexpected error in dedup test: " + e.message);
+  }
 });
 
 async function readChunksText(res: IncomingMessage): Promise<string> {
@@ -336,6 +353,44 @@ test(
         timedOut = e instanceof AbortError;
       }
       assert(timedOut, "expected AbortError on timeout");
+
+      // 7. Repeated end() and response() calls do not deadlock
+      const r7a = await req5.end();
+      const r7b = await req5.response();
+      const r7c = await req5.response();
+      same(String(r7a.statusCode), "201", "second end() returns settled status");
+      same(String(r7b.statusCode), "201", "first response() returns settled status");
+      same(String(r7c.statusCode), "201", "second response() returns settled status");
+
+      // 8. abort()/destroy() before end() settles immediately with AbortError and fires onError
+      const abortedReq = request("http://127.0.0.1:1/never");
+      const errSeen = shared({ msg: new Lock<string[]>([]) });
+      const errWriter = errSeen.clone();
+      abortedReq.onError(move (err) => {
+        const m = err.message.clone();
+        errWriter.msg.update((s) => {
+          s.push(m.clone());
+        });
+      });
+      abortedReq.abort();
+      let preEndAborted1 = false;
+      try {
+        const _x = await abortedReq.end();
+      } catch (e) {
+        preEndAborted1 = e instanceof AbortError;
+      }
+      assert(preEndAborted1, "end() after abort() throws AbortError without hanging");
+      let preEndAborted2 = false;
+      try {
+        const _y = await abortedReq.response();
+      } catch (e) {
+        preEndAborted2 = e instanceof AbortError;
+      }
+      assert(preEndAborted2, "response() after abort() throws AbortError without hanging");
+      const errMsg = errSeen.msg.update((s): string =>
+        s.length > 0 ? s[0].clone() : "",
+      );
+      assert(errMsg.length > 0, "onError fired when destroy()/abort() called before end()");
     } catch (e) {
       failure = e.message;
     }
