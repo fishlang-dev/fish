@@ -320,10 +320,12 @@ export const COMMANDS: Command[] = [
   },
   {
     name: "schema",
-    summary: "write the JSON Schema of a type, or Fish types from one",
+    summary:
+      "write the JSON Schema of a type, Fish types from one, or a .proto file from gRPC services",
     usage: [
       "fishc schema <file.fsh> <TypeName> [--pretty] [-o <out>]",
       "fishc schema import <file.json> [-o <out.fsh>] [--name <TypeName>]",
+      "fishc schema proto <file.fsh> [-o <out.proto>] [--package <pkg>] [--previous <old.proto>]",
     ],
   },
   {

@@ -436,6 +436,7 @@ import {
 import { replaysOf, testFile, type Replay } from "./tracetest.fsh";
 import { stubsSource } from "./apistubs.fsh";
 import { schemaImportSource } from "./schemaimport.fsh";
+import { protoSchemaFromFile } from "./proto.fsh";
 import { parseYaml } from "./yaml.fsh";
 import {
   infoOf,
@@ -9006,6 +9007,75 @@ function traceToTest(
   return process.exit(0);
 }
 
+// `fishc schema proto`: a proto3 file from a Fish gRPC service's types, keeping field numbers
+// stable when an existing `.proto` file is already at `out` or given via `--previous`.
+function schemaProto(
+  file: string,
+  out: string | undefined,
+  packageName: string | undefined,
+  previousPath: string | undefined,
+): never {
+  if (!file.endsWith(".fsh"))
+    fail(`fishc schema proto: '${file}' isn't a .fsh file`);
+  if (!existsSync(file)) fail(`fishc schema proto: '${file}' doesn't exist`);
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+  } catch (e) {
+    fail(
+      `fishc schema proto: can't read '${file}': ${(e as { message: string }).message}`,
+    );
+  }
+  let previous: string | undefined = undefined;
+  if (previousPath !== undefined) {
+    if (!existsSync(previousPath))
+      fail(`fishc schema proto: '${previousPath}' doesn't exist`);
+    try {
+      previous = readFileSync(previousPath, "utf8");
+    } catch (e) {
+      fail(
+        `fishc schema proto: can't read '${previousPath}': ${(e as { message: string }).message}`,
+      );
+    }
+  } else if (out !== undefined && existsSync(out!)) {
+    try {
+      previous = readFileSync(out!, "utf8");
+    } catch (e) {
+      fail(
+        `fishc schema proto: can't read existing '${out!}': ${(e as { message: string }).message}`,
+      );
+    }
+  }
+  const made = protoSchemaFromFile(
+    file,
+    src,
+    (p: string): string | undefined => {
+      if (!existsSync(p)) return undefined;
+      try {
+        return readFileSync(p, "utf8");
+      } catch {
+        return undefined;
+      }
+    },
+    { packageName, previous },
+  );
+  if ("problem" in made) {
+    console.error(`fishc schema proto: '${file}' ${made.problem}`);
+    return process.exit(1);
+  }
+  if (out === undefined) process.stdout.write(made.proto);
+  else {
+    try {
+      writeFileSync(out!, made.proto);
+    } catch (e) {
+      fail(
+        `fishc schema proto: can't write '${out!}': ${(e as { message: string }).message}`,
+      );
+    }
+  }
+  return process.exit(0);
+}
+
 // `fishc schema import`: Fish types for the JSON Schema at `file`, printed or written to `out`.
 function schemaImport(
   file: string,
@@ -10790,6 +10860,7 @@ async function main(): Promise<void> {
           "show-output": { type: "boolean" },
           flag: { type: "string", multiple: true },
           package: { type: "string", short: "p" },
+          previous: { type: "string" },
           template: { type: "string" },
           learn: { type: "boolean" },
           os: { type: "string" },
@@ -11037,7 +11108,9 @@ async function main(): Promise<void> {
   }
   throughWorkspace(
     command,
-    values.package,
+    command === "schema" && positionals.length > 1 && positionals[1] === "proto"
+      ? undefined
+      : values.package,
     command === "fmt"
       ? positionals.length > 1
       : (command === "build" || command === "check") && file !== undefined,
@@ -11492,6 +11565,18 @@ async function main(): Promise<void> {
     )
       fail(usageOf("trace-to-test"));
     traceToTest(named!, values.app ?? "src/main.fsh:app", values.out);
+  }
+  if (
+    command === "schema" &&
+    positionals.length > 1 &&
+    positionals[1] === "proto"
+  ) {
+    if (
+      positionals.length !== 3 ||
+      flags.some((k) => k !== "panic" && k !== "out" && k !== "previous")
+    )
+      fail(usageOf("schema"));
+    schemaProto(positionals[2]!, values.out, values.package, values.previous);
   }
   if (
     command === "schema" &&
