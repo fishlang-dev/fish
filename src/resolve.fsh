@@ -2669,6 +2669,179 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     return c;
   }
 
+  private unwrapParam(this: Ref<this>, t: Type): Type {
+    let s = t;
+    while (
+      typeof s !== "string" &&
+      this.host.tables.typing.kindOf(s) === "param"
+    ) {
+      const held = this.host.tables.typing.rec(s as ParamType).concrete;
+      if (held === undefined) break;
+      s = held;
+    }
+    return s;
+  }
+
+  private isEmptyObject(this: Ref<this>, t: Type): boolean {
+    const r = this.recOf(t);
+    return r?.kind === "object" && r.tuple !== true && r.fields.length === 0;
+  }
+
+  private isPrimAtom(this: Ref<this>, t: Type): boolean {
+    const s = this.unwrapParam(t);
+    if (typeof s === "string") return true;
+    return this.host.tables.typing.kindOf(s) === "literal";
+  }
+
+  private isPrimOnly(this: Ref<this>, t: Type): boolean {
+    const s = this.unwrapParam(t);
+    if (this.isPrimAtom(s)) return true;
+    const r = this.recOf(s);
+    if (r?.kind === "brand" || r?.kind === "pattern") return true;
+    if (r?.kind === "union")
+      return r.members.every((m) => this.isPrimOnly(m));
+    return false;
+  }
+
+  private hasPrimSide(this: Ref<this>, t: Type): boolean {
+    const s = this.unwrapParam(t);
+    if (this.isPrimAtom(s)) return true;
+    const r = this.recOf(s);
+    if (r?.kind === "union")
+      return r.members.some((m) => this.hasPrimSide(m));
+    return false;
+  }
+
+  private primSideOk(this: Ref<this>, t: Type): boolean {
+    const s = this.unwrapParam(t);
+    if (this.isPrimAtom(s)) return true;
+    if (this.isEmptyObject(s) || this.host.tables.typing.isUnknown(s))
+      return true;
+    const r = this.recOf(s);
+    return r?.kind === "brand" || r?.kind === "pattern" || r?.kind === "union";
+  }
+
+  private intersectPrimAtom(this: Mut<this>, a: Type, b: Type): Type {
+    if (a === "never" || b === "never") return "never";
+    if (this.host.tables.typing.isUnknown(a)) return b;
+    if (this.host.tables.typing.isUnknown(b)) return a;
+    if (a === b) return a;
+    if (this.isEmptyObject(a)) {
+      if (this.isEmptyObject(b)) return a;
+      return b === "null" || b === "void" ? "never" : b;
+    }
+    if (this.isEmptyObject(b))
+      return a === "null" || a === "void" ? "never" : a;
+    if (typeof a === "string" && typeof b === "string") return "never";
+    const ra = this.recOf(a);
+    const rb = this.recOf(b);
+    if (ra?.kind === "literal" && typeof b === "string")
+      return this.host.tables.typing.baseOf(a as LiteralType) === b
+        ? a
+        : "never";
+    if (rb?.kind === "literal" && typeof a === "string")
+      return this.host.tables.typing.baseOf(b as LiteralType) === a
+        ? b
+        : "never";
+    if (ra?.kind === "literal" && rb?.kind === "literal") return "never";
+    if (ra?.kind === "pattern") {
+      if (b === "string") return a;
+      if (rb?.kind === "literal")
+        return this.host.tables.typing.fits(b, a) ? b : "never";
+      return "never";
+    }
+    if (rb?.kind === "pattern") {
+      if (a === "string") return b;
+      if (ra?.kind === "literal")
+        return this.host.tables.typing.fits(a, b) ? a : "never";
+      return "never";
+    }
+    if (ra?.kind === "brand") {
+      if (typeof b === "string") return ra.base === b ? a : "never";
+      if (rb?.kind === "literal")
+        return this.host.tables.typing.fits(b, a) ? b : "never";
+      if (rb?.kind === "brand") {
+        if (this.host.tables.typing.fits(a, b)) return a;
+        if (this.host.tables.typing.fits(b, a)) return b;
+      }
+      return "never";
+    }
+    if (rb?.kind === "brand") {
+      if (typeof a === "string") return rb.base === a ? b : "never";
+      if (ra?.kind === "literal")
+        return this.host.tables.typing.fits(a, b) ? a : "never";
+      return "never";
+    }
+    return "never";
+  }
+
+  private intersectPrim(this: Mut<this>, a: Type, b: Type): Type {
+    const left = this.unwrapParam(a);
+    const right = this.unwrapParam(b);
+    if (left === "never" || right === "never") return "never";
+    const lr = this.recOf(left);
+    if (lr?.kind === "union") {
+      let members: Type[] = [];
+      for (const m of lr.members) members.push(this.intersectPrim(m, right));
+      return this.host.tables.typing.unionType(members);
+    }
+    const rr = this.recOf(right);
+    if (rr?.kind === "union") {
+      let members: Type[] = [];
+      for (const m of rr.members) members.push(this.intersectPrim(left, m));
+      return this.host.tables.typing.unionType(members);
+    }
+    return this.intersectPrimAtom(left, right);
+  }
+
+  // `string & K`, `string & {}`, and other intersections narrowing a primitive by another side.
+  // Returns undefined when the intersection belongs to object/interface merging or a refusal.
+  /** @throws {CompileError} */
+  private primitiveIntersection(
+    this: Mut<this>,
+    nodes: Ref<TypeNode[]>,
+    sides: Ref<Type[]>,
+  ): Type | undefined {
+    let hasPrim = false;
+    let hasUnitOrUnknown = false;
+    let brandOrPattern: usize = 0;
+    let mixedCount: usize = 0;
+    let hasPrimOnly = false;
+    for (const s of sides) {
+      if (!this.primSideOk(s)) return undefined;
+      if (this.hasPrimSide(s)) hasPrim = true;
+      const isUnit =
+        this.isEmptyObject(s) || this.host.tables.typing.isUnknown(s);
+      if (isUnit) hasUnitOrUnknown = true;
+      const k = this.kindOf(s);
+      if (k === "brand" || k === "pattern") brandOrPattern++;
+      const primOnly = this.isPrimOnly(s);
+      if (primOnly) hasPrimOnly = true;
+      else if (!isUnit) mixedCount++;
+    }
+    if (!hasPrim && !(brandOrPattern === 1 && hasUnitOrUnknown))
+      return undefined;
+    if (mixedCount > 1 && !hasPrimOnly) return undefined;
+    for (let i: usize = 0; i < sides.length; i++) {
+      if (openParam(this.host.tables.typing, sides[i]!, true) !== undefined)
+        standIn(
+          this.host.tables.typing,
+          [sides[i]!],
+          "an intersection",
+          spanOf(nodes[i]!),
+          true,
+          false,
+        );
+    }
+    let ordered: Type[] = [];
+    for (const s of sides) if (this.isPrimOnly(s)) ordered.push(s);
+    for (const s of sides) if (!this.isPrimOnly(s)) ordered.push(s);
+    let acc = ordered[0]!;
+    for (let i: usize = 1; i < ordered.length; i++)
+      acc = this.intersectPrim(acc, ordered[i]!);
+    return acc;
+  }
+
   /** @throws {CompileError} */
   private intersection(this: Mut<this>, nodes: Ref<TypeNode[]>): Type {
     let resolved: Type[] = [];
@@ -2698,18 +2871,27 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (branded !== undefined) return branded;
     const owner = this.classSide(nodes, resolved);
     if (owner !== undefined) return owner;
-    let sides: Type[] = [];
+    let unwrapped: Type[] = [];
     for (let i: usize = 0; i < nodes.length; i++) {
       // A type parameter holding the type it stands for is that type here.
-      let s = resolved[i]!;
-      while (
-        typeof s !== "string" &&
-        this.host.tables.typing.kindOf(s) === "param"
-      ) {
-        const held = this.host.tables.typing.rec(s as ParamType).concrete;
-        if (held === undefined) break;
-        s = held;
-      }
+      const s = this.unwrapParam(resolved[i]!);
+      // One over a type parameter is computed for each instance, its type argument known.
+      if (this.kindOf(s) === "param")
+        standIn(
+          this.host.tables.typing,
+          [s],
+          "an intersection",
+          spanOf(nodes[i]!),
+          false,
+          false,
+        );
+      unwrapped.push(s);
+    }
+    const narrowed = this.primitiveIntersection(nodes, unwrapped);
+    if (narrowed !== undefined) return narrowed;
+    let sides: Type[] = [];
+    for (let i: usize = 0; i < nodes.length; i++) {
+      const s = unwrapped[i]!;
       const kind = this.kindOf(s);
       if (kind === "object" || kind === "interface") {
         sides.push(s);
@@ -2719,16 +2901,6 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         sides.push(s);
         continue;
       }
-      // One over a type parameter is computed for each instance, its type argument known.
-      if (kind === "param")
-        standIn(
-          this.host.tables.typing,
-          [s],
-          "an intersection",
-          spanOf(nodes[i]!),
-          false,
-          false,
-        );
       throw unsupported(
         kind === undefined || kind === "literal"
           ? "unsupported.intersectionsWithPrimitives"
