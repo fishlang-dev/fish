@@ -185,6 +185,16 @@ const MEMBERS = new Map<string, Row[]>([
     ],
   ],
   [
+    "https",
+    [
+      [
+        ["net"],
+        "createServer createServerAsync Server ClientRequest request get",
+      ],
+      [[], "Agent globalAgent"],
+    ],
+  ],
+  [
     "http2",
     [
       [
