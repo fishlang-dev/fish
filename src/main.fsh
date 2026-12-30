@@ -411,7 +411,12 @@ import { explain, explainAll } from "./codes.fsh";
 import { liftHelp } from "./lifts.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
 import { fishDeclarations } from "./dts.fsh";
-import { breakingChanges } from "./breaking.fsh";
+import {
+  breakingChanges,
+  diffOpenapiDocs,
+  formatOpenapiDiff,
+  openapiDiffJson,
+} from "./breaking.fsh";
 import { replaysOf, testFile, type Replay } from "./tracetest.fsh";
 import { stubsSource } from "./apistubs.fsh";
 import { schemaImportSource } from "./schemaimport.fsh";
@@ -8075,6 +8080,122 @@ function openapiFile(
   return process.exit(0);
 }
 
+// Loads an OpenAPI document from either a Fish source file (`.fsh`, extracting its checked
+// routes) or a JSON/YAML OpenAPI document file.
+function loadOpenapiInput(
+  file: string,
+): { doc: Json; warnings: string[] } | { code: i64; err: string } {
+  let raw = "";
+  try {
+    raw = readFileSync(file, "utf8");
+  } catch (e) {
+    return {
+      code: 2,
+      err: `fishc openapi diff: can't read '${file}': ${(e as { message: string }).message}`,
+    };
+  }
+  if (/\.fsh$/i.test(file)) {
+    let title = basename(file);
+    let version = "0.0.0";
+    const manifest = findManifest(dirname(resolve(file)));
+    if (manifest !== undefined) {
+      try {
+        const pkg = loadManifest(manifest!);
+        title = pkg.name;
+        version = pkg.version;
+      } catch (e) {
+        if (!(e instanceof CompileError)) {
+          return {
+            code: 1,
+            err: (e as { message: string }).message,
+          };
+        }
+        let manifestSrc = "";
+        try {
+          manifestSrc = readFileSync(manifest!, "utf8");
+        } catch (_io) {}
+        return {
+          code: 1,
+          err: painted(
+            e,
+            relative(process.cwd(), manifest!),
+            manifestSrc,
+          ),
+        };
+      }
+    }
+    try {
+      let looked: string[] = [];
+      let queries = new Queries(file, undefined, new Map<string, string>());
+      const kept = queries.checked(
+        sessionWith(false, false, true),
+        looked,
+        undefined,
+      );
+      const made = openapiOf(kept.checked.tables, title, version);
+      let warnings: string[] = [];
+      for (const l of made.left) {
+        const skipped = sourced(
+          leftOutWarning(l, false),
+          undefined,
+          kept.loaded.sources,
+        );
+        warnings.push(painted(skipped, file, raw, "warning"));
+      }
+      return { doc: JSON.parse(made.document), warnings };
+    } catch (e) {
+      if (e instanceof CompileError) {
+        return { code: 1, err: painted(e, file, raw) };
+      }
+      return { code: 1, err: (e as { message: string }).message };
+    }
+  }
+  try {
+    const doc = /\.ya?ml$/i.test(file) ? parseYaml(raw) : JSON.parse(raw);
+    return { doc, warnings: [] };
+  } catch (e) {
+    return {
+      code: 2,
+      err: `fishc openapi diff: '${file}' isn't ${/\.ya?ml$/i.test(file) ? "YAML" : "JSON"}: ${(e as { message: string }).message}`,
+    };
+  }
+}
+
+// Runs `fishc openapi diff <oldPath> <newPath> [--json]` and returns its exit code, stdout, and
+// stderr so both the CLI entry point and unit tests exercise the exact same code path.
+export function runOpenapiDiff(
+  oldPath: string,
+  newPath: string,
+  json: boolean,
+): { code: i64; out: string; err: string } {
+  const loadedOld = loadOpenapiInput(oldPath);
+  if ("err" in loadedOld) return { code: loadedOld.code, out: "", err: loadedOld.err };
+  const loadedNew = loadOpenapiInput(newPath);
+  if ("err" in loadedNew) return { code: loadedNew.code, out: "", err: loadedNew.err };
+  let warnings: string[] = [];
+  for (const w of loadedOld.warnings) warnings.push(w);
+  for (const w of loadedNew.warnings) warnings.push(w);
+  const diff = diffOpenapiDocs(loadedOld.doc, loadedNew.doc);
+  const out = json
+    ? openapiDiffJson(diff)
+    : formatOpenapiDiff(diff, oldPath, newPath);
+  return {
+    code: diff.breaking.length > 0 ? 1 : 0,
+    out,
+    err: warnings.join("\n"),
+  };
+}
+
+// `fishc openapi diff`: reports breaking and non-breaking changes between two OpenAPI documents,
+// or between a Fish program's routes and an OpenAPI document, exiting 1 when any breaking change
+// is found.
+function openapiDiff(oldPath: string, newPath: string, json: boolean): never {
+  const res = runOpenapiDiff(oldPath, newPath, json);
+  if (res.err !== "") console.error(res.err);
+  if (res.out !== "") console.log(res.out);
+  return process.exit(res.code);
+}
+
 // `fishc openapi import`: the server stubs of the OpenAPI document at `file`, YAML unless its name
 // ends in `.json`, printed or written to `out`.
 function openapiImport(file: string, out: string | undefined): never {
@@ -11142,6 +11263,18 @@ async function main(): Promise<void> {
     )
       fail(usageOf("doc"));
     process.exit(docSite(file, values.out));
+  }
+  if (
+    command === "openapi" &&
+    positionals.length > 1 &&
+    positionals[1] === "diff"
+  ) {
+    if (
+      positionals.length !== 4 ||
+      flags.some((k) => k !== "panic" && k !== "json")
+    )
+      fail(usageOf("openapi"));
+    openapiDiff(positionals[2]!, positionals[3]!, values.json === true);
   }
   if (
     command === "openapi" &&

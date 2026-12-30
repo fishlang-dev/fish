@@ -301,7 +301,7 @@ test(
       fishc(dir, ["openapi", "import", "pets.yaml", "--pretty"]),
       2,
       "",
-      "usage: fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]\n       fishc openapi import <api.yaml|api.json> [-o <out.fsh>]\n",
+      "usage: fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]\n       fishc openapi diff <old> <new> [--json]\n       fishc openapi import <api.yaml|api.json> [-o <out.fsh>]\n",
       "a flag it doesn't take",
     );
     removed(dir);
