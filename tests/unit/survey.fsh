@@ -2454,15 +2454,16 @@ test("node:fs, fs/promises and util are std, and a util member std lacks waits o
   done(dir);
 });
 
-test("node:dns/promises' lookup is std; another member waits on Node built-ins", () => {
+test("node:dns and node:dns/promises record queries are std; another member waits on Node built-ins", () => {
   const dir = project([
     [
       "a.ts",
-      'import { lookup } from "node:dns/promises";\nlookup("x", { all: true });\n',
+      'import { lookup, resolve4, resolveMx, Resolver } from "node:dns/promises";\nlookup("x", { all: true });\n',
     ],
-    ["b.ts", 'import { resolveMx } from "dns/promises";\n'],
+    ["b.ts", 'import { resolveCname, resolveTxt } from "node:dns";\n'],
+    ["c.ts", 'import { resolveNaptr } from "dns/promises";\n'],
   ]);
-  same(features(dir), '[[],["Node built-ins"]]', "the features");
+  same(features(dir), '[[],[],["Node built-ins"]]', "the features");
   done(dir);
 });
 

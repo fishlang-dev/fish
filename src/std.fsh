@@ -474,8 +474,9 @@ export const STD_MODULES: Record<string, string> = {
     readText("src/std/modules/fs.fsh") +
     FILES +
     readText("src/std/modules/fs-end.fsh"),
-  // Host names looked up on the blocking pool, as node:dns/promises' lookup. A call naming
-  // all: true is linked to lookupAll, which gives every address.
+  // Host names looked up on the blocking pool and DNS record queries over UDP with TCP fallback,
+  // as node:dns and node:dns/promises. A lookup call naming all: true is linked to lookupAll.
+  dns: readText("src/std/modules/dns.fsh"),
   "dns/promises": readText("src/std/modules/dns-promises.fsh"),
   // Whole-buffer compression and decompression over the system zlib, which links into a program
   // only when it calls these. The async forms run the sync ones on the blocking pool.
