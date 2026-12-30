@@ -2648,6 +2648,7 @@ type __routerRoutes = {
   handlers: ServeHandler[];
   prefixes: boolean[];
   groups: __routerMiddleware[][];
+  groupIds: i64[][];
   hosts: string[];
   strictSlash: boolean;
   caseSensitive: boolean;
@@ -2668,6 +2669,7 @@ type __routerList = {
   handlers: ServeHandler[];
   prefixes: boolean[];
   groups: __routerMiddleware[][];
+  groupIds: i64[][];
   hosts: string[];
   patterns: Map<string, RegExp>;
 };
@@ -2687,6 +2689,7 @@ function __routerCopy(t: Ref<__routerList>): __routerList {
     handlers: t.handlers.map((h) => h.clone()),
     prefixes: t.prefixes.clone(),
     groups: t.groups.map((g) => g.map((m) => m.clone())),
+    groupIds: t.groupIds.clone(),
     hosts: t.hosts.clone(),
     patterns: t.patterns.clone(),
   };
@@ -2945,6 +2948,7 @@ async function serve(
     cert = tls.cert;
     key = tls.key;
   }
+  let unixIno: i64[] | null = null;
   if (ready !== null) {
     listeners.push(ready);
     names.push(hostname);
@@ -2958,8 +2962,12 @@ async function serve(
     }
   } else {
     let made: TcpListener;
-    if (unix !== null) made = await TcpListener.unix(unix);
-    else {
+    if (unix !== null) {
+      made = await TcpListener.unix(unix);
+      let stat: i64[] = [0, 0];
+      if (unsafe { fsh_rt_unix_inode(cString(unix), mutPtrOf(stat[0])) } !== 0)
+        unixIno = stat;
+    } else {
       if (reusePort) __serveReusePort();
       made = await TcpListener.bind(hostname, port);
     }
@@ -2988,6 +2996,7 @@ async function serve(
   const loops = shared({ open: new Atomic(listeners.length as i64) });
   // A unix socket is the only listener, so its loop alone removes the path.
   let socket = unix;
+  let socketIno = unixIno;
   while (listeners.length > 0) {
     const listener = listeners.pop()!;
     const name = names.pop()!;
@@ -3006,12 +3015,14 @@ async function serve(
         stop.clone(),
         limits.clone(),
         socket,
+        socketIno,
         ended.clone(),
         live.clone(),
         loops.clone(),
       ),
     );
     socket = null;
+    socketIno = null;
   }
   return new HttpServer(bound, stopper, ended);
 }
@@ -3333,6 +3344,13 @@ class __ServeCounted {
 // serve's accept loop, until its stop signal, then the drain: ended closes once the last
 // connection has ended and the last requests' spans are sent.
 // With several listeners, each has a loop of its own, and the last to stop drains for them all.
+declare function fsh_rt_unix_inode(path: Ptr<u8>, out: MutPtr<i64>): i32;
+declare function fsh_rt_unix_unlink_inode(
+  path: Ptr<u8>,
+  dev: i64,
+  ino: i64,
+): void;
+
 async function __serveAccept(
   listener: TlsListener,
   boxed: ServeHandler,
@@ -3340,6 +3358,7 @@ async function __serveAccept(
   stop: AbortSignal,
   limits: __serveLimits,
   unix: string | null,
+  unixIno: i64[] | null,
   ended: Channel<boolean>,
   live: shared<{ count: Atomic<i64> }>,
   loops: shared<{ open: Atomic<i64> }>,
@@ -3376,7 +3395,11 @@ async function __serveAccept(
       }
     }
   }
-  if (unix !== null) unixUnlink(unix);
+  if (unix !== null && unixIno !== null) {
+    unsafe {
+      fsh_rt_unix_unlink_inode(cString(unix), unixIno[0], unixIno[1]);
+    }
+  }
   if (loops.open.sub(1) > 1) return;
   __serveDraining.add(1);
   // ponytail: polls until the last connection ends; a wait group would wake at once.
@@ -3970,7 +3993,10 @@ type __RouteParamNames<S> = S extends `${infer A}/${infer B}`
       ? N
       : never;
 
+const __routerNextId = new Atomic(1);
+
 class Router {
+  private id: i64;
   private table: shared<__routerTable>;
   // The innermost next, which runs the routes. Holding a Dyn also keeps a Router from being
   // cloned, since clones would share one table.
@@ -3979,9 +4005,11 @@ class Router {
   private versions: __routerVersion[];
 
   constructor(options?: RouterOptions) {
+    this.id = __routerNextId.add(1);
     // Named first: an empty array literal for a field of callables is typed 'never[]'.
     const handlers: ServeHandler[] = [];
     const groups: __routerMiddleware[][] = [];
+    const groupIds: i64[][] = [];
     const strictSlash = options !== null && options.strictSlash === true;
     const caseSensitive = options === null || options.caseSensitive !== false;
     const ends: usize[][] = [[]];
@@ -3992,6 +4020,7 @@ class Router {
       handlers: handlers,
       prefixes: [],
       groups: groups,
+      groupIds: groupIds,
       hosts: [],
       strictSlash: strictSlash,
       caseSensitive: caseSensitive,
@@ -4146,6 +4175,7 @@ class Router {
     const upper = method.toUpperCase();
     const split = (path.startsWith("/") ? path : "/" + path).split("/");
     const none: __routerMiddleware[] = [];
+    const noIds: i64[] = [];
     let given: RegExp[] = [];
     if (patterns !== undefined) given = patterns!;
     const compiled = __routerPatternsOf(split, given);
@@ -4156,6 +4186,7 @@ class Router {
       t.handlers.push(handler);
       t.prefixes.push(false);
       t.groups.push(none);
+      t.groupIds.push(noIds);
       t.hosts.push("");
       Router.index(t);
     });
@@ -4186,6 +4217,7 @@ class Router {
       handlers: t.handlers.map((h) => h.clone()),
       prefixes: t.prefixes.clone(),
       groups: t.groups.map((g) => g.map((m) => m.clone())),
+      groupIds: t.groupIds.clone(),
       hosts: t.hosts.clone(),
       patterns: t.patterns.clone(),
     }));
@@ -4193,6 +4225,11 @@ class Router {
       let group = outer.map((m) => m.clone());
       for (const m of t.groups[i]) group.push(m.clone());
       t.groups[i] = group;
+      if (outer.length > 0) {
+        let ids: i64[] = [child.id];
+        for (const id of t.groupIds[i]) ids.push(id);
+        t.groupIds[i] = ids;
+      }
     }
     return t;
   }
@@ -4226,6 +4263,7 @@ class Router {
       const method = t.methods[i].clone();
       const prefixed = t.prefixes[i];
       const group = t.groups[i].map((m) => m.clone());
+      const groupIds = t.groupIds[i].clone();
       const answers = host.length > 0 ? host.clone() : t.hosts[i].clone();
       this.table.routes.update((mine) => {
         mine.methods.push(method);
@@ -4233,6 +4271,7 @@ class Router {
         mine.handlers.push(handler);
         mine.prefixes.push(prefixed);
         mine.groups.push(group);
+        mine.groupIds.push(groupIds);
         mine.hosts.push(answers);
         Router.index(mine);
       });
@@ -4282,6 +4321,7 @@ class Router {
         own.handlers.push(before.handlers[i].clone());
         own.prefixes.push(before.prefixes[i]);
         own.groups.push(before.groups[i].map((m) => m.clone()));
+        own.groupIds.push(before.groupIds[i].clone());
         own.hosts.push(before.hosts[i].clone());
       }
       for (const [seg, re] of before.patterns)
@@ -4312,6 +4352,7 @@ class Router {
         return down;
       };
       const group = own.groups[j].map((m) => m.clone());
+      const groupIds = own.groupIds[j].clone();
       const at = Router.below(older, split).join("/");
       this.table.routes.update((mine) => {
         for (let k = 0; k < mine.paths.length; k++) {
@@ -4319,6 +4360,7 @@ class Router {
             continue;
           mine.handlers[k] = handler.clone();
           mine.groups[k] = group.map((m) => m.clone());
+          mine.groupIds[k] = groupIds.clone();
         }
       });
       return;
@@ -4350,6 +4392,7 @@ class Router {
     if (split.length > 1 && split[split.length - 1] === "") split.pop();
     const skip = split.length;
     const none: __routerMiddleware[] = [];
+    const noIds: i64[] = [];
     const handler: ServeHandler = async (req: Request) => {
       const res = await __staticResponse(
         req,
@@ -4365,6 +4408,7 @@ class Router {
       t.handlers.push(handler);
       t.prefixes.push(true);
       t.groups.push(none);
+      t.groupIds.push(noIds);
       t.hosts.push("");
       Router.index(t);
     });
@@ -4384,6 +4428,7 @@ class Router {
     if (split.length > 1 && split[split.length - 1] === "") split.pop();
     const skip = split.length;
     const none: __routerMiddleware[] = [];
+    const noIds: i64[] = [];
     // Shared, so a clone of the route, for each version or mount, doesn't copy every file.
     const held = shared({ files: files });
     const handler: ServeHandler = async (req: Request) =>
@@ -4394,6 +4439,7 @@ class Router {
       t.handlers.push(handler);
       t.prefixes.push(true);
       t.groups.push(none);
+      t.groupIds.push(noIds);
       t.hosts.push("");
       Router.index(t);
     });
@@ -4516,6 +4562,7 @@ class Router {
     let prefix = false;
     let after: usize = 0;
     let group: __routerMiddleware[] = [];
+    let groupIds: i64[] = [];
     if (found !== null) {
       const decoded = Router.decoded(found.params);
       if (decoded === null)
@@ -4525,6 +4572,7 @@ class Router {
       prefix = found.prefix;
       after = found.next;
       group = found.group;
+      groupIds = found.groupIds;
     }
     const table = this.table.clone();
     // A middleware that changed the path or method has its request routed again.
@@ -4544,16 +4592,20 @@ class Router {
         );
         return res;
       }
-      // A static route's 404 is a miss, passed on to the routes after it.
-      const res = await Router.run(
+      // A static route's 404 is a miss, passed on to subsequent routes in the same mounted group
+      // inside one middleware pass before falling through to routes outside that group.
+      const step = await Router.runPrefix(
+        table.clone(),
         handler.clone(),
         group.map((m) => m.clone()),
+        groupIds.clone(),
         params.clone(),
         again.clone(),
+        after,
         r.clone(),
       );
-      if (res.status !== 404) return res;
-      const rest = await Router.dispatch(table.clone(), r, after, 0);
+      if (!step.missed || step.res.status !== 404) return step.res;
+      const rest = await Router.dispatch(table.clone(), r, step.next, 0);
       return rest;
     };
     let chain = this.table.middleware.read((all) => all.map((m) => m.clone()));
@@ -4608,16 +4660,84 @@ class Router {
         );
         return res;
       }
-      const res = await Router.run(
+      const step = await Router.runPrefix(
+        table.clone(),
         found.handler,
         found.group,
+        found.groupIds,
         params,
         again,
+        found.next,
         req.clone(),
       );
-      if (res.status !== 404) return res;
-      from = found.next;
+      if (!step.missed || step.res.status !== 404) return step.res;
+      from = step.next;
     }
+  }
+
+  private static sameGroup(a: Ref<i64[]>, b: Ref<i64[]>): boolean {
+    if (a.length !== b.length) return false;
+    for (let i: usize = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  // Runs a static prefix route inside its mounted group's middleware once, falling through to any
+  // subsequent matching routes in the same group without re-running that middleware. Returns the
+  // response and, when the prefix chain missed out of the group, the next route index to try.
+  private static async runPrefix(
+    table: shared<__routerTable>,
+    handler: ServeHandler,
+    group: __routerMiddleware[],
+    groupIds: i64[],
+    params: string[],
+    again: __routerNext,
+    after: usize,
+    req: Request,
+  ): Promise<{ res: Response; missed: boolean; next: usize }> {
+    const fall = shared({
+      next: new Atomic(after as i64),
+      missed: new Atomic(0),
+    });
+    const state = fall.clone();
+    const routes = table.clone();
+    const ids = groupIds.clone();
+    const first = handler.clone();
+    const chained: ServeHandler = async (r: Request) => {
+      const res = await first(r.clone());
+      if (res.status !== 404) return res;
+      const have = r.path.split("/");
+      const method = r.method.clone();
+      const host = __routerHostOf(r);
+      let from = after;
+      while (true) {
+        const at = from;
+        const found = routes.routes.read((t) =>
+          Router.find(t, method, have, at, host),
+        );
+        if (found === null || !Router.sameGroup(found.groupIds, ids)) {
+          state.next.store(from as i64);
+          state.missed.store(1);
+          break;
+        }
+        const decoded = Router.decoded(found.params);
+        if (decoded === null)
+          return new Response("Bad Request\n", { status: 400 });
+        let routed = r.clone();
+        routed.params = decoded;
+        const nextRes = await found.handler(routed);
+        if (!found.prefix || nextRes.status !== 404) return nextRes;
+        from = found.next;
+      }
+      return res;
+    };
+    const res = await Router.run(chained, group, params, again, req);
+    return {
+      res: res,
+      missed: fall.missed.load() !== 0,
+      next: fall.next.load() as usize,
+    };
   }
 
   // The response of a route's handler inside the middleware of the routers mounted around it,
@@ -4756,6 +4876,7 @@ class Router {
     prefix: boolean;
     next: usize;
     group: __routerMiddleware[];
+    groupIds: i64[];
   } | null {
     const head = method === "HEAD";
     for (const i of Router.candidates(t, have)) {
@@ -4771,6 +4892,7 @@ class Router {
           prefix: t.prefixes[i],
           next: i + 1,
           group: t.groups[i].map((m) => m.clone()),
+          groupIds: t.groupIds[i].clone(),
         };
     }
     return null;

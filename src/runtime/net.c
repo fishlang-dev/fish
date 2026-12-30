@@ -1008,6 +1008,29 @@ void fsh_rt_unix_unlink(fsh_str *path) {
   fsh_rt_free(text);
 }
 
+// Records the device and inode of a Unix socket path bound by serve, skipping systemd-activated
+// descriptors so serve never unlinks a socket it did not create. Returns 1 when out holds
+// (dev, ino), or 0 otherwise.
+int32_t fsh_rt_unix_inode(const char *path, int64_t *out) {
+  if (!path || !path[0]) return 0;
+  for (int fd = 3; fd < 3 + fsh_activated_count; fd++) {
+    if (fsh_listening_path(fd, path)) return 0;
+  }
+  struct stat st;
+  if (lstat(path, &st) != 0 || !S_ISSOCK(st.st_mode)) return 0;
+  out[0] = (int64_t)st.st_dev;
+  out[1] = (int64_t)st.st_ino;
+  return 1;
+}
+
+// Removes serve's socket file once it stops listening, only when the path still resolves to the
+// socket inode (dev, ino) that this server bound there.
+void fsh_rt_unix_unlink_inode(const char *path, int64_t dev, int64_t ino) {
+  if (!path || !path[0]) return;
+  struct stat st;
+  if (lstat(path, &st) == 0 && S_ISSOCK(st.st_mode) && (int64_t)st.st_dev == dev && (int64_t)st.st_ino == ino) unlink(path);
+}
+
 // A datagram's address, as fsh_address reads it, with the failing call named; an IPv4 address
 // meant for a socket bound to IPv6 is mapped, as "::" takes IPv4 peers too.
 static int fsh_udp_address(fsh_socket *s, fsh_str *host, int64_t port, struct sockaddr_storage *at, const char *syscall, fsh_str **message) {
