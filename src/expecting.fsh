@@ -759,11 +759,7 @@ export class Expecting<C extends Context> {
           e.end,
         );
       }
-      this.retype(
-        e.operand,
-        to,
-        e.op === "+" ? negated : e.op === "-" && !negated,
-      );
+      this.retype(e.operand, to, e.op === "-" && !negated);
       return;
     }
     if (e.kind === "binary") {

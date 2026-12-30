@@ -132,6 +132,8 @@ function main() {
   console.log(topWords("hello", { top: -5 }));
   console.log(topWords("hello", { top: +3 }));
   console.log(topWords("hello", { top: 0 }));
+  console.log(topWords("hello", { top: +-1 }));
+  console.log(topWords("hello", { top: -+1 }));
 
   const negZero: { top?: number } = { top: -0 };
   console.log(1.0 / (negZero.top ?? 1.0) < 0.0);
@@ -158,7 +160,7 @@ function main() {
   );
   same(
     out,
-    "1.5\n-4.5\n3.5\n0.5\ntrue\n12\n14\n-6\n2.25\n2\n0\n-3.5\n6.5\n7\n3\n9.5\n",
+    "1.5\n-4.5\n3.5\n0.5\n-0.5\n-0.5\ntrue\n12\n14\n-6\n2.25\n2\n0\n-3.5\n6.5\n7\n3\n9.5\n",
     "fields_and_params stdout",
   );
 });
@@ -322,5 +324,38 @@ function main() {
 }
 `,
     "E0101",
+  );
+
+  expectError(
+    "unary_plus_bigint_refused",
+    `
+function main() {
+  const x = +1n;
+  console.log(x);
+}
+`,
+    "E0103",
+  );
+
+  expectError(
+    "unary_plus_string_refused",
+    `
+function main() {
+  const x = +"42";
+  console.log(x);
+}
+`,
+    "E0103",
+  );
+
+  expectError(
+    "negated_plus_i8_min_out_of_range",
+    `
+function main() {
+  const x: i8 = -+128;
+  console.log(x);
+}
+`,
+    "E0110",
   );
 });
