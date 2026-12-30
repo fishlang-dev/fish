@@ -2,10 +2,10 @@
 // from Unicode's emoji sequence files at the version the regex property tables record. The files
 // are downloaded with curl.
 //   fishc run scripts/emoji.fsh
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
 import { encodeRanges, normalize, type Ranges } from "../src/regex.fsh";
 import { UNICODE_PROPERTIES_VERSION } from "../src/uniprops.fsh";
 

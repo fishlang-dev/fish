@@ -1426,11 +1426,10 @@ export function compareC(
       ],
     ];
     for (const [what, command] of steps) {
-      const built = Bun.spawnSync(command.clone(), {
-        stdout: "inherit",
-        stderr: "inherit",
+      const built = spawnSync(command[0]!, command.slice(1), {
+        stdio: "inherit",
       });
-      if (built.exitCode !== 0) {
+      if (built.status !== 0) {
         console.error(`fishc port: ${what} didn't build`);
         return 2;
       }

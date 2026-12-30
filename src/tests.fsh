@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync } from "std:fs";
 import { availableParallelism } from "std:os";
-import type { Subprocess } from "bun";
+import { spawn, type ChildProcess } from "std:child_process";
 import { dirname, join, relative } from "std:path";
 import type { Reporter } from "./coverage.fsh";
 import {
@@ -1795,7 +1795,7 @@ function ended(running: Mut<Set<i32>>, group: i32) {
 // as it is read, its limit, when it started and when it runs past it, and whether it has.
 type Running = {
   at: usize;
-  child: Subprocess;
+  child: ChildProcess;
   group: i32;
   output: Promise<[string, string]>;
   limit: usize;
@@ -1847,12 +1847,10 @@ function started(
     image === undefined
       ? [binary, String(test.index)]
       : inContainer(image!, binary, cwd, own, limit, String(test.index));
-  const child = Bun.spawn(command, {
+  const child = spawn(command[0]!, command.slice(1), {
     cwd,
     env,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
+    stdio: ["ignore", "pipe", "pipe"],
     detached: true,
   });
   const group = child.pid as i32;

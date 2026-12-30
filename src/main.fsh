@@ -1,4 +1,4 @@
-import { spawnSync } from "std:child_process";
+import { spawn, spawnSync, which } from "std:child_process";
 import {
   closeSync,
   existsSync,
@@ -1428,7 +1428,7 @@ export function buildLibrary(
         shim !== undefined
           ? join(dir, "fish.a")
           : join(dirname(out), `lib${name}.a`);
-      if (target.ar !== "ar" && Bun.which(target.ar) === null)
+      if (target.ar !== "ar" && which(target.ar) === null)
         throw new Error(
           `fishc build: a static library for ${target.triple} is archived with llvm-ar, which isn't on PATH; install LLVM and put its bin directory on PATH, or build with --lib=shared`,
         );
@@ -3143,7 +3143,7 @@ function elf(target: Ref<Target>): boolean {
 // found on macOS; the binary shipped carries none of it.
 /** @throws {Error | IoError} */
 function splitDebug(out: string) {
-  const tool = Bun.which("llvm-objcopy") ?? Bun.which("objcopy");
+  const tool = which("llvm-objcopy") ?? which("objcopy");
   if (tool === null)
     throw new Error(
       "fishc build: a release -g build moves its debug info into a .debug file with objcopy, which isn't on PATH; install binutils or LLVM, or build without -g",
@@ -3335,24 +3335,28 @@ export async function buildAsync(
   }
   const math = await mathObjectsAsync(building);
   for (const o of math) objects.push(o);
-  const compiler = Bun.spawn(
-    [
-      ...clangArgs(
-        out,
-        release,
-        wanted,
-        objects,
-        shim,
-        copyTarget(host),
-        ["-x", "ir", "-"],
-        cc,
-      ),
-      ...runtimeLinks(made.ir, host),
-    ],
-    { stdin: new TextEncoder().encode(halves.program), stderr: "pipe" },
-  );
+  const args = [
+    ...clangArgs(
+      out,
+      release,
+      wanted,
+      objects,
+      shim,
+      copyTarget(host),
+      ["-x", "ir", "-"],
+      cc,
+    ),
+    ...runtimeLinks(made.ir, host),
+  ];
+  const compiler = spawn(args[0]!, args.slice(1), {
+    stdio: ["pipe", "ignore", "pipe"],
+  });
   const errors = new Response(compiler.stderr);
-  const [code, stderr] = await Promise.all([compiler.exited, errors.text()]);
+  const [code, stderr] = await Promise.all([
+    compiler.exited,
+    errors.text(),
+    compiler.stdin.end(halves.program),
+  ]);
   if (code !== 0) throw new Error(`clang failed:\n${stderr}`);
   return made.checked.warnings;
 }
@@ -4957,11 +4961,9 @@ async function runFuzzBinary(
     }
     before = snapshotArtifacts(artDir);
   }
-  const child = Bun.spawn([binary, ...args], {
+  const child = spawn(binary, args, {
     cwd: process.cwd(),
-    stdin: "ignore",
-    stdout: "inherit",
-    stderr: "inherit",
+    stdio: ["ignore", "inherit", "inherit"],
     detached: true,
   });
   using guard = new FuzzChildGuard(child.pid as i32);
@@ -6578,7 +6580,7 @@ function identitySource(ir: Ref<string[]>, dir: string | undefined): string {
       }
     }
     const head = git(dir!, "rev-parse", "HEAD");
-    if (head.exitCode === 0)
+    if (head.status === 0)
       commit = new TextDecoder().decode(head.stdout).trim();
   }
   const epoch = process.env.SOURCE_DATE_EPOCH ?? "";
@@ -6865,20 +6867,14 @@ function replTried(
             looked,
           );
           if (!repl.capture)
-            Bun.spawnSync([repl.binary], {
-              stdin: "ignore",
-              stdout: "inherit",
-              stderr: "inherit",
+            spawnSync(repl.binary, [], {
+              stdio: "inherit",
             });
           else {
-            const ran = Bun.spawnSync([repl.binary], {
-              stdin: "ignore",
-              stdout: "pipe",
-              stderr: "pipe",
-            });
+            const ran = spawnSync(repl.binary);
             replPrinted(repl, new TextDecoder().decode(ran.stdout));
             repl.err += new TextDecoder().decode(ran.stderr);
-            const code = ran.exitCode ?? 1;
+            const code = ran.status ?? 1;
             if (code !== 0) {
               if (repl.err === "")
                 repl.err = `the cell's program ended with exit code ${code}\n`;
@@ -7482,15 +7478,12 @@ function aimedAt(member: string): string[] {
 }
 
 // Runs fishc again in a member's directory, aimed at it, and gives its exit code.
-/** @throws {IoError} */
 function inMember(member: Ref<Member>): i64 {
-  const run = Bun.spawnSync([process.execPath, ...aimedAt(member.name)], {
+  const run = spawnSync(process.execPath, aimedAt(member.name), {
     cwd: member.dir,
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
+    stdio: "inherit",
   });
-  return run.exitCode ?? 1;
+  return run.status ?? 1;
 }
 
 // Whether a member is only a library, with a lib and no entry: build and check across a workspace
@@ -7680,7 +7673,7 @@ function ownershipDiff(
       `fishc ownership-diff: there's no '${entry}' to check; give the program's .fsh file`,
     );
   const top = git(dirname(entry), "rev-parse", "--show-toplevel");
-  if (top.exitCode !== 0)
+  if (top.status !== 0)
     fail(
       `fishc ownership-diff: '${entry}' isn't in a git repository; it compares two of a repository's commits`,
     );
@@ -7699,7 +7692,7 @@ function ownershipDiff(
       `${rev}^{commit}`,
     );
     let failed: string | undefined = undefined;
-    if (added.exitCode !== 0)
+    if (added.status !== 0)
       failed = `fishc ownership-diff: can't check out '${rev}': ${firstLine(new TextDecoder().decode(added.stderr))}`;
     else {
       const file = join(dir, within);
@@ -7764,9 +7757,9 @@ function exploredCode(file: string, src: string, release: boolean): Explored {
   const marked = bundled(done.ir, done.defines.marks, made.loaded).join("\n");
   const platform = resolveTarget(undefined, undefined);
   const lined = withDebugInfo(marked, src, file, sources, release);
-  const ran = Bun.spawnSync(
+  const ran = spawnSync(
+    platform.cc ?? "clang",
     [
-      platform.cc ?? "clang",
       ...platform.compile,
       "-S",
       "-x",
@@ -7778,9 +7771,9 @@ function exploredCode(file: string, src: string, release: boolean): Explored {
       "-funwind-tables",
       ...optimization(release, platform),
     ],
-    { stdin: new TextEncoder().encode(lined), stdout: "pipe", stderr: "pipe" },
+    { input: lined },
   );
-  if (ran.exitCode !== 0)
+  if (ran.status !== 0)
     throw new Error(`clang failed:\n${new TextDecoder().decode(ran.stderr)}`);
   const ir = exploredIr(marked, src.length as usize);
   return {
@@ -8421,7 +8414,7 @@ function bloatReport(
       fail(
         "fishc bloat: '--release' chooses how a .fsh file is compiled, and a binary is measured as it was built; leave it out",
       );
-    if (Bun.which("nm") === null)
+    if (which("nm") === null)
       fail(
         "fishc bloat: reading a binary's symbols needs nm, which isn't on PATH; install the Xcode command line tools or binutils",
       );
@@ -9640,7 +9633,7 @@ function witFile(file: string): never {
 function pythonIncludes(): string[] {
   const missing =
     "fishc build: a Python module is built against Python's headers, found with python3-config, which isn't on PATH; install Python 3 with its development files (python3-dev on Debian and Ubuntu, python3-devel on Fedora, or python from Homebrew)";
-  if (Bun.which("python3-config") === null) throw new Error(missing);
+  if (which("python3-config") === null) throw new Error(missing);
   const found = spawnSync("python3-config", ["--includes"]);
   const flags = new TextDecoder().decode(found.stdout).trim();
   if (found.status !== 0 || flags === "") throw new Error(missing);
@@ -9711,7 +9704,7 @@ function buildMobile(
 function iosSdk(sdk: string): string {
   const missing =
     "fishc build: building for iOS needs Xcode with its iOS SDKs; install Xcode, then run 'sudo xcode-select -s /Applications/Xcode.app'";
-  if (process.platform !== "darwin" || Bun.which("xcrun") === null)
+  if (process.platform !== "darwin" || which("xcrun") === null)
     throw new Error(missing);
   const found = spawnSync("xcrun", ["--sdk", sdk, "--show-sdk-path"]);
   const path = new TextDecoder().decode(found.stdout).trim();
@@ -9898,24 +9891,21 @@ function buildAndroid(
 
 // Runs `binary` with `args` on this process's standard streams, giving its exit code, or 128 plus
 // the signal's number when a signal ended it, as a shell reports it.
-/** @throws {IoError} */
 function ranProgram(
   binary: string,
   args: Ref<string[]>,
   cwd: string = process.cwd(),
 ): i64 {
-  const ran = Bun.spawnSync([binary, ...args], {
+  const ran = spawnSync(binary, args.clone(), {
     cwd,
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
+    stdio: "inherit",
   });
-  const signal = ran.signalCode;
+  const signal = ran.signal;
   const found =
     signal === null
       ? undefined
       : Object.entries(constants.signals).find(([name]) => name === signal);
-  return ran.exitCode ?? 128 + (found === undefined ? 0 : found[1]);
+  return ran.status ?? 128 + (found === undefined ? 0 : found[1]);
 }
 
 // The `[scripts]` entry called `name` in the manifest at or above the working directory, with the
@@ -12173,10 +12163,10 @@ async function main(): Promise<void> {
         let image = testImage(triple);
         if (image !== undefined && process.platform !== "darwin") {
           const id = (flag: string) =>
-            new TextDecoder().decode(Bun.spawnSync(["id", flag]).stdout).trim();
+            new TextDecoder().decode(spawnSync("id", [flag]).stdout).trim();
           image!.user = `${id("-u")}:${id("-g")}`;
         }
-        if (image !== undefined && Bun.which("docker") === null)
+        if (image !== undefined && which("docker") === null)
           fail(
             `fishc test: tests built for ${triple} run in Docker, and 'docker' isn't on PATH; install Docker, or test on a ${triple} machine`,
           );
@@ -13973,7 +13963,7 @@ async function main(): Promise<void> {
     )
       fail(usageOf("debug"));
     const lldb =
-      Bun.which("lldb") ??
+      which("lldb") ??
       fail(
         "fishc debug: no lldb on PATH; install LLVM's lldb, or on macOS the Xcode command line tools",
       );

@@ -11,6 +11,7 @@
 // compare. Deploying the service and publishing the numbers are left to whoever operates it.
 //
 // The fishc is `--fishc`, else FISHC, else `fishc` on PATH.
+import { spawn } from "std:child_process";
 import {
   existsSync,
   mkdtempSync,
@@ -139,11 +140,10 @@ async function main(): Promise<void> throws IoError | ZlibError {
   const token = await firstLine([server, "token", "soak"], dir, env.clone());
   if (token === "") fail("the registry made no publish token");
 
-  let child = Bun.spawn([server], {
+  let child = spawn(server, [], {
     cwd: dir,
     env: env.clone(),
-    stdout: "ignore",
-    stderr: "inherit",
+    stdio: ["ignore", "ignore", "inherit"],
   });
   if (!(await listening(base)))
     fail(
@@ -177,11 +177,10 @@ async function main(): Promise<void> throws IoError | ZlibError {
       console.error(
         `soak: the registry exited with ${ended!}; starting it again`,
       );
-      child = Bun.spawn([server], {
+      child = spawn(server, [], {
         cwd: dir,
         env: env.clone(),
-        stdout: "ignore",
-        stderr: "inherit",
+        stdio: ["ignore", "ignore", "inherit"],
       });
       await listening(base);
     }

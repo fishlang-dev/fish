@@ -1,5 +1,5 @@
 // `fishc openapi import`: YAML read as JSON, and an OpenAPI document made the server stubs of it.
-import { join } from "node:path";
+import { join } from "std:path";
 import { stubsSource } from "../../src/apistubs.fsh";
 import { parseYaml } from "../../src/yaml.fsh";
 import { fishc, ran, read, removed, same, scratch, write } from "./support.fsh";

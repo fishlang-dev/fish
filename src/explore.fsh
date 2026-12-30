@@ -3,9 +3,9 @@
 // from, with moves, loans and drops marked on the source. The IR is codegen's with its `-g` marks,
 // which give every instruction its span; the assembly is clang's from the same IR with its line
 // tables, whose `.loc` line and column is the start of that span.
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { createHash } from "std:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import { join, resolve } from "std:path";
 import { lineStarts } from "./diag.fsh";
 import { cacheDir } from "./target.fsh";
 
@@ -304,7 +304,7 @@ pieces.forEach(function (p) {
 // The server's source. It holds no backtick, backslash or dollar-brace, so it is kept here as written.
 const SERVER = `// The server 'fishc explore' runs: one page, read once and answered at every path.
 //   server <page.html> <port>
-import { readFileSync } from "node:fs";
+import { readFileSync } from "std:fs";
 
 function answer(page: string): Response {
   let headers = new Headers();

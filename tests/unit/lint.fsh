@@ -1,6 +1,6 @@
 // Runs `fishc lint` as the native fishc. Each test makes its own
 // directory and removes it at its end.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import {
   chmodSync,
   existsSync,

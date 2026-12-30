@@ -18,7 +18,7 @@
 // build with debug info in place of the release build, to reproduce a compiler crash under either.
 //   fishc run scripts/build.fsh -- [-o <fishc>] [--stage0 <fishc>|<tarball>] [--record] [--source <tree>] [--leaks]
 //                                  [--sanitize address|thread] [--debug]
-import { spawnSync } from "std:child_process";
+import { spawn, spawnSync } from "std:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -185,10 +185,9 @@ async function ran(
 ): Promise<i64> throws IoError {
   console.log(label);
   const started = Date.now();
-  const child = Bun.spawn(cmd, {
+  const child = spawn(cmd[0]!, cmd.slice(1), {
     cwd: cwd,
-    stdout: "inherit",
-    stderr: "inherit",
+    stdio: ["ignore", "inherit", "inherit"],
   });
   while (true) {
     const code = await Promise.race([exitOf(child.exited), aMinute()]);

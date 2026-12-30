@@ -1,4 +1,4 @@
-import { spawnSync } from "std:child_process";
+import { spawn, spawnSync, which } from "std:child_process";
 import { createHash, randomUUID } from "std:crypto";
 import {
   closeSync,
@@ -289,7 +289,7 @@ export type Shared = "hit" | "miss" | "down";
 // `curl` with the user's ~/.curlrc kept out, giving the HTTP status, "000" when nothing answered.
 /** @throws {Error | IoError} */
 function curl(args: string[]): string {
-  if (Bun.which("curl") === null)
+  if (which("curl") === null)
     throw new Error(
       "FISH_SHARED_CACHE names a URL, which needs the curl command; install curl",
     );
@@ -732,13 +732,17 @@ async function compiledAsync(
   const temp = partial(out);
   const cwd = emptyDir();
   try {
-    const clang = Bun.spawn(command(cc, u, temp), {
-      stdin: input(u),
-      stderr: "pipe",
+    const args = command(cc, u, temp);
+    const clang = spawn(args[0]!, args.slice(1), {
+      stdio: ["pipe", "ignore", "pipe"],
       cwd,
     });
     const errors = new Response(clang.stderr);
-    const [code, stderr] = await Promise.all([clang.exited, errors.text()]);
+    const [code, stderr] = await Promise.all([
+      clang.exited,
+      errors.text(),
+      clang.stdin.end(input(u)),
+    ]);
     finish(u, code, stderr, temp, out);
   } catch (e) {
     rmSync(cwd, { recursive: true, force: true });

@@ -158,14 +158,10 @@ export function auditLoaded(loaded: Ref<Loaded>, entry: string): Audit[] {
 
 // fish.lock as the last commit holds it, when `dir` is in a git repository that tracks one.
 export function committedLock(dir: string): string | undefined {
-  try {
-    const shown = git(dir, "show", `HEAD:./${LOCKFILE}`);
-    return shown.exitCode === 0
-      ? new TextDecoder().decode(shown.stdout)
-      : undefined;
-  } catch {
-    return undefined;
-  }
+  const shown = git(dir, "show", `HEAD:./${LOCKFILE}`);
+  return shown.status === 0
+    ? new TextDecoder().decode(shown.stdout)
+    : undefined;
 }
 
 // What changed in `dir`'s fish.lock since `earlier`, as `fishc update` says it, with each added or

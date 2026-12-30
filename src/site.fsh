@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "std:fs";
 import { join, relative, resolve } from "std:path";
-import type { Subprocess } from "bun";
+import { spawn, spawnSync, type ChildProcess } from "std:child_process";
 import { sha256 } from "./scripts.fsh";
 import { cacheDir } from "./target.fsh";
 import { listening, received, stop } from "./watch.fsh";
@@ -106,14 +106,11 @@ function listed(dir: string, skip: string, lines: Mut<string[]>): void {
 }
 
 // Runs the site's program with `args`, giving whether it exited cleanly.
-/** @throws {IoError} */
 function ran(binary: string, args: string[]): boolean {
-  const done = Bun.spawnSync([binary, ...args], {
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
+  const done = spawnSync(binary, args, {
+    stdio: "inherit",
   });
-  return done.exitCode === 0;
+  return done.status === 0;
 }
 
 // Builds the site's program with `build`, which gives its binary or undefined when it doesn't
@@ -142,7 +139,7 @@ export async function watchSite(
   const s = listening();
   const version = join(siteDir(root), "version");
   let count = 0;
-  let server: Subprocess | undefined = undefined;
+  let server: ChildProcess | undefined = undefined;
   let seen = "";
   while (received(s) === 0) {
     const now = siteFingerprint(root, out);
@@ -153,7 +150,7 @@ export async function watchSite(
         count += 1;
         writeFileSync(version, String(count));
         if (server === undefined)
-          server = Bun.spawn([binary!, "serve", out, port, version], {
+          server = spawn(binary!, ["serve", out, port, version], {
             stdio: ["inherit", "inherit", "inherit"],
           });
       } else {

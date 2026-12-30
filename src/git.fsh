@@ -1,3 +1,5 @@
+import { spawnSync } from "std:child_process";
+
 // Whether a git URL or path points at this machine's disk rather than a network host.
 export function isLocalGit(url: string): boolean {
   return (
@@ -9,14 +11,12 @@ export function isLocalGit(url: string): boolean {
 
 // Runs git on what a manifest or registry names: never the user's hooks, Git LFS, global config,
 // or a GIT_* variable pointing at another repository, and never prompting for a password.
-/** @throws {IoError} */
 export function git(cwd: string, ...args: string[]) {
   return gitWith(cwd, false, ...args);
 }
 
 // Like `git`, with an explicit opt-in for local `file://` transport when the caller names a local
 // repository URL or path.
-/** @throws {IoError} */
 export function gitWith(cwd: string, allowFile: boolean, ...args: string[]) {
   let env: { [name: string]: string } = {};
   for (const [k, v] of Object.entries(process.env) as [string, string][])
@@ -43,10 +43,8 @@ export function gitWith(cwd: string, allowFile: boolean, ...args: string[]) {
     "protocol.allow=never",
     ...allowed.flatMap((p) => ["-c", `protocol.${p}.allow=always`]),
   ];
-  return Bun.spawnSync(["git", ...quiet, ...transports, ...args], {
+  return spawnSync("git", [...quiet, ...transports, ...args], {
     cwd,
-    stderr: "pipe",
-    stdout: "pipe",
     env,
   });
 }

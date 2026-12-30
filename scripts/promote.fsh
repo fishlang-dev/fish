@@ -8,7 +8,7 @@
 // `--tarball <path>` checks a tarball on disk instead of downloading it, and `--no-fixpoint` leaves
 // the fixpoint out, which an hour and a half shorter run is only for trying the script.
 //   fishc run scripts/promote.fsh -- <version> [--tarball <path>] [--no-fixpoint]
-import { spawnSync } from "std:child_process";
+import { spawn, spawnSync } from "std:child_process";
 import {
   existsSync,
   mkdtempSync,
@@ -55,7 +55,10 @@ async function shown(
   cmd: string[],
   cwd: string,
 ): Promise<boolean> throws IoError {
-  const child = Bun.spawn(cmd, { cwd, stdout: "inherit", stderr: "inherit" });
+  const child = spawn(cmd[0]!, cmd.slice(1), {
+    cwd,
+    stdio: ["ignore", "inherit", "inherit"],
+  });
   const code = await child.exited;
   return code === 0;
 }
