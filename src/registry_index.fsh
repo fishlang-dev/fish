@@ -30,8 +30,13 @@ import { cacheDir } from "./target.fsh";
 // The registry's index when nothing names another.
 export const DEFAULT_REGISTRY = "https://github.com/fishlang-dev/registry";
 
+// Current version of the registry index entry JSON schema.
+// Unversioned lines are read as schemaVersion 1 for backward compatibility.
+export const INDEX_SCHEMA_VERSION: i64 = 2;
+
 // One version of a package as the index lists it.
 export type IndexEntry = {
+  schemaVersion: i64;
   name: string;
   version: Version;
   text: string;
@@ -40,6 +45,7 @@ export type IndexEntry = {
   yanked: boolean;
   unsafe: boolean;
   description?: string;
+  provenance?: string;
 };
 
 // A registry's index, cloned into the cache: where its archives are, and each package's versions.
@@ -340,6 +346,7 @@ function clone(url: string, base: string) {
 // An index file's line as JSON says it; what it holds is checked by `versions`, since TypeScript
 // takes JSON.parse's word for the types and Fish doesn't.
 type IndexLine = {
+  schemaVersion?: i64;
   name?: string;
   version?: string;
   sha256?: string;
@@ -347,6 +354,7 @@ type IndexLine = {
   yanked?: boolean;
   unsafe?: boolean;
   description?: string;
+  provenance?: string;
 };
 
 const isString = (v: Ref<unknown>): boolean => typeof v === "string";
@@ -391,6 +399,11 @@ export function versions(url: string, dir: string, name: string): IndexEntry[] {
     if (line.trim() === "") continue;
     const at = `the registry's entry for '${name}' is malformed at line ${i + 1}`;
     const raw = indexLine(line, at);
+    const schemaVersion = raw.schemaVersion ?? 1;
+    if (schemaVersion < 1 || schemaVersion > INDEX_SCHEMA_VERSION)
+      throw new Error(
+        `${at}: unsupported index schemaVersion ${schemaVersion}; this fishc supports versions 1..${INDEX_SCHEMA_VERSION}`,
+      );
     const named = raw.name;
     if (named !== name)
       throw new Error(
@@ -440,7 +453,14 @@ export function versions(url: string, dir: string, name: string): IndexEntry[] {
       typeof (description as unknown) !== "string"
     )
       throw new Error(`${at}: its description isn't a string`);
+    const provenance = raw.provenance;
+    if (
+      provenance !== undefined &&
+      (!isString(provenance) || !/^[0-9a-f]{64}$/.test(provenance!))
+    )
+      throw new Error(`${at}: its provenance isn't 64 hex digits`);
     entries.push({
+      schemaVersion,
       name,
       version,
       text,
@@ -449,6 +469,7 @@ export function versions(url: string, dir: string, name: string): IndexEntry[] {
       yanked: raw.yanked === true,
       unsafe: unsafe === true,
       description,
+      provenance,
     });
   }
   return entries;

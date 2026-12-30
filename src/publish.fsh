@@ -40,6 +40,7 @@ import {
   type Version,
 } from "./semver.fsh";
 import {
+  INDEX_SCHEMA_VERSION,
   openIndex,
   registryUrl,
   resolveVersions,
@@ -665,7 +666,10 @@ function commitIn(clone: string, message: string): void {
 // The archive and its index line committed on a branch of a full clone of the index, brought up
 // to the index's default branch first, so a version already published there is refused.
 /** @throws {Error | IoError} */
-export function prepare(packed: Ref<Packed>): Prepared {
+export function prepare(
+  packed: Ref<Packed>,
+  provenancePath?: string,
+): Prepared {
   const { name, version } = packed.manifest;
   const url = registryUrl(packed.manifest);
   const branch = `publish/${name}-${version}`;
@@ -681,18 +685,43 @@ export function prepare(packed: Ref<Packed>): Prepared {
   const archive = join("archives", name, `${version}.tar.gz`);
   mkdirSync(join(clone, "archives", name), { recursive: true });
   writeFileSync(join(clone, archive), packed.bytes.slice());
+  let staged: string[] = [archive];
+  let provenanceSha256: string | undefined = undefined;
+  if (provenancePath !== undefined && existsSync(provenancePath!)) {
+    const provBytes = readFileSync(provenancePath!);
+    provenanceSha256 = createHash("sha256")
+      .update(provBytes.clone())
+      .digest("hex");
+    const provRel = join("archives", name, `${version}.provenance.json`);
+    writeFileSync(join(clone, provRel), provBytes);
+    staged.push(provRel);
+  }
   let dependencies: { [name: string]: string } = {};
   for (const d of packed.manifest.dependencies)
     if ("version" in d) dependencies[d.name] = d.version;
-  const line = JSON.stringify({
-    name,
-    version,
-    dependencies,
-    sha256: packed.sha256,
-    yanked: false,
-    unsafe: packed.unsafe.length > 0,
-    description: packed.manifest.description,
-  });
+  const line =
+    provenanceSha256 !== undefined
+      ? JSON.stringify({
+          schemaVersion: INDEX_SCHEMA_VERSION,
+          name,
+          version,
+          dependencies,
+          sha256: packed.sha256,
+          yanked: false,
+          unsafe: packed.unsafe.length > 0,
+          description: packed.manifest.description,
+          provenance: provenanceSha256!,
+        })
+      : JSON.stringify({
+          schemaVersion: INDEX_SCHEMA_VERSION,
+          name,
+          version,
+          dependencies,
+          sha256: packed.sha256,
+          yanked: false,
+          unsafe: packed.unsafe.length > 0,
+          description: packed.manifest.description,
+        });
   const file = join(name.slice(0, 2), name);
   mkdirSync(join(clone, name.slice(0, 2)), { recursive: true });
   const before = existsSync(join(clone, file))
@@ -702,7 +731,8 @@ export function prepare(packed: Ref<Packed>): Prepared {
     join(clone, file),
     `${before}${before === "" || before.endsWith("\n") ? "" : "\n"}${line}\n`,
   );
-  inClone(clone, ["add", "--", archive, file]);
+  staged.push(file);
+  inClone(clone, ["add", "--", ...staged]);
   commitIn(clone, `${name} ${version}`);
   // The same release prepared again keeps its earlier commit, even on an older base, so a branch
   // already pushed to the fork can be pushed again after a failed submit.
@@ -838,12 +868,19 @@ function toServer(
 // Sends a release to a registry server, its index line's fields as headers beside the archive;
 // gives the package's URL there.
 /** @throws {Error | IoError} */
-export function upload(packed: Ref<Packed>): string {
+export function upload(
+  packed: Ref<Packed>,
+  provenanceSha256?: string,
+): string {
   const { name, version } = packed.manifest;
   let dependencies: { [name: string]: string } = {};
   for (const d of packed.manifest.dependencies)
     if ("version" in d) dependencies[d.name] = d.version;
-  const headers = `fish-dependencies: ${JSON.stringify(dependencies)}\nfish-unsafe: ${packed.unsafe.length > 0 ? "true" : "false"}\n${packed.source !== undefined ? `fish-source: ${packed.source}\n` : ""}content-type: application/gzip\n`;
+  const provHeader =
+    provenanceSha256 !== undefined
+      ? `fish-provenance-sha256: ${provenanceSha256!}\n`
+      : "";
+  const headers = `fish-dependencies: ${JSON.stringify(dependencies)}\nfish-unsafe: ${packed.unsafe.length > 0 ? "true" : "false"}\n${packed.source !== undefined ? `fish-source: ${packed.source}\n` : ""}${provHeader}content-type: application/gzip\n`;
   const base = toServer(
     registryUrl(packed.manifest),
     "PUT",

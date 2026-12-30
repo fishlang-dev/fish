@@ -13,7 +13,7 @@ export const COMMANDS: Command[] = [
     summary:
       "compile a program, a library, a Node addon, a Python module or a mobile module",
     usage: [
-      "fishc build [<file.fsh>] [-p <member>] [-o <out>] [--release[=size]] [--opt=0|1|2|3|s|z] [--target-cpu native|<cpu>] [--overflow-checks] [-g] [--locked] [--offline] [--panic=unwind|abort] [--link <library>]... [--lib[=static|shared]] [--target <triple>] [--sysroot <dir>] [--arena <bytes>] [--static [--dockerfile [--expose <port>]... [--ca-certs]]] [--leaks | --copies] [--timings[=functions]] [--error-format human|github] [--explain] [--emit-llvm | --emit-asm | --emit-obj] [--sbom] [--sign [<key>] [--sign-out <path>]] [--json] [--deny-warnings] [--profile] [--heap-profile] [--trace-runtime] [--sanitize address|thread|undefined|memory|ownership] [--allocator mimalloc|jemalloc] [--pgo-instrument | --pgo <profile>...] [--linker system|lld|mold] [--backend native|llvm] [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--trace-comptime [--trace-format tree|json] [--trace-filter <name>]] [--flag <name>[=<value>]]...",
+      "fishc build [<file.fsh>] [-p <member>] [-o <out>] [--release[=size]] [--opt=0|1|2|3|s|z] [--target-cpu native|<cpu>] [--overflow-checks] [-g] [--locked] [--offline] [--panic=unwind|abort] [--link <library>]... [--lib[=static|shared]] [--target <triple>] [--sysroot <dir>] [--arena <bytes>] [--static [--dockerfile [--expose <port>]... [--ca-certs]]] [--leaks | --copies] [--timings[=functions]] [--error-format human|github] [--explain] [--emit-llvm | --emit-asm | --emit-obj] [--sbom] [--sign [<key>] [--sign-out <path>]] [--attest [<path>] [--sign-key <key>]] [--json] [--deny-warnings] [--profile] [--heap-profile] [--trace-runtime] [--sanitize address|thread|undefined|memory|ownership] [--allocator mimalloc|jemalloc] [--pgo-instrument | --pgo <profile>...] [--linker system|lld|mold] [--backend native|llvm] [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--trace-comptime [--trace-format tree|json] [--trace-filter <name>]] [--flag <name>[=<value>]]...",
       "fishc build --addon <file.fsh> [-o <out.node>] [--release] [-g]",
       "fishc build --addon <file.fsh> --cache [--release]",
       "fishc build --npm [<file.fsh>] [-o <dir>] [--release] [-g] [--npm-name <name>] [--npm-version <version>] [--npm-platform-pkg]",
@@ -139,8 +139,11 @@ export const COMMANDS: Command[] = [
   {
     name: "audit",
     summary:
-      "list the security advisories the registry has on the packages fish.lock holds, and npm's on the packages node_modules holds",
-    usage: ["fishc audit [--offline]"],
+      "list security advisories for fish.lock and node_modules, or verify a signed SLSA provenance statement",
+    usage: [
+      "fishc audit [--offline]",
+      "fishc audit --provenance <file.provenance.json> [--artifact <path>] [--verify-key <key>]",
+    ],
   },
   {
     name: "audit-unsafe",
@@ -160,7 +163,7 @@ export const COMMANDS: Command[] = [
     name: "publish",
     summary: "pack a package and submit it to the registry",
     usage: [
-      "fishc publish [-p <member>] [--dry-run] [--allow-dirty] [--submit [--fork <url>] [--yes]]",
+      "fishc publish [-p <member>] [--dry-run] [--allow-dirty] [--attest [<path>]] [--sign-key <key>] [--submit [--fork <url>] [--yes]]",
     ],
   },
   {

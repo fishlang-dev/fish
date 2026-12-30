@@ -650,6 +650,15 @@ import {
 import { sbomOf } from "./sbom.fsh";
 import { loadSigningKey, signBinaryFile } from "./sign.fsh";
 import {
+  buildProvenanceStatement,
+  formatProvenanceReport,
+  loadVerifyKey,
+  packageProvenanceStatement,
+  signStatement,
+  verifyProvenanceFile,
+  writeProvenance,
+} from "./provenance.fsh";
+import {
   compiledOf,
   definesIn,
   pointerSymbol,
@@ -10880,7 +10889,11 @@ async function main(): Promise<void> {
                       (i + 1 >= (argsWithTimings.length as i64) ||
                         argsWithTimings[(i + 1) as usize]!.startsWith("-"))
                     ? ["--sign="]
-                    : [a],
+                    : a === "--attest" &&
+                        (i + 1 >= (argsWithTimings.length as i64) ||
+                          argsWithTimings[(i + 1) as usize]!.startsWith("-"))
+                      ? ["--attest="]
+                      : [a],
         ),
         allowPositionals: true,
         options: {
@@ -10893,6 +10906,11 @@ async function main(): Promise<void> {
           sbom: { type: "boolean" },
           sign: { type: "string" },
           "sign-out": { type: "string" },
+          attest: { type: "string" },
+          "sign-key": { type: "string" },
+          provenance: { type: "string" },
+          artifact: { type: "string" },
+          "verify-key": { type: "string" },
           release: { type: "boolean" },
           "release-size": { type: "boolean" },
           "target-cpu": { type: "string" },
@@ -13198,6 +13216,8 @@ async function main(): Promise<void> {
       "panic",
       "dry-run",
       "allow-dirty",
+      "attest",
+      "sign-key",
       "submit",
       "fork",
       "yes",
@@ -13215,6 +13235,20 @@ async function main(): Promise<void> {
       fail(
         `fishc publish: no ${MANIFEST} here or in any directory above; publish runs inside a package`,
       );
+    const attestRequested =
+      values.attest !== undefined ||
+      values["sign-key"] !== undefined ||
+      (process.env.FISH_SIGN_KEY !== undefined &&
+        process.env.FISH_SIGN_KEY !== "");
+    const publishKeyPath =
+      values["sign-key"] ??
+      process.env.FISH_SIGN_KEY ??
+      process.env.FISH_SIGNING_KEY ??
+      "";
+    if (attestRequested && publishKeyPath === "")
+      fail(
+        "fishc publish: '--attest' needs an Ed25519 private key via '--sign-key <path>', FISH_SIGN_KEY, or FISH_SIGNING_KEY",
+      );
     try {
       const packed = pack(found, values["allow-dirty"] === true);
       console.log(
@@ -13222,6 +13256,23 @@ async function main(): Promise<void> {
       );
       for (const f of packed.files) console.log(`  ${f}`);
       console.log(`wrote ${relative(process.cwd(), packed.file)}`);
+      let provPath: string | undefined = undefined;
+      let provSha256: string | undefined = undefined;
+      if (attestRequested) {
+        const key = loadSigningKey(publishKeyPath);
+        const stmt = packageProvenanceStatement(
+          packed,
+          values["allow-dirty"] === true,
+        );
+        const env = signStatement(stmt, key);
+        const outPath =
+          values.attest !== undefined && values.attest !== ""
+            ? resolve(values.attest!)
+            : `${packed.file}.provenance.json`;
+        provSha256 = writeProvenance(env, outPath);
+        provPath = outPath;
+        console.log(`wrote ${relative(process.cwd(), outPath)}`);
+      }
       const deps = unsafeDependencies(packed.manifest);
       if (packed.unsafe.length === 0 && deps.length === 0)
         console.log(`no unsafe in ${packed.manifest.name} or its dependencies`);
@@ -13239,10 +13290,10 @@ async function main(): Promise<void> {
             "fishc publish: --submit opens a pull request against a git index; a registry server takes the release itself",
           );
         console.log(
-          `published ${packed.manifest.name} ${packed.manifest.version} to ${upload(packed)}`,
+          `published ${packed.manifest.name} ${packed.manifest.version} to ${upload(packed, provSha256)}`,
         );
       } else if (values["dry-run"] !== true) {
-        const prepared = prepare(packed);
+        const prepared = prepare(packed, provPath);
         console.log(
           `prepared ${prepared.branch} in ${prepared.clone}: ${prepared.archive} and its index line`,
         );
@@ -13278,10 +13329,46 @@ async function main(): Promise<void> {
     process.exit(0);
   }
   if (command === "audit") {
-    if (
-      positionals.length > 1 ||
-      flags.some((k) => k !== "panic" && k !== "offline")
-    )
+    const auditAllowed = new Set([
+      "panic",
+      "offline",
+      "provenance",
+      "artifact",
+      "verify-key",
+    ]);
+    if (positionals.length > 1 || flags.some((k) => !auditAllowed.has(k)))
+      fail(usageOf("audit"));
+    if (values.provenance !== undefined) {
+      const provPath = values.provenance!;
+      const verifyKeyPath =
+        values["verify-key"] ?? process.env.FISH_VERIFY_KEY ?? "";
+      if (verifyKeyPath === "")
+        fail(
+          "fishc audit: '--provenance' needs an Ed25519 verification key via '--verify-key <path>' or FISH_VERIFY_KEY",
+        );
+      let artifactPath = values.artifact;
+      if (artifactPath === undefined && provPath.endsWith(".provenance.json")) {
+        const candidate = provPath.slice(
+          0,
+          (provPath.length - ".provenance.json".length) as i64,
+        );
+        if (existsSync(candidate)) artifactPath = candidate;
+      }
+      try {
+        const key = loadVerifyKey(verifyKeyPath);
+        const result = verifyProvenanceFile(provPath, artifactPath, key);
+        for (const line of formatProvenanceReport(
+          result,
+          provPath,
+          artifactPath,
+        ))
+          console.log(line);
+        process.exit(result.ok ? 0 : 1);
+      } catch (e) {
+        fail(`fishc audit: ${(e as { message: string }).message}`);
+      }
+    }
+    if (values.artifact !== undefined || values["verify-key"] !== undefined)
       fail(usageOf("audit"));
     const found =
       findManifest(process.cwd()) ??
@@ -14375,6 +14462,35 @@ async function main(): Promise<void> {
     fail(
       "fishc build: '--sign' signs a compiled binary with Ed25519; leave it out of other builds and commands",
     );
+  const attestRequested = values.attest !== undefined;
+  const signKeyOpt = values["sign-key"];
+  if (
+    signKeyOpt !== undefined &&
+    !attestRequested &&
+    !signingRequested &&
+    command === "build"
+  )
+    fail(
+      "fishc build: '--sign-key' chooses the Ed25519 private key for '--attest' or '--sign'; add '--attest' or '--sign'",
+    );
+  if (
+    attestRequested &&
+    (command !== "build" ||
+      llvm ||
+      values["emit-asm"] === true ||
+      values["emit-obj"] === true ||
+      values["emit-ast"] === true ||
+      values["emit-types"] === true ||
+      values.mobile !== undefined ||
+      values.addon === true ||
+      values.npm === true ||
+      values.python === true ||
+      values.target === "js" ||
+      values.target === "wasm32-wasip2")
+  )
+    fail(
+      "fishc build: '--attest' writes a signed SLSA provenance statement beside a compiled binary; leave it out of other builds and commands",
+    );
   const deny = values["deny-warnings"] === true;
   if (deny && command !== "build")
     fail(
@@ -14440,6 +14556,8 @@ async function main(): Promise<void> {
       "sbom",
       "sign",
       "sign-out",
+      "attest",
+      "sign-key",
       "deny-warnings",
       "json",
       "emit-llvm",
@@ -15474,14 +15592,38 @@ async function main(): Promise<void> {
       const signingKeyPath = signingRequested
         ? values.sign !== ""
           ? values.sign!
-          : (process.env.FISH_SIGNING_KEY ?? "")
+          : (values["sign-key"] ??
+            process.env.FISH_SIGNING_KEY ??
+            process.env.FISH_SIGN_KEY ??
+            "")
         : undefined;
-      if (signingRequested && (signingKeyPath === undefined || signingKeyPath === ""))
+      if (
+        signingRequested &&
+        (signingKeyPath === undefined || signingKeyPath === "")
+      )
         fail(
           "fishc build: '--sign' needs an Ed25519 private key path, or FISH_SIGNING_KEY set in the environment",
         );
       const signingKey =
         signingKeyPath !== undefined ? loadSigningKey(signingKeyPath) : undefined;
+      const attestKeyPath = attestRequested
+        ? values["sign-key"] ??
+          (values.sign !== undefined && values.sign !== ""
+            ? values.sign!
+            : undefined) ??
+          process.env.FISH_SIGN_KEY ??
+          process.env.FISH_SIGNING_KEY ??
+          ""
+        : undefined;
+      if (
+        attestRequested &&
+        (attestKeyPath === undefined || attestKeyPath === "")
+      )
+        fail(
+          "fishc build: '--attest' needs an Ed25519 private key via '--sign-key <path>', FISH_SIGN_KEY, or FISH_SIGNING_KEY",
+        );
+      const attestKey =
+        attestKeyPath !== undefined ? loadSigningKey(attestKeyPath) : undefined;
       try {
         let warnings: CompileError[] = [];
         let npm: NpmPart[] = [];
@@ -15552,6 +15694,23 @@ async function main(): Promise<void> {
           );
         if (signingKey !== undefined)
           signBinaryFile(named, signingKey, signOut);
+        if (attestKey !== undefined) {
+          let provCompilation = newCompilation(sessionFor());
+          const provLoaded = load(provCompilation, target!);
+          const stmt = buildProvenanceStatement(
+            named,
+            target!,
+            provLoaded,
+            process.env.SOURCE_DATE_EPOCH,
+            npm,
+          );
+          const env = signStatement(stmt, attestKey);
+          const attestOut =
+            values.attest !== undefined && values.attest !== ""
+              ? values.attest!
+              : `${named}.provenance.json`;
+          writeProvenance(env, attestOut);
+        }
         reportWarnings(warnings, target!, asJson, deny, [
           ...advisoryWarnings(target!),
           ...npmAdvisoryWarnings(npm),
