@@ -340,10 +340,31 @@ export const INTL_SEGMENTER_MEMBERS = [
   "SegmenterGranularity",
 ];
 
+export const INTL_RELATIVE_TIME_MEMBERS = [
+  "RelativeTimeFormat",
+  "RelativeTimeFormatStyle",
+  "RelativeTimeFormatNumeric",
+  "RelativeTimeFormatUnit",
+  "RelativeTimeFormatOptions",
+  "ResolvedRelativeTimeFormatOptions",
+  "RelativeTimeFormatPart",
+];
+
+export const INTL_LIST_FORMAT_MEMBERS = [
+  "ListFormat",
+  "ListFormatType",
+  "ListFormatStyle",
+  "ListFormatOptions",
+  "ResolvedListFormatOptions",
+  "ListFormatPart",
+];
+
 export const INTL_MEMBERS = [
   ...INTL_CORE_MEMBERS,
   ...INTL_PLURAL_MEMBERS,
   ...INTL_SEGMENTER_MEMBERS,
+  ...INTL_RELATIVE_TIME_MEMBERS,
+  ...INTL_LIST_FORMAT_MEMBERS,
 ];
 
 // Rewrites a file's `Intl.NumberFormat` to std's member, as a namespace's members are reached,
