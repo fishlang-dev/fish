@@ -1,12 +1,15 @@
 // Unit and CLI tests for `fishc repl` commands: `.load`, `.save`, and `.type`.
-import { join } from "std:path";
+import { mkdirSync } from "std:fs";
+import { dirname, join, resolve } from "std:path";
 import {
   COMMANDS,
   entries,
   isMain,
+  loadEntries,
   mergeTop,
   orderedState,
   program,
+  rewriteRelativeImport,
   savedProgram,
   typeExpression,
   type Entry,
@@ -277,6 +280,118 @@ test(
     assert(
       !got.out.includes("SIDE_EFFECT_RAN"),
       `side effect must not run during .type:\n${got.out}`,
+    );
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "loadEntries rewrites relative imports from a subdirectory so loaded files compile and run from the repl directory",
+  () => {
+    const dir = scratch("repl-rel-import");
+    const sub = join(dir, "sub");
+    try {
+      mkdirSync(sub, { recursive: true });
+    } catch (e) {
+      assert(false, `can't create subdirectory: ${e.message}`);
+    }
+    const helper = join(sub, "helper.fsh");
+    const entry = join(sub, "entry.fsh");
+    write(
+      helper,
+      "export function addTen(x: i64): i64 { return x + 10; }\n",
+    );
+    const entrySrc = [
+      'import { addTen } from "./helper.fsh";',
+      'export { addTen as plusTen } from "./helper.fsh";',
+      "export function answer(x: i64): i64 { return addTen(x) * 2; }",
+      "function main(): void { console.log(answer(1)); }",
+    ].join("\n");
+    write(entry, entrySrc);
+
+    same(
+      rewriteRelativeImport(
+        'import { addTen } from "./helper.fsh";',
+        resolve(sub),
+        resolve(dir),
+      ),
+      'import { addTen } from "./sub/helper.fsh";',
+      "rewritten import from subdirectory",
+    );
+    same(
+      rewriteRelativeImport(
+        'import { join } from "std:path";',
+        resolve(sub),
+        resolve(dir),
+      ),
+      'import { join } from "std:path";',
+      "non-relative std import unchanged",
+    );
+
+    let loaded: Entry[] = [];
+    try {
+      loaded = loadEntries(entrySrc, dirname(resolve(entry)), resolve(dir));
+    } catch (e) {
+      assert(false, `loadEntries failed: ${e.message}`);
+    }
+    const empty: ReplState = { top: [], bindings: [], awaits: false, throws: [] };
+    const merged = mergeTop(empty, loaded);
+    const replFile = join(dir, "session.fsh");
+    write(
+      replFile,
+      program(merged, "", "console.log(answer(11));", true, false).source,
+    );
+    const ran = fishc(dir, ["run", replFile]);
+    removed(dir);
+    assert(
+      ran.code === 0 && ran.out === "42\n",
+      `loaded file with relative import compiles and runs:\n${ran.out}\n${ran.err}`,
+    );
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "loadEntries and repl runtime panic preserve session state when a loaded file fails at runtime",
+  () => {
+    const dir = scratch("repl-panic-atomic");
+    const panicking = join(dir, "panic.fsh");
+    const src = [
+      "function wouldLeak(): i64 { return 99; }",
+      'assert(false, "boom");',
+    ].join("\n");
+    write(panicking, src);
+
+    const before: ReplState = {
+      top: ["const safe = 7;"],
+      bindings: [],
+      awaits: false,
+      throws: [],
+    };
+    let loaded: Entry[] = [];
+    try {
+      loaded = loadEntries(src, dirname(resolve(panicking)), resolve(dir));
+    } catch (e) {
+      assert(false, `loadEntries failed: ${e.message}`);
+    }
+    // Applying loaded declarations to a trial copy leaves `before` untouched, and running the
+    // panicking statement exits non-zero so the session rolls back the trial.
+    let decls: Entry[] = [];
+    let stmt = "";
+    for (const e of loaded) {
+      if (e.kind === "declaration") decls.push(e.clone());
+      else stmt = e.text;
+    }
+    const trial = mergeTop(before, decls);
+    const runner = join(dir, "trial.fsh");
+    write(runner, program(trial, "", stmt, true, false).source);
+    const ran = fishc(dir, ["run", runner]);
+    removed(dir);
+    assert(ran.code !== 0, `panicking statement exits non-zero (got ${ran.code})`);
+    same(
+      before.top.join("\n"),
+      "const safe = 7;",
+      "original session state remains unchanged on rollback",
     );
   },
   { timeout: 120_000 },

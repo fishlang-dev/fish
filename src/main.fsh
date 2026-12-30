@@ -487,7 +487,7 @@ import {
   complete,
   entries,
   evalProgram,
-  isMain,
+  loadEntries,
   mergeTop,
   program,
   REPL_VALUE,
@@ -6943,12 +6943,13 @@ function replTried(
             false,
             looked,
           );
-          if (!repl.capture)
-            spawnSync(repl.binary, [], {
+          if (!repl.capture) {
+            const ran = spawnSync(repl.binary, [], {
               stdio: "inherit",
               input: "",
             });
-          else {
+            if ((ran.status ?? 1) !== 0) return "failed";
+          } else {
             const ran = spawnSync(repl.binary);
             replPrinted(repl, new TextDecoder().decode(ran.stdout));
             repl.err += new TextDecoder().decode(ran.stderr);
@@ -7166,7 +7167,11 @@ function replLoad(
   let text = "";
   try {
     text = readFileSync(argument, "utf8");
-    const list = entries(text).filter((e) => !isMain(e));
+    const list = loadEntries(
+      text,
+      dirname(resolve(argument)),
+      dirname(resolve(repl.file)),
+    );
     let decls: Entry[] = [];
     let topConsts: Entry[] = [];
     let rest: Entry[] = [];

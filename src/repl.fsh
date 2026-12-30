@@ -1,3 +1,4 @@
+import { relative, resolve } from "std:path";
 import type { Checked } from "./check.fsh";
 import { isItems, isRecord } from "./comptime.fsh";
 import { CompileError } from "./diag.fsh";
@@ -357,6 +358,80 @@ export function mergeTop(
 // `main` holding the kept bindings.
 export function savedProgram(kept: Ref<ReplState>): string {
   return program(orderedState(kept), "", "", true, kept.awaits).source;
+}
+
+// Rewrites a relative `./` or `../` module specifier in a single import or re-export statement
+// from `fromDir` so it resolves to the same target from `toDir`.
+export function rewriteRelativeImport(
+  text: string,
+  fromDir: string,
+  toDir: string,
+): string {
+  let spec: string | undefined = undefined;
+  try {
+    const list = parse(text, { last: 0 });
+    if (list.length !== 1) return text;
+    const s: Ref<Stmt> = list[0]!;
+    if (s.kind === "import") spec = s.module;
+    else if (s.kind === "exportNamed" && s.module !== undefined)
+      spec = s.module!;
+    else if (s.kind === "exportAll") spec = s.module;
+    else if (s.kind === "importEquals" && s.require !== undefined)
+      spec = s.require!;
+  } catch (_e) {
+    return text;
+  }
+  if (spec === undefined) return text;
+  const raw = spec!;
+  if (!raw.startsWith("./") && !raw.startsWith("../")) return text;
+  const target = resolve(fromDir, raw);
+  let rel = relative(toDir, target).replaceAll("\\", "/");
+  if (!rel.startsWith("./") && !rel.startsWith("../")) rel = "./" + rel;
+  const dq = JSON.stringify(raw);
+  const sq = `'${raw}'`;
+  const dqAt = text.lastIndexOf(dq);
+  const sqAt = text.lastIndexOf(sq);
+  if (dqAt >= sqAt && dqAt >= 0) {
+    return (
+      text.slice(0, dqAt) +
+      JSON.stringify(rel) +
+      text.slice(dqAt + (dq.length as i64))
+    );
+  }
+  if (sqAt >= 0) {
+    return (
+      text.slice(0, sqAt) +
+      `'${rel}'` +
+      text.slice(sqAt + (sq.length as i64))
+    );
+  }
+  return text;
+}
+
+// Extracts the entries `.load <file>` brings in: drops `main()` and rewrites relative `./` and
+// `../` imports in declarations from `fromDir` to `toDir`.
+/** @throws {CompileError} */
+export function loadEntries(
+  text: string,
+  fromDir: string,
+  toDir: string,
+): Entry[] {
+  let out: Entry[] = [];
+  for (const e of entries(text)) {
+    if (isMain(e)) continue;
+    if (e.kind === "declaration") {
+      out.push({
+        kind: e.kind,
+        text: rewriteRelativeImport(e.text, fromDir, toDir),
+        constant: e.constant,
+        awaits: e.awaits,
+        names: [...e.names],
+      });
+    } else {
+      out.push(e.clone());
+    }
+  }
+  return out;
 }
 
 // Parses `.type <expr>`'s argument as a single expression, accepting a bare object literal such as
