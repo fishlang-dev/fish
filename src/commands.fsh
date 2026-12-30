@@ -301,9 +301,10 @@ export const COMMANDS: Command[] = [
   {
     name: "openapi",
     summary:
-      "write the OpenAPI document of a program's routes, or a server's stubs from one",
+      "write the OpenAPI document of a program's routes, diff two documents, or write a server's stubs from one",
     usage: [
       "fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]",
+      "fishc openapi diff <old> <new> [--json]",
       "fishc openapi import <api.yaml|api.json> [-o <out.fsh>]",
     ],
   },
