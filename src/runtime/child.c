@@ -1075,6 +1075,7 @@ static void fsh_sim_free_globals(void) {
   free(fsh_sim_partitions);
   fsh_sim_partitions = NULL;
   fsh_sim_partition_count = fsh_sim_partition_cap = 0;
+  fsh_sim_fs_free();
 }
 
 static int fsh_sim_normalize_host(fsh_str *host, int64_t port, char out[64], int allow_localhost, fsh_str **message) {
@@ -1186,6 +1187,7 @@ void fsh_rt_sim_reset_faults(void) {
   fsh_sim_delay_min_ms = 0;
   fsh_sim_delay_max_ms = 0;
   fsh_sim_drop_rate = 0.0;
+  fsh_rt_sim_fs_reset_faults();
 }
 
 // A restart: serve's TCP listener handed to a new copy of the program, named to it in

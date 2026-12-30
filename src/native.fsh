@@ -24,6 +24,7 @@ export const NATIVE =
   readText("src/runtime/strings.c") +
   readText("src/runtime/profile.c") +
   readText("src/runtime/collections.c") +
+  readText("src/runtime/sim_fs.c") +
   readText("src/runtime/values.c") +
   readText("src/runtime/numbers.c") +
   readText("src/runtime/json.c") +

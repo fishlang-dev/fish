@@ -261,6 +261,7 @@ static void fsh_crash_report(const char *message) {
 // The working directory, in the calling thread's buffer, as path.resolve starts from it. One the
 // system can't give, deleted or too long, is a panic.
 const char *fsh_rt_cwd(void) {
+  if (FSH_VIRTUAL) return fsh_sim_fs_cwd();
   if (getcwd(fsh_os_text, sizeof fsh_os_text)) return fsh_os_text;
   char message[256];
   snprintf(message, sizeof message, "the working directory can't be read: %s\n", strerror(errno));
@@ -270,6 +271,7 @@ const char *fsh_rt_cwd(void) {
 
 // For process.chdir: 0, or -errno for the IoError.
 int64_t fsh_rt_chdir(const char *path) {
+  if (FSH_VIRTUAL) return fsh_sim_fs_chdir(path);
   return chdir(path) == 0 ? 0 : -errno;
 }
 
