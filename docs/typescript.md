@@ -194,6 +194,11 @@ grace
 no match
 ```
 
+Because `null` and `undefined` are one value in Fish, `typeof` on `null` evaluates to `"undefined"`,
+not `"object"` as in TypeScript. Code ported from TypeScript that checks `typeof x === "object"`
+evaluates to `false` when `x` is `null` (while `typeof x === "undefined"` is `true`), so compare
+with `null` explicitly when you want to handle `null`.
+
 A `match` pattern naming a class takes instances of its subclasses too, as `instanceof` does, so put
 the subclass's `case` first.
 
@@ -263,6 +268,12 @@ In a plain assignment (`=`) whose target contains a call, such as `t.view().n = 
 index expressions after the last call) before running the call in the target, where JavaScript runs
 the call first. Compound assignments (`+=`, etc.) evaluate the target before the right-hand side,
 as in JavaScript.
+
+Similarly, when an index expression or right-hand side replaces the array being indexed (such as
+`h.a[0][set(h)]` or `h.a[0][set(h)] = v`, where `set(h)` replaces `h.a` or `h.a[0]`), Fish reads
+or writes the current array slot after evaluating the index or right-hand side, rather than
+snapshotting the old array reference beforehand as JavaScript does. Bind the array to a `const`
+first when the old array is intended.
 
 ## Errors are values, declared with `throws`
 

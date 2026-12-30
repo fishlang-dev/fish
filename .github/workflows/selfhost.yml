@@ -1,8 +1,11 @@
-# Builds fishc from source with the pinned stage 0 and runs its tests, on each target stage0.toml
-# has a released stage 0 for. It runs on a pull request from a release branch into main, which is
-# the check a release is merged on, and by hand; no push starts it.
+# Builds fishc from source with the pinned stage 0 and runs its tests. Standard pull requests and
+# pushes to main run a single-runner check (stage 0 check, build, and golden programs) on Linux.
+# Release pull requests (release/v* into main) and manual dispatches run the full multi-OS matrix
+# including unit tests and skip verification.
 name: self-hosting
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -10,6 +13,30 @@ concurrency:
   group: selfhost-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  pr-check:
+    # Fast single-runner check for standard PRs and pushes to main; release PRs and manual
+    # dispatches run the full multi-OS matrix in selfhost instead.
+    if: github.event_name == 'push' || (github.event_name == 'pull_request' && !(startsWith(github.head_ref, 'release/v') && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Libraries fishc links, and what the tests build and run
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libssl-dev zlib1g-dev libbrotli-dev libsqlite3-dev libturbojpeg0-dev libpng-dev libwebp-dev zip unzip "libclang-rt-$(clang -dumpversion | cut -d. -f1)-dev"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/fish/stage0
+          key: stage0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('stage0.toml') }}
+      - name: Check compiler with stage 0
+        run: |
+          stage0=$(sh scripts/bootstrap.sh --stage0 | tail -n 1)
+          "$stage0" check src/main.fsh
+      - name: Build
+        run: sh scripts/bootstrap.sh
+      - name: Golden programs
+        run: build/fishc run tests/run.fsh -- --fishc "$PWD/build/fishc"
+
   selfhost:
     # A fork's pull request never runs here: a fork can name a branch release/v* too.
     if: github.event_name == 'workflow_dispatch' || (startsWith(github.head_ref, 'release/v') && github.event.pull_request.head.repo.full_name == github.repository)
@@ -53,7 +80,84 @@ jobs:
       # as the machine the tests are written on. The Intel runner runs two at a time, as four
       # starve each other there until tests with limits of their own run past them.
       - name: Unit tests
+        id: unit-tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
         env:
           JOBS: ${{ matrix.os == 'macos-15-intel' && '--jobs 2' || '' }}
-        run: cd tests/unit && FISHC="$PWD/../../build/fishc" ../../build/fishc test --release --timeout 60000 $JOBS
+        run: |
+          set -o pipefail
+          cd tests/unit && FISHC="$PWD/../../build/fishc" ../../build/fishc test --release --timeout 60000 $JOBS | tee /tmp/unit-tests.log
+      # Fail if any unit test skipped unexpectedly (for example if a runner image loses initdb or
+      # lldb). Only tests requiring env vars, cross-toolchains, or OS-specific tools absent on this
+      # runner are listed as expected skips.
+      - name: Check skipped unit tests
+        if: ${{ !cancelled() && steps.unit-tests.outcome == 'success' }}
+        env:
+          MATRIX_OS: ${{ matrix.os }}
+        run: |
+          python3 - << 'PY'
+          import os, re, sys
+
+          matrix_os = os.environ["MATRIX_OS"]
+
+          # Whole files whose tests depend on env vars or cross-toolchains not configured in CI.
+          allowed_files = {
+              "allocator.fsh",
+              "jstarget.fsh",
+              "mcu.fsh",
+              "mobile.fsh",
+              "mysql.fsh",
+              "runtime_c.fsh",
+              "serverless.fsh",
+              "target.fsh",
+              "wasm.fsh",
+              "windows.fsh",
+          }
+          # Specific tests allowed to skip on all runners.
+          allowed_tests = {
+              ("fmt.fsh", "the compiler's sources, scripts and unit tests are kept formatted"),
+              ("services.fsh", "a Docker Postgres answers, and is gone once dropped and after a panic"),
+              ("testrunner.fsh", "--target runs aarch64 Linux tests in Docker"),
+              ("testrunner.fsh", "--target runs x86_64 Linux tests in Docker"),
+              ("testrunner.fsh", "--target x86_64-apple-darwin runs the tests under Rosetta on Apple silicon"),
+          }
+
+          if matrix_os.startswith("ubuntu"):
+              allowed_files.add("sandbox.fsh")
+              allowed_tests.add((
+                  "zlib.fsh",
+                  "a macOS program that only gzips doesn't link brotli's library",
+              ))
+          if matrix_os.startswith("macos"):
+              allowed_tests.add((
+                  "sanitize.fsh",
+                  "the memory sanitizer reports a read of uninitialized memory at its .fsh lines, and nothing else",
+              ))
+          if matrix_os == "macos-15-intel":
+              allowed_files.add("fuzz.fsh")
+
+          unexpected = []
+          with open("/tmp/unit-tests.log", "r", encoding="utf-8", errors="replace") as f:
+              for line in f:
+                  if not line.startswith("skip "):
+                      continue
+                  m = re.match(r"^skip ([^ ]+) > (.+)$", line.rstrip("\n"))
+                  if not m:
+                      unexpected.append(line.strip())
+                      continue
+                  fname, rest = m.group(1), m.group(2)
+                  base = os.path.basename(fname)
+                  if base in allowed_files:
+                      continue
+                  if any(base == af and (rest == an or rest.startswith(an + ":")) for af, an in allowed_tests):
+                      continue
+                  unexpected.append(line.strip())
+
+          if unexpected:
+              print(f"Unexpected skipped unit tests on {matrix_os}:", file=sys.stderr)
+              for u in unexpected:
+                  print(f"  {u}", file=sys.stderr)
+              sys.exit(1)
+          print(f"All skipped unit tests on {matrix_os} are in the expected list.")
+          PY
