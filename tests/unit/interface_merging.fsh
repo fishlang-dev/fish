@@ -449,3 +449,117 @@ function main(): void {}
     ["duplicate type name", "A"],
   );
 });
+
+test("rejects duplicate member within a single later merged declaration", () => {
+  expectCheckError(
+    "dup_in_second_decl",
+    `
+interface A {
+  x: i64;
+}
+interface A {
+  x: i64;
+  x: i64;
+}
+function main(): void {}
+`,
+    ["duplicate member", "x", "A"],
+  );
+});
+
+test("refuses conflicting generic method constraints across merged declarations", () => {
+  expectCheckError(
+    "generic_method_bound_conflict",
+    `
+interface HasA { a: i64 }
+interface HasB { b: string }
+interface Runner {
+  run<T extends HasA>(x: T): T;
+}
+interface Runner {
+  run<T extends HasB>(x: T): T;
+}
+function main(): void {}
+`,
+    ["run", "Runner", "HasA", "HasB"],
+  );
+
+  expectCheckError(
+    "generic_method_bound_vs_unconstrained",
+    `
+interface HasA { a: i64 }
+interface Runner {
+  run<T extends HasA>(x: T): T;
+}
+interface Runner {
+  run<T>(x: T): T;
+}
+function main(): void {}
+`,
+    ["run", "Runner", "HasA", "<T>(T) => T"],
+  );
+});
+
+test("cross-module exported merged interface imports all merged members", () => {
+  let dir = "";
+  try {
+    dir = mkdtempSync(join(tmpdir(), "fish-iface-merge-mod-"));
+    const modPath = join(dir, "shapes.fsh");
+    const mainPath = join(dir, "main.fsh");
+    writeFileSync(
+      modPath,
+      `
+export interface ShapeInfo {
+  id: i64;
+}
+export interface ShapeInfo {
+  name: string;
+  tag(): string;
+}
+`,
+    );
+    const mainSrc = `
+import type { ShapeInfo } from "./shapes.fsh";
+
+class Item implements ShapeInfo {
+  id: i64;
+  name: string;
+  constructor(id: i64, name: string) {
+    this.id = id;
+    this.name = name;
+  }
+  tag(): string {
+    return this.name;
+  }
+}
+
+function show(r: ShapeInfo): void {
+  print(r.id, r.tag());
+}
+
+function main(): void {
+  show(new Item(9, "alpha"));
+}
+`;
+    writeFileSync(mainPath, mainSrc);
+    const out = join(dir, "main");
+    let warnings: string[] = [];
+    try {
+      for (const w of build(cachedSession(), mainPath, out))
+        warnings.push(formatError(w, mainPath, mainSrc, "warning"));
+    } catch (e) {
+      if (e instanceof CompileError)
+        assert(false, formatError(e, mainPath, mainSrc));
+      else assert(false, e.message);
+    }
+    same(warnings.join("\n"), "", "cross-module warnings");
+    const ran = spawnSync("env", ["FISH_LEAKS=1", out]);
+    same(text(ran.stderr), "", "cross-module stderr");
+    same(text(ran.stdout), "9 alpha\n", "cross-module stdout");
+  } catch (e) {
+    assert(false, `cross-module: ${e.message}`);
+  }
+  try {
+    if (dir !== "") rmSync(dir, { recursive: true, force: true });
+  } catch (_e) {}
+});

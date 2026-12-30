@@ -3138,8 +3138,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       for (const [id, idx] of rawOrigins) copy.set(id, idx);
       origins = copy;
     }
-    let memberOrigin = new Map<string, usize>();
-    let staticOrigin = new Map<string, usize>();
+    let memberOrigin = new Map<string, Set<usize>>();
+    let staticOrigin = new Map<string, Set<usize>>();
     for (const node of i.extends) {
       const declIdx = origins === undefined ? undefined : origins.get(node.id);
       // A package's interface or class extends another's shape, which a JS handle holds.
@@ -3170,12 +3170,9 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         baseSelf = b.self;
       }
       for (const f of fields) {
-        if (
-          declIdx !== undefined &&
-          memberOrigin.has(f.name) &&
-          memberOrigin.get(f.name)! !== declIdx
-        ) {
+        if (fromOtherDecl(memberOrigin, f.name, declIdx)) {
           this.mergeExistingField(i, t, f.name, f, node);
+          noteOrigin(memberOrigin, f.name, declIdx);
           continue;
         }
         this.noteMember(i, t, inherited, f.name, node, false, false);
@@ -3183,16 +3180,13 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         r.fields.push(copyField(f));
         this.host.tables.typing.setRec(t, r);
         inherited.add(f.name);
-        if (declIdx !== undefined) memberOrigin.set(f.name, declIdx);
+        noteOrigin(memberOrigin, f.name, declIdx);
       }
       for (const m of methods) {
         const name = m.name;
-        if (
-          declIdx !== undefined &&
-          memberOrigin.has(name) &&
-          memberOrigin.get(name)! !== declIdx
-        ) {
+        if (fromOtherDecl(memberOrigin, name, declIdx)) {
           this.mergeExistingMethod(i, t, name, m, node);
+          noteOrigin(memberOrigin, name, declIdx);
           continue;
         }
         this.noteMember(i, t, inherited, name, node, false, false);
@@ -3200,7 +3194,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         r.methods.push(copyMethod(m));
         this.host.tables.typing.setRec(t, r);
         inherited.add(name);
-        if (declIdx !== undefined) memberOrigin.set(name, declIdx);
+        noteOrigin(memberOrigin, name, declIdx);
       }
       if (baseSelf !== undefined)
         this.inheritStatics(
@@ -3455,8 +3449,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     inherited: Mut<Set<string>>,
     m: Ref<TypeMember>,
     declIdx: usize | undefined,
-    memberOrigin: Mut<Map<string, usize>>,
-    staticOrigin: Mut<Map<string, usize>>,
+    memberOrigin: Mut<Map<string, Set<usize>>>,
+    staticOrigin: Mut<Map<string, Set<usize>>>,
   ): void {
     if (m.kind === "method" && m.static === true) {
       this.addStatic(i, t, m, declIdx, staticOrigin);
@@ -3474,10 +3468,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
           m.start,
           m.end,
         );
-      const fromOther =
-        declIdx !== undefined &&
-        memberOrigin.has(m.name) &&
-        memberOrigin.get(m.name)! !== declIdx;
+      const fromOther = fromOtherDecl(memberOrigin, m.name, declIdx);
       if (!fromOther)
         this.noteMember(i, t, inherited, m.name, m, true, m.optional);
       const self = m.params.length > 0 && isThisParam(m.params[0]!);
@@ -3573,31 +3564,29 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       }
       if (fromOther) {
         this.mergeExistingMethod(i, t, m.name, method, m);
+        noteOrigin(memberOrigin, m.name, declIdx);
         return;
       }
       let r = this.host.tables.typing.rec(t);
       r.methods.push(method);
       this.host.tables.typing.setRec(t, r);
-      if (declIdx !== undefined) memberOrigin.set(m.name, declIdx);
+      noteOrigin(memberOrigin, m.name, declIdx);
     } else {
       const f =
         m.kind === "get" || m.kind === "set"
           ? this.member(getterAsField(m))
           : this.member(m);
       const name = f.name;
-      if (
-        declIdx !== undefined &&
-        memberOrigin.has(name) &&
-        memberOrigin.get(name)! !== declIdx
-      ) {
+      if (fromOtherDecl(memberOrigin, name, declIdx)) {
         this.mergeExistingField(i, t, name, f, m);
+        noteOrigin(memberOrigin, name, declIdx);
         return;
       }
       this.noteMember(i, t, inherited, name, m, false, false);
       let r = this.host.tables.typing.rec(t);
       r.fields.push(f);
       this.host.tables.typing.setRec(t, r);
-      if (declIdx !== undefined) memberOrigin.set(name, declIdx);
+      noteOrigin(memberOrigin, name, declIdx);
     }
   }
 
@@ -3621,7 +3610,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     t: InterfaceType,
     m: Ref<Extract<TypeMember, { kind: "method" }>>,
     declIdx: usize | undefined,
-    staticOrigin: Mut<Map<string, usize>>,
+    staticOrigin: Mut<Map<string, Set<usize>>>,
   ): void {
     if (typeof m.name !== "string") throw symbolKey(m.name);
     const name = m.name;
@@ -3645,10 +3634,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         m.start,
         m.end,
       );
-    const fromOther =
-      declIdx !== undefined &&
-      staticOrigin.has(name) &&
-      staticOrigin.get(name)! !== declIdx;
+    const fromOther = fromOtherDecl(staticOrigin, name, declIdx);
     const declared = this.host.tables.typing.rec(t).statics;
     if (
       !fromOther &&
@@ -3700,6 +3686,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (least !== undefined) method.least = least;
     if (fromOther) {
       this.mergeExistingStatic(i, t, name, method, m);
+      noteOrigin(staticOrigin, name, declIdx);
       return;
     }
     let r = this.host.tables.typing.rec(t);
@@ -3708,7 +3695,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     statics.push(method);
     r.statics = statics;
     this.host.tables.typing.setRec(t, r);
-    if (declIdx !== undefined) staticOrigin.set(name, declIdx);
+    noteOrigin(staticOrigin, name, declIdx);
   }
 
   // The static members a base interface declares, `this` in them now standing for what satisfies
@@ -3722,7 +3709,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     base: ParamType,
     at: Ref<S>,
     declIdx: usize | undefined,
-    staticOrigin: Mut<Map<string, usize>>,
+    staticOrigin: Mut<Map<string, Set<usize>>>,
   ): void {
     let swap = new TypeMap<Type, Type>();
     swap.set(base, this.selfOf(t));
@@ -3735,12 +3722,9 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (m.throws !== undefined)
         method.throws = this.host.tables.typing.replaced(m.throws, swap);
       if (m.least !== undefined) method.least = m.least;
-      if (
-        declIdx !== undefined &&
-        staticOrigin.has(m.name) &&
-        staticOrigin.get(m.name)! !== declIdx
-      ) {
+      if (fromOtherDecl(staticOrigin, m.name, declIdx)) {
         this.mergeExistingStatic(i, t, m.name, method, at);
+        noteOrigin(staticOrigin, m.name, declIdx);
         continue;
       }
       let r = this.host.tables.typing.rec(t);
@@ -3757,7 +3741,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       statics.push(method);
       r.statics = statics;
       this.host.tables.typing.setRec(t, r);
-      if (declIdx !== undefined) staticOrigin.set(m.name, declIdx);
+      noteOrigin(staticOrigin, m.name, declIdx);
     }
   }
 
@@ -5624,6 +5608,28 @@ export function withDefaults<R extends BoundResolver>(
   return out;
 }
 
+function fromOtherDecl(
+  origins: Ref<Map<string, Set<usize>>>,
+  name: string,
+  declIdx: usize | undefined,
+): boolean {
+  if (declIdx === undefined) return false;
+  const seen = origins.get(name);
+  return seen !== undefined && !seen.has(declIdx);
+}
+
+function noteOrigin(
+  origins: Mut<Map<string, Set<usize>>>,
+  name: string,
+  declIdx: usize | undefined,
+): void {
+  if (declIdx === undefined) return;
+  const prev = origins.get(name);
+  let next = prev !== undefined ? new Set<usize>([...prev]) : new Set<usize>();
+  next.add(declIdx);
+  origins.set(name, next);
+}
+
 function sameField(
   typing: Mut<Typing>,
   a: Ref<Field>,
@@ -5665,6 +5671,29 @@ function sameMethod(
     let map = new TypeMap<Type, Type>();
     for (let k: usize = 0; k < a.generic.own.length; k++)
       map.set(b.generic.own[k]!, a.generic.own[k]!);
+    for (let k: usize = 0; k < a.generic.own.length; k++) {
+      const oa = a.generic.own[k]!;
+      const ob = b.generic.own[k]!;
+      const ra = typeof oa === "string" ? undefined : typing.rec(oa);
+      const rb = typeof ob === "string" ? undefined : typing.rec(ob);
+      if (ra?.kind === "param" && rb?.kind === "param") {
+        if ((ra.bound === undefined) !== (rb.bound === undefined)) return false;
+        if (ra.bound !== undefined && rb.bound !== undefined) {
+          const rbBound = typing.replaced(rb.bound, map);
+          if (!same(typing, ra.bound, rbBound)) return false;
+        }
+        if ((ra.among === undefined) !== (rb.among === undefined)) return false;
+        if (ra.among !== undefined && rb.among !== undefined) {
+          const rbAmong = typing.replaced(rb.among, map);
+          if (!same(typing, ra.among, rbAmong)) return false;
+        }
+      } else if (ra?.kind === "param" || rb?.kind === "param") {
+        return false;
+      } else {
+        const obRep = typing.replaced(ob, map);
+        if (!same(typing, oa, obRep)) return false;
+      }
+    }
     swap = map;
   }
   for (let k: usize = 0; k < a.params.length; k++) {
@@ -5694,8 +5723,25 @@ function showMethod(typing: Mut<Typing>, m: Ref<Method>): string {
     const isRest = m.rest === true && k + 1 === m.params.length;
     parts.push(isRest ? `...${p}` : p);
   }
-  const gen =
-    m.generic !== undefined ? `<${m.generic.names.join(", ")}>` : "";
+  let gen = "";
+  if (m.generic !== undefined) {
+    let gparts: string[] = [];
+    for (let k: usize = 0; k < m.generic.names.length; k++) {
+      const name = m.generic.names[k]!;
+      const own = m.generic.own[k]!;
+      const r = typeof own === "string" ? undefined : typing.rec(own);
+      if (r?.kind === "param") {
+        if (r.bound !== undefined)
+          gparts.push(`${name} extends ${typing.show(r.bound)}`);
+        else if (r.among !== undefined)
+          gparts.push(`${name} extends ${typing.show(r.among)}`);
+        else gparts.push(name);
+      } else {
+        gparts.push(`${name} extends ${typing.show(own)}`);
+      }
+    }
+    gen = `<${gparts.join(", ")}>`;
+  }
   const opt = m.omittable === true ? "?" : "";
   const thr =
     m.throws !== undefined ? ` throws ${typing.show(m.throws)}` : "";
