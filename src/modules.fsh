@@ -2758,6 +2758,17 @@ function bareNames(): Set<string> {
 
 const STD_NAMES = bareNames();
 
+// Test-runner forms that Bun imports from "bun:test" and Fish lifts before checking.
+const BUN_TEST_FORMS = new Set<string>([
+  "test",
+  "it",
+  "describe",
+  "beforeAll",
+  "beforeEach",
+  "afterEach",
+  "afterAll",
+]);
+
 // The largest file an import embeds as JSON, text or bytes: past this, it is data to read while running.
 const JSON_LIMIT: usize = 1024 * 1024;
 
@@ -3730,6 +3741,17 @@ function linkOf(
                 "E0907",
                 "modules.bufferGlobal",
                 [],
+                sp.start,
+                sp.end,
+              );
+            continue;
+          }
+          if (s.module === "bun:test" && BUN_TEST_FORMS.has(sp.name)) {
+            if (sp.alias !== undefined && sp.alias !== sp.name)
+              throw catalogued(
+                "E0907",
+                "modules.bunTestForm",
+                [sp.name],
                 sp.start,
                 sp.end,
               );

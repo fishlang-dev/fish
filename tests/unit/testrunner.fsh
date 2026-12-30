@@ -2321,3 +2321,93 @@ test(
   },
   { timeout: 60_000 },
 );
+
+test(
+  "bun:test imports resolve to Fish's test runner and expect",
+  () => {
+    const root = scratch("fish-test-bun-");
+    const dir = pkg(root, "buntest", [
+      [
+        "src/math.test.fsh",
+        `import {
+  test,
+  it,
+  describe,
+  expect,
+  beforeAll,
+  beforeEach,
+  afterEach,
+  afterAll,
+} from "bun:test";
+
+let log: string[] = [];
+
+describe("math", () => {
+  beforeAll(() => {
+    log.push("beforeAll");
+  });
+  beforeEach(() => {
+    log.push("beforeEach");
+  });
+  afterEach(() => {
+    log.push("afterEach");
+  });
+  afterAll(() => {
+    log.push("afterAll");
+  });
+
+  test("adds", () => {
+    expect(1 + 2).toBe(3);
+    expect(log).toEqual(["beforeAll", "beforeEach"]);
+  });
+
+  it("checks arrays", () => {
+    expect([1, 2, 3]).toContain(2);
+    expect([1, 2]).not.toEqual([1, 3]);
+  });
+
+  test.skip("skipped", () => {
+    expect(1).toBe(2);
+  });
+
+  test.each([
+    [2, 3, 5],
+    [4, 5, 9],
+  ])("%d + %d = %d", (a: i64, b: i64, sum: i64) => {
+    expect(a + b).toBe(sum);
+  });
+});
+
+test("async test", async () => {
+  await sleep(1);
+  expect("ok").toBe("ok");
+});
+`,
+      ],
+    ]);
+    const checked = spawnSync(fishcPath(), ["check", "src/math.test.fsh"], {
+      cwd: dir,
+    });
+    same(checked.status ?? -1, 0, `fishc check:\n${text(checked.stderr)}`);
+    same(text(checked.stderr), "", "fishc check emits no warnings");
+    const ran = fishcTest(dir, []);
+    equal(
+      ran,
+      {
+        code: 0,
+        out:
+          "ok src/math.test.fsh > math adds\n" +
+          "ok src/math.test.fsh > math checks arrays\n" +
+          "skip src/math.test.fsh > math skipped\n" +
+          "ok src/math.test.fsh > math 2 + 3 = 5\n" +
+          "ok src/math.test.fsh > math 4 + 5 = 9\n" +
+          "ok src/math.test.fsh > async test\n" +
+          "5 passed, 0 failed, 1 skipped\n",
+        err: "",
+      },
+      "bun:test suite",
+    );
+    removed(root);
+  },
+  { timeout: 60_000 },
+);
