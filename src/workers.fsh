@@ -194,3 +194,237 @@ export function startWorkers(
   }
   rebuiltStmts(entry, rewrites);
 }
+
+// A node:worker_threads worker module's entry function, found in its statements.
+export type NodeWorkerEntry = {
+  mod: usize;
+  name: string;
+  async: boolean;
+  params: usize;
+};
+
+// The names a file imports node:worker_threads' Worker under, directly or via namespace.
+function nodeWorkerConstructors(statements: Ref<Stmt[]>): {
+  direct: Set<string>;
+  namespaces: Set<string>;
+} {
+  let direct = new Set<string>();
+  let namespaces = new Set<string>();
+  for (const s of statements) {
+    if (s.kind !== "import" || s.typeOnly) continue;
+    if (
+      s.module !== "node:worker_threads" &&
+      s.module !== "worker_threads" &&
+      s.module !== "std:worker_threads"
+    )
+      continue;
+    if (s.namespace !== undefined) namespaces.add(s.namespace!);
+    if (s.named !== undefined) {
+      for (const sp of s.named!)
+        if (sp.name === "Worker" && !sp.typeOnly)
+          direct.add(sp.alias ?? sp.name);
+    }
+  }
+  return { direct, namespaces };
+}
+
+function isEvalOption(arg: Ref<Expr>): boolean {
+  if (arg.kind !== "object") return false;
+  for (const p of arg.props) {
+    if (
+      p.kind === "property" &&
+      typeof p.key === "string" &&
+      p.key === "eval" &&
+      p.value.kind === "bool" &&
+      p.value.value === true
+    )
+      return true;
+  }
+  return false;
+}
+
+function isNodeWorkerCallee(
+  callee: Ref<Expr>,
+  direct: Ref<Set<string>>,
+  namespaces: Ref<Set<string>>,
+): boolean {
+  if (callee.kind === "ident") return direct.has(callee.name);
+  if (
+    callee.kind === "member" &&
+    callee.object.kind === "ident" &&
+    callee.name === "Worker"
+  )
+    return namespaces.has(callee.object.name);
+  return false;
+}
+
+// The literal module paths a file's `new Worker("./file.fsh", ...)` calls name, skipping
+// `{ eval: true }` calls (which the runtime constructor refuses with a TypeError).
+export function nodeWorkerCalls(statements: Ref<Stmt[]>): WorkerCall[] {
+  const { direct, namespaces } = nodeWorkerConstructors(statements);
+  let calls: WorkerCall[] = [];
+  if (direct.size === 0 && namespaces.size === 0) return calls;
+  walk({ of: "stmts", node: statements }, (x) => {
+    if (x.of !== "expr" || x.node.kind !== "new") return;
+    if (!isNodeWorkerCallee(x.node.callee, direct, namespaces)) return;
+    if (x.node.args === null || x.node.args!.length === 0) return;
+    const first: Ref<Expr> = x.node.args![0]!;
+    if (first.kind !== "string") return;
+    if (first.value.startsWith("__fish_worker:")) return;
+    if (x.node.args!.length >= 2 && isEvalOption(x.node.args![1]!)) return;
+    calls.push({ path: first.value, start: x.node.start, end: x.node.end });
+  });
+  return calls;
+}
+
+// Rewrites each `new Worker("./file.fsh", ...)` into `new Worker("__fish_worker:<n>", ...)` and
+// adds a side-effect import of `"./file.fsh"` so the loader compiles the worker module into the
+// binary.
+export function lowerNodeWorkers(
+  ids: Mut<Ids>,
+  statements: Mut<Stmt[]>,
+  calls: Ref<WorkerCall[]>,
+  numbers: Ref<usize[]>,
+): void {
+  const { direct, namespaces } = nodeWorkerConstructors(statements);
+  let imports: Stmt[] = [];
+  let imported = new Set<usize>();
+  let rewrites = new Rewrites();
+  let byStart = new Map<usize, usize>();
+  for (let i: usize = 0; i < calls.length; i++) byStart.set(calls[i]!.start, i);
+  walk({ of: "stmts", node: statements }, (x) => {
+    if (x.of !== "expr" || x.node.kind !== "new") return;
+    const expr = x.node;
+    if (!isNodeWorkerCallee(expr.callee, direct, namespaces)) return;
+    const at = byStart.get(expr.start);
+    if (at === undefined) return;
+    const n = numbers[at!]!;
+    const c: Ref<WorkerCall> = calls[at!]!;
+    if (!imported.has(n)) {
+      imported.add(n);
+      const made: Stmt = {
+        id: nextId(ids),
+        kind: "import",
+        typeOnly: false,
+        defer: false,
+        default: undefined,
+        namespace: undefined,
+        named: [],
+        module: c.path,
+        attributes: undefined,
+        start: c.start,
+        end: c.end,
+      };
+      imports.push(made);
+    }
+    let args: Expr[] = [
+      {
+        id: nextId(ids),
+        kind: "string",
+        value: `__fish_worker:${n}`,
+        start: c.start,
+        end: c.end,
+      },
+    ];
+    if (expr.args !== null) {
+      for (let i: usize = 1; i < expr.args!.length; i++)
+        args.push(cloneExpr(expr.args![i]!));
+    }
+    rewrites.replace(expr, {
+      id: nextId(ids),
+      kind: "new",
+      callee: cloneExpr(expr.callee),
+      typeArgs: expr.typeArgs.map((t) => cloneTypeNode(t)),
+      args,
+      start: expr.start,
+      end: expr.end,
+    });
+  });
+  if (imports.length === 0) return;
+  rebuiltStmts(statements, rewrites);
+  while (imports.length > 0) statements.unshift(imports.pop()!);
+}
+
+// Finds the entry function of a node:worker_threads worker module (`worker` first, else `main`).
+export function findNodeWorkerEntry(
+  statements: Ref<Stmt[]>,
+  mod: usize,
+): NodeWorkerEntry | undefined {
+  let mainEntry: NodeWorkerEntry | undefined = undefined;
+  for (const s of statements) {
+    const f: Ref<Stmt> = s.kind === "export" ? s.body : s;
+    if (f.kind !== "function" || f.body === undefined) continue;
+    if (f.name === "worker")
+      return {
+        mod,
+        name: f.name,
+        async: f.async,
+        params: f.params.length,
+      };
+    if (f.name === "main" && mainEntry === undefined)
+      mainEntry = {
+        mod,
+        name: f.name,
+        async: f.async,
+        params: f.params.length,
+      };
+  }
+  return mainEntry;
+}
+
+// Prepends node:worker_threads child dispatch to the entry's `main`.
+/** @throws {CompileError} */
+export function startNodeWorkers(
+  ids: Mut<Ids>,
+  entry: Mut<Stmt[]>,
+  workers: Ref<NodeWorkerEntry[]>,
+  std: usize,
+): void {
+  let to = new Map<string, string>([
+    ["__nodeWorkerNumber", `__nodeWorkerNumber-fsh${std}`],
+    ["__runNodeWorker", `__runNodeWorker-fsh${std}`],
+    ["__runNodeWorkerSync", `__runNodeWorkerSync-fsh${std}`],
+    ["__runNodeWorkerPort", `__runNodeWorkerPort-fsh${std}`],
+    ["__runNodeWorkerPortSync", `__runNodeWorkerPortSync-fsh${std}`],
+    ["__noNodeWorker", `__noNodeWorker-fsh${std}`],
+  ]);
+  let lines: string[] = [];
+  for (let n: usize = 0; n < workers.length; n++) {
+    const w: Ref<NodeWorkerEntry> = workers[n]!;
+    const runner =
+      w.params === 0
+        ? w.async
+          ? "__runNodeWorker"
+          : "__runNodeWorkerSync"
+        : w.async
+          ? "__runNodeWorkerPort"
+          : "__runNodeWorkerPortSync";
+    lines.push(
+      `  if (__nodeWorkerNumber() === ${n}) await ${runner}(__nworker${n});\n`,
+    );
+    to.set(`__nworker${n}`, `${w.name}-fsh${w.mod}`);
+  }
+  let made = parse(
+    `async function main() {\n${lines.join("")}  __noNodeWorker();\n}\n`,
+    ids,
+  );
+  renameIn(ids, made, (name) => to.get(name));
+  let rewrites = new Rewrites();
+  for (const s of entry) {
+    const f: Ref<Stmt> = s.kind === "export" ? s.body : s;
+    if (f.kind !== "function" || f.name !== "main" || f.body === undefined)
+      continue;
+    if (!f.async)
+      throw catalogued("E0801", "modules.workerMain", [], f.start, f.end);
+    let started = cloneStmt(f);
+    const head: Ref<Stmt> = made[0]!;
+    if (started.kind === "function" && head.kind === "function") {
+      let body: Stmt[] = [];
+      for (const d of head.body!) body.push(cloneStmt(d));
+      for (const d of f.body!) body.push(cloneStmt(d));
+      started.body = body;
+    }
+    rewrites.replaceStmt(f, started);
+  }
+  rebuiltStmts(entry, rewrites);
+}

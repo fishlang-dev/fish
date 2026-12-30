@@ -116,9 +116,14 @@ import {
 import { unsupported } from "./unsupported.fsh";
 import { lowerDynamicImports, lowerImportTypes } from "./dynimports.fsh";
 import {
+  findNodeWorkerEntry,
+  lowerNodeWorkers,
   lowerWorkerSpawns,
+  nodeWorkerCalls,
+  startNodeWorkers,
   startWorkers,
   workerCalls,
+  type NodeWorkerEntry,
   type WorkerCall,
 } from "./workers.fsh";
 import {
@@ -314,6 +319,30 @@ export function load(
       throw e;
     }
   }
+  if (loader.nodeWorkers.length > 0) {
+    let entries: NodeWorkerEntry[] = [];
+    for (const key of loader.nodeWorkers) {
+      const mod = loader.modules.findIndex((m) => m.path === key) as usize;
+      const found = findNodeWorkerEntry(loader.modules[mod]!.statements, mod);
+      if (found !== undefined) entries.push(found);
+    }
+    const std = loader.modules.findIndex(
+      (m) => m.path === "std:worker_threads",
+    ) as usize;
+    if (entries.length > 0 && std < loader.modules.length) {
+      try {
+        startNodeWorkers(
+          compilation.ids,
+          loader.modules[0]!.statements,
+          entries,
+          std,
+        );
+      } catch (e) {
+        if (e instanceof CompileError) e.sources = withStd(loader.sources);
+        throw e;
+      }
+    }
+  }
   for (const m of loader.modules) {
     const enabled =
       m.pkg === undefined || loader.fish === undefined
@@ -451,6 +480,8 @@ class Loader {
   rust: RustCrate[] = [];
   // The real path of each module a `spawnWorker` call runs, by its worker number.
   workers: string[] = [];
+  // The real path of each module a `new Worker(path)` call from node:worker_threads runs.
+  nodeWorkers: string[] = [];
 
   constructor(entry: string, fish: FishPackage[] | undefined) {
     this.entry = entry;
@@ -549,6 +580,14 @@ class Loader {
       let numbers: usize[] = [];
       for (const c of calls) numbers.push(this.workerNumber(cx, path, c));
       lowerWorkerSpawns(cx.ids, parsed, calls, numbers);
+    }
+    if (!std && /\bWorker\b/.test(text)) {
+      const calls = nodeWorkerCalls(parsed);
+      if (calls.length > 0) {
+        let numbers: usize[] = [];
+        for (const c of calls) numbers.push(this.nodeWorkerNumber(cx, path, c));
+        lowerNodeWorkers(cx.ids, parsed, calls, numbers);
+      }
     }
     if (!std) lowerZod(cx.ids, parsed);
     if (!std && !memory) lowerStaticEmbeds(cx.ids, parsed, key);
@@ -695,6 +734,23 @@ class Loader {
     if (known >= 0) return known as usize;
     this.workers.push(key);
     return this.workers.length - 1;
+  }
+
+  // The number of the worker module a `new Worker(path)` call in the file at `path` names.
+  /** @throws {CompileError | IoError} */
+  nodeWorkerNumber(
+    this: Mut<this>,
+    cx: Mut<Compilation>,
+    path: string,
+    c: Ref<WorkerCall>,
+  ): usize {
+    const key = realpathSync(
+      resolveSpecifier(path, c.path, { start: c.start, end: c.end }, cx.looked),
+    );
+    const known = this.nodeWorkers.indexOf(key);
+    if (known >= 0) return known as usize;
+    this.nodeWorkers.push(key);
+    return this.nodeWorkers.length - 1;
   }
 
   // What the Fish file an `export * as ns` names exports, through its own `export *`s; undefined

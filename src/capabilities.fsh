@@ -217,6 +217,19 @@ const MEMBERS = new Map<string, Row[]>([
       ],
     ],
   ],
+  [
+    "worker_threads",
+    [
+      [
+        ["spawn"],
+        "Worker __nodeWorkerNumber __runNodeWorker __runNodeWorkerSync __runNodeWorkerPort __runNodeWorkerPortSync __noNodeWorker",
+      ],
+      [
+        [],
+        "MessageChannel MessagePort isMainThread threadId workerData parentPort SHARE_ENV receiveMessageOnPort getEnvironmentData setEnvironmentData markAsUntransferable isMarkedAsUntransferable moveMessagePortToContext SharedArrayBuffer",
+      ],
+    ],
+  ],
 ]);
 
 // What a file reaches without an import.
