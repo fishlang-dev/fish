@@ -38,6 +38,7 @@ export const LINTS = new Map<string, string>([
   ["stale-copy", "W0022"],
   ["unstopped", "W0023"],
   ["js-export", "W0024"],
+  ["deep-copy", "W0025"],
 ]);
 
 // The warnings only a js build gives, whose suppressions another build can't tell are stale.

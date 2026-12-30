@@ -120,17 +120,14 @@ export class JsValues<H extends CodegenHost> {
     this.transfers().unwinding(line);
   }
 
-  // Whether a call into JS raises a JsError, as one given a callback that throws does.
+  // Whether a call into JS raises an error, as one given a callback that throws does.
   jsThrows(at: Ref<Expr>): boolean {
-    const raise = this.host.cur().raises.get(at);
-    return (
-      raise !== undefined &&
-      raise.from === this.host.tables.typing.jsErrorType()
-    );
+    return this.host.cur().raises.get(at) !== undefined;
   }
 
   // A call given a callback that throws: what JS let out of it, given back at `thrown` when the
-  // call gave no result, is the JsError the call raises.
+  // call gave no result, is checked for a carried Fish error of one of the call's error types
+  // before falling back to a JsError.
   jsRaised(
     this: Mut<this>,
     at: Ref<Expr>,
@@ -145,11 +142,63 @@ export class JsValues<H extends CodegenHost> {
     this.host.emit(`${failed} = icmp eq ptr ${result}, null`);
     this.host.emit(`br i1 ${failed}, label %${bad}, label %${ok}`);
     this.host.startBlock(bad);
-    const error = this.host.jsError(
-      thrown,
-      this.host.cur().raises.get(at)!.from as ClassType,
+    const from = this.host.cur().raises.get(at)?.from;
+    if (from === undefined) {
+      this.host.emit("unreachable");
+      this.host.startBlock(ok);
+      return;
+    }
+    const jsErr = this.host.tables.typing.jsErrorType()! as ClassType;
+    const r = this.host.recOf(from);
+    if (r?.kind !== "union") {
+      const error = this.host.jsError(thrown, from as ClassType);
+      this.host.raised(at, error);
+      this.host.startBlock(ok);
+      return;
+    }
+    const members = r.members.map((m) => this.host.tables.typing.unboxed(m));
+    const box = this.host.temp();
+    this.host.emit(`${box} = load ptr, ptr ${thrown}`);
+    const slot = this.host.alloca(this.host.llvm(from));
+    const done = this.host.label();
+    for (const m of members) {
+      if (m === jsErr) continue;
+      const tag = this.jsErrorTag(m);
+      const [taken, hit, matched, next] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.label(),
+        this.host.label(),
+      ];
+      this.host.emit(
+        `${taken} = call ptr @fsh_rt_js_take_error(ptr ${box}, ptr ${tag})`,
+      );
+      this.host.emit(`${hit} = icmp ne ptr ${taken}, null`);
+      this.host.emit(`br i1 ${hit}, label %${matched}, label %${next}`);
+      this.host.startBlock(matched);
+      const llvmM = this.host.llvm(m);
+      let val = "zeroinitializer";
+      if (llvmM !== "{}") {
+        val = this.host.temp();
+        this.host.emit(`${val} = load ${llvmM}, ptr ${taken}`);
+      }
+      this.host.emit(`call void @fsh_rt_free(ptr ${taken})`);
+      this.host.emit(`call void @fsh_rt_js_release(ptr ${box})`);
+      const conv = this.host.convert(val, m, from);
+      this.host.emit(`store ${this.host.llvm(from)} ${conv}, ptr ${slot}`);
+      this.host.emit(`br label %${done}`);
+      this.host.startBlock(next);
+    }
+    const fallback = this.host.jsError(thrown, jsErr);
+    const convFallback = this.host.convert(fallback, jsErr, from);
+    this.host.emit(
+      `store ${this.host.llvm(from)} ${convFallback}, ptr ${slot}`,
     );
-    this.host.raised(at, error);
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(done);
+    const out = this.host.temp();
+    this.host.emit(`${out} = load ${this.host.llvm(from)}, ptr ${slot}`);
+    this.host.raised(at, out);
     this.host.startBlock(ok);
   }
 
@@ -172,18 +221,7 @@ export class JsValues<H extends CodegenHost> {
       ? `call ptr @fsh_rt_js_invoke(ptr ${handle}, ptr ${key}, i64 ${count}, ptr ${argv}, ptr ${thrown}, ptr ${where})`
       : `call ptr @fsh_rt_js_apply(ptr ${handle}, i64 ${count}, ptr ${argv}, ptr ${thrown}, ptr ${where})`;
     this.transfers().unwinding(line, result);
-    const [failed, bad, good] = [
-      this.host.temp(),
-      this.host.label(),
-      this.host.label(),
-    ];
-    this.host.emit(`${failed} = icmp eq ptr ${result}, null`);
-    this.host.emit(`br i1 ${failed}, label %${bad}, label %${good}`);
-    this.host.startBlock(bad);
-    const error = this.host.cur().raises.get(e)!.from as ClassType;
-    const made = this.host.jsError(thrown, error);
-    this.host.raised(e, made);
-    this.host.startBlock(good);
+    this.jsRaised(e, result, thrown);
     return result;
   }
 
@@ -641,18 +679,67 @@ export class JsValues<H extends CodegenHost> {
     return name;
   }
 
+  // A unique global symbol address identifying `type` when a Fish error is carried through JS.
+  jsErrorTag(this: Mut<this>, type: Type): string {
+    const r = this.host.recOf(type);
+    if (r?.kind === "param") return this.jsErrorTag(r.concrete!);
+    if (r?.kind === "recursive" && r.boxed === true)
+      return this.jsErrorTag(r.of);
+    const key = this.host.tables.typing.keyId(type);
+    const made = this.host.jsErrorTags.get(key);
+    if (made !== undefined) return made;
+    const desc = this.host.tables.typing.described(type);
+    const name = `@fsh.js.errtag.${this.host.stableId("js.errtag", desc, key)}`;
+    this.host.jsErrorTags.set(key, name);
+    this.host.globals.push(`${name} = internal constant i8 0`);
+    return name;
+  }
+
+  // A drop helper for a heap-boxed Fish error carried through JS, called by the JS finalizer if
+  // JS catches and discards the exception.
+  jsErrorDrop(this: Mut<this>, type: Type): string {
+    const r = this.host.recOf(type);
+    if (r?.kind === "param") return this.jsErrorDrop(r.concrete!);
+    if (r?.kind === "recursive" && r.boxed === true)
+      return this.jsErrorDrop(r.of);
+    if (!this.host.needsDrop(type)) return "null";
+    const key = this.host.tables.typing.keyId(type);
+    const made = this.host.jsErrorDrops.get(key);
+    if (made !== undefined) return made;
+    const desc = this.host.tables.typing.described(type);
+    const name = `@fsh.js.errdrop.${this.host.stableId("js.errdrop", desc, key)}`;
+    this.host.jsErrorDrops.set(key, name);
+    const saved = this.host.setAside();
+    const v = this.host.temp();
+    this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr %p`);
+    this.host.dispose(v, type);
+    this.host.emit("ret void");
+    this.host.out.push(
+      `define internal void ${name}(ptr %p) ${this.host.unwinds} {`,
+    );
+    this.host.out.push("entry:");
+    for (const pushed of this.host.allocas) this.host.out.push(pushed);
+    for (const pushed of this.host.body) this.host.out.push(pushed);
+    this.host.out.push("}");
+    this.host.out.push("");
+    this.host.takeUp(saved);
+    return name;
+  }
+
   // A Fish callback's error as the JS value JS throws: an error class's instance as a JS Error of
   // its name and message, a value with a JS form as that value, and anything else as an Error of
-  // its String(x). The error is left to its owner.
+  // its String(x). Takes ownership of `v` and attaches it to the JS exception so Fish can recover
+  // its original type if it escapes JS.
   thrownToJs(this: Mut<this>, v: string, type: Type): string {
     const r = this.host.recOf(type);
     if (r?.kind === "param") return this.thrownToJs(v, r.concrete!);
     if (r?.kind === "recursive" && r.boxed === true) {
       const held = this.host.temp();
       this.host.emit(`${held} = load ${this.host.llvm(r.of)}, ptr ${v}`);
+      this.host.emit(`call void @fsh_rt_free(ptr ${v})`);
       return this.thrownToJs(held, r.of);
     }
-    if (r?.kind === "union" && !this.host.tables.typing.jsConverts(type)) {
+    if (r?.kind === "union") {
       const box = this.host.tables.typing.blockType("JsValue");
       let b = new Conversions(this.host).branch(v, type as UnionType, box);
       for (let i: usize = 0; i < b.members.length; i++) {
@@ -662,7 +749,7 @@ export class JsValues<H extends CodegenHost> {
       }
       return new Conversions(this.host).joined(b, box);
     }
-    const box = this.host.temp();
+    let box = "";
     if (
       r?.kind === "class" &&
       this.host.tables.typing.field(type as ClassType, "name")?.type ===
@@ -670,6 +757,7 @@ export class JsValues<H extends CodegenHost> {
       this.host.tables.typing.field(type as ClassType, "message")?.type ===
         "string"
     ) {
+      box = this.host.temp();
       const [name, message] = [this.host.temp(), this.host.temp()];
       const namePath = this.host.tables.typing
         .fieldPath(type as ClassType, "name")
@@ -686,16 +774,40 @@ export class JsValues<H extends CodegenHost> {
       this.host.emit(
         `${box} = call ptr @fsh_rt_js_error(ptr ${name}, ptr ${message})`,
       );
+    } else if (
+      this.host.tables.typing.jsConverts(type) &&
+      !this.holdsKept(type)
+    ) {
+      box = this.toJs(v, type, "null");
+    } else {
+      box = this.host.temp();
+      const text = this.host.jsText(v, type);
+      const named = this.host.text("Error");
+      this.host.emit(
+        `${box} = call ptr @fsh_rt_js_error(ptr ${named}, ptr ${text})`,
+      );
+      this.host.dispose(text, "string");
+    }
+    const jsErr = this.host.tables.typing.jsErrorType();
+    if (type === jsErr) {
+      this.host.dispose(v, type);
       return box;
     }
-    if (this.host.tables.typing.jsConverts(type))
-      return this.toJs(v, type, "null");
-    const text = this.host.jsText(v, type);
-    const named = this.host.text("Error");
+    const llvmType = this.host.llvm(type);
+    const heap = this.host.temp();
+    if (llvmType === "{}") {
+      this.host.emit(`${heap} = call ptr @fsh_rt_alloc(i64 1)`);
+    } else {
+      this.host.emit(
+        `${heap} = call ptr @fsh_rt_alloc(i64 ${this.host.sizeOf(llvmType)})`,
+      );
+      this.host.emit(`store ${llvmType} ${v}, ptr ${heap}`);
+    }
+    const tag = this.jsErrorTag(type);
+    const drop = this.jsErrorDrop(type);
     this.host.emit(
-      `${box} = call ptr @fsh_rt_js_error(ptr ${named}, ptr ${text})`,
+      `call void @fsh_rt_js_attach_error(ptr ${box}, ptr ${tag}, ptr ${heap}, ptr ${drop})`,
     );
-    this.host.dispose(text, "string");
     return box;
   }
 

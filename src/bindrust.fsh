@@ -1,3 +1,4 @@
+import { spawnSync, which } from "std:child_process";
 import {
   mkdirSync,
   readdirSync,
@@ -556,7 +557,7 @@ export function rustBindings(json: string, crate: string): Bound {
 // toolchain that builds the shim rather than needing a nightly one.
 /** @throws {Error | IoError | JsonError} */
 export function bindCrate(dependency: Ref<RustDependency>, dir: string): Bound {
-  const cargo = Bun.which("cargo");
+  const cargo = which("cargo");
   if (cargo === null)
     throw new Error(
       "documenting a Rust crate needs cargo, which isn't on PATH; install Rust with rustup, from https://rustup.rs",
@@ -574,9 +575,9 @@ export function bindCrate(dependency: Ref<RustDependency>, dir: string): Bound {
       env[k] = v;
     env.RUSTC_BOOTSTRAP = "1";
     const target = join(temp, "target");
-    const run = Bun.spawnSync(
+    const run = spawnSync(
+      cargo,
       [
-        cargo,
         "rustdoc",
         "-q",
         "--lib",
@@ -592,9 +593,9 @@ export function bindCrate(dependency: Ref<RustDependency>, dir: string): Bound {
         "--output-format",
         "json",
       ],
-      { stdout: "pipe", stderr: "pipe", env },
+      { env },
     );
-    if (run.exitCode !== 0)
+    if (run.status !== 0)
       throw new Error(
         `cargo couldn't document '${dependency.name}':\n${new TextDecoder().decode(run.stderr)}`,
       );

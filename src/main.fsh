@@ -1,4 +1,9 @@
-import { spawnSync } from "std:child_process";
+import {
+  spawn,
+  spawnSync,
+  which,
+  type ChildProcess,
+} from "std:child_process";
 import {
   closeSync,
   existsSync,
@@ -30,12 +35,15 @@ import {
   buildFor,
   fileCosts,
   formatFiles,
+  formatFunctions,
   formatMemory,
   formatTimings,
   formatUsage,
   FRONT_END,
+  functionCosts,
   NATIVE_STAGES,
   newCompilation,
+  newFunctionTimings,
   newSession,
   newTimings,
   objectsNote,
@@ -174,6 +182,14 @@ import {
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
 import { addonOf } from "./addon.fsh";
+import {
+  binaryNameOf,
+  NPM_PLATFORMS,
+  prebuildRelPath,
+  validNpmName,
+  writeNpmPackage,
+  type NpmPackageMeta,
+} from "./npm.fsh";
 import { pythonOf } from "./python.fsh";
 import { componentOf } from "./component.fsh";
 import { mobileOf, typeName, type Mobile } from "./mobile.fsh";
@@ -576,6 +592,7 @@ import {
   type Output,
 } from "./checkcache.fsh";
 import { sbomOf } from "./sbom.fsh";
+import { loadSigningKey, signBinaryFile } from "./sign.fsh";
 import {
   compiledOf,
   definesIn,
@@ -1416,7 +1433,7 @@ export function buildLibrary(
         shim !== undefined
           ? join(dir, "fish.a")
           : join(dirname(out), `lib${name}.a`);
-      if (target.ar !== "ar" && Bun.which(target.ar) === null)
+      if (target.ar !== "ar" && which(target.ar) === null)
         throw new Error(
           `fishc build: a static library for ${target.triple} is archived with llvm-ar, which isn't on PATH; install LLVM and put its bin directory on PATH, or build with --lib=shared`,
         );
@@ -3131,7 +3148,7 @@ function elf(target: Ref<Target>): boolean {
 // found on macOS; the binary shipped carries none of it.
 /** @throws {Error | IoError} */
 function splitDebug(out: string) {
-  const tool = Bun.which("llvm-objcopy") ?? Bun.which("objcopy");
+  const tool = which("llvm-objcopy") ?? which("objcopy");
   if (tool === null)
     throw new Error(
       "fishc build: a release -g build moves its debug info into a .debug file with objcopy, which isn't on PATH; install binutils or LLVM, or build without -g",
@@ -3323,26 +3340,42 @@ export async function buildAsync(
   }
   const math = await mathObjectsAsync(building);
   for (const o of math) objects.push(o);
-  const compiler = Bun.spawn(
-    [
-      ...clangArgs(
-        out,
-        release,
-        wanted,
-        objects,
-        shim,
-        copyTarget(host),
-        ["-x", "ir", "-"],
-        cc,
-      ),
-      ...runtimeLinks(made.ir, host),
-    ],
-    { stdin: new TextEncoder().encode(halves.program), stderr: "pipe" },
-  );
+  const args = [
+    ...clangArgs(
+      out,
+      release,
+      wanted,
+      objects,
+      shim,
+      copyTarget(host),
+      ["-x", "ir", "-"],
+      cc,
+    ),
+    ...runtimeLinks(made.ir, host),
+  ];
+  const compiler = spawn(args[0]!, args.slice(1), {
+    stdio: ["pipe", "ignore", "pipe"],
+  });
   const errors = new Response(compiler.stderr);
-  const [code, stderr] = await Promise.all([compiler.exited, errors.text()]);
+  const [code, stderr] = await Promise.all([
+    compiler.exited,
+    errors.text(),
+    feedStdin(compiler, halves.program),
+  ]);
   if (code !== 0) throw new Error(`clang failed:\n${stderr}`);
   return made.checked.warnings;
+}
+
+/** @throws {IoError} */
+async function feedStdin(
+  child: Ref<ChildProcess>,
+  data: string | u8[] | null,
+): Promise<void> {
+  try {
+    await child.stdin.end(data);
+  } catch (e) {
+    if ((e as IoError).code !== "EPIPE") throw e;
+  }
 }
 
 // The tests a build found, in declaration order, and the outcomes of those that ran in the
@@ -4945,11 +4978,9 @@ async function runFuzzBinary(
     }
     before = snapshotArtifacts(artDir);
   }
-  const child = Bun.spawn([binary, ...args], {
+  const child = spawn(binary, args, {
     cwd: process.cwd(),
-    stdin: "ignore",
-    stdout: "inherit",
-    stderr: "inherit",
+    stdio: ["ignore", "inherit", "inherit"],
     detached: true,
   });
   using guard = new FuzzChildGuard(child.pid as i32);
@@ -5744,6 +5775,7 @@ function sessionWith(
   json?: string,
   backend?: string,
   flags: BuildFlag[] = [],
+  timingsFunctions = false,
 ): BuildSession {
   let made = cachedSession();
   if (flags.length > 0) made.build = { triple: "", release: false, flags };
@@ -5763,6 +5795,7 @@ function sessionWith(
   if (timed || json !== undefined || memory || stop !== undefined) {
     let timings = newTimings();
     timings.report = timed;
+    if (timingsFunctions) timings.functions = newFunctionTimings();
     if (json !== undefined) timings.json = json!;
     if (memory || stop !== undefined)
       timings.memory = new Map<string, Reading>();
@@ -6564,7 +6597,7 @@ function identitySource(ir: Ref<string[]>, dir: string | undefined): string {
       }
     }
     const head = git(dir!, "rev-parse", "HEAD");
-    if (head.exitCode === 0)
+    if (head.status === 0)
       commit = new TextDecoder().decode(head.stdout).trim();
   }
   const epoch = process.env.SOURCE_DATE_EPOCH ?? "";
@@ -6851,20 +6884,15 @@ function replTried(
             looked,
           );
           if (!repl.capture)
-            Bun.spawnSync([repl.binary], {
-              stdin: "ignore",
-              stdout: "inherit",
-              stderr: "inherit",
+            spawnSync(repl.binary, [], {
+              stdio: "inherit",
+              input: "",
             });
           else {
-            const ran = Bun.spawnSync([repl.binary], {
-              stdin: "ignore",
-              stdout: "pipe",
-              stderr: "pipe",
-            });
+            const ran = spawnSync(repl.binary);
             replPrinted(repl, new TextDecoder().decode(ran.stdout));
             repl.err += new TextDecoder().decode(ran.stderr);
-            const code = ran.exitCode ?? 1;
+            const code = ran.status ?? 1;
             if (code !== 0) {
               if (repl.err === "")
                 repl.err = `the cell's program ended with exit code ${code}\n`;
@@ -7468,15 +7496,12 @@ function aimedAt(member: string): string[] {
 }
 
 // Runs fishc again in a member's directory, aimed at it, and gives its exit code.
-/** @throws {IoError} */
 function inMember(member: Ref<Member>): i64 {
-  const run = Bun.spawnSync([process.execPath, ...aimedAt(member.name)], {
+  const run = spawnSync(process.execPath, aimedAt(member.name), {
     cwd: member.dir,
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
+    stdio: "inherit",
   });
-  return run.exitCode ?? 1;
+  return run.status ?? 1;
 }
 
 // Whether a member is only a library, with a lib and no entry: build and check across a workspace
@@ -7666,7 +7691,7 @@ function ownershipDiff(
       `fishc ownership-diff: there's no '${entry}' to check; give the program's .fsh file`,
     );
   const top = git(dirname(entry), "rev-parse", "--show-toplevel");
-  if (top.exitCode !== 0)
+  if (top.status !== 0)
     fail(
       `fishc ownership-diff: '${entry}' isn't in a git repository; it compares two of a repository's commits`,
     );
@@ -7685,7 +7710,7 @@ function ownershipDiff(
       `${rev}^{commit}`,
     );
     let failed: string | undefined = undefined;
-    if (added.exitCode !== 0)
+    if (added.status !== 0)
       failed = `fishc ownership-diff: can't check out '${rev}': ${firstLine(new TextDecoder().decode(added.stderr))}`;
     else {
       const file = join(dir, within);
@@ -7750,9 +7775,9 @@ function exploredCode(file: string, src: string, release: boolean): Explored {
   const marked = bundled(done.ir, done.defines.marks, made.loaded).join("\n");
   const platform = resolveTarget(undefined, undefined);
   const lined = withDebugInfo(marked, src, file, sources, release);
-  const ran = Bun.spawnSync(
+  const ran = spawnSync(
+    platform.cc ?? "clang",
     [
-      platform.cc ?? "clang",
       ...platform.compile,
       "-S",
       "-x",
@@ -7764,9 +7789,9 @@ function exploredCode(file: string, src: string, release: boolean): Explored {
       "-funwind-tables",
       ...optimization(release, platform),
     ],
-    { stdin: new TextEncoder().encode(lined), stdout: "pipe", stderr: "pipe" },
+    { input: lined },
   );
-  if (ran.exitCode !== 0)
+  if (ran.status !== 0)
     throw new Error(`clang failed:\n${new TextDecoder().decode(ran.stderr)}`);
   const ir = exploredIr(marked, src.length as usize);
   return {
@@ -8218,7 +8243,9 @@ function reportTimings(
   if (session.timings.report)
     process.stderr.write(
       formatTimings(session.timings, stages, total) +
-        formatFiles(session.timings, 10),
+        (session.timings.functions !== undefined
+          ? formatFunctions(session.timings, 20)
+          : formatFiles(session.timings, 10)),
     );
   if (session.timings.json !== undefined) {
     try {
@@ -8264,12 +8291,35 @@ function timingsJson(
         children: p!.children,
       });
   }
-  if (timings.usage === undefined)
+  const functions =
+    timings.functions !== undefined ? functionCosts(timings) : undefined;
+  if (timings.usage === undefined) {
+    if (functions === undefined)
+      return (
+        JSON.stringify({
+          version: 1,
+          total,
+          stages: staged,
+          files: fileCosts(timings),
+        }) + "\n"
+      );
     return (
       JSON.stringify({
         version: 1,
         total,
         stages: staged,
+        files: fileCosts(timings),
+        functions,
+      }) + "\n"
+    );
+  }
+  if (functions === undefined)
+    return (
+      JSON.stringify({
+        version: 1,
+        total,
+        stages: staged,
+        usage,
         files: fileCosts(timings),
       }) + "\n"
     );
@@ -8280,8 +8330,49 @@ function timingsJson(
       stages: staged,
       usage,
       files: fileCosts(timings),
+      functions,
     }) + "\n"
   );
+}
+
+// Validates and expands `--timings=functions` into `--timings` and `--timings-functions`.
+export function expandTimingsArg(arg: string): {
+  args: string[];
+  error?: string;
+} {
+  if (arg === "--timings=functions")
+    return { args: ["--timings", "--timings-functions"] };
+  if (arg.startsWith("--timings="))
+    return {
+      args: [],
+      error: `fishc: '${arg}' isn't a timings view; give '--timings' or '--timings=functions'`,
+    };
+  return { args: [arg] };
+}
+
+// Applies `expandTimingsArg` only to compiler options before `--`, leaving child program arguments untouched.
+export function expandTimingsArgs(args: Ref<string[]>): {
+  args: string[];
+  error?: string;
+} {
+  let out: string[] = [];
+  let afterDash = false;
+  for (const a of args) {
+    if (a === "--") {
+      afterDash = true;
+      out.push(a.clone());
+      continue;
+    }
+    if (afterDash) {
+      out.push(a.clone());
+      continue;
+    }
+    const expanded = expandTimingsArg(a);
+    if (expanded.error !== undefined)
+      return { args: [], error: expanded.error };
+    for (const x of expanded.args) out.push(x);
+  }
+  return { args: out };
 }
 
 // A report's `--top`, 20 rows unless given.
@@ -8341,7 +8432,7 @@ function bloatReport(
       fail(
         "fishc bloat: '--release' chooses how a .fsh file is compiled, and a binary is measured as it was built; leave it out",
       );
-    if (Bun.which("nm") === null)
+    if (which("nm") === null)
       fail(
         "fishc bloat: reading a binary's symbols needs nm, which isn't on PATH; install the Xcode command line tools or binutils",
       );
@@ -9223,6 +9314,105 @@ function buildAddon(
   }
 }
 
+// `fishc build --npm`: a ready-to-publish npm package for a Fish file's exports, with a prebuilt
+// Node-API addon for the host platform, TypeScript declarations, CommonJS and ESM loaders, and
+// optional per-platform sub-package scaffolds. Gives the exit code.
+/** @throws {IoError} */
+function buildNpm(
+  session: BuildSession,
+  file: string,
+  out: string | undefined,
+  release: boolean,
+  debug: boolean,
+  npmName: string | undefined,
+  npmVersion: string | undefined,
+  platformPkg: boolean,
+): i64 {
+  const src = readFileSync(file, "utf8");
+  let pkgName = npmName;
+  let pkgVersion = npmVersion;
+  let description: string | undefined = undefined;
+  let license: string | undefined = undefined;
+  let repository: string | undefined = undefined;
+  const manifestPath = findManifest(dirname(resolve(file)));
+  if (manifestPath !== undefined) {
+    try {
+      const m = loadManifest(manifestPath!);
+      if (pkgName === undefined) pkgName = m.name;
+      if (pkgVersion === undefined) pkgVersion = m.version;
+      description = m.description;
+      license = m.license;
+      repository = m.repository;
+    } catch (_e) {
+      // A standalone file outside a valid fish.toml falls back to its own stem and default version.
+    }
+  }
+  const name = pkgName ?? stem(file).toLowerCase();
+  if (!validNpmName(name)) {
+    console.error(
+      `fishc build --npm: '${name}' is not a valid npm package name; pass a lowercase name or @scope/name with --npm-name`,
+    );
+    return 1;
+  }
+  const version = (pkgVersion ?? "0.1.0").trim();
+  if (version === "") {
+    console.error(
+      "fishc build --npm: '--npm-version' must be a non-empty version string",
+    );
+    return 1;
+  }
+  const platform = process.platform;
+  const arch = process.arch;
+  const outDir = resolve(out ?? join(dirname(file), `${binaryNameOf(name)}-npm`));
+  const addonPath = join(outDir, prebuildRelPath(name, platform, arch));
+  const dir = scratchDir("fishc-npm-");
+  const entry = join(dir, "addon.fsh");
+  try {
+    const from = relative(dir, resolve(file));
+    const made = addonOf(src, from.startsWith(".") ? from : `./${from}`);
+    writeFileSync(entry, made.fish);
+    writeFileSync(join(dir, "glue.c"), made.glue);
+    mkdirSync(dirname(addonPath), { recursive: true });
+    const built = buildLibrary(
+      session,
+      entry,
+      addonPath,
+      "shared",
+      release,
+      "unwind",
+      [],
+      hostTarget(),
+      debug,
+      join(dir, "glue.c"),
+    );
+    for (const w of built.warnings)
+      console.error(painted(w, file, src, "warning"));
+    const meta: NpmPackageMeta = {
+      name,
+      version,
+      description,
+      license,
+      repository,
+      platform,
+      arch,
+      platformPkg,
+    };
+    writeNpmPackage(outDir, meta, made.dts, NPM_PLATFORMS);
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError)
+      console.error(
+        existsSync(entry)
+          ? painted(e, entry, readFileSync(entry, "utf8"))
+          : painted(e, file, src),
+      );
+    else console.error((e as { message: string }).message);
+    return 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // `fishc build --python`: the file's exports as a CPython extension module on the stable ABI,
 // `<name>.abi3.so` beside it unless `out` says where, with the `<name>.pyi` stub beside that. The
 // module is named by the output's file name up to its first dot. Gives the exit code.
@@ -9461,7 +9651,7 @@ function witFile(file: string): never {
 function pythonIncludes(): string[] {
   const missing =
     "fishc build: a Python module is built against Python's headers, found with python3-config, which isn't on PATH; install Python 3 with its development files (python3-dev on Debian and Ubuntu, python3-devel on Fedora, or python from Homebrew)";
-  if (Bun.which("python3-config") === null) throw new Error(missing);
+  if (which("python3-config") === null) throw new Error(missing);
   const found = spawnSync("python3-config", ["--includes"]);
   const flags = new TextDecoder().decode(found.stdout).trim();
   if (found.status !== 0 || flags === "") throw new Error(missing);
@@ -9532,7 +9722,7 @@ function buildMobile(
 function iosSdk(sdk: string): string {
   const missing =
     "fishc build: building for iOS needs Xcode with its iOS SDKs; install Xcode, then run 'sudo xcode-select -s /Applications/Xcode.app'";
-  if (process.platform !== "darwin" || Bun.which("xcrun") === null)
+  if (process.platform !== "darwin" || which("xcrun") === null)
     throw new Error(missing);
   const found = spawnSync("xcrun", ["--sdk", sdk, "--show-sdk-path"]);
   const path = new TextDecoder().decode(found.stdout).trim();
@@ -9719,24 +9909,21 @@ function buildAndroid(
 
 // Runs `binary` with `args` on this process's standard streams, giving its exit code, or 128 plus
 // the signal's number when a signal ended it, as a shell reports it.
-/** @throws {IoError} */
 function ranProgram(
   binary: string,
   args: Ref<string[]>,
   cwd: string = process.cwd(),
 ): i64 {
-  const ran = Bun.spawnSync([binary, ...args], {
+  const ran = spawnSync(binary, args.clone(), {
     cwd,
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
+    stdio: "inherit",
   });
-  const signal = ran.signalCode;
+  const signal = ran.signal;
   const found =
     signal === null
       ? undefined
       : Object.entries(constants.signals).find(([name]) => name === signal);
-  return ran.exitCode ?? 128 + (found === undefined ? 0 : found[1]);
+  return ran.status ?? 128 + (found === undefined ? 0 : found[1]);
 }
 
 // The `[scripts]` entry called `name` in the manifest at or above the working directory, with the
@@ -10195,10 +10382,13 @@ async function main(): Promise<void> {
     fail(
       `fishc: '${releaseProfile}' isn't a release profile; give '--release' or '--release=size'`,
     );
+  const timingsExpanded = expandTimingsArgs(given);
+  if (timingsExpanded.error !== undefined) fail(timingsExpanded.error!);
+  const argsWithTimings = timingsExpanded.args;
   const { values, positionals } = (() => {
     try {
       return parseArgs({
-        args: given.flatMap((a) =>
+        args: argsWithTimings.flatMap((a, i) =>
           a === "--lib"
             ? ["--lib=static"]
             : a === "--release=size"
@@ -10207,7 +10397,11 @@ async function main(): Promise<void> {
                 ? ["--diff="]
                 : !linting && a === "--explain"
                   ? ["--explain-errors"]
-                  : [a],
+                  : a === "--sign" &&
+                      (i + 1 >= (argsWithTimings.length as i64) ||
+                        argsWithTimings[(i + 1) as usize]!.startsWith("-"))
+                    ? ["--sign="]
+                    : [a],
         ),
         allowPositionals: true,
         options: {
@@ -10218,6 +10412,8 @@ async function main(): Promise<void> {
           "emit-ast": { type: "boolean" },
           "emit-types": { type: "boolean" },
           sbom: { type: "boolean" },
+          sign: { type: "string" },
+          "sign-out": { type: "string" },
           release: { type: "boolean" },
           "release-size": { type: "boolean" },
           "target-cpu": { type: "string" },
@@ -10234,6 +10430,10 @@ async function main(): Promise<void> {
           "ca-certs": { type: "boolean" },
           addon: { type: "boolean" },
           cache: { type: "boolean" },
+          npm: { type: "boolean" },
+          "npm-name": { type: "string" },
+          "npm-version": { type: "string" },
+          "npm-platform-pkg": { type: "boolean" },
           python: { type: "boolean" },
           mobile: { type: "string" },
           arena: { type: "string" },
@@ -10287,6 +10487,7 @@ async function main(): Promise<void> {
           "trace-runtime": { type: "boolean" },
           debug: { type: "boolean", short: "g" },
           timings: { type: "boolean" },
+          "timings-functions": { type: "boolean" },
           "timings-json": { type: "string" },
           "error-format": { type: "string" },
           "all-errors": { type: "boolean" },
@@ -10395,6 +10596,7 @@ async function main(): Promise<void> {
   // Each build compiles within a session of its own, since a check uses up the one it is given.
   const locked = values.locked === true;
   const timed = values.timings === true;
+  const timingsFunctions = values["timings-functions"] === true;
   const checking = values["no-check-cache"] === true;
   const json = values["timings-json"];
   const buildFlags = buildFlagsOf(
@@ -10490,6 +10692,7 @@ async function main(): Promise<void> {
       json,
       values.backend,
       flagsCopy(buildFlags),
+      timingsFunctions,
     );
     made.locking.offline = offline;
     made.comptimeSteps = comptimeSteps;
@@ -10497,8 +10700,8 @@ async function main(): Promise<void> {
     // A check made under other limits may have ended otherwise, so none is read or kept.
     if (comptimeSteps !== undefined || comptimeDepth !== undefined)
       made.checkCache = false;
-    // A check or a build read from the cache runs no comptime code to trace.
-    if (tracing) made.checkCache = false;
+    // A check or a build read from the cache runs no comptime code to trace or bodies to time.
+    if (tracing || timingsFunctions) made.checkCache = false;
     // Debug builds check overflow unless a profile says not to; the flag keeps the checks in a release build.
     if (overflowChecks !== undefined)
       made.build = {
@@ -11978,10 +12181,10 @@ async function main(): Promise<void> {
         let image = testImage(triple);
         if (image !== undefined && process.platform !== "darwin") {
           const id = (flag: string) =>
-            new TextDecoder().decode(Bun.spawnSync(["id", flag]).stdout).trim();
+            new TextDecoder().decode(spawnSync("id", [flag]).stdout).trim();
           image!.user = `${id("-u")}:${id("-g")}`;
         }
-        if (image !== undefined && Bun.which("docker") === null)
+        if (image !== undefined && which("docker") === null)
           fail(
             `fishc test: tests built for ${triple} run in Docker, and 'docker' isn't on PATH; install Docker, or test on a ${triple} machine`,
           );
@@ -13275,7 +13478,8 @@ async function main(): Promise<void> {
       command === "dev" ||
       command === "debug") &&
     file === undefined &&
-    lib === undefined
+    lib === undefined &&
+    values.npm !== true
   ) {
     const found =
       findManifest(process.cwd()) ??
@@ -13338,6 +13542,7 @@ async function main(): Promise<void> {
     (llvm ||
       values.mobile !== undefined ||
       values.addon === true ||
+      values.npm === true ||
       values.python === true ||
       values.target === "js")
   )
@@ -13354,18 +13559,48 @@ async function main(): Promise<void> {
       llvm ||
       values.mobile !== undefined ||
       values.addon === true ||
+      values.npm === true ||
       values.python === true ||
       values.target === "js")
   )
     fail(
       "fishc build: '--sbom' writes a bill of materials beside the binary or library a build links; leave it out of other builds and commands",
     );
+  const signingRequested = values.sign !== undefined;
+  const signOut = values["sign-out"];
+  if (signOut !== undefined && !signingRequested)
+    fail(
+      "fishc build: '--sign-out' chooses where '--sign' writes its signature; add '--sign <key>'",
+    );
+  if (
+    signingRequested &&
+    (command !== "build" ||
+      llvm ||
+      values["emit-asm"] === true ||
+      values["emit-obj"] === true ||
+      values["emit-ast"] === true ||
+      values["emit-types"] === true ||
+      values.mobile !== undefined ||
+      values.addon === true ||
+      values.npm === true ||
+      values.python === true ||
+      values.target === "js" ||
+      values.target === "wasm32-wasip2")
+  )
+    fail(
+      "fishc build: '--sign' signs a compiled binary with Ed25519; leave it out of other builds and commands",
+    );
   const deny = values["deny-warnings"] === true;
   if (deny && command !== "build")
     fail(
       `fishc ${command ?? ""}: '--deny-warnings' fails a build that reports a warning; build with 'fishc build --deny-warnings'`,
     );
-  if (deny && (values.mobile !== undefined || values.addon === true))
+  if (
+    deny &&
+    (values.mobile !== undefined ||
+      values.addon === true ||
+      values.npm === true)
+  )
     fail(
       "fishc build: '--deny-warnings' fails a build that reports a warning, and mobile and addon builds don't report through it yet; leave it out",
     );
@@ -13378,6 +13613,7 @@ async function main(): Promise<void> {
       values["emit-types"] === true ||
       values.mobile !== undefined ||
       values.addon === true ||
+      values.npm === true ||
       values.python === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
@@ -13417,6 +13653,8 @@ async function main(): Promise<void> {
       "expose",
       "ca-certs",
       "sbom",
+      "sign",
+      "sign-out",
       "deny-warnings",
       "json",
       "emit-llvm",
@@ -13428,10 +13666,15 @@ async function main(): Promise<void> {
       "python",
       "addon",
       "cache",
+      "npm",
+      "npm-name",
+      "npm-version",
+      "npm-platform-pkg",
       "arena",
       "locked",
       "offline",
       "timings",
+      "timings-functions",
       "timings-json",
       "no-check-cache",
       "backend",
@@ -13588,6 +13831,7 @@ async function main(): Promise<void> {
       "locked",
       "offline",
       "timings",
+      "timings-functions",
       "timings-json",
       "no-check-cache",
       "backend",
@@ -13653,6 +13897,7 @@ async function main(): Promise<void> {
       "locked",
       "offline",
       "timings",
+      "timings-functions",
       "timings-json",
       "no-check-cache",
       "backend",
@@ -13736,7 +13981,7 @@ async function main(): Promise<void> {
     )
       fail(usageOf("debug"));
     const lldb =
-      Bun.which("lldb") ??
+      which("lldb") ??
       fail(
         "fishc debug: no lldb on PATH; install LLVM's lldb, or on macOS the Xcode command line tools",
       );
@@ -13808,6 +14053,7 @@ async function main(): Promise<void> {
       "locked",
       "offline",
       "timings",
+      "timings-functions",
       "timings-json",
       "no-check-cache",
       "backend",
@@ -13841,6 +14087,7 @@ async function main(): Promise<void> {
       "locked",
       "offline",
       "timings",
+      "timings-functions",
       "timings-json",
       "no-check-cache",
       "backend",
@@ -13955,6 +14202,7 @@ async function main(): Promise<void> {
         platform !== "android" &&
         platform !== "react-native") ||
       values.addon === true ||
+      values.npm === true ||
       values.python === true ||
       lib !== undefined ||
       llvm ||
@@ -13986,6 +14234,7 @@ async function main(): Promise<void> {
     if (
       file === undefined ||
       values.addon === true ||
+      values.npm === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -14010,6 +14259,56 @@ async function main(): Promise<void> {
       values.debug === true)
   )
     fail(usageOf("build"));
+  if (
+    (values["npm-name"] !== undefined ||
+      values["npm-version"] !== undefined ||
+      values["npm-platform-pkg"] === true) &&
+    (command !== "build" || values.npm !== true)
+  )
+    fail(usageOf("build"));
+  if (command === "build" && values.npm === true) {
+    let entryFile = file;
+    if (entryFile === undefined) {
+      const found = findManifest(process.cwd());
+      if (found !== undefined) {
+        try {
+          const m = loadManifest(found!);
+          const candidate = join(m.dir, m.lib);
+          if (existsSync(candidate)) entryFile = candidate;
+        } catch (e) {
+          fail((e as { message: string }).message);
+        }
+      }
+    }
+    if (
+      entryFile === undefined ||
+      values.addon === true ||
+      lib !== undefined ||
+      llvm ||
+      values.static === true ||
+      values.target !== undefined ||
+      values.sanitize !== undefined ||
+      values["pgo-instrument"] === true ||
+      values.pgo !== undefined ||
+      cpu !== undefined ||
+      leaks ||
+      profile !== false ||
+      links.length > 0
+    )
+      fail(usageOf("build"));
+    process.exit(
+      buildNpm(
+        sessionFor(),
+        entryFile!,
+        values.out,
+        release,
+        debugInfo,
+        values["npm-name"],
+        values["npm-version"],
+        values["npm-platform-pkg"] === true,
+      ),
+    );
+  }
   if (command === "build" && values.addon === true) {
     if (
       file === undefined ||
@@ -14386,6 +14685,17 @@ async function main(): Promise<void> {
         values.dockerfile === true
           ? dockerfilePath(binary, container)
           : undefined;
+      const signingKeyPath = signingRequested
+        ? values.sign !== ""
+          ? values.sign!
+          : (process.env.FISH_SIGNING_KEY ?? "")
+        : undefined;
+      if (signingRequested && (signingKeyPath === undefined || signingKeyPath === ""))
+        fail(
+          "fishc build: '--sign' needs an Ed25519 private key path, or FISH_SIGNING_KEY set in the environment",
+        );
+      const signingKey =
+        signingKeyPath !== undefined ? loadSigningKey(signingKeyPath) : undefined;
       try {
         let warnings: CompileError[] = [];
         let npm: NpmPart[] = [];
@@ -14454,6 +14764,8 @@ async function main(): Promise<void> {
             `${named}.cdx.json`,
             `${indented(sbomOf(target!, process.env.SOURCE_DATE_EPOCH, npm))}\n`,
           );
+        if (signingKey !== undefined)
+          signBinaryFile(named, signingKey, signOut);
         reportWarnings(warnings, target!, asJson, deny, [
           ...advisoryWarnings(target!),
           ...npmAdvisoryWarnings(npm),

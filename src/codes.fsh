@@ -1421,7 +1421,7 @@ function main() {
 '@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
 names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
 warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
-'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store', 'regex-blowup', 'lost-copy' or 'stale-copy', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store', 'regex-blowup', 'lost-copy', 'stale-copy' or 'deep-copy', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
 warning, so the program still builds.
 
 ESLint reports the same with '--report-unused-disable-directives'.
@@ -1549,6 +1549,45 @@ still runs. The message says why. It is a warning, so the module is still writte
 'js-export'. A library, built with '--lib', is refused instead, since its exports are all it is for.
 
 To give JavaScript the name, export what the message suggests, as one function for each type.`,
+    },
+  },
+  W0025: {
+    title: "a binding that implicitly deep-copies a value read through a reference",
+    long: {
+      text: `A 'const' or 'let' binding initialized from a non-Copy value read through a 'Ref<T>' or
+'Mut<T>' reference deep-copies the value unless it is bound as 'Ref<T>'. It is a warning, so the
+program still builds; turn it off as 'deep-copy'.
+
+To fix it, annotate the binding with 'Ref<T>' to borrow instead of copying, or call '.clone()' if
+an owned copy is intended.`,
+      example: `class Bag {
+  items: i64[];
+  constructor(items: i64[]) { this.items = items; }
+  view(this: Ref<this>): Ref<Bag> { return this; }
+  total(this: Ref<this>): i64 {
+    const items = this.view().items;
+    return items.length as i64;
+  }
+}
+
+function main() {
+  const b = new Bag([1, 2, 3]);
+  console.log(b.total());
+}`,
+      fixed: `class Bag {
+  items: i64[];
+  constructor(items: i64[]) { this.items = items; }
+  view(this: Ref<this>): Ref<Bag> { return this; }
+  total(this: Ref<this>): i64 {
+    const items: Ref<i64[]> = this.view().items;
+    return items.length as i64;
+  }
+}
+
+function main() {
+  const b = new Bag([1, 2, 3]);
+  console.log(b.total());
+}`,
     },
   },
   W0020: {

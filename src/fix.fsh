@@ -85,16 +85,22 @@ function flattenErrors(err: CompileError): CompileError[] {
   return out;
 }
 
+type CheckOutcome = {
+  errors: CompileError[];
+  warnings: CompileError[];
+  sources: Source[];
+};
+
 // Runs a clean in-memory check over `entry` with unsaved buffers `open`, reusing the
 // shared `std` parse cache in `session` across trials.
 /** @throws {Error | IoError} */
-function checkBuffers(
+function checkBuffersWithWarnings(
   session: Mut<Session>,
   entry: string,
   manifest: string | undefined,
   open: Ref<Map<string, string>>,
   editing: boolean,
-): CompileError[] {
+): CheckOutcome {
   let looked: string[] = [];
   let queries = new Queries(entry, manifest, copyMap(open), editing);
   let trial = cachedSession();
@@ -113,11 +119,38 @@ function checkBuffers(
       parses: made.checked.tables.session.std.parses,
       last: made.checked.tables.session.std.last,
     };
-    return [];
+    let sources: Source[] = [];
+    for (const s of made.loaded.sources)
+      sources.push({ base: s.base, src: s.src, file: s.file });
+    let warnings: CompileError[] = [];
+    for (const w of made.checked.warnings) {
+      let copy = w.clone();
+      if (copy.sources.length === 0) {
+        let ws: Source[] = [];
+        for (const s of sources)
+          ws.push({ base: s.base, src: s.src, file: s.file });
+        copy.sources = ws;
+      }
+      warnings.push(copy);
+    }
+    return { errors: [], warnings, sources };
   } catch (e) {
-    if (e instanceof CompileError) return flattenErrors(e);
+    if (e instanceof CompileError)
+      return { errors: flattenErrors(e), warnings: [], sources: [] };
     throw e;
   }
+}
+
+/** @throws {Error | IoError} */
+function checkBuffers(
+  session: Mut<Session>,
+  entry: string,
+  manifest: string | undefined,
+  open: Ref<Map<string, string>>,
+  editing: boolean,
+): CompileError[] {
+  return checkBuffersWithWarnings(session, entry, manifest, open, editing)
+    .errors;
 }
 
 function enclosingInList(
@@ -989,6 +1022,81 @@ export function fixProgram(
     }
     if (nextErrors === undefined) break;
     errors = nextErrors!;
+  }
+
+  // Once there are no compile errors, apply machine-applicable fixes attached to warnings
+  // (such as hidden deep-copy warnings), verifying each trial compiles with 0 errors and removes
+  // the warning.
+  if (errors.length === 0) {
+    let checked = checkBuffersWithWarnings(
+      session,
+      entry,
+      manifest,
+      open,
+      editing,
+    );
+    let warnings = checked.warnings;
+    let sources = checked.sources;
+    for (
+      let round: usize = 0;
+      round < MAX_ROUNDS && warnings.length > 0;
+      round++
+    ) {
+      let nextWarnings: CompileError[] | undefined = undefined;
+      let nextSources: Source[] | undefined = undefined;
+      const entrySrc = open.get(entry) ?? entryOrig;
+      let roundLines = new Lines();
+      for (
+        let wi: usize = 0;
+        wi < warnings.length && nextWarnings === undefined;
+        wi++
+      ) {
+        const warn: Ref<CompileError> = warnings[wi]!;
+        if (warn.fixes.length === 0) continue;
+        const key = errorKey(entry, entrySrc, warn, roundLines);
+        for (
+          let fi: usize = 0;
+          fi < warn.fixes.length && nextWarnings === undefined;
+          fi++
+        ) {
+          const candidate: Ref<Fix> = warn.fixes[fi]!;
+          const trial = applyFixCandidate(
+            entry,
+            root,
+            open,
+            sources,
+            candidate,
+            roundLines,
+          );
+          if (trial === undefined) continue;
+          const sig = stateSignature(trial.next);
+          if (seen.has(sig)) continue;
+          const after = checkBuffersWithWarnings(
+            session,
+            entry,
+            manifest,
+            trial.next,
+            editing,
+          );
+          if (after.errors.length > 0) continue;
+          if (hasErrorKey(entry, trial.next, after.warnings, key)) continue;
+          if (after.warnings.length > warnings.length) continue;
+          seen.add(sig);
+          commitMap(open, originals, trial.next);
+          applied.push({
+            file: trial.primaryFile,
+            line: trial.primaryLine,
+            kind: candidate.kind,
+            message: candidate.message,
+          });
+          nextWarnings = after.warnings;
+          nextSources = after.sources;
+        }
+      }
+      if (nextWarnings === undefined) break;
+      warnings = nextWarnings!;
+      sources = nextSources!;
+    }
   }
 
   let edited = new Map<string, string>();

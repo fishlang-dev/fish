@@ -3540,6 +3540,8 @@ export const ENGLISH: Record<string, string> = {
   "modules.alreadyImported": "'{0}' is already imported in this file",
   "modules.bufferGlobal":
     "Buffer is a global, so import it under its own name, as in 'import { Buffer } from \"std:buffer\"'",
+  "modules.bunTestForm":
+    "'{0}' is a form of Fish's test runner, so import it under its own name, as in 'import { {0} } from \"bun:test\"'",
   "modules.bunSubset":
     "'Bun.{0}' isn't in Fish's subset of Bun yet; it has {1}",
   "modules.bytesWhole":
@@ -3625,6 +3627,10 @@ export const ENGLISH: Record<string, string> = {
   "modules.noStdModule": "std has no module named '{0}'; it has {1}",
   "modules.nodeModuleMissing":
     "'{0}' is a Node module Fish's std doesn't have yet",
+  "modules.nodeTestDefault":
+    "'test' is a form of Fish's test runner, so import it under its own name, as in 'import test from \"node:test\"'",
+  "modules.nodeTestForm":
+    "'{0}' is a form of Fish's test runner, so import it under its own name, as in 'import { {0} } from \"node:test\"'",
   "modules.notAPath":
     "'{0}' isn't a path to a file; imports of packages aren't supported yet, so import another file with a relative path like './{0}'",
   "modules.notExported":
@@ -4766,6 +4772,8 @@ export const ENGLISH: Record<string, string> = {
     "this regex has quantifiers whose characters overlap, as '(\\w|\\d)+' or '\\d+\\d+' do, so a failing match can backtrack through every way of splitting the text; match each character one way",
   "warnings.deadStore":
     "the value assigned to '{0}' here is overwritten before anything reads it; remove the assignment",
+  "warnings.deepCopy":
+    "'{0}' deep-copies '{1}' read through a reference; bind it as 'Ref<{1}>' to borrow, or write '.clone()' if a copy is intended",
   "warnings.lostCopy":
     "'{0}' is a copy of the value in the Map, and its changes are lost; change the value in place, as 'm.get(key)!.field = value' does, or put it back with 'set'",
   "warnings.staleCopy":

@@ -20,6 +20,8 @@ import { crossingOf, rustClassOf, rustInstanceSymbol } from "./rust.fsh";
 import {
   fileEnd,
   fileStart,
+  fnEnd,
+  fnStart,
   leftOutOf,
   newDeclarations,
   newTables,
@@ -8723,15 +8725,27 @@ class Checker
     outerExprs: Mut<ExpressionsState> | undefined,
   ): void {
     const timing = fileStart(this.tables.session);
-    const at = timing.timing
-      ? bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id)).start
-      : 0;
+    const fnTiming = fnStart(this.tables.session);
+    let at: usize = 0;
+    let fnName = "";
+    let concrete = true;
+    if (timing.timing || fnTiming.timing) {
+      const inst = this.tables.arenas.instanceOf(id);
+      const b = bodyOf(this.tables.arenas, inst);
+      at = b.start;
+      if (fnTiming.timing) {
+        fnName = b.name.clone();
+        concrete = inst.concrete;
+      }
+    }
     const held = this.tables.typing.notesHeld([]);
     try {
       this.instanceChecked(id, outer, outerSt, outerExprs);
     } finally {
       const own = this.tables.typing.notesHeld(held);
       if (own.length > 0) this.tables.arenas.instanceMut(id).told.holds = own;
+      if (fnTiming.timing)
+        fnEnd(this.tables.session, at, fnName, "check", fnTiming, concrete);
       fileEnd(this.tables.session, at, "check", timing);
     }
   }
@@ -9466,7 +9480,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
           ? this.cx.tables.typing.rec(this.state.contextual).throws
           : undefined;
     this.state.errorType =
-      thrown !== undefined ? this.cx.tables.typing.stored(thrown) : undefined;
+      thrown !== undefined && thrown !== "never"
+        ? this.cx.tables.typing.stored(thrown)
+        : undefined;
     // What std's async functions await of the futures they are given, they throw as their own.
     if (this.f().async === true && this.f().closure === undefined)
       this.state.errorType = this.futuresThrow(this.state.errorType);
@@ -13988,6 +14004,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   raisePast(this: Mut<this>, at: Ref<Expr>, type: Type): void {
     if (this.cx.tables.typing.holdsRef(type))
       throw unsupported("unsupported.errorsHoldingReferences", at);
+    if (type === "never" && this.state.errorType === undefined) return;
     if (this.state.inferring !== undefined) {
       this.state.inferring!.push([cloneExpr(at), type]);
       return;
@@ -14063,6 +14080,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         span.start,
         span.end,
       );
+    if (type === "never" && this.state.errorType === undefined) return;
     if (this.state.inferring !== undefined) {
       this.state.inferring!.push([at, type]);
       return;

@@ -1,4 +1,4 @@
-import { spawnSync } from "std:child_process";
+import { spawnSync, which as findExecutable } from "std:child_process";
 import { createHash } from "std:crypto";
 import {
   existsSync,
@@ -152,7 +152,7 @@ export function linkerFlags(
   const os = triple === undefined ? "Linux" : osOf(triple);
   const binary = (l: string) => (os === "macOS" ? `ld64.${l}` : `ld.${l}`);
   const found = (l: string) =>
-    (which === undefined ? Bun.which(binary(l)) : which(binary(l))) !== null;
+    (which === undefined ? findExecutable(binary(l)) : which(binary(l))) !== null;
   if (target.linker !== undefined) {
     if (!LINKERS.includes(target.linker))
       throw new Error(
@@ -277,7 +277,7 @@ export function resolveTarget(
   const linker = os === "Linux" ? "ld.lld" : "ld64.lld";
   if (
     lld &&
-    (which === undefined ? Bun.which(linker) : which(linker)) === null
+    (which === undefined ? findExecutable(linker) : which(linker)) === null
   ) {
     const install =
       host !== undefined && osOf(host) === "macOS"
@@ -372,14 +372,14 @@ function wasmTarget(
     throw new Error(
       `fishc build: building for ${triple} needs a WASI sysroot, wasi-libc's headers and libraries; install it with 'brew install wasi-libc wasi-runtimes', or give one with --sysroot <dir> or FISH_SYSROOT`,
     );
-  if ((which === undefined ? Bun.which("wasm-ld") : which("wasm-ld")) === null)
+  if ((which === undefined ? findExecutable("wasm-ld") : which("wasm-ld")) === null)
     throw new Error(
       `fishc build: building for ${triple} links with wasm-ld, which isn't on PATH; install it with 'brew install lld', or your package manager's lld package`,
     );
   const wasi = triple === "wasm32-wasip2" ? "wasm32-wasip2" : "wasm32-wasip1";
   if (
     wasi === "wasm32-wasip2" &&
-    (which === undefined ? Bun.which("wasm-tools") : which("wasm-tools")) ===
+    (which === undefined ? findExecutable("wasm-tools") : which("wasm-tools")) ===
       null
   )
     throw new Error(
@@ -505,7 +505,7 @@ function bareMetalTarget(
   const exists = (path: string): boolean =>
     found === undefined ? existsSync(path) : found(path);
   const lookup = (tool: string): string | null =>
-    which === undefined ? Bun.which(tool) : which(tool);
+    which === undefined ? findExecutable(tool) : which(tool);
   const arm = triple.startsWith("thumb");
   const cc =
     process.platform === "darwin"
@@ -791,7 +791,7 @@ export function findFuzzerClang(asan = true, given?: string): string {
         available = false;
       }
     } else {
-      available = Bun.which(cc) !== null;
+      available = findExecutable(cc) !== null;
     }
     if (!available) continue;
     if (!clangHasRuntime(cc, triple, fuzzerNames)) continue;
@@ -925,7 +925,7 @@ const INSTALL =
 // system's headers; for another target or a sysroot, only in the sysroot, never this machine's.
 // What pkg-config says a package is compiled and linked with, if it is there and knows.
 function pkgConfigFlags(name: string): string[] | undefined {
-  if (Bun.which("pkg-config") === null) return undefined;
+  if (findExecutable("pkg-config") === null) return undefined;
   const asked = spawnSync("pkg-config", ["--cflags", "--libs", name]);
   if (asked.status !== 0) return undefined;
   return new TextDecoder()
@@ -1238,7 +1238,7 @@ export function llvmTool(name: string): string | undefined {
     .decode(spawnSync("clang", [`-print-prog-name=${name}`]).stdout)
     .trim();
   if (beside.startsWith("/") && existsSync(beside)) return beside;
-  const onPath = Bun.which(name);
+  const onPath = findExecutable(name);
   if (onPath !== null) return onPath;
   if (process.platform !== "darwin") return undefined;
   const found = spawnSync("xcrun", ["-f", name]);

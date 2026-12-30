@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync } from "std:fs";
 import { availableParallelism } from "std:os";
-import type { Subprocess } from "bun";
+import { spawn, type ChildProcess } from "std:child_process";
 import { dirname, join, relative } from "std:path";
 import type { Reporter } from "./coverage.fsh";
 import {
@@ -98,6 +98,14 @@ const MARKS = ["skip", "only", "todo"];
 
 const HOOKS = ["beforeAll", "beforeEach", "afterEach", "afterAll"];
 
+// Whether a file imports from "node:test", which names its hooks `before` and `after` and its
+// groups `suite` as well as `describe`.
+export function hasNodeTest(statements: Ref<Stmt[]>): boolean {
+  for (const s of statements)
+    if (s.kind === "import" && s.module === "node:test") return true;
+  return false;
+}
+
 // A file's hook: which of `HOOKS` it is, the function it is lifted into, whether it is async, and
 // the group it sits in, as `ungroup` gives it.
 type Hook = { kind: string; symbol: string; async: boolean; group: string };
@@ -107,14 +115,23 @@ type Hook = { kind: string; symbol: string; async: boolean; group: string };
 /** @throws {CompileError} */
 export function hookOf(
   s: Ref<Stmt>,
+  nodeTest = false,
 ): { kind: string; async: boolean } | undefined {
   if (
     s.kind !== "expr" ||
     s.expr.kind !== "call" ||
-    s.expr.callee.kind !== "ident" ||
-    !HOOKS.includes(s.expr.callee.name)
+    s.expr.callee.kind !== "ident"
   )
     return undefined;
+  const callee = s.expr.callee.name;
+  const kind = HOOKS.includes(callee)
+    ? callee
+    : nodeTest && callee === "before"
+      ? "beforeAll"
+      : nodeTest && callee === "after"
+        ? "afterAll"
+        : undefined;
+  if (kind === undefined) return undefined;
   const args: Ref<Expr[]> = s.expr.args;
   if (
     args.length !== 1 ||
@@ -125,7 +142,7 @@ export function hookOf(
     throw catalogued("E1106", "tests.hookShape", [], s.expr.start, s.expr.end);
   const body: Ref<Expr> = args[0]!;
   return {
-    kind: s.expr.callee.name,
+    kind,
     async:
       body.kind === "arrow"
         ? body.async
@@ -546,16 +563,17 @@ function bare(e: Ref<Expr>): boolean {
   return false;
 }
 
-// Whether a statement is a `describe(...)` group, refused when it is malformed or holds anything
-// but tests, hooks and other groups. Its body runs while the tests are collected, so it has no
-// statements of its own.
+// Whether a statement is a `describe(...)` (or, in a node:test file, `suite(...)`) group, refused
+// when it is malformed or holds anything but tests, hooks and other groups. Its body runs while
+// the tests are collected, so it has no statements of its own.
 /** @throws {CompileError} */
-export function groupOf(s: Ref<Stmt>): boolean {
+export function groupOf(s: Ref<Stmt>, nodeTest = false): boolean {
   if (
     s.kind !== "expr" ||
     s.expr.kind !== "call" ||
     s.expr.callee.kind !== "ident" ||
-    s.expr.callee.name !== "describe"
+    (s.expr.callee.name !== "describe" &&
+      !(nodeTest && s.expr.callee.name === "suite"))
   )
     return false;
   const args: Ref<Expr[]> = s.expr.args;
@@ -580,7 +598,7 @@ export function groupOf(s: Ref<Stmt>): boolean {
         s.expr.start,
         s.expr.end,
       );
-    groupMembers(body.body);
+    groupMembers(body.body, nodeTest);
   } else if (body.kind === "arrow") {
     if (body.async || !Array.isArray(body.body))
       throw catalogued(
@@ -590,15 +608,19 @@ export function groupOf(s: Ref<Stmt>): boolean {
         s.expr.start,
         s.expr.end,
       );
-    groupMembers(body.body);
+    groupMembers(body.body, nodeTest);
   }
   return true;
 }
 
 /** @throws {CompileError} */
-function groupMembers(statements: Ref<Stmt[]>): void {
+function groupMembers(statements: Ref<Stmt[]>, nodeTest = false): void {
   for (const t of statements) {
-    if (!groupOf(t) && testOf(t) === undefined && hookOf(t) === undefined)
+    if (
+      !groupOf(t, nodeTest) &&
+      testOf(t) === undefined &&
+      hookOf(t, nodeTest) === undefined
+    )
       throw catalogued("E1106", "tests.groupHolds", [], t.start, t.end);
   }
 }
@@ -608,12 +630,16 @@ function groupMembers(statements: Ref<Stmt[]>): void {
 // at the top level, and inside groups the place of each in the file, as `0/2/`, so a group's hooks
 // reach the statements whose group starts with its own.
 /** @throws {CompileError | Error} */
-export function ungroup(ids: Mut<Ids>, statements: Mut<Stmt[]>): string[] {
+export function ungroup(
+  ids: Mut<Ids>,
+  statements: Mut<Stmt[]>,
+  nodeTest = false,
+): string[] {
   // Every statement is looked at before any moves, so a refusal leaves the file as it was.
   let grouped = false;
   for (const s of statements) {
-    if (groupOf(s)) grouped = true;
-    else if (testOf(s) === undefined) hookOf(s);
+    if (groupOf(s, nodeTest)) grouped = true;
+    else if (testOf(s) === undefined) hookOf(s, nodeTest);
   }
   let groups: string[] = [];
   if (!grouped) {
@@ -625,7 +651,7 @@ export function ungroup(ids: Mut<Ids>, statements: Mut<Stmt[]>): string[] {
   let n: Counted = { next: 0 };
   let rewrites = new Rewrites();
   while (pending.length > 0)
-    placed(ids, rewrites, pending.pop()!, "", "", statements, groups, n);
+    placed(ids, rewrites, pending.pop()!, "", "", statements, groups, n, nodeTest);
   rebuiltStmts(statements, rewrites);
   return groups;
 }
@@ -642,12 +668,14 @@ function placed(
   out: Mut<Stmt[]>,
   groups: Mut<string[]>,
   n: Mut<Counted>,
+  nodeTest: boolean,
 ): void {
   if (
     s.kind !== "expr" ||
     s.expr.kind !== "call" ||
     s.expr.callee.kind !== "ident" ||
-    s.expr.callee.name !== "describe"
+    (s.expr.callee.name !== "describe" &&
+      !(nodeTest && s.expr.callee.name === "suite"))
   ) {
     if (prefix !== "") named(rewrites, s, prefix);
     out.push(s);
@@ -676,6 +704,7 @@ function placed(
         out,
         groups,
         n,
+        nodeTest,
       );
   }
 }
@@ -811,7 +840,8 @@ export function testNamesIn(path: string): string[] | undefined {
   let names: string[] = [];
   try {
     let statements = parse(readFileSync(path, "utf8"), ids);
-    ungroup(ids, statements);
+    const nodeTest = hasNodeTest(statements);
+    ungroup(ids, statements, nodeTest);
     for (const s of statements) {
       const found = testOf(s);
       if (found !== undefined) for (const name of found.names) names.push(name);
@@ -916,11 +946,14 @@ export function dependencies(
 export function stripTests(loaded: Mut<Loaded>) {
   for (let at: usize = 0; at < loaded.modules.length; at++) {
     const m: Mut<Module> = loaded.modules[at]!;
+    const nodeTest = hasNodeTest(m.statements);
     // Every statement is looked at before any moves, so a refusal leaves the file as it was.
     let tests: boolean[] = [];
     for (const s of m.statements)
       tests.push(
-        groupOf(s) || testOf(s) !== undefined || hookOf(s) !== undefined,
+        groupOf(s, nodeTest) ||
+          testOf(s) !== undefined ||
+          hookOf(s, nodeTest) !== undefined,
       );
     if (!tests.includes(true)) continue;
     let kept: Stmt[] = [];
@@ -958,7 +991,8 @@ export function liftTests(
     const at = modules.findIndex((m) => m.path === path);
     if (at < 0) continue;
     const module: Mut<Module> = modules[at as usize]!;
-    const groups = ungroup(compilation.ids, module.statements);
+    const nodeTest = hasNodeTest(module.statements);
+    const groups = ungroup(compilation.ids, module.statements, nodeTest);
     // Each file's tests are named before any statement moves, so a refusal leaves the file as it was.
     // A statement that isn't a test has no symbols; a `test.each` has one per case.
     let symbols: string[][] = [];
@@ -977,7 +1011,7 @@ export function liftTests(
       const group = groups[g]!;
       g++;
       const found = testOf(s);
-      const hook = found === undefined ? hookOf(s) : undefined;
+      const hook = found === undefined ? hookOf(s, nodeTest) : undefined;
       let made: string[] = [];
       properties.push(found !== undefined && found.property);
       eaches.push(found !== undefined && found.each);
@@ -1761,7 +1795,7 @@ function ended(running: Mut<Set<i32>>, group: i32) {
 // as it is read, its limit, when it started and when it runs past it, and whether it has.
 type Running = {
   at: usize;
-  child: Subprocess;
+  child: ChildProcess;
   group: i32;
   output: Promise<[string, string]>;
   limit: usize;
@@ -1813,12 +1847,10 @@ function started(
     image === undefined
       ? [binary, String(test.index)]
       : inContainer(image!, binary, cwd, own, limit, String(test.index));
-  const child = Bun.spawn(command, {
+  const child = spawn(command[0]!, command.slice(1), {
     cwd,
     env,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
+    stdio: ["ignore", "pipe", "pipe"],
     detached: true,
   });
   const group = child.pid as i32;

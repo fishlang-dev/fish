@@ -478,6 +478,8 @@ export const STD_MODULES: Record<string, string> = {
   idempotency: readText("src/std/modules/idempotency.fsh"),
   // node:http's createServer, its requests answered by serve.
   http: readText("src/std/modules/http.fsh"),
+  // An Express-compatible HTTP layer on Router and serve, imported as "express" or std:express.
+  express: readText("src/std/modules/express.fsh"),
   // node:timers/promises: setTimeout and setInterval as a promise and an async iterator over sleep.
   "timers/promises": readText("src/std/modules/timers-promises.fsh"),
   // Request deadlines for a Router, imported as std:timeout: the request's signal aborted and 503 answered.
@@ -690,13 +692,24 @@ export const STD_MODULES: Record<string, string> = {
   // interpreter, their exports called with i32, i64, f32 and f64 values under a memory cap and a
   // per-call fuel bound.
   wasm: readText("src/std/modules/wasm.fsh"),
+  // Embeddable sandboxed Fish script interpreter, imported as std:interp: runs user scripts with
+  // step, memory and call-depth limits, and zero host I/O unless explicitly exposed.
+  interp: readText("src/std/modules/interp.fsh"),
   // Throwaway Postgres, Redis and other containers started for a test's scope, torn down when
   // dropped or when the process is gone, imported as std:services.
   services: readText("src/std/modules/services.fsh"),
   // proxyTo(url), a handler forwarding requests to another service, imported as std:proxy.
   proxy: readText("src/std/modules/proxy.fsh"),
+  // Signed single-binary self-updater, imported as std:updater: manifest checking, Ed25519
+  // signature verification and atomic replacement of process.execPath.
+  updater: readText("src/std/modules/updater.fsh"),
+  // Admin UI derived from table types, imported as std:admin: list, create, edit and delete
+  // pages over any std:db Database, gated by auth, roles and CSRF tokens.
+  admin: readText("src/std/modules/admin.fsh"),
   // Live snapshot of active async tasks, imported as std:inspect.
   inspect: readText("src/std/modules/inspect.fsh"),
+  // Stable compiler API types for reading Fish programs, imported as std:compiler.
+  compiler: readText("src/std/modules/compiler.fsh"),
   // Deterministic simulation controls, imported as std:sim. Active when FISH_SIM_SEED is set.
   sim: readText("src/std/modules/sim.fsh"),
   // Standard input as a global module, stdin.lines() and the rest, reading through readLine's
@@ -753,6 +766,7 @@ export const STD_ONLY = new Set<string>([
   "zip",
   "trace",
   "inspect",
+  "compiler",
   "sim",
   "grpc",
   "redis",
@@ -771,6 +785,7 @@ export const STD_ONLY = new Set<string>([
   "etag",
   "problem",
   "zod",
+  "express",
   "webhook",
   "smtp",
   "session",
@@ -838,7 +853,10 @@ export const STD_ONLY = new Set<string>([
   "intl",
   "i18n",
   "wasm",
+  "interp",
   "worker",
+  "updater",
+  "admin",
 ]);
 
 // Exports of a std module that Node's module of the same name lacks, as `<module>.<name>`: only
@@ -846,18 +864,28 @@ export const STD_ONLY = new Set<string>([
 export const STD_NAME_ONLY = new Set<string>(["child_process.which"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
-// for code ported from Node, as `bun` names Bun's module and `bun:sqlite` its SQLite one.
+// for code ported from Node, as `bun` names Bun's module, `bun:sqlite` its SQLite one, and
+// `bun:test` and `node:test` Fish's test module.
 export function stdModule(specifier: string): string | undefined {
   if (specifier.startsWith("std:")) {
     const own = specifier.slice("std:".length as i64);
     return STD_MODULES[own] !== undefined && !bunOnly(own) ? own : undefined;
   }
   if (specifier.startsWith("node:bun:")) return undefined;
+  if (specifier === "bun:test" || specifier === "node:test") return "test";
+  if (specifier === "express") return "express";
   const bare = specifier.startsWith("node:")
     ? specifier.slice("node:".length as i64)
     : specifier;
-  // "path/posix" is "path", which is POSIX's here.
-  const name = bare === "path/posix" ? "path" : bare === "bun" ? "Bun" : bare;
+  // "path/posix" is "path", which is POSIX's here; "assert/strict" is "assert", which is strict here.
+  const name =
+    bare === "path/posix"
+      ? "path"
+      : bare === "assert/strict"
+        ? "assert"
+        : bare === "bun"
+          ? "Bun"
+          : bare;
   return STD_MODULES[name] !== undefined && !STD_ONLY.has(name)
     ? name
     : undefined;
@@ -1365,8 +1393,14 @@ export function stdFor(
     "__cronParse",
     "__cronNext",
   ]);
+  const intlUsed = uses(
+    compilation,
+    seen,
+    intl,
+    INTL_MEMBERS.map((m) => memberPath("Intl", m)),
+  );
   const dated =
-    httpUsed || scheduled || uses(compilation, seen, dates, ["Date"]);
+    httpUsed || scheduled || intlUsed || uses(compilation, seen, dates, ["Date"]);
   // serve takes a TlsListener.
   const secure =
     fetchUsed ||
@@ -1497,15 +1531,7 @@ export function stdFor(
     take(compilation, chosen, ranges);
   if (seen.timing && uses(compilation, seen, performances, ["performance"]))
     take(compilation, chosen, performances);
-  if (
-    uses(
-      compilation,
-      seen,
-      intl,
-      INTL_MEMBERS.map((m) => memberPath("Intl", m)),
-    )
-  )
-    take(compilation, chosen, intl);
+  if (intlUsed) take(compilation, chosen, intl);
   if (scheduled) take(compilation, chosen, scheduling);
   if (fuzzed) take(compilation, chosen, fuzzing);
   if (forwarded) take(compilation, chosen, forwarding);

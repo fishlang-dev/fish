@@ -2321,3 +2321,223 @@ test(
   },
   { timeout: 60_000 },
 );
+
+test(
+  "bun:test imports resolve to Fish's test runner and expect",
+  () => {
+    const root = scratch("fish-test-bun-");
+    const dir = pkg(root, "buntest", [
+      [
+        "src/math.test.fsh",
+        `import {
+  test,
+  it,
+  describe,
+  expect,
+  beforeAll,
+  beforeEach,
+  afterEach,
+  afterAll,
+} from "bun:test";
+
+const log = new Lock<string[]>([]);
+
+describe("math", () => {
+  beforeAll(() => {
+    log.update((xs) => {
+      xs.push("beforeAll");
+    });
+  });
+  beforeEach(() => {
+    log.update((xs) => {
+      xs.push("beforeEach");
+    });
+  });
+  afterEach(() => {
+    log.update((xs) => {
+      xs.push("afterEach");
+    });
+  });
+  afterAll(() => {
+    log.update((xs) => {
+      xs.push("afterAll");
+    });
+  });
+
+  test("adds", () => {
+    expect(1 + 2).toBe(3);
+    expect(log.update((xs) => xs.clone())).toEqual(["beforeAll", "beforeEach"]);
+  });
+
+  it("checks arrays", () => {
+    expect([1, 2, 3]).toContain(2);
+    expect([1, 2]).not.toEqual([1, 3]);
+  });
+
+  test.skip("skipped", () => {
+    expect(1).toBe(2);
+  });
+
+  test.each([
+    [2, 3, 5],
+    [4, 5, 9],
+  ])("%d + %d = %d", (a: i64, b: i64, sum: i64) => {
+    expect(a + b).toBe(sum);
+  });
+});
+
+test("async test", async () => {
+  await sleep(1);
+  expect("ok").toBe("ok");
+});
+
+function main() {}
+`,
+      ],
+    ]);
+    const checked = spawnSync(fishcPath(), ["check", "src/math.test.fsh"], {
+      cwd: dir,
+    });
+    same(String(checked.status ?? -1), "0", `fishc check:\n${text(checked.stderr)}`);
+    same(text(checked.stderr), "", "fishc check emits no warnings");
+    const ran = fishcTest(dir, []);
+    equal(
+      ran,
+      {
+        code: 0,
+        out:
+          "ok src/math.test.fsh > math adds\n" +
+          "ok src/math.test.fsh > math checks arrays\n" +
+          "skip src/math.test.fsh > math skipped\n" +
+          "ok src/math.test.fsh > math 2 + 3 = 5\n" +
+          "ok src/math.test.fsh > math 4 + 5 = 9\n" +
+          "ok src/math.test.fsh > async test\n" +
+          "5 passed, 0 failed, 1 skipped\n",
+        err: "",
+      },
+      "bun:test suite",
+    );
+    removed(root);
+  },
+  { timeout: 60_000 },
+);
+
+test(
+  "node:test imports resolve to Fish's test runner",
+  () => {
+    const root = scratch("fish-test-node-");
+    const dir = pkg(root, "nodetest", [
+      [
+        "src/math.test.fsh",
+        `import {
+  test,
+  it,
+  describe,
+  suite,
+  before,
+  after,
+  beforeEach,
+  afterEach,
+} from "node:test";
+import assert from "node:assert";
+
+const log = new Lock<string[]>([]);
+
+describe("math", () => {
+  before(() => {
+    log.update((xs) => {
+      xs.push("before");
+    });
+  });
+  beforeEach(() => {
+    log.update((xs) => {
+      xs.push("beforeEach");
+    });
+  });
+  afterEach(() => {
+    log.update((xs) => {
+      xs.push("afterEach");
+    });
+  });
+  after(() => {
+    log.update((xs) => {
+      xs.push("after");
+    });
+  });
+
+  test("adds", () => {
+    assert.strictEqual(1 + 2, 3);
+    assert.deepStrictEqual(log.update((xs) => xs.clone()), ["before", "beforeEach"]);
+  });
+
+  it("subtracts", () => {
+    assert.strictEqual(5 - 2, 3);
+  });
+
+  test.skip("skipped", () => {
+    assert.strictEqual(1, 2);
+  });
+
+  test.each([
+    [2, 3, 5],
+    [4, 5, 9],
+  ])("%d + %d = %d", (a: i64, b: i64, sum: i64) => {
+    assert.strictEqual(a + b, sum);
+  });
+});
+
+suite("extra", () => {
+  it("multiplies", () => {
+    assert.strictEqual(2 * 3, 6);
+  });
+});
+
+test("async test", async () => {
+  await sleep(1);
+  assert.strictEqual("ok", "ok");
+});
+
+function main() {}
+`,
+      ],
+      [
+        "src/default.test.fsh",
+        `import test from "node:test";
+import assert from "node:assert";
+
+test("default import", () => {
+  assert.strictEqual(2 + 2, 4);
+});
+
+function main() {}
+`,
+      ],
+    ]);
+    for (const file of ["src/math.test.fsh", "src/default.test.fsh"]) {
+      const checked = spawnSync(fishcPath(), ["check", file], { cwd: dir });
+      same(String(checked.status ?? -1), "0", `fishc check ${file}:\n${text(checked.stderr)}`);
+      same(text(checked.stderr), "", `fishc check ${file} emits no warnings`);
+    }
+    const ran = fishcTest(dir, []);
+    equal(
+      ran,
+      {
+        code: 0,
+        out:
+          "ok src/default.test.fsh > default import\n" +
+          "ok src/math.test.fsh > math adds\n" +
+          "ok src/math.test.fsh > math subtracts\n" +
+          "skip src/math.test.fsh > math skipped\n" +
+          "ok src/math.test.fsh > math 2 + 3 = 5\n" +
+          "ok src/math.test.fsh > math 4 + 5 = 9\n" +
+          "ok src/math.test.fsh > extra multiplies\n" +
+          "ok src/math.test.fsh > async test\n" +
+          "7 passed, 0 failed, 1 skipped\n",
+        err: "",
+      },
+      "node:test suite",
+    );
+    removed(root);
+  },
+  { timeout: 60_000 },
+);

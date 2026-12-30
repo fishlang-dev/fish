@@ -1,8 +1,8 @@
 // `fishc reduce`: a program that makes fishc fail inside itself, shrunk to a smaller one failing
 // with the same message at the same place, written as a test program.
-import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { readFileSync, rmSync, writeFileSync } from "std:fs";
+import { basename, dirname, join } from "std:path";
 import { scratchDir } from "./objectcache.fsh";
 
 // How a run of fishc on a program ended: its exit status, or the signal that ended it.

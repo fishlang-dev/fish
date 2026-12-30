@@ -1,14 +1,15 @@
-import { createHash } from "node:crypto";
+import { spawnSync } from "std:child_process";
+import { createHash } from "std:crypto";
 import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
-} from "node:fs";
-import { basename, join } from "node:path";
-import { gzipSync } from "node:zlib";
-import type { ZlibError } from "node:zlib";
+} from "std:fs";
+import { basename, join } from "std:path";
+import { gzipSync } from "std:zlib";
+import type { ZlibError } from "std:zlib";
 import type { Manifest } from "./manifest.fsh";
 import { tar } from "./tar.fsh";
 
@@ -89,14 +90,12 @@ export function dist(
   try {
     for (const triple of targets) {
       const binary = join(staging, `${manifest.name}-${triple}`);
-      const run = Bun.spawnSync([fishc, ...buildArgs(triple, binary, passed)], {
+      const run = spawnSync(fishc, buildArgs(triple, binary, passed), {
         cwd: manifest.dir,
-        stdin: "inherit",
-        stdout: "inherit",
-        stderr: "inherit",
+        stdio: "inherit",
         env: buildEnv(triple, env),
       });
-      if (run.exitCode !== 0) return run.exitCode ?? 1;
+      if (run.status !== 0) return run.status ?? 1;
       const bytes = archive(
         manifest.name,
         manifest.version,

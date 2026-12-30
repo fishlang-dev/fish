@@ -74,11 +74,11 @@ const MODULES: Row[] = [
   [["spawn"], "child_process services worker"],
   [
     ["net"],
-    "tls net http dns/promises jsonrpc mcp oauth postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql smtp sentry proxy systemd",
+    "tls net http express dns/promises jsonrpc mcp oauth postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql smtp sentry proxy systemd",
   ],
   [
     [],
-    "mcu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag problem zod decimal random math encoding text ulid secret date crdt csv toml ffi email peg xml markdown sanitize session csrf security async_hooks auth db jobs comptime log metrics pprof health collections webauthn search intl testclient load image wasm inspect stdin readline querystring url",
+    "mcu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag problem zod decimal random math encoding text ulid secret date crdt csv toml ffi email peg xml markdown sanitize session csrf security async_hooks auth db admin jobs comptime log metrics pprof health collections webauthn search intl testclient load image wasm interp inspect compiler stdin readline querystring url",
   ],
 ];
 
@@ -150,6 +150,18 @@ const MEMBERS = new Map<string, Row[]>([
     [
       [["net"], "WebhookSender"],
       [[], "verifyWebhook webhook"],
+    ],
+  ],
+  [
+    "updater",
+    [
+      [["net"], "checkForUpdate"],
+      [["fs"], "replaceExecutable"],
+      [["fs", "net"], "applyUpdate"],
+      [
+        [],
+        "UpdateError currentPlatform compareVersions parseManifest verifyArtifact",
+      ],
     ],
   ],
 ]);

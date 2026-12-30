@@ -1,4 +1,4 @@
-import { spawnSync } from "std:child_process";
+import { spawnSync, which } from "std:child_process";
 import type { Tables } from "./compilation.fsh";
 import { bodyOf, type Body } from "./arenas.fsh";
 import { createHash } from "std:crypto";
@@ -62,7 +62,7 @@ export function rustShim(
   }
   const called = [...seen.values()];
   if (called.length === 0) return undefined;
-  const cargo = Bun.which("cargo");
+  const cargo = which("cargo");
   if (cargo === null)
     throw new Error(
       "this program calls Rust, which needs cargo to build, and cargo isn't on PATH; install Rust with rustup, from https://rustup.rs",

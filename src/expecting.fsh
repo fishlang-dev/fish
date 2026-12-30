@@ -998,11 +998,21 @@ export class Expecting<C extends Context> {
         }
       }
     }
-    // A `new Promise`, `Promise.resolve` or `Promise.reject` meeting a `Promise<T>`, or awaited
-    // where a T is wanted, takes its T from there.
-    if (makesPromise(e) && this.promiseMet(t) !== undefined)
+    // A `new Promise`, `Promise.resolve`, `Promise.reject`, or Promise chain method meeting a
+    // `Promise<T>`, or awaited where a T is wanted, takes its T from there.
+    const chainOf = (x: Ref<Expr>): boolean =>
+      x.kind === "call" &&
+      x.callee.kind === "member" &&
+      (x.callee.name === "then" ||
+        x.callee.name === "catch" ||
+        x.callee.name === "finally");
+    if ((makesPromise(e) || chainOf(e)) && this.promiseMet(t) !== undefined)
       this.ctx.exprsState.wanted.setId(e.id, t);
-    if (e.kind === "unary" && e.op === "await" && makesPromise(e.operand))
+    if (
+      e.kind === "unary" &&
+      e.op === "await" &&
+      (makesPromise(e.operand) || chainOf(e.operand))
+    )
       this.ctx.exprsState.awaitedAs.setId(e.operand.id, t);
     // An arrow for a union holding one callable, like an optional callback, is stored as that
     // callable.

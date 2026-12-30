@@ -1,7 +1,7 @@
 // `fishc dist`'s archives, checksums, build arguments and sysroots, in process through the
 // compiler's dist module. Building for each target runs fishc and clang for it, which these tests
 // leave to the CLI.
-import { gunzipSync } from "node:zlib";
+import { gunzipSync } from "std:zlib";
 import { untar } from "../../src/tar.fsh";
 import {
   archive,

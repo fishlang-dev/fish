@@ -12,6 +12,7 @@
 // `--cases` narrows Autobahn's cases, as in `1.*,2.*`. The fishc is `build/fishc` unless `--fishc`
 // names another; `--out` is `build/interop` unless named. Exits 1 when any case or test failed or a
 // sanitizer reported anything, 2 when it can't run.
+import { spawn } from "std:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -130,11 +131,10 @@ async function against(
   const log = `log_path=${join(dir, "sanitizer")}`;
   env["ASAN_OPTIONS"] = log;
   env["TSAN_OPTIONS"] = log;
-  const server = Bun.spawn([bin, String(o.port)], {
+  const server = spawn(bin, [String(o.port)], {
     cwd: dir,
     env,
-    stdout: "ignore",
-    stderr: "ignore",
+    stdio: ["ignore", "ignore", "ignore"],
   });
   let result = { output: "", error: "" };
   const up = await listening(o.port);

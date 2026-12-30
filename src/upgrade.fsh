@@ -3,7 +3,7 @@
 // `fishc` link in FISHC_BIN_DIR, or beside the fishc on PATH, moved to it. FISHC_RELEASES names
 // where releases come from, a URL or a directory laid out as GitHub's releases are, so the command
 // can be tried against local files.
-import { spawnSync } from "std:child_process";
+import { spawnSync, which } from "std:child_process";
 import { createHash } from "std:crypto";
 import {
   copyFileSync,
@@ -56,7 +56,7 @@ export function newestTag(tags: Ref<string[]>): string | undefined {
 
 /** @throws {Error} */
 function curl(args: string[]): void {
-  if (Bun.which("curl") === null)
+  if (which("curl") === null)
     throw new Error(
       "fetching a release needs curl, which isn't on PATH; install curl",
     );
@@ -87,7 +87,7 @@ function latestTag(base: string): string {
     if (tag === undefined) throw new Error(`${base} has no release yet`);
     return tag!;
   }
-  if (Bun.which("curl") === null)
+  if (which("curl") === null)
     throw new Error(
       "finding the latest release needs curl, which isn't on PATH; install curl",
     );
@@ -136,7 +136,7 @@ function fetched(
 function linkPath(home: string): string {
   const bin = process.env.FISHC_BIN_DIR;
   if (bin !== undefined && bin !== "") return join(bin, "fishc");
-  const found = Bun.which("fishc");
+  const found = which("fishc");
   if (found !== null && linkedTo(found!) !== undefined) return found!;
   return join(home, ".local", "bin", "fishc");
 }
@@ -215,7 +215,7 @@ function unpack(
       throw new Error(
         `${name}.tar.gz has sha256 ${got}, and the release says ${want}`,
       );
-    if (Bun.which("tar") === null)
+    if (which("tar") === null)
       throw new Error("unpacking a release needs tar, which isn't on PATH");
     // Unpacked beside the others and renamed into place, so a failed unpack leaves nothing half done.
     mkdirSync(home, { recursive: true });

@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { dirname, resolve as resolvePath } from "node:path";
+import { existsSync } from "std:fs";
+import { dirname, resolve as resolvePath } from "std:path";
 import { catalogued, type CompileError } from "./diag.fsh";
 import { isToken, type Comment, type Token } from "./lexer.fsh";
 import { CURRENT_EDITION, editionNamed, type Edition } from "./manifest.fsh";

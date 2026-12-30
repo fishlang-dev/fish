@@ -256,16 +256,12 @@ export function learnRun(
     for (const [k, v] of Object.entries(process.env)) env[k] = v;
     env[os === "macos" ? "DYLD_INSERT_LIBRARIES" : "LD_PRELOAD"] = lib;
     env["FISH_SANDBOX_LEARN"] = log;
-    let argv = [real];
-    for (const a of command.slice(1)) argv.push(a);
-    const run = Bun.spawnSync(argv, {
+    const run = spawnSync(real, command.slice(1), {
       env,
-      stdin: "inherit",
-      stdout: "inherit",
-      stderr: "inherit",
+      stdio: "inherit",
     });
     const seen = existsSync(log) ? readFileSync(log, "utf8") : "";
-    return { allowed: learnedOf(seen, real), status: run.exitCode ?? 1 };
+    return { allowed: learnedOf(seen, real), status: run.status ?? 1 };
   } finally {
     try {
       rmSync(dir, { recursive: true, force: true });

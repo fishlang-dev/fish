@@ -748,3 +748,114 @@ async function main() {
   const c7 = await waitFor(7);
   console.log(c1, c2, c3, c4, c5, c6, c7);
 }
+// case: map_concurrent_cancel_on_error
+// expect: bad 2 true
+// expect: 3 0 2
+// expect: stop 3 true
+// When one call throws, the calls still running are dropped where they wait, their finally blocks
+// run, no further items are started, and the first error is thrown.
+import { mapConcurrent } from "std:async";
+class Boom {
+  constructor(public why: string) {}
+}
+const started = new Atomic<i64>(0);
+const finished = new Atomic<i64>(0);
+const cleaned = new Atomic<i64>(0);
+async function work(x: i64): Promise<i64> throws Boom {
+  started.add(1);
+  if (x === 2) {
+    await sleep(20);
+    throw new Boom("bad " + String(x));
+  }
+  try {
+    await sleep(500);
+    finished.add(1);
+    return x * 10;
+  } finally {
+    cleaned.add(1);
+  }
+}
+async function main() {
+  const t0 = Date.now();
+  try {
+    await mapConcurrent([1, 2, 3, 4, 5], 3, work);
+    console.log("unreachable");
+  } catch (e) {
+    console.log(e.why, Date.now() - t0 < 250);
+  }
+  await sleep(600);
+  console.log(started.load(), finished.load(), cleaned.load());
+  const t1 = Date.now();
+  try {
+    await mapConcurrent([1, 2, 3, 4], 3, async (x) => {
+      if (x === 3) {
+        await sleep(20);
+        throw "stop " + String(x);
+      }
+      await sleep(500);
+      return x;
+    });
+    console.log("unreachable");
+  } catch (e) {
+    console.log(e, Date.now() - t1 < 250);
+  }
+}
+// case: map_concurrent_first_error_wins
+// expect: first 0
+// expect: sync 2
+// The first error is rethrown while later throwing siblings are cancelled, and synchronous throws
+// stop queued items when concurrency is 1.
+import { mapConcurrent } from "std:async";
+const lateThrew = new Atomic<i64>(0);
+async function raceFail(x: i64): Promise<i64> throws string {
+  if (x === 1) {
+    await sleep(20);
+    throw "first";
+  }
+  if (x === 2) {
+    await sleep(150);
+    lateThrew.add(1);
+    throw "second";
+  }
+  await sleep(500);
+  return x;
+}
+const seqStarted = new Atomic<i64>(0);
+async function seqFail(x: i64): Promise<i64> throws string {
+  seqStarted.add(1);
+  if (x === 2) throw "sync";
+  return x * 2;
+}
+async function main() {
+  try {
+    await mapConcurrent([1, 2, 3, 4], 3, raceFail);
+  } catch (e) {
+    await sleep(200);
+    console.log(e, lateThrew.load());
+  }
+  try {
+    await mapConcurrent([1, 2, 3, 4], 1, seqFail);
+  } catch (e) {
+    console.log(e, seqStarted.load());
+  }
+}
+// case: map_concurrent_throws_all_ok
+// expect: 10,20,30,40
+// A throwing function that succeeds on every item returns all results in item order.
+import { mapConcurrent } from "std:async";
+class Boom {
+  constructor(public why: string) {}
+}
+async function ten(x: i64): Promise<i64> throws Boom {
+  await sleep(40 - x * 8);
+  if (x < 0) throw new Boom("neg");
+  return x * 10;
+}
+async function main() {
+  try {
+    const out = await mapConcurrent([1, 2, 3, 4], 2, ten);
+    console.log(out.join(","));
+  } catch (e) {
+    console.log("unexpected", e.why);
+  }
+}

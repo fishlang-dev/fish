@@ -39,6 +39,55 @@ export function alwaysReturns(
   return stmts.some((s) => alwaysReturnsStmt(s, broken, continued, exhaustive));
 }
 
+// Whether control never leaves these statements normally: every path throws, panics, or loops
+// forever without executing a `return` in this body.
+export function alwaysThrows(
+  stmts: Ref<Stmt[]>,
+  broken: Ref<NodeSet<Stmt>>,
+  continued: Ref<NodeSet<Stmt>>,
+  exhaustive: Ref<NodeSet<Stmt>>,
+): boolean {
+  return (
+    !hasReturn(stmts) && alwaysReturns(stmts, broken, continued, exhaustive)
+  );
+}
+
+function hasReturn(stmts: Ref<Stmt[]>): boolean {
+  return stmts.some((s) => hasReturnStmt(s));
+}
+
+function hasReturnStmt(s: Ref<Stmt>): boolean {
+  switch (s.kind) {
+    case "return":
+      return true;
+    case "if":
+      return (
+        hasReturn(s.then) || (s.else !== undefined && hasReturn(s.else))
+      );
+    case "block":
+    case "unsafe":
+    case "comptime":
+    case "while":
+    case "doWhile":
+    case "for":
+    case "forIn":
+    case "forOf":
+      return hasReturn(s.body);
+    case "labeled":
+      return hasReturnStmt(s.body);
+    case "try":
+      return (
+        hasReturn(s.block) ||
+        (s.handler !== undefined && hasReturn(s.handler)) ||
+        (s.finalizer !== undefined && hasReturn(s.finalizer))
+      );
+    case "switch":
+      return s.cases.some((c) => hasReturn(c.body));
+    default:
+      return false;
+  }
+}
+
 function alwaysReturnsStmt(
   s: Ref<Stmt>,
   broken: Ref<NodeSet<Stmt>>,

@@ -1,7 +1,8 @@
-// Conflict-free replicated data types, imported as std:crdt: counters, a map and text that reach
-// the same value on every replica however often and in whatever order replicas merge one
-// another's state. Each replica is named by a string unique among the replicas; state() gives a
-// plain value JSON.stringify can send, and from(replica, state) makes a replica from one received.
+// Conflict-free replicated data types, imported as std:crdt: counters, a map, text, and typed
+// @document classes that reach the same value on every replica however often and in whatever order
+// replicas merge or exchange deltas. Each replica is named by a string unique among the replicas;
+// state() gives a plain value JSON.stringify can send, seen() says what a replica has observed,
+// changes(since) gives only what another copy lacks, and apply(delta) merges those changes.
 
 export class CrdtError extends Error {
   constructor(message: string) {
@@ -13,6 +14,48 @@ export class CrdtError extends Error {
 export type ReplicaCount = { replica: string; count: i64 };
 export type CounterState = { counts: ReplicaCount[] };
 export type PNCounterState = { up: CounterState; down: CounterState };
+
+// Per-replica highest Lamport clock observed, for computing minimal deltas.
+export type ReplicaClock = { replica: string; clock: i64 };
+export type SeenClocks = { clocks: ReplicaClock[] };
+
+function sortedCounts(map: Ref<Map<string, i64>>): ReplicaCount[] {
+  let names: string[] = [];
+  for (const [r, _n] of map) names.push(r.clone());
+  names.sort();
+  let out: ReplicaCount[] = [];
+  for (const r of names) out.push({ replica: r.clone(), count: map.get(r)! });
+  return out;
+}
+
+function sortedClocks(map: Ref<Map<string, i64>>): ReplicaClock[] {
+  let names: string[] = [];
+  for (const [r, _c] of map) names.push(r.clone());
+  names.sort();
+  let out: ReplicaClock[] = [];
+  for (const r of names) out.push({ replica: r.clone(), clock: map.get(r)! });
+  return out;
+}
+
+function clockMapOf(seen: Ref<SeenClocks> | null): Map<string, i64> {
+  let out = new Map<string, i64>();
+  if (seen === null) return out;
+  for (const e of seen.clocks) {
+    const prev = out.get(e.replica) ?? 0;
+    if (e.clock > prev) out.set(e.replica.clone(), e.clock);
+  }
+  return out;
+}
+
+function countMapOf(seen: Ref<CounterState> | null): Map<string, i64> {
+  let out = new Map<string, i64>();
+  if (seen === null) return out;
+  for (const e of seen.counts) {
+    const prev = out.get(e.replica) ?? 0;
+    if (e.count > prev) out.set(e.replica.clone(), e.count);
+  }
+  return out;
+}
 
 // A counter that only grows: each replica counts its own increments, and the value is their sum.
 export class GCounter {
@@ -60,6 +103,33 @@ export class GCounter {
       counts.push({ replica: r.clone(), count: n });
     return { counts };
   }
+
+  // What this counter has seen from every replica.
+  seen(): CounterState {
+    return { counts: sortedCounts(this.#counts) };
+  }
+
+  // Only the replica counts strictly ahead of since, or all counts when since is omitted.
+  changes(since: Ref<CounterState> | null = null): CounterState {
+    const known = countMapOf(since);
+    let counts: ReplicaCount[] = [];
+    for (const e of sortedCounts(this.#counts)) {
+      if (e.count > (known.get(e.replica) ?? 0)) counts.push(e.clone());
+    }
+    return { counts };
+  }
+
+  // Applies a delta, returning true if any replica count increased.
+  apply(this: Mut<this>, delta: Ref<CounterState>): boolean {
+    let changed = false;
+    for (const e of delta.counts) {
+      if (e.count > (this.#counts.get(e.replica) ?? 0)) {
+        this.#counts.set(e.replica.clone(), e.count);
+        changed = true;
+      }
+    }
+    return changed;
+  }
 }
 
 // A counter that goes up and down: two GCounters, the value being increments less decrements.
@@ -102,6 +172,25 @@ export class PNCounter {
   state(): PNCounterState {
     return { up: this.#up.state(), down: this.#down.state() };
   }
+
+  seen(): PNCounterState {
+    return { up: this.#up.seen(), down: this.#down.seen() };
+  }
+
+  changes(since: Ref<PNCounterState> | null = null): PNCounterState {
+    if (since === null)
+      return { up: this.#up.changes(), down: this.#down.changes() };
+    return {
+      up: this.#up.changes(since.up),
+      down: this.#down.changes(since.down),
+    };
+  }
+
+  apply(this: Mut<this>, delta: Ref<PNCounterState>): boolean {
+    const u = this.#up.apply(delta.up);
+    const d = this.#down.apply(delta.down);
+    return u || d;
+  }
 }
 
 // When a write happened: a Lamport clock, ties between replicas broken by replica name.
@@ -126,6 +215,7 @@ export class LWWMap<V> {
   #clock: i64 = 0;
   #values: Map<string, V> = new Map<string, V>();
   #stamps: Map<string, Stamp> = new Map<string, Stamp>();
+  #seen: Map<string, i64> = new Map<string, i64>();
 
   constructor(replica: string) {
     this.replica = replica;
@@ -137,9 +227,12 @@ export class LWWMap<V> {
     for (const e of state.entries) {
       m.#values.set(e.key.clone(), e.value.clone());
       m.#stamps.set(e.key.clone(), e.stamp.clone());
+      m.#recordSeen(e.stamp);
     }
-    for (const r of state.removed)
+    for (const r of state.removed) {
       m.#stamps.set(r.key.clone(), r.stamp.clone());
+      m.#recordSeen(r.stamp);
+    }
     return m;
   }
 
@@ -164,12 +257,14 @@ export class LWWMap<V> {
 
   set(this: Mut<this>, key: string, value: V): void {
     const stamp = this.#tick();
+    this.#recordSeen(stamp);
     this.#stamps.set(key.clone(), stamp);
     this.#values.set(key, value);
   }
 
   delete(this: Mut<this>, key: string): boolean {
     const stamp = this.#tick();
+    this.#recordSeen(stamp);
     this.#stamps.set(key.clone(), stamp);
     return this.#values.delete(key);
   }
@@ -177,7 +272,11 @@ export class LWWMap<V> {
   // Takes each key whose write in other is later than this one's.
   merge(this: Mut<this>, other: Ref<LWWMap<V>>): void {
     if (other.#clock > this.#clock) this.#clock = other.#clock;
+    for (const [r, c] of other.#seen) {
+      if (c > (this.#seen.get(r) ?? 0)) this.#seen.set(r.clone(), c);
+    }
     for (const [k, stamp] of other.#stamps) {
+      this.#recordSeen(stamp);
       const mine = this.#stamps.get(k);
       if (mine !== undefined && !later(stamp, mine)) continue;
       this.#stamps.set(k.clone(), stamp.clone());
@@ -204,21 +303,83 @@ export class LWWMap<V> {
     return { clock: this.#clock, entries, removed };
   }
 
+  seen(): SeenClocks {
+    return { clocks: sortedClocks(this.#seen) };
+  }
+
+  // Only the entries and removals stamped past since, or the whole state when since is omitted.
+  changes(since: Ref<SeenClocks> | null = null): LWWMapState<V> {
+    const known = clockMapOf(since);
+    let entries: LWWEntry<V>[] = [];
+    let removed: LWWRemoval[] = [];
+    for (const [k, stamp] of this.#stamps) {
+      if (stamp.clock <= (known.get(stamp.replica) ?? 0)) continue;
+      const value = this.#values.get(k);
+      if (value !== undefined || this.#values.has(k))
+        entries.push({
+          key: k.clone(),
+          stamp: stamp.clone(),
+          value: value as V,
+        });
+      else removed.push({ key: k.clone(), stamp: stamp.clone() });
+    }
+    const clock = entries.length > 0 || removed.length > 0 ? this.#clock : 0;
+    return { clock, entries, removed };
+  }
+
+  // Applies a delta (or full state), returning true if any key changed.
+  apply(this: Mut<this>, delta: Ref<LWWMapState<V>>): boolean {
+    let changed = false;
+    if (delta.clock > this.#clock) this.#clock = delta.clock;
+    for (const e of delta.entries) {
+      if (e.stamp.clock > this.#clock) this.#clock = e.stamp.clock;
+      this.#recordSeen(e.stamp);
+      const mine = this.#stamps.get(e.key);
+      if (mine !== undefined && !later(e.stamp, mine)) continue;
+      this.#stamps.set(e.key.clone(), e.stamp.clone());
+      this.#values.set(e.key.clone(), e.value.clone());
+      changed = true;
+    }
+    for (const r of delta.removed) {
+      if (r.stamp.clock > this.#clock) this.#clock = r.stamp.clock;
+      this.#recordSeen(r.stamp);
+      const mine = this.#stamps.get(r.key);
+      if (mine !== undefined && !later(r.stamp, mine)) continue;
+      this.#stamps.set(r.key.clone(), r.stamp.clone());
+      this.#values.delete(r.key);
+      changed = true;
+    }
+    return changed;
+  }
+
   #tick(this: Mut<this>): Stamp {
     this.#clock += 1;
     return { clock: this.#clock, replica: this.replica.clone() };
   }
+
+  #recordSeen(this: Mut<this>, stamp: Ref<Stamp>): void {
+    if (stamp.clock > (this.#seen.get(stamp.replica) ?? 0))
+      this.#seen.set(stamp.replica.clone(), stamp.clock);
+  }
 }
 
 // One code point of a Text: its id, the id of the character it was typed after (clock 0 for the
-// start), and whether it has been deleted. Deleted characters stay, as places to insert after.
+// start), whether it has been deleted, and the stamp of that deletion when stamped. Deleted
+// characters stay, as places to insert after. Text saved without deletedAt still loads.
 export type TextItem = {
   id: Stamp;
   after: Stamp;
   char: string;
   deleted: boolean;
+  deletedAt?: Stamp;
 };
 export type TextState = { clock: i64; items: TextItem[] };
+export type TextDeletion = { id: Stamp; deletedAt?: Stamp };
+export type TextDelta = {
+  clock: i64;
+  items: TextItem[];
+  deletions: TextDeletion[];
+};
 
 function key(id: Ref<Stamp>): string {
   return `${id.clock}@${id.replica}`;
@@ -233,6 +394,8 @@ export class Text {
   #clock: i64 = 0;
   #items: TextItem[] = [];
   #ids: Set<string> = new Set<string>();
+  #seen: Map<string, i64> = new Map<string, i64>();
+  #pendingDeletes: Map<string, TextDeletion> = new Map<string, TextDeletion>();
 
   constructor(replica: string) {
     this.replica = replica;
@@ -243,6 +406,12 @@ export class Text {
     t.#clock = state.clock;
     for (const item of state.items) {
       t.#ids.add(key(item.id));
+      t.#recordSeen(item.id);
+      if (item.deletedAt !== null) {
+        const ds: Ref<Stamp> = item.deletedAt!;
+        if (ds.clock > t.#clock) t.#clock = ds.clock;
+        t.#recordSeen(ds);
+      }
       t.#items.push(item.clone());
     }
     return t;
@@ -272,12 +441,13 @@ export class Text {
     for (const ch of text) {
       this.#clock += 1;
       const id: Stamp = { clock: this.#clock, replica: this.replica.clone() };
+      this.#recordSeen(id);
       this.#integrate({ id: id.clone(), after, char: ch, deleted: false });
       after = id;
     }
   }
 
-  // Deletes count code points from index on.
+  // Deletes count code points from index on, stamping each deletion so deltas can carry it.
   delete(
     this: Mut<this>,
     index: usize,
@@ -290,7 +460,14 @@ export class Text {
       );
     for (let i: usize = 0; i < count; i++) {
       const at = this.#visible(index);
+      this.#clock += 1;
+      const stamp: Stamp = {
+        clock: this.#clock,
+        replica: this.replica.clone(),
+      };
+      this.#recordSeen(stamp);
       this.#items[at].deleted = true;
+      this.#items[at].deletedAt = stamp;
     }
   }
 
@@ -298,17 +475,125 @@ export class Text {
   // document order, so each comes after the character it was typed after.
   merge(this: Mut<this>, other: Ref<Text>): void {
     if (other.#clock > this.#clock) this.#clock = other.#clock;
+    for (const [r, c] of other.#seen) {
+      if (c > (this.#seen.get(r) ?? 0)) this.#seen.set(r.clone(), c);
+    }
     for (const item of other.#items) {
+      this.#recordSeen(item.id);
+      if (item.deletedAt !== null) this.#recordSeen(item.deletedAt!);
       if (!this.#ids.has(key(item.id))) this.#integrate(item.clone());
       else if (item.deleted) {
         const at = this.#find(item.id);
-        this.#items[at].deleted = true;
+        this.#markDeleted(at, item.deletedAt);
       }
     }
+    for (const [_k, d] of other.#pendingDeletes) this.#applyDeletion(d);
   }
 
   state(): TextState {
     return { clock: this.#clock, items: this.#items.clone() };
+  }
+
+  seen(): SeenClocks {
+    return { clocks: sortedClocks(this.#seen) };
+  }
+
+  // Only the characters and deletions another copy lacks, or all items when since is omitted.
+  changes(since: Ref<SeenClocks> | null = null): TextDelta {
+    const known = clockMapOf(since);
+    let items: TextItem[] = [];
+    let deletions: TextDeletion[] = [];
+    for (const item of this.#items) {
+      const hasItem = item.id.clock <= (known.get(item.id.replica) ?? 0);
+      if (!hasItem) {
+        items.push(item.clone());
+        continue;
+      }
+      if (!item.deleted) continue;
+      if (item.deletedAt === null) {
+        // Unstamped deletion loaded from earlier format: send it so peers converge.
+        deletions.push({ id: item.id.clone() });
+      } else {
+        const ds: Ref<Stamp> = item.deletedAt!;
+        if (ds.clock > (known.get(ds.replica) ?? 0))
+          deletions.push({ id: item.id.clone(), deletedAt: ds.clone() });
+      }
+    }
+    for (const [_k, d] of this.#pendingDeletes) {
+      if (d.deletedAt === null) {
+        deletions.push({ id: d.id.clone() });
+      } else {
+        const ds: Ref<Stamp> = d.deletedAt!;
+        if (ds.clock > (known.get(ds.replica) ?? 0))
+          deletions.push({ id: d.id.clone(), deletedAt: ds.clone() });
+      }
+    }
+    const clock = items.length > 0 || deletions.length > 0 ? this.#clock : 0;
+    return { clock, items, deletions };
+  }
+
+  // Applies a delta, returning true if any character was inserted or newly deleted.
+  apply(this: Mut<this>, delta: Ref<TextDelta>): boolean {
+    let changed = false;
+    if (delta.clock > this.#clock) this.#clock = delta.clock;
+    for (const item of delta.items) {
+      if (item.id.clock > this.#clock) this.#clock = item.id.clock;
+      this.#recordSeen(item.id);
+      if (item.deletedAt !== null) {
+        const ds: Ref<Stamp> = item.deletedAt!;
+        if (ds.clock > this.#clock) this.#clock = ds.clock;
+        this.#recordSeen(ds);
+      }
+      if (!this.#ids.has(key(item.id))) {
+        this.#integrate(item.clone());
+        changed = true;
+      } else if (item.deleted) {
+        const at = this.#find(item.id);
+        if (this.#markDeleted(at, item.deletedAt)) changed = true;
+      }
+    }
+    for (const d of delta.deletions) {
+      if (this.#applyDeletion(d)) changed = true;
+    }
+    return changed;
+  }
+
+  #recordSeen(this: Mut<this>, stamp: Ref<Stamp>): void {
+    if (stamp.clock > (this.#seen.get(stamp.replica) ?? 0))
+      this.#seen.set(stamp.replica.clone(), stamp.clock);
+  }
+
+  #markDeleted(this: Mut<this>, at: usize, stamp: Ref<Stamp | null>): boolean {
+    const wasDeleted = this.#items[at].deleted;
+    this.#items[at].deleted = true;
+    if (stamp !== null) {
+      const s: Ref<Stamp> = stamp!;
+      const cur: Ref<Stamp | null> = this.#items[at].deletedAt;
+      if (cur === null || later(s, cur!)) this.#items[at].deletedAt = s.clone();
+    }
+    return !wasDeleted;
+  }
+
+  #applyDeletion(this: Mut<this>, d: Ref<TextDeletion>): boolean {
+    if (d.deletedAt !== null) {
+      const ds: Ref<Stamp> = d.deletedAt!;
+      if (ds.clock > this.#clock) this.#clock = ds.clock;
+      this.#recordSeen(ds);
+    }
+    const k = key(d.id);
+    if (this.#ids.has(k)) {
+      const at = this.#find(d.id);
+      return this.#markDeleted(at, d.deletedAt);
+    }
+    const prev = this.#pendingDeletes.get(k);
+    if (prev === undefined) {
+      this.#pendingDeletes.set(k, d.clone());
+    } else if (d.deletedAt !== null) {
+      const ds: Ref<Stamp> = d.deletedAt!;
+      if (prev.deletedAt === null || later(ds, prev.deletedAt!))
+        this.#pendingDeletes.set(k, d.clone());
+    }
+    return false;
   }
 
   // The array index of the visible code point at index, which must exist.
@@ -333,10 +618,820 @@ export class Text {
   // Places item just after the character it was typed after, past any typed after that one at
   // once with a later id, and their own followers, whose clocks are later still.
   #integrate(this: Mut<this>, item: TextItem): void {
-    let at: usize = item.after.clock === 0 ? 0 : this.#find(item.after) + 1;
-    while (at < this.#items.length && later(this.#items[at].id, item.id))
+    let entry = item;
+    const k = key(entry.id);
+    const pending = this.#pendingDeletes.get(k);
+    if (pending !== undefined) {
+      entry.deleted = true;
+      if (pending.deletedAt !== null) {
+        const ps: Ref<Stamp> = pending.deletedAt!;
+        if (entry.deletedAt === null || later(ps, entry.deletedAt!))
+          entry.deletedAt = ps.clone();
+      }
+      this.#pendingDeletes.delete(k);
+    }
+    let at: usize = 0;
+    if (entry.after.clock !== 0) {
+      const found = this.#find(entry.after);
+      at = found < this.#items.length ? found + 1 : this.#items.length;
+    }
+    while (at < this.#items.length && later(this.#items[at].id, entry.id))
       at += 1;
-    this.#ids.add(key(item.id));
-    this.#items.splice(at as i64, 0, item);
+    this.#ids.add(k);
+    this.#items.splice(at as i64, 0, entry);
   }
+}
+
+// --- Typed documents ---
+
+// What one field of a document has seen: counts for a counter, clocks for a map or text.
+export type FieldSeen =
+  | { kind: "gcounter"; counts: ReplicaCount[] }
+  | { kind: "pncounter"; up: ReplicaCount[]; down: ReplicaCount[] }
+  | { kind: "lwwmap"; clocks: ReplicaClock[] }
+  | { kind: "text"; clocks: ReplicaClock[] };
+
+// What a document has seen across its fields, keyed by field name.
+export type DocSeen = {
+  fields: Map<string, FieldSeen>;
+};
+
+// The changes to one field of a document since another copy's seen state.
+export type FieldChange =
+  | { kind: "gcounter"; delta: CounterState }
+  | { kind: "pncounter"; delta: PNCounterState }
+  | { kind: "text"; delta: TextDelta }
+  | { kind: "lwwmap"; json: string };
+
+// Only the fields that changed since another copy's seen state.
+export type DocDelta = {
+  fields: Map<string, FieldChange>;
+};
+
+// The full state of one field of a document.
+export type FieldState =
+  | { kind: "gcounter"; state: CounterState }
+  | { kind: "pncounter"; state: PNCounterState }
+  | { kind: "text"; state: TextState }
+  | { kind: "lwwmap"; json: string };
+
+// The full state of every field in a document.
+export type DocState = {
+  fields: Map<string, FieldState>;
+};
+
+// An empty seen summary, for a brand-new copy asking for a document's whole state.
+export function emptyDocSeen(): DocSeen {
+  return { fields: new Map<string, FieldSeen>() };
+}
+
+// The common shape every @document class implements, so sync transports can work with any document.
+export interface SyncDocument {
+  readonly replica: string;
+  seen(): DocSeen;
+  changes(since?: Ref<DocSeen> | null): DocDelta throws CrdtError;
+  apply(delta: Ref<DocDelta>): boolean throws CrdtError | JsonError;
+  state(): DocState;
+}
+
+function __docSeenGCounter(c: Ref<GCounter>): FieldSeen {
+  return { kind: "gcounter", counts: c.seen().counts };
+}
+
+function __docSeenPNCounter(c: Ref<PNCounter>): FieldSeen {
+  const s = c.seen();
+  return { kind: "pncounter", up: s.up.counts, down: s.down.counts };
+}
+
+function __docSeenLWWMap<V>(m: Ref<LWWMap<V>>): FieldSeen {
+  return { kind: "lwwmap", clocks: m.seen().clocks };
+}
+
+function __docSeenText(t: Ref<Text>): FieldSeen {
+  return { kind: "text", clocks: t.seen().clocks };
+}
+
+function __docChangesGCounter(
+  name: string,
+  c: Ref<GCounter>,
+  since: Ref<DocSeen> | null,
+  out: Mut<Map<string, FieldChange>>,
+): void throws CrdtError {
+  let delta: CounterState;
+  if (since === null) {
+    delta = c.changes();
+  } else {
+    const f = since.fields.get(name);
+    if (f === undefined) {
+      delta = c.changes();
+    } else if (f.kind !== "gcounter") {
+      throw new CrdtError(
+        `field '${name}' expects gcounter seen state, got ${f.kind}`,
+      );
+    } else {
+      delta = c.changes({ counts: f.counts.clone() });
+    }
+  }
+  if (delta.counts.length > 0)
+    out.set(name, { kind: "gcounter", delta });
+}
+
+function __docChangesPNCounter(
+  name: string,
+  c: Ref<PNCounter>,
+  since: Ref<DocSeen> | null,
+  out: Mut<Map<string, FieldChange>>,
+): void throws CrdtError {
+  let delta: PNCounterState;
+  if (since === null) {
+    delta = c.changes();
+  } else {
+    const f = since.fields.get(name);
+    if (f === undefined) {
+      delta = c.changes();
+    } else if (f.kind !== "pncounter") {
+      throw new CrdtError(
+        `field '${name}' expects pncounter seen state, got ${f.kind}`,
+      );
+    } else {
+      delta = c.changes({
+        up: { counts: f.up.clone() },
+        down: { counts: f.down.clone() },
+      });
+    }
+  }
+  if (delta.up.counts.length > 0 || delta.down.counts.length > 0)
+    out.set(name, { kind: "pncounter", delta });
+}
+
+function __docChangesLWWMap<V>(
+  name: string,
+  m: Ref<LWWMap<V>>,
+  since: Ref<DocSeen> | null,
+  out: Mut<Map<string, FieldChange>>,
+): void throws CrdtError {
+  let delta: LWWMapState<V>;
+  if (since === null) {
+    delta = m.changes();
+  } else {
+    const f = since.fields.get(name);
+    if (f === undefined) {
+      delta = m.changes();
+    } else if (f.kind !== "lwwmap") {
+      throw new CrdtError(
+        `field '${name}' expects lwwmap seen state, got ${f.kind}`,
+      );
+    } else {
+      delta = m.changes({ clocks: f.clocks.clone() });
+    }
+  }
+  if (delta.entries.length > 0 || delta.removed.length > 0)
+    out.set(name, { kind: "lwwmap", json: JSON.stringify(delta) });
+}
+
+function __docChangesText(
+  name: string,
+  t: Ref<Text>,
+  since: Ref<DocSeen> | null,
+  out: Mut<Map<string, FieldChange>>,
+): void throws CrdtError {
+  let delta: TextDelta;
+  if (since === null) {
+    delta = t.changes();
+  } else {
+    const f = since.fields.get(name);
+    if (f === undefined) {
+      delta = t.changes();
+    } else if (f.kind !== "text") {
+      throw new CrdtError(
+        `field '${name}' expects text seen state, got ${f.kind}`,
+      );
+    } else {
+      delta = t.changes({ clocks: f.clocks.clone() });
+    }
+  }
+  if (delta.items.length > 0 || delta.deletions.length > 0)
+    out.set(name, { kind: "text", delta });
+}
+
+function __docApplyGCounter(
+  name: string,
+  c: Mut<GCounter>,
+  change: Ref<FieldChange>,
+): boolean throws CrdtError {
+  if (change.kind !== "gcounter")
+    throw new CrdtError(
+      `field '${name}' expects gcounter change, got ${change.kind}`,
+    );
+  return c.apply(change.delta);
+}
+
+function __docApplyPNCounter(
+  name: string,
+  c: Mut<PNCounter>,
+  change: Ref<FieldChange>,
+): boolean throws CrdtError {
+  if (change.kind !== "pncounter")
+    throw new CrdtError(
+      `field '${name}' expects pncounter change, got ${change.kind}`,
+    );
+  return c.apply(change.delta);
+}
+
+function __docApplyLWWMap<V>(
+  name: string,
+  m: Mut<LWWMap<V>>,
+  change: Ref<FieldChange>,
+): boolean throws CrdtError | JsonError {
+  if (change.kind !== "lwwmap")
+    throw new CrdtError(
+      `field '${name}' expects lwwmap change, got ${change.kind}`,
+    );
+  const parsed = JSON.parse<LWWMapState<V>>(change.json);
+  return m.apply(parsed);
+}
+
+function __docApplyText(
+  name: string,
+  t: Mut<Text>,
+  change: Ref<FieldChange>,
+): boolean throws CrdtError {
+  if (change.kind !== "text")
+    throw new CrdtError(
+      `field '${name}' expects text change, got ${change.kind}`,
+    );
+  return t.apply(change.delta);
+}
+
+function __docStateGCounter(c: Ref<GCounter>): FieldState {
+  return { kind: "gcounter", state: c.state() };
+}
+
+function __docStatePNCounter(c: Ref<PNCounter>): FieldState {
+  return { kind: "pncounter", state: c.state() };
+}
+
+function __docStateLWWMap<V>(m: Ref<LWWMap<V>>): FieldState {
+  return { kind: "lwwmap", json: JSON.stringify(m.state()) };
+}
+
+function __docStateText(t: Ref<Text>): FieldState {
+  return { kind: "text", state: t.state() };
+}
+
+function __docFromGCounter(
+  name: string,
+  replica: string,
+  state: Ref<DocState>,
+): GCounter throws CrdtError {
+  const f = state.fields.get(name);
+  if (f === undefined)
+    throw new CrdtError(`document state is missing field '${name}'`);
+  if (f.kind !== "gcounter")
+    throw new CrdtError(
+      `field '${name}' expects gcounter state, got ${f.kind}`,
+    );
+  return GCounter.from(replica, f.state);
+}
+
+function __docFromPNCounter(
+  name: string,
+  replica: string,
+  state: Ref<DocState>,
+): PNCounter throws CrdtError {
+  const f = state.fields.get(name);
+  if (f === undefined)
+    throw new CrdtError(`document state is missing field '${name}'`);
+  if (f.kind !== "pncounter")
+    throw new CrdtError(
+      `field '${name}' expects pncounter state, got ${f.kind}`,
+    );
+  return PNCounter.from(replica, f.state);
+}
+
+function __docFromLWWMap<V>(
+  name: string,
+  replica: string,
+  state: Ref<DocState>,
+): LWWMap<V> throws CrdtError | JsonError {
+  const f = state.fields.get(name);
+  if (f === undefined)
+    throw new CrdtError(`document state is missing field '${name}'`);
+  if (f.kind !== "lwwmap")
+    throw new CrdtError(`field '${name}' expects lwwmap state, got ${f.kind}`);
+  const parsed = JSON.parse<LWWMapState<V>>(f.json);
+  return LWWMap.from<V>(replica, parsed);
+}
+
+function __docFromText(
+  name: string,
+  replica: string,
+  state: Ref<DocState>,
+): Text throws CrdtError {
+  const f = state.fields.get(name);
+  if (f === undefined)
+    throw new CrdtError(`document state is missing field '${name}'`);
+  if (f.kind !== "text")
+    throw new CrdtError(`field '${name}' expects text state, got ${f.kind}`);
+  return Text.from(replica, f.state);
+}
+
+function __docCheckSeenKnown(
+  docName: string,
+  known: Ref<string[]>,
+  since: Ref<DocSeen> | null,
+): void throws CrdtError {
+  if (since === null) return;
+  for (const [k, _v] of since.fields) {
+    if (!known.includes(k))
+      throw new CrdtError(`unknown field '${k}' in document '${docName}'`);
+  }
+}
+
+function __docCheckStateKnown(
+  docName: string,
+  known: Ref<string[]>,
+  state: Ref<DocState>,
+): void throws CrdtError {
+  for (const [k, _v] of state.fields) {
+    if (!known.includes(k))
+      throw new CrdtError(`unknown field '${k}' in document '${docName}'`);
+  }
+}
+
+function __docCheckDeltaKnown(
+  docName: string,
+  known: Ref<string[]>,
+  kinds: Ref<string[]>,
+  delta: Ref<DocDelta>,
+): void throws CrdtError {
+  for (const [k, ch] of delta.fields) {
+    let idx: i64 = -1;
+    for (let i: usize = 0; i < known.length; i++) {
+      if (known[i]! === k) {
+        idx = i as i64;
+        break;
+      }
+    }
+    if (idx < 0)
+      throw new CrdtError(`unknown field '${k}' in document '${docName}'`);
+    const expected = kinds[idx as usize]!;
+    if (ch.kind !== expected)
+      throw new CrdtError(
+        `field '${k}' expects ${expected} change, got ${ch.kind}`,
+      );
+  }
+}
+
+// --- @document macro ---
+
+type DocFieldSpec = {
+  name: string;
+  kind: "gcounter" | "pncounter" | "lwwmap" | "text";
+  type: AstType;
+  valueType: AstType | null;
+};
+
+function docStr(value: string): AstExpr {
+  return { kind: "string", value, start: 0, end: 0 };
+}
+
+function docFieldKind(
+  t: Ref<AstType>,
+  fieldName: string,
+): { kind: "gcounter" | "pncounter" | "lwwmap" | "text"; valueType: AstType | null } {
+  assert(
+    t.kind === "ref",
+    `'${fieldName}' must be GCounter, PNCounter, LWWMap<V>, or Text`,
+  );
+  if (t.kind !== "ref") return { kind: "text", valueType: null };
+  if (t.name === "GCounter") {
+    assert(t.args.length === 0, `'${fieldName}': GCounter takes no type arguments`);
+    return { kind: "gcounter", valueType: null };
+  }
+  if (t.name === "PNCounter") {
+    assert(t.args.length === 0, `'${fieldName}': PNCounter takes no type arguments`);
+    return { kind: "pncounter", valueType: null };
+  }
+  if (t.name === "Text") {
+    assert(t.args.length === 0, `'${fieldName}': Text takes no type arguments`);
+    return { kind: "text", valueType: null };
+  }
+  if (t.name === "LWWMap") {
+    assert(
+      t.args.length === 1,
+      `'${fieldName}': LWWMap needs one value type argument, as in LWWMap<string>`,
+    );
+    return { kind: "lwwmap", valueType: t.args[0]!.clone() };
+  }
+  assert(
+    false,
+    `'${fieldName}' has type '${t.name}'; a @document field must be GCounter, PNCounter, LWWMap<V>, or Text`,
+  );
+  return { kind: "text", valueType: null };
+}
+
+function docNewExpr(spec: Ref<DocFieldSpec>, rep: AstExpr): AstExpr {
+  if (spec.kind === "lwwmap") {
+    let e = quote`new LWWMap(${rep})`;
+    if (e.kind === "new") e.typeArgs = [spec.valueType!.clone()];
+    return e;
+  }
+  if (spec.kind === "gcounter") return quote`new GCounter(${rep})`;
+  if (spec.kind === "pncounter") return quote`new PNCounter(${rep})`;
+  return quote`new Text(${rep})`;
+}
+
+function docReservedMember(name: string): boolean {
+  return (
+    name === "replica" ||
+    name === "seen" ||
+    name === "changes" ||
+    name === "apply" ||
+    name === "merge" ||
+    name === "state" ||
+    name === "from"
+  );
+}
+
+// @document: turns a class, type alias of an object type, or interface of CRDT fields
+// (GCounter, PNCounter, LWWMap<V>, Text) into a typed document with seen(), changes(since?),
+// apply(delta), merge(other), state(), and static from(replica, state).
+export macro function document(input: AstStmt): AstStmt {
+  let docName = "";
+  let specs: DocFieldSpec[] = [];
+  let extraMembers: AstClassMember[] = [];
+  let docComment: string | null = null;
+  let start: i64 = input.start;
+  let end: i64 = input.end;
+
+  if (input.kind === "class") {
+    assert(input.name !== null, "'@document' needs a named class");
+    if (input.name === null) return input;
+    assert(!input.abstract, "'@document' cannot be applied to an abstract class");
+    assert(input.typeParams.length === 0, "'@document' classes cannot be generic");
+    assert(input.extends === null, "'@document' classes cannot extend another class");
+    assert(
+      input.implements.length === 0,
+      "'@document' classes cannot have an implements clause",
+    );
+    docName = input.name;
+    if (input.doc !== null) docComment = input.doc;
+    for (const m of input.members) {
+      if (m.kind === "field") {
+        assert(
+          typeof m.name === "string",
+          "'@document' fields must have simple names",
+        );
+        if (typeof m.name !== "string") continue;
+        assert(
+          !docReservedMember(m.name),
+          `'${m.name}' is reserved by '@document'`,
+        );
+        assert(
+          m.modifiers.length === 0,
+          `'${m.name}': @document fields are public instance fields without modifiers`,
+        );
+        assert(
+          !m.optional,
+          `'${m.name}': @document fields are fixed and cannot be optional`,
+        );
+        assert(
+          m.type !== null,
+          `'${m.name}' needs a written CRDT type for '@document'`,
+        );
+        if (m.type === null) continue;
+        const info = docFieldKind(m.type, m.name);
+        specs.push({
+          name: m.name,
+          kind: info.kind,
+          type: m.type.clone(),
+          valueType: info.valueType,
+        });
+      } else if (m.kind === "constructor") {
+        assert(false, "'@document' generates its own constructor(replica: string)");
+      } else {
+        if (m.kind === "method" || m.kind === "get" || m.kind === "set") {
+          const mname = m.name.clone();
+          if (typeof mname === "string") {
+            assert(
+              !docReservedMember(mname),
+              `'${mname}' collides with a member generated by '@document'`,
+            );
+          }
+        }
+        extraMembers.push(m.clone());
+      }
+    }
+  } else if (input.kind === "typeAlias") {
+    assert(input.typeParams.length === 0, "'@document' type aliases cannot be generic");
+    docName = input.name;
+    if (input.doc !== null) docComment = input.doc;
+    assert(
+      input.type.kind === "object",
+      "'@document' on a type alias needs an object type of CRDT fields",
+    );
+    if (input.type.kind !== "object") return input;
+    for (const m of input.type.members) {
+      assert(
+        m.kind === "property",
+        "'@document' type aliases may only hold named CRDT fields",
+      );
+      if (m.kind !== "property") continue;
+      assert(
+        typeof m.name === "string",
+        "'@document' fields must have simple names",
+      );
+      if (typeof m.name !== "string") continue;
+      assert(
+        !docReservedMember(m.name),
+        `'${m.name}' is reserved by '@document'`,
+      );
+      assert(
+        !m.optional,
+        `'${m.name}': @document fields are fixed and cannot be optional`,
+      );
+      assert(
+        m.type !== null,
+        `'${m.name}' needs a written CRDT type for '@document'`,
+      );
+      if (m.type === null) continue;
+      const info = docFieldKind(m.type, m.name);
+      specs.push({
+        name: m.name,
+        kind: info.kind,
+        type: m.type.clone(),
+        valueType: info.valueType,
+      });
+    }
+  } else if (input.kind === "interface") {
+    assert(input.typeParams.length === 0, "'@document' interfaces cannot be generic");
+    assert(
+      input.extends.length === 0,
+      "'@document' interfaces cannot extend another interface",
+    );
+    docName = input.name;
+    if (input.doc !== null) docComment = input.doc;
+    for (const m of input.members) {
+      assert(
+        m.kind === "property",
+        "'@document' interfaces may only hold named CRDT fields",
+      );
+      if (m.kind !== "property") continue;
+      assert(
+        typeof m.name === "string",
+        "'@document' fields must have simple names",
+      );
+      if (typeof m.name !== "string") continue;
+      assert(
+        !docReservedMember(m.name),
+        `'${m.name}' is reserved by '@document'`,
+      );
+      assert(
+        !m.optional,
+        `'${m.name}': @document fields are fixed and cannot be optional`,
+      );
+      assert(
+        m.type !== null,
+        `'${m.name}' needs a written CRDT type for '@document'`,
+      );
+      if (m.type === null) continue;
+      const info = docFieldKind(m.type, m.name);
+      specs.push({
+        name: m.name,
+        kind: info.kind,
+        type: m.type.clone(),
+        valueType: info.valueType,
+      });
+    }
+  } else {
+    assert(
+      false,
+      "'@document' applies to a class, type alias, or interface of CRDT fields",
+    );
+    return input;
+  }
+
+  let knownNamesExprs: (AstExpr | null)[] = [];
+  let knownKindsExprs: (AstExpr | null)[] = [];
+  let ctorStmts: AstStmt[] = [quote`this.replica = ${ident("replica")}.clone();`];
+  let seenStmts: AstStmt[] = [
+    quote`let ${ident("crdtFields")} = new Map<string, FieldSeen>();`,
+  ];
+  let changesStmts: AstStmt[] = [];
+  let applyChecks: AstStmt[] = [];
+  let mergeStmts: AstStmt[] = [];
+  let stateStmts: AstStmt[] = [
+    quote`let ${ident("crdtFields")} = new Map<string, FieldState>();`,
+  ];
+  let fromStmts: AstStmt[] = [];
+
+  for (const spec of specs) {
+    const f = ident(spec.name);
+    const nameLit = docStr(spec.name);
+    knownNamesExprs.push(nameLit.clone());
+    knownKindsExprs.push(docStr(spec.kind));
+
+    const initExpr = docNewExpr(spec, quote`${ident("replica")}.clone()`);
+    ctorStmts.push(quote`this.${f.clone()} = ${initExpr};`);
+
+    mergeStmts.push(quote`this.${f.clone()}.merge(${ident("other")}.${f.clone()});`);
+
+    if (spec.kind === "gcounter") {
+      seenStmts.push(
+        quote`${ident("crdtFields")}.set(${nameLit.clone()}, __docSeenGCounter(this.${f.clone()}));`,
+      );
+      changesStmts.push(
+        quote`__docChangesGCounter(${nameLit.clone()}, this.${f.clone()}, ${ident("since")}, ${ident("crdtOut")});`,
+      );
+      applyChecks.push(
+        quote`if (${ident("crdtKey")} === ${nameLit.clone()}) { if (__docApplyGCounter(${nameLit.clone()}, this.${f.clone()}, ${ident("crdtCh")})) ${ident("crdtChanged")} = true; continue; }`,
+      );
+      stateStmts.push(
+        quote`${ident("crdtFields")}.set(${nameLit.clone()}, __docStateGCounter(this.${f.clone()}));`,
+      );
+      fromStmts.push(
+        quote`${ident("crdtDoc")}.${f.clone()} = __docFromGCounter(${nameLit.clone()}, ${ident("replica")}.clone(), ${ident("state")});`,
+      );
+    } else if (spec.kind === "pncounter") {
+      seenStmts.push(
+        quote`${ident("crdtFields")}.set(${nameLit.clone()}, __docSeenPNCounter(this.${f.clone()}));`,
+      );
+      changesStmts.push(
+        quote`__docChangesPNCounter(${nameLit.clone()}, this.${f.clone()}, ${ident("since")}, ${ident("crdtOut")});`,
+      );
+      applyChecks.push(
+        quote`if (${ident("crdtKey")} === ${nameLit.clone()}) { if (__docApplyPNCounter(${nameLit.clone()}, this.${f.clone()}, ${ident("crdtCh")})) ${ident("crdtChanged")} = true; continue; }`,
+      );
+      stateStmts.push(
+        quote`${ident("crdtFields")}.set(${nameLit.clone()}, __docStatePNCounter(this.${f.clone()}));`,
+      );
+      fromStmts.push(
+        quote`${ident("crdtDoc")}.${f.clone()} = __docFromPNCounter(${nameLit.clone()}, ${ident("replica")}.clone(), ${ident("state")});`,
+      );
+    } else if (spec.kind === "text") {
+      seenStmts.push(
+        quote`${ident("crdtFields")}.set(${nameLit.clone()}, __docSeenText(this.${f.clone()}));`,
+      );
+      changesStmts.push(
+        quote`__docChangesText(${nameLit.clone()}, this.${f.clone()}, ${ident("since")}, ${ident("crdtOut")});`,
+      );
+      applyChecks.push(
+        quote`if (${ident("crdtKey")} === ${nameLit.clone()}) { if (__docApplyText(${nameLit.clone()}, this.${f.clone()}, ${ident("crdtCh")})) ${ident("crdtChanged")} = true; continue; }`,
+      );
+      stateStmts.push(
+        quote`${ident("crdtFields")}.set(${nameLit.clone()}, __docStateText(this.${f.clone()}));`,
+      );
+      fromStmts.push(
+        quote`${ident("crdtDoc")}.${f.clone()} = __docFromText(${nameLit.clone()}, ${ident("replica")}.clone(), ${ident("state")});`,
+      );
+    } else {
+      const vt = spec.valueType!.clone();
+      seenStmts.push(
+        quote`${ident("crdtFields")}.set(${nameLit.clone()}, __docSeenLWWMap(this.${f.clone()}));`,
+      );
+      changesStmts.push(
+        quote`__docChangesLWWMap(${nameLit.clone()}, this.${f.clone()}, ${ident("since")}, ${ident("crdtOut")});`,
+      );
+      let applyCall = quote`__docApplyLWWMap(${nameLit.clone()}, this.${f.clone()}, ${ident("crdtCh")})`;
+      if (applyCall.kind === "call") applyCall.typeArgs = [vt.clone()];
+      applyChecks.push(
+        quote`if (${ident("crdtKey")} === ${nameLit.clone()}) { if (${applyCall}) ${ident("crdtChanged")} = true; continue; }`,
+      );
+      stateStmts.push(
+        quote`${ident("crdtFields")}.set(${nameLit.clone()}, __docStateLWWMap(this.${f.clone()}));`,
+      );
+      let fromCall = quote`__docFromLWWMap(${nameLit.clone()}, ${ident("replica")}.clone(), ${ident("state")})`;
+      if (fromCall.kind === "call") fromCall.typeArgs = [vt];
+      fromStmts.push(quote`${ident("crdtDoc")}.${f.clone()} = ${fromCall};`);
+    }
+  }
+
+  seenStmts.push(quote`return { fields: ${ident("crdtFields")} };`);
+  stateStmts.push(quote`return { fields: ${ident("crdtFields")} };`);
+
+  let knownArr = quote`[]`;
+  if (knownArr.kind === "array") {
+    for (const e of knownNamesExprs) knownArr.elements.push(e.clone());
+  }
+  let kindsArr = quote`[]`;
+  if (kindsArr.kind === "array") {
+    for (const e of knownKindsExprs) kindsArr.elements.push(e.clone());
+  }
+  const docNameLit = docStr(docName);
+
+  let fullChangesStmts: AstStmt[] = [
+    quote`const ${ident("crdtKnown")}: string[] = ${knownArr.clone()};`,
+    quote`__docCheckSeenKnown(${docNameLit.clone()}, ${ident("crdtKnown")}, ${ident("since")});`,
+    quote`let ${ident("crdtOut")} = new Map<string, FieldChange>();`,
+  ];
+  for (const s of changesStmts) fullChangesStmts.push(s.clone());
+  fullChangesStmts.push(quote`return { fields: ${ident("crdtOut")} };`);
+
+  const self = ident(docName);
+  const selfType: AstType = {
+    kind: "ref",
+    name: docName,
+    args: [],
+    start: 0,
+    end: 0,
+  };
+
+  let fullFromStmts: AstStmt[] = [
+    quote`const ${ident("crdtKnown")}: string[] = ${knownArr.clone()};`,
+    quote`__docCheckStateKnown(${docNameLit.clone()}, ${ident("crdtKnown")}, ${ident("state")});`,
+    quote`let ${ident("crdtDoc")} = new ${self.clone()}(${ident("replica")}.clone());`,
+  ];
+  for (const s of fromStmts) fullFromStmts.push(s.clone());
+  fullFromStmts.push(quote`return ${ident("crdtDoc")};`);
+
+  let members: AstClassMember[] = [];
+  for (const spec of specs) {
+    const fHolder = quote`class X { f: string; }`;
+    if (fHolder.kind === "class" && fHolder.members.length > 0) {
+      let fm = fHolder.members[0]!.clone();
+      if (fm.kind === "field") {
+        fm.name = spec.name;
+        fm.type = spec.type.clone();
+      }
+      members.push(fm);
+    }
+  }
+  for (const m of extraMembers) members.push(m.clone());
+
+  const template = quote`class X {
+    readonly replica: string;
+    constructor(${ident("replica")}: string) {}
+    seen(this: Ref<this>): DocSeen {
+      return emptyDocSeen();
+    }
+    changes(this: Ref<this>, ${ident("since")}: Ref<DocSeen> | null = null): DocDelta throws CrdtError {
+      return { fields: new Map<string, FieldChange>() };
+    }
+    apply(this: Mut<this>, ${ident("delta")}: Ref<DocDelta>): boolean throws CrdtError | JsonError {
+      const ${ident("crdtKnown")}: string[] = ${knownArr};
+      const ${ident("crdtKinds")}: string[] = ${kindsArr};
+      __docCheckDeltaKnown(${docNameLit.clone()}, ${ident("crdtKnown")}, ${ident("crdtKinds")}, ${ident("delta")});
+      let ${ident("crdtChanged")} = false;
+      for (const [${ident("crdtKey")}, ${ident("crdtCh")}] of ${ident("delta")}.fields) {
+        throw new CrdtError("unknown field '" + ${ident("crdtKey")} + "' in document '" + ${docNameLit} + "'");
+      }
+      return ${ident("crdtChanged")};
+    }
+    merge(this: Mut<this>, ${ident("other")}: Ref<${selfType.clone()}>): void {}
+    state(this: Ref<this>): DocState {
+      return { fields: new Map<string, FieldState>() };
+    }
+    static from(${ident("replica")}: string, ${ident("state")}: Ref<DocState>): ${selfType} throws CrdtError | JsonError {
+      return new ${self}(${ident("replica")});
+    }
+  }`;
+
+  if (template.kind === "class") {
+    for (const member of template.members) {
+      let made = member.clone();
+      if (made.kind === "constructor") {
+        made.body = ctorStmts.clone();
+      } else if (made.kind === "method" && typeof made.name === "string") {
+        if (made.name === "seen") {
+          made.body = seenStmts.clone();
+        } else if (made.name === "changes") {
+          made.body = fullChangesStmts.clone();
+        } else if (made.name === "apply" && made.body !== null) {
+          let body = made.body.clone();
+          let loop = body[4].clone();
+          if (loop.kind === "forOf") {
+            let inner: AstStmt[] = [];
+            for (const s of applyChecks) inner.push(s.clone());
+            inner.push(loop.body[0].clone());
+            loop.body = inner;
+          }
+          body[4] = loop;
+          made.body = body;
+        } else if (made.name === "merge") {
+          made.body = mergeStmts.clone();
+        } else if (made.name === "state") {
+          made.body = stateStmts.clone();
+        } else if (made.name === "from") {
+          made.body = fullFromStmts.clone();
+        }
+      }
+      members.push(made);
+    }
+  }
+
+  let out: AstStmt = {
+    kind: "class",
+    name: docName,
+    abstract: false,
+    decorators: [],
+    typeParams: [],
+    extends: null,
+    implements: [],
+    members,
+    start,
+    end,
+  };
+  if (out.kind === "class" && docComment !== null) out.doc = docComment;
+  return out;
 }

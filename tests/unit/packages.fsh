@@ -1243,7 +1243,7 @@ test(
 );
 
 test(
-  "a callback that throws raises a JS exception, which JS catches or lets out as the call's JsError",
+  "a callback that throws raises a JS exception, which JS catches or lets out as its original Fish error",
   () => {
     const root = scratch("fish-packages-");
     const main = `import { guarded, mapped } from "esm";
@@ -1257,7 +1257,7 @@ function short(s: string): string throws TooLong {
   if (s.length > 0) throw new TooLong(\`'\${s}' is too long\`);
   return s;
 }
-function main(): void throws JsError {
+function main(): void throws TooLong | string | JsError {
   console.log(guarded((s) => { throw new TooLong(s + "!"); }));
   console.log(guarded(short));
   console.log(guarded((s) => { if (s === "x") throw "plain"; return s; }));
@@ -1265,14 +1265,15 @@ function main(): void throws JsError {
     const got = mapped(["a", "b"], (s) => { if (s === "b") throw new TooLong(s); return s; });
     console.log(got);
   } catch (e) {
-    console.log(e.name, e.message);
+    if (e instanceof TooLong) console.log(e.name, e.message);
+    else console.log("js", e.message);
   }
 }
 `;
     sameOut(
       sanitized(project(root, "p", main), main),
       ok(
-        "caught TooLong: x!\ncaught TooLong: 'x' is too long\ncaught undefined: undefined\nJsError b\n",
+        "caught TooLong: x!\ncaught TooLong: 'x' is too long\ncaught undefined: undefined\nTooLong b\n",
       ),
       "the program",
     );
@@ -1283,9 +1284,9 @@ function main(): void throws JsError {
     );
     assert(
       undeclared.startsWith(
-        "main.fsh:3:3: error[E0602]: 'main' must declare 'throws JsError'",
+        "main.fsh:3:3: error[E0602]: 'main' must declare 'throws Error | JsError'",
       ),
-      `a call not declaring the JsError: ${undeclared}`,
+      `a call not declaring the error: ${undeclared}`,
     );
     removed(root);
   },

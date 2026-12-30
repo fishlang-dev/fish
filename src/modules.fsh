@@ -417,6 +417,20 @@ function withStd(sources: Ref<Source[]>): Source[] {
 
 // A program's files as loading finds them, each by the key it is known by: its real path, or
 // `std:`, `dts:`, `pkg:` or `rust:` and a name for one that isn't a file of the program.
+// Canonical path of `path`, falling back to canonicalizing its parent directory when `path` is
+// an unsaved file that does not exist on disk yet.
+function realPathOr(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch (_e) {
+    try {
+      return join(realpathSync(dirname(path)), basename(path));
+    } catch (_e2) {
+      return resolve(path);
+    }
+  }
+}
+
 class Loader {
   entry: string;
   fish: FishPackage[] | undefined;
@@ -489,7 +503,7 @@ class Loader {
     const file = !std && name.startsWith("std:") ? `./${name}` : name;
     const memory = path.startsWith(MEMORY) || path === BUILD_MODULE;
     if (!std && !memory) cx.looked.push(resolve(path));
-    const key = std || memory ? path : realpathSync(path);
+    const key = std || memory ? path : realPathOr(path);
     const known = this.byPath.get(key);
     if (known !== undefined) return known;
     const base = this.modules.length * (FILE_SPAN as usize);
@@ -891,7 +905,7 @@ class Loader {
         : undefined;
     const ownerDir = owner !== undefined ? owner.dir : undefined;
     const ownerName = owner !== undefined ? owner.manifest.name : "";
-    if (outside(ownerDir, join(dirname(realpathSync(path)), specifier)))
+    if (outside(ownerDir, join(dirname(realPathOr(path)), specifier)))
       throw escaped(specifier, ownerName, s);
     const attributed = attributeType(s);
     if (
@@ -952,7 +966,7 @@ class Loader {
       return this.packageModule(
         cx,
         path,
-        `./${relative(dirname(realpathSync(path)), real)}`,
+        `./${relative(dirname(realPathOr(path)), real)}`,
         s,
         importing,
         real,
@@ -998,7 +1012,7 @@ class Loader {
         s.start,
         s.end,
       );
-    if (realpathSync(this.entry) === realpathSync(script))
+    if (realPathOr(this.entry) === realPathOr(script))
       throw new CompileError(
         "E0913",
         `a build script can't import '${BUILD_MODULE}', since that is the module it gives`,
@@ -1382,7 +1396,7 @@ class Loader {
         ? this.untypedExports(cx, reader, from, specifier, s, importing)
         : undefined) ??
       packageExports(cx.ids, reader, from, specifier, s, this.entry, file);
-    const dir = dirname(realpathSync(from));
+    const dir = dirname(realPathOr(from));
     let found: usize | undefined = undefined;
     for (let i: usize = 0; i < this.packages.length; i++) {
       if (
@@ -1732,7 +1746,7 @@ class Loader {
     read: Ref<Reader>,
     file: string,
   ): Namespace[] {
-    const key = realpathSync(file);
+    const key = realPathOr(file);
     const known = this.rustBlocks.get(key);
     if (known !== undefined) return known;
     const text = readWith(read, file);
@@ -1896,7 +1910,7 @@ function testFile(
   const pkg = packageOf(fish, file);
   if (
     pkg !== undefined &&
-    realpathSync(file).startsWith(join(pkg.dir, "tests") + "/")
+    realPathOr(file).startsWith(join(pkg.dir, "tests") + "/")
   )
     return true;
   for (const s of statements) {
@@ -2757,6 +2771,29 @@ function bareNames(): Set<string> {
 }
 
 const STD_NAMES = bareNames();
+
+// Test-runner forms that Bun imports from "bun:test" and Fish lifts before checking.
+const BUN_TEST_FORMS = new Set<string>([
+  "test",
+  "it",
+  "describe",
+  "beforeAll",
+  "beforeEach",
+  "afterEach",
+  "afterAll",
+]);
+
+// Test-runner forms that Node imports from "node:test" and Fish lifts before checking.
+const NODE_TEST_FORMS = new Set<string>([
+  "test",
+  "it",
+  "describe",
+  "suite",
+  "before",
+  "after",
+  "beforeEach",
+  "afterEach",
+]);
 
 // The largest file an import embeds as JSON, text or bytes: past this, it is data to read while running.
 const JSON_LIMIT: usize = 1024 * 1024;
@@ -3689,7 +3726,22 @@ function linkOf(
     if (s.kind === "import") {
       // A std module, a package or a file imported whole is reached through its name, as
       // `os.hostname()` or `m.f()`.
-      const whole = s.namespace !== undefined ? s.namespace : s.default;
+      const nodeTestDefault =
+        s.module === "node:test" && s.default !== undefined;
+      if (nodeTestDefault && s.default !== "test")
+        throw catalogued(
+          "E0907",
+          "modules.nodeTestDefault",
+          [],
+          s.start,
+          s.end,
+        );
+      const whole =
+        s.namespace !== undefined
+          ? s.namespace
+          : nodeTestDefault
+            ? undefined
+            : s.default;
       const spaced =
         from !== undefined &&
         (s.namespace !== undefined ||
@@ -3704,7 +3756,7 @@ function linkOf(
           s.start,
           s.end,
         );
-      else if (s.default !== undefined) {
+      else if (s.default !== undefined && !nodeTestDefault) {
         bindIn(l.imports, s.default, to, "default", {
           start: s.start,
           end: s.end,
@@ -3730,6 +3782,22 @@ function linkOf(
                 "E0907",
                 "modules.bufferGlobal",
                 [],
+                sp.start,
+                sp.end,
+              );
+            continue;
+          }
+          if (
+            (s.module === "bun:test" && BUN_TEST_FORMS.has(sp.name)) ||
+            (s.module === "node:test" && NODE_TEST_FORMS.has(sp.name))
+          ) {
+            if (sp.alias !== undefined && sp.alias !== sp.name)
+              throw catalogued(
+                "E0907",
+                s.module === "node:test"
+                  ? "modules.nodeTestForm"
+                  : "modules.bunTestForm",
+                [sp.name],
                 sp.start,
                 sp.end,
               );
@@ -4292,6 +4360,28 @@ class Spaces implements Scoping {
         for (const a of n.args)
           scopedWalk(this, { of: "expr", node: a }, hidden);
         return true;
+      }
+      // Calling a std module namespace directly (as `express()`) invokes its default export.
+      if (
+        callee.kind === "ident" &&
+        !hidden.has(callee.name) &&
+        this.exportsHave(callee.name, "default")
+      ) {
+        const on = this.spaces.get(callee.name)!;
+        if (on.path.startsWith("std:")) {
+          const alias = `${callee.name}:default`;
+          this.bind(alias, on.from, "default", callee);
+          for (const a of n.args)
+            scopedWalk(this, { of: "expr", node: a }, hidden);
+          this.rewrites.replaceAt(callee.id, {
+            id: 0,
+            kind: "ident",
+            name: alias,
+            start: callee.start,
+            end: callee.end,
+          });
+          return true;
+        }
       }
       if (callee.kind === "member") {
         const owner: Ref<Expr> = callee.object;
@@ -5456,6 +5546,7 @@ function exportNames(from: Ref<Module>): string[] {
     else if (s.kind === "exportNamed")
       for (const sp of s.specifiers)
         out.push(sp.alias !== undefined ? sp.alias : sp.name);
+    else if (s.kind === "exportDefault") out.push("default");
   }
   return out;
 }
