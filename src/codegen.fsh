@@ -388,6 +388,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   framing = false;
   // Fields read only to look at, whose value nothing will drop or keep.
   private looked = new Set<usize>();
+  // Cached needsDrop results for compound types, avoiding repeated partsOf allocations.
+  private dropCache: Cell<TypeMap<Exclude<Type, string>, boolean> | undefined> =
+    new Cell(undefined);
   // Those of them whose value nothing keeps past the statement.
   private finished = new Set<usize>();
   reading = false;
@@ -3506,7 +3509,24 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // Whether a value of the type owns memory it gives back when dropped: a string, or anything
   // holding one by value.
   needsDrop(type: Type | undefined): boolean {
-    return needsDrop(this.tables.typing, type);
+    if (type === undefined) return false;
+    if (typeof type === "string") return needsDrop(this.tables.typing, type);
+    let known =
+      this.dropCache.replace(undefined) ??
+      new TypeMap<Exclude<Type, string>, boolean>();
+    const was = known.get(type);
+    if (was !== undefined) {
+      this.dropCache.set(known);
+      return was;
+    }
+    this.dropCache.set(known);
+    const found = needsDrop(this.tables.typing, type);
+    let after =
+      this.dropCache.replace(undefined) ??
+      new TypeMap<Exclude<Type, string>, boolean>();
+    after.set(type, found);
+    this.dropCache.set(after);
+    return found;
   }
 
   // Where an instance with a disposer keeps the marker `new` sets, through any bases, or nothing
@@ -5838,6 +5858,16 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     t: MapType,
   ): void {
     this.cells().mapLoop(s, t);
+  }
+
+  mapViewLoop(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    right: Ref<Expr>,
+    t: MapType,
+    view: "keys" | "values" | "entries",
+  ): void {
+    this.cells().mapViewLoop(s, right, t, view);
   }
 
   jsMethod(

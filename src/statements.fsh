@@ -1769,6 +1769,40 @@ export class Statements<H extends CodegenHost> {
           this.host.mapLoop(s, inline as MapType);
           return;
         }
+        if (
+          this.host.resuming === undefined &&
+          s.mutable !== true &&
+          s.right.kind === "call" &&
+          s.right.args.length === 0 &&
+          s.right.optional !== true &&
+          s.right.callee.kind === "member" &&
+          s.right.callee.optional !== true &&
+          (s.right.callee.name === "keys" ||
+            s.right.callee.name === "values" ||
+            s.right.callee.name === "entries")
+        ) {
+          const target: Ref<Expr> = s.right.callee.object;
+          const targetType = this.host.typeAt(target);
+          if (targetType !== undefined) {
+            const mapInline = this.host.referent(targetType);
+            const mr = this.host.recOf(mapInline);
+            if (
+              mr?.kind === "map" &&
+              mr.dict !== true &&
+              this.mapViewUnchanged(s.body, target, targetType)
+            ) {
+              const viewName = s.right.callee.name;
+              const view: "keys" | "values" | "entries" =
+                viewName === "keys"
+                  ? "keys"
+                  : viewName === "values"
+                    ? "values"
+                    : "entries";
+              this.host.mapViewLoop(s, target, mapInline as MapType, view);
+              return;
+            }
+          }
+        }
         const type = this.host.valueType(s.right) as ArrayType;
         const local = this.host.resolved(s.left as Stmt);
         this.host.scopes.push({ transient: false, held: [] });
@@ -4759,6 +4793,107 @@ export class Statements<H extends CodegenHost> {
     return reached;
   }
 
+  private exprGivesRef(this: Mut<this>, e: Ref<Expr>): boolean {
+    const t = this.host.typeAt(e);
+    return t !== undefined && this.host.isRef(t);
+  }
+
+  private loopRoot<A extends Lifetime>(
+    this: Mut<this>,
+    e: Ref<Expr, A>,
+  ): Ref<Expr, A> {
+    const b = bare(e);
+    if (this.exprGivesRef(b)) return b;
+    if (b.kind === "member" && !this.host.cur().calls.has(b))
+      return this.loopRoot(b.object);
+    if (b.kind === "index") return this.loopRoot(b.object);
+    if (b.kind === "nonNull") return this.loopRoot(b.expr);
+    return b;
+  }
+
+  // Whether the body of `for...of m.keys()/values()/entries()` cannot mutate `target`, so a lazy
+  // cursor over `target` has the same semantics as `listed()` without copying the whole Map.
+  private mapViewUnchanged(
+    this: Mut<this>,
+    body: Ref<Stmt[]>,
+    target: Ref<Expr>,
+    targetType: Type,
+  ): boolean {
+    const targetBare = bare(target);
+    const cur = this.loopRoot(targetBare);
+    const curGivesRef = this.exprGivesRef(cur);
+    if (
+      cur.id !== targetBare.id &&
+      !curGivesRef &&
+      cur.kind !== "ident" &&
+      cur.kind !== "this"
+    )
+      return false;
+    if (loopOwns(this.host.tables, this.host.current, target)) return true;
+    const tr = this.host.recOf(targetType);
+    if (tr?.kind === "ref" && !tr.mutable) return true;
+    let rootLocal: LocalId | undefined = undefined;
+    let rootThis = false;
+    if (cur.kind === "ident") {
+      rootLocal = this.host.cur().locals.get(cur);
+      if (
+        cur.id === targetBare.id &&
+        rootLocal !== undefined &&
+        !this.host.loc(rootLocal).mutable
+      ) {
+        const localType = this.host.loc(rootLocal).type;
+        const lt = this.host.recOf(localType);
+        if (lt?.kind !== "ref" || !lt.mutable) return true;
+      }
+    } else if (cur.kind === "this") {
+      rootThis = true;
+    }
+    let unsteady = false;
+    if (rootLocal !== undefined) {
+      const rootName = this.host.loc(rootLocal).name;
+      unsteady =
+        this.host.unsteady.has(rootName) || this.host.captured.has(rootLocal);
+    } else if (rootThis) {
+      const inners = this.host.cur().inner?.slice() ?? [];
+      for (const c of inners) {
+        const inner = this.host.inst(c);
+        if (inner.retired === true) continue;
+        if (inner.captures === undefined || inner.changed === undefined)
+          continue;
+        for (const [alias, from] of inner.captures)
+          if (from === "this" && inner.changed.has(alias)) unsteady = true;
+      }
+    }
+    let mutates = false;
+    walk({ of: "stmts", node: body }, (n) => {
+      if (mutates || n.of !== "expr") return;
+      const x: Ref<Expr> = n.node;
+      if (rootThis && x.kind === "this") {
+        mutates = true;
+        return;
+      }
+      if (
+        rootLocal !== undefined &&
+        x.kind === "ident" &&
+        this.host.cur().locals.get(x) === rootLocal
+      ) {
+        mutates = true;
+        return;
+      }
+      if (unsteady || (!rootThis && rootLocal === undefined)) {
+        if (
+          x.kind === "call" ||
+          x.kind === "new" ||
+          x.kind === "assign" ||
+          x.kind === "update" ||
+          (x.kind === "member" && this.host.cur().calls.has(x))
+        )
+          mutates = true;
+      }
+    });
+    return !mutates;
+  }
+
   // `disposedInPlace` for each element of the array, or value of the Map, at `at`.
   private elementsInPlace(
     this: Mut<this>,
@@ -4803,7 +4938,11 @@ export class Statements<H extends CodegenHost> {
       this.host.temp(),
       this.host.temp(),
     ];
-    this.host.emit(`store i64 0, ptr ${counter}`);
+    if (r.kind === "map") {
+      const first = this.host.temp();
+      this.host.emit(`${first} = call i64 @fsh_rt_map_first(ptr ${data})`);
+      this.host.emit(`store i64 ${first}, ptr ${counter}`);
+    } else this.host.emit(`store i64 0, ptr ${counter}`);
     this.host.emit(`br label %${test}`);
     this.host.startBlock(test);
     this.host.emit(`${i} = load i64, ptr ${counter}`);
