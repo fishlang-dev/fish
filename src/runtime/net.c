@@ -302,7 +302,7 @@ static void fsh_sim_shutdown(fsh_sim_sock *s, int mode) {
   if (s->peer && !s->peer->closed && !fsh_sim_stopping) {
     int64_t at = fsh_sim_next_deliver_at(s);
     fsh_sim_sock_retain(s->peer);
-    fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_EOF, 0, s->peer, NULL, NULL, 0 });
+    fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_EOF, 0, s->peer, NULL, NULL, 0, "", 0 });
   }
 }
 
@@ -315,6 +315,7 @@ int32_t fsh_rt_socket_shutdown(fsh_socket *s, fsh_str *how) {
   fsh_rt_free(c);
   if (mode < 0) return 0;
   if (s->sim) {
+    if (mode != SHUT_RD && s->tls && s->tls_ops) s->tls_ops->shutdown(s);
     fsh_sim_shutdown(s->sim, mode);
     return 1;
   }
@@ -329,6 +330,15 @@ int32_t fsh_rt_socket_shutdown(fsh_socket *s, fsh_str *how) {
 // stream whose peer reset it. A socket on a path has neither, so it gives "" and port 0.
 int32_t fsh_rt_socket_addr(fsh_socket *s, int32_t peer, fsh_str **host, int64_t *port, fsh_str **error) {
   if (s->sim) {
+    if (s->sim->is_unix) {
+      *host = fsh_rt_str_from_cstring("");
+      *port = 0;
+      return 1;
+    }
+    if (s->sim->kind == 2 && peer && !s->sim->udp_connected) {
+      errno = ENOTCONN;
+      return fsh_io_failed(error, "can't read the peer's address", "getpeername");
+    }
     *host = fsh_rt_str_from_cstring(peer ? s->sim->peer_host : s->sim->host);
     *port = peer ? s->sim->peer_port : s->sim->port;
     return 1;
@@ -366,6 +376,11 @@ int32_t fsh_rt_tcp_accept(fsh_socket *listener, fsh_task *task, fsh_socket **out
       *out = l->accept_q[l->accept_head];
       l->accept_head = (l->accept_head + 1) % l->accept_cap;
       l->accept_count--;
+      if (listener->tls && !listener->tls_ops->accepted(listener, *out)) {
+        fsh_rt_socket_release(*out);
+        *out = NULL;
+        return fsh_io_parts(message, "can't start TLS on a new connection", "ENOMEM", "accept", NULL);
+      }
       return 1;
     }
     if (l->closed) {
@@ -641,24 +656,26 @@ static int32_t fsh_tcp_write_once(fsh_socket *s, fsh_array *bytes, int64_t *writ
     if (*written < bytes->length) {
       int64_t len = bytes->length - *written;
       int64_t at = fsh_sim_next_deliver_at(st);
-      if (fsh_sim_is_partitioned(st->host, st->port, st->peer->host, st->peer->port)) {
+      const char *sh = st->is_unix ? st->unix_path : st->host;
+      const char *ph = st->peer->is_unix ? st->peer->unix_path : st->peer->host;
+      if (fsh_sim_is_partitioned(sh, st->port, ph, st->peer->port)) {
         st->peer_reset = 1;
         fsh_sim_sock_retain(st->peer);
-        fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_RESET, 0, st->peer, NULL, NULL, 0 });
+        fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_RESET, 0, st->peer, NULL, NULL, 0, "", 0 });
         errno = EHOSTUNREACH;
         return fsh_io_failed(message, "can't write", "write");
       }
       if (fsh_sim_should_drop()) {
         st->peer_reset = 1;
         fsh_sim_sock_retain(st->peer);
-        fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_RESET, 0, st->peer, NULL, NULL, 0 });
+        fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_RESET, 0, st->peer, NULL, NULL, 0, "", 0 });
         errno = ECONNRESET;
         return fsh_io_failed(message, "can't write", "write");
       }
       uint8_t *buf = fsh_xmalloc((size_t)len);
       memcpy(buf, bytes->data + *written, (size_t)len);
       fsh_sim_sock_retain(st->peer);
-      fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_DATA, 0, st->peer, NULL, buf, len });
+      fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_DATA, 0, st->peer, NULL, buf, len, "", 0 });
       *written = bytes->length;
     }
     return 1;
@@ -773,15 +790,15 @@ int32_t fsh_rt_tcp_connect(fsh_socket **socket_at, fsh_str *host, int64_t port, 
       int part = l && (fsh_sim_is_partitioned(cli->host, cli->port, l->host, l->port) || fsh_sim_is_partitioned(cli->host, cli->port, target_host, (uint16_t)port));
       if (!l) {
         fsh_sim_sock_retain(cli);
-        fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_CONN_FAIL, ECONNREFUSED, cli, NULL, NULL, 0 });
+        fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_CONN_FAIL, ECONNREFUSED, cli, NULL, NULL, 0, "", 0 });
       } else if (part) {
         int64_t fail_at = delay_ns > 0 ? at : min_fail_at;
         fsh_sim_sock_retain(cli);
-        fsh_sim_event_push((fsh_sim_event){ fail_at, 0, FSH_SIM_EV_CONN_FAIL, EHOSTUNREACH, cli, NULL, NULL, 0 });
+        fsh_sim_event_push((fsh_sim_event){ fail_at, 0, FSH_SIM_EV_CONN_FAIL, EHOSTUNREACH, cli, NULL, NULL, 0, "", 0 });
       } else if (fsh_sim_should_drop()) {
         int64_t fail_at = delay_ns > 0 ? at : min_fail_at;
         fsh_sim_sock_retain(cli);
-        fsh_sim_event_push((fsh_sim_event){ fail_at, 0, FSH_SIM_EV_CONN_FAIL, ECONNRESET, cli, NULL, NULL, 0 });
+        fsh_sim_event_push((fsh_sim_event){ fail_at, 0, FSH_SIM_EV_CONN_FAIL, ECONNRESET, cli, NULL, NULL, 0, "", 0 });
       } else {
         fsh_socket *srv_sock = fsh_sim_socket_new(1, target_host, l->port);
         fsh_sim_sock *srv = srv_sock->sim;
@@ -793,7 +810,7 @@ int32_t fsh_rt_tcp_connect(fsh_socket **socket_at, fsh_str *host, int64_t port, 
         srv->peer = cli;
         fsh_sim_sock_retain(cli);
         fsh_sim_sock_retain(l);
-        fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_ACCEPT, 0, l, srv_sock, NULL, 0 });
+        fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_ACCEPT, 0, l, srv_sock, NULL, 0, "", 0 });
       }
       fsh_wait_on(&cli->waiters, task, s);
       fsh_task_wait(task, "tcp.connect", 0);
@@ -931,9 +948,25 @@ static char *fsh_unix_address(fsh_str *path, struct sockaddr_un *at, const char 
 // is the system's EADDRINUSE: it is never removed to make room.
 int32_t fsh_rt_unix_bind(fsh_str *path, fsh_socket **out, fsh_str **message) {
   fsh_sim_init();
-  if (fsh_sim_active) {
-    errno = ENOTSUP;
-    return fsh_io_failed(message, "Unix sockets are not supported in simulation mode", "listen");
+  if (FSH_VIRTUAL) {
+    struct sockaddr_un at;
+    char *text = fsh_unix_address(path, &at, "listen", message);
+    if (!text) return 5;
+    int64_t ino = 0;
+    int r = fsh_sim_fs_mksock_c(text, 0755, &ino);
+    if (r < 0) {
+      errno = -r;
+      int32_t failed = fsh_unix_failed(message, "can't listen there", "listen", text);
+      fsh_rt_free(text);
+      return failed;
+    }
+    *out = fsh_sim_socket_new(0, "", 0);
+    (*out)->sim->is_unix = 1;
+    (*out)->sim->unix_ino = ino;
+    snprintf((*out)->sim->unix_path, sizeof (*out)->sim->unix_path, "%s", text);
+    fsh_sim_listener_add((*out)->sim);
+    fsh_rt_free(text);
+    return 1;
   }
   struct sockaddr_un at;
   char *text = fsh_unix_address(path, &at, "listen", message);
@@ -961,9 +994,78 @@ int32_t fsh_rt_unix_bind(fsh_str *path, fsh_socket **out, fsh_str **message) {
 // a full backlog is the system's EAGAIN on Linux, given as is.
 int32_t fsh_rt_unix_connect(fsh_socket **socket_at, fsh_str *path, fsh_task *task, fsh_socket **out, fsh_str **message) {
   fsh_sim_init();
-  if (fsh_sim_active) {
-    errno = ENOTSUP;
-    return fsh_io_failed(message, "Unix sockets are not supported in simulation mode", "connect");
+  if (FSH_VIRTUAL) {
+    struct sockaddr_un at;
+    char *text = fsh_unix_address(path, &at, "connect", message);
+    if (!text) return 5;
+    fsh_socket *s = *socket_at;
+    if (!s) {
+      int64_t ino = 0;
+      int r = fsh_sim_fs_sock_ino_c(text, &ino);
+      if (r < 0) {
+        errno = -r;
+        int32_t failed = fsh_unix_failed(message, "can't connect", "connect", text);
+        fsh_rt_free(text);
+        return failed;
+      }
+      fsh_sim_sock *l = fsh_sim_unix_listener_find(ino);
+      s = *socket_at = fsh_sim_socket_new(1, "", 0);
+      fsh_sim_sock *cli = s->sim;
+      cli->is_unix = 1;
+      cli->unix_ino = ino;
+      snprintf(cli->unix_path, sizeof cli->unix_path, "%s", text);
+      cli->connect_state = 1;
+      int64_t delay_ns = fsh_sim_sample_delay_ns();
+      int64_t deliver_at = delay_ns > INT64_MAX - fsh_sim_now_ns ? INT64_MAX : fsh_sim_now_ns + delay_ns;
+      int64_t min_fail_at = fsh_sim_now_ns > INT64_MAX - 1000000LL ? INT64_MAX : fsh_sim_now_ns + 1000000LL;
+      int part = l && fsh_sim_is_partitioned(cli->unix_path, 0, l->unix_path, 0);
+      if (!l) {
+        fsh_sim_sock_retain(cli);
+        fsh_sim_event_push((fsh_sim_event){ deliver_at, 0, FSH_SIM_EV_CONN_FAIL, ECONNREFUSED, cli, NULL, NULL, 0, "", 0 });
+      } else if (part) {
+        int64_t fail_at = delay_ns > 0 ? deliver_at : min_fail_at;
+        fsh_sim_sock_retain(cli);
+        fsh_sim_event_push((fsh_sim_event){ fail_at, 0, FSH_SIM_EV_CONN_FAIL, EHOSTUNREACH, cli, NULL, NULL, 0, "", 0 });
+      } else if (fsh_sim_should_drop()) {
+        int64_t fail_at = delay_ns > 0 ? deliver_at : min_fail_at;
+        fsh_sim_sock_retain(cli);
+        fsh_sim_event_push((fsh_sim_event){ fail_at, 0, FSH_SIM_EV_CONN_FAIL, ECONNRESET, cli, NULL, NULL, 0, "", 0 });
+      } else {
+        fsh_socket *srv_sock = fsh_sim_socket_new(1, "", 0);
+        fsh_sim_sock *srv = srv_sock->sim;
+        srv->is_unix = 1;
+        srv->unix_ino = ino;
+        snprintf(srv->unix_path, sizeof srv->unix_path, "%s", l->unix_path);
+        srv->connect_state = 0;
+        cli->peer = srv;
+        fsh_sim_sock_retain(srv);
+        srv->peer = cli;
+        fsh_sim_sock_retain(cli);
+        fsh_sim_sock_retain(l);
+        fsh_sim_event_push((fsh_sim_event){ deliver_at, 0, FSH_SIM_EV_ACCEPT, 0, l, srv_sock, NULL, 0, "", 0 });
+      }
+      fsh_wait_on(&cli->waiters, task, s);
+      fsh_task_wait(task, "unix.connect", 0);
+      fsh_rt_free(text);
+      return 0;
+    }
+    fsh_sim_sock *cli = s->sim;
+    if (cli->connect_state == 1) {
+      fsh_wait_on(&cli->waiters, task, s);
+      fsh_task_wait(task, "unix.connect", 0);
+      fsh_rt_free(text);
+      return 0;
+    }
+    if (cli->connect_state == 2) {
+      errno = cli->connect_errno;
+      int32_t failed = fsh_unix_failed(message, "can't connect", "connect", text);
+      fsh_rt_free(text);
+      return failed;
+    }
+    fsh_rt_free(text);
+    *out = s;
+    *socket_at = NULL;
+    return 1;
   }
   fsh_socket *s = *socket_at;
   struct sockaddr_un at;
@@ -1004,7 +1106,10 @@ int32_t fsh_rt_unix_connect(fsh_socket **socket_at, fsh_str *path, fsh_task *tas
 // serve's socket file, removed once it stops listening.
 void fsh_rt_unix_unlink(fsh_str *path) {
   char *text = fsh_rt_str_cstring(path);
-  if (text) unlink(text);
+  if (text) {
+    if (FSH_VIRTUAL) (void)fsh_sim_fs_unlink_c(text);
+    else unlink(text);
+  }
   fsh_rt_free(text);
 }
 
@@ -1013,6 +1118,7 @@ void fsh_rt_unix_unlink(fsh_str *path) {
 // (dev, ino), or 0 otherwise.
 int32_t fsh_rt_unix_inode(const char *path, int64_t *out) {
   if (!path || !path[0]) return 0;
+  if (FSH_VIRTUAL) return fsh_sim_fs_lstat_sock_ino_c(path, &out[0], &out[1]);
   for (int fd = 3; fd < 3 + fsh_activated_count; fd++) {
     if (fsh_listening_path(fd, path)) return 0;
   }
@@ -1027,6 +1133,11 @@ int32_t fsh_rt_unix_inode(const char *path, int64_t *out) {
 // socket inode (dev, ino) that this server bound there.
 void fsh_rt_unix_unlink_inode(const char *path, int64_t dev, int64_t ino) {
   if (!path || !path[0]) return;
+  if (FSH_VIRTUAL) {
+    int64_t d = 0, i = 0;
+    if (fsh_sim_fs_lstat_sock_ino_c(path, &d, &i) && d == dev && i == ino) (void)fsh_sim_fs_unlink_c(path);
+    return;
+  }
   struct stat st;
   if (lstat(path, &st) == 0 && S_ISSOCK(st.st_mode) && (int64_t)st.st_dev == dev && (int64_t)st.st_ino == ino) unlink(path);
 }
@@ -1055,9 +1166,29 @@ static int fsh_udp_address(fsh_socket *s, fsh_str *host, int64_t port, struct so
 // 'UdpSocket.bind(host, port)': bound at once, or 5 with the reason.
 int32_t fsh_rt_udp_bind(fsh_str *host, int64_t port, fsh_socket **out, fsh_str **message) {
   fsh_sim_init();
-  if (fsh_sim_active) {
-    errno = ENOTSUP;
-    return fsh_io_failed(message, "UDP sockets are not supported in simulation mode", "bind");
+  if (FSH_VIRTUAL) {
+    char norm[64];
+    if (!fsh_sim_normalize_host(host, port, norm, 0, message)) {
+      if (message && message[2]) {
+        fsh_rt_str_release(message[2]);
+        message[2] = fsh_rt_str_from_cstring("bind");
+      }
+      return 5;
+    }
+    uint16_t bound = (uint16_t)port;
+    if (bound == 0) {
+      bound = fsh_sim_udp_alloc_port(norm);
+      if (bound == 0) {
+        errno = EADDRNOTAVAIL;
+        return fsh_io_failed(message, "can't bind there", "bind");
+      }
+    } else if (fsh_sim_udp_port_in_use(norm, bound)) {
+      errno = EADDRINUSE;
+      return fsh_io_failed(message, "can't bind there", "bind");
+    }
+    *out = fsh_sim_socket_new(2, norm, bound);
+    fsh_sim_udp_add((*out)->sim);
+    return 1;
   }
   struct sockaddr_storage at = {0};
   if (!fsh_udp_address(NULL, host, port, &at, "bind", message)) return 5;
@@ -1080,6 +1211,14 @@ int32_t fsh_rt_udp_bind(fsh_str *host, int64_t port, fsh_socket **out, fsh_str *
 
 // 'socket.connect(host, port)': only the peer is set, so it never waits.
 int32_t fsh_rt_udp_connect(fsh_socket *s, fsh_str *host, int64_t port, fsh_str **message) {
+  if (s->sim) {
+    char norm[64];
+    if (!fsh_sim_normalize_host(host, port, norm, 0, message)) return 5;
+    snprintf(s->sim->peer_host, sizeof s->sim->peer_host, "%s", norm);
+    s->sim->peer_port = (uint16_t)port;
+    s->sim->udp_connected = 1;
+    return 1;
+  }
   struct sockaddr_storage at = {0};
   if (!fsh_udp_address(s, host, port, &at, "connect", message)) return 5;
   if (connect(s->fd, (struct sockaddr *)&at, FSH_ADDRESS_SIZE(&at)) < 0) return fsh_io_failed(message, "can't connect", "connect");
@@ -1135,6 +1274,35 @@ static int32_t fsh_udp_membership(fsh_socket *s, int32_t which, const char *grou
 // IPv6 for one bound to "::". 1 when set, or 5 with the reason.
 int32_t fsh_rt_udp_option(fsh_socket *s, int32_t which, int64_t value, fsh_str *group, fsh_str *iface, fsh_str **message) {
   int on = value != 0;
+  if (s->sim) {
+    if (which == 0) {
+      s->sim->udp_broadcast = on;
+      return 1;
+    }
+    if (which == 1) {
+      if (value < 0 || value > 255) return fsh_io_parts(message, "a multicast TTL is from 0 to 255", "EINVAL", "setsockopt", NULL);
+      s->sim->udp_mcast_ttl = (int32_t)value;
+      return 1;
+    }
+    if (which == 2) {
+      s->sim->udp_mcast_loop = on;
+      return 1;
+    }
+    char *g = fsh_rt_str_cstring(group), *i = fsh_rt_str_cstring(iface);
+    int32_t done = 1;
+    struct in_addr v4;
+    struct in6_addr v6;
+    if (!g || !i) {
+      done = fsh_io_parts(message, "a multicast group or interface holds a NUL byte", "EINVAL", "setsockopt", NULL);
+    } else if (inet_pton(AF_INET, g, &v4) == 1) {
+      if (i[0] && inet_pton(AF_INET, i, &v4) != 1) done = fsh_io_parts(message, "an IPv4 group's interface is given by its IPv4 address, like \"192.168.1.2\"", "EINVAL", "setsockopt", NULL);
+    } else if (inet_pton(AF_INET6, g, &v6) != 1) {
+      done = fsh_io_parts(message, "a multicast group is an IPv4 or IPv6 address, like \"239.1.2.3\" or \"ff02::1\"", "EINVAL", "setsockopt", NULL);
+    }
+    fsh_rt_free(g);
+    fsh_rt_free(i);
+    return done;
+  }
 #ifdef SO_BROADCAST
   if (which == 0) return setsockopt(s->fd, SOL_SOCKET, SO_BROADCAST, (const void *)&on, sizeof on) == 0 ? 1 : fsh_io_failed(message, "can't set broadcast", "setsockopt");
 #else
@@ -1166,6 +1334,70 @@ int32_t fsh_rt_udp_option(fsh_socket *s, int32_t which, int64_t value, fsh_str *
 // Polls 'sendTo(bytes, host, port)', or 'send(bytes)' to the connected peer when host is NULL. A
 // datagram goes whole or not at all, so there is no partial send to resume.
 int32_t fsh_rt_udp_send(fsh_socket *s, fsh_array *bytes, fsh_str *host, int64_t port, fsh_task *task, fsh_str **message) {
+  if (s->sim) {
+    fsh_sim_sock *st = s->sim;
+    if (st->closed || st->kind != 2) {
+      errno = EBADF;
+      return fsh_io_failed(message, "can't send", "send");
+    }
+    if (bytes->length < 0) {
+      errno = EINVAL;
+      return fsh_io_failed(message, "can't send", "send");
+    }
+    if (bytes->length > 65507) {
+      errno = EMSGSIZE;
+      return fsh_io_failed(message, "can't send", "send");
+    }
+    char target_host[64];
+    uint16_t target_port = 0;
+    if (host) {
+      if (!fsh_sim_normalize_host(host, port, target_host, 0, message)) {
+        if (message && message[2]) {
+          fsh_rt_str_release(message[2]);
+          message[2] = fsh_rt_str_from_cstring("send");
+        }
+        return 5;
+      }
+      target_port = (uint16_t)port;
+    } else {
+      if (!st->udp_connected) {
+        errno = ENOTCONN;
+        return fsh_io_failed(message, "can't send", "send");
+      }
+      snprintf(target_host, sizeof target_host, "%s", st->peer_host);
+      target_port = st->peer_port;
+    }
+    const char *src_host = st->host;
+    if (strcmp(src_host, "0.0.0.0") == 0) src_host = "127.0.0.1";
+    else if (strcmp(src_host, "::") == 0) src_host = strchr(target_host, ':') != NULL ? "::1" : "127.0.0.1";
+    if (fsh_sim_is_partitioned(st->host, st->port, target_host, target_port) ||
+        fsh_sim_is_partitioned(src_host, st->port, target_host, target_port)) {
+      return 1;
+    }
+    if (fsh_sim_should_drop()) return 1;
+    fsh_sim_sock *dst = target_port > 0 ? fsh_sim_udp_find(target_host, target_port) : NULL;
+    if (!dst) return 1;
+    if (fsh_sim_is_partitioned(src_host, st->port, dst->host, dst->port)) return 1;
+    int64_t delay_ns = fsh_sim_sample_delay_ns();
+    int64_t at = delay_ns > INT64_MAX - fsh_sim_now_ns ? INT64_MAX : fsh_sim_now_ns + delay_ns;
+    uint8_t *copy = NULL;
+    if (bytes->length > 0) {
+      copy = fsh_xmalloc((size_t)bytes->length);
+      memcpy(copy, bytes->data, (size_t)bytes->length);
+    }
+    fsh_sim_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.deliver_at = at;
+    ev.kind = FSH_SIM_EV_UDP_DGRAM;
+    ev.dst = dst;
+    ev.data = copy;
+    ev.len = bytes->length;
+    snprintf(ev.from_host, sizeof ev.from_host, "%s", src_host);
+    ev.from_port = st->port;
+    fsh_sim_sock_retain(dst);
+    fsh_sim_event_push(ev);
+    return 1;
+  }
   struct sockaddr_storage at = {0};
   if (host && !fsh_udp_address(s, host, port, &at, "send", message)) return 5;
   for (;;) {
@@ -1184,6 +1416,30 @@ int32_t fsh_rt_udp_send(fsh_socket *s, fsh_array *bytes, fsh_str *host, int64_t 
 // Polls 'receiveFrom()' and 'receive()': one datagram's bytes, exactly, and with host not NULL
 // the sender's address, unbracketed.
 int32_t fsh_rt_udp_receive(fsh_socket *s, fsh_task *task, fsh_array *out, fsh_str **host, int64_t *port, fsh_str **message) {
+  if (s->sim) {
+    fsh_sim_sock *st = s->sim;
+    if (st->udp_count > 0) {
+      fsh_sim_dgram d = st->udp_q[st->udp_head];
+      st->udp_head = (st->udp_head + 1) % st->udp_cap;
+      st->udp_count--;
+      char *data = d.len > 0 ? fsh_rt_alloc(d.len) : NULL;
+      if (d.len > 0) memcpy(data, d.data, (size_t)d.len);
+      free(d.data);
+      *out = (fsh_array){ data, d.len, d.len };
+      if (host) {
+        *host = fsh_rt_str_from_cstring(d.from_host);
+        *port = (int64_t)d.from_port;
+      }
+      return 1;
+    }
+    if (st->closed) {
+      errno = EBADF;
+      return fsh_io_failed(message, "can't receive", "recvfrom");
+    }
+    fsh_wait_on(&st->waiters, task, s);
+    fsh_task_wait(task, "udp.receive", 0);
+    return 0;
+  }
   // 65536 bytes hold the largest UDP payload, so no datagram is cut short.
   char buffer[65536];
   struct sockaddr_storage from = {0};
