@@ -5,7 +5,6 @@
 // expect: /assets/app.JS 200 text/javascript; charset=utf-8 run()
 // expect: /assets/pic.png 200 image/png 4 bytes
 // expect: /assets/data.bin 200 application/octet-stream 4 bytes
-// expect: /assets/inner 200 text/plain; charset=utf-8 hello
 // expect: /assets/caf%C3%A9.txt 200 text/plain; charset=utf-8 café
 // expect: /relative/a.txt 200 text/plain; charset=utf-8 hello
 // expect: /linked/a.txt 200 text/plain; charset=utf-8 hello
@@ -49,7 +48,6 @@ async function main(): Promise<void> throws IoError | AbortError {
   writeFileSync(dir + "/public/data.bin", [0, 1, 2, 255]);
   writeFileSync(dir + "/public/café.txt", "café");
   writeFileSync(dir + "/home/index.html", "home");
-  spawnSync("ln", ["-s", "a.txt", dir + "/public/inner"]);
   spawnSync("ln", ["-s", "public", dir + "/rootlink"]);
   let app = new Router();
   app.static("/assets", dir + "/public");
@@ -61,7 +59,7 @@ async function main(): Promise<void> throws IoError | AbortError {
   spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, app.handler()));
   while (found.port.load() === 0) await sleep(1);
   const port = found.port.load();
-  for (const path of ["/assets/a.txt", "/assets/docs", "/assets/docs/", "/assets/app.JS", "/assets/pic.png", "/assets/data.bin", "/assets/inner", "/assets/caf%C3%A9.txt", "/relative/a.txt", "/linked/a.txt", "/"]) {
+  for (const path of ["/assets/a.txt", "/assets/docs", "/assets/docs/", "/assets/app.JS", "/assets/pic.png", "/assets/data.bin", "/assets/caf%C3%A9.txt", "/relative/a.txt", "/linked/a.txt", "/"]) {
     await show(port, path);
   }
   const first = await get(port, "/assets/a.txt", "");

@@ -10,7 +10,6 @@ import { catalogued, noted, type CompileError } from "./diag.fsh";
 import { bodyOwner, ObjectClasses } from "./locals.fsh";
 import {
   nextId,
-  nodeIdOf,
   renumberTypeNode,
   respanClassMember,
   Rewrites,

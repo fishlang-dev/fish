@@ -23,8 +23,6 @@ import {
   type PatternInfo,
   type PatternTest,
 } from "./match.fsh";
-import { fields, interior } from "./resolve.fsh";
-import { infer } from "./generics.fsh";
 import {
   EMBEDDED,
   MAP_METHODS,
@@ -91,7 +89,6 @@ import {
   respanExpr,
   Rewrites,
   someNode,
-  walk,
   walkWhile,
   type AnyNode,
   type Ids,

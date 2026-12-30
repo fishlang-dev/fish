@@ -22,7 +22,6 @@ import {
   type ObjectType,
   type UnionType,
   type VariantType,
-  isNumeric,
   integerInfo,
   type Integer,
   type BrandType,
@@ -60,7 +59,6 @@ import {
   crossing,
   declared,
   exprKey,
-  plain,
   rustGiven,
   shimGives,
   shimmed,
@@ -491,6 +489,15 @@ export class Transfers<H extends CodegenHost> {
         return out;
       }
     }
+    const valueType = this.host.valueType(e);
+    const willCopy =
+      !rust &&
+      !((whole || rust) && this.movesOut(e, at)) &&
+      e.kind !== "string" &&
+      !this.host.isRef(valueType) &&
+      this.host.tables.typing.optionRef(valueType) === undefined;
+    if (willCopy && this.host.keeping === undefined && !this.host.known.has(e))
+      this.host.looksAt(e, true);
     const v = this.host.value(e, false);
     // A move through a redundant `!` is recorded on its operand, the place it reads.
     if ((whole || rust) && this.movesOut(e, at)) {

@@ -7615,6 +7615,24 @@ export class Typing {
     return this.lowerKeepingBrands(t, true);
   }
 
+  // An interface with its type arguments standing for what they are, brands kept, and
+  // refinements and patterns too with `patterns`.
+  lowerInterface(
+    this: Mut<this>,
+    of: InterfaceType,
+    patterns: boolean = true,
+  ): InterfaceType {
+    const r = this.rec(of);
+    if (r.generic === undefined)
+      return this.generatorLowered(of, true, patterns) ?? of;
+    const args = r.generic.args.map((a) =>
+      this.lowerKeepingBrands(a, patterns),
+    );
+    return args.some((a, i) => a !== r.generic!.args[i as usize])
+      ? this.instanceInterface(of, args)
+      : of;
+  }
+
   // The interface of a Dyn, its type arguments standing for what they are, brands kept, and
   // refinements and patterns too with `patterns`.
   dynInterface(
@@ -7622,15 +7640,7 @@ export class Typing {
     t: DynType,
     patterns: boolean = true,
   ): InterfaceType {
-    const of = this.rec(t).of;
-    const r = this.rec(of);
-    if (r.generic === undefined) return of;
-    const args = r.generic.args.map((a) =>
-      this.lowerKeepingBrands(a, patterns),
-    );
-    return args.some((a, i) => a !== r.generic!.args[i as usize])
-      ? this.instanceInterface(of, args)
-      : of;
+    return this.lowerInterface(this.rec(t).of, patterns);
   }
 
   // Whether `replaced` would give `t` back unchanged under any swap of type parameters alone: it

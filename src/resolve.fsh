@@ -20,7 +20,6 @@ import type {
 import {
   forEachChild,
   nextId,
-  NodeMap,
   reborrowNode,
   walkWhile,
   type AnyNode,
@@ -55,7 +54,6 @@ import {
   isInteger,
   typedNamed,
   type MapType,
-  INTEGERS,
   type Integer,
   type ClassType,
   type Field,
@@ -3040,6 +3038,14 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         lowered.push(l);
       }
       if (changed) this.interfaceOf(i, lowered, at);
+      let kept: Type[] = [];
+      let keptChanged = false;
+      for (const a of args) {
+        const l = this.host.tables.typing.lowerKeepingBrands(a, true);
+        if (l !== a) keptChanged = true;
+        kept.push(l);
+      }
+      if (keptChanged) this.interfaceOf(i, kept, at);
     }
     return res;
   }

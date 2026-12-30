@@ -35,7 +35,7 @@ import {
   cloneTypeParam,
   rebuiltStmts,
 } from "./rebuild.fsh";
-import { closureAssigned, patternNames } from "./flow.fsh";
+import { patternNames } from "./flow.fsh";
 import { made } from "./match.fsh";
 import { partOf } from "./places.fsh";
 import { toldBy, type Facts } from "./narrow.fsh";

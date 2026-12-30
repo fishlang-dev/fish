@@ -65,18 +65,177 @@ export class Arrays<H extends CodegenHost> {
   // A recursive type's block, or a copy of it holding copies of what it owns. A block moved out
   // of its place left it empty, with nothing to drop or copy.
   dropBlock(this: Mut<this>, type: RecursiveType): string {
+    const of = this.host.tables.typing.rec(type).of;
+    if (
+      !this.host.moveOnly(of) &&
+      !this.host.tables.typing.droppedAtHome(of) &&
+      this.hasTailSelf(of, type, 0)
+    ) {
+      const curSlot = this.host.alloca("ptr");
+      const [loop, held, done] = [
+        this.host.label(),
+        this.host.label(),
+        this.host.label(),
+      ];
+      const [cur, empty] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`store ptr %v, ptr ${curSlot}`);
+      this.host.emit(`br label %${loop}`);
+      this.host.startBlock(loop);
+      this.host.emit(`${cur} = load ptr, ptr ${curSlot}`);
+      this.host.emit(`${empty} = icmp eq ptr ${cur}, null`);
+      this.host.emit(`br i1 ${empty}, label %${done}, label %${held}`);
+      this.host.startBlock(held);
+      this.host.emit(`store ptr null, ptr ${curSlot}`);
+      this.dropTailAt(cur, of, type, curSlot, 0);
+      this.host.emit(`call void @fsh_rt_free(ptr ${cur})`);
+      this.host.emit(`br label %${loop}`);
+      this.host.startBlock(done);
+      return "%v";
+    }
     const [held, done] = [this.host.label(), this.host.label()];
     const empty = this.host.temp();
     this.host.emit(`${empty} = icmp eq ptr %v, null`);
     this.host.emit(`br i1 ${empty}, label %${done}, label %${held}`);
     this.host.startBlock(held);
-    const of = this.host.tables.typing.rec(type).of;
     const old = this.host.temp();
     this.host.droppedAt("%v", old, of);
     this.host.emit("call void @fsh_rt_free(ptr %v)");
     this.host.emit(`br label %${done}`);
     this.host.startBlock(done);
     return "%v";
+  }
+
+  // Whether dropping `t` reaches a `target` pointer in tail position so `dropBlock` can loop on it.
+  private hasTailSelf(
+    this: Mut<this>,
+    t: Type,
+    target: RecursiveType,
+    depth: usize,
+  ): boolean {
+    if (depth > 4) return false;
+    if (t === target) return true;
+    if (typeof t === "string") return false;
+    const r = this.host.tables.typing.rec(t);
+    if (r.kind === "union") {
+      for (const m of r.members) {
+        if (this.hasTailSelf(m, target, depth + 1)) return true;
+      }
+      return false;
+    }
+    if (r.kind === "recursive") {
+      if (
+        this.host.moveOnly(r.of) ||
+        this.host.tables.typing.droppedAtHome(r.of)
+      )
+        return false;
+      return this.hasTailSelf(r.of, target, depth + 1);
+    }
+    if (r.kind === "object" || r.kind === "variant" || r.kind === "class") {
+      if (this.host.moveOnly(t)) return false;
+      for (const [part] of this.host.parts(t)) {
+        if (this.hasTailSelf(part, target, depth + 1)) return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  // Drops the value of `t` at `at`, storing at most one tail `target` pointer in `nextSlot`
+  // instead of recursing into its drop helper.
+  private dropTailAt(
+    this: Mut<this>,
+    at: string,
+    t: Type,
+    target: RecursiveType,
+    nextSlot: string,
+    depth: usize,
+  ): void {
+    if (t === target) {
+      const next = this.host.temp();
+      this.host.emit(`${next} = load ptr, ptr ${at}`);
+      this.host.emit(`store ptr ${next}, ptr ${nextSlot}`);
+      return;
+    }
+    if (depth > 4 || typeof t === "string") {
+      const old = this.host.temp();
+      this.host.droppedAt(at, old, t);
+      return;
+    }
+    const r = this.host.tables.typing.rec(t);
+    if (r.kind === "union") {
+      const ll = this.host.llvm(t);
+      const [tag, held] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${tag} = load i32, ptr ${at}`);
+      this.host.emit(`${held} = getelementptr ${ll}, ptr ${at}, i32 0, i32 1`);
+      const owners = r.members.filter((m) => this.host.needsDrop(m));
+      const cases = owners.map(() => this.host.label());
+      const end = this.host.label();
+      this.host.emit(
+        `switch i32 ${tag}, label %${end} [ ${owners.map((m, i) => `i32 ${r.members.indexOf(m)}, label %${cases[i as usize]!}`).join(" ")} ]`,
+      );
+      let iAt: usize = 0;
+      for (const m of owners) {
+        const i = iAt;
+        iAt++;
+        this.host.startBlock(cases[i as usize]!);
+        if (this.hasTailSelf(m, target, depth + 1)) {
+          this.dropTailAt(held, m, target, nextSlot, depth + 1);
+        } else {
+          const old = this.host.temp();
+          this.host.droppedAt(held, old, m);
+        }
+        this.host.emit(`br label %${end}`);
+      }
+      this.host.startBlock(end);
+      return;
+    }
+    if (r.kind === "recursive") {
+      const [box, empty] = [this.host.temp(), this.host.temp()];
+      const [held, done] = [this.host.label(), this.host.label()];
+      this.host.emit(`${box} = load ptr, ptr ${at}`);
+      this.host.emit(`${empty} = icmp eq ptr ${box}, null`);
+      this.host.emit(`br i1 ${empty}, label %${done}, label %${held}`);
+      this.host.startBlock(held);
+      this.dropTailAt(box, r.of, target, nextSlot, depth + 1);
+      this.host.emit(`call void @fsh_rt_free(ptr ${box})`);
+      this.host.emit(`br label %${done}`);
+      this.host.startBlock(done);
+      return;
+    }
+    if (r.kind === "object" || r.kind === "variant" || r.kind === "class") {
+      const parts = this.host.parts(t);
+      const ll = this.host.llvm(t);
+      let tailPos: i64 = -1;
+      for (let i: usize = 0; i < parts.length; i++) {
+        const part = parts[i]![0];
+        if (
+          this.host.needsDrop(part) &&
+          this.hasTailSelf(part, target, depth + 1)
+        )
+          tailPos = i as i64;
+      }
+      for (let i: usize = 0; i < parts.length; i++) {
+        if ((i as i64) === tailPos) continue;
+        const [part, idx] = parts[i]!;
+        if (!this.host.needsDrop(part)) continue;
+        const [slot, old] = [this.host.temp(), this.host.temp()];
+        this.host.emit(
+          `${slot} = getelementptr ${ll}, ptr ${at}, i32 0, i32 ${idx}`,
+        );
+        this.host.droppedAt(slot, old, part);
+      }
+      if (tailPos >= 0) {
+        const [part, idx] = parts[tailPos as usize]!;
+        const slot = this.host.temp();
+        this.host.emit(
+          `${slot} = getelementptr ${ll}, ptr ${at}, i32 0, i32 ${idx}`,
+        );
+        this.dropTailAt(slot, part, target, nextSlot, depth + 1);
+      }
+      return;
+    }
+    const old = this.host.temp();
+    this.host.droppedAt(at, old, t);
   }
 
   copyBlock(this: Mut<this>, type: RecursiveType): string {

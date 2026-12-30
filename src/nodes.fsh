@@ -110,7 +110,6 @@ import {
 } from "./rebuild.fsh";
 import {
   collectIdsNode,
-  forEachChild,
   nodeIdOf,
   visitFrom,
   type AnyNode,

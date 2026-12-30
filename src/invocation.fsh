@@ -11,7 +11,7 @@ import {
   type Type,
 } from "./typing.fsh";
 import { walk } from "./nodes.fsh";
-import { partOf, sharedPlace } from "./places.fsh";
+import { partOf } from "./places.fsh";
 import { isDyn } from "./context.fsh";
 import {
   type CodegenHost,
@@ -20,7 +20,6 @@ import {
   crossing,
   declared,
   exprKey,
-  plain,
   pointerSymbol,
 } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
@@ -350,12 +349,21 @@ export class Invocation<H extends CodegenHost> {
     }
     if (sharedRec?.kind === "union") {
       if (this.host.partOfRemade(e)) return this.partInPlace(e);
+      const readType = this.host.typeAt(e)!;
+      if (
+        !this.host.needsDrop(readType) &&
+        this.host.keeping === undefined &&
+        !this.host.known.has(e.object)
+      )
+        this.host.looksAt(e.object, true);
       const whole3 = whole(this.host);
+      const framed = this.host.wasLooked(e);
       return new Conversions(this.host).unionField(
         whole3,
         shared as UnionType,
         e.name,
-        this.host.typeAt(e)!,
+        readType,
+        framed,
       );
     }
     if (this.host.tables.typing.isTuple(shared) && e.name === "length") {

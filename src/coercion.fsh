@@ -11,7 +11,7 @@ import { unsatisfied } from "./interfaces.fsh";
 import { catalogued, CompileError, withFixes, type Fix } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type { Expr, ObjectProp, Param, Span, TypeNode } from "./parser.fsh";
-import { made, missing } from "./match.fsh";
+import { made } from "./match.fsh";
 import {
   keptAsRead,
   heldAsSeveral,
@@ -20,7 +20,7 @@ import {
   PlaceFaults,
   Places,
 } from "./places.fsh";
-import { fields, interior } from "./resolve.fsh";
+import { fields } from "./resolve.fsh";
 import {
   type ParamRecord,
   type FunctionRecord,
@@ -4044,7 +4044,10 @@ export class Coercion<C extends Context> {
             ? ctor.scope.get(name)
             : this.ctx.view().arenas.classOf(classId).scope.get(name);
       if (i >= list.length) continue;
-      const made = madeLiteral(list[i]!);
+      const made =
+        madeLiteral(list[i]!) ||
+        list[i]!.kind === "array" ||
+        list[i]!.kind === "object";
       if (list[i]!.kind !== "arrow" && !made) continue;
       const type =
         ctor.params[i]!.type !== undefined

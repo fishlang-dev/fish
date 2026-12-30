@@ -27,7 +27,6 @@ import type {
   Stmt,
 } from "./parser.fsh";
 import { ARRAY, atNamesIn, llvmOf, nameAt, returnOf } from "./layout.fsh";
-import { made } from "./match.fsh";
 import {
   idOf,
   jsonAttributes,
@@ -60,7 +59,7 @@ import {
 import { placedParts, sizeOf } from "./sizes.fsh";
 import { NodeMap } from "./nodes.fsh";
 import type { Hir } from "./hir.fsh";
-import { boxes, needsDrop, PlaceFaults, Places } from "./places.fsh";
+import { PlaceFaults, Places } from "./places.fsh";
 import { type Value } from "./compilation.fsh";
 
 // What codegen and its parts share: the host they are views over, and codegen's helpers.
@@ -301,6 +300,8 @@ export interface CodegenHost extends PrintHost {
   looksAt(this: Mut<this>, given: Ref<Expr>, finished: boolean): void;
   // Whether what `e` reads is done with when the statement ends, when `looksAt` said so.
   finishes(this: Mut<this>, e: Ref<Expr>): boolean;
+  // Whether `looksAt` marked `e` as read only to look at, consuming the mark.
+  wasLooked(this: Mut<this>, e: Ref<Expr>): boolean;
   // A field held as a `from`, as the `to` it is looked at as, when `looksAt` said so.
   lookedAt(
     this: Mut<this>,

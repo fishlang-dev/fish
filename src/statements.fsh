@@ -3958,6 +3958,7 @@ export class Statements<H extends CodegenHost> {
         holder as Exclude<Type, string> as UnionType,
         key,
         type,
+        lent,
       );
     if (held.kind === "recursive") {
       const loaded = this.host.temp();

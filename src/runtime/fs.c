@@ -348,6 +348,216 @@ int64_t fsh_rt_fd_open_file(const char *path, int64_t *out, double *times) {
   return -1;
 }
 
+static int fsh_static_segment_ok(const char *seg, size_t len) {
+  if (len == 0) return 0;
+  if (len == 1 && seg[0] == '.') return 0;
+  if (len == 2 && seg[0] == '.' && seg[1] == '.') return 0;
+  for (size_t i = 0; i < len; i++) {
+    if (seg[i] == '/' || seg[i] == '\\' || seg[i] == '\0') return 0;
+  }
+  return 1;
+}
+
+#ifndef _WIN32
+static int fsh_static_open_leaf(int dirfd, const char *name, struct stat *st, int *err_out) {
+  int fd;
+  do fd = openat(dirfd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  while (fd < 0 && errno == EINTR);
+  if (fd < 0 && errno == EWOULDBLOCK) {
+    struct stat lst;
+    if (fstatat(dirfd, name, &lst, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(lst.st_mode)) {
+      do fd = openat(dirfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+      while (fd < 0 && errno == EINTR);
+    }
+  }
+  if (fd < 0) {
+    *err_out = errno;
+    return -1;
+  }
+  if (fstat(fd, st) != 0) {
+    *err_out = errno;
+    close(fd);
+    return -1;
+  }
+  *err_out = 0;
+  return fd;
+}
+
+// Move fd onto the lowest free descriptor after closing dirfd so opening through a directory fd
+// does not leave a hole below the returned descriptor.
+static int fsh_static_collapse(int dirfd, int fd) {
+  close(dirfd);
+  int low = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+  if (low >= 0) {
+    if (low < fd) {
+      close(fd);
+      return low;
+    }
+    close(low);
+  }
+  return fd;
+}
+#endif
+
+// A regular file below root opened segment by segment with O_NOFOLLOW so symlinks inside root
+// cannot escape it between check and open. Fills out and times as fsh_rt_fd_stat does, sets
+// *used_index to 1 when index was opened inside a directory, and returns the open descriptor,
+// -2 when no descriptors are left, or -1 otherwise.
+int64_t fsh_rt_fd_open_static(
+  const char *root,
+  const char *rel,
+  const char *index,
+  int64_t *out,
+  double *times,
+  int32_t *used_index
+) {
+  if (!root || !root[0] || !rel || !out || !times) return -1;
+  if (used_index) *used_index = 0;
+  size_t p_len = strlen(rel);
+  if (p_len > 0 && rel[0] == '/') return -1;
+  int want_dir = (p_len == 0 || rel[p_len - 1] == '/');
+  size_t walk_len = (want_dir && p_len > 0) ? p_len - 1 : p_len;
+  size_t ilen = index ? strlen(index) : 0;
+  if (ilen > 0 && !fsh_static_segment_ok(index, ilen)) return -1;
+  if (walk_len > 0) {
+    const char *p = rel;
+    const char *end = rel + walk_len;
+    while (p < end) {
+      const char *slash = memchr(p, '/', (size_t)(end - p));
+      const char *seg_end = slash ? slash : end;
+      if (!fsh_static_segment_ok(p, (size_t)(seg_end - p))) return -1;
+      if (!slash) break;
+      p = slash + 1;
+      if (p == end) return -1;
+    }
+  }
+#ifdef _WIN32
+  size_t rlen = strlen(root);
+  int has_slash = (rlen > 0 && (root[rlen - 1] == '/' || root[rlen - 1] == '\\'));
+  size_t cap = rlen + 1 + walk_len + 1 + ilen + 1;
+  char *buf = fsh_rt_alloc(cap);
+  size_t pos = 0;
+  memcpy(buf + pos, root, rlen); pos += rlen;
+  if (walk_len > 0) {
+    if (!has_slash) buf[pos++] = '/';
+    memcpy(buf + pos, rel, walk_len); pos += walk_len;
+    has_slash = 0;
+  }
+  buf[pos] = '\0';
+  int64_t fd = -1;
+  if (!want_dir) {
+    fd = fsh_rt_fd_open_file(buf, out, times);
+    if (fd >= 0 || fd == -2) {
+      fsh_rt_free(buf);
+      return fd;
+    }
+  }
+  struct stat st;
+  if (ilen > 0 && stat(buf, &st) == 0 && S_ISDIR(st.st_mode)) {
+    if (!has_slash) buf[pos++] = '/';
+    memcpy(buf + pos, index, ilen); pos += ilen;
+    buf[pos] = '\0';
+    fd = fsh_rt_fd_open_file(buf, out, times);
+    if (fd >= 0 && used_index) *used_index = 1;
+  }
+  fsh_rt_free(buf);
+  return fd;
+#else
+  int dirfd;
+  do dirfd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  while (dirfd < 0 && errno == EINTR);
+  if (dirfd < 0) {
+    int err = errno;
+    if (err == EMFILE || err == ENFILE) {
+      if (root[0] == '/') {
+        size_t rlen = strlen(root);
+        size_t cap = rlen + 1 + walk_len + 1;
+        char *probe = fsh_rt_alloc(cap);
+        size_t pos = 0;
+        memcpy(probe, root, rlen); pos += rlen;
+        if (walk_len > 0) {
+          if (rlen == 0 || root[rlen - 1] != '/') probe[pos++] = '/';
+          memcpy(probe + pos, rel, walk_len); pos += walk_len;
+        }
+        probe[pos] = '\0';
+        struct stat pst;
+        int missing = (lstat(probe, &pst) != 0 && (errno == ENOENT || errno == ENOTDIR));
+        fsh_rt_free(probe);
+        if (missing) return -1;
+      }
+      return -2;
+    }
+    return -1;
+  }
+  struct stat st;
+  if (walk_len > 0) {
+    const char *p = rel;
+    const char *end = rel + walk_len;
+    while (p < end) {
+      const char *slash = memchr(p, '/', (size_t)(end - p));
+      const char *seg_end = slash ? slash : end;
+      size_t seg_len = (size_t)(seg_end - p);
+      int is_last = (slash == NULL);
+      char seg_stack[256];
+      char *seg = seg_len < sizeof seg_stack ? seg_stack : fsh_rt_alloc(seg_len + 1);
+      memcpy(seg, p, seg_len);
+      seg[seg_len] = '\0';
+      if (!is_last || want_dir) {
+        int next;
+        do next = openat(dirfd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        while (next < 0 && errno == EINTR);
+        int err = errno;
+        if (seg != seg_stack) fsh_rt_free(seg);
+        if (next < 0) {
+          close(dirfd);
+          return err == EMFILE || err == ENFILE ? -2 : -1;
+        }
+        dirfd = fsh_static_collapse(dirfd, next);
+      } else {
+        int err = 0;
+        int fd = fsh_static_open_leaf(dirfd, seg, &st, &err);
+        if (seg != seg_stack) fsh_rt_free(seg);
+        if (fd < 0) {
+          close(dirfd);
+          return err == EMFILE || err == ENFILE ? -2 : -1;
+        }
+        fd = fsh_static_collapse(dirfd, fd);
+        if (S_ISREG(st.st_mode)) {
+          fsh_stat_fill(&st, out, times);
+          return fd;
+        }
+        if (S_ISDIR(st.st_mode)) {
+          dirfd = fd;
+          break;
+        }
+        close(fd);
+        return -1;
+      }
+      if (is_last) break;
+      p = slash + 1;
+    }
+  }
+  if (ilen == 0) {
+    close(dirfd);
+    return -1;
+  }
+  int err = 0;
+  int fd = fsh_static_open_leaf(dirfd, index, &st, &err);
+  if (fd < 0) {
+    close(dirfd);
+    return err == EMFILE || err == ENFILE ? -2 : -1;
+  }
+  fd = fsh_static_collapse(dirfd, fd);
+  if (!S_ISREG(st.st_mode)) {
+    close(fd);
+    return -1;
+  }
+  fsh_stat_fill(&st, out, times);
+  if (used_index) *used_index = 1;
+  return fd;
+#endif
+}
+
 #if !defined(_WIN32) && !defined(__wasi__)
 #include <sys/resource.h>
 #endif

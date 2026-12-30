@@ -11,13 +11,12 @@ import {
 } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { category, literalValue } from "./narrow.fsh";
-import { fields, counted } from "./resolve.fsh";
+import { fields } from "./resolve.fsh";
 import {
   integerInfo,
   isFloat,
   isInteger,
   isNumeric,
-  range,
   typedSize,
   type TypedName,
   type Typing,
@@ -34,7 +33,7 @@ import type {
   Type,
 } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { knownText, parsePattern } from "./regex.fsh";
+import { knownText } from "./regex.fsh";
 import {
   BUFFER_ENCODINGS,
   BUFFER_REFUSED,
@@ -77,7 +76,6 @@ import {
   bufferArity,
   callNode,
   cloneTypeNodes,
-  constAssertion,
   holeText,
   integerMethod,
   isArray,
