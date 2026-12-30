@@ -49,12 +49,15 @@ type SpecifierEntry = {
 type ImportGroup = {
   module: string;
   defaultName: string | undefined;
+  defaultTypeOnly: boolean;
   namespaceName: string | undefined;
-  typeOnlyDefaultOrNs: boolean;
+  namespaceTypeOnly: boolean;
   sideEffect: boolean;
   named: SpecifierEntry[];
   attributesText: string | undefined;
+  leadingComments: string;
   rawText: string;
+  extraRaw: string[];
 };
 
 type DeclItem = {
@@ -73,13 +76,16 @@ type ParsedFile = {
 
 type ObjEntry = {
   key: string;
-  text: string;
+  code: string;
+  leadingComment: string;
+  trailingComment: string;
 };
 
 type ObjLiteralParts = {
   prefix: string;
   suffix: string;
   entries: ObjEntry[];
+  trailingComment: string;
 };
 
 type BracedParts = {
@@ -217,10 +223,23 @@ function applyEditsToRange(
   end: i64,
 ): string[] {
   let out: string[] = [];
+  if (start === end) {
+    for (const op of ops) {
+      if (op.baseStart === start && op.baseEnd === start) {
+        for (const line of op.sideLines) out.push(line);
+      }
+    }
+    return out;
+  }
   let cur = start;
   for (const op of ops) {
     if (op.baseEnd < start || op.baseStart > end) continue;
-    if (op.baseStart === end && op.baseEnd === end && start < end) continue;
+    // Boundary insertions belong to their own pure-insertion region.
+    if (
+      op.baseStart === op.baseEnd &&
+      (op.baseStart === start || op.baseStart === end)
+    )
+      continue;
     while (cur < op.baseStart && cur < end) {
       out.push(base[cur as usize]!);
       cur++;
@@ -235,13 +254,13 @@ function applyEditsToRange(
   return out;
 }
 
-function mergeLines3Way(
+export function mergeLines3Way(
   baseSrc: string,
   oursSrc: string,
   theirsSrc: string,
-  labelOurs: string,
-  labelTheirs: string,
-  markerSize: i64,
+  labelOurs: string = "ours",
+  labelTheirs: string = "theirs",
+  markerSize: i64 = 7,
 ): { output: string; conflicts: i64 } {
   if (oursSrc === theirsSrc) return { output: oursSrc, conflicts: 0 };
   if (oursSrc === baseSrc) return { output: theirsSrc, conflicts: 0 };
@@ -259,6 +278,8 @@ function mergeLines3Way(
   const theirsOps = computeEdits(baseLines, theirsLines);
 
   // Merge overlapping edit ranges across ours and theirs into sorted regions.
+  // Keep pure insertions [e, e] separate from adjacent non-empty ranges [s, e] (s < e)
+  // so neither the edit nor the adjacent insertion is dropped.
   type Region = { start: i64; end: i64 };
   let raw: Region[] = [];
   for (const op of oursOps) raw.push({ start: op.baseStart, end: op.baseEnd });
@@ -276,7 +297,7 @@ function mergeLines3Way(
       const lastEnd = regions[lastIdx]!.end;
       const overlaps =
         r.start < lastEnd ||
-        (r.start === lastEnd && (r.start === r.end || lastStart === lastEnd));
+        (r.start === lastEnd && lastStart === lastEnd && r.start === r.end);
       if (overlaps) {
         if (r.end > lastEnd)
           regions[lastIdx] = { start: lastStart, end: r.end };
@@ -379,14 +400,33 @@ function hasBlankLineBetween(src: string, a: usize, b: usize): boolean {
   return newlines >= 2;
 }
 
+function collectPatternNames(p: Ref<Pattern>, out: Mut<string[]>): void {
+  if (p.kind === "ident") {
+    out.push(p.name);
+  } else if (p.kind === "object") {
+    for (const prop of p.props) collectPatternNames(prop.value, out);
+    if (p.rest !== undefined) collectPatternNames(p.rest!, out);
+  } else if (p.kind === "array") {
+    for (const el of p.elements) {
+      if (el !== undefined) collectPatternNames(el!, out);
+    }
+    if (p.rest !== undefined) collectPatternNames(p.rest!, out);
+  } else if (p.kind === "default") {
+    collectPatternNames(p.target, out);
+  } else if (p.kind === "typed") {
+    collectPatternNames(p.target, out);
+  } else if (p.kind === "at") {
+    collectPatternNames(p.target, out);
+    collectPatternNames(p.pattern, out);
+  }
+}
+
 function declKeyOf(stmt: Ref<Stmt>, src: string): string {
   if (stmt.kind === "export") return declKeyOf(stmt.body, src);
   if (stmt.kind === "declare") return `declare:${declKeyOf(stmt.body, src)}`;
   if (stmt.kind === "function") return `function:${stmt.name}`;
   if (stmt.kind === "class")
-    return stmt.name !== undefined
-      ? `class:${stmt.name}`
-      : `class:${src.slice(stmt.start as i64, stmt.end as i64).trim()}`;
+    return stmt.name !== undefined ? `class:${stmt.name}` : "unnamed:class";
   if (stmt.kind === "interface") return `interface:${stmt.name}`;
   if (stmt.kind === "typeAlias") return `type:${stmt.name}`;
   if (stmt.kind === "enum") return `enum:${stmt.name}`;
@@ -396,11 +436,31 @@ function declKeyOf(stmt: Ref<Stmt>, src: string): string {
       const target: Ref<Pattern> = stmt.declarations[0]!.target;
       if (target.kind === "ident") return `var:${target.name}`;
     }
-    return `let:${src.slice(stmt.start as i64, stmt.end as i64).trim()}`;
+    let names: string[] = [];
+    for (const d of stmt.declarations) collectPatternNames(d.target, names);
+    if (names.length > 0) {
+      names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      return `let:${names.join(",")}`;
+    }
+    return "unnamed:let";
   }
   if (stmt.kind === "exportDefault") return "exportDefault:default";
+  if (stmt.kind === "exportNamed")
+    return `exportNamed:${stmt.module ?? "local"}`;
   if (stmt.kind === "exportAll") return `exportAll:${stmt.module}`;
-  return `stmt:${src.slice(stmt.start as i64, stmt.end as i64).trim()}`;
+  if (stmt.kind === "expr") {
+    const e: Ref<Expr> = stmt.expr;
+    if (
+      e.kind === "call" &&
+      e.callee.kind === "ident" &&
+      e.args.length >= 1 &&
+      e.args[0]!.kind === "string"
+    ) {
+      const arg0: Ref<Expr> = e.args[0]!;
+      if (arg0.kind === "string") return `call:${e.callee.name}:${arg0.value}`;
+    }
+  }
+  return `unnamed:${stmt.kind}`;
 }
 
 function specifierKey(s: Ref<SpecifierEntry>): string {
@@ -418,6 +478,10 @@ function addImportStmt(
   if (stmt.kind !== "import") return;
   const mod = stmt.module;
   const raw = src.slice(sliceStart as i64, sliceEnd as i64).trim();
+  const leading =
+    stmt.start > sliceStart
+      ? src.slice(sliceStart as i64, stmt.start as i64).trim()
+      : "";
   const attrs =
     stmt.attributes !== undefined
       ? src
@@ -445,29 +509,64 @@ function addImportStmt(
     groups.push({
       module: mod,
       defaultName: stmt.default,
+      defaultTypeOnly: stmt.default !== undefined && stmt.typeOnly,
       namespaceName: stmt.namespace,
-      typeOnlyDefaultOrNs: stmt.typeOnly,
+      namespaceTypeOnly: stmt.namespace !== undefined && stmt.typeOnly,
       sideEffect: isSideEffect,
       named,
       attributesText: attrs,
+      leadingComments: leading,
       rawText: raw,
+      extraRaw: [],
     });
     indexByMod.set(mod, idx);
   } else {
     const idx = existingIdx!;
-    if (stmt.default !== undefined && groups[idx]!.defaultName === undefined)
-      groups[idx]!.defaultName = stmt.default;
-    if (
-      stmt.namespace !== undefined &&
-      groups[idx]!.namespaceName === undefined
-    )
-      groups[idx]!.namespaceName = stmt.namespace;
+    groups[idx]!.rawText = `${groups[idx]!.rawText}\n${raw}`;
+    if (leading.length > 0) {
+      groups[idx]!.leadingComments =
+        groups[idx]!.leadingComments.length > 0
+          ? `${groups[idx]!.leadingComments}\n${leading}`
+          : leading;
+    }
+    if (attrs !== undefined) {
+      if (groups[idx]!.attributesText === undefined) {
+        groups[idx]!.attributesText = attrs;
+      } else if (groups[idx]!.attributesText! !== attrs!) {
+        groups[idx]!.extraRaw.push(raw);
+        return;
+      }
+    }
+    if (stmt.default !== undefined) {
+      if (groups[idx]!.defaultName === undefined) {
+        groups[idx]!.defaultName = stmt.default;
+        groups[idx]!.defaultTypeOnly = stmt.typeOnly;
+      } else if (groups[idx]!.defaultName! === stmt.default!) {
+        groups[idx]!.defaultTypeOnly =
+          groups[idx]!.defaultTypeOnly && stmt.typeOnly;
+      } else {
+        groups[idx]!.extraRaw.push(raw);
+        return;
+      }
+    }
+    if (stmt.namespace !== undefined) {
+      if (groups[idx]!.namespaceName === undefined) {
+        groups[idx]!.namespaceName = stmt.namespace;
+        groups[idx]!.namespaceTypeOnly = stmt.typeOnly;
+      } else if (groups[idx]!.namespaceName! === stmt.namespace!) {
+        groups[idx]!.namespaceTypeOnly =
+          groups[idx]!.namespaceTypeOnly && stmt.typeOnly;
+      } else {
+        groups[idx]!.extraRaw.push(raw);
+        return;
+      }
+    }
     if (isSideEffect) groups[idx]!.sideEffect = true;
-    if (attrs !== undefined && groups[idx]!.attributesText === undefined)
-      groups[idx]!.attributesText = attrs;
     if (stmt.named !== undefined) {
-      let seen = new Set<string>();
-      for (const ex of groups[idx]!.named) seen.add(specifierKey(ex));
+      let seen = new Map<string, usize>();
+      for (let j: usize = 0; j < groups[idx]!.named.length; j++) {
+        seen.set(specifierKey(groups[idx]!.named[j]!), j);
+      }
       for (const sp of stmt.named!) {
         const entry: SpecifierEntry = {
           name: sp.name,
@@ -475,9 +574,13 @@ function addImportStmt(
           typeOnly: stmt.typeOnly || sp.typeOnly,
         };
         const k = specifierKey(entry);
-        if (!seen.has(k)) {
-          seen.add(k);
+        const prevIdx = seen.get(k);
+        if (prevIdx === undefined) {
+          seen.set(k, groups[idx]!.named.length);
           groups[idx]!.named.push(entry);
+        } else if (!entry.typeOnly) {
+          // Value import subsumes a duplicate type-only import of the same specifier.
+          groups[idx]!.named[prevIdx!]!.typeOnly = false;
         }
       }
     }
@@ -555,6 +658,7 @@ function parseFileItems(src: string): ParsedFile | undefined {
         src,
         sliceStart,
         sliceEnd,
+        comments,
       );
       const innerDecl = unwrapExportOrDeclare(stmt);
       const braced =
@@ -599,56 +703,94 @@ function renderImportGroup(g: Ref<ImportGroup>): string {
   const attrSuffix =
     g.attributesText !== undefined ? ` with ${g.attributesText}` : "";
 
+  let stmtsOut: string[] = [];
+
   if (
     g.defaultName === undefined &&
     g.namespaceName === undefined &&
-    g.named.length === 0
+    g.named.length === 0 &&
+    g.extraRaw.length === 0
   ) {
-    return `import ${modLit}${attrSuffix};`;
-  }
-
-  let sortedNamed: SpecifierEntry[] = [];
-  for (const sp of g.named) {
-    sortedNamed.push({
-      name: sp.name,
-      alias: sp.alias,
-      typeOnly: sp.typeOnly,
+    stmtsOut.push(`import ${modLit}${attrSuffix};`);
+  } else {
+    let sortedNamed: SpecifierEntry[] = [];
+    for (const sp of g.named) {
+      sortedNamed.push({
+        name: sp.name,
+        alias: sp.alias,
+        typeOnly: sp.typeOnly,
+      });
+    }
+    sortedNamed.sort((a, b) => {
+      const ka = a.name.toLowerCase();
+      const kb = b.name.toLowerCase();
+      if (ka < kb) return -1;
+      if (ka > kb) return 1;
+      if (a.name < b.name) return -1;
+      if (a.name > b.name) return 1;
+      const aa = a.alias ?? "";
+      const ab = b.alias ?? "";
+      return aa < ab ? -1 : aa > ab ? 1 : 0;
     });
+
+    let defToEmit = g.defaultName;
+    // `import type Default` cannot be combined with named or namespace bindings in one statement.
+    if (
+      defToEmit !== undefined &&
+      g.defaultTypeOnly &&
+      (sortedNamed.length > 0 || g.namespaceName !== undefined)
+    ) {
+      stmtsOut.push(`import type ${defToEmit!} from ${modLit}${attrSuffix};`);
+      defToEmit = undefined;
+    }
+
+    // `* as ns` cannot be combined with `{ ... }` in one statement; emit namespace separately.
+    if (g.namespaceName !== undefined) {
+      const nsTypeKw = g.namespaceTypeOnly ? "type " : "";
+      if (
+        defToEmit !== undefined &&
+        !g.defaultTypeOnly &&
+        !g.namespaceTypeOnly &&
+        sortedNamed.length === 0
+      ) {
+        stmtsOut.push(
+          `import ${defToEmit!}, * as ${g.namespaceName!} from ${modLit}${attrSuffix};`,
+        );
+        defToEmit = undefined;
+      } else {
+        stmtsOut.push(
+          `import ${nsTypeKw}* as ${g.namespaceName!} from ${modLit}${attrSuffix};`,
+        );
+      }
+    }
+
+    if (sortedNamed.length > 0) {
+      const allNamedTypeOnly = sortedNamed.every((sp) => sp.typeOnly);
+      const wholeTypeOnly = defToEmit === undefined && allNamedTypeOnly;
+      const specs = sortedNamed
+        .map((sp) => formatSpecifier(sp, wholeTypeOnly))
+        .join(", ");
+      const typeKw = wholeTypeOnly ? "type " : "";
+      const head =
+        defToEmit !== undefined
+          ? `${defToEmit!}, { ${specs} }`
+          : `{ ${specs} }`;
+      stmtsOut.push(`import ${typeKw}${head} from ${modLit}${attrSuffix};`);
+      defToEmit = undefined;
+    }
+
+    if (defToEmit !== undefined) {
+      const defTypeKw = g.defaultTypeOnly ? "type " : "";
+      stmtsOut.push(
+        `import ${defTypeKw}${defToEmit!} from ${modLit}${attrSuffix};`,
+      );
+    }
+
+    for (const extra of g.extraRaw) stmtsOut.push(extra);
   }
-  sortedNamed.sort((a, b) => {
-    const ka = a.name.toLowerCase();
-    const kb = b.name.toLowerCase();
-    if (ka < kb) return -1;
-    if (ka > kb) return 1;
-    if (a.name < b.name) return -1;
-    if (a.name > b.name) return 1;
-    const aa = a.alias ?? "";
-    const ab = b.alias ?? "";
-    return aa < ab ? -1 : aa > ab ? 1 : 0;
-  });
 
-  const allNamedTypeOnly =
-    sortedNamed.length > 0 && sortedNamed.every((sp) => sp.typeOnly);
-  const wholeTypeOnly =
-    g.defaultName === undefined &&
-    g.namespaceName === undefined &&
-    allNamedTypeOnly;
-
-  let parts: string[] = [];
-  if (g.defaultName !== undefined) parts.push(g.defaultName!);
-  if (g.namespaceName !== undefined) parts.push(`* as ${g.namespaceName!}`);
-  if (sortedNamed.length > 0) {
-    const specs = sortedNamed
-      .map((sp) => formatSpecifier(sp, wholeTypeOnly))
-      .join(", ");
-    parts.push(`{ ${specs} }`);
-  }
-
-  const typeKw =
-    wholeTypeOnly || (sortedNamed.length === 0 && g.typeOnlyDefaultOrNs)
-      ? "type "
-      : "";
-  return `import ${typeKw}${parts.join(", ")} from ${modLit}${attrSuffix};`;
+  const body = stmtsOut.join("\n");
+  return g.leadingComments.length > 0 ? `${g.leadingComments}\n${body}` : body;
 }
 
 function specEquals(
@@ -674,16 +816,72 @@ function mergeSingleImport(
   const oText = ours !== undefined ? renderImportGroup(ours!) : undefined;
   const tText = theirs !== undefined ? renderImportGroup(theirs!) : undefined;
 
-  if (oText === tText) return { text: oText, conflicts: 0 };
-  if (oText === bText) return { text: tText, conflicts: 0 };
-  if (tText === bText) return { text: oText, conflicts: 0 };
+  if (oText === tText)
+    return {
+      text: ours !== undefined ? ours!.rawText : undefined,
+      conflicts: 0,
+    };
+  if (oText === bText)
+    return {
+      text: theirs !== undefined ? theirs!.rawText : undefined,
+      conflicts: 0,
+    };
+  if (tText === bText)
+    return {
+      text: ours !== undefined ? ours!.rawText : undefined,
+      conflicts: 0,
+    };
 
   // One side deleted the entire import while the other modified it.
   if (ours === undefined || theirs === undefined) {
     return {
       text: conflictBlock(
-        oText ?? "",
-        tText ?? "",
+        ours !== undefined ? ours!.rawText : "",
+        theirs !== undefined ? theirs!.rawText : "",
+        labelOurs,
+        labelTheirs,
+        markerSize,
+      ),
+      conflicts: 1,
+    };
+  }
+
+  // Attributes or extra statements that differ on both sides conflict cleanly.
+  const bAttr = base?.attributesText;
+  const oAttr = ours!.attributesText;
+  const tAttr = theirs!.attributesText;
+  let mergedAttr: string | undefined = undefined;
+  if (oAttr === tAttr) mergedAttr = oAttr;
+  else if (oAttr === bAttr) mergedAttr = tAttr;
+  else if (tAttr === bAttr) mergedAttr = oAttr;
+  else {
+    return {
+      text: conflictBlock(
+        ours!.rawText,
+        theirs!.rawText,
+        labelOurs,
+        labelTheirs,
+        markerSize,
+      ),
+      conflicts: 1,
+    };
+  }
+
+  const bExtra = base !== undefined ? base!.extraRaw.join("\n") : "";
+  const oExtra = ours!.extraRaw.join("\n");
+  const tExtra = theirs!.extraRaw.join("\n");
+  let mergedExtra: string[] = [];
+  if (oExtra === tExtra) {
+    for (const s of ours!.extraRaw) mergedExtra.push(s);
+  } else if (oExtra === bExtra) {
+    for (const s of theirs!.extraRaw) mergedExtra.push(s);
+  } else if (tExtra === bExtra) {
+    for (const s of ours!.extraRaw) mergedExtra.push(s);
+  } else {
+    return {
+      text: conflictBlock(
+        ours!.rawText,
+        theirs!.rawText,
         labelOurs,
         labelTheirs,
         markerSize,
@@ -697,14 +895,30 @@ function mergeSingleImport(
   const oDef = ours!.defaultName;
   const tDef = theirs!.defaultName;
   let mergedDef: string | undefined = undefined;
-  if (oDef === tDef) mergedDef = oDef;
-  else if (oDef === bDef) mergedDef = tDef;
-  else if (tDef === bDef) mergedDef = oDef;
-  else {
+  let mergedDefType = false;
+  if (oDef === tDef) {
+    mergedDef = oDef;
+    if (mergedDef !== undefined) {
+      const bDefType = base?.defaultTypeOnly ?? false;
+      if (ours!.defaultTypeOnly === theirs!.defaultTypeOnly)
+        mergedDefType = ours!.defaultTypeOnly;
+      else if (ours!.defaultTypeOnly === bDefType)
+        mergedDefType = theirs!.defaultTypeOnly;
+      else if (theirs!.defaultTypeOnly === bDefType)
+        mergedDefType = ours!.defaultTypeOnly;
+      else mergedDefType = ours!.defaultTypeOnly && theirs!.defaultTypeOnly;
+    }
+  } else if (oDef === bDef) {
+    mergedDef = tDef;
+    mergedDefType = theirs!.defaultTypeOnly;
+  } else if (tDef === bDef) {
+    mergedDef = oDef;
+    mergedDefType = ours!.defaultTypeOnly;
+  } else {
     return {
       text: conflictBlock(
-        oText ?? "",
-        tText ?? "",
+        ours!.rawText,
+        theirs!.rawText,
         labelOurs,
         labelTheirs,
         markerSize,
@@ -717,14 +931,30 @@ function mergeSingleImport(
   const oNs = ours!.namespaceName;
   const tNs = theirs!.namespaceName;
   let mergedNs: string | undefined = undefined;
-  if (oNs === tNs) mergedNs = oNs;
-  else if (oNs === bNs) mergedNs = tNs;
-  else if (tNs === bNs) mergedNs = oNs;
-  else {
+  let mergedNsType = false;
+  if (oNs === tNs) {
+    mergedNs = oNs;
+    if (mergedNs !== undefined) {
+      const bNsType = base?.namespaceTypeOnly ?? false;
+      if (ours!.namespaceTypeOnly === theirs!.namespaceTypeOnly)
+        mergedNsType = ours!.namespaceTypeOnly;
+      else if (ours!.namespaceTypeOnly === bNsType)
+        mergedNsType = theirs!.namespaceTypeOnly;
+      else if (theirs!.namespaceTypeOnly === bNsType)
+        mergedNsType = ours!.namespaceTypeOnly;
+      else mergedNsType = ours!.namespaceTypeOnly && theirs!.namespaceTypeOnly;
+    }
+  } else if (oNs === bNs) {
+    mergedNs = tNs;
+    mergedNsType = theirs!.namespaceTypeOnly;
+  } else if (tNs === bNs) {
+    mergedNs = oNs;
+    mergedNsType = ours!.namespaceTypeOnly;
+  } else {
     return {
       text: conflictBlock(
-        oText ?? "",
-        tText ?? "",
+        ours!.rawText,
+        theirs!.rawText,
         labelOurs,
         labelTheirs,
         markerSize,
@@ -795,8 +1025,8 @@ function mergeSingleImport(
       // One deleted, one modified: fall back to conflict markers on this import.
       return {
         text: conflictBlock(
-          oText ?? "",
-          tText ?? "",
+          ours!.rawText,
+          theirs!.rawText,
           labelOurs,
           labelTheirs,
           markerSize,
@@ -812,29 +1042,45 @@ function mergeSingleImport(
     (mergedDef === undefined &&
       mergedNs === undefined &&
       mergedNamed.length === 0 &&
+      mergedExtra.length === 0 &&
       (base?.sideEffect ?? false));
 
   if (
     mergedDef === undefined &&
     mergedNs === undefined &&
     mergedNamed.length === 0 &&
+    mergedExtra.length === 0 &&
     !sideEffect
   ) {
     return { text: undefined, conflicts: 0 };
   }
 
+  const leadMerged = mergeSimpleText(
+    base?.leadingComments ?? "",
+    ours!.leadingComments,
+    theirs!.leadingComments,
+    labelOurs,
+    labelTheirs,
+    markerSize,
+  );
+
   const mergedGroup: ImportGroup = {
     module: ours!.module,
     defaultName: mergedDef,
+    defaultTypeOnly: mergedDefType,
     namespaceName: mergedNs,
-    typeOnlyDefaultOrNs:
-      ours!.typeOnlyDefaultOrNs && theirs!.typeOnlyDefaultOrNs,
+    namespaceTypeOnly: mergedNsType,
     sideEffect,
     named: mergedNamed,
-    attributesText: ours!.attributesText ?? theirs!.attributesText,
+    attributesText: mergedAttr,
+    leadingComments: leadMerged.text,
     rawText: "",
+    extraRaw: mergedExtra,
   };
-  return { text: renderImportGroup(mergedGroup), conflicts: 0 };
+  return {
+    text: renderImportGroup(mergedGroup),
+    conflicts: leadMerged.conflicts,
+  };
 }
 
 function emitImportSlotAdditions(
@@ -1007,11 +1253,57 @@ function unwrapExportOrDeclare(stmt: Ref<Stmt>): Ref<Stmt> {
   return stmt;
 }
 
+function renderObjEntry(e: Ref<ObjEntry>): string {
+  const lead = e.leadingComment.length > 0 ? `${e.leadingComment}\n` : "";
+  const trail = e.trailingComment.length > 0 ? ` ${e.trailingComment}` : "";
+  return `${lead}  ${e.code},${trail}`;
+}
+
+function skipCommaAndInlineComment(
+  src: string,
+  end: usize,
+  limit: usize,
+): { nextPos: usize; trailingComment: string } {
+  let i = end as i64;
+  const max = limit as i64;
+  while (i < max) {
+    const ch = src.charCodeAt(i as usize);
+    if (ch === 32 || ch === 9) {
+      i++;
+    } else if (ch === 44) {
+      i++;
+      break;
+    } else {
+      break;
+    }
+  }
+  let j = i;
+  while (
+    j < max &&
+    (src.charCodeAt(j as usize) === 32 || src.charCodeAt(j as usize) === 9)
+  )
+    j++;
+  if (
+    j + 1 < max &&
+    src.charCodeAt(j as usize) === 47 &&
+    src.charCodeAt((j + 1) as usize) === 47
+  ) {
+    const cStart = j;
+    while (j < max && src.charCodeAt(j as usize) !== 10) j++;
+    return {
+      nextPos: j as usize,
+      trailingComment: src.slice(cStart, j).trim(),
+    };
+  }
+  return { nextPos: i as usize, trailingComment: "" };
+}
+
 function extractObjectLiteralFromStmt(
   stmt: Ref<Stmt>,
   src: string,
   sliceStart: usize,
   sliceEnd: usize,
+  comments: Ref<Comment[]>,
 ): ObjLiteralParts | undefined {
   const inner = unwrapExportStmt(stmt);
   if (inner.kind !== "let") return undefined;
@@ -1023,19 +1315,55 @@ function extractObjectLiteralFromStmt(
 
   const prefix = src.slice(sliceStart as i64, objExpr.start as i64);
   const suffix = src.slice(objExpr.end as i64, sliceEnd as i64);
+  const closePos = objExpr.end > 0 ? objExpr.end - 1 : objExpr.end;
 
   let entries: ObjEntry[] = [];
   let keyCounts = new Map<string, i64>();
+  let cursor = objExpr.start + 1;
   for (const prop of objExpr.props) {
     const baseKey = objectPropKey(prop, src);
     const c = keyCounts.get(baseKey) ?? 0;
     keyCounts.set(baseKey, c + 1);
     const key = c === 0 ? baseKey : `${baseKey}#${c}`;
-    const text = src.slice(prop.start as i64, prop.end as i64).trim();
-    entries.push({ key, text });
+    const code = src.slice(prop.start as i64, prop.end as i64).trim();
+
+    let leadStart: usize | undefined = undefined;
+    let leadEnd: usize = cursor;
+    for (const cm of comments) {
+      if (cm.start >= cursor && cm.end <= prop.start) {
+        if (leadStart === undefined) leadStart = cm.start;
+        leadEnd = cm.end;
+      }
+    }
+    const leadingComment =
+      leadStart !== undefined
+        ? src.slice(leadStart! as i64, leadEnd as i64).trim()
+        : "";
+
+    const after = skipCommaAndInlineComment(src, prop.end, closePos);
+    cursor = after.nextPos;
+    entries.push({
+      key,
+      code,
+      leadingComment,
+      trailingComment: after.trailingComment,
+    });
   }
 
-  return { prefix, suffix, entries };
+  let trailStart: usize | undefined = undefined;
+  let trailEnd: usize = cursor;
+  for (const cm of comments) {
+    if (cm.start >= cursor && cm.end <= closePos) {
+      if (trailStart === undefined) trailStart = cm.start;
+      trailEnd = cm.end;
+    }
+  }
+  const trailingComment =
+    trailStart !== undefined
+      ? src.slice(trailStart! as i64, trailEnd as i64).trim()
+      : "";
+
+  return { prefix, suffix, entries, trailingComment };
 }
 
 function emitObjSlotAdditions(
@@ -1057,24 +1385,27 @@ function emitObjSlotAdditions(
     const oText = oursMap.get(k)!;
     const tText = theirsMap.get(k);
     if (tText === undefined || tText! === oText) {
-      lines.push(`  ${oText},`);
+      lines.push(oText);
     } else {
       conflicts++;
       lines.push(
-        conflictBlock(
-          `  ${oText},`,
-          `  ${tText!},`,
-          labelOurs,
-          labelTheirs,
-          markerSize,
-        ),
+        conflictBlock(oText, tText!, labelOurs, labelTheirs, markerSize),
       );
     }
   }
   for (const k of theirsAdded.get(slot) ?? []) {
     if (emitted.has(k)) continue;
     emitted.add(k);
-    lines.push(`  ${theirsMap.get(k)!},`);
+    const tText = theirsMap.get(k)!;
+    const oText = oursMap.get(k);
+    if (oText === undefined || oText! === tText) {
+      lines.push(tText);
+    } else {
+      conflicts++;
+      lines.push(
+        conflictBlock(oText!, tText, labelOurs, labelTheirs, markerSize),
+      );
+    }
   }
   return conflicts;
 }
@@ -1109,13 +1440,13 @@ function mergeObjectLiteralDecl(
   let baseMap = new Map<string, string>();
   let baseOrder: string[] = [];
   for (const e of bObj!.entries) {
-    baseMap.set(e.key, e.text);
+    baseMap.set(e.key, renderObjEntry(e));
     baseOrder.push(e.key);
   }
   let oursMap = new Map<string, string>();
-  for (const e of oObj!.entries) oursMap.set(e.key, e.text);
+  for (const e of oObj!.entries) oursMap.set(e.key, renderObjEntry(e));
   let theirsMap = new Map<string, string>();
-  for (const e of tObj!.entries) theirsMap.set(e.key, e.text);
+  for (const e of tObj!.entries) theirsMap.set(e.key, renderObjEntry(e));
 
   let oursAdded = new Map<string, string[]>();
   let anchor = "__START__";
@@ -1170,7 +1501,7 @@ function mergeObjectLiteralDecl(
       } else {
         conflicts++;
         lines.push(
-          conflictBlock(`  ${oText!},`, "", labelOurs, labelTheirs, markerSize),
+          conflictBlock(oText!, "", labelOurs, labelTheirs, markerSize),
         );
       }
     } else if (oText === undefined && tText !== undefined) {
@@ -1179,25 +1510,19 @@ function mergeObjectLiteralDecl(
       } else {
         conflicts++;
         lines.push(
-          conflictBlock("", `  ${tText!},`, labelOurs, labelTheirs, markerSize),
+          conflictBlock("", tText!, labelOurs, labelTheirs, markerSize),
         );
       }
     } else if (oText! === tText!) {
-      lines.push(`  ${oText!},`);
+      lines.push(oText!);
     } else if (oText! === bText) {
-      lines.push(`  ${tText!},`);
+      lines.push(tText!);
     } else if (tText! === bText) {
-      lines.push(`  ${oText!},`);
+      lines.push(oText!);
     } else {
       conflicts++;
       lines.push(
-        conflictBlock(
-          `  ${oText!},`,
-          `  ${tText!},`,
-          labelOurs,
-          labelTheirs,
-          markerSize,
-        ),
+        conflictBlock(oText!, tText!, labelOurs, labelTheirs, markerSize),
       );
     }
     conflicts += emitObjSlotAdditions(
@@ -1213,6 +1538,17 @@ function mergeObjectLiteralDecl(
       markerSize,
     );
   }
+
+  const trailMerged = mergeSimpleText(
+    bObj!.trailingComment,
+    oObj!.trailingComment,
+    tObj!.trailingComment,
+    labelOurs,
+    labelTheirs,
+    markerSize,
+  );
+  conflicts += trailMerged.conflicts;
+  if (trailMerged.text.length > 0) lines.push(`  ${trailMerged.text}`);
 
   const body = lines.length === 0 ? "{}" : `{\n${lines.join("\n")}\n}`;
   return { text: `${prefix.trimStart()}${body}${suffix}`, conflicts };
@@ -1415,7 +1751,27 @@ function emitDeclSlotAdditions(
   for (const k of theirsAdded.get(slot) ?? []) {
     if (emitted.has(k)) continue;
     emitted.add(k);
-    blocks.push(theirs[theirsMap.get(k)!]!.text);
+    const tItem: Ref<DeclItem> = theirs[theirsMap.get(k)!]!;
+    const oIdx = oursMap.get(k);
+    if (oIdx === undefined) {
+      blocks.push(tItem.text);
+    } else {
+      const oItem: Ref<DeclItem> = ours[oIdx!]!;
+      if (oItem.text === tItem.text) {
+        blocks.push(oItem.text);
+      } else {
+        conflicts++;
+        blocks.push(
+          conflictBlock(
+            oItem.text,
+            tItem.text,
+            labelOurs,
+            labelTheirs,
+            markerSize,
+          ),
+        );
+      }
+    }
   }
   return conflicts;
 }
@@ -1685,6 +2041,33 @@ export function mergeFsh(
 
   let merged = sections.join("\n\n");
   if (merged.length > 0 && !merged.endsWith("\n")) merged += "\n";
+
+  // Verify that a 0-conflict semantic merge parses and formats cleanly; if not,
+  // fall back to 3-way line merge rather than returning invalid code with exit 0.
+  if (conflicts === 0) {
+    let valid = true;
+    try {
+      if (options.formatOutput !== false) {
+        format(merged);
+      } else {
+        let checkIds: Ids = { last: 0 };
+        parseWithComments(merged, checkIds);
+      }
+    } catch {
+      valid = false;
+    }
+    if (!valid) {
+      const fallback = mergeLines3Way(
+        base,
+        ours,
+        theirs,
+        labelOurs,
+        labelTheirs,
+        markerSize,
+      );
+      return finalizeResult(fallback.output, fallback.conflicts, options);
+    }
+  }
 
   return finalizeResult(merged, conflicts, options);
 }

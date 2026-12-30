@@ -1,9 +1,12 @@
 // Tests for `fishc merge-driver`: semantic 3-way merging of `.fsh` files.
+import { spawnSync } from "std:child_process";
 import { join } from "std:path";
 import { helpOf } from "../../src/commands.fsh";
 import {
+  installMergeDriver,
   mergeDriverConfigSnippet,
   mergeFsh,
+  mergeLines3Way,
   runMergeDriver,
 } from "../../src/merge_driver.fsh";
 import { read, removed, scratch, write } from "./support.fsh";
@@ -306,4 +309,325 @@ test("helpOf('merge-driver') and config snippet document fishc merge-driver", ()
     snippet.includes("fishc merge-driver %O %A %B"),
     "missing git config driver command",
   );
+});
+
+test("mergeLines3Way preserves inserted lines adjacent to an edit", () => {
+  const base = "line1\nline2\n";
+  const ours = "line1_edited\nline2\n";
+  const theirs = "line1\ninserted_line\nline2\n";
+  const res = mergeLines3Way(base, ours, theirs);
+  assert(res.conflicts === 0, `expected 0 conflicts, got ${res.conflicts}`);
+  assert(
+    res.output === "line1_edited\ninserted_line\nline2\n",
+    `expected both edit and adjacent insert preserved, got:\n${res.output}`,
+  );
+});
+
+test("conflicting additions at different anchor slots produce a conflict instead of dropping ours", () => {
+  // Top-level declarations anchored at different slots: theirs adds `dup` after `a`, ours adds `dup` after `b`.
+  const baseDecl = `export function a(): i64 {
+  return 1;
+}
+
+export function b(): i64 {
+  return 2;
+}
+`;
+  const oursDecl = `export function a(): i64 {
+  return 1;
+}
+
+export function b(): i64 {
+  return 2;
+}
+
+export function dup(): i64 {
+  return 100;
+}
+`;
+  const theirsDecl = `export function a(): i64 {
+  return 1;
+}
+
+export function dup(): i64 {
+  return 200;
+}
+
+export function b(): i64 {
+  return 2;
+}
+`;
+  const declRes = mergeFsh(baseDecl, oursDecl, theirsDecl);
+  assert(
+    declRes.conflicts === 1,
+    `expected 1 conflict for same-name decl added at different slots, got ${declRes.conflicts}\n${declRes.output}`,
+  );
+  assert(
+    declRes.output.includes("return 100;"),
+    `expected ours version preserved in conflict:\n${declRes.output}`,
+  );
+  assert(
+    declRes.output.includes("return 200;"),
+    `expected theirs version preserved in conflict:\n${declRes.output}`,
+  );
+
+  // Object literal keys anchored at different slots: theirs adds `k` after `a`, ours adds `k` after `b`.
+  const baseObj = `export const MAP = {
+  a: 1,
+  b: 2,
+};
+`;
+  const oursObj = `export const MAP = {
+  a: 1,
+  b: 2,
+  k: 10,
+};
+`;
+  const theirsObj = `export const MAP = {
+  a: 1,
+  k: 20,
+  b: 2,
+};
+`;
+  const objRes = mergeFsh(baseObj, oursObj, theirsObj);
+  assert(
+    objRes.conflicts === 1,
+    `expected 1 conflict for same object key added at different slots, got ${objRes.conflicts}\n${objRes.output}`,
+  );
+  assert(
+    objRes.output.includes("k: 10,"),
+    `expected ours key preserved in conflict:\n${objRes.output}`,
+  );
+  assert(
+    objRes.output.includes("k: 20,"),
+    `expected theirs key preserved in conflict:\n${objRes.output}`,
+  );
+});
+
+test("merges namespace + named imports and type default + named imports into valid Fish", () => {
+  // Namespace + named import from same module must emit two separate valid statements.
+  const baseNs = `import { a } from "./m";
+
+export function f(): i64 {
+  return a();
+}
+`;
+  const oursNs = `import * as ns from "./m";
+import { a } from "./m";
+
+export function f(): i64 {
+  return a() + ns.x();
+}
+`;
+  const theirsNs = `import { a, b } from "./m";
+
+export function f(): i64 {
+  return a();
+}
+
+export function g(): i64 {
+  return b();
+}
+`;
+  const nsRes = mergeFsh(baseNs, oursNs, theirsNs);
+  assert(nsRes.conflicts === 0, `expected 0 conflicts, got ${nsRes.conflicts}`);
+  assert(nsRes.formatted, `expected valid formatted output:\n${nsRes.output}`);
+  assert(
+    !nsRes.output.includes("* as ns, {"),
+    `must not emit invalid '* as ns, {' syntax:\n${nsRes.output}`,
+  );
+  assert(
+    nsRes.output.includes(`import * as ns from "./m";`),
+    `missing namespace import:\n${nsRes.output}`,
+  );
+  assert(
+    nsRes.output.includes(`import { a, b } from "./m";`),
+    `missing merged named imports:\n${nsRes.output}`,
+  );
+
+  // `import type Foo` + value named import must preserve `type` on Foo.
+  const baseType = `import type Foo from "./m";
+import { a } from "./m";
+
+export function f(x: Foo): i64 {
+  return a();
+}
+`;
+  const oursType = `import type Foo from "./m";
+import { a, b } from "./m";
+
+export function f(x: Foo): i64 {
+  return a() + b();
+}
+`;
+  const theirsType = `import type Foo from "./m";
+import { a, c } from "./m";
+
+export function f(x: Foo): i64 {
+  return a();
+}
+
+export function g(): i64 {
+  return c();
+}
+`;
+  const typeRes = mergeFsh(baseType, oursType, theirsType);
+  assert(
+    typeRes.conflicts === 0,
+    `expected 0 conflicts, got ${typeRes.conflicts}`,
+  );
+  assert(
+    typeRes.formatted,
+    `expected valid formatted output:\n${typeRes.output}`,
+  );
+  assert(
+    typeRes.output.includes(`import type Foo from "./m";`),
+    `expected type-only default import preserved:\n${typeRes.output}`,
+  );
+  assert(
+    typeRes.output.includes(`import { a, b, c } from "./m";`),
+    `expected named value imports merged:\n${typeRes.output}`,
+  );
+});
+
+test("preserves comments on imports and inside merged object literals", () => {
+  const base = `// Keep this import comment
+import { a } from "./m";
+
+export const CONFIG = {
+  // Host address
+  host: "localhost", // default host
+  port: 8080,
+};
+`;
+  const ours = `// Keep this import comment
+import { a, b } from "./m";
+
+export const CONFIG = {
+  // Host address
+  host: "localhost", // default host
+  port: 8080,
+  // Retry count
+  retries: 3,
+};
+`;
+  const theirs = `// Keep this import comment
+import { a, c } from "./m";
+
+export const CONFIG = {
+  // Host address
+  host: "localhost", // default host
+  port: 9090,
+  timeout: 5000, // ms
+};
+`;
+  const res = mergeFsh(base, ours, theirs);
+  assert(res.conflicts === 0, `expected 0 conflicts, got ${res.conflicts}`);
+  assert(res.formatted, `expected formatted output:\n${res.output}`);
+  assert(
+    res.output.includes("// Keep this import comment"),
+    `missing import comment:\n${res.output}`,
+  );
+  assert(
+    res.output.includes("// Host address"),
+    `missing leading object property comment:\n${res.output}`,
+  );
+  assert(
+    res.output.includes("// default host"),
+    `missing inline object property comment:\n${res.output}`,
+  );
+  assert(
+    res.output.includes("// Retry count"),
+    `missing added property comment:\n${res.output}`,
+  );
+  assert(
+    res.output.includes("// ms"),
+    `missing theirs inline property comment:\n${res.output}`,
+  );
+});
+
+test("conflicting edits to unnamed top-level statements produce conflicts instead of duplicating", () => {
+  // Conflicting edits to the same `test(...)` call.
+  const baseTest = `test("math", () => {
+  assert(1 + 1 === 2, "ok");
+});
+`;
+  const oursTest = `test("math", () => {
+  assert(1 + 1 === 2, "ours");
+});
+`;
+  const theirsTest = `test("math", () => {
+  assert(1 + 1 === 2, "theirs");
+});
+`;
+  const testRes = mergeFsh(baseTest, oursTest, theirsTest);
+  assert(
+    testRes.conflicts > 0,
+    `expected conflict on same test(...) call, got 0:\n${testRes.output}`,
+  );
+  assert(
+    testRes.output.includes("<<<<<<< ours"),
+    `expected conflict markers:\n${testRes.output}`,
+  );
+
+  // Conflicting edits to the same destructuring const.
+  const baseDestr = `const { a } = getOne();
+`;
+  const oursDestr = `const { a } = getTwo();
+`;
+  const theirsDestr = `const { a } = getThree();
+`;
+  const destrRes = mergeFsh(baseDestr, oursDestr, theirsDestr);
+  assert(
+    destrRes.conflicts > 0,
+    `expected conflict on destructuring const, got 0:\n${destrRes.output}`,
+  );
+  assert(
+    destrRes.output.includes("<<<<<<< ours"),
+    `expected conflict markers:\n${destrRes.output}`,
+  );
+});
+
+test("installMergeDriver updates .gitattributes and local git config without clobbering existing entries", () => {
+  const root = scratch("fish-merge-install-");
+  const init = spawnSync("git", ["init"], { cwd: root });
+  assert(init.status === 0, "git init failed");
+  const attrsPath = join(root, ".gitattributes");
+  write(attrsPath, "*.txt text\n");
+
+  const res = installMergeDriver(root);
+  assert(res.ok, `expected installMergeDriver to succeed: ${res.message}`);
+
+  const attrs = read(attrsPath);
+  assert(
+    attrs.includes("*.txt text"),
+    `existing .gitattributes entry was clobbered:\n${attrs}`,
+  );
+  assert(
+    attrs.includes("*.fsh merge=fish"),
+    `missing *.fsh merge=fish in .gitattributes:\n${attrs}`,
+  );
+
+  const driverCfg = spawnSync("git", ["config", "--get", "merge.fish.driver"], {
+    cwd: root,
+  });
+  assert(
+    driverCfg.status === 0,
+    "merge.fish.driver not set in local git config",
+  );
+  const driverVal = new TextDecoder().decode(driverCfg.stdout).trim();
+  assert(
+    driverVal.includes("fishc merge-driver %O %A %B"),
+    `unexpected merge.fish.driver value: ${driverVal}`,
+  );
+
+  // Running installMergeDriver a second time must not duplicate the .gitattributes rule.
+  const res2 = installMergeDriver(root);
+  assert(res2.ok, `second installMergeDriver failed: ${res2.message}`);
+  const attrs2 = read(attrsPath);
+  const count = attrs2
+    .split("\n")
+    .filter((l) => l.trim() === "*.fsh merge=fish").length;
+  assert(count === 1, `expected exactly 1 merge=fish rule, got ${count}`);
+  removed(root);
 });
