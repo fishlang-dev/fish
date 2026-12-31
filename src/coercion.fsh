@@ -5089,8 +5089,18 @@ export class Coercion<C extends Context> {
     written: Type,
   ): Type {
     // A function type or a `Promise<T>` makes the value a stored one, as a declared variable's does.
+    // An empty object literal cast to a dictionary makes an empty dictionary of that type.
     const to = this.ctx.tables().typing.stored(written);
-    if (to !== written || chooses(e.expr)) this.ctx.expect(e.expr, to);
+    const emptyDict =
+      (e.expr.kind === "object" && e.expr.props.length === 0) ||
+      this.ctx.view().dictAs.has(e);
+    const dict = emptyDict
+      ? this.expecting().literalDict(this.typing().unbranded(to))
+      : undefined;
+    if (dict !== undefined) {
+      this.ctx.tables().dictAs.addId(e.id);
+      this.ctx.expect(e.expr, dict);
+    } else if (to !== written || chooses(e.expr)) this.ctx.expect(e.expr, to);
     const base = this.typing().unbranded(to);
     const numbers = isNumeric(base)
       ? [base]

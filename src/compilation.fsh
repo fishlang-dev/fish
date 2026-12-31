@@ -747,6 +747,9 @@ export type Tables = {
   // The Map method calls a dictionary's reads, writes, deletes and key tests became, the only
   // method calls a dictionary takes. A generic body's next instance meets them already made.
   dictCalls: NodeSet<Expr>;
+  // `{} as Dict` casts whose empty object literal became a `new Map()`; a generic body's next
+  // instance meets the `new Map()` already made and still expects its dictionary type.
+  dictAs: NodeSet<Expr>;
   // By pattern id, the member each typed arm of the match a method call on a union of classes became
   // tests for. Made by a generic body's first check, it and the T below name its placeholders,
   // which each instance swaps for what it binds them to.
@@ -1194,6 +1197,7 @@ export function newTables({
       { name: "keys" | "values" | "entries"; object: Expr }
     >(),
     dictCalls: new NodeSet<Expr>(),
+    dictAs: new NodeSet<Expr>(),
     unionArms: new Map<usize, Type>(),
     thisPredicates: new Map<usize, Type>(),
     entryUpdates: new NodeSet<Expr>(),
