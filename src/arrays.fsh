@@ -1003,10 +1003,15 @@ export class Arrays<H extends CodegenHost> {
         this.host.label(),
         everyNarrow !== undefined ? this.host.label() : next,
       ];
+      const returns = this.host.tables.typing.rec(closure).returns;
+      const cond =
+        returns === "boolean"
+          ? gives!
+          : this.host.convert(gives!, returns, "boolean");
       // `every` stops at the first element its callback rejects; the others at one it accepts.
       if (method === "every")
-        this.host.emit(`br i1 ${gives!}, label %${miss}, label %${hit}`);
-      else this.host.emit(`br i1 ${gives!}, label %${hit}, label %${miss}`);
+        this.host.emit(`br i1 ${cond}, label %${miss}, label %${hit}`);
+      else this.host.emit(`br i1 ${cond}, label %${hit}, label %${miss}`);
       if (everyNarrow !== undefined) {
         this.host.startBlock(miss);
         const loadEvery = load(this.host, slot);
