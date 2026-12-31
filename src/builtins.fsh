@@ -929,8 +929,9 @@ export class Builtins<C extends Context> {
     if (wanted !== undefined) {
       const entries = this.entriesOf(wanted, false);
       const expectedList = this.ctx.tables().typing.arrayType(entries);
-      this.ctx.expect(probe, expectedList);
-    } else this.markPairList(probe);
+      this.expectPairList(probe, expectedList);
+    }
+    this.markPairList(probe);
     const t = this.ctx.value(probe);
     const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
     const isMap =
@@ -3687,8 +3688,10 @@ export class Builtins<C extends Context> {
   ): Type {
     if (entries !== undefined) {
       const wanted = this.ctx.tables().typing.arrayType(entries);
-      this.ctx.expect(from, wanted);
-    } else if (!set) this.markPairList(from);
+      if (set) this.ctx.expect(from, wanted);
+      else this.expectPairList(from, wanted);
+    }
+    if (!set) this.markPairList(from);
     const t = this.ctx.value(from);
     if (made !== undefined && entries !== undefined) {
       const wants = this.ctx.tables().typing.arrayType(entries);
@@ -3754,6 +3757,45 @@ export class Builtins<C extends Context> {
     return this.ctx.tables().typing.tupleType([key, value]);
   }
 
+  // Propagates an expected `[K, V][]` type into a pair-list expression, stepping through
+  // chain-preserving array methods so `.map(...)` callbacks receive the element tuple type.
+  /** @throws {CompileError} */
+  private expectPairList(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    wanted: Type,
+  ): void {
+    this.ctx.expect(e, wanted);
+    if (e.kind === "conditional") {
+      this.expectPairList(e.then, wanted);
+      this.expectPairList(e.else, wanted);
+      return;
+    }
+    if (e.kind === "unsafe") {
+      this.expectPairList(e.expr, wanted);
+      return;
+    }
+    if (e.kind === "pipe") {
+      this.expectPairList(e.body, wanted);
+      return;
+    }
+    if (e.kind !== "call" || e.callee.kind !== "member" || e.optional) return;
+    const name = e.callee.name;
+    if (
+      name === "filter" ||
+      name === "slice" ||
+      name === "toReversed" ||
+      name === "toSorted"
+    ) {
+      this.expectPairList(e.callee.object, wanted);
+      return;
+    }
+    if (name === "concat") {
+      this.expectPairList(e.callee.object, wanted);
+      for (const a of e.args) this.expectPairList(a, wanted);
+    }
+  }
+
   // Marks two-element array literals in a pair-list expression so they are typed as [K, V] tuples
   // when `new Map(...)` or `Object.fromEntries(...)` infers key and value types from them.
   private markPairList(this: Mut<this>, e: Ref<Expr>): void {
@@ -3776,6 +3818,14 @@ export class Builtins<C extends Context> {
     }
     if (e.kind === "pipe") {
       this.markPairList(e.body);
+      return;
+    }
+    if (e.kind === "match") {
+      for (const arm of e.arms) {
+        if (arm.body.kind === "block")
+          this.markPairReturns(arm.body.body, true);
+        else this.markPairList(arm.body as Expr);
+      }
       return;
     }
     if (e.kind !== "call" || e.callee.kind !== "member" || e.optional) return;

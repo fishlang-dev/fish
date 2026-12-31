@@ -116,6 +116,59 @@ function main() {
   console.log(o4[k], o4["other-key-name"]);
 }
 
+// case: chained_pair_lists
+// expect: 2 10 20
+// expect: 2 10 20
+// expect: 2 10 20
+// expect: 10 20
+// expect: 10 20
+type Entry = { name: string; val: i64 };
+
+function main() {
+  const xs: Entry[] = [
+    { name: "first-entry-name", val: 0 },
+    { name: "second-entry-name", val: 10 },
+    { name: "third-entry-name", val: 20 },
+  ];
+
+  const mFiltered = new Map(
+    xs.map((x) => [x.name, x.val]).filter((p) => p[1] > 0),
+  );
+  console.log(
+    mFiltered.size,
+    mFiltered.get("second-entry-name"),
+    mFiltered.get("third-entry-name"),
+  );
+
+  const mSliced = new Map<string, i64>(
+    xs.map((x) => [x.name, x.val]).slice(1, 3),
+  );
+  console.log(
+    mSliced.size,
+    mSliced.get("second-entry-name"),
+    mSliced.get("third-entry-name"),
+  );
+
+  const mFlat = new Map<string, i64>(
+    xs.flatMap((x) => (x.val > 0 ? [[x.name, x.val]] : [])),
+  );
+  console.log(
+    mFlat.size,
+    mFlat.get("second-entry-name"),
+    mFlat.get("third-entry-name"),
+  );
+
+  const oFiltered = Object.fromEntries(
+    xs.map((x) => [x.name, x.val]).filter((p) => p[1] > 0),
+  );
+  console.log(oFiltered["second-entry-name"], oFiltered["third-entry-name"]);
+
+  const dFiltered: Record<string, i64> = Object.fromEntries(
+    xs.map((x) => [x.name, x.val]).filter((p) => p[1] > 0),
+  );
+  console.log(dFiltered["second-entry-name"], dFiltered["third-entry-name"]);
+}
+
 // case: array_literals_outside_pair_context_unchanged
 // expect: 3 3
 type Entry = { name: string; val: i64 };

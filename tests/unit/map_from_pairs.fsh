@@ -193,6 +193,76 @@ function main() {
   same(out, "10 20\n10 20\n1 2\n1 1\n", "object_from_entries stdout");
 });
 
+test("chained filter, slice, and flatMap work with Map and Object.fromEntries", () => {
+  const out = runProgram(
+    "chained_pairs",
+    `
+type Entry = { name: string; val: i64 };
+
+function main() {
+  const xs: Entry[] = [
+    { name: "first-heap-entry-key", val: 0 },
+    { name: "second-heap-entry-key", val: 10 },
+    { name: "third-heap-entry-key", val: 20 },
+  ];
+
+  const mFiltered = new Map(
+    xs.map((x) => [x.name, x.val]).filter((p) => p[1] > 0),
+  );
+  console.log(
+    mFiltered.size,
+    mFiltered.get("second-heap-entry-key"),
+    mFiltered.get("third-heap-entry-key"),
+  );
+
+  const mSliced = new Map<string, i64>(
+    xs.map((x) => [x.name, x.val]).slice(1, 3),
+  );
+  console.log(
+    mSliced.size,
+    mSliced.get("second-heap-entry-key"),
+    mSliced.get("third-heap-entry-key"),
+  );
+
+  const mCoerced = new Map<string, f64>(
+    xs.map((x) => [x.name, 1]).filter((p) => p[1] > 0),
+  );
+  console.log(mCoerced.size, mCoerced.get("first-heap-entry-key"));
+
+  const mFlat = new Map<string, i64>(
+    xs.flatMap((x) => (x.val > 0 ? [[x.name, x.val]] : [])),
+  );
+  console.log(
+    mFlat.size,
+    mFlat.get("second-heap-entry-key"),
+    mFlat.get("third-heap-entry-key"),
+  );
+
+  const oFiltered = Object.fromEntries(
+    xs.map((x) => [x.name, x.val]).filter((p) => p[1] > 0),
+  );
+  console.log(
+    oFiltered["second-heap-entry-key"],
+    oFiltered["third-heap-entry-key"],
+  );
+
+  const dFiltered: Record<string, i64> = Object.fromEntries(
+    xs.map((x) => [x.name, x.val]).filter((p) => p[1] > 0),
+  );
+  console.log(
+    dFiltered["second-heap-entry-key"],
+    dFiltered["third-heap-entry-key"],
+  );
+}
+`,
+  );
+  same(
+    out,
+    "2 10 20\n2 10 20\n3 1\n2 10 20\n10 20\n10 20\n",
+    "chained_pairs stdout",
+  );
+});
+
 test("array literals outside pair context keep their existing array typing", () => {
   const out = runProgram(
     "plain_arrays",
