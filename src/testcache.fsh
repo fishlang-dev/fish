@@ -13,8 +13,9 @@ type FileTime = { file: string; ms: f64 };
 // when it failed in simulation mode (stored as a decimal string for full 64-bit precision).
 export type TestKey = { file: string; name: string; seed?: string };
 
-// The package's test cache as stored: file times, and the tests that failed when they last ran.
-type Stored = { times: FileTime[]; failed?: TestKey[] };
+// The package's test cache as stored: file times, the tests that failed when they last ran, and
+// the compiler binary digest from the last completed run.
+type Stored = { times: FileTime[]; failed?: TestKey[]; compiler?: string };
 
 // Parses an unsigned 64-bit decimal simulation seed, or undefined when invalid or out of range.
 export function parseSimSeed(text: string): u64 | undefined {
@@ -67,6 +68,18 @@ export function readFailed(dir: string): TestKey[] {
 export function keepFailed(dir: string, failed: Ref<TestKey[]>) {
   let kept = stored(dir);
   kept.failed = failed.clone();
+  write(dir, kept);
+}
+
+// The compiler binary digest recorded by the last completed test run, or undefined if none.
+export function readCompiler(dir: string): string | undefined {
+  return stored(dir).compiler;
+}
+
+// Records the compiler binary digest used for this package's tests.
+export function keepCompiler(dir: string, compiler: string) {
+  let kept = stored(dir);
+  kept.compiler = compiler;
   write(dir, kept);
 }
 
