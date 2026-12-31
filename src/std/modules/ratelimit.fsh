@@ -125,7 +125,9 @@ export type RedisRateLimitStoreOptions = {
 };
 
 // Atomic server-side token bucket check and spend. KEYS[1] is the bucket key; ARGV[1..3] are
-// limit, windowMs, and now (ms). Returns 0 when allowed or whole seconds (>= 1) to wait.
+// limit, windowMs, and now (ms). Clamps now to the stored timestamp so clock skew cannot move
+// the bucket backward, and avoids writing to Redis when the request is rejected. Returns 0 when
+// allowed or whole seconds (>= 1) to wait.
 const RATE_LIMIT_LUA =
   "local key = KEYS[1]\n" +
   "local limit = tonumber(ARGV[1])\n" +
@@ -140,8 +142,8 @@ const RATE_LIMIT_LUA =
   "if level == nil or at == nil then\n" +
   "  level = full\n" +
   "else\n" +
+  "  if now < at then now = at end\n" +
   "  local elapsed = now - at\n" +
-  "  if elapsed < 0 then elapsed = 0 end\n" +
   "  if elapsed > windowMs then elapsed = windowMs end\n" +
   "  level = level + elapsed * limit\n" +
   "  if level > full then level = full end\n" +
@@ -152,8 +154,6 @@ const RATE_LIMIT_LUA =
   "  redis.call('PEXPIRE', key, windowMs)\n" +
   "  return 0\n" +
   "end\n" +
-  "redis.call('HSET', key, 'level', tostring(level), 'at', tostring(now))\n" +
-  "redis.call('PEXPIRE', key, windowMs)\n" +
   "local ms = math.floor((windowMs - level + limit - 1) / limit)\n" +
   "return math.floor((ms + 999) / 1000)";
 

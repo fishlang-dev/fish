@@ -41,13 +41,15 @@ export interface IdempotencyKeyStore {
 }
 
 // How long a stored response is replayed, in milliseconds; whether a duplicate arriving while the
-// first is still running waits for its response rather than getting 409; the scope a key belongs
-// to, such as the caller's account, so two clients sending the same key never see each other's
-// responses; and where keys are stored, in process memory by default. With no scope every client
-// shares one key space.
+// first is still running waits for its response rather than getting 409; how long a waiting
+// duplicate polls before returning 409 (30 seconds by default); the scope a key belongs to, such
+// as the caller's account, so two clients sending the same key never see each other's responses;
+// and where keys are stored, in process memory by default. With no scope every client shares one
+// key space.
 export type IdempotencyOptions = {
   ttlMs?: i64;
   wait?: boolean;
+  waitTimeoutMs?: i64;
   scope?: (req: Ref<Request>) => string;
   store?: Dyn<IdempotencyKeyStore>;
 };
@@ -330,6 +332,7 @@ const IDEMPOTENCY_RELEASE_LUA =
   "return 0";
 
 type PendingRelease = { key: string; claimed: i64 };
+type PendingReleaseQueue = { lock: Lock<PendingRelease[]> };
 
 // Idempotency keys and responses shared across service instances in Redis under prefix + key
 // ("idem:" by default). Claim, finish, and release each execute as one atomic Lua script via
@@ -341,9 +344,9 @@ export class RedisIdempotencyStore {
   private claimScript: RedisScript;
   private finishScript: RedisScript;
   private releaseScript: RedisScript;
-  private pendingReleases: Lock<PendingRelease[]> = new Lock<PendingRelease[]>(
-    [],
-  );
+  private pendingReleases: shared<PendingReleaseQueue>;
+  private releaseNotify: Notify;
+  private releaserStarted: Atomic<i64> = new Atomic(0);
 
   constructor(client: RedisClient, options: RedisIdempotencyStoreOptions) {
     this.client = client;
@@ -352,10 +355,14 @@ export class RedisIdempotencyStore {
     this.claimScript = defineScript(IDEMPOTENCY_CLAIM_LUA);
     this.finishScript = defineScript(IDEMPOTENCY_FINISH_LUA);
     this.releaseScript = defineScript(IDEMPOTENCY_RELEASE_LUA);
+    this.pendingReleases = shared<PendingReleaseQueue>({
+      lock: new Lock<PendingRelease[]>([]),
+    });
+    this.releaseNotify = new Notify();
   }
 
   private async drainPendingReleases(this: Ref<this>): Promise<void> {
-    const items = this.pendingReleases.update((q): PendingRelease[] => {
+    const items = this.pendingReleases.lock.update((q): PendingRelease[] => {
       if (q.length === 0) return [];
       const out = q.slice(0);
       q.splice(0);
@@ -394,6 +401,43 @@ export class RedisIdempotencyStore {
     now: i64,
     ttlMs: i64,
   ): Promise<IdempotencyClaim | Error> {
+    if (this.releaserStarted.compareExchange(0, 1) === 0) {
+      const client = this.client.clone();
+      const prefix = this.prefix.clone();
+      const source = this.releaseScript.source.clone();
+      const sha = this.releaseScript.sha.clone();
+      const notify = this.releaseNotify.clone();
+      const pending = this.pendingReleases.clone();
+      spawn(async () => {
+        while (true) {
+          await notify.notified();
+          const batch = pending.lock.update((q): PendingRelease[] => {
+            if (q.length === 0) return [];
+            const out = q.slice(0);
+            q.splice(0);
+            return out;
+          });
+          let failed: PendingRelease[] = [];
+          for (const item of batch) {
+            try {
+              await client.evalScriptWithSha(
+                source.clone(),
+                sha.clone(),
+                [prefix + item.key],
+                [String(item.claimed)],
+              );
+            } catch (_e) {
+              failed.push(item.clone());
+            }
+          }
+          if (failed.length > 0) {
+            pending.lock.update((q) => {
+              for (const item of failed) q.push(item.clone());
+            });
+          }
+        }
+      });
+    }
     await this.drainPendingReleases();
     const safeTtl = ttlMs < 1 ? 1 : ttlMs;
     try {
@@ -474,9 +518,10 @@ export class RedisIdempotencyStore {
   }
 
   releaseOnDrop(this: Ref<this>, key: string, claimed: i64): void {
-    this.pendingReleases.update((q) => {
+    this.pendingReleases.lock.update((q) => {
       q.push({ key, claimed });
     });
+    this.releaseNotify.notifyOne();
   }
 }
 
@@ -527,6 +572,7 @@ export function idempotency(
     ttlMs: ttlMs < 1 ? 1 : ttlMs,
   });
   const wait = options.wait ?? false;
+  const waitTimeoutMs = options.waitTimeoutMs ?? 30000;
   const scope = options.scope;
   return async (req, next) => {
     const given = req.headers.get("idempotency-key");
@@ -545,13 +591,19 @@ export function idempotency(
       .update(body)
       .digest("hex");
     let claimed = Date.now();
+    const waitStart = claimed;
     let claim = await state.store.claim(
       key.clone(),
       fingerprint.clone(),
       claimed,
       state.ttlMs,
     );
-    while (wait && !(claim instanceof Error) && claim.state === "busy") {
+    while (
+      wait &&
+      !(claim instanceof Error) &&
+      claim.state === "busy" &&
+      Date.now() - waitStart < waitTimeoutMs
+    ) {
       await sleep(10);
       claimed = Date.now();
       claim = await state.store.claim(

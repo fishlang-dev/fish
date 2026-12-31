@@ -1,8 +1,11 @@
 // expect: rl_shared: a1=200 b1=200 a2=200 b2=429 retry>=1=true other=200 ran=4
+// expect: rl_skew_nowrite: first=0 skew=60 after=30 writes=1
 // expect: rl_outage: allow=200/1 deny=503/0
 // expect: idem_shared: first=201/-/paid-10-#1/v1/c1 replay=201/true/paid-10-#1/v1/c1 mismatch=422 ran=1
 // expect: idem_concurrent: no_wait=200/-/done-1|409|ran=1 wait=200/-/done-1|200/true/done-1|ran=1
+// expect: idem_wait_timeout: first=200 second=409 ran=1
 // expect: idem_5xx_release: first=500 retry=200 ran=2
+// expect: idem_panic_release: panicked=true retry=200/recovered
 // expect: idem_outage: allow=200/1 deny=503/0
 // expect: defaults: rl=200,200,429 idem=201/-,201/true
 // expect: redis_scripts: eval>=4=true hits>=1=true
@@ -24,6 +27,7 @@ type MockState = {
   evalCount: i64;
   evalShaHits: i64;
   evalShaMisses: i64;
+  rlWrites: i64;
 };
 
 function bulk(s: string): string {
@@ -104,24 +108,24 @@ function runScript(
   if (source.includes("HMGET', key, 'level', 'at'")) {
     let limit = parseInt(args[0]) ?? 1;
     let windowMs = parseInt(args[1]) ?? 1;
-    const now = parseInt(args[2]) ?? 0;
+    let now = parseInt(args[2]) ?? 0;
     if (limit < 1) limit = 1;
     if (windowMs < 1) windowMs = 1;
     const full = limit * windowMs;
     const existing = s.buckets.get(key);
     let level = full;
     if (existing !== undefined) {
+      if (now < existing.at) now = existing.at;
       let elapsed = now - existing.at;
-      if (elapsed < 0) elapsed = 0;
       if (elapsed > windowMs) elapsed = windowMs;
       level = existing.level + elapsed * limit;
       if (level > full) level = full;
     }
     if (level >= windowMs) {
       s.buckets.set(key, { level: level - windowMs, at: now });
+      s.rlWrites += 1;
       return respInt(0);
     }
-    s.buckets.set(key, { level, at: now });
     const ms = (windowMs - level + limit - 1) / limit;
     return respInt((ms + 999) / 1000);
   }
@@ -234,6 +238,7 @@ async function startMockRedis(): Promise<{
       evalCount: 0,
       evalShaHits: 0,
       evalShaMisses: 0,
+      rlWrites: 0,
     }),
   });
   const s = state.clone();
@@ -344,6 +349,23 @@ async function main(): Promise<void> throws IoError | TypeError {
     "retry>=1=" + String(r4.retry >= 1),
     "other=" + String(rOther.status),
     "ran=" + String(rlRan.n.load()),
+  );
+
+  // 1b. Clock skew does not regress bucket timestamp, and 429 performs no Redis write.
+  const skewStore = new RedisRateLimitStore(client.clone(), {
+    onError: "deny",
+  });
+  const writesBefore = mock.state.lock.update((s) => s.rlWrites);
+  const sw1 = await skewStore.take("skew-key", 1, 60000, 100000);
+  const sw2 = await skewStore.take("skew-key", 1, 60000, 50000);
+  const sw3 = await skewStore.take("skew-key", 1, 60000, 130000);
+  const writesAfter = mock.state.lock.update((s) => s.rlWrites);
+  console.log(
+    "rl_skew_nowrite:",
+    "first=" + (sw1 instanceof Error ? "err" : String(sw1)),
+    "skew=" + (sw2 instanceof Error ? "err" : String(sw2)),
+    "after=" + (sw3 instanceof Error ? "err" : String(sw3)),
+    "writes=" + String(writesAfter - writesBefore),
   );
 
   // 2. Unreachable Redis for rateLimit: onError "allow" vs "deny".
@@ -528,6 +550,48 @@ async function main(): Promise<void> throws IoError | TypeError {
   }
   console.log("idem_concurrent:", concParts[0], concParts[1]);
 
+  // 4b. wait: true respects waitTimeoutMs and returns 409 when the holder takes too long.
+  const wtRan = shared({ n: new Atomic(0) });
+  let wtA = new Router();
+  wtA.use(
+    idempotency({
+      ttlMs: 60000,
+      wait: true,
+      waitTimeoutMs: 40,
+      store: new RedisIdempotencyStore(client.clone(), { onError: "deny" }),
+    }),
+  );
+  const wtSeenA = wtRan.clone();
+  wtA.post("/slow", async (_req) => {
+    wtSeenA.n.add(1);
+    await sleep(150);
+    return new Response("done");
+  });
+  let wtB = new Router();
+  wtB.use(
+    idempotency({
+      ttlMs: 60000,
+      wait: true,
+      waitTimeoutMs: 40,
+      store: new RedisIdempotencyStore(client.clone(), { onError: "deny" }),
+    }),
+  );
+  wtB.post("/slow", async (_req) => new Response("unexpected"));
+  const sharedWtA = shared({ r: wtA });
+  const wtHandle = sharedWtA.clone();
+  const wtFirst = spawn(
+    async () => await idemPost(wtHandle.r, "/slow", "wait-timeout", "x"),
+  );
+  await sleep(15);
+  const wtSecond = await idemPost(wtB, "/slow", "wait-timeout", "x");
+  const wtOne = await wtFirst;
+  console.log(
+    "idem_wait_timeout:",
+    "first=" + String(wtOne.status),
+    "second=" + String(wtSecond.status),
+    "ran=" + String(wtRan.n.load()),
+  );
+
   // 5. 5xx releases the key on Redis so a retry on instance B executes.
   const errRan = shared({ n: new Atomic(0) });
   let errA = new Router();
@@ -563,6 +627,43 @@ async function main(): Promise<void> throws IoError | TypeError {
     "first=" + String(e1.status),
     "retry=" + String(e2.status),
     "ran=" + String(errRan.n.load()),
+  );
+
+  // 5b. Panicked handler releases its Redis key immediately so another instance can retry.
+  let panicA = new Router();
+  panicA.use(
+    idempotency({
+      ttlMs: 60000,
+      store: new RedisIdempotencyStore(client.clone(), { onError: "deny" }),
+    }),
+  );
+  panicA.post("/boom", async (_req) => {
+    panic("handler crashed");
+  });
+  let panicB = new Router();
+  panicB.use(
+    idempotency({
+      ttlMs: 60000,
+      store: new RedisIdempotencyStore(client.clone(), { onError: "deny" }),
+    }),
+  );
+  panicB.post("/boom", async (_req) => new Response("recovered"));
+  const sharedPanicA = shared({ r: panicA });
+  const pHandle = sharedPanicA.clone();
+  let panicked = false;
+  try {
+    await spawn(
+      async () => await idemPost(pHandle.r, "/boom", "k-panic", "1"),
+    ).join();
+  } catch (_e) {
+    panicked = true;
+  }
+  await sleep(30);
+  const pRetry = await idemPost(panicB, "/boom", "k-panic", "1");
+  console.log(
+    "idem_panic_release:",
+    "panicked=" + String(panicked),
+    "retry=" + String(pRetry.status) + "/" + pRetry.text,
   );
 
   // 6. Unreachable Redis for idempotency: onError "allow" vs "deny".
