@@ -664,7 +664,17 @@ export function ungroup(
   let n: Counted = { next: 0 };
   let rewrites = new Rewrites();
   while (pending.length > 0)
-    placed(ids, rewrites, pending.pop()!, "", "", statements, groups, n, nodeTest);
+    placed(
+      ids,
+      rewrites,
+      pending.pop()!,
+      "",
+      "",
+      statements,
+      groups,
+      n,
+      nodeTest,
+    );
   rebuiltStmts(statements, rewrites);
   return groups;
 }
@@ -1770,6 +1780,8 @@ export type RunOptions = {
   coverage?: Reporter;
   coverageMin?: f64;
   coverageSince?: string;
+  since?: string;
+  sinceOmitted?: usize;
   repeat: usize;
   failed: boolean;
   failOnSkip: boolean;
@@ -2380,8 +2392,7 @@ async function runTestsCore(
           : fails > 0 && fails < per
             ? `: failed ${fails} of ${per} runs`
             : ` (${per} runs)`;
-      const enrichedFirst =
-        fails > 0 ? enrichFailureOutput(first, cwd) : first;
+      const enrichedFirst = fails > 0 ? enrichFailureOutput(first, cwd) : first;
       if (reporting) {
         let ms: f64 = 0;
         for (let k = shown; k < shown + per; k++) ms += took[k] ?? 0;
@@ -2539,7 +2550,12 @@ async function runTestsCore(
             signal === null ? null : `${signal}`,
             exited.limit,
           );
-    if (o.passed && o.skip === undefined && ran.leaks && leftBehind(split.stderr))
+    if (
+      o.passed &&
+      o.skip === undefined &&
+      ran.leaks &&
+      leftBehind(split.stderr)
+    )
       o = leaked(o);
     let final =
       o.passed && o.skip === undefined && ran.expect !== undefined
@@ -2568,10 +2584,16 @@ async function runTestsCore(
     else process.stdout.write(report);
     if (options.reporter === "github")
       writeGithubStepSummary(githubStepSummary(records, elapsed));
-  } else if (options.quiet !== true)
+  } else if (options.quiet !== true) {
+    const omitted = options.sinceOmitted ?? (0 as usize);
+    const sinceNote =
+      options.since !== undefined && omitted > 0
+        ? `, ${omitted} skipped (unchanged since ${options.since!})`
+        : "";
     console.log(
-      `${reported - failed - skipped - flaky - todo} passed, ${failed} failed${flaky > 0 ? `, ${flaky} flaky` : ""}${skipped > 0 ? `, ${skipped} skipped` : ""}${todo > 0 ? `, ${todo} todo` : ""}${unrun > 0 ? `, ${unrun} not run` : ""}${total}`,
+      `${reported - failed - skipped - flaky - todo} passed, ${failed} failed${flaky > 0 ? `, ${flaky} flaky` : ""}${skipped > 0 ? `, ${skipped} skipped` : ""}${sinceNote}${todo > 0 ? `, ${todo} todo` : ""}${unrun > 0 ? `, ${unrun} not run` : ""}${total}`,
     );
+  }
   return failed > 0 || flaky > 0 || (options.failOnSkip && ownSkips > 0)
     ? 1
     : 0;
