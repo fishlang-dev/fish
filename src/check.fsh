@@ -3089,6 +3089,12 @@ class Checker
   misled = false;
   // Whether it found the type of a `let` that has none written, which it read as holding nothing.
   typedLate = false;
+  // Inferred return types seeded for directly self-recursive unannotated instances being re-checked.
+  recursiveReturns = new Map<InstanceId, Type>();
+  // Where the body being checked first hit a direct self-call during return-type discovery.
+  selfRecursed: Span | undefined = undefined;
+  // How many return-type refinement passes the body being checked has run.
+  recursivePasses: usize = 0;
   // The captures a failed check in a closure may be there for, should the closure give them another
   // member: what the next pass is to assume when this one finds no change that explains it.
   suspects: { node: usize; name: string }[] = [];
@@ -8478,6 +8484,12 @@ class Checker
         );
       if (f.async === true)
         throw catalogued("E0113", "check.asyncRecursion", [], at.start, at.end);
+      if (id === this.beingChecked) {
+        const guessed = this.recursiveReturns.get(id);
+        if (guessed !== undefined) return guessed;
+        if (this.selfRecursed === undefined)
+          this.selfRecursed = { start: at.start, end: at.end };
+      }
       throw catalogued(
         "E0104",
         "check.recursiveReturnType",
@@ -8665,6 +8677,13 @@ class Checker
     const outerDemanded = this.demanded;
     const outerMisled = this.misled;
     const outerTypedLate = this.typedLate;
+    const outerSelfRecursed =
+      this.selfRecursed === undefined
+        ? undefined
+        : { start: this.selfRecursed.start, end: this.selfRecursed.end };
+    const outerRecursivePasses = this.recursivePasses;
+    this.selfRecursed = undefined;
+    this.recursivePasses = 0;
     const outerSuspects = this.suspects.splice(0);
     const outerNeeded = [...this.needed];
     const outerDoubted = this.doubted.splice(0);
@@ -8711,6 +8730,7 @@ class Checker
         this.demanded = 0;
         this.misled = false;
         this.typedLate = false;
+        this.selfRecursed = undefined;
         this.suspects = [];
         this.doubted = [];
         this.blamed = { sides: [], message: "", start: 0 };
@@ -8794,10 +8814,13 @@ class Checker
         }
       }
     } finally {
+      this.recursiveReturns.delete(id);
       this.beingChecked = outer;
       this.demanded = outerDemanded;
       this.misled = outerMisled;
       this.typedLate = outerTypedLate;
+      this.selfRecursed = outerSelfRecursed;
+      this.recursivePasses = outerRecursivePasses;
       this.suspects = outerSuspects;
       this.needed.clear();
       for (const side of outerNeeded) this.needed.add(side);
@@ -10569,6 +10592,25 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     return this.cx.returnOf(instanceId, at);
   }
 
+  hasSelfRecursed(): Span | undefined {
+    if (this.state.outer === undefined)
+      return this.cx.selfRecursed === undefined
+        ? undefined
+        : { start: this.cx.selfRecursed.start, end: this.cx.selfRecursed.end };
+    return this.state.selfRecursed === undefined
+      ? undefined
+      : {
+          start: this.state.selfRecursed.start,
+          end: this.state.selfRecursed.end,
+        };
+  }
+
+  isSelfRecursed(): boolean {
+    return this.state.outer === undefined
+      ? this.cx.selfRecursed !== undefined
+      : this.state.selfRecursed !== undefined;
+  }
+
   /** @throws {CompileError} */
   resultOf(this: Mut<this>, instanceId: InstanceId, at: Ref<Span & Id>): Type {
     return this.cx.resultOf(instanceId, at);
@@ -11120,6 +11162,32 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     // Named apart from the body, as the bodies sharing these statements share their edited list.
     this.statements(0, "top", top, true);
     if (!this.state.stopped) this.exprs().finish();
+    const selfRecursed = this.hasSelfRecursed();
+    if (selfRecursed !== undefined) {
+      if (this.state.returnSites.length === 0) {
+        if (top.some((s) => givesValue(s))) {
+          throw catalogued(
+            "E0104",
+            this.state.outer === undefined
+              ? "check.recursiveReturnType"
+              : "check.selfCallReturnType",
+            [this.f().name],
+            selfRecursed.start,
+            selfRecursed.end,
+          );
+        }
+        this.state.inferred = "void";
+      } else {
+        this.control().resolveInferredReturn();
+      }
+      const guessed: Type = this.state.inferred ?? "void";
+      this.cx.recursiveReturns.set(this.state.instanceId, guessed);
+      if (this.state.outer === undefined) {
+        this.cx.demanded++;
+        this.cx.misled = true;
+      }
+      return;
+    }
     // The body's tree stays as written for the pass that takes this one's place.
     if (
       this.state.outer === undefined &&
@@ -11223,6 +11291,28 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.control().resolveInferredReturn();
     const gives =
       this.state.declared ?? this.state.inferred ?? this.neverGives() ?? "void";
+    const seeded = this.cx.recursiveReturns.get(this.state.instanceId);
+    if (seeded !== undefined && gives !== seeded) {
+      if (this.state.outer === undefined) {
+        if (this.cx.recursivePasses >= 4) {
+          const at = this.returnSpan();
+          throw catalogued(
+            "E0104",
+            "check.recursiveReturnType",
+            [this.f().name],
+            at.start,
+            at.end,
+          );
+        }
+        this.cx.recursivePasses++;
+        this.cx.recursiveReturns.set(this.state.instanceId, gives);
+        this.cx.demanded++;
+        this.cx.misled = true;
+        return;
+      }
+      this.cx.recursiveReturns.set(this.state.instanceId, gives);
+      return;
+    }
     if (this.state.declared === undefined) this.givesNarrowed(gives);
     const future = this.state.future;
     if (future !== undefined) {
@@ -11506,6 +11596,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     from: Ref<Standing>,
   ): boolean {
     this.assumesFrom(e);
+    if (this.hasSelfRecursed() !== undefined) {
+      this.goBack(from);
+      return true;
+    }
     if (!this.cx.misled && this.cx.suspects.length === 0) return false;
     if (this.state.gaveNone === undefined && givesValue(s))
       this.state.gaveNone = e.clone();
@@ -12498,14 +12592,28 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       this.scopeList().some((scope) => scope.has(name))
     )
       return undefined;
-    if (this.f().returnType === undefined)
-      throw catalogued(
-        "E0104",
-        "check.selfCallReturnType",
-        [name],
-        e.start,
-        e.end,
-      );
+    if (this.f().returnType === undefined) {
+      if (this.f().async === true || this.f().generator === true)
+        throw catalogued(
+          "E0104",
+          "check.selfCallReturnType",
+          [name],
+          e.start,
+          e.end,
+        );
+      const guessed = this.cx.recursiveReturns.get(this.state.instanceId);
+      if (guessed === undefined) {
+        if (this.state.selfRecursed === undefined)
+          this.state.selfRecursed = { start: e.start, end: e.end };
+        throw catalogued(
+          "E0104",
+          "check.selfCallReturnType",
+          [name],
+          e.start,
+          e.end,
+        );
+      }
+    }
     const required = this.f().params.filter(
       (p) => !p.optional && !p.rest,
     ).length;
@@ -12534,8 +12642,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.selfChanged(e.callee);
     const id = this.instance().id;
     this.calls().set(e, id);
-    const written = cloneTypeNode(this.f().returnType!);
-    const declared = this.cx.resolver().resolveType(written);
+    const declared =
+      this.f().returnType !== undefined
+        ? this.cx.resolver().resolveType(cloneTypeNode(this.f().returnType!))
+        : this.cx.recursiveReturns.get(this.state.instanceId)!;
     if (this.f().async === true)
       return { type: this.boxedSelf(e, name, declared), what: `'${name}'` };
     const errorType = this.state.errorType;
@@ -13304,9 +13414,43 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       this.cx.unrunClosures = true;
     }
     const outerSight = this.cx.resolver().enterSight(this.state.sight);
+    let innerPasses: usize = 0;
     try {
-      this.cx.checkInstance(innerId, this.state, this.st, this.exprsState);
+      for (;;) {
+        this.cx.checkInstance(innerId, this.state, this.st, this.exprsState);
+        if (this.cx.done.has(innerId)) break;
+        innerPasses++;
+        if (innerPasses > 4) {
+          const innerBody = bodyOf(
+            this.cx.tables.arenas,
+            this.cx.tables.arenas.instanceOf(innerId),
+          );
+          throw catalogued(
+            "E0104",
+            "check.selfCallReturnType",
+            [innerBody.name],
+            innerBody.start,
+            innerBody.end,
+          );
+        }
+        const innerTree = bodyOf(
+          this.cx.tables.arenas,
+          this.cx.tables.arenas.instanceOf(innerId),
+        ).tree;
+        this.cx.forget(innerId);
+        this.cx.closures.push(innerId);
+        {
+          let inst = this.cx.tables.arenas.instanceMut(innerId);
+          inst.captures = new Map<LocalId, LocalId | "this">();
+          inst.captureUses = new Map<LocalId, Expr>();
+          inst.changed = new Set<LocalId>();
+          inst.moved = new Set<LocalId>();
+          inst.inner = undefined;
+        }
+        this.cx.tables.rewrites.startOver(innerTree);
+      }
     } finally {
+      this.cx.recursiveReturns.delete(innerId);
       this.cx.resolverState.sight = outerSight;
     }
     // Copies of the locals, which are only read here.

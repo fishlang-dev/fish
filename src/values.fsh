@@ -3904,18 +3904,49 @@ export class Expressions<C extends Context> implements Union<C> {
       this.ctx.exprsState.owning.add(e.then.id);
     if (e.else.kind === "arrow" && absent(e.then))
       this.ctx.exprsState.owning.add(e.else.id);
-    const thenVal = this.expecting().valueAssuming(
-      proven.yes.clone(),
-      e.then,
-      false,
-    );
-    let then = this.assumedOther(proven.yes, e.then, thenVal, wanted);
-    const otherwiseVal = this.expecting().valueAssuming(
-      proven.no.clone(),
-      e.else,
-      false,
-    );
-    let otherwise = this.assumedOther(proven.no, e.else, otherwiseVal, wanted);
+    let thenErr: CompileError | undefined = undefined;
+    let then: Type = "never";
+    try {
+      const thenVal = this.expecting().valueAssuming(
+        proven.yes.clone(),
+        e.then,
+        false,
+      );
+      then = this.assumedOther(proven.yes, e.then, thenVal, wanted);
+    } catch (err) {
+      if (
+        err instanceof CompileError &&
+        err.code === "E0104" &&
+        this.ctx.isSelfRecursed()
+      ) {
+        thenErr = err;
+      } else {
+        throw err;
+      }
+    }
+    let otherwiseErr: CompileError | undefined = undefined;
+    let otherwise: Type = "never";
+    try {
+      const otherwiseVal = this.expecting().valueAssuming(
+        proven.no.clone(),
+        e.else,
+        false,
+      );
+      otherwise = this.assumedOther(proven.no, e.else, otherwiseVal, wanted);
+    } catch (err) {
+      if (
+        err instanceof CompileError &&
+        err.code === "E0104" &&
+        this.ctx.isSelfRecursed()
+      ) {
+        otherwiseErr = err;
+      } else {
+        throw err;
+      }
+    }
+    if (thenErr !== undefined && otherwiseErr !== undefined) throw thenErr;
+    if (thenErr !== undefined) return otherwise;
+    if (otherwiseErr !== undefined) return then;
     [then, otherwise] = this.operations().sameNumbers(
       e.then,
       then,
