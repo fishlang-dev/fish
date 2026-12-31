@@ -22,7 +22,6 @@ import {
   type ObjectType,
   type Type,
   type Typing,
-  type UnionType,
 } from "./typing.fsh";
 
 // Where values live, and what handing one over does to the place it is read from. The move check
@@ -1713,18 +1712,34 @@ export class Places<I extends Instance> {
           keyRec.members.length >= 2 &&
           keyRec.members.every((m) => this.typing.kindOf(m) === "literal")
         ) {
-          const mr = this.typing.rec(keyRec.members[0]! as LiteralType);
-          const v = mr.value;
-          const name =
-            typeof v === "string"
-              ? v
-              : typeof v === "bigint"
-                ? v.toString()
-                : v
-                  ? "true"
-                  : "false";
-          const field = this.typing.field(held as ObjectType | ClassType, name);
-          if (field !== undefined) return field.type;
+          let common: Type | undefined = undefined;
+          let same = true;
+          for (const m of keyRec.members) {
+            const mr = this.typing.rec(m as LiteralType);
+            const v = mr.value;
+            const name =
+              typeof v === "string"
+                ? v
+                : typeof v === "bigint"
+                  ? v.toString()
+                  : v
+                    ? "true"
+                    : "false";
+            const field = this.typing.field(
+              held as ObjectType | ClassType,
+              name,
+            );
+            if (field === undefined) {
+              same = false;
+              break;
+            }
+            if (common === undefined) common = field.type;
+            else if (field.type !== common) {
+              same = false;
+              break;
+            }
+          }
+          if (same && common !== undefined) return common;
         }
       }
     }
