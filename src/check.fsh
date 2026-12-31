@@ -7401,6 +7401,18 @@ class Checker
         const [k, t] = narrowedFields.shift()!;
         instance.narrowedFields?.setValueById(k, t);
       }
+      let everyNarrows: [usize, Type][] = [];
+      if (instance.everyNarrows !== undefined) {
+        for (const k of instance.everyNarrows.ids())
+          everyNarrows.push([
+            k,
+            this.tables.typing.lower(instance.everyNarrows.getById(k)!),
+          ]);
+      }
+      while (everyNarrows.length > 0) {
+        const [k, t] = everyNarrows.shift()!;
+        instance.everyNarrows?.setValueById(k, t);
+      }
       let predicates: [usize, Narrowing][] = [];
       if (instance.predicates !== undefined) {
         for (const k of instance.predicates.ids()) {
@@ -9334,6 +9346,7 @@ class Checker
     instance.optionalCallables = undefined;
     instance.refinedAs = undefined;
     instance.keptBy = undefined;
+    instance.everyNarrows = undefined;
     instance.jsonArgs = undefined;
     instance.getterChanges = undefined;
     instance.jsEmptyTests = undefined;
@@ -12076,6 +12089,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     for (const [n, t] of target.bindings) scope.set(n, t);
     const type = this.cx.resolver().resolveIn(scope, written);
     return { index, type, asserts };
+  }
+
+  everyNarrow(
+    this: Mut<this>,
+    call: Ref<Extract<Expr, { kind: "call" }>>,
+  ): Type | undefined {
+    return this.held().everyNarrows?.get(call);
   }
 
   // An arrow's `x is T` is a boolean naming one of its parameters, as a function's is; what the

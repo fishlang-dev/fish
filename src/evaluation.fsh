@@ -586,6 +586,16 @@ export class Evaluation<H extends CodegenHost> {
             );
             [held, type] = [through, this.host.referent(type)];
           }
+          const get9 = this.host.typeAt(e)!;
+          if (
+            this.host.kindOf(type) === "array" &&
+            this.host.kindOf(get9) === "array"
+          )
+            return this.arrays().narrowedArray(
+              held,
+              type as ArrayType,
+              get9 as ArrayType,
+            );
           const union = this.host.recOf(type);
           if (union?.kind === "union")
             held = this.host.convert(
@@ -593,7 +603,6 @@ export class Evaluation<H extends CodegenHost> {
               type,
               union.members.find((t) => this.host.tables.typing.isPlainJs(t))!,
             );
-          const get9 = this.host.typeAt(e)!;
           return this.jsValues().jsRead(held, get9);
         }
         // Where a check narrowed the variable, its value comes out of the union.

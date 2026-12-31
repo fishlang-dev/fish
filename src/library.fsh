@@ -10,6 +10,7 @@ import {
   type Stmt,
   type TypeNode,
 } from "./parser.fsh";
+import { forEachChild, type AnyNode } from "./walk.fsh";
 import { made } from "./match.fsh";
 import { category, literalValue } from "./narrow.fsh";
 import { fields } from "./resolve.fsh";
@@ -109,7 +110,7 @@ import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 import { Coercion } from "./coercion.fsh";
 import { lookedAt, testsDyns } from "./unions.fsh";
-import type { Arenas, InstanceId, Narrowing } from "./arenas.fsh";
+import type { Arenas, Instance, InstanceId, Narrowing } from "./arenas.fsh";
 
 // What each explicit panic says before its message.
 export const PANICS: Record<string, string> = {
@@ -1332,12 +1333,16 @@ export class Library<C extends Context> {
         callback.end,
       );
     }
-    // A callback's `x is S` keeps only S's elements, as TypeScript's `filter<S>` and `find<S>` do.
-    // Arrays are invariant, so where the narrowed result wouldn't fit what is expected of it, as a
-    // wider declared return type, the element type is kept whole.
+    // A callback's `x is S` (explicit or inferred) keeps only S's elements, as TypeScript's
+    // `filter<S>`, `find<S>`, `findLast<S>`, and `every<S>` do. Arrays are invariant, so where the
+    // narrowed result wouldn't fit what is expected of it, as a wider declared return type, the
+    // element type is kept whole.
     const element0 = this.typing().rec(array).element;
     let kept =
-      name === "filter" || name === "find" || name === "findLast"
+      name === "filter" ||
+      name === "find" ||
+      name === "findLast" ||
+      name === "every"
         ? this.keptBy(
             called as ClosureType,
             element0,
@@ -1345,11 +1350,11 @@ export class Library<C extends Context> {
               start: callback.start,
               end: callback.end,
             },
-            name === "filter",
+            true,
           )
         : element0;
     const expected = this.ctx.exprsState.wanted.get(e);
-    if (kept !== element0 && expected !== undefined) {
+    if (name !== "every" && kept !== element0 && expected !== undefined) {
       const narrow =
         name === "filter"
           ? this.ctx.tables().typing.arrayType(kept)
@@ -1365,6 +1370,13 @@ export class Library<C extends Context> {
         kept = element0;
     }
     if (kept !== element0) {
+      if (name === "every") {
+        const narrowArray = this.ctx.tables().typing.arrayType(kept);
+        let instance = this.ctx.instance();
+        if (instance.everyNarrows === undefined)
+          instance.everyNarrows = new NodeMap<Expr, Type>();
+        instance.everyNarrows?.setId(e.id, narrowArray);
+      }
       const parts = this.ctx.tables().typing.toldApart(element0, kept);
       if (parts !== undefined) {
         const narrowing: Narrowing = {
@@ -1492,8 +1504,9 @@ export class Library<C extends Context> {
     };
   }
 
-  // Infers a narrowed element type from a predicate arrow without an explicit `x is T`, when it
-  // takes one parameter and its single-expression body narrows that parameter (such as `x !== null`).
+  // Infers a narrowed element type from a callback without an explicit `x is T`, when its body is
+  // a single return expression (arrow expression or single-return block) that narrows its first
+  // parameter without mutating or reassigning it.
   private inferredPredicate(
     this: Mut<this>,
     innerId: InstanceId,
@@ -1506,14 +1519,26 @@ export class Library<C extends Context> {
     const arenas: Ref<Arenas> = this.ctx.view().arenas;
     const inner = arenas.instanceOf(innerId);
     const body = arenas.bodyOf(inner.body);
-    if (body.returnType !== undefined || body.params.length !== 1)
+    if (body.returnType !== undefined || body.params.length === 0)
       return element;
     const pattern: Ref<Pattern> = body.params[0]!.pattern;
     if (pattern.kind !== "ident") return element;
     const first = pattern.name;
-    if (body.closure?.value === undefined) return element;
-    const test = cloneExpr(body.closure!.value!);
-    const kept = this.inferredMembers(test, first, members, true);
+    let test: Expr | undefined =
+      body.closure?.value !== undefined
+        ? cloneExpr(body.closure!.value!)
+        : undefined;
+    if (test === undefined) {
+      const tree = arenas.treeOf(body.tree);
+      if (tree.length === 1) {
+        const stmt: Ref<Stmt> = tree[0]!;
+        if (stmt.kind === "return" && stmt.value !== undefined)
+          test = cloneExpr(stmt.value!);
+      }
+    }
+    if (test === undefined) return element;
+    if (this.mutatesParam(test, first)) return element;
+    const kept = this.inferredMembers(test, first, members, true, inner);
     if (
       kept === undefined ||
       kept.length === 0 ||
@@ -1529,24 +1554,120 @@ export class Library<C extends Context> {
     return narrowed;
   }
 
+  private mutatesParam(this: Ref<this>, e: Ref<Expr>, param: string): boolean {
+    return this.visitMutatesParam({ of: "expr", node: e }, param);
+  }
+
+  private targetsParam(this: Ref<this>, target: Ref<Expr>, param: string): boolean {
+    if (target.kind === "ident") return target.name === param;
+    if (target.kind === "member" || target.kind === "index")
+      return this.targetsParam(target.object, param);
+    if (target.kind === "nonNull" || target.kind === "as")
+      return this.targetsParam(target.expr, param);
+    return false;
+  }
+
+  private visitMutatesParam(
+    this: Ref<this>,
+    node: AnyNode,
+    param: string,
+  ): boolean {
+    if (node.of === "expr") {
+      const x: Ref<Expr> = node.node;
+      if (x.kind === "assign" && this.targetsParam(x.target, param))
+        return true;
+      if (x.kind === "update" && this.targetsParam(x.operand, param))
+        return true;
+      if (
+        (x.kind === "arrow" || x.kind === "function") &&
+        x.params.some(
+          (p) => p.pattern.kind === "ident" && p.pattern.name === param,
+        )
+      )
+        return false;
+    }
+    let mutated = false;
+    forEachChild(node, (child) => {
+      if (!mutated && this.visitMutatesParam(child, param)) mutated = true;
+    });
+    return mutated;
+  }
+
   private inferredMembers(
     this: Ref<this>,
     e: Ref<Expr>,
     param: string,
     members: Ref<Type[]>,
     positive: boolean,
+    inner: Ref<Instance>,
   ): Type[] | undefined {
     const isNullish = (x: Ref<Expr>): boolean =>
-      x.kind === "null" || (x.kind === "ident" && x.name === "undefined");
+      x.kind === "null" ||
+      (x.kind === "ident" &&
+        x.name === "undefined" &&
+        inner.locals.get(x) === undefined);
     const isParam = (x: Ref<Expr>): boolean =>
       x.kind === "ident" && x.name === param;
+    const narrowField = (
+      discName: string,
+      discOpt: boolean,
+      lit: string | bigint | boolean,
+      wantEq: boolean,
+    ): Type[] | undefined => {
+      const kept = members.filter((m) => {
+        if (m === "null") return !wantEq;
+        const held = this.typing().unfold(m);
+        const f =
+          typeof held === "string"
+            ? undefined
+            : this.typing()
+                .fieldsOf(held)
+                .find((x) => x.name === discName);
+        if (f === undefined) return discOpt ? !wantEq : !wantEq;
+        const r = recOf(this.typing(), f.type);
+        if (r?.kind === "literal") {
+          const same = r.value === lit;
+          return wantEq ? same : !same;
+        }
+        if (
+          r?.kind === "union" &&
+          r.members.every((k) => recOf(this.typing(), k)?.kind === "literal")
+        ) {
+          const hasLit = r.members.some((k) => {
+            const kr = recOf(this.typing(), k);
+            return kr?.kind === "literal" && kr.value === lit;
+          });
+          return wantEq ? hasLit : true;
+        }
+        return true;
+      });
+      return kept.length < members.length ? kept : undefined;
+    };
     if (isParam(e)) {
       if (!positive) return undefined;
       const kept = members.filter((m) => m !== "null");
       return kept.length < members.length ? kept : undefined;
     }
     if (e.kind === "unary" && e.op === "!")
-      return this.inferredMembers(e.operand, param, members, !positive);
+      return this.inferredMembers(e.operand, param, members, !positive, inner);
+    if (e.kind === "member" && isParam(e.object)) {
+      const t = inner.types.get(e);
+      const isBool = (x: Type): boolean => {
+        if (x === "boolean") return true;
+        const r = recOf(this.typing(), x);
+        if (r?.kind === "literal") return typeof r.value === "boolean";
+        if (r?.kind === "union")
+          return r.members.every((m) => {
+            if (m === "boolean") return true;
+            const mr = recOf(this.typing(), m);
+            return mr?.kind === "literal" && typeof mr.value === "boolean";
+          });
+        return false;
+      };
+      if (t !== undefined && isBool(t))
+        return narrowField(e.name, e.optional, true, positive);
+      return undefined;
+    }
     if (e.kind === "call" && e.args.length === 1 && isParam(e.args[0]!)) {
       if (e.callee.kind === "ident" && e.callee.name === "Boolean") {
         if (!positive) return undefined;
@@ -1567,8 +1688,20 @@ export class Library<C extends Context> {
     if (e.kind !== "binary") return undefined;
     if (e.op === "&&" || e.op === "||") {
       const intersect = (e.op === "&&") === positive;
-      const left = this.inferredMembers(e.left, param, members, positive);
-      const right = this.inferredMembers(e.right, param, members, positive);
+      const left = this.inferredMembers(
+        e.left,
+        param,
+        members,
+        positive,
+        inner,
+      );
+      const right = this.inferredMembers(
+        e.right,
+        param,
+        members,
+        positive,
+        inner,
+      );
       if (intersect) {
         if (left === undefined) return right;
         if (right === undefined) return left;
@@ -1576,6 +1709,15 @@ export class Library<C extends Context> {
       }
       if (left === undefined || right === undefined) return undefined;
       return members.filter((m) => left.includes(m) || right.includes(m));
+    }
+    if (e.op === "instanceof" && isParam(e.left)) {
+      const target = inner.types.get(e.right);
+      if (target === undefined) return undefined;
+      const kept = members.filter((m) => {
+        const sub = this.typing().isSubclass(this.typing().unfold(m), target);
+        return positive ? sub : !sub;
+      });
+      return kept.length < members.length ? kept : undefined;
     }
     const eq = e.op === "===" || e.op === "==";
     const neq = e.op === "!==" || e.op === "!=";
@@ -1600,34 +1742,36 @@ export class Library<C extends Context> {
         return wantEq ? cat === kind : cat !== kind;
       });
     let discName: string | undefined = undefined;
+    let discOpt = false;
     let lit: string | bigint | boolean | undefined = undefined;
-    if (
-      e.left.kind === "member" &&
-      !e.left.optional &&
-      isParam(e.left.object)
-    ) {
+    if (e.left.kind === "member" && isParam(e.left.object)) {
       discName = e.left.name;
+      discOpt = e.left.optional;
       lit = literalValue(e.right);
-    } else if (
-      e.right.kind === "member" &&
-      !e.right.optional &&
-      isParam(e.right.object)
-    ) {
+    } else if (e.right.kind === "member" && isParam(e.right.object)) {
       discName = e.right.name;
+      discOpt = e.right.optional;
       lit = literalValue(e.left);
     }
-    if (discName !== undefined && lit !== undefined) {
+    if (discName !== undefined && lit !== undefined)
+      return narrowField(discName, discOpt, lit, wantEq);
+    const paramLit = isParam(e.left)
+      ? literalValue(e.right)
+      : isParam(e.right)
+        ? literalValue(e.left)
+        : undefined;
+    if (paramLit !== undefined) {
       const kept = members.filter((m) => {
         const mr = recOf(this.typing(), m);
-        const f =
-          mr !== undefined
-            ? mr.fields.find((x) => x.name === discName)
-            : undefined;
-        if (f === undefined) return !wantEq;
-        const r = recOf(this.typing(), f.type);
-        if (r?.kind !== "literal") return true;
-        const same = r.value === lit;
-        return wantEq ? same : !same;
+        if (mr?.kind === "literal") {
+          const same = mr.value === paramLit;
+          return wantEq ? same : !same;
+        }
+        if (!wantEq) return true;
+        const cat = category(this.typing(), m);
+        if (typeof paramLit === "string") return cat === "string";
+        if (typeof paramLit === "boolean") return cat === "boolean";
+        return cat === "number";
       });
       return kept.length < members.length ? kept : undefined;
     }

@@ -219,6 +219,11 @@ export interface GuardHost {
     this: Mut<this>,
     call: Ref<Extract<Expr, { kind: "call" }>>,
   ): { index: usize; type: Type | undefined; asserts: boolean } | undefined;
+  // The narrowed array type an `every` call proves for its receiver when it returns true.
+  everyNarrow(
+    this: Mut<this>,
+    call: Ref<Extract<Expr, { kind: "call" }>>,
+  ): Type | undefined;
   // Whether code under `side`, an answer of a predicate that leaves nothing of a type argument,
   // needs the value to be what the answer says, as `sideOf` names it.
   needsAnswer(this: Mut<this>, side: string): boolean;
@@ -297,6 +302,24 @@ export function guard<H extends GuardHost>(
     const about = placeOf(facts.yes);
     if (about !== undefined) facts.yes.set(toldKey(about, e.id), "void");
     return proved.asserts ? { yes: facts.yes, no: new Map() } : facts;
+  }
+  // `xs.every(cb)` with an explicit or inferred element predicate narrows `xs` to the narrowed
+  // array type when true, and proves nothing when false.
+  if (
+    e.kind === "call" &&
+    e.callee.kind === "member" &&
+    e.callee.name === "every" &&
+    !e.callee.optional
+  ) {
+    const narrowed = host.everyNarrow(e);
+    if (narrowed !== undefined && e.callee.object.kind === "ident") {
+      const localId = host.localRead(e.callee.object);
+      if (localId !== undefined && host.narrowableId(localId))
+        return {
+          yes: new Map([[bindingKey(localId), narrowed]]),
+          no: new Map(),
+        };
+    }
   }
   // `pet.isFish()` on a union of classes whose methods say `this is Fish` is a match on pet, and
   // narrows it as `isFish(pet)` would.
@@ -2185,6 +2208,20 @@ export function meet(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
       if (other !== undefined) out.set(key, t);
       continue;
     }
+    const tArr = typing.recOf(t);
+    const oArr = typing.recOf(other);
+    if (tArr?.kind === "array" && oArr?.kind === "array") {
+      const theirElems = new TypeSet<Type>(membersOf(typing, oArr.element));
+      const keptElems = membersOf(typing, tArr.element).filter((m) =>
+        theirElems.has(m),
+      );
+      if (keptElems.length === 0) out.set(key, "never");
+      else {
+        const elem = typing.unionType(keptElems);
+        out.set(key, typing.arrayType(elem));
+      }
+      continue;
+    }
     const theirs = new TypeSet<Type>(membersOf(typing, other));
     const none: Type = key.endsWith(".%") ? "void" : "never";
     if (typing.kindOf(t) === "union" && !key.endsWith(".%")) {
@@ -2500,6 +2537,13 @@ export function either(
       if (empty && (tr.mutable || or.mutable)) continue;
       out.set(local, empty ? typing.unionType([both, "null"]) : both);
     } else {
+      const tArr = typing.recOf(t);
+      const oArr = typing.recOf(other);
+      if (tArr?.kind === "array" && oArr?.kind === "array") {
+        const elem = joined(typing, tArr.element, oArr.element);
+        out.set(local, typing.arrayType(elem));
+        continue;
+      }
       const ref = heldRef(typing, t) ?? heldRef(typing, other);
       if (ref !== undefined && typing.rec(ref).mutable) continue;
       if (local.endsWith(".%") && (t === "void" || other === "void"))

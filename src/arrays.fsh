@@ -582,7 +582,7 @@ export class Arrays<H extends CodegenHost> {
     if (lost.length === 0) return;
     // `find` keeps what the predicate names, or null.
     const named =
-      method === "filter"
+      method === "filter" || method === "every"
         ? kept
         : this.host.tables.typing.unionType(keeps.filter((m) => m !== "null"));
     // A brand beside literals of its base may hold one of them, told by its value.
@@ -672,6 +672,76 @@ export class Arrays<H extends CodegenHost> {
     const made = this.host.convert(copied, element, kept);
     this.transfers().freeBlocks(copied, element, kept);
     return made;
+  }
+
+  // Copies an array whose elements are all known (via `every`) to belong to a narrower element
+  // type into a fresh array of that narrower type.
+  narrowedArray(
+    this: Mut<this>,
+    held: string,
+    fromArray: ArrayType,
+    toArray: ArrayType,
+  ): string {
+    const fromElem = this.host.tables.typing.rec(fromArray).element;
+    const toElem = this.host.tables.typing.rec(toArray).element;
+    const fromHalf = this.isHalf(fromArray);
+    const toHalf = this.isHalf(toArray);
+    const fromT = this.storageType(fromArray);
+    const src = this.host.alloca(ARRAY);
+    this.host.emit(`store ${ARRAY} ${held}, ptr ${src}`);
+    this.host.scopes.push({ transient: false, behind: NEWEST, held: [] });
+    const out = this.host.alloca(ARRAY);
+    this.transfers().own(out, toArray);
+    this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${out}`);
+    const [lengthAt, dataAt, length, data, index] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.alloca("i64"),
+    ];
+    this.host.emit(
+      `${lengthAt} = getelementptr ${ARRAY}, ptr ${src}, i32 0, i32 1`,
+    );
+    this.host.emit(
+      `${dataAt} = getelementptr ${ARRAY}, ptr ${src}, i32 0, i32 0`,
+    );
+    this.host.emit(`${length} = load i64, ptr ${lengthAt}`);
+    this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
+    this.host.emit(`store i64 0, ptr ${index}`);
+    const [head, body, next, done] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(head);
+    const [k, more] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${k} = load i64, ptr ${index}`);
+    this.host.emit(`${more} = icmp slt i64 ${k}, ${length}`);
+    this.host.emit(`br i1 ${more}, label %${body}, label %${done}`);
+    this.host.startBlock(body);
+    const slot = this.host.temp();
+    this.host.emit(`${slot} = getelementptr ${fromT}, ptr ${data}, i64 ${k}`);
+    let loaded: string;
+    if (fromHalf) loaded = this.loadHalf(slot);
+    else {
+      loaded = this.host.temp();
+      this.host.emit(`${loaded} = load ${fromT}, ptr ${slot}`);
+    }
+    const made = this.keptAs(loaded, fromElem, toElem);
+    this.appended(out, toElem, made, toHalf);
+    this.host.emit(`br label %${next}`);
+    this.host.startBlock(next);
+    const after = this.host.temp();
+    this.host.emit(`${after} = add i64 ${k}, 1`);
+    this.host.emit(`store i64 ${after}, ptr ${index}`);
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(done);
+    const res = this.futures().unstash(out, toArray);
+    this.host.scopes.pop();
+    return res;
   }
 
   // `map`, `filter`, `find`, `some`, `every` and `reduce`: a loop calling the callback with each
@@ -927,11 +997,25 @@ export class Arrays<H extends CodegenHost> {
       const line8 = `store ${this.host.llvm(result)} ${kept}, ptr ${out}`;
       this.host.emit(line8);
     } else {
-      const [hit, miss] = [this.host.label(), next];
+      const everyNarrow =
+        method === "every" ? this.host.cur().everyNarrows?.get(e) : undefined;
+      const [hit, miss] = [
+        this.host.label(),
+        everyNarrow !== undefined ? this.host.label() : next,
+      ];
       // `every` stops at the first element its callback rejects; the others at one it accepts.
       if (method === "every")
         this.host.emit(`br i1 ${gives!}, label %${miss}, label %${hit}`);
       else this.host.emit(`br i1 ${gives!}, label %${hit}, label %${miss}`);
+      if (everyNarrow !== undefined) {
+        this.host.startBlock(miss);
+        const loadEvery = load(this.host, slot);
+        const keptEvery = this.host.tables.typing.rec(
+          everyNarrow as ArrayType,
+        ).element;
+        this.keptCheck(e, written, loadEvery, element, keptEvery);
+        this.host.emit(`br label %${next}`);
+      }
       this.host.startBlock(hit);
       if (method === "filter") {
         const load3 = load(this.host, slot);

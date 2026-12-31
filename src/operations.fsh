@@ -543,6 +543,17 @@ export class Operations<C extends Context> {
     const js = this.typing().jsRead(type, read);
     if (js === "one") this.ctx.copiesOut().addId(e.id);
     if (js === "several") return this.coercion().stillJs(type);
+    // An array narrowed by `every` to a narrower element type is materialized as a new array of
+    // those elements on each read, since its stored layout keeps the wider element type.
+    if (read !== undefined) {
+      const heldRec = recOf(this.typing(), held);
+      const readRec = recOf(this.typing(), read);
+      if (heldRec?.kind === "array" && readRec?.kind === "array") {
+        const heldElem = this.ctx.tables().typing.lower(heldRec.element);
+        const readElem = this.ctx.tables().typing.lower(readRec.element);
+        if (heldElem !== readElem) this.ctx.copiesOut().addId(e.id);
+      }
+    }
     return read !== undefined ? read : type;
   }
 
