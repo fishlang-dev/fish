@@ -8706,6 +8706,7 @@ export class Typing {
     if (t === "string") return true;
     if (typeof t === "string") return false;
     const r = this.recRef(t);
+    if (r.kind === "brand") return this.hasBuiltinLength(r.base);
     if (r.kind === "pattern") return true;
     if (r.kind === "literal")
       return typeof r.value === "string" && r.owner === undefined;

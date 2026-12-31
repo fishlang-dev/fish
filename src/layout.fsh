@@ -2969,16 +2969,22 @@ export class Conversions<H extends Slots> {
 
   // The `usize` length of a string, array, typed array, fixed array, or tuple.
   private builtinLength(this: Mut<this>, v: string, from: Type): string {
-    const fk = this.kindOf(from);
-    if (from === "string" || fk === "pattern") return this.host.units(v);
+    let plain = from;
+    while (typeof plain !== "string") {
+      const r = this.host.tables.typing.rec(plain);
+      if (r.kind !== "brand") break;
+      plain = r.base;
+    }
+    const fk = this.kindOf(plain);
+    if (plain === "string" || fk === "pattern") return this.host.units(v);
     if (fk === "array") {
       const length = this.host.temp();
       this.host.emit(`${length} = extractvalue ${ARRAY} ${v}, 1`);
       return length;
     }
     if (fk === "fixed")
-      return String(this.host.tables.typing.rec(from as FixedType).size);
-    const t = from as ObjectType;
+      return String(this.host.tables.typing.rec(plain as FixedType).size);
+    const t = plain as ObjectType;
     const count = this.host.tables.typing.elementsOf(t).length;
     let length = String(this.host.tables.typing.rec(t).required ?? count);
     for (

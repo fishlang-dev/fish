@@ -191,6 +191,83 @@ function main() {
   );
 });
 
+test("unions, optional extra fields, branded strings, patterns, fixed arrays, readonly and optional length", () => {
+  const out = runProgram(
+    "edge-cases",
+    `
+type Tag = Brand<string, "Tag">;
+type Px = \`\${i64}px\`;
+
+function lenGeneric<T extends { length: usize }>(x: T): usize {
+  return x.length;
+}
+
+function lenReadonly(x: { readonly length: usize }): usize {
+  return x.length;
+}
+
+function lenOptionalField(x: { length: usize; extra?: string }): usize {
+  return x.length;
+}
+
+function lenOptionalProp(x: { length?: usize }): usize {
+  return x.length ?? 0;
+}
+
+function retOptStr(ok: boolean): { length: usize } | null {
+  return ok ? "ab" + "cde" : null;
+}
+
+function retOptArr(ok: boolean): { length: usize } | null {
+  return ok ? [1, 2, 3, 4] : null;
+}
+
+function callIntoOpt(fn: () => { length: usize } | null): usize {
+  const r = fn();
+  return r === null ? 0 : r.length;
+}
+
+function makeTag(): Tag {
+  return ("br" + "anded") as Tag;
+}
+
+function retTag(): { length: usize } {
+  return makeTag();
+}
+
+function retTagOpt(): { length: usize } | null {
+  return makeTag();
+}
+
+function main() {
+  const tag: Tag = makeTag();
+  const px: Px = "12px";
+  const fixed: FixedArray<i64, 4> = [1, 2, 3, 4];
+  const tup: [string, i64] = ["hi" + "!", 7];
+  const copied: { length: usize; extra?: string } = tup;
+
+  console.log(lenGeneric(tag), lenGeneric(px), lenGeneric(fixed));
+  console.log(lenReadonly(tag), lenReadonly(px), lenReadonly(fixed));
+  console.log(copied.length, lenOptionalField(tup), lenOptionalField(tag));
+  console.log(lenOptionalProp("hello"), lenOptionalProp([1, 2, 3]));
+  console.log(
+    callIntoOpt(() => retOptStr(true)),
+    callIntoOpt(() => retOptArr(true)),
+    callIntoOpt(() => retOptStr(false)),
+  );
+  const tagOpt = retTagOpt();
+  console.log(retTag().length, tagOpt === null ? 0 : tagOpt.length);
+  console.log(tup[1], tag.length);
+}
+`,
+  );
+  same(
+    out,
+    "7 4 4\n7 4 4\n2 2 7\n5 3\n5 4 0\n7 7\n7 7\n",
+    "edge cases",
+  );
+});
+
 test("types without length: usize or missing other required fields are refused", () => {
   expectCode(
     "generic-i64",
@@ -279,6 +356,22 @@ function f(x: { length: string }): string { return x.length; }
 function main() { console.log(f("hello")); }
 `,
     "E0101",
+  );
+  expectCode(
+    "param-length-i64",
+    `
+function f(x: { length: i64 }): i64 { return x.length; }
+function main() { console.log(f("hello")); }
+`,
+    "E0101",
+  );
+  expectCode(
+    "generic-length-i64",
+    `
+function f<T extends { length: i64 }>(x: T): i64 { return x.length; }
+function main() { console.log(f("hello")); }
+`,
+    "E0107",
   );
   expectCode(
     "mut-ref-string",

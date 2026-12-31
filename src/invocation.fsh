@@ -543,8 +543,13 @@ export class Invocation<H extends CodegenHost> {
       return this.host.convert(read, stored3, get4);
     }
     // Through a reference, the value it points to.
-    const shared =
+    let shared =
       this.host.coercionAt(e.object) ?? this.host.typeAt(e.object)!;
+    while (typeof shared !== "string") {
+      const r = this.host.tables.typing.rec(shared);
+      if (r.kind !== "brand") break;
+      shared = r.base;
+    }
     const whole = (cg: Mut<H>) => {
       if (!new Invocation(cg).inBlock(e.object))
         return cg.value(e.object, false);
