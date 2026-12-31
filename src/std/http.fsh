@@ -5735,11 +5735,13 @@ function __staticOpen(
   return { file: shared(file), bytes, name, unchanged };
 }
 
-// A file Router.static embeds: its path below the directory, its ETag, and its contents.
-type __staticFile = { path: string; tag: string; bytes: u8[] };
+// A file Router.static embeds: its path below the directory, its ETag, its contents, and its
+// fingerprinted path below the directory (empty when fingerprinting is not enabled).
+type __staticFile = { path: string; tag: string; bytes: u8[]; hashed: string };
 
 // The response an embedded directory gives a request, found as __staticResponse finds a file on
-// disk: the file its path names, a directory's index file, the fallback, or a 404.
+// disk: the file its path names (either fingerprinted or plain), a directory's index file, the
+// fallback, or a 404.
 function __staticEmbeddedResponse(
   req: Ref<Request>,
   skip: usize,
@@ -5747,24 +5749,32 @@ function __staticEmbeddedResponse(
   options: Ref<__staticOptions>,
 ): Response {
   const parts = __staticParts(req.path, skip);
-  let found: i64 =
+  let matched: { index: i64; fingerprinted: boolean } =
     parts === null
-      ? -1
-      : __staticEmbeddedFind(files, parts.join("/"), options.index);
+      ? { index: -1, fingerprinted: false }
+      : __staticEmbeddedMatch(files, parts.join("/"), options.index);
   const fallback = options.fallback;
-  if (found < 0 && fallback !== null) {
+  if (matched.index < 0 && fallback !== null) {
     let named: string[] = [];
     for (const part of fallback.split("/")) {
       if (part !== "") named.push(part);
     }
-    found = __staticEmbeddedFind(files, named.join("/"), options.index);
+    matched = __staticEmbeddedMatch(files, named.join("/"), options.index);
+    matched.fingerprinted = false;
   }
-  if (found < 0) return __staticMissing();
-  const file: Ref<__staticFile> = files[found as usize];
+  if (matched.index < 0) return __staticMissing();
+  const file: Ref<__staticFile> = files[matched.index as usize];
   let headers = new Headers();
   headers.set("etag", file.tag);
-  const cache = options.cacheControl;
-  if (cache !== null) headers.set("cache-control", cache);
+  if (matched.fingerprinted) {
+    headers.set("cache-control", "public, max-age=31536000, immutable");
+  } else if (file.hashed !== "") {
+    const cache = options.cacheControl;
+    headers.set("cache-control", cache !== null ? cache : "no-cache");
+  } else {
+    const cache = options.cacheControl;
+    if (cache !== null) headers.set("cache-control", cache);
+  }
   const asked = req.headers.get("if-none-match");
   if (asked !== null && __staticMatches(asked, file.tag))
     return new Response(null, { status: 304, headers: headers });
@@ -5773,22 +5783,28 @@ function __staticEmbeddedResponse(
   return new Response(file.bytes.clone(), { headers: headers });
 }
 
-// Where among the files the path names one, itself or, for a directory, its index file; a path
-// ending in '/' names only a directory. -1 when there is none.
-function __staticEmbeddedFind(
+// Where among the files the path names one, either by its fingerprinted path, its plain path,
+// or for a directory its index file; a path ending in '/' names only a directory. index is -1
+// when there is none.
+function __staticEmbeddedMatch(
   files: Ref<__staticFile[]>,
   path: string,
   index: string,
-): i64 {
+): { index: i64; fingerprinted: boolean } {
   if (path !== "" && !path.endsWith("/")) {
     for (let i: usize = 0; i < files.length; i++)
-      if (files[i].path === path) return i as i64;
+      if (files[i].hashed !== "" && files[i].hashed === path)
+        return { index: i as i64, fingerprinted: true };
+    for (let i: usize = 0; i < files.length; i++)
+      if (files[i].path === path)
+        return { index: i as i64, fingerprinted: false };
   }
   const dir = path === "" || path.endsWith("/") ? path : path + "/";
   const wanted = dir + index;
   for (let i: usize = 0; i < files.length; i++)
-    if (files[i].path === wanted) return i as i64;
-  return -1;
+    if (files[i].path === wanted)
+      return { index: i as i64, fingerprinted: false };
+  return { index: -1, fingerprinted: false };
 }
 
 // The segments of a path past skip, each percent-decoded before it is checked, so an encoded

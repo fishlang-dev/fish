@@ -76,7 +76,7 @@ export function lowerFrontend(
   statements.push(
     respanStmt(
       parsedOne(
-        `const ${name}: { path: string; tag: string; bytes: u8[] }[] = [${made.items}];`,
+        `const ${name}: { path: string; tag: string; bytes: u8[]; hashed: string }[] = [${made.items}];`,
         ids,
       ),
       first,
@@ -196,7 +196,7 @@ function served(
     const encoded = bytes.toBase64();
     const tag = `W/"${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}"`;
     items.push(
-      `{ path: ${JSON.stringify(path)}, tag: ${JSON.stringify(tag)}, bytes: u8.fromBase64(${JSON.stringify(encoded)}) }`,
+      `{ path: ${JSON.stringify(path)}, tag: ${JSON.stringify(tag)}, bytes: u8.fromBase64(${JSON.stringify(encoded)}), hashed: "" }`,
     );
   }
   return { items: items.join(", "), index };

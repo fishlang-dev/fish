@@ -161,7 +161,12 @@ import {
 import { clientSource, clientStatements } from "./apiclient.fsh";
 import { buildFacts, buildModule } from "./target.fsh";
 import { catalogModule, type LocaleText } from "./i18n.fsh";
-import { lowerStaticEmbeds } from "./embeds.fsh";
+import {
+  lowerAssetCalls,
+  lowerStaticEmbeds,
+  newFingerprintedAssets,
+  type FingerprintedAssets,
+} from "./embeds.fsh";
 import { lowerFrontend } from "./frontend.fsh";
 import { lowerMemos } from "./memo.fsh";
 import { lowerStates } from "./states.fsh";
@@ -307,6 +312,26 @@ export function load(
     throw e;
   }
   withoutUnusedOpenSsl(loader.modules);
+  try {
+    for (let i: usize = 0; i < loader.modules.length; i++) {
+      const modPath = loader.modules[i]!.path;
+      if (
+        modPath.startsWith("std:") ||
+        modPath.startsWith("dts:") ||
+        modPath.startsWith("pkg:") ||
+        modPath.startsWith("rust:")
+      )
+        continue;
+      lowerAssetCalls(
+        compilation.ids,
+        loader.modules[i]!.statements,
+        loader.assets,
+      );
+    }
+  } catch (e) {
+    if (e instanceof CompileError) e.sources = withStd(loader.sources);
+    throw e;
+  }
   if (loader.workers.length > 0) {
     let at: usize[] = [];
     for (const key of loader.workers)
@@ -489,6 +514,8 @@ class Loader {
   workers: string[] = [];
   // The real path of each module a `new Worker(path)` call from node:worker_threads runs.
   nodeWorkers: string[] = [];
+  // Fingerprinted static assets registered by `router.static(..., { embed: true, fingerprint: true })`.
+  assets: FingerprintedAssets = newFingerprintedAssets();
 
   constructor(entry: string, fish: FishPackage[] | undefined) {
     this.entry = entry;
@@ -597,7 +624,8 @@ class Loader {
       }
     }
     if (!std) lowerZod(cx.ids, parsed);
-    if (!std && !memory) lowerStaticEmbeds(cx.ids, parsed, key);
+    if (!std && !memory)
+      lowerStaticEmbeds(cx.ids, parsed, key, cx.looked, this.assets);
     if (!std && !memory) lowerFrontend(cx.ids, parsed, key, cx.looked);
     if (!std) lowerMemos(cx, parsed, text, base);
     if (!std) lowerStates(cx.ids, parsed);

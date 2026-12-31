@@ -2,6 +2,9 @@
 // that fish.toml lists under `[comptime] reads` become a top-level constant std:comptime's
 // readBytes fills while compiling, which the route serves from memory. Being listed is what keys
 // a build by the files, so one added, changed or removed builds the binary again.
+// With `{ embed: true, fingerprint: true }`, each file is also given a content-hashed name,
+// references inside embedded CSS files are rewritten to those fingerprinted URLs before hashing
+// the CSS, and `asset("/path")` calls across the program are resolved at compile time.
 import { createHash } from "std:crypto";
 import { readFileSync, statSync } from "std:fs";
 import { relative, resolve, sep } from "std:path";
@@ -12,6 +15,7 @@ import {
   parse,
   type Expr,
   type ObjectProp,
+  type Pattern,
   type Span,
   type Stmt,
 } from "./parser.fsh";
@@ -21,48 +25,167 @@ import { cloneExpr, rebuiltStmts } from "./rebuild.fsh";
 // What a binary may embed of one directory, its files' sizes together.
 const EMBED_LIMIT: usize = 4 * 1024 * 1024;
 
+// The fingerprinted asset URL map collected from `router.static(..., { embed: true, fingerprint: true })`
+// calls across a program: `exact` maps full URL paths (e.g. "/assets/app.js" or "/app.js") to
+// their fingerprinted URLs; `short` maps unprefixed paths (e.g. "/app.js") when unambiguous;
+// `ambiguous` records unprefixed paths present in more than one mounted directory.
+export type FingerprintedAssets = {
+  exact: Map<string, string>;
+  short: Map<string, string>;
+  ambiguous: Set<string>;
+};
+
+export function newFingerprintedAssets(): FingerprintedAssets {
+  return {
+    exact: new Map<string, string>(),
+    short: new Map<string, string>(),
+    ambiguous: new Set<string>(),
+  };
+}
+
+function registerAsset(
+  assets: Mut<FingerprintedAssets>,
+  fullUrl: string,
+  shortUrl: string,
+  fingerprintedUrl: string,
+): void {
+  assets.exact.set(fullUrl, fingerprintedUrl);
+  if (shortUrl !== fullUrl) {
+    if (assets.ambiguous.has(shortUrl)) return;
+    const prev = assets.short.get(shortUrl);
+    if (prev !== undefined && prev! !== fingerprintedUrl) {
+      assets.short.delete(shortUrl);
+      assets.ambiguous.add(shortUrl);
+    } else {
+      assets.short.set(shortUrl, fingerprintedUrl);
+    }
+  }
+}
+
+// Normalizes a route mount prefix so "/" becomes "" and "/assets/" becomes "/assets".
+export function normalizeMountPrefix(prefix: string): string {
+  let p = prefix.startsWith("/") ? prefix : "/" + prefix;
+  while (p.length > 1 && p.endsWith("/")) p = p.slice(0, -1);
+  return p === "/" ? "" : p;
+}
+
+// Inserts a content hash before the file's extension: "css/site.css" -> "css/site.<hash>.css",
+// "LICENSE" -> "LICENSE.<hash>".
+export function fingerprintedName(below: string, hash: string): string {
+  const slash = below.lastIndexOf("/");
+  const dirPart = slash >= 0 ? below.slice(0, slash + 1) : "";
+  const base = slash >= 0 ? below.slice(slash + 1) : below;
+  const dot = base.lastIndexOf(".");
+  if (dot > 0)
+    return `${dirPart}${base.slice(0, dot)}.${hash}${base.slice(dot)}`;
+  return `${dirPart}${base}.${hash}`;
+}
+
 /** @throws {CompileError} */
 export function lowerStaticEmbeds(
   ids: Mut<Ids>,
   statements: Mut<Stmt[]>,
   path: string,
+  looked: Mut<string[]>,
+  assets: Mut<FingerprintedAssets>,
 ): void {
   let hits: Expr[] = [];
   walk({ of: "stmts", node: statements }, (x) => {
-    if (x.of === "expr" && embedOption(x.node) !== undefined)
+    if (
+      x.of === "expr" &&
+      (staticOption(x.node, "embed") !== undefined ||
+        staticOption(x.node, "fingerprint") !== undefined)
+    )
       hits.push(cloneExpr(x.node));
   });
   if (hits.length === 0) return;
   let rewrites = new Rewrites();
   let added: Stmt[] = [];
+  let anyUsesRead = false;
   for (const call of hits) {
     if (call.kind !== "call" || call.callee.kind !== "member") continue;
     const options: Ref<Expr> = call.args[2]!;
     if (options.kind !== "object") continue;
     const at: Span = { start: call.start, end: call.end };
-    const flag = embedOption(call)!;
-    if (flag.kind !== "bool")
-      throw catalogued("E1112", "embeds.flag", [], flag.start, flag.end);
+    const embedFlag = staticOption(call, "embed");
+    const fpFlag = staticOption(call, "fingerprint");
+    let doEmbed = false;
+    if (embedFlag !== undefined) {
+      const ef = embedFlag!;
+      if (ef.kind !== "bool")
+        throw catalogued("E1112", "embeds.flag", [], ef.start, ef.end);
+      doEmbed = ef.value;
+    }
+    let doFingerprint = false;
+    let fpStart = at.start;
+    let fpEnd = at.end;
+    if (fpFlag !== undefined) {
+      const ff = fpFlag!;
+      if (ff.kind !== "bool")
+        throw catalogued(
+          "E1112",
+          "embeds.fingerprintFlag",
+          [],
+          ff.start,
+          ff.end,
+        );
+      doFingerprint = ff.value;
+      fpStart = ff.start;
+      fpEnd = ff.end;
+    }
+    if (doFingerprint && !doEmbed)
+      throw catalogued(
+        "E1112",
+        "embeds.fingerprintNeedsEmbed",
+        [],
+        fpStart,
+        fpEnd,
+      );
     const rest = options.props
-      .filter((p) => !(p.kind === "property" && p.key === "embed"))
+      .filter(
+        (p) =>
+          !(
+            p.kind === "property" &&
+            (p.key === "embed" || p.key === "fingerprint")
+          ),
+      )
       .map((p) => cloneProp(p));
     let args: Expr[] = [cloneExpr(call.args[0]!)];
     let method = "static";
-    if (flag.value) {
+    if (doEmbed) {
       const root: Ref<Expr> = call.args[1]!;
-      const written =
-        root.kind === "string"
-          ? root.value
-          : root.kind === "template" && root.exprs.length === 0
-            ? root.quasis[0]!
-            : undefined;
+      const written = literalString(root);
       if (written === undefined)
         throw catalogued("E1112", "embeds.literal", [], root.start, root.end);
+      let basePrefix = "";
+      if (doFingerprint) {
+        const prefixExpr: Ref<Expr> = call.args[0]!;
+        const prefixWritten = literalString(prefixExpr);
+        if (prefixWritten === undefined)
+          throw catalogued(
+            "E1112",
+            "embeds.prefixLiteral",
+            [],
+            prefixExpr.start,
+            prefixExpr.end,
+          );
+        basePrefix = normalizeMountPrefix(prefixWritten!);
+      }
       const name = `__fshEmbed${added.length}`;
+      const built = embeddedFiles(
+        path,
+        written!,
+        root,
+        doFingerprint,
+        basePrefix,
+        looked,
+        assets,
+      );
+      if (built.usesRead) anyUsesRead = true;
       added.push(
         respanStmt(
           parsedOne(
-            `const ${name}: { path: string; tag: string; bytes: u8[] }[] = [${embeddedFiles(path, written!, root)}];`,
+            `const ${name}: { path: string; tag: string; bytes: u8[]; hashed: string }[] = [${built.items}];`,
             ids,
           ),
           at,
@@ -101,16 +224,142 @@ export function lowerStaticEmbeds(
   }
   rebuiltStmts(statements, rewrites);
   if (added.length === 0) return;
-  statements.unshift(
-    respanStmt(
-      parsedOne(
-        `import { readBytes as __fshEmbedRead } from "std:comptime";`,
-        ids,
+  if (anyUsesRead)
+    statements.unshift(
+      respanStmt(
+        parsedOne(
+          `import { readBytes as __fshEmbedRead } from "std:comptime";`,
+          ids,
+        ),
+        { start: hits[0]!.start, end: hits[0]!.end },
       ),
-      { start: hits[0]!.start, end: hits[0]!.end },
-    ),
-  );
+    );
   while (added.length > 0) statements.push(added.shift()!);
+}
+
+// Replaces `asset("/path")` calls with the fingerprinted URL string resolved at compile time,
+// refusing unknown or non-literal asset paths with a compile error.
+/** @throws {CompileError} */
+export function lowerAssetCalls(
+  ids: Mut<Ids>,
+  statements: Mut<Stmt[]>,
+  assets: Ref<FingerprintedAssets>,
+): void {
+  if (declaresTopLevel(statements, "asset")) return;
+  let hits: Expr[] = [];
+  walk({ of: "stmts", node: statements }, (x) => {
+    if (x.of === "expr" && isAssetCall(x.node)) hits.push(cloneExpr(x.node));
+  });
+  if (hits.length === 0) return;
+  let rewrites = new Rewrites();
+  for (const call of hits) {
+    if (call.kind !== "call") continue;
+    if (call.args.length !== 1)
+      throw catalogued(
+        "E1112",
+        "embeds.assetLiteral",
+        [],
+        call.start,
+        call.end,
+      );
+    const arg: Ref<Expr> = call.args[0]!;
+    const written = literalString(arg);
+    if (written === undefined)
+      throw catalogued("E1112", "embeds.assetLiteral", [], arg.start, arg.end);
+    const normalized = written!.startsWith("/") ? written! : "/" + written!;
+    let resolved = assets.exact.get(normalized);
+    if (resolved === undefined) {
+      if (assets.ambiguous.has(normalized))
+        throw catalogued(
+          "E1112",
+          "embeds.assetAmbiguous",
+          [written!],
+          arg.start,
+          arg.end,
+        );
+      resolved = assets.short.get(normalized);
+    }
+    if (resolved === undefined) {
+      if (assets.exact.size === 0)
+        throw catalogued(
+          "E1112",
+          "embeds.assetNoMount",
+          [written!],
+          arg.start,
+          arg.end,
+        );
+      throw catalogued(
+        "E1112",
+        "embeds.assetMissing",
+        [written!],
+        arg.start,
+        arg.end,
+      );
+    }
+    rewrites.replaceAt(call.id, {
+      id: nextId(ids),
+      kind: "string",
+      value: resolved!,
+      start: call.start,
+      end: call.end,
+    });
+  }
+  rebuiltStmts(statements, rewrites);
+}
+
+function isAssetCall(e: Ref<Expr>): boolean {
+  if (e.kind !== "call" || e.optional) return false;
+  const callee: Ref<Expr> = e.callee;
+  return callee.kind === "ident" && callee.name === "asset";
+}
+
+function patternBinds(p: Ref<Pattern>, name: string): boolean {
+  if (p.kind === "ident") return p.name === name;
+  if (p.kind === "default" || p.kind === "typed")
+    return patternBinds(p.target, name);
+  if (p.kind === "array") {
+    for (const el of p.elements)
+      if (el !== undefined && patternBinds(el!, name)) return true;
+    return p.rest !== undefined && patternBinds(p.rest!, name);
+  }
+  if (p.kind === "object") {
+    for (const prop of p.props)
+      if (patternBinds(prop.value, name)) return true;
+    return p.rest !== undefined && patternBinds(p.rest!, name);
+  }
+  return false;
+}
+
+function stmtDeclares(s: Ref<Stmt>, name: string): boolean {
+  if (s.kind === "export" || s.kind === "declare")
+    return stmtDeclares(s.body, name);
+  if (s.kind === "function") return s.name === name;
+  if (s.kind === "class") return s.name === name;
+  if (s.kind === "let") {
+    for (const d of s.declarations)
+      if (patternBinds(d.target, name)) return true;
+    return false;
+  }
+  if (s.kind === "import") {
+    if (s.default === name || s.namespace === name) return true;
+    if (s.named !== undefined) {
+      for (const sp of s.named!)
+        if ((sp.alias ?? sp.name) === name) return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+function declaresTopLevel(statements: Ref<Stmt[]>, name: string): boolean {
+  for (const s of statements) if (stmtDeclares(s, name)) return true;
+  return false;
+}
+
+function literalString(e: Ref<Expr>): string | undefined {
+  if (e.kind === "string") return e.value;
+  if (e.kind === "template" && e.exprs.length === 0) return e.quasis[0]!;
+  return undefined;
 }
 
 // The one statement `text` holds, parsed.
@@ -120,8 +369,8 @@ function parsedOne(text: string, ids: Mut<Ids>): Stmt {
   return parsed.pop()!;
 }
 
-// The `embed` option's value in a `.static(prefix, root, { ... })` call, written in place.
-function embedOption(e: Ref<Expr>): Expr | undefined {
+// A named option's value in a `.static(prefix, root, { ... })` call, written in place.
+function staticOption(e: Ref<Expr>, key: string): Expr | undefined {
   if (e.kind !== "call" || e.optional || e.args.length !== 3) return undefined;
   const callee: Ref<Expr> = e.callee;
   const options: Ref<Expr> = e.args[2]!;
@@ -133,7 +382,7 @@ function embedOption(e: Ref<Expr>): Expr | undefined {
   )
     return undefined;
   for (const p of options.props)
-    if (p.kind === "property" && p.key === "embed") return cloneExpr(p.value);
+    if (p.kind === "property" && p.key === key) return cloneExpr(p.value);
   return undefined;
 }
 
@@ -168,11 +417,28 @@ function cloneProp(p: Ref<ObjectProp>): ObjectProp {
   throw catalogued("E1112", "embeds.optionKind", [], p.start, p.end);
 }
 
+type EmbeddedEntry = {
+  below: string;
+  own: string;
+  bytes: u8[];
+  isCss: boolean;
+  hashed: string;
+  tag: string;
+};
+
 // The elements of the constant holding the files under `written`, relative to the directory
 // holding fish.toml, that its reads list: each one's path below the directory, a weak ETag of
-// its contents, and a readBytes of it.
+// its contents, its bytes, and its fingerprinted path when `fingerprint` is true.
 /** @throws {CompileError} */
-function embeddedFiles(path: string, written: string, at: Ref<Expr>): string {
+function embeddedFiles(
+  path: string,
+  written: string,
+  at: Ref<Expr>,
+  fingerprint: boolean,
+  basePrefix: string,
+  looked: Mut<string[]>,
+  assets: Mut<FingerprintedAssets>,
+): { items: string; usesRead: boolean } {
   const reads = readsOf(path);
   if (reads === undefined)
     throw catalogued("E1112", "embeds.noReads", [written], at.start, at.end);
@@ -197,7 +463,7 @@ function embeddedFiles(path: string, written: string, at: Ref<Expr>): string {
       at.end,
     );
   const dir = inside === "" ? "" : `${inside.split(sep).join("/")}/`;
-  let items: string[] = [];
+  let entries: EmbeddedEntry[] = [];
   let total: usize = 0;
   for (const file of listedFiles(reads!)) {
     const own = relative(reads!.dir, file).split(sep).join("/");
@@ -211,6 +477,7 @@ function embeddedFiles(path: string, written: string, at: Ref<Expr>): string {
     } catch (_e) {
       throw catalogued("E1112", "reads.cantRead", [own], at.start, at.end);
     }
+    looked.push(file);
     total += bytes.length;
     if (total > EMBED_LIMIT)
       throw catalogued(
@@ -220,12 +487,16 @@ function embeddedFiles(path: string, written: string, at: Ref<Expr>): string {
         at.start,
         at.end,
       );
-    const tag = `W/"${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}"`;
-    items.push(
-      `{ path: ${JSON.stringify(below)}, tag: ${JSON.stringify(tag)}, bytes: __fshEmbedRead(${JSON.stringify(own)}) }`,
-    );
+    entries.push({
+      below,
+      own,
+      bytes,
+      isCss: below.toLowerCase().endsWith(".css"),
+      hashed: "",
+      tag: "",
+    });
   }
-  if (items.length === 0)
+  if (entries.length === 0)
     throw catalogued(
       "E1112",
       "embeds.noFiles",
@@ -233,7 +504,345 @@ function embeddedFiles(path: string, written: string, at: Ref<Expr>): string {
       at.start,
       at.end,
     );
-  return items.join(", ");
+
+  if (!fingerprint) {
+    let items: string[] = [];
+    for (const entry of entries) {
+      const tag = `W/"${createHash("sha256").update(entry.bytes.clone()).digest("hex").slice(0, 16)}"`;
+      items.push(
+        `{ path: ${JSON.stringify(entry.below)}, tag: ${JSON.stringify(tag)}, bytes: __fshEmbedRead(${JSON.stringify(entry.own)}), hashed: "" }`,
+      );
+    }
+    return { items: items.join(", "), usesRead: true };
+  }
+
+  let byBelow = new Map<string, usize>();
+  for (let i: usize = 0; i < entries.length; i++)
+    byBelow.set(entries[i]!.below, i);
+
+  // Hash non-CSS assets first so CSS url(...) rewriting can substitute their fingerprinted names.
+  let hashedByBelow = new Map<string, string>();
+  for (let i: usize = 0; i < entries.length; i++) {
+    if (entries[i]!.isCss) continue;
+    const digest = createHash("sha256")
+      .update(entries[i]!.bytes.clone())
+      .digest("hex");
+    const hashed = fingerprintedName(entries[i]!.below, digest.slice(0, 8));
+    entries[i]!.hashed = hashed;
+    entries[i]!.tag = `W/"${digest.slice(0, 16)}"`;
+    hashedByBelow.set(entries[i]!.below, hashed);
+  }
+
+  // Finalize CSS files in dependency order so a CSS file's hash reflects its rewritten URLs.
+  let visiting = new Set<string>();
+  let done = new Set<string>();
+  let cssIndices: usize[] = [];
+  for (let i: usize = 0; i < entries.length; i++)
+    if (entries[i]!.isCss) cssIndices.push(i);
+  for (const idx of cssIndices) {
+    finalizeCssEntry(
+      idx,
+      entries,
+      byBelow,
+      hashedByBelow,
+      visiting,
+      done,
+      basePrefix,
+    );
+  }
+
+  let items: string[] = [];
+  for (const entry of entries) {
+    const plainUrl = `${basePrefix}/${entry.below}`;
+    const shortUrl = `/${entry.below}`;
+    const fingerprintedUrl = `${basePrefix}/${entry.hashed}`;
+    registerAsset(assets, plainUrl, shortUrl, fingerprintedUrl);
+    const encoded = entry.bytes.toBase64();
+    items.push(
+      `{ path: ${JSON.stringify(entry.below)}, tag: ${JSON.stringify(entry.tag)}, bytes: u8.fromBase64(${JSON.stringify(encoded)}), hashed: ${JSON.stringify(entry.hashed)} }`,
+    );
+  }
+  return { items: items.join(", "), usesRead: false };
+}
+
+function finalizeCssEntry(
+  idx: usize,
+  entries: Mut<EmbeddedEntry[]>,
+  byBelow: Ref<Map<string, usize>>,
+  hashedByBelow: Mut<Map<string, string>>,
+  visiting: Mut<Set<string>>,
+  done: Mut<Set<string>>,
+  basePrefix: string,
+): void {
+  const below = entries[idx]!.below;
+  if (done.has(below)) return;
+  visiting.add(below);
+  const cssText = new TextDecoder().decode(entries[idx]!.bytes.clone());
+  const refs = collectCssAssetRefs(cssText, below, basePrefix, byBelow);
+  for (const depBelow of refs) {
+    const depIdx = byBelow.get(depBelow);
+    const recurse =
+      depIdx !== undefined &&
+      entries[depIdx!]!.isCss &&
+      !done.has(depBelow) &&
+      !visiting.has(depBelow);
+    if (recurse)
+      finalizeCssEntry(
+        depIdx!,
+        entries,
+        byBelow,
+        hashedByBelow,
+        visiting,
+        done,
+        basePrefix,
+      );
+  }
+  const rewrittenText = rewriteCssAssetUrls(
+    cssText,
+    below,
+    basePrefix,
+    hashedByBelow,
+  );
+  if (rewrittenText !== cssText) {
+    entries[idx]!.bytes = new TextEncoder().encode(rewrittenText);
+  }
+  const digest = createHash("sha256")
+    .update(entries[idx]!.bytes.clone())
+    .digest("hex");
+  const hashed = fingerprintedName(below, digest.slice(0, 8));
+  entries[idx]!.hashed = hashed;
+  entries[idx]!.tag = `W/"${digest.slice(0, 16)}"`;
+  hashedByBelow.set(below, hashed);
+  visiting.delete(below);
+  done.add(below);
+}
+
+// Normalizes a POSIX-style relative path, resolving "." and "..". Returns undefined if the path
+// escapes above the root directory.
+function normalizePosix(path: string): string | undefined {
+  let parts: string[] = [];
+  for (const seg of path.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      if (parts.length === 0) return undefined;
+      parts.pop();
+    } else {
+      parts.push(seg);
+    }
+  }
+  return parts.join("/");
+}
+
+// Splits a CSS URL into its path portion and any trailing "?query" / "#hash" suffix.
+function splitUrlSuffix(raw: string): { path: string; suffix: string } {
+  const q = raw.indexOf("?");
+  const h = raw.indexOf("#");
+  let cut: i64 = -1;
+  if (q >= 0 && h >= 0) cut = q < h ? q : h;
+  else if (q >= 0) cut = q;
+  else if (h >= 0) cut = h;
+  if (cut < 0) return { path: raw, suffix: "" };
+  return { path: raw.slice(0, cut), suffix: raw.slice(cut) };
+}
+
+function isExternalCssUrl(path: string): boolean {
+  if (path === "" || path.startsWith("#") || path.startsWith("//")) return true;
+  return /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(path);
+}
+
+function resolveTargetBelow(
+  cssBelow: string,
+  pathPart: string,
+  basePrefix: string,
+  knownHas: (below: string) => boolean,
+): string | undefined {
+  if (isExternalCssUrl(pathPart)) return undefined;
+  if (pathPart.startsWith("/")) {
+    if (basePrefix !== "" && pathPart.startsWith(basePrefix + "/")) {
+      const stripped = normalizePosix(
+        pathPart.slice((basePrefix.length + 1) as i64),
+      );
+      if (stripped !== undefined && knownHas(stripped!)) return stripped!;
+    }
+    const fromRoot = normalizePosix(pathPart.slice(1));
+    if (fromRoot !== undefined && knownHas(fromRoot!)) return fromRoot!;
+    return undefined;
+  }
+  const slash = cssBelow.lastIndexOf("/");
+  const cssDir = slash >= 0 ? cssBelow.slice(0, slash) : "";
+  const combined = cssDir === "" ? pathPart : `${cssDir}/${pathPart}`;
+  const resolved = normalizePosix(combined);
+  if (resolved !== undefined && knownHas(resolved!)) return resolved!;
+  return undefined;
+}
+
+function isIdentChar(ch: string): boolean {
+  return /^[A-Za-z0-9_-]$/.test(ch);
+}
+
+function isSpace(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
+}
+
+// Finds the index just past the closing quote matching text[start], handling backslash escapes.
+function cssQuoteEnd(text: string, start: i64): i64 {
+  const q = text.charAt(start);
+  let i = start + 1;
+  const n = text.length as i64;
+  while (i < n && text.charAt(i) !== q)
+    i += text.charAt(i) === "\\" ? 2 : 1;
+  return i < n ? i + 1 : n;
+}
+
+// Collects the `below` paths of all embedded assets referenced by `url(...)` or `@import "..."`
+// in `cssText`.
+function collectCssAssetRefs(
+  cssText: string,
+  cssBelow: string,
+  basePrefix: string,
+  byBelow: Ref<Map<string, usize>>,
+): string[] {
+  let out: string[] = [];
+  rewriteOrCollectCss(cssText, (rawUrl) => {
+    const split = splitUrlSuffix(rawUrl);
+    const target = resolveTargetBelow(
+      cssBelow,
+      split.path,
+      basePrefix,
+      (b) => byBelow.has(b),
+    );
+    if (target !== undefined) out.push(target!);
+    return undefined;
+  });
+  return out;
+}
+
+// Rewrites `url(...)` and `@import "..."` references in `cssText` that resolve to embedded
+// fingerprinted assets in `hashedByBelow`, preserving comments, quotes, query strings, and
+// external/data URLs.
+export function rewriteCssAssetUrls(
+  cssText: string,
+  cssBelow: string,
+  basePrefix: string,
+  hashedByBelow: Ref<Map<string, string>>,
+): string {
+  return rewriteOrCollectCss(cssText, (rawUrl): string | undefined => {
+    const split = splitUrlSuffix(rawUrl);
+    const target = resolveTargetBelow(
+      cssBelow,
+      split.path,
+      basePrefix,
+      (b) => hashedByBelow.has(b),
+    );
+    if (target === undefined) return undefined;
+    const hashed = hashedByBelow.get(target!);
+    if (hashed === undefined) return undefined;
+    return `${basePrefix}/${hashed!}${split.suffix}`;
+  });
+}
+
+function rewriteOrCollectCss(
+  cssText: string,
+  replace: (rawUrl: string) => string | undefined,
+): string {
+  let out = "";
+  let i: i64 = 0;
+  const n = cssText.length as i64;
+  while (i < n) {
+    const ch = cssText.charAt(i);
+    // Preserve comments verbatim.
+    if (ch === "/" && i + 1 < n && cssText.charAt(i + 1) === "*") {
+      const close = cssText.indexOf("*/", i + 2);
+      const end = close < 0 ? n : (close as i64) + 2;
+      out += cssText.slice(i, end);
+      i = end;
+      continue;
+    }
+    // Preserve standalone string literals verbatim (e.g. content: "url(foo.png)").
+    if (ch === '"' || ch === "'") {
+      const end = cssQuoteEnd(cssText, i);
+      out += cssText.slice(i, end);
+      i = end;
+      continue;
+    }
+    // Match `@import "..."` or `@import '...'`.
+    if (
+      ch === "@" &&
+      i + 7 <= n &&
+      cssText.slice(i, i + 7).toLowerCase() === "@import" &&
+      (i + 7 === n || isSpace(cssText.charAt(i + 7)))
+    ) {
+      let j = i + 7;
+      while (j < n && isSpace(cssText.charAt(j))) j++;
+      if (j < n && (cssText.charAt(j) === '"' || cssText.charAt(j) === "'")) {
+        const q = cssText.charAt(j);
+        const end = cssQuoteEnd(cssText, j);
+        if (end > j + 1 && cssText.charAt(end - 1) === q) {
+          const inner = cssText.slice(j + 1, end - 1);
+          const next = replace(inner);
+          out += cssText.slice(i, j);
+          out += next !== undefined ? `${q}${next!}${q}` : cssText.slice(j, end);
+          i = end;
+          continue;
+        }
+      }
+      out += cssText.slice(i, i + 7);
+      i += 7;
+      continue;
+    }
+    // Match `url(...)` (case-insensitive) at a non-identifier boundary.
+    if (
+      (ch === "u" || ch === "U") &&
+      i + 4 <= n &&
+      cssText.slice(i, i + 4).toLowerCase() === "url(" &&
+      (i === 0 || !isIdentChar(cssText.charAt(i - 1)))
+    ) {
+      let j = i + 4;
+      while (j < n && isSpace(cssText.charAt(j))) j++;
+      if (j < n && (cssText.charAt(j) === '"' || cssText.charAt(j) === "'")) {
+        const q = cssText.charAt(j);
+        const qEnd = cssQuoteEnd(cssText, j);
+        let k = qEnd;
+        while (k < n && isSpace(cssText.charAt(k))) k++;
+        if (
+          qEnd > j + 1 &&
+          cssText.charAt(qEnd - 1) === q &&
+          k < n &&
+          cssText.charAt(k) === ")"
+        ) {
+          const inner = cssText.slice(j + 1, qEnd - 1);
+          const next = replace(inner);
+          if (next !== undefined) {
+            out += cssText.slice(i, j);
+            out += `${q}${next!}${q}`;
+            out += cssText.slice(qEnd, k + 1);
+          } else {
+            out += cssText.slice(i, k + 1);
+          }
+          i = k + 1;
+          continue;
+        }
+      } else {
+        let k = j;
+        while (k < n && cssText.charAt(k) !== ")" && cssText.charAt(k) !== "\n")
+          k += cssText.charAt(k) === "\\" ? 2 : 1;
+        if (k < n && cssText.charAt(k) === ")") {
+          const raw = cssText.slice(j, k).trim();
+          const next = replace(raw);
+          if (next !== undefined) {
+            out += `${cssText.slice(i, i + 4)}${next!})`;
+          } else {
+            out += cssText.slice(i, k + 1);
+          }
+          i = k + 1;
+          continue;
+        }
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
 }
 
 // `name.clone()`: a top-level const is only ever read, so the route is handed a copy of it.
