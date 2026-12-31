@@ -196,6 +196,7 @@ function objectSchema(
   fields: Ref<Field[]>,
   components: Mut<Map<string, string>>,
   strict = false,
+  bounds = false,
 ): string {
   let props: { name: string; schema: string; optional: boolean }[] = [];
   for (const f of fields) {
@@ -203,7 +204,7 @@ function objectSchema(
     const optional = f.optional !== undefined;
     props.push({
       name: f.name,
-      schema: schemaOf(typing, f.type, components, optional),
+      schema: schemaOf(typing, f.type, components, optional, bounds),
       optional,
     });
   }
@@ -217,6 +218,54 @@ function objectSchema(
   return `{"type":"object","properties":{${properties.join(",")}}${required.length > 0 ? `,"required":[${required.join(",")}]` : ""}${strict ? `,"additionalProperties":false` : ""}}`;
 }
 
+// Natural numeric bounds for bounded integer types when `bounds` is enabled (for `fake<T>`).
+function intBounds(t: string): { min?: bigint; max?: bigint } {
+  switch (t) {
+    case "u8":
+      return { min: 0n, max: 255n };
+    case "i8":
+      return { min: -128n, max: 127n };
+    case "u16":
+      return { min: 0n, max: 65535n };
+    case "i16":
+      return { min: -32768n, max: 32767n };
+    case "u32":
+      return { min: 0n, max: 4294967295n };
+    case "u64":
+    case "usize":
+      return { min: 0n };
+    default:
+      return {};
+  }
+}
+
+// Adds refinement bounds (`minimum`, `maximum`, `minLength`, `maxLength`) to a primitive schema.
+function withConstraints(
+  base: string,
+  min?: bigint,
+  max?: bigint,
+  minLength?: bigint,
+  maxLength?: bigint,
+): string {
+  if (
+    min === undefined &&
+    max === undefined &&
+    minLength === undefined &&
+    maxLength === undefined
+  )
+    return base;
+  if (!base.startsWith("{") || !base.endsWith("}")) return base;
+  let extra: string[] = [];
+  if (min !== undefined) extra.push(member("minimum", `${min}`));
+  if (max !== undefined) extra.push(member("maximum", `${max}`));
+  if (minLength !== undefined) extra.push(member("minLength", `${minLength}`));
+  if (maxLength !== undefined) extra.push(member("maxLength", `${maxLength}`));
+  const inner = base.slice(1, -1);
+  return inner === ""
+    ? `{${extra.join(",")}}`
+    : `{${inner},${extra.join(",")}}`;
+}
+
 // The JSON Schema of the text JSON.stringify writes for a `t`. A class, and a type that holds
 // itself, is described once under its name in `components` and referred to where it is used,
 // which is also what ends a walk over a type holding itself. `present` describes a value that is
@@ -226,6 +275,7 @@ export function schemaOf(
   t: Type,
   components: Mut<Map<string, string>>,
   present = false,
+  bounds = false,
 ): string {
   if (typeof t === "string") {
     if (t === "string" || t === "boolean" || t === "null")
@@ -234,18 +284,19 @@ export function schemaOf(
     // Nothing JSON writes: a handler's types are refused before they reach here.
     if (t === "void" || t === "never" || t === "bigint" || t === "symbol")
       return "{}";
+    if (bounds) {
+      const b = intBounds(t);
+      return withConstraints(`{"type":"integer"}`, b.min, b.max);
+    }
     return `{"type":"integer"}`;
   }
   // std's Date is written as an ISO 8601 date-time string, not as an object schema.
-  if (
-    typing.kindOf(t) === "class" &&
-    typing.rec(t as ClassType).date === true
-  )
+  if (typing.kindOf(t) === "class" && typing.rec(t as ClassType).date === true)
     return `{"type":"string","format":"date-time"}`;
   // A type reaching itself through an array or a Map holds itself with nothing between.
   if (typing.kindOf(t) !== "class" && typing.tiedBy(t) === undefined)
-    return shapeOf(typing, t, components, present);
-  return kept(typing, typing.show(t), t, components);
+    return shapeOf(typing, t, components, present, bounds);
+  return kept(typing, typing.show(t), t, components, bounds);
 }
 
 // A reference to the schema of `t` kept under `shown`, which is made the first time it is asked for.
@@ -254,13 +305,14 @@ function kept(
   shown: string,
   t: Exclude<Type, string>,
   components: Mut<Map<string, string>>,
+  bounds = false,
 ): string {
   // ponytail: two types showing as one name share a schema; qualify the names if a program needs both.
   const name = shown.replace(/[^A-Za-z0-9._-]/g, "_");
   if (!components.has(name)) {
     // Held before it is made, so a use of the type inside itself refers to it.
     components.set(name, "");
-    const schema = shapeOf(typing, t, components, false);
+    const schema = shapeOf(typing, t, components, false, bounds);
     components.set(name, schema);
   }
   return `{"$ref":"#/components/schemas/${name}"}`;
@@ -272,27 +324,67 @@ function shapeOf(
   t: Exclude<Type, string>,
   components: Mut<Map<string, string>>,
   present: boolean,
+  bounds = false,
 ): string {
   const r = typing.rec(t);
   switch (r.kind) {
-    case "brand":
-      return schemaOf(typing, r.base, components, present);
+    case "brand": {
+      let cur: Type = t;
+      let min: bigint | undefined = undefined;
+      let max: bigint | undefined = undefined;
+      let minLength: bigint | undefined = undefined;
+      let maxLength: bigint | undefined = undefined;
+      while (typeof cur !== "string") {
+        const cr = typing.rec(cur);
+        if (cr.kind === "ref") {
+          cur = cr.to;
+          continue;
+        }
+        if (cr.kind !== "brand") break;
+        if (cr.refine !== undefined) {
+          if (cr.refine.range !== undefined) {
+            if (min === undefined || cr.refine.range.min > min!)
+              min = cr.refine.range.min;
+            if (max === undefined || cr.refine.range.max < max!)
+              max = cr.refine.range.max;
+          }
+          if (cr.refine.minLength !== undefined) {
+            if (minLength === undefined || cr.refine.minLength > minLength!)
+              minLength = cr.refine.minLength;
+          }
+          if (cr.refine.maxLength !== undefined) {
+            if (maxLength === undefined || cr.refine.maxLength < maxLength!)
+              maxLength = cr.refine.maxLength;
+          }
+        }
+        cur = cr.base;
+      }
+      if (bounds && typeof cur === "string") {
+        const b = intBounds(cur);
+        if (b.min !== undefined && (min === undefined || b.min > min!))
+          min = b.min;
+        if (b.max !== undefined && (max === undefined || b.max < max!))
+          max = b.max;
+      }
+      const base = schemaOf(typing, cur, components, present, false);
+      return withConstraints(base, min, max, minLength, maxLength);
+    }
     case "ref":
-      return schemaOf(typing, r.to, components, present);
+      return schemaOf(typing, r.to, components, present, bounds);
     case "param":
       return r.concrete !== undefined
-        ? schemaOf(typing, r.concrete!, components, present)
+        ? schemaOf(typing, r.concrete!, components, present, bounds)
         : "{}";
     case "literal":
       return `{"const":${typeof r.value === "string" ? JSON.stringify(r.value) : literalText(r.value)}}`;
     case "pattern":
       return `{"type":"string"}`;
     case "array":
-      return `{"type":"array","items":${schemaOf(typing, r.element, components)}}`;
+      return `{"type":"array","items":${schemaOf(typing, r.element, components, false, bounds)}}`;
     case "fixed":
-      return `{"type":"array","items":${schemaOf(typing, r.element, components)},"minItems":${r.size},"maxItems":${r.size}}`;
+      return `{"type":"array","items":${schemaOf(typing, r.element, components, false, bounds)},"minItems":${r.size},"maxItems":${r.size}}`;
     case "map":
-      return `{"type":"object","additionalProperties":${schemaOf(typing, r.value, components)}}`;
+      return `{"type":"object","additionalProperties":${schemaOf(typing, r.value, components, false, bounds)}}`;
     case "class":
       if (r.date === true) return `{"type":"string","format":"date-time"}`;
       return objectSchema(
@@ -300,6 +392,7 @@ function shapeOf(
         classFields(typing, t as ClassType),
         components,
         r.strict === true,
+        bounds,
       );
     case "recursive": {
       // What it stands for is kept under a name of its own, or else under the alias's.
@@ -309,8 +402,8 @@ function shapeOf(
         typing.kindOf(of) === "class" ||
         typing.tiedBy(of) !== undefined
       )
-        return schemaOf(typing, of, components);
-      return kept(typing, r.name, of, components);
+        return schemaOf(typing, of, components, false, bounds);
+      return kept(typing, r.name, of, components, bounds);
     }
     case "union": {
       // A union of literals, as a C-like enum is, lists its values. Null is listed last, whatever
@@ -325,7 +418,7 @@ function shapeOf(
         }
         const value = literalJson(typing, m);
         if (value !== undefined) values.push(value);
-        members.push(schemaOf(typing, m, components));
+        members.push(schemaOf(typing, m, components, false, bounds));
       }
       if (nullable) members.push(`{"type":"null"}`);
       if (members.length === 1) return members[0]!;
@@ -336,7 +429,13 @@ function shapeOf(
     case "object": {
       const fields = typing.fieldsAsWritten(t as ObjectType);
       if (r.tuple !== true)
-        return objectSchema(typing, fields, components, r.strict === true);
+        return objectSchema(
+          typing,
+          fields,
+          components,
+          r.strict === true,
+          bounds,
+        );
       const required = r.required;
       const rest = typing.restAsWritten(t as ObjectType);
       const elements = tupleElements(fields.clone());
@@ -348,6 +447,7 @@ function shapeOf(
             elements[i]!,
             components,
             required !== undefined && i >= required,
+            bounds,
           ),
         );
       // JSON Schema has no items after the rest's, so they are among what the rest may hold.
@@ -356,9 +456,9 @@ function shapeOf(
         (required !== undefined ? required : items.length) + tail.length;
       const after =
         rest !== undefined && tail.length > 0
-          ? `{"anyOf":[${[rest, ...tail].map((u) => schemaOf(typing, u, components)).join(",")}]}`
+          ? `{"anyOf":[${[rest, ...tail].map((u) => schemaOf(typing, u, components, false, bounds)).join(",")}]}`
           : rest !== undefined
-            ? schemaOf(typing, rest, components)
+            ? schemaOf(typing, rest, components, false, bounds)
             : "false";
       return `{"type":"array","prefixItems":[${items.join(",")}],"minItems":${least},"items":${after}}`;
     }
@@ -367,7 +467,8 @@ function shapeOf(
       const fields = typing.fieldsAsWritten(t as VariantType);
       if (fields.length === 0) return `{"const":${JSON.stringify(r.member)}}`;
       let held: string[] = [];
-      for (const f of fields) held.push(schemaOf(typing, f.type, components));
+      for (const f of fields)
+        held.push(schemaOf(typing, f.type, components, false, bounds));
       const value =
         held.length === 1
           ? held[0]!
@@ -856,9 +957,10 @@ export function jsonSchemaOf(
   typing: Ref<Typing>,
   t: Type,
   title?: string,
+  bounds = false,
 ): string {
   let components = new Map<string, string>();
-  const root = inDefs(schemaOf(typing, t, components));
+  const root = inDefs(schemaOf(typing, t, components, false, bounds));
   let top = [
     member("$schema", `"https://json-schema.org/draft/2020-12/schema"`),
   ];
@@ -872,6 +974,12 @@ export function jsonSchemaOf(
     top.push(member("$defs", `{${defs.join(",")}}`));
   }
   return `{${top.join(",")}}`;
+}
+
+// A JSON Schema document for `std:test`'s `fake<T>()`, including bounded integer ranges and
+// refinement constraints so generated values always satisfy `T`.
+export function fakeSchemaOf(typing: Ref<Typing>, t: Type): string {
+  return jsonSchemaOf(typing, t, undefined, true);
 }
 
 // A tool's schema as std:mcp lists it: `jsonSchemaOf` with no title, whose root says it describes

@@ -1,7 +1,12 @@
 import { catalogued, CompileError } from "./diag.fsh";
 import { nextId, respanExpr, type Ids } from "./nodes.fsh";
-import { parseExpression, type Expr } from "./parser.fsh";
-import { cloneExpr } from "./rebuild.fsh";
+import {
+  parseExpression,
+  type Expr,
+  type Param,
+  type TypeNode,
+} from "./parser.fsh";
+import { cloneExpr, cloneTypeNode } from "./rebuild.fsh";
 
 type Call = Extract<Expr, { kind: "call" }>;
 
@@ -54,7 +59,9 @@ function isIdentifier(name: string): boolean {
 }
 
 function propAccess(base: string, key: string): string {
-  return isIdentifier(key) ? `${base}.${key}` : `${base}[${JSON.stringify(key)}]`;
+  return isIdentifier(key)
+    ? `${base}.${key}`
+    : `${base}[${JSON.stringify(key)}]`;
 }
 
 function matchPredicate(
@@ -66,8 +73,7 @@ function matchPredicate(
   for (const f of fields) {
     const aNext = propAccess(aPath, f.name);
     const bNext = propAccess(bPath, f.name);
-    if (f.nested.length > 0)
-      parts.push(matchPredicate(f.nested, aNext, bNext));
+    if (f.nested.length > 0) parts.push(matchPredicate(f.nested, aNext, bNext));
     else parts.push(`${aNext} === ${bNext}`);
   }
   return parts.length === 0 ? "true" : `(${parts.join(" && ")})`;
@@ -294,6 +300,89 @@ function helperCall(
     }
   }
   return call;
+}
+
+// Whether a `fake<T>(seed, overrides)` call's second argument has already been wrapped in the
+// Partial<T> JSON-encoding arrow.
+export function isFakeWrapped(e: Ref<Call>): boolean {
+  if (e.args.length !== 2) return false;
+  const second: Ref<Expr> = e.args[1]!;
+  if (second.kind !== "call") return false;
+  const sc: Ref<Expr> = second.callee;
+  if (sc.kind !== "arrow" || sc.params.length !== 1) return false;
+  const param: Ref<Param> = sc.params[0]!;
+  return param.pattern.kind === "ident" && param.pattern.name === "__fake_ov";
+}
+
+// Wraps the `overrides` argument of `fake<T>(seed, overrides)` in an immediately-invoked arrow
+// typed as `(__fake_ov?: Partial<T>): string => ...` so overrides get full contextual typing
+// against `Partial<T>` and serialize only present fields to JSON.
+/** @throws {CompileError} */
+export function fakeOverridesExpr(
+  ids: Mut<Ids>,
+  written: Ref<TypeNode>,
+  ov: Ref<Expr>,
+): Expr {
+  const at = { start: ov.start, end: ov.end };
+  const partialType: TypeNode = {
+    id: nextId(ids),
+    kind: "ref",
+    name: "Partial",
+    args: [cloneTypeNode(written)],
+    ...at,
+  };
+  const stringType: TypeNode = {
+    id: nextId(ids),
+    kind: "ref",
+    name: "string",
+    args: [],
+    ...at,
+  };
+  const param: Param = {
+    ...at,
+    id: nextId(ids),
+    pattern: {
+      id: nextId(ids),
+      kind: "ident",
+      name: "__fake_ov",
+      ...at,
+    },
+    type: partialType,
+    optional: true,
+    rest: false,
+    default: undefined,
+    modifiers: [],
+    decorators: [],
+    comptime: false,
+  };
+  const body = respanExpr(
+    parseExpression(
+      '__fake_ov === undefined ? "" : JSON.stringify(__fake_ov)',
+      ids,
+    ),
+    at,
+  );
+  const encoder: Expr = {
+    id: nextId(ids),
+    kind: "arrow",
+    move: false,
+    async: false,
+    typeParams: [],
+    params: [param],
+    returnType: stringType,
+    throws: undefined,
+    body,
+    ...at,
+  };
+  return {
+    id: nextId(ids),
+    kind: "call",
+    callee: encoder,
+    typeArgs: [],
+    args: [cloneExpr(ov)],
+    optional: false,
+    ...at,
+  };
 }
 
 /** @throws {CompileError} */

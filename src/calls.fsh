@@ -120,7 +120,12 @@ import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { definedClasses, readStylesheet } from "./css.fsh";
-import { expectationCall, type MatchField } from "./matchers.fsh";
+import {
+  expectationCall,
+  fakeOverridesExpr,
+  isFakeWrapped,
+  type MatchField,
+} from "./matchers.fsh";
 
 // Extracts recursive field structure from an object literal for `toMatchObject`.
 function objectLiteralMatchFields(e: Ref<Expr>): MatchField[] | undefined {
@@ -696,8 +701,7 @@ export class Calls<C extends Context> {
       stdModuleAt(this.ctx.tables().files, target.start) === "std:math"
         ? target.name.replace(/-fsh\d+$/, "")
         : undefined;
-    const canonicalBits =
-      bits !== undefined ? bitIntrinsic(bits) : undefined;
+    const canonicalBits = bits !== undefined ? bitIntrinsic(bits) : undefined;
     if (bits !== undefined && canonicalBits !== undefined) {
       if (e.optional)
         throw catalogued("E0505", "expr.alwaysThere", [bits], e.start, e.end);
@@ -1404,6 +1408,43 @@ export class Calls<C extends Context> {
       });
       return this.receivers().callMade(made);
     }
+    // std:test's `fake<T>(seed?, overrides?)`: validates that T has a JSON form at compile time
+    // and encodes `overrides` (typed as `Partial<T>`) to JSON for runtime merging.
+    if (
+      /^fake(-fsh\d+)?$/.test(target.name) &&
+      stdModuleAt(this.ctx.tables().files, target.start) === "std:test" &&
+      !isFakeWrapped(e)
+    ) {
+      if (e.optional)
+        throw catalogued("E0505", "expr.alwaysThere", ["fake"], e.start, e.end);
+      this.builtins().refuseSpread(e.args);
+      if (e.typeArgs.length !== 1)
+        throw new CompileError(
+          "E0106",
+          "'fake' takes one type argument, as in 'fake<User>()'",
+          e.start,
+          e.end,
+        );
+      if (e.args.length > 2)
+        throw new CompileError(
+          "E0504",
+          "'fake' takes at most a seed and overrides",
+          e.args[2]!.start,
+          e.args[2]!.end,
+        );
+      const written = cloneTypeNode(e.typeArgs[0]!);
+      const writtenSpan = { start: written.start, end: written.end };
+      this.validateFakeType(written, writtenSpan);
+      if (e.args.length === 2) {
+        const tb = this.ctx.tables();
+        const encoded = fakeOverridesExpr(tb.ids, written, e.args[1]!);
+        const made = tb.rewrites.replace(e, {
+          ...callNode(e),
+          args: [cloneExpr(e.args[0]!), encoded],
+        });
+        return this.receivers().callMade(made);
+      }
+    }
     if (target.variadic === true) return this.variadicCall(e, target.bodyId);
     if (
       target.params.length > 0 &&
@@ -1426,6 +1467,65 @@ export class Calls<C extends Context> {
       );
     }
     return made;
+  }
+
+  // Validates at compile time that `fake<T>()` can synthesize a value of `T` via JSON.
+  /** @throws {CompileError} */
+  private validateFakeType(
+    this: Mut<this>,
+    written: Ref<TypeNode>,
+    at: Ref<Span>,
+  ): void {
+    const t = this.ctx.resolveType(written);
+    this.interop().jsonable(t, at, "read from");
+    if (this.typing().holdsRef(t))
+      throw catalogued(
+        "E0509",
+        "expr.jsonParseRefs",
+        [this.typing().show(t)],
+        at.start,
+        at.end,
+      );
+    if (this.ctx.tables().typing.holdsPattern(t))
+      throw unsupported("unsupported.templateLiteralPatternTypesInJson", at);
+    if (
+      this.typing().holdsPart(
+        t,
+        (u) =>
+          this.typing().isTuple(u) &&
+          this.typing().tailOf(u as ObjectType).length > 0,
+      )
+    )
+      throw unsupported(
+        "unsupported.tuplesWithElementsAfterRestInJsonParse",
+        at,
+      );
+    if (this.typing().holdsPart(t, (u) => this.typing().disposable(u)))
+      throw catalogued(
+        "E0509",
+        "expr.jsonParseDisposable",
+        [],
+        at.start,
+        at.end,
+      );
+    if (
+      this.typing().holdsPart(t, (u) => {
+        const r = recOf(this.typing(), u);
+        return r !== undefined && r.kind === "class" && r.raw === true;
+      })
+    )
+      throw catalogued("E0509", "expr.jsonParseRaw", [], at.start, at.end);
+    const hidden = this.typing().holdsPart(t, (u) => {
+      const r = recOf(this.typing(), u);
+      return (
+        r !== undefined &&
+        r.kind === "class" &&
+        r.date !== true &&
+        r.fields.some((f) => f.name.startsWith("#"))
+      );
+    });
+    if (hidden)
+      throw catalogued("E0509", "expr.jsonParsePrivate", [], at.start, at.end);
   }
 
   // A call of a C function taking a function pointer, whose arguments are each checked here: one
@@ -1919,8 +2019,7 @@ export class Calls<C extends Context> {
       let opened: FunctionType[] = [];
       if (syncSite !== undefined && i === syncSite.hIdx && syncSite.catches) {
         const argRef: Ref<Expr> = e.args[i]!;
-        const curArg =
-          this.ctx.tables().rewrites.rewritten(argRef) ?? argRef;
+        const curArg = this.ctx.tables().rewrites.rewritten(argRef) ?? argRef;
         const preset = this.ctx.exprsState.expecting.get(curArg);
         if (
           preset !== undefined &&
@@ -2184,7 +2283,8 @@ export class Calls<C extends Context> {
       const rr = recOf(this.typing(), lowered);
       if (
         rr?.kind === "future" ||
-        (rr?.kind === "dyn" && this.typing().promiseElement(rr.of) !== undefined)
+        (rr?.kind === "dyn" &&
+          this.typing().promiseElement(rr.of) !== undefined)
       ) {
         isAsync = true;
         if (throws === undefined) {
@@ -2241,7 +2341,8 @@ export class Calls<C extends Context> {
       const rr = recOf(this.typing(), lowered);
       if (
         rr?.kind === "future" ||
-        (rr?.kind === "dyn" && this.typing().promiseElement(rr.of) !== undefined)
+        (rr?.kind === "dyn" &&
+          this.typing().promiseElement(rr.of) !== undefined)
       ) {
         isAsync = true;
         if (throws === undefined) {
@@ -2382,16 +2483,14 @@ export class Calls<C extends Context> {
       return undefined;
     if (!throwingRoute && !this.ctx.byName().has(helper)) return undefined;
     const origArg: Ref<Expr> = e.args[hIdx]!;
-    const currentArg =
-      this.ctx.tables().rewrites.rewritten(origArg) ?? origArg;
+    const currentArg = this.ctx.tables().rewrites.rewritten(origArg) ?? origArg;
     const at: Span = { start: origArg.start, end: origArg.end };
     let wrappedArg: Expr;
     if (throwingRoute) {
       let returnsVoid = false;
       if (gr?.kind === "closure") {
         const cb = this.ctx.closureBody(givenType as ClosureType);
-        returnsVoid =
-          this.ctx.view().arenas.instanceOf(cb).returns === "void";
+        returnsVoid = this.ctx.view().arenas.instanceOf(cb).returns === "void";
       }
       let hasReturn = true;
       const bodyStmts: Ref<Stmt[]> | undefined =
@@ -2924,10 +3023,7 @@ export class Calls<C extends Context> {
                 (tp) => tp.name === refName,
               );
             } else {
-              shapeVariadic = this.isTupleConstrainedParam(
-                calleeBody,
-                refName,
-              );
+              shapeVariadic = this.isTupleConstrainedParam(calleeBody, refName);
             }
           }
         }
@@ -4161,8 +4257,7 @@ export class Calls<C extends Context> {
     let raw: Type | undefined = undefined;
     if (arg.kind === "ident") {
       const local = this.ctx.lookup(arg.name, undefined);
-      if (local !== undefined)
-        raw = this.ctx.view().arenas.localOf(local).type;
+      if (local !== undefined) raw = this.ctx.view().arenas.localOf(local).type;
     }
     const bare =
       raw !== undefined && isRefType(this.typing(), raw)
@@ -4546,7 +4641,12 @@ export class Calls<C extends Context> {
         name === "rejects"
           ? "an async function or promise, an optional expected pattern or predicate, and an optional message, as in 'await rejects(fetchData(), /timeout/)'"
           : "an async function or promise and an optional message, as in 'await doesNotReject(fetchData())'";
-      throw new CompileError("E0504", `'${name}' takes ${usage}`, e.start, e.end);
+      throw new CompileError(
+        "E0504",
+        `'${name}' takes ${usage}`,
+        e.start,
+        e.end,
+      );
     }
     const first: Ref<Expr> = e.args[0]!;
     const at: Span = { start: e.start, end: e.end };
