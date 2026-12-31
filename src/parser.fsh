@@ -845,8 +845,14 @@ export class Cursor {
   // parenthesized expressions.
   notArrow: Set<usize>;
 
-  constructor(src: string, ids: Ids, from: usize, docs: boolean) {
-    this.lex = lexer(src, from);
+  constructor(
+    src: string,
+    ids: Ids,
+    from: usize,
+    docs: boolean,
+    tsCompat: boolean = false,
+  ) {
+    this.lex = lexer(src, from, tsCompat);
     this.tokens = [];
     this.pos = 0;
     this.conditionalAllowed = true;
@@ -1065,8 +1071,9 @@ function cursor(
   ids: Ref<Ids>,
   from: usize = 0,
   docs = false,
+  tsCompat = false,
 ): Cursor {
-  return new Cursor(src, { last: ids.last }, from, docs);
+  return new Cursor(src, { last: ids.last }, from, docs, tsCompat);
 }
 
 // Parses with the `in` operator allowed or not, restoring the outer setting after.
@@ -1086,8 +1093,12 @@ export function allowingIn<T>(
 // A program is a list of statements; which of them may appear at the top level is the
 // checker's call. Its nodes' ids come from `ids`.
 /** @throws {CompileError} */
-export function parse(src: string, ids: Mut<Ids>): Stmt[] {
-  return parseWithComments(src, ids, true).program;
+export function parse(
+  src: string,
+  ids: Mut<Ids>,
+  tsCompat = false,
+): Stmt[] {
+  return parseWithComments(src, ids, true, tsCompat).program;
 }
 
 // The statements written from `start` to `end` of `src`, their spans offsets into the whole text.
@@ -1114,8 +1125,9 @@ export function parseWithComments(
   src: string,
   ids: Mut<Ids>,
   docs = false,
+  tsCompat = false,
 ): { program: Stmt[]; comments: Comment[]; tokens: Token[] } {
-  let c = cursor(src, ids, 0, docs);
+  let c = cursor(src, ids, 0, docs, tsCompat);
   try {
     let program = statements(c);
     throwErrors(c);
