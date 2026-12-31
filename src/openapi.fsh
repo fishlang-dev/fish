@@ -216,6 +216,12 @@ export function schemaOf(
       return "{}";
     return `{"type":"integer"}`;
   }
+  // std's Date is written as an ISO 8601 date-time string, not as an object schema.
+  if (
+    typing.kindOf(t) === "class" &&
+    typing.rec(t as ClassType).date === true
+  )
+    return `{"type":"string","format":"date-time"}`;
   // A type reaching itself through an array or a Map holds itself with nothing between.
   if (typing.kindOf(t) !== "class" && typing.tiedBy(t) === undefined)
     return shapeOf(typing, t, components, present);
@@ -268,6 +274,7 @@ function shapeOf(
     case "map":
       return `{"type":"object","additionalProperties":${schemaOf(typing, r.value, components)}}`;
     case "class":
+      if (r.date === true) return `{"type":"string","format":"date-time"}`;
       return objectSchema(
         typing,
         classFields(typing, t as ClassType),

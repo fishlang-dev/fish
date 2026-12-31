@@ -1207,6 +1207,68 @@ void fsh_rt_json_write_raw(fsh_json_out *w, fsh_str *s) {
   fsh_rt_json_raw(w, s->bytes, s->length);
 }
 
+// A Date's timestamp in milliseconds since 1970-01-01T00:00:00Z, written as its ISO 8601 JSON
+// string, or null when outside ECMAScript's valid Date range.
+void fsh_rt_json_date(fsh_json_out *w, int64_t ms) {
+  if (ms < -8640000000000000LL || ms > 8640000000000000LL) {
+    fsh_rt_json_raw(w, "null", 4);
+    return;
+  }
+  int64_t days = ms / 86400000LL;
+  int64_t rest = ms % 86400000LL;
+  if (rest < 0) {
+    days -= 1;
+    rest += 86400000LL;
+  }
+  int64_t z = days + 719468LL;
+  int64_t era = (z >= 0 ? z : z - 146096LL) / 146097LL;
+  int64_t doe = z - era * 146097LL;
+  int64_t yoe = (doe - doe / 1460LL + doe / 36524LL - doe / 146096LL) / 365LL;
+  int64_t doy = doe - (365LL * yoe + yoe / 4LL - yoe / 100LL);
+  int64_t mp = (5LL * doy + 2LL) / 153LL;
+  int64_t day = doy - (153LL * mp + 2LL) / 5LL + 1LL;
+  int64_t month = mp < 10 ? mp + 3 : mp - 9;
+  int64_t year = yoe + era * 400LL + (month <= 2 ? 1 : 0);
+  int64_t seconds = rest / 1000LL;
+  int64_t hour = seconds / 3600LL;
+  int64_t minute = (seconds / 60LL) % 60LL;
+  int64_t second = seconds % 60LL;
+  int64_t millis = rest % 1000LL;
+  char buf[40];
+  int n;
+  if (year >= 0 && year <= 9999) {
+    n = snprintf(
+      buf,
+      sizeof buf,
+      "\"%04lld-%02lld-%02lldT%02lld:%02lld:%02lld.%03lldZ\"",
+      (long long)year,
+      (long long)month,
+      (long long)day,
+      (long long)hour,
+      (long long)minute,
+      (long long)second,
+      (long long)millis
+    );
+  } else {
+    char sign = year < 0 ? '-' : '+';
+    long long abs_year = year < 0 ? -(long long)year : (long long)year;
+    n = snprintf(
+      buf,
+      sizeof buf,
+      "\"%c%06lld-%02lld-%02lldT%02lld:%02lld:%02lld.%03lldZ\"",
+      sign,
+      abs_year,
+      (long long)month,
+      (long long)day,
+      (long long)hour,
+      (long long)minute,
+      (long long)second,
+      (long long)millis
+    );
+  }
+  fsh_rt_json_raw(w, buf, n);
+}
+
 fsh_str *fsh_rt_json_done(fsh_json_out *w) {
   fsh_str *s = fsh_str_of(w->bytes, w->length);
   fsh_rt_free(w->bytes);

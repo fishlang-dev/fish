@@ -196,6 +196,7 @@ export type ClassRecord = {
   copy?: true;
   hash?: true;
   raw?: true;
+  date?: true;
   json?: JsonAttributes[];
 };
 // A field's JSON key when renamed, whether JSON leaves it out, the JSON text a missing constant
@@ -4649,8 +4650,11 @@ export class Typing {
           parts = [r.value];
           break;
         case "class": {
-          // std's RawJSON is written as its text, so it is Json without deriving it.
-          if (r.raw !== true && !json(t as ClassType)) return t;
+          // std's RawJSON is written as its text, and std's Date as ISO 8601 text, so both are
+          // Json without deriving it.
+          if (r.raw !== true && r.date !== true && !json(t as ClassType))
+            return t;
+          if (r.raw === true || r.date === true) break;
           const base: Type[] = r.base !== undefined ? [r.base] : [];
           parts = [
             ...base,

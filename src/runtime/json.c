@@ -1412,6 +1412,156 @@ int32_t fsh_rt_json_version_error(fsh_json_in *r, int64_t found, int64_t expecte
   return fsh_json_error(r, message);
 }
 
+int64_t fsh_rt_utc_offset(int64_t at);
+
+static int64_t fsh_json_date_digits(const char *p, int64_t len, int64_t at, int64_t count) {
+  if (at < 0 || at + count > len) return -1;
+  int64_t n = 0;
+  for (int64_t i = at; i < at + count; i++) {
+    unsigned char c = (unsigned char)p[i];
+    if (c < '0' || c > '9') return -1;
+    n = n * 10 + (c - '0');
+  }
+  return n;
+}
+
+static int64_t fsh_json_date_month_days(int64_t year, int64_t month) {
+  if (month == 2) return (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) ? 29 : 28;
+  return (month == 4 || month == 6 || month == 9 || month == 11) ? 30 : 31;
+}
+
+static int64_t fsh_json_date_make(
+  int64_t year,
+  int64_t month0,
+  int64_t day,
+  int64_t hours,
+  int64_t minutes,
+  int64_t seconds,
+  int64_t ms
+) {
+  int64_t m = ((month0 % 12) + 12) % 12;
+  int64_t y = year + (month0 - m) / 12;
+  if (m < 2) y -= 1;
+  int64_t era = (y >= 0 ? y : y - 399) / 400;
+  int64_t yoe = y - era * 400;
+  int64_t doy = (153 * (m >= 2 ? m - 2 : m + 10) + 2) / 5;
+  int64_t days = era * 146097LL + yoe * 365LL + yoe / 4 - yoe / 100 + doy - 719468LL + day - 1;
+  return days * 86400000LL + hours * 3600000LL + minutes * 60000LL + seconds * 1000LL + ms;
+}
+
+static int64_t fsh_json_date_local_offset(int64_t ms) {
+  int64_t seconds = (ms - (((ms % 1000LL) + 1000LL) % 1000LL)) / 1000LL;
+  return 1000LL * fsh_rt_utc_offset(seconds);
+}
+
+static int64_t fsh_json_date_from_local(int64_t wall) {
+  int64_t before = fsh_json_date_local_offset(wall - 86400000LL);
+  int64_t after = fsh_json_date_local_offset(wall + 86400000LL);
+  int64_t early = wall - before;
+  int64_t late = wall - after;
+  int early_fits = fsh_json_date_local_offset(early) == before;
+  if (fsh_json_date_local_offset(late) == after && (!early_fits || late < early)) return late;
+  return early;
+}
+
+// Parses ECMAScript's ISO 8601 date-time string format into epoch milliseconds.
+static int32_t fsh_json_date_iso(const char *p, int64_t len, int64_t *out) {
+  if (len < 4) return 0;
+  int wide = p[0] == '+' || p[0] == '-';
+  int64_t at = wide ? 7 : 4;
+  int64_t year = fsh_json_date_digits(p, len, wide ? 1 : 0, wide ? 6 : 4);
+  if (year < 0 || (p[0] == '-' && year == 0)) return 0;
+  if (p[0] == '-') year = -year;
+  int64_t month = 1;
+  int64_t day = 1;
+  if (at < len && p[at] == '-') {
+    month = fsh_json_date_digits(p, len, at + 1, 2);
+    at += 3;
+    if (at < len && p[at] == '-') {
+      day = fsh_json_date_digits(p, len, at + 1, 2);
+      at += 3;
+    }
+  }
+  if (month < 1 || month > 12 || day < 1 || day > fsh_json_date_month_days(year, month)) return 0;
+  int64_t date = fsh_json_date_make(year, month - 1, day, 0, 0, 0, 0);
+  if (at == len) {
+    if (date < -8640000000000000LL || date > 8640000000000000LL) return 0;
+    *out = date;
+    return 1;
+  }
+  if (at + 6 > len || p[at] != 'T' || p[at + 3] != ':') return 0;
+  int64_t hour = fsh_json_date_digits(p, len, at + 1, 2);
+  int64_t minute = fsh_json_date_digits(p, len, at + 4, 2);
+  at += 6;
+  int64_t second = 0;
+  int64_t ms = 0;
+  if (at < len && p[at] == ':') {
+    second = fsh_json_date_digits(p, len, at + 1, 2);
+    at += 3;
+    if (at < len && p[at] == '.') {
+      int64_t start = at + 1;
+      int64_t scale = 100;
+      at = start;
+      while (at < len && at - start < 9) {
+        int64_t d = fsh_json_date_digits(p, len, at, 1);
+        if (d < 0) break;
+        ms += d * scale;
+        scale /= 10;
+        at += 1;
+      }
+      if (at == start) return 0;
+    }
+  }
+  if (
+    hour < 0 ||
+    hour > 24 ||
+    minute < 0 ||
+    minute > 59 ||
+    second < 0 ||
+    second > 59 ||
+    (hour == 24 && minute + second + ms > 0)
+  )
+    return 0;
+  int64_t wall = date + hour * 3600000LL + minute * 60000LL + second * 1000LL + ms;
+  int64_t zone_len = len - at;
+  int64_t result;
+  if (zone_len == 0) {
+    result = fsh_json_date_from_local(wall);
+  } else if (zone_len == 1 && p[at] == 'Z') {
+    result = wall;
+  } else if (zone_len == 6 && (p[at] == '+' || p[at] == '-') && p[at + 3] == ':') {
+    int64_t zh = fsh_json_date_digits(p, len, at + 1, 2);
+    int64_t zm = fsh_json_date_digits(p, len, at + 4, 2);
+    if (zh < 0 || zh > 23 || zm < 0 || zm > 59) return 0;
+    int64_t offset = (zh * 60 + zm) * 60000LL;
+    result = p[at] == '+' ? wall - offset : wall + offset;
+  } else {
+    return 0;
+  }
+  if (result < -8640000000000000LL || result > 8640000000000000LL) return 0;
+  *out = result;
+  return 1;
+}
+
+// Reads a JSON string holding an ISO 8601 date-time into epoch milliseconds.
+int32_t fsh_rt_json_date_in(fsh_json_in *r, int64_t *out) {
+  int64_t mark[3];
+  fsh_rt_json_save(r, mark);
+  fsh_str *s = NULL;
+  if (!fsh_rt_json_text(r, &s, "an ISO 8601 date-time")) return 0;
+  fsh_str *open = s;
+  FSH_OPEN(open);
+  int64_t ms = 0;
+  int32_t ok = fsh_json_date_iso(open->bytes, open->length, &ms);
+  fsh_rt_str_release(s);
+  if (!ok) {
+    fsh_rt_json_restore(r, mark);
+    return fsh_rt_json_unlike(r, "an ISO 8601 date-time");
+  }
+  *out = ms;
+  return 1;
+}
+
 // The os module, over libc. Each string is written to a buffer of the calling thread's,
 // which the Fish side copies at once.
 static __thread char fsh_os_text[4096];
