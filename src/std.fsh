@@ -770,6 +770,8 @@ export const STD_MODULES: Record<string, string> = {
   // Referrer-Policy and frame options, and an opt-in Content-Security-Policy.
   security: readText("src/std/modules/security.fsh"),
   child_process:
+    readText("src/std/modules/child_process-stop.fsh") +
+    "\n" +
     readText("src/std/modules/child_process.fsh") +
     "\n" +
     readText("src/std/modules/child_process-exec.fsh"),
