@@ -237,7 +237,9 @@ export const COMMANDS: Command[] = [
   {
     name: "bench",
     summary: "time a package's bench blocks",
-    usage: ["fishc bench [<file.fsh>] [<filter>] [--list]"],
+    usage: [
+      "fishc bench [<file.fsh>] [<filter>] [--list] [--debug] [--save [<name>]] [--compare [<name>]] [--fail-above <percent>]",
+    ],
   },
   {
     name: "bisect",
