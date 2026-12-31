@@ -394,7 +394,7 @@ function hitsIn(
   append(hits, autoFixes(f, parsed.comments, answers, interfaces));
   append(hits, guided(f));
   if (typescript)
-    append(hits, objectEqualityNotes(f, scopesOf(f), objectTypes(f)));
+    append(hits, objectEqualityNotes(f, dictionary.scopes, objectTypes(f)));
   if (ts !== undefined) append(hits, configured(f, dictionary, ts));
   append(hits, markers(src, parsed.comments));
   for (let i: usize = 0; i < hits.length; i++) {
@@ -4615,6 +4615,7 @@ function isObjectExpr(
     const b = resolve(f, scopes, e);
     if (b === undefined) return false;
     if (b.kind === "param") {
+      if (kindAt(f, f.items[b.param]!.pattern) !== "ident") return false;
       const t = f.items[b.param]!.type;
       return (
         t !== undefined &&
@@ -4623,6 +4624,7 @@ function isObjectExpr(
     }
     if (b.kind === "let") {
       const d: Ref<Item> = f.items[b.declarator]!;
+      if (kindAt(f, d.target) !== "ident") return false;
       if (d.type !== undefined)
         return isObjectType(
           f,

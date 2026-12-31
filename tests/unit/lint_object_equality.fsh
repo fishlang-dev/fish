@@ -189,6 +189,13 @@ function checks(
 function genericEq<T>(x: T, y: T): boolean {
   return x === y;
 }
+function destructuredParams({ v }: Box, { v: w }: Box): boolean {
+  return v === w;
+}
+const [da, db] = [1, 2];
+const dArr = da === db;
+const { dx, dy } = { dx: 1, dy: 2 };
+const dObj = dx === dy;
 `;
   const hits = tsHits(src);
   same(`${hits.length}`, "0", "expected 0 notes on skipped comparisons");
