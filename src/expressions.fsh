@@ -1097,7 +1097,7 @@ export function primary(c: Mut<Cursor>): Expr {
       return {
         id: nextId(c.ids),
         kind: "float",
-        value: Number(t.text.replaceAll("_", ""))!,
+        value: floatValue(t.text),
         ...span,
       };
     case "bigint":
@@ -1132,6 +1132,133 @@ export function primary(c: Mut<Cursor>): Expr {
     return e;
   }
   throw c.error("parser.expression", [], t);
+}
+
+// The value of a float literal, decimal or hexadecimal (`0x1.921fb54442d18p+1`).
+function floatValue(text: string): f64 {
+  if (
+    text.length >= 2 &&
+    text.charCodeAt(0) === 48 &&
+    (text.charCodeAt(1) === 120 || text.charCodeAt(1) === 88)
+  )
+    return hexFloatValue(text);
+  return Number(text.replaceAll("_", ""))!;
+}
+
+// Exact IEEE-754 binary64 (round-to-nearest-even) parsing of a hexadecimal float literal.
+function hexFloatValue(text: string): f64 {
+  let pIdx: usize = text.length;
+  for (let i: usize = 2; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 112 || code === 80) {
+      pIdx = i;
+      break;
+    }
+  }
+  let expNeg = false;
+  let ei: usize = pIdx + 1;
+  if (ei < text.length) {
+    const sign = text.charCodeAt(ei);
+    if (sign === 45) {
+      expNeg = true;
+      ei++;
+    } else if (sign === 43) {
+      ei++;
+    }
+  }
+  let expMag: i64 = 0;
+  for (; ei < text.length; ei++) {
+    const code = text.charCodeAt(ei);
+    if (code === 95) continue;
+    if (expMag < 100000000) expMag = expMag * 10 + ((code as i64) - 48);
+  }
+  const exp: i64 = expNeg ? -expMag : expMag;
+
+  // Collect the top 54 significant bits (53 significand bits + 1 round bit) and a sticky flag.
+  let sig: i64 = 0;
+  let bits: i64 = 0;
+  let sticky = false;
+  let seenDot = false;
+  let started = false;
+  let exp2: i64 = 0;
+  const one: i64 = 1;
+
+  for (let i: usize = 2; i < pIdx; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 95) continue;
+    if (code === 46) {
+      seenDot = true;
+      continue;
+    }
+    const d: i64 =
+      code >= 48 && code <= 57
+        ? (code as i64) - 48
+        : code >= 97 && code <= 102
+          ? (code as i64) - 87
+          : (code as i64) - 55;
+    if (!started) {
+      if (d === 0) {
+        if (seenDot) exp2 -= 4;
+        continue;
+      }
+      started = true;
+      const lead: i64 = d >= 8 ? 3 : d >= 4 ? 2 : d >= 2 ? 1 : 0;
+      exp2 = seenDot ? exp2 - 4 + lead : lead;
+      sig = d;
+      bits = lead + 1;
+    } else {
+      if (!seenDot) exp2 += 4;
+      if (bits + 4 <= 54) {
+        sig = (sig << 4) | d;
+        bits += 4;
+      } else if (bits < 54) {
+        const take: i64 = 54 - bits;
+        const drop: i64 = 4 - take;
+        sig = (sig << take) | (d >> drop);
+        if ((d & ((one << drop) - 1)) !== 0) sticky = true;
+        bits = 54;
+      } else if (d !== 0) {
+        sticky = true;
+      }
+    }
+  }
+
+  if (!started) return 0.0;
+  if (bits < 54) sig = sig << (54 - bits);
+
+  let mantissa: i64 = sig >> 1;
+  const roundBit = (sig & 1) !== 0;
+  let totalExp: i64 = exp2 + exp;
+
+  let rawBits: bigint;
+  if (totalExp >= -1022) {
+    if (roundBit && (sticky || (mantissa & 1) !== 0)) {
+      mantissa += 1;
+      if (mantissa === one << 53) {
+        mantissa = mantissa >> 1;
+        totalExp += 1;
+      }
+    }
+    if (totalExp > 1023) return 1.0 / 0.0;
+    const biased: i64 = totalExp + 1023;
+    const frac: i64 = mantissa & ((one << 52) - 1);
+    rawBits = (BigInt(biased) << 52n) | BigInt(frac);
+  } else if (totalExp >= -1075) {
+    const shift: i64 = -1022 - totalExp;
+    let subSticky = roundBit || sticky;
+    if (shift > 1 && (mantissa & ((one << (shift - 1)) - 1)) !== 0)
+      subSticky = true;
+    const subRound = ((mantissa >> (shift - 1)) & 1) !== 0;
+    let subMantissa: i64 = shift === 53 ? 0 : mantissa >> shift;
+    if (subRound && (subSticky || (subMantissa & 1) !== 0)) subMantissa += 1;
+    rawBits = BigInt(subMantissa);
+  } else {
+    return 0.0;
+  }
+
+  let view = new DataView(new ArrayBuffer(8));
+  view.setBigUint64(0, rawBits, true);
+  return view.getFloat64(0, true);
 }
 
 // The value of an integer literal in any base, its `_` separators left out, as `BigInt` reads it.

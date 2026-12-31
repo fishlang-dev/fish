@@ -106,6 +106,12 @@ export const COMMANDS: Command[] = [
     usage: ["fishc update [<name>] [--dry-run]"],
   },
   {
+    name: "vendor",
+    summary:
+      "copy every Fish, npm and Rust dependency in fish.lock into a local directory, or check that it matches fish.lock",
+    usage: ["fishc vendor [--dir <path>] [--check]"],
+  },
+  {
     name: "search",
     summary: "find registry packages by name and description",
     usage: ["fishc search <query>... [--limit <n>]"],
@@ -139,9 +145,9 @@ export const COMMANDS: Command[] = [
   {
     name: "audit",
     summary:
-      "list security advisories for fish.lock and node_modules, or verify a signed SLSA provenance statement",
+      "list security advisories for fish.lock and node_modules, fix vulnerable Fish packages, or verify a signed SLSA provenance statement",
     usage: [
-      "fishc audit [--offline]",
+      "fishc audit [--offline] [--fix [--dry-run]]",
       "fishc audit --provenance <file.provenance.json> [--artifact <path>] [--verify-key <key>]",
     ],
   },
@@ -160,11 +166,27 @@ export const COMMANDS: Command[] = [
     usage: ["fishc capabilities [<file.fsh>] [--json] [--since <report.json>]"],
   },
   {
+    name: "licenses",
+    summary:
+      "list each dependency's license and check it against [licenses] allow in fish.toml",
+    usage: ["fishc licenses [<dir>] [--json] [--check]"],
+  },
+  {
     name: "publish",
     summary: "pack a package and submit it to the registry",
     usage: [
       "fishc publish [-p <member>] [--dry-run] [--allow-dirty] [--attest [<path>]] [--sign-key <key>] [--submit [--fork <url>] [--yes]]",
     ],
+  },
+  {
+    name: "login",
+    summary: "save an authentication token for a registry",
+    usage: ["fishc login [<registry>] [--token <token>] [--no-keychain]"],
+  },
+  {
+    name: "logout",
+    summary: "remove a saved authentication token for a registry",
+    usage: ["fishc logout [<registry>] [--no-keychain]"],
   },
   {
     name: "dist",
@@ -207,7 +229,7 @@ export const COMMANDS: Command[] = [
     name: "test",
     summary: "run a package's test blocks",
     usage: [
-      "fishc test [<file> | <filter>] [-p <member>] [--release] [--offline] [--timeout <ms>] [--jobs <n>] [--shard <i>/<n>] [--repeat <n>] [--failed] [--fail-on-skip] [--bail] [--shuffle] [-u | --update] [--no-doc] [--seed <n>] [--sim [--seed <n>] [--seeds <count>]] [--show-output] [--reporter junit|json] [--comptime-steps <n>] [--comptime-depth <n>] [--target <triple> [--sysroot <dir>]] [--watch | --interpret | --check-unsafe | --coverage [--coverage-reporter text|lcov] | --mutate]",
+      "fishc test [<file> | <filter>] [-p <member>] [--release] [--offline] [--timeout <ms>] [--jobs <n>] [--shard <i>/<n>] [--repeat <n>] [--failed] [--fail-on-skip] [--bail] [--shuffle] [-u | --update] [--no-doc] [--seed <n>] [--sim [--seed <n>] [--seeds <count>]] [--show-output] [--reporter junit|json|github] [--comptime-steps <n>] [--comptime-depth <n>] [--target <triple> [--sysroot <dir>]] [--watch | --interpret | --check-unsafe | --coverage [--coverage-reporter text|lcov] [--min <percent>] [--since <commit>] | --mutate]",
       "fishc test [<file> | <filter>] -g -o <out> [--release]",
       "fishc test [<file> | <filter>] --list [--shard <i>/<n>] [--no-doc]",
     ],
@@ -215,7 +237,9 @@ export const COMMANDS: Command[] = [
   {
     name: "bench",
     summary: "time a package's bench blocks",
-    usage: ["fishc bench [<file.fsh>] [<filter>] [--list]"],
+    usage: [
+      "fishc bench [<file.fsh>] [<filter>] [--list] [--debug] [--save [<name>]] [--compare [<name>]] [--fail-above <percent>]",
+    ],
   },
   {
     name: "bisect",
@@ -372,10 +396,18 @@ export const COMMANDS: Command[] = [
     ],
   },
   {
+    name: "env",
+    summary:
+      "list environment variables named by loadEnv<T>() types and process.env reads, or check .env.example",
+    usage: [
+      "fishc env <file.fsh> [--format text|json|dotenv] [--json] [--out <path> | -o <path>] [--check [<path>]]",
+    ],
+  },
+  {
     name: "load",
     summary:
-      "load-test with virtual users, ramping stages and checks, as k6 runs a scenario",
-    usage: ["fishc load <scenario.fsh>"],
+      "load-test with virtual users, ramping stages, checks and thresholds, as k6 runs a scenario",
+    usage: ["fishc load <scenario.fsh> [--json <path>]"],
   },
   {
     name: "proxy",
@@ -416,11 +448,12 @@ export const COMMANDS: Command[] = [
   {
     name: "db",
     summary:
-      "write Fish types for a database's tables, the SQL migrating one set of tables to another, or plan a program's sql queries with EXPLAIN",
+      "write Fish types for a database's tables, the SQL migrating one set of tables to another, plan a program's sql queries with EXPLAIN, or apply a directory's SQL migrations",
     usage: [
       "fishc db pull <postgres-url | sqlite-file> [-o <out.fsh>]",
       "fishc db diff <from> <to> [--dialect postgres|sqlite] [-o <out.sql>]",
       "fishc db check <file.fsh> [--url <postgres url>] [--strict]",
+      "fishc db migrate <url> [--dir <dir>] [--status] [--dry-run] [--yes]",
     ],
   },
   {

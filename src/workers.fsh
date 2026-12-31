@@ -17,9 +17,9 @@ import { renameIn } from "./scoping.fsh";
 // A `spawnWorker` call's path and where the call is.
 export type WorkerCall = { path: string; start: usize; end: usize };
 
-// The names a file imports std:worker's spawnWorker under.
-function spawners(statements: Ref<Stmt[]>): Set<string> {
-  let names = new Set<string>();
+// The names a file imports std:worker's spawnWorker or workerPool under.
+function spawners(statements: Ref<Stmt[]>): Map<string, string> {
+  let names = new Map<string, string>();
   for (const s of statements) {
     if (
       s.kind !== "import" ||
@@ -28,37 +28,50 @@ function spawners(statements: Ref<Stmt[]>): Set<string> {
     )
       continue;
     for (const sp of s.named!)
-      if (sp.name === "spawnWorker" && !sp.typeOnly)
-        names.add(sp.alias ?? sp.name);
+      if (
+        (sp.name === "spawnWorker" || sp.name === "workerPool") &&
+        !sp.typeOnly
+      )
+        names.set(sp.alias ?? sp.name, sp.name);
   }
   return names;
 }
 
-// The paths a file's spawnWorker calls name, in the order lowerWorkerSpawns meets them; a call
-// whose path isn't a string literal is refused.
+// The paths a file's spawnWorker and workerPool calls name, in the order lowerWorkerSpawns meets
+// them; a call whose path isn't a string literal is refused.
 /** @throws {CompileError} */
 export function workerCalls(statements: Ref<Stmt[]>): WorkerCall[] {
   const names = spawners(statements);
   let calls: WorkerCall[] = [];
   if (names.size === 0) return calls;
-  let refused: WorkerCall[] = [];
+  let refused: { key: string; start: usize; end: usize }[] = [];
   walk({ of: "stmts", node: statements }, (x) => {
     if (x.of !== "expr" || x.node.kind !== "call") return;
     const callee: Ref<Expr> = x.node.callee;
-    if (callee.kind !== "ident" || !names.has(callee.name)) return;
-    if (x.node.args.length === 1) {
+    if (callee.kind !== "ident") return;
+    const kind = names.get(callee.name);
+    if (kind === undefined) return;
+    const okArity =
+      kind === "workerPool"
+        ? x.node.args.length === 1 || x.node.args.length === 2
+        : x.node.args.length === 1;
+    if (okArity) {
       const first: Ref<Expr> = x.node.args[0]!;
       if (first.kind === "string") {
         calls.push({ path: first.value, start: x.node.start, end: x.node.end });
         return;
       }
     }
-    refused.push({ path: "", start: x.node.start, end: x.node.end });
+    refused.push({
+      key: kind === "workerPool" ? "modules.workerPoolPath" : "modules.workerPath",
+      start: x.node.start,
+      end: x.node.end,
+    });
   });
   if (refused.length > 0)
     throw catalogued(
       "E0801",
-      "modules.workerPath",
+      refused[0]!.key,
       [],
       refused[0]!.start,
       refused[0]!.end,
@@ -66,7 +79,8 @@ export function workerCalls(statements: Ref<Stmt[]>): WorkerCall[] {
   return calls;
 }
 
-// Each call to `spawnWorker<Send, Receive>(path)` becomes `spawnWorker<Send, Receive>(n, w)`, `n`
+// Each call to `spawnWorker<Send, Receive>(path)` becomes `spawnWorker<Send, Receive>(n, w)`, and
+// `workerPool<Send, Receive>(path, opts?)` becomes `workerPool<Send, Receive>(n, w, opts?)`, `n`
 // the number `numbers` gives the call, in workerCalls' order, and `w` the module's `worker`.
 export function lowerWorkerSpawns(
   ids: Mut<Ids>,
@@ -131,12 +145,14 @@ export function lowerWorkerSpawns(
       start: c.start,
       end: c.end,
     };
+    let args: Expr[] = [number, entry];
+    if (call.args.length === 2) args.push(cloneExpr(call.args[1]!));
     rewrites.replace(call, {
       id: nextId(ids),
       kind: "call",
       callee: cloneExpr(callee),
       typeArgs: call.typeArgs.map((t) => cloneTypeNode(t)),
-      args: [number, entry],
+      args,
       optional: false,
       start: call.start,
       end: call.end,

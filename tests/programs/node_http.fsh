@@ -31,14 +31,16 @@ async function client(found: shared<{ port: Atomic<i64> }>, stop: AbortControlle
 
 async function main(): Promise<void> throws IoError {
   const server = http.createServer((req, res) => {
-    if (req.url !== "/hello?x=1") {
-      res.writeHead(404);
-      res.end("missing");
-      return;
-    }
-    res.setHeader("X-Url", req.url);
-    res.setHeader("X-Two", req.headers["x-two"] ?? "");
-    res.writeHead(201, { "Content-Type": "text/plain", "X-N": 5 });
+    try {
+      if (req.url !== "/hello?x=1") {
+        res.writeHead(404);
+        res.end("missing");
+        return;
+      }
+      res.setHeader("X-Url", req.url);
+      res.setHeader("X-Two", req.headers["x-two"] ?? "");
+      res.writeHead(201, { "Content-Type": "text/plain", "X-N": 5 });
+    } catch (_e) {}
     res.write("hello ");
     res.end(req.method);
   });
@@ -60,7 +62,9 @@ import { createServer, ServerResponse } from "node:http";
 
 async function finish(res: ServerResponse): Promise<void> {
   await sleep(5);
-  res.setHeader("X-Many", ["a", "b"]);
+  try {
+    res.setHeader("X-Many", ["a", "b"]);
+  } catch (_e) {}
   res.end("later");
 }
 

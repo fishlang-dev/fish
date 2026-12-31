@@ -14,7 +14,9 @@ import type { Type } from "./typing.fsh";
 import { cancelHazards } from "./cancels.fsh";
 import { deadStores } from "./deadstores.fsh";
 import { deepCopies } from "./deepcopies.fsh";
+import { intDivisions } from "./intdivision.fsh";
 import { lostCopies } from "./lostcopies.fsh";
+import { sequentialPromises } from "./seqpromise.fsh";
 import { staleCopies } from "./stalecopies.fsh";
 import { catalogued, CompileError, noted } from "./diag.fsh";
 import { isTrue } from "./flow.fsh";
@@ -33,7 +35,7 @@ import type {
 } from "./parser.fsh";
 import { stdModuleAt, textAt, writtenAt } from "./program.fsh";
 import { STD_BASE } from "./std.fsh";
-import { isQueryCall } from "./taint.fsh";
+import { externalDateWarnings, isQueryCall } from "./taint.fsh";
 
 // What the compiler reports without failing the build: variables and parameters nothing reads,
 // `let`s nothing changes, values overwritten before anything reads them, copies of a Map's values whose changes are lost, statements control can never reach, calls that block an async function's
@@ -210,8 +212,11 @@ export function warnings(
   all = all.concat(cancelHazards(tables, compiled));
   all = all.concat(deadStores(tables, compiled));
   all = all.concat(deepCopies(tables, compiled));
+  all = all.concat(intDivisions(tables, compiled));
+  all = all.concat(sequentialPromises(tables, compiled));
   all = all.concat(lostCopies(tables, compiled));
   all = all.concat(staleCopies(tables, compiled));
+  all = all.concat(externalDateWarnings(tables, compiled));
   all.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   return all;
 }
@@ -792,6 +797,7 @@ function unusedThrows(
     const b = bodyOf(tables.arenas, i);
     if (
       b.throws === undefined ||
+      i.throws === undefined ||
       inStd(tables, b.start) ||
       tables.generated.has(b)
     )

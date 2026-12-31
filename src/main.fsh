@@ -104,6 +104,11 @@ import {
   type Graph,
   type Package as FishPackage,
 } from "./dependencies.fsh";
+import {
+  checkVendored,
+  defaultVendorDir,
+  vendorDependencies,
+} from "./vendor.fsh";
 import { validCrate } from "./rust.fsh";
 import {
   auditLoaded,
@@ -124,6 +129,8 @@ import {
   auditReport as auditAdvisories,
   lockDirFor,
   npmAdvisoryWarnings,
+  runAuditFix,
+  type Audit as AdvisoryAudit,
 } from "./advisories.fsh";
 import {
   tsImportsOf,
@@ -153,6 +160,11 @@ import {
   sparseBase,
   useRegistry,
 } from "./registry_index.fsh";
+import {
+  redactSecret,
+  removeRegistryToken,
+  saveRegistryToken,
+} from "./registry_auth.fsh";
 import {
   formatVersion,
   parseRange,
@@ -326,6 +338,12 @@ import {
   formatExtractText,
 } from "./i18n.fsh";
 import {
+  checkEnvFile,
+  envReport,
+  formatEnvReport,
+  resolveEnvFormat,
+} from "./envref.fsh";
+import {
   commandNamed,
   completionScript,
   flagSuggestion,
@@ -344,6 +362,20 @@ import {
 } from "./docs.fsh";
 import { displayFixPath, fixClones, fixProgram } from "./fix.fsh";
 import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
+import {
+  checkEnvironmentMatch,
+  compareBenchRuns,
+  currentBenchEnvironment,
+  exceedsFailAbove,
+  formatBenchComparison,
+  formatBenchLine,
+  loadBenchBaseline,
+  parseHarnessRecords,
+  resolveBaselineName,
+  saveBenchBaseline,
+  type BenchBuildMode,
+  type SavedBenchBaseline,
+} from "./bench_compare.fsh";
 import {
   formatReproducer,
   fuzzHarnessImports,
@@ -373,7 +405,9 @@ import {
   migrations,
   unsuppressedHits,
   type Hit,
+  projectInterfaceScopes,
   type Imported,
+  type InterfaceScope,
   type TsOptions,
 } from "./migrate.fsh";
 import { tsOptions } from "./tsconfig.fsh";
@@ -412,7 +446,12 @@ import {
   type RunOptions,
   type Test,
 } from "./tests.fsh";
-import { testReport } from "./testreport.fsh";
+import {
+  githubCompileSummary,
+  githubStepSummary,
+  testReport,
+  writeGithubStepSummary,
+} from "./testreport.fsh";
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
 import {
   checkRules,
@@ -480,9 +519,11 @@ import {
   infoOf,
   jsonSchemaOf,
   leftOutWarning,
+  opaqueAuthWarning,
   openapiOf,
   operationsOf,
   type LeftOut,
+  type OpaqueMiddleware,
 } from "./openapi.fsh";
 import { mockDocument, mockServer, unservable } from "./mock.fsh";
 import {
@@ -586,7 +627,11 @@ import {
 } from "./bloat.fsh";
 import { bloatWhyOf } from "./bloatwhy.fsh";
 import { LLDB_RULES, withDebugInfo } from "./debuginfo.fsh";
-import { coverageReport, withCoverage } from "./coverage.fsh";
+import {
+  coverageReport,
+  parseMinCoverage,
+  withCoverage,
+} from "./coverage.fsh";
 import { mutantsIn, mutated } from "./mutate.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
 import {
@@ -614,6 +659,7 @@ import {
   sha256,
 } from "./scripts.fsh";
 import { databaseTables, diffSql, typeTables, type Table } from "./dbdiff.fsh";
+import { runDbMigrate } from "./dbmigrate.fsh";
 import {
   dialectOf,
   PULL_PROGRAM,
@@ -666,6 +712,11 @@ import {
   type Output,
 } from "./checkcache.fsh";
 import { sbomOf } from "./sbom.fsh";
+import {
+  formatLicensesJson,
+  formatLicensesText,
+  licensesReport,
+} from "./licenses.fsh";
 import { loadSigningKey, signBinaryFile } from "./sign.fsh";
 import {
   buildProvenanceStatement,
@@ -4386,9 +4437,19 @@ async function testsBuilt(
         keepTimes(dir, relativeTimes(dir, times));
       if (options.coverage === undefined || code > 1) return code;
       try {
-        process.stdout.write(
-          coverageReport(out, profilesOf(out), dir, options.coverage!),
+        const result = coverageReport(
+          out,
+          profilesOf(out),
+          dir,
+          options.coverage!,
+          options.coverageMin,
+          options.coverageSince,
         );
+        process.stdout.write(result.text);
+        if (result.failed !== undefined) {
+          console.error(result.failed!);
+          return 1;
+        }
       } catch (e) {
         console.error((e as { message: string }).message);
         return 1;
@@ -4400,7 +4461,14 @@ async function testsBuilt(
   } catch (e) {
     if (!(e instanceof CompileError)) throw e;
     // The harness's own text is generated, and an error in it would be the compiler's.
-    console.error(painted(e, relative(process.cwd(), join(dir, MANIFEST)), ""));
+    const path = relative(process.cwd(), join(dir, MANIFEST));
+    if (options.reporter === "github") {
+      const annotations = githubAnnotations(e, path, "");
+      console.error(annotations);
+      writeGithubStepSummary(githubCompileSummary(annotations));
+    } else {
+      console.error(painted(e, path, ""));
+    }
     return 1;
   }
 }
@@ -4421,8 +4489,11 @@ function testNote(options: Ref<RunOptions>, text: string) {
 // A run that ran no test, with `note` saying why: a reporter's stdout still gets its empty report.
 function nothingRan(options: Ref<RunOptions>, note: string | undefined) {
   if (note !== undefined) testNote(options, note!);
-  if (options.reporter !== undefined)
+  if (options.reporter !== undefined) {
     process.stdout.write(testReport(options.reporter!, [], 0));
+    if (options.reporter === "github")
+      writeGithubStepSummary(githubStepSummary([], 0));
+  }
 }
 
 // `times` keyed by each file's path relative to the package at `dir`.
@@ -5269,6 +5340,7 @@ function buildBenches(
   files: Ref<string[]>,
   out: string,
   list: boolean,
+  release: boolean,
 ): Bench[] {
   const realDir = realpathSync(dir);
   let paths: string[] = [];
@@ -5323,19 +5395,19 @@ function buildBenches(
     const made = generated(checked, loaded, {
       src,
       file: entry,
-      release: true,
+      release,
       panic: "abort",
       sources,
       harness: true,
-      debug: false,
+      debug: !release,
     });
     const shim = rustShim(made.loaded.rust, made.checked);
     const wanted = packageLinks(made.loaded.fish, []);
     const host = hostTarget();
     const split = parts(
       made.ir,
-      partSymbols(made.ir, made.checked, true, false),
-      true,
+      partSymbols(made.ir, made.checked, release, false),
+      release,
       host,
       false,
     );
@@ -5343,15 +5415,15 @@ function buildBenches(
     let known = new Map<string, string[]>();
     linked(
       building,
-      nativesOf(made.ir, true, host, false),
+      nativesOf(made.ir, release, host, false),
       { cached: split.cached, program: split.program },
       out,
-      true,
+      release,
       wanted,
       shim,
       host,
       false,
-      false,
+      !release,
       known,
     );
     return benches;
@@ -5362,21 +5434,44 @@ function buildBenches(
 }
 
 // Runs the benchmarks of `files` whose name holds `filter`, or all of them, one after another in one
-// optimized build, each printing its statistics; with `list`, only names them. Gives the exit code.
+// build, each printing its statistics; with `list`, only names them. Supports saving baselines,
+// comparing against a saved baseline (refusing machine or build-mode mismatches), and failing CI
+// when any benchmark regresses beyond noise by more than `failAbove`%. Gives the exit code.
 /** @throws {Error | IoError | JsonError} */
 function runBenches(
   session: BuildSession,
   dir: string,
   files: Ref<string[]>,
-  filter: string | undefined,
-  list: boolean,
+  options: {
+    filter: string | undefined;
+    list: boolean;
+    debug: boolean;
+    save: string | undefined;
+    compare: string | undefined;
+    failAbove: f64 | undefined;
+  },
 ): i64 {
+  const release = !options.debug;
+  const buildMode: BenchBuildMode = release ? "release" : "debug";
+  const env = currentBenchEnvironment(buildMode);
+
+  let saveName: string | undefined = undefined;
+  if (options.save !== undefined) saveName = resolveBaselineName(options.save);
+
+  let baseline: SavedBenchBaseline | undefined = undefined;
+  if (options.compare !== undefined) {
+    const compareName = resolveBaselineName(options.compare);
+    const loadedBaseline = loadBenchBaseline(dir, compareName);
+    checkEnvironmentMatch(loadedBaseline.env, env, compareName);
+    baseline = loadedBaseline;
+  }
+
   const scratch = scratchDir("fishc-bench-");
   try {
     const binary = join(scratch, "benches");
     let benches: Bench[] = [];
     try {
-      benches = buildBenches(session, dir, files, binary, list);
+      benches = buildBenches(session, dir, files, binary, options.list, release);
     } catch (e) {
       if (e instanceof CompileError) {
         console.error(
@@ -5395,23 +5490,57 @@ function runBenches(
       return 0;
     }
     const chosen =
-      filter === undefined
+      options.filter === undefined
         ? benches
-        : benches.filter((b) => b.name.includes(filter!));
+        : benches.filter((b) => b.name.includes(options.filter!));
     if (chosen.length === 0) {
       console.error(
-        `fishc bench: no benchmark's name contains '${filter ?? ""}'`,
+        `fishc bench: no benchmark's name contains '${options.filter ?? ""}'`,
       );
       return 1;
     }
-    if (list) {
+    if (options.list) {
       for (const b of chosen) console.log(`${b.module.file} > ${b.name}`);
       return 0;
     }
-    return ranProgram(
-      binary,
-      chosen.map((b) => String(b.index)),
-    );
+    const indices = chosen.map((b) => String(b.index));
+    if (saveName === undefined && baseline === undefined)
+      return ranProgram(binary, indices);
+
+    let args: string[] = ["--raw"];
+    for (const idx of indices) args.push(idx);
+    const ran = spawnSync(binary, args, { cwd: process.cwd() });
+    const stderrText = new TextDecoder().decode(ran.stderr);
+    if (stderrText !== "") console.error(stderrText.trimEnd());
+    if (ran.error !== null)
+      throw new Error(`failed to run benchmark harness: ${ran.error!.message}`);
+    const status = ran.status ?? 1;
+    if (status !== 0) return status;
+
+    const stdoutText = new TextDecoder().decode(ran.stdout);
+    const parsed = parseHarnessRecords(stdoutText);
+    for (const line of parsed.passthrough) console.log(line);
+    for (const rec of parsed.records) console.log(formatBenchLine(rec));
+
+    let failedGate = false;
+    if (baseline !== undefined) {
+      const report = compareBenchRuns(baseline!, env, parsed.records);
+      console.log(formatBenchComparison(report, options.failAbove));
+      if (
+        options.failAbove !== undefined &&
+        exceedsFailAbove(report, options.failAbove!).length > 0
+      )
+        failedGate = true;
+    }
+
+    if (saveName !== undefined) {
+      const savedPath = saveBenchBaseline(dir, saveName!, env, parsed.records);
+      console.log(
+        `saved benchmark baseline '${saveName!}' to ${relative(process.cwd(), savedPath)}`,
+      );
+    }
+
+    return failedGate ? 1 : 0;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -5550,6 +5679,7 @@ function lintPaths(
   const noFiles: string[] = [];
   let hits = 0;
   let changed = 0;
+  let jsonFiles = 0;
   // Hits at a rule's "error" level, which fail the lint.
   let failing = 0;
   // A file a fix left unparsable, which fixedText has reported.
@@ -5557,6 +5687,19 @@ function lintPaths(
   // Whether a diff was printed.
   let patched = false;
   let lintSession: Session | undefined = undefined;
+  let lintScopes = new Map<string, InterfaceScope>();
+  if (files.length > 1) {
+    let parsedForScopes: { path: string; program: Stmt[] }[] = [];
+    for (const { path, named } of files) {
+      if (named && path.endsWith(".d.ts")) continue;
+      try {
+        const text = readFileSync(path, "utf8");
+        let ids: Ids = { last: 0 };
+        parsedForScopes.push({ path: resolve(path), program: parse(text, ids, true) });
+      } catch (_e) {}
+    }
+    lintScopes = projectInterfaceScopes(parsedForScopes);
+  }
   for (const { path, named } of files) {
     let at = path;
     let shown = fromHere(path);
@@ -5626,7 +5769,7 @@ function lintPaths(
         }
       } else {
         let parsing: Ids = { last: 0 };
-        parse(src, parsing);
+        parse(src, parsing, true);
         const ts = configOf(path, src);
         if (fixing) {
           const to =
@@ -5637,12 +5780,14 @@ function lintPaths(
             );
             continue;
           }
+          const scope = lintScopes.get(resolve(path));
           const { text, fixed } = fixedText(
             src,
             shown,
             importsOf(path, settled),
             wanted,
             ts,
+            scope,
           );
           if (text === undefined) {
             unfixable = true;
@@ -5684,6 +5829,7 @@ function lintPaths(
           src = text;
         }
         let numbering: Ids = { last: 0 };
+        const scope = lintScopes.get(resolve(path));
         found = unsuppressedHits(
           src,
           migrations(
@@ -5691,6 +5837,8 @@ function lintPaths(
             src,
             importsOf(path, settled),
             ts,
+            scope === undefined ? undefined : scope.clone(),
+            typescript,
           ).filter((h) => wanted === undefined || wanted.includes(h.rule)),
           wanted,
         );
@@ -5709,6 +5857,7 @@ function lintPaths(
           key: "migrate.fileRenamed",
           args: [basename(at, ".ts")],
         });
+      let reportable = 0;
       for (const hit of found) {
         // A reject rule's hit says what its rule asks for instead.
         let args: string[] = [];
@@ -5721,8 +5870,15 @@ function lintPaths(
           hit.end,
         );
         const message = raised.message;
-        const level = levelOf(hit.rule) === "warn" ? "warn" : "error";
+        const explicit = given.find((l) => l.rule === hit.rule)?.level;
+        const level =
+          explicit !== undefined
+            ? explicit
+            : hit.action === "note"
+              ? "note"
+              : "error";
         if (level === "error") failing++;
+        if (hit.action !== "note") reportable++;
         if (!json) {
           say(
             formatError(
@@ -5752,8 +5908,9 @@ function lintPaths(
           endColumn: until.col,
         });
       }
-      hits += found.length;
-      if (found.length > 0) changed++;
+      hits += reportable;
+      if (reportable > 0) changed++;
+      if (found.length > 0) jsonFiles++;
     } catch (e) {
       if (!(e instanceof CompileError))
         problem(
@@ -5764,7 +5921,7 @@ function lintPaths(
     }
   }
   if (json)
-    console.log(indented(JSON.stringify({ hits: reported, files: changed })));
+    console.log(indented(JSON.stringify({ hits: reported, files: jsonFiles })));
   else say(`${hits} to change in ${changed} file${changed === 1 ? "" : "s"}`);
   return failing > 0 || unfixable || patched ? 1 : code;
 }
@@ -6134,6 +6291,7 @@ function fixedText(
   fsh: Imported,
   rules: Ref<string[] | undefined>,
   ts: Ref<TsOptions | undefined>,
+  interfaces: Ref<InterfaceScope | undefined>,
 ): { text?: string; fixed: usize } {
   try {
     return fix(
@@ -6141,6 +6299,7 @@ function fixedText(
       (specifier) => fsh(specifier),
       rules === undefined ? undefined : [...rules],
       ts === undefined ? undefined : ts.clone(),
+      interfaces === undefined ? undefined : interfaces.clone(),
     );
   } catch (e) {
     console.error(
@@ -8246,6 +8405,7 @@ function openapiFile(
     );
     let text = "";
     let left: LeftOut[] = [];
+    let opaque: OpaqueMiddleware[] = [];
     let changes: string[] = [];
     if (client) {
       const made = clientOf(kept.checked.tables, basename(file));
@@ -8259,6 +8419,7 @@ function openapiFile(
       );
       text = asked.pretty ? indented(made.document) : made.document;
       left = made.left;
+      opaque = made.opaque;
       if (baseline !== undefined) {
         try {
           changes = breakingChanges(saved, made.document);
@@ -8276,6 +8437,14 @@ function openapiFile(
         kept.loaded.sources,
       );
       console.error(painted(skipped, file, src, "warning"));
+    }
+    for (const o of opaque) {
+      const note = sourced(
+        opaqueAuthWarning(o),
+        undefined,
+        kept.loaded.sources,
+      );
+      console.error(painted(note, file, src, "warning"));
     }
     if (out !== undefined) writeFileSync(out!, `${text}\n`);
     if (baseline === undefined) {
@@ -8361,6 +8530,14 @@ function loadOpenapiInput(
           kept.loaded.sources,
         );
         warnings.push(painted(skipped, file, raw, "warning"));
+      }
+      for (const o of made.opaque) {
+        const note = sourced(
+          opaqueAuthWarning(o),
+          undefined,
+          kept.loaded.sources,
+        );
+        warnings.push(painted(note, file, raw, "warning"));
       }
       return { doc: JSON.parse(made.document), warnings };
     } catch (e) {
@@ -8454,8 +8631,9 @@ function openapiImport(file: string, out: string | undefined): never {
   return process.exit(0);
 }
 
-// `fishc load`: the scenario at `file` run by a driver built as a script, its summary printed.
-function loadFile(file: string): never {
+// `fishc load`: the scenario at `file` run by a driver built as a script, its summary printed
+// and optionally written as JSON to `jsonOut`.
+function loadFile(file: string, jsonOut?: string): never {
   let src = "";
   try {
     src = readFileSync(file, "utf8");
@@ -8469,7 +8647,8 @@ function loadFile(file: string): never {
     const problem = unrunnable(scenario);
     if (problem !== undefined)
       fail(`fishc load: '${file}' isn't a scenario: ${problem!}`);
-    return process.exit(runScript(writeLoadProgram(file, scenario), []));
+    const args: string[] = jsonOut === undefined ? [] : [jsonOut!];
+    return process.exit(runScript(writeLoadProgram(file, scenario), args));
   } catch (e) {
     if (e instanceof CompileError) console.error(painted(e, file, src));
     else console.error(`fishc load: ${(e as { message: string }).message}`);
@@ -9387,6 +9566,55 @@ function evalFile(
   } catch (e) {
     if (e instanceof CompileError) console.error(painted(e, file, src));
     else console.error(`fishc eval: ${(e as { message: string }).message}`);
+    process.exit(1);
+  }
+  return process.exit(0);
+}
+
+// `fishc env`: settings reference from `loadEnv<T>()` types and `process.env` reads, as text, JSON
+// or `.env.example`, or checking that an existing file is up to date.
+function envFile(
+  file: string,
+  format: string | undefined,
+  json: boolean,
+  out: string | undefined,
+  check: boolean,
+  checkPath: string | undefined,
+  session: BuildSession,
+): never {
+  if (!file.endsWith(".fsh")) fail(`fishc env: '${file}' isn't a .fsh file`);
+  if (!existsSync(file)) fail(`fishc env: '${file}' doesn't exist`);
+  const target = check ? (checkPath ?? out ?? ".env.example") : out;
+  const resolved = resolveEnvFormat(format, json, target, check);
+  if (resolved.error !== undefined) fail(`fishc env: ${resolved.error!}`);
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+    let compilation = newCompilation(session);
+    const loaded = load(compilation, resolve(file), src);
+    const report = envReport(loaded, process.cwd());
+    const text = formatEnvReport(report, resolved.format!);
+    if (check) {
+      const res = checkEnvFile(target!, text);
+      if (!res.ok) {
+        if (res.missing) {
+          console.error(
+            `fishc env: '${res.path}' does not exist; run 'fishc env ${file} --format ${resolved.format!} --out ${res.path}' to create it`,
+          );
+        } else {
+          console.error(`fishc env: '${res.path}' is out of date`);
+          const diff = unifiedDiff(res.path, res.actual, res.expected);
+          if (diff !== "") console.error(diff);
+        }
+        process.exit(1);
+      }
+      process.exit(0);
+    }
+    if (out === undefined) process.stdout.write(text);
+    else writeFileSync(out!, text);
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error(`fishc env: ${(e as { message: string }).message}`);
     process.exit(1);
   }
   return process.exit(0);
@@ -10700,6 +10928,26 @@ function diffSide(dialect: Dialect, side: string): Table[] {
   }
 }
 
+// A y/N confirmation for `fishc db migrate`, asked on stderr and answered by one line of stdin.
+function confirmMigrate(prompt: string): boolean {
+  process.stderr.write(prompt);
+  let line: u8[] = [];
+  let byte = new Uint8Array(1);
+  while (true) {
+    let n: i64 = 0;
+    try {
+      n = readSync(0, byte, 0, 1, null);
+    } catch (_e) {
+      n = 0;
+    }
+    if (n <= 0) break;
+    if (byte[0]! === 10) break;
+    line.push(byte[0]!);
+  }
+  const said = new TextDecoder().decode(line).trim().toLowerCase();
+  return said === "y" || said === "yes";
+}
+
 // A yes or no to `question`, asked on stderr and answered by a line of stdin, asked again until
 // the answer is one; with no input left the diff stops, since guessing could drop a table's rows.
 function answer(question: string): boolean {
@@ -10904,6 +11152,13 @@ async function main(): Promise<void> {
   );
   // lint's --explain names a rule while build's takes no value, and one options table serves both.
   const linting = given.find((a) => !a.startsWith("-")) === "lint";
+  const benching = given.find((a) => !a.startsWith("-")) === "bench";
+  const envCmd = given.find((a) => !a.startsWith("-")) === "env";
+  // load's --json takes an output file path, while other commands' --json is a boolean flag.
+  const loading = given.find((a) => !a.startsWith("-")) === "load";
+  // db migrate's --status is a boolean flag while durable list's takes a status name.
+  const dbMigrating =
+    given.length >= 2 && given[0] === "db" && given[1] === "migrate";
   const releaseProfile = given.find(
     (a) => a.startsWith("--release=") && a !== "--release=size",
   );
@@ -10924,7 +11179,9 @@ async function main(): Promise<void> {
               ? ["--release", "--release-size"]
               : formatting && a === "--diff"
                 ? ["--diff="]
-                : !linting && a === "--explain"
+                : dbMigrating && a === "--status"
+                  ? ["--status="]
+                  : !linting && a === "--explain"
                   ? ["--explain-errors"]
                   : a === "--sign" &&
                       (i + 1 >= (argsWithTimings.length as i64) ||
@@ -10934,7 +11191,41 @@ async function main(): Promise<void> {
                         (i + 1 >= (argsWithTimings.length as i64) ||
                           argsWithTimings[(i + 1) as usize]!.startsWith("-"))
                       ? ["--attest="]
-                      : [a],
+                      : benching &&
+                          a === "--save" &&
+                          (i + 1 >= (argsWithTimings.length as i64) ||
+                            argsWithTimings[(i + 1) as usize]!.startsWith(
+                              "-",
+                            ) ||
+                            argsWithTimings[(i + 1) as usize]!.endsWith(".fsh"))
+                        ? ["--save="]
+                        : benching &&
+                            a === "--compare" &&
+                            (i + 1 >= (argsWithTimings.length as i64) ||
+                              argsWithTimings[(i + 1) as usize]!.startsWith(
+                                "-",
+                              ) ||
+                              argsWithTimings[(i + 1) as usize]!.endsWith(
+                                ".fsh",
+                              ))
+                          ? ["--compare="]
+                          : envCmd && a.startsWith("--check=")
+                            ? ["--check", a.slice("--check=".length as i64)]
+                            : loading &&
+                                a === "--json" &&
+                                (i + 1 >= (argsWithTimings.length as i64) ||
+                                  argsWithTimings[(i + 1) as usize]!.startsWith(
+                                    "-",
+                                  ))
+                              ? ["--load-json="]
+                              : loading && a === "--json"
+                                ? ["--load-json"]
+                                : loading && a.startsWith("--json=")
+                                  ? [
+                                      "--load-json=" +
+                                        a.slice("--json=".length as i64),
+                                    ]
+                                  : [a],
         ),
         allowPositionals: true,
         options: {
@@ -11005,6 +11296,8 @@ async function main(): Promise<void> {
           self: { type: "string" },
           plan: { type: "string" },
           compare: { type: "string" },
+          save: { type: "string" },
+          "fail-above": { type: "string" },
           diff: { type: "string" },
           locked: { type: "boolean" },
           offline: { type: "boolean" },
@@ -11020,8 +11313,11 @@ async function main(): Promise<void> {
           submit: { type: "boolean" },
           fork: { type: "string" },
           registry: { type: "string" },
+          token: { type: "string" },
+          "no-keychain": { type: "boolean" },
           yes: { type: "boolean" },
           check: { type: "boolean" },
+          dir: { type: "string" },
           exclude: { type: "string", multiple: true },
           range: { type: "string" },
           fix: { type: "boolean" },
@@ -11034,6 +11330,7 @@ async function main(): Promise<void> {
           timings: { type: "boolean" },
           "timings-functions": { type: "boolean" },
           "timings-json": { type: "string" },
+          "load-json": { type: "string" },
           "error-format": { type: "string" },
           "all-errors": { type: "boolean" },
           portable: { type: "boolean" },
@@ -11103,6 +11400,7 @@ async function main(): Promise<void> {
           coverage: { type: "boolean" },
           mutate: { type: "boolean" },
           "coverage-reporter": { type: "string" },
+          min: { type: "string" },
           reporter: { type: "string" },
           "show-output": { type: "boolean" },
           flag: { type: "string", multiple: true },
@@ -11693,9 +11991,14 @@ async function main(): Promise<void> {
     mockFile(named!, port, seed);
   }
   if (command === "load") {
-    if (positionals.length !== 2 || flags.some((k) => k !== "panic"))
+    if (
+      positionals.length !== 2 ||
+      flags.some((k) => k !== "panic" && k !== "load-json")
+    )
       fail(usageOf("load"));
-    loadFile(named!);
+    const jsonOut = values["load-json"];
+    if (jsonOut !== undefined && jsonOut!.length === 0) fail(usageOf("load"));
+    loadFile(named!, jsonOut);
   }
   if (command === "learn") {
     const sub = positionals.length > 1 ? positionals[1] : undefined;
@@ -11861,6 +12164,33 @@ async function main(): Promise<void> {
     );
     process.exit(code);
   }
+  if (command === "db" && positionals[1] === "migrate") {
+    if (
+      positionals.length !== 3 ||
+      flags.some(
+        (k) =>
+          k !== "panic" &&
+          k !== "dir" &&
+          k !== "status" &&
+          k !== "dry-run" &&
+          k !== "yes",
+      )
+    )
+      fail(usageOf("db"));
+    const res = await runDbMigrate({
+      url: positionals[2]!,
+      dir: values.dir,
+      cwd: process.cwd(),
+      status: values.status !== undefined,
+      dryRun: values["dry-run"] === true,
+      yes: values.yes === true,
+      interactive: (process.stdout.isTTY === true),
+      confirm: confirmMigrate,
+    });
+    if (res.stdout !== "") process.stdout.write(res.stdout);
+    if (res.stderr !== "") process.stderr.write(res.stderr);
+    process.exit(res.code);
+  }
   if (command === "sandbox") {
     if (
       flags.some(
@@ -11950,6 +12280,30 @@ async function main(): Promise<void> {
     )
       fail(usageOf("eval"));
     evalFile(named!, values.format ?? "json", values.out, sessionFor());
+  }
+  if (command === "env") {
+    if (
+      positionals.length < 2 ||
+      positionals.length > (values.check === true ? 3 : 2) ||
+      flags.some(
+        (k) =>
+          k !== "panic" &&
+          k !== "format" &&
+          k !== "json" &&
+          k !== "out" &&
+          k !== "check",
+      )
+    )
+      fail(usageOf("env"));
+    envFile(
+      named!,
+      values.format,
+      values.json === true,
+      values.out,
+      values.check === true,
+      positionals.length === 3 ? positionals[2] : undefined,
+      sessionFor(),
+    );
   }
   if (command === "expand") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic"))
@@ -12512,7 +12866,7 @@ async function main(): Promise<void> {
         if (why.length > 0) process.exit(1);
       }
     } else {
-      const report = survey(file!, exclude);
+      const report = survey(file!, exclude, true);
       console.log(
         format === "json"
           ? indented(JSON.stringify(report))
@@ -12896,6 +13250,8 @@ async function main(): Promise<void> {
           k !== "check-unsafe" &&
           k !== "coverage" &&
           k !== "coverage-reporter" &&
+          k !== "min" &&
+          k !== "since" &&
           k !== "mutate" &&
           k !== "reporter" &&
           k !== "debug" &&
@@ -12972,15 +13328,49 @@ async function main(): Promise<void> {
       fail(
         `fishc test: --coverage-reporter is 'text' or 'lcov', not '${reporter}'`,
       );
+    const minRaw = values.min;
+    if (minRaw !== undefined && values.coverage !== true)
+      fail(
+        "fishc test: --min sets a line coverage floor for --coverage; give --coverage too",
+      );
+    const minCoverage =
+      minRaw === undefined
+        ? undefined
+        : (parseMinCoverage(minRaw) ??
+          fail(
+            `fishc test: --min takes a percentage from 0 to 100, not '${minRaw}'`,
+          ));
+    const sinceCommit = values.since;
+    if (sinceCommit !== undefined && values.coverage !== true)
+      fail(
+        "fishc test: --since limits --coverage to lines changed since a commit; give --coverage too",
+      );
+    if (
+      sinceCommit !== undefined &&
+      (sinceCommit === "" || sinceCommit.startsWith("-"))
+    )
+      fail(
+        `fishc test: --since takes a git commit or ref, not '${sinceCommit}'`,
+      );
     if (values.coverage === true && (values.watch === true || interpreting))
       fail(
         "fishc test: --coverage counts a native build's run; it can't be given with --watch or --interpret",
       );
-    if (values.coverage === true)
+    if (values.coverage === true) {
       options.coverage = reporter === "lcov" ? "lcov" : "text";
+      options.coverageMin = minCoverage;
+      options.coverageSince = sinceCommit;
+    }
     const format = values.reporter;
-    if (format !== undefined && format !== "junit" && format !== "json")
-      fail(`fishc test: --reporter is 'junit' or 'json', not '${format}'`);
+    if (
+      format !== undefined &&
+      format !== "junit" &&
+      format !== "json" &&
+      format !== "github"
+    )
+      fail(
+        `fishc test: --reporter is 'junit', 'json' or 'github', not '${format}'`,
+      );
     if (
       format !== undefined &&
       (values.watch === true || values.coverage === true)
@@ -12988,8 +13378,15 @@ async function main(): Promise<void> {
       fail(
         "fishc test: --reporter writes one report on stdout; it can't be given with --watch or --coverage",
       );
-    if (format !== undefined)
-      options.reporter = format === "junit" ? "junit" : "json";
+    if (format !== undefined) {
+      options.reporter =
+        format === "junit"
+          ? "junit"
+          : format === "json"
+            ? "json"
+            : "github";
+      if (format === "github") GITHUB.store(true);
+    }
     // Each mutant is a fresh native build of the same tests, so modes that change which tests run or
     // how are refused rather than half applied.
     const alone = [
@@ -13298,12 +13695,43 @@ async function main(): Promise<void> {
   }
   if (command === "bench") {
     const usage = usageOf("bench");
+    const allowed = new Set([
+      "panic",
+      "list",
+      "debug",
+      "release",
+      "save",
+      "compare",
+      "fail-above",
+    ]);
     if (
       positionals.length > 3 ||
-      flags.some((k) => k !== "panic" && k !== "list") ||
+      flags.some((k) => !allowed.has(k)) ||
       values.panic !== "unwind"
     )
       fail(usage);
+    if (values.debug === true && values.release === true)
+      fail("fishc bench: cannot combine '--debug' and '--release'");
+    if (
+      values.list === true &&
+      (values.save !== undefined ||
+        values.compare !== undefined ||
+        values["fail-above"] !== undefined)
+    )
+      fail(
+        "fishc bench: '--list' cannot be combined with '--save', '--compare', or '--fail-above'",
+      );
+    let failAbove: f64 | undefined = undefined;
+    if (values["fail-above"] !== undefined) {
+      if (values.compare === undefined)
+        fail("fishc bench: '--fail-above' requires '--compare'");
+      const parsed = parseFloat(values["fail-above"]!);
+      if (parsed === null || !(parsed! >= 0.0))
+        fail(
+          `fishc bench: '--fail-above ${values["fail-above"]!}' must be a non-negative number`,
+        );
+      failAbove = parsed!;
+    }
     const first = positionals.length > 1 ? positionals[1] : undefined;
     const second = positionals.length > 2 ? positionals[2] : undefined;
     const isFile = first !== undefined && first.endsWith(".fsh");
@@ -13333,10 +13761,17 @@ async function main(): Promise<void> {
     }
     try {
       process.exit(
-        runBenches(sessionFor(), dir, files, filter, values.list === true),
+        runBenches(sessionFor(), dir, files, {
+          filter,
+          list: values.list === true,
+          debug: values.debug === true,
+          save: values.save,
+          compare: values.compare,
+          failAbove,
+        }),
       );
     } catch (e) {
-      console.error((e as { message: string }).message);
+      console.error(`fishc bench: ${(e as { message: string }).message}`);
       process.exit(1);
     }
   }
@@ -13531,6 +13966,8 @@ async function main(): Promise<void> {
     const auditAllowed = new Set([
       "panic",
       "offline",
+      "fix",
+      "dry-run",
       "provenance",
       "artifact",
       "verify-key",
@@ -13538,6 +13975,8 @@ async function main(): Promise<void> {
     if (positionals.length > 1 || flags.some((k) => !auditAllowed.has(k)))
       fail(usageOf("audit"));
     if (values.provenance !== undefined) {
+      if (values.fix === true || values["dry-run"] === true)
+        fail(usageOf("audit"));
       const provPath = values.provenance!;
       const verifyKeyPath =
         values["verify-key"] ?? process.env.FISH_VERIFY_KEY ?? "";
@@ -13569,6 +14008,12 @@ async function main(): Promise<void> {
     }
     if (values.artifact !== undefined || values["verify-key"] !== undefined)
       fail(usageOf("audit"));
+    if (values["dry-run"] === true && values.fix !== true)
+      fail(usageOf("audit"));
+    if (values.fix === true && values.offline === true)
+      fail(
+        "fishc audit: '--fix' updates from the registry and can't be used with '--offline'",
+      );
     const found =
       findManifest(process.cwd()) ??
       fail(
@@ -13584,15 +14029,32 @@ async function main(): Promise<void> {
           `fishc audit: there is no ${fromHere(lockFile)}; build the package once to write it`,
         );
       const audit = auditLock(lockDir, values.offline === true);
-      for (const line of auditAdvisories(audit, fromHere(lockFile)))
-        console.log(line);
-      affected = audit.affected.length > 0;
       const modules = join(dirname(found!), "node_modules");
-      if (existsSync(modules)) {
-        const npm = auditNpm(dirname(found!), values.offline === true);
-        for (const line of auditAdvisories(npm, fromHere(modules), "npm"))
+      let npm: AdvisoryAudit | undefined = undefined;
+      if (existsSync(modules))
+        npm = auditNpm(dirname(found!), values.offline === true);
+      if (values.fix === true) {
+        const fixed = runAuditFix(
+          found!,
+          lockDir,
+          fromHere(lockFile),
+          audit,
+          npm,
+          fromHere(modules),
+          process.cwd(),
+          values["dry-run"] === true,
+        );
+        for (const line of fixed.lines) console.log(line);
+        affected = fixed.remaining > 0;
+      } else {
+        for (const line of auditAdvisories(audit, fromHere(lockFile)))
           console.log(line);
-        if (npm.affected.length > 0) affected = true;
+        affected = audit.affected.length > 0;
+        if (npm !== undefined) {
+          for (const line of auditAdvisories(npm!, fromHere(modules), "npm"))
+            console.log(line);
+          if (npm!.affected.length > 0) affected = true;
+        }
       }
     } catch (e) {
       if (e instanceof CompileError) {
@@ -13770,6 +14232,74 @@ async function main(): Promise<void> {
       fail(`fishc capabilities: ${(e as { message: string }).message}`);
     }
     process.exit(0);
+  }
+  if (command === "vendor") {
+    if (
+      positionals.length > 1 ||
+      flags.some((k) => k !== "panic" && k !== "dir" && k !== "check")
+    )
+      fail(usageOf("vendor"));
+    try {
+      const found = findManifest(process.cwd());
+      const rootDir =
+        found !== undefined
+          ? (workspaceOf(dirname(found!))?.dir ?? dirname(found!))
+          : process.cwd();
+      const vendorDir =
+        values.dir !== undefined
+          ? resolve(values.dir!)
+          : defaultVendorDir(rootDir);
+      if (values.check === true) {
+        const result = checkVendored(rootDir, vendorDir);
+        if (!result.ok) {
+          for (const problem of result.problems)
+            console.error(`fishc vendor: ${problem}`);
+          process.exit(1);
+        }
+        console.log(
+          `verified ${result.checked} vendored ${result.checked === 1 ? "dependency" : "dependencies"} in ${result.vendorDir}`,
+        );
+        process.exit(0);
+      }
+      const result = vendorDependencies(rootDir, vendorDir);
+      console.log(
+        `vendored ${result.entries.length} ${result.entries.length === 1 ? "dependency" : "dependencies"} into ${result.vendorDir}`,
+      );
+      process.exit(0);
+    } catch (e) {
+      fail(`fishc vendor: ${(e as { message: string }).message}`);
+    }
+  }
+  if (command === "licenses") {
+    if (
+      positionals.length > 2 ||
+      flags.some((k) => k !== "panic" && k !== "json" && k !== "check")
+    )
+      fail(usageOf("licenses"));
+    const dir = positionals.length > 1 ? positionals[1]! : ".";
+    if (!existsSync(dir) || !statSync(dir).isDirectory())
+      fail(`fishc licenses: '${dir}' isn't a directory`);
+    let ok = true;
+    try {
+      const report = licensesReport(dir, values.check === true);
+      if (values.json === true) console.log(formatLicensesJson(report));
+      else for (const line of formatLicensesText(report)) console.log(line);
+      ok = report.ok;
+    } catch (e) {
+      if (e instanceof CompileError) {
+        const mf = findManifest(resolve(dir)) ?? join(resolve(dir), MANIFEST);
+        console.error(
+          painted(
+            e,
+            mf,
+            existsSync(mf) ? readFileSync(mf, "utf8") : "",
+          ),
+        );
+        process.exit(1);
+      }
+      fail(`fishc licenses: ${(e as { message: string }).message}`);
+    }
+    process.exit(ok ? 0 : 1);
   }
   if (command === "add" || command === "update") {
     const usage = usageOf(command!);
@@ -14271,6 +14801,64 @@ async function main(): Promise<void> {
         process.exit(1);
       }
       fail(`fishc yank: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
+  }
+  if (command === "login") {
+    const usage = usageOf("login");
+    const allowed = new Set(["panic", "token", "no-keychain"]);
+    if (positionals.length > 2 || flags.some((k) => !allowed.has(k)))
+      fail(usage);
+    let rawToken = "";
+    try {
+      const found = findManifest(process.cwd());
+      const target =
+        positionals.length === 2
+          ? positionals[1]!
+          : chosenRegistry(
+              found !== undefined ? loadManifest(found).registry : undefined,
+            );
+      if (values.token !== undefined) {
+        rawToken = values.token!;
+      } else if ((process.stdout.isTTY === true)) {
+        rawToken = (prompt("token: ") ?? "").trim();
+      } else {
+        rawToken = new TextDecoder().decode(readFileSync(0)).trim();
+      }
+      const saved = saveRegistryToken(
+        target,
+        rawToken,
+        values["no-keychain"] !== true,
+      );
+      console.log(`logged in to ${saved.origin} (stored in ${saved.storage})`);
+    } catch (e) {
+      fail(
+        redactSecret(
+          `fishc login: ${(e as { message: string }).message}`,
+          rawToken !== "" ? rawToken : undefined,
+        ),
+      );
+    }
+    process.exit(0);
+  }
+  if (command === "logout") {
+    const usage = usageOf("logout");
+    const allowed = new Set(["panic", "no-keychain"]);
+    if (positionals.length > 2 || flags.some((k) => !allowed.has(k)))
+      fail(usage);
+    try {
+      const found = findManifest(process.cwd());
+      const target =
+        positionals.length === 2
+          ? positionals[1]!
+          : chosenRegistry(
+              found !== undefined ? loadManifest(found).registry : undefined,
+            );
+      const done = removeRegistryToken(target, values["no-keychain"] !== true);
+      if (done.removed) console.log(`logged out of ${done.origin}`);
+      else console.log(`no saved token for ${done.origin}`);
+    } catch (e) {
+      fail(`fishc logout: ${(e as { message: string }).message}`);
     }
     process.exit(0);
   }

@@ -867,6 +867,38 @@ class IoError extends Error {
     this.name = "IoError";
   }
 }
+// Rewords a listener bind/listen IoError to name the address and port while keeping its code,
+// syscall, and path unchanged.
+function __listenBindError(host: string, port: i64, err: IoError): IoError {
+  const addr =
+    host.length === 0
+      ? "0.0.0.0:" + String(port)
+      : host.includes(":") && !host.startsWith("[")
+        ? "[" + host + "]:" + String(port)
+        : host + ":" + String(port);
+  let out = err;
+  if (out.code === "EADDRINUSE") {
+    out.message =
+      "cannot listen on " +
+      addr +
+      ": port " +
+      String(port) +
+      " is already in use";
+  } else if (out.code === "EACCES" || out.code === "EPERM") {
+    out.message =
+      "cannot listen on " +
+      addr +
+      ": port " +
+      String(port) +
+      " requires elevated privileges (permission denied)";
+  } else if (out.code !== "EINVAL") {
+    const colon = out.message.indexOf(": ");
+    const reason =
+      colon >= 0 ? out.message.slice(colon + 2) : out.message.clone();
+    out.message = "cannot listen on " + addr + ": " + reason;
+  }
+  return out;
+}
 declare function fsh_rt_last_error(
   code: MutPtr<u8>,
   codeSize: i64,

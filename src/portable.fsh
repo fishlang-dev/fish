@@ -44,6 +44,8 @@ const FISH_GLOBALS = new Set<string>([
   "ptrOf",
   "mutPtrOf",
   "nullPtr",
+  "volatileRead",
+  "volatileWrite",
   "cString",
   "fromCString",
   "quote",
@@ -104,6 +106,7 @@ export type PortableFile = {
 export type Portable = { errors: CompileError[]; imports: string[] };
 
 type Found = {
+  src: string;
   errors: CompileError[];
   declared: Set<string>;
   packages: Set<string>;
@@ -157,6 +160,7 @@ export function portableIn(
 ): Portable {
   const program = parse(src, { last: 0 });
   let found: Found = {
+    src,
     errors: [],
     declared: new Set(),
     packages: packages.clone(),
@@ -293,6 +297,12 @@ function visit(n: AnyNode, found: Mut<Found>): void {
 
 function expression(e: Ref<Expr>, found: Mut<Found>): void {
   switch (e.kind) {
+    case "float": {
+      const head = found.src.slice(e.start as i64, (e.start + 2) as i64);
+      if (head === "0x" || head === "0X")
+        refuse(found, "portable.hexFloat", [], e.start, e.end);
+      break;
+    }
     case "match":
       refuse(found, "portable.match", [], e.start, e.end);
       break;

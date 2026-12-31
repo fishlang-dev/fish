@@ -42,6 +42,7 @@ import {
 import { format, printOnce, programShape } from "./printer.fsh";
 import { built } from "./quote.fsh";
 import { cloneFunc, cloneStmt } from "./rebuild.fsh";
+import { diffHunks } from "./std/modules/diff.fsh";
 import type { Type } from "./typing.fsh";
 import { unquoteStmt } from "./unquote.fsh";
 
@@ -247,13 +248,6 @@ function parsedIn(
   }
 }
 
-type Op = { kind: string; line: string };
-
-const CONTEXT: usize = 3;
-// ponytail: the LCS table is one entry per pair of differing lines; past this many the middle is
-// shown as removed then added. Myers' diff if a codemod's diffs ever get that big.
-const LIMIT: usize = 4_000_000;
-
 // A unified diff from `before` to `after`, the text of `path`, with three lines of context; ""
 // when they hold the same lines.
 export function unifiedDiff(
@@ -261,117 +255,20 @@ export function unifiedDiff(
   before: string,
   after: string,
 ): string {
-  const ops = edits(linesOf(before), linesOf(after));
-  let oldAt: usize[] = [];
-  let newAt: usize[] = [];
-  let o: usize = 0;
-  let n: usize = 0;
-  for (const op of ops) {
-    oldAt.push(o);
-    newAt.push(n);
-    if (op.kind !== "+") o++;
-    if (op.kind !== "-") n++;
+  const hunks = diffHunks(before, after, 3);
+  if (hunks.length === 0) return "";
+  let parts: string[] = [`--- a/${path}\n+++ b/${path}\n`];
+  for (const h of hunks) {
+    parts.push(
+      `@@ -${h.oldStart},${h.oldCount} +${h.newStart},${h.newCount} @@\n`,
+    );
+    for (const l of h.lines) {
+      const prefix = l.kind === "add" ? "+" : l.kind === "remove" ? "-" : " ";
+      parts.push(`${prefix}${l.line}\n`);
+      if (l.noNewline === true) parts.push("\\ No newline at end of file\n");
+    }
   }
-  let out = "";
-  let k: usize = 0;
-  while (k < ops.length) {
-    if (ops[k]!.kind === " ") {
-      k++;
-      continue;
-    }
-    const start = k > CONTEXT ? k - CONTEXT : 0;
-    let last = k;
-    let j = k;
-    while (j < ops.length && j - last <= 2 * CONTEXT) {
-      if (ops[j]!.kind !== " ") last = j;
-      j++;
-    }
-    const end =
-      last + CONTEXT + 1 < ops.length ? last + CONTEXT + 1 : ops.length;
-    let removed: usize = 0;
-    let added: usize = 0;
-    let body = "";
-    for (let i = start; i < end; i++) {
-      const op: Ref<Op> = ops[i]!;
-      if (op.kind !== "+") removed++;
-      if (op.kind !== "-") added++;
-      body += `${op.kind}${op.line}\n`;
-    }
-    const from = removed === 0 ? oldAt[start]! : oldAt[start]! + 1;
-    const to = added === 0 ? newAt[start]! : newAt[start]! + 1;
-    out += `@@ -${from},${removed} +${to},${added} @@\n${body}`;
-    k = end;
-  }
-  return out === "" ? "" : `--- a/${path}\n+++ b/${path}\n${out}`;
-}
-
-function linesOf(text: string): string[] {
-  let lines = text.split("\n");
-  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-  return lines;
-}
-
-// The lines of `a` and `b` as kept, removed and added: the common head and tail kept, and a
-// longest common subsequence of the rest.
-function edits(a: Ref<string[]>, b: Ref<string[]>): Op[] {
-  let head: usize = 0;
-  while (head < a.length && head < b.length && a[head]! === b[head]!) head++;
-  let tail: usize = 0;
-  while (
-    tail < a.length - head &&
-    tail < b.length - head &&
-    a[a.length - 1 - tail]! === b[b.length - 1 - tail]!
-  )
-    tail++;
-  const n = a.length - head - tail;
-  const m = b.length - head - tail;
-  let ops: Op[] = [];
-  for (let i: usize = 0; i < head; i++) ops.push({ kind: " ", line: a[i]! });
-  if (n * m > LIMIT) {
-    for (let i: usize = 0; i < n; i++)
-      ops.push({ kind: "-", line: a[head + i]! });
-    for (let j: usize = 0; j < m; j++)
-      ops.push({ kind: "+", line: b[head + j]! });
-  } else {
-    // lengths[i * (m + 1) + j]: the longest common subsequence of the middles from i and j on.
-    const width = m + 1;
-    let lengths: usize[] = [];
-    for (let i: usize = 0; i < (n + 1) * width; i++) lengths.push(0);
-    for (let i = n; i > 0; i--) {
-      for (let j = m; j > 0; j--) {
-        const x = i - 1;
-        const y = j - 1;
-        const down = lengths[(x + 1) * width + y]!;
-        const right = lengths[x * width + y + 1]!;
-        lengths[x * width + y] =
-          a[head + x]! === b[head + y]!
-            ? lengths[(x + 1) * width + y + 1]! + 1
-            : down > right
-              ? down
-              : right;
-      }
-    }
-    let i: usize = 0;
-    let j: usize = 0;
-    while (i < n && j < m) {
-      if (a[head + i]! === b[head + j]!) {
-        ops.push({ kind: " ", line: a[head + i]! });
-        i++;
-        j++;
-      } else if (lengths[(i + 1) * width + j]! >= lengths[i * width + j + 1]!) {
-        ops.push({ kind: "-", line: a[head + i]! });
-        i++;
-      } else {
-        ops.push({ kind: "+", line: b[head + j]! });
-        j++;
-      }
-    }
-    for (; i < n; i++) ops.push({ kind: "-", line: a[head + i]! });
-    for (; j < m; j++) ops.push({ kind: "+", line: b[head + j]! });
-  }
-  for (let i = a.length - tail; i < a.length; i++)
-    ops.push({ kind: " ", line: a[i]! });
-  return ops;
+  return parts.join("");
 }
 
 function shown(path: string): string {

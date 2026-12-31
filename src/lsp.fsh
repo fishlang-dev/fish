@@ -33,6 +33,7 @@ import {
   type TsAnalysis,
 } from "./lsp_ts_hints.fsh";
 import { throwFixes } from "./throwfix.fsh";
+import { implementEdit } from "./implfix.fsh";
 import { textIn, unchanged, type Kept } from "./incremental.fsh";
 import { Importable, offered } from "./completion.fsh";
 import {
@@ -67,6 +68,11 @@ import { resolveSpecifier, specifierOf } from "./modules.fsh";
 import { format } from "./printer.fsh";
 import { formatRange } from "./fmt.fsh";
 import { findManifest, MANIFEST } from "./manifest.fsh";
+import { manifestCompletions, manifestHover } from "./lsp_manifest.fsh";
+import {
+  sqlCompletionsForDocument,
+  sqlHoverForDocument,
+} from "./lsp_sql.fsh";
 import { checkManifest, loadManifest, readWorkspace } from "./workspace.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
@@ -91,6 +97,8 @@ import {
   sourceOf,
   written,
   type BorrowEvent,
+  type Fix,
+  type ImplementStub,
   type Source,
   type TextEdit,
 } from "./diag.fsh";
@@ -186,8 +194,10 @@ type Range = { start: Position; end: Position };
 type Location = { uri: string; range: Range };
 type Related = { location: Location; message: string };
 // `tags` holds 1, LSP's `Unnecessary`, on unused and unreachable code, which editors fade.
-// A diagnostic's quick fix, carried as its `data`: one edit of the document it is published for.
-type Quick = { title: string; edit: { range: Range; newText: string } };
+// A diagnostic's quick fixes, carried as its `data`: one or more edits of the document it is
+// published for, with `preferred` marking the unambiguous lossless choice.
+type QuickEdit = { range: Range; newText: string };
+type Quick = { title: string; edits: QuickEdit[]; preferred: boolean };
 type Diagnostic = {
   range: Range;
   severity: i64;
@@ -196,7 +206,7 @@ type Diagnostic = {
   message: string;
   tags?: i64[];
   relatedInformation?: Related[];
-  data?: Quick;
+  data?: Quick[];
 };
 type Item = {
   name: string;
@@ -368,7 +378,7 @@ export function diagnose(
       const fix =
         fixQuick(lines, path, text, made.loaded.sources, uri, w) ??
         quickFix(lines, text, d);
-      if (fix !== undefined) d.data = fix;
+      if (fix !== undefined) d.data = [fix!];
       warnings.push(d);
     }
     return { diagnostics: warnings, kept: made, moves: [] };
@@ -441,6 +451,9 @@ export function migrationDiagnostics(path: string, text: string): Diagnostic[] {
         parseWithComments(text, ids),
         text,
         importsOf(path, new Set<string>()),
+        undefined,
+        undefined,
+        true,
       ),
       undefined,
     );
@@ -496,7 +509,7 @@ function portingHint(
   text: string,
   start: usize,
   end: usize,
-  action: Action,
+  action: Action | "note",
   code: string,
   source: string,
   message: string,
@@ -523,8 +536,8 @@ function isPorted(uri: string): boolean {
   );
 }
 
-// Whether the document at `uri` is a package's manifest, which is checked as one and answers no
-// request made of Fish source.
+// Whether the document at `uri` is a package's manifest, which is checked as one and answers
+// completion and hover from the manifest schema rather than Fish source requests.
 function isManifest(uri: string): boolean {
   return uri.startsWith("file:") && uri.endsWith(`/${MANIFEST}`);
 }
@@ -629,8 +642,20 @@ function diagnostic(
       source: "fish",
       message: said(e, e.names),
     };
-    const fix = anywhere ? undefined : quickFix(lines, text, d);
-    if (fix !== undefined) d.data = fix;
+    if (!anywhere) {
+      const converts = convertQuicks(lines, path, text, e.sources, uri, e);
+      if (converts.length > 0) {
+        d.data = converts;
+      } else {
+        const fix =
+          implementQuick(lines, path, text, e.sources, uri, e) ??
+          matchQuick(lines, path, text, e.sources, uri, e) ??
+          renameQuick(lines, path, text, e.sources, uri, e) ??
+          importQuick(lines, path, text, e.sources, uri, e) ??
+          quickFix(lines, text, d);
+        if (fix !== undefined) d.data = [fix!];
+      }
+    }
     return withRelated(d, related);
   }
   const elsewhere = sourceOf(text, path, e.start, e.sources);
@@ -656,6 +681,29 @@ function diagnostic(
   );
 }
 
+// Converts a Fix on a diagnostic into an LSP Quick fix when all its edits lie in `uri`.
+function fixToQuick(
+  lines: Mut<Lines>,
+  path: string,
+  text: string,
+  sources: Ref<Source[]>,
+  uri: string,
+  f: Ref<Fix>,
+): Quick | undefined {
+  if (f.edits.length === 0) return undefined;
+  let edits: QuickEdit[] = [];
+  for (const ed of f.edits) {
+    const at = located(lines, path, text, sources, ed.start, ed.end);
+    if (at === undefined || at.uri !== uri) return undefined;
+    edits.push({ range: at.range, newText: ed.text });
+  }
+  return {
+    title: f.message,
+    edits,
+    preferred: f.manual !== true,
+  };
+}
+
 // Converts a single-edit machine-applicable Fix on a diagnostic into an LSP Quick fix when its
 // edit lies in the open document `uri`.
 function fixQuick(
@@ -668,12 +716,127 @@ function fixQuick(
 ): Quick | undefined {
   for (const f of e.fixes) {
     if (f.edits.length !== 1) continue;
+    const q = fixToQuick(lines, path, text, sources, uri, f);
+    if (q !== undefined) return q;
+  }
+  return undefined;
+}
+
+// Converts all numeric-conversion Fixes on an E0111/E0101 diagnostic into LSP Quick fixes.
+function convertQuicks(
+  lines: Mut<Lines>,
+  path: string,
+  text: string,
+  sources: Ref<Source[]>,
+  uri: string,
+  e: Ref<CompileError>,
+): Quick[] {
+  let out: Quick[] = [];
+  for (const f of e.fixes) {
+    if (f.kind !== "convert") continue;
+    const q = fixToQuick(lines, path, text, sources, uri, f);
+    if (q !== undefined) out.push(q!);
+  }
+  return out;
+}
+
+function implementQuick(
+  lines: Mut<Lines>,
+  path: string,
+  text: string,
+  sources: Ref<Source[]>,
+  uri: string,
+  e: Ref<CompileError>,
+): Quick | undefined {
+  if (e.implementStub === undefined) return undefined;
+  const stub: Ref<ImplementStub> = e.implementStub!;
+  const classAt = located(
+    lines,
+    path,
+    text,
+    sources,
+    stub.classStart,
+    stub.classEnd,
+  );
+  if (classAt === undefined || classAt.uri !== uri) return undefined;
+  const classStart = offsetOf(text, classAt.range.start);
+  const classEnd = offsetOf(text, classAt.range.end);
+  const made = implementEdit(text, classStart, classEnd, stub, e.names);
+  if (made === undefined) return undefined;
+  return {
+    title: made!.title,
+    edits: [
+      {
+        range: {
+          start: position(lines, path, text, made!.start),
+          end: position(lines, path, text, made!.end),
+        },
+        newText: made!.text,
+      },
+    ],
+    preferred: true,
+  };
+}
+
+// Converts a fill-in-missing-match-arms Fix on an E0607 diagnostic into an LSP Quick fix.
+function matchQuick(
+  lines: Mut<Lines>,
+  path: string,
+  text: string,
+  sources: Ref<Source[]>,
+  uri: string,
+  e: Ref<CompileError>,
+): Quick | undefined {
+  for (const f of e.fixes) {
+    if (f.kind !== "match" || f.edits.length !== 1) continue;
+    const q = fixToQuick(lines, path, text, sources, uri, f);
+    if (q !== undefined) return q;
+  }
+  return undefined;
+}
+
+// Converts a single-edit rename Fix on a diagnostic (such as a misspelled object literal field)
+// into an LSP Quick fix.
+function renameQuick(
+  lines: Mut<Lines>,
+  path: string,
+  text: string,
+  sources: Ref<Source[]>,
+  uri: string,
+  e: Ref<CompileError>,
+): Quick | undefined {
+  for (const f of e.fixes) {
+    if (f.kind !== "rename" || f.edits.length !== 1) continue;
     const ed: Ref<TextEdit> = f.edits[0]!;
     const at = located(lines, path, text, sources, ed.start, ed.end);
     if (at === undefined || at.uri !== uri) continue;
     return {
       title: f.message,
-      edit: { range: at.range, newText: ed.text },
+      edits: [{ range: at.range, newText: ed.text }],
+      preferred: true,
+    };
+  }
+  return undefined;
+}
+
+// Converts a missing-import Fix on an E0401 diagnostic into an LSP Quick fix.
+function importQuick(
+  lines: Mut<Lines>,
+  path: string,
+  text: string,
+  sources: Ref<Source[]>,
+  uri: string,
+  e: Ref<CompileError>,
+): Quick | undefined {
+  for (const f of e.fixes) {
+    if (f.kind !== "import" || f.edits.length !== 1) continue;
+    const ed: Ref<TextEdit> = f.edits[0]!;
+    const at = located(lines, path, text, sources, ed.start, ed.end);
+    if (at === undefined || at.uri !== uri) continue;
+    return {
+      title: f.message,
+      edits: [{ range: at.range, newText: ed.text }],
+      preferred: true,
     };
   }
   return undefined;
@@ -698,7 +861,8 @@ function quickFix(
     };
     return {
       title: `Rename to '_${said}'`,
-      edit: { range, newText: "_" + said },
+      edits: [{ range, newText: "_" + said }],
+      preferred: true,
     };
   }
   const meant = /; did you mean '([^']+)'\?$/.exec(d.message);
@@ -711,7 +875,11 @@ function quickFix(
     start: position(lines, "", text, from),
     end: position(lines, "", text, end),
   };
-  return { title: `Change to '${near}'`, edit: { range, newText: near } };
+  return {
+    title: `Change to '${near}'`,
+    edits: [{ range, newText: near }],
+    preferred: true,
+  };
 }
 
 // A diagnostic with its related places, when it has any.
@@ -3570,7 +3738,29 @@ export class Server {
   // checked cleanly. A failed check has no types, so its errors are explained alone.
   hovered(this: Mut<this>, uri: string, at: Ref<Position>): string {
     let typed: { value: string; range: Range } | undefined = undefined;
-    if (this.current(uri)) {
+    let sqlHandled = false;
+    const docText = this.documents.get(uri);
+    if (docText !== undefined && uri.startsWith("file:")) {
+      try {
+        let open = new Map<string, string>();
+        for (const [u, t] of this.documents)
+          if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
+        const path = resolve(fileURLToPath(uri));
+        const sql = sqlHoverForDocument(
+          path,
+          docText!,
+          offsetOf(docText!, at),
+          open,
+        );
+        if (sql.handled) {
+          sqlHandled = true;
+          typed = sql.hover;
+        }
+      } catch (_e) {
+        typed = undefined;
+      }
+    }
+    if (!sqlHandled && this.current(uri)) {
       const held: Ref<Held> = this.held[this.indexed(uri)]!;
       const index: Ref<Index> = held.index[0]!;
       try {
@@ -3845,6 +4035,14 @@ export class Server {
           open,
           this.completed,
         );
+      const sql = sqlCompletionsForDocument(
+        path,
+        text!,
+        offsetOf(text!, at!),
+        open,
+      );
+      if (sql.handled)
+        return JSON.stringify({ isIncomplete: false, items: sql.items });
       const i = this.heldAt(uri);
       let held: Held[] = i < 0 ? [] : this.held.splice(i, 1);
       const answer = complete(
@@ -4014,10 +4212,12 @@ export class Server {
         !before(d.range.start, range.end)
       )
         continue;
-      const fix: Ref<Quick> = d.data!;
-      out.push(
-        `{"title":${JSON.stringify(fix.title)},"kind":"quickfix","isPreferred":true,"diagnostics":[${JSON.stringify(d)}],"edit":{"changes":{${JSON.stringify(uri)}:[${JSON.stringify(fix.edit)}]}}}`,
-      );
+      for (const fix of d.data!) {
+        const pref = fix.preferred ? `,"isPreferred":true` : "";
+        out.push(
+          `{"title":${JSON.stringify(fix.title)},"kind":"quickfix"${pref},"diagnostics":[${JSON.stringify(d)}],"edit":{"changes":{${JSON.stringify(uri)}:${JSON.stringify(fix.edits)}}}}`,
+        );
+      }
     }
     return out;
   }
@@ -4428,6 +4628,29 @@ export class Server {
           contents: { kind: "markdown", value: found!.value },
           range: found!.range,
         }),
+      };
+    }
+    if (method === "textDocument/hover" && isManifest(reqUri)) {
+      const at: Ref<Position | undefined> = params.position;
+      const text = this.documents.get(reqUri);
+      if (at === undefined || text === undefined) return { result: "null" };
+      const found = manifestHover(text!, at!.line, at!.character);
+      if (found === undefined) return { result: "null" };
+      return {
+        result: JSON.stringify({
+          contents: { kind: "markdown", value: found!.value },
+          range: found!.range,
+        }),
+      };
+    }
+    if (method === "textDocument/completion" && isManifest(reqUri)) {
+      const at: Ref<Position | undefined> = params.position;
+      const text = this.documents.get(reqUri);
+      if (at === undefined || text === undefined) return { result: "[]" };
+      return {
+        result: JSON.stringify(
+          manifestCompletions(text!, at!.line, at!.character),
+        ),
       };
     }
     if (

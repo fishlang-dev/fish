@@ -6,6 +6,8 @@ import {
   STATUS_CODES,
   validateHeaderName,
   validateHeaderValue,
+  __httpCreateState,
+  __httpBuildResponse,
   type AddressInfo,
   type AsyncRequestListener,
   type OutgoingHttpHeaders,
@@ -156,16 +158,6 @@ function __httpsExtractHeaders(
   }
   return { headers: headers, rawHeaders: rawHeaders };
 }
-
-type __httpsReply = {
-  status: i64;
-  names: string[];
-  values: string[][];
-  body: u8[];
-  ended: boolean;
-};
-
-type __httpsState = shared<{ reply: Lock<__httpsReply>; done: Channel<boolean> }>;
 
 type __httpsServerLive = shared<{
   stopper: AbortController;
@@ -456,17 +448,6 @@ async function __httpsAnswer(
     "",
     req.body,
   );
-  const done = new Channel<boolean>(1);
-  const state: __httpsState = shared({
-    reply: new Lock<__httpsReply>({
-      status: 200,
-      names: [],
-      values: [],
-      body: [],
-      ended: false,
-    }),
-    done: done.clone(),
-  });
   const listeners = live.requestListeners.update(
     (list): AsyncRequestListener[] => {
       let out: AsyncRequestListener[] = [];
@@ -485,21 +466,19 @@ async function __httpsAnswer(
   if (listeners.length === 0 && onceListeners.length === 0) {
     return new Response("", { status: 404 });
   }
+  const state = __httpCreateState();
+  const committed = state.committed.clone();
   const response = new ServerResponse(state.clone());
-  for (const fn of listeners) {
-    await fn(message.clone(), response.clone());
-  }
-  for (const fn of onceListeners) {
-    await fn(message.clone(), response.clone());
-  }
-  await done.receive();
-  return state.reply.update((r): Response => {
-    let out = new Headers();
-    for (let i: usize = 0; i < r.names.length; i++) {
-      for (const v of r.values[i]) out.append(r.names[i].clone(), v.clone());
+  spawn(async () => {
+    for (const fn of listeners) {
+      await fn(message.clone(), response.clone());
     }
-    return new Response(r.body.clone(), { status: r.status, headers: out });
+    for (const fn of onceListeners) {
+      await fn(message.clone(), response.clone());
+    }
   });
+  await committed.receive();
+  return __httpBuildResponse(state);
 }
 
 // Creates an HTTPS server with a synchronous (or optional) request listener.

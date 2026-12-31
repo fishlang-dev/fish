@@ -334,6 +334,13 @@ class CookieJar {
     );
     return matched.map((c) => c.pair.clone()).join("; ");
   }
+
+  // Removes every cookie held in the jar.
+  clear(): void {
+    this.#held.cookies.update((all) => {
+      all.splice(0);
+    });
+  }
 }
 
 // The cookie a Set-Cookie line sets for a response from host at path, or null when RFC 6265 has it
@@ -1006,15 +1013,19 @@ function __queryJson(
 // UTF-8 text. Any other content type, or a malformed body, is a TypeError.
 // ponytail: the delimiter is found by a byte-at-a-time search; a body of hundreds of megabytes
 // would want a two-way search.
-function __formData(type: string, body: Ref<u8[]>): FormData throws TypeError {
+function __urlFormData(text: Ref<string>): FormData {
   let form = new FormData();
+  const pairs = __urlFormPairs(text);
+  for (let i: usize = 0; i + 1 < pairs.length; i += 2)
+    form.append(pairs[i], pairs[i + 1]);
+  return form;
+}
+
+function __formData(type: string, body: Ref<u8[]>): FormData throws TypeError {
   const essence = type.split(";")[0].trim().toLowerCase();
-  if (essence === "application/x-www-form-urlencoded") {
-    const pairs = __urlFormPairs(new TextDecoder().decode(body));
-    for (let i: usize = 0; i + 1 < pairs.length; i += 2)
-      form.append(pairs[i], pairs[i + 1]);
-    return form;
-  }
+  if (essence === "application/x-www-form-urlencoded")
+    return __urlFormData(new TextDecoder().decode(body));
+  let form = new FormData();
   if (essence !== "multipart/form-data")
     throw new TypeError(
       "formData() reads an application/x-www-form-urlencoded or multipart/form-data body, but the content type is " +
@@ -1304,6 +1315,9 @@ class Request {
   // The user an auth middleware put on the request, as JSON, so it reads back as whatever type
   // the middleware's verifier gave; "" for none.
   #user: string = "";
+  // The CSP nonce std:security's securityHeaders({ nonce: true }) generated for the request;
+  // "" for none.
+  #cspNonce: string = "";
 
   // Given a Request in place of init, the new one takes its method, headers, body, signal and
   // redirect, as the Fetch standard's does.
@@ -1426,6 +1440,7 @@ class Request {
     copy.redirect = this.redirect;
     copy.session = this.session.clone();
     copy.#user = this.#user.clone();
+    copy.#cspNonce = this.#cspNonce.clone();
     copy.#body = this.#body.clone();
     copy.#bytes = this.#bytes.clone();
     copy.#origin = this.#origin.clone();
@@ -1588,6 +1603,13 @@ class Request {
   // The body as form data: URL-encoded fields, or multipart/form-data fields and files.
   async formData(): Promise<FormData> throws TypeError {
     const type = this.headers.get("content-type") ?? "";
+    const bytes = await this.__formBytes();
+    return __formData(type, bytes);
+  }
+
+  // The body's raw bytes for form parsing, reading a stream once and surfacing stream errors as
+  // TypeError.
+  async __formBytes(): Promise<u8[]> throws TypeError {
     const given = this.#bytes.s.update((s) => s.pop());
     if (given !== null) {
       this.#bytes.taken.store(1);
@@ -1598,7 +1620,7 @@ class Request {
       if (read.broken !== null)
         throw new TypeError("the body's stream failed: " + read.broken);
       this.keep(read.bytes);
-      return __formData(type, read.bytes);
+      return read.bytes;
     }
     const broken = __streamBroken(this.#origin);
     if (broken !== null)
@@ -1606,7 +1628,7 @@ class Request {
     if (this.kept() === null && this.#bytes.taken.load() !== 0)
       throw new TypeError("this Request's body was already read");
     const bytes = await this.bytes();
-    return __formData(type, bytes);
+    return bytes;
   }
 
   // The cookies of every Cookie header the request has.
@@ -1644,6 +1666,16 @@ class Request {
   // Puts a user on the request, as an auth middleware does once it has verified one.
   setUser<U>(this: Mut<this>, user: Ref<U>) {
     this.#user = JSON.stringify(user);
+  }
+
+  // The CSP nonce std:security's securityHeaders({ nonce: true }) put on the request, or null.
+  __cspNonce(this: Ref<this>): string | null {
+    return this.#cspNonce.length === 0 ? null : this.#cspNonce.clone();
+  }
+
+  // Stores the per-request CSP nonce for std:security's cspNonce(req).
+  __setCspNonce(this: Mut<this>, nonce: string) {
+    this.#cspNonce = nonce;
   }
 
   // Which of the offered media types the Accept header prefers, as given, each a full type such
@@ -2675,6 +2707,25 @@ type __routerRoutes = {
 // other methods so the method and body are kept. caseSensitive: false matches a route's fixed
 // segments in any case; :params keep the case they were sent in.
 type RouterOptions = { strictSlash?: boolean; caseSensitive?: boolean };
+// The OpenAPI security scheme a custom middleware enforces when passed to `router.use(mw, { security })`,
+// or "none" when it enforces no authentication.
+type UseSecurity =
+  | "bearer"
+  | "basic"
+  | "session"
+  | "none"
+  | {
+      type: "apiKey";
+      in: "header" | "query" | "cookie";
+      name: string;
+      scheme?: string;
+    }
+  | {
+      type: "http";
+      scheme: "bearer" | "basic";
+      name?: string;
+    };
+type UseOptions = { security?: UseSecurity };
 // A router's routes as a list, without its index or options: what mounting copies.
 type __routerList = {
   methods: string[];
@@ -2968,8 +3019,14 @@ async function serve(
   } else if (addresses !== null) {
     for (const a of addresses) {
       const name = a.hostname ?? "0.0.0.0";
+      const targetPort = a.port ?? 8000;
       if (reusePort) __serveReusePort();
-      const made = await TcpListener.bind(name, a.port ?? 8000);
+      let made: TcpListener;
+      try {
+        made = await TcpListener.bind(name, targetPort);
+      } catch (e) {
+        throw __listenBindError(name, targetPort, e);
+      }
       listeners.push(__serveTls(made, cert.clone(), key.clone()));
       names.push(name);
     }
@@ -2982,7 +3039,11 @@ async function serve(
         unixIno = stat;
     } else {
       if (reusePort) __serveReusePort();
-      made = await TcpListener.bind(hostname, port);
+      try {
+        made = await TcpListener.bind(hostname, port);
+      } catch (e) {
+        throw __listenBindError(hostname, port, e);
+      }
     }
     listeners.push(__serveTls(made, cert.clone(), key.clone()));
     names.push(hostname);
@@ -3791,6 +3852,18 @@ async function serveConnection(
       // serving.
       // The budget is entered only while the handler's task is made, which so holds it and hands
       // it to every task it spawns; the budget's own count is released once the handler answers.
+      let errHeaders: Record<string, string> = {};
+      if (__errorsWantsHeaders()) {
+        for (const [k, v] of req.headers.entries()) {
+          errHeaders[k] = v;
+        }
+      }
+      const errScope = __errorsBeginRequest(
+        req.method.clone(),
+        req.url.clone(),
+        req.remoteAddr.clone(),
+        errHeaders,
+      );
       let res: Response;
       try {
         unsafe {
@@ -3800,20 +3873,24 @@ async function serveConnection(
         unsafe {
           fsh_rt_budget_enter(0);
         }
+        __errorsDetachRequest(errScope);
         if (traced.length > 0) __traceEnter(outer);
         // A handler that answers without waiting has by the time this goes on, and needs no watcher.
         await yieldNow();
         const answered = unsafe { fsh_rt_budget_answered(budget) };
         if (answered === 0) watching = Http1.watched(conn, client);
         res = await running.join();
+        __errorsEndRequest(errScope);
       } catch (e) {
         const spent = Http1.budgetSpent(budget);
         if (spent === 0)
-          __errorsPanicked(
+          __errorsPanickedIn(
+            errScope,
             e.message.clone(),
             method.clone(),
             head.target.split("?")[0],
           );
+        else __errorsEndRequest(errScope);
         if (spent === 0 && replay !== null) __panicWrite(replay, e.message);
         let failed: Response;
         if (spent > 0) failed = Http1.overBudget(spent);
@@ -4069,7 +4146,12 @@ class Router {
   }
 
   // Wraps every route and the 404, whenever it is added; the first added runs outermost.
-  use(this: Mut<this>, middleware: __routerMiddleware) {
+  // `options.security` marks the OpenAPI security scheme a custom middleware enforces, or "none".
+  use(
+    this: Mut<this>,
+    middleware: __routerMiddleware,
+    _options?: UseOptions,
+  ) {
     this.table.middleware.update((m) => {
       m.push(middleware);
     });
@@ -4534,7 +4616,7 @@ class Router {
       const kept = limits.clone();
       const chosen: string = res.headers.get("sec-websocket-protocol") ?? "";
       const session: __wsUpgrade = async (
-        conn: TcpStream,
+        conn: __wsLink,
         start: u8[],
         stop: AbortSignal,
       ) => {
@@ -4576,6 +4658,7 @@ class Router {
     let after: usize = 0;
     let group: __routerMiddleware[] = [];
     let groupIds: i64[] = [];
+    let route = "";
     if (found !== null) {
       const decoded = Router.decoded(found.params);
       if (decoded === null)
@@ -4586,6 +4669,7 @@ class Router {
       after = found.next;
       group = found.group;
       groupIds = found.groupIds;
+      route = found.route;
     }
     const table = this.table.clone();
     // A middleware that changed the path or method has its request routed again.
@@ -4595,6 +4679,7 @@ class Router {
         const res = await again(r);
         return res;
       }
+      if (route.length > 0) __errorsSetRoute(route.clone());
       if (!prefix) {
         const res = await Router.run(
           handler.clone(),
@@ -4662,6 +4747,7 @@ class Router {
       const params = Router.decoded(found.params);
       if (params === null)
         return new Response("Bad Request\n", { status: 400 });
+      if (found.route.length > 0) __errorsSetRoute(found.route.clone());
       const again = Router.routing(table.clone(), depth + 1);
       if (!found.prefix) {
         const res = await Router.run(
@@ -4890,6 +4976,7 @@ class Router {
     next: usize;
     group: __routerMiddleware[];
     groupIds: i64[];
+    route: string;
   } | null {
     const head = method === "HEAD";
     for (const i of Router.candidates(t, have)) {
@@ -4906,6 +4993,7 @@ class Router {
           next: i + 1,
           group: t.groups[i].map((m) => m.clone()),
           groupIds: t.groupIds[i].clone(),
+          route: t.paths[i].join("/"),
         };
     }
     return null;
@@ -5112,6 +5200,7 @@ class StateRouter<S> {
       state: S,
       next: __routerNext,
     ) => Promise<Response>,
+    _options?: UseOptions,
   ) {
     const state = shared(this.held.clone());
     this.router.use(async (req: Request, next: __routerNext) => {
@@ -5299,31 +5388,86 @@ function __routerUnsupported(req: Ref<Request>, forms: boolean): Response {
 // kind (s a string, n a number, b a boolean, in upper case an array of them), then its key. A
 // string is taken as given, a number or boolean parsed, an array takes every value its key has, and
 // a field the form leaves out is left out. A file is left out too, as T has no field to hold one.
+// When a URL-encoded form fails to parse as T and its raw text begins as a JSON object, as
+// `curl -d '{...}'` labels it, say that the content type should be application/json.
 async function __routerForm<T>(
   req: Ref<Request>,
   shape: string,
 ): Promise<T> throws JsonError {
+  const type = req.headers.get("content-type") ?? "";
+  const essence = type.split(";")[0].trim().toLowerCase();
   let form: FormData;
+  let raw = "";
   try {
-    form = await req.formData();
+    const bytes = await req.__formBytes();
+    if (essence === "application/x-www-form-urlencoded") {
+      raw = new TextDecoder().decode(bytes);
+      form = __urlFormData(raw);
+    } else {
+      form = __formData(type, bytes);
+    }
   } catch (e) {
     throw new JsonError(e.message);
   }
-  let parts: string[] = [];
-  for (const line of shape.split("\n")) {
-    if (line.length === 0) continue;
-    const kind = line.slice(0, 1);
-    const name = line.slice(1);
-    const one = kind.toLowerCase();
-    let values: string[] = [];
-    for (const v of form.getAll(name))
-      if (typeof v === "string") values.push(__routerFormValue(one, name, v));
-    if (kind !== one)
-      parts.push(JSON.stringify(name) + ":[" + values.join(",") + "]");
-    else if (values.length > 0)
-      parts.push(JSON.stringify(name) + ":" + values[0]);
+  let failed: string | null = null;
+  try {
+    let parts: string[] = [];
+    let known = new Set<string>();
+    for (const line of shape.split("\n")) {
+      if (line.length === 0) continue;
+      const kind = line.slice(0, 1);
+      const name = line.slice(1);
+      known.add(name);
+      const one = kind.toLowerCase();
+      let values: string[] = [];
+      for (const v of form.getAll(name))
+        if (typeof v === "string") values.push(__routerFormValue(one, name, v));
+      if (kind !== one)
+        parts.push(JSON.stringify(name) + ":[" + values.join(",") + "]");
+      else if (values.length > 0)
+        parts.push(JSON.stringify(name) + ":" + values[0]);
+    }
+    let seenExtra = new Set<string>();
+    for (const [k, _v] of form.entries()) {
+      if (!known.has(k) && !seenExtra.has(k)) {
+        seenExtra.add(k);
+        parts.push(JSON.stringify(k) + ":null");
+      }
+    }
+    return JSON.parse<T>("{" + parts.join(",") + "}");
+  } catch (e) {
+    failed = e.message;
   }
-  return JSON.parse<T>("{" + parts.join(",") + "}");
+  if (
+    essence === "application/x-www-form-urlencoded" &&
+    __routerStartsJsonObject(raw)
+  )
+    throw new JsonError(
+      "the body looks like JSON sent with Content-Type: application/x-www-form-urlencoded; send Content-Type: application/json instead",
+    );
+  throw new JsonError(failed!);
+}
+
+// Whether `text` begins as a JSON object (`{` followed, after optional JSON whitespace, by `"` or
+// `}`).
+function __routerStartsJsonObject(text: Ref<string>): boolean {
+  let i: usize = 0;
+  const n = text.length;
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) i++;
+    else break;
+  }
+  if (i >= n || text.charCodeAt(i) !== 123) return false;
+  i++;
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) i++;
+    else break;
+  }
+  if (i >= n) return false;
+  const next = text.charCodeAt(i);
+  return next === 34 || next === 125;
 }
 
 // One form value as JSON, by its field's kind. A checkbox's "on" is true; a whole number keeps its
@@ -5418,6 +5562,31 @@ function __routerFailed<E>(_error: E): Response {
   let res = new Response('{"error":"Internal Server Error"}', { status: 500 });
   res.headers.set("content-type", "application/json");
   return res;
+}
+
+// Converts a synchronous handler or middleware returning Response into an async one at the call
+// site, so Router, StateRouter and serve keep one compiled signature.
+function __routerSyncHandler(h: (req: Request) => Response): ServeHandler {
+  return async (req: Request) => h(req);
+}
+
+function __routerSyncMiddleware(
+  h: (req: Request, next: __routerNext) => Response,
+): __routerMiddleware {
+  return async (req: Request, next: __routerNext) => h(req, next);
+}
+
+function __routerSyncStateHandler<S>(
+  h: (req: Request, state: S) => Response,
+): (req: Request, state: S) => Promise<Response> {
+  return async (req: Request, state: S) => h(req, state);
+}
+
+function __routerSyncStateMiddleware<S>(
+  h: (req: Request, state: S, next: __routerNext) => Response,
+): (req: Request, state: S, next: __routerNext) => Promise<Response> {
+  return async (req: Request, state: S, next: __routerNext) =>
+    h(req, state, next);
 }
 
 // What Router.static takes beside its prefix and root: the Cache-Control its files are served
@@ -5566,11 +5735,13 @@ function __staticOpen(
   return { file: shared(file), bytes, name, unchanged };
 }
 
-// A file Router.static embeds: its path below the directory, its ETag, and its contents.
-type __staticFile = { path: string; tag: string; bytes: u8[] };
+// A file Router.static embeds: its path below the directory, its ETag, its contents, and its
+// fingerprinted path below the directory (empty when fingerprinting is not enabled).
+type __staticFile = { path: string; tag: string; bytes: u8[]; hashed: string };
 
 // The response an embedded directory gives a request, found as __staticResponse finds a file on
-// disk: the file its path names, a directory's index file, the fallback, or a 404.
+// disk: the file its path names (either fingerprinted or plain), a directory's index file, the
+// fallback, or a 404.
 function __staticEmbeddedResponse(
   req: Ref<Request>,
   skip: usize,
@@ -5578,24 +5749,32 @@ function __staticEmbeddedResponse(
   options: Ref<__staticOptions>,
 ): Response {
   const parts = __staticParts(req.path, skip);
-  let found: i64 =
+  let matched: { index: i64; fingerprinted: boolean } =
     parts === null
-      ? -1
-      : __staticEmbeddedFind(files, parts.join("/"), options.index);
+      ? { index: -1, fingerprinted: false }
+      : __staticEmbeddedMatch(files, parts.join("/"), options.index);
   const fallback = options.fallback;
-  if (found < 0 && fallback !== null) {
+  if (matched.index < 0 && fallback !== null) {
     let named: string[] = [];
     for (const part of fallback.split("/")) {
       if (part !== "") named.push(part);
     }
-    found = __staticEmbeddedFind(files, named.join("/"), options.index);
+    matched = __staticEmbeddedMatch(files, named.join("/"), options.index);
+    matched.fingerprinted = false;
   }
-  if (found < 0) return __staticMissing();
-  const file: Ref<__staticFile> = files[found as usize];
+  if (matched.index < 0) return __staticMissing();
+  const file: Ref<__staticFile> = files[matched.index as usize];
   let headers = new Headers();
   headers.set("etag", file.tag);
-  const cache = options.cacheControl;
-  if (cache !== null) headers.set("cache-control", cache);
+  if (matched.fingerprinted) {
+    headers.set("cache-control", "public, max-age=31536000, immutable");
+  } else if (file.hashed !== "") {
+    const cache = options.cacheControl;
+    headers.set("cache-control", cache !== null ? cache : "no-cache");
+  } else {
+    const cache = options.cacheControl;
+    if (cache !== null) headers.set("cache-control", cache);
+  }
   const asked = req.headers.get("if-none-match");
   if (asked !== null && __staticMatches(asked, file.tag))
     return new Response(null, { status: 304, headers: headers });
@@ -5604,22 +5783,28 @@ function __staticEmbeddedResponse(
   return new Response(file.bytes.clone(), { headers: headers });
 }
 
-// Where among the files the path names one, itself or, for a directory, its index file; a path
-// ending in '/' names only a directory. -1 when there is none.
-function __staticEmbeddedFind(
+// Where among the files the path names one, either by its fingerprinted path, its plain path,
+// or for a directory its index file; a path ending in '/' names only a directory. index is -1
+// when there is none.
+function __staticEmbeddedMatch(
   files: Ref<__staticFile[]>,
   path: string,
   index: string,
-): i64 {
+): { index: i64; fingerprinted: boolean } {
   if (path !== "" && !path.endsWith("/")) {
     for (let i: usize = 0; i < files.length; i++)
-      if (files[i].path === path) return i as i64;
+      if (files[i].hashed !== "" && files[i].hashed === path)
+        return { index: i as i64, fingerprinted: true };
+    for (let i: usize = 0; i < files.length; i++)
+      if (files[i].path === path)
+        return { index: i as i64, fingerprinted: false };
   }
   const dir = path === "" || path.endsWith("/") ? path : path + "/";
   const wanted = dir + index;
   for (let i: usize = 0; i < files.length; i++)
-    if (files[i].path === wanted) return i as i64;
-  return -1;
+    if (files[i].path === wanted)
+      return { index: i as i64, fingerprinted: false };
+  return { index: -1, fingerprinted: false };
 }
 
 // The segments of a path past skip, each percent-decoded before it is checked, so an encoded
@@ -5743,12 +5928,108 @@ type WebSocketOptions = {
 };
 type __wsLimits = { maxMessageSize: i64; maxBuffered: i64; idleTimeout: i64 };
 type __wsWhy = { code: i64; reason: string; heard: boolean };
+// One end of an in-memory bidirectional byte pipe for in-process WebSocket sessions.
+class __WsPipe {
+  rx: Channel<u8[]>;
+  tx: Channel<u8[]>;
+  closed: AbortController;
+  peerClosed: AbortController;
+
+  constructor(
+    rx: Channel<u8[]>,
+    tx: Channel<u8[]>,
+    closed: AbortController,
+    peerClosed: AbortController,
+  ) {
+    this.rx = rx;
+    this.tx = tx;
+    this.closed = closed;
+    this.peerClosed = peerClosed;
+  }
+}
+type __wsLink = TcpStream | __WsPipe;
 type __wsUpgrade = (
-  conn: TcpStream,
+  conn: __wsLink,
   start: u8[],
   stop: AbortSignal,
 ) => Promise<void>;
 type __wsHandler = (ws: ServerWebSocket, req: Request) => Promise<void>;
+
+// Creates a connected in-memory pipe pair for in-process WebSocket sessions.
+function __wsPipePair(): { client: __WsPipe; server: __WsPipe } {
+  const c2s = new Channel<u8[]>(64);
+  const s2c = new Channel<u8[]>(64);
+  const clientClosed = new AbortController();
+  const serverClosed = new AbortController();
+  return {
+    client: new __WsPipe(
+      s2c.clone(),
+      c2s.clone(),
+      clientClosed.clone(),
+      serverClosed.clone(),
+    ),
+    server: new __WsPipe(c2s, s2c, serverClosed, clientClosed),
+  };
+}
+
+async function __wsLinkWrite(
+  link: Ref<__wsLink>,
+  bytes: u8[],
+  signal: AbortSignal,
+): Promise<void> throws IoError | AbortError {
+  if (link instanceof __WsPipe) {
+    if (link.closed.signal.aborted)
+      throw new IoError("the WebSocket pipe is closed");
+    const either = AbortSignal.any([signal, link.closed.signal.clone()]);
+    try {
+      await link.tx.send(bytes, either);
+    } catch (e) {
+      if (link.closed.signal.aborted)
+        throw new IoError("the WebSocket pipe is closed");
+      throw e;
+    }
+    return;
+  }
+  await link.write(bytes, signal);
+}
+
+async function __wsLinkRead(
+  link: Ref<__wsLink>,
+  stop: Ref<AbortSignal>,
+  deadline: i64,
+): Promise<u8[] | null> throws IoError {
+  if (link instanceof __WsPipe) {
+    if (stop.aborted || link.closed.signal.aborted) return [];
+    try {
+      let signal = AbortSignal.any([stop.clone(), link.closed.signal.clone()]);
+      if (deadline > 0) {
+        const left = deadline - nowMs();
+        if (left <= 0) return null;
+        signal = AbortSignal.any([
+          stop.clone(),
+          link.closed.signal.clone(),
+          AbortSignal.timeout(left),
+        ]);
+      }
+      const got = await link.rx.receive(signal);
+      if (got === null) return [];
+      return got;
+    } catch (_e) {
+      if (stop.aborted || link.closed.signal.aborted) return [];
+      return null;
+    }
+  }
+  return await Http1.readBy(link, stop, deadline);
+}
+
+function __wsLinkShut(link: Ref<__wsLink>) {
+  if (link instanceof __WsPipe) {
+    link.closed.abort();
+    link.tx.close();
+    return;
+  }
+  link.shutdown("both");
+}
 // Frames waiting to be written, whether a close frame has been queued or the connection has
 // broken, after which nothing more is sent, the bell a send aborts to wake the writer, and the
 // code of a close the client sent, or 0.
@@ -5764,7 +6045,7 @@ type __wsOut = {
 // id names the connection in the rooms it subscribes to. deflate is the window permessage-deflate
 // compresses with, in bits, or 0 when it wasn't agreed.
 type __wsState = {
-  conn: Lock<TcpStream[]>;
+  conn: Lock<__wsLink[]>;
   out: Lock<__wsOut>;
   writing: Semaphore;
   ending: AbortController;
@@ -6258,7 +6539,16 @@ class WebSocketSender {
   // Closes the connection under a write its client isn't reading.
   __wsShut() {
     this.#state.conn.update((c) => {
-      for (const conn of c) conn.shutdown("both");
+      for (const conn of c) __wsLinkShut(conn);
+    });
+  }
+
+  // Closes the server-to-client channel of an in-memory pipe once the session finishes.
+  __wsClosePipe() {
+    this.#state.conn.update((c) => {
+      for (const conn of c) {
+        if (conn instanceof __WsPipe) conn.tx.close();
+      }
     });
   }
 
@@ -6475,7 +6765,7 @@ async function __wsFlush(state: shared<__wsState>): Promise<void> {
       const n = bytes.length as i64;
       while (from < n) {
         const to = from + __WS_PIECE < n ? from + __WS_PIECE : n;
-        await conn.write(Http1.take(bytes, from, to), by.clone());
+        await __wsLinkWrite(conn, Http1.take(bytes, from, to), by.clone());
         state.taken.add(to - from);
         from = to;
       }
@@ -6495,7 +6785,7 @@ async function __wsFlush(state: shared<__wsState>): Promise<void> {
 // or 1001 when the server stops and it hasn't returned a second later. The client's own close
 // is waited for 5 seconds, then the connection ends.
 async function __wsSession(
-  conn: TcpStream,
+  conn: __wsLink,
   start: u8[],
   stop: AbortSignal,
   limits: __wsLimits,
@@ -6506,7 +6796,7 @@ async function __wsSession(
 ): Promise<void> {
   const incoming = new Channel<string | u8[]>(16);
   const ending = new AbortController();
-  const streams: TcpStream[] = [conn.clone()];
+  const streams: __wsLink[] = [conn.clone()];
   const socket = new WebSocketSender(
     shared<__wsState>({
       conn: new Lock(streams),
@@ -6551,6 +6841,7 @@ async function __wsSession(
   await Promise.race([__wsJoined(reader), Http1.late(5000)]);
   ending.abort();
   __wsLeave(socket.__wsId(), null);
+  socket.__wsClosePipe();
   socket.__wsRelease();
 }
 
@@ -6616,7 +6907,7 @@ async function __wsJoined(reader: JoinHandle<void>): Promise<boolean> {
 // are answered, and a frame breaking the protocol closes the connection with the code RFC 6455
 // gives for it. Ends with the messages closed, so the handler's loop ends too.
 async function __wsRead(
-  conn: TcpStream,
+  conn: __wsLink,
   start: u8[],
   socket: WebSocketSender,
   incoming: Channel<string | u8[]>,
@@ -6671,7 +6962,7 @@ const __WS_MAX_FRAGMENTS: i64 = 1024;
 // The frames' loop: null once the client went, or the code and reason to close with, which the
 // client gave when it was heard closing.
 async function __wsFrames(
-  conn: Ref<TcpStream>,
+  conn: Ref<__wsLink>,
   buffer: Mut<u8[]>,
   socket: Ref<WebSocketSender>,
   incoming: Ref<Channel<string | u8[]>>,
@@ -6860,7 +7151,7 @@ async function __wsFrames(
 // Whether the buffer holds need bytes, reading more until it does: false once the connection
 // ends, or the client sent nothing for two idle timeouts, a ping going out after the first.
 async function __wsFill(
-  conn: Ref<TcpStream>,
+  conn: Ref<__wsLink>,
   buffer: Mut<u8[]>,
   need: i64,
   socket: Ref<WebSocketSender>,
@@ -6869,7 +7160,7 @@ async function __wsFill(
 ): Promise<boolean> throws IoError {
   let pinged = false;
   while ((buffer.length as i64) < need) {
-    const got = await Http1.readBy(conn, signal, Http1.after(idle));
+    const got = await __wsLinkRead(conn, signal, Http1.after(idle));
     if (got === null) {
       if (pinged) return false;
       socket.__wsPing();
@@ -7065,6 +7356,7 @@ class Http1 {
         ? given
         : __traceHex([__traceFresh()[0]]);
     const slot = __logBegin(id.clone());
+    __errorsSetRequestId(id.clone());
     const method = req.method.clone();
     const path = req.path.clone();
     const diagFinish = __diagHttpFinishOn();

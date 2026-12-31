@@ -25,9 +25,11 @@ import {
   type ArrayType,
   type ClassType,
   type Field,
+  type FixedType,
   type FutureType,
   type GeneratorType,
   type Hole,
+  type Integer,
   type LiteralType,
   type Numeric,
   type ObjectType,
@@ -996,6 +998,7 @@ export interface Slots extends Builder {
   // Set with it while even the blocks of a type written as recursive go in the frame.
   framing: boolean;
   text(this: Mut<this>, value: string): string;
+  units(this: Mut<this>, s: string): string;
   deep(this: Mut<this>, a: string, aType: Type, b: string, bType: Type): string;
   // An i1 telling whether everything in `v`, held as `held`, is what a `part` holds.
   insideHolds(this: Mut<this>, v: string, held: Type, part: Type): string;
@@ -1887,6 +1890,30 @@ export class Conversions<H extends Slots> {
       const member = b.members[i]!;
       const within = this.blockOf(member) ?? member;
       if (
+        name === "length" &&
+        this.host.tables.typing.hasBuiltinLength(within)
+      ) {
+        const literal = literalOf(this.host.tables.typing, within);
+        if (literal !== undefined) {
+          this.host.startBlock(b.cases[i]!);
+          const text = this.host.text(literal);
+          const len = this.host.units(text);
+          const made = this.convert(len, "usize", to);
+          this.armDone(b, to, made);
+          continue;
+        }
+        const part = this.arm(b, i, v, union);
+        let held = part;
+        if (within !== member) {
+          held = this.host.temp();
+          this.host.emit(`${held} = load ${this.ll(within)}, ptr ${part}`);
+        }
+        const len = this.builtinLength(held, within);
+        const made = this.convert(len, "usize", to);
+        this.armDone(b, to, made);
+        continue;
+      }
+      if (
         !this.isUnion(within) &&
         this.host.tables.typing.field(
           within as ObjectType | ClassType,
@@ -2146,9 +2173,94 @@ export class Conversions<H extends Slots> {
     return out;
   }
 
-  // Two numbers of different kinds, equal by value: integers exactly, as i128, and through f64
-  // only when one is a float. A u128 past i128's range has the bits of a negative i128, so beside
-  // a signed one it is equal only when that isn't negative.
+  private extendInt(
+    this: Mut<this>,
+    v: string,
+    fromBits: usize,
+    toBits: usize,
+    signed: boolean,
+  ): string {
+    if (fromBits === toBits) return v;
+    const out = this.host.temp();
+    this.host.emit(
+      `${out} = ${signed ? "sext" : "zext"} i${fromBits} ${v} to i${toBits}`,
+    );
+    return out;
+  }
+
+  // Exact mathematical comparison of two integers across any combination of signs and widths.
+  compareIntegers(
+    this: Mut<this>,
+    op: string,
+    a: string,
+    aType: Integer,
+    b: string,
+    bType: Integer,
+  ): string {
+    const aInfo = integerInfo(aType);
+    const bInfo = integerInfo(bType);
+    const pred = (signed: boolean): string => {
+      if (op === "===") return "eq";
+      if (op === "!==") return "ne";
+      if (op === "<") return signed ? "slt" : "ult";
+      if (op === "<=") return signed ? "sle" : "ule";
+      if (op === ">") return signed ? "sgt" : "ugt";
+      return signed ? "sge" : "uge";
+    };
+    // Same signedness: extend both to the wider width and compare.
+    if (aInfo.signed === bInfo.signed) {
+      const bits = aInfo.bits >= bInfo.bits ? aInfo.bits : bInfo.bits;
+      const la = this.extendInt(a, aInfo.bits, bits, aInfo.signed);
+      const lb = this.extendInt(b, bInfo.bits, bits, bInfo.signed);
+      const result = this.host.temp();
+      this.host.emit(
+        `${result} = icmp ${pred(aInfo.signed)} i${bits} ${la}, ${lb}`,
+      );
+      return result;
+    }
+    // Signed type strictly wider than unsigned: every unsigned value fits non-negatively in signed.
+    if (aInfo.signed && aInfo.bits > bInfo.bits) {
+      const lb = this.extendInt(b, bInfo.bits, aInfo.bits, false);
+      const result = this.host.temp();
+      this.host.emit(
+        `${result} = icmp ${pred(true)} i${aInfo.bits} ${a}, ${lb}`,
+      );
+      return result;
+    }
+    if (bInfo.signed && bInfo.bits > aInfo.bits) {
+      const la = this.extendInt(a, aInfo.bits, bInfo.bits, false);
+      const result = this.host.temp();
+      this.host.emit(
+        `${result} = icmp ${pred(true)} i${bInfo.bits} ${la}, ${b}`,
+      );
+      return result;
+    }
+    // Signed width <= unsigned width: a negative signed value is strictly less than every unsigned
+    // value; non-negative signed values zero-extend into the unsigned width without loss.
+    const uBits = aInfo.signed ? bInfo.bits : aInfo.bits;
+    const sBits = aInfo.signed ? aInfo.bits : bInfo.bits;
+    const sVal = aInfo.signed ? a : b;
+    const la = aInfo.signed ? this.extendInt(a, aInfo.bits, uBits, false) : a;
+    const lb = bInfo.signed ? this.extendInt(b, bInfo.bits, uBits, false) : b;
+    const cmp = this.host.temp();
+    this.host.emit(`${cmp} = icmp ${pred(false)} i${uBits} ${la}, ${lb}`);
+    const trueWhenNeg =
+      op === "!==" ||
+      (aInfo.signed ? op === "<" || op === "<=" : op === ">" || op === ">=");
+    const signCheck = this.host.temp();
+    const result = this.host.temp();
+    if (trueWhenNeg) {
+      this.host.emit(`${signCheck} = icmp slt i${sBits} ${sVal}, 0`);
+      this.host.emit(`${result} = or i1 ${signCheck}, ${cmp}`);
+    } else {
+      this.host.emit(`${signCheck} = icmp sge i${sBits} ${sVal}, 0`);
+      this.host.emit(`${result} = and i1 ${signCheck}, ${cmp}`);
+    }
+    return result;
+  }
+
+  // Whether two numbers of different kinds have the same value: integers compare by exact value,
+  // and floats compare as doubles.
   sameNumber(
     this: Mut<this>,
     a: string,
@@ -2156,20 +2268,8 @@ export class Conversions<H extends Slots> {
     b: string,
     bType: Type,
   ): string {
-    if (isInteger(aType) && isInteger(bType)) {
-      const result = this.host.temp();
-      const left = this.wide(a, aType);
-      const right = this.wide(b, bType);
-      this.host.emit(`${result} = icmp eq i128 ${left}, ${right}`);
-      const other = aType === "u128" ? bType : bType === "u128" ? aType : "u8";
-      if (integerInfo(other).signed) {
-        const [positive, both] = [this.host.temp(), this.host.temp()];
-        this.host.emit(`${positive} = icmp sge i128 ${left}, 0`);
-        this.host.emit(`${both} = and i1 ${result}, ${positive}`);
-        return both;
-      }
-      return result;
-    }
+    if (isInteger(aType) && isInteger(bType))
+      return this.compareIntegers("===", a, aType, b, bType);
     const left = this.asDouble(a, aType);
     const right = this.asDouble(b, bType);
     return this.equalFloats(left, right, "f64");
@@ -2741,6 +2841,33 @@ export class Conversions<H extends Slots> {
       this.host.emit(`${loaded} = load ${this.ll(fromTo)}, ptr ${v}`);
       return this.convert(loaded, fromTo, to);
     }
+    // A string, array, typed array, tuple, or fixed array converted to a structural object
+    // type with `length: usize` reads through that type's own length.
+    if (
+      tk === "object" &&
+      !this.host.tables.typing.isTuple(to) &&
+      this.host.tables.typing.hasBuiltinLength(from)
+    ) {
+      if (literal !== undefined) {
+        const text = this.host.text(literal);
+        return this.convert(text, "string", to);
+      }
+      const length = this.builtinLength(v, from);
+      let result = "undef";
+      const fields = this.fieldsOf(to as ObjectType);
+      for (let i: usize = 0; i < fields.length; i++) {
+        const name = fields[i]![0];
+        const type = fields[i]![1];
+        if (name === "length") {
+          const made = this.convert(length, "usize", type);
+          result = this.inserted(result, to, made, type, i);
+        } else {
+          const empty = this.convert("zeroinitializer", "null", type);
+          result = this.inserted(result, to, empty, type, i);
+        }
+      }
+      return result;
+    }
     // A literal's value is known, so entering one keeps nothing, and leaving one makes a constant.
     if (tk === "literal") return "zeroinitializer";
     if (literal !== undefined && tk !== "union") {
@@ -2838,6 +2965,67 @@ export class Conversions<H extends Slots> {
       result = this.inserted(result, to, made, type, at);
     }
     return result;
+  }
+
+  // The `usize` length of a string, array, typed array, fixed array, or tuple.
+  private builtinLength(this: Mut<this>, v: string, from: Type): string {
+    let plain = from;
+    while (typeof plain !== "string") {
+      const r = this.host.tables.typing.rec(plain);
+      if (r.kind !== "brand") break;
+      plain = r.base;
+    }
+    const fk = this.kindOf(plain);
+    if (plain === "string" || fk === "pattern") return this.host.units(v);
+    if (fk === "array") {
+      const length = this.host.temp();
+      this.host.emit(`${length} = extractvalue ${ARRAY} ${v}, 1`);
+      return length;
+    }
+    if (fk === "fixed")
+      return String(this.host.tables.typing.rec(plain as FixedType).size);
+    const t = plain as ObjectType;
+    const count = this.host.tables.typing.elementsOf(t).length;
+    let length = String(this.host.tables.typing.rec(t).required ?? count);
+    for (
+      let i = this.host.tables.typing.rec(t).required ?? count;
+      i < count;
+      i++
+    ) {
+      const [x, next] = [this.host.temp(), this.host.temp()];
+      this.host.emit(
+        `${x} = extractvalue ${this.ll(t)} ${v}, ${this.host.tables.typing.fieldPath(t, String(i)).join(", ")}`,
+      );
+      const union = this.host.tables.typing.field(t, String(i))!
+        .type as UnionType;
+      const line = `${next} = select i1 ${this.holds(
+        x,
+        union,
+        this.host.tables.typing.rec(union).members.filter((m) => m !== "null"),
+      )}, i64 ${i + 1}, i64 ${length}`;
+      this.host.emit(line);
+      length = next;
+    }
+    if (this.host.tables.typing.rec(t).rest !== undefined) {
+      const [many, more, sum] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
+      this.host.emit(
+        `${many} = extractvalue ${this.ll(t)} ${v}, ${this.host.tables.typing.fieldPath(t, "...").join(", ")}`,
+      );
+      this.host.emit(`${more} = extractvalue ${ARRAY} ${many}, 1`);
+      this.host.emit(`${sum} = add i64 ${length}, ${more}`);
+      length = sum;
+    }
+    const tail = this.host.tables.typing.tailOf(t).length;
+    if (tail > 0) {
+      const sum = this.host.temp();
+      this.host.emit(`${sum} = add i64 ${length}, ${tail}`);
+      length = sum;
+    }
+    return length;
   }
 
   // The class a class embeds as its base, or undefined.

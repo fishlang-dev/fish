@@ -17,7 +17,6 @@ import {
   type Typing,
   type UnionType,
 } from "./typing.fsh";
-import { NodeMap } from "./nodes.fsh";
 import { cloneExpr } from "./rebuild.fsh";
 
 // Narrowing: what a condition proves about a variable's type, for the code it guards. A union
@@ -219,6 +218,11 @@ export interface GuardHost {
     this: Mut<this>,
     call: Ref<Extract<Expr, { kind: "call" }>>,
   ): { index: usize; type: Type | undefined; asserts: boolean } | undefined;
+  // The narrowed array type an `every` call proves for its receiver when it returns true.
+  everyNarrow(
+    this: Mut<this>,
+    call: Ref<Extract<Expr, { kind: "call" }>>,
+  ): Type | undefined;
   // Whether code under `side`, an answer of a predicate that leaves nothing of a type argument,
   // needs the value to be what the answer says, as `sideOf` names it.
   needsAnswer(this: Mut<this>, side: string): boolean;
@@ -297,6 +301,29 @@ export function guard<H extends GuardHost>(
     const about = placeOf(facts.yes);
     if (about !== undefined) facts.yes.set(toldKey(about, e.id), "void");
     return proved.asserts ? { yes: facts.yes, no: new Map() } : facts;
+  }
+  // `xs.every(cb)` with an explicit or inferred element predicate narrows `xs` to the narrowed
+  // array type when true, and proves nothing when false.
+  if (
+    e.kind === "call" &&
+    e.callee.kind === "member" &&
+    e.callee.name === "every" &&
+    !e.callee.optional
+  ) {
+    const narrowed = host.everyNarrow(e);
+    if (narrowed !== undefined && e.callee.object.kind === "ident") {
+      const localId = host.localRead(e.callee.object);
+      if (localId !== undefined && host.narrowableId(localId)) {
+        const k = bindingKey(localId);
+        return {
+          yes: new Map<string, Type>([
+            [k, narrowed],
+            [everyKey(k), "void"],
+          ]),
+          no: new Map(),
+        };
+      }
+    }
   }
   // `pet.isFish()` on a union of classes whose methods say `this is Fish` is a match on pet, and
   // narrows it as `isFish(pet)` would.
@@ -1555,6 +1582,7 @@ export const goneKey = (key: string): string => `${key}.!`;
 const definedKey = (key: string): string => `${key}.=`;
 const argumentKey = (key: string): string => `${key}.&`;
 const restKey = (key: string): string => `${key}.%`;
+const everyKey = (key: string): string => `${key}.*`;
 const suspectKey = (key: string, side: string): string => `${key}.?${side}`;
 // What an `unknown` may be read as where the type it is narrowed to doesn't fit: the type the
 // predicate that narrowed it named, and what it was read as before. Each tells of the value only
@@ -1717,7 +1745,7 @@ function couldFit(
       out.push(m);
       continue;
     }
-    const able = membersOf(typing, r.concrete!).filter(
+    const able: Type[] = membersOf(typing, r.concrete!).filter(
       (x) => x !== "null" && (remaining === undefined || remaining.includes(x)),
     );
     const found = fitting(typing, able, test);
@@ -2167,7 +2195,7 @@ function nothing(): Guard {
 export function meet(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
   let out: Facts = new Map([...x, ...y]);
   for (const [key, t] of x) {
-    if (isOther(key)) continue;
+    if (isOther(key) || key.endsWith(".*")) continue;
     const other = y.get(key);
     if (other !== undefined && key.endsWith(".&")) continue;
     // Either fact alone holds; a reference's members are left as the first check gave them,
@@ -2183,6 +2211,27 @@ export function meet(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
       typing.recOf(other)?.kind === "ref"
     ) {
       if (other !== undefined) out.set(key, t);
+      continue;
+    }
+    const tArr = typing.recOf(t);
+    const oArr = typing.recOf(other);
+    if (
+      x.has(everyKey(key)) &&
+      y.has(everyKey(key)) &&
+      tArr?.kind === "array" &&
+      tArr.typed === undefined &&
+      oArr?.kind === "array" &&
+      oArr.typed === undefined
+    ) {
+      const theirElems = new TypeSet<Type>(membersOf(typing, oArr.element));
+      const keptElems = membersOf(typing, tArr.element).filter((m) =>
+        theirElems.has(m),
+      );
+      if (keptElems.length === 0) out.set(key, "never");
+      else {
+        const elem = typing.unionType(keptElems);
+        out.set(key, typing.arrayType(elem));
+      }
       continue;
     }
     const theirs = new TypeSet<Type>(membersOf(typing, other));
@@ -2442,11 +2491,6 @@ function unknownRead(name: string): Type | undefined {
               : undefined;
 }
 
-// `null`, or `undefined` where no variable takes the name.
-export const isEmpty = (e: Expr, locals: NodeMap<Expr, LocalId>) =>
-  e.kind === "null" ||
-  (e.kind === "ident" && e.name === "undefined" && !locals.has(e));
-
 // Whether a change under `changed` reaches what `key` narrows: the same binding or path, or a path
 // below it.
 export function covers(changed: string, key: string): boolean {
@@ -2500,6 +2544,20 @@ export function either(
       if (empty && (tr.mutable || or.mutable)) continue;
       out.set(local, empty ? typing.unionType([both, "null"]) : both);
     } else {
+      const tArr = typing.recOf(t);
+      const oArr = typing.recOf(other);
+      if (
+        x.has(everyKey(local)) &&
+        y.has(everyKey(local)) &&
+        tArr?.kind === "array" &&
+        tArr.typed === undefined &&
+        oArr?.kind === "array" &&
+        oArr.typed === undefined
+      ) {
+        const elem = joined(typing, tArr.element, oArr.element);
+        out.set(local, typing.arrayType(elem));
+        continue;
+      }
       const ref = heldRef(typing, t) ?? heldRef(typing, other);
       if (ref !== undefined && typing.rec(ref).mutable) continue;
       if (local.endsWith(".%") && (t === "void" || other === "void"))

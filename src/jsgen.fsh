@@ -467,7 +467,7 @@ const METHODS = new Map<string, Set<string>>([
       "at charAt charCodeAt codePointAt concat endsWith includes indexOf isWellFormed lastIndexOf localeCompare match matchAll normalize padEnd padStart repeat replace replaceAll search slice split startsWith substring toLowerCase toString toUpperCase toWellFormed trim trimEnd trimStart",
     ),
   ],
-  ["number", words("toExponential toFixed toPrecision toString")],
+  ["number", words("toExponential toFixed toLocaleString toPrecision toString")],
   ["bigint", words("toString")],
   ["symbol", words("toString valueOf")],
   [
@@ -1685,6 +1685,10 @@ class JsEmitter {
     const name = this.fresh(wanted);
     this.classNames.set(key, name);
     this.classOrder.push(c);
+    const jsonDefaults = this.checked.tables.jsonDefaults.get(c);
+    if (jsonDefaults !== undefined) {
+      for (const id of jsonDefaults.values()) this.functionName(id, at);
+    }
     let own: InstanceId[] = [];
     const all = [...this.checked.instances];
     for (const id of all) {
@@ -2625,11 +2629,31 @@ class JsEmitter {
                 (test.kind === "ident" && test.name === "undefined"))
             );
           });
-        let text = `${pad}switch (${mayBeNull ? `(${disc} ?? null)` : disc}) {\n`;
+        const discType = this.typeOf(s.discriminant);
+        const discBig = this.hasBigInt(discType);
+        const discNum = this.hasNumber(discType);
+        const mixedBig = s.cases.some((c) => {
+          if (c.test === undefined) return false;
+          const ct = this.typeOf(c.test!);
+          return (
+            (discBig && this.hasNumber(ct)) || (discNum && this.hasBigInt(ct))
+          );
+        });
+        const baseDisc = mayBeNull ? `(${disc} ?? null)` : disc;
+        const discExpr = mixedBig
+          ? this.normalizeSwitch(baseDisc, discType)
+          : baseDisc;
+        let text = `${pad}switch (${discExpr}) {\n`;
         for (const c of s.cases) {
+          let caseExpr = "";
+          if (c.test !== undefined) {
+            caseExpr = this.expr(c.test!);
+            if (mixedBig)
+              caseExpr = this.normalizeSwitch(caseExpr, this.typeOf(c.test!));
+          }
           text +=
             c.test !== undefined
-              ? `${inner}case ${this.expr(c.test!)}: {\n`
+              ? `${inner}case ${caseExpr}: {\n`
               : `${inner}default: {\n`;
           text += `${this.block(c.body, `${inner}  `)}${inner}}\n`;
         }
@@ -3659,7 +3683,12 @@ class JsEmitter {
             typing.declaredOrder(s.written) ?? typing.declaredOrder(t);
           if (order !== undefined)
             as.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
-          return `["obj", [${this.objectFields(fields, as)}]]`;
+          const strict =
+            r.strict === true ||
+            (spelled !== undefined &&
+              spelled.kind === "object" &&
+              spelled.strict === true);
+          return `["obj", [${this.objectFields(fields, as)}]${strict ? ", true" : ""}]`;
         }
         const required = r.required;
         let as = new Map<string, Type>();
@@ -3684,26 +3713,58 @@ class JsEmitter {
       }
       case "class": {
         const c = t as Exclude<Type, string> as ClassType;
+        if (r.date === true) return `["in", "Date"]`;
         const name = this.classNames.get(idOf(c));
         const held = name !== undefined ? `, () => ${name}` : "";
         if (s.kept && held === "") return `"any"`;
         if (!this.readsJson && !this.writesJson) return `["cls", []${held}]`;
         if (r.raw === true) return `["cls", []${held}, true]`;
+        const toJson = this.checked.tables.toJsons.get(c);
+        let via = "";
+        if (toJson !== undefined && this.writesJson) {
+          const toJsonId = toJson.id;
+          const toJsonReturns = toJson.returns;
+          const mname = this.methodNames.get(toJsonId) ?? "toJSON";
+          via = `, [${JSON.stringify(mname)}, ${this.shape(toJsonReturns, toJsonReturns)}]`;
+        }
+        if (via !== "" && !this.readsJson) {
+          const ctor = held !== "" ? held : ", void 0";
+          return `["cls", []${ctor}, false${via}]`;
+        }
         const as =
           spelled !== undefined && spelled.kind === "class"
             ? (s.written as Exclude<Type, string> as ClassType)
             : c;
-        const fields = jsonFieldsOf(this.checked.tables.typing, as, true, true);
+        const fields = jsonFieldsOf(
+          this.checked.tables.typing,
+          as,
+          true,
+          true,
+          this.checked.tables.jsonDefaults,
+        );
         let parts: string[] = [];
         for (const f of fields) {
           const flags =
             this.fieldFlags(f.type, f.omit === true) +
             (f.skip === true ? 4 : 0);
           const fallback =
-            f.fallback !== undefined ? `, ${JSON.stringify(f.fallback!)}` : "";
+            f.fallback !== undefined
+              ? `, ${JSON.stringify(f.fallback!)}`
+              : f.defaultFn !== undefined && this.names.has(f.defaultFn!)
+                ? `, () => ${this.names.get(f.defaultFn!)!}()`
+                : "";
           parts.push(
             `[${JSON.stringify(f.name)}, ${this.shape(f.type, f.type)}, ${flags}, ${JSON.stringify(f.prop!)}${fallback}]`,
           );
+        }
+        const strict = r.strict === true;
+        if (via !== "") {
+          const ctor = held !== "" ? held : ", void 0";
+          return `["cls", [${parts.join(", ")}]${ctor}, false${via}${strict ? ", true" : ""}]`;
+        }
+        if (strict) {
+          const ctor = held !== "" ? held : ", void 0";
+          return `["cls", [${parts.join(", ")}]${ctor}, false, void 0, true]`;
         }
         return `["cls", [${parts.join(", ")}]${held}]`;
       }
@@ -4112,6 +4173,7 @@ class JsEmitter {
     });
     if (variant) throw this.refused("dataVariants", e);
     for (const c of classes) {
+      if (this.checked.tables.typing.rec(c).date === true) continue;
       const never = this.disposes(c, e);
       if (never !== undefined) return never!;
       this.reachClass(c, e);
@@ -4459,6 +4521,7 @@ class JsEmitter {
     const kind = this.kind(made);
     const held = this.partsOf(made);
     const fields: Field[] = made !== undefined ? this.fieldsLeft(made!) : [];
+    let seen = new Set<string>();
     for (const p of e.props) {
       if (p.kind === "property")
         this.hand(
@@ -4469,7 +4532,15 @@ class JsEmitter {
       // A field given `undefined` is one left out, unless it takes the place of another's.
       if (p.kind === "property" && !spread && this.isUndefined(p.value))
         continue;
-      parts.push(this.property(p));
+      if (p.kind === "spread") {
+        parts.push(this.spreadProperty(p, seen));
+        this.recordSpreadFields(p.value, seen);
+      } else {
+        parts.push(this.property(p));
+        if (p.kind === "shorthand") seen.add(p.name);
+        else if (p.kind === "property" && typeof p.key === "string")
+          seen.add(p.key);
+      }
     }
     const text = `{ ${parts.join(", ")} }`;
     if (kind === "class") {
@@ -4528,6 +4599,65 @@ class JsEmitter {
       default:
         throw this.refused("objectMethods", { start: p.start, end: p.end });
     }
+  }
+
+  // Spread a value, dropping optional fields whose runtime value is undefined or null when an
+  // earlier property or spread already provided that field.
+  /** @throws {CompileError} */
+  spreadProperty(
+    this: Mut<this>,
+    p: Ref<Extract<ObjectProp, { kind: "spread" }>>,
+    seen: Ref<Set<string>>,
+  ): string {
+    const text = this.gathered(p.value);
+    const type = this.typeOf(p.value);
+    const base = this.publicPart(text, type);
+    if (type === undefined || seen.size === 0) return `...${base}`;
+    const held = this.present(type);
+    const at = this.plain(held);
+    if (at === undefined) return `...${base}`;
+    const fields: Field[] =
+      this.kind(at) === "class"
+        ? this.checked.tables.typing
+            .allFields(at as ClassType)
+            .filter((f) => (f.access ?? "public") === "public")
+        : this.fieldsLeft(at);
+    const spelled = this.inst(this.current).spelled?.get(p.value) ?? type;
+    let optionalOver: string[] = [];
+    for (const f of fields) {
+      if (
+        seen.has(f.name) &&
+        this.checked.tables.typing.isOptionalField(spelled, f.name)
+      )
+        optionalOver.push(f.name);
+    }
+    if (optionalOver.length === 0) return `...${base}`;
+    const checks = optionalOver
+      .map((name) => {
+        const key = JSON.stringify(name);
+        return `if ($fshR[${key}] === undefined || $fshR[${key}] === null) delete $fshR[${key}];`;
+      })
+      .join(" ");
+    return `...(($fshS) => { const $fshR = { ...$fshS }; ${checks} return $fshR; })(${base})`;
+  }
+
+  private recordSpreadFields(
+    this: Mut<this>,
+    value: Ref<Expr>,
+    seen: Mut<Set<string>>,
+  ): void {
+    const type = this.typeOf(value);
+    if (type === undefined) return;
+    const held = this.present(type);
+    const at = this.plain(held);
+    if (at === undefined) return;
+    const fields: Field[] =
+      this.kind(at) === "class"
+        ? this.checked.tables.typing
+            .allFields(at as ClassType)
+            .filter((f) => (f.access ?? "public") === "public")
+        : this.fieldsLeft(at);
+    for (const f of fields) seen.add(f.name);
   }
 
   // What a spread takes of a value: of an instance, the fields marked neither private nor protected.
@@ -4807,6 +4937,9 @@ class JsEmitter {
     if (big !== undefined) return big;
     const mem = this.checked.tables.memCalls.get(e);
     if (mem !== undefined) return this.moved(e, mem!);
+    const hint = this.checked.tables.hintCalls.get(e);
+    if (hint !== undefined)
+      return hint === "assume" ? "void 0" : this.value(e.args[0]!);
     if (target === undefined && callee.kind === "member" && json === undefined)
       this.marks(e, callee);
     else if (target !== undefined && callee.kind === "member") {
@@ -5178,16 +5311,42 @@ class JsEmitter {
     return `$fsh.stringify(${this.expr(x)}, ${[`${this.shape(type, type)}`, ...rest].join(", ")})`;
   }
 
-  // `Math.min`, `max`, `abs` or `sign` of what JavaScript holds as BigInts, which its own refuse.
+  // `Math.min`, `max`, `abs` or `sign` of what JavaScript holds as BigInts, which its own refuse,
+  // `Math.floor`, `trunc`, `round` or `ceil` of an integer (already whole), and float `Math` calls
+  // taking a BigInt-held integer.
   /** @throws {CompileError} */
   bigMath(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "call" }>>,
   ): string | undefined {
-    const t = this.integer(this.typeOf(e));
-    if (t === undefined || heldAs(t) !== "big" || e.callee.kind !== "member")
-      return undefined;
+    if (e.callee.kind !== "member") return undefined;
     const name = e.callee.name;
+    const t = this.integer(this.typeOf(e));
+    if (
+      t !== undefined &&
+      (name === "floor" ||
+        name === "ceil" ||
+        name === "round" ||
+        name === "trunc")
+    )
+      return `(${this.value(e.args[0]!)})`;
+    if (
+      t === undefined &&
+      this.plain(this.typeOf(e)) === "f64" &&
+      e.args.some((a) => {
+        const at = this.integer(this.typeOf(a));
+        return at !== undefined && heldAs(at!) === "big";
+      })
+    ) {
+      const converted = e.args.map((a) => {
+        const at = this.integer(this.typeOf(a));
+        return at !== undefined && heldAs(at!) === "big"
+          ? `Number(${this.value(a)})`
+          : this.value(a);
+      });
+      return `Math.${name}(${converted.join(", ")})`;
+    }
+    if (t === undefined || heldAs(t) !== "big") return undefined;
     const args = this.args(e.args);
     if (name === "min" || name === "max")
       return `[${args}].reduce(($a, $b) => ($b ${name === "max" ? ">" : "<"} $a ? $b : $a))`;
@@ -5349,6 +5508,14 @@ class JsEmitter {
     if (t.bitCalls.has(e)) throw this.refused("bits", at);
     if (t.integerConversions.has(e))
       throw this.refused("integerConversions", at);
+    if (t.floatBits.has(e)) throw this.refused("floatBits", at);
+    if (
+      t.maths.has(e) &&
+      e.kind === "call" &&
+      e.callee.kind === "member" &&
+      e.callee.name === "fma"
+    )
+      throw this.refused("native", at, ["Math.fma"]);
     if (t.simdCalls.has(e)) throw this.refused("simd", at);
     if (t.fileCalls.has(e) || t.syncFileCalls.has(e))
       throw this.refused("files", at);
@@ -5601,14 +5768,33 @@ class JsEmitter {
       return `(${this.either(e.left)} ${negated ? "!=" : "=="} ${this.either(e.right)})`;
     if (this.variant(e.left) || this.variant(e.right))
       throw this.refused("compoundComparisons", e);
+    const lInt = this.integer(this.typeOf(e.left));
+    const rInt = this.integer(this.typeOf(e.right));
+    if (
+      lInt !== undefined &&
+      rInt !== undefined &&
+      heldAs(lInt!) !== heldAs(rInt!)
+    ) {
+      const left = this.expr(e.left);
+      const right = this.expr(e.right);
+      const a = heldAs(lInt!) === "big" ? left : `BigInt(${left})`;
+      const b = heldAs(rInt!) === "big" ? right : `BigInt(${right})`;
+      return `(${a} ${negated ? "!==" : "==="} ${b})`;
+    }
+    const lt = this.typeOf(e.left);
+    const rt = this.typeOf(e.right);
+    const mixedNumBig =
+      (this.hasBigInt(lt) && this.hasNumber(rt)) ||
+      (this.hasBigInt(rt) && this.hasNumber(lt));
     const floats = floatEquality(this.checked.tables, e);
     if (
       floats !== "eq" ||
-      this.compound(this.typeOf(e.left)) ||
-      this.compound(this.typeOf(e.right))
+      this.compound(lt) ||
+      this.compound(rt) ||
+      mixedNumBig
     ) {
       this.valued = true;
-      const types = [this.typeOf(e.left), this.typeOf(e.right)];
+      const types = [lt, rt];
       const by = this.fields(types[0]!, types[1]!, []);
       const rest =
         by !== "0"
@@ -5619,6 +5805,47 @@ class JsEmitter {
       return `${negated ? "!" : ""}$fsh.equal(${this.expr(e.left)}, ${this.expr(e.right)}${rest})`;
     }
     return `(${this.expr(e.left)} ${negated ? "!==" : "==="} ${this.expr(e.right)})`;
+  }
+
+  // Normalizes JS number-held integers to BigInt in a switch that mixes BigInt and number cases.
+  normalizeSwitch(expr: string, t: Type | undefined): string {
+    const intT = this.integer(t);
+    if (intT !== undefined)
+      return heldAs(intT!) === "big" ? expr : `BigInt(${expr})`;
+    if (!this.hasNumber(t)) return expr;
+    return `(($fshV) => (typeof $fshV === "number" && Number.isInteger($fshV) ? BigInt($fshV) : $fshV))(${expr})`;
+  }
+
+  // Whether a type (or any member of a union) may be represented as a JS BigInt.
+  hasBigInt(t: Type | undefined): boolean {
+    const p = this.plain(t);
+    if (p === undefined) return false;
+    return this.membersOf(p!).some((m) => {
+      const pm = this.plain(m);
+      if (pm === undefined) return false;
+      const v = pm!;
+      return (
+        v === "bigint" ||
+        this.checked.tables.typing.isUnknown(v) ||
+        (isInteger(v) && heldAs(v) === "big")
+      );
+    });
+  }
+
+  // Whether a type (or any member of a union) may be represented as a JS number.
+  hasNumber(t: Type | undefined): boolean {
+    const p = this.plain(t);
+    if (p === undefined) return false;
+    return this.membersOf(p!).some((m) => {
+      const pm = this.plain(m);
+      if (pm === undefined) return false;
+      const v = pm!;
+      return (
+        isFloat(v) ||
+        this.checked.tables.typing.isUnknown(v) ||
+        (isInteger(v) && heldAs(v) === "number")
+      );
+    });
   }
 
   // Whether a value of the type may be an object, an array or an instance, which Fish compares by

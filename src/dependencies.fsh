@@ -61,6 +61,19 @@ import {
 import { workspaceOf, loadManifest } from "./workspace.fsh";
 import { cacheDir } from "./target.fsh";
 import { scratchDir } from "./objectcache.fsh";
+import {
+  fetchWithAuth,
+  redactSecret,
+  resolveRegistryToken,
+  sanitizeUrl,
+} from "./registry_auth.fsh";
+import {
+  activeVendorDir,
+  checksumOf,
+  vendoredFishDir,
+} from "./vendor.fsh";
+
+export { checksumOf } from "./vendor.fsh";
 
 // A Fish package of a program: its manifest, its real directory, the packages its dependencies
 // name, by the names it imports them under, each by its directory, and for one from git, the
@@ -73,6 +86,14 @@ export type Package = {
   devDeps: Map<string, string>;
   git?: { url: string; commit: string };
   registry?: { url: string; version: string; unsafe: boolean };
+  overridden?: boolean;
+};
+
+// An active `[overrides]` entry from the root package or workspace root.
+type ActiveOverride = {
+  dep: Dependency;
+  fromDir: string;
+  file: string;
 };
 
 // Where in which manifest a dependency is written, for an error about it.
@@ -124,10 +145,16 @@ class Resolver {
   wanted: Wanted[] = [];
   // Where fish.lock is: the workspace's root, or the package's own directory.
   lockDir: string = "";
+  // Active vendor directory when `vendor/vendor.toml` exists for this workspace/package.
+  vendorDir: string | undefined = undefined;
   // `--offline`: what isn't in the cache is refused rather than fetched.
   offline = false;
   // The directories of the program's own packages: the one built and its workspace's members.
   own = new Set<string>();
+  // Active `[overrides]` entries from the root package or workspace root, by package name.
+  overrides = new Map<string, ActiveOverride>();
+  // Names of `[overrides]` entries that matched at least one package in the resolved graph.
+  usedOverrides = new Set<string>();
 
   add(this: Mut<this>, pkg: Package): usize {
     const at = this.packages.length;
@@ -138,6 +165,104 @@ class Resolver {
 
   take(this: Own<this>): Package[] {
     return this.packages;
+  }
+
+  /** @throws {CompileError | Error | IoError} */
+  private resolvePathOrGit(
+    this: Mut<this>,
+    dep: Ref<Dependency>,
+    fromDir: string,
+    blame: Ref<Blame>,
+    chain: usize[],
+    pkgName: string,
+    overridden: boolean,
+  ): usize {
+    let dir = "";
+    let git: { url: string; commit: string } | undefined = undefined;
+    if ("path" in dep) dir = located(fromDir, dep, blame);
+    else if ("git" in dep) {
+      if (this.vendorDir !== undefined) {
+        const [d, g] = fromVendoredGit(
+          this.lockDir,
+          this.vendorDir!,
+          dep,
+          blame,
+        );
+        dir = d;
+        git = g;
+      } else {
+        const [d, g] = fetched(dep, blame, this.offline);
+        dir = d;
+        git = g;
+      }
+    } else
+      throw new Error(
+        `'${dep.name}' from the workspace reached resolution unreplaced`,
+      );
+    for (let i: usize = 0; i < chain.length; i++) {
+      if (this.packages[chain[i]!]!.dir !== dir) continue;
+      let names: string[] = [];
+      for (let k = i; k < chain.length; k++)
+        names.push(this.packages[chain[k]!]!.manifest.name);
+      throw refused(blame, "dependencies.cycle", [
+        dep.name,
+        pkgName,
+        names.join(" -> "),
+      ]);
+    }
+    // One commit is one package, however much of its hash a manifest wrote.
+    let found = this.byDir.get(dir);
+    if (found === undefined && git !== undefined) {
+      for (let i: usize = 0; i < this.packages.length; i++) {
+        const other: Ref<{ url: string; commit: string } | undefined> =
+          this.packages[i]!.git;
+        if (
+          other !== undefined &&
+          other.url === git.url &&
+          other.commit === git.commit
+        ) {
+          found = i;
+          break;
+        }
+      }
+    }
+    if (found === undefined) {
+      if (git !== undefined && !existsSync(join(dir, MANIFEST)))
+        throw refused(blame, "dependencies.gitNoManifest", [
+          git.url,
+          MANIFEST,
+        ]);
+      const manifest = loadManifest(join(dir, MANIFEST), "lib");
+      named(manifest.name, dir, dep.name, fromDir, blame);
+      const other = this.byName.get(dep.name);
+      if (other !== undefined)
+        throw refused(blame, "dependencies.twoPlaces", [
+          dep.name,
+          relative(fromDir, this.packages[other]!.dir),
+          relative(fromDir, dir),
+        ]);
+      const made = this.add({
+        manifest,
+        dir,
+        deps: new Map<string, string>(),
+        devDeps: new Map<string, string>(),
+        git,
+        overridden: overridden ? true : undefined,
+      });
+      this.byName.set(dep.name, made);
+      this.visit(made, chain);
+      found = made;
+    } else if (overridden) {
+      this.packages[found]!.overridden = true;
+    }
+    named(
+      this.packages[found]!.manifest.name,
+      this.packages[found]!.dir,
+      dep.name,
+      fromDir,
+      blame,
+    );
+    return found;
   }
 
   // Each package's dependencies come from its own manifest; a package reached twice from the
@@ -156,96 +281,38 @@ class Resolver {
     const pkgName = this.packages[at]!.manifest.name;
     const fromGit = this.packages[at]!.git !== undefined;
     for (const [dep, isDev] of deps) {
-      const blame: Blame = {
-        file: join(here, MANIFEST),
-        start: dep.start,
-        end: dep.end,
-      };
-      // What a commit pins can't reach past it to files on this machine.
-      if (fromGit && "path" in dep)
+      const ov = this.overrides.get(dep.name);
+      const isOverridden = ov !== undefined;
+      if (isOverridden) this.usedOverrides.add(dep.name);
+      const effectiveDep: Dependency =
+        ov !== undefined ? ov.dep.clone() : dep.clone();
+      const effectiveFrom = ov !== undefined ? ov.fromDir : here;
+      const blame: Blame =
+        ov !== undefined
+          ? { file: ov.file, start: ov.dep.start, end: ov.dep.end }
+          : { file: join(here, MANIFEST), start: dep.start, end: dep.end };
+      // What a commit pins can't reach past it to files on this machine, unless overridden by root.
+      if (!isOverridden && fromGit && "path" in effectiveDep)
         throw refused(blame, "dependencies.gitPath", [pkgName]);
-      if ("version" in dep) {
+      if ("version" in effectiveDep) {
         this.wanted.push({
           pkg: at,
           name: dep.name,
-          version: dep.version,
+          version: effectiveDep.version,
           blame,
           dev: isDev,
         });
         continue;
       }
-      let dir = "";
-      let git: { url: string; commit: string } | undefined = undefined;
-      if ("path" in dep) dir = located(here, dep, blame);
-      else if ("git" in dep) {
-        const [d, g] = fetched(dep, blame, this.offline);
-        dir = d;
-        git = g;
-      } else
-        throw new Error(
-          `'${dep.name}' from the workspace reached resolution unreplaced`,
-        );
       let chain = [...path];
       chain.push(at);
-      for (let i: usize = 0; i < chain.length; i++) {
-        if (this.packages[chain[i]!]!.dir !== dir) continue;
-        let names: string[] = [];
-        for (let k = i; k < chain.length; k++)
-          names.push(this.packages[chain[k]!]!.manifest.name);
-        throw refused(blame, "dependencies.cycle", [
-          dep.name,
-          pkgName,
-          names.join(" -> "),
-        ]);
-      }
-      // One commit is one package, however much of its hash a manifest wrote.
-      let found = this.byDir.get(dir);
-      if (found === undefined && git !== undefined) {
-        for (let i: usize = 0; i < this.packages.length; i++) {
-          const other: Ref<{ url: string; commit: string } | undefined> =
-            this.packages[i]!.git;
-          if (
-            other !== undefined &&
-            other.url === git.url &&
-            other.commit === git.commit
-          ) {
-            found = i;
-            break;
-          }
-        }
-      }
-      if (found === undefined) {
-        if (git !== undefined && !existsSync(join(dir, MANIFEST)))
-          throw refused(blame, "dependencies.gitNoManifest", [
-            git.url,
-            MANIFEST,
-          ]);
-        const manifest = loadManifest(join(dir, MANIFEST), "lib");
-        named(manifest.name, dir, dep.name, here, blame);
-        const other = this.byName.get(dep.name);
-        if (other !== undefined)
-          throw refused(blame, "dependencies.twoPlaces", [
-            dep.name,
-            relative(here, this.packages[other]!.dir),
-            relative(here, dir),
-          ]);
-        const made = this.add({
-          manifest,
-          dir,
-          deps: new Map<string, string>(),
-          devDeps: new Map<string, string>(),
-          git,
-        });
-        this.byName.set(dep.name, made);
-        this.visit(made, chain);
-        found = made;
-      }
-      named(
-        this.packages[found]!.manifest.name,
-        this.packages[found]!.dir,
-        dep.name,
-        here,
+      const found = this.resolvePathOrGit(
+        effectiveDep,
+        effectiveFrom,
         blame,
+        chain,
+        pkgName,
+        isOverridden,
       );
       const target = this.packages[found]!.dir;
       if (isDev) this.packages[at]!.devDeps.set(dep.name, target);
@@ -254,30 +321,49 @@ class Resolver {
   }
 
   // The registry packages the program's own packages ask for, one version of each name, fetched
-  // and linked to whoever asked; a registry package's own dependencies are all the registry's.
+  // and linked to whoever asked; a registry package's own dependencies are all the registry's
+  // unless overridden by the root package or workspace.
   /** @throws {CompileError | Error | IoError} */
   fromRegistry(this: Mut<this>, locking: Ref<Locking>): void {
+    const batch = [...this.wanted];
+    this.wanted = [];
+    let versionOverrides = new Map<string, string>();
+    let skipRegistry = new Set<string>();
+    for (const [name, ov] of this.overrides) {
+      if ("version" in ov.dep) versionOverrides.set(name, ov.dep.version);
+      else skipRegistry.add(name);
+    }
     let first = new Map<string, Blame>();
     let roots = new Map<string, Request[]>();
-    for (const w of this.wanted) {
+    let pending: Wanted[] = [];
+    for (const w of batch) {
+      const other = this.byName.get(w.name);
+      if (other !== undefined) {
+        if (this.packages[other]!.registry !== undefined) {
+          const target = this.packages[other]!.dir;
+          if (w.dev) this.packages[w.pkg]!.devDeps.set(w.name, target);
+          else this.packages[w.pkg]!.deps.set(w.name, target);
+          continue;
+        }
+        throw refused(w.blame, "dependencies.alsoRegistry", [
+          w.name,
+          relative(this.packages[w.pkg]!.dir, this.packages[other]!.dir),
+        ]);
+      }
+      const askerName = this.packages[w.pkg]!.manifest.name;
+      pending.push(w.clone());
       if (!first.has(w.name))
         first.set(w.name, {
           file: w.blame.file,
           start: w.blame.start,
           end: w.blame.end,
         });
-      const other = this.byName.get(w.name);
-      const asker: Ref<Package> = this.packages[w.pkg]!;
-      if (other !== undefined)
-        throw refused(w.blame, "dependencies.alsoRegistry", [
-          w.name,
-          relative(asker.dir, this.packages[other]!.dir),
-        ]);
       const had = roots.get(w.name);
       let asked: Request[] = had !== undefined ? had : [];
-      asked.push({ range: w.version, by: asker.manifest.name });
+      asked.push({ range: w.version, by: askerName });
       roots.set(w.name, asked);
     }
+    if (roots.size === 0) return;
     const root: Ref<Package> = this.packages[0]!;
     const url = registryUrl(root.manifest);
     const rootDir = this.lockDir;
@@ -288,9 +374,21 @@ class Resolver {
       for (const name of update) lockedHere.delete(name);
     let pinned = new Map<string, string>();
     for (const [name, l] of lockedHere) pinned.set(name, l.version);
-    // The lock and the cache answer a build on their own whenever they can, so it needs no network.
-    const cached =
-      update !== undefined ? undefined : fromLock(url, roots, lockedHere);
+    const fixing =
+      locking.fixAdvisories !== undefined && locking.fixAdvisories!.size > 0;
+    // When a vendor directory is active, read every registry package from it and verify checksums
+    // against fish.lock instead of consulting the global cache or the network.
+    const vendorDir = this.vendorDir;
+    let cached: Chosen[] | undefined = undefined;
+    if (vendorDir !== undefined && update === undefined && !fixing) {
+      try {
+        cached = fromVendor(vendorDir!, roots, lockedHere);
+      } catch (e) {
+        throw blamed(first, e, undefined);
+      }
+    } else if (update === undefined && !fixing) {
+      cached = fromLock(url, roots, lockedHere, versionOverrides, skipRegistry);
+    }
     if (cached === undefined && this.offline)
       throw blamed(
         first,
@@ -306,7 +404,16 @@ class Resolver {
       try {
         // What the lock can't answer is asked of the index as it is now, not as it was last cloned.
         const opened = openIndex(url, true);
-        const picked = resolveVersions(opened, roots, pinned);
+        const picked = resolveVersions(
+          opened,
+          roots,
+          pinned,
+          versionOverrides.clone(),
+          skipRegistry.clone(),
+          locking.fixAdvisories !== undefined
+            ? locking.fixAdvisories!.clone()
+            : new Set<string>(),
+        );
         for (const name of [...picked.keys()]) {
           const e = picked.get(name)!;
           let deps = new Map<string, string>();
@@ -328,6 +435,11 @@ class Resolver {
     for (const entry of chosen) {
       const other = this.byName.get(entry.name);
       if (other !== undefined) {
+        if (
+          this.packages[other]!.registry !== undefined &&
+          this.packages[other]!.registry!.version === entry.text
+        )
+          continue;
         const shown = relative(rootDir, this.packages[other]!.dir);
         throw blamed(
           first,
@@ -340,6 +452,11 @@ class Resolver {
     }
     let made = new Map<string, usize>();
     for (const entry of chosen) {
+      const existing = this.byName.get(entry.name);
+      if (existing !== undefined) {
+        made.set(entry.name, existing);
+        continue;
+      }
       let dir = "";
       try {
         const known = entry.dir;
@@ -394,12 +511,15 @@ class Resolver {
           );
       }
       const actualUnsafe = entry.unsafe || hasUnsafeSource(dir);
+      const isOverridden = versionOverrides.has(entry.name);
+      if (isOverridden) this.usedOverrides.add(entry.name);
       const at = this.add({
         manifest,
         dir,
         deps: new Map<string, string>(),
         devDeps: new Map<string, string>(),
         registry: { url, version: entry.text, unsafe: actualUnsafe },
+        overridden: isOverridden ? true : undefined,
       });
       made.set(entry.name, at);
       this.byName.set(entry.name, at);
@@ -407,11 +527,31 @@ class Resolver {
     for (const at of made.values()) {
       const deps = [...this.packages[at]!.manifest.dependencies];
       for (const d of deps) {
-        const target = this.packages[made.get(d.name)!]!.dir;
-        this.packages[at]!.deps.set(d.name, target);
+        if (skipRegistry.has(d.name)) {
+          const ov = this.overrides.get(d.name)!;
+          this.usedOverrides.add(d.name);
+          const ovBlame: Blame = {
+            file: ov.file,
+            start: ov.dep.start,
+            end: ov.dep.end,
+          };
+          const found = this.resolvePathOrGit(
+            ov.dep,
+            ov.fromDir,
+            ovBlame,
+            [at],
+            this.packages[at]!.manifest.name,
+            true,
+          );
+          this.packages[at]!.deps.set(d.name, this.packages[found]!.dir);
+        } else {
+          const depIdx = made.get(d.name) ?? this.byName.get(d.name)!;
+          const target = this.packages[depIdx]!.dir;
+          this.packages[at]!.deps.set(d.name, target);
+        }
       }
     }
-    for (const w of this.wanted) {
+    for (const w of pending) {
       const target = this.packages[made.get(w.name)!]!.dir;
       if (w.dev) this.packages[w.pkg]!.devDeps.set(w.name, target);
       else this.packages[w.pkg]!.deps.set(w.name, target);
@@ -505,7 +645,22 @@ export function resolvePackages(
   dev = true,
 ): Package[] | undefined {
   const r = resolved(entry, locking, dev);
-  return r === undefined ? undefined : r.packages;
+  if (r === undefined) return undefined;
+  for (const w of r.warnings) console.error(w);
+  return r.packages;
+}
+
+// Resolves packages and returns any warnings (such as unused `[overrides]` entries) alongside them.
+/** @throws {CompileError | Error | IoError} */
+export function resolvePackagesWithWarnings(
+  entry: string,
+  locking: Ref<Locking>,
+  dev = true,
+): { packages: Package[]; warnings: string[] } | undefined {
+  const r = resolved(entry, locking, dev);
+  return r === undefined
+    ? undefined
+    : { packages: r.packages, warnings: r.warnings };
 }
 
 // What `fishc update` changes in `fish.lock`, a line for each package, as `lockChanges` writes them.
@@ -515,6 +670,28 @@ export function updateLock(entry: string, locking: Ref<Locking>): string[] {
   return r === undefined
     ? []
     : lockChanges(r.lock.file, r.lock.had, r.lock.text);
+}
+
+// The result of running `fishc update`'s resolution: the lock change lines, the resulting
+// version of each locked package, and the resolved package graph.
+export type LockUpdate = {
+  changes: string[];
+  versions: Map<string, string>;
+  packages: Package[];
+};
+
+/** @throws {CompileError | Error | IoError} */
+export function updateLockDetails(
+  entry: string,
+  locking: Ref<Locking>,
+): LockUpdate | undefined {
+  const r = resolved(entry, locking);
+  if (r === undefined) return undefined;
+  return {
+    changes: lockChanges(r.lock.file, r.lock.had, r.lock.text),
+    versions: shownVersions(r.lock.file, r.lock.text),
+    packages: r.packages,
+  };
 }
 
 // The C libraries a program links: `given`, as `--link` names them, then each package's `links`, in
@@ -539,7 +716,7 @@ function resolved(
   entry: string,
   locking: Ref<Locking>,
   dev = true,
-): { packages: Package[]; lock: Written } | undefined {
+): { packages: Package[]; lock: Written; warnings: string[] } | undefined {
   const file = findManifest(dirname(resolve(entry)));
   if (file === undefined) return undefined;
   let r = new Resolver();
@@ -547,6 +724,27 @@ function resolved(
   const manifest = loadManifest(file);
   const name = manifest.name;
   const dir = realpathSync(dirname(file));
+  // Every member of a workspace is resolved with the one being built, so they share one version of
+  // each registry package and one lock.
+  const ws = workspaceOf(dir);
+  r.lockDir = ws !== undefined ? ws.dir : dir;
+  // `[overrides]` applies only from the workspace root (when in a workspace) or the root package.
+  if (ws !== undefined) {
+    for (const o of ws.overrides)
+      r.overrides.set(o.name, {
+        dep: o.clone(),
+        fromDir: ws.dir,
+        file: ws.file,
+      });
+  } else if (manifest.overrides !== undefined) {
+    const rootFile = join(dir, MANIFEST);
+    for (const o of manifest.overrides!)
+      r.overrides.set(o.name, {
+        dep: o.clone(),
+        fromDir: dir,
+        file: rootFile,
+      });
+  }
   const root = r.add({
     manifest,
     dir,
@@ -554,10 +752,7 @@ function resolved(
     devDeps: new Map<string, string>(),
   });
   r.byName.set(name, root);
-  // Every member of a workspace is resolved with the one being built, so they share one version of
-  // each registry package and one lock.
-  const ws = workspaceOf(dir);
-  r.lockDir = ws !== undefined ? ws.dir : dir;
+  r.vendorDir = activeVendorDir(r.lockDir);
   let own = new Set<string>([dir]);
   if (ws !== undefined) for (const m of ws.members) own.add(m.dir);
   r.own = own.clone();
@@ -587,7 +782,17 @@ function resolved(
       r.visit(at, []);
     }
   }
-  if (r.wanted.length > 0) r.fromRegistry(locking);
+  while (r.wanted.length > 0) r.fromRegistry(locking);
+  let warnings: string[] = [];
+  let unusedNames: string[] = [];
+  for (const ovName of r.overrides.keys()) {
+    if (!r.usedOverrides.has(ovName)) unusedNames.push(ovName);
+  }
+  unusedNames.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const ovName of unusedNames)
+    warnings.push(
+      `warning: [overrides] entry '${ovName}' matched no package in the dependency graph`,
+    );
   const lockDir = r.lockDir;
   const all = r.take();
   const packages = reached(all.clone(), dev);
@@ -628,7 +833,7 @@ function resolved(
     );
   }
   const written = lock(locking, all, lockDir, own);
-  return { packages, lock: written };
+  return { packages, lock: written, warnings };
 }
 
 // The packages the first one reaches through its dependencies, and with `dev` its dev-dependencies,
@@ -671,7 +876,7 @@ export function sourceOf(p: Ref<Package>, rootDir: string): string {
   return git !== undefined
     ? `git+${git.url}#${git.commit}`
     : registry !== undefined
-      ? `registry+${registry.url}`
+      ? `registry+${sanitizeUrl(registry.url)}`
       : `path+${near !== "" ? near : "."}`;
 }
 
@@ -694,6 +899,7 @@ type LockEntry = {
   checksum: string | undefined;
   version: string | undefined;
   unsafe: boolean;
+  overridden: boolean;
 };
 
 // A lockfile's path, its text before a build, if it had one, and its text after.
@@ -769,6 +975,7 @@ function lock(
       checksum,
       version: registry !== undefined ? registry.version : undefined,
       unsafe: registry !== undefined && registry.unsafe,
+      overridden: p.overridden === true,
     });
   }
   entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -780,10 +987,12 @@ function lock(
     const version = e.version !== undefined ? `\nversion = "${e.version}"` : "";
     const sum = e.checksum !== undefined ? `\nchecksum = "${e.checksum}"` : "";
     lines.push(
-      `\n[[package]]\nname = "${e.name}"${version}\nsource = ${JSON.stringify(e.source)}${sum}${e.unsafe ? "\nunsafe = true" : ""}`,
+      `\n[[package]]\nname = "${e.name}"${version}\nsource = ${JSON.stringify(e.source)}${sum}${e.unsafe ? "\nunsafe = true" : ""}${e.overridden ? "\noverridden = true" : ""}`,
     );
   }
-  const text = lines.join("\n") + "\n";
+  const preserved = extraLockSections(had);
+  const text =
+    lines.join("\n") + (preserved !== "" ? `\n\n${preserved}` : "") + "\n";
   if (text === had || locking.dryRun === true) return { file, had, text };
   if (locking.locked)
     throw inManifest(
@@ -941,12 +1150,14 @@ function shownPackage(p: Ref<Package>, rootDir: string): string {
   const registry: Ref<
     { url: string; version: string; unsafe: boolean } | undefined
   > = p.registry;
-  if (registry !== undefined) return `${p.manifest.name} ${registry.version}`;
+  const mark = p.overridden === true ? " (overridden)" : "";
+  if (registry !== undefined)
+    return `${p.manifest.name} ${registry.version}${mark}`;
   const shown = `${p.manifest.name} ${p.manifest.version}`;
   if (git !== undefined)
-    return `${shown} (git ${git.url}#${git.commit.slice(0, 7)})`;
+    return `${shown} (git ${git.url}#${git.commit.slice(0, 7)})${mark}`;
   const near = relative(rootDir, p.dir);
-  return near === "" ? shown : `${shown} (path ${near})`;
+  return near === "" ? `${shown}${mark}` : `${shown} (path ${near})${mark}`;
 }
 
 // The lines of the tree from `top` down `g`'s edges, children sorted as shown. A package already
@@ -1022,7 +1233,7 @@ function lockedVersions(
     const version = stringAt(t, "version");
     const checksum = stringAt(t, "checksum");
     if (
-      stringAt(t, "source") === `registry+${url}` &&
+      stringAt(t, "source") === `registry+${sanitizeUrl(url)}` &&
       version !== undefined &&
       checksum !== undefined
     )
@@ -1077,13 +1288,18 @@ function fromLock(
   pinned: Ref<
     Map<string, { version: string; checksum: string; unsafe: boolean }>
   >,
+  versionOverrides: Ref<Map<string, string>>,
+  skipRegistry: Ref<Set<string>>,
 ): Chosen[] | undefined {
   let chosen = new Map<string, string>();
   let queue: { name: string; ranges: string[] }[] = [];
-  for (const [name, rs] of roots)
-    queue.push({ name, ranges: rs.map((r) => r.range) });
+  for (const [name, rs] of roots) {
+    if (!skipRegistry.has(name))
+      queue.push({ name, ranges: rs.map((r) => r.range) });
+  }
   while (queue.length > 0) {
     const { name, ranges } = queue.pop()!;
+    if (skipRegistry.has(name)) continue;
     const held = pinned.get(name);
     if (held === undefined) return undefined;
     if (
@@ -1094,14 +1310,20 @@ function fromLock(
       return undefined;
     const version = parseVersion(held.version);
     if (version === undefined) return undefined;
-    for (const r of ranges)
-      if (!satisfies(version, parseRange(r)!)) return undefined;
+    const overriddenRange = versionOverrides.get(name);
+    if (overriddenRange !== undefined) {
+      if (!satisfies(version, parseRange(overriddenRange)!)) return undefined;
+    } else {
+      for (const r of ranges)
+        if (!satisfies(version, parseRange(r)!)) return undefined;
+    }
     if (chosen.has(name)) continue;
     const dir = cachedCopy(url, name, held.version, held.checksum);
     if (dir === undefined) return undefined;
     chosen.set(name, dir);
     const listed = loadManifest(join(dir, MANIFEST)).dependencies;
     for (const d of listed) {
+      if (skipRegistry.has(d.name)) continue;
       if (!("version" in d)) return undefined;
       queue.push({ name: d.name, ranges: [d.version] });
     }
@@ -1280,42 +1502,31 @@ function download(url: string, indexUrl: string): Uint8Array {
     (isLoopbackHttp(indexUrl) || isLocalRegistry(indexUrl));
   if (url.startsWith("http://") && !allowHttp)
     throw new Error(
-      `its archive's URL ${url} must use https (http is only allowed for loopback registries)`,
+      `its archive's URL ${sanitizeUrl(url)} must use https (http is only allowed for loopback registries)`,
     );
-  const proto = allowHttp ? "=https,http" : "=https";
   if (which("curl") === null)
     throw new Error(
       "downloading needs the curl command, which isn't on PATH; install curl",
     );
-  // `-q` first keeps the user's ~/.curlrc out of it, and a time limit keeps a stalled server from
-  // holding the build forever.
-  const got = spawnSync("curl", [
-    "-q",
-    "--fail",
-    "--silent",
-    "--show-error",
-    "--location",
-    "--proto",
-    proto,
-    "--proto-redir",
-    proto,
-    "--max-filesize",
-    String(MAX_DOWNLOAD),
-    "--max-time",
-    "600",
-    "--",
-    url,
-  ]);
-  if (got.status !== 0) {
-    const said = new TextDecoder()
-      .decode(got.stderr)
-      .trim()
-      .replace(/^curl: \(\d+\) /, "");
+  const token = resolveRegistryToken(url, indexUrl);
+  const res = fetchWithAuth(url, {
+    allowHttp,
+    maxSize: MAX_DOWNLOAD,
+    maxTime: 600,
+    maxRedirects: 10,
+    registryUrl: indexUrl,
+    token,
+  });
+  if (res.error !== "" || res.status < 200 || res.status >= 300) {
+    const detail = res.error !== "" ? res.error : `it answered ${res.status}`;
     throw new Error(
-      `can't download ${url}: ${said !== "" ? said : "curl failed"}`,
+      redactSecret(
+        `can't download ${sanitizeUrl(url)}: ${detail}`,
+        token,
+      ),
     );
   }
-  return got.stdout;
+  return res.body;
 }
 
 // A package is depended on by the name its own manifest gives it, however it was reached.
@@ -1375,57 +1586,124 @@ function isOne(v: Ref<TomlValue>): boolean {
   return typeof v === "number" && v === 1;
 }
 
-// A fetched package's files, by their paths inside it. A `local` package, one being worked on, is
-// read without its hidden entries, its build output and its node_modules, and without the packages
-// nested in it.
-/** @throws {IoError} */
-function filesUnder(dir: string, at: string, local = false): string[] {
-  let out: string[] = [];
-  for (const name of readdirSync(join(dir, at))) {
-    const path = at !== "" ? `${at}/${name}` : name;
-    // A link is hashed as where it points, so adding or changing one changes the sum.
-    const isDir = lstatSync(join(dir, path)).isDirectory();
-    if (
-      local &&
-      (name.startsWith(".") ||
-        (isDir &&
-          (name === "target" ||
-            name === "node_modules" ||
-            existsSync(join(dir, path, MANIFEST)))))
-    )
-      continue;
-    if (isDir) out = out.concat(filesUnder(dir, path, local));
-    else out.push(path);
+// Preserves any `[[npm]]`, `[[rust]]`, or `[[crate]]` sections already in `fish.lock` when
+// rewriting the `[[package]]` entries.
+function extraLockSections(had: string | undefined): string {
+  if (had === undefined || had === "") return "";
+  let kept: string[] = [];
+  let inExtra = false;
+  for (const line of had.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("[[")) {
+      inExtra =
+        trimmed === "[[npm]]" ||
+        trimmed === "[[rust]]" ||
+        trimmed === "[[crate]]";
+    } else if (trimmed.startsWith("[")) {
+      inExtra = false;
+    }
+    if (inExtra) kept.push(line);
+  }
+  return kept.join("\n").trim();
+}
+
+// Resolves registry packages strictly from an active vendor directory, verifying each package's
+// checksum against `fish.lock` without touching the global cache or the network.
+/** @throws {CompileError | Error | IoError} */
+function fromVendor(
+  vendorDir: string,
+  roots: Ref<Map<string, Request[]>>,
+  pinned: Ref<
+    Map<string, { version: string; checksum: string; unsafe: boolean }>
+  >,
+): Chosen[] {
+  let chosen = new Map<string, string>();
+  let queue: { name: string; ranges: string[] }[] = [];
+  for (const [name, rs] of roots)
+    queue.push({ name, ranges: rs.map((r) => r.range) });
+  while (queue.length > 0) {
+    const { name, ranges } = queue.pop()!;
+    const held = pinned.get(name);
+    if (held === undefined)
+      throw new Error(
+        `registry package '${name}' is not recorded in ${LOCKFILE}; run 'fishc build' and 'fishc vendor'`,
+      );
+    const version = parseVersion(held.version);
+    if (version === undefined)
+      throw new Error(
+        `'${name}' has invalid locked version '${held.version}' in ${LOCKFILE}`,
+      );
+    for (const r of ranges)
+      if (!satisfies(version, parseRange(r)!))
+        throw new Error(
+          `locked version '${held.version}' of '${name}' in ${LOCKFILE} does not satisfy '${r}'`,
+        );
+    if (chosen.has(name)) continue;
+    const dir = vendoredFishDir(vendorDir, name, held.version, held.checksum);
+    chosen.set(name, dir);
+    const listed = loadManifest(join(dir, MANIFEST)).dependencies;
+    for (const d of listed) {
+      if (!("version" in d))
+        throw new Error(
+          `vendored registry package '${name}' depends on '${d.name}' by path or git`,
+        );
+      queue.push({ name: d.name, ranges: [d.version] });
+    }
+  }
+  let out: Chosen[] = [];
+  for (const [name, dir] of chosen) {
+    const held = pinned.get(name)!;
+    out.push({ name, text: held.version, unsafe: held.unsafe, dir });
   }
   return out;
 }
 
-// The sha256 of every file of a fetched package, by sorted relative path: it is a copy nothing
-// should change, so any change to anything a build could read from it changes the sum. A `local`
-// package's is of its files as `filesUnder` reads them.
-/** @throws {IoError} */
-export function checksumOf(dir: string, local = false): string {
-  let hash = createHash("sha256");
-  let paths = filesUnder(dir, "", local);
-  paths.sort();
-  for (const path of paths) {
-    const at = join(dir, path);
-    const link = linkTarget(at);
-    hash
-      .update(path)
-      .update("\0")
-      .update(link === undefined ? readFileSync(at) : `-> ${link}`)
-      .update("\0");
-  }
-  return hash.digest("hex");
-}
-
-// Where a symbolic link at `at` points, or undefined when it isn't one.
-function linkTarget(at: string): string | undefined {
+// Resolves a git dependency from an active vendor directory using the commit and checksum in `fish.lock`.
+/** @throws {CompileError | IoError} */
+function fromVendoredGit(
+  rootDir: string,
+  vendorDir: string,
+  dep: Ref<Extract<Dependency, { git: string }>>,
+  blame: Ref<Blame>,
+): [string, { url: string; commit: string }] {
+  const file = join(rootDir, LOCKFILE);
+  if (!existsSync(file))
+    throw failure(
+      blame,
+      `there is no ${LOCKFILE} in '${rootDir}' to verify vendored git dependency '${dep.name}'`,
+    );
+  const entries = locked(file, readFileSync(file, "utf8"));
+  const entry = entries.get(dep.name);
+  if (entry === undefined)
+    throw failure(
+      blame,
+      `git dependency '${dep.name}' is not recorded in ${LOCKFILE}; run 'fishc build' and 'fishc vendor'`,
+    );
+  const source = stringAt(entry, "source") ?? "";
+  const checksum = stringAt(entry, "checksum");
+  const prefix = `git+${dep.git}#`;
+  if (!source.startsWith(prefix))
+    throw failure(
+      blame,
+      `git dependency '${dep.name}' in ${LOCKFILE} has source '${source}', which does not match '${dep.git}'`,
+    );
+  const commit = source.slice(prefix.length as i64);
+  if (!commit.startsWith(dep.rev))
+    throw failure(
+      blame,
+      `git dependency '${dep.name}' in ${LOCKFILE} is pinned to '${commit}', which does not match rev '${dep.rev}'`,
+    );
+  if (checksum === undefined)
+    throw failure(
+      blame,
+      `git dependency '${dep.name}' in ${LOCKFILE} has no checksum`,
+    );
   try {
-    return readlinkSync(at);
-  } catch (_e) {
-    return undefined;
+    const dir = vendoredFishDir(vendorDir, dep.name, undefined, checksum);
+    return [dir, { url: dep.git, commit }];
+  } catch (e) {
+    if (e instanceof Error) throw failure(blame, e.message);
+    throw e;
   }
 }
 

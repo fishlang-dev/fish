@@ -47,6 +47,7 @@ export type Workspace = {
   members: Member[];
   typescript: TsMember[];
   dependencies: Dependency[];
+  overrides: Dependency[];
 };
 
 const PACKAGE_JSON = "package.json";
@@ -81,7 +82,9 @@ export function readWorkspace(file: string, given?: string): Workspace {
           name === "workspace" ||
           name === "registry" ||
           name === "workspace.dependencies" ||
-          name.startsWith("workspace.dependencies.")
+          name.startsWith("workspace.dependencies.") ||
+          name === "overrides" ||
+          name.startsWith("overrides.")
         )
           continue;
         const start = Array.isArray(found) ? found[0]!.start : found.start;
@@ -173,12 +176,23 @@ export function readWorkspace(file: string, given?: string): Workspace {
           d.end,
         );
     }
+    let overrides: Dependency[] = dependenciesIn(tables, "overrides");
+    for (const o of overrides) {
+      if ("workspace" in o)
+        throw new CompileError(
+          "E0905",
+          `an [overrides] entry for '${o.name}' gives a version, path, or git source, not workspace = true`,
+          o.start,
+          o.end,
+        );
+    }
     return {
       dir: root,
       file: join(root, MANIFEST),
       members,
       typescript,
       dependencies,
+      overrides,
     };
   } catch (e) {
     if (e instanceof CompileError) throw inManifest(e, file, src);

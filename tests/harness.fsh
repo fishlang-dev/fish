@@ -122,10 +122,44 @@ async function watchdog(pid: i64, ms: i64, w: shared<Watch>): Promise<void> {
   } catch (_e) {}
 }
 
+const ETXTBSY_ATTEMPTS: i64 = 10;
+const ETXTBSY_BASE_DELAY_MS: i64 = 5;
+
+// Whether an IoError reports Linux's transient ETXTBSY ("Text file busy") on spawn.
+export function isTextFileBusy(message: string, code: string): boolean {
+  if (code === "ETXTBSY" || code === "E26") return true;
+  return (
+    message.includes("ETXTBSY") ||
+    message.includes("Text file busy") ||
+    message.includes("text file is busy") ||
+    message.includes("E26:")
+  );
+}
+
+// Retries a throwing operation with bounded linear backoff when it fails with ETXTBSY,
+// rethrowing any other IoError immediately.
+export async function retryBusy<T>(attempts: i64, baseDelayMs: i64, op: () => T throws IoError): Promise<T> throws IoError {
+  const limit = attempts < 1 ? 1 : attempts;
+  let attempt: i64 = 0;
+  while (true) {
+    try {
+      return op();
+    } catch (e) {
+      attempt++;
+      if (attempt >= limit || !isTextFileBusy(e.message, e.code)) throw e;
+      if (baseDelayMs > 0) await Bun.sleep(baseDelayMs * attempt);
+    }
+  }
+}
+
 // Runs a command to its end, killing it after `ms`, giving its exit code, signal, output and
 // whether it timed out.
 export async function ran(cmd: string[], cwd: string, env: { [name: string]: string }, stdin: u8[] | null, ms: i64): Promise<Outcome> throws IoError {
-  const child = stdin === null ? Bun.spawn(cmd, { cwd, env, stdout: "pipe", stderr: "pipe" }) : Bun.spawn(cmd, { cwd, env, stdin: stdin!, stdout: "pipe", stderr: "pipe" });
+  const child = await retryBusy(ETXTBSY_ATTEMPTS, ETXTBSY_BASE_DELAY_MS, () =>
+    stdin === null
+      ? Bun.spawn(cmd.clone(), { cwd: cwd.clone(), env: env.clone(), stdout: "pipe", stderr: "pipe" })
+      : Bun.spawn(cmd.clone(), { cwd: cwd.clone(), env: env.clone(), stdin: stdin!.clone(), stdout: "pipe", stderr: "pipe" }),
+  );
   const w = shared<Watch>({ done: new Atomic(false), timedOut: new Atomic(false) });
   spawn(watchdog(child.pid, ms, w.clone()));
   const code = await child.exited;

@@ -26,8 +26,8 @@ export function helperCall(
   return call;
 }
 
-// `parseCsv<Row>(text)`: a call of std's `__parseCsv` with a spec per field of Row, the column of
-// the field's name, and a builder reading each cell as Row types it.
+// `parseCsv<Row>(text, options?)`: a call of std's `__parseCsv` with a spec per field of Row, the
+// column of the field's name, and a builder reading each cell as Row types it.
 /** @throws {CompileError} */
 export function parseCsvCall(
   ids: Mut<Ids>,
@@ -35,7 +35,10 @@ export function parseCsvCall(
   members: Ref<TypeMember[]>,
   parseCsv: string,
 ): Expr {
-  if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+  if (
+    (e.args.length !== 1 && e.args.length !== 2) ||
+    e.args.some((a) => a.kind === "spread")
+  )
     throw catalogued("E0504", "csv.oneText", [], e.start, e.end);
   let specs: string[] = [];
   let reads: string[] = [];
@@ -58,18 +61,22 @@ export function parseCsvCall(
     if (builder.kind === "arrow")
       builder.returnType = cloneTypeNode(e.typeArgs[0]!);
     call.args.push(builder);
+    if (e.args.length === 2) call.args.push(cloneExpr(e.args[1]!));
   }
   return call;
 }
 
-// `toCsv(rows)` of records, string arrays: std's `formatRecords`.
+// `toCsv(rows, options?)` of records, string arrays: std's `formatRecords`.
 /** @throws {CompileError} */
 export function recordsCall(ids: Mut<Ids>, e: Ref<Call>, toCsv: string): Expr {
-  return helperCall(ids, e, "formatRecords(0)", toCsv, "formatRecords", 0);
+  let call = helperCall(ids, e, "formatRecords(0)", toCsv, "formatRecords", 0);
+  if (call.kind === "call" && e.args.length === 2)
+    call.args.push(cloneExpr(e.args[1]!));
+  return call;
 }
 
-// `toCsv(rows)` of objects or instances: a call of std's `__toCsv` with the fields' names as the
-// header and a builder giving each row's cells, an empty value as an empty cell.
+// `toCsv(rows, options?)` of objects or instances: a call of std's `__toCsv` with the fields' names
+// as the header and a builder giving each row's cells, an empty value as an empty cell.
 /** @throws {CompileError} */
 export function objectsCall(
   ids: Mut<Ids>,
@@ -92,7 +99,7 @@ export function objectsCall(
         : `String(${read})`,
     );
   }
-  return helperCall(
+  let call = helperCall(
     ids,
     e,
     `__toCsv([${names.join(", ")}], 0, (r) => [${cells.join(", ")}])`,
@@ -100,4 +107,7 @@ export function objectsCall(
     "__toCsv",
     1,
   );
+  if (call.kind === "call" && e.args.length === 2)
+    call.args.push(cloneExpr(e.args[1]!));
+  return call;
 }

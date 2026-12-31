@@ -1,5 +1,6 @@
-// 'timezone' is the clock the expression reads: UTC unless it is "local", the host's.
-type ScheduleOptions = { timezone?: "utc" | "local"; signal?: AbortSignal };
+// 'timezone' is the clock the expression reads: UTC when omitted or "utc"/"UTC", "local" for the
+// host's local time, or any IANA time zone name such as "Africa/Lagos".
+type ScheduleOptions = { timezone?: string; signal?: AbortSignal };
 
 // What a cron expression selects, each field indexed by value: minutes, hours, days of the month,
 // months from 1 and weekdays from Sunday. The flags are whether the day-of-month and weekday
@@ -26,14 +27,14 @@ async function schedule(
   let options: ScheduleOptions = {};
   if (given !== null) options = given;
   const cron = __cronParse(expression);
-  const local = options.timezone === "local";
+  const zone = __cronCheckZone(options.timezone);
   const signal = options.signal;
   const stop = signal ?? shutdownSignal();
   // The time last run, so a sleep that wakes a little early can't run the same minute twice.
   let last: i64 = 0;
   while (!stop.aborted) {
     const now = Date.now();
-    const next = __cronNext(cron, now > last ? now : last, local);
+    const next = __cronNextChecked(cron, now > last ? now : last, zone);
     try {
       await sleep(next - now, stop.clone());
     } catch (e) {
@@ -44,32 +45,86 @@ async function schedule(
   }
 }
 
+// Validates a schedule's timezone option, returning "utc", "local", or the verified IANA name.
+function __cronCheckZone(timezone: string | undefined): string throws TypeError {
+  if (timezone === undefined || __dateIsUtc(timezone)) return "utc";
+  if (timezone === "local") return "local";
+  if (__dateZoneOffsetMaybe(timezone, 0) === undefined)
+    throw new TypeError(
+      'unknown timezone "' +
+        timezone +
+        '": expected "utc", "local", or an IANA time zone name',
+    );
+  return timezone;
+}
+
 // The first minute after 'after', in milliseconds since the epoch, that the expression selects,
 // read in UTC or in the host's local time.
 function __cronNext(cron: Ref<__Cron>, after: i64, local: boolean): i64 {
-  if (!local) return __cronWall(cron, after);
-  const before = __cronOffset(after);
-  const wall = __cronWall(cron, after + before);
-  const at = wall - before;
-  const then = __cronOffset(at);
-  if (then === before) return at;
-  // The clocks changed on the way. A time that still reads as 'wall' under the new offset is the
-  // one, so a repeated hour runs once; one the change skipped runs at the change, as cron runs it.
-  const shifted = wall - then;
-  if (shifted > after && __cronOffset(shifted) === then) return shifted;
-  let lo = after / 1000;
-  let hi = at / 1000;
-  while (hi - lo > 1) {
-    const mid = lo + (hi - lo) / 2;
-    if (__cronOffset(mid * 1000) === before) lo = mid;
-    else hi = mid;
-  }
-  return hi * 1000;
+  return __cronNextChecked(cron, after, local ? "local" : "utc");
 }
 
-// The host's local time minus UTC at a time, both in milliseconds.
-function __cronOffset(ms: i64): i64 {
-  return 1000 * unsafe { fsh_rt_utc_offset(ms / 1000) };
+// The first minute after 'after', in milliseconds since the epoch, that the expression selects,
+// read in UTC, the host's local time ("local"), or a named IANA time zone.
+function __cronNextIn(
+  cron: Ref<__Cron>,
+  after: i64,
+  timezone: string | undefined,
+): i64 throws TypeError {
+  const zone = __cronCheckZone(timezone);
+  return __cronNextChecked(cron, after, zone);
+}
+
+// The first minute after 'after' that 'cron' selects in a validated timezone.
+function __cronNextChecked(cron: Ref<__Cron>, after: i64, zone: string): i64 {
+  if (zone === "utc") return __cronWall(cron, after);
+  let cursor = after + __cronZoneOffset(zone, after);
+  while (true) {
+    const wall = __cronWall(cron, cursor);
+    const at = __cronResolveWall(wall, zone);
+    if (at > after) return at;
+    cursor = wall;
+  }
+}
+
+// Resolves a wall-clock minute (represented as UTC ms of that civil date and time) to its
+// canonical UTC instant in 'zone':
+// - Normal minute: its unique UTC instant.
+// - Repeated minute (DST fall-back): its first occurrence, so the job runs once, never twice.
+// - Skipped minute (DST spring-forward): the transition instant (or next valid minute after it),
+//   so the job runs once at the next valid minute after the gap.
+function __cronResolveWall(wall: i64, zone: string): i64 {
+  const o0 = __cronZoneOffset(zone, wall);
+  const t0 = wall - o0;
+  const halfDay: i64 = 43200000;
+  const oBefore = __cronZoneOffset(zone, t0 - halfDay);
+  const oAfter = __cronZoneOffset(zone, t0 + halfDay);
+  if (oBefore === oAfter) return wall - oBefore;
+  const tBefore = wall - oBefore;
+  const tAfter = wall - oAfter;
+  const validBefore = __cronZoneOffset(zone, tBefore) === oBefore;
+  const validAfter = __cronZoneOffset(zone, tAfter) === oAfter;
+  if (validBefore && validAfter) return tBefore < tAfter ? tBefore : tAfter;
+  if (validBefore) return tBefore;
+  if (validAfter) return tAfter;
+  let lo = (tAfter < tBefore ? tAfter : tBefore) / 1000;
+  let hi = (tAfter < tBefore ? tBefore : tAfter) / 1000;
+  const startOffset = __cronZoneOffset(zone, lo * 1000);
+  while (hi - lo > 1) {
+    const mid = lo + (hi - lo) / 2;
+    if (__cronZoneOffset(zone, mid * 1000) === startOffset) lo = mid;
+    else hi = mid;
+  }
+  const trans = hi * 1000;
+  const rem = ((trans % 60000) + 60000) % 60000;
+  return rem === 0 ? trans : trans + (60000 - rem);
+}
+
+// The timezone's offset from UTC at 'ms', both in milliseconds.
+function __cronZoneOffset(zone: string, ms: i64): i64 {
+  if (zone === "utc") return 0;
+  if (zone === "local") return 1000 * unsafe { fsh_rt_utc_offset(ms / 1000) };
+  return __dateZoneOffset(zone, ms);
 }
 
 // The first minute after 'after' that the expression selects, both read as UTC.

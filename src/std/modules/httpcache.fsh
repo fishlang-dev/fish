@@ -85,9 +85,20 @@ function varyValues(req: Ref<Request>, names: Ref<string[]>): string[] {
   return values;
 }
 
+// Whether a response carries a CSP nonce in Content-Security-Policy or
+// Content-Security-Policy-Report-Only. Such a response is single-request and must never be cached.
+function hasCspNonce(res: Ref<Response>): boolean {
+  const csp = res.headers.get("content-security-policy");
+  if (csp !== null && csp.toLowerCase().includes("'nonce-")) return true;
+  const ro = res.headers.get("content-security-policy-report-only");
+  if (ro !== null && ro.toLowerCase().includes("'nonce-")) return true;
+  return false;
+}
+
 // The response as stored, or null when a shared cache mustn't keep it: not a whole 2xx body, one
-// setting a cookie, marked private, no-store or no-cache, varying on * or on who is asking, or
-// with no freshness and no stale window. A shared cache reads s-maxage before max-age.
+// setting a cookie, carrying a CSP nonce, marked private, no-store or no-cache, varying on * or on
+// who is asking, or with no freshness and no stale window. A shared cache reads s-maxage before
+// max-age.
 function storable(
   req: Ref<Request>,
   res: Ref<Response>,
@@ -106,6 +117,7 @@ function storable(
     res.cookies.toSetCookieHeaders().length > 0
   )
     return null;
+  if (req.__cspNonce() !== null || hasCspNonce(res)) return null;
   const cc = directives(res.headers.get("cache-control"));
   if (cc.has("private") || cc.has("no-store") || cc.has("no-cache"))
     return null;
@@ -268,7 +280,8 @@ export function cache(
     const method = req.method.clone();
     if (
       (method !== "GET" && method !== "HEAD") ||
-      req.headers.get("authorization") !== null
+      req.headers.get("authorization") !== null ||
+      req.__cspNonce() !== null
     )
       return await next(req);
     const asked = directives(req.headers.get("cache-control"));

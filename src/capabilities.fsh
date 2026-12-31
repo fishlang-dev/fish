@@ -68,17 +68,17 @@ type Row = [Capability[], string];
 const MODULES: Row[] = [
   [
     ["fs"],
-    "fs fs/promises bun:sqlite tar zip sim kv mmap migrations cassette test",
+    "fs fs/promises bun:sqlite tar zip sim kv mmap migrations cassette test flags",
   ],
-  [["fs", "net"], "site sqlite"],
+  [["fs", "net"], "site sqlite smtp"],
   [["spawn"], "child_process services worker"],
   [
     ["net"],
-    "tls dgram express dns dns/promises jsonrpc mcp llm oauth postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql smtp sentry proxy systemd",
+    "tls dgram express dns dns/promises jsonrpc mcp llm oauth postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql sentry proxy systemd",
   ],
   [
     [],
-    "mcu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag events problem zod decimal random math encoding text ulid secret date csv toml ffi email peg xml markdown sanitize session csrf security async_hooks perf_hooks diagnostics_channel auth db admin jobs comptime log metrics pprof health collections webauthn search intl testclient load image wasm interp inspect compiler stdin readline punycode querystring string_decoder url",
+    "mcu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag events problem zod decimal random math encoding text diff ulid secret date csv toml yaml ffi email peg xml markdown sanitize session csrf security async_hooks perf_hooks diagnostics_channel auth db admin jobs comptime log metrics pprof health collections webauthn search intl testclient load image qr wasm interp inspect compiler stdin readline punycode querystring string_decoder url",
   ],
 ];
 
@@ -155,7 +155,8 @@ const MEMBERS = new Map<string, Row[]>([
   [
     "webhook",
     [
-      [["net"], "WebhookSender"],
+      [["net"], "WebhookSender PostgresWebhookStore"],
+      [["fs"], "SqliteWebhookStore"],
       [[], "verifyWebhook webhook"],
     ],
   ],
@@ -180,7 +181,7 @@ const MEMBERS = new Map<string, Row[]>([
       ],
       [
         [],
-        "METHODS STATUS_CODES validateHeaderName validateHeaderValue IncomingMessage",
+        "METHODS STATUS_CODES validateHeaderName validateHeaderValue IncomingMessage __httpCreateState __httpBuildResponse",
       ],
     ],
   ],

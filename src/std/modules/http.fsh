@@ -3,8 +3,8 @@ import { shutdown } from "std:process";
 // Node's http server and client, on serve and fetch: createServer's listener is called with each
 // request and its response, and request/get send over fetch giving an IncomingMessage whose body
 // is read with for await.
-// ponytail: writes are buffered until end(), so a response or request body can't stream; a
-// streamed body fed by write() if a ported program needs it.
+// ponytail: client request writes are buffered until end(); server responses stream on write() or
+// flushHeaders().
 
 // Sorted standard HTTP method names, matching Node's http.METHODS.
 export const METHODS: string[] = [
@@ -271,19 +271,226 @@ export type RequestOptions = {
 };
 export type ResponseCallback = (res: IncomingMessage) => void;
 
+const __HTTP_HIGH_WATER_MARK: i64 = 16384;
+
 type __httpReply = {
   status: i64;
+  statusMessage: string;
   names: string[];
   values: string[][];
   body: u8[];
+  chunks: u8[][];
+  bufferedBytes: i64;
+  highWaterMark: i64;
+  needDrain: boolean;
+  headersSent: boolean;
+  streamed: boolean;
   ended: boolean;
+  aborted: boolean;
+  drainWaiters: Channel<boolean>[];
+  drainListeners: (() => void)[];
+  onceDrainListeners: (() => void)[];
+  closeListeners: (() => void)[];
+  onceCloseListeners: (() => void)[];
 };
-type __httpState = shared<{ reply: Lock<__httpReply>; done: Channel<boolean> }>;
+type __httpState = shared<{
+  reply: Lock<__httpReply>;
+  committed: Channel<boolean>;
+  wake: Channel<boolean>;
+}>;
 type __httpLive = shared<{
   stopper: AbortController;
   port: Atomic<i64>;
   host: Lock<string[]>;
 }>;
+
+function __httpHeadersSentError(action: string): IoError {
+  let e = new IoError(
+    "Cannot " + action + " headers after they are sent to the client",
+  );
+  e.code = "ERR_HTTP_HEADERS_SENT";
+  return e;
+}
+
+export function __httpCreateState(): __httpState {
+  return shared({
+    reply: new Lock<__httpReply>({
+      status: 200,
+      statusMessage: "",
+      names: [],
+      values: [],
+      body: [],
+      chunks: [],
+      bufferedBytes: 0,
+      highWaterMark: __HTTP_HIGH_WATER_MARK,
+      needDrain: false,
+      headersSent: false,
+      streamed: false,
+      ended: false,
+      aborted: false,
+      drainWaiters: [],
+      drainListeners: [],
+      onceDrainListeners: [],
+      closeListeners: [],
+      onceCloseListeners: [],
+    }),
+    committed: new Channel<boolean>(1),
+    wake: new Channel<boolean>(1),
+  });
+}
+
+class __HttpStreamGuard {
+  #state: __httpState;
+
+  constructor(state: __httpState) {
+    this.#state = state;
+  }
+
+  [Symbol.dispose](this: Mut<this>) {
+    const cleanup = this.#state.reply.update((r): {
+      waiters: Channel<boolean>[];
+      closeCbs: (() => void)[];
+    } => {
+      if (!r.ended) r.aborted = true;
+      r.chunks = [];
+      r.bufferedBytes = 0;
+      r.needDrain = false;
+      let waiters: Channel<boolean>[] = [];
+      for (let i: usize = 0; i < r.drainWaiters.length; i++) {
+        waiters.push(r.drainWaiters[i].clone());
+      }
+      r.drainWaiters = [];
+      r.drainListeners = [];
+      r.onceDrainListeners = [];
+      let closeCbs: (() => void)[] = [];
+      for (let i: usize = 0; i < r.closeListeners.length; i++) {
+        closeCbs.push(r.closeListeners[i].clone());
+      }
+      for (let i: usize = 0; i < r.onceCloseListeners.length; i++) {
+        closeCbs.push(r.onceCloseListeners[i].clone());
+      }
+      r.closeListeners = [];
+      r.onceCloseListeners = [];
+      return { waiters: waiters, closeCbs: closeCbs };
+    });
+    for (const w of cleanup.waiters) {
+      w.trySend(false);
+      w.close();
+    }
+    for (const cb of cleanup.closeCbs) {
+      cb();
+    }
+  }
+}
+
+async function* __httpBodyStream(state: __httpState): AsyncGenerator<u8[]> {
+  using _guard = new __HttpStreamGuard(state.clone());
+  while (true) {
+    const step = state.reply.update((r): {
+      hasChunk: boolean;
+      chunk: u8[];
+      done: boolean;
+    } => {
+      if (r.chunks.length > 0) {
+        const next = r.chunks.shift()!;
+        return { hasChunk: true, chunk: next, done: false };
+      }
+      const emptyChunk: u8[] = [];
+      return {
+        hasChunk: false,
+        chunk: emptyChunk,
+        done: r.ended || r.aborted,
+      };
+    });
+    if (step.hasChunk) {
+      const sentLen = step.chunk.length as i64;
+      yield step.chunk;
+      const drained = state.reply.update((r): {
+        waiters: Channel<boolean>[];
+        listeners: (() => void)[];
+      } => {
+        if (r.bufferedBytes >= sentLen) r.bufferedBytes -= sentLen;
+        else r.bufferedBytes = 0;
+        if (r.bufferedBytes < r.highWaterMark) {
+          const fireDrain = r.needDrain;
+          r.needDrain = false;
+          let waiters: Channel<boolean>[] = [];
+          for (let i: usize = 0; i < r.drainWaiters.length; i++) {
+            waiters.push(r.drainWaiters[i].clone());
+          }
+          r.drainWaiters = [];
+          let listeners: (() => void)[] = [];
+          if (fireDrain) {
+            for (let i: usize = 0; i < r.drainListeners.length; i++) {
+              listeners.push(r.drainListeners[i].clone());
+            }
+            for (let i: usize = 0; i < r.onceDrainListeners.length; i++) {
+              listeners.push(r.onceDrainListeners[i].clone());
+            }
+            r.onceDrainListeners = [];
+          }
+          return { waiters: waiters, listeners: listeners };
+        }
+        const emptyWaiters: Channel<boolean>[] = [];
+        const emptyListeners: (() => void)[] = [];
+        return {
+          waiters: emptyWaiters,
+          listeners: emptyListeners,
+        };
+      });
+      for (const w of drained.waiters) {
+        w.trySend(true);
+        w.close();
+      }
+      for (const cb of drained.listeners) {
+        cb();
+      }
+      continue;
+    }
+    if (step.done) break;
+    const _woke = await state.wake.receive();
+  }
+}
+
+export function __httpBuildResponse(state: __httpState): Response {
+  const snap = state.reply.update((r): {
+    status: i64;
+    statusMessage: string;
+    names: string[];
+    values: string[][];
+    streamed: boolean;
+    body: u8[];
+  } => {
+    const emptyBody: u8[] = [];
+    const body = r.streamed ? emptyBody : r.body.clone();
+    if (!r.streamed) {
+      r.body = [];
+    }
+    return {
+      status: r.status,
+      statusMessage: r.statusMessage.clone(),
+      names: r.names.clone(),
+      values: r.values.clone(),
+      streamed: r.streamed,
+      body: body,
+    };
+  });
+  let out = new Headers();
+  for (let i: usize = 0; i < snap.names.length; i++) {
+    for (const v of snap.values[i]) {
+      out.append(snap.names[i].clone(), v.clone());
+    }
+  }
+  const init: ResponseInit = {
+    status: snap.status,
+    statusText: snap.statusMessage,
+    headers: out,
+  };
+  if (snap.streamed) {
+    return new Response(ReadableStream.from(__httpBodyStream(state)), init);
+  }
+  return new Response(snap.body, init);
+}
 
 // A response's state is shared behind a lock, so its methods borrow it read-only and a task the
 // listener starts can hold a copy and end it later.
@@ -294,55 +501,282 @@ export class ServerResponse {
     this.#state = state;
   }
 
+  get headersSent(): boolean {
+    return this.#state.reply.update((r): boolean => r.headersSent);
+  }
+
+  get statusCode(): i64 {
+    return this.#state.reply.update((r): i64 => r.status);
+  }
+
+  set statusCode(code: i64) {
+    this.#state.reply.update((r) => {
+      if (!r.headersSent) r.status = code;
+    });
+  }
+
+  get statusMessage(): string {
+    return this.#state.reply.update((r): string => r.statusMessage.clone());
+  }
+
+  set statusMessage(msg: string) {
+    this.#state.reply.update((r) => {
+      if (!r.headersSent) r.statusMessage = msg.clone();
+    });
+  }
+
+  get writableEnded(): boolean {
+    return this.#state.reply.update((r): boolean => r.ended);
+  }
+
+  get writableLength(): i64 {
+    return this.#state.reply.update((r): i64 => r.bufferedBytes);
+  }
+
+  get writableHighWaterMark(): i64 {
+    return this.#state.reply.update((r): i64 => r.highWaterMark);
+  }
+
+  get writableNeedDrain(): boolean {
+    return this.#state.reply.update((r): boolean => r.needDrain);
+  }
+
+  get destroyed(): boolean {
+    return this.#state.reply.update((r): boolean => r.aborted);
+  }
+
   // Replaces any value the header had; an array is sent as one header line per value.
-  setHeader(name: string, value: string | i64 | string[]): void {
+  // Throws ERR_HTTP_HEADERS_SENT once headers have been committed.
+  setHeader(
+    name: string,
+    value: string | i64 | string[],
+  ): void throws IoError {
     let values: string[] = [];
     if (typeof value === "string") values.push(value);
     else if (Array.isArray(value)) values = value;
     else values.push(String(value));
-    this.#state.reply.update((r) => {
+    const sent = this.#state.reply.update((r): boolean => {
+      if (r.headersSent) return true;
       __httpSet(r, name.clone(), values.clone());
+      return false;
+    });
+    if (sent) throw __httpHeadersSentError("set");
+  }
+
+  // Returns the current value of a response header (case-insensitive), or null if not set.
+  getHeader(name: string): string | null {
+    const key = name.toLowerCase();
+    return this.#state.reply.update((r): string | null => {
+      for (let i: usize = 0; i < r.names.length; i++) {
+        if (r.names[i].toLowerCase() === key) {
+          return r.values[i].join(", ");
+        }
+      }
+      return null;
     });
   }
 
+  // Returns true if the named header is set (case-insensitive).
+  hasHeader(name: string): boolean {
+    const key = name.toLowerCase();
+    return this.#state.reply.update((r): boolean => {
+      for (let i: usize = 0; i < r.names.length; i++) {
+        if (r.names[i].toLowerCase() === key) return true;
+      }
+      return false;
+    });
+  }
+
+  // Returns the lowercase names of all headers currently set.
+  getHeaderNames(): string[] {
+    return this.#state.reply.update((r): string[] => {
+      let out: string[] = [];
+      for (let i: usize = 0; i < r.names.length; i++) {
+        out.push(r.names[i].toLowerCase());
+      }
+      return out;
+    });
+  }
+
+  // Removes a response header before headers are sent; throws ERR_HTTP_HEADERS_SENT after.
+  removeHeader(name: string): void throws IoError {
+    const key = name.toLowerCase();
+    const sent = this.#state.reply.update((r): boolean => {
+      if (r.headersSent) return true;
+      for (let i: usize = 0; i < r.names.length; i++) {
+        if (r.names[i].toLowerCase() === key) {
+          r.names.splice(i as i64, 1);
+          r.values.splice(i as i64, 1);
+          return false;
+        }
+      }
+      return false;
+    });
+    if (sent) throw __httpHeadersSentError("remove");
+  }
+
   // Its headers join those setHeader set, replacing any of the same name.
+  // Throws ERR_HTTP_HEADERS_SENT once headers have been committed.
   // ponytail: writeHead(status, statusMessage, headers) isn't taken, as an object literal can't
   // fit a union of string and Record yet; the status's standard reason is sent.
-  writeHead(statusCode: i64, headers?: OutgoingHttpHeaders): void {
+  writeHead(
+    statusCode: i64,
+    headers?: OutgoingHttpHeaders,
+  ): void throws IoError {
     let given: [string, string][] = [];
     if (headers !== null)
       for (const [k, v] of Object.entries(headers))
         given.push([k, typeof v === "string" ? v : String(v)]);
-    this.#state.reply.update((r) => {
+    const sent = this.#state.reply.update((r): boolean => {
+      if (r.headersSent) return true;
       r.status = statusCode;
       for (const pair of given)
         __httpSet(r, pair[0].clone(), [pair[1].clone()]);
+      return false;
     });
+    if (sent) throw __httpHeadersSentError("write");
   }
 
-  // Adds to the body; false once the response has ended, as nothing more is sent.
+  // Commits status and headers immediately into a streamed Response so the client receives them
+  // before any body chunks are written. A no-op if headers were already sent.
+  flushHeaders(): void {
+    const first = this.#state.reply.update((r): boolean => {
+      if (r.headersSent) return false;
+      r.headersSent = true;
+      r.streamed = true;
+      return true;
+    });
+    if (first) this.#state.committed.close();
+  }
+
+  // Sends a chunk immediately over a streamed Response, committing status and headers on the
+  // first call. Returns false when the response has ended/aborted or when buffered bytes reach
+  // highWaterMark (signaling backpressure; await drain() or listen for "drain").
   write(chunk: string | u8[]): boolean {
     const bytes =
       typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk;
-    return this.#state.reply.update((r): boolean => {
-      if (r.ended) return false;
-      for (const b of bytes) r.body.push(b);
-      return true;
+    const outcome = this.#state.reply.update((r): {
+      ok: boolean;
+      firstCommit: boolean;
+      wake: boolean;
+    } => {
+      if (r.ended || r.aborted) {
+        return { ok: false, firstCommit: false, wake: false };
+      }
+      const firstCommit = !r.headersSent;
+      r.headersSent = true;
+      r.streamed = true;
+      const hasBytes = bytes.length > 0;
+      if (hasBytes) {
+        r.chunks.push(bytes.clone());
+        r.bufferedBytes += bytes.length as i64;
+      }
+      const ok = r.bufferedBytes < r.highWaterMark;
+      if (!ok) r.needDrain = true;
+      return { ok: ok, firstCommit: firstCommit, wake: hasBytes };
+    });
+    if (outcome.firstCommit) this.#state.committed.close();
+    if (outcome.wake) this.#state.wake.trySend(true);
+    return outcome.ok;
+  }
+
+  // Waits until buffered bytes drop below highWaterMark so the caller can resume writing.
+  // Returns true if drained while still open, or false if the response ended or the client
+  // disconnected.
+  async drain(): Promise<boolean> {
+    const wait = this.#state.reply.update((r): {
+      waiter: Channel<boolean> | null;
+      open: boolean;
+    } => {
+      if (r.ended || r.aborted) return { waiter: null, open: false };
+      if (r.bufferedBytes < r.highWaterMark) return { waiter: null, open: true };
+      const ch = new Channel<boolean>(1);
+      r.drainWaiters.push(ch.clone());
+      return { waiter: ch, open: true };
+    });
+    if (wait.waiter === null) return wait.open;
+    const ok = await wait.waiter!.receive();
+    return ok === true;
+  }
+
+  // Registers a listener for "drain" or "close".
+  on(event: string, listener: () => void): void {
+    this.#state.reply.update((r) => {
+      if (r.ended || r.aborted) return;
+      if (event === "drain") r.drainListeners.push(listener);
+      else if (event === "close") r.closeListeners.push(listener);
     });
   }
 
-  // Adds a last chunk, if given, and answers the request; a second end() does nothing.
+  // Registers a one-shot listener for "drain" or "close".
+  once(event: string, listener: () => void): void {
+    this.#state.reply.update((r) => {
+      if (r.ended || r.aborted) return;
+      if (event === "drain") r.onceDrainListeners.push(listener);
+      else if (event === "close") r.onceCloseListeners.push(listener);
+    });
+  }
+
+  // Adds a last chunk, if given, and finishes the response; a second end() does nothing.
+  // If neither write() nor flushHeaders() was called, the response is sent whole with Content-Length.
   end(chunk?: string | u8[]): void {
     let bytes: u8[] = [];
     if (typeof chunk === "string") bytes = new TextEncoder().encode(chunk);
     else if (chunk !== null) bytes = chunk;
-    const first = this.#state.reply.update((r): boolean => {
-      if (r.ended) return false;
-      for (const b of bytes) r.body.push(b);
+    const outcome = this.#state.reply.update((r): {
+      firstEnd: boolean;
+      firstCommit: boolean;
+      streamed: boolean;
+      waiters: Channel<boolean>[];
+    } => {
+      if (r.ended) {
+        const emptyWaiters: Channel<boolean>[] = [];
+        return {
+          firstEnd: false,
+          firstCommit: false,
+          streamed: false,
+          waiters: emptyWaiters,
+        };
+      }
+      const firstCommit = !r.headersSent;
+      r.headersSent = true;
       r.ended = true;
-      return true;
+      r.drainListeners = [];
+      r.onceDrainListeners = [];
+      if (r.streamed) {
+        if (!r.aborted && bytes.length > 0) {
+          r.chunks.push(bytes.clone());
+          r.bufferedBytes += bytes.length as i64;
+        }
+        const emptyWaiters: Channel<boolean>[] = [];
+        return {
+          firstEnd: true,
+          firstCommit: firstCommit,
+          streamed: true,
+          waiters: emptyWaiters,
+        };
+      }
+      for (const b of bytes) r.body.push(b);
+      let waiters: Channel<boolean>[] = [];
+      for (let i: usize = 0; i < r.drainWaiters.length; i++) {
+        waiters.push(r.drainWaiters[i].clone());
+      }
+      r.drainWaiters = [];
+      r.closeListeners = [];
+      r.onceCloseListeners = [];
+      return {
+        firstEnd: true,
+        firstCommit: firstCommit,
+        streamed: false,
+        waiters: waiters,
+      };
     });
-    if (first) this.#state.done.close();
+    if (outcome.firstCommit) this.#state.committed.close();
+    if (outcome.firstEnd && outcome.streamed) this.#state.wake.close();
+    for (const w of outcome.waiters) {
+      w.trySend(false);
+      w.close();
+    }
   }
 }
 
@@ -482,25 +916,14 @@ async function __httpAnswer(
     "",
     req.body,
   );
-  const done = new Channel<boolean>(1);
-  const state: __httpState = shared({
-    reply: new Lock<__httpReply>({
-      status: 200,
-      names: [],
-      values: [],
-      body: [],
-      ended: false,
-    }),
-    done: done.clone(),
+  const state = __httpCreateState();
+  const committed = state.committed.clone();
+  const response = new ServerResponse(state.clone());
+  spawn(async () => {
+    await listener(message, response);
   });
-  await listener(message, new ServerResponse(state.clone()));
-  await done.receive();
-  return state.reply.update((r): Response => {
-    let out = new Headers();
-    for (let i: usize = 0; i < r.names.length; i++)
-      for (const v of r.values[i]) out.append(r.names[i].clone(), v.clone());
-    return new Response(r.body.clone(), { status: r.status, headers: out });
-  });
+  await committed.receive();
+  return __httpBuildResponse(state);
 }
 
 type __httpClientOutcome = {

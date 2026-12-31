@@ -3,7 +3,7 @@ import { rustClassOf } from "./rust.fsh";
 import { shownName } from "./classes.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
-import { binaryType } from "./operators.fsh";
+import { binaryType, operandSpan } from "./operators.fsh";
 import type { Expr, ObjectProp, PropertyName, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
@@ -39,6 +39,7 @@ import { holdsNull } from "./defaults.fsh";
 import {
   NEW_TARGET,
   bodyOf,
+  type Arenas,
   type InstanceId,
   type Local,
   type LocalId,
@@ -542,6 +543,17 @@ export class Operations<C extends Context> {
     const js = this.typing().jsRead(type, read);
     if (js === "one") this.ctx.copiesOut().addId(e.id);
     if (js === "several") return this.coercion().stillJs(type);
+    // An array narrowed by `every` to a narrower element type is materialized as a new array of
+    // those elements on each read, since its stored layout keeps the wider element type.
+    if (read !== undefined) {
+      const heldRec = recOf(this.typing(), held);
+      const readRec = recOf(this.typing(), read);
+      if (heldRec?.kind === "array" && readRec?.kind === "array") {
+        const heldElem = this.ctx.tables().typing.lower(heldRec.element);
+        const readElem = this.ctx.tables().typing.lower(readRec.element);
+        if (heldElem !== readElem) this.ctx.copiesOut().addId(e.id);
+      }
+    }
     return read !== undefined ? read : type;
   }
 
@@ -1646,10 +1658,19 @@ export class Operations<C extends Context> {
     } else {
       const widened = this.coercion().widen(e.value, assigned);
       const [a, b] = this.sameNumbers(place, target, e.value, widened);
-      type = binaryType(this.ctx.tables().typing, op, a, b, {
-        start: e.start,
-        end: e.end,
-      });
+      type = binaryType(
+        this.ctx.tables().typing,
+        op,
+        a,
+        b,
+        {
+          start: e.start,
+          end: e.end,
+        },
+        operandSpan(place),
+        operandSpan(e.value),
+        false,
+      );
     }
     // What a compound operator stores is its result, which only a check makes a brand's value,
     // however small the literal on its right is.
@@ -2376,11 +2397,11 @@ export class Operations<C extends Context> {
     to: Exclude<Type, string>,
     keeping: boolean,
   ): Type {
-    // Only a property no later part replaces gives its field, so only that one adapts.
+    // Only a property no later part unconditionally replaces gives its field, so only that one adapts.
     let winners: usize[] = [];
     for (let i: usize = 0; i < e.props.length; i++) {
       const key = propertyKey(e.props[i]!);
-      if (key !== undefined && this.coercion().winner(e, key) === i)
+      if (key !== undefined && !this.coercion().replacedAfter(e, key, i))
         winners.push(i);
     }
     let changed = false;
@@ -2394,11 +2415,21 @@ export class Operations<C extends Context> {
       for (const i of winners)
         if (found === undefined && propertyKey(e.props[i]!) === f.name)
           found = i;
-      fields.push(
-        found === undefined
-          ? { ...f }
-          : { ...f, type: this.propInto(e.props[found]!, to, f.name) },
-      );
+      if (found === undefined) {
+        fields.push({ ...f });
+      } else {
+        const adapted = this.propInto(e.props[found]!, to, f.name);
+        const extras = this.coercion().optionalSpreadTypesAfter(
+          e,
+          f.name,
+          found,
+        );
+        const combined =
+          extras.length === 0
+            ? adapted
+            : this.ctx.tables().typing.unionType([adapted, ...extras]);
+        fields.push({ ...f, type: combined });
+      }
     }
     // A tuple stays one, its rest taken from its adapted array.
     let rest: Type | undefined = undefined;
@@ -2948,8 +2979,8 @@ export class Operations<C extends Context> {
   // The class `new.target` stands for in the current body, or undefined outside a constructor.
   // Arrow functions inside a constructor inherit the enclosing constructor's `new.target`.
   newTargetClass(this: Mut<this>): ClassType | undefined {
-    const arenas = this.ctx.view().arenas;
     let cur: InstanceId | undefined = this.ctx.instance().id;
+    const arenas: Ref<Arenas> = this.ctx.view().arenas;
     while (cur !== undefined) {
       const inst = arenas.instanceOf(cur);
       const body = bodyOf(arenas, inst);

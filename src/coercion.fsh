@@ -9,7 +9,7 @@ import {
 } from "./classes.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { catalogued, CompileError, withFixes, type Fix } from "./diag.fsh";
-import { didYouMean } from "./suggest.fsh";
+import { didYouMean, nearest, suggestion } from "./suggest.fsh";
 import type { Expr, ObjectProp, Param, Span, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import {
@@ -66,6 +66,7 @@ import {
 import { STD_BASE } from "./std.fsh";
 import { stdModuleAt } from "./program.fsh";
 import type {
+  Arenas,
   BodyId,
   ClassId,
   InstanceId,
@@ -502,6 +503,67 @@ export class Coercion<C extends Context> {
     return this.typing().field(source, name) !== undefined;
   }
 
+  // Whether a later part after index `at` unconditionally replaces `name`.
+  // An optional field in a later spread preserves the earlier value when empty, so it does not
+  // unconditionally replace it.
+  replacedAfter(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "object" }>>,
+    name: string,
+    at: usize,
+  ): boolean {
+    for (let i: usize = at + 1; i < e.props.length; i++) {
+      const q: Ref<ObjectProp> = e.props[i]!;
+      if (!this.givesField(q, name)) continue;
+      if (q.kind !== "spread") return true;
+      const t = this.ctx.held().types.get(q.value)!;
+      const raw = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+      const low = this.expecting().heldBy(t)!;
+      const lr = recOf(this.typing(), low);
+      const bound =
+        lr !== undefined && lr.kind === "param" ? lr.bound : undefined;
+      const isOpt =
+        this.typing().isOptionalField(raw, name) ||
+        (kindOf(this.typing(), bound) === "object" &&
+          this.typing().isOptionalField(bound!, name));
+      if (!isOpt) return true;
+    }
+    return false;
+  }
+
+  // The non-empty types of optional fields named `name` in spreads after index `at`.
+  optionalSpreadTypesAfter(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "object" }>>,
+    name: string,
+    at: usize,
+  ): Type[] {
+    let out: Type[] = [];
+    for (let i: usize = at + 1; i < e.props.length; i++) {
+      const q: Ref<ObjectProp> = e.props[i]!;
+      if (q.kind !== "spread") continue;
+      const t = this.ctx.held().types.get(q.value)!;
+      const raw = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+      const low = this.expecting().heldBy(t)!;
+      const lr = recOf(this.typing(), low);
+      const bound =
+        lr !== undefined && lr.kind === "param" ? lr.bound : undefined;
+      const bounded = kindOf(this.typing(), bound) === "object";
+      const source = bounded ? bound! : low;
+      if (typeof source === "string") continue;
+      const f = this.typing().field(source, name);
+      if (f === undefined) continue;
+      const isOpt =
+        this.typing().isOptionalField(raw, name) ||
+        (bounded && this.typing().isOptionalField(bound!, name));
+      if (!isOpt) continue;
+      if (this.typing().isOption(f.type))
+        out.push(this.ctx.tables().typing.withoutNull(f.type));
+      else if (f.type !== "null") out.push(f.type);
+    }
+    return out;
+  }
+
   // Each side of a `?:` that has a type meets `to` on its own.
   /** @throws {CompileError} */
   coerceSides(
@@ -730,8 +792,16 @@ export class Coercion<C extends Context> {
       !exact &&
       !part &&
       !this.ctx.tables().typing.fits(type, this.typing().rec(to).to)
-    )
+    ) {
+      const mismatch = this.objectLiteralMismatch(
+        e,
+        type,
+        this.typing().rec(to).to,
+        message,
+      );
+      if (mismatch !== undefined) throw mismatch;
       throw new CompileError("E0101", message, e.start, e.end);
+    }
     // A number read as a kind its place has no room for is a value of its own, which no change of
     // the place reaches.
     if (this.typing().rec(to).mutable && isNumeric(type)) {
@@ -1676,6 +1746,23 @@ export class Coercion<C extends Context> {
       }
       const given = this.typing().field(type, f.name);
       if (given === undefined) {
+        const hasUnexpected = e.props.some((p) => {
+          if (p.kind === "spread") return false;
+          const name = propName(p);
+          return (
+            name !== "" &&
+            this.typing().field(to as ClassType, name) === undefined
+          );
+        });
+        if (hasUnexpected) {
+          const mismatch = this.objectLiteralMismatchNow(
+            e,
+            type,
+            to,
+            `type '${this.typing().show(type)}' is not assignable to type '${c.name}'`,
+          );
+          if (mismatch !== undefined) throw mismatch;
+        }
         throw catalogued(
           "E0101",
           "expr.missingProperty",
@@ -1708,6 +1795,280 @@ export class Coercion<C extends Context> {
     return true;
   }
 
+  // The span of a property's written key in source, and the quote wrapping it when it was
+  // written as a string literal like `"emial": "b"`.
+  private propKeySpan(
+    this: Ref<this>,
+    p: Ref<ObjectProp>,
+  ): { start: usize; end: usize; quote: string } {
+    if (p.kind === "shorthand")
+      return { start: p.start, end: p.start + p.name.length, quote: "" };
+    if (p.kind === "property" && typeof p.key === "string") {
+      const key = p.key;
+      const tb = this.ctx.view();
+      for (const f of tb.files) {
+        if (
+          f.std === true ||
+          f.made !== undefined ||
+          p.start < f.base ||
+          p.end > f.base + f.src.length
+        )
+          continue;
+        const off = p.start - f.base;
+        const first = f.src.charAt(off as i64);
+        if (first === '"' || first === "'") {
+          const limit =
+            p.value.start >= f.base
+              ? Math.min(p.value.start - f.base, f.src.length)
+              : f.src.length;
+          let i = off + 1;
+          while (i < limit) {
+            const ch = f.src.charAt(i as i64);
+            if (ch === "\\") {
+              i += 2;
+              continue;
+            }
+            if (ch === first)
+              return {
+                start: p.start,
+                end: f.base + i + 1,
+                quote: first,
+              };
+            i++;
+          }
+        }
+        break;
+      }
+      const end = Math.min(p.start + key.length, p.end);
+      return { start: p.start, end, quote: "" };
+    }
+    return { start: p.start, end: p.end, quote: "" };
+  }
+
+  private propRenameFixes(
+    this: Ref<this>,
+    p: Ref<ObjectProp>,
+    near: string,
+    keyStart: usize,
+    keyEnd: usize,
+    quote: string,
+  ): Fix[] {
+    if (p.kind === "shorthand") {
+      const replacement = `${near}: ${p.name}`;
+      return [
+        {
+          kind: "rename",
+          message: `Change to '${replacement}'`,
+          edits: [{ start: keyStart, end: keyEnd, text: replacement }],
+        },
+      ];
+    }
+    if (p.kind === "property" && typeof p.key === "string") {
+      const replacement = quote !== "" ? `${quote}${near}${quote}` : near;
+      return [
+        {
+          kind: "rename",
+          message: `Change to '${replacement}'`,
+          edits: [{ start: keyStart, end: keyEnd, text: replacement }],
+        },
+      ];
+    }
+    return [];
+  }
+
+  // The expected non-tuple object, interface, or class type that an object literal is checked
+  // against; for a union with exactly one such member (such as `User | null`), that member.
+  private expectedObjectTarget(
+    this: Ref<this>,
+    to: Type,
+  ): Exclude<Type, string> | undefined {
+    const unfolded = this.typing().unfold(to);
+    if (typeof unfolded === "string" || this.typing().isUnknown(unfolded))
+      return undefined;
+    const r = this.typing().rec(unfolded);
+    if (r.kind === "object")
+      return this.typing().isTuple(unfolded as ObjectType)
+        ? undefined
+        : unfolded;
+    if (r.kind === "interface" || r.kind === "class") return unfolded;
+    if (r.kind === "union") {
+      let found: Exclude<Type, string> | undefined = undefined;
+      for (const member of r.members) {
+        const m = this.typing().unfold(member);
+        if (typeof m === "string") continue;
+        const mr = this.typing().rec(m);
+        const isTarget =
+          (mr.kind === "object" && !this.typing().isTuple(m as ObjectType)) ||
+          mr.kind === "interface" ||
+          mr.kind === "class";
+        if (!isTarget) continue;
+        if (found !== undefined) return undefined;
+        found = m;
+      }
+      return found;
+    }
+    return undefined;
+  }
+
+  private expectedFieldsOf(
+    this: Ref<this>,
+    to: Exclude<Type, string>,
+  ): Field[] {
+    const r = this.typing().rec(to);
+    if (r.kind === "object" || r.kind === "interface") return r.fields.slice();
+    if (r.kind === "class")
+      return this.typing()
+        .allFields(to as ClassType)
+        .filter((f) => (f.access ?? "public") === "public");
+    return [];
+  }
+
+  private nearFieldFrom(
+    this: Ref<this>,
+    name: string,
+    quote: string,
+    missingRequired: Ref<string[]>,
+    unsetFields: Ref<string[]>,
+    allExpected: Ref<string[]>,
+  ): string | undefined {
+    const pick = (candidates: Ref<string[]>): string | undefined =>
+      quote !== ""
+        ? nearest(name, candidates.clone())
+        : suggestion(name, candidates.clone());
+    return pick(missingRequired) ?? pick(unsetFields) ?? pick(allExpected);
+  }
+
+  // Diagnostics for an object literal that failed to match an expected object, interface, or
+  // class type: points at a misspelled property with a near match and rename fix, or lists
+  // missing and unexpected field names, recursing into nested object literals.
+  objectLiteralMismatch(
+    this: Ref<this>,
+    given: Ref<Expr>,
+    type: Type,
+    to: Type,
+    message: string,
+  ): CompileError | undefined {
+    const now = this.ctx.view().rewrites.rewritten(given);
+    return now !== undefined
+      ? this.objectLiteralMismatchNow(now, type, to, message)
+      : this.objectLiteralMismatchNow(given, type, to, message);
+  }
+
+  private objectLiteralMismatchNow(
+    this: Ref<this>,
+    e: Ref<Expr>,
+    type: Type,
+    to: Type,
+    message: string,
+  ): CompileError | undefined {
+    if (e.kind !== "object") return undefined;
+    const target = this.expectedObjectTarget(to);
+    if (target === undefined) return undefined;
+    const expected = this.expectedFieldsOf(target!);
+    let written = new Set<string>();
+    let unexpectedIndices: usize[] = [];
+    let unexpectedNames: string[] = [];
+    for (let i: usize = 0; i < e.props.length; i++) {
+      const p: Ref<ObjectProp> = e.props[i]!;
+      if (p.kind === "spread") continue;
+      const name = propName(p);
+      if (name === "") continue;
+      written.add(name);
+      if (this.typing().field(target!, name) === undefined) {
+        unexpectedIndices.push(i);
+        unexpectedNames.push(name);
+      }
+    }
+    let missingRequired: string[] = [];
+    let unsetFields: string[] = [];
+    let unwrittenExpected: string[] = [];
+    for (const f of expected) {
+      if (!written.has(f.name)) unwrittenExpected.push(f.name);
+      if (
+        typeof type === "string" ||
+        this.typing().field(type, f.name) === undefined
+      ) {
+        if (!written.has(f.name)) unsetFields.push(f.name);
+        if (f.optional === undefined) missingRequired.push(f.name);
+      }
+    }
+    for (let i: usize = 0; i < unexpectedIndices.length; i++) {
+      const p: Ref<ObjectProp> = e.props[unexpectedIndices[i]!]!;
+      const name = unexpectedNames[i]!;
+      const span = this.propKeySpan(p);
+      const near = this.nearFieldFrom(
+        name,
+        span.quote,
+        missingRequired,
+        unsetFields,
+        unwrittenExpected,
+      );
+      if (near !== undefined) {
+        return withFixes(
+          catalogued(
+            "E0101",
+            "expr.unknownLiteralPropertyDidYouMean",
+            [name, this.typing().show(target!), near!],
+            span.start,
+            span.end,
+          ),
+          this.propRenameFixes(p, near!, span.start, span.end, span.quote),
+        );
+      }
+    }
+    if (missingRequired.length > 0 || unexpectedIndices.length > 0) {
+      let parts: string[] = [];
+      if (missingRequired.length > 0)
+        parts.push(
+          `missing ${missingRequired.map((n) => `'${n}'`).join(", ")}`,
+        );
+      if (unexpectedNames.length > 0)
+        parts.push(
+          `unexpected ${unexpectedNames.map((n) => `'${n}'`).join(", ")}`,
+        );
+      const detail = parts.join("; ");
+      const base =
+        message !== ""
+          ? message
+          : `type '${this.typing().show(type)}' is not assignable to type '${this.typing().show(target!)}'`;
+      if (unexpectedIndices.length > 0) {
+        const span = this.propKeySpan(e.props[unexpectedIndices[0]!]!);
+        return catalogued(
+          "E0101",
+          "expr.because",
+          [base, detail],
+          span.start,
+          span.end,
+        );
+      }
+      return catalogued(
+        "E0101",
+        "expr.because",
+        [base, detail],
+        e.start,
+        e.end,
+      );
+    }
+    for (const p of e.props) {
+      if (p.kind !== "property") continue;
+      const name = propName(p);
+      if (name === "") continue;
+      const f = this.typing().field(target!, name);
+      if (f === undefined) continue;
+      const have = this.ctx.held().types.get(p.value);
+      if (have === undefined || have === f.type) continue;
+      const nestedMsg = `type '${this.typing().show(have)}' is not assignable to type '${this.typing().show(f.type)}'`;
+      const nested = this.objectLiteralMismatch(
+        p.value,
+        have,
+        f.type,
+        nestedMsg,
+      );
+      if (nested !== undefined) return nested;
+    }
+    return undefined;
+  }
+
   /** @throws {CompileError} */
   excessNow(this: Mut<this>, e: Ref<Expr>, to: Type): void {
     to = this.typing().unfold(to);
@@ -1717,6 +2078,12 @@ export class Coercion<C extends Context> {
       this.typing().isUnknown(to)
     )
       return;
+    let written = new Set<string>();
+    for (const p of e.props) {
+      if (p.kind === "spread") continue;
+      const name = propName(p);
+      if (name !== "") written.add(name);
+    }
     // Against a union, a name no member has is excess, and the literal is checked as the one
     // member that has all its names, when one does.
     const u = this.typing().rec(to);
@@ -1737,6 +2104,28 @@ export class Coercion<C extends Context> {
         if (p.kind === "spread") continue;
         const name = propName(p);
         if (!objects.some((m) => this.typing().field(m, name) !== undefined)) {
+          let unset: string[] = [];
+          for (const m of objects) {
+            for (const f of this.expectedFieldsOf(m)) {
+              if (!written.has(f.name) && !unset.includes(f.name))
+                unset.push(f.name);
+            }
+          }
+          const span = this.propKeySpan(p);
+          const none: string[] = [];
+          const near = this.nearFieldFrom(name, span.quote, none, unset, none);
+          if (near !== undefined) {
+            throw withFixes(
+              catalogued(
+                "E0101",
+                "expr.unknownLiteralPropertyDidYouMean",
+                [name, this.typing().show(to), near!],
+                span.start,
+                span.end,
+              ),
+              this.propRenameFixes(p, near!, span.start, span.end, span.quote),
+            );
+          }
           throw catalogued(
             "E0101",
             "expr.unknownLiteralProperty",
@@ -1750,12 +2139,32 @@ export class Coercion<C extends Context> {
       if (whole.length === 1) this.ctx.excess(e, whole[0]!);
       return;
     }
+    const expected = this.expectedFieldsOf(to);
+    let unset: string[] = [];
+    for (const f of expected) {
+      if (!written.has(f.name)) unset.push(f.name);
+    }
+    const none: string[] = [];
     for (const p of e.props) {
       // A spread's fields aren't checked as excess, as in TypeScript.
       if (p.kind === "spread") continue;
       const name = propName(p);
       const found = this.typing().field(to, name);
       if (found === undefined) {
+        const span = this.propKeySpan(p);
+        const near = this.nearFieldFrom(name, span.quote, none, unset, none);
+        if (near !== undefined) {
+          throw withFixes(
+            catalogued(
+              "E0101",
+              "expr.unknownLiteralPropertyDidYouMean",
+              [name, this.typing().show(to), near!],
+              span.start,
+              span.end,
+            ),
+            this.propRenameFixes(p, near!, span.start, span.end, span.quote),
+          );
+        }
         throw catalogued(
           "E0101",
           "expr.unknownLiteralProperty",
@@ -1770,7 +2179,10 @@ export class Coercion<C extends Context> {
 
   // Properties are checked in source order, which is the order they run in.
   // `{ ...a, x: 1, ...b }`: the fields of each part in order, a later one replacing an earlier one
-  // of its name. A spread takes an object's fields, or an instance's public ones.
+  // of its name. An optional field (`field?: T` or `Partial<T>`) in a spread overrides an earlier
+  // field only when present; when absent or `undefined` (both represented as Option None), the
+  // earlier value is kept, preserving its plain non-optional type. A spread takes an object's
+  // fields, or an instance's public ones.
   /** @throws {CompileError} */
   objectSpread(
     this: Mut<this>,
@@ -1778,9 +2190,8 @@ export class Coercion<C extends Context> {
   ): Type {
     let merged = new Map<string, Field>();
     let written = new Set<string>();
-    // The spread a field comes from, when that spread copies a place rather than taking over a
-    // value made for it.
-    let copied = new Map<string, ObjectProp>();
+    // Each spread that copies a place for a field, kept for every spread whose value can survive.
+    let copied = new Map<string, { prop: ObjectProp; type: Type }[]>();
     for (const p of e.props) {
       if (p.kind !== "spread") {
         const f = this.property(p);
@@ -1799,6 +2210,13 @@ export class Coercion<C extends Context> {
         continue;
       }
       const t = this.ctx.value(p.value);
+      // Remember the un-lowered spread type so codegen and jsgen know which fields are optional.
+      {
+        let instance = this.ctx.instance();
+        if (instance.spelled === undefined)
+          instance.spelled = new NodeMap<Expr, Type>();
+        instance.spelled?.setId(p.value.id, t);
+      }
       const arg9532_1 = isRefType(this.typing(), t)
         ? this.typing().rec(t).to
         : t;
@@ -1864,24 +2282,51 @@ export class Coercion<C extends Context> {
               .filter((f) => (f.access ?? "public") === "public")
           : held.fields;
       for (const f of parts) {
+        const mark =
+          this.typing().optionalMark(arg9532_1, f.name) ??
+          (br?.kind === "object"
+            ? this.typing().optionalMark((lr as ParamRecord).bound!, f.name)
+            : undefined);
+        const isOpt = mark !== undefined && mark !== "undefined";
+        const prev = merged.get(f.name);
+        if (prev !== undefined && isOpt) {
+          if (f.type === "null") continue;
+          const present = this.typing().isOption(f.type)
+            ? this.ctx.tables().typing.withoutNull(f.type)
+            : f.type;
+          const combined = this.ctx
+            .tables()
+            .typing.unionType([prev.type, present]);
+          let kept: Field = { name: f.name, type: combined };
+          if (prev.optional !== undefined) kept.optional = prev.optional;
+          merged.delete(f.name);
+          merged.set(f.name, kept);
+          if (place) {
+            let list = copied.get(f.name) ?? [];
+            list.push({ prop: cloneObjectProp(p), type: present });
+            copied.set(f.name, list);
+          }
+          continue;
+        }
         merged.delete(f.name);
         let given: Field = { name: f.name, type: f.type };
-        const mark = this.typing().optionalMark(arg9532_1, f.name);
         if (mark !== undefined) given.optional = mark;
         merged.set(f.name, given);
-        if (place) copied.set(f.name, cloneObjectProp(p));
+        if (place)
+          copied.set(f.name, [{ prop: cloneObjectProp(p), type: f.type }]);
         else copied.delete(f.name);
       }
     }
     // A spread of a place copies the fields it gives, which must be ones a clone may copy; its
     // Dyns copy one by one, as an array method's elements do.
-    for (const [name, p] of copied)
-      this.receivers().clonable(
-        merged.get(name)!.type,
-        { start: p.start, end: p.end },
-        undefined,
-        true,
-      );
+    for (const list of copied.values())
+      for (const item of list)
+        this.receivers().clonable(
+          item.type,
+          { start: item.prop.start, end: item.prop.end },
+          undefined,
+          true,
+        );
     return this.ctx.tables().typing.objectType([...merged.values()]);
   }
 
@@ -2788,6 +3233,7 @@ export class Coercion<C extends Context> {
   }
 
   private placeIn(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind === "ident" && this.ctx.copiesOut().has(e)) return false;
     if (e.kind === "member" && !e.optional && !this.ctx.held().calls.has(e))
       return this.placeThrough(e.object, e.name);
     if (e.kind === "index" && this.receivers().element(e))
@@ -3641,7 +4087,7 @@ export class Coercion<C extends Context> {
         setters.push(undefined);
         continue;
       }
-      const arenas = this.ctx.tables().arenas;
+      const arenas: Ref<Arenas> = this.ctx.tables().arenas;
       const getter =
         classId !== undefined
           ? accessorId(arenas, arenas.classOf(classId), "getters", f.name)
@@ -3651,7 +4097,7 @@ export class Coercion<C extends Context> {
           ? this.ctx.instanceOf(getter, undefined)
           : undefined,
       );
-      const now = this.ctx.tables().arenas;
+      const now: Ref<Arenas> = this.ctx.tables().arenas;
       const setter =
         classId !== undefined && f.readonly !== true
           ? accessorId(now, now.classOf(classId), "setters", f.name)
@@ -4480,8 +4926,10 @@ export class Coercion<C extends Context> {
     if (this.expecting().isCallable(read))
       return this.interop().callableCall(e, callee, read as DynType);
     const inner = this.optionalCallable(read);
-    if (e.optional && inner !== undefined)
-      return this.optionalCallableCall(e, callee, read as UnionType, inner);
+    if (e.optional && inner !== undefined) {
+      const union = this.expecting().heldBy(read) as UnionType;
+      return this.optionalCallableCall(e, callee, union, inner);
+    }
     if (callee.kind !== "member")
       throw catalogued(
         "E0108",
@@ -4501,7 +4949,8 @@ export class Coercion<C extends Context> {
 
   // The stored callable an Option holds, when it holds one and nothing else.
   optionalCallable(this: Mut<this>, t: Type): DynType | undefined {
-    const r = recOf(this.typing(), t);
+    const plain = this.expecting().heldBy(t);
+    const r = plain !== undefined ? recOf(this.typing(), plain) : undefined;
     if (
       r === undefined ||
       r.kind !== "union" ||
@@ -4509,8 +4958,12 @@ export class Coercion<C extends Context> {
       !r.members.includes("null")
     )
       return undefined;
-    const held = r.members.find((m) => m !== "null")!;
-    return this.expecting().isCallable(held) ? (held as DynType) : undefined;
+    const held = this.expecting().heldBy(
+      r.members.find((m) => m !== "null")!,
+    );
+    return held !== undefined && this.expecting().isCallable(held)
+      ? (held as DynType)
+      : undefined;
   }
 
   // `f?.(x)`: the call when the Option holds a callable, nothing when it is empty.
@@ -4522,8 +4975,6 @@ export class Coercion<C extends Context> {
     read: UnionType,
     held: DynType,
   ): { type: Type; what: string } {
-    if (e.callee.kind === "member" && this.receivers().linked(e.callee))
-      throw unsupported("unsupported.optionalCallsInOptionalChain", e);
     const fn = this.typing().callableOf.get(this.typing().rec(held).of)!;
     if (
       this.typing().promiseElement(this.typing().rec(fn).returns) !== undefined
@@ -5088,8 +5539,18 @@ export class Coercion<C extends Context> {
     written: Type,
   ): Type {
     // A function type or a `Promise<T>` makes the value a stored one, as a declared variable's does.
+    // An empty object literal cast to a dictionary makes an empty dictionary of that type.
     const to = this.ctx.tables().typing.stored(written);
-    if (to !== written || chooses(e.expr)) this.ctx.expect(e.expr, to);
+    const emptyDict =
+      (e.expr.kind === "object" && e.expr.props.length === 0) ||
+      this.ctx.view().dictAs.has(e);
+    const dict = emptyDict
+      ? this.expecting().literalDict(this.typing().unbranded(to))
+      : undefined;
+    if (dict !== undefined) {
+      this.ctx.tables().dictAs.addId(e.id);
+      this.ctx.expect(e.expr, dict);
+    } else if (to !== written || chooses(e.expr)) this.ctx.expect(e.expr, to);
     const base = this.typing().unbranded(to);
     const numbers = isNumeric(base)
       ? [base]

@@ -3686,7 +3686,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   }
 
   jsonFields(c: ClassType, read: boolean, codec: boolean): JsonField[] {
-    return jsonFieldsOf(this.tables.typing, c, read, codec);
+    return jsonFieldsOf(
+      this.tables.typing,
+      c,
+      read,
+      codec,
+      this.tables.jsonDefaults,
+    );
   }
 
   printedType(a: Ref<Expr>): Type {
@@ -3905,12 +3911,78 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     // Output printed before the error stays ahead of it, as a panic's does.
     this.emit("call i32 @fflush(ptr null)");
     const thrownBy = this.inst(this.main).throws!;
-    const piece: [string, Type] = [error, thrownBy];
-    this.printer(2).write(["Error:", piece]);
+    this.printMainError(error, thrownBy);
     const part2 = this.inst(this.main).throws!;
     this.statements().dispose(error, part2);
     this.emit("ret i32 1");
     return [this.mainHead(), "entry:", ...this.allocas, ...this.body, "}"];
+  }
+
+  private isIoError(type: Type): boolean {
+    const r = this.recOf(type);
+    return (
+      r?.kind === "class" && r.name === "IoError" && r.generic === undefined
+    );
+  }
+
+  // Prints an uncaught error that ended main. An IoError prints its message as one line instead of
+  // an inspected object dump.
+  private printMainError(
+    this: Mut<this>,
+    error: string,
+    thrownBy: Type,
+  ): void {
+    const t = this.tables.typing.lower(thrownBy);
+    if (this.isIoError(t)) {
+      const io = t as ClassType;
+      const msg = this.temp();
+      this.emit(
+        `${msg} = extractvalue ${this.llvm(io)} ${error}, ${this.tables.typing.fieldPath(io, "message").join(", ")}`,
+      );
+      const msgPiece: [string, Type] = [msg, "string"];
+      this.printer(2).write(["Error:", msgPiece]);
+      return;
+    }
+    const r = this.recOf(t);
+    if (r?.kind === "union") {
+      let ioIdx: i64 = -1;
+      for (let i: usize = 0; i < r.members.length; i++) {
+        const m = this.tables.typing.lower(
+          this.tables.typing.unboxed(r.members[i]!),
+        );
+        if (this.isIoError(m)) {
+          ioIdx = i as i64;
+          break;
+        }
+      }
+      if (ioIdx >= 0) {
+        const tag = this.temp();
+        this.emit(`${tag} = extractvalue ${this.llvm(t)} ${error}, 0`);
+        const isIo = this.temp();
+        this.emit(`${isIo} = icmp eq i32 ${tag}, ${ioIdx}`);
+        const [yes, no, done] = [this.label(), this.label(), this.label()];
+        this.emit(`br i1 ${isIo}, label %${yes}, label %${no}`);
+        this.startBlock(yes);
+        const member = this.tables.typing.unboxed(r.members[ioIdx as usize]!);
+        const ioVal = this.convert(error, t, member);
+        const io = this.tables.typing.lower(member) as ClassType;
+        const msg = this.temp();
+        this.emit(
+          `${msg} = extractvalue ${this.llvm(io)} ${ioVal}, ${this.tables.typing.fieldPath(io, "message").join(", ")}`,
+        );
+        const msgPiece: [string, Type] = [msg, "string"];
+        this.printer(2).write(["Error:", msgPiece]);
+        this.emit(`br label %${done}`);
+        this.startBlock(no);
+        const piece: [string, Type] = [error, thrownBy];
+        this.printer(2).write(["Error:", piece]);
+        this.emit(`br label %${done}`);
+        this.startBlock(done);
+        return;
+      }
+    }
+    const piece: [string, Type] = [error, thrownBy];
+    this.printer(2).write(["Error:", piece]);
   }
 
   // A normal end of `main`: the exit listeners run, then the process ends with the code `main`
@@ -3976,8 +4048,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.emit(`${error} = extractvalue ${type} ${result}, 2`);
       this.emit("call i32 @fflush(ptr null)");
       const thrownBy = this.tables.typing.rec(future).throws!;
-      const piece: [string, Type] = [error, thrownBy];
-      this.printer(2).write(["Error:", piece]);
+      this.printMainError(error, thrownBy);
       this.statements().dispose(error, this.tables.typing.rec(future).throws!);
       this.emit("ret i32 1");
     } else this.emit("unreachable");

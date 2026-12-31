@@ -1377,6 +1377,13 @@ function gqlDescription(d: string, indent: string): string {
   );
 }
 
+// Default query limits: high enough for standard GraphQL introspection while refusing abusive
+// depth or cost before running any resolver.
+export const GQL_DEFAULT_MAX_DEPTH: i64 = 15;
+export const GQL_DEFAULT_MAX_COMPLEXITY: i64 = 100000;
+export const GQL_DEFAULT_LIST_SIZE: i64 = 10;
+const GQL_COST_CAP: i64 = 9007199254740991;
+
 class GqlState {
   query: shared<GqlHeld>;
   // The mutation root, when there is one.
@@ -1388,6 +1395,10 @@ class GqlState {
   mutationType: string;
   subscriptionType: string = "";
   maxFields: i64 = 250000;
+  maxDepth: i64 = GQL_DEFAULT_MAX_DEPTH;
+  maxComplexity: i64 = GQL_DEFAULT_MAX_COMPLEXITY;
+  defaultListSize: i64 = GQL_DEFAULT_LIST_SIZE;
+  fieldCosts: Map<string, i64> = new Map<string, i64>();
   constructor(
     query: shared<GqlHeld>,
     mutation: shared<GqlHeld>[],
@@ -1425,7 +1436,17 @@ function gqlDocumentErrors(source: string, errors: Ref<GqlError[]>): GqlAnswer {
 // walked, and one more for each 64 characters of a response key or of a string argument. A request
 // that takes more gets an error and no data. Raise it for a response as large as 10,000 rows of 25
 // fields, or a list of 250,000 numbers.
-export type SchemaOptions = { maxFields?: i64 };
+// Service-level limits for a GraphQL schema. maxFields caps response size at execution time;
+// maxDepth and maxComplexity (or maxCost) reject overly deep or expensive operations after
+// parsing and before any resolver runs, counting aliases, expanded fragments and list sizes.
+export type SchemaOptions = {
+  maxFields?: i64;
+  maxDepth?: i64;
+  maxComplexity?: i64;
+  maxCost?: i64;
+  defaultListSize?: i64;
+  fieldCosts?: Map<string, i64>;
+};
 
 // A GraphQL schema: the query root's type and every type it reaches, and the mutation and
 // subscription roots'. One schema serves many requests at once; resolvers read the roots, so
@@ -1467,7 +1488,15 @@ export class Schema {
     st.subscriptionType = subscriptionType;
     // Clamped, as what the request itself holds is added to it.
     const most = options.maxFields ?? st.maxFields;
-    st.maxFields = Math.max(0, Math.min(most, Number.MAX_SAFE_INTEGER as i64));
+    st.maxFields = Math.max(0, Math.min(most, GQL_COST_CAP));
+    const depth = options.maxDepth ?? st.maxDepth;
+    st.maxDepth = Math.max(0, Math.min(depth, GQL_COST_CAP));
+    const complexity = options.maxComplexity ?? options.maxCost ?? st.maxComplexity;
+    st.maxComplexity = Math.max(0, Math.min(complexity, GQL_COST_CAP));
+    const listSize = options.defaultListSize ?? st.defaultListSize;
+    st.defaultListSize = Math.max(1, Math.min(listSize, GQL_COST_CAP));
+    if (options.fieldCosts !== undefined)
+      st.fieldCosts = options.fieldCosts.clone();
     this.#state = shared(st);
   }
 
@@ -1491,6 +1520,10 @@ export class Schema {
     next.subscription = streams;
     next.subscriptionType = st.subscriptionType.clone();
     next.maxFields = st.maxFields;
+    next.maxDepth = st.maxDepth;
+    next.maxComplexity = st.maxComplexity;
+    next.defaultListSize = st.defaultListSize;
+    next.fieldCosts = st.fieldCosts.clone();
     this.#state = shared(next);
   }
 
@@ -1616,6 +1649,255 @@ function gqlErrorsJson(source: string, errors: Ref<GqlError[]>): Json[] {
   return out;
 }
 
+function gqlSaturatingAdd(a: i64, b: i64): i64 {
+  if (a >= GQL_COST_CAP || b >= GQL_COST_CAP) return GQL_COST_CAP;
+  if (a > GQL_COST_CAP - b) return GQL_COST_CAP;
+  return a + b;
+}
+
+function gqlSaturatingMul(a: i64, b: i64): i64 {
+  if (a <= 0 || b <= 0) return 0;
+  if (a >= GQL_COST_CAP || b >= GQL_COST_CAP) return GQL_COST_CAP;
+  if (a > GQL_COST_CAP / b) return GQL_COST_CAP;
+  return a * b;
+}
+
+function gqlClampListArg(n: f64, fallback: i64): i64 {
+  if (Number.isNaN(n) || n <= 0) return fallback;
+  if (n >= (GQL_COST_CAP as f64)) return GQL_COST_CAP;
+  const v = Math.trunc(n) as i64;
+  return v < 1 ? fallback : v;
+}
+
+function gqlIsListArgName(name: string): boolean {
+  return (
+    name === "first" ||
+    name === "last" ||
+    name === "limit" ||
+    name === "take"
+  );
+}
+
+function gqlFieldCost(
+  parentType: string,
+  fieldName: string,
+  fieldCosts: Ref<Map<string, i64>>,
+): i64 {
+  const qualified = fieldCosts.get(parentType + "." + fieldName);
+  if (qualified !== undefined) return qualified < 0 ? 0 : Math.min(qualified, GQL_COST_CAP);
+  const bare = fieldCosts.get(fieldName);
+  if (bare !== undefined) return bare < 0 ? 0 : Math.min(bare, GQL_COST_CAP);
+  return 1;
+}
+
+function gqlListMultiplier(
+  s: Ref<GqlSelection>,
+  def: Ref<GqlFieldDef | null>,
+  isList: boolean,
+  vars: Ref<Map<string, Json>>,
+  defaultListSize: i64,
+): i64 {
+  const fallback = isList ? Math.max(1, defaultListSize) : 1;
+  let found = false;
+  let best: i64 = 1;
+  for (const a of s.args) {
+    if (!gqlIsListArgName(a.name)) continue;
+    if (a.value.kind === "int") {
+      const candidate = gqlClampListArg(
+        parseFloat(a.value.text) ?? 0,
+        fallback,
+      );
+      if (!found || candidate > best) best = candidate;
+      found = true;
+    } else if (a.value.kind === "variable") {
+      const got = vars.get(a.value.text);
+      if (got !== undefined && typeof got === "number") {
+        const candidate = gqlClampListArg(got, fallback);
+        if (!found || candidate > best) best = candidate;
+        found = true;
+      }
+    }
+  }
+  if (found) return Math.max(1, best);
+  if (def !== null) {
+    for (const d of def.args) {
+      if (!gqlIsListArgName(d.name)) continue;
+      if (d.hasDefault && typeof d.value === "number") {
+        const candidate = gqlClampListArg(d.value, fallback);
+        if (!found || candidate > best) best = candidate;
+        found = true;
+      }
+    }
+  }
+  return found ? Math.max(1, best) : fallback;
+}
+
+class GqlLimitScore {
+  depth: i64 = 0;
+  cost: i64 = 0;
+  depthStart: i64 = -1;
+}
+
+class GqlLimitEval {
+  defaultListSize: i64;
+  // 0 = unvisited, 1 = visiting (active stack), 2 = memoized.
+  fragState: i64[] = [];
+  fragScore: GqlLimitScore[] = [];
+  errors: GqlError[] = [];
+
+  constructor(fragCount: usize, defaultListSize: i64) {
+    this.defaultListSize = defaultListSize;
+    for (let i: usize = 0; i < fragCount; i++) {
+      this.fragState.push(0);
+      this.fragScore.push(new GqlLimitScore());
+    }
+  }
+
+  evalSet(
+    this: Mut<this>,
+    doc: Ref<GqlDocument>,
+    types: Ref<GqlTypes>,
+    vars: Ref<Map<string, Json>>,
+    fieldCosts: Ref<Map<string, i64>>,
+    setIndex: i64,
+    parentType: string,
+  ): GqlLimitScore {
+    let score = new GqlLimitScore();
+    if (setIndex < 0 || (setIndex as usize) >= doc.sets.length) return score;
+    const items: Ref<GqlSelection[]> = doc.sets[setIndex as usize];
+    for (const s of items) {
+      if (!gqlIncluded(s.directives, vars, types)) continue;
+      if (s.kind === "field") {
+        const baseCost = gqlFieldCost(parentType, s.name, fieldCosts);
+        if (s.set < 0) {
+          score.cost = gqlSaturatingAdd(score.cost, baseCost);
+          if (1 > score.depth) {
+            score.depth = 1;
+            score.depthStart = s.start;
+          }
+          continue;
+        }
+        const def = types.field(parentType, s.name);
+        const childType = def !== null ? gqlNamed(def.type) : "";
+        const isList = def !== null && gqlIsList(gqlNullable(def.type));
+        const mult = gqlListMultiplier(
+          s,
+          def,
+          isList,
+          vars,
+          this.defaultListSize,
+        );
+        const child = this.evalSet(
+          doc,
+          types,
+          vars,
+          fieldCosts,
+          s.set,
+          childType,
+        );
+        const fieldDepth = gqlSaturatingAdd(1, child.depth);
+        const fieldCost = gqlSaturatingAdd(
+          baseCost,
+          gqlSaturatingMul(mult, child.cost),
+        );
+        score.cost = gqlSaturatingAdd(score.cost, fieldCost);
+        if (fieldDepth > score.depth) {
+          score.depth = fieldDepth;
+          score.depthStart = child.depthStart >= 0 ? child.depthStart : s.start;
+        }
+      } else if (s.kind === "inline") {
+        const condType = s.on.length > 0 ? s.on.clone() : parentType.clone();
+        const sub = this.evalSet(doc, types, vars, fieldCosts, s.set, condType);
+        score.cost = gqlSaturatingAdd(score.cost, sub.cost);
+        if (sub.depth > score.depth) {
+          score.depth = sub.depth;
+          score.depthStart = sub.depthStart >= 0 ? sub.depthStart : s.start;
+        }
+      } else {
+        const places = doc.named.get(s.name);
+        if (places === undefined || places.length === 0) continue;
+        const fi = places[0] as usize;
+        if (fi >= this.fragState.length) continue;
+        if (this.fragState[fi] === 1) {
+          this.errors.push(
+            new GqlError(
+              'Cannot spread fragment "' + s.name + '" within itself.',
+              s.start,
+            ),
+          );
+          continue;
+        }
+        if (this.fragState[fi] === 0) {
+          this.fragState[fi] = 1;
+          const frag: Ref<GqlFragment> = doc.fragments[fi];
+          const computed = this.evalSet(
+            doc,
+            types,
+            vars,
+            fieldCosts,
+            frag.set,
+            frag.on.clone(),
+          );
+          this.fragScore[fi] = computed;
+          this.fragState[fi] = 2;
+        }
+        const sub: Ref<GqlLimitScore> = this.fragScore[fi];
+        score.cost = gqlSaturatingAdd(score.cost, sub.cost);
+        if (sub.depth > score.depth) {
+          score.depth = sub.depth;
+          score.depthStart = sub.depthStart >= 0 ? sub.depthStart : s.start;
+        }
+      }
+    }
+    return score;
+  }
+}
+
+// Checks an operation's expanded depth and complexity against the schema's limits, before any
+// resolver runs. Aliases and expanded fragments are counted in full, list arguments scale child
+// complexity with saturating arithmetic, and cyclic fragments are rejected cleanly.
+export function checkGraphqlLimits(
+  doc: Ref<GqlDocument>,
+  op: Ref<GqlOperation>,
+  rootType: string,
+  types: Ref<GqlTypes>,
+  vars: Ref<Map<string, Json>>,
+  maxDepth: i64,
+  maxComplexity: i64,
+  defaultListSize: i64,
+  fieldCosts: Ref<Map<string, i64>>,
+): GqlError[] {
+  let evaler = new GqlLimitEval(doc.fragments.length, defaultListSize);
+  const score = evaler.evalSet(doc, types, vars, fieldCosts, op.set, rootType);
+  if (evaler.errors.length > 0) return evaler.errors;
+  let out: GqlError[] = [];
+  if (score.depth > maxDepth) {
+    out.push(
+      new GqlError(
+        "Query depth " +
+          String(score.depth) +
+          " exceeds maximum allowed depth of " +
+          String(maxDepth) +
+          ".",
+        score.depthStart >= 0 ? score.depthStart : op.start,
+      ),
+    );
+  }
+  if (score.cost > maxComplexity) {
+    out.push(
+      new GqlError(
+        "Query complexity " +
+          String(score.cost) +
+          " exceeds maximum allowed complexity of " +
+          String(maxComplexity) +
+          ".",
+        op.start,
+      ),
+    );
+  }
+  return out;
+}
+
 async function gqlAnswer(
   state: shared<GqlState>,
   source: string,
@@ -1677,6 +1959,19 @@ async function gqlAnswer(
   const rootType = mutating
     ? state.mutationType.clone()
     : state.queryType.clone();
+  const limitProblems = checkGraphqlLimits(
+    doc,
+    op,
+    rootType.clone(),
+    state.types,
+    vars,
+    state.maxDepth,
+    state.maxComplexity,
+    state.defaultListSize,
+    state.fieldCosts,
+  );
+  if (limitProblems.length > 0)
+    return gqlDocumentErrors(source, limitProblems);
   a.body = await gqlLoading(
     state.clone(),
     root,

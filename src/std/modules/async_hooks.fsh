@@ -9,7 +9,7 @@ declare function fsh_rt_context_live(id: i64): i32;
 // in, so a store a nested run doesn't set is still seen; the runtime holds a context while a task
 // runs in it, and the stores here are kept by context until nothing does. The checker refuses a
 // store type that neither copies nor is shared, since 'getStore' gives a copy. It hands an async
-// arrow's Promise to __runAsync or __runAsyncVoid, which await it inside the run, and refuses any
+// arrow's Promise to __runAsync, which awaits it inside the run, and refuses any
 // other callback giving a Promise, which would run only once awaited, after the run had ended.
 export class AsyncLocalStorage<T> {
   private held: Lock<{ stores: Map<i64, T>; swept: i64 }>;
@@ -39,12 +39,6 @@ export class AsyncLocalStorage<T> {
     const out = await job;
     this.ended(saved, id);
     return out;
-  }
-  async __runAsyncVoid(store: T, job: Promise<void>): Promise<void> {
-    const saved = unsafe { fsh_rt_context_get() };
-    const id = this.enter(store);
-    await job;
-    this.ended(saved, id);
   }
   private ended(saved: i64, id: i64): void {
     assert(

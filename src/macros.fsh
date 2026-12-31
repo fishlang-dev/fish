@@ -75,6 +75,7 @@ import {
   cloneStmts,
   cloneTypeMember,
   cloneTypeNode,
+  cloneTypeParam,
   rebuiltStmts,
 } from "./rebuild.fsh";
 import { unquoteStmt } from "./unquote.fsh";
@@ -938,7 +939,10 @@ function derivedFrom(
     return versionedType(compilation, d, exported, pending);
   if (callee.kind === "ident" && callee.name === "binary")
     return binaryField(compilation, d, exported, pending);
-  if (jsonAttribute(callee) !== undefined)
+  const jsonAttr = jsonAttribute(callee);
+  if (jsonAttr === "strict")
+    return jsonStrict(compilation, d, exported, pending);
+  if (jsonAttr !== undefined)
     return jsonField(compilation, d, exported, pending);
   const derivable = d.kind === "class" || d.kind === "enum";
   if (pending.where !== "own" || !derivable)
@@ -1525,7 +1529,7 @@ function versionedType(
   ];
 }
 
-// Which of `json.rename`, `json.skip` and `json.default` a decorator's callee is, if any.
+// Which of `json.rename`, `json.skip`, `json.default` and `json.strict` a decorator's callee is, if any.
 function jsonAttribute(callee: Ref<Expr>): string | undefined {
   if (
     callee.kind !== "member" ||
@@ -1533,9 +1537,124 @@ function jsonAttribute(callee: Ref<Expr>): string | undefined {
     callee.object.name !== "json"
   )
     return undefined;
-  return ["rename", "skip", "default"].includes(callee.name)
+  return ["rename", "skip", "default", "strict"].includes(callee.name)
     ? callee.name
     : undefined;
+}
+
+// `@json.strict` on a type alias, data-only interface, or `@derive(Json)` class: refuses unknown
+// fields during JSON and form parsing and emits `"additionalProperties": false` in schemas.
+/** @throws {CompileError} */
+function jsonStrict(
+  compilation: Mut<Compilation>,
+  d: Ref<Stmt>,
+  exported: boolean,
+  pending: Ref<Pending>,
+): Stmt[] {
+  const at: Ref<Expr> = pending.decorator;
+  if (
+    pending.where !== "own" ||
+    (d.kind !== "typeAlias" && d.kind !== "interface" && d.kind !== "class")
+  )
+    throw new CompileError(
+      "E1104",
+      "'@json.strict' applies to a type, interface, or class declaration",
+      at.start,
+      at.end,
+    );
+  if (at.kind === "call")
+    throw new CompileError(
+      "E1104",
+      "'@json.strict' takes no arguments",
+      at.start,
+      at.end,
+    );
+  let decl: Stmt;
+  if (d.kind === "class") {
+    const hasJson =
+      (d.derives !== undefined && d.derives.includes("Json")) ||
+      d.decorators.some((x) => derivesJson(x));
+    if (!hasJson)
+      throw new CompileError(
+        "E1104",
+        "'@json.strict' on a class requires '@derive(Json)'",
+        at.start,
+        at.end,
+      );
+    if (d.derives !== undefined && d.derives.includes("JsonStrict"))
+      throw new CompileError(
+        "E1104",
+        `duplicate '@json.strict' decorator on '${d.name ?? "class"}'`,
+        at.start,
+        at.end,
+      );
+    decl = {
+      ...d,
+      id: nextId(compilation.ids),
+      decorators: withoutLast(d.decorators),
+      derives: derivesWith(d.derives, ["JsonStrict"]),
+    };
+  } else if (d.kind === "interface") {
+    if (
+      d.extends.length > 0 ||
+      d.members.some((m) => m.kind !== "property" || typeof m.name !== "string")
+    )
+      throw new CompileError(
+        "E1104",
+        "'@json.strict' on an interface requires a data-only interface with property fields",
+        at.start,
+        at.end,
+      );
+    if (compilation.strictJsonTypes.has(d.start))
+      throw new CompileError(
+        "E1104",
+        `duplicate '@json.strict' decorator on '${d.name}'`,
+        at.start,
+        at.end,
+      );
+    compilation.strictJsonTypes.add(d.start);
+    const members: TypeMember[] = d.members.map((m) => cloneTypeMember(m));
+    const rest: Expr[] =
+      d.decorators !== undefined ? withoutLast(d.decorators) : [];
+    decl = {
+      id: nextId(compilation.ids),
+      kind: "typeAlias",
+      name: d.name,
+      typeParams: d.typeParams.map((tp) => cloneTypeParam(tp)),
+      type: {
+        id: nextId(compilation.ids),
+        kind: "object",
+        members,
+        start: d.start,
+        end: d.end,
+      },
+      decorators: rest.length > 0 ? rest : undefined,
+      start: d.start,
+      end: d.end,
+    };
+  } else {
+    if (compilation.strictJsonTypes.has(d.start))
+      throw new CompileError(
+        "E1104",
+        `duplicate '@json.strict' decorator on '${d.name}'`,
+        at.start,
+        at.end,
+      );
+    compilation.strictJsonTypes.add(d.start);
+    const rest: Expr[] =
+      d.decorators !== undefined ? withoutLast(d.decorators) : [];
+    decl = {
+      ...d,
+      id: nextId(compilation.ids),
+      decorators: rest.length > 0 ? rest : undefined,
+    };
+  }
+  if (!exported) return [decl];
+  const start = decl.start;
+  const end = decl.end;
+  return [
+    { id: nextId(compilation.ids), kind: "export", body: decl, start, end },
+  ];
 }
 
 // `@json.rename("key")`, `@json.skip` and `@json.default(value)` on a field of a class deriving
@@ -1574,7 +1693,9 @@ function jsonField(
       at.end,
     );
   const count = at.kind === "call" ? at.args.length : 0;
+  let markKind = attribute;
   let argument = "";
+  let extraMember: ClassMember | undefined = undefined;
   if (attribute === "skip") {
     if (at.kind === "call")
       throw new CompileError(
@@ -1603,10 +1724,79 @@ function jsonField(
       );
     argument = key.value;
   } else {
-    argument = constantJson(at.args[0]!);
+    const expr: Ref<Expr> = at.args[0]!;
+    const constant = tryConstantJson(expr);
+    if (constant !== undefined) {
+      argument = constant;
+    } else {
+      markKind = "computed";
+      const methodName = `__fsh_json_default_${field}`;
+      argument = methodName;
+      let returnType: TypeNode | undefined = undefined;
+      if (m.kind === "field" && m.type !== undefined) {
+        const freshType = renumberTypeNode(cloneTypeNode(m.type), () =>
+          nextId(compilation.ids),
+        );
+        if (m.optional) {
+          const nullNode: TypeNode = {
+            id: nextId(compilation.ids),
+            kind: "ref",
+            name: "null",
+            args: [],
+            start: m.start,
+            end: m.end,
+          };
+          returnType = {
+            id: nextId(compilation.ids),
+            kind: "union",
+            types: [freshType, nullNode],
+            start: m.start,
+            end: m.end,
+          };
+        } else {
+          returnType = freshType;
+        }
+      }
+      const body: Stmt[] = renumberStmts(
+        [
+          {
+            id: nextId(compilation.ids),
+            kind: "return",
+            value: cloneExpr(expr),
+            start: expr.start,
+            end: expr.end,
+          },
+        ],
+        () => nextId(compilation.ids),
+      );
+      extraMember = {
+        id: nextId(compilation.ids),
+        kind: "method",
+        name: methodName,
+        modifiers: ["private", "static"],
+        decorators: [],
+        optional: false,
+        generator: false,
+        typeParams: [],
+        params: [],
+        returnType,
+        body,
+        start: expr.start,
+        end: expr.end,
+      };
+    }
   }
-  const taken = `json ${attribute} ${field} `;
-  if (d.derives !== undefined && d.derives.some((x) => x.startsWith(taken)))
+  const taken = `json ${markKind} ${field} `;
+  const dup =
+    attribute === "default"
+      ? d.derives !== undefined &&
+        d.derives.some(
+          (x) =>
+            x.startsWith(`json default ${field} `) ||
+            x.startsWith(`json computed ${field} `),
+        )
+      : d.derives !== undefined && d.derives.some((x) => x.startsWith(taken));
+  if (dup)
     throw new CompileError(
       "E1104",
       `'${field}' already has '@json.${attribute}'`,
@@ -1620,6 +1810,7 @@ function jsonField(
         ? withDecorators(d.members[i]!, withoutLast(d.members[i]!.decorators))
         : cloneClassMember(d.members[i]!),
     );
+  if (extraMember !== undefined) members.push(extraMember);
   const decl: Stmt = {
     ...d,
     id: nextId(compilation.ids),
@@ -1635,11 +1826,8 @@ function jsonField(
 }
 
 // A constant `@json.default` value as JSON text: a number, string, boolean or null, or an array
-// of them.
-// ponytail: constants only, so the reader can read the default as it reads JSON; take any
-// expression when a missing field needs a computed value.
-/** @throws {CompileError} */
-function constantJson(e: Ref<Expr>): string {
+// of them; undefined when the argument is a computed expression evaluated on each missing field.
+function tryConstantJson(e: Ref<Expr>): string | undefined {
   if (e.kind === "int") return `${e.value}`;
   if (e.kind === "float") return JSON.stringify(e.value);
   if (e.kind === "string") return JSON.stringify(e.value);
@@ -1649,28 +1837,21 @@ function constantJson(e: Ref<Expr>): string {
     e.kind === "unary" &&
     e.op === "-" &&
     (e.operand.kind === "int" || e.operand.kind === "float")
-  )
-    return `-${constantJson(e.operand)}`;
+  ) {
+    const inner = tryConstantJson(e.operand);
+    return inner !== undefined ? `-${inner}` : undefined;
+  }
   if (e.kind === "array") {
     let parts: string[] = [];
     for (const x of e.elements) {
-      if (x === undefined || x.kind === "spread")
-        throw new CompileError(
-          "E1104",
-          "'@json.default' takes a constant: a number, string, boolean or null, or an array of them",
-          e.start,
-          e.end,
-        );
-      parts.push(constantJson(x));
+      if (x === undefined || x.kind === "spread") return undefined;
+      const part = tryConstantJson(x);
+      if (part === undefined) return undefined;
+      parts.push(part);
     }
     return `[${parts.join(",")}]`;
   }
-  throw new CompileError(
-    "E1104",
-    "'@json.default' takes a constant: a number, string, boolean or null, or an array of them",
-    e.start,
-    e.end,
-  );
+  return undefined;
 }
 
 // Whether a decorator is `@derive(...)` naming Json.

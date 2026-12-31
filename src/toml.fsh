@@ -878,3 +878,124 @@ function tableAt(sections: Ref<Section[]>, steps: Ref<TomlStep[]>): Entries {
   }
   return keys;
 }
+
+// A value to write as TOML 1.0. Tables keep their keys in insertion order.
+export type TomlOutEntry = { key: string; value: TomlOut };
+export type TomlOut =
+  | { kind: "null" }
+  | { kind: "bool"; value: boolean }
+  | { kind: "number"; text: string; float: boolean }
+  | { kind: "string"; value: string }
+  | { kind: "datetime"; text: string }
+  | { kind: "list"; items: TomlOut[] }
+  | { kind: "table"; entries: TomlOutEntry[] };
+
+// A float formatted as TOML 1.0 expects: inf, -inf, nan, or a decimal with a point or exponent.
+export function tomlFloatText(n: f64): string {
+  if (Number.isNaN(n)) return "nan";
+  if (n === 1.0 / 0.0) return "inf";
+  if (n === -1.0 / 0.0) return "-inf";
+  const text = String(n);
+  return /^-?\d+$/.test(text) ? `${text}.0` : text;
+}
+
+// A string escaped as a TOML 1.0 basic string, escaping quotes, backslashes, and all control
+// characters including DEL (0x7f).
+export function tomlString(s: string): string {
+  let out = '"';
+  const n = s.length as i64;
+  for (let i: i64 = 0; i < n; i++) {
+    const ch = s.charAt(i);
+    if (ch === '"') out += '\\"';
+    else if (ch === "\\") out += "\\\\";
+    else if (ch === "\b") out += "\\b";
+    else if (ch === "\t") out += "\\t";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\f") out += "\\f";
+    else if (ch === "\r") out += "\\r";
+    else {
+      const code = s.charCodeAt(i as usize);
+      if (code < 0x20 || code === 0x7f)
+        out += "\\u" + code.toString(16).padStart(4, "0");
+      else out += ch;
+    }
+  }
+  return out + '"';
+}
+
+// A TOML key: bare when it holds only ASCII letters, digits, underscores and dashes, quoted
+// otherwise.
+export function tomlKey(k: string): string {
+  return /^[A-Za-z0-9_-]+$/.test(k) ? k : tomlString(k);
+}
+
+function tomlTableList(d: Ref<TomlOut>): boolean {
+  return (
+    d.kind === "list" &&
+    d.items.length > 0 &&
+    d.items.every((x) => x.kind === "table")
+  );
+}
+
+function tomlInline(d: Ref<TomlOut>): string throws TomlError {
+  if (d.kind === "null") throw new TomlError("TOML has no null value", 0);
+  if (d.kind === "bool") return d.value ? "true" : "false";
+  if (d.kind === "number")
+    return d.float && /^-?\d+$/.test(d.text) ? `${d.text}.0` : d.text;
+  if (d.kind === "string") return tomlString(d.value);
+  if (d.kind === "datetime") return d.text;
+  if (d.kind === "list") {
+    let parts: string[] = [];
+    for (const x of d.items) parts.push(tomlInline(x));
+    return `[${parts.join(", ")}]`;
+  }
+  if (d.kind === "table") {
+    let parts: string[] = [];
+    for (const e of d.entries)
+      if (e.value.kind !== "null")
+        parts.push(`${tomlKey(e.key)} = ${tomlInline(e.value)}`);
+    return parts.length === 0 ? "{}" : `{ ${parts.join(", ")} }`;
+  }
+  return "";
+}
+
+// A table under `path`: its plain keys first, as TOML requires, then its tables and arrays of
+// tables under headers. A null leaves its key out, since TOML has no null.
+function writeTomlTable(
+  d: Ref<TomlOut>,
+  path: Ref<string[]>,
+  out: Mut<string[]>,
+): void throws TomlError {
+  if (d.kind !== "table") return;
+  for (const e of d.entries)
+    if (
+      e.value.kind !== "null" &&
+      e.value.kind !== "table" &&
+      !tomlTableList(e.value)
+    )
+      out.push(`${tomlKey(e.key)} = ${tomlInline(e.value)}`);
+  for (const e of d.entries) {
+    const k = e.key;
+    const x: Ref<TomlOut> = e.value;
+    const under = [...path, tomlKey(k)];
+    if (x.kind === "table") {
+      if (out.length > 0) out.push("");
+      out.push(`[${under.join(".")}]`);
+      writeTomlTable(x, under, out);
+    } else if (tomlTableList(x) && x.kind === "list") {
+      for (const item of x.items) {
+        if (out.length > 0) out.push("");
+        out.push(`[[${under.join(".")}]]`);
+        writeTomlTable(item, under, out);
+      }
+    }
+  }
+}
+
+// Write a TOML 1.0 document. The root must be a table.
+export function writeToml(d: Ref<TomlOut>): string throws TomlError {
+  if (d.kind !== "table") throw new TomlError("a TOML document is a table", 0);
+  let out: string[] = [];
+  writeTomlTable(d, [], out);
+  return out.length === 0 ? "" : `${out.join("\n")}\n`;
+}

@@ -39,18 +39,26 @@ async function main() {
 // case: with_timeout_void
 // expect: work 5
 // expect: timed out
+// expect: work 5
+// expect: timed out void
 // expect: after
-import { withTimeoutVoid } from "std:async";
+import { withTimeout, withTimeoutVoid } from "std:async";
 async function work(ms: i64): Promise<void> {
   await sleep(ms);
   console.log("work", ms);
 }
 async function main() {
   try {
+    await withTimeout(work(5), 1000);
+    await withTimeout(work(300), 20);
+  } catch (e) {
+    console.log("timed out");
+  }
+  try {
     await withTimeoutVoid(work(5), 1000);
     await withTimeoutVoid(work(300), 20);
   } catch (e) {
-    console.log("timed out");
+    console.log("timed out void");
   }
   await sleep(400);
   console.log("after");

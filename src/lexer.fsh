@@ -273,9 +273,25 @@ function digits(src: string, from: usize, base: i64): usize {
   return end;
 }
 
+// Whether `src` opens with the TS-compat edition directive (first line, or second after a shebang).
+function isTsCompatSource(src: string): boolean {
+  const shebang = src.startsWith("#!");
+  const start: usize = shebang ? ((src.indexOf("\n") + 1) as usize) : 0;
+  if (shebang && start === 0) return false;
+  const newline = src.indexOf("\n", start as i64);
+  const line = src
+    .slice(start as i64, newline < 0 ? (src.length as i64) : newline)
+    .replace(/\r$/, "");
+  return line === "// @fish-edition ts-compat";
+}
+
 // The end of the number starting at `i`, and which kind of number it is.
 /** @throws {CompileError} */
-function number(src: string, i: usize): [usize, "int" | "float" | "bigint"] {
+function number(
+  src: string,
+  i: usize,
+  tsCompat: boolean,
+): [usize, "int" | "float" | "bigint"] {
   const prefix =
     src.charAt(i as i64) === "0"
       ? src.charAt((i + 1) as i64).toLowerCase()
@@ -286,33 +302,65 @@ function number(src: string, i: usize): [usize, "int" | "float" | "bigint"] {
   if (base === 10 && (prefix === "_" || isDigit(prefix)))
     throw catalogued("E0002", "lexer.leadingZero", [], i, digits(src, i, 10));
   let end = digits(src, from, base);
-  if (end === from && base !== 10)
-    throw catalogued(
-      "E0002",
-      base === 16
-        ? "lexer.hexDigit"
-        : base === 8
-          ? "lexer.octalDigit"
-          : "lexer.binaryDigit",
-      [],
-      i,
-      end,
-    );
   let kind: "int" | "float" | "bigint" = "int";
   // The dots of a match range, as in '0..=9', aren't part of its first number.
   const range = src.startsWith("..=", end as i64);
-  if (base === 10 && src.charAt(end as i64) === "." && !range) {
-    kind = "float";
-    end = digits(src, end + 1, 10);
-  }
-  const e = src.charAt(end as i64);
-  if (base === 10 && (e === "e" || e === "E")) {
-    kind = "float";
-    const sign = src.charAt((end + 1) as i64);
-    const at = end + (sign === "+" || sign === "-" ? 2 : 1);
-    if (!isDigit(src.charAt(at as i64)))
-      throw catalogued("E0002", "lexer.digit", [], i, at);
-    end = digits(src, at, 10);
+  if (base === 16) {
+    let hasDot = false;
+    if (src.charAt(end as i64) === "." && !range) {
+      const afterDot = src.charAt((end + 1) as i64);
+      if (
+        end === from ||
+        hexValue(afterDot) >= 0 ||
+        afterDot === "_" ||
+        afterDot === "p" ||
+        afterDot === "P"
+      ) {
+        hasDot = true;
+        const fracStart = end + 1;
+        const fracEnd = digits(src, fracStart, 16);
+        if (end === from && fracEnd === fracStart)
+          throw catalogued("E0002", "lexer.hexDigit", [], i, fracEnd);
+        end = fracEnd;
+      }
+    }
+    if (!hasDot && end === from)
+      throw catalogued("E0002", "lexer.hexDigit", [], i, end);
+    const p = src.charAt(end as i64);
+    if (hasDot || p === "p" || p === "P") {
+      if (p !== "p" && p !== "P")
+        throw catalogued("E0002", "lexer.hexFloatExponent", [], i, end);
+      kind = "float";
+      const sign = src.charAt((end + 1) as i64);
+      const at = end + (sign === "+" || sign === "-" ? 2 : 1);
+      if (!isDigit(src.charAt(at as i64)))
+        throw catalogued("E0002", "lexer.digit", [], i, at);
+      end = digits(src, at, 10);
+      if (tsCompat)
+        throw catalogued("E0004", "lexer.hexFloatCompat", [], i, end);
+    }
+  } else {
+    if (end === from && base !== 10)
+      throw catalogued(
+        "E0002",
+        base === 8 ? "lexer.octalDigit" : "lexer.binaryDigit",
+        [],
+        i,
+        end,
+      );
+    if (base === 10 && src.charAt(end as i64) === "." && !range) {
+      kind = "float";
+      end = digits(src, end + 1, 10);
+    }
+    const e = src.charAt(end as i64);
+    if (base === 10 && (e === "e" || e === "E")) {
+      kind = "float";
+      const sign = src.charAt((end + 1) as i64);
+      const at = end + (sign === "+" || sign === "-" ? 2 : 1);
+      if (!isDigit(src.charAt(at as i64)))
+        throw catalogued("E0002", "lexer.digit", [], i, at);
+      end = digits(src, at, 10);
+    }
   }
   if (kind === "int" && src.charAt(end as i64) === "n")
     return [end + 1, "bigint"];
@@ -338,13 +386,16 @@ export class Lexer {
   substitutions: usize[];
   // Every comment scanned so far, in source order.
   comments: Comment[];
+  // Whether TS-compat edition restrictions apply (refusing Fish-only literal syntax).
+  tsCompat: boolean;
 
-  constructor(src: string, from: usize) {
+  constructor(src: string, from: usize, tsCompat: boolean = false) {
     this.src = src;
     this.i = from;
     this.newlineBefore = false;
     this.substitutions = [];
     this.comments = [];
+    this.tsCompat = tsCompat || isTsCompatSource(src);
   }
 
   /** @throws {CompileError} */
@@ -570,7 +621,7 @@ export class Lexer {
       this.i = this.identEnd(start);
       return this.token("ident", src.slice(start as i64, this.i as i64), start);
     } else if (isDigit(c) || (c === "." && isDigit(after))) {
-      const [end, kind] = number(src, start);
+      const [end, kind] = number(src, start, this.tsCompat);
       this.i = end;
       return this.token(kind, src.slice(start as i64, end as i64), start);
     } else if (
@@ -685,8 +736,12 @@ export class Lexer {
 }
 
 // Scanning starts at `from`, so tokens read from inside a comment keep their offsets in the file.
-export function lexer(src: string, from: usize = 0): Lexer {
-  return new Lexer(src, from);
+export function lexer(
+  src: string,
+  from: usize = 0,
+  tsCompat: boolean = false,
+): Lexer {
+  return new Lexer(src, from, tsCompat);
 }
 
 // A doc comment's lines between its markers, each without its leading `*`.

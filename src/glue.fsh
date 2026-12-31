@@ -1,6 +1,13 @@
 import assert from "std:assert";
 import type { Expr } from "./parser.fsh";
-import { ARRAY, DYN, compound, Conversions, textOf } from "./layout.fsh";
+import {
+  ARRAY,
+  DYN,
+  compound,
+  Conversions,
+  literalOf,
+  textOf,
+} from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
   EMBEDDED,
@@ -631,6 +638,24 @@ export class Glue<H extends CodegenHost> {
       const differ = this.host.temp();
       this.host.emit(`${differ} = xor i1 ${same}, true`);
       return differ;
+    }
+    if (condition !== undefined && condition !== "") {
+      const [la, ra] = [
+        this.host.tables.typing.plainOf(lt),
+        this.host.tables.typing.plainOf(rt),
+      ];
+      if (
+        isInteger(la) &&
+        isInteger(ra) &&
+        (la !== ra || lt !== la || rt !== ra)
+      )
+        return new Conversions(this.host).compareIntegers(
+          e.op,
+          literalOf(this.host.tables.typing, lt) ?? a,
+          la,
+          literalOf(this.host.tables.typing, rt) ?? b,
+          ra,
+        );
     }
     // An operand keeps a literal type only when both are the same string literal.
     const type = this.host.coercionAt(e.left) ?? this.host.typeAt(e.left)!;
@@ -1442,7 +1467,47 @@ export class Glue<H extends CodegenHost> {
       this.host.emit(`call void @fsh_rt_json_write_raw(ptr ${w}, ptr ${text})`);
       return;
     }
+    if (r.kind === "class" && r.date === true) {
+      const ms = this.host.temp();
+      this.host.emit(`${ms} = extractvalue ${this.host.llvm(t)} ${v}, 0`);
+      this.host.emit(`call void @fsh_rt_json_date(ptr ${w}, i64 ${ms})`);
+      return;
+    }
     if (r.kind === "class") {
+      const toJson = this.host.tables.toJsons.get(t as ClassType);
+      if (toJson !== undefined) {
+        const toJsonId = toJson.id;
+        const toJsonReturns = toJson.returns;
+        const slot = this.host.alloca(this.host.llvm(t));
+        this.host.emit(`store ${this.host.llvm(t)} ${v}, ptr ${slot}`);
+        const owner = this.host.bodyAt(toJsonId).owner!;
+        const selfPtr = this.host.upcast(slot, t as ClassType, owner);
+        let paramSpecs: { type: Type; rest: boolean }[] = [];
+        const inst = this.host.tables.arenas.instanceOf(toJsonId);
+        const body = this.host.tables.arenas.bodyOf(inst.body);
+        for (const p of body.params) {
+          const local = inst.locals.get(p)!;
+          paramSpecs.push({
+            type: this.host.tables.arenas.localOf(local).type,
+            rest: p.rest,
+          });
+        }
+        let args: string[] = [];
+        for (const ps of paramSpecs) {
+          const llvmType = this.host.llvm(ps.type);
+          const val = ps.rest
+            ? "zeroinitializer"
+            : this.host.convert("zeroinitializer", "null", ps.type);
+          args.push(`${llvmType} ${val}`);
+        }
+        const res = this.transfers().invoke(toJsonId, selfPtr, args);
+        if (res !== undefined) {
+          this.jsonWrite(w, res, toJsonReturns);
+          const loweredRet = this.host.tables.typing.lower(toJsonReturns);
+          this.host.dispose(res, loweredRet);
+        }
+        return;
+      }
       const ver = this.host.tables.versionedTypes.get(written)?.version;
       this.jsonObject(
         w,

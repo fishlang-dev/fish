@@ -315,6 +315,8 @@ export class Receivers<C extends Context> {
         ? this.ctx.resolveWith(written.throws, joinedScope(scope, bindings))
         : undefined;
     if (throws !== undefined) throws = this.ctx.tables().typing.stored(throws);
+    if (throws !== undefined && this.typing().isNever(throws))
+      throws = undefined;
     return { type: returns, throws, what: name };
   }
 
@@ -846,6 +848,7 @@ export class Receivers<C extends Context> {
       );
     }
     for (let i: usize = 0; i < e.args.length; i++) {
+      this.ctx.expect(e.args[i]!, found.params[i]!);
       const type = this.ctx.value(e.args[i]!);
       this.ctx.coerceAs(
         e.args[i]!,
@@ -1035,8 +1038,6 @@ export class Receivers<C extends Context> {
         e.start,
         e.end,
       );
-    if (this.linked(callee))
-      throw unsupported("unsupported.optionalCallsInOptionalChain", e);
     if (m.owned === true)
       throw unsupported("unsupported.optionalCallsMethodsTakingObjectOver", e);
     if (this.typing().promiseElement(m.returns) !== undefined)
@@ -1867,7 +1868,7 @@ export class Receivers<C extends Context> {
     if (t === undefined || !isClassType(this.typing(), t)) return false;
     const c = this.ctx.classOf(t);
     if (this.typing().field(t, name) !== undefined) return false;
-    const arenas = this.ctx.tables().arenas;
+    const arenas: Ref<Arenas> = this.ctx.tables().arenas;
     return !declaresMember(arenas, arenas.classOf(c), name);
   }
 
@@ -2738,8 +2739,9 @@ export class Receivers<C extends Context> {
   paramRefToMutFix(this: Mut<this>, id: LocalId): Fix[] {
     const local = this.ctx.view().arenas.localOf(id);
     if (!local.param) return [];
-    const arenas = this.ctx.view().arenas;
-    const body = bodyOf(arenas, arenas.instanceOf(this.ctx.checking()));
+    const curId = this.ctx.checking();
+    const arenas: Ref<Arenas> = this.ctx.view().arenas;
+    const body = bodyOf(arenas, arenas.instanceOf(curId));
     if (
       body.start >= STD_BASE ||
       body.foreign === true ||
@@ -2770,8 +2772,9 @@ export class Receivers<C extends Context> {
 
   // Machine-applicable edit adding `this: Mut<this>` (or upgrading `this: Ref<this>`) on the current method.
   thisMutFix(this: Mut<this>): Fix[] {
-    const arenas = this.ctx.view().arenas;
-    const body = bodyOf(arenas, arenas.instanceOf(this.ctx.checking()));
+    const curId = this.ctx.checking();
+    const arenas: Ref<Arenas> = this.ctx.view().arenas;
+    const body = bodyOf(arenas, arenas.instanceOf(curId));
     if (
       body.self === undefined ||
       body.self.constructor ||
@@ -2795,9 +2798,12 @@ export class Receivers<C extends Context> {
       }
       return [];
     }
+    const bodyStart = body.start;
+    const bodyEnd = body.end;
+    const hasParams = body.params.length > 0;
     const written = writtenSpan(this.ctx.view().files, {
-      start: body.start,
-      end: body.end,
+      start: bodyStart,
+      end: bodyEnd,
     });
     let fileSrc = "";
     let fileBase: usize = 0;
@@ -2878,8 +2884,7 @@ export class Receivers<C extends Context> {
         else if (ch === ">" && depth > 0) depth--;
         else if (ch === "(" && depth === 0) {
           const at = fileBase + i + 1;
-          const text =
-            body.params.length > 0 ? "this: Mut<this>, " : "this: Mut<this>";
+          const text = hasParams ? "this: Mut<this>, " : "this: Mut<this>";
           return [
             {
               kind: "mut",

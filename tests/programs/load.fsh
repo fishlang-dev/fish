@@ -76,11 +76,11 @@ async function main(): Promise<void> throws LoadError {
 // expect:     1 x refused
 // expect:   vus_max.................: 2
 // Percentiles fall between the nearest ranks, as k6's do, and the summary reads as k6's end of test.
-import { percentile, report } from "std:load";
+import { percentile, report, type Summary } from "std:load";
 function main(): void {
   const xs = [1.0, 2.0, 3.0, 4.0];
   console.log(percentile(xs, 50.0), percentile(xs, 0.0), percentile(xs, 100.0), percentile(xs, 75.0));
-  const summary = { durations: [0.5, 0.6, 0.7, 0.705], seconds: 2.0, vusMax: 2, checks: [{ name: "status is 200", passes: 2, fails: 0 }, { name: "fast", passes: 1, fails: 1 }], errors: [{ message: "refused", count: 1 }] };
+  const summary: Summary = { durations: [0.5, 0.6, 0.7, 0.705], seconds: 2.0, vusMax: 2, checks: [{ name: "status is 200", passes: 2, fails: 0 }, { name: "fast", passes: 1, fails: 1 }], errors: [{ message: "refused", count: 1 }] };
   console.log(report(summary));
 }
 // case: load_iteration_panics

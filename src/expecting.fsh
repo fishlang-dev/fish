@@ -9,7 +9,7 @@ import {
   shownName,
   wholeOf,
 } from "./classes.fsh";
-import { catalogued, CompileError } from "./diag.fsh";
+import { catalogued, CompileError, withFixes } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type {
   BinaryOp,
@@ -31,7 +31,10 @@ import {
   bindings,
   literalOf,
   made,
+  matchArmsFix,
+  matchArmStyle,
   missing,
+  missingPatterns,
   objectFields,
   uncovered,
   type PatternTest,
@@ -69,6 +72,7 @@ import type {
 } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import type {
+  Arenas,
   BodyId,
   ClassId,
   DynField,
@@ -147,20 +151,33 @@ function rootedAtVariable(e: Ref<Expr>): boolean {
 const LOWERED = new Set([
   "__args",
   "__awaited",
+  "__bind",
+  "__callCount",
+  "__called",
+  "__calledTimes",
+  "__calledWith",
+  "__calls",
   "__compared",
+  "__comparedDiff",
+  "__comparedText",
   "__finished",
+  "__formatSubset",
   "__inspect",
   "__lines",
   "__looped",
+  "__matchCall",
+  "__matchObject",
   "__matched",
   "__negated",
   "__never",
   "__nextTick",
+  "__packArgs",
   "__pass",
   "__runAsync",
-  "__runAsyncVoid",
   "__satisfied",
   "__shown",
+  "__shownDiff",
+  "__shownString",
   "__snapshot",
   "__sseEvents",
   "__staticEmbedded",
@@ -953,7 +970,11 @@ export class Expecting<C extends Context> {
     }
     const made = instance ? this.instanceArrow(e) : undefined;
     if (made !== undefined) this.expectMade(made, t);
-    else this.expectMade(e, t);
+    else {
+      const mocked = this.mockArrow(e, t);
+      if (mocked !== undefined) this.expectMade(mocked, t);
+      else this.expectMade(e, t);
+    }
   }
 
   /** @throws {CompileError} */
@@ -1733,14 +1754,44 @@ export class Expecting<C extends Context> {
       [subject],
       tb.arenas.instanceOf(checking).patterns,
     );
-    if (example !== undefined)
-      throw missing(
+    if (example !== undefined) {
+      const err = missing(
         this.ctx.tables().typing,
         example[0]!,
         subject,
         e.start,
         e.subject.end + 1,
       );
+      const style = matchArmStyle(e.arms);
+      let missRows: Pattern[][] = [];
+      for (const a of e.arms)
+        if (a.guard === undefined) missRows.push([clonePattern(a.pattern)]);
+      const inScope = this.ctx.names(e.start);
+      const tbNow = this.ctx.tables();
+      const file = tbNow.files.find(
+        (f) =>
+          f.std !== true &&
+          f.made === undefined &&
+          e.start >= f.base &&
+          e.end <= f.base + f.src.length,
+      );
+      if (file !== undefined) {
+        const fileSrc = file!.src.clone();
+        const fileBase = file!.base;
+        const pats = missingPatterns(
+          tbNow.typing,
+          tbNow.ids,
+          missRows,
+          subject,
+          tbNow.arenas.instanceOf(checking).patterns,
+          inScope,
+          style,
+        );
+        const fix = matchArmsFix(fileSrc, fileBase, e, pats);
+        if (fix !== undefined) throw withFixes(err, [fix]);
+      }
+      throw err;
+    }
     if (!wanted) return "void";
     // Arms that only throw give nothing, so some other arm has to.
     if (given.length === 0)
@@ -3235,6 +3286,239 @@ export class Expecting<C extends Context> {
   // arguments: given a function type, its parameters take that type's, and the call inside
   // infers the generic function's types from them.
   /** @throws {CompileError} */
+  isMockFn(this: Mut<this>, t: Type): boolean {
+    const held = this.heldBy(t);
+    const r = recOf(this.typing(), held);
+    if (r?.kind !== "class") return false;
+    const node = this.clsNode(held as ClassType);
+    const name = node.name;
+    const start = node.start;
+    return (
+      name === "MockFn" &&
+      stdModuleAt(this.ctx.tables().files, start) === "std:test"
+    );
+  }
+
+  // Whether `e` is a MockFn value that can be forwarded into an expected function or callable Dyn.
+  /** @throws {CompileError} */
+  private isMockExpr(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind === "ident") {
+      const local = this.ctx.lookup(e.name, undefined);
+      if (local === undefined) return false;
+      const localType = this.lc(local).type;
+      return this.isMockFn(localType);
+    }
+    if (e.kind === "call" && e.callee.kind === "ident") {
+      const body = this.bodyNamed(e.callee.name);
+      if (body === undefined) return false;
+      const name = body.name;
+      const start = body.start;
+      return (
+        /^(__fnVoid|fn)(-fsh\d+)?$/.test(name) &&
+        stdModuleAt(this.ctx.tables().files, start) === "std:test"
+      );
+    }
+    return false;
+  }
+
+  private forwardMockArrow(
+    this: Mut<this>,
+    receiver: Expr,
+    paramCount: usize,
+    isRest: boolean,
+    at: Ref<Span>,
+  ): Expr {
+    let params: Param[] = [];
+    let callArgs: Expr[] = [];
+    for (let i: usize = 0; i < paramCount; i++) {
+      const pname = `__mock_arg${i}`;
+      const rest = isRest && i + 1 === paramCount;
+      params.push({
+        start: at.start,
+        end: at.end,
+        id: nextId(this.ctx.tables().ids),
+        pattern: {
+          id: nextId(this.ctx.tables().ids),
+          kind: "ident",
+          name: pname,
+          start: at.start,
+          end: at.end,
+        },
+        type: undefined,
+        optional: false,
+        rest,
+        default: undefined,
+        modifiers: [],
+        decorators: [],
+        comptime: false,
+      });
+      const ident: Expr = {
+        id: nextId(this.ctx.tables().ids),
+        kind: "ident",
+        name: pname,
+        start: at.start,
+        end: at.end,
+      };
+      callArgs.push(
+        rest
+          ? {
+              id: nextId(this.ctx.tables().ids),
+              kind: "spread",
+              value: ident,
+              start: at.start,
+              end: at.end,
+            }
+          : ident,
+      );
+    }
+    const callExpr: Expr = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "call",
+      callee: {
+        id: nextId(this.ctx.tables().ids),
+        kind: "member",
+        object: receiver,
+        name: "call",
+        optional: false,
+        start: at.start,
+        end: at.end,
+      },
+      typeArgs: [],
+      args: callArgs,
+      optional: false,
+      start: at.start,
+      end: at.end,
+    };
+    return {
+      id: nextId(this.ctx.tables().ids),
+      kind: "arrow",
+      move: false,
+      async: false,
+      typeParams: [],
+      params,
+      returnType: undefined,
+      throws: undefined,
+      body: callExpr,
+      start: at.start,
+      end: at.end,
+    };
+  }
+
+  private replaceMockExpr(
+    this: Mut<this>,
+    id: usize,
+    into: Expr,
+  ): Expr {
+    return this.ctx.tables().rewrites.replaceAt(id, into);
+  }
+
+  // A MockFn meeting a function type or stored callable Dyn becomes a forwarding arrow calling
+  // `.call(...)` (or `.__bind(...)` when stored as a Dyn so the original mock is never moved).
+  /** @throws {CompileError} */
+  private mockArrow(this: Mut<this>, e: Ref<Expr>, t: Type): Expr | undefined {
+    let fnType: FunctionType | undefined = undefined;
+    let dynType: DynType | undefined = undefined;
+    const r = recOf(this.typing(), t);
+    if (r?.kind === "function" && r.generic === undefined) {
+      fnType = t as FunctionType;
+    } else if (r?.kind === "dyn" && this.isCallable(t)) {
+      dynType = t as DynType;
+      fnType = this.typing().callableOf.get(r.of);
+    } else if (r?.kind === "union") {
+      let callables: DynType[] = [];
+      for (const m of r.members)
+        if (this.isCallable(m)) callables.push(m as DynType);
+      if (callables.length === 1) {
+        dynType = callables[0]!;
+        fnType = this.typing().callableOf.get(this.typing().rec(dynType).of);
+      }
+    }
+    if (fnType === undefined) return undefined;
+    const fnRec = this.typing().rec(fnType);
+    if (fnRec.generic !== undefined) return undefined;
+    if (!this.isMockExpr(e)) return undefined;
+    const at = { start: e.start, end: e.end };
+    const id = e.id;
+    const paramCount = fnRec.params.length;
+    const isRest = fnRec.rest === true;
+    const targetDyn: DynType =
+      dynType !== undefined
+        ? dynType
+        : this.ctx.tables().typing.callableType(fnType);
+    const mockIdent: Expr = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "ident",
+      name: "__mock_fn",
+      start: at.start,
+      end: at.end,
+    };
+    const inner = this.forwardMockArrow(mockIdent, paramCount, isRest, at);
+    const outer: Expr = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "arrow",
+      move: false,
+      async: false,
+      typeParams: [],
+      params: [
+        {
+          start: at.start,
+          end: at.end,
+          id: nextId(this.ctx.tables().ids),
+          pattern: {
+            id: nextId(this.ctx.tables().ids),
+            kind: "ident",
+            name: "__mock_fn",
+            start: at.start,
+            end: at.end,
+          },
+          type: undefined,
+          optional: false,
+          rest: false,
+          default: undefined,
+          modifiers: [],
+          decorators: [],
+          comptime: false,
+        },
+      ],
+      returnType: undefined,
+      throws: undefined,
+      body: inner,
+      start: at.start,
+      end: at.end,
+    };
+    const fresh = withIdExpr(cloneExpr(e), nextId(this.ctx.tables().ids), 0);
+    const bindCall: Expr = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "call",
+      callee: {
+        id: nextId(this.ctx.tables().ids),
+        kind: "member",
+        object: fresh,
+        name: "__bind",
+        optional: false,
+        start: at.start,
+        end: at.end,
+      },
+      typeArgs: [],
+      args: [outer],
+      optional: false,
+      start: at.start,
+      end: at.end,
+    };
+    const replaced = this.replaceMockExpr(id, bindCall);
+    if (replaced.kind === "call" && replaced.args.length === 1) {
+      const repOuter: Ref<Expr> = replaced.args[0]!;
+      if (repOuter.kind === "arrow" && !Array.isArray(repOuter.body)) {
+        const repInner: Ref<Expr> = repOuter.body;
+        this.ctx
+          .tables()
+          .mockArrows.set(repInner.id, { fnType, dynType: targetDyn });
+      }
+    }
+    return replaced;
+  }
+
+  /** @throws {CompileError} */
   instanceArrow(this: Mut<this>, e: Ref<Expr>): Expr | undefined {
     if (
       e.kind === "arrow" &&
@@ -3721,7 +4005,7 @@ export class Expecting<C extends Context> {
 
   // The dictionary an object literal written where `t` is expected makes: t's own, or an
   // optional field's.
-  private literalDict(this: Mut<this>, given: Type): MapType | undefined {
+  literalDict(this: Mut<this>, given: Type): MapType | undefined {
     let t = this.ctx.tables().typing.unfolded(given);
     if (isRefType(this.typing(), t))
       t = this.ctx.tables().typing.unfolded(this.typing().rec(t).to);
@@ -4138,7 +4422,7 @@ export class Expecting<C extends Context> {
     )
       return false;
     const info = this.ctx.classOf(owner);
-    const arenas = this.ctx.tables().arenas;
+    const arenas: Ref<Arenas> = this.ctx.tables().arenas;
     return abstractIn(arenas, arenas.classOf(info), name);
   }
 

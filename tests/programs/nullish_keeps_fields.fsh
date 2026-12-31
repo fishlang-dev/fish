@@ -79,7 +79,7 @@ function main(): void {
 }
 
 // case: inferred_return_keeps_fields
-// error: this returns a '{ v: string; w: string }', and an earlier 'return' made the return type '{ v: string }', which would drop some of it; write the function's return type
+// expect: q
 type P = { v: string };
 type Q = { v: string; w: string };
 function p(): P {
@@ -677,7 +677,7 @@ function main(): void {
 }
 
 // case: callback_deciding_a_type_parameter
-// error: this returns a '{ v: string; w: string }', and an earlier 'return' made the return type '{ v: string }', which would drop some of it
+// expect: q
 type P = { v: string };
 type Q = { v: string; w: string };
 function run<T>(make: (k: i64) => T): T {

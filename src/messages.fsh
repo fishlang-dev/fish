@@ -15,6 +15,9 @@ export const ENGLISH: Record<string, string> = {
     "multiple consecutive numeric separators are not permitted",
   "lexer.separatorHere": "numeric separators are not allowed here",
   "lexer.hexDigit": "hexadecimal digit expected",
+  "lexer.hexFloatExponent": "hexadecimal float literal requires a 'p' exponent",
+  "lexer.hexFloatCompat":
+    "hexadecimal float literals are a Fish extension and aren't allowed in the TS-compat edition",
   "lexer.octalDigit": "octal digit expected",
   "lexer.binaryDigit": "binary digit expected",
   "lexer.digit": "digit expected",
@@ -312,6 +315,7 @@ export const ENGLISH: Record<string, string> = {
     "cannot call '{0}' on '{1}' because it is a shared reference ('Ref'), which only reads",
   "expr.callTakesNumber": "{0} takes a number, not '{1}'",
   "expr.callTakesNumbers": "{0} takes numbers, not '{1}'",
+  "expr.callThreeNumbers": "{0} takes three numbers",
   "expr.callTwoNumbers": "{0} takes two numbers",
   "expr.callbackArgRequired":
     "'{0}' always passes its callback this argument, so the parameter can't be optional or have a default",
@@ -973,6 +977,9 @@ export const ENGLISH: Record<string, string> = {
   "expr.mathNoFunction": "'Math' has no '{0}' in Fish yet",
   "expr.mathTakesF64":
     "{0} takes a '{1}', an f64, not '{2}'; convert it with 'as', as in 'n as f64'",
+  "expr.mathIntDivision":
+    "{0} over integer division is already whole, because '{1}' division has already dropped the decimals; convert before dividing, as in '{2}((a as f64) / (b as f64))'",
+  "expr.floatBitsType": "{0} takes a '{1}', not '{2}'",
   "expr.maxConcurrentI64": "'maxConcurrent' is an 'i64', not '{0}'",
   "expr.measureArgs":
     "'{0}' takes the type it measures and no arguments, like '{0}<i64>()'",
@@ -1157,6 +1164,7 @@ export const ENGLISH: Record<string, string> = {
   "expr.parseTomlArgs": "'parseToml<T>(text)' takes the TOML text to read",
   "expr.parseTomlTypeArg":
     "'parseToml' takes the type to read as its type argument, as in parseToml<Config>(text)",
+  "expr.toTomlArgs": "'toToml(value)' takes one value to write",
   "expr.partitionPointArgs":
     "'partitionPoint' takes a function telling whether an element comes before the point, like '(x) => x < 10'",
   "expr.pathString": "a path is a 'string', not '{0}'",
@@ -1765,6 +1773,8 @@ export const ENGLISH: Record<string, string> = {
   "expr.unknownFunctionExpression": "unknown function this expression",
   "expr.unknownLiteralProperty":
     "object literal may only specify known properties, and '{0}' does not exist in type '{1}'",
+  "expr.unknownLiteralPropertyDidYouMean":
+    "object literal may only specify known properties, and '{0}' does not exist in type '{1}'; did you mean '{2}'?",
   "expr.unknownProperty":
     "an 'unknown' could hold anything, so it has no property '{0}' until it is narrowed; check what it holds first, with 'typeof', 'instanceof' or a type predicate",
   "expr.unshiftArgs": "'{0}' takes the values to put at the front",
@@ -1799,6 +1809,12 @@ export const ENGLISH: Record<string, string> = {
     "'viewFrom' borrows the variable holding its pointer, for as long as the view is used; put the pointer in a variable first",
   "expr.viewPointer":
     "'{0}' takes a raw pointer like 'Ptr<u8>' first, not '{1}'",
+  "expr.volatileNeedsPtr":
+    "'{0}' needs a raw pointer ('Ptr<T>' or 'MutPtr<T>'), not '{1}'",
+  "expr.volatileTypeArgs":
+    "'{0}' takes at most 1 type argument",
+  "expr.volatileTypeMismatch":
+    "'{0}<{1}>' expects a pointer to '{1}', not '{2}'",
   "expr.weakNewArgs":
     "'new Weak<T>()' takes no value and reaches none; make a Weak that reaches one with 'rc.downgrade()'",
   "expr.weakNoMethod":
@@ -1838,6 +1854,8 @@ export const ENGLISH: Record<string, string> = {
   "expr.bitRotateBy":
     "'{0}' takes the bits to rotate by as a 'u32', not '{1}'; convert it with 'as', as in 'n as u32'",
   "expr.bitTypeArgs": "'{0}' takes no type argument",
+  "expr.hintArgs": "'{0}' takes one boolean",
+  "expr.hintBoolean": "'{0}' takes a 'boolean', not '{1}'",
   "expr.tupleNoElementAt": "'{0}' has no element known to be at {1}",
   "expr.tuplePastRest":
     "an element of '{0}' past its first {1} is read from the end, as '.at(-1)' reads the last",
@@ -1866,6 +1884,8 @@ export const ENGLISH: Record<string, string> = {
     "'toPrecision' takes how many significant digits to print, or none to print as String(x) does",
   "expr.toExponentialArgs":
     "'toExponential' takes how many digits to print after the point, or none for as many as the number needs",
+  "expr.toLocaleStringArgs":
+    "'toLocaleString' takes an optional locale (English, 'en' or 'en-US', defaulting to 'en-US' when omitted) and an optional Intl.NumberFormatOptions object",
   "expr.digitsI64": "'{0}' takes its digits as an 'i64', not '{1}'",
   "expr.jsonStringifyIndent":
     "'JSON.stringify' indents by a number of spaces or a string, not '{0}'",
@@ -2575,7 +2595,7 @@ export const ENGLISH: Record<string, string> = {
     "this '{0}' leaves the scope of 'await using {1}' where another '{1}' hides it, so its disposer can't be awaited here; give the inner '{1}' another name",
   "control.caseNotComparable": "type '{0}' is not comparable to type '{1}'",
   "control.catchAnnotation":
-    "a catch parameter takes no type annotation: its type is what the 'try' can throw",
+    "a catch parameter's type annotation must be 'unknown' or 'any' if specified: its type is what the 'try' can throw",
   "control.catchNeverRuns":
     "nothing in this 'try' can throw, so its 'catch' never runs; remove the try/catch",
   "control.constFunctionArrow":
@@ -3642,6 +3662,8 @@ export const ENGLISH: Record<string, string> = {
     "a module isn't a value in Fish, so 'typeof' reads one of its exports, as in 'typeof import(\"{0}\").name'",
   "modules.workerPath":
     "'spawnWorker' takes its module's path as a string literal, as in 'spawnWorker<Send, Receive>(\"./worker.fsh\")', since the module is compiled into the program",
+  "modules.workerPoolPath":
+    "'workerPool' takes its module's path as a string literal, as in 'workerPool<Send, Receive>(\"./worker.fsh\", { size: 4 })', since the module is compiled into the program",
   "modules.workerMain":
     "a program that spawns workers runs them from its 'main', so 'main' must be async; write 'async function main()'",
   "modules.dynamicUnbound":
@@ -4156,6 +4178,8 @@ export const ENGLISH: Record<string, string> = {
   "jsgen.inspect": "'inspect' calls are not supported on the js target yet",
   "jsgen.integerConversions":
     "the integer conversions by range, as 'u8.from(x)' are not supported on the js target yet",
+  "jsgen.floatBits":
+    "float bit reinterpretations, as 'f64.toBits(x)' are not supported on the js target yet",
   "jsgen.integerMethods":
     "the integer methods named for how they overflow are not supported on the js target yet",
   "jsgen.mapSetClasses":
@@ -4359,6 +4383,11 @@ export const ENGLISH: Record<string, string> = {
     "'parseToml<T>(text)' reads arrays and Maps of values that are never missing, as TOML has no null",
   "tomlread.noReads":
     "'readText' reads only files fish.toml lists, and this package lists none; add them under [comptime], as in reads = [\"{0}\"]",
+  "tomlwrite.holdsItself": "'toToml(value)' writes no type that holds itself",
+  "tomlwrite.mapKeys":
+    "'toToml(value)' writes Maps keyed by string, as a table's keys are",
+  "tomlwrite.unsupported":
+    "'toToml(value)' cannot write a value of type '{0}'",
   "loadenv.fieldForm":
     "{0} reads fields with their types written, like 'PORT: u16'",
   "loadenv.fieldTypes":
@@ -4829,6 +4858,7 @@ export const ENGLISH: Record<string, string> = {
   "matchers.spread": "'{0}' takes its arguments written out, not spread",
   "matchers.takesCloseTo":
     "'{0}' takes the number to be close to and, optionally, how many digits after the point must match",
+  "matchers.takesCount": "'{0}' takes the number of calls to expect",
   "matchers.takesElement": "'{0}' takes the element or the text to find",
   "matchers.takesLength": "'{0}' takes the length to have",
   "matchers.takesNothing": "'{0}' takes nothing",
@@ -4875,6 +4905,10 @@ export const ENGLISH: Record<string, string> = {
     "the value assigned to '{0}' here is overwritten before anything reads it; remove the assignment",
   "warnings.deepCopy":
     "'{0}' deep-copies '{1}' read through a reference; bind it as 'Ref<{1}>' to borrow, or write '.clone()' if a copy is intended",
+  "warnings.intDivision":
+    "integer division drops the fractional part before {0}; convert to 'f64' before dividing, as in '(a as f64) / (b as f64)'",
+  "warnings.sequentialPromise":
+    "promise '{0}' is awaited only after other async work, so it runs sequentially in Fish; wrap them in 'Promise.all([...])' or start it with 'spawn(...)'",
   "warnings.lostCopy":
     "'{0}' is a copy of the value in the Map, and its changes are lost; change the value in place, as 'm.get(key)!.field = value' does, or put it back with 'set'",
   "warnings.staleCopy":
@@ -4925,6 +4959,9 @@ export const ENGLISH: Record<string, string> = {
     "the '{0}' '{1}' gives is dropped, but '@mustUse' says to use it: {2}; use it, or write 'void' before the call to drop it on purpose",
   "warnings.rustBorrow":
     "'&{0}' is an intersection of one type, so this parameter takes '{0}' owned; to borrow it, write 'Ref<{0}>', or 'Mut<{0}>' for Rust's '&mut'",
+  "warnings.externalDate":
+    "new Date() panics on invalid text from outside the program; parse it with Date.parse() and check for null",
+  "warnings.externalDateFrom": "the text came from outside here",
   "topology.both":
     "service '{0}' is linked into this binary or reached at its 'url', not both; remove one of the two",
   "topology.key": "a service's table takes 'url' or 'linked', not '{0}'",
@@ -5098,6 +5135,8 @@ export const ENGLISH: Record<string, string> = {
     "this route is left out of the document: its router is mounted under a prefix that isn't written as a string, or in a router that isn't held in a local variable",
   "openapi.leftOutDocumentRouter":
     "this route is left out of the document: its router isn't held in a local variable",
+  "openapi.opaqueMiddleware":
+    "'{0} {1}' sits behind a middleware the compiler can't inspect for auth; mark its security with router.use(mw, { security: ... }) or { security: \"none\" }",
   "refcounted.cycle":
     "'{0}.{1}' can lead back to a '{0}', and reference-counted objects that hold each other in a cycle are never freed; make one link of the cycle a 'Weak'",
   "migrate.arrowFunction":
@@ -5147,8 +5186,16 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' is a '.fsh' file, which Bun doesn't load; rename it to end in '.ts', mark it '// @fish-edition native', and import it by that name",
   "portable.fishPackage":
     "'{0}' is a Fish package this package depends on, which Bun can't load, as it isn't in node_modules; depend on an npm package instead, or copy the code into a '.ts' file",
+  "portable.hexFloat":
+    "a hexadecimal float literal is Fish's own syntax, which Bun doesn't parse; write it as a decimal float instead",
   "migrate.counterAtomic":
     "the top-level counter becomes 'const {0} = new Atomic({1})', updated with 'add' and 'sub' and read with 'load()'",
+  "migrate.dataInterface":
+    "'interface {0}' holds only fields, so it becomes 'type {0} = ...'",
+  "migrate.dateParse":
+    "new Date() panics in Fish on invalid text where JavaScript gives an Invalid Date; parse with Date.parse() and check for null",
+  "migrate.dateParseGuided":
+    "new Date() panics in Fish on invalid text where JavaScript gives an Invalid Date; use Date.parse() and check for null before constructing Date",
   "migrate.directive":
     "an edition directive is written '// @fish-edition native', '// @fish-edition rc' or '// @fish-edition ts-compat'",
   "migrate.fileRenamed":
@@ -5161,6 +5208,10 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' and '{1}' hold one value, changed through one while the other is still used, which Fish's ownership refuses; share it as 'shared<T>', give one its own '.clone()', or restructure so one name is used at a time",
   "migrate.guideG12":
     "Fish disposes through a class's own methods alone: '[Symbol.dispose]()', which it runs when an instance is dropped, and 'async [Symbol.asyncDispose]()', which an 'await using' declaration awaits; 'DisposableStack', a call of either by hand, and either member on an object literal or an interface aren't in Fish yet, so give a class the method and let its instance go out of scope",
+  "migrate.guideG15":
+    "whole-number division in Fish drops the fractional part before this decimal use; convert to 'f64' before dividing, as in '(a as f64) / (b as f64)'",
+  "migrate.guideC2":
+    "this promise is kept and awaited only after other async work; Fish futures are lazy and will run sequentially here, so wrap them in 'Promise.all([...])' or start it with 'spawn(...)'",
   "migrate.guideG2":
     "the promise this call gives is dropped, and a Fish future runs only when it is awaited; add 'await', or wrap the call in 'spawn()' to run it on its own",
   "migrate.guideG3":
@@ -5186,6 +5237,8 @@ export const ENGLISH: Record<string, string> = {
     "the method changes its object's fields, so it takes 'this: Mut<this>'; the marker asks you to confirm it",
   "migrate.mutThisReturned":
     "the method changes its object's fields, so it takes 'this: Mut<this>' and returns 'Mut<this>'; the marker asks you to confirm it",
+  "migrate.objectEquality":
+    "'{0}' asks whether two names hold one object in TypeScript, and whether their contents match in Fish; if you need identity, wrap the value in 'Rc<T>' and check 'Rc.ptrEq(a, b)'",
   "migrate.optionalBecomesOption":
     "the optional '?: {0}' becomes ': Option<{0}>'",
   "migrate.optionalWrapped":
@@ -5570,8 +5623,6 @@ export const ENGLISH: Record<string, string> = {
   "unsupported.optionalCalls": "optional calls are not supported yet",
   "unsupported.optionalCallsFunctionsGivingPromise":
     "optional calls of functions giving a Promise are not supported yet",
-  "unsupported.optionalCallsInOptionalChain":
-    "optional calls in an optional chain are not supported yet",
   "unsupported.optionalCallsMethodsGivingPromise":
     "optional calls of methods giving a Promise are not supported yet",
   "unsupported.optionalCallsMethodsTakingObjectOver":
@@ -5888,6 +5939,20 @@ export const ENGLISH: Record<string, string> = {
     "a top-level const that awaits is made as a program starts, and a library has no start-up code; await it inside an exported async function instead",
   "embeds.flag":
     "'embed' is written in place as true or false, since the directory is read while compiling",
+  "embeds.fingerprintFlag":
+    "'fingerprint' is written in place as true or false, since fingerprinted files are hashed while compiling",
+  "embeds.fingerprintNeedsEmbed":
+    "'fingerprint: true' requires 'embed: true', since fingerprinted files are read and hashed while compiling",
+  "embeds.prefixLiteral":
+    'a fingerprinted static route is resolved while compiling, so name its prefix with a string written in place, as in router.static("/", "public", { embed: true, fingerprint: true })',
+  "embeds.assetLiteral":
+    'asset() is resolved while compiling, so name the file with a string written in place, as in asset("/app.js")',
+  "embeds.assetNoMount":
+    "unknown asset '{0}': no static directory is embedded with '{ embed: true, fingerprint: true }'",
+  "embeds.assetMissing":
+    "unknown asset '{0}': no fingerprinted static file matches this path",
+  "embeds.assetAmbiguous":
+    "ambiguous asset '{0}': multiple fingerprinted static directories contain this path; include the route prefix",
   "embeds.literal":
     'a directory embedded with \'{ embed: true }\' is read while compiling, so name it with a string written in place, as in router.static("/", "public", { embed: true })',
   "embeds.noFiles":

@@ -20,6 +20,7 @@ import {
 import { expandMacros, runLints } from "./macros.fsh";
 import { sqlSchemaOf, stylesheetOf } from "./manifest.fsh";
 import { flatten, load, type Loaded, type Module } from "./modules.fsh";
+import { withMissingImports, type ImportSource } from "./completion.fsh";
 import type { Stmt } from "./parser.fsh";
 import { liftBenches, stripBenches } from "./benches.fsh";
 import { liftFuzz, stripFuzz } from "./fuzz.fsh";
@@ -65,7 +66,16 @@ export function analyze(
       sources: loaded.sources,
     };
   } catch (e) {
-    if (e instanceof CompileError) throw sourced(e, undefined, loaded.sources);
+    if (e instanceof CompileError) {
+      let files: ImportSource[] = [];
+      for (const m of loaded.modules)
+        files.push({ path: m.path, base: m.base, src: m.src });
+      throw withMissingImports(
+        sourced(e, undefined, loaded.sources),
+        files,
+        new Map<string, string>(),
+      );
+    }
     throw e;
   }
 }

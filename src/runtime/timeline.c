@@ -145,7 +145,7 @@ __attribute__((destructor)) static void fsh_tl_write(void) {
   const char *named = getenv("FISH_TRACE_RUNTIME");
   if (named && named[0]) snprintf(path, sizeof path, "%s", named);
   else snprintf(path, sizeof path, "trace.%d.json", (int)getpid());
-  FILE *out = fopen(path, "wb");
+  FILE *out = fsh_fopen_cloexec(path, "wb");
   int ok = out != NULL;
   if (ok) {
     ok = fputs("{\"traceEvents\":[\n", out) >= 0 && (fsh_tl_length == 0 || fwrite(fsh_tl_data, 1, fsh_tl_length, out) == fsh_tl_length) && fputs("\n],\"displayTimeUnit\":\"ms\"}\n", out) >= 0;

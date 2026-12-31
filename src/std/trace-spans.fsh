@@ -18,13 +18,15 @@ function __traceSet(
   key: string,
   value: string | i64 | boolean,
 ): void {
-  if (open.length > 0) open[0].attributes.push({ key: key, value: value });
+  if (open.length > 0 && (open[0].flags & 1) !== 0)
+    open[0].attributes.push({ key: key, value: value });
 }
 
 // Ends the span, failed with the message unless that is null.
 function __traceDone(open: Mut<__traceOpen>, failure: string | null): void {
   const record = open.pop();
   if (record === null) return;
+  if ((record.flags & 1) === 0) return;
   let done = record;
   if (failure !== null) {
     done.status = 2;
@@ -65,10 +67,12 @@ function __traceFetch(
   if (!__traceOn()) return [];
   let open = __traceChild(method.clone(), 3);
   if (open.length === 0) return open;
-  __traceSet(open, "http.request.method", method);
-  __traceSet(open, "url.full", __traceStripUserinfo(url));
-  __traceSet(open, "server.address", host);
-  __traceSet(open, "server.port", port);
+  if ((open[0].flags & 1) !== 0) {
+    __traceSet(open, "http.request.method", method);
+    __traceSet(open, "url.full", __traceStripUserinfo(url));
+    __traceSet(open, "server.address", host);
+    __traceSet(open, "server.port", port);
+  }
   return open;
 }
 
@@ -141,10 +145,15 @@ function __traceSqlOp(sql: string, fallback: string): string {
 // A query's client span, named by its statement's leading SQL verb, as OpenTelemetry's
 // database conventions name one when nothing finer is known.
 function __traceQuery(system: string, sql: string): __traceOpen {
+  __errorsBreadcrumbQuery(system.clone(), sql.clone());
   if (!__traceOn()) return [];
+  const prior = __traceWords();
+  if (prior[2] === 0 || __traceSample(prior[1], true, prior[3]) === 0)
+    return [];
   const op = __traceSqlOp(sql, system);
-  let open = __traceChild(op.clone(), 3);
-  if (open.length === 0) return open;
+  const record = __traceBegin(op.clone(), 3, prior);
+  __traceEnter(prior);
+  let open: __traceOpen = [record];
   __traceSet(open, "db.system", system);
   __traceSet(open, "db.operation.name", op);
   __traceSet(open, "db.query.text", sql);
@@ -155,10 +164,14 @@ function __traceQuery(system: string, sql: string): __traceOpen {
 // never its arguments or values.
 function __traceCommand(system: string, command: string): __traceOpen {
   if (!__traceOn()) return [];
+  const prior = __traceWords();
+  if (prior[2] === 0 || __traceSample(prior[1], true, prior[3]) === 0)
+    return [];
   const op = command.trim().toUpperCase();
   const name = op.length > 0 ? op.clone() : system.clone();
-  let open = __traceChild(name, 3);
-  if (open.length === 0) return open;
+  const record = __traceBegin(name, 3, prior);
+  __traceEnter(prior);
+  let open: __traceOpen = [record];
   __traceSet(open, "db.system", system);
   __traceSet(open, "db.operation.name", op.length > 0 ? op : system);
   return open;
@@ -172,12 +185,16 @@ function __traceMessaging(
   destination: string,
 ): __traceOpen {
   if (!__traceOn()) return [];
+  const prior = __traceWords();
+  if (prior[2] === 0 || __traceSample(prior[1], true, prior[3]) === 0)
+    return [];
   const kind: i64 =
     operation === "publish" ? 4 : operation === "receive" ? 5 : 3;
   const name =
     destination.length > 0 ? operation + " " + destination : operation.clone();
-  let open = __traceChild(name, kind);
-  if (open.length === 0) return open;
+  const record = __traceBegin(name, kind, prior);
+  __traceEnter(prior);
+  let open: __traceOpen = [record];
   __traceSet(open, "messaging.system", system);
   __traceSet(open, "messaging.operation.type", operation);
   if (destination.length > 0)
@@ -188,6 +205,10 @@ function __traceMessaging(
 // Ends fetch's span with the response's status; a 4xx or 5xx is a failed request.
 function __traceFetched(open: Mut<__traceOpen>, status: i64): void {
   if (open.length === 0) return;
+  if ((open[0].flags & 1) === 0) {
+    open.pop();
+    return;
+  }
   __traceSet(open, "http.response.status_code", status);
   if (status >= 400) __traceSet(open, "error.type", String(status));
   __traceDone(open, status >= 400 ? "" : null);

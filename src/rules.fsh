@@ -120,6 +120,13 @@ export const LINT_RULES: LintRule[] = [
       "child_process exec runs a command through a shell: prefer execFile(file, args)",
     lintOnly: true,
   },
+  {
+    id: "G15",
+    action: "guided",
+    title:
+      "whole-number division whose result is used as a decimal: convert to f64 before dividing",
+    lintOnly: true,
+  },
   { id: "A1", action: "auto", title: "var: const or let" },
   { id: "A2", action: "auto", title: "null, undefined and ?: Option" },
   { id: "A3", action: "auto", title: "== and !=: === and !==" },
@@ -168,6 +175,19 @@ export const LINT_RULES: LintRule[] = [
     lintOnly: true,
   },
   {
+    id: "A13",
+    action: "auto",
+    title: "a data-only interface: a type alias",
+    lintOnly: true,
+  },
+  {
+    id: "A14",
+    action: "auto",
+    title:
+      "new Date(text) from non-literal text: Date.parse(text) with a null check",
+    lintOnly: true,
+  },
+  {
     id: "O1",
     action: "auto",
     title: "a needless clone: the value itself",
@@ -191,9 +211,23 @@ export const LINT_RULES: LintRule[] = [
     title: "awaits in a row that don't depend on one another: Promise.all",
     lintOnly: true,
   },
+  {
+    id: "C2",
+    action: "guided",
+    title:
+      "a promise kept and awaited only after other async work: Promise.all or spawn",
+    lintOnly: true,
+  },
+  {
+    id: "N1",
+    action: "guided",
+    title:
+      "=== or !== between objects, arrays or instances: value equality in Fish; use Rc and Rc.ptrEq for identity",
+    lintOnly: true,
+  },
 ];
 
-const ORDER = ["A", "G", "R", "O", "C"];
+const ORDER = ["A", "G", "R", "O", "C", "N"];
 
 // The ids as `fishc lint --rule` takes and lists them: auto, guided, then reject rules, then the
 // ownership and concurrency rules.

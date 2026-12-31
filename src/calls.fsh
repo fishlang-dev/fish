@@ -5,7 +5,13 @@ import {
   type Category,
 } from "./compilation.fsh";
 import { checkQuery, parseSchema, type SqlType } from "./sql.fsh";
-import { FILE_SPAN, stdModuleAt, textAt, writtenAt } from "./program.fsh";
+import {
+  FILE_SPAN,
+  stdModuleAt,
+  textAt,
+  writtenAt,
+  type SourceFile,
+} from "./program.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { chainFrom, cloneSignature, inheritedId } from "./classes.fsh";
 import { catalogued, CompileError, noted } from "./diag.fsh";
@@ -62,6 +68,7 @@ import {
   readTextNow,
   tomlConstant,
   tomlShape,
+  toTomlCall,
 } from "./tomlread.fsh";
 import { holesOf, quoted } from "./quote.fsh";
 import { foreignDefaults, holdsNull } from "./defaults.fsh";
@@ -80,10 +87,13 @@ import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
 import {
   type Call,
   type Context,
+  ROUTE_METHODS,
   arity,
+  bitIntrinsic,
   isClassType,
   makesPromise,
   renumbered,
+  routerState,
   spanned,
   genericIn,
   boundFunction,
@@ -110,7 +120,59 @@ import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { definedClasses, readStylesheet } from "./css.fsh";
-import { expectationCall } from "./matchers.fsh";
+import { expectationCall, type MatchField } from "./matchers.fsh";
+
+// Extracts recursive field structure from an object literal for `toMatchObject`.
+function objectLiteralMatchFields(e: Ref<Expr>): MatchField[] | undefined {
+  if (e.kind !== "object") return undefined;
+  let out: MatchField[] = [];
+  for (const p of e.props) {
+    if (p.kind !== "property") return undefined;
+    const key = keyText(p.key);
+    if (key === "") return undefined;
+    if (p.value.kind === "object") {
+      const sub = objectLiteralMatchFields(p.value);
+      if (sub === undefined) return undefined;
+      out.push({ name: key, nested: sub });
+    } else {
+      out.push({ name: key, nested: [] });
+    }
+  }
+  return out;
+}
+
+// Extracts recursive field structure from an object or class type for `toMatchObject`.
+function typeMatchFields(
+  typing: Ref<Typing>,
+  t: Type,
+  depth: usize,
+): MatchField[] | undefined {
+  if (depth > 8) return undefined;
+  const r = recOf(typing, t);
+  if (r === undefined) return undefined;
+  if (r.kind === "object" && r.tuple !== true) {
+    let out: MatchField[] = [];
+    for (const f of r.fields) {
+      const sub = typeMatchFields(typing, f.type, depth + 1);
+      let nested: MatchField[] = [];
+      if (sub !== undefined) nested = sub;
+      out.push({ name: f.name, nested });
+    }
+    return out;
+  }
+  if (r.kind === "class" && r.fields.length > 0) {
+    let out: MatchField[] = [];
+    for (const f of r.fields) {
+      if (f.access !== undefined && f.access !== "public") continue;
+      const sub = typeMatchFields(typing, f.type, depth + 1);
+      let nested: MatchField[] = [];
+      if (sub !== undefined) nested = sub;
+      out.push({ name: f.name, nested });
+    }
+    return out;
+  }
+  return undefined;
+}
 
 // Whether a type still holds an unsubstituted type parameter anywhere inside it, including
 // inside references and function signatures.
@@ -470,7 +532,13 @@ export class Calls<C extends Context> {
   // std:math's `countOnes(x)` and its kin on x's own integer type: the counts give a u32, and a
   // rotation takes its amount as a u32, as the overflow-named shifts do.
   /** @throws {CompileError} */
-  bitCall(this: Mut<this>, args: Ref<Expr[]>, name: string, at: Span): Type {
+  bitCall(
+    this: Mut<this>,
+    args: Ref<Expr[]>,
+    name: string,
+    at: Span,
+    shown: string = name,
+  ): Type {
     const rotate = name === "rotateLeft" || name === "rotateRight";
     if (
       args.length !== (rotate ? 2 : 1) ||
@@ -480,7 +548,7 @@ export class Calls<C extends Context> {
       throw catalogued(
         "E0504",
         rotate ? "expr.bitRotateArgs" : "expr.bitArgs",
-        [name],
+        [shown],
         at.start,
         at.end,
       );
@@ -493,7 +561,7 @@ export class Calls<C extends Context> {
       throw catalogued(
         "E0111",
         "expr.bitInteger",
-        [name, this.typing().show(t)],
+        [shown, this.typing().show(t)],
         x.start,
         x.end,
       );
@@ -504,12 +572,47 @@ export class Calls<C extends Context> {
         throw catalogued(
           "E0111",
           "expr.bitRotateBy",
-          [name, this.typing().show(n)],
+          [shown, this.typing().show(n)],
           by.start,
           by.end,
         );
     }
     return rotate || name === "swapBytes" ? t : "u32";
+  }
+
+  // Branch-hint intrinsics: `likely(cond)` and `unlikely(cond)` return `cond` with an LLVM expect
+  // hint, and `assume(cond)` (inside `unsafe`) emits `@llvm.assume(cond)` returning `void`.
+  /** @throws {CompileError} */
+  hintCall(
+    this: Mut<this>,
+    e: Ref<Call>,
+    name: string,
+  ): { type: Type; what: string } {
+    if (e.optional)
+      throw catalogued("E0505", "expr.alwaysThere", [name], e.start, e.end);
+    if (e.typeArgs.length > 0)
+      throw catalogued("E0106", "expr.bitTypeArgs", [name], e.start, e.end);
+    if (name === "assume")
+      this.expecting().needsUnsafe(
+        "'assume'",
+        { start: e.callee.start, end: e.callee.end },
+        "assuming a false condition is undefined behaviour",
+      );
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+      throw catalogued("E0504", "expr.hintArgs", [name], e.start, e.end);
+    const cond: Ref<Expr> = e.args[0]!;
+    const t = this.ctx.read(cond);
+    if (t !== "boolean")
+      throw catalogued(
+        "E0111",
+        "expr.hintBoolean",
+        [name, this.typing().show(t)],
+        cond.start,
+        cond.end,
+      );
+    this.ctx.tables().hintCalls.setId(e.id, name);
+    const ret: Type = name === "assume" ? "void" : "boolean";
+    return { type: ret, what: `'${name}'` };
   }
 
   /** @throws {CompileError} */
@@ -593,13 +696,20 @@ export class Calls<C extends Context> {
       stdModuleAt(this.ctx.tables().files, target.start) === "std:math"
         ? target.name.replace(/-fsh\d+$/, "")
         : undefined;
-    if (bits !== undefined && BIT_FUNCTIONS.includes(bits)) {
+    const canonicalBits =
+      bits !== undefined ? bitIntrinsic(bits) : undefined;
+    if (bits !== undefined && canonicalBits !== undefined) {
       if (e.optional)
         throw catalogued("E0505", "expr.alwaysThere", [bits], e.start, e.end);
       if (e.typeArgs.length > 0)
         throw catalogued("E0106", "expr.bitTypeArgs", [bits], e.start, e.end);
-      const type = this.bitCall(e.args, bits, { start: e.start, end: e.end });
-      this.ctx.tables().bitCalls.setId(e.id, bits);
+      const type = this.bitCall(
+        e.args,
+        canonicalBits,
+        { start: e.start, end: e.end },
+        bits,
+      );
+      this.ctx.tables().bitCalls.setId(e.id, canonicalBits);
       return { type, what: `'${bits}'` };
     }
     // std:util's functions that take any values, as Node's do, given their meaning here.
@@ -681,13 +791,15 @@ export class Calls<C extends Context> {
         : undefined;
     if (csv === "parseCsv" || csv === "toCsv")
       return this.csvCall(e, csv!, target!.name);
-    // std:toml's `parseToml<T>(text)` reads by the fields of T, while compiling when it can.
-    if (
+    // std:toml's `parseToml<T>(text)` reads by the fields of T, while compiling when it can, and
+    // `toToml(value)` writes a typed value as TOML 1.0.
+    const toml =
       target !== undefined &&
-      target.name.replace(/-fsh\d+$/, "") === "parseToml" &&
       stdModuleAt(this.ctx.tables().files, target.start) === "std:toml"
-    )
-      return this.tomlCall(e, target.name);
+        ? target.name.replace(/-fsh\d+$/, "")
+        : undefined;
+    if (toml === "parseToml") return this.tomlCall(e, target!.name);
+    if (toml === "toToml") return this.tomlWriteCall(e, target!.name);
     // `parseArgs(config)` calls std's port with the arguments its literal says, once.
     if (util === "parseArgs" && !this.ctx.view().parsedArgs.has(e)) {
       if (e.optional)
@@ -771,6 +883,31 @@ export class Calls<C extends Context> {
     return { type: this.ctx.value(made), what: "'parseToml'" };
   }
 
+  // `toToml(value)` as std's writer of a typed value into TOML 1.0.
+  /** @throws {CompileError} */
+  private tomlWriteCall(
+    this: Mut<this>,
+    e: Ref<Call>,
+    stub: string,
+  ): { type: Type; what: string } {
+    if (e.optional)
+      throw catalogued("E0505", "expr.alwaysThere", ["toToml"], e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+      throw catalogued("E0504", "expr.toTomlArgs", [], e.start, e.end);
+    const arg: Ref<Expr> = e.args[0]!;
+    const probe = spanned(
+      renumbered(cloneExpr(arg), this.ctx.tables().ids),
+      arg,
+    );
+    const read = this.ctx.read(probe);
+    const tb = this.ctx.tables();
+    const made = tb.rewrites.replace(
+      e,
+      toTomlCall(tb.ids, e, read, tb.typing, stub),
+    );
+    return { type: this.ctx.value(made), what: "'toToml'" };
+  }
+
   // `parseCsv<Row>(text)` as std's reader of the rows' fields, and `toCsv(rows)` as std's writer of
   // string-array records or of the fields of objects or instances: an object type's in its sorted
   // order, as `Object.keys` gives them, an instance's public ones in declaration order.
@@ -799,7 +936,10 @@ export class Calls<C extends Context> {
       );
       return { type: this.ctx.value(made), what };
     }
-    if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+    if (
+      (e.args.length !== 1 && e.args.length !== 2) ||
+      e.args.some((a) => a.kind === "spread")
+    )
       throw catalogued("E0504", "expr.toCsvArgs", [], e.start, e.end);
     const rows: Ref<Expr> = e.args[0]!;
     const probe = spanned(
@@ -1077,18 +1217,13 @@ export class Calls<C extends Context> {
         start: job.start,
         end: job.end,
       };
-      const promised = this.ctx.value(awaited);
+      this.ctx.value(awaited);
       this.ctx.exprsState.once.add(awaited.id);
-      // A Promise giving nothing has no value to hold while the run ends, so it has a method of its own.
-      const gives =
-        kindOf(this.typing(), promised) === "future"
-          ? this.typing().rec(promised as FutureType).gives
-          : undefined;
       const method: Expr = {
         id: nextId(this.ctx.tables().ids),
         kind: "member",
         object: cloneExpr(callee.object),
-        name: gives === "void" ? "__runAsyncVoid" : "__runAsync",
+        name: "__runAsync",
         optional: callee.optional,
         start: callee.start,
         end: callee.end,
@@ -1162,12 +1297,112 @@ export class Calls<C extends Context> {
       callee.kind === "member" &&
       stdModuleAt(this.ctx.tables().files, target.start) === "std:test"
     ) {
+      const objType = this.ctx.held().types.getById(callee.object.id);
+      let isStringValue = false;
+      if (objType !== undefined) {
+        const r = recOf(this.typing(), objType);
+        if (
+          r?.kind === "class" &&
+          r.generic !== undefined &&
+          r.generic.args.length > 0
+        ) {
+          const valType = r.generic.args[0]!;
+          isStringValue =
+            valType === "string" || stringLike(this.typing(), valType);
+        }
+      }
+      let matchFields: MatchField[] | undefined = undefined;
+      if (callee.name === "toMatchObject" && e.args.length === 1) {
+        const expectedArg: Ref<Expr> = e.args[0]!;
+        if (expectedArg.kind === "object") {
+          matchFields = objectLiteralMatchFields(expectedArg);
+        } else if (expectedArg.kind === "ident") {
+          const local = this.ctx.peek(`${expectedArg.name}`);
+          if (local !== undefined) {
+            const localType = this.ctx.view().arenas.localOf(local).type;
+            matchFields = typeMatchFields(this.typing(), localType, 0);
+          }
+        }
+      }
       const tb = this.ctx.tables();
-      const call = expectationCall(tb.ids, e, callee.object, callee.name);
+      const call = expectationCall(
+        tb.ids,
+        e,
+        callee.object,
+        callee.name,
+        isStringValue,
+        matchFields,
+      );
       if (call !== undefined) {
         const made = tb.rewrites.replace(e, call);
         return this.receivers().callMade(made);
       }
+    }
+    // std:test's `fn()` / `fn<[Args]>()` with no implementation defaults to a void no-op mock.
+    if (
+      e.args.length === 0 &&
+      e.typeArgs.length <= 1 &&
+      /^fn(-fsh\d+)?$/.test(target.name) &&
+      stdModuleAt(this.ctx.tables().files, target.start) === "std:test"
+    ) {
+      const tb = this.ctx.tables();
+      const at = { start: e.start, end: e.end };
+      let params: Param[] = [];
+      if (e.typeArgs.length === 1) {
+        params.push({
+          ...at,
+          id: nextId(tb.ids),
+          pattern: {
+            id: nextId(tb.ids),
+            kind: "ident",
+            name: "_args",
+            ...at,
+          },
+          type: cloneTypeNode(e.typeArgs[0]!),
+          optional: false,
+          rest: true,
+          default: undefined,
+          modifiers: [],
+          decorators: [],
+          comptime: false,
+        });
+      }
+      const voidType: TypeNode = {
+        id: nextId(tb.ids),
+        kind: "ref",
+        name: "void",
+        args: [],
+        ...at,
+      };
+      const noop: Expr = {
+        id: nextId(tb.ids),
+        kind: "arrow",
+        move: false,
+        async: false,
+        typeParams: [],
+        params,
+        returnType: voidType,
+        throws: undefined,
+        body: [],
+        ...at,
+      };
+      let typeArgs: TypeNode[] = [];
+      if (e.typeArgs.length === 1) {
+        typeArgs.push(cloneTypeNode(e.typeArgs[0]!));
+        typeArgs.push({
+          id: nextId(tb.ids),
+          kind: "ref",
+          name: "void",
+          args: [],
+          ...at,
+        });
+      }
+      const made = tb.rewrites.replace(e, {
+        ...callNode(e),
+        typeArgs,
+        args: [noop],
+      });
+      return this.receivers().callMade(made);
     }
     if (target.variadic === true) return this.variadicCall(e, target.bodyId);
     if (
@@ -1661,6 +1896,7 @@ export class Calls<C extends Context> {
         );
     }
     const bounds = this.ctx.implicitOf(targetId);
+    const syncSite = this.syncRouteHandlerSite(e, targetId);
     for (let i: usize = 0; i < e.args.length; i++) {
       // A function named as a value became an arrow as it was checked.
       if (!this.isArrowNow(e.args[i]!)) continue;
@@ -1677,11 +1913,67 @@ export class Calls<C extends Context> {
               i,
               e,
             );
-      const storedCallable = canStoreCallable && !bounds.has(i);
-      given[i] = this.arrowArg(e.args[i]!, want, storedCallable);
+      const owningUntyped = syncSite !== undefined && i === syncSite.hIdx;
+      const storedCallable =
+        (canStoreCallable && !bounds.has(i)) || owningUntyped;
+      let opened: FunctionType[] = [];
+      if (syncSite !== undefined && i === syncSite.hIdx && syncSite.catches) {
+        const argRef: Ref<Expr> = e.args[i]!;
+        const curArg =
+          this.ctx.tables().rewrites.rewritten(argRef) ?? argRef;
+        const preset = this.ctx.exprsState.expecting.get(curArg);
+        if (
+          preset !== undefined &&
+          !this.ctx.tables().typing.openThrows.has(preset!)
+        )
+          opened.push(preset!);
+        if (want !== undefined) {
+          const wt = want!.type;
+          if (
+            !this.ctx.tables().typing.openThrows.has(wt) &&
+            !opened.includes(wt)
+          )
+            opened.push(wt);
+          if (storedCallable) {
+            const dyn = this.ctx.tables().typing.callableType(wt);
+            const canonical = this.typing().callableOf.get(
+              this.typing().rec(dyn).of,
+            );
+            if (
+              canonical !== undefined &&
+              !this.ctx.tables().typing.openThrows.has(canonical!) &&
+              !opened.includes(canonical!)
+            )
+              opened.push(canonical!);
+          }
+        }
+      }
+      for (const ft of opened) this.ctx.tables().typing.openThrows.add(ft);
+      try {
+        given[i] = this.arrowArg(
+          e.args[i]!,
+          want,
+          storedCallable,
+          owningUntyped,
+        );
+      } finally {
+        for (const ft of opened) this.ctx.tables().typing.openThrows.delete(ft);
+      }
     }
     let argTypes: Type[] = [];
     for (const t of given) argTypes.push(t!);
+    if (syncSite !== undefined) {
+      const syncWrapped = this.syncRouteHandler(
+        e,
+        targetId,
+        argTypes,
+        syncSite.hIdx,
+        syncSite.helper,
+        syncSite.state,
+        syncSite.catches,
+      );
+      if (syncWrapped !== undefined) return syncWrapped;
+    }
     if (isEventTargetAdd && e.args.length >= 2 && argTypes.length >= 2)
       this.checkEventTargetListener(e.args[1]!, argTypes[1]!);
     let activeTargetId = targetId;
@@ -1969,18 +2261,242 @@ export class Calls<C extends Context> {
     return isAsync;
   }
 
+  // Identifies a call to std's Router, StateRouter or serve that takes an async Response handler
+  // or middleware, returning the handler argument index, std wrapper name, optional state type,
+  // and whether thrown errors are converted to HTTP responses (route methods only).
+  private syncRouteHandlerSite(
+    this: Mut<this>,
+    e: Ref<Call>,
+    targetId: BodyId,
+  ):
+    | { hIdx: usize; helper: string; state: Type | undefined; catches: boolean }
+    | undefined {
+    const body = this.ctx.view().arenas.bodyOf(targetId);
+    if (body.start < STD_BASE || e.start >= STD_BASE) return undefined;
+    if (body.owner === undefined) {
+      if (body.name !== "serve" || e.args.length !== 2) return undefined;
+      return {
+        hIdx: 1,
+        helper: "router sync handler",
+        state: undefined,
+        catches: false,
+      };
+    }
+    if (e.callee.kind !== "member") return undefined;
+    const owner = body.owner!;
+    const named = this.typing().rec(owner).name;
+    const state = routerState(this.typing(), owner);
+    if (named !== "Router" && state === undefined) return undefined;
+    const m = e.callee.name;
+    if (ROUTE_METHODS.includes(m) && e.args.length >= 2)
+      return {
+        hIdx: 1,
+        helper:
+          state !== undefined
+            ? "router sync state handler"
+            : "router sync handler",
+        state,
+        catches: true,
+      };
+    if (m === "route" && e.args.length === 3)
+      return {
+        hIdx: 2,
+        helper:
+          state !== undefined
+            ? "router sync state handler"
+            : "router sync handler",
+        state,
+        catches: true,
+      };
+    if (m === "notFound" && e.args.length === 1)
+      return {
+        hIdx: 0,
+        helper:
+          state !== undefined
+            ? "router sync state handler"
+            : "router sync handler",
+        state,
+        catches: false,
+      };
+    if (m === "use" && e.args.length === 1)
+      return {
+        hIdx: 0,
+        helper:
+          state !== undefined
+            ? "router sync state middleware"
+            : "router sync middleware",
+        state,
+        catches: false,
+      };
+    return undefined;
+  }
+
+  // Wraps a synchronous handler or middleware returning Response at a call to Router, StateRouter
+  // or serve into an async one via std's helper (or a try/catch pipe arrow when a route handler
+  // can throw), keeping Router's and serve's methods single-compiled.
+  /** @throws {CompileError} */
+  private syncRouteHandler(
+    this: Mut<this>,
+    e: Ref<Call>,
+    targetId: BodyId,
+    argTypes: Ref<Type[]>,
+    hIdx: usize,
+    helper: string,
+    state: Type | undefined,
+    catches: boolean,
+  ): { type: Type; what: string } | undefined {
+    if (hIdx >= argTypes.length) return undefined;
+    const responseClass = this.ctx.classes().get("Response");
+    if (responseClass === undefined) return undefined;
+    const responseType = this.ctx.view().arenas.classOf(responseClass!).type;
+    const givenType = argTypes[hIdx]!;
+    const gr = recOf(this.typing(), givenType);
+    let ret: Type | undefined = undefined;
+    let throws: Type | undefined = undefined;
+    let paramCount: usize = 0;
+    if (gr?.kind === "closure" || gr?.kind === "function") {
+      ret = gr.returns;
+      throws = gr.throws;
+      paramCount = gr.params.length;
+    } else if (gr?.kind === "dyn" && this.typing().callableOf.has(gr.of)) {
+      const sig = this.typing().rec(this.typing().callableOf.get(gr.of)!);
+      ret = sig.returns;
+      throws = sig.throws;
+      paramCount = sig.params.length;
+    }
+    const loweredRet =
+      ret !== undefined ? this.ctx.tables().typing.lower(ret!) : undefined;
+    const retRec =
+      loweredRet !== undefined ? recOf(this.typing(), loweredRet!) : undefined;
+    const promiseResponse =
+      loweredRet !== undefined &&
+      (this.typing().promiseElement(loweredRet!) === responseType ||
+        (retRec?.kind === "dyn" &&
+          this.typing().promiseElement(retRec.of) === responseType) ||
+        (retRec?.kind === "future" && retRec.gives === responseType));
+    const throwingRoute =
+      catches &&
+      throws !== undefined &&
+      (ret === responseType || ret === "never" || promiseResponse);
+    if (!throwingRoute && (ret !== responseType || throws !== undefined))
+      return undefined;
+    if (!throwingRoute && !this.ctx.byName().has(helper)) return undefined;
+    const origArg: Ref<Expr> = e.args[hIdx]!;
+    const currentArg =
+      this.ctx.tables().rewrites.rewritten(origArg) ?? origArg;
+    const at: Span = { start: origArg.start, end: origArg.end };
+    let wrappedArg: Expr;
+    if (throwingRoute) {
+      let returnsVoid = false;
+      if (gr?.kind === "closure") {
+        const cb = this.ctx.closureBody(givenType as ClosureType);
+        returnsVoid =
+          this.ctx.view().arenas.instanceOf(cb).returns === "void";
+      }
+      let hasReturn = true;
+      const bodyStmts: Ref<Stmt[]> | undefined =
+        currentArg.kind === "arrow" && Array.isArray(currentArg.body)
+          ? currentArg.body
+          : currentArg.kind === "function"
+            ? currentArg.body
+            : undefined;
+      if (bodyStmts !== undefined) {
+        hasReturn = false;
+        walkWhile({ of: "stmts", node: bodyStmts }, (n) => {
+          if (hasReturn) return false;
+          if (
+            n.of === "expr" &&
+            (n.node.kind === "arrow" ||
+              n.node.kind === "function" ||
+              n.node.kind === "class")
+          )
+            return false;
+          if (
+            n.of === "stmt" &&
+            (n.node.kind === "function" || n.node.kind === "class")
+          )
+            return false;
+          if (
+            n.of === "stmt" &&
+            n.node.kind === "return" &&
+            n.node.value !== undefined
+          ) {
+            hasReturn = true;
+            return false;
+          }
+          return true;
+        });
+      }
+      const noValue = returnsVoid || !hasReturn;
+      wrappedArg = this.interop().wrapThrowingSyncRoute(
+        currentArg,
+        paramCount,
+        state,
+        promiseResponse && !noValue,
+        noValue,
+        at,
+      );
+    } else {
+      const tb = this.ctx.tables();
+      let typeArgs: TypeNode[] = [];
+      if (state !== undefined) {
+        const slot: TypeNode = {
+          id: nextId(tb.ids),
+          kind: "ref",
+          name: "fsh_state",
+          args: [],
+          start: at.start,
+          end: at.end,
+        };
+        tb.presetTypes.set(cloneTypeNode(slot), state!);
+        typeArgs.push(slot);
+      }
+      wrappedArg = {
+        id: nextId(tb.ids),
+        kind: "call",
+        callee: {
+          id: nextId(tb.ids),
+          kind: "ident",
+          name: helper,
+          start: at.start,
+          end: at.end,
+        },
+        typeArgs,
+        args: [cloneExpr(currentArg)],
+        optional: false,
+        start: at.start,
+        end: at.end,
+      };
+    }
+    const tb = this.ctx.tables();
+    let newArgs: Expr[] = [];
+    let onceIds: usize[] = [];
+    for (let j: usize = 0; j < e.args.length; j++) {
+      const a: Ref<Expr> = e.args[j]!;
+      const cur = tb.rewrites.rewritten(a) ?? a;
+      onceIds.push(cur.id);
+      newArgs.push(cloneExpr(cur));
+    }
+    newArgs[hIdx] = wrappedArg;
+    const made = tb.rewrites.replace(e, withArgs(e, newArgs));
+    for (const id of onceIds) this.ctx.exprsState.once.add(id);
+    if (made.kind === "call") return this.calleeFound(made, targetId);
+    return undefined;
+  }
+
   /** @throws {CompileError} */
   private arrowArg(
     this: Mut<this>,
     written: Ref<Expr>,
     want: CallbackType | undefined,
     stored: boolean,
+    owningUntyped: boolean,
   ): Type {
     const open = want !== undefined && want.open;
     const now = this.ctx.tables().rewrites.rewritten(written);
     if (now !== undefined)
-      return this.arrowArgNow(now, want?.type, open, stored);
-    return this.arrowArgNow(written, want?.type, open, stored);
+      return this.arrowArgNow(now, want?.type, open, stored, owningUntyped);
+    return this.arrowArgNow(written, want?.type, open, stored, owningUntyped);
   }
 
   /** @throws {CompileError} */
@@ -1990,6 +2506,7 @@ export class Calls<C extends Context> {
     want: FunctionType | undefined,
     open: boolean,
     stored: boolean,
+    owningUntyped: boolean,
   ): Type {
     if (want !== undefined) {
       const expected: Type = stored
@@ -1998,6 +2515,8 @@ export class Calls<C extends Context> {
       this.ctx.expect(a, expected);
       if (!open && this.typing().rec(want).returns === "void")
         this.expecting().ignoresResult(a);
+    } else if (owningUntyped && a.kind === "arrow") {
+      this.ctx.exprsState.owning.add(a.id);
     }
     return this.ctx.value(a);
   }
@@ -2685,6 +3204,23 @@ export class Calls<C extends Context> {
       );
     if (this.expecting().isCallable(through))
       return this.interop().callableCall(e, callee, through as DynType);
+    if (this.expecting().isMockFn(through)) {
+      const tb = this.ctx.tables();
+      const method: Expr = {
+        id: nextId(tb.ids),
+        kind: "member",
+        object: cloneExpr(callee),
+        name: "call",
+        optional: false,
+        start: callee.start,
+        end: callee.end,
+      };
+      const made = tb.rewrites.replace(e, {
+        ...callNode(e),
+        callee: method,
+      });
+      return this.receivers().callMade(made);
+    }
     // A parameter of a function type calls it through its signature; its instance, the
     // closure it was given.
     const bound = boundFunction(this.typing(), held);
@@ -2958,7 +3494,7 @@ export class Calls<C extends Context> {
 
   // The directory of the package whose file holds the offset `at`, none for std's own code.
   private packageAt(at: usize): string | undefined {
-    const files = this.ctx.view().files;
+    const files: Ref<SourceFile[]> = this.ctx.view().files;
     const place = writtenAt(files, at);
     const f = files.findLast((x) => place >= x.base);
     return f === undefined || f.std || place - f.base >= (FILE_SPAN as usize)
@@ -3434,7 +3970,8 @@ export class Calls<C extends Context> {
       found.throws !== undefined
         ? this.ctx.tables().typing.replaced(found.throws, swap)
         : undefined;
-    if (throws !== undefined) this.ctx.raise(e, throws, what);
+    if (throws !== undefined && !this.typing().isNever(throws))
+      this.ctx.raise(e, throws, what);
     const concrete =
       concreteType !== undefined && isClassType(this.typing(), concreteType)
         ? concreteType
@@ -4775,7 +5312,20 @@ export class Calls<C extends Context> {
         e.end,
       );
     try {
-      return this.assertion(made);
+      const result = this.assertion(made);
+      const threwId = this.ctx.held().calls.get(made.args[0]!);
+      const threwErr =
+        threwId !== undefined
+          ? this.ctx.view().arenas.instanceOf(threwId).bindings.get("E")
+          : undefined;
+      if (threwErr !== undefined && this.typing().isNever(threwErr))
+        throw new CompileError(
+          "E0504",
+          "'throws' takes a function that can throw, and this one can't, so the assertion would always fail",
+          first.start,
+          first.end,
+        );
+      return result;
     } catch (err) {
       // `__threw` infers what the function throws, which one that can't throw doesn't say.
       if (

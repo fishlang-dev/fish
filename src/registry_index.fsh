@@ -26,6 +26,12 @@ import {
   type Version,
 } from "./semver.fsh";
 import { cacheDir } from "./target.fsh";
+import {
+  fetchWithAuth,
+  redactSecret,
+  resolveRegistryToken,
+  sanitizeUrl,
+} from "./registry_auth.fsh";
 
 // The registry's index when nothing names another.
 export const DEFAULT_REGISTRY = "https://github.com/fishlang-dev/registry";
@@ -252,43 +258,33 @@ export function sparseBase(url: string): string | undefined {
 function fetchSparse(url: string, dir: string, path: string): void {
   if (which("curl") === null)
     throw new Error(
-      `reading the registry '${url}' needs the curl command, which isn't on PATH; install curl`,
+      `reading the registry '${sanitizeUrl(url)}' needs the curl command, which isn't on PATH; install curl`,
     );
   const file = join(dir, path);
   mkdirSync(dirname(file), { recursive: true });
   const part = `${file}.${randomUUID()}`;
-  const got = spawnSync("curl", [
-    "-q",
-    "--silent",
-    "--show-error",
-    "--location",
-    "--proto",
-    "=https,http",
-    "--proto-redir",
-    "=https,http",
-    "--max-filesize",
-    "16777216",
-    "--max-time",
-    "60",
-    "-o",
-    part,
-    "-w",
-    "%{http_code}",
-    "--",
-    `${sparseBase(url)!}/${path}`,
-  ]);
-  const status = new TextDecoder().decode(got.stdout).trim();
-  if (got.status !== 0 || (status !== "200" && status !== "404")) {
+  const targetUrl = `${sparseBase(url)!}/${path}`;
+  const token = resolveRegistryToken(targetUrl, url);
+  const res = fetchWithAuth(targetUrl, {
+    allowHttp: true,
+    maxSize: 16777216,
+    maxTime: 60,
+    maxRedirects: 10,
+    outputFile: part,
+    registryUrl: url,
+    token,
+  });
+  if (res.error !== "" || (res.status !== 200 && res.status !== 404)) {
     rmSync(part, { force: true });
-    const said = new TextDecoder()
-      .decode(got.stderr)
-      .trim()
-      .replace(/^curl: \(\d+\) /, "");
+    const detail = res.error !== "" ? res.error : `it answered ${res.status}`;
     throw new Error(
-      `can't read the registry '${url}': ${said !== "" ? said : `it answered ${status}`}`,
+      redactSecret(
+        `can't read the registry '${sanitizeUrl(url)}': ${detail}`,
+        token,
+      ),
     );
   }
-  if (status === "404") {
+  if (res.status === 404) {
     rmSync(part, { force: true });
     rmSync(file, { force: true });
     return;
@@ -612,21 +608,55 @@ function messageOf(e: unknown): string {
       : "it failed";
 }
 
+// The lowest non-yanked version >= `current` in `all` that no advisory in `advisories` affects
+// (and, when `ranges` is non-empty, that fits every range in `ranges`), or undefined when none exists.
+export function nearestSafe(
+  all: Ref<IndexEntry[]>,
+  advisories: Ref<Advisory[]>,
+  current: Ref<Version | undefined>,
+  ranges: Ref<Range[]>,
+): IndexEntry | undefined {
+  let fitting: IndexEntry[] = [];
+  for (const e of all) {
+    if (e.yanked) continue;
+    if (current !== undefined && compare(e.version, current!) < 0) continue;
+    if (ranges.length > 0) {
+      if (!fitsAll(e, ranges)) continue;
+    } else if (
+      e.version.pre.length > 0 &&
+      (current === undefined || current!.pre.length === 0)
+    ) {
+      continue;
+    }
+    if (affecting(advisories, e.text).length > 0) continue;
+    fitting.push(e.clone());
+  }
+  fitting.sort((a, b) => compare(a.version, b.version));
+  return fitting.length > 0 ? fitting[0]!.clone() : undefined;
+}
+
 /** @throws {Error | IoError | Unresolved} */
 export function resolveVersions(
   index: Ref<Index>,
   roots: Ref<Map<string, Request[]>>,
   locked: Map<string, string> = new Map<string, string>(),
+  versionOverrides: Map<string, string> = new Map<string, string>(),
+  skipRegistry: Set<string> = new Set<string>(),
+  fixAdvisories: Set<string> = new Set<string>(),
 ): Map<string, IndexEntry> {
   let chosen = new Map<string, IndexEntry>();
   let read = new Map<string, IndexEntry[]>();
+  let advRead = new Map<string, Advisory[]>();
   // Only a round that changes a choice already made counts toward the limit, so a long chain of
   // new packages always settles.
   for (let changes = 0; changes < 100;) {
     let requests = new Map<string, Request[]>();
-    for (const [name, rs] of roots) requests.set(name, [...rs]);
+    for (const [name, rs] of roots) {
+      if (!skipRegistry.has(name)) requests.set(name, [...rs]);
+    }
     for (const entry of chosen.values()) {
       for (const [dep, range] of entry.dependencies) {
+        if (skipRegistry.has(dep)) continue;
         const had = requests.get(dep);
         let asked: Request[] = had !== undefined ? had : [];
         asked.push({ range, by: `${entry.name} ${entry.text}` });
@@ -637,7 +667,12 @@ export function resolveVersions(
     let unfit = new Map<string, Request[]>();
     for (const [name, rs] of requests) {
       let ranges: Range[] = [];
-      for (const r of rs) ranges.push(parseRange(r.range)!);
+      const overriddenRange = versionOverrides.get(name);
+      if (overriddenRange !== undefined) {
+        ranges.push(parseRange(overriddenRange)!);
+      } else {
+        for (const r of rs) ranges.push(parseRange(r.range)!);
+      }
       if (!read.has(name)) {
         try {
           read.set(name, index.versions(name));
@@ -653,13 +688,29 @@ export function resolveVersions(
           `the lock pins '${name}' at ${want}, a version with a part past 9007199254740991 that npm can't read and the registry's versions leave out; run 'fishc update ${name}' to move to one that fits`,
           name,
         );
-      let best = all.find((e) => e.text === want && fitsAll(e, ranges));
+      let best: IndexEntry | undefined = undefined;
+      if (fixAdvisories.has(name)) {
+        if (!advRead.has(name)) {
+          try {
+            advRead.set(name, index.advisories(name));
+          } catch (e) {
+            throw new Unresolved(messageOf(e), name);
+          }
+        }
+        const cur = want !== undefined ? parseVersion(want) : undefined;
+        best = nearestSafe(all, advRead.get(name)!, cur, ranges);
+      }
+      if (best === undefined) {
+        best = all.find((e) => e.text === want && fitsAll(e, ranges));
+      }
       if (best === undefined) {
         let fitting = all.filter((e) => !e.yanked && fitsAll(e, ranges));
         fitting.sort((a, b) => compare(a.version, b.version));
         best = fitting.at(-1);
       }
       if (best !== undefined) next.set(name, best);
+      else if (overriddenRange !== undefined)
+        unfit.set(name, [{ range: overriddenRange, by: "[overrides]" }]);
       else unfit.set(name, [...rs]);
     }
     let settled = next.size === chosen.size;

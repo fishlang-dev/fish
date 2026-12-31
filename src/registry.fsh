@@ -10,7 +10,7 @@ import {
   markLive,
   memberStem,
 } from "./classes.fsh";
-import type { Tables } from "./compilation.fsh";
+import type { Declarations, Tables } from "./compilation.fsh";
 import { constAssertion } from "./context.fsh";
 import { nextId } from "./nodes.fsh";
 import type { BodyId, ClassId, Body, ClassInfo, FieldDecl } from "./arenas.fsh";
@@ -19,6 +19,7 @@ import { catalogued, CompileError } from "./diag.fsh";
 import { message } from "./messages.fsh";
 import { didYouMean } from "./suggest.fsh";
 import { unsatisfied, type Members } from "./interfaces.fsh";
+import { buildImplementStub } from "./implfix.fsh";
 import {
   parseExpression,
   type ClassNode,
@@ -62,6 +63,7 @@ type Table = "methods" | "getters" | "setters" | "statics";
 // other lazily.
 export interface RegistryHost {
   tables: Tables;
+  decls: Declarations;
   asker(): usize;
   instancingState: InstancingState;
   classes: Map<string, ClassId>;
@@ -643,6 +645,8 @@ export class Registry<H extends RegistryHost> {
             start,
             end,
           );
+      } else if (a.computed !== undefined) {
+        // Computed default is checked via its synthesized static method.
       } else if (a.skip === true && !this.host.tables.typing.isOption(low)) {
         throw new CompileError(
           "E1104",
@@ -883,13 +887,25 @@ export class Registry<H extends RegistryHost> {
         trait: this.host.tables.typing.show(trait),
         reason,
       });
-      throw catalogued(
+      let err = catalogued(
         "E0702",
         "registry.incorrectlyImplements",
         [name, this.host.tables.typing.show(trait), reason],
         node.start,
         node.end,
       );
+      if (named !== undefined && named.kind === "interface") {
+        try {
+          err.implementStub = buildImplementStub(
+            c,
+            type,
+            trait as InterfaceType,
+            members,
+            this.host.decls.interfaces,
+          );
+        } catch (_ignored) {}
+      }
+      throw err;
     }
   }
 

@@ -61,7 +61,7 @@ import { quietPlace } from "./bodies.fsh";
 import { STD_BASE } from "./std.fsh";
 import { parseExpression } from "./parser.fsh";
 import type { BodyId, Body, ClassId } from "./arenas.fsh";
-import type { Route } from "./compilation.fsh";
+import type { Route, RouterAuth, RouterAuthSpec } from "./compilation.fsh";
 import { formShape } from "./openapi.fsh";
 import type { LocalId } from "./ids.fsh";
 import { nextId, respanExpr, Rewrites, walk, walkWhile } from "./nodes.fsh";
@@ -899,10 +899,37 @@ export class Interop<C extends Context> {
     receiver: Expr | undefined = undefined,
   ): Expr | undefined {
     const skip: usize = receiver !== undefined ? 1 : 0;
-    const f = this.ctx.view().arenas.bodyOf(fId);
     const noun = construct ? "classes" : "functions";
-    for (const p of f.params) {
-      if (this.ctx.view().defaulted.has(p) || p.comptime || p.rest)
+    // A trailing tuple-typed rest parameter with fixed/optional elements expands to positional
+    // parameters on the wrapper arrow, which calls `callee` with them so `packRest` builds the tuple.
+    let expandedTuple: ObjectType | undefined = undefined;
+    const paramCount = this.ctx.view().arenas.bodyOf(fId).params.length;
+    const lastIsRest =
+      paramCount > skip &&
+      this.ctx.view().arenas.bodyOf(fId).params[paramCount - 1]!.rest;
+    if (lastIsRest && given.length === paramCount) {
+      const lastLowered = this.ctx
+        .tables()
+        .typing.lower(given[given.length - 1]!);
+      if (this.typing().isTuple(lastLowered)) {
+        const tuple = lastLowered as ObjectType;
+        if (
+          this.typing().tailOf(tuple).length === 0 &&
+          this.typing().rec(tuple).rest === undefined
+        )
+          expandedTuple = tuple;
+      }
+    }
+    const f = this.ctx.view().arenas.bodyOf(fId);
+    for (let pi: usize = 0; pi < f.params.length; pi++) {
+      const p: Ref<Param> = f.params[pi]!;
+      const tupleRest =
+        expandedTuple !== undefined && pi + 1 === f.params.length;
+      if (
+        this.ctx.view().defaulted.has(p) ||
+        p.comptime ||
+        (p.rest && !tupleRest)
+      )
         throw unsupported(
           p.comptime
             ? `unsupported.${noun}WithComptimeParametersAsValues`
@@ -912,9 +939,17 @@ export class Interop<C extends Context> {
           e,
         );
     }
+    const fixedEnd: usize =
+      expandedTuple !== undefined ? paramCount - 1 : given.length;
+    let rawTypes: Type[] = [];
+    for (let gi: usize = skip; gi < fixedEnd; gi++) rawTypes.push(given[gi]!);
+    if (expandedTuple !== undefined) {
+      for (const el of this.typing().elementsOf(expandedTuple))
+        rawTypes.push(el);
+    }
     // A function it takes is a stored callable, as a function type's parameters are.
     let types: Type[] = [];
-    for (const t of given.slice(skip as i64)) {
+    for (const t of rawTypes) {
       const bound = boundFunction(this.typing(), t);
       const fn = bound !== undefined ? bound : t;
       const r = recOf(this.typing(), fn);
@@ -936,10 +971,8 @@ export class Interop<C extends Context> {
     let names: string[] = [];
     let optional: boolean[] = [];
     let i: usize = 0;
-    let k: usize = 0;
-    for (const p of declared.params) {
-      k++;
-      if (k <= skip) continue;
+    for (let k: usize = skip; k < fixedEnd; k++) {
+      const p: Ref<Param> = declared.params[k]!;
       names.push(
         p.pattern.kind === "ident" &&
           !avoid.includes(p.pattern.name) &&
@@ -949,6 +982,15 @@ export class Interop<C extends Context> {
       );
       optional.push(p.optional);
       i++;
+    }
+    if (expandedTuple !== undefined) {
+      const elems = this.typing().elementsOf(expandedTuple);
+      const req = this.typing().rec(expandedTuple).required ?? elems.length;
+      for (let j: usize = 0; j < elems.length; j++) {
+        names.push(`${avoid[0]!}-arg${i}`);
+        optional.push(j >= req);
+        i++;
+      }
     }
     let clones: boolean[] = [];
     for (const t of types) clones.push(!this.typing().isCopy(t));
@@ -1052,7 +1094,7 @@ export class Interop<C extends Context> {
         );
       this.ctx.told().writes.push({ start: at.start, end: at.end });
     }
-    const part = this.unjsonPart(t);
+    const part = this.unjsonPart(t, verb === "written as");
     // A 'never' holds no value, so there is nothing to write: an optional parameter of an
     // implicit type parameter is 'never' in a call leaving it out.
     if (part === undefined || (part === "never" && verb === "written as"))
@@ -1103,29 +1145,94 @@ export class Interop<C extends Context> {
   writable(this: Mut<this>, t: Type): boolean {
     return (
       !this.typing().holdsPart(t, (u) => this.typing().isUnknown(u), true) &&
-      this.unjsonPart(t) === undefined
+      this.unjsonPart(t, true) === undefined
     );
   }
 
-  // The first part of t JSON can't hold. Whether a class or a data enum derives Json is asked
-  // outside the walk, which can't lend the checker: the walk stops at the first not yet known,
-  // which is asked and the walk run again, so they are asked in the order the walk reaches them.
+  // The first part of t JSON can't hold. Whether a class or a data enum derives Json (or, when
+  // writing, defines a usable `toJSON()` method) is asked outside the walk, which can't lend the
+  // checker: the walk stops at the first not yet known, which is asked and the walk run again, so
+  // they are asked in the order the walk reaches them.
   /** @throws {CompileError} */
-  private unjsonPart(this: Mut<this>, t: Type): Type | undefined {
+  private unjsonPart(
+    this: Mut<this>,
+    t: Type,
+    write: boolean,
+  ): Type | undefined {
     let known = new TypeMap<ClassType | VariantType, boolean>();
+    let toJsons = new TypeMap<ClassType, Type>();
+    let checked = new TypeSet<ClassType | VariantType>();
     for (;;) {
       const part = this.ctx
         .tables()
-        .typing.unjson(t, (c) => known.get(c) === true);
+        .typing.unjson(t, (c) => known.get(c) === true, toJsons);
       const kind = kindOf(this.typing(), part);
       if (
         part === undefined ||
         (kind !== "class" && kind !== "variant") ||
-        known.has(part as ClassType)
+        checked.has(part as ClassType)
       )
         return part;
+      checked.add(part as ClassType);
+      if (write && kind === "class") {
+        const ret = this.classToJson(part as ClassType);
+        if (ret !== undefined) {
+          toJsons.set(part as ClassType, ret);
+          continue;
+        }
+      }
       known.set(part as ClassType, this.derivesJson(part as ClassType));
     }
+  }
+
+  // Resolves a class's usable `toJSON()` method for `JSON.stringify`, recording it in
+  // `tables.toJsons` and returning its spelled return type, or undefined if none applies.
+  /** @throws {CompileError} */
+  private classToJson(this: Mut<this>, c: ClassType): Type | undefined {
+    const lowered = this.ctx.tables().typing.lower(c) as ClassType;
+    const cached = this.ctx.view().toJsons.get(lowered);
+    if (cached !== undefined) return cached.returns;
+    const r = this.typing().rec(lowered);
+    if (r.raw === true || r.date === true) return undefined;
+    const methodId = this.expecting().inheritedOf(
+      lowered,
+      "methods",
+      "toJSON",
+    )?.bodyId;
+    if (methodId === undefined) return undefined;
+    const view = this.ctx.view();
+    const method = view.arenas.bodyOf(methodId);
+    if (
+      (method.access !== undefined && method.access !== "public") ||
+      method.self === undefined ||
+      method.self.constructor ||
+      method.self.mutable ||
+      method.self.owned === true ||
+      method.async === true ||
+      method.generator === true ||
+      method.abstract === true ||
+      method.template === true ||
+      method.comptime !== undefined ||
+      method.throws !== undefined ||
+      method.overloads !== undefined ||
+      (method.typeParams !== undefined && method.typeParams.length > 0)
+    )
+      return undefined;
+    for (const p of method.params) {
+      if (
+        p.comptime === true ||
+        (!p.optional && !view.defaulted.has(p) && p.rest !== true)
+      )
+        return undefined;
+    }
+    const at = { start: method.start, end: method.end };
+    const instance = this.ctx.instanceOf(methodId, undefined);
+    const returns = this.ctx.returnOf(instance, at);
+    if (this.ctx.view().arenas.instanceOf(instance).throws !== undefined)
+      return undefined;
+    if (this.ctx.view().arenas.instanceOf(instance).concrete)
+      this.ctx.tables().toJsons.set(lowered, { id: instance, returns });
+    return returns;
   }
 
   /** @throws {CompileError} */
@@ -2320,6 +2427,190 @@ export class Interop<C extends Context> {
     });
   }
 
+  // Inspects a middleware argument passed to `router.use(mw)` or assigned to a local variable
+  // and classifies it as a built-in auth scheme, authorization guard, or known non-auth std
+  // middleware. Returns undefined for custom/opaque middleware the compiler can't inspect.
+  classifyMiddleware(
+    this: Mut<this>,
+    arg: Ref<Expr>,
+  ): RouterAuthSpec[] | undefined {
+    if (arg.kind === "ident") {
+      const localId = this.ctx.lookup(arg.name, undefined);
+      if (localId === undefined) return undefined;
+      const bound = this.ctx.view().middlewareBindings.get(localId!);
+      if (bound === undefined) return undefined;
+      let copy: RouterAuthSpec[] = [];
+      for (const s of bound!) copy.push({ ...s });
+      return copy;
+    }
+    if (arg.kind !== "call") return undefined;
+    const callee: Ref<Expr> = arg.callee;
+    if (callee.kind === "ident") {
+      const body = this.ctx
+        .view()
+        .arenas.bodyOf(this.ctx.byName().get(callee.name));
+      if (body === undefined) return undefined;
+      const mod = stdModuleAt(this.ctx.view().files, body!.start);
+      if (mod === undefined) return undefined;
+      if (mod === "std:auth") {
+        if (body!.name === "bearerAuth") return [{ kind: "bearer" }];
+        if (body!.name === "basicAuth") return [{ kind: "basic" }];
+        if (body!.name === "apiKeyAuth") {
+          const hdr =
+            arg.args.length >= 2
+              ? objectStringProp(arg.args[1]!, "header")
+              : undefined;
+          const qry =
+            arg.args.length >= 2
+              ? objectStringProp(arg.args[1]!, "query")
+              : undefined;
+          if (hdr !== undefined && qry !== undefined)
+            return [
+              { kind: "apiKeyHeader", name: hdr! },
+              { kind: "apiKeyQuery", name: qry! },
+            ];
+          if (qry !== undefined) return [{ kind: "apiKeyQuery", name: qry! }];
+          return [{ kind: "apiKeyHeader", name: hdr ?? "X-API-Key" }];
+        }
+        if (body!.name === "requireRole") return [{ kind: "authz" }];
+      }
+      if (mod === "std:session" && body!.name === "session") {
+        const cookieName =
+          arg.args.length >= 1
+            ? objectStringProp(arg.args[0]!, "name")
+            : undefined;
+        return [{ kind: "session", name: cookieName ?? "sid" }];
+      }
+      if (
+        mod === "std:cors" ||
+        mod === "std:ratelimit" ||
+        mod === "std:logger" ||
+        mod === "std:compress" ||
+        mod === "std:security" ||
+        mod === "std:csrf" ||
+        mod === "std:etag" ||
+        mod === "std:timeout" ||
+        mod === "std:httpcache" ||
+        mod === "std:sentry" ||
+        mod === "std:idempotency" ||
+        mod === "std:faults"
+      )
+        return [{ kind: "none" }];
+      return undefined;
+    }
+    if (
+      callee.kind === "member" &&
+      callee.name === "require" &&
+      callee.object.kind === "ident"
+    ) {
+      const localId = this.ctx.lookup(callee.object.name, undefined);
+      if (localId !== undefined) {
+        const localType = this.ctx.view().arenas.localOf(localId!).type;
+        if (
+          typeof localType !== "string" &&
+          this.typing().kindOf(localType) === "class"
+        ) {
+          const rec = this.typing().rec(localType as ClassType);
+          if (
+            rec.name === "Permissions" ||
+            (rec.generic !== undefined && rec.generic!.name === "Permissions")
+          ) {
+            try {
+              const classId = this.ctx.classOf(localType as ClassType);
+              const methodId = this.ctx
+                .view()
+                .arenas.classOf(classId)
+                .methods.get("require");
+              if (methodId !== undefined) {
+                const b = this.ctx.view().arenas.bodyOf(methodId!);
+                if (stdModuleAt(this.ctx.view().files, b.start) === "std:auth")
+                  return [{ kind: "authz" }];
+              }
+            } catch (_e) {}
+          }
+        }
+      }
+    }
+    return undefined;
+  }
+
+  // Parses explicit `{ security: ... }` passed as the second argument of `router.use(mw, options)`.
+  private parseManualSecurity(arg: Ref<Expr>): RouterAuthSpec[] | undefined {
+    if (arg.kind !== "object") return undefined;
+    let sec: Ref<Expr> | undefined = undefined;
+    for (const p of arg.props) {
+      if (
+        p.kind === "property" &&
+        typeof p.key === "string" &&
+        p.key === "security"
+      ) {
+        sec = p.value;
+        break;
+      }
+    }
+    if (sec === undefined) return undefined;
+    const s: Ref<Expr> = sec!;
+    if (s.kind === "string") {
+      if (s.value === "bearer") return [{ kind: "bearer" }];
+      if (s.value === "basic") return [{ kind: "basic" }];
+      if (s.value === "session") return [{ kind: "session", name: "sid" }];
+      if (s.value === "none") return [{ kind: "none" }];
+      return undefined;
+    }
+    if (s.kind === "object") {
+      const kind = objectStringProp(s, "type");
+      if (kind === "http") {
+        const scheme = objectStringProp(s, "scheme");
+        const customName = objectStringProp(s, "name");
+        if (scheme === "bearer")
+          return [{ kind: "bearer", scheme: customName }];
+        if (scheme === "basic") return [{ kind: "basic", scheme: customName }];
+      } else if (kind === "apiKey") {
+        const where = objectStringProp(s, "in");
+        const keyName = objectStringProp(s, "name");
+        const customScheme = objectStringProp(s, "scheme");
+        if (keyName === undefined) return undefined;
+        if (where === "header")
+          return [
+            { kind: "apiKeyHeader", name: keyName!, scheme: customScheme },
+          ];
+        if (where === "query")
+          return [
+            { kind: "apiKeyQuery", name: keyName!, scheme: customScheme },
+          ];
+        if (where === "cookie")
+          return [{ kind: "session", name: keyName!, scheme: customScheme }];
+      }
+    }
+    return undefined;
+  }
+
+  // Records auth or opaque middleware attached via `router.use(...)` for OpenAPI generation.
+  private recordRouterUse(
+    this: Mut<this>,
+    e: Ref<Call>,
+    router: LocalId | undefined,
+  ): void {
+    if (router === undefined || this.ctx.view().routerAuth.has(e.id)) return;
+    let specs: RouterAuthSpec[] | undefined =
+      e.args.length >= 2 ? this.parseManualSecurity(e.args[1]!) : undefined;
+    if (specs === undefined && e.args.length >= 1)
+      specs = this.classifyMiddleware(e.args[0]!);
+    if (specs === undefined) specs = [{ kind: "opaque" }];
+    let entries: RouterAuth[] = [];
+    for (const s of specs!) {
+      entries.push({
+        router: router!,
+        kind: s.kind,
+        name: s.name,
+        scheme: s.scheme,
+        start: e.start,
+        end: e.end,
+      });
+    }
+    this.ctx.tables().routerAuth.set(e.id, entries);
+  }
+
   // The arguments of a route added to std's Router or StateRouter whose handler says its body's
   // type or what it answers with, can throw, or is async: the handler becomes a plain one,
   // `handler |> (async (req) => ...)`, whose arrow reads the body as JSON or a form, answers 400
@@ -2335,7 +2626,11 @@ export class Interop<C extends Context> {
     const callee: Ref<Expr> = e.callee;
     if (callee.kind !== "member" || e.start >= STD_BASE) return undefined;
     const added = ROUTE_METHODS.includes(callee.name) && e.args.length === 2;
-    const mounted = callee.name === "route" && e.args.length === 2;
+    const used =
+      callee.name === "use" && (e.args.length === 1 || e.args.length === 2);
+    const mounted =
+      (callee.name === "route" || callee.name === "mount") &&
+      e.args.length === 2;
     if (callee.name === "channel") {
       this.channelRoute(e, found);
       return undefined;
@@ -2353,6 +2648,7 @@ export class Interop<C extends Context> {
         e.args[2]!.kind === "function");
     if (
       !added &&
+      !used &&
       !mounted &&
       !versioned &&
       !swapped &&
@@ -2366,6 +2662,15 @@ export class Interop<C extends Context> {
     const named = this.typing().rec(owner).name;
     const state = routerState(this.typing(), owner);
     if (named !== "Router" && state === undefined) return undefined;
+    if (used) {
+      const router =
+        callee.object.kind === "ident"
+          ? this.ctx.lookup(callee.object.name, undefined)
+          : undefined;
+      this.recordRouterUse(e, router);
+      return undefined;
+    }
+    if (callee.name === "mount" && state === undefined) return undefined;
     if (versioned) return named === "Router" ? this.versionArgs(e) : undefined;
     if (serves) {
       const at: Ref<Expr> = e.args[0]!;
@@ -3173,6 +3478,77 @@ export class Interop<C extends Context> {
     };
   }
 
+  // Wraps an already-checked synchronous route handler that can throw in an async pipe arrow
+  // with try/catch forwarding thrown values to `router caught`, matching `routeArgs`.
+  /** @throws {CompileError} */
+  wrapThrowingSyncRoute(
+    this: Mut<this>,
+    handler: Ref<Expr>,
+    paramCount: usize,
+    state: Type | undefined,
+    awaits: boolean,
+    returnsVoid: boolean,
+    at: Ref<Span>,
+  ): Expr {
+    const usesReq = paramCount >= 1;
+    const usesState = state !== undefined && paramCount >= 2;
+    const head = `${usesReq ? "req" : "_req"}${state === undefined ? "" : usesState ? ", state" : ", _state"}`;
+    let passed: string[] = [];
+    if (usesReq) passed.push("req");
+    if (usesState) passed.push("state");
+    const call = `${awaits ? "await " : ""}%(${passed.join(", ")})`;
+    const body = returnsVoid ? `${call}; return fsh_empty();` : `return ${call};`;
+    const text = `fsh_handler |> (async (${head}) => { try { ${body} } catch (fsh_error) { return fsh_caught(fsh_error); } })`;
+    const tb = this.ctx.tables();
+    const parsed = respanExpr(parseExpression(text, tb.ids), at);
+    let names: Expr[] = [];
+    let caught: Pattern[] = [];
+    walk({ of: "expr", node: parsed }, (n) => {
+      if (
+        n.of === "expr" &&
+        n.node.kind === "ident" &&
+        n.node.name.startsWith("fsh_")
+      )
+        names.push(cloneExpr(n.node));
+      else if (
+        n.of === "pattern" &&
+        n.node.kind === "ident" &&
+        n.node.name.startsWith("fsh_")
+      )
+        caught.push(clonePattern(n.node));
+    });
+    let rewrites = new Rewrites();
+    for (const name of names) {
+      if (name.kind !== "ident") continue;
+      if (name.name === "fsh_handler")
+        rewrites.replace(name, cloneExpr(handler));
+      else
+        rewrites.replace(name, {
+          ...name,
+          name: `router ${name.name.slice(4)}`,
+        });
+    }
+    for (const p of caught)
+      if (p.kind === "ident")
+        rewrites.replacePattern(p, { ...p, name: `router ${p.name.slice(4)}` });
+    const wrapped = rebuiltExpr(parsed, rewrites);
+    const request = this.ctx
+      .view()
+      .arenas.classOf(this.ctx.classes().get("Request")!).type;
+    if (wrapped.kind === "pipe" && wrapped.body.kind === "arrow") {
+      this.ctx
+        .tables()
+        .presetParams.set(cloneParam(wrapped.body.params[0]!), request);
+      if (state !== undefined)
+        this.ctx
+          .tables()
+          .presetParams.set(cloneParam(wrapped.body.params[1]!), state!);
+      this.ctx.tables().madeArrows.addId(wrapped.body.id);
+      return { ...wrapped, value: cloneExpr(handler) };
+    }
+    return wrapped;
+  }
+
   // What a route's handler says, for an arrow written in place or a function named there, or
   // undefined for one that says nothing a wrapper is needed for. `skip` is how many parameters
   // come before the body's when they are written with no type: the request, then the state.
@@ -3317,6 +3693,7 @@ export class Interop<C extends Context> {
       plain &&
       reads === undefined &&
       answers === undefined &&
+      gives === undefined &&
       !throws &&
       !awaits
     )
@@ -5480,10 +5857,58 @@ export class Interop<C extends Context> {
         return false;
     const types = this.signatureTypes(id);
     if (types === undefined) return true;
+    const body = this.ctx.view().arenas.bodyOf(id);
+    const routerRoute =
+      body.start >= STD_BASE &&
+      body.owner !== undefined &&
+      this.typing().rec(body.owner!).name === "Router" &&
+      e.callee.kind === "member" &&
+      e.callee.name === "route" &&
+      e.args.length === 3;
     for (let i: usize = 0; i < e.args.length; i++) {
       const t = i < types.length - 1 ? i : types.length - 1;
-      if (!this.passes(e.args[i]!, given[i], types[t]!)) return false;
+      if (!this.passes(e.args[i]!, given[i], types[t]!)) {
+        if (
+          !(
+            routerRoute &&
+            i === 2 &&
+            given[i] !== undefined &&
+            this.syncRouterHandlerFits(given[i]!)
+          )
+        )
+          return false;
+      }
     }
+    return true;
+  }
+
+  // Whether `given` is a synchronous handler returning Response (or never when throwing) that
+  // can be wrapped for Router.route(method, path, handler).
+  private syncRouterHandlerFits(this: Mut<this>, given: Type): boolean {
+    const responseClass = this.ctx.classes().get("Response");
+    const requestClass = this.ctx.classes().get("Request");
+    if (responseClass === undefined || requestClass === undefined) return false;
+    const responseType = this.ctx.view().arenas.classOf(responseClass!).type;
+    const requestType = this.ctx.view().arenas.classOf(requestClass!).type;
+    const gr = recOf(this.typing(), given);
+    let ret: Type | undefined = undefined;
+    let params: Type[] | undefined = undefined;
+    if (gr?.kind === "closure" || gr?.kind === "function") {
+      ret = gr.returns;
+      params = gr.params.slice();
+    } else if (gr?.kind === "dyn" && this.typing().callableOf.has(gr.of)) {
+      const sig = this.typing().rec(this.typing().callableOf.get(gr.of)!);
+      ret = sig.returns;
+      params = sig.params.slice();
+    }
+    if (ret === undefined || params === undefined) return false;
+    if (ret !== responseType && ret !== "never") return false;
+    if (params.length > 1) return false;
+    if (
+      params.length === 1 &&
+      !this.ctx.tables().typing.fits(requestType, params[0]!)
+    )
+      return false;
     return true;
   }
 
@@ -7536,7 +7961,7 @@ export class Interop<C extends Context> {
       end: callback.end,
     });
     const gives = c.returns;
-    if (lent && gives !== "boolean") {
+    if (lent && !this.ctx.tables().typing.fits(gives, "boolean")) {
       throw catalogued(
         "E0506",
         "expr.helperPredicate",
@@ -7636,11 +8061,16 @@ export class Interop<C extends Context> {
   ): { type: Type; what: string } {
     const arg10396_1 = this.typing().rec(t).of;
     const fn = this.typing().callableOf.get(arg10396_1)!;
+    const actual = this.ctx.tables().rewrites.rewritten(callee) ?? callee;
     // A field holding it is read as any field is.
-    if (!this.ctx.held().types.has(callee)) this.ctx.value(callee);
+    if (!this.ctx.held().types.has(actual)) this.ctx.value(actual);
     // Read by a link of an optional chain, it is an Option, called only where it holds one.
-    if (callee.kind === "member" && this.receivers().linked(callee))
-      this.ctx.coercions().set(callee, t);
+    if (
+      actual.kind === "member" &&
+      this.receivers().linked(actual) &&
+      this.ctx.held().optionalCallables?.has(e) !== true
+    )
+      this.ctx.coercions().set(actual, t);
     if (e.typeArgs.length > 0)
       throw catalogued(
         "E0106",
@@ -7654,8 +8084,12 @@ export class Interop<C extends Context> {
         e,
         this.typing().rec(fn).params.length,
       );
-      if (packed !== undefined && packed.kind === "call")
+      if (packed !== undefined && packed.kind === "call") {
+        const opt = this.ctx.held().optionalCallables?.get(e);
+        if (opt !== undefined)
+          this.ctx.instance().optionalCallables?.setId(packed.id, opt);
         return this.callableCall(packed, packed.callee, t);
+      }
     }
     const count = this.typing().rec(fn).params.length;
     const least =
@@ -7663,8 +8097,12 @@ export class Interop<C extends Context> {
       leastArgs(this.typing().rec(fn).names, count);
     if (e.args.length < count && e.args.length >= least) {
       const filled = this.expecting().fillNulls(e, count);
-      if (filled !== undefined && filled.kind === "call")
+      if (filled !== undefined && filled.kind === "call") {
+        const opt = this.ctx.held().optionalCallables?.get(e);
+        if (opt !== undefined)
+          this.ctx.instance().optionalCallables?.setId(filled.id, opt);
         return this.callableCall(filled, filled.callee, t);
+      }
     }
     if (e.args.length !== count)
       throw catalogued(
@@ -7689,13 +8127,13 @@ export class Interop<C extends Context> {
       );
     }
     if (this.typing().holdsRef(this.typing().rec(fn).returns))
-      this.expecting().borrowsAt(e, [cloneExpr(callee)]);
+      this.expecting().borrowsAt(e, [cloneExpr(actual)]);
     const tables = this.ctx.tables();
     tables.dynCalls.setId(e.id, {
       index: 0,
       mutable: false,
       owned: false,
-      callable: cloneExpr(callee),
+      callable: cloneExpr(actual),
     });
     const thrown = this.typing().rec(fn).throws;
     if (thrown !== undefined)
@@ -7725,4 +8163,19 @@ function namesAny(t: Ref<TypeNode>, names: Ref<Set<string>>): boolean {
       hits.add(n.node.name);
   });
   return hits.size > 0;
+}
+
+// Extracts a string literal property value from an object literal expression.
+function objectStringProp(obj: Ref<Expr>, key: string): string | undefined {
+  if (obj.kind !== "object") return undefined;
+  for (const p of obj.props) {
+    if (
+      p.kind === "property" &&
+      typeof p.key === "string" &&
+      p.key === key &&
+      p.value.kind === "string"
+    )
+      return p.value.value;
+  }
+  return undefined;
 }

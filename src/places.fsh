@@ -81,7 +81,7 @@ export function opensNull(
   read: Type,
 ): boolean {
   const all = membersOf(typing, held);
-  const some = all.filter((m) => m !== "null");
+  const some: Type[] = all.filter((m) => m !== "null");
   if (some.length === all.length) return false;
   // One member that holds itself may stand for them all.
   const whole =

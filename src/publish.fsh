@@ -51,6 +51,12 @@ import {
   type Unresolved,
 } from "./registry_index.fsh";
 import { cacheDir } from "./target.fsh";
+import {
+  fetchWithAuth,
+  redactSecret,
+  resolveRegistryToken,
+  sanitizeUrl,
+} from "./registry_auth.fsh";
 
 // A package packed for the registry: its manifest, the archive's bytes and sha256, where it was
 // written, the files it holds, the public API its lib exports, and where a registry can fetch the
@@ -73,6 +79,15 @@ export type Packed = {
 export function pack(file: string, dirty = false): Packed {
   let manifest = loadManifest(file, "lib");
   const dir = manifest.dir;
+  if (manifest.overrides !== undefined && manifest.overrides!.length > 0)
+    throw new Error(
+      `a published package can't have [overrides] in ${MANIFEST}; remove [overrides] before publishing`,
+    );
+  const ws = workspaceOf(dir);
+  if (ws !== undefined && ws!.overrides.length > 0)
+    throw new Error(
+      `can't publish while the workspace's ${MANIFEST} has [overrides]; remove [overrides] before publishing`,
+    );
   const missing = [
     manifest.description === undefined
       ? `description = "what the package does"`
@@ -800,9 +815,10 @@ export function prepareYank(
   return { branch, clone, archive: "", line };
 }
 
-// Sends `method` to a registry server's `path` below its base, authorized by FISH_REGISTRY_TOKEN,
-// with `headers` and the body in `body`, if any. The token goes to curl in a file in a directory
-// only this user can read, so no other process sees it in curl's arguments.
+// Sends `method` to a registry server's `path` below its base, authorized by a saved token from
+// `fishc login` or a CI environment variable, with `headers` and the body in `body`, if any. The
+// token goes to curl in a 0600 file in a 0700 directory, so no other process sees it in curl's
+// arguments, and is redacted from any error message.
 /** @throws {Error | IoError} */
 function toServer(
   url: string,
@@ -813,56 +829,39 @@ function toServer(
   refused: string,
 ): string {
   const base = sparseBase(url)!.replace(/\/index$/, "");
-  const token = process.env.FISH_REGISTRY_TOKEN ?? "";
-  if (token === "")
+  const targetUrl = `${base}${path}`;
+  const token = resolveRegistryToken(targetUrl, url);
+  if (token === undefined || token === "")
     throw new Error(
-      `publishing to '${url}' needs FISH_REGISTRY_TOKEN set to a token the registry gave you`,
+      `publishing to '${sanitizeUrl(url)}' needs a token; run 'fishc login ${sanitizeUrl(url)}' or set FISH_REGISTRY_TOKEN`,
     );
-  if (/[\r\n]/.test(token))
-    throw new Error("FISH_REGISTRY_TOKEN holds a line break");
   if (which("curl") === null)
     throw new Error(
       "publishing needs the curl command, which isn't on PATH; install curl",
     );
-  const dir = mkdtempSync(join(tmpdir(), "fish-publish-"));
-  const file = join(dir, "headers");
-  try {
-    writeFileSync(file, `authorization: Bearer ${token}\n${headers}`);
-    let data: string[] = [];
-    if (body !== undefined) data = ["--data-binary", `@${body}`];
-    const sent = spawnSync("curl", [
-      "-q",
-      "--silent",
-      "--show-error",
-      "--fail-with-body",
-      "--proto",
-      "=https,http",
-      "--max-time",
-      "600",
-      "-X",
-      method,
-      "-H",
-      `@${file}`,
-      ...data,
-      "--",
-      `${base}${path}`,
-    ]);
-    if (sent.status !== 0) {
-      const said = text(sent.stdout).trim();
-      throw new Error(
-        `the registry refused ${refused}: ${
-          said !== ""
-            ? said
-            : text(sent.stderr)
-                .trim()
-                .replace(/^curl: \(\d+\) /, "")
-        }`,
-      );
-    }
-    return base;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  const res = fetchWithAuth(targetUrl, {
+    method,
+    headers,
+    bodyFile: body,
+    allowHttp: true,
+    maxTime: 600,
+    maxRedirects: 0,
+    registryUrl: url,
+    token,
+  });
+  if (res.error !== "" || res.status < 200 || res.status >= 300) {
+    const bodyText = text(res.body).trim();
+    const detail =
+      bodyText !== ""
+        ? bodyText
+        : res.error !== ""
+          ? res.error
+          : `it answered ${res.status}`;
+    throw new Error(
+      redactSecret(`the registry refused ${refused}: ${detail}`, token),
+    );
   }
+  return base;
 }
 
 // Sends a release to a registry server, its index line's fields as headers beside the archive;

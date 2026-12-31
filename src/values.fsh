@@ -5,7 +5,12 @@ import { openParam } from "./typefns.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { catalogued, CompileError, noted, withFixes } from "./diag.fsh";
 import { message as messageOf } from "./messages.fsh";
-import { binaryType, SUPPORTED_OPERATORS } from "./operators.fsh";
+import {
+  binaryType,
+  numericConversionFix,
+  operandSpan,
+  SUPPORTED_OPERATORS,
+} from "./operators.fsh";
 import type {
   BinaryOp,
   Expr,
@@ -57,7 +62,13 @@ import { isSymbolFieldName, keyParts, leafOf, unknownKey } from "./keys.fsh";
 import { isRegexEscape } from "./regex.fsh";
 import { STD_BASE } from "./std.fsh";
 import { inferredRef, takesLocal } from "./ownership.fsh";
-import type { BodyId, ClassId, InstanceId, LocalId } from "./arenas.fsh";
+import type {
+  Arenas,
+  BodyId,
+  ClassId,
+  InstanceId,
+  LocalId,
+} from "./arenas.fsh";
 import { category, type Facts, JS_TYPEOF, literalValue } from "./narrow.fsh";
 import {
   commonField,
@@ -96,6 +107,7 @@ import {
   TIMER_METHODS,
   arity,
   binaryWith,
+  bitShortIntrinsic,
   cloneTypeNodes,
   combinerNamed,
   computesKeys,
@@ -329,18 +341,18 @@ export class Expressions<C extends Context> implements Union<C> {
       this.calls().blockingRun(callee);
     if (
       e.optional &&
-      callee.kind === "ident" &&
-      this.ctx.lookup(callee.name, undefined) !== undefined
+      callee.kind !== "member" &&
+      callee.kind !== "super" &&
+      (callee.kind !== "ident" ||
+        this.ctx.lookup(callee.name, undefined) !== undefined)
     ) {
       const read = this.value(callee);
       const optional = this.coercion().optionalCallable(read);
-      if (optional !== undefined)
-        return this.coercion().optionalCallableCall(
-          e,
-          callee,
-          read as UnionType,
-          optional,
-        );
+      if (optional !== undefined) {
+        const actual = this.ctx.tables().rewrites.rewritten(callee) ?? callee;
+        const union = this.expecting().heldBy(read) as UnionType;
+        return this.coercion().optionalCallableCall(e, actual, union, optional);
+      }
     }
     if (e.optional && callee.kind !== "member")
       throw unsupported("unsupported.optionalCalls", e);
@@ -970,6 +982,20 @@ export class Expressions<C extends Context> implements Union<C> {
       if (target !== undefined && this.library().unhidden(callee.object.name))
         return this.library().integerConversion(e, callee, target);
     }
+    if (
+      callee.kind === "member" &&
+      callee.object.kind === "ident" &&
+      (callee.name === "toBits" || callee.name === "fromBits")
+    ) {
+      const target: "f64" | "f32" | undefined =
+        callee.object.name === "f64"
+          ? "f64"
+          : callee.object.name === "f32"
+            ? "f32"
+            : undefined;
+      if (target !== undefined && this.library().unhidden(callee.object.name))
+        return this.library().floatBits(e, callee, target!);
+    }
     const parser = this.library().parserOf(callee);
     if (
       parser !== undefined &&
@@ -1325,6 +1351,13 @@ export class Expressions<C extends Context> implements Union<C> {
         e,
         callee.name === "toPrecision" ? "toPrecision" : "toExponential",
       );
+    if (
+      callee.kind === "member" &&
+      callee.name === "toLocaleString" &&
+      receiver !== undefined &&
+      isNumeric(this.ctx.tables().typing.lower(receiver))
+    )
+      return this.library().toLocaleString(e, callee);
     // A timer's id is an i64, and TypeScript's number has none of Node's Timeout methods, so on
     // an i64 they are the timer's.
     if (
@@ -1343,6 +1376,14 @@ export class Expressions<C extends Context> implements Union<C> {
       const lowered = this.ctx.tables().typing.lower(receiver);
       if (isInteger(lowered) && integerMethod(callee.name) !== undefined)
         return this.library().integerCall(e, callee, lowered as Integer);
+      const bit = bitShortIntrinsic(callee.name);
+      if (isInteger(lowered) && bit !== undefined)
+        return this.library().integerBitCall(
+          e,
+          callee,
+          lowered as Integer,
+          bit,
+        );
     }
     const rx =
       receiver === undefined ? undefined : this.library().asRegex(receiver);
@@ -1383,7 +1424,9 @@ export class Expressions<C extends Context> implements Union<C> {
       const held =
         stored === undefined ? undefined : this.expecting().heldBy(stored.type);
       if (held !== undefined && this.expecting().isCallable(held))
-        return this.interop().callableCall(e, callee, held as DynType);
+        return e.optional && this.receivers().linked(callee)
+          ? this.coercion().optionalFieldCall(e, callee)
+          : this.interop().callableCall(e, callee, held as DynType);
       const optional =
         held !== undefined ? recOf(this.typing(), held) : undefined;
       if (
@@ -1477,7 +1520,9 @@ export class Expressions<C extends Context> implements Union<C> {
           ? undefined
           : this.expecting().heldBy(storedType);
       if (held !== undefined && !method && this.expecting().isCallable(held))
-        return this.interop().callableCall(e, callee, held as DynType);
+        return e.optional && this.receivers().linked(callee)
+          ? this.coercion().optionalFieldCall(e, callee)
+          : this.interop().callableCall(e, callee, held as DynType);
       // An optional one narrowed to present, after `if (o.onClick !== undefined)`.
       const optional =
         held !== undefined && !method ? recOf(this.typing(), held) : undefined;
@@ -2236,6 +2281,54 @@ export class Expressions<C extends Context> implements Union<C> {
     ) {
       throw catalogued("E0801", "expr.lazyTopLevel", [], e.start, e.end);
     }
+    // Global bit intrinsics (`clz`, `ctz`, `popcount`, `bswap`, `rotl`, `rotr`) when not shadowed.
+    if (callee.kind === "ident") {
+      const canonical = bitShortIntrinsic(callee.name);
+      if (
+        canonical !== undefined &&
+        this.ctx.lookup(callee.name, undefined) === undefined &&
+        !this.ctx.classes().has(callee.name) &&
+        !this.ctx.byName().has(callee.name) &&
+        !this.ctx.byName().has(`const ${callee.name}`) &&
+        !this.ctx.enums().has(callee.name)
+      ) {
+        if (e.optional)
+          throw catalogued(
+            "E0505",
+            "expr.alwaysThere",
+            [callee.name],
+            e.start,
+            e.end,
+          );
+        if (e.typeArgs.length > 0)
+          throw catalogued(
+            "E0106",
+            "expr.bitTypeArgs",
+            [callee.name],
+            e.start,
+            e.end,
+          );
+        const type = this.calls().bitCall(
+          e.args,
+          canonical,
+          { start: e.start, end: e.end },
+          callee.name,
+        );
+        this.ctx.tables().bitCalls.setId(e.id, canonical);
+        return { type, what: `'${callee.name}'` };
+      }
+      if (
+        (callee.name === "likely" ||
+          callee.name === "unlikely" ||
+          callee.name === "assume") &&
+        this.ctx.lookup(callee.name, undefined) === undefined &&
+        !this.ctx.classes().has(callee.name) &&
+        !this.ctx.byName().has(callee.name) &&
+        !this.ctx.byName().has(`const ${callee.name}`) &&
+        !this.ctx.enums().has(callee.name)
+      )
+        return this.calls().hintCall(e, callee.name);
+    }
     // `sizeOf<T>()` and `alignOf<T>()`: T's size and alignment in bytes as laid out, which codegen
     // bakes in. The type measured is kept as the callee's, where codegen and comptime read it.
     if (
@@ -2284,6 +2377,97 @@ export class Expressions<C extends Context> implements Union<C> {
         type: this.ctx.tables().typing.pointerType(pointee, true),
         what: "'nullPtr'",
       };
+    }
+    // `volatileRead(p)` and `volatileWrite(p, v)`: volatile loads and stores through raw
+    // pointers, never merged or removed by the optimizer, for signal handlers and shared memory.
+    if (
+      callee.kind === "ident" &&
+      (callee.name === "volatileRead" || callee.name === "volatileWrite") &&
+      this.ctx.lookup(callee.name, undefined) === undefined &&
+      !this.ctx.byName().has(callee.name) &&
+      !this.ctx.byName().has(`const ${callee.name}`)
+    ) {
+      const reads = callee.name === "volatileRead";
+      this.expecting().needsUnsafe(`'${callee.name}'`, {
+        start: callee.start,
+        end: callee.end,
+      });
+      if (e.typeArgs.length > 1)
+        throw catalogued(
+          "E0504",
+          "expr.volatileTypeArgs",
+          [callee.name],
+          e.start,
+          e.end,
+        );
+      if (reads ? e.args.length !== 1 : e.args.length !== 2)
+        throw catalogued(
+          "E0504",
+          reads ? "expr.oneArg" : "expr.takesArgs",
+          reads ? [callee.name] : [callee.name, "2"],
+          e.start,
+          e.end,
+        );
+      const givenType =
+        e.typeArgs.length === 1
+          ? this.ctx.resolveType(e.typeArgs[0]!)
+          : undefined;
+      const pArg: Ref<Expr> = e.args[0]!;
+      const pHeld = this.value(pArg);
+      const pRaw = isRefType(this.typing(), pHeld)
+        ? this.typing().rec(pHeld).to
+        : pHeld;
+      const pType = this.typing().unfold(pRaw);
+      const pRec = recOf(this.typing(), pType);
+      if (pRec?.kind !== "pointer")
+        throw catalogued(
+          "E1006",
+          "expr.volatileNeedsPtr",
+          [callee.name, this.typing().show(pRaw)],
+          pArg.start,
+          pArg.end,
+        );
+      const ptr = pType as PointerType;
+      if (isRefType(this.typing(), pHeld))
+        this.ctx.coercions().set(pArg, ptr);
+      if (!reads && !pRec.mutable)
+        throw catalogued(
+          "E1006",
+          "expr.pointerNeedsMut",
+          [callee.name],
+          pArg.start,
+          pArg.end,
+        );
+      const { to } = pRec;
+      if (
+        givenType !== undefined &&
+        this.typing().unfold(givenType) !== this.typing().unfold(to)
+      )
+        throw catalogued(
+          "E0504",
+          "expr.volatileTypeMismatch",
+          [
+            callee.name,
+            this.typing().show(givenType),
+            this.typing().show(pRaw),
+          ],
+          pArg.start,
+          pArg.end,
+        );
+      const plain =
+        isNumeric(to) ||
+        to === "boolean" ||
+        kindOf(this.typing(), to) === "pointer";
+      if (!plain)
+        throw unsupported("unsupported.rawReadsAndWrites", callee, [
+          this.typing().show(to),
+        ]);
+      if (reads) return { type: to, what: "'volatileRead'" };
+      const vArg: Ref<Expr> = e.args[1]!;
+      this.expect(vArg, to);
+      const vt = this.value(vArg);
+      this.coerceAs(vArg, vt, to, "expr.argumentNotAssignable", []);
+      return { type: "void", what: "'volatileWrite'" };
     }
     // `BigInt(x)`: an integer of any size as a bigint. A float is refused rather than checked
     // for a fraction while the program runs.
@@ -3183,9 +3367,21 @@ export class Expressions<C extends Context> implements Union<C> {
           const lifted = this.ctx.liftArrow(e);
           return this.typeOf(lifted);
         }
-        const expecting = this.ctx.exprsState.expecting.get(e);
+        const mockExp = this.ctx.tables().mockArrows.get(e.id);
+        const mockFnType = mockExp !== undefined ? mockExp.fnType : undefined;
+        const mockDynType = mockExp !== undefined ? mockExp.dynType : undefined;
+        const expecting =
+          mockFnType !== undefined
+            ? mockFnType
+            : this.ctx.exprsState.expecting.get(e);
         const unsafe = this.ctx.exprsState.unsafeDepth > 0;
-        const owning = this.ctx.exprsState.owning.has(e.id);
+        const owning =
+          mockFnType !== undefined || this.ctx.exprsState.owning.has(e.id);
+        if (mockFnType !== undefined && mockDynType !== undefined) {
+          if (this.typing().rec(mockFnType).returns === "void")
+            this.expecting().ignoresResult(e);
+          this.ctx.exprsState.wanted.setId(e.id, mockDynType);
+        }
         return this.ctx.closure(e, expecting, unsafe, owning);
       // `as` converts between numbers as Rust's does; a boolean or an enum member converts to
       // an integer.
@@ -3729,18 +3925,49 @@ export class Expressions<C extends Context> implements Union<C> {
       this.ctx.exprsState.owning.add(e.then.id);
     if (e.else.kind === "arrow" && absent(e.then))
       this.ctx.exprsState.owning.add(e.else.id);
-    const thenVal = this.expecting().valueAssuming(
-      proven.yes.clone(),
-      e.then,
-      false,
-    );
-    let then = this.assumedOther(proven.yes, e.then, thenVal, wanted);
-    const otherwiseVal = this.expecting().valueAssuming(
-      proven.no.clone(),
-      e.else,
-      false,
-    );
-    let otherwise = this.assumedOther(proven.no, e.else, otherwiseVal, wanted);
+    let thenErr: CompileError | undefined = undefined;
+    let then: Type = "never";
+    try {
+      const thenVal = this.expecting().valueAssuming(
+        proven.yes.clone(),
+        e.then,
+        false,
+      );
+      then = this.assumedOther(proven.yes, e.then, thenVal, wanted);
+    } catch (err) {
+      if (
+        err instanceof CompileError &&
+        err.code === "E0104" &&
+        this.ctx.isSelfRecursed()
+      ) {
+        thenErr = err;
+      } else {
+        throw err;
+      }
+    }
+    let otherwiseErr: CompileError | undefined = undefined;
+    let otherwise: Type = "never";
+    try {
+      const otherwiseVal = this.expecting().valueAssuming(
+        proven.no.clone(),
+        e.else,
+        false,
+      );
+      otherwise = this.assumedOther(proven.no, e.else, otherwiseVal, wanted);
+    } catch (err) {
+      if (
+        err instanceof CompileError &&
+        err.code === "E0104" &&
+        this.ctx.isSelfRecursed()
+      ) {
+        otherwiseErr = err;
+      } else {
+        throw err;
+      }
+    }
+    if (thenErr !== undefined && otherwiseErr !== undefined) throw thenErr;
+    if (thenErr !== undefined) return otherwise;
+    if (otherwiseErr !== undefined) return then;
     [then, otherwise] = this.operations().sameNumbers(
       e.then,
       then,
@@ -4081,6 +4308,11 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     const left = this.operand(e.left);
     const right = this.operand(e.right);
+    if (e.op === "-" && this.isStdDate(left) && this.isStdDate(right)) {
+      this.ctx.exprsState.once.add(e.left.id);
+      this.ctx.exprsState.once.add(e.right.id);
+      return this.dateBinary(e);
+    }
     if (
       e.op === "+" &&
       (this.operations().displays(left) || this.operations().displays(right)) &&
@@ -4113,10 +4345,18 @@ export class Expressions<C extends Context> implements Union<C> {
     const compares =
       e.op === "<" || e.op === "<=" || e.op === ">" || e.op === ">=";
     const sides: [Type, Type] = compares ? this.besideNumber(e, a, b) : [a, b];
-    return binaryType(this.ctx.tables().typing, e.op, sides[0], sides[1], {
-      start: e.start,
-      end: e.end,
-    });
+    return binaryType(
+      this.ctx.tables().typing,
+      e.op,
+      sides[0],
+      sides[1],
+      {
+        start: e.start,
+        end: e.end,
+      },
+      operandSpan(e.left),
+      operandSpan(e.right),
+    );
   }
 
   // `<`, `<=`, `>` and `>=` between instances of a class with `compare`, as `@derive(Ord)` writes,
@@ -4133,6 +4373,7 @@ export class Expressions<C extends Context> implements Union<C> {
     const r = this.operations().unfoldedThrough(right);
     this.ctx.exprsState.once.add(e.left.id);
     this.ctx.exprsState.once.add(e.right.id);
+    if (this.isStdDate(l) && this.isStdDate(r)) return this.dateBinary(e);
     const same =
       this.ctx.tables().typing.fits(l, r) ||
       this.ctx.tables().typing.fits(r, l);
@@ -4208,6 +4449,66 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     const replaced = this.ctx.tables().rewrites.replace(e, made);
     return this.value(replaced);
+  }
+
+  // Whether `t` is the standard library's `Date` (or a subclass of it), through references,
+  // aliases, or concrete type parameters, excluding any user-declared `class Date`.
+  /** @throws {CompileError} */
+  private isStdDate(this: Mut<this>, t: Type): boolean {
+    const unwrapped = this.operations().unfoldedThrough(t);
+    const compared = this.operations().comparedAs(unwrapped);
+    const inner = this.operations().unfoldedThrough(compared);
+    if (!isClassType(this.typing(), inner)) return false;
+    let cur: ClassType | undefined = inner as ClassType;
+    while (cur !== undefined) {
+      const rec = this.typing().rec(cur);
+      const name = rec.name;
+      const hasGeneric = rec.generic !== undefined;
+      const base = rec.base;
+      if (
+        (name === "Date" || name === "std Date") &&
+        !hasGeneric &&
+        this.expecting().clsNode(cur).start >= STD_BASE
+      )
+        return true;
+      cur = base;
+    }
+    return false;
+  }
+
+  // Rewrites a relational comparison or subtraction between two `Date`s to operate on their
+  // millisecond timestamps (`a.getTime() <op> b.getTime()`).
+  /** @throws {CompileError} */
+  private dateBinary(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "binary" }>>,
+  ): Type {
+    const leftCall = this.dateTimeCall(e.left);
+    const rightCall = this.dateTimeCall(e.right);
+    const made = binaryWith(e, leftCall, rightCall);
+    const replaced = this.ctx.tables().rewrites.replace(e, made);
+    return this.value(replaced);
+  }
+
+  private dateTimeCall(this: Mut<this>, x: Ref<Expr>): Expr {
+    const at = { start: x.start, end: x.end };
+    const callee: Expr = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "member",
+      object: cloneExpr(x),
+      name: "getTime",
+      optional: false,
+      ...at,
+    };
+    return {
+      id: nextId(this.ctx.tables().ids),
+      kind: "call",
+      callee,
+      typeArgs: [],
+      args: [],
+      optional: false,
+      ...at,
+    };
   }
 
   // Whether tuple `a` comes before `b`: by their first element, or, when neither comes first, by
@@ -4926,14 +5227,17 @@ export class Expressions<C extends Context> implements Union<C> {
       this.ctx.types().set(e, to);
       return;
     }
-    if (isNumeric(type) && isNumeric(to))
-      throw catalogued(
+    if (isNumeric(type) && isNumeric(to)) {
+      const fixes = numericConversionFix(e, type, to);
+      const err = catalogued(
         "E0101",
         "expr.convertWithAs",
         [message, this.typing().show(to)],
         e.start,
         e.end,
       );
+      throw fixes.length > 0 ? withFixes(err, fixes) : err;
+    }
     // A brand is made from its base only by saying so.
     const brand = recOf(this.typing(), to);
     if (
@@ -5081,7 +5385,14 @@ export class Expressions<C extends Context> implements Union<C> {
         start: e.start,
         end: e.end,
       });
-      if (reason !== undefined && reason !== "")
+      if (reason !== undefined && reason !== "") {
+        const mismatch = this.coercion().objectLiteralMismatch(
+          e,
+          type,
+          to,
+          message,
+        );
+        if (mismatch !== undefined) throw mismatch;
         throw catalogued(
           "E0101",
           "expr.because",
@@ -5089,6 +5400,7 @@ export class Expressions<C extends Context> implements Union<C> {
           e.start,
           e.end,
         );
+      }
       this.excess(e, to);
       return;
     }
@@ -5149,8 +5461,16 @@ export class Expressions<C extends Context> implements Union<C> {
     if (
       !this.ctx.tables().typing.fits(type, to) &&
       !this.coercion().builds(e, type, to)
-    )
+    ) {
+      const mismatch = this.coercion().objectLiteralMismatch(
+        e,
+        type,
+        to,
+        message,
+      );
+      if (mismatch !== undefined) throw mismatch;
       throw new CompileError("E0101", message, e.start, e.end);
+    }
     // An instance's concrete class may give a field its bound declares with a getter, which
     // copying field by field can't read, so that copy is rejected in the instance.
     // A generic body's own type parameter is laid out by no type yet.
@@ -5243,16 +5563,24 @@ export class Expressions<C extends Context> implements Union<C> {
     try {
       intoUnion<C, Expressions<C>>(e, type, to, message, this);
     } catch (err) {
+      if (!(err instanceof CompileError) || err.code !== "E0101") throw err;
       // A literal that could have lent to a member holding references fails for want of a tag.
-      if (!lending || !(err instanceof CompileError) || err.code !== "E0101")
-        throw err;
-      throw catalogued(
-        "E0101",
-        "expr.unionMemberChoice",
-        [this.typing().show(to)],
-        e.start,
-        e.end,
+      if (lending)
+        throw catalogued(
+          "E0101",
+          "expr.unionMemberChoice",
+          [this.typing().show(to)],
+          e.start,
+          e.end,
+        );
+      const mismatch = this.coercion().objectLiteralMismatch(
+        e,
+        type,
+        to,
+        message,
       );
+      if (mismatch !== undefined) throw mismatch;
+      throw err;
     }
   }
 
@@ -5554,9 +5882,9 @@ export class Expressions<C extends Context> implements Union<C> {
     name: string,
   ): Type {
     const owner = this.ctx.st.owner;
-    const arenas = this.ctx.tables().arenas;
     let at: ClassId | undefined =
       owner !== undefined ? this.ctx.classOf(owner) : undefined;
+    const arenas: Ref<Arenas> = this.ctx.view().arenas;
     while (at !== undefined) {
       const c = arenas.classOf(at);
       if (
@@ -5576,7 +5904,8 @@ export class Expressions<C extends Context> implements Union<C> {
         e.left.start,
         e.left.end,
       );
-    const r = this.ctx.tables().typing.rec(arenas.classOf(at).type);
+    const atType = arenas.classOf(at).type;
+    const r = this.ctx.tables().typing.rec(atType);
     const declaring = r.generic !== undefined ? r.generic.name : r.name;
     const right: Expr = {
       id: e.left.id,

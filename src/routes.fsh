@@ -1,6 +1,14 @@
 import type { Edit } from "./migrate.fsh";
 import { forEachChild, type AnyNode } from "./nodes.fsh";
-import type { Expr, Param, Pattern, Stmt, TypeNode } from "./parser.fsh";
+import type {
+  Declarator,
+  Expr,
+  ObjectProp,
+  Param,
+  Pattern,
+  Stmt,
+  TypeNode,
+} from "./parser.fsh";
 
 // Hono, Express, Fastify and Koa apps, known by the framework's import, and their route
 // registrations written for std's Router: the app made with `new Router()`, each handler an async
@@ -31,6 +39,17 @@ type Apps = {
   apps: Map<string, Framework>;
   prefixes: Map<string, string>;
   top: Set<string>;
+  serveNames: Set<string>;
+};
+
+// A top-level server entrypoint to turn into `async function main()`.
+type ServiceEntry = {
+  handler: string;
+  portText: string;
+  portLiteral: boolean;
+  hostname?: string;
+  onListen?: string;
+  explicit: boolean;
 };
 // A handler being rewritten: `ctx` is Hono's or Koa's context, `req` the request's name, `res`
 // Express's `res` or Fastify's `reply`, and `next` Koa middleware's continuation.
@@ -81,7 +100,16 @@ export function migrateRoutes(
   program: Ref<Stmt[]>,
 ): { text: string; count: usize } {
   let a = appsOf(src, program);
-  if (a.factories.size === 0) return { text: src, count: 0 };
+  if (a.factories.size === 0 && a.imports.length === 0) {
+    let anyEntry = false;
+    for (let i: usize = 0; i < program.length; i++) {
+      if (serviceEntry(a, program[i]!, program, i) !== undefined) {
+        anyEntry = true;
+        break;
+      }
+    }
+    if (!anyEntry) return { text: src, count: 0 };
+  }
   let edits: Edit[] = [];
   for (const [start, end] of a.imports)
     edits.push({ start, end: lineEnd(src, end), text: "" });
@@ -123,8 +151,38 @@ export function migrateRoutes(
   for (const st of program) {
     const decl: Ref<Stmt> = st.kind === "export" ? st.body : st;
     if (decl.kind === "function" && decl.name === "main") hasMain = true;
+    if (
+      decl.kind === "let" &&
+      decl.declarations.some(
+        (d) => d.target.kind === "ident" && d.target.name === "main",
+      )
+    )
+      hasMain = true;
   }
-  for (const st of program) {
+  // Pick the one top-level service entrypoint that becomes `main()` when none exists, preferring
+  // an explicit server start (`listen`, `serve`, `Bun.serve`) over `export default`.
+  let mainStmtIndex: i64 = -1;
+  let mainExplicit = false;
+  if (!hasMain) {
+    for (let i: usize = 0; i < program.length; i++) {
+      const st: Ref<Stmt> = program[i]!;
+      if (st.kind === "import") continue;
+      if (st.kind === "expr" && edits.some((e) => e.start === st.start))
+        continue;
+      const entry = serviceEntry(a, st, program, i);
+      if (entry === undefined) continue;
+      if (mainStmtIndex < 0 || (entry!.explicit && !mainExplicit)) {
+        mainStmtIndex = i as i64;
+        mainExplicit = entry!.explicit;
+      }
+    }
+  }
+  for (let i: usize = 0; i < program.length; i++) {
+    const st: Ref<Stmt> = program[i]!;
+    if (st.kind === "empty") {
+      edits.push({ start: st.start, end: lineEnd(src, st.end), text: "" });
+      continue;
+    }
     const decl: Ref<Stmt> = st.kind === "export" ? st.body : st;
     const name = topApp(a, decl);
     if (name !== undefined && a.top.has(name!)) {
@@ -133,28 +191,24 @@ export function migrateRoutes(
       body.push(`  return ${name!};`);
       edits.push({
         start: decl.start,
-        end: decl.end,
+        end: stmtEnd(src, decl.end),
         text: `function ${name!}(): Router {\n${body.join("\n")}\n}`,
       });
+    } else if (mainStmtIndex >= 0 && i === (mainStmtIndex as usize)) {
+      const entry = serviceEntry(a, st, program, i);
+      if (entry !== undefined) {
+        edits.push({
+          start: st.start,
+          end: stmtEnd(src, st.end),
+          text: formatMain(entry!),
+        });
+        count++;
+      }
     } else if (
       st.kind !== "import" &&
       !(st.kind === "expr" && edits.some((e) => e.start === st.start))
     ) {
-      const call = topCall(st);
-      const served =
-        call !== undefined ? listenCall(a, call!) : undefined;
-      if (served !== undefined) {
-        const fnName = hasMain ? "start" : "main";
-        hasMain = true;
-        edits.push({
-          start: st.start,
-          end: st.end,
-          text: `async function ${fnName}(): Promise<void> throws IoError {\n  await ${served!};\n}`,
-        });
-        count++;
-      } else {
-        count += rewrite(a, { of: "stmt", node: st }, edits, false);
-      }
+      count += rewrite(a, { of: "stmt", node: st }, edits, false);
     }
   }
   return { text: applied(src, 0, src.length, edits), count };
@@ -170,9 +224,22 @@ function appsOf(src: string, program: Ref<Stmt[]>): Apps {
     apps: new Map<string, Framework>(),
     prefixes: new Map<string, string>(),
     top: new Set<string>(),
+    serveNames: new Set<string>(),
   };
   for (const st of program) {
     if (st.kind !== "import") continue;
+    if (
+      st.module === "@hono/node-server" ||
+      st.module.startsWith("@hono/node-server/")
+    ) {
+      a.imports.push([st.start, st.end]);
+      if (st.named !== undefined) {
+        for (const s of st.named!) {
+          if (s.name === "serve") a.serveNames.add(s.alias ?? s.name);
+        }
+      }
+      continue;
+    }
     const framework = frameworkOf(st.module);
     if (framework === undefined) continue;
     a.imports.push([st.start, st.end]);
@@ -495,33 +562,360 @@ function isDroppedKoaCall(a: Ref<Apps>, e: Ref<Expr>): boolean {
   );
 }
 
-// `app.listen(port, ...)` on a Koa app rewritten as `serve({ port, ... }, app.handler())`.
+// `app.listen(port, ...)` on a known app rewritten as `serve({ port, ... }, app.handler())`.
 function listenCall(a: Ref<Apps>, e: Ref<Expr>): string | undefined {
-  if (e.kind !== "call" || e.args.length < 1 || e.args.length > 3)
+  const entry = listenEntry(a, e);
+  if (entry === undefined) return undefined;
+  return serveCallExpr(entry!);
+}
+
+function appRefOf(a: Ref<Apps>, name: string): string {
+  return `${name}${a.top.has(name) ? "()" : ""}`;
+}
+
+function unwrapAwait(e: Ref<Expr>): Ref<Expr> {
+  return e.kind === "unary" && e.op === "await" ? e.operand : e;
+}
+
+function defaultPortOf(
+  src: string,
+  e: Ref<Expr>,
+): { text: string; literal: boolean } {
+  if (e.kind === "int" || e.kind === "float")
+    return { text: src.slice(e.start as i64, e.end as i64), literal: true };
+  if (e.kind === "string" && /^\d+$/.test(e.value))
+    return { text: e.value, literal: true };
+  if (e.kind === "binary" && (e.op === "||" || e.op === "??")) {
+    const right = defaultPortOf(src, e.right);
+    if (right.literal) return right;
+  }
+  if (e.kind === "call" && e.args.length >= 1) {
+    const c: Ref<Expr> = e.callee;
+    if (c.kind === "ident" && (c.name === "Number" || c.name === "parseInt")) {
+      const inner = defaultPortOf(src, e.args[0]!);
+      if (inner.literal) return inner;
+    }
+  }
+  return { text: src.slice(e.start as i64, e.end as i64), literal: false };
+}
+
+function onListenCallback(src: string, arg: Ref<Expr>): string | undefined {
+  if (arg.kind === "arrow") {
+    const arrow = src.indexOf("=>", arg.start as i64);
+    if (arrow < 0) return undefined;
+    const rest = src.slice(arrow, arg.end as i64);
+    if (arg.params.length === 0) return `(_info: ServeInfo) ${rest}`;
+    if (arg.params.length === 1) {
+      const p0: Ref<Pattern> = arg.params[0]!.pattern;
+      if (p0.kind === "ident") return `(${p0.name}: ServeInfo) ${rest}`;
+    }
     return undefined;
+  }
+  if (arg.kind === "function" && !arg.generator) {
+    const open = src.indexOf("{", arg.start as i64);
+    if (open < 0) return undefined;
+    const body = src.slice(open, arg.end as i64);
+    if (arg.params.length === 0) return `(_info: ServeInfo) => ${body}`;
+    if (arg.params.length === 1) {
+      const p0: Ref<Pattern> = arg.params[0]!.pattern;
+      if (p0.kind === "ident") return `(${p0.name}: ServeInfo) => ${body}`;
+    }
+  }
+  return undefined;
+}
+
+function fetchHandlerExpr(a: Ref<Apps>, e: Ref<Expr>): string | undefined {
+  if (e.kind === "ident") {
+    if (a.apps.has(e.name)) return `${appRefOf(a, e.name)}.handler()`;
+    return e.name;
+  }
+  if (
+    e.kind === "member" &&
+    e.name === "fetch" &&
+    e.object.kind === "ident" &&
+    a.apps.has(e.object.name)
+  )
+    return `${appRefOf(a, e.object.name)}.handler()`;
+  if (e.kind === "arrow") {
+    if (e.async) return a.src.slice(e.start as i64, e.end as i64);
+    const arrow = a.src.indexOf("=>", e.start as i64);
+    if (arrow >= 0 && e.returnType !== undefined) {
+      const rt: Ref<TypeNode> = e.returnType!;
+      if (!(rt.kind === "ref" && rt.name === "Promise")) {
+        const beforeRt = a.src
+          .slice(e.start as i64, rt.start as i64)
+          .replace(/:\s*$/, "");
+        const afterArrow = a.src.slice(arrow, e.end as i64);
+        return `async ${beforeRt} ${afterArrow}`;
+      }
+    }
+    return `async ${a.src.slice(e.start as i64, e.end as i64)}`;
+  }
+  if (e.kind === "function" && !e.generator) {
+    if (e.async) return a.src.slice(e.start as i64, e.end as i64);
+    return `async ${a.src.slice(e.start as i64, e.end as i64)}`;
+  }
+  return undefined;
+}
+
+function fetchHandlerMethod(
+  a: Ref<Apps>,
+  p: Ref<ObjectProp>,
+): string | undefined {
+  if (p.kind !== "method" || p.generator) return undefined;
+  const openParen = a.src.indexOf("(", p.start as i64);
+  if (openParen < 0) return undefined;
+  const afterParams =
+    p.params.length > 0
+      ? p.params[p.params.length - 1]!.end
+      : ((openParen as usize) + 1);
+  const closeParen = a.src.indexOf(")", afterParams as i64);
+  if (closeParen < 0) return undefined;
+  const openBrace = a.src.indexOf("{", closeParen + 1);
+  if (openBrace < 0) return undefined;
+  const paramText = a.src.slice(openParen, closeParen + 1);
+  const bodyText = a.src.slice(openBrace, p.end as i64);
+  return `async ${paramText} => ${bodyText}`;
+}
+
+// Extracts `{ fetch, port, hostname }` from a Bun.serve / @hono/node-server / export default object.
+function serveObject(
+  a: Ref<Apps>,
+  obj: Ref<Expr>,
+  explicit: boolean,
+): ServiceEntry | undefined {
+  if (obj.kind !== "object") return undefined;
+  let handlerText: string | undefined = undefined;
+  let portText = "3000";
+  let portLiteral = true;
+  let hostname: string | undefined = undefined;
+  for (const p of obj.props) {
+    if (p.kind === "property" && typeof p.key === "string") {
+      if (p.key === "fetch") {
+        handlerText = fetchHandlerExpr(a, p.value);
+      } else if (p.key === "port") {
+        const parsed = defaultPortOf(a.src, p.value);
+        portText = parsed.text;
+        portLiteral = parsed.literal;
+      } else if (p.key === "hostname" || p.key === "host") {
+        hostname = a.src.slice(p.value.start as i64, p.value.end as i64);
+      }
+    } else if (p.kind === "shorthand") {
+      if (p.name === "fetch") {
+        handlerText = "fetch";
+      } else if (p.name === "port") {
+        portText = "port";
+        portLiteral = false;
+      } else if (p.name === "hostname") {
+        hostname = "hostname";
+      }
+    } else if (
+      p.kind === "method" &&
+      typeof p.key === "string" &&
+      p.key === "fetch"
+    ) {
+      handlerText = fetchHandlerMethod(a, p);
+    }
+  }
+  if (handlerText === undefined) return undefined;
+  let entry: ServiceEntry = {
+    handler: handlerText!,
+    portText,
+    portLiteral,
+    explicit,
+  };
+  if (hostname !== undefined) entry.hostname = hostname!;
+  return entry;
+}
+
+// `app.listen(...)` on any known framework app (Express, Koa, Fastify, Hono).
+function listenEntry(a: Ref<Apps>, e: Ref<Expr>): ServiceEntry | undefined {
+  if (e.kind !== "call" || e.args.length > 3) return undefined;
   const callee: Ref<Expr> = e.callee;
   if (callee.kind !== "member" || callee.name !== "listen") return undefined;
   const target: Ref<Expr> = callee.object;
-  if (target.kind !== "ident" || a.apps.get(target.name) !== "koa")
-    return undefined;
-  const first: Ref<Expr> = e.args[0]!;
-  if (first.kind === "spread") return undefined;
-  const port = a.src.slice(first.start as i64, first.end as i64);
-  let opts = [`port: ${port}`];
+  if (target.kind !== "ident" || !a.apps.has(target.name)) return undefined;
+  let portText = "3000";
+  let portLiteral = true;
+  let hostname: string | undefined = undefined;
+  let onListen: string | undefined = undefined;
+  if (e.args.length >= 1) {
+    const first: Ref<Expr> = e.args[0]!;
+    if (first.kind === "spread") return undefined;
+    if (first.kind === "object") {
+      for (const p of first.props) {
+        if (p.kind === "property" && typeof p.key === "string") {
+          if (p.key === "port") {
+            const parsed = defaultPortOf(a.src, p.value);
+            portText = parsed.text;
+            portLiteral = parsed.literal;
+          } else if (p.key === "host" || p.key === "hostname") {
+            hostname = a.src.slice(p.value.start as i64, p.value.end as i64);
+          }
+        }
+      }
+    } else {
+      const parsed = defaultPortOf(a.src, first);
+      portText = parsed.text;
+      portLiteral = parsed.literal;
+    }
+  }
   for (let i: usize = 1; i < e.args.length; i++) {
     const arg: Ref<Expr> = e.args[i]!;
     if (arg.kind === "string" || arg.kind === "template") {
-      opts.push(`hostname: ${a.src.slice(arg.start as i64, arg.end as i64)}`);
-    } else if (arg.kind === "arrow" && arg.params.length === 0) {
-      const arrow = a.src.indexOf("=>", arg.start as i64);
-      if (arrow >= 0) {
-        const rest = a.src.slice((arrow as usize) as i64, arg.end as i64);
-        opts.push(`onListen: (_info: ServeInfo) ${rest}`);
-      }
+      hostname = a.src.slice(arg.start as i64, arg.end as i64);
+    } else {
+      const cb = onListenCallback(a.src, arg);
+      if (cb !== undefined) onListen = cb!;
     }
   }
-  const appRef = `${target.name}${a.top.has(target.name) ? "()" : ""}`;
-  return `serve({ ${opts.join(", ")} }, ${appRef}.handler())`;
+  let entry: ServiceEntry = {
+    handler: `${appRefOf(a, target.name)}.handler()`,
+    portText,
+    portLiteral,
+    explicit: true,
+  };
+  if (hostname !== undefined) entry.hostname = hostname!;
+  if (onListen !== undefined) entry.onListen = onListen!;
+  return entry;
+}
+
+// `Bun.serve({ fetch, port, ... })`, `@hono/node-server`'s `serve(app)` / `serve({ fetch, port })`,
+// or `app.listen(...)`.
+function serverCallEntry(
+  a: Ref<Apps>,
+  raw: Ref<Expr>,
+): ServiceEntry | undefined {
+  const e = unwrapAwait(raw);
+  if (e.kind !== "call") return undefined;
+  const listen = listenEntry(a, e);
+  if (listen !== undefined) return listen;
+  const callee: Ref<Expr> = e.callee;
+  if (
+    callee.kind === "member" &&
+    callee.name === "serve" &&
+    callee.object.kind === "ident" &&
+    callee.object.name === "Bun" &&
+    e.args.length === 1
+  )
+    return serveObject(a, e.args[0]!, true);
+  if (
+    callee.kind === "ident" &&
+    (a.serveNames.has(callee.name) || callee.name === "serve") &&
+    e.args.length >= 1 &&
+    e.args.length <= 2
+  ) {
+    const first: Ref<Expr> = e.args[0]!;
+    let entry: ServiceEntry | undefined = undefined;
+    if (first.kind === "object") {
+      entry = serveObject(a, first, true);
+    } else if (
+      first.kind === "ident" &&
+      (a.apps.has(first.name) || a.serveNames.has(callee.name))
+    ) {
+      entry = {
+        handler: `${appRefOf(a, first.name)}.handler()`,
+        portText: "3000",
+        portLiteral: true,
+        explicit: true,
+      };
+    }
+    if (entry === undefined) return undefined;
+    if (e.args.length === 2) {
+      const cb = onListenCallback(a.src, e.args[1]!);
+      if (cb !== undefined) entry!.onListen = cb!;
+    }
+    return entry;
+  }
+  return undefined;
+}
+
+function containsIdent(n: AnyNode, name: string): boolean {
+  if (n.of === "expr" && n.node.kind === "ident" && n.node.name === name)
+    return true;
+  let found = false;
+  forEachChild(n, (c) => {
+    if (!found && containsIdent(c, name)) found = true;
+  });
+  return found;
+}
+
+function identUsedOutside(
+  program: Ref<Stmt[]>,
+  skipIndex: usize,
+  name: string,
+): boolean {
+  for (let i: usize = 0; i < program.length; i++) {
+    if (i === skipIndex) continue;
+    if (containsIdent({ of: "stmt", node: program[i]! }, name)) return true;
+  }
+  return false;
+}
+
+// Recognises a top-level service entrypoint statement: `export default app`,
+// `export default { fetch, port }`, `serve(app)`, `serve({ fetch, port })`, `app.listen(...)`,
+// `Bun.serve(...)`, or an unused `const server = Bun.serve(...)` / `app.listen(...)`.
+function serviceEntry(
+  a: Ref<Apps>,
+  st: Ref<Stmt>,
+  program: Ref<Stmt[]>,
+  index: usize,
+): ServiceEntry | undefined {
+  if (st.kind === "expr") return serverCallEntry(a, st.expr);
+  if (st.kind === "exportDefault" && st.value !== undefined) {
+    const val: Ref<Expr> = st.value!;
+    if (val.kind === "ident" && a.apps.has(val.name)) {
+      return {
+        handler: `${appRefOf(a, val.name)}.handler()`,
+        portText: "3000",
+        portLiteral: true,
+        explicit: false,
+      };
+    }
+    if (val.kind === "object") return serveObject(a, val, false);
+    return undefined;
+  }
+  if (st.kind === "let" && st.declarations.length === 1) {
+    const d: Ref<Declarator> = st.declarations[0]!;
+    if (d.target.kind === "ident" && d.init !== undefined) {
+      const entry = serverCallEntry(a, d.init!);
+      if (entry !== undefined && !identUsedOutside(program, index, d.target.name))
+        return entry;
+    }
+  }
+  return undefined;
+}
+
+function serveCallExpr(entry: Ref<ServiceEntry>): string {
+  const portExpr = entry.portLiteral
+    ? `parseInt(process.env.PORT ?? "", 10) ?? ${entry.portText}`
+    : `parseInt(process.env.PORT ?? "", 10) ?? (${entry.portText} as i64)`;
+  let opts: string[] = [`port: ${portExpr}`];
+  if (entry.hostname !== undefined) opts.push(`hostname: ${entry.hostname!}`);
+  if (entry.onListen !== undefined) opts.push(`onListen: ${entry.onListen!}`);
+  return `serve({ ${opts.join(", ")} }, ${entry.handler})`;
+}
+
+function formatMain(entry: Ref<ServiceEntry>): string {
+  const portExpr = entry.portLiteral
+    ? `parseInt(process.env.PORT ?? "", 10) ?? ${entry.portText}`
+    : `parseInt(process.env.PORT ?? "", 10) ?? (${entry.portText} as i64)`;
+  const inlinePort = !entry.portLiteral && mentions(entry.portText, "port");
+  let opts: string[] = [];
+  if (inlinePort) opts.push(`port: ${portExpr}`);
+  else opts.push("port");
+  if (entry.hostname !== undefined) opts.push(`hostname: ${entry.hostname!}`);
+  if (entry.onListen !== undefined) opts.push(`onListen: ${entry.onListen!}`);
+  let lines: string[] = [
+    "async function main(): Promise<void> throws IoError {",
+  ];
+  if (!inlinePort) lines.push(`  const port = ${portExpr};`);
+  lines.push(
+    `  const server = await serve({ ${opts.join(", ")} }, ${entry.handler});`,
+  );
+  lines.push("  await server.finished;");
+  lines.push("}");
+  return lines.join("\n");
 }
 
 // The handler `fn` as a Router's: async, taking the request, its body's context calls rewritten.
@@ -872,9 +1266,10 @@ function stmtRemovalStart(src: string, start: usize): usize {
 }
 
 function stmtRemovalEnd(src: string, end: usize): usize {
-  const next = src.slice(end as i64, (end + 1) as i64);
-  if (next === "\n" || next === " ") return end + 1;
-  return end;
+  const after = stmtEnd(src, end);
+  const next = src.slice(after as i64, (after + 1) as i64);
+  if (next === "\n" || next === " ") return after + 1;
+  return after;
 }
 
 function paramNames(params: Ref<Param[]>, out: Mut<string[]>): boolean {
@@ -1068,10 +1463,13 @@ function request(
       if (e.name === "raw" && isContextReq(e.object, h)) return h.req;
       return undefined;
     }
-    if (e.kind !== "call" || e.args.length !== 1) return undefined;
+    if (e.kind !== "call") return undefined;
     const callee: Ref<Expr> = e.callee;
     if (callee.kind !== "member" || !isContextReq(callee.object, h))
       return undefined;
+    if (callee.name === "json" && e.args.length === 0 && e.typeArgs.length === 0)
+      return `${h.req}.json<Json>()`;
+    if (e.args.length !== 1) return undefined;
     const arg = sub(a, h, e.args[0]!);
     if (callee.name === "header") return `${h.req}.headers.get(${arg})`;
     if (callee.name === "query")
@@ -1181,9 +1579,27 @@ function mentions(text: string, name: string): boolean {
   return false;
 }
 
-// Past the line break after `end`, so a removed statement leaves no blank line.
+// Past a trailing semicolon after `end`, since declaration and expression statement spans stop
+// before it.
+export function stmtEnd(src: string, end: usize): usize {
+  let at = end;
+  while (
+    at < src.length &&
+    (src.slice(at as i64, (at + 1) as i64) === " " ||
+      src.slice(at as i64, (at + 1) as i64) === "\t")
+  )
+    at++;
+  if (at < src.length && src.slice(at as i64, (at + 1) as i64) === ";")
+    return at + 1;
+  return end;
+}
+
+// Past any trailing semicolon and line break after `end`, so a removed statement leaves neither an
+// empty statement nor a blank line.
 export function lineEnd(src: string, end: usize): usize {
-  return src.slice(end as i64, (end + 1) as i64) === "\n" ? end + 1 : end;
+  let at = stmtEnd(src, end);
+  if (src.slice(at as i64, (at + 1) as i64) === "\r") at++;
+  return src.slice(at as i64, (at + 1) as i64) === "\n" ? at + 1 : at;
 }
 
 // `src` from `start` to `end` with `edits` made; one overlapping an earlier one is left out. An

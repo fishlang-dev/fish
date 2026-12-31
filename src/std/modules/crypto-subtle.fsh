@@ -556,7 +556,7 @@ export class SubtleCrypto {
     if (upper === "ED25519") {
       const checked = subtleValidateUsages(ASYM_PAIR_USAGES, keyUsages, false);
       const privUsages = checked.filter((u) => u === "sign");
-      const pubUsages = checked.filter((u) => u === "verify");
+      const pubUsages: KeyUsage[] = checked.filter((u) => u === "verify");
       if (privUsages.length === 0) {
         throw subtleErr(
           "SyntaxError",
@@ -595,7 +595,7 @@ export class SubtleCrypto {
       }
       const checked = subtleValidateUsages(ASYM_PAIR_USAGES, keyUsages, false);
       const privUsages = checked.filter((u) => u === "sign");
-      const pubUsages = checked.filter((u) => u === "verify");
+      const pubUsages: KeyUsage[] = checked.filter((u) => u === "verify");
       if (privUsages.length === 0) {
         throw subtleErr(
           "SyntaxError",

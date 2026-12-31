@@ -21,6 +21,18 @@ import { RULES } from "./rules.fsh";
 import { parseRange, parseVersion } from "./semver.fsh";
 import { validCrate } from "./rust.fsh";
 import {
+  DIST_TARGET_VALUES,
+  DEPENDENCY_KEY_SPECS,
+  MANIFEST_SECTIONS,
+  PROFILE_OPT_VALUES,
+  PROFILE_PANIC_VALUES,
+  RUST_DEPENDENCY_KEY_SPECS,
+  manifestKeyNames,
+  manifestSectionIndex,
+  manifestSectionKeyNames,
+  manifestValueNames,
+} from "./manifest_schema.fsh";
+import {
   tomlTables,
   type Entries,
   type Spanned,
@@ -77,6 +89,7 @@ export type Manifest = {
   capabilitiesStated?: true;
   dependencies: Dependency[];
   devDependencies?: Dependency[];
+  overrides?: Dependency[];
   rustDependencies?: RustDependency[];
   registry?: string;
   reads?: string[];
@@ -102,7 +115,14 @@ export type Manifest = {
   distTargets?: string[];
   scripts?: Script[];
   links?: string[];
+  licenses?: LicensePolicy;
   dir: string;
+};
+// `[licenses]` policy: the SPDX license identifiers allowed across dependencies, and any package
+// names allowed regardless of license (including unknown licenses).
+export type LicensePolicy = {
+  allow?: string[];
+  allowPackages?: string[];
 };
 // A `fishc lint` rule's level in `[lint]`: `off` neither reports nor fixes it, `warn` reports it
 // without failing the lint, and `error`, every rule's level unless `[lint]` names it, fails it.
@@ -204,47 +224,6 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([
-    ["", []],
-    [
-      "package",
-      [
-        "name",
-        "version",
-        "entry",
-        "lib",
-        "edition",
-        "capabilities",
-        "include",
-        "exclude",
-        "unstable",
-        "toolchain",
-        "description",
-        "license",
-        "repository",
-        "authors",
-        "links",
-      ],
-    ],
-    ["dependencies", []],
-    ["dev-dependencies", []],
-    ["rust-dependencies", []],
-    ["registry", ["url"]],
-    ["comptime", ["reads"]],
-    ["sql", ["schema"]],
-    ["fmt", ["exclude", "width", "sortImports"]],
-    ["lint", []],
-    ["jsx", ["stylesheet"]],
-    ["i18n", ["source"]],
-    ["frontend", ["entry"]],
-    ["paths", []],
-    ["workspace", ["members"]],
-    ["profile", []],
-    ["profile.dev", PROFILE_KEYS.clone()],
-    ["profile.release", PROFILE_KEYS.clone()],
-    ["dist", ["targets"]],
-    ["scripts", []],
-  ]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (
@@ -254,7 +233,8 @@ export function readManifest(src: string, dir: string): Manifest {
       continue;
     if (
       name.startsWith("dependencies.") ||
-      name.startsWith("dev-dependencies.")
+      name.startsWith("dev-dependencies.") ||
+      name.startsWith("overrides.")
     ) {
       if (Array.isArray(found))
         throw catalogued(
@@ -266,7 +246,7 @@ export function readManifest(src: string, dir: string): Manifest {
         );
       continue;
     }
-    const keys = known.get(name);
+    const idx = manifestSectionIndex(name);
     if (Array.isArray(found))
       throw catalogued(
         "E0905",
@@ -275,7 +255,7 @@ export function readManifest(src: string, dir: string): Manifest {
         found[0]!.start,
         found[0]!.end,
       );
-    if (keys === undefined)
+    if (idx < 0)
       throw catalogued(
         "E0905",
         "manifest.noTable",
@@ -283,16 +263,10 @@ export function readManifest(src: string, dir: string): Manifest {
         found.start,
         found.end,
       );
+    if (MANIFEST_SECTIONS[idx as usize]!.open === true) continue;
+    const keys = manifestSectionKeyNames(idx as usize);
     for (const { key } of found.keys.values()) {
-      if (
-        name !== "dependencies" &&
-        name !== "dev-dependencies" &&
-        name !== "rust-dependencies" &&
-        name !== "paths" &&
-        name !== "lint" &&
-        name !== "scripts" &&
-        !keys.includes(key.value)
-      ) {
+      if (!keys.includes(key.value)) {
         if (name === "profile")
           throw catalogued(
             "E0905",
@@ -373,6 +347,22 @@ export function readManifest(src: string, dir: string): Manifest {
           d.end,
         );
   }
+  const overrides =
+    tables.has("overrides") ||
+    [...tables.keys()].some((t) => t.startsWith("overrides."))
+      ? dependenciesIn(tables, "overrides")
+      : undefined;
+  if (overrides !== undefined) {
+    for (const o of overrides) {
+      if ("workspace" in o)
+        throw new CompileError(
+          "E0905",
+          `an [overrides] entry for '${o.name}' gives a version, path, or git source, not workspace = true`,
+          o.start,
+          o.end,
+        );
+    }
+  }
   const capabilities = capabilityList(pkg.keys.get("capabilities"));
   let rustDependencies: RustDependency[] | undefined = undefined;
   const crates = tables.get("rust-dependencies");
@@ -445,6 +435,7 @@ export function readManifest(src: string, dir: string): Manifest {
   };
   if (pkg.keys.has("capabilities")) made.capabilitiesStated = true;
   if (dev !== undefined) made.devDependencies = dev;
+  if (overrides !== undefined) made.overrides = overrides;
   if (reads !== undefined) made.reads = reads;
   const schema = packagePath(tables.get("sql"), "schema");
   if (schema !== undefined) made.sqlSchema = schema;
@@ -529,7 +520,70 @@ export function readManifest(src: string, dir: string): Manifest {
   }
   const authors = authorList(pkg.keys);
   if (authors !== undefined) made.authors = authors;
+  const licenses = licensePolicyIn(tables.get("licenses"));
+  if (licenses !== undefined) made.licenses = licenses;
   return made;
+}
+
+// `[licenses]`: `allow = ["MIT", ...]` and optional `allow-packages` / `allowPackages = ["pkg", ...]`.
+/** @throws {CompileError} */
+function licensePolicyIn(
+  table: Ref<Table | Table[] | undefined>,
+): LicensePolicy | undefined {
+  if (table === undefined || Array.isArray(table)) return undefined;
+  let policy: LicensePolicy = {};
+  const allowEntry = table.keys.get("allow");
+  if (allowEntry !== undefined) {
+    const form = `'allow' under [licenses] is a list of SPDX license identifiers, as in allow = ["MIT", "Apache-2.0"]`;
+    const list = allowEntry.value.value;
+    if (!Array.isArray(list))
+      throw new CompileError(
+        "E0905",
+        form,
+        allowEntry.value.start,
+        allowEntry.value.end,
+      );
+    let allow: string[] = [];
+    for (const item of list) {
+      const val: Ref<TomlValue> = item.value;
+      if (typeof val !== "string" || !spdxExpression(val))
+        throw new CompileError("E0905", form, item.start, item.end);
+      const trimmed = val.trim();
+      if (!allow.includes(trimmed)) allow.push(trimmed);
+    }
+    policy.allow = allow;
+  }
+  const pkgKebab = table.keys.get("allow-packages");
+  const pkgCamel = table.keys.get("allowPackages");
+  if (pkgKebab !== undefined && pkgCamel !== undefined)
+    throw new CompileError(
+      "E0905",
+      `use either 'allow-packages' or 'allowPackages' under [licenses], not both`,
+      pkgCamel.key.start,
+      pkgCamel.key.end,
+    );
+  const pkgEntry = pkgKebab ?? pkgCamel;
+  if (pkgEntry !== undefined) {
+    const form = `'${pkgEntry.key.value}' under [licenses] is a list of package names, as in ${pkgEntry.key.value} = ["my-pkg"]`;
+    const list = pkgEntry.value.value;
+    if (!Array.isArray(list))
+      throw new CompileError(
+        "E0905",
+        form,
+        pkgEntry.value.start,
+        pkgEntry.value.end,
+      );
+    let pkgs: string[] = [];
+    for (const item of list) {
+      const val: Ref<TomlValue> = item.value;
+      if (typeof val !== "string" || val.trim() === "")
+        throw new CompileError("E0905", form, item.start, item.end);
+      const trimmed = val.trim();
+      if (!pkgs.includes(trimmed)) pkgs.push(trimmed);
+    }
+    policy.allowPackages = pkgs;
+  }
+  return policy;
 }
 
 // `[scripts]`, as in `test = "fishc test"`: each a shell command, as package.json's scripts are.
@@ -555,12 +609,7 @@ export function scriptsIn(tables: Ref<Map<string, Table | Table[]>>): Script[] {
 
 // The targets `fishc dist` builds a self-contained binary for: macOS links only the system's own
 // libraries, having no static libc, and Linux links musl in statically.
-export const DIST_TARGETS = [
-  "aarch64-apple-darwin",
-  "x86_64-apple-darwin",
-  "aarch64-unknown-linux-musl",
-  "x86_64-unknown-linux-musl",
-];
+export const DIST_TARGETS: string[] = manifestValueNames(DIST_TARGET_VALUES);
 
 // `targets = ["aarch64-apple-darwin", ...]` under [dist].
 /** @throws {CompileError} */
@@ -694,8 +743,6 @@ function lintLevels(
   return out;
 }
 
-const PROFILE_KEYS = ["opt", "debug", "overflow-checks", "panic"];
-
 // `[profile.dev]` or `[profile.release]`: `opt` 0 to 3, "s" or "z", `debug` and `overflow-checks`
 // true or false, `panic` "unwind" or "abort".
 /** @throws {CompileError} */
@@ -713,7 +760,7 @@ function profileIn(
         : typeof written === "number"
           ? `${written}`
           : "";
-    if (!["0", "1", "2", "3", "s", "z"].includes(level))
+    if (!manifestValueNames(PROFILE_OPT_VALUES).includes(level))
       throw catalogued(
         "E0905",
         "manifest.profileOpt",
@@ -751,7 +798,7 @@ function profileIn(
   }
   const panic = textIn(table.keys, "panic", false);
   if (panic !== undefined) {
-    if (panic.value !== "unwind" && panic.value !== "abort")
+    if (!manifestValueNames(PROFILE_PANIC_VALUES).includes(panic.value))
       throw catalogued(
         "E0905",
         "manifest.profilePanic",
@@ -1237,17 +1284,7 @@ function rustDependency(
   if (!(value.value instanceof Map))
     throw catalogued("E0905", "manifest.rustForm", [], value.start, value.end);
   const entries: Ref<Entries> = value.value;
-  const keys = [
-    "version",
-    "features",
-    "default-features",
-    "path",
-    "git",
-    "rev",
-    "tag",
-    "branch",
-    "package",
-  ];
+  const keys = manifestKeyNames(RUST_DEPENDENCY_KEY_SPECS);
   for (const { key: k } of entries.values()) {
     if (!keys.includes(k.value))
       throw catalogued(
@@ -1397,12 +1434,9 @@ function dependency(
       value.end,
     );
   const entries: Ref<Entries> = value.value;
+  const depKeys = manifestKeyNames(DEPENDENCY_KEY_SPECS);
   for (const { key: k } of entries.values()) {
-    if (
-      !["version", "path", "git", "rev", "capabilities", "workspace"].includes(
-        k.value,
-      )
-    )
+    if (!depKeys.includes(k.value))
       throw catalogued(
         "E0905",
         "manifest.dependencyNoKey",

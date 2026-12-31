@@ -52,7 +52,7 @@ function main() {
     f()
   } catch (e: i64) {}
 }
-// error: a catch parameter takes no type annotation
+// error: a catch parameter's type annotation must be 'unknown' or 'any' if specified
 // case: try_catch
 // A catch gets what its try raised, typed as the union of it; a rethrow propagates, and tries nest.
 function parse(n: i64): i64 throws i64 {

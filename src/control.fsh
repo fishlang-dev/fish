@@ -57,6 +57,8 @@ import {
   type GeneratorType,
   type InterfaceType,
   isInteger,
+  isNumeric,
+  type RefType,
   type ClassType,
   type Type,
 } from "./typing.fsh";
@@ -73,12 +75,14 @@ import {
   recOf,
   isClassType,
   isRefType,
+  isText,
   type Standing,
 } from "./context.fsh";
 import {
   Awaited,
   type BodyHost,
   type CheckerHost,
+  type ReturnSite,
   SUPER,
   Target,
   arrowFunction,
@@ -176,17 +180,22 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     // Nothing after a statement that never runs does either, whatever that statement assigns.
     let unrun = false;
     for (let i = 0; i < list.length; i++) {
-      const early = this.host.cx.tables.earlyReads.get(list[i]!.id)?.e.id;
-      try {
-        if (this.host.earlySettled(list, i) || this.host.pipeApart(list, i)) {
-          i--;
-          continue;
+      let early: usize | undefined = undefined;
+      let retryFailed = false;
+      while (true) {
+        early = this.host.cx.tables.earlyReads.get(list[i]!.id)?.e.id;
+        try {
+          if (this.host.earlySettled(list, i) || this.host.pipeApart(list, i))
+            continue;
+          break;
+        } catch (e) {
+          if (!(e instanceof CompileError) || early === undefined) throw e;
+          if (unkept === undefined) unkept = { read: early, error: e };
+          retryFailed = true;
+          break;
         }
-      } catch (e) {
-        if (!(e instanceof CompileError) || early === undefined) throw e;
-        if (unkept === undefined) unkept = { read: early, error: e };
-        continue;
       }
+      if (retryFailed) continue;
       if (this.host.state.awaited.length > 0) this.disposedBefore(list, i);
       const inserted = this.host.cx.tables.insertedAfter.get(list[i]!);
       if (
@@ -1368,6 +1377,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const declaredHere = this.host.locals().get(s);
         if (this.host.cx.tables.nestedFunctions.has(d.init))
           this.host.cx.tables.nestedBindings.add(declaredHere!);
+        if (declaredHere !== undefined && d.init.kind === "call") {
+          const mw = this.exprs().interop().classifyMiddleware(d.init);
+          if (mw !== undefined)
+            this.host.cx.tables.middlewareBindings.set(declaredHere!, mw);
+        }
         return undefined;
       }
       case "if":
@@ -2406,7 +2420,14 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return undefined;
         }
         if (s.finalizer !== undefined) this.host.state.finalizing++;
-        if (s.paramType !== undefined)
+        if (
+          s.paramType !== undefined &&
+          !(
+            s.paramType.kind === "ref" &&
+            s.paramType.args.length === 0 &&
+            (s.paramType.name === "unknown" || s.paramType.name === "any")
+          )
+        )
           throw catalogued(
             "E0004",
             "control.catchAnnotation",
@@ -2432,12 +2453,20 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // A generic function parameterized by an error type (e.g. throws E where this instantiation
         // does not throw in this try block) needs no catch handler for this instantiation; leave
         // the shared AST intact so other instantiations still lower their catch handler.
+        let hasNeverBinding = false;
+        for (const t of this.host.instance().bindings.values())
+          if (this.host.cx.tables.typing.isNever(t)) hasNeverBinding = true;
         if (
           sites.length === 0 &&
-          s.finalizer === undefined &&
-          this.host.f().throws !== undefined &&
-          this.host.instance().bindings.size > 0
+          this.host.instance().bindings.size > 0 &&
+          (this.host.f().throws !== undefined || hasNeverBinding)
         ) {
+          if (s.finalizer !== undefined) {
+            this.enterFinally(yields);
+            this.host.scoped(s.id, "finalizer", s.finalizer);
+            this.host.state.finalizers.pop();
+            this.host.state.finalizing--;
+          }
           return undefined;
         }
         // The scope of an `await using` binding with nothing in it to throw needs no handler, and
@@ -2929,6 +2958,21 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             "unsupported.topLevelConstsHoldingReferences",
             s.value,
           );
+        const family = this.host.state.family;
+        const trait = this.host.state.trait;
+        if (
+          this.host.state.declared === undefined &&
+          family === undefined &&
+          trait === undefined
+        ) {
+          this.host.state.returnSites.push({
+            stmt: cloneStmt(s),
+            value: s.value === undefined ? undefined : cloneExpr(s.value),
+            type,
+            callable,
+          });
+          return undefined;
+        }
         // Returns of different regexes give any regex, as TypeScript infers 'RegExp'.
         if (
           this.host.state.declared === undefined &&
@@ -3021,7 +3065,6 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             : undefined;
         const passedOn =
           bound?.kind === "function" && bound.generic !== undefined;
-        const family = this.host.state.family;
         if (
           family !== undefined &&
           !passedOn &&
@@ -3037,7 +3080,6 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             s.value !== undefined ? s.value.start : s.start,
             s.value !== undefined ? s.value.end : s.end,
           );
-        const trait = this.host.state.trait;
         const reason =
           trait !== undefined
             ? unsatisfied(
@@ -3066,6 +3108,253 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       }
     }
     return undefined;
+  }
+
+  // Resolves the inferred return type of an unannotated function, arrow, or method across every
+  // `return` statement in its body, computing their union when they differ and coercing each
+  // returned expression into that unified type.
+  /** @throws {CompileError} */
+  resolveInferredReturn(this: Mut<this>): void {
+    const sites: ReturnSite[] = this.host.state.returnSites.slice();
+    if (sites.length === 0 || this.host.state.declared !== undefined) return;
+    if (this.host.state.stopped) {
+      this.host.state.inferred = sites[0]!.callable ?? sites[0]!.type;
+      return;
+    }
+    if (sites.length === 1) {
+      const site: Ref<ReturnSite> = sites[0]!;
+      const target = site.callable ?? site.type;
+      if (site.callable !== undefined && site.value !== undefined) {
+        this.exprs().coerceAs(
+          site.value,
+          site.type,
+          site.callable,
+          "expr.returnNotAssignable",
+          [],
+        );
+      }
+      this.host.state.inferred = target;
+      return;
+    }
+    let effective: Type[] = sites.map((s) => s.callable ?? s.type);
+    let fromTypes: Type[] = sites.map((s) => s.type);
+    if (effective.every((t) => t === "never")) {
+      this.host.state.inferred = "never";
+      return;
+    }
+    const first = effective.find((t) => t !== "never")!;
+    if (effective.every((t) => t === "void" || t === "never")) {
+      this.host.state.inferred = "void";
+      return;
+    }
+    for (let i: usize = 0; i < effective.length; i++) {
+      if (effective[i] === "never") continue;
+      if ((effective[i]! === "void") !== (first === "void")) {
+        const at: Span =
+          sites[i]!.value !== undefined
+            ? { start: sites[i]!.value!.start, end: sites[i]!.value!.end }
+            : { start: sites[i]!.stmt.start, end: sites[i]!.stmt.end };
+        throw catalogued(
+          "E0101",
+          "expr.returnNotAssignable",
+          [
+            this.host.cx.tables.typing.show(effective[i]!),
+            this.host.cx.tables.typing.show(first),
+          ],
+          at.start,
+          at.end,
+        );
+      }
+    }
+    if (
+      effective.every(
+        (t) => t === "never" || isText(this.host.cx.tables.typing, t),
+      ) &&
+      effective.some((t) => t !== "never" && t !== first)
+    ) {
+      for (let i: usize = 0; i < effective.length; i++)
+        if (effective[i] !== "never") effective[i] = "string";
+    } else {
+      for (let i: usize = 0; i < effective.length; i++) {
+        for (let j: usize = i + 1; j < effective.length; j++) {
+          if (effective[i] === effective[j]) continue;
+          if (!isNumeric(effective[i]!) || !isNumeric(effective[j]!)) continue;
+          const ui = this.host.cx.tables.typing.unbranded(effective[i]!);
+          const uj = this.host.cx.tables.typing.unbranded(effective[j]!);
+          if (
+            sites[j]!.callable === undefined &&
+            sites[j]!.value !== undefined &&
+            this.exprs().adapt(sites[j]!.value!, ui)
+          ) {
+            effective[j] = ui;
+            fromTypes[j] = ui;
+          } else if (
+            sites[i]!.callable === undefined &&
+            sites[i]!.value !== undefined &&
+            this.exprs().adapt(sites[i]!.value!, uj)
+          ) {
+            effective[i] = uj;
+            fromTypes[i] = uj;
+          }
+        }
+      }
+    }
+    const hasRef = effective.some((t) =>
+      isRefType(this.host.cx.tables.typing, t),
+    );
+    if (hasRef) {
+      const hasNonNullOwned = effective.some(
+        (t) =>
+          t !== "null" &&
+          t !== "never" &&
+          !isRefType(this.host.cx.tables.typing, t),
+      );
+      if (hasNonNullOwned) {
+        for (let i: usize = 0; i < effective.length; i++) {
+          if (
+            isRefType(this.host.cx.tables.typing, effective[i]!) &&
+            sites[i]!.value !== undefined
+          ) {
+            const out = this.exprs()
+              .coercion()
+              .copiedOut(sites[i]!.value!, effective[i]!);
+            effective[i] = out;
+            fromTypes[i] = out;
+          }
+        }
+      } else {
+        let pointees: Type[] = [];
+        let allMut = true;
+        for (const t of effective) {
+          if (!isRefType(this.host.cx.tables.typing, t)) continue;
+          const r = this.host.cx.tables.typing.rec(t as RefType);
+          pointees.push(r.to);
+          if (!r.mutable) allMut = false;
+        }
+        const firstPointee = pointees[0]!;
+        const samePointee = pointees.every(
+          (p) =>
+            this.host.cx.tables.typing.lower(p) ===
+            this.host.cx.tables.typing.lower(firstPointee),
+        );
+        if (samePointee) {
+          const shared = allMut
+            ? effective.find((t) => isRefType(this.host.cx.tables.typing, t))!
+            : this.host.cx.tables.typing.refType(firstPointee, false);
+          for (let i: usize = 0; i < effective.length; i++) {
+            if (isRefType(this.host.cx.tables.typing, effective[i]!))
+              effective[i] = shared;
+          }
+        } else {
+          const common = this.host.cx.tables.typing.unionType(pointees);
+          const shared = this.host.cx.tables.typing.refType(common, false);
+          for (let i: usize = 0; i < effective.length; i++) {
+            if (isRefType(this.host.cx.tables.typing, effective[i]!))
+              effective[i] = shared;
+          }
+        }
+      }
+    }
+    const unified = effective.find((t) => t !== "never")!;
+    let target: Type = unified;
+    let metExpected = false;
+    if (this.meetsReturn() && this.host.f().async !== true) {
+      const expFn = this.host.f().closure!.expected!;
+      const metReturns = this.host.cx.tables.typing.rec(expFn).returns;
+      if (
+        metReturns !== "void" &&
+        effective.every(
+          (t) =>
+            t === "never" ||
+            this.host.cx.tables.typing.fits(t, metReturns),
+        )
+      ) {
+        target = metReturns;
+        metExpected = true;
+      }
+    }
+    if (!metExpected && !effective.every((t) => t === "never" || t === unified)) {
+      const hasNull = effective.includes("null");
+      const openParam = (t: Type): boolean => {
+        if (typeof t === "string") return false;
+        const r = this.host.cx.tables.typing.rec(t);
+        return (
+          r.kind === "param" &&
+          (r.bound === undefined ||
+            this.host.cx.tables.typing.kindOf(r.bound) !== "object")
+        );
+      };
+      for (let i: usize = 0; i < effective.length; i++) {
+        const t = effective[i]!;
+        if (t === "never") continue;
+        const kind =
+          typeof t === "string" ? t : this.host.cx.tables.typing.kindOf(t);
+        const at: Span =
+          sites[i]!.value !== undefined
+            ? { start: sites[i]!.value!.start, end: sites[i]!.value!.end }
+            : { start: sites[i]!.stmt.start, end: sites[i]!.stmt.end };
+        if (kind === "closure")
+          throw unsupported("unsupported.unionsHoldingFunctions", at);
+        if (kind === "interface" || (openParam(t) && !hasNull)) {
+          const other =
+            effective.find((x) => x !== "never" && x !== t) ?? unified;
+          throw catalogued(
+            "E0101",
+            "expr.returnNotAssignable",
+            [
+              this.host.cx.tables.typing.show(t),
+              this.host.cx.tables.typing.show(other),
+            ],
+            at.start,
+            at.end,
+          );
+        }
+      }
+      target = this.host.cx.tables.typing.unionType(effective);
+    }
+    const ownType = this.host.f().self?.type;
+    const inherits =
+      this.host.f().copyOf !== undefined && selfTyped(this.host.f());
+    for (let i: usize = 0; i < sites.length; i++) {
+      const site: Ref<ReturnSite> = sites[i]!;
+      const from = fromTypes[i]!;
+      if (
+        site.value?.kind === "this" &&
+        isClassType(this.host.cx.tables.typing, target) &&
+        isClassType(this.host.cx.tables.typing, site.type) &&
+        this.host.cx.tables.typing.derives(site.type, target)
+      ) {
+        throw catalogued(
+          "E0704",
+          "control.thisAsBase",
+          [
+            this.host.cx.tables.typing.show(site.type),
+            this.host.cx.tables.typing.show(target),
+          ],
+          site.value.start,
+          site.value.end,
+        );
+      }
+      if (site.value !== undefined && from !== "never" && from !== target) {
+        if (!inherits)
+          this.exprs().coerceAs(
+            site.value,
+            from,
+            target,
+            "expr.returnNotAssignable",
+            [],
+          );
+        else
+          this.exprs().coerceAs(
+            site.value,
+            from,
+            target,
+            "expr.returnNotAssignableInherited",
+            [this.host.cx.tables.typing.show(ownType!)],
+          );
+      }
+    }
+    this.host.state.inferred = target;
   }
 
   // Whether a call's callee always diverges (throws/panics/loops forever without returning),

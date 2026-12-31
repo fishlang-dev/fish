@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "std:fs";
 import { dirname, join, resolve } from "std:path";
 import { bestPattern } from "./typings.fsh";
+import { vendoredNpmDir } from "./vendor.fsh";
 
 // Where a JS import leads, as Node resolves it: a file by its real path, one of Node's or Bun's
 // own modules, or why it leads nowhere, said in the words of a message.
@@ -234,6 +235,11 @@ function bare(
     near.manifest.exports !== undefined
   ) {
     return fromPackage(near.dir, specifier, sub, conditions);
+  }
+  const vendored = vendoredNpmDir(dir, name);
+  if (vendored !== undefined) {
+    if ("error" in vendored) return { kind: "missing", why: vendored.error };
+    return fromPackage(vendored.dir, specifier, sub, conditions);
   }
   for (let d = dir; ; d = dirname(d)) {
     const root = join(d, "node_modules", name);

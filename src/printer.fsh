@@ -2472,10 +2472,17 @@ function someDoc(doc: Ref<Doc>, breaking: boolean): boolean {
 }
 
 // A number as Prettier prints it: lower case, no `+` or leading zeros in the exponent, no
-// trailing zeros or dot in the fraction, and a digit before a leading dot.
+// trailing zeros or dot in the fraction, and a digit before a leading dot. Non-decimal radices
+// (`0x`, `0o`, `0b`) skip the decimal-exponent cleanup so hex digits like `e` aren't rewritten.
 function number(raw: string): string {
-  return raw
-    .toLowerCase()
+  const lower = raw.toLowerCase();
+  if (
+    lower.startsWith("0x") ||
+    lower.startsWith("0o") ||
+    lower.startsWith("0b")
+  )
+    return lower;
+  return lower
     .replace(/^([+-]?[\d.]+e)(?:\+|(-))?0*(\d)/, "$1$2$3")
     .replace(/^([+-]?[\d.]+)e[+-]?0+$/, "$1")
     .replace(/^([+-])?\./, "$10.")
@@ -4966,7 +4973,7 @@ class Printer {
         // Fish's floats and integers are different types, so `5.` and `1e0` stay floats as `5.0`
         // and `1.0` where Prettier would print `5` and `1`.
         const text = number(src.slice(e.start as i64, e.end as i64));
-        return /[.e]/.test(text) ? text : `${text}.0`;
+        return /[.ep]/.test(text) ? text : `${text}.0`;
       }
       case "bigint":
         return src.slice(e.start as i64, e.end as i64).toLowerCase();

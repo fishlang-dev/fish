@@ -11,6 +11,7 @@ import {
 } from "./parser.fsh";
 import { cloneStmt, cloneStmts } from "./rebuild.fsh";
 import { parseRange, parseVersion, satisfies } from "./semver.fsh";
+import { vendoredNpmDir } from "./vendor.fsh";
 
 // A package's declarations, found as TypeScript's `bundler` resolution finds them: the file and
 // the package directory holding it, or why there is none, said in the words of a message. A
@@ -109,7 +110,28 @@ export function findTypings(from: string, specifier: string): Typings {
   let untyped: string | undefined = undefined;
   let bare: string | undefined = undefined;
   let typed = false;
-  for (let dir = resolve(dirname(from)); ; dir = dirname(dir)) {
+  const startDir = resolve(dirname(from));
+  for (const candidate of [name, types]) {
+    const vendored = vendoredNpmDir(startDir, candidate);
+    if (vendored === undefined) continue;
+    if ("error" in vendored) return { missing: vendored.error };
+    if (candidate === types) typed = true;
+    const found = fromPackage(
+      vendored.dir,
+      sub,
+      candidate === types
+        ? `${types}${sub !== "" ? `/${sub}` : ""}`
+        : specifier,
+    );
+    if ("file" in found)
+      return { file: real(found.file), package: real(found.package) };
+    if (untyped === undefined) {
+      untyped = found.missing;
+      if (candidate === name && found.untyped !== undefined)
+        bare = vendored.dir;
+    }
+  }
+  for (let dir = startDir; ; dir = dirname(dir)) {
     for (const candidate of [name, types]) {
       const root = join(dir, "node_modules", candidate);
       if (!isDirectory(root)) continue;

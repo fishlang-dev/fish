@@ -36,7 +36,7 @@ function logs(body: string): void {
       console.log("  not a log record: " + r);
       continue;
     }
-    console.log("  " + m[1] + " " + m[2] + " " + m[3] + ", module: " + String(r.includes('"key":"module"')) + ", fields: " + String(r.includes('"key":"fields"')) + ", in a span: " + String(r.includes('"traceId"')));
+    console.log("  " + m[1] + " " + m[2] + " " + m[3] + ", module: " + String(r.includes('"key":"module"')) + ", fields: " + String(r.includes('"key":"n","value":{"intValue":"1"}')) + ", in a span: " + String(r.includes('"traceId"')));
   }
 }
 

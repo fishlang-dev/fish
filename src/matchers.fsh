@@ -5,10 +5,16 @@ import { cloneExpr } from "./rebuild.fsh";
 
 type Call = Extract<Expr, { kind: "call" }>;
 
+// One expected property in `toMatchObject(expected)`, recursively listing nested object fields.
+export type MatchField = {
+  name: string;
+  nested: MatchField[];
+};
+
 // std:test's matchers, each checked as a call of one of Expectation's `__` methods given functions
 // written here and checked at the call, where the value's type is known: a generic class's methods
 // are checked for each type it is given, and a function's value has no `===` or `>` to check them
-// with. `S` shows a value as inspect does.
+// with. `SHOW` shows a value as inspect does; `SHOW_DIFF` formats it across lines for diffs.
 const ORDERED = new Map<string, string>([
   ["toBe", "==="],
   ["toEqual", "==="],
@@ -22,6 +28,7 @@ const MATCHERS = new Set<string>([
   "toBe",
   "toEqual",
   "toStrictEqual",
+  "toMatchObject",
   "toBeGreaterThan",
   "toBeGreaterThanOrEqual",
   "toBeLessThan",
@@ -35,8 +42,49 @@ const MATCHERS = new Set<string>([
   "toBeDefined",
   "toThrow",
   "toMatchSnapshot",
+  "toHaveBeenCalled",
+  "toHaveBeenCalledTimes",
+  "toHaveBeenCalledWith",
 ]);
 const SHOW = "(x, v) => x.__shown(v)";
+const SHOW_DIFF = "(x, v) => x.__shownDiff(v)";
+
+function isIdentifier(name: string): boolean {
+  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name);
+}
+
+function propAccess(base: string, key: string): string {
+  return isIdentifier(key) ? `${base}.${key}` : `${base}[${JSON.stringify(key)}]`;
+}
+
+function matchPredicate(
+  fields: Ref<MatchField[]>,
+  aPath: string,
+  bPath: string,
+): string {
+  let parts: string[] = [];
+  for (const f of fields) {
+    const aNext = propAccess(aPath, f.name);
+    const bNext = propAccess(bPath, f.name);
+    if (f.nested.length > 0)
+      parts.push(matchPredicate(f.nested, aNext, bNext));
+    else parts.push(`${aNext} === ${bNext}`);
+  }
+  return parts.length === 0 ? "true" : `(${parts.join(" && ")})`;
+}
+
+function matchShow(fields: Ref<MatchField[]>, vPath: string): string {
+  let entries: string[] = [];
+  for (const f of fields) {
+    const vNext = propAccess(vPath, f.name);
+    const val =
+      f.nested.length > 0
+        ? matchShow(f.nested, vNext)
+        : `x.__shownDiff(${vNext})`;
+    entries.push(`[${JSON.stringify(f.name)}, ${val}]`);
+  }
+  return `x.__formatSubset([${entries.join(", ")}])`;
+}
 
 // A call of a method of std:test's Expectation, `object.matcher(...)`, as it is checked: the
 // matcher's helper called on the receiver, with any `.not` before the matcher as `__negated()`.
@@ -47,10 +95,14 @@ export function expectationCall(
   e: Ref<Call>,
   object: Ref<Expr>,
   matcher: string,
+  isStringValue: boolean = false,
+  matchFields: MatchField[] | undefined = undefined,
 ): Expr | undefined {
   if (!MATCHERS.has(matcher)) return undefined;
   let receiver = cloneExpr(object);
+  let negated = false;
   if (object.kind === "member" && object.name === "not" && !object.optional) {
+    negated = true;
     if (matcher === "toMatchSnapshot")
       throw catalogued(
         "E0504",
@@ -79,7 +131,15 @@ export function expectationCall(
       end: object.end,
     };
   }
-  return helperCall(ids, e, matcher, receiver);
+  return helperCall(
+    ids,
+    e,
+    matcher,
+    receiver,
+    negated,
+    isStringValue,
+    matchFields,
+  );
 }
 
 // The helper's call for `matcher`, parsed with `R` for the receiver and, when the matcher's
@@ -90,6 +150,9 @@ function helperCall(
   e: Ref<Call>,
   matcher: string,
   receiver: Expr,
+  negated: boolean,
+  isStringValue: boolean,
+  matchFields: MatchField[] | undefined,
 ): Expr {
   const args: Ref<Expr[]> = e.args;
   for (const a of args)
@@ -98,11 +161,34 @@ function helperCall(
   const given = args.length;
   let source = "";
   let passed = false;
+  let calledWith = false;
   const op = ORDERED.get(matcher);
   if (op !== undefined) {
     takes(e, matcher, 1, 1, "matchers.takesValue");
-    const sign = op === "===" ? "" : `${op} `;
-    source = `R.__compared(A, (a, b) => a ${op} b, ${SHOW}, "${matcher}(expected)", "${sign}")`;
+    if (op === "===" && !negated) {
+      if (isStringValue)
+        source = `R.__comparedText(A, (a, b) => a === b, (v) => \`\${v}\`, "${matcher}(expected)")`;
+      else
+        source = `R.__comparedDiff(A, (a, b) => a === b, ${SHOW_DIFF}, "${matcher}(expected)")`;
+    } else {
+      const sign = op === "===" ? "" : `${op} `;
+      source = `R.__compared(A, (a, b) => a ${op} b, ${SHOW}, "${matcher}(expected)", "${sign}")`;
+    }
+    passed = true;
+  } else if (matcher === "toMatchObject") {
+    takes(e, matcher, 1, 1, "matchers.takesValue");
+    if (matchFields !== undefined) {
+      if (matchFields!.length === 0) {
+        source = `R.__matchObject(A, (_a, _b) => true, (_x, _v) => "{}", (_x, _v) => "{}")`;
+      } else {
+        const pred = matchPredicate(matchFields!, "a", "b");
+        const showExp = matchShow(matchFields!, "v");
+        const showRec = matchShow(matchFields!, "v");
+        source = `R.__matchObject(A, (a, b) => ${pred}, (x, v) => ${showExp}, (x, v) => ${showRec})`;
+      }
+    } else {
+      source = `R.__comparedDiff(A, (a, b) => a === b, ${SHOW_DIFF}, "toMatchObject(expected)")`;
+    }
     passed = true;
   } else if (matcher === "toBeCloseTo") {
     takes(e, matcher, 1, 2, "matchers.takesCloseTo");
@@ -152,7 +238,19 @@ function helperCall(
     source = `R.__thrown((f) => { try { f(); return false; } catch (${given === 1 ? "e" : "_e"}) { return ${caught}; } }, ${JSON.stringify(shown)})`;
   } else if (matcher === "toMatchSnapshot") {
     takes(e, matcher, 0, 0, "matchers.takesNothing");
-    source = `R.__snapshot(${SHOW})`;
+    source = isStringValue
+      ? `R.__snapshot((x, v) => x.__shownString(v))`
+      : `R.__snapshot(${SHOW})`;
+  } else if (matcher === "toHaveBeenCalled") {
+    takes(e, matcher, 0, 0, "matchers.takesNothing");
+    source = `R.__called((m) => m.__callCount())`;
+  } else if (matcher === "toHaveBeenCalledTimes") {
+    takes(e, matcher, 1, 1, "matchers.takesCount");
+    source = `R.__calledTimes(A, (m) => m.__callCount())`;
+    passed = true;
+  } else if (matcher === "toHaveBeenCalledWith") {
+    source = `R.__calledWith((x, m) => m.__matchCall(m.__packArgs(), (a, b) => a === b, (v) => x.__shown(v), (v) => x.__shown(v)))`;
+    calledWith = given > 0;
   } else {
     takes(e, matcher, 0, 0, "matchers.takesNothing");
     const test =
@@ -170,9 +268,30 @@ function helperCall(
     source = `R.__satisfied((a) => ${test}, ${SHOW}, "${matcher}()", "${shown}")`;
   }
   let call: Expr = respanExpr(parseExpression(source, ids), e);
+  if (
+    matcher === "toHaveBeenCalled" ||
+    matcher === "toHaveBeenCalledTimes" ||
+    matcher === "toHaveBeenCalledWith"
+  ) {
+    receiver = cloneExpectArg(ids, receiver);
+  }
   if (call.kind === "call" && call.callee.kind === "member") {
     call.callee.object = receiver;
     if (passed) call.args[0] = cloneExpr(args[0]!);
+    if (calledWith) {
+      const outer: Mut<Expr> = call.args[0]!;
+      if (
+        outer.kind === "arrow" &&
+        !Array.isArray(outer.body) &&
+        outer.body.kind === "call" &&
+        outer.body.args.length > 0
+      ) {
+        const pack: Mut<Expr> = outer.body.args[0]!;
+        if (pack.kind === "call") {
+          for (const a of args) pack.args.push(cloneExpr(a));
+        }
+      }
+    }
   }
   return call;
 }
@@ -192,4 +311,42 @@ function takes(
 // A regex literal as written, to be parsed again in the helper's function.
 function regexText(e: Ref<Expr>): string | undefined {
   return e.kind === "regex" ? `/${e.pattern}/${e.flags}` : undefined;
+}
+
+// Clones the argument inside `expect(m)` (including under `expect(m).__negated()`) so call
+// matchers borrow a MockFn handle instead of moving the caller's variable.
+function cloneExpectArg(ids: Mut<Ids>, given: Expr): Expr {
+  let receiver = given;
+  if (receiver.kind !== "call") return receiver;
+  if (
+    receiver.callee.kind === "member" &&
+    receiver.callee.name === "__negated"
+  ) {
+    receiver.callee.object = cloneExpectArg(
+      ids,
+      cloneExpr(receiver.callee.object),
+    );
+    return receiver;
+  }
+  if (receiver.args.length === 1) {
+    const arg: Ref<Expr> = receiver.args[0]!;
+    const at = { start: arg.start, end: arg.end };
+    receiver.args[0] = {
+      id: nextId(ids),
+      kind: "call",
+      callee: {
+        id: nextId(ids),
+        kind: "member",
+        object: cloneExpr(arg),
+        name: "clone",
+        optional: false,
+        ...at,
+      },
+      typeArgs: [],
+      args: [],
+      optional: false,
+      ...at,
+    };
+  }
+  return receiver;
 }

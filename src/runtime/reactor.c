@@ -234,6 +234,7 @@ static void *fsh_io_loop(void *arg) {
 static void fsh_io_start(void) {
 #ifdef __APPLE__
   fsh_poller = kqueue();
+  if (fsh_poller >= 0) fcntl(fsh_poller, F_SETFD, FD_CLOEXEC);
   struct kevent wake;
   EV_SET(&wake, 0, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
   kevent(fsh_poller, &wake, 1, NULL, 0, NULL);

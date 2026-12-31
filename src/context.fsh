@@ -539,6 +539,8 @@ export interface Context {
   st: Mut<ContextState>;
   /** @throws {CompileError} */
   returnOf(this: Mut<this>, instance: InstanceId, at: Ref<Span>): Type;
+  // Whether the current body's pass has already hit an unannotated direct self-call.
+  isSelfRecursed(): boolean;
   // What a call returns as the calling body sees it: in terms of the calling instance's own
   // type parameters, where it passed them.
   /** @throws {CompileError} */
@@ -1099,6 +1101,51 @@ export function integerMethod(name: string): [string, string] | undefined {
   }
   return undefined;
 }
+// Maps bit-intrinsic names (both short intrinsic names and std:math names) to their canonical
+// lowering name.
+export function bitIntrinsic(name: string): string | undefined {
+  switch (name) {
+    case "clz":
+    case "leadingZeros":
+      return "leadingZeros";
+    case "ctz":
+    case "trailingZeros":
+      return "trailingZeros";
+    case "popcount":
+    case "countOnes":
+      return "countOnes";
+    case "bswap":
+    case "swapBytes":
+      return "swapBytes";
+    case "rotl":
+    case "rotateLeft":
+      return "rotateLeft";
+    case "rotr":
+    case "rotateRight":
+      return "rotateRight";
+    default:
+      return undefined;
+  }
+}
+// Short bit-intrinsic names available as global functions and as methods on every integer width.
+export function bitShortIntrinsic(name: string): string | undefined {
+  switch (name) {
+    case "clz":
+      return "leadingZeros";
+    case "ctz":
+      return "trailingZeros";
+    case "popcount":
+      return "countOnes";
+    case "bswap":
+      return "swapBytes";
+    case "rotl":
+      return "rotateLeft";
+    case "rotr":
+      return "rotateRight";
+    default:
+      return undefined;
+  }
+}
 // `Math`'s functions on f64, by how many numbers each takes.
 export const MATH_FLOAT: Record<string, usize> = {
   floor: 1,
@@ -1130,6 +1177,7 @@ export const MATH_FLOAT: Record<string, usize> = {
   pow: 2,
   atan2: 2,
   hypot: 2,
+  fma: 3,
 };
 // Number's constants, as the literals they stand for: the safe integers adapt to the integer
 // type around them as a written literal does, and the rest are f64.

@@ -1,9 +1,16 @@
+import { diffHunks } from "std:diff";
 import { env } from "std:process";
 import { inspect } from "std:util";
 
 // How many snapshots this process has matched. Each test runs in a process of its own, so a test's
 // snapshots are numbered from 1, as Jest numbers them.
 const matched = new Atomic(0);
+
+// Limits on formatted failure diffs so very large values stay fast and bounded in memory and output.
+const DIFF_CONTEXT: i64 = 3;
+const MAX_DIFF_BYTES: usize = 32768;
+const MAX_DIFF_LINES: usize = 200;
+const MAX_SINGLE_LINE: usize = 4096;
 
 // A value to check, as Jest's and Bun's expect give it. Each matcher panics when the value doesn't
 // match, or with `.not` before it when it does. A generic class's methods are checked for each type
@@ -30,6 +37,7 @@ export class Expectation<T> {
   toBe(_expected: T): void {}
   toEqual(_expected: T): void {}
   toStrictEqual(_expected: T): void {}
+  toMatchObject<E>(_expected: E): void {}
   toBeGreaterThan(_expected: T): void {}
   toBeGreaterThanOrEqual(_expected: T): void {}
   toBeLessThan(_expected: T): void {}
@@ -43,6 +51,9 @@ export class Expectation<T> {
   toBeDefined(): void {}
   toThrow(_expected?: string): void {}
   toMatchSnapshot(): void {}
+  toHaveBeenCalled(): void {}
+  toHaveBeenCalledTimes(_expected: i64): void {}
+  toHaveBeenCalledWith(..._expected: unknown[]): void {}
 
   __negated(this: Own<this>): Expectation<T> {
     this.negated = !this.negated;
@@ -52,6 +63,39 @@ export class Expectation<T> {
   // A value as inspect shows it, called by the functions a matcher's call is given.
   __shown<V>(value: Ref<V>): string {
     return inspect(value);
+  }
+
+  // A value formatted across lines for line-by-line diffs.
+  __shownDiff<V>(value: Ref<V>): string {
+    return inspect(value, { compact: false, depth: 6 });
+  }
+
+  // A string shown as actual lines when multi-line, or quoted via inspect when single-line.
+  __shownString(value: Ref<string>): string {
+    return value.includes("\n") ? `${value}` : inspect(value);
+  }
+
+  // Formats a projected object subset as lines for `toMatchObject` diffs.
+  __formatSubset(entries: [string, string][]): string {
+    if (entries.length === 0) return "{}";
+    let out: string[] = ["{"];
+    for (let i: usize = 0; i < entries.length; i++) {
+      const k = entries[i]![0];
+      const v = entries[i]![1];
+      const comma = i + 1 < entries.length ? "," : "";
+      const vLines = v.split("\n");
+      if (vLines.length === 1) {
+        out.push(`  ${k}: ${v}${comma}`);
+      } else {
+        out.push(`  ${k}: ${vLines[0]!}`);
+        for (let j: usize = 1; j < vLines.length; j++) {
+          const end = j + 1 === vLines.length ? comma : "";
+          out.push(`  ${vLines[j]!}${end}`);
+        }
+      }
+    }
+    out.push("}");
+    return out.join("\n");
   }
 
   // A comparison with an expected value of the same type; `sign` leads the expected value shown,
@@ -69,6 +113,62 @@ export class Expectation<T> {
       `${sign}${show(this, expected)}`,
       show(this, this.value),
     );
+  }
+
+  // An equality comparison (`toBe`, `toEqual`, `toStrictEqual`) that prints a unified diff on failure.
+  __comparedDiff(
+    expected: T,
+    pass: (value: Ref<T>, expected: Ref<T>) => boolean,
+    show: (x: Ref<Expectation<T>>, value: Ref<T>) => string,
+    call: string,
+  ): void {
+    if (pass(this.value, expected) !== this.negated) return;
+    const exp = show(this, expected);
+    const rec = show(this, this.value);
+    if (this.negated) {
+      this.#failed(call, exp, rec);
+      return;
+    }
+    this.#failedDiff(call, exp, rec);
+  }
+
+  // An equality comparison on strings: multi-line strings are diffed as actual lines rather than
+  // with `\n` escapes; single-line strings are shown quoted.
+  __comparedText(
+    expected: T,
+    pass: (value: Ref<T>, expected: Ref<T>) => boolean,
+    asText: (value: Ref<T>) => string,
+    call: string,
+  ): void {
+    if (pass(this.value, expected) !== this.negated) return;
+    const expRaw = asText(expected);
+    const recRaw = asText(this.value);
+    if (this.negated) {
+      this.#failed(call, inspect(expRaw), inspect(recRaw));
+      return;
+    }
+    if (expRaw.includes("\n") || recRaw.includes("\n")) {
+      this.#failedDiff(call, expRaw, recRaw);
+      return;
+    }
+    this.#failedDiff(call, inspect(expRaw), inspect(recRaw));
+  }
+
+  // A subset object comparison (`toMatchObject`) that diffs only the expected fields.
+  __matchObject<E>(
+    expected: E,
+    pass: (value: Ref<T>, expected: Ref<E>) => boolean,
+    showExpected: (x: Ref<Expectation<T>>, value: Ref<E>) => string,
+    showReceived: (x: Ref<Expectation<T>>, value: Ref<T>) => string,
+  ): void {
+    if (pass(this.value, expected) !== this.negated) return;
+    const exp = showExpected(this, expected);
+    const rec = showReceived(this, this.value);
+    if (this.negated) {
+      this.#failed("toMatchObject(expected)", exp, rec);
+      return;
+    }
+    this.#failedDiff("toMatchObject(expected)", exp, rec);
   }
 
   // A check against an expected value of another type, such as an element or a length.
@@ -102,10 +202,45 @@ export class Expectation<T> {
     );
   }
 
+  // Mock call count and argument matchers.
+  __called(count: (value: Ref<T>) => usize): void {
+    const n = count(this.value);
+    if ((n > 0) !== this.negated) return;
+    panic(
+      `expect(received).${this.negated ? "not." : ""}toHaveBeenCalled()\n\nExpected number of calls: ${this.negated ? "0" : ">= 1"}\nReceived number of calls: ${n}`,
+    );
+  }
+
+  __calledTimes(expected: i64, count: (value: Ref<T>) => usize): void {
+    const n = count(this.value) as i64;
+    if ((n === expected) !== this.negated) return;
+    panic(
+      `expect(received).${this.negated ? "not." : ""}toHaveBeenCalledTimes(expected)\n\nExpected number of calls: ${this.negated ? "not " : ""}${expected}\nReceived number of calls: ${n}`,
+    );
+  }
+
+  __calledWith(
+    check: (
+      x: Ref<Expectation<T>>,
+      value: Ref<T>,
+    ) => { matched: boolean; expected: string; calls: string },
+  ): void {
+    const r = check(this, this.value);
+    if (r.matched !== this.negated) return;
+    panic(
+      `expect(received).${this.negated ? "not." : ""}toHaveBeenCalledWith(expected)\n\nExpected: ${this.negated ? "not " : ""}${r.expected}\nReceived calls: ${r.calls}`,
+    );
+  }
+
   #failed(call: string, expected: string, received: string): void {
     panic(
       `expect(received).${this.negated ? "not." : ""}${call}\n\nExpected: ${this.negated ? "not " : ""}${expected}\nReceived: ${received}`,
     );
+  }
+
+  #failedDiff(call: string, expected: string, received: string): void {
+    const body = formatDiff(expected, received, true);
+    panic(`expect(received).${call}\n\n${body}`);
   }
 
   // toMatchSnapshot's check: passes when the value, as `show` shows it, is the one stored for this
@@ -131,8 +266,9 @@ export class Expectation<T> {
       panic(`snapshot ${n} couldn't be read or written: ${e.message}`);
     }
     if (expected === null || expected === received) return;
+    const diff = formatDiff(expected, received, false);
     panic(
-      `snapshot ${n} doesn't match the one stored; run 'fishc test --update' to store the new one\n${lines("-", expected)}${lines("+", received)}`.trimEnd(),
+      `snapshot ${n} doesn't match the one stored; run 'fishc test --update' to store the new one\n${diff}`,
     );
   }
 }
@@ -141,9 +277,298 @@ export function expect<T>(value: T): Expectation<T> {
   return new Expectation(value);
 }
 
+// Snapshot of a mock function's recorded calls and results.
+export type MockInfo<Args, R> = {
+  calls: Args[];
+  results: R[];
+};
+
+type MockState<Args extends unknown[], R> = {
+  calls: Args[];
+  results: R[];
+  impl: ((...args: Args) => R) | undefined;
+  returnValues: R[];
+};
+
+// A typed test function that records each call's arguments and result under a Lock so clones and
+// closures derived from it stay safe across tasks.
+export class MockFn<Args extends unknown[], R> {
+  #state: shared<{ lock: Lock<MockState<Args, R>> }>;
+
+  constructor(impl?: (...args: Args) => R) {
+    this.#state = shared({
+      lock: new Lock<MockState<Args, R>>({
+        calls: [],
+        results: [],
+        impl,
+        returnValues: [],
+      }),
+    });
+  }
+
+  // Calls the mock, recording its arguments and result atomically once the implementation returns.
+  call(this: Ref<this>, ...args: Args): R {
+    const captured = args.clone();
+    const impl: ((...args: Args) => R) | undefined = this.#state.lock.update(
+      (s) => (s.impl !== undefined ? s.impl!.clone() : undefined),
+    );
+    const res: R =
+      impl !== undefined ? impl(...args) : this.#fallbackReturn();
+    const recorded = res.clone();
+    this.#state.lock.update((s) => {
+      s.calls.push(captured);
+      s.results.push(recorded);
+    });
+    return res;
+  }
+
+  #fallbackReturn(this: Ref<this>): R {
+    const ret: R[] = this.#state.lock.update((s) => s.returnValues.clone());
+    if (ret.length > 0) return ret[0]!.clone();
+    return panic(
+      "mock function called with no implementation or return value",
+    );
+  }
+
+  // Recorded calls and results as a snapshot safe to read while other tasks may still call the mock.
+  get mock(): MockInfo<Args, R> {
+    return this.#state.lock.update((s): MockInfo<Args, R> => ({
+      calls: s.calls.clone(),
+      results: s.results.clone(),
+    }));
+  }
+
+  // Clears recorded calls and results while keeping the configured implementation or return value.
+  mockClear(this: Ref<this>): void {
+    this.#state.lock.update((s) => {
+      s.calls = [];
+      s.results = [];
+    });
+  }
+
+  // Clears recorded calls, results, implementation, and configured return value.
+  mockReset(this: Ref<this>): void {
+    this.#state.lock.update((s) => {
+      s.calls = [];
+      s.results = [];
+      s.impl = undefined;
+      s.returnValues = [];
+    });
+  }
+
+  // Configures a constant value returned by subsequent calls.
+  mockReturnValue(this: Ref<this>, value: R): void {
+    this.#state.lock.update((s) => {
+      s.impl = undefined;
+      s.returnValues = [value];
+    });
+  }
+
+  // Replaces the implementation invoked by subsequent calls.
+  mockImplementation(
+    this: Ref<this>,
+    impl: ((...args: Args) => R) | undefined,
+  ): void {
+    this.#state.lock.update((s) => {
+      s.impl = impl;
+      s.returnValues = [];
+    });
+  }
+
+  // Returns a handle sharing the same locked call log, safe to send into spawned tasks.
+  clone(this: Ref<this>): MockFn<Args, R> {
+    let copy = new MockFn<Args, R>();
+    copy.#state = this.#state.clone();
+    return copy;
+  }
+
+  // Internal helper used when coercing a MockFn into a stored callable without moving the mock.
+  __bind<F>(this: Ref<this>, make: (m: MockFn<Args, R>) => F): F {
+    return make(this.clone());
+  }
+
+  __callCount(this: Ref<this>): usize {
+    return this.#state.lock.update((s) => s.calls.length);
+  }
+
+  __calls(this: Ref<this>): Args[] {
+    return this.#state.lock.update((s) => s.calls.clone());
+  }
+
+  __packArgs(this: Ref<this>, ...args: Args): Args {
+    return args;
+  }
+
+  __matchCall(
+    this: Ref<this>,
+    expected: Args,
+    eq: (a: Ref<Args>, b: Ref<Args>) => boolean,
+    showArg: (v: Ref<Args>) => string,
+    showCalls: (v: Ref<Args[]>) => string,
+  ): { matched: boolean; expected: string; calls: string } {
+    const box: Args[] = [expected];
+    const matched = this.#state.lock.update((s) => {
+      for (const e of box) {
+        for (const c of s.calls) {
+          if (eq(c, e)) return true;
+        }
+      }
+      return false;
+    });
+    let expectedShown = "";
+    for (const e of box) expectedShown = showArg(e);
+    return {
+      matched,
+      expected: expectedShown,
+      calls: showCalls(this.__calls()),
+    };
+  }
+}
+
+export function fn<Args extends unknown[] = [], R = void>(
+  impl?: (...args: Args) => R,
+): MockFn<Args, R> {
+  return new MockFn<Args, R>(impl);
+}
+
 function lines(mark: string, text: string): string {
   return text
     .split("\n")
     .map((line) => `${mark} ${line}\n`)
     .join("");
+}
+
+function truncateSingleLine(text: string): string {
+  if (text.length <= MAX_SINGLE_LINE) return text;
+  return `${text.slice(0, MAX_SINGLE_LINE as i64)}... (truncated, ${text.length} bytes total)`;
+}
+
+function countLines(text: string): i64 {
+  if (text.length === 0) return 0;
+  let n: i64 = 0;
+  let at: usize = 0;
+  while (at < text.length) {
+    const end = text.indexOf("\n", at as i64);
+    at = end < 0 ? text.length : (end as usize) + 1;
+    n++;
+  }
+  return n;
+}
+
+function firstDiffOffset(a: string, b: string): usize {
+  const limit = a.length < b.length ? a.length : b.length;
+  let i: usize = 0;
+  while (i < limit && a.charCodeAt(i) === b.charCodeAt(i)) i++;
+  return i;
+}
+
+function sliceBounded(
+  text: string,
+  start: usize,
+  maxBytes: usize,
+): { text: string; truncated: boolean } {
+  const end = start + maxBytes < text.length ? start + maxBytes : text.length;
+  const truncated = end < text.length;
+  let out = text.slice(start as i64, end as i64);
+  if (truncated)
+    out = `${out}\n... (truncated, ${text.length} bytes total)`;
+  return { text: out, truncated };
+}
+
+function boundInputs(
+  expected: string,
+  received: string,
+): { expected: string; received: string; prefixNote: string } {
+  if (expected.length <= MAX_DIFF_BYTES && received.length <= MAX_DIFF_BYTES)
+    return { expected, received, prefixNote: "" };
+  const diffAt = firstDiffOffset(expected, received);
+  let start: usize = 0;
+  let prefixNote = "";
+  if (diffAt >= MAX_DIFF_BYTES / 2) {
+    const back: usize = diffAt > 256 ? diffAt - 256 : 0;
+    const nl = expected.indexOf("\n", back as i64);
+    if (nl >= 0 && (nl as usize) < diffAt) start = (nl as usize) + 1;
+    else start = back;
+    prefixNote = `  ... (${start} bytes identical before first difference) ...`;
+  }
+  const expSlice = sliceBounded(expected, start, MAX_DIFF_BYTES);
+  const recSlice = sliceBounded(received, start, MAX_DIFF_BYTES);
+  return { expected: expSlice.text, received: recSlice.text, prefixNote };
+}
+
+function foldedLine(count: i64): string {
+  return `  ... ${count} unchanged ${count === 1 ? "line" : "lines"} ...`;
+}
+
+// Formats a plain-text diff between `expected` and `received` with unchanged stretches folded
+// and output size capped. When `withHeader` is true, prefixes `- Expected` / `+ Received`
+// (or single-line `- Expected: ...` / `+ Received: ...` when neither value spans multiple lines).
+function formatDiff(
+  expected: string,
+  received: string,
+  withHeader: boolean,
+): string {
+  const multi = expected.includes("\n") || received.includes("\n");
+  if (!multi) {
+    const exp = truncateSingleLine(expected);
+    const rec = truncateSingleLine(received);
+    if (withHeader) return `- Expected: ${exp}\n+ Received: ${rec}`;
+    return `- ${exp}\n+ ${rec}`;
+  }
+  const bounded = boundInputs(expected, received);
+  const hunks = diffHunks(bounded.expected, bounded.received, DIFF_CONTEXT);
+  if (hunks.length === 0) {
+    const exp = truncateSingleLine(expected);
+    const rec = truncateSingleLine(received);
+    if (withHeader) return `- Expected: ${exp}\n+ Received: ${rec}`;
+    return `- ${exp}\n+ ${rec}`;
+  }
+  const totalOld = countLines(bounded.expected);
+  let out: string[] = [];
+  if (withHeader) {
+    out.push("- Expected");
+    out.push("+ Received");
+    out.push("");
+  }
+  if (bounded.prefixNote !== "") out.push(bounded.prefixNote);
+  let prevOldEnd: i64 = 0;
+  let emitted: usize = 0;
+  let omitted: usize = 0;
+  for (const h of hunks) {
+    const skipped =
+      h.oldCount === 0 ? h.oldStart - prevOldEnd : h.oldStart - 1 - prevOldEnd;
+    if (skipped > 0) {
+      if (emitted < MAX_DIFF_LINES) {
+        out.push(foldedLine(skipped));
+        emitted++;
+      } else {
+        omitted++;
+      }
+    }
+    for (const l of h.lines) {
+      if (emitted < MAX_DIFF_LINES) {
+        const prefix =
+          l.kind === "remove" ? "- " : l.kind === "add" ? "+ " : "  ";
+        out.push(`${prefix}${l.line}`);
+        emitted++;
+      } else {
+        omitted++;
+      }
+    }
+    prevOldEnd =
+      h.oldCount === 0 ? h.oldStart : h.oldStart + h.oldCount - 1;
+  }
+  const trailing = totalOld - prevOldEnd;
+  if (trailing > 0) {
+    if (emitted < MAX_DIFF_LINES) {
+      out.push(foldedLine(trailing));
+    } else {
+      omitted++;
+    }
+  }
+  if (omitted > 0)
+    out.push(
+      `  ... (${omitted} more diff ${omitted === 1 ? "line" : "lines"} omitted)`,
+    );
+  return out.join("\n");
 }

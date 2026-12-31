@@ -23,6 +23,7 @@ import { catalogued, CompileError, copyNames } from "./diag.fsh";
 import { readsOf } from "./manifest.fsh";
 import { load, type Linked } from "./modules.fsh";
 import type { Span, Stmt } from "./parser.fsh";
+import { writeToml, type TomlOut, type TomlOutEntry } from "./toml.fsh";
 
 export type Format = "json" | "yaml" | "toml";
 
@@ -164,11 +165,30 @@ export function dataOf(
 export function written(d: Ref<Data>, format: Format, at: Ref<Span>): string {
   if (format === "json") return `${json(d, "")}\n`;
   if (format === "yaml") return `${yaml(d, "").join("\n")}\n`;
-  if (d.kind !== "table")
-    throw catalogued("E1124", "eval.tomlRoot", [], at.start, at.end);
-  let out: string[] = [];
-  toml(d, [], out, at);
-  return out.length === 0 ? "" : `${out.join("\n")}\n`;
+  try {
+    return writeToml(toTomlOut(d));
+  } catch (e) {
+    if (e.message === "a TOML document is a table")
+      throw catalogued("E1124", "eval.tomlRoot", [], at.start, at.end);
+    throw catalogued("E1124", "eval.tomlNull", [], at.start, at.end);
+  }
+}
+
+function toTomlOut(d: Ref<Data>): TomlOut {
+  if (d.kind === "null") return { kind: "null" };
+  if (d.kind === "bool") return { kind: "bool", value: d.value };
+  if (d.kind === "number")
+    return { kind: "number", text: d.text, float: d.float };
+  if (d.kind === "string") return { kind: "string", value: d.value };
+  if (d.kind === "list") {
+    let items: TomlOut[] = [];
+    for (const x of d.items) items.push(toTomlOut(x));
+    return { kind: "list", items };
+  }
+  let entries: TomlOutEntry[] = [];
+  for (const e of d.entries)
+    entries.push({ key: e.key, value: toTomlOut(e.value) });
+  return { kind: "table", entries };
 }
 
 function scalar(d: Ref<Data>): string {
@@ -243,69 +263,4 @@ function yaml(d: Ref<Data>, indent: string): string[] {
     }
   } else out.push(`${indent}${yamlScalar(d)}`);
   return out;
-}
-
-function tomlKey(k: string): string {
-  return /^[A-Za-z0-9_-]+$/.test(k) ? k : JSON.stringify(k);
-}
-
-function tableList(d: Ref<Data>): boolean {
-  return (
-    d.kind === "list" &&
-    d.items.length > 0 &&
-    d.items.every((x) => x.kind === "table")
-  );
-}
-
-/** @throws {CompileError} */
-function tomlInline(d: Ref<Data>, at: Ref<Span>): string {
-  if (d.kind === "null")
-    throw catalogued("E1124", "eval.tomlNull", [], at.start, at.end);
-  if (d.kind === "number" && d.float && /^-?\d+$/.test(d.text))
-    return `${d.text}.0`;
-  if (d.kind === "list")
-    return `[${d.items.map((x) => tomlInline(x, at)).join(", ")}]`;
-  if (d.kind === "table") {
-    let parts: string[] = [];
-    for (const e of d.entries)
-      if (e.value.kind !== "null")
-        parts.push(`${tomlKey(e.key)} = ${tomlInline(e.value, at)}`);
-    return parts.length === 0 ? "{}" : `{ ${parts.join(", ")} }`;
-  }
-  return scalar(d);
-}
-
-// A table under `path`: its plain keys first, as TOML requires, then its tables and arrays of
-// tables under headers. A null leaves its key out, since TOML has no null.
-/** @throws {CompileError} */
-function toml(
-  d: Ref<Data>,
-  path: Ref<string[]>,
-  out: Mut<string[]>,
-  at: Ref<Span>,
-): void {
-  if (d.kind !== "table") return;
-  for (const e of d.entries)
-    if (
-      e.value.kind !== "null" &&
-      e.value.kind !== "table" &&
-      !tableList(e.value)
-    )
-      out.push(`${tomlKey(e.key)} = ${tomlInline(e.value, at)}`);
-  for (const e of d.entries) {
-    const k = e.key;
-    const x: Ref<Data> = e.value;
-    const under = [...path, tomlKey(k)];
-    if (x.kind === "table") {
-      if (out.length > 0) out.push("");
-      out.push(`[${under.join(".")}]`);
-      toml(x, under, out, at);
-    } else if (tableList(x) && x.kind === "list") {
-      for (const item of x.items) {
-        if (out.length > 0) out.push("");
-        out.push(`[[${under.join(".")}]]`);
-        toml(item, under, out, at);
-      }
-    }
-  }
 }

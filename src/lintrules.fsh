@@ -4,7 +4,7 @@
 // rewrite, and a reject rule's need a redesign, as Fish has nothing like the construct.
 export type LintRule = {
   id: string;
-  kind: "auto" | "guided" | "reject";
+  kind: "auto" | "guided" | "reject" | "note";
   title: string;
   text: string;
   example: string;
@@ -27,10 +27,10 @@ count += 1;`,
   {
     id: "A2",
     kind: "auto",
-    title: "null, undefined and optional '?' become Option",
-    text: `Fish has one way to say a value may be absent: 'Option<T>', written 'T | null' or 'T | undefined' as in TypeScript. A union with both, and an optional parameter or property, become an Option of the other members.`,
+    title: "null and undefined unions become Option",
+    text: `Fish has one way to say a value may be absent: 'Option<T>', written 'T | null' or 'T | undefined' as in TypeScript. A union with null or undefined becomes an Option of the other members, while optional '?' on parameters and fields stays optional so callers can omit them.`,
     example: `function greet(title: string | null | undefined, name?: string) {}`,
-    fixed: `function greet(title: Option<string>, name: Option<string>) {}`,
+    fixed: `function greet(title: Option<string>, name?: string) {}`,
   },
   {
     id: "A3",
@@ -122,6 +122,35 @@ function shown(): i64 { return hits.load(); }`,
     text: `Fish doesn't read tsconfig.json's 'paths', so a TS-compat file's import of a name 'paths' maps is written as the relative path it names.`,
     example: `import { db } from "@app/db";`,
     fixed: `import { db } from "./src/db";`,
+  },
+  {
+    id: "A13",
+    kind: "auto",
+    title: "a data-only interface becomes a type alias",
+    text: `In Fish, an interface is a polymorphic trait for classes to implement and cannot be held directly in a Map or array as a concrete record. An interface with only fields that no class implements and nothing merges with or extends into a non-data interface becomes a 'type' alias instead; an 'extends' between data-only interfaces becomes an intersection.`,
+    example: `interface Todo {
+  id: number;
+  title: string;
+  done?: boolean;
+}`,
+    fixed: `type Todo = {
+  id: number;
+  title: string;
+  done?: boolean;
+};`,
+  },
+  {
+    id: "A14",
+    kind: "auto",
+    title: "new Date(text) becomes Date.parse(text) with a null check",
+    text: `In JavaScript, 'new Date(text)' gives an Invalid Date when 'text' can't be parsed, whereas in Fish it panics. When 'text' isn't written as a literal in the code, parse it with 'Date.parse(text)', check for null, and pass the timestamp to 'new Date(ms)'. Where the next statement checks 'isNaN(d.getTime())' or 'Number.isNaN(d.getTime())', 'fishc lint --fix' rewrites it automatically.`,
+    example: `const d = new Date(input);
+if (isNaN(d.getTime())) return null;
+return d.toISOString();`,
+    fixed: `const dMs = Date.parse(input);
+if (dMs === null) return null;
+const d = new Date(dMs);
+return d.toISOString();`,
   },
   {
     id: "G1",
@@ -245,6 +274,18 @@ const { stdout } = await exec(\`git log -n \${count}\`);`,
 const { stdout } = await execFile("git", ["log", "-n", \`\${count}\`]);`,
   },
   {
+    id: "G15",
+    kind: "guided",
+    title: "whole-number division whose result is used as a decimal",
+    text: `In TypeScript every '/' is floating-point division, whereas in Fish '/' between integers drops the fractional part. When the quotient is then scaled (for example '* 100'), formatted with 'toFixed', 'toPrecision' or 'toExponential', converted with 'as number' or 'as f64', or passed to 'Math.round', 'Math.ceil' or 'Math.floor', convert to 'f64' before dividing.`,
+    example: `function pct(done: number, total: number): string {
+  return ((done / total) * 100).toFixed(1);
+}`,
+    fixed: `function pct(done: i64, total: i64): string {
+  return (((done as f64) / (total as f64)) * 100).toFixed(1);
+}`,
+  },
+  {
     id: "R1",
     kind: "reject",
     title: "eval and new Function",
@@ -334,6 +375,28 @@ show(names);`,
 const orders = await loadOrders(id);`,
     fixed: `const [user, orders] = await Promise.all([loadUser(id), loadOrders(id)]);`,
   },
+  {
+    id: "C2",
+    kind: "guided",
+    title: "a promise kept and awaited only after other async work",
+    text: `In JavaScript, storing a call's promise starts it right away, so creating another promise or awaiting other work before awaiting it runs them at once. Fish futures are lazy and do not start until awaited, so the same code runs one after the other. Wrap them in 'Promise.all([...])' or start the call eagerly with 'spawn(...)'.`,
+    example: `const a = load(1);
+const b = load(2);
+return [await a, await b];`,
+    fixed: `return await Promise.all([load(1), load(2)]);`,
+  },
+  {
+    id: "N1",
+    kind: "note",
+    title: "=== or !== between objects, arrays or instances",
+    text: `In TypeScript, '===' and '!==' between objects, arrays or instances ask whether two names hold the same object. In Fish they compare contents by value instead. This note changes nothing; when code needs reference identity, wrap the value in 'Rc<T>' and check 'Rc.ptrEq(a, b)'.`,
+    example: `function same(a: Node, b: Node): boolean {
+  return a === b;
+}`,
+    fixed: `function same(a: Ref<Rc<Node>>, b: Ref<Rc<Node>>): boolean {
+  return Rc.ptrEq(a, b);
+}`,
+  },
 ];
 
 // What `fishc lint --list` prints: each rule's id, kind and title, one to a line.
@@ -356,6 +419,8 @@ export function explainRule(id: string): string | undefined {
   const after =
     r.kind === "auto"
       ? "and 'fishc lint --fix' makes it"
-      : "and Fish takes, for one";
+      : r.kind === "note"
+        ? "and when identity is what you want, Fish takes"
+        : "and Fish takes, for one";
   return `${r.id} (${r.kind}): ${r.title}\n\n${r.text}\n\nFor example, the lint finds this:\n\n${indent(r.example)}\n\n${after}:\n\n${indent(r.fixed)}`;
 }

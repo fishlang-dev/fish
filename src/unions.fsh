@@ -9,7 +9,7 @@ import {
 import { unsupported } from "./unsupported.fsh";
 import { JS_TYPEOF, literalValue, TYPEOF, typeofTest } from "./narrow.fsh";
 import type { Expr, ObjectProp, Span } from "./parser.fsh";
-import { TypeMap, TypeSet, isNumeric } from "./typing.fsh";
+import { TypeMap, TypeSet, isInteger, isNumeric } from "./typing.fsh";
 import type {
   ClassType,
   ClosureType,
@@ -1198,7 +1198,10 @@ export function argumentLiterals(
 ): boolean {
   const instance = tables.arenas.instanceOf(id);
   if (!instance.concrete) return false;
-  const scope = bodyOf(tables.arenas, instance).scope;
+  const scope: Ref<Map<string, Type> | undefined> = bodyOf(
+    tables.arenas,
+    instance,
+  ).scope;
   if (instance.bindings.size === 0 && (scope === undefined || scope.size === 0))
     return false;
   return (
@@ -1297,7 +1300,9 @@ function memberComparable(typing: Mut<Typing>, x: Type, y: Type): boolean {
   const ux = bx !== by ? typing.unbranded(x) : x;
   const uy = bx !== by ? typing.unbranded(y) : y;
   const base = baseOf(typing, ux);
-  return base === baseOf(typing, uy) && typeof base === "string";
+  const other = baseOf(typing, uy);
+  if (isInteger(base) && isInteger(other)) return true;
+  return base === other && typeof base === "string";
 }
 
 function literalOf(

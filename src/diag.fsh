@@ -116,8 +116,21 @@ export function copyNotes(notes: Ref<Note[]>): Note[] {
 // One source-range replacement in program offset space, resolved to a file via `sourceOf`.
 export type TextEdit = { start: usize; end: usize; text: string };
 // Fixes are ordered by preference: shared borrows first, mutable borrows/let next, clones last.
-export type FixKind = "borrow" | "mut" | "clone";
-export type Fix = { message: string; edits: TextEdit[]; kind: FixKind };
+export type FixKind = "borrow" | "mut" | "clone" | "match" | "cast" | "rename" | "convert" | "import" | "spawn";
+export type Fix = {
+  message: string;
+  edits: TextEdit[];
+  kind: FixKind;
+  // When true, the fix is offered in the editor but not applied automatically by `fishc fix`.
+  manual?: boolean;
+};
+// Missing members for a class that fails an `implements` check, used by the editor quick fix.
+export type ImplementStub = {
+  trait: string;
+  classStart: usize;
+  classEnd: usize;
+  members: string[];
+};
 
 // A move or a loan the move checker made, for a run that asked its session to log them: the
 // span of what moved or was lent, what happened as a message says it, and for a loan a variable
@@ -249,6 +262,15 @@ function placeIn(made: Ref<Made>, e: Mut<CompileError>): void {
       e.fixes[i]!.edits[j]!.start = from;
       e.fixes[i]!.edits[j]!.end = to;
     }
+  if (e.implementStub !== undefined) {
+    const [from, to] = spanIn(
+      made,
+      e.implementStub!.classStart,
+      e.implementStub!.classEnd,
+    );
+    e.implementStub!.classStart = from;
+    e.implementStub!.classEnd = to;
+  }
   borrowsIn(made, e.borrows);
 }
 
@@ -295,6 +317,8 @@ export class CompileError extends Error {
   // For an error reported only because another failed first, that error, also its last note. A
   // group shows such errors only when `--all-errors` asks.
   causedBy: Note | undefined = undefined;
+  // Missing members for an unsatisfied `implements` clause, when any can be generated.
+  implementStub: ImplementStub | undefined = undefined;
 
   constructor(
     code: string,
@@ -333,6 +357,8 @@ export class CompileError extends Error {
     out.found = this.found;
     out.foundArgs = [...this.foundArgs];
     if (this.causedBy !== undefined) out.causedBy = copyNote(this.causedBy!);
+    if (this.implementStub !== undefined)
+      out.implementStub = copyImplementStub(this.implementStub!);
     return out;
   }
 }
@@ -405,9 +431,22 @@ export function copyFixes(fixes: Ref<Fix[]>): Fix[] {
     let edits: TextEdit[] = [];
     for (const e of f.edits)
       edits.push({ start: e.start, end: e.end, text: e.text });
-    out.push({ message: f.message, edits, kind: f.kind });
+    out.push(
+      f.manual === true
+        ? { message: f.message, edits, kind: f.kind, manual: true }
+        : { message: f.message, edits, kind: f.kind },
+    );
   }
   return out;
+}
+
+export function copyImplementStub(stub: Ref<ImplementStub>): ImplementStub {
+  return {
+    trait: stub.trait,
+    classStart: stub.classStart,
+    classEnd: stub.classEnd,
+    members: [...stub.members],
+  };
 }
 
 export function withFixes(e: CompileError, fixes: Fix[]): CompileError {
@@ -432,6 +471,8 @@ export class CompileErrors extends CompileError {
     this.args = [...errors[0]!.args];
     this.found = errors[0]!.found;
     this.foundArgs = [...errors[0]!.foundArgs];
+    if (errors[0]!.implementStub !== undefined)
+      this.implementStub = copyImplementStub(errors[0]!.implementStub!);
     this.errors = errors;
   }
 }
@@ -449,6 +490,8 @@ export function compileErrors(errors: CompileError[]): CompileError {
   out.args = [...errors[0]!.args];
   out.found = errors[0]!.found;
   out.foundArgs = [...errors[0]!.foundArgs];
+  if (errors[0]!.implementStub !== undefined)
+    out.implementStub = copyImplementStub(errors[0]!.implementStub!);
   out.errors = errors;
   return out;
 }
@@ -484,6 +527,15 @@ function rename(e: Mut<CompileError>, names: Ref<Names>): void {
     );
     if (e.notes[i]!.args !== undefined)
       e.notes[i]!.args = e.notes[i]!.args!.map((a) => spelledOut(a, names));
+  }
+  if (e.implementStub !== undefined) {
+    e.implementStub!.trait = written(
+      spelledOut(e.implementStub!.trait, names),
+      names,
+    );
+    e.implementStub!.members = e.implementStub!.members.map((m) =>
+      written(spelledOut(m, names), names),
+    );
   }
 }
 

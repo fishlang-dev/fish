@@ -174,6 +174,11 @@ export function declareClass(
     r.json = json;
     tables.typing.setRec(type, r);
   }
+  if (node.derives !== undefined && node.derives.includes("JsonStrict")) {
+    let r = tables.typing.rec(type);
+    r.strict = true;
+    tables.typing.setRec(type, r);
+  }
   if (node.derives !== undefined && node.derives.includes("Copy")) {
     let r = tables.typing.rec(type);
     r.copy = true;
@@ -191,6 +196,13 @@ export function declareClass(
   ) {
     let r = tables.typing.rec(type);
     r.raw = true;
+    tables.typing.setRec(type, r);
+  }
+  // std's Date, which JSON writes as ISO 8601 text and reads back from one; a program's own
+  // class of the name isn't it.
+  if (node.start >= STD_BASE && node.name === "Date") {
+    let r = tables.typing.rec(type);
+    r.date = true;
     tables.typing.setRec(type, r);
   }
   // A generic class's statics can't use its type parameters, so every instance shares one set.
@@ -980,7 +992,7 @@ function abstractField(
       m.end,
     );
   const type: Ref<TypeNode> = m.type;
-  const kept = m.modifiers.filter(
+  const kept: Modifier[] = m.modifiers.filter(
     (x) => x !== "abstract" && x !== "readonly" && x !== "accessor",
   );
   const access = modifiers(kept, { start: m.start, end: m.end }, name);
@@ -3328,6 +3340,7 @@ export function freshNodes(
     tables.routes.deleteId(id);
     tables.served.delete(id);
     tables.links.delete(id);
+    tables.routerAuth.delete(id);
   }
   return made.tree;
 }
@@ -3984,6 +3997,7 @@ function jsonMarks(derives: Ref<string[]>): JsonAttributes[] {
     if (at === out.length) out.push({ field });
     if (attribute === "rename") out[at]!.key = argument;
     else if (attribute === "skip") out[at]!.skip = true;
+    else if (attribute === "computed") out[at]!.computed = argument;
     else out[at]!.fallback = argument;
   }
   return out;

@@ -119,10 +119,43 @@ function main() {
   console.log(Math.abs(n));
 }
 // case: math_intarg
-// error: 'Math.sqrt' takes a 'number', an f64, not 'i64'; convert it with 'as', as in 'n as f64'
+// expect: 2
 function main() {
   const n = 4;
   console.log(Math.sqrt(n));
+}
+// case: math_f32_arg
+// error: 'Math.sqrt' takes a 'number', an f64, not 'f32'; convert it with 'as', as in 'n as f64'
+function main() {
+  const f: f32 = 4.0;
+  console.log(Math.sqrt(f));
+}
+// case: math_whole_rounding
+// expect: 30 -3 42 200 9
+function main() {
+  const xs = [10, 20, 30, 40, 50];
+  const a: i64 = -7;
+  const b: i32 = 42;
+  const c: u8 = 200;
+  const d: usize = 9;
+  const r1: i64 = Math.floor(a / 2);
+  const r2: i32 = Math.trunc(b);
+  const r3: u8 = Math.round(c);
+  const r4: usize = Math.ceil(d);
+  console.log(xs[Math.floor(xs.length / 2)], r1, r2, r3, r4);
+}
+// case: math_ceil_int_div
+// error: 'Math.ceil' over integer division is already whole, because 'i64' division has already dropped the decimals; convert before dividing, as in 'Math.ceil((a as f64) / (b as f64))'
+function main() {
+  const a = 7;
+  const b = 2;
+  console.log(Math.ceil(a / b));
+}
+// case: math_round_int_div
+// error: 'Math.round' over integer division is already whole, because 'usize' division has already dropped the decimals; convert before dividing, as in 'Math.round((a as f64) / (b as f64))'
+function main() {
+  const xs = [1, 2, 3];
+  console.log(Math.round(xs.length / 2));
 }
 // case: math_mixed
 // error: 'Math.max' takes numbers of one type, but got 'i64' and 'number'; convert one with 'as'
@@ -237,7 +270,7 @@ function main() {
   console.log(Math.imul(1));
 }
 // case: math_fround_int
-// error: 'Math.fround' takes a 'number', an f64, not 'i64'; convert it with 'as', as in 'n as f64'
+// expect: 4
 function main() {
   const n = 4;
   console.log(Math.fround(n));

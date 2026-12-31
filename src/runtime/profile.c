@@ -388,7 +388,7 @@ static void fsh_heap_write(void) {
   double total;
   int64_t stacks;
   fsh_heap_encode(&out, &total, &stacks);
-  FILE *f = fopen(path, "wb");
+  FILE *f = fsh_fopen_cloexec(path, "wb");
   if (!f || fwrite(out.data, 1, out.length, f) != out.length) fprintf(stderr, "fish heap profile: can't write '%s' (%s)\n", path, strerror(errno));
   else fprintf(stderr, "fish heap profile: %lld stacks, %.0f bytes live, written to %s\n", (long long)stacks, total, path);
   if (f) fclose(f);
@@ -423,9 +423,7 @@ static void *fsh_heap_waiter(void *unused) {
 }
 
 __attribute__((constructor)) static void fsh_heap_start(void) {
-  if (pipe(fsh_heap_pipe) != 0) return;
-  fcntl(fsh_heap_pipe[0], F_SETFD, FD_CLOEXEC);
-  fcntl(fsh_heap_pipe[1], F_SETFD, FD_CLOEXEC);
+  if (fsh_pipe_cloexec(fsh_heap_pipe) != 0) return;
   pthread_t waiter;
   if (pthread_create(&waiter, NULL, fsh_heap_waiter, NULL) != 0) return;
   pthread_detach(waiter);

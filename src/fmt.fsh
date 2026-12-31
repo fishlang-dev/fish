@@ -23,6 +23,7 @@ import {
 } from "std:fs";
 import { basename, dirname, join, relative, resolve, sep } from "std:path";
 import { CompileError, formatError } from "./diag.fsh";
+import { isDoc } from "./docs.fsh";
 import { type Ids } from "./ids.fsh";
 import { type Comment } from "./lexer.fsh";
 import { MANIFEST } from "./manifest.fsh";
@@ -35,6 +36,7 @@ import {
 } from "./parser.fsh";
 import { assertSameProgram, format, programShape } from "./printer.fsh";
 import { covers } from "./reads.fsh";
+import { unifiedDiff as formatUnifiedDiff } from "./std/modules/diff.fsh";
 
 const SKIPPED = new Set(["target", "node_modules"]);
 
@@ -77,6 +79,21 @@ export function fishFiles(
   top = true,
   skip: Excluded = { dir: "", globs: [] },
 ): string[] {
+  return collectFiles(dir, problems, top, skip, false);
+}
+
+function isMarkdownPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  return lower.endsWith(".md") || lower.endsWith(".markdown");
+}
+
+function collectFiles(
+  dir: string,
+  problems: Mut<string[]>,
+  top: boolean,
+  skip: Excluded,
+  markdown: boolean,
+): string[] {
   let entries: Dirent[] = [];
   try {
     if (
@@ -101,9 +118,19 @@ export function fishFiles(
       !SKIPPED.has(entry.name) &&
       !entry.name.startsWith(".")
     ) {
-      for (const f of fishFiles(path, problems, false, skip.clone()))
+      for (const f of collectFiles(
+        path,
+        problems,
+        false,
+        skip.clone(),
+        markdown,
+      ))
         found.push(f);
-    } else if (entry.isFile() && entry.name.endsWith(".fsh")) found.push(path);
+    } else if (
+      entry.isFile() &&
+      (entry.name.endsWith(".fsh") || (markdown && isMarkdownPath(entry.name)))
+    )
+      found.push(path);
   }
   return found;
 }
@@ -133,7 +160,7 @@ export function formatPaths(
     else if (
       statSync(path, { throwIfNoEntry: false })?.isDirectory() === true
     ) {
-      for (const f of fishFiles(path, problems, true, skip.clone()))
+      for (const f of collectFiles(path, problems, true, skip.clone(), true))
         files.push(f);
     } else files.push(path);
     code = reported(problems, code);
@@ -221,121 +248,6 @@ export function printed(text: string): boolean {
   return true;
 }
 
-// The lines of `text`, each with its "\n" but a last line that has none, so a newline missing at
-// the end differs from one that is there.
-function linesOf(text: string): string[] {
-  let out: string[] = [];
-  let at: usize = 0;
-  while (at < text.length) {
-    const end = text.indexOf("\n", at as i64);
-    const next = end < 0 ? text.length : (end as usize) + 1;
-    out.push(text.slice(at as i64, next as i64));
-    at = next;
-  }
-  return out;
-}
-
-type Edit = { kind: string; text: string };
-
-// The shortest edit from `a` to `b`, line by line, by Myers' algorithm: kind " " keeps a line,
-// "-" removes one and "+" adds one.
-// Each round's frontier is kept to walk the path back, so memory grows with the square of the
-// changed lines; past `ROUNDS` rounds the lines between the common start and end are replaced
-// whole instead, a longer diff but as good a patch.
-// ponytail: Myers' linear-space variant if minimal diffs of thousands of changed lines matter.
-function edits(a: Ref<string[]>, b: Ref<string[]>): Edit[] {
-  const n = a.length as i64;
-  const m = b.length as i64;
-  const off = n + m + 1;
-  let v: i64[] = [];
-  for (let i: i64 = 0; i < 2 * off + 1; i++) v.push(0);
-  let trace: i64[][] = [];
-  let done = false;
-  for (let d: i64 = 0; d <= n + m && !done; d++) {
-    if (d > ROUNDS) return replaced(a, b);
-    trace.push(v.slice(off - d, off + d + 1));
-    for (let k = -d; k <= d; k += 2) {
-      const down =
-        k === -d ||
-        (k !== d && v[(off + k - 1) as usize]! < v[(off + k + 1) as usize]!);
-      let x = down
-        ? v[(off + k + 1) as usize]!
-        : v[(off + k - 1) as usize]! + 1;
-      let y = x - k;
-      while (x < n && y < m && a[x as usize]! === b[y as usize]!) {
-        x++;
-        y++;
-      }
-      v[(off + k) as usize] = x;
-      if (x >= n && y >= m) {
-        done = true;
-        break;
-      }
-    }
-  }
-  let out: Edit[] = [];
-  let x = n;
-  let y = m;
-  for (let d = (trace.length as i64) - 1; d > 0; d--) {
-    const before = trace.pop()!;
-    const k = x - y;
-    const from =
-      k === -d ||
-      (k !== d && before[(k - 1 + d) as usize]! < before[(k + 1 + d) as usize]!)
-        ? k + 1
-        : k - 1;
-    const fromX = before[(from + d) as usize]!;
-    while (x > fromX && x - k > fromX - from) {
-      x--;
-      y--;
-      out.push({ kind: " ", text: a[x as usize]! });
-    }
-    if (x === fromX) {
-      y--;
-      out.push({ kind: "+", text: b[y as usize]! });
-    } else {
-      x--;
-      out.push({ kind: "-", text: a[x as usize]! });
-    }
-  }
-  while (x > 0) {
-    x--;
-    out.push({ kind: " ", text: a[x as usize]! });
-  }
-  out.reverse();
-  return out;
-}
-
-const ROUNDS: i64 = 2000;
-
-// The lines `a` and `b` share at their start and end kept, and those between removed and added.
-function replaced(a: Ref<string[]>, b: Ref<string[]>): Edit[] {
-  let head: usize = 0;
-  while (head < a.length && head < b.length && a[head]! === b[head]!) head++;
-  let tail: usize = 0;
-  while (
-    tail < a.length - head &&
-    tail < b.length - head &&
-    a[a.length - 1 - tail]! === b[b.length - 1 - tail]!
-  )
-    tail++;
-  let out: Edit[] = [];
-  for (let i: usize = 0; i < head; i++) out.push({ kind: " ", text: a[i]! });
-  for (let i = head; i < a.length - tail; i++)
-    out.push({ kind: "-", text: a[i]! });
-  for (let i = head; i < b.length - tail; i++)
-    out.push({ kind: "+", text: b[i]! });
-  for (let i = a.length - tail; i < a.length; i++)
-    out.push({ kind: " ", text: a[i]! });
-  return out;
-}
-
-// A hunk header's range of `count` lines from line `first`; an empty range names the line before.
-function range(first: usize, count: usize): string {
-  const start = count === 0 ? first - 1 : first;
-  return count === 1 ? `${start}` : `${start},${count}`;
-}
-
 // The changes from `before` to `after` as a unified diff of `name`, or of its move to `to`, with
 // three lines of context, its names prefixed as git prefixes them so `git apply` and `patch -p1`
 // take it; empty when nothing changed.
@@ -345,49 +257,10 @@ export function unifiedDiff(
   name: string,
   to: string = name,
 ): string {
-  const all = edits(linesOf(before), linesOf(after));
-  // Each edit's line in `before` and in `after`, counted from 1.
-  let atA: usize[] = [];
-  let atB: usize[] = [];
-  let lineA: usize = 1;
-  let lineB: usize = 1;
-  for (const e of all) {
-    atA.push(lineA);
-    atB.push(lineB);
-    if (e.kind !== "+") lineA++;
-    if (e.kind !== "-") lineB++;
-  }
-  let out = "";
-  let i: usize = 0;
-  while (i < all.length) {
-    if (all[i]!.kind === " ") {
-      i++;
-      continue;
-    }
-    // A hunk runs on while the next change is within six unchanged lines, so contexts would meet.
-    const start = i > 3 ? i - 3 : 0;
-    let last = i;
-    let j = i;
-    while (j < all.length && j - last <= 7) {
-      if (all[j]!.kind !== " ") last = j;
-      j++;
-    }
-    const end = last + 4 < all.length ? last + 4 : all.length;
-    let countA: usize = 0;
-    let countB: usize = 0;
-    let body = "";
-    for (let h = start; h < end; h++) {
-      const e = all[h]!.clone();
-      if (e.kind !== "+") countA++;
-      if (e.kind !== "-") countB++;
-      body += e.kind + e.text;
-      if (!e.text.endsWith("\n")) body += "\n\\ No newline at end of file\n";
-    }
-    if (out === "") out = `--- a/${name}\n+++ b/${to}\n`;
-    out += `@@ -${range(atA[start]!, countA)} +${range(atB[start]!, countB)} @@\n${body}`;
-    i = end;
-  }
-  return out;
+  return formatUnifiedDiff(before, after, {
+    fromLabel: `a/${name}`,
+    toLabel: `b/${to}`,
+  });
 }
 
 // The text of `bytes`, refused rather than read with replacement characters, which would then be
@@ -409,7 +282,7 @@ function decoded(
 
 // `text` formatted at `width` columns, with its imports sorted when `sort` says so, which formats it
 // again because a sorted import list can need a different layout. Given `lines`, only the
-// statements they touch are formatted.
+// statements they touch are formatted. Markdown files format their runnable fenced Fish blocks.
 function formatted(
   text: string,
   name: string,
@@ -419,13 +292,14 @@ function formatted(
   lines?: [i64, i64],
 ): string | undefined {
   try {
+    if (isMarkdownPath(name)) return formatMarkdown(text, width, sort, lines);
     // A range is formatted alone: sorting would move imports outside it.
     if (lines !== undefined)
       return formatRange(text, lines[0], lines[1], width);
     const out = format(text, width);
-    if (!sort) return out;
-    const sorted = sortedImports(out);
-    return sorted === out ? out : format(sorted, width);
+    const sorted = sort ? sortedImports(out) : out;
+    const laid = sorted === out ? out : format(sorted, width);
+    return formatDocComments(laid, width, sort);
   } catch (e) {
     if (e instanceof CompileError) problems.push(formatError(e, name, text));
     else
@@ -434,6 +308,322 @@ function formatted(
       );
     return undefined;
   }
+}
+
+type LineSlice = { text: string; eol: string };
+type OpenFence = { indent: string; ch: string; len: usize; info: string };
+type DocLineParts = {
+  star: string;
+  content: string;
+  isCloseOnly: boolean;
+};
+
+const SKIP_FENCE_TAGS = new Set([
+  "no_run",
+  "norun",
+  "ignore",
+  "compile_fail",
+  "no_fmt",
+  "nofmt",
+]);
+
+function splitLines(src: string): LineSlice[] {
+  let out: LineSlice[] = [];
+  let start: i64 = 0;
+  const n = src.length as i64;
+  for (let i: i64 = 0; i < n; i++) {
+    if (src.charAt(i) === "\n") {
+      if (i > start && src.charAt(i - 1) === "\r") {
+        out.push({ text: src.slice(start, i - 1), eol: "\r\n" });
+      } else {
+        out.push({ text: src.slice(start, i), eol: "\n" });
+      }
+      start = i + 1;
+    }
+  }
+  if (start < n) {
+    out.push({ text: src.slice(start), eol: "" });
+  }
+  return out;
+}
+
+function parseOpenFence(line: string): OpenFence | undefined {
+  const m = /^([ \t]*)(`{3,}|~{3,})(.*)$/.exec(line);
+  if (m === null) return undefined;
+  const indent = m[1]!;
+  const marks = m[2]!;
+  const info = m[3]!.trim();
+  const ch = marks.charAt(0);
+  if (ch === "`" && info.includes("`")) return undefined;
+  return { indent, ch, len: marks.length as usize, info };
+}
+
+function isCloseFence(line: string, ch: string, len: usize): boolean {
+  const trimmed = line.trim();
+  if (trimmed.length < len) return false;
+  for (let i: usize = 0; i < trimmed.length; i++) {
+    if (trimmed.charAt(i as i64) !== ch) return false;
+  }
+  return true;
+}
+
+function isFormattableFishFence(info: string): boolean {
+  if (info === "") return false;
+  const tokens = info.toLowerCase().split(/[\s,]+/);
+  const lang = tokens[0]!;
+  if (lang !== "fish" && lang !== "fsh") return false;
+  for (let i: usize = 1; i < tokens.length; i++) {
+    if (SKIP_FENCE_TAGS.has(tokens[i]!)) return false;
+  }
+  return true;
+}
+
+function stripIndent(line: string, indent: string): string {
+  if (indent === "") return line;
+  if (line.startsWith(indent)) return line.slice(indent.length as i64);
+  if (line.trim() === "") return "";
+  return line;
+}
+
+function formatFishSnippet(
+  code: string,
+  width: i64,
+  sort: boolean,
+): string | undefined {
+  if (code.trim() === "") return undefined;
+  try {
+    const out = format(code, width);
+    if (!sort) return out;
+    const sorted = sortedImports(out);
+    return sorted === out ? out : format(sorted, width);
+  } catch (_e) {
+    return undefined;
+  }
+}
+
+// Formats runnable fenced Fish examples (`fish` or `fsh`) in Markdown `src`, leaving surrounding
+// prose, non-Fish blocks, skipped blocks (`no_run`, `ignore`, `compile_fail`, `no_fmt`), and
+// unparseable snippets byte-for-byte untouched.
+export function formatMarkdown(
+  src: string,
+  width: i64 = 80,
+  sort = false,
+  lines?: [i64, i64],
+): string {
+  const rawLines = splitLines(src);
+  let out: string[] = [];
+  let i: usize = 0;
+  while (i < rawLines.length) {
+    const open = parseOpenFence(rawLines[i]!.text);
+    if (open === undefined) {
+      out.push(rawLines[i]!.text + rawLines[i]!.eol);
+      i++;
+      continue;
+    }
+    let closeIdx: i64 = -1;
+    for (let j: usize = i + 1; j < rawLines.length; j++) {
+      if (isCloseFence(rawLines[j]!.text, open!.ch, open!.len)) {
+        closeIdx = j as i64;
+        break;
+      }
+    }
+    if (closeIdx < 0) {
+      for (let k: usize = i; k < rawLines.length; k++) {
+        out.push(rawLines[k]!.text + rawLines[k]!.eol);
+      }
+      break;
+    }
+    const inRange =
+      lines === undefined ||
+      (closeIdx + 1 >= lines[0] && ((i + 1) as i64) <= lines[1]);
+    const shouldFormat =
+      inRange &&
+      isFormattableFishFence(open!.info) &&
+      (closeIdx as usize) > i + 1;
+    if (!shouldFormat) {
+      for (let k: usize = i; k <= (closeIdx as usize); k++) {
+        out.push(rawLines[k]!.text + rawLines[k]!.eol);
+      }
+      i = (closeIdx + 1) as usize;
+      continue;
+    }
+    let body: string[] = [];
+    for (let k: usize = i + 1; k < (closeIdx as usize); k++) {
+      body.push(stripIndent(rawLines[k]!.text, open!.indent));
+    }
+    const formattedCode = formatFishSnippet(
+      body.join("\n") + "\n",
+      width,
+      sort,
+    );
+    if (formattedCode === undefined) {
+      for (let k: usize = i; k <= (closeIdx as usize); k++) {
+        out.push(rawLines[k]!.text + rawLines[k]!.eol);
+      }
+    } else {
+      out.push(rawLines[i]!.text + rawLines[i]!.eol);
+      const eol = rawLines[i]!.eol === "\r\n" ? "\r\n" : "\n";
+      const trimmed = formattedCode!.endsWith("\n")
+        ? formattedCode!.slice(0, (formattedCode!.length as i64) - 1)
+        : formattedCode!;
+      for (const l of trimmed.split("\n")) {
+        out.push((l === "" ? "" : open!.indent + l) + eol);
+      }
+      out.push(
+        rawLines[closeIdx as usize]!.text + rawLines[closeIdx as usize]!.eol,
+      );
+    }
+    i = (closeIdx + 1) as usize;
+  }
+  return out.join("");
+}
+
+function docLineParts(
+  line: string,
+  isFirst: boolean,
+  isLast: boolean,
+): DocLineParts {
+  if (isFirst) {
+    const m = /^\/\*\*[ \t]?/.exec(line);
+    const prefixLen: usize = m === null ? 0 : (m[0]!.length as usize);
+    let content = line.slice(prefixLen as i64);
+    if (isLast) content = content.replace(/\*\/[ \t]*$/, "");
+    return { star: "", content, isCloseOnly: false };
+  }
+  if (isLast && /^[ \t]*\*\/[ \t]*$/.test(line)) {
+    return { star: "", content: "", isCloseOnly: true };
+  }
+  const m = /^([ \t]*\*)([ \t]?)/.exec(line);
+  if (m !== null) {
+    const star = m[1]!;
+    const prefixLen = m[0]!.length as usize;
+    let content = line.slice(prefixLen as i64);
+    if (isLast) content = content.replace(/\*\/[ \t]*$/, "");
+    return { star, content, isCloseOnly: false };
+  }
+  let content = line;
+  if (isLast) content = content.replace(/\*\/[ \t]*$/, "");
+  return { star: "", content, isCloseOnly: false };
+}
+
+function formatOneDocComment(
+  commentText: string,
+  width: i64,
+  sort: boolean,
+): string {
+  if (!commentText.includes("\n")) return commentText;
+  const rawLines = splitLines(commentText);
+  let out: string[] = [];
+  let i: usize = 0;
+  while (i < rawLines.length) {
+    const parts = docLineParts(
+      rawLines[i]!.text,
+      i === 0,
+      i === rawLines.length - 1,
+    );
+    if (parts.isCloseOnly) {
+      out.push(rawLines[i]!.text + rawLines[i]!.eol);
+      i++;
+      continue;
+    }
+    const open = parseOpenFence(parts.content);
+    if (open === undefined) {
+      out.push(rawLines[i]!.text + rawLines[i]!.eol);
+      i++;
+      continue;
+    }
+    let closeIdx: i64 = -1;
+    for (let j: usize = i + 1; j < rawLines.length; j++) {
+      const p = docLineParts(
+        rawLines[j]!.text,
+        false,
+        j === rawLines.length - 1,
+      );
+      if (p.isCloseOnly) continue;
+      if (isCloseFence(p.content, open!.ch, open!.len)) {
+        closeIdx = j as i64;
+        break;
+      }
+    }
+    if (closeIdx < 0) {
+      for (let k: usize = i; k < rawLines.length; k++) {
+        out.push(rawLines[k]!.text + rawLines[k]!.eol);
+      }
+      break;
+    }
+    const shouldFormat =
+      isFormattableFishFence(open!.info) && (closeIdx as usize) > i + 1;
+    if (!shouldFormat) {
+      for (let k: usize = i; k <= (closeIdx as usize); k++) {
+        out.push(rawLines[k]!.text + rawLines[k]!.eol);
+      }
+      i = (closeIdx + 1) as usize;
+      continue;
+    }
+    let body: string[] = [];
+    let star = parts.star;
+    for (let k: usize = i + 1; k < (closeIdx as usize); k++) {
+      const p = docLineParts(rawLines[k]!.text, false, false);
+      if (star === "" && p.star !== "") star = p.star;
+      body.push(stripIndent(p.content, open!.indent));
+    }
+    const formattedCode = formatFishSnippet(
+      body.join("\n") + "\n",
+      width,
+      sort,
+    );
+    if (formattedCode === undefined || formattedCode!.includes("*/")) {
+      for (let k: usize = i; k <= (closeIdx as usize); k++) {
+        out.push(rawLines[k]!.text + rawLines[k]!.eol);
+      }
+    } else {
+      out.push(rawLines[i]!.text + rawLines[i]!.eol);
+      const eol = rawLines[i]!.eol === "\r\n" ? "\r\n" : "\n";
+      const trimmed = formattedCode!.endsWith("\n")
+        ? formattedCode!.slice(0, (formattedCode!.length as i64) - 1)
+        : formattedCode!;
+      for (const l of trimmed.split("\n")) {
+        if (l === "") {
+          out.push(star + eol);
+        } else {
+          const lead = star === "" ? open!.indent : star + " " + open!.indent;
+          out.push(lead + l + eol);
+        }
+      }
+      out.push(
+        rawLines[closeIdx as usize]!.text + rawLines[closeIdx as usize]!.eol,
+      );
+    }
+    i = (closeIdx + 1) as usize;
+  }
+  return out.join("");
+}
+
+// Formats runnable fenced Fish examples inside `/** ... */` doc comments in Fish source `src`,
+// preserving each line's leading `*` prefix and leaving prose, non-Fish blocks, skipped blocks,
+// and unparseable snippets untouched.
+/** @throws {CompileError} */
+export function formatDocComments(
+  src: string,
+  width: i64 = 80,
+  sort = false,
+): string {
+  let ids: Ids = { last: 0 };
+  const parsed = parseWithComments(src, ids);
+  let out = "";
+  let at: usize = 0;
+  let changed = false;
+  for (const c of parsed.comments) {
+    if (!isDoc(c)) continue;
+    const next = formatOneDocComment(c.text, width, sort);
+    if (next !== c.text) {
+      out += src.slice(at as i64, c.start as i64) + next;
+      at = c.end;
+      changed = true;
+    }
+  }
+  if (!changed) return src;
+  return out + src.slice(at as i64);
 }
 
 // A statement met walking a program, with the lists of statements below it. Statements are

@@ -216,12 +216,14 @@ function main() {
       const d = res.diagnostics.find((x) => x.code === "W0025");
       assert(d !== undefined, "expected W0025 diagnostic from LSP diagnose");
       assert(
-        d!.data !== undefined,
+        d!.data !== undefined &&
+          d!.data!.length > 0 &&
+          d!.data![0]!.edits.length > 0,
         "expected quick fix data attached to W0025 diagnostic",
       );
       assert(
-        d!.data!.edit.newText === ": Ref<i64[]>",
-        `expected ': Ref<i64[]>' edit, got '${d!.data!.edit.newText}'`,
+        d!.data![0]!.edits[0]!.newText === ": Ref<i64[]>",
+        `expected ': Ref<i64[]>' edit, got '${d!.data![0]!.edits[0]!.newText}'`,
       );
     } catch (e) {
       assert(false, `diagnose threw: ${(e as { message: string }).message}`);
@@ -278,9 +280,11 @@ function main() {
         `expected 3 W0025 diagnostics, got ${ds.length}`,
       );
       for (const d of ds) {
+        const title =
+          d.data !== undefined && d.data!.length > 0 ? d.data![0]!.title : "";
         assert(
           d.data === undefined,
-          `expected no Ref<T> quick fix for moved/captured binding at line ${d.range.start.line + 1}, got '${d.data?.title ?? ""}'`,
+          `expected no Ref<T> quick fix for moved/captured binding at line ${d.range.start.line + 1}, got '${title}'`,
         );
       }
     } catch (e) {

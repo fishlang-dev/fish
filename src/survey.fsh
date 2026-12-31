@@ -1,5 +1,5 @@
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "std:fs";
-import { isAbsolute, join, relative, sep } from "std:path";
+import { readFileSync, realpathSync } from "std:fs";
+import { isAbsolute, join, relative } from "std:path";
 import { fileURLToPath } from "std:url";
 import { CompileError, lineStarts, locateIn } from "./diag.fsh";
 import { boundImport } from "./dynimports.fsh";
@@ -48,9 +48,17 @@ import {
   STD_MODULES,
   stdModule,
 } from "./std.fsh";
-import { covers } from "./reads.fsh";
+import { sources } from "./sources.fsh";
+import {
+  compileShare,
+  TRIAL_SAMPLE_LIMIT,
+  type CompileShare,
+} from "./trial.fsh";
 import { knownText } from "./regex.fsh";
 import { IMPORT_META_MEMBERS } from "./unsupported.fsh";
+
+export { sources } from "./sources.fsh";
+export type { CompileShare } from "./trial.fsh";
 
 // `fishc survey`: how hard an existing TypeScript project is to port, read from its syntax alone.
 // The grade counts the work a person does, the migration lint's rejected constructs and guided
@@ -111,6 +119,9 @@ export type Report = {
   apart: Apart[];
   // The `.fsh` files already beside the TypeScript, when a port has begun.
   ported?: RoleCount;
+  // Trial compile share from checking each function, class, route handler and top-level
+  // statement with Fish's checker (sampled on large projects).
+  compile?: CompileShare;
 };
 // `files` counts the files where the module still waits, `used` every file using it: by import,
 // `require`, or the `Buffer` and `process` globals; `functions` what those files use of it, the
@@ -347,6 +358,11 @@ const RULES: Rule[] = withLintRules([
       "console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert, trace, table and dir",
   },
   {
+    id: "zod",
+    action: "unsupported",
+    title: "zod constructors and methods std:zod doesn't have yet",
+  },
+  {
     id: "json",
     action: "unsupported",
     title: "JSON.stringify replacer functions",
@@ -391,6 +407,70 @@ const CONSOLE_METHODS = new Set([
   "dir",
 ]);
 
+// The zod constructors and schema methods std:zod and src/zod.fsh support.
+const ZOD_CONSTRUCTORS = new Set([
+  "string",
+  "number",
+  "boolean",
+  "bigint",
+  "null",
+  "literal",
+  "enum",
+  "array",
+  "object",
+  "union",
+  "tuple",
+  "record",
+]);
+
+const ZOD_METHODS = new Set([
+  "optional",
+  "nullable",
+  "nullish",
+  "array",
+  "int",
+  "min",
+  "max",
+  "gte",
+  "lte",
+  "length",
+  "nonempty",
+  "nonnegative",
+  "gt",
+  "lt",
+  "positive",
+  "negative",
+  "parse",
+  "safeParse",
+  "safeParseAsync",
+]);
+
+function zodImportName(
+  s: Ref<Extract<Stmt, { kind: "import" }>>,
+): string | undefined {
+  if (s.namespace !== undefined) return s.namespace;
+  if (s.named !== undefined) {
+    for (const sp of s.named!)
+      if (sp.name === "z") return sp.alias !== undefined ? sp.alias : "z";
+  }
+  return s.default;
+}
+
+function isZodSchema(
+  e: Ref<Expr>,
+  z: string,
+  schemas: Ref<Set<string>>,
+): boolean {
+  if (e.kind === "ident") return schemas.has(e.name);
+  if (e.kind !== "call" || e.callee.kind !== "member") return false;
+  const m = e.callee.name;
+  if (m === "parse" || m === "safeParse" || m === "safeParseAsync")
+    return false;
+  const obj: Ref<Expr> = e.callee.object;
+  if (obj.kind === "ident" && obj.name === z) return true;
+  return isZodSchema(obj, z, schemas);
+}
+
 // A rejected construct has no Fish equivalent and needs a redesign; a guided one, a rewrite.
 function weight(a: Action): usize {
   if (a === "reject") return 10;
@@ -424,55 +504,6 @@ const GRADES: [string, f64][] = [
   ["C", 40],
   ["D", 100],
 ];
-
-// Every TypeScript file under `dir`, skipping dependencies, hidden directories, declarations and
-// symbolic links (which may loop, or count a file twice); an entry that can't be read is skipped.
-// The TypeScript files under `dir`, outside node_modules and dot-directories; with `fish`, its Fish
-// files too, as the compiler's own source is read when a ranking is compared with it. A file or
-// directory the `exclude` globs cover, relative to `root`, is left out.
-export function sources(
-  dir: string,
-  fish: boolean = false,
-  exclude: string[] = [],
-  root: string = dir,
-): string[] {
-  let found: string[] = [];
-  let names: string[] = [];
-  try {
-    names = readdirSync(dir);
-  } catch (_e) {
-    return found;
-  }
-  for (const name of names) {
-    const path = join(dir, name);
-    let directory = false;
-    let file = false;
-    try {
-      const entry = lstatSync(path);
-      directory = entry.isDirectory();
-      file = entry.isFile();
-    } catch (_e) {
-      continue;
-    }
-    if (
-      exclude.length > 0 &&
-      covers(exclude, relative(root, path).split(sep).join("/"))
-    )
-      continue;
-    if (directory) {
-      if (name !== "node_modules" && !name.startsWith("."))
-        for (const p of sources(path, fish, exclude.clone(), root))
-          found.push(p);
-    } else if (
-      file &&
-      /\.(ts|tsx|mts)$/.test(name) &&
-      !/\.d\.(ts|mts)$/.test(name)
-    )
-      found.push(path);
-    else if (fish && file && name.endsWith(".fsh")) found.push(path);
-  }
-  return found;
-}
 
 // One file as surveyed: its non-blank lines, whether it could be read, what it shows, in
 // source order, and the npm packages it imports by value, by name.
@@ -671,6 +702,7 @@ export function featureOf(
   member?: string,
 ): string | undefined {
   if (id === "process" && module !== undefined) return processFeature(module);
+  if (id === "zod" && module !== undefined) return `zod.${module}`;
   if (id !== "nodeBuiltins" || module === undefined) return FEATURES.get(id);
   if (member !== undefined) return memberFeature(module, member);
   const equivalent = BUILTINS.get(module);
@@ -937,13 +969,18 @@ function features(): Map<string, string> {
 
 type Found = { count: usize; examples: Example[] };
 
-export function survey(dir: string, exclude: string[] = []): Report {
-  return surveyWithScans(dir, exclude).report;
+export function survey(
+  dir: string,
+  exclude: string[] = [],
+  withCompile: boolean = false,
+): Report {
+  return surveyWithScans(dir, exclude, withCompile).report;
 }
 
 export function surveyWithScans(
   dir: string,
   exclude: string[] = [],
+  withCompile: boolean = false,
 ): { report: Report; scans: FileScan[] } {
   let scans: FileScan[] = [];
   let counted = noRoles();
@@ -1003,6 +1040,11 @@ export function surveyWithScans(
   result.roles = counted;
   const ported = portedOf(dir, exclude);
   if (ported.files > 0) result.ported = ported;
+  if (withCompile && scans.length > 0) {
+    let targetedPaths: string[] = [];
+    for (const f of scans) targetedPaths.push(join(dir, f.file));
+    result.compile = compileShare(dir, targetedPaths, TRIAL_SAMPLE_LIMIT);
+  }
   for (const a of apart.values()) result.apart.push(a.clone());
   result.apart.sort((a, b) =>
     a.lines !== b.lines
@@ -1587,6 +1629,8 @@ type Scan = {
   bound: Map<string, string>;
   packages: string[];
   imports: string[];
+  zod: string | undefined;
+  zodSchemas: Set<string>;
 };
 
 function note(s: Mut<Scan>, id: string, at: usize) {
@@ -1595,6 +1639,10 @@ function note(s: Mut<Scan>, id: string, at: usize) {
 
 function noteProcess(s: Mut<Scan>, member: string, at: usize) {
   s.hits.push({ id: "process", at, module: member });
+}
+
+function noteZod(s: Mut<Scan>, member: string, at: usize) {
+  s.hits.push({ id: "zod", at, module: member });
 }
 
 // The rules a file's tree shows, each at its offset, in the order the walk meets them.
@@ -1624,6 +1672,8 @@ function scan(
     bound: new Map<string, string>(),
     packages: [],
     imports: [],
+    zod: undefined,
+    zodSchemas: new Set<string>(),
   };
   for (const st of program) {
     if (st.kind === "let" && st.keyword === "let") note(s, "A4", st.start);
@@ -1636,6 +1686,10 @@ function scan(
   }
   for (const st of program) {
     if (st.kind !== "import") continue;
+    if (st.module === "zod" || st.module === "std:zod") {
+      const zName = zodImportName(st);
+      if (zName !== undefined) s.zod = zName;
+    }
     const name = stdModule(st.module);
     const whole = st.namespace !== undefined ? st.namespace : st.default;
     if (name === undefined || whole === undefined) continue;
@@ -2034,12 +2088,17 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
   }
   if (named(callee.object, "console") && !CONSOLE_METHODS.has(name))
     note(s, "console", at);
-  // Fish's stringify takes a list of keys but no replacer function.
-  const replacer =
-    e.args.length > 1 &&
-    (e.args[1]!.kind === "arrow" || e.args[1]!.kind === "function");
-  if (named(callee.object, "JSON") && name === "stringify" && replacer)
-    note(s, "json", at);
+  if (s.zod !== undefined) {
+    const zName = s.zod!;
+    if (callee.object.kind === "ident" && callee.object.name === zName) {
+      if (!ZOD_CONSTRUCTORS.has(name)) noteZod(s, name, at);
+    } else if (
+      isZodSchema(callee.object, zName, s.zodSchemas) &&
+      !ZOD_METHODS.has(name)
+    ) {
+      noteZod(s, name, at);
+    }
+  }
   // Object.entries(process.env) and Object.keys(process.env) read the whole environment.
   if (
     named(callee.object, "Object") &&
@@ -2152,6 +2211,12 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
         if (dynamic !== undefined) s.imported.add(dynamic.id);
         const name = d.target.kind === "ident" ? d.target.name : undefined;
         if (name === undefined) continue;
+        if (
+          s.zod !== undefined &&
+          init !== undefined &&
+          isZodSchema(init, s.zod!, s.zodSchemas)
+        )
+          s.zodSchemas.add(name);
         const type: Ref<TypeNode | undefined> = d.type;
         if (type !== undefined && tupleType(type)) s.tuples.add(name);
         if (st.keyword === "const" && !ambient && changeable(init, type)) {
@@ -2808,6 +2873,16 @@ function functionsText(b: Ref<Builtin>): string {
     .join(", ");
 }
 
+function compileText(c: Ref<CompileShare>): string {
+  const tried = c.compiled + c.refused;
+  let details: string[] = [];
+  if (tried > 0) details.push(`${c.share}%`);
+  if (c.untried > 0) details.push(`${c.untried} untried`);
+  if (c.sampled) details.push(`sampled ${c.files} of ${c.totalFiles} files`);
+  const suffix = details.length > 0 ? ` (${details.join(", ")})` : "";
+  return `${c.compiled} of ${tried} tried compile${suffix}`;
+}
+
 // The report as text: what was read, the grade, the rewrites that cost most, then what Fish
 // still needs before the project can be ported.
 export function formatReport(r: Ref<Report>): string {
@@ -2820,10 +2895,12 @@ export function formatReport(r: Ref<Report>): string {
           ((r.lines * 100) as f64) / ((r.lines + r.unread.lines) as f64),
         );
   const grade = r.grade;
+  const compile: Ref<CompileShare | undefined> = r.compile;
+  const beside = compile !== undefined ? `; ${compileText(compile)}` : "";
   const verdict =
     grade !== null
-      ? `grade ${grade} (score ${r.score} per 1000 lines${share < 100 ? `, from ${share}% of the lines` : ""})`
-      : `no grade: only ${share}% of the lines could be read`;
+      ? `grade ${grade} (score ${r.score} per 1000 lines${share < 100 ? `, from ${share}% of the lines` : ""})${beside}`
+      : `no grade: only ${share}% of the lines could be read${beside}`;
   let lines = [
     `fishc survey: ${plural(r.files, "file")}, ${plural(r.lines, "line")} read`,
     verdict,
@@ -2839,6 +2916,15 @@ export function formatReport(r: Ref<Report>): string {
   if (ported !== undefined) lines.push(`  ported:   ${portedText(r, ported)}`);
   const byRole = rolesText(r);
   if (byRole !== "") lines.push(`  roles:    ${byRole}`);
+  if (compile !== undefined && compile.refusals.length > 0) {
+    lines.push("");
+    lines.push("top compile refusals");
+    for (const ref of compile.refusals) {
+      lines.push(
+        `  ${`${ref.functions}`.padStart(5)}  ${ref.refusal} (${plural(ref.lines, "line")})\n         e.g. ${ref.example.file}:${ref.example.line}: ${ref.example.message}`,
+      );
+    }
+  }
   if (r.apart.length > 0) {
     lines.push("");
     lines.push("not graded, since a port doesn't target them");
@@ -2950,10 +3036,12 @@ export function formatReportMarkdown(r: Ref<Report>): string {
           ((r.lines * 100) as f64) / ((r.lines + r.unread.lines) as f64),
         );
   const grade = r.grade;
+  const compile: Ref<CompileShare | undefined> = r.compile;
+  const beside = compile !== undefined ? `; ${compileText(compile)}` : "";
   const verdict =
     grade !== null
-      ? `**Grade ${grade}** (score ${r.score} per 1000 lines${share < 100 ? `, from ${share}% of the lines` : ""})`
-      : `**No grade**: only ${share}% of the lines could be read`;
+      ? `**Grade ${grade}** (score ${r.score} per 1000 lines${share < 100 ? `, from ${share}% of the lines` : ""})${beside}`
+      : `**No grade**: only ${share}% of the lines could be read${beside}`;
   let counts = [
     ["rejected", `${r.counts.reject}`],
     ["guided", `${r.counts.guided}`],
@@ -2975,6 +3063,19 @@ export function formatReportMarkdown(r: Ref<Report>): string {
     "",
   ];
   for (const l of table("construct| count", counts)) lines.push(l);
+  if (compile !== undefined && compile.refusals.length > 0) {
+    const rows = compile.refusals.map((ref) => [
+      `${ref.functions}`,
+      `${ref.lines}`,
+      cell(ref.refusal),
+      `\`${cell(`${ref.example.file}:${ref.example.line}`)}\` ${cell(ref.example.message)}`,
+    ]);
+    section(
+      lines,
+      "Top compile refusals",
+      table(" units| lines|refusal|first seen", rows),
+    );
+  }
   if (r.apart.length > 0) {
     const rows = r.apart.map((a) => [
       `${a.role}`,

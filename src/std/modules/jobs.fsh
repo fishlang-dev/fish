@@ -1,3 +1,5 @@
+import { hmac, randomBytes, timingSafeEqual } from "std:crypto";
+
 declare function fsh_rt_random_fill(at: MutPtr<u8>, count: usize): void;
 
 // Jobs in a database table, fish_jobs, made when a queue opens and finds it missing: std:postgres's
@@ -80,4 +82,533 @@ export function __claimToken(): string {
   let out = "";
   for (const b of bytes) out += (b as i64).toString(16).padStart(2, "0");
   return out;
+}
+
+// The lifecycle state of a job shown on the queue page.
+export type JobState = "waiting" | "running" | "dead";
+
+// One job row shown on the queue page, across waiting, running, and dead states.
+export type JobSummary = {
+  id: i64;
+  queue: string;
+  payload: string;
+  state: JobState;
+  attempts: i64;
+  maxAttempts: i64;
+  runAt: i64;
+  lastError: string;
+};
+
+export type __RawJobRow = {
+  id: i64;
+  queue: string;
+  payload: string;
+  state: string;
+  attempts: i64;
+  maxAttempts: i64;
+  runAt: i64;
+  lastError: string;
+};
+
+export function __jobState(raw: Ref<string>): JobState {
+  if (raw === "running") return "running";
+  if (raw === "dead") return "dead";
+  return "waiting";
+}
+
+export const __DEFAULT_LIST_LIMIT: i64 = 200;
+export const __MAX_LIST_LIMIT: i64 = 1000;
+
+export function __clampListLimit(limit: i64 | undefined): i64 {
+  const raw = limit ?? __DEFAULT_LIST_LIMIT;
+  if (raw < 1) return 1;
+  if (raw > __MAX_LIST_LIMIT) return __MAX_LIST_LIMIT;
+  return raw;
+}
+
+// Common inspection and retry interface implemented by PostgresQueue and SqliteQueue.
+export interface JobQueue {
+  listJobs(queue?: string, limit?: i64): Promise<JobSummary[] | Error>;
+  retryJob(id: i64, queue?: string): Promise<boolean | Error>;
+}
+
+// Authorization check for the job queue page. Return true to allow access; false denies with 401.
+export type JobsPageAuth = (req: Request) => Promise<boolean>;
+
+// Configuration for jobsPage and mountJobsPage. auth is required because the page displays job payloads.
+export type JobsPageOptions = {
+  auth: JobsPageAuth;
+  basePath?: string;
+  queue?: string;
+  title?: string;
+  limit?: i64;
+  csrfSecret?: string;
+  csrfCookieName?: string;
+};
+
+function escapeHtml(s: Ref<string>): string {
+  let out = "";
+  for (let i: i64 = 0; i < (s.length as i64); i++) {
+    const ch = s.charAt(i);
+    if (ch === "&") out += "&amp;";
+    else if (ch === "<") out += "&lt;";
+    else if (ch === ">") out += "&gt;";
+    else if (ch === '"') out += "&quot;";
+    else if (ch === "'") out += "&#39;";
+    else out += ch;
+  }
+  return out;
+}
+
+function normalizeBasePath(raw: string | undefined): string {
+  if (raw === undefined || raw === "" || raw === "/") return "";
+  let p = raw.startsWith("/") ? raw.clone() : "/" + raw;
+  while (p.length > 1 && p.endsWith("/")) p = p.slice(0, (p.length as i64) - 1);
+  return p === "/" ? "" : p;
+}
+
+function queryParamsOf(url: Ref<string>): URLSearchParams {
+  const q = url.indexOf("?");
+  if (q < 0) return new URLSearchParams("");
+  const hash = url.indexOf("#", q);
+  const raw = hash < 0 ? url.slice(q + 1) : url.slice(q + 1, hash);
+  return new URLSearchParams(raw);
+}
+
+function signCsrfToken(token: Ref<string>, secret: Ref<string>): string {
+  const sig = hmac("sha256", secret.clone(), token.clone()).toBase64({
+    alphabet: "base64url",
+    omitPadding: true,
+  });
+  return token + "." + sig;
+}
+
+function verifyCsrfCookie(
+  cookieVal: string | null,
+  secret: Ref<string>,
+): string | null {
+  if (cookieVal === null) return null;
+  const dot = cookieVal.lastIndexOf(".");
+  if (dot <= 0) return null;
+  const token = cookieVal.slice(0, dot);
+  const sig = cookieVal.slice(dot + 1);
+  const expected = hmac("sha256", secret.clone(), token.clone()).toBase64({
+    alphabet: "base64url",
+    omitPadding: true,
+  });
+  const a = new TextEncoder().encode(sig);
+  const b = new TextEncoder().encode(expected);
+  if (a.length !== b.length) return null;
+  return timingSafeEqual(a, b) ? token : null;
+}
+
+function ensureCsrfToken(
+  req: Ref<Request>,
+  secret: Ref<string>,
+  cookieName: Ref<string>,
+): { token: string; setCookie: string | null } {
+  const existing = verifyCsrfCookie(req.cookies.get(cookieName.clone()), secret);
+  if (existing !== null) return { token: existing, setCookie: null };
+  const token = randomBytes(32).toBase64({
+    alphabet: "base64url",
+    omitPadding: true,
+  });
+  return { token: token.clone(), setCookie: signCsrfToken(token, secret) };
+}
+
+function checkCsrfSubmission(
+  req: Ref<Request>,
+  form: Ref<FormData | null>,
+  secret: Ref<string>,
+  cookieName: Ref<string>,
+): boolean {
+  const expected = verifyCsrfCookie(req.cookies.get(cookieName.clone()), secret);
+  if (expected === null) return false;
+  let given = req.headers.get("x-csrf-token");
+  if (given === null && form !== null) {
+    const val = form.get("_csrf");
+    if (typeof val === "string") given = val;
+  }
+  if (given === null) return false;
+  const a = new TextEncoder().encode(given);
+  const b = new TextEncoder().encode(expected);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function htmlResponse(
+  html: string,
+  status: i64 = 200,
+  csrfCookieName?: string,
+  csrfCookieVal?: string | null,
+  basePath?: string,
+): Response {
+  let headers = new Headers();
+  headers.set("content-type", "text/html; charset=utf-8");
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("x-frame-options", "DENY");
+  headers.set("cache-control", "no-store");
+  let res = new Response(html, { status, headers });
+  if (
+    csrfCookieName !== undefined &&
+    csrfCookieVal !== undefined &&
+    csrfCookieVal !== null
+  ) {
+    const cookiePath =
+      basePath !== undefined && basePath.length > 0 ? basePath : "/";
+    res.cookies.set(csrfCookieName, csrfCookieVal, {
+      path: cookiePath,
+      httpOnly: true,
+      sameSite: "lax",
+    });
+  }
+  return res;
+}
+
+function redirectResponse(location: string, status: i64 = 303): Response {
+  let headers = new Headers();
+  headers.set("location", location);
+  headers.set("cache-control", "no-store");
+  return new Response("", { status, headers });
+}
+
+function formatRunAt(ms: i64): string {
+  return new Date(ms).toISOString();
+}
+
+function renderSection(
+  heading: string,
+  sectionId: string,
+  jobs: Ref<JobSummary[]>,
+  withRetry: boolean,
+  retryAction: Ref<string>,
+  csrfToken: Ref<string>,
+): string {
+  let out =
+    '<section id="' +
+    escapeHtml(sectionId) +
+    '"><h2>' +
+    escapeHtml(heading) +
+    " (" +
+    String(jobs.length) +
+    ")</h2><table><thead><tr>" +
+    "<th>ID</th><th>Queue</th><th>Attempts</th><th>Run At</th><th>Payload</th><th>Last Error</th>";
+  if (withRetry) out += "<th>Action</th>";
+  out += "</tr></thead><tbody>";
+  if (jobs.length === 0) {
+    const cols = withRetry ? "7" : "6";
+    out +=
+      '<tr><td class="empty" colspan="' +
+      cols +
+      '">No ' +
+      escapeHtml(sectionId) +
+      " jobs.</td></tr>";
+  } else {
+    for (const j of jobs) {
+      const idStr = String(j.id);
+      const attemptsStr = String(j.attempts) + "/" + String(j.maxAttempts);
+      const runAtStr = formatRunAt(j.runAt);
+      const errHtml =
+        j.lastError.length > 0
+          ? '<span class="err">' + escapeHtml(j.lastError) + "</span>"
+          : "-";
+      out +=
+        "<tr>" +
+        "<td>" +
+        escapeHtml(idStr) +
+        "</td>" +
+        "<td>" +
+        escapeHtml(j.queue) +
+        "</td>" +
+        "<td>" +
+        escapeHtml(attemptsStr) +
+        "</td>" +
+        "<td>" +
+        escapeHtml(runAtStr) +
+        "</td>" +
+        "<td><pre><code>" +
+        escapeHtml(j.payload) +
+        "</code></pre></td>" +
+        "<td>" +
+        errHtml +
+        "</td>";
+      if (withRetry) {
+        out +=
+          '<td><form method="POST" action="' +
+          escapeHtml(retryAction) +
+          '">' +
+          '<input type="hidden" name="_csrf" value="' +
+          escapeHtml(csrfToken) +
+          '">' +
+          '<input type="hidden" name="id" value="' +
+          escapeHtml(idStr) +
+          '">' +
+          '<button type="submit">Retry</button>' +
+          "</form></td>";
+      }
+      out += "</tr>";
+    }
+  }
+  out += "</tbody></table></section>";
+  return out;
+}
+
+function renderJobsPage(
+  title: Ref<string>,
+  queueFilter: Ref<string>,
+  waiting: Ref<JobSummary[]>,
+  running: Ref<JobSummary[]>,
+  dead: Ref<JobSummary[]>,
+  retryAction: Ref<string>,
+  csrfToken: Ref<string>,
+): string {
+  const scopeNote =
+    queueFilter.length > 0 ? " (queue: " + queueFilter + ")" : "";
+  const summary =
+    String(waiting.length) +
+    " waiting, " +
+    String(running.length) +
+    " running, " +
+    String(dead.length) +
+    " dead" +
+    scopeNote;
+  return (
+    "<!doctype html>\n" +
+    '<html lang="en"><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    "<title>" +
+    escapeHtml(title) +
+    "</title>" +
+    "<style>" +
+    "body{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin:20px;color:#111;background:#fafafa}" +
+    "h1{font-size:16px;margin:0 0 8px}" +
+    "h2{font-size:14px;margin:18px 0 8px}" +
+    "p{font-size:12px;color:#555;margin:0 0 12px}" +
+    "table{border-collapse:collapse;width:100%;font-size:13px;background:#fff;margin-bottom:16px}" +
+    "th,td{border:1px solid #ddd;padding:6px 8px;text-align:left;vertical-align:top}" +
+    "th{background:#f0f0f0}" +
+    "pre,code{font-family:inherit;margin:0;white-space:pre-wrap;word-break:break-word}" +
+    "button{font-family:inherit;font-size:12px;padding:3px 8px;border:1px solid #bbb;background:#fff;color:#111;cursor:pointer}" +
+    "button:hover{background:#f0f0f0}" +
+    ".err{color:#991b1b}" +
+    ".empty{color:#666;font-style:italic}" +
+    "</style></head><body>" +
+    "<h1>" +
+    escapeHtml(title) +
+    "</h1>" +
+    '<p id="meta">' +
+    escapeHtml(summary) +
+    "</p>" +
+    renderSection("Waiting", "waiting", waiting, false, retryAction, csrfToken) +
+    renderSection("Running", "running", running, false, retryAction, csrfToken) +
+    renderSection("Dead", "dead", dead, true, retryAction, csrfToken) +
+    "</body></html>\n"
+  );
+}
+
+type JobsPageState<Q extends JobQueue> = {
+  queue: Q;
+  basePath: string;
+  queueFilter: string;
+  title: string;
+  limit: i64;
+  auth: JobsPageAuth;
+  csrfSecret: string;
+  csrfCookieName: string;
+};
+
+function queueHandle<Q extends JobQueue>(
+  state: Ref<shared<JobsPageState<Q>>>,
+): Q {
+  return state.update((v) => v.queue.clone());
+}
+
+async function authorize<Q extends JobQueue>(
+  state: shared<JobsPageState<Q>>,
+  req: Request,
+): Promise<Response | null> {
+  const ok = await state.auth(req.clone());
+  if (ok) return null;
+  return htmlResponse(
+    "<!doctype html><html><body><h1>401 Unauthorized</h1><p>Authentication required.</p></body></html>",
+    401,
+  );
+}
+
+// Builds a Router serving an inspection and retry page over a PostgresQueue or SqliteQueue.
+// Lists waiting, running, and dead jobs with attempts and last error, and provides a CSRF-protected
+// form to retry dead jobs through the queue's own retry method. Refuses construction without an
+// auth check because the page displays job payloads.
+export function jobsPage<Q extends JobQueue>(
+  queue: Q,
+  options: JobsPageOptions,
+): Router throws TypeError {
+  if (typeof options.auth !== "function") {
+    throw new TypeError("jobsPage requires an auth check");
+  }
+  const basePath = normalizeBasePath(options.basePath ?? "/jobs");
+  const queueFilter = options.queue ?? "";
+  const title = options.title ?? "Fish Job Queue";
+  const limit = __clampListLimit(options.limit);
+  const csrfSecret =
+    options.csrfSecret !== undefined && options.csrfSecret.length > 0
+      ? options.csrfSecret.clone()
+      : randomBytes(32).toBase64({ alphabet: "base64url", omitPadding: true });
+  const csrfCookieName = options.csrfCookieName ?? "jobs_csrf";
+
+  const bp = basePath.clone();
+  const root = shared<JobsPageState<Q>>({
+    queue,
+    basePath,
+    queueFilter,
+    title,
+    limit,
+    auth: options.auth,
+    csrfSecret,
+    csrfCookieName,
+  });
+
+  let router = new Router();
+
+  {
+    const state = root.clone();
+    const listHandler = async (req: Request): Promise<Response> => {
+      const denied = await authorize<Q>(state.clone(), req.clone());
+      if (denied !== null) return denied;
+      const csrf = ensureCsrfToken(req, state.csrfSecret, state.csrfCookieName);
+      const qs = queryParamsOf(req.url);
+      const activeQueue =
+        state.queueFilter.length > 0
+          ? state.queueFilter.clone()
+          : (qs.get("queue") ?? "").trim();
+
+      const qh = queueHandle<Q>(state);
+      let result: JobSummary[] | Error = [];
+      if (activeQueue.length > 0) {
+        result = await qh.listJobs(activeQueue.clone(), state.limit);
+      } else {
+        result = await qh.listJobs(undefined, state.limit);
+      }
+      if (result instanceof Error) {
+        return htmlResponse(
+          "<!doctype html><html><body><h1>500 Error</h1><p>" +
+            escapeHtml(result.message) +
+            "</p></body></html>",
+          500,
+        );
+      }
+
+      let waiting: JobSummary[] = [];
+      let running: JobSummary[] = [];
+      let dead: JobSummary[] = [];
+      for (const job of result) {
+        if (job.state === "running") running.push(job.clone());
+        else if (job.state === "dead") dead.push(job.clone());
+        else waiting.push(job.clone());
+      }
+
+      const retryAction = state.basePath + "/retry";
+      const html = renderJobsPage(
+        state.title,
+        activeQueue,
+        waiting,
+        running,
+        dead,
+        retryAction,
+        csrf.token,
+      );
+      return htmlResponse(
+        html,
+        200,
+        state.csrfCookieName.clone(),
+        csrf.setCookie,
+        state.basePath.clone(),
+      );
+    };
+
+    const rootPath = bp === "" ? "/" : bp.clone();
+    router.get(rootPath, listHandler.clone());
+    if (bp !== "") {
+      router.get(bp + "/", listHandler);
+    }
+  }
+
+  {
+    const state = root.clone();
+    router.post(bp + "/retry", async (req: Request): Promise<Response> => {
+      const denied = await authorize<Q>(state.clone(), req.clone());
+      if (denied !== null) return denied;
+
+      let form: FormData | null = null;
+      try {
+        const copy = req.clone();
+        form = await copy.formData();
+      } catch (_e) {}
+
+      if (
+        !checkCsrfSubmission(req, form, state.csrfSecret, state.csrfCookieName)
+      ) {
+        return htmlResponse(
+          "<!doctype html><html><body><h1>403 Forbidden</h1><p>Invalid CSRF token.</p></body></html>",
+          403,
+        );
+      }
+
+      let rawId = "";
+      if (form !== null) {
+        const val = form.get("id");
+        if (typeof val === "string") rawId = val.trim();
+      }
+      if (!/^\d+$/.test(rawId)) {
+        return htmlResponse(
+          "<!doctype html><html><body><h1>400 Bad Request</h1><p>Invalid job id.</p></body></html>",
+          400,
+        );
+      }
+      const jobId = parseInt(rawId);
+      if (jobId === null || jobId <= 0) {
+        return htmlResponse(
+          "<!doctype html><html><body><h1>400 Bad Request</h1><p>Invalid job id.</p></body></html>",
+          400,
+        );
+      }
+
+      const qh = queueHandle<Q>(state);
+      let retried: boolean | Error = false;
+      if (state.queueFilter.length > 0) {
+        retried = await qh.retryJob(jobId, state.queueFilter.clone());
+      } else {
+        retried = await qh.retryJob(jobId);
+      }
+      if (retried instanceof Error) {
+        return htmlResponse(
+          "<!doctype html><html><body><h1>500 Error</h1><p>" +
+            escapeHtml(retried.message) +
+            "</p></body></html>",
+          500,
+        );
+      }
+      if (!retried) {
+        return htmlResponse(
+          "<!doctype html><html><body><h1>404 Not Found</h1><p>Dead job not found.</p></body></html>",
+          404,
+        );
+      }
+
+      const dest = state.basePath === "" ? "/" : state.basePath.clone();
+      return redirectResponse(dest, 303);
+    });
+  }
+
+  return router;
+}
+
+// Mounts the job queue page routes onto an existing Router.
+export function mountJobsPage<Q extends JobQueue>(
+  app: Mut<Router>,
+  queue: Q,
+  options: JobsPageOptions,
+): void throws TypeError {
+  const child = jobsPage(queue, options);
+  app.route("/", child);
 }

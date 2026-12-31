@@ -24,10 +24,18 @@ export type Dependencies = {
 };
 
 // What replaces a package: Fish's std, or a planned feature named by its title.
-type Equivalent = { name: string; planned: boolean };
+export type Equivalent = { name: string; planned: boolean };
 const IN_STD = (name: string): Equivalent => ({ name, planned: false });
 const PLANNED = (title: string): Equivalent => ({ name: title, planned: true });
 const EQUIVALENTS = equivalents();
+
+export function packageEquivalents(): [string, Equivalent][] {
+  let out: [string, Equivalent][] = [];
+  for (const [pkg, eq] of EQUIVALENTS) {
+    out.push([pkg, { name: eq.name, planned: eq.planned }]);
+  }
+  return out;
+}
 
 function equivalents(): Map<string, Equivalent> {
   let m = new Map<string, Equivalent>();
@@ -101,9 +109,20 @@ function equivalents(): Map<string, Equivalent> {
   );
   add(
     m,
-    ["commander", "yargs", "minimist", "meow", "cac"],
-    PLANNED("Typed CLI arguments"),
+    ["commander", "yargs", "minimist", "mri", "meow", "cac"],
+    IN_STD("std:util's parseArgs<T>"),
   );
+  add(
+    m,
+    ["chalk", "picocolors", "kleur", "colorette", "ansi-colors"],
+    IN_STD("std:util's styleText"),
+  );
+  add(
+    m,
+    ["strip-ansi", "ansi-regex"],
+    IN_STD("std:util's stripVTControlCharacters"),
+  );
+  m.set("debug", IN_STD("std:util's debuglog"));
   add(
     m,
     ["dotenv", "env-var", "envalid", "@t3-oss/env-core"],
@@ -177,7 +196,7 @@ function equivalents(): Map<string, Equivalent> {
     m,
     ["dayjs", "date-fns", "moment", "luxon"],
     IN_STD(
-      "Date.parse for ISO 8601 and HTTP dates, and std:date's format(date, pattern)",
+      "Date.parse for ISO 8601 and HTTP dates, and std:date's format, addDays, startOfDay and differenceInDays",
     ),
   );
   add(m, ["pino", "winston", "bunyan"], IN_STD("std:log"));
@@ -190,7 +209,7 @@ function equivalents(): Map<string, Equivalent> {
     m,
     ["@godaddy/terminus", "lightship"],
     IN_STD(
-      "std:health's /healthz and /readyz, with readiness failing while serve drains",
+      "std:health's health, serving /healthz and /readyz with readiness failing while serve drains",
     ),
   );
   add(
@@ -336,10 +355,32 @@ function equivalents(): Map<string, Equivalent> {
     ["glob", "fast-glob", "globby"],
     IN_STD("fs.glob, fs.globSync and Bun.Glob"),
   );
-  m.set("fs-extra", PLANNED("Directory operations"));
-  m.set("chokidar", PLANNED("File watching"));
-  m.set("tmp", PLANNED("Temporary files and directories"));
-  add(m, ["execa", "cross-spawn"], PLANNED("Streaming child processes"));
+  m.set(
+    "fs-extra",
+    IN_STD(
+      "std:fs's mkdirSync, rmSync and cpSync, and std:fs/promises's mkdir, rm and cp",
+    ),
+  );
+  m.set("chokidar", IN_STD("std:fs/promises's watch"));
+  m.set(
+    "tmp",
+    IN_STD(
+      "std:fs's tempFile, mkdtempSync and mkdtempDisposableSync, and std:fs/promises's mkdtemp and mkdtempDisposable",
+    ),
+  );
+  m.set(
+    "write-file-atomic",
+    IN_STD("std:fs's writeFileAtomicSync and std:fs/promises's writeFileAtomic"),
+  );
+  m.set(
+    "proper-lockfile",
+    IN_STD("std:fs's lockFileSync and std:fs/promises's lockFile"),
+  );
+  add(
+    m,
+    ["execa", "cross-spawn"],
+    IN_STD("std:child_process's spawn, exec and execFile"),
+  );
   add(
     m,
     ["node-cron", "cron"],
@@ -375,7 +416,7 @@ function equivalents(): Map<string, Equivalent> {
   m.set(
     "zod",
     IN_STD(
-      "zod's schemas lowered to Fish types while compiling, read by JSON.parse",
+      "zod's schemas lowered to Fish types while compiling, read by parse, safeParse and safeParseAsync",
     ),
   );
   add(
@@ -504,6 +545,11 @@ function equivalents(): Map<string, Equivalent> {
   );
   add(
     m,
+    ["js-yaml", "yaml", "yamljs"],
+    IN_STD("std:yaml's parse<T>, parseAll<T> and stringify"),
+  );
+  add(
+    m,
     ["@msgpack/msgpack", "msgpackr", "msgpack-lite", "msgpack5"],
     IN_STD("@derive(MessagePack), with toMessagePack and fromMessagePack"),
   );
@@ -538,7 +584,10 @@ function equivalents(): Map<string, Equivalent> {
       "std:proxy's proxyTo, forwarding a Router's other requests to a service",
     ),
   );
-  m.set("nodemailer", IN_STD("std:smtp's createTransport and sendMail"));
+  m.set(
+    "nodemailer",
+    IN_STD("std:smtp's createTransport and SmtpTransport.sendMail"),
+  );
   add(
     m,
     [
@@ -547,7 +596,7 @@ function equivalents(): Map<string, Equivalent> {
       "react-email",
       "html-to-text",
     ],
-    IN_STD("std:email's components, renderEmail and plainText"),
+    IN_STD("std:email's renderEmail, plainText and Email components"),
   );
   add(
     m,
@@ -580,6 +629,40 @@ function equivalents(): Map<string, Equivalent> {
   );
   add(
     m,
+    ["ora", "nanospinner", "yocto-spinner"],
+    IN_STD("std:cli's Spinner"),
+  );
+  add(
+    m,
+    ["cli-progress", "progress"],
+    IN_STD("std:cli's ProgressBar"),
+  );
+  add(
+    m,
+    ["diff", "fast-diff"],
+    IN_STD("std:diff's diffLines, diffHunks and unifiedDiff"),
+  );
+  add(
+    m,
+    [
+      "@openfeature/server-sdk",
+      "launchdarkly-node-server-sdk",
+      "unleash-client",
+    ],
+    IN_STD("std:flags's FlagStore, Flags and loadFlags"),
+  );
+  add(
+    m,
+    ["qrcode", "qrcode-terminal"],
+    IN_STD("std:qr's encode, toSvg, toPng and toTerminal"),
+  );
+  add(
+    m,
+    ["yjs", "automerge", "@automerge/automerge"],
+    IN_STD("std:crdt's GCounter, PNCounter, LWWMap and Text"),
+  );
+  add(
+    m,
     ["jest", "vitest", "mocha"],
     IN_STD(
       "describe, it and test blocks run by fishc test, with std:test's expect",
@@ -603,7 +686,6 @@ function equivalents(): Map<string, Equivalent> {
       "@graphql-tools/schema",
       "express-graphql",
       "graphql-http",
-      "dataloader",
       "graphql-ws",
       "graphql-subscriptions",
     ],

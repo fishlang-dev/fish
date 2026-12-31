@@ -160,6 +160,7 @@ export type ObjectRecord = {
   rest?: Type;
   shape?: ObjectType;
   version?: string;
+  strict?: true;
 };
 export type ObjectType = Brand<usize, "object">;
 
@@ -196,14 +197,18 @@ export type ClassRecord = {
   copy?: true;
   hash?: true;
   raw?: true;
+  date?: true;
+  strict?: true;
   json?: JsonAttributes[];
 };
-// A field's JSON key when renamed, whether JSON leaves it out, and the JSON text a missing one reads as.
+// A field's JSON key when renamed, whether JSON leaves it out, the JSON text a missing constant
+// default reads as, or the synthesized static method name a missing computed default calls.
 export type JsonAttributes = {
   field: string;
   key?: string;
   skip?: true;
   fallback?: string;
+  computed?: string;
 };
 export type ClassType = Brand<usize, "class">;
 
@@ -2746,6 +2751,8 @@ export class Typing {
   optionalMark(written: Type, name: string): Field["optional"] {
     const r = this.recOf(written);
     if (r?.kind === "ref") return this.optionalMark(r.to, name);
+    if (r?.kind === "recursive") return this.optionalMark(r.of, name);
+    if (r?.kind === "brand") return this.optionalMark(r.base, name);
     if (r?.kind === "param" && r.concrete !== undefined)
       return this.optionalMark(r.concrete, name);
     if (r?.kind === "class")
@@ -2754,6 +2761,13 @@ export class Typing {
     return r?.kind === "object"
       ? r.fields.find((f) => f.name === name)?.optional
       : undefined;
+  }
+
+  // Whether `written` declares field `name` as optional (`name?: T`, as opposed to a required
+  // field whose type happens to include `undefined`).
+  isOptionalField(written: Type, name: string): boolean {
+    const mark = this.optionalMark(written, name);
+    return mark !== undefined && mark !== "undefined";
   }
 
   // Whether `t` embeds `base`, directly or through another base.
@@ -4084,16 +4098,29 @@ export class Typing {
 
   private handles = new Map<string, HandleType>();
 
+  // Whether a type is `never`, directly or through concrete type-parameter bindings.
+  isNever(t: Type): boolean {
+    let cur = t;
+    while (typeof cur !== "string") {
+      const r = this.recRef(cur);
+      if (r.kind !== "param" || r.concrete === undefined) return false;
+      cur = r.concrete;
+    }
+    return cur === "never";
+  }
+
   handleType(
     this: Mut<this>,
     gives: Type,
     throws: Type | undefined,
   ): HandleType {
-    const key = `handle ${this.part(gives)} ${throws !== undefined ? this.part(throws) : ""}`;
+    const err =
+      throws === undefined || this.isNever(throws) ? undefined : throws;
+    const key = `handle ${this.part(gives)} ${err !== undefined ? this.part(err) : ""}`;
     let t = this.handles.get(key);
     if (t === undefined) {
       t = this.made<HandleType>(
-        { kind: "handle", gives, throws, fields: [] },
+        { kind: "handle", gives, throws: err, fields: [] },
         key,
         true,
       );
@@ -4206,12 +4233,14 @@ export class Typing {
       "",
       true,
     );
+    const err =
+      throws === undefined || this.isNever(throws) ? undefined : throws;
     const t = this.made<FutureType>(
       {
         kind: "future",
         name: `Promise.${c.kind}`,
         gives,
-        throws,
+        throws: err,
         fields: [],
         params,
         frame,
@@ -4366,21 +4395,23 @@ export class Typing {
   // `Promise<T>`: any future giving a `T` once awaited, as TypeScript's type of an async result is.
   // With `throws`, one whose await may throw it, as a function type giving it writes.
   promiseInterface(this: Mut<this>, t: Type, throws?: Type): InterfaceType {
+    const err =
+      throws === undefined || this.isNever(throws) ? undefined : throws;
     const key =
-      throws === undefined
+      err === undefined
         ? this.part(t)
-        : `${this.part(t)} throws ${this.part(throws)}`;
+        : `${this.part(t)} throws ${this.part(err)}`;
     let found = this.promises.get(key);
     if (found === undefined) {
       const shown = this.show(t);
       found = this.interfaceType(
-        throws === undefined
+        err === undefined
           ? `Promise<${shown}>`
-          : `Promise<${shown}> throws ${this.show(throws)}`,
+          : `Promise<${shown}> throws ${this.show(err)}`,
       );
       this.promises.set(key, found);
       this.promised.set(found, t);
-      if (throws !== undefined) this.promiseErrors.set(found, throws);
+      if (err !== undefined) this.promiseErrors.set(found, err);
     }
     return found;
   }
@@ -4567,11 +4598,17 @@ export class Typing {
   // The part of a type that keeps `JSON.stringify` and `JSON.parse` from taking its values, or
   // undefined when every part is Json: booleans, numbers, strings and literals, and objects,
   // tuples, arrays, unions and string-keyed Maps of them, with the classes and data enums that
-  // `json` says derive it. A class's `#private` fields aren't written, as in JavaScript.
+  // `json` says derive it (or, when writing, classes whose `toJSON()` returns a Json type). A
+  // class's `#private` fields aren't written, as in JavaScript.
   /** @throws {CompileError} */
-  unjson(this: Mut<this>, t: Type, json: TypePred): Type | undefined {
+  unjson(
+    this: Mut<this>,
+    t: Type,
+    json: TypePred,
+    toJsons: Ref<TypeMap<ClassType, Type>>,
+  ): Type | undefined {
     let seen = new TypeSet<Type>();
-    return this.unjsonIn(t, json, seen);
+    return this.unjsonIn(t, json, seen, toJsons);
   }
 
   // Walked with a stack of what is left to look at, in the order a recursive walk would take,
@@ -4583,19 +4620,47 @@ export class Typing {
     start: Type,
     json: TypePred,
     seen: Mut<TypeSet<Type>>,
+    toJsons: Ref<TypeMap<ClassType, Type>>,
   ): Type | undefined {
-    let stack: Type[] = [start];
+    let onStack = new TypeMap<Type, usize>();
+    let toJsonDepth: usize = 0;
+    let stack: (
+      | { kind: "check"; type: Type }
+      | { kind: "leave"; type: Type; isToJson: boolean }
+    )[] = [{ kind: "check", type: start }];
     while (stack.length > 0) {
-      const t = stack.pop()!;
+      const step = stack.pop()!;
+      if (step.kind === "leave") {
+        if (step.isToJson) toJsonDepth--;
+        onStack.delete(step.type);
+        seen.add(step.type);
+        continue;
+      }
+      const t = step.type;
       // JavaScript throws for a bigint, and JSON has no form for symbols.
       if (typeof t === "string") {
         if (t === "void" || t === "never" || t === "bigint" || t === "symbol")
           return t;
         continue;
       }
+      if (onStack.has(t)) {
+        if (toJsonDepth > onStack.get(t)!) return t;
+        continue;
+      }
       if (seen.has(t)) continue;
-      seen.add(t);
       const r = this.rec(t);
+      if (
+        r.kind === "class" &&
+        r.raw !== true &&
+        r.date !== true &&
+        toJsons.has(t as ClassType)
+      ) {
+        onStack.set(t, toJsonDepth);
+        toJsonDepth++;
+        stack.push({ kind: "leave", type: t, isToJson: true });
+        stack.push({ kind: "check", type: toJsons.get(t as ClassType)! });
+        continue;
+      }
       let parts: Type[] = [];
       switch (r.kind) {
         case "brand":
@@ -4630,8 +4695,11 @@ export class Typing {
           parts = [r.value];
           break;
         case "class": {
-          // std's RawJSON is written as its text, so it is Json without deriving it.
-          if (r.raw !== true && !json(t as ClassType)) return t;
+          // std's RawJSON is written as its text, and std's Date as ISO 8601 text, so both are
+          // Json without deriving it.
+          if (r.raw !== true && r.date !== true && !json(t as ClassType))
+            return t;
+          if (r.raw === true || r.date === true) break;
           const base: Type[] = r.base !== undefined ? [r.base] : [];
           parts = [
             ...base,
@@ -4659,7 +4727,10 @@ export class Typing {
         default:
           return t;
       }
-      for (let i = parts.length; i > 0; i--) stack.push(parts[i - 1]!);
+      onStack.set(t, toJsonDepth);
+      stack.push({ kind: "leave", type: t, isToJson: false });
+      for (let i = parts.length; i > 0; i--)
+        stack.push({ kind: "check", type: parts[i - 1]! });
     }
     return undefined;
   }
@@ -5288,18 +5359,20 @@ export class Typing {
     rest = false,
     construct = false,
   ): FunctionType {
+    const err =
+      throws === undefined || this.isNever(throws) ? undefined : throws;
     const from = this.signatureKey(
       names,
       params,
       returns,
-      throws,
+      err,
       rest,
       construct,
     );
     const key = this.declaredKey("function", from, "", true);
     let rec: FunctionRecord =
-      throws !== undefined
-        ? { kind: "function", names, params, returns, throws, fields: [] }
+      err !== undefined
+        ? { kind: "function", names, params, returns, throws: err, fields: [] }
         : { kind: "function", names, params, returns, fields: [] };
     if (rest) rec.rest = true;
     if (construct) rec.construct = true;
@@ -5350,19 +5423,21 @@ export class Typing {
     rest = false,
     construct = false,
   ): ClosureType {
+    const err =
+      throws === undefined || this.isNever(throws) ? undefined : throws;
     let captured: string[] = [];
     for (const f of fields)
       captured.push(`${this.written(f.name)}:${this.part(f.type)}`);
-    const from = `${this.signatureKey(names, params, returns, throws, rest, construct)} {${captured.join(",")}} ${this.written(once ?? "")} ${concrete}`;
+    const from = `${this.signatureKey(names, params, returns, err, rest, construct)} {${captured.join(",")}} ${this.written(once ?? "")} ${concrete}`;
     const key = this.declaredKey("closure", from, "", true);
     let rec: ClosureRecord =
-      throws !== undefined
+      err !== undefined
         ? {
             kind: "closure",
             names,
             params,
             returns,
-            throws,
+            throws: err,
             fields,
             once,
             concrete,
@@ -8359,6 +8434,7 @@ export class Typing {
     declared = false,
     frozen = false,
     version?: string,
+    strict = false,
   ): ObjectType {
     const sorted = fields.toSorted((a, b) =>
       a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
@@ -8371,10 +8447,11 @@ export class Typing {
       )
       .join(",");
     const baseKey = frozen ? `frozen ${body}` : body;
+    const strictKey = strict ? `strict ${baseKey}` : baseKey;
     const key =
       version !== undefined
-        ? `version ${JSON.stringify(version)} ${baseKey}`
-        : baseKey;
+        ? `version ${JSON.stringify(version)} ${strictKey}`
+        : strictKey;
     let t = this.interned.get(key);
     if (t === undefined) {
       // Its fields are its own, so no other type holds one of them.
@@ -8384,6 +8461,7 @@ export class Typing {
       };
       if (frozen) rec.readonly = true;
       if (version !== undefined) rec.version = version;
+      if (strict) rec.strict = true;
       t = this.made<ObjectType>(rec, key, true);
       this.interned.set(key, t);
     }
@@ -8423,6 +8501,24 @@ export class Typing {
       this.orderLocked.has(t),
       r.readonly === true,
       version,
+      r.strict === true,
+    );
+  }
+
+  // An object type marked `@json.strict`, distinct from non-strict objects of the same shape,
+  // preserving its declared field order, readonly flag, and version while lowering to the plain shape.
+  strictObject(this: Mut<this>, t: ObjectType): ObjectType {
+    const r = this.rec(t);
+    const ordered = this.inDeclaredOrder(
+      t,
+      r.fields.map((f) => ({ ...f })),
+    );
+    return this.objectType(
+      ordered,
+      this.orderLocked.has(t),
+      r.readonly === true,
+      r.version,
+      true,
     );
   }
 
@@ -8635,6 +8731,47 @@ export class Typing {
     return r.kind === "param" && r.concrete !== undefined ? r.concrete : t;
   }
 
+  // Whether `t` has a built-in `.length` property of type `usize`: strings (including string
+  // literals and template patterns), growable arrays (including typed arrays), tuples (not regex
+  // match results), and fixed arrays.
+  hasBuiltinLength(this: Ref<this>, t: Type): boolean {
+    if (t === "string") return true;
+    if (typeof t === "string") return false;
+    const r = this.recRef(t);
+    if (r.kind === "brand") return this.hasBuiltinLength(r.base);
+    if (r.kind === "pattern") return true;
+    if (r.kind === "literal")
+      return typeof r.value === "string" && r.owner === undefined;
+    if (r.kind === "array" || r.kind === "fixed") return true;
+    return r.kind === "object" && r.tuple === true && r.match !== true;
+  }
+
+  // Whether a type with a built-in `.length: usize` satisfies a non-tuple object type `to`:
+  // `to` must declare a `length` field that `usize` fits, and any other fields must be optional.
+  private fitsBuiltinLength(this: Mut<this>, from: Type, to: Type): boolean {
+    if (!this.hasBuiltinLength(from)) return false;
+    if (this.kindOf(to) !== "object" || this.isTuple(to)) return false;
+    const fields = this.rec(to as ObjectType).fields;
+    let sawLength = false;
+    for (const f of fields) {
+      if (f.name === "length") {
+        if (!this.fits("usize", f.type)) return false;
+        sawLength = true;
+        continue;
+      }
+      if (
+        !(
+          this.isOption(f.type) ||
+          (f.optional !== undefined &&
+            f.optional !== "undefined" &&
+            (this.isUnknown(f.type) || this.lower(f.type) === "null"))
+        )
+      )
+        return false;
+    }
+    return sawLength;
+  }
+
   fits(this: Mut<this>, from: Type, to: Type): boolean {
     if (from === to && this.kindOf(to) !== "param") return true;
     // A string literal fits a pattern it matches; a pattern is a string. Both are strings once
@@ -8804,8 +8941,13 @@ export class Typing {
         tk !== "function" && this.membersOf(from).every((m) => this.fits(m, to))
       );
     if (fk === "brand") return this.fits(this.rec(from as BrandType).base, to);
-    if (fk === "pattern") return to === "string";
-    if (fk === "literal") return this.baseOf(from as LiteralType) === to;
+    if (fk === "pattern")
+      return to === "string" || this.fitsBuiltinLength(from, to);
+    if (fk === "literal")
+      return (
+        this.baseOf(from as LiteralType) === to ||
+        this.fitsBuiltinLength(from, to)
+      );
     // A closure fits a function type taking the same parameters, or the first of them, and
     // returning what it returns, or anything when it returns nothing.
     // A parameter of a function type fits through its signature.
@@ -8872,9 +9014,11 @@ export class Typing {
       );
     }
     if (fk === "ref") return false;
-    // A tuple fits only a tuple of its length, element by element.
+    // A tuple fits only a tuple of its length, element by element, or an object type
+    // satisfied by its built-in `length`.
     if (this.isTuple(from) || this.isTuple(to)) {
-      if (!this.isTuple(from) || !this.isTuple(to)) return false;
+      if (!this.isTuple(from) || !this.isTuple(to))
+        return this.fitsBuiltinLength(from, to);
       const a = this.rec(from as ObjectType);
       const b = this.rec(to as ObjectType);
       // A tuple fits one of its shape, giving at least the elements that one requires.
@@ -8893,6 +9037,7 @@ export class Typing {
     }
     if (fk === "variant" && tk === "variant")
       return this.sameVariant(from as VariantType, to as VariantType);
+    if (this.fitsBuiltinLength(from, to)) return true;
     // An interface is satisfied by members, which only the checker can look up.
     if (typeof from === "string" || tk !== "object" || fk === "interface")
       return false;
@@ -8924,7 +9069,12 @@ export class Typing {
     if (from === to) return false;
     const a = this.declaredShape(from);
     const b = this.declaredShape(to);
-    if (a === b || typeof a === "string" || typeof b === "string") return false;
+    if (
+      a === b ||
+      typeof b === "string" ||
+      (typeof a === "string" && !this.hasBuiltinLength(a))
+    )
+      return false;
     const pair = `${this.keyId(a)} ${this.keyId(b)}`;
     // A pair met again inside itself loses nothing more, and one answered keeps its answer until the
     // outermost call ends.
@@ -8962,6 +9112,7 @@ export class Typing {
     if (tk !== "object") return false;
     // An instance made an object loses its class, whatever fields it keeps.
     if (fk === "class" || fk === "interface") return true;
+    if (this.hasBuiltinLength(from) && !this.isTuple(to)) return true;
     if (fk !== "object") return false;
     return this.rec(from as ObjectType)
       .fields.slice()
@@ -9631,7 +9782,20 @@ export class Typing {
   ): string | undefined {
     from = this.paramTarget(from);
     to = this.paramTarget(to);
-    if (typeof from === "string" || typeof to === "string") return undefined;
+    if (typeof to === "string") return undefined;
+    if (
+      this.hasBuiltinLength(from) &&
+      this.kindOf(to) === "object" &&
+      !this.isTuple(to)
+    ) {
+      const fields = this.rec(to as ObjectType).fields;
+      for (const f of fields) {
+        if (f.name === "length" && f.readonly !== true)
+          return `${path}${f.name}`;
+      }
+      return undefined;
+    }
+    if (typeof from === "string") return undefined;
     const pair = `${this.keyId(from)} ${this.keyId(to)}`;
     if (seen.has(pair)) return undefined;
     seen.add(pair);
@@ -9866,10 +10030,13 @@ export class Typing {
         ];
       return `${this.readonlyTuple(t as ObjectType) ? "readonly " : ""}[${[...elems, ...restPart].join(", ")}]`;
     }
-    const prefix =
+    const verPrefix =
       this.describing.get() && r.version !== undefined
         ? `@version(${r.version}) `
         : "";
+    const strictPrefix =
+      this.describing.get() && r.strict === true ? `@json.strict ` : "";
+    const prefix = `${verPrefix}${strictPrefix}`;
     if (r.fields.length === 0)
       return `${prefix}${r.readonly === true ? "Readonly<{}>" : "{}"}`;
     const name = (n: string) => (plainName(n) ? n : JSON.stringify(n));

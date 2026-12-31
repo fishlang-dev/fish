@@ -53,6 +53,8 @@ import {
   TypeMap,
   Typing,
   type ClassType,
+  type DynType,
+  type FunctionType,
   type LiteralType,
   type Type,
   type ObjectType,
@@ -224,6 +226,7 @@ export type Compilation = {
   rust: RustTables;
   enumInits: [usize, usize, string][];
   versionSpecs: Map<usize, VersionSpec>;
+  strictJsonTypes: Set<usize>;
   fileNames?: Map<usize, Map<string, string>>;
   generated: Generated;
   looked: string[];
@@ -440,6 +443,7 @@ export function newCompilation(session: Session): Compilation {
     },
     enumInits: [],
     versionSpecs: new Map<usize, VersionSpec>(),
+    strictJsonTypes: new Set<usize>(),
     generated: new Generated(),
     looked: [],
   };
@@ -503,6 +507,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
       name,
     ]),
     versionSpecs: new Map<usize, VersionSpec>(),
+    strictJsonTypes: new Set<usize>(),
     fileNames,
     generated: c.generated.copy(),
     looked: [...c.looked],
@@ -559,6 +564,32 @@ export type Route = {
   channel?: boolean;
   version?: string;
   versioned?: true;
+};
+// An OpenAPI security scheme attached to a router by auth middleware or explicit `use` options:
+// "authz" marks authorization guards such as requireRole and Permissions.require that return
+// 401/403 without defining a credential scheme; "none" marks known non-auth middleware; "opaque"
+// marks custom middleware the compiler can't inspect and that wasn't marked by hand.
+export type SecurityKind =
+  | "bearer"
+  | "basic"
+  | "apiKeyHeader"
+  | "apiKeyQuery"
+  | "session"
+  | "authz"
+  | "none"
+  | "opaque";
+export type RouterAuthSpec = {
+  kind: SecurityKind;
+  name?: string;
+  scheme?: string;
+};
+export type RouterAuth = {
+  router: LocalId;
+  kind: SecurityKind;
+  name?: string;
+  scheme?: string;
+  start: usize;
+  end: usize;
 };
 // A route a router declared in a body serves, in the order it is tried: its method in upper case,
 // `ALL` for every method, its path as std's Router splits it, a mounted router's under its prefix,
@@ -618,6 +649,7 @@ export type Tables = {
   names: Names;
   enumInits: Compilation["enumInits"];
   versionSpecs: Map<usize, VersionSpec>;
+  strictJsonTypes: Set<usize>;
   versionedTypes: TypeMap<Type, VersionInfo>;
   fileNames?: Compilation["fileNames"];
   published?: Compilation["published"];
@@ -747,6 +779,9 @@ export type Tables = {
   // The Map method calls a dictionary's reads, writes, deletes and key tests became, the only
   // method calls a dictionary takes. A generic body's next instance meets them already made.
   dictCalls: NodeSet<Expr>;
+  // `{} as Dict` casts whose empty object literal became a `new Map()`; a generic body's next
+  // instance meets the `new Map()` already made and still expects its dictionary type.
+  dictAs: NodeSet<Expr>;
   // By pattern id, the member each typed arm of the match a method call on a union of classes became
   // tests for. Made by a generic body's first check, it and the T below name its placeholders,
   // which each instance swaps for what it binds them to.
@@ -806,6 +841,8 @@ export type Tables = {
   // The arguments given for a package's callback parameters, which may throw: JS gets the error
   // as an exception, and the call throws a JsError.
   jsThrowing: NodeSet<Expr>;
+  // Inner forwarding arrows synthesized for MockFn -> callable Dyn coercions, keyed by Expr id.
+  mockArrows: Map<usize, { fnType: FunctionType; dynType: DynType }>;
   // The arrows standing for a class named as a value, each constructing it, and the calls `new`
   // makes of such a value, the only calls it takes.
   constructArrows: NodeSet<Expr>;
@@ -875,6 +912,10 @@ export type Tables = {
   // By the id of the call each was recorded from, once however often it is checked.
   served: Map<usize, Served>;
   links: Map<usize, Link>;
+  // Auth or opaque middleware added to routers via `router.use(...)`, by call id.
+  routerAuth: Map<usize, RouterAuth[]>;
+  // Local variables initialized from a recognized middleware factory call.
+  middlewareBindings: Map<LocalId, RouterAuthSpec[]>;
   // The values printed as Node's util.inspect prints them, whose types as written say how their
   // fields were spelled.
   printed: NodeSet<Expr>;
@@ -895,8 +936,10 @@ export type Tables = {
   panics: NodeMap<Expr, string>;
   // Calls of std:mem's functions, which move values in and out of the places they lend.
   memCalls: NodeMap<Expr, "take" | "replace" | "swap">;
-  // Calls of std:math's bit operations, by function, each an LLVM intrinsic on its integer.
+  // Calls of std:math's bit operations and integer bit intrinsics, by canonical operation name.
   bitCalls: NodeMap<Expr, string>;
+  // Calls of the branch-hint intrinsics (`likely`, `unlikely`, `assume`), by name.
+  hintCalls: NodeMap<Expr, string>;
   regexStringCalls: NodeMap<Expr, string>;
   // The regex method calls, by method.
   regexCalls: NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">;
@@ -912,12 +955,21 @@ export type Tables = {
   integerCalls: NodeSet<Expr>;
   // The `u8.from(x)` and `u8.saturate(x)` calls, converting between integer types by range.
   integerConversions: NodeSet<Expr>;
+  // The `f64.toBits`, `f64.fromBits`, `f32.toBits` and `f32.fromBits` calls.
+  floatBits: NodeMap<
+    Expr,
+    "f64ToBits" | "f64FromBits" | "f32ToBits" | "f32FromBits"
+  >;
   // The calls a tagged template became, the only calls yet that fill a rest parameter.
   tagCalls: NodeSet<Expr>;
   // The `equals` each class's `===` calls.
   equalities: TypeMap<ClassType, InstanceId>;
   // Each class's own disposer, its `[Symbol.dispose]` method, which a drop of an instance runs.
   disposers: TypeMap<ClassType, InstanceId>;
+  // Each class's computed `@json.default` static methods, by field name.
+  jsonDefaults: TypeMap<ClassType, Map<string, InstanceId>>;
+  // Each class's `toJSON()` method used by `JSON.stringify`, with its spelled return type.
+  toJsons: TypeMap<ClassType, { id: InstanceId; returns: Type }>;
   // Those of `disposers` something in the program asks for, any of which dropping a boxed promise
   // may run.
   disposing: InstanceId[];
@@ -1088,6 +1140,7 @@ export function newTables({
   names,
   enumInits,
   versionSpecs,
+  strictJsonTypes,
   fileNames,
   published,
   editionWarnings,
@@ -1118,6 +1171,7 @@ export function newTables({
     names,
     enumInits,
     versionSpecs,
+    strictJsonTypes,
     versionedTypes: new TypeMap<Type, VersionInfo>(),
     fileNames,
     published,
@@ -1187,6 +1241,7 @@ export function newTables({
       { name: "keys" | "values" | "entries"; object: Expr }
     >(),
     dictCalls: new NodeSet<Expr>(),
+    dictAs: new NodeSet<Expr>(),
     unionArms: new Map<usize, Type>(),
     thisPredicates: new Map<usize, Type>(),
     entryUpdates: new NodeSet<Expr>(),
@@ -1212,6 +1267,7 @@ export function newTables({
     thisCalls: new NodeSet<Expr>(),
     arrowNames: new NodeMap<Expr, string>(),
     jsThrowing: new NodeSet<Expr>(),
+    mockArrows: new Map(),
     constructArrows: new NodeSet<Expr>(),
     constructCalls: new NodeSet<Expr>(),
     elementArrows: new NodeSet<Expr>(),
@@ -1245,6 +1301,8 @@ export function newTables({
     routeTable: [],
     served: new Map<usize, Served>(),
     links: new Map<usize, Link>(),
+    routerAuth: new Map<usize, RouterAuth[]>(),
+    middlewareBindings: new Map<LocalId, RouterAuthSpec[]>(),
     printed: new NodeSet<Expr>(),
     clocks: new NodeMap<Expr, "Date.now" | "performance.now" | "Math.random">(),
     jsonCalls: new NodeMap<Expr, "stringify" | "parse">(),
@@ -1254,6 +1312,7 @@ export function newTables({
     panics: new NodeMap<Expr, string>(),
     memCalls: new NodeMap<Expr, "take" | "replace" | "swap">(),
     bitCalls: new NodeMap<Expr, string>(),
+    hintCalls: new NodeMap<Expr, string>(),
     regexStringCalls: new NodeMap<Expr, string>(),
     regexCalls: new NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">(),
     regexNews: new NodeSet<Expr>(),
@@ -1262,9 +1321,15 @@ export function newTables({
     maths: new NodeSet<Expr>(),
     integerCalls: new NodeSet<Expr>(),
     integerConversions: new NodeSet<Expr>(),
+    floatBits: new NodeMap<
+      Expr,
+      "f64ToBits" | "f64FromBits" | "f32ToBits" | "f32FromBits"
+    >(),
     tagCalls: new NodeSet<Expr>(),
     equalities: new TypeMap<ClassType, InstanceId>(),
     disposers: new TypeMap<ClassType, InstanceId>(),
+    jsonDefaults: new TypeMap<ClassType, Map<string, InstanceId>>(),
+    toJsons: new TypeMap<ClassType, { id: InstanceId; returns: Type }>(),
     disposing: [],
     quotes: new NodeMap<Expr, Categories>(),
     tupleLiterals: new NodeSet<Expr>(),

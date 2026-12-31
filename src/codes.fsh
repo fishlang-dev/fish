@@ -1421,7 +1421,7 @@ function main() {
 '@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
 names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
 warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
-'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store', 'regex-blowup', 'lost-copy', 'stale-copy' or 'deep-copy', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store', 'regex-blowup', 'lost-copy', 'stale-copy', 'deep-copy', 'external-date', 'int-division' or 'sequential-promise', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
 warning, so the program still builds.
 
 ESLint reports the same with '--report-unused-disable-directives'.
@@ -1587,6 +1587,68 @@ function main() {
 function main() {
   const b = new Bag([1, 2, 3]);
   console.log(b.total());
+}`,
+    },
+  },
+  W0026: {
+    title: "new Date(text) given text from outside the program",
+    long: {
+      text: `In Fish, 'new Date(text)' panics when 'text' is not a valid ISO 8601 or HTTP date, where
+JavaScript returns an Invalid Date. Passing text that came from a request, a file, or the
+environment can crash the program on malformed input. It is a warning, so the program still builds;
+turn it off as 'external-date'.
+
+To fix it, parse the text with 'Date.parse(text)', check for null, and pass the timestamp to
+'new Date(ms)'.`,
+      example: `function main() {
+  const raw = process.env.START_AT ?? "";
+  const d = new Date(raw);
+  console.log(d.toISOString());
+}`,
+      fixed: `function main() {
+  const raw = process.env.START_AT ?? "";
+  const ms = Date.parse(raw);
+  if (ms === null) return;
+  const d = new Date(ms);
+  console.log(d.toISOString());
+}`,
+    },
+  },
+  W0027: {
+    title: "a whole-number division whose result is used as a decimal",
+    long: {
+      text: `Dividing two integers in Fish gives a whole number, dropping the fractional part before it is
+scaled, formatted with 'toFixed', 'toPrecision' or 'toExponential', converted with 'as number' or
+'as f64', or passed to 'Math.round', 'Math.ceil' or 'Math.floor'. For example, '((1 / 3) * 100).toFixed(1)'
+evaluates to "0.0" instead of "33.3". It is a warning, so the program still builds; turn it off as
+'int-division'.
+
+To keep the fractional part, convert the operands to 'f64' before dividing.`,
+      example: `function pct(done: i64, total: i64): string {
+  return ((done / total) * 100).toFixed(1);
+}`,
+      fixed: `function pct(done: i64, total: i64): string {
+  return (((done as f64) / (total as f64)) * 100).toFixed(1);
+}`,
+    },
+  },
+  W0028: {
+    title: "a promise kept and awaited only after other async work",
+    long: {
+      text: `In JavaScript, calling an async function starts it immediately, so storing two promises and
+awaiting them afterwards runs them at once. In Fish, futures are lazy and do not start until
+awaited, so awaiting a stored promise after another promise is made or other work is awaited
+runs them one after the other instead. It is a warning, so the program still builds; turn it off
+as 'sequential-promise'.
+
+To run them together, pass them to 'Promise.all([...])' or start the call eagerly with 'spawn(...)'.`,
+      example: `async function pair(): Promise<i64[]> {
+  const a = load(1);
+  const b = load(2);
+  return [await a, await b];
+}`,
+      fixed: `async function pair(): Promise<i64[]> {
+  return await Promise.all([load(1), load(2)]);
 }`,
     },
   },

@@ -82,7 +82,7 @@ export function refuseCompat(src: string, packaged: Edition | undefined) {
 
 // A construct a migration rule finds, by the rule's id, over a file's text. An auto rule's hit
 // carries the edits that fix it, applied together or not at all, and says what they change.
-export type Action = "auto" | "guided" | "reject";
+export type Action = "auto" | "guided" | "reject" | "note";
 export type Edit = { start: usize; end: usize; text: string };
 // A hit's message is the catalog's `key` with `args`; a reject rule's hit has none, and says its rule's.
 export type Hit = {
@@ -123,6 +123,7 @@ export function fix(
   fsh?: Imported,
   rules?: string[],
   ts?: TsOptions,
+  interfaces?: InterfaceScope,
 ): { text: string; fixed: usize } {
   let text = src;
   let fixed: usize = 0;
@@ -136,7 +137,7 @@ export function fix(
     for (const m of tsImports(f))
       if (!answers.has(m))
         answers.set(m, answerOf(fsh === undefined ? "rename" : fsh(m)));
-    let fixable = hitsIn(f, parsed, text, answers, ts).filter(
+    let fixable = hitsIn(f, parsed, text, answers, ts, interfaces).filter(
       (h) =>
         h.edits !== undefined &&
         h.edits.length > 0 &&
@@ -283,6 +284,14 @@ export type Imported = (
   specifier: string,
 ) => "rename" | "ambiguous" | undefined;
 
+// Cross-file interface usage for A13: `keep` names local interfaces that must stay interfaces
+// (implemented by a class, merged, or extended by a non-data interface in another file), and
+// `dataOnly` names imported data-only interfaces that are also ported to `type`.
+export type InterfaceScope = {
+  keep: Set<string>;
+  dataOnly: Set<string>;
+};
+
 // Every migration rule's hits in a parsed file, in no particular order: the reject rules, the auto
 // rules with their edits, and the review markers among its comments. An edit that would delete a
 // comment is dropped, its hit reported but not fixed. `fsh` is as for `fix`, renaming by default.
@@ -291,13 +300,15 @@ export function migrations(
   src: string,
   fsh?: Imported,
   ts?: TsOptions,
+  interfaces?: InterfaceScope,
+  typescript?: boolean,
 ): Hit[] {
   const f = fileOf(parsed.program, src, parsed.tokens);
   let answers = new Map<string, string>();
   for (const m of tsImports(f))
     if (!answers.has(m))
       answers.set(m, answerOf(fsh === undefined ? "rename" : fsh(m)));
-  return hitsIn(f, parsed, src, answers, ts);
+  return hitsIn(f, parsed, src, answers, ts, interfaces, typescript === true);
 }
 
 // The lint's hits no `// fish-ignore-next-line` comment or `@allow` turns off, then a W0009 hit for
@@ -375,11 +386,17 @@ function hitsIn(
   src: string,
   answers: Ref<Map<string, string>>,
   ts: Ref<TsOptions | undefined>,
+  interfaces: Ref<InterfaceScope | undefined>,
+  typescript: boolean = false,
 ): Hit[] {
   const dictionary = new Dictionaries(f);
   let hits = rejectsIn(f, dictionary);
-  append(hits, autoFixes(f, answers));
+  append(hits, autoFixes(f, parsed.comments, answers, interfaces, dictionary.scopes));
   append(hits, guided(f));
+  append(hits, intDivisions(f, dictionary.scopes));
+  append(hits, sequentialPromises(parsed.program));
+  if (typescript)
+    append(hits, objectEqualityNotes(f, dictionary.scopes, objectTypes(f)));
   if (ts !== undefined) append(hits, configured(f, dictionary, ts));
   append(hits, markers(src, parsed.comments));
   for (let i: usize = 0; i < hits.length; i++) {
@@ -483,6 +500,7 @@ type Item = {
   modifiers: boolean;
   promised: boolean;
   hasBody: boolean;
+  hasElse: boolean;
   exprs: usize;
   callee: usize | undefined;
   object: usize | undefined;
@@ -511,9 +529,11 @@ type Item = {
   declarations: usize[];
   decorators: usize[];
   implements: usize[];
+  bases: usize[];
   typeArgs: usize[];
   // A function's body: its statements, or the expression an arrow function gives.
   bodyItems: usize[];
+  elseItems: usize[];
   kids: usize[];
 };
 
@@ -582,6 +602,7 @@ function blank(
     modifiers: false,
     promised: false,
     hasBody: false,
+    hasElse: false,
     exprs: 0,
     callee: undefined,
     object: undefined,
@@ -610,8 +631,10 @@ function blank(
     declarations: [],
     decorators: [],
     implements: [],
+    bases: [],
     typeArgs: [],
     bodyItems: [],
+    elseItems: [],
     kids: [],
   };
 }
@@ -829,8 +852,10 @@ function resolveIds(it: Mut<Item>, index: Ref<Map<usize, usize>>) {
   it.declarations = placesOf(index, it.declarations);
   it.decorators = placesOf(index, it.decorators);
   it.implements = placesOf(index, it.implements);
+  it.bases = placesOf(index, it.bases);
   it.typeArgs = placesOf(index, it.typeArgs);
   it.bodyItems = placesOf(index, it.bodyItems);
+  it.elseItems = placesOf(index, it.elseItems);
   it.kids = placesOf(index, it.kids);
 }
 
@@ -1008,6 +1033,7 @@ function itemOf(n: AnyNode): Item {
     );
     it.name = n.node.name;
     it.typeParams = n.node.typeParams.map((p) => p.id);
+    it.bases = n.node.extends.map((t) => t.id);
     it.members = n.node.members.map((m) => m.id);
     return it;
   }
@@ -1185,6 +1211,11 @@ function stmtItem(s: Ref<Stmt>): Item {
   let it = blank("stmt", s.kind, s.id, s.start, s.end);
   if (s.kind === "expr") {
     it.expr = s.expr.id;
+  } else if (s.kind === "if") {
+    it.expr = s.cond.id;
+    it.bodyItems = stmtIds(s.then);
+    it.hasElse = s.else !== undefined;
+    it.elseItems = stmtIds(s.else);
   } else if (s.kind === "let") {
     it.keyword = s.keyword;
     it.declarations = s.declarations.map((d) => d.id);
@@ -1238,6 +1269,7 @@ function stmtItem(s: Ref<Stmt>): Item {
   } else if (s.kind === "interface") {
     it.name = s.name;
     it.typeParams = s.typeParams.map((p) => p.id);
+    it.bases = s.extends.map((t) => t.id);
     it.members = s.members.map((m) => m.id);
   } else if (s.kind === "function") {
     it.name = s.name;
@@ -1817,7 +1849,13 @@ function saying(
 }
 
 // The auto rules' hits, each with its edits when the fix is certain from the source alone.
-function autoFixes(f: Ref<File>, answers: Ref<Map<string, string>>): Hit[] {
+function autoFixes(
+  f: Ref<File>,
+  comments: Ref<Comment[]>,
+  answers: Ref<Map<string, string>>,
+  interfaces: Ref<InterfaceScope | undefined>,
+  scopes: Ref<Scopes>,
+): Hit[] {
   let hits: Hit[] = [];
   const ambient = ambientNodes(f);
   const assigned = assignedNames(f);
@@ -1915,16 +1953,6 @@ function autoFixes(f: Ref<File>, answers: Ref<Map<string, string>>): Hit[] {
       const hit = optionHit(f, n);
       if (hit !== undefined) hits.push(hit);
     }
-    let optionals: { start: usize; type: usize | undefined }[] = [];
-    for (const p of x.params)
-      if (f.items[p]!.optional)
-        optionals.push({ start: f.items[p]!.start, type: f.items[p]!.type });
-    if ((x.kind === "property" || x.kind === "field") && x.optional)
-      optionals.push({ start: x.start, type: x.type });
-    for (const p of optionals) {
-      const hit = optionalHit(f, p.start, p.type);
-      if (hit !== undefined) hits.push(hit);
-    }
     if (isFunction(x.kind) && x.kind !== "constructor" && x.hasBody)
       append(hits, ownership(f, n, objects, changes.params.get(n)));
     // A class's method has modifiers; an object literal's doesn't, and its `this` is the object.
@@ -1938,6 +1966,8 @@ function autoFixes(f: Ref<File>, answers: Ref<Map<string, string>>): Hit[] {
     }
   }
   append(hits, counters(f));
+  append(hits, dataInterfaceHits(f, ambient, comments, interfaces));
+  append(hits, dateParseHits(f, scopes, ambient));
   return hits;
 }
 
@@ -2001,44 +2031,6 @@ function importHit(
     module,
     fshName,
   ]);
-}
-
-// A2 on an optional parameter or property: the `?` goes, and the type becomes an Option unless it
-// is one already.
-function optionalHit(
-  f: Ref<File>,
-  start: usize,
-  type: usize | undefined,
-): Hit | undefined {
-  if (type === undefined || kindAt(f, type) === "") return undefined;
-  const written = annotation(f, start, type);
-  if (written === undefined) return undefined;
-  const question = previous(f, f.tokens[written.colon]!.start);
-  if (question === undefined || !isToken(f.tokens[question]!, "?"))
-    return undefined;
-  const t: Ref<Item> = f.items[type]!;
-  const wrapped =
-    (t.kind === "union" && t.types.some((m) => nullish(f, m))) ||
-    (t.kind === "ref" && t.name === "Option");
-  const shown = text(f, written.type);
-  const q: Ref<Token> = f.tokens[question]!;
-  let edits: Edit[] = [{ start: q.start, end: q.end, text: "" }];
-  if (!wrapped) {
-    edits.push({
-      start: written.type.start,
-      end: written.type.start,
-      text: "Option<",
-    });
-    edits.push({ start: written.type.end, end: written.type.end, text: ">" });
-  }
-  return autoHit(
-    "A2",
-    q.start,
-    written.type.end,
-    wrapped ? "migrate.optionalWrapped" : "migrate.optionalBecomesOption",
-    wrapped ? [] : [shown],
-    edits,
-  );
 }
 
 // A1: a `var` becomes `const` when nothing assigns it again, else `let`, but only where `var`'s
@@ -2500,6 +2492,8 @@ function objectLike(
   const x: Ref<Item> = f.items[t]!;
   if (x.kind === "object" || x.kind === "array" || x.kind === "tuple")
     return true;
+  if (x.kind === "intersection")
+    return x.types.some((m) => objectLike(f, m, declared, generic));
   if (x.kind !== "ref") return false;
   const name = x.name!;
   if (
@@ -3704,6 +3698,560 @@ function counts(f: Ref<File>, scopes: Ref<Scopes>): Hit[] {
   return hits;
 }
 
+// G15: a `/` whose result is then used as a decimal - formatted with `toFixed`, `toPrecision` or
+// `toExponential`, converted with `as number`/`as f64`/`as f32`, passed to `Math.round`/`Math.ceil`,
+// or scaled (`*`) on the way to any of those or `Math.floor`. Skips divisions where either side is
+// already a float.
+const DECIMAL_METHODS = new Set(["toFixed", "toPrecision", "toExponential"]);
+const FLOAT_MATH = new Set([
+  "random",
+  "sqrt",
+  "sin",
+  "cos",
+  "tan",
+  "log",
+  "exp",
+  "pow",
+  "hypot",
+]);
+
+function intDivisions(f: Ref<File>, scopes: Ref<Scopes>): Hit[] {
+  let seen = new Set<usize>();
+  let hits: Hit[] = [];
+  for (const n of f.order) {
+    const x: Ref<Item> = f.items[n]!;
+    if (
+      x.kind === "as" &&
+      (typeName(f, x.type, "number") ||
+        typeName(f, x.type, "f64") ||
+        typeName(f, x.type, "f32"))
+    ) {
+      const div = findTsDiv(f, scopes, x.expr, false, 0);
+      if (div !== undefined && !seen.has(div.node)) {
+        seen.add(div.node);
+        hits.push(
+          guide("G15", f.items[div.node]!.start, f.items[div.node]!.end),
+        );
+      }
+      continue;
+    }
+    const callee = x.callee;
+    if (x.kind !== "call" || x.of !== "expr" || callee === undefined) continue;
+    const ce: Ref<Item> = f.items[callee]!;
+    if (ce.kind !== "member") continue;
+    const name = ce.name ?? "";
+    if (DECIMAL_METHODS.has(name)) {
+      const div = findTsDiv(f, scopes, ce.object, false, 0);
+      if (div !== undefined && !seen.has(div.node)) {
+        seen.add(div.node);
+        hits.push(
+          guide("G15", f.items[div.node]!.start, f.items[div.node]!.end),
+        );
+      }
+      continue;
+    }
+    if (
+      named(f, ce.object, "Math") &&
+      x.args.length === 1 &&
+      (name === "round" || name === "ceil" || name === "floor")
+    ) {
+      const div = findTsDiv(f, scopes, x.args[0]!, false, 0);
+      if (
+        div !== undefined &&
+        (name !== "floor" || div.scaled) &&
+        !seen.has(div.node)
+      ) {
+        seen.add(div.node);
+        hits.push(
+          guide("G15", f.items[div.node]!.start, f.items[div.node]!.end),
+        );
+      }
+    }
+  }
+  return hits;
+}
+
+function findTsDiv(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  e: usize | undefined,
+  scaled: boolean,
+  depth: usize,
+): { node: usize; scaled: boolean } | undefined {
+  if (e === undefined || depth > 3) return undefined;
+  const x: Ref<Item> = f.items[e]!;
+  if (x.kind === "unsafe" || x.kind === "comptime" || x.kind === "nonNull")
+    return findTsDiv(f, scopes, x.expr, scaled, depth);
+  if (x.kind === "unary" && (x.op === "+" || x.op === "-"))
+    return findTsDiv(f, scopes, x.operand, scaled, depth);
+  if (x.kind === "ident") {
+    const init = initOf(f, scopes, e);
+    return init !== undefined
+      ? findTsDiv(f, scopes, init, scaled, depth + 1)
+      : undefined;
+  }
+  if (x.kind === "binary" && x.op === "/") {
+    if (
+      isKnownFloat(f, scopes, x.left, 0) ||
+      isKnownFloat(f, scopes, x.right, 0)
+    )
+      return undefined;
+    return { node: e, scaled };
+  }
+  if (x.kind === "binary" && x.op === "*") {
+    const left = findTsDiv(f, scopes, x.left, true, depth);
+    if (left !== undefined) return left;
+    return findTsDiv(f, scopes, x.right, true, depth);
+  }
+  return undefined;
+}
+
+function isKnownFloat(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  e: usize | undefined,
+  depth: usize,
+): boolean {
+  if (e === undefined || depth > 3) return false;
+  const x: Ref<Item> = f.items[e]!;
+  if (x.kind === "float") return true;
+  if (x.kind === "unary" && (x.op === "+" || x.op === "-"))
+    return isKnownFloat(f, scopes, x.operand, depth);
+  if (x.kind === "nonNull") return isKnownFloat(f, scopes, x.expr, depth);
+  if (x.kind === "as")
+    return (
+      typeName(f, x.type, "f64") ||
+      typeName(f, x.type, "f32") ||
+      typeName(f, x.type, "number")
+    );
+  if (x.kind === "ident") {
+    const b = resolve(f, scopes, e);
+    if (b === undefined) return false;
+    if (b.kind === "param")
+      return (
+        typeName(f, f.items[b.param]!.type, "f64") ||
+        typeName(f, f.items[b.param]!.type, "f32")
+      );
+    if (b.kind === "let") {
+      const d: Ref<Item> = f.items[b.declarator]!;
+      if (typeName(f, d.type, "f64") || typeName(f, d.type, "f32")) return true;
+      return isKnownFloat(f, scopes, d.init, depth + 1);
+    }
+    return false;
+  }
+  if (x.kind === "call" && x.callee !== undefined) {
+    if (named(f, x.callee, "parseFloat") || named(f, x.callee, "Number"))
+      return true;
+    const ce: Ref<Item> = f.items[x.callee]!;
+    if (
+      ce.kind === "member" &&
+      named(f, ce.object, "Number") &&
+      ce.name === "parseFloat"
+    )
+      return true;
+    if (
+      ce.kind === "member" &&
+      named(f, ce.object, "Math") &&
+      FLOAT_MATH.has(ce.name ?? "")
+    )
+      return true;
+    if (
+      ce.kind === "member" &&
+      named(f, ce.object, "performance") &&
+      ce.name === "now"
+    )
+      return true;
+  }
+  return false;
+}
+
+type TsPending = {
+  start: usize;
+  end: usize;
+  intervened: boolean;
+};
+
+// C2: a promise-producing call stored in a local and awaited only after another promise-producing
+// call is made or other work is awaited. Fish futures are lazy and run sequentially here instead
+// of concurrently as in JavaScript.
+function sequentialPromises(program: Ref<Stmt[]>): Hit[] {
+  let asyncNames = new Set<string>();
+  collectAsyncNames({ of: "stmts", node: program }, asyncNames);
+  let hits: Hit[] = [];
+  let seen = new Set<usize>();
+  findAsyncBodies({ of: "stmts", node: program }, asyncNames, seen, hits);
+  return hits;
+}
+
+function collectAsyncNames(n: AnyNode, out: Mut<Set<string>>): void {
+  if (n.of === "stmt") {
+    const s = n.node;
+    if (s.kind === "function" && s.async) out.add(s.name);
+    else if (s.kind === "let") {
+      for (const d of s.declarations) {
+        if (d.target.kind === "ident" && d.init !== undefined) {
+          const init: Ref<Expr> = d.init!;
+          if (
+            (init.kind === "arrow" && init.async) ||
+            (init.kind === "function" && init.async)
+          )
+            out.add(d.target.name);
+        }
+      }
+    }
+  }
+  forEachChild(n, (c) => collectAsyncNames(c, out));
+}
+
+function findAsyncBodies(
+  n: AnyNode,
+  asyncNames: Ref<Set<string>>,
+  seen: Mut<Set<usize>>,
+  hits: Mut<Hit[]>,
+): void {
+  if (
+    n.of === "stmt" &&
+    n.node.kind === "function" &&
+    n.node.async &&
+    n.node.body !== undefined
+  )
+    scanAsyncStmts(n.node.body!, asyncNames, seen, hits);
+  else if (n.of === "expr") {
+    const e = n.node;
+    if (e.kind === "function" && e.async)
+      scanAsyncStmts(e.body, asyncNames, seen, hits);
+    else if (e.kind === "arrow" && e.async && Array.isArray(e.body))
+      scanAsyncStmts(e.body as Stmt[], asyncNames, seen, hits);
+  } else if (
+    n.of === "classMember" &&
+    n.node.kind === "method" &&
+    n.node.modifiers.includes("async") &&
+    n.node.body !== undefined
+  )
+    scanAsyncStmts(n.node.body!, asyncNames, seen, hits);
+  forEachChild(n, (c) => findAsyncBodies(c, asyncNames, seen, hits));
+}
+
+function scanAsyncStmts(
+  body: Ref<Stmt[]>,
+  asyncNames: Ref<Set<string>>,
+  seen: Mut<Set<usize>>,
+  hits: Mut<Hit[]>,
+): void {
+  let awaitedNames = new Set<string>();
+  collectAwaitedNames({ of: "stmts", node: body }, awaitedNames);
+  if (awaitedNames.size === 0) return;
+  let pending = new Map<string, TsPending>();
+  visitSeqPromise(
+    { of: "stmts", node: body },
+    awaitedNames,
+    asyncNames,
+    pending,
+    seen,
+    hits,
+  );
+}
+
+function unwrapTsExpr(e: Ref<Expr>): Ref<Expr> {
+  if (e.kind === "nonNull" || e.kind === "unsafe" || e.kind === "comptime")
+    return unwrapTsExpr(e.expr);
+  return e;
+}
+
+function collectAwaitedNames(n: AnyNode, out: Mut<Set<string>>): void {
+  if (
+    n.of === "expr" &&
+    (n.node.kind === "function" || n.node.kind === "arrow")
+  )
+    return;
+  if (
+    n.of === "stmt" &&
+    (n.node.kind === "function" || n.node.kind === "class")
+  )
+    return;
+  if (n.of === "classNode") return;
+  if (n.of === "expr" && n.node.kind === "unary" && n.node.op === "await") {
+    const inner = unwrapTsExpr(n.node.operand);
+    if (inner.kind === "ident") out.add(inner.name);
+  }
+  forEachChild(n, (c) => collectAwaitedNames(c, out));
+}
+
+function isSpawnCall(e: Ref<Expr>): boolean {
+  return (
+    e.kind === "call" && e.callee.kind === "ident" && e.callee.name === "spawn"
+  );
+}
+
+function isKnownAsyncCall(e: Ref<Expr>, asyncNames: Ref<Set<string>>): boolean {
+  return (
+    e.kind === "call" &&
+    e.callee.kind === "ident" &&
+    asyncNames.has(e.callee.name)
+  );
+}
+
+function markTsPendingIntervened(pending: Mut<Map<string, TsPending>>): void {
+  let keys: string[] = [];
+  for (const k of pending.keys()) keys.push(k);
+  for (const k of keys) {
+    const p = pending.get(k)!;
+    if (!p.intervened)
+      pending.set(k, { start: p.start, end: p.end, intervened: true });
+  }
+}
+
+function cloneTsPending(
+  pending: Ref<Map<string, TsPending>>,
+): Map<string, TsPending> {
+  let copy = new Map<string, TsPending>();
+  for (const [k, v] of pending)
+    copy.set(k, { start: v.start, end: v.end, intervened: v.intervened });
+  return copy;
+}
+
+function visitSeqPromise(
+  n: AnyNode,
+  awaitedNames: Ref<Set<string>>,
+  asyncNames: Ref<Set<string>>,
+  pending: Mut<Map<string, TsPending>>,
+  seen: Mut<Set<usize>>,
+  hits: Mut<Hit[]>,
+): void {
+  if (
+    n.of === "expr" &&
+    (n.node.kind === "function" || n.node.kind === "arrow")
+  )
+    return;
+  if (
+    n.of === "stmt" &&
+    (n.node.kind === "function" || n.node.kind === "class")
+  )
+    return;
+  if (n.of === "classNode") return;
+
+  if (n.of === "stmt") {
+    const s = n.node;
+    if (s.kind === "if") {
+      visitSeqPromise(
+        { of: "expr", node: s.cond },
+        awaitedNames,
+        asyncNames,
+        pending,
+        seen,
+        hits,
+      );
+      let thenPending = cloneTsPending(pending);
+      let elsePending = cloneTsPending(pending);
+      visitSeqPromise(
+        { of: "stmts", node: s.then },
+        awaitedNames,
+        asyncNames,
+        thenPending,
+        seen,
+        hits,
+      );
+      if (s.else !== undefined)
+        visitSeqPromise(
+          { of: "stmts", node: s.else! },
+          awaitedNames,
+          asyncNames,
+          elsePending,
+          seen,
+          hits,
+        );
+      let keys: string[] = [];
+      for (const k of pending.keys()) keys.push(k);
+      for (const k of keys) {
+        const t = thenPending.get(k);
+        const e = elsePending.get(k);
+        if (t === undefined && e === undefined) pending.delete(k);
+        else if (
+          (t !== undefined && t.intervened) ||
+          (e !== undefined && e.intervened)
+        ) {
+          const orig = pending.get(k)!;
+          pending.set(k, {
+            start: orig.start,
+            end: orig.end,
+            intervened: true,
+          });
+        }
+      }
+      return;
+    }
+    if (s.kind === "let") {
+      for (const d of s.declarations) {
+        if (d.init === undefined) continue;
+        const init: Ref<Expr> = d.init!;
+        if (
+          d.target.kind === "ident" &&
+          init.kind === "call" &&
+          !isSpawnCall(init) &&
+          (awaitedNames.has(d.target.name) ||
+            isKnownAsyncCall(init, asyncNames))
+        ) {
+          visitSeqPromise(
+            { of: "expr", node: init.callee },
+            awaitedNames,
+            asyncNames,
+            pending,
+            seen,
+            hits,
+          );
+          for (const a of init.args)
+            visitSeqPromise(
+              { of: "expr", node: a },
+              awaitedNames,
+              asyncNames,
+              pending,
+              seen,
+              hits,
+            );
+          markTsPendingIntervened(pending);
+          if (awaitedNames.has(d.target.name))
+            pending.set(d.target.name, {
+              start: init.start,
+              end: init.end,
+              intervened: false,
+            });
+          continue;
+        }
+        visitSeqPromise(
+          { of: "expr", node: init },
+          awaitedNames,
+          asyncNames,
+          pending,
+          seen,
+          hits,
+        );
+      }
+      return;
+    }
+    if (s.kind === "forOf") {
+      visitSeqPromise(
+        { of: "expr", node: s.right },
+        awaitedNames,
+        asyncNames,
+        pending,
+        seen,
+        hits,
+      );
+      if (s.await) markTsPendingIntervened(pending);
+      visitSeqPromise(
+        { of: "stmts", node: s.body },
+        awaitedNames,
+        asyncNames,
+        pending,
+        seen,
+        hits,
+      );
+      return;
+    }
+  }
+
+  if (n.of === "expr") {
+    const e = n.node;
+    if (e.kind === "unary" && e.op === "await") {
+      const inner = unwrapTsExpr(e.operand);
+      if (inner.kind === "ident" && pending.has(inner.name)) {
+        const p = pending.get(inner.name)!;
+        if (p.intervened && !seen.has(p.start)) {
+          seen.add(p.start);
+          hits.push(guide("C2", p.start, p.end));
+        }
+        pending.delete(inner.name);
+        markTsPendingIntervened(pending);
+        return;
+      }
+      visitSeqPromise(
+        { of: "expr", node: e.operand },
+        awaitedNames,
+        asyncNames,
+        pending,
+        seen,
+        hits,
+      );
+      markTsPendingIntervened(pending);
+      return;
+    }
+    if (e.kind === "call") {
+      visitSeqPromise(
+        { of: "expr", node: e.callee },
+        awaitedNames,
+        asyncNames,
+        pending,
+        seen,
+        hits,
+      );
+      for (const a of e.args)
+        visitSeqPromise(
+          { of: "expr", node: a },
+          awaitedNames,
+          asyncNames,
+          pending,
+          seen,
+          hits,
+        );
+      if (!isSpawnCall(e) && isKnownAsyncCall(e, asyncNames))
+        markTsPendingIntervened(pending);
+      return;
+    }
+    if (e.kind === "assign" && e.target.kind === "ident") {
+      pending.delete(e.target.name);
+      if (
+        e.value.kind === "call" &&
+        !isSpawnCall(e.value) &&
+        (awaitedNames.has(e.target.name) ||
+          isKnownAsyncCall(e.value, asyncNames))
+      ) {
+        visitSeqPromise(
+          { of: "expr", node: e.value.callee },
+          awaitedNames,
+          asyncNames,
+          pending,
+          seen,
+          hits,
+        );
+        for (const a of e.value.args)
+          visitSeqPromise(
+            { of: "expr", node: a },
+            awaitedNames,
+            asyncNames,
+            pending,
+            seen,
+            hits,
+          );
+        markTsPendingIntervened(pending);
+        if (awaitedNames.has(e.target.name))
+          pending.set(e.target.name, {
+            start: e.value.start,
+            end: e.value.end,
+            intervened: false,
+          });
+        return;
+      }
+      visitSeqPromise(
+        { of: "expr", node: e.value },
+        awaitedNames,
+        asyncNames,
+        pending,
+        seen,
+        hits,
+      );
+      return;
+    }
+    if (e.kind === "ident") {
+      pending.delete(e.name);
+      return;
+    }
+  }
+
+  forEachChild(n, (c) =>
+    visitSeqPromise(c, awaitedNames, asyncNames, pending, seen, hits),
+  );
+}
+
 const VALUES = new Set(["object", "array", "new", "call"]);
 // Past any offset a file can have, for a scope without its text.
 const BEYOND: usize = 9007199254740991;
@@ -3926,4 +4474,1308 @@ function mutation(f: Ref<File>, use: usize): usize | undefined {
   )
     return holder;
   return undefined;
+}
+
+// A13: interfaces that hold only fields, that no class implements and nothing merges with or
+// extends into a non-data interface, become `type` aliases; an `extends` between two data-only
+// interfaces becomes an intersection.
+function dataInterfaceHits(
+  f: Ref<File>,
+  ambient: Ref<Set<usize>>,
+  comments: Ref<Comment[]>,
+  interfaces: Ref<InterfaceScope | undefined>,
+): Hit[] {
+  let mergedNodes = new Set<usize>();
+  let listOf = new Map<usize, usize>();
+  let byListName = new Map<string, usize>();
+  for (let li: usize = 0; li < f.lists.length; li++) {
+    const list: Ref<usize[]> = f.lists[li]!;
+    let seen = new Map<string, { kind: string; node: usize }[]>();
+    for (const s of list) {
+      const x: Ref<Item> = f.items[s]!;
+      let d: usize = s;
+      const body = x.body;
+      const declaration = x.declaration;
+      if (
+        (x.kind === "export" || x.kind === "declare") &&
+        body !== undefined &&
+        kindAt(f, body) !== ""
+      )
+        d = body;
+      else if (
+        x.kind === "exportDefault" &&
+        declaration !== undefined &&
+        kindAt(f, declaration) !== ""
+      )
+        d = declaration;
+      const dx: Ref<Item> = f.items[d]!;
+      const name = dx.name;
+      if (
+        x.kind === "" ||
+        dx.kind === "" ||
+        !MERGING.has(dx.kind) ||
+        name === undefined ||
+        dx.quoted ||
+        dx.global
+      )
+        continue;
+      if (dx.kind === "interface") {
+        listOf.set(d, li);
+        const key = `${li}\0${name}`;
+        if (!byListName.has(key)) byListName.set(key, d);
+      }
+      const had = seen.get(name);
+      let entries: { kind: string; node: usize }[] = had === undefined ? [] : had;
+      entries.push({ kind: dx.kind, node: d });
+      seen.set(name, entries);
+    }
+    for (const entries of seen.values()) {
+      let hasMerge = false;
+      for (let i: usize = 0; i < entries.length && !hasMerge; i++) {
+        for (let j: usize = i + 1; j < entries.length; j++) {
+          if (merges(entries[i]!.kind, entries[j]!.kind)) {
+            hasMerge = true;
+            break;
+          }
+        }
+      }
+      if (hasMerge) {
+        for (const e of entries)
+          if (e.kind === "interface") mergedNodes.add(e.node);
+      }
+    }
+  }
+
+  let implementedNames = new Set<string>();
+  let allInterfaces: usize[] = [];
+  for (const n of f.order) {
+    const x: Ref<Item> = f.items[n]!;
+    if (x.kind === "class") {
+      for (const t of x.implements) {
+        const tx: Ref<Item> = f.items[t]!;
+        if (tx.kind === "ref" && tx.name !== undefined)
+          implementedNames.add(tx.name!);
+      }
+    } else if (x.kind === "interface") {
+      allInterfaces.push(n);
+    }
+  }
+  if (allInterfaces.length === 0) return [];
+
+  let editsByNode = new Map<usize, Edit[]>();
+  let convertible = new Set<usize>();
+  for (const n of allInterfaces) {
+    const x: Ref<Item> = f.items[n]!;
+    if (ambient.has(n) || mergedNodes.has(n) || x.name === undefined) continue;
+    if (x.parent !== undefined && f.items[x.parent!]!.kind === "exportDefault")
+      continue;
+    if (implementedNames.has(x.name!)) continue;
+    const li = listOf.get(n);
+    const isTop = li === 0;
+    if (isTop && interfaces !== undefined && interfaces.keep.has(x.name!))
+      continue;
+    let onlyFields = true;
+    for (const m of x.members) {
+      const mx: Ref<Item> = f.items[m]!;
+      if (mx.kind !== "property" || mx.nameExpr !== undefined) {
+        onlyFields = false;
+        break;
+      }
+    }
+    if (!onlyFields) continue;
+    const edits = interfaceEdits(f, n);
+    if (edits === undefined) continue;
+    if (edits.some((e) => hasCommentIn(comments, e.start, e.end))) continue;
+    editsByNode.set(n, edits);
+    convertible.add(n);
+  }
+
+  const resolveLocal = (name: string, li: usize | undefined): usize | undefined => {
+    if (li !== undefined) {
+      const found = byListName.get(`${li!}\0${name}`);
+      if (found !== undefined) return found;
+    }
+    return byListName.get(`0\0${name}`);
+  };
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const n of allInterfaces) {
+      const x: Ref<Item> = f.items[n]!;
+      const li = listOf.get(n);
+      if (convertible.has(n)) {
+        for (const b of x.bases) {
+          const bx: Ref<Item> = f.items[b]!;
+          if (bx.kind !== "ref" || bx.name === undefined) {
+            convertible.delete(n);
+            changed = true;
+            break;
+          }
+          const bn = resolveLocal(bx.name!, li);
+          const ok =
+            bn !== undefined
+              ? convertible.has(bn!)
+              : interfaces !== undefined && interfaces.dataOnly.has(bx.name!);
+          if (!ok) {
+            convertible.delete(n);
+            changed = true;
+            break;
+          }
+        }
+      } else {
+        for (const b of x.bases) {
+          const bx: Ref<Item> = f.items[b]!;
+          if (bx.kind !== "ref" || bx.name === undefined) continue;
+          const bn = resolveLocal(bx.name!, li);
+          if (bn !== undefined && convertible.has(bn!)) {
+            convertible.delete(bn!);
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+
+  let hits: Hit[] = [];
+  for (const n of allInterfaces) {
+    if (!convertible.has(n)) continue;
+    const x: Ref<Item> = f.items[n]!;
+    const edits = editsByNode.get(n);
+    if (edits === undefined) continue;
+    hits.push(
+      autoHit(
+        "A13",
+        x.start,
+        x.end,
+        "migrate.dataInterface",
+        [x.name!],
+        edits,
+      ),
+    );
+  }
+  return hits;
+}
+
+function interfaceEdits(f: Ref<File>, n: usize): Edit[] | undefined {
+  const x: Ref<Item> = f.items[n]!;
+  const kwIdx = next(f, x.start);
+  if (kwIdx === undefined || !isToken(f.tokens[kwIdx]!, "interface"))
+    return undefined;
+  const nameIdx = kwIdx + 1;
+  if (nameIdx >= f.tokens.length) return undefined;
+  let afterHeader = f.tokens[nameIdx]!.end;
+  if (x.typeParams.length > 0) {
+    const lastTpEnd = f.items[x.typeParams[x.typeParams.length - 1]!]!.end;
+    let i = tokenAt(f, lastTpEnd);
+    let foundClose = false;
+    while (i < f.tokens.length && f.tokens[i]!.start < x.end) {
+      if (isToken(f.tokens[i]!, ">")) {
+        afterHeader = f.tokens[i]!.end;
+        foundClose = true;
+        break;
+      }
+      i++;
+    }
+    if (!foundClose) return undefined;
+  }
+  let braceFrom = afterHeader;
+  if (x.bases.length > 0)
+    braceFrom = f.items[x.bases[x.bases.length - 1]!]!.end;
+  let openBrace: usize | undefined = undefined;
+  for (
+    let i = tokenAt(f, braceFrom);
+    i < f.tokens.length && f.tokens[i]!.start < x.end;
+    i++
+  ) {
+    if (isToken(f.tokens[i]!, "{")) {
+      openBrace = i;
+      break;
+    }
+  }
+  if (openBrace === undefined) return undefined;
+  const afterEnd = next(f, x.end);
+  const semi =
+    afterEnd !== undefined && isToken(f.tokens[afterEnd]!, ";") ? "" : ";";
+  let edits: Edit[] = [
+    {
+      start: f.tokens[kwIdx]!.start,
+      end: f.tokens[kwIdx]!.end,
+      text: "type",
+    },
+  ];
+  if (x.bases.length === 0) {
+    edits.push({
+      start: afterHeader,
+      end: f.tokens[openBrace!]!.start,
+      text: " = ",
+    });
+    if (semi !== "") edits.push({ start: x.end, end: x.end, text: semi });
+    return edits;
+  }
+  let baseTexts: string[] = [];
+  for (const b of x.bases) baseTexts.push(text(f, spanOf(f, b)));
+  const joined = baseTexts.join(" & ");
+  const innerEmpty =
+    x.members.length === 0 &&
+    f.src
+      .slice(f.tokens[openBrace!]!.end as i64, (x.end - 1) as i64)
+      .trim() === "";
+  if (innerEmpty) {
+    edits.push({
+      start: afterHeader,
+      end: x.end,
+      text: ` = ${joined}${semi}`,
+    });
+  } else {
+    edits.push({
+      start: afterHeader,
+      end: f.tokens[openBrace!]!.start,
+      text: ` = ${joined} & `,
+    });
+    if (semi !== "") edits.push({ start: x.end, end: x.end, text: semi });
+  }
+  return edits;
+}
+
+// Resolves a relative import specifier from `fromPath` to one of the known project file paths.
+function resolveProjectModule(
+  fromPath: string,
+  specifier: string,
+  known: Ref<Set<string>>,
+): string | undefined {
+  if (!specifier.startsWith(".")) return undefined;
+  const base = resolvePath(dirname(fromPath), specifier);
+  if (known.has(base)) return base;
+  const exts = [".ts", ".tsx", ".mts", ".fsh"];
+  for (const ext of exts) {
+    if (known.has(`${base}${ext}`)) return `${base}${ext}`;
+  }
+  if (base.endsWith(".js") || base.endsWith(".mjs")) {
+    const stem = base.replace(/\.(m?js)$/, "");
+    for (const ext of exts) {
+      if (known.has(`${stem}${ext}`)) return `${stem}${ext}`;
+    }
+  }
+  for (const ext of exts) {
+    if (known.has(`${base}/index${ext}`)) return `${base}/index${ext}`;
+  }
+  return undefined;
+}
+
+// Computes cross-file `InterfaceScope` for each file in a multi-file port or lint run.
+export function projectInterfaceScopes(
+  files: Ref<{ path: string; program: Stmt[] }[]>,
+): Map<string, InterfaceScope> {
+  let known = new Set<string>();
+  for (const file of files) known.add(resolvePath(file.path));
+
+  type ImportedTarget = { file: string; exported: string };
+  type FileInfo = {
+    path: string;
+    namedImports: Map<string, ImportedTarget>;
+    nsImports: Map<string, string>;
+    topInterfaces: string[];
+  };
+
+  let infos: FileInfo[] = [];
+  let dataOnlyKeys = new Set<string>();
+  let implementedKeys = new Set<string>();
+  let extendsByKey = new Map<string, string[]>();
+  let allKeys: string[] = [];
+  let extraSubs: { bases: string[] }[] = [];
+
+  for (const file of files) {
+    const path = resolvePath(file.path);
+    let namedImports = new Map<string, ImportedTarget>();
+    let nsImports = new Map<string, string>();
+
+    for (const st of file.program) {
+      if (st.kind !== "import") continue;
+      const target = resolveProjectModule(path, st.module, known);
+      if (target === undefined) continue;
+      if (st.namespace !== undefined) nsImports.set(st.namespace!, target!);
+      if (st.named !== undefined) {
+        for (const sp of st.named!) {
+          const local = sp.alias !== undefined ? sp.alias! : sp.name;
+          namedImports.set(local, { file: target!, exported: sp.name });
+        }
+      }
+    }
+
+    const resolveName = (raw: string): string =>
+      resolveProjectInterfaceName(raw, path, namedImports, nsImports);
+
+    // Find merged top-level names in this file.
+    let seenKinds = new Map<string, string[]>();
+    for (const st of file.program) {
+      const inner: Ref<Stmt> =
+        st.kind === "export" || st.kind === "declare"
+          ? st.body
+          : st.kind === "exportDefault" && st.declaration !== undefined
+            ? st.declaration!
+            : st;
+      if (!MERGING.has(inner.kind)) continue;
+      const nm =
+        inner.kind === "interface" ||
+        inner.kind === "enum" ||
+        inner.kind === "namespace" ||
+        inner.kind === "function"
+          ? inner.name
+          : inner.kind === "class" && inner.name !== undefined
+            ? inner.name!
+            : "";
+      if (nm === "") continue;
+      const had = seenKinds.get(nm);
+      let list: string[] = had === undefined ? [] : had;
+      list.push(inner.kind);
+      seenKinds.set(nm, list);
+    }
+    let mergedNames = new Set<string>();
+    for (const [nm, kinds] of seenKinds) {
+      let hasMerge = false;
+      for (let i: usize = 0; i < kinds.length && !hasMerge; i++) {
+        for (let j: usize = i + 1; j < kinds.length; j++) {
+          if (merges(kinds[i]!, kinds[j]!)) {
+            hasMerge = true;
+            break;
+          }
+        }
+      }
+      if (hasMerge) mergedNames.add(nm);
+    }
+
+    let topInterfaces: string[] = [];
+    let topInterfaceNodes = new Set<usize>();
+    for (const st of file.program) {
+      if (st.kind === "declare" || st.kind === "exportDefault") continue;
+      const inner: Ref<Stmt> = st.kind === "export" ? st.body : st;
+      if (inner.kind !== "interface") continue;
+      topInterfaceNodes.add(inner.id);
+      topInterfaces.push(inner.name);
+      const key = `${path}\0${inner.name}`;
+      allKeys.push(key);
+      let bases: string[] = [];
+      for (const b of inner.extends) {
+        bases.push(b.kind === "ref" ? resolveName(b.name) : "");
+      }
+      extendsByKey.set(key, bases);
+      const onlyFields = inner.members.every(
+        (m) => m.kind === "property" && typeof m.name === "string",
+      );
+      if (onlyFields && !mergedNames.has(inner.name)) dataOnlyKeys.add(key);
+    }
+
+    // Walk entire file for `class ... implements ...` and any non-top-level `interface ... extends ...`.
+    walkProjectInterfaces(
+      { of: "stmts", node: file.program },
+      topInterfaceNodes,
+      path,
+      namedImports,
+      nsImports,
+      implementedKeys,
+      extraSubs,
+    );
+
+    infos.push({ path, namedImports, nsImports, topInterfaces });
+  }
+
+  let convertible = new Set<string>();
+  for (const key of dataOnlyKeys) {
+    if (!implementedKeys.has(key)) convertible.add(key);
+  }
+  // Any non-top-level interface extending a top-level interface blocks it unless we also track it;
+  // conservatively block top-level interfaces extended by nested interfaces.
+  for (const sub of extraSubs) {
+    for (const b of sub.bases) convertible.delete(b);
+  }
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const key of allKeys) {
+      const bases = extendsByKey.get(key);
+      if (bases === undefined) continue;
+      if (convertible.has(key)) {
+        for (const b of bases) {
+          if (!convertible.has(b)) {
+            convertible.delete(key);
+            changed = true;
+            break;
+          }
+        }
+      } else {
+        for (const b of bases) {
+          if (convertible.has(b)) {
+            convertible.delete(b);
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+
+  let scopes = new Map<string, InterfaceScope>();
+  for (const info of infos) {
+    let keep = new Set<string>();
+    for (const nm of info.topInterfaces) {
+      if (!convertible.has(`${info.path}\0${nm}`)) keep.add(nm);
+    }
+    let dataOnly = new Set<string>();
+    for (const [local, imp] of info.namedImports) {
+      if (convertible.has(`${imp.file}\0${imp.exported}`)) dataOnly.add(local);
+    }
+    for (const [ns, target] of info.nsImports) {
+      const prefix = `${target}\0`;
+      for (const key of convertible) {
+        if (key.startsWith(prefix))
+          dataOnly.add(`${ns}.${key.slice(prefix.length as i64)}`);
+      }
+    }
+    scopes.set(info.path, { keep, dataOnly });
+  }
+  return scopes;
+}
+
+function resolveProjectInterfaceName(
+  raw: string,
+  path: string,
+  namedImports: Ref<Map<string, { file: string; exported: string }>>,
+  nsImports: Ref<Map<string, string>>,
+): string {
+  const dot = raw.indexOf(".");
+  if (dot >= 0) {
+    const ns = raw.slice(0, dot);
+    const member = raw.slice(dot + 1);
+    const target = nsImports.get(ns);
+    return target !== undefined ? `${target!}\0${member}` : "";
+  }
+  const imp = namedImports.get(raw);
+  if (imp !== undefined) return `${imp.file}\0${imp.exported}`;
+  return `${path}\0${raw}`;
+}
+
+function walkProjectInterfaces(
+  n: AnyNode,
+  topInterfaceNodes: Ref<Set<usize>>,
+  path: string,
+  namedImports: Ref<Map<string, { file: string; exported: string }>>,
+  nsImports: Ref<Map<string, string>>,
+  implementedKeys: Mut<Set<string>>,
+  extraSubs: Mut<{ bases: string[] }[]>,
+): void {
+  if (n.of === "stmt") {
+    const s: Ref<Stmt> = n.node;
+    if (s.kind === "class") {
+      for (const t of s.implements) {
+        if (t.kind === "ref")
+          implementedKeys.add(
+            resolveProjectInterfaceName(t.name, path, namedImports, nsImports),
+          );
+      }
+    } else if (s.kind === "interface" && !topInterfaceNodes.has(s.id)) {
+      if (s.extends.length > 0) {
+        let bases: string[] = [];
+        for (const b of s.extends) {
+          if (b.kind === "ref")
+            bases.push(
+              resolveProjectInterfaceName(
+                b.name,
+                path,
+                namedImports,
+                nsImports,
+              ),
+            );
+        }
+        if (bases.length > 0) extraSubs.push({ bases });
+      }
+    }
+  } else if (n.of === "expr") {
+    const e: Ref<Expr> = n.node;
+    if (e.kind === "class") {
+      for (const t of e.implements) {
+        if (t.kind === "ref")
+          implementedKeys.add(
+            resolveProjectInterfaceName(t.name, path, namedImports, nsImports),
+          );
+      }
+    }
+  }
+  forEachChild(n, (c) =>
+    walkProjectInterfaces(
+      c,
+      topInterfaceNodes,
+      path,
+      namedImports,
+      nsImports,
+      implementedKeys,
+      extraSubs,
+    ),
+  );
+}
+const BUILTIN_OBJECT_TYPES = new Set([
+  "object",
+  "Array",
+  "ReadonlyArray",
+  "Record",
+  "Map",
+  "Set",
+  "WeakMap",
+  "WeakSet",
+  "Date",
+  "RegExp",
+  "Error",
+  "URL",
+  "Buffer",
+  "Uint8Array",
+  "Int8Array",
+  "Int16Array",
+  "Int32Array",
+  "Uint16Array",
+  "Uint32Array",
+  "Float32Array",
+  "Float64Array",
+  "ArrayBuffer",
+  "DataView",
+]);
+
+const TRANSPARENT_TYPE_WRAPPERS = new Set([
+  "Ref",
+  "Mut",
+  "Option",
+  "Readonly",
+  "Partial",
+  "Required",
+  "Pick",
+  "Omit",
+]);
+
+// The type parameter names in scope at `from`.
+function enclosingTypeParams(f: Ref<File>, from: usize): Set<string> {
+  let names = new Set<string>();
+  let cur: usize | undefined = from;
+  while (cur !== undefined) {
+    const it: Ref<Item> = f.items[cur]!;
+    for (const p of it.typeParams) {
+      const name = nameAt(f, p);
+      if (name !== undefined) names.add(name);
+    }
+    cur = it.parent;
+  }
+  return names;
+}
+
+// Whether an expression is null, undefined, a primitive literal, or a primitive-yielding unary op.
+function isNullishOrLiteral(f: Ref<File>, e: usize): boolean {
+  const x: Ref<Item> = f.items[e]!;
+  if (x.kind === "nonNull" && x.expr !== undefined)
+    return isNullishOrLiteral(f, x.expr);
+  if (x.kind === "null") return true;
+  if (x.kind === "ident" && x.name === "undefined") return true;
+  if (
+    x.kind === "int" ||
+    x.kind === "float" ||
+    x.kind === "string" ||
+    x.kind === "bool" ||
+    x.kind === "template" ||
+    x.kind === "regex" ||
+    x.kind === "bigint"
+  )
+    return true;
+  if (
+    x.kind === "unary" &&
+    (x.op === "typeof" ||
+      x.op === "void" ||
+      x.op === "!" ||
+      x.op === "+" ||
+      x.op === "-" ||
+      x.op === "~" ||
+      x.op === "delete")
+  )
+    return true;
+  return false;
+}
+
+// Whether a type node names an object, array, tuple, or class/interface instance (including
+// nullable unions whose non-nullish members are all object-like).
+function isObjectType(
+  f: Ref<File>,
+  t: usize,
+  declared: Ref<Map<string, boolean>>,
+  generic: Ref<Set<string>>,
+  depth: usize,
+): boolean {
+  if (depth > 8) return false;
+  const x: Ref<Item> = f.items[t]!;
+  if (x.kind === "object" || x.kind === "array" || x.kind === "tuple")
+    return true;
+  if (x.kind === "operator" && x.op === "readonly" && x.type !== undefined)
+    return isObjectType(f, x.type, declared, generic, depth + 1);
+  if (x.kind === "union") {
+    let anyNonNullish = false;
+    for (const m of x.types) {
+      if (nullish(f, m)) continue;
+      anyNonNullish = true;
+      if (!isObjectType(f, m, declared, generic, depth + 1)) return false;
+    }
+    return anyNonNullish;
+  }
+  if (x.kind === "intersection")
+    return x.types.some((m) =>
+      isObjectType(f, m, declared, generic, depth + 1),
+    );
+  if (x.kind !== "ref") return false;
+  const name = x.name!;
+  if (BUILTIN_OBJECT_TYPES.has(name)) return true;
+  if (TRANSPARENT_TYPE_WRAPPERS.has(name))
+    return (
+      x.args.length > 0 &&
+      isObjectType(f, x.args[0]!, declared, generic, depth + 1)
+    );
+  if (
+    PRIMITIVES.has(name) ||
+    generic.has(name) ||
+    name === "Rc" ||
+    name === "Weak" ||
+    name === "Atomic" ||
+    name === "Function"
+  )
+    return false;
+  const known = declared.get(name);
+  return known === undefined ? true : known;
+}
+
+// Whether an expression is known or inferred to evaluate to an object, array, or instance.
+function isObjectExpr(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  declared: Ref<Map<string, boolean>>,
+  e: usize,
+  depth: usize,
+): boolean {
+  if (depth > 6) return false;
+  const x: Ref<Item> = f.items[e]!;
+  if (x.kind === "object" || x.kind === "array" || x.kind === "this")
+    return true;
+  if (x.kind === "new") {
+    const cname =
+      kindAt(f, x.callee) === "ident" ? nameAt(f, x.callee) : undefined;
+    if (
+      cname === "Rc" ||
+      cname === "Weak" ||
+      cname === "Atomic" ||
+      cname === "String" ||
+      cname === "Number" ||
+      cname === "Boolean"
+    )
+      return false;
+    return true;
+  }
+  if (x.kind === "nonNull" && x.expr !== undefined)
+    return isObjectExpr(f, scopes, declared, x.expr, depth + 1);
+  if (
+    (x.kind === "as" || x.kind === "satisfies" || x.kind === "assertion") &&
+    x.type !== undefined
+  )
+    return isObjectType(f, x.type, declared, enclosingTypeParams(f, e), 0);
+  if (x.kind === "ident") {
+    if (x.name === "undefined") return false;
+    const b = resolve(f, scopes, e);
+    if (b === undefined) return false;
+    if (b.kind === "param") {
+      if (kindAt(f, f.items[b.param]!.pattern) !== "ident") return false;
+      const t = f.items[b.param]!.type;
+      return (
+        t !== undefined &&
+        isObjectType(f, t, declared, enclosingTypeParams(f, b.fn), 0)
+      );
+    }
+    if (b.kind === "let") {
+      const d: Ref<Item> = f.items[b.declarator]!;
+      if (kindAt(f, d.target) !== "ident") return false;
+      if (d.type !== undefined)
+        return isObjectType(
+          f,
+          d.type,
+          declared,
+          enclosingTypeParams(f, b.let),
+          0,
+        );
+      if (d.init !== undefined)
+        return isObjectExpr(f, scopes, declared, d.init, depth + 1);
+    }
+    return false;
+  }
+  if (
+    x.kind === "call" &&
+    x.callee !== undefined &&
+    kindAt(f, x.callee) === "ident"
+  ) {
+    const b = resolve(f, scopes, x.callee);
+    if (b !== undefined && b.kind === "function") {
+      const ret = f.items[b.fn]!.returnType;
+      if (ret !== undefined)
+        return isObjectType(f, ret, declared, enclosingTypeParams(f, b.fn), 0);
+    }
+  }
+  return false;
+}
+
+// N1: a note on `===` and `!==` between objects, arrays, or instances in a `.ts` file, explaining
+// that Fish compares contents by value and naming `Rc` and `Rc.ptrEq` for identity checks.
+function objectEqualityNotes(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  declared: Ref<Map<string, boolean>>,
+): Hit[] {
+  let hits: Hit[] = [];
+  for (const n of f.order) {
+    const x: Ref<Item> = f.items[n]!;
+    const left = x.left;
+    const right = x.right;
+    if (
+      x.kind !== "binary" ||
+      (x.op !== "===" && x.op !== "!==") ||
+      left === undefined ||
+      right === undefined
+    )
+      continue;
+    if (isNullishOrLiteral(f, left) || isNullishOrLiteral(f, right)) continue;
+    if (
+      isObjectExpr(f, scopes, declared, left, 0) &&
+      isObjectExpr(f, scopes, declared, right, 0)
+    )
+      hits.push(
+        saying("N1", "note", x.start, x.end, "migrate.objectEquality", [x.op]),
+      );
+  }
+  return hits;
+}
+
+const NUMERIC_TYPE_NAMES = new Set([
+  "number",
+  "i64",
+  "i32",
+  "i16",
+  "i8",
+  "u64",
+  "u32",
+  "u16",
+  "u8",
+  "usize",
+  "isize",
+  "f64",
+  "f32",
+  "bigint",
+]);
+
+function isNumericTypeNode(f: Ref<File>, t: usize | undefined): boolean {
+  if (t === undefined) return false;
+  const x: Ref<Item> = f.items[t]!;
+  if (x.kind === "ref" && x.name !== undefined)
+    return NUMERIC_TYPE_NAMES.has(x.name);
+  if (x.kind === "union" && x.types.length > 0)
+    return x.types.every(
+      (m) =>
+        isNumericTypeNode(f, m) ||
+        f.items[m]!.kind === "null" ||
+        f.items[m]!.kind === "undefined" ||
+        (f.items[m]!.kind === "ref" &&
+          (f.items[m]!.name === "null" || f.items[m]!.name === "undefined")),
+    );
+  return false;
+}
+
+function isNumericDateArg(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  e: usize,
+  depth: i64,
+): boolean {
+  if (depth > 8) return false;
+  if (literalKind(f, e) === "number") return true;
+  const x: Ref<Item> = f.items[e]!;
+  if (
+    x.kind === "unary" &&
+    (x.op === "-" || x.op === "+" || x.op === "~")
+  )
+    return true;
+  if (x.kind === "binary") {
+    if (
+      x.op === "-" ||
+      x.op === "*" ||
+      x.op === "/" ||
+      x.op === "%" ||
+      x.op === "**" ||
+      x.op === "<<" ||
+      x.op === ">>" ||
+      x.op === ">>>" ||
+      x.op === "&" ||
+      x.op === "|" ||
+      x.op === "^"
+    )
+      return true;
+    if (
+      x.op === "+" &&
+      x.left !== undefined &&
+      x.right !== undefined &&
+      isNumericDateArg(f, scopes, x.left, depth + 1) &&
+      isNumericDateArg(f, scopes, x.right, depth + 1)
+    )
+      return true;
+  }
+  if (x.kind === "nonNull" && x.expr !== undefined)
+    return isNumericDateArg(f, scopes, x.expr, depth + 1);
+  if (x.kind === "as") {
+    if (isNumericTypeNode(f, x.type)) return true;
+    if (x.expr !== undefined)
+      return isNumericDateArg(f, scopes, x.expr, depth + 1);
+  }
+  if (x.kind === "call" && x.callee !== undefined) {
+    if (parsing(f, e)) return true;
+    const ce: Ref<Item> = f.items[x.callee]!;
+    if (ce.kind === "member") {
+      if (
+        named(f, ce.object, "Date") &&
+        (ce.name === "now" || ce.name === "UTC" || ce.name === "parse")
+      )
+        return true;
+      if (named(f, ce.object, "Math")) return true;
+      if (
+        ce.name === "getTime" ||
+        ce.name === "valueOf" ||
+        ce.name === "setTime"
+      )
+        return true;
+    }
+  }
+  if (x.kind === "ident") {
+    const b = resolve(f, scopes, e);
+    if (b === undefined) return false;
+    if (b.kind === "param") return isNumericTypeNode(f, f.items[b.param]!.type);
+    if (b.kind === "let") {
+      const d: Ref<Item> = f.items[b.declarator]!;
+      if (isNumericTypeNode(f, d.type)) return true;
+      if (d.init !== undefined)
+        return isNumericDateArg(f, scopes, d.init, depth + 1);
+    }
+  }
+  return false;
+}
+
+function isDateValueExpr(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  e: usize,
+  depth: i64,
+): boolean {
+  if (depth > 8) return false;
+  const x: Ref<Item> = f.items[e]!;
+  if (x.kind === "new" && named(f, x.callee, "Date")) return true;
+  if (x.kind === "ident") {
+    const b = resolve(f, scopes, e);
+    if (b === undefined) return false;
+    if (b.kind === "param") return typeName(f, f.items[b.param]!.type, "Date");
+    if (b.kind === "let") {
+      const d: Ref<Item> = f.items[b.declarator]!;
+      if (typeName(f, d.type, "Date")) return true;
+      if (d.init !== undefined)
+        return isDateValueExpr(f, scopes, d.init, depth + 1);
+    }
+  }
+  return false;
+}
+
+function safeDateArg(f: Ref<File>, scopes: Ref<Scopes>, arg: usize): boolean {
+  if (literalKind(f, arg) !== undefined) return true;
+  if (isNumericDateArg(f, scopes, arg, 0)) return true;
+  if (isDateValueExpr(f, scopes, arg, 0)) return true;
+  return false;
+}
+
+type InvalidDateCheck = {
+  negated: boolean;
+  refNode: usize;
+};
+
+// Matches `isNaN(d.getTime())`, `Number.isNaN(d.getTime())`, `isNaN(d.valueOf())`,
+// `Number.isNaN(d.valueOf())`, and their `!` negations, where `d` resolves to `decl`.
+function matchInvalidDateCheck(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  expr: usize,
+  decl: usize,
+): InvalidDateCheck | undefined {
+  const x: Ref<Item> = f.items[expr]!;
+  if (x.kind === "unary" && x.op === "!" && x.operand !== undefined) {
+    const inner = matchInvalidDateCheck(f, scopes, x.operand, decl);
+    if (inner === undefined) return undefined;
+    return { negated: !inner.negated, refNode: inner.refNode };
+  }
+  if (x.kind !== "call" || x.callee === undefined || x.args.length !== 1)
+    return undefined;
+  const ce: Ref<Item> = f.items[x.callee]!;
+  const isNaNCall =
+    named(f, x.callee, "isNaN") ||
+    (ce.kind === "member" &&
+      named(f, ce.object, "Number") &&
+      ce.name === "isNaN");
+  if (!isNaNCall) return undefined;
+  const a: Ref<Item> = f.items[x.args[0]!]!;
+  if (a.kind !== "call" || a.callee === undefined || a.args.length !== 0)
+    return undefined;
+  const m: Ref<Item> = f.items[a.callee]!;
+  if (
+    m.kind !== "member" ||
+    (m.name !== "getTime" && m.name !== "valueOf") ||
+    m.object === undefined
+  )
+    return undefined;
+  if (f.items[m.object]!.kind !== "ident") return undefined;
+  const b = resolve(f, scopes, m.object);
+  if (b === undefined || b.kind !== "let" || b.declarator !== decl)
+    return undefined;
+  return { negated: false, refNode: m.object };
+}
+
+function stmtsAlwaysExit(f: Ref<File>, stmts: Ref<usize[]>): boolean {
+  for (const s of stmts) {
+    const x: Ref<Item> = f.items[s]!;
+    if (
+      x.kind === "return" ||
+      x.kind === "throw" ||
+      x.kind === "break" ||
+      x.kind === "continue"
+    )
+      return true;
+    if (x.kind === "block" && stmtsAlwaysExit(f, x.bodyItems)) return true;
+    if (
+      x.kind === "if" &&
+      x.hasElse &&
+      stmtsAlwaysExit(f, x.bodyItems) &&
+      stmtsAlwaysExit(f, x.elseItems)
+    )
+      return true;
+  }
+  return false;
+}
+
+function lineIndent(src: string, at: usize): string {
+  let i: i64 = (at as i64) - 1;
+  while (i >= 0 && src.charAt(i) !== "\n") i--;
+  const lineStart = (i + 1) as usize;
+  let j = lineStart;
+  while (
+    j < src.length &&
+    (src.charAt(j as i64) === " " || src.charAt(j as i64) === "\t")
+  )
+    j++;
+  return src.slice(lineStart as i64, j as i64);
+}
+
+function freshMsName(f: Ref<File>, base: string): string {
+  const first = `${base}Ms`;
+  if (!f.bound.has(first) && !f.idents.has(first)) return first;
+  for (let k: i64 = 2; k < 100; k++) {
+    const candidate = `${base}Ms${k}`;
+    if (!f.bound.has(candidate) && !f.idents.has(candidate)) return candidate;
+  }
+  return `${base}__ms`;
+}
+
+function refsInRange(
+  f: Ref<File>,
+  refs: Ref<usize[]>,
+  start: usize,
+  end: usize,
+): boolean {
+  for (const r of refs)
+    if (f.items[r]!.start >= start && f.items[r]!.end <= end) return true;
+  return false;
+}
+
+function allRefsInStmts(
+  f: Ref<File>,
+  refs: Ref<usize[]>,
+  stmts: Ref<usize[]>,
+): boolean {
+  if (stmts.length === 0) return false;
+  const start = f.items[stmts[0]!]!.start;
+  const end = f.items[stmts[stmts.length - 1]!]!.end;
+  for (const r of refs)
+    if (f.items[r]!.start < start || f.items[r]!.end > end) return false;
+  return true;
+}
+
+function openBraceBetween(
+  f: Ref<File>,
+  from: usize,
+  to: usize,
+): usize | undefined {
+  let brace: usize | undefined = undefined;
+  for (const t of f.tokens) {
+    if (t.start < from) continue;
+    if (t.end > to) break;
+    if (isToken(t, "{")) brace = t.end;
+  }
+  return brace;
+}
+
+function elseOpenBrace(
+  f: Ref<File>,
+  from: usize,
+  to: usize,
+): usize | undefined {
+  let sawElse = false;
+  for (const t of f.tokens) {
+    if (t.start < from) continue;
+    if (t.end > to) break;
+    if (!sawElse && isToken(t, "else")) sawElse = true;
+    else if (sawElse && isToken(t, "{")) return t.end;
+  }
+  return undefined;
+}
+
+function dateParseEdits(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  newNode: usize,
+  arg: usize,
+): Edit[] | undefined {
+  const newItem: Ref<Item> = f.items[newNode]!;
+  const decl = newItem.parent;
+  if (decl === undefined || f.items[decl]!.of !== "declarator" || newItem.key !== "init")
+    return undefined;
+  const declItem: Ref<Item> = f.items[decl]!;
+  const declStmt = declItem.parent;
+  if (declStmt === undefined) return undefined;
+  const stmtItem: Ref<Item> = f.items[declStmt]!;
+  if (
+    stmtItem.kind !== "let" ||
+    stmtItem.declarations.length !== 1 ||
+    stmtItem.keyword === "var"
+  )
+    return undefined;
+  const target = declItem.target;
+  if (target === undefined || f.items[target]!.kind !== "ident")
+    return undefined;
+  const dName = f.items[target]!.name;
+  if (dName === undefined || dName === "") return undefined;
+
+  // Find the statement immediately following `declStmt` in its statement list.
+  let nextStmt: usize | undefined = undefined;
+  for (const list of f.lists) {
+    for (let i: usize = 0; i + 1 < list.length; i++) {
+      if (list[i]! === declStmt) {
+        nextStmt = list[i + 1]!;
+        break;
+      }
+    }
+    if (nextStmt !== undefined) break;
+  }
+  if (nextStmt === undefined) return undefined;
+
+  // Collect all identifier uses resolving to `decl` and verify `dName` is never reassigned.
+  let uses: usize[] = [];
+  const allIdents = f.idents.get(dName);
+  if (allIdents !== undefined) {
+    for (const u of allIdents) {
+      if (u === target) continue;
+      const b = resolve(f, scopes, u);
+      if (b === undefined || b.kind !== "let" || b.declarator !== decl)
+        continue;
+      const p = f.items[u]!.parent;
+      if (
+        p !== undefined &&
+        ((f.items[p]!.kind === "assign" && f.items[u]!.key === "target") ||
+          (f.items[p]!.kind === "update" && f.items[u]!.key === "operand"))
+      )
+        return undefined;
+      uses.push(u);
+    }
+  }
+  for (const u of f.order) {
+    const it: Ref<Item> = f.items[u]!;
+    if (it.of !== "objectProp" || it.kind !== "shorthand" || it.name !== dName)
+      continue;
+    const b = resolve(f, scopes, u);
+    if (b !== undefined && b.kind === "let" && b.declarator === decl)
+      uses.push(u);
+  }
+
+  const nextItem: Ref<Item> = f.items[nextStmt]!;
+  const argText = f.src.slice(
+    f.items[arg]!.start as i64,
+    f.items[arg]!.end as i64,
+  );
+  const typeAnn =
+    declItem.type !== undefined
+      ? f.src.slice(
+          f.items[target]!.end as i64,
+          f.items[declItem.type!]!.end as i64,
+        )
+      : "";
+  const kw = stmtItem.keyword;
+
+  // Pattern B: `return isNaN(d.getTime());` or `return !isNaN(d.getTime());`
+  if (nextItem.kind === "return" && nextItem.value !== undefined) {
+    const check = matchInvalidDateCheck(f, scopes, nextItem.value, decl);
+    if (check === undefined) return undefined;
+    const otherRefs = uses.filter((u) => u !== check.refNode);
+    if (otherRefs.length !== 0) return undefined;
+    const cmp = check.negated ? "!== null" : "=== null";
+    return [
+      {
+        start: f.items[target]!.start,
+        end: newItem.end,
+        text: `${dName} = Date.parse(${argText})`,
+      },
+      {
+        start: f.items[nextItem.value]!.start,
+        end: f.items[nextItem.value]!.end,
+        text: `${dName} ${cmp}`,
+      },
+    ];
+  }
+
+  // Pattern A: `if (isNaN(d.getTime())) ...` or `if (!isNaN(d.getTime())) ...`
+  if (nextItem.kind !== "if" || nextItem.expr === undefined) return undefined;
+  const cond = nextItem.expr;
+  const check = matchInvalidDateCheck(f, scopes, cond, decl);
+  if (check === undefined) return undefined;
+  const otherRefs = uses.filter((u) => u !== check.refNode);
+  const cmp = check.negated ? "!== null" : "=== null";
+
+  if (otherRefs.length === 0) {
+    return [
+      {
+        start: f.items[target]!.start,
+        end: newItem.end,
+        text: `${dName} = Date.parse(${argText})`,
+      },
+      {
+        start: f.items[cond]!.start,
+        end: f.items[cond]!.end,
+        text: `${dName} ${cmp}`,
+      },
+    ];
+  }
+
+  const msName = freshMsName(f, dName);
+  const declEdit: Edit = {
+    start: stmtItem.start,
+    end: newItem.end,
+    text: `const ${msName} = Date.parse(${argText})`,
+  };
+  const condEdit: Edit = {
+    start: f.items[cond]!.start,
+    end: f.items[cond]!.end,
+    text: `${msName} ${cmp}`,
+  };
+  const allAfter = otherRefs.every((u) => f.items[u]!.start >= nextItem.end);
+
+  if (!check.negated) {
+    // `if (isNaN(d.getTime())) <then> [else <else>]`
+    const thenStart =
+      nextItem.bodyItems.length > 0
+        ? f.items[nextItem.bodyItems[0]!]!.start
+        : nextItem.start;
+    const thenEnd =
+      nextItem.bodyItems.length > 0
+        ? f.items[nextItem.bodyItems[nextItem.bodyItems.length - 1]!]!.end
+        : nextItem.start;
+    if (refsInRange(f, otherRefs, thenStart, thenEnd)) return undefined;
+
+    if (allAfter && stmtsAlwaysExit(f, nextItem.bodyItems)) {
+      const ind = lineIndent(f.src, nextItem.start);
+      return [
+        declEdit,
+        condEdit,
+        {
+          start: nextItem.end,
+          end: nextItem.end,
+          text: `\n${ind}${kw} ${dName}${typeAnn} = new Date(${msName});`,
+        },
+      ];
+    }
+    if (nextItem.hasElse && allRefsInStmts(f, otherRefs, nextItem.elseItems)) {
+      const elseFirst = f.items[nextItem.elseItems[0]!]!.start;
+      const brace = elseOpenBrace(f, thenEnd, elseFirst);
+      if (brace === undefined) return undefined;
+      const ind = lineIndent(f.src, elseFirst);
+      return [
+        declEdit,
+        condEdit,
+        {
+          start: brace,
+          end: brace,
+          text: `\n${ind}${kw} ${dName}${typeAnn} = new Date(${msName});`,
+        },
+      ];
+    }
+    return undefined;
+  }
+
+  // `if (!isNaN(d.getTime())) <then> [else <else>]`
+  if (allRefsInStmts(f, otherRefs, nextItem.bodyItems)) {
+    const thenFirst = f.items[nextItem.bodyItems[0]!]!.start;
+    const brace = openBraceBetween(f, f.items[cond]!.end, thenFirst);
+    if (brace === undefined) return undefined;
+    const ind = lineIndent(f.src, thenFirst);
+    return [
+      declEdit,
+      condEdit,
+      {
+        start: brace,
+        end: brace,
+        text: `\n${ind}${kw} ${dName}${typeAnn} = new Date(${msName});`,
+      },
+    ];
+  }
+  if (
+    allAfter &&
+    nextItem.hasElse &&
+    stmtsAlwaysExit(f, nextItem.elseItems)
+  ) {
+    const ind = lineIndent(f.src, nextItem.start);
+    return [
+      declEdit,
+      condEdit,
+      {
+        start: nextItem.end,
+        end: nextItem.end,
+        text: `\n${ind}${kw} ${dName}${typeAnn} = new Date(${msName});`,
+      },
+    ];
+  }
+  return undefined;
+}
+
+// A14: `new Date(text)` whose text isn't written as a literal in the code.
+function dateParseHits(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  ambient: Ref<Set<usize>>,
+): Hit[] {
+  let hits: Hit[] = [];
+  for (const n of f.order) {
+    if (ambient.has(n)) continue;
+    const x: Ref<Item> = f.items[n]!;
+    if (x.kind !== "new" || x.of !== "expr") continue;
+    if (!named(f, x.callee, "Date") || resolve(f, scopes, x.callee!) !== undefined)
+      continue;
+    if (x.args.length !== 1) continue;
+    const arg = x.args[0]!;
+    if (safeDateArg(f, scopes, arg)) continue;
+    const edits = dateParseEdits(f, scopes, n, arg);
+    if (edits !== undefined)
+      hits.push(
+        autoHit("A14", x.start, x.end, "migrate.dateParse", [], edits),
+      );
+    else
+      hits.push(
+        saying("A14", "guided", x.start, x.end, "migrate.dateParseGuided", []),
+      );
+  }
+  return hits;
 }

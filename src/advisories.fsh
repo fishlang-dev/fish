@@ -11,22 +11,29 @@ import {
   rmSync,
   writeFileSync,
 } from "std:fs";
-import { dirname, join, resolve } from "std:path";
+import { dirname, join, relative, resolve } from "std:path";
 import type { NpmPart } from "./bundle.fsh";
-import { lockedRegistry, LOCKFILE } from "./dependencies.fsh";
+import {
+  lockedRegistry,
+  LOCKFILE,
+  updateLockDetails,
+  type Package,
+} from "./dependencies.fsh";
 import { CompileError } from "./diag.fsh";
-import { findManifest } from "./manifest.fsh";
+import { findManifest, MANIFEST } from "./manifest.fsh";
 import {
   advisoriesIn,
   affecting,
   cachedIndex,
+  nearestSafe,
   openIndex,
   SEVERITIES,
   type Advisory,
 } from "./registry_index.fsh";
-import { parseRange } from "./semver.fsh";
+import { parseRange, parseVersion } from "./semver.fsh";
+import type { Locking } from "./program.fsh";
 import { cacheDir } from "./target.fsh";
-import { workspaceOf } from "./workspace.fsh";
+import { loadManifest, workspaceAbove, workspaceOf } from "./workspace.fsh";
 
 // A locked registry package and the advisories that affect its version, the worst first.
 export type Affected = {
@@ -432,4 +439,207 @@ export function npmAdvisoryWarnings(parts: Ref<NpmPart[]>): string[] {
       );
   }
   return out;
+}
+
+// A range constraining an unfixed Fish package, and where that range is declared.
+export type UnfixedRange = {
+  range: string;
+  where: string;
+  direct: boolean;
+};
+
+// A vulnerable Fish package that `fishc audit --fix` left alone because no safe version fits
+// the current ranges (or none is published yet).
+export type UnfixedFish = {
+  name: string;
+  version: string;
+  nearestSafe?: string;
+  ranges: UnfixedRange[];
+};
+
+// Outcome of `fishc audit --fix`: lines to print, how many vulnerable packages remain unfixed,
+// and whether `fish.lock` was modified on disk.
+export type AuditFixResult = {
+  lines: string[];
+  remaining: usize;
+  changed: boolean;
+};
+
+// Explains why a vulnerable Fish package was left alone and what to change.
+export function formatUnfixedFish(u: Ref<UnfixedFish>): string {
+  if (u.nearestSafe === undefined) {
+    return `left ${u.name} ${u.version} alone: no non-vulnerable version >= ${u.version} is published in the registry`;
+  }
+  const safe = u.nearestSafe!;
+  const directs = u.ranges.filter((r) => r.direct);
+  if (directs.length > 0) {
+    const where = directs.map((r) => `'${r.range}' in ${r.where}`).join(", ");
+    const files = directs.map((r) => r.where);
+    let uniqueFiles: string[] = [];
+    for (const f of files) if (!uniqueFiles.includes(f)) uniqueFiles.push(f);
+    return `left ${u.name} ${u.version} alone: nearest fix is ${safe}, outside ${where}; change '${u.name}' to '^${safe}' in ${uniqueFiles.join(", ")} and run 'fishc update ${u.name}'`;
+  }
+  const indirects = u.ranges.filter((r) => !r.direct);
+  if (indirects.length > 0) {
+    const where = indirects
+      .map((r) => `'${r.range}' from ${r.where}`)
+      .join(", ");
+    return `left ${u.name} ${u.version} alone: nearest fix is ${safe}, outside ${where}; update the dependent or add an [overrides] entry for '${u.name}' = { version = "^${safe}" }`;
+  }
+  return `left ${u.name} ${u.version} alone: nearest fix is ${safe}, outside the manifest's range; change '${u.name}' to '^${safe}' and run 'fishc update ${u.name}'`;
+}
+
+// Explains why a vulnerable npm package was left alone and what to run or change.
+export function formatUnfixedNpm(p: Ref<Affected>): string {
+  return `left ${p.name} ${p.version} (npm) alone: npm packages aren't updated by fishc; run 'npm audit fix' or update '${p.name}' in package.json`;
+}
+
+function shownPath(file: string, cwd: string): string {
+  const rel = relative(cwd, file);
+  return rel !== "" ? rel : MANIFEST;
+}
+
+// Finds which originally affected Fish packages are still vulnerable after resolution, along with
+// the nearest safe version in the registry (if any) and the ranges constraining each package.
+/** @throws {CompileError | Error | IoError} */
+export function findUnfixedFish(
+  lockDir: string,
+  affected: Ref<Affected[]>,
+  afterVersions: Ref<Map<string, string>>,
+  packages: Ref<Package[]>,
+  cwd: string,
+): UnfixedFish[] {
+  const locked = lockedRegistry(lockDir);
+  let urlByName = new Map<string, string>();
+  for (const l of locked) urlByName.set(l.name, l.url);
+  const ws = workspaceOf(lockDir);
+  let unfixed: UnfixedFish[] = [];
+  for (const p of affected) {
+    const nextVer = afterVersions.get(p.name) ?? p.version;
+    const url = urlByName.get(p.name);
+    if (url === undefined) continue;
+    const index = cachedIndex(url) ?? openIndex(url, false);
+    const allAdvs = advisoriesIn(index.dir, p.name);
+    if (affecting(allAdvs, nextVer).length === 0) continue;
+    const safe = nearestSafe(
+      index.listed(p.name),
+      allAdvs,
+      parseVersion(nextVer),
+      [],
+    );
+    let ranges: UnfixedRange[] = [];
+    for (const pkg of packages) {
+      const direct = pkg.registry === undefined && pkg.git === undefined;
+      const where = direct
+        ? shownPath(join(pkg.dir, MANIFEST), cwd)
+        : `${pkg.manifest.name} ${pkg.manifest.version}`;
+      for (const d of pkg.manifest.dependencies) {
+        if (d.name === p.name && "version" in d)
+          ranges.push({ range: d.version, where, direct });
+      }
+      if (pkg.manifest.devDependencies !== undefined) {
+        for (const d of pkg.manifest.devDependencies!) {
+          if (d.name === p.name && "version" in d)
+            ranges.push({ range: d.version, where, direct });
+        }
+      }
+      if (direct && pkg.manifest.overrides !== undefined) {
+        for (const o of pkg.manifest.overrides!) {
+          if (o.name === p.name && "version" in o)
+            ranges.push({ range: o.version, where, direct: true });
+        }
+      }
+    }
+    if (ws !== undefined) {
+      const wsWhere = shownPath(ws.file, cwd);
+      for (const o of ws.overrides) {
+        if (o.name === p.name && "version" in o)
+          ranges.push({ range: o.version, where: wsWhere, direct: true });
+      }
+    }
+    unfixed.push({
+      name: p.name,
+      version: nextVer,
+      nearestSafe: safe !== undefined ? safe!.text : undefined,
+      ranges,
+    });
+  }
+  return unfixed;
+}
+
+// Fixes vulnerable Fish packages by moving each to the nearest non-vulnerable version allowed by
+// the manifests' ranges through `fishc update`'s resolution. Leaves out-of-range Fish packages
+// and npm packages alone with actionable guidance. Under `dryRun`, computes and reports the plan
+// without writing `fish.lock`.
+/** @throws {CompileError | Error | IoError} */
+export function runAuditFix(
+  manifestFile: string,
+  lockDir: string,
+  lockShown: string,
+  audit: Ref<Audit>,
+  npm: Ref<Audit | undefined>,
+  npmShown: string,
+  cwd: string,
+  dryRun: boolean,
+): AuditFixResult {
+  const npmAffectedCount: usize = npm !== undefined ? npm!.affected.length : 0;
+  if (audit.affected.length === 0 && npmAffectedCount === 0) {
+    let lines = auditReport(audit, lockShown);
+    if (npm !== undefined)
+      lines = lines.concat(auditReport(npm!, npmShown, "npm"));
+    return { lines, remaining: 0, changed: false };
+  }
+  let lines: string[] = [];
+  let unfixedFish: UnfixedFish[] = [];
+  let changesCount: usize = 0;
+  if (audit.affected.length > 0) {
+    const around = workspaceAbove(dirname(manifestFile));
+    const bare =
+      around !== undefined &&
+      around!.file === realpathSync(manifestFile) &&
+      !around!.members.some((m) => m.dir === around!.dir);
+    if (bare && around!.members.length === 0)
+      throw new Error("the workspace has no members");
+    const manifest = loadManifest(
+      bare ? join(around!.members[0]!.dir, MANIFEST) : manifestFile,
+    );
+    let targets = new Set<string>();
+    for (const p of audit.affected) targets.add(p.name);
+    const locking: Locking = {
+      locked: false,
+      dryRun,
+      fixAdvisories: targets,
+    };
+    const updated = updateLockDetails(
+      join(manifest.dir, manifest.entry),
+      locking,
+    );
+    if (updated !== undefined) {
+      for (const c of updated!.changes) lines.push(c);
+      changesCount = updated!.changes.length;
+      if (changesCount > 0) {
+        lines.push(
+          dryRun
+            ? `--dry-run: ${lockShown} left as it was`
+            : `updated ${lockShown}`,
+        );
+      }
+      unfixedFish = findUnfixedFish(
+        lockDir,
+        audit.affected,
+        updated!.versions,
+        updated!.packages,
+        cwd,
+      );
+      for (const u of unfixedFish) lines.push(formatUnfixedFish(u));
+    }
+  }
+  if (npm !== undefined && npm!.affected.length > 0) {
+    for (const p of npm!.affected) lines.push(formatUnfixedNpm(p));
+  }
+  return {
+    lines,
+    remaining: unfixedFish.length + npmAffectedCount,
+    changed: changesCount > 0 && !dryRun,
+  };
 }

@@ -116,6 +116,7 @@ const STREAM_NAMES = [
 // std's names a program may declare its own of, which std's own code then reaches under another.
 const HIDDEN_NAMES = [
   ...URL_NAMES,
+  ...INTL_CORE_MEMBERS.map((m) => memberPath("Intl", m)),
   "RawJSON",
   "WebSocket",
   "EventSource",
@@ -211,6 +212,8 @@ const JSON_VALUE = readText("src/std/json-value.fsh");
 const JSON_NAME = readText("src/std/json-name.fsh");
 // The name untyped `JSON.parse` reads into.
 export const JSON_VALUE_NAME = "json value";
+// The sentinel a `JSON.stringify` replacer uses for `undefined`.
+export const JSON_OMIT_NAME = "json omit";
 
 // The encoders and decoders on bytes, in a program that calls one of them or btoa or atob.
 const BYTES = readText("src/std/bytes.fsh");
@@ -439,6 +442,14 @@ const TLS = readText("src/std/tls.fsh");
 // The std modules a program reaches by a Node specifier, as `node:os` or `os`, or by naming one
 // as a global, each Fish source loaded like a file of the program.
 // node:fs's Stats and descriptor calls, which fs exports and fs/promises' FileHandle runs on.
+const SMTP_MIME_RAW = readText("src/std/modules/smtp-mime.fsh");
+const SMTP_MIME_MARKER = 'from "std:fs";';
+const SMTP_MIME_AT = SMTP_MIME_RAW.indexOf(SMTP_MIME_MARKER);
+const SMTP_MIME = (
+  SMTP_MIME_AT >= 0
+    ? SMTP_MIME_RAW.slice(SMTP_MIME_AT + (SMTP_MIME_MARKER.length as i64))
+    : SMTP_MIME_RAW
+).replaceAll("export function ", "function ");
 const FILES = readText("src/std/files.fsh");
 const FS_PROMISES_OPS_RAW = readText("src/std/modules/fs-promises-ops.fsh");
 const FS_PROMISES_OPS_MARKER = 'from "std:os";';
@@ -565,6 +576,8 @@ const PUNYCODE_MOD =
 
 const BUN_PASSWORD_RAW = readText("src/std/modules/bun-password.fsh");
 const LLM = readText("src/std/modules/llm.fsh");
+const FLAGS = readText("src/std/modules/flags.fsh");
+const QR = readText("src/std/modules/qr.fsh");
 const BUN_PASSWORD_MARKER = 'from "std:crypto";';
 const BUN_PASSWORD_AT = BUN_PASSWORD_RAW.indexOf(BUN_PASSWORD_MARKER);
 const BUN_PASSWORD =
@@ -693,7 +706,7 @@ export const STD_MODULES: Record<string, string> = {
   webhook: readText("src/std/modules/webhook.fsh"),
   // Email sent over SMTP, imported as std:smtp: Nodemailer's createTransport and sendMail, with
   // STARTTLS or TLS from the start, and AUTH PLAIN or LOGIN.
-  smtp: readText("src/std/modules/smtp.fsh"),
+  smtp: readText("src/std/modules/smtp.fsh") + "\n" + SMTP_MIME,
   // Fixed-point decimals for money, imported as std:decimal: an i128 mantissa and a scale of 0 to 28.
   decimal: readText("src/std/modules/decimal.fsh"),
   // Seeded, explicitly insecure random numbers, imported as std:random: SplitMix64, the same
@@ -707,6 +720,8 @@ export const STD_MODULES: Record<string, string> = {
   // Text utilities, imported as std:text: international domain names, slugs, HTML escaping,
   // string distance, wrapping and case conversion.
   text: readText("src/std/modules/text.fsh") + readText("src/std/entities.fsh"),
+  // Line-based diffing, imported as std:diff: structured line edits, hunks and unified diffs.
+  diff: readText("src/std/modules/diff.fsh"),
   // ULIDs, imported as std:ulid: Crockford base32 IDs that sort by when they were made.
   ulid: readText("src/std/modules/ulid.fsh"),
   // Secret<T>, a value that prints as [redacted] and is read only through expose(), as std:secret.
@@ -721,6 +736,9 @@ export const STD_MODULES: Record<string, string> = {
   csv: readText("src/std/modules/csv.fsh"),
   // TOML 1.0 read into a typed object, imported as std:toml: fishc's own parser, then the reader.
   toml: readText("src/toml.fsh") + readText("src/std/modules/toml.fsh"),
+  // YAML 1.2 read into a typed value and written back, imported as std:yaml: fishc's own parser,
+  // then the typed reader and block-style writer.
+  yaml: readText("src/yaml.fsh") + "\n" + readText("src/std/modules/yaml.fsh"),
   // Ownership annotations on C declarations, imported as std:ffi: @frees(fn) on a C type, @owns and
   // @borrows on declared functions and their parameters, giving safe wrappers that free on drop.
   ffi: readText("src/std/modules/ffi.fsh"),
@@ -743,8 +761,11 @@ export const STD_MODULES: Record<string, string> = {
   sanitize:
     readText("src/std/modules/sanitize.fsh") + readText("src/std/entities.fsh"),
   // Sessions for a Router, imported as std:session: req.session over a signed cookie, kept in
-  // process memory or Redis.
-  session: readText("src/std/modules/session.fsh"),
+  // process memory, Redis, any std:db Database (SQLite/Postgres), or a custom SessionStore.
+  session:
+    readText("src/std/modules/session-store.fsh") +
+    "\n" +
+    readText("src/std/modules/session.fsh"),
   // CSRF protection for a Router, imported as std:csrf: a token in the session, checked on unsafe
   // methods, bearer-token requests exempt.
   csrf: readText("src/std/modules/csrf.fsh"),
@@ -752,6 +773,8 @@ export const STD_MODULES: Record<string, string> = {
   // Referrer-Policy and frame options, and an opt-in Content-Security-Policy.
   security: readText("src/std/modules/security.fsh"),
   child_process:
+    readText("src/std/modules/child_process-stop.fsh") +
+    "\n" +
     readText("src/std/modules/child_process.fsh") +
     "\n" +
     readText("src/std/modules/child_process-exec.fsh"),
@@ -828,6 +851,8 @@ export const STD_MODULES: Record<string, string> = {
   log: readText("src/std/modules/log.fsh"),
   // Typed configuration from the environment and a .env file, imported as std:env.
   env: readText("src/std/modules/env.fsh"),
+  // Local feature flags with user targeting, SHA-256 percentage rollouts and live reload, imported as std:flags.
+  flags: FLAGS,
   // Prometheus counters, gauges and histograms, imported as std:metrics, over METRICS's state.
   metrics: readText("src/std/modules/metrics.fsh"),
   trace: readText("src/std/modules/trace.fsh"),
@@ -890,6 +915,9 @@ export const STD_MODULES: Record<string, string> = {
   // system's libjpeg-turbo, libpng and libwebp, which link in only when a program calls these, with
   // resizing and cropping.
   image: readText("src/std/modules/image.fsh"),
+  // QR Code Model 2 encoder rendering to SVG, PNG (via std:image) or terminal half-block lines,
+  // imported as std:qr.
+  qr: QR,
   // WebAssembly plugins, imported as std:wasm: core modules loaded into the vendored WAMR
   // interpreter, their exports called with i32, i64, f32 and f64 values under a memory cap and a
   // per-call fuel bound.
@@ -900,8 +928,12 @@ export const STD_MODULES: Record<string, string> = {
   // Throwaway Postgres, Redis and other containers started for a test's scope, torn down when
   // dropped or when the process is gone, imported as std:services.
   services: readText("src/std/modules/services.fsh"),
-  // proxyTo(url), a handler forwarding requests to another service, imported as std:proxy.
-  proxy: readText("src/std/modules/proxy.fsh"),
+  // proxyTo(target, options), a handler forwarding requests to one or more services, and
+  // shadowTo(router, url, report), imported as std:proxy.
+  proxy:
+    readText("src/std/modules/proxy-pool.fsh") +
+    "\n" +
+    readText("src/std/modules/proxy.fsh"),
   // Signed single-binary self-updater, imported as std:updater: manifest checking, Ed25519
   // signature verification and atomic replacement of process.execPath.
   updater: readText("src/std/modules/updater.fsh"),
@@ -1017,6 +1049,7 @@ export const STD_ONLY = new Set<string>([
   "date",
   "csv",
   "toml",
+  "yaml",
   "xml",
   "markdown",
   "sanitize",
@@ -1024,6 +1057,7 @@ export const STD_ONLY = new Set<string>([
   "s3",
   "log",
   "env",
+  "flags",
   "metrics",
   "durable",
   "mcu",
@@ -1050,6 +1084,7 @@ export const STD_ONLY = new Set<string>([
   "async",
   "encoding",
   "text",
+  "diff",
   "kafka",
   "nats",
   "mqtt",
@@ -1070,6 +1105,7 @@ export const STD_ONLY = new Set<string>([
   "crdt",
   "load",
   "image",
+  "qr",
   "search",
   "intl",
   "i18n",
@@ -1667,13 +1703,17 @@ export function stdFor(
     "schedule",
     "__cronParse",
     "__cronNext",
+    "__cronNextIn",
+    "__cronCheckZone",
   ]);
-  const intlUsed = uses(
-    compilation,
-    seen,
-    intl,
-    INTL_CORE_MEMBERS.map((m) => memberPath("Intl", m)),
-  );
+  const intlUsed =
+    seen.localeString ||
+    uses(
+      compilation,
+      seen,
+      intl,
+      INTL_CORE_MEMBERS.map((m) => memberPath("Intl", m)),
+    );
   const intlPluralsUsed = uses(
     compilation,
     seen,
@@ -1709,7 +1749,7 @@ export function stdFor(
   take(compilation, chosen, prelude);
   if (dated) {
     take(compilation, chosen, dates);
-    take(compilation, chosen, seen.zoned ? zones : noZones);
+    take(compilation, chosen, seen.zoned || scheduled ? zones : noZones);
   }
   if (httpUsed) {
     take(compilation, chosen, http);
@@ -1724,19 +1764,19 @@ export function stdFor(
   }
   if (metered) take(compilation, chosen, metering);
   else if (httpUsed) take(compilation, chosen, noMetering);
+  const spansNeeded =
+    fetchUsed ||
+    seen.names.has("__traceQuery") ||
+    seen.names.has("__traceCommand") ||
+    seen.names.has("__traceMessaging");
   if (reported) take(compilation, chosen, reporting);
-  else if (httpUsed) take(compilation, chosen, noReporting);
+  else if (httpUsed || spansNeeded) take(compilation, chosen, noReporting);
   if (diagUsed) take(compilation, chosen, diagChannel);
   else if (httpUsed) take(compilation, chosen, noDiagChannel);
   if (devHostUsed) take(compilation, chosen, devHost);
   if (fetchUsed) take(compilation, chosen, fetching);
   // std:postgres, std:mysql, std:sqlite, std:mongodb, std:redis and std:kafka call trace span hooks.
-  if (
-    fetchUsed ||
-    seen.names.has("__traceQuery") ||
-    seen.names.has("__traceCommand") ||
-    seen.names.has("__traceMessaging")
-  ) {
+  if (spansNeeded) {
     if (traced) take(compilation, chosen, spans);
     else take(compilation, chosen, noSpans);
   }
@@ -1881,7 +1921,11 @@ function renameOf(
 ): string | undefined {
   if (
     renaming.kind === "json" &&
-    (kind === "function" || kind === "ident") &&
+    (kind === "function" ||
+      kind === "ident" ||
+      kind === "class" ||
+      kind === "typeAlias" ||
+      kind === "ref") &&
     name.startsWith("__json")
   )
     return spaced(name);
@@ -1892,6 +1936,7 @@ function renameOf(
   if (renaming.kind === "own")
     return (kind === "class" ||
       kind === "function" ||
+      kind === "typeAlias" ||
       kind === "ident" ||
       kind === "ref") &&
       renaming.names.has(name)
@@ -1936,7 +1981,11 @@ function renamed(statements: Mut<Stmt[]>, renaming: Ref<Renaming>): void {
         if (name !== undefined) rewrites.replaceStmt(s, { ...s, name });
       } else if (s.kind === "typeAlias") {
         const name = renameOf(renaming, s.kind, s.name);
-        if (name !== undefined && renaming.kind === "json")
+        if (
+          name !== undefined &&
+          renaming.kind === "json" &&
+          s.name === "JsonValue"
+        )
           rewrites.replaceStmt(s, { ...s, name, shown: "Json" });
         else if (name !== undefined) rewrites.replaceStmt(s, { ...s, name });
       }
@@ -1986,6 +2035,7 @@ function renamed(statements: Mut<Stmt[]>, renaming: Ref<Renaming>): void {
 type Seen = {
   names: Set<string>;
   encoder: boolean;
+  localeString: boolean;
   pattern: boolean;
   typedArray: boolean;
   zoned: boolean;
@@ -1998,6 +2048,7 @@ type Seen = {
 function seenIn(written: Ref<Stmt[]>): Seen {
   let names = new Set<string>();
   let encoder = false;
+  let localeString = false;
   let pattern = false;
   let zoned = false;
   let sockets = false;
@@ -2008,11 +2059,13 @@ function seenIn(written: Ref<Stmt[]>): Seen {
     const name = nameOf(n);
     if (name !== undefined) names.add(name);
     if (name === "performance") performances++;
-    if (propertyOf(n) === "timeZone") zoned = true;
+    if (propertyOf(n) === "timeZone" || propertyOf(n) === "timezone")
+      zoned = true;
     if (n.of === "expr" && n.node.kind === "matches") pattern = true;
     if (n.of === "expr" && n.node.kind === "member") {
       const m = n.node;
       if (m.name === "ws" || m.name === "channel") sockets = true;
+      if (m.name === "toLocaleString") localeString = true;
       if (
         m.name === "now" &&
         m.object.kind === "ident" &&
@@ -2035,6 +2088,7 @@ function seenIn(written: Ref<Stmt[]>): Seen {
   return {
     names,
     encoder,
+    localeString,
     pattern,
     typedArray,
     zoned,
@@ -2055,6 +2109,7 @@ export function needsOtherStd(
   const has = seenIn(after);
   if (
     (has.encoder && !had.encoder) ||
+    (has.localeString && !had.localeString) ||
     (has.pattern && !had.pattern) ||
     (has.zoned && !had.zoned) ||
     (has.sockets && !had.sockets) ||

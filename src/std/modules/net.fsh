@@ -66,7 +66,13 @@ export async function listen(
       "listen's maxConnections must be positive, and its idleTimeout and gracePeriod 0 or more",
     );
   const hostname = options.hostname ?? "0.0.0.0";
-  const made = await TcpListener.bind(hostname, options.port ?? 0);
+  const targetPort = options.port ?? 0;
+  let made: TcpListener;
+  try {
+    made = await TcpListener.bind(hostname, targetPort);
+  } catch (e) {
+    throw __listenBindError(hostname, targetPort, e);
+  }
   const bound = made.port;
   const told = options.onListen;
   if (told !== null) told({ hostname: hostname.clone(), port: bound });
@@ -1027,7 +1033,7 @@ export class Server {
       made = await TcpListener.bind(host, port);
     } catch (e) {
       this.#state.listening.store(0);
-      throw e;
+      throw __listenBindError(host, port, e);
     }
     const local = made.localAddr();
     const info: AddressInfo = {

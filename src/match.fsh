@@ -1,5 +1,11 @@
 import type { InstanceId } from "./ids.fsh";
-import { catalogued, type CompileError } from "./diag.fsh";
+import {
+  catalogued,
+  MADE_BASE,
+  type CompileError,
+  type Fix,
+  type TextEdit,
+} from "./diag.fsh";
 import {
   nextId,
   type Ids,
@@ -8,7 +14,7 @@ import {
   type Rewrites,
   type SiteTable,
 } from "./nodes.fsh";
-import type { Expr, JsName, Pattern } from "./parser.fsh";
+import type { Expr, JsName, MatchArm, Pattern } from "./parser.fsh";
 import { cloneExpr, clonePattern } from "./rebuild.fsh";
 import { unsupported } from "./unsupported.fsh";
 import {
@@ -968,4 +974,801 @@ export function missing(
       end,
     );
   return catalogued("E0607", "match.uncovered", [example], start, end);
+}
+
+const MAX_MISSING_ARMS: usize = 64;
+
+const RESERVED_BINDINGS = new Set<string>([
+  "as",
+  "async",
+  "await",
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "debugger",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "false",
+  "finally",
+  "for",
+  "function",
+  "if",
+  "import",
+  "in",
+  "instanceof",
+  "interface",
+  "let",
+  "match",
+  "new",
+  "null",
+  "of",
+  "return",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "type",
+  "typeof",
+  "undefined",
+  "var",
+  "void",
+  "while",
+  "with",
+  "yield",
+  "Some",
+  "None",
+  "todo",
+]);
+
+function isValidIdent(name: string): boolean {
+  return (
+    /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) && !RESERVED_BINDINGS.has(name)
+  );
+}
+
+function cleanSourceName(name: string): string {
+  return name.replace(/-fsh\d+$/, "").replace(/@m?\d+$/, "");
+}
+
+function freshBinding(base: string, used: Mut<Set<string>>): string {
+  let stem = isValidIdent(base) ? base : "v";
+  if (!used.has(stem)) {
+    used.add(stem);
+    return stem;
+  }
+  for (let n: usize = 1; ; n++) {
+    const candidate = `${stem}${n}`;
+    if (!used.has(candidate)) {
+      used.add(candidate);
+      return candidate;
+    }
+  }
+}
+
+function copyNameSet(src: Ref<Set<string>>): Set<string> {
+  let out = new Set<string>();
+  for (const s of src) out.add(s);
+  return out;
+}
+
+function renderLiteralPattern(
+  typing: Mut<Typing>,
+  lit: LiteralType,
+  all: Ref<Case[]>,
+  inScope: Ref<Set<string>>,
+  qualifyEnums: boolean,
+): string {
+  const r = typing.rec(lit);
+  if (r.owner !== undefined) {
+    const enumName = cleanSourceName(r.owner!.enum);
+    const member = r.owner!.member;
+    let memberCount: usize = 0;
+    for (const c of all) {
+      if (c.kind === "literal") {
+        const cr = typing.rec(c.type);
+        if (cr.owner?.member === member) memberCount++;
+      }
+    }
+    const unambiguous = memberCount <= 1;
+    if (
+      !qualifyEnums &&
+      unambiguous &&
+      !inScope.has(enumName) &&
+      isValidIdent(member)
+    )
+      return member;
+    if (isValidIdent(enumName)) return `${enumName}.${member}`;
+    return member;
+  }
+  return typing.show(lit);
+}
+
+function variantHead(
+  typing: Ref<Typing>,
+  variant: VariantType,
+  all: Ref<Case[]>,
+  qualifyVariants: boolean,
+): string {
+  const r = typing.rec(variant);
+  let memberCount: usize = 0;
+  for (const c of all) {
+    if (c.kind === "variant" && typing.rec(c.variant).member === r.member)
+      memberCount++;
+  }
+  const enumName = cleanSourceName(r.enum);
+  if (
+    (memberCount > 1 || qualifyVariants) &&
+    r.enum === enumName &&
+    isValidIdent(enumName)
+  )
+    return `${enumName}.${r.member}`;
+  return r.member;
+}
+
+function writableTypeName(typing: Mut<Typing>, t: Type): string | undefined {
+  if (t === "f64") return "number";
+  if (
+    t === "string" ||
+    t === "i8" ||
+    t === "i16" ||
+    t === "i32" ||
+    t === "i64" ||
+    t === "u8" ||
+    t === "u16" ||
+    t === "u32" ||
+    t === "u64" ||
+    t === "isize" ||
+    t === "usize" ||
+    t === "f32" ||
+    t === "bigint"
+  )
+    return t;
+  if (typeof t === "string") return undefined;
+  const r = typing.rec(t);
+  if (r.kind === "array" && r.typed !== undefined) return r.typed!;
+  if (r.kind === "array") {
+    const elem = writableTypeName(typing, r.element);
+    if (elem !== undefined) return `${elem}[]`;
+  }
+  return undefined;
+}
+
+function renderObjectField(
+  typing: Mut<Typing>,
+  f: Ref<Field>,
+  sub: string | undefined,
+  armUsed: Mut<Set<string>>,
+  inScope: Ref<Set<string>>,
+  qualifyEnums: boolean,
+): string {
+  const key = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(f.name)
+    ? f.name
+    : JSON.stringify(f.name);
+  if (typeof f.type !== "string" && typing.rec(f.type).kind === "literal") {
+    const lit = renderLiteralPattern(
+      typing,
+      f.type as LiteralType,
+      [],
+      inScope,
+      qualifyEnums,
+    );
+    return `${key}: ${lit}`;
+  }
+  if (f.type === "null") return `${key}: null`;
+  if (sub !== undefined && sub !== "_") return `${key}: ${sub}`;
+  const binding = freshBinding(f.name, armUsed);
+  if (key === f.name && binding === f.name) return f.name;
+  return `${key}: ${binding}`;
+}
+
+function renderWholeCase(
+  typing: Mut<Typing>,
+  c: Ref<Case>,
+  all: Ref<Case[]>,
+  armUsed: Mut<Set<string>>,
+  inScope: Ref<Set<string>>,
+  qualifyVariants: boolean,
+  qualifyEnums: boolean,
+  useNone: boolean,
+): string {
+  switch (c.kind) {
+    case "literal":
+      return renderLiteralPattern(typing, c.type, all, inScope, qualifyEnums);
+    case "none":
+      return useNone ? "None" : "null";
+    case "some":
+      return `Some(${freshBinding("value", armUsed)})`;
+    case "variant": {
+      const head = variantHead(typing, c.variant, all, qualifyVariants);
+      const fields = typing.rec(c.variant).fields;
+      if (fields.length === 0) return head;
+      let args: string[] = [];
+      for (let i: usize = 0; i < fields.length; i++) {
+        const stem = fields.length === 1 ? "v" : `v${i}`;
+        args.push(freshBinding(stem, armUsed));
+      }
+      return `${head}(${args.join(", ")})`;
+    }
+    case "object": {
+      if (typing.isTuple(c.type)) {
+        const own = objectFields(typing, c.type);
+        let elems: string[] = [];
+        for (let k: usize = 0; k < own.length; k++) {
+          const idx = own.findIndex((f) => f.name === String(k));
+          const ft: Type | undefined =
+            idx >= 0 ? own[idx as usize]!.type : undefined;
+          if (
+            ft !== undefined &&
+            typeof ft !== "string" &&
+            typing.rec(ft).kind === "literal"
+          ) {
+            elems.push(
+              renderLiteralPattern(
+                typing,
+                ft as LiteralType,
+                [],
+                inScope,
+                qualifyEnums,
+              ),
+            );
+          } else {
+            elems.push(freshBinding(`v${k}`, armUsed));
+          }
+        }
+        return `[${elems.join(", ")}]`;
+      }
+      const own = objectFields(typing, c.type);
+      const r0 = typing.rec(c.type);
+      const r =
+        r0.kind === "recursive" && typeof r0.of !== "string"
+          ? typing.rec(r0.of)
+          : r0;
+      let litParts: string[] = [];
+      let bindParts: string[] = [];
+      for (const f of own) {
+        const rendered = renderObjectField(
+          typing,
+          f,
+          undefined,
+          armUsed,
+          inScope,
+          qualifyEnums,
+        );
+        if (
+          (typeof f.type !== "string" && typing.rec(f.type).kind === "literal") ||
+          f.type === "null"
+        )
+          litParts.push(rendered);
+        else bindParts.push(rendered);
+      }
+      const parts = [...litParts, ...bindParts];
+      if (r.kind === "class") {
+        const clsName =
+          r.generic !== undefined ? r.generic!.name : cleanSourceName(r.name);
+        return parts.length > 0
+          ? `${clsName}({ ${parts.join(", ")} })`
+          : `${clsName}()`;
+      }
+      return parts.length > 0 ? `{ ${parts.join(", ")} }` : "{}";
+    }
+    case "range": {
+      const [least, most] = range(c.type);
+      if (c.low < -9223372036854775807n) return "_";
+      if (c.low === c.high) return `${c.low}`;
+      const wide =
+        c.type === "i64" ||
+        c.type === "u64" ||
+        c.type === "isize" ||
+        c.type === "usize";
+      if (wide && (c.low === least || c.high === most)) return "_";
+      return `${c.low}..=${c.high}`;
+    }
+    case "open": {
+      if (all.length <= 1) return "_";
+      const typeName = writableTypeName(typing, c.type);
+      if (typeName === undefined) return "_";
+      return `${freshBinding("v", armUsed)}: ${typeName}`;
+    }
+    default:
+      return "_";
+  }
+}
+
+function renderPartialCase(
+  typing: Mut<Typing>,
+  c: Ref<Case>,
+  subFields: Ref<string[]>,
+  all: Ref<Case[]>,
+  armUsed: Mut<Set<string>>,
+  inScope: Ref<Set<string>>,
+  qualifyVariants: boolean,
+  qualifyEnums: boolean,
+  useNone: boolean,
+): string {
+  switch (c.kind) {
+    case "some": {
+      const inner = subFields[0]!;
+      if (inner === "_") return `Some(${freshBinding("value", armUsed)})`;
+      return useNone ? `Some(${inner})` : inner;
+    }
+    case "variant": {
+      const head = variantHead(typing, c.variant, all, qualifyVariants);
+      if (subFields.length === 0) return head;
+      let args: string[] = [];
+      for (let i: usize = 0; i < subFields.length; i++) {
+        const s = subFields[i]!;
+        if (s === "_") {
+          const stem = subFields.length === 1 ? "v" : `v${i}`;
+          args.push(freshBinding(stem, armUsed));
+        } else {
+          args.push(s);
+        }
+      }
+      return `${head}(${args.join(", ")})`;
+    }
+    case "object": {
+      const own = objectFields(typing, c.type);
+      if (typing.isTuple(c.type)) {
+        let elems: string[] = [];
+        for (let k: usize = 0; k < own.length; k++) {
+          const idx = own.findIndex((f) => f.name === String(k));
+          const s = idx >= 0 ? subFields[idx as usize]! : "_";
+          elems.push(s === "_" ? freshBinding(`v${k}`, armUsed) : s);
+        }
+        return `[${elems.join(", ")}]`;
+      }
+      const r0 = typing.rec(c.type);
+      const r =
+        r0.kind === "recursive" && typeof r0.of !== "string"
+          ? typing.rec(r0.of)
+          : r0;
+      let litParts: string[] = [];
+      let bindParts: string[] = [];
+      for (let i: usize = 0; i < own.length; i++) {
+        const f: Ref<Field> = own[i]!;
+        const rendered = renderObjectField(
+          typing,
+          f,
+          subFields[i]!,
+          armUsed,
+          inScope,
+          qualifyEnums,
+        );
+        if (
+          (typeof f.type !== "string" && typing.rec(f.type).kind === "literal") ||
+          f.type === "null"
+        )
+          litParts.push(rendered);
+        else bindParts.push(rendered);
+      }
+      const parts = [...litParts, ...bindParts];
+      if (r.kind === "class") {
+        const clsName =
+          r.generic !== undefined ? r.generic!.name : cleanSourceName(r.name);
+        return parts.length > 0
+          ? `${clsName}({ ${parts.join(", ")} })`
+          : `${clsName}()`;
+      }
+      return parts.length > 0 ? `{ ${parts.join(", ")} }` : "{}";
+    }
+    default:
+      return renderWholeCase(
+        typing,
+        c,
+        all,
+        armUsed,
+        inScope,
+        qualifyVariants,
+        qualifyEnums,
+        useNone,
+      );
+  }
+}
+
+type MissingRow = { pats: string[]; used: Set<string> };
+
+function collectMissing(
+  typing: Mut<Typing>,
+  ids: Mut<Ids>,
+  rows: Row[],
+  types: Type[],
+  recorded: Ref<NodeMap<Pattern, PatternInfo>>,
+  baseUsed: Ref<Set<string>>,
+  inScope: Ref<Set<string>>,
+  qualifyVariants: boolean,
+  qualifyEnums: boolean,
+  useNone: boolean,
+  limit: usize,
+): MissingRow[] {
+  if (types.length === 0) {
+    if (rows.length === 0) return [{ pats: [], used: copyNameSet(baseUsed) }];
+    return [];
+  }
+  const type = types[0]!;
+  const rest = types.slice(1);
+  let expanded: Row[] = [];
+  for (const row of rows) {
+    const tail = row.slice(1);
+    for (const p of alternatives(row[0]!, recorded))
+      expanded.push([clonePattern(p), ...tail]);
+  }
+  const ranged =
+    isInteger(type) &&
+    expanded.some((row) => info(recorded, row[0]!).kind === "range");
+  const all = ranged
+    ? intervals(type as Integer, expanded, recorded)
+    : cases(typing, type);
+  if (
+    expanded.every((row) => info(recorded, row[0]!).kind === "any") &&
+    all.some(
+      (c) => c.kind === "object" && typing.kindOf(c.type) === "recursive",
+    )
+  ) {
+    const tails = collectMissing(
+      typing,
+      ids,
+      expanded.map((row) => row.slice(1)),
+      rest,
+      recorded,
+      baseUsed,
+      inScope,
+      qualifyVariants,
+      qualifyEnums,
+      useNone,
+      limit,
+    );
+    return tails.map(
+      (t): MissingRow => ({ pats: ["_", ...t.pats], used: copyNameSet(t.used) }),
+    );
+  }
+  let out: MissingRow[] = [];
+  for (const c of all) {
+    if (out.length >= limit) break;
+    const fields = fieldTypes(typing, c);
+    let kept: Row[] = [];
+    for (const row of expanded) {
+      const p = clonePattern(row[0]!);
+      const tail = row.slice(1);
+      const parts = specialize(typing, ids, p, c, fields.length, recorded);
+      if (parts !== undefined) kept.push([...parts, ...tail]);
+    }
+    if (kept.length === 0) {
+      let armUsed = copyNameSet(baseUsed);
+      const pat = renderWholeCase(
+        typing,
+        c,
+        all,
+        armUsed,
+        inScope,
+        qualifyVariants,
+        qualifyEnums,
+        useNone,
+      );
+      let rowOut: string[] = [pat];
+      for (let k: usize = 0; k < rest.length; k++) rowOut.push("_");
+      out.push({ pats: rowOut, used: armUsed });
+      continue;
+    }
+    const subLimit = limit - out.length;
+    const subs = collectMissing(
+      typing,
+      ids,
+      kept,
+      [...fields, ...rest],
+      recorded,
+      baseUsed,
+      inScope,
+      qualifyVariants,
+      qualifyEnums,
+      useNone,
+      subLimit,
+    );
+    for (const sub of subs) {
+      if (out.length >= limit) break;
+      let armUsed = copyNameSet(sub.used);
+      const head = renderPartialCase(
+        typing,
+        c,
+        sub.pats.slice(0, fields.length as i64),
+        all,
+        armUsed,
+        inScope,
+        qualifyVariants,
+        qualifyEnums,
+        useNone,
+      );
+      out.push({
+        pats: [head, ...sub.pats.slice(fields.length as i64)],
+        used: armUsed,
+      });
+    }
+  }
+  return out;
+}
+
+export type MatchArmStyle = { qualifyVariants: boolean; useNone: boolean };
+
+// Infers existing arms' style for qualified variants and None vs null.
+export function matchArmStyle(existingArms: Ref<MatchArm[]>): MatchArmStyle {
+  let qualifyVariants = false;
+  let sawNull = false;
+  let sawSomeOrNone = false;
+  for (const arm of existingArms) {
+    const p: Ref<Pattern> = arm.pattern;
+    if (p.kind === "variant") {
+      if (p.name === "Some") sawSomeOrNone = true;
+      else if (p.name.includes(".")) qualifyVariants = true;
+    } else if (p.kind === "ident") {
+      if (p.name === "None") sawSomeOrNone = true;
+    } else if (p.kind === "literal" && p.value.kind === "null") {
+      sawNull = true;
+    }
+  }
+  return { qualifyVariants, useNone: sawSomeOrNone || !sawNull };
+}
+
+// Every pattern a non-exhaustive `match` leaves out, each binding what its case holds.
+export function missingPatterns(
+  typing: Mut<Typing>,
+  ids: Mut<Ids>,
+  rows: Row[],
+  subject: Type,
+  recorded: Ref<NodeMap<Pattern, PatternInfo>>,
+  inScopeNames: Ref<string[]>,
+  style: Ref<MatchArmStyle>,
+): string[] {
+  let inScope = new Set<string>();
+  let baseUsed = new Set<string>();
+  for (const name of inScopeNames) {
+    inScope.add(name);
+    baseUsed.add(name);
+  }
+  // Avoid binding names that match unit variants or C-like enum members of `subject`.
+  for (const c of cases(typing, subject)) {
+    if (c.kind === "variant" && typing.rec(c.variant).fields.length === 0)
+      baseUsed.add(typing.rec(c.variant).member);
+    if (c.kind === "literal") {
+      const r = typing.rec(c.type);
+      if (r.owner !== undefined) baseUsed.add(r.owner!.member);
+    }
+  }
+  const raw = collectMissing(
+    typing,
+    ids,
+    rows,
+    [subject],
+    recorded,
+    baseUsed,
+    inScope,
+    style.qualifyVariants,
+    true,
+    style.useNone,
+    MAX_MISSING_ARMS + 1,
+  );
+  let out: string[] = [];
+  let seen = new Set<string>();
+  const overflowed = raw.length > MAX_MISSING_ARMS;
+  const take = overflowed ? MAX_MISSING_ARMS : raw.length;
+  for (let i: usize = 0; i < take; i++) {
+    const pat = raw[i]!.pats[0]!;
+    if (pat === "_") {
+      if (!seen.has("_")) {
+        seen.add("_");
+        out.push("_");
+      }
+      break;
+    }
+    if (!seen.has(pat)) {
+      seen.add(pat);
+      out.push(pat);
+    }
+  }
+  if (overflowed && !seen.has("_")) out.push("_");
+  return out;
+}
+
+function lineIndentAt(src: string, offset: usize): string {
+  let lineStart: usize = offset;
+  while (lineStart > 0 && src.charAt((lineStart - 1) as i64) !== "\n")
+    lineStart--;
+  let i: usize = lineStart;
+  while (
+    i < offset &&
+    (src.charAt(i as i64) === " " || src.charAt(i as i64) === "\t")
+  )
+    i++;
+  return src.slice(lineStart as i64, i as i64);
+}
+
+function isOwnLine(src: string, offset: usize): boolean {
+  let i: usize = offset;
+  while (i > 0 && src.charAt((i - 1) as i64) !== "\n") {
+    const ch = src.charAt((i - 1) as i64);
+    if (ch !== " " && ch !== "\t") return false;
+    i--;
+  }
+  return true;
+}
+
+function detectIndentUnit(src: string): string {
+  let i: usize = 0;
+  while (i < src.length) {
+    let end = src.indexOf("\n", i as i64);
+    const lineEnd: usize = end < 0 ? src.length : (end as usize);
+    let ws: usize = i;
+    while (
+      ws < lineEnd &&
+      (src.charAt(ws as i64) === " " || src.charAt(ws as i64) === "\t")
+    )
+      ws++;
+    if (ws > i && ws < lineEnd) {
+      const ch = src.charAt(ws as i64);
+      if (ch !== "\r" && ch !== "/" && ch !== "*") {
+        const leading = src.slice(i as i64, ws as i64);
+        if (leading.startsWith("\t")) return "\t";
+        if (leading.length === 4 || leading.length === 2) return leading;
+      }
+    }
+    i = lineEnd + 1;
+  }
+  return "  ";
+}
+
+function findOpenBrace(src: string, from: usize, limit: usize): usize | undefined {
+  for (let i: usize = from; i < limit; i++) {
+    const ch = src.charAt(i as i64);
+    if (ch === "{") return i;
+    if (ch === "/" && i + 1 < limit && src.charAt((i + 1) as i64) === "/") {
+      while (i < limit && src.charAt(i as i64) !== "\n") i++;
+    } else if (
+      ch === "/" &&
+      i + 1 < limit &&
+      src.charAt((i + 1) as i64) === "*"
+    ) {
+      i += 2;
+      while (
+        i + 1 < limit &&
+        !(src.charAt(i as i64) === "*" && src.charAt((i + 1) as i64) === "/")
+      )
+        i++;
+      i++;
+    }
+  }
+  return undefined;
+}
+
+function isOnlyWhitespace(text: string): boolean {
+  for (let i: usize = 0; i < text.length; i++) {
+    const ch = text.charAt(i as i64);
+    if (ch !== " " && ch !== "\t" && ch !== "\r" && ch !== "\n") return false;
+  }
+  return true;
+}
+
+// Builds a Fix inserting a `case P => todo(),` arm for each missing pattern into `e`, matching
+// the file's indentation and line endings. Returns undefined when the match is outside user source.
+export function matchArmsFix(
+  src: string,
+  base: usize,
+  e: Ref<Extract<Expr, { kind: "match" }>>,
+  patterns: Ref<string[]>,
+): Fix | undefined {
+  if (patterns.length === 0) return undefined;
+  if (e.start >= MADE_BASE || e.end >= MADE_BASE || e.start < base)
+    return undefined;
+  const localStart: usize = e.start - base;
+  const localEnd: usize = e.end - base;
+  if (localEnd === 0 || localEnd > src.length || localStart >= localEnd)
+    return undefined;
+  const braceClose: usize = localEnd - 1;
+  if (src.charAt(braceClose as i64) !== "}") return undefined;
+  const subjectEnd: usize =
+    e.subject.end >= base ? e.subject.end - base : localStart;
+  const braceOpen = findOpenBrace(src, subjectEnd, braceClose);
+  if (braceOpen === undefined) return undefined;
+
+  const eol = src.includes("\r\n") ? "\r\n" : "\n";
+  const baseIndent = lineIndentAt(src, localStart);
+  let armIndent = baseIndent + detectIndentUnit(src);
+  if (e.arms.length > 0) {
+    const lastArmStart: usize = e.arms[e.arms.length - 1]!.start - base;
+    if (lastArmStart < localEnd && isOwnLine(src, lastArmStart))
+      armIndent = lineIndentAt(src, lastArmStart);
+  }
+  let lines: string[] = [];
+  for (const pat of patterns) lines.push(`${armIndent}case ${pat} => todo(),`);
+  const inserted = lines.join(eol);
+
+  const inside = src.slice((braceOpen! + 1) as i64, braceClose as i64);
+  const multiLine = inside.includes("\n");
+
+  let edit: TextEdit;
+  if (e.arms.length === 0) {
+    if (isOnlyWhitespace(inside)) {
+      edit = {
+        start: base + braceOpen! + 1,
+        end: base + braceClose,
+        text: `${eol}${inserted}${eol}${baseIndent}`,
+      };
+    } else {
+      // Preserve comments inside an empty match body.
+      let cut: usize = braceClose;
+      while (
+        cut > braceOpen! + 1 &&
+        (src.charAt((cut - 1) as i64) === " " ||
+          src.charAt((cut - 1) as i64) === "\t")
+      )
+        cut--;
+      const needLead =
+        cut > braceOpen! + 1 && src.charAt((cut - 1) as i64) !== "\n";
+      edit = {
+        start: base + cut,
+        end: base + braceClose,
+        text: `${needLead ? eol : ""}${inserted}${eol}${baseIndent}`,
+      };
+    }
+  } else if (!multiLine) {
+    // Expand a single-line match cleanly onto one arm per line.
+    const existingText = inside.trim();
+    const withComma = existingText.endsWith(",")
+      ? existingText
+      : `${existingText},`;
+    edit = {
+      start: base + braceOpen! + 1,
+      end: base + braceClose,
+      text: `${eol}${armIndent}${withComma}${eol}${inserted}${eol}${baseIndent}`,
+    };
+  } else {
+    const lastArmEnd: usize = e.arms[e.arms.length - 1]!.end - base;
+    if (lastArmEnd > braceClose) return undefined;
+    let afterEnd: usize = lastArmEnd;
+    while (
+      afterEnd < braceClose &&
+      (src.charAt(afterEnd as i64) === " " ||
+        src.charAt(afterEnd as i64) === "\t")
+    )
+      afterEnd++;
+    const hasComma =
+      afterEnd < braceClose && src.charAt(afterEnd as i64) === ",";
+    const afterComma: usize = hasComma ? afterEnd + 1 : lastArmEnd;
+    const tail = src.slice(afterComma as i64, braceClose as i64);
+    if (isOnlyWhitespace(tail)) {
+      edit = {
+        start: base + afterComma,
+        end: base + braceClose,
+        text: `${hasComma ? "" : ","}${eol}${inserted}${eol}${baseIndent}`,
+      };
+    } else {
+      // Preserve trailing comments after the last arm.
+      let cut: usize = braceClose;
+      while (
+        cut > afterComma &&
+        (src.charAt((cut - 1) as i64) === " " ||
+          src.charAt((cut - 1) as i64) === "\t")
+      )
+        cut--;
+      const preserved = src.slice(afterComma as i64, cut as i64);
+      const needLead = !preserved.endsWith("\n");
+      edit = {
+        start: base + afterComma,
+        end: base + braceClose,
+        text: `${hasComma ? "" : ","}${preserved}${needLead ? eol : ""}${inserted}${eol}${baseIndent}`,
+      };
+    }
+  }
+  return {
+    message: "Fill in missing match arms",
+    edits: [edit],
+    kind: "match",
+  };
 }

@@ -25,6 +25,7 @@ import {
   type ClassType,
   type Integer,
   type ObjectType,
+  type PointerType,
   type UnionType,
   type VariantType,
   isFloat,
@@ -602,6 +603,8 @@ export class StdCalls<H extends CodegenHost> {
       return this.memCall(e, this.host.tables.memCalls.get(e)! === "swap");
     if (this.host.tables.bitCalls.has(e))
       return this.numbers().bitCall(e, this.host.tables.bitCalls.get(e)!);
+    if (this.host.tables.hintCalls.has(e))
+      return this.numbers().hintCall(e, this.host.tables.hintCalls.get(e)!);
     if (
       e.callee.kind === "ident" &&
       e.callee.name === "__openapiText" &&
@@ -746,6 +749,27 @@ export class StdCalls<H extends CodegenHost> {
         return this.host.value(e.args[0]!, false);
       if (e.callee.kind === "ident" && e.callee.name === "nullPtr")
         return "null";
+      if (
+        e.callee.kind === "ident" &&
+        (e.callee.name === "volatileRead" ||
+          e.callee.name === "volatileWrite") &&
+        this.host.callOf(e) === undefined &&
+        !this.host.typed(e.callee)
+      ) {
+        const p = this.host.tables.typing.unfold(
+          this.host.valueType(e.args[0]!),
+        ) as PointerType;
+        const at = this.host.value(e.args[0]!, false);
+        const llvmTy = this.host.llvm(this.host.tables.typing.rec(p).to);
+        if (e.callee.name === "volatileRead") {
+          const result = this.host.temp();
+          this.host.emit(`${result} = load volatile ${llvmTy}, ptr ${at}`);
+          return result;
+        }
+        const val = this.host.value(e.args[1]!, false);
+        this.host.emit(`store volatile ${llvmTy} ${val}, ptr ${at}`);
+        return undefined;
+      }
       if (
         e.callee.kind === "ident" &&
         (e.callee.name === "sizeOf" || e.callee.name === "alignOf") &&
@@ -928,6 +952,8 @@ export class StdCalls<H extends CodegenHost> {
         return this.numbers().integerMethodCall(e);
       if (this.host.tables.integerConversions.has(e))
         return this.numbers().integerConversion(e);
+      if (this.host.tables.floatBits.has(e))
+        return this.numbers().floatBits(e, this.host.tables.floatBits.get(e)!);
       if (
         this.host.tables.regexCalls.get(e) === "exec" ||
         this.host.tables.regexCalls.get(e) === "execAt"

@@ -1,4 +1,5 @@
 import { take } from "std:mem";
+import { logger, type Logger } from "std:log";
 import type { CompiledQuery } from "std:query";
 import { DatabaseError, __numbered, type DbValue, type Dialect } from "std:db";
 import {
@@ -8,13 +9,18 @@ import {
   type MigrationError,
 } from "std:migrations";
 import {
+  __claimToken,
+  __clampListLimit,
   __jobSettings,
+  __jobState,
   __queueSettings,
   __retryDelay,
   __LEASE_LAPSED,
+  type __RawJobRow,
   type DeadJob,
   type EnqueueOptions,
   type Job,
+  type JobSummary,
   type QueueOptions,
   type QueueSettings,
 } from "std:jobs";
@@ -63,8 +69,34 @@ export class RowError extends Error {
   }
 }
 
-// What a URL asks for; ca is PEM certificates to trust in place of the system's, from sslrootcert.
-// connectTimeout and idleTimeout are seconds, 0 for none; applicationName is "" when not given.
+// Options for Pool.connect, overriding URL query parameters when given.
+// Timeouts are whole milliseconds (0 means no limit). slowQueryMs logs queries
+// whose duration meets or exceeds it via std:log (omitted disables logging).
+export type PoolOptions = {
+  statementTimeoutMs?: i64;
+  lockTimeoutMs?: i64;
+  idleInTransactionSessionTimeoutMs?: i64;
+  slowQueryMs?: i64;
+  logger?: Logger;
+};
+
+export type ConnectOptions = PoolOptions;
+
+// Per-query options for Pool and Transaction query/execute/exec methods.
+export type QueryOptions = {
+  timeoutMs?: i64;
+};
+
+// Per-transaction options for Pool.begin.
+export type TransactionOptions = {
+  timeoutMs?: i64;
+  statementTimeoutMs?: i64;
+  lockTimeoutMs?: i64;
+};
+
+// What a URL and PoolOptions ask for; ca is PEM certificates to trust in place of the system's,
+// from sslrootcert. connectTimeout and idleTimeout are seconds, 0 for none; applicationName is ""
+// when not given. Session timeouts are milliseconds, 0 for none; slowQueryMs is -1 when disabled.
 type Config = {
   host: string;
   port: i64;
@@ -78,6 +110,11 @@ type Config = {
   applicationName: string;
   idleTimeout: i64;
   replication: boolean;
+  statementTimeoutMs: i64;
+  lockTimeoutMs: i64;
+  idleInTransactionSessionTimeoutMs: i64;
+  slowQueryMs: i64;
+  logModule: string;
 };
 
 // One message from the server: its type byte and its body.
@@ -222,10 +259,13 @@ class Conn {
   status: u8 = 73;
   // When it last went back to the pool's idle ones, in milliseconds since the epoch.
   idleSince: i64 = 0;
-  // While it is being opened, the signal connect_timeout aborts, which its reads stop at.
+  // While it is being opened or running a timed query, the signal its reads stop at.
   opening: AbortSignal[] = [];
   // Whether next gives NotificationResponses, which a connection that hasn't run LISTEN passes over.
   listening: boolean = false;
+  // Backend process ID and secret key from BackendKeyData, used by CancelRequest.
+  backendPid: i64 = 0;
+  backendSecret: i64 = 0;
 
   constructor(stream: TcpStream) {
     this.stream = stream;
@@ -338,6 +378,18 @@ class Conn {
       putCString(start, "application_name");
       putCString(start, config.applicationName);
     }
+    if (config.statementTimeoutMs > 0) {
+      putCString(start, "statement_timeout");
+      putCString(start, String(config.statementTimeoutMs));
+    }
+    if (config.lockTimeoutMs > 0) {
+      putCString(start, "lock_timeout");
+      putCString(start, String(config.lockTimeoutMs));
+    }
+    if (config.idleInTransactionSessionTimeoutMs > 0) {
+      putCString(start, "idle_in_transaction_session_timeout");
+      putCString(start, String(config.idleInTransactionSessionTimeoutMs));
+    }
     // A walsender for logical replication that also runs SQL, as Replication uses.
     if (config.replication) {
       putCString(start, "replication");
@@ -348,13 +400,16 @@ class Conn {
     await conn.authenticate(config);
     while (true) {
       const m = await conn.next();
-      if (m.kind === 90) {
+      if (m.kind === 75) {
+        wellFormed(m.body.length === 8);
+        conn.backendPid = get32(m.body, 0);
+        conn.backendSecret = get32(m.body, 4);
+      } else if (m.kind === 90) {
         wellFormed(m.body.length === 1);
         conn.status = m.body[0];
         conn.opening.pop();
         return conn;
-      }
-      if (m.kind === 69) throw serverError(m.body);
+      } else if (m.kind === 69) throw serverError(m.body);
     }
   }
 
@@ -970,10 +1025,215 @@ function decoded(text: string): string {
   return new URLSearchParams("v=" + text.replaceAll("+", "%2B")).get("v") ?? "";
 }
 
+const MAX_TIMEOUT_MS: i64 = 2147483647;
+
+type SlowQueryLog = {
+  sql: string;
+  durationMs: i64;
+  rowCount: i64;
+};
+
+type TimeoutFlag = {
+  done: Atomic<boolean>;
+  timedOut: Atomic<boolean>;
+};
+
+// A URL option's whole number of milliseconds, 0 when it isn't given; 0 means no limit.
+function urlMillis(text: string | null, what: string): i64 throws TypeError {
+  if (text === null) return 0;
+  const n = /^[0-9]+$/.test(text) ? parseInt(text) : null;
+  if (n === null || n < 0 || n > MAX_TIMEOUT_MS)
+    throw new TypeError(
+      what +
+        ", is a whole number of milliseconds between 0 and " +
+        String(MAX_TIMEOUT_MS) +
+        ", not " +
+        __shown(text),
+    );
+  return n;
+}
+
+// A URL slow_query_ms value, or -1 when omitted (disabled).
+function urlSlowQueryMs(text: string | null): i64 throws TypeError {
+  if (text === null) return -1;
+  const n = /^[0-9]+$/.test(text) ? parseInt(text) : null;
+  if (n === null || n < 0)
+    throw new TypeError(
+      "slow_query_ms, the slow-query log threshold, is a non-negative whole number of milliseconds, not " +
+        __shown(text),
+    );
+  return n;
+}
+
+function optionMillis(value: i64, what: string): i64 throws TypeError {
+  if (value < 0 || value > MAX_TIMEOUT_MS)
+    throw new TypeError(
+      what +
+        ", is a whole number of milliseconds between 0 and " +
+        String(MAX_TIMEOUT_MS) +
+        ", not " +
+        String(value),
+    );
+  return value;
+}
+
+function validateQueryTimeout(
+  value: i64 | undefined,
+  what: string,
+): i64 throws IoError {
+  if (value === undefined) return 0;
+  if (value < 0 || value > MAX_TIMEOUT_MS)
+    throw new IoError(
+      what +
+        " must be a whole number of milliseconds between 0 and " +
+        String(MAX_TIMEOUT_MS) +
+        ", not " +
+        String(value),
+    );
+  return value;
+}
+
+// Logs a query whose duration meets or exceeds config.slowQueryMs via std:log.
+// Only SQL, durationMs and rowCount are recorded; parameter values are never logged.
+function logSlowQuery(
+  config: Ref<Config>,
+  sql: string,
+  startedAt: i64,
+  rowCount: i64,
+): void {
+  if (config.slowQueryMs < 0) return;
+  const elapsed = Date.now() - startedAt;
+  const durationMs: i64 = elapsed < 0 ? 0 : elapsed;
+  if (durationMs < config.slowQueryMs) return;
+  const entry: SlowQueryLog = {
+    sql: sql,
+    durationMs: durationMs,
+    rowCount: rowCount,
+  };
+  logger(config.logModule.clone()).warn("slow query", entry);
+}
+
+// Sends a Postgres CancelRequest on a fresh TCP connection to cancel the query running on
+// backend (pid, secret). Errors are ignored because the caller handles any timeout or disconnect.
+async function sendCancel(
+  host: string,
+  port: i64,
+  pid: i64,
+  secret: i64,
+): Promise<void> {
+  if (pid === 0) return;
+  try {
+    const signal = AbortSignal.timeout(5000);
+    const stream = await TcpStream.connect(host, port, signal.clone());
+    let body: u8[] = [];
+    put32(body, 80877102);
+    put32(body, pid);
+    put32(body, secret);
+    await stream.write(framed(0, body), signal);
+  } catch (_e) {}
+}
+
+// Watches an in-flight query's deadline: sends CancelRequest when timeoutMs elapses, then gives
+// the server a grace window to reply with ErrorResponse (57014) + ReadyForQuery before aborting
+// the read.
+async function watchTimeout(
+  timeoutMs: i64,
+  host: string,
+  port: i64,
+  pid: i64,
+  secret: i64,
+  stop: AbortSignal,
+  readAbort: AbortController,
+  flag: shared<TimeoutFlag>,
+): Promise<void> {
+  try {
+    await sleep(timeoutMs, stop.clone());
+  } catch (_e) {
+    return;
+  }
+  if (flag.done.load()) return;
+  flag.timedOut.store(true);
+  if (pid === 0) {
+    readAbort.abort();
+    return;
+  }
+  await sendCancel(host, port, pid, secret);
+  if (flag.done.load()) return;
+  try {
+    await sleep(5000, stop);
+  } catch (_e) {
+    return;
+  }
+  if (!flag.done.load()) readAbort.abort();
+}
+
+// Runs sql on conn, cancelling it on the server via CancelRequest if timeoutMs > 0 elapses.
+async function runTimed(
+  conn: Mut<Conn>,
+  config: Ref<Config>,
+  sql: string,
+  params: Ref<SqlValue[]>,
+  simple: boolean,
+  timeoutMs: i64,
+): Promise<Outcome | PostgresError> throws IoError | AbortError {
+  if (timeoutMs <= 0) {
+    if (simple) return await conn.simple(sql);
+    return await conn.run(sql, params);
+  }
+  const stop = new AbortController();
+  const readAbort = new AbortController();
+  conn.opening.push(readAbort.signal.clone());
+  const flag = shared<TimeoutFlag>({
+    done: new Atomic(false),
+    timedOut: new Atomic(false),
+  });
+  const watcher = spawn(
+    watchTimeout(
+      timeoutMs,
+      config.host.clone(),
+      config.port,
+      conn.backendPid,
+      conn.backendSecret,
+      stop.signal.clone(),
+      readAbort,
+      flag.clone(),
+    ),
+  );
+  try {
+    let result: Outcome | PostgresError;
+    if (simple) result = await conn.simple(sql);
+    else result = await conn.run(sql, params);
+    flag.done.store(true);
+    stop.abort();
+    conn.opening.pop();
+    await watcher;
+    return result;
+  } catch (e) {
+    flag.done.store(true);
+    stop.abort();
+    conn.opening.pop();
+    await watcher;
+    if (e instanceof AbortError && flag.timedOut.load()) {
+      let late = new IoError(
+        "the Postgres query exceeded its " +
+          String(timeoutMs) +
+          "ms timeout and the server did not finish canceling it",
+      );
+      late.code = "ETIMEDOUT";
+      throw late;
+    }
+    throw e;
+  }
+}
+
 // A postgres:// URL read as what to connect to and how: user, password, host, port and database,
-// then sslmode, sslrootcert, max, the pool's size, connect_timeout, application_name and
-// idle_timeout from its query.
-async function config(url: string): Promise<Config> throws TypeError | IoError {
+// then sslmode, sslrootcert, max, the pool's size, connect_timeout, application_name,
+// idle_timeout, statement_timeout, lock_timeout, idle_in_transaction_session_timeout and
+// slow_query_ms from its query, with PoolOptions overriding when given.
+async function config(
+  url: string,
+  options?: PoolOptions,
+): Promise<Config> throws TypeError | IoError {
   let u = new URL("postgres://localhost");
   try {
     u = new URL(url);
@@ -1027,6 +1287,51 @@ async function config(url: string): Promise<Config> throws TypeError | IoError {
     u.searchParams.get("idle_timeout"),
     "idle_timeout, how long an unused connection is kept",
   );
+  let statementTimeoutMs = urlMillis(
+    u.searchParams.get("statement_timeout"),
+    "statement_timeout, how long a statement may run",
+  );
+  let lockTimeoutMs = urlMillis(
+    u.searchParams.get("lock_timeout"),
+    "lock_timeout, how long waiting for a lock may take",
+  );
+  let idleInTransactionSessionTimeoutMs = urlMillis(
+    u.searchParams.get("idle_in_transaction_session_timeout"),
+    "idle_in_transaction_session_timeout, how long an idle transaction may stay open",
+  );
+  let slowQueryMs = urlSlowQueryMs(u.searchParams.get("slow_query_ms"));
+  let logModule = "postgres";
+  if (options !== undefined) {
+    if (options.statementTimeoutMs !== undefined) {
+      statementTimeoutMs = optionMillis(
+        options.statementTimeoutMs,
+        "statementTimeoutMs, how long a statement may run",
+      );
+    }
+    if (options.lockTimeoutMs !== undefined) {
+      lockTimeoutMs = optionMillis(
+        options.lockTimeoutMs,
+        "lockTimeoutMs, how long waiting for a lock may take",
+      );
+    }
+    if (options.idleInTransactionSessionTimeoutMs !== undefined) {
+      idleInTransactionSessionTimeoutMs = optionMillis(
+        options.idleInTransactionSessionTimeoutMs,
+        "idleInTransactionSessionTimeoutMs, how long an idle transaction may stay open",
+      );
+    }
+    if (options.slowQueryMs !== undefined) {
+      if (options.slowQueryMs < 0)
+        throw new TypeError(
+          "slowQueryMs, the slow-query log threshold, is a non-negative whole number of milliseconds, not " +
+            String(options.slowQueryMs),
+        );
+      slowQueryMs = options.slowQueryMs;
+    }
+    if (options.logger !== undefined) {
+      logModule = options.logger.module.clone();
+    }
+  }
   const applicationName = u.searchParams.get("application_name") ?? "";
   const host = u.hostname.startsWith("[")
     ? u.hostname.slice(1, (u.hostname.length as i64) - 1)
@@ -1044,6 +1349,11 @@ async function config(url: string): Promise<Config> throws TypeError | IoError {
     applicationName: applicationName,
     idleTimeout: idleTimeout,
     replication: false,
+    statementTimeoutMs: statementTimeoutMs,
+    lockTimeoutMs: lockTimeoutMs,
+    idleInTransactionSessionTimeoutMs: idleInTransactionSessionTimeoutMs,
+    slowQueryMs: slowQueryMs,
+    logModule: logModule,
   };
 }
 
@@ -1083,8 +1393,9 @@ export class Pool {
   // password fails here.
   static async connect(
     url: string,
+    options?: PoolOptions,
   ): Promise<Pool> throws PostgresError | IoError | AbortError | TypeError {
-    const c = await config(url);
+    const c = await config(url, options);
     let conn = await Conn.open(c);
     conn.idleSince = Date.now();
     const idle: Conn[] = [conn];
@@ -1116,8 +1427,9 @@ export class Pool {
     this: Ref<this>,
     sql: string,
     params: SqlValue[] = [],
+    options?: QueryOptions,
   ): Promise<T[]> throws PostgresError | RowError | IoError | AbortError {
-    const outcome = await this.run(sql, params);
+    const outcome = await this.run(sql, params, false, options);
     return rowsAs<T>(outcome);
   }
 
@@ -1125,10 +1437,11 @@ export class Pool {
   async executeQuery<T>(
     this: Ref<this>,
     q: Ref<CompiledQuery<T>>,
+    options?: QueryOptions,
   ): Promise<T[]> throws PostgresError | RowError | IoError | AbortError {
     let params: SqlValue[] = [];
     for (const p of q.parameters) params.push(p.clone());
-    return await this.query<T>(q.sql, params);
+    return await this.query<T>(q.sql, params, options);
   }
 
   // The first row sql gives as a T, or null when it gives none.
@@ -1136,8 +1449,9 @@ export class Pool {
     this: Ref<this>,
     sql: string,
     params: SqlValue[] = [],
+    options?: QueryOptions,
   ): Promise<T | null> throws PostgresError | RowError | IoError | AbortError {
-    let rows = await this.query<T>(sql, params);
+    let rows = await this.query<T>(sql, params, options);
     let first = rows.splice(0, 1);
     return first.pop();
   }
@@ -1147,8 +1461,9 @@ export class Pool {
     this: Ref<this>,
     sql: string,
     params: SqlValue[] = [],
+    options?: QueryOptions,
   ): Promise<i64> throws PostgresError | IoError | AbortError {
-    const outcome = await this.run(sql, params);
+    const outcome = await this.run(sql, params, false, options);
     return affected(outcome.tag);
   }
 
@@ -1158,9 +1473,10 @@ export class Pool {
   async exec(
     this: Ref<this>,
     sql: string,
+    options?: QueryOptions,
   ): Promise<void> throws PostgresError | IoError | AbortError {
     const none: SqlValue[] = [];
-    await this.run(sql, none, true);
+    await this.run(sql, none, true, options);
   }
 
   // Applies each migration the table fish_migrations doesn't record, made when it is missing, in
@@ -1256,10 +1572,12 @@ export class Pool {
     sql: string,
     params: Ref<SqlValue[]>,
     simple: boolean = false,
+    options?: QueryOptions,
   ): Promise<Outcome> throws PostgresError | IoError | AbortError {
+    const timeoutMs = validateQueryTimeout(options?.timeoutMs, "timeoutMs");
     let traced = __traceQuery("postgresql", sql.clone());
     try {
-      const out = await this.exchange(sql, params, simple);
+      const out = await this.exchange(sql, params, simple, timeoutMs);
       __traceDone(traced, null);
       return out;
     } catch (e) {
@@ -1273,16 +1591,30 @@ export class Pool {
     sql: string,
     params: Ref<SqlValue[]>,
     simple: boolean,
+    timeoutMs: i64,
   ): Promise<Outcome> throws PostgresError | IoError | AbortError {
     const state = this.state.clone();
     const _permit = await state.gate.acquire();
     if (state.closed.load()) throw new IoError(CLOSED);
     let conn = await taken(state, this.config);
+    const startedAt = Date.now();
     let result: Outcome | PostgresError;
-    if (simple) result = await conn.simple(sql);
-    else result = await conn.run(sql, params);
+    try {
+      result = await runTimed(conn, this.config, sql, params, simple, timeoutMs);
+    } catch (e) {
+      logSlowQuery(this.config, sql, startedAt, 0);
+      throw e;
+    }
     await returned(state, conn);
-    if (result instanceof PostgresError) throw result;
+    if (result instanceof PostgresError) {
+      logSlowQuery(this.config, sql, startedAt, 0);
+      throw result;
+    }
+    const count: i64 =
+      result.rows.length > 0
+        ? (result.rows.length as i64)
+        : affected(result.tag);
+    logSlowQuery(this.config, sql, startedAt, count);
     return result;
   }
 
@@ -1433,7 +1765,21 @@ export class Pool {
   // connections until it commits or rolls back.
   async begin(
     this: Ref<this>,
+    options?: TransactionOptions,
   ): Promise<Transaction> throws PostgresError | IoError | AbortError {
+    const txTimeoutMs = validateQueryTimeout(options?.timeoutMs, "timeoutMs");
+    const hasStmtTimeout =
+      options !== undefined && options.statementTimeoutMs !== undefined;
+    const stmtTimeoutMs = validateQueryTimeout(
+      options?.statementTimeoutMs,
+      "statementTimeoutMs",
+    );
+    const hasLockTimeout =
+      options !== undefined && options.lockTimeoutMs !== undefined;
+    const lockTimeoutMs = validateQueryTimeout(
+      options?.lockTimeoutMs,
+      "lockTimeoutMs",
+    );
     const state = this.state.clone();
     const permit = await state.gate.acquire();
     if (state.closed.load()) throw new IoError(CLOSED);
@@ -1443,7 +1789,27 @@ export class Pool {
       await returned(state, conn);
       throw begun;
     }
-    return new Transaction(conn, permit, state);
+    if (hasStmtTimeout || txTimeoutMs > 0) {
+      const limit = hasStmtTimeout ? stmtTimeoutMs : txTimeoutMs;
+      const setStmt = await conn.simple(
+        "SET LOCAL statement_timeout = " + String(limit),
+      );
+      if (setStmt instanceof PostgresError) {
+        await returned(state, conn);
+        throw setStmt;
+      }
+    }
+    if (hasLockTimeout) {
+      const setLock = await conn.simple(
+        "SET LOCAL lock_timeout = " + String(lockTimeoutMs),
+      );
+      if (setLock instanceof PostgresError) {
+        await returned(state, conn);
+        throw setLock;
+      }
+    }
+    const deadline: i64 = txTimeoutMs > 0 ? Date.now() + txTimeoutMs : 0;
+    return new Transaction(conn, permit, state, this.config.clone(), deadline);
   }
 }
 
@@ -1548,11 +1914,21 @@ export class Transaction {
   private conn: Conn[];
   private permit: Permit[];
   private state: shared<Shared>;
+  private config: Config;
+  private deadline: i64;
 
-  constructor(conn: Conn, permit: Permit, state: shared<Shared>) {
+  constructor(
+    conn: Conn,
+    permit: Permit,
+    state: shared<Shared>,
+    config: Config,
+    deadline: i64 = 0,
+  ) {
     this.conn = [conn];
     this.permit = [permit];
     this.state = state;
+    this.config = config;
+    this.deadline = deadline;
   }
 
   // The rows sql gives, each read by column name into a T.
@@ -1560,8 +1936,9 @@ export class Transaction {
     this: Mut<this>,
     sql: string,
     params: SqlValue[] = [],
+    options?: QueryOptions,
   ): Promise<T[]> throws PostgresError | RowError | IoError | AbortError {
-    const outcome = await this.exchange(sql, params, false);
+    const outcome = await this.exchange(sql, params, false, options);
     return rowsAs<T>(outcome);
   }
 
@@ -1570,8 +1947,9 @@ export class Transaction {
     this: Mut<this>,
     sql: string,
     params: SqlValue[] = [],
+    options?: QueryOptions,
   ): Promise<T | null> throws PostgresError | RowError | IoError | AbortError {
-    let rows = await this.query<T>(sql, params);
+    let rows = await this.query<T>(sql, params, options);
     let first = rows.splice(0, 1);
     return first.pop();
   }
@@ -1581,8 +1959,9 @@ export class Transaction {
     this: Mut<this>,
     sql: string,
     params: SqlValue[] = [],
+    options?: QueryOptions,
   ): Promise<i64> throws PostgresError | IoError | AbortError {
-    const outcome = await this.exchange(sql, params, false);
+    const outcome = await this.exchange(sql, params, false, options);
     return affected(outcome.tag);
   }
 
@@ -1590,9 +1969,10 @@ export class Transaction {
   async exec(
     this: Mut<this>,
     sql: string,
+    options?: QueryOptions,
   ): Promise<void> throws PostgresError | IoError | AbortError {
     const none: SqlValue[] = [];
-    await this.exchange(sql, none, true);
+    await this.exchange(sql, none, true, options);
   }
 
   // Marks a point rollbackTo can undo the transaction back to, keeping what came before it.
@@ -1655,25 +2035,46 @@ export class Transaction {
     sql: string,
     params: Ref<SqlValue[]>,
     simple: boolean,
+    options?: QueryOptions,
   ): Promise<Outcome> throws PostgresError | IoError | AbortError {
+    let timeoutMs = validateQueryTimeout(options?.timeoutMs, "timeoutMs");
+    if (this.deadline > 0) {
+      const remaining = this.deadline - Date.now();
+      if (remaining <= 0) {
+        throw new PostgresError(
+          "canceling statement due to statement timeout",
+          "57014",
+          null,
+          "ERROR",
+        );
+      }
+      if (timeoutMs <= 0 || remaining < timeoutMs) timeoutMs = remaining;
+    }
     let conn = this.conn.pop();
     if (conn === null) throw new IoError(ENDED);
     const permit = this.permit.pop();
     let traced = __traceQuery("postgresql", sql.clone());
+    const startedAt = Date.now();
     let result: Outcome | PostgresError;
     try {
-      if (simple) result = await conn.simple(sql);
-      else result = await conn.run(sql, params);
+      result = await runTimed(conn, this.config, sql, params, simple, timeoutMs);
     } catch (e) {
+      logSlowQuery(this.config, sql, startedAt, 0);
       __traceDone(traced, e.message);
       throw e;
     }
     this.conn.push(conn);
     if (permit !== null) this.permit.push(permit);
     if (result instanceof PostgresError) {
+      logSlowQuery(this.config, sql, startedAt, 0);
       __traceDone(traced, result.message);
       throw result;
     }
+    const count: i64 =
+      result.rows.length > 0
+        ? (result.rows.length as i64)
+        : affected(result.tag);
+    logSlowQuery(this.config, sql, startedAt, count);
     __traceDone(traced, null);
     return result;
   }
@@ -1707,17 +2108,26 @@ export class Transaction {
 const ENDED = "the transaction has ended; begin another with Pool.begin";
 
 const PG_SCHEMA =
-  "CREATE TABLE IF NOT EXISTS fish_jobs (id BIGSERIAL PRIMARY KEY, queue TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready', attempts BIGINT NOT NULL DEFAULT 0, max_attempts BIGINT NOT NULL, run_at TIMESTAMPTZ NOT NULL, last_error TEXT);\nCREATE INDEX IF NOT EXISTS fish_jobs_due ON fish_jobs (queue, run_at) WHERE state = 'ready'";
+  "CREATE TABLE IF NOT EXISTS fish_jobs (id BIGSERIAL PRIMARY KEY, queue TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready', attempts BIGINT NOT NULL DEFAULT 0, max_attempts BIGINT NOT NULL, run_at TIMESTAMPTZ NOT NULL, claim TEXT, last_error TEXT);\nALTER TABLE fish_jobs ADD COLUMN IF NOT EXISTS claim TEXT;\nCREATE INDEX IF NOT EXISTS fish_jobs_due ON fish_jobs (queue, run_at) WHERE state = 'ready'";
 
 const PG_LAPSED =
-  "UPDATE fish_jobs SET state = 'dead', last_error = '" +
+  "UPDATE fish_jobs SET state = 'dead', claim = NULL, last_error = '" +
   __LEASE_LAPSED +
   "' WHERE queue = $1 AND state = 'ready' AND attempts >= max_attempts AND run_at <= now()";
 
 // The claim: one statement, so it commits alone, and SKIP LOCKED lets workers racing for the
 // oldest job each take a different one rather than wait on each other.
 const PG_CLAIM =
-  "UPDATE fish_jobs SET attempts = attempts + 1, run_at = now() + make_interval(secs => $2::bigint / 1000.0) WHERE id = (SELECT id FROM fish_jobs WHERE queue = $1 AND state = 'ready' AND attempts < max_attempts AND run_at <= now() ORDER BY run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, queue, payload, attempts, max_attempts AS \"maxAttempts\"";
+  "UPDATE fish_jobs SET attempts = attempts + 1, run_at = now() + make_interval(secs => $2::bigint / 1000.0), claim = $3 WHERE id = (SELECT id FROM fish_jobs WHERE queue = $1 AND state = 'ready' AND attempts < max_attempts AND run_at <= now() ORDER BY run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, queue, payload, attempts, max_attempts AS \"maxAttempts\"";
+
+const PG_ENQUEUE =
+  "INSERT INTO fish_jobs (queue, payload, max_attempts, run_at) VALUES ($1, $2, $3, now() + make_interval(secs => $4::bigint / 1000.0)) RETURNING id";
+
+// Options for PostgresQueue.enqueue: the shared delay and maxAttempts, plus an optional open
+// Transaction to insert the job inside.
+export type PostgresEnqueueOptions =
+  | EnqueueOptions
+  | { delay?: i64; maxAttempts?: i64; tx: Mut<Transaction> };
 
 // A queue of jobs in the Postgres table fish_jobs. Workers on any number of pools and machines
 // may claim from it at once; each due job goes to one of them.
@@ -1741,19 +2151,61 @@ export class PostgresQueue {
     return new PostgresQueue(pool, s);
   }
 
-  // Adds a job to queue and gives its id.
+  // Another handle on the same pool and queue settings.
+  clone(this: Ref<this>): PostgresQueue {
+    return new PostgresQueue(this.pool.clone(), this.options.clone());
+  }
+
+  // Adds a job to queue and gives its id. When options includes an open tx, inserts the job on
+  // that transaction so it commits or rolls back with whatever else tx wrote.
   async enqueue(
     this: Ref<this>,
+    queue: string,
+    payload: string,
+    options: PostgresEnqueueOptions = {},
+  ): Promise<i64> throws
+    PostgresError | RowError | IoError | AbortError | TypeError {
+    if ("tx" in options) {
+      const base: EnqueueOptions = {
+        delay: options.delay,
+        maxAttempts: options.maxAttempts,
+      };
+      const o = __jobSettings(base);
+      const row = await options.tx.queryOne<{ id: i64 }>(PG_ENQUEUE, [
+        queue,
+        payload,
+        o.maxAttempts,
+        o.delay,
+      ]);
+      return row!.id;
+    }
+    const o = __jobSettings(options);
+    const row = await this.pool.queryOne<{ id: i64 }>(PG_ENQUEUE, [
+      queue,
+      payload,
+      o.maxAttempts,
+      o.delay,
+    ]);
+    return row!.id;
+  }
+
+  // Adds a job to queue as part of tx, a transaction of the queue's database, and gives its id: the
+  // job is there to claim once tx commits, with whatever else tx wrote, and never if it doesn't.
+  async enqueueIn(
+    this: Ref<this>,
+    tx: Mut<Transaction>,
     queue: string,
     payload: string,
     options: EnqueueOptions = {},
   ): Promise<i64> throws
     PostgresError | RowError | IoError | AbortError | TypeError {
     const o = __jobSettings(options);
-    const row = await this.pool.queryOne<{ id: i64 }>(
-      "INSERT INTO fish_jobs (queue, payload, max_attempts, run_at) VALUES ($1, $2, $3, now() + make_interval(secs => $4::bigint / 1000.0)) RETURNING id",
-      [queue, payload, o.maxAttempts, o.delay],
-    );
+    const row = await tx.queryOne<{ id: i64 }>(PG_ENQUEUE, [
+      queue,
+      payload,
+      o.maxAttempts,
+      o.delay,
+    ]);
     return row!.id;
   }
 
@@ -1764,7 +2216,11 @@ export class PostgresQueue {
   ): Promise<Job | null> throws
     PostgresError | RowError | IoError | AbortError {
     await this.pool.execute(PG_LAPSED, [queue.clone()]);
-    return await this.pool.queryOne<Job>(PG_CLAIM, [queue, this.options.lease]);
+    return await this.pool.queryOne<Job>(PG_CLAIM, [
+      queue,
+      this.options.lease,
+      __claimToken(),
+    ]);
   }
 
   // Ends a job that ran. False when its lease ran out and another worker claimed it again.
@@ -1788,14 +2244,14 @@ export class PostgresQueue {
   ): Promise<boolean> throws PostgresError | IoError | AbortError {
     if (job.attempts >= job.maxAttempts) {
       const buried = await this.pool.execute(
-        "UPDATE fish_jobs SET state = 'dead', last_error = $3 WHERE id = $1 AND attempts = $2 AND state = 'ready'",
+        "UPDATE fish_jobs SET state = 'dead', claim = NULL, last_error = $3 WHERE id = $1 AND attempts = $2 AND state = 'ready'",
         [job.id, job.attempts, error],
       );
       return buried > 0;
     }
     const delay = __retryDelay(this.options.backoff, job.attempts);
     const rescheduled = await this.pool.execute(
-      "UPDATE fish_jobs SET run_at = now() + make_interval(secs => $3::bigint / 1000.0), last_error = $4 WHERE id = $1 AND attempts = $2 AND state = 'ready'",
+      "UPDATE fish_jobs SET run_at = now() + make_interval(secs => $3::bigint / 1000.0), claim = NULL, last_error = $4 WHERE id = $1 AND attempts = $2 AND state = 'ready'",
       [job.id, job.attempts, delay, error],
     );
     return rescheduled > 0;
@@ -1812,17 +2268,80 @@ export class PostgresQueue {
     );
   }
 
-  // Puts a dead letter back in its queue, due now with its attempts reset. False when id names
-  // no dead job.
+  // Puts a dead letter (including a lapsed last-attempt lease) back in its queue, due now with
+  // its attempts reset. When queue is given, refuses to retry a job in another queue.
   async retry(
     this: Ref<this>,
     id: i64,
+    queue?: string,
   ): Promise<boolean> throws PostgresError | IoError | AbortError {
+    if (queue !== undefined && queue.length > 0) {
+      const revived = await this.pool.execute(
+        "UPDATE fish_jobs SET state = 'ready', attempts = 0, run_at = now(), claim = NULL, last_error = NULL WHERE id = $1 AND queue = $2 AND (state = 'dead' OR (state = 'ready' AND attempts >= max_attempts AND run_at <= now()))",
+        [id, queue],
+      );
+      return revived > 0;
+    }
     const revived = await this.pool.execute(
-      "UPDATE fish_jobs SET state = 'ready', attempts = 0, run_at = now(), last_error = NULL WHERE id = $1 AND state = 'dead'",
+      "UPDATE fish_jobs SET state = 'ready', attempts = 0, run_at = now(), claim = NULL, last_error = NULL WHERE id = $1 AND (state = 'dead' OR (state = 'ready' AND attempts >= max_attempts AND run_at <= now()))",
       [id],
     );
     return revived > 0;
+  }
+
+  // Lists waiting, running, and dead jobs (optionally filtered to one queue), oldest first,
+  // bounded by limit (default 200, max 1000).
+  async listJobs(
+    this: Ref<this>,
+    queue?: string,
+    limit?: i64,
+  ): Promise<JobSummary[] | Error> {
+    try {
+      const cap = __clampListLimit(limit);
+      const baseSql =
+        "SELECT id, queue, payload, CASE WHEN state = 'dead' OR (state = 'ready' AND attempts >= max_attempts AND run_at <= now()) THEN 'dead' WHEN state = 'ready' AND claim IS NOT NULL AND run_at > now() THEN 'running' ELSE 'waiting' END AS state, attempts, max_attempts AS \"maxAttempts\", (EXTRACT(EPOCH FROM run_at) * 1000)::bigint AS \"runAt\", coalesce(last_error, '') AS \"lastError\" FROM fish_jobs";
+      let rows: __RawJobRow[] = [];
+      if (queue !== undefined && queue.length > 0) {
+        rows = await this.pool.query<__RawJobRow>(
+          baseSql + " WHERE queue = $1 ORDER BY id LIMIT $2",
+          [queue, cap],
+        );
+      } else {
+        rows = await this.pool.query<__RawJobRow>(
+          baseSql + " ORDER BY id LIMIT $1",
+          [cap],
+        );
+      }
+      let out: JobSummary[] = [];
+      for (const r of rows) {
+        out.push({
+          id: r.id,
+          queue: r.queue.clone(),
+          payload: r.payload.clone(),
+          state: __jobState(r.state),
+          attempts: r.attempts,
+          maxAttempts: r.maxAttempts,
+          runAt: r.runAt,
+          lastError: r.lastError.clone(),
+        });
+      }
+      return out;
+    } catch (e) {
+      return new Error(e.message);
+    }
+  }
+
+  // Retries a dead job by id through this queue's own retry method, optionally scoped to queue.
+  async retryJob(
+    this: Ref<this>,
+    id: i64,
+    queue?: string,
+  ): Promise<boolean | Error> {
+    try {
+      return await this.retry(id, queue);
+    } catch (e) {
+      return new Error(e.message);
+    }
   }
 }
 

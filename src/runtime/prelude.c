@@ -786,6 +786,51 @@ struct sockaddr_un { sa_family_t sun_family; char sun_path[108]; };
 #include <sys/eventfd.h>
 #endif
 
+// Opens a FILE stream with close-on-exec set atomically so no concurrent child spawn inherits
+// the descriptor. Supports "r", "rb", "w", "wb", "a", and "ab".
+static inline __attribute__((unused)) FILE *fsh_fopen_cloexec(const char *path, const char *mode) {
+  int flags = 0;
+  if (mode[0] == 'r') flags = O_RDONLY;
+  else if (mode[0] == 'w') flags = O_WRONLY | O_CREAT | O_TRUNC;
+  else if (mode[0] == 'a') flags = O_WRONLY | O_CREAT | O_APPEND;
+  else {
+    errno = EINVAL;
+    return NULL;
+  }
+#ifdef O_CLOEXEC
+  flags |= O_CLOEXEC;
+#endif
+#ifdef _WIN32
+  if (strchr(mode, 'b')) flags |= _O_BINARY;
+#endif
+  int fd = open(path, flags, 0666);
+  if (fd < 0) return NULL;
+#if !defined(O_CLOEXEC) && !defined(_WIN32) && !defined(__wasi__)
+  fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
+  FILE *f = fdopen(fd, mode);
+  if (!f) {
+    int saved = errno;
+    close(fd);
+    errno = saved;
+  }
+  return f;
+}
+
+// Creates a pipe with close-on-exec set on both ends, atomically via pipe2 where available.
+static inline __attribute__((unused)) int fsh_pipe_cloexec(int fds[2]) {
+#if defined(__linux__) || defined(_WIN32)
+  return pipe2(fds, O_CLOEXEC);
+#else
+  if (pipe(fds) != 0) return -1;
+#ifndef __wasi__
+  fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+  fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+#endif
+  return 0;
+#endif
+}
+
 // Tasks run on several threads, so everything they share is counted atomically.
 static int64_t fsh_live = 0;
 // Every block allocated while counting, and how many of those came before `main` began, as

@@ -7,8 +7,10 @@ import {
   type ObjectProp,
   type Pattern,
   type Span,
+  type Stmt,
   type TypeNode,
 } from "./parser.fsh";
+import { forEachChild, type AnyNode } from "./walk.fsh";
 import { made } from "./match.fsh";
 import { category, literalValue } from "./narrow.fsh";
 import { fields } from "./resolve.fsh";
@@ -38,11 +40,17 @@ import {
   BUFFER_ENCODINGS,
   BUFFER_REFUSED,
   BUFFER_STATICS,
+  JSON_OMIT_NAME,
   JSON_VALUE_NAME,
   STD_BASE,
 } from "./std.fsh";
 import { nextId, NodeMap, respanExpr } from "./nodes.fsh";
-import { cloneExpr, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
+import {
+  cloneExpr,
+  cloneStmt,
+  cloneTypeNode,
+  idOfExpr,
+} from "./rebuild.fsh";
 import { simdTypeNamed } from "./typing.fsh";
 import {
   FIXED_METHODS,
@@ -102,7 +110,7 @@ import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 import { Coercion } from "./coercion.fsh";
 import { lookedAt, testsDyns } from "./unions.fsh";
-import type { Arenas, InstanceId, Narrowing } from "./arenas.fsh";
+import type { Arenas, Instance, InstanceId, Narrowing } from "./arenas.fsh";
 
 // What each explicit panic says before its message.
 export const PANICS: Record<string, string> = {
@@ -929,7 +937,9 @@ export class Library<C extends Context> {
         );
       // Sorting a copy would leave the place under a wrapper, or the one just assigned, unsorted.
       this.receivers().wrappedPlace(callee.object, `call '${callee.name}' on`);
+      const bareReceiver = this.expecting().bare(callee.object);
       if (
+        this.ctx.copiesOut().has(bareReceiver) ||
         this.receivers().wrapsPlace(callee.object) ||
         this.receivers().assigned(callee.object, false) ||
         (copy === undefined && this.receivers().linked(callee))
@@ -1191,12 +1201,13 @@ export class Library<C extends Context> {
           ? wanted
           : this.typing().rec(wanted).element
         : acc;
-    const expectedReturn =
-      known !== undefined &&
-      (kindOf(this.typing(), known) === "object" ||
-        known === "string" ||
-        known === "boolean" ||
-        (name === "flatMap" && isArray(this.typing(), known)))
+    const expectedReturn = PREDICATES.has(name)
+      ? "boolean"
+      : known !== undefined &&
+          (kindOf(this.typing(), known) === "object" ||
+            known === "string" ||
+            known === "boolean" ||
+            (name === "flatMap" && isArray(this.typing(), known)))
         ? known
         : "void";
     const signature = this.ctx
@@ -1287,7 +1298,7 @@ export class Library<C extends Context> {
         callback.start,
         callback.end,
       );
-    if (PREDICATES.has(name) && gives !== "boolean") {
+    if (PREDICATES.has(name) && !this.ctx.tables().typing.fits(gives, "boolean")) {
       throw catalogued(
         "E0506",
         "expr.helperPredicate",
@@ -1325,12 +1336,16 @@ export class Library<C extends Context> {
         callback.end,
       );
     }
-    // A callback's `x is S` keeps only S's elements, as TypeScript's `filter<S>` and `find<S>` do.
-    // Arrays are invariant, so where the narrowed result wouldn't fit what is expected of it, as a
-    // wider declared return type, the element type is kept whole.
+    // A callback's `x is S` (explicit or inferred) keeps only S's elements, as TypeScript's
+    // `filter<S>`, `find<S>`, `findLast<S>`, and `every<S>` do. Arrays are invariant, so where the
+    // narrowed result wouldn't fit what is expected of it, as a wider declared return type, the
+    // element type is kept whole.
     const element0 = this.typing().rec(array).element;
     let kept =
-      name === "filter" || name === "find" || name === "findLast"
+      name === "filter" ||
+      name === "find" ||
+      name === "findLast" ||
+      name === "every"
         ? this.keptBy(
             called as ClosureType,
             element0,
@@ -1338,11 +1353,14 @@ export class Library<C extends Context> {
               start: callback.start,
               end: callback.end,
             },
-            name === "filter",
+            true,
           )
         : element0;
     const expected = this.ctx.exprsState.wanted.get(e);
-    if (kept !== element0 && expected !== undefined) {
+    if (name !== "every" && kept !== element0 && expected !== undefined) {
+      const expRec = recOf(this.typing(), expected);
+      const wantedType =
+        expRec?.kind === "ref" ? expRec.to : expected;
       const narrow =
         name === "filter"
           ? this.ctx.tables().typing.arrayType(kept)
@@ -1352,12 +1370,19 @@ export class Library<C extends Context> {
           ? array
           : this.ctx.tables().typing.unionType([element0, "null"]);
       if (
-        !this.ctx.tables().typing.fits(narrow, expected) &&
-        this.ctx.tables().typing.fits(whole, expected)
+        !this.ctx.tables().typing.fits(narrow, wantedType) &&
+        this.ctx.tables().typing.fits(whole, wantedType)
       )
         kept = element0;
     }
     if (kept !== element0) {
+      if (name === "every" && this.typing().rec(array).typed === undefined) {
+        const narrowArray = this.ctx.tables().typing.arrayType(kept);
+        let instance = this.ctx.instance();
+        if (instance.everyNarrows === undefined)
+          instance.everyNarrows = new NodeMap<Expr, Type>();
+        instance.everyNarrows?.setId(e.id, narrowArray);
+      }
       const parts = this.ctx.tables().typing.toldApart(element0, kept);
       if (parts !== undefined) {
         const narrowing: Narrowing = {
@@ -1485,8 +1510,9 @@ export class Library<C extends Context> {
     };
   }
 
-  // Infers a narrowed element type from a predicate arrow without an explicit `x is T`, when it
-  // takes one parameter and its single-expression body narrows that parameter (such as `x !== null`).
+  // Infers a narrowed element type from a callback without an explicit `x is T`, when its body is
+  // a single return expression (arrow expression or single-return block) that narrows its first
+  // parameter without mutating or reassigning it.
   private inferredPredicate(
     this: Mut<this>,
     innerId: InstanceId,
@@ -1499,14 +1525,34 @@ export class Library<C extends Context> {
     const arenas: Ref<Arenas> = this.ctx.view().arenas;
     const inner = arenas.instanceOf(innerId);
     const body = arenas.bodyOf(inner.body);
-    if (body.returnType !== undefined || body.params.length !== 1)
+    if (body.returnType !== undefined || body.params.length === 0)
       return element;
     const pattern: Ref<Pattern> = body.params[0]!.pattern;
     if (pattern.kind !== "ident") return element;
     const first = pattern.name;
-    if (body.closure?.value === undefined) return element;
-    const test = cloneExpr(body.closure!.value!);
-    const kept = this.inferredMembers(test, first, members, true);
+    let test: Expr | undefined =
+      body.closure?.value !== undefined
+        ? cloneExpr(body.closure!.value!)
+        : undefined;
+    if (test === undefined) {
+      const tree = arenas.treeOf(body.tree);
+      if (tree.length === 1) {
+        const stmt: Ref<Stmt> = tree[0]!;
+        if (stmt.kind === "return" && stmt.value !== undefined)
+          test = cloneExpr(stmt.value!);
+      }
+    }
+    if (test === undefined) return element;
+    if (this.mutatesParam(test, first)) return element;
+    const view = this.ctx.view();
+    const kept = inferredMembers(
+      view.typing,
+      view.arenas.instanceOf(innerId),
+      test,
+      first,
+      members,
+      true,
+    );
     if (
       kept === undefined ||
       kept.length === 0 ||
@@ -1522,110 +1568,45 @@ export class Library<C extends Context> {
     return narrowed;
   }
 
-  private inferredMembers(
-    this: Ref<this>,
-    e: Ref<Expr>,
-    param: string,
-    members: Ref<Type[]>,
-    positive: boolean,
-  ): Type[] | undefined {
-    const isNullish = (x: Ref<Expr>): boolean =>
-      x.kind === "null" || (x.kind === "ident" && x.name === "undefined");
-    const isParam = (x: Ref<Expr>): boolean =>
-      x.kind === "ident" && x.name === param;
-    if (isParam(e)) {
-      if (!positive) return undefined;
-      const kept = members.filter((m) => m !== "null");
-      return kept.length < members.length ? kept : undefined;
-    }
-    if (e.kind === "unary" && e.op === "!")
-      return this.inferredMembers(e.operand, param, members, !positive);
-    if (e.kind === "call" && e.args.length === 1 && isParam(e.args[0]!)) {
-      if (e.callee.kind === "ident" && e.callee.name === "Boolean") {
-        if (!positive) return undefined;
-        const kept = members.filter((m) => m !== "null");
-        return kept.length < members.length ? kept : undefined;
-      }
-      if (
-        e.callee.kind === "member" &&
-        e.callee.object.kind === "ident" &&
-        e.callee.object.name === "Array" &&
-        e.callee.name === "isArray"
-      )
-        return members.filter((m) => {
-          const isArr = recOf(this.typing(), m)?.kind === "array";
-          return positive ? isArr : !isArr;
-        });
-    }
-    if (e.kind !== "binary") return undefined;
-    if (e.op === "&&" || e.op === "||") {
-      const intersect = (e.op === "&&") === positive;
-      const left = this.inferredMembers(e.left, param, members, positive);
-      const right = this.inferredMembers(e.right, param, members, positive);
-      if (intersect) {
-        if (left === undefined) return right;
-        if (right === undefined) return left;
-        return left.filter((m) => right.includes(m));
-      }
-      if (left === undefined || right === undefined) return undefined;
-      return members.filter((m) => left.includes(m) || right.includes(m));
-    }
-    const eq = e.op === "===" || e.op === "==";
-    const neq = e.op === "!==" || e.op === "!=";
-    if (!eq && !neq) return undefined;
-    const wantEq = positive ? eq : !eq;
-    if (
-      (isParam(e.left) && isNullish(e.right)) ||
-      (isParam(e.right) && isNullish(e.left))
-    )
-      return members.filter((m) => (wantEq ? m === "null" : m !== "null"));
-    const typeofOf = (a: Ref<Expr>, b: Ref<Expr>): string | undefined =>
-      a.kind === "unary" &&
-      a.op === "typeof" &&
-      isParam(a.operand) &&
-      b.kind === "string"
-        ? b.value
-        : undefined;
-    const kind = typeofOf(e.left, e.right) ?? typeofOf(e.right, e.left);
-    if (kind !== undefined)
-      return members.filter((m) => {
-        const cat = category(this.typing(), m);
-        return wantEq ? cat === kind : cat !== kind;
-      });
-    let discName: string | undefined = undefined;
-    let lit: string | bigint | boolean | undefined = undefined;
-    if (
-      e.left.kind === "member" &&
-      !e.left.optional &&
-      isParam(e.left.object)
-    ) {
-      discName = e.left.name;
-      lit = literalValue(e.right);
-    } else if (
-      e.right.kind === "member" &&
-      !e.right.optional &&
-      isParam(e.right.object)
-    ) {
-      discName = e.right.name;
-      lit = literalValue(e.left);
-    }
-    if (discName !== undefined && lit !== undefined) {
-      const kept = members.filter((m) => {
-        const mr = recOf(this.typing(), m);
-        const f =
-          mr !== undefined
-            ? mr.fields.find((x) => x.name === discName)
-            : undefined;
-        if (f === undefined) return !wantEq;
-        const r = recOf(this.typing(), f.type);
-        if (r?.kind !== "literal") return true;
-        const same = r.value === lit;
-        return wantEq ? same : !same;
-      });
-      return kept.length < members.length ? kept : undefined;
-    }
-    return undefined;
+  private mutatesParam(this: Ref<this>, e: Ref<Expr>, param: string): boolean {
+    return this.visitMutatesParam({ of: "expr", node: e }, param);
   }
+
+  private targetsParam(this: Ref<this>, target: Ref<Expr>, param: string): boolean {
+    if (target.kind === "ident") return target.name === param;
+    if (target.kind === "member" || target.kind === "index")
+      return this.targetsParam(target.object, param);
+    if (target.kind === "nonNull" || target.kind === "as")
+      return this.targetsParam(target.expr, param);
+    return false;
+  }
+
+  private visitMutatesParam(
+    this: Ref<this>,
+    node: AnyNode,
+    param: string,
+  ): boolean {
+    if (node.of === "expr") {
+      const x: Ref<Expr> = node.node;
+      if (x.kind === "assign" && this.targetsParam(x.target, param))
+        return true;
+      if (x.kind === "update" && this.targetsParam(x.operand, param))
+        return true;
+      if (
+        (x.kind === "arrow" || x.kind === "function") &&
+        x.params.some(
+          (p) => p.pattern.kind === "ident" && p.pattern.name === param,
+        )
+      )
+        return false;
+    }
+    let mutated = false;
+    forEachChild(node, (child) => {
+      if (!mutated && this.visitMutatesParam(child, param)) mutated = true;
+    });
+    return mutated;
+  }
+
 
   // `sort()` orders numbers numerically, strings by UTF-16 code units, and tuples and instances as `<`
   // does; `sort(compare)` by the sign of what the comparator gives for two elements. Stable, and in
@@ -2980,6 +2961,45 @@ export class Library<C extends Context> {
     return { type: "string", what };
   }
 
+  // `x.toLocaleString(locales?, options?)` formats a number through `Intl.NumberFormat`:
+  // no locale means English ("en-US"), and any other locale is refused as `Intl.NumberFormat`
+  // refuses it.
+  /** @throws {CompileError} */
+  toLocaleString(
+    this: Mut<this>,
+    e: Ref<Call>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+  ): { type: Type; what: string } {
+    const what = "'toLocaleString'";
+    if (callee.optional || this.receivers().linked(callee))
+      throw catalogued(
+        "E0801",
+        "expr.optionalChainCall",
+        [what],
+        callee.start,
+        callee.end,
+      );
+    if (e.typeArgs.length > 0)
+      throw catalogued("E0106", "expr.callNoTypeArg", [what], e.start, e.end);
+    if (e.args.length > 2)
+      throw catalogued("E0504", "expr.toLocaleStringArgs", [], e.start, e.end);
+    this.builtins().refuseSpread(e.args);
+    this.coercion().loaded(
+      callee.object,
+      this.ctx.held().types.get(callee.object)!,
+    );
+    let args: Expr[] = [this.numberAs(callee.object, "f64")];
+    for (const a of e.args) args.push(cloneExpr(a));
+    const by = this.interop().stdHelper(
+      "toLocaleString",
+      "number to locale string",
+      args,
+      e,
+    );
+    const made = this.ctx.tables().rewrites.replace(e, by);
+    return this.receivers().callMade(made);
+  }
+
   // `x.toString(radix?)`: String(x), or its digits in the radix given, as JavaScript prints them.
   /** @throws {CompileError} */
   numberText(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
@@ -3073,6 +3093,69 @@ export class Library<C extends Context> {
     return { type: result, what };
   }
 
+  // `x.clz()`, `x.ctz()`, `x.popcount()`, `x.bswap()`, `x.rotl(n)` and `x.rotr(n)` on any
+  // integer width, lowered through the same LLVM intrinsics as the free-function forms.
+  /** @throws {CompileError} */
+  integerBitCall(
+    this: Mut<this>,
+    e: Ref<Call>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+    type: Integer,
+    canonical: string,
+  ): { type: Type; what: string } {
+    const what = `'${callee.name}'`;
+    if (callee.optional || this.receivers().linked(callee))
+      throw catalogued(
+        "E0801",
+        "expr.optionalChainCall",
+        [what],
+        callee.start,
+        callee.end,
+      );
+    if (e.optional)
+      throw catalogued(
+        "E0505",
+        "expr.alwaysThere",
+        [callee.name],
+        e.start,
+        e.end,
+      );
+    if (e.typeArgs.length > 0)
+      throw catalogued("E0106", "expr.callNoTypeArg", [what], e.start, e.end);
+    const objType = this.ctx.held().types.get(callee.object)!;
+    this.coercion().loaded(callee.object, objType);
+    const rotate = canonical === "rotateLeft" || canonical === "rotateRight";
+    const expected: usize = rotate ? 1 : 0;
+    if (
+      e.args.length !== expected ||
+      (rotate && e.args[0]!.kind === "spread")
+    )
+      throw catalogued(
+        "E0504",
+        rotate ? "expr.integerOpArg" : "expr.callNoArg",
+        rotate ? [what, "u32"] : [what],
+        e.start,
+        e.end,
+      );
+    if (rotate) {
+      const by: Ref<Expr> = e.args[0]!;
+      const n = this.ctx.read(by);
+      if (n !== "u32" && !this.ctx.takesNumber(by, "u32"))
+        throw catalogued(
+          "E0111",
+          "expr.bitRotateBy",
+          [callee.name, this.typing().show(n)],
+          by.start,
+          by.end,
+        );
+    }
+    this.ctx.tables().bitCalls.setId(e.id, canonical);
+    return {
+      type: rotate || canonical === "swapBytes" ? type : "u32",
+      what,
+    };
+  }
+
   // `u8.from(x)`, x when it fits in a `u8` and null when it doesn't, and `u8.saturate(x)`, x
   // clamped to the range, where `x as u8` keeps the low bits.
   /** @throws {CompileError} */
@@ -3111,6 +3194,69 @@ export class Library<C extends Context> {
         ? this.ctx.tables().typing.unionType([target, "null"])
         : target;
     return { type, what };
+  }
+
+  // `f64.toBits(x)`, `f64.fromBits(bits)`, `f32.toBits(x)` and `f32.fromBits(bits)`: raw IEEE 754
+  // bit reinterpretations between floats and unsigned integers of the same width.
+  /** @throws {CompileError} */
+  floatBits(
+    this: Mut<this>,
+    e: Ref<Call>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+    target: "f64" | "f32",
+  ): { type: Type; what: string } {
+    const what = `'${target}.${callee.name}'`;
+    if (e.optional || callee.optional)
+      throw catalogued(
+        "E0505",
+        "expr.alwaysThereCall",
+        [target, what],
+        e.start,
+        e.end,
+      );
+    if (e.typeArgs.length > 0)
+      throw catalogued("E0106", "expr.callNoTypeArg", [what], e.start, e.end);
+    const toBits = callee.name === "toBits";
+    const expected: "f64" | "f32" | "u64" | "u32" = toBits
+      ? target
+      : target === "f64"
+        ? "u64"
+        : "u32";
+    const result: "f64" | "f32" | "u64" | "u32" = toBits
+      ? target === "f64"
+        ? "u64"
+        : "u32"
+      : target;
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+      throw catalogued(
+        "E0504",
+        toBits ? "expr.callOneNumber" : "expr.callOneInteger",
+        [what],
+        e.start,
+        e.end,
+      );
+    const arg: Ref<Expr> = e.args[0]!;
+    this.ctx.expect(arg, expected);
+    const read = this.ctx.read(arg);
+    const t = brandBase(this.typing(), read);
+    if (t !== expected && !this.ctx.adapt(arg, expected))
+      throw catalogued(
+        "E0111",
+        "expr.floatBitsType",
+        [what, this.typing().show(expected), this.typing().show(t)],
+        arg.start,
+        arg.end,
+      );
+    const kind: "f64ToBits" | "f64FromBits" | "f32ToBits" | "f32FromBits" =
+      toBits
+        ? target === "f64"
+          ? "f64ToBits"
+          : "f32ToBits"
+        : target === "f64"
+          ? "f64FromBits"
+          : "f32FromBits";
+    this.ctx.tables().floatBits.setId(e.id, kind);
+    return { type: result, what };
   }
 
   // The global `parseInt`, `parseFloat`, `Number` and `Number.parse...` a call makes, unless a
@@ -3521,8 +3667,9 @@ export class Library<C extends Context> {
     return { type: "boolean", what: "'JSON.isRawJSON'" };
   }
 
-  // `JSON.stringify(x, keys?, indent?)`: x written as JSON text, which its type decides, keeping
-  // only the keys a list names, in its order, and indented by a number of spaces or a string.
+  // `JSON.stringify(x, replacer?, indent?)`: x written as JSON text, which its type decides,
+  // keeping only the keys a list names, in its order, or transforming each value top down through
+  // a replacer function, and indented by a number of spaces or a string.
   /** @throws {CompileError} */
   stringify(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
     if (e.typeArgs.length > 0)
@@ -3543,6 +3690,11 @@ export class Library<C extends Context> {
         e.args[3]!.start,
         e.args[3]!.end,
       );
+    if (e.args.length > 1) {
+      const list: Ref<Expr> = e.args[1]!;
+      if (list.kind === "arrow" || list.kind === "function")
+        return this.stringifyReplaced(e);
+    }
     const read = this.ctx.read(e.args[0]!);
     this.interop().jsonable(
       read,
@@ -3551,13 +3703,15 @@ export class Library<C extends Context> {
     );
     if (e.args.length > 1) {
       const list: Ref<Expr> = e.args[1]!;
-      if (list.kind === "arrow" || list.kind === "function")
-        throw unsupported("unsupported.jsonStringifyReplacerFunctions", list);
       const keys = this.ctx.tables().typing.arrayType("string");
       if (!writtenEmpty(list, this.ctx.locals())) this.ctx.expect(list, keys);
       const t = this.ctx.read(list);
-      if (t !== "null")
+      if (t !== "null") {
+        const lr = recOf(this.typing(), t);
+        if (lr !== undefined && (lr.kind === "function" || lr.kind === "closure"))
+          return this.stringifyReplaced(e);
         this.ctx.coerceAs(list, t, keys, "expr.jsonStringifyKeys", []);
+      }
     }
     if (e.args.length > 2) {
       const indent: Ref<Expr> = e.args[2]!;
@@ -3579,6 +3733,382 @@ export class Library<C extends Context> {
     }
     this.ctx.tables().jsonCalls.set(cloneExpr(e), "stringify");
     return { type: "string", what: "'JSON.stringify'" };
+  }
+
+  // `JSON.stringify(x, replacer, indent?)`: x serialized to JSON text, walked top down by std's
+  // replacer helper over `Json` values, and formatted with any indent argument.
+  /** @throws {CompileError} */
+  private stringifyReplaced(
+    this: Mut<this>,
+    e: Ref<Call>,
+  ): { type: Type; what: string } {
+    const at = { start: e.start, end: e.end };
+    const named: TypeNode = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "ref",
+      name: JSON_VALUE_NAME,
+      args: [],
+      ...at,
+    };
+    const omitNode: TypeNode = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "ref",
+      name: JSON_OMIT_NAME,
+      args: [],
+      ...at,
+    };
+    const json = this.ctx.resolveType(named);
+    const omit = this.ctx.resolveType(omitNode);
+    const replaced = this.ctx.tables().typing.unionType([json, omit]);
+    let replacer =
+      e.args[1]!.kind === "arrow" || e.args[1]!.kind === "function"
+        ? this.rewriteReplacerUndefined(e.args[1]!)
+        : cloneExpr(e.args[1]!);
+    const fn = this.ctx
+      .tables()
+      .typing.functionType(["key", "value"], ["string", json], replaced);
+    this.ctx.expect(replacer, fn);
+    const stringified: Expr = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "call",
+      callee: cloneExpr(e.callee),
+      args: [cloneExpr(e.args[0]!)],
+      typeArgs: [],
+      optional: false,
+      ...at,
+    };
+    let helper = "json stringify replace";
+    let args: Expr[] = [stringified, replacer];
+    if (e.args.length > 2) {
+      const indent: Ref<Expr> = e.args[2]!;
+      const t = this.ctx.read(indent);
+      const r = typeof t === "string" ? undefined : this.typing().rec(t);
+      const literal =
+        r !== undefined &&
+        r.kind === "literal" &&
+        r.owner === undefined &&
+        typeof r.value !== "boolean";
+      if (t !== "null" && t !== "string" && !isNumeric(t) && !literal)
+        throw catalogued(
+          "E0509",
+          "expr.jsonStringifyIndent",
+          [this.typing().show(t)],
+          indent.start,
+          indent.end,
+        );
+      if (
+        t === "string" ||
+        (r !== undefined && r.kind === "literal" && typeof r.value === "string")
+      ) {
+        helper = "json stringify replace gap";
+        args.push(cloneExpr(indent));
+      } else if (t !== "null") {
+        helper = "json stringify replace spaces";
+        const spaces: Expr =
+          t === "f64"
+            ? cloneExpr(indent)
+            : {
+                id: nextId(this.ctx.tables().ids),
+                kind: "as",
+                expr: cloneExpr(indent),
+                type: {
+                  id: nextId(this.ctx.tables().ids),
+                  kind: "ref",
+                  name: "f64",
+                  args: [],
+                  start: indent.start,
+                  end: indent.end,
+                },
+                start: indent.start,
+                end: indent.end,
+              };
+        args.push(spaces);
+      }
+    }
+    const by = this.interop().stdHelper("'JSON.stringify'", helper, args, e);
+    const made = this.ctx.tables().rewrites.replace(e, by);
+    return this.receivers().callMade(made);
+  }
+
+  // Rewrites `undefined` (and bare `return;`) in return positions of an inline `JSON.stringify`
+  // replacer to the omit sentinel, so returning `undefined` is distinct from returning `null`.
+  private rewriteReplacerUndefined(this: Mut<this>, fn: Ref<Expr>): Expr {
+    if (fn.kind !== "arrow" && fn.kind !== "function") return cloneExpr(fn);
+    for (const p of fn.params)
+      if (p.pattern.kind === "ident" && p.pattern.name === "undefined")
+        return cloneExpr(fn);
+    let copy = cloneExpr(fn);
+    if (fn.kind === "arrow" && copy.kind === "arrow") {
+      const span = { start: fn.start, end: fn.end };
+      if (Array.isArray(fn.body)) {
+        const res = this.rewriteReplacerStmts(fn.body);
+        copy.body = res.stmts;
+        copy.returnType = this.widenReplacerReturn(
+          res.changed,
+          fn.returnType,
+          span,
+        );
+      } else {
+        const res = this.rewriteReplacerExpr(fn.body);
+        copy.body = res.expr;
+        copy.returnType = this.widenReplacerReturn(
+          res.changed,
+          fn.returnType,
+          span,
+        );
+      }
+      return copy;
+    }
+    if (fn.kind === "function" && copy.kind === "function") {
+      const res = this.rewriteReplacerStmts(fn.body);
+      copy.body = res.stmts;
+      copy.returnType = this.widenReplacerReturn(res.changed, fn.returnType, {
+        start: fn.start,
+        end: fn.end,
+      });
+    }
+    return copy;
+  }
+
+  private widenReplacerReturn(
+    this: Mut<this>,
+    changed: boolean,
+    rt: Ref<TypeNode | undefined>,
+    at: Span,
+  ): TypeNode | undefined {
+    if (rt === undefined) {
+      return {
+        id: nextId(this.ctx.tables().ids),
+        kind: "union",
+        types: [
+          {
+            id: nextId(this.ctx.tables().ids),
+            kind: "ref",
+            name: JSON_VALUE_NAME,
+            args: [],
+            start: at.start,
+            end: at.end,
+          },
+          {
+            id: nextId(this.ctx.tables().ids),
+            kind: "ref",
+            name: JSON_OMIT_NAME,
+            args: [],
+            start: at.start,
+            end: at.end,
+          },
+        ],
+        start: at.start,
+        end: at.end,
+      };
+    }
+    if (!changed || !this.replacerWidensReturn(rt)) return cloneTypeNode(rt);
+    return {
+      id: nextId(this.ctx.tables().ids),
+      kind: "union",
+      types: [
+        cloneTypeNode(rt),
+        {
+          id: nextId(this.ctx.tables().ids),
+          kind: "ref",
+          name: JSON_OMIT_NAME,
+          args: [],
+          start: rt.start,
+          end: rt.end,
+        },
+      ],
+      start: rt.start,
+      end: rt.end,
+    };
+  }
+
+  private replacerWidensReturn(t: Ref<TypeNode>): boolean {
+    if (t.kind === "ref")
+      return (
+        t.name === "undefined" ||
+        t.name === "Json" ||
+        t.name === JSON_VALUE_NAME
+      );
+    if (t.kind === "union")
+      return t.types.some((m) => this.replacerWidensReturn(m));
+    return false;
+  }
+
+  private rewriteReplacerExpr(
+    this: Mut<this>,
+    expr: Ref<Expr>,
+  ): { expr: Expr; changed: boolean } {
+    if (
+      expr.kind === "ident" &&
+      expr.name === "undefined" &&
+      !this.ctx.locals().has(expr)
+    ) {
+      return {
+        expr: this.interop().stdHelper(
+          "'JSON.stringify'",
+          "json omitted",
+          [],
+          expr,
+        ),
+        changed: true,
+      };
+    }
+    if (expr.kind === "conditional") {
+      const t = this.rewriteReplacerExpr(expr.then);
+      const f = this.rewriteReplacerExpr(expr.else);
+      if (!t.changed && !f.changed)
+        return { expr: cloneExpr(expr), changed: false };
+      let copy = cloneExpr(expr);
+      if (copy.kind === "conditional") {
+        copy.then = t.expr;
+        copy.else = f.expr;
+      }
+      return { expr: copy, changed: true };
+    }
+    if (expr.kind === "match") {
+      let anyChanged = false;
+      let copy = cloneExpr(expr);
+      if (copy.kind === "match") {
+        for (let i: usize = 0; i < expr.arms.length; i++) {
+          const armBody: Ref<Expr | Extract<Stmt, { kind: "block" }>> =
+            expr.arms[i]!.body;
+          if (armBody.kind === "block") {
+            const res = this.rewriteReplacerStmts(armBody.body);
+            if (res.changed) {
+              anyChanged = true;
+              copy.arms[i]!.body = {
+                id: armBody.id,
+                kind: "block",
+                body: res.stmts,
+                start: armBody.start,
+                end: armBody.end,
+              };
+            }
+          } else {
+            const res = this.rewriteReplacerExpr(armBody);
+            if (res.changed) {
+              anyChanged = true;
+              copy.arms[i]!.body = res.expr;
+            }
+          }
+        }
+      }
+      return { expr: copy, changed: anyChanged };
+    }
+    return { expr: cloneExpr(expr), changed: false };
+  }
+
+  private rewriteReplacerStmt(
+    this: Mut<this>,
+    s: Ref<Stmt>,
+  ): { stmt: Stmt; changed: boolean } {
+    let copy = cloneStmt(s);
+    if (s.kind === "return" && copy.kind === "return") {
+      if (s.value === undefined) {
+        copy.value = this.interop().stdHelper(
+          "'JSON.stringify'",
+          "json omitted",
+          [],
+          { start: copy.start, end: copy.end },
+        );
+        return { stmt: copy, changed: true };
+      }
+      const res = this.rewriteReplacerExpr(s.value);
+      if (res.changed) copy.value = res.expr;
+      return { stmt: copy, changed: res.changed };
+    }
+    if (s.kind === "block" && copy.kind === "block") {
+      const res = this.rewriteReplacerStmts(s.body);
+      if (res.changed) copy.body = res.stmts;
+      return { stmt: copy, changed: res.changed };
+    }
+    if (s.kind === "while" && copy.kind === "while") {
+      const res = this.rewriteReplacerStmts(s.body);
+      if (res.changed) copy.body = res.stmts;
+      return { stmt: copy, changed: res.changed };
+    }
+    if (s.kind === "doWhile" && copy.kind === "doWhile") {
+      const res = this.rewriteReplacerStmts(s.body);
+      if (res.changed) copy.body = res.stmts;
+      return { stmt: copy, changed: res.changed };
+    }
+    if (s.kind === "for" && copy.kind === "for") {
+      const res = this.rewriteReplacerStmts(s.body);
+      if (res.changed) copy.body = res.stmts;
+      return { stmt: copy, changed: res.changed };
+    }
+    if (
+      (s.kind === "forIn" || s.kind === "forOf") &&
+      (copy.kind === "forIn" || copy.kind === "forOf")
+    ) {
+      const res = this.rewriteReplacerStmts(s.body);
+      if (res.changed) copy.body = res.stmts;
+      return { stmt: copy, changed: res.changed };
+    }
+    if (s.kind === "if" && copy.kind === "if") {
+      const t = this.rewriteReplacerStmts(s.then);
+      if (t.changed) copy.then = t.stmts;
+      let changed = t.changed;
+      if (s.else !== undefined) {
+        const f = this.rewriteReplacerStmts(s.else);
+        if (f.changed) {
+          copy.else = f.stmts;
+          changed = true;
+        }
+      }
+      return { stmt: copy, changed };
+    }
+    if (s.kind === "labeled" && copy.kind === "labeled") {
+      const res = this.rewriteReplacerStmt(s.body);
+      if (res.changed) copy.body = res.stmt;
+      return { stmt: copy, changed: res.changed };
+    }
+    if (s.kind === "switch" && copy.kind === "switch") {
+      let changed = false;
+      for (let i: usize = 0; i < s.cases.length; i++) {
+        const res = this.rewriteReplacerStmts(s.cases[i]!.body);
+        if (res.changed) {
+          copy.cases[i]!.body = res.stmts;
+          changed = true;
+        }
+      }
+      return { stmt: copy, changed };
+    }
+    if (s.kind === "try" && copy.kind === "try") {
+      const b = this.rewriteReplacerStmts(s.block);
+      if (b.changed) copy.block = b.stmts;
+      let changed = b.changed;
+      if (s.handler !== undefined) {
+        const h = this.rewriteReplacerStmts(s.handler);
+        if (h.changed) {
+          copy.handler = h.stmts;
+          changed = true;
+        }
+      }
+      if (s.finalizer !== undefined) {
+        const f = this.rewriteReplacerStmts(s.finalizer);
+        if (f.changed) {
+          copy.finalizer = f.stmts;
+          changed = true;
+        }
+      }
+      return { stmt: copy, changed };
+    }
+    return { stmt: copy, changed: false };
+  }
+
+  private rewriteReplacerStmts(
+    this: Mut<this>,
+    stmts: Ref<Stmt[]>,
+  ): { stmts: Stmt[]; changed: boolean } {
+    let out: Stmt[] = [];
+    let changed = false;
+    for (const s of stmts) {
+      const res = this.rewriteReplacerStmt(s);
+      if (res.changed) changed = true;
+      out.push(res.stmt);
+    }
+    return { stmts: out, changed };
   }
 
   // `JSON.parse<T>(s)`: s read as a T, throwing a JsonError when it isn't one.
@@ -3661,15 +4191,15 @@ export class Library<C extends Context> {
         written.start,
         written.end,
       );
-    const hidden = this.typing().holdsPart(
-      t,
-      (u) =>
-        typeof u !== "string" &&
-        this.typing().kindOf(u) === "class" &&
-        this.typing()
-          .rec(u)
-          .fields.some((f) => f.name.startsWith("#")),
-    );
+    const hidden = this.typing().holdsPart(t, (u) => {
+      const r = recOf(this.typing(), u);
+      return (
+        r !== undefined &&
+        r.kind === "class" &&
+        r.date !== true &&
+        r.fields.some((f) => f.name.startsWith("#"))
+      );
+    });
     if (hidden)
       throw catalogued(
         "E0509",
@@ -4040,8 +4570,10 @@ export class Library<C extends Context> {
   }
 
   // `Math.abs`, `sign`, `min`, `max`, `imul` and `clz32` keep the numeric type they are given, a
-  // literal taking the type of the numbers beside it as with an operator; the rest take and give
-  // `f64`.
+  // literal taking the type of the numbers beside it as with an operator; `floor`, `trunc`,
+  // `round` and `ceil` keep an integer in its own type (refusing `ceil` and `round` straight over
+  // integer division, whose decimals were already dropped); the rest take `f64` or an integer as
+  // `f64` and give `f64`.
   /** @throws {CompileError} */
   mathCall(
     this: Mut<this>,
@@ -4099,15 +4631,60 @@ export class Library<C extends Context> {
       if (e.args.length !== arity)
         throw catalogued(
           "E0504",
-          arity === 1 ? "expr.callOneNumber" : "expr.callTwoNumbers",
+          arity === 1
+            ? "expr.callOneNumber"
+            : arity === 2
+              ? "expr.callTwoNumbers"
+              : "expr.callThreeNumbers",
           [what],
           e.start,
           e.end,
         );
+      if (
+        name === "floor" ||
+        name === "trunc" ||
+        name === "round" ||
+        name === "ceil"
+      ) {
+        const a: Ref<Expr> = e.args[0]!;
+        const read = this.ctx.read(a);
+        const t = brandBase(this.typing(), read);
+        if (t === "f64" || this.ctx.adapt(a, "f64")) {
+          this.ctx.tables().maths.addId(e.id);
+          return { type: "f64", what };
+        }
+        if (isInteger(t)) {
+          if ((name === "ceil" || name === "round") && isIntDivision(a))
+            throw catalogued(
+              "E0111",
+              "expr.mathIntDivision",
+              [what, this.typing().show(t), `Math.${name}`],
+              a.start,
+              a.end,
+            );
+          this.ctx.tables().maths.addId(e.id);
+          return { type: t, what };
+        }
+        throw isNumeric(t)
+          ? catalogued(
+              "E0111",
+              "expr.mathTakesF64",
+              [what, this.typing().show("f64"), this.typing().show(t)],
+              a.start,
+              a.end,
+            )
+          : catalogued(
+              "E0111",
+              "expr.callTakesNumber",
+              [what, this.typing().show(t)],
+              a.start,
+              a.end,
+            );
+      }
       for (const a of e.args) {
         const read = this.ctx.read(a);
         const t = brandBase(this.typing(), read);
-        if (t === "f64" || this.ctx.adapt(a, "f64")) continue;
+        if (t === "f64" || this.ctx.adapt(a, "f64") || isInteger(t)) continue;
         throw isNumeric(t)
           ? catalogued(
               "E0111",
@@ -4843,3 +5420,177 @@ function namedPath(e: Ref<Expr>): boolean {
     return namedPath(e.expr);
   return e.kind === "ident" || e.kind === "this";
 }
+
+// Whether an expression is straight over a division, looking through unary signs and blockless
+// wrappers.
+function isIntDivision(e: Ref<Expr>): boolean {
+  if (e.kind === "unsafe" || e.kind === "comptime")
+    return isIntDivision(e.expr);
+  if (e.kind === "unary" && (e.op === "+" || e.op === "-"))
+    return isIntDivision(e.operand);
+  return e.kind === "binary" && e.op === "/";
+}
+
+function inferredMembers(
+  typing: Ref<Typing>,
+  inner: Ref<Instance>,
+  e: Ref<Expr>,
+  param: string,
+  members: Ref<Type[]>,
+  positive: boolean,
+): Type[] | undefined {
+    const isNullish = (x: Ref<Expr>): boolean =>
+      x.kind === "null" ||
+      (x.kind === "ident" &&
+        x.name === "undefined" &&
+        inner.locals.get(x) === undefined);
+    const isParam = (x: Ref<Expr>): boolean =>
+      x.kind === "ident" && x.name === param;
+    const narrowField = (
+      discName: string,
+      lit: string | bigint | boolean,
+      wantEq: boolean,
+    ): Type[] | undefined => {
+      const kept = members.filter((m) => {
+        if (m === "null") return !wantEq;
+        const held = typing.unfold(m);
+        const f =
+          typeof held === "string"
+            ? undefined
+            : typing
+                .fieldsOf(held)
+                .find((x) => x.name === discName);
+        if (f === undefined) return true;
+        const r = recOf(typing, f.type);
+        if (r?.kind === "literal") {
+          const same = r.value === lit;
+          return wantEq ? same : !same;
+        }
+        if (
+          r?.kind === "union" &&
+          r.members.every((k) => recOf(typing, k)?.kind === "literal")
+        ) {
+          const hasLit = r.members.some((k) => {
+            const kr = recOf(typing, k);
+            return kr?.kind === "literal" && kr.value === lit;
+          });
+          return wantEq ? hasLit : true;
+        }
+        return true;
+      });
+      return kept.length < members.length ? kept : undefined;
+    };
+    if (isParam(e)) {
+      if (!positive) return undefined;
+      const kept = members.filter((m) => m !== "null");
+      return kept.length < members.length ? kept : undefined;
+    }
+    if (e.kind === "unary" && e.op === "!")
+      return inferredMembers(typing, inner, e.operand, param, members, !positive);
+    if (e.kind === "member" && isParam(e.object)) {
+      const t = inner.types.get(e);
+      const isBool = (x: Type): boolean => {
+        if (x === "boolean") return true;
+        const r = recOf(typing, x);
+        if (r?.kind === "literal") return typeof r.value === "boolean";
+        if (r?.kind === "union")
+          return r.members.every((m) => {
+            if (m === "boolean") return true;
+            const mr = recOf(typing, m);
+            return mr?.kind === "literal" && typeof mr.value === "boolean";
+          });
+        return false;
+      };
+      if (t !== undefined && isBool(t))
+        return narrowField(e.name, true, positive);
+      return undefined;
+    }
+    if (e.kind === "call" && e.args.length === 1 && isParam(e.args[0]!)) {
+      if (e.callee.kind === "ident" && e.callee.name === "Boolean") {
+        if (!positive) return undefined;
+        const kept = members.filter((m) => m !== "null");
+        return kept.length < members.length ? kept : undefined;
+      }
+      if (
+        e.callee.kind === "member" &&
+        e.callee.object.kind === "ident" &&
+        e.callee.object.name === "Array" &&
+        e.callee.name === "isArray"
+      )
+        return members.filter((m) => {
+          const isArr = recOf(typing, m)?.kind === "array";
+          return positive ? isArr : !isArr;
+        });
+    }
+    if (e.kind !== "binary") return undefined;
+    if (e.op === "&&" || e.op === "||") {
+      const intersect = (e.op === "&&") === positive;
+      const left = inferredMembers(
+        typing,
+        inner,
+        e.left,
+        param,
+        members,
+        positive,
+      );
+      const right = inferredMembers(
+        typing,
+        inner,
+        e.right,
+        param,
+        members,
+        positive,
+      );
+      if (intersect) {
+        if (left === undefined) return right;
+        if (right === undefined) return left;
+        return left.filter((m) => right.includes(m));
+      }
+      if (left === undefined || right === undefined) return undefined;
+      return members.filter((m) => left.includes(m) || right.includes(m));
+    }
+    if (e.op === "instanceof" && isParam(e.left)) {
+      const target = inner.types.get(e.right);
+      if (target === undefined) return undefined;
+      const kept = members.filter((m) => {
+        const sub = typing.isSubclass(typing.unfold(m), target);
+        return positive ? sub : !sub;
+      });
+      return kept.length < members.length ? kept : undefined;
+    }
+    const eq = e.op === "===" || e.op === "==";
+    const neq = e.op === "!==" || e.op === "!=";
+    if (!eq && !neq) return undefined;
+    const wantEq = positive ? eq : !eq;
+    if (
+      (isParam(e.left) && isNullish(e.right)) ||
+      (isParam(e.right) && isNullish(e.left))
+    )
+      return members.filter((m) => (wantEq ? m === "null" : m !== "null"));
+    const typeofOf = (a: Ref<Expr>, b: Ref<Expr>): string | undefined =>
+      a.kind === "unary" &&
+      a.op === "typeof" &&
+      isParam(a.operand) &&
+      b.kind === "string"
+        ? b.value
+        : undefined;
+    const kind = typeofOf(e.left, e.right) ?? typeofOf(e.right, e.left);
+    if (kind !== undefined)
+      return members.filter((m) => {
+        const cat = category(typing, m);
+        return wantEq ? cat === kind : cat !== kind;
+      });
+    let discName: string | undefined = undefined;
+    let lit: string | bigint | boolean | undefined = undefined;
+    if (e.left.kind === "member" && isParam(e.left.object)) {
+      discName = e.left.name;
+      lit = literalValue(e.right);
+    } else if (e.right.kind === "member" && isParam(e.right.object)) {
+      discName = e.right.name;
+      lit = literalValue(e.left);
+    }
+    if (discName !== undefined && lit !== undefined)
+      return narrowField(discName, lit, wantEq);
+    return undefined;
+  }
+

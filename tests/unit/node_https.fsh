@@ -248,31 +248,33 @@ test(
       serverOpt = createServerAsync(
         { key: key, cert: cert },
         async (req, res) => {
-          if (req.url === "/hello?a=1" && req.method === "GET") {
-            res.setHeader("X-Echo", req.headers["x-client"] ?? "");
-            res.setHeader("Content-Type", "text/plain");
-            res.writeHead(200);
-            res.write("hello ");
-            res.end("https");
-            return;
-          }
-          if (req.url === "/echo" && req.method === "POST") {
-            const body = await req.text();
-            res.setHeader("Content-Type", "text/plain");
-            res.setHeader("X-Custom", req.headers["x-custom"] ?? "");
-            res.setHeader("X-Removed", req.headers["x-removed"] ?? "none");
-            res.writeHead(201);
-            res.end("POST:" + body);
-            return;
-          }
-          if (req.url === "/slow" && req.method === "GET") {
-            await sleep(500);
-            res.writeHead(200);
-            res.end("late");
-            return;
-          }
-          res.writeHead(404);
-          res.end("not found");
+          try {
+            if (req.url === "/hello?a=1" && req.method === "GET") {
+              res.setHeader("X-Echo", req.headers["x-client"] ?? "");
+              res.setHeader("Content-Type", "text/plain");
+              res.writeHead(200);
+              res.write("hello ");
+              res.end("https");
+              return;
+            }
+            if (req.url === "/echo" && req.method === "POST") {
+              const body = await req.text();
+              res.setHeader("Content-Type", "text/plain");
+              res.setHeader("X-Custom", req.headers["x-custom"] ?? "");
+              res.setHeader("X-Removed", req.headers["x-removed"] ?? "none");
+              res.writeHead(201);
+              res.end("POST:" + body);
+              return;
+            }
+            if (req.url === "/slow" && req.method === "GET") {
+              await sleep(500);
+              res.writeHead(200);
+              res.end("late");
+              return;
+            }
+            res.writeHead(404);
+            res.end("not found");
+          } catch (_e) {}
         },
       );
     } catch (e) {
@@ -487,10 +489,14 @@ test("https.createServer sync handler and server.on/once request listeners", asy
   }
   const server = serverOpt!;
   server.once("request", (_req, res) => {
-    res.setHeader("X-Once", "yes");
+    try {
+      res.setHeader("X-Once", "yes");
+    } catch (_e) {}
   });
   server.on("request", (req, res) => {
-    res.writeHead(200, { "Content-Type": "text/plain" });
+    try {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+    } catch (_e) {}
     res.end("sync:" + req.url);
   });
 

@@ -6,7 +6,7 @@ import { basename, dirname, relative, resolve } from "std:path";
 import type { LocalId } from "./arenas.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
 import { findManifest } from "./manifest.fsh";
-import type { Route, Tables } from "./compilation.fsh";
+import type { Route, RouterAuth, Tables } from "./compilation.fsh";
 import {
   copyField,
   isFloat,
@@ -33,6 +33,25 @@ export type LeftOut = {
   reason: string;
   args: string[];
 };
+
+// A route behind a middleware the compiler can't inspect for auth and that wasn't marked by hand.
+export type OpaqueMiddleware = {
+  start: usize;
+  end: usize;
+  method: string;
+  path: string;
+};
+
+// The warning that a route sits behind an unmarked opaque middleware.
+export function opaqueAuthWarning(o: Ref<OpaqueMiddleware>): CompileError {
+  return catalogued(
+    "W0003",
+    "openapi.opaqueMiddleware",
+    [o.method.toUpperCase(), o.path],
+    o.start,
+    o.end,
+  );
+}
 
 // The warning that a route is left out of a generated client, or else of the OpenAPI document.
 export function leftOutWarning(l: Ref<LeftOut>, client: boolean): CompileError {
@@ -85,7 +104,10 @@ export function classFields(typing: Ref<Typing>, c: ClassType): Field[] {
     if (a !== undefined) {
       if (a.skip === true) continue;
       if (a.key !== undefined) field.name = a.key;
-      if (a.fallback !== undefined && field.optional === undefined)
+      if (
+        (a.fallback !== undefined || a.computed !== undefined) &&
+        field.optional === undefined
+      )
         field.optional = "added";
     }
     out.push(field);
@@ -173,6 +195,7 @@ function objectSchema(
   typing: Ref<Typing>,
   fields: Ref<Field[]>,
   components: Mut<Map<string, string>>,
+  strict = false,
 ): string {
   let props: { name: string; schema: string; optional: boolean }[] = [];
   for (const f of fields) {
@@ -191,7 +214,7 @@ function objectSchema(
     properties.push(member(p.name, p.schema));
     if (!p.optional) required.push(JSON.stringify(p.name));
   }
-  return `{"type":"object","properties":{${properties.join(",")}}${required.length > 0 ? `,"required":[${required.join(",")}]` : ""}}`;
+  return `{"type":"object","properties":{${properties.join(",")}}${required.length > 0 ? `,"required":[${required.join(",")}]` : ""}${strict ? `,"additionalProperties":false` : ""}}`;
 }
 
 // The JSON Schema of the text JSON.stringify writes for a `t`. A class, and a type that holds
@@ -213,6 +236,12 @@ export function schemaOf(
       return "{}";
     return `{"type":"integer"}`;
   }
+  // std's Date is written as an ISO 8601 date-time string, not as an object schema.
+  if (
+    typing.kindOf(t) === "class" &&
+    typing.rec(t as ClassType).date === true
+  )
+    return `{"type":"string","format":"date-time"}`;
   // A type reaching itself through an array or a Map holds itself with nothing between.
   if (typing.kindOf(t) !== "class" && typing.tiedBy(t) === undefined)
     return shapeOf(typing, t, components, present);
@@ -265,10 +294,12 @@ function shapeOf(
     case "map":
       return `{"type":"object","additionalProperties":${schemaOf(typing, r.value, components)}}`;
     case "class":
+      if (r.date === true) return `{"type":"string","format":"date-time"}`;
       return objectSchema(
         typing,
         classFields(typing, t as ClassType),
         components,
+        r.strict === true,
       );
     case "recursive": {
       // What it stands for is kept under a name of its own, or else under the alias's.
@@ -304,7 +335,8 @@ function shapeOf(
     }
     case "object": {
       const fields = typing.fieldsAsWritten(t as ObjectType);
-      if (r.tuple !== true) return objectSchema(typing, fields, components);
+      if (r.tuple !== true)
+        return objectSchema(typing, fields, components, r.strict === true);
       const required = r.required;
       const rest = typing.restAsWritten(t as ObjectType);
       const elements = tupleElements(fields.clone());
@@ -347,6 +379,31 @@ function shapeOf(
   }
 }
 
+// Each mount path reaching `router`, giving its full prefix and the chain of routers from
+// outermost to innermost so middleware attached to any ancestor applies to the route.
+function mountChainsOf(
+  router: LocalId,
+  mounts: Ref<Route[]>,
+  depth: usize,
+): { prefix: string; routers: LocalId[] }[] | undefined {
+  let out: { prefix: string; routers: LocalId[] }[] = [];
+  let mounted = false;
+  for (const m of mounts) {
+    if (m.child !== router) continue;
+    mounted = true;
+    if (m.router === undefined || m.path === undefined || depth > 16)
+      return undefined;
+    const outer = mountChainsOf(m.router!, mounts, depth + 1);
+    if (outer === undefined) return undefined;
+    for (const c of outer) {
+      let routers = c.routers.slice();
+      routers.push(router);
+      out.push({ prefix: `${c.prefix}/${m.path!}`, routers });
+    }
+  }
+  return mounted ? out : [{ prefix: "", routers: [router] }];
+}
+
 // The prefixes a router's routes are served under: none of its own for a router mounted nowhere,
 // and nothing for one mounted where the table can't follow.
 // ponytail: a mount is taken to hold every route of its router, though std's holds only those
@@ -356,18 +413,11 @@ export function prefixesOf(
   mounts: Ref<Route[]>,
   depth: usize,
 ): string[] | undefined {
+  const chains = mountChainsOf(router, mounts, depth);
+  if (chains === undefined) return undefined;
   let out: string[] = [];
-  let mounted = false;
-  for (const m of mounts) {
-    if (m.child !== router) continue;
-    mounted = true;
-    if (m.router === undefined || m.path === undefined || depth > 16)
-      return undefined;
-    const outer = prefixesOf(m.router!, mounts, depth + 1);
-    if (outer === undefined) return undefined;
-    for (const p of outer) out.push(`${p}/${m.path!}`);
-  }
-  return mounted ? out : [""];
+  for (const c of chains!) out.push(c.prefix);
+  return out;
 }
 
 // A route's request body: JSON, and a form too when the body's type is fields a form gives.
@@ -385,14 +435,155 @@ function requestBody(
   return `{"required":true,"content":{${content.join(",")}}}`;
 }
 
-// One route's operation: its path parameters, the body it reads and what it answers with.
+// Registers a security scheme in `schemes` under a deterministic, collision-free name and returns
+// the chosen name. Two entries with the same definition share one scheme name.
+function registerScheme(
+  schemes: Mut<Map<string, string>>,
+  baseName: string,
+  def: string,
+): string {
+  const existing = schemes.get(baseName);
+  if (existing === undefined) {
+    schemes.set(baseName, def);
+    return baseName;
+  }
+  if (existing! === def) return baseName;
+  let i: usize = 2;
+  while (true) {
+    const candidate = `${baseName}${i}`;
+    const held = schemes.get(candidate);
+    if (held === undefined) {
+      schemes.set(candidate, def);
+      return candidate;
+    }
+    if (held! === def) return candidate;
+    i++;
+  }
+}
+
+// Security definition and default scheme name for a single auth entry.
+function schemeFor(
+  a: Ref<RouterAuth>,
+): { base: string; def: string } | undefined {
+  switch (a.kind) {
+    case "bearer":
+      return {
+        base: a.scheme ?? "bearerAuth",
+        def: `{"type":"http","scheme":"bearer"}`,
+      };
+    case "basic":
+      return {
+        base: a.scheme ?? "basicAuth",
+        def: `{"type":"http","scheme":"basic"}`,
+      };
+    case "apiKeyHeader": {
+      const name = a.name ?? "X-API-Key";
+      return {
+        base: a.scheme ?? "apiKeyAuth",
+        def: `{"type":"apiKey","in":"header","name":${JSON.stringify(name)}}`,
+      };
+    }
+    case "apiKeyQuery": {
+      const name = a.name ?? "api_key";
+      return {
+        base: a.scheme ?? "apiKeyQuery",
+        def: `{"type":"apiKey","in":"query","name":${JSON.stringify(name)}}`,
+      };
+    }
+    case "session": {
+      const name = a.name ?? "sid";
+      return {
+        base: a.scheme ?? "sessionAuth",
+        def: `{"type":"apiKey","in":"cookie","name":${JSON.stringify(name)}}`,
+      };
+    }
+    default:
+      return undefined;
+  }
+}
+
+// Resolves the OpenAPI `security` array JSON, whether the operation can answer 401/403, and
+// whether any unmarked opaque middleware sits in front of `routers`.
+function resolveAuth(
+  routers: Ref<LocalId[]>,
+  authByRouter: Ref<Map<LocalId, RouterAuth[][]>>,
+  securitySchemes: Mut<Map<string, string>>,
+): { security: string | undefined; protected: boolean; opaque: boolean } {
+  let groups: string[][] = [];
+  let isProtected = false;
+  let opaque = false;
+  for (const r of routers) {
+    const calls = authByRouter.get(r);
+    if (calls === undefined) continue;
+    for (const callEntries of calls!) {
+      let alternatives: string[] = [];
+      for (const entry of callEntries) {
+        if (entry.kind === "opaque") {
+          opaque = true;
+          continue;
+        }
+        if (entry.kind === "none") continue;
+        if (entry.kind === "authz") {
+          isProtected = true;
+          continue;
+        }
+        const made = schemeFor(entry);
+        if (made === undefined) continue;
+        isProtected = true;
+        const name = registerScheme(securitySchemes, made!.base, made!.def);
+        if (!alternatives.includes(name)) alternatives.push(name);
+      }
+      if (alternatives.length > 0) groups.push(alternatives);
+    }
+  }
+  if (groups.length === 0)
+    return { security: undefined, protected: isProtected, opaque };
+  // Build the Cartesian product of stacked middleware groups so a single `apiKeyAuth` with both
+  // header and query becomes OR alternatives while stacked auth middlewares become AND objects.
+  let combos: string[][] = [[]];
+  for (const g of groups) {
+    let next: string[][] = [];
+    for (const c of combos) {
+      for (const alt of g) {
+        let merged = c.slice();
+        if (!merged.includes(alt)) merged.push(alt);
+        next.push(merged);
+      }
+    }
+    combos = next;
+  }
+  let reqs: string[] = [];
+  let seen = new Set<string>();
+  for (const combo of combos) {
+    let names = combo.slice();
+    names.sort();
+    let entries: string[] = [];
+    for (const n of names) entries.push(member(n, "[]"));
+    const obj = `{${entries.join(",")}}`;
+    if (!seen.has(obj)) {
+      seen.add(obj);
+      reqs.push(obj);
+    }
+  }
+  return {
+    security: `[${reqs.join(",")}]`,
+    protected: isProtected,
+    opaque,
+  };
+}
+
+// One route's operation: its security requirements, path parameters, the body it reads and what
+// it answers with.
 function operationOf(
   typing: Ref<Typing>,
   route: Ref<Route>,
   params: Ref<string[]>,
   components: Mut<Map<string, string>>,
+  security: string | undefined,
+  isProtected: boolean,
 ): string {
   let parts: string[] = [];
+  if (security !== undefined) parts.push(member("security", security!));
   if (params.length > 0) {
     let named: string[] = [];
     for (const p of params)
@@ -426,6 +617,20 @@ function operationOf(
         `{"description":"Bad Request","content":{"text/plain":{"schema":{"type":"string"}}}}`,
       ),
     );
+  if (isProtected) {
+    responses.push(
+      member(
+        "401",
+        `{"description":"Unauthorized","content":{"text/plain":{"schema":{"type":"string"}}}}`,
+      ),
+    );
+    responses.push(
+      member(
+        "403",
+        `{"description":"Forbidden","content":{"text/plain":{"schema":{"type":"string"}}}}`,
+      ),
+    );
+  }
   if (route.body !== undefined)
     responses.push(
       member(
@@ -437,13 +642,16 @@ function operationOf(
   return `{${parts.join(",")}}`;
 }
 
-// An operation a route stands for: its method in lower case, its path as OpenAPI writes it and the
-// parameters the path names.
+// An operation a route stands for: its method in lower case, its path as OpenAPI writes it, the
+// parameters the path names, the router mount chain from outermost to innermost, and its span.
 export type Operation = {
   method: string;
   path: string;
   params: string[];
   route: Route;
+  routers: LocalId[];
+  start: usize;
+  end: usize;
 };
 
 // The operations of the routes `tables` holds, in the order their routes are written, a mounted
@@ -471,9 +679,9 @@ export function operationsOf(
   for (const r of routes) {
     const route: Ref<Route> = r.route;
     const method = route.method;
-    const prefixes =
+    const chains =
       route.router !== undefined
-        ? prefixesOf(route.router!, mounts, 0)
+        ? mountChainsOf(route.router!, mounts, 0)
         : undefined;
     const why =
       route.path === undefined
@@ -482,7 +690,7 @@ export function operationsOf(
           ? "Method"
           : route.router === undefined
             ? "Router"
-            : prefixes === undefined
+            : chains === undefined
               ? "Prefix"
               : method !== "ALL" && !OPERATIONS.includes(method.toLowerCase())
                 ? "Operation"
@@ -492,11 +700,11 @@ export function operationsOf(
       if (why === "Operation") args.push(method!);
       left.push({ start: r.start, end: r.end, reason: why, args });
     }
-    if (why !== undefined || method === undefined || prefixes === undefined)
+    if (why !== undefined || method === undefined || chains === undefined)
       continue;
     const methods = method === "ALL" ? EVERY.slice() : [method.toLowerCase()];
-    for (const prefix of prefixes) {
-      const at = templated(`${prefix}/${route.path!}`);
+    for (const chain of chains!) {
+      const at = templated(`${chain.prefix}/${route.path!}`);
       for (const m of methods) {
         const key = `${m} ${at.path}`;
         if (taken.has(key)) continue;
@@ -506,6 +714,9 @@ export function operationsOf(
           path: at.path,
           params: at.params.clone(),
           route: { ...route },
+          routers: chain.routers.slice(),
+          start: r.start,
+          end: r.end,
         });
       }
     }
@@ -538,22 +749,70 @@ export function panicTestsPlace(file: string, src: string): string {
   return root + "\n" + relative(root, entry).replaceAll("\\", "/");
 }
 
-// The document of the routes `tables` holds, as compact JSON, and the routes it leaves out: its
-// paths in the order their routes are first written.
+// The document of the routes `tables` holds, as compact JSON, the routes it leaves out, and the
+// routes sitting behind unmarked opaque middleware: its paths in the order their routes are first
+// written.
 export function openapiOf(
   tables: Ref<Tables>,
   title: string,
   version: string,
-): { document: string; left: LeftOut[] } {
+): { document: string; left: LeftOut[]; opaque: OpaqueMiddleware[] } {
   const typing: Ref<Typing> = tables.typing;
   const found = operationsOf(tables);
+  // Group recorded `router.use(...)` entries by router in source order.
+  let authCalls: { start: usize; entries: RouterAuth[] }[] = [];
+  for (const [_id, entries] of tables.routerAuth) {
+    if (entries.length === 0) continue;
+    let copy: RouterAuth[] = [];
+    for (const e of entries) copy.push({ ...e });
+    authCalls.push({ start: entries[0]!.start, entries: copy });
+  }
+  authCalls.sort((a, b) =>
+    a.start < b.start ? -1 : a.start > b.start ? 1 : 0,
+  );
+  let authByRouter = new Map<LocalId, RouterAuth[][]>();
+  for (const call of authCalls) {
+    const router = call.entries[0]!.router;
+    let list = authByRouter.get(router);
+    if (list === undefined) authByRouter.set(router, [call.entries.clone()]);
+    else {
+      list!.push(call.entries.clone());
+      authByRouter.set(router, list!);
+    }
+  }
   let paths: string[] = [];
   let components = new Map<string, string>();
+  let securitySchemes = new Map<string, string>();
+  let opaque: OpaqueMiddleware[] = [];
+  let opaqueSeen = new Set<string>();
   let texts: string[] = [];
   for (const o of found.operations) {
     if (!paths.includes(o.path)) paths.push(o.path);
+    const auth = resolveAuth(o.routers, authByRouter, securitySchemes);
+    if (auth.opaque) {
+      const key = `${o.method} ${o.path}`;
+      if (!opaqueSeen.has(key)) {
+        opaqueSeen.add(key);
+        opaque.push({
+          start: o.start,
+          end: o.end,
+          method: o.method,
+          path: o.path,
+        });
+      }
+    }
     texts.push(
-      member(o.method, operationOf(typing, o.route, o.params, components)),
+      member(
+        o.method,
+        operationOf(
+          typing,
+          o.route,
+          o.params,
+          components,
+          auth.security,
+          auth.protected,
+        ),
+      ),
     );
   }
   let items: string[] = [];
@@ -571,14 +830,24 @@ export function openapiOf(
     ),
     member("paths", `{${items.join(",")}}`),
   ];
+  let componentParts: string[] = [];
   if (components.size > 0) {
     let names = [...components.keys()];
     names.sort();
     let schemas: string[] = [];
     for (const n of names) schemas.push(member(n, components.get(n)!));
-    top.push(member("components", `{"schemas":{${schemas.join(",")}}}`));
+    componentParts.push(member("schemas", `{${schemas.join(",")}}`));
   }
-  return { document: `{${top.join(",")}}`, left: found.left };
+  if (securitySchemes.size > 0) {
+    let names = [...securitySchemes.keys()];
+    names.sort();
+    let schemes: string[] = [];
+    for (const n of names) schemes.push(member(n, securitySchemes.get(n)!));
+    componentParts.push(member("securitySchemes", `{${schemes.join(",")}}`));
+  }
+  if (componentParts.length > 0)
+    top.push(member("components", `{${componentParts.join(",")}}`));
+  return { document: `{${top.join(",")}}`, left: found.left, opaque };
 }
 
 // A standalone JSON Schema 2020-12 document for `t`, titled `title`, as compact JSON: the types

@@ -11,10 +11,17 @@
 // llvm-cov read them back as lcov, which the table is read from.
 
 import { spawnSync } from "std:child_process";
-import { readdirSync, mkdirSync, writeFileSync, existsSync } from "std:fs";
+import {
+  readdirSync,
+  mkdirSync,
+  writeFileSync,
+  existsSync,
+  realpathSync,
+} from "std:fs";
 import { resolve, join, relative } from "std:path";
 import { placing, placed } from "./debuginfo.fsh";
 import type { Source } from "./diag.fsh";
+import { firstLine, git } from "./git.fsh";
 import { llvmTool } from "./target.fsh";
 import { escaped } from "./emit.fsh";
 
@@ -397,16 +404,147 @@ const stepped = (name: string, counter: usize, step: string): string =>
 // How a coverage run reports: the text table, or lcov written to `coverage/lcov.info`.
 export type Reporter = "text" | "lcov";
 
+// The result of a coverage report: the text to print, the aggregated line counts, and the gate
+// failure message when `--min` was not met.
+export type CoverageResult = {
+  text: string;
+  lineFound: usize;
+  lineHit: usize;
+  failed?: string;
+};
+
+// Parses `--min <percent>` as a finite number in `[0, 100]`, or undefined when invalid.
+export function parseMinCoverage(raw: string): f64 | undefined {
+  if (!/^\d+(\.\d+)?$/.test(raw)) return undefined;
+  const n = Number(raw);
+  if (n === undefined) return undefined;
+  const v = n!;
+  if (!(v >= 0 && v <= 100)) return undefined;
+  return v;
+}
+
+const DIFF_HUNK = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/;
+
+function mergeDiffLines(
+  out: Mut<Map<string, Set<usize>>>,
+  file: string | undefined,
+  lines: Set<usize>,
+) {
+  if (file === undefined || lines.size === 0) return;
+  const existing = out.get(file!);
+  if (existing !== undefined) {
+    let merged = new Set<usize>();
+    for (const n of existing!) merged.add(n);
+    for (const n of lines) merged.add(n);
+    out.set(file!, merged);
+  } else {
+    out.set(file!, lines);
+  }
+}
+
+// Added or modified 1-based line numbers in the new tree for each file in a unified `-U0` diff.
+export function parseDiffLines(diff: string): Map<string, Set<usize>> {
+  let out = new Map<string, Set<usize>>();
+  let current: string | undefined = undefined;
+  let lines = new Set<usize>();
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      mergeDiffLines(out, current, lines);
+      lines = new Set<usize>();
+      current = undefined;
+      continue;
+    }
+    if (line === "+++ /dev/null") {
+      current = undefined;
+      continue;
+    }
+    if (line.startsWith("+++ b/")) {
+      current = line.slice(6);
+      continue;
+    }
+    if (current === undefined) continue;
+    const m = DIFF_HUNK.exec(line);
+    if (m === null) continue;
+    const start = (Number(m[1]!) ?? 0) as usize;
+    const count =
+      m[2] === undefined ? (1 as usize) : ((Number(m[2]!) ?? 0) as usize);
+    for (let i: usize = 0; i < count; i++) lines.add(start + i);
+  }
+  mergeDiffLines(out, current, lines);
+  return out;
+}
+
+// Added or modified 1-based line numbers per file under `dir` since `commit`, keyed by path
+// relative to `dir`.
+/** @throws {Error} */
+export function changedLinesSince(
+  dir: string,
+  commit: string,
+): Map<string, Set<usize>> {
+  if (commit === "" || commit.startsWith("-"))
+    throw new Error(
+      `fishc test: --since takes a git commit or ref, not '${commit}'`,
+    );
+  const top = git(dir, "rev-parse", "--show-toplevel");
+  if (top.status !== 0)
+    throw new Error(
+      `fishc test: --since requires a git repository: ${firstLine(new TextDecoder().decode(top.stderr))}`,
+    );
+  const root = new TextDecoder().decode(top.stdout).trim();
+  const diff = git(
+    dir,
+    "-c",
+    "core.quotepath=false",
+    "diff",
+    "-U0",
+    "--no-color",
+    "--no-ext-diff",
+    commit,
+    "--",
+  );
+  if (diff.status !== 0)
+    throw new Error(
+      `fishc test: --since '${commit}' failed: ${firstLine(new TextDecoder().decode(diff.stderr))}`,
+    );
+  const raw = parseDiffLines(new TextDecoder().decode(diff.stdout));
+  let realDir = resolve(dir);
+  try {
+    realDir = realpathSync(dir);
+  } catch (_e) {
+    // keep resolved path when realpath is unavailable
+  }
+  let realRoot = resolve(root);
+  try {
+    realRoot = realpathSync(root);
+  } catch (_e) {
+    // keep resolved path when realpath is unavailable
+  }
+  let out = new Map<string, Set<usize>>();
+  for (const [relToRoot, lines] of raw) {
+    const within = relative(realDir, join(realRoot, relToRoot));
+    if (!within.startsWith("..") && !within.startsWith("/")) {
+      let copy = new Set<usize>();
+      for (const n of lines) copy.add(n);
+      out.set(within, copy);
+    }
+  }
+  return out;
+}
+
 // The coverage of the tests that ran the build `binary`, from the profiles they left in `profiles`:
 // the table for the files under `dir` with `text`, or lcov written under `dir` with `lcov`, giving
-// what to print.
+// what to print and any `--min` gate failure.
 /** @throws {Error | IoError} */
 export function coverageReport(
   binary: string,
   profiles: string,
   dir: string,
   reporter: Reporter,
-): string {
+  min?: f64,
+  since?: string,
+): CoverageResult {
+  const changed =
+    since === undefined ? undefined : changedLinesSince(dir, since!);
   const profdata = llvmTool("llvm-profdata");
   const cov = llvmTool("llvm-cov");
   if (profdata === undefined || cov === undefined)
@@ -444,14 +582,35 @@ export function coverageReport(
       `fishc test: llvm-cov couldn't read the coverage:\n${new TextDecoder().decode(exported.stderr).trim()}`,
     );
   const lcov = new TextDecoder().decode(exported.stdout);
-  if (reporter === "text") return coverageTable(lcov, dir);
+  const isFiltered = changed !== undefined;
+  const summary = coverageSummary(lcov, dir, changed);
+  const failed =
+    min === undefined
+      ? undefined
+      : coverageGateError(summary.lineHit, summary.lineFound, min!, since);
+  if (reporter === "text") {
+    return {
+      text: formatCoverageTable(summary, isFiltered, since),
+      lineFound: summary.lineFound,
+      lineHit: summary.lineHit,
+      failed,
+    };
+  }
   const out = join(dir, "coverage");
   mkdirSync(out, { recursive: true });
-  writeFileSync(join(out, "lcov.info"), lcov);
-  return `wrote ${relative(process.cwd(), join(out, "lcov.info"))}\n`;
+  writeFileSync(
+    join(out, "lcov.info"),
+    !isFiltered ? lcov : filteredLcov(summary, dir),
+  );
+  return {
+    text: `wrote ${relative(process.cwd(), join(out, "lcov.info"))}\n`,
+    lineFound: summary.lineFound,
+    lineHit: summary.lineHit,
+    failed,
+  };
 }
 
-type FileCoverage = {
+export type FileCoverage = {
   file: string;
   fnFound: usize;
   fnHit: usize;
@@ -460,10 +619,55 @@ type FileCoverage = {
   brFound: usize;
   brHit: usize;
   missed: usize[];
+  lines: Map<usize, u64>;
 };
 
+export type CoverageSummary = {
+  files: FileCoverage[];
+  fnFound: usize;
+  fnHit: usize;
+  lineFound: usize;
+  lineHit: usize;
+  brFound: usize;
+  brHit: usize;
+};
+
+type BranchEntry = { line: usize; taken: boolean };
+
+type ParsedFile = {
+  file: string;
+  fnFound: usize;
+  fnHit: usize;
+  rawLineFound: usize;
+  rawLineHit: usize;
+  brFound: usize;
+  brHit: usize;
+  lines: Map<usize, u64>;
+  fnLines: Map<string, usize>;
+  fnHits: Map<string, u64>;
+  branches: BranchEntry[];
+};
+
+export function linePercent(hit: usize, found: usize): f64 {
+  return found === 0 ? 100.0 : ((hit as f64) * 100.0) / (found as f64);
+}
+
 const percent = (hit: usize, found: usize): string =>
-  (found === 0 ? 100 : ((hit as f64) * 100) / (found as f64)).toFixed(2);
+  linePercent(hit, found).toFixed(2);
+
+// Error message when line coverage is below `min`, or undefined when it meets the threshold.
+export function coverageGateError(
+  lineHit: usize,
+  lineFound: usize,
+  min: f64,
+  since?: string,
+): string | undefined {
+  const pct = linePercent(lineHit, lineFound);
+  if (pct >= min) return undefined;
+  const scope =
+    since !== undefined ? ` (changed lines since ${since!})` : "";
+  return `fishc test: line coverage ${pct.toFixed(2)}%${scope} is below --min ${min.toFixed(2)}%`;
+}
 
 // Line numbers as runs, `3-5,9`.
 export function lineRuns(lines: Ref<usize[]>): string {
@@ -478,72 +682,240 @@ export function lineRuns(lines: Ref<usize[]>): string {
   return runs.join(",");
 }
 
-// The table of `lcov`'s files under `dir`, as Bun's `--coverage` prints one: each file's share of
-// functions, lines and branches run, and the lines not run, then every file's together.
-export function coverageTable(lcov: string, dir: string): string {
-  let files: FileCoverage[] = [];
-  let current: FileCoverage | undefined = undefined;
+function emptyParsed(file: string): ParsedFile {
+  return {
+    file,
+    fnFound: 0,
+    fnHit: 0,
+    rawLineFound: 0,
+    rawLineHit: 0,
+    brFound: 0,
+    brHit: 0,
+    lines: new Map<usize, u64>(),
+    fnLines: new Map<string, usize>(),
+    fnHits: new Map<string, u64>(),
+    branches: [],
+  };
+}
+
+function mergeParsed(into: Mut<ParsedFile>, part: ParsedFile) {
+  into.fnFound += part.fnFound;
+  into.fnHit += part.fnHit;
+  into.rawLineFound += part.rawLineFound;
+  into.rawLineHit += part.rawLineHit;
+  into.brFound += part.brFound;
+  into.brHit += part.brHit;
+  for (const [lineNo, hits] of part.lines)
+    into.lines.set(lineNo, (into.lines.get(lineNo) ?? (0 as u64)) + hits);
+  for (const [name, fnLine] of part.fnLines) into.fnLines.set(name, fnLine);
+  for (const [name, hits] of part.fnHits)
+    into.fnHits.set(name, (into.fnHits.get(name) ?? (0 as u64)) + hits);
+  for (const b of part.branches)
+    into.branches.push({ line: b.line, taken: b.taken });
+}
+
+// Parses `lcov` for files under `dir`, deduplicating per-line counts across multiple monomorphized
+// generic instances or repeated records for the same file, and optionally filtering to `changed`.
+export function coverageSummary(
+  lcov: string,
+  dir: string,
+  changed?: Map<string, Set<usize>>,
+): CoverageSummary {
+  let byFile = new Map<string, ParsedFile>();
+  let current: ParsedFile | undefined = undefined;
   const count = (line: string): usize =>
     (Number(line.slice((line.indexOf(":") + 1) as i64)) ?? 0) as usize;
   for (const line of lcov.split("\n")) {
     if (line.startsWith("SF:")) {
-      current = {
-        file: line.slice(3),
-        fnFound: 0,
-        fnHit: 0,
-        lineFound: 0,
-        lineHit: 0,
-        brFound: 0,
-        brHit: 0,
-        missed: [],
-      };
+      current = emptyParsed(line.slice(3));
       continue;
     }
     if (current === undefined) continue;
-    let c: FileCoverage = current!;
+    let c: ParsedFile = current!;
     if (line.startsWith("FNF:")) c.fnFound = count(line);
     else if (line.startsWith("FNH:")) c.fnHit = count(line);
-    else if (line.startsWith("LF:")) c.lineFound = count(line);
-    else if (line.startsWith("LH:")) c.lineHit = count(line);
+    else if (line.startsWith("LF:")) c.rawLineFound = count(line);
+    else if (line.startsWith("LH:")) c.rawLineHit = count(line);
     else if (line.startsWith("BRF:")) c.brFound = count(line);
     else if (line.startsWith("BRH:")) c.brHit = count(line);
-    else if (line.startsWith("DA:")) {
+    else if (line.startsWith("FN:")) {
+      const comma = line.indexOf(",");
+      if (comma > 3) {
+        const fnLine = (Number(line.slice(3, comma)) ?? 0) as usize;
+        const fnName = line.slice(comma + 1);
+        c.fnLines.set(fnName, fnLine);
+      }
+    } else if (line.startsWith("FNDA:")) {
+      const comma = line.indexOf(",");
+      if (comma > 5) {
+        const hits = (Number(line.slice(5, comma)) ?? 0) as u64;
+        const fnName = line.slice(comma + 1);
+        c.fnHits.set(fnName, (c.fnHits.get(fnName) ?? (0 as u64)) + hits);
+      }
+    } else if (line.startsWith("BRDA:")) {
+      const parts = line.slice(5).split(",");
+      if (parts.length >= 4 && parts[3]!.trim() !== "-") {
+        const brLine = (Number(parts[0]!) ?? 0) as usize;
+        const taken = parts[3]!.trim() !== "0";
+        c.branches.push({ line: brLine, taken });
+      }
+    } else if (line.startsWith("DA:")) {
       const parts = line.slice(3).split(",");
-      if (parts.length > 1 && parts[1]!.trim() === "0")
-        c.missed.push((Number(parts[0]!) ?? 0) as usize);
+      if (parts.length > 1) {
+        const lineNo = (Number(parts[0]!) ?? 0) as usize;
+        const hits = (Number(parts[1]!.trim()) ?? 0) as u64;
+        c.lines.set(lineNo, (c.lines.get(lineNo) ?? (0 as u64)) + hits);
+      }
     } else if (line === "end_of_record") {
       const within = relative(dir, c.file);
       if (!within.startsWith("..") && !within.startsWith("/")) {
         c.file = within;
-        c.missed.sort((a, b) => (a as i64) - (b as i64));
-        files.push(c);
+        let existing = byFile.get(within);
+        if (existing !== undefined) {
+          let merged = emptyParsed(within);
+          mergeParsed(merged, existing!);
+          mergeParsed(merged, c);
+          byFile.set(within, merged);
+        } else {
+          byFile.set(within, c);
+        }
       }
       current = undefined;
       continue;
     }
     current = c;
   }
-  files.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
-  let all: FileCoverage = {
-    file: "All files",
-    fnFound: 0,
-    fnHit: 0,
-    lineFound: 0,
-    lineHit: 0,
-    brFound: 0,
-    brHit: 0,
-    missed: [],
-  };
-  for (const f of files) {
-    all.fnFound += f.fnFound;
-    all.fnHit += f.fnHit;
-    all.lineFound += f.lineFound;
-    all.lineHit += f.lineHit;
-    all.brFound += f.brFound;
-    all.brHit += f.brHit;
+  let files: FileCoverage[] = [];
+  for (const [_name, p] of byFile) {
+    if (changed !== undefined) {
+      const allowed = changed!.get(p.file);
+      if (allowed === undefined) continue;
+      let kept = new Map<usize, u64>();
+      let lineFound: usize = 0;
+      let lineHit: usize = 0;
+      let missed: usize[] = [];
+      for (const [lineNo, hits] of p.lines) {
+        if (!allowed!.has(lineNo)) continue;
+        kept.set(lineNo, hits);
+        lineFound++;
+        if (hits > 0) lineHit++;
+        else missed.push(lineNo);
+      }
+      if (lineFound === 0) continue;
+      missed.sort((a, b) => (a as i64) - (b as i64));
+      let fnFound: usize = 0;
+      let fnHit: usize = 0;
+      for (const [fnName, fnLine] of p.fnLines) {
+        if (!allowed!.has(fnLine)) continue;
+        fnFound++;
+        if ((p.fnHits.get(fnName) ?? (0 as u64)) > 0) fnHit++;
+      }
+      let brFound: usize = 0;
+      let brHit: usize = 0;
+      for (const b of p.branches) {
+        if (!allowed!.has(b.line)) continue;
+        brFound++;
+        if (b.taken) brHit++;
+      }
+      files.push({
+        file: p.file,
+        fnFound,
+        fnHit,
+        lineFound,
+        lineHit,
+        brFound,
+        brHit,
+        missed,
+        lines: kept,
+      });
+    } else {
+      let lineFound: usize = p.rawLineFound;
+      let lineHit: usize = p.rawLineHit;
+      let missed: usize[] = [];
+      if (p.lines.size > 0) {
+        lineFound = p.lines.size;
+        lineHit = 0;
+        for (const [lineNo, hits] of p.lines) {
+          if (hits > 0) lineHit++;
+          else missed.push(lineNo);
+        }
+        missed.sort((a, b) => (a as i64) - (b as i64));
+      }
+      let kept = new Map<usize, u64>();
+      for (const [lineNo, hits] of p.lines) kept.set(lineNo, hits);
+      files.push({
+        file: p.file,
+        fnFound: p.fnFound,
+        fnHit: p.fnHit,
+        lineFound,
+        lineHit,
+        brFound: p.brFound,
+        brHit: p.brHit,
+        missed,
+        lines: kept,
+      });
+    }
   }
+  files.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+  let fnFound: usize = 0;
+  let fnHit: usize = 0;
+  let lineFound: usize = 0;
+  let lineHit: usize = 0;
+  let brFound: usize = 0;
+  let brHit: usize = 0;
+  for (const f of files) {
+    fnFound += f.fnFound;
+    fnHit += f.fnHit;
+    lineFound += f.lineFound;
+    lineHit += f.lineHit;
+    brFound += f.brFound;
+    brHit += f.brHit;
+  }
+  return { files, fnFound, fnHit, lineFound, lineHit, brFound, brHit };
+}
+
+function filteredLcov(summary: Ref<CoverageSummary>, dir: string): string {
+  let out: string[] = [];
+  for (const f of summary.files) {
+    out.push(`SF:${join(dir, f.file)}`);
+    let lineNos: usize[] = [];
+    for (const [lineNo, _hits] of f.lines) lineNos.push(lineNo);
+    lineNos.sort((a, b) => (a as i64) - (b as i64));
+    for (const lineNo of lineNos)
+      out.push(`DA:${lineNo},${f.lines.get(lineNo) ?? (0 as u64)}`);
+    out.push(`LF:${f.lineFound}`);
+    out.push(`LH:${f.lineHit}`);
+    out.push(`FNF:${f.fnFound}`);
+    out.push(`FNH:${f.fnHit}`);
+    out.push(`BRF:${f.brFound}`);
+    out.push(`BRH:${f.brHit}`);
+    out.push("end_of_record");
+  }
+  return out.length === 0 ? "" : `${out.join("\n")}\n`;
+}
+
+function formatCoverageTable(
+  summary: Ref<CoverageSummary>,
+  filtered: boolean,
+  since?: string,
+): string {
+  if (filtered && summary.files.length === 0)
+    return since !== undefined
+      ? `no executable lines changed since ${since!} (100.00%)\n`
+      : "no executable lines changed (100.00%)\n";
+  const all: FileCoverage = {
+    file: "All files",
+    fnFound: summary.fnFound,
+    fnHit: summary.fnHit,
+    lineFound: summary.lineFound,
+    lineHit: summary.lineHit,
+    brFound: summary.brFound,
+    brHit: summary.brHit,
+    missed: [],
+    lines: new Map<usize, u64>(),
+  };
   let width: usize = all.file.length;
-  for (const f of files)
+  for (const f of summary.files)
     width = Math.max(width as i64, (f.file.length + 1) as i64) as usize;
   const rule = `${"-".repeat(width + 1)}|---------|---------|------------|-------------------`;
   const row = (name: string, f: Ref<FileCoverage>): string =>
@@ -554,7 +926,23 @@ export function coverageTable(lcov: string, dir: string): string {
     rule,
     row(all.file, all),
   ];
-  for (const f of files) out.push(row(` ${f.file}`, f));
+  for (const f of summary.files) out.push(row(` ${f.file}`, f));
   out.push(rule);
   return `${out.join("\n")}\n`;
+}
+
+// The table of `lcov`'s files under `dir`, as Bun's `--coverage` prints one: each file's share of
+// functions, lines and branches run, and the lines not run, then every file's together.
+export function coverageTable(
+  lcov: string,
+  dir: string,
+  changed?: Map<string, Set<usize>>,
+  since?: string,
+): string {
+  const filtered = changed !== undefined;
+  return formatCoverageTable(
+    coverageSummary(lcov, dir, changed),
+    filtered,
+    since,
+  );
 }
