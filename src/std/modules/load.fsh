@@ -9,11 +9,34 @@ export class LoadError extends Error {
   }
 }
 
+// A parsed k6-style threshold expression, such as "p(95)<200" or "rate<0.01".
+export type ThresholdExpr = {
+  stat: string;
+  percentile?: f64;
+  op: string;
+  limit: f64;
+};
+
+// The result of evaluating one threshold expression against a run's summary.
+export type ThresholdResult = {
+  metric: string;
+  expression: string;
+  passed: boolean;
+  actual: f64;
+  limit: f64;
+};
+
 // Ramp to `target` users over `duration`, written as k6 writes it: "30s", "1m30s", "500ms", "2h".
 export type Stage = { duration: string; target: i64 };
 // As k6's options: `vus` users for `duration`, or `stages` starting from `vus` users (1 when not
-// given). With neither a duration nor stages, each of the `vus` users runs once.
-export type Options = { vus?: i64; duration?: string; stages?: Stage[] };
+// given), and optional `thresholds` mapping metric names to k6 threshold expressions. With neither
+// a duration nor stages, each of the `vus` users runs once.
+export type Options = {
+  vus?: i64;
+  duration?: string;
+  stages?: Stage[];
+  thresholds?: Record<string, string[]>;
+};
 
 // A check's name and how often it passed and failed, in the order the names were first checked.
 export type CheckCount = { name: string; passes: i64; fails: i64 };
@@ -21,13 +44,14 @@ export type CheckCount = { name: string; passes: i64; fails: i64 };
 export type ErrorCount = { message: string; count: i64 };
 
 // What a run did: each iteration's time in milliseconds, sorted, the run's length in seconds,
-// the most users that ran at once, and its checks and errors.
+// the most users that ran at once, its checks and errors, and any evaluated thresholds.
 export type Summary = {
   durations: f64[];
   seconds: f64;
   vusMax: i64;
   checks: CheckCount[];
   errors: ErrorCount[];
+  thresholds?: ThresholdResult[];
 };
 
 const checked = new Lock<CheckCount[]>([]);
@@ -211,6 +235,7 @@ export async function run(
   iterate: Iteration,
 ): Promise<Summary> throws LoadError {
   const plan = planOf(options);
+  if (options.thresholds !== undefined) validateThresholds(options.thresholds!);
   let most = plan.start;
   for (const s of plan.stages) if (s.target > most) most = s.target;
   checked.update((counts): void => {
@@ -268,13 +293,253 @@ export async function run(
   durations.sort((a, b) => a - b);
   const checks = checked.update((counts): CheckCount[] => counts.clone());
   const errors = errored.update((es): ErrorCount[] => es.clone());
-  return {
+  let summary: Summary = {
     durations: durations,
     seconds: seconds,
     vusMax: vusMax,
     checks: checks,
     errors: errors,
   };
+  if (options.thresholds !== undefined)
+    summary.thresholds = evaluateThresholds(
+      summary,
+      options.thresholds!.clone(),
+    );
+  return summary;
+}
+
+function isLatencyMetric(metric: string): boolean {
+  return (
+    metric === "iteration_duration" ||
+    metric === "http_req_duration" ||
+    metric === "latency"
+  );
+}
+
+function isErrorMetric(metric: string): boolean {
+  return (
+    metric === "errors" ||
+    metric === "http_req_failed" ||
+    metric === "error_rate"
+  );
+}
+
+function metricKind(metric: string): string throws LoadError {
+  if (isLatencyMetric(metric)) return "latency";
+  if (isErrorMetric(metric)) return "errors";
+  if (metric === "checks") return "checks";
+  if (metric === "iterations") return "iterations";
+  throw new LoadError(
+    `unknown threshold metric '${metric}'; use 'iteration_duration', 'http_req_duration', 'errors', 'http_req_failed', 'checks', or 'iterations'`,
+  );
+}
+
+// Parses a k6-style threshold expression such as "p(95)<200", "avg<=100", or "rate>0.99".
+export function parseThreshold(expression: string): ThresholdExpr throws LoadError {
+  const pMatch =
+    /^\s*p\(\s*(-?\d+(?:\.\d+)?)\s*\)\s*(<=|>=|==|!=|<|>)\s*(-?\d+(?:\.\d+)?)\s*$/.exec(
+      expression,
+    );
+  if (pMatch !== null) {
+    const pct = parseFloat(pMatch![1]) ?? -1.0;
+    if (pct < 0.0 || pct > 100.0)
+      throw new LoadError(
+        `invalid threshold '${expression}': percentile ${pMatch![1]} must be between 0 and 100`,
+      );
+    const limit = parseFloat(pMatch![3]) ?? 0.0;
+    return { stat: "p", percentile: pct, op: pMatch![2], limit: limit };
+  }
+  const sMatch =
+    /^\s*([a-zA-Z_]+)\s*(<=|>=|==|!=|<|>)\s*(-?\d+(?:\.\d+)?)\s*$/.exec(
+      expression,
+    );
+  if (sMatch !== null) {
+    const stat = sMatch![1];
+    if (
+      stat !== "avg" &&
+      stat !== "med" &&
+      stat !== "min" &&
+      stat !== "max" &&
+      stat !== "rate" &&
+      stat !== "count" &&
+      stat !== "passes" &&
+      stat !== "fails"
+    )
+      throw new LoadError(
+        `invalid threshold '${expression}': unknown aggregation '${stat}'`,
+      );
+    const limit = parseFloat(sMatch![3]) ?? 0.0;
+    return { stat: stat, op: sMatch![2], limit: limit };
+  }
+  throw new LoadError(
+    `invalid threshold '${expression}'; write one as k6 does, such as "p(95)<200", "rate<0.01", or "rate>0.99"`,
+  );
+}
+
+function checkStatForMetric(
+  metric: string,
+  kind: string,
+  stat: string,
+  expression: string,
+): void throws LoadError {
+  if (kind === "latency") {
+    if (
+      stat === "p" ||
+      stat === "avg" ||
+      stat === "med" ||
+      stat === "min" ||
+      stat === "max" ||
+      stat === "count"
+    )
+      return;
+    throw new LoadError(
+      `invalid threshold '${expression}' for '${metric}': latency metrics support p(N), avg, med, min, max, and count`,
+    );
+  }
+  if (kind === "errors") {
+    if (stat === "rate" || stat === "count") return;
+    throw new LoadError(
+      `invalid threshold '${expression}' for '${metric}': error metrics support rate and count`,
+    );
+  }
+  if (kind === "checks") {
+    if (
+      stat === "rate" ||
+      stat === "passes" ||
+      stat === "fails" ||
+      stat === "count"
+    )
+      return;
+    throw new LoadError(
+      `invalid threshold '${expression}' for '${metric}': checks support rate, passes, fails, and count`,
+    );
+  }
+  if (stat === "count" || stat === "rate") return;
+  throw new LoadError(
+    `invalid threshold '${expression}' for '${metric}': iterations support count and rate`,
+  );
+}
+
+function validateThresholds(
+  thresholds: Ref<Record<string, string[]>>,
+): void throws LoadError {
+  for (const [metric, exprs] of Object.entries(thresholds)) {
+    const kind = metricKind(metric);
+    for (const expr of exprs) {
+      const parsed = parseThreshold(expr);
+      checkStatForMetric(metric, kind, parsed.stat, expr);
+    }
+  }
+}
+
+function compareThreshold(actual: f64, op: string, limit: f64): boolean {
+  if (op === "<") return actual < limit;
+  if (op === "<=") return actual <= limit;
+  if (op === ">") return actual > limit;
+  if (op === ">=") return actual >= limit;
+  if (op === "==") return actual === limit;
+  return actual !== limit;
+}
+
+function totalErrorsOf(s: Ref<Summary>): i64 {
+  let total = 0;
+  for (const e of s.errors) total += e.count;
+  return total;
+}
+
+function errorRateOf(s: Ref<Summary>): f64 {
+  const errs = totalErrorsOf(s);
+  const iters = s.durations.length as i64;
+  const denom = iters >= errs ? iters : errs;
+  return denom === 0 ? 0.0 : (errs as f64) / (denom as f64);
+}
+
+function checkRateOf(s: Ref<Summary>): f64 {
+  let passes = 0;
+  let fails = 0;
+  for (const c of s.checks) {
+    passes += c.passes;
+    fails += c.fails;
+  }
+  const total = passes + fails;
+  return total === 0 ? 0.0 : (passes as f64) / (total as f64);
+}
+
+function metricValue(
+  s: Ref<Summary>,
+  kind: string,
+  parsed: Ref<ThresholdExpr>,
+): f64 {
+  const n = s.durations.length as i64;
+  if (kind === "latency") {
+    if (parsed.stat === "p")
+      return percentile(s.durations, parsed.percentile ?? 0.0);
+    if (parsed.stat === "avg") {
+      if (n === 0) return 0.0;
+      let sum = 0.0;
+      for (const d of s.durations) sum += d;
+      return sum / (n as f64);
+    }
+    if (parsed.stat === "med") return percentile(s.durations, 50.0);
+    if (parsed.stat === "min") return percentile(s.durations, 0.0);
+    if (parsed.stat === "max")
+      return n === 0 ? 0.0 : s.durations[(n - 1) as usize];
+    return n as f64;
+  }
+  if (kind === "errors") {
+    if (parsed.stat === "rate") return errorRateOf(s);
+    return totalErrorsOf(s) as f64;
+  }
+  if (kind === "checks") {
+    let passes = 0;
+    let fails = 0;
+    for (const c of s.checks) {
+      passes += c.passes;
+      fails += c.fails;
+    }
+    if (parsed.stat === "rate")
+      return passes + fails === 0
+        ? 0.0
+        : (passes as f64) / ((passes + fails) as f64);
+    if (parsed.stat === "passes") return passes as f64;
+    if (parsed.stat === "fails") return fails as f64;
+    return (passes + fails) as f64;
+  }
+  if (parsed.stat === "rate")
+    return s.seconds > 0.0 ? (n as f64) / s.seconds : 0.0;
+  return n as f64;
+}
+
+// Evaluates every threshold in `thresholds` against `s`, returning each result in order.
+export function evaluateThresholds(
+  s: Ref<Summary>,
+  thresholds: Record<string, string[]>,
+): ThresholdResult[] throws LoadError {
+  let results: ThresholdResult[] = [];
+  for (const [metric, exprs] of Object.entries(thresholds)) {
+    const kind = metricKind(metric);
+    for (const expr of exprs) {
+      const parsed = parseThreshold(expr);
+      checkStatForMetric(metric, kind, parsed.stat, expr);
+      const actual = metricValue(s, kind, parsed);
+      const passed = compareThreshold(actual, parsed.op, parsed.limit);
+      results.push({
+        metric: metric,
+        expression: expr,
+        passed: passed,
+        actual: actual,
+        limit: parsed.limit,
+      });
+    }
+  }
+  return results;
+}
+
+// True when `s` has no thresholds or every evaluated threshold passed.
+export function thresholdsPassed(s: Ref<Summary>): boolean {
+  if (s.thresholds === undefined) return true;
+  for (const t of s.thresholds!) if (!t.passed) return false;
+  return true;
 }
 
 // The `p`th percentile of sorted values, between the two nearest ranks as k6 gives it; 0 for none.
@@ -296,7 +561,23 @@ function row(name: string, value: string): string {
   return `  ${name}${".".repeat(24 - name.length)}: ${value}`;
 }
 
-// The summary as k6 prints its end of test: checks, iterations, their latency and errors.
+function formatThresholdActual(
+  metric: string,
+  expression: string,
+  actual: f64,
+): string {
+  const trimmed = expression.trim();
+  if (
+    trimmed.startsWith("count") ||
+    trimmed.startsWith("passes") ||
+    trimmed.startsWith("fails")
+  )
+    return `${Math.round(actual) as i64}`;
+  if (isLatencyMetric(metric)) return `${actual.toFixed(2)}ms`;
+  return actual.toFixed(4);
+}
+
+// The summary as k6 prints its end of test: checks, iterations, their latency, errors, and thresholds.
 export function report(s: Ref<Summary>): string {
   let lines: string[] = [];
   let passes = 0;
@@ -335,5 +616,70 @@ export function report(s: Ref<Summary>): string {
   lines.push(row("errors", `${errors}`));
   for (const e of s.errors) lines.push(`    ${e.count} x ${e.message}`);
   lines.push(row("vus_max", `${s.vusMax}`));
+  if (s.thresholds !== undefined && s.thresholds!.length > 0) {
+    let met = 0;
+    let missed = 0;
+    for (const t of s.thresholds!) {
+      if (t.passed) met += 1;
+      else missed += 1;
+    }
+    lines.push(row("thresholds", `${met} met, ${missed} missed`));
+    for (const t of s.thresholds!) {
+      const status = t.passed ? "ok" : "FAIL";
+      const actualStr = formatThresholdActual(t.metric, t.expression, t.actual);
+      lines.push(
+        `    ${status} ${t.metric}: ${t.expression} (actual=${actualStr})`,
+      );
+    }
+  }
   return lines.join("\n");
+}
+
+// Structured JSON summary for CI artifacts written by `fishc load --json <path>`.
+export function summaryJson(s: Ref<Summary>): string {
+  const n = s.durations.length as i64;
+  const iterRate = s.seconds > 0.0 ? (n as f64) / s.seconds : 0.0;
+  let sum = 0.0;
+  for (const d of s.durations) sum += d;
+  const avg = n === 0 ? 0.0 : sum / (n as f64);
+  const max = n === 0 ? 0.0 : s.durations[(n - 1) as usize];
+  let passes = 0;
+  let fails = 0;
+  for (const c of s.checks) {
+    passes += c.passes;
+    fails += c.fails;
+  }
+  const errCount = totalErrorsOf(s);
+  const thresholds: ThresholdResult[] =
+    s.thresholds === undefined ? [] : s.thresholds!.clone();
+  return JSON.stringify({
+    passed: thresholdsPassed(s),
+    seconds: s.seconds,
+    vus_max: s.vusMax,
+    iterations: {
+      count: n,
+      rate: iterRate,
+    },
+    iteration_duration: {
+      avg: avg,
+      min: percentile(s.durations, 0.0),
+      med: percentile(s.durations, 50.0),
+      max: max,
+      p90: percentile(s.durations, 90.0),
+      p95: percentile(s.durations, 95.0),
+      p99: percentile(s.durations, 99.0),
+    },
+    checks: {
+      passes: passes,
+      fails: fails,
+      rate: checkRateOf(s),
+      items: s.checks.clone(),
+    },
+    errors: {
+      count: errCount,
+      rate: errorRateOf(s),
+      items: s.errors.clone(),
+    },
+    thresholds: thresholds,
+  });
 }

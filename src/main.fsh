@@ -8612,8 +8612,9 @@ function openapiImport(file: string, out: string | undefined): never {
   return process.exit(0);
 }
 
-// `fishc load`: the scenario at `file` run by a driver built as a script, its summary printed.
-function loadFile(file: string): never {
+// `fishc load`: the scenario at `file` run by a driver built as a script, its summary printed
+// and optionally written as JSON to `jsonOut`.
+function loadFile(file: string, jsonOut?: string): never {
   let src = "";
   try {
     src = readFileSync(file, "utf8");
@@ -8627,7 +8628,8 @@ function loadFile(file: string): never {
     const problem = unrunnable(scenario);
     if (problem !== undefined)
       fail(`fishc load: '${file}' isn't a scenario: ${problem!}`);
-    return process.exit(runScript(writeLoadProgram(file, scenario), []));
+    const args: string[] = jsonOut === undefined ? [] : [jsonOut!];
+    return process.exit(runScript(writeLoadProgram(file, scenario), args));
   } catch (e) {
     if (e instanceof CompileError) console.error(painted(e, file, src));
     else console.error(`fishc load: ${(e as { message: string }).message}`);
@@ -11133,6 +11135,8 @@ async function main(): Promise<void> {
   const linting = given.find((a) => !a.startsWith("-")) === "lint";
   const benching = given.find((a) => !a.startsWith("-")) === "bench";
   const envCmd = given.find((a) => !a.startsWith("-")) === "env";
+  // load's --json takes an output file path, while other commands' --json is a boolean flag.
+  const loading = given.find((a) => !a.startsWith("-")) === "load";
   // db migrate's --status is a boolean flag while durable list's takes a status name.
   const dbMigrating =
     given.length >= 2 && given[0] === "db" && given[1] === "migrate";
@@ -11188,7 +11192,21 @@ async function main(): Promise<void> {
                           ? ["--compare="]
                           : envCmd && a.startsWith("--check=")
                             ? ["--check", a.slice("--check=".length as i64)]
-                            : [a],
+                            : loading &&
+                                a === "--json" &&
+                                (i + 1 >= (argsWithTimings.length as i64) ||
+                                  argsWithTimings[(i + 1) as usize]!.startsWith(
+                                    "-",
+                                  ))
+                              ? ["--load-json="]
+                              : loading && a === "--json"
+                                ? ["--load-json"]
+                                : loading && a.startsWith("--json=")
+                                  ? [
+                                      "--load-json=" +
+                                        a.slice("--json=".length as i64),
+                                    ]
+                                  : [a],
         ),
         allowPositionals: true,
         options: {
@@ -11293,6 +11311,7 @@ async function main(): Promise<void> {
           timings: { type: "boolean" },
           "timings-functions": { type: "boolean" },
           "timings-json": { type: "string" },
+          "load-json": { type: "string" },
           "error-format": { type: "string" },
           "all-errors": { type: "boolean" },
           portable: { type: "boolean" },
@@ -11953,9 +11972,14 @@ async function main(): Promise<void> {
     mockFile(named!, port, seed);
   }
   if (command === "load") {
-    if (positionals.length !== 2 || flags.some((k) => k !== "panic"))
+    if (
+      positionals.length !== 2 ||
+      flags.some((k) => k !== "panic" && k !== "load-json")
+    )
       fail(usageOf("load"));
-    loadFile(named!);
+    const jsonOut = values["load-json"];
+    if (jsonOut !== undefined && jsonOut!.length === 0) fail(usageOf("load"));
+    loadFile(named!, jsonOut);
   }
   if (command === "learn") {
     const sub = positionals.length > 1 ? positionals[1] : undefined;
