@@ -8,6 +8,10 @@ export interface LogFields {}
 // from info. It is read once, and an entry that is off is dropped before its fields are formatted.
 // While spans go to an OTLP collector, each entry written also goes there as a log record, unless
 // OTEL_LOGS_EXPORTER is "none".
+// FISH_LOG_FORMAT picks the stderr format: "pretty" or "text" for aligned terminal lines, "json"
+// for JSON lines, or unset/auto for pretty lines when stderr is a terminal and JSON lines
+// everywhere else. NO_COLOR (when non-empty) disables ANSI colors in pretty output. OTLP export
+// is unaffected by stderr formatting.
 
 // Writes one line, {"ts", "level", "module"?, "msg", "requestId"?, ...fields}, when its level is
 // on. requestId is that of the request the calling task serves, inside serve.

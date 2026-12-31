@@ -4,6 +4,7 @@
 declare function fsh_rt_trace_get(out: MutPtr<i64>): void;
 declare function fsh_rt_trace_set(words: Ptr<i64>): void;
 declare function fsh_rt_unix_nanos(): i64;
+declare function fsh_rt_isatty(fd: i64): i64;
 
 type __traceAttribute = { key: string; value: string | i64 | boolean };
 type __traceEvent = { name: string; time: i64; attributes: __traceAttribute[] };
@@ -80,14 +81,25 @@ const __traceHeld = new Lock<__traceSettings>({
 });
 
 const __logLevels = ["debug", "info", "warn", "error", "off"];
-// FISH_LOG's directives, as env_logger reads RUST_LOG's, and FISH_LOG_SAMPLE's share of request
-// logs kept, read once. Levels index __logLevels.
+const __logPrettyLevels = ["DEBUG", "INFO ", "WARN ", "ERROR"];
+const __logLevelColors = [
+  "\u001b[36m",
+  "\u001b[32m",
+  "\u001b[33m",
+  "\u001b[1;31m",
+];
+const __logHexDigits = "0123456789abcdef";
+// FISH_LOG's directives, as env_logger reads RUST_LOG's, FISH_LOG_SAMPLE's share of request
+// logs kept, and FISH_LOG_FORMAT / NO_COLOR / terminal detection, read once. Levels index
+// __logLevels.
 type __logFilter = {
   read: boolean;
   least: i64;
   modules: string[];
   levels: i64[];
   sample: f64;
+  pretty: boolean;
+  color: boolean;
 };
 const __logHeld = new Lock<__logFilter>({
   read: false,
@@ -95,6 +107,8 @@ const __logHeld = new Lock<__logFilter>({
   modules: [],
   levels: [],
   sample: 1,
+  pretty: false,
+  color: false,
 });
 
 function __logParse(spec: string, sample: string): __logFilter {
@@ -104,6 +118,8 @@ function __logParse(spec: string, sample: string): __logFilter {
     modules: [],
     levels: [],
     sample: 1,
+    pretty: false,
+    color: false,
   };
   for (const part of spec.split(",")) {
     const d = part.trim();
@@ -127,22 +143,46 @@ function __logParse(spec: string, sample: string): __logFilter {
   return filter;
 }
 
+function __logInit(f: Mut<__logFilter>): void {
+  const parsed = __logParse(
+    __traceEnv("FISH_LOG"),
+    __traceEnv("FISH_LOG_SAMPLE"),
+  );
+  const fmt = __traceEnv("FISH_LOG_FORMAT").trim().toLowerCase();
+  let pretty = false;
+  if (fmt === "pretty" || fmt === "text") {
+    pretty = true;
+  } else if (fmt === "json") {
+    pretty = false;
+  } else {
+    pretty = unsafe { fsh_rt_isatty(2) } === 1;
+  }
+  const noColor = __traceEnv("NO_COLOR").length > 0;
+  const dumb = __traceEnv("TERM") === "dumb";
+  f.read = true;
+  f.least = parsed.least;
+  f.modules = parsed.modules;
+  f.levels = parsed.levels;
+  f.sample = parsed.sample;
+  f.pretty = pretty;
+  f.color = pretty && !noColor && !dumb;
+}
+
+// 0 for JSON lines, 1 for pretty lines without color, 2 for pretty lines with ANSI color.
+function __logFormat(): i64 {
+  return __logHeld.update((f): i64 => {
+    if (!f.read) __logInit(f);
+    if (!f.pretty) return 0;
+    return f.color ? 2 : 1;
+  });
+}
+
 // Whether an entry at level from module ("" for none) is written: the longest directive naming
 // the module, or a module it is under as "db" is over "db.pool", decides, and the default where
 // none does.
 function __logOn(level: i64, module: string): boolean {
   return __logHeld.update((f): boolean => {
-    if (!f.read) {
-      const parsed = __logParse(
-        __traceEnv("FISH_LOG"),
-        __traceEnv("FISH_LOG_SAMPLE"),
-      );
-      f.read = true;
-      f.least = parsed.least;
-      f.modules = parsed.modules;
-      f.levels = parsed.levels;
-      f.sample = parsed.sample;
-    }
+    if (!f.read) __logInit(f);
     let least = f.least;
     let named: usize = 0;
     for (let i: usize = 0; i < f.modules.length; i++) {
@@ -156,26 +196,368 @@ function __logOn(level: i64, module: string): boolean {
   });
 }
 
-// Writes one entry, {"ts", "level", "module"?, "msg", "requestId"?, ...fields}, to stderr. An
-// object's fields go into the entry; any other JSON value goes in as "fields".
+function __logHexByte(c: i64): string {
+  const hi = (c >> 4) & 15;
+  const lo = c & 15;
+  return (
+    "\\x" +
+    __logHexDigits.slice(hi, hi + 1) +
+    __logHexDigits.slice(lo, lo + 1)
+  );
+}
+
+// Neutralizes C0 controls (0x00..0x1f), DEL (0x7f), and C1 controls (0x80..0x9f, including
+// 8-bit CSI 0x9b) so log messages and field values cannot forge terminal escape sequences or
+// split a log entry across lines. When quote is true, also escapes '"' and '\\'.
+function __logSanitize(s: string, quote: boolean): string {
+  const len = s.length;
+  let out: string[] = [];
+  let runStart: usize = 0;
+  for (let i: usize = 0; i < len; i++) {
+    const c = s.charCodeAt(i) as i64;
+    let esc = "";
+    if (c === 10) esc = "\\n";
+    else if (c === 13) esc = "\\r";
+    else if (c === 9) esc = "\\t";
+    else if (c < 32 || c === 127 || (c >= 128 && c <= 159))
+      esc = __logHexByte(c);
+    else if (quote && c === 34) esc = '\\"';
+    else if (quote && c === 92) esc = "\\\\";
+    if (esc.length > 0) {
+      if (i > runStart) out.push(s.slice(runStart as i64, i as i64));
+      out.push(esc);
+      runStart = i + 1;
+    }
+  }
+  if (out.length === 0) return s;
+  if (runStart < len) out.push(s.slice(runStart as i64, len as i64));
+  return out.join("");
+}
+
+function __logNeedsQuote(s: string): boolean {
+  const len = s.length;
+  if (len === 0) return true;
+  for (let i: usize = 0; i < len; i++) {
+    const c = s.charCodeAt(i) as i64;
+    if (
+      c <= 32 ||
+      c === 34 ||
+      c === 61 ||
+      c === 92 ||
+      c === 127 ||
+      (c >= 128 && c <= 159)
+    )
+      return true;
+  }
+  return false;
+}
+
+function __logFormatText(s: string): string {
+  if (__logNeedsQuote(s)) return '"' + __logSanitize(s, true) + '"';
+  return s;
+}
+
+function __logHexDigit(c: i64): i64 {
+  if (c >= 48 && c <= 57) return c - 48;
+  if (c >= 65 && c <= 70) return c - 55;
+  if (c >= 97 && c <= 102) return c - 87;
+  return 0;
+}
+
+function __logUnescapeJsonString(raw: string): string {
+  if (raw.length < 2) return raw;
+  const inner = raw.slice(1, (raw.length as i64) - 1);
+  if (inner.indexOf("\\") < 0) return inner;
+  const len = inner.length;
+  let out: string[] = [];
+  let i: usize = 0;
+  let runStart: usize = 0;
+  while (i < len) {
+    if ((inner.charCodeAt(i) as i64) !== 92) {
+      i += 1;
+      continue;
+    }
+    if (i > runStart) out.push(inner.slice(runStart as i64, i as i64));
+    i += 1;
+    if (i >= len) break;
+    const esc = inner.charCodeAt(i) as i64;
+    if (esc === 34) {
+      out.push('"');
+      i += 1;
+    } else if (esc === 92) {
+      out.push("\\");
+      i += 1;
+    } else if (esc === 47) {
+      out.push("/");
+      i += 1;
+    } else if (esc === 98) {
+      out.push("\b");
+      i += 1;
+    } else if (esc === 102) {
+      out.push("\f");
+      i += 1;
+    } else if (esc === 110) {
+      out.push("\n");
+      i += 1;
+    } else if (esc === 114) {
+      out.push("\r");
+      i += 1;
+    } else if (esc === 116) {
+      out.push("\t");
+      i += 1;
+    } else if (esc === 117 && i + 4 < len) {
+      const code =
+        (__logHexDigit(inner.charCodeAt(i + 1) as i64) << 12) |
+        (__logHexDigit(inner.charCodeAt(i + 2) as i64) << 8) |
+        (__logHexDigit(inner.charCodeAt(i + 3) as i64) << 4) |
+        __logHexDigit(inner.charCodeAt(i + 4) as i64);
+      i += 5;
+      if (
+        code >= 0xd800 &&
+        code <= 0xdbff &&
+        i + 5 < len &&
+        (inner.charCodeAt(i) as i64) === 92 &&
+        (inner.charCodeAt(i + 1) as i64) === 117
+      ) {
+        const low =
+          (__logHexDigit(inner.charCodeAt(i + 2) as i64) << 12) |
+          (__logHexDigit(inner.charCodeAt(i + 3) as i64) << 8) |
+          (__logHexDigit(inner.charCodeAt(i + 4) as i64) << 4) |
+          __logHexDigit(inner.charCodeAt(i + 5) as i64);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          const cp = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+          out.push(String.fromCodePoint(cp as u32));
+          i += 6;
+          runStart = i;
+          continue;
+        }
+      }
+      out.push(String.fromCharCode(code as u16));
+    } else {
+      i += 1;
+    }
+    runStart = i;
+  }
+  if (runStart < len) out.push(inner.slice(runStart as i64, len as i64));
+  return out.join("");
+}
+
+function __logPrettyValue(p: Mut<__traceJsonParser>): string {
+  __traceJsonWs(p);
+  const len = p.src.length;
+  if (p.pos >= len) {
+    p.ok = false;
+    return "";
+  }
+  const c = p.src.charCodeAt(p.pos) as i64;
+  if (c === 34) {
+    const raw = __traceJsonString(p);
+    if (!p.ok) return "";
+    return __logFormatText(__logUnescapeJsonString(raw));
+  }
+  if (c === 123 || c === 91) {
+    const start = p.pos;
+    let stack: i64[] = [c === 123 ? 125 : 93];
+    p.pos += 1;
+    while (p.pos < len && stack.length > 0) {
+      const ch = p.src.charCodeAt(p.pos) as i64;
+      if (ch === 34) {
+        __traceJsonString(p);
+        if (!p.ok) return "";
+      } else if (ch === 123) {
+        stack.push(125);
+        p.pos += 1;
+      } else if (ch === 91) {
+        stack.push(93);
+        p.pos += 1;
+      } else if (ch === 125 || ch === 93) {
+        const want = stack.pop();
+        if (want === null || want !== ch) {
+          p.ok = false;
+          return "";
+        }
+        p.pos += 1;
+      } else {
+        p.pos += 1;
+      }
+    }
+    if (stack.length !== 0) {
+      p.ok = false;
+      return "";
+    }
+    return __logSanitize(p.src.slice(start as i64, p.pos as i64), false);
+  }
+  if (
+    c === 116 &&
+    p.pos + 4 <= len &&
+    p.src.slice(p.pos as i64, (p.pos + 4) as i64) === "true"
+  ) {
+    p.pos += 4;
+    return "true";
+  }
+  if (
+    c === 102 &&
+    p.pos + 5 <= len &&
+    p.src.slice(p.pos as i64, (p.pos + 5) as i64) === "false"
+  ) {
+    p.pos += 5;
+    return "false";
+  }
+  if (
+    c === 110 &&
+    p.pos + 4 <= len &&
+    p.src.slice(p.pos as i64, (p.pos + 4) as i64) === "null"
+  ) {
+    p.pos += 4;
+    return "null";
+  }
+  if (c === 45 || (c >= 48 && c <= 57)) {
+    const start = p.pos;
+    let scratch: string[] = [];
+    __traceJsonNumber(p, scratch);
+    if (!p.ok) return "";
+    return p.src.slice(start as i64, p.pos as i64);
+  }
+  p.ok = false;
+  return "";
+}
+
+function __logPrettyKey(key: string, color: boolean): string {
+  const k = __logFormatText(key) + "=";
+  return color ? "\u001b[2m" + k + "\u001b[0m" : k;
+}
+
+function __logPrettyFields(
+  out: Mut<string[]>,
+  fields: string,
+  color: boolean,
+): void {
+  let p: __traceJsonParser = { src: fields, pos: 0, ok: true };
+  __traceJsonWs(p);
+  const len = p.src.length;
+  if (p.pos >= len) return;
+  if ((p.src.charCodeAt(p.pos) as i64) === 123) {
+    p.pos += 1;
+    __traceJsonWs(p);
+    let parsed: string[] = [];
+    if (p.pos < len && (p.src.charCodeAt(p.pos) as i64) === 125) {
+      p.pos += 1;
+      __traceJsonWs(p);
+      if (p.pos === len) return;
+      p.ok = false;
+    } else {
+      let closed = false;
+      while (p.pos < len) {
+        __traceJsonWs(p);
+        const rawKey = __traceJsonString(p);
+        if (!p.ok) break;
+        __traceJsonWs(p);
+        if (p.pos >= len || (p.src.charCodeAt(p.pos) as i64) !== 58) {
+          p.ok = false;
+          break;
+        }
+        p.pos += 1;
+        const val = __logPrettyValue(p);
+        if (!p.ok) break;
+        parsed.push(
+          " " +
+            __logPrettyKey(__logUnescapeJsonString(rawKey), color) +
+            val,
+        );
+        __traceJsonWs(p);
+        if (p.pos >= len) {
+          p.ok = false;
+          break;
+        }
+        const sep = p.src.charCodeAt(p.pos) as i64;
+        if (sep === 44) {
+          p.pos += 1;
+        } else if (sep === 125) {
+          p.pos += 1;
+          __traceJsonWs(p);
+          closed = true;
+          break;
+        } else {
+          p.ok = false;
+          break;
+        }
+      }
+      if (!closed || p.pos !== len) p.ok = false;
+    }
+    if (p.ok) {
+      for (const item of parsed) out.push(item);
+      return;
+    }
+  } else {
+    const val = __logPrettyValue(p);
+    __traceJsonWs(p);
+    if (p.ok && p.pos === len) {
+      out.push(" " + __logPrettyKey("fields", color) + val);
+      return;
+    }
+  }
+  out.push(" " + __logPrettyKey("fields", color) + __logFormatText(fields));
+}
+
+function __logPrettyLine(
+  ts: string,
+  level: i64,
+  module: string,
+  message: string,
+  id: string,
+  fields: string,
+  color: boolean,
+): string {
+  let out: string[] = [];
+  const idx = (level >= 0 && level < 4 ? level : 1) as usize;
+  if (color) {
+    out.push("\u001b[2m" + ts + "\u001b[0m ");
+    out.push(__logLevelColors[idx] + __logPrettyLevels[idx] + "\u001b[0m ");
+  } else {
+    out.push(ts + " " + __logPrettyLevels[idx] + " ");
+  }
+  if (module.length > 0) {
+    const mod = "[" + __logSanitize(module, false) + "]";
+    if (color) out.push("\u001b[35m" + mod + "\u001b[0m ");
+    else out.push(mod + " ");
+  }
+  out.push(__logSanitize(message, false));
+  if (id.length > 0) {
+    out.push(" " + __logPrettyKey("requestId", color) + __logFormatText(id));
+  }
+  if (fields.length > 0) __logPrettyFields(out, fields, color);
+  return out.join("");
+}
+
+// Writes one entry to stderr: an aligned, optionally colored line when stderr is a terminal or
+// FISH_LOG_FORMAT chooses pretty/text, and one JSON line otherwise. OTLP export and breadcrumbs
+// always receive the unchanged structured entry.
 function __logWrite(
   level: i64,
   module: string,
   message: string,
   fields: string,
 ): void {
+  const ts = new Date().toISOString();
+  const id = __logRequest();
+  __traceLog(level, module, message, id, fields);
+  __errorsBreadcrumbLog(level, module.clone(), message.clone());
+  const mode = __logFormat();
+  if (mode !== 0) {
+    console.error(
+      __logPrettyLine(ts, level, module, message, id, fields, mode === 2),
+    );
+    return;
+  }
   let line =
     '{"ts":' +
-    JSON.stringify(new Date().toISOString()) +
+    JSON.stringify(ts) +
     ',"level":"' +
     __logLevels[level as usize] +
     '"';
   if (module.length > 0) line += ',"module":' + JSON.stringify(module);
   line += ',"msg":' + JSON.stringify(message);
-  const id = __logRequest();
   if (id.length > 0) line += ',"requestId":' + JSON.stringify(id);
-  __traceLog(level, module, message, id, fields);
-  __errorsBreadcrumbLog(level, module.clone(), message.clone());
   if (fields.startsWith("{")) {
     if (fields.length > 2)
       line += "," + fields.slice(1, (fields.length as i64) - 1);
