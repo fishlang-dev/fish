@@ -1,9 +1,16 @@
+import { diffHunks } from "std:diff";
 import { env } from "std:process";
 import { inspect } from "std:util";
 
 // How many snapshots this process has matched. Each test runs in a process of its own, so a test's
 // snapshots are numbered from 1, as Jest numbers them.
 const matched = new Atomic(0);
+
+// Limits on formatted failure diffs so very large values stay fast and bounded in memory and output.
+const DIFF_CONTEXT: i64 = 3;
+const MAX_DIFF_BYTES: usize = 32768;
+const MAX_DIFF_LINES: usize = 200;
+const MAX_SINGLE_LINE: usize = 4096;
 
 // A value to check, as Jest's and Bun's expect give it. Each matcher panics when the value doesn't
 // match, or with `.not` before it when it does. A generic class's methods are checked for each type
@@ -30,6 +37,7 @@ export class Expectation<T> {
   toBe(_expected: T): void {}
   toEqual(_expected: T): void {}
   toStrictEqual(_expected: T): void {}
+  toMatchObject<E>(_expected: E): void {}
   toBeGreaterThan(_expected: T): void {}
   toBeGreaterThanOrEqual(_expected: T): void {}
   toBeLessThan(_expected: T): void {}
@@ -57,6 +65,39 @@ export class Expectation<T> {
     return inspect(value);
   }
 
+  // A value formatted across lines for line-by-line diffs.
+  __shownDiff<V>(value: Ref<V>): string {
+    return inspect(value, { compact: false, depth: 6 });
+  }
+
+  // A string shown as actual lines when multi-line, or quoted via inspect when single-line.
+  __shownString(value: Ref<string>): string {
+    return value.includes("\n") ? `${value}` : inspect(value);
+  }
+
+  // Formats a projected object subset as lines for `toMatchObject` diffs.
+  __formatSubset(entries: [string, string][]): string {
+    if (entries.length === 0) return "{}";
+    let out: string[] = ["{"];
+    for (let i: usize = 0; i < entries.length; i++) {
+      const k = entries[i]![0];
+      const v = entries[i]![1];
+      const comma = i + 1 < entries.length ? "," : "";
+      const vLines = v.split("\n");
+      if (vLines.length === 1) {
+        out.push(`  ${k}: ${v}${comma}`);
+      } else {
+        out.push(`  ${k}: ${vLines[0]!}`);
+        for (let j: usize = 1; j < vLines.length; j++) {
+          const end = j + 1 === vLines.length ? comma : "";
+          out.push(`  ${vLines[j]!}${end}`);
+        }
+      }
+    }
+    out.push("}");
+    return out.join("\n");
+  }
+
   // A comparison with an expected value of the same type; `sign` leads the expected value shown,
   // and `call` is the matcher as a message shows it.
   __compared(
@@ -72,6 +113,62 @@ export class Expectation<T> {
       `${sign}${show(this, expected)}`,
       show(this, this.value),
     );
+  }
+
+  // An equality comparison (`toBe`, `toEqual`, `toStrictEqual`) that prints a unified diff on failure.
+  __comparedDiff(
+    expected: T,
+    pass: (value: Ref<T>, expected: Ref<T>) => boolean,
+    show: (x: Ref<Expectation<T>>, value: Ref<T>) => string,
+    call: string,
+  ): void {
+    if (pass(this.value, expected) !== this.negated) return;
+    const exp = show(this, expected);
+    const rec = show(this, this.value);
+    if (this.negated) {
+      this.#failed(call, exp, rec);
+      return;
+    }
+    this.#failedDiff(call, exp, rec);
+  }
+
+  // An equality comparison on strings: multi-line strings are diffed as actual lines rather than
+  // with `\n` escapes; single-line strings are shown quoted.
+  __comparedText(
+    expected: T,
+    pass: (value: Ref<T>, expected: Ref<T>) => boolean,
+    asText: (value: Ref<T>) => string,
+    call: string,
+  ): void {
+    if (pass(this.value, expected) !== this.negated) return;
+    const expRaw = asText(expected);
+    const recRaw = asText(this.value);
+    if (this.negated) {
+      this.#failed(call, inspect(expRaw), inspect(recRaw));
+      return;
+    }
+    if (expRaw.includes("\n") || recRaw.includes("\n")) {
+      this.#failedDiff(call, expRaw, recRaw);
+      return;
+    }
+    this.#failedDiff(call, inspect(expRaw), inspect(recRaw));
+  }
+
+  // A subset object comparison (`toMatchObject`) that diffs only the expected fields.
+  __matchObject<E>(
+    expected: E,
+    pass: (value: Ref<T>, expected: Ref<E>) => boolean,
+    showExpected: (x: Ref<Expectation<T>>, value: Ref<E>) => string,
+    showReceived: (x: Ref<Expectation<T>>, value: Ref<T>) => string,
+  ): void {
+    if (pass(this.value, expected) !== this.negated) return;
+    const exp = showExpected(this, expected);
+    const rec = showReceived(this, this.value);
+    if (this.negated) {
+      this.#failed("toMatchObject(expected)", exp, rec);
+      return;
+    }
+    this.#failedDiff("toMatchObject(expected)", exp, rec);
   }
 
   // A check against an expected value of another type, such as an element or a length.
@@ -141,6 +238,11 @@ export class Expectation<T> {
     );
   }
 
+  #failedDiff(call: string, expected: string, received: string): void {
+    const body = formatDiff(expected, received, true);
+    panic(`expect(received).${call}\n\n${body}`);
+  }
+
   // toMatchSnapshot's check: passes when the value, as `show` shows it, is the one stored for this
   // snapshot, or when none is stored yet. 'fishc test' gives the test a directory holding `<n>.snap`
   // for each stored value and reads back the `<n>.received` written here, so only the runner touches
@@ -164,8 +266,9 @@ export class Expectation<T> {
       panic(`snapshot ${n} couldn't be read or written: ${e.message}`);
     }
     if (expected === null || expected === received) return;
+    const diff = formatDiff(expected, received, false);
     panic(
-      `snapshot ${n} doesn't match the one stored; run 'fishc test --update' to store the new one\n${lines("-", expected)}${lines("+", received)}`.trimEnd(),
+      `snapshot ${n} doesn't match the one stored; run 'fishc test --update' to store the new one\n${diff}`,
     );
   }
 }
@@ -333,4 +436,137 @@ function lines(mark: string, text: string): string {
     .split("\n")
     .map((line) => `${mark} ${line}\n`)
     .join("");
+function truncateSingleLine(text: string): string {
+  if (text.length <= MAX_SINGLE_LINE) return text;
+  return `${text.slice(0, MAX_SINGLE_LINE as i64)}... (truncated, ${text.length} bytes total)`;
+}
+
+function countLines(text: string): i64 {
+  if (text.length === 0) return 0;
+  let n: i64 = 0;
+  let at: usize = 0;
+  while (at < text.length) {
+    const end = text.indexOf("\n", at as i64);
+    at = end < 0 ? text.length : (end as usize) + 1;
+    n++;
+  }
+  return n;
+}
+
+function firstDiffOffset(a: string, b: string): usize {
+  const limit = a.length < b.length ? a.length : b.length;
+  let i: usize = 0;
+  while (i < limit && a.charCodeAt(i) === b.charCodeAt(i)) i++;
+  return i;
+}
+
+function sliceBounded(
+  text: string,
+  start: usize,
+  maxBytes: usize,
+): { text: string; truncated: boolean } {
+  const end = start + maxBytes < text.length ? start + maxBytes : text.length;
+  const truncated = end < text.length;
+  let out = text.slice(start as i64, end as i64);
+  if (truncated)
+    out = `${out}\n... (truncated, ${text.length} bytes total)`;
+  return { text: out, truncated };
+}
+
+function boundInputs(
+  expected: string,
+  received: string,
+): { expected: string; received: string; prefixNote: string } {
+  if (expected.length <= MAX_DIFF_BYTES && received.length <= MAX_DIFF_BYTES)
+    return { expected, received, prefixNote: "" };
+  const diffAt = firstDiffOffset(expected, received);
+  let start: usize = 0;
+  let prefixNote = "";
+  if (diffAt >= MAX_DIFF_BYTES / 2) {
+    const back: usize = diffAt > 256 ? diffAt - 256 : 0;
+    const nl = expected.indexOf("\n", back as i64);
+    if (nl >= 0 && (nl as usize) < diffAt) start = (nl as usize) + 1;
+    else start = back;
+    prefixNote = `  ... (${start} bytes identical before first difference) ...`;
+  }
+  const expSlice = sliceBounded(expected, start, MAX_DIFF_BYTES);
+  const recSlice = sliceBounded(received, start, MAX_DIFF_BYTES);
+  return { expected: expSlice.text, received: recSlice.text, prefixNote };
+}
+
+function foldedLine(count: i64): string {
+  return `  ... ${count} unchanged ${count === 1 ? "line" : "lines"} ...`;
+}
+
+// Formats a plain-text diff between `expected` and `received` with unchanged stretches folded
+// and output size capped. When `withHeader` is true, prefixes `- Expected` / `+ Received`
+// (or single-line `- Expected: ...` / `+ Received: ...` when neither value spans multiple lines).
+function formatDiff(
+  expected: string,
+  received: string,
+  withHeader: boolean,
+): string {
+  const multi = expected.includes("\n") || received.includes("\n");
+  if (!multi) {
+    const exp = truncateSingleLine(expected);
+    const rec = truncateSingleLine(received);
+    if (withHeader) return `- Expected: ${exp}\n+ Received: ${rec}`;
+    return `- ${exp}\n+ ${rec}`;
+  }
+  const bounded = boundInputs(expected, received);
+  const hunks = diffHunks(bounded.expected, bounded.received, DIFF_CONTEXT);
+  if (hunks.length === 0) {
+    const exp = truncateSingleLine(expected);
+    const rec = truncateSingleLine(received);
+    if (withHeader) return `- Expected: ${exp}\n+ Received: ${rec}`;
+    return `- ${exp}\n+ ${rec}`;
+  }
+  const totalOld = countLines(bounded.expected);
+  let out: string[] = [];
+  if (withHeader) {
+    out.push("- Expected");
+    out.push("+ Received");
+    out.push("");
+  }
+  if (bounded.prefixNote !== "") out.push(bounded.prefixNote);
+  let prevOldEnd: i64 = 0;
+  let emitted: usize = 0;
+  let omitted: usize = 0;
+  for (const h of hunks) {
+    const skipped =
+      h.oldCount === 0 ? h.oldStart - prevOldEnd : h.oldStart - 1 - prevOldEnd;
+    if (skipped > 0) {
+      if (emitted < MAX_DIFF_LINES) {
+        out.push(foldedLine(skipped));
+        emitted++;
+      } else {
+        omitted++;
+      }
+    }
+    for (const l of h.lines) {
+      if (emitted < MAX_DIFF_LINES) {
+        const prefix =
+          l.kind === "remove" ? "- " : l.kind === "add" ? "+ " : "  ";
+        out.push(`${prefix}${l.line}`);
+        emitted++;
+      } else {
+        omitted++;
+      }
+    }
+    prevOldEnd =
+      h.oldCount === 0 ? h.oldStart : h.oldStart + h.oldCount - 1;
+  }
+  const trailing = totalOld - prevOldEnd;
+  if (trailing > 0) {
+    if (emitted < MAX_DIFF_LINES) {
+      out.push(foldedLine(trailing));
+    } else {
+      omitted++;
+    }
+  }
+  if (omitted > 0)
+    out.push(
+      `  ... (${omitted} more diff ${omitted === 1 ? "line" : "lines"} omitted)`,
+    );
+  return out.join("\n");
 }

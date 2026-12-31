@@ -118,7 +118,59 @@ import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { definedClasses, readStylesheet } from "./css.fsh";
-import { expectationCall } from "./matchers.fsh";
+import { expectationCall, type MatchField } from "./matchers.fsh";
+
+// Extracts recursive field structure from an object literal for `toMatchObject`.
+function objectLiteralMatchFields(e: Ref<Expr>): MatchField[] | undefined {
+  if (e.kind !== "object") return undefined;
+  let out: MatchField[] = [];
+  for (const p of e.props) {
+    if (p.kind !== "property") return undefined;
+    const key = keyText(p.key);
+    if (key === "") return undefined;
+    if (p.value.kind === "object") {
+      const sub = objectLiteralMatchFields(p.value);
+      if (sub === undefined) return undefined;
+      out.push({ name: key, nested: sub });
+    } else {
+      out.push({ name: key, nested: [] });
+    }
+  }
+  return out;
+}
+
+// Extracts recursive field structure from an object or class type for `toMatchObject`.
+function typeMatchFields(
+  typing: Ref<Typing>,
+  t: Type,
+  depth: usize,
+): MatchField[] | undefined {
+  if (depth > 8) return undefined;
+  const r = recOf(typing, t);
+  if (r === undefined) return undefined;
+  if (r.kind === "object" && r.tuple !== true) {
+    let out: MatchField[] = [];
+    for (const f of r.fields) {
+      const sub = typeMatchFields(typing, f.type, depth + 1);
+      let nested: MatchField[] = [];
+      if (sub !== undefined) nested = sub;
+      out.push({ name: f.name, nested });
+    }
+    return out;
+  }
+  if (r.kind === "class" && r.fields.length > 0) {
+    let out: MatchField[] = [];
+    for (const f of r.fields) {
+      if (f.access !== undefined && f.access !== "public") continue;
+      const sub = typeMatchFields(typing, f.type, depth + 1);
+      let nested: MatchField[] = [];
+      if (sub !== undefined) nested = sub;
+      out.push({ name: f.name, nested });
+    }
+    return out;
+  }
+  return undefined;
+}
 
 // Whether a type still holds an unsubstituted type parameter anywhere inside it, including
 // inside references and function signatures.
@@ -1242,8 +1294,42 @@ export class Calls<C extends Context> {
       callee.kind === "member" &&
       stdModuleAt(this.ctx.tables().files, target.start) === "std:test"
     ) {
+      const objType = this.ctx.held().types.getById(callee.object.id);
+      let isStringValue = false;
+      if (objType !== undefined) {
+        const r = recOf(this.typing(), objType);
+        if (
+          r?.kind === "class" &&
+          r.generic !== undefined &&
+          r.generic.args.length > 0
+        ) {
+          const valType = r.generic.args[0]!;
+          isStringValue =
+            valType === "string" || stringLike(this.typing(), valType);
+        }
+      }
+      let matchFields: MatchField[] | undefined = undefined;
+      if (callee.name === "toMatchObject" && e.args.length === 1) {
+        const expectedArg: Ref<Expr> = e.args[0]!;
+        if (expectedArg.kind === "object") {
+          matchFields = objectLiteralMatchFields(expectedArg);
+        } else if (expectedArg.kind === "ident") {
+          const local = this.ctx.peek(`${expectedArg.name}`);
+          if (local !== undefined) {
+            const localType = this.ctx.view().arenas.localOf(local).type;
+            matchFields = typeMatchFields(this.typing(), localType, 0);
+          }
+        }
+      }
       const tb = this.ctx.tables();
-      const call = expectationCall(tb.ids, e, callee.object, callee.name);
+      const call = expectationCall(
+        tb.ids,
+        e,
+        callee.object,
+        callee.name,
+        isStringValue,
+        matchFields,
+      );
       if (call !== undefined) {
         const made = tb.rewrites.replace(e, call);
         return this.receivers().callMade(made);

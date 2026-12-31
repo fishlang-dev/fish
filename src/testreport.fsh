@@ -1,5 +1,6 @@
 // `fishc test --reporter`: a run's results as JUnit XML, JSON, or GitHub Actions annotations, for CI.
-import { appendFileSync } from "std:fs";
+import { appendFileSync, readFileSync } from "std:fs";
+import { isAbsolute, join } from "std:path";
 
 export type ReportFormat = "junit" | "json" | "github";
 
@@ -137,6 +138,163 @@ export type FailureLocation = {
   message: string;
 };
 
+type SourceSite = {
+  file: string;
+  line: usize;
+  col?: usize;
+};
+
+function parseSite(place: string): SourceSite | undefined {
+  const withCol = /^(.+):([0-9]+):([0-9]+)$/.exec(place);
+  if (withCol !== null) {
+    const file = withCol[1]!;
+    const l = parseInt(withCol[2]!, 10);
+    const c = parseInt(withCol[3]!, 10);
+    if (l !== undefined && l > 0) {
+      let site: SourceSite = { file, line: l as usize };
+      if (c !== undefined && c > 0) site.col = c as usize;
+      return site;
+    }
+  }
+  const withLine = /^(.+):([0-9]+)$/.exec(place);
+  if (withLine !== null) {
+    const file = withLine[1]!;
+    const l = parseInt(withLine[2]!, 10);
+    if (l !== undefined && l > 0) return { file, line: l as usize };
+  }
+  return undefined;
+}
+
+// Finds the first non-std frame in a `stack backtrace:` section, so panics raised inside `std:test`
+// resolve back to the failing line in the user's test file.
+function findBacktraceSite(lines: Ref<string[]>): SourceSite | undefined {
+  let btAt: i64 = -1;
+  for (let i: usize = 0; i < lines.length; i++) {
+    if (lines[i]!.trim() === "stack backtrace:") {
+      btAt = i as i64;
+      break;
+    }
+  }
+  if (btAt < 0) return undefined;
+  for (let i = (btAt + 1) as usize; i < lines.length; i++) {
+    const line = lines[i]!;
+    const idx = line.lastIndexOf(" at ");
+    if (idx < 0) continue;
+    const place = line.slice(idx + 4).trim();
+    const site = parseSite(place);
+    if (site === undefined) continue;
+    if (site.file.startsWith("std:") || site.file.startsWith("<")) continue;
+    return site;
+  }
+  return undefined;
+}
+
+const MAX_QUOTED_LINE: usize = 300;
+
+// Reads `filePath` and formats its 1-based `line` (and optional 1-based `col` caret) as a source
+// snippet; returns undefined if the file cannot be read or `line` is out of bounds.
+export function quoteFailureLine(
+  filePath: string,
+  line: usize,
+  col: usize | undefined,
+): string | undefined {
+  if (line === 0) return undefined;
+  let content = "";
+  try {
+    content = new TextDecoder().decode(readFileSync(filePath));
+  } catch {
+    return undefined;
+  }
+  const lines = content.split("\n");
+  if (line > lines.length) return undefined;
+  let src = lines[line - 1]!;
+  if (src.endsWith("\r")) src = src.slice(0, -1);
+  if (src.length > MAX_QUOTED_LINE)
+    src = `${src.slice(0, MAX_QUOTED_LINE as i64)}...`;
+  const num = String(line);
+  const pad = " ".repeat(num.length);
+  let out = `  ${num} | ${src}`;
+  if (col !== undefined && col! > 0) {
+    const offset = col! - 1 <= src.length ? col! - 1 : src.length;
+    out += `\n  ${pad} | ${" ".repeat(offset)}^`;
+  }
+  return out;
+}
+
+// Rewrites panics originating in `std:` (such as `std:test` matchers) to point at the failing
+// test's own `file:line[:col]` from the backtrace and quotes that source line underneath.
+// Emits plain text with no ANSI color escapes so JSON, JUnit and GitHub reports stay clean.
+export function enrichFailureOutput(output: string, cwd: string): string {
+  if (output === "" || !output.includes("panicked at ")) return output;
+  const lines = output.split("\n");
+  let panicAt: i64 = -1;
+  for (let i: usize = 0; i < lines.length; i++) {
+    if (lines[i]!.startsWith("panicked at ")) {
+      panicAt = i as i64;
+      break;
+    }
+  }
+  if (panicAt < 0) return output;
+  let place = lines[panicAt as usize]!.slice("panicked at ".length as i64);
+  if (place.endsWith(":")) place = place.slice(0, -1);
+  const direct = parseSite(place);
+  if (direct === undefined || !direct.file.startsWith("std:")) return output;
+  const userSite = findBacktraceSite(lines);
+  if (userSite === undefined) return output;
+  const where =
+    userSite.col === undefined
+      ? `${userSite.file}:${userSite.line}`
+      : `${userSite.file}:${userSite.line}:${userSite.col!}`;
+  const fullPath = isAbsolute(userSite.file)
+    ? userSite.file
+    : join(cwd, userSite.file);
+  const quoted = quoteFailureLine(fullPath, userSite.line, userSite.col);
+  let out: string[] = [];
+  for (let i: usize = 0; i < lines.length; i++) {
+    if (i === (panicAt as usize)) {
+      out.push(`panicked at ${where}:`);
+      if (quoted !== undefined) out.push(quoted!);
+    } else {
+      out.push(lines[i]!);
+    }
+  }
+  return out.join("\n");
+}
+
+// Whether terminal output should include ANSI color escapes (honoring FORCE_COLOR and NO_COLOR).
+export function shouldColorOutput(): boolean {
+  const force = process.env.FORCE_COLOR;
+  if (force !== undefined && force !== "") return force !== "0";
+  if ((process.env.NO_COLOR ?? "") !== "") return false;
+  return process.stdout.isTTY === true;
+}
+
+// Applies ANSI colors to diff lines, folded stretches, locations and source quotes for terminal
+// output; returns `output` unchanged when `color` is false.
+export function colorizeFailureOutput(output: string, color: boolean): string {
+  if (!color || output === "") return output;
+  const lines = output.split("\n");
+  let out: string[] = [];
+  for (const line of lines) {
+    if (line.startsWith("- ")) {
+      out.push(`\x1b[31m${line}\x1b[0m`);
+    } else if (line.startsWith("+ ")) {
+      out.push(`\x1b[32m${line}\x1b[0m`);
+    } else if (line.startsWith("  ... ") && line.endsWith(" ...")) {
+      out.push(`\x1b[2m${line}\x1b[0m`);
+    } else if (line.startsWith("panicked at ")) {
+      out.push(`\x1b[1m${line}\x1b[0m`);
+    } else if (/^  +\| +\^$/.test(line) || /^  +\|\s*\^$/.test(line)) {
+      out.push(`\x1b[1;31m${line}\x1b[0m`);
+    } else {
+      const m = /^(  [0-9]+ \| )(.*)$/.exec(line);
+      if (m !== null) out.push(`\x1b[2m${m[1]!}\x1b[0m${m[2]!}`);
+      else out.push(line);
+    }
+  }
+  return out.join("\n");
+}
+
 // Extracts the inner assertion or panic file, line, column and message from a failing test's
 // output, falling back to the test's own file and line when no `panicked at <file>:<line>[:<col>]:`
 // site is present.
@@ -163,19 +321,23 @@ export function parseFailureLocation(
     let file = fallbackFile;
     let line = fallbackLine;
     let col: usize | undefined = undefined;
-    const withCol = /^(.+):([0-9]+):([0-9]+)$/.exec(place);
-    if (withCol !== null) {
-      file = withCol[1]!;
-      const l = parseInt(withCol[2]!, 10);
-      const c = parseInt(withCol[3]!, 10);
-      if (l !== undefined && l > 0) line = l as usize;
-      if (c !== undefined && c > 0) col = c as usize;
-    } else {
-      const withLine = /^(.+):([0-9]+)$/.exec(place);
-      if (withLine !== null) {
-        file = withLine[1]!;
-        const l = parseInt(withLine[2]!, 10);
-        if (l !== undefined && l > 0) line = l as usize;
+    const direct = parseSite(place);
+    if (direct !== undefined) {
+      if (direct.file.startsWith("std:")) {
+        const userSite = findBacktraceSite(lines);
+        if (userSite !== undefined) {
+          file = userSite.file;
+          line = userSite.line;
+          col = userSite.col;
+        } else {
+          file = direct.file;
+          line = direct.line;
+          col = direct.col;
+        }
+      } else {
+        file = direct.file;
+        line = direct.line;
+        col = direct.col;
       }
     }
     let reasonLines: string[] = [];
