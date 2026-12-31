@@ -928,6 +928,8 @@ export type Tables = {
   equalities: TypeMap<ClassType, InstanceId>;
   // Each class's own disposer, its `[Symbol.dispose]` method, which a drop of an instance runs.
   disposers: TypeMap<ClassType, InstanceId>;
+  // Each class's computed `@json.default` static methods, by field name.
+  jsonDefaults: TypeMap<ClassType, Map<string, InstanceId>>;
   // Those of `disposers` something in the program asks for, any of which dropping a boxed promise
   // may run.
   disposing: InstanceId[];
@@ -1281,6 +1283,7 @@ export function newTables({
     tagCalls: new NodeSet<Expr>(),
     equalities: new TypeMap<ClassType, InstanceId>(),
     disposers: new TypeMap<ClassType, InstanceId>(),
+    jsonDefaults: new TypeMap<ClassType, Map<string, InstanceId>>(),
     disposing: [],
     quotes: new NodeMap<Expr, Categories>(),
     tupleLiterals: new NodeSet<Expr>(),

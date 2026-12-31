@@ -5565,12 +5565,14 @@ class Checker
               this.perInstanceSeen = false;
               const definition = this.definition(f);
               this.disposerMade(next, f, definition);
+              this.jsonDefaultMade(next, f, definition);
               if (this.placeholderMember(definition)) {
                 this.definingGeneric = false;
                 this.tables.typing.openWithin = this.definingGeneric;
                 continue;
               }
               this.checkBody(definition);
+              this.checkJsonDefault(next, f, definition);
               this.definingGeneric = false;
               this.tables.typing.openWithin = this.definingGeneric;
               if (this.perInstanceSeen) this.perInstanceOnly(f, reported);
@@ -5737,6 +5739,77 @@ class Checker
       return;
     const type = info.type;
     this.tables.disposers.set(type, made);
+  }
+
+  // Records a class's computed `@json.default` static method once it is an instance to compile.
+  private jsonDefaultMade(
+    this: Mut<this>,
+    c: ClassId,
+    f: BodyId,
+    made: InstanceId,
+  ): void {
+    const info = this.tables.arenas.classOf(c);
+    const json = this.tables.typing.rec(info.type).json;
+    if (json === undefined) return;
+    const body = this.tables.arenas.bodyOf(f);
+    if (
+      body.abstract === true ||
+      body.template === true ||
+      !this.tables.arenas.instanceOf(made).concrete
+    )
+      return;
+    for (const a of json) {
+      if (a.computed === undefined) continue;
+      if (info.statics.get(a.computed!) !== f) continue;
+      let map =
+        this.tables.jsonDefaults.get(info.type) ??
+        new Map<string, InstanceId>();
+      map.set(a.field, made);
+      this.tables.jsonDefaults.set(info.type, map);
+      return;
+    }
+  }
+
+  // Verifies a computed `@json.default` static method doesn't throw and its inferred return type
+  // fits the field when the field had no explicit type annotation.
+  /** @throws {CompileError} */
+  private checkJsonDefault(
+    this: Mut<this>,
+    c: ClassId,
+    f: BodyId,
+    made: InstanceId,
+  ): void {
+    const info = this.tables.arenas.classOf(c);
+    const json = this.tables.typing.rec(info.type).json;
+    if (json === undefined) return;
+    const body = this.tables.arenas.bodyOf(f);
+    for (const a of json) {
+      if (a.computed === undefined) continue;
+      if (info.statics.get(a.computed!) !== f) continue;
+      const inst = this.tables.arenas.instanceOf(made);
+      if (inst.throws !== undefined)
+        throw new CompileError(
+          "E1104",
+          `'@json.default' expression on '${a.field}' cannot throw`,
+          body.start,
+          body.end,
+        );
+      if (body.returnType === undefined) {
+        const fields = this.tables.typing.rec(info.type).fields;
+        const field = fields.find((x) => x.name === a.field);
+        if (
+          field !== undefined &&
+          !this.tables.typing.fits(inst.returns, field.type)
+        )
+          throw new CompileError(
+            "E0101",
+            `'@json.default' expression gives '${this.tables.typing.show(inst.returns)}', which doesn't fit the field '${a.field}: ${this.tables.typing.show(field.type)}'`,
+            body.start,
+            body.end,
+          );
+      }
+      return;
+    }
   }
 
   // Whether a type is, or is made from, a closure whose body a later pass over the body it is

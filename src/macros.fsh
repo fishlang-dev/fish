@@ -1574,7 +1574,9 @@ function jsonField(
       at.end,
     );
   const count = at.kind === "call" ? at.args.length : 0;
+  let markKind = attribute;
   let argument = "";
+  let extraMember: ClassMember | undefined = undefined;
   if (attribute === "skip") {
     if (at.kind === "call")
       throw new CompileError(
@@ -1603,10 +1605,79 @@ function jsonField(
       );
     argument = key.value;
   } else {
-    argument = constantJson(at.args[0]!);
+    const expr: Ref<Expr> = at.args[0]!;
+    const constant = tryConstantJson(expr);
+    if (constant !== undefined) {
+      argument = constant;
+    } else {
+      markKind = "computed";
+      const methodName = `__fsh_json_default_${field}`;
+      argument = methodName;
+      let returnType: TypeNode | undefined = undefined;
+      if (m.kind === "field" && m.type !== undefined) {
+        const freshType = renumberTypeNode(cloneTypeNode(m.type), () =>
+          nextId(compilation.ids),
+        );
+        if (m.optional) {
+          const nullNode: TypeNode = {
+            id: nextId(compilation.ids),
+            kind: "ref",
+            name: "null",
+            args: [],
+            start: m.start,
+            end: m.end,
+          };
+          returnType = {
+            id: nextId(compilation.ids),
+            kind: "union",
+            types: [freshType, nullNode],
+            start: m.start,
+            end: m.end,
+          };
+        } else {
+          returnType = freshType;
+        }
+      }
+      const body: Stmt[] = renumberStmts(
+        [
+          {
+            id: nextId(compilation.ids),
+            kind: "return",
+            value: cloneExpr(expr),
+            start: expr.start,
+            end: expr.end,
+          },
+        ],
+        () => nextId(compilation.ids),
+      );
+      extraMember = {
+        id: nextId(compilation.ids),
+        kind: "method",
+        name: methodName,
+        modifiers: ["private", "static"],
+        decorators: [],
+        optional: false,
+        generator: false,
+        typeParams: [],
+        params: [],
+        returnType,
+        body,
+        start: expr.start,
+        end: expr.end,
+      };
+    }
   }
-  const taken = `json ${attribute} ${field} `;
-  if (d.derives !== undefined && d.derives.some((x) => x.startsWith(taken)))
+  const taken = `json ${markKind} ${field} `;
+  const dup =
+    attribute === "default"
+      ? d.derives !== undefined &&
+        d.derives.some(
+          (x) =>
+            x.startsWith(`json default ${field} `) ||
+            x.startsWith(`json computed ${field} `),
+        )
+      : d.derives !== undefined && d.derives.some((x) => x.startsWith(taken));
+  if (dup)
     throw new CompileError(
       "E1104",
       `'${field}' already has '@json.${attribute}'`,
@@ -1620,6 +1691,7 @@ function jsonField(
         ? withDecorators(d.members[i]!, withoutLast(d.members[i]!.decorators))
         : cloneClassMember(d.members[i]!),
     );
+  if (extraMember !== undefined) members.push(extraMember);
   const decl: Stmt = {
     ...d,
     id: nextId(compilation.ids),
@@ -1635,11 +1707,8 @@ function jsonField(
 }
 
 // A constant `@json.default` value as JSON text: a number, string, boolean or null, or an array
-// of them.
-// ponytail: constants only, so the reader can read the default as it reads JSON; take any
-// expression when a missing field needs a computed value.
-/** @throws {CompileError} */
-function constantJson(e: Ref<Expr>): string {
+// of them; undefined when the argument is a computed expression evaluated on each missing field.
+function tryConstantJson(e: Ref<Expr>): string | undefined {
   if (e.kind === "int") return `${e.value}`;
   if (e.kind === "float") return JSON.stringify(e.value);
   if (e.kind === "string") return JSON.stringify(e.value);
@@ -1649,28 +1718,21 @@ function constantJson(e: Ref<Expr>): string {
     e.kind === "unary" &&
     e.op === "-" &&
     (e.operand.kind === "int" || e.operand.kind === "float")
-  )
-    return `-${constantJson(e.operand)}`;
+  ) {
+    const inner = tryConstantJson(e.operand);
+    return inner !== undefined ? `-${inner}` : undefined;
+  }
   if (e.kind === "array") {
     let parts: string[] = [];
     for (const x of e.elements) {
-      if (x === undefined || x.kind === "spread")
-        throw new CompileError(
-          "E1104",
-          "'@json.default' takes a constant: a number, string, boolean or null, or an array of them",
-          e.start,
-          e.end,
-        );
-      parts.push(constantJson(x));
+      if (x === undefined || x.kind === "spread") return undefined;
+      const part = tryConstantJson(x);
+      if (part === undefined) return undefined;
+      parts.push(part);
     }
     return `[${parts.join(",")}]`;
   }
-  throw new CompileError(
-    "E1104",
-    "'@json.default' takes a constant: a number, string, boolean or null, or an array of them",
-    e.start,
-    e.end,
-  );
+  return undefined;
 }
 
 // Whether a decorator is `@derive(...)` naming Json.

@@ -628,6 +628,8 @@ export function runUnnamed(
     ...tables.disposers.values(),
     ...tables.equalities.values(),
   ];
+  for (const map of tables.jsonDefaults.values())
+    for (const id of map.values()) stack.push(id);
   for (const at of reached(tables.arenas, [startUp])) {
     const b = bodyOf(tables.arenas, tables.arenas.instanceOf(at));
     if (at !== startUp && (b.async === true || b.closure !== undefined))

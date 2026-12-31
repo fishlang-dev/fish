@@ -1763,6 +1763,26 @@ export class Rendering<H extends CodegenHost> {
     this.host.emit(`store ${llvm} ${v}, ptr ${slot}`);
   }
 
+  // A missing field's computed `@json.default`, calling its synthesized static method fresh each
+  // time the field is absent.
+  readComputedFallback(
+    this: Mut<this>,
+    f: Ref<JsonField>,
+    slot: string,
+  ) {
+    const fn = f.defaultFn!;
+    const retType = this.host.inst(fn).returns;
+    const retLow = this.host.tables.typing.lower(retType);
+    const retLlvm = this.host.llvm(retLow);
+    const fnSym = this.host.valueSymbol(fn);
+    const raw = this.host.temp();
+    this.host.emit(`${raw} = call ${retLlvm} ${fnSym}()`);
+    const targetLow = this.host.tables.typing.lower(f.type);
+    const targetLlvm = this.host.llvm(targetLow);
+    const val = this.host.convert(raw, retLow, targetLow);
+    this.host.emit(`store ${targetLlvm} ${val}, ptr ${slot}`);
+  }
+
   // A literal type's value, read as its base and checked; the error points at where it starts.
   readLiteral(this: Mut<this>, r: string, t: LiteralType): string {
     const [mark, start] = [this.host.alloca("[3 x i64]"), this.host.temp()];
@@ -2289,10 +2309,16 @@ export class Rendering<H extends CodegenHost> {
       const empty =
         this.host.tables.typing.isOption(lower6) ||
         (f.omit === true && lower6 === "null");
-      if (f.skip !== true && (f.fallback !== undefined || f.omit !== true))
+      const hasDefault = f.fallback !== undefined || f.defaultFn !== undefined;
+      if (f.skip !== true && (hasDefault || f.omit !== true))
         this.host.emit(`call void @fsh_rt_json_empty(ptr ${r}, i32 1)`);
-      if (f.fallback !== undefined) this.readFallback(r, f, f.slot, undo);
-      else if (empty) {
+      if (f.fallback !== undefined) {
+        this.readFallback(r, f, f.slot, undo);
+        this.host.emit(`store i1 true, ptr ${f.seen}`);
+      } else if (f.defaultFn !== undefined) {
+        this.readComputedFallback(f, f.slot);
+        this.host.emit(`store i1 true, ptr ${f.seen}`);
+      } else if (empty) {
         const lower7 = this.host.tables.typing.lower(f.type);
         const llvm3 = this.host.llvm(lower7);
         const lower8 = this.host.tables.typing.lower(f.type);
@@ -2389,8 +2415,10 @@ export class Rendering<H extends CodegenHost> {
         const optional =
           this.host.tables.typing.isOption(lower) ||
           (f.omit === true && lower === "null");
-        const needed = f.fallback === undefined && !optional;
-        const absent = !needed && (f.fallback !== undefined || f.omit !== true);
+        const hasDefault =
+          f.fallback !== undefined || f.defaultFn !== undefined;
+        const needed = !hasDefault && !optional;
+        const absent = !needed && (hasDefault || f.omit !== true);
         const literals = this.jsonLiterals(f.type);
         body +=
           jsonCount(

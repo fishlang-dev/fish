@@ -16,6 +16,7 @@ import { expandMacros } from "./macros.fsh";
 import { sqlSchemaOf, stylesheetOf } from "./manifest.fsh";
 import { load } from "./modules.fsh";
 import { nodeIdOf, respanExpr, Rewrites, walk } from "./nodes.fsh";
+import { nextId } from "./ids.fsh";
 import {
   parseExpression,
   type ClassMember,
@@ -143,8 +144,20 @@ function withJsonDecorators(
   members: Ref<ClassMember[]>,
   derives: Ref<string[]>,
 ): ClassMember[] {
+  let computedMethods = new Set<string>();
+  for (const mark of derives) {
+    const parts = mark.split(" ");
+    if (parts[0] === "json" && parts[1] === "computed" && parts.length >= 4)
+      computedMethods.add(parts.slice(3).join(" "));
+  }
   let out: ClassMember[] = [];
   for (const m of members) {
+    if (
+      m.kind === "method" &&
+      typeof m.name === "string" &&
+      computedMethods.has(m.name)
+    )
+      continue;
     if (m.kind !== "field") {
       out.push(cloneClassMember(m));
       continue;
@@ -154,6 +167,47 @@ function withJsonDecorators(
       const parts = mark.split(" ");
       if (parts[0] !== "json" || parts[2] !== m.name) continue;
       const argument = parts.slice(3).join(" ");
+      if (parts[1] === "computed") {
+        const helper = members.find(
+          (x) => x.kind === "method" && x.name === argument,
+        );
+        if (
+          helper !== undefined &&
+          helper.kind === "method" &&
+          helper.body !== undefined &&
+          helper.body.length === 1
+        ) {
+          const first: Ref<Stmt> = helper.body[0]!;
+          if (first.kind === "return" && first.value !== undefined) {
+            const callee: Expr = {
+              id: nextId(compilation.ids),
+              kind: "member",
+              object: {
+                id: nextId(compilation.ids),
+                kind: "ident",
+                name: "json",
+                start: m.start,
+                end: m.end,
+              },
+              name: "default",
+              optional: false,
+              start: m.start,
+              end: m.end,
+            };
+            decorators.push({
+              id: nextId(compilation.ids),
+              kind: "call",
+              callee,
+              typeArgs: [],
+              args: [cloneExpr(first.value!)],
+              optional: false,
+              start: m.start,
+              end: m.end,
+            });
+          }
+        }
+        continue;
+      }
       const text =
         parts[1] === "skip"
           ? "json.skip"

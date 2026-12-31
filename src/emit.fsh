@@ -1162,8 +1162,9 @@ export const symbolIn = (
 };
 
 // A field as JSON reads and writes it: where it sits, and whether an empty one is left out.
-// `skip`: read as `fallback`, or empty, whatever the JSON holds. `fallback`: the JSON text a
-// missing field reads as. `prop`: a class's field by its own name, where `name` is its key.
+// `skip`: read as `fallback` or `defaultFn`, or empty, whatever the JSON holds. `fallback`: the
+// JSON text a missing constant default reads as. `defaultFn`: the static method a missing computed
+// default calls. `prop`: a class's field by its own name, where `name` is its key.
 export type JsonField = {
   name: string;
   prop?: string;
@@ -1172,6 +1173,7 @@ export type JsonField = {
   omit?: boolean;
   skip?: boolean;
   fallback?: string;
+  defaultFn?: InstanceId;
 };
 
 // A class's fields as JSON has them, a base's first, each with where it sits in the instance. Each
@@ -1184,14 +1186,17 @@ export function jsonFieldsOf(
   c: ClassType,
   read: boolean,
   codec: boolean,
+  defaults: Ref<TypeMap<ClassType, Map<string, InstanceId>>> | undefined = undefined,
 ): JsonField[] {
   const base = typing.rec(c).base;
   let out: JsonField[] = [];
   if (base !== undefined)
-    for (const f of jsonFieldsOf(typing, base, read, codec))
+    for (const f of jsonFieldsOf(typing, base, read, codec, defaults))
       out.push({ ...f, path: [0, ...f.path] });
   const offset: usize = base !== undefined ? 1 : 0;
   const fields = typing.fieldsAsWritten(c);
+  const classDefaults =
+    read && codec && defaults !== undefined ? defaults.get(c) : undefined;
   for (let i: usize = 0; i < fields.length; i++) {
     const f: Ref<Field> = fields[i]!;
     if (f.name.startsWith("#")) continue;
@@ -1208,6 +1213,10 @@ export function jsonFieldsOf(
       if (a.key !== undefined) field.name = a.key;
       if (a.skip === true) field.skip = true;
       if (a.fallback !== undefined) field.fallback = a.fallback;
+      if (a.computed !== undefined && classDefaults !== undefined) {
+        const fn = classDefaults.get(f.name);
+        if (fn !== undefined) field.defaultFn = fn;
+      }
     }
     out.push(field);
   }
