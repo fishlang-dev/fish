@@ -21,8 +21,10 @@ import {
 import {
   parse,
   type ClassMember,
+  type Declarator,
   type Expr,
   type Param,
+  type Pattern,
   type Stmt,
   type TypeNode,
 } from "./parser.fsh";
@@ -31,6 +33,8 @@ import {
   cloneClassMember,
   cloneExpr,
   cloneParam,
+  cloneStmt,
+  cloneStmts,
   cloneTypeNode,
   rebuiltStmts,
 } from "./rebuild.fsh";
@@ -87,12 +91,11 @@ type ClientRoute = {
   gives: "json" | "void" | "response";
 };
 // A service: a top-level function taking nothing that declares a router and returns it. `router`
-// is the one it returns, `calls` and `routers` those of its body, `end` where its return is, and
-// `written` the name its file declares it by, which the topology file names it by.
+// is the one it returns, `body` its statements, `end` where its return is, and `written` the name
+// its file declares it by, which the topology file names it by.
 type Service = {
   router: Declared;
-  calls: Expr[];
-  routers: Declared[];
+  body: Stmt[];
   end: usize;
   written: string;
 };
@@ -113,23 +116,6 @@ function clientTarget(e: Ref<Expr>): string | undefined {
   if (t.kind !== "query" || t.target.kind !== "ref" || t.target.args.length > 0)
     return undefined;
   return t.target.name;
-}
-
-// The variable a method call is made on, as `app` in `app.get(...)`.
-function receiverOf(e: Ref<Expr>): string | undefined {
-  if (
-    e.kind !== "call" ||
-    e.callee.kind !== "member" ||
-    e.callee.object.kind !== "ident"
-  )
-    return undefined;
-  return e.callee.object.name;
-}
-
-function stringArg(e: Ref<Expr>, i: usize): string | undefined {
-  if (e.kind !== "call" || i >= e.args.length) return undefined;
-  const a: Ref<Expr> = e.args[i]!;
-  return a.kind === "string" ? a.value : undefined;
 }
 
 // Whether a type a handler gives is a response it makes itself: a Response, or a class with an
@@ -184,6 +170,8 @@ class RouterClients {
   // The program's top-level functions, by name, and its classes making their own response.
   handlers = new Map<string, Handler>();
   responding = new Set<string>();
+  helpers = new Map<string, Helper>();
+  topArrays = new Map<string, ConstVal>();
   // What std's ClientError is named in this program.
   error: string = "ClientError";
   // The client calls lowered, by id, and the errors found.
@@ -208,6 +196,9 @@ class RouterClients {
 
   // The program's top-level declarations a client reads.
   declarations(this: Mut<this>, program: Ref<Stmt[]>): void {
+    const decls = collectProgramDecls(program);
+    this.helpers = decls.helpers;
+    this.topArrays = decls.arrays;
     for (const top of program) {
       const s: Ref<Stmt> = top.kind === "export" ? top.body : top;
       if (
@@ -271,12 +262,7 @@ class RouterClients {
     walk({ of: "stmts", node: body }, (m) => {
       if (m.of !== "expr") return;
       const e: Ref<Expr> = m.node;
-      const on = receiverOf(e);
-      if (
-        (on !== undefined && routers.some((r) => r.name === on)) ||
-        clientTarget(e) !== undefined
-      )
-        calls.push(cloneExpr(e));
+      if (clientTarget(e) !== undefined) calls.push(cloneExpr(e));
     });
     let classes: Stmt[] = [];
     for (const call of calls) {
@@ -306,7 +292,7 @@ class RouterClients {
         continue;
       }
       let routes: ClientRoute[] = [];
-      this.routesOf(router!, call.start, calls, routers, routes);
+      this.routesOf(router!, call.start, body, routes);
       try {
         const made = this.clientClass(call, routes);
         if (made !== undefined) classes.push(made);
@@ -340,7 +326,7 @@ class RouterClients {
       return undefined;
     }
     let routes: ClientRoute[] = [];
-    this.routesOf(s.router, s.end, s.calls, s.routers, routes);
+    this.routesOf(s.router, s.end, s.body, routes);
     try {
       const url = this.placeOf(s.written, call);
       return this.clientClass(call, routes, { fn: target, url });
@@ -365,14 +351,20 @@ class RouterClients {
     this: Mut<this>,
     router: Ref<Declared>,
     before: usize,
-    calls: Ref<Expr[]>,
-    routers: Ref<Declared[]>,
+    body: Ref<Stmt[]>,
     out: Mut<ClientRoute[]>,
   ): void {
+    let walker = new RouteWalker(this.helpers, this.topArrays);
+    walker.run(body, before);
     let table: Added[] = [];
-    tableOf(router, before, calls, routers, 0, table);
+    for (const r of walker.routers) {
+      if (r.owned && r.name === router.name && r.start === router.start) {
+        for (const a of r.routes) table.push(cloneAdded(a));
+      }
+    }
     for (const a of table) {
-      const call: Ref<Expr> = calls[a.call]!;
+      if (a.unknown) continue;
+      const call: Ref<Expr> = a.call;
       if (
         call.kind !== "call" ||
         (a.method !== "all" && !VERBS.includes(a.method))
@@ -625,21 +617,13 @@ function serviceIn(body: Ref<Stmt[]>, written: string): Service | undefined {
   const routers = routersOf(body);
   const router = declaredBefore(routers, returned.name, last.start);
   if (router === undefined) return undefined;
-  let calls: Expr[] = [];
-  walk({ of: "stmts", node: body }, (m) => {
-    if (m.of !== "expr") return;
-    const on = receiverOf(m.node);
-    if (on !== undefined && routers.some((r) => r.name === on))
-      calls.push(cloneExpr(m.node));
-  });
-  return { router: router!, calls, routers, end: last.start, written };
+  return { router: router!, body: cloneStmts(body), end: last.start, written };
 }
 
 function copiedService(s: Ref<Service>): Service {
   return {
     router: { ...s.router },
-    calls: s.calls.map((c) => cloneExpr(c)),
-    routers: s.routers.map((r) => ({ ...r })),
+    body: cloneStmts(s.body),
     end: s.end,
     written: s.written,
   };
@@ -702,64 +686,1365 @@ function eachBody(
   });
 }
 
+const MAX_HELPER_DEPTH: usize = 16;
+const MAX_LOOP_ITERS: usize = 256;
+
+type ConstProp = { key: string; value: ConstVal };
+type ConstVal =
+  | { kind: "string"; value: string }
+  | { kind: "int"; value: bigint }
+  | { kind: "float"; value: f64 }
+  | { kind: "bool"; value: boolean }
+  | { kind: "array"; items: ConstVal[] }
+  | { kind: "object"; props: ConstProp[] };
+
+type Helper = { params: Param[]; body: Stmt[] };
+type BranchChoice = { id: usize; arm: usize };
+
 // A route a router's table holds: its method as written, in lower case and `all` for every method,
-// its path's segments as std's Router splits them, and the index of the call adding it.
-type Added = { method: string; segments: string[]; call: usize };
+// its path's segments as std's Router splits them, the call adding it, whether its path or method
+// isn't known until run time, and the conditional branch choices leading to it.
+type Added = {
+  method: string;
+  segments: string[];
+  call: Expr;
+  unknown: boolean;
+  branches: BranchChoice[];
+};
+
+type RouterInfo = {
+  name: string;
+  start: usize;
+  skip: usize;
+  mounted: boolean;
+  owned: boolean;
+  routes: Added[];
+};
+
+function cloneConstVal(v: Ref<ConstVal>): ConstVal {
+  if (v.kind === "string") return { kind: "string", value: v.value };
+  if (v.kind === "int") return { kind: "int", value: v.value };
+  if (v.kind === "float") return { kind: "float", value: v.value };
+  if (v.kind === "bool") return { kind: "bool", value: v.value };
+  if (v.kind === "array")
+    return { kind: "array", items: v.items.map((x) => cloneConstVal(x)) };
+  let props: ConstProp[] = [];
+  for (const p of v.props)
+    props.push({ key: p.key, value: cloneConstVal(p.value) });
+  return { kind: "object", props };
+}
+
+function cloneEnv(env: Ref<Map<string, ConstVal>>): Map<string, ConstVal> {
+  let out = new Map<string, ConstVal>();
+  for (const [k, v] of env) out.set(k, cloneConstVal(v));
+  return out;
+}
+
+function cloneHelper(h: Ref<Helper>): Helper {
+  return {
+    params: h.params.map((p) => cloneParam(p)),
+    body: cloneStmts(h.body),
+  };
+}
+
+function cloneHelpers(helpers: Ref<Map<string, Helper>>): Map<string, Helper> {
+  let out = new Map<string, Helper>();
+  for (const [k, v] of helpers) out.set(k, cloneHelper(v));
+  return out;
+}
+
+function cloneRouterMap(m: Ref<Map<string, usize>>): Map<string, usize> {
+  let out = new Map<string, usize>();
+  for (const [k, v] of m) out.set(k, v);
+  return out;
+}
+
+function cloneBranches(bs: Ref<BranchChoice[]>): BranchChoice[] {
+  return bs.map((b) => ({ id: b.id, arm: b.arm }));
+}
+
+function cloneAdded(a: Ref<Added>): Added {
+  return {
+    method: a.method,
+    segments: a.segments.clone(),
+    call: cloneExpr(a.call),
+    unknown: a.unknown,
+    branches: cloneBranches(a.branches),
+  };
+}
+
+function branchesExclusive(
+  a: Ref<BranchChoice[]>,
+  b: Ref<BranchChoice[]>,
+): boolean {
+  for (const ca of a) {
+    for (const cb of b) {
+      if (ca.id === cb.id && ca.arm !== cb.arm) return true;
+    }
+  }
+  return false;
+}
+
+function constToString(v: Ref<ConstVal>): string | undefined {
+  if (v.kind === "string") return v.value;
+  if (v.kind === "int") return v.value.toString();
+  if (v.kind === "float") return `${v.value}`;
+  if (v.kind === "bool") return v.value ? "true" : "false";
+  return undefined;
+}
+
+function serializeConst(v: Ref<ConstVal>): string {
+  if (v.kind === "string") return JSON.stringify(v.value);
+  if (v.kind === "int") return `${v.value.toString()}n`;
+  if (v.kind === "float") return `${v.value}`;
+  if (v.kind === "bool") return v.value ? "true" : "false";
+  if (v.kind === "array")
+    return `[${v.items.map((x) => serializeConst(x)).join(",")}]`;
+  return `{${v.props.map((p) => `${JSON.stringify(p.key)}:${serializeConst(p.value)}`).join(",")}}`;
+}
+
+function usesEnv(e: Ref<Expr>, env: Ref<Map<string, ConstVal>>): boolean {
+  if (env.size === 0) return false;
+  return someNode(
+    { of: "expr", node: e },
+    (n) => n.of === "expr" && n.node.kind === "ident" && env.has(n.node.name),
+  );
+}
+
+function evalConst(
+  e: Ref<Expr>,
+  env: Ref<Map<string, ConstVal>>,
+  constArrays: Ref<Map<string, ConstVal>>,
+): ConstVal | undefined {
+  if (e.kind === "string") return { kind: "string", value: e.value };
+  if (e.kind === "int") return { kind: "int", value: e.value };
+  if (e.kind === "float") return { kind: "float", value: e.value };
+  if (e.kind === "bool") return { kind: "bool", value: e.value };
+  if (e.kind === "ident") {
+    const found = env.get(e.name);
+    return found === undefined ? undefined : cloneConstVal(found!);
+  }
+  if (
+    e.kind === "as" ||
+    e.kind === "satisfies" ||
+    e.kind === "nonNull" ||
+    e.kind === "assertion"
+  )
+    return evalConst(e.expr, env, constArrays);
+  if (e.kind === "template") {
+    let out = e.quasis.length > 0 ? e.quasis[0]! : "";
+    for (let i: usize = 0; i < e.exprs.length; i++) {
+      const part = evalConst(e.exprs[i]!, env, constArrays);
+      if (part === undefined) return undefined;
+      const text = constToString(part!);
+      if (text === undefined) return undefined;
+      out += text! + (i + 1 < e.quasis.length ? e.quasis[i + 1]! : "");
+    }
+    return { kind: "string", value: out };
+  }
+  if (e.kind === "unary") {
+    const v = evalConst(e.operand, env, constArrays);
+    if (v === undefined) return undefined;
+    if (e.op === "-" && v.kind === "int")
+      return { kind: "int", value: -v.value };
+    if (e.op === "-" && v.kind === "float")
+      return { kind: "float", value: -v.value };
+    if (e.op === "+" && (v.kind === "int" || v.kind === "float")) return v;
+    if (e.op === "!" && v.kind === "bool")
+      return { kind: "bool", value: !v.value };
+    return undefined;
+  }
+  if (e.kind === "binary") {
+    const l = evalConst(e.left, env, constArrays);
+    const r = evalConst(e.right, env, constArrays);
+    if (l === undefined || r === undefined) return undefined;
+    if (e.op === "+") {
+      if (l.kind === "string" || r.kind === "string") {
+        const ls = constToString(l!);
+        const rs = constToString(r!);
+        if (ls === undefined || rs === undefined) return undefined;
+        return { kind: "string", value: ls! + rs! };
+      }
+      if (l.kind === "int" && r.kind === "int")
+        return { kind: "int", value: l.value + r.value };
+      return undefined;
+    }
+    if (l.kind === "int" && r.kind === "int") {
+      if (e.op === "-") return { kind: "int", value: l.value - r.value };
+      if (e.op === "*") return { kind: "int", value: l.value * r.value };
+      if (e.op === "<") return { kind: "bool", value: l.value < r.value };
+      if (e.op === "<=") return { kind: "bool", value: l.value <= r.value };
+      if (e.op === ">") return { kind: "bool", value: l.value > r.value };
+      if (e.op === ">=") return { kind: "bool", value: l.value >= r.value };
+      if (e.op === "===") return { kind: "bool", value: l.value === r.value };
+      if (e.op === "!==") return { kind: "bool", value: l.value !== r.value };
+    }
+    if (l.kind === "string" && r.kind === "string") {
+      if (e.op === "===") return { kind: "bool", value: l.value === r.value };
+      if (e.op === "!==") return { kind: "bool", value: l.value !== r.value };
+    }
+    if (l.kind === "bool" && r.kind === "bool") {
+      if (e.op === "&&") return { kind: "bool", value: l.value && r.value };
+      if (e.op === "||") return { kind: "bool", value: l.value || r.value };
+      if (e.op === "===") return { kind: "bool", value: l.value === r.value };
+      if (e.op === "!==") return { kind: "bool", value: l.value !== r.value };
+    }
+    return undefined;
+  }
+  if (e.kind === "conditional") {
+    const c = evalConst(e.cond, env, constArrays);
+    if (c === undefined || c.kind !== "bool") return undefined;
+    return evalConst(c.value ? e.then : e.else, env, constArrays);
+  }
+  if (e.kind === "array") {
+    let items: ConstVal[] = [];
+    for (const el of e.elements) {
+      if (el === undefined) return undefined;
+      const elem: Ref<Expr> = el!;
+      if (elem.kind === "spread") {
+        const inner = constArrayOf(elem.value, env, constArrays);
+        if (inner === undefined || inner.kind !== "array") return undefined;
+        for (const x of inner.items) items.push(cloneConstVal(x));
+      } else {
+        const v = evalConst(elem, env, constArrays);
+        if (v === undefined) return undefined;
+        items.push(v!);
+      }
+    }
+    return { kind: "array", items };
+  }
+  if (e.kind === "object") {
+    let props: ConstProp[] = [];
+    for (const p of e.props) {
+      if (p.kind === "property") {
+        let key: string | undefined = undefined;
+        if (typeof p.key === "string") key = p.key;
+        else {
+          const kv = evalConst(p.key, env, constArrays);
+          if (kv !== undefined) key = constToString(kv!);
+        }
+        const v = evalConst(p.value, env, constArrays);
+        if (key === undefined || v === undefined) return undefined;
+        props.push({ key: key!, value: v! });
+      } else if (p.kind === "shorthand") {
+        const v = env.get(p.name);
+        if (v === undefined) return undefined;
+        props.push({ key: p.name, value: cloneConstVal(v!) });
+      } else if (p.kind === "spread") {
+        const v = evalConst(p.value, env, constArrays);
+        if (v === undefined || v.kind !== "object") return undefined;
+        for (const inner of v.props)
+          props.push({ key: inner.key, value: cloneConstVal(inner.value) });
+      } else {
+        return undefined;
+      }
+    }
+    return { kind: "object", props };
+  }
+  if (e.kind === "member") {
+    const obj = evalConst(e.object, env, constArrays);
+    if (obj === undefined) {
+      if (e.object.kind === "ident" && e.name === "length") {
+        const arr = constArrays.get(e.object.name);
+        if (arr !== undefined && arr.kind === "array")
+          return { kind: "int", value: BigInt(arr.items.length) };
+      }
+      return undefined;
+    }
+    if (obj.kind === "object") {
+      let found: ConstVal | undefined = undefined;
+      for (const p of obj.props)
+        if (p.key === e.name) found = cloneConstVal(p.value);
+      return found;
+    }
+    if (obj.kind === "array" && e.name === "length")
+      return { kind: "int", value: BigInt(obj.items.length) };
+    if (obj.kind === "string" && e.name === "length")
+      return { kind: "int", value: BigInt(obj.value.length) };
+    return undefined;
+  }
+  if (e.kind === "index") {
+    const obj =
+      constArrayOf(e.object, env, constArrays) ??
+      evalConst(e.object, env, constArrays);
+    const idx = evalConst(e.index, env, constArrays);
+    if (obj === undefined || idx === undefined) return undefined;
+    if (obj.kind === "array" && idx.kind === "int") {
+      if (idx.value < 0n || idx.value >= BigInt(obj.items.length))
+        return undefined;
+      const n = (parseInt(idx.value.toString()) ?? 0) as usize;
+      return cloneConstVal(obj.items[n]!);
+    }
+    if (obj.kind === "object" && idx.kind === "string") {
+      let found: ConstVal | undefined = undefined;
+      for (const p of obj.props)
+        if (p.key === idx.value) found = cloneConstVal(p.value);
+      return found;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+function constArrayOf(
+  e: Ref<Expr>,
+  env: Ref<Map<string, ConstVal>>,
+  constArrays: Ref<Map<string, ConstVal>>,
+): ConstVal | undefined {
+  const direct = evalConst(e, env, constArrays);
+  if (direct !== undefined && direct.kind === "array") return direct;
+  if (e.kind === "ident") {
+    const found = constArrays.get(e.name);
+    if (found !== undefined && found.kind === "array")
+      return cloneConstVal(found!);
+  }
+  if (
+    e.kind === "as" ||
+    e.kind === "satisfies" ||
+    e.kind === "nonNull" ||
+    e.kind === "assertion"
+  )
+    return constArrayOf(e.expr, env, constArrays);
+  return undefined;
+}
+
+function evalString(
+  e: Ref<Expr>,
+  env: Ref<Map<string, ConstVal>>,
+  constArrays: Ref<Map<string, ConstVal>>,
+): string | undefined {
+  const v = evalConst(e, env, constArrays);
+  if (v === undefined || v.kind !== "string") return undefined;
+  return v.value;
+}
+
+function bindPattern(
+  pat: Ref<Pattern>,
+  val: Ref<ConstVal>,
+  env: Mut<Map<string, ConstVal>>,
+): void {
+  if (pat.kind === "ident") {
+    env.set(pat.name, cloneConstVal(val));
+    return;
+  }
+  if (pat.kind === "object" && val.kind === "object") {
+    for (const p of pat.props) {
+      if (typeof p.key !== "string") continue;
+      let found: ConstVal | undefined = undefined;
+      for (const vp of val.props)
+        if (vp.key === p.key) found = cloneConstVal(vp.value);
+      if (found !== undefined) bindPattern(p.value, found!, env);
+    }
+    return;
+  }
+  if (pat.kind === "array" && val.kind === "array") {
+    for (let i: usize = 0; i < pat.elements.length; i++) {
+      if (pat.elements[i] !== undefined && i < val.items.length)
+        bindPattern(pat.elements[i]!, val.items[i]!, env);
+    }
+  }
+}
+
+function unbindPattern(
+  pat: Ref<Pattern>,
+  env: Mut<Map<string, ConstVal>>,
+): void {
+  if (pat.kind === "ident") {
+    env.delete(pat.name);
+    return;
+  }
+  if (pat.kind === "object") {
+    for (const p of pat.props) unbindPattern(p.value, env);
+    return;
+  }
+  if (pat.kind === "array") {
+    for (const el of pat.elements)
+      if (el !== undefined) unbindPattern(el!, env);
+  }
+}
+
+function bindForOfLeft(
+  left: Ref<Stmt | Pattern>,
+  val: Ref<ConstVal>,
+  env: Mut<Map<string, ConstVal>>,
+): void {
+  if (left.kind === "let") {
+    if (left.declarations.length > 0)
+      bindPattern(left.declarations[0]!.target, val, env);
+    return;
+  }
+  if (left.kind === "ident" || left.kind === "object" || left.kind === "array")
+    bindPattern(left, val, env);
+}
+
+function unbindForOfLeft(
+  left: Ref<Stmt | Pattern>,
+  env: Mut<Map<string, ConstVal>>,
+): void {
+  if (left.kind === "let") {
+    if (left.declarations.length > 0)
+      unbindPattern(left.declarations[0]!.target, env);
+    return;
+  }
+  if (left.kind === "ident" || left.kind === "object" || left.kind === "array")
+    unbindPattern(left, env);
+}
+
+function helperFromInit(init: Ref<Expr>): Helper | undefined {
+  if (init.kind === "arrow" && init.typeParams.length === 0) {
+    const body: Stmt[] = Array.isArray(init.body)
+      ? cloneStmts(init.body)
+      : [
+          {
+            id: init.body.id,
+            start: init.body.start,
+            end: init.body.end,
+            kind: "expr",
+            expr: cloneExpr(init.body),
+          },
+        ];
+    return { params: init.params.map((p) => cloneParam(p)), body };
+  }
+  if (init.kind === "function" && init.typeParams.length === 0)
+    return {
+      params: init.params.map((p) => cloneParam(p)),
+      body: cloneStmts(init.body),
+    };
+  return undefined;
+}
+
+function collectProgramDecls(program: Ref<Stmt[]>): {
+  helpers: Map<string, Helper>;
+  arrays: Map<string, ConstVal>;
+} {
+  let helpers = new Map<string, Helper>();
+  let arrays = new Map<string, ConstVal>();
+  const empty = new Map<string, ConstVal>();
+  for (const top of program) {
+    const s: Ref<Stmt> = top.kind === "export" ? top.body : top;
+    if (
+      s.kind === "function" &&
+      s.body !== undefined &&
+      s.typeParams.length === 0
+    ) {
+      helpers.set(s.name, {
+        params: s.params.map((p) => cloneParam(p)),
+        body: cloneStmts(s.body!),
+      });
+    } else if (s.kind === "let") {
+      for (const d of s.declarations) {
+        if (d.target.kind !== "ident" || d.init === undefined) continue;
+        const h = helperFromInit(d.init!);
+        if (h !== undefined) {
+          helpers.set(d.target.name, h!);
+          continue;
+        }
+        if (s.keyword === "const") {
+          const v = evalConst(d.init!, empty, arrays);
+          if (v !== undefined && v.kind === "array")
+            arrays.set(d.target.name, v!);
+        }
+      }
+    }
+  }
+  return { helpers, arrays };
+}
 
 function segmentsOf(path: string): string[] {
   return (path.startsWith("/") ? path : `/${path}`).split("/");
 }
 
-// The routes `router`'s table holds once the calls before `before` have run, in the order they
-// are tried, added and mounted as std's Router does: a mounted router's routes are those it held
-// when it was mounted, under the prefix. Only a route whose method and path are strings is held.
-function tableOf(
-  router: Ref<Declared>,
-  before: usize,
-  calls: Ref<Expr[]>,
-  routers: Ref<Declared[]>,
-  depth: usize,
-  out: Mut<Added[]>,
-): void {
-  for (let i: usize = 0; i < calls.length; i++) {
-    const call: Ref<Expr> = calls[i]!;
+class RouteWalker {
+  helpers: Map<string, Helper>;
+  topArrays: Map<string, ConstVal>;
+  routers: RouterInfo[] = [];
+  nextBranchId: usize = 1;
+  activeCalls = new Set<string>();
+
+  constructor(
+    helpers: Ref<Map<string, Helper>>,
+    topArrays: Ref<Map<string, ConstVal>>,
+  ) {
+    this.helpers = cloneHelpers(helpers);
+    this.topArrays = cloneEnv(topArrays);
+  }
+
+  run(this: Mut<this>, body: Ref<Stmt[]>, stopAt: usize | undefined): void {
+    let localRouters = new Map<string, usize>();
+    let env = new Map<string, ConstVal>();
+    let constArrays = cloneEnv(this.topArrays);
+    let localHelpers = new Map<string, Helper>();
+    this.walkBody(
+      body,
+      stopAt,
+      localRouters,
+      env,
+      constArrays,
+      localHelpers,
+      [],
+      0,
+    );
+  }
+
+  walkBody(
+    this: Mut<this>,
+    body: Ref<Stmt[]>,
+    stopAt: usize | undefined,
+    localRouters: Mut<Map<string, usize>>,
+    env: Mut<Map<string, ConstVal>>,
+    constArrays: Mut<Map<string, ConstVal>>,
+    localHelpers: Mut<Map<string, Helper>>,
+    branches: Ref<BranchChoice[]>,
+    depth: usize,
+  ): { returnedRouter: usize | undefined; exited: boolean } {
+    for (const s of body) {
+      if (depth === 0 && stopAt !== undefined && s.start >= stopAt!) break;
+      if (
+        s.kind === "function" &&
+        s.body !== undefined &&
+        s.typeParams.length === 0
+      ) {
+        localHelpers.set(s.name, {
+          params: s.params.map((p) => cloneParam(p)),
+          body: cloneStmts(s.body!),
+        });
+        continue;
+      }
+      if (s.kind === "let") {
+        for (const d of s.declarations) {
+          if (d.target.kind === "ident" && d.init !== undefined) {
+            const skip = routerMade(d.init!);
+            if (skip !== undefined) {
+              const id = this.routers.length;
+              this.routers.push({
+                name: d.target.name,
+                start: s.start,
+                skip: skip!,
+                mounted: false,
+                owned: depth === 0,
+                routes: [],
+              });
+              localRouters.set(d.target.name, id);
+              continue;
+            }
+            const h = helperFromInit(d.init!);
+            if (h !== undefined) {
+              localHelpers.set(d.target.name, h!);
+              continue;
+            }
+            if (d.init!.kind === "call") {
+              const rid = this.callHelper(
+                d.init!,
+                true,
+                localRouters,
+                env,
+                constArrays,
+                localHelpers,
+                branches,
+                depth,
+              );
+              if (rid !== undefined) {
+                localRouters.set(d.target.name, rid!);
+                if (depth === 0) {
+                  this.routers[rid!]!.owned = true;
+                  this.routers[rid!]!.name = d.target.name;
+                  this.routers[rid!]!.start = s.start;
+                }
+                continue;
+              }
+            }
+            if (s.keyword === "const") {
+              const arrVal = evalConst(d.init!, env, constArrays);
+              if (arrVal !== undefined && arrVal.kind === "array")
+                constArrays.set(d.target.name, arrVal!);
+              else constArrays.delete(d.target.name);
+            } else {
+              constArrays.delete(d.target.name);
+            }
+            if (usesEnv(d.init!, env)) {
+              const v = evalConst(d.init!, env, constArrays);
+              if (v !== undefined) env.set(d.target.name, v!);
+              else env.delete(d.target.name);
+            } else {
+              env.delete(d.target.name);
+            }
+          } else if (d.init !== undefined) {
+            if (usesEnv(d.init!, env)) {
+              const v = evalConst(d.init!, env, constArrays);
+              if (v !== undefined) bindPattern(d.target, v!, env);
+              else unbindPattern(d.target, env);
+            } else {
+              unbindPattern(d.target, env);
+            }
+          }
+        }
+        continue;
+      }
+      if (s.kind === "return") {
+        if (s.value !== undefined) {
+          const val: Ref<Expr> = s.value!;
+          if (val.kind === "ident") {
+            const rid = localRouters.get(val.name);
+            return { returnedRouter: rid, exited: true };
+          }
+          this.walkExpr(
+            val,
+            localRouters,
+            env,
+            constArrays,
+            localHelpers,
+            branches,
+            depth,
+          );
+        }
+        return { returnedRouter: undefined, exited: true };
+      }
+      if (s.kind === "expr") {
+        this.walkExpr(
+          s.expr,
+          localRouters,
+          env,
+          constArrays,
+          localHelpers,
+          branches,
+          depth,
+        );
+        continue;
+      }
+      if (s.kind === "block" || s.kind === "unsafe" || s.kind === "comptime") {
+        let subRouters = cloneRouterMap(localRouters);
+        let subEnv = cloneEnv(env);
+        let subArrays = cloneEnv(constArrays);
+        let subHelpers = cloneHelpers(localHelpers);
+        const res = this.walkBody(
+          s.body,
+          stopAt,
+          subRouters,
+          subEnv,
+          subArrays,
+          subHelpers,
+          branches,
+          depth,
+        );
+        if (res.exited) return res;
+        continue;
+      }
+      if (s.kind === "labeled") {
+        const res = this.walkBody(
+          [cloneStmt(s.body)],
+          stopAt,
+          localRouters,
+          env,
+          constArrays,
+          localHelpers,
+          branches,
+          depth,
+        );
+        if (res.exited) return res;
+        continue;
+      }
+      if (s.kind === "if") {
+        const condVal = evalConst(s.cond, env, constArrays);
+        if (condVal !== undefined && condVal.kind === "bool") {
+          let subRouters = cloneRouterMap(localRouters);
+          let subEnv = cloneEnv(env);
+          let subArrays = cloneEnv(constArrays);
+          let subHelpers = cloneHelpers(localHelpers);
+          if (condVal.value) {
+            const res = this.walkBody(
+              s.then,
+              stopAt,
+              subRouters,
+              subEnv,
+              subArrays,
+              subHelpers,
+              branches,
+              depth,
+            );
+            if (res.exited) return res;
+          } else if (s.else !== undefined) {
+            const res = this.walkBody(
+              s.else!,
+              stopAt,
+              subRouters,
+              subEnv,
+              subArrays,
+              subHelpers,
+              branches,
+              depth,
+            );
+            if (res.exited) return res;
+          }
+          continue;
+        }
+        const bid = this.nextBranchId++;
+        let thenBranches = cloneBranches(branches);
+        thenBranches.push({ id: bid, arm: 0 });
+        let thenRouters = cloneRouterMap(localRouters);
+        let thenEnv = cloneEnv(env);
+        let thenArrays = cloneEnv(constArrays);
+        let thenHelpers = cloneHelpers(localHelpers);
+        this.walkBody(
+          s.then,
+          stopAt,
+          thenRouters,
+          thenEnv,
+          thenArrays,
+          thenHelpers,
+          thenBranches,
+          depth,
+        );
+        if (s.else !== undefined) {
+          let elseBranches = cloneBranches(branches);
+          elseBranches.push({ id: bid, arm: 1 });
+          let elseRouters = cloneRouterMap(localRouters);
+          let elseEnv = cloneEnv(env);
+          let elseArrays = cloneEnv(constArrays);
+          let elseHelpers = cloneHelpers(localHelpers);
+          this.walkBody(
+            s.else!,
+            stopAt,
+            elseRouters,
+            elseEnv,
+            elseArrays,
+            elseHelpers,
+            elseBranches,
+            depth,
+          );
+        }
+        continue;
+      }
+      if (s.kind === "switch") {
+        const bid = this.nextBranchId++;
+        for (let arm: usize = 0; arm < s.cases.length; arm++) {
+          let armBranches = cloneBranches(branches);
+          armBranches.push({ id: bid, arm });
+          let subRouters = cloneRouterMap(localRouters);
+          let subEnv = cloneEnv(env);
+          let subArrays = cloneEnv(constArrays);
+          let subHelpers = cloneHelpers(localHelpers);
+          this.walkBody(
+            s.cases[arm]!.body,
+            stopAt,
+            subRouters,
+            subEnv,
+            subArrays,
+            subHelpers,
+            armBranches,
+            depth,
+          );
+        }
+        continue;
+      }
+      if (s.kind === "try") {
+        let bRouters = cloneRouterMap(localRouters);
+        let bEnv = cloneEnv(env);
+        let bArrays = cloneEnv(constArrays);
+        let bHelpers = cloneHelpers(localHelpers);
+        this.walkBody(
+          s.block,
+          stopAt,
+          bRouters,
+          bEnv,
+          bArrays,
+          bHelpers,
+          branches,
+          depth,
+        );
+        if (s.handler !== undefined) {
+          let hRouters = cloneRouterMap(localRouters);
+          let hEnv = cloneEnv(env);
+          let hArrays = cloneEnv(constArrays);
+          let hHelpers = cloneHelpers(localHelpers);
+          this.walkBody(
+            s.handler!,
+            stopAt,
+            hRouters,
+            hEnv,
+            hArrays,
+            hHelpers,
+            branches,
+            depth,
+          );
+        }
+        if (s.finalizer !== undefined) {
+          let fRouters = cloneRouterMap(localRouters);
+          let fEnv = cloneEnv(env);
+          let fArrays = cloneEnv(constArrays);
+          let fHelpers = cloneHelpers(localHelpers);
+          this.walkBody(
+            s.finalizer!,
+            stopAt,
+            fRouters,
+            fEnv,
+            fArrays,
+            fHelpers,
+            branches,
+            depth,
+          );
+        }
+        continue;
+      }
+      if (s.kind === "forOf") {
+        const arr = constArrayOf(s.right, env, constArrays);
+        if (arr !== undefined && arr.kind === "array") {
+          const limit =
+            arr.items.length < MAX_LOOP_ITERS
+              ? arr.items.length
+              : MAX_LOOP_ITERS;
+          for (let i: usize = 0; i < limit; i++) {
+            let iterRouters = cloneRouterMap(localRouters);
+            let iterEnv = cloneEnv(env);
+            let iterArrays = cloneEnv(constArrays);
+            let iterHelpers = cloneHelpers(localHelpers);
+            bindForOfLeft(s.left, arr.items[i]!, iterEnv);
+            this.walkBody(
+              s.body,
+              stopAt,
+              iterRouters,
+              iterEnv,
+              iterArrays,
+              iterHelpers,
+              branches,
+              depth,
+            );
+          }
+          continue;
+        }
+        if (s.right.kind === "array") {
+          const limit =
+            s.right.elements.length < MAX_LOOP_ITERS
+              ? s.right.elements.length
+              : MAX_LOOP_ITERS;
+          for (let i: usize = 0; i < limit; i++) {
+            let iterRouters = cloneRouterMap(localRouters);
+            let iterEnv = cloneEnv(env);
+            let iterArrays = cloneEnv(constArrays);
+            let iterHelpers = cloneHelpers(localHelpers);
+            let val: ConstVal | undefined = undefined;
+            if (s.right.elements[i] !== undefined) {
+              const elem: Ref<Expr> = s.right.elements[i]!;
+              if (elem.kind !== "spread")
+                val = evalConst(elem, env, constArrays);
+            }
+            if (val !== undefined) bindForOfLeft(s.left, val!, iterEnv);
+            else unbindForOfLeft(s.left, iterEnv);
+            this.walkBody(
+              s.body,
+              stopAt,
+              iterRouters,
+              iterEnv,
+              iterArrays,
+              iterHelpers,
+              branches,
+              depth,
+            );
+          }
+          continue;
+        }
+        let iterRouters = cloneRouterMap(localRouters);
+        let iterEnv = cloneEnv(env);
+        let iterArrays = cloneEnv(constArrays);
+        let iterHelpers = cloneHelpers(localHelpers);
+        unbindForOfLeft(s.left, iterEnv);
+        this.walkBody(
+          s.body,
+          stopAt,
+          iterRouters,
+          iterEnv,
+          iterArrays,
+          iterHelpers,
+          branches,
+          depth,
+        );
+        continue;
+      }
+      if (s.kind === "for") {
+        if (
+          this.unrollFor(
+            s.init,
+            s.test,
+            s.update,
+            s.body,
+            stopAt,
+            localRouters,
+            env,
+            constArrays,
+            localHelpers,
+            branches,
+            depth,
+          )
+        )
+          continue;
+        let iterRouters = cloneRouterMap(localRouters);
+        let iterEnv = cloneEnv(env);
+        let iterArrays = cloneEnv(constArrays);
+        let iterHelpers = cloneHelpers(localHelpers);
+        if (s.init !== undefined) {
+          const initStmt: Ref<Stmt> = s.init!;
+          if (initStmt.kind === "let") {
+            for (const d of initStmt.declarations)
+              unbindPattern(d.target, iterEnv);
+          }
+        }
+        this.walkBody(
+          s.body,
+          stopAt,
+          iterRouters,
+          iterEnv,
+          iterArrays,
+          iterHelpers,
+          branches,
+          depth,
+        );
+        continue;
+      }
+      if (s.kind === "while" || s.kind === "doWhile") {
+        let iterRouters = cloneRouterMap(localRouters);
+        let iterEnv = cloneEnv(env);
+        let iterArrays = cloneEnv(constArrays);
+        let iterHelpers = cloneHelpers(localHelpers);
+        this.walkBody(
+          s.body,
+          stopAt,
+          iterRouters,
+          iterEnv,
+          iterArrays,
+          iterHelpers,
+          branches,
+          depth,
+        );
+        continue;
+      }
+    }
+    return { returnedRouter: undefined, exited: false };
+  }
+
+  unrollFor(
+    this: Mut<this>,
+    init: Ref<Stmt | undefined>,
+    test: Ref<Expr | undefined>,
+    update: Ref<Expr | undefined>,
+    body: Ref<Stmt[]>,
+    stopAt: usize | undefined,
+    localRouters: Ref<Map<string, usize>>,
+    env: Ref<Map<string, ConstVal>>,
+    constArrays: Ref<Map<string, ConstVal>>,
+    localHelpers: Ref<Map<string, Helper>>,
+    branches: Ref<BranchChoice[]>,
+    depth: usize,
+  ): boolean {
+    if (init === undefined || test === undefined || update === undefined)
+      return false;
+    const initStmt: Ref<Stmt> = init!;
+    if (initStmt.kind !== "let" || initStmt.declarations.length !== 1)
+      return false;
+    const d: Ref<Declarator> = initStmt.declarations[0]!;
+    if (d.target.kind !== "ident" || d.init === undefined) return false;
+    const startVal = evalConst(d.init!, env, constArrays);
+    if (startVal === undefined || startVal.kind !== "int") return false;
+    const varName = d.target.name;
+    let cur = startVal.value;
+    let ran = false;
+    for (let iter: usize = 0; iter < MAX_LOOP_ITERS; iter++) {
+      let iterEnv = cloneEnv(env);
+      iterEnv.set(varName, { kind: "int", value: cur });
+      const condVal = evalConst(test!, iterEnv, constArrays);
+      if (condVal === undefined || condVal.kind !== "bool") return ran;
+      if (!condVal.value) return true;
+      ran = true;
+      let iterRouters = cloneRouterMap(localRouters);
+      let iterArrays = cloneEnv(constArrays);
+      let iterHelpers = cloneHelpers(localHelpers);
+      this.walkBody(
+        body,
+        stopAt,
+        iterRouters,
+        iterEnv,
+        iterArrays,
+        iterHelpers,
+        branches,
+        depth,
+      );
+      const next = stepCounter(update!, varName, cur, iterEnv, constArrays);
+      if (next === undefined) return true;
+      cur = next!;
+    }
+    return true;
+  }
+
+  walkExpr(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    localRouters: Mut<Map<string, usize>>,
+    env: Mut<Map<string, ConstVal>>,
+    constArrays: Mut<Map<string, ConstVal>>,
+    localHelpers: Mut<Map<string, Helper>>,
+    branches: Ref<BranchChoice[]>,
+    depth: usize,
+  ): usize | undefined {
+    if (e.kind === "unary" && e.op === "await")
+      return this.walkExpr(
+        e.operand,
+        localRouters,
+        env,
+        constArrays,
+        localHelpers,
+        branches,
+        depth,
+      );
     if (
-      call.start < router.start ||
-      call.start >= before ||
-      receiverOf(call) !== router.name
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "nonNull" ||
+      e.kind === "assertion"
     )
-      continue;
-    if (call.kind !== "call" || call.callee.kind !== "member") continue;
+      return this.walkExpr(
+        e.expr,
+        localRouters,
+        env,
+        constArrays,
+        localHelpers,
+        branches,
+        depth,
+      );
+    if (e.kind === "sequence") {
+      let last: usize | undefined = undefined;
+      for (const item of e.exprs)
+        last = this.walkExpr(
+          item,
+          localRouters,
+          env,
+          constArrays,
+          localHelpers,
+          branches,
+          depth,
+        );
+      return last;
+    }
+    if (e.kind === "conditional") {
+      const c = evalConst(e.cond, env, constArrays);
+      if (c !== undefined && c.kind === "bool")
+        return this.walkExpr(
+          c.value ? e.then : e.else,
+          localRouters,
+          env,
+          constArrays,
+          localHelpers,
+          branches,
+          depth,
+        );
+      const bid = this.nextBranchId++;
+      let b0 = cloneBranches(branches);
+      b0.push({ id: bid, arm: 0 });
+      this.walkExpr(
+        e.then,
+        localRouters,
+        env,
+        constArrays,
+        localHelpers,
+        b0,
+        depth,
+      );
+      let b1 = cloneBranches(branches);
+      b1.push({ id: bid, arm: 1 });
+      this.walkExpr(
+        e.else,
+        localRouters,
+        env,
+        constArrays,
+        localHelpers,
+        b1,
+        depth,
+      );
+      return undefined;
+    }
+    if (e.kind === "match") {
+      const bid = this.nextBranchId++;
+      for (let arm: usize = 0; arm < e.arms.length; arm++) {
+        let armBranches = cloneBranches(branches);
+        armBranches.push({ id: bid, arm });
+        const body: Ref<Expr | Extract<Stmt, { kind: "block" }>> =
+          e.arms[arm]!.body;
+        if (body.kind === "block") {
+          let subRouters = cloneRouterMap(localRouters);
+          let subEnv = cloneEnv(env);
+          let subArrays = cloneEnv(constArrays);
+          let subHelpers = cloneHelpers(localHelpers);
+          this.walkBody(
+            body.body,
+            undefined,
+            subRouters,
+            subEnv,
+            subArrays,
+            subHelpers,
+            armBranches,
+            depth,
+          );
+        } else {
+          this.walkExpr(
+            body,
+            localRouters,
+            env,
+            constArrays,
+            localHelpers,
+            armBranches,
+            depth,
+          );
+        }
+      }
+      return undefined;
+    }
+    if (e.kind !== "call") return undefined;
+    if (e.callee.kind === "member") {
+      let rid: usize | undefined = undefined;
+      if (e.callee.object.kind === "ident") {
+        rid = localRouters.get(e.callee.object.name);
+      } else if (e.callee.object.kind === "call") {
+        rid = this.walkExpr(
+          e.callee.object,
+          localRouters,
+          env,
+          constArrays,
+          localHelpers,
+          branches,
+          depth,
+        );
+      }
+      if (rid !== undefined) {
+        this.recordRouterCall(
+          rid!,
+          e,
+          localRouters,
+          env,
+          constArrays,
+          branches,
+        );
+        return rid;
+      }
+      if (e.callee.name === "route" && e.args.length === 2) {
+        const childArg: Ref<Expr> = e.args[1]!;
+        if (childArg.kind === "ident") {
+          const childId = localRouters.get(childArg.name);
+          if (childId !== undefined) this.routers[childId!]!.mounted = true;
+        }
+      }
+      return undefined;
+    }
+    if (e.callee.kind === "ident") {
+      return this.callHelper(
+        e,
+        false,
+        localRouters,
+        env,
+        constArrays,
+        localHelpers,
+        branches,
+        depth,
+      );
+    }
+    return undefined;
+  }
+
+  recordRouterCall(
+    this: Mut<this>,
+    rid: usize,
+    call: Ref<Expr>,
+    localRouters: Ref<Map<string, usize>>,
+    env: Ref<Map<string, ConstVal>>,
+    constArrays: Ref<Map<string, ConstVal>>,
+    branches: Ref<BranchChoice[]>,
+  ): void {
+    if (call.kind !== "call" || call.callee.kind !== "member") return;
     const verb = call.callee.name;
     const n = call.args.length;
     if (verb === "route" && n === 2) {
       const child: Ref<Expr> = call.args[1]!;
-      const at = stringArg(call, 0);
-      if (at === undefined || child.kind !== "ident" || depth > 16) continue;
-      const mounted = declaredBefore(routers, child.name, call.start);
-      if (mounted === undefined) continue;
+      if (child.kind !== "ident") return;
+      const childId = localRouters.get(child.name);
+      if (childId === undefined) return;
+      this.routers[childId!]!.mounted = true;
+      const at = evalString(call.args[0]!, env, constArrays);
       let inner: Added[] = [];
-      tableOf(mounted!, call.start, calls, routers, depth + 1, inner);
+      for (const r of this.routers[childId!]!.routes) inner.push(cloneAdded(r));
+      if (at === undefined) {
+        for (const r of inner) {
+          let merged = cloneBranches(branches);
+          for (const b of r.branches) merged.push({ id: b.id, arm: b.arm });
+          this.routers[rid]!.routes.push({
+            method: r.method,
+            segments: [],
+            call: cloneExpr(r.call),
+            unknown: true,
+            branches: merged,
+          });
+        }
+        return;
+      }
       let base = segmentsOf(at!);
       if (base.length > 1 && base[base.length - 1]! === "") base.pop();
-      for (const r of inner)
-        out.push({
-          method: r.method,
-          segments:
-            r.segments.length === 2 && r.segments[1]! === "" && base.length > 1
-              ? base.clone()
-              : base.concat(r.segments.slice(1)),
-          call: r.call,
-        });
-      continue;
+      for (const r of inner) {
+        let merged = cloneBranches(branches);
+        for (const b of r.branches) merged.push({ id: b.id, arm: b.arm });
+        if (r.unknown) {
+          this.routers[rid]!.routes.push({
+            method: r.method,
+            segments: [],
+            call: cloneExpr(r.call),
+            unknown: true,
+            branches: merged,
+          });
+        } else {
+          this.routers[rid]!.routes.push({
+            method: r.method,
+            segments:
+              r.segments.length === 2 &&
+              r.segments[1]! === "" &&
+              base.length > 1
+                ? base.clone()
+                : base.concat(r.segments.slice(1)),
+            call: cloneExpr(r.call),
+            unknown: false,
+            branches: merged,
+          });
+        }
+      }
+      return;
     }
     const added = (VERBS.includes(verb) || verb === "all") && n === 2;
-    if (!added && !(verb === "route" && n === 3)) continue;
-    const method = added ? verb : stringArg(call, 0)?.toLowerCase();
-    const path = stringArg(call, n - 2);
-    if (method !== undefined && path !== undefined)
-      out.push({ method: method!, segments: segmentsOf(path!), call: i });
+    if (!added && !(verb === "route" && n === 3)) return;
+    const method = added
+      ? verb
+      : evalString(call.args[0]!, env, constArrays)?.toLowerCase();
+    const path = evalString(call.args[n - 2]!, env, constArrays);
+    if (method !== undefined && path !== undefined) {
+      this.routers[rid]!.routes.push({
+        method: method!,
+        segments: segmentsOf(path!),
+        call: cloneExpr(call),
+        unknown: false,
+        branches: cloneBranches(branches),
+      });
+    } else {
+      const segs: string[] = path !== undefined ? segmentsOf(path!) : [];
+      this.routers[rid]!.routes.push({
+        method: method ?? "?",
+        segments: segs,
+        call: cloneExpr(call),
+        unknown: true,
+        branches: cloneBranches(branches),
+      });
+    }
   }
+
+  callHelper(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    wantReturn: boolean,
+    localRouters: Ref<Map<string, usize>>,
+    env: Ref<Map<string, ConstVal>>,
+    constArrays: Ref<Map<string, ConstVal>>,
+    localHelpers: Ref<Map<string, Helper>>,
+    branches: Ref<BranchChoice[]>,
+    depth: usize,
+  ): usize | undefined {
+    if (
+      e.kind !== "call" ||
+      e.callee.kind !== "ident" ||
+      depth >= MAX_HELPER_DEPTH
+    )
+      return undefined;
+    const name = e.callee.name;
+    const found = localHelpers.get(name) ?? this.helpers.get(name);
+    if (found === undefined) return undefined;
+    let takesRouter = false;
+    for (const arg of e.args) {
+      if (arg.kind === "ident" && localRouters.has(arg.name)) {
+        takesRouter = true;
+        break;
+      }
+    }
+    if (!takesRouter && !wantReturn) return undefined;
+    const helper = cloneHelper(found!);
+    let calleeRouters = new Map<string, usize>();
+    let calleeEnv = new Map<string, ConstVal>();
+    let argKeys: string[] = [];
+    for (let i: usize = 0; i < helper.params.length; i++) {
+      const p: Ref<Param> = helper.params[i]!;
+      if (i < e.args.length) {
+        const arg: Ref<Expr> = e.args[i]!;
+        if (
+          p.pattern.kind === "ident" &&
+          arg.kind === "ident" &&
+          localRouters.has(arg.name)
+        ) {
+          const rid = localRouters.get(arg.name)!;
+          calleeRouters.set(p.pattern.name, rid);
+          argKeys.push(`R${rid}`);
+        } else {
+          const val = evalConst(arg, env, constArrays);
+          if (val !== undefined) {
+            bindPattern(p.pattern, val!, calleeEnv);
+            argKeys.push(serializeConst(val!));
+          } else {
+            argKeys.push("?");
+          }
+        }
+      } else if (p.default !== undefined) {
+        const val = evalConst(p.default!, calleeEnv, this.topArrays);
+        if (val !== undefined) {
+          bindPattern(p.pattern, val!, calleeEnv);
+          argKeys.push(serializeConst(val!));
+        } else {
+          argKeys.push("?");
+        }
+      }
+    }
+    const callKey = `${name}(${argKeys.join(",")})`;
+    if (this.activeCalls.has(callKey)) return undefined;
+    this.activeCalls.add(callKey);
+    let calleeArrays = cloneEnv(this.topArrays);
+    let calleeHelpers = new Map<string, Helper>();
+    const res = this.walkBody(
+      helper.body,
+      undefined,
+      calleeRouters,
+      calleeEnv,
+      calleeArrays,
+      calleeHelpers,
+      branches,
+      depth + 1,
+    );
+    this.activeCalls.delete(callKey);
+    return res.returnedRouter;
+  }
+}
+
+function stepCounter(
+  update: Ref<Expr>,
+  varName: string,
+  cur: bigint,
+  env: Ref<Map<string, ConstVal>>,
+  constArrays: Ref<Map<string, ConstVal>>,
+): bigint | undefined {
+  if (
+    update.kind === "update" &&
+    update.operand.kind === "ident" &&
+    update.operand.name === varName
+  )
+    return update.op === "++" ? cur + 1n : cur - 1n;
+  if (
+    update.kind === "assign" &&
+    update.target.kind === "ident" &&
+    update.target.name === varName
+  ) {
+    const rhs = evalConst(update.value, env, constArrays);
+    if (rhs === undefined || rhs.kind !== "int") return undefined;
+    if (update.op === "+=") return cur + rhs.value;
+    if (update.op === "-=") return cur - rhs.value;
+    if (update.op === "=") return rhs.value;
+  }
+  return undefined;
 }
 
 // Whether every request a route for method `b` takes, one for `a` takes: GET's take HEAD's too.
@@ -835,22 +2120,22 @@ function routeText(a: Ref<Added>): string {
 // whose every request the earlier takes, so it never runs, or one where neither takes every
 // request of the other. An earlier route taking only some of a later's requests is how a
 // specific route comes before a general one.
-function conflictIn(
-  table: Ref<Added[]>,
-  calls: Ref<Expr[]>,
-): CompileError | undefined {
+function conflictIn(table: Ref<Added[]>): CompileError | undefined {
   for (let j: usize = 1; j < table.length; j++) {
     const b: Ref<Added> = table[j]!;
+    if (b.unknown) continue;
     for (let i: usize = 0; i < j; i++) {
       const a: Ref<Added> = table[i]!;
+      if (a.unknown) continue;
+      if (branchesExclusive(a.branches, b.branches)) continue;
       if (
         !methodCovers(a.method, b.method) &&
         !methodCovers(b.method, a.method)
       )
         continue;
       if (!pathsMeet(a.segments, b.segments)) continue;
-      const earlier: Ref<Expr> = calls[a.call]!;
-      const later: Ref<Expr> = calls[b.call]!;
+      const earlier: Ref<Expr> = a.call;
+      const later: Ref<Expr> = b.call;
       if (
         methodCovers(a.method, b.method) &&
         pathCovers(a.segments, b.segments)
@@ -893,60 +2178,54 @@ function conflictIn(
   return undefined;
 }
 
-// Whether a call mounts `router` in another router.
-function mountedIn(calls: Ref<Expr[]>, router: Ref<Declared>): boolean {
-  for (const c of calls) {
-    if (
-      c.kind !== "call" ||
-      c.callee.kind !== "member" ||
-      c.callee.name !== "route" ||
-      c.args.length !== 2 ||
-      c.start < router.start
-    )
-      continue;
-    const child: Ref<Expr> = c.args[1]!;
-    if (child.kind === "ident" && child.name === router.name) return true;
-  }
-  return false;
-}
-
-// The routes of each router a body declares and mounts in no other, in the order they are tried.
-// A route that never runs, or that meets another with neither the more specific, is refused.
-// ponytail: only calls written as statements straight in the declaring body are read, so a route
-// added in a branch, a loop or a helper is neither listed nor compared; follow control flow if
-// programs build their tables that way.
+// The routes of each router a body declares and mounts in no other, in the order they are tried,
+// following helper calls a router is passed to, branches, and loops over compile-time values. A
+// route that never runs, or that meets another with neither the more specific, is refused. A route
+// whose path or method isn't known until run time is recorded with `unknown: true` rather than
+// left out.
 /** @throws {CompileError} */
 export function routeTables(program: Ref<Stmt[]>): RouteRow[] {
   let rows: RouteRow[] = [];
   let found: CompileError[] = [];
+  const decls = collectProgramDecls(program);
   eachBody(program, (_n, body) => {
     if (found.length > 0) return;
-    const routers = routersOf(body);
-    if (routers.length === 0) return;
-    let calls: Expr[] = [];
-    for (const s of body)
-      if (s.kind === "expr" && receiverOf(s.expr) !== undefined)
-        calls.push(cloneExpr(s.expr));
-    const end = body[body.length - 1]!.end;
-    for (const r of routers) {
-      let table: Added[] = [];
-      tableOf(r, end, calls, routers, 0, table);
-      const clash = conflictIn(table, calls);
+    if (body.length === 0) return;
+    let walker = new RouteWalker(decls.helpers, decls.arrays);
+    walker.run(body, undefined);
+    for (const r of walker.routers) {
+      if (!r.owned) continue;
+      const clash = conflictIn(r.routes);
       if (clash !== undefined) {
         found.push(clash!);
         return;
       }
-      if (mountedIn(calls, r)) continue;
-      for (const a of table) {
-        const call: Ref<Expr> = calls[a.call]!;
-        const path = a.segments.join("/");
-        rows.push({
-          router: r.name,
-          method: a.method === "all" ? "ALL" : a.method.toUpperCase(),
-          path: path === "" ? "/" : path,
-          start: call.start,
-          end: call.end,
-        });
+      if (r.mounted) continue;
+      for (const a of r.routes) {
+        if (a.unknown) {
+          rows.push({
+            router: r.name,
+            method:
+              a.method === "all"
+                ? "ALL"
+                : a.method === "?"
+                  ? "?"
+                  : a.method.toUpperCase(),
+            path: "<unknown>",
+            start: a.call.start,
+            end: a.call.end,
+            unknown: true,
+          });
+        } else {
+          const path = a.segments.join("/");
+          rows.push({
+            router: r.name,
+            method: a.method === "all" ? "ALL" : a.method.toUpperCase(),
+            path: path === "" ? "/" : path,
+            start: a.call.start,
+            end: a.call.end,
+          });
+        }
       }
     }
   });
