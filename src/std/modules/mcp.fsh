@@ -1726,6 +1726,12 @@ export class McpClient {
     let headerVals: string[] = [];
     if (options.headers !== null) {
       for (const [k, v] of Object.entries(options.headers!)) {
+        if (!__mcpValidHeaderName(k)) {
+          throw new McpError("config", "invalid MCP HTTP header name");
+        }
+        if (__mcpHasCtlOrCrLf(v)) {
+          throw new McpError("config", "invalid MCP HTTP header value");
+        }
         headerKeys.push(k);
         headerVals.push(v);
       }
@@ -2499,6 +2505,56 @@ function __mcpScrub(text: string, secrets: Ref<string[]>): string {
   return out;
 }
 
+type __mcpHttpSent = {
+  res: Response;
+  secrets: string[];
+};
+
+function __mcpHasCtlOrCrLf(s: string): boolean {
+  for (let i: usize = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 0 || c === 10 || c === 13) return true;
+  }
+  return false;
+}
+
+function __mcpValidHeaderName(name: string): boolean {
+  if (name.length === 0) return false;
+  for (let i: usize = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    const ok =
+      (c >= 48 && c <= 57) ||
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      c === 33 ||
+      c === 35 ||
+      c === 36 ||
+      c === 37 ||
+      c === 38 ||
+      c === 39 ||
+      c === 42 ||
+      c === 43 ||
+      c === 45 ||
+      c === 46 ||
+      c === 94 ||
+      c === 95 ||
+      c === 96 ||
+      c === 124 ||
+      c === 126;
+    if (!ok) return false;
+  }
+  return true;
+}
+
+function __mcpValidSessionId(sid: string): boolean {
+  if (sid.length === 0) return false;
+  for (let i: usize = 0; i < sid.length; i++) {
+    const c = sid.charCodeAt(i);
+    if (c < 0x21 || c > 0x7e) return false;
+  }
+  return true;
+}
+
 async function __mcpResolveToken(
   state: Ref<shared<__mcpHttpState>>,
 ): Promise<string | null> throws McpError {
@@ -2510,11 +2566,23 @@ async function __mcpResolveToken(
         "MCP access token provider returned an empty token",
       );
     }
+    if (__mcpHasCtlOrCrLf(tok)) {
+      throw new McpError(
+        "auth",
+        "MCP access token contains invalid control characters",
+      );
+    }
     return tok;
   }
   if (state.authToken !== null) {
     if (state.authToken!.trim().length === 0) {
       throw new McpError("config", "authToken must not be empty");
+    }
+    if (__mcpHasCtlOrCrLf(state.authToken!)) {
+      throw new McpError(
+        "config",
+        "authToken contains invalid control characters",
+      );
     }
     return state.authToken!.clone();
   }
@@ -2535,10 +2603,20 @@ async function __mcpHttpSend(
   body: string | null,
   signal: AbortSignal,
   userSignal: Ref<AbortSignal | null>,
-): Promise<Response> throws McpError {
+): Promise<__mcpHttpSent> throws McpError {
   const token = await __mcpResolveToken(state);
   let secrets: string[] = [];
   if (token !== null) secrets.push(token!.clone());
+  for (let i: usize = 0; i < state.headerKeys.length; i++) {
+    if (state.headerKeys[i].toLowerCase() === "authorization") {
+      const val = state.headerVals[i];
+      if (val.length > 0) secrets.push(val.clone());
+      if (val.toLowerCase().startsWith("bearer ")) {
+        const bare = val.slice(7).trim();
+        if (bare.length > 0) secrets.push(bare);
+      }
+    }
+  }
 
   let curUrl = state.url.clone();
   let hops: i64 = 0;
@@ -2577,6 +2655,7 @@ async function __mcpHttpSend(
           headers: headers,
           body: body!.clone(),
           redirect: "manual",
+          maxResponseBytes: state.maxMessageBytes,
           signal: signal.clone(),
         });
       } else {
@@ -2584,6 +2663,7 @@ async function __mcpHttpSend(
           method: method.clone(),
           headers: headers,
           redirect: "manual",
+          maxResponseBytes: state.maxMessageBytes,
           signal: signal.clone(),
         });
       }
@@ -2593,6 +2673,14 @@ async function __mcpHttpSend(
       }
       if (signal.aborted) {
         throw new McpError("timeout", "MCP HTTP request timed out");
+      }
+      if (e.message.includes("the response's body is over ")) {
+        throw new McpError(
+          "size_limit",
+          "MCP HTTP response exceeds maxMessageBytes (" +
+            String(state.maxMessageBytes) +
+            ")",
+        );
       }
       throw new McpError(
         "network",
@@ -2651,11 +2739,17 @@ async function __mcpHttpSend(
 
     const newSid = res.headers.get("mcp-session-id");
     if (newSid !== null && newSid!.length > 0) {
+      if (!__mcpValidSessionId(newSid!)) {
+        throw new McpError(
+          "invalid_response",
+          "MCP server returned an invalid Mcp-Session-Id header",
+        );
+      }
       state.sessionId.update((s) => {
         s.value = newSid!.clone();
       });
     }
-    return res;
+    return { res: res, secrets: secrets };
   }
 }
 
@@ -2937,22 +3031,21 @@ async function __mcpHttpCallJson(
     );
   }
 
-  const res = await __mcpHttpSend(
+  const sent = await __mcpHttpSend(
     state.clone(),
     "POST",
     body,
     signal.clone(),
     options.signal,
   );
+  const res = sent.res;
   const status = res.status;
   if (status < 200 || status >= 300) {
     let snippet = "";
     try {
       snippet = await __mcpReadBoundedText(res, 4096, signal, options.signal);
     } catch (_e) {}
-    let secrets: string[] = [];
-    if (state.authToken !== null) secrets.push(state.authToken!.clone());
-    const clean = __mcpScrub(snippet.trim(), secrets);
+    const clean = __mcpScrub(snippet.trim(), sent.secrets);
     const detail = clean.length > 0 ? ": " + clean : "";
     throw new McpError(
       "http",
@@ -3011,22 +3104,21 @@ async function __mcpHttpNotifyJson(
     );
   }
 
-  const res = await __mcpHttpSend(
+  const sent = await __mcpHttpSend(
     state.clone(),
     "POST",
     body,
     signal.clone(),
     options.signal,
   );
+  const res = sent.res;
   const status = res.status;
   if (status < 200 || status >= 300) {
     let snippet = "";
     try {
       snippet = await __mcpReadBoundedText(res, 4096, signal, options.signal);
     } catch (_e) {}
-    let secrets: string[] = [];
-    if (state.authToken !== null) secrets.push(state.authToken!.clone());
-    const clean = __mcpScrub(snippet.trim(), secrets);
+    const clean = __mcpScrub(snippet.trim(), sent.secrets);
     const detail = clean.length > 0 ? ": " + clean : "";
     throw new McpError(
       "http",

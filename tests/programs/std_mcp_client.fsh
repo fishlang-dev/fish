@@ -1,7 +1,7 @@
 // expect: stdio: ver=2025-11-25 server=calc@1.0.0 tools=add,greet,slow sum=42 greet=hello Ada type_err=invalid_result val_err=invalid_result tool_err=tool_error:no name given raw_err=true timeout=timeout aborted=aborted after=9 stderr=true closed=true
 // expect: stdio_hardening: bad_ver=unsupported_version oversize=size_limit disposed=true
 // expect: http: ver=2025-03-26 sid=sess-42 auth_calls=4 tools=t1,t2,t3 sum=15 sse=sse-ok bad_shape=invalid_response deleted=true
-// expect: http_hardening: bad_ver=unsupported_version redirect_refused=true leaked=0 oversize_json=size_limit oversize_sse=size_limit max_pages=invalid_response
+// expect: http_hardening: bad_ver=unsupported_version redirect_refused=true leaked=0 oversize_json=size_limit oversize_sse=size_limit max_pages=invalid_response secret_scrubbed=true bad_header=config bad_sid=invalid_response
 // Tests std:mcp's McpClient over both stdio (McpClient.spawn) and Streamable HTTP
 // (McpClient.connect): protocol version negotiation, session ID tracking, bearer token auth
 // with cross-origin redirect refusal, cursor-paginated tools/list, typed tools/call with
@@ -395,6 +395,19 @@ async function testHttpHardening(): Promise<void> throws McpError | IoError {
         h.set("location", evilUrl.clone());
         return new Response(null, { status: 307, headers: h });
       }
+      if (path === "/echo-secret") {
+        const auth = req.headers.get("authorization") ?? "";
+        return new Response("failed for " + auth, { status: 500 });
+      }
+      if (path === "/bad-sid") {
+        let h = new Headers();
+        h.set("content-type", "application/json");
+        h.set("mcp-session-id", "bad sid with space");
+        return new Response(
+          '{"jsonrpc":"2.0","result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"x","version":"0"}},"id":1}',
+          { headers: h },
+        );
+      }
       const body = await req.text();
       let msg: Json;
       try {
@@ -528,12 +541,45 @@ async function testHttpHardening(): Promise<void> throws McpError | IoError {
     if (e instanceof McpError) maxPagesErr = e.code;
   }
 
+  const dynSecret = "dyn-oauth-secret-xyz";
+  let secretScrubbed = false;
+  try {
+    const _c = await McpClient.connect(base + "/echo-secret", {
+      getAccessToken: async (): Promise<string> => dynSecret,
+    });
+  } catch (e) {
+    if (
+      e instanceof McpError &&
+      e.code === "http" &&
+      !e.message.includes(dynSecret) &&
+      e.message.includes("[REDACTED]")
+    ) {
+      secretScrubbed = true;
+    }
+  }
+
+  let badHeader = "";
+  try {
+    const _c = await McpClient.connect(base + "/mcp", {
+      headers: { "x-custom": "ok\r\nX-Injected: 1" },
+    });
+  } catch (e) {
+    if (e instanceof McpError) badHeader = e.code;
+  }
+
+  let badSid = "";
+  try {
+    const _c = await McpClient.connect(base + "/bad-sid");
+  } catch (e) {
+    if (e instanceof McpError) badSid = e.code;
+  }
+
   client.close();
   mockServer.stop();
   evilServer.stop();
 
   console.log(
-    `http_hardening: bad_ver=${badVer} redirect_refused=${redirectRefused} leaked=${st.leakedHits.load()} oversize_json=${oversizeJson} oversize_sse=${oversizeSse} max_pages=${maxPagesErr}`,
+    `http_hardening: bad_ver=${badVer} redirect_refused=${redirectRefused} leaked=${st.leakedHits.load()} oversize_json=${oversizeJson} oversize_sse=${oversizeSse} max_pages=${maxPagesErr} secret_scrubbed=${secretScrubbed} bad_header=${badHeader} bad_sid=${badSid}`,
   );
 }
 
