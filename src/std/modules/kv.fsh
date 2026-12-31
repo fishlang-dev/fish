@@ -47,10 +47,13 @@ const RECORD: i64 = 16;
 const MAX_KEY: i64 = 1024;
 // A key and value longer than this together keep the value in a chain of pages of its own.
 const INLINE: i64 = 1024;
-// LeafCell flags: the key or the value was given as a string, and the value lives in a page chain.
+// LeafCell flags: the key or the value was given as a string, the value lives in a page chain,
+// and the cell carries an expiration timestamp in milliseconds since the Unix epoch.
 const KEY_TEXT: i64 = 1;
 const VALUE_TEXT: i64 = 2;
 const VALUE_CHAINED: i64 = 4;
+const HAS_EXPIRY: i64 = 8;
+const MAX_I64: i64 = 9223372036854775807;
 // How many entries compact copies per transaction.
 const BATCH: i64 = 1000;
 // How many milliseconds a checkpoint waits for open snapshots to close. A commit waits only once
@@ -79,18 +82,37 @@ export type KvRange = {
   limit?: i64;
 };
 
+// Options for put: ttl is how many milliseconds the key lives before it expires.
+export type KvPutOptions = {
+  ttl?: i64;
+};
+
 // A key and its value, each a string when it was given as one.
 export type KvEntry = { key: string | u8[]; value: string | u8[] };
+
+class LiveEntry {
+  key: string | u8[];
+  value: string | u8[];
+  expiresAt: i64;
+  constructor(key: string | u8[], value: string | u8[], expiresAt: i64) {
+    this.key = key;
+    this.value = value;
+    this.expiresAt = expiresAt;
+  }
+}
 
 class LeafCell {
   key: u8[];
   flags: i64;
   // The value's bytes, or for a chained value its first page then its length.
   body: u8[];
-  constructor(key: u8[], flags: i64, body: u8[]) {
+  // Unix time in milliseconds when this entry expires, or 0 when it does not expire.
+  expiresAt: i64;
+  constructor(key: u8[], flags: i64, body: u8[], expiresAt: i64 = 0) {
     this.key = key;
     this.flags = flags;
     this.body = body;
+    this.expiresAt = expiresAt;
   }
 }
 
@@ -127,6 +149,7 @@ export class KvTx {
   #pages: i64;
   #free: i64;
   #freed: i64;
+  #nextExpiry: i64;
   #dirty: Map<i64, u8[]> = new Map();
 
   constructor(fd: i64, log: i64, logged: Ref<Map<i64, i64>>, head: Ref<u8[]>) {
@@ -137,13 +160,21 @@ export class KvTx {
     this.#pages = getInt(head, 16, 8);
     this.#free = getInt(head, 24, 8);
     this.#freed = getInt(head, 32, 8);
+    this.#nextExpiry = getInt(head, 40, 8);
   }
 
   get(
     this: Ref<this>,
     key: string | u8[],
   ): string | u8[] | null throws IoError {
-    const k = bytesOf(key);
+    return this.#getAt(bytesOf(key), Date.now());
+  }
+
+  #getAt(
+    this: Ref<this>,
+    k: Ref<u8[]>,
+    now: i64,
+  ): string | u8[] | null throws IoError {
     let at = this.#root;
     while (true) {
       const node = this.#node(at);
@@ -153,7 +184,9 @@ export class KvTx {
       }
       const [i, found] = search(node.cells, k);
       if (!found) return null;
-      return this.#value(node.cells[i as usize]);
+      const cell: Ref<LeafCell> = node.cells[i as usize];
+      if (isExpired(cell, now)) return null;
+      return this.#value(cell);
     }
     return null;
   }
@@ -166,6 +199,33 @@ export class KvTx {
     this: Mut<this>,
     key: string | u8[],
     value: string | u8[],
+    options: KvPutOptions = {},
+  ): void throws IoError {
+    const k = bytesOf(key);
+    if ((k.length as i64) > MAX_KEY)
+      throw invalid(
+        "a key is at most " +
+          String(MAX_KEY) +
+          " bytes, not " +
+          String(k.length),
+      );
+    const now = Date.now();
+    let expiresAt: i64 = 0;
+    if (options.ttl !== undefined) {
+      const ttl = options.ttl;
+      if (ttl <= 0)
+        throw invalid("ttl must be positive, not " + String(ttl));
+      expiresAt = ttl > MAX_I64 - now ? MAX_I64 : now + ttl;
+    }
+    this.#reclaimIfDue(now);
+    this.__putAt(key, value, expiresAt);
+  }
+
+  __putAt(
+    this: Mut<this>,
+    key: string | u8[],
+    value: string | u8[],
+    expiresAt: i64,
   ): void throws IoError {
     const k = bytesOf(key);
     if ((k.length as i64) > MAX_KEY)
@@ -178,7 +238,8 @@ export class KvTx {
     const v = bytesOf(value);
     let flags =
       (typeof key === "string" ? KEY_TEXT : 0) |
-      (typeof value === "string" ? VALUE_TEXT : 0);
+      (typeof value === "string" ? VALUE_TEXT : 0) |
+      (expiresAt > 0 ? HAS_EXPIRY : 0);
     let body: u8[] = [];
     if (((k.length + v.length) as i64) > INLINE) {
       body = new Array(16).fill(0 as u8);
@@ -188,7 +249,15 @@ export class KvTx {
     } else {
       body = v;
     }
-    const split = this.#insert(this.#root, new LeafCell(k, flags, body));
+    if (
+      expiresAt > 0 &&
+      (this.#nextExpiry === 0 || expiresAt < this.#nextExpiry)
+    )
+      this.#nextExpiry = expiresAt;
+    const split = this.#insert(
+      this.#root,
+      new LeafCell(k, flags, body, expiresAt),
+    );
     if (split !== null) {
       let root = new Node(false);
       root.children.push(this.#root);
@@ -202,16 +271,13 @@ export class KvTx {
 
   // Whether the key was there to delete.
   delete(this: Mut<this>, key: string | u8[]): boolean throws IoError {
+    const now = Date.now();
     const k = bytesOf(key);
-    if (!this.has(k.clone())) return false;
+    const live = this.#getAt(k, now) !== null;
+    this.#reclaimIfDue(now);
+    if (!live) return false;
     this.#remove(this.#root, k);
-    while (true) {
-      const top = this.#node(this.#root);
-      if (top.leaf || top.children.length > 1) break;
-      const old = this.#root;
-      this.#root = top.children[0];
-      this.#release(old);
-    }
+    this.#collapseRoot();
     return true;
   }
 
@@ -229,7 +295,27 @@ export class KvTx {
     let out: KvEntry[] = [];
     const limit = options.limit ?? -1;
     if (limit === 0) return out;
-    this.#collect(this.#root, lo, hi, options.reverse ?? false, limit, out);
+    this.#collect(
+      this.#root,
+      lo,
+      hi,
+      options.reverse ?? false,
+      limit,
+      Date.now(),
+      out,
+    );
+    return out;
+  }
+
+  __liveRange(
+    this: Ref<this>,
+    start: Ref<u8[] | null>,
+    limit: i64,
+    now: i64,
+  ): LiveEntry[] throws IoError {
+    let out: LiveEntry[] = [];
+    if (limit === 0) return out;
+    this.#collectLive(this.#root, start, limit, now, out);
     return out;
   }
 
@@ -241,6 +327,7 @@ export class KvTx {
     hi: Ref<u8[] | null>,
     reverse: boolean,
     limit: i64,
+    now: i64,
     out: Mut<KvEntry[]>,
   ): void throws IoError {
     const node = this.#node(at);
@@ -252,6 +339,7 @@ export class KvTx {
         const cell: Ref<LeafCell> = node.cells[i as usize];
         if (lo !== null && compare(cell.key, lo) < 0) continue;
         if (hi !== null && compare(cell.key, hi) >= 0) continue;
+        if (isExpired(cell, now)) continue;
         const key: string | u8[] =
           (cell.flags & KEY_TEXT) !== 0
             ? new TextDecoder().decode(cell.key)
@@ -268,8 +356,138 @@ export class KvTx {
         compare(node.keys[i as usize], lo) <= 0
       )
         continue;
-      this.#collect(node.children[i as usize], lo, hi, reverse, limit, out);
+      this.#collect(
+        node.children[i as usize],
+        lo,
+        hi,
+        reverse,
+        limit,
+        now,
+        out,
+      );
     }
+  }
+
+  #collectLive(
+    this: Ref<this>,
+    at: i64,
+    lo: Ref<u8[] | null>,
+    limit: i64,
+    now: i64,
+    out: Mut<LiveEntry[]>,
+  ): void throws IoError {
+    const node = this.#node(at);
+    const n = (node.leaf ? node.cells.length : node.children.length) as i64;
+    for (let i: i64 = 0; i < n; i++) {
+      if (limit > 0 && (out.length as i64) >= limit) return;
+      if (node.leaf) {
+        const cell: Ref<LeafCell> = node.cells[i as usize];
+        if (lo !== null && compare(cell.key, lo) < 0) continue;
+        if (isExpired(cell, now)) continue;
+        const key: string | u8[] =
+          (cell.flags & KEY_TEXT) !== 0
+            ? new TextDecoder().decode(cell.key)
+            : cell.key.clone();
+        out.push(new LiveEntry(key, this.#value(cell), cell.expiresAt));
+        continue;
+      }
+      if (
+        lo !== null &&
+        i < (node.keys.length as i64) &&
+        compare(node.keys[i as usize], lo) <= 0
+      )
+        continue;
+      this.#collectLive(node.children[i as usize], lo, limit, now, out);
+    }
+  }
+
+  #reclaimIfDue(this: Mut<this>, now: i64): void throws IoError {
+    if (this.#nextExpiry === 0 || this.#nextExpiry > now) return;
+    const [_empty, next] = this.#prune(this.#root, now, true);
+    this.#nextExpiry = next;
+    this.#collapseRoot();
+  }
+
+  #collapseRoot(this: Mut<this>): void throws IoError {
+    while (true) {
+      const top = this.#node(this.#root);
+      if (top.leaf || top.children.length > 1) break;
+      const old = this.#root;
+      this.#root = top.children[0];
+      this.#release(old);
+    }
+  }
+
+  // Drops every expired cell below at, releasing its overflow pages and any empty subtrees, and
+  // returns whether at became empty (for a non-root node) along with the earliest remaining expiry.
+  #prune(
+    this: Mut<this>,
+    at: i64,
+    now: i64,
+    isRoot: boolean,
+  ): [boolean, i64] throws IoError {
+    let node = this.#node(at);
+    if (node.leaf) {
+      let hasExpired = false;
+      let minExpiry: i64 = 0;
+      for (const cell of node.cells) {
+        if (isExpired(cell, now)) {
+          hasExpired = true;
+        } else if (
+          cell.expiresAt !== 0 &&
+          (minExpiry === 0 || cell.expiresAt < minExpiry)
+        ) {
+          minExpiry = cell.expiresAt;
+        }
+      }
+      if (!hasExpired) return [false, minExpiry];
+      let kept: LeafCell[] = [];
+      for (const cell of node.cells) {
+        if (isExpired(cell, now)) {
+          this.#releaseChain(cell);
+        } else {
+          kept.push(
+            new LeafCell(
+              cell.key.clone(),
+              cell.flags,
+              cell.body.clone(),
+              cell.expiresAt,
+            ),
+          );
+        }
+      }
+      node.cells = kept;
+      if (node.cells.length > 0 || isRoot) this.#write(at, node);
+      return [!isRoot && node.cells.length === 0, minExpiry];
+    }
+    let minExpiry: i64 = 0;
+    let changed = false;
+    for (let i = (node.children.length as i64) - 1; i >= 0; i--) {
+      const [childEmpty, childMin] = this.#prune(
+        node.children[i as usize],
+        now,
+        false,
+      );
+      if (childMin !== 0 && (minExpiry === 0 || childMin < minExpiry))
+        minExpiry = childMin;
+      if (childEmpty) {
+        if (node.children.length >= 2) {
+          this.#release(node.children[i as usize]);
+          node.children.splice(i, 1);
+          node.keys.splice(i === 0 ? 0 : i - 1, 1);
+          changed = true;
+        } else {
+          this.#release(node.children[0]);
+          if (isRoot) {
+            this.#write(at, new Node(true));
+            return [false, 0];
+          }
+          return [true, 0];
+        }
+      }
+    }
+    if (changed) this.#write(at, node);
+    return [false, minExpiry];
   }
 
   #insert(
@@ -437,12 +655,21 @@ export class KvTx {
     this.#write(this.#root, new Node(true));
   }
 
-  // The pages the transaction changed, and the header recording its root, page count and free
-  // list, which the store commits; the transaction is spent by it.
+  // The pages the transaction changed, and the header recording its root, page count, free
+  // list and earliest expiry, which the store commits; the transaction is spent by it.
   __changes(this: Mut<this>): Map<i64, u8[]> {
     let changes: Map<i64, u8[]> = new Map();
     if (this.#dirty.size === 0) return changes;
-    changes.set(0, header(this.#root, this.#pages, this.#free, this.#freed));
+    changes.set(
+      0,
+      header(
+        this.#root,
+        this.#pages,
+        this.#free,
+        this.#freed,
+        this.#nextExpiry,
+      ),
+    );
     for (const [at, page] of this.#dirty) changes.set(at, page.clone());
     return changes;
   }
@@ -605,10 +832,11 @@ export class KvStore {
     this: Mut<this>,
     key: string | u8[],
     value: string | u8[],
+    options: KvPutOptions = {},
   ): void throws IoError {
     this.#writable();
     let tx = new KvTx(this.#fd, this.#log, this.#logged, this.#head);
-    tx.put(key, value);
+    tx.put(key, value, options);
     const changes = tx.__changes();
     this.#commit(changes);
   }
@@ -707,18 +935,17 @@ export class KvStore {
       if (existsSync(leftover)) unlinkSync(leftover);
     {
       using copy = KvStore.open(temp);
+      const now = Date.now();
       let after: u8[] | null = null;
       while (true) {
-        const batch =
-          after === null
-            ? this.range({ limit: BATCH })
-            : this.range({ start: after.clone(), limit: BATCH });
+        const batch = this.view((tx) => tx.__liveRange(after, BATCH, now));
         if (batch.length === 0) break;
         let last = bytesOf(batch[batch.length - 1].key);
         last.push(0);
         after = last;
         copy.update((tx) => {
-          for (const e of batch) tx.put(copyOf(e.key), copyOf(e.value));
+          for (const e of batch)
+            tx.__putAt(copyOf(e.key), copyOf(e.value), e.expiresAt);
         });
       }
       copy.close();
@@ -977,14 +1204,25 @@ function checksum(record: Ref<u8[]>): i64 {
   return crc32(copy);
 }
 
-function header(root: i64, pages: i64, free: i64, freed: i64): u8[] {
+function header(
+  root: i64,
+  pages: i64,
+  free: i64,
+  freed: i64,
+  nextExpiry: i64 = 0,
+): u8[] {
   let page: u8[] = new Array(PAGE).fill(0 as u8);
   put(page, 0, new TextEncoder().encode(MAGIC));
   putInt(page, 8, root, 8);
   putInt(page, 16, pages, 8);
   putInt(page, 24, free, 8);
   putInt(page, 32, freed, 8);
+  putInt(page, 40, nextExpiry, 8);
   return page;
+}
+
+function isExpired(cell: Ref<LeafCell>, now: i64): boolean {
+  return cell.expiresAt !== 0 && cell.expiresAt <= now;
 }
 
 function copyOf(data: Ref<string | u8[]>): string | u8[] {
@@ -1053,7 +1291,8 @@ function childFor(keys: Ref<u8[][]>, key: Ref<u8[]>): i64 {
 }
 
 function cellSize(cell: Ref<LeafCell>): i64 {
-  return 7 + (cell.key.length as i64) + (cell.body.length as i64);
+  const head: i64 = (cell.flags & HAS_EXPIRY) !== 0 ? 15 : 7;
+  return head + (cell.key.length as i64) + (cell.body.length as i64);
 }
 
 function size(node: Ref<Node>): i64 {
@@ -1093,7 +1332,12 @@ function encode(node: Ref<Node>): u8[] {
       page[at as usize] = cell.flags as u8;
       putInt(page, at + 1, cell.key.length as i64, 2);
       putInt(page, at + 3, cell.body.length as i64, 4);
-      at = put(page, at + 7, cell.key);
+      at = at + 7;
+      if ((cell.flags & HAS_EXPIRY) !== 0) {
+        putInt(page, at, cell.expiresAt, 8);
+        at = at + 8;
+      }
+      at = put(page, at, cell.key);
       at = put(page, at, cell.body);
     }
     return page;
@@ -1121,9 +1365,14 @@ function decode(page: Ref<u8[]>): Node {
       const keyLength = getInt(page, at + 1, 2);
       const bodyLength = getInt(page, at + 3, 4);
       at = at + 7;
+      let expiresAt: i64 = 0;
+      if ((flags & HAS_EXPIRY) !== 0) {
+        expiresAt = getInt(page, at, 8);
+        at = at + 8;
+      }
       const key = page.slice(at, at + keyLength);
       const body = page.slice(at + keyLength, at + keyLength + bodyLength);
-      node.cells.push(new LeafCell(key, flags, body));
+      node.cells.push(new LeafCell(key, flags, body, expiresAt));
       at = at + keyLength + bodyLength;
     }
     return node;
