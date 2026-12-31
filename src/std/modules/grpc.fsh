@@ -969,6 +969,9 @@ export macro function service(input: AstStmt, fullName: string): Ast[] {
     lastTrailers(this: Ref<this>): Map<string, string> {
       return this.#state.lastTrailers();
     }
+    close(this: Ref<this>): void {
+      this.#state.close();
+    }
   }`;
   if (clientClass.kind === "export") {
     let d = clientClass.body.clone();
@@ -1387,16 +1390,867 @@ export class GrpcContext {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Multiplexed HTTP/2 client connection with per-stream flow control
+// ---------------------------------------------------------------------------
+
+const __GRPC_H2_INIT_STREAM_WIN: i64 = 65535;
+const __GRPC_H2_CONN_WIN_TARGET: i64 = 1048576;
+const __GRPC_H2_WIN_UPDATE_THRESHOLD: i64 = 32768;
+const __GRPC_H2_MAX_MESSAGE_BYTES: i64 = 16777216;
+
+type __GrpcH2Windows = {
+  sizes: Map<i64, i64>;
+  waiters: Map<i64, Channel<boolean>>;
+};
+
+// Event delivered from the connection reader to a per-stream queue.
+// kind: 1 = initial response headers, 2 = DATA chunk, 3 = trailers,
+//       4 = stream ended normally (END_STREAM), 5 = stream error / reset / disconnect.
+type __GrpcH2Event = {
+  kind: i64;
+  status: i64;
+  headers: Headers;
+  data: u8[];
+  frameLen: i64;
+  error: string;
+  code: i64;
+};
+
+type __GrpcH2StreamQueue = {
+  events: __GrpcH2Event[];
+  closed: boolean;
+  recvRoom: i64;
+  recvOwed: i64;
+};
+
+type __GrpcH2Stream = shared<{
+  id: i64;
+  queue: Lock<__GrpcH2StreamQueue>;
+  wake: Channel<boolean>;
+  ended: Atomic<i64>;
+  headersReceived: Atomic<i64>;
+}>;
+
+type __GrpcH2Conn = shared<{
+  url: string;
+  conn: TcpStream;
+  scheme: string;
+  authority: string;
+  outQueue: Lock<u8[][]>;
+  outWake: Channel<boolean>;
+  writerStop: Atomic<i64>;
+  writerDone: Channel<boolean>;
+  ready: Channel<boolean>;
+  stopper: AbortController;
+  readStopper: AbortController;
+  closed: Atomic<i64>;
+  goaway: Atomic<i64>;
+  nextStreamId: Atomic<i64>;
+  maxFrameSize: Atomic<i64>;
+  initialWindow: Atomic<i64>;
+  streams: Lock<Map<i64, __GrpcH2Stream>>;
+  windows: Lock<__GrpcH2Windows>;
+}>;
+
+function __grpcH2Enqueue(conn: Ref<__GrpcH2Conn>, frame: u8[]): void {
+  conn.outQueue.update((q) => {
+    q.push(frame);
+  });
+  conn.outWake.trySend(true);
+}
+
+function __grpcH2WakeAllWindows(conn: Ref<__GrpcH2Conn>): void {
+  const waiters = conn.windows.update((w): Channel<boolean>[] => {
+    let out: Channel<boolean>[] = [];
+    for (const ch of w.waiters.values()) out.push(ch.clone());
+    w.waiters.clear();
+    return out;
+  });
+  for (const ch of waiters) ch.close();
+}
+
+function __grpcH2WakeWindow(conn: Ref<__GrpcH2Conn>, id: i64): void {
+  const ch = conn.windows.update((w): Channel<boolean> | null => {
+    const found = w.waiters.get(id);
+    if (found !== null) w.waiters.delete(id);
+    return found;
+  });
+  if (ch !== null) ch.close();
+}
+
+function __grpcH2ForgetWindow(conn: Ref<__GrpcH2Conn>, id: i64): void {
+  const ch = conn.windows.update((w): Channel<boolean> | null => {
+    w.sizes.delete(id);
+    const found = w.waiters.get(id);
+    if (found !== null) w.waiters.delete(id);
+    return found;
+  });
+  if (ch !== null) ch.close();
+}
+
+function __grpcH2PushEvent(st: Ref<__GrpcH2Stream>, ev: __GrpcH2Event): void {
+  const wake = st.queue.update((q): boolean => {
+    if (q.closed) return false;
+    q.events.push(ev);
+    return true;
+  });
+  if (wake) st.wake.trySend(true);
+}
+
+function __grpcH2FinishStream(st: Ref<__GrpcH2Stream>): void {
+  st.ended.store(1);
+  st.queue.update((q) => {
+    if (!q.closed) {
+      q.events.push({
+        kind: 4,
+        status: 0,
+        headers: new Headers(),
+        data: [],
+        frameLen: 0,
+        error: "",
+        code: 0,
+      });
+      q.closed = true;
+    }
+  });
+  st.wake.close();
+}
+
+function __grpcH2FailStream(
+  st: Ref<__GrpcH2Stream>,
+  code: i64,
+  message: string,
+): void {
+  st.ended.store(1);
+  st.queue.update((q) => {
+    if (!q.closed) {
+      q.events.push({
+        kind: 5,
+        status: 0,
+        headers: new Headers(),
+        data: [],
+        frameLen: 0,
+        error: message.clone(),
+        code: code,
+      });
+      q.closed = true;
+    }
+  });
+  st.wake.close();
+}
+
+function __grpcH2MaybeDrainClose(conn: Ref<__GrpcH2Conn>): void {
+  if (conn.goaway.load() === 0 && conn.closed.load() === 0) return;
+  const empty = conn.streams.update((m): boolean => m.size === 0);
+  if (empty) conn.readStopper.abort();
+}
+
+function __grpcH2CancelStream(
+  conn: Ref<__GrpcH2Conn>,
+  st: Ref<__GrpcH2Stream>,
+): void {
+  const first = st.ended.exchange(1) === 0;
+  if (!first) return;
+  const removed = conn.streams.update((m): boolean => m.delete(st.id));
+  __grpcH2ForgetWindow(conn, st.id);
+  if (removed && conn.closed.load() === 0) {
+    __grpcH2Enqueue(conn, Http2.reset(st.id, 8));
+  }
+  st.queue.update((q) => {
+    q.closed = true;
+  });
+  st.wake.close();
+  __grpcH2MaybeDrainClose(conn);
+}
+
+function __grpcH2CloseConn(conn: Ref<__GrpcH2Conn>): void {
+  conn.goaway.store(1);
+  const first = conn.closed.exchange(1) === 0;
+  if (!first) return;
+  conn.writerStop.store(1);
+  conn.readStopper.abort();
+  conn.stopper.abort();
+  conn.outWake.close();
+  conn.conn.shutdown("both");
+}
+
+function __grpcH2ResetCodeToStatus(errCode: i64): i64 {
+  if (errCode === 7) return GrpcStatus.UNAVAILABLE;
+  if (errCode === 8) return GrpcStatus.CANCELLED;
+  if (errCode === 11) return GrpcStatus.RESOURCE_EXHAUSTED;
+  if (errCode === 12) return GrpcStatus.PERMISSION_DENIED;
+  return GrpcStatus.INTERNAL;
+}
+
+async function __grpcH2Writer(conn: __GrpcH2Conn): Promise<void> {
+  let failed = false;
+  while (true) {
+    const batch = conn.outQueue.update((q): u8[][] => {
+      if (q.length === 0) return [];
+      return q.splice(0);
+    });
+    if (batch.length === 0) {
+      if (conn.writerStop.load() !== 0 || failed) break;
+      let gotWake = false;
+      try {
+        gotWake =
+          (await conn.outWake.receive(conn.stopper.signal.clone())) !== null;
+      } catch (_e) {}
+      if (!gotWake) {
+        if (failed || conn.closed.load() !== 0) break;
+        const tail = conn.outQueue.update((q): u8[][] => q.splice(0));
+        if (tail.length === 0) break;
+        let combined: u8[] = [];
+        for (const f of tail) Http1.append(combined, f);
+        try {
+          await conn.conn.write(combined);
+        } catch (_e) {}
+        break;
+      }
+      continue;
+    }
+    if (failed) continue;
+    let combined: u8[] = [];
+    for (const f of batch) {
+      if (combined.length > 0 && combined.length + f.length > 32768) {
+        const piece = combined.splice(0);
+        try {
+          await conn.conn.write(piece, conn.stopper.signal.clone());
+        } catch (_e) {
+          failed = true;
+          conn.closed.store(1);
+          conn.stopper.abort();
+          conn.readStopper.abort();
+          conn.conn.shutdown("both");
+          break;
+        }
+      }
+      Http1.append(combined, f);
+    }
+    if (!failed && combined.length > 0) {
+      try {
+        await conn.conn.write(combined, conn.stopper.signal.clone());
+      } catch (_e) {
+        failed = true;
+        conn.closed.store(1);
+        conn.stopper.abort();
+        conn.readStopper.abort();
+        conn.conn.shutdown("both");
+      }
+    }
+  }
+  conn.writerDone.close();
+}
+
+async function __grpcH2Fill(
+  conn: Ref<TcpStream>,
+  buffer: Mut<u8[]>,
+  need: i64,
+  signal: Ref<AbortSignal>,
+): Promise<i64> {
+  while ((buffer.length as i64) < need) {
+    try {
+      const got = await conn.read(65536, signal.clone());
+      if (got.length === 0) return 0;
+      for (const b of got) buffer.push(b);
+    } catch (_e) {
+      return -1;
+    }
+  }
+  return 1;
+}
+
+function __grpcH2Fault(kind: i64, flags: i64, id: i64, length: i64): i64 {
+  const single = kind === 4 || kind === 6 || kind === 7;
+  if (single ? id !== 0 : id === 0 && (kind <= 3 || kind === 9)) return 1;
+  if (kind === 2) return length === 5 ? 0 : 6;
+  if (kind === 3 || kind === 8) return length === 4 ? 0 : 6;
+  if (kind === 4) {
+    const right = (flags & 1) !== 0 ? length === 0 : length % 6 === 0;
+    return right ? 0 : 6;
+  }
+  if (kind === 6) return length === 8 ? 0 : 6;
+  if (kind === 7) return length >= 8 ? 0 : 6;
+  return 0;
+}
+
+async function __grpcH2Reader(conn: __GrpcH2Conn): Promise<void> {
+  let buffer: u8[] = [];
+  let hpack = new Http2Hpack(65536);
+  let continuing: i64 = 0;
+  let continuingEnds = false;
+  let fragments: u8[] = [];
+  let connOwed: i64 = 0;
+  let failReason = "gRPC HTTP/2 connection closed";
+
+  const readSig = conn.readStopper.signal;
+  while (true) {
+    if (readSig.aborted) break;
+    const head = await __grpcH2Fill(conn.conn, buffer, 9, readSig);
+    if (head !== 1) {
+      if (head === 0) failReason = "gRPC peer closed the HTTP/2 connection";
+      break;
+    }
+    const length = Http2.frameLength(buffer);
+    if (length > 16384) {
+      failReason = "server sent an HTTP/2 frame larger than 16 KiB";
+      break;
+    }
+    const whole = await __grpcH2Fill(conn.conn, buffer, 9 + length, readSig);
+    if (whole !== 1) {
+      if (whole === 0) failReason = "gRPC peer closed the HTTP/2 connection";
+      break;
+    }
+    const f = Http2.take(buffer);
+    if (continuing !== 0 && (f.kind !== 9 || f.id !== continuing)) {
+      failReason = "protocol error: expected CONTINUATION frame";
+      break;
+    }
+    if (continuing === 0 && f.kind === 9) {
+      failReason = "protocol error: unexpected CONTINUATION frame";
+      break;
+    }
+    if (__grpcH2Fault(f.kind, f.flags, f.id, length) !== 0 || f.kind === 5) {
+      failReason = "protocol error: invalid HTTP/2 frame";
+      break;
+    }
+
+    if (f.kind === 4) {
+      // SETTINGS
+      if ((f.flags & 1) !== 0) continue;
+      let initial: i64 = -1;
+      for (let i: usize = 0; i + 5 < f.payload.length; i += 6) {
+        const key = ((f.payload[i] as i64) << 8) | (f.payload[i + 1] as i64);
+        const value = Http2.u32(f.payload, i + 2);
+        if (key === 4) {
+          if (value > 2147483647) {
+            failReason = "peer SETTINGS_INITIAL_WINDOW_SIZE overflow";
+            initial = -2;
+            break;
+          }
+          initial = value;
+        } else if (key === 5 && value >= 16384 && value <= 16777215) {
+          conn.maxFrameSize.store(value < 65536 ? value : 65536);
+        }
+      }
+      if (initial === -2) break;
+      if (initial >= 0) {
+        const delta = initial - conn.initialWindow.exchange(initial);
+        const winOverflow = conn.windows.update((w): boolean => {
+          for (const k of w.sizes.keys()) {
+            if (k !== 0) {
+              const next = w.sizes.get(k)! + delta;
+              if (next > 2147483647) return true;
+              w.sizes.set(k, next);
+            }
+          }
+          return false;
+        });
+        if (winOverflow) {
+          failReason =
+            "flow control error: SETTINGS_INITIAL_WINDOW_SIZE overflow";
+          break;
+        }
+        if (delta > 0) __grpcH2WakeAllWindows(conn);
+      }
+      const ackPayload: u8[] = [];
+      __grpcH2Enqueue(conn, Http2.frame(4, 1, 0, ackPayload));
+      conn.ready.close();
+    } else if (f.kind === 6) {
+      // PING
+      if ((f.flags & 1) === 0) {
+        __grpcH2Enqueue(conn, Http2.frame(6, 1, 0, f.payload));
+      }
+    } else if (f.kind === 8) {
+      // WINDOW_UPDATE
+      const inc = Http2.u32(f.payload, 0) & 2147483647;
+      if (inc === 0) {
+        failReason = "protocol error: WINDOW_UPDATE increment of 0";
+        break;
+      }
+      const id = f.id;
+      const res = conn.windows.update(
+        (w): { overflow: boolean; existed: boolean } => {
+          const cur = w.sizes.get(id);
+          if (cur === null) return { overflow: false, existed: false };
+          const next = cur + inc;
+          if (next > 2147483647) return { overflow: true, existed: true };
+          w.sizes.set(id, next);
+          return { overflow: false, existed: true };
+        },
+      );
+      if (res.overflow) {
+        failReason = "peer WINDOW_UPDATE overflow";
+        break;
+      }
+      if (inc > 0 && res.existed) {
+        if (id === 0) __grpcH2WakeAllWindows(conn);
+        else __grpcH2WakeWindow(conn, id);
+      }
+    } else if (f.kind === 7) {
+      // GOAWAY: mark connection draining so new calls open a fresh connection;
+      // fail streams > lastStreamId with UNAVAILABLE, let <= lastStreamId finish.
+      const lastStreamId = Http2.u32(f.payload, 0) & 2147483647;
+      const errCode = Http2.u32(f.payload, 4);
+      conn.goaway.store(1);
+      const refused = conn.streams.update((m): __GrpcH2Stream[] => {
+        let out: __GrpcH2Stream[] = [];
+        let ids: i64[] = [];
+        for (const [sid, st] of m.entries()) {
+          if (sid > lastStreamId) {
+            out.push(st.clone());
+            ids.push(sid);
+          }
+        }
+        for (const sid of ids) m.delete(sid);
+        return out;
+      });
+      for (const st of refused) {
+        __grpcH2ForgetWindow(conn, st.id);
+        __grpcH2FailStream(
+          st,
+          GrpcStatus.UNAVAILABLE,
+          "server sent GOAWAY (code " + String(errCode) + ")",
+        );
+      }
+      const empty = conn.streams.update((m): boolean => m.size === 0);
+      if (empty) break;
+    } else if (f.kind === 3) {
+      // RST_STREAM
+      const errCode = Http2.u32(f.payload, 0);
+      const st = conn.streams.update((m): __GrpcH2Stream | null => {
+        const found = m.get(f.id);
+        if (found !== null) m.delete(f.id);
+        return found;
+      });
+      __grpcH2ForgetWindow(conn, f.id);
+      if (st !== null) {
+        __grpcH2FailStream(
+          st,
+          __grpcH2ResetCodeToStatus(errCode),
+          "stream reset by server with HTTP/2 error " + String(errCode),
+        );
+      }
+      __grpcH2MaybeDrainClose(conn);
+    } else if (f.kind === 1 || f.kind === 9) {
+      // HEADERS or CONTINUATION
+      const opening = f.kind === 1;
+      const frag = opening
+        ? Http2.unpadded(f.payload, f.flags, true)
+        : f.payload;
+      if (frag === null) {
+        failReason = "malformed HEADERS frame";
+        break;
+      }
+      if (opening) {
+        continuing = f.id;
+        continuingEnds = (f.flags & 1) !== 0;
+        fragments = [];
+      }
+      Http1.append(fragments, frag);
+      if (fragments.length > 65536) {
+        failReason = "response header block exceeded 64 KiB";
+        break;
+      }
+      if ((f.flags & 4) === 0) continue;
+      const sid = continuing;
+      const ends = continuingEnds;
+      continuing = 0;
+      const decoded = hpack.decode(fragments.splice(0), 4096);
+      if (decoded === null) {
+        failReason = "invalid HPACK in response headers";
+        break;
+      }
+      const st = conn.streams.update((m): __GrpcH2Stream | null => {
+        const found = m.get(sid);
+        return found !== null ? found.clone() : null;
+      });
+      if (st === null) continue;
+      if (st.headersReceived.load() !== 0) {
+        let trailers = new Headers();
+        for (let i: usize = 0; i + 1 < decoded.length; i += 2) {
+          if (!decoded[i].startsWith(":"))
+            trailers.append(decoded[i], decoded[i + 1]);
+        }
+        __grpcH2PushEvent(st, {
+          kind: 3,
+          status: 0,
+          headers: trailers,
+          data: [],
+          frameLen: 0,
+          error: "",
+          code: 0,
+        });
+      } else {
+        let code: i64 = -1;
+        let given = new Headers();
+        for (let i: usize = 0; i + 1 < decoded.length; i += 2) {
+          if (decoded[i] === ":status") code = Http1.digits(decoded[i + 1]);
+          else if (!decoded[i].startsWith(":"))
+            given.append(decoded[i], decoded[i + 1]);
+        }
+        if (code >= 200) {
+          st.headersReceived.store(1);
+          __grpcH2PushEvent(st, {
+            kind: 1,
+            status: code,
+            headers: given,
+            data: [],
+            frameLen: 0,
+            error: "",
+            code: 0,
+          });
+        }
+      }
+      if (ends) {
+        conn.streams.update((m) => {
+          m.delete(sid);
+        });
+        __grpcH2ForgetWindow(conn, sid);
+        if (st.headersReceived.load() === 0) {
+          __grpcH2FailStream(
+            st,
+            GrpcStatus.INTERNAL,
+            "HTTP/2 stream ended before response headers",
+          );
+        } else {
+          __grpcH2FinishStream(st);
+        }
+        __grpcH2MaybeDrainClose(conn);
+      }
+    } else if (f.kind === 0) {
+      // DATA
+      const sid = f.id;
+      const ends = (f.flags & 1) !== 0;
+      const piece = Http2.unpadded(f.payload, f.flags, false);
+      if (piece === null) {
+        failReason = "malformed DATA frame";
+        break;
+      }
+      // Replenish connection-level receive window as frames are demultiplexed so one
+      // slow/backpressured stream cannot stall other streams on the same connection.
+      connOwed += length;
+      if (connOwed >= __GRPC_H2_WIN_UPDATE_THRESHOLD) {
+        __grpcH2Enqueue(conn, Http2.windowUpdate(0, connOwed));
+        connOwed = 0;
+      }
+      const st = conn.streams.update((m): __GrpcH2Stream | null => {
+        const found = m.get(sid);
+        return found !== null ? found.clone() : null;
+      });
+      if (st !== null) {
+        if (st.headersReceived.load() === 0) {
+          conn.streams.update((m) => {
+            m.delete(sid);
+          });
+          __grpcH2ForgetWindow(conn, sid);
+          __grpcH2Enqueue(conn, Http2.reset(sid, 1));
+          __grpcH2FailStream(
+            st,
+            GrpcStatus.INTERNAL,
+            "protocol error: DATA frame arrived before response headers",
+          );
+          __grpcH2MaybeDrainClose(conn);
+        } else {
+          const hasBytes = piece.length > 0;
+          const pushed = st.queue.update(
+            (q): { wake: boolean; flowErr: boolean } => {
+              if (q.closed) return { wake: false, flowErr: false };
+              q.recvRoom -= length;
+              if (q.recvRoom < 0) {
+                q.closed = true;
+                return { wake: false, flowErr: true };
+              }
+              if (hasBytes || length > 0) {
+                q.events.push({
+                  kind: 2,
+                  status: 0,
+                  headers: new Headers(),
+                  data: piece,
+                  frameLen: length,
+                  error: "",
+                  code: 0,
+                });
+              }
+              return { wake: hasBytes || length > 0, flowErr: false };
+            },
+          );
+          if (pushed.flowErr) {
+            conn.streams.update((m) => {
+              m.delete(sid);
+            });
+            __grpcH2ForgetWindow(conn, sid);
+            __grpcH2Enqueue(conn, Http2.reset(sid, 3));
+            __grpcH2FailStream(
+              st,
+              GrpcStatus.INTERNAL,
+              "server exceeded HTTP/2 stream flow-control window",
+            );
+            __grpcH2MaybeDrainClose(conn);
+          } else if (ends) {
+            conn.streams.update((m) => {
+              m.delete(sid);
+            });
+            __grpcH2ForgetWindow(conn, sid);
+            __grpcH2FinishStream(st);
+            __grpcH2MaybeDrainClose(conn);
+          } else if (pushed.wake) {
+            st.wake.trySend(true);
+          }
+        }
+      }
+    }
+  }
+
+  conn.closed.store(1);
+  conn.goaway.store(1);
+  conn.ready.close();
+  const leftover = conn.streams.update((m): __GrpcH2Stream[] => {
+    let out: __GrpcH2Stream[] = [];
+    for (const st of m.values()) out.push(st.clone());
+    m.clear();
+    return out;
+  });
+  for (const st of leftover) {
+    __grpcH2ForgetWindow(conn, st.id);
+    __grpcH2FailStream(st, GrpcStatus.UNAVAILABLE, failReason);
+  }
+  __grpcH2WakeAllWindows(conn);
+  conn.writerStop.store(1);
+  conn.outWake.close();
+  conn.stopper.abort();
+  await conn.writerDone.receive();
+  conn.conn.shutdown("both");
+}
+
+async function __grpcH2SendData(
+  conn: Ref<__GrpcH2Conn>,
+  id: i64,
+  payload: Ref<u8[]>,
+  endStream: boolean,
+  callSignal: Ref<AbortSignal>,
+): Promise<boolean> throws AbortError {
+  const n = payload.length as i64;
+  if (n === 0) {
+    if (!endStream) return true;
+    __grpcH2Enqueue(conn, Http2.frame(0, 1, id, payload));
+    return true;
+  }
+  let at: i64 = 0;
+  while (at < n) {
+    if (callSignal.aborted) throw new AbortError();
+    if (conn.closed.load() !== 0 || conn.stopper.signal.aborted) return false;
+    const most = conn.maxFrameSize.load();
+    const left = n - at;
+    const want = left < most ? left : most;
+    const step = conn.windows.update(
+      (w): { take: i64; wait: Channel<boolean> | null } => {
+        const c = w.sizes.get(0);
+        const s = w.sizes.get(id);
+        if (c === null || s === null) return { take: -1, wait: null };
+        let t = want;
+        if (c < t) t = c;
+        if (s < t) t = s;
+        if (t > 0) {
+          w.sizes.set(0, c - t);
+          w.sizes.set(id, s - t);
+          return { take: t, wait: null };
+        }
+        const ch = new Channel<boolean>(1);
+        w.waiters.set(id, ch.clone());
+        return { take: 0, wait: ch };
+      },
+    );
+    if (step.take < 0) return false;
+    if (step.take === 0) {
+      const wait = step.wait!;
+      const waitSig = AbortSignal.any([
+        callSignal.clone(),
+        conn.stopper.signal.clone(),
+      ]);
+      try {
+        await wait.receive(waitSig);
+      } catch (_e) {
+        if (callSignal.aborted) throw new AbortError();
+        return false;
+      }
+      continue;
+    }
+    let chunk: u8[] = [];
+    chunk.reserve(step.take);
+    for (let i = at; i < at + step.take; i++) chunk.push(payload[i as usize]);
+    at += step.take;
+    const flags = endStream && at === n ? 1 : 0;
+    __grpcH2Enqueue(conn, Http2.frame(0, flags, id, chunk));
+  }
+  return true;
+}
+
+async function __grpcH2Connect(
+  url: string,
+  u: Ref<URL>,
+  secure: boolean,
+  signal: Ref<AbortSignal>,
+): Promise<__GrpcH2Conn> throws GrpcError | IoError | AbortError {
+  const host = u.hostname.startsWith("[")
+    ? u.hostname.slice(1, (u.hostname.length as i64) - 1)
+    : u.hostname;
+  const port =
+    u.port.length === 0 ? (secure ? 443 : 80) : (parseInt(u.port) ?? 80);
+  const tcp = await TcpStream.connect(host, port, signal.clone());
+  if (secure) {
+    try {
+      const chosen = await __tlsClientOffering(
+        tcp,
+        host,
+        "",
+        "h2",
+        signal.clone(),
+      );
+      if (chosen !== "h2") {
+        tcp.shutdown("both");
+        throw new GrpcError(
+          GrpcStatus.UNAVAILABLE,
+          "the server at " +
+            u.host +
+            " didn't agree to HTTP/2, which gRPC needs",
+        );
+      }
+    } catch (e) {
+      tcp.shutdown("both");
+      throw e;
+    }
+  }
+  let sizes = new Map<i64, i64>();
+  sizes.set(0, 65535);
+  let opening = Http2.preface();
+  const settingsPairs: i64[] = [2, 0, 6, 65536];
+  for (const b of Http2.settings(settingsPairs)) opening.push(b);
+  // Widen the connection-level receive window so a single backpressured stream
+  // (bounded by its 65535-byte per-stream window) cannot stall other streams.
+  const connWinBoost = __GRPC_H2_CONN_WIN_TARGET - 65535;
+  for (const b of Http2.windowUpdate(0, connWinBoost)) opening.push(b);
+
+  const state: __GrpcH2Conn = shared({
+    url: url,
+    conn: tcp,
+    scheme: secure ? "https" : "http",
+    authority: u.host,
+    outQueue: new Lock<u8[][]>([opening]),
+    outWake: new Channel<boolean>(1),
+    writerStop: new Atomic(0),
+    writerDone: new Channel<boolean>(1),
+    ready: new Channel<boolean>(1),
+    stopper: new AbortController(),
+    readStopper: new AbortController(),
+    closed: new Atomic(0),
+    goaway: new Atomic(0),
+    nextStreamId: new Atomic(1),
+    maxFrameSize: new Atomic(16384),
+    initialWindow: new Atomic(65535),
+    streams: new Lock<Map<i64, __GrpcH2Stream>>(new Map()),
+    windows: new Lock<__GrpcH2Windows>({
+      sizes: sizes,
+      waiters: new Map<i64, Channel<boolean>>(),
+    }),
+  });
+  state.outWake.trySend(true);
+  spawn(__grpcH2Writer(state.clone()));
+  spawn(__grpcH2Reader(state.clone()));
+  try {
+    await state.ready.receive(signal.clone());
+  } catch (e) {
+    __grpcH2CloseConn(state);
+    throw e;
+  }
+  if (state.closed.load() !== 0) {
+    throw new GrpcError(
+      GrpcStatus.UNAVAILABLE,
+      "gRPC HTTP/2 connection closed during handshake",
+    );
+  }
+  return state;
+}
+
+function __grpcH2NewStream(id: i64): __GrpcH2Stream {
+  return shared({
+    id: id,
+    queue: new Lock<__GrpcH2StreamQueue>({
+      events: [],
+      closed: false,
+      recvRoom: __GRPC_H2_INIT_STREAM_WIN,
+      recvOwed: 0,
+    }),
+    wake: new Channel<boolean>(1),
+    ended: new Atomic(0),
+    headersReceived: new Atomic(0),
+  });
+}
+
+function __grpcH2OpenStream(
+  conn: Ref<__GrpcH2Conn>,
+  path: string,
+  headers: Ref<Headers>,
+  bodyLen: i64,
+): __GrpcH2Stream | null throws IoError {
+  let block: u8[] = [];
+  Http2.putField(block, ":method", "POST");
+  Http2.putField(block, ":scheme", conn.scheme);
+  Http2.putField(block, ":authority", conn.authority);
+  Http2.putField(block, ":path", path);
+  for (const [name, value] of headers.entries()) {
+    if (!Http1.isToken(name) || Http1.hasBreak(value))
+      throw new IoError(
+        "can't send the request: header '" +
+          name +
+          "' holds a line break or isn't a header name",
+      );
+    const te = name === "te" && value !== "trailers";
+    if (!Http2.connectionField(name) && name !== "content-length" && !te)
+      Http2.putField(block, name, value);
+  }
+  if (!headers.has("accept")) Http2.putField(block, "accept", "*/*");
+  if (!headers.has("user-agent")) Http2.putField(block, "user-agent", "fish");
+  Http2.putField(block, "content-length", String(bodyLen));
+  const endOnHeaders = bodyLen === 0;
+  return conn.streams.update((m): __GrpcH2Stream | null => {
+    if (conn.closed.load() !== 0 || conn.goaway.load() !== 0) return null;
+    const id = conn.nextStreamId.add(2);
+    if (id > 2147483645) {
+      conn.goaway.store(1);
+      if (m.size === 0) conn.readStopper.abort();
+      return null;
+    }
+    const st = __grpcH2NewStream(id);
+    m.set(id, st.clone());
+    const initWin = conn.initialWindow.load();
+    conn.windows.update((w) => {
+      w.sizes.set(id, initWin);
+    });
+    const frame = Http2.headers(
+      id,
+      block,
+      endOnHeaders,
+      conn.maxFrameSize.load(),
+    );
+    __grpcH2Enqueue(conn, frame);
+    return st;
+  });
+}
+
 type __GrpcClientInner = {
   timeout: i64 | null;
   defaultMeta: Lock<Map<string, string>>;
   defaultMetaError: string | null;
   lastHeaders: Lock<Map<string, string>>;
   lastTrailers: Lock<Map<string, string>>;
+  conn: Lock<__GrpcH2Conn[]>;
+  connectGate: Semaphore;
 };
 
 // Shared per-client state for generated @service clients: default timeout, default metadata,
-// and the most recent call's response headers and trailers.
+// pooled multiplexed HTTP/2 connection, and the most recent call's response headers and trailers.
 export class GrpcClientState {
   #inner: shared<__GrpcClientInner>;
 
@@ -1411,12 +2265,15 @@ export class GrpcClientState {
       const err = grpcCopyMetadataInit(options.metadata, defaultMeta);
       if (err !== null) defaultMetaError = err.message;
     }
+    const noConns: __GrpcH2Conn[] = [];
     this.#inner = shared<__GrpcClientInner>({
       timeout: timeout,
       defaultMeta: new Lock(defaultMeta),
       defaultMetaError: defaultMetaError,
       lastHeaders: new Lock(new Map<string, string>()),
       lastTrailers: new Lock(new Map<string, string>()),
+      conn: new Lock(noConns),
+      connectGate: new Semaphore(1),
     });
   }
 
@@ -1452,6 +2309,53 @@ export class GrpcClientState {
 
   lastTrailers(this: Ref<this>): Map<string, string> {
     return this.#inner.lastTrailers.update((m) => m.clone());
+  }
+
+  getActiveConn(this: Ref<this>, url: string): __GrpcH2Conn | null {
+    return this.#inner.conn.update((list): __GrpcH2Conn | null => {
+      if (list.length === 0) return null;
+      const c = list[0].clone();
+      if (c.url === url && c.closed.load() === 0 && c.goaway.load() === 0) {
+        return c;
+      }
+      list.pop();
+      return null;
+    });
+  }
+
+  async acquireConn(
+    this: Ref<this>,
+    url: string,
+    u: Ref<URL>,
+    secure: boolean,
+    signal: Ref<AbortSignal>,
+    forceFresh: boolean,
+  ): Promise<{ conn: __GrpcH2Conn; reused: boolean }> throws
+    GrpcError | IoError | AbortError {
+    if (!forceFresh) {
+      const existing = this.getActiveConn(url);
+      if (existing !== null) return { conn: existing, reused: true };
+    }
+    const _permit = await this.#inner.connectGate.acquire();
+    if (signal.aborted) throw new AbortError();
+    if (!forceFresh) {
+      const existing = this.getActiveConn(url);
+      if (existing !== null) return { conn: existing, reused: true };
+    }
+    const fresh = await __grpcH2Connect(url, u, secure, signal);
+    this.#inner.conn.update((list) => {
+      list.splice(0);
+      list.push(fresh.clone());
+    });
+    return { conn: fresh, reused: false };
+  }
+
+  close(this: Ref<this>): void {
+    const c = this.#inner.conn.update((list): __GrpcH2Conn | null => {
+      if (list.length === 0) return null;
+      return list.pop();
+    });
+    if (c !== null) __grpcH2CloseConn(c);
   }
 }
 
@@ -1518,119 +2422,6 @@ function grpcMapAbort(
   return new GrpcError(GrpcStatus.CANCELLED, "call cancelled");
 }
 
-// One call to a server: the request message out, the reply messages back, and the status the
-// trailers end it with, any but OK thrown. The URL is http:// for HTTP/2 by prior knowledge or
-// https:// for TLS agreeing to h2. A connection per call.
-// ponytail: a connection per call and a stream read whole before its first message is given; a
-// pooled connection and replies handed over as their frames arrive would scale further.
-async function grpcCall(
-  url: string,
-  path: string,
-  message: u8[],
-  state: Ref<GrpcClientState>,
-  options?: GrpcCallOptions,
-): Promise<GrpcReplies> throws GrpcError | IoError | AbortError {
-  const u = grpcURL(url);
-  if (u instanceof GrpcError) throw u;
-  const secure = u.protocol === "https:";
-  if (!secure && u.protocol !== "http:")
-    throw new GrpcError(
-      3,
-      "a gRPC URL starts with http:// or https://, not " + u.protocol,
-    );
-  const host = u.hostname.startsWith("[")
-    ? u.hostname.slice(1, (u.hostname.length as i64) - 1)
-    : u.hostname;
-  const port =
-    u.port.length === 0 ? (secure ? 443 : 80) : (parseInt(u.port) ?? 80);
-  const prepared = grpcPrepareCall(
-    state,
-    options !== undefined ? options : null,
-  );
-  const body = grpcFrame(message);
-  try {
-    const conn = await TcpStream.connect(
-      host,
-      port,
-      prepared.callSignal.clone(),
-    );
-    if (secure) {
-      const chosen = await __tlsClientOffering(
-        conn,
-        host,
-        "",
-        "h2",
-        prepared.callSignal.clone(),
-      );
-      if (chosen !== "h2")
-        throw new GrpcError(
-          14,
-          "the server at " +
-            u.host +
-            " didn't agree to HTTP/2, which gRPC needs",
-        );
-    }
-    const got = await Http2.exchange(
-      conn,
-      secure ? "https" : "http",
-      "POST",
-      u.host,
-      path,
-      prepared.headers,
-      body,
-      prepared.callSignal.clone(),
-    );
-    const resMeta = grpcExtractMetadata(got.headers);
-    const trailerMeta = grpcExtractMetadata(got.trailers);
-    state.setLastHeaders(resMeta.clone());
-    state.setLastTrailers(trailerMeta.clone());
-    if (options !== undefined && options.onHeaders !== undefined)
-      options.onHeaders(resMeta.clone());
-    if (options !== undefined && options.onTrailers !== undefined)
-      options.onTrailers(trailerMeta.clone());
-    if (got.status !== 200)
-      throw new GrpcError(
-        got.status === 404 ? 12 : 14,
-        "the server answered " +
-          path +
-          " with HTTP status " +
-          String(got.status),
-        trailerMeta,
-      );
-    const said =
-      got.trailers.get("grpc-status") ?? got.headers.get("grpc-status");
-    if (said === null)
-      throw new GrpcError(
-        13,
-        "the server's reply to " + path + " has no grpc-status",
-        trailerMeta,
-      );
-    const code = parseInt(said) ?? 2;
-    const status =
-      code === 0
-        ? null
-        : new GrpcError(
-            code,
-            grpcUnescape(
-              got.trailers.get("grpc-message") ??
-                got.headers.get("grpc-message") ??
-                "",
-            ),
-            trailerMeta,
-          );
-    const frames = grpcFrames(got.body);
-    if (frames instanceof GrpcError) throw frames;
-    return { messages: frames, status: status };
-  } catch (e) {
-    if (e instanceof AbortError)
-      throw grpcMapAbort(prepared.userSignal, prepared.deadlineSignal);
-    throw e;
-  }
-}
-
-// A call's replies, and the status it ended with when that isn't OK.
-type GrpcReplies = { messages: u8[][]; status: GrpcError | null };
-
 function grpcURL(url: string): URL | GrpcError {
   try {
     return new URL(url);
@@ -1649,10 +2440,16 @@ async function grpcUnary(
   state: Ref<GrpcClientState>,
   options?: GrpcCallOptions,
 ): Promise<u8[]> throws GrpcError | IoError | AbortError {
-  const got = await grpcCall(url, path, message, state, options);
-  const status = got.status;
-  if (status !== null) throw status;
-  let replies = got.messages;
+  let replies: u8[][] = [];
+  for await (const msg of grpcServerStream(
+    url,
+    path,
+    message,
+    state.clone(),
+    options,
+  )) {
+    replies.push(msg);
+  }
   if (replies.length !== 1)
     throw new GrpcError(
       13,
@@ -1666,7 +2463,9 @@ async function grpcUnary(
   return first;
 }
 
-// Streams reply messages as their gRPC frames complete over HTTP/2, then checks grpc-status.
+// Streams reply messages as their gRPC frames complete over a multiplexed HTTP/2 connection,
+// sending per-stream WINDOW_UPDATE frames as data is consumed, sending RST_STREAM(CANCEL) on
+// deadline/abort, and replacing closed or GOAWAY connections automatically.
 async function* grpcServerStream(
   url: string,
   path: string,
@@ -1682,113 +2481,236 @@ async function* grpcServerStream(
       3,
       "a gRPC URL starts with http:// or https://, not " + u.protocol,
     );
-  const host = u.hostname.startsWith("[")
-    ? u.hostname.slice(1, (u.hostname.length as i64) - 1)
-    : u.hostname;
-  const port =
-    u.port.length === 0 ? (secure ? 443 : 80) : (parseInt(u.port) ?? 80);
   const prepared = grpcPrepareCall(
     state,
     options !== undefined ? options : null,
   );
   const body = grpcFrame(message);
-  let resHeaders = new Headers();
-  let trailers = new Headers();
-  let pending: u8[] = [];
-  try {
-    const conn = await TcpStream.connect(
-      host,
-      port,
-      prepared.callSignal.clone(),
-    );
-    if (secure) {
-      const chosen = await __tlsClientOffering(
-        conn,
-        host,
-        "",
-        "h2",
-        prepared.callSignal.clone(),
+
+  let attempt: i64 = 0;
+  let retryErr: GrpcError | null = null;
+  while (attempt < 2) {
+    let conn: __GrpcH2Conn;
+    let reused = false;
+    try {
+      const got = await state.acquireConn(
+        url,
+        u,
+        secure,
+        prepared.callSignal,
+        attempt > 0,
       );
-      if (chosen !== "h2")
-        throw new GrpcError(
-          14,
-          "the server at " +
-            u.host +
-            " didn't agree to HTTP/2, which gRPC needs",
-        );
+      conn = got.conn;
+      reused = got.reused;
+    } catch (e) {
+      if (e instanceof AbortError)
+        throw grpcMapAbort(prepared.userSignal, prepared.deadlineSignal);
+      if (retryErr !== null) throw retryErr;
+      throw e;
     }
-    for await (const ev of __h2ExchangeStream(
+
+    const opened = __grpcH2OpenStream(
       conn,
-      secure ? "https" : "http",
-      "POST",
-      u.host,
-      path.clone(),
+      path,
       prepared.headers,
-      body,
-      prepared.callSignal.clone(),
-    )) {
-      if (ev.kind === 1) {
-        if (ev.status !== 200)
-          throw new GrpcError(
-            ev.status === 404 ? 12 : 14,
-            "the server answered " +
-              path +
-              " with HTTP status " +
-              String(ev.status),
-          );
-        resHeaders = ev.headers;
-        const resMeta = grpcExtractMetadata(resHeaders);
-        state.setLastHeaders(resMeta.clone());
-        if (options !== undefined && options.onHeaders !== undefined)
-          options.onHeaders(resMeta);
-      } else if (ev.kind === 2) {
-        for (const b of ev.data) pending.push(b);
-        while (pending.length >= 5) {
-          if (pending[0] !== 0)
-            throw new GrpcError(
-              12,
-              "compressed gRPC messages aren't supported",
-            );
-          const n = (((pending[1] as i64) << 24) |
-            ((pending[2] as i64) << 16) |
-            ((pending[3] as i64) << 8) |
-            (pending[4] as i64)) as usize;
-          if (pending.length < 5 + n) break;
-          const msg = pending.slice(5, (5 + n) as i64);
-          pending = pending.splice((5 + n) as i64);
-          yield msg;
-        }
-      } else if (ev.kind === 3) {
-        trailers = ev.headers;
-      }
+      body.length as i64,
+    );
+    if (opened === null) {
+      attempt += 1;
+      continue;
     }
-  } catch (e) {
-    if (e instanceof AbortError)
-      throw grpcMapAbort(prepared.userSignal, prepared.deadlineSignal);
-    throw e;
+    const st = opened;
+    let resHeaders = new Headers();
+    let trailers = new Headers();
+    let pending: u8[] = [];
+    let gotHeaders = false;
+    let streamDone = false;
+    let shouldRetry = false;
+
+    try {
+      if (body.length > 0) {
+        const sentOk = await __grpcH2SendData(
+          conn,
+          st.id,
+          body,
+          true,
+          prepared.callSignal,
+        );
+        if (!sentOk) {
+          if (reused && attempt === 0 && !prepared.callSignal.aborted) {
+            retryErr = new GrpcError(
+              GrpcStatus.UNAVAILABLE,
+              "gRPC HTTP/2 connection closed while sending request",
+            );
+            shouldRetry = true;
+          } else {
+            throw new GrpcError(
+              GrpcStatus.UNAVAILABLE,
+              "gRPC HTTP/2 connection closed while sending request",
+            );
+          }
+        }
+      }
+
+      while (!shouldRetry && !streamDone) {
+        const snap = st.queue.update(
+          (q): { events: __GrpcH2Event[]; closed: boolean } => {
+            const out = q.events.splice(0);
+            return { events: out, closed: q.closed };
+          },
+        );
+        if (snap.events.length === 0) {
+          if (snap.closed) {
+            streamDone = true;
+            break;
+          }
+          await st.wake.receive(prepared.callSignal.clone());
+          continue;
+        }
+        for (const ev of snap.events) {
+          if (ev.kind === 1) {
+            gotHeaders = true;
+            if (ev.status !== 200)
+              throw new GrpcError(
+                ev.status === 404 ? 12 : 14,
+                "the server answered " +
+                  path +
+                  " with HTTP status " +
+                  String(ev.status),
+              );
+            resHeaders = ev.headers.clone();
+            const resMeta = grpcExtractMetadata(resHeaders);
+            state.setLastHeaders(resMeta.clone());
+            if (options !== undefined && options.onHeaders !== undefined)
+              options.onHeaders(resMeta);
+          } else if (ev.kind === 2) {
+            for (const b of ev.data) pending.push(b);
+            // Validate the 5-byte gRPC frame prefix before issuing any WINDOW_UPDATE
+            // so an oversized length prefix is rejected immediately without buffering.
+            if (pending.length >= 5) {
+              if (pending[0] !== 0)
+                throw new GrpcError(
+                  12,
+                  "compressed gRPC messages aren't supported",
+                );
+              const declared =
+                ((pending[1] as i64) << 24) |
+                ((pending[2] as i64) << 16) |
+                ((pending[3] as i64) << 8) |
+                (pending[4] as i64);
+              if (declared > __GRPC_H2_MAX_MESSAGE_BYTES)
+                throw new GrpcError(
+                  GrpcStatus.RESOURCE_EXHAUSTED,
+                  "gRPC message exceeds maximum size",
+                );
+            }
+            // Replenish per-stream receive window as data is consumed by this stream.
+            if (ev.frameLen > 0) {
+              const grant = st.queue.update((q): i64 => {
+                if (q.closed) return 0;
+                q.recvOwed += ev.frameLen;
+                if (q.recvOwed >= __GRPC_H2_WIN_UPDATE_THRESHOLD) {
+                  const g = q.recvOwed;
+                  q.recvRoom += g;
+                  q.recvOwed = 0;
+                  return g;
+                }
+                return 0;
+              });
+              if (grant > 0 && st.ended.load() === 0) {
+                __grpcH2Enqueue(conn, Http2.windowUpdate(st.id, grant));
+              }
+            }
+            while (pending.length >= 5) {
+              if (pending[0] !== 0)
+                throw new GrpcError(
+                  12,
+                  "compressed gRPC messages aren't supported",
+                );
+              const msgLen =
+                ((pending[1] as i64) << 24) |
+                ((pending[2] as i64) << 16) |
+                ((pending[3] as i64) << 8) |
+                (pending[4] as i64);
+              if (msgLen > __GRPC_H2_MAX_MESSAGE_BYTES)
+                throw new GrpcError(
+                  GrpcStatus.RESOURCE_EXHAUSTED,
+                  "gRPC message exceeds maximum size",
+                );
+              const n = msgLen as usize;
+              if (pending.length < 5 + n) break;
+              const msg = pending.slice(5, (5 + n) as i64);
+              pending = pending.splice((5 + n) as i64);
+              yield msg;
+            }
+          } else if (ev.kind === 3) {
+            trailers = ev.headers.clone();
+          } else if (ev.kind === 4) {
+            streamDone = true;
+            break;
+          } else if (ev.kind === 5) {
+            if (
+              reused &&
+              !gotHeaders &&
+              attempt === 0 &&
+              ev.code === GrpcStatus.UNAVAILABLE &&
+              !prepared.callSignal.aborted
+            ) {
+              retryErr = new GrpcError(ev.code, ev.error.clone());
+              shouldRetry = true;
+              break;
+            }
+            throw new GrpcError(ev.code, ev.error.clone());
+          }
+        }
+      }
+    } catch (e) {
+      __grpcH2CancelStream(conn, st);
+      if (e instanceof AbortError)
+        throw grpcMapAbort(prepared.userSignal, prepared.deadlineSignal);
+      throw e;
+    } finally {
+      if (!streamDone) __grpcH2CancelStream(conn, st);
+    }
+
+    if (shouldRetry) {
+      attempt += 1;
+      continue;
+    }
+
+    const trailerMeta = grpcExtractMetadata(trailers);
+    state.setLastTrailers(trailerMeta.clone());
+    if (options !== undefined && options.onTrailers !== undefined)
+      options.onTrailers(trailerMeta.clone());
+    if (pending.length > 0)
+      throw new GrpcError(
+        13,
+        "a gRPC message's frame is cut short",
+        trailerMeta,
+      );
+    const said = trailers.get("grpc-status") ?? resHeaders.get("grpc-status");
+    if (said === null)
+      throw new GrpcError(
+        13,
+        "the server's reply to " + path + " has no grpc-status",
+        trailerMeta,
+      );
+    const code = parseInt(said) ?? 2;
+    if (code !== 0)
+      throw new GrpcError(
+        code,
+        grpcUnescape(
+          trailers.get("grpc-message") ?? resHeaders.get("grpc-message") ?? "",
+        ),
+        trailerMeta,
+      );
+    return;
   }
-  const trailerMeta = grpcExtractMetadata(trailers);
-  state.setLastTrailers(trailerMeta.clone());
-  if (options !== undefined && options.onTrailers !== undefined)
-    options.onTrailers(trailerMeta.clone());
-  if (pending.length > 0)
-    throw new GrpcError(13, "a gRPC message's frame is cut short", trailerMeta);
-  const said = trailers.get("grpc-status") ?? resHeaders.get("grpc-status");
-  if (said === null)
-    throw new GrpcError(
-      13,
-      "the server's reply to " + path + " has no grpc-status",
-      trailerMeta,
-    );
-  const code = parseInt(said) ?? 2;
-  if (code !== 0)
-    throw new GrpcError(
-      code,
-      grpcUnescape(
-        trailers.get("grpc-message") ?? resHeaders.get("grpc-message") ?? "",
-      ),
-      trailerMeta,
-    );
+  if (retryErr !== null) throw retryErr;
+  throw new GrpcError(
+    GrpcStatus.UNAVAILABLE,
+    "gRPC HTTP/2 connection unavailable",
+  );
 }
 
 // Standard grpc.health.v1.HealthCheckResponse.ServingStatus values.
@@ -2156,6 +3078,10 @@ export class HealthClient {
 
   lastTrailers(this: Ref<this>): Map<string, string> {
     return this.#state.lastTrailers();
+  }
+
+  close(this: Ref<this>): void {
+    this.#state.close();
   }
 
   async check(
@@ -3040,6 +3966,10 @@ export class ServerReflectionClient {
 
   lastTrailers(this: Ref<this>): Map<string, string> {
     return this.#state.lastTrailers();
+  }
+
+  close(this: Ref<this>): void {
+    this.#state.close();
   }
 
   async serverReflectionInfo(
