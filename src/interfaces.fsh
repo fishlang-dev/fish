@@ -494,10 +494,7 @@ function check(
           : "interfaces.missingMethod",
         m.name,
       );
-    if (
-      members.arenas().bodyOf(method).throws !== undefined &&
-      m.throws === undefined
-    )
+    if (members.throwsOf(method) !== undefined && m.throws === undefined)
       return `method '${m.name}' can throw, and an interface's methods can't declare errors yet`;
     // A generic method stands in for one with as many type parameters, compared with them
     // standing for the interface's.

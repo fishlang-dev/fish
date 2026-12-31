@@ -315,6 +315,8 @@ export class Receivers<C extends Context> {
         ? this.ctx.resolveWith(written.throws, joinedScope(scope, bindings))
         : undefined;
     if (throws !== undefined) throws = this.ctx.tables().typing.stored(throws);
+    if (throws !== undefined && this.typing().isNever(throws))
+      throws = undefined;
     return { type: returns, throws, what: name };
   }
 

@@ -814,6 +814,7 @@ function frameOf(
   let ending = false;
   keptIn(
     tables.arenas.instanceOf(id).locals,
+    tables.arenas.instanceOf(id).caught,
     {
       of: "stmts",
       node: statementsOf(tables.arenas, tables.arenas.instanceOf(id)),
@@ -1035,6 +1036,7 @@ type Kept =
 // it starts with, a subject before the names bound from it. A closure keeps its own.
 function keptIn(
   locals: Ref<Instance["locals"]>,
+  caught: Ref<Instance["caught"]>,
   n: AnyNode,
   met: Mut<Kept[]>,
   within?: usize,
@@ -1045,20 +1047,20 @@ function keptIn(
     (n.of === "stmt" && n.node.kind === "function");
   if (n.of === "declarator") {
     if (n.node.init !== undefined)
-      keptIn(locals, { of: "expr", node: n.node.init! }, met, within);
-    keptIn(locals, { of: "pattern", node: n.node.target }, met, within);
+      keptIn(locals, caught, { of: "expr", node: n.node.init! }, met, within);
+    keptIn(locals, caught, { of: "pattern", node: n.node.target }, met, within);
   } else if (n.of === "stmt" && n.node.kind === "forOf") {
-    keptIn(locals, { of: "expr", node: n.node.right }, met, within);
+    keptIn(locals, caught, { of: "expr", node: n.node.right }, met, within);
     met.push({ kind: "loop", s: { ...n.node }, within });
     forEachChild(n.clone(), (c) => {
-      if (c.of !== "expr") keptIn(locals, c, met, within);
+      if (c.of !== "expr") keptIn(locals, caught, c, met, within);
     });
   } else if (n.of === "expr" && n.node.kind === "match") {
-    keptIn(locals, { of: "expr", node: n.node.subject }, met, within);
+    keptIn(locals, caught, { of: "expr", node: n.node.subject }, met, within);
     if (pausesIn({ of: "expr", node: n.node }))
       met.push({ kind: "match", e: { ...n.node } });
     for (const arm of n.node.arms)
-      keptIn(locals, { of: "matchArm", node: arm }, met, within);
+      keptIn(locals, caught, { of: "matchArm", node: arm }, met, within);
   } else if (
     n.of === "stmt" &&
     n.node.kind === "if" &&
@@ -1066,27 +1068,44 @@ function keptIn(
     bindings(n.node.cond.pattern).length > 0 &&
     pausesIn({ of: "stmt", node: n.node })
   ) {
-    keptIn(locals, { of: "expr", node: n.node.cond.expr }, met, within);
+    keptIn(locals, caught, { of: "expr", node: n.node.cond.expr }, met, within);
     met.push({ kind: "match", e: cloneExpr(n.node.cond) });
-    keptIn(locals, { of: "pattern", node: n.node.cond.pattern }, met, within);
-    keptIn(locals, { of: "stmts", node: n.node.then }, met, within);
+    keptIn(
+      locals,
+      caught,
+      { of: "pattern", node: n.node.cond.pattern },
+      met,
+      within,
+    );
+    keptIn(locals, caught, { of: "stmts", node: n.node.then }, met, within);
     if (n.node.else !== undefined)
-      keptIn(locals, { of: "stmts", node: n.node.else! }, met, within);
+      keptIn(locals, caught, { of: "stmts", node: n.node.else! }, met, within);
   } else if (n.of === "stmt" && n.node.kind === "try") {
     // The error a `catch` names is there before its handler runs.
-    const block = n.node.handler !== undefined ? n.node.id : within;
-    keptIn(locals, { of: "stmts", node: n.node.block }, met, block);
-    let first = true;
-    forEachChild(n.clone(), (c) => {
-      if (first) {
-        first = false;
-        return;
-      }
-      if (c.of === "pattern") meet(locals, n, met);
-      else keptIn(locals, c, met, within);
-    });
+    const hasHandler =
+      n.node.handler !== undefined && caught.get(n.node) !== undefined;
+    const block = hasHandler ? n.node.id : within;
+    keptIn(locals, caught, { of: "stmts", node: n.node.block }, met, block);
+    if (hasHandler) {
+      if (n.node.param !== undefined) meet(locals, n, met);
+      keptIn(
+        locals,
+        caught,
+        { of: "stmts", node: n.node.handler! },
+        met,
+        within,
+      );
+    }
+    if (n.node.finalizer !== undefined)
+      keptIn(
+        locals,
+        caught,
+        { of: "stmts", node: n.node.finalizer! },
+        met,
+        within,
+      );
   } else if (!closure)
-    forEachChild(n.clone(), (c) => keptIn(locals, c, met, within));
+    forEachChild(n.clone(), (c) => keptIn(locals, caught, c, met, within));
   if (n.of === "expr" && n.node.kind === "unary" && n.node.op === "await")
     met.push({ kind: "await", e: { ...n.node } });
   meet(locals, n, met);
@@ -5087,7 +5106,9 @@ class Checker
             ? this.resolveType(arrow.throws!)
             : undefined;
         const thrown =
-          named !== undefined ? this.tables.typing.stored(named) : undefined;
+          named !== undefined && !this.tables.typing.isNever(named)
+            ? this.tables.typing.stored(named)
+            : undefined;
         const wanted = this.recOf(want);
         const allowed = wanted?.kind === "function" ? wanted.throws : undefined;
         if (
@@ -7289,8 +7310,10 @@ class Checker
         instance.predicates?.setValueById(k, pr);
       }
       const thrown = instance.throws;
-      if (thrown !== undefined)
-        instance.throws = this.tables.typing.lower(thrown);
+      if (thrown !== undefined) {
+        const lowered = this.tables.typing.lower(thrown);
+        instance.throws = lowered === "never" ? undefined : lowered;
+      }
     }
     let boxed: [usize, DynType][] = [];
     let unions: [usize, UnionType][] = [];
@@ -8276,7 +8299,9 @@ class Checker
     const scope = copyScope(this.tables.arenas.instanceOf(id).bindings);
     // A function thrown is a stored callable, as one given back is.
     const thrown = this.resolver().resolveIn(scope, written);
-    return this.tables.typing.stored(thrown);
+    return this.tables.typing.isNever(thrown)
+      ? undefined
+      : this.tables.typing.stored(thrown);
   }
 
   /** @throws {CompileError} */
@@ -9409,7 +9434,9 @@ class ClassMembers implements Members {
     const def = this.cx.definition(id);
     const scope = this.cx.instancing().scopeOf(def);
     const thrown = this.cx.resolver().resolveIn(scope, written);
-    return this.cx.tables.typing.stored(thrown);
+    return this.cx.tables.typing.isNever(thrown)
+      ? undefined
+      : this.cx.tables.typing.stored(thrown);
   }
 
   /** @throws {CompileError} */
@@ -9999,7 +10026,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
           ? this.cx.tables.typing.rec(this.state.contextual).throws
           : undefined;
     this.state.errorType =
-      thrown !== undefined && thrown !== "never"
+      thrown !== undefined && !this.cx.tables.typing.isNever(thrown)
         ? this.cx.tables.typing.stored(thrown)
         : undefined;
     // What std's async functions await of the futures they are given, they throw as their own.
@@ -14538,7 +14565,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   raisePast(this: Mut<this>, at: Ref<Expr>, type: Type): void {
     if (this.cx.tables.typing.holdsRef(type))
       throw unsupported("unsupported.errorsHoldingReferences", at);
-    if (type === "never" && this.state.errorType === undefined) return;
+    if (this.cx.tables.typing.isNever(type)) return;
     if (this.state.inferring !== undefined) {
       this.state.inferring!.push([cloneExpr(at), type]);
       return;
@@ -14577,6 +14604,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   ): void {
     if (this.cx.tables.typing.holdsRef(type))
       throw unsupported("unsupported.errorsHoldingReferences", span);
+    if (this.cx.tables.typing.isNever(type)) return;
     this.throwsLate(
       { start: span.start, end: span.end },
       0,
@@ -14614,7 +14642,6 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         span.start,
         span.end,
       );
-    if (type === "never" && this.state.errorType === undefined) return;
     if (this.state.inferring !== undefined) {
       this.state.inferring!.push([at, type]);
       return;

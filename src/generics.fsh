@@ -518,7 +518,7 @@ function isArrayNode(n: Ref<TypeNode>): boolean {
 
 // Binds the type parameters a function type names against a callable's parameters, return type,
 // and error type (from its `throws` or the future/Promise it returns, inferring `never` for a
-// non-throwing async callable).
+// non-throwing callable).
 /** @throws {CompileError} */
 function inferCallable(
   tables: Mut<Tables>,
@@ -576,22 +576,22 @@ function inferCallable(
   }
   infer(tables, declared, nodeReturns, returns, names, bindings, at);
   let thrown = thrownIn;
-  let isAsync = false;
   if (thrown === undefined) {
     const ret = tables.typing.recOf(returns);
-    if (ret?.kind === "future") {
-      isAsync = true;
-      thrown = ret.throws;
-    } else if (tables.typing.promiseElement(returns) !== undefined) {
-      isAsync = true;
+    if (ret?.kind === "future") thrown = ret.throws;
+    else if (tables.typing.promiseElement(returns) !== undefined)
       thrown = tables.typing.promiseThrows(returns);
-    }
   }
   if (nodeThrows !== undefined) {
-    if (thrown !== undefined)
-      infer(tables, declared, nodeThrows, thrown, names, bindings, at);
-    else if (isAsync)
-      infer(tables, declared, nodeThrows, "never", names, bindings, at);
+    infer(
+      tables,
+      declared,
+      nodeThrows,
+      thrown ?? "never",
+      names,
+      bindings,
+      at,
+    );
   }
 }
 
@@ -1910,7 +1910,7 @@ export class Instancing<H extends InstancingHost> {
     const thrown = t.throws ?? this.host.tables.typing.promiseThrows(t.returns);
     const tentativeNever =
       !explicit &&
-      thrown === "never" &&
+      (thrown === undefined || thrown === "never") &&
       written.throws !== undefined &&
       holdsNode(
         { of: "typeNode", node: written.throws },
@@ -1920,7 +1920,7 @@ export class Instancing<H extends InstancingHost> {
           bindings.get(x.node.name) === "never",
       );
     const openError =
-      thrown !== undefined && (undecidedIn(thrown) || tentativeNever);
+      (thrown !== undefined && undecidedIn(thrown)) || tentativeNever;
     const returns = open
       ? "void"
       : openError &&
