@@ -73,6 +73,15 @@ export type Packed = {
 export function pack(file: string, dirty = false): Packed {
   let manifest = loadManifest(file, "lib");
   const dir = manifest.dir;
+  if (manifest.overrides !== undefined && manifest.overrides!.length > 0)
+    throw new Error(
+      `a published package can't have [overrides] in ${MANIFEST}; remove [overrides] before publishing`,
+    );
+  const ws = workspaceOf(dir);
+  if (ws !== undefined && ws!.overrides.length > 0)
+    throw new Error(
+      `can't publish while the workspace's ${MANIFEST} has [overrides]; remove [overrides] before publishing`,
+    );
   const missing = [
     manifest.description === undefined
       ? `description = "what the package does"`

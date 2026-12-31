@@ -617,6 +617,8 @@ export function resolveVersions(
   index: Ref<Index>,
   roots: Ref<Map<string, Request[]>>,
   locked: Map<string, string> = new Map<string, string>(),
+  versionOverrides: Map<string, string> = new Map<string, string>(),
+  skipRegistry: Set<string> = new Set<string>(),
 ): Map<string, IndexEntry> {
   let chosen = new Map<string, IndexEntry>();
   let read = new Map<string, IndexEntry[]>();
@@ -624,9 +626,12 @@ export function resolveVersions(
   // new packages always settles.
   for (let changes = 0; changes < 100;) {
     let requests = new Map<string, Request[]>();
-    for (const [name, rs] of roots) requests.set(name, [...rs]);
+    for (const [name, rs] of roots) {
+      if (!skipRegistry.has(name)) requests.set(name, [...rs]);
+    }
     for (const entry of chosen.values()) {
       for (const [dep, range] of entry.dependencies) {
+        if (skipRegistry.has(dep)) continue;
         const had = requests.get(dep);
         let asked: Request[] = had !== undefined ? had : [];
         asked.push({ range, by: `${entry.name} ${entry.text}` });
@@ -637,7 +642,12 @@ export function resolveVersions(
     let unfit = new Map<string, Request[]>();
     for (const [name, rs] of requests) {
       let ranges: Range[] = [];
-      for (const r of rs) ranges.push(parseRange(r.range)!);
+      const overriddenRange = versionOverrides.get(name);
+      if (overriddenRange !== undefined) {
+        ranges.push(parseRange(overriddenRange)!);
+      } else {
+        for (const r of rs) ranges.push(parseRange(r.range)!);
+      }
       if (!read.has(name)) {
         try {
           read.set(name, index.versions(name));
@@ -660,6 +670,8 @@ export function resolveVersions(
         best = fitting.at(-1);
       }
       if (best !== undefined) next.set(name, best);
+      else if (overriddenRange !== undefined)
+        unfit.set(name, [{ range: overriddenRange, by: "[overrides]" }]);
       else unfit.set(name, [...rs]);
     }
     let settled = next.size === chosen.size;

@@ -73,6 +73,14 @@ export type Package = {
   devDeps: Map<string, string>;
   git?: { url: string; commit: string };
   registry?: { url: string; version: string; unsafe: boolean };
+  overridden?: boolean;
+};
+
+// An active `[overrides]` entry from the root package or workspace root.
+type ActiveOverride = {
+  dep: Dependency;
+  fromDir: string;
+  file: string;
 };
 
 // Where in which manifest a dependency is written, for an error about it.
@@ -128,6 +136,10 @@ class Resolver {
   offline = false;
   // The directories of the program's own packages: the one built and its workspace's members.
   own = new Set<string>();
+  // Active `[overrides]` entries from the root package or workspace root, by package name.
+  overrides = new Map<string, ActiveOverride>();
+  // Names of `[overrides]` entries that matched at least one package in the resolved graph.
+  usedOverrides = new Set<string>();
 
   add(this: Mut<this>, pkg: Package): usize {
     const at = this.packages.length;
@@ -138,6 +150,93 @@ class Resolver {
 
   take(this: Own<this>): Package[] {
     return this.packages;
+  }
+
+  /** @throws {CompileError | Error | IoError} */
+  private resolvePathOrGit(
+    this: Mut<this>,
+    dep: Ref<Dependency>,
+    fromDir: string,
+    blame: Ref<Blame>,
+    chain: usize[],
+    pkgName: string,
+    overridden: boolean,
+  ): usize {
+    let dir = "";
+    let git: { url: string; commit: string } | undefined = undefined;
+    if ("path" in dep) dir = located(fromDir, dep, blame);
+    else if ("git" in dep) {
+      const [d, g] = fetched(dep, blame, this.offline);
+      dir = d;
+      git = g;
+    } else
+      throw new Error(
+        `'${dep.name}' from the workspace reached resolution unreplaced`,
+      );
+    for (let i: usize = 0; i < chain.length; i++) {
+      if (this.packages[chain[i]!]!.dir !== dir) continue;
+      let names: string[] = [];
+      for (let k = i; k < chain.length; k++)
+        names.push(this.packages[chain[k]!]!.manifest.name);
+      throw refused(blame, "dependencies.cycle", [
+        dep.name,
+        pkgName,
+        names.join(" -> "),
+      ]);
+    }
+    // One commit is one package, however much of its hash a manifest wrote.
+    let found = this.byDir.get(dir);
+    if (found === undefined && git !== undefined) {
+      for (let i: usize = 0; i < this.packages.length; i++) {
+        const other: Ref<{ url: string; commit: string } | undefined> =
+          this.packages[i]!.git;
+        if (
+          other !== undefined &&
+          other.url === git.url &&
+          other.commit === git.commit
+        ) {
+          found = i;
+          break;
+        }
+      }
+    }
+    if (found === undefined) {
+      if (git !== undefined && !existsSync(join(dir, MANIFEST)))
+        throw refused(blame, "dependencies.gitNoManifest", [
+          git.url,
+          MANIFEST,
+        ]);
+      const manifest = loadManifest(join(dir, MANIFEST), "lib");
+      named(manifest.name, dir, dep.name, fromDir, blame);
+      const other = this.byName.get(dep.name);
+      if (other !== undefined)
+        throw refused(blame, "dependencies.twoPlaces", [
+          dep.name,
+          relative(fromDir, this.packages[other]!.dir),
+          relative(fromDir, dir),
+        ]);
+      const made = this.add({
+        manifest,
+        dir,
+        deps: new Map<string, string>(),
+        devDeps: new Map<string, string>(),
+        git,
+        overridden: overridden ? true : undefined,
+      });
+      this.byName.set(dep.name, made);
+      this.visit(made, chain);
+      found = made;
+    } else if (overridden) {
+      this.packages[found]!.overridden = true;
+    }
+    named(
+      this.packages[found]!.manifest.name,
+      this.packages[found]!.dir,
+      dep.name,
+      fromDir,
+      blame,
+    );
+    return found;
   }
 
   // Each package's dependencies come from its own manifest; a package reached twice from the
@@ -156,96 +255,38 @@ class Resolver {
     const pkgName = this.packages[at]!.manifest.name;
     const fromGit = this.packages[at]!.git !== undefined;
     for (const [dep, isDev] of deps) {
-      const blame: Blame = {
-        file: join(here, MANIFEST),
-        start: dep.start,
-        end: dep.end,
-      };
-      // What a commit pins can't reach past it to files on this machine.
-      if (fromGit && "path" in dep)
+      const ov = this.overrides.get(dep.name);
+      const isOverridden = ov !== undefined;
+      if (isOverridden) this.usedOverrides.add(dep.name);
+      const effectiveDep: Dependency =
+        ov !== undefined ? ov.dep.clone() : dep.clone();
+      const effectiveFrom = ov !== undefined ? ov.fromDir : here;
+      const blame: Blame =
+        ov !== undefined
+          ? { file: ov.file, start: ov.dep.start, end: ov.dep.end }
+          : { file: join(here, MANIFEST), start: dep.start, end: dep.end };
+      // What a commit pins can't reach past it to files on this machine, unless overridden by root.
+      if (!isOverridden && fromGit && "path" in effectiveDep)
         throw refused(blame, "dependencies.gitPath", [pkgName]);
-      if ("version" in dep) {
+      if ("version" in effectiveDep) {
         this.wanted.push({
           pkg: at,
           name: dep.name,
-          version: dep.version,
+          version: effectiveDep.version,
           blame,
           dev: isDev,
         });
         continue;
       }
-      let dir = "";
-      let git: { url: string; commit: string } | undefined = undefined;
-      if ("path" in dep) dir = located(here, dep, blame);
-      else if ("git" in dep) {
-        const [d, g] = fetched(dep, blame, this.offline);
-        dir = d;
-        git = g;
-      } else
-        throw new Error(
-          `'${dep.name}' from the workspace reached resolution unreplaced`,
-        );
       let chain = [...path];
       chain.push(at);
-      for (let i: usize = 0; i < chain.length; i++) {
-        if (this.packages[chain[i]!]!.dir !== dir) continue;
-        let names: string[] = [];
-        for (let k = i; k < chain.length; k++)
-          names.push(this.packages[chain[k]!]!.manifest.name);
-        throw refused(blame, "dependencies.cycle", [
-          dep.name,
-          pkgName,
-          names.join(" -> "),
-        ]);
-      }
-      // One commit is one package, however much of its hash a manifest wrote.
-      let found = this.byDir.get(dir);
-      if (found === undefined && git !== undefined) {
-        for (let i: usize = 0; i < this.packages.length; i++) {
-          const other: Ref<{ url: string; commit: string } | undefined> =
-            this.packages[i]!.git;
-          if (
-            other !== undefined &&
-            other.url === git.url &&
-            other.commit === git.commit
-          ) {
-            found = i;
-            break;
-          }
-        }
-      }
-      if (found === undefined) {
-        if (git !== undefined && !existsSync(join(dir, MANIFEST)))
-          throw refused(blame, "dependencies.gitNoManifest", [
-            git.url,
-            MANIFEST,
-          ]);
-        const manifest = loadManifest(join(dir, MANIFEST), "lib");
-        named(manifest.name, dir, dep.name, here, blame);
-        const other = this.byName.get(dep.name);
-        if (other !== undefined)
-          throw refused(blame, "dependencies.twoPlaces", [
-            dep.name,
-            relative(here, this.packages[other]!.dir),
-            relative(here, dir),
-          ]);
-        const made = this.add({
-          manifest,
-          dir,
-          deps: new Map<string, string>(),
-          devDeps: new Map<string, string>(),
-          git,
-        });
-        this.byName.set(dep.name, made);
-        this.visit(made, chain);
-        found = made;
-      }
-      named(
-        this.packages[found]!.manifest.name,
-        this.packages[found]!.dir,
-        dep.name,
-        here,
+      const found = this.resolvePathOrGit(
+        effectiveDep,
+        effectiveFrom,
         blame,
+        chain,
+        pkgName,
+        isOverridden,
       );
       const target = this.packages[found]!.dir;
       if (isDev) this.packages[at]!.devDeps.set(dep.name, target);
@@ -254,30 +295,49 @@ class Resolver {
   }
 
   // The registry packages the program's own packages ask for, one version of each name, fetched
-  // and linked to whoever asked; a registry package's own dependencies are all the registry's.
+  // and linked to whoever asked; a registry package's own dependencies are all the registry's
+  // unless overridden by the root package or workspace.
   /** @throws {CompileError | Error | IoError} */
   fromRegistry(this: Mut<this>, locking: Ref<Locking>): void {
+    const batch = [...this.wanted];
+    this.wanted = [];
+    let versionOverrides = new Map<string, string>();
+    let skipRegistry = new Set<string>();
+    for (const [name, ov] of this.overrides) {
+      if ("version" in ov.dep) versionOverrides.set(name, ov.dep.version);
+      else skipRegistry.add(name);
+    }
     let first = new Map<string, Blame>();
     let roots = new Map<string, Request[]>();
-    for (const w of this.wanted) {
+    let pending: Wanted[] = [];
+    for (const w of batch) {
+      const other = this.byName.get(w.name);
+      if (other !== undefined) {
+        if (this.packages[other]!.registry !== undefined) {
+          const target = this.packages[other]!.dir;
+          if (w.dev) this.packages[w.pkg]!.devDeps.set(w.name, target);
+          else this.packages[w.pkg]!.deps.set(w.name, target);
+          continue;
+        }
+        throw refused(w.blame, "dependencies.alsoRegistry", [
+          w.name,
+          relative(this.packages[w.pkg]!.dir, this.packages[other]!.dir),
+        ]);
+      }
+      const askerName = this.packages[w.pkg]!.manifest.name;
+      pending.push(w.clone());
       if (!first.has(w.name))
         first.set(w.name, {
           file: w.blame.file,
           start: w.blame.start,
           end: w.blame.end,
         });
-      const other = this.byName.get(w.name);
-      const asker: Ref<Package> = this.packages[w.pkg]!;
-      if (other !== undefined)
-        throw refused(w.blame, "dependencies.alsoRegistry", [
-          w.name,
-          relative(asker.dir, this.packages[other]!.dir),
-        ]);
       const had = roots.get(w.name);
       let asked: Request[] = had !== undefined ? had : [];
-      asked.push({ range: w.version, by: asker.manifest.name });
+      asked.push({ range: w.version, by: askerName });
       roots.set(w.name, asked);
     }
+    if (roots.size === 0) return;
     const root: Ref<Package> = this.packages[0]!;
     const url = registryUrl(root.manifest);
     const rootDir = this.lockDir;
@@ -290,7 +350,9 @@ class Resolver {
     for (const [name, l] of lockedHere) pinned.set(name, l.version);
     // The lock and the cache answer a build on their own whenever they can, so it needs no network.
     const cached =
-      update !== undefined ? undefined : fromLock(url, roots, lockedHere);
+      update !== undefined
+        ? undefined
+        : fromLock(url, roots, lockedHere, versionOverrides, skipRegistry);
     if (cached === undefined && this.offline)
       throw blamed(
         first,
@@ -306,7 +368,13 @@ class Resolver {
       try {
         // What the lock can't answer is asked of the index as it is now, not as it was last cloned.
         const opened = openIndex(url, true);
-        const picked = resolveVersions(opened, roots, pinned);
+        const picked = resolveVersions(
+          opened,
+          roots,
+          pinned,
+          versionOverrides.clone(),
+          skipRegistry.clone(),
+        );
         for (const name of [...picked.keys()]) {
           const e = picked.get(name)!;
           let deps = new Map<string, string>();
@@ -328,6 +396,11 @@ class Resolver {
     for (const entry of chosen) {
       const other = this.byName.get(entry.name);
       if (other !== undefined) {
+        if (
+          this.packages[other]!.registry !== undefined &&
+          this.packages[other]!.registry!.version === entry.text
+        )
+          continue;
         const shown = relative(rootDir, this.packages[other]!.dir);
         throw blamed(
           first,
@@ -340,6 +413,11 @@ class Resolver {
     }
     let made = new Map<string, usize>();
     for (const entry of chosen) {
+      const existing = this.byName.get(entry.name);
+      if (existing !== undefined) {
+        made.set(entry.name, existing);
+        continue;
+      }
       let dir = "";
       try {
         const known = entry.dir;
@@ -394,12 +472,15 @@ class Resolver {
           );
       }
       const actualUnsafe = entry.unsafe || hasUnsafeSource(dir);
+      const isOverridden = versionOverrides.has(entry.name);
+      if (isOverridden) this.usedOverrides.add(entry.name);
       const at = this.add({
         manifest,
         dir,
         deps: new Map<string, string>(),
         devDeps: new Map<string, string>(),
         registry: { url, version: entry.text, unsafe: actualUnsafe },
+        overridden: isOverridden ? true : undefined,
       });
       made.set(entry.name, at);
       this.byName.set(entry.name, at);
@@ -407,11 +488,31 @@ class Resolver {
     for (const at of made.values()) {
       const deps = [...this.packages[at]!.manifest.dependencies];
       for (const d of deps) {
-        const target = this.packages[made.get(d.name)!]!.dir;
-        this.packages[at]!.deps.set(d.name, target);
+        if (skipRegistry.has(d.name)) {
+          const ov = this.overrides.get(d.name)!;
+          this.usedOverrides.add(d.name);
+          const ovBlame: Blame = {
+            file: ov.file,
+            start: ov.dep.start,
+            end: ov.dep.end,
+          };
+          const found = this.resolvePathOrGit(
+            ov.dep,
+            ov.fromDir,
+            ovBlame,
+            [at],
+            this.packages[at]!.manifest.name,
+            true,
+          );
+          this.packages[at]!.deps.set(d.name, this.packages[found]!.dir);
+        } else {
+          const depIdx = made.get(d.name) ?? this.byName.get(d.name)!;
+          const target = this.packages[depIdx]!.dir;
+          this.packages[at]!.deps.set(d.name, target);
+        }
       }
     }
-    for (const w of this.wanted) {
+    for (const w of pending) {
       const target = this.packages[made.get(w.name)!]!.dir;
       if (w.dev) this.packages[w.pkg]!.devDeps.set(w.name, target);
       else this.packages[w.pkg]!.deps.set(w.name, target);
@@ -505,7 +606,22 @@ export function resolvePackages(
   dev = true,
 ): Package[] | undefined {
   const r = resolved(entry, locking, dev);
-  return r === undefined ? undefined : r.packages;
+  if (r === undefined) return undefined;
+  for (const w of r.warnings) console.error(w);
+  return r.packages;
+}
+
+// Resolves packages and returns any warnings (such as unused `[overrides]` entries) alongside them.
+/** @throws {CompileError | Error | IoError} */
+export function resolvePackagesWithWarnings(
+  entry: string,
+  locking: Ref<Locking>,
+  dev = true,
+): { packages: Package[]; warnings: string[] } | undefined {
+  const r = resolved(entry, locking, dev);
+  return r === undefined
+    ? undefined
+    : { packages: r.packages, warnings: r.warnings };
 }
 
 // What `fishc update` changes in `fish.lock`, a line for each package, as `lockChanges` writes them.
@@ -539,7 +655,7 @@ function resolved(
   entry: string,
   locking: Ref<Locking>,
   dev = true,
-): { packages: Package[]; lock: Written } | undefined {
+): { packages: Package[]; lock: Written; warnings: string[] } | undefined {
   const file = findManifest(dirname(resolve(entry)));
   if (file === undefined) return undefined;
   let r = new Resolver();
@@ -547,6 +663,27 @@ function resolved(
   const manifest = loadManifest(file);
   const name = manifest.name;
   const dir = realpathSync(dirname(file));
+  // Every member of a workspace is resolved with the one being built, so they share one version of
+  // each registry package and one lock.
+  const ws = workspaceOf(dir);
+  r.lockDir = ws !== undefined ? ws.dir : dir;
+  // `[overrides]` applies only from the workspace root (when in a workspace) or the root package.
+  if (ws !== undefined) {
+    for (const o of ws.overrides)
+      r.overrides.set(o.name, {
+        dep: o.clone(),
+        fromDir: ws.dir,
+        file: ws.file,
+      });
+  } else if (manifest.overrides !== undefined) {
+    const rootFile = join(dir, MANIFEST);
+    for (const o of manifest.overrides!)
+      r.overrides.set(o.name, {
+        dep: o.clone(),
+        fromDir: dir,
+        file: rootFile,
+      });
+  }
   const root = r.add({
     manifest,
     dir,
@@ -554,10 +691,6 @@ function resolved(
     devDeps: new Map<string, string>(),
   });
   r.byName.set(name, root);
-  // Every member of a workspace is resolved with the one being built, so they share one version of
-  // each registry package and one lock.
-  const ws = workspaceOf(dir);
-  r.lockDir = ws !== undefined ? ws.dir : dir;
   let own = new Set<string>([dir]);
   if (ws !== undefined) for (const m of ws.members) own.add(m.dir);
   r.own = own.clone();
@@ -587,7 +720,17 @@ function resolved(
       r.visit(at, []);
     }
   }
-  if (r.wanted.length > 0) r.fromRegistry(locking);
+  while (r.wanted.length > 0) r.fromRegistry(locking);
+  let warnings: string[] = [];
+  let unusedNames: string[] = [];
+  for (const ovName of r.overrides.keys()) {
+    if (!r.usedOverrides.has(ovName)) unusedNames.push(ovName);
+  }
+  unusedNames.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const ovName of unusedNames)
+    warnings.push(
+      `warning: [overrides] entry '${ovName}' matched no package in the dependency graph`,
+    );
   const lockDir = r.lockDir;
   const all = r.take();
   const packages = reached(all.clone(), dev);
@@ -628,7 +771,7 @@ function resolved(
     );
   }
   const written = lock(locking, all, lockDir, own);
-  return { packages, lock: written };
+  return { packages, lock: written, warnings };
 }
 
 // The packages the first one reaches through its dependencies, and with `dev` its dev-dependencies,
@@ -694,6 +837,7 @@ type LockEntry = {
   checksum: string | undefined;
   version: string | undefined;
   unsafe: boolean;
+  overridden: boolean;
 };
 
 // A lockfile's path, its text before a build, if it had one, and its text after.
@@ -769,6 +913,7 @@ function lock(
       checksum,
       version: registry !== undefined ? registry.version : undefined,
       unsafe: registry !== undefined && registry.unsafe,
+      overridden: p.overridden === true,
     });
   }
   entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -780,7 +925,7 @@ function lock(
     const version = e.version !== undefined ? `\nversion = "${e.version}"` : "";
     const sum = e.checksum !== undefined ? `\nchecksum = "${e.checksum}"` : "";
     lines.push(
-      `\n[[package]]\nname = "${e.name}"${version}\nsource = ${JSON.stringify(e.source)}${sum}${e.unsafe ? "\nunsafe = true" : ""}`,
+      `\n[[package]]\nname = "${e.name}"${version}\nsource = ${JSON.stringify(e.source)}${sum}${e.unsafe ? "\nunsafe = true" : ""}${e.overridden ? "\noverridden = true" : ""}`,
     );
   }
   const text = lines.join("\n") + "\n";
@@ -941,12 +1086,14 @@ function shownPackage(p: Ref<Package>, rootDir: string): string {
   const registry: Ref<
     { url: string; version: string; unsafe: boolean } | undefined
   > = p.registry;
-  if (registry !== undefined) return `${p.manifest.name} ${registry.version}`;
+  const mark = p.overridden === true ? " (overridden)" : "";
+  if (registry !== undefined)
+    return `${p.manifest.name} ${registry.version}${mark}`;
   const shown = `${p.manifest.name} ${p.manifest.version}`;
   if (git !== undefined)
-    return `${shown} (git ${git.url}#${git.commit.slice(0, 7)})`;
+    return `${shown} (git ${git.url}#${git.commit.slice(0, 7)})${mark}`;
   const near = relative(rootDir, p.dir);
-  return near === "" ? shown : `${shown} (path ${near})`;
+  return near === "" ? `${shown}${mark}` : `${shown} (path ${near})${mark}`;
 }
 
 // The lines of the tree from `top` down `g`'s edges, children sorted as shown. A package already
@@ -1077,13 +1224,18 @@ function fromLock(
   pinned: Ref<
     Map<string, { version: string; checksum: string; unsafe: boolean }>
   >,
+  versionOverrides: Ref<Map<string, string>>,
+  skipRegistry: Ref<Set<string>>,
 ): Chosen[] | undefined {
   let chosen = new Map<string, string>();
   let queue: { name: string; ranges: string[] }[] = [];
-  for (const [name, rs] of roots)
-    queue.push({ name, ranges: rs.map((r) => r.range) });
+  for (const [name, rs] of roots) {
+    if (!skipRegistry.has(name))
+      queue.push({ name, ranges: rs.map((r) => r.range) });
+  }
   while (queue.length > 0) {
     const { name, ranges } = queue.pop()!;
+    if (skipRegistry.has(name)) continue;
     const held = pinned.get(name);
     if (held === undefined) return undefined;
     if (
@@ -1094,14 +1246,20 @@ function fromLock(
       return undefined;
     const version = parseVersion(held.version);
     if (version === undefined) return undefined;
-    for (const r of ranges)
-      if (!satisfies(version, parseRange(r)!)) return undefined;
+    const overriddenRange = versionOverrides.get(name);
+    if (overriddenRange !== undefined) {
+      if (!satisfies(version, parseRange(overriddenRange)!)) return undefined;
+    } else {
+      for (const r of ranges)
+        if (!satisfies(version, parseRange(r)!)) return undefined;
+    }
     if (chosen.has(name)) continue;
     const dir = cachedCopy(url, name, held.version, held.checksum);
     if (dir === undefined) return undefined;
     chosen.set(name, dir);
     const listed = loadManifest(join(dir, MANIFEST)).dependencies;
     for (const d of listed) {
+      if (skipRegistry.has(d.name)) continue;
       if (!("version" in d)) return undefined;
       queue.push({ name: d.name, ranges: [d.version] });
     }

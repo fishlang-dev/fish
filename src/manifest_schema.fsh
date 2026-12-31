@@ -369,6 +369,13 @@ export const MANIFEST_SECTIONS: ManifestSectionSpec[] = [
     entryKind: "dependency",
   },
   {
+    name: "overrides",
+    doc: "Replace any package in the dependency graph with another registry version, local path, or git commit (root package or workspace only).",
+    keys: [],
+    open: true,
+    entryKind: "dependency",
+  },
+  {
     name: "rust-dependencies",
     doc: "Rust crates callable via `declare module \"rust:<crate>\"`, specified in Cargo format.",
     keys: [],

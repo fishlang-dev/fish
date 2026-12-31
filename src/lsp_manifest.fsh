@@ -263,6 +263,7 @@ function sectionStateAt(lines: Ref<string[]>, targetLine: usize): SectionState {
 function parentDependencySection(section: string): string | undefined {
   if (section.startsWith("dependencies.")) return "dependencies";
   if (section.startsWith("dev-dependencies.")) return "dev-dependencies";
+  if (section.startsWith("overrides.")) return "overrides";
   if (section.startsWith("workspace.dependencies."))
     return "workspace.dependencies";
   return undefined;
@@ -286,6 +287,7 @@ function keySpecsForSection(
     if (
       section === "dependencies" ||
       section === "dev-dependencies" ||
+      section === "overrides" ||
       section === "workspace.dependencies"
     )
       return DEPENDENCY_KEY_SPECS.clone();
