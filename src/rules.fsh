@@ -195,6 +195,13 @@ export const LINT_RULES: LintRule[] = [
     lintOnly: true,
   },
   {
+    id: "A16",
+    action: "auto",
+    title:
+      "truthiness tests, .filter(Boolean), and || fallbacks: explicit comparisons or ??",
+    lintOnly: true,
+  },
+  {
     id: "O1",
     action: "auto",
     title: "a needless clone: the value itself",
