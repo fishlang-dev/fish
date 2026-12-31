@@ -13,16 +13,21 @@ import {
   __clampListLimit,
   __jobSettings,
   __jobState,
+  __nextCronSlot,
   __queueSettings,
+  __repeatSlotKey,
+  __resolvedRepeatKey,
   __retryDelay,
   __LEASE_LAPSED,
   type __RawJobRow,
   type DeadJob,
   type EnqueueOptions,
   type Job,
+  type JobSettings,
   type JobSummary,
   type QueueOptions,
   type QueueSettings,
+  type RepeatOptions,
 } from "std:jobs";
 declare function fsh_rt_crypto_digest(
   which: i64,
@@ -1600,7 +1605,14 @@ export class Pool {
     const startedAt = Date.now();
     let result: Outcome | PostgresError;
     try {
-      result = await runTimed(conn, this.config, sql, params, simple, timeoutMs);
+      result = await runTimed(
+        conn,
+        this.config,
+        sql,
+        params,
+        simple,
+        timeoutMs,
+      );
     } catch (e) {
       logSlowQuery(this.config, sql, startedAt, 0);
       throw e;
@@ -2057,7 +2069,14 @@ export class Transaction {
     const startedAt = Date.now();
     let result: Outcome | PostgresError;
     try {
-      result = await runTimed(conn, this.config, sql, params, simple, timeoutMs);
+      result = await runTimed(
+        conn,
+        this.config,
+        sql,
+        params,
+        simple,
+        timeoutMs,
+      );
     } catch (e) {
       logSlowQuery(this.config, sql, startedAt, 0);
       __traceDone(traced, e.message);
@@ -2108,7 +2127,7 @@ export class Transaction {
 const ENDED = "the transaction has ended; begin another with Pool.begin";
 
 const PG_SCHEMA =
-  "CREATE TABLE IF NOT EXISTS fish_jobs (id BIGSERIAL PRIMARY KEY, queue TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready', attempts BIGINT NOT NULL DEFAULT 0, max_attempts BIGINT NOT NULL, run_at TIMESTAMPTZ NOT NULL, claim TEXT, last_error TEXT);\nALTER TABLE fish_jobs ADD COLUMN IF NOT EXISTS claim TEXT;\nCREATE INDEX IF NOT EXISTS fish_jobs_due ON fish_jobs (queue, run_at) WHERE state = 'ready'";
+  "CREATE TABLE IF NOT EXISTS fish_jobs (id BIGSERIAL PRIMARY KEY, queue TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready', attempts BIGINT NOT NULL DEFAULT 0, max_attempts BIGINT NOT NULL, run_at TIMESTAMPTZ NOT NULL, claim TEXT, last_error TEXT, priority BIGINT NOT NULL DEFAULT 0, unique_key TEXT, cron TEXT, tz TEXT, repeat_key TEXT);\nALTER TABLE fish_jobs ADD COLUMN IF NOT EXISTS claim TEXT;\nALTER TABLE fish_jobs ADD COLUMN IF NOT EXISTS priority BIGINT NOT NULL DEFAULT 0;\nALTER TABLE fish_jobs ADD COLUMN IF NOT EXISTS unique_key TEXT;\nALTER TABLE fish_jobs ADD COLUMN IF NOT EXISTS cron TEXT;\nALTER TABLE fish_jobs ADD COLUMN IF NOT EXISTS tz TEXT;\nALTER TABLE fish_jobs ADD COLUMN IF NOT EXISTS repeat_key TEXT;\nCREATE INDEX IF NOT EXISTS fish_jobs_due ON fish_jobs (queue, run_at) WHERE state = 'ready';\nCREATE INDEX IF NOT EXISTS fish_jobs_priority_due ON fish_jobs (queue, priority DESC, run_at, id) WHERE state = 'ready';\nCREATE UNIQUE INDEX IF NOT EXISTS fish_jobs_unique_active ON fish_jobs (queue, unique_key) WHERE state = 'ready' AND unique_key IS NOT NULL";
 
 const PG_LAPSED =
   "UPDATE fish_jobs SET state = 'dead', claim = NULL, last_error = '" +
@@ -2116,18 +2135,92 @@ const PG_LAPSED =
   "' WHERE queue = $1 AND state = 'ready' AND attempts >= max_attempts AND run_at <= now()";
 
 // The claim: one statement, so it commits alone, and SKIP LOCKED lets workers racing for the
-// oldest job each take a different one rather than wait on each other.
+// highest-priority oldest job each take a different one rather than wait on each other.
 const PG_CLAIM =
-  "UPDATE fish_jobs SET attempts = attempts + 1, run_at = now() + make_interval(secs => $2::bigint / 1000.0), claim = $3 WHERE id = (SELECT id FROM fish_jobs WHERE queue = $1 AND state = 'ready' AND attempts < max_attempts AND run_at <= now() ORDER BY run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, queue, payload, attempts, max_attempts AS \"maxAttempts\"";
+  'UPDATE fish_jobs SET attempts = attempts + 1, run_at = now() + make_interval(secs => $2::bigint / 1000.0), claim = $3 WHERE id = (SELECT id FROM fish_jobs WHERE queue = $1 AND state = \'ready\' AND attempts < max_attempts AND run_at <= now() ORDER BY priority DESC, run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, queue, payload, attempts, max_attempts AS "maxAttempts", priority, unique_key AS "uniqueKey", cron, tz, repeat_key AS "repeatKey"';
 
-const PG_ENQUEUE =
-  "INSERT INTO fish_jobs (queue, payload, max_attempts, run_at) VALUES ($1, $2, $3, now() + make_interval(secs => $4::bigint / 1000.0)) RETURNING id";
+const PG_ENQUEUE_DELAY =
+  "INSERT INTO fish_jobs (queue, payload, max_attempts, run_at, priority, unique_key, cron, tz, repeat_key) VALUES ($1, $2, $3, now() + make_interval(secs => $4::bigint / 1000.0), $5, $6, $7, $8, $9) ON CONFLICT (queue, unique_key) WHERE state = 'ready' AND unique_key IS NOT NULL DO NOTHING RETURNING id";
 
-// Options for PostgresQueue.enqueue: the shared delay and maxAttempts, plus an optional open
-// Transaction to insert the job inside.
+const PG_ENQUEUE_AT =
+  "INSERT INTO fish_jobs (queue, payload, max_attempts, run_at, priority, unique_key, cron, tz, repeat_key) VALUES ($1, $2, $3, to_timestamp($4::double precision / 1000.0), $5, $6, $7, $8, $9) ON CONFLICT (queue, unique_key) WHERE state = 'ready' AND unique_key IS NOT NULL DO NOTHING RETURNING id";
+
+const PG_FIND_UNIQUE =
+  "SELECT id FROM fish_jobs WHERE queue = $1 AND unique_key = $2 AND state = 'ready' LIMIT 1";
+
+type PgPreparedJob = {
+  sql: string;
+  params: SqlValue[];
+  uniqueKey: string | null;
+};
+
+type PgClaimedRow = {
+  id: i64;
+  queue: string;
+  payload: string;
+  attempts: i64;
+  maxAttempts: i64;
+  priority: i64;
+  uniqueKey: string | null;
+  cron: string | null;
+  tz: string | null;
+  repeatKey: string | null;
+};
+
+function preparePgJob(
+  queue: Ref<string>,
+  payload: Ref<string>,
+  options: Ref<EnqueueOptions>,
+): PgPreparedJob throws TypeError {
+  const o: JobSettings = __jobSettings(options);
+  let sql = PG_ENQUEUE_DELAY;
+  let timeParam: i64 = o.delay;
+  let uniqueKey = o.uniqueKey;
+  let repeatKey = o.repeatKey;
+  if (o.cron !== null) {
+    const baseMs = Date.now() + o.delay;
+    const tzStr = o.tz ?? "utc";
+    const slotMs = __nextCronSlot(o.cron, baseMs, tzStr.clone());
+    const rk = __resolvedRepeatKey(
+      o.cron,
+      tzStr,
+      payload,
+      repeatKey,
+      uniqueKey,
+    );
+    uniqueKey = __repeatSlotKey(rk, slotMs);
+    repeatKey = rk;
+    sql = PG_ENQUEUE_AT;
+    timeParam = slotMs;
+  }
+  const params: SqlValue[] = [
+    queue.clone(),
+    payload.clone(),
+    o.maxAttempts,
+    timeParam,
+    o.priority,
+    uniqueKey === null ? null : uniqueKey.clone(),
+    o.cron === null ? null : o.cron.clone(),
+    o.tz === null ? null : o.tz.clone(),
+    repeatKey === null ? null : repeatKey.clone(),
+  ];
+  return { sql, params, uniqueKey };
+}
+
+// Options for PostgresQueue.enqueue: the shared delay, maxAttempts, priority, uniqueKey, and
+// repeating cron fields, plus an optional open Transaction to insert the job inside.
 export type PostgresEnqueueOptions =
   | EnqueueOptions
-  | { delay?: i64; maxAttempts?: i64; tx: Mut<Transaction> };
+  | {
+      delay?: i64;
+      maxAttempts?: i64;
+      priority?: i64;
+      uniqueKey?: string;
+      cron?: string;
+      tz?: string;
+      repeatKey?: string;
+      tx: Mut<Transaction>;
+    };
 
 // A queue of jobs in the Postgres table fish_jobs. Workers on any number of pools and machines
 // may claim from it at once; each due job goes to one of them.
@@ -2140,7 +2233,8 @@ export class PostgresQueue {
     this.options = options;
   }
 
-  // The queue in pool's database, making fish_jobs when it is missing.
+  // The queue in pool's database, making fish_jobs when it is missing and upgrading older schemas
+  // in place.
   static async open(
     pool: Pool,
     options: QueueOptions = {},
@@ -2157,7 +2251,9 @@ export class PostgresQueue {
   }
 
   // Adds a job to queue and gives its id. When options includes an open tx, inserts the job on
-  // that transaction so it commits or rolls back with whatever else tx wrote.
+  // that transaction so it commits or rolls back with whatever else tx wrote. When uniqueKey
+  // matches an active (waiting or running) job in the same queue, skips inserting a duplicate and
+  // returns that active job's id.
   async enqueue(
     this: Ref<this>,
     queue: string,
@@ -2169,24 +2265,35 @@ export class PostgresQueue {
       const base: EnqueueOptions = {
         delay: options.delay,
         maxAttempts: options.maxAttempts,
+        priority: options.priority,
+        uniqueKey: options.uniqueKey,
+        cron: options.cron,
+        tz: options.tz,
+        repeatKey: options.repeatKey,
       };
-      const o = __jobSettings(base);
-      const row = await options.tx.queryOne<{ id: i64 }>(PG_ENQUEUE, [
-        queue,
-        payload,
-        o.maxAttempts,
-        o.delay,
-      ]);
-      return row!.id;
+      return await this.enqueueIn(options.tx, queue, payload, base);
     }
-    const o = __jobSettings(options);
-    const row = await this.pool.queryOne<{ id: i64 }>(PG_ENQUEUE, [
-      queue,
-      payload,
-      o.maxAttempts,
-      o.delay,
-    ]);
-    return row!.id;
+    const prepared = preparePgJob(queue, payload, options);
+    for (let attempt: i64 = 0; attempt < 3; attempt++) {
+      const row = await this.pool.queryOne<{ id: i64 }>(
+        prepared.sql.clone(),
+        prepared.params.clone(),
+      );
+      if (row !== null) return row.id;
+      if (prepared.uniqueKey !== null) {
+        const existing = await this.pool.queryOne<{ id: i64 }>(PG_FIND_UNIQUE, [
+          queue.clone(),
+          prepared.uniqueKey.clone(),
+        ]);
+        if (existing !== null) return existing.id;
+      }
+    }
+    throw new PostgresError(
+      "failed to enqueue unique job after retries",
+      "23505",
+      null,
+      "ERROR",
+    );
   }
 
   // Adds a job to queue as part of tx, a transaction of the queue's database, and gives its id: the
@@ -2199,28 +2306,110 @@ export class PostgresQueue {
     options: EnqueueOptions = {},
   ): Promise<i64> throws
     PostgresError | RowError | IoError | AbortError | TypeError {
-    const o = __jobSettings(options);
-    const row = await tx.queryOne<{ id: i64 }>(PG_ENQUEUE, [
-      queue,
-      payload,
-      o.maxAttempts,
-      o.delay,
-    ]);
-    return row!.id;
+    const prepared = preparePgJob(queue, payload, options);
+    for (let attempt: i64 = 0; attempt < 3; attempt++) {
+      const row = await tx.queryOne<{ id: i64 }>(
+        prepared.sql.clone(),
+        prepared.params.clone(),
+      );
+      if (row !== null) return row.id;
+      if (prepared.uniqueKey !== null) {
+        const existing = await tx.queryOne<{ id: i64 }>(PG_FIND_UNIQUE, [
+          queue.clone(),
+          prepared.uniqueKey.clone(),
+        ]);
+        if (existing !== null) return existing.id;
+      }
+    }
+    throw new PostgresError(
+      "failed to enqueue unique job after retries",
+      "23505",
+      null,
+      "ERROR",
+    );
   }
 
-  // The oldest due job of queue, claimed for the queue's lease, or null when none is due.
+  // Schedules a repeating job on a five-field cron expression. Guarantees at-most-once enqueue
+  // per scheduled slot across concurrent callers or replicas.
+  async repeat(
+    this: Ref<this>,
+    queue: string,
+    payload: string,
+    cron: string,
+    options: RepeatOptions = {},
+  ): Promise<i64> throws
+    PostgresError | RowError | IoError | AbortError | TypeError {
+    const opts: EnqueueOptions = {
+      maxAttempts: options.maxAttempts,
+      priority: options.priority,
+      tz: options.tz,
+      repeatKey: options.repeatKey,
+      uniqueKey: options.uniqueKey,
+      cron,
+    };
+    return await this.enqueue(queue, payload, opts);
+  }
+
+  // Removes pending (unclaimed) scheduled slots for a repeating job identified by repeatKey.
+  async unrepeat(
+    this: Ref<this>,
+    queue: string,
+    repeatKey: string,
+  ): Promise<i64> throws PostgresError | IoError | AbortError {
+    return await this.pool.execute(
+      "DELETE FROM fish_jobs WHERE queue = $1 AND repeat_key = $2 AND state = 'ready' AND claim IS NULL",
+      [queue, repeatKey],
+    );
+  }
+
+  // The highest-priority, oldest due job of queue, claimed for the queue's lease, or null when
+  // none is due. For a repeating job on its first attempt, automatically schedules the next future
+  // cron slot with at-most-once deduplication.
   async claim(
     this: Ref<this>,
     queue: string,
   ): Promise<Job | null> throws
     PostgresError | RowError | IoError | AbortError {
+    const now = Date.now();
     await this.pool.execute(PG_LAPSED, [queue.clone()]);
-    return await this.pool.queryOne<Job>(PG_CLAIM, [
+    const row = await this.pool.queryOne<PgClaimedRow>(PG_CLAIM, [
       queue,
       this.options.lease,
       __claimToken(),
     ]);
+    if (row === null) return null;
+    if (row.attempts === 1 && row.cron !== null && row.repeatKey !== null) {
+      try {
+        const tzOpt = row.tz === null ? undefined : row.tz.clone();
+        let nextSlot = __nextCronSlot(row.cron, now, tzOpt);
+        let nextUniqueKey = __repeatSlotKey(row.repeatKey, nextSlot);
+        if (row.uniqueKey !== null && nextUniqueKey === row.uniqueKey) {
+          const tzOpt2 = row.tz === null ? undefined : row.tz.clone();
+          nextSlot = __nextCronSlot(row.cron, nextSlot, tzOpt2);
+          nextUniqueKey = __repeatSlotKey(row.repeatKey, nextSlot);
+        }
+        await this.pool.queryOne<{ id: i64 }>(PG_ENQUEUE_AT, [
+          row.queue.clone(),
+          row.payload.clone(),
+          row.maxAttempts,
+          nextSlot,
+          row.priority,
+          nextUniqueKey,
+          row.cron.clone(),
+          row.tz === null ? null : row.tz.clone(),
+          row.repeatKey.clone(),
+        ]);
+      } catch (_e) {
+        // Ignore invalid stored cron or transient conflict so claim still returns the claimed job.
+      }
+    }
+    return {
+      id: row.id,
+      queue: row.queue,
+      payload: row.payload,
+      attempts: row.attempts,
+      maxAttempts: row.maxAttempts,
+    };
   }
 
   // Ends a job that ran. False when its lease ran out and another worker claimed it again.
