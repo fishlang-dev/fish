@@ -4,20 +4,19 @@
 // Lotus leap-year boundary dates and a custom dateFormat).
 // expect: false 2 Sales Meta
 // expect: str:Name|str:Count|str:Price|str:Active|str:When|null
-// expect: str:<A & "B" 'C'>|num:42|num:3.14|bool:true|date:2025-06-15T12:30:00.000Z|str:  padded  
+// expect: str:<A & "B" 'C'>|num:42|num:3.14|bool:true|date:2025-06-15T12:30:00.000Z|str:[  padded  ]
 // expect: str:café|num:-7|null|bool:false|date:1970-01-01T00:00:00.000Z|str:ok!
 // expect: date:1900-01-01T00:00:00.000Z|date:1900-02-28T00:00:00.000Z|date:1900-03-01T00:00:00.000Z
 // expect: sheet2:3
-import {
-  parseXlsx,
-  readSheet,
-  writeXlsx,
-  type XlsxValue,
-} from "std:xlsx";
+import { parseXlsx, readSheet, writeXlsx, type XlsxValue } from "std:xlsx";
 
 function fmt(v: Ref<XlsxValue>): string {
   if (v === null) return "null";
-  if (typeof v === "string") return "str:" + v;
+  if (typeof v === "string") {
+    return v.startsWith(" ") || v.endsWith(" ")
+      ? "str:[" + v + "]"
+      : "str:" + v;
+  }
   if (typeof v === "boolean") return "bool:" + (v ? "true" : "false");
   if (typeof v === "number") return "num:" + String(v);
   return "date:" + v.toISOString();
@@ -31,53 +30,53 @@ function fmtRow(row: Ref<XlsxValue[]>): string {
 
 async function main() {
   try {
-  const bytes = writeXlsx([
-    {
-      name: "Sales",
-      rows: [
-        ["Name", "Count", "Price", "Active", "When", null],
-        [
-          "<A & \"B\" 'C'>",
-          42,
-          3.14,
-          true,
-          new Date(Date.UTC(2025, 5, 15, 12, 30, 0)),
-          "  padded  ",
+    const bytes = writeXlsx([
+      {
+        name: "Sales",
+        rows: [
+          ["Name", "Count", "Price", "Active", "When", null],
+          [
+            "<A & \"B\" 'C'>",
+            42,
+            3.14,
+            true,
+            new Date(Date.UTC(2025, 5, 15, 12, 30, 0)),
+            "  padded  ",
+          ],
+          [
+            "café",
+            -7,
+            undefined,
+            false,
+            new Date(Date.UTC(1970, 0, 1, 0, 0, 0)),
+            "ok\u0000!",
+          ],
         ],
-        [
-          "café",
-          -7,
-          undefined,
-          false,
-          new Date(Date.UTC(1970, 0, 1, 0, 0, 0)),
-          "ok\u0000!",
+      },
+      {
+        name: "Meta",
+        dateFormat: "yyyy-mm-dd hh:mm",
+        rows: [
+          [
+            new Date(Date.UTC(1900, 0, 1)),
+            new Date(Date.UTC(1900, 1, 28)),
+            new Date(Date.UTC(1900, 2, 1)),
+          ],
         ],
-      ],
-    },
-    {
-      name: "Meta",
-      dateFormat: "yyyy-mm-dd hh:mm",
-      rows: [
-        [
-          new Date(Date.UTC(1900, 0, 1)),
-          new Date(Date.UTC(1900, 1, 28)),
-          new Date(Date.UTC(1900, 2, 1)),
-        ],
-      ],
-    },
-  ]);
+      },
+    ]);
 
-  const wb = await parseXlsx(bytes.clone());
-  console.log(
-    wb.date1904,
-    wb.sheets.length,
-    wb.sheets[0]!.name,
-    wb.sheets[1]!.name,
-  );
-  for (const row of wb.sheets[0]!.rows) console.log(fmtRow(row));
-  console.log(fmtRow(wb.sheets[1]!.rows[0]!));
-  const metaRows = await readSheet(bytes, "Meta");
-  console.log("sheet2:" + String(metaRows[0]!.length));
+    const wb = await parseXlsx(bytes.clone());
+    console.log(
+      wb.date1904,
+      wb.sheets.length,
+      wb.sheets[0]!.name,
+      wb.sheets[1]!.name,
+    );
+    for (const row of wb.sheets[0]!.rows) console.log(fmtRow(row));
+    console.log(fmtRow(wb.sheets[1]!.rows[0]!));
+    const metaRows = await readSheet(bytes, "Meta");
+    console.log("sheet2:" + String(metaRows[0]!.length));
   } catch (e) {
     console.log("ERR", e.message);
   }
@@ -100,19 +99,19 @@ function fmtDates(row: Ref<XlsxValue[]>): string {
 
 async function main() {
   try {
-  const bytes = toXlsx(
-    [
+    const bytes = toXlsx(
       [
-        new Date(Date.UTC(1904, 0, 1)),
-        new Date(Date.UTC(1970, 0, 1)),
-        new Date(Date.UTC(2025, 5, 15, 6, 0, 0)),
+        [
+          new Date(Date.UTC(1904, 0, 1)),
+          new Date(Date.UTC(1970, 0, 1)),
+          new Date(Date.UTC(2025, 5, 15, 6, 0, 0)),
+        ],
       ],
-    ],
-    { date1904: true },
-  );
-  const wb = await readXlsx(bytes);
-  console.log(wb.date1904, wb.sheets[0]!.name);
-  console.log(fmtDates(wb.sheets[0]!.rows[0]!));
+      { date1904: true },
+    );
+    const wb = await readXlsx(bytes);
+    console.log(wb.date1904, wb.sheets[0]!.name);
+    console.log(fmtDates(wb.sheets[0]!.rows[0]!));
   } catch (e) {
     console.log("ERR", e.message);
   }
@@ -127,48 +126,48 @@ import { writeXlsx } from "std:xlsx";
 
 async function main() {
   try {
-  const bytes = writeXlsx([
-    {
-      name: "DefaultHeader",
-      widths: [20, 12],
-      autoWidth: true,
-      headerStyle: true,
-      rows: [
-        ["Item", "Qty", "Long Description Column"],
-        ["Widget", 5, "A much longer description value"],
-      ],
-    },
-    {
-      name: "CustomHeader",
-      headerStyle: {
-        bold: true,
-        italic: true,
-        fontSize: 13,
-        fontColor: "#FFFFFF",
-        fillColor: "1F4E78",
+    const bytes = writeXlsx([
+      {
+        name: "DefaultHeader",
+        widths: [20, 12],
+        autoWidth: true,
+        headerStyle: true,
+        rows: [
+          ["Item", "Qty", "Long Description Column"],
+          ["Widget", 5, "A much longer description value"],
+        ],
       },
-      rows: [
-        ["Col1", "Col2"],
-        [1, 2],
-      ],
-    },
-  ]);
+      {
+        name: "CustomHeader",
+        headerStyle: {
+          bold: true,
+          italic: true,
+          fontSize: 13,
+          fontColor: "#FFFFFF",
+          fillColor: "1F4E78",
+        },
+        rows: [
+          ["Col1", "Col2"],
+          [1, 2],
+        ],
+      },
+    ]);
 
-  const dec = new TextDecoder();
-  const s1Raw = await readEntry(bytes.clone(), "xl/worksheets/sheet1.xml");
-  const stRaw = await readEntry(bytes, "xl/styles.xml");
-  const s1 = dec.decode(s1Raw!);
-  const st = dec.decode(stRaw!);
-  console.log(
-    s1.includes("<cols>"),
-    s1.includes('width="20"'),
-    s1.includes('customWidth="1"'),
-    st.includes("<b/>"),
-    st.includes("<i/>"),
-    st.includes('val="13"'),
-    st.includes('rgb="FFFFFFFF"'),
-    st.includes('rgb="FF1F4E78"'),
-  );
+    const dec = new TextDecoder();
+    const s1Raw = await readEntry(bytes.clone(), "xl/worksheets/sheet1.xml");
+    const stRaw = await readEntry(bytes, "xl/styles.xml");
+    const s1 = dec.decode(s1Raw!);
+    const st = dec.decode(stRaw!);
+    console.log(
+      s1.includes("<cols>"),
+      s1.includes('width="20"'),
+      s1.includes('customWidth="1"'),
+      st.includes("<b/>"),
+      st.includes("<i/>"),
+      st.includes('val="13"'),
+      st.includes('rgb="FFFFFFFF"'),
+      st.includes('rgb="FF1F4E78"'),
+    );
   } catch (e) {
     console.log("ERR", e.message);
   }
@@ -190,15 +189,13 @@ function fmtStrings(row: Ref<XlsxValue[]>): string {
 
 async function main() {
   try {
-  const bytes = toXlsx([
-    ["=SUM(A1:A10)", "+1+2", "-cmd", "@SUM(1,2)"],
-  ]);
-  const sheetRaw = await readEntry(bytes.clone(), "xl/worksheets/sheet1.xml");
-  const sheetXml = new TextDecoder().decode(sheetRaw!);
-  console.log(sheetXml.includes("<f>"), sheetXml.includes('t="s"'));
+    const bytes = toXlsx([["=SUM(A1:A10)", "+1+2", "-cmd", "@SUM(1,2)"]]);
+    const sheetRaw = await readEntry(bytes.clone(), "xl/worksheets/sheet1.xml");
+    const sheetXml = new TextDecoder().decode(sheetRaw!);
+    console.log(sheetXml.includes("<f>"), sheetXml.includes('t="s"'));
 
-  const wb = await readXlsx(bytes);
-  console.log(fmtStrings(wb.sheets[0]!.rows[0]!));
+    const wb = await readXlsx(bytes);
+    console.log(fmtStrings(wb.sheets[0]!.rows[0]!));
   } catch (e) {
     console.log("ERR", e.message);
   }
@@ -215,7 +212,11 @@ import { readXlsx, type XlsxValue } from "std:xlsx";
 
 function fmt(v: Ref<XlsxValue>): string {
   if (v === null) return "null";
-  if (typeof v === "string") return "str:" + v;
+  if (typeof v === "string") {
+    return v.startsWith(" ") || v.endsWith(" ")
+      ? "str:[" + v + "]"
+      : "str:" + v;
+  }
   if (typeof v === "boolean") return "bool:" + (v ? "true" : "false");
   if (typeof v === "number") return "num:" + String(v);
   return "date:" + v.toISOString();
@@ -229,17 +230,17 @@ function fmtRow(row: Ref<XlsxValue[]>): string {
 
 async function main() {
   try {
-  const enc = new TextEncoder();
-  const workbookXml = `<?xml version="1.0" encoding="UTF-8"?>
+    const enc = new TextEncoder();
+    const workbookXml = `<?xml version="1.0" encoding="UTF-8"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets>
 </workbook>`;
-  const relsXml = `<?xml version="1.0" encoding="UTF-8"?>
+    const relsXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
 </Relationships>`;
-  const stylesXml = `<?xml version="1.0" encoding="UTF-8"?>
+    const stylesXml = `<?xml version="1.0" encoding="UTF-8"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <numFmts count="2">
     <numFmt numFmtId="164" formatCode="[$-409]yyyy/mm/dd"/>
@@ -252,7 +253,7 @@ async function main() {
     <xf numFmtId="165"/>
   </cellXfs>
 </styleSheet>`;
-  const sheetXml = `<?xml version="1.0" encoding="UTF-8"?>
+    const sheetXml = `<?xml version="1.0" encoding="UTF-8"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <sheetData>
     <row r="1">
@@ -274,16 +275,16 @@ async function main() {
   </sheetData>
 </worksheet>`;
 
-  const bytes = packEntries([
-    { path: "xl/workbook.xml", data: enc.encode(workbookXml) },
-    { path: "xl/_rels/workbook.xml.rels", data: enc.encode(relsXml) },
-    { path: "xl/styles.xml", data: enc.encode(stylesXml) },
-    { path: "xl/worksheets/sheet1.xml", data: enc.encode(sheetXml) },
-  ]);
+    const bytes = packEntries([
+      { path: "xl/workbook.xml", data: enc.encode(workbookXml) },
+      { path: "xl/_rels/workbook.xml.rels", data: enc.encode(relsXml) },
+      { path: "xl/styles.xml", data: enc.encode(stylesXml) },
+      { path: "xl/worksheets/sheet1.xml", data: enc.encode(sheetXml) },
+    ]);
 
-  const wb = await readXlsx(bytes);
-  console.log(fmtRow(wb.sheets[0]!.rows[0]!));
-  console.log(fmtRow(wb.sheets[0]!.rows[1]!));
+    const wb = await readXlsx(bytes);
+    console.log(fmtRow(wb.sheets[0]!.rows[0]!));
+    console.log(fmtRow(wb.sheets[0]!.rows[1]!));
   } catch (e) {
     console.log("ERR", e.message);
   }
@@ -303,70 +304,70 @@ import { readXlsx, toXlsx, writeXlsx } from "std:xlsx";
 
 async function main() {
   try {
-  let emptyErr = false;
-  try {
-    const _b = writeXlsx([{ name: "", rows: [["a"]] }]);
-  } catch (_e) {
-    emptyErr = true;
-  }
-  console.log("empty:" + String(emptyErr));
+    let emptyErr = false;
+    try {
+      const _b = writeXlsx([{ name: "", rows: [["a"]] }]);
+    } catch (_e) {
+      emptyErr = true;
+    }
+    console.log("empty:" + String(emptyErr));
 
-  let dupErr = false;
-  try {
-    const _b = writeXlsx([
-      { name: "Sheet1", rows: [["a"]] },
-      { name: "sheet1", rows: [["b"]] },
+    let dupErr = false;
+    try {
+      const _b = writeXlsx([
+        { name: "Sheet1", rows: [["a"]] },
+        { name: "sheet1", rows: [["b"]] },
+      ]);
+    } catch (_e) {
+      dupErr = true;
+    }
+    console.log("dup:" + String(dupErr));
+
+    const enc = new TextEncoder();
+    const dtdZip = packEntries([
+      {
+        path: "xl/workbook.xml",
+        data: enc.encode(
+          '<!DOCTYPE workbook [<!ENTITY x "boom">]><workbook><sheets/></workbook>',
+        ),
+      },
     ]);
-  } catch (_e) {
-    dupErr = true;
-  }
-  console.log("dup:" + String(dupErr));
+    let dtdErr = false;
+    try {
+      const _wb = await readXlsx(dtdZip);
+    } catch (_e) {
+      dtdErr = true;
+    }
+    console.log("dtd:" + String(dtdErr));
 
-  const enc = new TextEncoder();
-  const dtdZip = packEntries([
-    {
-      path: "xl/workbook.xml",
-      data: enc.encode(
-        '<!DOCTYPE workbook [<!ENTITY x "boom">]><workbook><sheets/></workbook>',
-      ),
-    },
-  ]);
-  let dtdErr = false;
-  try {
-    const _wb = await readXlsx(dtdZip);
-  } catch (_e) {
-    dtdErr = true;
-  }
-  console.log("dtd:" + String(dtdErr));
+    const valid = toXlsx([
+      ["a", "b", "c"],
+      [1, 2, 3],
+    ]);
 
-  const valid = toXlsx([
-    ["a", "b", "c"],
-    [1, 2, 3],
-  ]);
+    let depthErr = false;
+    try {
+      const _wb = await readXlsx(valid.clone(), { maxDepth: 2 });
+    } catch (_e) {
+      depthErr = true;
+    }
+    console.log("depth:" + String(depthErr));
 
-  let depthErr = false;
-  try {
-    const _wb = await readXlsx(valid.clone(), { maxDepth: 2 });
-  } catch (_e) {
-    depthErr = true;
-  }
-  console.log("depth:" + String(depthErr));
+    let cellsErr = false;
+    try {
+      const _wb = await readXlsx(valid.clone(), { maxCells: 3 });
+    } catch (_e) {
+      cellsErr = true;
+    }
+    console.log("cells:" + String(cellsErr));
 
-  let cellsErr = false;
-  try {
-    const _wb = await readXlsx(valid.clone(), { maxCells: 3 });
-  } catch (_e) {
-    cellsErr = true;
-  }
-  console.log("cells:" + String(cellsErr));
-
-  let entriesErr = false;
-  try {
-    const _wb = await readXlsx(valid, { limits: { maxEntries: 2 } });
-  } catch (_e) {
-    entriesErr = true;
-  }
-  console.log("entries:" + String(entriesErr));
+    let entriesErr = false;
+    try {
+      const _wb = await readXlsx(valid, { limits: { maxEntries: 2 } });
+    } catch (_e) {
+      entriesErr = true;
+    }
+    console.log("entries:" + String(entriesErr));
   } catch (e) {
     console.log("ERR", e.message);
   }

@@ -156,9 +156,11 @@ function __parseCellRef(ref: string): [i64, i64] {
   while (i < n) {
     const c = ref.charCodeAt(i as usize) as i64;
     if (c >= 65 && c <= 90) {
+      if (col > 100000000) return [-1, -1];
       col = col * 26 + (c - 64);
       i += 1;
     } else if (c >= 97 && c <= 122) {
+      if (col > 100000000) return [-1, -1];
       col = col * 26 + (c - 96);
       i += 1;
     } else {
@@ -205,8 +207,7 @@ function __validateSheetName(
   name: string,
   seen: Mut<Set<string>>,
 ): void throws XlsxError {
-  if (name.length === 0)
-    throw new XlsxError("sheet name must not be empty");
+  if (name.length === 0) throw new XlsxError("sheet name must not be empty");
   if ((name.length as i64) > 31)
     throw new XlsxError(
       `sheet name ${JSON.stringify(name)} exceeds 31 characters`,
@@ -350,11 +351,7 @@ function __registerXf(
   const applyFill = fillId !== 0;
   for (let i: i64 = 0; i < (reg.xfs.length as i64); i++) {
     const x = reg.xfs[i as usize]!.clone();
-    if (
-      x.numFmtId === numFmtId &&
-      x.fontId === fontId &&
-      x.fillId === fillId
-    ) {
+    if (x.numFmtId === numFmtId && x.fontId === fontId && x.fillId === fillId) {
       return i;
     }
   }
@@ -515,8 +512,7 @@ function __buildContentTypesXml(sheetCount: i64): string throws XlsxError {
     __xmlOpen(xb, "Types", { xmlns: __NS_CONTENT_TYPES });
     __xmlEmpty(xb, "Default", {
       Extension: "rels",
-      ContentType:
-        "application/vnd.openxmlformats-package.relationships+xml",
+      ContentType: "application/vnd.openxmlformats-package.relationships+xml",
     });
     __xmlEmpty(xb, "Default", {
       Extension: "xml",
@@ -795,6 +791,9 @@ function __buildSheetXml(
         } else {
           // Date
           const serial = __dateToSerial(cell, date1904);
+          if (!Number.isFinite(serial)) {
+            throw new XlsxError("invalid Date cell value");
+          }
           const sId = isHeader ? headerDateStyleId : dateStyleId;
           const dateAttrs: Record<string, string> = {
             r: ref,
@@ -813,6 +812,7 @@ function __buildSheetXml(
     xb.close();
     return xb.build();
   } catch (e) {
+    if (e instanceof XlsxError) throw e;
     throw new XlsxError("failed to build worksheet XML: " + e.message);
   }
 }
@@ -1326,8 +1326,7 @@ function __parseWorksheet(
         } else if (cellType === "d") {
           if (hasV && vBuf.trim() !== "") {
             const parsedMs = Date.parse(vBuf.trim());
-            val =
-              parsedMs !== undefined ? new Date(parsedMs) : vBuf.trim();
+            val = parsedMs !== undefined ? new Date(parsedMs) : vBuf.trim();
           }
         } else {
           // Default numeric (t="" or t="n"), including cached numeric formula results.
