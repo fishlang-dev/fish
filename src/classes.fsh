@@ -3984,6 +3984,7 @@ function jsonMarks(derives: Ref<string[]>): JsonAttributes[] {
     if (at === out.length) out.push({ field });
     if (attribute === "rename") out[at]!.key = argument;
     else if (attribute === "skip") out[at]!.skip = true;
+    else if (attribute === "computed") out[at]!.computed = argument;
     else out[at]!.fallback = argument;
   }
   return out;

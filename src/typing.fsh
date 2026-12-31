@@ -198,12 +198,14 @@ export type ClassRecord = {
   raw?: true;
   json?: JsonAttributes[];
 };
-// A field's JSON key when renamed, whether JSON leaves it out, and the JSON text a missing one reads as.
+// A field's JSON key when renamed, whether JSON leaves it out, the JSON text a missing constant
+// default reads as, or the synthesized static method name a missing computed default calls.
 export type JsonAttributes = {
   field: string;
   key?: string;
   skip?: true;
   fallback?: string;
+  computed?: string;
 };
 export type ClassType = Brand<usize, "class">;
 

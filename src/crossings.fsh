@@ -457,6 +457,9 @@ function drop(
         if (disposer !== undefined) reach(w, from, disposer);
         const equals = tables.equalities.get(u as ClassType);
         if (equals !== undefined) reach(w, from, equals);
+        const defaults = tables.jsonDefaults.get(u as ClassType);
+        if (defaults !== undefined)
+          for (const id of defaults.values()) reach(w, from, id);
       } else if (r.kind === "generator" || r.kind === "future") {
         const body = known.bodies.get(u);
         if (r.finalizes === true && body !== undefined) reach(w, from, body);

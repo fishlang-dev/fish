@@ -85,7 +85,10 @@ export function classFields(typing: Ref<Typing>, c: ClassType): Field[] {
     if (a !== undefined) {
       if (a.skip === true) continue;
       if (a.key !== undefined) field.name = a.key;
-      if (a.fallback !== undefined && field.optional === undefined)
+      if (
+        (a.fallback !== undefined || a.computed !== undefined) &&
+        field.optional === undefined
+      )
         field.optional = "added";
     }
     out.push(field);

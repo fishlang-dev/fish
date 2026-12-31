@@ -1182,7 +1182,7 @@ const READ: string[] = [
   "    for (const f of s[1]) {",
   "      const [name, t, flags, prop = name, fallback] = f;",
   "      if (!got.has(f) && !(flags & 4) && (fallback !== undefined || !(flags & 3))) r.loss++;",
-  "      let v = got.has(f) ? got.get(f) : fallback !== undefined ? read(reader(fallback), t) : flags & 1 ? NO : null;",
+  "      let v = got.has(f) ? got.get(f) : fallback !== undefined ? (typeof fallback === \"function\" ? fallback() : read(reader(fallback), t)) : flags & 1 ? NO : null;",
   '      if (v === NO && (missing === undefined || (s[0] === "obj" && name < missing))) missing = name;',
   "      if (v !== null || !(flags & 2)) own(out, prop, v);",
   "    }",

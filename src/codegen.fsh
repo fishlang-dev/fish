@@ -3686,7 +3686,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   }
 
   jsonFields(c: ClassType, read: boolean, codec: boolean): JsonField[] {
-    return jsonFieldsOf(this.tables.typing, c, read, codec);
+    return jsonFieldsOf(
+      this.tables.typing,
+      c,
+      read,
+      codec,
+      this.tables.jsonDefaults,
+    );
   }
 
   printedType(a: Ref<Expr>): Type {

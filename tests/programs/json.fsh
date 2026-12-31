@@ -1085,10 +1085,10 @@ function main() {
   console.log(JSON.stringify(new P()));
 }
 
-// case: json_default_not_constant
-// error: '@json.default' takes a constant: a number, string, boolean or null, or an array of them
+// case: json_default_computed_wrong_type
+// error: is not assignable to return type 'i64'
 @derive(Json)
-class P { @json.default(Date.now()) n: f64 = 0; }
+class P { @json.default(crypto.randomUUID()) n: i64 = 0; }
 function main() {
   console.log(JSON.stringify(new P()));
 }

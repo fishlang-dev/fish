@@ -1685,6 +1685,10 @@ class JsEmitter {
     const name = this.fresh(wanted);
     this.classNames.set(key, name);
     this.classOrder.push(c);
+    const jsonDefaults = this.checked.tables.jsonDefaults.get(c);
+    if (jsonDefaults !== undefined) {
+      for (const id of jsonDefaults.values()) this.functionName(id, at);
+    }
     let own: InstanceId[] = [];
     const all = [...this.checked.instances];
     for (const id of all) {
@@ -3693,14 +3697,24 @@ class JsEmitter {
           spelled !== undefined && spelled.kind === "class"
             ? (s.written as Exclude<Type, string> as ClassType)
             : c;
-        const fields = jsonFieldsOf(this.checked.tables.typing, as, true, true);
+        const fields = jsonFieldsOf(
+          this.checked.tables.typing,
+          as,
+          true,
+          true,
+          this.checked.tables.jsonDefaults,
+        );
         let parts: string[] = [];
         for (const f of fields) {
           const flags =
             this.fieldFlags(f.type, f.omit === true) +
             (f.skip === true ? 4 : 0);
           const fallback =
-            f.fallback !== undefined ? `, ${JSON.stringify(f.fallback!)}` : "";
+            f.fallback !== undefined
+              ? `, ${JSON.stringify(f.fallback!)}`
+              : f.defaultFn !== undefined && this.names.has(f.defaultFn!)
+                ? `, () => ${this.names.get(f.defaultFn!)!}()`
+                : "";
           parts.push(
             `[${JSON.stringify(f.name)}, ${this.shape(f.type, f.type)}, ${flags}, ${JSON.stringify(f.prop!)}${fallback}]`,
           );

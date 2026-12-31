@@ -645,6 +645,8 @@ export class Registry<H extends RegistryHost> {
             start,
             end,
           );
+      } else if (a.computed !== undefined) {
+        // Computed default is checked via its synthesized static method.
       } else if (a.skip === true && !this.host.tables.typing.isOption(low)) {
         throw new CompileError(
           "E1104",
