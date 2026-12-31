@@ -133,3 +133,100 @@ function mixed(b: boolean) {
 function main() {
   mixed(true);
 }
+
+// case: union_return_never_and_edge_cases
+// expect: void-ok
+// expect: ref:hello
+// expect: text:a text:b
+// expect: rev:none rev:8
+// expect: num:0 num:1.5 num:1.5 num:0
+// expect: nested:5 nested:none
+class Holder {
+  text: string;
+  constructor(text: string) {
+    this.text = text;
+  }
+}
+
+function voidWithNever(b: boolean) {
+  if (b) return;
+  return panic("bad");
+}
+
+function neverThenVoid(b: boolean) {
+  if (!b) return panic("bad");
+  return;
+}
+
+function refWithNever(b: boolean, h: Ref<Holder>) {
+  if (!b) return panic("bad");
+  return h;
+}
+
+function textWithNever(k: i64) {
+  if (k === 0) return panic("bad");
+  if (k === 1) return "a";
+  return "b";
+}
+
+function nullThenObj(b: boolean) {
+  if (!b) return null;
+  return { a: 8 };
+}
+
+function intThenFloat(b: boolean) {
+  if (b) return 0;
+  return 1.5;
+}
+
+function floatThenInt(b: boolean) {
+  if (b) return 1.5;
+  return 0;
+}
+
+function outerWithNestedArrow(b: boolean) {
+  const inner = (flag: boolean) => {
+    if (flag) return "inner";
+    return 5;
+  };
+  if (b) {
+    const v = inner(false);
+    return { a: typeof v === "string" ? 0 : v };
+  }
+  return null;
+}
+
+function main() {
+  voidWithNever(true);
+  neverThenVoid(true);
+  console.log("void-ok");
+
+  const h = new Holder("hello");
+  const r = refWithNever(true, h);
+  console.log(`ref:${r.text}`);
+
+  const s1: string = textWithNever(1);
+  const s2: string = textWithNever(2);
+  console.log(`text:${s1} text:${s2}`);
+
+  const n1 = nullThenObj(false);
+  const n2 = nullThenObj(true);
+  console.log(
+    n1 !== null ? `rev:${n1.a}` : "rev:none",
+    n2 !== null ? `rev:${n2.a}` : "rev:none",
+  );
+
+  const f1: f64 = intThenFloat(true);
+  const f2: f64 = intThenFloat(false);
+  const f3: f64 = floatThenInt(true);
+  const f4: f64 = floatThenInt(false);
+  console.log(`num:${f1} num:${f2} num:${f3} num:${f4}`);
+
+  const o1 = outerWithNestedArrow(true);
+  const o2 = outerWithNestedArrow(false);
+  console.log(
+    o1 !== null ? `nested:${o1.a}` : "nested:none",
+    o2 !== null ? `nested:${o2.a}` : "nested:none",
+  );
+}
+

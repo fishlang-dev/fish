@@ -3128,12 +3128,17 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     }
     let effective: Type[] = sites.map((s) => s.callable ?? s.type);
     let fromTypes: Type[] = sites.map((s) => s.type);
-    const first = effective[0]!;
-    if (effective.every((t) => t === "void")) {
+    if (effective.every((t) => t === "never")) {
+      this.host.state.inferred = "never";
+      return;
+    }
+    const first = effective.find((t) => t !== "never")!;
+    if (effective.every((t) => t === "void" || t === "never")) {
       this.host.state.inferred = "void";
       return;
     }
-    for (let i: usize = 1; i < effective.length; i++) {
+    for (let i: usize = 0; i < effective.length; i++) {
+      if (effective[i] === "never") continue;
       if ((effective[i]! === "void") !== (first === "void")) {
         const at: Span =
           sites[i]!.value !== undefined
@@ -3152,10 +3157,13 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       }
     }
     if (
-      effective.every((t) => isText(this.host.cx.tables.typing, t)) &&
-      effective.some((t) => t !== first)
+      effective.every(
+        (t) => t === "never" || isText(this.host.cx.tables.typing, t),
+      ) &&
+      effective.some((t) => t !== "never" && t !== first)
     ) {
-      for (let i: usize = 0; i < effective.length; i++) effective[i] = "string";
+      for (let i: usize = 0; i < effective.length; i++)
+        if (effective[i] !== "never") effective[i] = "string";
     } else {
       for (let i: usize = 0; i < effective.length; i++) {
         for (let j: usize = i + 1; j < effective.length; j++) {
@@ -3186,7 +3194,10 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     );
     if (hasRef) {
       const hasNonNullOwned = effective.some(
-        (t) => t !== "null" && !isRefType(this.host.cx.tables.typing, t),
+        (t) =>
+          t !== "null" &&
+          t !== "never" &&
+          !isRefType(this.host.cx.tables.typing, t),
       );
       if (hasNonNullOwned) {
         for (let i: usize = 0; i < effective.length; i++) {
@@ -3234,9 +3245,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         }
       }
     }
-    const unified = effective[0]!;
+    const unified = effective.find((t) => t !== "never")!;
     let target: Type = unified;
-    if (!effective.every((t) => t === unified)) {
+    if (!effective.every((t) => t === "never" || t === unified)) {
       const hasNull = effective.includes("null");
       const openParam = (t: Type): boolean => {
         if (typeof t === "string") return false;
@@ -3249,6 +3260,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       };
       for (let i: usize = 0; i < effective.length; i++) {
         const t = effective[i]!;
+        if (t === "never") continue;
         const kind =
           typeof t === "string" ? t : this.host.cx.tables.typing.kindOf(t);
         const at: Span =
@@ -3258,7 +3270,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         if (kind === "closure")
           throw unsupported("unsupported.unionsHoldingFunctions", at);
         if (kind === "interface" || (openParam(t) && !hasNull)) {
-          const other = effective.find((x) => x !== t) ?? unified;
+          const other =
+            effective.find((x) => x !== "never" && x !== t) ?? unified;
           throw catalogued(
             "E0101",
             "expr.returnNotAssignable",
@@ -3296,7 +3309,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           site.value.end,
         );
       }
-      if (site.value !== undefined && from !== target) {
+      if (site.value !== undefined && from !== "never" && from !== target) {
         if (!inherits)
           this.exprs().coerceAs(
             site.value,
