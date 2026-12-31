@@ -24,19 +24,15 @@ pinned `tree-sitter` there for it.
 
 ## Queries
 
-`queries/highlights.scm` and `queries/tags.scm` hold Fish's additions only. Use them after
-TypeScript's and JavaScript's, JavaScript's JSX patterns included, as `tree-sitter.json` lists them.
+`queries/` holds the shared self-contained queries for Fish Lang (`highlights.scm`, `indents.scm`,
+`textobjects.scm`, `locals.scm`, `folds.scm`, and `tags.scm`), covering TypeScript, JSX, and Fish's
+own forms without external inheritance.
 
-**Neovim** (nvim-treesitter): register the parser, then put a `highlights.scm` beginning with
-`; inherits: typescript,jsx` and this file's patterns under `queries/fsh/`.
+Ready-to-use editor configurations built on this grammar and `fishc lsp` live alongside it:
 
-```lua
-vim.filetype.add({ extension = { fsh = "fsh" } })
-require("nvim-treesitter.parsers").get_parser_configs().fsh = {
-  install_info = { url = "https://github.com/fishlang-dev/fish", location = "editors/tree-sitter-fsh", files = { "src/parser.c", "src/scanner.c" } },
-}
-```
+- **Neovim**: [`editors/neovim/`](../neovim/)
+- **Helix**: [`editors/helix/`](../helix/)
+- **Zed**: [`editors/zed/`](../zed/)
 
-**Helix**: add a `[[language]]` named `fsh` with `file-types = ["fsh"]` and a `[[grammar]]` whose
-source is this directory, then `; inherits: typescript,jsx` at the top of
-`runtime/queries/fsh/highlights.scm`.
+Run `sh editors/verify-queries.sh` from the repository root to check query syntax, node types,
+editor configs, and cross-editor query sync.
