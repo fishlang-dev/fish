@@ -1,7 +1,13 @@
+import { sha1 } from "crypto";
+
 declare function fsh_rt_random_fill(at: MutPtr<u8>, count: usize): void;
 
 // A reply as the server gives it: a status or bulk string, an integer, an array, or nil.
 export type RedisReply = null | string | i64 | RedisReply[];
+
+// One command's outcome inside a pipeline batch: either a value reply or a server error reply.
+export type PipelineReply =
+  { ok: true; value: RedisReply } | { ok: false; error: RedisError };
 
 // An error reply from the server, as "WRONGTYPE Operation against a key ...": its message, and its
 // first word as the code.
@@ -263,8 +269,8 @@ class Conn {
         }
       } else {
         this.at = next as usize;
-        value = new RedisError(
-          "ERR the server sent a reply this client can't read, starting with byte " +
+        throw new IoError(
+          "the Redis server sent a reply this client can't read, starting with byte " +
             String(kind as i64),
         );
       }
@@ -287,9 +293,12 @@ class Conn {
   }
 }
 
-// A command as RESP sends it: an array of bulk strings.
-function encode(args: Ref<string[]>): u8[] {
-  let out = new TextEncoder().encode("*" + String(args.length as i64) + "\r\n");
+// Appends one command as RESP sends it (an array of bulk strings) into out.
+function encodeInto(out: Mut<u8[]>, args: Ref<string[]>): void {
+  for (const b of new TextEncoder().encode(
+    "*" + String(args.length as i64) + "\r\n",
+  ))
+    out.push(b);
   for (const arg of args) {
     const bytes = new TextEncoder().encode(arg);
     for (const b of new TextEncoder().encode(
@@ -300,6 +309,19 @@ function encode(args: Ref<string[]>): u8[] {
     out.push(13);
     out.push(10);
   }
+}
+
+// A command as RESP sends it: an array of bulk strings.
+function encode(args: Ref<string[]>): u8[] {
+  let out: u8[] = [];
+  encodeInto(out, args);
+  return out;
+}
+
+// Serializes many commands into one contiguous RESP byte buffer for a single write.
+function encodeBatch(commands: Ref<string[][]>): u8[] {
+  let out: u8[] = [];
+  for (const cmd of commands) encodeInto(out, cmd);
   return out;
 }
 
@@ -513,6 +535,20 @@ export class RedisClient {
     return asInteger(reply) === 1;
   }
 
+  // Whether the key was there to be given a lifetime of milliseconds.
+  async pExpire(
+    this: Ref<this>,
+    key: string,
+    milliseconds: i64,
+  ): Promise<boolean> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand([
+      "PEXPIRE",
+      key,
+      String(milliseconds),
+    ]);
+    return asInteger(reply) === 1;
+  }
+
   // Seconds the key has left, -1 when it has no lifetime and -2 when it isn't there.
   async ttl(
     this: Ref<this>,
@@ -520,6 +556,126 @@ export class RedisClient {
   ): Promise<i64> throws RedisError | IoError | AbortError {
     const reply = await this.sendCommand(["TTL", key]);
     return asInteger(reply);
+  }
+
+  // Milliseconds the key has left, -1 when it has no lifetime and -2 when it isn't there.
+  async pTtl(
+    this: Ref<this>,
+    key: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["PTTL", key]);
+    return asInteger(reply);
+  }
+
+  // Scripts
+
+  // Runs a Lua script directly via EVAL.
+  async eval(
+    this: Ref<this>,
+    script: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    return await this.sendCommand(buildEvalArgs("EVAL", script, keys, args));
+  }
+
+  // Runs a cached Lua script by its SHA-1 hex digest via EVALSHA.
+  async evalSha(
+    this: Ref<this>,
+    sha: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    return await this.sendCommand(buildEvalArgs("EVALSHA", sha, keys, args));
+  }
+
+  // Loads a Lua script into the server's script cache and returns its SHA-1 hex digest.
+  async scriptLoad(
+    this: Ref<this>,
+    script: string,
+  ): Promise<string> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["SCRIPT", "LOAD", script]);
+    return asText(reply);
+  }
+
+  // Runs a Lua script by its SHA-1 digest via EVALSHA on one pooled connection, falling back
+  // to EVAL on that same connection if the server replies NOSCRIPT.
+  async evalScript(
+    this: Ref<this>,
+    script: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    const sha = scriptSha1(script.clone());
+    return await this.evalScriptWithSha(script, sha, keys, args);
+  }
+
+  // Internal helper shared with RedisScript to avoid recomputing SHA-1 on every call.
+  async evalScriptWithSha(
+    this: Ref<this>,
+    script: string,
+    sha: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    let traced = __traceCommand("redis", "EVALSHA");
+    try {
+      const state = this.state.clone();
+      const _permit = await state.gate.acquire();
+      const idle = state.idle.update((cs) => cs.pop());
+      let conn: Conn;
+      if (idle === null) conn = await Conn.open(this.config);
+      else conn = idle;
+      const shaCmd = buildEvalArgs("EVALSHA", sha, keys.clone(), args.clone());
+      await conn.stream.write(encode(shaCmd));
+      let reply = await conn.reply();
+      if (reply instanceof RedisError && reply.code === "NOSCRIPT") {
+        const evalCmd = buildEvalArgs("EVAL", script, keys, args);
+        await conn.stream.write(encode(evalCmd));
+        reply = await conn.reply();
+      }
+      state.idle.update((cs) => cs.push(conn));
+      if (reply instanceof RedisError) throw reply;
+      __traceDone(traced, null);
+      return reply;
+    } catch (e) {
+      __traceDone(traced, e.message);
+      throw e;
+    }
+  }
+
+  // Pipelines, transactions, and optimistic locking
+
+  // Starts a pipeline batch that sends all queued commands in one write on one pooled connection.
+  pipeline(this: Ref<this>): RedisPipeline {
+    return new RedisPipeline(this.config.clone(), this.state.clone());
+  }
+
+  // Starts a MULTI/EXEC transaction batch executed atomically on one pooled connection.
+  multi(this: Ref<this>): RedisMulti {
+    return new RedisMulti({
+      kind: "pool",
+      config: this.config.clone(),
+      state: this.state.clone(),
+    });
+  }
+
+  // Pins one pooled connection, issues WATCH on keys, runs fn with a session bound to that
+  // connection, and always issues UNWATCH before returning the connection to the pool (or
+  // discards it on I/O or cleanup failure so stale WATCH state never leaks).
+  async watch<T, E = never>(
+    this: Ref<this>,
+    keys: string | string[],
+    fn: (
+      tx: RedisWatchSession,
+    ) => Promise<T> throws E | RedisError | IoError | AbortError,
+  ): Promise<T> throws E | RedisError | IoError | AbortError | TypeError {
+    return await withWatch<T, E>(this, keys, fn);
+  }
+
+  // Internal pool handle used by withWatch.
+  poolParts(this: Ref<this>): { config: Config; state: shared<Shared> } {
+    return { config: this.config.clone(), state: this.state.clone() };
   }
 
   // How many subscribers got the message.
@@ -1308,6 +1464,1037 @@ export class RedisClient {
   }
 }
 
+// Computes the lowercase hex SHA-1 digest Redis uses for EVALSHA and SCRIPT LOAD.
+export function scriptSha1(script: string): string {
+  return sha1(script).toHex();
+}
+
+// A Lua script paired with its precomputed SHA-1 digest so repeated runs go straight to
+// EVALSHA with transparent NOSCRIPT fallback to EVAL.
+export class RedisScript {
+  readonly source: string;
+  readonly sha: string;
+
+  constructor(source: string) {
+    this.sha = scriptSha1(source.clone());
+    this.source = source;
+  }
+
+  async run(
+    this: Ref<this>,
+    client: Ref<RedisClient>,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    return await client.evalScriptWithSha(
+      this.source.clone(),
+      this.sha.clone(),
+      keys,
+      args,
+    );
+  }
+}
+
+// Wraps a Lua script with its precomputed SHA-1 digest for EVALSHA execution.
+export function defineScript(source: string): RedisScript {
+  return new RedisScript(source);
+}
+
+type WatchState = {
+  conns: Conn[];
+  dirty: boolean;
+  closed: boolean;
+};
+
+type WatchHolder = {
+  inner: Lock<WatchState>;
+};
+
+function takeWatchConn(
+  holder: Ref<shared<WatchHolder>>,
+): Conn throws RedisError {
+  const conn = holder.inner.update((s): Conn | null => {
+    if (s.closed || s.dirty) return null;
+    return s.conns.pop();
+  });
+  if (conn === null)
+    throw new RedisError(
+      "ERR watch session connection is closed or unavailable",
+    );
+  return conn;
+}
+
+function putWatchConn(holder: Ref<shared<WatchHolder>>, conn: Conn): void {
+  holder.inner.update((s) => {
+    if (s.closed || s.dirty) return;
+    s.conns.push(conn);
+  });
+}
+
+function markWatchDirty(holder: Ref<shared<WatchHolder>>): void {
+  holder.inner.update((s) => {
+    s.dirty = true;
+    while (s.conns.length > 0) s.conns.pop();
+  });
+}
+
+async function finishWatch(
+  holder: Ref<shared<WatchHolder>>,
+  state: Ref<shared<Shared>>,
+): Promise<void> {
+  const taken = holder.inner.update((s): Conn | null => {
+    s.closed = true;
+    if (s.dirty) {
+      while (s.conns.length > 0) s.conns.pop();
+      return null;
+    }
+    return s.conns.pop();
+  });
+  if (taken === null) return;
+  let conn = taken;
+  try {
+    await conn.stream.write(encode(["UNWATCH"]));
+    const reply = await conn.reply();
+    if (!(reply instanceof RedisError)) {
+      state.idle.update((cs) => cs.push(conn));
+    }
+  } catch (_e) {
+    // Discard the connection if UNWATCH fails so stale WATCH state never leaks.
+  }
+}
+
+async function runWatchCallback<T, E = never>(
+  holder: Ref<shared<WatchHolder>>,
+  state: Ref<shared<Shared>>,
+  fn: (
+    tx: RedisWatchSession,
+  ) => Promise<T> throws E | RedisError | IoError | AbortError,
+): Promise<T> throws E | RedisError | IoError | AbortError {
+  const session = new RedisWatchSession(holder.clone());
+  try {
+    const value = await fn(session);
+    await finishWatch(holder, state);
+    return value;
+  } catch (e) {
+    await finishWatch(holder, state);
+    throw e;
+  }
+}
+
+// Pins one pooled connection, issues WATCH on keys, runs fn with a session bound to that
+// connection, and always issues UNWATCH before returning the connection to the pool (or
+// discards it on I/O or cleanup failure so stale WATCH state never leaks).
+export async function withWatch<T, E = never>(
+  client: Ref<RedisClient>,
+  keys: string | string[],
+  fn: (
+    tx: RedisWatchSession,
+  ) => Promise<T> throws E | RedisError | IoError | AbortError,
+): Promise<T> throws E | RedisError | IoError | AbortError | TypeError {
+  let watchArgs: string[] = ["WATCH"];
+  pushStrings(watchArgs, keys);
+  if (watchArgs.length === 1)
+    throw new TypeError("WATCH requires at least one key");
+  const parts = client.poolParts();
+  const state = parts.state;
+  const _permit = await state.gate.acquire();
+  const idle = state.idle.update((cs) => cs.pop());
+  let conn: Conn;
+  if (idle === null) conn = await Conn.open(parts.config);
+  else conn = idle;
+  await conn.stream.write(encode(watchArgs));
+  const wReply = await conn.reply();
+  if (wReply instanceof RedisError) {
+    state.idle.update((cs) => cs.push(conn));
+    throw wReply;
+  }
+  const holder = shared<WatchHolder>({
+    inner: new Lock<WatchState>({
+      conns: [conn],
+      dirty: false,
+      closed: false,
+    }),
+  });
+  return await runWatchCallback<T, E>(holder, state, fn);
+}
+
+type MultiTarget =
+  | { kind: "pool"; config: Config; state: shared<Shared> }
+  | { kind: "watch"; holder: shared<WatchHolder> };
+
+type MultiOutcome = {
+  clean: boolean;
+  aborted: boolean;
+  values: RedisReply[];
+  error: RedisError | null;
+};
+
+// Executes MULTI, all queued commands, and EXEC in one single write on conn, reading every
+// reply in order so the connection stays synchronized when clean.
+async function execMultiOnConn(
+  conn: Mut<Conn>,
+  commands: Ref<string[][]>,
+): Promise<MultiOutcome> throws IoError | AbortError {
+  let batch: string[][] = [["MULTI"]];
+  for (const cmd of commands) batch.push(cmd.clone());
+  batch.push(["EXEC"]);
+  await conn.stream.write(encodeBatch(batch));
+  const multiReply = await conn.reply();
+  if (multiReply instanceof RedisError) {
+    // Remaining pipelined replies are still in flight on the wire, so discard conn.
+    return { clean: false, aborted: false, values: [], error: multiReply };
+  }
+  let queueError: RedisError | null = null;
+  for (let i: usize = 0; i < commands.length; i++) {
+    const r = await conn.reply();
+    if (r instanceof RedisError && queueError === null) queueError = r;
+  }
+  const execReply = await conn.reply();
+  if (execReply instanceof RedisError) {
+    return { clean: true, aborted: false, values: [], error: execReply };
+  }
+  if (execReply === null) {
+    return { clean: true, aborted: true, values: [], error: null };
+  }
+  if (Array.isArray(execReply)) {
+    if (queueError !== null) {
+      return { clean: true, aborted: false, values: [], error: queueError };
+    }
+    return { clean: true, aborted: false, values: execReply, error: null };
+  }
+  return {
+    clean: true,
+    aborted: false,
+    values: [],
+    error: new RedisError("ERR unexpected reply to EXEC"),
+  };
+}
+
+// A batch of commands sent in one write on a single pooled connection, returning each
+// command's reply or RedisError in order without aborting subsequent replies.
+export class RedisPipeline {
+  private config: Config;
+  private state: shared<Shared>;
+  private commands: string[][] = [];
+
+  constructor(config: Config, state: shared<Shared>) {
+    this.config = config;
+    this.state = state;
+  }
+
+  get length(): usize {
+    return this.commands.length;
+  }
+
+  command(this: Mut<this>, args: string[]): Mut<this> {
+    this.commands.push(args);
+    return this;
+  }
+
+  ping(this: Mut<this>): Mut<this> {
+    this.commands.push(["PING"]);
+    return this;
+  }
+
+  get(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["GET", key]);
+    return this;
+  }
+
+  set(
+    this: Mut<this>,
+    key: string,
+    value: string,
+    options: SetOptions = {},
+  ): Mut<this> {
+    this.commands.push(buildSetArgs(key, value, options));
+    return this;
+  }
+
+  del(this: Mut<this>, keys: string | string[]): Mut<this> {
+    this.commands.push(buildDelArgs(keys));
+    return this;
+  }
+
+  incr(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["INCR", key]);
+    return this;
+  }
+
+  incrBy(this: Mut<this>, key: string, by: i64): Mut<this> {
+    this.commands.push(["INCRBY", key, String(by)]);
+    return this;
+  }
+
+  decr(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["DECR", key]);
+    return this;
+  }
+
+  expire(this: Mut<this>, key: string, seconds: i64): Mut<this> {
+    this.commands.push(["EXPIRE", key, String(seconds)]);
+    return this;
+  }
+
+  pExpire(this: Mut<this>, key: string, milliseconds: i64): Mut<this> {
+    this.commands.push(["PEXPIRE", key, String(milliseconds)]);
+    return this;
+  }
+
+  ttl(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["TTL", key]);
+    return this;
+  }
+
+  pTtl(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["PTTL", key]);
+    return this;
+  }
+
+  exists(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["EXISTS", key]);
+    return this;
+  }
+
+  hSet(
+    this: Mut<this>,
+    key: string,
+    fieldOrValues: string | Record<string, string>,
+    value?: string,
+  ): Mut<this> {
+    const args = buildHSetArgs(key, fieldOrValues, value);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  hGet(this: Mut<this>, key: string, field: string): Mut<this> {
+    this.commands.push(["HGET", key, field]);
+    return this;
+  }
+
+  hDel(this: Mut<this>, key: string, fields: string | string[]): Mut<this> {
+    let args: string[] = ["HDEL", key];
+    pushStrings(args, fields);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  hGetAll(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["HGETALL", key]);
+    return this;
+  }
+
+  hIncrBy(
+    this: Mut<this>,
+    key: string,
+    field: string,
+    increment: i64,
+  ): Mut<this> {
+    this.commands.push(["HINCRBY", key, field, String(increment)]);
+    return this;
+  }
+
+  lPush(this: Mut<this>, key: string, elements: string | string[]): Mut<this> {
+    let args: string[] = ["LPUSH", key];
+    pushStrings(args, elements);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  rPush(this: Mut<this>, key: string, elements: string | string[]): Mut<this> {
+    let args: string[] = ["RPUSH", key];
+    pushStrings(args, elements);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  lPop(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["LPOP", key]);
+    return this;
+  }
+
+  rPop(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["RPOP", key]);
+    return this;
+  }
+
+  lRange(this: Mut<this>, key: string, start: i64, stop: i64): Mut<this> {
+    this.commands.push(["LRANGE", key, String(start), String(stop)]);
+    return this;
+  }
+
+  lLen(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["LLEN", key]);
+    return this;
+  }
+
+  sAdd(this: Mut<this>, key: string, members: string | string[]): Mut<this> {
+    let args: string[] = ["SADD", key];
+    pushStrings(args, members);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  sRem(this: Mut<this>, key: string, members: string | string[]): Mut<this> {
+    let args: string[] = ["SREM", key];
+    pushStrings(args, members);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  sMembers(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["SMEMBERS", key]);
+    return this;
+  }
+
+  sIsMember(this: Mut<this>, key: string, member: string): Mut<this> {
+    this.commands.push(["SISMEMBER", key, member]);
+    return this;
+  }
+
+  sCard(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["SCARD", key]);
+    return this;
+  }
+
+  zAdd(
+    this: Mut<this>,
+    key: string,
+    members: ZMember | ZMember[],
+    options: ZAddOptions = {},
+  ): Mut<this> {
+    if (Array.isArray(members) && members.length === 0) return this;
+    this.commands.push(buildZAddArgs(key, members, options));
+    return this;
+  }
+
+  zRem(this: Mut<this>, key: string, members: string | string[]): Mut<this> {
+    let args: string[] = ["ZREM", key];
+    pushStrings(args, members);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  zScore(this: Mut<this>, key: string, member: string): Mut<this> {
+    this.commands.push(["ZSCORE", key, member]);
+    return this;
+  }
+
+  zRank(this: Mut<this>, key: string, member: string): Mut<this> {
+    this.commands.push(["ZRANK", key, member]);
+    return this;
+  }
+
+  zRange(
+    this: Mut<this>,
+    key: string,
+    min: i64 | string,
+    max: i64 | string,
+    options: ZRangeOptions = {},
+  ): Mut<this> {
+    this.commands.push(zRangeArgs(key, min, max, options, false));
+    return this;
+  }
+
+  zCard(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["ZCARD", key]);
+    return this;
+  }
+
+  zIncrBy(
+    this: Mut<this>,
+    key: string,
+    increment: f64,
+    member: string,
+  ): Mut<this> {
+    this.commands.push(["ZINCRBY", key, String(increment), member]);
+    return this;
+  }
+
+  zRemRangeByScore(
+    this: Mut<this>,
+    key: string,
+    min: f64 | string,
+    max: f64 | string,
+  ): Mut<this> {
+    this.commands.push([
+      "ZREMRANGEBYSCORE",
+      key,
+      scoreBound(min),
+      scoreBound(max),
+    ]);
+    return this;
+  }
+
+  publish(this: Mut<this>, channel: string, message: string): Mut<this> {
+    this.commands.push(["PUBLISH", channel, message]);
+    return this;
+  }
+
+  eval(
+    this: Mut<this>,
+    script: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Mut<this> {
+    this.commands.push(buildEvalArgs("EVAL", script, keys, args));
+    return this;
+  }
+
+  evalSha(
+    this: Mut<this>,
+    sha: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Mut<this> {
+    this.commands.push(buildEvalArgs("EVALSHA", sha, keys, args));
+    return this;
+  }
+
+  scriptLoad(this: Mut<this>, script: string): Mut<this> {
+    this.commands.push(["SCRIPT", "LOAD", script]);
+    return this;
+  }
+
+  // Writes all queued commands in one TCP write on one pooled connection and reads every
+  // reply in order. On I/O or protocol error, discards the broken connection.
+  async exec(
+    this: Mut<this>,
+  ): Promise<PipelineReply[]> throws RedisError | IoError | AbortError {
+    const commands = this.commands.clone();
+    this.commands = [];
+    if (commands.length === 0) return [];
+    let traced = __traceCommand("redis", "PIPELINE");
+    try {
+      const state = this.state.clone();
+      const _permit = await state.gate.acquire();
+      const idle = state.idle.update((cs) => cs.pop());
+      let conn: Conn;
+      if (idle === null) conn = await Conn.open(this.config);
+      else conn = idle;
+      await conn.stream.write(encodeBatch(commands));
+      let results: PipelineReply[] = [];
+      for (let i: usize = 0; i < commands.length; i++) {
+        const r = await conn.reply();
+        if (r instanceof RedisError) results.push({ ok: false, error: r });
+        else results.push({ ok: true, value: r });
+      }
+      state.idle.update((cs) => cs.push(conn));
+      __traceDone(traced, null);
+      return results;
+    } catch (e) {
+      __traceDone(traced, e.message);
+      throw e;
+    }
+  }
+}
+
+// A MULTI/EXEC transaction batch. Runs on one pooled connection, or on the pinned connection
+// of a watch() session when created via tx.multi().
+export class RedisMulti {
+  private target: MultiTarget;
+  private commands: string[][] = [];
+
+  constructor(target: MultiTarget) {
+    this.target = target;
+  }
+
+  get length(): usize {
+    return this.commands.length;
+  }
+
+  command(this: Mut<this>, args: string[]): Mut<this> {
+    this.commands.push(args);
+    return this;
+  }
+
+  ping(this: Mut<this>): Mut<this> {
+    this.commands.push(["PING"]);
+    return this;
+  }
+
+  get(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["GET", key]);
+    return this;
+  }
+
+  set(
+    this: Mut<this>,
+    key: string,
+    value: string,
+    options: SetOptions = {},
+  ): Mut<this> {
+    this.commands.push(buildSetArgs(key, value, options));
+    return this;
+  }
+
+  del(this: Mut<this>, keys: string | string[]): Mut<this> {
+    this.commands.push(buildDelArgs(keys));
+    return this;
+  }
+
+  incr(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["INCR", key]);
+    return this;
+  }
+
+  incrBy(this: Mut<this>, key: string, by: i64): Mut<this> {
+    this.commands.push(["INCRBY", key, String(by)]);
+    return this;
+  }
+
+  decr(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["DECR", key]);
+    return this;
+  }
+
+  expire(this: Mut<this>, key: string, seconds: i64): Mut<this> {
+    this.commands.push(["EXPIRE", key, String(seconds)]);
+    return this;
+  }
+
+  pExpire(this: Mut<this>, key: string, milliseconds: i64): Mut<this> {
+    this.commands.push(["PEXPIRE", key, String(milliseconds)]);
+    return this;
+  }
+
+  ttl(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["TTL", key]);
+    return this;
+  }
+
+  pTtl(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["PTTL", key]);
+    return this;
+  }
+
+  exists(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["EXISTS", key]);
+    return this;
+  }
+
+  hSet(
+    this: Mut<this>,
+    key: string,
+    fieldOrValues: string | Record<string, string>,
+    value?: string,
+  ): Mut<this> {
+    const args = buildHSetArgs(key, fieldOrValues, value);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  hGet(this: Mut<this>, key: string, field: string): Mut<this> {
+    this.commands.push(["HGET", key, field]);
+    return this;
+  }
+
+  hDel(this: Mut<this>, key: string, fields: string | string[]): Mut<this> {
+    let args: string[] = ["HDEL", key];
+    pushStrings(args, fields);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  hGetAll(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["HGETALL", key]);
+    return this;
+  }
+
+  hIncrBy(
+    this: Mut<this>,
+    key: string,
+    field: string,
+    increment: i64,
+  ): Mut<this> {
+    this.commands.push(["HINCRBY", key, field, String(increment)]);
+    return this;
+  }
+
+  lPush(this: Mut<this>, key: string, elements: string | string[]): Mut<this> {
+    let args: string[] = ["LPUSH", key];
+    pushStrings(args, elements);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  rPush(this: Mut<this>, key: string, elements: string | string[]): Mut<this> {
+    let args: string[] = ["RPUSH", key];
+    pushStrings(args, elements);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  lPop(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["LPOP", key]);
+    return this;
+  }
+
+  rPop(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["RPOP", key]);
+    return this;
+  }
+
+  lRange(this: Mut<this>, key: string, start: i64, stop: i64): Mut<this> {
+    this.commands.push(["LRANGE", key, String(start), String(stop)]);
+    return this;
+  }
+
+  lLen(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["LLEN", key]);
+    return this;
+  }
+
+  sAdd(this: Mut<this>, key: string, members: string | string[]): Mut<this> {
+    let args: string[] = ["SADD", key];
+    pushStrings(args, members);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  sRem(this: Mut<this>, key: string, members: string | string[]): Mut<this> {
+    let args: string[] = ["SREM", key];
+    pushStrings(args, members);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  sMembers(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["SMEMBERS", key]);
+    return this;
+  }
+
+  sIsMember(this: Mut<this>, key: string, member: string): Mut<this> {
+    this.commands.push(["SISMEMBER", key, member]);
+    return this;
+  }
+
+  sCard(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["SCARD", key]);
+    return this;
+  }
+
+  zAdd(
+    this: Mut<this>,
+    key: string,
+    members: ZMember | ZMember[],
+    options: ZAddOptions = {},
+  ): Mut<this> {
+    if (Array.isArray(members) && members.length === 0) return this;
+    this.commands.push(buildZAddArgs(key, members, options));
+    return this;
+  }
+
+  zRem(this: Mut<this>, key: string, members: string | string[]): Mut<this> {
+    let args: string[] = ["ZREM", key];
+    pushStrings(args, members);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  zScore(this: Mut<this>, key: string, member: string): Mut<this> {
+    this.commands.push(["ZSCORE", key, member]);
+    return this;
+  }
+
+  zRank(this: Mut<this>, key: string, member: string): Mut<this> {
+    this.commands.push(["ZRANK", key, member]);
+    return this;
+  }
+
+  zRange(
+    this: Mut<this>,
+    key: string,
+    min: i64 | string,
+    max: i64 | string,
+    options: ZRangeOptions = {},
+  ): Mut<this> {
+    this.commands.push(zRangeArgs(key, min, max, options, false));
+    return this;
+  }
+
+  zCard(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["ZCARD", key]);
+    return this;
+  }
+
+  zIncrBy(
+    this: Mut<this>,
+    key: string,
+    increment: f64,
+    member: string,
+  ): Mut<this> {
+    this.commands.push(["ZINCRBY", key, String(increment), member]);
+    return this;
+  }
+
+  zRemRangeByScore(
+    this: Mut<this>,
+    key: string,
+    min: f64 | string,
+    max: f64 | string,
+  ): Mut<this> {
+    this.commands.push([
+      "ZREMRANGEBYSCORE",
+      key,
+      scoreBound(min),
+      scoreBound(max),
+    ]);
+    return this;
+  }
+
+  publish(this: Mut<this>, channel: string, message: string): Mut<this> {
+    this.commands.push(["PUBLISH", channel, message]);
+    return this;
+  }
+
+  eval(
+    this: Mut<this>,
+    script: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Mut<this> {
+    this.commands.push(buildEvalArgs("EVAL", script, keys, args));
+    return this;
+  }
+
+  evalSha(
+    this: Mut<this>,
+    sha: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Mut<this> {
+    this.commands.push(buildEvalArgs("EVALSHA", sha, keys, args));
+    return this;
+  }
+
+  scriptLoad(this: Mut<this>, script: string): Mut<this> {
+    this.commands.push(["SCRIPT", "LOAD", script]);
+    return this;
+  }
+
+  // Runs MULTI + queued commands + EXEC in one batch, returning the EXEC reply array, or
+  // null when a watched key changed and Redis aborted the transaction.
+  async exec(
+    this: Mut<this>,
+  ): Promise<RedisReply[] | null> throws RedisError | IoError | AbortError {
+    const commands = this.commands.clone();
+    this.commands = [];
+    let traced = __traceCommand("redis", "MULTI");
+    try {
+      if (this.target.kind === "pool") {
+        if (commands.length === 0) {
+          __traceDone(traced, null);
+          return [];
+        }
+        const state = this.target.state.clone();
+        const _permit = await state.gate.acquire();
+        const idle = state.idle.update((cs) => cs.pop());
+        let conn: Conn;
+        if (idle === null) conn = await Conn.open(this.target.config);
+        else conn = idle;
+        const outcome = await execMultiOnConn(conn, commands);
+        if (outcome.clean) state.idle.update((cs) => cs.push(conn));
+        if (outcome.error !== null) throw outcome.error;
+        __traceDone(traced, null);
+        if (outcome.aborted) return null;
+        return outcome.values;
+      } else {
+        const holder = this.target.holder.clone();
+        let conn = takeWatchConn(holder);
+        let outcome: MultiOutcome;
+        try {
+          outcome = await execMultiOnConn(conn, commands);
+        } catch (e) {
+          markWatchDirty(holder);
+          throw e;
+        }
+        if (outcome.clean) putWatchConn(holder, conn);
+        else markWatchDirty(holder);
+        if (outcome.error !== null) throw outcome.error;
+        __traceDone(traced, null);
+        if (outcome.aborted) return null;
+        return outcome.values;
+      }
+    } catch (e) {
+      __traceDone(traced, e.message);
+      throw e;
+    }
+  }
+}
+
+// A session pinned to one pooled connection inside RedisClient.watch(). Reads, additional
+// WATCH/UNWATCH commands, and multi().exec() all execute on that same connection.
+export class RedisWatchSession {
+  private holder: shared<WatchHolder>;
+
+  constructor(holder: shared<WatchHolder>) {
+    this.holder = holder;
+  }
+
+  async sendCommand(
+    this: Ref<this>,
+    args: string[],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    let conn = takeWatchConn(this.holder);
+    let reply: RedisReply | RedisError;
+    try {
+      await conn.stream.write(encode(args));
+      reply = await conn.reply();
+    } catch (e) {
+      markWatchDirty(this.holder);
+      throw e;
+    }
+    putWatchConn(this.holder, conn);
+    if (reply instanceof RedisError) throw reply;
+    return reply;
+  }
+
+  async watch(
+    this: Ref<this>,
+    keys: string | string[],
+  ): Promise<string> throws RedisError | IoError | AbortError | TypeError {
+    let args: string[] = ["WATCH"];
+    pushStrings(args, keys);
+    if (args.length === 1)
+      throw new TypeError("WATCH requires at least one key");
+    const reply = await this.sendCommand(args);
+    return asText(reply);
+  }
+
+  async unwatch(
+    this: Ref<this>,
+  ): Promise<string> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["UNWATCH"]);
+    return asText(reply);
+  }
+
+  async get(
+    this: Ref<this>,
+    key: string,
+  ): Promise<string | null> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["GET", key]);
+    return asOptionalText(reply);
+  }
+
+  async set(
+    this: Ref<this>,
+    key: string,
+    value: string,
+    options: SetOptions = {},
+  ): Promise<string | null> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(buildSetArgs(key, value, options));
+    return asOptionalText(reply);
+  }
+
+  async del(
+    this: Ref<this>,
+    keys: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(buildDelArgs(keys));
+    return asInteger(reply);
+  }
+
+  async incr(
+    this: Ref<this>,
+    key: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["INCR", key]);
+    return asInteger(reply);
+  }
+
+  async incrBy(
+    this: Ref<this>,
+    key: string,
+    by: i64,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["INCRBY", key, String(by)]);
+    return asInteger(reply);
+  }
+
+  async decr(
+    this: Ref<this>,
+    key: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["DECR", key]);
+    return asInteger(reply);
+  }
+
+  async exists(
+    this: Ref<this>,
+    key: string,
+  ): Promise<boolean> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["EXISTS", key]);
+    return asInteger(reply) === 1;
+  }
+
+  async ttl(
+    this: Ref<this>,
+    key: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["TTL", key]);
+    return asInteger(reply);
+  }
+
+  async pTtl(
+    this: Ref<this>,
+    key: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["PTTL", key]);
+    return asInteger(reply);
+  }
+
+  async eval(
+    this: Ref<this>,
+    script: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    return await this.sendCommand(buildEvalArgs("EVAL", script, keys, args));
+  }
+
+  async evalSha(
+    this: Ref<this>,
+    sha: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    return await this.sendCommand(buildEvalArgs("EVALSHA", sha, keys, args));
+  }
+
+  async evalScript(
+    this: Ref<this>,
+    script: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    const sha = scriptSha1(script.clone());
+    let conn = takeWatchConn(this.holder);
+    let reply: RedisReply | RedisError;
+    try {
+      const shaCmd = buildEvalArgs("EVALSHA", sha, keys.clone(), args.clone());
+      await conn.stream.write(encode(shaCmd));
+      reply = await conn.reply();
+      if (reply instanceof RedisError && reply.code === "NOSCRIPT") {
+        const evalCmd = buildEvalArgs("EVAL", script, keys, args);
+        await conn.stream.write(encode(evalCmd));
+        reply = await conn.reply();
+      }
+    } catch (e) {
+      markWatchDirty(this.holder);
+      throw e;
+    }
+    putWatchConn(this.holder, conn);
+    if (reply instanceof RedisError) throw reply;
+    return reply;
+  }
+
+  // Starts a MULTI/EXEC transaction on this watched connection.
+  multi(this: Ref<this>): RedisMulti {
+    return new RedisMulti({ kind: "watch", holder: this.holder.clone() });
+  }
+}
+
 // Raised by withRedisLock when the lock is held and wait is false, or when timeoutMs elapses.
 export class RedisLockBusyError extends Error {
   lockName: string;
@@ -1838,4 +3025,84 @@ function pushReadStreams(
     args.push(streams.key);
     args.push(streams.id);
   }
+}
+
+function buildSetArgs(
+  key: string,
+  value: string,
+  options: SetOptions,
+): string[] {
+  let args: string[] = ["SET", key, value];
+  const ex = options.EX;
+  if (ex !== null) {
+    args.push("EX");
+    args.push(String(ex));
+  }
+  const px = options.PX;
+  if (px !== null) {
+    args.push("PX");
+    args.push(String(px));
+  }
+  if (options.NX === true) args.push("NX");
+  if (options.XX === true) args.push("XX");
+  return args;
+}
+
+function buildDelArgs(keys: string | string[]): string[] {
+  let args: string[] = ["DEL"];
+  pushStrings(args, keys);
+  return args;
+}
+
+function buildHSetArgs(
+  key: string,
+  fieldOrValues: string | Record<string, string>,
+  value?: string,
+): string[] {
+  let args: string[] = ["HSET", key];
+  if (typeof fieldOrValues === "string") {
+    args.push(fieldOrValues);
+    args.push(value ?? "");
+  } else {
+    for (const [f, v] of Object.entries(fieldOrValues)) {
+      args.push(f);
+      args.push(v);
+    }
+  }
+  return args;
+}
+
+function buildZAddArgs(
+  key: string,
+  members: ZMember | ZMember[],
+  options: ZAddOptions,
+): string[] {
+  let args: string[] = ["ZADD", key];
+  if (options.NX === true) args.push("NX");
+  if (options.XX === true) args.push("XX");
+  if (options.GT === true) args.push("GT");
+  if (options.LT === true) args.push("LT");
+  if (options.CH === true) args.push("CH");
+  if (Array.isArray(members)) {
+    for (const m of members) {
+      args.push(String(m.score));
+      args.push(m.value);
+    }
+  } else {
+    args.push(String(members.score));
+    args.push(members.value);
+  }
+  return args;
+}
+
+function buildEvalArgs(
+  cmd: string,
+  scriptOrSha: string,
+  keys: string[],
+  args: string[],
+): string[] {
+  let out: string[] = [cmd, scriptOrSha, String(keys.length as i64)];
+  for (const k of keys) out.push(k);
+  for (const a of args) out.push(a);
+  return out;
 }
