@@ -463,7 +463,7 @@ function* globScanSync(
 }
 
 // Bun.Glob: compiles a glob pattern for path matching and filesystem scanning.
-export class Glob {
+class Glob {
   #pattern: string;
 
   constructor(pattern: string) {
@@ -494,3 +494,5 @@ export class Glob {
       yield p;
   }
 }
+
+export { Glob };

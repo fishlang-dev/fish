@@ -1957,6 +1957,7 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
       namespaced,
       std: true,
       names: [],
+      types: undefined,
     });
   } else if (e.kind === "class") decorators(s, e.decorators);
 }
