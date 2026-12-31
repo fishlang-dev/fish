@@ -33,6 +33,7 @@ test("stripAnsi removes CSI, OSC, 8-bit CSI, and ESC sequences cleanly", () => {
     "OSC with ST terminator",
   );
   same(stripAnsi("\x9b32mgreen\x9b0m"), "green", "8-bit CSI");
+  same(stripAnsi("Cześć ⛔"), "Cześć ⛔", "UTF-8 with 0x9b continuation bytes");
   same(stripAnsi("\x1b(Bhello"), "hello", "charset ESC sequence");
   same(stripAnsi("tail\x1b[31"), "tail", "truncated CSI");
   same(stripAnsi("tail\x1b"), "tail", "trailing ESC");
@@ -61,6 +62,8 @@ static int run_child_mode(const char *mode, const char *state_path, const char *
 
   if (strcmp(mode, "pty") == 0) {
     printf("\x1b[32mhello color\x1b[0m\n");
+    printf("\x1b[34mCze\xc5\x9b\xc4\x87 \xe2\x9b\x94\x1b[0m\n");
+    printf("\xc2\x9b" "32mcsi8\xc2\x9b" "0m\n");
     fprintf(stderr, "\x1b[31mpanicked at demo.fsh:42\x1b[0m\n");
     printf("READY %d %d %u %u\n", tty1, tty2, has_sz ? ws.ws_col : 0, has_sz ? ws.ws_row : 0);
     fflush(stdout);
@@ -248,6 +251,14 @@ test("HOST_C uses PTY on terminal output with color, window resize, and clean da
   assert(
     ptyState.includes('"text":"hello color"'),
     `expected stripped log line in dashboard state:\n${ptyState}`,
+  );
+  assert(
+    ptyState.includes('"text":"Cześć ⛔"'),
+    `expected multi-byte UTF-8 with 0x9b bytes preserved in dashboard state:\n${ptyState}`,
+  );
+  assert(
+    ptyState.includes('"text":"csi8"'),
+    `expected UTF-8 U+009B CSI stripped cleanly without orphan byte in dashboard state:\n${ptyState}`,
   );
   assert(
     ptyState.includes('"text":"panicked at demo.fsh:42"'),

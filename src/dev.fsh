@@ -440,8 +440,8 @@ static size_t strip_ansi(const char *in, size_t n, char *out) {
       }
       continue;
     }
-    if (c == 0x9b) {
-      r++;
+    if (c == 0xc2 && r + 1 < n && (unsigned char)in[r + 1] == 0x9b) {
+      r += 2;
       while (r < n && (unsigned char)in[r] >= 0x30 && (unsigned char)in[r] <= 0x3f) r++;
       while (r < n && (unsigned char)in[r] >= 0x20 && (unsigned char)in[r] <= 0x2f) r++;
       if (r < n && (unsigned char)in[r] >= 0x40 && (unsigned char)in[r] <= 0x7e) r++;
@@ -574,7 +574,9 @@ static void capture(void) {
   quiet_spans = quiet != NULL && strcmp(quiet, "quiet") == 0;
   fflush(stdout);
   fflush(stderr);
+#if !defined(_WIN32) && !defined(__wasi__)
   int any_pty = 0;
+#endif
   for (int fd = 1; fd <= 2; fd++) {
     int reader = -1;
     int writer = -1;
