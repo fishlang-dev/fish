@@ -503,6 +503,67 @@ export class Coercion<C extends Context> {
     return this.typing().field(source, name) !== undefined;
   }
 
+  // Whether a later part after index `at` unconditionally replaces `name`.
+  // An optional field in a later spread preserves the earlier value when empty, so it does not
+  // unconditionally replace it.
+  replacedAfter(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "object" }>>,
+    name: string,
+    at: usize,
+  ): boolean {
+    for (let i: usize = at + 1; i < e.props.length; i++) {
+      const q: Ref<ObjectProp> = e.props[i]!;
+      if (!this.givesField(q, name)) continue;
+      if (q.kind !== "spread") return true;
+      const t = this.ctx.held().types.get(q.value)!;
+      const raw = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+      const low = this.expecting().heldBy(t)!;
+      const lr = recOf(this.typing(), low);
+      const bound =
+        lr !== undefined && lr.kind === "param" ? lr.bound : undefined;
+      const isOpt =
+        this.typing().isOptionalField(raw, name) ||
+        (kindOf(this.typing(), bound) === "object" &&
+          this.typing().isOptionalField(bound!, name));
+      if (!isOpt) return true;
+    }
+    return false;
+  }
+
+  // The non-empty types of optional fields named `name` in spreads after index `at`.
+  optionalSpreadTypesAfter(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "object" }>>,
+    name: string,
+    at: usize,
+  ): Type[] {
+    let out: Type[] = [];
+    for (let i: usize = at + 1; i < e.props.length; i++) {
+      const q: Ref<ObjectProp> = e.props[i]!;
+      if (q.kind !== "spread") continue;
+      const t = this.ctx.held().types.get(q.value)!;
+      const raw = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+      const low = this.expecting().heldBy(t)!;
+      const lr = recOf(this.typing(), low);
+      const bound =
+        lr !== undefined && lr.kind === "param" ? lr.bound : undefined;
+      const bounded = kindOf(this.typing(), bound) === "object";
+      const source = bounded ? bound! : low;
+      if (typeof source === "string") continue;
+      const f = this.typing().field(source, name);
+      if (f === undefined) continue;
+      const isOpt =
+        this.typing().isOptionalField(raw, name) ||
+        (bounded && this.typing().isOptionalField(bound!, name));
+      if (!isOpt) continue;
+      if (this.typing().isOption(f.type))
+        out.push(this.ctx.tables().typing.withoutNull(f.type));
+      else if (f.type !== "null") out.push(f.type);
+    }
+    return out;
+  }
+
   // Each side of a `?:` that has a type meets `to` on its own.
   /** @throws {CompileError} */
   coerceSides(
@@ -2118,7 +2179,10 @@ export class Coercion<C extends Context> {
 
   // Properties are checked in source order, which is the order they run in.
   // `{ ...a, x: 1, ...b }`: the fields of each part in order, a later one replacing an earlier one
-  // of its name. A spread takes an object's fields, or an instance's public ones.
+  // of its name. An optional field (`field?: T` or `Partial<T>`) in a spread overrides an earlier
+  // field only when present; when absent or `undefined` (both represented as Option None), the
+  // earlier value is kept, preserving its plain non-optional type. A spread takes an object's
+  // fields, or an instance's public ones.
   /** @throws {CompileError} */
   objectSpread(
     this: Mut<this>,
@@ -2126,9 +2190,8 @@ export class Coercion<C extends Context> {
   ): Type {
     let merged = new Map<string, Field>();
     let written = new Set<string>();
-    // The spread a field comes from, when that spread copies a place rather than taking over a
-    // value made for it.
-    let copied = new Map<string, ObjectProp>();
+    // Each spread that copies a place for a field, kept for every spread whose value can survive.
+    let copied = new Map<string, { prop: ObjectProp; type: Type }[]>();
     for (const p of e.props) {
       if (p.kind !== "spread") {
         const f = this.property(p);
@@ -2147,6 +2210,13 @@ export class Coercion<C extends Context> {
         continue;
       }
       const t = this.ctx.value(p.value);
+      // Remember the un-lowered spread type so codegen and jsgen know which fields are optional.
+      {
+        let instance = this.ctx.instance();
+        if (instance.spelled === undefined)
+          instance.spelled = new NodeMap<Expr, Type>();
+        instance.spelled?.setId(p.value.id, t);
+      }
       const arg9532_1 = isRefType(this.typing(), t)
         ? this.typing().rec(t).to
         : t;
@@ -2212,24 +2282,51 @@ export class Coercion<C extends Context> {
               .filter((f) => (f.access ?? "public") === "public")
           : held.fields;
       for (const f of parts) {
+        const mark =
+          this.typing().optionalMark(arg9532_1, f.name) ??
+          (br?.kind === "object"
+            ? this.typing().optionalMark((lr as ParamRecord).bound!, f.name)
+            : undefined);
+        const isOpt = mark !== undefined && mark !== "undefined";
+        const prev = merged.get(f.name);
+        if (prev !== undefined && isOpt) {
+          if (f.type === "null") continue;
+          const present = this.typing().isOption(f.type)
+            ? this.ctx.tables().typing.withoutNull(f.type)
+            : f.type;
+          const combined = this.ctx
+            .tables()
+            .typing.unionType([prev.type, present]);
+          let kept: Field = { name: f.name, type: combined };
+          if (prev.optional !== undefined) kept.optional = prev.optional;
+          merged.delete(f.name);
+          merged.set(f.name, kept);
+          if (place) {
+            let list = copied.get(f.name) ?? [];
+            list.push({ prop: cloneObjectProp(p), type: present });
+            copied.set(f.name, list);
+          }
+          continue;
+        }
         merged.delete(f.name);
         let given: Field = { name: f.name, type: f.type };
-        const mark = this.typing().optionalMark(arg9532_1, f.name);
         if (mark !== undefined) given.optional = mark;
         merged.set(f.name, given);
-        if (place) copied.set(f.name, cloneObjectProp(p));
+        if (place)
+          copied.set(f.name, [{ prop: cloneObjectProp(p), type: f.type }]);
         else copied.delete(f.name);
       }
     }
     // A spread of a place copies the fields it gives, which must be ones a clone may copy; its
     // Dyns copy one by one, as an array method's elements do.
-    for (const [name, p] of copied)
-      this.receivers().clonable(
-        merged.get(name)!.type,
-        { start: p.start, end: p.end },
-        undefined,
-        true,
-      );
+    for (const list of copied.values())
+      for (const item of list)
+        this.receivers().clonable(
+          item.type,
+          { start: item.prop.start, end: item.prop.end },
+          undefined,
+          true,
+        );
     return this.ctx.tables().typing.objectType([...merged.values()]);
   }
 

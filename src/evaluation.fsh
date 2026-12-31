@@ -1146,43 +1146,59 @@ export class Evaluation<H extends CodegenHost> {
     type: ObjectType,
   ): string {
     let got = new Map<string, { v: string; type: Type }>();
-    const put = (cg: Mut<H>, name: string, v: string, t: Type) => {
-      const old = got.get(name);
+    const put = (
+      cg: Mut<H>,
+      fields: Mut<Map<string, { v: string; type: Type }>>,
+      name: string,
+      v: string,
+      t: Type,
+    ) => {
+      const old = fields.get(name);
       if (old !== undefined) {
         new Transfers(cg).unpend(old.v, old.type);
         cg.dispose(old.v, old.type);
       }
       cg.pending.push({ v, type: t });
-      got.set(name, { v, type: t });
+      fields.set(name, { v, type: t });
     };
-    let last = new Map<string, usize>();
-    for (const p of e.props) {
+    // Track the index of the last unconditional provider of each field so earlier spreads can
+    // skip dead copies. An optional field in a later spread does not unconditionally replace an
+    // earlier value, because it preserves the earlier value when empty.
+    let lastRequired = new Map<string, usize>();
+    for (let pi: usize = 0; pi < e.props.length; pi++) {
+      const p: Ref<ObjectProp> = e.props[pi]!;
       if (p.kind === "spread") {
+        const spelled =
+          this.host.cur().spelled?.get(p.value) ?? this.host.typeAt(p.value)!;
         const source = this.spreadSource(p.value);
-        for (const f of this.spreadFields(source))
-          if ((f.access ?? "public") === "public") last.set(f.name, p.id);
-      } else if (p.kind === "shorthand") last.set(p.name, p.id);
+        for (const f of this.spreadFields(source)) {
+          if ((f.access ?? "public") !== "public") continue;
+          if (!this.host.tables.typing.isOptionalField(spelled, f.name))
+            lastRequired.set(f.name, pi);
+        }
+      } else if (p.kind === "shorthand") lastRequired.set(p.name, pi);
       else if (p.kind === "property" && typeof p.key === "string")
-        last.set(p.key, p.id);
+        lastRequired.set(p.key, pi);
     }
-    for (const p of e.props) {
+    for (let pi: usize = 0; pi < e.props.length; pi++) {
+      const p: Ref<ObjectProp> = e.props[pi]!;
       if (p.kind === "property") {
         const owned2 = this.transfers().owned(p.value);
         const valueType2 = this.host.valueType(p.value);
         const key = typeof p.key === "string" ? p.key : "";
-        put(this.host, key, owned2, valueType2);
+        put(this.host, got, key, owned2, valueType2);
         continue;
       }
       if (p.kind === "shorthand") {
-        if (last.get(p.name) === p.id) {
+        if (lastRequired.get(p.name) === pi) {
           const [, v] = this.property(p, type);
           const to = this.host.tables.typing.field(type, p.name)!.type;
-          put(this.host, p.name, v, to);
+          put(this.host, got, p.name, v, to);
         } else {
           const local = this.host.resolved(p);
           const shorthand2 = this.shorthand(p, local);
           const part2 = this.host.loc(local).type;
-          put(this.host, p.name, shorthand2, part2);
+          put(this.host, got, p.name, shorthand2, part2);
         }
         continue;
       }
@@ -1191,6 +1207,7 @@ export class Evaluation<H extends CodegenHost> {
         continue;
       }
       const held = this.host.typeAt(p.value)!;
+      const spelled = this.host.cur().spelled?.get(p.value) ?? held;
       const source = this.spreadSource(p.value);
       const taken = this.host.fresh(p.value);
       let whole = taken
@@ -1204,7 +1221,9 @@ export class Evaluation<H extends CodegenHost> {
         whole = read;
       }
       for (const f of this.spreadFields(source)) {
-        if (!taken && last.get(f.name) !== p.id) continue;
+        const dead =
+          lastRequired.has(f.name) && lastRequired.get(f.name)! > pi;
+        if (!taken && dead) continue;
         const v = this.host.temp();
         this.host.emit(
           `${v} = extractvalue ${this.host.llvm(source)} ${whole}, ${this.host.tables.typing.fieldPath(source, f.name).join(", ")}`,
@@ -1212,10 +1231,62 @@ export class Evaluation<H extends CodegenHost> {
         const shown =
           this.host.tables.typing.kindOf(source) !== "class" ||
           (f.access ?? "public") === "public";
-        if (shown) {
-          const chosen = taken ? v : this.host.copied(v, f.type);
-          put(this.host, f.name, chosen, f.type);
-        } else if (taken) this.host.dispose(v, f.type);
+        if (!shown || dead) {
+          if (taken) this.host.dispose(v, f.type);
+          continue;
+        }
+        const isOpt = this.host.tables.typing.isOptionalField(spelled, f.name);
+        const old = got.get(f.name);
+        if (old !== undefined && isOpt) {
+          if (f.type === "null") continue;
+          if (this.host.tables.typing.isOption(f.type)) {
+            const option = f.type as UnionType;
+            const present = this.host.tables.typing.withoutNull(option);
+            const mergedType = this.host.tables.typing.unionType([
+              old.type,
+              present,
+            ]);
+            this.transfers().unpend(old.v, old.type);
+            const [some, none, end] = [
+              this.host.label(),
+              this.host.label(),
+              this.host.label(),
+            ];
+            const isNull = new Conversions(this.host).holds(v, option, [
+              "null",
+            ]);
+            this.host.emit(
+              `br i1 ${isNull}, label %${none}, label %${some}`,
+            );
+            this.host.startBlock(some);
+            this.host.dispose(old.v, old.type);
+            const inner = this.host.convert(v, option, present);
+            let fromSome: string;
+            if (taken) {
+              this.transfers().freeBlocks(v, option, present);
+              fromSome = this.host.convert(inner, present, mergedType);
+            } else {
+              const copiedInner = this.host.copied(inner, present);
+              fromSome = this.host.convert(copiedInner, present, mergedType);
+            }
+            const someEnd = this.host.block;
+            this.host.emit(`br label %${end}`);
+            this.host.startBlock(none);
+            const fromNone = this.host.convert(old.v, old.type, mergedType);
+            const noneEnd = this.host.block;
+            this.host.emit(`br label %${end}`);
+            this.host.startBlock(end);
+            const merged = this.host.temp();
+            this.host.emit(
+              `${merged} = phi ${this.host.llvm(mergedType)} [ ${fromSome}, %${someEnd} ], [ ${fromNone}, %${noneEnd} ]`,
+            );
+            this.host.pending.push({ v: merged, type: mergedType });
+            got.set(f.name, { v: merged, type: mergedType });
+            continue;
+          }
+        }
+        const chosen = taken ? v : this.host.copied(v, f.type);
+        put(this.host, got, f.name, chosen, f.type);
       }
     }
     let result = "undef";

@@ -4521,6 +4521,7 @@ class JsEmitter {
     const kind = this.kind(made);
     const held = this.partsOf(made);
     const fields: Field[] = made !== undefined ? this.fieldsLeft(made!) : [];
+    let seen = new Set<string>();
     for (const p of e.props) {
       if (p.kind === "property")
         this.hand(
@@ -4531,7 +4532,15 @@ class JsEmitter {
       // A field given `undefined` is one left out, unless it takes the place of another's.
       if (p.kind === "property" && !spread && this.isUndefined(p.value))
         continue;
-      parts.push(this.property(p));
+      if (p.kind === "spread") {
+        parts.push(this.spreadProperty(p, seen));
+        this.recordSpreadFields(p.value, seen);
+      } else {
+        parts.push(this.property(p));
+        if (p.kind === "shorthand") seen.add(p.name);
+        else if (p.kind === "property" && typeof p.key === "string")
+          seen.add(p.key);
+      }
     }
     const text = `{ ${parts.join(", ")} }`;
     if (kind === "class") {
@@ -4590,6 +4599,65 @@ class JsEmitter {
       default:
         throw this.refused("objectMethods", { start: p.start, end: p.end });
     }
+  }
+
+  // Spread a value, dropping optional fields whose runtime value is undefined or null when an
+  // earlier property or spread already provided that field.
+  /** @throws {CompileError} */
+  spreadProperty(
+    this: Mut<this>,
+    p: Ref<Extract<ObjectProp, { kind: "spread" }>>,
+    seen: Ref<Set<string>>,
+  ): string {
+    const text = this.gathered(p.value);
+    const type = this.typeOf(p.value);
+    const base = this.publicPart(text, type);
+    if (type === undefined || seen.size === 0) return `...${base}`;
+    const held = this.present(type);
+    const at = this.plain(held);
+    if (at === undefined) return `...${base}`;
+    const fields: Field[] =
+      this.kind(at) === "class"
+        ? this.checked.tables.typing
+            .allFields(at as ClassType)
+            .filter((f) => (f.access ?? "public") === "public")
+        : this.fieldsLeft(at);
+    const spelled = this.inst(this.current).spelled?.get(p.value) ?? type;
+    let optionalOver: string[] = [];
+    for (const f of fields) {
+      if (
+        seen.has(f.name) &&
+        this.checked.tables.typing.isOptionalField(spelled, f.name)
+      )
+        optionalOver.push(f.name);
+    }
+    if (optionalOver.length === 0) return `...${base}`;
+    const checks = optionalOver
+      .map((name) => {
+        const key = JSON.stringify(name);
+        return `if ($fshR[${key}] === undefined || $fshR[${key}] === null) delete $fshR[${key}];`;
+      })
+      .join(" ");
+    return `...(($fshS) => { const $fshR = { ...$fshS }; ${checks} return $fshR; })(${base})`;
+  }
+
+  private recordSpreadFields(
+    this: Mut<this>,
+    value: Ref<Expr>,
+    seen: Mut<Set<string>>,
+  ): void {
+    const type = this.typeOf(value);
+    if (type === undefined) return;
+    const held = this.present(type);
+    const at = this.plain(held);
+    if (at === undefined) return;
+    const fields: Field[] =
+      this.kind(at) === "class"
+        ? this.checked.tables.typing
+            .allFields(at as ClassType)
+            .filter((f) => (f.access ?? "public") === "public")
+        : this.fieldsLeft(at);
+    for (const f of fields) seen.add(f.name);
   }
 
   // What a spread takes of a value: of an instance, the fields marked neither private nor protected.

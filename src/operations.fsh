@@ -2397,11 +2397,11 @@ export class Operations<C extends Context> {
     to: Exclude<Type, string>,
     keeping: boolean,
   ): Type {
-    // Only a property no later part replaces gives its field, so only that one adapts.
+    // Only a property no later part unconditionally replaces gives its field, so only that one adapts.
     let winners: usize[] = [];
     for (let i: usize = 0; i < e.props.length; i++) {
       const key = propertyKey(e.props[i]!);
-      if (key !== undefined && this.coercion().winner(e, key) === i)
+      if (key !== undefined && !this.coercion().replacedAfter(e, key, i))
         winners.push(i);
     }
     let changed = false;
@@ -2415,11 +2415,21 @@ export class Operations<C extends Context> {
       for (const i of winners)
         if (found === undefined && propertyKey(e.props[i]!) === f.name)
           found = i;
-      fields.push(
-        found === undefined
-          ? { ...f }
-          : { ...f, type: this.propInto(e.props[found]!, to, f.name) },
-      );
+      if (found === undefined) {
+        fields.push({ ...f });
+      } else {
+        const adapted = this.propInto(e.props[found]!, to, f.name);
+        const extras = this.coercion().optionalSpreadTypesAfter(
+          e,
+          f.name,
+          found,
+        );
+        const combined =
+          extras.length === 0
+            ? adapted
+            : this.ctx.tables().typing.unionType([adapted, ...extras]);
+        fields.push({ ...f, type: combined });
+      }
     }
     // A tuple stays one, its rest taken from its adapted array.
     let rest: Type | undefined = undefined;
