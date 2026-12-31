@@ -3,6 +3,19 @@ import { which as bunWhich } from "bun";
 declare function fsh_rt_signal_name(n: i64): Ptr<u8>;
 declare function fsh_rt_kill(pid: i64, signal: i64): i64;
 declare function fsh_rt_spawn_write(fd: i64, data: Ptr<u8>, length: i64): i64;
+declare function fsh_rt_fd_read(
+  fd: i64,
+  at: MutPtr<u8>,
+  length: i64,
+  position: i64,
+): i64;
+declare function fsh_rt_errno_keep(): void;
+declare function fsh_rt_last_error(
+  code: MutPtr<u8>,
+  codeSize: i64,
+  text: MutPtr<u8>,
+  textSize: i64,
+): i64;
 declare function fsh_rt_errno_words(
   number: i64,
   code: MutPtr<u8>,
@@ -11,6 +24,7 @@ declare function fsh_rt_errno_words(
   textSize: i64,
 ): void;
 declare function pipe(fds: MutPtr<i32>): i32;
+declare function fcntl(fd: i32, cmd: i32, ...args: CVarArgs): i32;
 declare function fork(): i32;
 declare function dup2(oldfd: i32, newfd: i32): i32;
 declare function open(path: Ptr<u8>, oflag: i32): i32;
@@ -22,8 +36,6 @@ declare function execve(
   envp: Ptr<Ptr<u8>>,
 ): i32;
 declare function _exit(status: i32): void;
-declare function read(fd: i32, buf: MutPtr<u8>, count: i64): i64;
-declare function poll(fds: MutPtr<i32>, nfds: u32, timeout: i32): i32;
 declare function kill(pid: i32, sig: i32): i32;
 declare function waitpid(pid: i32, status: MutPtr<i32>, options: i32): i32;
 declare function access(path: Ptr<u8>, mode: i32): i32;
@@ -187,6 +199,13 @@ function streamCloseFd(fd: i32): void {
     }
 }
 
+function streamSetCloexec(fd: i32): void {
+  if (fd >= 0)
+    unsafe {
+      fcntl(fd, 2, 1 as i32);
+    }
+}
+
 function streamCstrBytes(s: string): u8[] {
   let bytes = new TextEncoder().encode(s);
   bytes.push(0 as u8);
@@ -227,14 +246,14 @@ function streamResolveExecutable(
 }
 
 // Holds the running child's pid, pipe descriptors, exit status, and bounded output channels.
-// Each piped output stream is pumped independently on the blocking pool as bytes arrive, decoded
-// with a streaming UTF-8 TextDecoder, and pushed to a bounded Channel. If a reader is attached,
-// the bounded channel applies backpressure; if nobody reads the stream (or the reader stops early),
-// overflow is drained so the child can finish without blocking on a full pipe.
+// Each piped output stream is pumped on the blocking pool once its reader attaches, decoded
+// with a streaming UTF-8 TextDecoder, and pushed to a bounded Channel with backpressure. When
+// child.exited is awaited without a reader attached, unconsumed pipes are drained to EOF so the
+// child can finish without blocking on a full pipe.
 class StreamChildState {
   readonly pid: i64;
   readonly ownGroup: boolean;
-  readonly started: Atomic<boolean> = new Atomic(false);
+  readonly exitStarted: Atomic<boolean> = new Atomic(false);
   readonly status: Atomic<i64> = new Atomic(-1);
   readonly signal: Atomic<i64> = new Atomic(0);
   readonly ended: Atomic<boolean> = new Atomic(false);
@@ -280,43 +299,41 @@ class StreamChildState {
     if (ofd >= 0) streamCloseFd(ofd as i32);
     const efd = this.errFd.exchange(-1);
     if (efd >= 0) streamCloseFd(efd as i32);
-    if (!this.started.load() && !this.ended.load() && this.pid > 0) {
+    if (!this.exitStarted.load() && !this.ended.load() && this.pid > 0) {
       let statusBox: i32[] = [0];
-      unsafe {
-        waitpid(this.pid as i32, mutPtrOf(statusBox[0]!), 1);
+      const pid = this.pid as i32;
+      const w = unsafe { waitpid(pid, mutPtrOf(statusBox[0]!), 1) };
+      if (w === 0) {
+        setTimeout(() => streamReapDropped(pid), 0);
       }
     }
   }
 }
 
+async function streamReapDropped(pid: i32): Promise<void> {
+  const _status = await spawnBlocking(() => streamWaitPidBlocking(pid));
+}
+
 function streamReadPipeChunk(fd: i32): u8[] {
   let buf: u8[] = new Array(STREAM_CHUNK_BYTES as usize).fill(0 as u8);
-  let pfds: i32[] = [fd, 1];
-  while (true) {
-    pfds[0] = fd;
-    pfds[1] = 1;
-    const ready = unsafe { poll(mutPtrOf(pfds[0]!), 1 as u32, -1) };
-    if (ready < 0) continue;
-    const n = unsafe { read(fd, mutPtrOf(buf[0]!), STREAM_CHUNK_BYTES) };
-    if (n > 0) {
-      let out: u8[] = [];
-      out.reserve(n);
-      for (let i: usize = 0; i < (n as usize); i++) out.push(buf[i]!);
-      return out;
-    }
-    return [];
+  const n = unsafe {
+    fsh_rt_fd_read(fd as i64, mutPtrOf(buf[0]!), STREAM_CHUNK_BYTES, -1)
+  };
+  if (n > 0) {
+    let out: u8[] = [];
+    out.reserve(n);
+    for (let i: usize = 0; i < (n as usize); i++) out.push(buf[i]!);
+    return out;
   }
+  return [];
 }
 
 function streamDrainPipeToEof(fd: i32): void {
   let buf: u8[] = new Array(STREAM_CHUNK_BYTES as usize).fill(0 as u8);
-  let pfds: i32[] = [fd, 1];
   while (true) {
-    pfds[0] = fd;
-    pfds[1] = 1;
-    const ready = unsafe { poll(mutPtrOf(pfds[0]!), 1 as u32, -1) };
-    if (ready < 0) continue;
-    const n = unsafe { read(fd, mutPtrOf(buf[0]!), STREAM_CHUNK_BYTES) };
+    const n = unsafe {
+      fsh_rt_fd_read(fd as i64, mutPtrOf(buf[0]!), STREAM_CHUNK_BYTES, -1)
+    };
     if (n <= 0) break;
   }
   streamCloseFd(fd);
@@ -324,16 +341,28 @@ function streamDrainPipeToEof(fd: i32): void {
 
 function streamWaitPidBlocking(pid: i32): i32 {
   let statusBox: i32[] = [0];
+  let codeBuf: u8[] = new Array(32).fill(0 as u8);
+  let textBuf: u8[] = new Array(200).fill(0 as u8);
   while (true) {
-    const w = unsafe { waitpid(pid, mutPtrOf(statusBox[0]!), 0) };
+    let w: i32;
+    unsafe {
+      w = waitpid(pid, mutPtrOf(statusBox[0]!), 0);
+      if (w < 0) fsh_rt_errno_keep();
+    }
     if (w === pid) return statusBox[0]!;
-    if (w < 0 && unsafe { kill(pid, 0) } !== 0) return -1;
+    if (w < 0) {
+      const err = unsafe {
+        fsh_rt_last_error(mutPtrOf(codeBuf[0]!), 32, mutPtrOf(textBuf[0]!), 200)
+      };
+      if (err === 4) continue;
+      return -1;
+    }
+    return -1;
   }
 }
 
 async function streamDeliverChunk(
   chan: Channel<string>,
-  consumed: Ref<Atomic<boolean>>,
   abandoned: Ref<Atomic<boolean>>,
   text: string,
 ): Promise<void> {
@@ -341,9 +370,17 @@ async function streamDeliverChunk(
   const unsent = chan.trySend(text);
   if (unsent === null) return;
   if (abandoned.load() || chan.isClosed) return;
-  if (consumed.load()) {
-    await chan.send(unsent);
-  }
+  await chan.send(unsent);
+}
+
+async function streamDrainUnread(
+  state: shared<StreamChildState>,
+  fd: i32,
+  err: boolean,
+): Promise<void> {
+  await spawnBlocking(() => streamDrainPipeToEof(fd));
+  if (err) state.errChan.close();
+  else state.outChan.close();
 }
 
 async function streamPumpPipe(
@@ -369,19 +406,9 @@ async function streamPumpPipe(
       const tail = decoder.decode(empty, { stream: false });
       if (tail !== "") {
         if (err) {
-          await streamDeliverChunk(
-            chan.clone(),
-            state.errConsumed,
-            state.errAbandoned,
-            tail,
-          );
+          await streamDeliverChunk(chan.clone(), state.errAbandoned, tail);
         } else {
-          await streamDeliverChunk(
-            chan.clone(),
-            state.outConsumed,
-            state.outAbandoned,
-            tail,
-          );
+          await streamDeliverChunk(chan.clone(), state.outAbandoned, tail);
         }
       }
       chan.close();
@@ -390,19 +417,9 @@ async function streamPumpPipe(
     const text = decoder.decode(bytes, { stream: true });
     if (text !== "") {
       if (err) {
-        await streamDeliverChunk(
-          chan.clone(),
-          state.errConsumed,
-          state.errAbandoned,
-          text,
-        );
+        await streamDeliverChunk(chan.clone(), state.errAbandoned, text);
       } else {
-        await streamDeliverChunk(
-          chan.clone(),
-          state.outConsumed,
-          state.outAbandoned,
-          text,
-        );
+        await streamDeliverChunk(chan.clone(), state.outAbandoned, text);
       }
     }
   }
@@ -433,23 +450,17 @@ async function streamWaitExit(state: shared<StreamChildState>): Promise<void> {
   await state.exit.send(code);
 }
 
-async function streamEnsureStarted(
+async function streamEnsureExitStarted(
   state: shared<StreamChildState>,
 ): Promise<void> {
-  if (state.started.exchange(true)) return;
-  const ofd = state.outFd.exchange(-1);
-  if (ofd >= 0) spawn(streamPumpPipe(state.clone(), ofd as i32, false));
-  else state.outChan.close();
-  const efd = state.errFd.exchange(-1);
-  if (efd >= 0) spawn(streamPumpPipe(state.clone(), efd as i32, true));
-  else state.errChan.close();
+  if (state.exitStarted.exchange(true)) return;
   spawn(streamWaitExit(state));
 }
 
-async function streamChildExited(
+async function streamAwaitExitOnly(
   state: shared<StreamChildState>,
 ): Promise<i64> {
-  await streamEnsureStarted(state.clone());
+  await streamEnsureExitStarted(state.clone());
   while (true) {
     const code = await state.exit.receive();
     if (code !== null) {
@@ -459,11 +470,35 @@ async function streamChildExited(
   }
 }
 
+async function streamChildExited(
+  state: shared<StreamChildState>,
+): Promise<i64> {
+  await streamEnsureExitStarted(state.clone());
+  if (!state.outConsumed.load()) {
+    const ofd = state.outFd.exchange(-1);
+    if (ofd >= 0) spawn(streamDrainUnread(state.clone(), ofd as i32, false));
+  }
+  if (!state.errConsumed.load()) {
+    const efd = state.errFd.exchange(-1);
+    if (efd >= 0) spawn(streamDrainUnread(state.clone(), efd as i32, true));
+  }
+  return await streamAwaitExitOnly(state);
+}
+
+async function streamStartPipe(
+  state: shared<StreamChildState>,
+  err: boolean,
+): Promise<void> {
+  await streamEnsureExitStarted(state.clone());
+  const fd = err ? state.errFd.exchange(-1) : state.outFd.exchange(-1);
+  if (fd >= 0) spawn(streamPumpPipe(state, fd as i32, err));
+}
+
 async function* streamOutput(
   state: shared<StreamChildState>,
   err: boolean,
 ): AsyncGenerator<string> {
-  await streamEnsureStarted(state.clone());
+  await streamStartPipe(state.clone(), err);
   const chan = err ? state.errChan.clone() : state.outChan.clone();
   try {
     while (true) {
@@ -494,14 +529,14 @@ function streamSinkError(errno: i64): IoError {
 }
 
 function streamWriteBlocking(fd: i64, bytes: u8[], closing: boolean): i64 {
+  let failed: i64 = 0;
   const n = bytes.length as i64;
   if (n > 0) {
-    if (fd < 0) return 32;
-    const failed = unsafe { fsh_rt_spawn_write(fd, ptrOf(bytes[0]!), n) };
-    if (failed !== 0) return failed;
+    if (fd < 0) failed = 32;
+    else failed = unsafe { fsh_rt_spawn_write(fd, ptrOf(bytes[0]!), n) };
   }
   if (closing && fd >= 0) streamCloseFd(fd as i32);
-  return 0;
+  return failed;
 }
 
 async function streamSinkSent(
@@ -525,7 +560,7 @@ async function streamSinkSend(
   state: shared<StreamChildState>,
   closing: boolean,
 ): Promise<i64> throws IoError {
-  await streamEnsureStarted(state.clone());
+  await streamEnsureExitStarted(state.clone());
   const n = await spawn(streamSinkSent(state.clone(), closing));
   if (n >= 0) return n;
   state.failed.store(0);
@@ -547,7 +582,7 @@ function streamSignalCodeOf(
 async function childExitOf(
   state: shared<StreamChildState>,
 ): Promise<ChildExit> {
-  const _code = await streamChildExited(state.clone());
+  const _code = await streamAwaitExitOnly(state.clone());
   return {
     code: streamExitCodeOf(state),
     signal: streamSignalCodeOf(state),
@@ -586,7 +621,7 @@ async function watchAbortStop(
 ): Promise<void> {
   if (!signal.aborted) {
     try {
-      const _done = await select([streamChildExited(state.clone()), signal]);
+      const _done = await select([streamAwaitExitOnly(state.clone()), signal]);
       return;
     } catch (_e) {
       // Signal aborted while child was running.
@@ -762,7 +797,7 @@ export class ChildProcess {
         signal: streamSignalCodeOf(this.#state),
       };
     }
-    await streamEnsureStarted(this.#state.clone());
+    await streamEnsureExitStarted(this.#state.clone());
     if (!this.#stop.started.exchange(true)) {
       spawn(
         runStopChild(
@@ -886,6 +921,8 @@ function spawnChildProcess(
       err.code = "EMFILE";
       throw err;
     }
+    streamSetCloexec(inPipe[0]!);
+    streamSetCloexec(inPipe[1]!);
   }
   if (modes[1] === "pipe") {
     if (unsafe { pipe(mutPtrOf(outPipe[0]!)) } !== 0) {
@@ -895,6 +932,8 @@ function spawnChildProcess(
       err.code = "EMFILE";
       throw err;
     }
+    streamSetCloexec(outPipe[0]!);
+    streamSetCloexec(outPipe[1]!);
   }
   if (modes[2] === "pipe") {
     if (unsafe { pipe(mutPtrOf(errPipe[0]!)) } !== 0) {
@@ -906,6 +945,8 @@ function spawnChildProcess(
       err.code = "EMFILE";
       throw err;
     }
+    streamSetCloexec(errPipe[0]!);
+    streamSetCloexec(errPipe[1]!);
   }
 
   const exeBuf = streamCstrBytes(exePath);
@@ -954,29 +995,35 @@ function spawnChildProcess(
     unsafe {
       if (ownGroup) setpgid(0, 0);
       if (inMode === 0) {
-        dup2(inPipe[0]!, 0);
+        if (inPipe[0]! === 0) fcntl(0, 2, 0);
+        else dup2(inPipe[0]!, 0);
       } else if (inMode === 2) {
         const dn = open(ptrOf(devNullBuf[0]!), 0);
         if (dn >= 0) {
-          dup2(dn, 0);
+          if (dn === 0) fcntl(0, 2, 0);
+          else dup2(dn, 0);
           if (dn > 2) close(dn);
         }
       }
       if (outMode === 0) {
-        dup2(outPipe[1]!, 1);
+        if (outPipe[1]! === 1) fcntl(1, 2, 0);
+        else dup2(outPipe[1]!, 1);
       } else if (outMode === 2) {
         const dn = open(ptrOf(devNullBuf[0]!), 1);
         if (dn >= 0) {
-          dup2(dn, 1);
+          if (dn === 1) fcntl(1, 2, 0);
+          else dup2(dn, 1);
           if (dn > 2) close(dn);
         }
       }
       if (errMode === 0) {
-        dup2(errPipe[1]!, 2);
+        if (errPipe[1]! === 2) fcntl(2, 2, 0);
+        else dup2(errPipe[1]!, 2);
       } else if (errMode === 2) {
         const dn = open(ptrOf(devNullBuf[0]!), 1);
         if (dn >= 0) {
-          dup2(dn, 2);
+          if (dn === 2) fcntl(2, 2, 0);
+          else dup2(dn, 2);
           if (dn > 2) close(dn);
         }
       }
