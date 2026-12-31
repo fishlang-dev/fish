@@ -643,6 +643,7 @@ import {
   sha256,
 } from "./scripts.fsh";
 import { databaseTables, diffSql, typeTables, type Table } from "./dbdiff.fsh";
+import { runDbMigrate } from "./dbmigrate.fsh";
 import {
   dialectOf,
   PULL_PROGRAM,
@@ -10802,6 +10803,26 @@ function diffSide(dialect: Dialect, side: string): Table[] {
   }
 }
 
+// A y/N confirmation for `fishc db migrate`, asked on stderr and answered by one line of stdin.
+function confirmMigrate(prompt: string): boolean {
+  process.stderr.write(prompt);
+  let line: u8[] = [];
+  let byte = new Uint8Array(1);
+  while (true) {
+    let n: i64 = 0;
+    try {
+      n = readSync(0, byte, 0, 1, null);
+    } catch (_e) {
+      n = 0;
+    }
+    if (n <= 0) break;
+    if (byte[0]! === 10) break;
+    line.push(byte[0]!);
+  }
+  const said = new TextDecoder().decode(line).trim().toLowerCase();
+  return said === "y" || said === "yes";
+}
+
 // A yes or no to `question`, asked on stderr and answered by a line of stdin, asked again until
 // the answer is one; with no input left the diff stops, since guessing could drop a table's rows.
 function answer(question: string): boolean {
@@ -11007,6 +11028,9 @@ async function main(): Promise<void> {
   // lint's --explain names a rule while build's takes no value, and one options table serves both.
   const linting = given.find((a) => !a.startsWith("-")) === "lint";
   const benching = given.find((a) => !a.startsWith("-")) === "bench";
+  // db migrate's --status is a boolean flag while durable list's takes a status name.
+  const dbMigrating =
+    given.length >= 2 && given[0] === "db" && given[1] === "migrate";
   const releaseProfile = given.find(
     (a) => a.startsWith("--release=") && a !== "--release=size",
   );
@@ -11027,7 +11051,9 @@ async function main(): Promise<void> {
               ? ["--release", "--release-size"]
               : formatting && a === "--diff"
                 ? ["--diff="]
-                : !linting && a === "--explain"
+                : dbMigrating && a === "--status"
+                  ? ["--status="]
+                  : !linting && a === "--explain"
                   ? ["--explain-errors"]
                   : a === "--sign" &&
                       (i + 1 >= (argsWithTimings.length as i64) ||
@@ -11987,6 +12013,33 @@ async function main(): Promise<void> {
       values.strict === true,
     );
     process.exit(code);
+  }
+  if (command === "db" && positionals[1] === "migrate") {
+    if (
+      positionals.length !== 3 ||
+      flags.some(
+        (k) =>
+          k !== "panic" &&
+          k !== "dir" &&
+          k !== "status" &&
+          k !== "dry-run" &&
+          k !== "yes",
+      )
+    )
+      fail(usageOf("db"));
+    const res = await runDbMigrate({
+      url: positionals[2]!,
+      dir: values.dir,
+      cwd: process.cwd(),
+      status: values.status !== undefined,
+      dryRun: values["dry-run"] === true,
+      yes: values.yes === true,
+      interactive: isatty(0),
+      confirm: confirmMigrate,
+    });
+    if (res.stdout !== "") process.stdout.write(res.stdout);
+    if (res.stderr !== "") process.stderr.write(res.stderr);
+    process.exit(res.code);
   }
   if (command === "sandbox") {
     if (
