@@ -574,6 +574,7 @@ const PUNYCODE_MOD =
 const BUN_PASSWORD_RAW = readText("src/std/modules/bun-password.fsh");
 const LLM = readText("src/std/modules/llm.fsh");
 const FLAGS = readText("src/std/modules/flags.fsh");
+const QR = readText("src/std/modules/qr.fsh");
 const BUN_PASSWORD_MARKER = 'from "std:crypto";';
 const BUN_PASSWORD_AT = BUN_PASSWORD_RAW.indexOf(BUN_PASSWORD_MARKER);
 const BUN_PASSWORD =
@@ -906,6 +907,9 @@ export const STD_MODULES: Record<string, string> = {
   // system's libjpeg-turbo, libpng and libwebp, which link in only when a program calls these, with
   // resizing and cropping.
   image: readText("src/std/modules/image.fsh"),
+  // QR Code Model 2 encoder rendering to SVG, PNG (via std:image) or terminal half-block lines,
+  // imported as std:qr.
+  qr: QR,
   // WebAssembly plugins, imported as std:wasm: core modules loaded into the vendored WAMR
   // interpreter, their exports called with i32, i64, f32 and f64 values under a memory cap and a
   // per-call fuel bound.
@@ -1089,6 +1093,7 @@ export const STD_ONLY = new Set<string>([
   "crdt",
   "load",
   "image",
+  "qr",
   "search",
   "intl",
   "i18n",
