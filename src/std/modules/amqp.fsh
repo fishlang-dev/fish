@@ -151,6 +151,9 @@ type ConfirmWaiter = {
   failText: string;
 };
 
+// Maximum returned messages buffered when no onReturn handler is registered yet.
+const MAX_RETURNED_QUEUE: usize = 1024;
+
 // Per-channel publisher-confirm state, shared between the channel handle and the connection reader.
 type ConfirmInner = {
   nextTag: i64;
@@ -159,6 +162,7 @@ type ConfirmInner = {
   closed: boolean;
   closeCode: i64;
   closeText: string;
+  unreportedNack: string;
   returnHandlers: ((message: ReturnedMessage) => void)[];
   returnedQueue: ReturnedMessage[];
 };
@@ -703,6 +707,7 @@ function settleConfirms(
       s.pending = kept;
       let waiters: [Channel<ConfirmResult>, ConfirmResult][] = [];
       let keptWaiters: ConfirmWaiter[] = [];
+      let reportedToWaiter = false;
       for (const w of s.waiters) {
         let next = w.clone();
         if (!acked && !next.failed) {
@@ -712,6 +717,7 @@ function settleConfirms(
               next.failCode = 0;
               next.failText =
                 "the AMQP broker nacked delivery tag " + String(nt);
+              reportedToWaiter = true;
               break;
             }
           }
@@ -737,6 +743,15 @@ function settleConfirms(
         }
       }
       s.waiters = keptWaiters;
+      if (
+        !acked &&
+        nackedTags.length > 0 &&
+        !reportedToWaiter &&
+        s.unreportedNack.length === 0
+      ) {
+        s.unreportedNack =
+          "the AMQP broker nacked delivery tag " + String(nackedTags[0]);
+      }
       return { items: items, waiters: waiters };
     },
   );
@@ -823,6 +838,7 @@ function closeConfirm(confirm: Ref<ConfirmBox>, code: i64, text: string): void {
       let waiters: Channel<ConfirmResult>[] = [];
       for (const w of s.waiters) waiters.push(w.done.clone());
       s.waiters = [];
+      s.returnedQueue = [];
       return { pending: pending, waiters: waiters };
     },
   );
@@ -857,6 +873,8 @@ function deliverReturn(
   const handlers = confirm.inner.update(
     (s): ((message: ReturnedMessage) => void)[] => {
       if (s.returnHandlers.length === 0) {
+        if (s.returnedQueue.length >= MAX_RETURNED_QUEUE)
+          s.returnedQueue.shift();
         s.returnedQueue.push(returned.clone());
         return [];
       }
@@ -1318,6 +1336,7 @@ export class Connection {
         closed: false,
         closeCode: 0,
         closeText: "",
+        unreportedNack: "",
         returnHandlers: handlers,
         returnedQueue: [],
       }),
@@ -1800,15 +1819,22 @@ export class AmqpConfirmChannel {
             code: s.closeCode,
             text: s.closeText.clone(),
           };
+        const priorNack = s.unreportedNack.clone();
+        s.unreportedNack = "";
         if (s.pending.length === 0)
-          return { immediate: true, ok: true, code: 0, text: "" };
+          return {
+            immediate: true,
+            ok: priorNack.length === 0,
+            code: 0,
+            text: priorNack,
+          };
         const target = s.pending[s.pending.length - 1].tag;
         s.waiters.push({
           target: target,
           done: done.clone(),
-          failed: false,
+          failed: priorNack.length > 0,
           failCode: 0,
-          failText: "",
+          failText: priorNack,
         });
         return { immediate: false, ok: true, code: 0, text: "" };
       },

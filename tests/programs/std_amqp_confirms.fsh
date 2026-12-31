@@ -2,6 +2,8 @@
 // expect: single: ok ok
 // expect: multi-ack: 3 ok
 // expect: nack-single: AmqpError 0 the AMQP broker nacked delivery tag 6
+// expect: nack-prior-wait: AmqpError 0 the AMQP broker nacked delivery tag 6
+// expect: nack-prior-clear: ok
 // expect: nack-multi: 2 2
 // expect: backpressure: max=2 ok=4
 // expect: invalid-max: maxOutstanding must be a positive integer
@@ -437,6 +439,16 @@ async function main(): Promise<void> throws
     if (e instanceof AmqpError)
       console.log("nack-single:", e.name, e.code, e.message);
   }
+
+  // 4b. waitForConfirms() reports a basic.nack that settled before it was called, then clears it
+  try {
+    await ch.waitForConfirms();
+  } catch (e) {
+    if (e instanceof AmqpError)
+      console.log("nack-prior-wait:", e.name, e.code, e.message);
+  }
+  await ch.waitForConfirms();
+  console.log("nack-prior-clear: ok");
 
   // 5. multiple=true basic.nack + waitForConfirms() (tags 7, 8)
   const n1 = spawn(pubOk(ch.clone(), "", "nack-multi", "x"));
