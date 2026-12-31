@@ -1773,6 +1773,8 @@ export const ENGLISH: Record<string, string> = {
   "expr.unknownFunctionExpression": "unknown function this expression",
   "expr.unknownLiteralProperty":
     "object literal may only specify known properties, and '{0}' does not exist in type '{1}'",
+  "expr.unknownLiteralPropertyDidYouMean":
+    "object literal may only specify known properties, and '{0}' does not exist in type '{1}'; did you mean '{2}'?",
   "expr.unknownProperty":
     "an 'unknown' could hold anything, so it has no property '{0}' until it is narrowed; check what it holds first, with 'typeof', 'instanceof' or a type predicate",
   "expr.unshiftArgs": "'{0}' takes the values to put at the front",
