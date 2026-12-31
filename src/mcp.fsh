@@ -265,7 +265,7 @@ function surveyed(args: Ref<Args>, cwd: string): Answer {
     return refused(
       `'${given!}' holds no TypeScript files (.ts, .tsx or .mts, outside node_modules)`,
     );
-  return ok(JSON.stringify(survey(dir)));
+  return ok(JSON.stringify(survey(dir, [], true)));
 }
 
 /** @throws {Error | IoError} */
