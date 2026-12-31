@@ -21,6 +21,18 @@ import { RULES } from "./rules.fsh";
 import { parseRange, parseVersion } from "./semver.fsh";
 import { validCrate } from "./rust.fsh";
 import {
+  DIST_TARGET_VALUES,
+  DEPENDENCY_KEY_SPECS,
+  MANIFEST_SECTIONS,
+  PROFILE_OPT_VALUES,
+  PROFILE_PANIC_VALUES,
+  RUST_DEPENDENCY_KEY_SPECS,
+  manifestKeyNames,
+  manifestSectionIndex,
+  manifestSectionKeyNames,
+  manifestValueNames,
+} from "./manifest_schema.fsh";
+import {
   tomlTables,
   type Entries,
   type Spanned,
@@ -211,48 +223,6 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([
-    ["", []],
-    [
-      "package",
-      [
-        "name",
-        "version",
-        "entry",
-        "lib",
-        "edition",
-        "capabilities",
-        "include",
-        "exclude",
-        "unstable",
-        "toolchain",
-        "description",
-        "license",
-        "repository",
-        "authors",
-        "links",
-      ],
-    ],
-    ["dependencies", []],
-    ["dev-dependencies", []],
-    ["rust-dependencies", []],
-    ["registry", ["url"]],
-    ["comptime", ["reads"]],
-    ["sql", ["schema"]],
-    ["fmt", ["exclude", "width", "sortImports"]],
-    ["lint", []],
-    ["jsx", ["stylesheet"]],
-    ["i18n", ["source"]],
-    ["frontend", ["entry"]],
-    ["paths", []],
-    ["workspace", ["members"]],
-    ["profile", []],
-    ["profile.dev", PROFILE_KEYS.clone()],
-    ["profile.release", PROFILE_KEYS.clone()],
-    ["dist", ["targets"]],
-    ["scripts", []],
-    ["licenses", ["allow", "allow-packages", "allowPackages"]],
-  ]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (
@@ -274,7 +244,7 @@ export function readManifest(src: string, dir: string): Manifest {
         );
       continue;
     }
-    const keys = known.get(name);
+    const idx = manifestSectionIndex(name);
     if (Array.isArray(found))
       throw catalogued(
         "E0905",
@@ -283,7 +253,7 @@ export function readManifest(src: string, dir: string): Manifest {
         found[0]!.start,
         found[0]!.end,
       );
-    if (keys === undefined)
+    if (idx < 0)
       throw catalogued(
         "E0905",
         "manifest.noTable",
@@ -291,16 +261,10 @@ export function readManifest(src: string, dir: string): Manifest {
         found.start,
         found.end,
       );
+    if (MANIFEST_SECTIONS[idx as usize]!.open === true) continue;
+    const keys = manifestSectionKeyNames(idx as usize);
     for (const { key } of found.keys.values()) {
-      if (
-        name !== "dependencies" &&
-        name !== "dev-dependencies" &&
-        name !== "rust-dependencies" &&
-        name !== "paths" &&
-        name !== "lint" &&
-        name !== "scripts" &&
-        !keys.includes(key.value)
-      ) {
+      if (!keys.includes(key.value)) {
         if (name === "profile")
           throw catalogued(
             "E0905",
@@ -626,12 +590,7 @@ export function scriptsIn(tables: Ref<Map<string, Table | Table[]>>): Script[] {
 
 // The targets `fishc dist` builds a self-contained binary for: macOS links only the system's own
 // libraries, having no static libc, and Linux links musl in statically.
-export const DIST_TARGETS = [
-  "aarch64-apple-darwin",
-  "x86_64-apple-darwin",
-  "aarch64-unknown-linux-musl",
-  "x86_64-unknown-linux-musl",
-];
+export const DIST_TARGETS: string[] = manifestValueNames(DIST_TARGET_VALUES);
 
 // `targets = ["aarch64-apple-darwin", ...]` under [dist].
 /** @throws {CompileError} */
@@ -765,8 +724,6 @@ function lintLevels(
   return out;
 }
 
-const PROFILE_KEYS = ["opt", "debug", "overflow-checks", "panic"];
-
 // `[profile.dev]` or `[profile.release]`: `opt` 0 to 3, "s" or "z", `debug` and `overflow-checks`
 // true or false, `panic` "unwind" or "abort".
 /** @throws {CompileError} */
@@ -784,7 +741,7 @@ function profileIn(
         : typeof written === "number"
           ? `${written}`
           : "";
-    if (!["0", "1", "2", "3", "s", "z"].includes(level))
+    if (!manifestValueNames(PROFILE_OPT_VALUES).includes(level))
       throw catalogued(
         "E0905",
         "manifest.profileOpt",
@@ -822,7 +779,7 @@ function profileIn(
   }
   const panic = textIn(table.keys, "panic", false);
   if (panic !== undefined) {
-    if (panic.value !== "unwind" && panic.value !== "abort")
+    if (!manifestValueNames(PROFILE_PANIC_VALUES).includes(panic.value))
       throw catalogued(
         "E0905",
         "manifest.profilePanic",
@@ -1308,17 +1265,7 @@ function rustDependency(
   if (!(value.value instanceof Map))
     throw catalogued("E0905", "manifest.rustForm", [], value.start, value.end);
   const entries: Ref<Entries> = value.value;
-  const keys = [
-    "version",
-    "features",
-    "default-features",
-    "path",
-    "git",
-    "rev",
-    "tag",
-    "branch",
-    "package",
-  ];
+  const keys = manifestKeyNames(RUST_DEPENDENCY_KEY_SPECS);
   for (const { key: k } of entries.values()) {
     if (!keys.includes(k.value))
       throw catalogued(
@@ -1468,12 +1415,9 @@ function dependency(
       value.end,
     );
   const entries: Ref<Entries> = value.value;
+  const depKeys = manifestKeyNames(DEPENDENCY_KEY_SPECS);
   for (const { key: k } of entries.values()) {
-    if (
-      !["version", "path", "git", "rev", "capabilities", "workspace"].includes(
-        k.value,
-      )
-    )
+    if (!depKeys.includes(k.value))
       throw catalogued(
         "E0905",
         "manifest.dependencyNoKey",
