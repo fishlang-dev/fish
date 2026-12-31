@@ -2358,9 +2358,14 @@ export class Calls<C extends Context> {
       throws = sig.throws;
       paramCount = sig.params.length;
     }
+    const loweredRet =
+      ret !== undefined ? this.ctx.tables().typing.lower(ret!) : undefined;
+    const retRec =
+      loweredRet !== undefined ? recOf(this.typing(), loweredRet!) : undefined;
     const promiseResponse =
       ret !== undefined &&
-      this.typing().promiseElement(ret!) === responseType;
+      (this.typing().promiseElement(ret!) === responseType ||
+        (retRec?.kind === "future" && retRec.gives === responseType));
     const throwingRoute =
       catches &&
       throws !== undefined &&
@@ -2375,14 +2380,40 @@ export class Calls<C extends Context> {
     let wrappedArg: Expr;
     if (throwingRoute) {
       let returnsVoid = false;
-      let isAsync = false;
       if (gr?.kind === "closure") {
         const cb = this.ctx.closureBody(givenType as ClosureType);
-        const inst = this.ctx.view().arenas.instanceOf(cb);
-        returnsVoid = inst.returns === "void";
-        isAsync = this.ctx.view().arenas.bodyOf(inst.body).async === true;
+        returnsVoid =
+          this.ctx.view().arenas.instanceOf(cb).returns === "void";
       }
-      const noValue = returnsVoid || (promiseResponse && !isAsync);
+      let hasReturn = true;
+      if (currentArg.kind === "arrow" && Array.isArray(currentArg.body)) {
+        hasReturn = false;
+        walkWhile({ of: "stmts", node: currentArg.body }, (n) => {
+          if (hasReturn) return false;
+          if (
+            n.of === "expr" &&
+            (n.node.kind === "arrow" ||
+              n.node.kind === "function" ||
+              n.node.kind === "class")
+          )
+            return false;
+          if (
+            n.of === "stmt" &&
+            (n.node.kind === "function" || n.node.kind === "class")
+          )
+            return false;
+          if (
+            n.of === "stmt" &&
+            n.node.kind === "return" &&
+            n.node.value !== undefined
+          ) {
+            hasReturn = true;
+            return false;
+          }
+          return true;
+        });
+      }
+      const noValue = returnsVoid || !hasReturn;
       wrappedArg = this.interop().wrapThrowingSyncRoute(
         currentArg,
         paramCount,

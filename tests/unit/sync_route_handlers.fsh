@@ -224,6 +224,10 @@ function mustHaveKey(req: Ref<Request>): void throws NotFound {
   if (!req.headers.has("x-key")) throw new NotFound("nokey");
 }
 
+async function loadAsync(req: Request): Promise<Response> {
+  return new Response("loaded:" + req.path);
+}
+
 class Validator {
   validate(req: Ref<Request>): void throws NotFound {
     if (!req.headers.has("x-valid")) throw new NotFound("method");
@@ -267,6 +271,10 @@ async function main(): Promise<void> {
     const u = new URL("not a valid url");
     return new Response(u.href);
   });
+  app.get("/boom-async", (req) => {
+    mustHaveKey(req);
+    return loadAsync(req);
+  });
   app.notFound(() => new Response("nope", { status: 404 }));
 
   const c1 = testClient(app);
@@ -282,6 +290,12 @@ async function main(): Promise<void> {
   console.log(b5.status, await b5.text());
   const b6 = await c1.get("/boom-ctor");
   console.log(b6.status, await b6.text());
+  const b7 = await c1.get("/boom-async");
+  console.log(b7.status, await b7.text());
+  let okHeaders = new Headers();
+  okHeaders.set("x-key", "1");
+  const b8 = await c1.get("/boom-async", { headers: okHeaders });
+  console.log(b8.status, await b8.text());
   const nf = await c1.get("/missing");
   console.log(nf.status, await nf.text());
 
@@ -327,6 +341,8 @@ async function main(): Promise<void> {
         "404 nf:rethrow",
         "404 nf:method",
         '500 {"error":"Internal Server Error"}',
+        "404 nf:nokey",
+        "200 loaded:/boom-async",
         "404 nope",
         "403 blocked-arrow",
         "403 blocked-fn",
