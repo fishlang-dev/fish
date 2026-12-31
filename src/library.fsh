@@ -2987,6 +2987,45 @@ export class Library<C extends Context> {
     return { type: "string", what };
   }
 
+  // `x.toLocaleString(locales?, options?)` formats a number through `Intl.NumberFormat`:
+  // no locale means English ("en-US"), and any other locale is refused as `Intl.NumberFormat`
+  // refuses it.
+  /** @throws {CompileError} */
+  toLocaleString(
+    this: Mut<this>,
+    e: Ref<Call>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+  ): { type: Type; what: string } {
+    const what = "'toLocaleString'";
+    if (callee.optional || this.receivers().linked(callee))
+      throw catalogued(
+        "E0801",
+        "expr.optionalChainCall",
+        [what],
+        callee.start,
+        callee.end,
+      );
+    if (e.typeArgs.length > 0)
+      throw catalogued("E0106", "expr.callNoTypeArg", [what], e.start, e.end);
+    if (e.args.length > 2)
+      throw catalogued("E0504", "expr.toLocaleStringArgs", [], e.start, e.end);
+    this.builtins().refuseSpread(e.args);
+    this.coercion().loaded(
+      callee.object,
+      this.ctx.held().types.get(callee.object)!,
+    );
+    let args: Expr[] = [this.numberAs(callee.object, "f64")];
+    for (const a of e.args) args.push(cloneExpr(a));
+    const by = this.interop().stdHelper(
+      "toLocaleString",
+      "number to locale string",
+      args,
+      e,
+    );
+    const made = this.ctx.tables().rewrites.replace(e, by);
+    return this.receivers().callMade(made);
+  }
+
   // `x.toString(radix?)`: String(x), or its digits in the radix given, as JavaScript prints them.
   /** @throws {CompileError} */
   numberText(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {

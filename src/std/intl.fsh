@@ -313,3 +313,13 @@ namespace Intl {
     }
   }
 }
+
+// Number.prototype.toLocaleString(locales?, options?) through Intl.NumberFormat: no locale
+// means English ("en-US"), and any other locale is refused as Intl.NumberFormat refuses it.
+function __numberToLocaleString(
+  n: f64,
+  locales?: string | string[],
+  options?: Intl.NumberFormatOptions,
+): string {
+  return new Intl.NumberFormat(locales, options).format(n);
+}

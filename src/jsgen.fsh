@@ -467,7 +467,7 @@ const METHODS = new Map<string, Set<string>>([
       "at charAt charCodeAt codePointAt concat endsWith includes indexOf isWellFormed lastIndexOf localeCompare match matchAll normalize padEnd padStart repeat replace replaceAll search slice split startsWith substring toLowerCase toString toUpperCase toWellFormed trim trimEnd trimStart",
     ),
   ],
-  ["number", words("toExponential toFixed toPrecision toString")],
+  ["number", words("toExponential toFixed toLocaleString toPrecision toString")],
   ["bigint", words("toString")],
   ["symbol", words("toString valueOf")],
   [

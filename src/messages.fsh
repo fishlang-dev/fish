@@ -1882,6 +1882,8 @@ export const ENGLISH: Record<string, string> = {
     "'toPrecision' takes how many significant digits to print, or none to print as String(x) does",
   "expr.toExponentialArgs":
     "'toExponential' takes how many digits to print after the point, or none for as many as the number needs",
+  "expr.toLocaleStringArgs":
+    "'toLocaleString' takes an optional locale (English, 'en' or 'en-US', defaulting to 'en-US' when omitted) and an optional Intl.NumberFormatOptions object",
   "expr.digitsI64": "'{0}' takes its digits as an 'i64', not '{1}'",
   "expr.jsonStringifyIndent":
     "'JSON.stringify' indents by a number of spaces or a string, not '{0}'",
