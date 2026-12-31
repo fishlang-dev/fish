@@ -26,7 +26,8 @@ export type LinkProps = {
   children?: Html;
 };
 export type ImgProps = {
-  src: string;
+  src?: string;
+  cid?: string;
   alt?: string;
   width?: i64;
   height?: i64;
@@ -257,6 +258,13 @@ export function Button(props: LinkProps): Html {
 }
 
 export function Img(props: ImgProps): Html {
+  const src =
+    props.src ??
+    (props.cid !== null
+      ? props.cid.startsWith("cid:")
+        ? props.cid
+        : "cid:" + props.cid
+      : "");
   const alt = props.alt ?? "";
   const width =
     props.width !== null ? ' width="' + String(props.width) + '"' : "";
@@ -266,7 +274,7 @@ export function Img(props: ImgProps): Html {
     '<img alt="' +
       emailEscape(alt) +
       '" src="' +
-      emailEscape(props.src) +
+      emailEscape(src) +
       '"' +
       width +
       height +
