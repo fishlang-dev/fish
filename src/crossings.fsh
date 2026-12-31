@@ -460,6 +460,8 @@ function drop(
         const defaults = tables.jsonDefaults.get(u as ClassType);
         if (defaults !== undefined)
           for (const id of defaults.values()) reach(w, from, id);
+        const toJson = tables.toJsons.get(u as ClassType);
+        if (toJson !== undefined) reach(w, from, toJson.id);
       } else if (r.kind === "generator" || r.kind === "future") {
         const body = known.bodies.get(u);
         if (r.finalizes === true && body !== undefined) reach(w, from, body);
@@ -536,6 +538,7 @@ function flowsOf(tables: Ref<Tables>, known: Mut<Known>): Flows {
         for (const run of [
           tables.disposers.get(t as ClassType),
           tables.equalities.get(t as ClassType),
+          tables.toJsons.get(t as ClassType)?.id,
         ])
           if (run !== undefined)
             flows.links.push({

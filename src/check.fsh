@@ -15,6 +15,7 @@ import {
   shownName,
   staticBlockConst,
   staticBlocks,
+  wholeOf,
 } from "./classes.fsh";
 import { crossingOf, rustClassOf, rustInstanceSymbol } from "./rust.fsh";
 import {
@@ -6101,7 +6102,7 @@ class Checker
     holds.push(...declared);
     holds.push(...this.tables.typing.notesHeld(declared));
     this.tables.typing.closeUnknown(holds);
-    this.unknownJson();
+    this.unknownJson(compiledIds);
     this.checkUnknownRecordPredicates();
     this.dynWrites();
     this.dynTested();
@@ -6471,26 +6472,41 @@ class Checker
   // A value given to `JSON.stringify` holding an `unknown` needs each type stored in one to have a
   // JSON form, which is known only now.
   /** @throws {CompileError} */
-  private unknownJson(this: Mut<this>) {
+  private unknownJson(this: Mut<this>, compiledIds: Mut<InstanceId[]>) {
     if (this.tables.unknownJson.length === 0) return;
     const at = {
       start: this.tables.unknownJson[0]!.start,
       end: this.tables.unknownJson[0]!.end,
     };
-    // Whether a class or a data enum derives Json is asked outside the walk, which can't lend the
-    // checker: the walk stops at the first not yet known, which is asked and the walk run again.
+    // Whether a class or a data enum derives Json (or defines `toJSON()`) is asked outside the
+    // walk, which can't lend the checker: the walk stops at the first not yet known, which is
+    // asked and the walk run again.
     const unknown = this.tables.typing.unknownType();
     let known = new TypeMap<ClassType | VariantType, boolean>();
+    let toJsons = new TypeMap<ClassType, Type>();
+    let checked = new TypeSet<ClassType | VariantType>();
     let part: Type | undefined = undefined;
     for (;;) {
-      part = this.tables.typing.unjson(unknown, (c) => known.get(c) === true);
+      part = this.tables.typing.unjson(
+        unknown,
+        (c) => known.get(c) === true,
+        toJsons,
+      );
       const kind = this.kindOf(part);
       if (
         part === undefined ||
         (kind !== "class" && kind !== "variant") ||
-        known.has(part as ClassType)
+        checked.has(part as ClassType)
       )
         break;
+      checked.add(part as ClassType);
+      if (kind === "class") {
+        const ret = this.classToJson(part as ClassType, compiledIds);
+        if (ret !== undefined) {
+          toJsons.set(part as ClassType, ret);
+          continue;
+        }
+      }
       known.set(part as ClassType, this.derivesJson(part as ClassType));
     }
     if (part !== undefined)
@@ -6501,6 +6517,65 @@ class Checker
         at.start,
         at.end,
       );
+  }
+
+  /** @throws {CompileError} */
+  private classToJson(
+    this: Mut<this>,
+    c: ClassType,
+    compiledIds: Mut<InstanceId[]>,
+  ): Type | undefined {
+    const lowered = this.tables.typing.lower(c) as ClassType;
+    const cached = this.tables.toJsons.get(lowered);
+    if (cached !== undefined) return cached.returns;
+    const r = this.tables.typing.rec(lowered);
+    if (r.raw === true || r.date === true) return undefined;
+    const classId = this.registry().classOf(lowered).classId;
+    const found = inherited(
+      this.tables.arenas,
+      this.tables.arenas.classOf(classId),
+      "methods",
+      "toJSON",
+    )?.bodyId;
+    if (found === undefined) return undefined;
+    const runs = wholeOf(this.tables, classId, found);
+    const method = this.tables.arenas.bodyOf(runs);
+    if (
+      (method.access !== undefined && method.access !== "public") ||
+      method.self === undefined ||
+      method.self.constructor ||
+      method.self.mutable ||
+      method.self.owned === true ||
+      method.async === true ||
+      method.generator === true ||
+      method.abstract === true ||
+      method.template === true ||
+      method.comptime !== undefined ||
+      method.throws !== undefined ||
+      method.overloads !== undefined ||
+      (method.typeParams !== undefined && method.typeParams.length > 0)
+    )
+      return undefined;
+    for (const p of method.params) {
+      if (
+        p.comptime === true ||
+        (!p.optional && !this.tables.defaulted.has(p) && p.rest !== true)
+      )
+        return undefined;
+    }
+    const id = this.definition(runs);
+    if (!this.tables.arenas.instanceOf(id).concrete) return undefined;
+    if (!compiledIds.includes(id)) {
+      this.checkBody(id);
+      this.lowerTables(id);
+      compiledIds.push(id);
+    }
+    if (this.tables.arenas.instanceOf(id).throws !== undefined)
+      return undefined;
+    const returns =
+      this.views.get(id) ?? this.tables.arenas.instanceOf(id).returns;
+    this.tables.toJsons.set(lowered, { id, returns });
+    return returns;
   }
 
   // A type predicate narrowing `unknown` to `Record<string, unknown>` (`Map<string, unknown>`)

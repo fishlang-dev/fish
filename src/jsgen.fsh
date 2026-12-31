@@ -3714,6 +3714,18 @@ class JsEmitter {
         if (s.kept && held === "") return `"any"`;
         if (!this.readsJson && !this.writesJson) return `["cls", []${held}]`;
         if (r.raw === true) return `["cls", []${held}, true]`;
+        const toJson = this.checked.tables.toJsons.get(c);
+        let via = "";
+        if (toJson !== undefined && this.writesJson) {
+          const toJsonId = toJson.id;
+          const toJsonReturns = toJson.returns;
+          const mname = this.methodNames.get(toJsonId) ?? "toJSON";
+          via = `, [${JSON.stringify(mname)}, ${this.shape(toJsonReturns, toJsonReturns)}]`;
+        }
+        if (via !== "" && !this.readsJson) {
+          const ctor = held !== "" ? held : ", void 0";
+          return `["cls", []${ctor}, false${via}]`;
+        }
         const as =
           spelled !== undefined && spelled.kind === "class"
             ? (s.written as Exclude<Type, string> as ClassType)
@@ -3739,6 +3751,10 @@ class JsEmitter {
           parts.push(
             `[${JSON.stringify(f.name)}, ${this.shape(f.type, f.type)}, ${flags}, ${JSON.stringify(f.prop!)}${fallback}]`,
           );
+        }
+        if (via !== "") {
+          const ctor = held !== "" ? held : ", void 0";
+          return `["cls", [${parts.join(", ")}]${ctor}, false${via}]`;
         }
         return `["cls", [${parts.join(", ")}]${held}]`;
       }
