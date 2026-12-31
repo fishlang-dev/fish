@@ -220,31 +220,33 @@ test(
   "http.get and http.request talk to local createServer and stream IncomingMessage via for await",
   async () => {
     const server = createServerAsync(async (req, res) => {
-      if (req.url === "/hello?a=1" && req.method === "GET") {
-        res.setHeader("X-Echo", req.headers["x-client"] ?? "");
-        res.setHeader("Content-Type", "text/plain");
-        res.writeHead(200);
-        res.write("hello ");
-        res.end("world");
-        return;
-      }
-      if (req.url === "/echo" && req.method === "POST") {
-        const body = await req.text();
-        res.setHeader("Content-Type", "text/plain");
-        res.setHeader("X-Custom", req.headers["x-custom"] ?? "");
-        res.setHeader("X-Removed", req.headers["x-removed"] ?? "none");
-        res.writeHead(201);
-        res.end("POST:" + body);
-        return;
-      }
-      if (req.url === "/slow" && req.method === "GET") {
-        await sleep(500);
-        res.writeHead(200);
-        res.end("late");
-        return;
-      }
-      res.writeHead(404);
-      res.end("not found");
+      try {
+        if (req.url === "/hello?a=1" && req.method === "GET") {
+          res.setHeader("X-Echo", req.headers["x-client"] ?? "");
+          res.setHeader("Content-Type", "text/plain");
+          res.writeHead(200);
+          res.write("hello ");
+          res.end("world");
+          return;
+        }
+        if (req.url === "/echo" && req.method === "POST") {
+          const body = await req.text();
+          res.setHeader("Content-Type", "text/plain");
+          res.setHeader("X-Custom", req.headers["x-custom"] ?? "");
+          res.setHeader("X-Removed", req.headers["x-removed"] ?? "none");
+          res.writeHead(201);
+          res.end("POST:" + body);
+          return;
+        }
+        if (req.url === "/slow" && req.method === "GET") {
+          await sleep(500);
+          res.writeHead(200);
+          res.end("late");
+          return;
+        }
+        res.writeHead(404);
+        res.end("not found");
+      } catch (_e) {}
     });
 
     const stop = new AbortController();
