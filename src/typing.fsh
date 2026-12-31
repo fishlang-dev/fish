@@ -2751,6 +2751,8 @@ export class Typing {
   optionalMark(written: Type, name: string): Field["optional"] {
     const r = this.recOf(written);
     if (r?.kind === "ref") return this.optionalMark(r.to, name);
+    if (r?.kind === "recursive") return this.optionalMark(r.of, name);
+    if (r?.kind === "brand") return this.optionalMark(r.base, name);
     if (r?.kind === "param" && r.concrete !== undefined)
       return this.optionalMark(r.concrete, name);
     if (r?.kind === "class")
@@ -2759,6 +2761,13 @@ export class Typing {
     return r?.kind === "object"
       ? r.fields.find((f) => f.name === name)?.optional
       : undefined;
+  }
+
+  // Whether `written` declares field `name` as optional (`name?: T`, as opposed to a required
+  // field whose type happens to include `undefined`).
+  isOptionalField(written: Type, name: string): boolean {
+    const mark = this.optionalMark(written, name);
+    return mark !== undefined && mark !== "undefined";
   }
 
   // Whether `t` embeds `base`, directly or through another base.
