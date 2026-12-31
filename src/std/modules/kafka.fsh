@@ -1,3 +1,15 @@
+import {
+  hmac,
+  pbkdf2,
+  randomBytes,
+  sha256,
+  sha512,
+  timingSafeEqual,
+} from "std:crypto";
+import { gunzip, gzip, ZlibError, zstdDecompress } from "std:zlib";
+
+declare function fsh_rt_zstd_ready(): i64;
+
 // An error code a broker answered with, as kafkajs's KafkaJSProtocolError gives it: the protocol's
 // number, its name, and whether trying again may succeed. A response this client can't read is one
 // too, with code -1.
@@ -33,6 +45,9 @@ function errorName(code: i64): string {
   if (code === 27) return "REBALANCE_IN_PROGRESS";
   if (code === 29) return "TOPIC_AUTHORIZATION_FAILED";
   if (code === 30) return "GROUP_AUTHORIZATION_FAILED";
+  if (code === 33) return "UNSUPPORTED_SASL_MECHANISM";
+  if (code === 34) return "ILLEGAL_SASL_STATE";
+  if (code === 58) return "SASL_AUTHENTICATION_FAILED";
   if (code === 87) return "INVALID_RECORD";
   return code < 0 ? "UNKNOWN" : "ERROR_" + String(code);
 }
@@ -49,11 +64,41 @@ function failed(code: i64, what: string): KafkaError {
   );
 }
 
+// SASL authentication configuration for Kafka broker connections.
+export type SaslPlainConfig = {
+  mechanism: "plain";
+  username: string;
+  password: string;
+  allowInsecurePlain?: boolean;
+};
+export type SaslScramConfig = {
+  mechanism: "scram-sha-256" | "scram-sha-512";
+  username: string;
+  password: string;
+};
+export type SaslOauthBearerConfig = {
+  mechanism: "oauthbearer";
+  tokenProvider: () => Promise<string>;
+  extensions?: Record<string, string>;
+};
+export type SaslConfig =
+  SaslPlainConfig | SaslScramConfig | SaslOauthBearerConfig;
+
+export type CompressionType = "none" | "gzip";
+
+export type ProducerConfig = {
+  compression?: CompressionType;
+};
+
 // brokers are "host:port" to start from; the rest are found through them. ssl speaks TLS to each.
+// sasl authenticates every new broker connection; PLAIN requires ssl unless allowInsecurePlain is
+// true. maxDecompressedBytes caps decompressed record batches (default 16 MiB).
 export type KafkaConfig = {
   clientId?: string;
   brokers: string[];
   ssl?: boolean;
+  sasl?: SaslConfig;
+  maxDecompressedBytes?: i64;
 };
 // A message to produce: key and value as text or bytes, headers as text, and its partition when
 // it isn't chosen from the key.
@@ -70,12 +115,14 @@ export type ProducerRecord = {
   messages: Message[];
   acks?: i64;
   timeout?: i64;
+  compression?: CompressionType;
 };
 export type TopicMessages = { topic: string; messages: Message[] };
 export type ProducerBatch = {
   topicMessages: TopicMessages[];
   acks?: i64;
   timeout?: i64;
+  compression?: CompressionType;
 };
 // Where a partition's share of a send went: its first offset, -1 with acks 0.
 export type RecordMetadata = {
@@ -90,6 +137,7 @@ export type ConsumerConfig = {
   heartbeatInterval?: i64;
   maxWaitTimeInMs?: i64;
   maxBytesPerPartition?: i64;
+  maxDecompressedBytes?: i64;
 };
 export type ConsumerSubscribeTopics = {
   topics: string[];
@@ -118,6 +166,11 @@ const FIND_COORDINATOR = 10;
 const JOIN_GROUP = 11;
 const HEARTBEAT = 12;
 const SYNC_GROUP = 14;
+const SASL_HANDSHAKE = 17;
+const SASL_AUTHENTICATE = 36;
+
+const DEFAULT_MAX_DECOMPRESSED_BYTES: i64 = 16777216;
+const MAX_SCRAM_ITERATIONS: i64 = 10000000;
 
 function put16(out: Mut<u8[]>, n: i64) {
   out.push(((n >> 8) & 255) as u8);
@@ -326,6 +379,79 @@ function address(text: string): Address throws TypeError {
   return { node: -1, host: host, port: port };
 }
 
+type SaslState = {
+  mechanism: "plain" | "scram-sha-256" | "scram-sha-512" | "oauthbearer";
+  username: string;
+  password: string;
+  allowInsecurePlain: boolean;
+  tokenProvider: (() => Promise<string>) | null;
+  extensions: [string, string][];
+};
+
+function saslMechanismWire(
+  mechanism: "plain" | "scram-sha-256" | "scram-sha-512" | "oauthbearer",
+): string {
+  if (mechanism === "plain") return "PLAIN";
+  if (mechanism === "scram-sha-256") return "SCRAM-SHA-256";
+  if (mechanism === "scram-sha-512") return "SCRAM-SHA-512";
+  return "OAUTHBEARER";
+}
+
+function escapeScramName(name: string): string {
+  return name.replaceAll("=", "=3D").replaceAll(",", "=2C");
+}
+
+function normalizeSasl(
+  sasl: SaslConfig,
+  ssl: boolean,
+): shared<SaslState> throws TypeError {
+  if (sasl.mechanism === "plain") {
+    const allowInsecure = sasl.allowInsecurePlain === true;
+    if (!ssl && !allowInsecure)
+      throw new TypeError(
+        "Kafka SASL PLAIN requires TLS (ssl: true); set allowInsecurePlain: true to send plaintext credentials without TLS",
+      );
+    return shared<SaslState>({
+      mechanism: "plain",
+      username: sasl.username,
+      password: sasl.password,
+      allowInsecurePlain: allowInsecure,
+      tokenProvider: null,
+      extensions: [],
+    });
+  }
+  if (sasl.mechanism === "oauthbearer") {
+    let exts: [string, string][] = [];
+    if (sasl.extensions !== undefined) {
+      for (const [k, v] of Object.entries(sasl.extensions)) {
+        if (k.includes("\x01") || k.includes("\x00") || k.includes("="))
+          throw new TypeError("invalid OAUTHBEARER extension key: '" + k + "'");
+        if (v.includes("\x01") || v.includes("\x00"))
+          throw new TypeError(
+            "invalid OAUTHBEARER extension value for '" + k + "'",
+          );
+        exts.push([k, v]);
+      }
+    }
+    return shared<SaslState>({
+      mechanism: "oauthbearer",
+      username: "",
+      password: "",
+      allowInsecurePlain: false,
+      tokenProvider: sasl.tokenProvider,
+      extensions: exts,
+    });
+  }
+  return shared<SaslState>({
+    mechanism: sasl.mechanism,
+    username: sasl.username,
+    password: sasl.password,
+    allowInsecurePlain: false,
+    tokenProvider: null,
+    extensions: [],
+  });
+}
+
 // One connection to a broker, answering one request at a time.
 class Conn {
   node: i64;
@@ -346,6 +472,219 @@ class Conn {
     if (ssl)
       await __tlsClient(stream, to.host, "", new AbortController().signal);
     return new Conn(to.node, stream);
+  }
+
+  // Sends one SaslAuthenticate v0 request and returns the broker's auth bytes.
+  private async saslStep(
+    this: Mut<this>,
+    clientId: string,
+    payload: Ref<u8[]>,
+  ): Promise<u8[]> throws KafkaError | IoError | AbortError {
+    let body: u8[] = [];
+    putBytes(body, payload);
+    let r = await this.request(SASL_AUTHENTICATE, 0, clientId, body, true);
+    const error = r.i16();
+    const message = r.string();
+    const authBytes = r.bytesOrNull();
+    if (error !== 0) {
+      if (message.length > 0)
+        throw new KafkaError(
+          "SASL authentication failed: " +
+            message +
+            " (" +
+            errorName(error) +
+            ")",
+          error,
+        );
+      throw failed(error, "SASL authentication");
+    }
+    return authBytes === null ? [] : authBytes;
+  }
+
+  // Runs SaslHandshake v1 followed by the configured SASL mechanism over SaslAuthenticate v0.
+  async authenticate(
+    this: Mut<this>,
+    clientId: string,
+    ssl: boolean,
+    sasl: Ref<shared<SaslState>>,
+  ): Promise<void> throws KafkaError | IoError | AbortError {
+    if (sasl.mechanism === "plain" && !ssl && !sasl.allowInsecurePlain)
+      throw new KafkaError(
+        "Kafka SASL PLAIN requires TLS (ssl: true) unless allowInsecurePlain is true",
+        58,
+      );
+    const wireMech = saslMechanismWire(sasl.mechanism);
+    let handshake: u8[] = [];
+    putString(handshake, wireMech);
+    let hr = await this.request(SASL_HANDSHAKE, 1, clientId, handshake, true);
+    const herr = hr.i16();
+    const nm = hr.i32();
+    let offered: string[] = [];
+    for (let i: i64 = 0; i < nm; i++) offered.push(hr.string());
+    if (herr !== 0) throw failed(herr, "SASL handshake for " + wireMech);
+    if (offered.length > 0 && !offered.includes(wireMech))
+      throw new KafkaError(
+        "the Kafka broker does not support SASL mechanism " +
+          wireMech +
+          " (offered: " +
+          offered.join(", ") +
+          ")",
+        33,
+      );
+
+    if (sasl.mechanism === "plain") {
+      let auth: u8[] = [0 as u8];
+      for (const b of new TextEncoder().encode(sasl.username)) auth.push(b);
+      auth.push(0 as u8);
+      for (const b of new TextEncoder().encode(sasl.password)) auth.push(b);
+      await this.saslStep(clientId, auth);
+      return;
+    }
+
+    if (sasl.mechanism === "oauthbearer") {
+      const provider: Ref<(() => Promise<string>) | null> = sasl.tokenProvider;
+      if (provider === null)
+        throw new KafkaError(
+          "OAUTHBEARER requires a tokenProvider callback",
+          58,
+        );
+      const token = await provider();
+      if (
+        token.length === 0 ||
+        token.includes("\x01") ||
+        token.includes("\x00")
+      )
+        throw new KafkaError(
+          "OAUTHBEARER tokenProvider returned an invalid token",
+          58,
+        );
+      let msg = "n,,\x01auth=Bearer " + token + "\x01";
+      for (const [k, v] of sasl.extensions) msg = msg + k + "=" + v + "\x01";
+      msg = msg + "\x01";
+      const msgBytes = new TextEncoder().encode(msg);
+      const reply = await this.saslStep(clientId, msgBytes);
+      if (reply.length > 0)
+        throw new KafkaError(
+          "OAUTHBEARER authentication rejected: " +
+            new TextDecoder().decode(reply),
+          58,
+        );
+      return;
+    }
+
+    // SCRAM-SHA-256 or SCRAM-SHA-512 (RFC 5802 / RFC 7677).
+    const is512 = sasl.mechanism === "scram-sha-512";
+    const digestLen: i64 = is512 ? 64 : 32;
+    const nonce = randomBytes(24).toBase64();
+    const clientFirstBare =
+      "n=" + escapeScramName(sasl.username) + ",r=" + nonce;
+    const clientFirst = "n,," + clientFirstBare;
+    const clientFirstBytes = new TextEncoder().encode(clientFirst);
+    const serverFirstBytes = await this.saslStep(clientId, clientFirstBytes);
+    const serverFirst = new TextDecoder().decode(serverFirstBytes);
+
+    let serverNonce = "";
+    let saltText = "";
+    let roundsText = "";
+    let hasMandatoryExt = false;
+    for (const part of serverFirst.split(",")) {
+      if (part.startsWith("r=")) serverNonce = part.slice(2);
+      else if (part.startsWith("s=")) saltText = part.slice(2);
+      else if (part.startsWith("i=")) roundsText = part.slice(2);
+      else if (part.startsWith("m=")) hasMandatoryExt = true;
+    }
+    if (hasMandatoryExt)
+      throw new KafkaError(
+        "the Kafka broker sent an unsupported SCRAM mandatory extension",
+        58,
+      );
+    let roundsValid = roundsText.length > 0;
+    for (let i: usize = 0; roundsValid && i < roundsText.length; i++) {
+      const c = roundsText.charCodeAt(i) as i64;
+      if (c < 48 || c > 57) roundsValid = false;
+    }
+    const rounds = roundsValid ? (parseInt(roundsText) ?? 0) : 0;
+    let saltBytes: u8[] = [];
+    if (saltText.length > 0) {
+      try {
+        saltBytes = u8.fromBase64(saltText);
+      } catch (e) {
+        saltBytes = [];
+      }
+    }
+    if (
+      !serverNonce.startsWith(nonce) ||
+      serverNonce.length <= nonce.length ||
+      saltBytes.length === 0 ||
+      rounds <= 0
+    )
+      throw new KafkaError(
+        "the Kafka broker sent a malformed SCRAM challenge",
+        58,
+      );
+    if (rounds > MAX_SCRAM_ITERATIONS)
+      throw new KafkaError(
+        "the Kafka broker requested " +
+          String(rounds) +
+          " SCRAM iterations, more than the " +
+          String(MAX_SCRAM_ITERATIONS) +
+          " allowed",
+        58,
+      );
+
+    const alg: "sha256" | "sha512" = is512 ? "sha512" : "sha256";
+    const salted = await pbkdf2(
+      sasl.password,
+      saltBytes,
+      rounds,
+      digestLen,
+      alg,
+    );
+    const clientKey = hmac(alg, salted.clone(), "Client Key");
+    const storedKey = is512
+      ? sha512(clientKey.clone())
+      : sha256(clientKey.clone());
+    const clientFinalWithoutProof = "c=biws,r=" + serverNonce;
+    const authMessage =
+      clientFirstBare + "," + serverFirst + "," + clientFinalWithoutProof;
+    const clientSignature = hmac(alg, storedKey, authMessage);
+    let proof: u8[] = [];
+    for (let i: usize = 0; i < (digestLen as usize); i++)
+      proof.push(clientKey[i] ^ clientSignature[i]);
+    const clientFinal = clientFinalWithoutProof + ",p=" + proof.toBase64();
+
+    const clientFinalBytes = new TextEncoder().encode(clientFinal);
+    const serverFinalBytes = await this.saslStep(clientId, clientFinalBytes);
+    const serverFinal = new TextDecoder().decode(serverFinalBytes);
+    let serverVerifierB64 = "";
+    let serverErr = "";
+    for (const part of serverFinal.split(",")) {
+      if (part.startsWith("v=")) serverVerifierB64 = part.slice(2);
+      else if (part.startsWith("e=")) serverErr = part.slice(2);
+    }
+    if (serverErr.length > 0)
+      throw new KafkaError("SCRAM authentication error: " + serverErr, 58);
+    if (serverVerifierB64.length === 0)
+      throw new KafkaError(
+        "the Kafka broker sent no SCRAM server signature",
+        58,
+      );
+    let serverVerifier: u8[];
+    try {
+      serverVerifier = u8.fromBase64(serverVerifierB64);
+    } catch (e) {
+      serverVerifier = [];
+    }
+    const serverKey = hmac(alg, salted, "Server Key");
+    const expectedSignature = hmac(alg, serverKey, authMessage);
+    if (
+      serverVerifier.length !== expectedSignature.length ||
+      !timingSafeEqual(serverVerifier, expectedSignature)
+    )
+      throw new KafkaError(
+        "the Kafka broker's SCRAM server signature did not match",
+        58,
+      );
   }
 
   // Sends a request and gives its response after the correlation id, or nothing when the broker
@@ -401,7 +740,13 @@ class Conn {
 // What metadata says of a topic: its error, and each partition's leader by partition number.
 type Topic = { name: string; error: i64; leaders: i64[] };
 type Meta = { brokers: Address[]; topics: Topic[] };
-type Settings = { clientId: string; brokers: Address[]; ssl: boolean };
+type Settings = {
+  clientId: string;
+  brokers: Address[];
+  ssl: boolean;
+  sasl: shared<SaslState> | null;
+  maxDecompressedBytes: i64;
+};
 type Shared = {
   meta: Lock<Meta>;
   idle: Lock<Conn[]>;
@@ -451,7 +796,15 @@ class Cluster {
       let last = new IoError("no Kafka broker was given");
       for (const b of this.settings.brokers) {
         try {
-          return await Conn.open(b, this.settings.ssl);
+          let conn = await Conn.open(b, this.settings.ssl);
+          const sasl: Ref<shared<SaslState> | null> = this.settings.sasl;
+          if (sasl !== null)
+            await conn.authenticate(
+              this.settings.clientId,
+              this.settings.ssl,
+              sasl,
+            );
+          return conn;
         } catch (e) {
           if (e instanceof IoError) last = e;
           else throw e;
@@ -467,7 +820,11 @@ class Cluster {
     });
     if (to === null)
       throw new KafkaError("metadata names no broker " + String(node));
-    return await Conn.open(to, this.settings.ssl);
+    let conn = await Conn.open(to, this.settings.ssl);
+    const sasl: Ref<shared<SaslState> | null> = this.settings.sasl;
+    if (sasl !== null)
+      await conn.authenticate(this.settings.clientId, this.settings.ssl, sasl);
+    return conn;
   }
 
   // A request to a broker, its connection kept for the next one once it has answered.
@@ -642,15 +999,30 @@ export class Kafka {
     for (const b of config.brokers) brokers.push(address(b));
     if (brokers.length === 0)
       throw new TypeError("a Kafka client needs at least one broker");
+    const ssl = config.ssl === true;
+    const maxDecompressedBytes =
+      config.maxDecompressedBytes ?? DEFAULT_MAX_DECOMPRESSED_BYTES;
+    if (maxDecompressedBytes <= 0)
+      throw new TypeError(
+        "maxDecompressedBytes must be positive, not " +
+          String(maxDecompressedBytes),
+      );
+    const sasl: shared<SaslState> | null =
+      config.sasl !== undefined ? normalizeSasl(config.sasl, ssl) : null;
     this.settings = {
       clientId: config.clientId ?? "fish",
       brokers: brokers,
-      ssl: config.ssl === true,
+      ssl: ssl,
+      sasl: sasl,
+      maxDecompressedBytes: maxDecompressedBytes,
     };
   }
 
-  producer(this: Ref<this>): Producer {
-    return new Producer(new Cluster(this.settings.clone()));
+  producer(this: Ref<this>, config: ProducerConfig = {}): Producer {
+    return new Producer(
+      new Cluster(this.settings.clone()),
+      config.compression ?? "none",
+    );
   }
 
   consumer(this: Ref<this>, config: ConsumerConfig): Consumer {
@@ -672,9 +1044,29 @@ type Entry = {
 };
 
 // A v2 record batch around records already written, offsets from 0.
-function recordBatch(e: Ref<Entry>): u8[] {
+async function recordBatch(
+  e: Ref<Entry>,
+  compression: CompressionType,
+): Promise<u8[]> throws KafkaError {
+  let attrs: i64 = 0;
+  let payload: u8[];
+  if (compression === "gzip") {
+    attrs = 1;
+    try {
+      payload = await gzip(e.records.clone());
+    } catch (err) {
+      if (err instanceof ZlibError)
+        throw new KafkaError(
+          "gzip compressing a record batch failed: " + err.message,
+          2,
+        );
+      throw new KafkaError("gzip compressing a record batch failed", 2);
+    }
+  } else {
+    payload = e.records.clone();
+  }
   let tail: u8[] = [];
-  put16(tail, 0);
+  put16(tail, attrs);
   put32(tail, e.count - 1);
   put64(tail, e.first);
   put64(tail, e.last);
@@ -682,7 +1074,7 @@ function recordBatch(e: Ref<Entry>): u8[] {
   put16(tail, -1);
   put32(tail, -1);
   put32(tail, e.count);
-  for (const b of e.records) tail.push(b);
+  for (const b of payload) tail.push(b);
   let out: u8[] = [];
   put64(out, 0);
   put32(out, (tail.length as i64) + 9);
@@ -718,9 +1110,11 @@ function record(m: Ref<Message>, delta: i64, at: i64, first: i64): u8[] {
 // one request per leader. Clones share connections.
 export class Producer {
   private cluster: Cluster;
+  private compression: CompressionType;
 
-  constructor(cluster: Cluster) {
+  constructor(cluster: Cluster, compression: CompressionType = "none") {
     this.cluster = cluster;
+    this.compression = compression;
   }
 
   // Reaches a broker now, so a wrong address fails here rather than at the first send.
@@ -739,6 +1133,7 @@ export class Producer {
       topicMessages: [{ topic: record.topic, messages: record.messages }],
       acks: record.acks,
       timeout: record.timeout,
+      compression: record.compression,
     });
   }
 
@@ -826,7 +1221,13 @@ export class Producer {
             if (!e.done && !names.includes(e.topic)) names.push(e.topic);
           await this.cluster.refresh(names);
         }
-        await this.produce(entries, acks, batch.timeout ?? 30000, attempt === 5);
+        await this.produce(
+          entries,
+          acks,
+          batch.timeout ?? 30000,
+          batch.compression ?? this.compression,
+          attempt === 5,
+        );
       }
       let out: RecordMetadata[] = [];
       for (const e of entries) {
@@ -857,6 +1258,7 @@ export class Producer {
     entries: Mut<Entry[]>,
     acks: i64,
     timeout: i64,
+    compression: CompressionType,
     last: boolean,
   ): Promise<void> throws KafkaError | IoError | AbortError {
     let leaders: i64[] = [];
@@ -903,7 +1305,8 @@ export class Producer {
         for (const i of picked) {
           if (entries[i].topic !== t) continue;
           put32(body, entries[i].partition);
-          putBytes(body, recordBatch(entries[i]));
+          const batchBytes = await recordBatch(entries[i], compression);
+          putBytes(body, batchBytes);
         }
       }
       let r = await this.cluster.call(leader, PRODUCE, 3, body, acks !== 0);
@@ -1476,11 +1879,15 @@ export class Consumer {
             }
             if (records !== null) {
               const before = out.length;
-              const next = readBatches(
+              const limit =
+                this.config.maxDecompressedBytes ??
+                cluster.settings.maxDecompressedBytes;
+              const next = await readBatches(
                 records,
                 topic,
                 partition,
                 positions[at as usize].offset,
+                limit,
                 out,
               );
               if (out.length === before && next > positions[at as usize].offset)
@@ -1498,15 +1905,404 @@ export class Consumer {
   }
 }
 
+function le32(data: Ref<u8[]>, pos: i64): i64 {
+  return (
+    (data[pos as usize] as i64) |
+    ((data[(pos + 1) as usize] as i64) << 8) |
+    ((data[(pos + 2) as usize] as i64) << 16) |
+    ((data[(pos + 3) as usize] as i64) << 24)
+  );
+}
+
+function le64(data: Ref<u8[]>, pos: i64): i64 {
+  let v: u64 = 0;
+  for (let i: i64 = 0; i < 8; i++)
+    v = v | ((data[(pos + i) as usize] as u64) << ((i * 8) as u64));
+  return v as i64;
+}
+
+function be32(data: Ref<u8[]>, pos: i64): i64 {
+  return (
+    ((data[pos as usize] as i64) << 24) |
+    ((data[(pos + 1) as usize] as i64) << 16) |
+    ((data[(pos + 2) as usize] as i64) << 8) |
+    (data[(pos + 3) as usize] as i64)
+  );
+}
+
+// Decodes one raw Snappy block into out, enforcing maxDecompressedBytes before and during copies.
+function decompressSnappyBlock(
+  data: Ref<u8[]>,
+  start: i64,
+  end: i64,
+  out: Mut<u8[]>,
+  limit: i64,
+): void throws KafkaError {
+  let pos = start;
+  let uncompressedLen: i64 = 0;
+  let shift: i64 = 0;
+  while (true) {
+    if (pos >= end || shift > 28)
+      throw new KafkaError("corrupt snappy record batch header", 2);
+    const b = data[pos as usize] as i64;
+    pos += 1;
+    uncompressedLen = uncompressedLen | ((b & 127) << shift);
+    if ((b & 128) === 0) break;
+    shift += 7;
+  }
+  if (uncompressedLen < 0 || (out.length as i64) + uncompressedLen > limit)
+    throw new KafkaError(
+      "snappy record batch exceeds maxDecompressedBytes limit of " +
+        String(limit) +
+        " bytes",
+      2,
+    );
+  let written: i64 = 0;
+  while (pos < end) {
+    const tag = data[pos as usize] as i64;
+    pos += 1;
+    const kind = tag & 3;
+    if (kind === 0) {
+      const lenCode = tag >> 2;
+      let litLen: i64;
+      if (lenCode < 60) {
+        litLen = lenCode + 1;
+      } else {
+        const extra = lenCode - 59;
+        if (pos + extra > end)
+          throw new KafkaError("corrupt snappy literal length", 2);
+        let v: i64 = 0;
+        for (let i: i64 = 0; i < extra; i++)
+          v = v | ((data[(pos + i) as usize] as i64) << (i * 8));
+        pos += extra;
+        litLen = v + 1;
+      }
+      if (
+        litLen <= 0 ||
+        pos + litLen > end ||
+        written + litLen > uncompressedLen ||
+        (out.length as i64) + litLen > limit
+      )
+        throw new KafkaError("corrupt snappy literal exceeds bounds", 2);
+      for (let i: i64 = 0; i < litLen; i++) out.push(data[(pos + i) as usize]);
+      pos += litLen;
+      written += litLen;
+    } else {
+      let copyLen: i64;
+      let offset: i64;
+      if (kind === 1) {
+        if (pos + 1 > end)
+          throw new KafkaError("corrupt snappy 1-byte copy", 2);
+        copyLen = ((tag >> 2) & 7) + 4;
+        offset = (((tag >> 5) & 7) << 8) | (data[pos as usize] as i64);
+        pos += 1;
+      } else if (kind === 2) {
+        if (pos + 2 > end)
+          throw new KafkaError("corrupt snappy 2-byte copy", 2);
+        copyLen = (tag >> 2) + 1;
+        offset =
+          (data[pos as usize] as i64) |
+          ((data[(pos + 1) as usize] as i64) << 8);
+        pos += 2;
+      } else {
+        if (pos + 4 > end)
+          throw new KafkaError("corrupt snappy 4-byte copy", 2);
+        copyLen = (tag >> 2) + 1;
+        offset = le32(data, pos);
+        pos += 4;
+      }
+      if (
+        offset <= 0 ||
+        offset > written ||
+        written + copyLen > uncompressedLen ||
+        (out.length as i64) + copyLen > limit
+      )
+        throw new KafkaError("corrupt snappy copy exceeds bounds", 2);
+      for (let i: i64 = 0; i < copyLen; i++) {
+        const b = out[((out.length as i64) - offset) as usize];
+        out.push(b);
+      }
+      written += copyLen;
+    }
+  }
+  if (written !== uncompressedLen)
+    throw new KafkaError("snappy record batch length mismatch", 2);
+}
+
+// Decodes Kafka's xerial snappy-java framing or a raw Snappy block, capped at limit bytes.
+function decompressSnappy(data: Ref<u8[]>, limit: i64): u8[] throws KafkaError {
+  let out: u8[] = [];
+  const len = data.length as i64;
+  const isXerial =
+    len >= 16 &&
+    data[0] === 0x82 &&
+    data[1] === 0x53 &&
+    data[2] === 0x4e &&
+    data[3] === 0x41 &&
+    data[4] === 0x50 &&
+    data[5] === 0x50 &&
+    data[6] === 0x59 &&
+    data[7] === 0x00;
+  if (isXerial) {
+    let pos: i64 = 16;
+    while (pos < len) {
+      if (pos + 4 > len)
+        throw new KafkaError("truncated xerial snappy chunk header", 2);
+      const chunkLen = be32(data, pos);
+      pos += 4;
+      if (chunkLen < 0 || pos + chunkLen > len)
+        throw new KafkaError("corrupt xerial snappy chunk length", 2);
+      decompressSnappyBlock(data, pos, pos + chunkLen, out, limit);
+      pos += chunkLen;
+    }
+    return out;
+  }
+  decompressSnappyBlock(data, 0, len, out, limit);
+  return out;
+}
+
+// Decodes an LZ4 Frame Format stream (with optional skippable frames), capped at limit bytes.
+function decompressLz4Frame(
+  data: Ref<u8[]>,
+  limit: i64,
+): u8[] throws KafkaError {
+  let out: u8[] = [];
+  const len = data.length as i64;
+  let pos: i64 = 0;
+  while (pos < len) {
+    if (pos + 4 > len) throw new KafkaError("truncated lz4 frame header", 2);
+    const magic = le32(data, pos);
+    pos += 4;
+    if (magic >= 0x184d2a50 && magic <= 0x184d2a5f) {
+      if (pos + 4 > len)
+        throw new KafkaError("truncated lz4 skippable frame", 2);
+      const skip = le32(data, pos);
+      pos += 4;
+      if (skip < 0 || pos + skip > len)
+        throw new KafkaError("corrupt lz4 skippable frame size", 2);
+      pos += skip;
+      continue;
+    }
+    if (magic !== 0x184d2204)
+      throw new KafkaError("invalid lz4 frame magic", 2);
+    if (pos + 2 > len)
+      throw new KafkaError("truncated lz4 frame descriptor", 2);
+    const flg = data[pos as usize] as i64;
+    pos += 2;
+    if (flg >> 6 !== 1 || (flg & 0x02) !== 0)
+      throw new KafkaError("unsupported lz4 frame flags", 2);
+    const bIndep = (flg & 0x20) !== 0;
+    const bChecksum = (flg & 0x10) !== 0;
+    const hasContentSize = (flg & 0x08) !== 0;
+    const cChecksum = (flg & 0x04) !== 0;
+    const hasDictId = (flg & 0x01) !== 0;
+    let expectedFrameSize: i64 = -1;
+    if (hasContentSize) {
+      if (pos + 8 > len) throw new KafkaError("truncated lz4 content size", 2);
+      expectedFrameSize = le64(data, pos);
+      pos += 8;
+      if (
+        expectedFrameSize < 0 ||
+        (out.length as i64) + expectedFrameSize > limit
+      )
+        throw new KafkaError(
+          "lz4 record batch exceeds maxDecompressedBytes limit of " +
+            String(limit) +
+            " bytes",
+          2,
+        );
+    }
+    if (hasDictId)
+      throw new KafkaError(
+        "lz4 record batch with preset dictionary is not supported",
+        2,
+      );
+    if (pos + 1 > len) throw new KafkaError("truncated lz4 header checksum", 2);
+    pos += 1;
+    const frameStartOut = out.length as i64;
+    while (true) {
+      if (pos + 4 > len) throw new KafkaError("truncated lz4 block size", 2);
+      const rawSize = le32(data, pos);
+      pos += 4;
+      if (rawSize === 0) break;
+      const uncompressed = (rawSize & 0x80000000) !== 0;
+      const blockSize = rawSize & 0x7fffffff;
+      if (blockSize < 0 || pos + blockSize > len)
+        throw new KafkaError("corrupt lz4 block size", 2);
+      const blockEnd = pos + blockSize;
+      if (uncompressed) {
+        if ((out.length as i64) + blockSize > limit)
+          throw new KafkaError(
+            "lz4 record batch exceeds maxDecompressedBytes limit of " +
+              String(limit) +
+              " bytes",
+            2,
+          );
+        for (let i: i64 = 0; i < blockSize; i++)
+          out.push(data[(pos + i) as usize]);
+        pos = blockEnd;
+      } else {
+        const blockStartOut = out.length as i64;
+        let bpos = pos;
+        while (bpos < blockEnd) {
+          const token = data[bpos as usize] as i64;
+          bpos += 1;
+          let litLen = token >> 4;
+          if (litLen === 15) {
+            while (true) {
+              if (bpos >= blockEnd)
+                throw new KafkaError("corrupt lz4 literal length", 2);
+              const extra = data[bpos as usize] as i64;
+              bpos += 1;
+              litLen += extra;
+              if ((out.length as i64) + litLen > limit)
+                throw new KafkaError(
+                  "lz4 record batch exceeds maxDecompressedBytes limit of " +
+                    String(limit) +
+                    " bytes",
+                  2,
+                );
+              if (extra !== 255) break;
+            }
+          }
+          if (bpos + litLen > blockEnd)
+            throw new KafkaError("corrupt lz4 literal length", 2);
+          if ((out.length as i64) + litLen > limit)
+            throw new KafkaError(
+              "lz4 record batch exceeds maxDecompressedBytes limit of " +
+                String(limit) +
+                " bytes",
+              2,
+            );
+          for (let i: i64 = 0; i < litLen; i++)
+            out.push(data[(bpos + i) as usize]);
+          bpos += litLen;
+          if (bpos === blockEnd) break;
+          if (bpos + 2 > blockEnd)
+            throw new KafkaError("corrupt lz4 match offset", 2);
+          const offset =
+            (data[bpos as usize] as i64) |
+            ((data[(bpos + 1) as usize] as i64) << 8);
+          bpos += 2;
+          const avail = bIndep
+            ? (out.length as i64) - blockStartOut
+            : (out.length as i64) - frameStartOut;
+          if (offset <= 0 || offset > avail)
+            throw new KafkaError("corrupt lz4 match offset", 2);
+          let matchLen = (token & 15) + 4;
+          if ((token & 15) === 15) {
+            while (true) {
+              if (bpos >= blockEnd)
+                throw new KafkaError("corrupt lz4 match length", 2);
+              const extra = data[bpos as usize] as i64;
+              bpos += 1;
+              matchLen += extra;
+              if ((out.length as i64) + matchLen > limit)
+                throw new KafkaError(
+                  "lz4 record batch exceeds maxDecompressedBytes limit of " +
+                    String(limit) +
+                    " bytes",
+                  2,
+                );
+              if (extra !== 255) break;
+            }
+          }
+          if ((out.length as i64) + matchLen > limit)
+            throw new KafkaError(
+              "lz4 record batch exceeds maxDecompressedBytes limit of " +
+                String(limit) +
+                " bytes",
+              2,
+            );
+          for (let i: i64 = 0; i < matchLen; i++) {
+            const b = out[((out.length as i64) - offset) as usize];
+            out.push(b);
+          }
+        }
+        pos = blockEnd;
+      }
+      if (bChecksum) {
+        if (pos + 4 > len)
+          throw new KafkaError("truncated lz4 block checksum", 2);
+        pos += 4;
+      }
+    }
+    if (cChecksum) {
+      if (pos + 4 > len)
+        throw new KafkaError("truncated lz4 content checksum", 2);
+      pos += 4;
+    }
+    if (
+      hasContentSize &&
+      (out.length as i64) - frameStartOut !== expectedFrameSize
+    )
+      throw new KafkaError("lz4 record batch content size mismatch", 2);
+  }
+  return out;
+}
+
+async function decompressBatch(
+  codec: i64,
+  compressed: u8[],
+  limit: i64,
+): Promise<u8[]> throws KafkaError {
+  if (codec === 1) {
+    try {
+      return await gunzip(compressed, { maxOutputLength: limit });
+    } catch (e) {
+      if (e instanceof ZlibError && e.code === "ERR_BUFFER_TOO_LARGE")
+        throw new KafkaError(
+          "gzip record batch exceeds maxDecompressedBytes limit of " +
+            String(limit) +
+            " bytes",
+          2,
+        );
+      throw new KafkaError(
+        "gzip decompressing a record batch failed: " + e.message,
+        2,
+      );
+    }
+  }
+  if (codec === 2) return decompressSnappy(compressed, limit);
+  if (codec === 3) return decompressLz4Frame(compressed, limit);
+  if (codec === 4) {
+    if (unsafe { fsh_rt_zstd_ready() } !== 1)
+      throw new KafkaError(
+        "zstd decompression is not available in this build",
+        2,
+      );
+    try {
+      return await zstdDecompress(compressed, { maxOutputLength: limit });
+    } catch (e) {
+      if (e instanceof ZlibError && e.code === "ERR_BUFFER_TOO_LARGE")
+        throw new KafkaError(
+          "zstd record batch exceeds maxDecompressedBytes limit of " +
+            String(limit) +
+            " bytes",
+          2,
+        );
+      throw new KafkaError(
+        "zstd decompressing a record batch failed: " + e.message,
+        2,
+      );
+    }
+  }
+  throw new KafkaError(
+    "a record batch is compressed with unsupported codec " + String(codec),
+    2,
+  );
+}
+
 // The messages in a fetch's record batches from an offset on. A batch cut short at the end, as a
 // fetch's size limit leaves one, is passed over until the next fetch.
-function readBatches(
+async function readBatches(
   bytes: u8[],
   topic: string,
   partition: i64,
   from: i64,
+  maxDecompressedBytes: i64,
   out: Mut<EachMessagePayload[]>,
-): i64 throws KafkaError {
+): Promise<i64> throws KafkaError {
   let r = new Reader(bytes);
   let next = from;
   while ((r.bytes.length as i64) - r.at >= 61) {
@@ -1548,43 +2344,76 @@ function readBatches(
       r.at = end;
       continue;
     }
-    if ((attributes & 7) !== 0)
-      throw new KafkaError(
-        "a record batch is compressed with codec " +
-          String(attributes & 7) +
-          ", and this client reads only uncompressed batches",
-        2,
-      );
-    for (let i = 0; i < count; i++) {
-      r.varint();
-      r.i8();
-      const tsDelta = r.varint();
-      const offset = base + r.varint();
-      const key = r.varBytes();
-      const value = r.varBytes();
-      let headers: Record<string, string> = {};
-      const nh = r.varint();
-      for (let h = 0; h < nh; h++) {
-        const k = r.varBytes();
-        const v = r.varBytes();
-        headers[text(k)] = text(v);
+    const codec = attributes & 7;
+    if (codec === 0) {
+      for (let i = 0; i < count; i++) {
+        r.varint();
+        r.i8();
+        const tsDelta = r.varint();
+        const offset = base + r.varint();
+        const key = r.varBytes();
+        const value = r.varBytes();
+        let headers: Record<string, string> = {};
+        const nh = r.varint();
+        for (let h = 0; h < nh; h++) {
+          const k = r.varBytes();
+          const v = r.varBytes();
+          headers[text(k)] = text(v);
+        }
+        if (offset < from) continue;
+        out.push({
+          topic: topic.clone(),
+          partition: partition,
+          message: {
+            offset: offset,
+            key: key,
+            value: value,
+            headers: headers,
+            timestamp: firstTimestamp + tsDelta,
+          },
+        });
       }
-      if (offset < from) continue;
-      out.push({
-        topic: topic.clone(),
-        partition: partition,
-        message: {
-          offset: offset,
-          key: key,
-          value: value,
-          headers: headers,
-          timestamp: firstTimestamp + tsDelta,
-        },
-      });
+      // Records that run into the next batch would be read again as its own.
+      if (r.at > end)
+        throw new KafkaError(
+          "the broker sent a response this client can't read",
+        );
+    } else {
+      const compressed = r.bytes.slice(r.at, end);
+      const plain = await decompressBatch(
+        codec,
+        compressed,
+        maxDecompressedBytes,
+      );
+      let rr = new Reader(plain);
+      for (let i = 0; i < count; i++) {
+        rr.varint();
+        rr.i8();
+        const tsDelta = rr.varint();
+        const offset = base + rr.varint();
+        const key = rr.varBytes();
+        const value = rr.varBytes();
+        let headers: Record<string, string> = {};
+        const nh = rr.varint();
+        for (let h = 0; h < nh; h++) {
+          const k = rr.varBytes();
+          const v = rr.varBytes();
+          headers[text(k)] = text(v);
+        }
+        if (offset < from) continue;
+        out.push({
+          topic: topic.clone(),
+          partition: partition,
+          message: {
+            offset: offset,
+            key: key,
+            value: value,
+            headers: headers,
+            timestamp: firstTimestamp + tsDelta,
+          },
+        });
+      }
     }
-    // Records that run into the next batch would be read again as its own.
-    if (r.at > end)
-      throw new KafkaError("the broker sent a response this client can't read");
     r.at = end;
   }
   return next;
