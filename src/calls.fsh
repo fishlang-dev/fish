@@ -68,6 +68,7 @@ import {
   readTextNow,
   tomlConstant,
   tomlShape,
+  toTomlCall,
 } from "./tomlread.fsh";
 import { holesOf, quoted } from "./quote.fsh";
 import { foreignDefaults, holdsNull } from "./defaults.fsh";
@@ -735,13 +736,15 @@ export class Calls<C extends Context> {
         : undefined;
     if (csv === "parseCsv" || csv === "toCsv")
       return this.csvCall(e, csv!, target!.name);
-    // std:toml's `parseToml<T>(text)` reads by the fields of T, while compiling when it can.
-    if (
+    // std:toml's `parseToml<T>(text)` reads by the fields of T, while compiling when it can, and
+    // `toToml(value)` writes a typed value as TOML 1.0.
+    const toml =
       target !== undefined &&
-      target.name.replace(/-fsh\d+$/, "") === "parseToml" &&
       stdModuleAt(this.ctx.tables().files, target.start) === "std:toml"
-    )
-      return this.tomlCall(e, target.name);
+        ? target.name.replace(/-fsh\d+$/, "")
+        : undefined;
+    if (toml === "parseToml") return this.tomlCall(e, target!.name);
+    if (toml === "toToml") return this.tomlWriteCall(e, target!.name);
     // `parseArgs(config)` calls std's port with the arguments its literal says, once.
     if (util === "parseArgs" && !this.ctx.view().parsedArgs.has(e)) {
       if (e.optional)
@@ -825,6 +828,31 @@ export class Calls<C extends Context> {
     return { type: this.ctx.value(made), what: "'parseToml'" };
   }
 
+  // `toToml(value)` as std's writer of a typed value into TOML 1.0.
+  /** @throws {CompileError} */
+  private tomlWriteCall(
+    this: Mut<this>,
+    e: Ref<Call>,
+    stub: string,
+  ): { type: Type; what: string } {
+    if (e.optional)
+      throw catalogued("E0505", "expr.alwaysThere", ["toToml"], e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+      throw catalogued("E0504", "expr.toTomlArgs", [], e.start, e.end);
+    const arg: Ref<Expr> = e.args[0]!;
+    const probe = spanned(
+      renumbered(cloneExpr(arg), this.ctx.tables().ids),
+      arg,
+    );
+    const read = this.ctx.read(probe);
+    const tb = this.ctx.tables();
+    const made = tb.rewrites.replace(
+      e,
+      toTomlCall(tb.ids, e, read, tb.typing, stub),
+    );
+    return { type: this.ctx.value(made), what: "'toToml'" };
+  }
+
   // `parseCsv<Row>(text)` as std's reader of the rows' fields, and `toCsv(rows)` as std's writer of
   // string-array records or of the fields of objects or instances: an object type's in its sorted
   // order, as `Object.keys` gives them, an instance's public ones in declaration order.
@@ -853,7 +881,10 @@ export class Calls<C extends Context> {
       );
       return { type: this.ctx.value(made), what };
     }
-    if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+    if (
+      (e.args.length !== 1 && e.args.length !== 2) ||
+      e.args.some((a) => a.kind === "spread")
+    )
       throw catalogued("E0504", "expr.toCsvArgs", [], e.start, e.end);
     const rows: Ref<Expr> = e.args[0]!;
     const probe = spanned(

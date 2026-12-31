@@ -10,6 +10,7 @@ import { catalogued, CompileError } from "./diag.fsh";
 import {
   parseExpression,
   type Expr,
+  type Span,
   type Stmt,
   type TypeNode,
 } from "./parser.fsh";
@@ -17,6 +18,13 @@ import { cloneTypeNode } from "./rebuild.fsh";
 import { INTEGER_LIMITS, writtenFields } from "./parseargs.fsh";
 import { readable, type Reads } from "./reads.fsh";
 import { helperCall } from "./csv.fsh";
+import {
+  isInteger,
+  type ClassType,
+  type Field as TypeField,
+  type Type,
+  type Typing,
+} from "./typing.fsh";
 import {
   located,
   mismatch,
@@ -86,6 +94,7 @@ function shapeOf(
     t.args.length === 0 &&
     (t.name === "boolean" ||
       t.name === "string" ||
+      t.name === "Date" ||
       t.name === "f32" ||
       t.name === "f64" ||
       INTEGER_LIMITS.some((l) => l[0] === t.name))
@@ -193,9 +202,15 @@ function scalarRead(base: string, optional: boolean, at: string): string {
         ? `v.float(${at}, ${optional})`
         : base === "boolean"
           ? `v.flag(${at}, ${optional})`
-          : `v.text(${at}, ${optional})`;
+          : base === "Date"
+            ? `v.date(${at}, ${optional})`
+            : `v.text(${at}, ${optional})`;
   const wide =
-    base === "i64" || base === "f64" || base === "string" || base === "boolean";
+    base === "i64" ||
+    base === "f64" ||
+    base === "string" ||
+    base === "boolean" ||
+    base === "Date";
   if (!optional) return wide ? `${call}!` : `(${call}! as ${base})`;
   if (wide) return call;
   return `((n: ${float ? "f64" : "i64"} | null): ${base} | null => (n === null ? null : n! as ${base}))(${call})`;
@@ -337,6 +352,17 @@ function scalarConstant(
   if (base === "boolean") {
     if (typeof held === "boolean") return held ? "true" : "false";
     throw mismatch(at, "true or false", held);
+  }
+  if (base === "Date") {
+    if (held instanceof TomlDatetime) {
+      const norm = held.text
+        .replace(" ", "T")
+        .replace("t", "T")
+        .replace("z", "Z");
+      const ms = Date.parse(norm);
+      if (ms !== undefined) return `new Date(${ms!})`;
+    }
+    throw mismatch(at, "a date-time", held);
   }
   if (typeof held === "string") return JSON.stringify(held);
   if (held instanceof TomlDatetime) return JSON.stringify(held.text);
@@ -497,4 +523,151 @@ export function readTextNow(
   } catch (_e) {
     throw catalogued("E1101", "tomlread.cantRead", [written], at.start, at.end);
   }
+}
+
+function toTomlProp(expr: string, name: string): string {
+  return /^[A-Za-z_$][\w$]*$/.test(name)
+    ? `${expr}.${name}`
+    : `${expr}[${JSON.stringify(name)}]`;
+}
+
+/** @throws {CompileError} */
+function toTomlExpr(
+  t: Type,
+  expr: string,
+  typing: Mut<Typing>,
+  depth: usize,
+  at: Ref<Span>,
+): string {
+  if (depth > 32)
+    throw catalogued("E0504", "tomlwrite.holdsItself", [], at.start, at.end);
+  const cur = typing.unfolded(t);
+  if (typeof cur !== "string") {
+    const k = typing.recRef(cur).kind;
+    if (k === "ref") {
+      const r = typing.rec(cur);
+      if (r.kind === "ref")
+        return toTomlExpr(r.to, expr, typing, depth + 1, at);
+    }
+    if (k === "brand") {
+      const r = typing.rec(cur);
+      if (r.kind === "brand")
+        return toTomlExpr(r.base, expr, typing, depth + 1, at);
+    }
+    if (k === "param") {
+      const r = typing.rec(cur);
+      if (r.kind === "param" && r.concrete !== undefined)
+        return toTomlExpr(r.concrete!, expr, typing, depth + 1, at);
+    }
+  }
+  if (typing.isOption(cur)) {
+    const present = typing.withoutNull(cur);
+    return `(${expr} === null ? w.none() : ${toTomlExpr(present, `${expr}!`, typing, depth + 1, at)})`;
+  }
+  const base = typing.widenLet(cur);
+  if (base === "null" || base === "void") return "w.none()";
+  if (base === "boolean") return `w.bool(${expr})`;
+  if (base === "string") return `w.text(${expr})`;
+  if (base === "f32" || base === "f64")
+    return base === "f64" ? `w.float(${expr})` : `w.float((${expr}) as f64)`;
+  if (isInteger(base))
+    return base === "i64"
+      ? `w.integer(${expr})`
+      : `w.integer((${expr}) as i64)`;
+  if (typeof cur !== "string") {
+    const kind = typing.recRef(cur).kind;
+    if (kind === "array") {
+      const r = typing.rec(cur);
+      if (r.kind === "array") {
+        const p = `x${depth}`;
+        return `w.each(${expr}, (${p}) => ${toTomlExpr(r.element, p, typing, depth + 1, at)})`;
+      }
+    }
+    if (kind === "fixed") {
+      const r = typing.rec(cur);
+      if (r.kind === "fixed") {
+        let items: string[] = [];
+        for (let i: usize = 0; i < r.size; i++)
+          items.push(
+            toTomlExpr(r.element, `${expr}[${i}]`, typing, depth + 1, at),
+          );
+        return `w.list([${items.join(", ")}])`;
+      }
+    }
+    if (kind === "map") {
+      const r = typing.rec(cur);
+      if (r.kind === "map") {
+        const p = `x${depth}`;
+        if (r.set)
+          return `w.set(${expr}, (${p}) => ${toTomlExpr(r.key, p, typing, depth + 1, at)})`;
+        if (typing.widenLet(r.key) !== "string")
+          throw catalogued("E0504", "tomlwrite.mapKeys", [], at.start, at.end);
+        return `w.entries(${expr}, (${p}) => ${toTomlExpr(r.value, p, typing, depth + 1, at)})`;
+      }
+    }
+    if (kind === "object") {
+      const isTuple = typing.isTuple(cur);
+      let fs: TypeField[] = [];
+      const r = typing.recRef(cur);
+      if (r.kind === "object") for (const f of r.fields) fs.push({ ...f });
+      if (isTuple) {
+        let items: string[] = [];
+        for (let i: usize = 0; i < fs.length; i++)
+          items.push(
+            toTomlExpr(fs[i]!.type, `${expr}[${i}]`, typing, depth + 1, at),
+          );
+        return `w.list([${items.join(", ")}])`;
+      }
+      let entries: string[] = [];
+      for (const f of fs)
+        entries.push(
+          `w.entry(${JSON.stringify(f.name)}, ${toTomlExpr(f.type, toTomlProp(expr, f.name), typing, depth + 1, at)})`,
+        );
+      return `w.table([${entries.join(", ")}])`;
+    }
+    if (kind === "class") {
+      const r = typing.rec(cur);
+      const name = r.kind === "class" ? r.name : "";
+      if (name === "Date") return `w.date(${expr})`;
+      if (name === "TomlDatetime") return `w.datetime(${expr}.text)`;
+      if (name === "TomlFloat") return `w.float(${expr}.value)`;
+      const all = typing.allFields(cur as ClassType);
+      let entries: string[] = [];
+      for (const f of all) {
+        if ((f.access ?? "public") !== "public") continue;
+        entries.push(
+          `w.entry(${JSON.stringify(f.name)}, ${toTomlExpr(f.type, toTomlProp(expr, f.name), typing, depth + 1, at)})`,
+        );
+      }
+      return `w.table([${entries.join(", ")}])`;
+    }
+  }
+  throw catalogued(
+    "E0504",
+    "tomlwrite.unsupported",
+    [typing.show(cur)],
+    at.start,
+    at.end,
+  );
+}
+
+// `toToml(value)`: std's `__toToml` with a builder turning the typed value into a TomlOut tree.
+/** @throws {CompileError} */
+export function toTomlCall(
+  ids: Mut<Ids>,
+  e: Ref<Call>,
+  valueType: Type,
+  typing: Mut<Typing>,
+  stub: string,
+): Expr {
+  const at: Span = { start: e.args[0]!.start, end: e.args[0]!.end };
+  const body = toTomlExpr(valueType, "v", typing, 0, at);
+  return helperCall(
+    ids,
+    e,
+    `__toToml(0, (w, v) => ${body})`,
+    stub,
+    "__toToml",
+    0,
+  );
 }
