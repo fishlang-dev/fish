@@ -930,6 +930,8 @@ export type Tables = {
   disposers: TypeMap<ClassType, InstanceId>;
   // Each class's computed `@json.default` static methods, by field name.
   jsonDefaults: TypeMap<ClassType, Map<string, InstanceId>>;
+  // Each class's `toJSON()` method used by `JSON.stringify`, with its spelled return type.
+  toJsons: TypeMap<ClassType, { id: InstanceId; returns: Type }>;
   // Those of `disposers` something in the program asks for, any of which dropping a boxed promise
   // may run.
   disposing: InstanceId[];
@@ -1284,6 +1286,7 @@ export function newTables({
     equalities: new TypeMap<ClassType, InstanceId>(),
     disposers: new TypeMap<ClassType, InstanceId>(),
     jsonDefaults: new TypeMap<ClassType, Map<string, InstanceId>>(),
+    toJsons: new TypeMap<ClassType, { id: InstanceId; returns: Type }>(),
     disposing: [],
     quotes: new NodeMap<Expr, Categories>(),
     tupleLiterals: new NodeSet<Expr>(),

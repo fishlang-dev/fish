@@ -1094,7 +1094,7 @@ export class Interop<C extends Context> {
         );
       this.ctx.told().writes.push({ start: at.start, end: at.end });
     }
-    const part = this.unjsonPart(t);
+    const part = this.unjsonPart(t, verb === "written as");
     // A 'never' holds no value, so there is nothing to write: an optional parameter of an
     // implicit type parameter is 'never' in a call leaving it out.
     if (part === undefined || (part === "never" && verb === "written as"))
@@ -1145,29 +1145,94 @@ export class Interop<C extends Context> {
   writable(this: Mut<this>, t: Type): boolean {
     return (
       !this.typing().holdsPart(t, (u) => this.typing().isUnknown(u), true) &&
-      this.unjsonPart(t) === undefined
+      this.unjsonPart(t, true) === undefined
     );
   }
 
-  // The first part of t JSON can't hold. Whether a class or a data enum derives Json is asked
-  // outside the walk, which can't lend the checker: the walk stops at the first not yet known,
-  // which is asked and the walk run again, so they are asked in the order the walk reaches them.
+  // The first part of t JSON can't hold. Whether a class or a data enum derives Json (or, when
+  // writing, defines a usable `toJSON()` method) is asked outside the walk, which can't lend the
+  // checker: the walk stops at the first not yet known, which is asked and the walk run again, so
+  // they are asked in the order the walk reaches them.
   /** @throws {CompileError} */
-  private unjsonPart(this: Mut<this>, t: Type): Type | undefined {
+  private unjsonPart(
+    this: Mut<this>,
+    t: Type,
+    write: boolean,
+  ): Type | undefined {
     let known = new TypeMap<ClassType | VariantType, boolean>();
+    let toJsons = new TypeMap<ClassType, Type>();
+    let checked = new TypeSet<ClassType | VariantType>();
     for (;;) {
       const part = this.ctx
         .tables()
-        .typing.unjson(t, (c) => known.get(c) === true);
+        .typing.unjson(t, (c) => known.get(c) === true, toJsons);
       const kind = kindOf(this.typing(), part);
       if (
         part === undefined ||
         (kind !== "class" && kind !== "variant") ||
-        known.has(part as ClassType)
+        checked.has(part as ClassType)
       )
         return part;
+      checked.add(part as ClassType);
+      if (write && kind === "class") {
+        const ret = this.classToJson(part as ClassType);
+        if (ret !== undefined) {
+          toJsons.set(part as ClassType, ret);
+          continue;
+        }
+      }
       known.set(part as ClassType, this.derivesJson(part as ClassType));
     }
+  }
+
+  // Resolves a class's usable `toJSON()` method for `JSON.stringify`, recording it in
+  // `tables.toJsons` and returning its spelled return type, or undefined if none applies.
+  /** @throws {CompileError} */
+  private classToJson(this: Mut<this>, c: ClassType): Type | undefined {
+    const lowered = this.ctx.tables().typing.lower(c) as ClassType;
+    const cached = this.ctx.view().toJsons.get(lowered);
+    if (cached !== undefined) return cached.returns;
+    const r = this.typing().rec(lowered);
+    if (r.raw === true || r.date === true) return undefined;
+    const methodId = this.expecting().inheritedOf(
+      lowered,
+      "methods",
+      "toJSON",
+    )?.bodyId;
+    if (methodId === undefined) return undefined;
+    const view = this.ctx.view();
+    const method = view.arenas.bodyOf(methodId);
+    if (
+      (method.access !== undefined && method.access !== "public") ||
+      method.self === undefined ||
+      method.self.constructor ||
+      method.self.mutable ||
+      method.self.owned === true ||
+      method.async === true ||
+      method.generator === true ||
+      method.abstract === true ||
+      method.template === true ||
+      method.comptime !== undefined ||
+      method.throws !== undefined ||
+      method.overloads !== undefined ||
+      (method.typeParams !== undefined && method.typeParams.length > 0)
+    )
+      return undefined;
+    for (const p of method.params) {
+      if (
+        p.comptime === true ||
+        (!p.optional && !view.defaulted.has(p) && p.rest !== true)
+      )
+        return undefined;
+    }
+    const at = { start: method.start, end: method.end };
+    const instance = this.ctx.instanceOf(methodId, undefined);
+    const returns = this.ctx.returnOf(instance, at);
+    if (this.ctx.view().arenas.instanceOf(instance).throws !== undefined)
+      return undefined;
+    if (this.ctx.view().arenas.instanceOf(instance).concrete)
+      this.ctx.tables().toJsons.set(lowered, { id: instance, returns });
+    return returns;
   }
 
   /** @throws {CompileError} */

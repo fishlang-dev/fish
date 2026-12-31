@@ -1327,6 +1327,7 @@ const WRITE: string[] = [
   '      return wrap("{", kept.map(([k, x, t]) => G.JSON.stringify(k) + (gap === "" ? ":" : ": ") + put(x, t)), "}");',
   "    };",
   "    if (s[3] === true) return v.rawJSON;",
+  '    if (s[0] === "cls" && s[4] !== undefined) return write(v[s[4][0]](), s[4][1], keys, gap, pad);',
   "    switch (s[0]) {",
   '      case "or": {',
   '        const held = s[1].filter((m) => G.Array.isArray(T[m]) && T[m][0] !== "lit" && T[m][0] !== "ref");',

@@ -1474,6 +1474,38 @@ export class Glue<H extends CodegenHost> {
       return;
     }
     if (r.kind === "class") {
+      const toJson = this.host.tables.toJsons.get(t as ClassType);
+      if (toJson !== undefined) {
+        const toJsonId = toJson.id;
+        const toJsonReturns = toJson.returns;
+        const slot = this.host.alloca(this.host.llvm(t));
+        this.host.emit(`store ${this.host.llvm(t)} ${v}, ptr ${slot}`);
+        const owner = this.host.bodyAt(toJsonId).owner!;
+        const selfPtr = this.host.upcast(slot, t as ClassType, owner);
+        let paramSpecs: { type: Type; rest: boolean }[] = [];
+        for (const p of this.host.bodyAt(toJsonId).params) {
+          const local = this.host.inst(toJsonId).locals.get(p)!;
+          paramSpecs.push({
+            type: this.host.loc(local).type,
+            rest: p.rest,
+          });
+        }
+        let args: string[] = [];
+        for (const ps of paramSpecs) {
+          const llvmType = this.host.llvm(ps.type);
+          const val = ps.rest
+            ? "zeroinitializer"
+            : this.host.convert("zeroinitializer", "null", ps.type);
+          args.push(`${llvmType} ${val}`);
+        }
+        const res = this.transfers().invoke(toJsonId, selfPtr, args);
+        if (res !== undefined) {
+          this.jsonWrite(w, res, toJsonReturns);
+          const loweredRet = this.host.tables.typing.lower(toJsonReturns);
+          this.host.dispose(res, loweredRet);
+        }
+        return;
+      }
       const ver = this.host.tables.versionedTypes.get(written)?.version;
       this.jsonObject(
         w,

@@ -4587,11 +4587,17 @@ export class Typing {
   // The part of a type that keeps `JSON.stringify` and `JSON.parse` from taking its values, or
   // undefined when every part is Json: booleans, numbers, strings and literals, and objects,
   // tuples, arrays, unions and string-keyed Maps of them, with the classes and data enums that
-  // `json` says derive it. A class's `#private` fields aren't written, as in JavaScript.
+  // `json` says derive it (or, when writing, classes whose `toJSON()` returns a Json type). A
+  // class's `#private` fields aren't written, as in JavaScript.
   /** @throws {CompileError} */
-  unjson(this: Mut<this>, t: Type, json: TypePred): Type | undefined {
+  unjson(
+    this: Mut<this>,
+    t: Type,
+    json: TypePred,
+    toJsons: Ref<TypeMap<ClassType, Type>>,
+  ): Type | undefined {
     let seen = new TypeSet<Type>();
-    return this.unjsonIn(t, json, seen);
+    return this.unjsonIn(t, json, seen, toJsons);
   }
 
   // Walked with a stack of what is left to look at, in the order a recursive walk would take,
@@ -4603,19 +4609,47 @@ export class Typing {
     start: Type,
     json: TypePred,
     seen: Mut<TypeSet<Type>>,
+    toJsons: Ref<TypeMap<ClassType, Type>>,
   ): Type | undefined {
-    let stack: Type[] = [start];
+    let onStack = new TypeMap<Type, usize>();
+    let toJsonDepth: usize = 0;
+    let stack: (
+      | { kind: "check"; type: Type }
+      | { kind: "leave"; type: Type; isToJson: boolean }
+    )[] = [{ kind: "check", type: start }];
     while (stack.length > 0) {
-      const t = stack.pop()!;
+      const step = stack.pop()!;
+      if (step.kind === "leave") {
+        if (step.isToJson) toJsonDepth--;
+        onStack.delete(step.type);
+        seen.add(step.type);
+        continue;
+      }
+      const t = step.type;
       // JavaScript throws for a bigint, and JSON has no form for symbols.
       if (typeof t === "string") {
         if (t === "void" || t === "never" || t === "bigint" || t === "symbol")
           return t;
         continue;
       }
+      if (onStack.has(t)) {
+        if (toJsonDepth > onStack.get(t)!) return t;
+        continue;
+      }
       if (seen.has(t)) continue;
-      seen.add(t);
       const r = this.rec(t);
+      if (
+        r.kind === "class" &&
+        r.raw !== true &&
+        r.date !== true &&
+        toJsons.has(t as ClassType)
+      ) {
+        onStack.set(t, toJsonDepth);
+        toJsonDepth++;
+        stack.push({ kind: "leave", type: t, isToJson: true });
+        stack.push({ kind: "check", type: toJsons.get(t as ClassType)! });
+        continue;
+      }
       let parts: Type[] = [];
       switch (r.kind) {
         case "brand":
@@ -4682,7 +4716,10 @@ export class Typing {
         default:
           return t;
       }
-      for (let i = parts.length; i > 0; i--) stack.push(parts[i - 1]!);
+      onStack.set(t, toJsonDepth);
+      stack.push({ kind: "leave", type: t, isToJson: false });
+      for (let i = parts.length; i > 0; i--)
+        stack.push({ kind: "check", type: parts[i - 1]! });
     }
     return undefined;
   }
