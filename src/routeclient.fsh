@@ -170,8 +170,10 @@ class RouterClients {
   // The program's top-level functions, by name, and its classes making their own response.
   handlers = new Map<string, Handler>();
   responding = new Set<string>();
-  helpers = new Map<string, Helper>();
-  topArrays = new Map<string, ConstVal>();
+  walker: RouteWalker = new RouteWalker(
+    new Map<string, Helper>(),
+    new Map<string, ConstVal>(),
+  );
   // What std's ClientError is named in this program.
   error: string = "ClientError";
   // The client calls lowered, by id, and the errors found.
@@ -197,8 +199,7 @@ class RouterClients {
   // The program's top-level declarations a client reads.
   declarations(this: Mut<this>, program: Ref<Stmt[]>): void {
     const decls = collectProgramDecls(program);
-    this.helpers = decls.helpers;
-    this.topArrays = decls.arrays;
+    this.walker = new RouteWalker(decls.helpers, decls.arrays);
     for (const top of program) {
       const s: Ref<Stmt> = top.kind === "export" ? top.body : top;
       if (
@@ -354,10 +355,9 @@ class RouterClients {
     body: Ref<Stmt[]>,
     out: Mut<ClientRoute[]>,
   ): void {
-    let walker = new RouteWalker(this.helpers, this.topArrays);
-    walker.run(body, before);
+    this.walker.run(body, before);
     let table: Added[] = [];
-    for (const r of walker.routers) {
+    for (const r of this.walker.routers) {
       if (r.owned && r.name === router.name && r.start === router.start) {
         for (const a of r.routes) table.push(cloneAdded(a));
       }
@@ -1161,15 +1161,15 @@ class RouteWalker {
   nextBranchId: usize = 1;
   activeCalls = new Set<string>();
 
-  constructor(
-    helpers: Ref<Map<string, Helper>>,
-    topArrays: Ref<Map<string, ConstVal>>,
-  ) {
-    this.helpers = cloneHelpers(helpers);
-    this.topArrays = cloneEnv(topArrays);
+  constructor(helpers: Map<string, Helper>, topArrays: Map<string, ConstVal>) {
+    this.helpers = helpers;
+    this.topArrays = topArrays;
   }
 
   run(this: Mut<this>, body: Ref<Stmt[]>, stopAt: usize | undefined): void {
+    this.routers = [];
+    this.nextBranchId = 1;
+    this.activeCalls.clear();
     let localRouters = new Map<string, usize>();
     let env = new Map<string, ConstVal>();
     let constArrays = cloneEnv(this.topArrays);
@@ -2185,13 +2185,20 @@ function conflictIn(table: Ref<Added[]>): CompileError | undefined {
 // left out.
 /** @throws {CompileError} */
 export function routeTables(program: Ref<Stmt[]>): RouteRow[] {
+  if (
+    !someNode(
+      { of: "stmts", node: program },
+      (n) => n.of === "expr" && routerMade(n.node) !== undefined,
+    )
+  )
+    return [];
   let rows: RouteRow[] = [];
   let found: CompileError[] = [];
   const decls = collectProgramDecls(program);
+  let walker = new RouteWalker(decls.helpers, decls.arrays);
   eachBody(program, (_n, body) => {
     if (found.length > 0) return;
     if (body.length === 0) return;
-    let walker = new RouteWalker(decls.helpers, decls.arrays);
     walker.run(body, undefined);
     for (const r of walker.routers) {
       if (!r.owned) continue;
