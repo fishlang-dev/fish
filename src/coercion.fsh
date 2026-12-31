@@ -3233,7 +3233,7 @@ export class Coercion<C extends Context> {
   }
 
   private placeIn(this: Mut<this>, e: Ref<Expr>): boolean {
-    if (this.ctx.copiesOut().has(e)) return false;
+    if (e.kind === "ident" && this.ctx.copiesOut().has(e)) return false;
     if (e.kind === "member" && !e.optional && !this.ctx.held().calls.has(e))
       return this.placeThrough(e.object, e.name);
     if (e.kind === "index" && this.receivers().element(e))

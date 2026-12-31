@@ -1913,9 +1913,9 @@ export class Calls<C extends Context> {
               i,
               e,
             );
+      const owningUntyped = syncSite !== undefined && i === syncSite.hIdx;
       const storedCallable =
-        (canStoreCallable && !bounds.has(i)) ||
-        (syncSite !== undefined && i === syncSite.hIdx);
+        (canStoreCallable && !bounds.has(i)) || owningUntyped;
       let opened: FunctionType[] = [];
       if (syncSite !== undefined && i === syncSite.hIdx && syncSite.catches) {
         const argRef: Ref<Expr> = e.args[i]!;
@@ -1950,7 +1950,12 @@ export class Calls<C extends Context> {
       }
       for (const ft of opened) this.ctx.tables().typing.openThrows.add(ft);
       try {
-        given[i] = this.arrowArg(e.args[i]!, want, storedCallable);
+        given[i] = this.arrowArg(
+          e.args[i]!,
+          want,
+          storedCallable,
+          owningUntyped,
+        );
       } finally {
         for (const ft of opened) this.ctx.tables().typing.openThrows.delete(ft);
       }
@@ -2485,12 +2490,13 @@ export class Calls<C extends Context> {
     written: Ref<Expr>,
     want: CallbackType | undefined,
     stored: boolean,
+    owningUntyped: boolean,
   ): Type {
     const open = want !== undefined && want.open;
     const now = this.ctx.tables().rewrites.rewritten(written);
     if (now !== undefined)
-      return this.arrowArgNow(now, want?.type, open, stored);
-    return this.arrowArgNow(written, want?.type, open, stored);
+      return this.arrowArgNow(now, want?.type, open, stored, owningUntyped);
+    return this.arrowArgNow(written, want?.type, open, stored, owningUntyped);
   }
 
   /** @throws {CompileError} */
@@ -2500,6 +2506,7 @@ export class Calls<C extends Context> {
     want: FunctionType | undefined,
     open: boolean,
     stored: boolean,
+    owningUntyped: boolean,
   ): Type {
     if (want !== undefined) {
       const expected: Type = stored
@@ -2508,7 +2515,7 @@ export class Calls<C extends Context> {
       this.ctx.expect(a, expected);
       if (!open && this.typing().rec(want).returns === "void")
         this.expecting().ignoresResult(a);
-    } else if (stored && a.kind === "arrow") {
+    } else if (owningUntyped && a.kind === "arrow") {
       this.ctx.exprsState.owning.add(a.id);
     }
     return this.ctx.value(a);
@@ -5305,7 +5312,20 @@ export class Calls<C extends Context> {
         e.end,
       );
     try {
-      return this.assertion(made);
+      const result = this.assertion(made);
+      const threwId = this.ctx.held().calls.get(made.args[0]!);
+      const threwErr =
+        threwId !== undefined
+          ? this.ctx.view().arenas.instanceOf(threwId).bindings.get("E")
+          : undefined;
+      if (threwErr !== undefined && this.typing().isNever(threwErr))
+        throw new CompileError(
+          "E0504",
+          "'throws' takes a function that can throw, and this one can't, so the assertion would always fail",
+          first.start,
+          first.end,
+        );
+      return result;
     } catch (err) {
       // `__threw` infers what the function throws, which one that can't throw doesn't say.
       if (

@@ -7961,7 +7961,7 @@ export class Interop<C extends Context> {
       end: callback.end,
     });
     const gives = c.returns;
-    if (lent && gives !== "boolean") {
+    if (lent && this.ctx.tables().typing.lower(gives) !== "boolean") {
       throw catalogued(
         "E0506",
         "expr.helperPredicate",

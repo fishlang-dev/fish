@@ -136,7 +136,7 @@ function main() {
   const big: u16 = 1;
   switch (1) { case big: console.log("big"); break; case lim: console.log("lim"); break; default: console.log("none"); }
 }
-// error: type 'u16' is not comparable to type 'i64'
+// expect: big
 // case: switch_return
 function f(n: i64): i64 {
   switch (n) {

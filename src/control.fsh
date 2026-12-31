@@ -3257,7 +3257,23 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     }
     const unified = effective.find((t) => t !== "never")!;
     let target: Type = unified;
-    if (!effective.every((t) => t === "never" || t === unified)) {
+    let metExpected = false;
+    if (this.meetsReturn() && this.host.f().async !== true) {
+      const expFn = this.host.f().closure!.expected!;
+      const metReturns = this.host.cx.tables.typing.rec(expFn).returns;
+      if (
+        metReturns !== "void" &&
+        effective.every(
+          (t) =>
+            t === "never" ||
+            this.host.cx.tables.typing.fits(t, metReturns),
+        )
+      ) {
+        target = metReturns;
+        metExpected = true;
+      }
+    }
+    if (!metExpected && !effective.every((t) => t === "never" || t === unified)) {
       const hasNull = effective.includes("null");
       const openParam = (t: Type): boolean => {
         if (typeof t === "string") return false;

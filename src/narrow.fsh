@@ -1745,7 +1745,7 @@ function couldFit(
       out.push(m);
       continue;
     }
-    const able = membersOf(typing, r.concrete!).filter(
+    const able: Type[] = membersOf(typing, r.concrete!).filter(
       (x) => x !== "null" && (remaining === undefined || remaining.includes(x)),
     );
     const found = fitting(typing, able, test);

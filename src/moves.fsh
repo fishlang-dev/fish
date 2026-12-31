@@ -12985,11 +12985,12 @@ function stmtUses(
       return;
     case "try":
       for (const x of s.block) stmtUses(tables, instance, st, x);
-      const caught = instance.locals.getById(s.id);
-      if (caught !== undefined && s.handler !== undefined)
-        st.born.set(caught, s.handler.length > 0 ? s.handler[0]!.start : s.end);
-      if (s.handler !== undefined)
+      if (s.handler !== undefined && instance.caught.get(s) !== undefined) {
+        const caught = instance.locals.getById(s.id);
+        if (caught !== undefined)
+          st.born.set(caught, s.handler.length > 0 ? s.handler[0]!.start : s.end);
         for (const x of s.handler) stmtUses(tables, instance, st, x);
+      }
       if (s.finalizer !== undefined)
         for (const x of s.finalizer) stmtUses(tables, instance, st, x);
       return;
@@ -13205,10 +13206,13 @@ function exprUses(
       return;
     // A closure uses what it captures where it is made; whatever holds it holds that after.
     case "arrow": {
-      for (const from of tables.arenas
-        .instanceOf(instance.calls.get(e)!)
-        .captures!.values())
-        if (from !== "this") markUsed(tables, st, from, call ?? e.end);
+      const callee = instance.calls.get(e);
+      if (callee !== undefined) {
+        for (const from of tables.arenas
+          .instanceOf(callee)
+          .captures!.values())
+          if (from !== "this") markUsed(tables, st, from, call ?? e.end);
+      }
       const held = instance.made?.get(e);
       if (held !== undefined)
         for (const { env } of held)

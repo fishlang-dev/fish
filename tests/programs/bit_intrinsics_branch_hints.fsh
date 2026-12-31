@@ -173,7 +173,7 @@ function main(): void {
 }
 
 // case: clz_requires_integer
-// error: 'clz' takes an integer, not 'f64'
+// error: 'clz' takes an integer, not 'number'
 function main(): void {
   const x: f64 = 1.5;
   console.log(clz(x));

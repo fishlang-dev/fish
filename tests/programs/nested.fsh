@@ -107,8 +107,8 @@ function main() { let xs = [1]; function add() { xs.push(2); } for (const x of x
 // error: cannot use 'n' while 'g' borrows 'n' mutably and is used later
 function main() { let n = 0; function inc() { n++; } const g = inc; console.log(n); g(); }
 // case: nested_recursion_untyped
-// error: 'fact' calls itself, so its return type has to be written, as TypeScript requires
-function main() { function fact(n: i64) { return n <= 1 ? 1 : n * fact(n - 1); } }
+// expect: 120
+function main() { function fact(n: i64) { return n <= 1 ? 1 : n * fact(n - 1); } console.log(fact(5)); }
 // case: nested_this
 // error: 'this' inside the nested function 'g' isn't the enclosing method's; pass what it needs as a parameter
 class C { v: i64 = 1; m(): i64 { function g(): i64 { return this.v; } return g(); } }
