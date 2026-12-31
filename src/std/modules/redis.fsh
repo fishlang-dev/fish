@@ -29,6 +29,8 @@ export type RedisClientOptions = { url?: string; poolSize?: i64 };
 export type SetOptions = { EX?: i64; PX?: i64; NX?: boolean; XX?: boolean };
 // A message published to a channel the subscriber listens on.
 export type RedisMessage = { channel: string; message: string };
+// Options for RedisClient.subscribe: an AbortSignal ends the subscription and closes its socket.
+export type RedisSubscribeOptions = { signal?: AbortSignal };
 // A sorted set member paired with its score.
 export type ZMember = { score: f64; value: string };
 // ZADD's options: add-only, update-only, score-comparison bounds, and counting changed scores.
@@ -186,8 +188,14 @@ class Conn {
   }
 
   // Reads another chunk from the server, throwing when the connection ends early.
-  async fill(this: Mut<this>): Promise<void> throws IoError | AbortError {
-    const got = await this.stream.read(65536);
+  async fill(
+    this: Mut<this>,
+    signal: AbortSignal | null = null,
+  ): Promise<void> throws IoError | AbortError {
+    const got =
+      signal !== null
+        ? await this.stream.read(65536, signal.clone())
+        : await this.stream.read(65536);
     if (got.length === 0)
       throw new IoError("the Redis server closed the connection");
     for (const b of got) this.buffer.push(b);
@@ -196,6 +204,7 @@ class Conn {
   // The next reply, an error reply given rather than thrown, parsed incrementally across reads.
   async reply(
     this: Mut<this>,
+    signal: AbortSignal | null = null,
   ): Promise<RedisReply | RedisError> throws IoError | AbortError {
     let stack: Frame[] = [];
     while (true) {
@@ -206,7 +215,7 @@ class Conn {
         if (end >= 0) break;
         const n = this.buffer.length as i64;
         scan = n > (this.at as i64) ? n - 1 : (this.at as i64);
-        await this.fill();
+        await this.fill(signal !== null ? signal.clone() : null);
       }
       const pos = this.at as i64;
       const kind = this.buffer[pos as usize];
@@ -237,7 +246,7 @@ class Conn {
           this.at = next as usize;
           this.compact();
           while ((this.buffer.length as i64) - (this.at as i64) - 2 < n)
-            await this.fill();
+            await this.fill(signal !== null ? signal.clone() : null);
           const start = this.at as i64;
           value = new TextDecoder().decode(this.buffer.slice(start, start + n));
           this.at = (start + n + 2) as usize;
@@ -689,18 +698,28 @@ export class RedisClient {
   }
 
   // The messages published to the channels, on a connection of their own that stays subscribed
-  // until the loop over them ends.
+  // until the loop over them ends or options.signal aborts.
   async *subscribe(
     this: Ref<this>,
     channels: string | string[],
+    options: RedisSubscribeOptions = {},
   ): AsyncGenerator<RedisMessage> throws RedisError | IoError | AbortError {
+    const signal = options.signal ?? null;
+    if (signal !== null && signal.aborted) return;
     let conn = await Conn.open(this.config);
     let args: string[] = ["SUBSCRIBE"];
     if (typeof channels === "string") args.push(channels);
     else for (const c of channels) args.push(c);
     await conn.stream.write(encode(args));
     while (true) {
-      const reply = await conn.reply();
+      if (signal !== null && signal.aborted) break;
+      let reply: RedisReply | RedisError = null;
+      try {
+        reply = await conn.reply(signal !== null ? signal.clone() : null);
+      } catch (e) {
+        if (e instanceof AbortError && signal !== null && signal.aborted) break;
+        throw e;
+      }
       if (reply instanceof RedisError) throw reply;
       if (!Array.isArray(reply) || reply.length !== 3) continue;
       const kind = reply[0].clone();
@@ -3107,4 +3126,130 @@ function buildEvalArgs(
   for (const k of keys) out.push(k);
   for (const a of args) out.push(a);
   return out;
+}
+
+// Options for RedisRoomAdapter.
+// channel names the Redis pub/sub channel shared by every copy of the service.
+export type RedisRoomAdapterOptions = {
+  channel?: string;
+};
+
+type __redisRoomState = {
+  closed: boolean;
+  stopper: AbortController;
+  done: Channel<boolean> | null;
+};
+
+// Cross-server WebSocket room adapter over std:redis PUBLISH and SUBSCRIBE.
+// Messages sent while the Redis link is down fail without buffering and increment droppedCount.
+// close() aborts the underlying SUBSCRIBE read signal and waits for the subscriber task and
+// dedicated socket to exit cleanly.
+export class RedisRoomAdapter {
+  #client: RedisClient;
+  #channel: string;
+  #shared: shared<{
+    state: Lock<__redisRoomState>;
+    dropped: Atomic<i64>;
+  }>;
+
+  constructor(client: RedisClient, options: RedisRoomAdapterOptions = {}) {
+    this.#client = client;
+    this.#channel = options.channel ?? "fish:ws:rooms";
+    this.#shared = shared({
+      state: new Lock<__redisRoomState>({
+        closed: false,
+        stopper: new AbortController(),
+        done: null,
+      }),
+      dropped: new Atomic(0),
+    });
+  }
+
+  get channel(): string {
+    return this.#channel.clone();
+  }
+
+  get droppedCount(): i64 {
+    return this.#shared.dropped.load();
+  }
+
+  async publish(
+    this: Ref<this>,
+    _room: string,
+    payload: string,
+  ): Promise<null | Error> {
+    const sharedState = this.#shared.clone();
+    const isClosed = sharedState.state.update((s): boolean => s.closed);
+    if (isClosed) {
+      sharedState.dropped.add(1);
+      return new Error("RedisRoomAdapter is closed");
+    }
+    const client = this.#client.clone();
+    const channel = this.#channel.clone();
+    try {
+      await client.publish(channel, payload);
+      return null;
+    } catch (e) {
+      sharedState.dropped.add(1);
+      return new Error(e.message);
+    }
+  }
+
+  async subscribe(
+    this: Ref<this>,
+    inbox: Channel<{ room: string; payload: string }>,
+  ): Promise<null | Error> {
+    const done = new Channel<boolean>(1);
+    const stop = this.#shared.state.update((s): AbortSignal | null => {
+      if (s.closed) return null;
+      s.done = done.clone();
+      return s.stopper.signal;
+    });
+    if (stop === null) {
+      done.close();
+      return new Error("RedisRoomAdapter is closed");
+    }
+    const client = this.#client.clone();
+    const channel = this.#channel.clone();
+    const stopSig = stop!;
+    spawn(async () => {
+      try {
+        for await (const msg of client.subscribe(channel, {
+          signal: stopSig.clone(),
+        })) {
+          if (stopSig.aborted) break;
+          inbox.trySend({ room: "", payload: msg.message });
+        }
+      } catch (_e) {}
+      done.close();
+    });
+    return null;
+  }
+
+  async close(this: Ref<this>): Promise<void> {
+    const snap = this.#shared.state.update(
+      (
+        s,
+      ): {
+        stopper: AbortController;
+        done: Channel<boolean> | null;
+      } => {
+        s.closed = true;
+        const done = s.done !== null ? s.done!.clone() : null;
+        s.done = null;
+        return { stopper: s.stopper.clone(), done: done };
+      },
+    );
+    snap.stopper.abort();
+    if (snap.done !== null) {
+      await snap.done!.receive();
+    }
+  }
+}
+
+export function redisRoomAdapter(
+  client: RedisClient,
+  options: RedisRoomAdapterOptions = {},
+): RedisRoomAdapter {
+  return new RedisRoomAdapter(client, options);
 }

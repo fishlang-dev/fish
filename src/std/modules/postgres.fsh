@@ -112,6 +112,11 @@ export type QueryOptions = {
   timeoutMs?: i64;
 };
 
+// Options for Pool.listen: an AbortSignal ends listening and closes its dedicated connection.
+export type ListenOptions = {
+  signal?: AbortSignal;
+};
+
 // Per-transaction options for Pool.begin.
 export type TransactionOptions = {
   timeoutMs?: i64;
@@ -1651,30 +1656,49 @@ export class Pool {
   }
 
   // The notifications sent on channel, read on a connection of its own outside the pool's max,
-  // until the loop leaves. A connection that breaks is opened again and listens again, what was
-  // sent meanwhile being lost as it is for any Postgres listener; after a minute of failed
-  // attempts the last failure is thrown, and a pool closed meanwhile ends the loop instead.
+  // until the loop leaves or options.signal aborts. A connection that breaks is opened again and
+  // listens again, what was sent meanwhile being lost as it is for any Postgres listener; after a
+  // minute of failed attempts the last failure is thrown, and a pool closed meanwhile ends the loop
+  // instead.
   async *listen(
     this: Ref<this>,
     channel: string,
+    options: ListenOptions = {},
   ): AsyncGenerator<Notification> throws PostgresError | IoError | AbortError {
+    const signal = options.signal ?? null;
+    if (signal !== null && signal.aborted) return;
     if (this.state.closed.load()) throw new IoError(CLOSED);
     let conn = await listening(this.config, channel);
+    if (signal !== null) conn.opening.push(signal.clone());
     while (true) {
+      if (signal !== null && signal.aborted) {
+        await conn.terminate();
+        return;
+      }
       let m: Message = { kind: 0, body: [] };
       let broken = false;
       try {
         m = await conn.next();
       } catch (e) {
+        if (e instanceof AbortError && signal !== null && signal.aborted) {
+          await conn.terminate();
+          return;
+        }
         if (!(e instanceof IoError)) throw e;
         broken = true;
       }
       // With no statement running, an ErrorResponse is the server ending the connection, as a
       // shutdown or pg_terminate_backend does.
       if (broken || m.kind === 69) {
-        const again = await relistened(this.config, this.state, channel);
+        const again = await relistened(
+          this.config,
+          this.state,
+          channel,
+          signal !== null ? signal.clone() : null,
+        );
         if (again === null) return;
         conn = again;
+        if (signal !== null) conn.opening.push(signal.clone());
       } else if (m.kind === 65) yield notification(m.body);
     }
   }
@@ -2297,21 +2321,32 @@ async function listening(
 }
 
 // A listening connection opened again after one broke, tried with a backoff from 100 ms to 5 s for
-// a minute, a server still starting up included; null once the pool is closed.
+// a minute, a server still starting up included; null once the pool is closed or signal aborts.
 async function relistened(
   config: Ref<Config>,
   state: Ref<shared<Shared>>,
   channel: string,
+  signal: AbortSignal | null = null,
 ): Promise<Conn | null> throws PostgresError | IoError | AbortError {
   const until = Date.now() + 60000;
   let wait: i64 = 100;
   while (true) {
     if (state.closed.load()) return null;
-    await sleep(wait);
+    if (signal !== null && signal.aborted) return null;
+    try {
+      if (signal !== null) await sleep(wait, signal.clone());
+      else await sleep(wait);
+    } catch (e) {
+      if (e instanceof AbortError && signal !== null && signal.aborted)
+        return null;
+      throw e;
+    }
     wait = wait * 2 > 5000 ? 5000 : wait * 2;
     try {
       return await listening(config, channel);
     } catch (e) {
+      if (e instanceof AbortError && signal !== null && signal.aborted)
+        return null;
       if (e instanceof AbortError || Date.now() >= until) throw e;
     }
   }
@@ -3393,4 +3428,137 @@ export class Replication {
     if (dropped instanceof PostgresError && dropped.code !== "42704")
       throw dropped;
   }
+}
+
+// Options for PostgresRoomAdapter.
+// channel names the Postgres LISTEN/NOTIFY channel shared by every copy of the service.
+export type PostgresRoomAdapterOptions = {
+  channel?: string;
+};
+
+type __pgRoomState = {
+  closed: boolean;
+  stopper: AbortController;
+  done: Channel<boolean> | null;
+};
+
+// Cross-server WebSocket room adapter over std:postgres LISTEN and NOTIFY.
+// Postgres NOTIFY payloads are limited to 8000 bytes; oversized messages or link failures
+// are dropped without buffering and increment droppedCount.
+// close() aborts the underlying LISTEN read signal and waits for the listener task and
+// dedicated connection to terminate cleanly.
+export class PostgresRoomAdapter {
+  #pool: Pool;
+  #channel: string;
+  #shared: shared<{
+    state: Lock<__pgRoomState>;
+    dropped: Atomic<i64>;
+  }>;
+
+  constructor(pool: Pool, options: PostgresRoomAdapterOptions = {}) {
+    this.#pool = pool;
+    this.#channel = options.channel ?? "fish_ws_rooms";
+    this.#shared = shared({
+      state: new Lock<__pgRoomState>({
+        closed: false,
+        stopper: new AbortController(),
+        done: null,
+      }),
+      dropped: new Atomic(0),
+    });
+  }
+
+  get channel(): string {
+    return this.#channel.clone();
+  }
+
+  get droppedCount(): i64 {
+    return this.#shared.dropped.load();
+  }
+
+  async publish(
+    this: Ref<this>,
+    _room: string,
+    payload: string,
+  ): Promise<null | Error> {
+    const sharedState = this.#shared.clone();
+    const isClosed = sharedState.state.update((s): boolean => s.closed);
+    if (isClosed) {
+      sharedState.dropped.add(1);
+      return new Error("PostgresRoomAdapter is closed");
+    }
+    if ((new TextEncoder().encode(payload).length as i64) > 8000) {
+      sharedState.dropped.add(1);
+      return new Error(
+        "PostgresRoomAdapter payload exceeds Postgres NOTIFY 8000-byte limit",
+      );
+    }
+    const pool = this.#pool.clone();
+    const channel = this.#channel.clone();
+    try {
+      await pool.notify(channel, payload);
+      return null;
+    } catch (e) {
+      sharedState.dropped.add(1);
+      return new Error(e.message);
+    }
+  }
+
+  async subscribe(
+    this: Ref<this>,
+    inbox: Channel<{ room: string; payload: string }>,
+  ): Promise<null | Error> {
+    const done = new Channel<boolean>(1);
+    const stop = this.#shared.state.update((s): AbortSignal | null => {
+      if (s.closed) return null;
+      s.done = done.clone();
+      return s.stopper.signal;
+    });
+    if (stop === null) {
+      done.close();
+      return new Error("PostgresRoomAdapter is closed");
+    }
+    const pool = this.#pool.clone();
+    const channel = this.#channel.clone();
+    const stopSig = stop!;
+    spawn(async () => {
+      try {
+        for await (const note of pool.listen(channel, {
+          signal: stopSig.clone(),
+        })) {
+          if (stopSig.aborted) break;
+          inbox.trySend({ room: "", payload: note.payload });
+        }
+      } catch (_e) {}
+      done.close();
+    });
+    return null;
+  }
+
+  async close(this: Ref<this>): Promise<void> {
+    const snap = this.#shared.state.update(
+      (
+        s,
+      ): {
+        stopper: AbortController;
+        done: Channel<boolean> | null;
+      } => {
+        s.closed = true;
+        const done = s.done !== null ? s.done!.clone() : null;
+        s.done = null;
+        return { stopper: s.stopper.clone(), done: done };
+      },
+    );
+    snap.stopper.abort();
+    if (snap.done !== null) {
+      await snap.done!.receive();
+    }
+  }
+}
+
+export function postgresRoomAdapter(
+  pool: Pool,
+  options: PostgresRoomAdapterOptions = {},
+): PostgresRoomAdapter {
+  return new PostgresRoomAdapter(pool, options);
 }
