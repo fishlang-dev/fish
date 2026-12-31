@@ -5655,6 +5655,7 @@ function lintPaths(
   const noFiles: string[] = [];
   let hits = 0;
   let changed = 0;
+  let jsonFiles = 0;
   // Hits at a rule's "error" level, which fail the lint.
   let failing = 0;
   // A file a fix left unparsable, which fixedText has reported.
@@ -5813,6 +5814,7 @@ function lintPaths(
             importsOf(path, settled),
             ts,
             scope === undefined ? undefined : scope.clone(),
+            typescript,
           ).filter((h) => wanted === undefined || wanted.includes(h.rule)),
           wanted,
         );
@@ -5831,6 +5833,7 @@ function lintPaths(
           key: "migrate.fileRenamed",
           args: [basename(at, ".ts")],
         });
+      let reportable = 0;
       for (const hit of found) {
         // A reject rule's hit says what its rule asks for instead.
         let args: string[] = [];
@@ -5843,8 +5846,15 @@ function lintPaths(
           hit.end,
         );
         const message = raised.message;
-        const level = levelOf(hit.rule) === "warn" ? "warn" : "error";
+        const explicit = given.find((l) => l.rule === hit.rule)?.level;
+        const level =
+          explicit !== undefined
+            ? explicit
+            : hit.action === "note"
+              ? "note"
+              : "error";
         if (level === "error") failing++;
+        if (hit.action !== "note") reportable++;
         if (!json) {
           say(
             formatError(
@@ -5874,8 +5884,9 @@ function lintPaths(
           endColumn: until.col,
         });
       }
-      hits += found.length;
-      if (found.length > 0) changed++;
+      hits += reportable;
+      if (reportable > 0) changed++;
+      if (found.length > 0) jsonFiles++;
     } catch (e) {
       if (!(e instanceof CompileError))
         problem(
@@ -5886,7 +5897,7 @@ function lintPaths(
     }
   }
   if (json)
-    console.log(indented(JSON.stringify({ hits: reported, files: changed })));
+    console.log(indented(JSON.stringify({ hits: reported, files: jsonFiles })));
   else say(`${hits} to change in ${changed} file${changed === 1 ? "" : "s"}`);
   return failing > 0 || unfixable || patched ? 1 : code;
 }

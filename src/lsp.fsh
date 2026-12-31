@@ -448,6 +448,9 @@ export function migrationDiagnostics(path: string, text: string): Diagnostic[] {
         parseWithComments(text, ids),
         text,
         importsOf(path, new Set<string>()),
+        undefined,
+        undefined,
+        true,
       ),
       undefined,
     );
@@ -503,7 +506,7 @@ function portingHint(
   text: string,
   start: usize,
   end: usize,
-  action: Action,
+  action: Action | "note",
   code: string,
   source: string,
   message: string,
