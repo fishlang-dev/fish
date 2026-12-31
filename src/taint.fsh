@@ -26,7 +26,7 @@ import { undigested, type Type } from "./typing.fsh";
 // function is looked at again until no summary changes.
 
 type Taint = { mask: i64; from: Span | undefined };
-type SinkKind = "sql" | "shell" | "html";
+type SinkKind = "sql" | "shell" | "html" | "date";
 type Sink = { kind: SinkKind; at: Span };
 type Summary = {
   locals: Map<LocalId, Taint>;
@@ -34,6 +34,7 @@ type Summary = {
   sinks: Map<i64, Sink>;
 };
 type State = {
+  mode: "taint" | "date";
   summaries: Map<InstanceId, Summary>;
   changed: boolean;
   errors: Map<usize, CompileError>;
@@ -140,6 +141,26 @@ function escapedOf(t: Ref<Taint>): Taint {
 // becomes the function's summary, for its callers to check what they pass.
 /** @throws {CompileError} */
 export function taint(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): void {
+  let found = runTaint(tables, compiled, "taint");
+  if (found.length === 0) return;
+  if (found.length === 1) throw found.pop()!;
+  throw compileErrors(found);
+}
+
+// Warns on `new Date(text)` when `text` came from a request, a file, or the environment, since
+// Fish panics on invalid dates where JavaScript returns an Invalid Date.
+export function externalDateWarnings(
+  tables: Ref<Tables>,
+  compiled: Ref<InstanceId[]>,
+): CompileError[] {
+  return runTaint(tables, compiled, "date");
+}
+
+function runTaint(
+  tables: Ref<Tables>,
+  compiled: Ref<InstanceId[]>,
+  mode: "taint" | "date",
+): CompileError[] {
   let own: InstanceId[] = [];
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
@@ -152,6 +173,7 @@ export function taint(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): void {
       own.push(id);
   }
   let st: State = {
+    mode,
     summaries: new Map<InstanceId, Summary>(),
     changed: true,
     errors: new Map<usize, CompileError>(),
@@ -165,11 +187,10 @@ export function taint(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): void {
     st.changed = false;
     for (const id of own) summarize(tables, st, id);
   }
-  if (st.errors.size === 0) return;
+  if (st.errors.size === 0) return [];
   let found = [...st.errors.values()];
   found.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
-  if (found.length === 1) throw found.pop()!;
-  throw compileErrors(found);
+  return found;
 }
 
 function fresh(): Summary {
@@ -357,6 +378,7 @@ function parts(tables: Ref<Tables>, st: Mut<State>, e: Ref<Expr>): Taint {
           ) ?? "";
         if (mod === "std:query") return none();
         if (
+          st.mode === "taint" &&
           mod === "bun" &&
           stdName(tables, callee) === "$" &&
           e.template.kind === "template"
@@ -400,14 +422,18 @@ function parts(tables: Ref<Tables>, st: Mut<State>, e: Ref<Expr>): Taint {
       if (ctor !== undefined && !stdBody(tables, ctor))
         called(tables, st, ctor, args, none());
       else if (ctor !== undefined && e.args !== undefined) {
-        stdSinks(tables, st, ctor, e.args, args);
-        if (
-          stdModuleAt(
-            tables.files,
-            bodyOf(tables.arenas, tables.arenas.instanceOf(ctor)).start,
-          ) === "std:query"
-        )
-          return none();
+        const b = bodyOf(tables.arenas, tables.arenas.instanceOf(ctor));
+        if (st.mode === "taint") {
+          stdSinks(tables, st, ctor, e.args, args);
+          if (stdModuleAt(tables.files, b.start) === "std:query") return none();
+        } else if (
+          e.args.length === 1 &&
+          stdModuleAt(tables.files, b.start) === undefined &&
+          b.name === "Date.constructor" &&
+          !tables.generated.has(e)
+        ) {
+          reach(st, "date", at(e), args[0]!);
+        }
       }
       let t = none();
       for (const a of args) t = joined(t, a);
@@ -614,29 +640,33 @@ function call(
     const module = stdModuleAt(tables.files, b.start) ?? "";
     name = stdName(tables, callee);
     if (module === "" && b.name === "trusted") return none();
-    stdSinks(tables, st, callee, e.args, args);
-    if (module === "" && name === "Html.static raw" && args.length > 0)
-      reach(st, "html", at(e.args[0]!), args[0]!);
-    if (
-      (module === "std:sqlite" || module === "std:postgres") &&
-      name.endsWith(".executeQuery") &&
-      args.length > 0
-    ) {
-      const first: Ref<Expr> = e.args[0]!;
-      if (first.kind === "object") {
-        for (const p of first.props)
-          if (p.kind === "property" && p.key === "sql") {
-            const pt = value(tables, st, p.value);
-            reach(st, "sql", at(p.value), pt);
-          } else if (p.kind === "shorthand" && p.name === "sql") {
-            const pt = prop(tables, st, p);
-            reach(st, "sql", at(first), pt);
-          }
-      } else reach(st, "sql", at(first), args[0]!);
+    if (st.mode === "date" && isExternalSource(module, name))
+      return { mask: 1, from: at(e) };
+    if (st.mode === "taint") {
+      stdSinks(tables, st, callee, e.args, args);
+      if (module === "" && name === "Html.static raw" && args.length > 0)
+        reach(st, "html", at(e.args[0]!), args[0]!);
+      if (
+        (module === "std:sqlite" || module === "std:postgres") &&
+        name.endsWith(".executeQuery") &&
+        args.length > 0
+      ) {
+        const first: Ref<Expr> = e.args[0]!;
+        if (first.kind === "object") {
+          for (const p of first.props)
+            if (p.kind === "property" && p.key === "sql") {
+              const pt = value(tables, st, p.value);
+              reach(st, "sql", at(p.value), pt);
+            } else if (p.kind === "shorthand" && p.name === "sql") {
+              const pt = prop(tables, st, p);
+              reach(st, "sql", at(first), pt);
+            }
+        } else reach(st, "sql", at(first), args[0]!);
+      }
+      if (module === "std:query") return none();
+      if (module === "std:child_process" || module === "bun")
+        shellText(tables, st, e.args);
     }
-    if (module === "std:query") return none();
-    if (module === "std:child_process" || module === "bun")
-      shellText(tables, st, e.args);
   }
   if (e.callee.kind === "member" && STORES.has(e.callee.name)) {
     let stored = none();
@@ -989,6 +1019,12 @@ function refusal(
   at: Ref<Span>,
   from: Span | undefined,
 ): CompileError {
+  if (kind === "date") {
+    let w = catalogued("W0026", "warnings.externalDate", [], at.start, at.end);
+    if (from !== undefined)
+      w.notes.push(noted("warnings.externalDateFrom", [], from.start, from.end));
+    return w;
+  }
   let e = catalogued(
     "E0514",
     kind === "sql"
@@ -1003,6 +1039,55 @@ function refusal(
   if (from !== undefined)
     e.notes.push(noted("taint.source", [], from.start, from.end));
   return e;
+}
+
+// Whether a std call reads text from a file or the environment.
+function isExternalSource(module: string, name: string): boolean {
+  if (
+    (module === "std:process" || module === "std:Bun" || module === "bun") &&
+    (name === "env" || name === "__envEntries" || name === "__envObject")
+  )
+    return true;
+  if (
+    module === "std:env" &&
+    (name === "loadEnv" ||
+      name === "parseDotenv" ||
+      name === "dotenvText" ||
+      name === "EnvValues.get")
+  )
+    return true;
+  if (
+    module === "std:fs" &&
+    (name === "readFileSync" ||
+      name === "readFileSyncText" ||
+      name === "readSync" ||
+      name === "FileHandle.readFile" ||
+      name === "FileHandle.read")
+  )
+    return true;
+  if (
+    module === "std:fs/promises" &&
+    (name === "readFile" ||
+      name === "readFileText" ||
+      name === "FileHandle.readFile" ||
+      name === "FileHandle.read")
+  )
+    return true;
+  if (
+    (module === "std:Bun" || module === "bun") &&
+    (name === "file" ||
+      name === "BunFile.text" ||
+      name === "BunFile.json" ||
+      name === "BunFile.bytes" ||
+      name === "BunFile.arrayBuffer")
+  )
+    return true;
+  if (
+    (module === "std:readline" || module === "std:stdin") &&
+    (name === "readLine" || name === "readline" || name === "readStdin")
+  )
+    return true;
+  return false;
 }
 
 // Whether a type is std's Request, or a reference to one.

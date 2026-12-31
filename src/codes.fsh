@@ -1421,7 +1421,7 @@ function main() {
 '@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
 names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
 warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
-'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store', 'regex-blowup', 'lost-copy', 'stale-copy' or 'deep-copy', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store', 'regex-blowup', 'lost-copy', 'stale-copy', 'deep-copy' or 'external-date', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
 warning, so the program still builds.
 
 ESLint reports the same with '--report-unused-disable-directives'.
@@ -1587,6 +1587,30 @@ function main() {
 function main() {
   const b = new Bag([1, 2, 3]);
   console.log(b.total());
+}`,
+    },
+  },
+  W0026: {
+    title: "new Date(text) given text from outside the program",
+    long: {
+      text: `In Fish, 'new Date(text)' panics when 'text' is not a valid ISO 8601 or HTTP date, where
+JavaScript returns an Invalid Date. Passing text that came from a request, a file, or the
+environment can crash the program on malformed input. It is a warning, so the program still builds;
+turn it off as 'external-date'.
+
+To fix it, parse the text with 'Date.parse(text)', check for null, and pass the timestamp to
+'new Date(ms)'.`,
+      example: `function main() {
+  const raw = process.env.START_AT ?? "";
+  const d = new Date(raw);
+  console.log(d.toISOString());
+}`,
+      fixed: `function main() {
+  const raw = process.env.START_AT ?? "";
+  const ms = Date.parse(raw);
+  if (ms === null) return;
+  const d = new Date(ms);
+  console.log(d.toISOString());
 }`,
     },
   },

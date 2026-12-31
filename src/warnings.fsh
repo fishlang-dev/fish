@@ -33,7 +33,7 @@ import type {
 } from "./parser.fsh";
 import { stdModuleAt, textAt, writtenAt } from "./program.fsh";
 import { STD_BASE } from "./std.fsh";
-import { isQueryCall } from "./taint.fsh";
+import { externalDateWarnings, isQueryCall } from "./taint.fsh";
 
 // What the compiler reports without failing the build: variables and parameters nothing reads,
 // `let`s nothing changes, values overwritten before anything reads them, copies of a Map's values whose changes are lost, statements control can never reach, calls that block an async function's
@@ -212,6 +212,7 @@ export function warnings(
   all = all.concat(deepCopies(tables, compiled));
   all = all.concat(lostCopies(tables, compiled));
   all = all.concat(staleCopies(tables, compiled));
+  all = all.concat(externalDateWarnings(tables, compiled));
   all.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   return all;
 }

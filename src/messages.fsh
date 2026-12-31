@@ -4950,6 +4950,9 @@ export const ENGLISH: Record<string, string> = {
     "the '{0}' '{1}' gives is dropped, but '@mustUse' says to use it: {2}; use it, or write 'void' before the call to drop it on purpose",
   "warnings.rustBorrow":
     "'&{0}' is an intersection of one type, so this parameter takes '{0}' owned; to borrow it, write 'Ref<{0}>', or 'Mut<{0}>' for Rust's '&mut'",
+  "warnings.externalDate":
+    "new Date() panics on invalid text from outside the program; parse it with Date.parse() and check for null",
+  "warnings.externalDateFrom": "the text came from outside here",
   "topology.both":
     "service '{0}' is linked into this binary or reached at its 'url', not both; remove one of the two",
   "topology.key": "a service's table takes 'url' or 'linked', not '{0}'",
@@ -5178,6 +5181,10 @@ export const ENGLISH: Record<string, string> = {
     "the top-level counter becomes 'const {0} = new Atomic({1})', updated with 'add' and 'sub' and read with 'load()'",
   "migrate.dataInterface":
     "'interface {0}' holds only fields, so it becomes 'type {0} = ...'",
+  "migrate.dateParse":
+    "new Date() panics in Fish on invalid text where JavaScript gives an Invalid Date; parse with Date.parse() and check for null",
+  "migrate.dateParseGuided":
+    "new Date() panics in Fish on invalid text where JavaScript gives an Invalid Date; use Date.parse() and check for null before constructing Date",
   "migrate.directive":
     "an edition directive is written '// @fish-edition native', '// @fish-edition rc' or '// @fish-edition ts-compat'",
   "migrate.fileRenamed":
