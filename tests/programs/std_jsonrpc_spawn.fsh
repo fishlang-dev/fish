@@ -1,6 +1,6 @@
-// expect: line: sum=42 concurrent=slow-ok|fast-ok reverse=hello:42 note=from-child timeout=true after_timeout=9 stderr_cb=true stderr_stream=true
+// expect: line: sum=42 concurrent=slow-ok|fast-ok reverse=hello:42 note=from-child timeout=true aborted=true after_timeout=9 stderr_cb=true stderr_stream=true
 // expect: lsp: echo=😀魚-café chunked=chunk-ok note=lsp-note
-// expect: oversize: line=true lsp=true
+// expect: oversize: line=true lsp=true dup_cl=true
 // expect: crash: failed=2 has_code=true
 // expect: stop: closed_sig=SIGTERM disposed_ok=true
 // expect: serve_stdio: sum=42 err=-32000:nope:{"why":1}
@@ -230,6 +230,14 @@ async function runServerOversizeLsp(): Promise<void> {
   }
 }
 
+async function runServerDupCl(): Promise<void> {
+  for await (const _chunk of process.stdin) {
+    writeStdoutRaw("Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}");
+    await sleep(500);
+    return;
+  }
+}
+
 async function runServerCrash(): Promise<void> {
   const _line = await readLine();
   process.exit(42);
@@ -319,6 +327,24 @@ async function testLineMode(): Promise<void> throws
       timedOut = true;
     }
   }
+  // Per-call AbortSignal cancellation should fail cleanly without breaking subsequent calls.
+  const ac = new AbortController();
+  const sig = ac.signal;
+  const aborter = spawn(async () => {
+    await sleep(25);
+    ac.abort();
+  });
+  let aborted = false;
+  try {
+    const _never2 = await client.call<Json, string>("hang", null, {
+      signal: sig,
+    });
+  } catch (e) {
+    if (e instanceof RpcError && e.message.includes("aborted")) {
+      aborted = true;
+    }
+  }
+  await aborter.join();
   const afterTimeout = await client.call<AddParams, i64>("add", { a: 4, b: 5 });
 
   client.close();
@@ -328,7 +354,7 @@ async function testLineMode(): Promise<void> throws
   const noteGot = box.notes.update((list) => list.join(","));
 
   console.log(
-    `line: sum=${sum} concurrent=${slowRes}|${fastRes} reverse=${rev.remembered}:${rev.asked} note=${noteGot} timeout=${timedOut} after_timeout=${afterTimeout} stderr_cb=${cbStderr.includes("stderr-log-line")} stderr_stream=${streamStderr.includes("stderr-log-line")}`,
+    `line: sum=${sum} concurrent=${slowRes}|${fastRes} reverse=${rev.remembered}:${rev.asked} note=${noteGot} timeout=${timedOut} aborted=${aborted} after_timeout=${afterTimeout} stderr_cb=${cbStderr.includes("stderr-log-line")} stderr_stream=${streamStderr.includes("stderr-log-line")}`,
   );
 }
 
@@ -393,7 +419,22 @@ async function testOversized(): Promise<void> throws IoError {
   }
   const _e2 = await c2.stop();
 
-  console.log(`oversize: line=${lineRejected} lsp=${lspRejected}`);
+  const c3 = RpcClient.spawn(process.execPath, ["--server-dup-cl"], {
+    framing: "content-length",
+  });
+  let dupClRejected = false;
+  try {
+    const _r = await c3.call<Json, string>("dup", null);
+  } catch (e) {
+    if (e instanceof RpcError && e.message.includes("Content-Length")) {
+      dupClRejected = true;
+    }
+  }
+  const _e3 = await c3.stop();
+
+  console.log(
+    `oversize: line=${lineRejected} lsp=${lspRejected} dup_cl=${dupClRejected}`,
+  );
 }
 
 async function expectCrashError(
@@ -475,6 +516,10 @@ async function main(): Promise<void> throws
   }
   if (mode === "--server-oversize-lsp") {
     await runServerOversizeLsp();
+    return;
+  }
+  if (mode === "--server-dup-cl") {
+    await runServerDupCl();
     return;
   }
   if (mode === "--server-crash") {

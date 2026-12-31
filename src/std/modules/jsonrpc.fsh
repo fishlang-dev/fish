@@ -819,10 +819,15 @@ async function* __rpcStderrStream(
 ): AsyncGenerator<string> {
   if (state === null) return;
   state.stderrConsumed.store(true);
-  while (true) {
-    const chunk = await state.stderrChan.receive();
-    if (chunk === null) break;
-    yield chunk;
+  try {
+    while (true) {
+      const chunk = await state.stderrChan.receive();
+      if (chunk === null) break;
+      yield chunk;
+    }
+  } finally {
+    state.stderrConsumed.store(false);
+    while (state.stderrChan.tryReceive() !== null) {}
   }
 }
 
@@ -982,15 +987,17 @@ function __rpcHeadersEnd(buf: Ref<u8[]>, from: usize): i64 {
   return -1;
 }
 
-// Parses Content-Length from an LSP header block. Returns >= 0 on success, -1 for missing or
-// malformed Content-Length, or -2 when the declared length exceeds maxMessageBytes.
+// Parses Content-Length from an LSP header block. Returns >= 0 on success, -1 for missing,
+// duplicate, or malformed Content-Length, or -2 when the declared length exceeds maxMessageBytes.
 function __rpcParseContentLength(headerText: string, maxBytes: i64): i64 {
   const lines = headerText.split("\r\n");
+  let found: i64 = -1;
   for (const line of lines) {
     const colon = line.indexOf(":");
     if (colon <= 0) continue;
     const name = line.slice(0, colon).trim().toLowerCase();
     if (name !== "content-length") continue;
+    if (found >= 0) return -1;
     const digits = line.slice(colon + 1).trim();
     if (digits.length === 0) return -1;
     let value: i64 = 0;
@@ -998,12 +1005,12 @@ function __rpcParseContentLength(headerText: string, maxBytes: i64): i64 {
       const ch = digits.charCodeAt(i);
       if (ch < 48 || ch > 57) return -1;
       const d = (ch - 48) as i64;
-      if (value > (maxBytes - d) / 10) return -2;
+      if (d > maxBytes || value > (maxBytes - d) / 10) return -2;
       value = value * 10 + d;
     }
-    return value;
+    found = value;
   }
-  return -1;
+  return found;
 }
 
 async function __rpcChildReader(
