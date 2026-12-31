@@ -395,3 +395,126 @@ test("proxyTo does NOT retry when request body is streaming", async () => {
   );
   await stopServer(healthy);
 });
+
+test("proxyTo marks backend unhealthy without crashing when custom healthCheck.check throws", async () => {
+  const s2Allow = shared({ ok: new Atomic<i64>(0) });
+  const s2Flag = s2Allow.clone();
+  const s2Hits = shared({ n: new Atomic<i64>(0) });
+  const s2Count = s2Hits.clone();
+
+  const s1 = await startServer(async (_req: Request) => new Response("s1"));
+  const s2 = await startServer(async (_req: Request) => {
+    s2Count.n.add(1);
+    return new Response("s2");
+  });
+  const s2Url = s2.url;
+
+  const handler = proxyTo([s1.url, s2.url], {
+    strategy: "round-robin",
+    healthCheck: {
+      intervalMs: 60,
+      timeoutMs: 500,
+      check: async (url: string): Promise<boolean> throws Error => {
+        if (url === s2Url && s2Flag.ok.load() === 0) {
+          throw new Error("probe connection failed");
+        }
+        return true;
+      },
+    },
+  });
+
+  // While s2's custom probe throws, proxyTo must not crash and must route only to s1.
+  for (let i: i64 = 0; i < 4; i++) {
+    const res = await handler(new Request("http://front/work"));
+    eq(res.status, 200, "healthy s1 answers while s2 probe throws");
+    same(await res.text(), "s1", "only s1 serves while s2 probe throws");
+  }
+  eq(s2Hits.n.load(), 0, "s2 skipped while custom probe throws");
+
+  // Once s2's probe stops throwing and returns true, s2 re-enters rotation.
+  s2Allow.ok.store(1);
+  await sleep(80);
+
+  let sawS2 = false;
+  for (let i: i64 = 0; i < 4; i++) {
+    const res = await handler(new Request("http://front/work"));
+    eq(res.status, 200, "status after custom probe recovers");
+    if ((await res.text()) === "s2") sawS2 = true;
+  }
+  assert(sawS2, "s2 re-entered rotation after custom probe stopped throwing");
+  await stopServer(s1);
+  await stopServer(s2);
+});
+
+test("proxyTo keeps health-checked backend out of rotation after fallback 503 until probe passes", async () => {
+  const s1Healthy = shared({ ok: new Atomic<i64>(0) });
+  const s1Flag = s1Healthy.clone();
+  const s2Healthy = shared({ ok: new Atomic<i64>(0) });
+  const s2Flag = s2Healthy.clone();
+  const s2AppHits = shared({ n: new Atomic<i64>(0) });
+  const s2AppCount = s2AppHits.clone();
+
+  const s1 = await startServer(async (req: Request) => {
+    if (req.path === "/healthz") {
+      return s1Flag.ok.load() === 1
+        ? new Response("ok", { status: 200 })
+        : new Response("down", { status: 503 });
+    }
+    return new Response("s1-ok", { status: 200 });
+  });
+  const s2 = await startServer(async (req: Request) => {
+    if (req.path === "/healthz") {
+      return s2Flag.ok.load() === 1
+        ? new Response("ok", { status: 200 })
+        : new Response("down", { status: 503 });
+    }
+    s2AppCount.n.add(1);
+    return new Response("s2-degraded", { status: 503 });
+  });
+
+  const handler = proxyTo([s1.url, s2.url], {
+    strategy: "round-robin",
+    healthCheck: {
+      path: "/healthz",
+      intervalMs: 80,
+      timeoutMs: 500,
+    },
+  });
+
+  // Both backends start failing /healthz. Request 1 falls back to s1; request 2 falls back to s2
+  // which returns HTTP 503. Returning 503 must NOT clear s2's unhealthy health-check state.
+  const r1 = await handler(new Request("http://front/item"));
+  eq(r1.status, 200, "fallback 1 answered by s1");
+  const r2 = await handler(new Request("http://front/item"));
+  eq(r2.status, 503, "fallback 2 answered by s2 with 503");
+  eq(s2AppHits.n.load(), 1, "s2 saw the single all-unhealthy fallback request");
+
+  // Now s1's /healthz recovers while s2's /healthz still fails. Wait past intervalMs.
+  s1Healthy.ok.store(1);
+  await sleep(100);
+
+  // Subsequent requests must go ONLY to s1; s2 must stay out of rotation because its probe failed.
+  for (let i: i64 = 0; i < 4; i++) {
+    const res = await handler(new Request("http://front/item"));
+    eq(res.status, 200, "only healthy s1 serves");
+    same(await res.text(), "s1-ok", "s2 remains out of rotation after 503");
+  }
+  eq(
+    s2AppHits.n.load(),
+    1,
+    "s2 received no new requests while still failing /healthz",
+  );
+
+  // Once s2's /healthz passes, s2 re-enters rotation.
+  s2Healthy.ok.store(1);
+  await sleep(100);
+
+  let sawS2After = false;
+  for (let i: i64 = 0; i < 4; i++) {
+    const res = await handler(new Request("http://front/item"));
+    if ((await res.text()) === "s2-degraded") sawS2After = true;
+  }
+  assert(sawS2After, "s2 re-entered rotation once its /healthz passed");
+  await stopServer(s1);
+  await stopServer(s2);
+});

@@ -12,7 +12,7 @@ export type ProxyHealthCheck = {
   // Timeout in milliseconds for each health probe (defaults to 1000).
   timeoutMs?: i64;
   // Custom health probe function; when set, overrides the HTTP GET probe.
-  check?: (url: string) => Promise<boolean>;
+  check?: (url: string) => Promise<boolean> throws Error;
 };
 
 export type ProxyOptions = {
@@ -43,7 +43,7 @@ type ProxyHealthConfig = {
   intervalMs: i64;
   timeoutMs: i64;
   customCheck: boolean;
-  check: (url: string) => Promise<boolean>;
+  check: (url: string) => Promise<boolean> throws Error;
 };
 
 type ProxyPool = {
@@ -114,15 +114,21 @@ function proxySafeMethod(method: string): boolean {
   );
 }
 
-async function proxyDefaultHealthCheck(_url: string): Promise<boolean> {
+async function proxyDefaultHealthCheck(
+  _url: string,
+): Promise<boolean> throws Error {
   return true;
 }
 
 async function proxyRunCustomCheck(
-  fn: (url: string) => Promise<boolean>,
+  fn: (url: string) => Promise<boolean> throws Error,
   url: string,
 ): Promise<boolean> {
-  return await fn(url);
+  try {
+    return await fn(url);
+  } catch (_e) {
+    return false;
+  }
 }
 
 async function proxyRunHttpProbe(
@@ -290,8 +296,9 @@ async function proxyForwardSingle(
 ): Promise<Response> {
   const headers = proxyBuildRequestHeaders(req);
   const method = req.method.clone();
+  const upperMethod = method.toUpperCase();
   let body: u8[] | null = null;
-  if (method !== "GET" && method !== "HEAD" && !req.bodyUsed) {
+  if (upperMethod !== "GET" && upperMethod !== "HEAD" && !req.bodyUsed) {
     body = await req.bytes();
   }
   try {
@@ -325,6 +332,7 @@ async function proxyForwardPool(
   const headers = proxyBuildRequestHeaders(req);
   const targetPath = proxyExtractTarget(req.url);
   const method = req.method.clone();
+  const upperMethod = method.toUpperCase();
   const bodyAlreadyUsed = req.bodyUsed;
 
   // For safe methods without a body, retries never lose data. If a body stream is present
@@ -333,8 +341,8 @@ async function proxyForwardPool(
   let bodyStream: ReadableStream<u8[]> | null = null;
   let bodyBytes: u8[] | null = null;
   let hasBody = false;
-  if (method !== "GET" && method !== "HEAD" && !bodyAlreadyUsed) {
-    if (proxySafeMethod(method)) {
+  if (upperMethod !== "GET" && upperMethod !== "HEAD" && !bodyAlreadyUsed) {
+    if (proxySafeMethod(upperMethod)) {
       bodyStream = req.body;
       hasBody = bodyStream !== null;
     } else {
@@ -344,7 +352,7 @@ async function proxyForwardPool(
   }
 
   const canRetry =
-    proxySafeMethod(method) && !bodyAlreadyUsed && !hasBody;
+    proxySafeMethod(upperMethod) && !bodyAlreadyUsed && !hasBody;
 
   if (pool.health.enabled) {
     await proxyRefreshHealth(pool.clone());
@@ -385,8 +393,10 @@ async function proxyForwardPool(
       const kept = proxyFilterHeaders(res.headers);
       const status = res.status;
       const resBytes = await res.bytes();
-      pool.backends[idx].healthFailed.store(0);
-      pool.backends[idx].unhealthyUntil.store(0);
+      if (!pool.health.enabled) {
+        pool.backends[idx].healthFailed.store(0);
+        pool.backends[idx].unhealthyUntil.store(0);
+      }
       return new Response(resBytes.length === 0 ? null : resBytes, {
         status,
         headers: kept,
@@ -429,7 +439,7 @@ export function proxyTo(
   let healthIntervalMs: i64 = 5000;
   let healthTimeoutMs: i64 = 1000;
   let healthCustomCheck = false;
-  let healthCheckFn: (url: string) => Promise<boolean> =
+  let healthCheckFn: (url: string) => Promise<boolean> throws Error =
     proxyDefaultHealthCheck;
 
   if (options !== undefined && options!.healthCheck !== undefined) {
