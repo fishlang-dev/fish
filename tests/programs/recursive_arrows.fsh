@@ -21,7 +21,7 @@ function main() {
   console.log(pow(5));
 }
 // case: recursive_arrow_needs_return_type
-// error: 'fact' calls itself, so its return type has to be written
+// expect: 120
 function main() {
   const fact = (n: i64) => (n <= 1 ? 1 : n * fact(n - 1));
   console.log(fact(5));

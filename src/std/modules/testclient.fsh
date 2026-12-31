@@ -1,3 +1,5 @@
+declare function fsh_rt_random_fill(at: MutPtr<u8>, count: usize): void;
+
 export type TestClientOptions = {
   cookies?: boolean;
 };

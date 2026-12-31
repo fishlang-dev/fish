@@ -436,6 +436,8 @@ function lines(mark: string, text: string): string {
     .split("\n")
     .map((line) => `${mark} ${line}\n`)
     .join("");
+}
+
 function truncateSingleLine(text: string): string {
   if (text.length <= MAX_SINGLE_LINE) return text;
   return `${text.slice(0, MAX_SINGLE_LINE as i64)}... (truncated, ${text.length} bytes total)`;

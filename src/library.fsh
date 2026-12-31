@@ -1297,7 +1297,7 @@ export class Library<C extends Context> {
         callback.start,
         callback.end,
       );
-    if (PREDICATES.has(name) && gives !== "boolean") {
+    if (PREDICATES.has(name) && this.ctx.tables().typing.lower(gives) !== "boolean") {
       throw catalogued(
         "E0506",
         "expr.helperPredicate",
@@ -1357,6 +1357,9 @@ export class Library<C extends Context> {
         : element0;
     const expected = this.ctx.exprsState.wanted.get(e);
     if (name !== "every" && kept !== element0 && expected !== undefined) {
+      const expRec = recOf(this.typing(), expected);
+      const wantedType =
+        expRec?.kind === "ref" ? expRec.to : expected;
       const narrow =
         name === "filter"
           ? this.ctx.tables().typing.arrayType(kept)
@@ -1366,8 +1369,8 @@ export class Library<C extends Context> {
           ? array
           : this.ctx.tables().typing.unionType([element0, "null"]);
       if (
-        !this.ctx.tables().typing.fits(narrow, expected) &&
-        this.ctx.tables().typing.fits(whole, expected)
+        !this.ctx.tables().typing.fits(narrow, wantedType) &&
+        this.ctx.tables().typing.fits(whole, wantedType)
       )
         kept = element0;
     }

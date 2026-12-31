@@ -992,7 +992,7 @@ function abstractField(
       m.end,
     );
   const type: Ref<TypeNode> = m.type;
-  const kept = m.modifiers.filter(
+  const kept: Modifier[] = m.modifiers.filter(
     (x) => x !== "abstract" && x !== "readonly" && x !== "accessor",
   );
   const access = modifiers(kept, { start: m.start, end: m.end }, name);
