@@ -44,6 +44,8 @@ const FISH_GLOBALS = new Set<string>([
   "ptrOf",
   "mutPtrOf",
   "nullPtr",
+  "volatileRead",
+  "volatileWrite",
   "cString",
   "fromCString",
   "quote",

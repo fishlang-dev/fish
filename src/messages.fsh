@@ -1804,6 +1804,12 @@ export const ENGLISH: Record<string, string> = {
     "'viewFrom' borrows the variable holding its pointer, for as long as the view is used; put the pointer in a variable first",
   "expr.viewPointer":
     "'{0}' takes a raw pointer like 'Ptr<u8>' first, not '{1}'",
+  "expr.volatileNeedsPtr":
+    "'{0}' needs a raw pointer ('Ptr<T>' or 'MutPtr<T>'), not '{1}'",
+  "expr.volatileTypeArgs":
+    "'{0}' takes at most 1 type argument",
+  "expr.volatileTypeMismatch":
+    "'{0}<{1}>' expects a pointer to '{1}', not '{2}'",
   "expr.weakNewArgs":
     "'new Weak<T>()' takes no value and reaches none; make a Weak that reaches one with 'rc.downgrade()'",
   "expr.weakNoMethod":
