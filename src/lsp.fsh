@@ -67,6 +67,7 @@ import { resolveSpecifier, specifierOf } from "./modules.fsh";
 import { format } from "./printer.fsh";
 import { formatRange } from "./fmt.fsh";
 import { findManifest, MANIFEST } from "./manifest.fsh";
+import { manifestCompletions, manifestHover } from "./lsp_manifest.fsh";
 import { checkManifest, loadManifest, readWorkspace } from "./workspace.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
@@ -523,8 +524,8 @@ function isPorted(uri: string): boolean {
   );
 }
 
-// Whether the document at `uri` is a package's manifest, which is checked as one and answers no
-// request made of Fish source.
+// Whether the document at `uri` is a package's manifest, which is checked as one and answers
+// completion and hover from the manifest schema rather than Fish source requests.
 function isManifest(uri: string): boolean {
   return uri.startsWith("file:") && uri.endsWith(`/${MANIFEST}`);
 }
@@ -4428,6 +4429,29 @@ export class Server {
           contents: { kind: "markdown", value: found!.value },
           range: found!.range,
         }),
+      };
+    }
+    if (method === "textDocument/hover" && isManifest(reqUri)) {
+      const at: Ref<Position | undefined> = params.position;
+      const text = this.documents.get(reqUri);
+      if (at === undefined || text === undefined) return { result: "null" };
+      const found = manifestHover(text!, at!.line, at!.character);
+      if (found === undefined) return { result: "null" };
+      return {
+        result: JSON.stringify({
+          contents: { kind: "markdown", value: found!.value },
+          range: found!.range,
+        }),
+      };
+    }
+    if (method === "textDocument/completion" && isManifest(reqUri)) {
+      const at: Ref<Position | undefined> = params.position;
+      const text = this.documents.get(reqUri);
+      if (at === undefined || text === undefined) return { result: "[]" };
+      return {
+        result: JSON.stringify(
+          manifestCompletions(text!, at!.line, at!.character),
+        ),
       };
     }
     if (
