@@ -406,8 +406,8 @@ export const COMMANDS: Command[] = [
   {
     name: "load",
     summary:
-      "load-test with virtual users, ramping stages and checks, as k6 runs a scenario",
-    usage: ["fishc load <scenario.fsh>"],
+      "load-test with virtual users, ramping stages, checks and thresholds, as k6 runs a scenario",
+    usage: ["fishc load <scenario.fsh> [--json <path>]"],
   },
   {
     name: "proxy",

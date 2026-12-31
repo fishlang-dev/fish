@@ -98,7 +98,9 @@ export function loadProgram(path: string, s: Ref<Scenario>): string {
     s.setup === undefined
       ? ""
       : `    const ${data === "" ? "_data" : "data"} = ${awaited(s.setup!, "setup()")};\n`;
-  return `import { countError, report, run } from "std:load";
+  return `import { mkdirSync, writeFileSync } from "std:fs";
+import { countError, report, run, summaryJson, thresholdsPassed } from "std:load";
+import { dirname } from "std:path";
 import scenario${imports} from ${JSON.stringify(path)};
 
 async function main(): Promise<void> {
@@ -107,6 +109,14 @@ ${setup}    const summary = await run(${s.options ? "options.clone()" : "{}"}, a
 ${body}
     });
     console.log(report(summary));
+    const jsonArgs = process.argv.slice(2);
+    if (jsonArgs.length > 0 && jsonArgs[0]!.length > 0) {
+      const outPath = jsonArgs[0]!;
+      const dir = dirname(outPath);
+      if (dir.length > 0 && dir !== ".") mkdirSync(dir, { recursive: true });
+      writeFileSync(outPath, summaryJson(summary) + "\\n");
+    }
+    if (!thresholdsPassed(summary)) process.exit(1);
   } catch (e) {
     console.error("fishc load: " + e.message);
     process.exit(1);
