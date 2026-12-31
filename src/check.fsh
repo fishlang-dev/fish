@@ -264,6 +264,7 @@ import {
   type FutureType,
   type Field,
   type GeneratorType,
+  isFloat,
   isInteger,
   isNumeric,
   type ClassType,
@@ -271,6 +272,7 @@ import {
   type CallbackType,
   type FunctionType,
   type Integer,
+  type Numeric,
   type RefType,
   type Type,
   type Typing,
@@ -2943,8 +2945,10 @@ export type CheckerParts = {
   done: Set<InstanceId>;
   rustTypes: Map<string, string>;
   views: Map<InstanceId, Type>;
-  demands: NodeMap<Declarator, Integer>;
+  demands: NodeMap<Declarator, Numeric>;
   candidates: Map<LocalId, Declarator>;
+  reduceCandidates: Map<LocalId, usize>;
+  reduceDemands: Map<usize, Numeric>;
   firstTypes: Map<usize, Type>;
   selfChanges: Map<usize, OwnChange[]>;
   demanded: usize;
@@ -2996,6 +3000,8 @@ function checkerApart(c: Checker): { tables: Tables; parts: CheckerParts } {
       views: c.views,
       demands: c.demands,
       candidates: c.candidates,
+      reduceCandidates: c.reduceCandidates,
+      reduceDemands: c.reduceDemands,
       firstTypes: c.firstTypes,
       selfChanges: c.selfChanges,
       demanded: c.demanded,
@@ -3074,10 +3080,14 @@ class Checker
   rustTypes: Map<string, string>;
   // Each concrete instance's return type as its own body saw it, before lowering.
   views: Map<InstanceId, Type>;
-  // Each unannotated `let` of integer literals a use needs as another integer type, as Rust
+  // Each unannotated `let` of integer literals a use needs as another numeric type, as Rust
   // infers it, and the variables still open to that in the pass being checked.
-  demands: NodeMap<Declarator, Integer>;
+  demands: NodeMap<Declarator, Numeric>;
   candidates: Map<LocalId, Declarator>;
+  // Each `reduce` or `reduceRight` accumulator parameter initialized from a whole-number literal
+  // whose initial value may take a float type, and the float types demanded for those initial values.
+  reduceCandidates: Map<LocalId, usize>;
+  reduceDemands: Map<usize, Numeric>;
   // The type each `let` with neither a type nor a value took from its first assignment, in the
   // instance being checked.
   firstTypes: Map<usize, Type>;
@@ -3206,7 +3216,9 @@ class Checker
     this.done = new Set<InstanceId>();
     this.rustTypes = new Map<string, string>();
     this.views = new Map<InstanceId, Type>();
-    this.demands = new NodeMap<Declarator, Integer>();
+    this.demands = new NodeMap<Declarator, Numeric>();
+    this.reduceCandidates = new Map<LocalId, usize>();
+    this.reduceDemands = new Map<usize, Numeric>();
     this.firstTypes = new Map<usize, Type>();
     this.selfChanges = new Map<usize, OwnChange[]>();
     this.candidates = new Map<LocalId, Declarator>();
@@ -3265,6 +3277,8 @@ class Checker
     c.views = p.views;
     c.demands = p.demands;
     c.candidates = p.candidates;
+    c.reduceCandidates = p.reduceCandidates;
+    c.reduceDemands = p.reduceDemands;
     c.firstTypes = p.firstTypes;
     c.selfChanges = p.selfChanges;
     c.demanded = p.demanded;
@@ -8802,6 +8816,8 @@ class Checker
     this.needed.clear();
     const outerFirst = new Map<usize, Type>([...this.firstTypes]);
     this.firstTypes.clear();
+    const outerReduce = new Map<usize, Numeric>([...this.reduceDemands]);
+    this.reduceDemands.clear();
     let outerChanges = new Map<usize, OwnChange[]>();
     for (const [n, list] of this.selfChanges) outerChanges.set(n, list.slice());
     this.selfChanges.clear();
@@ -8935,6 +8951,7 @@ class Checker
       this.tables.typing.unrunning = outerUnrunning;
       this.tables.typing.asNever = outerAsNever;
       this.firstTypes = outerFirst;
+      this.reduceDemands = outerReduce;
       this.selfChanges = outerChanges;
     }
   }
@@ -10363,6 +10380,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         const id = this.locals().get(p)!;
         this.state.assignedParams.add(id);
       }
+      if (i === 0 && p.type === undefined && contextual !== undefined) {
+        const reduceInit = this.cx.tables.typing.reduceCallbacks.get(contextual);
+        if (reduceInit !== undefined) {
+          const id = this.locals().get(p)!;
+          this.cx.reduceCandidates.set(id, reduceInit);
+        }
+      }
     }
     this.state.hidden = false;
   }
@@ -11113,27 +11137,52 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.cx.instancing().constructs(f, args, argTypes);
   }
 
-  // A candidate meeting another integer type demands it, for the next pass.
+  // A candidate meeting another numeric type demands it, for the next pass.
   // A closure's capture stands for the variable it captures. The first demand decides,
   // and a different one is the usual mismatch once it applies.
   infer(this: Mut<this>, e: Ref<Expr>, to: Type): boolean {
-    const s = this.candidateOf(e);
-    if (
-      s === undefined ||
-      s.init === undefined ||
-      !isInteger(to) ||
-      to === "i64"
-    )
-      return false;
-    if (this.cx.demands.has(s)) return this.cx.demands.get(s) === to;
-    this.cx.demands.set(s, to);
+    if (!isNumeric(to) || to === "i64") return false;
+    const local = this.originLocal(e);
+    if (local === undefined) return false;
+    const s = this.cx.candidates.get(local);
+    if (s !== undefined && s.init !== undefined) {
+      if (isFloat(to) && !this.exprs().literalOnly(s.init, true)) return false;
+      if (this.cx.demands.has(s)) return this.cx.demands.get(s) === to;
+      this.cx.demands.set(s, to);
+      this.cx.demanded++;
+      return true;
+    }
+    const reduceInit = this.cx.reduceCandidates.get(local);
+    if (reduceInit !== undefined && isFloat(to))
+      return this.demandReduce(reduceInit, to);
+    return false;
+  }
+
+  // Whether `e` names an open whole-number literal variable or `reduce` accumulator.
+  isCandidate(this: Mut<this>, e: Ref<Expr>): boolean {
+    const local = this.originLocal(e);
+    if (local === undefined) return false;
+    const s = this.cx.candidates.get(local);
+    if (s !== undefined && s.init !== undefined) return true;
+    return this.cx.reduceCandidates.has(local);
+  }
+
+  // The float type demanded for a `reduce` or `reduceRight` whole-number literal initial value.
+  reduceDemand(this: Mut<this>, e: Ref<Expr>): Numeric | undefined {
+    return this.cx.reduceDemands.get(e.id);
+  }
+
+  // Demands a float type for a `reduce` or `reduceRight` whole-number literal initial value.
+  demandReduce(this: Mut<this>, initId: usize, to: Numeric): boolean {
+    if (this.cx.reduceDemands.has(initId))
+      return this.cx.reduceDemands.get(initId) === to;
+    this.cx.reduceDemands.set(initId, to);
     this.cx.demanded++;
     return true;
   }
 
-  // The declaration of the variable `e` names, or of the one a closure's capture stands for,
-  // while its type may still change.
-  private candidateOf(this: Mut<this>, e: Ref<Expr>): Declarator | undefined {
+  // The local `e` names, following closure captures back to the variable they stand for.
+  private originLocal(this: Mut<this>, e: Ref<Expr>): LocalId | undefined {
     let local = e.kind === "ident" ? this.locals().get(e) : undefined;
     let at: InstanceId | undefined = this.state.instanceId;
     while (local !== undefined && at !== undefined) {
@@ -11142,6 +11191,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       local = from === "this" ? undefined : from;
       at = parentOf(this.cx.tables.arenas, at);
     }
+    return local;
+  }
+
+  // The declaration of the variable `e` names, or of the one a closure's capture stands for,
+  // while its type may still change.
+  private candidateOf(this: Mut<this>, e: Ref<Expr>): Declarator | undefined {
+    const local = this.originLocal(e);
     return local !== undefined ? this.cx.candidates.get(local) : undefined;
   }
 

@@ -52,6 +52,7 @@ import {
   type ClosureType,
   type FunctionType,
   type Integer,
+  type Numeric,
   type Type,
   type Typing,
 } from "./typing.fsh";
@@ -95,7 +96,9 @@ export interface CheckerHost extends RegistryHost {
   candidates: Map<LocalId, Declarator>;
   closureBodies: TypeMap<ClosureType, InstanceId>;
   continued: NodeSet<Stmt>;
-  demands: NodeMap<Declarator, Integer>;
+  demands: NodeMap<Declarator, Numeric>;
+  reduceCandidates: Map<LocalId, usize>;
+  reduceDemands: Map<usize, Numeric>;
   firstTypes: Map<usize, Type>;
   exhaustive: NodeSet<Stmt>;
   tryCallees: [CompileError, BodyId[]][];

@@ -801,6 +801,12 @@ export interface Context {
   ): void;
   // Whether a variable whose type is still open takes `to`, for a use needing it.
   infer(this: Mut<this>, e: Ref<Expr>, to: Type): boolean;
+  // Whether `e` names an open whole-number literal variable or `reduce` accumulator.
+  isCandidate(this: Mut<this>, e: Ref<Expr>): boolean;
+  // The float type demanded for a `reduce` or `reduceRight` whole-number literal initial value.
+  reduceDemand(this: Mut<this>, e: Ref<Expr>): Numeric | undefined;
+  // Demands a float type for a `reduce` or `reduceRight` whole-number literal initial value.
+  demandReduce(this: Mut<this>, initId: usize, to: Numeric): boolean;
   // Whether `e` names a `let` written with neither a type nor a value, whether its first
   // assignment is still to come, and the type that assignment gave it.
   untyped(
