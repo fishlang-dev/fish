@@ -1099,6 +1099,51 @@ export function integerMethod(name: string): [string, string] | undefined {
   }
   return undefined;
 }
+// Maps bit-intrinsic names (both short intrinsic names and std:math names) to their canonical
+// lowering name.
+export function bitIntrinsic(name: string): string | undefined {
+  switch (name) {
+    case "clz":
+    case "leadingZeros":
+      return "leadingZeros";
+    case "ctz":
+    case "trailingZeros":
+      return "trailingZeros";
+    case "popcount":
+    case "countOnes":
+      return "countOnes";
+    case "bswap":
+    case "swapBytes":
+      return "swapBytes";
+    case "rotl":
+    case "rotateLeft":
+      return "rotateLeft";
+    case "rotr":
+    case "rotateRight":
+      return "rotateRight";
+    default:
+      return undefined;
+  }
+}
+// Short bit-intrinsic names available as global functions and as methods on every integer width.
+export function bitShortIntrinsic(name: string): string | undefined {
+  switch (name) {
+    case "clz":
+      return "leadingZeros";
+    case "ctz":
+      return "trailingZeros";
+    case "popcount":
+      return "countOnes";
+    case "bswap":
+      return "swapBytes";
+    case "rotl":
+      return "rotateLeft";
+    case "rotr":
+      return "rotateRight";
+    default:
+      return undefined;
+  }
+}
 // `Math`'s functions on f64, by how many numbers each takes.
 export const MATH_FLOAT: Record<string, usize> = {
   floor: 1,

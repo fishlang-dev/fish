@@ -21,6 +21,24 @@ export function rotateRight<T>(x: T, n: u32): T {
 export function swapBytes<T>(x: T): T {
   while (true) {}
 }
+export function clz<T>(x: T): u32 {
+  while (true) {}
+}
+export function ctz<T>(x: T): u32 {
+  while (true) {}
+}
+export function popcount<T>(x: T): u32 {
+  while (true) {}
+}
+export function bswap<T>(x: T): T {
+  while (true) {}
+}
+export function rotl<T>(x: T, n: u32): T {
+  while (true) {}
+}
+export function rotr<T>(x: T, n: u32): T {
+  while (true) {}
+}
 
 // Integer math on i64, as Rust's num-integer gives it.
 

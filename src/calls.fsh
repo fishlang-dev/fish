@@ -87,6 +87,7 @@ import {
   type Call,
   type Context,
   arity,
+  bitIntrinsic,
   isClassType,
   makesPromise,
   renumbered,
@@ -476,7 +477,13 @@ export class Calls<C extends Context> {
   // std:math's `countOnes(x)` and its kin on x's own integer type: the counts give a u32, and a
   // rotation takes its amount as a u32, as the overflow-named shifts do.
   /** @throws {CompileError} */
-  bitCall(this: Mut<this>, args: Ref<Expr[]>, name: string, at: Span): Type {
+  bitCall(
+    this: Mut<this>,
+    args: Ref<Expr[]>,
+    name: string,
+    at: Span,
+    shown: string = name,
+  ): Type {
     const rotate = name === "rotateLeft" || name === "rotateRight";
     if (
       args.length !== (rotate ? 2 : 1) ||
@@ -486,7 +493,7 @@ export class Calls<C extends Context> {
       throw catalogued(
         "E0504",
         rotate ? "expr.bitRotateArgs" : "expr.bitArgs",
-        [name],
+        [shown],
         at.start,
         at.end,
       );
@@ -499,7 +506,7 @@ export class Calls<C extends Context> {
       throw catalogued(
         "E0111",
         "expr.bitInteger",
-        [name, this.typing().show(t)],
+        [shown, this.typing().show(t)],
         x.start,
         x.end,
       );
@@ -510,12 +517,46 @@ export class Calls<C extends Context> {
         throw catalogued(
           "E0111",
           "expr.bitRotateBy",
-          [name, this.typing().show(n)],
+          [shown, this.typing().show(n)],
           by.start,
           by.end,
         );
     }
     return rotate || name === "swapBytes" ? t : "u32";
+  }
+
+  // Branch-hint intrinsics: `likely(cond)` and `unlikely(cond)` return `cond` with an LLVM expect
+  // hint, and `assume(cond)` (inside `unsafe`) emits `@llvm.assume(cond)` returning `void`.
+  /** @throws {CompileError} */
+  hintCall(
+    this: Mut<this>,
+    e: Ref<Call>,
+    name: string,
+  ): { type: Type; what: string } {
+    if (e.optional)
+      throw catalogued("E0505", "expr.alwaysThere", [name], e.start, e.end);
+    if (e.typeArgs.length > 0)
+      throw catalogued("E0106", "expr.bitTypeArgs", [name], e.start, e.end);
+    if (name === "assume")
+      this.expecting().needsUnsafe(
+        "'assume'",
+        { start: e.callee.start, end: e.callee.end },
+        "assuming a false condition is undefined behaviour",
+      );
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+      throw catalogued("E0504", "expr.hintArgs", [name], e.start, e.end);
+    const cond: Ref<Expr> = e.args[0]!;
+    const t = this.ctx.read(cond);
+    if (t !== "boolean")
+      throw catalogued(
+        "E0111",
+        "expr.hintBoolean",
+        [name, this.typing().show(t)],
+        cond.start,
+        cond.end,
+      );
+    this.ctx.tables().hintCalls.setId(e.id, name);
+    return { type: name === "assume" ? "void" : "boolean", what: `'${name}'` };
   }
 
   /** @throws {CompileError} */
@@ -599,13 +640,20 @@ export class Calls<C extends Context> {
       stdModuleAt(this.ctx.tables().files, target.start) === "std:math"
         ? target.name.replace(/-fsh\d+$/, "")
         : undefined;
-    if (bits !== undefined && BIT_FUNCTIONS.includes(bits)) {
+    const canonicalBits =
+      bits !== undefined ? bitIntrinsic(bits) : undefined;
+    if (bits !== undefined && canonicalBits !== undefined) {
       if (e.optional)
         throw catalogued("E0505", "expr.alwaysThere", [bits], e.start, e.end);
       if (e.typeArgs.length > 0)
         throw catalogued("E0106", "expr.bitTypeArgs", [bits], e.start, e.end);
-      const type = this.bitCall(e.args, bits, { start: e.start, end: e.end });
-      this.ctx.tables().bitCalls.setId(e.id, bits);
+      const type = this.bitCall(
+        e.args,
+        canonicalBits,
+        { start: e.start, end: e.end },
+        bits,
+      );
+      this.ctx.tables().bitCalls.setId(e.id, canonicalBits);
       return { type, what: `'${bits}'` };
     }
     // std:util's functions that take any values, as Node's do, given their meaning here.

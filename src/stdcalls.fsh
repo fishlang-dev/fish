@@ -603,6 +603,8 @@ export class StdCalls<H extends CodegenHost> {
       return this.memCall(e, this.host.tables.memCalls.get(e)! === "swap");
     if (this.host.tables.bitCalls.has(e))
       return this.numbers().bitCall(e, this.host.tables.bitCalls.get(e)!);
+    if (this.host.tables.hintCalls.has(e))
+      return this.numbers().hintCall(e, this.host.tables.hintCalls.get(e)!);
     if (
       e.callee.kind === "ident" &&
       e.callee.name === "__openapiText" &&

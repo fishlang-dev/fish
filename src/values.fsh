@@ -102,6 +102,7 @@ import {
   TIMER_METHODS,
   arity,
   binaryWith,
+  bitShortIntrinsic,
   cloneTypeNodes,
   combinerNamed,
   computesKeys,
@@ -1363,6 +1364,14 @@ export class Expressions<C extends Context> implements Union<C> {
       const lowered = this.ctx.tables().typing.lower(receiver);
       if (isInteger(lowered) && integerMethod(callee.name) !== undefined)
         return this.library().integerCall(e, callee, lowered as Integer);
+      const bit = bitShortIntrinsic(callee.name);
+      if (isInteger(lowered) && bit !== undefined)
+        return this.library().integerBitCall(
+          e,
+          callee,
+          lowered as Integer,
+          bit,
+        );
     }
     const rx =
       receiver === undefined ? undefined : this.library().asRegex(receiver);
@@ -2255,6 +2264,54 @@ export class Expressions<C extends Context> implements Union<C> {
       !this.ctx.byName().has("lazy lazy")
     ) {
       throw catalogued("E0801", "expr.lazyTopLevel", [], e.start, e.end);
+    }
+    // Global bit intrinsics (`clz`, `ctz`, `popcount`, `bswap`, `rotl`, `rotr`) when not shadowed.
+    if (callee.kind === "ident") {
+      const canonical = bitShortIntrinsic(callee.name);
+      if (
+        canonical !== undefined &&
+        this.ctx.lookup(callee.name, undefined) === undefined &&
+        !this.ctx.classes().has(callee.name) &&
+        !this.ctx.byName().has(callee.name) &&
+        !this.ctx.byName().has(`const ${callee.name}`) &&
+        !this.ctx.enums().has(callee.name)
+      ) {
+        if (e.optional)
+          throw catalogued(
+            "E0505",
+            "expr.alwaysThere",
+            [callee.name],
+            e.start,
+            e.end,
+          );
+        if (e.typeArgs.length > 0)
+          throw catalogued(
+            "E0106",
+            "expr.bitTypeArgs",
+            [callee.name],
+            e.start,
+            e.end,
+          );
+        const type = this.calls().bitCall(
+          e.args,
+          canonical,
+          { start: e.start, end: e.end },
+          callee.name,
+        );
+        this.ctx.tables().bitCalls.setId(e.id, canonical);
+        return { type, what: `'${callee.name}'` };
+      }
+      if (
+        (callee.name === "likely" ||
+          callee.name === "unlikely" ||
+          callee.name === "assume") &&
+        this.ctx.lookup(callee.name, undefined) === undefined &&
+        !this.ctx.classes().has(callee.name) &&
+        !this.ctx.byName().has(callee.name) &&
+        !this.ctx.byName().has(`const ${callee.name}`) &&
+        !this.ctx.enums().has(callee.name)
+      )
+        return this.calls().hintCall(e, callee.name);
     }
     // `sizeOf<T>()` and `alignOf<T>()`: T's size and alignment in bytes as laid out, which codegen
     // bakes in. The type measured is kept as the callee's, where codegen and comptime read it.
