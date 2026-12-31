@@ -977,7 +977,7 @@ async function show(schema: Ref<Schema>, label: string, source: string) {
   console.log(label + ":", found !== null ? found[1] : "no error");
 }
 async function main(): Promise<void> {
-  const schema = new Schema(new Query());
+  const schema = new Schema(new Query(), undefined, undefined, { maxDepth: 0, maxComplexity: 0 });
   const n: usize = 200000;
   await show(schema, "selections", "{ user " + "{ next ".repeat(n) + "{ id }" + "}".repeat(n + 1));
   await show(schema, "inline fragments", "{ user { " + "... { ".repeat(n) + "id " + "}".repeat(n + 2));
@@ -1060,7 +1060,7 @@ function aliases(n: i64, field: string): string {
   return doc;
 }
 async function main(): Promise<void> throws IoError {
-  const schema = new Schema(new Query(), new Mutation(), undefined, { maxFields: 1000 });
+  const schema = new Schema(new Query(), new Mutation(), undefined, { maxFields: 1000, maxDepth: 0, maxComplexity: 0 });
   await show(schema, "90 items of 10 fields", "{ items(n: 90) {" + aliases(10, "a") + " } }");
   await show(schema, "doubling", "{ user { ...F0 } }" + doubling(9, "id"));
   let xs: Json[] = [];
@@ -1147,7 +1147,7 @@ async function show(schema: Ref<Schema>, label: string, source: string) {
   console.log(label + ":", es.length, es.length > 0 ? "errors, first " + es[0] : "errors");
 }
 async function main(): Promise<void> {
-  const schema = new Schema(new Query());
+  const schema = new Schema(new Query(), undefined, undefined, { maxDepth: 0, maxComplexity: 0 });
   const n = 2000;
   const chain = "{ user { ...F0 } } " + each(n, (i) => `fragment F${i} on User { id ...F${i + 1} }`) + `fragment F${n} on User { `;
   await show(schema, "chain", chain + "id }");
