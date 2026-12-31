@@ -504,6 +504,11 @@ function equivalents(): Map<string, Equivalent> {
   );
   add(
     m,
+    ["js-yaml", "yaml", "yamljs"],
+    IN_STD("std:yaml's parse<T>, parseAll<T> and stringify"),
+  );
+  add(
+    m,
     ["@msgpack/msgpack", "msgpackr", "msgpack-lite", "msgpack5"],
     IN_STD("@derive(MessagePack), with toMessagePack and fromMessagePack"),
   );

@@ -224,11 +224,11 @@ test("YAML's block scalars keep or fold their lines, chomped as their header say
   );
 });
 
-test("YAML that isn't read says why and where: anchors, more than one document, tabs and an unclosed sequence", () => {
+test("YAML that isn't read says why and where: unknown tags, more than one document, tabs and an unclosed sequence", () => {
   same(
-    yaml("a: &x 1\n"),
-    "error: line 1: anchors, aliases and tags aren't read; write the value out in full",
-    "an anchor",
+    yaml("a: !custom 1\n"),
+    "error: line 1: tag '!custom' isn't supported",
+    "an unknown tag",
   );
   same(
     yaml("a: 1\n---\nb: 2\n"),
