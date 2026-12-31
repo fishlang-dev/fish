@@ -504,11 +504,436 @@ function __traceArm(delay: i64): void {
   });
 }
 
+const __TRACE_JSON_MAX_DEPTH: i64 = 64;
+
+type __traceJsonParser = {
+  src: string;
+  pos: usize;
+  ok: boolean;
+};
+
+function __traceJsonWs(p: Mut<__traceJsonParser>): void {
+  const len = p.src.length;
+  while (p.pos < len) {
+    const c = p.src.charCodeAt(p.pos) as i64;
+    if (c !== 32 && c !== 9 && c !== 10 && c !== 13) break;
+    p.pos += 1;
+  }
+}
+
+function __traceJsonHex(c: i64): boolean {
+  return (
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+  );
+}
+
+function __traceJsonFitsI64(raw: string): boolean {
+  const neg = raw.startsWith("-");
+  const start: usize = neg ? 1 : 0;
+  const len = raw.length - start;
+  if (len < 19) return true;
+  if (len > 19) return false;
+  const limit = neg ? "9223372036854775808" : "9223372036854775807";
+  for (let i: usize = 0; i < 19; i++) {
+    const a = raw.charCodeAt(start + i) as i64;
+    const b = limit.charCodeAt(i) as i64;
+    if (a !== b) return a < b;
+  }
+  return true;
+}
+
+// Reads and validates one JSON string literal, returning the raw quoted slice so valid escapes
+// are preserved verbatim without double-escaping.
+function __traceJsonString(p: Mut<__traceJsonParser>): string {
+  const len = p.src.length;
+  if (p.pos >= len || (p.src.charCodeAt(p.pos) as i64) !== 34) {
+    p.ok = false;
+    return "";
+  }
+  const start = p.pos;
+  p.pos += 1;
+  while (p.pos < len) {
+    const c = p.src.charCodeAt(p.pos) as i64;
+    if (c === 34) {
+      p.pos += 1;
+      return p.src.slice(start as i64, p.pos as i64);
+    }
+    if (c < 32) {
+      p.ok = false;
+      return "";
+    }
+    if (c === 92) {
+      p.pos += 1;
+      if (p.pos >= len) {
+        p.ok = false;
+        return "";
+      }
+      const esc = p.src.charCodeAt(p.pos) as i64;
+      if (
+        esc === 34 ||
+        esc === 92 ||
+        esc === 47 ||
+        esc === 98 ||
+        esc === 102 ||
+        esc === 110 ||
+        esc === 114 ||
+        esc === 116
+      ) {
+        p.pos += 1;
+      } else if (esc === 117) {
+        if (p.pos + 4 >= len) {
+          p.ok = false;
+          return "";
+        }
+        for (let k: usize = 1; k <= 4; k++) {
+          if (!__traceJsonHex(p.src.charCodeAt(p.pos + k) as i64)) {
+            p.ok = false;
+            return "";
+          }
+        }
+        p.pos += 5;
+      } else {
+        p.ok = false;
+        return "";
+      }
+    } else {
+      p.pos += 1;
+    }
+  }
+  p.ok = false;
+  return "";
+}
+
+function __traceJsonNumber(
+  p: Mut<__traceJsonParser>,
+  out: Mut<string[]>,
+): void {
+  const len = p.src.length;
+  const start = p.pos;
+  if (p.pos < len && (p.src.charCodeAt(p.pos) as i64) === 45) p.pos += 1;
+  if (p.pos >= len) {
+    p.ok = false;
+    return;
+  }
+  const first = p.src.charCodeAt(p.pos) as i64;
+  if (first === 48) {
+    p.pos += 1;
+  } else if (first >= 49 && first <= 57) {
+    p.pos += 1;
+    while (p.pos < len) {
+      const d = p.src.charCodeAt(p.pos) as i64;
+      if (d < 48 || d > 57) break;
+      p.pos += 1;
+    }
+  } else {
+    p.ok = false;
+    return;
+  }
+  let isFloat = false;
+  if (p.pos < len && (p.src.charCodeAt(p.pos) as i64) === 46) {
+    isFloat = true;
+    p.pos += 1;
+    const fracStart = p.pos;
+    while (p.pos < len) {
+      const d = p.src.charCodeAt(p.pos) as i64;
+      if (d < 48 || d > 57) break;
+      p.pos += 1;
+    }
+    if (p.pos === fracStart) {
+      p.ok = false;
+      return;
+    }
+  }
+  if (p.pos < len) {
+    const e = p.src.charCodeAt(p.pos) as i64;
+    if (e === 101 || e === 69) {
+      isFloat = true;
+      p.pos += 1;
+      if (p.pos < len) {
+        const sign = p.src.charCodeAt(p.pos) as i64;
+        if (sign === 43 || sign === 45) p.pos += 1;
+      }
+      const expStart = p.pos;
+      while (p.pos < len) {
+        const d = p.src.charCodeAt(p.pos) as i64;
+        if (d < 48 || d > 57) break;
+        p.pos += 1;
+      }
+      if (p.pos === expStart) {
+        p.ok = false;
+        return;
+      }
+    }
+  }
+  const raw = p.src.slice(start as i64, p.pos as i64);
+  if (!isFloat && __traceJsonFitsI64(raw)) {
+    const digits = raw === "-0" ? "0" : raw;
+    out.push('{"intValue":"' + digits + '"}');
+  } else {
+    out.push('{"doubleValue":' + raw + "}");
+  }
+}
+
+// Iteratively skips a container that exceeds the recursion limit and encodes its raw JSON slice
+// as a stringValue so pathological nesting cannot overflow the call stack.
+function __traceJsonSkipContainer(
+  p: Mut<__traceJsonParser>,
+  out: Mut<string[]>,
+): void {
+  const len = p.src.length;
+  const start = p.pos;
+  const first = p.src.charCodeAt(p.pos) as i64;
+  let stack: i64[] = [first === 123 ? 125 : 93];
+  p.pos += 1;
+  while (p.pos < len && stack.length > 0) {
+    const c = p.src.charCodeAt(p.pos) as i64;
+    if (c === 34) {
+      __traceJsonString(p);
+      if (!p.ok) return;
+    } else if (c === 123) {
+      stack.push(125);
+      p.pos += 1;
+    } else if (c === 91) {
+      stack.push(93);
+      p.pos += 1;
+    } else if (c === 125 || c === 93) {
+      const want = stack.pop();
+      if (want === null || want !== c) {
+        p.ok = false;
+        return;
+      }
+      p.pos += 1;
+    } else {
+      p.pos += 1;
+    }
+  }
+  if (stack.length !== 0) {
+    p.ok = false;
+    return;
+  }
+  out.push(
+    '{"stringValue":' +
+      JSON.stringify(p.src.slice(start as i64, p.pos as i64)) +
+      "}",
+  );
+}
+
+// Encodes one JSON value as an OTLP JSON AnyValue.
+function __traceJsonValue(
+  p: Mut<__traceJsonParser>,
+  out: Mut<string[]>,
+  depth: i64,
+): void {
+  __traceJsonWs(p);
+  const len = p.src.length;
+  if (p.pos >= len) {
+    p.ok = false;
+    return;
+  }
+  const c = p.src.charCodeAt(p.pos) as i64;
+  if (c === 34) {
+    const s = __traceJsonString(p);
+    if (!p.ok) return;
+    out.push('{"stringValue":' + s + "}");
+    return;
+  }
+  if (c === 123) {
+    if (depth >= __TRACE_JSON_MAX_DEPTH) {
+      __traceJsonSkipContainer(p, out);
+      return;
+    }
+    p.pos += 1;
+    __traceJsonWs(p);
+    out.push('{"kvlistValue":{"values":[');
+    if (p.pos < len && (p.src.charCodeAt(p.pos) as i64) === 125) {
+      p.pos += 1;
+      out.push("]}}");
+      return;
+    }
+    let first = true;
+    while (p.pos < len) {
+      if (!first) out.push(",");
+      first = false;
+      __traceJsonWs(p);
+      const key = __traceJsonString(p);
+      if (!p.ok) return;
+      __traceJsonWs(p);
+      if (p.pos >= len || (p.src.charCodeAt(p.pos) as i64) !== 58) {
+        p.ok = false;
+        return;
+      }
+      p.pos += 1;
+      out.push('{"key":' + key + ',"value":');
+      __traceJsonValue(p, out, depth + 1);
+      if (!p.ok) return;
+      out.push("}");
+      __traceJsonWs(p);
+      if (p.pos >= len) {
+        p.ok = false;
+        return;
+      }
+      const sep = p.src.charCodeAt(p.pos) as i64;
+      if (sep === 44) {
+        p.pos += 1;
+      } else if (sep === 125) {
+        p.pos += 1;
+        out.push("]}}");
+        return;
+      } else {
+        p.ok = false;
+        return;
+      }
+    }
+    p.ok = false;
+    return;
+  }
+  if (c === 91) {
+    if (depth >= __TRACE_JSON_MAX_DEPTH) {
+      __traceJsonSkipContainer(p, out);
+      return;
+    }
+    p.pos += 1;
+    __traceJsonWs(p);
+    out.push('{"arrayValue":{"values":[');
+    if (p.pos < len && (p.src.charCodeAt(p.pos) as i64) === 93) {
+      p.pos += 1;
+      out.push("]}}");
+      return;
+    }
+    let first = true;
+    while (p.pos < len) {
+      if (!first) out.push(",");
+      first = false;
+      __traceJsonValue(p, out, depth + 1);
+      if (!p.ok) return;
+      __traceJsonWs(p);
+      if (p.pos >= len) {
+        p.ok = false;
+        return;
+      }
+      const sep = p.src.charCodeAt(p.pos) as i64;
+      if (sep === 44) {
+        p.pos += 1;
+      } else if (sep === 93) {
+        p.pos += 1;
+        out.push("]}}");
+        return;
+      } else {
+        p.ok = false;
+        return;
+      }
+    }
+    p.ok = false;
+    return;
+  }
+  if (
+    c === 116 &&
+    p.pos + 4 <= len &&
+    p.src.slice(p.pos as i64, (p.pos + 4) as i64) === "true"
+  ) {
+    p.pos += 4;
+    out.push('{"boolValue":true}');
+    return;
+  }
+  if (
+    c === 102 &&
+    p.pos + 5 <= len &&
+    p.src.slice(p.pos as i64, (p.pos + 5) as i64) === "false"
+  ) {
+    p.pos += 5;
+    out.push('{"boolValue":false}');
+    return;
+  }
+  if (
+    c === 110 &&
+    p.pos + 4 <= len &&
+    p.src.slice(p.pos as i64, (p.pos + 4) as i64) === "null"
+  ) {
+    p.pos += 4;
+    out.push("{}");
+    return;
+  }
+  if (c === 45 || (c >= 48 && c <= 57)) {
+    __traceJsonNumber(p, out);
+    return;
+  }
+  p.ok = false;
+}
+
+// Appends OTLP KeyValue attributes for a log entry's serialized fields: each top-level key of a
+// JSON object becomes its own typed attribute, any other valid JSON value goes under "fields",
+// and malformed input falls back to a single "fields" stringValue attribute.
+function __traceLogFields(attributes: Mut<string[]>, fields: string): void {
+  let p: __traceJsonParser = { src: fields, pos: 0, ok: true };
+  __traceJsonWs(p);
+  const len = p.src.length;
+  if (p.pos >= len) return;
+  if ((p.src.charCodeAt(p.pos) as i64) === 123) {
+    p.pos += 1;
+    __traceJsonWs(p);
+    let parsed: string[] = [];
+    if (p.pos < len && (p.src.charCodeAt(p.pos) as i64) === 125) {
+      p.pos += 1;
+      __traceJsonWs(p);
+      if (p.pos === len) return;
+      p.ok = false;
+    } else {
+      let closed = false;
+      while (p.pos < len) {
+        __traceJsonWs(p);
+        const key = __traceJsonString(p);
+        if (!p.ok) break;
+        __traceJsonWs(p);
+        if (p.pos >= len || (p.src.charCodeAt(p.pos) as i64) !== 58) {
+          p.ok = false;
+          break;
+        }
+        p.pos += 1;
+        let valOut: string[] = [];
+        __traceJsonValue(p, valOut, 1);
+        if (!p.ok) break;
+        parsed.push('{"key":' + key + ',"value":' + valOut.join("") + "}");
+        __traceJsonWs(p);
+        if (p.pos >= len) {
+          p.ok = false;
+          break;
+        }
+        const sep = p.src.charCodeAt(p.pos) as i64;
+        if (sep === 44) {
+          p.pos += 1;
+        } else if (sep === 125) {
+          p.pos += 1;
+          __traceJsonWs(p);
+          closed = true;
+          break;
+        } else {
+          p.ok = false;
+          break;
+        }
+      }
+      if (!closed || p.pos !== len) p.ok = false;
+    }
+    if (p.ok) {
+      for (const attr of parsed) attributes.push(attr);
+      return;
+    }
+  } else {
+    let valOut: string[] = [];
+    __traceJsonValue(p, valOut, 0);
+    __traceJsonWs(p);
+    if (p.ok && p.pos === len) {
+      attributes.push('{"key":"fields","value":' + valOut.join("") + "}");
+      return;
+    }
+  }
+  attributes.push(
+    '{"key":"fields","value":{"stringValue":' + JSON.stringify(fields) + "}}",
+  );
+}
+
 // A std:log entry as an OTLP log record, joining the batch while spans go to a collector: its level
-// as OTLP's severity, its message as the body, its module, request ID and fields (as their JSON
-// text) as attributes, and the current span's ids.
-// ponytail: fields go as one JSON string attribute; map them to OTLP's key-value list if a
-// collector's queries need them apart.
+// as OTLP's severity, its message as the body, its module, request ID and each field as typed OTLP
+// attributes, and the current span's ids.
 function __traceLog(
   level: i64,
   module: string,
@@ -542,10 +967,7 @@ function __traceLog(
         JSON.stringify(request) +
         "}}",
     );
-  if (fields.length > 0)
-    attributes.push(
-      '{"key":"fields","value":{"stringValue":' + JSON.stringify(fields) + "}}",
-    );
+  if (fields.length > 0) __traceLogFields(attributes, fields);
   record += attributes.join(",") + "]";
   if (words[2] !== 0)
     record +=
