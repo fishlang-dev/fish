@@ -13,6 +13,16 @@ export class CrdtError extends Error {
   }
 }
 
+// Thrown when an incremental sync (merge, apply, or changes) involves a peer whose state
+// predates this replica's GC horizon. Tombstones needed for safe incremental convergence have
+// already been compacted, so the stale peer must resync from a full snapshot (resync / from).
+export class StaleSyncError extends CrdtError {
+  constructor(message: string) {
+    super(message);
+    this.name = "StaleSyncError";
+  }
+}
+
 export type ReplicaCount = { replica: string; count: i64 };
 export type CounterState = { counts: ReplicaCount[] };
 export type PNCounterState = { up: CounterState; down: CounterState };
@@ -20,6 +30,113 @@ export type PNCounterState = { up: CounterState; down: CounterState };
 // Per-replica highest Lamport clock observed, for computing minimal deltas.
 export type ReplicaClock = { replica: string; clock: i64 };
 export type SeenClocks = { clocks: ReplicaClock[] };
+
+// Causal GC horizon recording the point up to which tombstones have been compacted.
+// `clock` is a Lamport clock floor (from clock-windowed compaction); `clocks` is a per-replica
+// vector clock floor (from peer-acknowledged compaction).
+export type GcHorizon = {
+  clock: i64;
+  clocks: ReplicaClock[];
+};
+
+// Options for tombstone compaction on LWWMap and Text.
+// Provide `horizon` (minimum SeenClocks acknowledged by all active peers) for causally stable GC,
+// `beforeClock` for Lamport clock-windowed GC, or both. When omitted, compacts up to this
+// replica's own seen clocks.
+export type CompactOptions = {
+  horizon?: SeenClocks;
+  beforeClock?: i64;
+};
+
+// Summary returned by compact(), gc(), and gcBefore().
+export type CompactResult = {
+  removed: usize;
+  remaining: usize;
+  horizon: GcHorizon;
+};
+
+// Size and tombstone metrics for a CRDT.
+export type CrdtStats = {
+  live: usize;
+  tombstones: usize;
+  total: usize;
+  horizon: GcHorizon;
+};
+
+// Non-throwing outcome for tryMerge() and tryApply().
+export type SyncResult = {
+  changed: boolean;
+  needsFullResync: boolean;
+  reason: string;
+};
+
+// Computes the component-wise minimum SeenClocks across all given peers (their causal stability
+// horizon). A replica appears in the result only if every peer in `peers` has observed it.
+export function minSeen(peers: Ref<SeenClocks[]>): SeenClocks {
+  if (peers.length === 0) return { clocks: [] };
+  let floor = clockMapOf(peers[0]);
+  for (let i: usize = 1; i < peers.length; i++) {
+    const peer = clockMapOf(peers[i]);
+    let next = new Map<string, i64>();
+    for (const [r, c] of floor) {
+      const pc = peer.get(r) ?? 0;
+      if (pc > 0) next.set(r.clone(), c < pc ? c : pc);
+    }
+    floor = next;
+  }
+  return { clocks: sortedClocks(floor) };
+}
+
+function horizonHasFloor(clock: i64, clocks: Ref<Map<string, i64>>): boolean {
+  if (clock > 0) return true;
+  for (const [_r, c] of clocks) if (c > 0) return true;
+  return false;
+}
+
+function horizonSnapshot(clock: i64, clocks: Ref<Map<string, i64>>): GcHorizon {
+  return { clock, clocks: sortedClocks(clocks) };
+}
+
+function stampCoveredByHorizon(
+  stamp: Ref<Stamp>,
+  gcClock: i64,
+  gcClocks: Ref<Map<string, i64>>,
+): boolean {
+  if (gcClock > 0 && stamp.clock <= gcClock) return true;
+  const floor = gcClocks.get(stamp.replica) ?? 0;
+  return floor > 0 && stamp.clock <= floor;
+}
+
+// Returns true if a non-empty peer's seen vector lags behind the given GC horizon.
+// An empty peer (no clocks observed yet) is not stale: it receives a full snapshot.
+function seenBehindHorizon(
+  peerSeen: Ref<Map<string, i64>>,
+  gcClock: i64,
+  gcClocks: Ref<Map<string, i64>>,
+): boolean {
+  if (peerSeen.size === 0) return false;
+  for (const [r, h] of gcClocks) {
+    if (h > 0 && (peerSeen.get(r) ?? 0) < h) return true;
+  }
+  if (gcClock > 0) {
+    let maxPeer: i64 = 0;
+    for (const [_r, c] of peerSeen) if (c > maxPeer) maxPeer = c;
+    if (maxPeer < gcClock) return true;
+  }
+  return false;
+}
+
+function seenBehindGcHorizon(
+  peerSeen: Ref<Map<string, i64>>,
+  horizon: Ref<GcHorizon>,
+): boolean {
+  let map = new Map<string, i64>();
+  for (const e of horizon.clocks) {
+    const prev = map.get(e.replica) ?? 0;
+    if (e.clock > prev) map.set(e.replica.clone(), e.clock);
+  }
+  return seenBehindHorizon(peerSeen, horizon.clock, map);
+}
 
 function sortedCounts(map: Ref<Map<string, i64>>): ReplicaCount[] {
   let names: string[] = [];
@@ -208,16 +325,24 @@ export type LWWMapState<V> = {
   clock: i64;
   entries: LWWEntry<V>[];
   removed: LWWRemoval[];
+  gcHorizon?: GcHorizon;
 };
 
 // A map from strings whose every key holds the last write to it, set or delete, by Lamport clock.
-// A deleted key keeps its stamp, so an older set merged in later doesn't bring it back.
+// A deleted key keeps its stamp (tombstone) so an older set merged in later cannot resurrect it,
+// until compact() / gc() / gcBefore() drops tombstones below the GC horizon.
+// Offline-device contract: if a peer was offline longer than tombstones were kept (its seen clock
+// or delta lags behind gcHorizon), checked sync (mergeChecked, applyChecked, changesChecked,
+// tryMerge, tryApply, and @document changes/apply) detects the stale sync and requires a full
+// snapshot resync via resync(state) or LWWMap.from(replica, state).
 export class LWWMap<V> {
   readonly replica: string;
   #clock: i64 = 0;
   #values: Map<string, V> = new Map<string, V>();
   #stamps: Map<string, Stamp> = new Map<string, Stamp>();
   #seen: Map<string, i64> = new Map<string, i64>();
+  #gcClock: i64 = 0;
+  #gcHorizon: Map<string, i64> = new Map<string, i64>();
 
   constructor(replica: string) {
     this.replica = replica;
@@ -225,16 +350,7 @@ export class LWWMap<V> {
 
   static from<V>(replica: string, state: Ref<LWWMapState<V>>): LWWMap<V> {
     let m = new LWWMap<V>(replica);
-    m.#clock = state.clock;
-    for (const e of state.entries) {
-      m.#values.set(e.key.clone(), e.value.clone());
-      m.#stamps.set(e.key.clone(), e.stamp.clone());
-      m.#recordSeen(e.stamp);
-    }
-    for (const r of state.removed) {
-      m.#stamps.set(r.key.clone(), r.stamp.clone());
-      m.#recordSeen(r.stamp);
-    }
+    m.resync(state);
     return m;
   }
 
@@ -248,6 +364,116 @@ export class LWWMap<V> {
 
   get size(): usize {
     return this.#values.size;
+  }
+
+  // Number of deleted-key tombstones currently retained.
+  tombstoneCount(): usize {
+    return this.#stamps.size - this.#values.size;
+  }
+
+  // Current causal GC horizon up to which tombstones have been compacted.
+  gcHorizon(): GcHorizon {
+    return horizonSnapshot(this.#gcClock, this.#gcHorizon);
+  }
+
+  // Live entry count, tombstone count, total tracked keys, and current GC horizon.
+  stats(): CrdtStats {
+    const live = this.#values.size;
+    const total = this.#stamps.size;
+    return {
+      live,
+      tombstones: total - live,
+      total,
+      horizon: this.gcHorizon(),
+    };
+  }
+
+  // Returns true if a non-empty peer's seen clocks lag behind this map's GC horizon,
+  // meaning incremental sync is unsafe and the peer must resync from a full snapshot.
+  isStale(peerSeen: Ref<SeenClocks>): boolean {
+    if (!horizonHasFloor(this.#gcClock, this.#gcHorizon)) return false;
+    const map = clockMapOf(peerSeen);
+    return seenBehindHorizon(map, this.#gcClock, this.#gcHorizon);
+  }
+
+  // Replaces this replica's state with a full snapshot (including its GC horizon), used to
+  // recover an offline peer after StaleSyncError.
+  resync(this: Mut<this>, snapshot: Ref<LWWMapState<V>>): void {
+    this.#clock = snapshot.clock;
+    this.#values = new Map<string, V>();
+    this.#stamps = new Map<string, Stamp>();
+    this.#seen = new Map<string, i64>();
+    this.#gcClock = 0;
+    this.#gcHorizon = new Map<string, i64>();
+    for (const e of snapshot.entries) {
+      if (e.stamp.clock > this.#clock) this.#clock = e.stamp.clock;
+      this.#values.set(e.key.clone(), e.value.clone());
+      this.#stamps.set(e.key.clone(), e.stamp.clone());
+      this.#recordSeen(e.stamp);
+    }
+    for (const r of snapshot.removed) {
+      if (r.stamp.clock > this.#clock) this.#clock = r.stamp.clock;
+      this.#stamps.set(r.key.clone(), r.stamp.clone());
+      this.#recordSeen(r.stamp);
+    }
+    if (snapshot.gcHorizon !== null) {
+      const h: Ref<GcHorizon> = snapshot.gcHorizon!;
+      this.#mergeGcHorizon(h);
+      for (const e of h.clocks) {
+        if (e.clock > (this.#seen.get(e.replica) ?? 0))
+          this.#seen.set(e.replica.clone(), e.clock);
+      }
+    }
+  }
+
+  // Drops tombstones at or below the requested horizon and advances this replica's GC horizon.
+  // When options is omitted, compacts up to this replica's own seen clocks.
+  compact(
+    this: Mut<this>,
+    options: Ref<CompactOptions> | null = null,
+  ): CompactResult {
+    if (options === null) {
+      for (const [r, c] of this.#seen) {
+        if (c > (this.#gcHorizon.get(r) ?? 0))
+          this.#gcHorizon.set(r.clone(), c);
+      }
+    } else {
+      if (options.horizon !== null) {
+        const h: Ref<SeenClocks> = options.horizon!;
+        for (const e of h.clocks) {
+          const seen = this.#seen.get(e.replica) ?? 0;
+          const eff = e.clock < seen ? e.clock : seen;
+          if (eff > (this.#gcHorizon.get(e.replica) ?? 0))
+            this.#gcHorizon.set(e.replica.clone(), eff);
+        }
+      }
+      if (options.beforeClock !== null) {
+        const cutoff: i64 = options.beforeClock!;
+        const effClock = cutoff < this.#clock ? cutoff : this.#clock;
+        if (effClock > this.#gcClock) this.#gcClock = effClock;
+        for (const [r, c] of this.#seen) {
+          const eff = effClock < c ? effClock : c;
+          if (eff > (this.#gcHorizon.get(r) ?? 0))
+            this.#gcHorizon.set(r.clone(), eff);
+        }
+      }
+    }
+    const removed = this.#sweepTombstones();
+    return {
+      removed,
+      remaining: this.tombstoneCount(),
+      horizon: this.gcHorizon(),
+    };
+  }
+
+  // Compacts tombstones causally at or below the peer-acknowledged horizon.
+  gc(this: Mut<this>, horizon: Ref<SeenClocks>): CompactResult {
+    return this.compact({ horizon: horizon.clone() });
+  }
+
+  // Compacts tombstones with Lamport clock at or below cutoffClock.
+  gcBefore(this: Mut<this>, cutoffClock: i64): CompactResult {
+    return this.compact({ beforeClock: cutoffClock });
   }
 
   keys(): string[] {
@@ -272,7 +498,9 @@ export class LWWMap<V> {
   }
 
   // Takes each key whose write in other is later than this one's.
+  // Never resurrects keys whose stamps predate this replica's GC horizon.
   merge(this: Mut<this>, other: Ref<LWWMap<V>>): void {
+    const wasEmpty = this.#seen.size === 0;
     if (other.#clock > this.#clock) this.#clock = other.#clock;
     for (const [r, c] of other.#seen) {
       if (c > (this.#seen.get(r) ?? 0)) this.#seen.set(r.clone(), c);
@@ -281,11 +509,62 @@ export class LWWMap<V> {
       this.#recordSeen(stamp);
       const mine = this.#stamps.get(k);
       if (mine !== undefined && !later(stamp, mine)) continue;
-      this.#stamps.set(k.clone(), stamp.clone());
       const value = other.#values.get(k);
-      if (value !== undefined || other.#values.has(k))
+      const isLive = value !== undefined || other.#values.has(k);
+      if (
+        !wasEmpty &&
+        mine === undefined &&
+        stampCoveredByHorizon(stamp, this.#gcClock, this.#gcHorizon)
+      ) {
+        continue;
+      }
+      if (isLive) {
+        this.#stamps.set(k.clone(), stamp.clone());
         this.#values.set(k.clone(), value as V);
-      else this.#values.delete(k);
+      } else {
+        this.#values.delete(k);
+        if (stampCoveredByHorizon(stamp, this.#gcClock, this.#gcHorizon))
+          this.#stamps.delete(k);
+        else this.#stamps.set(k.clone(), stamp.clone());
+      }
+    }
+    this.#mergeGcHorizonRaw(other.#gcClock, other.#gcHorizon);
+    this.#sweepTombstones();
+  }
+
+  // Merges other into this map, throwing StaleSyncError if either replica lags behind the
+  // other's GC horizon instead of risking stale resurrection or divergence.
+  mergeChecked(
+    this: Mut<this>,
+    other: Ref<LWWMap<V>>,
+  ): void throws StaleSyncError {
+    if (this.isStale(other.seen())) {
+      throw new StaleSyncError(
+        "peer state predates local GC horizon; full snapshot resync required",
+      );
+    }
+    if (other.isStale(this.seen())) {
+      throw new StaleSyncError(
+        "local state predates peer GC horizon; full snapshot resync required",
+      );
+    }
+    this.merge(other);
+  }
+
+  // Non-throwing variant of mergeChecked(), reporting needsFullResync when a peer is stale.
+  tryMerge(this: Mut<this>, other: Ref<LWWMap<V>>): SyncResult {
+    try {
+      const beforeClock = this.#clock;
+      const beforeLive = this.#values.size;
+      const beforeTotal = this.#stamps.size;
+      this.mergeChecked(other);
+      const changed =
+        this.#clock !== beforeClock ||
+        this.#values.size !== beforeLive ||
+        this.#stamps.size !== beforeTotal;
+      return { changed, needsFullResync: false, reason: "" };
+    } catch (e) {
+      return { changed: false, needsFullResync: true, reason: e.message };
     }
   }
 
@@ -302,7 +581,11 @@ export class LWWMap<V> {
         });
       else removed.push({ key: k.clone(), stamp: stamp.clone() });
     }
-    return { clock: this.#clock, entries, removed };
+    let out: LWWMapState<V> = { clock: this.#clock, entries, removed };
+    if (horizonHasFloor(this.#gcClock, this.#gcHorizon)) {
+      out.gcHorizon = this.gcHorizon();
+    }
+    return out;
   }
 
   seen(): SeenClocks {
@@ -325,12 +608,30 @@ export class LWWMap<V> {
         });
       else removed.push({ key: k.clone(), stamp: stamp.clone() });
     }
-    const clock = entries.length > 0 || removed.length > 0 ? this.#clock : 0;
-    return { clock, entries, removed };
+    const hasChanges = entries.length > 0 || removed.length > 0;
+    const clock = hasChanges ? this.#clock : 0;
+    let out: LWWMapState<V> = { clock, entries, removed };
+    if (horizonHasFloor(this.#gcClock, this.#gcHorizon)) {
+      out.gcHorizon = this.gcHorizon();
+    }
+    return out;
+  }
+
+  // Like changes(since), but throws StaleSyncError if since lags behind this map's GC horizon.
+  changesChecked(
+    since: Ref<SeenClocks> | null = null,
+  ): LWWMapState<V> throws StaleSyncError {
+    if (since !== null && this.isStale(since)) {
+      throw new StaleSyncError(
+        "peer state predates GC horizon; full snapshot resync required",
+      );
+    }
+    return this.changes(since);
   }
 
   // Applies a delta (or full state), returning true if any key changed.
   apply(this: Mut<this>, delta: Ref<LWWMapState<V>>): boolean {
+    const wasEmpty = this.#seen.size === 0;
     let changed = false;
     if (delta.clock > this.#clock) this.#clock = delta.clock;
     for (const e of delta.entries) {
@@ -338,6 +639,13 @@ export class LWWMap<V> {
       this.#recordSeen(e.stamp);
       const mine = this.#stamps.get(e.key);
       if (mine !== undefined && !later(e.stamp, mine)) continue;
+      if (
+        !wasEmpty &&
+        mine === undefined &&
+        stampCoveredByHorizon(e.stamp, this.#gcClock, this.#gcHorizon)
+      ) {
+        continue;
+      }
       this.#stamps.set(e.key.clone(), e.stamp.clone());
       this.#values.set(e.key.clone(), e.value.clone());
       changed = true;
@@ -347,11 +655,71 @@ export class LWWMap<V> {
       this.#recordSeen(r.stamp);
       const mine = this.#stamps.get(r.key);
       if (mine !== undefined && !later(r.stamp, mine)) continue;
-      this.#stamps.set(r.key.clone(), r.stamp.clone());
-      this.#values.delete(r.key);
-      changed = true;
+      const hadValue = this.#values.delete(r.key);
+      if (
+        !wasEmpty &&
+        stampCoveredByHorizon(r.stamp, this.#gcClock, this.#gcHorizon)
+      ) {
+        this.#stamps.delete(r.key);
+        if (hadValue) changed = true;
+      } else {
+        this.#stamps.set(r.key.clone(), r.stamp.clone());
+        changed = true;
+      }
+    }
+    if (delta.gcHorizon !== null) {
+      const h: Ref<GcHorizon> = delta.gcHorizon!;
+      this.#mergeGcHorizon(h);
+      for (const e of h.clocks) {
+        if (e.clock > (this.#seen.get(e.replica) ?? 0))
+          this.#seen.set(e.replica.clone(), e.clock);
+      }
+      this.#sweepTombstones();
     }
     return changed;
+  }
+
+  // Applies a delta, throwing StaleSyncError without mutating if the delta predates this map's
+  // GC horizon or this non-empty map predates the delta's GC horizon.
+  applyChecked(
+    this: Mut<this>,
+    delta: Ref<LWWMapState<V>>,
+  ): boolean throws StaleSyncError {
+    if (
+      delta.gcHorizon !== null &&
+      this.#seen.size > 0 &&
+      seenBehindGcHorizon(this.#seen, delta.gcHorizon!)
+    ) {
+      throw new StaleSyncError(
+        "local state predates incoming GC horizon; full snapshot resync required",
+      );
+    }
+    if (
+      this.#seen.size > 0 &&
+      horizonHasFloor(this.#gcClock, this.#gcHorizon)
+    ) {
+      for (const e of delta.entries) {
+        if (
+          !this.#stamps.has(e.key) &&
+          stampCoveredByHorizon(e.stamp, this.#gcClock, this.#gcHorizon)
+        ) {
+          throw new StaleSyncError(
+            `incoming entry '${e.key}' predates GC horizon; full snapshot resync required`,
+          );
+        }
+      }
+    }
+    return this.apply(delta);
+  }
+
+  // Non-throwing variant of applyChecked(), reporting needsFullResync when a delta is stale.
+  tryApply(this: Mut<this>, delta: Ref<LWWMapState<V>>): SyncResult {
+    try {
+      const changed = this.applyChecked(delta);
+      return { changed, needsFullResync: false, reason: "" };
+    } catch (e) {
+      return { changed: false, needsFullResync: true, reason: e.message };
+    }
   }
 
   #tick(this: Mut<this>): Stamp {
@@ -362,6 +730,38 @@ export class LWWMap<V> {
   #recordSeen(this: Mut<this>, stamp: Ref<Stamp>): void {
     if (stamp.clock > (this.#seen.get(stamp.replica) ?? 0))
       this.#seen.set(stamp.replica.clone(), stamp.clock);
+  }
+
+  #mergeGcHorizon(this: Mut<this>, horizon: Ref<GcHorizon>): void {
+    if (horizon.clock > this.#gcClock) this.#gcClock = horizon.clock;
+    for (const e of horizon.clocks) {
+      if (e.clock > (this.#gcHorizon.get(e.replica) ?? 0))
+        this.#gcHorizon.set(e.replica.clone(), e.clock);
+    }
+  }
+
+  #mergeGcHorizonRaw(
+    this: Mut<this>,
+    gcClock: i64,
+    gcHorizon: Ref<Map<string, i64>>,
+  ): void {
+    if (gcClock > this.#gcClock) this.#gcClock = gcClock;
+    for (const [r, c] of gcHorizon) {
+      if (c > (this.#gcHorizon.get(r) ?? 0)) this.#gcHorizon.set(r.clone(), c);
+    }
+  }
+
+  #sweepTombstones(this: Mut<this>): usize {
+    if (!horizonHasFloor(this.#gcClock, this.#gcHorizon)) return 0;
+    let toDrop: string[] = [];
+    for (const [k, stamp] of this.#stamps) {
+      if (this.#values.has(k)) continue;
+      if (stampCoveredByHorizon(stamp, this.#gcClock, this.#gcHorizon)) {
+        toDrop.push(k.clone());
+      }
+    }
+    for (const k of toDrop) this.#stamps.delete(k);
+    return toDrop.length;
   }
 }
 
@@ -375,12 +775,17 @@ export type TextItem = {
   deleted: boolean;
   deletedAt?: Stamp;
 };
-export type TextState = { clock: i64; items: TextItem[] };
+export type TextState = {
+  clock: i64;
+  items: TextItem[];
+  gcHorizon?: GcHorizon;
+};
 export type TextDeletion = { id: Stamp; deletedAt?: Stamp };
 export type TextDelta = {
   clock: i64;
   items: TextItem[];
   deletions: TextDeletion[];
+  gcHorizon?: GcHorizon;
 };
 
 function key(id: Ref<Stamp>): string {
@@ -390,6 +795,13 @@ function key(id: Ref<Stamp>): string {
 // Text edited on many replicas at once, as an RGA: each character remembers the one it was typed
 // after, and characters typed after the same one at once are ordered by id, later first. Indices
 // count code points, so no edit splits a surrogate pair.
+// Deleted characters remain as tombstones until compact() / gc() / gcBefore() drops tombstones
+// causally at or below the GC horizon, re-parenting surviving items to their immediately preceding
+// surviving item so RGA insertion order is preserved.
+// Offline-device contract: if a peer was offline longer than tombstones were kept (its seen clock
+// or delta lags behind gcHorizon), checked sync (mergeChecked, applyChecked, changesChecked,
+// tryMerge, tryApply, and @document changes/apply) detects the stale sync and requires a full
+// snapshot resync via resync(state) or Text.from(replica, state).
 // ponytail: finding an index or an id scans the items, O(n) per edit; index them when documents grow large.
 export class Text {
   readonly replica: string;
@@ -398,6 +810,8 @@ export class Text {
   #ids: Set<string> = new Set<string>();
   #seen: Map<string, i64> = new Map<string, i64>();
   #pendingDeletes: Map<string, TextDeletion> = new Map<string, TextDeletion>();
+  #gcClock: i64 = 0;
+  #gcHorizon: Map<string, i64> = new Map<string, i64>();
 
   constructor(replica: string) {
     this.replica = replica;
@@ -405,17 +819,7 @@ export class Text {
 
   static from(replica: string, state: Ref<TextState>): Text {
     let t = new Text(replica);
-    t.#clock = state.clock;
-    for (const item of state.items) {
-      t.#ids.add(key(item.id));
-      t.#recordSeen(item.id);
-      if (item.deletedAt !== null) {
-        const ds: Ref<Stamp> = item.deletedAt!;
-        if (ds.clock > t.#clock) t.#clock = ds.clock;
-        t.#recordSeen(ds);
-      }
-      t.#items.push(item.clone());
-    }
+    t.resync(state);
     return t;
   }
 
@@ -423,6 +827,122 @@ export class Text {
     let n: usize = 0;
     for (const item of this.#items) if (!item.deleted) n += 1;
     return n;
+  }
+
+  // Number of deleted-character tombstones currently retained.
+  tombstoneCount(): usize {
+    let n: usize = 0;
+    for (const item of this.#items) if (item.deleted) n += 1;
+    return n;
+  }
+
+  // Current causal GC horizon up to which tombstones have been compacted.
+  gcHorizon(): GcHorizon {
+    return horizonSnapshot(this.#gcClock, this.#gcHorizon);
+  }
+
+  // Live character count, tombstone count, total RGA items, and current GC horizon.
+  stats(): CrdtStats {
+    const total = this.#items.length;
+    let tombstones: usize = 0;
+    for (const item of this.#items) if (item.deleted) tombstones += 1;
+    return {
+      live: total - tombstones,
+      tombstones,
+      total,
+      horizon: this.gcHorizon(),
+    };
+  }
+
+  // Returns true if a non-empty peer's seen clocks lag behind this text's GC horizon,
+  // meaning incremental sync is unsafe and the peer must resync from a full snapshot.
+  isStale(peerSeen: Ref<SeenClocks>): boolean {
+    if (!horizonHasFloor(this.#gcClock, this.#gcHorizon)) return false;
+    const map = clockMapOf(peerSeen);
+    return seenBehindHorizon(map, this.#gcClock, this.#gcHorizon);
+  }
+
+  // Replaces this replica's state with a full snapshot (including its GC horizon), used to
+  // recover an offline peer after StaleSyncError.
+  resync(this: Mut<this>, snapshot: Ref<TextState>): void {
+    this.#clock = snapshot.clock;
+    this.#items = [];
+    this.#ids = new Set<string>();
+    this.#seen = new Map<string, i64>();
+    this.#pendingDeletes = new Map<string, TextDeletion>();
+    this.#gcClock = 0;
+    this.#gcHorizon = new Map<string, i64>();
+    for (const item of snapshot.items) {
+      if (item.id.clock > this.#clock) this.#clock = item.id.clock;
+      this.#ids.add(key(item.id));
+      this.#recordSeen(item.id);
+      if (item.deletedAt !== null) {
+        const ds: Ref<Stamp> = item.deletedAt!;
+        if (ds.clock > this.#clock) this.#clock = ds.clock;
+        this.#recordSeen(ds);
+      }
+      this.#items.push(item.clone());
+    }
+    if (snapshot.gcHorizon !== null) {
+      const h: Ref<GcHorizon> = snapshot.gcHorizon!;
+      this.#mergeGcHorizon(h);
+      for (const e of h.clocks) {
+        if (e.clock > (this.#seen.get(e.replica) ?? 0))
+          this.#seen.set(e.replica.clone(), e.clock);
+      }
+    }
+  }
+
+  // Drops tombstones causally at or below the requested horizon, safely re-parenting surviving
+  // items to their immediately preceding surviving item while preserving any tombstone still
+  // referenced by an item not yet covered by the horizon. When options is omitted, compacts up
+  // to this replica's own seen clocks.
+  compact(
+    this: Mut<this>,
+    options: Ref<CompactOptions> | null = null,
+  ): CompactResult {
+    if (options === null) {
+      for (const [r, c] of this.#seen) {
+        if (c > (this.#gcHorizon.get(r) ?? 0))
+          this.#gcHorizon.set(r.clone(), c);
+      }
+    } else {
+      if (options.horizon !== null) {
+        const h: Ref<SeenClocks> = options.horizon!;
+        for (const e of h.clocks) {
+          const seen = this.#seen.get(e.replica) ?? 0;
+          const eff = e.clock < seen ? e.clock : seen;
+          if (eff > (this.#gcHorizon.get(e.replica) ?? 0))
+            this.#gcHorizon.set(e.replica.clone(), eff);
+        }
+      }
+      if (options.beforeClock !== null) {
+        const cutoff: i64 = options.beforeClock!;
+        const effClock = cutoff < this.#clock ? cutoff : this.#clock;
+        if (effClock > this.#gcClock) this.#gcClock = effClock;
+        for (const [r, c] of this.#seen) {
+          const eff = effClock < c ? effClock : c;
+          if (eff > (this.#gcHorizon.get(r) ?? 0))
+            this.#gcHorizon.set(r.clone(), eff);
+        }
+      }
+    }
+    const removed = this.#sweepTombstones();
+    return {
+      removed,
+      remaining: this.tombstoneCount(),
+      horizon: this.gcHorizon(),
+    };
+  }
+
+  // Compacts tombstones causally at or below the peer-acknowledged horizon.
+  gc(this: Mut<this>, horizon: Ref<SeenClocks>): CompactResult {
+    return this.compact({ horizon: horizon.clone() });
+  }
+
+  // Compacts tombstones with Lamport clock at or below cutoffClock.
+  gcBefore(this: Mut<this>, cutoffClock: i64): CompactResult {
+    return this.compact({ beforeClock: cutoffClock });
   }
 
   toString(): string {
@@ -476,6 +996,7 @@ export class Text {
   // Adds the characters other has that this doesn't, and its deletions. Other's items are in
   // document order, so each comes after the character it was typed after.
   merge(this: Mut<this>, other: Ref<Text>): void {
+    const wasEmpty = this.#seen.size === 0;
     if (other.#clock > this.#clock) this.#clock = other.#clock;
     for (const [r, c] of other.#seen) {
       if (c > (this.#seen.get(r) ?? 0)) this.#seen.set(r.clone(), c);
@@ -483,17 +1004,73 @@ export class Text {
     for (const item of other.#items) {
       this.#recordSeen(item.id);
       if (item.deletedAt !== null) this.#recordSeen(item.deletedAt!);
-      if (!this.#ids.has(key(item.id))) this.#integrate(item.clone());
-      else if (item.deleted) {
+      if (!this.#ids.has(key(item.id))) {
+        if (
+          !wasEmpty &&
+          stampCoveredByHorizon(item.id, this.#gcClock, this.#gcHorizon)
+        ) {
+          continue;
+        }
+        this.#integrate(item.clone());
+      } else if (item.deleted) {
         const at = this.#find(item.id);
         this.#markDeleted(at, item.deletedAt);
       }
     }
-    for (const [_k, d] of other.#pendingDeletes) this.#applyDeletion(d);
+    for (const [_k, d] of other.#pendingDeletes) {
+      if (
+        !wasEmpty &&
+        !this.#ids.has(key(d.id)) &&
+        stampCoveredByHorizon(d.id, this.#gcClock, this.#gcHorizon)
+      ) {
+        if (d.deletedAt !== null) this.#recordSeen(d.deletedAt!);
+        continue;
+      }
+      this.#applyDeletion(d);
+    }
+    this.#mergeGcHorizonRaw(other.#gcClock, other.#gcHorizon);
+    this.#sweepTombstones();
+  }
+
+  // Merges other into this text, throwing StaleSyncError if either replica lags behind the
+  // other's GC horizon instead of risking stale resurrection or corrupted RGA order.
+  mergeChecked(this: Mut<this>, other: Ref<Text>): void throws StaleSyncError {
+    if (this.isStale(other.seen())) {
+      throw new StaleSyncError(
+        "peer state predates local GC horizon; full snapshot resync required",
+      );
+    }
+    if (other.isStale(this.seen())) {
+      throw new StaleSyncError(
+        "local state predates peer GC horizon; full snapshot resync required",
+      );
+    }
+    this.merge(other);
+  }
+
+  // Non-throwing variant of mergeChecked(), reporting needsFullResync when a peer is stale.
+  tryMerge(this: Mut<this>, other: Ref<Text>): SyncResult {
+    try {
+      const beforeClock = this.#clock;
+      const beforeItems = this.#items.length;
+      const beforeLen = this.length;
+      this.mergeChecked(other);
+      const changed =
+        this.#clock !== beforeClock ||
+        this.#items.length !== beforeItems ||
+        this.length !== beforeLen;
+      return { changed, needsFullResync: false, reason: "" };
+    } catch (e) {
+      return { changed: false, needsFullResync: true, reason: e.message };
+    }
   }
 
   state(): TextState {
-    return { clock: this.#clock, items: this.#items.clone() };
+    let out: TextState = { clock: this.#clock, items: this.#items.clone() };
+    if (horizonHasFloor(this.#gcClock, this.#gcHorizon)) {
+      out.gcHorizon = this.gcHorizon();
+    }
+    return out;
   }
 
   seen(): SeenClocks {
@@ -530,12 +1107,30 @@ export class Text {
           deletions.push({ id: d.id.clone(), deletedAt: ds.clone() });
       }
     }
-    const clock = items.length > 0 || deletions.length > 0 ? this.#clock : 0;
-    return { clock, items, deletions };
+    const hasChanges = items.length > 0 || deletions.length > 0;
+    const clock = hasChanges ? this.#clock : 0;
+    let out: TextDelta = { clock, items, deletions };
+    if (horizonHasFloor(this.#gcClock, this.#gcHorizon)) {
+      out.gcHorizon = this.gcHorizon();
+    }
+    return out;
+  }
+
+  // Like changes(since), but throws StaleSyncError if since lags behind this text's GC horizon.
+  changesChecked(
+    since: Ref<SeenClocks> | null = null,
+  ): TextDelta throws StaleSyncError {
+    if (since !== null && this.isStale(since)) {
+      throw new StaleSyncError(
+        "peer state predates GC horizon; full snapshot resync required",
+      );
+    }
+    return this.changes(since);
   }
 
   // Applies a delta, returning true if any character was inserted or newly deleted.
   apply(this: Mut<this>, delta: Ref<TextDelta>): boolean {
+    const wasEmpty = this.#seen.size === 0;
     let changed = false;
     if (delta.clock > this.#clock) this.#clock = delta.clock;
     for (const item of delta.items) {
@@ -547,6 +1142,12 @@ export class Text {
         this.#recordSeen(ds);
       }
       if (!this.#ids.has(key(item.id))) {
+        if (
+          !wasEmpty &&
+          stampCoveredByHorizon(item.id, this.#gcClock, this.#gcHorizon)
+        ) {
+          continue;
+        }
         this.#integrate(item.clone());
         changed = true;
       } else if (item.deleted) {
@@ -555,14 +1156,179 @@ export class Text {
       }
     }
     for (const d of delta.deletions) {
+      if (
+        !wasEmpty &&
+        !this.#ids.has(key(d.id)) &&
+        stampCoveredByHorizon(d.id, this.#gcClock, this.#gcHorizon)
+      ) {
+        if (d.deletedAt !== null) {
+          const ds: Ref<Stamp> = d.deletedAt!;
+          if (ds.clock > this.#clock) this.#clock = ds.clock;
+          this.#recordSeen(ds);
+        }
+        continue;
+      }
       if (this.#applyDeletion(d)) changed = true;
     }
+    if (delta.gcHorizon !== null) {
+      const h: Ref<GcHorizon> = delta.gcHorizon!;
+      this.#mergeGcHorizon(h);
+      for (const e of h.clocks) {
+        if (e.clock > (this.#seen.get(e.replica) ?? 0))
+          this.#seen.set(e.replica.clone(), e.clock);
+      }
+      this.#sweepTombstones();
+    }
     return changed;
+  }
+
+  // Applies a delta, throwing StaleSyncError without mutating if the delta predates this text's
+  // GC horizon, references a compacted parent tombstone, or this non-empty text predates the
+  // delta's GC horizon.
+  applyChecked(
+    this: Mut<this>,
+    delta: Ref<TextDelta>,
+  ): boolean throws StaleSyncError {
+    if (
+      delta.gcHorizon !== null &&
+      this.#seen.size > 0 &&
+      seenBehindGcHorizon(this.#seen, delta.gcHorizon!)
+    ) {
+      throw new StaleSyncError(
+        "local state predates incoming GC horizon; full snapshot resync required",
+      );
+    }
+    if (
+      this.#seen.size > 0 &&
+      horizonHasFloor(this.#gcClock, this.#gcHorizon)
+    ) {
+      let incomingIds = new Set<string>();
+      for (const item of delta.items) {
+        const k = key(item.id);
+        if (!this.#ids.has(k)) {
+          if (stampCoveredByHorizon(item.id, this.#gcClock, this.#gcHorizon)) {
+            throw new StaleSyncError(
+              `incoming item '${k}' predates GC horizon; full snapshot resync required`,
+            );
+          }
+          if (item.after.clock !== 0) {
+            const ak = key(item.after);
+            if (
+              !this.#ids.has(ak) &&
+              !incomingIds.has(ak) &&
+              stampCoveredByHorizon(item.after, this.#gcClock, this.#gcHorizon)
+            ) {
+              throw new StaleSyncError(
+                `incoming item '${k}' references compacted parent '${ak}'; full snapshot resync required`,
+              );
+            }
+          }
+        }
+        incomingIds.add(k);
+      }
+    }
+    return this.apply(delta);
+  }
+
+  // Non-throwing variant of applyChecked(), reporting needsFullResync when a delta is stale.
+  tryApply(this: Mut<this>, delta: Ref<TextDelta>): SyncResult {
+    try {
+      const changed = this.applyChecked(delta);
+      return { changed, needsFullResync: false, reason: "" };
+    } catch (e) {
+      return { changed: false, needsFullResync: true, reason: e.message };
+    }
   }
 
   #recordSeen(this: Mut<this>, stamp: Ref<Stamp>): void {
     if (stamp.clock > (this.#seen.get(stamp.replica) ?? 0))
       this.#seen.set(stamp.replica.clone(), stamp.clock);
+  }
+
+  #mergeGcHorizon(this: Mut<this>, horizon: Ref<GcHorizon>): void {
+    if (horizon.clock > this.#gcClock) this.#gcClock = horizon.clock;
+    for (const e of horizon.clocks) {
+      if (e.clock > (this.#gcHorizon.get(e.replica) ?? 0))
+        this.#gcHorizon.set(e.replica.clone(), e.clock);
+    }
+  }
+
+  #mergeGcHorizonRaw(
+    this: Mut<this>,
+    gcClock: i64,
+    gcHorizon: Ref<Map<string, i64>>,
+  ): void {
+    if (gcClock > this.#gcClock) this.#gcClock = gcClock;
+    for (const [r, c] of gcHorizon) {
+      if (c > (this.#gcHorizon.get(r) ?? 0)) this.#gcHorizon.set(r.clone(), c);
+    }
+  }
+
+  #sweepTombstones(this: Mut<this>): usize {
+    if (!horizonHasFloor(this.#gcClock, this.#gcHorizon)) return 0;
+    let indexMap = new Map<string, usize>();
+    let droppable: boolean[] = [];
+    for (let i: usize = 0; i < this.#items.length; i++) {
+      const item: Ref<TextItem> = this.#items[i];
+      indexMap.set(key(item.id), i);
+      if (!item.deleted) {
+        droppable.push(false);
+      } else {
+        const idCov = stampCoveredByHorizon(
+          item.id,
+          this.#gcClock,
+          this.#gcHorizon,
+        );
+        const delCov =
+          item.deletedAt === null
+            ? idCov
+            : stampCoveredByHorizon(
+                item.deletedAt!,
+                this.#gcClock,
+                this.#gcHorizon,
+              );
+        droppable.push(idCov && delCov);
+      }
+    }
+    // Preserve any tombstone still referenced as `after` by an item not yet covered by the horizon.
+    for (let i: usize = 0; i < this.#items.length; i++) {
+      const item: Ref<TextItem> = this.#items[i];
+      if (item.after.clock === 0) continue;
+      if (!stampCoveredByHorizon(item.id, this.#gcClock, this.#gcHorizon)) {
+        const p = indexMap.get(key(item.after));
+        if (p !== undefined) droppable[p] = false;
+      }
+    }
+    let kept: TextItem[] = [];
+    let newIds = new Set<string>();
+    let lastKept: Stamp = { clock: 0, replica: "" };
+    let removed: usize = 0;
+    for (let i: usize = 0; i < this.#items.length; i++) {
+      if (droppable[i]) {
+        removed += 1;
+        continue;
+      }
+      let item = this.#items[i].clone();
+      if (item.after.clock !== 0 && !newIds.has(key(item.after))) {
+        item.after = lastKept.clone();
+      }
+      lastKept = item.id.clone();
+      newIds.add(key(item.id));
+      kept.push(item);
+    }
+    this.#items = kept;
+    this.#ids = newIds;
+    let dropPending: string[] = [];
+    for (const [k, d] of this.#pendingDeletes) {
+      const idCov = stampCoveredByHorizon(d.id, this.#gcClock, this.#gcHorizon);
+      const delCov =
+        d.deletedAt === null
+          ? idCov
+          : stampCoveredByHorizon(d.deletedAt!, this.#gcClock, this.#gcHorizon);
+      if (idCov && delCov) dropPending.push(k.clone());
+    }
+    for (const k of dropPending) this.#pendingDeletes.delete(k);
+    return removed;
   }
 
   #markDeleted(this: Mut<this>, at: usize, stamp: Ref<Stamp | null>): boolean {
@@ -734,8 +1500,7 @@ function __docChangesGCounter(
       delta = c.changes({ counts: f.counts.clone() });
     }
   }
-  if (delta.counts.length > 0)
-    out.set(name, { kind: "gcounter", delta });
+  if (delta.counts.length > 0) out.set(name, { kind: "gcounter", delta });
 }
 
 function __docChangesPNCounter(
@@ -784,7 +1549,13 @@ function __docChangesLWWMap<V>(
         `field '${name}' expects lwwmap seen state, got ${f.kind}`,
       );
     } else {
-      delta = m.changes({ clocks: f.clocks.clone() });
+      try {
+        delta = m.changesChecked({ clocks: f.clocks.clone() });
+      } catch (e) {
+        let err = new CrdtError(e.message);
+        err.name = "StaleSyncError";
+        throw err;
+      }
     }
   }
   if (delta.entries.length > 0 || delta.removed.length > 0)
@@ -809,7 +1580,13 @@ function __docChangesText(
         `field '${name}' expects text seen state, got ${f.kind}`,
       );
     } else {
-      delta = t.changes({ clocks: f.clocks.clone() });
+      try {
+        delta = t.changesChecked({ clocks: f.clocks.clone() });
+      } catch (e) {
+        let err = new CrdtError(e.message);
+        err.name = "StaleSyncError";
+        throw err;
+      }
     }
   }
   if (delta.items.length > 0 || delta.deletions.length > 0)
@@ -850,7 +1627,13 @@ function __docApplyLWWMap<V>(
       `field '${name}' expects lwwmap change, got ${change.kind}`,
     );
   const parsed = JSON.parse<LWWMapState<V>>(change.json);
-  return m.apply(parsed);
+  try {
+    return m.applyChecked(parsed);
+  } catch (e) {
+    let err = new CrdtError(e.message);
+    err.name = "StaleSyncError";
+    throw err;
+  }
 }
 
 function __docApplyText(
@@ -862,7 +1645,13 @@ function __docApplyText(
     throw new CrdtError(
       `field '${name}' expects text change, got ${change.kind}`,
     );
-  return t.apply(change.delta);
+  try {
+    return t.applyChecked(change.delta);
+  } catch (e) {
+    let err = new CrdtError(e.message);
+    err.name = "StaleSyncError";
+    throw err;
+  }
 }
 
 function __docStateGCounter(c: Ref<GCounter>): FieldState {
@@ -1001,18 +1790,27 @@ function docStr(value: string): AstExpr {
 function docFieldKind(
   t: Ref<AstType>,
   fieldName: string,
-): { kind: "gcounter" | "pncounter" | "lwwmap" | "text"; valueType: AstType | null } {
+): {
+  kind: "gcounter" | "pncounter" | "lwwmap" | "text";
+  valueType: AstType | null;
+} {
   assert(
     t.kind === "ref",
     `'${fieldName}' must be GCounter, PNCounter, LWWMap<V>, or Text`,
   );
   if (t.kind !== "ref") return { kind: "text", valueType: null };
   if (t.name === "GCounter") {
-    assert(t.args.length === 0, `'${fieldName}': GCounter takes no type arguments`);
+    assert(
+      t.args.length === 0,
+      `'${fieldName}': GCounter takes no type arguments`,
+    );
     return { kind: "gcounter", valueType: null };
   }
   if (t.name === "PNCounter") {
-    assert(t.args.length === 0, `'${fieldName}': PNCounter takes no type arguments`);
+    assert(
+      t.args.length === 0,
+      `'${fieldName}': PNCounter takes no type arguments`,
+    );
     return { kind: "pncounter", valueType: null };
   }
   if (t.name === "Text") {
@@ -1070,9 +1868,18 @@ export macro function document(input: AstStmt): AstStmt {
   if (input.kind === "class") {
     assert(input.name !== null, "'@document' needs a named class");
     if (input.name === null) return input;
-    assert(!input.abstract, "'@document' cannot be applied to an abstract class");
-    assert(input.typeParams.length === 0, "'@document' classes cannot be generic");
-    assert(input.extends === null, "'@document' classes cannot extend another class");
+    assert(
+      !input.abstract,
+      "'@document' cannot be applied to an abstract class",
+    );
+    assert(
+      input.typeParams.length === 0,
+      "'@document' classes cannot be generic",
+    );
+    assert(
+      input.extends === null,
+      "'@document' classes cannot extend another class",
+    );
     assert(
       input.implements.length === 0,
       "'@document' classes cannot have an implements clause",
@@ -1111,7 +1918,10 @@ export macro function document(input: AstStmt): AstStmt {
           valueType: info.valueType,
         });
       } else if (m.kind === "constructor") {
-        assert(false, "'@document' generates its own constructor(replica: string)");
+        assert(
+          false,
+          "'@document' generates its own constructor(replica: string)",
+        );
       } else {
         if (m.kind === "method" || m.kind === "get" || m.kind === "set") {
           const mname = m.name.clone();
@@ -1126,7 +1936,10 @@ export macro function document(input: AstStmt): AstStmt {
       }
     }
   } else if (input.kind === "typeAlias") {
-    assert(input.typeParams.length === 0, "'@document' type aliases cannot be generic");
+    assert(
+      input.typeParams.length === 0,
+      "'@document' type aliases cannot be generic",
+    );
     docName = input.name;
     if (input.doc !== null) docComment = input.doc;
     assert(
@@ -1167,7 +1980,10 @@ export macro function document(input: AstStmt): AstStmt {
       });
     }
   } else if (input.kind === "interface") {
-    assert(input.typeParams.length === 0, "'@document' interfaces cannot be generic");
+    assert(
+      input.typeParams.length === 0,
+      "'@document' interfaces cannot be generic",
+    );
     assert(
       input.extends.length === 0,
       "'@document' interfaces cannot extend another interface",
@@ -1216,7 +2032,9 @@ export macro function document(input: AstStmt): AstStmt {
 
   let knownNamesExprs: (AstExpr | null)[] = [];
   let knownKindsExprs: (AstExpr | null)[] = [];
-  let ctorStmts: AstStmt[] = [quote`this.replica = ${ident("replica")}.clone();`];
+  let ctorStmts: AstStmt[] = [
+    quote`this.replica = ${ident("replica")}.clone();`,
+  ];
   let seenStmts: AstStmt[] = [
     quote`let ${ident("crdtFields")} = new Map<string, FieldSeen>();`,
   ];
@@ -1237,7 +2055,9 @@ export macro function document(input: AstStmt): AstStmt {
     const initExpr = docNewExpr(spec, quote`${ident("replica")}.clone()`);
     ctorStmts.push(quote`this.${f.clone()} = ${initExpr};`);
 
-    mergeStmts.push(quote`this.${f.clone()}.merge(${ident("other")}.${f.clone()});`);
+    mergeStmts.push(
+      quote`this.${f.clone()}.merge(${ident("other")}.${f.clone()});`,
+    );
 
     if (spec.kind === "gcounter") {
       seenStmts.push(
@@ -1531,13 +2351,15 @@ export function docStateToDelta(state: Ref<DocState>): DocDelta {
     } else if (f.kind === "lwwmap") {
       fields.set(k.clone(), { kind: "lwwmap", json: f.json.clone() });
     } else if (f.kind === "text") {
+      let td: TextDelta = {
+        clock: f.state.clock,
+        items: f.state.items.clone(),
+        deletions: [],
+      };
+      if (f.state.gcHorizon !== null) td.gcHorizon = f.state.gcHorizon!.clone();
       fields.set(k.clone(), {
         kind: "text",
-        delta: {
-          clock: f.state.clock,
-          items: f.state.items.clone(),
-          deletions: [],
-        },
+        delta: td,
       });
     }
   }
@@ -1658,7 +2480,11 @@ export class SyncServer<D extends SyncDocument> {
         return new Response("Forbidden\n", { status: 403 });
       let room: shared<__SyncRoom<D>>;
       try {
-        room = await __loadSyncRoom<D>(inner.clone(), create.clone(), docId.clone());
+        room = await __loadSyncRoom<D>(
+          inner.clone(),
+          create.clone(),
+          docId.clone(),
+        );
       } catch (e) {
         return new Response("Document load failed: " + e.message + "\n", {
           status: 500,
@@ -1692,7 +2518,7 @@ export class SyncServer<D extends SyncDocument> {
     req: Request,
     docId: string,
   ): Promise<void> {
-    const access = await (this.#authorize)(req, docId.clone());
+    const access = await this.#authorize(req, docId.clone());
     if (access === "none") {
       ws.close(4403, "Forbidden");
       return;
@@ -1744,11 +2570,11 @@ export class SyncServer<D extends SyncDocument> {
     });
     for (const room of targets) {
       room.peers.update((peers) => {
-        for (const [_id, sender] of peers) sender.close(1000, "Server disconnect");
+        for (const [_id, sender] of peers)
+          sender.close(1000, "Server disconnect");
       });
     }
   }
-
 }
 
 async function __loadSyncRoom<D extends SyncDocument>(
@@ -1756,20 +2582,16 @@ async function __loadSyncRoom<D extends SyncDocument>(
   create: (replica: string) => D,
   docId: string,
 ): Promise<shared<__SyncRoom<D>>> throws CrdtError | JsonError {
-  const cached = inner.rooms.update(
-    (rooms): shared<__SyncRoom<D>> | null => {
-      const found = rooms.get(docId);
-      return found === undefined ? null : found.clone();
-    },
-  );
+  const cached = inner.rooms.update((rooms): shared<__SyncRoom<D>> | null => {
+    const found = rooms.get(docId);
+    return found === undefined ? null : found.clone();
+  });
   if (cached !== null) return cached;
   const _permit = await inner.roomsLoad.acquire();
-  const again = inner.rooms.update(
-    (rooms): shared<__SyncRoom<D>> | null => {
-      const found = rooms.get(docId);
-      return found === undefined ? null : found.clone();
-    },
-  );
+  const again = inner.rooms.update((rooms): shared<__SyncRoom<D>> | null => {
+    const found = rooms.get(docId);
+    return found === undefined ? null : found.clone();
+  });
   if (again !== null) return again;
   let doc = create(inner.replica.clone());
   const saved = await inner.store.load(docId.clone());
@@ -1820,18 +2642,20 @@ async function __syncSession<D extends SyncDocument>(
       let delta: DocDelta = { fields: new Map<string, FieldChange>() };
       let serverSeen: DocSeen = emptyDocSeen();
       let errText = "";
+      let errCode = "invalid_seen";
       room.doc.update((doc) => {
         try {
           delta = doc.changes(peerSeen);
           serverSeen = doc.seen();
         } catch (e) {
           errText = e.message;
+          if (e.name === "StaleSyncError") errCode = "stale_sync";
         }
       });
       if (errText.length > 0) {
         const errMsg: SyncServerMessage = {
           type: "error",
-          code: "invalid_seen",
+          code: errCode,
           message: errText,
         };
         ws.send(JSON.stringify(errMsg));
@@ -1857,18 +2681,20 @@ async function __syncSession<D extends SyncDocument>(
       let changed = false;
       let serverSeen: DocSeen = emptyDocSeen();
       let errText = "";
+      let errCode = "invalid_delta";
       room.doc.update((doc) => {
         try {
           changed = doc.apply(incomingDelta);
           serverSeen = doc.seen();
         } catch (e) {
           errText = e.message;
+          if (e.name === "StaleSyncError") errCode = "stale_sync";
         }
       });
       if (errText.length > 0) {
         const errMsg: SyncServerMessage = {
           type: "error",
-          code: "invalid_delta",
+          code: errCode,
           message: errText,
         };
         ws.send(JSON.stringify(errMsg));
@@ -1993,10 +2819,7 @@ function __tryPushDelta<D extends SyncDocument>(
   ws.send(JSON.stringify(outMsg));
 }
 
-async function __syncClientSleep(
-  ms: i64,
-  stop: AbortSignal,
-): Promise<void> {
+async function __syncClientSleep(ms: i64, stop: AbortSignal): Promise<void> {
   if (ms <= 0 || stop.aborted) return;
   try {
     await sleep(ms, stop);
