@@ -1513,6 +1513,7 @@ function __drawLineClipped(
   const maxY = ((h - 1) as f64) + radF;
   const dx = x1 - x0;
   const dy = y1 - y0;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
   let t0 = 0.0;
   let t1 = 1.0;
   const ps: f64[] = [-dx, dx, -dy, dy];
@@ -1533,10 +1534,26 @@ function __drawLineClipped(
       }
     }
   }
-  const cx0 = x0 + t0 * dx;
-  const cy0 = y0 + t0 * dy;
-  const cx1 = x0 + t1 * dx;
-  const cy1 = y0 + t1 * dy;
+  let cx0 = x0 + t0 * dx;
+  let cy0 = y0 + t0 * dy;
+  let cx1 = x0 + t1 * dx;
+  let cy1 = y0 + t1 * dy;
+  if (
+    !Number.isFinite(cx0) ||
+    !Number.isFinite(cy0) ||
+    !Number.isFinite(cx1) ||
+    !Number.isFinite(cy1)
+  ) {
+    return;
+  }
+  if (cx0 < minX) cx0 = minX;
+  if (cx0 > maxX) cx0 = maxX;
+  if (cx1 < minX) cx1 = minX;
+  if (cx1 > maxX) cx1 = maxX;
+  if (cy0 < minY) cy0 = minY;
+  if (cy0 > maxY) cy0 = maxY;
+  if (cy1 < minY) cy1 = minY;
+  if (cy1 > maxY) cy1 = maxY;
   __drawLine(
     pixels,
     w,
