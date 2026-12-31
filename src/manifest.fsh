@@ -89,6 +89,7 @@ export type Manifest = {
   capabilitiesStated?: true;
   dependencies: Dependency[];
   devDependencies?: Dependency[];
+  overrides?: Dependency[];
   rustDependencies?: RustDependency[];
   registry?: string;
   reads?: string[];
@@ -232,7 +233,8 @@ export function readManifest(src: string, dir: string): Manifest {
       continue;
     if (
       name.startsWith("dependencies.") ||
-      name.startsWith("dev-dependencies.")
+      name.startsWith("dev-dependencies.") ||
+      name.startsWith("overrides.")
     ) {
       if (Array.isArray(found))
         throw catalogued(
@@ -345,6 +347,22 @@ export function readManifest(src: string, dir: string): Manifest {
           d.end,
         );
   }
+  const overrides =
+    tables.has("overrides") ||
+    [...tables.keys()].some((t) => t.startsWith("overrides."))
+      ? dependenciesIn(tables, "overrides")
+      : undefined;
+  if (overrides !== undefined) {
+    for (const o of overrides) {
+      if ("workspace" in o)
+        throw new CompileError(
+          "E0905",
+          `an [overrides] entry for '${o.name}' gives a version, path, or git source, not workspace = true`,
+          o.start,
+          o.end,
+        );
+    }
+  }
   const capabilities = capabilityList(pkg.keys.get("capabilities"));
   let rustDependencies: RustDependency[] | undefined = undefined;
   const crates = tables.get("rust-dependencies");
@@ -417,6 +435,7 @@ export function readManifest(src: string, dir: string): Manifest {
   };
   if (pkg.keys.has("capabilities")) made.capabilitiesStated = true;
   if (dev !== undefined) made.devDependencies = dev;
+  if (overrides !== undefined) made.overrides = overrides;
   if (reads !== undefined) made.reads = reads;
   const schema = packagePath(tables.get("sql"), "schema");
   if (schema !== undefined) made.sqlSchema = schema;
