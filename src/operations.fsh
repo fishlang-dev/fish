@@ -39,6 +39,7 @@ import { holdsNull } from "./defaults.fsh";
 import {
   NEW_TARGET,
   bodyOf,
+  type Arenas,
   type InstanceId,
   type Local,
   type LocalId,
@@ -2948,8 +2949,8 @@ export class Operations<C extends Context> {
   // The class `new.target` stands for in the current body, or undefined outside a constructor.
   // Arrow functions inside a constructor inherit the enclosing constructor's `new.target`.
   newTargetClass(this: Mut<this>): ClassType | undefined {
-    const arenas = this.ctx.view().arenas;
     let cur: InstanceId | undefined = this.ctx.instance().id;
+    const arenas: Ref<Arenas> = this.ctx.view().arenas;
     while (cur !== undefined) {
       const inst = arenas.instanceOf(cur);
       const body = bodyOf(arenas, inst);

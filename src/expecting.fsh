@@ -69,6 +69,7 @@ import type {
 } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import type {
+  Arenas,
   BodyId,
   ClassId,
   DynField,
@@ -4138,7 +4139,7 @@ export class Expecting<C extends Context> {
     )
       return false;
     const info = this.ctx.classOf(owner);
-    const arenas = this.ctx.tables().arenas;
+    const arenas: Ref<Arenas> = this.ctx.tables().arenas;
     return abstractIn(arenas, arenas.classOf(info), name);
   }
 

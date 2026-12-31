@@ -66,6 +66,7 @@ import {
 import { STD_BASE } from "./std.fsh";
 import { stdModuleAt } from "./program.fsh";
 import type {
+  Arenas,
   BodyId,
   ClassId,
   InstanceId,
@@ -3641,7 +3642,7 @@ export class Coercion<C extends Context> {
         setters.push(undefined);
         continue;
       }
-      const arenas = this.ctx.tables().arenas;
+      const arenas: Ref<Arenas> = this.ctx.tables().arenas;
       const getter =
         classId !== undefined
           ? accessorId(arenas, arenas.classOf(classId), "getters", f.name)
@@ -3651,7 +3652,7 @@ export class Coercion<C extends Context> {
           ? this.ctx.instanceOf(getter, undefined)
           : undefined,
       );
-      const now = this.ctx.tables().arenas;
+      const now: Ref<Arenas> = this.ctx.tables().arenas;
       const setter =
         classId !== undefined && f.readonly !== true
           ? accessorId(now, now.classOf(classId), "setters", f.name)
