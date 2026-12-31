@@ -17,7 +17,8 @@ export class GrpcError extends Error {
 }
 
 // Metadata passed to a client or call: a record, Headers, or [name, value] pairs.
-export type GrpcMetadataInit = Headers | [string, string][] | Record<string, string>;
+export type GrpcMetadataInit =
+  Headers | [string, string][] | Record<string, string>;
 
 // Options for a @service client constructor: default timeout in milliseconds and default metadata.
 export type GrpcClientOptions = {
@@ -375,6 +376,102 @@ function pbReadOne(shape: Ref<PbShape>, r: string): AstExpr {
   return quote`${reader}.${ident("pb_" + method)}()`;
 }
 
+// FieldDescriptorProto.Type values per google/protobuf/descriptor.proto.
+export const ProtoFieldType = {
+  DOUBLE: 1,
+  FLOAT: 2,
+  INT64: 3,
+  UINT64: 4,
+  INT32: 5,
+  FIXED64: 6,
+  FIXED32: 7,
+  BOOL: 8,
+  STRING: 9,
+  GROUP: 10,
+  MESSAGE: 11,
+  BYTES: 12,
+  UINT32: 13,
+  ENUM: 14,
+  SFIXED32: 15,
+  SFIXED64: 16,
+  SINT32: 17,
+  SINT64: 18,
+};
+
+// FieldDescriptorProto.Label values per google/protobuf/descriptor.proto.
+export const ProtoFieldLabel = {
+  OPTIONAL: 1,
+  REQUIRED: 2,
+  REPEATED: 3,
+};
+
+export type GrpcFieldDescriptor = {
+  name: string;
+  number: i64;
+  type: i64;
+  label: i64;
+  typeName: string;
+  jsonName?: string;
+};
+
+export type GrpcEnumValueDescriptor = {
+  name: string;
+  number: i64;
+};
+
+export type GrpcEnumDescriptor = {
+  name: string;
+  values: GrpcEnumValueDescriptor[];
+};
+
+export type GrpcMessageDescriptor = {
+  name: string;
+  fields: GrpcFieldDescriptor[];
+  nestedTypes?: GrpcMessageDescriptor[];
+  enumTypes?: GrpcEnumDescriptor[];
+};
+
+export type GrpcMethodDescriptor = {
+  name: string;
+  inputType: string;
+  outputType: string;
+  clientStreaming?: boolean;
+  serverStreaming?: boolean;
+};
+
+export type GrpcServiceDescriptor = {
+  name: string;
+  methods: GrpcMethodDescriptor[];
+};
+
+export type GrpcFileDescriptor = {
+  name: string;
+  packageName: string;
+  dependencies?: string[];
+  messages?: GrpcMessageDescriptor[];
+  enums?: GrpcEnumDescriptor[];
+  services?: GrpcServiceDescriptor[];
+  syntax?: string;
+};
+
+function pbDescriptorType(kind: string): i64 {
+  if (kind === "f64" || kind === "number") return 1;
+  if (kind === "f32") return 2;
+  if (kind === "i64") return 3;
+  if (kind === "u64") return 4;
+  if (kind === "i32" || kind === "i16" || kind === "i8") return 5;
+  if (kind === "boolean") return 8;
+  if (kind === "string") return 9;
+  if (kind === "message") return 11;
+  if (kind === "bytes") return 12;
+  if (kind === "u32" || kind === "u16" || kind === "u8") return 13;
+  return 9;
+}
+
+function pbStringExpr(s: string): AstExpr {
+  return { kind: "string", value: s, start: 0, end: 0 };
+}
+
 // @message: the class becomes a protobuf message, its fields numbered 1, 2, 3 in the order they
 // are declared, or as an @field(n) on one says, with toBinary() and fromBinary(bytes).
 export macro function message(input: AstStmt): AstStmt {
@@ -408,6 +505,8 @@ export macro function message(input: AstStmt): AstStmt {
   }
   let writes: AstStmt[] = [];
   let reads: AstStmt[] = [];
+  let descFields: AstStmt[] = [];
+  let descDeps: AstStmt[] = [];
   let next: i64 = 1;
   let used: i64[] = [];
   for (const m of kept) {
@@ -438,6 +537,22 @@ export macro function message(input: AstStmt): AstStmt {
     const shape = pbShapeOf(t, name);
     const f = ident(name);
     const num = pbNumber(n);
+    const fieldNameExpr = pbStringExpr(name);
+    const fieldTypeNum = pbNumber(pbDescriptorType(shape.kind));
+    const fieldLabelNum = pbNumber(shape.repeated ? 3 : 1);
+    if (shape.kind === "message") {
+      const depNameExpr = pbStringExpr(shape.name);
+      descFields.push(
+        quote`${ident("pbDescFields")}.push({ name: ${fieldNameExpr}, number: ${num.clone()}, type: ${fieldTypeNum}, label: ${fieldLabelNum}, typeName: ${ident("pbPkg")}.length > 0 ? "." + ${ident("pbPkg")} + "." + ${depNameExpr.clone()} : "." + ${depNameExpr} });`,
+      );
+      descDeps.push(
+        quote`${ident(shape.name)}.__pbCollectDescriptors(${ident("pbDescOut")}, ${ident("pbDescSeen")}, ${ident("pbPkg")});`,
+      );
+    } else {
+      descFields.push(
+        quote`${ident("pbDescFields")}.push({ name: ${fieldNameExpr}, number: ${num.clone()}, type: ${fieldTypeNum}, label: ${fieldLabelNum}, typeName: "" });`,
+      );
+    }
     if (shape.repeated) {
       writes.push(
         quote`for (const ${ident("pbX")} of this.${f.clone()}) ${pbWriteOne(shape, n, ident("pbX"), true)}`,
@@ -467,6 +582,7 @@ export macro function message(input: AstStmt): AstStmt {
     }
   }
   const self = ident(className);
+  const classNameExpr = pbStringExpr(className);
   const selfType: AstType = {
     kind: "ref",
     name: className,
@@ -502,6 +618,16 @@ export macro function message(input: AstStmt): AstStmt {
         return e;
       }
     }
+    static __pbCollectDescriptors(
+      ${ident("pbDescOut")}: Mut<GrpcMessageDescriptor[]>,
+      ${ident("pbDescSeen")}: Mut<Set<string>>,
+      ${ident("pbPkg")}: string,
+    ): void {
+      if (${ident("pbDescSeen")}.has(${classNameExpr.clone()})) return;
+      ${ident("pbDescSeen")}.add(${classNameExpr.clone()});
+      let ${ident("pbDescFields")}: GrpcFieldDescriptor[] = [];
+      ${ident("pbDescOut")}.push({ name: ${classNameExpr}, fields: ${ident("pbDescFields")} });
+    }
   }`;
   if (k.kind === "class") {
     for (const member of k.members) {
@@ -531,6 +657,22 @@ export macro function message(input: AstStmt): AstStmt {
           loop.body = inner;
         }
         body[2] = loop;
+        made.body = body;
+      }
+      if (
+        made.kind === "method" &&
+        typeof made.name === "string" &&
+        made.name === "__pbCollectDescriptors" &&
+        made.body !== null
+      ) {
+        let body: AstStmt[] = [
+          made.body[0].clone(),
+          made.body[1].clone(),
+          made.body[2].clone(),
+        ];
+        for (const s of descFields) body.push(s.clone());
+        body.push(made.body[3].clone());
+        for (const s of descDeps) body.push(s.clone());
         made.body = body;
       }
       kept.push(made);
@@ -576,7 +718,11 @@ export type GrpcCall = (
   body: u8[],
   ctx: GrpcContext,
 ) => Dyn<AsyncGenerator<u8[] | GrpcError>>;
-export type GrpcService = { name: string; call: GrpcCall };
+export type GrpcService = {
+  name: string;
+  call: GrpcCall;
+  descriptor?: GrpcFileDescriptor;
+};
 
 function grpcPascal(name: string): string {
   return name.slice(0, 1).toUpperCase() + name.slice(1);
@@ -712,8 +858,21 @@ export macro function service(input: AstStmt, fullName: string): Ast[] {
     end: 0,
   };
   const full: AstExpr = { kind: "string", value: fullName, start: 0, end: 0 };
+  const dotIdx = fullName.lastIndexOf(".");
+  const pkgName = dotIdx > 0 ? fullName.slice(0, dotIdx) : "";
+  const shortSvcName = dotIdx > 0 ? fullName.slice(dotIdx + 1) : fullName;
+  const protoFileName =
+    pkgName.length > 0
+      ? pkgName.replaceAll(".", "/") +
+        "/" +
+        shortSvcName.toLowerCase() +
+        ".proto"
+      : shortSvcName.toLowerCase() + ".proto";
+  const pkgPrefix = pkgName.length > 0 ? "." + pkgName + "." : ".";
+  const descFn = ident("__grpcDesc" + name);
   let members: AstClassMember[] = [];
   let calls: AstStmt[] = [];
+  let descStmts: AstStmt[] = [];
   for (const m of methods) {
     const path: AstExpr = {
       kind: "string",
@@ -728,8 +887,22 @@ export macro function service(input: AstStmt, fullName: string): Ast[] {
       end: 0,
     };
     const method = ident(m.name);
-    const replyClass = ident(grpcTypeName(m.reply));
-    const requestClass = ident(grpcTypeName(m.request));
+    const reqName = grpcTypeName(m.request);
+    const replyName = grpcTypeName(m.reply);
+    const replyClass = ident(replyName);
+    const requestClass = ident(reqName);
+    const inputTypeExpr = pbStringExpr(pkgPrefix + reqName);
+    const outputTypeExpr = pbStringExpr(pkgPrefix + replyName);
+    const serverStreamExpr = pbFlag(m.streams);
+    descStmts.push(
+      quote`${requestClass.clone()}.__pbCollectDescriptors(${ident("grpcDescMsgs")}, ${ident("grpcDescSeen")}, ${ident("grpcDescPkg")});`,
+    );
+    descStmts.push(
+      quote`${replyClass.clone()}.__pbCollectDescriptors(${ident("grpcDescMsgs")}, ${ident("grpcDescSeen")}, ${ident("grpcDescPkg")});`,
+    );
+    descStmts.push(
+      quote`${ident("grpcDescMethods")}.push({ name: ${wire.clone()}, inputType: ${inputTypeExpr}, outputType: ${outputTypeExpr}, clientStreaming: false, serverStreaming: ${serverStreamExpr} });`,
+    );
     let made: AstStmt = quote`class X {}`;
     let call: AstStmt = quote`{}`;
     const invokeExpr = m.hasContext
@@ -805,8 +978,39 @@ export macro function service(input: AstStmt, fullName: string): Ast[] {
     }
   }
   const serviceDecl = quote`export function ${serviceFn}(impl: ${iface.clone()}): GrpcService {
-    return { name: ${full}, call: (method: string, body: u8[], ctx: GrpcContext): Dyn<AsyncGenerator<u8[] | GrpcError>> => ${callFn.clone()}(impl.clone(), method, body, ctx) };
+    return {
+      name: ${full},
+      call: (method: string, body: u8[], ctx: GrpcContext): Dyn<AsyncGenerator<u8[] | GrpcError>> => ${callFn.clone()}(impl.clone(), method, body, ctx),
+      descriptor: ${descFn.clone()}(),
+    };
   }`;
+  const protoFileExpr = pbStringExpr(protoFileName);
+  const pkgExpr = pbStringExpr(pkgName);
+  const shortSvcExpr = pbStringExpr(shortSvcName);
+  let descDecl = quote`function ${descFn.clone()}(): GrpcFileDescriptor {
+    const ${ident("grpcDescPkg")} = ${pkgExpr};
+    let ${ident("grpcDescMsgs")}: GrpcMessageDescriptor[] = [];
+    let ${ident("grpcDescSeen")} = new Set<string>();
+    let ${ident("grpcDescMethods")}: GrpcMethodDescriptor[] = [];
+    return {
+      name: ${protoFileExpr},
+      packageName: ${ident("grpcDescPkg")},
+      messages: ${ident("grpcDescMsgs")},
+      services: [{ name: ${shortSvcExpr}, methods: ${ident("grpcDescMethods")} }],
+      syntax: "proto3",
+    };
+  }`;
+  if (descDecl.kind === "function" && descDecl.body !== null) {
+    let body: AstStmt[] = [
+      descDecl.body[0].clone(),
+      descDecl.body[1].clone(),
+      descDecl.body[2].clone(),
+      descDecl.body[3].clone(),
+    ];
+    for (const s of descStmts) body.push(s.clone());
+    body.push(descDecl.body[4].clone());
+    descDecl.body = body;
+  }
   let callDecl = quote`async function* ${callFn.clone()}(${ident("grpcImpl")}: ${iface.clone()}, ${ident("grpcMethod")}: string, ${ident("grpcBody")}: u8[], ${ident("grpcCtx")}: GrpcContext): AsyncGenerator<u8[] | GrpcError> {
     yield new GrpcError(12, "the service has no method " + ${ident("grpcMethod")});
   }`;
@@ -816,7 +1020,7 @@ export macro function service(input: AstStmt, fullName: string): Ast[] {
     for (const s of callDecl.body) body.push(s.clone());
     callDecl.body = body;
   }
-  return [input, clientClass, serviceDecl, callDecl];
+  return [input, clientClass, serviceDecl, descDecl, callDecl];
 }
 
 // GrpcError's codes, as gRPC numbers them.
@@ -1345,7 +1549,11 @@ async function grpcCall(
   );
   const body = grpcFrame(message);
   try {
-    const conn = await TcpStream.connect(host, port, prepared.callSignal.clone());
+    const conn = await TcpStream.connect(
+      host,
+      port,
+      prepared.callSignal.clone(),
+    );
     if (secure) {
       const chosen = await __tlsClientOffering(
         conn,
@@ -1357,7 +1565,9 @@ async function grpcCall(
       if (chosen !== "h2")
         throw new GrpcError(
           14,
-          "the server at " + u.host + " didn't agree to HTTP/2, which gRPC needs",
+          "the server at " +
+            u.host +
+            " didn't agree to HTTP/2, which gRPC needs",
         );
     }
     const got = await Http2.exchange(
@@ -1486,7 +1696,11 @@ async function* grpcServerStream(
   let trailers = new Headers();
   let pending: u8[] = [];
   try {
-    const conn = await TcpStream.connect(host, port, prepared.callSignal.clone());
+    const conn = await TcpStream.connect(
+      host,
+      port,
+      prepared.callSignal.clone(),
+    );
     if (secure) {
       const chosen = await __tlsClientOffering(
         conn,
@@ -1498,7 +1712,9 @@ async function* grpcServerStream(
       if (chosen !== "h2")
         throw new GrpcError(
           14,
-          "the server at " + u.host + " didn't agree to HTTP/2, which gRPC needs",
+          "the server at " +
+            u.host +
+            " didn't agree to HTTP/2, which gRPC needs",
         );
     }
     for await (const ev of __h2ExchangeStream(
@@ -1529,7 +1745,10 @@ async function* grpcServerStream(
         for (const b of ev.data) pending.push(b);
         while (pending.length >= 5) {
           if (pending[0] !== 0)
-            throw new GrpcError(12, "compressed gRPC messages aren't supported");
+            throw new GrpcError(
+              12,
+              "compressed gRPC messages aren't supported",
+            );
           const n = (((pending[1] as i64) << 24) |
             ((pending[2] as i64) << 16) |
             ((pending[3] as i64) << 8) |
@@ -1554,8 +1773,7 @@ async function* grpcServerStream(
     options.onTrailers(trailerMeta.clone());
   if (pending.length > 0)
     throw new GrpcError(13, "a gRPC message's frame is cut short", trailerMeta);
-  const said =
-    trailers.get("grpc-status") ?? resHeaders.get("grpc-status");
+  const said = trailers.get("grpc-status") ?? resHeaders.get("grpc-status");
   if (said === null)
     throw new GrpcError(
       13,
@@ -1567,30 +1785,1620 @@ async function* grpcServerStream(
     throw new GrpcError(
       code,
       grpcUnescape(
-        trailers.get("grpc-message") ??
-          resHeaders.get("grpc-message") ??
-          "",
+        trailers.get("grpc-message") ?? resHeaders.get("grpc-message") ?? "",
       ),
       trailerMeta,
     );
 }
 
+// Standard grpc.health.v1.HealthCheckResponse.ServingStatus values.
+export const ServingStatus = {
+  UNKNOWN: 0,
+  SERVING: 1,
+  NOT_SERVING: 2,
+  SERVICE_UNKNOWN: 3,
+};
+
+// Request message for grpc.health.v1.Health/Check and Watch (string service = 1).
+export class HealthCheckRequest {
+  service: string;
+
+  constructor(service?: string) {
+    this.service = service !== undefined ? service : "";
+  }
+
+  __pbWrite(this: Ref<this>, out: Mut<u8[]>) {
+    pbString(out, 1, this.service, false);
+  }
+
+  static __pbRead(reader: PbReader): HealthCheckRequest throws GrpcError {
+    let r = reader;
+    let m = new HealthCheckRequest();
+    while (r.more()) {
+      const key = r.pb_u64() as i64;
+      const field = key >> 3;
+      const wire = key & 7;
+      if (field === 1 && wire === 2) {
+        m.service = r.string();
+        continue;
+      }
+      r.skip(wire);
+    }
+    return m;
+  }
+
+  toBinary(this: Ref<this>): u8[] {
+    let out: u8[] = [];
+    this.__pbWrite(out);
+    return out;
+  }
+
+  static fromBinary(bytes: u8[]): HealthCheckRequest throws GrpcError {
+    return HealthCheckRequest.__pbRead(new PbReader(bytes));
+  }
+
+  static __pbTry(bytes: u8[]): HealthCheckRequest | GrpcError {
+    try {
+      return HealthCheckRequest.fromBinary(bytes);
+    } catch (e) {
+      return e;
+    }
+  }
+}
+
+// Response message for grpc.health.v1.Health/Check and Watch (ServingStatus status = 1).
+export class HealthCheckResponse {
+  status: i64;
+
+  constructor(status?: i64) {
+    this.status = status !== undefined ? status : ServingStatus.UNKNOWN;
+  }
+
+  __pbWrite(this: Ref<this>, out: Mut<u8[]>) {
+    pbInt(out, 1, this.status, false);
+  }
+
+  static __pbRead(reader: PbReader): HealthCheckResponse throws GrpcError {
+    let r = reader;
+    let m = new HealthCheckResponse();
+    while (r.more()) {
+      const key = r.pb_u64() as i64;
+      const field = key >> 3;
+      const wire = key & 7;
+      if (field === 1 && wire === 0) {
+        m.status = r.int64();
+        continue;
+      }
+      r.skip(wire);
+    }
+    return m;
+  }
+
+  toBinary(this: Ref<this>): u8[] {
+    let out: u8[] = [];
+    this.__pbWrite(out);
+    return out;
+  }
+
+  static fromBinary(bytes: u8[]): HealthCheckResponse throws GrpcError {
+    return HealthCheckResponse.__pbRead(new PbReader(bytes));
+  }
+}
+
+type __GrpcHealthWatcher = {
+  service: string;
+  ch: Channel<i64>;
+};
+
+type __GrpcHealthInner = {
+  statuses: Lock<Map<string, i64>>;
+  watchers: Lock<Map<i64, __GrpcHealthWatcher>>;
+  nextWatcherId: Atomic<i64>;
+  shuttingDown: Atomic<i64>;
+};
+
+type __GrpcHealthRecv = {
+  kind: i64;
+  status: i64;
+};
+
+async function grpcHealthPull(
+  ch: Ref<Channel<i64>>,
+): Promise<__GrpcHealthRecv> {
+  const v = await ch.receive();
+  if (v === null) return { kind: 0, status: 0 };
+  return { kind: 1, status: v };
+}
+
+async function grpcHealthAbort(
+  signal: Ref<AbortSignal>,
+): Promise<__GrpcHealthRecv> {
+  while (!signal.aborted) {
+    try {
+      await sleep(86400000, signal.clone());
+    } catch (e) {}
+  }
+  return { kind: 0, status: 0 };
+}
+
+async function grpcHealthRecvOrAbort(
+  ch: Ref<Channel<i64>>,
+  signal: Ref<AbortSignal>,
+): Promise<__GrpcHealthRecv> {
+  if (signal.aborted) return { kind: 0, status: 0 };
+  const done = new AbortController();
+  const raceStop = AbortSignal.any([signal.clone(), done.signal]);
+  const step = await Promise.race([
+    grpcHealthPull(ch),
+    grpcHealthAbort(raceStop),
+  ]);
+  done.abort();
+  return step;
+}
+
+// Standard grpc.health.v1.Health state and service implementation.
+// Tracks per-service ServingStatus ("" is overall server health, defaulting to SERVING)
+// and broadcasts changes to active Watch streams.
+export class HealthService {
+  #inner: shared<__GrpcHealthInner>;
+
+  constructor() {
+    let initial = new Map<string, i64>();
+    initial.set("", ServingStatus.SERVING);
+    this.#inner = shared<__GrpcHealthInner>({
+      statuses: new Lock(initial),
+      watchers: new Lock(new Map<i64, __GrpcHealthWatcher>()),
+      nextWatcherId: new Atomic(1),
+      shuttingDown: new Atomic(0),
+    });
+  }
+
+  // Sets the serving status for a service name ("" for overall server health) and notifies watchers.
+  setStatus(this: Ref<this>, service: string, status: i64): void {
+    const changed = this.#inner.statuses.update((m) => {
+      const prev = m.get(service);
+      m.set(service, status);
+      return prev === null || prev !== status;
+    });
+    if (changed) {
+      this.#inner.watchers.update((ws) => {
+        for (const [_id, w] of ws) {
+          if (w.service === service) w.ch.trySend(status);
+        }
+      });
+    }
+  }
+
+  // Registers a service with default SERVING (or NOT_SERVING if shutting down) only if not already set.
+  registerDefault(this: Ref<this>, service: string): void {
+    const status =
+      this.#inner.shuttingDown.load() !== 0
+        ? ServingStatus.NOT_SERVING
+        : ServingStatus.SERVING;
+    const inserted = this.#inner.statuses.update((m) => {
+      if (m.has(service)) return false;
+      m.set(service, status);
+      return true;
+    });
+    if (inserted) {
+      this.#inner.watchers.update((ws) => {
+        for (const [_id, w] of ws) {
+          if (w.service === service) w.ch.trySend(status);
+        }
+      });
+    }
+  }
+
+  // Clears a service's health entry and notifies watchers with SERVICE_UNKNOWN.
+  clearStatus(this: Ref<this>, service: string): void {
+    const existed = this.#inner.statuses.update((m) => {
+      if (!m.has(service)) return false;
+      m.delete(service);
+      return true;
+    });
+    if (existed) {
+      this.#inner.watchers.update((ws) => {
+        for (const [_id, w] of ws) {
+          if (w.service === service)
+            w.ch.trySend(ServingStatus.SERVICE_UNKNOWN);
+        }
+      });
+    }
+  }
+
+  // Returns the current serving status for service, or null if unknown.
+  getStatus(this: Ref<this>, service: string): i64 | null {
+    return this.#inner.statuses.update((m) => m.get(service));
+  }
+
+  // Returns the number of active Watch stream subscribers.
+  watcherCount(this: Ref<this>): i64 {
+    return this.#inner.watchers.update((ws) => ws.size as i64);
+  }
+
+  // Marks the health service as shutting down and flips all tracked services to NOT_SERVING.
+  shutdown(this: Ref<this>): void {
+    this.#inner.shuttingDown.store(1);
+    const flipped = this.#inner.statuses.update((m) => {
+      let names: string[] = [];
+      for (const [k, v] of m) {
+        if (v !== ServingStatus.NOT_SERVING) names.push(k);
+      }
+      for (const k of names) m.set(k, ServingStatus.NOT_SERVING);
+      return names;
+    });
+    if (flipped.length > 0) {
+      let flippedSet = new Set<string>();
+      for (const k of flipped) flippedSet.add(k);
+      this.#inner.watchers.update((ws) => {
+        for (const [_id, w] of ws) {
+          if (flippedSet.has(w.service))
+            w.ch.trySend(ServingStatus.NOT_SERVING);
+        }
+      });
+    }
+  }
+
+  // Handles grpc.health.v1.Health/Check.
+  check(this: Ref<this>, service: string): HealthCheckResponse | GrpcError {
+    const status = this.getStatus(service);
+    if (status === null)
+      return new GrpcError(GrpcStatus.NOT_FOUND, "unknown service: " + service);
+    return new HealthCheckResponse(status);
+  }
+
+  // Builds the GrpcService registration for grpc.health.v1.Health.
+  service(this: Ref<this>): GrpcService {
+    const inner = this.#inner.clone();
+    return {
+      name: "grpc.health.v1.Health",
+      call: (
+        method: string,
+        body: u8[],
+        ctx: GrpcContext,
+      ): Dyn<AsyncGenerator<u8[] | GrpcError>> =>
+        grpcHealthDispatch(inner.clone(), method, body, ctx),
+      descriptor: grpcHealthFileDescriptor(),
+    };
+  }
+}
+
+async function* grpcHealthDispatch(
+  inner: shared<__GrpcHealthInner>,
+  method: string,
+  body: u8[],
+  ctx: GrpcContext,
+): AsyncGenerator<u8[] | GrpcError> {
+  if (method === "Check") {
+    const req = HealthCheckRequest.__pbTry(body);
+    if (req instanceof GrpcError) {
+      yield req;
+      return;
+    }
+    const status = inner.statuses.update((m) => m.get(req.service));
+    if (status === null) {
+      yield new GrpcError(
+        GrpcStatus.NOT_FOUND,
+        "unknown service: " + req.service,
+      );
+      return;
+    }
+    yield new HealthCheckResponse(status).toBinary();
+    return;
+  }
+  if (method === "Watch") {
+    const req = HealthCheckRequest.__pbTry(body);
+    if (req instanceof GrpcError) {
+      yield req;
+      return;
+    }
+    const ch = new Channel<i64>(16);
+    const id = inner.nextWatcherId.add(1);
+    const target = req.service;
+    inner.watchers.update((ws) => {
+      ws.set(id, { service: target, ch: ch.clone() });
+    });
+    const done = new AbortController();
+    const cleanupSig = AbortSignal.any([ctx.signal.clone(), done.signal]);
+    const cleanupInner = inner.clone();
+    const cleanupCh = ch.clone();
+    spawn(async () => {
+      while (!cleanupSig.aborted) {
+        try {
+          await sleep(86400000, cleanupSig.clone());
+        } catch (e) {}
+      }
+      cleanupInner.watchers.update((ws) => {
+        ws.delete(id);
+      });
+      cleanupCh.close();
+    });
+    const initial = inner.statuses.update((m) => m.get(target));
+    let lastStatus = initial !== null ? initial : ServingStatus.SERVICE_UNKNOWN;
+    yield new HealthCheckResponse(lastStatus).toBinary();
+    while (!ctx.signal.aborted) {
+      const step = await grpcHealthRecvOrAbort(ch, ctx.signal);
+      if (step.kind === 0) break;
+      if (step.status !== lastStatus) {
+        lastStatus = step.status;
+        yield new HealthCheckResponse(lastStatus).toBinary();
+      }
+    }
+    done.abort();
+    inner.watchers.update((ws) => {
+      ws.delete(id);
+    });
+    ch.close();
+    return;
+  }
+  yield new GrpcError(
+    GrpcStatus.UNIMPLEMENTED,
+    "the service has no method " + method,
+  );
+}
+
+// Client for the standard grpc.health.v1.Health service.
+export class HealthClient {
+  url: string;
+  timeout: i64 | null;
+  #state: GrpcClientState;
+
+  constructor(url: string, options?: GrpcClientOptions) {
+    const state = new GrpcClientState(options);
+    this.url = url;
+    this.timeout = state.timeout();
+    this.#state = state;
+  }
+
+  lastHeaders(this: Ref<this>): Map<string, string> {
+    return this.#state.lastHeaders();
+  }
+
+  lastTrailers(this: Ref<this>): Map<string, string> {
+    return this.#state.lastTrailers();
+  }
+
+  async check(
+    this: Ref<this>,
+    request: HealthCheckRequest,
+    options?: GrpcCallOptions,
+  ): Promise<HealthCheckResponse> throws GrpcError | IoError | AbortError {
+    const bytes = await grpcUnary(
+      this.url,
+      "/grpc.health.v1.Health/Check",
+      request.toBinary(),
+      this.#state,
+      options,
+    );
+    return HealthCheckResponse.fromBinary(bytes);
+  }
+
+  async *watch(
+    this: Ref<this>,
+    request: HealthCheckRequest,
+    options?: GrpcCallOptions,
+  ): AsyncGenerator<HealthCheckResponse> throws
+    GrpcError | IoError | AbortError {
+    for await (const bytes of grpcServerStream(
+      this.url,
+      "/grpc.health.v1.Health/Watch",
+      request.toBinary(),
+      this.#state.clone(),
+      options,
+    ))
+      yield HealthCheckResponse.fromBinary(bytes);
+  }
+}
+
+// Serializes a GrpcFileDescriptor to google.protobuf.FileDescriptorProto wire format.
+export function encodeFileDescriptorProto(fd: GrpcFileDescriptor): u8[] {
+  let out: u8[] = [];
+  pbString(out, 1, fd.name, false);
+  pbString(out, 2, fd.packageName, false);
+  if (fd.dependencies !== undefined) {
+    for (const dep of fd.dependencies) pbString(out, 3, dep, true);
+  }
+  if (fd.messages !== undefined) {
+    for (const msg of fd.messages) {
+      const inner = pbEncodeDescriptorProto(msg);
+      pbBytes(out, 4, inner, true);
+    }
+  }
+  if (fd.enums !== undefined) {
+    for (const en of fd.enums) {
+      const inner = pbEncodeEnumDescriptorProto(en);
+      pbBytes(out, 5, inner, true);
+    }
+  }
+  if (fd.services !== undefined) {
+    for (const svc of fd.services) {
+      const inner = pbEncodeServiceDescriptorProto(svc);
+      pbBytes(out, 6, inner, true);
+    }
+  }
+  const syntax = fd.syntax !== undefined ? fd.syntax : "proto3";
+  pbString(out, 12, syntax, false);
+  return out;
+}
+
+function pbEncodeFieldDescriptorProto(f: Ref<GrpcFieldDescriptor>): u8[] {
+  let out: u8[] = [];
+  pbString(out, 1, f.name, false);
+  pbInt(out, 3, f.number, false);
+  pbInt(out, 4, f.label, false);
+  pbInt(out, 5, f.type, false);
+  pbString(out, 6, f.typeName, false);
+  if (f.jsonName !== undefined) pbString(out, 10, f.jsonName, false);
+  return out;
+}
+
+function pbEncodeEnumDescriptorProto(en: Ref<GrpcEnumDescriptor>): u8[] {
+  let out: u8[] = [];
+  pbString(out, 1, en.name, false);
+  for (const v of en.values) {
+    let valOut: u8[] = [];
+    pbString(valOut, 1, v.name, false);
+    pbInt(valOut, 2, v.number, false);
+    pbBytes(out, 2, valOut, true);
+  }
+  return out;
+}
+
+function pbEncodeDescriptorProto(msg: Ref<GrpcMessageDescriptor>): u8[] {
+  let out: u8[] = [];
+  pbString(out, 1, msg.name, false);
+  for (const f of msg.fields) {
+    const inner = pbEncodeFieldDescriptorProto(f);
+    pbBytes(out, 2, inner, true);
+  }
+  if (msg.nestedTypes !== undefined) {
+    for (const nested of msg.nestedTypes) {
+      const inner = pbEncodeDescriptorProto(nested);
+      pbBytes(out, 3, inner, true);
+    }
+  }
+  if (msg.enumTypes !== undefined) {
+    for (const en of msg.enumTypes) {
+      const inner = pbEncodeEnumDescriptorProto(en);
+      pbBytes(out, 4, inner, true);
+    }
+  }
+  return out;
+}
+
+function pbEncodeServiceDescriptorProto(svc: Ref<GrpcServiceDescriptor>): u8[] {
+  let out: u8[] = [];
+  pbString(out, 1, svc.name, false);
+  for (const m of svc.methods) {
+    let mOut: u8[] = [];
+    pbString(mOut, 1, m.name, false);
+    pbString(mOut, 2, m.inputType, false);
+    pbString(mOut, 3, m.outputType, false);
+    if (m.clientStreaming === true) pbBool(mOut, 5, true, false);
+    if (m.serverStreaming === true) pbBool(mOut, 6, true, false);
+    pbBytes(out, 2, mOut, true);
+  }
+  return out;
+}
+
+function pbDecodeFieldDescriptorProto(
+  reader: PbReader,
+): GrpcFieldDescriptor throws GrpcError {
+  let r = reader;
+  let name = "";
+  let number: i64 = 0;
+  let label: i64 = ProtoFieldLabel.OPTIONAL;
+  let type: i64 = ProtoFieldType.STRING;
+  let typeName = "";
+  let jsonName = "";
+  while (r.more()) {
+    const key = r.pb_u64() as i64;
+    const field = key >> 3;
+    const wire = key & 7;
+    if (field === 1 && wire === 2) {
+      name = r.string();
+      continue;
+    }
+    if (field === 3 && wire === 0) {
+      number = r.int64();
+      continue;
+    }
+    if (field === 4 && wire === 0) {
+      label = r.int64();
+      continue;
+    }
+    if (field === 5 && wire === 0) {
+      type = r.int64();
+      continue;
+    }
+    if (field === 6 && wire === 2) {
+      typeName = r.string();
+      continue;
+    }
+    if (field === 10 && wire === 2) {
+      jsonName = r.string();
+      continue;
+    }
+    r.skip(wire);
+  }
+  if (jsonName.length > 0)
+    return {
+      name: name,
+      number: number,
+      type: type,
+      label: label,
+      typeName: typeName,
+      jsonName: jsonName,
+    };
+  return {
+    name: name,
+    number: number,
+    type: type,
+    label: label,
+    typeName: typeName,
+  };
+}
+
+function pbDecodeEnumDescriptorProto(
+  reader: PbReader,
+): GrpcEnumDescriptor throws GrpcError {
+  let r = reader;
+  let name = "";
+  let values: GrpcEnumValueDescriptor[] = [];
+  while (r.more()) {
+    const key = r.pb_u64() as i64;
+    const field = key >> 3;
+    const wire = key & 7;
+    if (field === 1 && wire === 2) {
+      name = r.string();
+      continue;
+    }
+    if (field === 2 && wire === 2) {
+      let vr = r.sub();
+      let vName = "";
+      let vNum: i64 = 0;
+      while (vr.more()) {
+        const vk = vr.pb_u64() as i64;
+        const vf = vk >> 3;
+        const vw = vk & 7;
+        if (vf === 1 && vw === 2) {
+          vName = vr.string();
+          continue;
+        }
+        if (vf === 2 && vw === 0) {
+          vNum = vr.int64();
+          continue;
+        }
+        vr.skip(vw);
+      }
+      values.push({ name: vName, number: vNum });
+      continue;
+    }
+    r.skip(wire);
+  }
+  return { name: name, values: values };
+}
+
+function pbDecodeDescriptorProto(
+  reader: PbReader,
+): GrpcMessageDescriptor throws GrpcError {
+  let r = reader;
+  let name = "";
+  let fields: GrpcFieldDescriptor[] = [];
+  let nestedTypes: GrpcMessageDescriptor[] = [];
+  let enumTypes: GrpcEnumDescriptor[] = [];
+  while (r.more()) {
+    const key = r.pb_u64() as i64;
+    const field = key >> 3;
+    const wire = key & 7;
+    if (field === 1 && wire === 2) {
+      name = r.string();
+      continue;
+    }
+    if (field === 2 && wire === 2) {
+      fields.push(pbDecodeFieldDescriptorProto(r.sub()));
+      continue;
+    }
+    if (field === 3 && wire === 2) {
+      nestedTypes.push(pbDecodeDescriptorProto(r.sub()));
+      continue;
+    }
+    if (field === 4 && wire === 2) {
+      enumTypes.push(pbDecodeEnumDescriptorProto(r.sub()));
+      continue;
+    }
+    r.skip(wire);
+  }
+  return {
+    name: name,
+    fields: fields,
+    nestedTypes: nestedTypes,
+    enumTypes: enumTypes,
+  };
+}
+
+function pbDecodeServiceDescriptorProto(
+  reader: PbReader,
+): GrpcServiceDescriptor throws GrpcError {
+  let r = reader;
+  let name = "";
+  let methods: GrpcMethodDescriptor[] = [];
+  while (r.more()) {
+    const key = r.pb_u64() as i64;
+    const field = key >> 3;
+    const wire = key & 7;
+    if (field === 1 && wire === 2) {
+      name = r.string();
+      continue;
+    }
+    if (field === 2 && wire === 2) {
+      let mr = r.sub();
+      let mName = "";
+      let inputType = "";
+      let outputType = "";
+      let clientStreaming = false;
+      let serverStreaming = false;
+      while (mr.more()) {
+        const mk = mr.pb_u64() as i64;
+        const mf = mk >> 3;
+        const mw = mk & 7;
+        if (mf === 1 && mw === 2) {
+          mName = mr.string();
+          continue;
+        }
+        if (mf === 2 && mw === 2) {
+          inputType = mr.string();
+          continue;
+        }
+        if (mf === 3 && mw === 2) {
+          outputType = mr.string();
+          continue;
+        }
+        if (mf === 5 && mw === 0) {
+          clientStreaming = mr.bool();
+          continue;
+        }
+        if (mf === 6 && mw === 0) {
+          serverStreaming = mr.bool();
+          continue;
+        }
+        mr.skip(mw);
+      }
+      methods.push({
+        name: mName,
+        inputType: inputType,
+        outputType: outputType,
+        clientStreaming: clientStreaming,
+        serverStreaming: serverStreaming,
+      });
+      continue;
+    }
+    r.skip(wire);
+  }
+  return { name: name, methods: methods };
+}
+
+// Decodes a google.protobuf.FileDescriptorProto wire buffer into a GrpcFileDescriptor.
+export function decodeFileDescriptorProto(
+  bytes: Ref<u8[]>,
+): GrpcFileDescriptor throws GrpcError {
+  let r = new PbReader(bytes.clone());
+  let name = "";
+  let packageName = "";
+  let dependencies: string[] = [];
+  let messages: GrpcMessageDescriptor[] = [];
+  let enums: GrpcEnumDescriptor[] = [];
+  let services: GrpcServiceDescriptor[] = [];
+  let syntax = "";
+  while (r.more()) {
+    const key = r.pb_u64() as i64;
+    const field = key >> 3;
+    const wire = key & 7;
+    if (field === 1 && wire === 2) {
+      name = r.string();
+      continue;
+    }
+    if (field === 2 && wire === 2) {
+      packageName = r.string();
+      continue;
+    }
+    if (field === 3 && wire === 2) {
+      dependencies.push(r.string());
+      continue;
+    }
+    if (field === 4 && wire === 2) {
+      messages.push(pbDecodeDescriptorProto(r.sub()));
+      continue;
+    }
+    if (field === 5 && wire === 2) {
+      enums.push(pbDecodeEnumDescriptorProto(r.sub()));
+      continue;
+    }
+    if (field === 6 && wire === 2) {
+      services.push(pbDecodeServiceDescriptorProto(r.sub()));
+      continue;
+    }
+    if (field === 12 && wire === 2) {
+      syntax = r.string();
+      continue;
+    }
+    r.skip(wire);
+  }
+  return {
+    name: name,
+    packageName: packageName,
+    dependencies: dependencies,
+    messages: messages,
+    enums: enums,
+    services: services,
+    syntax: syntax.length > 0 ? syntax : "proto3",
+  };
+}
+
+// Built-in FileDescriptorProto for grpc.health.v1.Health.
+export function grpcHealthFileDescriptor(): GrpcFileDescriptor {
+  return {
+    name: "grpc/health/v1/health.proto",
+    packageName: "grpc.health.v1",
+    syntax: "proto3",
+    messages: [
+      {
+        name: "HealthCheckRequest",
+        fields: [
+          {
+            name: "service",
+            number: 1,
+            type: ProtoFieldType.STRING,
+            label: ProtoFieldLabel.OPTIONAL,
+            typeName: "",
+          },
+        ],
+      },
+      {
+        name: "HealthCheckResponse",
+        fields: [
+          {
+            name: "status",
+            number: 1,
+            type: ProtoFieldType.ENUM,
+            label: ProtoFieldLabel.OPTIONAL,
+            typeName: ".grpc.health.v1.HealthCheckResponse.ServingStatus",
+          },
+        ],
+        enumTypes: [
+          {
+            name: "ServingStatus",
+            values: [
+              { name: "UNKNOWN", number: 0 },
+              { name: "SERVING", number: 1 },
+              { name: "NOT_SERVING", number: 2 },
+              { name: "SERVICE_UNKNOWN", number: 3 },
+            ],
+          },
+        ],
+      },
+    ],
+    services: [
+      {
+        name: "Health",
+        methods: [
+          {
+            name: "Check",
+            inputType: ".grpc.health.v1.HealthCheckRequest",
+            outputType: ".grpc.health.v1.HealthCheckResponse",
+            clientStreaming: false,
+            serverStreaming: false,
+          },
+          {
+            name: "Watch",
+            inputType: ".grpc.health.v1.HealthCheckRequest",
+            outputType: ".grpc.health.v1.HealthCheckResponse",
+            clientStreaming: false,
+            serverStreaming: true,
+          },
+        ],
+      },
+    ],
+  };
+}
+
+// Built-in FileDescriptorProto for grpc.reflection.v1 and grpc.reflection.v1alpha.
+export function grpcReflectionFileDescriptor(
+  packageName: string,
+  fileName: string,
+): GrpcFileDescriptor {
+  const p = "." + packageName + ".";
+  return {
+    name: fileName,
+    packageName: packageName,
+    syntax: "proto3",
+    messages: [
+      {
+        name: "ServerReflectionRequest",
+        fields: [
+          {
+            name: "host",
+            number: 1,
+            type: ProtoFieldType.STRING,
+            label: ProtoFieldLabel.OPTIONAL,
+            typeName: "",
+          },
+          {
+            name: "file_by_filename",
+            number: 3,
+            type: ProtoFieldType.STRING,
+            label: ProtoFieldLabel.OPTIONAL,
+            typeName: "",
+          },
+          {
+            name: "file_containing_symbol",
+            number: 4,
+            type: ProtoFieldType.STRING,
+            label: ProtoFieldLabel.OPTIONAL,
+            typeName: "",
+          },
+          {
+            name: "all_extension_numbers_of_type",
+            number: 6,
+            type: ProtoFieldType.STRING,
+            label: ProtoFieldLabel.OPTIONAL,
+            typeName: "",
+          },
+          {
+            name: "list_services",
+            number: 7,
+            type: ProtoFieldType.STRING,
+            label: ProtoFieldLabel.OPTIONAL,
+            typeName: "",
+          },
+        ],
+      },
+      {
+        name: "FileDescriptorResponse",
+        fields: [
+          {
+            name: "file_descriptor_proto",
+            number: 1,
+            type: ProtoFieldType.BYTES,
+            label: ProtoFieldLabel.REPEATED,
+            typeName: "",
+          },
+        ],
+      },
+      {
+        name: "ServiceResponse",
+        fields: [
+          {
+            name: "name",
+            number: 1,
+            type: ProtoFieldType.STRING,
+            label: ProtoFieldLabel.OPTIONAL,
+            typeName: "",
+          },
+        ],
+      },
+      {
+        name: "ListServiceResponse",
+        fields: [
+          {
+            name: "service",
+            number: 1,
+            type: ProtoFieldType.MESSAGE,
+            label: ProtoFieldLabel.REPEATED,
+            typeName: p + "ServiceResponse",
+          },
+        ],
+      },
+      {
+        name: "ErrorResponse",
+        fields: [
+          {
+            name: "error_code",
+            number: 1,
+            type: ProtoFieldType.INT32,
+            label: ProtoFieldLabel.OPTIONAL,
+            typeName: "",
+          },
+          {
+            name: "error_message",
+            number: 2,
+            type: ProtoFieldType.STRING,
+            label: ProtoFieldLabel.OPTIONAL,
+            typeName: "",
+          },
+        ],
+      },
+      {
+        name: "ServerReflectionResponse",
+        fields: [
+          {
+            name: "valid_host",
+            number: 1,
+            type: ProtoFieldType.STRING,
+            label: ProtoFieldLabel.OPTIONAL,
+            typeName: "",
+          },
+          {
+            name: "original_request",
+            number: 2,
+            type: ProtoFieldType.MESSAGE,
+            label: ProtoFieldLabel.OPTIONAL,
+            typeName: p + "ServerReflectionRequest",
+          },
+          {
+            name: "file_descriptor_response",
+            number: 4,
+            type: ProtoFieldType.MESSAGE,
+            label: ProtoFieldLabel.OPTIONAL,
+            typeName: p + "FileDescriptorResponse",
+          },
+          {
+            name: "list_services_response",
+            number: 6,
+            type: ProtoFieldType.MESSAGE,
+            label: ProtoFieldLabel.OPTIONAL,
+            typeName: p + "ListServiceResponse",
+          },
+          {
+            name: "error_response",
+            number: 7,
+            type: ProtoFieldType.MESSAGE,
+            label: ProtoFieldLabel.OPTIONAL,
+            typeName: p + "ErrorResponse",
+          },
+        ],
+      },
+    ],
+    services: [
+      {
+        name: "ServerReflection",
+        methods: [
+          {
+            name: "ServerReflectionInfo",
+            inputType: p + "ServerReflectionRequest",
+            outputType: p + "ServerReflectionResponse",
+            clientStreaming: true,
+            serverStreaming: true,
+          },
+        ],
+      },
+    ],
+  };
+}
+
+// gRPC Server Reflection request message (wire-compatible for both v1 and v1alpha).
+export class ServerReflectionRequest {
+  host: string = "";
+  fileByFilename: string | null = null;
+  fileContainingSymbol: string | null = null;
+  allExtensionNumbersOfType: string | null = null;
+  listServices: string | null = null;
+
+  constructor() {}
+
+  static forListServices(host?: string): ServerReflectionRequest {
+    let r = new ServerReflectionRequest();
+    if (host !== undefined) r.host = host;
+    r.listServices = "";
+    return r;
+  }
+
+  static forFileByFilename(
+    filename: string,
+    host?: string,
+  ): ServerReflectionRequest {
+    let r = new ServerReflectionRequest();
+    if (host !== undefined) r.host = host;
+    r.fileByFilename = filename;
+    return r;
+  }
+
+  static forFileContainingSymbol(
+    symbol: string,
+    host?: string,
+  ): ServerReflectionRequest {
+    let r = new ServerReflectionRequest();
+    if (host !== undefined) r.host = host;
+    r.fileContainingSymbol = symbol;
+    return r;
+  }
+
+  __pbWrite(this: Ref<this>, out: Mut<u8[]>) {
+    pbString(out, 1, this.host, false);
+    if (this.fileByFilename !== null)
+      pbString(out, 3, this.fileByFilename, true);
+    else if (this.fileContainingSymbol !== null)
+      pbString(out, 4, this.fileContainingSymbol, true);
+    else if (this.allExtensionNumbersOfType !== null)
+      pbString(out, 6, this.allExtensionNumbersOfType, true);
+    else if (this.listServices !== null)
+      pbString(out, 7, this.listServices, true);
+  }
+
+  static __pbRead(reader: PbReader): ServerReflectionRequest throws GrpcError {
+    let r = reader;
+    let m = new ServerReflectionRequest();
+    while (r.more()) {
+      const key = r.pb_u64() as i64;
+      const field = key >> 3;
+      const wire = key & 7;
+      if (field === 1 && wire === 2) {
+        m.host = r.string();
+        continue;
+      }
+      if (field === 3 && wire === 2) {
+        m.fileByFilename = r.string();
+        continue;
+      }
+      if (field === 4 && wire === 2) {
+        m.fileContainingSymbol = r.string();
+        continue;
+      }
+      if (field === 6 && wire === 2) {
+        m.allExtensionNumbersOfType = r.string();
+        continue;
+      }
+      if (field === 7 && wire === 2) {
+        m.listServices = r.string();
+        continue;
+      }
+      r.skip(wire);
+    }
+    return m;
+  }
+
+  toBinary(this: Ref<this>): u8[] {
+    let out: u8[] = [];
+    this.__pbWrite(out);
+    return out;
+  }
+
+  static fromBinary(bytes: u8[]): ServerReflectionRequest throws GrpcError {
+    return ServerReflectionRequest.__pbRead(new PbReader(bytes));
+  }
+
+  static __pbTry(bytes: u8[]): ServerReflectionRequest | GrpcError {
+    try {
+      return ServerReflectionRequest.fromBinary(bytes);
+    } catch (e) {
+      return e;
+    }
+  }
+}
+
+export type ReflectionErrorResponse = {
+  errorCode: i64;
+  errorMessage: string;
+};
+
+// gRPC Server Reflection response message (wire-compatible for both v1 and v1alpha).
+export class ServerReflectionResponse {
+  validHost: string = "";
+  originalRequest: ServerReflectionRequest | null = null;
+  fileDescriptorProtos: u8[][] | null = null;
+  services: string[] | null = null;
+  errorResponse: ReflectionErrorResponse | null = null;
+
+  constructor() {}
+
+  __pbWrite(this: Ref<this>, out: Mut<u8[]>) {
+    pbString(out, 1, this.validHost, false);
+    if (this.originalRequest !== null) {
+      let inner: u8[] = [];
+      this.originalRequest.__pbWrite(inner);
+      pbBytes(out, 2, inner, true);
+    }
+    if (this.fileDescriptorProtos !== null) {
+      let inner: u8[] = [];
+      for (const fd of this.fileDescriptorProtos) pbBytes(inner, 1, fd, true);
+      pbBytes(out, 4, inner, true);
+    } else if (this.services !== null) {
+      let inner: u8[] = [];
+      for (const name of this.services) {
+        let svcOut: u8[] = [];
+        pbString(svcOut, 1, name, false);
+        pbBytes(inner, 1, svcOut, true);
+      }
+      pbBytes(out, 6, inner, true);
+    } else if (this.errorResponse !== null) {
+      let inner: u8[] = [];
+      pbInt(inner, 1, this.errorResponse.errorCode, false);
+      pbString(inner, 2, this.errorResponse.errorMessage, false);
+      pbBytes(out, 7, inner, true);
+    }
+  }
+
+  static __pbRead(reader: PbReader): ServerReflectionResponse throws GrpcError {
+    let r = reader;
+    let m = new ServerReflectionResponse();
+    while (r.more()) {
+      const key = r.pb_u64() as i64;
+      const field = key >> 3;
+      const wire = key & 7;
+      if (field === 1 && wire === 2) {
+        m.validHost = r.string();
+        continue;
+      }
+      if (field === 2 && wire === 2) {
+        m.originalRequest = ServerReflectionRequest.__pbRead(r.sub());
+        continue;
+      }
+      if (field === 4 && wire === 2) {
+        let fr = r.sub();
+        let fds: u8[][] = [];
+        while (fr.more()) {
+          const fk = fr.pb_u64() as i64;
+          const ff = fk >> 3;
+          const fw = fk & 7;
+          if (ff === 1 && fw === 2) {
+            fds.push(fr.bytesField());
+            continue;
+          }
+          fr.skip(fw);
+        }
+        m.fileDescriptorProtos = fds;
+        continue;
+      }
+      if (field === 6 && wire === 2) {
+        let lr = r.sub();
+        let svcs: string[] = [];
+        while (lr.more()) {
+          const lk = lr.pb_u64() as i64;
+          const lf = lk >> 3;
+          const lw = lk & 7;
+          if (lf === 1 && lw === 2) {
+            let sr = lr.sub();
+            let sName = "";
+            while (sr.more()) {
+              const sk = sr.pb_u64() as i64;
+              const sf = sk >> 3;
+              const sw = sk & 7;
+              if (sf === 1 && sw === 2) {
+                sName = sr.string();
+                continue;
+              }
+              sr.skip(sw);
+            }
+            svcs.push(sName);
+            continue;
+          }
+          lr.skip(lw);
+        }
+        m.services = svcs;
+        continue;
+      }
+      if (field === 7 && wire === 2) {
+        let er = r.sub();
+        let code: i64 = 0;
+        let msg = "";
+        while (er.more()) {
+          const ek = er.pb_u64() as i64;
+          const ef = ek >> 3;
+          const ew = ek & 7;
+          if (ef === 1 && ew === 0) {
+            code = er.int64();
+            continue;
+          }
+          if (ef === 2 && ew === 2) {
+            msg = er.string();
+            continue;
+          }
+          er.skip(ew);
+        }
+        m.errorResponse = { errorCode: code, errorMessage: msg };
+        continue;
+      }
+      r.skip(wire);
+    }
+    return m;
+  }
+
+  toBinary(this: Ref<this>): u8[] {
+    let out: u8[] = [];
+    this.__pbWrite(out);
+    return out;
+  }
+
+  static fromBinary(bytes: u8[]): ServerReflectionResponse throws GrpcError {
+    return ServerReflectionResponse.__pbRead(new PbReader(bytes));
+  }
+}
+
+export type ServerReflectionClientOptions = {
+  timeout?: i64;
+  metadata?: GrpcMetadataInit;
+  v1alpha?: boolean;
+};
+
+// Client for grpc.reflection.v1.ServerReflection (or grpc.reflection.v1alpha.ServerReflection).
+export class ServerReflectionClient {
+  url: string;
+  timeout: i64 | null;
+  #path: string;
+  #state: GrpcClientState;
+
+  constructor(url: string, options?: ServerReflectionClientOptions) {
+    const isV1Alpha = options !== undefined && options.v1alpha === true;
+    let clientOpts: GrpcClientOptions = {};
+    if (options !== undefined) {
+      if (options.timeout !== undefined) clientOpts.timeout = options.timeout;
+      if (options.metadata !== undefined)
+        clientOpts.metadata = options.metadata;
+    }
+    const state = new GrpcClientState(clientOpts);
+    this.url = url;
+    this.timeout = state.timeout();
+    this.#path = isV1Alpha
+      ? "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo"
+      : "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo";
+    this.#state = state;
+  }
+
+  lastHeaders(this: Ref<this>): Map<string, string> {
+    return this.#state.lastHeaders();
+  }
+
+  lastTrailers(this: Ref<this>): Map<string, string> {
+    return this.#state.lastTrailers();
+  }
+
+  async serverReflectionInfo(
+    this: Ref<this>,
+    request: ServerReflectionRequest,
+    options?: GrpcCallOptions,
+  ): Promise<ServerReflectionResponse> throws GrpcError | IoError | AbortError {
+    const bytes = await grpcUnary(
+      this.url,
+      this.#path,
+      request.toBinary(),
+      this.#state,
+      options,
+    );
+    return ServerReflectionResponse.fromBinary(bytes);
+  }
+
+  async listServices(
+    this: Ref<this>,
+    options?: GrpcCallOptions,
+  ): Promise<string[]> throws GrpcError | IoError | AbortError {
+    const req = ServerReflectionRequest.forListServices();
+    const res = await this.serverReflectionInfo(req, options);
+    if (res.errorResponse !== null)
+      throw new GrpcError(
+        res.errorResponse.errorCode,
+        res.errorResponse.errorMessage,
+      );
+    return res.services !== null ? res.services : [];
+  }
+
+  async fileByFilename(
+    this: Ref<this>,
+    filename: string,
+    options?: GrpcCallOptions,
+  ): Promise<u8[][]> throws GrpcError | IoError | AbortError {
+    const req = ServerReflectionRequest.forFileByFilename(filename);
+    const res = await this.serverReflectionInfo(req, options);
+    if (res.errorResponse !== null)
+      throw new GrpcError(
+        res.errorResponse.errorCode,
+        res.errorResponse.errorMessage,
+      );
+    return res.fileDescriptorProtos !== null ? res.fileDescriptorProtos : [];
+  }
+
+  async fileContainingSymbol(
+    this: Ref<this>,
+    symbol: string,
+    options?: GrpcCallOptions,
+  ): Promise<u8[][]> throws GrpcError | IoError | AbortError {
+    const req = ServerReflectionRequest.forFileContainingSymbol(symbol);
+    const res = await this.serverReflectionInfo(req, options);
+    if (res.errorResponse !== null)
+      throw new GrpcError(
+        res.errorResponse.errorCode,
+        res.errorResponse.errorMessage,
+      );
+    return res.fileDescriptorProtos !== null ? res.fileDescriptorProtos : [];
+  }
+}
+
+type __GrpcReflectionEntry = {
+  name: string;
+  bytes: u8[];
+  dependencies: string[];
+};
+
+type __GrpcReflectionInner = {
+  files: Lock<Map<string, __GrpcReflectionEntry>>;
+  symbols: Lock<Map<string, string>>;
+  serviceNames: Lock<string[]>;
+  enabled: Atomic<i64>;
+};
+
+function grpcQualifySymbol(prefix: string, name: string): string {
+  return prefix.length > 0 ? prefix + "." + name : name;
+}
+
+function grpcIndexMessageSymbols(
+  prefix: string,
+  msg: Ref<GrpcMessageDescriptor>,
+  fileName: string,
+  symbols: Mut<Map<string, string>>,
+): void {
+  const full = grpcQualifySymbol(prefix, msg.name);
+  symbols.set(full, fileName);
+  for (const f of msg.fields) symbols.set(full + "." + f.name, fileName);
+  if (msg.enumTypes !== undefined) {
+    for (const en of msg.enumTypes) {
+      const enFull = full + "." + en.name;
+      symbols.set(enFull, fileName);
+      for (const v of en.values) symbols.set(enFull + "." + v.name, fileName);
+    }
+  }
+  if (msg.nestedTypes !== undefined) {
+    for (const nested of msg.nestedTypes)
+      grpcIndexMessageSymbols(full, nested, fileName, symbols);
+  }
+}
+
+function grpcRegisterDescriptorEntry(
+  inner: Ref<shared<__GrpcReflectionInner>>,
+  fd: Ref<GrpcFileDescriptor>,
+  bytes: u8[],
+): void {
+  if (fd.name.length === 0) return;
+  let deps: string[] = [];
+  if (fd.dependencies !== undefined) {
+    for (const d of fd.dependencies) deps.push(d);
+  }
+  inner.files.update((fs) => {
+    fs.set(fd.name, { name: fd.name, bytes: bytes, dependencies: deps });
+  });
+  inner.symbols.update((syms) => {
+    const pkg = fd.packageName;
+    if (fd.services !== undefined) {
+      for (const svc of fd.services) {
+        const svcFull = grpcQualifySymbol(pkg, svc.name);
+        syms.set(svcFull, fd.name);
+        for (const m of svc.methods) syms.set(svcFull + "." + m.name, fd.name);
+      }
+    }
+    if (fd.enums !== undefined) {
+      for (const en of fd.enums) {
+        const enFull = grpcQualifySymbol(pkg, en.name);
+        syms.set(enFull, fd.name);
+        for (const v of en.values) syms.set(enFull + "." + v.name, fd.name);
+      }
+    }
+    if (fd.messages !== undefined) {
+      for (const msg of fd.messages)
+        grpcIndexMessageSymbols(pkg, msg, fd.name, syms);
+    }
+  });
+}
+
+function grpcCollectFileWithDeps(
+  inner: Ref<shared<__GrpcReflectionInner>>,
+  fileName: string,
+): u8[][] | null {
+  return inner.files.update((fs) => {
+    const first = fs.get(fileName);
+    if (first === null) return null;
+    let out: u8[][] = [];
+    let seen = new Set<string>();
+    let queue: string[] = [fileName];
+    let at: usize = 0;
+    while (at < queue.length) {
+      const name = queue[at];
+      at += 1;
+      if (seen.has(name)) continue;
+      seen.add(name);
+      const entry = fs.get(name);
+      if (entry === null) continue;
+      out.push(entry.bytes.clone());
+      for (const dep of entry.dependencies) {
+        if (!seen.has(dep)) queue.push(dep);
+      }
+    }
+    return out;
+  });
+}
+
+async function* grpcReflectionDispatch(
+  inner: shared<__GrpcReflectionInner>,
+  method: string,
+  body: u8[],
+  _ctx: GrpcContext,
+): AsyncGenerator<u8[] | GrpcError> {
+  if (method !== "ServerReflectionInfo") {
+    yield new GrpcError(
+      GrpcStatus.UNIMPLEMENTED,
+      "the service has no method " + method,
+    );
+    return;
+  }
+  const req = ServerReflectionRequest.__pbTry(body);
+  if (req instanceof GrpcError) {
+    yield req;
+    return;
+  }
+  let res = new ServerReflectionResponse();
+  res.validHost = req.host;
+  res.originalRequest = req.clone();
+  if (req.listServices !== null) {
+    res.services = inner.serviceNames.update((names) => names.clone());
+    yield res.toBinary();
+    return;
+  }
+  if (req.fileByFilename !== null) {
+    const got = grpcCollectFileWithDeps(inner, req.fileByFilename);
+    if (got === null) {
+      res.errorResponse = {
+        errorCode: GrpcStatus.NOT_FOUND,
+        errorMessage: "file not found: " + req.fileByFilename,
+      };
+    } else {
+      res.fileDescriptorProtos = got;
+    }
+    yield res.toBinary();
+    return;
+  }
+  if (req.fileContainingSymbol !== null) {
+    const rawSym = req.fileContainingSymbol;
+    const sym = rawSym.startsWith(".") ? rawSym.slice(1) : rawSym;
+    const fileName = inner.symbols.update((syms) => syms.get(sym));
+    if (fileName === null) {
+      res.errorResponse = {
+        errorCode: GrpcStatus.NOT_FOUND,
+        errorMessage: "symbol not found: " + rawSym,
+      };
+    } else {
+      const got = grpcCollectFileWithDeps(inner, fileName);
+      if (got === null) {
+        res.errorResponse = {
+          errorCode: GrpcStatus.NOT_FOUND,
+          errorMessage: "symbol not found: " + rawSym,
+        };
+      } else {
+        res.fileDescriptorProtos = got;
+      }
+    }
+    yield res.toBinary();
+    return;
+  }
+  res.errorResponse = {
+    errorCode: GrpcStatus.UNIMPLEMENTED,
+    errorMessage: "reflection request type not supported",
+  };
+  yield res.toBinary();
+}
+
+export type GrpcServerOptions = {
+  health?: boolean;
+  reflection?: boolean;
+};
+
 type GrpcTable = { services: Lock<GrpcService[]> };
 
 // Services by their full names, served through a handler serve runs over HTTP/2. A call to a
 // method a service doesn't have, or to a service not added, ends with UNIMPLEMENTED.
+// Serves grpc.health.v1.Health by default (unless options.health is false); server reflection
+// (grpc.reflection.v1 and v1alpha) is disabled by default unless opted in via options.reflection
+// or enableReflection().
 export class GrpcServer {
   #table: shared<GrpcTable>;
+  #health: HealthService;
+  #reflection: shared<__GrpcReflectionInner>;
 
-  constructor() {
+  constructor(options?: GrpcServerOptions) {
     const none: GrpcService[] = [];
     this.#table = shared<GrpcTable>({ services: new Lock(none) });
+    this.#health = new HealthService();
+    const noNames: string[] = [];
+    this.#reflection = shared<__GrpcReflectionInner>({
+      files: new Lock(new Map<string, __GrpcReflectionEntry>()),
+      symbols: new Lock(new Map<string, string>()),
+      serviceNames: new Lock(noNames),
+      enabled: new Atomic(0),
+    });
+    const healthEnabled = options === undefined || options.health !== false;
+    if (healthEnabled) {
+      const healthSvc = this.#health.service();
+      this.add(healthSvc);
+    }
+    if (options !== undefined && options.reflection === true) {
+      this.enableReflection();
+    }
   }
 
+  // The server's HealthService instance for direct status management.
+  get health(): HealthService {
+    return this.#health.clone();
+  }
+
+  // Sets the serving status for serviceName ("" for overall server health).
+  setHealth(this: Ref<this>, serviceName: string, status: i64): void {
+    this.#health.setStatus(serviceName, status);
+  }
+
+  // Returns the current serving status for serviceName, or null if unknown.
+  getHealth(this: Ref<this>, serviceName: string): i64 | null {
+    return this.#health.getStatus(serviceName);
+  }
+
+  // Registers a service, its FileDescriptorProto (when present), and default SERVING health status.
   add(this: Ref<this>, service: GrpcService) {
+    const svcName = service.name;
+    if (service.descriptor !== undefined) {
+      this.registerFileDescriptor(service.descriptor.clone());
+    }
     this.#table.services.update((s) => {
       s.push(service);
     });
+    this.#reflection.serviceNames.update((names) => {
+      if (!names.includes(svcName)) names.push(svcName);
+    });
+    this.#health.registerDefault(svcName);
+  }
+
+  // Registers a FileDescriptorProto from a structured GrpcFileDescriptor for server reflection.
+  registerFileDescriptor(this: Ref<this>, fd: GrpcFileDescriptor): void {
+    const bytes = encodeFileDescriptorProto(fd.clone());
+    grpcRegisterDescriptorEntry(this.#reflection, fd, bytes);
+  }
+
+  // Registers raw serialized google.protobuf.FileDescriptorProto bytes for server reflection.
+  registerFileDescriptorProto(
+    this: Ref<this>,
+    bytes: u8[],
+  ): void throws GrpcError {
+    const fd = decodeFileDescriptorProto(bytes.clone());
+    grpcRegisterDescriptorEntry(this.#reflection, fd, bytes);
+  }
+
+  // Opts in to gRPC Server Reflection (both grpc.reflection.v1 and grpc.reflection.v1alpha).
+  enableReflection(this: Ref<this>): void {
+    if (this.#reflection.enabled.exchange(1) !== 0) return;
+    const refl = this.#reflection.clone();
+    const v1Fd = grpcReflectionFileDescriptor(
+      "grpc.reflection.v1",
+      "grpc/reflection/v1/reflection.proto",
+    );
+    const v1alphaFd = grpcReflectionFileDescriptor(
+      "grpc.reflection.v1alpha",
+      "grpc/reflection/v1alpha/reflection.proto",
+    );
+    const r1 = refl.clone();
+    this.add({
+      name: "grpc.reflection.v1.ServerReflection",
+      call: (
+        method: string,
+        body: u8[],
+        ctx: GrpcContext,
+      ): Dyn<AsyncGenerator<u8[] | GrpcError>> =>
+        grpcReflectionDispatch(r1.clone(), method, body, ctx),
+      descriptor: v1Fd,
+    });
+    this.add({
+      name: "grpc.reflection.v1alpha.ServerReflection",
+      call: (
+        method: string,
+        body: u8[],
+        ctx: GrpcContext,
+      ): Dyn<AsyncGenerator<u8[] | GrpcError>> =>
+        grpcReflectionDispatch(refl.clone(), method, body, ctx),
+      descriptor: v1alphaFd,
+    });
+  }
+
+  // Begins graceful shutdown: flips all health statuses to NOT_SERVING so load balancers drain traffic.
+  shutdown(this: Ref<this>): void {
+    this.#health.shutdown();
+  }
+
+  // Alias for shutdown(), flipping all health statuses to NOT_SERVING for graceful drain.
+  close(this: Ref<this>): void {
+    this.shutdown();
   }
 
   // The handler for serve, sharing this server's services.
