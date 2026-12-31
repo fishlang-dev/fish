@@ -749,6 +749,8 @@ export const STD_MODULES: Record<string, string> = {
   // XML 1.0, imported as std:xml: a streaming parser giving events, DTDs refused unless allowed
   // and never expanded, and a builder escaping text and attribute values.
   xml: readText("src/std/modules/xml.fsh"),
+  // Excel workbooks (.xlsx) over std:zip and std:xml, imported as std:xlsx.
+  xlsx: readText("src/std/modules/xlsx.fsh"),
   // CommonMark rendered to HTML, imported as std:markdown: raw HTML in the input escaped unless
   // allowed.
   markdown:
@@ -1051,6 +1053,7 @@ export const STD_ONLY = new Set<string>([
   "toml",
   "yaml",
   "xml",
+  "xlsx",
   "markdown",
   "sanitize",
   "query",
