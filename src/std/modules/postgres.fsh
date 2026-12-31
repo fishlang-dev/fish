@@ -74,6 +74,26 @@ export class RowError extends Error {
   }
 }
 
+// Raised by withLock when wait is false and another session already holds the advisory lock.
+export class LockBusyError extends Error {
+  lockName: string;
+  constructor(message: string, lockName: string) {
+    super(message);
+    this.name = "LockBusyError";
+    this.lockName = lockName;
+  }
+}
+
+// Options for Postgres session advisory locks (withLock and tryWithLock).
+// wait defaults to true (blocking on pg_advisory_lock); false uses pg_try_advisory_lock.
+// timeoutMs bounds how long lock acquisition waits (0 or omitted means no limit).
+// signal cancels waiting for the lock and aborts the signal passed to fn.
+export type LockOptions = {
+  wait?: boolean;
+  timeoutMs?: i64;
+  signal?: AbortSignal;
+};
+
 // Options for Pool.connect, overriding URL query parameters when given.
 // Timeouts are whole milliseconds (0 means no limit). slowQueryMs logs queries
 // whose duration meets or exceeds it via std:log (omitted disables logging).
@@ -1822,6 +1842,438 @@ export class Pool {
     }
     const deadline: i64 = txTimeoutMs > 0 ? Date.now() + txTimeoutMs : 0;
     return new Transaction(conn, permit, state, this.config.clone(), deadline);
+  }
+
+  // Runs fn while holding a Postgres session-level advisory lock derived from name.
+  // Acquires a dedicated pooled connection outside any transaction, runs pg_advisory_lock($1)
+  // (or pg_try_advisory_lock($1) when options.wait is false), and passes fn an AbortSignal
+  // that aborts if the holding connection drops or options.signal aborts. Always runs
+  // pg_advisory_unlock($1) in finally and discards the connection if unlock fails or the
+  // connection was lost so a leaked session lock never poisons the pool.
+  async withLock<T, E = never>(
+    this: Ref<this>,
+    name: string,
+    fn: (signal: AbortSignal) => Promise<T> throws E,
+    options: LockOptions = {},
+  ): Promise<T> throws
+    E | LockBusyError | PostgresError | IoError | AbortError | TypeError {
+    const key = advisoryLockKey(name);
+    const wait = options.wait !== false;
+    const timeoutMs =
+      options.timeoutMs !== undefined
+        ? optionMillis(
+            options.timeoutMs,
+            "timeoutMs, how long waiting for an advisory lock may take",
+          )
+        : 0;
+    if (options.signal !== undefined && options.signal.aborted) {
+      throw new AbortError(options.signal.reason ?? "aborted");
+    }
+    const state = this.state.clone();
+    const _permit = await state.gate.acquire();
+    if (state.closed.load()) throw new IoError(CLOSED);
+    let conn = await taken(state, this.config);
+    const locked = await acquireAdvisoryLock(
+      conn,
+      this.config,
+      state,
+      key,
+      wait,
+      timeoutMs,
+      options.signal,
+    );
+    if (locked === null) {
+      throw new LockBusyError(
+        "advisory lock '" + name + "' is already held",
+        name,
+      );
+    }
+    return await runUnderAdvisoryLock<T, E>(
+      locked,
+      state,
+      key,
+      fn,
+      options.signal,
+    );
+  }
+
+  // Non-blocking variant of withLock: acquires via pg_try_advisory_lock($1) and returns null
+  // immediately if another session holds the lock.
+  async tryWithLock<T, E = never>(
+    this: Ref<this>,
+    name: string,
+    fn: (signal: AbortSignal) => Promise<T> throws E,
+    options: LockOptions = {},
+  ): Promise<T | null> throws
+    E | PostgresError | IoError | AbortError | TypeError {
+    const key = advisoryLockKey(name);
+    const timeoutMs =
+      options.timeoutMs !== undefined
+        ? optionMillis(
+            options.timeoutMs,
+            "timeoutMs, how long waiting for an advisory lock may take",
+          )
+        : 0;
+    if (options.signal !== undefined && options.signal.aborted) {
+      throw new AbortError(options.signal.reason ?? "aborted");
+    }
+    const state = this.state.clone();
+    const _permit = await state.gate.acquire();
+    if (state.closed.load()) throw new IoError(CLOSED);
+    let conn = await taken(state, this.config);
+    const locked = await acquireAdvisoryLock(
+      conn,
+      this.config,
+      state,
+      key,
+      false,
+      timeoutMs,
+      options.signal,
+    );
+    if (locked === null) return null;
+    return await runUnderAdvisoryLock<T, E>(
+      locked,
+      state,
+      key,
+      fn,
+      options.signal,
+    );
+  }
+}
+
+// Derives a deterministic 64-bit Postgres advisory lock key from a non-empty name
+// using the first 8 bytes of SHA-256 in big-endian signed 64-bit order.
+export function advisoryLockKey(name: string): i64 throws TypeError | IoError {
+  if (name.length === 0)
+    throw new TypeError("advisory lock name must not be empty");
+  const none: u8[] = [];
+  const hash = digest(0, none, new TextEncoder().encode(name), 0);
+  return get64(hash, 0);
+}
+
+// Runs fn while holding a Postgres session-level advisory lock derived from name on a
+// dedicated connection from pool. Session advisory locks are tied to the live TCP session:
+// if the holder disconnects or crashes, Postgres releases the lock automatically, and fn's
+// AbortSignal aborts as soon as the client observes the dropped connection.
+export async function withLock<T, E = never>(
+  pool: Ref<Pool>,
+  name: string,
+  fn: (signal: AbortSignal) => Promise<T> throws E,
+  options: LockOptions = {},
+): Promise<T> throws
+  E | LockBusyError | PostgresError | IoError | AbortError | TypeError {
+  return await pool.withLock<T, E>(name, fn, options);
+}
+
+// Non-blocking variant of withLock: tries pg_try_advisory_lock($1) and returns null if busy.
+export async function tryWithLock<T, E = never>(
+  pool: Ref<Pool>,
+  name: string,
+  fn: (signal: AbortSignal) => Promise<T> throws E,
+  options: LockOptions = {},
+): Promise<T | null> throws
+  E | PostgresError | IoError | AbortError | TypeError {
+  return await pool.tryWithLock<T, E>(name, fn, options);
+}
+
+function parsePgBool(outcome: Ref<Outcome>): boolean {
+  if (outcome.rows.length === 0 || outcome.rows[0].length === 0) return false;
+  const raw = outcome.rows[0][0].clone();
+  if (raw === null) return false;
+  const text = new TextDecoder().decode(raw);
+  return text === "t" || text === "true" || text === "1";
+}
+
+type AcquireWatchFlag = {
+  done: Atomic<boolean>;
+  timedOut: Atomic<boolean>;
+  cancelled: Atomic<boolean>;
+};
+
+async function watchLockAcquire(
+  timeoutMs: i64,
+  callerSignal: AbortSignal | null,
+  host: string,
+  port: i64,
+  pid: i64,
+  secret: i64,
+  stop: AbortSignal,
+  readAbort: AbortController,
+  flag: shared<AcquireWatchFlag>,
+): Promise<void> {
+  const waitSignal =
+    callerSignal !== null
+      ? AbortSignal.any([stop.clone(), callerSignal.clone()])
+      : stop.clone();
+  if (timeoutMs > 0) {
+    try {
+      await sleep(timeoutMs, waitSignal);
+    } catch (_e) {
+      if (flag.done.load()) return;
+      if (callerSignal !== null && callerSignal.aborted) {
+        flag.cancelled.store(true);
+        if (pid !== 0) await sendCancel(host, port, pid, secret);
+        readAbort.abort(callerSignal.reason ?? "aborted");
+        return;
+      }
+      return;
+    }
+    if (flag.done.load()) return;
+    flag.timedOut.store(true);
+    if (pid === 0) {
+      readAbort.abort();
+      return;
+    }
+    await sendCancel(host, port, pid, secret);
+    if (flag.done.load()) return;
+    try {
+      await sleep(5000, stop);
+    } catch (_e) {
+      return;
+    }
+    if (!flag.done.load()) readAbort.abort();
+  } else if (callerSignal !== null) {
+    while (!flag.done.load() && !callerSignal.aborted && !stop.aborted) {
+      try {
+        await sleep(60000, waitSignal.clone());
+      } catch (_e) {
+        break;
+      }
+    }
+    if (flag.done.load()) return;
+    if (callerSignal.aborted) {
+      flag.cancelled.store(true);
+      if (pid !== 0) await sendCancel(host, port, pid, secret);
+      readAbort.abort(callerSignal.reason ?? "aborted");
+    }
+  }
+}
+
+async function runLockAcquireQuery(
+  conn: Mut<Conn>,
+  config: Ref<Config>,
+  sql: string,
+  key: i64,
+  timeoutMs: i64,
+  callerSignal: Ref<AbortSignal | undefined>,
+): Promise<Outcome | PostgresError> throws IoError | AbortError {
+  const params: SqlValue[] = [key];
+  if (timeoutMs <= 0 && callerSignal === undefined) {
+    return await conn.run(sql, params);
+  }
+  const stop = new AbortController();
+  const readAbort = new AbortController();
+  conn.opening.push(readAbort.signal.clone());
+  const flag = shared<AcquireWatchFlag>({
+    done: new Atomic(false),
+    timedOut: new Atomic(false),
+    cancelled: new Atomic(false),
+  });
+  const watcher = spawn(
+    watchLockAcquire(
+      timeoutMs,
+      callerSignal !== undefined ? callerSignal.clone() : null,
+      config.host.clone(),
+      config.port,
+      conn.backendPid,
+      conn.backendSecret,
+      stop.signal.clone(),
+      readAbort,
+      flag.clone(),
+    ),
+  );
+  try {
+    const result = await conn.run(sql, params);
+    flag.done.store(true);
+    stop.abort();
+    conn.opening.pop();
+    await watcher;
+    return result;
+  } catch (e) {
+    flag.done.store(true);
+    stop.abort();
+    conn.opening.pop();
+    await watcher;
+    if (e instanceof AbortError && flag.timedOut.load()) {
+      let late = new IoError(
+        "waiting for Postgres advisory lock exceeded " +
+          String(timeoutMs) +
+          "ms timeout",
+      );
+      late.code = "ETIMEDOUT";
+      throw late;
+    }
+    throw e;
+  }
+}
+
+type LockLostFlag = {
+  lost: Atomic<boolean>;
+};
+
+async function acquireAdvisoryLock(
+  conn: Conn,
+  config: Ref<Config>,
+  state: Ref<shared<Shared>>,
+  key: i64,
+  wait: boolean,
+  timeoutMs: i64,
+  callerSignal: Ref<AbortSignal | undefined>,
+): Promise<Conn | null> throws PostgresError | IoError | AbortError {
+  let c = conn;
+  const sql = wait
+    ? "SELECT pg_advisory_lock($1)"
+    : "SELECT pg_try_advisory_lock($1) AS acquired";
+  let result: Outcome | PostgresError;
+  try {
+    result = await runLockAcquireQuery(
+      c,
+      config,
+      sql,
+      key,
+      timeoutMs,
+      callerSignal,
+    );
+  } catch (e) {
+    await c.terminate();
+    throw e;
+  }
+  if (result instanceof PostgresError) {
+    if (c.status === 73) {
+      try {
+        await returned(state, c);
+      } catch (_e) {}
+    } else {
+      await c.terminate();
+    }
+    throw result;
+  }
+  if (!wait && !parsePgBool(result)) {
+    await returned(state, c);
+    return null;
+  }
+  return c;
+}
+
+// Watches the idle lock-holding connection while fn runs. EOF, I/O failure, or an
+// unsolicited ErrorResponse (kind 69, such as pg_terminate_backend or server shutdown)
+// marks the connection lost and aborts lockAbort so fn stops promptly.
+async function monitorLockConn(
+  stream: TcpStream,
+  stop: AbortSignal,
+  lockAbort: AbortController,
+  flag: shared<LockLostFlag>,
+): Promise<void> {
+  let buf: u8[] = [];
+  let start: i64 = 0;
+  while (!stop.aborted) {
+    let got: u8[];
+    try {
+      got = await stream.read(65536, stop.clone());
+    } catch (e) {
+      if (stop.aborted || e instanceof AbortError) return;
+      flag.lost.store(true);
+      lockAbort.abort("Postgres advisory lock connection lost: " + e.message);
+      return;
+    }
+    if (got.length === 0) {
+      if (stop.aborted) return;
+      flag.lost.store(true);
+      lockAbort.abort("Postgres advisory lock connection closed by server");
+      return;
+    }
+    for (const b of got) buf.push(b);
+    while ((buf.length as i64) - start >= 5) {
+      const len = get32(buf, start + 1);
+      if (len < 4) {
+        flag.lost.store(true);
+        lockAbort.abort(
+          "Postgres advisory lock connection sent malformed data",
+        );
+        return;
+      }
+      if ((buf.length as i64) - start < 1 + len) break;
+      const kind = buf[start as usize];
+      start += 1 + len;
+      if (kind === 69) {
+        flag.lost.store(true);
+        lockAbort.abort(
+          "Postgres advisory lock connection terminated by server",
+        );
+        return;
+      }
+    }
+    if (start > 0) {
+      buf.splice(0, start);
+      start = 0;
+    }
+  }
+}
+
+async function releaseAdvisoryLockConn(
+  conn: Conn,
+  state: Ref<shared<Shared>>,
+  key: i64,
+  lost: boolean,
+): Promise<void> {
+  let c = conn;
+  if (lost) {
+    await c.terminate();
+    return;
+  }
+  let unlocked = false;
+  try {
+    const params: SqlValue[] = [key];
+    const res = await c.run("SELECT pg_advisory_unlock($1)", params);
+    if (!(res instanceof PostgresError)) {
+      unlocked = true;
+    }
+  } catch (_e) {
+    unlocked = false;
+  }
+  if (unlocked && c.status === 73) {
+    try {
+      await returned(state, c);
+    } catch (_e) {}
+  } else {
+    await c.terminate();
+  }
+}
+
+async function runUnderAdvisoryLock<T, E = never>(
+  conn: Conn,
+  state: Ref<shared<Shared>>,
+  key: i64,
+  fn: (signal: AbortSignal) => Promise<T> throws E,
+  callerSignal: Ref<AbortSignal | undefined>,
+): Promise<T> throws E {
+  const stopMonitor = new AbortController();
+  const lockAbort = new AbortController();
+  const lockSignal = lockAbort.signal.clone();
+  const flag = shared<LockLostFlag>({ lost: new Atomic(false) });
+  const monitor = spawn(
+    monitorLockConn(
+      conn.stream.clone(),
+      stopMonitor.signal.clone(),
+      lockAbort,
+      flag.clone(),
+    ),
+  );
+  const fnSignal =
+    callerSignal !== undefined
+      ? AbortSignal.any([lockSignal, callerSignal.clone()])
+      : lockSignal;
+  try {
+    const value = await fn(fnSignal);
+    stopMonitor.abort();
+    await monitor;
+    await releaseAdvisoryLockConn(conn, state, key, flag.lost.load());
+    return value;
+  } catch (e) {
+    stopMonitor.abort();
+    await monitor;
+    await releaseAdvisoryLockConn(conn, state, key, flag.lost.load());
+    throw e;
   }
 }
 
