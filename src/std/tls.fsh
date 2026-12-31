@@ -74,7 +74,12 @@ async function __tlsListen(
   cert: string,
   key: string,
 ): Promise<TlsListener> throws IoError {
-  const listener = await TcpListener.bind(host, port);
+  let listener: TcpListener;
+  try {
+    listener = await TcpListener.bind(host, port);
+  } catch (e) {
+    throw __listenBindError(host, port, e);
+  }
   const why = listener.listenTls(cert, key);
   if (why.length > 0)
     throw new IoError("tls.listen can't use its certificate: " + why);

@@ -2975,8 +2975,14 @@ async function serve(
   } else if (addresses !== null) {
     for (const a of addresses) {
       const name = a.hostname ?? "0.0.0.0";
+      const targetPort = a.port ?? 8000;
       if (reusePort) __serveReusePort();
-      const made = await TcpListener.bind(name, a.port ?? 8000);
+      let made: TcpListener;
+      try {
+        made = await TcpListener.bind(name, targetPort);
+      } catch (e) {
+        throw __listenBindError(name, targetPort, e);
+      }
       listeners.push(__serveTls(made, cert.clone(), key.clone()));
       names.push(name);
     }
@@ -2989,7 +2995,11 @@ async function serve(
         unixIno = stat;
     } else {
       if (reusePort) __serveReusePort();
-      made = await TcpListener.bind(hostname, port);
+      try {
+        made = await TcpListener.bind(hostname, port);
+      } catch (e) {
+        throw __listenBindError(hostname, port, e);
+      }
     }
     listeners.push(__serveTls(made, cert.clone(), key.clone()));
     names.push(hostname);
