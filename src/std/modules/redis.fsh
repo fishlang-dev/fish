@@ -605,6 +605,7 @@ export class RedisClient {
         args.push(v);
       }
     }
+    if (args.length === 2) return 0;
     const reply = await this.sendCommand(args);
     return asInteger(reply);
   }
@@ -624,6 +625,7 @@ export class RedisClient {
   ): Promise<i64> throws RedisError | IoError | AbortError {
     let args: string[] = ["HDEL", key];
     pushStrings(args, fields);
+    if (args.length === 2) return 0;
     const reply = await this.sendCommand(args);
     return asInteger(reply);
   }
@@ -698,6 +700,7 @@ export class RedisClient {
   ): Promise<(string | null)[]> throws RedisError | IoError | AbortError {
     let args: string[] = ["HMGET", key];
     pushStrings(args, fields);
+    if (args.length === 2) return [];
     const reply = await this.sendCommand(args);
     return asOptionalStringArray(reply);
   }
@@ -711,6 +714,7 @@ export class RedisClient {
   ): Promise<i64> throws RedisError | IoError | AbortError {
     let args: string[] = ["LPUSH", key];
     pushStrings(args, elements);
+    if (args.length === 2) return await this.lLen(key);
     const reply = await this.sendCommand(args);
     return asInteger(reply);
   }
@@ -722,6 +726,7 @@ export class RedisClient {
   ): Promise<i64> throws RedisError | IoError | AbortError {
     let args: string[] = ["RPUSH", key];
     pushStrings(args, elements);
+    if (args.length === 2) return await this.lLen(key);
     const reply = await this.sendCommand(args);
     return asInteger(reply);
   }
@@ -795,12 +800,7 @@ export class RedisClient {
     count: i64,
     element: string,
   ): Promise<i64> throws RedisError | IoError | AbortError {
-    const reply = await this.sendCommand([
-      "LREM",
-      key,
-      String(count),
-      element,
-    ]);
+    const reply = await this.sendCommand(["LREM", key, String(count), element]);
     return asInteger(reply);
   }
 
@@ -813,6 +813,7 @@ export class RedisClient {
   ): Promise<i64> throws RedisError | IoError | AbortError {
     let args: string[] = ["SADD", key];
     pushStrings(args, members);
+    if (args.length === 2) return 0;
     const reply = await this.sendCommand(args);
     return asInteger(reply);
   }
@@ -824,6 +825,7 @@ export class RedisClient {
   ): Promise<i64> throws RedisError | IoError | AbortError {
     let args: string[] = ["SREM", key];
     pushStrings(args, members);
+    if (args.length === 2) return 0;
     const reply = await this.sendCommand(args);
     return asInteger(reply);
   }
@@ -859,6 +861,7 @@ export class RedisClient {
   ): Promise<string[]> throws RedisError | IoError | AbortError {
     let args: string[] = ["SINTER"];
     pushStrings(args, keys);
+    if (args.length === 1) return [];
     const reply = await this.sendCommand(args);
     return asStringArray(reply);
   }
@@ -869,6 +872,7 @@ export class RedisClient {
   ): Promise<string[]> throws RedisError | IoError | AbortError {
     let args: string[] = ["SUNION"];
     pushStrings(args, keys);
+    if (args.length === 1) return [];
     const reply = await this.sendCommand(args);
     return asStringArray(reply);
   }
@@ -879,6 +883,7 @@ export class RedisClient {
   ): Promise<string[]> throws RedisError | IoError | AbortError {
     let args: string[] = ["SDIFF"];
     pushStrings(args, keys);
+    if (args.length === 1) return [];
     const reply = await this.sendCommand(args);
     return asStringArray(reply);
   }
@@ -891,6 +896,7 @@ export class RedisClient {
     members: ZMember | ZMember[],
     options: ZAddOptions = {},
   ): Promise<i64> throws RedisError | IoError | AbortError {
+    if (Array.isArray(members) && members.length === 0) return 0;
     let args: string[] = ["ZADD", key];
     if (options.NX === true) args.push("NX");
     if (options.XX === true) args.push("XX");
@@ -917,6 +923,7 @@ export class RedisClient {
   ): Promise<i64> throws RedisError | IoError | AbortError {
     let args: string[] = ["ZREM", key];
     pushStrings(args, members);
+    if (args.length === 2) return 0;
     const reply = await this.sendCommand(args);
     return asInteger(reply);
   }
@@ -1135,6 +1142,7 @@ export class RedisClient {
     streams: XReadStream | XReadStream[],
     options: XReadOptions = {},
   ): Promise<XReadReply[] | null> throws RedisError | IoError | AbortError {
+    if (Array.isArray(streams) && streams.length === 0) return null;
     let args: string[] = ["XREAD"];
     const count = options.COUNT;
     if (count !== null) {
@@ -1160,6 +1168,7 @@ export class RedisClient {
   ): Promise<i64> throws RedisError | IoError | AbortError {
     let args: string[] = ["XDEL", key];
     pushStrings(args, ids);
+    if (args.length === 2) return 0;
     const reply = await this.sendCommand(args);
     return asInteger(reply);
   }
@@ -1215,6 +1224,7 @@ export class RedisClient {
     streams: XReadStream | XReadStream[],
     options: XReadGroupOptions = {},
   ): Promise<XReadReply[] | null> throws RedisError | IoError | AbortError {
+    if (Array.isArray(streams) && streams.length === 0) return null;
     let args: string[] = ["XREADGROUP", "GROUP", group, consumer];
     const count = options.COUNT;
     if (count !== null) {
@@ -1242,6 +1252,7 @@ export class RedisClient {
   ): Promise<i64> throws RedisError | IoError | AbortError {
     let args: string[] = ["XACK", key, group];
     pushStrings(args, ids);
+    if (args.length === 3) return 0;
     const reply = await this.sendCommand(args);
     return asInteger(reply);
   }
@@ -1264,13 +1275,8 @@ export class RedisClient {
     ids: string | string[],
     options: XClaimOptions = {},
   ): Promise<XStreamEntry[]> throws RedisError | IoError | AbortError {
-    let args: string[] = [
-      "XCLAIM",
-      key,
-      group,
-      consumer,
-      String(minIdleTime),
-    ];
+    if (Array.isArray(ids) && ids.length === 0) return [];
+    let args: string[] = ["XCLAIM", key, group, consumer, String(minIdleTime)];
     pushStrings(args, ids);
     const idle = options.IDLE;
     if (idle !== null) {
@@ -1356,8 +1362,7 @@ function asFloat(reply: RedisReply): f64 throws RedisError {
   if (text === "inf" || text === "+inf") return 1.0 / 0.0;
   if (text === "-inf") return -1.0 / 0.0;
   const n = parseFloat(text);
-  if (n === null)
-    throw new RedisError("ERR the server's reply isn't a number");
+  if (n === null) throw new RedisError("ERR the server's reply isn't a number");
   return n;
 }
 
@@ -1424,7 +1429,9 @@ function asStreamEntries(reply: RedisReply): XStreamEntry[] throws RedisError {
     if (pair.length < 2)
       throw new RedisError("ERR malformed stream entry reply");
     const id = asText(pair[0].clone());
-    const message = asStringRecord(pair[1].clone());
+    const rawFields = pair[1].clone();
+    const message: Record<string, string> =
+      rawFields === null ? {} : asStringRecord(rawFields);
     out.push({ id: id, message: message });
   }
   return out;
@@ -1449,8 +1456,7 @@ function asXReadReply(
 
 function asXPendingReply(reply: RedisReply): XPendingReply throws RedisError {
   const arr = asArray(reply);
-  if (arr.length < 4)
-    throw new RedisError("ERR malformed XPENDING reply");
+  if (arr.length < 4) throw new RedisError("ERR malformed XPENDING reply");
   const pending = asInteger(arr[0].clone());
   const firstId = asOptionalText(arr[1].clone());
   const lastId = asOptionalText(arr[2].clone());
@@ -1468,8 +1474,7 @@ function asXPendingReply(reply: RedisReply): XPendingReply throws RedisError {
       if (typeof rawCount === "number") deliveries = rawCount;
       else if (typeof rawCount === "string")
         deliveries = parseInt(rawCount) ?? 0;
-      else
-        throw new RedisError("ERR malformed XPENDING consumer count");
+      else throw new RedisError("ERR malformed XPENDING consumer count");
       consumers.push({ name: name, deliveriesCounter: deliveries });
     }
   }

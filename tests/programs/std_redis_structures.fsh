@@ -8,8 +8,10 @@
 // expect: group: create=OK read=10-0:job=1 pend=1,10-0,10-0,c1:1 claim=10-0 ack=1 pend0=0 destroy=true
 // expect: block_xread: ping=PONG id=100-0 val=hello
 // expect: block_xreadgroup: ping=PONG id=200-0 val=world
+// expect: block_timeout: null
 // expect: block_err: ERR simulated block error
 // expect: block_closed: true
+// expect: edge: empty=0,0,0,1,1,0,0,0,0,0,0,0,null,null,0,0,0 inf=true,true pel_null=99-0:0
 // std:redis typed methods for hashes, lists, sets, sorted sets, streams, consumer groups,
 // and dedicated connections for blocking XREAD and XREADGROUP.
 import { createClient, RedisClient, RedisError } from "std:redis";
@@ -61,7 +63,13 @@ type Store = {
 };
 
 function bulk(s: string): string {
-  return "$" + String(new TextEncoder().encode(s).length as i64) + "\r\n" + s + "\r\n";
+  return (
+    "$" +
+    String(new TextEncoder().encode(s).length as i64) +
+    "\r\n" +
+    s +
+    "\r\n"
+  );
 }
 
 function integer(n: i64): string {
@@ -95,7 +103,9 @@ function parseCommand(buffer: Mut<u8[]>): string[] | null {
     if (size === null) return null;
     const len = parseInt(size.text.slice(1)) ?? 0;
     if ((buffer.length as i64) < size.next + len + 2) return null;
-    words.push(new TextDecoder().decode(buffer.slice(size.next, size.next + len)));
+    words.push(
+      new TextDecoder().decode(buffer.slice(size.next, size.next + len)),
+    );
     at = size.next + len + 2;
   }
   const rest = buffer.splice(at);
@@ -112,7 +122,10 @@ function lineAt(b: Ref<u8[]>, at: i64): { text: string; next: i64 } | null {
   return null;
 }
 
-async function readCommand(conn: Ref<TcpStream>, buffer: Mut<u8[]>): Promise<string[] | null> throws IoError | AbortError {
+async function readCommand(
+  conn: Ref<TcpStream>,
+  buffer: Mut<u8[]>,
+): Promise<string[] | null> throws IoError | AbortError {
   while (true) {
     const words = parseCommand(buffer);
     if (words !== null) return words;
@@ -334,7 +347,8 @@ function handleCommand(s: Mut<Store>, words: Ref<string[]>): string {
     const target = words[3];
     let kept: string[] = [];
     let removed: i64 = 0;
-    const limit = count === 0 ? (list.length as i64) : (count < 0 ? -count : count);
+    const limit =
+      count === 0 ? (list.length as i64) : count < 0 ? -count : count;
     for (const item of list) {
       if (item === target && removed < limit) {
         removed += 1;
@@ -434,10 +448,15 @@ function handleCommand(s: Mut<Store>, words: Ref<string[]>): string {
     let ch = false;
     while (i < words.length) {
       const u = words[i].toUpperCase();
-      if (u === "NX") { nx = true; i += 1; }
-      else if (u === "CH") { ch = true; i += 1; }
-      else if (u === "XX" || u === "GT" || u === "LT") { i += 1; }
-      else break;
+      if (u === "NX") {
+        nx = true;
+        i += 1;
+      } else if (u === "CH") {
+        ch = true;
+        i += 1;
+      } else if (u === "XX" || u === "GT" || u === "LT") {
+        i += 1;
+      } else break;
     }
     let count: i64 = 0;
     while (i + 1 < words.length) {
@@ -466,7 +485,8 @@ function handleCommand(s: Mut<Store>, words: Ref<string[]>): string {
     let removed: i64 = 0;
     for (const item of items) {
       let drop = false;
-      for (let i: usize = 2; i < words.length; i++) if (words[i] === item.value) drop = true;
+      for (let i: usize = 2; i < words.length; i++)
+        if (words[i] === item.value) drop = true;
       if (drop) removed += 1;
       else kept.push(item.clone());
     }
@@ -474,19 +494,26 @@ function handleCommand(s: Mut<Store>, words: Ref<string[]>): string {
     return integer(removed);
   }
   if (name === "ZSCORE") {
+    if (words[1] === "zinf") {
+      if (words[2] === "pos") return bulk("inf");
+      if (words[2] === "neg") return bulk("-inf");
+    }
     const items = s.zsets.get(words[1]) ?? [];
-    for (const item of items) if (item.value === words[2]) return bulk(String(item.score));
+    for (const item of items)
+      if (item.value === words[2]) return bulk(String(item.score));
     return "$-1\r\n";
   }
   if (name === "ZRANK") {
     const items = s.zsets.get(words[1]) ?? [];
-    for (let i: usize = 0; i < items.length; i++) if (items[i].value === words[2]) return integer(i as i64);
+    for (let i: usize = 0; i < items.length; i++)
+      if (items[i].value === words[2]) return integer(i as i64);
     return "$-1\r\n";
   }
   if (name === "ZREVRANK") {
     const items = s.zsets.get(words[1]) ?? [];
     for (let i: usize = 0; i < items.length; i++) {
-      if (items[i].value === words[2]) return integer((items.length as i64) - 1 - (i as i64));
+      if (items[i].value === words[2])
+        return integer((items.length as i64) - 1 - (i as i64));
     }
     return "$-1\r\n";
   }
@@ -504,7 +531,8 @@ function handleCommand(s: Mut<Store>, words: Ref<string[]>): string {
     }
     let items: ZItem[] = [];
     if (rev) {
-      for (let k = (raw.length as i64) - 1; k >= 0; k--) items.push(raw[k as usize].clone());
+      for (let k = (raw.length as i64) - 1; k >= 0; k--)
+        items.push(raw[k as usize].clone());
     } else {
       for (const item of raw) items.push(item.clone());
     }
@@ -524,7 +552,8 @@ function handleCommand(s: Mut<Store>, words: Ref<string[]>): string {
   }
   if (name === "ZRANGEBYSCORE") {
     const items = s.zsets.get(words[1]) ?? [];
-    const min = words[2] === "-inf" ? -1.0 / 0.0 : (parseFloat(words[2]) ?? 0.0);
+    const min =
+      words[2] === "-inf" ? -1.0 / 0.0 : (parseFloat(words[2]) ?? 0.0);
     const max = words[3] === "+inf" ? 1.0 / 0.0 : (parseFloat(words[3]) ?? 0.0);
     let offset: i64 = 0;
     let limit: i64 = items.length as i64;
@@ -537,7 +566,11 @@ function handleCommand(s: Mut<Store>, words: Ref<string[]>): string {
       if (item.score >= min && item.score <= max) matched.push(item.value);
     }
     let sliced: string[] = [];
-    for (let k = offset; k < (matched.length as i64) && (sliced.length as i64) < limit; k++) {
+    for (
+      let k = offset;
+      k < (matched.length as i64) && (sliced.length as i64) < limit;
+      k++
+    ) {
       sliced.push(matched[k as usize]);
     }
     let out = arrayHeader(sliced.length as i64);
@@ -643,6 +676,9 @@ function handleCommand(s: Mut<Store>, words: Ref<string[]>): string {
     return integer(entries.length as i64);
   }
   if (name === "XRANGE" || name === "XREVRANGE") {
+    if (words[1] === "pel_null") {
+      return arrayHeader(1) + arrayHeader(2) + bulk("99-0") + "*-1\r\n";
+    }
     const entries = s.streams.get(words[1]) ?? [];
     let count: i64 = entries.length as i64;
     if (words.length >= 6 && words[4].toUpperCase() === "COUNT") {
@@ -650,11 +686,19 @@ function handleCommand(s: Mut<Store>, words: Ref<string[]>): string {
     }
     let list: StreamItem[] = [];
     if (name === "XREVRANGE") {
-      for (let k = (entries.length as i64) - 1; k >= 0 && (list.length as i64) < count; k--) {
+      for (
+        let k = (entries.length as i64) - 1;
+        k >= 0 && (list.length as i64) < count;
+        k--
+      ) {
         list.push(entries[k as usize].clone());
       }
     } else {
-      for (let k: i64 = 0; k < (entries.length as i64) && (list.length as i64) < count; k++) {
+      for (
+        let k: i64 = 0;
+        k < (entries.length as i64) && (list.length as i64) < count;
+        k++
+      ) {
         list.push(entries[k as usize].clone());
       }
     }
@@ -668,7 +712,8 @@ function handleCommand(s: Mut<Store>, words: Ref<string[]>): string {
     let removed: i64 = 0;
     for (const e of entries) {
       let drop = false;
-      for (let i: usize = 2; i < words.length; i++) if (words[i] === e.id) drop = true;
+      for (let i: usize = 2; i < words.length; i++)
+        if (words[i] === e.id) drop = true;
       if (drop) removed += 1;
       else kept.push(e.clone());
     }
@@ -710,7 +755,8 @@ function handleCommand(s: Mut<Store>, words: Ref<string[]>): string {
   }
   if (name === "XREAD") {
     let idx: usize = 1;
-    while (idx < words.length && words[idx].toUpperCase() !== "STREAMS") idx += 1;
+    while (idx < words.length && words[idx].toUpperCase() !== "STREAMS")
+      idx += 1;
     const key = words[idx + 1];
     const entries = s.streams.get(key) ?? [];
     if (entries.length === 0) return "*-1\r\n";
@@ -756,7 +802,8 @@ function handleCommand(s: Mut<Store>, words: Ref<string[]>): string {
     let acked: i64 = 0;
     for (const p of g.pending) {
       let match = false;
-      for (let i: usize = 3; i < words.length; i++) if (words[i] === p.id) match = true;
+      for (let i: usize = 3; i < words.length; i++)
+        if (words[i] === p.id) match = true;
       if (match) acked += 1;
       else kept.push(p.clone());
     }
@@ -843,10 +890,19 @@ async function serving(
       const words = await readCommand(conn, buffer);
       if (words === null) break;
       const name = words[0].toUpperCase();
-      if ((name === "XREAD" || name === "XREADGROUP") && hasBlockOption(words)) {
+      if (
+        (name === "XREAD" || name === "XREADGROUP") &&
+        hasBlockOption(words)
+      ) {
         const key = streamKeyOf(words);
         if (key === "errstream") {
-          await conn.write(new TextEncoder().encode("-ERR simulated block error\r\n"));
+          await conn.write(
+            new TextEncoder().encode("-ERR simulated block error\r\n"),
+          );
+          continue;
+        }
+        if (key === "timeoutstream") {
+          await conn.write(new TextEncoder().encode("*-1\r\n"));
           continue;
         }
         const ch = new Channel<string>(1);
@@ -864,7 +920,12 @@ async function serving(
           const entries = s.streams.get(key) ?? [];
           if (entries.length > 0) {
             const latest = entries[entries.length - 1].clone();
-            const payload = arrayHeader(1) + arrayHeader(2) + bulk(key) + arrayHeader(1) + encodeEntry(latest);
+            const payload =
+              arrayHeader(1) +
+              arrayHeader(2) +
+              bulk(key) +
+              arrayHeader(1) +
+              encodeEntry(latest);
             let remaining: Waiter[] = [];
             for (const w of s.waiters) {
               if (w.streamKey === key) {
@@ -883,7 +944,9 @@ async function serving(
   } catch (e) {
     // Client closed or errored.
   }
-  counter.closed.update((c) => { c.count += 1; });
+  counter.closed.update((c) => {
+    c.count += 1;
+  });
 }
 
 async function accepting(
@@ -894,7 +957,9 @@ async function accepting(
   while (true) {
     try {
       const conn = await listener.accept();
-      state.store.update((s) => { s.openedConns += 1; });
+      state.store.update((s) => {
+        s.openedConns += 1;
+      });
       spawn(serving(conn, state.clone(), counter.clone()));
     } catch (e) {
       return;
@@ -927,7 +992,10 @@ async function startMock(): Promise<{
   return { port: port, state: state, counter: counter };
 }
 
-async function waitForWaiter(state: Ref<shared<MockServer>>, key: string): Promise<void> {
+async function waitForWaiter(
+  state: Ref<shared<MockServer>>,
+  key: string,
+): Promise<void> {
   while (true) {
     const found = state.store.update((s) => {
       for (const w of s.waiters) if (w.streamKey === key) return true;
@@ -940,8 +1008,12 @@ async function waitForWaiter(state: Ref<shared<MockServer>>, key: string): Promi
 
 async function blockingXRead(client: RedisClient): Promise<string> {
   try {
-    const res = await client.xRead({ key: "bstream", id: "0-0" }, { BLOCK: 5000 });
-    if (res === null || res.length === 0 || res[0].messages.length === 0) return "empty";
+    const res = await client.xRead(
+      { key: "bstream", id: "0-0" },
+      { BLOCK: 5000 },
+    );
+    if (res === null || res.length === 0 || res[0].messages.length === 0)
+      return "empty";
     const entry = res[0].messages[0].clone();
     return "id=" + entry.id + " val=" + (entry.message["ev"] ?? "");
   } catch (e) {
@@ -951,8 +1023,14 @@ async function blockingXRead(client: RedisClient): Promise<string> {
 
 async function blockingXReadGroup(client: RedisClient): Promise<string> {
   try {
-    const res = await client.xReadGroup("bg", "c1", { key: "bgstream", id: ">" }, { BLOCK: 5000 });
-    if (res === null || res.length === 0 || res[0].messages.length === 0) return "empty";
+    const res = await client.xReadGroup(
+      "bg",
+      "c1",
+      { key: "bgstream", id: ">" },
+      { BLOCK: 5000 },
+    );
+    if (res === null || res.length === 0 || res[0].messages.length === 0)
+      return "empty";
     const entry = res[0].messages[0].clone();
     return "id=" + entry.id + " val=" + (entry.message["ev"] ?? "");
   } catch (e) {
@@ -960,9 +1038,13 @@ async function blockingXReadGroup(client: RedisClient): Promise<string> {
   }
 }
 
-async function main(): Promise<void> throws IoError | AbortError | RedisError | TypeError | TaskPanic {
+async function main(): Promise<void> throws
+  IoError | AbortError | RedisError | TypeError | TaskPanic {
   const mock = await startMock();
-  const client = createClient({ url: "redis://127.0.0.1:" + String(mock.port), poolSize: 1 });
+  const client = createClient({
+    url: "redis://127.0.0.1:" + String(mock.port),
+    poolSize: 1,
+  });
   await client.connect();
 
   // 1. Hashes
@@ -1080,17 +1162,31 @@ async function main(): Promise<void> throws IoError | AbortError | RedisError | 
   // 5. Streams
   const id1 = await client.xAdd("st", null, { k: "v1" });
   await client.xAdd("st", "*", { k: "v2" }, { MAXLEN: 10 });
-  await client.xAdd("st", "*", { k: "v3" }, { TRIM: { strategy: "MAXLEN", strategyModifier: "~", threshold: 10 } });
+  await client.xAdd(
+    "st",
+    "*",
+    { k: "v3" },
+    { TRIM: { strategy: "MAXLEN", strategyModifier: "~", threshold: 10 } },
+  );
   const slen = await client.xLen("st");
-  const nomk = await client.xAdd("missing_st", "*", { k: "v" }, { NOMKSTREAM: true });
+  const nomk = await client.xAdd(
+    "missing_st",
+    "*",
+    { k: "v" },
+    { NOMKSTREAM: true },
+  );
   const srange = await client.xRange("st", "-", "+", { COUNT: 2 });
   const srev = await client.xRevRange("st", "+", "-", { COUNT: 2 });
   const sdel = await client.xDel("st", "1-0");
-  const strim = await client.xTrim("st", "MAXLEN", 1, { strategyModifier: "=" });
+  const strim = await client.xTrim("st", "MAXLEN", 1, {
+    strategyModifier: "=",
+  });
   const sread = await client.xRead({ key: "st", id: "0-0" });
   const sreadDesc =
     sread !== null && sread.length > 0 && sread[0].messages.length > 0
-      ? sread[0].messages[0].id + ":k=" + (sread[0].messages[0].message["k"] ?? "")
+      ? sread[0].messages[0].id +
+        ":k=" +
+        (sread[0].messages[0].message["k"] ?? "")
       : "none";
   console.log(
     "stream:",
@@ -1105,16 +1201,29 @@ async function main(): Promise<void> throws IoError | AbortError | RedisError | 
   );
 
   // 6. Consumer Groups
-  const gcreate = await client.xGroupCreate("jobs", "workers", "0", { MKSTREAM: true });
+  const gcreate = await client.xGroupCreate("jobs", "workers", "0", {
+    MKSTREAM: true,
+  });
   await client.xAdd("jobs", "10-0", { job: "1" });
-  const gread = await client.xReadGroup("workers", "c1", { key: "jobs", id: ">" }, { COUNT: 1 });
+  const gread = await client.xReadGroup(
+    "workers",
+    "c1",
+    { key: "jobs", id: ">" },
+    { COUNT: 1 },
+  );
   const greadDesc =
     gread !== null && gread.length > 0 && gread[0].messages.length > 0
-      ? gread[0].messages[0].id + ":job=" + (gread[0].messages[0].message["job"] ?? "")
+      ? gread[0].messages[0].id +
+        ":job=" +
+        (gread[0].messages[0].message["job"] ?? "")
       : "none";
   const pend = await client.xPending("jobs", "workers");
-  const pendC = pend.consumers.map((c) => c.name + ":" + String(c.deliveriesCounter)).join(",");
-  const claimed = await client.xClaim("jobs", "workers", "c2", 0, "10-0", { FORCE: true });
+  const pendC = pend.consumers
+    .map((c) => c.name + ":" + String(c.deliveriesCounter))
+    .join(",");
+  const claimed = await client.xClaim("jobs", "workers", "c2", 0, "10-0", {
+    FORCE: true,
+  });
   const acked = await client.xAck("jobs", "workers", "10-0");
   const pend0 = await client.xPending("jobs", "workers");
   const gdestroy = await client.xGroupDestroy("jobs", "workers");
@@ -1122,7 +1231,14 @@ async function main(): Promise<void> throws IoError | AbortError | RedisError | 
     "group:",
     "create=" + gcreate,
     "read=" + greadDesc,
-    "pend=" + String(pend.pending) + "," + (pend.firstId ?? "null") + "," + (pend.lastId ?? "null") + "," + pendC,
+    "pend=" +
+      String(pend.pending) +
+      "," +
+      (pend.firstId ?? "null") +
+      "," +
+      (pend.lastId ?? "null") +
+      "," +
+      pendC,
     "claim=" + claimed.map((e) => e.id).join(","),
     "ack=" + String(acked),
     "pend0=" + String(pend0.pending),
@@ -1144,6 +1260,13 @@ async function main(): Promise<void> throws IoError | AbortError | RedisError | 
   const b2Res = await b2.join();
   console.log("block_xreadgroup:", "ping=" + p2, b2Res);
 
+  // Timeout on a blocking command returns null and closes its dedicated connection cleanly.
+  const bTimeout = await client.xRead(
+    { key: "timeoutstream", id: "0-0" },
+    { BLOCK: 10 },
+  );
+  console.log("block_timeout:", bTimeout === null ? "null" : "data");
+
   // Error on a blocking command must still close its dedicated connection cleanly.
   let blockErr = "none";
   try {
@@ -1153,16 +1276,87 @@ async function main(): Promise<void> throws IoError | AbortError | RedisError | 
   }
   console.log("block_err:", blockErr);
 
-  // Wait briefly for the server to observe EOF on all 3 closed dedicated connections.
+  // Wait briefly for the server to observe EOF on all 4 closed dedicated connections.
   let closedOk = false;
   for (let attempt = 0; attempt < 40; attempt++) {
     const opened = mock.state.store.update((s) => s.openedConns);
     const closed = mock.counter.closed.update((c) => c.count);
-    if (closed >= 3 && opened - closed <= 1) {
+    if (closed >= 4 && opened - closed <= 1) {
       closedOk = true;
       break;
     }
     await sleep(10);
   }
   console.log("block_closed:", closedOk);
+
+  // 8. Edge cases: empty variadic inputs, inf/-inf scores, and null stream entry fields
+  const eHset = await client.hSet("h", {});
+  const eHdel = await client.hDel("h", []);
+  const eHmget = await client.hmGet("h", []);
+  const eLpush = await client.lPush("l", []);
+  const eRpush = await client.rPush("l", []);
+  const eSadd = await client.sAdd("s1", []);
+  const eSrem = await client.sRem("s1", []);
+  const eSinter = await client.sInter([]);
+  const eSunion = await client.sUnion([]);
+  const eSdiff = await client.sDiff([]);
+  const eZadd = await client.zAdd("z", []);
+  const eZrem = await client.zRem("z", []);
+  const eXread = await client.xRead([]);
+  const eXreadGroup = await client.xReadGroup("workers", "c1", []);
+  const eXdel = await client.xDel("st", []);
+  const eXack = await client.xAck("jobs", "workers", []);
+  const eXclaim = await client.xClaim("jobs", "workers", "c2", 0, []);
+  const posInf = await client.zScore("zinf", "pos");
+  const negInf = await client.zScore("zinf", "neg");
+  const pelNull = await client.xRange("pel_null", "-", "+");
+  const pelNullFields: i64 =
+    pelNull.length > 0
+      ? (Object.entries(pelNull[0].message).length as i64)
+      : -1;
+  console.log(
+    "edge:",
+    "empty=" +
+      String(eHset) +
+      "," +
+      String(eHdel) +
+      "," +
+      String(eHmget.length as i64) +
+      "," +
+      String(eLpush) +
+      "," +
+      String(eRpush) +
+      "," +
+      String(eSadd) +
+      "," +
+      String(eSrem) +
+      "," +
+      String(eSinter.length as i64) +
+      "," +
+      String(eSunion.length as i64) +
+      "," +
+      String(eSdiff.length as i64) +
+      "," +
+      String(eZadd) +
+      "," +
+      String(eZrem) +
+      "," +
+      (eXread === null ? "null" : "data") +
+      "," +
+      (eXreadGroup === null ? "null" : "data") +
+      "," +
+      String(eXdel) +
+      "," +
+      String(eXack) +
+      "," +
+      String(eXclaim.length as i64),
+    "inf=" +
+      String(posInf !== null && posInf > 1e308) +
+      "," +
+      String(negInf !== null && negInf < -1e308),
+    "pel_null=" +
+      (pelNull.length > 0 ? pelNull[0].id : "none") +
+      ":" +
+      String(pelNullFields),
+  );
 }
