@@ -1332,6 +1332,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     const thrown: Ref<TypeNode> = t.throws;
     const named = this.resolveType(t.throws!);
     const error = this.host.tables.typing.stored(named);
+    if (this.host.tables.typing.isNever(error)) return undefined;
     if (error === "void")
       throw catalogued(
         "E0118",
@@ -3797,6 +3798,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         if (m.throws !== undefined) throws = this.resolveType(m.throws);
         if (throws !== undefined)
           throws = this.host.tables.typing.stored(throws);
+        if (throws !== undefined && this.host.tables.typing.isNever(throws))
+          throws = undefined;
       } finally {
         this.host.resolverState.scope = outer;
       }
@@ -3959,6 +3962,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       result = this.givenBack(m.returns!);
       if (m.throws !== undefined) throws = this.resolveType(m.throws!);
       if (throws !== undefined) throws = this.host.tables.typing.stored(throws);
+      if (throws !== undefined && this.host.tables.typing.isNever(throws))
+        throws = undefined;
     } finally {
       this.host.resolverState.scope = outer;
     }
@@ -4011,8 +4016,10 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         params: m.params.map((p) => this.host.tables.typing.replaced(p, swap)),
         returns: this.host.tables.typing.replaced(m.returns, swap),
       };
-      if (m.throws !== undefined)
-        method.throws = this.host.tables.typing.replaced(m.throws, swap);
+      if (m.throws !== undefined) {
+        const rep = this.host.tables.typing.replaced(m.throws, swap);
+        if (!this.host.tables.typing.isNever(rep)) method.throws = rep;
+      }
       if (m.least !== undefined) method.least = m.least;
       if (fromOtherDecl(staticOrigin, m.name, declIdx)) {
         this.mergeExistingStatic(i, t, m.name, method, at);

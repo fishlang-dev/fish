@@ -3440,7 +3440,8 @@ export class Calls<C extends Context> {
       found.throws !== undefined
         ? this.ctx.tables().typing.replaced(found.throws, swap)
         : undefined;
-    if (throws !== undefined) this.ctx.raise(e, throws, what);
+    if (throws !== undefined && !this.typing().isNever(throws))
+      this.ctx.raise(e, throws, what);
     const concrete =
       concreteType !== undefined && isClassType(this.typing(), concreteType)
         ? concreteType

@@ -2432,12 +2432,20 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // A generic function parameterized by an error type (e.g. throws E where this instantiation
         // does not throw in this try block) needs no catch handler for this instantiation; leave
         // the shared AST intact so other instantiations still lower their catch handler.
+        let hasNeverBinding = false;
+        for (const t of this.host.instance().bindings.values())
+          if (this.host.cx.tables.typing.isNever(t)) hasNeverBinding = true;
         if (
           sites.length === 0 &&
-          s.finalizer === undefined &&
-          this.host.f().throws !== undefined &&
-          this.host.instance().bindings.size > 0
+          this.host.instance().bindings.size > 0 &&
+          (this.host.f().throws !== undefined || hasNeverBinding)
         ) {
+          if (s.finalizer !== undefined) {
+            this.enterFinally(yields);
+            this.host.scoped(s.id, "finalizer", s.finalizer);
+            this.host.state.finalizers.pop();
+            this.host.state.finalizing--;
+          }
           return undefined;
         }
         // The scope of an `await using` binding with nothing in it to throw needs no handler, and

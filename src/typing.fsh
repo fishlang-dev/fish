@@ -4084,16 +4084,29 @@ export class Typing {
 
   private handles = new Map<string, HandleType>();
 
+  // Whether a type is `never`, directly or through concrete type-parameter bindings.
+  isNever(t: Type): boolean {
+    let cur = t;
+    while (typeof cur !== "string") {
+      const r = this.recRef(cur);
+      if (r.kind !== "param" || r.concrete === undefined) return false;
+      cur = r.concrete;
+    }
+    return cur === "never";
+  }
+
   handleType(
     this: Mut<this>,
     gives: Type,
     throws: Type | undefined,
   ): HandleType {
-    const key = `handle ${this.part(gives)} ${throws !== undefined ? this.part(throws) : ""}`;
+    const err =
+      throws === undefined || this.isNever(throws) ? undefined : throws;
+    const key = `handle ${this.part(gives)} ${err !== undefined ? this.part(err) : ""}`;
     let t = this.handles.get(key);
     if (t === undefined) {
       t = this.made<HandleType>(
-        { kind: "handle", gives, throws, fields: [] },
+        { kind: "handle", gives, throws: err, fields: [] },
         key,
         true,
       );
@@ -4206,12 +4219,14 @@ export class Typing {
       "",
       true,
     );
+    const err =
+      throws === undefined || this.isNever(throws) ? undefined : throws;
     const t = this.made<FutureType>(
       {
         kind: "future",
         name: `Promise.${c.kind}`,
         gives,
-        throws,
+        throws: err,
         fields: [],
         params,
         frame,
@@ -4366,21 +4381,23 @@ export class Typing {
   // `Promise<T>`: any future giving a `T` once awaited, as TypeScript's type of an async result is.
   // With `throws`, one whose await may throw it, as a function type giving it writes.
   promiseInterface(this: Mut<this>, t: Type, throws?: Type): InterfaceType {
+    const err =
+      throws === undefined || this.isNever(throws) ? undefined : throws;
     const key =
-      throws === undefined
+      err === undefined
         ? this.part(t)
-        : `${this.part(t)} throws ${this.part(throws)}`;
+        : `${this.part(t)} throws ${this.part(err)}`;
     let found = this.promises.get(key);
     if (found === undefined) {
       const shown = this.show(t);
       found = this.interfaceType(
-        throws === undefined
+        err === undefined
           ? `Promise<${shown}>`
-          : `Promise<${shown}> throws ${this.show(throws)}`,
+          : `Promise<${shown}> throws ${this.show(err)}`,
       );
       this.promises.set(key, found);
       this.promised.set(found, t);
-      if (throws !== undefined) this.promiseErrors.set(found, throws);
+      if (err !== undefined) this.promiseErrors.set(found, err);
     }
     return found;
   }
@@ -5288,18 +5305,20 @@ export class Typing {
     rest = false,
     construct = false,
   ): FunctionType {
+    const err =
+      throws === undefined || this.isNever(throws) ? undefined : throws;
     const from = this.signatureKey(
       names,
       params,
       returns,
-      throws,
+      err,
       rest,
       construct,
     );
     const key = this.declaredKey("function", from, "", true);
     let rec: FunctionRecord =
-      throws !== undefined
-        ? { kind: "function", names, params, returns, throws, fields: [] }
+      err !== undefined
+        ? { kind: "function", names, params, returns, throws: err, fields: [] }
         : { kind: "function", names, params, returns, fields: [] };
     if (rest) rec.rest = true;
     if (construct) rec.construct = true;
@@ -5350,19 +5369,21 @@ export class Typing {
     rest = false,
     construct = false,
   ): ClosureType {
+    const err =
+      throws === undefined || this.isNever(throws) ? undefined : throws;
     let captured: string[] = [];
     for (const f of fields)
       captured.push(`${this.written(f.name)}:${this.part(f.type)}`);
-    const from = `${this.signatureKey(names, params, returns, throws, rest, construct)} {${captured.join(",")}} ${this.written(once ?? "")} ${concrete}`;
+    const from = `${this.signatureKey(names, params, returns, err, rest, construct)} {${captured.join(",")}} ${this.written(once ?? "")} ${concrete}`;
     const key = this.declaredKey("closure", from, "", true);
     let rec: ClosureRecord =
-      throws !== undefined
+      err !== undefined
         ? {
             kind: "closure",
             names,
             params,
             returns,
-            throws,
+            throws: err,
             fields,
             once,
             concrete,

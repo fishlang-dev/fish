@@ -792,6 +792,7 @@ function unusedThrows(
     const b = bodyOf(tables.arenas, i);
     if (
       b.throws === undefined ||
+      i.throws === undefined ||
       inStd(tables, b.start) ||
       tables.generated.has(b)
     )
