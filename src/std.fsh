@@ -1251,6 +1251,17 @@ const PROXY = readText("src/std/proxy.fsh");
 const PROXY_NONE = readText("src/std/proxy-none.fsh");
 // WeakMap and WeakSet over Rc keys, in a program that names one and doesn't declare it.
 const WEAK = readText("src/std/weak.fsh");
+// Typed EventTarget, Event and CustomEvent, in a program that names one and doesn't declare it.
+const EVENT_TARGET = readText("src/std/event-target.fsh");
+const EVENT_TARGET_NAMES = [
+  "Event",
+  "CustomEvent",
+  "EventTarget",
+  "EventInit",
+  "CustomEventInit",
+  "EventListenerOptions",
+  "AddEventListenerOptions",
+];
 
 export const STD_SOURCE =
   PRELUDE +
@@ -1325,7 +1336,8 @@ export const STD_SOURCE =
   RANGE +
   PERFORMANCE +
   INTL +
-  INTL_PLURALS;
+  INTL_PLURALS +
+  EVENT_TARGET;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -1422,6 +1434,7 @@ export function stdFor(
     PERFORMANCE,
     INTL,
     INTL_PLURALS,
+    EVENT_TARGET,
   ]) {
     sections.push({
       index: sections.length,
@@ -1504,6 +1517,7 @@ export function stdFor(
   let performances = sections.shift()!;
   let intl = sections.shift()!;
   let intlPlurals = sections.shift()!;
+  let eventTargets = sections.shift()!;
   // A serverless or edge target's serve answers through its platform, which reads its requests
   // with fetch or from standard input.
   const target = compilation.session.build?.triple ?? "";
@@ -1832,6 +1846,8 @@ export function stdFor(
     take(compilation, chosen, performances);
   if (intlUsed) take(compilation, chosen, intl);
   if (intlPluralsUsed) take(compilation, chosen, intlPlurals);
+  if (uses(compilation, seen, eventTargets, EVENT_TARGET_NAMES))
+    take(compilation, chosen, eventTargets);
   if (scheduled) take(compilation, chosen, scheduling);
   if (fuzzed) take(compilation, chosen, fuzzing);
   if (forwarded) take(compilation, chosen, forwarding);

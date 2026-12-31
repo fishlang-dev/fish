@@ -4327,8 +4327,17 @@ class Checker
         sig.params[i]!,
         sig.self !== undefined && sig.self.constructor,
       );
-      // A setter has no instance per closure given: like a field, it takes the stored callable.
-      return sig.accessor === true
+      // A setter, or a non-implicit function parameter (such as one whose signature depends on
+      // per-instance types like `M[K]`), has no instance per closure given: like a field, it
+      // takes the stored callable.
+      const tr =
+        typeof type === "string" ? undefined : this.tables.typing.rec(type);
+      return sig.accessor === true ||
+        (sig.foreign !== true &&
+          sig.js === undefined &&
+          tr?.kind === "function" &&
+          tr.generic === undefined &&
+          !this.instancing().implicitOf(f).has(i))
         ? this.tables.typing.heldArgument(type)
         : type;
     } finally {

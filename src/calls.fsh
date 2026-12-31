@@ -1623,6 +1623,27 @@ export class Calls<C extends Context> {
             : this.ctx.value(a),
       );
     }
+    const targetBody = this.ctx.view().arenas.bodyOf(targetId);
+    const isEventTargetAdd =
+      targetBody.start >= STD_BASE &&
+      targetBody.name.startsWith("EventTarget<") &&
+      targetBody.name.endsWith(".addEventListener");
+    const canStoreCallable =
+      targetBody.foreign !== true && targetBody.js === undefined;
+    if (isEventTargetAdd && e.args.length >= 2) {
+      const listenerArg: Ref<Expr> = e.args[1]!;
+      const rewritten = this.ctx.tables().rewrites.rewritten(listenerArg);
+      const checked: Ref<Expr> =
+        rewritten !== undefined ? rewritten : listenerArg;
+      if (checked.kind === "arrow" && checked.async)
+        throw catalogued(
+          "E0305",
+          "expr.eventTargetAsyncListener",
+          [],
+          listenerArg.start,
+          listenerArg.end,
+        );
+    }
     const bounds = this.ctx.implicitOf(targetId);
     for (let i: usize = 0; i < e.args.length; i++) {
       // A function named as a value became an arrow as it was checked.
@@ -1640,10 +1661,13 @@ export class Calls<C extends Context> {
               i,
               e,
             );
-      given[i] = this.arrowArg(e.args[i]!, want);
+      const storedCallable = canStoreCallable && !bounds.has(i);
+      given[i] = this.arrowArg(e.args[i]!, want, storedCallable);
     }
     let argTypes: Type[] = [];
     for (const t of given) argTypes.push(t!);
+    if (isEventTargetAdd && e.args.length >= 2 && argTypes.length >= 2)
+      this.checkEventTargetListener(e.args[1]!, argTypes[1]!);
     const target = {
       name: this.ctx.view().arenas.bodyOf(targetId).name,
       js: this.ctx.view().arenas.bodyOf(targetId).js !== undefined,
@@ -1799,15 +1823,68 @@ export class Calls<C extends Context> {
 
   // An arrow argument's type, checked against the callback type it is given for, if any.
   /** @throws {CompileError} */
+  private checkEventTargetListener(
+    this: Mut<this>,
+    listenerExpr: Ref<Expr>,
+    listenerType: Type,
+  ): void {
+    const c = recOf(this.typing(), listenerType);
+    let ret: Type | undefined = undefined;
+    let throws: Type | undefined = undefined;
+    let isAsync = false;
+    if (c?.kind === "closure") {
+      const body = this.ctx.closureBody(listenerType as ClosureType);
+      const closureBody = this.ctx.view().arenas.instanceOf(body).body;
+      isAsync = this.ctx.view().arenas.bodyOf(closureBody).async === true;
+      ret = c.returns;
+      throws = c.throws;
+    } else if (c?.kind === "dyn" && this.typing().callableOf.has(c.of)) {
+      const fn = this.typing().rec(this.typing().callableOf.get(c.of)!);
+      ret = fn.returns;
+      throws = fn.throws;
+    } else if (c?.kind === "function") {
+      ret = c.returns;
+      throws = c.throws;
+    }
+    if (!isAsync && ret !== undefined) {
+      const lowered = this.ctx.tables().typing.lower(ret);
+      const rr = recOf(this.typing(), lowered);
+      if (
+        rr?.kind === "future" ||
+        (rr?.kind === "dyn" && this.typing().promiseElement(rr.of) !== undefined)
+      )
+        isAsync = true;
+    }
+    if (isAsync)
+      throw catalogued(
+        "E0305",
+        "expr.eventTargetAsyncListener",
+        [],
+        listenerExpr.start,
+        listenerExpr.end,
+      );
+    if (throws !== undefined)
+      throw catalogued(
+        "E0602",
+        "expr.eventTargetThrowingListener",
+        [this.typing().show(throws)],
+        listenerExpr.start,
+        listenerExpr.end,
+      );
+  }
+
+  /** @throws {CompileError} */
   private arrowArg(
     this: Mut<this>,
     written: Ref<Expr>,
     want: CallbackType | undefined,
+    stored: boolean,
   ): Type {
     const open = want !== undefined && want.open;
     const now = this.ctx.tables().rewrites.rewritten(written);
-    if (now !== undefined) return this.arrowArgNow(now, want?.type, open);
-    return this.arrowArgNow(written, want?.type, open);
+    if (now !== undefined)
+      return this.arrowArgNow(now, want?.type, open, stored);
+    return this.arrowArgNow(written, want?.type, open, stored);
   }
 
   /** @throws {CompileError} */
@@ -1816,9 +1893,13 @@ export class Calls<C extends Context> {
     a: Ref<Expr>,
     want: FunctionType | undefined,
     open: boolean,
+    stored: boolean,
   ): Type {
     if (want !== undefined) {
-      this.ctx.expect(a, want);
+      const expected: Type = stored
+        ? this.ctx.tables().typing.callableType(want)
+        : want;
+      this.ctx.expect(a, expected);
       if (!open && this.typing().rec(want).returns === "void")
         this.expecting().ignoresResult(a);
     }
