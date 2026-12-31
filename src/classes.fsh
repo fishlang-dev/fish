@@ -174,6 +174,11 @@ export function declareClass(
     r.json = json;
     tables.typing.setRec(type, r);
   }
+  if (node.derives !== undefined && node.derives.includes("JsonStrict")) {
+    let r = tables.typing.rec(type);
+    r.strict = true;
+    tables.typing.setRec(type, r);
+  }
   if (node.derives !== undefined && node.derives.includes("Copy")) {
     let r = tables.typing.rec(type);
     r.copy = true;

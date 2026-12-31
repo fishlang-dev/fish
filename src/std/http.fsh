@@ -5387,10 +5387,12 @@ async function __routerForm<T>(
   let failed: string | null = null;
   try {
     let parts: string[] = [];
+    let known = new Set<string>();
     for (const line of shape.split("\n")) {
       if (line.length === 0) continue;
       const kind = line.slice(0, 1);
       const name = line.slice(1);
+      known.add(name);
       const one = kind.toLowerCase();
       let values: string[] = [];
       for (const v of form.getAll(name))
@@ -5399,6 +5401,13 @@ async function __routerForm<T>(
         parts.push(JSON.stringify(name) + ":[" + values.join(",") + "]");
       else if (values.length > 0)
         parts.push(JSON.stringify(name) + ":" + values[0]);
+    }
+    let seenExtra = new Set<string>();
+    for (const [k, _v] of form.entries()) {
+      if (!known.has(k) && !seenExtra.has(k)) {
+        seenExtra.add(k);
+        parts.push(JSON.stringify(k) + ":null");
+      }
     }
     return JSON.parse<T>("{" + parts.join(",") + "}");
   } catch (e) {

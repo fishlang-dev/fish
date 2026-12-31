@@ -4211,6 +4211,17 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         `${a.name}@${a.start}`,
       );
     }
+    if (this.host.tables.strictJsonTypes.has(a.start)) {
+      const sr = this.recOf(type);
+      if (sr?.kind !== "object" || sr.tuple === true || sr.match === true)
+        throw new CompileError(
+          "E1104",
+          `'@json.strict' on '${a.name}' requires an object type, data-only interface, or '@derive(Json)' class`,
+          a.start,
+          a.end,
+        );
+      type = this.host.tables.typing.strictObject(type as ObjectType);
+    }
     this.host.resolverState.resolved.set(key, type);
     // One that leads back to itself has one type, which its own pointer stands for.
     let waits: RecursiveType[] = [];
