@@ -26,7 +26,7 @@ The tests send requests to the routes in process, over a database in memory.
 
 - `src/main.fsh` - reads the configuration, opens the database, starts the job worker and serves
 - `src/config.fsh` - the settings, read from the environment and `.env` by `std:env`
-- `src/routes.fsh` - the routes and the state each handler is given
+- `src/routes.fsh` - the routes, request logging, and the state each handler is given
 - `src/auth.fsh` - registering, signing in, and the user a request's bearer token names
 - `src/db.fsh` - opening the database and the migrations built into the binary
 - `src/jobs.fsh` - the background worker, over `std:sqlite`'s job queue
