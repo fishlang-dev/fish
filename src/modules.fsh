@@ -4798,13 +4798,6 @@ function bunMembers(m: Ref<Module>): string[] {
       !s.body.name.startsWith("__")
     )
       out.push(s.body.name);
-    else if (
-      s.kind === "export" &&
-      s.body.kind === "class" &&
-      s.body.name !== undefined &&
-      !s.body.name.startsWith("__")
-    )
-      out.push(s.body.name);
     else if (s.kind === "exportNamed")
       for (const sp of s.specifiers)
         out.push(sp.alias !== undefined ? sp.alias : sp.name);
