@@ -8,6 +8,7 @@
 // expect: greeter restored: 1
 // expect: unknown: 5
 // expect: watch: 1 2
+// expect: watchers after cancel: 0
 // expect: after shutdown overall: 2
 // expect: after shutdown greeter: 2
 import {
@@ -158,6 +159,25 @@ async function main(): Promise<void> throws GrpcError | IoError | AbortError {
   await watchTask;
   const watched = watchSeen.values.update((vs) => vs.clone());
   console.log("watch:", watched[0], watched[1]);
+
+  // Open a second watcher and cancel immediately after the initial frame (suspended at yield),
+  // then verify all watchers are cleaned up and subsequent setHealth calls succeed.
+  const watchCtrl2 = new AbortController();
+  const watchUrl2 = url;
+  const watchTask2 = spawn(async () => {
+    const wc = new HealthClient(watchUrl2);
+    const req2 = new HealthCheckRequest("helloworld.Greeter");
+    try {
+      for await (const _resp of wc.watch(req2, { signal: watchCtrl2.signal })) {
+        watchCtrl2.abort();
+        break;
+      }
+    } catch (e) {}
+  });
+  await watchTask2;
+  for (let i = 0; i < 100 && server.health.watcherCount() > 0; i++)
+    await sleep(10);
+  console.log("watchers after cancel:", server.health.watcherCount());
 
   // Restore SERVING, then trigger graceful shutdown: both "" and named service flip to NOT_SERVING.
   server.setHealth("helloworld.Greeter", ServingStatus.SERVING);

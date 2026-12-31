@@ -2011,6 +2011,11 @@ export class HealthService {
     return this.#inner.statuses.update((m) => m.get(service));
   }
 
+  // Returns the number of active Watch stream subscribers.
+  watcherCount(this: Ref<this>): i64 {
+    return this.#inner.watchers.update((ws) => ws.size as i64);
+  }
+
   // Marks the health service as shutting down and flips all tracked services to NOT_SERVING.
   shutdown(this: Ref<this>): void {
     this.#inner.shuttingDown.store(1);
@@ -2093,6 +2098,21 @@ async function* grpcHealthDispatch(
     inner.watchers.update((ws) => {
       ws.set(id, { service: target, ch: ch.clone() });
     });
+    const done = new AbortController();
+    const cleanupSig = AbortSignal.any([ctx.signal.clone(), done.signal]);
+    const cleanupInner = inner.clone();
+    const cleanupCh = ch.clone();
+    spawn(async () => {
+      while (!cleanupSig.aborted) {
+        try {
+          await sleep(86400000, cleanupSig.clone());
+        } catch (e) {}
+      }
+      cleanupInner.watchers.update((ws) => {
+        ws.delete(id);
+      });
+      cleanupCh.close();
+    });
     const initial = inner.statuses.update((m) => m.get(target));
     let lastStatus = initial !== null ? initial : ServingStatus.SERVICE_UNKNOWN;
     yield new HealthCheckResponse(lastStatus).toBinary();
@@ -2104,6 +2124,7 @@ async function* grpcHealthDispatch(
         yield new HealthCheckResponse(lastStatus).toBinary();
       }
     }
+    done.abort();
     inner.watchers.update((ws) => {
       ws.delete(id);
     });
