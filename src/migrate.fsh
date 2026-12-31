@@ -1968,6 +1968,7 @@ function autoFixes(
   append(hits, counters(f));
   append(hits, dataInterfaceHits(f, ambient, comments, interfaces));
   append(hits, dateParseHits(f, scopes, ambient));
+  append(hits, arith32Hits(f, ambient));
   return hits;
 }
 
@@ -5776,6 +5777,403 @@ function dateParseHits(
       hits.push(
         saying("A14", "guided", x.start, x.end, "migrate.dateParseGuided", []),
       );
+  }
+  return hits;
+}
+
+// Whether node `n` is a numeric literal whose value is zero (`0`, `0x0`, `0b0`, `0o0`, `0.0`).
+function isZeroLiteral(f: Ref<File>, n: usize): boolean {
+  const x: Ref<Item> = f.items[n]!;
+  if ((x.kind !== "int" && x.kind !== "float") || x.end > f.src.length)
+    return false;
+  const raw = f.src.slice(x.start as i64, x.end as i64).replace(/_/g, "");
+  return (
+    raw === "0" ||
+    raw === "0x0" ||
+    raw === "0X0" ||
+    raw === "0b0" ||
+    raw === "0B0" ||
+    raw === "0o0" ||
+    raw === "0O0" ||
+    raw === "0.0"
+  );
+}
+
+// Non-negative integer value of an integer literal node, or undefined if not one.
+function parseNonNegInt(f: Ref<File>, n: usize): i64 | undefined {
+  const x: Ref<Item> = f.items[n]!;
+  if (x.kind !== "int" || x.end > f.src.length) return undefined;
+  const raw = f.src.slice(x.start as i64, x.end as i64).replace(/_/g, "");
+  const parsed: i64 | null =
+    raw.startsWith("0x") || raw.startsWith("0X")
+      ? parseInt(raw.slice(2), 16)
+      : raw.startsWith("0b") || raw.startsWith("0B")
+        ? parseInt(raw.slice(2), 2)
+        : raw.startsWith("0o") || raw.startsWith("0O")
+          ? parseInt(raw.slice(2), 8)
+          : parseInt(raw, 10);
+  if (parsed === null || parsed! < 0) return undefined;
+  return parsed!;
+}
+
+// Whether `left << right` is a small constant bitmask or power-of-two shift whose value fits in a
+// signed 31-bit non-negative integer (so JS 32-bit `<<` and Fish 64-bit `<<` agree).
+function isSafeConstShift(f: Ref<File>, left: usize, right: usize): boolean {
+  const lhs = parseNonNegInt(f, left);
+  const rhs = parseNonNegInt(f, right);
+  if (lhs === undefined || rhs === undefined) return false;
+  if (rhs! >= 31 || lhs! > 2147483647) return false;
+  return (lhs! << rhs!) <= 2147483647;
+}
+
+// Expands `start..end` across unmatched `(` before `start` and `)` after `end` so a parsed
+// expression whose own span starts inside parentheses still yields balanced text.
+function balancedSpan(f: Ref<File>, start: usize, end: usize): Span {
+  let depth: i64 = 0;
+  let minDepth: i64 = 0;
+  for (let i = tokenAt(f, start); i < f.tokens.length && f.tokens[i]!.start < end; i++) {
+    if (isToken(f.tokens[i]!, "(")) depth++;
+    else if (isToken(f.tokens[i]!, ")")) {
+      depth--;
+      if (depth < minDepth) minDepth = depth;
+    }
+  }
+  let s = start;
+  let e = end;
+  for (let k: i64 = 0; k < -minDepth; k++) {
+    const prev = previous(f, s);
+    if (prev !== undefined && isToken(f.tokens[prev]!, "("))
+      s = f.tokens[prev]!.start;
+  }
+  const needClose = depth - minDepth;
+  for (let k: i64 = 0; k < needClose; k++) {
+    const nxt = next(f, e);
+    if (nxt !== undefined && isToken(f.tokens[nxt]!, ")"))
+      e = f.tokens[nxt]!.end;
+  }
+  return { start: s, end: e };
+}
+
+function stepBackParens(f: Ref<File>, start: usize, count: usize): usize {
+  let s = start;
+  for (let k: usize = 0; k < count; k++) {
+    const prev = previous(f, s);
+    if (prev === undefined || !isToken(f.tokens[prev]!, "(")) break;
+    s = f.tokens[prev]!.start;
+  }
+  return s;
+}
+
+function stepForwardParens(f: Ref<File>, end: usize, count: usize): usize {
+  let e = end;
+  for (let k: usize = 0; k < count; k++) {
+    const nxt = next(f, e);
+    if (nxt === undefined || !isToken(f.tokens[nxt]!, ")")) break;
+    e = f.tokens[nxt]!.end;
+  }
+  return e;
+}
+
+function countTokensBetween(
+  f: Ref<File>,
+  from: usize,
+  to: usize,
+  tok: string,
+): usize {
+  let count: usize = 0;
+  for (
+    let i = tokenAt(f, from);
+    i < f.tokens.length && f.tokens[i]!.start < to;
+    i++
+  ) {
+    if (isToken(f.tokens[i]!, tok)) count++;
+  }
+  return count;
+}
+
+function findTokenBetween(
+  f: Ref<File>,
+  from: usize,
+  to: usize,
+  tok: string,
+): usize | undefined {
+  for (
+    let i = tokenAt(f, from);
+    i < f.tokens.length && f.tokens[i]!.start < to;
+    i++
+  ) {
+    if (isToken(f.tokens[i]!, tok)) return i;
+  }
+  return undefined;
+}
+
+// Edits to ensure `helper` is imported from `std:math`, `[]` when already imported without
+// shadowing, or `undefined` when `helper` collides with another binding in the file.
+function stdMathImportEdit(f: Ref<File>, helper: string): Edit[] | undefined {
+  let namedImport: usize | undefined = undefined;
+  for (const s of f.top) {
+    const x: Ref<Item> = f.items[s]!;
+    if (x.kind !== "import" || x.module !== "std:math") continue;
+    if (x.names.includes(helper)) {
+      if ((f.bound.get(helper) ?? 0) > 1) return undefined;
+      return [];
+    }
+    if (namedImport === undefined) {
+      const close = findTokenBetween(f, x.start, x.end, "}");
+      if (close !== undefined) namedImport = s;
+    }
+  }
+  if (f.bound.has(helper)) return undefined;
+  if (namedImport !== undefined) {
+    const imp: Ref<Item> = f.items[namedImport!]!;
+    const close = findTokenBetween(f, imp.start, imp.end, "}");
+    if (close !== undefined) {
+      const prev = previous(f, f.tokens[close!]!.start);
+      if (prev !== undefined) {
+        if (isToken(f.tokens[prev!]!, "{"))
+          return [
+            {
+              start: f.tokens[close!]!.start,
+              end: f.tokens[close!]!.start,
+              text: ` ${helper} `,
+            },
+          ];
+        if (isToken(f.tokens[prev!]!, ","))
+          return [
+            {
+              start: f.tokens[prev!]!.end,
+              end: f.tokens[prev!]!.end,
+              text: ` ${helper}`,
+            },
+          ];
+        return [
+          {
+            start: f.tokens[prev!]!.end,
+            end: f.tokens[prev!]!.end,
+            text: `, ${helper}`,
+          },
+        ];
+      }
+    }
+  }
+  let at: usize = 0;
+  if (f.src.startsWith("#!")) {
+    const nl = f.src.indexOf("\n");
+    at = nl < 0 ? f.src.length : ((nl + 1) as usize);
+  }
+  const nl = f.src.indexOf("\n", at as i64);
+  const line = f.src
+    .slice(at as i64, nl < 0 ? (f.src.length as i64) : nl)
+    .replace(/\r$/, "");
+  if (/^\/\/\s*@fish-edition(?=\s|$)/.test(line))
+    at = nl < 0 ? f.src.length : ((nl + 1) as usize);
+  const prefix = at > 0 && at === f.src.length && !f.src.endsWith("\n") ? "\n" : "";
+  return [{ start: at, end: at, text: `${prefix}import { ${helper} } from "std:math";\n` }];
+}
+
+// A15: JavaScript 32-bit bitwise truncation (`x | 0`, `0 | x`, `~~x`, `x |= 0`, `x >>> 0`,
+// `x >>>= 0`) and wrapping left shifts (`<<`, `<<=`). Flag-joining `a | b` and small constant
+// bitmasks like `1 << 3` are left alone.
+function arith32Hits(f: Ref<File>, ambient: Ref<Set<usize>>): Hit[] {
+  let hits: Hit[] = [];
+  for (const n of f.order) {
+    if (ambient.has(n)) continue;
+    const x: Ref<Item> = f.items[n]!;
+    if (x.of !== "expr") continue;
+
+    if (x.kind === "binary" && x.op === "|") {
+      const leftZero = isZeroLiteral(f, x.left!);
+      const rightZero = isZeroLiteral(f, x.right!);
+      if (leftZero === rightZero) continue;
+      if (rightZero) {
+        const inner = balancedSpan(
+          f,
+          f.items[x.left!]!.start,
+          f.items[x.left!]!.end,
+        );
+        const opTok = findTokenBetween(
+          f,
+          inner.end,
+          f.items[x.right!]!.start,
+          "|",
+        );
+        const closes =
+          opTok === undefined
+            ? 0
+            : countTokensBetween(f, inner.end, f.tokens[opTok!]!.start, ")");
+        const outerStart = stepBackParens(f, inner.start, closes);
+        const imp = stdMathImportEdit(f, "toInt32");
+        if (imp !== undefined) {
+          let edits = imp;
+          edits.push({
+            start: outerStart,
+            end: x.end,
+            text: `toInt32(${text(f, inner)})`,
+          });
+          hits.push(
+            autoHit("A15", outerStart, x.end, "migrate.toInt32", ["| 0"], edits),
+          );
+        } else {
+          hits.push(
+            saying("A15", "guided", outerStart, x.end, "migrate.toInt32", ["| 0"]),
+          );
+        }
+      } else {
+        const inner = balancedSpan(
+          f,
+          f.items[x.right!]!.start,
+          f.items[x.right!]!.end,
+        );
+        const opTok = findTokenBetween(
+          f,
+          f.items[x.left!]!.end,
+          inner.start,
+          "|",
+        );
+        const opens =
+          opTok === undefined
+            ? 0
+            : countTokensBetween(f, f.tokens[opTok!]!.end, inner.start, "(");
+        const outerEnd = stepForwardParens(f, inner.end, opens);
+        const imp = stdMathImportEdit(f, "toInt32");
+        if (imp !== undefined) {
+          let edits = imp;
+          edits.push({
+            start: x.start,
+            end: outerEnd,
+            text: `toInt32(${text(f, inner)})`,
+          });
+          hits.push(
+            autoHit("A15", x.start, outerEnd, "migrate.toInt32", ["0 |"], edits),
+          );
+        } else {
+          hits.push(
+            saying("A15", "guided", x.start, outerEnd, "migrate.toInt32", ["0 |"]),
+          );
+        }
+      }
+      continue;
+    }
+
+    if (x.kind === "binary" && x.op === ">>>") {
+      if (!isZeroLiteral(f, x.right!)) continue;
+      const inner = balancedSpan(
+        f,
+        f.items[x.left!]!.start,
+        f.items[x.left!]!.end,
+      );
+      const opTok = findTokenBetween(
+        f,
+        inner.end,
+        f.items[x.right!]!.start,
+        ">>>",
+      );
+      const closes =
+        opTok === undefined
+          ? 0
+          : countTokensBetween(f, inner.end, f.tokens[opTok!]!.start, ")");
+      const outerStart = stepBackParens(f, inner.start, closes);
+      const imp = stdMathImportEdit(f, "toUint32");
+      if (imp !== undefined) {
+        let edits = imp;
+        edits.push({
+          start: outerStart,
+          end: x.end,
+          text: `toUint32(${text(f, inner)})`,
+        });
+        hits.push(
+          autoHit("A15", outerStart, x.end, "migrate.toUint32", [">>> 0"], edits),
+        );
+      } else {
+        hits.push(
+          saying(
+            "A15",
+            "guided",
+            outerStart,
+            x.end,
+            "migrate.toUint32",
+            [">>> 0"],
+          ),
+        );
+      }
+      continue;
+    }
+
+    if (x.kind === "unary" && x.op === "~") {
+      const parent = x.parent;
+      if (
+        parent !== undefined &&
+        f.items[parent!]!.kind === "unary" &&
+        f.items[parent!]!.op === "~"
+      )
+        continue;
+      const opNode = x.operand!;
+      if (f.items[opNode]!.kind !== "unary" || f.items[opNode]!.op !== "~")
+        continue;
+      const innerNode = f.items[opNode]!.operand!;
+      const inner = balancedSpan(
+        f,
+        f.items[innerNode]!.start,
+        f.items[innerNode]!.end,
+      );
+      const opens = countTokensBetween(
+        f,
+        f.items[opNode]!.start + 1,
+        inner.start,
+        "(",
+      );
+      const outerEnd = stepForwardParens(f, inner.end, opens);
+      const imp = stdMathImportEdit(f, "toInt32");
+      if (imp !== undefined) {
+        let edits = imp;
+        edits.push({
+          start: x.start,
+          end: outerEnd,
+          text: `toInt32(${text(f, inner)})`,
+        });
+        hits.push(
+          autoHit("A15", x.start, outerEnd, "migrate.toInt32", ["~~"], edits),
+        );
+      } else {
+        hits.push(
+          saying("A15", "guided", x.start, outerEnd, "migrate.toInt32", ["~~"]),
+        );
+      }
+      continue;
+    }
+
+    if (x.kind === "assign" && (x.op === "|=" || x.op === ">>>=")) {
+      if (!isZeroLiteral(f, x.value!)) continue;
+      const helper = x.op === "|=" ? "toInt32" : "toUint32";
+      const key = x.op === "|=" ? "migrate.toInt32" : "migrate.toUint32";
+      const label = x.op === "|=" ? "|= 0" : ">>>= 0";
+      const target: Ref<Item> = f.items[x.target!]!;
+      if (target.kind === "ident" && target.name !== undefined) {
+        const imp = stdMathImportEdit(f, helper);
+        if (imp !== undefined) {
+          let edits = imp;
+          edits.push({
+            start: x.start,
+            end: x.end,
+            text: `${target.name!} = ${helper}(${target.name!})`,
+          });
+          hits.push(autoHit("A15", x.start, x.end, key, [label], edits));
+          continue;
+        }
+      }
+      hits.push(saying("A15", "guided", x.start, x.end, key, [label]));
+      continue;
+    }
+
+    if (x.kind === "binary" && x.op === "<<") {
+      if (isSafeConstShift(f, x.left!, x.right!)) continue;
+      hits.push(saying("A15", "guided", x.start, x.end, "migrate.shl32", []));
+      continue;
+    }
+
+    if (x.kind === "assign" && x.op === "<<=") {
+      hits.push(saying("A15", "guided", x.start, x.end, "migrate.shl32", []));
+    }
   }
   return hits;
 }

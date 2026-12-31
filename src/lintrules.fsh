@@ -153,6 +153,28 @@ const d = new Date(dMs);
 return d.toISOString();`,
   },
   {
+    id: "A15",
+    kind: "auto",
+    title:
+      "32-bit bitwise truncation and wrapping shifts become std:math helpers",
+    text: `In JavaScript, bitwise operators truncate numbers to 32-bit integers and wrap left shifts at 32 bits, whereas Fish runs bitwise operators at 64 bits and panics on signed integer overflow. 'x | 0', '0 | x', '~~x' and 'x >>> 0' become 'toInt32(x)' and 'toUint32(x)' from 'std:math' under 'fishc lint --fix'. Non-constant or overflowing left shifts ('<<', '<<=') are guided to 'shl32(x, n)' when 32-bit wrapping is intended; flag-joining 'a | b' and small constant bitmasks like '1 << 3' are left alone.`,
+    example: `function djb2(s: string): i64 {
+  let h: i64 = 5381;
+  for (let i: usize = 0; i < s.length; i++) {
+    h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  }
+  return h >>> 0;
+}`,
+    fixed: `import { shl32, toInt32, toUint32 } from "std:math";
+function djb2(s: string): i64 {
+  let h: i64 = 5381;
+  for (let i: usize = 0; i < s.length; i++) {
+    h = toInt32(shl32(h, 5) + h + (s.charCodeAt(i) as i64));
+  }
+  return toUint32(h);
+}`,
+  },
+  {
     id: "G1",
     kind: "guided",
     title: "any: choose a concrete type",
