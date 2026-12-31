@@ -2,15 +2,38 @@
 // compiling, services as interfaces @service gives a client and a server side.
 declare function fsh_rt_bytes_copy(to: MutPtr<u8>, from: Ptr<u8>, n: i64): void;
 
-// What a call's status says went wrong: its gRPC code, as GrpcStatus names them, and its message.
+// What a call's status says went wrong: its gRPC code, as GrpcStatus names them, its message,
+// and any trailing metadata the server sent alongside the status.
 export class GrpcError extends Error {
   code: i64;
-  constructor(code: i64, message: string) {
+  metadata: Map<string, string>;
+  constructor(code: i64, message: string, metadata?: Map<string, string>) {
     super(message);
     this.name = "GrpcError";
     this.code = code;
+    this.metadata =
+      metadata !== undefined ? metadata : new Map<string, string>();
   }
 }
+
+// Metadata passed to a client or call: a record, Headers, or [name, value] pairs.
+export type GrpcMetadataInit = Headers | [string, string][] | Record<string, string>;
+
+// Options for a @service client constructor: default timeout in milliseconds and default metadata.
+export type GrpcClientOptions = {
+  timeout?: i64;
+  metadata?: GrpcMetadataInit;
+};
+
+// Per-call options for a @service client method: timeout in milliseconds (overrides client default),
+// cancellation signal, outgoing metadata, and optional callbacks for response headers and trailers.
+export type GrpcCallOptions = {
+  timeout?: i64;
+  signal?: AbortSignal;
+  metadata?: GrpcMetadataInit;
+  onHeaders?: (headers: Map<string, string>) => void;
+  onTrailers?: (trailers: Map<string, string>) => void;
+};
 
 function pbVarint(out: Mut<u8[]>, v: u64) {
   let left = v;
@@ -546,10 +569,12 @@ function pbHas(xs: Ref<i64[]>, n: i64): boolean {
 }
 
 // A service's methods as a server runs them: its full name, as "helloworld.Greeter", and a call
-// giving each reply of a method, by its name, to a request's bytes, or the error that ended it.
+// giving each reply of a method, by its name, to a request's bytes and call context, or the error
+// that ended it.
 export type GrpcCall = (
   method: string,
   body: u8[],
+  ctx: GrpcContext,
 ) => Dyn<AsyncGenerator<u8[] | GrpcError>>;
 export type GrpcService = { name: string; call: GrpcCall };
 
@@ -565,14 +590,23 @@ function grpcTypeOf(t: Ref<AstType>, what: string): AstType {
   return t.clone();
 }
 
-// The class a method returns from, unwrapped from its Promise or AsyncGenerator, and whether it streams.
-// failing says the reply may instead be a GrpcError, the status the call ends with.
+function grpcIsContextType(t: Ref<AstType>): boolean {
+  if (t.kind === "ref" && t.name === "GrpcContext" && t.args.length === 0)
+    return true;
+  if (t.kind === "ref" && t.name === "Ref" && t.args.length === 1)
+    return grpcIsContextType(t.args[0]);
+  return false;
+}
+
+// The class a method returns from, unwrapped from its Promise or AsyncGenerator, whether it
+// streams, whether its reply may be a GrpcError, and whether it accepts a GrpcContext parameter.
 type GrpcMethod = {
   name: string;
   request: AstType;
   reply: AstType;
   streams: boolean;
   failing: boolean;
+  hasContext: boolean;
 };
 
 function grpcMethodOf(m: Ref<AstTypeMember>, service: string): GrpcMethod {
@@ -588,17 +622,29 @@ function grpcMethodOf(m: Ref<AstTypeMember>, service: string): GrpcMethod {
     reply: { kind: "ref", name: "", args: [], start: 0, end: 0 },
     streams: false,
     failing: false,
+    hasContext: false,
   };
   if (m.kind !== "method") return out;
   if (typeof m.name !== "string") return out;
   const name = pbText(m.name);
   assert(
-    m.params.length === 1,
-    "'" + name + "' takes one request message, as a gRPC method does",
+    m.params.length === 1 || m.params.length === 2,
+    "'" +
+      name +
+      "' takes one request message and an optional GrpcContext, as a gRPC method does",
   );
   const p = m.params[0].type.clone();
   assert(p !== null, "'" + name + "' needs its request's type written");
   if (p === null) return out;
+  let hasContext = false;
+  if (m.params.length === 2) {
+    const p2 = m.params[1].type.clone();
+    assert(
+      p2 !== null && grpcIsContextType(p2),
+      "'" + name + "''s second parameter must be GrpcContext",
+    );
+    hasContext = true;
+  }
   const r = m.returns.clone();
   assert(
     r !== null &&
@@ -624,6 +670,7 @@ function grpcMethodOf(m: Ref<AstTypeMember>, service: string): GrpcMethod {
     reply: grpcTypeOf(reply, "'" + name + "''s reply"),
     streams: r.name === "AsyncGenerator",
     failing: failing,
+    hasContext: hasContext,
   };
 }
 
@@ -640,9 +687,9 @@ function grpcTypeName(t: Ref<AstType>): string {
 }
 
 // @service("helloworld.Greeter") on an interface of gRPC methods, each taking a request message
-// and giving a Promise of a reply, or an AsyncGenerator of replies for a server stream. It adds
-// <Name>Client, whose methods call a server at a URL, and <name>Service(impl), the service for a
-// GrpcServer to run on impl.
+// (and an optional GrpcContext) and giving a Promise of a reply, or an AsyncGenerator of replies
+// for a server stream. It adds <Name>Client, whose methods call a server at a URL with optional
+// GrpcCallOptions, and <name>Service(impl), the service for a GrpcServer to run on impl.
 export macro function service(input: AstStmt, fullName: string): Ast[] {
   assert(
     input.kind === "interface",
@@ -685,10 +732,13 @@ export macro function service(input: AstStmt, fullName: string): Ast[] {
     const requestClass = ident(grpcTypeName(m.request));
     let made: AstStmt = quote`class X {}`;
     let call: AstStmt = quote`{}`;
+    const invokeExpr = m.hasContext
+      ? quote`${ident("grpcImpl")}.${method.clone()}(request, ${ident("grpcCtx")})`
+      : quote`${ident("grpcImpl")}.${method.clone()}(request)`;
     if (m.streams) {
       made = quote`class X {
-        async *${method.clone()}(this: Ref<this>, request: Ref<${m.request.clone()}>): AsyncGenerator<${m.reply.clone()}> throws GrpcError | IoError | AbortError {
-          for await (const bytes of grpcServerStream(this.url, ${path.clone()}, request.toBinary()))
+        async *${method.clone()}(this: Ref<this>, request: Ref<${m.request.clone()}>, options?: GrpcCallOptions): AsyncGenerator<${m.reply.clone()}> throws GrpcError | IoError | AbortError {
+          for await (const bytes of grpcServerStream(this.url, ${path.clone()}, request.toBinary(), this.#state.clone(), options))
             yield ${replyClass.clone()}.fromBinary(bytes);
         }
       }`;
@@ -698,7 +748,7 @@ export macro function service(input: AstStmt, fullName: string): Ast[] {
           yield request;
           return;
         }
-        let replies = ${ident("grpcImpl")}.${method.clone()}(request);
+        let replies = ${invokeExpr};
         while (true) {
           const r = await replies.next();
           if (r.done !== false) return;
@@ -710,8 +760,8 @@ export macro function service(input: AstStmt, fullName: string): Ast[] {
       }`;
     } else {
       made = quote`class X {
-        async ${method.clone()}(this: Ref<this>, request: Ref<${m.request.clone()}>): Promise<${m.reply.clone()}> throws GrpcError | IoError | AbortError {
-          const bytes = await grpcUnary(this.url, ${path.clone()}, request.toBinary());
+        async ${method.clone()}(this: Ref<this>, request: Ref<${m.request.clone()}>, options?: GrpcCallOptions): Promise<${m.reply.clone()}> throws GrpcError | IoError | AbortError {
+          const bytes = await grpcUnary(this.url, ${path.clone()}, request.toBinary(), this.#state, options);
           return ${replyClass.clone()}.fromBinary(bytes);
         }
       }`;
@@ -721,7 +771,7 @@ export macro function service(input: AstStmt, fullName: string): Ast[] {
           yield request;
           return;
         }
-        const answered = await ${ident("grpcImpl")}.${method.clone()}(request);
+        const answered = await ${invokeExpr};
         const reply: u8[] | GrpcError = ${grpcEncoded(m.failing, quote`answered`)};
         yield reply;
         return;
@@ -732,8 +782,19 @@ export macro function service(input: AstStmt, fullName: string): Ast[] {
   }
   let clientClass = quote`export class ${client.clone()} {
     url: string;
-    constructor(url: string) {
+    timeout: i64 | null;
+    #state: GrpcClientState;
+    constructor(url: string, options?: GrpcClientOptions) {
+      const state = new GrpcClientState(options);
       this.url = url;
+      this.timeout = state.timeout();
+      this.#state = state;
+    }
+    lastHeaders(this: Ref<this>): Map<string, string> {
+      return this.#state.lastHeaders();
+    }
+    lastTrailers(this: Ref<this>): Map<string, string> {
+      return this.#state.lastTrailers();
     }
   }`;
   if (clientClass.kind === "export") {
@@ -744,9 +805,9 @@ export macro function service(input: AstStmt, fullName: string): Ast[] {
     }
   }
   const serviceDecl = quote`export function ${serviceFn}(impl: ${iface.clone()}): GrpcService {
-    return { name: ${full}, call: (method: string, body: u8[]): Dyn<AsyncGenerator<u8[] | GrpcError>> => ${callFn.clone()}(impl.clone(), method, body) };
+    return { name: ${full}, call: (method: string, body: u8[], ctx: GrpcContext): Dyn<AsyncGenerator<u8[] | GrpcError>> => ${callFn.clone()}(impl.clone(), method, body, ctx) };
   }`;
-  let callDecl = quote`async function* ${callFn.clone()}(${ident("grpcImpl")}: ${iface.clone()}, ${ident("grpcMethod")}: string, ${ident("grpcBody")}: u8[]): AsyncGenerator<u8[] | GrpcError> {
+  let callDecl = quote`async function* ${callFn.clone()}(${ident("grpcImpl")}: ${iface.clone()}, ${ident("grpcMethod")}: string, ${ident("grpcBody")}: u8[], ${ident("grpcCtx")}: GrpcContext): AsyncGenerator<u8[] | GrpcError> {
     yield new GrpcError(12, "the service has no method " + ${ident("grpcMethod")});
   }`;
   if (callDecl.kind === "function" && callDecl.body !== null) {
@@ -847,6 +908,412 @@ function grpcEscape(text: string): string {
   return out;
 }
 
+// Maximum 8-digit positive integer allowed by the gRPC HTTP/2 grpc-timeout spec.
+const GRPC_TIMEOUT_MAX_DIGITS: i64 = 99999999;
+const GRPC_TIMEOUT_MAX_MS: i64 = GRPC_TIMEOUT_MAX_DIGITS * 3600000;
+
+// Formats a timeout in milliseconds as a gRPC HTTP/2 grpc-timeout header value
+// (at most 8 ASCII digits followed by H, M, S, m, u, or n).
+export function grpcFormatTimeout(ms: i64): string {
+  if (ms <= 0) return "0m";
+  if (ms >= GRPC_TIMEOUT_MAX_MS) return "99999999H";
+  if (ms <= GRPC_TIMEOUT_MAX_DIGITS) return String(ms) + "m";
+  const secs = (ms + 999) / 1000;
+  if (secs <= GRPC_TIMEOUT_MAX_DIGITS) return String(secs) + "S";
+  const mins = (secs + 59) / 60;
+  if (mins <= GRPC_TIMEOUT_MAX_DIGITS) return String(mins) + "M";
+  let hrs = (mins + 59) / 60;
+  if (hrs > GRPC_TIMEOUT_MAX_DIGITS) hrs = GRPC_TIMEOUT_MAX_DIGITS;
+  return String(hrs) + "H";
+}
+
+// Parses a gRPC HTTP/2 grpc-timeout header value into milliseconds, or null if malformed.
+// Enforces the spec's 1..8 digit bound so unit scaling cannot overflow i64.
+export function grpcParseTimeout(value: string): i64 | null {
+  const bytes = new TextEncoder().encode(value);
+  if (bytes.length < 2 || bytes.length > 9) return null;
+  const unit = bytes[bytes.length - 1];
+  let n: i64 = 0;
+  for (let i: usize = 0; i < bytes.length - 1; i++) {
+    const b = bytes[i];
+    if (b < 48 || b > 57) return null;
+    n = n * 10 + ((b - 48) as i64);
+  }
+  // 'H' = 72, 'M' = 77, 'S' = 83, 'm' = 109, 'u' = 117, 'n' = 110
+  if (unit === 72) return n * 3600000;
+  if (unit === 77) return n * 60000;
+  if (unit === 83) return n * 1000;
+  if (unit === 109) return n;
+  if (unit === 117) return n === 0 ? 0 : (n + 999) / 1000;
+  if (unit === 110) return n === 0 ? 0 : (n + 999999) / 1000000;
+  return null;
+}
+
+// Reserved transport and gRPC protocol headers that user metadata cannot overwrite.
+function grpcIsReservedHeader(lower: string): boolean {
+  return (
+    lower.startsWith("grpc-") ||
+    lower === "content-type" ||
+    lower === "content-length" ||
+    lower === "te" ||
+    lower === "host" ||
+    lower === "connection" ||
+    lower === "transfer-encoding" ||
+    lower === "keep-alive" ||
+    lower === "upgrade"
+  );
+}
+
+// Headers excluded when surfacing application metadata from HTTP/2 headers or trailers.
+function grpcIsInternalHeader(lower: string): boolean {
+  return (
+    lower.startsWith(":") ||
+    grpcIsReservedHeader(lower) ||
+    lower === "user-agent" ||
+    lower === "accept" ||
+    lower === "date" ||
+    lower === "server"
+  );
+}
+
+// Validates a gRPC metadata header name (after lowercasing): non-empty, ASCII [a-z0-9._-],
+// not starting with ':', and not a reserved transport/gRPC header.
+export function grpcValidHeaderName(name: string): boolean {
+  if (name.length === 0) return false;
+  const lower = name.toLowerCase();
+  if (grpcIsReservedHeader(lower)) return false;
+  const bytes = new TextEncoder().encode(lower);
+  for (const b of bytes) {
+    const ok =
+      (b >= 97 && b <= 122) ||
+      (b >= 48 && b <= 57) ||
+      b === 45 ||
+      b === 95 ||
+      b === 46;
+    if (!ok) return false;
+  }
+  return true;
+}
+
+// Validates a gRPC ASCII metadata value: printable ASCII only (0x20..0x7E), blocking CRLF,
+// NUL, and control characters against header injection.
+export function grpcValidHeaderValue(value: string): boolean {
+  const bytes = new TextEncoder().encode(value);
+  for (const b of bytes) {
+    if (b < 32 || b > 126) return false;
+  }
+  return true;
+}
+
+// Validates all entries of a metadata init object or Map, returning a GrpcError on the first
+// invalid header name or value, or null when valid.
+export function grpcValidateMetadata(
+  meta: Ref<GrpcMetadataInit>,
+): GrpcError | null {
+  let tmp = new Map<string, string>();
+  return grpcCopyMetadataInit(meta, tmp);
+}
+
+function grpcCopyMetadataInit(
+  meta: Ref<GrpcMetadataInit>,
+  out: Mut<Map<string, string>>,
+): GrpcError | null {
+  if (meta instanceof Headers) {
+    for (const [k, v] of meta.entries()) {
+      if (!grpcValidHeaderName(k))
+        return new GrpcError(
+          GrpcStatus.INVALID_ARGUMENT,
+          "invalid gRPC metadata header name: " + k,
+        );
+      if (!grpcValidHeaderValue(v))
+        return new GrpcError(
+          GrpcStatus.INVALID_ARGUMENT,
+          "invalid gRPC metadata header value for " + k,
+        );
+      out.set(k.toLowerCase(), v);
+    }
+  } else if (Array.isArray(meta)) {
+    for (const [k, v] of meta) {
+      if (!grpcValidHeaderName(k))
+        return new GrpcError(
+          GrpcStatus.INVALID_ARGUMENT,
+          "invalid gRPC metadata header name: " + k,
+        );
+      if (!grpcValidHeaderValue(v))
+        return new GrpcError(
+          GrpcStatus.INVALID_ARGUMENT,
+          "invalid gRPC metadata header value for " + k,
+        );
+      out.set(k.toLowerCase(), v);
+    }
+  } else {
+    for (const [k, v] of Object.entries(meta)) {
+      if (!grpcValidHeaderName(k))
+        return new GrpcError(
+          GrpcStatus.INVALID_ARGUMENT,
+          "invalid gRPC metadata header name: " + k,
+        );
+      if (!grpcValidHeaderValue(v))
+        return new GrpcError(
+          GrpcStatus.INVALID_ARGUMENT,
+          "invalid gRPC metadata header value for " + k,
+        );
+      out.set(k.toLowerCase(), v);
+    }
+  }
+  return null;
+}
+
+function grpcExtractMetadata(headers: Ref<Headers>): Map<string, string> {
+  let out = new Map<string, string>();
+  for (const [name, value] of headers.entries()) {
+    const lower = name.toLowerCase();
+    if (grpcIsInternalHeader(lower)) continue;
+    out.set(lower, value);
+  }
+  return out;
+}
+
+function grpcAbortedSignal(): AbortSignal {
+  const c = new AbortController();
+  c.abort();
+  return c.signal;
+}
+
+type __GrpcContextMeta = {
+  headers: Lock<Map<string, string>>;
+  trailers: Lock<Map<string, string>>;
+};
+
+// Server-side call context passed to @service methods that declare a second GrpcContext parameter.
+// Exposes incoming caller metadata, deadline and remaining time, cancellation signal, and methods
+// to attach response headers and trailers.
+export class GrpcContext {
+  metadata: Map<string, string>;
+  deadline: i64 | null;
+  signal: AbortSignal;
+  #deadlineMono: i64 | null;
+  #deadlineSignal: AbortSignal | null;
+  #meta: shared<__GrpcContextMeta>;
+
+  constructor(
+    metadata: Map<string, string>,
+    deadline: i64 | null,
+    deadlineMono: i64 | null,
+    signal: AbortSignal,
+    deadlineSignal: AbortSignal | null,
+    meta: shared<__GrpcContextMeta>,
+  ) {
+    this.metadata = metadata;
+    this.deadline = deadline;
+    this.#deadlineMono = deadlineMono;
+    this.signal = signal;
+    this.#deadlineSignal = deadlineSignal;
+    this.#meta = meta;
+  }
+
+  // Remaining time until the call's deadline in milliseconds, clamped at 0, or null if none.
+  remainingMs(this: Ref<this>): i64 | null {
+    if (this.#deadlineMono === null) return null;
+    const left = this.#deadlineMono - (performance.now() as i64);
+    return left > 0 ? left : 0;
+  }
+
+  // Whether the call has been cancelled by the caller or expired past its deadline.
+  get cancelled(): boolean {
+    return this.signal.aborted;
+  }
+
+  // Whether the call's deadline has expired.
+  get deadlineExceeded(): boolean {
+    if (this.#deadlineSignal !== null && this.#deadlineSignal.aborted)
+      return true;
+    if (
+      this.#deadlineMono !== null &&
+      (performance.now() as i64) >= this.#deadlineMono
+    )
+      return true;
+    return false;
+  }
+
+  // Reads an incoming metadata value by case-insensitive header name.
+  getMetadata(this: Ref<this>, name: string): string | null {
+    return this.metadata.get(name.toLowerCase());
+  }
+
+  // Attaches a response initial metadata header. Returns false and ignores invalid names/values.
+  setHeader(this: Ref<this>, name: string, value: string): boolean {
+    if (!grpcValidHeaderName(name) || !grpcValidHeaderValue(value))
+      return false;
+    const key = name.toLowerCase();
+    this.#meta.headers.update((m) => {
+      m.set(key, value);
+    });
+    return true;
+  }
+
+  // Attaches a response trailing metadata header. Returns false and ignores invalid names/values.
+  setTrailer(this: Ref<this>, name: string, value: string): boolean {
+    if (!grpcValidHeaderName(name) || !grpcValidHeaderValue(value))
+      return false;
+    const key = name.toLowerCase();
+    this.#meta.trailers.update((m) => {
+      m.set(key, value);
+    });
+    return true;
+  }
+
+  // Attaches multiple response initial metadata headers. Returns false if any entry is invalid.
+  setMetadata(this: Ref<this>, meta: Ref<GrpcMetadataInit>): boolean {
+    let allOk = true;
+    if (meta instanceof Headers) {
+      for (const [k, v] of meta.entries()) {
+        if (!this.setHeader(k, v)) allOk = false;
+      }
+    } else if (Array.isArray(meta)) {
+      for (const [k, v] of meta) {
+        if (!this.setHeader(k, v)) allOk = false;
+      }
+    } else {
+      for (const [k, v] of Object.entries(meta)) {
+        if (!this.setHeader(k, v)) allOk = false;
+      }
+    }
+    return allOk;
+  }
+}
+
+type __GrpcClientInner = {
+  timeout: i64 | null;
+  defaultMeta: Lock<Map<string, string>>;
+  defaultMetaError: string | null;
+  lastHeaders: Lock<Map<string, string>>;
+  lastTrailers: Lock<Map<string, string>>;
+};
+
+// Shared per-client state for generated @service clients: default timeout, default metadata,
+// and the most recent call's response headers and trailers.
+export class GrpcClientState {
+  #inner: shared<__GrpcClientInner>;
+
+  constructor(options?: GrpcClientOptions) {
+    const timeout: i64 | null =
+      options !== undefined && options.timeout !== undefined
+        ? options.timeout
+        : null;
+    let defaultMeta = new Map<string, string>();
+    let defaultMetaError: string | null = null;
+    if (options !== undefined && options.metadata !== undefined) {
+      const err = grpcCopyMetadataInit(options.metadata, defaultMeta);
+      if (err !== null) defaultMetaError = err.message;
+    }
+    this.#inner = shared<__GrpcClientInner>({
+      timeout: timeout,
+      defaultMeta: new Lock(defaultMeta),
+      defaultMetaError: defaultMetaError,
+      lastHeaders: new Lock(new Map<string, string>()),
+      lastTrailers: new Lock(new Map<string, string>()),
+    });
+  }
+
+  timeout(this: Ref<this>): i64 | null {
+    return this.#inner.timeout;
+  }
+
+  defaultMetaError(this: Ref<this>): string | null {
+    return this.#inner.defaultMetaError;
+  }
+
+  defaultMetadata(this: Ref<this>): Map<string, string> {
+    return this.#inner.defaultMeta.update((m) => m.clone());
+  }
+
+  setLastHeaders(this: Ref<this>, headers: Map<string, string>) {
+    this.#inner.lastHeaders.update((m) => {
+      m.clear();
+      for (const [k, v] of headers) m.set(k, v);
+    });
+  }
+
+  setLastTrailers(this: Ref<this>, trailers: Map<string, string>) {
+    this.#inner.lastTrailers.update((m) => {
+      m.clear();
+      for (const [k, v] of trailers) m.set(k, v);
+    });
+  }
+
+  lastHeaders(this: Ref<this>): Map<string, string> {
+    return this.#inner.lastHeaders.update((m) => m.clone());
+  }
+
+  lastTrailers(this: Ref<this>): Map<string, string> {
+    return this.#inner.lastTrailers.update((m) => m.clone());
+  }
+}
+
+type GrpcPreparedCall = {
+  headers: Headers;
+  callSignal: AbortSignal;
+  userSignal: AbortSignal | null;
+  deadlineSignal: AbortSignal | null;
+};
+
+function grpcPrepareCall(
+  state: Ref<GrpcClientState>,
+  options: Ref<GrpcCallOptions> | null,
+): GrpcPreparedCall throws GrpcError {
+  const defErr = state.defaultMetaError();
+  if (defErr !== null) throw new GrpcError(GrpcStatus.INVALID_ARGUMENT, defErr);
+  let meta = state.defaultMetadata();
+  if (options !== null && options.metadata !== undefined) {
+    const err = grpcCopyMetadataInit(options.metadata, meta);
+    if (err !== null) throw err;
+  }
+  const userSignal: AbortSignal | null =
+    options !== null && options.signal !== undefined
+      ? options.signal.clone()
+      : null;
+  if (userSignal !== null && userSignal.aborted)
+    throw new GrpcError(GrpcStatus.CANCELLED, "call cancelled");
+  const timeoutMs: i64 | null =
+    options !== null && options.timeout !== undefined
+      ? options.timeout
+      : state.timeout();
+  if (timeoutMs !== null && timeoutMs <= 0)
+    throw new GrpcError(GrpcStatus.DEADLINE_EXCEEDED, "deadline exceeded");
+  let headers = new Headers();
+  headers.set("content-type", "application/grpc");
+  headers.set("te", "trailers");
+  let deadlineSignal: AbortSignal | null = null;
+  if (timeoutMs !== null) {
+    headers.set("grpc-timeout", grpcFormatTimeout(timeoutMs));
+    deadlineSignal = AbortSignal.timeout(timeoutMs);
+  }
+  for (const [k, v] of meta) headers.set(k, v);
+  let callSignal = new AbortController().signal;
+  if (userSignal !== null && deadlineSignal !== null)
+    callSignal = AbortSignal.any([userSignal.clone(), deadlineSignal.clone()]);
+  else if (userSignal !== null) callSignal = userSignal.clone();
+  else if (deadlineSignal !== null) callSignal = deadlineSignal.clone();
+  return {
+    headers: headers,
+    callSignal: callSignal,
+    userSignal: userSignal,
+    deadlineSignal: deadlineSignal,
+  };
+}
+
+function grpcMapAbort(
+  userSignal: Ref<AbortSignal | null>,
+  deadlineSignal: Ref<AbortSignal | null>,
+): GrpcError {
+  if (userSignal !== null && userSignal.aborted)
+    return new GrpcError(GrpcStatus.CANCELLED, "call cancelled");
+  if (deadlineSignal !== null && deadlineSignal.aborted)
+    return new GrpcError(GrpcStatus.DEADLINE_EXCEEDED, "deadline exceeded");
+  return new GrpcError(GrpcStatus.CANCELLED, "call cancelled");
+}
+
 // One call to a server: the request message out, the reply messages back, and the status the
 // trailers end it with, any but OK thrown. The URL is http:// for HTTP/2 by prior knowledge or
 // https:// for TLS agreeing to h2. A connection per call.
@@ -856,6 +1323,8 @@ async function grpcCall(
   url: string,
   path: string,
   message: u8[],
+  state: Ref<GrpcClientState>,
+  options?: GrpcCallOptions,
 ): Promise<GrpcReplies> throws GrpcError | IoError | AbortError {
   const u = grpcURL(url);
   if (u instanceof GrpcError) throw u;
@@ -870,66 +1339,83 @@ async function grpcCall(
     : u.hostname;
   const port =
     u.port.length === 0 ? (secure ? 443 : 80) : (parseInt(u.port) ?? 80);
-  const signal = new AbortController().signal;
-  const conn = await TcpStream.connect(host, port, signal.clone());
-  if (secure) {
-    const chosen = await __tlsClientOffering(
-      conn,
-      host,
-      "",
-      "h2",
-      signal.clone(),
-    );
-    if (chosen !== "h2")
-      throw new GrpcError(
-        14,
-        "the server at " + u.host + " didn't agree to HTTP/2, which gRPC needs",
-      );
-  }
-  let headers = new Headers();
-  headers.set("content-type", "application/grpc");
-  headers.set("te", "trailers");
-  const body = grpcFrame(message);
-  const reply = await Http2.exchange(
-    conn,
-    secure ? "https" : "http",
-    "POST",
-    u.host,
-    path,
-    headers,
-    body,
-    signal,
+  const prepared = grpcPrepareCall(
+    state,
+    options !== undefined ? options : null,
   );
-  if (reply.status !== 200)
-    throw new GrpcError(
-      reply.status === 404 ? 12 : 14,
-      "the server answered " +
-        path +
-        " with HTTP status " +
-        String(reply.status),
-    );
-  const said =
-    reply.trailers.get("grpc-status") ?? reply.headers.get("grpc-status");
-  if (said === null)
-    throw new GrpcError(
-      13,
-      "the server's reply to " + path + " has no grpc-status",
-    );
-  const code = parseInt(said) ?? 2;
-  const status =
-    code === 0
-      ? null
-      : new GrpcError(
-          code,
-          grpcUnescape(
-            reply.trailers.get("grpc-message") ??
-              reply.headers.get("grpc-message") ??
-              "",
-          ),
+  const body = grpcFrame(message);
+  try {
+    const conn = await TcpStream.connect(host, port, prepared.callSignal.clone());
+    if (secure) {
+      const chosen = await __tlsClientOffering(
+        conn,
+        host,
+        "",
+        "h2",
+        prepared.callSignal.clone(),
+      );
+      if (chosen !== "h2")
+        throw new GrpcError(
+          14,
+          "the server at " + u.host + " didn't agree to HTTP/2, which gRPC needs",
         );
-  const frames = grpcFrames(reply.body);
-  if (frames instanceof GrpcError) throw frames;
-  return { messages: frames, status: status };
+    }
+    const got = await Http2.exchange(
+      conn,
+      secure ? "https" : "http",
+      "POST",
+      u.host,
+      path,
+      prepared.headers,
+      body,
+      prepared.callSignal.clone(),
+    );
+    const resMeta = grpcExtractMetadata(got.headers);
+    const trailerMeta = grpcExtractMetadata(got.trailers);
+    state.setLastHeaders(resMeta.clone());
+    state.setLastTrailers(trailerMeta.clone());
+    if (options !== undefined && options.onHeaders !== undefined)
+      options.onHeaders(resMeta.clone());
+    if (options !== undefined && options.onTrailers !== undefined)
+      options.onTrailers(trailerMeta.clone());
+    if (got.status !== 200)
+      throw new GrpcError(
+        got.status === 404 ? 12 : 14,
+        "the server answered " +
+          path +
+          " with HTTP status " +
+          String(got.status),
+        trailerMeta,
+      );
+    const said =
+      got.trailers.get("grpc-status") ?? got.headers.get("grpc-status");
+    if (said === null)
+      throw new GrpcError(
+        13,
+        "the server's reply to " + path + " has no grpc-status",
+        trailerMeta,
+      );
+    const code = parseInt(said) ?? 2;
+    const status =
+      code === 0
+        ? null
+        : new GrpcError(
+            code,
+            grpcUnescape(
+              got.trailers.get("grpc-message") ??
+                got.headers.get("grpc-message") ??
+                "",
+            ),
+            trailerMeta,
+          );
+    const frames = grpcFrames(got.body);
+    if (frames instanceof GrpcError) throw frames;
+    return { messages: frames, status: status };
+  } catch (e) {
+    if (e instanceof AbortError)
+      throw grpcMapAbort(prepared.userSignal, prepared.deadlineSignal);
+    throw e;
+  }
 }
 
 // A call's replies, and the status it ended with when that isn't OK.
@@ -950,8 +1436,10 @@ async function grpcUnary(
   url: string,
   path: string,
   message: u8[],
+  state: Ref<GrpcClientState>,
+  options?: GrpcCallOptions,
 ): Promise<u8[]> throws GrpcError | IoError | AbortError {
-  const got = await grpcCall(url, path, message);
+  const got = await grpcCall(url, path, message, state, options);
   const status = got.status;
   if (status !== null) throw status;
   let replies = got.messages;
@@ -973,6 +1461,8 @@ async function* grpcServerStream(
   url: string,
   path: string,
   message: u8[],
+  state: GrpcClientState,
+  options?: GrpcCallOptions,
 ): AsyncGenerator<u8[]> throws GrpcError | IoError | AbortError {
   const u = grpcURL(url);
   if (u instanceof GrpcError) throw u;
@@ -987,75 +1477,90 @@ async function* grpcServerStream(
     : u.hostname;
   const port =
     u.port.length === 0 ? (secure ? 443 : 80) : (parseInt(u.port) ?? 80);
-  const signal = new AbortController().signal;
-  const conn = await TcpStream.connect(host, port, signal.clone());
-  if (secure) {
-    const chosen = await __tlsClientOffering(
-      conn,
-      host,
-      "",
-      "h2",
-      signal.clone(),
-    );
-    if (chosen !== "h2")
-      throw new GrpcError(
-        14,
-        "the server at " + u.host + " didn't agree to HTTP/2, which gRPC needs",
-      );
-  }
-  let headers = new Headers();
-  headers.set("content-type", "application/grpc");
-  headers.set("te", "trailers");
+  const prepared = grpcPrepareCall(
+    state,
+    options !== undefined ? options : null,
+  );
   const body = grpcFrame(message);
   let resHeaders = new Headers();
   let trailers = new Headers();
   let pending: u8[] = [];
-  for await (const ev of __h2ExchangeStream(
-    conn,
-    secure ? "https" : "http",
-    "POST",
-    u.host,
-    path.clone(),
-    headers,
-    body,
-    signal,
-  )) {
-    if (ev.kind === 1) {
-      if (ev.status !== 200)
+  try {
+    const conn = await TcpStream.connect(host, port, prepared.callSignal.clone());
+    if (secure) {
+      const chosen = await __tlsClientOffering(
+        conn,
+        host,
+        "",
+        "h2",
+        prepared.callSignal.clone(),
+      );
+      if (chosen !== "h2")
         throw new GrpcError(
-          ev.status === 404 ? 12 : 14,
-          "the server answered " +
-            path +
-            " with HTTP status " +
-            String(ev.status),
+          14,
+          "the server at " + u.host + " didn't agree to HTTP/2, which gRPC needs",
         );
-      resHeaders = ev.headers;
-    } else if (ev.kind === 2) {
-      for (const b of ev.data) pending.push(b);
-      while (pending.length >= 5) {
-        if (pending[0] !== 0)
-          throw new GrpcError(12, "compressed gRPC messages aren't supported");
-        const n = (((pending[1] as i64) << 24) |
-          ((pending[2] as i64) << 16) |
-          ((pending[3] as i64) << 8) |
-          (pending[4] as i64)) as usize;
-        if (pending.length < 5 + n) break;
-        const msg = pending.slice(5, (5 + n) as i64);
-        pending = pending.splice((5 + n) as i64);
-        yield msg;
-      }
-    } else if (ev.kind === 3) {
-      trailers = ev.headers;
     }
+    for await (const ev of __h2ExchangeStream(
+      conn,
+      secure ? "https" : "http",
+      "POST",
+      u.host,
+      path.clone(),
+      prepared.headers,
+      body,
+      prepared.callSignal.clone(),
+    )) {
+      if (ev.kind === 1) {
+        if (ev.status !== 200)
+          throw new GrpcError(
+            ev.status === 404 ? 12 : 14,
+            "the server answered " +
+              path +
+              " with HTTP status " +
+              String(ev.status),
+          );
+        resHeaders = ev.headers;
+        const resMeta = grpcExtractMetadata(resHeaders);
+        state.setLastHeaders(resMeta.clone());
+        if (options !== undefined && options.onHeaders !== undefined)
+          options.onHeaders(resMeta);
+      } else if (ev.kind === 2) {
+        for (const b of ev.data) pending.push(b);
+        while (pending.length >= 5) {
+          if (pending[0] !== 0)
+            throw new GrpcError(12, "compressed gRPC messages aren't supported");
+          const n = (((pending[1] as i64) << 24) |
+            ((pending[2] as i64) << 16) |
+            ((pending[3] as i64) << 8) |
+            (pending[4] as i64)) as usize;
+          if (pending.length < 5 + n) break;
+          const msg = pending.slice(5, (5 + n) as i64);
+          pending = pending.splice((5 + n) as i64);
+          yield msg;
+        }
+      } else if (ev.kind === 3) {
+        trailers = ev.headers;
+      }
+    }
+  } catch (e) {
+    if (e instanceof AbortError)
+      throw grpcMapAbort(prepared.userSignal, prepared.deadlineSignal);
+    throw e;
   }
+  const trailerMeta = grpcExtractMetadata(trailers);
+  state.setLastTrailers(trailerMeta.clone());
+  if (options !== undefined && options.onTrailers !== undefined)
+    options.onTrailers(trailerMeta.clone());
   if (pending.length > 0)
-    throw new GrpcError(13, "a gRPC message's frame is cut short");
+    throw new GrpcError(13, "a gRPC message's frame is cut short", trailerMeta);
   const said =
     trailers.get("grpc-status") ?? resHeaders.get("grpc-status");
   if (said === null)
     throw new GrpcError(
       13,
       "the server's reply to " + path + " has no grpc-status",
+      trailerMeta,
     );
   const code = parseInt(said) ?? 2;
   if (code !== 0)
@@ -1066,6 +1571,7 @@ async function* grpcServerStream(
           resHeaders.get("grpc-message") ??
           "",
       ),
+      trailerMeta,
     );
 }
 
@@ -1102,6 +1608,76 @@ function grpcFind(services: Ref<GrpcService[]>, name: string): GrpcCall | null {
   return null;
 }
 
+// One step pulled from a server handler generator, or an abort if the deadline or caller ended.
+// kind: 0 = done, 1 = bytes, 2 = GrpcError, 3 = aborted
+type GrpcStep = {
+  kind: i64;
+  bytes: u8[];
+  error: GrpcError | null;
+};
+
+async function grpcPullStep(
+  replies: Mut<Dyn<AsyncGenerator<u8[] | GrpcError>>>,
+): Promise<GrpcStep> {
+  const r = await replies.next();
+  if (r.done !== false) return { kind: 0, bytes: [], error: null };
+  const val = r.value;
+  if (val instanceof GrpcError) return { kind: 2, bytes: [], error: val };
+  return { kind: 1, bytes: val, error: null };
+}
+
+async function grpcAbortStep(signal: Ref<AbortSignal>): Promise<GrpcStep> {
+  while (!signal.aborted) {
+    try {
+      await sleep(86400000, signal.clone());
+    } catch (e) {}
+  }
+  return { kind: 3, bytes: [], error: null };
+}
+
+// Pulls the next item from replies unless signal aborts first. Aborts a local stop controller
+// immediately afterward so the sleeping abort branch exits promptly without leaking.
+async function grpcNextOrAbort(
+  replies: Mut<Dyn<AsyncGenerator<u8[] | GrpcError>>>,
+  signal: Ref<AbortSignal>,
+): Promise<GrpcStep> {
+  if (signal.aborted) return { kind: 3, bytes: [], error: null };
+  const done = new AbortController();
+  const raceStop = AbortSignal.any([signal.clone(), done.signal]);
+  const step = await Promise.race([
+    grpcPullStep(replies),
+    grpcAbortStep(raceStop),
+  ]);
+  done.abort();
+  return step;
+}
+
+function grpcErrorResponse(code: i64, message: string): Response {
+  const none: Headers[] = [];
+  const box = shared<__trailerBox>({ fields: new Lock(none) });
+  let headers = new Headers();
+  headers.set("content-type", "application/grpc");
+  let res = new Response(
+    ReadableStream.from(grpcStatusOnly(code, message, box.clone())),
+    { status: 200, headers: headers },
+  );
+  res.__trailersFrom(box);
+  return res;
+}
+
+async function* grpcStatusOnly(
+  code: i64,
+  message: string,
+  box: shared<__trailerBox>,
+): AsyncGenerator<u8[]> {
+  let trailers = new Headers();
+  trailers.set("grpc-status", String(code));
+  if (message.length > 0) trailers.set("grpc-message", grpcEscape(message));
+  box.fields.update((f) => {
+    f.push(trailers);
+  });
+}
+
 async function grpcHandle(
   table: shared<GrpcTable>,
   req: Request,
@@ -1112,54 +1688,127 @@ async function grpcHandle(
   const kind = req.headers.get("content-type") ?? "";
   if (!kind.startsWith("application/grpc"))
     return new Response("Unsupported Media Type\n", { status: 415 });
+  const rawTimeout = req.headers.get("grpc-timeout");
+  let deadline: i64 | null = null;
+  let deadlineMono: i64 | null = null;
+  let deadlineSignal: AbortSignal | null = null;
+  if (rawTimeout !== null) {
+    const parsed = grpcParseTimeout(rawTimeout);
+    if (parsed === null)
+      return grpcErrorResponse(
+        GrpcStatus.INVALID_ARGUMENT,
+        "invalid grpc-timeout header: " + rawTimeout,
+      );
+    deadline = Date.now() + parsed;
+    deadlineMono = (performance.now() as i64) + parsed;
+    deadlineSignal =
+      parsed <= 0 ? grpcAbortedSignal() : AbortSignal.timeout(parsed);
+  }
+  if (deadlineSignal !== null && deadlineSignal.aborted)
+    return grpcErrorResponse(GrpcStatus.DEADLINE_EXCEEDED, "deadline exceeded");
+  if (req.signal.aborted)
+    return grpcErrorResponse(GrpcStatus.CANCELLED, "call cancelled");
   const name = parts[1];
   const call = table.services.update((s) => grpcFind(s, name));
   const body = await req.bytes();
-  const none: Headers[] = [];
-  const box = shared<__trailerBox>({ fields: new Lock(none) });
+  const frames = grpcFrames(body);
+  if (call === null)
+    return grpcErrorResponse(
+      GrpcStatus.UNIMPLEMENTED,
+      "the server has no service " + name,
+    );
+  if (frames instanceof GrpcError)
+    return grpcErrorResponse(frames.code, frames.message);
+  if (frames.length !== 1)
+    return grpcErrorResponse(
+      GrpcStatus.UNIMPLEMENTED,
+      "a call takes one request message, as client streaming isn't supported",
+    );
+  const ctxSignal =
+    deadlineSignal !== null
+      ? AbortSignal.any([req.signal.clone(), deadlineSignal.clone()])
+      : req.signal.clone();
+  const incomingMeta = grpcExtractMetadata(req.headers);
+  const metaBox = shared<__GrpcContextMeta>({
+    headers: new Lock(new Map<string, string>()),
+    trailers: new Lock(new Map<string, string>()),
+  });
+  const ctx = new GrpcContext(
+    incomingMeta,
+    deadline,
+    deadlineMono,
+    ctxSignal.clone(),
+    deadlineSignal,
+    metaBox.clone(),
+  );
+  let replies = call(parts[2], frames[0].clone(), ctx.clone());
+  const first = await grpcNextOrAbort(replies, ctxSignal);
   let headers = new Headers();
   headers.set("content-type", "application/grpc");
+  const initialMeta = metaBox.headers.update((m) => m.clone());
+  for (const [k, v] of initialMeta) headers.set(k, v);
+  const none: Headers[] = [];
+  const box = shared<__trailerBox>({ fields: new Lock(none) });
   let res = new Response(
-    ReadableStream.from(grpcReplies(call, parts[2], name, body, box.clone())),
+    ReadableStream.from(
+      grpcReplies(first, replies, ctx, metaBox.clone(), box.clone()),
+    ),
     { status: 200, headers: headers },
   );
   res.__trailersFrom(box);
   return res;
 }
 
-// A call's replies as frames, then its status in the trailers.
+// A call's replies as frames, then its status and trailing metadata in the trailers.
 async function* grpcReplies(
-  call: GrpcCall | null,
-  method: string,
-  service: string,
-  body: u8[],
+  first: GrpcStep,
+  repliesIn: Dyn<AsyncGenerator<u8[] | GrpcError>>,
+  ctx: GrpcContext,
+  metaBox: shared<__GrpcContextMeta>,
   box: shared<__trailerBox>,
 ): AsyncGenerator<u8[]> {
+  let replies = repliesIn;
   let code: i64 = 0;
   let message = "";
-  const frames = grpcFrames(body);
-  if (call === null) {
-    code = 12;
-    message = "the server has no service " + service;
-  } else if (frames instanceof GrpcError) {
-    code = frames.code;
-    message = frames.message;
-  } else if (frames.length !== 1) {
-    code = 12;
-    message =
-      "a call takes one request message, as client streaming isn't supported";
-  } else {
-    let replies = call(method, frames[0].clone());
-    for await (const r of replies) {
-      if (r instanceof GrpcError) {
-        code = r.code;
-        message = r.message;
+  if (first.kind === 3) {
+    if (ctx.deadlineExceeded) {
+      code = GrpcStatus.DEADLINE_EXCEEDED;
+      message = "deadline exceeded";
+    } else {
+      code = GrpcStatus.CANCELLED;
+      message = "call cancelled";
+    }
+  } else if (first.kind === 2) {
+    const err = first.error!;
+    code = err.code;
+    message = err.message;
+  } else if (first.kind === 1) {
+    yield grpcFrame(first.bytes);
+    while (true) {
+      const step = await grpcNextOrAbort(replies, ctx.signal);
+      if (step.kind === 0) break;
+      if (step.kind === 3) {
+        if (ctx.deadlineExceeded) {
+          code = GrpcStatus.DEADLINE_EXCEEDED;
+          message = "deadline exceeded";
+        } else {
+          code = GrpcStatus.CANCELLED;
+          message = "call cancelled";
+        }
         break;
       }
-      yield grpcFrame(r);
+      if (step.kind === 2) {
+        const err = step.error!;
+        code = err.code;
+        message = err.message;
+        break;
+      }
+      yield grpcFrame(step.bytes);
     }
   }
   let trailers = new Headers();
+  const trailingMeta = metaBox.trailers.update((m) => m.clone());
+  for (const [k, v] of trailingMeta) trailers.set(k, v);
   trailers.set("grpc-status", String(code));
   if (message.length > 0) trailers.set("grpc-message", grpcEscape(message));
   box.fields.update((f) => {

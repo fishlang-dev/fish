@@ -284,10 +284,24 @@ function extractService(
         problem: `service '${iface.name}' has a computed method name`,
       };
     const mName = m.name;
-    if (m.params.length !== 1)
+    if (m.params.length < 1 || m.params.length > 2)
       return {
-        problem: `RPC method '${iface.name}.${mName}' must take exactly one request parameter`,
+        problem: `RPC method '${iface.name}.${mName}' must take a request parameter and optional GrpcContext`,
       };
+    if (m.params.length === 2) {
+      const rawCtx = m.params[1]!.type.clone();
+      const ctxNode =
+        rawCtx !== undefined ? unwrapRefWrapper(rawCtx) : undefined;
+      if (
+        ctxNode === undefined ||
+        ctxNode.kind !== "ref" ||
+        ctxNode.name !== "GrpcContext" ||
+        ctxNode.args.length > 0
+      )
+        return {
+          problem: `RPC method '${iface.name}.${mName}' second parameter must be GrpcContext`,
+        };
+    }
     const rawReq = m.params[0]!.type.clone();
     if (rawReq === undefined)
       return {
