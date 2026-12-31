@@ -3161,6 +3161,29 @@ class Interpreter<H extends ComptimeHost> {
     )
       return this.nullPointer(type);
     if (
+      this.checkingUnsafe &&
+      target === undefined &&
+      callee.kind === "ident" &&
+      (callee.name === "volatileRead" || callee.name === "volatileWrite") &&
+      !this.inst(f).types.has(callee)
+    ) {
+      const held = this.expr(f, e.args[0]!);
+      if (isShort(held)) return held;
+      if (!isPointer(held))
+        return this.unsupported("comptime.unsupportedCalling", e, [
+          callee.name,
+        ]);
+      if (callee.name === "volatileRead") {
+        const at = this.followed(held, e);
+        return copyValue(this.readValue(at));
+      }
+      const v = this.expr(f, e.args[1]!);
+      if (isShort(v)) return v;
+      const at = this.followed(held, e);
+      this.write(at, copyValue(v));
+      return undefined;
+    }
+    if (
       target !== undefined &&
       (callee.kind === "super" ||
         (callee.kind === "member" && callee.object.kind === "super"))

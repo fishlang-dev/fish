@@ -2305,6 +2305,97 @@ export class Expressions<C extends Context> implements Union<C> {
         what: "'nullPtr'",
       };
     }
+    // `volatileRead(p)` and `volatileWrite(p, v)`: volatile loads and stores through raw
+    // pointers, never merged or removed by the optimizer, for signal handlers and shared memory.
+    if (
+      callee.kind === "ident" &&
+      (callee.name === "volatileRead" || callee.name === "volatileWrite") &&
+      this.ctx.lookup(callee.name, undefined) === undefined &&
+      !this.ctx.byName().has(callee.name) &&
+      !this.ctx.byName().has(`const ${callee.name}`)
+    ) {
+      const reads = callee.name === "volatileRead";
+      this.expecting().needsUnsafe(`'${callee.name}'`, {
+        start: callee.start,
+        end: callee.end,
+      });
+      if (e.typeArgs.length > 1)
+        throw catalogued(
+          "E0504",
+          "expr.volatileTypeArgs",
+          [callee.name],
+          e.start,
+          e.end,
+        );
+      if (reads ? e.args.length !== 1 : e.args.length !== 2)
+        throw catalogued(
+          "E0504",
+          reads ? "expr.oneArg" : "expr.takesArgs",
+          reads ? [callee.name] : [callee.name, "2"],
+          e.start,
+          e.end,
+        );
+      const givenType =
+        e.typeArgs.length === 1
+          ? this.ctx.resolveType(e.typeArgs[0]!)
+          : undefined;
+      const pArg: Ref<Expr> = e.args[0]!;
+      const pHeld = this.value(pArg);
+      const pRaw = isRefType(this.typing(), pHeld)
+        ? this.typing().rec(pHeld).to
+        : pHeld;
+      const pType = this.typing().unfold(pRaw);
+      const pRec = recOf(this.typing(), pType);
+      if (pRec?.kind !== "pointer")
+        throw catalogued(
+          "E1006",
+          "expr.volatileNeedsPtr",
+          [callee.name, this.typing().show(pRaw)],
+          pArg.start,
+          pArg.end,
+        );
+      const ptr = pType as PointerType;
+      if (isRefType(this.typing(), pHeld))
+        this.ctx.coercions().set(pArg, ptr);
+      if (!reads && !pRec.mutable)
+        throw catalogued(
+          "E1006",
+          "expr.pointerNeedsMut",
+          [callee.name],
+          pArg.start,
+          pArg.end,
+        );
+      const { to } = pRec;
+      if (
+        givenType !== undefined &&
+        this.typing().unfold(givenType) !== this.typing().unfold(to)
+      )
+        throw catalogued(
+          "E0504",
+          "expr.volatileTypeMismatch",
+          [
+            callee.name,
+            this.typing().show(givenType),
+            this.typing().show(pRaw),
+          ],
+          pArg.start,
+          pArg.end,
+        );
+      const plain =
+        isNumeric(to) ||
+        to === "boolean" ||
+        kindOf(this.typing(), to) === "pointer";
+      if (!plain)
+        throw unsupported("unsupported.rawReadsAndWrites", callee, [
+          this.typing().show(to),
+        ]);
+      if (reads) return { type: to, what: "'volatileRead'" };
+      const vArg: Ref<Expr> = e.args[1]!;
+      this.expect(vArg, to);
+      const vt = this.value(vArg);
+      this.coerceAs(vArg, vt, to, "expr.argumentNotAssignable", []);
+      return { type: "void", what: "'volatileWrite'" };
+    }
     // `BigInt(x)`: an integer of any size as a bigint. A float is refused rather than checked
     // for a fraction while the program runs.
     if (
