@@ -124,6 +124,22 @@ function shown(): i64 { return hits.load(); }`,
     fixed: `import { db } from "./src/db";`,
   },
   {
+    id: "A13",
+    kind: "auto",
+    title: "a data-only interface becomes a type alias",
+    text: `In Fish, an interface is a polymorphic trait for classes to implement and cannot be held directly in a Map or array as a concrete record. An interface with only fields that no class implements and nothing merges with or extends into a non-data interface becomes a 'type' alias instead; an 'extends' between data-only interfaces becomes an intersection.`,
+    example: `interface Todo {
+  id: number;
+  title: string;
+  done?: boolean;
+}`,
+    fixed: `type Todo = {
+  id: number;
+  title: string;
+  done?: boolean;
+};`,
+  },
+  {
     id: "G1",
     kind: "guided",
     title: "any: choose a concrete type",

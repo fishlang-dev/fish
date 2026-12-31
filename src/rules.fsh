@@ -168,6 +168,12 @@ export const LINT_RULES: LintRule[] = [
     lintOnly: true,
   },
   {
+    id: "A13",
+    action: "auto",
+    title: "a data-only interface: a type alias",
+    lintOnly: true,
+  },
+  {
     id: "O1",
     action: "auto",
     title: "a needless clone: the value itself",

@@ -5176,6 +5176,8 @@ export const ENGLISH: Record<string, string> = {
     "a hexadecimal float literal is Fish's own syntax, which Bun doesn't parse; write it as a decimal float instead",
   "migrate.counterAtomic":
     "the top-level counter becomes 'const {0} = new Atomic({1})', updated with 'add' and 'sub' and read with 'load()'",
+  "migrate.dataInterface":
+    "'interface {0}' holds only fields, so it becomes 'type {0} = ...'",
   "migrate.directive":
     "an edition directive is written '// @fish-edition native', '// @fish-edition rc' or '// @fish-edition ts-compat'",
   "migrate.fileRenamed":

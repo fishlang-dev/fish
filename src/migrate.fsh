@@ -123,6 +123,7 @@ export function fix(
   fsh?: Imported,
   rules?: string[],
   ts?: TsOptions,
+  interfaces?: InterfaceScope,
 ): { text: string; fixed: usize } {
   let text = src;
   let fixed: usize = 0;
@@ -136,7 +137,7 @@ export function fix(
     for (const m of tsImports(f))
       if (!answers.has(m))
         answers.set(m, answerOf(fsh === undefined ? "rename" : fsh(m)));
-    let fixable = hitsIn(f, parsed, text, answers, ts).filter(
+    let fixable = hitsIn(f, parsed, text, answers, ts, interfaces).filter(
       (h) =>
         h.edits !== undefined &&
         h.edits.length > 0 &&
@@ -283,6 +284,14 @@ export type Imported = (
   specifier: string,
 ) => "rename" | "ambiguous" | undefined;
 
+// Cross-file interface usage for A13: `keep` names local interfaces that must stay interfaces
+// (implemented by a class, merged, or extended by a non-data interface in another file), and
+// `dataOnly` names imported data-only interfaces that are also ported to `type`.
+export type InterfaceScope = {
+  keep: Set<string>;
+  dataOnly: Set<string>;
+};
+
 // Every migration rule's hits in a parsed file, in no particular order: the reject rules, the auto
 // rules with their edits, and the review markers among its comments. An edit that would delete a
 // comment is dropped, its hit reported but not fixed. `fsh` is as for `fix`, renaming by default.
@@ -291,13 +300,14 @@ export function migrations(
   src: string,
   fsh?: Imported,
   ts?: TsOptions,
+  interfaces?: InterfaceScope,
 ): Hit[] {
   const f = fileOf(parsed.program, src, parsed.tokens);
   let answers = new Map<string, string>();
   for (const m of tsImports(f))
     if (!answers.has(m))
       answers.set(m, answerOf(fsh === undefined ? "rename" : fsh(m)));
-  return hitsIn(f, parsed, src, answers, ts);
+  return hitsIn(f, parsed, src, answers, ts, interfaces);
 }
 
 // The lint's hits no `// fish-ignore-next-line` comment or `@allow` turns off, then a W0009 hit for
@@ -375,10 +385,11 @@ function hitsIn(
   src: string,
   answers: Ref<Map<string, string>>,
   ts: Ref<TsOptions | undefined>,
+  interfaces: Ref<InterfaceScope | undefined>,
 ): Hit[] {
   const dictionary = new Dictionaries(f);
   let hits = rejectsIn(f, dictionary);
-  append(hits, autoFixes(f, answers));
+  append(hits, autoFixes(f, parsed.comments, answers, interfaces));
   append(hits, guided(f));
   if (ts !== undefined) append(hits, configured(f, dictionary, ts));
   append(hits, markers(src, parsed.comments));
@@ -511,6 +522,7 @@ type Item = {
   declarations: usize[];
   decorators: usize[];
   implements: usize[];
+  bases: usize[];
   typeArgs: usize[];
   // A function's body: its statements, or the expression an arrow function gives.
   bodyItems: usize[];
@@ -610,6 +622,7 @@ function blank(
     declarations: [],
     decorators: [],
     implements: [],
+    bases: [],
     typeArgs: [],
     bodyItems: [],
     kids: [],
@@ -829,6 +842,7 @@ function resolveIds(it: Mut<Item>, index: Ref<Map<usize, usize>>) {
   it.declarations = placesOf(index, it.declarations);
   it.decorators = placesOf(index, it.decorators);
   it.implements = placesOf(index, it.implements);
+  it.bases = placesOf(index, it.bases);
   it.typeArgs = placesOf(index, it.typeArgs);
   it.bodyItems = placesOf(index, it.bodyItems);
   it.kids = placesOf(index, it.kids);
@@ -1008,6 +1022,7 @@ function itemOf(n: AnyNode): Item {
     );
     it.name = n.node.name;
     it.typeParams = n.node.typeParams.map((p) => p.id);
+    it.bases = n.node.extends.map((t) => t.id);
     it.members = n.node.members.map((m) => m.id);
     return it;
   }
@@ -1238,6 +1253,7 @@ function stmtItem(s: Ref<Stmt>): Item {
   } else if (s.kind === "interface") {
     it.name = s.name;
     it.typeParams = s.typeParams.map((p) => p.id);
+    it.bases = s.extends.map((t) => t.id);
     it.members = s.members.map((m) => m.id);
   } else if (s.kind === "function") {
     it.name = s.name;
@@ -1817,7 +1833,12 @@ function saying(
 }
 
 // The auto rules' hits, each with its edits when the fix is certain from the source alone.
-function autoFixes(f: Ref<File>, answers: Ref<Map<string, string>>): Hit[] {
+function autoFixes(
+  f: Ref<File>,
+  comments: Ref<Comment[]>,
+  answers: Ref<Map<string, string>>,
+  interfaces: Ref<InterfaceScope | undefined>,
+): Hit[] {
   let hits: Hit[] = [];
   const ambient = ambientNodes(f);
   const assigned = assignedNames(f);
@@ -1928,6 +1949,7 @@ function autoFixes(f: Ref<File>, answers: Ref<Map<string, string>>): Hit[] {
     }
   }
   append(hits, counters(f));
+  append(hits, dataInterfaceHits(f, ambient, comments, interfaces));
   return hits;
 }
 
@@ -2452,6 +2474,8 @@ function objectLike(
   const x: Ref<Item> = f.items[t]!;
   if (x.kind === "object" || x.kind === "array" || x.kind === "tuple")
     return true;
+  if (x.kind === "intersection")
+    return x.types.some((m) => objectLike(f, m, declared, generic));
   if (x.kind !== "ref") return false;
   const name = x.name!;
   if (
@@ -3878,4 +3902,542 @@ function mutation(f: Ref<File>, use: usize): usize | undefined {
   )
     return holder;
   return undefined;
+}
+
+// A13: interfaces that hold only fields, that no class implements and nothing merges with or
+// extends into a non-data interface, become `type` aliases; an `extends` between two data-only
+// interfaces becomes an intersection.
+function dataInterfaceHits(
+  f: Ref<File>,
+  ambient: Ref<Set<usize>>,
+  comments: Ref<Comment[]>,
+  interfaces: Ref<InterfaceScope | undefined>,
+): Hit[] {
+  let mergedNodes = new Set<usize>();
+  let listOf = new Map<usize, usize>();
+  let byListName = new Map<string, usize>();
+  for (let li: usize = 0; li < f.lists.length; li++) {
+    const list: Ref<usize[]> = f.lists[li]!;
+    let seen = new Map<string, { kind: string; node: usize }[]>();
+    for (const s of list) {
+      const x: Ref<Item> = f.items[s]!;
+      let d: usize = s;
+      const body = x.body;
+      const declaration = x.declaration;
+      if (
+        (x.kind === "export" || x.kind === "declare") &&
+        body !== undefined &&
+        kindAt(f, body) !== ""
+      )
+        d = body;
+      else if (
+        x.kind === "exportDefault" &&
+        declaration !== undefined &&
+        kindAt(f, declaration) !== ""
+      )
+        d = declaration;
+      const dx: Ref<Item> = f.items[d]!;
+      const name = dx.name;
+      if (
+        x.kind === "" ||
+        dx.kind === "" ||
+        !MERGING.has(dx.kind) ||
+        name === undefined ||
+        dx.quoted ||
+        dx.global
+      )
+        continue;
+      if (dx.kind === "interface") {
+        listOf.set(d, li);
+        const key = `${li}\0${name}`;
+        if (!byListName.has(key)) byListName.set(key, d);
+      }
+      const had = seen.get(name);
+      let entries: { kind: string; node: usize }[] = had === undefined ? [] : had;
+      entries.push({ kind: dx.kind, node: d });
+      seen.set(name, entries);
+    }
+    for (const entries of seen.values()) {
+      let hasMerge = false;
+      for (let i: usize = 0; i < entries.length && !hasMerge; i++) {
+        for (let j: usize = i + 1; j < entries.length; j++) {
+          if (merges(entries[i]!.kind, entries[j]!.kind)) {
+            hasMerge = true;
+            break;
+          }
+        }
+      }
+      if (hasMerge) {
+        for (const e of entries)
+          if (e.kind === "interface") mergedNodes.add(e.node);
+      }
+    }
+  }
+
+  let implementedNames = new Set<string>();
+  let allInterfaces: usize[] = [];
+  for (const n of f.order) {
+    const x: Ref<Item> = f.items[n]!;
+    if (x.kind === "class") {
+      for (const t of x.implements) {
+        const tx: Ref<Item> = f.items[t]!;
+        if (tx.kind === "ref" && tx.name !== undefined)
+          implementedNames.add(tx.name!);
+      }
+    } else if (x.kind === "interface") {
+      allInterfaces.push(n);
+    }
+  }
+  if (allInterfaces.length === 0) return [];
+
+  let editsByNode = new Map<usize, Edit[]>();
+  let convertible = new Set<usize>();
+  for (const n of allInterfaces) {
+    const x: Ref<Item> = f.items[n]!;
+    if (ambient.has(n) || mergedNodes.has(n) || x.name === undefined) continue;
+    if (x.parent !== undefined && f.items[x.parent!]!.kind === "exportDefault")
+      continue;
+    if (implementedNames.has(x.name!)) continue;
+    const li = listOf.get(n);
+    const isTop = li === 0;
+    if (isTop && interfaces !== undefined && interfaces.keep.has(x.name!))
+      continue;
+    let onlyFields = true;
+    for (const m of x.members) {
+      const mx: Ref<Item> = f.items[m]!;
+      if (mx.kind !== "property" || mx.nameExpr !== undefined) {
+        onlyFields = false;
+        break;
+      }
+    }
+    if (!onlyFields) continue;
+    const edits = interfaceEdits(f, n);
+    if (edits === undefined) continue;
+    if (edits.some((e) => hasCommentIn(comments, e.start, e.end))) continue;
+    editsByNode.set(n, edits);
+    convertible.add(n);
+  }
+
+  const resolveLocal = (name: string, li: usize | undefined): usize | undefined => {
+    if (li !== undefined) {
+      const found = byListName.get(`${li!}\0${name}`);
+      if (found !== undefined) return found;
+    }
+    return byListName.get(`0\0${name}`);
+  };
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const n of allInterfaces) {
+      const x: Ref<Item> = f.items[n]!;
+      const li = listOf.get(n);
+      if (convertible.has(n)) {
+        for (const b of x.bases) {
+          const bx: Ref<Item> = f.items[b]!;
+          if (bx.kind !== "ref" || bx.name === undefined) {
+            convertible.delete(n);
+            changed = true;
+            break;
+          }
+          const bn = resolveLocal(bx.name!, li);
+          const ok =
+            bn !== undefined
+              ? convertible.has(bn!)
+              : interfaces !== undefined && interfaces.dataOnly.has(bx.name!);
+          if (!ok) {
+            convertible.delete(n);
+            changed = true;
+            break;
+          }
+        }
+      } else {
+        for (const b of x.bases) {
+          const bx: Ref<Item> = f.items[b]!;
+          if (bx.kind !== "ref" || bx.name === undefined) continue;
+          const bn = resolveLocal(bx.name!, li);
+          if (bn !== undefined && convertible.has(bn!)) {
+            convertible.delete(bn!);
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+
+  let hits: Hit[] = [];
+  for (const n of allInterfaces) {
+    if (!convertible.has(n)) continue;
+    const x: Ref<Item> = f.items[n]!;
+    const edits = editsByNode.get(n);
+    if (edits === undefined) continue;
+    hits.push(
+      autoHit(
+        "A13",
+        x.start,
+        x.end,
+        "migrate.dataInterface",
+        [x.name!],
+        edits,
+      ),
+    );
+  }
+  return hits;
+}
+
+function interfaceEdits(f: Ref<File>, n: usize): Edit[] | undefined {
+  const x: Ref<Item> = f.items[n]!;
+  const kwIdx = next(f, x.start);
+  if (kwIdx === undefined || !isToken(f.tokens[kwIdx]!, "interface"))
+    return undefined;
+  const nameIdx = kwIdx + 1;
+  if (nameIdx >= f.tokens.length) return undefined;
+  let afterHeader = f.tokens[nameIdx]!.end;
+  if (x.typeParams.length > 0) {
+    const lastTpEnd = f.items[x.typeParams[x.typeParams.length - 1]!]!.end;
+    let i = tokenAt(f, lastTpEnd);
+    let foundClose = false;
+    while (i < f.tokens.length && f.tokens[i]!.start < x.end) {
+      if (isToken(f.tokens[i]!, ">")) {
+        afterHeader = f.tokens[i]!.end;
+        foundClose = true;
+        break;
+      }
+      i++;
+    }
+    if (!foundClose) return undefined;
+  }
+  let braceFrom = afterHeader;
+  if (x.bases.length > 0)
+    braceFrom = f.items[x.bases[x.bases.length - 1]!]!.end;
+  let openBrace: usize | undefined = undefined;
+  for (
+    let i = tokenAt(f, braceFrom);
+    i < f.tokens.length && f.tokens[i]!.start < x.end;
+    i++
+  ) {
+    if (isToken(f.tokens[i]!, "{")) {
+      openBrace = i;
+      break;
+    }
+  }
+  if (openBrace === undefined) return undefined;
+  const afterEnd = next(f, x.end);
+  const semi =
+    afterEnd !== undefined && isToken(f.tokens[afterEnd]!, ";") ? "" : ";";
+  let edits: Edit[] = [
+    {
+      start: f.tokens[kwIdx]!.start,
+      end: f.tokens[kwIdx]!.end,
+      text: "type",
+    },
+  ];
+  if (x.bases.length === 0) {
+    edits.push({
+      start: afterHeader,
+      end: f.tokens[openBrace!]!.start,
+      text: " = ",
+    });
+    if (semi !== "") edits.push({ start: x.end, end: x.end, text: semi });
+    return edits;
+  }
+  let baseTexts: string[] = [];
+  for (const b of x.bases) baseTexts.push(text(f, spanOf(f, b)));
+  const joined = baseTexts.join(" & ");
+  const innerEmpty =
+    x.members.length === 0 &&
+    f.src
+      .slice(f.tokens[openBrace!]!.end as i64, (x.end - 1) as i64)
+      .trim() === "";
+  if (innerEmpty) {
+    edits.push({
+      start: afterHeader,
+      end: x.end,
+      text: ` = ${joined}${semi}`,
+    });
+  } else {
+    edits.push({
+      start: afterHeader,
+      end: f.tokens[openBrace!]!.start,
+      text: ` = ${joined} & `,
+    });
+    if (semi !== "") edits.push({ start: x.end, end: x.end, text: semi });
+  }
+  return edits;
+}
+
+// Resolves a relative import specifier from `fromPath` to one of the known project file paths.
+function resolveProjectModule(
+  fromPath: string,
+  specifier: string,
+  known: Ref<Set<string>>,
+): string | undefined {
+  if (!specifier.startsWith(".")) return undefined;
+  const base = resolvePath(dirname(fromPath), specifier);
+  if (known.has(base)) return base;
+  const exts = [".ts", ".tsx", ".mts", ".fsh"];
+  for (const ext of exts) {
+    if (known.has(`${base}${ext}`)) return `${base}${ext}`;
+  }
+  if (base.endsWith(".js") || base.endsWith(".mjs")) {
+    const stem = base.replace(/\.(m?js)$/, "");
+    for (const ext of exts) {
+      if (known.has(`${stem}${ext}`)) return `${stem}${ext}`;
+    }
+  }
+  for (const ext of exts) {
+    if (known.has(`${base}/index${ext}`)) return `${base}/index${ext}`;
+  }
+  return undefined;
+}
+
+// Computes cross-file `InterfaceScope` for each file in a multi-file port or lint run.
+export function projectInterfaceScopes(
+  files: Ref<{ path: string; program: Stmt[] }[]>,
+): Map<string, InterfaceScope> {
+  let known = new Set<string>();
+  for (const file of files) known.add(resolvePath(file.path));
+
+  type ImportedTarget = { file: string; exported: string };
+  type FileInfo = {
+    path: string;
+    namedImports: Map<string, ImportedTarget>;
+    nsImports: Map<string, string>;
+    topInterfaces: string[];
+  };
+
+  let infos: FileInfo[] = [];
+  let dataOnlyKeys = new Set<string>();
+  let implementedKeys = new Set<string>();
+  let extendsByKey = new Map<string, string[]>();
+  let allKeys: string[] = [];
+  let extraSubs: { bases: string[] }[] = [];
+
+  for (const file of files) {
+    const path = resolvePath(file.path);
+    let namedImports = new Map<string, ImportedTarget>();
+    let nsImports = new Map<string, string>();
+
+    for (const st of file.program) {
+      if (st.kind !== "import") continue;
+      const target = resolveProjectModule(path, st.module, known);
+      if (target === undefined) continue;
+      if (st.namespace !== undefined) nsImports.set(st.namespace!, target!);
+      if (st.named !== undefined) {
+        for (const sp of st.named!) {
+          const local = sp.alias !== undefined ? sp.alias! : sp.name;
+          namedImports.set(local, { file: target!, exported: sp.name });
+        }
+      }
+    }
+
+    const resolveName = (raw: string): string =>
+      resolveProjectInterfaceName(raw, path, namedImports, nsImports);
+
+    // Find merged top-level names in this file.
+    let seenKinds = new Map<string, string[]>();
+    for (const st of file.program) {
+      const inner: Ref<Stmt> =
+        st.kind === "export" || st.kind === "declare"
+          ? st.body
+          : st.kind === "exportDefault" && st.declaration !== undefined
+            ? st.declaration!
+            : st;
+      if (!MERGING.has(inner.kind)) continue;
+      const nm =
+        inner.kind === "interface" ||
+        inner.kind === "enum" ||
+        inner.kind === "namespace" ||
+        inner.kind === "function"
+          ? inner.name
+          : inner.kind === "class" && inner.name !== undefined
+            ? inner.name!
+            : "";
+      if (nm === "") continue;
+      const had = seenKinds.get(nm);
+      let list: string[] = had === undefined ? [] : had;
+      list.push(inner.kind);
+      seenKinds.set(nm, list);
+    }
+    let mergedNames = new Set<string>();
+    for (const [nm, kinds] of seenKinds) {
+      let hasMerge = false;
+      for (let i: usize = 0; i < kinds.length && !hasMerge; i++) {
+        for (let j: usize = i + 1; j < kinds.length; j++) {
+          if (merges(kinds[i]!, kinds[j]!)) {
+            hasMerge = true;
+            break;
+          }
+        }
+      }
+      if (hasMerge) mergedNames.add(nm);
+    }
+
+    let topInterfaces: string[] = [];
+    let topInterfaceNodes = new Set<usize>();
+    for (const st of file.program) {
+      if (st.kind === "declare" || st.kind === "exportDefault") continue;
+      const inner: Ref<Stmt> = st.kind === "export" ? st.body : st;
+      if (inner.kind !== "interface") continue;
+      topInterfaceNodes.add(inner.id);
+      topInterfaces.push(inner.name);
+      const key = `${path}\0${inner.name}`;
+      allKeys.push(key);
+      let bases: string[] = [];
+      for (const b of inner.extends) {
+        bases.push(b.kind === "ref" ? resolveName(b.name) : "");
+      }
+      extendsByKey.set(key, bases);
+      const onlyFields = inner.members.every(
+        (m) => m.kind === "property" && typeof m.name === "string",
+      );
+      if (onlyFields && !mergedNames.has(inner.name)) dataOnlyKeys.add(key);
+    }
+
+    // Walk entire file for `class ... implements ...` and any non-top-level `interface ... extends ...`.
+    walkProjectInterfaces(
+      { of: "stmts", node: file.program },
+      topInterfaceNodes,
+      path,
+      namedImports,
+      nsImports,
+      implementedKeys,
+      extraSubs,
+    );
+
+    infos.push({ path, namedImports, nsImports, topInterfaces });
+  }
+
+  let convertible = new Set<string>();
+  for (const key of dataOnlyKeys) {
+    if (!implementedKeys.has(key)) convertible.add(key);
+  }
+  // Any non-top-level interface extending a top-level interface blocks it unless we also track it;
+  // conservatively block top-level interfaces extended by nested interfaces.
+  for (const sub of extraSubs) {
+    for (const b of sub.bases) convertible.delete(b);
+  }
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const key of allKeys) {
+      const bases = extendsByKey.get(key);
+      if (bases === undefined) continue;
+      if (convertible.has(key)) {
+        for (const b of bases) {
+          if (!convertible.has(b)) {
+            convertible.delete(key);
+            changed = true;
+            break;
+          }
+        }
+      } else {
+        for (const b of bases) {
+          if (convertible.has(b)) {
+            convertible.delete(b);
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+
+  let scopes = new Map<string, InterfaceScope>();
+  for (const info of infos) {
+    let keep = new Set<string>();
+    for (const nm of info.topInterfaces) {
+      if (!convertible.has(`${info.path}\0${nm}`)) keep.add(nm);
+    }
+    let dataOnly = new Set<string>();
+    for (const [local, imp] of info.namedImports) {
+      if (convertible.has(`${imp.file}\0${imp.exported}`)) dataOnly.add(local);
+    }
+    for (const [ns, target] of info.nsImports) {
+      const prefix = `${target}\0`;
+      for (const key of convertible) {
+        if (key.startsWith(prefix))
+          dataOnly.add(`${ns}.${key.slice(prefix.length as i64)}`);
+      }
+    }
+    scopes.set(info.path, { keep, dataOnly });
+  }
+  return scopes;
+}
+
+function resolveProjectInterfaceName(
+  raw: string,
+  path: string,
+  namedImports: Ref<Map<string, { file: string; exported: string }>>,
+  nsImports: Ref<Map<string, string>>,
+): string {
+  const dot = raw.indexOf(".");
+  if (dot >= 0) {
+    const ns = raw.slice(0, dot);
+    const member = raw.slice(dot + 1);
+    const target = nsImports.get(ns);
+    return target !== undefined ? `${target!}\0${member}` : "";
+  }
+  const imp = namedImports.get(raw);
+  if (imp !== undefined) return `${imp.file}\0${imp.exported}`;
+  return `${path}\0${raw}`;
+}
+
+function walkProjectInterfaces(
+  n: AnyNode,
+  topInterfaceNodes: Ref<Set<usize>>,
+  path: string,
+  namedImports: Ref<Map<string, { file: string; exported: string }>>,
+  nsImports: Ref<Map<string, string>>,
+  implementedKeys: Mut<Set<string>>,
+  extraSubs: Mut<{ bases: string[] }[]>,
+): void {
+  if (n.of === "stmt") {
+    const s: Ref<Stmt> = n.node;
+    if (s.kind === "class") {
+      for (const t of s.implements) {
+        if (t.kind === "ref")
+          implementedKeys.add(
+            resolveProjectInterfaceName(t.name, path, namedImports, nsImports),
+          );
+      }
+    } else if (s.kind === "interface" && !topInterfaceNodes.has(s.id)) {
+      if (s.extends.length > 0) {
+        let bases: string[] = [];
+        for (const b of s.extends) {
+          if (b.kind === "ref")
+            bases.push(
+              resolveProjectInterfaceName(
+                b.name,
+                path,
+                namedImports,
+                nsImports,
+              ),
+            );
+        }
+        if (bases.length > 0) extraSubs.push({ bases });
+      }
+    }
+  } else if (n.of === "expr") {
+    const e: Ref<Expr> = n.node;
+    if (e.kind === "class") {
+      for (const t of e.implements) {
+        if (t.kind === "ref")
+          implementedKeys.add(
+            resolveProjectInterfaceName(t.name, path, namedImports, nsImports),
+          );
+      }
+    }
+  }
+  forEachChild(n, (c) =>
+    walkProjectInterfaces(
+      c,
+      topInterfaceNodes,
+      path,
+      namedImports,
+      nsImports,
+      implementedKeys,
+      extraSubs,
+    ),
+  );
 }

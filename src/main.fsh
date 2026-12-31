@@ -398,7 +398,9 @@ import {
   migrations,
   unsuppressedHits,
   type Hit,
+  projectInterfaceScopes,
   type Imported,
+  type InterfaceScope,
   type TsOptions,
 } from "./migrate.fsh";
 import { tsOptions } from "./tsconfig.fsh";
@@ -5660,6 +5662,19 @@ function lintPaths(
   // Whether a diff was printed.
   let patched = false;
   let lintSession: Session | undefined = undefined;
+  let lintScopes = new Map<string, InterfaceScope>();
+  if (files.length > 1) {
+    let parsedForScopes: { path: string; program: Stmt[] }[] = [];
+    for (const { path, named } of files) {
+      if (named && path.endsWith(".d.ts")) continue;
+      try {
+        const text = readFileSync(path, "utf8");
+        let ids: Ids = { last: 0 };
+        parsedForScopes.push({ path: resolve(path), program: parse(text, ids, true) });
+      } catch (_e) {}
+    }
+    lintScopes = projectInterfaceScopes(parsedForScopes);
+  }
   for (const { path, named } of files) {
     let at = path;
     let shown = fromHere(path);
@@ -5740,12 +5755,14 @@ function lintPaths(
             );
             continue;
           }
+          const scope = lintScopes.get(resolve(path));
           const { text, fixed } = fixedText(
             src,
             shown,
             importsOf(path, settled),
             wanted,
             ts,
+            scope,
           );
           if (text === undefined) {
             unfixable = true;
@@ -5787,6 +5804,7 @@ function lintPaths(
           src = text;
         }
         let numbering: Ids = { last: 0 };
+        const scope = lintScopes.get(resolve(path));
         found = unsuppressedHits(
           src,
           migrations(
@@ -5794,6 +5812,7 @@ function lintPaths(
             src,
             importsOf(path, settled),
             ts,
+            scope === undefined ? undefined : scope.clone(),
           ).filter((h) => wanted === undefined || wanted.includes(h.rule)),
           wanted,
         );
@@ -6237,6 +6256,7 @@ function fixedText(
   fsh: Imported,
   rules: Ref<string[] | undefined>,
   ts: Ref<TsOptions | undefined>,
+  interfaces: Ref<InterfaceScope | undefined>,
 ): { text?: string; fixed: usize } {
   try {
     return fix(
@@ -6244,6 +6264,7 @@ function fixedText(
       (specifier) => fsh(specifier),
       rules === undefined ? undefined : [...rules],
       ts === undefined ? undefined : ts.clone(),
+      interfaces === undefined ? undefined : interfaces.clone(),
     );
   } catch (e) {
     console.error(
