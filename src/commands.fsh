@@ -145,9 +145,9 @@ export const COMMANDS: Command[] = [
   {
     name: "audit",
     summary:
-      "list security advisories for fish.lock and node_modules, or verify a signed SLSA provenance statement",
+      "list security advisories for fish.lock and node_modules, fix vulnerable Fish packages, or verify a signed SLSA provenance statement",
     usage: [
-      "fishc audit [--offline]",
+      "fishc audit [--offline] [--fix [--dry-run]]",
       "fishc audit --provenance <file.provenance.json> [--artifact <path>] [--verify-key <key>]",
     ],
   },

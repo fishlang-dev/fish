@@ -130,6 +130,8 @@ import {
   auditReport as auditAdvisories,
   lockDirFor,
   npmAdvisoryWarnings,
+  runAuditFix,
+  type Audit as AdvisoryAudit,
 } from "./advisories.fsh";
 import {
   tsImportsOf,
@@ -13921,6 +13923,8 @@ async function main(): Promise<void> {
     const auditAllowed = new Set([
       "panic",
       "offline",
+      "fix",
+      "dry-run",
       "provenance",
       "artifact",
       "verify-key",
@@ -13928,6 +13932,8 @@ async function main(): Promise<void> {
     if (positionals.length > 1 || flags.some((k) => !auditAllowed.has(k)))
       fail(usageOf("audit"));
     if (values.provenance !== undefined) {
+      if (values.fix === true || values["dry-run"] === true)
+        fail(usageOf("audit"));
       const provPath = values.provenance!;
       const verifyKeyPath =
         values["verify-key"] ?? process.env.FISH_VERIFY_KEY ?? "";
@@ -13959,6 +13965,12 @@ async function main(): Promise<void> {
     }
     if (values.artifact !== undefined || values["verify-key"] !== undefined)
       fail(usageOf("audit"));
+    if (values["dry-run"] === true && values.fix !== true)
+      fail(usageOf("audit"));
+    if (values.fix === true && values.offline === true)
+      fail(
+        "fishc audit: '--fix' updates from the registry and can't be used with '--offline'",
+      );
     const found =
       findManifest(process.cwd()) ??
       fail(
@@ -13974,15 +13986,32 @@ async function main(): Promise<void> {
           `fishc audit: there is no ${fromHere(lockFile)}; build the package once to write it`,
         );
       const audit = auditLock(lockDir, values.offline === true);
-      for (const line of auditAdvisories(audit, fromHere(lockFile)))
-        console.log(line);
-      affected = audit.affected.length > 0;
       const modules = join(dirname(found!), "node_modules");
-      if (existsSync(modules)) {
-        const npm = auditNpm(dirname(found!), values.offline === true);
-        for (const line of auditAdvisories(npm, fromHere(modules), "npm"))
+      let npm: AdvisoryAudit | undefined = undefined;
+      if (existsSync(modules))
+        npm = auditNpm(dirname(found!), values.offline === true);
+      if (values.fix === true) {
+        const fixed = runAuditFix(
+          found!,
+          lockDir,
+          fromHere(lockFile),
+          audit,
+          npm,
+          fromHere(modules),
+          process.cwd(),
+          values["dry-run"] === true,
+        );
+        for (const line of fixed.lines) console.log(line);
+        affected = fixed.remaining > 0;
+      } else {
+        for (const line of auditAdvisories(audit, fromHere(lockFile)))
           console.log(line);
-        if (npm.affected.length > 0) affected = true;
+        affected = audit.affected.length > 0;
+        if (npm !== undefined) {
+          for (const line of auditAdvisories(npm!, fromHere(modules), "npm"))
+            console.log(line);
+          if (npm!.affected.length > 0) affected = true;
+        }
       }
     } catch (e) {
       if (e instanceof CompileError) {
