@@ -1,3 +1,12 @@
+import { hmac, timingSafeEqual } from "crypto";
+import {
+  query as __dbQuery,
+  DatabaseError,
+  RowError,
+  type Database,
+  type DbValue,
+} from "std:db";
+
 // A value a compiled query passes as a parameter, as std:postgres and std:sqlite bind them.
 export type QueryValue = null | boolean | i64 | f64 | string | u8[];
 
@@ -17,6 +26,37 @@ export type ComparisonOperator =
   | "is"
   | "is not";
 export type OrderDirection = "asc" | "desc";
+export type NullsOrder = "first" | "last";
+export type OrderOptions = {
+  nulls?: NullsOrder;
+  unique?: boolean;
+};
+export type KyselyOptions = {
+  dialect: Dialect;
+  cursorSecret?: string | u8[];
+};
+export type CursorOptions = {
+  secret?: string | u8[];
+};
+
+// Why cursor pagination or cursor verification was refused, with a code to branch on:
+// "query", "key", "malformed", "signature" or "order".
+export class CursorError extends Error {
+  code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "CursorError";
+    this.code = code;
+  }
+}
+
+// One page of rows from a cursor-paginated query, with the signed cursor for the next page when
+// more rows follow.
+export type CursorPage<O> = {
+  rows: O[];
+  nextCursor: string | null;
+  hasMore: boolean;
+};
 
 // A column of the tables a query reads, by name or as `table.column`.
 export type ColumnRef<S> =
@@ -61,12 +101,18 @@ function numbered(parts: string[]): string {
 
 type Condition = { column: string; op: string; value: QueryValue };
 type Join = { kind: string; table: string; left: string; right: string };
-type Order = { column: string; direction: string };
+type Order = {
+  column: string;
+  direction: OrderDirection;
+  nulls: NullsOrder | null;
+  unique: boolean;
+};
 
 // What a query has been given so far, rendered once it is compiled. An insert's column names and
 // each row's values are `names` and `rows`; an update's are `names` and `assigned`.
 type Parts = {
   dialect: Dialect;
+  cursorSecret: u8[] | null;
   table: string;
   columns: string[];
   joins: Join[];
@@ -79,9 +125,14 @@ type Parts = {
   assigned: QueryValue[];
 };
 
-function parts(dialect: Dialect, table: string): Parts {
+function parts(
+  dialect: Dialect,
+  table: string,
+  cursorSecret: u8[] | null = null,
+): Parts {
   return {
     dialect: dialect,
+    cursorSecret: cursorSecret,
     table: table,
     columns: [],
     joins: [],
@@ -131,7 +182,12 @@ function conditions(w: Mut<Writer>, parts: Ref<Parts>): void {
   }
 }
 
-function selectSql(parts: Ref<Parts>): Writer {
+function selectSql(
+  parts: Ref<Parts>,
+  cursorValues: Ref<QueryValue[] | null>,
+  explicitNulls: boolean = false,
+  limitOverride: i64 | null = null,
+): Writer {
   let w = new Writer(parts.dialect);
   w.text(
     "select " +
@@ -160,22 +216,468 @@ function selectSql(parts: Ref<Parts>): Writer {
         quoted(j.right),
     );
   conditions(w, parts);
-  for (let i: usize = 0; i < parts.orders.length; i++)
+  if (cursorValues !== null) {
+    w.text(parts.conditions.length === 0 ? " where " : " and ");
+    writeKeysetAfter(w, parts.orders, cursorValues);
+  }
+  let firstOrder = true;
+  for (const o of parts.orders) {
+    const nulls = o.nulls ?? (explicitNulls ? "last" : null);
     w.text(
-      (i === 0 ? " order by " : ", ") +
-        quoted(parts.orders[i]!.column) +
+      (firstOrder ? " order by " : ", ") +
+        quoted(o.column) +
         " " +
-        parts.orders[i]!.direction,
+        o.direction +
+        (nulls !== null ? " nulls " + nulls : ""),
     );
-  if (parts.limit !== null) {
+    firstOrder = false;
+  }
+  const lim = limitOverride !== null ? limitOverride : parts.limit;
+  if (lim !== null) {
     w.text(" limit ");
-    w.value(parts.limit);
+    w.value(lim);
   }
   if (parts.offset !== null) {
     w.text(" offset ");
     w.value(parts.offset);
   }
   return w;
+}
+
+function __b64url(bytes: Ref<u8[]>): string {
+  return bytes.toBase64({ alphabet: "base64url", omitPadding: true });
+}
+
+function __secretBytes(
+  secret: string | u8[] | null | undefined,
+  fallback: Ref<u8[] | null>,
+): u8[] throws CursorError {
+  let key: u8[] = [];
+  if (secret !== undefined && secret !== null) {
+    key =
+      typeof secret === "string"
+        ? new TextEncoder().encode(secret)
+        : secret.clone();
+  } else if (fallback !== null) {
+    key = fallback.clone();
+  } else {
+    throw new CursorError(
+      "key",
+      "cursor pagination requires a secret in after(cursor, { secret }) or Kysely({ cursorSecret })",
+    );
+  }
+  if (key.length < 16)
+    throw new CursorError(
+      "key",
+      "a cursor secret needs at least 16 bytes, this has " +
+        String(key.length),
+    );
+  return key;
+}
+
+function __cursorMac(key: Ref<u8[]>, body: string): u8[] {
+  const enc = new TextEncoder();
+  return hmac(
+    "sha256",
+    key.clone(),
+    enc.encode("fish-cursor\u{0}" + body),
+  );
+}
+
+// Canonical ordering fingerprint bound into every cursor so a cursor made for one table or
+// ordering is refused when replayed against another.
+function __orderFingerprint(parts: Ref<Parts>): string {
+  let items: string[] = [];
+  for (const o of parts.orders) {
+    const nulls: string = o.nulls ?? "last";
+    items.push(
+      JSON.stringify(o.column) +
+        ":" +
+        JSON.stringify(o.direction) +
+        ":" +
+        JSON.stringify(nulls),
+    );
+  }
+  return JSON.stringify(parts.table) + "|[" + items.join(",") + "]";
+}
+
+function __bareColumnName(col: string): string {
+  const dot = col.lastIndexOf(".");
+  return dot < 0 ? col : col.slice(dot + 1);
+}
+
+// Encodes one QueryValue as a tagged JSON string so null, boolean, i64, f64, string and u8[]
+// round-trip without losing type or 64-bit integer precision.
+function __encodeCursorValue(v: Ref<QueryValue>): string {
+  if (v === null) return '["n"]';
+  if (typeof v === "boolean") return v ? '["b",true]' : '["b",false]';
+  if (typeof v === "string") return '["s",' + JSON.stringify(v) + "]";
+  if (Array.isArray(v))
+    return '["u",' + JSON.stringify(__b64url(v)) + "]";
+  if (typeof v === "number") {
+    const n: f64 = v as f64;
+    if (
+      n >= -9007199254740991.0 &&
+      n <= 9007199254740991.0 &&
+      Math.floor(n) === n
+    ) {
+      return '["i",' + JSON.stringify(String(n as i64)) + "]";
+    }
+    return '["f",' + String(n) + "]";
+  }
+  return '["i",' + JSON.stringify(String(v as i64)) + "]";
+}
+
+function __decodeCursorValue(item: Ref<Json>): QueryValue throws CursorError {
+  if (!Array.isArray(item) || item.length === 0)
+    throw new CursorError("malformed", "the cursor's key value is malformed");
+  const tag = item[0].clone();
+  if (typeof tag !== "string")
+    throw new CursorError("malformed", "the cursor's key tag is malformed");
+  if (tag === "n") {
+    if (item.length !== 1)
+      throw new CursorError("malformed", "the cursor's null key is malformed");
+    return null;
+  }
+  if (item.length !== 2)
+    throw new CursorError("malformed", "the cursor's key value is malformed");
+  const val = item[1].clone();
+  if (tag === "b") {
+    if (typeof val !== "boolean")
+      throw new CursorError("malformed", "the cursor's boolean key is malformed");
+    return val;
+  }
+  if (tag === "s") {
+    if (typeof val !== "string")
+      throw new CursorError("malformed", "the cursor's string key is malformed");
+    return val;
+  }
+  if (tag === "i") {
+    if (typeof val !== "string" || !/^-?[0-9]+$/.test(val))
+      throw new CursorError("malformed", "the cursor's integer key is malformed");
+    const parsed = parseInt(val);
+    if (parsed === null)
+      throw new CursorError("malformed", "the cursor's integer key is out of range");
+    return parsed;
+  }
+  if (tag === "f") {
+    if (typeof val !== "number")
+      throw new CursorError("malformed", "the cursor's float key is malformed");
+    return val;
+  }
+  if (tag === "u") {
+    if (typeof val !== "string" || !/^[A-Za-z0-9_-]*$/.test(val))
+      throw new CursorError("malformed", "the cursor's bytes key is malformed");
+    try {
+      return u8.fromBase64(val, { alphabet: "base64url" });
+    } catch (e) {
+      throw new CursorError("malformed", "the cursor's bytes key isn't base64url");
+    }
+  }
+  throw new CursorError("malformed", "the cursor has an unknown key tag '" + tag + "'");
+}
+
+function __jsonToQueryValue(v: Ref<Json>): QueryValue throws CursorError {
+  if (v === null) return null;
+  if (typeof v === "boolean") return v;
+  if (typeof v === "string") return v;
+  if (typeof v === "number") {
+    if (
+      v >= -9007199254740991.0 &&
+      v <= 9007199254740991.0 &&
+      Math.floor(v) === v
+    ) {
+      return v as i64;
+    }
+    return v;
+  }
+  if (Array.isArray(v)) {
+    let bytes: u8[] = [];
+    for (const el of v) {
+      if (typeof el !== "number" || el < 0 || el > 255 || Math.floor(el) !== el)
+        throw new CursorError(
+          "query",
+          "an orderBy column value must be null, boolean, number, string, or u8[]",
+        );
+      bytes.push((el as i64) as u8);
+    }
+    return bytes;
+  }
+  throw new CursorError(
+    "query",
+    "an orderBy column value must be null, boolean, number, string, or u8[]",
+  );
+}
+
+function __signCursor(
+  key: Ref<u8[]>,
+  fingerprint: string,
+  values: Ref<QueryValue[]>,
+): string {
+  let encoded: string[] = [];
+  for (const v of values) encoded.push(__encodeCursorValue(v));
+  const payload =
+    '{"v":1,"o":' +
+    JSON.stringify(fingerprint) +
+    ',"k":[' +
+    encoded.join(",") +
+    "]}";
+  const body = __b64url(new TextEncoder().encode(payload));
+  return body + "." + __b64url(__cursorMac(key, body));
+}
+
+function __verifyCursor(
+  cursor: string,
+  key: Ref<u8[]>,
+  expectedFingerprint: string,
+  expectedCount: usize,
+): QueryValue[] throws CursorError {
+  const dot = cursor.indexOf(".");
+  const body = dot < 0 ? cursor : cursor.slice(0, dot);
+  const sig = dot < 0 ? "" : cursor.slice(dot + 1);
+  if (
+    dot < 0 ||
+    !/^[A-Za-z0-9_-]+$/.test(body) ||
+    !/^[A-Za-z0-9_-]{43}$/.test(sig)
+  )
+    throw new CursorError(
+      "malformed",
+      "a cursor is two base64url parts separated by '.'",
+    );
+  const want = __cursorMac(key, body);
+  let given: u8[] = [];
+  try {
+    given = u8.fromBase64(sig, { alphabet: "base64url" });
+  } catch (e) {
+    throw new CursorError("malformed", "the cursor's signature isn't base64url");
+  }
+  if (!timingSafeEqual(given, want))
+    throw new CursorError(
+      "signature",
+      "the cursor's signature doesn't match: it was altered or signed with another secret",
+    );
+  let text = "";
+  try {
+    text = new TextDecoder().decode(
+      u8.fromBase64(body, { alphabet: "base64url" }),
+    );
+  } catch (e) {
+    throw new CursorError("malformed", "the cursor's body isn't base64url");
+  }
+  let parsed: Json = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch (e) {
+    throw new CursorError(
+      "malformed",
+      "the cursor's body isn't JSON: " + e.message,
+    );
+  }
+  if (!(parsed instanceof Map))
+    throw new CursorError("malformed", "the cursor's body must be a JSON object");
+  const ver = parsed.get("v");
+  if (typeof ver !== "number" || ver !== 1)
+    throw new CursorError("malformed", "the cursor's version isn't supported");
+  const order = parsed.get("o");
+  if (typeof order !== "string")
+    throw new CursorError("malformed", "the cursor is missing its ordering");
+  if (order !== expectedFingerprint)
+    throw new CursorError(
+      "order",
+      "the cursor was created for a different query ordering",
+    );
+  const keys = parsed.get("k");
+  if (!Array.isArray(keys) || keys.length !== expectedCount)
+    throw new CursorError(
+      "malformed",
+      "the cursor's key values don't match the query's orderBy columns",
+    );
+  let out: QueryValue[] = [];
+  for (const item of keys) out.push(__decodeCursorValue(item));
+  return out;
+}
+
+function hasStrictAfter(order: Ref<Order>, val: Ref<QueryValue>): boolean {
+  const nulls = order.nulls ?? "last";
+  return !(val === null && nulls === "last");
+}
+
+function canMatchAfter(
+  orders: Ref<Order[]>,
+  values: Ref<QueryValue[]>,
+  idx: usize,
+): boolean {
+  for (let i = idx; i < orders.length; i++) {
+    if (hasStrictAfter(orders[i]!, values[i])) return true;
+  }
+  return false;
+}
+
+function writeStrictAfter(
+  w: Mut<Writer>,
+  order: Ref<Order>,
+  val: Ref<QueryValue>,
+): void {
+  const col = quoted(order.column);
+  const nulls = order.nulls ?? "last";
+  const op = order.direction === "asc" ? ">" : "<";
+  if (val === null) {
+    w.text(col + " is not null");
+  } else if (nulls === "last") {
+    w.text("(" + col + " " + op + " ");
+    w.value(val.clone());
+    w.text(" or " + col + " is null)");
+  } else {
+    w.text(col + " " + op + " ");
+    w.value(val.clone());
+  }
+}
+
+function writeEq(
+  w: Mut<Writer>,
+  order: Ref<Order>,
+  val: Ref<QueryValue>,
+): void {
+  const col = quoted(order.column);
+  if (val === null) {
+    w.text(col + " is null");
+  } else {
+    w.text(col + " = ");
+    w.value(val.clone());
+  }
+}
+
+function writeAfterRecursive(
+  w: Mut<Writer>,
+  orders: Ref<Order[]>,
+  values: Ref<QueryValue[]>,
+  idx: usize,
+): void {
+  const strict = hasStrictAfter(orders[idx]!, values[idx]);
+  const rest = idx + 1 < orders.length && canMatchAfter(orders, values, idx + 1);
+  if (strict && rest) {
+    w.text("(");
+    writeStrictAfter(w, orders[idx]!, values[idx]);
+    w.text(" or (");
+    writeEq(w, orders[idx]!, values[idx]);
+    w.text(" and ");
+    writeAfterRecursive(w, orders, values, idx + 1);
+    w.text("))");
+  } else if (strict) {
+    writeStrictAfter(w, orders[idx]!, values[idx]);
+  } else {
+    w.text("(");
+    writeEq(w, orders[idx]!, values[idx]);
+    w.text(" and ");
+    writeAfterRecursive(w, orders, values, idx + 1);
+    w.text(")");
+  }
+}
+
+function writeKeysetAfter(
+  w: Mut<Writer>,
+  orders: Ref<Order[]>,
+  values: Ref<QueryValue[]>,
+): void {
+  if (!canMatchAfter(orders, values, 0)) {
+    w.text("1 = 0");
+    return;
+  }
+  writeAfterRecursive(w, orders, values, 0);
+}
+
+// A cursor-paginated query ready to compile or execute, carrying its limit, ordering fingerprint,
+// and signing key so it can turn the fetched rows (up to limit + 1) into a CursorPage.
+export class CursorQuery<O> {
+  sql: string;
+  parameters: QueryValue[];
+  private parts: Parts;
+  private cursorValues: QueryValue[] | null;
+  private pageSize: i64;
+  private key: u8[];
+  private fingerprint: string;
+
+  constructor(
+    sql: string,
+    parameters: QueryValue[],
+    parts: Parts,
+    cursorValues: QueryValue[] | null,
+    pageSize: i64,
+    key: u8[],
+    fingerprint: string,
+  ) {
+    this.sql = sql;
+    this.parameters = parameters;
+    this.parts = parts;
+    this.cursorValues = cursorValues;
+    this.pageSize = pageSize;
+    this.key = key;
+    this.fingerprint = fingerprint;
+  }
+
+  compile(this: Ref<this>): CompiledQuery<O> {
+    return new CompiledQuery<O>(this.sql, this.parameters.clone());
+  }
+
+  // Signs a cursor positioned at `row` for this query's ordering.
+  cursorFor(this: Ref<this>, row: Ref<O>): string throws CursorError {
+    let parsed: Json = null;
+    try {
+      parsed = JSON.parse(JSON.stringify(row));
+    } catch (e) {
+      throw new CursorError(
+        "query",
+        "the row couldn't be read to build a cursor: " + e.message,
+      );
+    }
+    if (!(parsed instanceof Map))
+      throw new CursorError("query", "a cursor row must serialize as an object");
+    let values: QueryValue[] = [];
+    for (const o of this.parts.orders) {
+      const name = __bareColumnName(o.column);
+      if (!parsed.has(name))
+        throw new CursorError(
+          "query",
+          "the row is missing orderBy column '" +
+            name +
+            "'; select every orderBy column to build a cursor",
+        );
+      values.push(__jsonToQueryValue(parsed.get(name)));
+    }
+    return __signCursor(this.key, this.fingerprint, values);
+  }
+
+  // Slices the fetched rows (up to limit + 1) into a page and signs nextCursor when more follow.
+  fromRows(this: Ref<this>, rows: O[]): CursorPage<O> throws CursorError {
+    const hasMore = (rows.length as i64) > this.pageSize;
+    let pageRows = hasMore ? rows.slice(0, this.pageSize) : rows;
+    const nextCursor =
+      hasMore && pageRows.length > 0
+        ? this.cursorFor(pageRows[pageRows.length - 1]!)
+        : null;
+    return { rows: pageRows, nextCursor: nextCursor, hasMore: hasMore };
+  }
+
+  // Runs the cursor query on any std:db Database (std:sqlite Database, std:postgres Pool, etc.)
+  // and returns the page with nextCursor and hasMore.
+  async execute(
+    this: Ref<this>,
+    db: Ref<Database>,
+  ): Promise<CursorPage<O>> throws CursorError | DatabaseError | IoError | RowError {
+    // std:db takes ? placeholders and numbers them for Postgres itself.
+    let dbParts = this.parts.clone();
+    dbParts.dialect = "sqlite";
+    const w = selectSql(
+      dbParts,
+      this.cursorValues,
+      true,
+      this.pageSize + 1,
+    );
+    let params: DbValue[] = [];
+    for (const p of w.parameters) params.push(p.clone());
+    const rows = await __dbQuery<O>(db, w.sql, params);
+    return this.fromRows(rows);
+  }
 }
 
 export class SelectQueryBuilder<DB, S, TB, O> {
@@ -243,9 +745,15 @@ export class SelectQueryBuilder<DB, S, TB, O> {
     this: Ref<this>,
     column: ColumnRef<S>,
     direction: OrderDirection = "asc",
+    options?: OrderOptions,
   ): SelectQueryBuilder<DB, S, TB, O> {
     let parts = this.parts.clone();
-    parts.orders.push({ column: column, direction: direction });
+    parts.orders.push({
+      column: column,
+      direction: direction,
+      nulls: options?.nulls ?? null,
+      unique: options?.unique ?? false,
+    });
     return new SelectQueryBuilder<DB, S, TB, O>(parts);
   }
 
@@ -261,8 +769,61 @@ export class SelectQueryBuilder<DB, S, TB, O> {
     return new SelectQueryBuilder<DB, S, TB, O>(parts);
   }
 
+  // Paginates an ordered and limited query past `cursor` (or from the start when null/undefined),
+  // requiring a unique tie-breaker column in orderBy() and signing cursors with HMAC-SHA256.
+  after(
+    this: Ref<this>,
+    cursor?: string | null,
+    options?: CursorOptions,
+  ): CursorQuery<O> throws CursorError {
+    if (this.parts.orders.length === 0)
+      throw new CursorError(
+        "query",
+        "cursor pagination requires orderBy() with a unique tie-breaker column",
+      );
+    let hasUnique = false;
+    for (const o of this.parts.orders) if (o.unique) hasUnique = true;
+    if (!hasUnique)
+      throw new CursorError(
+        "query",
+        "cursor pagination requires a unique tie-breaker column in orderBy(..., { unique: true })",
+      );
+    if (this.parts.limit === null || this.parts.limit <= 0)
+      throw new CursorError(
+        "query",
+        "cursor pagination requires a positive limit()",
+      );
+    if (this.parts.offset !== null)
+      throw new CursorError(
+        "query",
+        "after() replaces offset(); remove offset() from the query",
+      );
+    const key = __secretBytes(options?.secret, this.parts.cursorSecret);
+    const fingerprint = __orderFingerprint(this.parts);
+    let cursorValues: QueryValue[] | null = null;
+    if (cursor !== undefined && cursor !== null) {
+      cursorValues = __verifyCursor(
+        cursor,
+        key,
+        fingerprint,
+        this.parts.orders.length,
+      );
+    }
+    const pageSize = this.parts.limit!;
+    const w = selectSql(this.parts, cursorValues, true, pageSize + 1);
+    return new CursorQuery<O>(
+      w.sql,
+      w.parameters,
+      this.parts.clone(),
+      cursorValues,
+      pageSize,
+      key,
+      fingerprint,
+    );
+  }
+
   compile(this: Ref<this>): CompiledQuery<O> {
-    const w = selectSql(this.parts);
+    const w = selectSql(this.parts, null);
     return new CompiledQuery<O>(w.sql, w.parameters);
   }
 }
@@ -417,8 +978,16 @@ export class DeleteQueryBuilder<DB, T extends keyof DB> {
 // Queries over the tables `DB` maps names to row types, checked against them while compiling.
 export class Kysely<DB> {
   dialect: Dialect;
-  constructor(options: { dialect: Dialect }) {
+  cursorSecret: u8[] | null;
+  constructor(options: KyselyOptions) {
     this.dialect = options.dialect;
+    const s = options.cursorSecret;
+    this.cursorSecret =
+      s === undefined
+        ? null
+        : typeof s === "string"
+          ? new TextEncoder().encode(s)
+          : s.clone();
   }
 
   selectFrom<T extends keyof DB>(
@@ -426,7 +995,7 @@ export class Kysely<DB> {
     table: T,
   ): SelectQueryBuilder<DB, Record<T, DB[T]>, T, {}> {
     return new SelectQueryBuilder<DB, Record<T, DB[T]>, T, {}>(
-      parts(this.dialect, table),
+      parts(this.dialect, table, this.cursorSecret.clone()),
     );
   }
 
