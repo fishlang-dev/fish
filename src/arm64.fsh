@@ -133,6 +133,7 @@ const SP: i64 = 31;
 const ZR: i64 = 31;
 const D16: i64 = 16;
 const D17: i64 = 17;
+const D18: i64 = 18;
 
 // Condition codes.
 const EQ: i64 = 0;
@@ -2600,6 +2601,22 @@ export class Lowering {
             : 0x1e604800;
       if (single) base = base & ~0x00400000;
       this.r3(base, D16, D16, D17);
+      this.fstore(res, D16, single);
+      return;
+    }
+    if (name.startsWith("llvm.fma.")) {
+      const single = this.kind(ty) === K_FLOAT;
+      this.fvalue(o0 + 1, D16, single);
+      this.fvalue(o0 + 2, D17, single);
+      this.fvalue(o0 + 3, D18, single);
+      // fmadd Dd, Dn, Dm, Da -> Dn * Dm + Da
+      this.emit(
+        (single ? 0x1f000000 : 0x1f400000) |
+          (D17 << 16) |
+          (D18 << 10) |
+          (D16 << 5) |
+          D16,
+      );
       this.fstore(res, D16, single);
       return;
     }

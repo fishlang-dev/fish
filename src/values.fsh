@@ -976,6 +976,20 @@ export class Expressions<C extends Context> implements Union<C> {
       if (target !== undefined && this.library().unhidden(callee.object.name))
         return this.library().integerConversion(e, callee, target);
     }
+    if (
+      callee.kind === "member" &&
+      callee.object.kind === "ident" &&
+      (callee.name === "toBits" || callee.name === "fromBits")
+    ) {
+      const target: "f64" | "f32" | undefined =
+        callee.object.name === "f64"
+          ? "f64"
+          : callee.object.name === "f32"
+            ? "f32"
+            : undefined;
+      if (target !== undefined && this.library().unhidden(callee.object.name))
+        return this.library().floatBits(e, callee, target!);
+    }
     const parser = this.library().parserOf(callee);
     if (
       parser !== undefined &&

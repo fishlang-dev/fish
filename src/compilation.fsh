@@ -912,6 +912,11 @@ export type Tables = {
   integerCalls: NodeSet<Expr>;
   // The `u8.from(x)` and `u8.saturate(x)` calls, converting between integer types by range.
   integerConversions: NodeSet<Expr>;
+  // The `f64.toBits`, `f64.fromBits`, `f32.toBits` and `f32.fromBits` calls.
+  floatBits: NodeMap<
+    Expr,
+    "f64ToBits" | "f64FromBits" | "f32ToBits" | "f32FromBits"
+  >;
   // The calls a tagged template became, the only calls yet that fill a rest parameter.
   tagCalls: NodeSet<Expr>;
   // The `equals` each class's `===` calls.
@@ -1262,6 +1267,10 @@ export function newTables({
     maths: new NodeSet<Expr>(),
     integerCalls: new NodeSet<Expr>(),
     integerConversions: new NodeSet<Expr>(),
+    floatBits: new NodeMap<
+      Expr,
+      "f64ToBits" | "f64FromBits" | "f32ToBits" | "f32FromBits"
+    >(),
     tagCalls: new NodeSet<Expr>(),
     equalities: new TypeMap<ClassType, InstanceId>(),
     disposers: new TypeMap<ClassType, InstanceId>(),

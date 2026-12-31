@@ -928,6 +928,8 @@ export class StdCalls<H extends CodegenHost> {
         return this.numbers().integerMethodCall(e);
       if (this.host.tables.integerConversions.has(e))
         return this.numbers().integerConversion(e);
+      if (this.host.tables.floatBits.has(e))
+        return this.numbers().floatBits(e, this.host.tables.floatBits.get(e)!);
       if (
         this.host.tables.regexCalls.get(e) === "exec" ||
         this.host.tables.regexCalls.get(e) === "execAt"

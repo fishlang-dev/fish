@@ -5349,6 +5349,14 @@ class JsEmitter {
     if (t.bitCalls.has(e)) throw this.refused("bits", at);
     if (t.integerConversions.has(e))
       throw this.refused("integerConversions", at);
+    if (t.floatBits.has(e)) throw this.refused("floatBits", at);
+    if (
+      t.maths.has(e) &&
+      e.kind === "call" &&
+      e.callee.kind === "member" &&
+      e.callee.name === "fma"
+    )
+      throw this.refused("native", at, ["Math.fma"]);
     if (t.simdCalls.has(e)) throw this.refused("simd", at);
     if (t.fileCalls.has(e) || t.syncFileCalls.has(e))
       throw this.refused("files", at);

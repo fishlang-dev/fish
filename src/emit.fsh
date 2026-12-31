@@ -1383,7 +1383,13 @@ export function byName(lines: Ref<string[]>): string[] {
 // The `Math` functions LLVM's intrinsics compute exactly. The rest call the runtime's
 // correctly rounded ones, since libm's differ by platform and LLVM folds constants with the
 // libm of the machine compiling.
-export const MATH_INTRINSICS = new Set(["floor", "ceil", "trunc", "sqrt"]);
+export const MATH_INTRINSICS = new Set([
+  "floor",
+  "ceil",
+  "trunc",
+  "sqrt",
+  "fma",
+]);
 // The array methods that are another walking from the last element back.
 
 // The C functions the runtime prelude already declares, which a `declare function` reuses.

@@ -315,6 +315,7 @@ export const ENGLISH: Record<string, string> = {
     "cannot call '{0}' on '{1}' because it is a shared reference ('Ref'), which only reads",
   "expr.callTakesNumber": "{0} takes a number, not '{1}'",
   "expr.callTakesNumbers": "{0} takes numbers, not '{1}'",
+  "expr.callThreeNumbers": "{0} takes three numbers",
   "expr.callTwoNumbers": "{0} takes two numbers",
   "expr.callbackArgRequired":
     "'{0}' always passes its callback this argument, so the parameter can't be optional or have a default",
@@ -976,6 +977,7 @@ export const ENGLISH: Record<string, string> = {
   "expr.mathNoFunction": "'Math' has no '{0}' in Fish yet",
   "expr.mathTakesF64":
     "{0} takes a '{1}', an f64, not '{2}'; convert it with 'as', as in 'n as f64'",
+  "expr.floatBitsType": "{0} takes a '{1}', not '{2}'",
   "expr.maxConcurrentI64": "'maxConcurrent' is an 'i64', not '{0}'",
   "expr.measureArgs":
     "'{0}' takes the type it measures and no arguments, like '{0}<i64>()'",
@@ -4159,6 +4161,8 @@ export const ENGLISH: Record<string, string> = {
   "jsgen.inspect": "'inspect' calls are not supported on the js target yet",
   "jsgen.integerConversions":
     "the integer conversions by range, as 'u8.from(x)' are not supported on the js target yet",
+  "jsgen.floatBits":
+    "float bit reinterpretations, as 'f64.toBits(x)' are not supported on the js target yet",
   "jsgen.integerMethods":
     "the integer methods named for how they overflow are not supported on the js target yet",
   "jsgen.mapSetClasses":
