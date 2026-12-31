@@ -374,17 +374,19 @@ class Resolver {
       for (const name of update) lockedHere.delete(name);
     let pinned = new Map<string, string>();
     for (const [name, l] of lockedHere) pinned.set(name, l.version);
+    const fixing =
+      locking.fixAdvisories !== undefined && locking.fixAdvisories!.size > 0;
     // When a vendor directory is active, read every registry package from it and verify checksums
     // against fish.lock instead of consulting the global cache or the network.
     const vendorDir = this.vendorDir;
     let cached: Chosen[] | undefined = undefined;
-    if (vendorDir !== undefined && update === undefined) {
+    if (vendorDir !== undefined && update === undefined && !fixing) {
       try {
         cached = fromVendor(vendorDir!, roots, lockedHere);
       } catch (e) {
         throw blamed(first, e, undefined);
       }
-    } else if (update === undefined) {
+    } else if (update === undefined && !fixing) {
       cached = fromLock(url, roots, lockedHere, versionOverrides, skipRegistry);
     }
     if (cached === undefined && this.offline)
@@ -408,6 +410,9 @@ class Resolver {
           pinned,
           versionOverrides.clone(),
           skipRegistry.clone(),
+          locking.fixAdvisories !== undefined
+            ? locking.fixAdvisories!.clone()
+            : new Set<string>(),
         );
         for (const name of [...picked.keys()]) {
           const e = picked.get(name)!;
@@ -665,6 +670,28 @@ export function updateLock(entry: string, locking: Ref<Locking>): string[] {
   return r === undefined
     ? []
     : lockChanges(r.lock.file, r.lock.had, r.lock.text);
+}
+
+// The result of running `fishc update`'s resolution: the lock change lines, the resulting
+// version of each locked package, and the resolved package graph.
+export type LockUpdate = {
+  changes: string[];
+  versions: Map<string, string>;
+  packages: Package[];
+};
+
+/** @throws {CompileError | Error | IoError} */
+export function updateLockDetails(
+  entry: string,
+  locking: Ref<Locking>,
+): LockUpdate | undefined {
+  const r = resolved(entry, locking);
+  if (r === undefined) return undefined;
+  return {
+    changes: lockChanges(r.lock.file, r.lock.had, r.lock.text),
+    versions: shownVersions(r.lock.file, r.lock.text),
+    packages: r.packages,
+  };
 }
 
 // The C libraries a program links: `given`, as `--link` names them, then each package's `links`, in

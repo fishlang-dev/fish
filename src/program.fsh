@@ -117,4 +117,5 @@ export type Locking = {
   offline?: boolean;
   dryRun?: boolean;
   update?: Set<string> | "all";
+  fixAdvisories?: Set<string>;
 };

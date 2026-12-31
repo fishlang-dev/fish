@@ -608,6 +608,33 @@ function messageOf(e: unknown): string {
       : "it failed";
 }
 
+// The lowest non-yanked version >= `current` in `all` that no advisory in `advisories` affects
+// (and, when `ranges` is non-empty, that fits every range in `ranges`), or undefined when none exists.
+export function nearestSafe(
+  all: Ref<IndexEntry[]>,
+  advisories: Ref<Advisory[]>,
+  current: Ref<Version | undefined>,
+  ranges: Ref<Range[]>,
+): IndexEntry | undefined {
+  let fitting: IndexEntry[] = [];
+  for (const e of all) {
+    if (e.yanked) continue;
+    if (current !== undefined && compare(e.version, current!) < 0) continue;
+    if (ranges.length > 0) {
+      if (!fitsAll(e, ranges)) continue;
+    } else if (
+      e.version.pre.length > 0 &&
+      (current === undefined || current!.pre.length === 0)
+    ) {
+      continue;
+    }
+    if (affecting(advisories, e.text).length > 0) continue;
+    fitting.push(e.clone());
+  }
+  fitting.sort((a, b) => compare(a.version, b.version));
+  return fitting.length > 0 ? fitting[0]!.clone() : undefined;
+}
+
 /** @throws {Error | IoError | Unresolved} */
 export function resolveVersions(
   index: Ref<Index>,
@@ -615,9 +642,11 @@ export function resolveVersions(
   locked: Map<string, string> = new Map<string, string>(),
   versionOverrides: Map<string, string> = new Map<string, string>(),
   skipRegistry: Set<string> = new Set<string>(),
+  fixAdvisories: Set<string> = new Set<string>(),
 ): Map<string, IndexEntry> {
   let chosen = new Map<string, IndexEntry>();
   let read = new Map<string, IndexEntry[]>();
+  let advRead = new Map<string, Advisory[]>();
   // Only a round that changes a choice already made counts toward the limit, so a long chain of
   // new packages always settles.
   for (let changes = 0; changes < 100;) {
@@ -659,7 +688,21 @@ export function resolveVersions(
           `the lock pins '${name}' at ${want}, a version with a part past 9007199254740991 that npm can't read and the registry's versions leave out; run 'fishc update ${name}' to move to one that fits`,
           name,
         );
-      let best = all.find((e) => e.text === want && fitsAll(e, ranges));
+      let best: IndexEntry | undefined = undefined;
+      if (fixAdvisories.has(name)) {
+        if (!advRead.has(name)) {
+          try {
+            advRead.set(name, index.advisories(name));
+          } catch (e) {
+            throw new Unresolved(messageOf(e), name);
+          }
+        }
+        const cur = want !== undefined ? parseVersion(want) : undefined;
+        best = nearestSafe(all, advRead.get(name)!, cur, ranges);
+      }
+      if (best === undefined) {
+        best = all.find((e) => e.text === want && fitsAll(e, ranges));
+      }
       if (best === undefined) {
         let fitting = all.filter((e) => !e.yanked && fitsAll(e, ranges));
         fitting.sort((a, b) => compare(a.version, b.version));
