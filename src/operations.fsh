@@ -1639,10 +1639,10 @@ export class Operations<C extends Context> {
     const assigned =
       op === "=" ? this.ctx.value(e.value) : this.ctx.read(e.value);
     if (op === "=") this.ctx.readOnlySubarray(e.value);
-    // A variable whose type is still open takes the integer type assigned to it.
+    // A variable whose type is still open takes the numeric type assigned to it.
     if (
       op === "=" &&
-      isInteger(assigned) &&
+      isNumeric(assigned) &&
       assigned !== target &&
       this.ctx.infer(place, assigned)
     )
@@ -1671,6 +1671,7 @@ export class Operations<C extends Context> {
         operandSpan(e.value),
         false,
       );
+      if (a !== target) return type;
     }
     // What a compound operator stores is its result, which only a check makes a brand's value,
     // however small the literal on its right is.

@@ -1164,8 +1164,23 @@ export class Library<C extends Context> {
         callback.start,
         callback.end,
       );
+    const demandedAcc =
+      reducing && e.args.length > 1
+        ? this.ctx.reduceDemand(e.args[1]!)
+        : undefined;
+    if (demandedAcc !== undefined) this.ctx.expect(e.args[1]!, demandedAcc);
     const init = e.args.length > 1 ? this.ctx.value(e.args[1]!) : undefined;
     const arg3102_1 = this.typing().rec(array).element;
+    const reduceInitId =
+      reducing &&
+      e.args.length > 1 &&
+      demandedAcc === undefined &&
+      init === "i64" &&
+      isFloat(arg3102_1) &&
+      this.ctx.literalOnly(e.args[1]!, true) &&
+      (callback.params.length === 0 || callback.params[0]!.type === undefined)
+        ? e.args[1]!.id
+        : undefined;
     // An async callback's future outlives the call making it, so it takes each element as a copy of its own.
     const owns = name === "map" && callback.async;
     const element =
@@ -1224,7 +1239,22 @@ export class Library<C extends Context> {
       this.ctx.tables().elementArrows.addId(callback.id);
     this.ctx.expect(callback, signature);
     if (name === "forEach") this.expecting().ignoresResult(callback);
-    const called = this.ctx.value(callback);
+    const prevReduce =
+      reduceInitId !== undefined
+        ? this.ctx.tables().typing.reduceCallbacks.get(signature)
+        : undefined;
+    if (reduceInitId !== undefined)
+      this.ctx.tables().typing.reduceCallbacks.set(signature, reduceInitId);
+    let called: Type = "void";
+    try {
+      called = this.ctx.value(callback);
+    } finally {
+      if (reduceInitId !== undefined) {
+        if (prevReduce !== undefined)
+          this.ctx.tables().typing.reduceCallbacks.set(signature, prevReduce);
+        else this.ctx.tables().typing.reduceCallbacks.delete(signature);
+      }
+    }
     const c = recOf(this.typing(), called);
     if (c?.kind !== "closure")
       throw catalogued(
@@ -1307,7 +1337,13 @@ export class Library<C extends Context> {
         callback.end,
       );
     }
-    if (acc !== undefined && !this.ctx.tables().typing.fits(gives, acc))
+    if (acc !== undefined && !this.ctx.tables().typing.fits(gives, acc)) {
+      if (
+        reduceInitId !== undefined &&
+        isFloat(gives) &&
+        this.ctx.demandReduce(reduceInitId, gives)
+      )
+        return { type: gives, what: `'${name}'` };
       throw catalogued(
         "E0506",
         "expr.helperAccumulator",
@@ -1315,6 +1351,7 @@ export class Library<C extends Context> {
         callback.start,
         callback.end,
       );
+    }
     if (name === "map" && gives === "void" && !voidStands(this.ctx))
       throw catalogued(
         "E0506",
@@ -4649,7 +4686,10 @@ export class Library<C extends Context> {
         const a: Ref<Expr> = e.args[0]!;
         const read = this.ctx.read(a);
         const t = brandBase(this.typing(), read);
-        if (t === "f64" || this.ctx.adapt(a, "f64")) {
+        if (
+          t === "f64" ||
+          (this.ctx.literalOnly(a, true) && this.ctx.adapt(a, "f64"))
+        ) {
           this.ctx.tables().maths.addId(e.id);
           return { type: "f64", what };
         }
@@ -4684,7 +4724,12 @@ export class Library<C extends Context> {
       for (const a of e.args) {
         const read = this.ctx.read(a);
         const t = brandBase(this.typing(), read);
-        if (t === "f64" || this.ctx.adapt(a, "f64") || isInteger(t)) continue;
+        if (
+          t === "f64" ||
+          (this.ctx.literalOnly(a, true) && this.ctx.adapt(a, "f64")) ||
+          isInteger(t)
+        )
+          continue;
         throw isNumeric(t)
           ? catalogued(
               "E0111",
@@ -4758,10 +4803,22 @@ export class Library<C extends Context> {
     let to: Type = "i64";
     let chosen = false;
     for (let i: usize = 0; i < e.args.length; i++) {
-      if (!this.ctx.literalOnly(e.args[i]!, true)) {
+      if (
+        !this.ctx.literalOnly(e.args[i]!, true) &&
+        !this.ctx.isCandidate(e.args[i]!)
+      ) {
         to = given[i]!;
         chosen = true;
         break;
+      }
+    }
+    if (!chosen) {
+      for (let i: usize = 0; i < e.args.length; i++) {
+        if (!this.ctx.literalOnly(e.args[i]!, true)) {
+          to = given[i]!;
+          chosen = true;
+          break;
+        }
       }
     }
     if (!chosen) for (const g of given) if (isFloat(g)) to = "f64";

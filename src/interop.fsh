@@ -7837,7 +7837,24 @@ export class Interop<C extends Context> {
     const each = lent
       ? this.ctx.tables().typing.refType(yields, false)
       : yields;
+    const demandedAcc =
+      reducing && e.args.length > 1
+        ? this.ctx.reduceDemand(e.args[1]!)
+        : undefined;
+    if (demandedAcc !== undefined) this.ctx.expect(e.args[1]!, demandedAcc);
     const init = e.args.length > 1 ? this.ctx.value(e.args[1]!) : undefined;
+    const reduceInitId =
+      reducing &&
+      e.args.length > 1 &&
+      demandedAcc === undefined &&
+      init === "i64" &&
+      isFloat(yields) &&
+      this.ctx.literalOnly(e.args[1]!, true) &&
+      (callback.kind !== "arrow" ||
+        callback.params.length === 0 ||
+        callback.params[0]!.type === undefined)
+        ? e.args[1]!.id
+        : undefined;
     const acc = !reducing
       ? undefined
       : init !== undefined
@@ -7890,9 +7907,25 @@ export class Interop<C extends Context> {
       const widened = this.ctx
         .tables()
         .rewrites.replace(callback, { ...callback, params: all });
-      return this.helperWith(e, callee, yields, widened, params, acc);
+      return this.helperWith(
+        e,
+        callee,
+        yields,
+        widened,
+        params,
+        acc,
+        reduceInitId,
+      );
     }
-    return this.helperWith(e, callee, yields, callback, params, acc);
+    return this.helperWith(
+      e,
+      callee,
+      yields,
+      callback,
+      params,
+      acc,
+      reduceInitId,
+    );
   }
 
   /** @throws {CompileError} */
@@ -7904,6 +7937,7 @@ export class Interop<C extends Context> {
     callback: Ref<Expr>,
     params: Ref<Type[]>,
     acc: Type | undefined,
+    reduceInitId: usize | undefined,
   ): { type: Type; what: string } {
     const name = callee.name;
     const reducing = name === "reduce";
@@ -7925,7 +7959,22 @@ export class Interop<C extends Context> {
       .tables()
       .typing.functionType(names, params.slice(), "void");
     this.ctx.expect(callback, signature);
-    const called = this.ctx.value(callback);
+    const prevReduce =
+      reduceInitId !== undefined
+        ? this.ctx.tables().typing.reduceCallbacks.get(signature)
+        : undefined;
+    if (reduceInitId !== undefined)
+      this.ctx.tables().typing.reduceCallbacks.set(signature, reduceInitId);
+    let called: Type = "void";
+    try {
+      called = this.ctx.value(callback);
+    } finally {
+      if (reduceInitId !== undefined) {
+        if (prevReduce !== undefined)
+          this.ctx.tables().typing.reduceCallbacks.set(signature, prevReduce);
+        else this.ctx.tables().typing.reduceCallbacks.delete(signature);
+      }
+    }
     const c = recOf(this.typing(), called);
     this.ctx.exprsState.once.add(callback.id);
     if (c?.kind !== "closure")
@@ -7970,7 +8019,13 @@ export class Interop<C extends Context> {
         callback.end,
       );
     }
-    if (acc !== undefined && !this.ctx.tables().typing.fits(gives, acc))
+    if (acc !== undefined && !this.ctx.tables().typing.fits(gives, acc)) {
+      if (
+        reduceInitId !== undefined &&
+        isFloat(gives) &&
+        this.ctx.demandReduce(reduceInitId, gives)
+      )
+        return { type: gives, what: `'${name}'` };
       throw catalogued(
         "E0506",
         "expr.helperAccumulator",
@@ -7978,6 +8033,7 @@ export class Interop<C extends Context> {
         callback.start,
         callback.end,
       );
+    }
     if (
       name === "map" &&
       ((gives === "void" && !voidStands(this.ctx)) ||

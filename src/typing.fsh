@@ -7015,6 +7015,9 @@ export class Typing {
   rcCallbacks = new TypeSet<FunctionType>();
   // The signature a `taskGroup` closure is given as: its body may spawn children that throw.
   groupCallbacks = new TypeSet<FunctionType>();
+  // The initial value expression id for a `reduce` or `reduceRight` callback whose accumulator
+  // started from a whole-number literal and may still take the element's float type.
+  reduceCallbacks = new TypeMap<FunctionType, usize>();
 
   // A type parameter as an instance sees it: standing for `concrete`, which has no type
   // parameter in it.
