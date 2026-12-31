@@ -1131,18 +1131,13 @@ export class Calls<C extends Context> {
         start: job.start,
         end: job.end,
       };
-      const promised = this.ctx.value(awaited);
+      this.ctx.value(awaited);
       this.ctx.exprsState.once.add(awaited.id);
-      // A Promise giving nothing has no value to hold while the run ends, so it has a method of its own.
-      const gives =
-        kindOf(this.typing(), promised) === "future"
-          ? this.typing().rec(promised as FutureType).gives
-          : undefined;
       const method: Expr = {
         id: nextId(this.ctx.tables().ids),
         kind: "member",
         object: cloneExpr(callee.object),
-        name: gives === "void" ? "__runAsyncVoid" : "__runAsync",
+        name: "__runAsync",
         optional: callee.optional,
         start: callee.start,
         end: callee.end,
