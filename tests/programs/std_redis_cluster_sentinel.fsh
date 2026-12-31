@@ -1,10 +1,11 @@
 // expect: hashSlot: v123456789=12739 tag_eq=true empty_ignored=true nested_eq=true multi_eq=true
 // expect: cluster_routing: s0=val0 s1=val1 s2=val2 hits=1,1,1 hget=hv lpush=2 sadd=2 zadd=1
 // expect: cluster_moved: got=moved-ok owner_updated=true direct_after=true
-// expect: cluster_ask: got=ask-ok asking_same_conn=true owner_unchanged=true
+// expect: cluster_ask: got=ask-ok asking_same_conn=true owner_unchanged=true pipe_ask=OK,1,pask-ok pipe_asking_each=true
+// expect: cluster_moved_multi: res=OK,mm-ok owner_updated=true
 // expect: cluster_crossslot: mget=CROSSSLOT del=CROSSSLOT mset=CROSSSLOT eval=CROSSSLOT pipe=CROSSSLOT multi=CROSSSLOT zero_sent=true
 // expect: cluster_sameslot: mget=10,20 pipe=OK,1,x multi=OK,1 del=2
-// expect: sentinel: initial=A writeA=ok failover_readonly=B writeB=ok failover_io=A writeA2=ok
+// expect: sentinel: initial=A writeA=ok failover_readonly=B writeB=ok failover_multi=A multiA=OK,fromA-multi failover_io=B writeB2=ok
 // Redis Cluster (hashSlot, CLUSTER SLOTS, MOVED, ASK, CROSSSLOT) and Sentinel failover tests.
 import {
   connectCluster,
@@ -257,6 +258,7 @@ async function serveClusterNode(
   let buf: u8[] = [];
   let askingActive = false;
   let inMulti = false;
+  let multiAborted = false;
   let queued: string[][] = [];
   try {
     while (true) {
@@ -270,16 +272,27 @@ async function serveClusterNode(
       }
       if (cmd === "MULTI") {
         inMulti = true;
+        multiAborted = false;
         queued = [];
         await conn.write(new TextEncoder().encode("+OK\r\n"));
         continue;
       }
       if (cmd === "EXEC") {
         inMulti = false;
+        const wasAborted = multiAborted;
+        multiAborted = false;
         const batch = queued.clone();
         queued = [];
         const hadAsk = askingActive;
         askingActive = false;
+        if (wasAborted) {
+          await conn.write(
+            new TextEncoder().encode(
+              "-EXECABORT Transaction discarded because of previous errors.\r\n",
+            ),
+          );
+          continue;
+        }
         const out = node.lock.update((s): string => {
           let resp = "*" + String(batch.length as i64) + "\r\n";
           for (const q of batch) {
@@ -291,6 +304,27 @@ async function serveClusterNode(
         continue;
       }
       if (inMulti) {
+        const queueErr = node.lock.update((s): string => {
+          if (words.length >= 2) {
+            const slot = hashSlot(words[1].clone());
+            const movedPort = s.movedOverrides.get(slot);
+            if (movedPort !== null) {
+              return (
+                "-MOVED " +
+                String(slot) +
+                " 127.0.0.1:" +
+                String(movedPort) +
+                "\r\n"
+              );
+            }
+          }
+          return "";
+        });
+        if (queueErr.length > 0) {
+          multiAborted = true;
+          await conn.write(new TextEncoder().encode(queueErr));
+          continue;
+        }
         queued.push(words);
         await conn.write(new TextEncoder().encode("+QUEUED\r\n"));
         continue;
@@ -445,6 +479,9 @@ async function startMockPrimary(label: string): Promise<{
         const st = stateForAccept.clone();
         spawn(async () => {
           let buf: u8[] = [];
+          let inMulti = false;
+          let multiAborted = false;
+          let queued: string[][] = [];
           try {
             while (true) {
               const words = await readCmd(conn, buf);
@@ -453,8 +490,67 @@ async function startMockPrimary(label: string): Promise<{
                 (s): boolean => s.dropConnections,
               );
               if (shouldDrop) return;
+              const cmd = words[0].toUpperCase();
+              if (cmd === "MULTI") {
+                inMulti = true;
+                multiAborted = false;
+                queued = [];
+                await conn.write(new TextEncoder().encode("+OK\r\n"));
+                continue;
+              }
+              if (cmd === "EXEC") {
+                inMulti = false;
+                const wasAborted = multiAborted;
+                multiAborted = false;
+                const batch = queued.clone();
+                queued = [];
+                if (wasAborted) {
+                  await conn.write(
+                    new TextEncoder().encode(
+                      "-EXECABORT Transaction discarded because of previous errors.\r\n",
+                    ),
+                  );
+                  continue;
+                }
+                const out = st.lock.update((s): string => {
+                  let resp = "*" + String(batch.length as i64) + "\r\n";
+                  for (const q of batch) {
+                    const qc = q[0].toUpperCase();
+                    if (qc === "SET") {
+                      s.strings.set(q[1].clone(), q[2].clone());
+                      resp += "+OK\r\n";
+                    } else if (qc === "GET") {
+                      const v = s.strings.get(q[1]);
+                      resp += v === null ? "$-1\r\n" : respBulk(v);
+                    } else {
+                      resp += "-ERR unknown command\r\n";
+                    }
+                  }
+                  return resp;
+                });
+                await conn.write(new TextEncoder().encode(out));
+                continue;
+              }
+              if (inMulti) {
+                const isRo = st.lock.update(
+                  (s): boolean =>
+                    s.readonlyMode &&
+                    (cmd === "SET" || cmd === "INCR" || cmd === "DEL"),
+                );
+                if (isRo) {
+                  multiAborted = true;
+                  await conn.write(
+                    new TextEncoder().encode(
+                      "-READONLY You can't write against a read only replica.\r\n",
+                    ),
+                  );
+                  continue;
+                }
+                queued.push(words);
+                await conn.write(new TextEncoder().encode("+QUEUED\r\n"));
+                continue;
+              }
               const reply = st.lock.update((s): string => {
-                const cmd = words[0].toUpperCase();
                 if (cmd === "PING") return "+PONG\r\n";
                 if (cmd === "ROLE") {
                   return "*3\r\n" + respBulk(s.role.clone()) + ":0\r\n*0\r\n";
@@ -637,13 +733,53 @@ async function main(): Promise<void> throws
   );
   const ownerAfterAsk = cluster.slotOwner(askSlot) ?? "";
   const ownerUnchanged = ownerAfterAsk === "127.0.0.1:" + String(shard1.port);
+
+  // Multi-command pipeline under ASK must send one-shot ASKING before every command.
+  const askTag = "{" + askKey + "}";
+  let askPipe = cluster.pipeline();
+  askPipe.set(askTag + ":p1", "pask-ok");
+  askPipe.incr(askTag + ":p2");
+  askPipe.get(askTag + ":p1");
+  const askPipeRes = await askPipe.exec();
+  let askPipeParts: string[] = [];
+  for (const r of askPipeRes) {
+    if (r.ok) askPipeParts.push(fmtReply(r.value));
+    else askPipeParts.push(r.error.code);
+  }
+  const askingAfterPipe = shard2.node.lock.update(
+    (s): i64 => s.askingVerifiedCount,
+  );
   console.log(
     "cluster_ask: got=" +
       askGot +
       " asking_same_conn=" +
       String(askingVerified === 2) +
       " owner_unchanged=" +
-      String(ownerUnchanged),
+      String(ownerUnchanged) +
+      " pipe_ask=" +
+      askPipeParts.join(",") +
+      " pipe_asking_each=" +
+      String(askingAfterPipe === 5),
+  );
+
+  // 4b. MOVED inside MULTI/EXEC when server aborts with EXECABORT
+  const movedMultiKey = findKeyInRange("movedm:", 0, 5460);
+  const movedMultiSlot = hashSlot(movedMultiKey.clone());
+  shard0.node.lock.update((s) => {
+    s.movedOverrides.set(movedMultiSlot, shard1.port);
+  });
+  let movedMulti = cluster.multi();
+  movedMulti.set(movedMultiKey.clone(), "mm-ok");
+  movedMulti.get(movedMultiKey.clone());
+  const movedMultiRes = (await movedMulti.exec()) ?? [];
+  let movedMultiParts: string[] = [];
+  for (const r of movedMultiRes) movedMultiParts.push(fmtReply(r));
+  const ownerAfterMovedMulti = cluster.slotOwner(movedMultiSlot) ?? "";
+  console.log(
+    "cluster_moved_multi: res=" +
+      movedMultiParts.join(",") +
+      " owner_updated=" +
+      String(ownerAfterMovedMulti === "127.0.0.1:" + String(shard1.port)),
   );
 
   // 5. Cross-slot refusal by name BEFORE sending to any node
@@ -802,22 +938,46 @@ async function main(): Promise<void> throws
       : "other";
   const writeB = (await sc.get("k")) === "fromB" ? "ok" : "bad";
 
-  // Trigger failover 2: Primary B drops connections, Sentinel promotes Primary A back
+  // Trigger failover 2: Primary B becomes READONLY during MULTI/EXEC (EXECABORT), Sentinel promotes Primary A back
   primaryA.state.lock.update((s) => {
     s.readonlyMode = false;
     s.role = "master";
   });
   primaryB.state.lock.update((s) => {
-    s.dropConnections = true;
+    s.readonlyMode = true;
+    s.role = "slave";
   });
   sentinelSrv.state.lock.update((s) => {
     s.masterPort = primaryA.port;
   });
-  await sc.set("k2", "fromA2");
+  let sm = sc.multi();
+  sm.set("mk", "fromA-multi");
+  sm.get("mk");
+  const smRes = (await sm.exec()) ?? [];
+  let smParts: string[] = [];
+  for (const r of smRes) smParts.push(fmtReply(r));
+  const afterMultiFailover = sc.currentMaster();
+  const failoverMultiLabel =
+    afterMultiFailover !== null && afterMultiFailover.port === primaryA.port
+      ? "A"
+      : "other";
+
+  // Trigger failover 3: Primary A drops connections, Sentinel promotes Primary B back
+  primaryB.state.lock.update((s) => {
+    s.readonlyMode = false;
+    s.role = "master";
+  });
+  primaryA.state.lock.update((s) => {
+    s.dropConnections = true;
+  });
+  sentinelSrv.state.lock.update((s) => {
+    s.masterPort = primaryB.port;
+  });
+  await sc.set("k2", "fromB2");
   const afterIo = sc.currentMaster();
-  const failover2Label =
-    afterIo !== null && afterIo.port === primaryA.port ? "A" : "other";
-  const writeA2 = (await sc.get("k2")) === "fromA2" ? "ok" : "bad";
+  const failoverIoLabel =
+    afterIo !== null && afterIo.port === primaryB.port ? "B" : "other";
+  const writeB2 = (await sc.get("k2")) === "fromB2" ? "ok" : "bad";
   sc.close();
 
   console.log(
@@ -829,10 +989,14 @@ async function main(): Promise<void> throws
       failover1Label +
       " writeB=" +
       writeB +
+      " failover_multi=" +
+      failoverMultiLabel +
+      " multiA=" +
+      smParts.join(",") +
       " failover_io=" +
-      failover2Label +
-      " writeA2=" +
-      writeA2,
+      failoverIoLabel +
+      " writeB2=" +
+      writeB2,
   );
   process.exit(0);
 }

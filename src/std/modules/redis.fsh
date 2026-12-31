@@ -1701,6 +1701,18 @@ async function execMultiOnConn(
   }
   const execReply = await conn.reply();
   if (execReply instanceof RedisError) {
+    if (
+      execReply.code === "EXECABORT" &&
+      queueError !== null &&
+      (queueError.code === "MOVED" ||
+        queueError.code === "ASK" ||
+        queueError.code === "READONLY" ||
+        queueError.code === "LOADING" ||
+        queueError.code === "CLUSTERDOWN" ||
+        queueError.code === "TRYAGAIN")
+    ) {
+      return { clean: true, aborted: false, values: [], error: queueError };
+    }
     return { clean: true, aborted: false, values: [], error: execReply };
   }
   if (execReply === null) {
@@ -3670,6 +3682,7 @@ function parseClusterSlotsReply(
     const rawHost = asText(master[0].clone());
     const host = rawHost.length === 0 ? fallbackHost.clone() : rawHost;
     const port = asInteger(master[1].clone());
+    if (port < 1 || port > 65535) continue;
     ranges.push({ start: start, end: end, host: host, port: port });
   }
   return ranges;
@@ -3711,7 +3724,7 @@ function parseClusterShardsReply(
             else if (nk === "port" && typeof nv === "number") port = nv;
             j += 2;
           }
-          if (role === "master" && port > 0) {
+          if (role === "master" && port >= 1 && port <= 65535) {
             masterHost =
               endpoint.length > 0
                 ? endpoint
@@ -3725,7 +3738,7 @@ function parseClusterShardsReply(
       }
       i += 2;
     }
-    if (masterPort > 0) {
+    if (masterPort >= 1 && masterPort <= 65535) {
       let p: usize = 0;
       while (p + 1 < slotPairs.length) {
         ranges.push({
@@ -3802,7 +3815,8 @@ async function sendAskingEvalScriptOnClient(
   return reply;
 }
 
-// Executes a pipeline batch on client, optionally prepending ASKING on the same connection.
+// Executes a pipeline batch on client, optionally prepending ASKING before each command
+// on the same connection (since ASKING is one-shot outside MULTI).
 async function execPipelineOnClient(
   client: Ref<RedisClient>,
   commands: Ref<string[][]>,
@@ -3816,16 +3830,18 @@ async function execPipelineOnClient(
   if (idle === null) conn = await Conn.open(parts.config);
   else conn = idle;
   let wire: string[][] = [];
-  if (asking) wire.push(["ASKING"]);
-  for (const cmd of commands) wire.push(cmd.clone());
+  for (const cmd of commands) {
+    if (asking) wire.push(["ASKING"]);
+    wire.push(cmd.clone());
+  }
   await conn.stream.write(encodeBatch(wire));
   let askErr: RedisError | null = null;
-  if (asking) {
-    const askReply = await conn.reply();
-    if (askReply instanceof RedisError) askErr = askReply;
-  }
   let results: PipelineReply[] = [];
   for (let i: usize = 0; i < commands.length; i++) {
+    if (asking) {
+      const askReply = await conn.reply();
+      if (askReply instanceof RedisError && askErr === null) askErr = askReply;
+    }
     const r = await conn.reply();
     if (r instanceof RedisError) results.push({ ok: false, error: r });
     else results.push({ ok: true, value: r });
